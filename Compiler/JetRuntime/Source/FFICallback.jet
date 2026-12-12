@@ -48,14 +48,14 @@ ffi_cb_reg_unref: fn(reg: I64) {
 ffi_cb_ensure_root: fn() -> I64 {
     if (ffi_cb_root != I64{0}) { return ffi_cb_root }
     if (thread_tls_registry == I64{0}) { jet_rt_thread_init() }
-    sync_mutex_lock(thread_tls_registry)
+    sync_thread_lock(thread_tls_registry)
     if (ffi_cb_root == I64{0}) {
         root: jet_rt_alloc(I64{48}, I64{8})
         coll_zero(root, I64{48})
         sync_store(wrapping(root + I64{8}), I64{4096})
         #Unsafe("published under thread_tls_registry lock and never freed") { ffi_cb_root = root }
     }
-    sync_mutex_unlock(thread_tls_registry)
+    sync_thread_unlock(thread_tls_registry)
     ffi_cb_root
 }
 
@@ -74,7 +74,7 @@ ffi_cb_thread_enter: fn() -> Bool {
     detached: thread_detached_base()
     thread_set_base(detached)
     tid: thread_tid()
-    sync_mutex_lock(thread_tls_registry)
+    sync_thread_lock(thread_tls_registry)
     live: wrapping(thread_tls_registry + I64{64})
     count: sync_load(live)
     data_value: sync_load(wrapping(live + I64{16}))
@@ -82,7 +82,7 @@ ffi_cb_thread_enter: fn() -> Bool {
     loop at < count {
         if (sync_load(wrapping(data_value + at * I64{8})) == tid) {
             found_tcb: sync_load(wrapping(data_value + (at + I64{1}) * I64{8}))
-            sync_mutex_unlock(thread_tls_registry)
+            sync_thread_unlock(thread_tls_registry)
             if (saved_gs != I64{0} && saved_gs != detached) { thread_set_base(saved_gs) } else {
                 thread_set_base(found_tcb)
             }
@@ -92,7 +92,7 @@ ffi_cb_thread_enter: fn() -> Bool {
     }
     tcb: thread_new_tcb(tid)
     thread_register_tcb(tid, tcb)
-    sync_mutex_unlock(thread_tls_registry)
+    sync_thread_unlock(thread_tls_registry)
     thread_set_base(tcb)
     true
 }

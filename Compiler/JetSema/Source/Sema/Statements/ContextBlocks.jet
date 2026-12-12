@@ -326,8 +326,8 @@ sema_stmt_context_env_desugar: fn(tables: ASTTables, own: ^ASTTables, expr: Expr
     None
 }
 
-// Whether `ty` is `core.files.path.Path` (extracting its `.raw: String` field
-// for `#Context(dir: path)`).
+// Whether `ty` is `Path` or `core.files.path.Path` (extracting its text via
+// `.to_string()` for `#Context(dir: path)`).
 sema_stmt_context_dir_path: fn(type_table: Interner, type_delta: [InternerDelta], ty: TypeID) -> Bool {
     if types_view(type_table, type_delta, ty) == .Named(name) {
         return name == "Path" || ((name.ends_with(".Path") || name.ends_with("::Path")) && (core_source_owns_type(name) || name.contains("files")))
@@ -367,8 +367,17 @@ sema_stmt_check_context_block: fn(type_delta: ^[InternerDelta], tables: ASTTable
                         skip
                     }
                     if sema_stmt_context_dir_path(program.registration_graph.interner, type_delta, checked_dir.ty) {
-                        reference: TFieldRef{owner: None, name: "raw", ty: TYPE_ID_STRING, boxed: false}
-                        raw_dir: sema_tree_node(program.registration_graph.interner, type_delta, TYPE_ID_STRING, TExprKind.Field{receiver: checked_dir, field: reference}, field.span)
+                        declared_to_string: sema_expr_declares_nominal_method(^type_delta, program, environment, check, checked_dir.ty, "to_string", true)
+                        dir_text: if declared_to_string {
+                            sema_expr_check_declared_method(^type_delta, tables, field.value, checked_dir, "to_string", "to_string", field.span, [TypeID]{}, [TypeID]{}, [CallArg]{}, TYPE_ID_STRING, program, environment, ^check)
+                        } else {
+                            special: sema_expr_try_method_special_routes(^type_delta, tables, field.value, checked_dir, "to_string", [TypeID]{}, [TypeID]{}, [CallArg]{}, field.span, TYPE_ID_STRING, program, environment, ^check)
+                            if special.handled { special.value.move() } else { TExpr?{None} }
+                        }
+                        raw_dir: dir_text ?? {
+                            complete = false
+                            skip
+                        }
                         guards.push(TContextGuard{field: sema_name_text(program, check.context, field.name), value: raw_dir, key: found.key.copy()})
                         skip
                     }

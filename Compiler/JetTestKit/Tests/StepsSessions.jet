@@ -90,6 +90,28 @@ use {
     assert_eq(kit_steps_recv_exceeded(claimed, 20000000, 10250000000), "recv deadline exceeded: wall-clock guard 10250 ms: used 20 ms CPU in 10250 ms wall")
     assert_eq(kit_steps_recv_exceeded(claimed, 20000000, 5000000000), "")
     assert_eq(kit_steps_recv_exceeded(KitRecvLimits{cpu: 0, wall: 250000000}, 0, 260000000), "recv deadline exceeded: wall-clock limit 250 ms: used 0 ms CPU in 260 ms wall")
+    tracked: kit_steps_wait_limits(30000000000, env, true)
+    assert_eq(tracked.cpu, 30000000000 * sys.cpu_count())
+    assert_eq(tracked.wall, 300000000000)
+    untracked: kit_steps_wait_limits(30000000000, env, false)
+    assert_eq(untracked.cpu, 0)
+    assert_eq(untracked.wall, 30000000000)
+    capped_wait: kit_steps_wait_limits(30000000000, known, true)
+    assert_eq(capped_wait.cpu, KIT_KNOWN_ANSWER_LIMIT)
+    assert_eq(capped_wait.wall, KIT_KNOWN_ANSWER_LIMIT)
+    assert_eq(kit_steps_deadline_exceeded("poll", KitRecvLimits{cpu: 500000000, wall: 5000000000}, 600000000, 700000000), "poll deadline exceeded: cpu limit 500 ms: used 600 ms CPU in 700 ms wall")
+    assert_eq(kit_steps_deadline_exceeded("wait", KitRecvLimits{cpu: 500000000, wall: 5000000000}, 10000000, 5000000000), "wait deadline exceeded: wall-clock guard 5000 ms: used 10 ms CPU in 5000 ms wall")
+    assert_eq(kit_steps_deadline_exceeded("await", KitRecvLimits{cpu: 0, wall: 2000000}, 0, 3000000), "await deadline exceeded: wall-clock limit 2 ms: used 0 ms CPU in 3 ms wall")
+}
+
+#Test("a wait with a timeout passes when a stalled host delays a low-CPU exit and fails at its wall-clock guard") {
+    root: cases_test_root("session-wait-cpu")
+    stalled: cases_test_advanced(root, "stalled", "spawn peer: jet -c 'sleep 1; exit 0'\nwait peer timeout 200ms\nexit: 0\n")!
+    assert(stalled.verdict.status == "PASS", "{stalled.verdict.status}: {stalled.verdict.detail}")
+    hung: cases_test_advanced(root, "hung", "session peer raw: cat\nwait peer timeout 20ms\n")!
+    assert_eq(hung.verdict.status, "FAIL")
+    assert(hung.verdict.detail.starts_with("wait deadline exceeded: wall-clock guard 200 ms: used "), hung.verdict.detail)
+    files.remove_all(root) !! panic("remove wait cpu scratch")
 }
 
 #Test("a recv whose answer a stalled host delays passes on its own small cost, and only a silent session meets the wall-clock guard") {

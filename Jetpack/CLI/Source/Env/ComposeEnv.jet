@@ -244,7 +244,7 @@ cli_native_dev_tool_paths: fn(bound: [String:String]) -> [{command: String, bina
     ^tools: [{command: String, binary: String}]{}
     loop tool in CLI_NATIVE_DEV_TOOLS {
         binary: bound.get(tool.variable) ?? skip
-        if binary != "" { tools.push({command: tool.command, binary: binary}) }
+        if binary != "" { tools.push({command: tool.command.copy(), binary: binary}) }
     }
     tools
 }
@@ -362,7 +362,7 @@ cli_compose_env_scoped_stats: fn(verification: StoreVerification, theme: Theme, 
         step_outcome: if warm_hit == {
             .Val(realized) -> {
                 parts: realized.into_parts()
-                RefOutcome.Realized{entry: parts.entry, state: parts.source_state, line: "", lease: parts.lease.move()}
+                RefOutcome.Realized{entry: parts.entry.copy(), state: parts.source_state, line: "", lease: parts.lease.move()}
             }
             .None -> {
                 step_started: time.start()
@@ -396,12 +396,12 @@ cli_compose_env_scoped_stats: fn(verification: StoreVerification, theme: Theme, 
                     if cli_resolve_provider_paths(leased_output, meta.file, value.copy()) == {
                         .Val(resolved) -> {
                             ^values: provider_vars.get(meta.variable) ?? [LeaseText]{}
-                            if values.len() == 0 { provider_var_order.push(meta.variable) }
+                            if values.len() == 0 { provider_var_order.push(meta.variable.copy()) }
                             values.push(resolved)
                             provider_vars[meta.variable] = values
                         }
                         .None -> {
-                            if invalid_metadata == None { invalid_metadata = Val(meta.file) }
+                            if invalid_metadata == None { invalid_metadata = Val(meta.file.copy()) }
                         }
                     }
                 }
@@ -412,11 +412,11 @@ cli_compose_env_scoped_stats: fn(verification: StoreVerification, theme: Theme, 
                 }
                 if ProducerRecord.decode(entry.producer_record) == .Ok(producer) {
                     loop runtime in provider_nix_runtime_environment(producer) {
-                        nix_vars[runtime.key] = runtime.value
+                        nix_vars[runtime.key] = runtime.value.copy()
                     }
                 }
-                realized_outputs.push({name: entry.name, output: leased_output})
-                realized_refs.push(entry.reference)
+                realized_outputs.push({name: entry.name.copy(), output: leased_output})
+                realized_refs.push(entry.reference.copy())
                 cache_leases.push(^^lease)
             }
             .NeedsNix(need) -> { holes.push(need) }
@@ -435,14 +435,14 @@ cli_compose_env_scoped_stats: fn(verification: StoreVerification, theme: Theme, 
         adapter_outcome: if warm_hit == {
             .Val(realized) -> {
                 parts: realized.into_parts()
-                Val({entry: parts.entry, state: parts.source_state, lease: parts.lease.move()})
+                Val({entry: parts.entry.copy(), state: parts.source_state, lease: parts.lease.move()})
             }
             .None -> cli_realize_adapter(verification, theme, roots, flags, adapter, plan.table, true)
         }
         if adapter_outcome == {
             .Val(realized) -> {
                 if needs_stats { ready_stats.record(realized.entry, realized.state) }
-                realized_refs.push(realized.entry.reference)
+                realized_refs.push(realized.entry.reference.copy())
                 cache_leases.push(realized.lease.move())
             }
             .None -> failed = true
@@ -487,7 +487,7 @@ cli_compose_env_scoped_stats: fn(verification: StoreVerification, theme: Theme, 
         if entry.key == "HOME" || entry.key == "TMPDIR" || entry.key == "TMP" || entry.key == "TEMP" || entry.key == "TEMPDIR" {
             skip
         }
-        composed_vars[entry.key] = entry.value
+        composed_vars[entry.key] = entry.value.copy()
     }
     if plan.environment.selected_preset == .Val(preset) {
         theme.detail("preset: {preset.applied.join(" -> ")}")
@@ -502,7 +502,7 @@ cli_compose_env_scoped_stats: fn(verification: StoreVerification, theme: Theme, 
             theme.error("couldn't load dotenv file", "{dotenv.file}: {err.message()}", "fix the dotenv path and keep each assignment in KEY=value form.")
             return Err(CLIError.Reported(EXIT_USAGE))
         }
-        loop entry in values { composed_vars[entry.key] = entry.value }
+        loop entry in values { composed_vars[entry.key] = entry.value.copy() }
     }
     if plan.environment.lifecycle.git_hooks_path == .Val(relative) {
         loop name in plan.environment.lifecycle.unset {
@@ -517,7 +517,7 @@ cli_compose_env_scoped_stats: fn(verification: StoreVerification, theme: Theme, 
             theme.error_coded("E1333", "the environment Git hook path is not usable", err.message(), "create an in-project hook directory and set `git_hooks_path` to its project-relative path")
             return Err(CLIError.Reported(EXIT_USAGE))
         }
-        loop entry in hooks { composed_vars[entry.key] = entry.value }
+        loop entry in hooks { composed_vars[entry.key] = entry.value.copy() }
     }
     // Provider metadata paths are the lowest layer: any declared value of
     // the same name replaces them.
@@ -535,11 +535,11 @@ cli_compose_env_scoped_stats: fn(verification: StoreVerification, theme: Theme, 
     // generated output paths cannot be shadowed by dotenv or preset values.
     if native_projection == .Val(projection) {
         loop entry in projection.env_vars() {
-            composed_vars[entry.key] = entry.value
+            composed_vars[entry.key] = entry.value.copy()
             lease_vars.remove(entry.key).drop("a provider path may not name this variable")
         }
         loop entry in projection.lease_vars() {
-            lease_vars[entry.key] = entry.value
+            lease_vars[entry.key] = entry.value.copy()
             composed_vars.remove(entry.key).drop("a declared value may not name this variable")
         }
     }
@@ -652,7 +652,7 @@ cli_adapter_plan_item: fn(roots: HangarRoots, ctx: ProviderCtx, adapter: Adapter
 cli_validate_integration_facts: fn(plan: RunPlan) -[Env]> CLIError! {
     facts: plan.environment.integration_facts
     if facts.validate() == {
-        .Err(error) -> return Err(CLIError.InvalidData(error.message))
+        .Err(error) -> return Err(CLIError.InvalidData(error.message.copy()))
         .Ok(_) -> {}
     }
     os: if sys.name() == "macos" { "darwin" } else { sys.name() }
@@ -743,12 +743,12 @@ cli_validate_integration_host_check: fn(check: String, target: String) CLIError!
 
 // A checked dotenv snapshot, narrowed to `allow` when it names keys.
 cli_read_dotenv_snapshot: fn(root: String, relative: String, allow: [String]) -[FS, Env]> [String:String] CLIError! {
-    bytes: envmodel_checked_dotenv_snapshot(root, relative) !! return Err(CLIError.InvalidData(err.message))
+    bytes: envmodel_checked_dotenv_snapshot(root, relative) !! return Err(CLIError.InvalidData(err.message.copy()))
     values: cli_read_dotenv(bytes)!
     if allow.len() == 0 { return Ok(values) }
     ^kept: [String:String]{}
     loop entry in values {
-        if allow.contains(entry.key) { kept[entry.key] = entry.value }
+        if allow.contains(entry.key) { kept[entry.key] = entry.value.copy() }
     }
     Ok(kept)
 }

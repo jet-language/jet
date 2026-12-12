@@ -1,0 +1,242 @@
+// Enforcement of `#Policy(checks: .Forbid)` after IR optimization.
+// Shares kept-check classification with `jet explain checks` through
+// `jet_ir.ir_kept_checks_analyze` / `ir_kept_site_kind` (KeptChecks.jet).
+use {
+    jet_foundation.[
+        CompilerThreads,
+        DeclTable,
+        Diagnostic,
+        FnBody,
+        Interner,
+        PolicyKey,
+        PolicyScope,
+        PolicyValue,
+        SourceFile,
+        Span,
+        SymbolKeys,
+        SymbolTable,
+        TConstantDef,
+        TImplDef,
+        TTypeDef,
+        compiler_transfer_rows,
+        diagnostic_source_line,
+        diagnostic_source_text,
+        diagnostic_with_detail,
+        diagnostic_with_label,
+        diagnostic_with_source_path,
+        interner_empty,
+        policy_scope_name,
+    ]
+    jet_ir.[IRKeptCheckRow, ir_kept_checks_analyze, ir_source_texts]
+    jet_sema.[SemaCheckedForeignFunction, SemaGraphModuleResult, SemaRegistrationModule]
+}
+
+// One `#Policy(checks: .Forbid)` region in a compiled source file.
+// `start_line == 0` means the whole file (package or module scope).
+JetDriverForbidChecksScope: struct {
+    source_file: String,
+    start_line: Int,
+    end_line: Int,
+    policy_span: Span,
+    policy_source: String,
+    scope: PolicyScope,
+}
+
+// Enforces every `#Policy(checks: .Forbid)` scope across `reg_modules`.
+// Does nothing when no module declares `checks: .Forbid`. Otherwise lowers
+// and optimizes those modules' functions at O2 via `ir_kept_checks_analyze`
+// (handing all moved tables back untouched) and reports E2128 for each kept
+// run-time check inside a forbidden scope.
+jet_driver_enforce_checks_policy: fn(
+    load: ^JetDriverLoadResult,
+    reg_modules: [SemaRegistrationModule],
+    functions: ^[FnBody],
+    semantic_modules: ^[SemaGraphModuleResult],
+    decls: DeclTable,
+    symbols: ^SymbolTable,
+    interner: ^Interner,
+    type_reflections: ^[TConstantDef],
+    entry_key: String?,
+    threads: CompilerThreads,
+) {
+    ^scopes: [JetDriverForbidChecksScope]{}
+    ^root_modules: [U32:Bool]{}
+    ^sources_by_path: [String:String]{}
+    loop reg_module in reg_modules {
+        ^module_has_forbid: false
+        loop declaration in reg_module.program.policy_declarations {
+            if declaration.key == PolicyKey.Checks && declaration.value == PolicyValue.Forbid {
+                module_has_forbid = true
+                break
+            }
+        }
+        if !module_has_forbid { skip }
+        root_modules[reg_module.module_identity.id] = true
+        source_text: jet_driver_policy_checks_source(load.source_files, reg_module.source_file, reg_module.source)
+        sources_by_path["{reg_module.source_file}"] = "{source_text}"
+        line_index: diagnostic_source_text(source_text)
+        loop declaration in reg_module.program.policy_declarations {
+            if declaration.key != PolicyKey.Checks || declaration.value != PolicyValue.Forbid { skip }
+            ^start_line: 0
+            ^end_line: 0
+            if declaration.scope != PolicyScope.Package && declaration.scope != PolicyScope.Module && declaration.scope != PolicyScope.Organization {
+                if declaration.target == .Val(target) {
+                    start_line = diagnostic_source_line(line_index, target.start)
+                    last_offset: if target.end > target.start { target.end - 1 } else { target.start }
+                    end_line = diagnostic_source_line(line_index, last_offset)
+                }
+            }
+            scopes.push(JetDriverForbidChecksScope{
+                source_file: "{reg_module.source_file}",
+                start_line: start_line,
+                end_line: end_line,
+                policy_span: declaration.span,
+                policy_source: "{declaration.source}",
+                scope: declaration.scope,
+            })
+        }
+    }
+    if scopes.len() == 0 {
+        return
+    }
+    ^type_defs: [TTypeDef]{}
+    ^type_counts: [Int]{}
+    ^impls: [TImplDef]{}
+    ^impl_counts: [Int]{}
+    ^constants: [TConstantDef]{}
+    ^const_counts: [Int]{}
+    ^foreign: [SemaCheckedForeignFunction]{}
+    ^foreign_counts: [Int]{}
+    loop index in 0..<semantic_modules.len() {
+        type_counts.push(semantic_modules[index].declarations.type_defs.len())
+        compiler_transfer_rows<TTypeDef>(^type_defs, ^semantic_modules[index].declarations.type_defs)
+        impl_counts.push(semantic_modules[index].declarations.impls.len())
+        compiler_transfer_rows<TImplDef>(^impls, ^semantic_modules[index].declarations.impls)
+        const_counts.push(semantic_modules[index].declarations.constants.len())
+        compiler_transfer_rows<TConstantDef>(^constants, ^semantic_modules[index].declarations.constants)
+        foreign_counts.push(semantic_modules[index].foreign_functions.len())
+        compiler_transfer_rows<SemaCheckedForeignFunction>(^foreign, ^semantic_modules[index].foreign_functions)
+    }
+    reflection_count: type_reflections.len()
+    compiler_transfer_rows<TConstantDef>(^constants, ^type_reflections)
+    ^owned_functions: [FnBody]{}
+    compiler_transfer_rows<FnBody>(^owned_functions, ^functions)
+    empty_symbols: SymbolTable{ranges: [SymbolKeys]{}}
+    owned_symbols: symbols.move()
+    symbols = empty_symbols.move()
+    empty_interner: interner_empty()
+    owned_interner: interner.move()
+    interner = empty_interner.move()
+    sources: ir_source_texts(load.source_files)
+    ^analysis: ir_kept_checks_analyze(
+        ^^owned_functions,
+        decls,
+        ^^owned_symbols,
+        ^^owned_interner,
+        ^^type_defs,
+        impls,
+        ^^sources,
+        ^^constants,
+        ^^foreign,
+        ^^root_modules,
+        entry_key,
+        threads,
+    )
+    compiler_transfer_rows<FnBody>(^functions, ^analysis.functions)
+    symbols = analysis.symbols.move()
+    interner = analysis.interner.move()
+    jet_driver_policy_restore_tail<TConstantDef>(^analysis.constant_defs, ^type_reflections, reflection_count)
+    ^restore_index: semantic_modules.len() - 1
+    loop restore_index >= 0 {
+        jet_driver_policy_restore_tail<TTypeDef>(^analysis.type_defs, ^semantic_modules[restore_index].declarations.type_defs, type_counts[restore_index])
+        jet_driver_policy_restore_tail<TImplDef>(^impls, ^semantic_modules[restore_index].declarations.impls, impl_counts[restore_index])
+        jet_driver_policy_restore_tail<TConstantDef>(^analysis.constant_defs, ^semantic_modules[restore_index].declarations.constants, const_counts[restore_index])
+        jet_driver_policy_restore_tail<SemaCheckedForeignFunction>(^analysis.foreign, ^semantic_modules[restore_index].foreign_functions, foreign_counts[restore_index])
+        restore_index -= 1
+    }
+    loop check in analysis.checks {
+        matched: jet_driver_policy_checks_match_scope(scopes, check.source_file, check.line) ?? skip
+        source_text: sources_by_path.get(check.source_file) ?? ""
+        span: jet_driver_policy_checks_line_span(source_text, check.line)
+        load.diagnostics.push(jet_driver_policy_checks_diagnostic(check, matched, span))
+    }
+}
+
+// Finds the source text of `path` from `source_files`, falling back to `fallback`.
+jet_driver_policy_checks_source: fn(source_files: [SourceFile], path: String, fallback: String) -> String {
+    loop file in source_files {
+        if file.path == path { return "{file.source}" }
+    }
+    "{fallback}"
+}
+
+// Finds the innermost `#Policy(checks: .Forbid)` scope enclosing `(file, line)`.
+jet_driver_policy_checks_match_scope: fn(scopes: [JetDriverForbidChecksScope], file: String, line: Int) -> JetDriverForbidChecksScope? {
+    ^best: -1
+    ^best_width: -1
+    loop (index, scope) in scopes {
+        if scope.source_file != file { skip }
+        if scope.start_line > 0 && (line < scope.start_line || line > scope.end_line) { skip }
+        width: if scope.start_line == 0 { 1000000000 } else { scope.end_line - scope.start_line }
+        if best < 0 || width < best_width {
+            best = index
+            best_width = width
+        }
+    }
+    if best < 0 { return None }
+    found: scopes[best]
+    Val(JetDriverForbidChecksScope{
+        source_file: "{found.source_file}",
+        start_line: found.start_line,
+        end_line: found.end_line,
+        policy_span: found.policy_span,
+        policy_source: "{found.policy_source}",
+        scope: found.scope,
+    })
+}
+
+// Byte span covering the trimmed content of 1-based `line` in `source`.
+jet_driver_policy_checks_line_span: fn(source: String, line: Int) -> Span {
+    if line <= 0 { return Span{start: 0, end: 0} }
+    bytes: source.bytes()
+    ^current: 1
+    ^start: 0
+    ^pos: 0
+    loop pos < bytes.len() && current < line {
+        if (Int{bytes[pos]}) == 10 {
+            current += 1
+            start = pos + 1
+        }
+        pos += 1
+    }
+    if current != line || start >= bytes.len() { return Span{start: 0, end: 0} }
+    ^end: start
+    loop end < bytes.len() && (Int{bytes[end]}) != 10 && (Int{bytes[end]}) != 13 { end += 1 }
+    loop start < end && ((Int{bytes[start]}) == 32 || (Int{bytes[start]}) == 9) { start += 1 }
+    loop end > start && ((Int{bytes[end - 1]}) == 32 || (Int{bytes[end - 1]}) == 9) { end -= 1 }
+    Span{start: start, end: end}
+}
+
+// Registered E2128 diagnostic for a kept check inside `#Policy(checks: .Forbid)`.
+jet_driver_policy_checks_diagnostic: fn(check: IRKeptCheckRow, scope: JetDriverForbidChecksScope, span: Span) -> Diagnostic {
+    what: "Kept {check.kind} inside `#Policy(checks: .Forbid)` in `fn {check.function}`."
+    why: "{check.why}; `#Policy(checks: .Forbid)` makes each kept run-time check a compile error."
+    fix: "{check.fix}, or remove `#Policy(checks: .Forbid)` from this scope."
+    base: diagnostic_with_source_path(jet_driver_diagnostic("E2128", span, what, why, fix), check.source_file, 0)
+    if scope.policy_source == check.source_file && scope.policy_span.end > scope.policy_span.start {
+        return diagnostic_with_label(base, scope.policy_span, "`#Policy(checks: .Forbid)` declared here")
+    }
+    diagnostic_with_detail(base, " Policy: the {policy_scope_name(scope.scope)} rung sets `checks: .Forbid` in {scope.policy_source}")
+}
+
+jet_driver_policy_restore_tail: fn<T>(src: ^[T], dst: ^[T], count: Int) {
+    ^rev: [T]{}
+    loop _ in 0..<count {
+        item: src.pop() ?? break
+        rev.push(item)
+    }
+    loop rev.len() > 0 {
+        item: rev.pop() ?? break
+        dst.push(item)
+    }
+}

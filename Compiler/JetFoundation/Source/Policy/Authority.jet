@@ -194,7 +194,11 @@ authority_parse_right: fn(right: String) -> String? {
 // text as written, so `fs.Replace` or ` FS.Replace` is no spelling of `FS.Replace`
 // here either; the manifest and command-line readers canonicalize a row.
 authority_covers: fn(bound: String, right: String) -> Bool {
-    effect_scope_covers(bound, right)
+    if effect_scope_covers(bound, right) { return true }
+    if authority_package_ffi_as_root(right) == .Val(ffi_right) {
+        return effect_scope_covers(bound, ffi_right)
+    }
+    false
 }
 
 authority_covers_any: fn(bounds: [String], right: String) -> Bool {
@@ -206,10 +210,12 @@ authority_covers_any: fn(bounds: [String], right: String) -> Bool {
 
 // Whether a denial in `denied` refuses `right`: the covers rule, and a root's
 // `parent:` too (EffectScope.jet effect_denial_covers), so `deny: [Unsafe]`
-// refuses `FFI`.
+// refuses `FFI` and package FFI kinds (`python.FFI`, `python.FFI("ops")`).
 authority_denies_any: fn(denied: [String], right: String) -> Bool {
+    ffi_right: authority_package_ffi_as_root(right)
     loop bound in denied {
         if effect_denial_covers(bound, right) { return true }
+        if ffi_right == .Val(root_right) && effect_denial_covers(bound, root_right) { return true }
     }
     false
 }
@@ -355,7 +361,8 @@ authority_parse_rights: fn(names: [String]) -> [String] {
     ^out: [String]{}
     loop name in names {
         if authority_package_effect(name) {
-            out.push(name.trim())
+            scoped: effect_scope_split(name)
+            out.push(if scoped.scope == .Val(scope) { effect_scope_name(scoped.base, scope) } else { scoped.base.move() })
             skip
         }
         parsed: authority_parse_right(name) ?? skip
@@ -365,13 +372,32 @@ authority_parse_rights: fn(names: [String]) -> [String] {
 }
 
 // Whether `right` names a package effect root as a manifest writes one
-// (`ledger.Ledger`): a dependency's manifest name, then the PascalCase name of
-// an effect that dependency declares, with no case or scope. A first segment
-// that names a vocabulary root (`net.Connect`) keeps naming that root.
+// (`ledger.Ledger`) or a library-scoped package FFI kind (`python.FFI("ops")`):
+// a dependency's manifest name, then the PascalCase name of an effect that
+// dependency declares, with a quoted library scope allowed on `.FFI`. A first
+// segment that names a vocabulary root (`net.Connect`) keeps naming that root.
 authority_package_effect: fn(right: String) -> Bool {
-    split: right.trim().cut_last(".") ?? return false
+    scoped: effect_scope_split(right)
+    split: scoped.base.cut_last(".") ?? return false
     if split.before.contains(".") || authority_parse_root(split.before) != None { return false }
-    authority_identifier_from(split.before, 97, 122) && authority_identifier_from(split.after, 65, 90)
+    if !(authority_identifier_from(split.before, 97, 122) && authority_identifier_from(split.after, 65, 90)) {
+        return false
+    }
+    if scoped.scope == .Val(scope) {
+        return split.after == "FFI" && effect_scope_argument_valid(scope)
+    }
+    true
+}
+
+// When `right` is a package FFI kind (`python.FFI` or `python.FFI("ops")`),
+// returns the corresponding Prelude `FFI` spelling (`FFI` or `FFI("ops")`).
+authority_package_ffi_as_root: fn(right: String) -> String? {
+    if !authority_package_effect(right) { return None }
+    scoped: effect_scope_split(right)
+    split: scoped.base.cut_last(".") ?? return None
+    if split.after != "FFI" { return None }
+    if scoped.scope == .Val(scope) { return Val(effect_scope_name("FFI", scope)) }
+    Val("FFI")
 }
 
 // Whether `text` is an ASCII identifier whose first byte lies in

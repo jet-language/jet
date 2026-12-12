@@ -1,5 +1,5 @@
-// The environment that lets a `jet run` or `jet dev` program write its
-// production-failure receipt (Runtime ProductionReceipt.jet writes it on a
+// The private launch handoff that lets a `jet run` or `jet dev` program write
+// its production-failure receipt (Runtime ProductionReceipt.jet writes it on a
 // root stop). The program gets only the receipt directory
 // `.jet/reports/production-<id>` under the project root, the project-relative
 // entry, and digests of its source, closure, arguments and target, never a
@@ -10,17 +10,19 @@ use {
     cli_sys: core.sys
     production_crypto: core.crypto
     jet_backend.[x64_process_env]
+    jet_environment_names.[ENV_JET_LAUNCH_HANDOFF]
+    jet_foundation.[HandoffEntry, handoff_encode, handoff_merge]
     jet_pkg_model.[WorkspaceDeclarationCache]
     jetpack_foundation.[
-        JET_DEVELOPMENT_RECEIPT_CLOSURE_DIGEST_ENV,
-        JET_DEVELOPMENT_RECEIPT_DIRECTORY_ENV,
-        JET_DEVELOPMENT_RECEIPT_ENTRY_ENV,
-        JET_DEVELOPMENT_RECEIPT_INPUT_COUNT_DIGEST_ENV,
-        JET_DEVELOPMENT_RECEIPT_INPUT_COUNT_ENV,
-        JET_DEVELOPMENT_RECEIPT_INPUT_DIGEST_ENV,
-        JET_DEVELOPMENT_RECEIPT_SOURCE_DIGEST_ENV,
-        JET_DEVELOPMENT_RECEIPT_TARGET_DIGEST_ENV,
-        JET_DEVELOPMENT_RECEIPT_TARGET_ENV,
+        DEVELOPMENT_RECEIPT_CLOSURE_DIGEST_KEY,
+        DEVELOPMENT_RECEIPT_DIRECTORY_KEY,
+        DEVELOPMENT_RECEIPT_ENTRY_KEY,
+        DEVELOPMENT_RECEIPT_INPUT_COUNT_DIGEST_KEY,
+        DEVELOPMENT_RECEIPT_INPUT_COUNT_KEY,
+        DEVELOPMENT_RECEIPT_INPUT_DIGEST_KEY,
+        DEVELOPMENT_RECEIPT_SOURCE_DIGEST_KEY,
+        DEVELOPMENT_RECEIPT_TARGET_DIGEST_KEY,
+        DEVELOPMENT_RECEIPT_TARGET_KEY,
         PACKAGE_FILE,
         UNIFIED_LOCK_FILE,
     ]
@@ -34,7 +36,7 @@ JetCLIEnvVar: struct {
     value: String,
 }
 
-// The receipt variables of the program `file` run with `program_args`. The
+// The receipt handoff of the program `file` run with `program_args`. The
 // receipt's identity is its entry, source, closure, arguments and target, so
 // one failure of one run writes one receipt wherever it runs. `cache` is the
 // command's discovery cache: its walk climbs the directories the pinned
@@ -74,17 +76,18 @@ jet_cli_production_receipt_env: fn(cache: ^WorkspaceDeclarationCache, file: Stri
     short: String.from_bytes(id.bytes().slice(0, 16)) !! panic("jet_cli_production_receipt_env: a hex id is ASCII")
     base: if root.ends_with("/") { root.copy() } else { "{root}/" }
 
-    [JetCLIEnvVar]{
-        JetCLIEnvVar{name: JET_DEVELOPMENT_RECEIPT_DIRECTORY_ENV, value: "{base}.jet/reports/production-{short}"},
-        JetCLIEnvVar{name: JET_DEVELOPMENT_RECEIPT_ENTRY_ENV, value: entry},
-        JetCLIEnvVar{name: JET_DEVELOPMENT_RECEIPT_SOURCE_DIGEST_ENV, value: source_digest},
-        JetCLIEnvVar{name: JET_DEVELOPMENT_RECEIPT_CLOSURE_DIGEST_ENV, value: closure_digest},
-        JetCLIEnvVar{name: JET_DEVELOPMENT_RECEIPT_INPUT_DIGEST_ENV, value: input_digest},
-        JetCLIEnvVar{name: JET_DEVELOPMENT_RECEIPT_INPUT_COUNT_ENV, value: count},
-        JetCLIEnvVar{name: JET_DEVELOPMENT_RECEIPT_INPUT_COUNT_DIGEST_ENV, value: count_digest},
-        JetCLIEnvVar{name: JET_DEVELOPMENT_RECEIPT_TARGET_ENV, value: JET_CLI_PRODUCTION_TARGET},
-        JetCLIEnvVar{name: JET_DEVELOPMENT_RECEIPT_TARGET_DIGEST_ENV, value: target_digest},
-    }
+    payload: handoff_encode([HandoffEntry]{
+        HandoffEntry{key: DEVELOPMENT_RECEIPT_DIRECTORY_KEY, value: "{base}.jet/reports/production-{short}"},
+        HandoffEntry{key: DEVELOPMENT_RECEIPT_ENTRY_KEY, value: entry},
+        HandoffEntry{key: DEVELOPMENT_RECEIPT_SOURCE_DIGEST_KEY, value: source_digest},
+        HandoffEntry{key: DEVELOPMENT_RECEIPT_CLOSURE_DIGEST_KEY, value: closure_digest},
+        HandoffEntry{key: DEVELOPMENT_RECEIPT_INPUT_DIGEST_KEY, value: input_digest},
+        HandoffEntry{key: DEVELOPMENT_RECEIPT_INPUT_COUNT_KEY, value: count},
+        HandoffEntry{key: DEVELOPMENT_RECEIPT_INPUT_COUNT_DIGEST_KEY, value: count_digest},
+        HandoffEntry{key: DEVELOPMENT_RECEIPT_TARGET_KEY, value: JET_CLI_PRODUCTION_TARGET},
+        HandoffEntry{key: DEVELOPMENT_RECEIPT_TARGET_DIGEST_KEY, value: target_digest},
+    })
+    [JetCLIEnvVar]{JetCLIEnvVar{name: ENV_JET_LAUNCH_HANDOFF, value: payload}}
 }
 
 // `source_file` relative to `root`, else its file name.
@@ -119,11 +122,30 @@ jet_cli_production_project_input: fn(closure: ^[U8], package: String?, root: Str
     jet_driver_run_receipt_frame(^closure, jet_cli_source_hash(bytes).bytes())
 }
 
-// jet's environment rows with `vars` set over them.
+// Merges any multiple ENV_JET_LAUNCH_HANDOFF entries in `vars` into one entry.
+jet_cli_merge_launch_vars: fn(vars: [JetCLIEnvVar]) -> [JetCLIEnvVar] {
+    ^handoff: ""
+    ^merged: [JetCLIEnvVar]{}
+    loop variable in vars {
+        if variable.name == ENV_JET_LAUNCH_HANDOFF {
+            handoff = handoff_merge(handoff, variable.value)
+        } else {
+            merged.push(JetCLIEnvVar{name: "{variable.name}", value: "{variable.value}"})
+        }
+    }
+    if handoff != "" {
+        merged.push(JetCLIEnvVar{name: ENV_JET_LAUNCH_HANDOFF, value: handoff})
+    }
+    merged
+}
+
+// jet's environment rows with `vars` set over them (merging all private
+// launch-handoff contributions into one JET_LAUNCH_HANDOFF entry).
 jet_cli_launch_env: fn(vars: [JetCLIEnvVar]) -> [String]? {
     if vars.len() == 0 { return None }
-    ^prefixes: [String]{}
-    loop variable in vars { prefixes.push("{variable.name}=") }
+    merged: jet_cli_merge_launch_vars(vars)
+    ^prefixes: [String]{"{ENV_JET_LAUNCH_HANDOFF}="}
+    loop variable in merged { prefixes.push("{variable.name}=") }
     ^rows: [String]{}
     loop row in x64_process_env() {
         overridden: loop prefix in prefixes {
@@ -133,6 +155,6 @@ jet_cli_launch_env: fn(vars: [JetCLIEnvVar]) -> [String]? {
         } ?? false
         if !overridden { rows.push(row.copy()) }
     }
-    loop variable in vars { rows.push("{variable.name}={variable.value}") }
+    loop variable in merged { rows.push("{variable.name}={variable.value}") }
     Val(rows)
 }

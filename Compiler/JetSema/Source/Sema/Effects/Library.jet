@@ -48,6 +48,11 @@ use jet_foundation.[
     authority_is_deny_only,
     diagnostic_with_rights,
     effect_access_parse,
+    effect_scope_argument_valid,
+    effect_scope_base,
+    effect_scope_is_scoped,
+    effect_scope_name,
+    effect_scope_split,
     effect_value_base,
     effect_value_fields,
     effect_value_is_valued,
@@ -432,7 +437,7 @@ sema_library_effect_collect: fn(type_delta: ^[InternerDelta], tables: ASTTables,
 // The resolved EffectAccess of a library effect token (`pkg/Name`, `pkg/Name.Case`,
 // or valued `pkg/Name{...}`), or None when `name` matches no library effect.
 sema_library_effect_access: fn(effects: [SemaLibraryEffect], name: String) -> EffectAccess? {
-    base: effect_value_base(name)
+    base: effect_scope_base(effect_value_base(name))
     loop declared in effects {
         token: if declared.canonical_token != "" { declared.canonical_token.copy() } else { "{declared.package_identity}/{declared.name}" }
         if base == token || base == declared.name { return Val(declared.access) }
@@ -695,20 +700,51 @@ sema_library_effect_view: fn(ast_names: NameTable, effects: [SemaLibraryEffect],
     names
 }
 
+// Whether `name` is a kind of the Prelude `FFI` root (including scoped
+// instances such as `python.FFI("ops")`).
+sema_library_effect_is_ffi: fn(name: SemaLibraryEffectName) -> Bool {
+    loop ancestor in name.ancestors {
+        if effect_scope_base(ancestor) == "FFI" { return true }
+    }
+    false
+}
+
 // The library effect a written name stands for, or None when `written`
-// names no library effect this module sees or a value it can't hold
-// (sema_library_effect_value_problem). A value's token gives its fields in
-// declaration order, so two spellings of one value name one effect.
+// names no library effect this module sees or a value/scope it can't hold
+// (sema_library_effect_value_problem). A library-scoped FFI kind
+// (`python.FFI("ops")`) resolves through its bare effect and preserves its
+// library scope on `written`, `token`, `kernel`, and `ancestors`. A value's
+// token gives its fields in declaration order, so two spellings of one value
+// name one effect.
 sema_library_effect_find: fn(view: [SemaLibraryEffectName], written: String) -> SemaLibraryEffectName? {
+    loop name in view {
+        if name.written == written { return Val(name.copy()) }
+    }
+    scoped: effect_scope_split(written)
+    if scoped.scope == .Val(scope) {
+        if !effect_scope_argument_valid(scope) { return None }
+        loop name in view {
+            if name.written != scoped.base || !sema_library_effect_is_ffi(name) { skip }
+            ^found: name.copy()
+            found.written = effect_scope_name(name.written, scope)
+            found.token = effect_scope_name(name.token, scope)
+            found.kernel = [loop entry in name.kernel { if entry == "FFI" { effect_scope_name("FFI", scope) } else { "{entry}" } }]
+            found.ancestors = [loop entry in name.ancestors { if entry == "FFI" || entry.contains("/") { effect_scope_name(entry, scope) } else { "{entry}" } }]
+            return Val(found)
+        }
+        return None
+    }
     base: effect_value_base(written)
+    if base == written { return None }
     loop name in view {
         if name.written != base { skip }
-        if base == written { return Val(name.copy()) }
-        value: sema_library_effect_value(name.fields, written) ?? return None
-        ^found: name.copy()
-        found.written = written.copy()
-        found.token = "{name.token}{value}"
-        return Val(found)
+        if sema_library_effect_value(name.fields, written) == .Val(value) {
+            ^found: name.copy()
+            found.written = "{written}"
+            found.token = "{name.token}{value}"
+            return Val(found)
+        }
+        return None
     }
     None
 }
@@ -825,6 +861,63 @@ sema_library_effect_reach_diagnostic: fn(node: SemaEffectNode, over: [String]) -
     span: node.row_span.copy() ?? node.name_span
     diagnostic: sema_error("E0756", span, "`{node.name}` uses `{over_list}`, which `{effects}` doesn't list", "a row that names the library effect `{effects}` may do what the `#FX(…)` above it lists, here {stands}; `{over_list}` is not among them", "add `{over_list}` to the `#FX(…)` above `{effects}`, add it to `{node.name}`'s row, or stop using it in `{node.name}`")
     diagnostic_with_rights(diagnostic, "invocation", [String]{node.name.copy()}, [String]{}, None)
+}
+
+// Whether every uncovered kernel effect in `over` is a library-scope mismatch
+// on a scoped FFI library row of `node` (e.g. `-[python.FFI("ops")]>` reaching
+// `FFI("numpy")` or bare `FFI`).
+sema_library_effect_is_scope_mismatch: fn(node: SemaEffectNode, over: [String]) -> Bool {
+    rare: node.rare ?? return false
+    if over.len() == 0 { return false }
+    ^has_scoped_ffi: false
+    loop row in rare.library_rows {
+        if sema_library_effect_is_ffi(row) && effect_scope_is_scoped(row.written) {
+            has_scoped_ffi = true
+            break
+        }
+    }
+    if !has_scoped_ffi { return false }
+    loop name in over {
+        if effect_scope_base(name) != "FFI" { return false }
+    }
+    true
+}
+
+// `e0740`: a function whose row names a library-scoped FFI kind
+// (`python.FFI("ops")`) reaches another library key or bare FFI.
+sema_library_effect_scope_bound_diagnostic: fn(node: SemaEffectNode, over: [String]) -> Diagnostic {
+    ^declared_names: [String]{}
+    ^bare_ffi: "FFI"
+    ^over_names: [String]{}
+    if node.rare == .Val(rare) {
+        loop row in rare.library_rows {
+            sema_effect_set_add(^declared_names, row.written)
+            if bare_ffi == "FFI" && sema_library_effect_is_ffi(row) && effect_scope_is_scoped(row.written) {
+                bare_ffi = effect_scope_base(row.written)
+            }
+        }
+        loop written in rare.written_declared { sema_effect_set_add(^declared_names, written) }
+        loop name in over {
+            want_scope: effect_scope_split(name).scope
+            ^spelled: "{name}"
+            loop reached in rare.library_reached {
+                if !sema_library_effect_is_ffi(reached) { skip }
+                if effect_scope_split(reached.written).scope == want_scope {
+                    spelled = "{reached.written}"
+                    break
+                }
+            }
+            sema_effect_set_add(^over_names, spelled)
+        }
+    } else {
+        loop name in over { sema_effect_set_add(^over_names, name) }
+    }
+    over_names.sort()
+    over_list: sema_effect_show(over_names)
+    declared_list: sema_effect_show(declared_names)
+    span: node.row_span ?? node.name_span
+    diagnostic: sema_error("E0740", span, "`{node.name}` uses the effect `{over_list}`, which its signature doesn't allow", "the signature declares `-[{declared_list}]>`, so the body may only use those; `{over_list}` is outside that set", "add `{over_list}` to `{node.name}`'s row, write `{bare_ffi}` to allow every library, or stop using it in `{node.name}`")
+    diagnostic_with_rights(diagnostic, "invocation", [String]{"{node.name}"}, [String]{}, None)
 }
 
 // `e0757`: a `!` entry in the `#FX(…)` above a library effect.
@@ -952,13 +1045,20 @@ sema_library_effect_reach: fn(nodes: [SemaEffectNode], callers: [[Int]], inputs:
                 any_trait = true
             }
         }
+        loop call in rare.callback_library_calls {
+            sema_library_effect_ancestry_add(^ancestry, call.token, call.ancestors)
+            if call.is_trait {
+                ^_: name_intern(^trait_tokens, call.token)
+                any_trait = true
+            }
+        }
         loop direct in rare.direct_library {
             ^_: name_intern(^trait_tokens, direct.name)
             any_trait = true
         }
     }
     any_row: loop node in nodes {
-        if node.rare == .Val(rare) && rare.library_rows.len() > 0 {
+        if node.rare == .Val(rare) && (rare.library_rows.len() > 0 || rare.callback_library_calls.len() > 0) {
             break true
         }
     } ?? false
@@ -976,6 +1076,9 @@ sema_library_effect_reach: fn(nodes: [SemaEffectNode], callers: [[Int]], inputs:
         rare: node.rare ?? skip
         loop row in rare.library_rows {
             sema_library_effect_seed_one(^reached[index], ^pending, index, row.token, row.ancestors, row.is_trait)
+        }
+        loop call in rare.callback_library_calls {
+            sema_library_effect_seed_one(^reached[index], ^pending, index, call.token, call.ancestors, call.is_trait)
         }
         loop direct in rare.direct_library {
             if name_column_get(ancestry.keys, ancestry.rows, direct.name) == .Val(row) {
@@ -1093,9 +1196,10 @@ sema_library_effect_check_denials: fn(node: SemaEffectNode, reached: [String], s
                 break
             }
             hit: if {
-                token.starts_with("{denied.token}.") || token.starts_with("{denied.token}{{") -> "{denied.written}{token.slice(denied.token.len(), token.len())}"
+                token.starts_with("{denied.token}.") || token.starts_with("{denied.token}{{") || token.starts_with("{denied.token}(") -> "{denied.written}{token.slice(denied.token.len(), token.len())}"
                 denied.token.starts_with("{token}.") -> denied.written.slice(0, denied.written.len() - (denied.token.len() - token.len()))
                 denied.token.starts_with("{token}{{") -> effect_value_base(denied.written)
+                denied.token.starts_with("{token}(") -> effect_scope_base(denied.written)
                 else -> skip
             }
             diagnostics.push(sema_library_effect_denial_diagnostic(node.name, denial.span, hit, denied.written))
@@ -1133,23 +1237,26 @@ sema_library_effect_check_kinds: fn(node: SemaEffectNode, reach: SemaLibraryEffe
     ^roots: [String]{}
     loop row in rare.library_rows {
         sema_effect_set_add(^named, row.token)
+        sema_effect_set_add(^named, effect_scope_base(row.token))
         // A value's other values are sema_library_effect_check_values's.
-        sema_effect_set_add(^own, effect_value_base(row.token))
+        sema_effect_set_add(^own, effect_scope_base(effect_value_base(row.token)))
         loop ancestor in row.ancestors {
-            sema_effect_set_add(^own, ancestor)
-            if !ancestor.contains("/") { sema_effect_set_add(^roots, ancestor) }
+            base_ancestor: effect_scope_base(ancestor)
+            sema_effect_set_add(^own, base_ancestor)
+            if !base_ancestor.contains("/") { sema_effect_set_add(^roots, base_ancestor) }
         }
     }
     if roots.len() == 0 {
         return
     }
     loop token in reached {
-        if !token.contains("/") || own.contains(effect_value_base(token)) { skip }
+        base_token: effect_scope_base(effect_value_base(token))
+        if !token.contains("/") || own.contains(base_token) { skip }
         ancestry_row: name_column_get(reach.ancestry.keys, reach.ancestry.rows, token) ?? skip
         ancestors: reach.ancestry.lists[ancestry_row]
         if ancestors.len() == 0 { skip }
-        root: ancestors[ancestors.len() - 1]
-        if root.contains("/") || !roots.contains(root) || ancestors.any(fn(ancestor) { named.contains(ancestor) }) {
+        root: effect_scope_base(ancestors[ancestors.len() - 1])
+        if root.contains("/") || !roots.contains(root) || ancestors.any(fn(ancestor) { named.contains(ancestor) || named.contains(effect_scope_base(ancestor)) }) {
             skip
         }
         written_root: loop bound in rare.written_declared {
@@ -1160,12 +1267,13 @@ sema_library_effect_check_kinds: fn(node: SemaEffectNode, reach: SemaLibraryEffe
         if written_root { skip }
         kinds: [loop row in rare.library_rows { row.written.copy() }]
         shown: sema_effect_show(kinds)
-        parts: effect_value_base(token).split("/").to_list()
+        parts: base_token.split("/").to_list()
         leaf: parts[parts.len() - 1]
         // A package declares one effect per name, so a kind named like one of
         // the row's kinds is another package's.
         clash: loop written in kinds {
-            if written == leaf || written.ends_with(".{leaf}") {
+            base_written: effect_scope_base(written)
+            if base_written == leaf || base_written.ends_with(".{leaf}") {
                 break true
             }
         } ?? false

@@ -331,11 +331,14 @@ KitProcessInput: struct {
 // A step's terminal. A 0x0 size leaves the terminal's size unset. Events run
 // in time order, each `at` nanoseconds after spawn; `clock` is when the
 // latest send or close runs, which the next `after` delay counts from.
+// When `stdin_null` is true (`pty: stdout,stderr` with `stdin: null`), stdout
+// and stderr share the terminal while stdin is attached to `/dev/null`.
 KitTerminal: struct {
     rows: Int,
     cols: Int,
     events: [KitTerminalEvent]{[KitTerminalEvent]{}},
     clock: Int{0},
+    stdin_null: Bool{false},
 }
 
 // One scheduled terminal input: "send" types `text`, "close" types the
@@ -711,6 +714,9 @@ kit_steps_execute: fn(original_context: KitStepCtx, hooks: KitStepHooks) -> KitO
             skip
         }
         ^step: kit_steps_resolve_step(original, context, state) ?? return kit_steps_finish(state, kit_expect_verdict("ERROR", "undefined capture or unavailable tool token"))
+        if step.terminal == .Val(term) && term.stdin_null && step.stdin != "null" {
+            return kit_steps_finish(state, kit_expect_verdict("REFUSED", "pty-stdio"))
+        }
         if step.refused_capability != "" {
             return kit_steps_finish(state, kit_expect_verdict("REFUSED", step.refused_capability))
         }

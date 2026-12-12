@@ -2650,34 +2650,29 @@ sema_ownership_view_source_projection: fn(projection: SemaOwnershipProjection) -
     }
 }
 
-sema_ownership_view_source_for_place: fn(place: SemaOwnershipPlace, receiver_key: String, parameter_keys: [String], scopes: SemaScopeTable) -> ViewSourcePath? {
-    loop binding_index in 0..<scopes.bindings.len() {
-        if scopes.bindings[binding_index].symbol.id == place.root_id {
-            root_key: scopes.bindings[binding_index].key
-            ^source: ViewSource?{None}
-            if {
-                receiver_key != "" && receiver_key == root_key -> {
-                    source = Val(ViewSource.Receiver)
-                }
-                else -> {
-                    loop (parameter_index, parameter_key) in parameter_keys {
-                        if parameter_key == root_key {
-                            source = Val(ViewSource.Parameter{index: parameter_index})
-                            break
-                        }
-                    }
+sema_ownership_view_source_for_place: fn(place: SemaOwnershipPlace, receiver_id: SymbolID, parameter_ids: [SymbolID]) -> ViewSourcePath? {
+    if symbol_is_none(place.root_id) { return None }
+    ^source: ViewSource?{None}
+    if {
+        !symbol_is_none(receiver_id) && receiver_id == place.root_id -> {
+            source = Val(ViewSource.Receiver)
+        }
+        else -> {
+            loop (parameter_index, parameter_id) in parameter_ids {
+                if parameter_id == place.root_id {
+                    source = Val(ViewSource.Parameter{index: parameter_index})
+                    break
                 }
             }
-            actual_source: source ?? return None
-            if place.typed_projections.len() != place.projections.len() { return None }
-            projections: [loop projection in place.typed_projections {
-                converted: sema_ownership_view_source_projection(projection) ?? return None
-                converted
-            }]
-            return Val(ViewSourcePath{source: actual_source, projections: projections})
         }
     }
-    None
+    actual_source: source ?? return None
+    if place.typed_projections.len() != place.projections.len() { return None }
+    projections: [loop projection in place.typed_projections {
+        converted: sema_ownership_view_source_projection(projection) ?? return None
+        converted
+    }]
+    Val(ViewSourcePath{source: actual_source, projections: projections})
 }
 
 sema_ownership_view_source_equal: fn(left: ViewSource, right: ViewSource) -> Bool {
@@ -2796,12 +2791,12 @@ sema_ownership_diag_view_return_access: fn(span: Span) -> Diagnostic {
     sema_error("E2305", span, "returned view paths disagree about read or write access", "one public output slot cannot sometimes be a read view and sometimes be an exclusive write view", "return the same view access on every path")
 }
 
-sema_ownership_record_view_return: fn(state: SemaOwnershipState, place: SemaOwnershipPlace, access: AccessConvention, output_path: [String], receiver_key: String, parameter_keys: [String], scopes: SemaScopeTable, provenance: ^ViewProvenanceMap, span: Span, diagnostics: ^[Diagnostic]) -> Bool {
+sema_ownership_record_view_return: fn(state: SemaOwnershipState, place: SemaOwnershipPlace, access: AccessConvention, output_path: [String], receiver_id: SymbolID, parameter_ids: [SymbolID], scopes: SemaScopeTable, provenance: ^ViewProvenanceMap, span: Span, diagnostics: ^[Diagnostic]) -> Bool {
     if sema_ownership_place_has_fresh_projection(place) {
         diagnostics.push(sema_ownership_diag_view_return_boundary(span))
         return false
     }
-    source_path: sema_ownership_view_source_for_place(place, receiver_key, parameter_keys, scopes) ?? {
+    source_path: sema_ownership_view_source_for_place(place, receiver_id, parameter_ids) ?? {
         diagnostics.push(sema_ownership_diag_view_return_owner(place, span, output_path.len() > 0))
         return false
     }
@@ -2837,13 +2832,13 @@ sema_ownership_record_view_return: fn(state: SemaOwnershipState, place: SemaOwne
     true
 }
 
-sema_ownership_record_view_returns: fn(state: SemaOwnershipState, places: [SemaOwnershipPlace], access: AccessConvention, output_path: [String], receiver_key: String, parameter_keys: [String], scopes: SemaScopeTable, provenance: ^ViewProvenanceMap, span: Span, diagnostics: ^[Diagnostic]) -> Bool {
+sema_ownership_record_view_returns: fn(state: SemaOwnershipState, places: [SemaOwnershipPlace], access: AccessConvention, output_path: [String], receiver_id: SymbolID, parameter_ids: [SymbolID], scopes: SemaScopeTable, provenance: ^ViewProvenanceMap, span: Span, diagnostics: ^[Diagnostic]) -> Bool {
     if places.len() == 0 {
         diagnostics.push(sema_ownership_diag_view_return_boundary(span))
         return false
     }
     loop place in places {
-        if sema_ownership_view_source_for_place(place, receiver_key, parameter_keys, scopes) == None {
+        if sema_ownership_view_source_for_place(place, receiver_id, parameter_ids) == None {
             if {
                 sema_ownership_place_has_fresh_projection(place) -> {
                     diagnostics.push(sema_ownership_diag_view_return_boundary(span))
@@ -2863,7 +2858,7 @@ sema_ownership_record_view_returns: fn(state: SemaOwnershipState, places: [SemaO
         }
     }
     loop place in places {
-        if !sema_ownership_record_view_return(state, place, access, output_path, receiver_key, parameter_keys, scopes, ^provenance, span, ^diagnostics) {
+        if !sema_ownership_record_view_return(state, place, access, output_path, receiver_id, parameter_ids, scopes, ^provenance, span, ^diagnostics) {
             return false
         }
     }
@@ -10125,9 +10120,9 @@ sema_ownership_carries_lending_view: fn(type_table: Interner, type_delta: ^[Inte
 // iteration or callback scope, if it carries one: such a value is refused
 // (sema_ownership_report_lending_view_escape), so a store of it keeps no views.
 sema_ownership_lending_view_escape_index: fn(type_table: Interner, type_delta: ^[InternerDelta], ast_names: NameTable, tables: ASTTables, expr: ExprNode, check: SemaBodyCheck) -> Int? {
-    loop key in check.context.lending_view_parameter_keys {
+    loop id in check.context.lending_view_parameter_ids {
         loop binding_index in 0..<check.scopes.bindings.len() {
-            if check.scopes.bindings[binding_index].key != key { skip }
+            if check.scopes.bindings[binding_index].symbol.id != id { skip }
             if !sema_ownership_carries_lending_view(type_table, ^type_delta, ast_names, tables, check.tables_own, expr, check.scopes.bindings[binding_index].symbol.name) { break }
             return binding_index
         }

@@ -4,9 +4,9 @@
 // fixtures"): non-string keys, tags, bytes, numbers and enum variants, format
 // by format. Each format's typed decode is also checked against decoding its
 // own Dyn tree, and each streaming or selective reader against the full
-// decode, a malformed input and a limit included.
+// decode, malformed, truncated and limit cases included.
 use {
-    core.encoding.[DataEvent, Dyn, Encode, EncodingError, EncodingLimits, bytes_to_hex, hex_to_bytes]
+    core.encoding.[DataEvent, Dyn, Encode, EncodingError, EncodingErrorKind, EncodingLimits, bytes_to_hex, hex_to_bytes]
     beve: core.encoding.beve
     bson: core.encoding.bson
     cbor: core.encoding.cbor
@@ -46,6 +46,11 @@ Small: struct {
 }
 
 #Codable
+Signed64: struct {
+    a: I64,
+}
+
+#Codable
 Packet: struct {
     raw: [U8],
 }
@@ -55,16 +60,17 @@ Identified: struct {
     id: plist.PlistUID,
 }
 
-// Wire bytes served at most three at a time, so a streaming reader crosses
-// its buffer boundaries.
+// Wire bytes served at most `step` bytes at a time, so a streaming reader
+// crosses its buffer boundaries and splits tokens at every byte when step == 1.
 Chunks: struct {
     data: [U8],
     at: Int,
+    step: Int,
 
     impl Reader {
         read_bytes: fn(^self, limit: Int) -> [U8] IOError! {
             ^end: self.data.len()
-            if end > self.at + 3 { end = self.at + 3 }
+            if end > self.at + self.step { end = self.at + self.step }
             if end > self.at + limit { end = self.at + limit }
             ^out: [U8]{}
             loop i in self.at..<end { out.push(self.data[i]) }
@@ -77,6 +83,18 @@ Chunks: struct {
             buffer.extend(chunk.copy())
             Ok(chunk.len())
         }
+    }
+}
+
+ByteSink: struct {
+    data: [U8],
+
+    impl Writer {
+        write_bytes: fn(^self, bytes: [U8]) IOError! {
+            loop b in bytes { self.data.push(b) }
+        }
+
+        flush: fn(^self) IOError! {}
     }
 }
 
@@ -128,14 +146,77 @@ same: fn(first: String, second: String) -> String {
     if first == second { "same {first}" } else { "DIFFERENT {first} / {second}" }
 }
 
-// Where an error stops a read: its kind and position, which a reader and the
-// full decode share; their messages word the same fault each in their own way.
-stop: fn(err: EncodingError) -> String {
-    "{err.kind:Debug} at byte {err.byte_offset}, line {err.line ?? 0}, column {err.column ?? 0}"
+// Full error projection for text formats: kind, byte, line, column, path and reason.
+stop: fn(failure: EncodingError) -> String {
+    "{failure.kind:Debug} at byte {failure.byte_offset}, line {failure.line ?? 0}, column {failure.column ?? 0}, path {failure.path}: {failure.reason}"
 }
 
-json_events: fn(text: String) -> String {
-    ^reader: json.reader(Chunks{data: text.bytes(), at: 0}) !! return stop(err)
+// Full error projection for binary formats without line/column coordinates.
+bin_stop: fn(failure: EncodingError) -> String {
+    "{failure.kind:Debug} at byte {failure.byte_offset}, path {failure.path}: {failure.reason}"
+}
+
+// Structural stop coordinate comparison for JSON where reader paths use `$[...]`
+// and full-parse paths use RFC 6901 `/...`. Full paths and reasons are still
+// printed explicitly so nothing is hidden.
+norm_json_path: fn(path: String) -> String {
+    if path == "$" || path == "/" || path == "" { return "/" }
+    if path.starts_with("/") { return path.copy() }
+    ^out: ""
+    ^i: 0
+    bytes: path.bytes()
+    if bytes.len() > 0 && bytes[0] == (U8{36}) { i = 1 }
+    loop i < bytes.len() {
+        if bytes[i] == (U8{91}) {
+            i += 1
+            if i < bytes.len() && bytes[i] == (U8{34}) {
+                i += 1
+                start: i
+                loop i < bytes.len() && bytes[i] != (U8{34}) { i += 1 }
+                seg: String.from_bytes(bytes.slice(start, i)) !! ""
+                out = "{out}/{seg}"
+                if i < bytes.len() { i += 1 }
+            } else {
+                start: i
+                loop i < bytes.len() && bytes[i] != (U8{93}) { i += 1 }
+                seg: String.from_bytes(bytes.slice(start, i)) !! ""
+                out = "{out}/{seg}"
+            }
+            if i < bytes.len() && bytes[i] == (U8{93}) { i += 1 }
+        } else {
+            i += 1
+        }
+    }
+    if out == "" { "/" } else { out }
+}
+
+json_stop_key: fn(failure: EncodingError) -> String {
+    "{failure.kind:Debug} at byte {failure.byte_offset}, line {failure.line ?? 0}, column {failure.column ?? 0}, loc {norm_json_path(failure.path)}"
+}
+
+json_reader_err: fn(text: String, limits: EncodingLimits) -> EncodingError? {
+    ^reader: json.reader(Chunks{data: text.bytes(), at: 0, step: 1}, limits) !! return Val(err)
+    loop {
+        next: reader.next() !! return Val(err)
+        _: next ?? return None
+    }
+}
+
+json_stop_parity: fn(text: String, limits: EncodingLimits) -> String {
+    r_err: json_reader_err(text, limits)
+    p_err: if json.parse(text, limits) == {
+        .Ok(_) -> EncodingError?{None}
+        .Err(err) -> Val(err)
+    }
+    if r_err == .Val(re) && p_err == .Val(pe) {
+        coords: same(json_stop_key(re), json_stop_key(pe))
+        return "{coords} | reader [{re.path}: {re.reason}] | parse [{pe.path}: {pe.reason}]"
+    }
+    "DIFFERENT reader={r_err:Debug} / parse={p_err:Debug}"
+}
+
+json_events: fn(text: String, step: Int) -> String {
+    ^reader: json.reader(Chunks{data: text.bytes(), at: 0, step: step}) !! return stop(err)
     ^events: [DataEvent]{}
     loop {
         event: reader.next() !! return stop(err)
@@ -144,19 +225,15 @@ json_events: fn(text: String) -> String {
     "{events:Debug}"
 }
 
-json_reader_stop: fn(text: String, limits: EncodingLimits) -> String {
-    ^reader: json.reader(Chunks{data: text.bytes(), at: 0}, limits) !! return stop(err)
+json_pipe: fn(text: String, step: Int) -> String {
+    ^reader: json.reader(Chunks{data: text.bytes(), at: 0, step: step}) !! return stop(err)
+    ^writer: json.writer(ByteSink{data: [U8]{}}) !! return stop(err)
     loop {
         event: reader.next() !! return stop(err)
-        _: event ?? return "no error"
+        writer.write(event ?? break) !! return stop(err)
     }
-}
-
-json_parse_stop: fn(text: String, limits: EncodingLimits) -> String {
-    if json.parse(text, limits) == {
-        .Ok(_) -> "no error",
-        .Err(err) -> stop(err)
-    }
+    writer.finish() !! return stop(err)
+    String.from_bytes(writer.output.output.data) !! "bad-utf8"
 }
 
 json_rows: fn() {
@@ -172,33 +249,125 @@ json_rows: fn() {
     typed: if json.decode<Record>(text) == { .Ok(back) -> text_of(back), .Err(errors) -> refused(errors) }
     from_tree: if (json.parse(text) !! panic("json")).decode<Record>() == { .Ok(back) -> text_of(back), .Err(errors) -> refused(errors) }
     row("JSON", "typed equals tree", same(typed, from_tree))
-    plain: "{{\"tags\":[\"a\",true,null],\"name\":\"n\",\"nested\":{{\"k\":[]}}}}"
-    row("JSON", "reader equals parse", same(json_events(plain), "{json.events(json.parse(plain) !! panic("json")):Debug}"))
+    // Full JSON event parity including small ints, fractions, exponents, -0,
+    // -0.0, 2^64+1, 1e400 and 1e-4000 split at every byte boundary (step=1).
+    rich: "{{\"nums\":[2,1.50,0.1,1e2,1E+2,-0,-0.0,18446744073709551617,1e400,1e-4000],\"tags\":[\"a\",true,null],\"nested\":{{\"k\":[]}}}}"
+    row("JSON", "reader equals parse", same(json_events(rich, 1), "{json.events(json.parse(rich) !! panic("json")):Debug}"))
+    row("JSON", "reader to writer pipe", same(json_pipe(rich, 1), rich))
+    // Ordinary JSON writer rejects invalid caller-built Number with zero bytes
+    // emitted for the rejected event and latches its terminal error.
+    ^bad_w: json.writer(ByteSink{data: [U8]{}}) !! panic("writer")
+    bad_w.write(DataEvent.ArrayStart) !! panic("start")
+    bad_w.write(DataEvent.Number("1")) !! panic("first")
+    before_bad: bad_w.output.output.data.len()
+    bad_outcome: if bad_w.write(DataEvent.Number("01")) == {
+        .Ok(_) -> "accepted"
+        .Err(first) -> {
+            sticky: if bad_w.write(DataEvent.Int(2)) == { .Ok(_) -> false, .Err(second) -> second == first }
+            "{first.kind:Debug} wrote={bad_w.output.output.data.len() - before_bad} sticky={sticky}"
+        }
+    }
+    row("JSON", "writer invalid number", bad_outcome)
+    ^canon_w: json.writer(ByteSink{data: [U8]{}}, canonical: true) !! panic("canon writer")
+    canon_outcome: if canon_w.write(DataEvent.Number("1.50")) == {
+        .Ok(_) -> "accepted"
+        .Err(err) -> "{err.kind:Debug} wrote={canon_w.output.output.data.len()}"
+    }
+    row("JSON", "canonical writer refuses Number", canon_outcome)
+    // Duplicate-permitting reader and parser preserve numeric spellings.
+    dups: "{{\"k\":1.50,\"k\":1e400}}"
+    ^dup_r: json.reader_allow_duplicates(Chunks{data: dups.bytes(), at: 0, step: 1}) !! panic("dup reader")
+    ^dup_events: [DataEvent]{}
+    loop { dup_events.push((dup_r.next() !! panic("{err}")) ?? break) }
+    dup_parsed: json.to_string(json.parse_allow_duplicates(dups) !! panic("dup parse")) !! panic("dup render")
+    row("JSON", "duplicate-permitting numbers", "reader={dup_events:Debug} | parse={dup_parsed}")
+    // Selective routes preserve exact numeric spellings.
+    sel_doc: json.parse("{{\"keep\":1.50,\"wide\":1e400,\"drop\":\"x\"}}") !! panic("sel")
+    sel_via_tree: json.to_string(json.select(sel_doc, [String]{"keep", "wide"}) !! panic("select")) !! panic("render")
+    sel_direct: json.to_string_selected(sel_doc, [String]{"keep", "wide"}) !! panic("select direct")
+    row("JSON", "select exact numbers", same(sel_direct, sel_via_tree))
     safe: EncodingLimits.safe()
-    bad: "{{\"count\":2,\"tags\":[1,]}}"
-    row("JSON", "malformed", same(json_reader_stop(bad, safe), json_parse_stop(bad, safe)))
-    row("JSON", "malformed projection", if json.decode<Small>(bad) == { .Ok(back) -> text_of(back), .Err(errors) -> refused(errors) })
+    bad_val: "{{\"count\":2,\"tags\":x}}"
+    row("JSON", "malformed", json_stop_parity(bad_val, safe))
+    bad_trailing: "{{\"count\":2,\"tags\":[1,]}}"
+    row("JSON", "malformed projection", if json.decode<Small>(bad_trailing) == { .Ok(back) -> text_of(back), .Err(errors) -> refused(errors) })
+    trunc: "{{\"count\":2,\"tags\":"
+    row("JSON", "truncated", json_stop_parity(trunc, safe))
     ^tight: EncodingLimits.safe()
     tight.max_depth = 2
-    row("JSON", "limit", same(json_reader_stop("[[[1]]]", tight), json_parse_stop("[[[1]]]", tight)))
+    row("JSON", "limit", json_stop_parity("[[[1]]]", tight))
 }
 
 jsonc_rows: fn() {
     row("JSONC", "key", if jsonc.parse("{{1:2}}") == { .Ok(parsed) -> shape(parsed), .Err(err) -> "{err:Debug}" })
+    row("JSONC", "numbers", if jsonc.parse("/* keep */ [1.50, 1e400, -0.0]") == { .Ok(parsed) -> shape(parsed), .Err(err) -> "{err:Debug}" })
     text: "// note\n{{\"count\": 2, /* kept */ \"name\": \"n\"}}"
     typed: if jsonc.decode<Record>(text) == { .Ok(back) -> text_of(back), .Err(errors) -> refused(errors) }
     from_tree: if (jsonc.parse(text) !! panic("jsonc")).decode<Record>() == { .Ok(back) -> text_of(back), .Err(errors) -> refused(errors) }
     row("JSONC", "typed equals tree", same(typed, from_tree))
+    row("JSONC", "malformed", if jsonc.parse("[1,]") == { .Ok(_) -> "no error", .Err(err) -> stop(err) })
+    row("JSONC", "truncated", if jsonc.parse("[1") == { .Ok(_) -> "no error", .Err(err) -> stop(err) })
+    ^tight: EncodingLimits.safe()
+    tight.max_depth = 2
+    row("JSONC", "limit", if jsonc.parse("[[[1]]]", tight) == { .Ok(_) -> "no error", .Err(err) -> stop(err) })
+}
+
+jsonl_reader_stop: fn(lines: String, limits: EncodingLimits) -> String {
+    ^reader: jsonl.reader(Chunks{data: lines.bytes(), at: 0, step: 1}, limits) !! return stop(err)
+    loop {
+        next: reader.next() !! return stop(err)
+        _: next ?? return "no error"
+    }
+}
+
+jsonl_reader_err: fn(lines: String, limits: EncodingLimits) -> EncodingError? {
+    ^reader: jsonl.reader(Chunks{data: lines.bytes(), at: 0, step: 1}, limits) !! return Val(err)
+    loop {
+        next: reader.next() !! return Val(err)
+        _: next ?? return None
+    }
+}
+
+jsonl_stop_parity: fn(lines: String, limits: EncodingLimits) -> String {
+    r_err: jsonl_reader_err(lines, limits)
+    p_err: if jsonl.parse(lines) == {
+        .Ok(_) -> EncodingError?{None}
+        .Err(err) -> Val(err)
+    }
+    if r_err == .Val(re) && p_err == .Val(pe) {
+        coords: same(
+            "{re.kind:Debug} at byte {re.byte_offset}, line {re.line ?? 0}, column {re.column ?? 0}",
+            "{pe.kind:Debug} at byte {pe.byte_offset}, line {pe.line ?? 0}, column {pe.column ?? 0}",
+        )
+        return "{coords} | reader [{re.path}: {re.reason}] | parse [{pe.path}: {pe.reason}]"
+    }
+    "DIFFERENT reader={r_err:Debug} / parse={p_err:Debug}"
 }
 
 jsonl_rows: fn() {
-    lines: "{{\"a\":\"x\"}}\n{{\"a\":[true,null]}}\n"
-    ^reader: jsonl.reader(Chunks{data: lines.bytes(), at: 0}) !! panic("jsonl")
+    lines: "{{\"a\":\"x\",\"n\":1.50}}\n{{\"a\":[true,null,1e400,-0.0]}}\n"
+    ^reader: jsonl.reader(Chunks{data: lines.bytes(), at: 0, step: 1}) !! panic("jsonl")
+    ^writer: jsonl.writer(ByteSink{data: [U8]{}}) !! panic("jsonl writer")
     ^streamed: [String]{}
-    loop { streamed.push(shape((reader.next() !! panic("{err}")) ?? break)) }
+    loop {
+        record: (reader.next() !! panic("{err}")) ?? break
+        streamed.push(shape(record))
+        writer.write(record) !! panic("jsonl write")
+    }
+    writer.finish() !! panic("jsonl finish")
+    piped: String.from_bytes(writer.output.writer.output.data) !! panic("utf8")
     ^whole: [String]{}
     loop value in jsonl.parse(lines) !! panic("jsonl") { whole.push(shape(value)) }
     row("JSONL", "reader equals parse", same(streamed.join(" | "), whole.join(" | ")))
+    row("JSONL", "reader to writer pipe", same(piped.replace("\n", "\\n"), lines.replace("\n", "\\n")))
+    safe: EncodingLimits.safe()
+    bad: "{{\"a\":1}}\n{{\"a\":[1,]}}\n"
+    row("JSONL", "malformed", jsonl_stop_parity(bad, safe))
+    trunc: "{{\"a\":1}}\n{{\"a\":"
+    row("JSONL", "truncated", jsonl_stop_parity(trunc, safe))
+    ^tight: EncodingLimits.safe()
+    tight.max_depth = 2
+    row("JSONL", "reader limit", "{jsonl_reader_stop("[[[1]]]\n", tight)} (jsonl.parse has no public EncodingLimits parameter)")
 }
 
 yaml_rows: fn() {
@@ -210,6 +379,15 @@ yaml_rows: fn() {
     drawing: Drawing{shapes: [Shape]{.Dot, .Circle(3)}}
     drawn: yaml.to_string(drawing)
     row("YAML", "variants", "{drawn:Debug} -> {if yaml.parse(drawn) == { .Ok(parsed) -> if parsed.decode<Drawing>() == { .Ok(back) -> text_of(back), .Err(errors) -> refused(errors) }, .Err(err) -> "{err:Debug}" }}")
+    row("YAML", "malformed", if yaml.parse("a: 1\na: 2\n") == { .Ok(_) -> "no error", .Err(err) -> stop(err) })
+    row("YAML", "limit", "no public EncodingLimits parameter on yaml.parse")
+}
+
+toml_signed64: fn(text: String) -> String {
+    if (toml.parse(text) !! return stop(err)).decode<Signed64>() == {
+        .Ok(v) -> "ok {v.a}"
+        .Err(errors) -> refused(errors)
+    }
 }
 
 toml_rows: fn() {
@@ -217,90 +395,144 @@ toml_rows: fn() {
     row("TOML", "datetime", if toml.parse("t = 2020-03-03T12:00:00Z\n") == { .Ok(parsed) -> shape(parsed), .Err(err) -> "{err:Debug}" })
     packet_text: toml.to_string(Packet{raw: [U8]{1, 255}})
     row("TOML", "bytes", if toml.parse(packet_text) == { .Ok(parsed) -> shape(parsed), .Err(err) -> "{err:Debug}" })
-    row("TOML", "numbers", if toml.parse("a = [9223372036854775807, 1.50, -0.0]\n") == { .Ok(parsed) -> shape(parsed), .Err(err) -> "{err:Debug}" })
-    row("TOML", "integer bound", if toml.parse("a = 9223372036854775808\n") == { .Ok(parsed) -> shape(parsed), .Err(err) -> "{err:Debug}" })
+    row("TOML", "numbers", if toml.parse("a = [9223372036854775807, -9223372036854775808, 1.50, -0.0]\n") == { .Ok(parsed) -> shape(parsed), .Err(err) -> "{err:Debug}" })
+    row("TOML", "wide integers", if toml.parse("a = [9223372036854775808, -9223372036854775809, 18446744073709551617]\n") == { .Ok(parsed) -> shape(parsed), .Err(err) -> "{err:Debug}" })
+    row("TOML", "signed64 bounds", "max={toml_signed64("a = 9223372036854775807\n")} | min={toml_signed64("a = -9223372036854775808\n")} | over={toml_signed64("a = 9223372036854775808\n")} | under={toml_signed64("a = -9223372036854775809\n")}")
     drawing: Drawing{shapes: [Shape]{.Dot, .Circle(3)}}
     drawn: toml.to_string(drawing)
     row("TOML", "variants", "{drawn:Debug} -> {if toml.parse(drawn) == { .Ok(parsed) -> if parsed.decode<Drawing>() == { .Ok(back) -> text_of(back), .Err(errors) -> refused(errors) }, .Err(err) -> "{err:Debug}" }}")
+    row("TOML", "malformed", if toml.parse("a = [1,\n") == { .Ok(_) -> "no error", .Err(err) -> stop(err) })
+    row("TOML", "limit", "no public EncodingLimits parameter on toml.parse")
 }
 
 ini_rows: fn() {
     row("INI", "key", if ini.parse("[s]\n1 = a\nn = 2\n") == { .Ok(parsed) -> shape(parsed), .Err(err) -> "{err:Debug}" })
+    row("INI", "malformed", if ini.parse("[unclosed\na = 1\n") == { .Ok(_) -> "no error", .Err(err) -> stop(err) })
+    ^tight: EncodingLimits.safe()
+    tight.max_total_bytes = Val(4)
+    row("INI", "limit", if ini.parse("[section]\na = 1\n", tight) == { .Ok(_) -> "no error", .Err(err) -> stop(err) })
+}
+
+csv_reader_stop: fn(text: String, limits: EncodingLimits) -> String {
+    ^reader: csv.reader(Chunks{data: text.bytes(), at: 0, step: 1}, limits) !! return stop(err)
+    loop {
+        next: reader.next() !! return stop(err)
+        _: next ?? return "no error"
+    }
+}
+
+csv_rows_stop: fn(text: String) -> String {
+    if csv.rows(text, skip_blank: false) == {
+        .Ok(_) -> "no error"
+        .Err(err) -> stop(err)
+    }
 }
 
 csv_rows: fn() {
     table: "a,b\n1,\"x,y\"\n2,z\n"
     row("CSV", "parse", if csv.parse(table, header: true) == { .Ok(parsed) -> shape(parsed), .Err(err) -> "{err:Debug}" })
-    ^reader: csv.reader(Chunks{data: table.bytes(), at: 0}) !! panic("csv")
+    ^reader: csv.reader(Chunks{data: table.bytes(), at: 0, step: 1}) !! panic("csv")
     ^records: [String]{}
     loop { records.push("{((reader.next() !! panic("{err}")) ?? break).fields}") }
     ^whole: [String]{}
     loop record in csv.rows(table) !! panic("csv") { whole.push("{record.fields}") }
     row("CSV", "reader equals rows", same(records.join(" | "), whole.join(" | ")))
+    bad: "a,b\n1,\"unclosed"
+    row("CSV", "malformed", same(csv_reader_stop(bad, EncodingLimits.safe()), csv_rows_stop(bad)))
+    ^tight: EncodingLimits.safe()
+    tight.max_item_bytes = 4
+    row("CSV", "reader limit", "{csv_reader_stop("a,toolong\n", tight)} (csv.rows has no public EncodingLimits parameter)")
 }
 
-// The text of a field of an XML node object, or "" when it has none.
-field_text: fn(node: Dyn, key: String) -> String {
-    if node == {
-        .Object(entries) -> {
-            loop entry in entries {
-                if entry.key == key {
-                    if entry.value == {
-                        .Text(text) -> return text.copy(),
-                        .Object(_) -> return field_text(entry.value, "local"),
-                        .Null | .Bool(_) | .Int(_) | .Float(_) | .Number(_) | .Bytes(_) | .DateTime(_) | .Array(_) -> return ""
-                    }
-                }
-            }
-            ""
-        }
-        .Null | .Bool(_) | .Int(_) | .Float(_) | .Number(_) | .Text(_) | .Bytes(_) | .DateTime(_) | .Array(_) -> ""
+// Project XMLError through the ratified XML-to-EncodingError projection so
+// byte-mode parse_bytes and xml.reader failures compare field-for-field.
+xml_projected_stop: fn(failure: xml.XMLError) -> String {
+    kind: if failure.kind == {
+        .EntityCycle | .Limit -> EncodingErrorKind.Limit
+        .Canonicalization | .Unsupported -> EncodingErrorKind.Unsupported
+        .Malformed -> if failure.reason.contains("ended") || failure.reason.contains("unterminated") || failure.reason.contains("truncated") { EncodingErrorKind.Truncated } else { EncodingErrorKind.Syntax }
+        .InvalidEncoding | .MismatchedTag | .InvalidName | .Namespace | .DuplicateAttribute | .Entity | .Shape -> EncodingErrorKind.Syntax
+    }
+    "{kind:Debug} at byte {failure.byte_offset ?? 0}, line {failure.line ?? 0}, column {failure.column ?? 0}, path {failure.path}: {failure.reason}"
+}
+
+xml_reader_stop: fn(bytes: [U8], limits: EncodingLimits, opts: xml.XMLParseOptions) -> String {
+    ^reader: xml.reader(Chunks{data: bytes.copy(), at: 0, step: 1}, limits, xml: opts) !! return stop(err)
+    loop {
+        next: reader.next() !! return stop(err)
+        _: next ?? return "no error"
     }
 }
 
-field_items: fn(node: Dyn, key: String) -> [Dyn] {
-    if node == {
-        .Object(entries) -> {
-            loop entry in entries {
-                if entry.key == key && entry.value == .Array(items) { return items.copy() }
-            }
-            [Dyn]{}
-        }
-        .Null | .Bool(_) | .Int(_) | .Float(_) | .Number(_) | .Text(_) | .Bytes(_) | .DateTime(_) | .Array(_) -> [Dyn]{}
+xml_parse_bytes_stop: fn(bytes: [U8], opts: xml.XMLParseOptions) -> String {
+    if xml.parse_bytes(bytes, opts) == {
+        .Ok(_) -> "no error"
+        .Err(err) -> xml_projected_stop(err)
     }
 }
 
-// An element's opening tag with its attributes' normalized values; an
-// element written as one empty tag has no end tag, in the tree or the events.
-open_tag: fn(node: Dyn) -> String {
-    ^parts: [String]{field_text(node, "name")}
-    loop attribute in field_items(node, "attributes") { parts.push("{field_text(attribute, "name")}={field_text(attribute, "normalized_value"):Debug}") }
-    if field_text(node, "empty_style") == "explicit" { "<{parts.join(" ")}>" } else { "<{parts.join(" ")}/>" }
+xml_stream_roundtrip: fn(bytes: [U8], render: xml.XMLRenderOptions) -> [U8] {
+    ^reader: xml.reader(Chunks{data: bytes.copy(), at: 0, step: 1}) !! panic("xml reader: {err:Debug}")
+    ^writer: xml.writer(ByteSink{data: [U8]{}}, xml: render) !! panic("xml writer: {err:Debug}")
+    loop {
+        event: (reader.next() !! panic("xml next: {err:Debug}")) ?? break
+        writer.write(event) !! panic("xml write: {err:Debug}")
+    }
+    writer.finish() !! panic("xml finish: {err:Debug}")
+    writer.output.data.move()
 }
 
-// The document tree as the reader's event order: tags and character data.
-outline: fn(node: Dyn, out: ^[String]) {
-    kind: field_text(node, "$xml")
-    if kind == "element" { out.push(open_tag(node)) }
-    if kind == "text" || kind == "cdata" || kind == "comment" { out.push("{kind} {field_text(node, "value"):Debug}") }
-    loop child in field_items(node, "children") { outline(child, ^out) }
-    if kind == "element" && field_text(node, "empty_style") == "explicit" { out.push("</{field_text(node, "name")}>") }
+utf16le_bom: fn(ascii: String) -> [U8] {
+    ^out: [U8]{255, 254}
+    loop b in ascii.bytes() {
+        out.push(b)
+        out.push(U8{0})
+    }
+    out
 }
 
 xml_rows: fn() {
-    document: "<a x=\"1\"><b>t</b><!--c--><c y='2'/></a>"
-    ^whole: [String]{}
-    outline(xml.parse(document) !! panic("xml"), ^whole)
-    ^reader: xml.reader(Chunks{data: document.bytes(), at: 0}) !! panic("xml")
-    ^streamed: [String]{}
-    loop {
-        event: (reader.next() !! panic("{err}")) ?? break
-        kind: field_text(event, "$xml_event")
-        if kind == "element_start" { streamed.push(open_tag(event)) }
-        if kind == "element_end" { streamed.push("</{field_text(event, "name")}>") }
-        if kind == "text" || kind == "cdata" || kind == "comment" { streamed.push("{kind} {field_text(event, "value"):Debug}") }
-    }
-    row("XML", "reader equals parse", same(streamed.join(" "), whole.join(" ")))
+    // Rich XML with namespaces, attribute entity & char references, text
+    // references, CDATA, comment, processing instruction and empty tag.
+    doc: "<?xml version='1.0'?><r xmlns='u' xmlns:p='v' p:a='x&amp;&#65;y'>t&amp;u<!--c--><![CDATA[<x>]]><?go now?><p:c/></r>"
+    // Text-mode parse: decoded semantics and exact String roundtrip.
+    text_tree: xml.parse(doc) !! panic("xml parse")
+    text_rt: xml.to_string(text_tree) !! panic("xml to_string")
+    root_el: xml.root(text_tree) !! panic("xml root")
+    root_name: xml.expanded_name(root_el) !! panic("xml name")
+    attr_val: xml.attribute(root_el, "{{v}}a") !! panic("xml attr")
+    kids: xml.content(root_el) !! panic("xml content")
+    row("XML", "text roundtrip and semantics", "same={text_rt == doc} root={root_name.local} ns={root_name.namespace_uri ?? ""} attr={attr_val ?? ""} children={kids.len()}")
+    // Byte-mode parity: xml.reader -> xml.writer vs xml.parse_bytes -> xml.to_bytes
+    // on identical UTF-8 bytes (preserving all attribute parts, references,
+    // namespace order and lexical evidence).
+    utf8_bytes: doc.bytes()
+    parsed_bytes_tree: xml.parse_bytes(utf8_bytes.copy()) !! panic("xml parse_bytes")
+    whole_utf8: xml.to_bytes(parsed_bytes_tree) !! panic("xml to_bytes")
+    streamed_utf8: xml_stream_roundtrip(utf8_bytes, xml.XMLRenderOptions.safe())
+    row("XML", "byte mode UTF-8 parity", same(bytes_to_hex(streamed_utf8), bytes_to_hex(whole_utf8)))
+    // UTF-16LE BOM byte-mode parity through both parse_bytes and reader -> writer.
+    u16_src: utf16le_bom("<r a='1&amp;2'>ok</r>")
+    u16_tree: xml.parse_bytes(u16_src.copy()) !! panic("xml u16 parse_bytes")
+    u16_opts: xml.XMLRenderOptions{encoding: .UTF16LE, lexical: .PreserveValid}
+    whole_u16: xml.to_bytes(u16_tree, u16_opts) !! panic("xml u16 to_bytes")
+    streamed_u16: xml_stream_roundtrip(u16_src, u16_opts)
+    row("XML", "byte mode UTF-16LE parity", same(bytes_to_hex(streamed_u16), bytes_to_hex(whole_u16)))
+    // Byte-mode failing parity: malformed, truncated and max_depth limit.
+    safe_lim: EncodingLimits.safe()
+    safe_xml: xml.XMLParseOptions.safe()
+    bad_xml: "<r>\n <a></b></r>".bytes()
+    row("XML", "malformed", same(xml_reader_stop(bad_xml, safe_lim, safe_xml), xml_parse_bytes_stop(bad_xml, safe_xml)))
+    trunc_xml: "<r><a>".bytes()
+    row("XML", "truncated", same(xml_reader_stop(trunc_xml, safe_lim, safe_xml), xml_parse_bytes_stop(trunc_xml, safe_xml)))
+    ^tight_lim: EncodingLimits.safe()
+    tight_lim.max_depth = 2
+    tight_lim.max_expansion_depth = 2
+    ^tight_xml: xml.XMLParseOptions.safe()
+    tight_xml.limits.max_depth = 2
+    tight_xml.limits.max_entity_depth = 2
+    deep_xml: "<a><b><c/></b></a>".bytes()
+    row("XML", "limit", same(xml_reader_stop(deep_xml, tight_lim, tight_xml), xml_parse_bytes_stop(deep_xml, tight_xml)))
 }
 
 cbor_read: fn(bytes: [U8]) -> String {
@@ -310,25 +542,37 @@ cbor_read: fn(bytes: [U8]) -> String {
     }
 }
 
-cbor_reader_stop: fn(bytes: [U8], depth: Int) -> String {
+cbor_reader_err: fn(bytes: [U8], depth: Int) -> EncodingError? {
     ^limits: EncodingLimits.safe()
     limits.max_depth = depth
-    ^reader: cbor.reader(Chunks{data: bytes, at: 0}, limits) !! return "{err.kind:Debug} at byte {err.byte_offset}, path {err.path}"
+    ^reader: cbor.reader(Chunks{data: bytes.copy(), at: 0, step: 1}, limits) !! return Val(err)
     loop {
-        event: reader.next() !! return "{err.kind:Debug} at byte {err.byte_offset}, path {err.path}"
-        _: event ?? return "no error"
+        event: reader.next() !! return Val(err)
+        _: event ?? return None
     }
 }
 
-cbor_parse_stop: fn(bytes: [U8], depth: Int) -> String {
-    if cbor.parse(bytes, cbor.CBOROptions{max_depth: depth, max_items: 1000000, max_bytes: 1073741824, require_canonical: false}) == {
-        .Ok(_) -> "no error",
-        .Err(err) -> "{err.kind:Debug} at byte {err.byte_offset}, path {err.path}"
+cbor_stop_parity: fn(bytes: [U8], depth: Int) -> String {
+    r_err: cbor_reader_err(bytes.copy(), depth)
+    p_err: if cbor.parse(bytes, cbor.CBOROptions{max_depth: depth, max_items: 1000000, max_bytes: 1073741824, require_canonical: false}) == {
+        .Ok(_) -> cbor.CBORError?{None}
+        .Err(err) -> Val(err)
     }
+    if r_err == .Val(re) && p_err == .Val(pe) {
+        r_full: "{re.kind:Debug} at byte {re.byte_offset}, path {re.path}: {re.reason}"
+        p_full: "{pe.kind:Debug} at byte {pe.byte_offset}, path {pe.path}: {pe.reason}"
+        if r_full == p_full { return "same {r_full}" }
+        coords: same(
+            "{re.kind:Debug} at byte {re.byte_offset}, path {re.path}",
+            "{pe.kind:Debug} at byte {pe.byte_offset}, path {pe.path}",
+        )
+        return "{coords} | reader [{re.reason}] | parse [{pe.reason}]"
+    }
+    "DIFFERENT reader={r_err:Debug} / parse={p_err:Debug}"
 }
 
 cbor_events: fn(bytes: [U8]) -> String {
-    ^reader: cbor.reader(Chunks{data: bytes, at: 0}) !! return "{err:Debug}"
+    ^reader: cbor.reader(Chunks{data: bytes.copy(), at: 0, step: 1}) !! return "{err:Debug}"
     ^events: [DataEvent]{}
     loop {
         event: reader.next() !! return "{err:Debug}"
@@ -352,10 +596,19 @@ cbor_rows: fn() {
     from_tree: if tree.decode<Record>() == { .Ok(back) -> text_of(back), .Err(errors) -> refused(errors) }
     row("CBOR", "typed equals tree", same(typed, from_tree))
     row("CBOR", "reader equals parse", same(cbor_events(packed), "{json.events(tree):Debug}"))
+    // CBOR writer still refuses DataEvent.Number as Unsupported.
+    ^cw: cbor.writer(ByteSink{data: [U8]{}}) !! panic("cbor writer")
+    cbor_num: if cw.write(DataEvent.Number("1.50")) == {
+        .Ok(_) -> "accepted"
+        .Err(err) -> "{err.kind:Debug} wrote={cw.output.output.data.len()}"
+    }
+    row("CBOR", "writer refuses Number", cbor_num)
+    bad_key: wire("a1 01 6161")
+    row("CBOR", "malformed", cbor_stop_parity(bad_key, 256))
     cut: packed.slice(0, packed.len() - 1)
-    row("CBOR", "truncated", same(cbor_reader_stop(cut, 256), cbor_parse_stop(cut, 256)))
+    row("CBOR", "truncated", cbor_stop_parity(cut, 256))
     nested: wire("81 81 01")
-    row("CBOR", "limit", same(cbor_reader_stop(nested, 1), cbor_parse_stop(nested, 1)))
+    row("CBOR", "limit", cbor_stop_parity(nested, 1))
 }
 
 msgpack_rows: fn() {
@@ -374,6 +627,10 @@ msgpack_rows: fn() {
     typed_refusal: if msgpack.decode<Record>(other) == { .Ok(back) -> text_of(back), .Err(errors) -> refused(errors) }
     tree_refusal: if (msgpack.parse(other) !! panic("msgpack")).decode<Record>() == { .Ok(back) -> text_of(back), .Err(errors) -> refused(errors) }
     row("MSGPACK", "typed refusal equals tree", same(typed_refusal, tree_refusal))
+    row("MSGPACK", "truncated", if msgpack.parse(packed.slice(0, packed.len() - 1)) == { .Ok(_) -> "no error", .Err(err) -> bin_stop(err) })
+    ^tight: EncodingLimits.safe()
+    tight.max_depth = 1
+    row("MSGPACK", "limit", if msgpack.parse(wire("91 91 01"), tight) == { .Ok(_) -> "no error", .Err(err) -> bin_stop(err) })
 }
 
 bson_rows: fn() {
@@ -387,6 +644,10 @@ bson_rows: fn() {
     typed: if bson.decode<Record>(packed) == { .Ok(back) -> text_of(back), .Err(errors) -> refused(errors) }
     from_tree: if (bson.parse(packed) !! panic("bson")).decode<Record>() == { .Ok(back) -> text_of(back), .Err(errors) -> refused(errors) }
     row("BSON", "typed equals tree", same(typed, from_tree))
+    row("BSON", "truncated", if bson.parse(packed.slice(0, packed.len() - 1)) == { .Ok(_) -> "no error", .Err(err) -> bin_stop(err) })
+    ^tight: EncodingLimits.safe()
+    tight.max_total_bytes = Val(4)
+    row("BSON", "limit", if bson.parse(packed, tight) == { .Ok(_) -> "no error", .Err(err) -> bin_stop(err) })
 }
 
 beve_rows: fn() {
@@ -400,6 +661,10 @@ beve_rows: fn() {
     typed: if beve.decode<Record>(packed) == { .Ok(back) -> text_of(back), .Err(errors) -> refused(errors) }
     from_tree: if (beve.parse(packed) !! panic("beve")).decode<Record>() == { .Ok(back) -> text_of(back), .Err(errors) -> refused(errors) }
     row("BEVE", "typed equals tree", same(typed, from_tree))
+    row("BEVE", "truncated", if beve.parse(packed.slice(0, packed.len() - 1)) == { .Ok(_) -> "no error", .Err(err) -> bin_stop(err) })
+    ^tight: EncodingLimits.safe()
+    tight.max_total_bytes = Val(4)
+    row("BEVE", "limit", if beve.parse(packed, tight) == { .Ok(_) -> "no error", .Err(err) -> bin_stop(err) })
 }
 
 plist_rows: fn() {
@@ -417,6 +682,10 @@ plist_rows: fn() {
     typed: if plist.decode<Record>(packed) == { .Ok(back) -> text_of(back), .Err(errors) -> refused(errors) }
     from_tree: if (plist.parse(packed) !! panic("plist")).decode<Record>() == { .Ok(back) -> text_of(back), .Err(errors) -> refused(errors) }
     row("PLIST", "typed equals tree", same(typed, from_tree))
+    row("PLIST", "truncated", if plist.parse(packed.slice(0, packed.len() - 1)) == { .Ok(_) -> "no error", .Err(err) -> bin_stop(err) })
+    ^tight: EncodingLimits.safe()
+    tight.max_total_bytes = Val(8)
+    row("PLIST", "limit", if plist.parse(packed, tight) == { .Ok(_) -> "no error", .Err(err) -> bin_stop(err) })
 }
 
 etf_rows: fn() {
@@ -426,6 +695,10 @@ etf_rows: fn() {
     row("ETF", "numbers", if eetf.to_json(wire("83 6e 09 00 000000000000000001")) == { .Ok(text) -> text, .Err(err) -> "{err:Debug}" })
     drawing: Drawing{shapes: [Shape]{.Dot, .Circle(3)}}
     row("ETF", "variants", if eetf.decode<Drawing>(eetf.encode(drawing) !! panic("etf")) == { .Ok(back) -> text_of(back), .Err(errors) -> refused(errors) })
+    row("ETF", "truncated", if eetf.to_json(wire("83 77 02 6f")) == { .Ok(_) -> "no error", .Err(err) -> bin_stop(err) })
+    ^tight: EncodingLimits.safe()
+    tight.max_total_bytes = Val(4)
+    row("ETF", "limit", if eetf.to_json(wire("83 6e 09 00 000000000000000001"), tight) == { .Ok(_) -> "no error", .Err(err) -> bin_stop(err) })
 }
 
 run: fn() {

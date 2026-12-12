@@ -1,7 +1,7 @@
 use {
     files: core.files
-    jet_environment_names.[ENV_JETPACK_BIN, ENV_JET_COMPILER_EXTENSION, ENV_JET_FFI_CACHE_DIR, ENV_JET_FRONT_CORE_CARRIED, ENV_JET_FRONT_CORE_OBJECT_OUTPUT, ENV_JET_FRONT_CORE_SOURCE, ENV_JET_FRONT_LIBRARY_OBJECT_OUTPUT, ENV_JET_ORG_UNSAFE_POLICY, ENV_JET_SCHEMA_CACHE_DIR, ENV_JET_TOOLCHAIN_ROOT]
-    jet_foundation.[COMMENT_PREFIX]
+    jet_environment_names.[ENV_JETPACK_BIN, ENV_JET_COMPILER_EXTENSION, ENV_JET_FFI_CACHE_DIR, ENV_JET_ORG_UNSAFE_POLICY, ENV_JET_SCHEMA_CACHE_DIR, ENV_JET_TOOLCHAIN_ROOT]
+    jet_foundation.[COMMENT_PREFIX, HANDOFF_FLAG]
 }
 
 // Ordered exactly like uiInvocation: the first invocation row wins. Hook-only
@@ -102,8 +102,8 @@ kit_ui_directives: fn() -> [KitUIDirective] {
         // `jet lint --cost` is the surface of L2510 and exits nonzero when a
         // loop repeats a hidden dynamic cost.
         {name: "cost_cli", argv: ["lint", "--cost", "$file"], parent: false, exit: "nonzero", streams: "rendered", capability: ""},
-        // `jet lint --api` is the surface of the `api` group (L2401, L2402,
-        // L2403) and exits nonzero when it finds one.
+        // `jet lint --api` is the surface of the `api` group (L2402, L2403)
+        // and exits nonzero when it finds one.
         {name: "api_cli", argv: ["lint", "--api", "$file"], parent: false, exit: "nonzero", streams: "rendered", capability: ""},
         // `jet lint <file>` is the surface of the advice (the report tier),
         // which exits 0 with or without a report.
@@ -624,12 +624,14 @@ kit_ui_outcomes: fn(entry: KitEntry, ctx: KitCtx) -> [KitOutcome] {
     if call.org_policy != "" {
         overlay.push(KitEnvVar{name: ENV_JET_ORG_UNSAFE_POLICY, value: Val(files.join(work, call.org_policy))})
     }
+    ^carried_handoff: ""
     if kit_ui_arg(text, "carried_core") == .Val(key) {
         carried: files.join(ctx.scratch, "carried-core")
-        overlay.push(KitEnvVar{name: ENV_JET_FRONT_LIBRARY_OBJECT_OUTPUT, value: Val(files.join(carried, "jet_runtime_jet"))})
-        overlay.push(KitEnvVar{name: ENV_JET_FRONT_CORE_OBJECT_OUTPUT, value: Val(files.join(carried, "jet_core"))})
-        overlay.push(KitEnvVar{name: ENV_JET_FRONT_CORE_CARRIED, value: Val(ctx.env.jet.copy())})
-        overlay.push(KitEnvVar{name: ENV_JET_FRONT_CORE_SOURCE, value: Val(key)})
+        carried_handoff = files.join(carried, "front.handoff")
+        kit_exec_write(
+            carried_handoff,
+            "front.library_object_output={files.join(carried, "jet_runtime_jet")}\nfront.core_object_output={files.join(carried, "jet_core")}\nfront.core_carried={ctx.env.jet}\nfront.core_source={key}\n",
+        )
     }
     published: "{kit_steps_byte_slice(original, 0, original.count_bytes() - 4)}.published.snapshot"
     if kit_exec_optional(published) == .Val(snapshot) {
@@ -645,6 +647,10 @@ kit_ui_outcomes: fn(entry: KitEntry, ctx: KitCtx) -> [KitOutcome] {
         overlay.push(KitEnvVar{name: ENV_JET_SCHEMA_CACHE_DIR, value: Val(schema)})
     }
     ^args: [String]{if call.hangar_tamper { ctx.env.jetpack.copy() } else { ctx.env.jet.copy() }}
+    if carried_handoff != "" {
+        args.push(HANDOFF_FLAG)
+        args.push("@{carried_handoff}")
+    }
     loop arg in call.argv { args.push(arg) }
     if call.hangar_tamper {
         if ctx.env.jetpack == "" {

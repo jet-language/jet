@@ -58,9 +58,13 @@ use {
         Diagnostic,
         diagnostic_registry_row_by_lint_name,
         PolicyKey,
-        TEST_SETTINGS_ENV,
-        TEST_SETTINGS_PLAN_ENV,
+        HANDOFF_FLAG,
+        TEST_SETTINGS_KEY,
+        TEST_SETTINGS_PLAN_KEY,
         TestSetting,
+        handoff_get,
+        handoff_load_arg,
+        handoff_push,
         test_settings_on,
         TestSettingKind,
         LOG_FILTER_FIX,
@@ -2552,7 +2556,7 @@ jet_cli_test: fn(jet_argv: [String], color: Bool, quiet: Bool, verbose: Bool, th
     }
     // `--profile <test profile>`, or a bare package run under `defaults: { test: … }`;
     // never the plan step of one (TestSettingLayers.jet jet_cli_test_code_layer).
-    if cli_sys.get(TEST_SETTINGS_PLAN_ENV) == None {
+    if handoff_get(TEST_SETTINGS_PLAN_KEY) == None {
         if jet_cli_test_profile_plan(jet_argv, positionals, show_default, flags, color, quiet) == .Val(plan) {
             return plan
         }
@@ -2615,9 +2619,10 @@ jet_cli_test: fn(jet_argv: [String], color: Bool, quiet: Bool, verbose: Bool, th
                         pkg_name: jet_cli_file_name(cli_files.realpath(directory) !! directory)
                         names: [String]{"{pkg_name}", "{pkg_name}/Tests"}
                         directories: [String]{directory, tests_dir}
+                        sibling_handoff: handoff_push("", TEST_SETTINGS_KEY, handoff_get(TEST_SETTINGS_KEY) ?? "")
                         envs: [[String]]{
-                            [String]{TEST_SETTINGS_ENV, cli_sys.get(TEST_SETTINGS_ENV) ?? "", ENV_JET_TEST_SIBLING_PACKAGE, "1"},
-                            [String]{TEST_SETTINGS_ENV, cli_sys.get(TEST_SETTINGS_ENV) ?? "", ENV_JET_TEST_SIBLING_PACKAGE, "1"},
+                            [String]{HANDOFF_FLAG, "{sibling_handoff}", ENV_JET_TEST_SIBLING_PACKAGE, "1"},
+                            [String]{HANDOFF_FLAG, sibling_handoff, ENV_JET_TEST_SIBLING_PACKAGE, "1"},
                         }
                         return jet_cli_workspace_runs_plan_envs("test", jet_argv, target_at, names, directories, envs, None, color, quiet)
                     }
@@ -2710,15 +2715,15 @@ jet_cli_test_file: fn(jet_argv: [String], file: String, color: Bool, verbose: Bo
     if !cli_files.exists(file) {
         return jet_cli_report_done(options.status, "E2105", "can't find `{file}`", jet_cli_why("E2105"), "correct the named problem, then run the command again", color, JET_DRIVER_EXIT_USER_ERROR)
     }
-    // A child of a run takes the settings that run decided (TEST_SETTINGS_ENV).
-    inherited: cli_sys.get(TEST_SETTINGS_ENV) != None
+    // A child of a run takes the settings that run decided (TEST_SETTINGS_KEY).
+    inherited: handoff_get(TEST_SETTINGS_KEY) != None
     ^settings: flags
     if {
         inherited -> {
             decided: jet_cli_test_inherited_settings() !! return jet_cli_test_option_error(err.message, color)
             settings = test_settings_layered(decided, flags)
         }
-        code_root != "" && cli_sys.get(TEST_SETTINGS_PLAN_ENV) == None -> {
+        code_root != "" && handoff_get(TEST_SETTINGS_PLAN_KEY) == None -> {
             code: jet_cli_test_code_layer(code_root) !! return jet_cli_test_code_refusal(err.message, color)
             settings = test_settings_layered(code, flags)
         }
@@ -3201,19 +3206,30 @@ jet_cli_settled_json: fn(raw: [String]) -[FS, Env]> Bool {
     false
 }
 
+// Consumes a leading `--handoff <payload>` argument (inline or `@<path>`) into
+// this process's handoff store and returns the remaining argv words.
+jet_cli_strip_handoff_args: fn(raw: [String]) -[FS.Read, State]> [String] {
+    if raw.len() >= 2 && raw[0] == HANDOFF_FLAG {
+        handoff_load_arg(raw[1])
+        return jet_cli_tail(raw, 2)
+    }
+    jet_cli_tail(raw, 0)
+}
+
 // Plan one `jet` invocation; `raw` is argv without the program name. Under
 // `--json`, typed or set (jet_cli_settled_json), a refusal is the `cli`
 // status envelope on stdout. `discovery` is the command's discovery cache,
 // which the plan's pinned toolchain check fills (jet_cli_pinned_toolchain).
 jet_cli_front: fn(raw: [String], discovery: ^WorkspaceDeclarationCache) -[FS, Env, Time, Exec, IO, Rand, FFI, Net, State]> JetCLIPlan {
-    plan: jet_cli_plan_with(raw, ^discovery)
+    clean: jet_cli_strip_handoff_args(raw)
+    plan: jet_cli_plan_with(clean, ^discovery)
     if plan == {
         .Refused(report, _, exit_code, notice) -> {
-            if jet_cli_settled_json(raw) {
+            if jet_cli_settled_json(clean) {
                 return jet_cli_done(jet_cli_report_status_json(report), notice, exit_code)
             }
         }
-        .Diagnostics(file, source, report, color, notice) -> return JetCLIPlan.Done{output: jet_cli_diagnostics_output(file, source, report, color, jet_cli_settled_json(raw), notice)}
+        .Diagnostics(file, source, report, color, notice) -> return JetCLIPlan.Done{output: jet_cli_diagnostics_output(file, source, report, color, jet_cli_settled_json(clean), notice)}
         .Done(_) | .Check(_, _, _, _, _, _, _, _, _, _, _, _, _, _) | .CheckWorkspace(_, _, _, _, _, _, _, _, _, _, _) | .CheckPrelude(_, _, _, _, _, _) | .CheckCore(_, _, _, _, _, _) | .Build(_, _, _, _, _, _, _, _, _, _, _) | .BuildVerify(_, _, _, _, _) | .LockedBuild(_, _) | .BuildPackage(_, _, _, _, _, _, _, _) | .Run(_, _, _, _, _, _, _, _, _, _, _, _, _, _) | .RunRemote(_, _, _, _, _, _, _, _) | .NativeSource(_, _, _, _, _) | .DevWeb(_, _, _, _, _, _, _, _) | .DevCanvas(_, _, _, _, _, _) | .Jobs(_, _, _, _) | .Test(_, _, _, _, _, _) | .TestWorkspace(_, _, _, _, _, _, _, _) | .TestProfile(_, _, _, _, _, _, _) | .New(_, _, _, _, _, _) | .NewApp(_) | .Doc(_, _, _, _, _) | .Emit(_) | .Eval(_, _, _, _, _) | .Fill(_, _, _) | .Structural(_, _, _) | .Review(_, _, _) | .Keygen(_, _, _) | .KeyBackup(_, _, _) | .Publish(_, _, _, _) | .Yank(_, _, _) | .Lint(_, _, _, _, _, _, _) | .Fmt(_) | .FmtLang(_, _) | .Fix(_, _, _, _, _, _, _, _, _) | .Inspect(_) | .InspectB(_) | .ForeignBind(_, _, _) | .Perf(_, _) | .Semindex(_, _, _) | .Find(_, _, _, _) | .Remote(_, _, _) | .Comparison(_, _, _) | .Try(_, _, _) | .Maintenance(_, _, _, _) | .Completion(_, _, _) | .Schema(_, _, _, _, _) | .Codemod(_, _, _, _, _) | .PolicyExplain(_, _, _, _, _, _) | .DiagnosticTypeExplain(_, _, _, _) | .BuildFactExplain(_, _, _, _, _, _, _) | .Gates(_, _, _, _, _) | .Output(_, _, _, _) | .Doctor(_, _, _, _, _) | .UpdateJet(_, _, _, _, _) | .AuditEntry(_, _, _, _, _, _) | .Repl(_, _, _, _) | .LSP | .Session(_, _, _) | .ReplChild(_) | .EvalExpression(_, _, _) | .Prove(_, _, _, _, _, _, _, _) | .Budget(_, _, _, _) -> {}
     }
     plan

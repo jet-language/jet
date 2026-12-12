@@ -609,7 +609,7 @@ JetCLIPerfShown: struct {
     rows: [JetCLIPerfListedInstruction],
 }
 
-// `jet perf view <trace> --instructions[=NAME|FILE:LINE]` of the verified
+// `jet perf view <trace> --instructions` or `--instructions-in NAME|FILE:LINE` of the verified
 // trace read from `path`, as text, `--json` or `--html` (`mode`). Bare,
 // the function or inlined run with the most samples of its own; NAME each
 // function the line table or `.symtab` names so and each run of it the
@@ -710,7 +710,7 @@ jet_cli_perf_instructions_miss: fn(read: JetCLIPerfInstructions) -> String {
     loop listed in read.functions {
         if named.len() < 5 { named.push("`{listed.symbol}`") }
     }
-    "name a function or FILE:LINE it sampled, such as {named.join(", ")}, or give `--instructions` alone for the hottest function"
+    "name a function or FILE:LINE with `--instructions-in`, such as {named.join(", ")}, or give `--instructions` alone for the hottest function"
 }
 
 // The text lines of the functions and runs `shown`: per one a header with
@@ -846,7 +846,48 @@ jet_cli_perf_instructions_summary: fn(trace: CanonicalJSON) -> String? {
     kept: jet_cli_perf_number(fields[jet_cli_perf_key(fields, "kept") ?? return None].value)
     cut: jet_cli_perf_number(fields[jet_cli_perf_key(fields, "cut") ?? return None].value)
     bytes: jet_cli_perf_number(fields[jet_cli_perf_key(fields, "bytes") ?? return None].value)
-    Val("instructions functions={kept + cut} kept={kept} cut={cut} code_bytes={bytes}: `--instructions` lists them")
+    Val("instructions functions={kept + cut} kept={kept} cut={cut} code_bytes={bytes}: `--instructions` lists them (`--instructions-in <name|file:line>` for any function or line)")
+}
+
+// One sampled non-Jet/native function from a trace's `instructions`
+// section, listed under `jet perf view --frames all`.
+JetCLIPerfNativeFrame: struct {
+    symbol: String,
+    samples: Int,
+}
+
+// The `generated-frames:` lines for `jet perf view --frames all`: each
+// sampled non-Jet/native function (`file == ""` in the `instructions`
+// section) with its CPU-time samples and share of the run's samples,
+// hottest first. When the trace retains no sampled native functions, a
+// single `generated-frames: none retained in .jettrace` line.
+jet_cli_perf_native_frame_lines: fn(trace: CanonicalJSON) -> [String] {
+    fields: jet_cli_perf_section_fields(trace, "instructions") ?? return [String]{"generated-frames: none retained in .jettrace"}
+    functions_at: jet_cli_perf_key(fields, "functions") ?? return [String]{"generated-frames: none retained in .jettrace"}
+    samples_at: jet_cli_perf_key(fields, "samples") ?? return [String]{"generated-frames: none retained in .jettrace"}
+    total: jet_cli_perf_number(fields[samples_at].value)
+    items: jettrace_array(fields[functions_at].value, "instructions.functions") !! return [String]{"generated-frames: none retained in .jettrace"}
+    ^natives: [JetCLIPerfNativeFrame]{}
+    ^native_total: 0
+    loop item in items {
+        entry: jettrace_object_view(item, "instructions function") !! skip
+        if (jet_cli_perf_field_text(entry, "file") ?? "") != "" { skip }
+        count: jet_cli_perf_member_number(item, "samples") ?? 0
+        if count <= 0 { skip }
+        symbol: jet_cli_perf_field_text(entry, "symbol") ?? skip
+        native_total += count
+        natives.push(JetCLIPerfNativeFrame{symbol: symbol, samples: count})
+    }
+    if natives.len() == 0 {
+        return [String]{"generated-frames: none retained in .jettrace"}
+    }
+    natives.sort_by(fn(left: JetCLIPerfNativeFrame, right: JetCLIPerfNativeFrame) { (right.samples <=> left.samples).then(left.symbol <=> right.symbol) })
+    denom: if total > 0 { total } else { native_total }
+    ^lines: [String]{"generated-frames: native functions={natives.len()} samples={native_total} share={jet_cli_perf_tenths(native_total, denom)}"}
+    loop native in natives {
+        lines.push("  {native.symbol} samples={native.samples} share={jet_cli_perf_tenths(native.samples, denom)}")
+    }
+    lines
 }
 
 // Why and how to fix a trace without instruction samples: the Prelude

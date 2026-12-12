@@ -1,53 +1,142 @@
-// Host edges: the environment that names a report and its build provenance, and
-// whole-report file IO. The codec itself stays host-free.
+// Host edges: the handoff channel that carries transport fields (including
+// evidence report metadata) between Jet-owned processes, and whole-report file
+// IO. The codec itself stays host-free.
 use {
-    evidence_sys: core.sys
     evidence_files: core.files
-    jet_environment_names.[
-        ENV_JET_EVIDENCE_BUILD_REVISION,
-        ENV_JET_EVIDENCE_PROFILE,
-        ENV_JET_EVIDENCE_REPORT,
-        ENV_JET_EVIDENCE_REPORT_ID,
-        ENV_JET_EVIDENCE_REVISION,
-        ENV_JET_EVIDENCE_SOURCE_REVISION,
-        ENV_JET_EVIDENCE_TARGET,
-        ENV_JET_EVIDENCE_TOOLCHAIN,
-    ]
 }
 
-EVIDENCE_REPORT_ENV: ENV_JET_EVIDENCE_REPORT
+// The single transport handoff channel between Jet-owned processes: `key=value`
+// records separated by ASCII RS (`\u{1e}`), with `\n` inside multi-line values
+// encoded as ASCII US (`\u{1f}`). A Jet CLI parent passes `--handoff <payload>`
+// (or `@<path>` for a file of `key=value` lines); a launched user or test
+// program receives the same RS-delimited records in the private
+// `JET_LAUNCH_HANDOFF` handle, which the runtime consumes and omits from the
+// user-visible environment at process start.
+HANDOFF_RECORD_SEP: "\u{1e}"
 
-EVIDENCE_REPORT_ID_ENV: ENV_JET_EVIDENCE_REPORT_ID
+HANDOFF_LINE_SEP: "\u{1f}"
 
-EVIDENCE_TOOLCHAIN_ENV: ENV_JET_EVIDENCE_TOOLCHAIN
+HANDOFF_FLAG: "--handoff"
 
-EVIDENCE_TARGET_ENV: ENV_JET_EVIDENCE_TARGET
+EVIDENCE_REPORT_KEY: "evidence.report"
 
-EVIDENCE_PROFILE_ENV: ENV_JET_EVIDENCE_PROFILE
+EVIDENCE_REPORT_ID_KEY: "evidence.report_id"
 
-EVIDENCE_SOURCE_REVISION_ENV: ENV_JET_EVIDENCE_SOURCE_REVISION
+EVIDENCE_TOOLCHAIN_KEY: "evidence.toolchain"
 
-EVIDENCE_BUILD_REVISION_ENV: ENV_JET_EVIDENCE_BUILD_REVISION
+EVIDENCE_TARGET_KEY: "evidence.target"
 
-EVIDENCE_REVISION_ENV: ENV_JET_EVIDENCE_REVISION
+EVIDENCE_PROFILE_KEY: "evidence.profile"
 
-// EvidenceBuild.from_environment: an unset variable is the empty string.
-evidence_build_from_environment: fn() -[Env]> EvidenceBuild {
-    EvidenceBuild{toolchain: evidence_sys.get(EVIDENCE_TOOLCHAIN_ENV) ?? "", target: evidence_sys.get(EVIDENCE_TARGET_ENV) ?? "", profile: evidence_sys.get(EVIDENCE_PROFILE_ENV) ?? ""}
+EVIDENCE_SOURCE_REVISION_KEY: "evidence.source_revision"
+
+EVIDENCE_BUILD_REVISION_KEY: "evidence.build_revision"
+
+EVIDENCE_REVISION_KEY: "evidence.revision"
+
+HandoffEntry: struct {
+    key: String,
+    value: String,
+}
+
+HandoffState: struct {
+    entries: [HandoffEntry],
+}
+
+HANDOFF_STATE: Shared{HandoffState{entries: [HandoffEntry]{}}}
+
+// Encodes `entries` as one RS-delimited handoff payload (`key=value` records,
+// with any `\n` inside a value replaced by HANDOFF_LINE_SEP).
+handoff_encode: fn(entries: [HandoffEntry]) -> String {
+    ^parts: [String]{}
+    loop entry in entries {
+        parts.push("{entry.key}={entry.value.replace("\n", HANDOFF_LINE_SEP)}")
+    }
+    parts.join(HANDOFF_RECORD_SEP)
+}
+
+// Appends one `key=value` record onto an existing RS-delimited handoff payload.
+handoff_push: fn(payload: String, key: String, value: String) -> String {
+    record: "{key}={value.replace("\n", HANDOFF_LINE_SEP)}"
+    if payload == "" { record } else { "{payload}{HANDOFF_RECORD_SEP}{record}" }
+}
+
+// Merges two RS-delimited handoff payloads into one.
+handoff_merge: fn(first: String, second: String) -> String {
+    if {
+        first == "" -> "{second}"
+        second == "" -> "{first}"
+        else -> "{first}{HANDOFF_RECORD_SEP}{second}"
+    }
+}
+
+// Parses an inline RS-delimited or newline-delimited handoff payload into entries.
+handoff_parse: fn(payload: String) -> [HandoffEntry] {
+    ^out: [HandoffEntry]{}
+    if payload == "" { return out }
+    delim: if payload.contains(HANDOFF_RECORD_SEP) { HANDOFF_RECORD_SEP } else { "\n" }
+    loop raw in payload.split(delim) {
+        line: if delim == "\n" { raw.removesuffix("\r") } else { raw }
+        if line == "" { skip }
+        split: line.partition("=")
+        if split.sep == "" { skip }
+        out.push(HandoffEntry{key: split.head.move(), value: split.tail.replace(HANDOFF_LINE_SEP, "\n")})
+    }
+    out
+}
+
+// Loads a `--handoff <arg>` value (inline payload, or `@<path>` for a file of
+// `key=value` lines) into this process's handoff state.
+handoff_load_arg: fn(arg: String) -[FS.Read, State]> {
+    text: if {
+        arg.starts_with("@") -> evidence_files.read(arg.removeprefix("@")) !! ""
+        else -> "{arg}"
+    }
+    parsed: handoff_parse(text)
+    held: HANDOFF_STATE.guard_edit()
+    held.value = HandoffState{entries: parsed}
+}
+
+// Clears this process's handoff state.
+handoff_reset: fn() -[State]> {
+    held: HANDOFF_STATE.guard_edit()
+    held.value = HandoffState{entries: [HandoffEntry]{}}
+}
+
+// Looks up `key` in this process's handoff state (first match wins).
+handoff_get: fn(key: String) -[State.Read]> String? {
+    permit: HANDOFF_STATE.guard_read()
+    loop entry in permit.value.entries {
+        if entry.key == key { return Val("{entry.value}") }
+    }
+    None
+}
+
+// Looks up `key` in an inline RS/newline-delimited payload string (first match wins).
+handoff_payload_get: fn(payload: String, key: String) -> String? {
+    loop entry in handoff_parse(payload) {
+        if entry.key == key { return Val(entry.value.move()) }
+    }
+    None
+}
+
+// EvidenceBuild.from_environment: an absent handoff field is the empty string.
+evidence_build_from_environment: fn() -[State.Read]> EvidenceBuild {
+    EvidenceBuild{toolchain: handoff_get(EVIDENCE_TOOLCHAIN_KEY) ?? "", target: handoff_get(EVIDENCE_TARGET_KEY) ?? "", profile: handoff_get(EVIDENCE_PROFILE_KEY) ?? ""}
 }
 
 // EvidenceRevision.from_environment.
-evidence_revision_from_environment: fn() -[Env]> EvidenceRevision {
-    EvidenceRevision{source: evidence_sys.get(EVIDENCE_SOURCE_REVISION_ENV) ?? "", build: evidence_sys.get(EVIDENCE_BUILD_REVISION_ENV) ?? "", revision: evidence_sys.get(EVIDENCE_REVISION_ENV) ?? ""}
+evidence_revision_from_environment: fn() -[State.Read]> EvidenceRevision {
+    EvidenceRevision{source: handoff_get(EVIDENCE_SOURCE_REVISION_KEY) ?? "", build: handoff_get(EVIDENCE_BUILD_REVISION_KEY) ?? "", revision: handoff_get(EVIDENCE_REVISION_KEY) ?? ""}
 }
 
 // The report id a test producer stamps on its records; "test-run" when unset.
-evidence_report_id_from_environment: fn() -[Env]> String {
-    evidence_sys.get(EVIDENCE_REPORT_ID_ENV) ?? "test-run"
+evidence_report_id_from_environment: fn() -[State.Read]> String {
+    handoff_get(EVIDENCE_REPORT_ID_KEY) ?? "test-run"
 }
 
-// EvidenceRecord.from_test_codes with its provenance read from the environment.
-evidence_record_from_test_environment: fn(kind_code: Int, state: Int, name: String, message: String, file: String, line: U32) -[Env]> EvidenceRecord EvidenceCodecError! {
+// EvidenceRecord.from_test_codes with its provenance read from the handoff.
+evidence_record_from_test_environment: fn(kind_code: Int, state: Int, name: String, message: String, file: String, line: U32) -[State.Read]> EvidenceRecord EvidenceCodecError! {
     evidence_record_from_test_codes(kind_code, state, name, message, file, line, evidence_report_id_from_environment(), evidence_build_from_environment(), evidence_revision_from_environment())!
 }
 
@@ -92,7 +181,7 @@ evidence_stable_token: fn(parts: [String]) -> String {
     derivation_hash_hex(state)
 }
 
-evidence_write_record_from_codes: fn(path: String, kind: Int, state: Int, name: String, message: String, file: String, line: U32, context: EvidenceCaptureContext) -[FS, Env]> EvidenceCodecError! {
+evidence_write_record_from_codes: fn(path: String, kind: Int, state: Int, name: String, message: String, file: String, line: U32, context: EvidenceCaptureContext) -[FS, Env, State.Read]> EvidenceCodecError! {
     ^record: evidence_record_from_test_environment(kind, state, name, message, file, line)!
     if record.outcome == EvidenceOutcome.Passed || record.outcome == EvidenceOutcome.Failed {
         if evidence_record_set_expectation(^record, context.expectation) == .Err(error) {

@@ -24,22 +24,161 @@ use {
 // `ensure_dir`, `read_lines`/`write_lines`, `samefile`, `with_segments`
 // `as_uri`, suffix lists, and POSIX/Windows separator conversion.
 
+priv is_sep: fn(b: U8) -> Bool { b == (U8{47}) || b == (U8{92}) }
+
+priv path_from_str: fn(raw: String) -> Path { Path{bytes: raw.bytes()} }
+
+priv view_text: fn(raw: View<U8>) -> String {
+    bytes: [loop b in raw { b }]
+    String.from_bytes(bytes) !! panic("core.files.path: path bytes are not UTF-8: {err:Debug}")
+}
+
+priv path_text: fn(target_path: Path) -> String {
+    String.from_bytes(target_path.bytes) !! panic("core.files.path: path bytes are not UTF-8: {err:Debug}")
+}
+
+/// A borrowed cursor over a `Path`'s components without copying the path.
+/// Each step yields a source-backed `View<U8>` component (drive prefix, root
+/// separator, leading `.`, `..`, or normal name, skipping repeated or trailing
+/// separators and interior `.`), and `rest()` returns the exact unread suffix
+/// still borrowed from the original `Path`.
+///
+/// ```jet
+/// p: of("/srv//./store/abc")
+/// ^cursor: p.components()
+/// _: cursor.next()
+/// left: cursor.rest()
+/// _: cursor.next()
+/// left.len() // => 16
+/// ```
+PathComponents: struct {
+    priv source: View<U8>,
+    priv offset: Int,
+    priv stage: Int,
+    priv drive_len: Int,
+    priv has_root: Bool,
+
+    /// The exact unread suffix of the original `Path`, borrowed from the path
+    /// rather than this cursor. Because provenance is `self.source`, a saved
+    /// remainder stays valid across later `next()` steps and after the cursor
+    /// itself is dropped, while the original `Path` stays alive.
+    ///
+    /// ```jet
+    /// p: of("/srv//./store/abc")
+    /// ^cursor: p.components()
+    /// _: cursor.next()
+    /// left: cursor.rest()
+    /// _: cursor.next()
+    /// (String.from_bytes([loop b in left { b }]) !! "") // => srv//./store/abc
+    /// (String.from_bytes([loop b in cursor.rest() { b }]) !! "") // => store/abc
+    /// ```
+    rest: fn(self) -> View<U8> from self.source {
+        len: self.source.len()
+        if self.stage == 3 { return self.source[len..<len] }
+        if self.stage == 0 { return self.source[self.offset..<len] }
+        if self.stage == 1 && self.has_root { return self.source[self.offset..<len] }
+        ^pos: self.offset
+        loop pos < len {
+            ^end: pos
+            loop end < len && !is_sep(self.source[end]) { end += 1 }
+            if end > pos && !(end - pos == 1 && self.source[pos] == (U8{46})) { break }
+            pos = end
+            if end < len { pos += 1 }
+        }
+        self.source[pos..<len]
+    }
+
+    impl Iterator {
+        Item: View<U8>,
+
+        /// Advance the cursor and yield the next source-backed component, or
+        /// `None` once every component has been read.
+        ///
+        /// ```jet
+        /// p: of("/srv/app")
+        /// ^cursor: p.components()
+        /// first: cursor.next() ?? panic("missing")
+        /// second: cursor.next() ?? panic("missing")
+        /// f: String.from_bytes([loop b in first { b }]) !! ""
+        /// s: String.from_bytes([loop b in second { b }]) !! ""
+        /// "{f}:{s}" // => /:srv
+        /// ```
+        next: fn(^self) -> View<U8>? from self.source {
+            len: self.source.len()
+            loop self.stage < 3 {
+                if {
+                    self.stage == 0 -> {
+                        self.stage = 1
+                        if self.drive_len > 0 {
+                            start: self.offset
+                            self.offset = self.drive_len
+                            return Val(self.source[start..<self.offset])
+                        }
+                    }
+                    self.stage == 1 -> {
+                        self.stage = 2
+                        if self.has_root {
+                            start: self.offset
+                            self.offset += 1
+                            return Val(self.source[start..<self.offset])
+                        }
+                        if self.drive_len == 0 && self.offset < len && self.source[self.offset] == (U8{46}) {
+                            if self.offset + 1 == len || is_sep(self.source[self.offset + 1]) {
+                                start: self.offset
+                                self.offset += 1
+                                return Val(self.source[start..<self.offset])
+                            }
+                        }
+                    }
+                    self.offset < len -> {
+                        start: self.offset
+                        ^end: start
+                        loop end < len && !is_sep(self.source[end]) { end += 1 }
+                        self.offset = end
+                        if end < len { self.offset += 1 }
+                        if end > start && !(end - start == 1 && self.source[start] == (U8{46})) {
+                            return Val(self.source[start..<end])
+                        }
+                    }
+                    else -> self.stage = 3
+                }
+            }
+            None
+        }
+    }
+}
+
 Path: struct {
-    priv raw: String,
+    priv bytes: [U8],
 
     /// The path's text as written.
     ///
     /// ```jet
     /// of("/srv/app").text() // => /srv/app
     /// ```
-    text: fn(self) -> String { self.raw.copy() }
+    text: fn(self) -> String { path_text(self) }
 
     /// The path's text as written.
     ///
     /// ```jet
     /// of("a//b").to_string() // => a//b
     /// ```
-    to_string: fn(self) -> String { self.raw.copy() }
+    to_string: fn(self) -> String { path_text(self) }
+
+    /// A borrowed cursor over this path's components without copying the path.
+    ///
+    /// ```jet
+    /// p: of("/srv//./store/abc")
+    /// ^cursor: p.components()
+    /// _: cursor.next()
+    /// (String.from_bytes([loop b in cursor.rest() { b }]) !! "") // => srv//./store/abc
+    /// ```
+    components: fn(self) -> PathComponents from (source: self) {
+        src: self.bytes[0..<self.bytes.len()]
+        dlen: if src.len() >= 2 && is_letter(src[0]) && src[1] == (U8{58}) { 2 } else { 0 }
+        rooted: src.len() > dlen && is_sep(src[dlen])
+        PathComponents{source: src, offset: 0, stage: 0, drive_len: dlen, has_root: rooted}
+    }
 
     impl Display {
         /// The path's text as written.
@@ -47,7 +186,7 @@ Path: struct {
         /// ```jet
         /// "{of("/srv/app")}" // => /srv/app
         /// ```
-        display: fn(self) -> String { self.raw.copy() }
+        display: fn(self) -> String { path_text(self) }
     }
 
     /// Lexical component containment: compares normalized lexical components
@@ -96,7 +235,9 @@ Path: struct {
         /// }
         /// shown // => /srv/a%20b%2Fc/log
         /// ```
-        build: fn(shape: [String], holes: [String]) -[]> Path { Path{raw: files.path_dsl_text(shape, holes)} }
+        build: fn(shape: [String], holes: [String]) -[]> Path {
+            path_from_str(files.path_dsl_text(shape, holes))
+        }
     }
 }
 
@@ -105,7 +246,7 @@ Path: struct {
 /// ```jet
 /// of("/srv/app") // => /srv/app
 /// ```
-of: fn(raw: String) -> Path { Path{raw: raw.copy()} }
+of: fn(raw: String) -> Path { path_from_str(raw) }
 
 /// Construct a path from its platform-neutral textual spelling.
 ///
@@ -125,7 +266,7 @@ from_parts: fn(segments: [String]) -> Path {
     loop p in segments {
         if acc.bytes().len() == 0 { acc = p.copy() } else { acc = files.join(acc, p) }
     }
-    Path{raw: acc}
+    path_from_str(acc)
 }
 
 /// The current directory.
@@ -135,7 +276,7 @@ from_parts: fn(segments: [String]) -> Path {
 /// ```
 cwd: fn() -[FS, Env]> Path IOError! {
     p: files.cwd()!
-    Ok(Path{raw: p})
+    Ok(path_from_str(p))
 }
 
 /// The current user's home directory.
@@ -145,7 +286,7 @@ cwd: fn() -[FS, Env]> Path IOError! {
 /// ```
 home: fn() -[FS, Env]> Path IOError! {
     p: files.home()!
-    Ok(Path{raw: p})
+    Ok(path_from_str(p))
 }
 
 /// `base` with `other` joined on; an absolute `other` replaces it.
@@ -154,14 +295,16 @@ home: fn() -[FS, Env]> Path IOError! {
 /// join(of("/srv/"), "app") // => /srv/app
 /// join(of("/srv"), "/etc") // => /etc
 /// ```
-join: fn(base: Path, other: String) -> Path { Path{raw: files.join(base.raw, other)} }
+join: fn(base: Path, other: String) -> Path { path_from_str(files.join(path_text(base), other)) }
 
 /// `base` with the path `other` joined on.
 ///
 /// ```jet
 /// join_path(of("/srv"), of("app/log")) // => /srv/app/log
 /// ```
-join_path: fn(base: Path, other: Path) -> Path { Path{raw: files.join(base.raw, other.raw)} }
+join_path: fn(base: Path, other: Path) -> Path {
+    path_from_str(files.join(path_text(base), path_text(other)))
+}
 
 /// `base` with each of `segments` joined on in order.
 ///
@@ -179,7 +322,7 @@ join_many: fn(base: Path, segments: [String]) -> Path {
 /// ```jet
 /// parent(of("/srv/app/log")) // => /srv/app
 /// ```
-parent: fn(target_path: Path) -> Path { Path{raw: files.dirname(target_path.raw)} }
+parent: fn(target_path: Path) -> Path { path_from_str(files.dirname(path_text(target_path))) }
 
 priv ends_colon: fn(text: String) -> Bool {
     raw: text.bytes()
@@ -199,14 +342,15 @@ priv ends_colon: fn(text: String) -> Bool {
 parents: fn(target_path: Path) -> [Path] {
     ^out: [Path]{}
     ^cur: parent(target_path)
-    ^seen: target_path.raw.copy()
+    ^seen: path_text(target_path)
     loop {
-        if cur.raw == seen || cur.raw.bytes().len() == 0 { return out }
+        cur_text: path_text(cur)
+        if cur_text == seen || cur.bytes.len() == 0 { return out }
         out.push(cur.copy())
-        if cur.raw == "/" || (cur.raw.bytes().len() == 2 && ends_colon(cur.raw)) { return out }
-        seen = cur.raw.copy()
+        if cur_text == "/" || (cur.bytes.len() == 2 && ends_colon(cur_text)) { return out }
+        seen = cur_text
         nxt: parent(cur)
-        if nxt.raw == cur.raw { return out }
+        if nxt.bytes == cur.bytes { return out }
         cur = nxt
     }
 }
@@ -216,14 +360,14 @@ parents: fn(target_path: Path) -> [Path] {
 /// ```jet
 /// name(of("/srv/app/log.txt")) // => log.txt
 /// ```
-name: fn(target_path: Path) -> String { files.basename(target_path.raw) }
+name: fn(target_path: Path) -> String { files.basename(path_text(target_path)) }
 
 /// The last part without its suffix.
 ///
 /// ```jet
 /// stem(of("/srv/archive.tar.gz")) // => archive.tar
 /// ```
-stem: fn(target_path: Path) -> String { files.stem(target_path.raw) }
+stem: fn(target_path: Path) -> String { files.stem(path_text(target_path)) }
 
 /// The last part's final suffix, dot included; "" when there is none.
 ///
@@ -231,13 +375,15 @@ stem: fn(target_path: Path) -> String { files.stem(target_path.raw) }
 /// suffix(of("/srv/archive.tar.gz")) // => .gz
 /// suffix(of("/srv/README")) == "" // => true
 /// ```
-suffix: fn(target_path: Path) -> String { files.suffix(target_path.raw) }
+suffix: fn(target_path: Path) -> String { files.suffix(path_text(target_path)) }
 
 priv files_slice: fn(raw: [U8], start: Int, end: Int) -> String {
     ^out: [U8]{}
     ^i: start
     loop {
-        if i >= end || i < 0 || i >= raw.len() { return String.from_bytes(out) !! panic("core.files.path.files_slice: Core-built text is not UTF-8: {err:Debug}") }
+        if i >= end || i < 0 || i >= raw.len() {
+            return String.from_bytes(out) !! panic("core.files.path.files_slice: Core-built text is not UTF-8: {err:Debug}")
+        }
         out.push(raw[i])
         i += 1
     }
@@ -250,7 +396,7 @@ priv files_slice: fn(raw: [U8], start: Int, end: Int) -> String {
 /// suffixes(of(".bashrc")).len() // => 0
 /// ```
 suffixes: fn(target_path: Path) -> [String] {
-    n: files.basename(target_path.raw)
+    n: files.basename(path_text(target_path))
     raw: n.bytes()
     ^out: [String]{}
     ^start: -1
@@ -272,7 +418,7 @@ suffixes: fn(target_path: Path) -> [String] {
 /// with_name(of("/srv/log.txt"), "out.bin") // => /srv/out.bin
 /// ```
 with_name: fn(target_path: Path, new_name: String) -> Path {
-    Path{raw: files.with_name(target_path.raw, new_name)}
+    path_from_str(files.with_name(path_text(target_path), new_name))
 }
 
 /// `target_path` with its final suffix replaced by `new_suffix`.
@@ -281,7 +427,7 @@ with_name: fn(target_path: Path, new_name: String) -> Path {
 /// with_suffix(of("/srv/log.txt"), ".md") // => /srv/log.md
 /// ```
 with_suffix: fn(target_path: Path, new_suffix: String) -> Path {
-    Path{raw: files.with_suffix(target_path.raw, new_suffix)}
+    path_from_str(files.with_suffix(path_text(target_path), new_suffix))
 }
 
 /// `target_path` with its last part's stem replaced by `new_stem`, suffix kept.
@@ -290,7 +436,8 @@ with_suffix: fn(target_path: Path, new_suffix: String) -> Path {
 /// with_stem(of("/srv/log.txt"), "day") // => /srv/day.txt
 /// ```
 with_stem: fn(target_path: Path, new_stem: String) -> Path {
-    Path{raw: files.with_name(target_path.raw, "{new_stem}{files.suffix(target_path.raw)}")}
+    raw: path_text(target_path)
+    path_from_str(files.with_name(raw, "{new_stem}{files.suffix(raw)}"))
 }
 
 /// The path joined from `segments`; `target_path` itself does not contribute.
@@ -311,13 +458,25 @@ with_segments: fn(target_path: Path, segments: [String]) -> Path { from_parts(se
 /// ```
 parts: fn(target_path: Path) -> [String] {
     ^out: [String]{}
-    head: anchor(target_path)
-    if head.bytes().len() > 0 { out.push(head) }
-    raw: target_path.raw.bytes()
-    rest: files_slice(raw, drive(target_path).bytes().len(), raw.len())
-    loop component in files.split_slash(rest) {
-        if component == "" || component == "." { skip }
-        out.push(component)
+    ^cursor: target_path.components()
+    ^first: true
+    loop {
+        comp: cursor.next() ?? break
+        text: view_text(comp)
+        if first {
+            first = false
+            if comp.len() == 2 && is_letter(comp[0]) && comp[1] == (U8{58}) {
+                out.push("{text}/")
+                if cursor.stage == 1 && cursor.has_root { _: cursor.next() }
+                skip
+            }
+            if comp.len() == 1 && is_sep(comp[0]) {
+                out.push("/")
+                skip
+            }
+            if text == "." { skip }
+        }
+        out.push(text)
     }
     out
 }
@@ -334,8 +493,9 @@ priv is_letter: fn(b: U8) -> Bool {
 /// drive(of("/srv")) == "" // => true
 /// ```
 drive: fn(target_path: Path) -> String {
-    raw: target_path.raw.bytes()
-    if raw.len() >= 2 && is_letter(raw[0]) && raw[1] == (U8{58}) { return files_slice(raw, 0, 2) }
+    if target_path.bytes.len() >= 2 && is_letter(target_path.bytes[0]) && target_path.bytes[1] == (U8{58}) {
+        return view_text(target_path.bytes[0..<2])
+    }
     ""
 }
 
@@ -346,7 +506,7 @@ drive: fn(target_path: Path) -> String {
 /// is_absolute(of("C:x")) // => true
 /// is_absolute(of("srv")) // => false
 /// ```
-is_absolute: fn(target_path: Path) -> Bool { files.is_absolute(target_path.raw) }
+is_absolute: fn(target_path: Path) -> Bool { files.is_absolute(path_text(target_path)) }
 
 /// The root: `/`, the drive with `/`, or "" for a relative path.
 ///
@@ -383,7 +543,7 @@ anchor: fn(target_path: Path) -> String {
 /// is_relative(of("srv/app")) // => true
 /// is_relative(of("/srv")) // => false
 /// ```
-is_relative: fn(target_path: Path) -> Bool { !files.is_absolute(target_path.raw) }
+is_relative: fn(target_path: Path) -> Bool { !files.is_absolute(path_text(target_path)) }
 
 /// Whether `target_path` is "" or `.`.
 ///
@@ -391,7 +551,9 @@ is_relative: fn(target_path: Path) -> Bool { !files.is_absolute(target_path.raw)
 /// is_empty(of(".")) // => true
 /// is_empty(of("a")) // => false
 /// ```
-is_empty: fn(target_path: Path) -> Bool { target_path.raw.bytes().len() == 0 || target_path.raw == "." }
+is_empty: fn(target_path: Path) -> Bool {
+    target_path.bytes.len() == 0 || (target_path.bytes.len() == 1 && target_path.bytes[0] == (U8{46}))
+}
 
 /// The path's text with each `\` turned into `/`.
 ///
@@ -400,10 +562,10 @@ is_empty: fn(target_path: Path) -> Bool { target_path.raw.bytes().len() == 0 || 
 /// ```
 as_posix: fn(target_path: Path) -> String {
     ^out: [U8]{}
-    loop b in target_path.raw.bytes() {
+    loop b in target_path.bytes {
         if b == (U8{92}) { out.push(U8{47}) } else { out.push(b) }
     }
-    String.from_bytes(out) !! target_path.raw.copy()
+    String.from_bytes(out) !! path_text(target_path)
 }
 
 /// The path's text with each `/` turned into `\`.
@@ -413,10 +575,10 @@ as_posix: fn(target_path: Path) -> String {
 /// ```
 as_windows: fn(target_path: Path) -> String {
     ^out: [U8]{}
-    loop b in target_path.raw.bytes() {
+    loop b in target_path.bytes {
         if b == (U8{47}) { out.push(U8{92}) } else { out.push(b) }
     }
-    String.from_bytes(out) !! target_path.raw.copy()
+    String.from_bytes(out) !! path_text(target_path)
 }
 
 /// `target_path` with `.`, `..` and doubled separators folded away lexically.
@@ -424,7 +586,7 @@ as_windows: fn(target_path: Path) -> String {
 /// ```jet
 /// collapse(of("a//b/./c/..")) // => a/b
 /// ```
-collapse: fn(target_path: Path) -> Path { Path{raw: files.collapse(target_path.raw)} }
+collapse: fn(target_path: Path) -> Path { path_from_str(files.collapse(path_text(target_path))) }
 
 /// The lexical `collapse` of `target_path`; the file system is not read.
 ///
@@ -456,8 +618,8 @@ as_uri: fn(target_path: Path) -> String {
 /// resolve(of("/srv")) !! of("") // => /srv
 /// ```
 resolve: fn(target_path: Path) -[FS, Env]> Path IOError! {
-    abs: files.absolute(target_path.raw)!
-    Ok(Path{raw: abs})
+    abs: files.absolute(path_text(target_path))!
+    Ok(path_from_str(abs))
 }
 
 /// The `resolve` of `target_path`.
@@ -474,8 +636,8 @@ absolute: fn(target_path: Path) -[FS, Env]> Path IOError! { resolve(target_path)
 /// (expanduser(of("~/notes")) !! of("")).text() == files.join(h, "notes") // => true
 /// ```
 expanduser: fn(target_path: Path) -[FS, Env]> Path IOError! {
-    raw: files.expanduser(target_path.raw)!
-    Ok(Path{raw: raw})
+    raw: files.expanduser(path_text(target_path))!
+    Ok(path_from_str(raw))
 }
 
 /// `target_path` written relative to `start`.
@@ -485,7 +647,7 @@ expanduser: fn(target_path: Path) -[FS, Env]> Path IOError! {
 /// relative_to(of("/srv/app"), of("/srv/web")) // => ../app
 /// ```
 relative_to: fn(target_path: Path, start: Path) -> Path {
-    Path{raw: files.relative(target_path.raw, start.raw)}
+    path_from_str(files.relative(path_text(target_path), path_text(start)))
 }
 
 /// Whether `target_path` lies lexically within `start`, as `Path.is_within` reads it.
@@ -500,7 +662,7 @@ priv lexical_parts: fn(target_path: Path) -> [String] {
     posix: as_posix(target_path)
     collapsed: files.collapse(posix)
     if collapsed == "." || collapsed == "" { return [String]{} }
-    p: Path{raw: collapsed}
+    p: path_from_str(collapsed)
     parts(p)
 }
 
@@ -510,8 +672,8 @@ priv lexical_parts: fn(target_path: Path) -> [String] {
 // This is pure lexical comparison and is not symlink truth; canonicalize both
 // paths on the filesystem when symlink identity matters.
 priv is_within: fn(target_path: Path, base: Path) -> Bool {
-    path_abs: is_absolute(Path{raw: as_posix(target_path)})
-    base_abs: is_absolute(Path{raw: as_posix(base)})
+    path_abs: is_absolute(path_from_str(as_posix(target_path)))
+    base_abs: is_absolute(path_from_str(as_posix(base)))
     if path_abs != base_abs { return false }
     p_parts: lexical_parts(target_path)
     b_parts: lexical_parts(base)
@@ -530,7 +692,9 @@ priv is_within: fn(target_path: Path, base: Path) -> Bool {
 /// match_glob(of("src/main.jet"), "*.jet") // => true
 /// match_glob(of("src/main.c"), "*.jet") // => false
 /// ```
-match_glob: fn(target_path: Path, pattern: String) -> Bool { files.fnmatch(name(target_path), pattern) }
+match_glob: fn(target_path: Path, pattern: String) -> Bool {
+    files.fnmatch(name(target_path), pattern)
+}
 
 /// Whether the whole path, with `/` separators, matches the glob `pattern`.
 ///
@@ -549,7 +713,7 @@ match_path: fn(target_path: Path, pattern: String) -> Bool {
 /// exists(root) // => true
 /// exists(join(root, "missing")) // => false
 /// ```
-exists: fn(target_path: Path) -[FS]> Bool { files.exists(target_path.raw) }
+exists: fn(target_path: Path) -[FS]> Bool { files.exists(path_text(target_path)) }
 
 /// Whether `target_path` is a directory, following a final link.
 ///
@@ -559,7 +723,7 @@ exists: fn(target_path: Path) -[FS]> Bool { files.exists(target_path.raw) }
 /// is_dir(root) // => true
 /// is_dir(join(root, "f")) // => false
 /// ```
-is_dir: fn(target_path: Path) -[FS]> Bool { files.is_dir(target_path.raw) }
+is_dir: fn(target_path: Path) -[FS]> Bool { files.is_dir(path_text(target_path)) }
 
 /// Whether `target_path` is a regular file, following a final link.
 ///
@@ -569,7 +733,7 @@ is_dir: fn(target_path: Path) -[FS]> Bool { files.is_dir(target_path.raw) }
 /// is_file(join(root, "f")) // => true
 /// is_file(root) // => false
 /// ```
-is_file: fn(target_path: Path) -[FS]> Bool { files.is_file(target_path.raw) }
+is_file: fn(target_path: Path) -[FS]> Bool { files.is_file(path_text(target_path)) }
 
 /// Whether `target_path` itself is a symbolic link.
 ///
@@ -579,7 +743,7 @@ is_file: fn(target_path: Path) -[FS]> Bool { files.is_file(target_path.raw) }
 /// is_symlink(join(root, "link")) // => true
 /// is_symlink(root) // => false
 /// ```
-is_symlink: fn(target_path: Path) -[FS]> Bool { files.is_symlink(target_path.raw) }
+is_symlink: fn(target_path: Path) -[FS]> Bool { files.is_symlink(path_text(target_path)) }
 
 /// The entry at `target_path`, following a final link.
 ///
@@ -589,7 +753,7 @@ is_symlink: fn(target_path: Path) -[FS]> Bool { files.is_symlink(target_path.raw
 /// (stat(join(root, "f")) !! panic("{err}")).size // => 3
 /// stat(join(root, "missing")) == .Err(.NotFound(_)) // => true
 /// ```
-stat: fn(target_path: Path) -[FS]> Stat IOError! { files.stat(target_path.raw)! }
+stat: fn(target_path: Path) -[FS]> Stat IOError! { files.stat(path_text(target_path))! }
 
 /// The size in bytes of the entry at `target_path`.
 ///
@@ -599,7 +763,7 @@ stat: fn(target_path: Path) -[FS]> Stat IOError! { files.stat(target_path.raw)! 
 /// size(join(root, "f")) !! -1 // => 4
 /// ```
 size: fn(target_path: Path) -[FS]> Int IOError! {
-    s: files.getsize(target_path.raw)!
+    s: files.getsize(path_text(target_path))!
     Ok(s)
 }
 
@@ -612,7 +776,7 @@ size: fn(target_path: Path) -[FS]> Int IOError! {
 /// (mtime(join(root, "f")) !! 0) > 1600000000000 // => true
 /// ```
 mtime: fn(target_path: Path) -[FS]> Int IOError! {
-    s: files.getmtime(target_path.raw)!
+    s: files.getmtime(path_text(target_path))!
     Ok(s)
 }
 
@@ -626,7 +790,7 @@ mtime: fn(target_path: Path) -[FS]> Int IOError! {
 /// samefile(join(root, "a"), join(root, "b")) !! false // => true
 /// samefile(join(root, "a"), join(root, "c")) !! true // => false
 /// ```
-samefile: fn(a: Path, b: Path) -[FS]> Bool IOError! { files.samefile(a.raw, b.raw)! }
+samefile: fn(a: Path, b: Path) -[FS]> Bool IOError! { files.samefile(path_text(a), path_text(b))! }
 
 /// The text of the UTF-8 file at `target_path`.
 ///
@@ -636,7 +800,7 @@ samefile: fn(a: Path, b: Path) -[FS]> Bool IOError! { files.samefile(a.raw, b.ra
 /// read_text(join(root, "f")) !! "" // => hi
 /// read_text(join(root, "missing")) == .Err(.NotFound(_)) // => true
 /// ```
-read_text: fn(target_path: Path) -[FS]> String IOError! { files.read(target_path.raw)! }
+read_text: fn(target_path: Path) -[FS]> String IOError! { files.read(path_text(target_path))! }
 
 /// The bytes of the file at `target_path`.
 ///
@@ -645,7 +809,7 @@ read_text: fn(target_path: Path) -[FS]> String IOError! { files.read(target_path
 /// write_bytes(join(root, "f"), [U8]{1, 2}) !! panic("{err}")
 /// (read_bytes(join(root, "f")) !! [U8]{}) == [U8]{1, 2} // => true
 /// ```
-read_bytes: fn(target_path: Path) -[FS]> [U8] IOError! { files.read_bytes(target_path.raw)! }
+read_bytes: fn(target_path: Path) -[FS]> [U8] IOError! { files.read_bytes(path_text(target_path))! }
 
 /// The lines of the text file at `target_path`, without their line ends.
 ///
@@ -654,7 +818,9 @@ read_bytes: fn(target_path: Path) -[FS]> [U8] IOError! { files.read_bytes(target
 /// write_text(join(root, "f"), "a\nb\n") !! panic("{err}")
 /// (read_lines(join(root, "f")) !! [String]{}) == [String]{"a", "b"} // => true
 /// ```
-read_lines: fn(target_path: Path) -[FS]> [String] IOError! { files.read_lines(target_path.raw)! }
+read_lines: fn(target_path: Path) -[FS]> [String] IOError! {
+    files.read_lines(path_text(target_path))!
+}
 
 /// Replace the file at `target_path` with `text`.
 ///
@@ -664,7 +830,9 @@ read_lines: fn(target_path: Path) -[FS]> [String] IOError! { files.read_lines(ta
 /// write_text(join(root, "f"), "new") !! panic("{err}")
 /// read_text(join(root, "f")) !! "" // => new
 /// ```
-write_text: fn(target_path: Path, text: String) -[FS]> IOError! { files.write(target_path.raw, text)! }
+write_text: fn(target_path: Path, text: String) -[FS]> IOError! {
+    files.write(path_text(target_path), text)!
+}
 
 /// Replace the file at `target_path` with `bytes`.
 ///
@@ -673,7 +841,9 @@ write_text: fn(target_path: Path, text: String) -[FS]> IOError! { files.write(ta
 /// write_bytes(join(root, "f"), [U8]{104, 105}) !! panic("{err}")
 /// read_text(join(root, "f")) !! "" // => hi
 /// ```
-write_bytes: fn(target_path: Path, bytes: [U8]) -[FS]> IOError! { files.write_bytes(target_path.raw, bytes)! }
+write_bytes: fn(target_path: Path, bytes: [U8]) -[FS]> IOError! {
+    files.write_bytes(path_text(target_path), bytes)!
+}
 
 /// Replace the file at `target_path` with each line followed by LF.
 ///
@@ -682,7 +852,9 @@ write_bytes: fn(target_path: Path, bytes: [U8]) -[FS]> IOError! { files.write_by
 /// write_lines(join(root, "f"), [String]{"a", "b"}) !! panic("{err}")
 /// (read_text(join(root, "f")) !! "") == "a\nb\n" // => true
 /// ```
-write_lines: fn(target_path: Path, lines: [String]) -[FS]> IOError! { files.write_lines(target_path.raw, lines)! }
+write_lines: fn(target_path: Path, lines: [String]) -[FS]> IOError! {
+    files.write_lines(path_text(target_path), lines)!
+}
 
 /// Add `text` to the end of the file at `target_path`, creating it when missing.
 ///
@@ -692,7 +864,9 @@ write_lines: fn(target_path: Path, lines: [String]) -[FS]> IOError! { files.writ
 /// append_text(join(root, "f"), "b") !! panic("{err}")
 /// read_text(join(root, "f")) !! "" // => ab
 /// ```
-append_text: fn(target_path: Path, text: String) -[FS]> IOError! { files.append_all(target_path.raw, text)! }
+append_text: fn(target_path: Path, text: String) -[FS]> IOError! {
+    files.append_all(path_text(target_path), text)!
+}
 
 /// pathlib spelling of `files.create_dir_all`: missing parents are always
 /// created, so `create_parents` does not change the result.
@@ -702,7 +876,9 @@ append_text: fn(target_path: Path, text: String) -[FS]> IOError! { files.append_
 /// mkdir(join(root, "a/b"), false) !! panic("{err}")
 /// is_dir(join(root, "a/b")) // => true
 /// ```
-mkdir: fn(target_path: Path, create_parents: Bool) -[FS]> IOError! { files.create_dir_all(target_path.raw)! }
+mkdir: fn(target_path: Path, create_parents: Bool) -[FS]> IOError! {
+    files.create_dir_all(path_text(target_path))!
+}
 
 /// Create the directory `target_path` and its missing parents; an existing one is
 /// kept.
@@ -713,7 +889,7 @@ mkdir: fn(target_path: Path, create_parents: Bool) -[FS]> IOError! { files.creat
 /// ensure_dir(join(root, "a/b")) !! panic("{err}")
 /// is_dir(join(root, "a/b")) // => true
 /// ```
-ensure_dir: fn(target_path: Path) -[FS]> IOError! { files.create_dir_all(target_path.raw)! }
+ensure_dir: fn(target_path: Path) -[FS]> IOError! { files.create_dir_all(path_text(target_path))! }
 
 /// Remove the empty directory `target_path`.
 ///
@@ -723,7 +899,7 @@ ensure_dir: fn(target_path: Path) -[FS]> IOError! { files.create_dir_all(target_
 /// rmdir(join(root, "d")) !! panic("{err}")
 /// exists(join(root, "d")) // => false
 /// ```
-rmdir: fn(target_path: Path) -[FS]> IOError! { files.remove_dir(target_path.raw)! }
+rmdir: fn(target_path: Path) -[FS]> IOError! { files.remove_dir(path_text(target_path))! }
 
 /// Remove `target_path` and everything below it.
 ///
@@ -733,7 +909,7 @@ rmdir: fn(target_path: Path) -[FS]> IOError! { files.remove_dir(target_path.raw)
 /// rmtree(join(root, "tree")) !! panic("{err}")
 /// exists(join(root, "tree")) // => false
 /// ```
-rmtree: fn(target_path: Path) -[FS]> IOError! { files.remove_all(target_path.raw)! }
+rmtree: fn(target_path: Path) -[FS]> IOError! { files.remove_all(path_text(target_path))! }
 
 /// Remove the file or link at `target_path`.
 ///
@@ -744,7 +920,7 @@ rmtree: fn(target_path: Path) -[FS]> IOError! { files.remove_all(target_path.raw
 /// exists(join(root, "f")) // => false
 /// unlink(join(root, "f")) == .Err(.NotFound(_)) // => true
 /// ```
-unlink: fn(target_path: Path) -[FS]> IOError! { files.remove(target_path.raw)! }
+unlink: fn(target_path: Path) -[FS]> IOError! { files.remove(path_text(target_path))! }
 
 /// Move `target_path` to `to`.
 ///
@@ -755,7 +931,9 @@ unlink: fn(target_path: Path) -[FS]> IOError! { files.remove(target_path.raw)! }
 /// read_text(join(root, "b")) !! "" // => x
 /// exists(join(root, "a")) // => false
 /// ```
-rename: fn(target_path: Path, to: Path) -[FS]> IOError! { files.rename(target_path.raw, to.raw)! }
+rename: fn(target_path: Path, to: Path) -[FS]> IOError! {
+    files.rename(path_text(target_path), path_text(to))!
+}
 
 /// Move `target_path` over `to`, replacing it.
 ///
@@ -766,7 +944,9 @@ rename: fn(target_path: Path, to: Path) -[FS]> IOError! { files.rename(target_pa
 /// replace(join(root, "a"), join(root, "b")) !! panic("{err}")
 /// read_text(join(root, "b")) !! "" // => new
 /// ```
-replace: fn(target_path: Path, to: Path) -[FS]> IOError! { files.relocate(target_path.raw, to.raw)! }
+replace: fn(target_path: Path, to: Path) -[FS]> IOError! {
+    files.relocate(path_text(target_path), path_text(to))!
+}
 
 /// Create the empty file `target_path` and its missing parents; an existing file
 /// is kept.
@@ -776,7 +956,7 @@ replace: fn(target_path: Path, to: Path) -[FS]> IOError! { files.relocate(target
 /// touch(join(root, "a/f")) !! panic("{err}")
 /// is_file(join(root, "a/f")) // => true
 /// ```
-touch: fn(target_path: Path) -[FS]> IOError! { files.touch(target_path.raw)! }
+touch: fn(target_path: Path) -[FS]> IOError! { files.touch(path_text(target_path))! }
 
 /// Set the permission bits of `target_path` to `mode`.
 ///
@@ -786,7 +966,9 @@ touch: fn(target_path: Path) -[FS]> IOError! { files.touch(target_path.raw)! }
 /// chmod(join(root, "f"), 448) !! panic("{err}")
 /// (stat(join(root, "f")) !! panic("{err}")).mode % 512 // => 448
 /// ```
-chmod: fn(target_path: Path, mode: Int) -[FS]> IOError! { files.set_mode(target_path.raw, mode)! }
+chmod: fn(target_path: Path, mode: Int) -[FS]> IOError! {
+    files.set_mode(path_text(target_path), mode)!
+}
 
 /// Make `link` a symbolic link to `target`.
 ///
@@ -796,7 +978,9 @@ chmod: fn(target_path: Path, mode: Int) -[FS]> IOError! { files.set_mode(target_
 /// symlink_to(join(root, "link"), join(root, "f")) !! panic("{err}")
 /// read_text(join(root, "link")) !! "" // => hi
 /// ```
-symlink_to: fn(link: Path, target: Path) -[FS]> IOError! { files.symlink(target.raw, link.raw)! }
+symlink_to: fn(link: Path, target: Path) -[FS]> IOError! {
+    files.symlink(path_text(target), path_text(link))!
+}
 
 /// Make `link` a hard link to the file `target`.
 ///
@@ -807,7 +991,9 @@ symlink_to: fn(link: Path, target: Path) -[FS]> IOError! { files.symlink(target.
 /// unlink(join(root, "f")) !! panic("{err}")
 /// read_text(join(root, "g")) !! "" // => hi
 /// ```
-hardlink_to: fn(link: Path, target: Path) -[FS]> IOError! { files.hard_link(target.raw, link.raw)! }
+hardlink_to: fn(link: Path, target: Path) -[FS]> IOError! {
+    files.hard_link(path_text(target), path_text(link))!
+}
 
 /// The target text of the symbolic link `link`.
 ///
@@ -817,8 +1003,8 @@ hardlink_to: fn(link: Path, target: Path) -[FS]> IOError! { files.hard_link(targ
 /// readlink(join(root, "link")) !! of("") // => target.txt
 /// ```
 readlink: fn(link: Path) -[FS]> Path IOError! {
-    t: files.read_link(link.raw)!
-    Ok(Path{raw: t})
+    t: files.read_link(path_text(link))!
+    Ok(path_from_str(t))
 }
 
 /// Copy the bytes of `target_path` to `to`, creating missing parents.
@@ -829,7 +1015,9 @@ readlink: fn(link: Path) -[FS]> Path IOError! {
 /// copy_file(join(root, "a"), join(root, "new/b")) !! panic("{err}")
 /// read_text(join(root, "new/b")) !! "" // => x
 /// ```
-copy_file: fn(target_path: Path, to: Path) -[FS]> IOError! { files.copy2(target_path.raw, to.raw)! }
+copy_file: fn(target_path: Path, to: Path) -[FS]> IOError! {
+    files.copy2(path_text(target_path), path_text(to))!
+}
 
 /// Copy the file `target_path` into the directory `dir` under its own name; the
 /// answer is the new path.
@@ -843,7 +1031,7 @@ copy_file: fn(target_path: Path, to: Path) -[FS]> IOError! { files.copy2(target_
 /// ```
 copy_into: fn(target_path: Path, dir: Path) -[FS]> Path IOError! {
     dest: join(dir, name(target_path))
-    copied: files.copy2(target_path.raw, dest.raw)!
+    copied: files.copy2(path_text(target_path), path_text(dest))!
     _: copied
     Ok(dest)
 }
@@ -860,10 +1048,10 @@ copy_into: fn(target_path: Path, dir: Path) -[FS]> Path IOError! {
 /// name(found[0]) // => a.txt
 /// ```
 glob: fn(target_path: Path, pattern: String) -[FS]> [Path] IOError! {
-    full: files.join(target_path.raw, pattern)
+    full: files.join(path_text(target_path), pattern)
     names: files.glob(full)!("glob")
     ^out: [Path]{}
-    loop n in names { out.push(Path{raw: n}) }
+    loop n in names { out.push(path_from_str(n)) }
     Ok(out)
 }
 
@@ -878,11 +1066,11 @@ glob: fn(target_path: Path, pattern: String) -[FS]> [Path] IOError! {
 /// name(found[0]) // => c.txt
 /// ```
 rglob: fn(target_path: Path, pattern: String) -[FS]> [Path] IOError! {
-    first: files.join(target_path.raw, "**")
+    first: files.join(path_text(target_path), "**")
     full: files.join(first, pattern)
     names: files.glob(full)!("glob")
     ^out: [Path]{}
-    loop n in names { out.push(Path{raw: n}) }
+    loop n in names { out.push(path_from_str(n)) }
     Ok(out)
 }
 
@@ -897,9 +1085,9 @@ rglob: fn(target_path: Path, pattern: String) -[FS]> [Path] IOError! {
 /// name(entries[0]) // => a
 /// ```
 iterdir: fn(target_path: Path) -[FS]> [Path] IOError! {
-    entries: files.list_dir(target_path.raw)!
+    entries: files.list_dir(path_text(target_path))!
     ^out: [Path]{}
-    loop e in entries { out.push(Path{raw: e.path.copy()}) }
+    loop e in entries { out.push(path_from_str(e.path)) }
     Ok(out)
 }
 
@@ -915,9 +1103,9 @@ iterdir: fn(target_path: Path) -[FS]> [Path] IOError! {
 /// ```
 walk: fn(target_path: Path) -[FS]> [Path] IOError! {
     ^out: [Path]{}
-    loop entry in files.walk(target_path.raw, None) {
+    loop entry in files.walk(path_text(target_path), None) {
         item: entry !! return Err(err)
-        out.push(Path{raw: item.path.copy()})
+        out.push(path_from_str(item.path))
     }
     Ok(out)
 }
@@ -931,7 +1119,7 @@ walk: fn(target_path: Path) -[FS]> [Path] IOError! {
 /// ```
 which: fn(program: String) -[FS, Env]> Path? {
     found: files.which(program) ?? return None
-    Val(Path{raw: found})
+    Val(path_from_str(found))
 }
 
 /// A reader over the file at `target_path`.
@@ -942,7 +1130,7 @@ which: fn(program: String) -[FS, Env]> Path? {
 /// open_read(join(root, "f")) == .Ok(_) // => true
 /// open_read(join(root, "missing")) == .Err(.NotFound(_)) // => true
 /// ```
-open_read: fn(target_path: Path) -[FS]> FileReader IOError! { files.open(target_path.raw)! }
+open_read: fn(target_path: Path) -[FS]> FileReader IOError! { files.open(path_text(target_path))! }
 
 /// A writer that creates or empties the file at `target_path`.
 ///
@@ -952,14 +1140,16 @@ open_read: fn(target_path: Path) -[FS]> FileReader IOError! { files.open(target_
 /// opened // => true
 /// is_file(join(root, "f")) // => true
 /// ```
-open_write: fn(target_path: Path) -[FS]> FileWriter IOError! { files.create(target_path.raw)! }
+open_write: fn(target_path: Path) -[FS]> FileWriter IOError! {
+    files.create(path_text(target_path))!
+}
 
 /// The path's text as written.
 ///
 /// ```jet
 /// show(of("a/./b")) // => a/./b
 /// ```
-show: fn(target_path: Path) -> String { target_path.raw.copy() }
+show: fn(target_path: Path) -> String { path_text(target_path) }
 
 /// Whether `a` and `b` are the same path once collapsed.
 ///
@@ -967,7 +1157,9 @@ show: fn(target_path: Path) -> String { target_path.raw.copy() }
 /// equals(of("a/./b/"), of("a//b")) // => true
 /// equals(of("a/b"), of("a/c")) // => false
 /// ```
-equals: fn(a: Path, b: Path) -> Bool { files.collapse(a.raw) == files.collapse(b.raw) }
+equals: fn(a: Path, b: Path) -> Bool {
+    files.collapse(path_text(a)) == files.collapse(path_text(b))
+}
 
 priv starts_dotdot: fn(text: String) -> Bool {
     raw: text.bytes()
@@ -1011,7 +1203,7 @@ priv starts_dotdot: fn(text: String) -> Bool {
     assert_eq(anchor(p_abs), "/")
     assert_eq(drive(p_abs), "")
     assert(is_absolute(p_abs))
-    assert_eq(from_parts(parts(p_abs)).raw, "/a/b")
+    assert_eq(from_parts(parts(p_abs)).text(), "/a/b")
 
     // Relative path
     p_rel: of("a/b")
@@ -1020,14 +1212,14 @@ priv starts_dotdot: fn(text: String) -> Bool {
     assert_eq(anchor(p_rel), "")
     assert_eq(drive(p_rel), "")
     assert(is_relative(p_rel))
-    assert_eq(from_parts(parts(p_rel)).raw, "a/b")
+    assert_eq(from_parts(parts(p_rel)).text(), "a/b")
 
     // Empty path and current directory
     p_empty: of("")
     assert_eq(parts(p_empty), [String]{})
     assert(is_empty(p_empty))
     assert(is_relative(p_empty))
-    assert_eq(from_parts(parts(p_empty)).raw, "")
+    assert_eq(from_parts(parts(p_empty)).text(), "")
 
     p_dot: of(".")
     assert_eq(parts(p_dot), [String]{})
@@ -1038,7 +1230,7 @@ priv starts_dotdot: fn(text: String) -> Bool {
     p_seps: of("a//b/")
     assert_eq(parts(p_seps), [String]{"a", "b"})
     assert(is_relative(p_seps))
-    assert_eq(from_parts(parts(p_seps)).raw, "a/b")
+    assert_eq(from_parts(parts(p_seps)).text(), "a/b")
 
     // UNC-like prefix spelling
     p_unc: of("//srv/share/x")
@@ -1046,7 +1238,7 @@ priv starts_dotdot: fn(text: String) -> Bool {
     assert_eq(root(p_unc), "/")
     assert_eq(anchor(p_unc), "/")
     assert(is_absolute(p_unc))
-    assert_eq(from_parts(parts(p_unc)).raw, "/srv/share/x")
+    assert_eq(from_parts(parts(p_unc)).text(), "/srv/share/x")
 
     // Windows drive prefix with backslashes and drive without separator
     p_win: of("C:\\x\\y")
@@ -1055,12 +1247,99 @@ priv starts_dotdot: fn(text: String) -> Bool {
     assert_eq(root(p_win), "C:/")
     assert_eq(anchor(p_win), "C:/")
     assert(is_absolute(p_win))
-    assert_eq(from_parts(parts(p_win)).raw, "C:/x/y")
+    assert_eq(from_parts(parts(p_win)).text(), "C:/x/y")
 
     p_drive: of("C:x")
     assert_eq(parts(p_drive), [String]{"C:/", "x"})
     assert_eq(drive(p_drive), "C:")
     assert_eq(anchor(p_drive), "C:/")
     assert(is_absolute(p_drive))
-    assert_eq(from_parts(parts(p_drive)).raw, "C:/x")
+    assert_eq(from_parts(parts(p_drive)).text(), "C:/x")
+}
+
+priv unread_after_first: fn(p: Path) -> View<U8> from p {
+    ^cursor: p.components()
+    _: cursor.next()
+    cursor.rest()
+}
+
+#Test("Path.components borrows source bytes and rest survives cursor advance and drop") {
+    p: of("/srv//./store/abc")
+    ^cursor: p.components()
+    assert_eq(view_text(cursor.rest()), "/srv//./store/abc")
+
+    first: cursor.next() ?? panic("expected root")
+    assert_eq(view_text(first), "/")
+    left: cursor.rest()
+    assert_eq(view_text(left), "srv//./store/abc")
+
+    second: cursor.next() ?? panic("expected srv")
+    assert_eq(view_text(second), "srv")
+    // `left` remains valid across subsequent `cursor.next()` calls.
+    assert_eq(view_text(left), "srv//./store/abc")
+    assert_eq(view_text(cursor.rest()), "store/abc")
+
+    third: cursor.next() ?? panic("expected store")
+    assert_eq(view_text(third), "store")
+    assert_eq(view_text(cursor.rest()), "abc")
+
+    fourth: cursor.next() ?? panic("expected abc")
+    assert_eq(view_text(fourth), "abc")
+    assert_eq(view_text(cursor.rest()), "")
+    assert(cursor.next() == None)
+
+    // Remainder returned past a local cursor's drop stays borrowed from `p`.
+    escaped: unread_after_first(p)
+    assert_eq(view_text(escaped), "srv//./store/abc")
+    assert_eq(escaped.len(), 16)
+}
+
+#Test("Path.components handles prefixes, leading curdir, parent dirs, trailing seps, and UTF-8") {
+    // Leading current directory is kept; interior dots drop.
+    p_cur: of("././a/./b/")
+    ^cur_it: p_cur.components()
+    assert_eq(view_text(cur_it.next() ?? panic("dot")), ".")
+    assert_eq(view_text(cur_it.rest()), "a/./b/")
+    assert_eq(view_text(cur_it.next() ?? panic("a")), "a")
+    assert_eq(view_text(cur_it.rest()), "b/")
+    assert_eq(view_text(cur_it.next() ?? panic("b")), "b")
+    assert_eq(view_text(cur_it.rest()), "")
+    assert(cur_it.next() == None)
+
+    // Parent components are preserved verbatim.
+    p_up: of("a/../b")
+    ^up_it: p_up.components()
+    assert_eq(view_text(up_it.next() ?? panic("a")), "a")
+    assert_eq(view_text(up_it.rest()), "../b")
+    assert_eq(view_text(up_it.next() ?? panic("..")), "..")
+    assert_eq(view_text(up_it.rest()), "b")
+    assert_eq(view_text(up_it.next() ?? panic("b")), "b")
+    assert_eq(view_text(up_it.rest()), "")
+
+    // Windows drive prefix with and without root separator.
+    p_win: of("C:\\x\\y")
+    ^win_it: p_win.components()
+    assert_eq(view_text(win_it.next() ?? panic("drive")), "C:")
+    assert_eq(view_text(win_it.rest()), "\\x\\y")
+    assert_eq(view_text(win_it.next() ?? panic("root")), "\\")
+    assert_eq(view_text(win_it.rest()), "x\\y")
+    assert_eq(view_text(win_it.next() ?? panic("x")), "x")
+    assert_eq(view_text(win_it.rest()), "y")
+    assert_eq(view_text(win_it.next() ?? panic("y")), "y")
+    assert_eq(view_text(win_it.rest()), "")
+    assert(win_it.next() == None)
+
+    p_drive: of("C:x")
+    ^drv_it: p_drive.components()
+    assert_eq(view_text(drv_it.next() ?? panic("drive")), "C:")
+    assert_eq(view_text(drv_it.rest()), "x")
+    assert_eq(view_text(drv_it.next() ?? panic("x")), "x")
+    assert_eq(view_text(drv_it.rest()), "")
+    assert(drv_it.next() == None)
+
+    // Multi-byte UTF-8 boundaries stay intact.
+    p_utf8: of("/café//日本語/файл.txt")
+    ^seen: [String]{}
+    loop comp in p_utf8.components() { seen.push(view_text(comp)) }
+    assert_eq(seen, [String]{"/", "café", "日本語", "файл.txt"})
 }

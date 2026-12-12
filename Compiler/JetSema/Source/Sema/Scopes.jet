@@ -108,6 +108,7 @@ use jet_foundation.[
     symbol_local_keys_find,
     symbol_local_keys_intern,
     symbol_local_keys_text,
+    symbol_none,
     symbol_table_key,
     type_find_syntax,
     type_find_view,
@@ -397,7 +398,7 @@ SemaCallReturnView: struct {
 }
 
 SemaLocalViewProvenance: struct {
-    carrier_key: String,
+    carrier_id: SymbolID,
     output_path: [String],
     access: AccessConvention,
     sources: [ViewSourcePath],
@@ -1041,7 +1042,7 @@ SemaCheckContext: struct {
     generic_params: [TGenericParam],
     lambda_escapes: Bool?,
     lambda_lending_views: Bool,
-    lending_view_parameter_keys: [String],
+    lending_view_parameter_ids: [SymbolID],
     lambda_statement_tails: [SemaStatementTailFrame],
     // The tail frame a `return` leaves through: frames from this index up are
     // the bodies of the function or closure a `return` ends, so nothing they
@@ -1071,8 +1072,8 @@ SemaCheckContext: struct {
     rule_tables: SemaRuleTables{SemaRuleTables{}},
     call_return_views: [SemaCallReturnView],
     local_view_provenance: [SemaLocalViewProvenance],
-    return_view_receiver_key: String,
-    return_view_parameter_keys: [String],
+    return_view_receiver_id: SymbolID,
+    return_view_parameter_ids: [SymbolID],
     return_view_provenance: ViewProvenanceMap?,
     name_references: [SemaNameReferenceFact],
     comptime_requests: [SemaComptimeRequest],
@@ -2024,13 +2025,13 @@ sema_check_context_init: fn() -> SemaCheckContext {
         generic_params: [TGenericParam]{},
         lambda_escapes: Val(true),
         lambda_lending_views: false,
-        lending_view_parameter_keys: [String]{},
+        lending_view_parameter_ids: [SymbolID]{},
         lambda_statement_tails: [SemaStatementTailFrame]{},
         call_facts: [SemaCallSiteFact]{},
         call_return_views: [SemaCallReturnView]{},
         local_view_provenance: [SemaLocalViewProvenance]{},
-        return_view_receiver_key: "",
-        return_view_parameter_keys: [String]{},
+        return_view_receiver_id: symbol_none(),
+        return_view_parameter_ids: [SymbolID]{},
         return_view_provenance: None,
         name_references: [SemaNameReferenceFact]{},
         comptime_requests: [SemaComptimeRequest]{},
@@ -2166,7 +2167,7 @@ sema_check_context_snapshot: fn(source: SemaCheckContext) -> SemaCheckContext {
         generic_params: source.generic_params.copy(),
         lambda_escapes: source.lambda_escapes.copy(),
         lambda_lending_views: source.lambda_lending_views,
-        lending_view_parameter_keys: source.lending_view_parameter_keys.copy(),
+        lending_view_parameter_ids: source.lending_view_parameter_ids.copy(),
         lambda_statement_tails: source.lambda_statement_tails.copy(),
         statement_return_floor: source.statement_return_floor,
         call_facts: source.call_facts.copy(),
@@ -2175,8 +2176,8 @@ sema_check_context_snapshot: fn(source: SemaCheckContext) -> SemaCheckContext {
         rule_tables: if source.rule_tables.calls_at.len() == 0 { SemaRuleTables{} } else { source.rule_tables.copy() },
         call_return_views: source.call_return_views.copy(),
         local_view_provenance: source.local_view_provenance.copy(),
-        return_view_receiver_key: source.return_view_receiver_key.copy(),
-        return_view_parameter_keys: source.return_view_parameter_keys.copy(),
+        return_view_receiver_id: source.return_view_receiver_id,
+        return_view_parameter_ids: source.return_view_parameter_ids.copy(),
         // copy: sema_check_context_snapshot builds an independent context: the snapshot is restored
         // after a speculative check, while `source` (the live context) keeps mutating.
         return_view_provenance: source.return_view_provenance.copy(),
@@ -2341,11 +2342,11 @@ SemaCheckContextSaved: struct {
     generic_params: [TGenericParam],
     lambda_escapes: Bool?,
     lambda_lending_views: Bool,
-    lending_view_parameter_keys: [String],
+    lending_view_parameter_ids: [SymbolID],
     lambda_statement_tails: [SemaStatementTailFrame],
     rule_tables: SemaRuleTables,
-    return_view_receiver_key: String,
-    return_view_parameter_keys: [String],
+    return_view_receiver_id: SymbolID,
+    return_view_parameter_ids: [SymbolID],
     return_view_provenance: ViewProvenanceMap?,
     comptime_body_values: SemaComptimeBodyValues,
     autodiff_safe_panic: Bool,
@@ -2443,11 +2444,11 @@ sema_check_context_save: fn(context: SemaCheckContext) -> SemaCheckContextMark {
             generic_params: if context.generic_params.len() == 0 { [TGenericParam]{} } else { context.generic_params.copy() },
             lambda_escapes: context.lambda_escapes.copy(),
             lambda_lending_views: context.lambda_lending_views,
-            lending_view_parameter_keys: if context.lending_view_parameter_keys.len() == 0 { [String]{} } else { context.lending_view_parameter_keys.copy() },
+            lending_view_parameter_ids: if context.lending_view_parameter_ids.len() == 0 { [SymbolID]{} } else { context.lending_view_parameter_ids.copy() },
             lambda_statement_tails: if context.lambda_statement_tails.len() == 0 { [SemaStatementTailFrame]{} } else { context.lambda_statement_tails.copy() },
             rule_tables: if context.rule_tables.calls_at.len() == 0 { SemaRuleTables{} } else { context.rule_tables.copy() },
-            return_view_receiver_key: context.return_view_receiver_key.copy(),
-            return_view_parameter_keys: if context.return_view_parameter_keys.len() == 0 { [String]{} } else { context.return_view_parameter_keys.copy() },
+            return_view_receiver_id: context.return_view_receiver_id,
+            return_view_parameter_ids: if context.return_view_parameter_ids.len() == 0 { [SymbolID]{} } else { context.return_view_parameter_ids.copy() },
             return_view_provenance: context.return_view_provenance.copy(),
             // copy: the publication view (shared facts owner and visible
             // length); rollback restores it, including a replaced generation.
@@ -2574,11 +2575,11 @@ sema_check_context_rollback: fn(context: ^SemaCheckContext, mark: ^^SemaCheckCon
     context.generic_params = saved.generic_params.move()
     context.lambda_escapes = saved.lambda_escapes.copy()
     context.lambda_lending_views = saved.lambda_lending_views
-    context.lending_view_parameter_keys = saved.lending_view_parameter_keys.move()
+    context.lending_view_parameter_ids = saved.lending_view_parameter_ids.move()
     context.lambda_statement_tails = saved.lambda_statement_tails.move()
     context.rule_tables = saved.rule_tables.move()
-    context.return_view_receiver_key = saved.return_view_receiver_key.move()
-    context.return_view_parameter_keys = saved.return_view_parameter_keys.move()
+    context.return_view_receiver_id = saved.return_view_receiver_id
+    context.return_view_parameter_ids = saved.return_view_parameter_ids.move()
     context.return_view_provenance = saved.return_view_provenance.move()
     context.autodiff_safe_panic = saved.autodiff_safe_panic
     context.autodiff_unsafe_panic = saved.autodiff_unsafe_panic

@@ -1,0 +1,139 @@
+use tasks: core.tasks
+use time: core.time
+
+PoolCounts: struct {
+    inits: Int,
+    clones: Int,
+    drops: Int,
+}
+
+bump_init: fn(counts: Shared<PoolCounts>) {
+    ^guard: counts.guard_edit()
+    guard.value.inits += 1
+}
+
+bump_clone: fn(counts: Shared<PoolCounts>) {
+    ^guard: counts.guard_edit()
+    guard.value.clones += 1
+}
+
+bump_int: fn(cell: Shared<Int>, delta: Int) -> Int {
+    ^guard: cell.guard_edit()
+    guard.value += delta
+    guard.value
+}
+
+WorkerUnit: struct {
+    id: Int,
+    counts: Shared<PoolCounts>,
+
+    new: fn(id: Int, counts: Shared<PoolCounts>) -> WorkerUnit {
+        bump_init(counts)
+        WorkerUnit{id: id, counts: counts.copy()}
+    }
+
+    clone_unit: fn(self) -> WorkerUnit {
+        bump_clone(self.counts)
+        WorkerUnit{id: self.id, counts: self.counts.copy()}
+    }
+
+    impl Close {
+        close: fn(^^self) {
+            ^guard: self.counts.guard_edit()
+            guard.value.drops += 1
+        }
+    }
+}
+
+units: fn(count: Int, counts: Shared<PoolCounts>) -> Stream<WorkerUnit> {
+    loop i in 1..count {
+        emit(WorkerUnit.new(i, counts.copy()))
+    }
+}
+
+run: fn() {
+    // 1. Ordered worker-pool stream: exact init, clone, and drop counts.
+    ordered_counts: Shared{PoolCounts{inits: 0, clones: 0, drops: 0}}
+    ^ordered: [Int]{}
+    loop unit in units(6, ordered_counts.copy())
+        |> tasks.map_concurrent(<>, fn(item: WorkerUnit) -> WorkerUnit {
+            item.clone_unit()
+        }, limit: 2, order: .Source) {
+        ordered.push(unit.id * 11)
+        close(unit)
+    }
+    osnap: ordered_counts.guard_read().value
+    print("ordered: {ordered}")
+    print("ordered_counts: init={osnap.inits} clone={osnap.clones} drop={osnap.drops} balanced={osnap.drops == osnap.inits + osnap.clones}")
+
+    // 2. Any-completion worker-pool stream: faster item completes first.
+    comp_counts: Shared{PoolCounts{inits: 0, clones: 0, drops: 0}}
+    {sender: gate_tx, receiver: gate_rx}: channel<Int>(capacity: 1)
+    {sender: first_tx, receiver: first_rx}: channel<Int>(capacity: 1)
+    comp_task: task {
+        ^out: [Int]{}
+        loop unit in units(4, comp_counts.copy())
+            |> tasks.map_concurrent(<>, fn(item: WorkerUnit) -> WorkerUnit {
+                if item.id == 1 { _: gate_rx.receive() !! 0 }
+                item.clone_unit()
+            }, limit: 2, order: .Completion) {
+            val: unit.id * 11
+            close(unit)
+            out.push(val)
+            if out.len() == 1 {
+                if first_tx.send(val) == {
+                    .Ok(_) -> {}
+                    .Err(_) -> {}
+                }
+            }
+        }
+        out
+    }
+    first: first_rx.receive() !! panic("first completion missing")
+    gate_tx.send(1) !! panic("gate closed")
+    ^comp_out: comp_task.join() !! panic("completion worker pool failed")
+    comp_out.sort()
+    csnap: comp_counts.guard_read().value
+    print("completion_first: {first}")
+    print("completion_sorted: {comp_out}")
+    print("completion_counts: init={csnap.inits} clone={csnap.clones} drop={csnap.drops} balanced={csnap.drops == csnap.inits + csnap.clones}")
+
+    // 3. Cancel/break in-flight effects: break after item 1 while item 2 is in flight.
+    cancel_counts: Shared{PoolCounts{inits: 0, clones: 0, drops: 0}}
+    started: Shared{0}
+    committed: Shared{0}
+    active: Shared{0}
+    started_w: started.copy()
+    committed_w: committed.copy()
+    active_w: active.copy()
+    {sender: second_started_tx, receiver: second_started_rx}: channel<Int>(capacity: 1)
+    ^emitted: [Int]{}
+    loop unit in units(6, cancel_counts.copy())
+        |> tasks.map_concurrent(<>, fn(item: WorkerUnit) -> WorkerUnit {
+            _: bump_int(started_w, 1)
+            _: bump_int(active_w, 1)
+            #Defer { _: bump_int(active_w, -1) }
+            if {
+                item.id == 1 -> {
+                    _: second_started_rx.receive() !! 0
+                }
+                else -> {
+                    if second_started_tx.send(1) == {
+                        .Ok(_) -> {}
+                        .Err(_) -> {}
+                    }
+                    time.sleep(2s)
+                }
+            }
+            _: bump_int(committed_w, 1)
+            item.clone_unit()
+        }, limit: 2, order: .Source) {
+        emitted.push(unit.id)
+        close(unit)
+        break
+    }
+    xsnap: cancel_counts.guard_read().value
+    print("cancel_emitted: {emitted}")
+    print("cancel_effects: committed={committed.guard_read().value} started>=2={started.guard_read().value >= 2} active={active.guard_read().value}")
+    print("cancel_drops_balanced: {xsnap.drops == xsnap.inits + xsnap.clones}")
+}

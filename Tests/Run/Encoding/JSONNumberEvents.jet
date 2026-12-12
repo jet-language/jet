@@ -13,13 +13,22 @@ use {
     files: core.files
 }
 
-reject_json: fn(path: Path, canonical: Bool, text: String) (EncodingError | IOError)! {
+accept_json: fn(path: Path, text: String) (EncodingError | IOError)! {
+    output: files.create(path)!
+    ^writer: json.writer(output, canonical: false)!
+    writer.write(encoding.DataEvent.Number(text.copy()))!
+    writer.finish()!
+    print(files.read(path.to_string())!)
+}
+
+reject_json: fn(path: Path, canonical: Bool, text: String, expect_syntax: Bool) (EncodingError | IOError)! {
     output: files.create(path)!
     ^writer: json.writer(output, canonical: canonical)!
     if writer.write(encoding.DataEvent.Number(text.copy())) == {
         .Ok(_) -> { panic("JSON writer accepted Number") }
         .Err(first) -> {
-            print(first.kind == .Unsupported)
+            expected: if expect_syntax { encoding.EncodingErrorKind.Syntax } else { encoding.EncodingErrorKind.Unsupported }
+            print(first.kind == expected)
             print(first.byte_offset)
             if writer.write(encoding.DataEvent.Int(1)) == {
                 .Ok(_) -> { panic("JSON writer lost its terminal error") }
@@ -55,12 +64,34 @@ run: fn() (DataError | EncodingError | IOError)! {
     }
     scratch: files.temp_dir("jet-json-number-events")!
     path: Path.from(scratch.path).join("numbers")
+    // Ordinary JSON writer rejects invalid caller-built tokens as Syntax with zero output.
+    reject_json(path, false, "abc", true)!
+    print((files.read(path.to_string())!).count_bytes())
+    // Canonical JSON writer rejects both invalid and valid Number events as Unsupported.
+    reject_json(path, true, "abc", false)!
+    print((files.read(path.to_string())!).count_bytes())
+    // Ordinary JSON writer preserves valid Number token spellings verbatim.
+    accept_json(path, "123")!
+    accept_json(path, "1.50")!
+    accept_json(path, "1e400")!
+    // Canonical JSON writer still refuses valid Number events as Unsupported.
+    reject_json(path, true, "123", false)!
+    print((files.read(path.to_string())!).count_bytes())
+    // CBOR writer still refuses Number events as Unsupported.
     loop text in ([String]{"abc", "123"}) {
-        loop canonical in ([Bool]{false, true}) {
-            reject_json(path, canonical, text)!
-            print((files.read(path.to_string())!).count_bytes())
-        }
         reject_cbor(path, text)!
         print((files.read_bytes(path.to_string())!).len())
     }
+    // Streaming reader -> ordinary JSON writer preserves exact numeric spellings.
+    src: Path.from(scratch.path).join("pipe_in.json")
+    dst: Path.from(scratch.path).join("pipe_out.json")
+    files.write(src.to_string(), "[2,1.50,0.1,1e2,1E+2,-0,-0.0,18446744073709551617,1e400,1e-4000]")!
+    ^reader: json.reader(files.open(src)!)!
+    ^writer: json.writer(files.create(dst)!)!
+    loop {
+        event: reader.next()! ?? break
+        writer.write(event)!
+    }
+    writer.finish()!
+    print(files.read(dst.to_string())!)
 }

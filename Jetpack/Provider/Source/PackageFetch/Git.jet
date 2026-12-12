@@ -63,9 +63,9 @@ pkg_fetch_git_transport: fn(root: String, url: String) -[FS, Env, Net, Time.Wait
     ^authority: ""
     if url.split_once("://") == .Val(pair) {
         scheme = pair.before.to_ascii_lower()
-        authority = pair.after
+        authority = pair.after.copy()
         loop marker in ([String]{"/", "?", "#"}) {
-            if authority.split_once(marker) == .Val(parts) { authority = parts.before }
+            if authority.split_once(marker) == .Val(parts) { authority = parts.before.copy() }
         }
     } else {
         parts: url.split_once(":") ?? return Err(pkg_fetch_git_bad("local git paths must use file:// inside the project root"))
@@ -73,7 +73,7 @@ pkg_fetch_git_transport: fn(root: String, url: String) -[FS, Env, Net, Time.Wait
             return Err(pkg_fetch_git_bad("local git paths must use file:// inside the project root"))
         }
         scheme = "ssh"
-        authority = parts.before
+        authority = parts.before.copy()
     }
     if !([String]{"git", "http", "https", "ssh"}.contains(scheme)) {
         return Err(pkg_fetch_git_bad("the `{scheme}` transport is not allowed"))
@@ -89,7 +89,7 @@ pkg_fetch_git_transport: fn(root: String, url: String) -[FS, Env, Net, Time.Wait
                 return Err(pkg_fetch_git_bad("SSH user-info must be a safe username"))
             }
         }
-        authority = parts.after
+        authority = parts.after.copy()
     }
     parsed: publication_registry_host_and_port(authority) !! return Err(pkg_fetch_git_bad(err.detail))
     if parsed.host == "" || parsed.host.starts_with("-") || parsed.host.contains("@") || parsed.host.contains("\\") {
@@ -104,7 +104,7 @@ pkg_fetch_git_transport: fn(root: String, url: String) -[FS, Env, Net, Time.Wait
     if !publication_addresses_public(answers) {
         return Err(pkg_fetch_git_bad("the destination resolves to a non-public address"))
     }
-    transport: PublicationRegistryTransport.Network{scheme: scheme, host: parsed.host, port: port, explicit_port: parsed.port != None, address: answers[0].copy()}
+    transport: PublicationRegistryTransport.Network{scheme: scheme, host: parsed.host.copy(), port: port, explicit_port: parsed.port != None, address: answers[0].copy()}
     Ok(PackageFetchGitTransport{network: Val(transport.copy()), local: None, remote: transport.remote(url)})
 }
 
@@ -136,7 +136,7 @@ pkg_fetch_git_snapshot: fn(transport: PackageFetchGitTransport, url: String, rev
     parent_path: files.join(files.join(foundation_user_cache_root(), "git-cache"), String.from_bytes(url_hash.bytes()[0..<16]) !! panic("SHA256 is ASCII"))
     parent: foundation_open_directory_authority(parent_path, true) !! return Err(pkg_fetch_git_bad("couldn't create git cache directory: {err:Debug}"))
     if parent.child(prefix) == {
-        .Ok(existing) -> return pkg_source_snapshot_authority(existing) !! return Err(PackageFetchError{diagnostic: err.diagnostic})
+        .Ok(existing) -> return pkg_source_snapshot_authority(existing) !! return Err(PackageFetchError{diagnostic: err.diagnostic.copy()})
         .Err(error) -> {
             if !(error == .NotFound(_)) {
                 return Err(pkg_fetch_git_bad("couldn't open git cache: {error:Debug}"))
@@ -151,7 +151,7 @@ pkg_fetch_git_snapshot: fn(transport: PackageFetchGitTransport, url: String, rev
     }
     snapshot: pkg_source_snapshot_authority(stage) !! {
         parent.remove_tree(stage_name).drop("remove failed Git snapshot staging directory")
-        return Err(PackageFetchError{diagnostic: err.diagnostic})
+        return Err(PackageFetchError{diagnostic: err.diagnostic.copy()})
     }
     if parent.rename(stage_name, prefix) == {
         .Ok(_) -> {
@@ -165,7 +165,7 @@ pkg_fetch_git_snapshot: fn(transport: PackageFetchGitTransport, url: String, rev
                 return Err(pkg_fetch_git_bad("couldn't publish git cache: {error:Debug}"))
             }
             winner: parent.child(prefix) !! return Err(pkg_fetch_git_bad("couldn't open concurrent git cache: {err:Debug}"))
-            pkg_source_snapshot_authority(winner) !! return Err(PackageFetchError{diagnostic: err.diagnostic})
+            pkg_source_snapshot_authority(winner) !! return Err(PackageFetchError{diagnostic: err.diagnostic.copy()})
         }
     }
 }
@@ -198,7 +198,7 @@ pkg_fetch_git_node: fn(verification: StoreVerification, roots: HangarRoots, cont
         if pkg_fetch_previous_package(resolver, name) == .Val(package) {
             if package.locked == .Val(locked) {
                 pkg_fetch_git_revision(locked.rev, true)!
-                revision = Val(locked.rev)
+                revision = Val(locked.rev.copy())
             }
         }
     }
@@ -208,7 +208,7 @@ pkg_fetch_git_node: fn(verification: StoreVerification, roots: HangarRoots, cont
     }
     rev: revision ?? panic("Git revision resolution is exhaustive")
     snapshot: pkg_fetch_git_snapshot(transport, url, rev)!
-    locked: LockedRevision{rev: rev.copy(), tree_hash: snapshot.content_hash, last_modified: pkg_fetch_git_last_modified(resolver, name, rev, snapshot.content_hash)}
+    locked: LockedRevision{rev: rev.copy(), tree_hash: snapshot.content_hash.copy(), last_modified: pkg_fetch_git_last_modified(resolver, name, rev, snapshot.content_hash)}
     result: pkg_fetch_source_node(verification, roots, context, ^resolver, name, .Git{url: url.copy(), selector: pkg_lock_git_selector_str(selector)}, Val(locked), snapshot, chain)!
     close(snapshot)
     result

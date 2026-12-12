@@ -32,15 +32,16 @@
 // The entry `main`:
 //   JET_NATIVE_TEST_REPORT_PATH set: report the outcome file and exit
 //   (jet_rt_test_read, jet_rt_test_finish_wire; exit 1 when a test failed).
-//   With the package's `test: fn(t: Test)`: with TEST_SETTINGS_PLAN_ENV set
-//   (`jet test`'s plan step) call it with no runner installed, so its
-//   setting calls write the plan and `t.run()` runs nothing, and exit 0;
-//   otherwise install test.run as the suite runner (jet_test_suite_install)
-//   and call it, so the suite runs where it calls `t.run()`.
+//   With the package's `test: fn(t: Test)`: with TEST_SETTINGS_PLAN_KEY set
+//   on the launch handoff (`jet test`'s plan step) call it with no runner
+//   installed, so its setting calls write the plan and `t.run()` runs nothing,
+//   and exit 0; otherwise install test.run as the suite runner
+//   (jet_test_suite_install) and call it, so the suite runs where it calls
+//   `t.run()`.
 //   Without one: call test.run.
 use {
     jet_environment_names.[ENV_JET_NATIVE_TEST_ID, ENV_JET_NATIVE_TEST_RECORDS_PATH, ENV_JET_NATIVE_TEST_REPORT_PATH]
-    jet_foundation.[Interner, compiler_take_rows, type_view, BodyScopeMemberKind, DeclTable, NameTable, Span, SymbolTable, TConstantDef, FnBody, TEST_SETTINGS_PLAN_ENV, TImplDef, TPanicLoc, TPanicLocal, TPredicateRule, TTypeDef, Type, measure_literal_value, name_column, name_column_get, name_column_set, name_column_table, symbol_none, TYPE_ID_BOOL, TYPE_ID_FLOAT, TYPE_ID_INT, TypeID]
+    jet_foundation.[Interner, compiler_take_rows, type_view, BodyScopeMemberKind, DeclTable, NameTable, Span, SymbolTable, TConstantDef, FnBody, TEST_SETTINGS_PLAN_KEY, TImplDef, TPanicLoc, TPanicLocal, TPredicateRule, TTypeDef, Type, measure_literal_value, name_column, name_column_get, name_column_set, name_column_table, symbol_none, TYPE_ID_BOOL, TYPE_ID_FLOAT, TYPE_ID_INT, TypeID]
     jet_sema.[SemaCheckedForeignFunction, sema_predicate_int_domain, sema_type_def_instance_type]
 }
 
@@ -930,10 +931,13 @@ ir_test_main: fn(m: ^IRModule, p: IRProgram, harness: IRTestHarness, bodies: [In
     ir_emit(^b.f, IROp.Return, -1, -1, -1, -1, b.line)
     ir_end(^b.f, b.line)
     if override >= 0 {
-        plan: ir_test_env(p, ^m, ^b, TEST_SETTINGS_PLAN_ENV)
-        planning: ir_test_env_present(p, ^m, ^b, plan)
-        ir_test_env_drop(p, ^m, ^b, plan)
+        plan_key: ir_test_text(p, ^m, ^b, TEST_SETTINGS_PLAN_KEY)
+        plan: ir_runtime(^m, ^b, "jet_rt_env_get", [Int]{plan_key}, word_row)
+        ir_test_drop(m, ^b, plan_key)
+        zero: ir_word_const(^m, ^b, 0)
+        planning: ir_bool_op(p, ^m, ^b, IROp.Ne, plan, zero)
         ir_open_if(^b.f, planning, b.line)
+        _: ir_runtime(^m, ^b, "jet_rt_string_drop", [Int]{plan}, -1)
         ir_test_call_override(p, ^m, ^b, override)
         ir_test_exit(p, ^m, ^b, 0)
         ir_end(^b.f, b.line)

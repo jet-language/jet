@@ -28,8 +28,7 @@
 /// Why a checked stream ended early. Items before it are valid output.
 ///
 /// ```jet
-/// ending: try_collect(merge_sorted([Int]{2, 1}.lazy(), [Int]{}.lazy()))
-/// shown: if ending == .Err(fault) { "{fault}" } else { "sorted" }
+/// shown: if try_collect(merge_sorted([Int]{2, 1}.lazy(), [Int]{}.lazy())) == .Err(fault) { "{fault}" } else { "sorted" }
 /// shown // => Source 0 is out of order at item 1.
 /// ```
 #Error
@@ -733,3 +732,107 @@ try_collect: fn<T>(items: ^^Stream<T IterError!>) -> [T] IterError! {
     loop item in items { out.push(item!) }
     out
 }
+
+#Test("take(0) pulls nothing and take(n) stops before a poisoned tail") {
+    guard: fn(x: Int) -> Int {
+        if x == 99 { panic("pulled past stop") }
+        x
+    }
+    ^pulled: 0
+    zero: collect(take(interleave([Int]{99}.lazy().map(fn(^pulled, x: Int) {
+        pulled += 1
+        guard(x)
+    }), [Int]{99}.lazy().map(guard)), 0))
+    assert_eq(zero, [Int]{})
+    assert_eq(pulled, 0)
+
+    prefix: collect(take(interleave([Int]{1, 3, 99}.lazy().map(guard), [Int]{2, 99}.lazy().map(guard)), 3))
+    assert_eq(prefix, [Int]{1, 2, 3})
+}
+
+#Test("merge_sorted stops before a poisoned tail on early exit and after IterError") {
+    guard: fn(x: Int) -> Int {
+        if x == 99 { panic("pulled past stop") }
+        x
+    }
+    // Pull 1 fills frontier [1, 2] -> yields 1; pull 2 refills left with 3 -> yields 2;
+    // take(2) stops before refilling right's poisoned item 99.
+    first_two: try_collect(take(merge_sorted([Int]{1, 3, 99}.lazy().map(guard), [Int]{2, 99}.lazy().map(guard)), 2)) !! panic("first two ascending")
+    assert_eq(first_two, [Int]{1, 2})
+
+    // After Unsorted on source 0, neither source is pulled again (99 stays unread).
+    ^saw_ok: [Int]{}
+    ^saw_err: ""
+    loop item in merge_sorted([Int]{1, 5, 3, 99}.lazy().map(guard), [Int]{2, 4, 6, 99}.lazy().map(guard)) {
+        if item == {
+            .Ok(v) -> saw_ok.push(v)
+            .Err(fault) -> saw_err = "{fault}"
+        }
+    }
+    assert_eq(saw_ok, [Int]{1, 2, 4, 5})
+    assert_eq(saw_err, "Source 0 is out of order at item 2.")
+
+    // Comparator failure ends the stream without pulling past the failing frontier item.
+    no_four: fn(a: Int, b: Int) -> Ordering Err! {
+        if a == 4 || b == 4 { return Err("cannot order 4") }
+        a <=> b
+    }
+    ^comp_ok: [Int]{}
+    ^comp_err: ""
+    loop item in merge_sorted_by([Int]{1, 4, 99}.lazy().map(guard), [Int]{2, 3, 99}.lazy().map(guard), no_four) {
+        if item == {
+            .Ok(v) -> comp_ok.push(v)
+            .Err(fault) -> comp_err = "{fault}"
+        }
+    }
+    assert_eq(comp_ok, [Int]{1})
+    assert_eq(comp_err, "The comparator failed on source 0: cannot order 4.")
+}
+
+#Test("interleave, union_by, unique_by, scan_emit and chunk_by stop at their semantic stop") {
+    guard: fn(x: Int) -> Int {
+        if x == 99 { panic("pulled past stop") }
+        x
+    }
+    same: fn(x: Int) -> Int { x }
+
+    // Shortest stops at the first empty source without pulling the other's poisoned item.
+    short_out: collect(interleave([Int]{1}.lazy().map(guard), [Int]{10, 99}.lazy().map(guard), end: .Shortest))
+    assert_eq(short_out, [Int]{1, 10})
+
+    // union_by stopping during left never touches a poisoned right source.
+    union_prefix: collect(take(union_by([Int]{1, 1, 2, 99}.lazy().map(guard), [Int]{99}.lazy().map(guard), same), 2))
+    assert_eq(union_prefix, [Int]{1, 2})
+
+    // unique_by and duplicates_by stop before a poisoned tail.
+    uniq_prefix: collect(take(unique_by([Int]{5, 5, 6, 99}.lazy().map(guard), same), 2))
+    assert_eq(uniq_prefix, [Int]{5, 6})
+    dup_prefix: collect(take(duplicates_by([Int]{5, 6, 5, 99}.lazy().map(guard), same), 1))
+    assert_eq(dup_prefix, [Int]{5})
+
+    // scan_emit returning None stops without pulling the poisoned next item.
+    stop_at_zero: fn(total: ^Int, x: Int) -> Int? {
+        if x == 0 { return None }
+        total += x
+        Val(total)
+    }
+    scanned: collect(scan_emit([Int]{3, 4, 0, 99}.lazy().map(guard), 0, stop_at_zero))
+    assert_eq(scanned, [Int]{3, 7})
+
+    // chunk_by reads only the first item when the consumer stops after it.
+    ^runs: chunk_by([Int]{7, 99}.lazy().map(guard), same)
+    first_item: if runs.next() == .Val(run) { run.next() ?? -1 } else { -1 }
+    assert_eq(first_item, 7)
+
+    // cartesian stops early over an unbounded left side without pulling past its rows.
+    ^left_pulls: 0
+    unbounded: [Int]{0}.lazy().cycle(1000000).map(fn(^left_pulls, _: Int) {
+        left_pulls += 1
+        left_pulls
+    })
+    ^pairs: [Int]{}
+    loop pair in take(cartesian(unbounded, [Int]{10, 20}), 5) { pairs.push(pair.a * 100 + pair.b) }
+    assert_eq(pairs, [Int]{110, 120, 210, 220, 310})
+    assert_eq(left_pulls, 3)
+}
+

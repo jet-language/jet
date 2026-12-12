@@ -1,0 +1,38 @@
+# `mem.window` checks its raw range under the sentry before building a View:
+# out-of-bounds stops with R0801 (Jet.RawAccessOutsideProvenance), use-after-
+# release stops with R0802 (Jet.UseAfterLifetime), and uninitialized heap
+# storage stops with R0806 (Jet.UninitializedRawRead) under `--profile hardened`;
+# a plain release build carries no sentry and runs to the end with no report.
+fixture: WindowSentry.fixture
+env: NO_COLOR=1
+env: JETPACK_ROOT={work}/jetpack
+step: jet run --profile hardened main.jet
+cwd: oob
+exit: 70
+stdout: = ""
+stderr: ~ "Error: Jet.RawAccessOutsideProvenance: Raw `window`" # sentry stops OOB window with R0801
+stderr: ~ ", in #Unsafe gate" # cites #Unsafe gate site
+step: jet run --profile hardened main.jet
+cwd: uaf
+exit: 70
+stdout: = ""
+stderr: ~ "Error: Jet.UseAfterLifetime: Use of storage after its lifetime ended" # sentry stops UAF window with R0802
+stderr: ~ "before this raw `window`" # Why names the raw window operation
+stderr: ~ ", in #Unsafe gate" # cites #Unsafe gate site
+step: jet run --profile hardened main.jet
+cwd: uninit
+exit: 70
+stdout: = ""
+stderr: ~ "Error: Jet.UninitializedRawRead: Raw `window`" # sentry stops uninit window with R0806
+stderr: ~ ", in #Unsafe gate" # cites #Unsafe gate site
+step: jet build --profile hardened main.jet
+cwd: uninit
+exit: 0
+step: built
+cwd: uninit
+exit: 70
+stderr: ~ "Error: Jet.UninitializedRawRead: Raw `window`" # AOT hardened binary stops uninit window with R0806
+step: jet run --profile release main.jet
+cwd: uninit
+exit: 0
+stderr: !~ "Error:" # plain release build carries no sentry

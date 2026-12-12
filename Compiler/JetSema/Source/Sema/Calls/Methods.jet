@@ -140,7 +140,10 @@ SemaMethodSpecialCheck: struct {
     value: TExpr?,
 }
 
-sema_call_shared_access_forbidden_diagnostic: fn(method: String, span: Span) -> Diagnostic {
+sema_call_shared_access_forbidden_diagnostic: fn(method: String, is_cell: Bool, span: Span) -> Diagnostic {
+    if is_cell {
+        return sema_error("E1116", span, "a `Cell` value has no `.{method}(…)` method", "a `Cell` reads and writes like a value on this thread with no lock: read and write its fields directly, or hold a guard across several steps", "read the field directly (`cell.name`) and write it directly (`cell.hits += 1`), or take an expert guard with `.guard_read()` or `.guard_edit()`")
+    }
     sema_error("E1116", span, "a shared value has no `.{method}(…)` method", "a shared value reads and writes like a value: a field read is one locked read, a field write is one locked write, and each statement is one atomic step", "read the field directly (`config.name`) and write it directly (`config.hits += 1`); group several steps under `#Transact {{ … }}`, or take an expert guard with `.guard_edit()`")
 }
 
@@ -187,7 +190,7 @@ sema_call_try_builtin_host_route: fn(type_delta: ^[InternerDelta], tables: ASTTa
         return SemaMethodSpecialCheck{handled: true, value: None}
     }
     if sema_shared_access_is_handle_type(program.registration_graph.interner, type_delta, receiver_value.ty) && (method == "read" || method == "edit") && !sema_shared_access_is_desugar(args) {
-        check.diagnostics.push(sema_call_shared_access_forbidden_diagnostic(method, span))
+        check.diagnostics.push(sema_call_shared_access_forbidden_diagnostic(method, sema_shared_access_is_cell_type(program.registration_graph.interner, type_delta, receiver_value.ty), span))
     }
     if args.len() != 1 {
         loop argument in args { ^_: sema_check_expression(^type_delta, tables, argument.expr, type_none(), program, environment, ^check) }
@@ -1242,7 +1245,7 @@ sema_call_method_checked_visible: fn(type_delta: ^[InternerDelta], tables: ASTTa
     }
     host_method: sema_shared_access_host_method(program.registration_graph.interner, type_delta, receiver_value.ty, resolved_candidate.method.name)
     if sema_shared_access_user_method_forbidden(program.registration_graph.interner, type_delta, receiver_value.ty, resolved_candidate.method.name, checked_args) {
-        check.diagnostics.push(sema_call_shared_access_forbidden_diagnostic(resolved_candidate.method.name, span))
+        check.diagnostics.push(sema_call_shared_access_forbidden_diagnostic(resolved_candidate.method.name, sema_shared_access_is_cell_type(program.registration_graph.interner, type_delta, receiver_value.ty), span))
         return None
     }
     ^resolved_binding: binding.copy()

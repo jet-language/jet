@@ -2,7 +2,7 @@
 // door, carry out its plan, and write the bytes. The process entry passes
 // argv without the program name and exits with the returned status.
 use {
-    jet_foundation.[interner, EffectScopePaths, EXIT_ICE, JET_BUILD_DEFAULT_PROFILE, TEST_SETTINGS_ENV]
+    jet_foundation.[interner, EffectScopePaths, EXIT_ICE, JET_BUILD_DEFAULT_PROFILE]
     cli_files: core.files
     cli_process: core.process
     cli_sys: core.sys
@@ -110,22 +110,16 @@ use {
     ]
     jet_environment_names.[
         ENV_JET_DEV,
-        ENV_JET_DEVTOOLS_RELAY_BUILD_ID,
-        ENV_JET_DEVTOOLS_RELAY_REVISION,
-        ENV_JET_DEVTOOLS_RELAY_SESSION_ID,
-        ENV_JET_DEVTOOLS_RELAY_SOURCE_ID,
-        ENV_JET_DEVTOOLS_RELAY_WORLD_ID,
         ENV_JET_DEV_PORT,
         ENV_JET_DEV_STATE,
-        ENV_JET_FRONT_LIBRARY_OBJECT_OUTPUT,
         ENV_JET_FUZZ_ITERATIONS,
         ENV_JET_ICE_SELF_TEST,
+        ENV_JET_LAUNCH_HANDOFF,
         ENV_JET_OBSERVE,
         ENV_JET_PERF_MAP,
         ENV_JET_PERF_SAMPLES,
         ENV_JET_PROJECT_ROOT,
         ENV_JET_PROP_SEED,
-        ENV_JET_READ_SCOPE,
         ENV_JET_RECORD,
         ENV_JET_RUN_JSON,
         ENV_JET_RUN_TEMP_DIR,
@@ -149,8 +143,10 @@ use {
     ]
     jet_foundation.[
         ELF_SECTION,
-        EVIDENCE_REPORT_ENV,
-        EVIDENCE_REPORT_ID_ENV,
+        EVIDENCE_REPORT_KEY,
+        EVIDENCE_REPORT_ID_KEY,
+        HANDOFF_FLAG,
+        HandoffEntry,
         BuildOptionChoice,
         BuildOptionLayer,
         BuildOptions,
@@ -183,6 +179,10 @@ use {
         diagnostic_render_all,
         foundation_byte_text,
         gate_ledger_push,
+        handoff_encode,
+        handoff_get,
+        handoff_merge,
+        handoff_push,
         policy_key_name,
         sha256_hex,
         sha256_hex_bytes,
@@ -203,7 +203,8 @@ use {
         name_table_sized,
         TConstantDef,
         TImplDef,
-        TEST_SETTINGS_PLAN_ENV,
+        TEST_SETTINGS_KEY,
+        TEST_SETTINGS_PLAN_KEY,
         TestSetting,
         test_settings_get,
         test_settings_on,
@@ -626,11 +627,11 @@ JetCLITestMemberRun: struct {
 // whole parallel test run. With `results` the runs' rows, each at its
 // `tiers` entry, are one document (TestSettingLayers.jet
 // jet_cli_test_runs_results_write). A test run that hands its evidence to a
-// parent (EVIDENCE_REPORT_ENV) hands it every child's records as one report
+// parent (EVIDENCE_REPORT_KEY) hands it every child's records as one report
 // (jet_cli_test_runs_report_write); a `jet doc` child records none. The exit
 // status is the most severe child's.
 jet_cli_test_workspace: fn(names: [String], member_args: [[String]], envs: [[String]], executable: String, heading: String, results: String, tiers: [String], quiet: Bool) -> JetDriverVerbOutput Err! {
-    handoff: if jet_cli_workspace_command(member_args) == "test" { cli_sys.get(EVIDENCE_REPORT_ENV) ?? "" } else { "" }
+    handoff: if jet_cli_workspace_command(member_args) == "test" { handoff_get(EVIDENCE_REPORT_KEY) ?? "" } else { "" }
     if results == "" && handoff == "" {
         return jet_cli_test_workspace_run(names, member_args, envs, executable, heading, results, tiers, "", handoff, quiet)!
     }
@@ -651,24 +652,42 @@ jet_cli_workspace_command: fn(member_args: [[String]]) -> String {
 // `handoff` report) holding each child's evidence report.
 jet_cli_test_workspace_run: fn(names: [String], member_args: [[String]], envs: [[String]], executable: String, heading: String, results: String, tiers: [String], scratch: String, handoff: String, quiet: Bool) -> JetDriverVerbOutput Err! {
     program: if executable == "" { cli_sys.executable() } else { executable.copy() }
-    ^argvs: [[String]]{}
-    loop args in member_args {
-        ^argv: [String]{program.copy()}  // copy: one program word per argv.
-        loop argument in args { argv.push(argument.copy()) }  // copy: the plan keeps its words.
-        argvs.push(argv)
-    }
-    ^child_envs: jet_cli_test_runs_envs(envs, argvs.len(), scratch)
+    ^child_envs: jet_cli_test_runs_envs(envs, member_args.len(), scratch)
     // The handed-on report holds every child's records, so they share its id.
     if handoff != "" {
-        report_id: cli_sys.get(EVIDENCE_REPORT_ID_ENV) ?? "test:runs:{cli_process.current_pid()}:{cli_time.unix_ns()}"
+        report_id: handoff_get(EVIDENCE_REPORT_ID_KEY) ?? "test:runs:{cli_process.current_pid()}:{cli_time.unix_ns()}"
         loop index in 0..<child_envs.len() {
-            child_envs[index].push(EVIDENCE_REPORT_ID_ENV)
-            child_envs[index].push(report_id.copy())
+            jet_cli_test_row_handoff_push(^child_envs[index], EVIDENCE_REPORT_ID_KEY, report_id)
         }
+    }
+    ^argvs: [[String]]{}
+    ^clean_envs: [[String]]{}
+    loop (index, args) in member_args {
+        ^argv: [String]{program.copy()}  // copy: one program word per argv.
+        ^payload: ""
+        ^kept_env: [String]{}
+        ^at: 0
+        row: child_envs[index]
+        loop at + 1 < row.len() {
+            if row[at] == HANDOFF_FLAG {
+                payload = handoff_merge(payload, row[at + 1])
+            } else {
+                kept_env.push("{row[at]}")
+                kept_env.push("{row[at + 1]}")
+            }
+            at += 2
+        }
+        if payload != "" {
+            argv.push(HANDOFF_FLAG)
+            argv.push(payload)
+        }
+        loop argument in args { argv.push(argument.copy()) }  // copy: the plan keeps its words.
+        argvs.push(argv)
+        clean_envs.push(kept_env)
     }
     width: if heading == "member" { jet_cli_native_test_width(cli_sys.cpu_count(), jet_cli_memory_available(), JET_TEST_MEMBER_MEMORY) } else { 1 }
     ^exit_code: JET_DRIVER_EXIT_OK
-    loop run in jet_cli_test_members_run("{jet_cli_workspace_command(member_args)}: {heading}", names, argvs, child_envs, width, quiet)! {
+    loop run in jet_cli_test_members_run("{jet_cli_workspace_command(member_args)}: {heading}", names, argvs, clean_envs, width, quiet)! {
         if run.code > exit_code { exit_code = run.code }
     }
     if scratch == "" { return JetDriverVerbOutput{stdout: "", stderr: "", exit_code: exit_code} }
@@ -3055,9 +3074,9 @@ jet_cli_finish: fn(output: JetDriverVerbOutput, trace_sink: JetCLITraceSink?{Non
 // (`jet run [--profile …] [-O0|-O1|-O2] [--log …] [--deep-checks-in …] [--gate …] [-A] [--allow …] [--deny …]`).
 // A run confined by `FS.Read("<path>")` or `FS.Replace("<path>")` grants, its
 // package's or this invocation's (jet_cli_merged_scope), reads or writes
-// only the paths of `scope` (Loader.jet x64_confine), and JET_READ_SCOPE
-// names its read paths, so the runtime's refusal of any other read names
-// the grant.
+// only the paths of `scope` (Loader.jet x64_confine), and `read_scope` on the
+// private launch handoff names its read paths, so the runtime's refusal of any
+// other read names the grant.
 jet_cli_launch_plan: fn(file: String, program_args: [String], options: BuildOptions, invocation: JetCLIInvocationAuthority?, scope: EffectScopePaths, vars: [JetCLIEnvVar]) -> X64Launch {
     executable: cli_files.absolute(file) !! file.copy()
     ^argv: [String]{executable.copy()}
@@ -3081,7 +3100,7 @@ jet_cli_launch_plan: fn(file: String, program_args: [String], options: BuildOpti
     }
     ^env_vars: vars
     if scope.read.len() > 0 {
-        env_vars.push(JetCLIEnvVar{name: ENV_JET_READ_SCOPE, value: scope.read.join(", ")})
+        env_vars.push(JetCLIEnvVar{name: ENV_JET_LAUNCH_HANDOFF, value: handoff_push("", "read_scope", scope.read.join(", "))})
     }
     X64Launch{argv: argv, env: jet_cli_launch_env(env_vars), executable: executable, name: jet_cli_stem(file), relaunch: relaunch, parent_death: true, scope: scope.copy()}
 }
@@ -3093,24 +3112,22 @@ jet_cli_push_program_args: fn(argv: ^[String], program_args: [String]) {
     loop argument in program_args { argv.push(argument.copy()) }
 }
 
-// The environment of an observed run (`jet run --observe`, `jet perf test`):
-// JET_OBSERVE=1 and each of the five identity fields its runtime publishes
-// under (ObserveLive.jet jet_rt_observe_runtime_start_from_env) that jet's
-// own environment leaves unset: this run's session, `source`, and the
-// `runtime` build and revision of the `game` world.
+// The launch handoff of an observed run (`jet run --observe`, `jet perf test`):
+// JET_OBSERVE=1 and the five relay identity fields its runtime publishes under
+// (ObserveLive.jet jet_rt_observe_runtime_start_from_env): this run's session,
+// `source`, and the `runtime` build and revision of the `game` world.
 jet_cli_observe_env: fn(source: String) -> [JetCLIEnvVar] {
-    ^vars: [JetCLIEnvVar]{JetCLIEnvVar{name: ENV_JET_OBSERVE, value: "1"}}
-    identity: [JetCLIEnvVar]{
-        JetCLIEnvVar{name: ENV_JET_DEVTOOLS_RELAY_SESSION_ID, value: "jet-observe-{cli_process.current_pid()}-{cli_time.unix_ns()}"},
-        JetCLIEnvVar{name: ENV_JET_DEVTOOLS_RELAY_SOURCE_ID, value: source.copy()},
-        JetCLIEnvVar{name: ENV_JET_DEVTOOLS_RELAY_BUILD_ID, value: "runtime"},
-        JetCLIEnvVar{name: ENV_JET_DEVTOOLS_RELAY_REVISION, value: "runtime"},
-        JetCLIEnvVar{name: ENV_JET_DEVTOOLS_RELAY_WORLD_ID, value: "game"},
+    payload: handoff_encode([HandoffEntry]{
+        HandoffEntry{key: "relay.session_id", value: "jet-observe-{cli_process.current_pid()}-{cli_time.unix_ns()}"},
+        HandoffEntry{key: "relay.source_id", value: "{source}"},
+        HandoffEntry{key: "relay.build_id", value: "runtime"},
+        HandoffEntry{key: "relay.revision", value: "runtime"},
+        HandoffEntry{key: "relay.world_id", value: "game"},
+    })
+    [JetCLIEnvVar]{
+        JetCLIEnvVar{name: ENV_JET_OBSERVE, value: "1"},
+        JetCLIEnvVar{name: ENV_JET_LAUNCH_HANDOFF, value: payload},
     }
-    loop field in identity.move() {
-        if (cli_sys.get(field.name) ?? "") == "" { vars.push(field) }
-    }
-    vars
 }
 
 // JET_PERF_MAP=1 (Docs/Spec/Reference/environment.md): the program
@@ -3188,7 +3205,7 @@ jet_cli_run_step: fn(step: ^^JetCLIRunStep, discovery: ^WorkspaceDeclarationCach
                     dev_cap: jet_cli_dev_capture_begin(file, authorized_files, options, dev_no_capture)
                     if {
                         dev_cap.active -> {
-                            vars.push(JetCLIEnvVar{name: JET_CLI_REPLAY_TIME_ENV, value: "{dev_cap.time_ms}"})
+                            vars.push(JetCLIEnvVar{name: ENV_JET_LAUNCH_HANDOFF, value: handoff_push("", JET_CLI_REPLAY_TIME_KEY, "{dev_cap.time_ms}")})
                             output = jet_cli_launch_child_wait(executable, file, binary, program_args, options, invocation, scope, vars, verbose, color)
                             jet_cli_dev_capture_finish(^^dev_cap, output.exit_code)
                         }
@@ -3243,7 +3260,7 @@ jet_cli_launch_child_wait: fn(executable: X64Executable, file: String, binary: S
     ^argv: [String]{binary}
     loop argument in program_args { argv.push("{argument}") }
     ^spec: cli_process.cmd(argv).stdin(.Inherit).stdout(.Inherit).stderr(.Inherit)
-    loop field in vars { spec = spec.env("{field.name}", "{field.value}") }
+    loop field in jet_cli_merge_launch_vars(vars) { spec = spec.env("{field.name}", "{field.value}") }
     ran: spec.run() !! return jet_cli_launch_failed("couldn't start `{binary}`: {jet_cli_io_error_text(err)}", color)
     exit_code: if ran.signal == .Val(sig) { 128 + sig } else { ran.code }
     JetDriverVerbOutput{stdout: "", stderr: "", exit_code: exit_code}
@@ -3680,8 +3697,8 @@ jet_cli_test_result: fn(file: String, source: String, doctests: [JetCLIDoctestFi
     }
     // A filter that selects no test or output check fails the run, since a
     // pass would prove nothing; `--allow-empty` passes it. A child of a
-    // parent run (TEST_SETTINGS_ENV) leaves that verdict to its parent.
-    if options.filter == .Val(needle) && selected.len() == 0 && !code_suite && cli_sys.get(TEST_SETTINGS_ENV) == None && !test_settings_on(options.settings, "allow_empty") {
+    // parent run (TEST_SETTINGS_KEY) leaves that verdict to its parent.
+    if options.filter == .Val(needle) && selected.len() == 0 && !code_suite && handoff_get(TEST_SETTINGS_KEY) == None && !test_settings_on(options.settings, "allow_empty") {
         ^checked: false
         loop check in plan.output_checks {
             if check.name.contains(needle) { checked = true }
@@ -3753,8 +3770,8 @@ jet_cli_test_result: fn(file: String, source: String, doctests: [JetCLIDoctestFi
     // `jet test`'s plan step (TestSettingLayers.jet jet_cli_test_code_layer):
     // the harness calls `test: fn`, whose setting calls write the plan file,
     // and exits before any test runs.
-    if cli_sys.get(TEST_SETTINGS_PLAN_ENV) != None {
-        planned: cli_process.cmd([String]{binary.copy()}).stdout(.Capture).stderr(.Capture).run() !! {
+    if handoff_get(TEST_SETTINGS_PLAN_KEY) == .Val(plan_path) {
+        planned: cli_process.cmd([String]{binary.copy()}).env(ENV_JET_LAUNCH_HANDOFF, handoff_push("", TEST_SETTINGS_PLAN_KEY, plan_path)).stdout(.Capture).stderr(.Capture).run() !! {
             cli_files.remove(binary).drop("the plan step already failed")
             return jet_cli_ice("couldn't run the plan step of `{file}`: {err:Debug}")
         }
@@ -3776,8 +3793,16 @@ jet_cli_test_result: fn(file: String, source: String, doctests: [JetCLIDoctestFi
     // runs this jet, not whichever `jet` a PATH lookup finds.
     running: cli_sys.executable()
     if running != "" { spec = spec.env(JET_CLI_TEST_SUITE_JET_ENV, running) }
-    if options.project_root == .Val(project_root) {
-        spec = spec.env(ENV_JET_PROJECT_ROOT, project_root)
+    project_root_value: handoff_get(JET_CLI_TEST_SUITE_ROOT_KEY) ?? (if options.project_root == .Val(opt_project_root) { "{opt_project_root}" } else { "" })
+    if project_root_value != "" {
+        spec = spec.env(ENV_JET_PROJECT_ROOT, project_root_value)
+    }
+    // Forward prove capture/replay fields onto the test binary's private launch handoff.
+    ^harness_handoff: ""
+    loop key in [String]{JET_CLI_REPLAY_CAPTURE_KEY, JET_CLI_REPLAY_RECORDS_KEY, JET_CLI_REPLAY_TIME_KEY, JET_CLI_REPLAY_TRACE_KEY} {
+        if handoff_get(key) == .Val(value) {
+            harness_handoff = handoff_push(harness_handoff, key, value)
+        }
     }
     if options.update_snapshots { spec = spec.env(ENV_JET_UPDATE_SNAPSHOTS, "1") }
     if options.filter == .Val(filter) { spec = spec.env(ENV_JET_TEST_FILTER, filter) }
@@ -3840,10 +3865,13 @@ jet_cli_test_result: fn(file: String, source: String, doctests: [JetCLIDoctestFi
     if jet_cli_test_generated_time_ms(options.settings) == .Val(time_ms) { spec = spec.env(JET_CLI_FUZZ_TIME_ENV, time_ms) }
     // Under `jet prove --capture-sensitive` the tests read the user's
     // terminal, and the runtime journals every stdin read.
-    if cli_sys.get(JET_CLI_REPLAY_CAPTURE_ENV) != None { spec = spec.stdin(.Inherit) }
+    if handoff_get(JET_CLI_REPLAY_CAPTURE_KEY) != None { spec = spec.stdin(.Inherit) }
     // A recorded run's programs read the clock the recording holds.
     if replay_record == .Val(recording) {
-        spec = spec.env(JET_CLI_REPLAY_TIME_ENV, "{recording.run.time_ms}")
+        harness_handoff = handoff_push(harness_handoff, JET_CLI_REPLAY_TIME_KEY, "{recording.run.time_ms}")
+    }
+    if harness_handoff != "" {
+        spec = spec.env(ENV_JET_LAUNCH_HANDOFF, harness_handoff)
     }
     ^time_limit: Duration?{None}
     limit_setting: test_settings_time_limit_ms(options.settings)
@@ -4502,7 +4530,7 @@ jet_cli_doc_result: fn(file: String, source: String, color: Bool, json: Bool, re
     if result.internal_problem == .Val(problem) { return jet_cli_ice(problem) }
     // The runtime-library seam (Request.jet jet_cli_compile_prepared) built the checked program as the
     // runtime object and pack; packaging reads those, not pages, so no index or pages are built.
-    if cli_sys.get(ENV_JET_FRONT_LIBRARY_OBJECT_OUTPUT) != None {
+    if handoff_get(JET_CLI_FRONT_LIBRARY_OBJECT_OUTPUT_KEY) != None {
         return JetDriverVerbOutput{stdout: "", stderr: "", exit_code: JET_DRIVER_EXIT_OK}
     }
     graph: jet_cli_build_doc_graph(result.doc_modules, jet_cli_checked_semindex(result))
@@ -5421,7 +5449,8 @@ jet_cli_plan_allows_attach: fn(plan: JetCLIPlan) -> Bool {
 }
 
 jet_cli_main: fn(args: [String]) Err! {
-    if jet_cli_session_try_attach(args) == {
+    clean: jet_cli_strip_handoff_args(args)
+    if jet_cli_session_try_attach(clean) == {
         .Completed(exit_code) -> jet_cli_finish(JetDriverVerbOutput{stdout: "", stderr: "", exit_code: exit_code})
         .Refused(refusal) -> jet_cli_finish(refusal)
         .Fallback -> {}
@@ -5430,7 +5459,7 @@ jet_cli_main: fn(args: [String]) Err! {
         jet_cli_finish(jet_cli_ice("ICE self-test triggered by JET_ICE_SELF_TEST"))
     }
     ^discovery: WorkspaceDeclarationCache.new()
-    plan: jet_cli_front(args, ^discovery)
+    plan: jet_cli_front(clean, ^discovery)
     if jet_cli_plan_allows_attach(plan) { jet_cli_allow_same_user_attach() }
     compiles: jet_cli_plan_compiles(plan)
     // A development act records its receipt unasked (ActReceipts.jet).
@@ -5439,8 +5468,8 @@ jet_cli_main: fn(args: [String]) Err! {
     // (Request.jet jet_cli_default_threads).
     if compiles { jet_cli_load_start() }
     ^done: if compiles { jet_cli_compile_on_worker(plan, ^discovery)! } else { jet_cli_execute(plan)! }
-    jet_cli_act_receipt(act, args, ^done)
-    output: jet_cli_json_outcome(done.failure != None && jet_cli_settled_json(args), done)
+    jet_cli_act_receipt(act, clean, ^done)
+    output: jet_cli_json_outcome(done.failure != None && jet_cli_settled_json(clean), done)
     jet_cli_finish(output)
 }
 
@@ -6280,7 +6309,7 @@ jet_cli_dev_launch: fn(executable: X64Executable, binary: String, file: String, 
     vars.push(JetCLIEnvVar{name: ENV_JET_DEV, value: "1"})
     if json { vars.push(JetCLIEnvVar{name: ENV_JET_RUN_JSON, value: "1"}) }
     if replay_time_ms == .Val(ms) {
-        vars.push(JetCLIEnvVar{name: JET_CLI_REPLAY_TIME_ENV, value: "{ms}"})
+        vars.push(JetCLIEnvVar{name: ENV_JET_LAUNCH_HANDOFF, value: handoff_push("", JET_CLI_REPLAY_TIME_KEY, "{ms}")})
     }
     if port == .Val(number) {
         vars.push(JetCLIEnvVar{name: ENV_JET_DEV_PORT, value: "{number}"})
@@ -6317,7 +6346,7 @@ jet_cli_dev_launch: fn(executable: X64Executable, binary: String, file: String, 
     ^argv: [String]{binary}
     loop argument in program_args { argv.push(argument.copy()) }
     ^spec: cli_process.cmd(argv)
-    loop variable in vars.move() { spec = spec.env(variable.name, variable.value) }
+    loop variable in jet_cli_merge_launch_vars(vars) { spec = spec.env(variable.name, variable.value) }
     if spec.stdin(.Inherit).stdout(.Inherit).stderr(.Inherit).spawn() == {
         .Ok(spawned) -> return JetCLIDevChild.File{child: spawned}
         .Err(error) -> cli_term.eprint(jet_cli_report("E2105", "couldn't run the built program: {error:Debug}", jet_cli_why("E2105"), fix, color))

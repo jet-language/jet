@@ -343,7 +343,7 @@ rendered stderr with the accessibility summary line.
 dynamic cost lint (L2510), requires a nonzero exit, and compares the rendered
 stderr with the hidden-cost summary line.
 `@api_cli` uses public `jet lint --api FILE`, the surface of the `api` lint
-group (L2401, L2402, L2403), requires a nonzero exit, and compares the
+group (L2402, L2403), requires a nonzero exit, and compares the
 rendered stderr with the API review summary line.
 `@report_cli` uses public `jet lint FILE`, the only surface of the advice
 (the lints on the report tier), and compares the rendered stderr without its

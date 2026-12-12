@@ -113,7 +113,7 @@ JET_CLI_PERF_FLAG_HELP: [JetCLIPerfFlagHelp]{
     {action: "view", flag: "--instructions-in <name|file:line>", help: "The instructions of the function so named, Jet or native, or of one source line"},
     {action: "compare", flag: "--heap <base>..<head>", help: "Set two heap snapshots by name against each other"},
     {action: "compare", flag: "--baseline <name>", help: "Judge the head against this pinned baseline"},
-    {action: "compare", flag: "--override-identity", help: "Compare traces of different toolchains or machines"},
+    {action: "compare", flag: "--override-identity", help: "Compare traces of different machines or mixed toolchains within a side"},
     {action: "compare", flag: "--json", help: "The comparison as JSON"},
     {action: "export", flag: "--json", help: "The whole trace in the status envelope (the default)"},
     {action: "export", flag: "--pprof", help: "A gzip pprof profile.proto, beside the trace unless `--out` names a path"},
@@ -398,7 +398,7 @@ jet_cli_perf_view_text: fn(trace: CanonicalJSON, frames: String, flame: [String]
     loop line in jet_cli_perf_game_lines(trace) { out = "{out}{line}\n" }
     loop line in jet_cli_perf_receipt_lines(trace) { out = "{out}{line}\n" }
     if frames == "all" {
-        out = "{out}generated-frames: none retained in .jettrace (hidden unless captured under --frames all)\n"
+        loop line in jet_cli_perf_native_frame_lines(trace) { out = "{out}{line}\n" }
     }
     loop note in notes { out = "{out}{note}\n" }
     out = "{out}{jet_cli_perf_view_sections(flame, timeline, table, color)}"
@@ -524,7 +524,8 @@ jet_cli_perf_html_escape: fn(text: String) -> String {
     text.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;").replace("\"", "&quot;")
 }
 
-// `compare`: two sides of one toolchain and machine, each a verified trace
+// `compare`: two sides on one machine (each side of one toolchain; base and
+// head may come from different toolchains), each a verified trace
 // or a folder of them (jet_cli_perf_side), and each side's captures of one
 // source. Wall, CPU and allocation deltas set the sides' means; receipt
 // and heap deltas their first captures; the function and line tables
@@ -591,16 +592,21 @@ jet_cli_perf_compare: fn(args: [String], color: Bool) -[FS, Env]> JetDriverVerbO
     // Receipt and heap deltas set the sides' first captures.
     base: base_side.traces[0]
     head: head_side.traces[0]
-    odd_tool: jet_cli_perf_identity_odd(base_side, head_side, "toolchain", "digest")
+    odd_base_tool: jet_cli_perf_side_identity_odd(base_side, "toolchain", "digest")
+    odd_head_tool: jet_cli_perf_side_identity_odd(head_side, "toolchain", "digest")
     odd_hardware: jet_cli_perf_identity_odd(base_side, head_side, "hardware", "fingerprint")
-    mismatch: odd_tool != None || odd_hardware != None
+    mismatch: odd_base_tool != None || odd_head_tool != None || odd_hardware != None
     if mismatch && !override_identity {
-        part: if odd_tool != None { "toolchain" } else { "hardware" }
-        why: if odd_tool != None { "compare requires matching toolchain digests" } else { "compare requires matching hardware fingerprints" }
-        ^odd: odd_hardware ?? ""
-        if odd_tool == .Val(path) { odd = "{path}" }
-        return jet_cli_report_output("", "E2104", "{part} identity mismatch between traces: {odd} against {base_side.paths[0]}", why, "recapture every trace on the same machine/toolchain, or pass `--override-identity`", color, JET_DRIVER_EXIT_USER_ERROR)
+        if odd_base_tool == .Val(path) {
+            return jet_cli_report_output("", "E2104", "toolchain identity mismatch within base captures: {path} against {base_side.paths[0]}", "every capture on one side must share a toolchain digest", "capture each side with one toolchain, or pass `--override-identity`", color, JET_DRIVER_EXIT_USER_ERROR)
+        }
+        if odd_head_tool == .Val(path) {
+            return jet_cli_report_output("", "E2104", "toolchain identity mismatch within head captures: {path} against {head_side.paths[0]}", "every capture on one side must share a toolchain digest", "capture each side with one toolchain, or pass `--override-identity`", color, JET_DRIVER_EXIT_USER_ERROR)
+        }
+        odd: odd_hardware ?? ""
+        return jet_cli_report_output("", "E2104", "hardware identity mismatch between traces: {odd} against {base_side.paths[0]}", "compare requires matching hardware fingerprints", "recapture every trace on the same machine, or pass `--override-identity`", color, JET_DRIVER_EXIT_USER_ERROR)
     }
+    different_toolchains: !jet_cli_perf_same(jet_cli_perf_identity(base, "toolchain", "digest"), jet_cli_perf_identity(head, "toolchain", "digest"))
     if jet_cli_perf_side_mixed(base_side, head_side) == .Val(mixed) {
         return jet_cli_report_output("", "E2104", mixed, "a side's captures set one source's samples against the other side's", "capture each side from one version of the source, each version into its own folder", color, JET_DRIVER_EXIT_USER_ERROR)
     }
@@ -662,6 +668,16 @@ jet_cli_perf_compare: fn(args: [String], color: Bool) -[FS, Env]> JetDriverVerbO
                 {key: "kind", value: CanonicalJSON.String("jet.perf.compare")},
                 {key: "lines", value: lines},
                 {key: "receipt_deltas", value: jet_cli_perf_strings(receipt_deltas)},
+                {
+                    key: "toolchains",
+                    value: CanonicalJSON.Object(
+                        [CanonicalJSONField]{
+                            {key: "base", value: CanonicalJSON.String(jet_cli_perf_toolchain_label(base))},
+                            {key: "different", value: CanonicalJSON.Bool(different_toolchains)},
+                            {key: "head", value: CanonicalJSON.String(jet_cli_perf_toolchain_label(head))},
+                        },
+                    ),
+                },
                 {key: "verdict", value: verdict},
             },
         )
@@ -671,6 +687,9 @@ jet_cli_perf_compare: fn(args: [String], color: Bool) -[FS, Env]> JetDriverVerbO
     baseline_note: if baseline == .Val(name) { " · baseline {name}" } else { "" }
     ^out: "Compare OK · schema {TRACE_SCHEMA} v{TRACE_VERSION} · base {jet_cli_perf_side_label(base_side)} · head {jet_cli_perf_side_label(head_side)}{override_note}{baseline_note}\n"
     out = "{out}Captures: base {base_side.paths.join(", ")} · head {head_side.paths.join(", ")}\n"
+    if different_toolchains {
+        out = "{out}Toolchains: base {jet_cli_perf_toolchain_label(base)} -> head {jet_cli_perf_toolchain_label(head)}\n"
+    }
     if deltas.len() > 0 { out = "{out}Deltas: {deltas.join(" · ")}\n" }
     if receipt_deltas.len() > 0 { out = "{out}Receipt deltas: {receipt_deltas.join(" · ")}\n" }
     loop line in heap_lines { out = "{out}{line}\n" }
@@ -687,6 +706,30 @@ jet_cli_perf_same: fn(left: String?, right: String?) -> Bool {
         return false
     }
     right == None
+}
+
+// The first capture of `side` whose `object`.`key` identity differs from
+// the side's first capture; None when every capture on that side agrees.
+jet_cli_perf_side_identity_odd: fn(side: JetCLIPerfSide, object: String, key: String) -> String? {
+    want: jet_cli_perf_identity(side.traces[0], object, key)
+    loop (at, trace) in side.traces {
+        if !jet_cli_perf_same(jet_cli_perf_identity(trace, object, key), want) {
+            return Val("{side.paths[at]}")
+        }
+    }
+    None
+}
+
+// A concise toolchain label for a compare header: its Jet version,
+// compiler build id when distinct, and the first 12 characters of its
+// toolchain digest.
+jet_cli_perf_toolchain_label: fn(trace: CanonicalJSON) -> String {
+    version: jet_cli_perf_identity(trace, "toolchain", "jet_version") ?? "unknown"
+    build: jet_cli_perf_identity(trace, "toolchain", "compiler_build_id") ?? ""
+    digest: jet_cli_perf_identity(trace, "toolchain", "digest") ?? "unknown"
+    short: if digest.len() > 12 { "{digest.slice(0..<12)}" } else { "{digest}" }
+    if build != "" && build != version { return "{version} ({build}, {short})" }
+    "{version} ({short})"
 }
 
 // `require_pinned_baseline`: why `name` can't select a pinned baseline, if it can't.

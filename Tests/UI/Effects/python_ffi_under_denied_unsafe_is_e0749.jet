@@ -1,0 +1,26 @@
+// Because `FFI` is a child of `Unsafe` and Python's FFI provider trait has
+// `parent: FFI`, denying `Unsafe` (`-[!Unsafe]>`) rejects Python FFI across
+// direct calls, callbacks, and generic trait instantiations with E0749.
+package: {
+    name: "python_ffi_denied"
+    authority: { allow: [IO, FFI] }
+}
+
+#Effect(parent: FFI)
+PythonFFI: trait {}
+
+py_op: fn() -[PythonFFI]> Int { 7 }
+
+deny_direct: fn() -[!Unsafe]> Int { py_op() }
+
+deny_callback: fn(work: fn() -[PythonFFI]> Int) -[!Unsafe]> Int { work() }
+
+Worker: trait { step: fn(self) -> Int }
+
+PyWorker: struct {
+    impl Worker { step: fn(self) -[PythonFFI]> Int { py_op() } }
+}
+
+deny_generic: fn<T: Worker>(worker: T) -[!Unsafe]> Int { worker.step() }
+
+run: fn() { print(deny_generic(PyWorker{})) }

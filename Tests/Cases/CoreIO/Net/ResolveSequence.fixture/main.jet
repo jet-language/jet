@@ -1,0 +1,45 @@
+package: {
+    name: "resolve_sequence"
+    authority: { allow: [IO, Net, Time] }
+}
+
+use {
+    core.net.[NetError, SocketAddr]
+    net: core.net
+}
+
+resolve_with_effects: fn(host: String, port: Int) -[Net, Time.Wait]> [SocketAddr] NetError! {
+    net.socket_addrs(host, port)!
+}
+
+run: fn() {
+    v4: resolve_with_effects("127.0.0.1", 8080) !! panic("resolve v4")
+    print("v4.len={v4.len()} first={net.socket_to_string(v4[0])}")
+
+    v6: resolve_with_effects("::1", 443) !! panic("resolve v6")
+    print("v6.len={v6.len()} first={net.socket_to_string(v6[0])}")
+
+    local: resolve_with_effects("localhost", 9000) !! panic("resolve localhost")
+    ^all_port_match: true
+    ^all_loopback: true
+    loop addr in local {
+        if net.socket_port(addr) != 9000 { all_port_match = false }
+        host: net.socket_host(addr)
+        if host != "127.0.0.1" && host != "::1" { all_loopback = false }
+    }
+    first_single: net.socket_addr("localhost", 9000) !! panic("socket_addr localhost")
+    first_matches: net.socket_to_string(first_single) == net.socket_to_string(local[0])
+    print("localhost.nonempty={local.len() > 0} ports={all_port_match} loopback={all_loopback} first_matches={first_matches}")
+
+    bad_host: if net.socket_addrs("", 80) == {
+        .Ok(_) -> "ok"
+        .Err(.InvalidInput(_)) -> "InvalidInput"
+        .Err(err) -> "other:{err:Debug}"
+    }
+    bad_port: if net.socket_addrs("127.0.0.1", 70000) == {
+        .Ok(_) -> "ok"
+        .Err(.InvalidInput(_)) -> "InvalidInput"
+        .Err(err) -> "other:{err:Debug}"
+    }
+    print("invalid.host={bad_host} port={bad_port}")
+}

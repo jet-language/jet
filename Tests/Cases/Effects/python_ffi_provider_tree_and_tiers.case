@@ -1,0 +1,58 @@
+# Python's FFI provider trait (`#Effect(parent: FFI) FFI: trait {}`) sits
+# beneath `FFI` and `Unsafe` in the provider tree. Writing `python.FFI` once
+# checks cleanly and runs identically across O0, O1, and O2, while denying
+# `Unsafe` (in a function row or package authority) rejects `python.FFI` across
+# direct calls, callbacks, and generic instantiations.
+fixture: python_ffi_provider_tree.fixture
+env: NO_COLOR=1
+
+step: jet check main.jet
+cwd: app
+exit: 0
+stderr: !~ "isn't a known effect" # python.FFI resolves through the python package alias
+
+step: jet build main.jet -O0 --threads 1
+cwd: app
+exit: 0
+step: built
+cwd: app
+exit: 0
+stdout: = "5\n99\n"
+
+step: jet build main.jet -O1 --threads 1
+cwd: app
+exit: 0
+step: built
+cwd: app
+exit: 0
+stdout: = "5\n99\n"
+
+step: jet build main.jet --release --threads 1
+cwd: app
+exit: 0
+step: built
+cwd: app
+exit: 0
+stdout: = "5\n99\n"
+
+step: jet check main.jet
+cwd: app_no_bare_ffi
+exit: 1
+stderr: ~ "Jet.ProhibitedEffectReached" # python.FFI grant does not cover bare FFI
+stderr: ~ "`FFI`" # missing bare FFI right is named
+
+step: jet check main.jet
+cwd: app_deny
+exit: 1
+stderr: ~ "Error: Jet.ProhibitedEffectReached: `deny_direct` reaches the `FFI` effect, which it prohibits with `-[!Unsafe]>`" # direct python.FFI call denied under !Unsafe
+stderr: ~ "Error: Jet.ProhibitedEffectReached: `deny_callback` reaches the `FFI` effect, which it prohibits with `-[!Unsafe]>`" # python.FFI callback denied under !Unsafe
+stderr: ~ "Error: Jet.ProhibitedEffectReached: `deny_py_callback` reaches the library effect `python.FFI`, which it prohibits with `-[!python.FFI]>`" # python.FFI callback denied under !python.FFI
+stderr: ~ "Error: Jet.ProhibitedEffectReached: `deny_generic<PyWorker>` reaches the `FFI` effect, which `deny_generic` prohibits with `-[!Unsafe]>`" # generic impl using python.FFI denied under !Unsafe
+
+step: jet check main.jet
+cwd: app_pkg_deny
+exit: 1
+stderr: ~ "Error: Jet.ProhibitedEffectReached: `py_op` reaches the `python.FFI` effect, but the package denies Unsafe with `authority: { deny: [Unsafe] }`" # package-level deny: [Unsafe] names python.FFI accurately
+stderr: ~ "`py_op` uses the `python.FFI` foreign effect" # leaf foreign effect is named
+stderr: !~ "opaque call" # does not misreport as an opaque call
+stderr: !~ "the reachable call graph" # does not fall back to generic call graph text

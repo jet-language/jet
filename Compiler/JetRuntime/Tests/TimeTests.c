@@ -29,7 +29,7 @@ static int64_t absent_monotonic(int64_t *out) { (void)out; return 0x100; }
 int main(void) {
     static char *argv[] = {"time-fixture", NULL};
     static char zone[] = "TZDIR=raw_\xff";
-    static char *env[] = {"JET_PROVE_REPLAY_TIME_MS=not-a-number", "LEX_TEST_EPOCH=-17", zone, NULL};
+    static char *env[] = {"JET_LAUNCH_HANDOFF=prove.replay_time_ms=not-a-number", "LEX_TEST_EPOCH=-17", zone, NULL};
     jet_rt_host_arguments(1, argv, env);
     int64_t sample = 17;
     assert(jet_time_raw_world_wall_ms(&sample) == 0 && sample == 17);

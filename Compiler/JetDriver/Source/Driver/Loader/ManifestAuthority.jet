@@ -93,18 +93,20 @@ jet_driver_authority_needs_argument: fn(name: String) -> String {
 }
 
 // E1221's reason for an `FFI` right written with an argument that is no
-// library grant (#6281 c181); None for every other right and for a grant
-// like `FFI("c")`, the calls into the one C library the package's key `c`
-// names. The library is one quoted name on the `FFI` root itself.
+// library grant; None for every other right and for a grant like `FFI("c")`
+// or `python.FFI("ops")`. The library is one quoted name on `FFI` or a
+// package FFI kind.
 jet_driver_authority_ffi_library: fn(name: String) -> String? {
-    if sema_effect_root(name) != "FFI" || !name.contains("(") { return None }
+    if !name.contains("(") { return None }
     split: effect_scope_split(name)
+    package_ffi: authority_package_effect(split.base) && split.base.ends_with(".FFI")
+    if sema_effect_root(name) != "FFI" && !package_ffi { return None }
     library: split.scope ?? return Val("`{name}` names its library without quotes; write the library key as a string, like `FFI(\"c\")`")
-    if split.base != "FFI" {
+    if !package_ffi && split.base != "FFI" {
         return Val("`{name}` names the library `{library}` under `{split.base}`; a library grant sits on the `FFI` root, so write `FFI(\"{library}\")`")
     }
     if !effect_scope_argument_valid(library) {
-        return Val("`{name}` has an invalid library argument; name one library key, like `FFI(\"c\")`")
+        return Val("`{name}` has an invalid library argument; name one library key, like `{split.base}(\"c\")`")
     }
     None
 }
@@ -247,7 +249,7 @@ jet_driver_parse_authority_effect_list: fn(source: String, tokens: [Token], tabl
                     else -> names.extend(authority_expand_bundle(name))
                 }
             }
-            sema_effect_parse_name(sema_effect_root(name)) == None && !authority_package_effect(name) -> {
+            sema_effect_parse_name(sema_effect_root(name)) == None && !authority_package_effect(name) && !(effect_scope_is_scoped(name) && authority_package_effect(effect_scope_split(name).base) && effect_scope_split(name).base.ends_with(".FFI")) -> {
                 diagnostics.push(jet_driver_authority_unknown_effect(name, span))
             }
             sema_effect_builtin_leaf_diagnostic(name, jet_driver_manifest_item_span(tokens, item_index, item.next_index)) == .Val(leaf_diagnostic) -> {
@@ -266,7 +268,7 @@ jet_driver_parse_authority_effect_list: fn(source: String, tokens: [Token], tabl
             jet_driver_authority_ffi_library(name) == .Val(ffi_library) -> {
                 diagnostics.push(jet_driver_authority_diagnostic(span, ffi_library))
             }
-            effect_scope_is_scoped(name) && sema_effect_parse_name(name) == None -> {
+            effect_scope_is_scoped(name) && sema_effect_parse_name(name) == None && !authority_package_effect(name) -> {
                 diagnostics.push(jet_driver_authority_diagnostic(span, "`{name}` has an invalid scope argument - name a folder, host or device, like `FS.Read(\"data/\")` or `Net(\"api.example.com\")`"))
             }
             name.contains("(") && !effect_scope_is_scoped(name) && sema_effect_root(name) != "Mem" -> {
@@ -275,7 +277,7 @@ jet_driver_parse_authority_effect_list: fn(source: String, tokens: [Token], tabl
             name.contains("(") && !effect_scope_is_scoped(name) && !field.ends_with("deny") -> {
                 diagnostics.push(jet_driver_authority_diagnostic(span, "`{name}` is a parameterized memory denial and belongs only in an `authority.deny` list - use `Mem.Alloc(above: 65536)` there"))
             }
-            name.contains("(") && sema_effect_parse_name(name) == None -> {
+            name.contains("(") && sema_effect_parse_name(name) == None && !authority_package_effect(name) -> {
                 diagnostics.push(jet_driver_authority_diagnostic(span, "`{name}` has an invalid parameterized rights entry - use `Mem.Alloc(above: 65536)`"))
             }
             else -> names.push(name)

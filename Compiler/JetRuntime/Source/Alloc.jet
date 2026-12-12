@@ -876,7 +876,7 @@ priv alloc_live_blocks: fn(width: I64) -> I64 {
     }
     if (thread_tls_registry == I64{0}) { return total }
     count_offset: wrapping(I64{312} + wrapping(alloc_head(I64{0}, width) * I64{2}))
-    sync_mutex_lock(thread_tls_registry)
+    sync_thread_lock(thread_tls_registry)
     live: wrapping(thread_tls_registry + I64{64})
     count: sync_load(live)
     data_value: sync_load(wrapping(live + I64{16}))
@@ -887,7 +887,7 @@ priv alloc_live_blocks: fn(width: I64) -> I64 {
         if (cached != ALLOC_CACHE_BLOCKED) { total = wrapping(total - cached) }
         at += I64{2}
     }
-    sync_mutex_unlock(thread_tls_registry)
+    sync_thread_unlock(thread_tls_registry)
     total
 }
 
@@ -3751,7 +3751,7 @@ priv alloc_check_test_sweep_run: fn() -> I64 {
     root_1: sync_load(wrapping(alloc_root + ALLOC_CHECK_TEST_ROOT_A))
     root_2: sync_load(wrapping(alloc_root + ALLOC_CHECK_TEST_ROOT_B))
     registry: thread_tls_registry
-    if (registry != I64{0}) { sync_mutex_lock(registry) }
+    if (registry != I64{0}) { sync_thread_lock(registry) }
     alloc_check_track_lock()
     ^count: I64{0}
     ^block: alloc_check_live_head
@@ -3761,14 +3761,14 @@ priv alloc_check_test_sweep_run: fn() -> I64 {
     }
     if (count == I64{0}) {
         alloc_check_track_release()
-        if (registry != I64{0}) { sync_mutex_unlock(registry) }
+        if (registry != I64{0}) { sync_thread_unlock(registry) }
         return I64{0}
     }
     index_bytes: wrapping(count * I64{32})
     sorted: alloc_map_try(index_bytes)
     if (sorted == I64{0}) {
         alloc_check_track_release()
-        if (registry != I64{0}) { sync_mutex_unlock(registry) }
+        if (registry != I64{0}) { sync_thread_unlock(registry) }
         return I64{-1}
     }
     alloc_check_witness_walk(image, bias, registry, sorted, count, root_0, root_1, root_2)
@@ -3784,7 +3784,7 @@ priv alloc_check_test_sweep_run: fn() -> I64 {
     if (leaked == I64{0}) {
         alloc_unmap(sorted, index_bytes)
         alloc_check_track_release()
-        if (registry != I64{0}) { sync_mutex_unlock(registry) }
+        if (registry != I64{0}) { sync_thread_unlock(registry) }
         return I64{0}
     }
     buf: alloc_map_try(ALLOC_CHECK_TEST_REPORT_CAP)
@@ -3802,7 +3802,7 @@ priv alloc_check_test_sweep_run: fn() -> I64 {
     }
     alloc_unmap(sorted, index_bytes)
     alloc_check_track_release()
-    if (registry != I64{0}) { sync_mutex_unlock(registry) }
+    if (registry != I64{0}) { sync_thread_unlock(registry) }
     if (buf == I64{0}) {
         return I64{-1}
     }
@@ -3835,7 +3835,7 @@ alloc_check_witness: fn() {
     // The thread registry before the live list: a thread that registers
     // holds the registry while it allocates.
     registry: thread_tls_registry
-    if (registry != I64{0}) { sync_mutex_lock(registry) }
+    if (registry != I64{0}) { sync_thread_lock(registry) }
     alloc_check_track_lock()
     ^count: I64{0}
     #Unsafe("the held quarantine lock guards the live list and its blocks' link words") {
@@ -3855,7 +3855,7 @@ alloc_check_witness: fn() {
         alloc_unmap(sorted, index_bytes)
     }
     alloc_check_track_release()
-    if (registry != I64{0}) { sync_mutex_unlock(registry) }
+    if (registry != I64{0}) { sync_thread_unlock(registry) }
 }
 
 // Mark every block of the witness's index of the held live list of `count`

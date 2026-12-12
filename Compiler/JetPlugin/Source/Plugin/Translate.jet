@@ -101,10 +101,19 @@ PLUG_TRAP_DIVIDE: 2
 
 PLUG_TRAP_OVERFLOW: 3
 
+PLUG_TRAP_INDIRECT_MISMATCH: 7
+
 PLUG_TRAP_STACK: 8
 
 // Guest calls nest at most this deep (each is a native frame).
 PLUG_DEPTH_LIMIT: 1000
+
+// Fixed translator safety caps bounding compile bombs and guest frame size.
+PLUG_MAX_BODY_BYTES: 1_048_576
+
+PLUG_MAX_NESTING: 10_000
+
+PLUG_MAX_LOCALS: 4096
 
 PLUG_FRAME_BLOCK: 0
 
@@ -601,6 +610,12 @@ plug_block_sig: fn(scope: PlugScope, block_type: Int) -> WasmFuncType {
 
 // Guest function `fid` (`ty`, body `code`) as an IR function.
 plug_translate: fn(m: ^IRModule, kit: PlugKit, scope: PlugScope, fid: Int, ty: WasmFuncType, code: WasmCode) -> IRFunction WasmError! {
+    if code.end - code.start > PLUG_MAX_BODY_BYTES {
+        return Err(WasmError.new("function {fid}: body exceeds the 1 MiB safety cap", code.start))
+    }
+    if ty.params.len() + code.locals.len() > PLUG_MAX_LOCALS {
+        return Err(WasmError.new("function {fid}: local count exceeds the guest frame safety cap", code.start))
+    }
     rows: kit.rows
     ^cx: PlugCx{
         f: ir_hashed_function(^m, "plugin.wasm", "#plugin.wasm<{kit.artifact}>#{fid}", "jet_ir_plugin_", "", 0),
@@ -655,7 +670,12 @@ plug_op: fn(cx: ^PlugCx, kit: PlugKit, scope: PlugScope, code: WasmCode, k: Int)
     rows: cx.rows
     if cx.dead {
         if {
-            op == WASM_OP_BLOCK || op == WASM_OP_LOOP || op == WASM_OP_IF -> { cx.skip += 1 }
+            op == WASM_OP_BLOCK || op == WASM_OP_LOOP || op == WASM_OP_IF -> {
+                if cx.frames.len() + cx.skip >= PLUG_MAX_NESTING {
+                    return Err(WasmError.new("function {cx.fid}: block nesting exceeds the 10000-level safety cap", cx.at))
+                }
+                cx.skip += 1
+            }
             op == WASM_OP_END && cx.skip > 0 -> { cx.skip -= 1 }
             op == WASM_OP_ELSE && cx.skip == 0 -> { cx.enter_else() }
             op == WASM_OP_END -> { cx.leave() }
@@ -668,9 +688,22 @@ plug_op: fn(cx: ^PlugCx, kit: PlugKit, scope: PlugScope, code: WasmCode, k: Int)
             cx.dead = true
         }
         op == WASM_OP_NOP -> {}
-        op == WASM_OP_BLOCK -> { cx.open(PLUG_FRAME_BLOCK, plug_block_sig(scope, a), -1) }
-        op == WASM_OP_LOOP -> { cx.open(PLUG_FRAME_LOOP, plug_block_sig(scope, a), -1) }
+        op == WASM_OP_BLOCK -> {
+            if cx.frames.len() >= PLUG_MAX_NESTING {
+                return Err(WasmError.new("function {cx.fid}: block nesting exceeds the 10000-level safety cap", cx.at))
+            }
+            cx.open(PLUG_FRAME_BLOCK, plug_block_sig(scope, a), -1)
+        }
+        op == WASM_OP_LOOP -> {
+            if cx.frames.len() >= PLUG_MAX_NESTING {
+                return Err(WasmError.new("function {cx.fid}: block nesting exceeds the 10000-level safety cap", cx.at))
+            }
+            cx.open(PLUG_FRAME_LOOP, plug_block_sig(scope, a), -1)
+        }
         op == WASM_OP_IF -> {
+            if cx.frames.len() >= PLUG_MAX_NESTING {
+                return Err(WasmError.new("function {cx.fid}: block nesting exceeds the 10000-level safety cap", cx.at))
+            }
             condition: cx.pop()
             test: cx.truth(condition)
             cx.open(PLUG_FRAME_IF, plug_block_sig(scope, a), test)
@@ -1314,7 +1347,7 @@ plug_dispatcher: fn(m: ^IRModule, kit: PlugKit, sig: Int, ty: WasmFuncType, targ
         cx.emit(IROp.Return, -1, result, -1, -1)
         ir_end(^cx.f, 0)
     }
-    cx.ret_dummy()
+    cx.trap(PLUG_TRAP_INDIRECT_MISMATCH)
     cx.f.move()
 }
 

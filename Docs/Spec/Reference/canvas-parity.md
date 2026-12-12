@@ -93,7 +93,6 @@ graph gesture. The coverage labels mean:
 - [Stmt::Live] status=readonly terminal-mode block, source edits.
 - [Stmt::AssumeDet] status=readonly expert determinism block, source edits.
 - [Stmt::Transact] status=readonly transaction block, source edits.
-- [Stmt::Yield] status=readonly stream yield, source edits.
 - [Stmt::ScopeMember] status=readonly marker-scope member, source edits.
 - [Stmt::DeferClose] status=readonly resource cleanup, source edits.
 

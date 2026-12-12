@@ -171,7 +171,7 @@ cli_package_dependency_add_spec: fn(root: String, raw: [String], name: String?, 
             return Err(cli_package_dependency_cli_error("E2104", "`jet add {dependency}` needs both a repository URL and a revision", Val("write `jet add git+<url>#<rev>`"), color, json_value))
         }
         named: cli_package_dependency_git_name(pinned.before) ?? return Err(cli_package_dependency_cli_error("E2104", "`{pinned.before}` names no dependency", Val("write `jet add <name> --git {pinned.before} --rev {pinned.after}` to name it yourself"), color, json_value))
-        return Ok({name: named, spec: DepSpec.Git{url: pinned.before, selector: GitSelector.Rev(pinned.after)}})
+        return Ok({name: named, spec: DepSpec.Git{url: pinned.before.copy(), selector: GitSelector.Rev(pinned.after.copy())}})
     }
     if cli_package_dependency_flag(raw, "--path") == .Val(path) {
         return Ok({name: dependency, spec: DepSpec.Path{path: path}})
@@ -263,7 +263,7 @@ cli_package_dependency_input: fn(root: String, entry: String, color: Bool, json_
     facts: found ?? return Err(cli_package_dependency_cli_error("E2105", "couldn't resolve package facts for {entry}", None, color, json_value))
     if inline == .Val(block) {
         manifest: pkg_to_manifest(facts, block.body(source.raw)) !! return Err(cli_package_dependency_source_error(entry, block.body(source.raw), err.diagnostic))
-        return Ok(PackageDependencyInput{path: entry.copy(), raw: source.raw, inline: inline, manifest: manifest, authority: source.authority.move()})
+        return Ok(PackageDependencyInput{path: entry.copy(), raw: source.raw.copy(), inline: inline, manifest: manifest, authority: source.authority.move()})
     }
     cli_package_dependency_root_input(root, facts, color, json_value)!
 }
@@ -279,7 +279,7 @@ cli_package_dependency_root_input: fn(root: String, facts: PackageFacts, color: 
     path: located ?? return Err(cli_package_dependency_cli_error("E2105", "couldn't locate {PACKAGE_FILE}", None, color, json_value))
     carrier: cli_package_dependency_read(path, color, json_value)!
     manifest: pkg_to_manifest(facts, carrier.raw) !! return Err(cli_package_dependency_source_error(path, carrier.raw, err.diagnostic))
-    Ok(PackageDependencyInput{path: path, raw: carrier.raw, inline: None, manifest: manifest, authority: carrier.authority.move()})
+    Ok(PackageDependencyInput{path: path, raw: carrier.raw.copy(), inline: None, manifest: manifest, authority: carrier.authority.move()})
 }
 
 cli_package_dependency_edit: fn(input: PackageDependencyInput, name: String, spec: DepSpec?) -> String {
@@ -381,7 +381,7 @@ cli_package_dependency_script_lock: fn(root: String, script: String, offline: Bo
                 pkg_inline_deps_resolve(dep, script_dir, batteries) !! return PackageDependencyOutput{stderr: diagnostic_render_all(script, source.raw, [Diagnostic]{pkg_inline_deps_e1253(dep, err)}, color), exit_code: EXIT_USER_ERROR}
             }
         }
-        deps.push(LockedInlineDep{name: dep.name, selector: dep.selector, resolved: resolved.resolved_version, content_hash: resolved.content_hash})
+        deps.push(LockedInlineDep{name: dep.name.copy(), selector: dep.selector.copy(), resolved: resolved.resolved_version.copy(), content_hash: resolved.content_hash.copy()})
     }
     script_hash: pkg_inline_deps_file_hash(path) !! return cli_package_dependency_cli_error("E2105", "couldn't hash {script}: {err:Debug}", None, color, json_value).output
     env_script_lock_write(path, ScriptLockFile{version: SCRIPT_LOCK_VERSION, script_hash: script_hash, deps: deps}) !! return cli_package_dependency_cli_error("E2105", "couldn't write {env_script_lock_sidecar_path(script)}: {err:Debug}", None, color, json_value).output
@@ -443,8 +443,8 @@ cli_package_dependency: fn(root: String, entry: String, raw: [String], color: Bo
         ^spec: DepSpec?{None}
         if command == "add" {
             selected: cli_package_dependency_add_spec(root, raw, words.get(1), color, json_value) !! return err.output
-            name = selected.name
-            spec = Val(selected.spec)
+            name = selected.name.copy()
+            spec = Val(selected.spec.copy())
         } else {
             name = words.get(1) ?? return cli_package_dependency_cli_error("E2104", "`jet remove` needs a dependency name", Val("try `jet remove mylib`"), color, json_value).output
         }
@@ -463,7 +463,7 @@ cli_package_dependency: fn(root: String, entry: String, raw: [String], color: Bo
     verification: StoreVerification.new()
     fetched: pkg_fetch(verification, root, input.manifest, pkg_lock_load(root), options) !! {
         failed: cli_package_dependency_source_error(input.path, input.raw, err.diagnostic).output
-        return PackageDependencyOutput{stdout: prefix, stderr: failed.stderr, exit_code: failed.exit_code}
+        return PackageDependencyOutput{stdout: prefix, stderr: failed.stderr.copy(), exit_code: failed.exit_code}
     }
     if command == "vendor" {
         return cli_package_dependency_vendor(root, raw, fetched, quiet, color, json_value)

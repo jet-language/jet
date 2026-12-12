@@ -15,9 +15,11 @@ use {
         policy_package_guarantee_spelling,
         runtime_marker_mode,
         type_name,
+        ExprNode,
         StmtNode,
         ast_expr_enum_lit,
         ast_expr_kind,
+        ast_expr_span,
         ast_add_stmt_policy,
         name_empty,
         NAME_GATE_ONLY,
@@ -31,6 +33,7 @@ use {
         TOKEN_EOF,
         TOKEN_HASH,
         TOKEN_IDENT,
+        TOKEN_KW_USE,
         TOKEN_LPAREN,
         TOKEN_RPAREN,
         TOKEN_SEMI,
@@ -50,8 +53,22 @@ parser_policy_file_decl_ahead: fn(state: ^JetParserState) -> Bool {
         if kind == TOKEN_RPAREN {
             depth -= 1
             if depth == 0 {
+                rparen: parser_lookahead(^state, offset)
                 after: parser_kind_at(^state, offset + 1)
-                return after == TOKEN_EOF || after == TOKEN_SEMI
+                if after == TOKEN_EOF { return true }
+                if after != TOKEN_SEMI { return false }
+                ^next_at: offset + 1
+                loop parser_kind_at(^state, next_at) == TOKEN_SEMI { next_at += 1 }
+                next_tok: parser_lookahead(^state, next_at)
+                if next_tok.kind == TOKEN_EOF || next_tok.kind == TOKEN_KW_USE { return true }
+                ^newlines: 0
+                ^pos: rparen.span.end
+                loop pos < next_tok.span.start {
+                    if parser_source_byte(state, pos) == 10 { newlines += 1 }
+                    pos += 1
+                }
+                if newlines >= 2 { return true }
+                return !parser_hash_leads_to_item(^state)
             }
         }
         offset += 1
@@ -137,6 +154,11 @@ parser_policy_declarations_from_marker: fn(state: ^JetParserState, marker: Marke
         // label (`harden: true`) is the package spelling, taught as such.
         if index < marker.arg_labels.len() && marker.arg_labels[index] == .Val(label) {
             label_name: parser_name_text(state, label.name)
+            if label_name == "checks" {
+                checks_value: parser_policy_checks_value(^state, expr) ?? return None
+                out.push(PolicyDeclaration{key: PolicyKey.Checks, value: checks_value, scope: scope, span: marker.span, target: None, source: "<source>"})
+                skip
+            }
             if {
                 policy_package_guarantee_spelling(label_name) == .Val(spelling) -> parser_policy_guarantee_error(^state, label_name, spelling, label.span)
                 else -> parser_marker_shape_error(^state, marker)
@@ -165,6 +187,10 @@ parser_policy_declarations_from_marker: fn(state: ^JetParserState, marker: Marke
         }
         value: if key == {
             .ExplicitUnits -> PolicyValue.Enabled
+            .Checks -> {
+                parser_add_error_code(^state, "E0355", name_span, "`checks` policy requires a value", "`#Policy(checks: ...)` selects whether kept run-time checks are forbidden or allowed", "write `#Policy(checks: .Forbid)` or `#Policy(checks: .Allow)`")
+                return None
+            }
             // `#Runtime` declares the run-time key; policy_key_parse does not
             // name it, and a source policy could not set it anyway.
             .Runtime | .Unsafe | .Impure | .Nondeterministic | .DependencyGrant | .BuildFlag | .SessionFlag | .TrustGrant | .ForcePin | .TaintScrub | .DutyDrop | .StateTransition | .PrecisionDemotion | .Structure | .LintAllow | .CheckRemoval | .LinkOverride | .HostFacts -> {
@@ -175,6 +201,29 @@ parser_policy_declarations_from_marker: fn(state: ^JetParserState, marker: Marke
         out.push(PolicyDeclaration{key: key, value: value, scope: scope, span: marker.span, target: None, source: "<source>"})
     }
     Val(out)
+}
+
+// The value of `#Policy(checks: .Forbid)` or `#Policy(checks: .Allow)`.
+parser_policy_checks_value: fn(state: ^JetParserState, expr: ExprNode) -> PolicyValue? {
+    if ast_expr_kind(state.ast[0], expr) == .EnumLit {
+        enum_lit_view: ast_expr_enum_lit(state.ast[0], expr)
+        type_name_value: enum_lit_view.type_name
+        variant_name: enum_lit_view.variant
+        arg_count: enum_lit_view.args.len()
+        span: enum_lit_view.span
+        if type_name_value == name_empty() && arg_count == 0 {
+            variant: parser_name_text(state, variant_name)
+            if variant == {
+                "Forbid" -> return Val(PolicyValue.Forbid)
+                "Allow" -> return Val(PolicyValue.Allow)
+                else -> {}
+            }
+            parser_add_error_code(^state, "E0355", span, "`.{variant}` is not a `checks` policy value", "`checks` accepts `.Forbid` to reject kept run-time checks or `.Allow` to permit them", "write `#Policy(checks: .Forbid)` or `#Policy(checks: .Allow)`")
+            return None
+        }
+    }
+    parser_add_error_code(^state, "E0355", ast_expr_span(state.ast[0], expr), "`checks` policy expects `.Forbid` or `.Allow`", "`#Policy(checks: ...)` accepts `.Forbid` to reject kept run-time checks or `.Allow` to permit them", "write `#Policy(checks: .Forbid)` or `#Policy(checks: .Allow)`")
+    None
 }
 
 // `contain` and `harden` are the package guarantee dial: they cover every

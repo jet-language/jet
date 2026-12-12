@@ -108,15 +108,39 @@ values_are_inline_enum_values: fn() {
     print("events are built, held, compared and matched as Core enum values")
 }
 
+json_expected: fn() -> [DataEvent] {
+    [DataEvent]{
+        .ObjectStart,
+        .Key("n"),
+        .Text("jet ☺"),
+        .Key("xs"),
+        .ArrayStart,
+        .Number("-7"),
+        .Number("9007199254740993"),
+        .Number("1.5"),
+        .Bool(true),
+        .Bool(false),
+        .Null,
+        .ArrayEnd,
+        .Key("end"),
+        .ObjectStart,
+        .ObjectEnd,
+        .ObjectEnd,
+    }
+}
+
 json_round_trip: fn() {
     dir: files.temp_dir("jet-data-event-json") !! panic("temp")
     path: "{dir.path}/events.json"
     write_json(path, stream())
     assert_eq(files.read(path) !! panic("read"), "{{\"n\":\"jet ☺\",\"xs\":[-7,9007199254740993,1.5,true,false,null],\"end\":{{}}}}")
     read: read_json(path)
-    assert_eq(read, stream())
+    assert_eq(read, json_expected())
+    re_path: "{dir.path}/rewritten.json"
+    write_json(re_path, read.copy())
+    assert_eq(files.read(re_path) !! panic("read rewritten"), "{{\"n\":\"jet ☺\",\"xs\":[-7,9007199254740993,1.5,true,false,null],\"end\":{{}}}}")
     loop event in read { print("json {describe(event)}") }
-    print("json writes and reads the stream back unchanged")
+    print("json writes and reads the stream back with lossless Number tokens")
 }
 
 cbor_round_trip: fn() {
@@ -132,22 +156,31 @@ cbor_round_trip: fn() {
     print("cbor writes and reads the stream and a byte string back unchanged")
 }
 
-number_is_refused_by_both_writers: fn() {
+number_writer_policy: fn() {
     dir: files.temp_dir("jet-data-event-number") !! panic("temp")
-    ^json_sink: json.writer(files.create("{dir.path}/n.json") !! panic("create")) !! panic("json writer")
-    if json_sink.write(DataEvent.Number("1e400")) == .Err(failure) {
+    ok_path: "{dir.path}/ok.json"
+    ^json_ok: json.writer(files.create(ok_path) !! panic("create")) !! panic("json writer")
+    json_ok.write(DataEvent.Number("1e400")) !! panic("ordinary json writer refused valid Number")
+    json_ok.finish() !! panic("json finish")
+    assert_eq(files.read(ok_path) !! panic("read"), "1e400")
+    ^json_bad: json.writer(files.create("{dir.path}/bad.json") !! panic("create")) !! panic("json writer")
+    if json_bad.write(DataEvent.Number("abc")) == .Err(failure) {
+        assert_eq(failure.kind, .Syntax)
+    } else { panic("json wrote an invalid Number") }
+    ^json_canon: json.writer(files.create("{dir.path}/canon.json") !! panic("create"), canonical: true) !! panic("canonical json writer")
+    if json_canon.write(DataEvent.Number("1e400")) == .Err(failure) {
         assert_eq(failure.kind, .Unsupported)
-    } else { panic("json wrote a Number") }
+    } else { panic("canonical json wrote a Number") }
     ^cbor_sink: cbor.writer(files.create("{dir.path}/n.cbor") !! panic("create")) !! panic("cbor writer")
     if cbor_sink.write(DataEvent.Number("1e400")) == .Err(failure) {
         assert_eq(failure.kind, .Unsupported)
     } else { panic("cbor wrote a Number") }
-    print("both writers refuse a Number event as Unsupported")
+    print("ordinary json preserves valid Number while canonical json and cbor refuse Number as Unsupported")
 }
 
 run: fn() {
     values_are_inline_enum_values()
     json_round_trip()
     cbor_round_trip()
-    number_is_refused_by_both_writers()
+    number_writer_policy()
 }

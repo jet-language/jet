@@ -8370,24 +8370,61 @@ ir_plugin_guest: fn(p: IRProgram, m: ^IRModule, artifact: String) -> Int {
     id
 }
 
-// `plugin.load(artifact, authority, limits:)`: the load route also takes the
-// address of the literal artifact's guest entry (ir_plugin_guest; 0 for an
-// artifact only known at run time, which loads as a guest failure), then
-// each field of the `Limits` (sema fills an absent label from its field
-// defaults), so the runtime holds no budget numbers of its own. The
-// Authority crosses as its canonical wire (jet_authority_to_wire_into).
+// Extracts the serialized trait-export verification contract from a
+// trait-typed `Plugin<PluginTrait__...__contract__...>` handle type, or ""
+// for a literal-path or bare load.
+ir_plugin_trait_contract: fn(m: IRModule, p: IRProgram, ty: TypeID) -> String {
+    if ir_type_view(m, p, ty) == .Apply(name, args) {
+        if name == "Plugin" && args.len() == 1 {
+            if ir_type_view(m, p, args[0]) == .Named(identity) {
+                if identity.starts_with("PluginTrait__") {
+                    rest: identity.slice(13, identity.len())
+                    sep: "__contract__"
+                    hay: rest.bytes()
+                    sub: sep.bytes()
+                    if sub.len() <= hay.len() {
+                        limit: hay.len() - sub.len() + 1
+                        loop start in 0..<limit {
+                            ^matched: true
+                            loop off in 0..<sub.len() {
+                                if hay[start + off] != sub[off] {
+                                    matched = false
+                                    break
+                                }
+                            }
+                            if matched {
+                                return "{rest.slice(start + sub.len(), rest.len())}"
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    ""
+}
+
+// `plugin.load(artifact, authority, limits:)` and `plugin.load<T>(path,
+// authority, limits:)`: the load route takes the address of a literal
+// artifact's guest entry (ir_plugin_guest; 0 for a runtime-path or
+// trait-typed load), each field of `Limits`, and the trait-export contract
+// wire ("" for literal-path loads). The Authority crosses as its canonical
+// wire (jet_authority_to_wire_into).
 ir_plugin_load: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, ty: TypeID, args: [Int], span: Span) -> Int {
     if args.len() != 3 { return ir_fail_slot(^b, span, "plugin.load with {args.len()} arguments") }
+    contract_text: ir_plugin_trait_contract(m, p, ty)
     ^literal: ""
     ^known: false
-    ^artifact: args[0]
-    if ir_body_node(p, b, artifact).kind == .Borrow(place, _) { artifact = place }
-    if ir_body_node(p, b, artifact).kind == .StrLit(parts) {
-        known = true
-        loop part in parts {
-            if part == {
-                .Literal(text) -> { literal = "{literal}{text}" }
-                .Interpolation(_, _) -> known = false
+    if contract_text == "" {
+        ^artifact: args[0]
+        if ir_body_node(p, b, artifact).kind == .Borrow(place, _) { artifact = place }
+        if ir_body_node(p, b, artifact).kind == .StrLit(parts) {
+            known = true
+            loop part in parts {
+                if part == {
+                    .Literal(text) -> { literal = "{literal}{text}" }
+                    .Interpolation(_, _) -> known = false
+                }
             }
         }
     }
@@ -8417,7 +8454,11 @@ ir_plugin_load: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, ty: TypeID, args: 
         member: ir_member_of(^m, p, b, limits, field) ?? return ir_fail_slot(^b, span, "plugin.load limits without {field}")
         inputs.push(ir_member_read(^m, ^b, limits, member))
     }
-    loaded: ir_route(^m, p, ^b, "jet_plugin_load", inputs, [Bool]{true, true, true, true, true, true, true}, ty, span)
+    string_row: ir_string_row(^m)
+    contract_slot: ir_temp(m, ^b, string_row)
+    ir_emit(^b.f, IROp.ConstText, contract_slot, ir_intern_text(^m, contract_text), -1, -1, b.line)
+    inputs.push(contract_slot)
+    loaded: ir_route(^m, p, ^b, "jet_plugin_load", inputs, [Bool]{true, true, true, true, true, true, true, true}, ty, span)
     if b.views.get(limits) == None && !ir_lent(b, limits) { ir_release(m, ^b, limits) }
     loaded
 }

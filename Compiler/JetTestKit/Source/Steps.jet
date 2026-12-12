@@ -1210,7 +1210,13 @@ kit_steps_policy: fn(step: KitStep, env: KitEnv) -> KitEnv? {
     ^policy: env
     policy.env_clear = step.env_clear
     policy.own_network = step.isolate == "netns"
-    if step.duration > 0 { policy.timeout = time.duration_ns(step.duration) }
+    // A step's `timeout: D` sets the same CPU-time budget and wall-clock hang
+    // guard as `--timeout` (kit_run_limits), so a loaded host does not turn a
+    // slow step into TIMEOUT; an explicit wall bound uses `limit: time=`.
+    if step.duration > 0 {
+        policy.cpu_limit = Val(time.duration_ns(kit_steps_recv_scaled(step.duration, sys.cpu_count())))
+        policy.timeout = time.duration_ns(kit_steps_recv_scaled(step.duration, KIT_WALL_GUARD))
+    }
     if step.limit_time > 0 { policy.timeout = Duration.seconds(step.limit_time) !! return None }
     // `limit: cpu=` bounds the CPU time of the step's whole process tree, which
     // other load on the host does not raise; it only ever tightens the run's limit.

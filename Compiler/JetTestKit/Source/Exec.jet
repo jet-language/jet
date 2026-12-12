@@ -477,7 +477,11 @@ kit_exec_terminal_order: fn(events: [KitTerminalEvent]) -> [Int] {
 kit_exec_run: fn(env: KitEnv, argv: [String], cwd: String, scratch: String, stdin: [U8], overlay: [KitEnvVar], terminal: KitTerminal?, signal_child: Int{0}) -> KitRun {
     if kit_exec_prepare(env, cwd, scratch, overlay) == .Val(stopped) { return stopped }
     started: time.instant()
-    ^spec: kit_exec_spec(env, argv, cwd, scratch, overlay)
+    stdin_null_pty: if terminal == .Val(shape) { shape.stdin_null } else { false }
+    ^spec: if {
+        stdin_null_pty -> kit_exec_spec(env, [String]{"/bin/sh", "-c", "exec \"$@\" </dev/null", "_"}, cwd, scratch, overlay).args_extend(argv)
+        else -> kit_exec_spec(env, argv, cwd, scratch, overlay)
+    }
     if terminal == .Val(shape) {
         spec = spec.terminal(TerminalPolicy{size: TerminalSize{cols: shape.cols, rows: shape.rows}, mode: .Cooked})
     }
@@ -488,7 +492,7 @@ kit_exec_run: fn(env: KitEnv, argv: [String], cwd: String, scratch: String, stdi
     ^watched: KitResident{pid: if env.resident_limit > 0 { child.id() } else { 0 }, limit: env.resident_limit, tree: env.resident_tree, claim: env.resident_claim, due: 0, killed: false, starved: false, peak: 0, scratch: files_in_memory.copy(), scratch_due: 0, scratch_bytes: 0}
     cpu_limit: if env.cpu_limit == .Val(limit) { limit.ns } else { 0 }
     ^spent: KitCPU{pid: if cpu_limit > 0 { child.id() } else { 0 }, limit: cpu_limit, due: 0, used: 0, killed: false}
-    ^input_error: kit_exec_feed(child, stdin, "stdin")
+    ^input_error: if stdin_null_pty { "" } else { kit_exec_feed(child, stdin, "stdin") }
     if terminal == {
         .Val(shape) -> {
             eof: String.from_bytes([U8{4}]) !! panic("EOF character")

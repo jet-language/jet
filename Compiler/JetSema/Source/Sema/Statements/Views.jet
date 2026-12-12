@@ -454,12 +454,11 @@ sema_stmt_local_view_facts_inner: fn(type_delta: [InternerDelta], type_table: In
             name: ast_over_expr_ident(tables, own, expr).name
             index: sema_scope_resolve_index(scopes, sema_check_name_text(ast_names, context, name)) ?? return [SemaCallReturnViewFact]{}
             symbol: scopes.bindings[index].symbol
-            key: scopes.bindings[index].key
             ^result: [SemaCallReturnViewFact]{}
             // Each projected field is spanned at the name it projects.
             name_span: ast_over_expr_span(tables, own, expr)
             loop local_fact in context.local_view_provenance {
-                if local_fact.carrier_key != key { skip }
+                if local_fact.carrier_id != symbol.id { skip }
                 ^projected_expr: expr
                 ^projectable: true
                 loop part in local_fact.output_path {
@@ -836,9 +835,9 @@ sema_stmt_view_field_value: fn(tables: ASTTables, own: ASTTables, value: ExprNod
     false
 }
 
-sema_stmt_store_local_view_provenance: fn(carrier_key: String, facts: [SemaCallReturnViewFact], context: ^SemaCheckContext) {
+sema_stmt_store_local_view_provenance: fn(carrier_id: SymbolID, facts: [SemaCallReturnViewFact], context: ^SemaCheckContext) {
     loop fact in facts {
-        context.local_view_provenance.push(SemaLocalViewProvenance{carrier_key: carrier_key.copy(), output_path: fact.slot.copy(), access: fact.access, sources: fact.sources.copy()})
+        context.local_view_provenance.push(SemaLocalViewProvenance{carrier_id: carrier_id, output_path: fact.slot.copy(), access: fact.access, sources: fact.sources.copy()})
     }
 }
 
@@ -873,12 +872,12 @@ sema_stmt_record_call_view_return: fn(state: SemaOwnershipState, fact: SemaCallR
     ^valid: true
     if {
         fact.places.len() > 0 -> {
-            if !sema_ownership_record_view_returns(state, fact.places, fact.access, slot, context.return_view_receiver_key, context.return_view_parameter_keys, scopes, ^provenance, span, ^diagnostics) {
+            if !sema_ownership_record_view_returns(state, fact.places, fact.access, slot, context.return_view_receiver_id, context.return_view_parameter_ids, scopes, ^provenance, span, ^diagnostics) {
                 valid = false
             }
         }
         sema_stmt_call_view_has_dynamic_source(fact) || fact.sources.len() == 0 -> {
-            if !sema_ownership_record_view_returns(state, [SemaOwnershipPlace]{}, fact.access, slot, context.return_view_receiver_key, context.return_view_parameter_keys, scopes, ^provenance, span, ^diagnostics) {
+            if !sema_ownership_record_view_returns(state, [SemaOwnershipPlace]{}, fact.access, slot, context.return_view_receiver_id, context.return_view_parameter_ids, scopes, ^provenance, span, ^diagnostics) {
                 valid = false
             }
         }
@@ -1028,7 +1027,7 @@ sema_stmt_record_return_views: fn(type_delta: ^[InternerDelta], type_table: Inte
         if direct_view && !saw_direct {
             access: sema_stmt_view_access(type_table, type_delta, ty) ?? AccessConvention.Read
             ^provenance: context.return_view_provenance.copy() ?? ViewProvenanceMap{entries: [ViewProvenanceEntry]{}}
-            if !sema_ownership_record_view_returns(state, [SemaOwnershipPlace]{}, access, [String]{}, context.return_view_receiver_key, context.return_view_parameter_keys, scopes, ^provenance, ast_over_expr_span(tables, own, expr), ^diagnostics) {
+            if !sema_ownership_record_view_returns(state, [SemaOwnershipPlace]{}, access, [String]{}, context.return_view_receiver_id, context.return_view_parameter_ids, scopes, ^provenance, ast_over_expr_span(tables, own, expr), ^diagnostics) {
                 valid = false
             }
             context.return_view_provenance = Val(provenance)
@@ -1052,7 +1051,7 @@ sema_stmt_record_return_views: fn(type_delta: ^[InternerDelta], type_table: Inte
         if direct_view && !saw_direct {
             access: sema_stmt_view_access(type_table, type_delta, ty) ?? AccessConvention.Read
             ^provenance: context.return_view_provenance.copy() ?? ViewProvenanceMap{entries: [ViewProvenanceEntry]{}}
-            if !sema_ownership_record_view_returns(state, [SemaOwnershipPlace]{}, access, [String]{}, context.return_view_receiver_key, context.return_view_parameter_keys, scopes, ^provenance, ast_over_expr_span(tables, own, expr), ^diagnostics) {
+            if !sema_ownership_record_view_returns(state, [SemaOwnershipPlace]{}, access, [String]{}, context.return_view_receiver_id, context.return_view_parameter_ids, scopes, ^provenance, ast_over_expr_span(tables, own, expr), ^diagnostics) {
                 valid = false
             }
             context.return_view_provenance = Val(provenance)
@@ -1063,7 +1062,7 @@ sema_stmt_record_return_views: fn(type_delta: ^[InternerDelta], type_table: Inte
     ^places: if sema_pin_type(type_table, type_delta, ty) { sema_stmt_pin_source_places(ast_names, tables, own, expr, scopes, state) } else { [SemaOwnershipPlace]{} }
     if places.len() == 0 { places = sema_ownership_places_from_expr_in_state(ast_names, tables, own, expr, scopes, state) }
     ^provenance: context.return_view_provenance.copy() ?? ViewProvenanceMap{entries: [ViewProvenanceEntry]{}}
-    valid: sema_ownership_record_view_returns(state, places, access, [String]{}, context.return_view_receiver_key, context.return_view_parameter_keys, scopes, ^provenance, ast_over_expr_span(tables, own, expr), ^diagnostics)
+    valid: sema_ownership_record_view_returns(state, places, access, [String]{}, context.return_view_receiver_id, context.return_view_parameter_ids, scopes, ^provenance, ast_over_expr_span(tables, own, expr), ^diagnostics)
     context.return_view_provenance = Val(provenance)
     valid
 }
@@ -1235,7 +1234,7 @@ sema_stmt_record_binding_views: fn(type_delta: ^[InternerDelta], type_table: Int
                 fact.temporaries.len() > 0 -> {}
                 sema_stmt_call_view_has_dynamic_source(fact) || fact.sources.len() == 0 -> {
                     ^empty_provenance: ViewProvenanceMap{entries: [ViewProvenanceEntry]{}}
-                    if !sema_ownership_record_view_returns(state, [SemaOwnershipPlace]{}, fact.access, fact.slot, context.return_view_receiver_key, context.return_view_parameter_keys, scopes, ^empty_provenance, ast_over_expr_span(tables, own, binding.init), ^diagnostics) {
+                    if !sema_ownership_record_view_returns(state, [SemaOwnershipPlace]{}, fact.access, fact.slot, context.return_view_receiver_id, context.return_view_parameter_ids, scopes, ^empty_provenance, ast_over_expr_span(tables, own, binding.init), ^diagnostics) {
                         valid = false
                     }
                 }
@@ -1244,8 +1243,8 @@ sema_stmt_record_binding_views: fn(type_delta: ^[InternerDelta], type_table: Int
         if owner_facts.len() > 0 && !sema_ownership_record_call_view_batch(^state, sema_check_name_text(ast_names, context, binding.name), binding.name_span, owner_facts, scopes) {
             valid = false
         }
-        local_key: sema_scope_resolve_key(scopes, sema_check_name_text(ast_names, context, binding.name)) ?? return false
-        sema_stmt_store_local_view_provenance(local_key, call_facts, ^context)
+        local_index: sema_scope_resolve_index(scopes, sema_check_name_text(ast_names, context, binding.name)) ?? return false
+        sema_stmt_store_local_view_provenance(scopes.bindings[local_index].symbol.id, call_facts, ^context)
         return valid
     }
     local_facts: if may_hold_view { sema_stmt_view_facts_of_type(type_table, type_delta, sema_stmt_local_view_facts_for_store(type_delta, type_table, ast_names, tables, ^own, binding.init, scopes, ^state, ^context, may_hold_view), init_ty) } else { [SemaCallReturnViewFact]{} }
@@ -1259,7 +1258,7 @@ sema_stmt_record_binding_views: fn(type_delta: ^[InternerDelta], type_table: Int
                 }
                 sema_stmt_call_view_has_dynamic_source(fact) || fact.sources.len() == 0 -> {
                     ^empty_provenance: ViewProvenanceMap{entries: [ViewProvenanceEntry]{}}
-                    if !sema_ownership_record_view_returns(state, [SemaOwnershipPlace]{}, fact.access, fact.slot, context.return_view_receiver_key, context.return_view_parameter_keys, scopes, ^empty_provenance, ast_over_expr_span(tables, own, binding.init), ^diagnostics) {
+                    if !sema_ownership_record_view_returns(state, [SemaOwnershipPlace]{}, fact.access, fact.slot, context.return_view_receiver_id, context.return_view_parameter_ids, scopes, ^empty_provenance, ast_over_expr_span(tables, own, binding.init), ^diagnostics) {
                         valid = false
                     }
                 }
@@ -1268,8 +1267,8 @@ sema_stmt_record_binding_views: fn(type_delta: ^[InternerDelta], type_table: Int
         if owner_facts.len() > 0 && !sema_ownership_record_call_view_batch(^state, sema_check_name_text(ast_names, context, binding.name), binding.name_span, owner_facts, scopes) {
             valid = false
         }
-        local_key: sema_scope_resolve_key(scopes, sema_check_name_text(ast_names, context, binding.name)) ?? return false
-        sema_stmt_store_local_view_provenance(local_key, local_facts, ^context)
+        local_index: sema_scope_resolve_index(scopes, sema_check_name_text(ast_names, context, binding.name)) ?? return false
+        sema_stmt_store_local_view_provenance(scopes.bindings[local_index].symbol.id, local_facts, ^context)
         return valid
     }
     // `x: place.in_place()` is a write window into the place whatever the place's
@@ -1301,7 +1300,7 @@ sema_stmt_record_binding_views: fn(type_delta: ^[InternerDelta], type_table: Int
     places: sema_stmt_view_value_places(ast_names, tables, own, binding.init, scopes, state)
     if places.len() == 0 {
         ^empty_provenance: ViewProvenanceMap{entries: [ViewProvenanceEntry]{}}
-        ^_: sema_ownership_record_view_returns(state, [SemaOwnershipPlace]{}, access, [String]{}, context.return_view_receiver_key, context.return_view_parameter_keys, scopes, ^empty_provenance, ast_over_expr_span(tables, own, binding.init), ^diagnostics)
+        ^_: sema_ownership_record_view_returns(state, [SemaOwnershipPlace]{}, access, [String]{}, context.return_view_receiver_id, context.return_view_parameter_ids, scopes, ^empty_provenance, ast_over_expr_span(tables, own, binding.init), ^diagnostics)
         return false
     }
     ^contested: false
@@ -1383,9 +1382,9 @@ sema_stmt_refuse_call_stored_views: fn(type_delta: [InternerDelta], tables: ASTT
     carrier_id: check.scopes.bindings[root_index].symbol.id
     ^kept: [SemaCallReturnViewFact]{}
     ^refused: [Bool]{}
-    ^lent_delta: if check.context.lending_view_parameter_keys.len() > 0 { type_delta.copy() } else { [InternerDelta]{} }
+    ^lent_delta: if check.context.lending_view_parameter_ids.len() > 0 { type_delta.copy() } else { [InternerDelta]{} }
     loop index in 0..<values.len() {
-        lent: check.context.lending_view_parameter_keys.len() > 0 && sema_ownership_lending_view_escape_index(program.registration_graph.interner, ^lent_delta, program.registration_graph.interner.names, tables, values[index], check) != None
+        lent: check.context.lending_view_parameter_ids.len() > 0 && sema_ownership_lending_view_escape_index(program.registration_graph.interner, ^lent_delta, program.registration_graph.interner.names, tables, values[index], check) != None
         refused.push(lent)
         if lent { skip }
         stored: sema_stmt_stored_value_view_facts(type_delta, program.registration_graph.interner, program.registration_graph.interner.names, tables, ^check.tables_own, values[index], value_types[index], check.scopes, ^check.state, ^check.context)
@@ -1571,8 +1570,7 @@ sema_stmt_record_assignment_views: fn(name: String, name_span: Span, carrier_id:
     if sema_stmt_refuse_outliving_owner(name, carrier_id, facts, value_span, scopes, state, ^diagnostics) { return }
     carrier_row: sema_ownership_declaration_index(state, carrier_id) ?? return
     carrier_depth: state.declarations[carrier_row].scope_depth
-    key: sema_scope_resolve_key(scopes, name) ?? return
-    sema_stmt_store_local_view_provenance(key, facts, ^context)
+    sema_stmt_store_local_view_provenance(carrier_id, facts, ^context)
     ^owner_facts: [SemaOwnershipCallViewFact]{}
     loop fact in facts.move() {
         ^places: [SemaOwnershipPlace]{}

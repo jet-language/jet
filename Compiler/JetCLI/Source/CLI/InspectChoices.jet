@@ -11,12 +11,6 @@
 //   locks a callee inlined: a change that makes it recursive, address-taken,
 //   too large, `#Scrub`, a reader of `context.trace` or foreign fails the
 //   build naming it (E0917-E0919, E1016, E1017, E1021).
-// - Copies: each copy sema puts in a body that the source does not write
-//   (Checked.jet CopyFact): a borrowed or still-used value passed to a
-//   variadic list or `debug` is materialized. An owning position never
-//   copies a name on its own: a binding moved by its plain name and read
-//   again later fails the build naming the binding (E0121), and its copy is
-//   written `.copy()`, which is no choice.
 // - Placement: in a program that opts in to the web partition (a web marker
 //   or a `#Target` ceiling), the JS or Wasm bucket of each function, with
 //   why (sema's `web_reason`, WebPartition.jet). `#Target(JS|Wasm)` locks
@@ -53,7 +47,7 @@ use {
 }
 
 // The choice kinds the report lists, in order; a kind with no row says none.
-JET_CLI_CHOICE_KINDS: [String]{"storage form", "inlining", "copies", "placement", "exposure", "rights", "context", "live reads", "linkage", "layout"}
+JET_CLI_CHOICE_KINDS: [String]{"storage form", "inlining", "placement", "exposure", "rights", "context", "live reads", "linkage", "layout"}
 
 // One automatic choice: its kind, the function it was made in, and what was
 // chosen with its reason.
@@ -122,35 +116,12 @@ jet_cli_storage_choices: fn(functions: [FnBody]) -> [JetCLIChoice] {
 
 // The inlining choices: one per inlined call site, at the call's line. A
 // caller with no source file is Core's or generated, and the report lists
-// the program's own code, as the copies and placement choices do.
+// the program's own code, as the placement choices do.
 jet_cli_inline_choices: fn(rows: [IROptInlined], out: ^[JetCLIChoice]) {
     loop row in rows {
         if row.file == "" { skip }
         choice: JetCLIChoice{kind: "inlining", file: row.file.copy(), line: row.line, function: row.caller.copy(), choice: "{row.callee} inlined: {row.reason}"}
         if !jet_cli_choice_seen(out, choice) { out.push(choice) }
-    }
-}
-
-// The copies choices of `functions`, at the function's line: each
-// materialized copy sema records in the program's own code, naming the local
-// it copies.
-jet_cli_copy_choices: fn(functions: [FnBody], out: ^[JetCLIChoice]) {
-    loop function in functions {
-        if function.synthetic || module_is_core(function.module_identity) { skip }
-        loop node in function.tree.nodes {
-            if node.kind == .Clone(value, fact) {
-                copied: body_node(function.tree, value)
-                ^name: "a value"
-                if copied.kind == .Local(local) { name = "`{local.name}`" }
-                text: if fact == {
-                    .Materialize -> "{name} copied: the destination owns its value, and this scope still holds it"
-                    .Explicit | .Scalar | .ViewMaterialize -> ""
-                }
-                if text == "" { skip }
-                choice: jet_cli_function_choice("copies", function, text)
-                if !jet_cli_choice_seen(out, choice) { out.push(choice) }
-            }
-        }
     }
 }
 
@@ -415,7 +386,6 @@ jet_cli_inspect_choices_host: fn(job: JetCLIInspectJob, source: String) -> JetDr
             }
             inputs: front.inputs.move() ?? jet_cli_inspect_finish(job, jet_cli_ice("the checked compile of `{job.file}` has no lowering inputs"))
             ^choices: jet_cli_storage_choices(inputs.functions)
-            jet_cli_copy_choices(inputs.functions, ^choices)
             jet_cli_placement_choices(inputs.functions, ^choices)
             jet_cli_exposure_choices(inputs.functions, ^choices)
             jet_cli_rights_choices(inputs.functions, ^choices)

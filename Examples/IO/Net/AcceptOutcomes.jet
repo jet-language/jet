@@ -1,0 +1,137 @@
+// Accept iterators distinguish waiting, a failed accept, and permanent end,
+// and keep supported-platform gates across TCP and Unix listeners.
+package: {
+    name: "accept_outcomes"
+    authority: { allow: [FS, FS.Add, FS.Read, FS.Replace, IO, Net, Time] }
+}
+
+use {
+    core.net.[NetError, NetErrorDetail, TCPListener]
+    files: core.files
+    net: core.net
+    time: core.time
+}
+
+connect_delayed: fn(addr: String) -[Net, Time.Wait]> {
+    time.sleep(20ms)
+    ^client: net.tcp_connect(addr) !! panic("delayed connect")
+    client.write("later") !! panic("delayed write")
+}
+
+accept_until_canceled: fn(listener: TCPListener, started: Sender<Int>) -[Net, Time.Wait]> Bool {
+    ^inc: listener.incoming()
+    started.send(1) !! panic("started send")
+    if inc.next() == {
+        .None -> inc.next() == None
+        .Val(.Ok(_)) -> panic("unexpected connection during cancel test")
+        .Val(.Err(err)) -> panic("unexpected error during cancel test: {err:Debug}")
+    }
+}
+
+prove_cancel_permanent_end: fn() -[Net, Time.Wait]> Bool {
+    loop _ in 0..<16 {
+        listener: net.tcp_listen("127.0.0.1:0") !! panic("cancel listen")
+        { sender: started_tx, receiver: started_rx }: channel<Int>(capacity: 1)
+        worker: task accept_until_canceled(listener, started_tx)
+        _: started_rx.receive() !! panic("started recv")
+        time.sleep(20ms)
+        worker.cancel()
+        if worker.join() == {
+            .Ok(fused) -> return fused
+            .Err(failure) -> {
+                if failure == TaskFailure.Canceled { return true }
+                panic("unexpected worker failure: {failure}")
+            }
+        }
+    }
+    false
+}
+
+run: fn() {
+    // 1. TCP: waiting (deadline timeout leaves listener alive for a later peer).
+    listener: net.tcp_listen("127.0.0.1:0") !! panic("tcp listen")
+    addr: listener.local_addr() !! panic("tcp local_addr")
+    ^inc: listener.incoming(deadline: 25ms)
+    tcp_wait: if inc.next() == {
+        .Val(.Err(.Timeout(_))) -> "timeout"
+        .Val(.Ok(_)) -> "unexpected-ok"
+        .Val(.Err(err)) -> "other:{err:Debug}"
+        .None -> "unexpected-none"
+    }
+    print("tcp.waiting={tcp_wait}")
+
+    ^c1: net.tcp_connect(addr) !! panic("tcp connect 1")
+    ^s1: (inc.next() ?? panic("tcp iterator ended after timeout")) !! panic("tcp accept 1")
+    c1.write("ping") !! panic("tcp write 1")
+    got1: s1.read(4) !! panic("tcp read 1")
+    print("tcp.after_wait={got1}")
+    s1.close()
+    c1.close()
+
+    // 2. TCP: unbounded waiting blocks until a peer arrives (never yields None early).
+    ^blocking: listener.incoming()
+    delayed: task connect_delayed(addr)
+    ^s2: (blocking.next() ?? panic("blocking accept ended early")) !! panic("blocking accept")
+    got2: s2.read(5) !! panic("blocking read")
+    delayed.join() !! panic("delayed join")
+    print("tcp.blocking_wait={got2}")
+    s2.close()
+    blocking.close()
+
+    // 3. TCP: failed accept (distinct from waiting Timeout and permanent None).
+    ^bad: listener.incoming(deadline: time.duration_ms(-1))
+    tcp_fail: if bad.next() == {
+        .Val(.Err(.InvalidInput(_))) -> "InvalidInput"
+        .Val(.Err(.Timeout(_))) -> "unexpected-timeout"
+        .Val(.Err(err)) -> "other:{err:Debug}"
+        .Val(.Ok(_)) -> "unexpected-ok"
+        .None -> "unexpected-none"
+    }
+    print("tcp.failed_accept={tcp_fail}")
+    bad.close()
+
+    // 4. TCP: permanent end (stop fuses to None; task cancellation also ends permanently).
+    inc.stop()
+    first_end: inc.next() == None
+    second_end: inc.next() == None
+    print("tcp.permanent_end.stop={first_end && second_end}")
+    print("tcp.permanent_end.cancel={prove_cancel_permanent_end()}")
+
+    // 5. Unix listener accept iterator: waiting, failed accept, permanent end, and platform gate.
+    scratch: files.temp_dir("accept-outcomes") !! panic("temp dir")
+    sock_path: files.join(scratch.path, "accept.sock")
+    ulistener: net.unix_listen(sock_path) !! panic("unix listen")
+    ^uinc: ulistener.incoming(deadline: 25ms)
+    unix_wait: if uinc.next() == {
+        .Val(.Err(.Timeout(_))) -> "timeout"
+        .Val(.Ok(_)) -> "unexpected-ok"
+        .Val(.Err(err)) -> "other:{err:Debug}"
+        .None -> "unexpected-none"
+    }
+    print("unix.waiting={unix_wait}")
+
+    ^uc: net.unix_connect(sock_path, deadline: 1s) !! panic("unix connect")
+    ^us: (uinc.next() ?? panic("unix iterator ended after timeout")) !! panic("unix accept")
+    uc.write("hi") !! panic("unix write")
+    ugot: String.from_bytes(us.read_bytes(2) !! panic("unix read")) !! panic("unix utf8")
+    print("unix.after_wait={ugot}")
+    us.close()
+    uc.close()
+
+    ^ubad: ulistener.incoming(deadline: time.duration_ms(-1))
+    unix_fail: if ubad.next() == {
+        .Val(.Err(.InvalidInput(_))) -> "InvalidInput"
+        .Val(.Err(.Timeout(_))) -> "unexpected-timeout"
+        .Val(.Err(err)) -> "other:{err:Debug}"
+        .Val(.Ok(_)) -> "unexpected-ok"
+        .None -> "unexpected-none"
+    }
+    print("unix.failed_accept={unix_fail}")
+    ubad.close()
+
+    uinc.stop()
+    print("unix.permanent_end={uinc.next() == None && uinc.next() == None}")
+
+    gate: NetError.Unsupported(NetErrorDetail{operation: "unix accept", address: None, name: None, message: "unix domain sockets are unsupported on this platform", os_code: None})
+    print("platform_gate={gate}")
+}

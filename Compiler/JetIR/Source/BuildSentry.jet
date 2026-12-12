@@ -162,12 +162,6 @@ ir_sentry_sync: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder) {
     if ir_sentry_hardened(p) { _: ir_runtime(^m, ^b, "jet_rt_sentry_sync", [Int]{}, -1) }
 }
 
-// Bytes a view over raw storage (`mem.window`) may now be read through
-// without a raw access the hardened sentry sees count as written.
-ir_sentry_initialize: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, pointer: Int, bytes: Int) {
-    if ir_sentry_hardened(p) { _: ir_runtime(^m, ^b, "jet_rt_sentry_initialize", [Int]{pointer, bytes}, -1) }
-}
-
 // Whether a statement is a `#Context(allocator: …)` block.
 ir_stmts_install_allocator: fn(stmts: [StmtKind]) -> Bool {
     loop stmt in stmts {
@@ -215,8 +209,8 @@ ir_sentry_register: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, address: Int, 
 
 // The address a raw access of row `row` at `pointer` uses: the sentry
 // checks it first and stops on a fault, reporting `operation` ("": a plain
-// `read`) at the access's `span`. A `volatile_read` reads; every other named
-// access writes.
+// `read`) at the access's `span`. `volatile_read`, `ptr_read_move` and
+// `ptr_drop_in_place` read; every other named access writes.
 ir_sentry_access: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, pointer: Int, row: Int, operation: String, span: Span) -> Int {
     if !p.sentries || m.types[row].kind == .Unit { return pointer }
     bytes: m.types[row].size
@@ -229,13 +223,15 @@ ir_sentry_access: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, pointer: Int, ro
         return ir_runtime(^m, ^b, "jet_rt_sentry_read", [Int]{pointer, size, align, site[0], site[1], site[2]}, pointer_row)
     }
     name: ir_static_text(p, ^m, ^b, operation)
-    mode: ir_word_const(^m, ^b, if operation == "volatile_read" { IR_SENTRY_READ } else { IR_SENTRY_WRITE })
+    mode: ir_word_const(^m, ^b, if operation == "volatile_read" || operation == "ptr_read_move" || operation == "ptr_drop_in_place" { IR_SENTRY_READ } else { IR_SENTRY_WRITE })
     ir_runtime(^m, ^b, "jet_rt_sentry_access", [Int]{pointer, size, align, name[0], name[1], site[0], site[1], site[2], mode}, pointer_row)
 }
 
-// jet_rt_sentry_access's modes: a read needs its bytes written, a write
-// marks them written, a release ends the storage, and a copy source moves
-// bytes whether or not they were written.
+// jet_rt_sentry_access and jet_rt_sentry_foreign modes: a read needs its
+// bytes written, a write marks them written, a release ends the storage,
+// a copy source moves bytes whether or not they were written, and a
+// read-write foreign edge checks that bytes are written while still
+// enforcing exclusive-lend and write-race checks.
 IR_SENTRY_READ: 0
 
 IR_SENTRY_WRITE: 1
@@ -243,6 +239,8 @@ IR_SENTRY_WRITE: 1
 IR_SENTRY_RELEASE: 2
 
 IR_SENTRY_COPY: 3
+
+IR_SENTRY_READ_WRITE: 4
 
 // The word address of a raw access of `bytes` bytes (a word above zero) at
 // `pointer`, aligned as row `row`, in access `mode` (IR_SENTRY_WRITE and its

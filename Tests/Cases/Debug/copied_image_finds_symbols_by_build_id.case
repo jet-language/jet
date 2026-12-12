@@ -1,0 +1,37 @@
+# Claim: a copied split-debug image with no `.debug` file beside it finds its
+# symbols by GNU build id in a working-directory ancestor `.jet/symbols/.build-id`
+# store or in the user XDG symbol store (`$XDG_DATA_HOME/jet/symbols/.build-id`),
+# and debugs the copy normally. When symbols are absent from every store, `jet debug`
+# refuses with `Jet.DebuggerUnavailable` and names the user build-id destination path.
+fixture: CopiedImageFindsSymbolsByBuildID.fixture
+env: NO_COLOR=1
+env: XDG_DATA_HOME={work}/xdg
+requires: os-name:linux
+mkdir: installed
+mkdir: elsewhere
+mkdir: xdg/jet
+step build: jet build -O0 --debug-info split prog.jet
+cwd: {work}/proj
+exit: 0
+copy: proj/.jet/build/prog installed/prog
+step by_cwd: jet debug {work}/installed/prog --break prog.jet:2 --do locals --do bt
+cwd: {work}/proj
+exit: 0
+stdout: ~ "Breakpoint hit  prog.jet:2  in double()" # found symbols via cwd .jet/symbols/.build-id
+stdout: ~ "x: Int = 21\n" # locals decoded from the side debug file
+stdout: ~ "#1  run()  at prog.jet:7\n" # backtrace crosses into caller
+step move_store: mv {work}/proj/.jet/symbols {work}/xdg/jet/symbols
+exit: 0
+step by_xdg: jet debug {work}/installed/prog --break prog.jet:2 --do locals --do bt
+cwd: {work}/elsewhere
+exit: 0
+stdout: ~ "Breakpoint hit  prog.jet:2  in double()" # found symbols via XDG_DATA_HOME/jet/symbols/.build-id
+stdout: ~ "x: Int = 21\n" # locals decoded from the user symbol store
+stdout: ~ "#1  run()  at prog.jet:7\n" # backtrace decoded from the user symbol store
+remove: xdg/jet/symbols
+step missing: jet debug {work}/installed/prog --break prog.jet:2 --do bt
+cwd: {work}/elsewhere
+exit: 1
+stdout+stderr: ~ "Jet.DebuggerUnavailable" # refused when symbols exist in no store
+stdout+stderr: ~ "keeps its DWARF in `prog.debug`, which is not beside it at `" # names the missing beside path
+stdout+stderr: ~ "/xdg/jet/symbols/.build-id/" # names the user build-id store path as a fix

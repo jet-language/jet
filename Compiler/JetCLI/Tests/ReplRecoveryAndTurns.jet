@@ -300,3 +300,59 @@ repl_test_cleanup: fn(session: JetCLIReplSession) {
     }
     repl_test_cleanup(session)
 }
+
+#Test("raw_mode_compile_interrupt_cancels_worker_job_and_preserves_typeahead") {
+    ^session: repl_test_session(false)
+    session.raw_mode = true
+
+    // Type-ahead before Ctrl-C is not consumed as an interrupt for the active turn.
+    session.pending_raw_bytes = [U8]{U8{120}, U8{3}}
+    assert(!jet_cli.jet_cli_repl_poll_interrupt_within(^session, 0))
+    assert(!session.turn_interrupted)
+    assert_eq(session.pending_raw_bytes.len(), 2)
+
+    // Leading Ctrl-C interrupts and keeps trailing type-ahead intact.
+    session.pending_raw_bytes = [U8]{U8{3}, U8{58}, U8{113}}
+    assert(jet_cli.jet_cli_repl_poll_interrupt_within(^session, 0))
+    assert(session.turn_interrupted)
+    assert(!session.exit_requested)
+    assert_eq(session.pending_raw_bytes.len(), 2)
+    assert_eq(session.pending_raw_bytes[0], U8{58})
+
+    // Two leading Ctrl-C bytes also request session exit.
+    session.turn_interrupted = false
+    session.pending_raw_bytes = [U8]{U8{3}, U8{3}}
+    assert(jet_cli.jet_cli_repl_poll_interrupt_within(^session, 0))
+    assert(session.exit_requested)
+
+    // Waiting on an in-flight worker job cancels its shared state on Ctrl-C
+    // without waiting for the worker to reply.
+    session.turn_interrupted = false
+    session.exit_requested = false
+    session.pending_raw_bytes = [U8]{U8{3}, U8{120}}
+    { sender: jobs_tx, receiver: jobs_rx }: channel<jet_cli.JetCLIReplWorkerJob>(capacity: 1)
+    { sender: reply_tx, receiver: reply_rx }: channel<jet_cli.JetCLIReplWorkerReply>(capacity: 1)
+    session.build_worker = Val(jobs_tx)
+    state: Shared{jet_cli.JetCLIReplJobState{}}
+    job: jet_cli.JetCLIReplWorkerJob.Check{
+        anchor: "{session.anchor}",
+        anchor_real: "{session.anchor_real}",
+        source: "run: fn() {{ loop {{ }} }}",
+        options: jet_cli.jet_cli_repl_options(session),
+        color: false,
+        input_start: 0,
+        state: state.copy(),
+        reply: reply_tx,
+    }
+    waited: jet_cli.jet_cli_repl_wait_worker(^session, job, state, reply_rx)
+    assert(waited == None)
+    assert(session.turn_interrupted)
+    assert(jet_cli.jet_cli_repl_job_cancelled(state))
+    assert_eq(session.pending_raw_bytes.len(), 1)
+    assert_eq(session.pending_raw_bytes[0], U8{120})
+    assert(jobs_rx.try_receive() != None)
+    if session.build_worker == .Val(tx) { tx.close() }
+    session.build_worker = None
+    repl_test_cleanup(session)
+}
+

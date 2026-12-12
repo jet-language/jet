@@ -1,0 +1,82 @@
+# Library-keyed FFI admission bounds (`FFI("ops")`) build and run identically
+# across O0, O1, and O2, reject calls naming another library key with E0740,
+# and remain rejected beneath `-[!Unsafe]>` with E0749.
+fixture: python_ffi_library_scope.fixture
+env: NO_COLOR=1
+
+step: jet check main.jet
+cwd: allow_ops
+exit: 0
+
+step: jet build main.jet -O0 --threads 1
+cwd: allow_ops
+exit: 0
+step: built
+cwd: allow_ops
+exit: 0
+stdout: = "5\n99\n"
+
+step: jet build main.jet -O1 --threads 1
+cwd: allow_ops
+exit: 0
+step: built
+cwd: allow_ops
+exit: 0
+stdout: = "5\n99\n"
+
+step: jet build main.jet --release --threads 1
+cwd: allow_ops
+exit: 0
+step: built
+cwd: allow_ops
+exit: 0
+stdout: = "5\n99\n"
+
+step: jet check main.jet
+cwd: wrong_lib
+exit: 1
+stderr: ~ "Error: Jet.EffectBoundExceeded: `wrong_lib` uses the effect `FFI(\"numpy\")`, which its signature doesn't allow" # mismatched library key is rejected by FFI("ops") row
+stderr: ~ "Error: Jet.ProhibitedEffectReached: `deny_unsafe` reaches the `FFI(\"ops\")` effect, which it prohibits with `-[!Unsafe]>`" # library-keyed FFI("ops") is rejected beneath !Unsafe
+
+step: jet check main.jet
+cwd: py_allow_ops
+exit: 0
+stderr: !~ "isn't a known effect" # python.FFI("ops") resolves in rows and manifests
+
+step: jet build main.jet -O0 --threads 1
+cwd: py_allow_ops
+exit: 0
+step: built
+cwd: py_allow_ops
+exit: 0
+stdout: = "5\n99\n"
+
+step: jet build main.jet -O1 --threads 1
+cwd: py_allow_ops
+exit: 0
+step: built
+cwd: py_allow_ops
+exit: 0
+stdout: = "5\n99\n"
+
+step: jet build main.jet --release --threads 1
+cwd: py_allow_ops
+exit: 0
+step: built
+cwd: py_allow_ops
+exit: 0
+stdout: = "5\n99\n"
+
+step: jet check main.jet
+cwd: py_wrong_lib
+exit: 1
+stderr: ~ "Error: Jet.EffectBoundExceeded: `wrong_lib` uses the effect `python.FFI(\"numpy\")`, which its signature doesn't allow" # mismatched python library key is rejected by python.FFI("ops") row
+stderr: ~ "Error: Jet.ProhibitedEffectReached: `deny_unsafe` reaches the `FFI(\"ops\")` effect, which it prohibits with `-[!Unsafe]>`" # python.FFI("ops") is rejected beneath !Unsafe
+stderr: ~ "Error: Jet.ProhibitedEffectReached: `deny_py_ops` reaches the library effect `python.FFI(\"ops\")`, which it prohibits with `-[!python.FFI(\"ops\")]>`" # python.FFI("ops") callback denied under !python.FFI("ops")
+stderr: ~ "Error: Jet.ProhibitedEffectReached: `deny_py_any` reaches the library effect `python.FFI(\"ops\")`, which it prohibits with `-[!python.FFI]>`" # python.FFI("ops") callback denied under !python.FFI
+
+step: jet check main.jet
+cwd: py_ceiling_mismatch
+exit: 1
+stderr: ~ "Jet.ProhibitedEffectReached" # package grant python.FFI("ops") does not allow python.FFI("numpy")
+stderr: ~ "python.FFI(\"numpy\")" # missing scoped package FFI effect is named

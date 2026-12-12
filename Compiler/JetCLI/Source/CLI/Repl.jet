@@ -181,6 +181,9 @@ JetCLIReplSession: struct {
     last_folded_list: Int?{None},
     // Type-ahead bytes read while monitoring a running turn child in raw mode.
     pending_raw_bytes: [U8]{[U8]{}},
+    // Background compile/build worker in raw TTY mode so Ctrl-C interrupts
+    // compilation within milliseconds without racing on the session anchor.
+    build_worker: Sender<JetCLIReplWorkerJob>?{None},
     // Under `--json`, where the session's writers put their output instead
     // of the terminal; each submission then prints one status line.
     capture: Shared<JetCLIReplCapture>?{None},
@@ -217,6 +220,55 @@ JetCLIReplChecked: enum {
     Checked(binary: String, locals: [JetCLIReplLocal]),
     Failed(diagnostics: [Diagnostic], reports: Bool),
     Refused(report: String),
+}
+
+// Shared cancellation/completion state for one raw-mode worker job.
+JetCLIReplJobState: struct {
+    cancelled: Bool{false},
+    finished: Bool{false},
+}
+
+JetCLIReplWorkerReply: enum {
+    Checked(checked: JetCLIReplChecked),
+    Built(
+        checked: JetCLIReplChecked,
+        non_io_effect: Bool,
+        denied: Bool,
+        fresh_noticed: [String],
+    ),
+    BuiltImage(
+        executable: X64Executable,
+        locals: [JetCLIReplLocal],
+        non_io_effect: Bool,
+        fresh_noticed: [String],
+    ),
+    Failed(error: Err),
+}
+
+JetCLIReplWorkerJob: enum {
+    Check(
+        anchor: String,
+        anchor_real: String,
+        source: String,
+        options: BuildOptions,
+        color: Bool,
+        input_start: Int,
+        state: Shared<JetCLIReplJobState>,
+        reply: Sender<JetCLIReplWorkerReply>,
+    ),
+    Build(
+        anchor: String,
+        anchor_real: String,
+        program: JetCLIReplSource,
+        input_start: Int,
+        gate: Bool,
+        options: BuildOptions,
+        invocation: JetCLIInvocationAuthority?,
+        noticed: [String],
+        color: Bool,
+        state: Shared<JetCLIReplJobState>,
+        reply: Sender<JetCLIReplWorkerReply>,
+    ),
 }
 
 // The built binary ("" for a check) and the checked `let` locals of `run`.
@@ -547,8 +599,8 @@ jet_cli_repl_source: fn(session: JetCLIReplSession, extra_import: String, extra_
 
 // --- the in-process compile -------------------------------------------------
 
-jet_cli_repl_unwritable: fn(session: JetCLIReplSession, error: String) -> String {
-    jet_cli_report("E2105", "couldn't write the REPL session file `{session.anchor}`: {error}", jet_cli_why("E2105"), "check that the temporary directory is writable", session.color)
+jet_cli_repl_unwritable_at: fn(anchor: String, color: Bool, error: String) -> String {
+    jet_cli_report("E2105", "couldn't write the REPL session file `{anchor}`: {error}", jet_cli_why("E2105"), "check that the temporary directory is writable", color)
 }
 
 // The options every turn compiles under: a run's, keeping the session's deep
@@ -559,24 +611,271 @@ jet_cli_repl_options: fn(session: JetCLIReplSession) -> BuildOptions {
     options
 }
 
-jet_cli_repl_check: fn(session: JetCLIReplSession, source: String, input_start: Int) -> JetCLIReplChecked Err! {
-    repl_files.write(session.anchor, source) !! return JetCLIReplChecked.Refused{report: jet_cli_repl_unwritable(session, "{err:Debug}")}
-    prepared: jet_cli_prepare_overlays(session.anchor, session.anchor, [JetDriverSourceDocument]{JetDriverSourceDocument{path: session.anchor.copy(), source: source.copy()}}, session.color, None, JetDriverCompileMode.Program)
-    compiled: jet_cli_compile_executable(prepared, None, jet_cli_repl_options(session), None, session.color)!
-    ^checked: JetCLIReplChecked.Failed{diagnostics: [Diagnostic]{}, reports: false}
-    if compiled.move() == {
-        .Refused(output) -> { checked = JetCLIReplChecked.Refused{report: output.stderr.copy()} }
-        .Checked(result, _, snapshot) -> {
-            checked = jet_cli_repl_checked(session, result, snapshot, input_start)
-        }
-    }
-    checked
+jet_cli_repl_job_cancelled: fn(state: Shared<JetCLIReplJobState>) -> Bool {
+    permit: state.guard_read()
+    permit.value.cancelled
 }
 
-jet_cli_repl_checked: fn(session: JetCLIReplSession, result: JetDriverCompileResult, snapshot: JetDriverAuthorizedSourceSnapshot, input_start: Int) -> JetCLIReplChecked {
+jet_cli_repl_job_finished: fn(state: Shared<JetCLIReplJobState>) -> Bool {
+    permit: state.guard_read()
+    permit.value.finished
+}
+
+jet_cli_repl_job_cancel: fn(state: Shared<JetCLIReplJobState>) {
+    ^permit: state.guard_edit()
+    permit.value.cancelled = true
+}
+
+jet_cli_repl_job_finish: fn(state: Shared<JetCLIReplJobState>) {
+    ^permit: state.guard_edit()
+    permit.value.finished = true
+}
+
+jet_cli_repl_source_clone: fn(program: JetCLIReplSource) -> JetCLIReplSource {
+    marks: [loop mark in program.marks { Span{start: mark.start, end: mark.end} }]
+    JetCLIReplSource{
+        text: "{program.text}",
+        import_at: program.import_at,
+        item_at: program.item_at,
+        statements_at: program.statements_at,
+        reports_at: program.reports_at,
+        marks: marks,
+    }
+}
+
+jet_cli_repl_check_core: fn(anchor: String, anchor_real: String, source: ^^String, options: BuildOptions, color: Bool, input_start: Int, cancelled: Shared<JetCLIReplJobState>?) -> JetCLIReplWorkerReply {
+    if cancelled == .Val(state) && jet_cli_repl_job_cancelled(state) {
+        return JetCLIReplWorkerReply.Checked{checked: JetCLIReplChecked.Refused{report: ""}}
+    }
+    repl_files.write(anchor, source) !! return JetCLIReplWorkerReply.Checked{checked: JetCLIReplChecked.Refused{report: jet_cli_repl_unwritable_at(anchor, color, "{err:Debug}")}}
+    if cancelled == .Val(state) && jet_cli_repl_job_cancelled(state) {
+        return JetCLIReplWorkerReply.Checked{checked: JetCLIReplChecked.Refused{report: ""}}
+    }
+    prepared: jet_cli_prepare_overlays(anchor, anchor, [JetDriverSourceDocument]{JetDriverSourceDocument{path: "{anchor}", source: source}}, color, None, JetDriverCompileMode.Program)
+    if cancelled == .Val(state) && jet_cli_repl_job_cancelled(state) {
+        return JetCLIReplWorkerReply.Checked{checked: JetCLIReplChecked.Refused{report: ""}}
+    }
+    compiled: jet_cli_compile_executable(prepared, None, options, None, color) !! return JetCLIReplWorkerReply.Failed{error: err}
+    ^checked: JetCLIReplChecked.Failed{diagnostics: [Diagnostic]{}, reports: false}
+    if compiled.move() == {
+        .Refused(output) -> { checked = JetCLIReplChecked.Refused{report: "{output.stderr}"} }
+        .Checked(result, _, snapshot) -> {
+            checked = jet_cli_repl_checked_anchors(anchor, anchor_real, result, snapshot, input_start)
+        }
+    }
+    JetCLIReplWorkerReply.Checked{checked: checked}
+}
+
+jet_cli_repl_build_core: fn(anchor: String, anchor_real: String, program: JetCLIReplSource, input_start: Int, gate: Bool, options: BuildOptions, invocation: JetCLIInvocationAuthority?, noticed: [String], color: Bool, cancelled: Shared<JetCLIReplJobState>?) -> JetCLIReplWorkerReply {
+    if cancelled == .Val(state) && jet_cli_repl_job_cancelled(state) {
+        return JetCLIReplWorkerReply.Built{checked: JetCLIReplChecked.Refused{report: ""}, non_io_effect: false, denied: false, fresh_noticed: [String]{}}
+    }
+    repl_files.write(anchor, program.text) !! return JetCLIReplWorkerReply.Built{checked: JetCLIReplChecked.Refused{report: jet_cli_repl_unwritable_at(anchor, color, "{err:Debug}")}, non_io_effect: false, denied: false, fresh_noticed: [String]{}}
+    if cancelled == .Val(state) && jet_cli_repl_job_cancelled(state) {
+        return JetCLIReplWorkerReply.Built{checked: JetCLIReplChecked.Refused{report: ""}, non_io_effect: false, denied: false, fresh_noticed: [String]{}}
+    }
+    prepared: jet_cli_prepare_overlays(anchor, anchor, [JetDriverSourceDocument]{JetDriverSourceDocument{path: "{anchor}", source: "{program.text}"}}, color, None, JetDriverCompileMode.Program)
+    if cancelled == .Val(state) && jet_cli_repl_job_cancelled(state) {
+        return JetCLIReplWorkerReply.Built{checked: JetCLIReplChecked.Refused{report: ""}, non_io_effect: false, denied: false, fresh_noticed: [String]{}}
+    }
+    compiled: jet_cli_compile_executable(prepared, None, options, None, color) !! return JetCLIReplWorkerReply.Failed{error: err}
+    if cancelled == .Val(state) && jet_cli_repl_job_cancelled(state) {
+        return JetCLIReplWorkerReply.Built{checked: JetCLIReplChecked.Refused{report: ""}, non_io_effect: false, denied: false, fresh_noticed: [String]{}}
+    }
+    if compiled.move() == {
+        .Refused(output) -> JetCLIReplWorkerReply.Built{checked: JetCLIReplChecked.Refused{report: "{output.stderr}"}, non_io_effect: false, denied: false, fresh_noticed: [String]{}}
+        .Checked(result, inputs, snapshot) -> {
+            jet_cli_repl_built_core(anchor, anchor_real, program, input_start, gate, options, invocation, noticed, result, inputs, snapshot, cancelled)
+        }
+    }
+}
+
+jet_cli_repl_built_core: fn(anchor: String, anchor_real: String, program: JetCLIReplSource, input_start: Int, gate: Bool, options: BuildOptions, invocation: JetCLIInvocationAuthority?, noticed: [String], result: JetDriverCompileResult, inputs: ^^JetDriverLoweringInputs?, snapshot: JetDriverAuthorizedSourceSnapshot, cancelled: Shared<JetCLIReplJobState>?) -> JetCLIReplWorkerReply {
+    errors: jet_driver_present_diagnostics(jet_cli_errors(result.diagnostics), snapshot, result.generated_source_files)
+    ^placed: [Diagnostic]{}
+    ^unshown: [Diagnostic]{}
+    loop diagnostic in errors {
+        if {
+            jet_cli_repl_in_reports_anchors(anchor, anchor_real, diagnostic, program.reports_at) -> {
+                unshown.push(diagnostic.copy())
+            }
+            else -> { placed.push(jet_cli_repl_unmark_anchors(anchor, anchor_real, diagnostic, program.marks)) }
+        }
+    }
+    if placed.len() > 0 {
+        return JetCLIReplWorkerReply.Built{checked: JetCLIReplChecked.Failed{diagnostics: jet_cli_repl_localize_anchors(anchor, anchor_real, placed, input_start), reports: false}, non_io_effect: false, denied: false, fresh_noticed: [String]{}}
+    }
+    if unshown.len() > 0 {
+        return JetCLIReplWorkerReply.Built{checked: JetCLIReplChecked.Failed{diagnostics: jet_cli_repl_unplaced(unshown), reports: true}, non_io_effect: false, denied: false, fresh_noticed: [String]{}}
+    }
+    if result.internal_problem == .Val(problem) {
+        return JetCLIReplWorkerReply.Built{checked: JetCLIReplChecked.Refused{report: jet_cli_ice(problem).stderr}, non_io_effect: false, denied: false, fresh_noticed: [String]{}}
+    }
+    locals: jet_cli_repl_locals(inputs)
+    ^non_io_effect: false
+    loop effect in result.entry_effects {
+        if effect != "IO" && !effect.starts_with("IO.") { non_io_effect = true }
+    }
+    ^fresh_noticed: [String]{}
+    if gate {
+        ^authority: jet_cli_policy_authority(result.entry_effects, None)
+        jet_cli_with_invocation(^authority, invocation)
+        if jet_cli_authority_refusal(authority) == .Val(refusal) {
+            return JetCLIReplWorkerReply.Built{checked: JetCLIReplChecked.Failed{diagnostics: [Diagnostic]{refusal}, reports: false}, non_io_effect: non_io_effect, denied: true, fresh_noticed: [String]{}}
+        }
+        loop right in jet_cli_unacknowledged(authority) {
+            if !jet_cli_covers_any(noticed, right) { fresh_noticed.push("{right}") }
+        }
+    }
+    if jet_cli_authority_refusal(jet_cli_application_authority(result, invocation)) == .Val(refusal) {
+        return JetCLIReplWorkerReply.Built{checked: JetCLIReplChecked.Failed{diagnostics: jet_cli_repl_unplaced([Diagnostic]{refusal}), reports: false}, non_io_effect: non_io_effect, denied: false, fresh_noticed: fresh_noticed}
+    }
+    if cancelled == .Val(state) && jet_cli_repl_job_cancelled(state) {
+        return JetCLIReplWorkerReply.Built{checked: JetCLIReplChecked.Refused{report: ""}, non_io_effect: false, denied: false, fresh_noticed: [String]{}}
+    }
+    recorded: jet_cli_build_digests(snapshot, options)
+    if cancelled == .Val(state) && jet_cli_repl_job_cancelled(state) {
+        return JetCLIReplWorkerReply.Built{checked: JetCLIReplChecked.Refused{report: ""}, non_io_effect: false, denied: false, fresh_noticed: [String]{}}
+    }
+    built: jet_cli_build_binary(anchor, "repl", "run", false, options, result, inputs, snapshot, invocation, recorded)
+    if cancelled == .Val(state) && jet_cli_repl_job_cancelled(state) {
+        return JetCLIReplWorkerReply.Built{checked: JetCLIReplChecked.Refused{report: ""}, non_io_effect: false, denied: false, fresh_noticed: [String]{}}
+    }
+    if built.move() == {
+        .Failed(failure) -> JetCLIReplWorkerReply.Built{checked: JetCLIReplChecked.Refused{report: "{failure.stdout}{failure.stderr}"}, non_io_effect: non_io_effect, denied: false, fresh_noticed: fresh_noticed}
+        .Image(executable, _) -> JetCLIReplWorkerReply.BuiltImage{executable: executable, locals: locals, non_io_effect: non_io_effect, fresh_noticed: fresh_noticed}
+    }
+}
+
+jet_cli_repl_build_worker_check: fn(anchor: String, anchor_real: String, source: ^^String, options: BuildOptions, color: Bool, input_start: Int, state: Shared<JetCLIReplJobState>, reply: Sender<JetCLIReplWorkerReply>) {
+    #Defer { jet_cli_repl_job_finish(state) }
+    outcome: jet_cli_repl_check_core(anchor, anchor_real, source, options, color, input_start, Val(state.copy()))
+    if jet_cli_repl_job_cancelled(state) { return }
+    reply.send(outcome).drop("REPL check caller interrupted")
+}
+
+jet_cli_repl_build_worker_build: fn(anchor: String, anchor_real: String, program: JetCLIReplSource, input_start: Int, gate: Bool, options: BuildOptions, invocation: JetCLIInvocationAuthority?, noticed: [String], color: Bool, state: Shared<JetCLIReplJobState>, reply: Sender<JetCLIReplWorkerReply>) {
+    #Defer { jet_cli_repl_job_finish(state) }
+    outcome: jet_cli_repl_build_core(anchor, anchor_real, program, input_start, gate, options, invocation, noticed, color, Val(state.copy()))
+    if jet_cli_repl_job_cancelled(state) { return }
+    reply.send(outcome).drop("REPL build caller interrupted")
+}
+
+jet_cli_repl_build_worker: fn(jobs: Receiver<JetCLIReplWorkerJob>) {
+    loop {
+        job: jobs.receive() !! break
+        if job.move() == {
+            .Check(anchor, anchor_real, source, options, color, input_start, state, reply) -> {
+                jet_cli_repl_build_worker_check(anchor, anchor_real, source, options, color, input_start, state, reply)
+            }
+            .Build(anchor, anchor_real, program, input_start, gate, options, invocation, noticed, color, state, reply) -> {
+                jet_cli_repl_build_worker_build(anchor, anchor_real, program, input_start, gate, options, invocation, noticed, color, state, reply)
+            }
+        }
+    }
+}
+
+jet_cli_repl_wait_worker: fn(session: ^JetCLIReplSession, job: ^^JetCLIReplWorkerJob, state: Shared<JetCLIReplJobState>, reply_rx: Receiver<JetCLIReplWorkerReply>) -> JetCLIReplWorkerReply? {
+    if session.build_worker == .Val(worker_tx) {
+        worker_tx.send(job) !! return Val(JetCLIReplWorkerReply.Checked{checked: JetCLIReplChecked.Refused{report: jet_cli_repl_unwritable_at(session.anchor, session.color, "the REPL compile worker is closed")}})
+    }
+    loop {
+        if reply_rx.try_receive() == .Val(reply) {
+            if jet_cli_repl_poll_interrupt(^session) { return None }
+            return Val(reply)
+        }
+        if jet_cli_repl_job_finished(state) {
+            if reply_rx.try_receive() == .Val(reply) {
+                if jet_cli_repl_poll_interrupt(^session) { return None }
+                return Val(reply)
+            }
+            return Val(JetCLIReplWorkerReply.Checked{checked: JetCLIReplChecked.Refused{report: jet_cli_repl_unwritable_at(session.anchor, session.color, "the REPL compile worker stopped unexpectedly")}})
+        }
+        if jet_cli_repl_poll_interrupt_within(^session, 2000000) {
+            jet_cli_repl_job_cancel(state)
+            return None
+        }
+    }
+}
+
+jet_cli_repl_apply_noticed: fn(session: ^JetCLIReplSession, fresh: [String]) {
+    if fresh.len() == 0 { return }
+    loop right in fresh { session.noticed.push("{right}") }
+    jet_cli_repl_err("{diagnostic_theme_dim(session.color, "note: this session now {jet_cli_effect_words(fresh)} (-A hides this)")}\n")
+}
+
+jet_cli_repl_unpack_reply: fn(session: ^JetCLIReplSession, reply: ^^JetCLIReplWorkerReply) -> JetCLIReplChecked Err! {
+    if reply.move() == {
+        .Failed(error) -> return Err(error)
+        .Checked(checked) -> return checked
+        .Built(checked, non_io_effect, denied, fresh_noticed) -> {
+            session.last_turn_effects = non_io_effect
+            if denied { session.denied = true }
+            jet_cli_repl_apply_noticed(^session, fresh_noticed)
+            return checked
+        }
+        .BuiltImage(executable, locals, non_io_effect, fresh_noticed) -> {
+            session.last_turn_effects = non_io_effect
+            jet_cli_repl_apply_noticed(^session, fresh_noticed)
+            return jet_cli_repl_written(session, executable, locals)
+        }
+    }
+}
+
+jet_cli_repl_check: fn(session: JetCLIReplSession, source: String, input_start: Int) -> JetCLIReplChecked Err! {
+    reply: if session.build_worker == .Val(worker_tx) {
+        { sender: reply_tx, receiver: reply_rx }: channel<JetCLIReplWorkerReply>(capacity: 1)
+        state: Shared{JetCLIReplJobState{}}
+        job: JetCLIReplWorkerJob.Check{
+            anchor: "{session.anchor}",
+            anchor_real: "{session.anchor_real}",
+            source: "{source}",
+            options: jet_cli_repl_options(session),
+            color: session.color,
+            input_start: input_start,
+            state: state,
+            reply: reply_tx,
+        }
+        worker_tx.send(job) !! return JetCLIReplChecked.Refused{report: jet_cli_repl_unwritable_at(session.anchor, session.color, "the REPL compile worker is closed")}
+        reply_rx.receive() !! return JetCLIReplChecked.Refused{report: jet_cli_repl_unwritable_at(session.anchor, session.color, "the REPL compile worker stopped unexpectedly")}
+    } else {
+        jet_cli_repl_check_core(session.anchor, session.anchor_real, "{source}", jet_cli_repl_options(session), session.color, input_start, None)
+    }
+    if reply.move() == {
+        .Failed(error) -> return Err(error)
+        .Checked(checked) -> return checked
+        .Built(checked, _, _, _) -> return checked
+        .BuiltImage(_, locals, _, _) -> return JetCLIReplChecked.Checked{binary: "", locals: locals}
+    }
+}
+
+jet_cli_repl_check_interruptible: fn(session: ^JetCLIReplSession, source: String, input_start: Int) -> JetCLIReplChecked Err! {
+    if jet_cli_repl_poll_interrupt(^session) { return JetCLIReplChecked.Refused{report: ""} }
+    if session.build_worker == None {
+        reply: jet_cli_repl_check_core(session.anchor, session.anchor_real, "{source}", jet_cli_repl_options(session), session.color, input_start, None)
+        if jet_cli_repl_poll_interrupt(^session) { return JetCLIReplChecked.Refused{report: ""} }
+        return jet_cli_repl_unpack_reply(^session, reply)!
+    }
+    { sender: reply_tx, receiver: reply_rx }: channel<JetCLIReplWorkerReply>(capacity: 1)
+    state: Shared{JetCLIReplJobState{}}
+    job: JetCLIReplWorkerJob.Check{
+        anchor: "{session.anchor}",
+        anchor_real: "{session.anchor_real}",
+        source: "{source}",
+        options: jet_cli_repl_options(session),
+        color: session.color,
+        input_start: input_start,
+        state: state.copy(),
+        reply: reply_tx,
+    }
+    reply: jet_cli_repl_wait_worker(^session, job, state, reply_rx) ?? return JetCLIReplChecked.Refused{report: ""}
+    jet_cli_repl_unpack_reply(^session, reply)!
+}
+
+jet_cli_repl_checked_anchors: fn(anchor: String, anchor_real: String, result: JetDriverCompileResult, snapshot: JetDriverAuthorizedSourceSnapshot, input_start: Int) -> JetCLIReplChecked {
     errors: jet_driver_present_diagnostics(jet_cli_errors(result.diagnostics), snapshot, result.generated_source_files)
     if errors.len() > 0 {
-        return JetCLIReplChecked.Failed{diagnostics: jet_cli_repl_localize(session, errors, input_start), reports: false}
+        return JetCLIReplChecked.Failed{diagnostics: jet_cli_repl_localize_anchors(anchor, anchor_real, errors, input_start), reports: false}
     }
     if result.internal_problem == .Val(problem) {
         return JetCLIReplChecked.Refused{report: jet_cli_ice(problem).stderr}
@@ -585,12 +884,13 @@ jet_cli_repl_checked: fn(session: JetCLIReplSession, result: JetDriverCompileRes
 }
 
 // Consumes leading Ctrl-C (0x03) bytes at the head of queued or
-// immediately-readable raw stdin without blocking, stopping at the first
-// non-0x03 byte so type-ahead input (and any later turn's 0x03) stays intact
-// in `session.pending_raw_bytes`. Returns true if leading Ctrl-C was seen
+// readable raw stdin (waiting up to `wait_ns` nanoseconds for the first
+// read when no Ctrl-C has been seen yet), stopping at the first non-0x03
+// byte so type-ahead input (and any later turn's 0x03) stays intact in
+// `session.pending_raw_bytes`. Returns true if leading Ctrl-C was seen
 // (recording the interrupt timestamp, and marking `exit_requested` if a
 // second leading Ctrl-C arrived).
-jet_cli_repl_poll_interrupt: fn(session: ^JetCLIReplSession) -> Bool {
+jet_cli_repl_poll_interrupt_within: fn(session: ^JetCLIReplSession, wait_ns: Int) -> Bool {
     if !session.raw_mode { return false }
     if session.turn_interrupted { return true }
     ^ctrl_c_count: 0
@@ -599,18 +899,33 @@ jet_cli_repl_poll_interrupt: fn(session: ^JetCLIReplSession) -> Bool {
         if kept.len() == 0 && b == (U8{3}) { ctrl_c_count += 1 } else { kept.push(b) }
     }
     session.pending_raw_bytes = kept
+    if ctrl_c_count == 0 && session.pending_raw_bytes.len() > 0 {
+        if wait_ns > 0 { repl_time.sleep(2ms) }
+        return false
+    }
+    ^first_wait: if ctrl_c_count == 0 && wait_ns > 0 { wait_ns } else { 0 }
+    ^waited_out: false
     loop session.pending_raw_bytes.len() == 0 {
-        chunk: repl_rt.terminal8_take_within(32, 0)
+        chunk: repl_rt.terminal8_take_within(32, first_wait)
+        if first_wait > 0 && chunk.waited_out { waited_out = true }
+        first_wait = 0
         if chunk.read_error != None || chunk.waited_out || chunk.bytes.len() == 0 { break }
         loop b in chunk.bytes {
             if session.pending_raw_bytes.len() == 0 && b == (U8{3}) { ctrl_c_count += 1 } else { session.pending_raw_bytes.push(b) }
         }
     }
-    if ctrl_c_count == 0 { return false }
+    if ctrl_c_count == 0 {
+        if wait_ns > 0 && !waited_out { repl_time.sleep(2ms) }
+        return false
+    }
     session.turn_interrupted = true
     session.last_interrupt_ns = repl_time.unix_ns()
     if ctrl_c_count >= 2 { session.exit_requested = true }
     true
+}
+
+jet_cli_repl_poll_interrupt: fn(session: ^JetCLIReplSession) -> Bool {
+    jet_cli_repl_poll_interrupt_within(^session, 0)
 }
 
 // Compile one turn's `program` and build the binary its child runs, in the
@@ -622,64 +937,28 @@ jet_cli_repl_poll_interrupt: fn(session: ^JetCLIReplSession) -> Bool {
 // authority check a run makes.
 jet_cli_repl_build: fn(session: ^JetCLIReplSession, program: JetCLIReplSource, input_start: Int, gate: Bool) -> JetCLIReplChecked Err! {
     if jet_cli_repl_poll_interrupt(^session) { return JetCLIReplChecked.Refused{report: ""} }
-    repl_files.write(session.anchor, program.text) !! return JetCLIReplChecked.Refused{report: jet_cli_repl_unwritable(session, "{err:Debug}")}
-    prepared: jet_cli_prepare_overlays(session.anchor, session.anchor, [JetDriverSourceDocument]{JetDriverSourceDocument{path: session.anchor.copy(), source: program.text.copy()}}, session.color, None, JetDriverCompileMode.Program)
-    options: jet_cli_repl_options(session)
-    compiled: jet_cli_compile_executable(prepared, None, options, None, session.color)!
-    if jet_cli_repl_poll_interrupt(^session) { return JetCLIReplChecked.Refused{report: ""} }
-    ^built: JetCLIReplChecked.Failed{diagnostics: [Diagnostic]{}, reports: false}
-    if compiled.move() == {
-        .Refused(output) -> { built = JetCLIReplChecked.Refused{report: output.stderr.copy()} }
-        .Checked(result, inputs, snapshot) -> {
-            built = jet_cli_repl_built(^session, program, input_start, gate, options, result, inputs, snapshot)
-        }
+    if session.build_worker == None {
+        reply: jet_cli_repl_build_core(session.anchor, session.anchor_real, program, input_start, gate, jet_cli_repl_options(session), session.invocation, session.noticed, session.color, None)
+        if jet_cli_repl_poll_interrupt(^session) { return JetCLIReplChecked.Refused{report: ""} }
+        return jet_cli_repl_unpack_reply(^session, reply)!
     }
-    built
-}
-
-jet_cli_repl_built: fn(session: ^JetCLIReplSession, program: JetCLIReplSource, input_start: Int, gate: Bool, options: BuildOptions, result: JetDriverCompileResult, inputs: ^^JetDriverLoweringInputs?, snapshot: JetDriverAuthorizedSourceSnapshot) -> JetCLIReplChecked {
-    errors: jet_driver_present_diagnostics(jet_cli_errors(result.diagnostics), snapshot, result.generated_source_files)
-    ^placed: [Diagnostic]{}
-    ^unshown: [Diagnostic]{}
-    loop diagnostic in errors {
-        if {
-            jet_cli_repl_in_reports(session, diagnostic, program.reports_at) -> {
-                unshown.push(diagnostic.copy())
-            }
-            else -> { placed.push(jet_cli_repl_unmark(session, diagnostic, program.marks)) }
-        }
+    { sender: reply_tx, receiver: reply_rx }: channel<JetCLIReplWorkerReply>(capacity: 1)
+    state: Shared{JetCLIReplJobState{}}
+    job: JetCLIReplWorkerJob.Build{
+        anchor: "{session.anchor}",
+        anchor_real: "{session.anchor_real}",
+        program: jet_cli_repl_source_clone(program),
+        input_start: input_start,
+        gate: gate,
+        options: jet_cli_repl_options(session),
+        invocation: jet_cli_repl_rows(session.invocation),
+        noticed: jet_cli_repl_clone_strings(session.noticed),
+        color: session.color,
+        state: state.copy(),
+        reply: reply_tx,
     }
-    if placed.len() > 0 {
-        return JetCLIReplChecked.Failed{diagnostics: jet_cli_repl_localize(session, placed, input_start), reports: false}
-    }
-    if unshown.len() > 0 {
-        return JetCLIReplChecked.Failed{diagnostics: jet_cli_repl_unplaced(unshown), reports: true}
-    }
-    if result.internal_problem == .Val(problem) {
-        return JetCLIReplChecked.Refused{report: jet_cli_ice(problem).stderr}
-    }
-    locals: jet_cli_repl_locals(inputs)
-    ^non_io_effect: false
-    loop effect in result.entry_effects {
-        if effect != "IO" && !effect.starts_with("IO.") { non_io_effect = true }
-    }
-    session.last_turn_effects = non_io_effect
-    if gate {
-        if jet_cli_repl_refusal(^session, result.entry_effects) == .Val(refusal) {
-            session.denied = true
-            return JetCLIReplChecked.Failed{diagnostics: [Diagnostic]{refusal}, reports: false}
-        }
-    }
-    if jet_cli_authority_refusal(jet_cli_application_authority(result, session.invocation)) == .Val(refusal) {
-        return JetCLIReplChecked.Failed{diagnostics: jet_cli_repl_unplaced([Diagnostic]{refusal}), reports: false}
-    }
-    if jet_cli_repl_poll_interrupt(^session) { return JetCLIReplChecked.Refused{report: ""} }
-    built: jet_cli_build_binary(session.anchor, "repl", "run", false, options, result, inputs, snapshot, session.invocation, jet_cli_build_digests(snapshot, options))
-    if jet_cli_repl_poll_interrupt(^session) { return JetCLIReplChecked.Refused{report: ""} }
-    if built.move() == {
-        .Failed(failure) -> JetCLIReplChecked.Refused{report: "{failure.stdout}{failure.stderr}"}
-        .Image(executable, _) -> jet_cli_repl_written(session, executable, locals)
-    }
+    reply: jet_cli_repl_wait_worker(^session, job, state, reply_rx) ?? return JetCLIReplChecked.Refused{report: ""}
+    jet_cli_repl_unpack_reply(^session, reply)!
 }
 
 // The turn's binary, written where only this session reads it.
@@ -709,9 +988,9 @@ jet_cli_repl_locals: fn(inputs: JetDriverLoweringInputs?) -> [JetCLIReplLocal] {
 }
 
 // Whether `diagnostic` lies in the session file at or past byte `at`.
-jet_cli_repl_in_reports: fn(session: JetCLIReplSession, diagnostic: Diagnostic, at: Int) -> Bool {
+jet_cli_repl_in_reports_anchors: fn(anchor: String, anchor_real: String, diagnostic: Diagnostic, at: Int) -> Bool {
     if diagnostic.origin == .Val(origin) {
-        if origin.path != session.anchor && origin.path != session.anchor_real && origin.display != session.anchor {
+        if origin.path != anchor && origin.path != anchor_real && origin.display != anchor {
             return false
         }
     }
@@ -736,12 +1015,12 @@ jet_cli_repl_discard: fn(binary: String) {
 
 // Problems in the session file are shown against the user's input; problems in
 // other files keep their origin.
-jet_cli_repl_localize: fn(session: JetCLIReplSession, diagnostics: [Diagnostic], input_start: Int) -> [Diagnostic] {
+jet_cli_repl_localize_anchors: fn(anchor: String, anchor_real: String, diagnostics: [Diagnostic], input_start: Int) -> [Diagnostic] {
     ^localized: [Diagnostic]{}
     loop diagnostic in diagnostics {
         ^foreign: false
         if diagnostic.origin == .Val(origin) {
-            foreign = origin.path != session.anchor && origin.path != session.anchor_real && origin.display != session.anchor
+            foreign = origin.path != anchor && origin.path != anchor_real && origin.display != anchor
         }
         if foreign {
             localized.push(diagnostic.copy())
@@ -759,11 +1038,11 @@ jet_cli_repl_localize: fn(session: JetCLIReplSession, diagnostics: [Diagnostic],
 
 // `diagnostic` placed as the turn reads without its progress lines
 // (jet_cli_repl_marked), when it lies in the session file.
-jet_cli_repl_unmark: fn(session: JetCLIReplSession, diagnostic: Diagnostic, marks: [Span]) -> Diagnostic {
+jet_cli_repl_unmark_anchors: fn(anchor: String, anchor_real: String, diagnostic: Diagnostic, marks: [Span]) -> Diagnostic {
     ^updated: diagnostic.copy()
     if marks.len() == 0 { return updated }
     if diagnostic.origin == .Val(origin) {
-        if origin.path != session.anchor && origin.path != session.anchor_real && origin.display != session.anchor { return updated }
+        if origin.path != anchor && origin.path != anchor_real && origin.display != anchor { return updated }
     }
     if updated.span == .Val(span) { updated.span = Val(jet_cli_repl_unmarked_span(span, marks)) }
     labels: [loop label in updated.labels { DiagnosticLabel{span: jet_cli_repl_unmarked_span(label.span, marks), message: label.message.copy()} }]
@@ -796,26 +1075,6 @@ jet_cli_repl_local_type: fn(locals: [JetCLIReplLocal], name: String) -> Type? {
         if local.name == name { found = Val(local.ty.copy()) }
     }
     found
-}
-
-// The session's authority gate, as for a run: every effect is allowed unless
-// a row denies it. A right the session's `--deny` rows remove stops the turn
-// before it runs (E1803). A turn that reaches rights nobody acknowledged and
-// the session has not named yet names them first, on stderr, so the
-// session's effects never widen silently. IO is the REPL's own console and
-// never refused.
-jet_cli_repl_refusal: fn(session: ^JetCLIReplSession, required: [String]) -> Diagnostic? {
-    ^authority: jet_cli_policy_authority(required, None)
-    jet_cli_with_invocation(^authority, session.invocation)
-    if jet_cli_authority_refusal(authority) == .Val(refusal) { return Val(refusal) }
-    ^fresh: [String]{}
-    loop right in jet_cli_unacknowledged(authority) {
-        if !jet_cli_covers_any(session.noticed, right) { fresh.push(right) }
-    }
-    if fresh.len() == 0 { return None }
-    loop right in fresh { session.noticed.push(right.copy()) }
-    jet_cli_repl_err("{diagnostic_theme_dim(session.color, "note: this session now {jet_cli_effect_words(fresh)} (-A hides this)")}\n")
-    None
 }
 
 // The invocation rows a turn's child runs under: `--deny IO` would refuse the
@@ -1694,8 +1953,15 @@ jet_cli_repl_pinned: fn(session: JetCLIReplSession, source: String) -> String {
 }
 
 jet_cli_repl_declaration: fn(session: ^JetCLIReplSession, text: String, program: String, input_start: Int, source: String, import: Bool) Err! {
-    checked: jet_cli_repl_check(session, program, input_start)!
+    session.turn_interrupted = false
+    checked: jet_cli_repl_check_interruptible(^session, program, input_start)!
     kind: if import { JET_CLI_REPL_KIND_IMPORT } else { JET_CLI_REPL_KIND_ITEM }
+    if session.turn_interrupted || jet_cli_repl_poll_interrupt(^session) {
+        session.turn_interrupted = false
+        jet_cli_repl_write_err(session, "{JET_CLI_REPL_INTERRUPTED}\n")
+        jet_cli_repl_record_full(^session, text, kind, JET_CLI_REPL_INTERRUPTED, "Interrupted", JetCLIReplStatus.Interrupted, true, [String]{})
+        return
+    }
     if checked == {
         .Refused(report) -> {
             jet_cli_repl_write_err(session, report)
@@ -2417,8 +2683,8 @@ jet_cli_repl: fn(project: String?, preload: String?, options: JetCLIReplOptions,
     if can_raw && repl_rt.terminal8_ledger_mode(2) {
         session.raw_mode = true
     }
-    if !options.json { jet_cli_repl_banner(effective_color, session.raw_mode) }
     session.history = jet_cli_repl_history_open()
+    if !options.json { jet_cli_repl_banner(effective_color, session.raw_mode) }
     if project == .Val(dir) {
         ^loaded: jet_cli_repl_load_dir(^session, "{dir}/src")
         if loaded == 0 { loaded = jet_cli_repl_load_dir(^session, dir) }
@@ -2430,8 +2696,19 @@ jet_cli_repl: fn(project: String?, preload: String?, options: JetCLIReplOptions,
     if options.json && jet_cli_repl_held_back(session) { jet_cli_repl_json_line(session, None, session.turns.len()) }
     if {
         session.raw_mode -> {
-            jet_cli_repl_raw_loop(^session)!
+            { sender: jobs_tx, receiver: jobs_rx }: channel<JetCLIReplWorkerJob>()
+            session.build_worker = Val(jobs_tx)
+            ^loop_error: Err?{None}
+            raw_session: #Task(.Group) {
+                worker: #Task jet_cli_repl_build_worker(jobs_rx)
+                jet_cli_repl_raw_loop(^session) !! { loop_error = Val(err) }
+                if session.build_worker == .Val(tx) { tx.close() }
+                session.build_worker = None
+                worker.cancel()
+                worker.join().drop("the REPL build worker ended with the session")
+            }
             _: repl_rt.terminal8_ledger_mode(0)
+            if loop_error.move() == .Val(error) { return Err(error) }
         }
         else -> {
             loop {

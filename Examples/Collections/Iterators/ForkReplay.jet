@@ -1,0 +1,228 @@
+// Bounded fork and replay over a one-shot source, compared against cloned
+// replayable sources.
+//
+// A one-shot Iter hands out each item once, so two branches reading it at
+// different speeds share a bounded sliding window:
+// - Retained items track the lag between the fast and slow branches; closing a
+//   branch immediately reclaims every item only that branch still needed.
+// - A finite capacity fails explicitly when the fast branch outruns the slow
+//   branch past capacity: no item is silently dropped, the buffer never grows
+//   past its cap, and the upstream source is not pulled while full.
+// - Seeking before the earliest retained index fails explicitly with the
+//   evicted boundary.
+// - By contrast, cloned replayable sources (`xs.lazy()`, `xs.lazy().cycle()`)
+//   retain zero items between branches and rerun their pipeline per pass.
+
+#Error
+ForkError: enum {
+    CapacityExceeded(branch: String, capacity: Int, retained: Int),
+    HistoryEvicted(requested: Int, earliest_retained: Int),
+
+    impl Display {
+        display: fn(self) -> String {
+            if self == {
+                .CapacityExceeded(branch, capacity, retained) -> "{branch} hit capacity {capacity} (retained={retained})"
+                .HistoryEvicted(requested, earliest_retained) -> "cannot seek to {requested}; earliest retained is {earliest_retained}"
+            }
+        }
+    }
+}
+
+BoundedFork: struct<T> {
+    source: Iter<T>,
+    capacity: Int,
+    buffer: [T],
+    base_index: Int,
+    fast_pos: Int,
+    slow_pos: Int,
+    fast_open: Bool,
+    slow_open: Bool,
+    eof: Bool,
+    source_pulls: Int,
+    peak_retained: Int,
+    evicted_count: Int,
+
+    retained: fn(self) -> Int { self.buffer.len() }
+
+    // Drop every prefix item no open branch can still read.
+    reclaim: fn(^self) {
+        if self.buffer.len() == 0 { return }
+        ^min_needed: self.base_index + self.buffer.len()
+        if self.fast_open && self.fast_pos < min_needed { min_needed = self.fast_pos }
+        if self.slow_open && self.slow_pos < min_needed { min_needed = self.slow_pos }
+        drop_n: min_needed - self.base_index
+        if drop_n <= 0 { return }
+        ^kept: [T]{}
+        ^idx: drop_n
+        loop idx < self.buffer.len() {
+            kept.push(self.buffer[idx].copy())
+            idx += 1
+        }
+        self.buffer = kept
+        self.base_index += drop_n
+        self.evicted_count += drop_n
+    }
+
+    pull_branch: fn(^self, fast: Bool) -> T? ForkError! {
+        open: if fast { self.fast_open } else { self.slow_open }
+        if !open { return Ok(None) }
+        pos: if fast { self.fast_pos } else { self.slow_pos }
+        if pos < self.base_index {
+            return Err(ForkError.HistoryEvicted{requested: pos, earliest_retained: self.base_index})
+        }
+        offset: pos - self.base_index
+        if offset < self.buffer.len() {
+            item: self.buffer[offset].copy()
+            if fast { self.fast_pos += 1 } else { self.slow_pos += 1 }
+            self.reclaim()
+            return Ok(Val(item))
+        }
+        if self.eof { return Ok(None) }
+        self.reclaim()
+        other_open: if fast { self.slow_open } else { self.fast_open }
+        if other_open && self.buffer.len() >= self.capacity {
+            branch_name: if fast { "fast" } else { "slow" }
+            return Err(ForkError.CapacityExceeded{branch: branch_name, capacity: self.capacity, retained: self.buffer.len()})
+        }
+        value: self.source.next() ?? {
+            self.eof = true
+            return Ok(None)
+        }
+        self.source_pulls += 1
+        if {
+            other_open -> {
+                self.buffer.push(value.copy())
+                if self.buffer.len() > self.peak_retained { self.peak_retained = self.buffer.len() }
+            }
+            else -> {
+                // Only one branch remains open: forward directly without buffering.
+                self.base_index += 1
+                self.evicted_count += 1
+            }
+        }
+        if fast { self.fast_pos += 1 } else { self.slow_pos += 1 }
+        Ok(Val(value))
+    }
+
+    close_branch: fn(^self, fast: Bool) {
+        if fast { self.fast_open = false } else { self.slow_open = false }
+        self.reclaim()
+    }
+
+    seek_branch: fn(^self, fast: Bool, target: Int) -> Bool ForkError! {
+        open: if fast { self.fast_open } else { self.slow_open }
+        if !open { return Ok(false) }
+        frontier: self.base_index + self.buffer.len()
+        if target < self.base_index {
+            return Err(ForkError.HistoryEvicted{requested: target, earliest_retained: self.base_index})
+        }
+        if target > frontier { return Ok(false) }
+        if fast { self.fast_pos = target } else { self.slow_pos = target }
+        self.reclaim()
+        Ok(true)
+    }
+}
+
+make_fork: fn<T>(source: ^^Iter<T>, capacity: Int) -> BoundedFork<T> {
+    BoundedFork<T>{
+        source: source,
+        capacity: capacity,
+        buffer: [T]{},
+        base_index: 0,
+        fast_pos: 0,
+        slow_pos: 0,
+        fast_open: true,
+        slow_open: true,
+        eof: false,
+        source_pulls: 0,
+        peak_retained: 0,
+        evicted_count: 0,
+    }
+}
+
+pull_ok: fn(fork: ^BoundedFork<Int>, fast: Bool) -> Int {
+    out: fork.pull_branch(fast) !! panic("unexpected fork error: {err}")
+    out ?? -1
+}
+
+run: fn() {
+    // 1. Fast/slow lag, catch-up, and immediate cleanup when the slow branch closes.
+    print("== fast/slow retained and close cleanup ==")
+    ^f1: make_fork([10, 20, 30, 40, 50, 60].lazy(), 4)
+    a1: pull_ok(^f1, true)
+    a2: pull_ok(^f1, true)
+    a3: pull_ok(^f1, true)
+    print("fast pulled [{a1}, {a2}, {a3}]: pulls={f1.source_pulls} retained={f1.retained()} peak={f1.peak_retained} evicted={f1.evicted_count}")
+    b1: pull_ok(^f1, false)
+    b2: pull_ok(^f1, false)
+    print("slow caught up [{b1}, {b2}]: pulls={f1.source_pulls} retained={f1.retained()} evicted={f1.evicted_count}")
+    a4: pull_ok(^f1, true)
+    a5: pull_ok(^f1, true)
+    print("fast advanced [{a4}, {a5}]: pulls={f1.source_pulls} retained={f1.retained()} peak={f1.peak_retained}")
+    f1.close_branch(false)
+    print("after slow close: retained={f1.retained()} evicted={f1.evicted_count}")
+    a6: pull_ok(^f1, true)
+    print("fast final [{a6}]: pulls={f1.source_pulls} retained={f1.retained()} peak={f1.peak_retained}")
+    f1.close_branch(true)
+
+    // 2. Finite capacity fails explicitly without losing items or pulling past cap,
+    //    and seeking before retained history reports the evicted boundary.
+    print("== finite capacity and history boundary ==")
+    ^f2: make_fork([1, 2, 3, 4, 5].lazy(), 2)
+    _: pull_ok(^f2, true)
+    _: pull_ok(^f2, true)
+    if f2.pull_branch(true) == .Err(fault) {
+        print("full: {fault} pulls={f2.source_pulls}")
+    }
+    slow_first: pull_ok(^f2, false)
+    print("slow drained {slow_first}: retained={f2.retained()} evicted={f2.evicted_count}")
+    fast_third: pull_ok(^f2, true)
+    print("fast resumed {fast_third}: pulls={f2.source_pulls} retained={f2.retained()}")
+    if f2.seek_branch(false, 0) == .Err(fault) {
+        print("seek evicted: {fault}")
+    }
+    rewound: f2.seek_branch(false, 1) !! panic("seek inside retained window")
+    replayed: pull_ok(^f2, false)
+    print("seek retained ok={rewound} replayed={replayed}")
+    f2.close_branch(true)
+    f2.close_branch(false)
+    print("closed both: retained={f2.retained()} evicted={f2.evicted_count}")
+
+    // 3. Cloned replayable source vs buffered one-shot source.
+    print("== cloned replayable vs buffered one-shot ==")
+    ^replay_runs: 0
+    base: [1, 2, 3]
+    clone_a: base.lazy().map(fn(^replay_runs, x: Int) {
+        replay_runs += 1
+        x * 10
+    }).to_list()
+    clone_b: base.lazy().map(fn(^replay_runs, x: Int) {
+        replay_runs += 1
+        x * 10
+    }).to_list()
+    ^cycle_runs: 0
+    cycled: base.lazy().map(fn(^cycle_runs, x: Int) {
+        cycle_runs += 1
+        x * 10
+    }).cycle().take(5).to_list()
+    print("cloned replayable: a={clone_a} b={clone_b} map_runs={replay_runs} retained=0")
+    print("replayable cycle: {cycled} map_runs={cycle_runs} retained=0")
+
+    ^oneshot_runs: 0
+    oneshot_src: [1, 2, 3].lazy().map(fn(^oneshot_runs, x: Int) {
+        oneshot_runs += 1
+        x * 10
+    })
+    ^forked: make_fork(oneshot_src, 4)
+    ^fast_out: [Int]{}
+    loop {
+        v: forked.pull_branch(true) !! panic("fast branch")
+        if v == .Val(item) { fast_out.push(item) } else { break }
+    }
+    ^slow_out: [Int]{}
+    loop {
+        v: forked.pull_branch(false) !! panic("slow branch")
+        if v == .Val(item) { slow_out.push(item) } else { break }
+    }
+    print("buffered one-shot: fast={fast_out} slow={slow_out} map_runs={oneshot_runs} peak_retained={forked.peak_retained} final_retained={forked.retained()}")
+}

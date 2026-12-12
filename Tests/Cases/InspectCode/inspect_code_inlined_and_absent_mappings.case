@@ -1,11 +1,14 @@
 # `jet inspect code --symbol` maps a symbol to code only through what the
 # image itself records. At -O0 `square` keeps its own code, a standalone
-# range at its declaration line. At -O1 it is inlined into `sum_squares`,
-# which is inlined into `run`: the image's DWARF records each inlined run,
-# so `square` is listed as inlined code with its caller, and `run`'s range
-# lists what it inlines. A name the image holds no code for is an explicit
-# absence, never a guessed range.
-write: prog.jet = "use process: core.process\n\nsquare: fn(i: Int) -> Int { i * i }\n\nsum_squares: fn(n: Int) -> Int {\n    ^total: 0\n    loop i in 0..<n {\n        sq: square(i)\n        total += sq\n    }\n    total\n}\n\nrun: fn() {\n    n: Int.parse(process.args().get(0) ?? \"1000\") !! 1000\n    print(sum_squares(n))\n}\n"
+# range at its declaration line, and a generic function `box_first` reports
+# each monomorphized instantiation range and its `shares_code_with` field.
+# At -O1 `square` is inlined into `sum_squares`, which is inlined into
+# `run`: the image's DWARF records each inlined run, so `square` is listed as
+# inlined code with its caller, and `run`'s range lists what it inlines. An
+# uncalled or optimized-away function and an undeclared name both report
+# explicit absence, and an image built with `--debug-info false` (no
+# `.debug_jetline`) reports explicit `unavailable`, never guessed lines.
+write: prog.jet = "use process: core.process\n\nsquare: fn(i: Int) -> Int { i * i }\n\nsum_squares: fn(n: Int) -> Int {\n    ^total: 0\n    loop i in 0..<n {\n        sq: square(i)\n        total += sq\n    }\n    total\n}\n\nbox_first: fn<T: Display>(a: T, _b: T) -> String {\n    \"{a}\"\n}\n\nunused_dead: fn(x: Int) -> Int {\n    x + 99\n}\n\nrun: fn() {\n    n: Int.parse(process.args().get(0) ?? \"1000\") !! 1000\n    print(sum_squares(n))\n    print(box_first(n, 7))\n    print(box_first(\"hi\", \"bye\"))\n    if false { print(unused_dead(1)) }\n}\n"
 
 step build_o0: jet build -O0 prog.jet
 env: NO_COLOR=1
@@ -14,11 +17,31 @@ exit: 0
 step standalone: jet inspect code prog.jet --symbol square --json
 env: NO_COLOR=1
 exit: 0
-json: stdout doc $ valid
+json: stdout doc $ valid # disassembly JSON includes build digests and instruction rows
 json: stdout doc $.records[0].status = "available"
 json: stdout doc $.records[0].ranges[0].mapping = "standalone"
 json: stdout doc $.records[0].ranges[0].decl = 3
-stdout: ~ "\"line\":3"
+json: stdout doc $.records[0].ranges[0].shares_code_with #= 0
+stdout: ~ "\"line\":3" # instruction rows map to square declaration line 3
+
+step generic_instances: jet inspect code prog.jet --symbol box_first --json
+env: NO_COLOR=1
+exit: 0
+json: stdout doc $ valid # generic disassembly JSON includes instruction rows and addresses
+json: stdout doc $.records[0].status = "available"
+json: stdout doc $.records[0].ranges #= 2
+json: stdout doc $.records[0].ranges[*].symbol = "box_first"
+json: stdout doc $.records[0].ranges[*].decl = 14
+json: stdout doc $.records[0].ranges[0].sha256 != $.records[0].ranges[1].sha256
+stdout: ~ "\"shares_code_with\":[]" # range record always reports merged-code shares_code_with array
+stdout: ~ "jet_rt_string_builder_push_int" # Int monomorphization calls integer formatter
+stdout: ~ "jet_rt_string_builder_push>" # String monomorphization calls string formatter
+
+step generic_text: jet inspect code prog.jet --symbol box_first
+env: NO_COLOR=1
+exit: 0
+stdout: ~ "box_first [standalone] prog.jet:14" # text listing prints monomorphized range headers at decl line 14
+stdout: ~ "jet_rt_string_builder_push_int" # text listing shares the same bounded records as JSON
 
 step build_o1: jet build -O1 prog.jet
 env: NO_COLOR=1
@@ -27,27 +50,59 @@ exit: 0
 step inlined: jet inspect code prog.jet --symbol square --json
 env: NO_COLOR=1
 exit: 0
-json: stdout doc $ valid
+json: stdout doc $ valid # inlined disassembly JSON includes build digests and instruction rows
 json: stdout doc $.records[0].status = "available"
-stdout: ~ "\"mapping\":\"inlined\""
-stdout: ~ "\"inlined_into\":\"sum_squares on line 8 in run\""
+stdout: ~ "\"mapping\":\"inlined\"" # range mapping reports inlined status
+stdout: ~ "\"inlined_into\":\"sum_squares on line 8 in run\"" # DWARF inline chain names caller and call line
 
 step inlined_text: jet inspect code prog.jet --symbol square
 env: NO_COLOR=1
 exit: 0
-stdout: ~ "square [inlined]"
-stdout: ~ "  inlined into sum_squares on line 8 in run\n"
+stdout: ~ "square [inlined]" # text header labels inlined mapping
+stdout: ~ "  inlined into sum_squares on line 8 in run\n" # text listing prints DWARF inline caller chain
 
 step caller: jet inspect code prog.jet --symbol run --json
 env: NO_COLOR=1
 exit: 0
 json: stdout doc $.records[0].ranges[0].mapping = "standalone"
-stdout: ~ "\"inlined\":[{\"symbol\":\""
-stdout: ~ "{\"symbol\":\"square\",\"address\":"
+json: stdout doc $.records[0].ranges[0].shares_code_with #= 0
+stdout: ~ "\"inlined\":[{\"symbol\":\"" # caller range records inlined child runs
+stdout: ~ "{\"symbol\":\"square\",\"address\":" # caller inline table names square and its address
+
+step optimized_away_inspect: jet inspect code prog.jet --symbol unused_dead --json
+env: NO_COLOR=1
+exit: 1
+json: stdout doc $.records[0].status = "unavailable"
+json: stdout doc $.records[0].ranges #= 0
+stdout: ~ "absent: the artifact holds no code for `unused_dead`" # uncalled/eliminated function reports explicit absence
+
+step optimized_away_text: jet inspect code prog.jet --symbol unused_dead
+env: NO_COLOR=1
+exit: 1
+stdout: ~ "code `unused_dead`: unavailable, stage final-linked-artifact, view disasm" # text report shares the same unavailable status as JSON
+stdout: ~ "absent: the artifact holds no code for `unused_dead`" # text report states explicit absence without guessing lines
 
 step absent: jet inspect code prog.jet --symbol never_declared --json
 env: NO_COLOR=1
 exit: 1
 json: stdout doc $.records[0].status = "unavailable"
 json: stdout doc $.records[0].ranges #= 0
-stdout: ~ "absent: the artifact holds no code for `never_declared`"
+stdout: ~ "absent: the artifact holds no code for `never_declared`" # undeclared symbol reports explicit absence
+
+step build_stripped: jet build -O0 --debug-info false prog.jet
+env: NO_COLOR=1
+exit: 0
+
+step stripped_inspect: jet inspect code prog.jet --symbol square --json
+env: NO_COLOR=1
+exit: 1
+json: stdout doc $ valid # stripped status JSON includes build identity and recovery hint
+json: stdout doc $.records[0].status = "unavailable"
+json: stdout doc $.records[0].ranges #= 0
+stdout: ~ "keeps no `.debug_jetline` line table" # stripped image refuses to guess source mappings
+
+step stripped_text: jet inspect code prog.jet --symbol square
+env: NO_COLOR=1
+exit: 1
+stdout: ~ "code `square`: unavailable, stage final-linked-artifact, view disasm" # text report shares stripped unavailable status with JSON
+stdout: ~ "keeps no `.debug_jetline` line table" # text report explains missing line table explicitly

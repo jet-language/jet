@@ -237,7 +237,7 @@ store_verify_archive: fn(verification: StoreVerification, roots: HangarRoots, ta
         }
         return Ok(archive.report())
     }
-    Ok(HangarArchiveReport{objects: 1, bytes: 0, signed: false, root: entry.id})
+    Ok(HangarArchiveReport{objects: 1, bytes: 0, signed: false, root: entry.id.move()})
 }
 
 // Sign an archive in place, or create a signed single-object archive for a
@@ -298,7 +298,7 @@ store_archive_repair_unlocked: fn(verification: StoreVerification, roots: Hangar
         .Err(error) -> live_failure = Val(error)
     }
     if live_failure == {
-        .None -> return Ok(HangarArchiveReport{objects: 1, bytes: 0, signed: files.is_file(store_archive_signature_path(roots, entry)), root: entry.id})
+        .None -> return Ok(HangarArchiveReport{objects: 1, bytes: 0, signed: files.is_file(store_archive_signature_path(roots, entry)), root: entry.id.copy()})
         .Val(error) -> {
             if source_archive == None {
                 return Err(StoreError.InvalidData("Hangar entry `{entry.id}` is corrupt: {error.message()}; supply `--from <signed.hangar>` to repair it"))
@@ -485,15 +485,15 @@ store_archive_build_unlocked: fn(verification: StoreVerification, roots: HangarR
             if output_ids.contains(object.digest) {
                 return Err(StoreError.InvalidData("archive contains duplicate output records"))
             }
-            output_ids.push(object.digest)
+            output_ids.push(object.digest.copy())
         } else {
             if package_ids.contains(object.id) {
                 return Err(StoreError.InvalidData("archive contains duplicate package records"))
             }
-            package_ids.push(object.id)
+            package_ids.push(object.id.copy())
         }
     }
-    Ok(HangarArchive{root_id: entry.id, objects: objects, nix_manifest: None, signature: None})
+    Ok(HangarArchive{root_id: entry.id.move(), objects: objects, nix_manifest: None, signature: None})
 }
 
 // One output moved from staging into the object pool, for rollback.
@@ -808,7 +808,7 @@ store_archive_collect_nodes_at: fn(path: String, relative: String, canonical_roo
                 out.push(HangarArchiveNode{path: store_archive_portable_path(relative)!, kind: HangarArchiveNodeKind.Directory, mode: metadata.mode, bytes: [U8]{}})
             }
             loop child in files.list_dir(path)! {
-                child_relative: if relative == "" { child.name } else { "{relative}/{child.name}" }
+                child_relative: if relative == "" { child.name.move() } else { "{relative}/{child.name}" }
                 store_archive_collect_nodes_at(child.path, child_relative, canonical_root, ^hardlinks, ^out, allow_nix_absolute_symlinks)!
             }
         }
@@ -1043,7 +1043,7 @@ store_archive_rollback_import_moves: fn(verification: StoreVerification, moved: 
 store_archive_sign_decoded: fn(archive: HangarArchive, key: TrustKey) -> HangarArchive StoreError! {
     unsigned: archive.unsigned()
     signature: key.sign(unsigned.encode_unsigned()!)
-    Ok(HangarArchive{root_id: unsigned.root_id, objects: unsigned.objects, nix_manifest: unsigned.nix_manifest, signature: Val(HangarArchiveSignature.from_trust(signature))})
+    Ok(HangarArchive{root_id: unsigned.root_id.move(), objects: unsigned.objects.move(), nix_manifest: unsigned.nix_manifest.move(), signature: Val(HangarArchiveSignature.from_trust(signature))})
 }
 
 // Load the archive signer key, creating the default private key on first use

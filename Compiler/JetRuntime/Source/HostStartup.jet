@@ -27,6 +27,11 @@
 // capture indexed it at registration, or nothing captured it.
 ^host_env_pending: I64{0}
 
+// Owned NUL-terminated copy of the private JET_LAUNCH_HANDOFF value for an
+// entryless host (a main's startup stack also keeps it live in host_envp).
+// Omitted from host_env_rows so user code and child processes never see it.
+^host_handoff_bytes: I64{0}
+
 // jet_rt_host_env_capture, installed by jet_rt_host_env_init: the
 // before-user-code environment snapshot is taken
 // exactly when the program links a reader of it; a program with none cannot
@@ -142,8 +147,25 @@ host_arguments_register: fn(argc: I64, argv: I64, envp: I64, main: Bool, restart
     I64{0}
 }
 
+// Whether `entry[0..<split]` names the private launch handoff handle.
+host_is_launch_handoff_name: fn(entry: I64, split: I64) -> Bool {
+    key: env_name_jet_launch_handoff()
+    key_len: rt_text_len(key)
+    if (split != key_len) { return false }
+    key_data: rt_text_data(key)
+    ^at: I64{0}
+    loop at < key_len {
+        if (rt_text_byte(wrapping(entry + at)) != rt_text_byte(wrapping(key_data + at))) {
+            return false
+        }
+        at = wrapping(at + I64{1})
+    }
+    true
+}
+
 // Indexes the `raw_count` entries of the envp array `envp` into the owned
-// index host_env_rows / host_env_length.
+// index host_env_rows / host_env_length, omitting the private launch handoff
+// handle so user code and child processes never see it.
 host_environment_index: fn(envp: I64, raw_count: I64) {
     // One process-lifetime index, not an environment map. The capacity is the
     // raw row count; valid rows are [entry pointer, name length, value offset].
@@ -151,12 +173,22 @@ host_environment_index: fn(envp: I64, raw_count: I64) {
     ^valid: I64{0}
     ^index: I64{0}
     ^total_bytes: I64{0}
+    ^handoff: I64{0}
+    ^handoff_len: I64{0}
     // `rows` exclusively owns raw_count index records; startup lends every
     // pointed-to NUL string.
     loop index < raw_count {
         entry: rt_text_word(wrapping(envp + index * I64{8}))
         split: host_environment_split(entry)
         if (split >= I64{0}) {
+            if host_is_launch_handoff_name(entry, split) {
+                if (handoff == I64{0}) {
+                    handoff = wrapping(entry + split + I64{1})
+                    handoff_len = host_startup_byte_length(handoff)
+                }
+                index = wrapping(index + I64{1})
+                skip
+            }
             if (rows == I64{0}) { rows = jet_rt_alloc(raw_count * I64{24}, I64{8}) }
             length: host_startup_byte_length(entry)
             total_bytes = total_bytes + length + I64{1}
@@ -185,9 +217,15 @@ host_environment_index: fn(envp: I64, raw_count: I64) {
         cursor = wrapping(cursor + span)
         index = wrapping(index + I64{1})
     }
+    ^handoff_copy: I64{0}
+    if (handoff != I64{0}) {
+        handoff_copy = jet_rt_alloc(wrapping(handoff_len + I64{1}), I64{1})
+        rt_text_bytes_copy(handoff_copy, handoff, wrapping(handoff_len + I64{1}))
+    }
     #Unsafe("the index is published once: by single-threaded registration, or inside host_environment_require's once before it completes") {
         host_env_rows = rows
         host_env_length = valid
+        host_handoff_bytes = handoff_copy
     }
 }
 
@@ -494,5 +532,94 @@ rt_env_get_lossy: fn(key: I64) -> I64 {
     if (value == I64{0}) { I64{0} } else { rt_text_lossy(value, host_startup_byte_length(value)) }
 }
 
-// Runtime-private owned startup value for source capability inputs.
-#Export(c) jet_rt_env_get: fn(key: I64) -> I64 { rt_env_get(key) }
+// The raw NUL-terminated bytes of the private JET_LAUNCH_HANDOFF handle:
+// straight from a main's live envp (zero allocation, zero env-index touch), or
+// from the entryless host's owned capture.
+host_handoff_raw: fn() -> I64 {
+    if (host_envp_lives != I64{0}) {
+        key: env_name_jet_launch_handoff()
+        return host_envp_value(host_envp, rt_text_data(key), rt_text_len(key))
+    }
+    host_environment_require()
+    host_handoff_bytes
+}
+
+// Byte length of a handoff value ending at ASCII RS (byte 30) or NUL (byte 0).
+host_handoff_value_len: fn(value: I64) -> I64 {
+    ^count: I64{0}
+    loop {
+        byte: rt_text_byte(wrapping(value + count))
+        if (byte == I64{0} || byte == I64{30}) { return count }
+        count = wrapping(count + I64{1})
+    }
+}
+
+// First `key=value` record in the private RS-delimited launch handoff, or 0.
+host_handoff_find_bytes: fn(key_data: I64, key_length: I64) -> I64 {
+    raw: host_handoff_raw()
+    if (raw == I64{0} || key_length == I64{0}) { return I64{0} }
+    ^cursor: raw
+    loop {
+        if (rt_text_byte(cursor) == I64{0}) { return I64{0} }
+        ^end: cursor
+        loop {
+            byte: rt_text_byte(end)
+            if (byte == I64{0} || byte == I64{30}) { break }
+            end = wrapping(end + I64{1})
+        }
+        record_len: wrapping(end - cursor)
+        if (record_len > key_length && rt_text_byte(wrapping(cursor + key_length)) == I64{61}) {
+            ^matched: true
+            ^at: I64{0}
+            loop at < key_length {
+                if (rt_text_byte(wrapping(cursor + at)) != rt_text_byte(wrapping(key_data + at))) {
+                    matched = false
+                    break
+                }
+                at = wrapping(at + I64{1})
+            }
+            if matched { return wrapping(cursor + key_length + I64{1}) }
+        }
+        if (rt_text_byte(end) == I64{0}) { return I64{0} }
+        cursor = wrapping(end + I64{1})
+    }
+}
+
+// Whether the `length` bytes at `value` are valid UTF-8.
+host_handoff_slice_valid: fn(value: I64, length: I64) -> Bool {
+    ^at: I64{0}
+    loop at < length {
+        width: rt_text_valid_width(wrapping(value + at), wrapping(length - at), I64{1})
+        if (width < I64{0}) { return false }
+        at = wrapping(at + width)
+    }
+    true
+}
+
+// Zero-allocation startup handoff lookup from a main's live envp (for root
+// stop receipt rendering in ProductionReceipt.jet): returns borrowed value
+// bytes ending at RS or NUL, or 0 when absent or invalid UTF-8.
+host_startup_handoff_value: fn(key: I64) -> I64 {
+    if (host_envp_lives == I64{0}) { return I64{0} }
+    value: host_handoff_find_bytes(rt_text_data(key), rt_text_len(key))
+    if (value == I64{0}) { return I64{0} }
+    if !host_handoff_slice_valid(value, host_handoff_value_len(value)) { return I64{0} }
+    value
+}
+
+// Owned String lookup of `key` in the private launch handoff (0 when absent or
+// invalid UTF-8).
+rt_handoff_get: fn(key: I64) -> I64 {
+    value: host_handoff_find_bytes(rt_text_data(key), rt_text_len(key))
+    if (value == I64{0}) { return I64{0} }
+    length: host_handoff_value_len(value)
+    if !host_handoff_slice_valid(value, length) { return I64{0} }
+    rt_text_copy(value, length)
+}
+
+// Runtime-private owned startup value for source capability and launch-handoff inputs.
+#Export(c) jet_rt_env_get: fn(key: I64) -> I64 {
+    found: rt_handoff_get(key)
+    if (found != I64{0}) { return found }
+    rt_env_get(key)
+}

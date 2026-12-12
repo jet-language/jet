@@ -880,11 +880,10 @@ any order. `/` closes the positional-only zone; `*` opens the label-only zone;
 Expressions supplied by the caller run left to right; unbound defaults run in
 declaration order. The same mapping applies to free functions, methods,
 constructors, generic calls, and function values. `jet fmt` preserves labels as
-written. A `Bool` in a public function or method that a caller must pass and
-may pass by position earns advisory lint L2401; the `api` group beside it
-reports a public wrapper that only passes its parameters and constants to a
-private worker (L2402) and more than four required positional parameters
-(L2403), and `jet lint --api` lists the three. These and L2421 judge a
+written. The `api` lint group reports a public wrapper that only passes its
+parameters and constants to a private worker (L2402) and more than four
+required positional parameters (L2403), and `jet lint --api` lists both.
+These and L2421 judge a
 library's public API, so none reports a function in an entry file (one with
 a written `run: fn` or top-level statements) or in a dedicated test file
 (`#Test` items in a file under `Tests/` or `tests/`, or named `test.jet`,
@@ -5255,8 +5254,11 @@ unbuilt:
   back-edges, built and proven by
   [`Examples/Memory/Shared/SharedWeakCycle.jet`](../../Examples/Memory/Shared/SharedWeakCycle.jet).
 - **Memory ledger**: `jet audit memory` reads exercised unsafe-sentry ledgers.
-- **Unbounded stores**: `jet audit retention [--json] [<entry.jet>]` lists
-  every store of the checked program that can grow without a bound, as
+- **Unbounded stores**: The no-leak promise covers memory nothing can reach;
+  data a live global, cache, or task still reaches is the program's own.
+  `jet audit retention [--json] [<entry.jet>]` (also
+  `jet inspect audit retention [--json] [<entry.jet>]`) lists every store of
+  the checked program that can grow without a bound, as
   `<path>:<line>:<col>  kind=<memo|global|loop>  name=<name>  type=<type>`
   rows after an `unbounded stores: N` count: each `#Memo(bound: none)` cache,
   each module `Shared{…}` holder or storage binding whose type holds a

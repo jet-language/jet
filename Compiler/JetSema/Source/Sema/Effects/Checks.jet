@@ -29,6 +29,7 @@ use jet_foundation.[
     authority_expert_left_out,
     authority_grantable_roots,
     authority_is_deny_only,
+    authority_package_effect,
     AccessConvention,
     AuthorityVerdict,
     BodyCallArg,
@@ -57,6 +58,7 @@ use jet_foundation.[
     EffectRowEntry,
     effect_access_max,
     effect_scope_argument_valid,
+    effect_scope_base,
     effect_scope_covers,
     effect_scope_descriptor,
     effect_scope_is_scoped,
@@ -486,6 +488,8 @@ SemaEffectCallbackBound: struct {
 SemaEffectCallbackRow: struct {
     bound: [String],
     denied: [String],
+    library_bound: [String]{[String]{}},
+    library_denied: [String]{[String]{}},
 }
 
 // A lambda in a slot with a closed effect row: the lambda's own row, its call
@@ -796,6 +800,8 @@ SemaEffectNodeRare: struct {
     // The library effects its callback parameters' rows name
     // (`f: fn() -[Assets]> Int`), each with the kernel effects it lists.
     callback_libraries: [SemaLibraryEffectName]{[SemaLibraryEffectName]{}},
+    // The library effects invoked through callback calls in this body.
+    callback_library_calls: [SemaLibraryEffectName]{[SemaLibraryEffectName]{}},
     // The Prelude effects its declared row names itself, without the kernel
     // effects its library rows add to `declared` (E0759).
     written_declared: [String]{[String]{}},
@@ -1976,6 +1982,10 @@ sema_effect_package_denied_diagnostic: fn(node: SemaEffectNode, reached: [String
     }
     if unsafe_reach == .Val(reach) {
         opener: sema_effect_panic_site_name(node, reach.steps)
+        if reach.ffi != "" {
+            diagnostic: sema_error("E0749", node.name_span, "`{node.name}` reaches the `{reach.ffi}` effect, but {denier} denies Unsafe with `authority: {{ deny: [{denied}] }}`", "`{opener}` uses the `{reach.ffi}` foreign effect (a kind of `Unsafe`); every function in the package and every callee it can reach must stay out of foreign and `#Unsafe` code when Unsafe is denied", "remove `{reach.ffi}` from `{opener}` or stop calling it, or {undo}")
+            return diagnostic_with_rights(diagnostic, "invocation", sema_effect_panic_chain(node.name, reach.steps), [String]{}, None)
+        }
         diagnostic: sema_error("E0749", node.name_span, "`{node.name}` reaches `#Unsafe` code, but {denier} denies Unsafe with `authority: {{ deny: [{denied}] }}`", "`{opener}` {sema_effect_unsafe_gate_text(reach.gate)}; every function in the package and every callee it can reach must stay out of `#Unsafe` code when Unsafe is denied", "remove the `#Unsafe` gate from `{opener}` or stop calling it, or {undo}")
         return diagnostic_with_rights(diagnostic, "invocation", sema_effect_panic_chain(node.name, reach.steps), [String]{}, None)
     }
@@ -3746,6 +3756,10 @@ sema_effect_module_denied_diagnostic: fn(ast_names: NameTable, node: SemaEffectN
     }
     if unsafe_reach == .Val(reach) {
         opener: sema_effect_panic_site_name(node, reach.steps)
+        if reach.ffi != "" {
+            diagnostic: sema_error(sema_effect_cap_code(cap), node.name_span, "`{name}` reaches the `{reach.ffi}` effect, but {ast_name_text(ast_names, scope)} `{ast_name_text(ast_names, owner)}` denies Unsafe", "`{opener}` uses the `{reach.ffi}` foreign effect (a kind of `Unsafe`); the {ast_name_text(ast_names, scope)}'s `#FX(!Unsafe)` cap means {members} and every callee it can reach must stay out of foreign and `#Unsafe` code{where}", "remove `{reach.ffi}` from `{opener}` or stop calling it, {sema_effect_cap_move(ast_names, name, cap)}or drop `!Unsafe` from the {ast_name_text(ast_names, scope)}'s `#FX(…)` cap")
+            return sema_effect_module_cap_report(ast_names, diagnostic, sema_effect_panic_chain(name, reach.steps), cap)
+        }
         diagnostic: sema_error(sema_effect_cap_code(cap), node.name_span, "`{name}` reaches `#Unsafe` code, but {ast_name_text(ast_names, scope)} `{ast_name_text(ast_names, owner)}` denies Unsafe", "`{opener}` {sema_effect_unsafe_gate_text(reach.gate)}; the {ast_name_text(ast_names, scope)}'s `#FX(!Unsafe)` cap means {members} and every callee it can reach must stay out of `#Unsafe` code{where}", "remove the `#Unsafe` gate from `{opener}` or stop calling it, {sema_effect_cap_move(ast_names, name, cap)}or drop `!Unsafe` from the {ast_name_text(ast_names, scope)}'s `#FX(…)` cap")
         return sema_effect_module_cap_report(ast_names, diagnostic, sema_effect_panic_chain(name, reach.steps), cap)
     }
@@ -4104,19 +4118,49 @@ sema_effect_panic_chain: fn(first: String, panic_steps: [String]) -> [String] {
 }
 
 // Where a denied Unsafe enters the call graph: the chain names past the
-// denied function (`steps`, as sema_effect_panic_steps gives them) and the
-// gate the chain ends at as `file:line`, or "" when it ends at an opaque call.
+// denied function (`steps`, as sema_effect_panic_steps gives them), the
+// gate the chain ends at as `file:line`, and `ffi` when the leaf introduces
+// an explicit `FFI` or library FFI effect (`python.FFI`, `FFI("ops")`).
 SemaEffectUnsafeReach: struct {
     steps: [String],
     gate: String,
+    ffi: String{""},
+}
+
+// The written FFI effect name a function directly introduces (`python.FFI`,
+// `python.FFI("ops")`, `FFI("ops")`, or `FFI`), or "" when it introduces none.
+sema_effect_node_ffi_label: fn(node: SemaEffectNode) -> String {
+    if node.rare == .Val(rare) {
+        loop row in rare.library_rows {
+            if sema_library_effect_is_ffi(row) { return "{row.written}" }
+        }
+        loop call in rare.callback_library_calls {
+            if sema_library_effect_is_ffi(call) { return "{call.written}" }
+        }
+        if rare.direct_library.len() > 0 {
+            loop reached in rare.library_reached {
+                if sema_library_effect_is_ffi(reached) {
+                    base_token: effect_scope_base(reached.token)
+                    loop direct in rare.direct_library {
+                        if effect_scope_base(direct.name) == base_token { return "{reached.written}" }
+                    }
+                }
+            }
+        }
+    }
+    loop effect_name in node.direct {
+        if sema_effect_root(effect_name) == "FFI" { return "{effect_name}" }
+    }
+    ""
 }
 
 // Whether a function brings the Unsafe fact in itself: outside Core, it
-// opens an `#Unsafe` gate or makes an opaque call (a maximal row), which
-// fails closed. Core's gates are vetted and sealed.
+// opens an `#Unsafe` gate, introduces an `FFI` / library FFI effect, or
+// makes an opaque call (a maximal row), which fails closed. Core's gates are
+// vetted and sealed.
 sema_effect_unsafe_opens: fn(node: SemaEffectNode) -> Bool {
     if module_is_core(node.module_identity) { return false }
-    node.maximal || node.direct.contains("Unsafe")
+    node.maximal || node.direct.contains("Unsafe") || sema_effect_node_ffi_label(node) != ""
 }
 
 // The functions from `index` to the first one reached depth-first that
@@ -4138,8 +4182,8 @@ sema_effect_unsafe_path: fn(nodes: [SemaEffectNode], index: Int, seen: ^[Bool]) 
     [Int]{}
 }
 
-// A reached Unsafe's call chain after function `node_index` and the gate it
-// ends at; "the reachable call graph" when no opener is found.
+// A reached Unsafe's call chain after function `node_index` and the gate or
+// foreign effect it ends at; "the reachable call graph" when no opener is found.
 sema_effect_unsafe_reach: fn(nodes: [SemaEffectNode], node_index: Int) -> SemaEffectUnsafeReach {
     ^seen: ([loop _ in nodes { false }])
     path: sema_effect_unsafe_path(nodes, node_index, ^seen)
@@ -4147,7 +4191,9 @@ sema_effect_unsafe_reach: fn(nodes: [SemaEffectNode], node_index: Int) -> SemaEf
         return SemaEffectUnsafeReach{steps: [String]{"the reachable call graph"}, gate: ""}
     }
     steps: [loop at in 1..<path.len() { nodes[path[at]].chain_name.copy() }]
-    SemaEffectUnsafeReach{steps: steps, gate: nodes[path[path.len() - 1]].unsafe_site.copy()}
+    leaf: nodes[path[path.len() - 1]]
+    ffi: if leaf.unsafe_site == "" && !leaf.maximal && !leaf.direct.contains("Unsafe") { sema_effect_node_ffi_label(leaf) } else { "" }
+    SemaEffectUnsafeReach{steps: steps, gate: leaf.unsafe_site.copy(), ffi: ffi}
 }
 
 // Whether a denial's reached effects include the Unsafe fact.
@@ -4780,10 +4826,25 @@ sema_effect_record_declared_row: fn(nodes: ^[SemaEffectNode], node_index: Int, f
             raw: entry.name
             if raw.starts_with("!") || raw.starts_with("..") { skip }
             effect_name: sema_effect_parse_name(raw) ?? {
-                // A callback row may name a library effect, which stands for
-                // the kernel effects its `#FX(…)` lists.
+                // A callback row may name a library effect: propagate its
+                // library token through callback_library_calls so `-[!pkg.FFI]>`
+                // and provider folding see it, and keep package FFI provider
+                // traits from demanding bare `FFI` in `node.direct`.
                 if sema_effect_callback_library(nodes[node_index], raw) == .Val(listed) {
-                    loop kernel in listed.kernel { sema_effect_node_add_direct(^nodes, node_index, kernel, entry.span) }
+                    if !(listed.is_trait && sema_library_effect_is_ffi(listed)) {
+                        loop kernel in listed.kernel { sema_effect_node_add_direct(^nodes, node_index, kernel, entry.span) }
+                    }
+                    sema_effect_node_rare_open(^nodes[node_index])
+                    if nodes[node_index].rare.in_place() == .Val(rare) {
+                        ^seen: false
+                        loop existing in rare.callback_library_calls {
+                            if existing.token == listed.token {
+                                seen = true
+                                break
+                            }
+                        }
+                        if !seen { rare.callback_library_calls.push(listed) }
+                    }
                     skip
                 }
                 // A callee with a body checks its own row where it is
@@ -5265,9 +5326,16 @@ sema_effect_callback_row: fn(type_table: Interner, type_delta: [InternerDelta], 
             if entry.name.starts_with("..") { return None }
             denial: entry.name.starts_with("!")
             raw: if denial { entry.name.removeprefix("!") } else { entry.name.copy() }
-            // An unknown or positive `Panic` entry is already its own error;
-            // the bound it spoils holds no callback to account.
-            effect_name: sema_effect_parse_name(raw) ?? return None
+            // Library effect entries are resolved against the module's library
+            // view when obligations are checked (sema_effect_check_callback_bounds).
+            effect_name: sema_effect_parse_name(raw) ?? {
+                if denial {
+                    sema_effect_set_add(^parsed.library_denied, raw)
+                } else {
+                    sema_effect_set_add(^parsed.library_bound, raw)
+                }
+                skip
+            }
             if denial {
                 // A memory denial is proved over memory events (E0921), not
                 // over rows, so a callback row does not hold it.
@@ -5319,6 +5387,7 @@ sema_effect_walk_isolated_lambda: fn(type_table: Interner, type_delta: ^[Interne
     lambda_node.maximal_span = None
     if lambda_node.rare.in_place() == .Val(rare) {
         rare.callback_bounds = [SemaEffectCallbackBound]{}
+        rare.callback_library_calls = [SemaLibraryEffectName]{}
         rare.lambda_bounds = [SemaEffectLambdaBound]{}
         rare.hook_lambdas = [SemaEffectHookLambda]{}
         rare.routes = [SemaEffectRoute]{}
@@ -5382,7 +5451,12 @@ sema_effect_record_lambda_bound: fn(type_table: Interner, type_delta: ^[Interner
     if lambda.source_params.len() == 1 && lambda.source_params[0] == SEMA_APP_ADAPTER_PARAM {
         return
     }
-    walked: sema_effect_walk_isolated_lambda(type_table, ^type_delta, ^nodes, node_index, facts, module_facts, caller, tree, lambda)
+    ^walked: sema_effect_walk_isolated_lambda(type_table, ^type_delta, ^nodes, node_index, facts, module_facts, caller, tree, lambda)
+    if walked.rare == .Val(walked_rare) {
+        loop call in walked_rare.callback_library_calls {
+            loop kernel in call.kernel { sema_effect_set_add(^walked.direct, kernel) }
+        }
+    }
     sema_effect_node_rare_open(^nodes[node_index])
     if nodes[node_index].rare.in_place() == .Val(rare) {
         if hook == .Val(taken) {
@@ -5415,23 +5489,61 @@ sema_effect_record_lambda_call_row: fn(nodes: ^[SemaEffectNode], facts: SemaEffe
     sema_effect_record_declared_row(^nodes, node_index, fact, callee_key, sema_effect_node_index(facts.node_by_key, callee_key) != None, ^diagnostics)
 }
 
+// Resolves any library effect names in a callback row against `library`.
+// Returns None when any library name is unknown (already its own error).
+sema_effect_resolve_callback_row: fn(row: SemaEffectCallbackRow, library: [SemaLibraryEffectName]) -> SemaEffectCallbackRow? {
+    ^bound: [loop item in row.bound { "{item}" }]
+    denied: [loop item in row.denied { "{item}" }]
+    ^lib_denied: [String]{}
+    loop raw in row.library_bound {
+        found: sema_library_effect_find(library, raw) ?? return None
+        loop kernel in found.kernel { sema_effect_set_add(^bound, kernel) }
+    }
+    loop raw in row.library_denied {
+        found: sema_library_effect_find(library, raw) ?? return None
+        sema_effect_set_add(^lib_denied, found.token)
+    }
+    Val(SemaEffectCallbackRow{bound: bound, denied: denied, library_bound: [loop item in row.library_bound { "{item}" }], library_denied: lib_denied})
+}
+
+// Whether a denied library token blocks a reached library token.
+sema_effect_library_token_denies: fn(denied_token: String, token: String) -> Bool {
+    token == denied_token || token.starts_with("{denied_token}.") || token.starts_with("{denied_token}{{") || token.starts_with("{denied_token}(") || denied_token.starts_with("{token}.") || denied_token.starts_with("{token}{{") || denied_token.starts_with("{token}(")
+}
+
 // E0747: a named function's contract is its declared row (or `-[]>`); an
 // undeclared function is judged by its solved row. A denial is judged by the
 // solved row, which holds the deny-only rights (`Panic`, `Mem`); one the
 // function's own row already denies is its own E0749.
-sema_effect_check_callback_bounds: fn(nodes: [SemaEffectNode], node_by_key: SemaEffectNodeKeys, solved: [[String]], node_index: Int, diagnostics: ^[Diagnostic]) {
+sema_effect_check_callback_bounds: fn(nodes: [SemaEffectNode], node_by_key: SemaEffectNodeKeys, solved: [[String]], library_reach: SemaLibraryEffectReach, library: [SemaLibraryEffectName], node_index: Int, diagnostics: ^[Diagnostic]) {
     rare: nodes[node_index].rare ?? return
     loop obligation in rare.callback_bounds {
         target: sema_effect_node_index(node_by_key, obligation.callee) ?? skip
+        resolved: sema_effect_resolve_callback_row(obligation.row, library) ?? skip
         row: if nodes[target].has_declared_row || nodes[target].is_pure { nodes[target].declared.copy() } else { solved[target].copy() }
-        over: sema_effect_uncovered(row, obligation.row.bound)
+        over: sema_effect_uncovered(row, resolved.bound)
         if over.len() > 0 {
-            diagnostics.push(sema_effect_callback_diagnostic(over, obligation.row.bound, obligation.span))
+            if obligation.row.library_bound.len() > 0 {
+                ^names: [loop item in obligation.row.bound { "{item}" }]
+                loop item in obligation.row.library_bound { sema_effect_set_add(^names, item) }
+                diagnostics.push(sema_effect_callback_diagnostic(over, names, obligation.span))
+            } else {
+                diagnostics.push(sema_effect_callback_diagnostic(over, resolved.bound, obligation.span))
+            }
         }
         ^denied: [String]{}
-        loop name in sema_effect_covered(solved[target], obligation.row.denied) {
+        loop name in sema_effect_covered(solved[target], resolved.denied) {
             if !sema_effect_is_covered_by(name, nodes[target].prohibited) {
                 sema_effect_set_add(^denied, name)
+            }
+        }
+        loop (idx, denied_token) in resolved.library_denied {
+            written_denied: obligation.row.library_denied[idx]
+            loop reached_token in library_reach.reached[target] {
+                if sema_effect_library_token_denies(denied_token, reached_token) {
+                    sema_effect_set_add(^denied, written_denied)
+                    break
+                }
             }
         }
         if denied.len() > 0 {
@@ -5439,8 +5551,10 @@ sema_effect_check_callback_bounds: fn(nodes: [SemaEffectNode], node_by_key: Sema
         }
     }
     loop obligation in rare.lambda_bounds {
+        resolved: sema_effect_resolve_callback_row(obligation.row, library) ?? skip
         ^inferred: obligation.direct.copy()
         if obligation.maximal { sema_effect_set_union(^inferred, authority_grantable_roots()) }
+        ^lambda_lib_reached: [String]{}
         loop edge in obligation.call_edges {
             if edge == "__jet_panic__" {
                 sema_effect_set_add(^inferred, "Panic")
@@ -5448,12 +5562,28 @@ sema_effect_check_callback_bounds: fn(nodes: [SemaEffectNode], node_by_key: Sema
             }
             target: sema_effect_node_index(node_by_key, edge) ?? skip
             sema_effect_set_union(^inferred, solved[target])
+            loop token in library_reach.reached[target] { sema_effect_set_add(^lambda_lib_reached, token) }
         }
-        over: sema_effect_uncovered(inferred, obligation.row.bound)
+        over: sema_effect_uncovered(inferred, resolved.bound)
         if over.len() > 0 {
-            diagnostics.push(sema_effect_callback_diagnostic(over, obligation.row.bound, obligation.span))
+            if obligation.row.library_bound.len() > 0 {
+                ^names: [loop item in obligation.row.bound { "{item}" }]
+                loop item in obligation.row.library_bound { sema_effect_set_add(^names, item) }
+                diagnostics.push(sema_effect_callback_diagnostic(over, names, obligation.span))
+            } else {
+                diagnostics.push(sema_effect_callback_diagnostic(over, resolved.bound, obligation.span))
+            }
         }
-        denied: sema_effect_covered(inferred, obligation.row.denied)
+        ^denied: sema_effect_covered(inferred, resolved.denied)
+        loop (idx, denied_token) in resolved.library_denied {
+            written_denied: obligation.row.library_denied[idx]
+            loop reached_token in lambda_lib_reached {
+                if sema_effect_library_token_denies(denied_token, reached_token) {
+                    sema_effect_set_add(^denied, written_denied)
+                    break
+                }
+            }
+        }
         if denied.len() > 0 {
             diagnostics.push(sema_effect_callback_denied_diagnostic(denied, obligation.row, obligation.span))
         }
@@ -6992,7 +7122,9 @@ SemaEffectScopeBounds: struct {
 sema_effect_callback_denied_diagnostic: fn(denied: [String], row: SemaEffectCallbackRow, span: Span) -> Diagnostic {
     denied_list: sema_effect_show(denied)
     ^entries: row.bound.copy()
+    loop name in row.library_bound { entries.push("{name}") }
     loop name in row.denied { entries.push("!{name}") }
+    loop name in row.library_denied { entries.push("!{name}") }
     diagnostic: sema_error("E0747", span, "this callback uses the effect `{denied_list}`, which the parameter doesn't allow", "the parameter is `fn(…) -[{sema_effect_show(entries)}]>`, which denies `{denied_list}`", "pass a callback that can't reach `{denied_list}`, or remove the denial from the parameter's row")
     diagnostic_with_rights(diagnostic, "invocation", [String]{}, [String]{}, None)
 }
@@ -7404,10 +7536,42 @@ sema_effect_secret_reach: fn(nodes: [SemaEffectNode], callers: [[Int]]) -> [Bool
     reached
 }
 
+// The authority right a library FFI effect charges its owning package:
+// package-qualified `python.FFI` / `python.FFI("ops")` when written through a
+// dependency alias, otherwise its Prelude FFI ancestor (`FFI` / `FFI("ops")`).
+sema_effect_ffi_authority_right: fn(name: SemaLibraryEffectName) -> String? {
+    if !sema_library_effect_is_ffi(name) { return None }
+    if authority_package_effect(name.written) { return Val("{name.written}") }
+    loop ancestor in name.ancestors {
+        if effect_scope_base(ancestor) == "FFI" { return Val("{ancestor}") }
+    }
+    None
+}
+
 sema_effect_tfacts: fn(node: SemaEffectNode, solved: [String], touches: [String]) -> TEffectFacts {
     rare: node.rare.copy() ?? SEMA_EFFECT_NODE_NO_RARE
     library: [loop name in rare.library_reached { TEffectLibraryFact{written: name.written.copy(), token: name.token.copy(), access: name.access.copy(), irreversible: sema_effect_library_name_irreversible(name)} }]
-    TEffectFacts{direct: node.direct.copy(), solved: solved.copy(), call_edges: node.call_edges.copy(), maximal: node.maximal, direct_spans: node.direct_spans.copy(), maximal_span: node.maximal_span.copy(), value_edges: rare.value_edges.copy(), module_writes: rare.module_writes.copy(), module_reads: rare.module_reads.copy(), pass_through_positions: sema_effect_pass_positions(node), library: library, touches: touches.copy()}
+    ^direct: node.direct.copy()
+    loop row in rare.library_rows {
+        if sema_effect_ffi_authority_right(row) == .Val(right) { sema_effect_set_add(^direct, right) }
+    }
+    loop call in rare.callback_library_calls {
+        if sema_effect_ffi_authority_right(call) == .Val(right) { sema_effect_set_add(^direct, right) }
+    }
+    if rare.direct_library.len() > 0 {
+        loop reached in rare.library_reached {
+            if sema_effect_ffi_authority_right(reached) == .Val(right) {
+                base_token: effect_scope_base(reached.token)
+                loop entry in rare.direct_library {
+                    if effect_scope_base(entry.name) == base_token {
+                        sema_effect_set_add(^direct, right)
+                        break
+                    }
+                }
+            }
+        }
+    }
+    TEffectFacts{direct: direct.move(), solved: solved.copy(), call_edges: node.call_edges.copy(), maximal: node.maximal, direct_spans: node.direct_spans.copy(), maximal_span: node.maximal_span.copy(), value_edges: rare.value_edges.copy(), module_writes: rare.module_writes.copy(), module_reads: rare.module_reads.copy(), pass_through_positions: sema_effect_pass_positions(node), library: library, touches: touches.copy()}
 }
 
 // The span is the first entry of the declared effect row, or the function's
@@ -9079,7 +9243,15 @@ sema_effect_check_node: fn(node: SemaEffectNode, solved: [String], secret_reache
                     valid = false
                 }
                 else -> {
-                    reported: if library_named { sema_library_effect_reach_diagnostic(node, over) } else { sema_effect_bound_diagnostic(node, over) }
+                    reported: if library_named {
+                        if sema_library_effect_is_scope_mismatch(node, over) {
+                            sema_library_effect_scope_bound_diagnostic(node, over)
+                        } else {
+                            sema_library_effect_reach_diagnostic(node, over)
+                        }
+                    } else {
+                        sema_effect_bound_diagnostic(node, over)
+                    }
                     diagnostics.push(sema_effect_with_instance_notes(reported, notes, over))
                     valid = false
                 }
@@ -9461,7 +9633,7 @@ sema_effects_check_modules: fn(type_delta: ^[InternerDelta], modules: ^[SemaGrap
         rare: nodes[node_index].rare ?? skip
         if rare.callback_bounds.len() == 0 && rare.lambda_bounds.len() == 0 { skip }
         ^callback_diagnostics: [Diagnostic]{}
-        sema_effect_check_callback_bounds(nodes, calls.node_by_key, solved, node_index, ^callback_diagnostics)
+        sema_effect_check_callback_bounds(nodes, calls.node_by_key, solved, library_reach, inputs[nodes[node_index].module_index].library_effects, node_index, ^callback_diagnostics)
         sema_effect_publish_diagnostics(^diagnostics, inputs[nodes[node_index].module_index].source_segments, callback_diagnostics)
     }
     sema_effect_check_pass_restrictions(nodes, inputs, calls.node_by_key, solved, ^diagnostics)
@@ -12125,28 +12297,42 @@ sema_effect_stamp_library_reached: fn(nodes: ^[SemaEffectNode], inputs: [SemaEff
     }
     loop node_index in 0..<nodes.len() {
         if node_index >= reach.reached.len() || reach.reached[node_index].len() == 0 { skip }
+        module_view: inputs[nodes[node_index].module_index].library_effects
         ^found: [SemaLibraryEffectName]{}
         loop token in reach.reached[node_index] {
-            known_index: name_column_get(known.keys, known.rows, effect_value_base(token)) ?? skip
-            name: known.names[known_index]
+            scoped: effect_scope_split(token)
+            base_token: effect_value_base(scoped.base)
+            known_index: name_column_get(known.keys, known.rows, base_token) ?? skip
+            local_index: loop (idx, local) in module_view {
+                if local.token == base_token { break idx }
+            } ?? -1
             ^covered: false
             loop other in reach.reached[node_index] {
                 if other == token { skip }
-                other_index: name_column_get(known.keys, known.rows, effect_value_base(other)) ?? skip
-                if known.names[other_index].ancestors.contains(name.token) {
+                other_index: name_column_get(known.keys, known.rows, effect_value_base(effect_scope_base(other))) ?? skip
+                if known.names[other_index].ancestors.contains(known.names[known_index].token) {
                     covered = true
                     break
                 }
             }
             if covered { skip }
+            stamped_token: if scoped.scope == .Val(scope) { effect_scope_name(known.names[known_index].token, scope) } else { "{known.names[known_index].token}" }
             ^listed: false
             loop entry in found {
-                if entry.token == name.token {
+                if entry.token == stamped_token {
                     listed = true
                     break
                 }
             }
-            if !listed { found.push(name.copy()) }
+            if !listed {
+                ^stamped: known.names[known_index].copy()
+                if local_index >= 0 { stamped.written = "{module_view[local_index].written}" }
+                if scoped.scope == .Val(scoped_arg) {
+                    stamped.written = effect_scope_name(stamped.written, scoped_arg)
+                    stamped.token = stamped_token
+                }
+                found.push(stamped)
+            }
         }
         if found.len() == 0 { skip }
         sema_effect_node_rare_open(^nodes[node_index])

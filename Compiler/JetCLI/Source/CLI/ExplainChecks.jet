@@ -19,7 +19,7 @@ use {
         JET_DRIVER_EXIT_USER_ERROR,
     ]
     jet_foundation.[build_options_value]
-    jet_ir.[IRFunction, IRModule, IRX64Result, IR_INLINE_SITE_WORDS, ir_clone_shares_name, ir_code_line_site, ir_code_line_source, ir_name, ir_op_can_stop, ir_stop_name]
+    jet_ir.[IRX64Result, IR_INLINE_SITE_WORDS, ir_code_line_site, ir_code_line_source, ir_kept_copies_table, ir_kept_site_kind, ir_name]
 }
 
 JET_CLI_EXPLAIN_CHECKS_USAGE: "jet explain checks <file>[:<line>] [--json]"
@@ -36,12 +36,6 @@ JetCLIExplainCheck: struct {
     function: String,
     inlined_from: String,
     count: Int,
-}
-
-// What one instruction keeps: its `category` and `kind` as listed.
-JetCLIExplainCheckKind: struct {
-    category: String,
-    kind: String,
 }
 
 // The file and line the command line names, then the same compile `jet emit
@@ -111,12 +105,7 @@ jet_cli_explain_checks_result: fn(request: JetCLIEmitRequest, result: JetDriverC
 // are read: an inlined or optimized-away function's own body keeps nothing,
 // and its inlined code is read where it was inlined.
 jet_cli_explain_checks_sites: fn(compiled: IRX64Result, file: String, line: Int, lines: Int) -> [[JetCLIExplainCheck]] {
-    ^copies: [String:Bool]{}
-    loop row in compiled.program.types {
-        if row.clone.id != U32{0} && !ir_clone_shares_name(compiled.program, row.clone) {
-            copies[ir_name(compiled.program, row.clone)] = true
-        }
-    }
+    copies: ir_kept_copies_table(compiled.program)
     ^by_line: [[JetCLIExplainCheck]]{}
     loop _ in 0..<(lines + 1) { by_line.push([JetCLIExplainCheck]{}) }
     ^folded: [String:Int]{}
@@ -137,7 +126,7 @@ jet_cli_explain_checks_sites: fn(compiled: IRX64Result, file: String, line: Int,
                 }
             }
             if !jet_cli_explain_checks_same_file(ir_name(compiled.program, origin), file) { skip }
-            kept: jet_cli_explain_checks_kind(compiled.program, f, at, copies) ?? skip
+            kept: ir_kept_site_kind(compiled.program, f, at, copies) ?? skip
             key: "{at_line}\n{kept.kind}\n{index}\n{inlined_from}"
             if folded.get(key) == .Val(known) {
                 by_line[at_line][known].count += 1
@@ -148,70 +137,6 @@ jet_cli_explain_checks_sites: fn(compiled: IRX64Result, file: String, line: Int,
         }
     }
     by_line
-}
-
-// The category and kind of what instruction `at` keeps, if it is a check, a
-// copy or an allocation: a numeric operation whose slow path can stop
-// (ir_op_can_stop, except a division by a non-zero constant, which x86-64
-// selection emits no test for), a stop poll, a runtime stop routine, a
-// clone routine that copies, or a heap allocation.
-jet_cli_explain_checks_kind: fn(m: IRModule, f: IRFunction, at: Int, copies: [String:Bool]) -> JetCLIExplainCheckKind? {
-    op: f.op[at]
-    if op == {
-        .Div | .Rem | .FloorDiv | .Mod -> {
-            if !ir_op_can_stop(m, f, at) { return None }
-            divisor: jet_cli_explain_checks_constant(f, f.b[at]) ?? 0
-            if divisor != 0 { return None }
-            Val(JetCLIExplainCheckKind{category: "check", kind: "division check"})
-        }
-        .Shl | .Shr -> if ir_op_can_stop(m, f, at) { Val(JetCLIExplainCheckKind{category: "check", kind: "shift-count check"}) } else { None }
-        .Add | .Sub | .Mul | .Neg -> if ir_op_can_stop(m, f, at) { Val(JetCLIExplainCheckKind{category: "check", kind: "overflow check"}) } else { None }
-        .Call -> {
-            callee: f.a[at]
-            if callee < 0 || callee >= m.functions.len() { return None }
-            if ir_stop_name(m, m.functions[callee].key) { return Val(JetCLIExplainCheckKind{category: "check", kind: "stop poll"}) }
-            jet_cli_explain_checks_routine(m, f, at, ir_name(m, m.functions[callee].symbol), copies)
-        }
-        .CallRuntime -> jet_cli_explain_checks_routine(m, f, at, m.names.texts[f.a[at]], copies)
-        .Nop | .Const | .ConstText | .ConstBigInt | .Copy | .Move | .Drop | .Close | .BitAnd | .BitOr | .BitXor | .Eq | .Ne | .Lt | .Le | .Gt | .Ge | .Not | .Convert | .CallIndirect | .FunctionAddress | .DataAddress | .Load | .Store | .StackAddress | .Offset | .CopyBytes | .Block | .Loop | .If | .Else | .End | .Br | .BrIf | .Return | .Unreachable | .Sqrt | .IntBig | .StreamStore -> None
-    }
-}
-
-// What a call of routine `symbol` at instruction `at` keeps. A require stop
-// names its kind in its first argument (JetRuntime Trap.jet
-// jet_rt_require_stop): 0 and 1 a contract, 2 a panic or failure edge, 4 a
-// division by zero.
-jet_cli_explain_checks_routine: fn(m: IRModule, f: IRFunction, at: Int, symbol: String, copies: [String:Bool]) -> JetCLIExplainCheckKind? {
-    if symbol == {
-        "jet_rt_list_bounds_stop" | "jet_rt_report_list_bounds" -> Val(JetCLIExplainCheckKind{category: "check", kind: "bounds check"})
-        "jet_rt_numeric_stop" -> Val(JetCLIExplainCheckKind{category: "check", kind: "numeric range check"})
-        "jet_rt_require_stop" -> {
-            stop_kind: if f.c[at] > 0 { jet_cli_explain_checks_constant(f, f.args[f.b[at]]) ?? -1 } else { -1 }
-            if stop_kind == {
-                0 | 1 -> Val(JetCLIExplainCheckKind{category: "check", kind: "contract check"})
-                2 -> Val(JetCLIExplainCheckKind{category: "check", kind: "panic or failure stop"})
-                4 -> Val(JetCLIExplainCheckKind{category: "check", kind: "division-by-zero check"})
-                else -> Val(JetCLIExplainCheckKind{category: "check", kind: "stop check"})
-            }
-        }
-        "jet_rt_alloc_value_grow" -> Val(JetCLIExplainCheckKind{category: "allocation", kind: "reallocation"})
-        "jet_rt_alloc" | "jet_rt_alloc_8" | "jet_rt_alloc_value" -> Val(JetCLIExplainCheckKind{category: "allocation", kind: "allocation"})
-        else -> if copies.has_key(symbol) { Val(JetCLIExplainCheckKind{category: "copy", kind: "copy through `{symbol}`"}) } else { None }
-    }
-}
-
-// The value of `slot` when one Const instruction alone sets it.
-jet_cli_explain_checks_constant: fn(f: IRFunction, slot: Int) -> Int? {
-    if slot < 0 { return None }
-    ^value: Int?{None}
-    ^sets: 0
-    loop at in 0..<f.op.len() {
-        if f.dst[at] != slot { skip }
-        sets += 1
-        if sets > 1 || f.op[at] != .Const { return None }
-        value = Val(f.a[at])
-    }
-    value
 }
 
 // Whether IR source file `source` (a path from the package root) is the

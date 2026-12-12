@@ -1,0 +1,34 @@
+# `jet perf compare` compares traces captured by two different compilers on the
+# same machine directly without `--override-identity`, printing a `Toolchains:`
+# header line (and `toolchains` in `--json`). Mixing toolchains within a single
+# side is still refused with E2104 unless `--override-identity` is passed.
+requires: os-name:linux
+fixture: CompareTwoCompilersDirectly.fixture
+env: NO_COLOR=1
+step: jet perf run main.jet --out {work}/base/1.jettrace -- 50000000
+env: JET_COMPILER_IDENTITY=jet@0.1.0#compiler-a
+exit: 0
+step: jet perf run main.jet --out {work}/head/1.jettrace -- 50000000
+env: JET_COMPILER_IDENTITY=jet@0.1.0#compiler-b
+exit: 0
+step: jet perf compare {work}/base/1.jettrace {work}/head/1.jettrace
+exit: 0
+stdout: ~ "Compare OK" # cross-compiler compare succeeds directly without --override-identity
+stdout: ~ "Toolchains: base " # compare header names both toolchains
+stdout: ~ "jet@0.1.0#compiler-a" # base compiler identity
+stdout: ~ "-> head " # arrow to head toolchain
+stdout: ~ "jet@0.1.0#compiler-b" # head compiler identity
+stdout: !~ "identity override" # not treated as an identity override
+step: jet perf compare {work}/base/1.jettrace {work}/head/1.jettrace --json
+exit: 0
+stdout: ~ "\"kind\":\"jet.perf.compare\"" # JSON comparison output
+stdout: ~ "\"identity_override\":false" # cross-toolchain compare needs no override
+stdout: ~ "\"different\":true" # records that base and head used different toolchains
+step: sh -c 'mkdir -p "{work}/mixed" && cp "{work}/base/1.jettrace" "{work}/mixed/1.jettrace" && cp "{work}/head/1.jettrace" "{work}/mixed/2.jettrace"'
+exit: 0
+step: jet perf compare {work}/mixed {work}/head
+exit: 1
+stderr: ~ "Toolchain identity mismatch within base captures" # mixed toolchains inside one side are still refused
+step: jet perf compare {work}/mixed {work}/head --override-identity
+exit: 0
+stdout: ~ "identity override" # --override-identity overrides within-side mismatch

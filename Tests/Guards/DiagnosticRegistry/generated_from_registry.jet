@@ -1,0 +1,231 @@
+// Every projection of Jet's diagnostics generates from the one compile-time
+// registry in Compiler/Prelude/Diagnostics.jet:
+// - Compiler/JetFoundation/Source/Registry/DiagnosticRows.jet reads the
+//   registry at compile time through `embed_file` rather than keeping a
+//   hand-written row table.
+// - Compiler/JetFoundation/Source/Registry/Explain.jet and
+//   Compiler/JetCLI/Source/CLI/Explain.jet project `jet explain` from the
+//   compiled registry rows rather than reading markdown or hardcoding essays.
+// - Docs/Site/generate.jet reads Compiler/Prelude/Diagnostics.jet through
+//   `diagnostic_source_read` to render the error guide pages rather than
+//   copying prose or reading markdown.
+use {
+    dgr_files: core.files
+    guards.[guards_enter_root]
+    jet_foundation.[
+        DIAGNOSTIC_SOURCE_PATH,
+        DiagnosticSourceRow,
+        diagnostic_explanation,
+        diagnostic_registry_row,
+        diagnostic_registry_row_named,
+        diagnostic_registry_rows,
+        diagnostic_sentence_case_line,
+    ]
+}
+
+DGR_DIAGNOSTIC_ROWS_PATH: "Compiler/JetFoundation/Source/Registry/DiagnosticRows.jet"
+DGR_REGISTRY_EXPLAIN_PATH: "Compiler/JetFoundation/Source/Registry/Explain.jet"
+DGR_CLI_EXPLAIN_PATH: "Compiler/JetCLI/Source/CLI/Explain.jet"
+DGR_SITE_GENERATOR_PATH: "Docs/Site/generate.jet"
+
+DGR_MARKDOWN_READ: Regex{(?:embed_file|read)\([^\n]*diagnostics\.md}
+DGR_HARDCODED_ROW: Regex{Diagnostic(?:RegistryRow|Explanation)\x7B[^\n]*code:\s*[\x22](?:E|L|R|W|JT)[0-9]{4}[\x22]}
+DGR_HARDCODED_HEADING: Regex{(?:Error|Warning|Stop|Lint): (?:Jet\.[A-Z][A-Za-z0-9]*|(?:E|L|R|W|JT)[0-9]{4}):}
+DGR_SITE_LITERAL_FIELD: Regex{data-registry-field=\\?[\x22](?:what|why|fix)\\?[\x22]>[^\n]*$}
+
+// The production portion of a Jet source file: everything before the first
+// top-level `#Test(` block.
+dgr_production_source: fn(source: String) -> String {
+    at: source.find("\n#Test(") ?? return source
+    source.slice(0..<at)
+}
+
+// Lines in `text` that bypass the diagnostic registry with a markdown read or
+// a hardcoded diagnostic row/heading string.
+dgr_hardcoded_bypass_problems: fn(path: String, text: String) -> [String] {
+    ^problems: [String]{}
+    loop (index, line) in text.split("\n").to_list() {
+        trimmed: line.trim()
+        if trimmed.starts_with("//") { skip }
+        line_no: index + 1
+        if DGR_MARKDOWN_READ.is_match(line) {
+            problems.push("{path}:{line_no}: reads diagnostics.md instead of generating from {DIAGNOSTIC_SOURCE_PATH}")
+        }
+        if DGR_HARDCODED_ROW.is_match(line) {
+            problems.push("{path}:{line_no}: hardcodes a diagnostic row instead of generating from {DIAGNOSTIC_SOURCE_PATH}")
+        }
+        if DGR_HARDCODED_HEADING.is_match(line) {
+            problems.push("{path}:{line_no}: hardcodes a diagnostic heading string instead of generating from {DIAGNOSTIC_SOURCE_PATH}")
+        }
+    }
+    problems
+}
+
+dgr_check_diagnostic_rows_source: fn(source: String) -> [String] {
+    ^problems: [String]{}
+    prod: dgr_production_source(source)
+    if !prod.contains("DIAGNOSTIC_SOURCE_PATH: \"Compiler/Prelude/Diagnostics.jet\"") {
+        problems.push("{DGR_DIAGNOSTIC_ROWS_PATH}: must name Compiler/Prelude/Diagnostics.jet as DIAGNOSTIC_SOURCE_PATH")
+    }
+    if !prod.contains("DIAGNOSTIC_ROWS: #run diagnostic_source_rows(embed_file(\"toolchain:Compiler/Prelude/Diagnostics.jet\"))") {
+        problems.push("{DGR_DIAGNOSTIC_ROWS_PATH}: DIAGNOSTIC_ROWS must be generated at compile time from Compiler/Prelude/Diagnostics.jet")
+    }
+    loop problem in dgr_hardcoded_bypass_problems(DGR_DIAGNOSTIC_ROWS_PATH, prod) { problems.push(problem) }
+    problems
+}
+
+dgr_check_registry_explain_source: fn(source: String) -> [String] {
+    ^problems: [String]{}
+    prod: dgr_production_source(source)
+    if !prod.contains("diagnostic_registry_row(") || !prod.contains("diagnostic_registry_row_named(") {
+        problems.push("{DGR_REGISTRY_EXPLAIN_PATH}: must look up rows through diagnostic_registry_row and diagnostic_registry_row_named")
+    }
+    if !prod.contains("row.what") || !prod.contains("row.why") || !prod.contains("row.fix") || !prod.contains("row.meaning") {
+        problems.push("{DGR_REGISTRY_EXPLAIN_PATH}: must project what, why, fix, and meaning from the registry row")
+    }
+    loop problem in dgr_hardcoded_bypass_problems(DGR_REGISTRY_EXPLAIN_PATH, prod) { problems.push(problem) }
+    problems
+}
+
+dgr_check_cli_explain_source: fn(source: String) -> [String] {
+    ^problems: [String]{}
+    prod: dgr_production_source(source)
+    if !prod.contains("diagnostic_explanation(") || !prod.contains("diagnostic_explanation_render(") {
+        problems.push("{DGR_CLI_EXPLAIN_PATH}: must delegate to diagnostic_explanation and diagnostic_explanation_render")
+    }
+    loop problem in dgr_hardcoded_bypass_problems(DGR_CLI_EXPLAIN_PATH, prod) { problems.push(problem) }
+    problems
+}
+
+dgr_check_site_generator_source: fn(source: String) -> [String] {
+    ^problems: [String]{}
+    prod: dgr_production_source(source)
+    if !prod.contains("DIAGNOSTIC_SOURCE_PATH") || !prod.contains("diagnostic_source_read") {
+        problems.push("{DGR_SITE_GENERATOR_PATH}: must import and call diagnostic_source_read over DIAGNOSTIC_SOURCE_PATH")
+    }
+    if !prod.contains("diagnostic_source_read(fs.read(\"{{CHECKOUT}}/{{DIAGNOSTIC_SOURCE_PATH}}\")!)") {
+        problems.push("{DGR_SITE_GENERATOR_PATH}: must read DIAGNOSTIC_SOURCE_PATH through diagnostic_source_read")
+    }
+    if !prod.contains("render_pages(registry.rows,") {
+        problems.push("{DGR_SITE_GENERATOR_PATH}: must pass registry.rows to render_pages")
+    }
+    loop (index, line) in prod.split("\n").to_list() {
+        if line.trim().starts_with("//") { skip }
+        if DGR_MARKDOWN_READ.is_match(line) {
+            problems.push("{DGR_SITE_GENERATOR_PATH}:{index + 1}: reads diagnostics.md instead of generating from {DIAGNOSTIC_SOURCE_PATH}")
+        }
+    }
+    guide_start: prod.find("\nrender_page:")
+    if guide_start == {
+        .Val(offset) -> {
+            guide: prod.slice(offset..<prod.len())
+            loop problem in dgr_hardcoded_bypass_problems(DGR_SITE_GENERATOR_PATH, guide) { problems.push(problem) }
+            loop (index, line) in guide.split("\n").to_list() {
+                if !DGR_SITE_LITERAL_FIELD.is_match(line) { skip }
+                has_var: line.contains(">{{what}}</p>") || line.contains(">{{why}}</p>") || line.contains(">{{fix}}</p>")
+                if !has_var {
+                    problems.push("{DGR_SITE_GENERATOR_PATH}: render_page line {index + 1}: hardcodes registry field prose instead of rendering from the row")
+                }
+            }
+        }
+        .None -> {
+            problems.push("{DGR_SITE_GENERATOR_PATH}: missing render_page generator function")
+        }
+    }
+    problems
+}
+
+// Verify every compiled registry row and `jet explain` projection matches the
+// live typed rows declared in Compiler/Prelude/Diagnostics.jet.
+dgr_check_live_parity: fn(rows: [DiagnosticSourceRow]) -> [String] {
+    ^problems: [String]{}
+    compiled: diagnostic_registry_rows()
+    if rows.len() == 0 {
+        problems.push("{DIAGNOSTIC_SOURCE_PATH}: declared zero diagnostic rows")
+        return problems
+    }
+    if rows.len() != compiled.len() {
+        problems.push("compiled DIAGNOSTIC_ROWS has {compiled.len()} rows, but {DIAGNOSTIC_SOURCE_PATH} declares {rows.len()}")
+    }
+    loop found in rows {
+        expected: found.row
+        actual: diagnostic_registry_row(expected.code) ?? {
+            problems.push("DIAGNOSTIC_ROWS is missing {expected.code} ({expected.name}) from {DIAGNOSTIC_SOURCE_PATH}")
+            skip
+        }
+        if actual.name != expected.name || actual.stage != expected.stage || actual.severity != expected.severity || actual.meaning != expected.meaning || actual.what != expected.what || actual.why != expected.why || actual.fix != expected.fix {
+            problems.push("DIAGNOSTIC_ROWS row for {expected.code} diverged from {DIAGNOSTIC_SOURCE_PATH}")
+        }
+        named: diagnostic_registry_row_named("Jet.{expected.name}")
+        if named == None {
+            problems.push("diagnostic_registry_row_named cannot resolve Jet.{expected.name} ({expected.code})")
+        }
+        essay: diagnostic_explanation(expected.code) ?? {
+            problems.push("diagnostic_explanation has no entry for {expected.code}")
+            skip
+        }
+        if essay.code != expected.code || essay.stage != expected.stage || essay.meaning != expected.meaning {
+            problems.push("diagnostic_explanation for {expected.code} diverged from {DIAGNOSTIC_SOURCE_PATH}")
+        }
+        if expected.detail {
+            if essay.what != Val(diagnostic_sentence_case_line(expected.what)) || essay.why != Val(diagnostic_sentence_case_line(expected.why)) || essay.fix != Val(diagnostic_sentence_case_line(expected.fix)) {
+                problems.push("diagnostic_explanation prose for {expected.code} diverged from {DIAGNOSTIC_SOURCE_PATH}")
+            }
+        }
+        explained_by_name: diagnostic_explanation("Jet.{expected.name}")
+        if explained_by_name == None {
+            problems.push("diagnostic_explanation cannot resolve Jet.{expected.name}")
+        }
+    }
+    problems
+}
+
+#Test("diagnostics_generated_from_registry") {
+    guards_enter_root()
+    rows_source: dgr_files.read(DGR_DIAGNOSTIC_ROWS_PATH) !! panic("read {DGR_DIAGNOSTIC_ROWS_PATH}: {err}")
+    reg_explain_source: dgr_files.read(DGR_REGISTRY_EXPLAIN_PATH) !! panic("read {DGR_REGISTRY_EXPLAIN_PATH}: {err}")
+    cli_explain_source: dgr_files.read(DGR_CLI_EXPLAIN_PATH) !! panic("read {DGR_CLI_EXPLAIN_PATH}: {err}")
+    site_source: dgr_files.read(DGR_SITE_GENERATOR_PATH) !! panic("read {DGR_SITE_GENERATOR_PATH}: {err}")
+
+    ^problems: [String]{}
+    loop problem in dgr_check_diagnostic_rows_source(rows_source) { problems.push(problem) }
+    loop problem in dgr_check_registry_explain_source(reg_explain_source) { problems.push(problem) }
+    loop problem in dgr_check_cli_explain_source(cli_explain_source) { problems.push(problem) }
+    loop problem in dgr_check_site_generator_source(site_source) { problems.push(problem) }
+    loop problem in dgr_check_live_parity(report_rows()) { problems.push(problem) }
+    assert_eq(problems.join("\n"), "")
+}
+
+#Test("diagnostics_generated_from_registry rejects hardcoded bypasses") {
+    guards_enter_root()
+    rows_source: dgr_files.read(DGR_DIAGNOSTIC_ROWS_PATH) !! panic("read {DGR_DIAGNOSTIC_ROWS_PATH}: {err}")
+    reg_explain_source: dgr_files.read(DGR_REGISTRY_EXPLAIN_PATH) !! panic("read {DGR_REGISTRY_EXPLAIN_PATH}: {err}")
+    cli_explain_source: dgr_files.read(DGR_CLI_EXPLAIN_PATH) !! panic("read {DGR_CLI_EXPLAIN_PATH}: {err}")
+    site_source: dgr_files.read(DGR_SITE_GENERATOR_PATH) !! panic("read {DGR_SITE_GENERATOR_PATH}: {err}")
+
+    // 1. DiagnosticRows.jet bypassing embed_file or hardcoding a row fails.
+    no_embed: rows_source.replace("embed_file(\"toolchain:Compiler/Prelude/Diagnostics.jet\")", "\"\"")
+    assert(dgr_check_diagnostic_rows_source(no_embed).len() > 0)
+    hardcoded_row: "FAKE: DiagnosticRegistryRow{{code: \"E0113\", name: \"Fake\"}}\n{rows_source}"
+    assert(dgr_check_diagnostic_rows_source(hardcoded_row).len() > 0)
+
+    // 2. Registry Explain.jet reading markdown or hardcoding diagnostic text fails.
+    explain_md: "raw: read(\"Docs/Spec/diagnostics.md\")\n{reg_explain_source}"
+    assert(dgr_check_registry_explain_source(explain_md).len() > 0)
+    explain_hardcoded: "msg: \"Error: Jet.ReturnTypeMismatch: bad return\"\n{reg_explain_source}"
+    assert(dgr_check_registry_explain_source(explain_hardcoded).len() > 0)
+    explain_row: "fake: DiagnosticExplanation{{code: \"E0113\", stage: \"sema\", meaning: \"m\"}}\n{reg_explain_source}"
+    assert(dgr_check_registry_explain_source(explain_row).len() > 0)
+
+    // 3. CLI Explain.jet hardcoding a diagnostic heading fails.
+    cli_hardcoded: "msg: \"Error: Jet.BadPath: hardcoded\"\n{cli_explain_source}"
+    assert(dgr_check_cli_explain_source(cli_hardcoded).len() > 0)
+
+    // 4. Docs/Site/generate.jet reading markdown or hardcoding error guide text fails.
+    site_md: "raw: fs.read(\"Docs/Spec/diagnostics.md\")\n{site_source}"
+    assert(dgr_check_site_generator_source(site_md).len() > 0)
+    site_heading_injected: site_source.replace("render_pages: fn(", "bad_heading: \"Error: Jet.BadPath: hardcoded\"\nrender_pages: fn(")
+    assert(dgr_check_site_generator_source(site_heading_injected).len() > 0)
+    site_hardcoded_prose: site_source.replace("<p class=\\\"diag-copy what\\\" data-registry-field=\\\"what\\\">{{what}}</p>", "<p class=\\\"diag-copy what\\\" data-registry-field=\\\"what\\\">hardcoded prose</p>")
+    assert(dgr_check_site_generator_source(site_hardcoded_prose).len() > 0)
+}

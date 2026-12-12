@@ -1,0 +1,226 @@
+use tasks: core.tasks
+use time: core.time
+
+bump: fn(cell: Shared<Int>, delta: Int) -> Int {
+    ^guard: cell.guard_edit()
+    guard.value += delta
+    guard.value
+}
+
+numbers: fn(count: Int) -> Stream<Int> {
+    loop i in 1..count { emit(i) }
+}
+
+tracked_numbers: fn(count: Int, pulled: Shared<Int>, closed_flag: Shared<Bool>) -> Stream<Int> {
+    #Defer {
+        ^guard: closed_flag.guard_edit()
+        guard.value = true
+    }
+    loop i in 1..count {
+        _: bump(pulled, 1)
+        emit(i)
+    }
+}
+
+Ticket: struct {
+    id: Int,
+    drops: Shared<Int>,
+
+    impl Close {
+        close: fn(^^self) {
+            _: bump(self.drops, 1)
+        }
+    }
+}
+
+Receipt: struct {
+    id: Int,
+    drops: Shared<Int>,
+
+    impl Close {
+        close: fn(^^self) {
+            _: bump(self.drops, 1)
+        }
+    }
+}
+
+tickets: fn(count: Int, drops: Shared<Int>) -> Stream<Ticket> {
+    loop i in 1..count {
+        emit(Ticket{id: i, drops: drops.copy()})
+    }
+}
+
+run: fn() {
+    // 1. Pipe composition in .Source order.
+    ^pipe_out: [Int]{}
+    loop v in numbers(6) |> tasks.map_concurrent(<>, fn(n) { n * n }, limit: 3, order: .Source) {
+        pipe_out.push(v)
+    }
+    print("pipe_source: {pipe_out}")
+
+    // 2. Strict admitted-but-unemitted bound: item 1 stalls on gate while item
+    //    2 completes; with limit: 2, item 3 must not be pulled until item 1 finishes.
+    pulled: Shared{0}
+    bounded_closed: Shared{false}
+    {sender: gate_tx, receiver: gate_rx}: channel<Int>(capacity: 1)
+    {sender: two_done_tx, receiver: two_done_rx}: channel<Int>(capacity: 1)
+    bounded_task: task {
+        ^out: [Int]{}
+        loop v in tracked_numbers(4, pulled.copy(), bounded_closed.copy())
+            |> tasks.map_concurrent(<>, fn(n) {
+                if {
+                    n == 1 -> { _: gate_rx.receive() !! 0 }
+                    n == 2 -> {
+                        if two_done_tx.send(1) == {
+                            .Ok(_) -> {}
+                            .Err(_) -> {}
+                        }
+                    }
+                    else -> {}
+                }
+                n * 10
+            }, limit: 2, order: .Source) {
+            out.push(v)
+        }
+        out
+    }
+    _: two_done_rx.receive() !! panic("item 2 never finished")
+    time.sleep(20ms)
+    print("pulled_while_stalled: {pulled.guard_read().value}")
+    gate_tx.send(1) !! panic("gate closed")
+    bounded_out: bounded_task.join() !! panic("bounded task failed")
+    print("bounded_out: {bounded_out}")
+    print("bounded_closed: {bounded_closed.guard_read().value}")
+
+    // 3. Completion mode emits faster items before slower ones.
+    comp_pulled: Shared{0}
+    comp_closed: Shared{false}
+    {sender: cgate_tx, receiver: cgate_rx}: channel<Int>(capacity: 1)
+    {sender: first_tx, receiver: first_rx}: channel<Int>(capacity: 1)
+    comp_task: task {
+        ^out: [Int]{}
+        loop v in tracked_numbers(2, comp_pulled.copy(), comp_closed.copy())
+            |> tasks.map_concurrent(<>, fn(n) {
+                if n == 1 { _: cgate_rx.receive() !! 0 }
+                n * 100
+            }, limit: 2, order: .Completion) {
+            out.push(v)
+            if out.len() == 1 {
+                if first_tx.send(v) == {
+                    .Ok(_) -> {}
+                    .Err(_) -> {}
+                }
+            }
+        }
+        out
+    }
+    first: first_rx.receive() !! panic("completion first never arrived")
+    print("completion_first: {first}")
+    cgate_tx.send(1) !! panic("cgate closed")
+    comp_out: comp_task.join() !! panic("completion task failed")
+    print("completion_out: {comp_out}")
+
+    // 4. Move-only items and results drop exactly once with zero copies.
+    ticket_drops: Shared{0}
+    receipt_drops: Shared{0}
+    receipt_drops_w: receipt_drops.copy()
+    loop receipt in tickets(4, ticket_drops.copy())
+        |> tasks.map_concurrent(<>, fn(t: Ticket) -> Receipt {
+            Receipt{id: t.id, drops: receipt_drops_w.copy()}
+        }, limit: 2, order: .Source) {
+        close(receipt)
+    }
+    print("move_only_drops: {ticket_drops.guard_read().value}/{receipt_drops.guard_read().value}")
+
+    // 5. Source mode reports the lowest source index failure and joins all workers.
+    fail_pulled: Shared{0}
+    fail_closed: Shared{false}
+    fail_active: Shared{0}
+    fail_active_w: fail_active.copy()
+    {sender: fgate_tx, receiver: fgate_rx}: channel<Int>(capacity: 1)
+    {sender: f2_tx, receiver: f2_rx}: channel<Int>(capacity: 1)
+    fail_task: task {
+        loop _ in tracked_numbers(4, fail_pulled.copy(), fail_closed.copy())
+            |> tasks.map_concurrent(<>, fn(n) {
+                _: bump(fail_active_w, 1)
+                #Defer { _: bump(fail_active_w, -1) }
+                if {
+                    n == 1 -> {
+                        _: fgate_rx.receive() !! 0
+                        panic("fail-item-1")
+                    }
+                    n == 2 -> {
+                        if f2_tx.send(1) == {
+                            .Ok(_) -> {}
+                            .Err(_) -> {}
+                        }
+                        panic("fail-item-2")
+                    }
+                    else -> n
+                }
+            }, limit: 2, order: .Source) {}
+        0
+    }
+    _: f2_rx.receive() !! panic("item 2 did not fail")
+    time.sleep(15ms)
+    fgate_tx.send(1) !! panic("fgate closed")
+    source_fail_label: if fail_task.join() == {
+        .Err(.Panicked(reason)) -> if reason.contains("fail-item-1") { "fail-item-1" } else { reason }
+        .Err(_) -> "other-err"
+        .Ok(_) -> "unexpected-ok"
+    }
+    print("source_fail: {source_fail_label} active={fail_active.guard_read().value} closed={fail_closed.guard_read().value}")
+
+    // 6. Completion mode fails fast and cancels sibling workers.
+    cfail_pulled: Shared{0}
+    cfail_closed: Shared{false}
+    cfail_active: Shared{0}
+    cfail_active_w: cfail_active.copy()
+    cfail_task: task {
+        loop _ in tracked_numbers(4, cfail_pulled.copy(), cfail_closed.copy())
+            |> tasks.map_concurrent(<>, fn(n) {
+                _: bump(cfail_active_w, 1)
+                #Defer { _: bump(cfail_active_w, -1) }
+                if n == 1 { time.sleep(2s) }
+                if n == 2 { panic("fast-boom") }
+                n
+            }, limit: 2, order: .Completion) {}
+        0
+    }
+    cfail_label: if cfail_task.join() == {
+        .Err(.Panicked(reason)) -> if reason.contains("fast-boom") { "fast-boom" } else { reason }
+        .Err(_) -> "other-err"
+        .Ok(_) -> "unexpected-ok"
+    }
+    print("completion_fail: {cfail_label} active={cfail_active.guard_read().value}")
+
+    // 7. Consumer break cancels and joins every worker and runs upstream #Defer.
+    brk_pulled: Shared{0}
+    brk_closed: Shared{false}
+    brk_active: Shared{0}
+    brk_active_w: brk_active.copy()
+    ^taken: [Int]{}
+    loop v in tracked_numbers(20, brk_pulled.copy(), brk_closed.copy())
+        |> tasks.map_concurrent(<>, fn(n) {
+            _: bump(brk_active_w, 1)
+            #Defer { _: bump(brk_active_w, -1) }
+            if n > 2 { time.sleep(2s) }
+            n * 3
+        }, limit: 3, order: .Source) {
+        taken.push(v)
+        if taken.len() == 2 { break }
+    }
+    print("break_taken: {taken} active={brk_active.guard_read().value} closed={brk_closed.guard_read().value}")
+
+    // 8. Non-positive limit is rejected.
+    bad_limit_task: task {
+        loop _ in numbers(2) |> tasks.map_concurrent(<>, fn(n) { n }, limit: 0) {}
+        0
+    }
+    limit_label: if bad_limit_task.join() == {
+        .Err(.Panicked(reason)) -> if reason.contains("limit must be at least 1") { "rejected" } else { reason }
+        .Err(_) -> "other-err"
+        .Ok(_) -> "unexpected-ok"
+    }
+    print("invalid_limit: {limit_label}")
+}

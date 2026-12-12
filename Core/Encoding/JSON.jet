@@ -1894,6 +1894,7 @@ priv select_path_segments: fn(raw: String) -> [String] EncodingError! {
         }
         return Ok(segs)
     }
+    if !raw.contains("/") && !raw.contains(".") { return Ok([String]{raw.copy()}) }
     sep: if raw.contains("/") { "/" } else { "." }
     parts: raw.split(sep).to_list()
     loop part in parts {
@@ -1902,6 +1903,37 @@ priv select_path_segments: fn(raw: String) -> [String] EncodingError! {
         }
     }
     Ok(parts)
+}
+
+priv validate_selected_descendants: fn(tree: Dyn, paths: [[String]], depth: Int, prefix: String) EncodingError! {
+    if tree == .Array(_) {
+        where: if prefix == "" { "/" } else { prefix.copy() }
+        return Err(value_error(EncodingErrorKind.Unsupported, where, "array-element projection is not supported at `{where}`"))
+    }
+    if tree == .Object(entries) {
+        loop pair in entries {
+            ^has_child: false
+            loop p in paths {
+                if p.len() > depth + 1 && p[depth] == pair.key {
+                    has_child = true
+                    break
+                }
+            }
+            if !has_child { skip }
+            child_path: "{prefix}/{pointer_escape(pair.key)}"
+            if pair.value == .Array(_) {
+                return Err(value_error(EncodingErrorKind.Unsupported, child_path, "array-element projection is not supported at `{child_path}`"))
+            }
+            if pair.value == .Object(_) {
+                ^child_paths: [[String]]{}
+                loop p in paths {
+                    if p.len() > depth + 1 && p[depth] == pair.key { child_paths.push(p.copy()) }
+                }
+                validate_selected_descendants(pair.value, child_paths, depth + 1, child_path) !! return Err(err)
+            }
+        }
+    }
+    Ok()
 }
 
 priv select_project: fn(tree: Dyn, paths: [[String]], depth: Int, prefix: String) -> Dyn EncodingError! {
@@ -1915,30 +1947,44 @@ priv select_project: fn(tree: Dyn, paths: [[String]], depth: Int, prefix: String
     if tree == .Object(entries) {
         ^out: [{key: String, value: Dyn}]{}
         loop pair in entries {
-            ^child_paths: [[String]]{}
             ^select_whole: false
+            ^has_child: false
             loop p in paths {
                 if p[depth] == pair.key {
-                    if p.len() == depth + 1 {
-                        select_whole = true
-                    } else {
-                        child_paths.push(p.copy())
-                    }
+                    if p.len() == depth + 1 { select_whole = true } else { has_child = true }
                 }
             }
-            child_path: "{prefix}/{pointer_escape(pair.key)}"
-            if child_paths.len() > 0 && pair.value == .Array(_) {
-                return Err(value_error(EncodingErrorKind.Unsupported, child_path, "array-element projection is not supported at `{child_path}`"))
-            }
+            if !select_whole && !has_child { skip }
             if select_whole {
-                if child_paths.len() > 0 && pair.value == .Object(_) {
-                    _: select_project(pair.value, child_paths, depth + 1, child_path) !! return Err(err)
+                if has_child {
+                    if pair.value == .Array(_) {
+                        child_path: "{prefix}/{pointer_escape(pair.key)}"
+                        return Err(value_error(EncodingErrorKind.Unsupported, child_path, "array-element projection is not supported at `{child_path}`"))
+                    }
+                    if pair.value == .Object(_) {
+                        ^child_paths: [[String]]{}
+                        loop p in paths {
+                            if p[depth] == pair.key && p.len() > depth + 1 {
+                                child_paths.push(p.copy())
+                            }
+                        }
+                        child_path: "{prefix}/{pointer_escape(pair.key)}"
+                        validate_selected_descendants(pair.value, child_paths, depth + 1, child_path) !! return Err(err)
+                    }
                 }
                 out.push({key: pair.key.copy(), value: pair.value.copy()})
                 skip
             }
-            if child_paths.len() == 0 { skip }
+            if pair.value == .Array(_) {
+                child_path: "{prefix}/{pointer_escape(pair.key)}"
+                return Err(value_error(EncodingErrorKind.Unsupported, child_path, "array-element projection is not supported at `{child_path}`"))
+            }
             if pair.value == .Object(_) {
+                ^child_paths: [[String]]{}
+                loop p in paths {
+                    if p[depth] == pair.key && p.len() > depth + 1 { child_paths.push(p.copy()) }
+                }
+                child_path: "{prefix}/{pointer_escape(pair.key)}"
                 projected: select_project(pair.value, child_paths, depth + 1, child_path) !! return Err(err)
                 if projected == .Object(sub) && sub.len() > 0 {
                     out.push({key: pair.key.copy(), value: projected})
@@ -1950,6 +1996,75 @@ priv select_project: fn(tree: Dyn, paths: [[String]], depth: Int, prefix: String
     Ok(Dyn.object())
 }
 
+priv write_selected_object: fn(out: ^[U8], tree: Dyn, paths: [[String]], depth: Int, prefix: String) -> Int EncodingError! {
+    if tree == .Array(_) {
+        where: if prefix == "" { "/" } else { prefix.copy() }
+        return Err(value_error(EncodingErrorKind.Unsupported, where, "array-element projection is not supported at `{where}`"))
+    }
+    if tree == .Object(entries) {
+        ^emitted: 0
+        loop pair in entries {
+            ^select_whole: false
+            ^has_child: false
+            loop p in paths {
+                if p[depth] == pair.key {
+                    if p.len() == depth + 1 { select_whole = true } else { has_child = true }
+                }
+            }
+            if !select_whole && !has_child { skip }
+            if select_whole {
+                if has_child {
+                    if pair.value == .Array(_) {
+                        child_path: "{prefix}/{pointer_escape(pair.key)}"
+                        return Err(value_error(EncodingErrorKind.Unsupported, child_path, "array-element projection is not supported at `{child_path}`"))
+                    }
+                    if pair.value == .Object(_) {
+                        ^child_paths: [[String]]{}
+                        loop p in paths {
+                            if p[depth] == pair.key && p.len() > depth + 1 {
+                                child_paths.push(p.copy())
+                            }
+                        }
+                        child_path: "{prefix}/{pointer_escape(pair.key)}"
+                        validate_selected_descendants(pair.value, child_paths, depth + 1, child_path) !! return Err(err)
+                    }
+                }
+                if emitted > 0 { out.push(U8{44}) }
+                write_json_string(^out, pair.key)
+                out.push(U8{58})
+                write_json(^out, pair.value, false, 0) !! return Err(err)
+                emitted += 1
+                skip
+            }
+            if pair.value == .Array(_) {
+                child_path: "{prefix}/{pointer_escape(pair.key)}"
+                return Err(value_error(EncodingErrorKind.Unsupported, child_path, "array-element projection is not supported at `{child_path}`"))
+            }
+            if pair.value == .Object(_) {
+                ^child_paths: [[String]]{}
+                loop p in paths {
+                    if p[depth] == pair.key && p.len() > depth + 1 { child_paths.push(p.copy()) }
+                }
+                saved_len: out.len()
+                if emitted > 0 { out.push(U8{44}) }
+                write_json_string(^out, pair.key)
+                out.push(U8{58})
+                out.push(U8{123})
+                child_path: "{prefix}/{pointer_escape(pair.key)}"
+                sub_emitted: write_selected_object(^out, pair.value, child_paths, depth + 1, child_path) !! return Err(err)
+                if sub_emitted > 0 {
+                    out.push(U8{125})
+                    emitted += 1
+                } else {
+                    loop out.len() > saved_len { _: out.pop() }
+                }
+            }
+        }
+        return Ok(emitted)
+    }
+    Ok(0)
+}
+
 priv select_dyn: fn(tree: Dyn, fields: [String]) -> Dyn EncodingError! {
     if fields.len() == 0 { return Ok(Dyn.object()) }
     ^paths: [[String]]{}
@@ -1958,6 +2073,21 @@ priv select_dyn: fn(tree: Dyn, fields: [String]) -> Dyn EncodingError! {
         paths.push(segs)
     }
     select_project(tree, paths, 0, "")!
+}
+
+priv to_string_selected_dyn: fn(tree: Dyn, fields: [String]) -> String EncodingError! {
+    if fields.len() == 0 { return Ok("{{}}") }
+    ^paths: [[String]]{}
+    loop path_text in fields {
+        segs: select_path_segments(path_text) !! return Err(err)
+        paths.push(segs)
+    }
+    ^out: [U8]{}
+    out.push(U8{123})
+    _: write_selected_object(^out, tree, paths, 0, "") !! return Err(err)
+    out.push(U8{125})
+    text: stream.text_from_bytes(out) !! return Err(value_error(EncodingErrorKind.State, "", "JSON renderer produced invalid UTF-8"))
+    Ok(text)
 }
 
 /// Select a subset of fields from an `Encode` value at runtime (`"name"`,
@@ -1986,8 +2116,7 @@ select: fn<T: Encode>(value: T, fields: [String]) -> Dyn EncodingError! {
 /// (to_string_selected(tree, [String]{"id"}) !! "") == "{{\"id\":7}}" // => true
 /// ```
 to_string_selected: fn<T: Encode>(value: T, fields: [String]) -> String EncodingError! {
-    selected: select_dyn(value.encode(), fields) !! return Err(err)
-    render_json(selected, false)!
+    to_string_selected_dyn(value.encode(), fields)!
 }
 
 /// Atomically apply an RFC 7386 JSON Merge Patch to `current` and re-decode
@@ -2485,6 +2614,30 @@ to_string_excluding: fn<T: Encode>(value: T, fields: [String]) -> String Encodin
         .Err(error) -> {
             assert_eq(error.kind, EncodingErrorKind.Unsupported)
             assert_eq(error.path, "/org/roles")
+        }
+    }
+    parity_sets: [[String]]{
+        [String]{},
+        [String]{"account_id", "price", "exp"},
+        [String]{"address.missing"},
+        [String]{"address.missing", "name"},
+        [String]{"name", "address.missing"},
+        [String]{"address.city", "address.missing", "price"},
+        [String]{"address", "address.city"},
+        [String]{"/address/city", "/account_id"},
+    }
+    loop fields in parity_sets {
+        direct: to_string_selected(doc, fields) !! panic("direct select")
+        via_tree: to_string(select(doc, fields) !! panic("tree select")) !! panic("render tree select")
+        assert_eq(direct, via_tree)
+    }
+    assert_eq(to_string_selected(nested_org, [String]{"org", "org.roles"}) !! panic("overlap whole array"), "{{\"org\":{{\"roles\":[\"admin\"]}}}}")
+    assert_eq(to_string_selected(Dyn.Int(9), [String]{"a"}) !! panic("scalar root"), "{{}}")
+    if to_string_selected(Dyn.Array([Dyn]{Dyn.Int(1)}), [String]{"0"}) == {
+        .Ok(_) -> panic("root array element projection accepted")
+        .Err(error) -> {
+            assert_eq(error.kind, EncodingErrorKind.Unsupported)
+            assert_eq(error.path, "/")
         }
     }
     excl_dyn: exclude(doc, [String]{"name", "address", "roles"}) !! Dyn.Null

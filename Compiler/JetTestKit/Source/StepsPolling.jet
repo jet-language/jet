@@ -66,29 +66,53 @@ kit_steps_poll: fn(step: KitStep, index: Int, context: KitStepCtx, previous: Kit
     ^state: previous
     ^attempt: step
     attempt.action = ""
+    attempt.duration = 0
     state.replacements = kit_steps_replacements(step.replacements, context, state) ?? return kit_steps_action_error(state, "poll replacement token unavailable")
     ^rules: context.plan.json_normalize.copy()
     loop rule in step.json_normalize { rules.push(rule.copy()) }
     interval: Int.parse(step.instruction) !! return kit_steps_action_error(state, "invalid polling interval")
-    deadline: kit_steps_answer_deadline(context.env, step.duration)
+    ^watched: kit_steps_watch_trees(state.children)
+    limits: kit_steps_wait_limits(step.duration, context.env, true)
+    run_wall_ns: context.env.timeout.ns
+    run_cpu_ns: if context.env.cpu_limit == .Val(limit) { limit.ns } else { 0 }
     started: time.instant()
+    ^attempts_cpu: 0
     ^attempt_context: context
     attempt_context.bless.all = false
     attempt_context.bless.ids = []
     loop {
-        remaining_before: deadline - started.elapsed().ns
-        if remaining_before <= 0 {
-            return KitStepResult{state: state, verdict: kit_expect_verdict("FAIL", "poll deadline exceeded")}
+        waited_before: started.elapsed().ns
+        used_before: attempts_cpu + kit_steps_watch_sample(^watched)
+        overrun_before: kit_steps_deadline_exceeded("poll", limits, used_before, waited_before)
+        if overrun_before != "" {
+            return KitStepResult{state: state, verdict: kit_expect_verdict("FAIL", overrun_before)}
         }
-        policy: kit_steps_policy(step, context.env) ?? return kit_steps_action_error(state, "poll policy unavailable")
-        attempt.duration = if remaining_before < policy.timeout.ns { remaining_before } else { policy.timeout.ns }
+        remaining_wall: limits.wall - waited_before
+        attempt_context.env.timeout = time.duration_ns(if remaining_wall < run_wall_ns { remaining_wall } else { run_wall_ns })
+        remaining_cpu: limits.cpu - used_before
+        tightened_cpu: limits.cpu > 0 && (run_cpu_ns == 0 || remaining_cpu < run_cpu_ns)
+        attempt_context.env.cpu_limit = if tightened_cpu {
+            Val(time.duration_ns(remaining_cpu))
+        } else if run_cpu_ns > 0 {
+            Val(time.duration_ns(run_cpu_ns))
+        } else { None }
         state.json_stdout = None
         state.json_stderr = None
-        invoked: kit_steps_hook_invoke(hooks, attempt, index, context, state)
+        invoked: kit_steps_hook_invoke(hooks, attempt, index, attempt_context, state)
         state = invoked.state.copy()
         if invoked.verdict.status != "PASS" { return invoked }
-        if state.last.timed_out && state.last.limit_hit != "cpu" {
-            return KitStepResult{state: state, verdict: kit_expect_verdict("FAIL", "poll deadline exceeded")}
+        attempts_cpu += state.last.cpu_ns
+        waited_after: started.elapsed().ns
+        used_after: attempts_cpu + kit_steps_watch_sample(^watched)
+        if state.last.timed_out {
+            if state.last.limit_hit != "cpu" && (remaining_wall <= run_wall_ns || waited_after >= limits.wall) {
+                detail: "used {used_after /% 1000000} ms CPU in {waited_after /% 1000000} ms wall"
+                return KitStepResult{state: state, verdict: kit_expect_verdict("FAIL", "poll deadline exceeded: wall-clock guard {limits.wall /% 1000000} ms: {detail}")}
+            }
+            if state.last.limit_hit == "cpu" && (tightened_cpu || (limits.cpu > 0 && used_after >= limits.cpu)) {
+                detail: "used {used_after /% 1000000} ms CPU in {waited_after /% 1000000} ms wall"
+                return KitStepResult{state: state, verdict: kit_expect_verdict("FAIL", "poll deadline exceeded: cpu limit {limits.cpu /% 1000000} ms: {detail}")}
+            }
         }
         failure: kit_steps_failure(attempt, state.last)
         if failure == {
@@ -100,11 +124,8 @@ kit_steps_poll: fn(step: KitStep, index: Int, context: KitStepCtx, previous: Kit
         if rules.len() > 0 && failure == None {
             output: kit_steps_json_normalize(state.last.stdout, "stdout", rules)
             errors: kit_steps_json_normalize(state.last.stderr, "stderr", rules)
-            if output.error != "" {
-                return KitStepResult{state: state.copy(), verdict: kit_expect_verdict("FAIL", output.error)}
-            }
-            if errors.error != "" {
-                return KitStepResult{state: state, verdict: kit_expect_verdict("FAIL", errors.error)}
+            if output.error != "" || errors.error != "" {
+                return KitStepResult{state: state.copy(), verdict: kit_expect_verdict("FAIL", if output.error != "" { output.error } else { errors.error })}
             }
             state.json_stdout = Val(output.text.copy())
             state.json_stderr = Val(errors.text.copy())
@@ -114,10 +135,11 @@ kit_steps_poll: fn(step: KitStep, index: Int, context: KitStepCtx, previous: Kit
             state.last.elapsed_ns = started.elapsed().ns
             return KitStepResult{state: state, verdict: verdict}
         }
-        remaining: deadline - started.elapsed().ns
-        if remaining <= 0 {
-            return KitStepResult{state: state, verdict: kit_expect_verdict("FAIL", "poll deadline exceeded: {verdict.detail}")}
+        overrun: kit_steps_deadline_exceeded("poll", limits, used_after, waited_after)
+        if overrun != "" {
+            return KitStepResult{state: state, verdict: kit_expect_verdict("FAIL", "{overrun}: {verdict.detail}")}
         }
+        remaining: limits.wall - waited_after
         time.sleep(time.duration_ns(if interval < remaining { interval } else { remaining }))
     }
 }

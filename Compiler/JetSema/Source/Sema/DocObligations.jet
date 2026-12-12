@@ -1,0 +1,784 @@
+// Doc-comment obligation check (L0543): where a `///` doc comment on a
+// declaration states a caller value-finishing or must-use obligation in prose
+// without the compiler-checked debt marker (`#Linear` or `#MustUse`), emit a
+// tidy error proposing the ratified spelling. Ordinary doc comments and
+// declarations that already carry the marker stay silent.
+use {
+    jet_foundation.[
+        ASTTables,
+        DOC_COMMENT_PREFIX,
+        Diagnostic,
+        DiagnosticFixApplicability,
+        Func,
+        Item,
+        MARKER_LINEAR,
+        MARKER_MUST_USE,
+        Marker,
+        NameTable,
+        Span,
+        TextEdit,
+        Type,
+        ast_module_is_code,
+        ast_name_text,
+        diagnostic_with_edit_grade,
+        module_is_core,
+    ]
+    jet_lexer.[
+        TOKEN_BANG,
+        TOKEN_BLOCK_COMMENT,
+        TOKEN_DOT,
+        TOKEN_HASH,
+        TOKEN_IDENT,
+        TOKEN_KW_PRIV,
+        TOKEN_LBRACKET,
+        TOKEN_LINE_COMMENT,
+        TOKEN_LPAREN,
+        TOKEN_RBRACKET,
+        TOKEN_RPAREN,
+        TOKEN_SEMI,
+        Token,
+        lex,
+    ]
+}
+
+SemaDocObligationKind: enum {
+    Linear,
+    MustUse,
+}
+
+SemaDocLine: struct {
+    span: Span,
+    text: String,
+}
+
+SemaDocBlock: struct {
+    lines: [SemaDocLine],
+    decl_start: Int,
+}
+
+SemaDocHit: struct {
+    kind: SemaDocObligationKind,
+    span: Span,
+}
+
+SEMA_DOC_FINISH_PARTICIPLES: [String]{
+    "closed",
+    "committed",
+    "finished",
+    "consumed",
+    "released",
+    "disposed",
+    "joined",
+    "detached",
+    "unlocked",
+    "freed",
+    "flushed",
+    "settled",
+    "acked",
+    "acknowledged",
+    "reclaimed",
+    "finalized",
+    "completed",
+    "drained",
+    "cancelled",
+    "canceled",
+}
+
+SEMA_DOC_FINISH_VERBS: [String]{
+    "commit",
+    "rollback",
+    "finish",
+    "close",
+    "release",
+    "join",
+    "detach",
+    "unlock",
+    "dispose",
+    "flush",
+    "settle",
+}
+
+SEMA_DOC_CALLER_FINISH_VERBS: [String]{
+    "consume",
+    "free",
+    "drain",
+    "complete",
+    "ack",
+    "acknowledge",
+    "reclaim",
+    "finalize",
+    "cleanup",
+}
+
+SEMA_DOC_CALLER_SUBJECTS: [String]{
+    "caller",
+    "callers",
+    "user",
+    "users",
+    "you",
+    "consumer",
+    "consumers",
+    "client",
+    "clients",
+    "owner",
+    "owners",
+}
+
+SEMA_DOC_FORBIDDEN_LINEAR_ACTIONS: [String]{
+    "drop",
+    "dropped",
+    "discard",
+    "discarded",
+    "leak",
+    "leaked",
+    "abandon",
+    "abandoned",
+    "forget",
+    "forgotten",
+}
+
+SEMA_DOC_UNFINISHED_STATES: [String]{
+    "open",
+    "unfinished",
+    "unclosed",
+    "unjoined",
+    "unreleased",
+    "unconsumed",
+}
+
+SEMA_DOC_OWED_NOUNS: [String]{
+    "commit",
+    "rollback",
+    "close",
+    "finish",
+    "consume",
+    "release",
+    "dispose",
+    "disposal",
+    "join",
+    "detach",
+    "unlock",
+    "flush",
+    "cleanup",
+    "call",
+    "duty",
+    "job",
+}
+
+SEMA_DOC_RESPONSIBLE_GERUNDS: [String]{
+    "closing",
+    "committing",
+    "finishing",
+    "releasing",
+    "consuming",
+    "disposing",
+    "joining",
+    "unlocking",
+    "freeing",
+    "flushing",
+    "cleaning",
+    "calling",
+}
+
+SEMA_DOC_OBLIGATION_VERBS: [String]{
+    "call",
+    "close",
+    "commit",
+    "rollback",
+    "finish",
+    "consume",
+    "release",
+    "dispose",
+    "join",
+    "detach",
+    "unlock",
+    "free",
+    "flush",
+    "clean",
+}
+
+SEMA_DOC_MUST_USE_PARTICIPLES: [String]{
+    "used",
+    "checked",
+    "handled",
+    "inspected",
+}
+
+SEMA_DOC_MUST_USE_VERBS: [String]{
+    "use",
+    "check",
+    "handle",
+    "inspect",
+}
+
+SEMA_DOC_MUST_USE_OBJECTS: [String]{
+    "the",
+    "this",
+    "its",
+    "returned",
+    "return",
+    "result",
+    "value",
+    "receipt",
+    "token",
+    "status",
+    "handle",
+}
+
+SEMA_DOC_LINEAR_MODIFIERS: [String]{
+    "explicitly",
+    "eventually",
+    "always",
+    "still",
+}
+
+sema_doc_obligations_has_word: fn(words: [String], target: String) -> Bool {
+    loop word in words {
+        if word == target { return true }
+    }
+    false
+}
+
+sema_doc_obligations_is_generated: fn(segments: [SemaSourceSegment], span: Span) -> Bool {
+    loop segment in segments {
+        if segment.generated.start <= span.start && span.end <= segment.generated.end {
+            return segment.origin == SemaSourceOrigin.CompilerGenerated
+        }
+    }
+    false
+}
+
+sema_doc_obligations_has_marker: fn(ast_names: NameTable, markers: [Marker], target: String) -> Bool {
+    loop marker in markers {
+        if !marker.negated && ast_name_text(ast_names, marker.name) == target {
+            return true
+        }
+    }
+    false
+}
+
+sema_doc_obligations_allowed: fn(ast_names: NameTable, tables: ASTTables, markers: [Marker]) -> Bool {
+    loop marker in markers {
+        if sema_lint_allowance_name(ast_names, tables, tables, marker) == Val("Jet.OwesDebtSpelling") {
+            return true
+        }
+    }
+    false
+}
+
+sema_doc_obligations_return_type_name: fn(ty: Type) -> String? {
+    if ty == {
+        .Named(name) -> Val("{name}")
+        .Apply(name, _) -> Val("{name}")
+        .Result(ok, _) -> sema_doc_obligations_return_type_name(ok)
+        .Option(inner) -> sema_doc_obligations_return_type_name(inner)
+        .Int | .Float | .Bool | .String | .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Fn(_, _, _, _, _, _) | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) | .Never -> None
+    }
+}
+
+sema_doc_obligations_is_doc_token: fn(bytes: [U8], token: Token) -> Bool {
+    if token.kind != TOKEN_LINE_COMMENT { return false }
+    at: token.span.start
+    ^slashes: 0
+    loop at + slashes < token.span.end && at + slashes < bytes.len() && bytes[at + slashes] == (U8{47}) {
+        slashes += 1
+    }
+    slashes == 3
+}
+
+sema_doc_obligations_doc_line: fn(bytes: [U8], token: Token) -> SemaDocLine? {
+    if !sema_doc_obligations_is_doc_token(bytes, token) { return None }
+    if token.span.start < 0 || token.span.end > bytes.len() { return None }
+    ^end: token.span.end
+    if end > token.span.start && bytes[end - 1] == (U8{13}) { end -= 1 }
+    ^text_start: token.span.start + 3
+    if text_start < end && bytes[text_start] == (U8{32}) { text_start += 1 }
+    text: if text_start < end { String.from_bytes(bytes[text_start..<end]) !! return None } else { "" }
+    Val(SemaDocLine{span: Span{start: token.span.start, end: end}, text: text})
+}
+
+sema_doc_obligations_newlines: fn(bytes: [U8], start: Int, end: Int) -> Int {
+    ^count: 0
+    loop index in start..<end {
+        if index >= 0 && index < bytes.len() && bytes[index] == (U8{10}) { count += 1 }
+    }
+    count
+}
+
+// Walks up from a declaration's name span past `priv` and any `#Marker` /
+// `#[...]` lines, then collects contiguous `///` doc-comment lines directly
+// above the declaration.
+sema_doc_obligations_attached: fn(bytes: [U8], tokens: [Token], name_span: Span) -> SemaDocBlock {
+    if tokens.len() == 0 || name_span.end <= name_span.start {
+        return SemaDocBlock{lines: [SemaDocLine]{}, decl_start: name_span.start}
+    }
+    ^cursor: tokens.len() - 1
+    loop (index, token) in tokens {
+        if token.span.start >= name_span.start {
+            cursor = index - 1
+            break
+        }
+    }
+    ^decl_start: name_span.start
+    ^below: name_span.start
+    ^found: [Int]{}
+    loop cursor >= 0 {
+        kind: tokens[cursor].kind
+        if kind == TOKEN_LINE_COMMENT || kind == TOKEN_BLOCK_COMMENT {
+            if sema_doc_obligations_newlines(bytes, tokens[cursor].span.end, below) > 1 {
+                break
+            }
+            if sema_doc_obligations_is_doc_token(bytes, tokens[cursor]) {
+                found.push(cursor)
+            }
+            below = tokens[cursor].span.start
+            cursor -= 1
+            skip
+        }
+        if found.len() > 0 { break }
+        if kind == TOKEN_SEMI || kind == TOKEN_KW_PRIV {
+            if kind == TOKEN_KW_PRIV { decl_start = tokens[cursor].span.start }
+            below = tokens[cursor].span.start
+            cursor -= 1
+            skip
+        }
+        ^start: cursor
+        if kind == TOKEN_RBRACKET {
+            ^depth: 0
+            loop start >= 0 {
+                if tokens[start].kind == TOKEN_RBRACKET { depth += 1 }
+                if tokens[start].kind == TOKEN_LBRACKET {
+                    depth -= 1
+                    if depth == 0 { break }
+                }
+                start -= 1
+            }
+            start -= 1
+            if start >= 0 && tokens[start].kind == TOKEN_HASH {
+                decl_start = tokens[start].span.start
+                below = tokens[start].span.start
+                cursor = start - 1
+                skip
+            }
+            break
+        }
+        if kind == TOKEN_RPAREN {
+            ^depth: 0
+            loop start >= 0 {
+                if tokens[start].kind == TOKEN_RPAREN { depth += 1 }
+                if tokens[start].kind == TOKEN_LPAREN {
+                    depth -= 1
+                    if depth == 0 { break }
+                }
+                start -= 1
+            }
+            start -= 1
+            if start < 0 { break }
+            if tokens[start].kind == TOKEN_KW_PRIV {
+                decl_start = tokens[start].span.start
+                below = tokens[start].span.start
+                cursor = start - 1
+                skip
+            }
+        }
+        named: start
+        loop start >= 0 && (tokens[start].kind == TOKEN_IDENT || tokens[start].kind == TOKEN_DOT || tokens[start].kind == TOKEN_BANG) {
+            start -= 1
+        }
+        if start == named || start < 0 || tokens[start].kind != TOKEN_HASH { break }
+        decl_start = tokens[start].span.start
+        below = tokens[start].span.start
+        cursor = start - 1
+    }
+    ^lines: [SemaDocLine]{}
+    ^index: found.len() - 1
+    loop index >= 0 {
+        if sema_doc_obligations_doc_line(bytes, tokens[found[index]]) == .Val(line) {
+            lines.push(line)
+        }
+        index -= 1
+    }
+    SemaDocBlock{lines: lines, decl_start: decl_start}
+}
+
+sema_doc_obligations_mentions_marker: fn(lines: [SemaDocLine]) -> Bool {
+    loop line in lines {
+        lower: line.text.to_lower()
+        if lower.contains("#linear") || lower.contains("#mustuse") {
+            return true
+        }
+    }
+    false
+}
+
+sema_doc_obligations_is_word_byte: fn(byte: U8) -> Bool {
+    code: Int{byte}
+    (code >= 97 && code <= 122) || (code >= 65 && code <= 90) || (code >= 48 && code <= 57) || code == 95
+}
+
+sema_doc_obligations_is_clause_break: fn(byte: U8) -> Bool {
+    code: Int{byte}
+    code == 46 || code == 59 || code == 33 || code == 63 || code == 58
+}
+
+// Splits one doc-comment line into lowercase word clauses separated by sentence
+// punctuation (`.`, `;`, `!`, `?`, `:`), ignoring backticks and apostrophes.
+sema_doc_obligations_clauses: fn(text: String) -> [[String]] {
+    bytes: text.bytes()
+    ^clauses: [[String]]{}
+    ^current: [String]{}
+    ^word: [U8]{}
+    loop byte in bytes {
+        code: Int{byte}
+        if sema_doc_obligations_is_word_byte(byte) {
+            lower: if code >= 65 && code <= 90 { U8{code + 32} } else { byte }
+            word.push(lower)
+            skip
+        }
+        // Keep contractions (`don't`) together as `dont`.
+        if code == 39 && word.len() > 0 { skip }
+        if word.len() > 0 {
+            piece: String.from_bytes(word) !! ""
+            if piece != "" { current.push(piece) }
+            word = [U8]{}
+        }
+        if sema_doc_obligations_is_clause_break(byte) && current.len() > 0 {
+            clauses.push(current)
+            current = [String]{}
+        }
+    }
+    if word.len() > 0 {
+        piece: String.from_bytes(word) !! ""
+        if piece != "" { current.push(piece) }
+    }
+    if current.len() > 0 { clauses.push(current) }
+    clauses
+}
+
+sema_doc_obligations_has_caller_before: fn(words: [String], limit: Int) -> Bool {
+    loop index in 0..<limit {
+        if sema_doc_obligations_has_word(SEMA_DOC_CALLER_SUBJECTS, words[index]) {
+            return true
+        }
+    }
+    false
+}
+
+sema_doc_obligations_match_clause: fn(words: [String]) -> SemaDocObligationKind? {
+    count: words.len()
+    if count < 2 { return None }
+    ^index: 0
+    loop index < count {
+        word: words[index]
+        if word == "owes" && index + 1 < count {
+            next: words[index + 1]
+            if next == "a" && index + 2 < count {
+                after: words[index + 2]
+                if after == "use" { return Val(SemaDocObligationKind.MustUse) }
+                if sema_doc_obligations_has_word(SEMA_DOC_OWED_NOUNS, after) {
+                    return Val(SemaDocObligationKind.Linear)
+                }
+            }
+            if sema_doc_obligations_has_word(SEMA_DOC_OWED_NOUNS, next) {
+                return Val(SemaDocObligationKind.Linear)
+            }
+        }
+        if word == "responsible" && index + 2 < count && words[index + 1] == "for" {
+            if sema_doc_obligations_has_word(SEMA_DOC_RESPONSIBLE_GERUNDS, words[index + 2]) {
+                return Val(SemaDocObligationKind.Linear)
+            }
+        }
+        if (word == "obligated" || word == "obligation") && index + 2 < count && words[index + 1] == "to" {
+            action: words[index + 2]
+            if action == "use" { return Val(SemaDocObligationKind.MustUse) }
+            if sema_doc_obligations_has_word(SEMA_DOC_OBLIGATION_VERBS, action) {
+                return Val(SemaDocObligationKind.Linear)
+            }
+        }
+        if word == "must" && index + 1 < count {
+            ^cursor: index + 1
+            if words[cursor] == "not" {
+                cursor += 1
+                if cursor < count && words[cursor] == "be" { cursor += 1 }
+                if cursor < count {
+                    target: words[cursor]
+                    if target == "ignore" || target == "ignored" {
+                        return Val(SemaDocObligationKind.MustUse)
+                    }
+                    if sema_doc_obligations_has_word(SEMA_DOC_FORBIDDEN_LINEAR_ACTIONS, target) {
+                        return Val(SemaDocObligationKind.Linear)
+                    }
+                    if (target == "leave" || target == "left") && cursor + 1 < count {
+                        ^state_at: cursor + 1
+                        if state_at + 1 < count && (words[state_at] == "it" || words[state_at] == "this" || words[state_at] == "the") {
+                            state_at += 1
+                        }
+                        if state_at < count && sema_doc_obligations_has_word(SEMA_DOC_UNFINISHED_STATES, words[state_at]) {
+                            return Val(SemaDocObligationKind.Linear)
+                        }
+                    }
+                }
+                index += 1
+                skip
+            }
+            loop cursor < count && sema_doc_obligations_has_word(SEMA_DOC_LINEAR_MODIFIERS, words[cursor]) {
+                cursor += 1
+            }
+            if cursor >= count {
+                index += 1
+                skip
+            }
+            if words[cursor] == "be" {
+                cursor += 1
+                loop cursor < count && sema_doc_obligations_has_word(SEMA_DOC_LINEAR_MODIFIERS, words[cursor]) {
+                    cursor += 1
+                }
+                if cursor < count {
+                    participle: words[cursor]
+                    if sema_doc_obligations_has_word(SEMA_DOC_FINISH_PARTICIPLES, participle) {
+                        return Val(SemaDocObligationKind.Linear)
+                    }
+                    if participle == "cleaned" && cursor + 1 < count && words[cursor + 1] == "up" {
+                        return Val(SemaDocObligationKind.Linear)
+                    }
+                    if sema_doc_obligations_has_word(SEMA_DOC_MUST_USE_PARTICIPLES, participle) {
+                        return Val(SemaDocObligationKind.MustUse)
+                    }
+                }
+                index += 1
+                skip
+            }
+            verb: words[cursor]
+            if verb == "call" && cursor + 1 < count {
+                return Val(SemaDocObligationKind.Linear)
+            }
+            if verb == "clean" && cursor + 1 < count && words[cursor + 1] == "up" {
+                return Val(SemaDocObligationKind.Linear)
+            }
+            if sema_doc_obligations_has_word(SEMA_DOC_FINISH_VERBS, verb) {
+                if !(cursor + 1 < count && words[cursor + 1] == "rather") {
+                    return Val(SemaDocObligationKind.Linear)
+                }
+            }
+            if sema_doc_obligations_has_word(SEMA_DOC_CALLER_FINISH_VERBS, verb) {
+                if sema_doc_obligations_has_caller_before(words, index) && !(cursor + 1 < count && words[cursor + 1] == "rather") {
+                    return Val(SemaDocObligationKind.Linear)
+                }
+            }
+            if sema_doc_obligations_has_word(SEMA_DOC_MUST_USE_VERBS, verb) && cursor + 1 < count {
+                if sema_doc_obligations_has_caller_before(words, index) && sema_doc_obligations_has_word(SEMA_DOC_MUST_USE_OBJECTS, words[cursor + 1]) {
+                    return Val(SemaDocObligationKind.MustUse)
+                }
+            }
+        }
+        if (word == "never" || word == "dont") && index + 1 < count {
+            ^cursor: index + 1
+            if words[cursor] == "be" { cursor += 1 }
+            if cursor < count {
+                target: words[cursor]
+                if target == "ignore" || target == "ignored" {
+                    return Val(SemaDocObligationKind.MustUse)
+                }
+                if sema_doc_obligations_has_word(SEMA_DOC_FORBIDDEN_LINEAR_ACTIONS, target) {
+                    return Val(SemaDocObligationKind.Linear)
+                }
+            }
+        }
+        if word == "do" && index + 2 < count && words[index + 1] == "not" {
+            target: words[index + 2]
+            if target == "ignore" {
+                return Val(SemaDocObligationKind.MustUse)
+            }
+            if sema_doc_obligations_has_word(SEMA_DOC_FORBIDDEN_LINEAR_ACTIONS, target) {
+                return Val(SemaDocObligationKind.Linear)
+            }
+        }
+        index += 1
+    }
+    None
+}
+
+sema_doc_obligations_find_hit: fn(lines: [SemaDocLine]) -> SemaDocHit? {
+    if lines.len() == 0 || sema_doc_obligations_mentions_marker(lines) { return None }
+    loop line in lines {
+        loop clause in sema_doc_obligations_clauses(line.text) {
+            if sema_doc_obligations_match_clause(clause) == .Val(kind) {
+                return Val(SemaDocHit{kind: kind, span: line.span})
+            }
+        }
+    }
+    None
+}
+
+sema_doc_obligations_line_start: fn(bytes: [U8], offset: Int) -> Int {
+    ^at: if offset < bytes.len() { offset } else { bytes.len() }
+    loop at > 0 && bytes[at - 1] != (U8{10}) { at -= 1 }
+    at
+}
+
+sema_doc_obligations_indent: fn(bytes: [U8], line_start: Int) -> String {
+    ^end: line_start
+    loop end < bytes.len() && (bytes[end] == (U8{32}) || bytes[end] == (U8{9})) { end += 1 }
+    if end == line_start { return "" }
+    String.from_bytes(bytes[line_start..<end]) !! ""
+}
+
+sema_doc_obligations_emit: fn(bytes: [U8], segments: [SemaSourceSegment], decl_name: String, spelling: String, hit_span: Span, decl_start: Int, diagnostics: ^[Diagnostic]) {
+    if sema_doc_obligations_is_generated(segments, hit_span) { return }
+    what: "Doc comment on `{decl_name}` states a value obligation in prose instead of `{spelling}`"
+    why: "A doc comment cannot stop a caller from dropping or forgetting a value on an early return; `{spelling}` makes the compiler check every path."
+    fix: "Mark `{decl_name}` with `{spelling}` so the compiler enforces this obligation."
+    base: sema_lint("L0543", hit_span, what, why, fix)
+    insert_at: sema_doc_obligations_line_start(bytes, decl_start)
+    indent: sema_doc_obligations_indent(bytes, insert_at)
+    edit: TextEdit{span: Span{start: insert_at, end: insert_at}, new_text: "{indent}{spelling}\n"}
+    diagnostics.push(diagnostic_with_edit_grade(base, edit, DiagnosticFixApplicability.Suggested, DiagnosticFixSafety.NeedsReview))
+}
+
+sema_doc_obligations_check_func: fn(ast_names: NameTable, tables: ASTTables, bytes: [U8], tokens: [Token], segments: [SemaSourceSegment], func: Func, linear_types: [String], must_use_types: [String], diagnostics: ^[Diagnostic]) {
+    if func.compiler_generated || func.definition_module != "" || func.return_type == None { return }
+    if sema_doc_obligations_allowed(ast_names, tables, func.markers) { return }
+    has_must_use: func.is_must_use || sema_doc_obligations_has_marker(ast_names, func.markers, MARKER_MUST_USE)
+    block: sema_doc_obligations_attached(bytes, tokens, func.name_span)
+    hit: sema_doc_obligations_find_hit(block.lines) ?? return
+    ret_name: if func.return_type == .Val(ret) { sema_doc_obligations_return_type_name(ret) } else { None }
+    if hit.kind == {
+        .Linear -> {
+            if has_must_use { return }
+            if ret_name == .Val(type_name) && sema_doc_obligations_has_word(linear_types, type_name) {
+                return
+            }
+            sema_doc_obligations_emit(bytes, segments, ast_name_text(ast_names, func.name), "#MustUse", hit.span, block.decl_start, ^diagnostics)
+        }
+        .MustUse -> {
+            if has_must_use { return }
+            if ret_name == .Val(type_name) && (sema_doc_obligations_has_word(linear_types, type_name) || sema_doc_obligations_has_word(must_use_types, type_name)) {
+                return
+            }
+            sema_doc_obligations_emit(bytes, segments, ast_name_text(ast_names, func.name), "#MustUse", hit.span, block.decl_start, ^diagnostics)
+        }
+    }
+}
+
+sema_doc_obligations_collect_marked_types: fn(ast_names: NameTable, items: [Item], linear_types: ^[String], must_use_types: ^[String]) {
+    loop item in items {
+        if item == {
+            .Struct(definition) -> {
+                if definition.is_linear || sema_doc_obligations_has_marker(ast_names, definition.type_markers, MARKER_LINEAR) {
+                    linear_types.push(ast_name_text(ast_names, definition.name))
+                }
+                if definition.is_must_use || sema_doc_obligations_has_marker(ast_names, definition.type_markers, MARKER_MUST_USE) {
+                    must_use_types.push(ast_name_text(ast_names, definition.name))
+                }
+            }
+            .Enum(definition) -> {
+                if definition.is_linear || sema_doc_obligations_has_marker(ast_names, definition.type_markers, MARKER_LINEAR) {
+                    linear_types.push(ast_name_text(ast_names, definition.name))
+                }
+                if definition.is_must_use || sema_doc_obligations_has_marker(ast_names, definition.type_markers, MARKER_MUST_USE) {
+                    must_use_types.push(ast_name_text(ast_names, definition.name))
+                }
+            }
+            .Module(code_module) -> {
+                if ast_module_is_code(code_module) && code_module.body == .Val(body) {
+                    sema_doc_obligations_collect_marked_types(ast_names, body, ^linear_types, ^must_use_types)
+                }
+            }
+            .Func(_) | .Distinct(_) | .TypeAlias(_) | .UnitFamily(_) | .Trait(_) | .Tag(_) | .EffectDecl(_) | .Impl(_) | .Const(_) | .Test(_) | .ExternRust(_) | .TemplateLoop(_) | .MarkerDecl(_) | .FactDecl(_) -> {}
+        }
+    }
+}
+
+sema_doc_obligations_check_items: fn(ast_names: NameTable, tables: ASTTables, bytes: [U8], tokens: [Token], segments: [SemaSourceSegment], items: [Item], linear_types: [String], must_use_types: [String], diagnostics: ^[Diagnostic]) {
+    loop item in items {
+        if item == {
+            .Struct(definition) -> {
+                if definition.definition_module == "" && definition.marker == None && definition.fact == None && !sema_doc_obligations_allowed(ast_names, tables, definition.type_markers) {
+                    has_linear: definition.is_linear || sema_doc_obligations_has_marker(ast_names, definition.type_markers, MARKER_LINEAR)
+                    has_must_use: definition.is_must_use || sema_doc_obligations_has_marker(ast_names, definition.type_markers, MARKER_MUST_USE)
+                    block: sema_doc_obligations_attached(bytes, tokens, definition.name_span)
+                    if sema_doc_obligations_find_hit(block.lines) == .Val(hit) {
+                        if hit.kind == {
+                            .Linear -> {
+                                if !has_linear {
+                                    sema_doc_obligations_emit(bytes, segments, ast_name_text(ast_names, definition.name), "#Linear", hit.span, block.decl_start, ^diagnostics)
+                                }
+                            }
+                            .MustUse -> {
+                                if !has_linear && !has_must_use {
+                                    sema_doc_obligations_emit(bytes, segments, ast_name_text(ast_names, definition.name), "#MustUse", hit.span, block.decl_start, ^diagnostics)
+                                }
+                            }
+                        }
+                    }
+                }
+                loop method in definition.methods {
+                    sema_doc_obligations_check_func(ast_names, tables, bytes, tokens, segments, method, linear_types, must_use_types, ^diagnostics)
+                }
+                loop implementation in definition.trait_impls {
+                    loop method in implementation.methods {
+                        sema_doc_obligations_check_func(ast_names, tables, bytes, tokens, segments, method, linear_types, must_use_types, ^diagnostics)
+                    }
+                }
+            }
+            .Enum(definition) -> {
+                if !sema_doc_obligations_allowed(ast_names, tables, definition.type_markers) {
+                    has_linear: definition.is_linear || sema_doc_obligations_has_marker(ast_names, definition.type_markers, MARKER_LINEAR)
+                    has_must_use: definition.is_must_use || sema_doc_obligations_has_marker(ast_names, definition.type_markers, MARKER_MUST_USE)
+                    block: sema_doc_obligations_attached(bytes, tokens, definition.name_span)
+                    if sema_doc_obligations_find_hit(block.lines) == .Val(hit) {
+                        if hit.kind == {
+                            .Linear -> {
+                                if !has_linear {
+                                    sema_doc_obligations_emit(bytes, segments, ast_name_text(ast_names, definition.name), "#Linear", hit.span, block.decl_start, ^diagnostics)
+                                }
+                            }
+                            .MustUse -> {
+                                if !has_linear && !has_must_use {
+                                    sema_doc_obligations_emit(bytes, segments, ast_name_text(ast_names, definition.name), "#MustUse", hit.span, block.decl_start, ^diagnostics)
+                                }
+                            }
+                        }
+                    }
+                }
+                loop method in definition.methods {
+                    sema_doc_obligations_check_func(ast_names, tables, bytes, tokens, segments, method, linear_types, must_use_types, ^diagnostics)
+                }
+                loop implementation in definition.trait_impls {
+                    loop method in implementation.methods {
+                        sema_doc_obligations_check_func(ast_names, tables, bytes, tokens, segments, method, linear_types, must_use_types, ^diagnostics)
+                    }
+                }
+            }
+            .Func(func) -> {
+                sema_doc_obligations_check_func(ast_names, tables, bytes, tokens, segments, func, linear_types, must_use_types, ^diagnostics)
+            }
+            .Impl(implementation) -> {
+                loop method in implementation.methods {
+                    sema_doc_obligations_check_func(ast_names, tables, bytes, tokens, segments, method, linear_types, must_use_types, ^diagnostics)
+                }
+            }
+            .Module(code_module) -> {
+                if ast_module_is_code(code_module) && code_module.body == .Val(body) {
+                    sema_doc_obligations_check_items(ast_names, tables, bytes, tokens, segments, body, linear_types, must_use_types, ^diagnostics)
+                }
+            }
+            .Distinct(_) | .TypeAlias(_) | .UnitFamily(_) | .Trait(_) | .Tag(_) | .EffectDecl(_) | .Const(_) | .Test(_) | .ExternRust(_) | .TemplateLoop(_) | .MarkerDecl(_) | .FactDecl(_) -> {}
+        }
+    }
+}
+
+sema_doc_obligations_check_module: fn(environment: SemaScopeEnvironment, program: SemaProgramTables, module_index: Int, module_result: ^SemaGraphModuleResult) {
+    if module_is_core(environment.module_identity) { return }
+    module_row: program.registration_graph.modules[module_index]
+    if !module_row.source.contains(DOC_COMMENT_PREFIX) { return }
+    bytes: module_row.source.bytes()
+    lexed: lex(bytes)
+    ast_names: program.registration_graph.interner.names
+    ^linear_types: [String]{}
+    ^must_use_types: [String]{}
+    sema_doc_obligations_collect_marked_types(ast_names, module_row.program.items, ^linear_types, ^must_use_types)
+    start: module_result.diagnostics.len()
+    sema_doc_obligations_check_items(ast_names, module_row.program.tables, bytes, lexed.tokens, module_row.source_segments, module_row.program.items, linear_types, must_use_types, ^module_result.diagnostics)
+    sema_attach_diagnostic_source_locations(^module_result.diagnostics, start, module_row.source_segments)
+}

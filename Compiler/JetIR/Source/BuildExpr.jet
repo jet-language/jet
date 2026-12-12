@@ -3593,9 +3593,12 @@ ir_core_ptr_step: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, bytes: Bool, arg
 
 // `mem.window(owner, p, n)` (core.mem `__view_from_raw<T, O>`): the View header
 // over the `n` Ts at `p`, as a List window's is ({length, no buffer, first
-// element}), so a read of it is an ordinary View read. Nothing is checked or
-// called here: the Core caller clamps `n`, and `owner` ties the View's life to
-// it in sema only, so it is not evaluated.
+// element}), so a read of it is an ordinary View read. Under the sentry
+// (`p.sentries`), a non-empty window checks `[p, p + n * stride)` as a read
+// first so out-of-bounds, use-after-release, misaligned, and (under the
+// hardened profile) uninitialized or raced raw storage stops before the View
+// is made; `owner` ties the View's life to it in sema only, so it is not
+// evaluated.
 ir_core_view_from_raw: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, args: [Int], type_args: [TypeID], span: Span) -> Int {
     if type_args.len() != 2 || args.len() != 3 {
         return ir_fail_slot(^b, span, "a raw View without its checked element and owner types and arguments")
@@ -3613,13 +3616,28 @@ ir_core_view_from_raw: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, args: [Int]
     word_row: ir_word_row(^m)
     first: ir_temp(m, ^b, word_row)
     ir_emit(^b.f, IROp.Copy, first, pointer, -1, -1, b.line)
-    // A read through the view sees no raw access, so under the hardened
-    // sentry its bytes count as written from here on.
-    if ir_sentry_hardened(p) {
+    if p.sentries {
         element_row: ir_value_type(^m, p, type_args[0]) ?? return ir_type_fail(m, p, ^b, span, type_args[0])
-        width: ir_word_const(^m, ^b, ir_list_stride(m, element_row))
-        bytes: ir_word_op(p, ^m, ^b, IROp.Mul, length, width)
-        ir_sentry_initialize(^m, p, ^b, first, bytes)
+        stride: ir_list_stride(m, element_row)
+        if stride > 0 {
+            zero: ir_word_const(^m, ^b, 0)
+            any: ir_bool_op(p, ^m, ^b, IROp.Lt, zero, length)
+            ir_open_if(^b.f, any, b.line)
+            limit: ir_word_const(^m, ^b, 9223372036854775807 /% stride)
+            fits: ir_bool_op(p, ^m, ^b, IROp.Le, length, limit)
+            bytes: ir_temp(m, ^b, word_row)
+            ir_open_if(^b.f, fits, b.line)
+            width: ir_word_const(^m, ^b, stride)
+            product: ir_word_op(p, ^m, ^b, IROp.Mul, length, width)
+            ir_emit(^b.f, IROp.Copy, bytes, product, -1, -1, b.line)
+            ir_else(^b.f, b.line)
+            overflow: ir_word_const(^m, ^b, -1)
+            ir_emit(^b.f, IROp.Copy, bytes, overflow, -1, -1, b.line)
+            ir_end(^b.f, b.line)
+            checked: ir_sentry_range(^m, p, ^b, first, bytes, element_row, "window", IR_SENTRY_READ, span)
+            ir_emit(^b.f, IROp.Copy, first, checked, -1, -1, b.line)
+            ir_end(^b.f, b.line)
+        }
     }
     view: ir_temp(m, ^b, row)
     ir_emit(^b.f, IROp.StackAddress, view, 24, 8, -1, b.line)

@@ -120,7 +120,7 @@ cli_cmd_image: fn(verification: StoreVerification, theme: Theme, parsed: CLIPars
         theme.error_coded("E1336", "environment image {name} cannot project services", "the environment declares services but the image does not select them; Jet will not silently omit supervised service facts", "add `services: [{quoted.join(", ")}]` to the image, or remove the service from the environment")
         return EXIT_USAGE
     }
-    image_platform: image.target ?? "linux.x64"
+    image_platform: image.target.copy() ?? "linux.x64"
     if image.from_environment {
         loop integration in plan.integrations {
             if integration.validate_target(image_platform) == {
@@ -198,7 +198,7 @@ cli_cmd_image: fn(verification: StoreVerification, theme: Theme, parsed: CLIPars
             ^conflicting_path: "jet/supervise"
             loop file in layer_files {
                 if cli_image_layer_path_conflicts([LayerFile]{file.copy()}, "jet/supervise") {
-                    conflicting_path = file.path
+                    conflicting_path = file.path.copy()
                     break
                 }
             }
@@ -229,30 +229,30 @@ cli_cmd_image: fn(verification: StoreVerification, theme: Theme, parsed: CLIPars
             } else { projection.changed.push("service:{service.name}:ports") }
         }
     }
-    entrypoint: image.entrypoint ?? cli_image_default_entrypoint(image, services.commands.len() > 0)
+    entrypoint: image.entrypoint.copy() ?? cli_image_default_entrypoint(image, services.commands.len() > 0)
     spec: OCIBuildSpec{
         files: layer_files,
         platform: image_platform,
         entrypoint: [String]{entrypoint},
-        env: image.env_vars,
-        expose: image.expose,
+        env: image.env_vars.copy(),
+        expose: image.expose.copy(),
         user: image.user ?? 10001,
-        healthcheck: image.health,
+        healthcheck: image.health.copy(),
     }
     ^layer_paths: [String]{}
-    loop file in spec.files { layer_paths.push(file.path) }
+    loop file in spec.files { layer_paths.push(file.path.copy()) }
     ^env_keys: [String]{}
-    loop env_var in image.env_vars { env_keys.push(env_var.key) }
+    loop env_var in image.env_vars { env_keys.push(env_var.key.copy()) }
     projection_plan: ProjectionPlan{
         source: if image.from_environment { "env:{image.from}" } else { "package:{image.from}" },
-        platform: spec.platform,
-        entrypoint: spec.entrypoint,
+        platform: spec.platform.copy(),
+        entrypoint: spec.entrypoint.copy(),
         user: spec.user,
-        expose: spec.expose,
+        expose: spec.expose.copy(),
         healthcheck: spec.healthcheck != None,
         env_keys: env_keys,
         layer_paths: layer_paths,
-        services: services.names,
+        services: services.names.copy(),
         base: image.base != None,
         lock: if pkg_lock_load(dir) != None { "present" } else { "absent" },
     }
@@ -283,7 +283,7 @@ cli_cmd_image: fn(verification: StoreVerification, theme: Theme, parsed: CLIPars
                     if !parsed.flags.json {
                         theme.detail("published {report.reference} ({report.blobs_uploaded} new blobs, {report.bytes_uploaded} bytes)")
                     }
-                    published = Val(report.reference)
+                    published = Val(report.reference.copy())
                 }
             }
         }
@@ -513,14 +513,14 @@ cli_image_service_commands: fn(plan: EnvPlan, image: ImagePlan, layer_files: [La
     loop service_name in image.services {
         cli_collect_image_service(service_name, plan.dev_services, ^selected, ^names, ^visiting)!
     }
-    order: services_dependency_order(selected) !! return Err(CLIError.InvalidData(err.message))
+    order: services_dependency_order(selected) !! return Err(CLIError.InvalidData(err.message.copy()))
     ^commands: [[String]]{}
     loop index in order {
         service: selected[index]
         if service.ready != None || service.ready_probe != None || service.restart != None || service.shutdown != None || service.data_dir != None || service.watch.len() > 0 || service.before_start.len() > 0 || service.sockets.len() > 0 || services_unknown_field(service) != None {
             return Err(CLIError.InvalidData("service {service.name} declares runtime policy that the OCI supervisor cannot carry"))
         }
-        ^command: services_image_run_command(service) !! return Err(CLIError.InvalidData(err.message))
+        ^command: services_image_run_command(service) !! return Err(CLIError.InvalidData(err.message.copy()))
         loop argument in command {
             if pkg_text_has_control(argument) {
                 return Err(CLIError.InvalidData("service {service.name} has a command argument with a control character"))
@@ -656,7 +656,7 @@ cli_environment_image_files: fn(verification: StoreVerification, theme: Theme, r
         }
         if !cli_hangar_platform_matches(target, entry.envelope.platform) {
             projection.rejected.push("package:{reference}:platform")
-            realized_platform: if entry.envelope.platform == "" { "no declared platform" } else { entry.envelope.platform }
+            realized_platform: if entry.envelope.platform == "" { "no declared platform" } else { entry.envelope.platform.copy() }
             theme.error_coded("E1336", "environment image `{name}` cannot project package `{reference}`", "the verified Hangar output platform is `{realized_platform}`, but the image platform is `{target}`", "realize the environment package for the image target, or choose a matching `target`")
             return [LayerFile]{}
         }
@@ -669,7 +669,7 @@ cli_environment_image_files: fn(verification: StoreVerification, theme: Theme, r
         }
         loop binary in binaries {
             if shell_source == None && (binary.name == "bash" || binary.name == "busybox" || binary.name == "dash" || binary.name == "sh") {
-                shell_source = Val(binary.data)
+                shell_source = Val(binary.data.copy())
             }
             layer_path: "usr/local/bin/{binary.name}"
             ^existing: LayerFile?{None}
@@ -683,7 +683,7 @@ cli_environment_image_files: fn(verification: StoreVerification, theme: Theme, r
                 }
                 skip
             }
-            layer_files.push(LayerFile{path: layer_path, data: binary.data, mode: 493})
+            layer_files.push(LayerFile{path: layer_path, data: binary.data.copy(), mode: 493})
         }
     }
     shell: shell_source ?? {
@@ -795,7 +795,7 @@ cli_read_realized_package_binaries: fn(entry: StoreEntry) -[FS, Env]> [RealizedB
     root: files.canonicalize(entry.bin) !! return Err(CLIError.Other("{err:Debug}"))
     ^names: [String]{}
     listed: files.list_dir(root) !! return Err(CLIError.Other("{err:Debug}"))
-    loop item in listed { names.push(item.name) }
+    loop item in listed { names.push(item.name.copy()) }
     names.sort()
     ^binaries: [RealizedBinary]{}
     loop item_name in names {

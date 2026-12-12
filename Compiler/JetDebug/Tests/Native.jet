@@ -5,7 +5,7 @@ use {
     native_test_process: core.process
     native_test_files: core.files
     native_test_hex: core.encoding.hex
-    jet_debug.[NATIVE_CFI_RETURN, NATIVE_CFI_SAME, NATIVE_CFI_SAVED, NATIVE_DEBUG_CUT_OFF, NATIVE_DEBUG_NOT_KEPT, NATIVE_DEBUG_UNAVAILABLE, NativeAbstract, NativeBlock, NativeBreak, NativeCallArgument, NativeCode, NativeCut, NativeDebugError, NativeEnumerator, NativeFde, NativeFrame, NativeFrames, NativeFunction, NativeImage, NativeInlined, NativeLocal, NativeMember, NativeMemory, NativeSession, NativeStop, NativeStopKind, NativeType, NativeUnwound, NativeVariable, NativeVariableRole, NativeVariants, native_build_id, native_cfi_row, native_debug_backtrace, native_debug_backtrace_count, native_debug_build_argv, native_debug_decimal_text, native_debug_hit_breakpoint, native_debug_int, native_debug_locals_typed, native_debug_precise, native_debug_string, native_debug_unbound, native_frame_locals, native_frames_index, native_function_at, native_inline_chain, native_jet_spelling, native_line_addresses, native_listing_call_line, native_listing_caller]
+    jet_debug.[NATIVE_CFI_RETURN, NATIVE_CFI_SAME, NATIVE_CFI_SAVED, NATIVE_DEBUG_CUT_OFF, NATIVE_DEBUG_NOT_KEPT, NATIVE_DEBUG_UNAVAILABLE, NativeAbstract, NativeBlock, NativeBreak, NativeCallArgument, NativeCode, NativeCut, NativeDebugError, NativeEnumerator, NativeFde, NativeFrame, NativeFrames, NativeFunction, NativeImage, NativeInlined, NativeLocal, NativeMember, NativeMemory, NativeSession, NativeStop, NativeStopKind, NativeType, NativeUnwound, NativeVariable, NativeVariableRole, NativeVariants, native_build_id, native_cfi_row, native_debug_backtrace, native_debug_backtrace_count, native_debug_build_argv, native_debug_decimal_text, native_debug_hit_breakpoint, native_debug_int, native_debug_locals_typed, native_debug_precise, native_debug_string, native_debug_unbound, native_environ_value, native_frame_locals, native_frames_index, native_function_at, native_inline_chain, native_jet_spelling, native_line_addresses, native_listing_call_line, native_listing_caller, native_side_candidates]
     jet_backend.[X64DebugEncoding, X64Jetline, X64JetlineFunction, X64TraceResume, X64_TRACE_RIP, X64_TRACE_RSP, x64_executable_debug_apart, x64_jetline_find, x64_jetline_sleb]
     jet_foundation.[DeepChecks, compiler_threads_single]
 }
@@ -433,7 +433,7 @@ NATIVE_TEST_RING: "Ring: struct {{\n    items: [Int],\n    start: Int,\n    coun
     locals: session.locals() !! panic("locals: {err.detail}")
     ^shown: ""
     loop local in locals {
-        if local.name == "ring" { shown = local.value }
+        if local.name == "ring" { shown = local.value.copy() }
     }
     assert_eq(shown, "Ring{{0: 3, 1: 4, 2: 5}}")
     // The view ran in the program; it goes on where it stopped.
@@ -463,7 +463,7 @@ NATIVE_TEST_LOUD: "use {{\n    process: core.process\n    files: core.files\n}}\
         locals: session.locals() !! panic("locals: {err.detail}")
         ^shown: ""
         loop local in locals {
-            if local.name == "loud" { shown = local.value }
+            if local.name == "loud" { shown = local.value.copy() }
         }
         // The open is refused, so the value shows by its fields.
         assert(shown.contains("7"), shown)
@@ -490,7 +490,7 @@ NATIVE_TEST_SPIN: "use process: core.process\n\nSpin: struct {{\n    count: Int,
     locals: session.locals() !! panic("locals: {err.detail}")
     ^shown: ""
     loop local in locals {
-        if local.name == "spin" { shown = local.value }
+        if local.name == "spin" { shown = local.value.copy() }
     }
     // The view is stopped at the budget and its state put back: the value
     // shows by its fields.
@@ -773,13 +773,13 @@ NATIVE_TEST_REVERSE: "double: fn(x: Int) -> Int {{\n    y: x * 2\n    y\n}}\n\nr
     lines: NATIVE_TEST_REVERSE.split("\n").to_list()
     opened: session.open("prog.jet", lines, [String]{}) !! panic("the session opens at run")
     first: opened ?? panic("the session opens at run")
-    ^stop: first.stop
+    ^stop: first.stop.copy()
     ^shown: ""
     words: [String]{"break 10", "c", "rn", "n", "rs"}
     loop word in words {
         step: session.command(word, stop, "prog.jet", lines) !! panic("{word}: {err.detail}")
-        shown = step.text
-        stop = step.stop
+        shown = step.text.copy()
+        stop = step.stop.copy()
     }
     assert(shown.starts_with("3 |     y        <- here\n"), shown)
     rest: session.command("c", stop, "prog.jet", lines) !! panic("continue: {err.detail}")
@@ -800,11 +800,11 @@ NATIVE_TEST_REVERSE: "double: fn(x: Int) -> Int {{\n    y: x * 2\n    y\n}}\n\nr
     lines: NATIVE_TEST_REVERSE.split("\n").to_list()
     opened: session.open("prog.jet", lines, [String]{}) !! panic("the session opens at run")
     first: opened ?? panic("the session opens at run")
-    ^stop: first.stop
+    ^stop: first.stop.copy()
     words: [String]{"break 10", "c", "c", "c"}
     loop word in words {
         step: session.command(word, stop, "prog.jet", lines) !! panic("{word}: {err.detail}")
-        stop = step.stop
+        stop = step.stop.copy()
     }
     asked: session.command("why total", stop, "prog.jet", lines) !! panic("why: {err.detail}")
     assert(asked.text.starts_with("total = 2, set at prog.jet:10 in run() (task 1)\n  before: 0\n  #0  run()  at prog.jet:10\n"), asked.text)
@@ -1317,3 +1317,76 @@ NATIVE_TEST_NESTED: "use process: core.process\n\nsquare: fn(i: Int) -> Int {{ i
         native_test_files.remove_all(root) !! panic("scratch cleanup: {err:Debug}")
     }
 }
+
+// `bt -N` and `bt outer N` select the outermost N frames with their real
+// backtrace indices and report how many inner frames precede them.
+#Test("a_backtrace_outer_selector_shows_the_outermost_frames") {
+    frames: [NativeFrame]{
+        NativeFrame{function: "inner", file: "calls.jet", line: 2, inlined: false},
+        NativeFrame{function: "middle", file: "calls.jet", line: 7, inlined: false},
+        NativeFrame{function: "outer", file: "calls.jet", line: 12, inlined: false},
+        NativeFrame{function: "run", file: "calls.jet", line: 17, inlined: false},
+    }
+    assert_eq(native_debug_backtrace(frames, count: Val(-2)), "(2 inner frames; `bt` shows them all)\n#2  outer()  at calls.jet:12\n#3  run()  at calls.jet:17\n")
+    assert_eq(native_debug_backtrace(frames, count: Val(-3)), "(1 inner frame; `bt` shows them all)\n#1  middle()  at calls.jet:7\n#2  outer()  at calls.jet:12\n#3  run()  at calls.jet:17\n")
+    assert_eq(native_debug_backtrace(frames, count: Val(-4)), native_debug_backtrace(frames))
+    assert_eq(native_debug_backtrace(frames, count: Val(-10)), native_debug_backtrace(frames))
+    assert_eq(native_debug_backtrace_count("-2"), Val(-2))
+    assert_eq(native_debug_backtrace_count("outer 2"), Val(-2))
+    assert_eq(native_debug_backtrace_count("outer  3"), Val(-3))
+    assert_eq(native_debug_backtrace_count("0"), Val(0))
+    assert_eq(native_debug_backtrace_count("-0"), Val(0))
+    assert_eq(native_debug_backtrace_count("outer"), Val(0))
+    assert_eq(native_debug_backtrace_count("outer 0"), Val(0))
+    assert_eq(native_debug_backtrace_count("outer -2"), Val(0))
+    assert_eq(native_debug_backtrace_count("outer two"), Val(0))
+}
+
+// Unwinding reaches every frame past 256 by sliding the stack read window,
+// and `bt -N` / `bt outer N` show the outermost callers with their indices.
+NATIVE_TEST_DEEP_STACK: "dive: fn(n: Int) -> Int {{\n    if n == 0 {{\n        return 0\n    }}\n    1 + dive(n - 1)\n}}\n\nstarter: fn() -> Int {{\n    dive(320)\n}}\n\nrun: fn() {{\n    print(\"{{starter()}}\")\n}}\n"
+
+#Test("a_deep_backtrace_unwinds_past_256_frames_and_reaches_outermost_callers") {
+    scratch: native_test_files.temp_dir("jet-debug-deep") !! panic("scratch: {err:Debug}")
+    root: scratch.path
+    ^session: native_test_session(root, NATIVE_TEST_DEEP_STACK, [String]{"-O0"})
+    lines: NATIVE_TEST_DEEP_STACK.split("\n").to_list()
+    stop: session.run_to([NativeBreak]{{file: "prog.jet", line: 3}}, "prog.jet", lines, [String]{}) !! panic("run_to: {err.detail}")
+    frames: session.backtrace() !! panic("backtrace: {err.detail}")
+    assert(frames.len() > 320, "expected >320 frames, got {frames.len()}")
+    outer_neg: session.command("bt -3", stop.stop, "prog.jet", lines) !! panic("bt -3: {err.detail}")
+    assert(outer_neg.text.contains("inner frames; `bt` shows them all)"), outer_neg.text)
+    assert(outer_neg.text.contains("starter()  at prog.jet:9\n"), outer_neg.text)
+    assert(outer_neg.text.contains("run()  at prog.jet:13\n"), outer_neg.text)
+    outer_word: session.command("bt outer 3", stop.stop, "prog.jet", lines) !! panic("bt outer 3: {err.detail}")
+    assert_eq(outer_word.text, outer_neg.text)
+    session.close()
+    native_test_files.remove_all(root) !! panic("scratch cleanup: {err:Debug}")
+}
+
+// Side-file lookup probes beside the image, build-id stores above the image
+// and the working directory (deduplicated), and the user XDG symbol store.
+#Test("side_file_candidates_probe_cwd_ancestors_and_user_symbol_store") {
+    id: [U8]{U8{0xab}, U8{0xcd}, U8{0xef}}
+    places: native_side_candidates("/opt/tools/jet", "jet.debug", id, "/work/repo/sub", "/home/ada/.local/share")
+    assert_eq(places[0], "/opt/tools/jet.debug")
+    assert(places.contains("/opt/tools/.jet/symbols/.build-id/ab/cdef.debug"), "{places:Debug}")
+    assert(places.contains("/work/repo/.jet/symbols/.build-id/ab/cdef.debug"), "{places:Debug}")
+    assert(places.contains("/work/repo/sub/.jet/symbols/.build-id/ab/cdef.debug"), "{places:Debug}")
+    assert_eq(places[places.len() - 1], "/home/ada/.local/share/jet/symbols/.build-id/ab/cdef.debug")
+    // Duplicate ancestors (shared root) appear once.
+    ^root_hits: 0
+    loop place in places {
+        if place == "/.jet/symbols/.build-id/ab/cdef.debug" { root_hits += 1 }
+    }
+    assert_eq(root_hits, 1)
+    // Empty build id probes only beside the image.
+    assert_eq(native_side_candidates("/opt/tools/jet", "jet.debug", [U8]{}, "/work/repo", "/home/ada/.local/share"), [String]{"/opt/tools/jet.debug"})
+    // Environment parsing reads NUL-separated KEY=VALUE entries cleanly.
+    raw: "HOME=/home/ada\u{0}XDG_DATA_HOME=/tmp/xdg\u{0}EMPTY=\u{0}".bytes()
+    assert_eq(native_environ_value(raw, "XDG_DATA_HOME"), "/tmp/xdg")
+    assert_eq(native_environ_value(raw, "HOME"), "/home/ada")
+    assert_eq(native_environ_value(raw, "EMPTY"), "")
+    assert_eq(native_environ_value(raw, "MISSING"), "")
+}
+

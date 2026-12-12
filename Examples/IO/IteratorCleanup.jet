@@ -1,0 +1,178 @@
+// Owned and borrowed items from I/O and network iterators clean up cleanly at
+// every stop boundary (natural end, early break, consumer failure, and task
+// cancellation), partial reads keep unread remainder, and nonblocking channel
+// readiness keeps temporary Empty distinct from Closed and Canceled.
+package: {
+    name: "iterator_cleanup"
+    authority: { allow: [FS, FS.Add, FS.Read, FS.Replace, IO, Net, Time] }
+}
+
+use {
+    core.net.[TCPListener]
+    files: core.files
+    net: core.net
+    time: core.time
+}
+
+#Error
+ConsumerStop: struct {
+    line: String,
+}
+
+consume_file_until_error: fn(path: String) -[FS.Read]> Int ConsumerStop! {
+    reader: files.open(path) !! panic("open fail path")
+    ^seen: 0
+    loop line in reader.lines() {
+        seen += 1
+        if line == "stop" { return Err(ConsumerStop{line: line}) }
+    }
+    Ok(seen)
+}
+
+wait_accept_cancel: fn(listener: TCPListener, ready: Sender<Int>) -[Net, Time.Wait]> Bool {
+    ^inc: listener.incoming()
+    ready.send(1) !! panic("ready send")
+    inc.next() == None
+}
+
+wait_channel_cancel: fn(rx: Receiver<Int>, ready: Sender<Int>) -[Time.Wait]> Int {
+    ready.send(1) !! panic("chan ready send")
+    rx.receive() !! -1
+}
+
+run: fn() {
+    scratch: files.temp_dir("iterator-cleanup") !! panic("temp dir")
+    file_path: files.join(scratch.path, "lines.txt")
+    files.write(file_path, "one\nstop\nthree\n") !! panic("write lines")
+
+    // 1. Owned I/O iterator: natural end.
+    r_end: files.open(file_path) !! panic("open end")
+    ^all_lines: [String]{}
+    loop line in r_end.lines() { all_lines.push(line) }
+    print("io.natural_end={all_lines.join(",")}")
+
+    // 2. Owned I/O iterator: early break releases handle cleanly.
+    r_break: files.open(file_path) !! panic("open break")
+    ^first_only: ""
+    loop line in r_break.lines() {
+        first_only = line
+        break
+    }
+    files.write(file_path, "one\nstop\nthree\n") !! panic("reopen after break")
+    print("io.early_break={first_only} reopen=ok")
+
+    // 3. Owned I/O iterator: consumer error unwinds and releases handle.
+    err_label: if consume_file_until_error(file_path) == {
+        .Ok(n) -> "ok:{n}"
+        .Err(stop) -> "err:{stop.line}"
+    }
+    files.write(file_path, "alpha\nbeta\ngamma\n") !! panic("reopen after error")
+    print("io.consumer_error={err_label} reopen=ok")
+
+    // 4. Owned Directory.entries iterator: early break closes directory cursor.
+    files.write(files.join(scratch.path, "a.txt"), "a") !! panic("write a")
+    files.write(files.join(scratch.path, "b.txt"), "b") !! panic("write b")
+    dir_handle: files.open_directory(scratch.path) !! panic("open dir")
+    ^dir_taken: 0
+    loop entry in dir_handle.entries() {
+        _: entry !! panic("dir entry")
+        dir_taken += 1
+        break
+    }
+    print("io.dir_break_taken={dir_taken}")
+
+    // 5. Borrowed adapter drop leaves owner intact; partial read keeps unread remainder.
+    items: [10, 20, 30]
+    ^mapped_first: 0
+    loop scaled in items.lazy().map(fn(n: Int) { n * 2 }) {
+        mapped_first = scaled
+        break
+    }
+    print("borrowed.adapter_first={mapped_first} owner_len={items.len()} last={items[2]}")
+
+    ^partial: files.open(file_path) !! panic("open partial")
+    head_line: partial.read_line() !! panic("partial read_line")
+    rem_bytes: partial.read(5) !! panic("partial read remainder")
+    rem_text: String.from_bytes(rem_bytes) !! panic("remainder utf8")
+    print("io.partial_head={head_line ?? ""} remainder={rem_text.trim()}")
+
+    // 6. Network iterator: owned accepted TCPStream closes on break so peer sees EOF.
+    listener: net.tcp_listen("127.0.0.1:0") !! panic("tcp listen")
+    addr: listener.local_addr() !! panic("tcp addr")
+    ^client: net.tcp_connect(addr) !! panic("tcp connect")
+    client.write("hi") !! panic("client write")
+    ^heard: ""
+    loop conn in listener.incoming(deadline: 1s) {
+        ^server: conn !! panic("accept")
+        heard = server.read(2) !! panic("server read")
+        break
+    }
+    peer_eof: client.read(16) !! panic("client eof read")
+    client.close()
+    print("net.accept_break={heard} peer_eof_empty={peer_eof == ""}")
+
+    // 7. Network iterator: task cancellation ends cleanly.
+    ^net_canceled: false
+    loop _ in 0..<16 {
+        cancel_listener: net.tcp_listen("127.0.0.1:0") !! panic("cancel listen")
+        { sender: rtx, receiver: rrx }: channel<Int>(capacity: 1)
+        worker: task wait_accept_cancel(cancel_listener, rtx)
+        _: rrx.receive() !! panic("net cancel ready")
+        time.sleep(20ms)
+        worker.cancel()
+        if worker.join() == {
+            .Ok(ended) -> {
+                net_canceled = ended
+                break
+            }
+            .Err(failure) -> {
+                if failure == TaskFailure.Canceled {
+                    net_canceled = true
+                    break
+                }
+                panic("unexpected net cancel failure: {failure}")
+            }
+        }
+    }
+    print("net.accept_cancel={net_canceled}")
+
+    // 8. Channel readiness: nonblocking drain stops at Empty without closing receiver,
+    //    later sends remain readable, and Closed / Canceled stay distinct from Empty.
+    { sender: tx, receiver: rx }: channel<Int>(capacity: 4)
+    tx.send(10) !! panic("send 10")
+    tx.send(20) !! panic("send 20")
+    ^drained: [String]{}
+    loop {
+        item: rx.try_receive() ?? break
+        drained.push("{item}")
+    }
+    empty_ready: rx.is_ready()
+    empty_try: rx.try_receive() == None
+
+    // Receiver stayed open: a later send arrives cleanly.
+    tx.send(30) !! panic("send 30")
+    later_ready: rx.is_ready()
+    later_item: rx.try_receive() ?? -1
+
+    // Closing the sender yields Closed, distinct from temporary Empty.
+    tx.close()
+    closed_after: if rx.receive() == {
+        .Ok(_) -> false
+        .Err(_) -> true
+    }
+    print("chan.drain={drained.join(",")} empty_ready={empty_ready} empty_none={empty_try} later_ready={later_ready} later={later_item} closed={closed_after}")
+
+    // Cancellation while waiting on an open channel stays distinct from Empty and Closed.
+    { sender: open_tx, receiver: open_rx }: channel<Int>(capacity: 1)
+    { sender: cr_tx, receiver: cr_rx }: channel<Int>(capacity: 1)
+    chan_worker: task wait_channel_cancel(open_rx, cr_tx)
+    _: cr_rx.receive() !! panic("chan ready")
+    time.sleep(10ms)
+    chan_worker.cancel()
+    chan_canceled: if chan_worker.join() == {
+        .Ok(_) -> false
+        .Err(failure) -> failure == TaskFailure.Canceled
+    }
+    open_tx.close()
+    print("chan.canceled={chan_canceled}")
+}

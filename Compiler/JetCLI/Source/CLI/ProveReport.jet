@@ -27,14 +27,17 @@ use {
         EvidenceKind,
         EvidenceOutcome,
         EvidenceRecord,
-        EVIDENCE_BUILD_REVISION_ENV,
-        EVIDENCE_PROFILE_ENV,
-        EVIDENCE_REPORT_ENV,
-        EVIDENCE_REPORT_ID_ENV,
-        EVIDENCE_REVISION_ENV,
-        EVIDENCE_SOURCE_REVISION_ENV,
-        EVIDENCE_TARGET_ENV,
-        EVIDENCE_TOOLCHAIN_ENV,
+        EVIDENCE_BUILD_REVISION_KEY,
+        EVIDENCE_PROFILE_KEY,
+        EVIDENCE_REPORT_KEY,
+        EVIDENCE_REPORT_ID_KEY,
+        EVIDENCE_REVISION_KEY,
+        EVIDENCE_SOURCE_REVISION_KEY,
+        EVIDENCE_TARGET_KEY,
+        EVIDENCE_TOOLCHAIN_KEY,
+        HANDOFF_FLAG,
+        HandoffEntry,
+        handoff_encode,
         DIAGNOSTIC_ERROR,
         canonical_json_bytes,
         ast_expr_span,
@@ -955,28 +958,32 @@ jet_cli_prove_tests: fn(identity: JetCLIProveIdentity, members: [JetCLIProveMemb
         scratch: cli_files.temp_dir("jet-prove") !! return Err(jet_cli_prove_evidence_refusal("couldn't create a test producer directory: {jet_cli_io_error_text(err)}"))
         report_path: jet_cli_rooted_join(scratch.path, "evidence.bin")
         short: String.from_bytes(entry.sha256.bytes().slice(0, 16)) !! entry.sha256.copy()
-        argv: [String]{cli_sys.executable(), "test", jet_cli_prove_test_target(members, group), "--serial", "--show-default"}
+        ^handoff: [HandoffEntry]{
+            HandoffEntry{key: EVIDENCE_REPORT_KEY, value: "{report_path}"},
+            HandoffEntry{key: EVIDENCE_REPORT_ID_KEY, value: "prove:{short}"},
+            HandoffEntry{key: EVIDENCE_TOOLCHAIN_KEY, value: JET_VERSION},
+            HandoffEntry{key: EVIDENCE_TARGET_KEY, value: jet_cli_prove_triple()},
+            HandoffEntry{key: EVIDENCE_PROFILE_KEY, value: "{identity.profile}"},
+            HandoffEntry{key: EVIDENCE_SOURCE_REVISION_KEY, value: "{identity.source_digest}"},
+            HandoffEntry{key: EVIDENCE_BUILD_REVISION_KEY, value: "{identity.build_digest}"},
+            HandoffEntry{key: EVIDENCE_REVISION_KEY, value: "{identity.mir_hash}"},
+        }
+        if time_ms == .Val(ms) { handoff.push(HandoffEntry{key: JET_CLI_REPLAY_TIME_KEY, value: "{ms}"}) }
+        if journal.capture != "" {
+            handoff.push(HandoffEntry{key: JET_CLI_REPLAY_CAPTURE_KEY, value: "{journal.capture}"})
+        }
+        if journal.records != "" {
+            handoff.push(HandoffEntry{key: JET_CLI_REPLAY_RECORDS_KEY, value: "{journal.records}"})
+            handoff.push(HandoffEntry{key: JET_CLI_REPLAY_TRACE_KEY, value: "{journal.trace}"})
+        }
+        argv: [String]{cli_sys.executable(), HANDOFF_FLAG, handoff_encode(handoff), "test", jet_cli_prove_test_target(members, group), "--serial", "--show-default"}
         ^spec: cli_process.cmd(argv)
-            .env(EVIDENCE_REPORT_ENV, report_path)
-            .env(EVIDENCE_REPORT_ID_ENV, "prove:{short}")
-            .env(EVIDENCE_TOOLCHAIN_ENV, JET_VERSION)
-            .env(EVIDENCE_TARGET_ENV, jet_cli_prove_triple())
-            .env(EVIDENCE_PROFILE_ENV, identity.profile)
-            .env(EVIDENCE_SOURCE_REVISION_ENV, identity.source_digest)
-            .env(EVIDENCE_BUILD_REVISION_ENV, identity.build_digest)
-            .env(EVIDENCE_REVISION_ENV, identity.mir_hash)
             .timeout(120s)
             .output_limit(67108864)
         if requested == None { spec = spec.env(ENV_JET_PROP_SEED, "{seed}") }
-        if time_ms == .Val(ms) { spec = spec.env(JET_CLI_REPLAY_TIME_ENV, "{ms}") }
         // A capture hands the terminal to the tests, so a stdin read gets
         // what the user types and the journal records it.
-        if journal.capture != "" {
-            spec = spec.env(JET_CLI_REPLAY_CAPTURE_ENV, journal.capture).stdin(.Inherit)
-        }
-        if journal.records != "" {
-            spec = spec.env(JET_CLI_REPLAY_RECORDS_ENV, journal.records).env(JET_CLI_REPLAY_TRACE_ENV, journal.trace)
-        }
+        if journal.capture != "" { spec = spec.stdin(.Inherit) }
         receipt: spec.run() !! {
             items.push(^^unavailable)
             skip

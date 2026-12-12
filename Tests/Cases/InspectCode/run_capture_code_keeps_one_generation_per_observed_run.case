@@ -11,34 +11,34 @@ write: main.jet = "run: fn() {\n    print(\"CAPTURED_PROGRAM_OUTPUT\")\n}\n"
 step plain: jet run main.jet
 env: NO_COLOR=1
 exit: 0
-stdout: ~ "CAPTURED_PROGRAM_OUTPUT"
-stderr: !~ "captured code"
+stdout: ~ "CAPTURED_PROGRAM_OUTPUT" # program stdout includes trailing newline
+stderr: !~ "captured code" # plain run never emits capture receipt
 file: .jet/code absent
 
 step refused: jet run --capture-code main.jet
 env: NO_COLOR=1
 exit: 2
-stderr: ~ "`--capture-code` needs `--observe`"
-stdout: !~ "CAPTURED_PROGRAM_OUTPUT"
+stderr: ~ "`--capture-code` needs `--observe`" # diagnostic includes full help text
+stdout: !~ "CAPTURED_PROGRAM_OUTPUT" # refused invocation never executes entry
 
 step observed: jet run --observe --capture-code main.jet
 env: NO_COLOR=1
 exit: 0
-stdout: ~ "CAPTURED_PROGRAM_OUTPUT"
-stdout: !~ "captured code"
-stderr: ~ "jet: captured code of run r"
-stderr: ~ " generation 1: "
-stderr: ~ "of the final linked image, sha256:"
-stderr: ~ "in .jet/code/"
-stderr: ~ "nothing is uploaded, and the oldest captures are evicted first past JET_RECORD_BUDGET_BYTES"
+stdout: ~ "CAPTURED_PROGRAM_OUTPUT" # program stdout includes trailing newline
+stdout: !~ "captured code" # capture receipt stays on stderr, not program stdout
+stderr: ~ "jet: captured code of run r" # receipt includes generated run id
+stderr: ~ " generation 1: " # receipt includes generation number and byte size
+stderr: ~ "of the final linked image, sha256:" # receipt includes artifact sha256 digest
+stderr: ~ "in .jet/code/" # receipt includes capture path with digest
+stderr: ~ "nothing is uploaded, and the oldest captures are evicted first past JET_RECORD_BUDGET_BYTES" # receipt discloses local storage and eviction policy
 capture: run = text stderr.after_first("captured code of run ").split(" ", 0)
-file: .jet/records/code-generations.jsonl ~ "\"status\":\"captured\""
-file: .jet/records/index.jsonl ~ "\"kind\":\"code\""
+file: .jet/records/code-generations.jsonl ~ "\"status\":\"captured\"" # jsonl ledger records full generation metadata
+file: .jet/records/index.jsonl ~ "\"kind\":\"code\"" # record index contains additional build/run rows
 
 step generations: jet inspect code --run {cap:run} --json
 env: NO_COLOR=1
 exit: 0
-json: stdout doc $ valid
+json: stdout doc $ valid # generation list JSON includes dynamic run id and digests
 json: stdout doc $.records[0].status = "available"
 json: stdout doc $.records[0].stage = "captured-code-generation"
 json: stdout doc $.records[0].identity.run = "{cap:run}"
@@ -47,25 +47,25 @@ json: stdout doc $.records[0].identity.generation = 1
 step generation: jet inspect code --run {cap:run} --generation 1 --json
 env: NO_COLOR=1
 exit: 0
-json: stdout doc $ valid
+json: stdout doc $ valid # disassembly JSON includes machine addresses and bytes
 json: stdout doc $.records[0].status = "available"
 json: stdout doc $.records[0].stage = "captured-code-generation"
 json: stdout doc $.records[0].identity.source = "main.jet"
-stdout: ~ "\"mapping\":\"standalone\""
+stdout: ~ "\"mapping\":\"standalone\"" # disassembly JSON includes standalone range entries
 
 step tight: jet run --observe --capture-code main.jet
 env: NO_COLOR=1
 env: JET_RECORD_BUDGET_BYTES=1024
 exit: 0
-stdout: ~ "CAPTURED_PROGRAM_OUTPUT"
-stderr: ~ "jet: code capture exhausted-budget for run r"
-stderr: ~ "JET_RECORD_BUDGET_BYTES allows 1024; nothing was kept"
+stdout: ~ "CAPTURED_PROGRAM_OUTPUT" # program output is unaffected by capture budget exhaustion
+stderr: ~ "jet: code capture exhausted-budget for run r" # notice includes generated run id
+stderr: ~ "JET_RECORD_BUDGET_BYTES allows 1024; nothing was kept" # notice includes required size and budget limit
 capture: tight = text stderr.after_first("exhausted-budget for run ").split(" ", 0)
 
 step tight_record: jet inspect code --run {cap:tight} --generation 1 --json
 env: NO_COLOR=1
 exit: 1
-json: stdout doc $ valid
+json: stdout doc $ valid # tombstone JSON includes dynamic run id and required byte count
 json: stdout doc $.records[0].status = "exhausted-budget"
 json: stdout doc $.records[0].limit = 1024
-stdout: ~ "\"required\":"
+stdout: ~ "\"required\":" # required byte count depends on linked binary size

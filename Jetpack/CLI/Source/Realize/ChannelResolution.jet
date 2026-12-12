@@ -31,24 +31,24 @@ cli_channel_sources: fn(table: SourceTable) -> [ChannelSource] {
     loop decl in table.declarations() {
         split: pkg_split_channel_ref(decl.upstream)
         policy: table.channel_policy(decl.name)
-        raw: table.source_ref(decl.name) ?? split.base
+        raw: table.source_ref(decl.name) ?? split.base.copy()
         ^nix_channel: cli_nixpkgs_channel(raw)
         if nix_channel == None { nix_channel = cli_nixpkgs_channel(split.base) }
-        ^tracked: split.channel
+        ^tracked: split.channel.copy()
         if tracked == None && (policy.moves() || nix_channel != None) {
             tracked = Val(ChannelRef.Latest)
         }
         channel_value: tracked ?? skip
         base: if {
-            policy.moves() -> split.base.split_once(REF_CHANNEL_MARKER)?.before ?? split.base
+            policy.moves() -> split.base.split_once(REF_CHANNEL_MARKER)?.before ?? split.base.copy()
             nix_channel != None -> "github:NixOS/nixpkgs"
-            else -> split.base
+            else -> split.base.copy()
         }
         pinned: policy == ChannelPolicy.Pinned
         lock_channel: if pinned { nix_channel ?? channel_value.as_str() } else { channel_value.as_str() }
         sources.push(
             ChannelSource{
-                name: decl.name,
+                name: decl.name.copy(),
                 base: base,
                 channel: channel_value,
                 policy: policy,
@@ -65,7 +65,7 @@ cli_channel_sources: fn(table: SourceTable) -> [ChannelSource] {
 cli_channel_provider_target: fn(raw: String) -> String? {
     reference: ProviderRef.classify(raw) !! return None
     if reference.provider == {
-        .Github | .Nixpkgs -> Val(reference.target)
+        .Github | .Nixpkgs -> Val(reference.target.copy())
         .Jetpack | .Path | .Cran | .LuaRocks | .RubyGems | .Cpan | .Packagist | .JetRegistry | .Npm | .Cargo | .PyPI | .SwiftPM | .Maven | .NuGet | .Conan | .Vcpkg | .Homebrew | .Binary | .Releases | .Named(_) -> None
     }
 }
@@ -109,7 +109,7 @@ cli_apply_locked_channels: fn(theme: Theme, project_dir: String, table: ^SourceT
                         .None -> true
                     }
                     if changed {
-                        record: LockedSourceChannel{name: source.name, channel: source.lock_channel, exact: exact}
+                        record: LockedSourceChannel{name: source.name.copy(), channel: source.lock_channel.copy(), exact: exact}
                         if pkg_lock_record_source_channel(project_dir, record) == .Err(error) {
                             theme.error_coded("E1224", "couldn't write source channel `{source.name}` to the lock", error.message(), "fix the project lock permissions and run the command again")
                             return Err(CLIError.Reported(EXIT_USAGE))
@@ -150,11 +150,11 @@ cli_report_unlocked_channel: fn(theme: Theme, name: String, channel_value: Strin
 // per command). Offline and CI runs never resolve over the network.
 cli_resolve_source_channel: fn(source: ChannelSource, flags: CLIFlags) -[FS, Env, Exec, Net, Time, Time.Wait]> String ProviderError! {
     if cli_resolve_channel_from_fixture(source, flags) == .Val(exact) { return Ok(exact) }
-    if source.nix_channel == .Val(channel) {
+    if source.nix_channel == .Val(nix_channel) {
         if flags.local_nix_catalog == .Val(catalog) {
             system: provider_host_nix_system() ?? return Err(ProviderError.Channel("the host system is not supported by the local nixpkgs catalog"))
             client: NixIndexClient.from_local_catalog(catalog, flags.offline) !! return Err(ProviderError.NixIndex(err))
-            revision: client.local_channel_revision(channel, system) !! return Err(ProviderError.NixIndex(err))
+            revision: client.local_channel_revision(nix_channel, system) !! return Err(ProviderError.NixIndex(err))
             return Ok("github:NixOS/nixpkgs{REF_CHANNEL_MARKER}{revision}")
         }
     }
@@ -239,9 +239,9 @@ cli_resolve_channel_from_git: fn(source: ChannelSource) -[Env, Exec, Time.Wait]>
         return Err(ProviderError.Channel("`{source.base}` is not a GitHub repo source"))
     }
     url: "https://github.com/{owner}/{repo}.git"
-    if source.nix_channel == .Val(channel) {
-        out: cli_git_ls_remote(url, "refs/heads/{channel}")!
-        rev: cli_first_word(out) ?? return Err(ProviderError.Channel("no `{channel}` head found"))
+    if source.nix_channel == .Val(nix_channel) {
+        out: cli_git_ls_remote(url, "refs/heads/{nix_channel}")!
+        rev: cli_first_word(out) ?? return Err(ProviderError.Channel("no `{nix_channel}` head found"))
         return Ok("github:NixOS/nixpkgs#{rev}")
     }
     if source.channel == {
@@ -279,7 +279,7 @@ cli_git_ls_remote: fn(url: String, pattern: String) -[Env, Exec, Time.Wait]> Str
         reason: if lines.len() == 0 { "git ls-remote failed" } else { lines[lines.len() - 1].copy() }
         return Err(ProviderError.Channel(reason))
     }
-    Ok(receipt.output)
+    Ok(receipt.output.copy())
 }
 
 // `jetpack <command>` is a network-class command; refuse it under --offline.

@@ -22,6 +22,7 @@ use {
     scope_reads.[scope_roots, scope_has_parent, scope_part_name, scope_input_error, scope_target, scope_bytes_at, scope_stat_at, scope_list_at]
     process_rt: jet.runtime.process
     path_syntax: __core_files_syntax_path
+    core.prelude.[Transient]
 }
 
 // The units under `Core/Files/Runtime/` implement this module and stay
@@ -2029,7 +2030,7 @@ keep_open_spec: fn(spec: ^^ProcessSpec, handle: ^^Directory | FileLock | FileRea
         close(original)
         ^names: [String]{}
         entries: twin.list() !! panic("list through the duplicate")
-        loop entry in entries { names.push(entry.name) }
+        loop entry in entries { names.push(entry.name.copy()) }
         assert(names == [String]{"held.txt"})
         close(twin)
         remove_all(root) !! panic("cleanup")
@@ -5607,8 +5608,8 @@ scoped_list: fn(file_scope: FileScope, path: String) -[FS.Read]> [DirectoryEntry
     assert_eq(here.read_bytes(join(root, "inner/note.txt")) !! panic("bytes inside the root"), "scoped".bytes())
     assert((here.stat(join(root, "inner/note.txt")) !! panic("stat inside the root")).is_file)
     assert((here.stat(join(root, "link.txt")) !! panic("stat of a link inside the root")).is_symlink)
-    assert_eq([loop entry in here.list(root) !! panic("list the root") { entry.name }], [String]{"inner", "link.txt"})
-    assert_eq([loop entry in here.list(join(root, "inner")) !! panic("list inside the root") { entry.name }], [String]{"note.txt"})
+    assert_eq([loop entry in here.list(root) !! panic("list the root") { entry.name.copy() }], [String]{"inner", "link.txt"})
+    assert_eq([loop entry in here.list(join(root, "inner")) !! panic("list inside the root") { entry.name.copy() }], [String]{"note.txt"})
     if here.list("/etc") == {
         .Ok(_) -> { panic("a scoped list left its root") }
         .Err(_) -> {}
@@ -6190,3 +6191,42 @@ priv metadata_fault_seen: fn(probe: String, error: IOError) {
         assert_eq(rstat.modified.to_unix_ns() !! -1, canonical.modified.to_unix_ns() !! -2)
     }
 }
+
+#Test("canonical IOError kinds, IOContext, ProcessResourceLimit and projections agree") {
+    ctx: IOContext{operation: .Read, resource: Val("missing.txt"), os_code: Val(2), cause: Val("no such file")}
+    all: [IOError]{
+        IOError.InvalidInput(ctx.copy()),
+        IOError.NotFound(ctx.copy()),
+        IOError.PermissionDenied(ctx.copy()),
+        IOError.TimedOut(ctx.copy()),
+        IOError.Canceled(ctx.copy()),
+        IOError.Closed(ctx.copy()),
+        IOError.Protocol(ctx.copy()),
+        IOError.Other(ctx.copy()),
+        IOError.AlreadyExists(ctx.copy()),
+        IOError.Unsupported(ctx),
+        IOError.ResourceLimit(.Memory),
+    }
+    assert_eq(all.len(), 11)
+    assert_eq("{all[0]}", "Invalid input.")
+    assert_eq("{all[1]}", "Resource not found.")
+    assert_eq("{all[2]}", "Permission denied.")
+    assert_eq("{all[3]}", "Operation timed out.")
+    assert_eq("{all[4]}", "Operation canceled.")
+    assert_eq("{all[5]}", "Resource is closed.")
+    assert_eq("{all[6]}", "An I/O error occurred.")
+    assert_eq("{all[7]}", "An I/O error occurred.")
+    assert_eq("{all[8]}", "Resource already exists.")
+    assert_eq("{all[9]}", "Operation is not supported.")
+    assert_eq("{all[10]}", "Resource limit exceeded.")
+    assert_eq("{all[1]:Debug}", "not found during read `missing.txt`: no such file")
+    assert_eq("{IOError.ResourceLimit(.WallTime):Debug}", "process resource limit exceeded: wall time")
+    assert_eq("{IOError.ResourceLimit(.CPUTime):Debug}", "process resource limit exceeded: CPU time")
+    assert_eq("{IOError.ResourceLimit(.Memory):Debug}", "process resource limit exceeded: memory")
+    assert_eq("{IOError.ResourceLimit(.OpenFiles):Debug}", "process resource limit exceeded: open file handles")
+    assert_eq("{IOError.ResourceLimit(.Output):Debug}", "process resource limit exceeded: output")
+    assert(all[3].transient())
+    assert(!all[1].transient())
+    assert(!all[10].transient())
+}
+

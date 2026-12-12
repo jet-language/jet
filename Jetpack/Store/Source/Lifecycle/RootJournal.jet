@@ -97,7 +97,7 @@ store_lifecycle_session: fn(verification: StoreVerification, roots: HangarRoots)
     lock: env_runtime_lock(roots.root, "hangar")!
     store_lifecycle_recover_unlocked(roots)!
     inputs: store_lifecycle_inputs_unlocked(verification, roots)!
-    Ok(LifecycleSession{lock: lock, known: inputs.known, closure_head: inputs.closure_head})
+    Ok(LifecycleSession{lock: lock, known: inputs.known.move(), closure_head: inputs.closure_head.move()})
 }
 
 store_lifecycle_prepare: fn(verification: StoreVerification, roots: HangarRoots, identity: RootIdentity, targets: [String], at: LifecycleTimestamp) -[FS, Env, Time, State]> LifecycleSnapshot StoreError! {
@@ -173,9 +173,9 @@ store_lifecycle_atomic_update_unlocked: fn(roots: HangarRoots, update: RootUpdat
                     .None -> false
                 }
                 if stale { return Err(store_lifecycle_cas_conflict(expected, Val(current_etag))) }
-                identity = root.identity
+                identity = root.identity.move()
                 revision = root.revision
-                protected = root.protected_targets
+                protected = root.protected_targets.move()
             } else {
                 same: root.phase == RootPhase.Committed && store_lifecycle_same_request(root, update, proposed)
                 stale: if expected == {
@@ -203,7 +203,7 @@ store_lifecycle_atomic_update_unlocked: fn(roots: HangarRoots, update: RootUpdat
     }
     prepare: LifecycleJournalEntry.Prepare{identity: identity.copy(), proposed: proposed, protected: protected, metadata: update.metadata.copy(), revision: revision, at: update.at}
     store_lifecycle_apply_if_new(roots, ^state, prepare)!
-    commit: LifecycleJournalEntry.Commit{id: identity.id, incarnation: identity.incarnation, witness: identity.witness, at: update.at}
+    commit: LifecycleJournalEntry.Commit{id: identity.id.move(), incarnation: identity.incarnation, witness: identity.witness.move(), at: update.at}
     store_lifecycle_apply_if_new(roots, ^state, commit)!
     store_lifecycle_snapshot_from_state(state, closure_head)!
 }
@@ -244,11 +244,11 @@ store_lifecycle_atomic_remove: fn(verification: StoreVerification, roots: Hangar
         return store_lifecycle_snapshot_from_state(state, session.closure_head)!
     }
     if root.phase == RootPhase.Prepared {
-        commit: LifecycleJournalEntry.Commit{id: root.identity.id, incarnation: root.identity.incarnation, witness: root.identity.witness, at: at}
+        commit: LifecycleJournalEntry.Commit{id: root.identity.id.copy(), incarnation: root.identity.incarnation, witness: root.identity.witness.copy(), at: at}
         store_lifecycle_apply_entry(^state, commit)!
         store_lifecycle_persist_entry(roots, commit, state, LifecycleWriteControl.none())!
     }
-    tombstone: LifecycleJournalEntry.Tombstone{id: root.identity.id, incarnation: root.identity.incarnation, witness: root.identity.witness, at: at}
+    tombstone: LifecycleJournalEntry.Tombstone{id: root.identity.id.move(), incarnation: root.identity.incarnation, witness: root.identity.witness.move(), at: at}
     store_lifecycle_apply_if_new(roots, ^state, tombstone)!
     store_lifecycle_snapshot_from_state(state, session.closure_head)!
 }

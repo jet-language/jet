@@ -182,9 +182,9 @@ thread_bootstrap_on: fn(block: I64) {
     tid: thread_tid()
     thread_sole_check(tid)
     tcb: if (block == I64{0}) { thread_new_tcb(tid) } else { thread_tcb_fill(block, tid) }
-    sync_mutex_lock(thread_tls_registry)
+    sync_thread_lock(thread_tls_registry)
     thread_register_tcb(tid, tcb)
-    sync_mutex_unlock(thread_tls_registry)
+    sync_thread_unlock(thread_tls_registry)
     thread_set_base(tcb)
 }
 
@@ -208,7 +208,7 @@ thread_sole_check: fn(tid: I64) {
     // Linux gettid is the lookup key; a copied/stale GS base is irrelevant.
     tid: thread_tid()
     thread_sole_check(tid)
-    sync_mutex_lock(thread_tls_registry)
+    sync_thread_lock(thread_tls_registry)
     live: wrapping(thread_tls_registry + I64{64})
     count: sync_load(live)
     data_value: sync_load(wrapping(live + I64{16}))
@@ -216,7 +216,7 @@ thread_sole_check: fn(tid: I64) {
     loop at < count {
         if (sync_load(wrapping(data_value + at * I64{8})) == tid) {
             tcb: sync_load(wrapping(data_value + (at + I64{1}) * I64{8}))
-            sync_mutex_unlock(thread_tls_registry)
+            sync_thread_unlock(thread_tls_registry)
             thread_set_base(tcb)
             return
         }
@@ -224,13 +224,13 @@ thread_sole_check: fn(tid: I64) {
     }
     tcb: thread_new_tcb(tid)
     thread_register_tcb(tid, tcb)
-    sync_mutex_unlock(thread_tls_registry)
+    sync_thread_unlock(thread_tls_registry)
     thread_set_base(tcb)
 }
 
 // Moves the last row into the TCB's row.
 thread_unregister_tcb: fn(tcb: I64) {
-    sync_mutex_lock(thread_tls_registry)
+    sync_thread_lock(thread_tls_registry)
     live: wrapping(thread_tls_registry + I64{64})
     data_value: sync_load(wrapping(live + I64{16}))
     at: sync_load(wrapping(tcb + THREAD_TCB_ROW))
@@ -242,7 +242,7 @@ thread_unregister_tcb: fn(tcb: I64) {
         sync_store(wrapping(moved + THREAD_TCB_ROW), at)
     }
     sync_store(live, last)
-    sync_mutex_unlock(thread_tls_registry)
+    sync_thread_unlock(thread_tls_registry)
 }
 
 // A hook only of a program that links Jet TLS (its registry) or the
@@ -304,11 +304,11 @@ thread_words_grow_try: fn(header: I64, needed: I64) -> I64 {
 // spawn in flight (THREAD_SPAWNING) and of one more: grown by try here, so a
 // spawned thread's bootstrap (thread_bootstrap_on) need not grow it.
 thread_registry_room: fn() -> Bool {
-    sync_mutex_lock(thread_tls_registry)
+    sync_thread_lock(thread_tls_registry)
     live: wrapping(thread_tls_registry + I64{64})
     spawning: sync_load(wrapping(thread_tls_registry + THREAD_SPAWNING))
     room: thread_words_grow_try(live, sync_load(live) + (spawning + I64{1}) * I64{2}) == I64{0}
-    sync_mutex_unlock(thread_tls_registry)
+    sync_thread_unlock(thread_tls_registry)
     room
 }
 
@@ -329,9 +329,9 @@ thread_tls_key_new_locked: fn(destructor: I64, scope: I64) -> I64 {
 }
 
 #Export(c) jet_rt_tls_key_new: fn(destructor: I64) -> I64 {
-    sync_mutex_lock(thread_tls_registry)
+    sync_thread_lock(thread_tls_registry)
     key: thread_tls_key_new_locked(destructor, I64{0})
-    sync_mutex_unlock(thread_tls_registry)
+    sync_thread_unlock(thread_tls_registry)
     key
 }
 
@@ -350,7 +350,7 @@ rt_tls_shared_destructor_address: fn() -> I64 {
 #Export(c) jet_rt_tls_shared_key: fn(site: I64, scope: I64) -> I64 {
     existing: sync_load(site)
     if (existing != I64{0}) { return existing }
-    sync_mutex_lock(thread_tls_registry)
+    sync_thread_lock(thread_tls_registry)
     ^key: sync_load(site)
     if (key == I64{0}) {
         closure: jet_rt_alloc(I64{24}, I64{8})
@@ -360,17 +360,17 @@ rt_tls_shared_destructor_address: fn() -> I64 {
         key = thread_tls_key_new_locked(closure, scope)
         sync_store(site, key)
     }
-    sync_mutex_unlock(thread_tls_registry)
+    sync_thread_unlock(thread_tls_registry)
     key
 }
 
 priv thread_tls_destroy: fn(table: I64, key: I64, attempt_only: Bool) -> Bool {
     value: sync_load(wrapping(sync_load(wrapping(table + I64{16})) + (key - I64{1}) * I64{8}))
     if (value == I64{0}) { return false }
-    sync_mutex_lock(thread_tls_registry)
+    sync_thread_lock(thread_tls_registry)
     closure: sync_load(wrapping(sync_load(wrapping(thread_tls_registry + I64{32})) + (key - I64{1}) * I64{8}))
     scope: sync_load(wrapping(sync_load(wrapping(thread_tls_registry + I64{56})) + (key - I64{1}) * I64{8}))
-    sync_mutex_unlock(thread_tls_registry)
+    sync_thread_unlock(thread_tls_registry)
     if (attempt_only && scope != I64{1}) { return false }
     // Clear first: a destructor can reenter reset_attempt without double-drop.
     // Reload data on every key because a destructor may grow its TLS table.
@@ -1172,7 +1172,7 @@ thread_setxid: fn(number: I64, a: I64, b: I64, c: I64) -> I64 {
     ^status: I64{0}
     loop {
         thread_synccall_settle(root)
-        sync_mutex_lock(root)
+        sync_thread_lock(root)
         if (thread_synccall_record == I64{0}) {
             fresh: jet_rt_alloc(I64{64}, I64{8})
             thread_zero(fresh, I64{64})
@@ -1190,12 +1190,12 @@ thread_setxid: fn(number: I64, a: I64, b: I64, c: I64) -> I64 {
         // would keep the old credentials: release, let it register, retry.
         if (status >= I64{0} && sync_load(wrapping(root + THREAD_SPAWNING)) != I64{0}) {
             thread_synccall_release(record, sync_load(captured), I64{2})
-            sync_mutex_unlock(root)
+            sync_thread_unlock(root)
             skip
         }
         if (status >= I64{0}) { status = thread_synccall_run(record) }
         thread_synccall_release(record, sync_load(captured), if (status == I64{0}) { I64{1} } else { I64{2} })
-        sync_mutex_unlock(root)
+        sync_thread_unlock(root)
         break
     }
     jet_rt_free(captured, I64{8}, I64{8})

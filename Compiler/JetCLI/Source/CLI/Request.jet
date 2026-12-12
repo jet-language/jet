@@ -8,14 +8,6 @@ use {
     jet_environment_names.[
         ENV_JET_BUILD_THREADS,
         ENV_JET_COMPILER_IDENTITY,
-        ENV_JET_FRONT_CORE_CARRIED,
-        ENV_JET_FRONT_CORE_OBJECT_OUTPUT,
-        ENV_JET_FRONT_CORE_SOURCE,
-        ENV_JET_FRONT_LIBRARY_LIFECYCLE,
-        ENV_JET_FRONT_LIBRARY_OBJECT_OUTPUT,
-        ENV_JET_FRONT_RUNTIME_IMAGE_OUTPUT,
-        ENV_JET_FRONT_RUNTIME_PACK_OUTPUT,
-        ENV_JET_FRONT_RUNTIME_WEB_OUTPUT,
         ENV_JET_PERF_CODE,
         ENV_JET_RECHECK_VERIFY,
         ENV_JET_TOOLCHAIN_ROOT,
@@ -43,6 +35,7 @@ use {
         CoreDeclarationSource,
         CoreSourceOwnedRow,
         core_decl_fail,
+        handoff_get,
         core_decl_parts,
         core_module_toolchain_only,
         compiler_take_rows,
@@ -220,13 +213,13 @@ jet_cli_keep_going_append: fn(rows: [String]) -> String {
 // against the embedded copy. The rows alone root the library:
 // an entry module's `run: fn` is no startup here, only an export when it is
 // `#Export(c)`. `lifecycle` is the lifecycle list's path
-// (JET_FRONT_LIBRARY_LIFECYCLE). Each lowering phase is a span of
+// (`front.library_lifecycle`). Each lowering phase is a span of
 // `trace_sink` under the names the native route uses (Host.jet), and the web
 // partition, Core library, pack links and the Core check's image are
 // `runtime.web`, `runtime.core`, `runtime.pack.alone`, `runtime.pack` and
 // `runtime.core.image`.
 //
-// JET_FRONT_CORE_OBJECT_OUTPUT: the Core code library (CoreLibrary.jet), from
+// `front.core_object_output`: the Core code library (CoreLibrary.jet), from
 // its own Core check, which the runtime image links beside the runtime. Its
 // check, IR build and optimizer run on their own task while the runtime is
 // checked and lowered here. The check computes Core's local values while
@@ -253,15 +246,32 @@ jet_cli_keep_going_append: fn(rows: [String]) -> String {
 // of the cap, the Core check waiting for its image holds none, and Core
 // takes the whole cap once the runtime's object is made.
 //
-// JET_FRONT_CORE_CARRIED as well: the Core library is the one the jet at
+// Front-end runtime/Core build handoff keys (carried on `jet --handoff ... doc`).
+JET_CLI_FRONT_CORE_CARRIED_KEY: "front.core_carried"
+
+JET_CLI_FRONT_CORE_OBJECT_OUTPUT_KEY: "front.core_object_output"
+
+JET_CLI_FRONT_CORE_SOURCE_KEY: "front.core_source"
+
+JET_CLI_FRONT_LIBRARY_LIFECYCLE_KEY: "front.library_lifecycle"
+
+JET_CLI_FRONT_LIBRARY_OBJECT_OUTPUT_KEY: "front.library_object_output"
+
+JET_CLI_FRONT_RUNTIME_IMAGE_OUTPUT_KEY: "front.runtime_image_output"
+
+JET_CLI_FRONT_RUNTIME_PACK_OUTPUT_KEY: "front.runtime_pack_output"
+
+JET_CLI_FRONT_RUNTIME_WEB_OUTPUT_KEY: "front.runtime_web_output"
+
+// `front.core_carried` as well: the Core library is the one the jet at
 // that path carries, not built again (jet_cli_runtime_core_carried).
 jet_cli_runtime_library: fn(request: ^^JetDriverCompileRequest, prefix: String, lifecycle: String?, compiler_threads: CompilerThreads, trace_sink: JetCLITraceSink?) -> JetDriverCompileResult Err! {
     ^selected: request.move()
     selected.release_state_aside = true
     selected.runtime_library = true
     ^core_object: [U8]?{None}
-    if cli_sys.get(ENV_JET_FRONT_CORE_OBJECT_OUTPUT) == .Val(core_prefix) {
-        if cli_sys.get(ENV_JET_FRONT_CORE_CARRIED) == .Val(carrier) {
+    if handoff_get(JET_CLI_FRONT_CORE_OBJECT_OUTPUT_KEY) == .Val(core_prefix) {
+        if handoff_get(JET_CLI_FRONT_CORE_CARRIED_KEY) == .Val(carrier) {
             carried: jet_cli_runtime_core_carried(core_prefix, carrier, trace_sink)
             if carried.move() == {
                 .Stopped(result) -> return result
@@ -295,7 +305,7 @@ JetCLICoreCarried: enum {
 // `carrier` that runs it (Compiler/build.jet) instead of building it again.
 // That jet's `core.identity` part names the source key of the tree its Core
 // was built from (Host.jet JET_CLI_CORE_IDENTITY_FILE), and the build gives
-// the key of the tree it compiles (JET_FRONT_CORE_SOURCE). When they are the
+// the key of the tree it compiles (`front.core_source`). When they are the
 // same, each Core part the carrier holds (the `core.` parts of
 // JET_CLI_RUNTIME_PART_FILES but the identity) lands at `core_prefix` as the
 // Core build writes it (`core.exports` as `{core_prefix}.exports`,
@@ -305,9 +315,9 @@ JetCLICoreCarried: enum {
 // whose fix is the build that builds Core again
 // (`jet build Compiler -- --rebuild-core`).
 jet_cli_runtime_core_carried: fn(core_prefix: String, carrier: String, trace_sink: JetCLITraceSink?) -> JetCLICoreCarried {
-    source: cli_sys.get(ENV_JET_FRONT_CORE_SOURCE) ?? ""
+    source: handoff_get(JET_CLI_FRONT_CORE_SOURCE_KEY) ?? ""
     if source == "" {
-        return JetCLICoreCarried.Stopped{result: jet_driver_compile_escaped_failure("`{ENV_JET_FRONT_CORE_CARRIED}` names a carried Core library and `{ENV_JET_FRONT_CORE_SOURCE}` names no source key to hold it to")}
+        return JetCLICoreCarried.Stopped{result: jet_driver_compile_escaped_failure("`{JET_CLI_FRONT_CORE_CARRIED_KEY}` names a carried Core library and `{JET_CLI_FRONT_CORE_SOURCE_KEY}` names no source key to hold it to")}
     }
     identity: jet_cli_carried_part(carrier, JET_CLI_CORE_IDENTITY_FILE)
     built_from: if identity == .Val(bytes) { foundation_byte_text(bytes, 0, bytes.len()) } else { "" }
@@ -691,7 +701,7 @@ jet_cli_runtime_object_emit: fn(library: ^^IRLibraryResult, interface_text: Stri
 // The deferred web runtime partition and runtime metadata files of
 // jet_cli_runtime_object_emit; "" on success, else the problem text.
 jet_cli_runtime_object_finish: fn(deferred: JetCLIRuntimeDeferred, prefix: String, trace_sink: JetCLITraceSink?) -> String {
-    if cli_sys.get(ENV_JET_FRONT_RUNTIME_WEB_OUTPUT) == .Val(web_prefix) {
+    if handoff_get(JET_CLI_FRONT_RUNTIME_WEB_OUTPUT_KEY) == .Val(web_prefix) {
         if trace_sink == .Val(sink) { sink.begin("runtime.web", "", -1, -1) }
         web: web_runtime_partition(deferred.library.program, deferred.library.exports, deferred.library.data)
         if trace_sink == .Val(sink) { sink.end("runtime.web", web.bytes.len()) }
@@ -712,7 +722,7 @@ jet_cli_runtime_object_finish: fn(deferred: JetCLIRuntimeDeferred, prefix: Strin
 }
 
 // The runtime's machine code from its IR `library`, then, under
-// JET_FRONT_RUNTIME_WEB_OUTPUT, the runtime partition of a web build (JetWeb
+// `front.runtime_web_output`, the runtime partition of a web build (JetWeb
 // Build.jet) selected from the same lowered module, as `{prefix}.wasm` with
 // its receipt `{prefix}.wasm.tsv`, and the object with its files.
 jet_cli_runtime_object: fn(library: ^^IRLibraryResult, interface_text: String, threads: CompilerThreads, prefix: String, trace_sink: JetCLITraceSink?) -> JetCLIRuntimeObject {
@@ -741,7 +751,7 @@ jet_cli_runtime_lint_issue: fn(finding: IRLintFinding) -> String {
 }
 
 // The runtime pack: the runtime library object `object` linked alone, with
-// no C archive (#6693), when JET_FRONT_RUNTIME_PACK_OUTPUT names its path;
+// no C archive, when `front.runtime_pack_output` names its path;
 // None otherwise. The link writes nothing (jet_cli_runtime_pack writes the
 // pack and its findings), and it reads nothing of the Core library's, so
 // the runtime library with Core links it while the Core library is still
@@ -756,7 +766,7 @@ JetCLIRuntimePackLinked: struct {
 }
 
 jet_cli_runtime_pack_linked: fn(prefix: String, object: ^^[U8], trace_sink: JetCLITraceSink?) -> JetCLIRuntimePackLinked? {
-    path: cli_sys.get(ENV_JET_FRONT_RUNTIME_PACK_OUTPUT) ?? return None
+    path: handoff_get(JET_CLI_FRONT_RUNTIME_PACK_OUTPUT_KEY) ?? return None
     if trace_sink == .Val(sink) { sink.begin("runtime.pack.alone", "", -1, -1) }
     linked: x64_link_runtime_pack([String]{"{prefix}.o"}, [[U8]]{object.move()}, [String]{})
     if trace_sink == .Val(sink) { sink.end("runtime.pack.alone", linked.bytes.len()) }
@@ -764,7 +774,7 @@ jet_cli_runtime_pack_linked: fn(prefix: String, object: ^^[U8], trace_sink: JetC
 }
 
 // Writes the runtime pack `pack` (jet_cli_runtime_pack_linked; None: none
-// asked for), and with JET_FRONT_RUNTIME_IMAGE_OUTPUT links the image: the
+// asked for), and with `front.runtime_image_output` links the image: the
 // pack prelinked at the run base, which `jet run` binds programs to
 // (Image/RuntimePack.jet x64_link_runtime_image), on `threads`.
 // With the Core object `core` (jet_cli_core_library) the image prelinks the
@@ -781,7 +791,7 @@ jet_cli_runtime_pack: fn(result: ^^JetDriverCompileResult, prefix: String, pack:
         if !made.written {
             cli_files.write_bytes(made.path, linked.bytes) !! return jet_driver_compile_escaped_failure("cannot write runtime pack: {err:Debug}")
         }
-        if cli_sys.get(ENV_JET_FRONT_RUNTIME_IMAGE_OUTPUT) == .Val(image_path) {
+        if handoff_get(JET_CLI_FRONT_RUNTIME_IMAGE_OUTPUT_KEY) == .Val(image_path) {
             image: if {
                 core.move() == .Val(code) -> {
                     // The runtime object moved into the pack link; it is read
@@ -2455,7 +2465,7 @@ jet_cli_core_image_received: fn(arrival: Receiver<X64ImageFile?>) -[Time.Wait]> 
     Val(image)
 }
 
-// The path the runtime's pack goes to (JET_FRONT_RUNTIME_PACK_OUTPUT) when
+// The path the runtime's pack goes to (`front.runtime_pack_output`) when
 // this jet carries that very pack. A same-source build (Compiler/build.jet
 // b.jet_built_from) lowers the runtime with the jet built from the sources
 // it lowers: that jet's runtime IDENTITY part names the identity the build
@@ -2463,8 +2473,8 @@ jet_cli_core_image_received: fn(arrival: Receiver<X64ImageFile?>) -[Time.Wait]> 
 // its pack is the lowering of those sources, the pack this build links
 // (the s2 == s3 fixed point). None for jet-bare, which carries no part, and
 // for a jet of other sources.
-jet_cli_core_image_carried: fn() -[Env]> String? {
-    path: cli_sys.get(ENV_JET_FRONT_RUNTIME_PACK_OUTPUT) ?? return None
+jet_cli_core_image_carried: fn() -[Env, State.Read]> String? {
+    path: handoff_get(JET_CLI_FRONT_RUNTIME_PACK_OUTPUT_KEY) ?? return None
     source: jet_cli_compiler_source() ?? return None
     identity: cli_sys.get(JET_CLI_COMPILER_IDENTITY_ENV) ?? return None
     if identity != "jet@{JET_VERSION}#{source}" || jet_cli_runtime_part_size(JET_CLI_RUNTIME_PACK_FILE) == 0 {
@@ -2951,11 +2961,11 @@ jet_cli_compile_prepared: fn(prepared: ^^JetCLIPrepared, trace_sink: JetCLITrace
                 }
             }
             // The runtime-library seam is `jet doc`'s (Host.jet jet_cli_doc_result):
-            // a check, test or build under a stray JET_FRONT_LIBRARY_OBJECT_OUTPUT
+            // a check, test or build under a stray `front.library_object_output`
             // stays that verb's compile.
-            library_prefix: if selected.mode == JetDriverCompileMode.Doc { cli_sys.get(ENV_JET_FRONT_LIBRARY_OBJECT_OUTPUT) } else { None }
+            library_prefix: if selected.mode == JetDriverCompileMode.Doc { handoff_get(JET_CLI_FRONT_LIBRARY_OBJECT_OUTPUT_KEY) } else { None }
             compiler_threads: selected.compiler_threads
-            ^result: if library_prefix == .Val(prefix) { jet_cli_runtime_library(selected, prefix, cli_sys.get(ENV_JET_FRONT_LIBRARY_LIFECYCLE), compiler_threads, trace_sink)! } else { jet_cli_compile_request(selected, trace_sink)! }
+            ^result: if library_prefix == .Val(prefix) { jet_cli_runtime_library(selected, prefix, handoff_get(JET_CLI_FRONT_LIBRARY_LIFECYCLE_KEY), compiler_threads, trace_sink)! } else { jet_cli_compile_request(selected, trace_sink)! }
             // What the build's call watches raised, and a failed build's own
             // reports, follow the compile's (jet_cli_generated_request).
             loop report in build_reports.move() { result.diagnostics.push(report) }

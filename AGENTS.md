@@ -67,9 +67,10 @@ live work state; only the owner may delete audits or final reports.
 
 A violation stops the affected work until fixed at the root.
 
-- **I1 — Safety.** Safe Jet is memory-safe, type-safe and leak-free by default;
-  unsafe operations appear only in `#Unsafe("reason")` blocks or functions and
-  vetted runtime internals.
+- **I1 — Safety.** Safe Jet is memory-safe and type-safe by default, and safe
+  Jet cannot leak memory: every value it allocates is freed, and only `#Unsafe`
+  code may leak. Unsafe operations appear only in `#Unsafe("reason")` blocks or
+  functions and vetted runtime internals.
 - **I2 — Hidden backend.** A backend rejection of checked code is an internal
   compiler error (exit 101), never a user error.
 - **I3 — Sema owns checks.** All language checking lives in sema; codegen lowers

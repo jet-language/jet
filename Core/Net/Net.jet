@@ -113,6 +113,94 @@ TCPListener: struct {
     /// (listener.local_addr() !! "").starts_with("127.0.0.1:") // => true
     /// ```
     local_addr: fn(self) -[Net]> String NetError! { rt.listener_local_addr(self)! }
+
+    /// An iterator over incoming connections, bounding each wait by `deadline`
+    /// when one is given. Waiting timeouts and per-accept failures yield
+    /// `Val(Err(...))` while leaving the listener open; `stop`, a closed
+    /// listener, or task cancellation ends iteration permanently with `None`.
+    ///
+    /// ```jet
+    /// listener: tcp_listen("127.0.0.1:0") !! panic("{err}")
+    /// ^incoming: listener.incoming(deadline: 1s)
+    /// client: tcp_connect(listener.local_addr() !! panic("{err}")) !! panic("{err}")
+    /// server: (incoming.next() ?? panic("ended")) !! panic("{err}")
+    /// (server.peer_addr() !! "") == (client.local_addr() !! "") // => true
+    /// ```
+    incoming: fn(self, *, deadline: Duration?{None}) -> TCPIncoming {
+        TCPIncoming{listener: self, deadline: deadline.copy(), ended: false}
+    }
+}
+
+priv tcp_accept_step: fn(listener: TCPListener, deadline: Duration?) -[Net, Time.Wait]> TCPStream NetError! {
+    if deadline == .Val(limit) { return rt.tcp_accept_deadline(listener, limit.ns)! }
+    rt.tcp_accept(listener)!
+}
+
+/// An iterator over connections accepted by a `TCPListener`.
+///
+/// Each step distinguishes a connected stream (`Val(Ok(stream))`), waiting or
+/// a failed accept (`Val(Err(error))`, leaving the listener live for later
+/// connections), and permanent end (`None`, fused after `stop`, listener close,
+/// or task cancellation).
+#[!Copy, !Equatable, !Comparable, !Codable]
+TCPIncoming: struct {
+    priv listener: TCPListener,
+    priv deadline: Duration?,
+    priv ended: Bool,
+
+    /// Ends this accept iterator permanently; later `next` calls return `None`.
+    ///
+    /// ```jet
+    /// listener: tcp_listen("127.0.0.1:0") !! panic("{err}")
+    /// ^incoming: listener.incoming(deadline: 50ms)
+    /// incoming.stop()
+    /// incoming.next() == None // => true
+    /// ```
+    stop: fn(^self) {
+        self.ended = true
+    }
+
+    impl Iterator {
+        Item: TCPStream NetError!,
+
+        /// Waits for the next connection and returns its outcome, or `None`
+        /// once this iterator has permanently ended.
+        ///
+        /// ```jet
+        /// listener: tcp_listen("127.0.0.1:0") !! panic("{err}")
+        /// ^incoming: listener.incoming(deadline: 1s)
+        /// client: tcp_connect(listener.local_addr() !! panic("{err}")) !! panic("{err}")
+        /// server: (incoming.next() ?? panic("ended")) !! panic("{err}")
+        /// (server.peer_addr() !! "") == (client.local_addr() !! "") // => true
+        /// ```
+        next: fn(^self) -[Net, Time.Wait]> (TCPStream NetError!)? {
+            if self.ended { return None }
+            if tcp_accept_step(self.listener, self.deadline.copy()) == {
+                .Ok(stream) -> Val(Ok(stream))
+                .Err(.Closed(_)) | .Err(.Canceled(_)) -> {
+                    self.ended = true
+                    None
+                }
+                .Err(.Unsupported(detail)) -> {
+                    self.ended = true
+                    Val(Err(NetError.Unsupported(detail)))
+                }
+                .Err(error) -> Val(Err(error))
+            }
+        }
+    }
+
+    impl Close {
+        /// Releases this accept iterator and its listener handle.
+        ///
+        /// ```jet
+        /// listener: tcp_listen("127.0.0.1:0") !! panic("{err}")
+        /// incoming: listener.incoming(deadline: 50ms)
+        /// incoming.close()
+        /// true // => true
+        /// ```
+        close: fn(^^self) {}
+    }
 }
 
 /// A connected TCP stream: a `Reader` and a `Writer`. Each read waits for
@@ -504,6 +592,106 @@ UnixListener: struct {
     /// ```
     accept: fn(self, *, deadline: Duration) -[Net, Time.Wait]> UnixStream NetError! {
         rt.unix_accept_deadline(self, deadline.ns)!
+    }
+
+    /// An iterator over incoming Unix domain connections, bounding each wait by
+    /// `deadline` when one is given. Keeps platform gates (`NetError.Unsupported`
+    /// ends iteration after reporting the error once).
+    ///
+    /// ```jet
+    /// dir: core.files.mkdtemp("net-") !! panic("{err}")
+    /// listener: unix_listen("{dir}/s.sock") !! panic("{err}")
+    /// ^incoming: listener.incoming(deadline: 1s)
+    /// ^client: unix_connect("{dir}/s.sock", deadline: 1s) !! panic("{err}")
+    /// ^server: (incoming.next() ?? panic("ended")) !! panic("{err}")
+    /// core.files.remove_all(dir).drop("the socket's folder is scratch")
+    /// client.write("hi") !! panic("{err}")
+    /// got: server.read_bytes(2) !! panic("{err}")
+    /// (String.from_bytes(got) !! "") // => hi
+    /// ```
+    incoming: fn(self, *, deadline: Duration?{None}) -> UnixIncoming {
+        UnixIncoming{listener: self, deadline: deadline.copy(), ended: false}
+    }
+}
+
+priv unix_accept_step: fn(listener: UnixListener, deadline: Duration?) -[Net, Time.Wait]> UnixStream NetError! {
+    if deadline == .Val(limit) { return rt.unix_accept_deadline(listener, limit.ns)! }
+    rt.unix_accept(listener)!
+}
+
+/// An iterator over connections accepted by a `UnixListener`.
+///
+/// Each step distinguishes a connected stream (`Val(Ok(stream))`), waiting or
+/// a failed accept (`Val(Err(error))`, leaving the listener open for later
+/// connections), and permanent end (`None`, fused after `stop`, listener close,
+/// or task cancellation).
+#[!Copy, !Equatable, !Comparable, !Codable]
+UnixIncoming: struct {
+    priv listener: UnixListener,
+    priv deadline: Duration?,
+    priv ended: Bool,
+
+    /// Ends this accept iterator permanently; later `next` calls return `None`.
+    ///
+    /// ```jet
+    /// dir: core.files.mkdtemp("net-") !! panic("{err}")
+    /// listener: unix_listen("{dir}/s.sock") !! panic("{err}")
+    /// ^incoming: listener.incoming(deadline: 50ms)
+    /// incoming.stop()
+    /// done: incoming.next() == None
+    /// core.files.remove_all(dir).drop("the socket's folder is scratch")
+    /// done // => true
+    /// ```
+    stop: fn(^self) {
+        self.ended = true
+    }
+
+    impl Iterator {
+        Item: UnixStream NetError!,
+
+        /// Waits for the next connection and returns its outcome, or `None`
+        /// once this iterator has permanently ended.
+        ///
+        /// ```jet
+        /// dir: core.files.mkdtemp("net-") !! panic("{err}")
+        /// listener: unix_listen("{dir}/s.sock") !! panic("{err}")
+        /// ^incoming: listener.incoming(deadline: 1s)
+        /// ^client: unix_connect("{dir}/s.sock", deadline: 1s) !! panic("{err}")
+        /// ^server: (incoming.next() ?? panic("ended")) !! panic("{err}")
+        /// core.files.remove_all(dir).drop("the socket's folder is scratch")
+        /// client.write("ok") !! panic("{err}")
+        /// got: server.read_bytes(2) !! panic("{err}")
+        /// (String.from_bytes(got) !! "") // => ok
+        /// ```
+        next: fn(^self) -[Net, Time.Wait]> (UnixStream NetError!)? {
+            if self.ended { return None }
+            if unix_accept_step(self.listener, self.deadline.copy()) == {
+                .Ok(stream) -> Val(Ok(stream))
+                .Err(.Closed(_)) | .Err(.Canceled(_)) -> {
+                    self.ended = true
+                    None
+                }
+                .Err(.Unsupported(detail)) -> {
+                    self.ended = true
+                    Val(Err(NetError.Unsupported(detail)))
+                }
+                .Err(error) -> Val(Err(error))
+            }
+        }
+    }
+
+    impl Close {
+        /// Releases this accept iterator and its listener handle.
+        ///
+        /// ```jet
+        /// dir: core.files.mkdtemp("net-") !! panic("{err}")
+        /// listener: unix_listen("{dir}/s.sock") !! panic("{err}")
+        /// incoming: listener.incoming(deadline: 50ms)
+        /// incoming.close()
+        /// core.files.remove_all(dir).drop("the socket's folder is scratch")
+        /// true // => true
+        /// ```
+        close: fn(^^self) {}
     }
 }
 
@@ -2840,3 +3028,34 @@ priv invalid_socket: fn(text: String) -> NetError {
     malformed_fixture: "nameserver\nnameserver 1.1.1.1 extra\nnameserver 1.1.1.1 8.8.8.8\nnameserver dns.google\nnameserver 1.1.1.1:53\nnameserver 999.1.1.1\nnameserver 01.2.3.4\nnameserver [1.1.1.1]\nnameserver [::1\nnameserver ::1]\nnameserver [[[::1]]]\nnameserver []\nnameserver\u{00A0}1.1.1.1\nnameserver fe80::1%eth0\n# nameserver 9.9.9.9\n; nameserver 9.9.9.9\nNAMESERVER 9.9.9.9\ngarbage line\n"
     assert(rt.dns_parse_resolv_conf(malformed_fixture) == [String]{})
 }
+
+#Test("accept iterators distinguish waiting, failed accept and permanent end") {
+    listener: tcp_listen("127.0.0.1:0") !! panic("listen")
+    addr: listener.local_addr() !! panic("local_addr")
+
+    // Waiting: deadline elapses without closing the iterator; a later peer is accepted.
+    ^waiting: listener.incoming(deadline: 20ms)
+    waited: if waiting.next() == {
+        .Val(.Err(.Timeout(_))) -> true
+        .Val(_) | .None -> false
+    }
+    assert(waited)
+    ^client: tcp_connect(addr) !! panic("connect")
+    ^accepted: (waiting.next() ?? panic("iterator ended after timeout")) !! panic("accept after timeout")
+    client.write("ok") !! panic("write")
+    assert((accepted.read(2) !! panic("read")) == "ok")
+
+    // Failed accept: negative deadline yields InvalidInput, distinct from waiting and None.
+    ^bad: listener.incoming(deadline: Duration{ns: -1000000})
+    failed: if bad.next() == {
+        .Val(.Err(.InvalidInput(_))) -> true
+        .Val(_) | .None -> false
+    }
+    assert(failed)
+
+    // Permanent end: stop fuses the iterator to None.
+    waiting.stop()
+    assert(waiting.next() == None)
+    assert(waiting.next() == None)
+}
+

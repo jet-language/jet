@@ -160,18 +160,18 @@ store_publish_cache_entry: fn(verification: StoreVerification, roots: HangarRoot
         }
         return Ok(
             CacheTransferReport{
-                role: binding.role,
+                role: binding.role.copy(),
                 mirror: mirror,
-                entry: entry.id,
-                output_hash: entry.envelope.output_hash,
+                entry: entry.id.copy(),
+                output_hash: entry.envelope.output_hash.copy(),
                 nar_hash: stats.digest.copy(),
-                signed_fingerprint: proof.signed_fingerprint,
+                signed_fingerprint: proof.signed_fingerprint.move(),
                 builder: store_cache_builder_for_report(entry),
                 provenance: store_cache_provenance_for_report(entry),
-                witness: proof.witness,
-                receipt_version: proof.receipt_version,
-                receipt_expires_unix: proof.receipt_expires_unix,
-                credential_provider: binding.credential_provider,
+                witness: proof.witness.move(),
+                receipt_version: proof.receipt_version.move(),
+                receipt_expires_unix: proof.receipt_expires_unix.move(),
+                credential_provider: binding.credential_provider.copy(),
                 bytes: stats.bytes,
             },
         )
@@ -218,7 +218,7 @@ store_stage_cache_from_hangar: fn(verification: StoreVerification, roots: Hangar
         trust_allow_cache_witness(roots.root, role, receipt.witness) !! return Err(StoreError.Other(err.message()))
         bytes += written.stats.bytes
     }
-    Ok(CacheStageReport{role: binding.role, destination: target, entries: entries.len(), bytes: bytes})
+    Ok(CacheStageReport{role: binding.role.move(), destination: target, entries: entries.len(), bytes: bytes})
 }
 
 // Find a verifying hit for `target` on the role's mirrors, in order, without
@@ -332,18 +332,18 @@ store_substitute_cache_entry: fn(verification: StoreVerification, roots: HangarR
                 }
                 return Ok(
                     CacheTransferReport{
-                        role: binding.role,
+                        role: binding.role.copy(),
                         mirror: mirror,
-                        entry: expected.id,
-                        output_hash: expected.envelope.output_hash,
-                        nar_hash: stats.digest,
+                        entry: expected.id.copy(),
+                        output_hash: expected.envelope.output_hash.copy(),
+                        nar_hash: stats.digest.move(),
                         signed_fingerprint: store_cache_fingerprint_for_info(artifact.info),
                         builder: store_cache_builder_for_report(expected),
                         provenance: store_cache_provenance_for_report(expected),
-                        witness: Val(artifact.receipt.witness),
+                        witness: Val(artifact.receipt.witness.move()),
                         receipt_version: Val(artifact.receipt.version),
                         receipt_expires_unix: Val(artifact.receipt.expires_unix),
-                        credential_provider: binding.credential_provider,
+                        credential_provider: binding.credential_provider.copy(),
                         bytes: stats.bytes,
                     },
                 )
@@ -622,7 +622,7 @@ store_cache_admissions_for_explain: fn(roots: HangarRoots, entry: StoreEntry) ->
         reason: "cache provenance is not admissible: {err.message()}"
         ^denied: [CacheAdmission]{}
         loop binding in bindings {
-            denied.push(CacheAdmission{role: binding.role, decision: CacheAdmissionDecision.Denied, builder: "", provenance: "", receipt_version: None, receipt_expires_unix: None, reason: reason.copy()})
+            denied.push(CacheAdmission{role: binding.role.copy(), decision: CacheAdmissionDecision.Denied, builder: "", provenance: "", receipt_version: None, receipt_expires_unix: None, reason: reason.copy()})
         }
         return Ok(denied)
     }
@@ -634,7 +634,7 @@ store_cache_admissions_for_explain: fn(roots: HangarRoots, entry: StoreEntry) ->
     ^admissions: [CacheAdmission]{}
     loop binding in bindings {
         pin_path: store_cache_receipt_pin_path(roots, binding.role, store_name)!
-        ^admission: CacheAdmission{role: binding.role, decision: CacheAdmissionDecision.Denied, builder: builder.copy(), provenance: provenance.copy(), receipt_version: None, receipt_expires_unix: None, reason: "cache builder is revoked; rebuild before reuse"}
+        ^admission: CacheAdmission{role: binding.role.copy(), decision: CacheAdmissionDecision.Denied, builder: builder.copy(), provenance: provenance.copy(), receipt_version: None, receipt_expires_unix: None, reason: "cache builder is revoked; rebuild before reuse"}
         if !builder_revoked {
             if store_cache_read_receipt_pin(pin_path) == {
                 .Ok(pin) -> {
@@ -813,19 +813,19 @@ store_cache_read_receipt_pin: fn(path: String) -> CacheReceiptPin StoreError! {
                 if version != None {
                     return Err(StoreError.InvalidData("cache trust pin has a duplicate field"))
                 }
-                version = Val(pair.after)
+                version = Val(pair.after.move())
             }
             "expires" -> {
                 if expires != None {
                     return Err(StoreError.InvalidData("cache trust pin has a duplicate field"))
                 }
-                expires = Val(pair.after)
+                expires = Val(pair.after.move())
             }
             "digest" -> {
                 if digest != None {
                     return Err(StoreError.InvalidData("cache trust pin has a duplicate field"))
                 }
-                digest = Val(pair.after)
+                digest = Val(pair.after.move())
             }
             else -> return Err(StoreError.InvalidData("cache trust pin has an unknown field"))
         }
@@ -926,7 +926,7 @@ store_cache_decode_receipt: fn(bytes: [U8]) -> CacheReceipt StoreError! {
         if fields.get(pair.before) != None {
             return Err(StoreError.InvalidData("cache trust receipt has a duplicate field"))
         }
-        fields[pair.before] = pair.after
+        fields[pair.before] = pair.after.move()
     }
     role: store_cache_take_field(^fields, "role")!
     witness: store_cache_take_field(^fields, "witness")!
@@ -1046,7 +1046,7 @@ store_cache_publish_endpoint: fn(endpoint: CacheEndpoint, info: NarInfo, nar: [U
         .Local(root) -> {
             receipt: store_cache_receipt_for_publication(endpoint, role, entry, key)!
             store_cache_publish_local_resumable(root, info, nar, key, receipt)!
-            return Ok(CacheTransferProof{signed_fingerprint: store_cache_fingerprint_for_key(key), witness: Val(receipt.witness), receipt_version: Val(receipt.version), receipt_expires_unix: Val(receipt.expires_unix)})
+            return Ok(CacheTransferProof{signed_fingerprint: store_cache_fingerprint_for_key(key), witness: Val(receipt.witness.move()), receipt_version: Val(receipt.version), receipt_expires_unix: Val(receipt.expires_unix)})
         }
         .Hangar -> return Err(StoreError.InvalidData("Hangar is the local source store and cannot publish cache objects"))
         .HTTP(_) | .SSH(_, _) | .S3(_) -> {}
@@ -1066,7 +1066,7 @@ store_cache_publish_endpoint: fn(endpoint: CacheEndpoint, info: NarInfo, nar: [U
             {key: receipt_key, bytes: receipt_text.bytes()},
         },
     )!
-    Ok(CacheTransferProof{signed_fingerprint: store_cache_fingerprint_for_info(signed), witness: Val(receipt.witness), receipt_version: Val(receipt.version), receipt_expires_unix: Val(receipt.expires_unix)})
+    Ok(CacheTransferProof{signed_fingerprint: store_cache_fingerprint_for_info(signed), witness: Val(receipt.witness.move()), receipt_version: Val(receipt.version), receipt_expires_unix: Val(receipt.expires_unix)})
 }
 
 // The Hangar endpoint verifies the live output and serves its NAR.

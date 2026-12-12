@@ -876,3 +876,106 @@ priv value_heap_cost: fn(value: Dyn) -> Int {
         assert(xml_syntax.print_document(bad) == None)
     }
 }
+
+priv XMLTestChunks: struct {
+    data: [U8],
+    at: Int,
+
+    impl Reader {
+        read_bytes: fn(^self, limit: Int) -> [U8] IOError! {
+            ^end: self.data.len()
+            if end > self.at + 3 { end = self.at + 3 }
+            if end > self.at + limit { end = self.at + limit }
+            ^out: [U8]{}
+            loop i in self.at..<end { out.push(self.data[i]) }
+            self.at = end
+            Ok(out)
+        }
+
+        read_into: fn(^self, buffer: ^[U8], limit: Int) -> Int IOError! {
+            chunk: self.read_bytes(limit)!
+            buffer.extend(chunk.copy())
+            Ok(chunk.len())
+        }
+    }
+}
+
+priv project_xml_error: fn(error: XMLError) -> EncodingError {
+    kind: if error.kind == {
+        .EntityCycle | .Limit -> EncodingErrorKind.Limit
+        .Canonicalization | .Unsupported -> EncodingErrorKind.Unsupported
+        .Malformed -> if error.reason.contains("ended") || error.reason.contains("unterminated") || error.reason.contains("truncated") { EncodingErrorKind.Truncated } else { EncodingErrorKind.Syntax }
+        .InvalidEncoding | .MismatchedTag | .InvalidName | .Namespace | .DuplicateAttribute | .Entity | .Shape -> EncodingErrorKind.Syntax
+    }
+    EncodingError{
+        format: .XML,
+        kind: kind,
+        byte_offset: error.byte_offset ?? 0,
+        line: error.line.copy(),
+        column: error.column.copy(),
+        path: error.path.copy(),
+        reason: error.reason.copy(),
+        cause: None,
+    }
+}
+
+#Test("XML reader matches parse_bytes across encodings, references, namespaces and lexical evidence") {
+    source: "<?xml version='1.0'?><r xmlns='urn:d' xmlns:p='urn:p' p:a=\"x&amp;y\" b='&#x1F600;'>t&lt;<!--c--><![CDATA[<z>]]><?pi ok?><p:e/></r>"
+    utf8: source.bytes()
+    ^utf8_bom: [U8]{0xEF, 0xBB, 0xBF}
+    utf8_bom.extend(utf8.copy())
+    utf16le: to_bytes(parse(source) !! panic("parse"), XMLRenderOptions{encoding: .UTF16LE, lexical: .Deterministic}) !! panic("utf16le: {err:Debug}")
+    utf16be: to_bytes(parse(source) !! panic("parse"), XMLRenderOptions{encoding: .UTF16BE, lexical: .Deterministic}) !! panic("utf16be: {err:Debug}")
+    loop wire in [[U8]]{utf8, utf8_bom, utf16le, utf16be} {
+        whole: parse_bytes(wire) !! panic("parse_bytes: {err:Debug}")
+        ^r: reader(XMLTestChunks{data: wire.copy(), at: 0}) !! panic("reader: {err:Debug}")
+        ^events: [Dyn]{}
+        loop {
+            ev: (r.next() !! panic("next: {err:Debug}")) ?? break
+            events.push(ev)
+        }
+        folded: engine.clean(engine.fold_events(events) !! panic("fold: {err:Debug}"))
+        assert_eq(folded, whole)
+    }
+}
+
+#Test("XML reader and parse_bytes report identical projected faults for malformed, truncated and limited inputs") {
+    ^shallow_xml: XMLParseOptions.safe()
+    shallow_xml.limits.max_depth = 1
+    shallow_xml.limits.max_entity_depth = 1
+    ^shallow_limits: EncodingLimits.safe()
+    shallow_limits.max_depth = 1
+    shallow_limits.max_expansion_depth = 1
+    cases: [{bytes: [U8], xml_opts: XMLParseOptions, limits: EncodingLimits}]{
+        {bytes: "<r>\n <a></b></r>".bytes(), xml_opts: XMLParseOptions.safe(), limits: EncodingLimits.safe()},
+        {bytes: "<r><a>".bytes(), xml_opts: XMLParseOptions.safe(), limits: EncodingLimits.safe()},
+        {bytes: "<a><b/></a>".bytes(), xml_opts: shallow_xml, limits: shallow_limits},
+        {bytes: "<!DOCTYPE r [<!ENTITY a '&b;'><!ENTITY b '&a;'>]><r>&a;</r>".bytes(), xml_opts: XMLParseOptions.safe(), limits: EncodingLimits.safe()},
+    }
+    loop tc in cases {
+        parse_err: if parse_bytes(tc.bytes, tc.xml_opts) == {
+            .Ok(_) -> panic("expected parse_bytes failure")
+            .Err(err) -> project_xml_error(err)
+        }
+        ^r: reader(XMLTestChunks{data: tc.bytes.copy(), at: 0}, tc.limits, tc.xml_opts) !! panic("reader init: {err:Debug}")
+        ^stream_err: EncodingError?{None}
+        loop {
+            if r.next() == {
+                .Val(_) -> {}
+                .None -> break
+                .Err(err) -> {
+                    stream_err = Val(err)
+                    break
+                }
+            }
+        }
+        got: stream_err ?? panic("expected reader failure")
+        assert_eq(got.kind, parse_err.kind)
+        assert_eq(got.byte_offset, parse_err.byte_offset)
+        assert_eq(got.line, parse_err.line)
+        assert_eq(got.column, parse_err.column)
+        assert_eq(got.path, parse_err.path)
+        assert_eq(got.reason, parse_err.reason)
+    }
+}
+

@@ -24,6 +24,7 @@ policy_key_name: fn(key: PolicyKey) -> String {
         .HostFacts -> "host_facts"
         .ExplicitUnits -> "explicit_units"
         .Runtime -> "runtime"
+        .Checks -> "checks"
     }
 }
 
@@ -47,6 +48,7 @@ policy_key_parse: fn(name: String) -> PolicyKey? {
         "link_override" -> Val(PolicyKey.LinkOverride)
         "host_facts" -> Val(PolicyKey.HostFacts)
         "explicit_units" -> Val(PolicyKey.ExplicitUnits)
+        "checks" -> Val(PolicyKey.Checks)
         else -> None
     }
 }
@@ -65,7 +67,7 @@ policy_package_guarantee_spelling: fn(name: String) -> String? {
 
 policy_key_is_audited_gate: fn(key: PolicyKey) -> Bool {
     if key == {
-        .ExplicitUnits | .Runtime -> false
+        .ExplicitUnits | .Runtime | .Checks -> false
         .Unsafe | .Impure | .Nondeterministic | .DependencyGrant | .BuildFlag | .SessionFlag | .TrustGrant | .ForcePin | .TaintScrub | .DutyDrop | .StateTransition | .PrecisionDemotion | .Structure | .LintAllow | .CheckRemoval | .LinkOverride | .HostFacts -> true
     }
 }
@@ -177,6 +179,8 @@ POLICY_RULES: #run { [PolicyRule]{
     {key: PolicyKey.ExplicitUnits, scopes: POLICY_PACKAGE_SCOPES, combine: PolicyCombine.Tighten},
     // `#Runtime(.NoEager)` inside `#Runtime(.Only)` would widen it.
     {key: PolicyKey.Runtime, scopes: POLICY_BODY_SCOPES, combine: PolicyCombine.Tighten},
+    // `#Policy(checks: .Allow)` inside `#Policy(checks: .Forbid)` would widen it.
+    {key: PolicyKey.Checks, scopes: POLICY_PACKAGE_SCOPES, combine: PolicyCombine.Tighten},
 } }
 
 // The rule POLICY_RULES gives `key`, or none for a key it leaves out.
@@ -273,6 +277,7 @@ policy_key_debug_text: fn(key: PolicyKey) -> String {
         .HostFacts -> "HostFacts"
         .ExplicitUnits -> "ExplicitUnits"
         .Runtime -> "Runtime"
+        .Checks -> "Checks"
     }
 }
 
@@ -353,6 +358,7 @@ policy_widens: fn(key: PolicyKey, outer: PolicyValue, inner: PolicyValue) -> Boo
         return false
     }
     if key == PolicyKey.Runtime { return outer == PolicyValue.Only && inner == PolicyValue.NoEager }
+    if key == PolicyKey.Checks { return outer == PolicyValue.Forbid && inner == PolicyValue.Allow }
     if policy_key_is_audited_gate(key) { return policy_gate_widens(outer, inner) }
     true
 }
@@ -393,6 +399,13 @@ policy_parse_value: fn(key: PolicyKey, raw: String) -> PolicyValue PolicyValueEr
     if key == PolicyKey.ExplicitUnits && value.copy() == "true" {
         return Ok(PolicyValue.Enabled)
     }
+    if key == PolicyKey.Checks {
+        if value == {
+            ".Forbid" -> return Ok(PolicyValue.Forbid)
+            ".Allow" -> return Ok(PolicyValue.Allow)
+            else -> return Err(PolicyValueError{detail: "`checks` must be `.Forbid` or `.Allow`"})
+        }
+    }
     if !policy_key_is_audited_gate(key) {
         return Err(PolicyValueError{detail: "package policy `{policy_key_name(key)}` has an unsupported value"})
     }
@@ -414,4 +427,20 @@ policy_parse_value: fn(key: PolicyKey, raw: String) -> PolicyValue PolicyValueEr
         ".Skip" -> Ok(PolicyValue.Skip)
         else -> Err(PolicyValueError{detail: "`{policy_key_name(key)}` must be one of `.Forbid`, `.Default`, `.GateOnly`, `.Obligations`, `.Relaxed`, `.PerSite`, `.Track`, or `.Skip`"})
     }
+}
+
+#Test("checks policy tightens from Allow to Forbid and rejects widening from Forbid to Allow") {
+    allow_mod: PolicyDeclaration{key: PolicyKey.Checks, value: PolicyValue.Allow, scope: PolicyScope.Module, span: Span{start: 0, end: 1}, target: None, source: "a.jet"}
+    forbid_fn: PolicyDeclaration{key: PolicyKey.Checks, value: PolicyValue.Forbid, scope: PolicyScope.Function, span: Span{start: 2, end: 3}, target: Val(Span{start: 2, end: 10}), source: "a.jet"}
+    tightened: policy_resolve(PolicyKey.Checks, [PolicyDeclaration]{allow_mod, forbid_fn}) !! panic("Allow -> Forbid should tighten")
+    resolved: tightened ?? panic("expected effective checks policy")
+    assert_eq(resolved.value, PolicyValue.Forbid)
+
+    forbid_mod: PolicyDeclaration{key: PolicyKey.Checks, value: PolicyValue.Forbid, scope: PolicyScope.Module, span: Span{start: 0, end: 1}, target: None, source: "a.jet"}
+    allow_fn: PolicyDeclaration{key: PolicyKey.Checks, value: PolicyValue.Allow, scope: PolicyScope.Function, span: Span{start: 2, end: 3}, target: Val(Span{start: 2, end: 10}), source: "a.jet"}
+    widened: if policy_resolve(PolicyKey.Checks, [PolicyDeclaration]{forbid_mod, allow_fn}) == {
+        .Err(.Widening(PolicyKey.Checks, PolicyValue.Forbid, PolicyValue.Allow, _, _)) -> true
+        .Val(_) | .None | .Err(_) -> false
+    }
+    assert(widened, "Forbid -> Allow must be rejected as widening")
 }

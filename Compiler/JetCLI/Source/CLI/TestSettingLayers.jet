@@ -2,8 +2,8 @@
 // Registry/TestSettings.jet): the selected test profile's, then those of
 // test.jet's `test: fn`, then the flags, each later layer replacing the
 // earlier. A run decides them once; each child it starts (a profile run, an
-// optimize level, another compiler) gets them whole in TEST_SETTINGS_ENV and
-// decides nothing again.
+// optimize level, another compiler) gets them whole on `--handoff`
+// (`test.settings`) and decides nothing again.
 use {
     cli_files: core.files
     cli_process: core.process
@@ -11,16 +11,19 @@ use {
     jet_driver.[JET_DRIVER_EXIT_USAGE, JET_DRIVER_EXIT_USER_ERROR]
     jet_foundation.[
         DerivationRecord,
-        EVIDENCE_REPORT_ENV,
+        EVIDENCE_REPORT_KEY,
         EvidenceExpectation,
         EvidenceOutcome,
         EvidenceRecord,
+        HANDOFF_FLAG,
         evidence_merge_error_text,
         evidence_report_read,
         evidence_report_try_from_records,
         evidence_report_write,
-        TEST_SETTINGS_ENV,
-        TEST_SETTINGS_PLAN_ENV,
+        handoff_get,
+        handoff_push,
+        TEST_SETTINGS_KEY,
+        TEST_SETTINGS_PLAN_KEY,
         TestSetting,
         TestSettingError,
         build_option_level_flag,
@@ -53,16 +56,16 @@ JET_CLI_TEST_CORPUS_SETTINGS: [String]{"jobs", "memory", "allow_shrink", "diagno
 
 // The `test: fn` layer of the package at `root`: the settings its
 // `t.<setting>(…)` calls write in `jet test`'s plan step, a child
-// `jet test <root>` run with TEST_SETTINGS_PLAN_ENV naming a scratch file,
-// whose harness calls `test: fn` and exits before any test runs (JetIR
-// BuildTests.jet). Empty, with no child, when test.jet makes no such call
-// (pkg_test_sets_settings). Err is why the layer can't be read.
+// `jet --handoff test.plan=<file> test <root>`, whose harness calls `test: fn`
+// and exits before any test runs (JetIR BuildTests.jet). Empty, with no child,
+// when test.jet makes no such call (pkg_test_sets_settings). Err is why the
+// layer can't be read.
 jet_cli_test_code_layer: fn(root: String) -[FS, Env, Exec, State]> [TestSetting] TestSettingError! {
     source: cli_files.read(jet_cli_rooted_join(root, TEST_CODE_SUITES_FILE)) !! return Ok([TestSetting]{})
     if !pkg_test_sets_settings(source) { return Ok([TestSetting]{}) }
     scratch: cli_files.temp_dir("jet-test-plan") !! return Err(TestSettingError{message: "couldn't create a scratch directory for the plan step: {err:Debug}"})
     plan: jet_cli_rooted_join(scratch.path, "settings")
-    ran: cli_process.cmd([String]{cli_sys.executable(), "test", root.copy()}).env(TEST_SETTINGS_PLAN_ENV, plan).stdout(.Capture).stderr(.Capture).run() !! return Err(TestSettingError{message: "couldn't run the plan step `jet test {root}`: {err:Debug}"})
+    ran: cli_process.cmd([String]{cli_sys.executable(), HANDOFF_FLAG, handoff_push("", TEST_SETTINGS_PLAN_KEY, plan), "test", root.copy()}).stdout(.Capture).stderr(.Capture).run() !! return Err(TestSettingError{message: "couldn't run the plan step `jet test {root}`: {err:Debug}"})
     if !ran.success {
         return Err(TestSettingError{message: "The plan step that runs test.jet's `test: fn` stopped (exit code {ran.code}):\n{ran.errors.trim_end()}"})
     }
@@ -76,9 +79,9 @@ jet_cli_test_code_refusal: fn(what: String, color: Bool) -> JetCLIPlan {
 }
 
 // The settings this run inherits from the run that started it
-// (TEST_SETTINGS_ENV), none in a run nothing started.
-jet_cli_test_inherited_settings: fn() -[Env]> [TestSetting] TestSettingError! {
-    lines: cli_sys.get(TEST_SETTINGS_ENV) ?? return Ok([TestSetting]{})
+// (TEST_SETTINGS_KEY), none in a run nothing started.
+jet_cli_test_inherited_settings: fn() -[State.Read]> [TestSetting] TestSettingError! {
+    lines: handoff_get(TEST_SETTINGS_KEY) ?? return Ok([TestSetting]{})
     test_settings_parse_lines(lines, JET_CLI_TEST_FLAG_LAYER)!
 }
 
@@ -213,8 +216,8 @@ jet_cli_test_build_argv: fn(jet_argv: [String], level: String) -> [String] {
 
 // `compiler` and more than one `optimize` level run the tests in children
 // (Host.jet jet_cli_test_workspace): one per level, each `jet test` of the
-// named compiler (else this jet) with the decided settings in
-// TEST_SETTINGS_ENV and its level flag. The `results` document
+// named compiler (else this jet) with the decided settings on `--handoff`
+// (TEST_SETTINGS_KEY) and its level flag. The `results` document
 // is this run's: every child's rows, each level's at `tests at optimize
 // <level>`. None runs the tests in this process.
 jet_cli_test_settings_fan_out: fn(jet_argv: [String], settings: [TestSetting], quiet: Bool) -> JetCLIPlan? {
@@ -234,23 +237,36 @@ jet_cli_test_settings_fan_out: fn(jet_argv: [String], settings: [TestSetting], q
         names.push(if levels.len() > 1 { "optimize {level}" } else { "compiler {compiler}" })
         tiers.push(if levels.len() > 1 { "{TEST_SUITE_TESTS} at optimize {level}" } else { TEST_SUITE_TESTS })
         member_args.push(args)
-        envs.push([String]{TEST_SETTINGS_ENV, inherited.copy()})  // copy: every child gets the same settings.
+        envs.push([String]{HANDOFF_FLAG, handoff_push("", TEST_SETTINGS_KEY, inherited)})
     }
     // A `list` run runs no test, so it has no verdict to write.
     results: if test_settings_on(settings, "list") { "" } else { test_settings_get(settings, "results") ?? "" }
     Val(JetCLIPlan.TestWorkspace{names: names, member_args: member_args, envs: envs, executable: compiler, heading: "run", results: results, tiers: tiers, quiet: quiet})
 }
 
+// Appends `key=value` into the `HANDOFF_FLAG` pair of `row` (creating one if absent).
+jet_cli_test_row_handoff_push: fn(row: ^[String], key: String, value: String) {
+    ^at: 0
+    loop at + 1 < row.len() {
+        if row[at] == HANDOFF_FLAG {
+            row[at + 1] = handoff_push(row[at + 1], key, value)
+            return
+        }
+        at += 2
+    }
+    row.push(HANDOFF_FLAG)
+    row.push(handoff_push("", key, value))
+}
+
 // Each of `count` children's environment row: its `envs` row (none past
 // its end), and with a `scratch` directory the file it hands its evidence
-// report to, `<scratch>/<index>.bin`.
+// report to, `<scratch>/<index>.bin`, folded into its HANDOFF_FLAG entry.
 jet_cli_test_runs_envs: fn(envs: [[String]], count: Int, scratch: String) -> [[String]] {
     ^rows: [[String]]{}
     loop index in 0..<count {
         ^row: if index < envs.len() { envs[index].copy() } else { [String]{} }  // copy: each child task owns its environment row.
         if scratch != "" {
-            row.push(EVIDENCE_REPORT_ENV)
-            row.push(jet_cli_rooted_join(scratch, "{index}.bin"))
+            jet_cli_test_row_handoff_push(^row, EVIDENCE_REPORT_KEY, jet_cli_rooted_join(scratch, "{index}.bin"))
         }
         rows.push(row)
     }
@@ -425,8 +441,8 @@ jet_cli_test_results_write: fn(path: String, results: [KitCaseResult], suites: [
             assert_eq(tiers, [String]{"tests at optimize O0", "tests at optimize O2"})
             assert(executable == "" && heading == "run" && quiet)
             // The children inherit neither `results` nor the corpus-pool settings.
-            assert_eq(envs[0], [String]{TEST_SETTINGS_ENV, ""})
-            assert_eq(jet_cli_test_runs_envs(envs, 2, "/s")[1], [String]{TEST_SETTINGS_ENV, "", EVIDENCE_REPORT_ENV, "/s/1.bin"})
+            assert_eq(envs[0], [String]{HANDOFF_FLAG, handoff_push("", TEST_SETTINGS_KEY, "")})
+            assert_eq(jet_cli_test_runs_envs(envs, 2, "/s")[1], [String]{HANDOFF_FLAG, handoff_push(handoff_push("", TEST_SETTINGS_KEY, ""), EVIDENCE_REPORT_KEY, "/s/1.bin")})
         }
         .Done(_) | .Refused(_, _, _, _) | .Diagnostics(_, _, _, _, _) | .Check(_, _, _, _, _, _, _, _, _, _, _, _, _, _) | .CheckWorkspace(_, _, _, _, _, _, _, _, _, _, _) | .CheckPrelude(_, _, _, _, _, _) | .CheckCore(_, _, _, _, _, _) | .Build(_, _, _, _, _, _, _, _, _, _, _) | .BuildVerify(_, _, _, _, _) | .LockedBuild(_, _) | .BuildPackage(_, _, _, _, _, _, _, _) | .Run(_, _, _, _, _, _, _, _, _, _, _, _, _, _) | .RunRemote(_, _, _, _, _, _, _, _) | .NativeSource(_, _, _, _, _) | .DevWeb(_, _, _, _, _, _, _, _) | .DevCanvas(_, _, _, _, _, _) | .Jobs(_, _, _, _) | .Test(_, _, _, _, _, _) | .TestProfile(_, _, _, _, _, _, _) | .New(_, _, _, _, _, _) | .NewApp(_) | .Doc(_, _, _, _, _) | .Emit(_) | .Eval(_, _, _, _, _) | .Fill(_, _, _) | .Structural(_, _, _) | .Review(_, _, _) | .Keygen(_, _, _) | .KeyBackup(_, _, _) | .Publish(_, _, _, _) | .Yank(_, _, _) | .Lint(_, _, _, _, _, _, _) | .Fmt(_) | .FmtLang(_, _) | .Fix(_, _, _, _, _, _, _, _, _) | .Inspect(_) | .InspectB(_) | .ForeignBind(_, _, _) | .Perf(_, _) | .Semindex(_, _, _) | .Find(_, _, _, _) | .Remote(_, _, _) | .Comparison(_, _, _) | .Try(_, _, _) | .Maintenance(_, _, _, _) | .Completion(_, _, _) | .Schema(_, _, _, _, _) | .Codemod(_, _, _, _, _) | .PolicyExplain(_, _, _, _, _, _) | .DiagnosticTypeExplain(_, _, _, _) | .BuildFactExplain(_, _, _, _, _, _, _) | .Gates(_, _, _, _, _) | .Output(_, _, _, _) | .Doctor(_, _, _, _, _) | .UpdateJet(_, _, _, _, _) | .AuditEntry(_, _, _, _, _, _) | .Repl(_, _, _, _) | .LSP | .Session(_, _, _) | .ReplChild(_) | .EvalExpression(_, _, _) | .Prove(_, _, _, _, _, _, _, _) | .Budget(_, _, _, _) -> {
             panic("a fan-out is a TestWorkspace plan")

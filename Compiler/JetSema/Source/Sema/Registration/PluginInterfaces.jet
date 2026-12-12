@@ -4,6 +4,8 @@
 use jet_foundation.[
     AccessConvention,
     ComponentExportFact,
+    ComponentSignatureDescriptor,
+    ComponentTypeDescriptor,
     Type,
     UnitRatio,
     sha256_hex_bytes,
@@ -223,3 +225,89 @@ sema_plugin_component_export: fn(fact: ComponentExportFact) -> SemaPluginInterfa
     result: if fact.result == .Val(ty) { " {type_name(ty)}" } else { "" }
     SemaPluginInterfaceExport{name: fact.name.copy(), signature: "{fact.name}: fn({labels.join(", ")}){result}", params: params, return_type: fact.result.copy(), result_order: fact.result_order.copy(), unsupported: fact.unsupported.copy()}
 }
+
+// Identity prefix for a runtime-path plugin handle typed by a Jet trait
+// (`plugin.load<T>(path, policy)`). Distinct from `PluginInterface__`
+// (build-time literal artifact handles).
+SEMA_PLUGIN_TRAIT_PREFIX: "PluginTrait__"
+
+SEMA_PLUGIN_TRAIT_CONTRACT_SEP: "__contract__"
+
+sema_plugin_trait_identity: fn(canonical: String, contract: String) -> String {
+    if contract == "" { return "{SEMA_PLUGIN_TRAIT_PREFIX}{canonical}" }
+    "{SEMA_PLUGIN_TRAIT_PREFIX}{canonical}{SEMA_PLUGIN_TRAIT_CONTRACT_SEP}{contract}"
+}
+
+sema_plugin_is_trait_identity: fn(identity: String) -> Bool {
+    identity.starts_with(SEMA_PLUGIN_TRAIT_PREFIX)
+}
+
+sema_plugin_trait_canonical: fn(identity: String) -> String {
+    if !identity.starts_with(SEMA_PLUGIN_TRAIT_PREFIX) { return "" }
+    rest: identity.slice(SEMA_PLUGIN_TRAIT_PREFIX.len(), identity.len())
+    sep_index: sema_plugin_find_substring(rest, SEMA_PLUGIN_TRAIT_CONTRACT_SEP)
+    if sep_index >= 0 { return "{rest.slice(0, sep_index)}" }
+    "{rest}"
+}
+
+sema_plugin_trait_contract: fn(identity: String) -> String? {
+    if !identity.starts_with(SEMA_PLUGIN_TRAIT_PREFIX) { return None }
+    rest: identity.slice(SEMA_PLUGIN_TRAIT_PREFIX.len(), identity.len())
+    sep_index: sema_plugin_find_substring(rest, SEMA_PLUGIN_TRAIT_CONTRACT_SEP)
+    if sep_index < 0 { return None }
+    Val("{rest.slice(sep_index + SEMA_PLUGIN_TRAIT_CONTRACT_SEP.len(), rest.len())}")
+}
+
+sema_plugin_find_substring: fn(text: String, needle: String) -> Int {
+    hay: text.bytes()
+    sub: needle.bytes()
+    if sub.len() == 0 || sub.len() > hay.len() { return -1 }
+    limit: hay.len() - sub.len() + 1
+    loop start in 0..<limit {
+        ^matched: true
+        loop offset in 0..<sub.len() {
+            if hay[start + offset] != sub[offset] {
+                matched = false
+                break
+            }
+        }
+        if matched { return start }
+    }
+    -1
+}
+
+// Compact Component type wire code for runtime load-time trait verification.
+// Matches PluginHost.jet value codes: 0 bool, I integer (s8..u64), F float
+// (f32/f64), 12 string, L(...) list, O(...) option, R(ok,err) result,
+// T(f0,...) scalar tuple, K(f0,...) record.
+sema_plugin_descriptor_wire_code: fn(descriptor: ComponentTypeDescriptor) -> String {
+    if descriptor == {
+        .Bool -> "0"
+        .Int -> "I"
+        .Float -> "F"
+        .String -> "12"
+        .List(inner) -> "L({sema_plugin_descriptor_wire_code(inner)})"
+        .Option(inner) -> "O({sema_plugin_descriptor_wire_code(inner)})"
+        .Result(ok, err) -> "R({sema_plugin_descriptor_wire_code(ok)},{sema_plugin_descriptor_wire_code(err)})"
+        .Record(name, fields) -> {
+            parts: [loop field in fields { sema_plugin_descriptor_wire_code(field.ty) }]
+            prefix: if name == "" { "T" } else { "K" }
+            "{prefix}({parts.join(",")})"
+        }
+    }
+}
+
+// Serializes a trait's required exports as a single-line deterministic
+// contract wire: `TraitName;method|p0,p1|ret;...` (`-1` for Unit result).
+sema_plugin_trait_contract_wire: fn(trait_name: String, method_names: [String], signatures: [ComponentSignatureDescriptor], unit_results: [Bool]) -> String {
+    ^entries: [String]{}
+    entries.push("{trait_name}")
+    loop index in 0..<method_names.len() {
+        sig: signatures[index]
+        params: [loop param in sig.params { sema_plugin_descriptor_wire_code(param) }]
+        result: if unit_results[index] { "-1" } else { sema_plugin_descriptor_wire_code(sig.result) }
+        entries.push("{method_names[index]}|{params.join(",")}|{result}")
+    }
+    entries.join(";")
+}
+

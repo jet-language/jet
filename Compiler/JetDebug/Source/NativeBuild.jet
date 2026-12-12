@@ -16,7 +16,7 @@
 // build's own Template event, whose locals the build sends.
 use {
     build_files: core.files
-    jet_backend.[X64Trace, X64TraceResume, X64_TRACE_RBP, X64_TRACE_RIP, X64_TRACE_RSP, link_debug_addr, link_debug_le, x64_jetline_find, x64_jetline_text, x64_trace_attach, x64_trace_close, x64_trace_of, x64_trace_read, x64_trace_registers, x64_trace_resume, x64_trace_seize, x64_trace_set_registers, x64_trace_wait_for, x64_trace_wait_now, x64_trace_write]
+    jet_backend.[X64DebugEncoding, X64Trace, X64TraceResume, X64_TRACE_RBP, X64_TRACE_RIP, X64_TRACE_RSP, link_debug_addr, link_debug_le, x64_jetline_find, x64_jetline_text, x64_trace_attach, x64_trace_close, x64_trace_of, x64_trace_read, x64_trace_registers, x64_trace_resume, x64_trace_seize, x64_trace_set_registers, x64_trace_wait_for, x64_trace_wait_now, x64_trace_write]
     jet_foundation.[BuildDebugEvent, BuildDebugKind, BuildDebugLine, build_debug_names]
 }
 
@@ -505,9 +505,11 @@ native_build_frames: fn(batches: [NativeBuildBatch], pid: Int, thread: X64Trace,
 native_build_unwind: fn(batches: [NativeBuildBatch], pid: Int, thread: X64Trace, start: [Int]) -> [NativeUnwound] {
     ^registers: [loop value in start { value }]
     ^known: [loop _ in 0..<registers.len() { true }]
+    ^low: registers[X64_TRACE_RSP]
+    ^window: if low > 0 { x64_trace_read(thread, low, NATIVE_DEBUG_STACK_WINDOW) ?? [U8]{} } else { [U8]{} }
     none: NativeFrames{sections: [NativeCode]{}, fdes: [NativeFde]{}}
     ^frames: [NativeUnwound]{}
-    loop frames.len() < NATIVE_DEBUG_MOST_FRAMES {
+    loop {
         pc: registers[X64_TRACE_RIP]
         lookup: if frames.len() == 0 { pc } else { pc - 1 }
         at: native_build_batch_at(batches, pid, lookup)
@@ -518,7 +520,8 @@ native_build_unwind: fn(batches: [NativeBuildBatch], pid: Int, thread: X64Trace,
         frames.push(NativeUnwound{pc: pc, cfa: cfa, registers: registers.move(), known: known.move()})
         frame: frames[frames.len() - 1]
         if !framed || cfa <= frame.registers[X64_TRACE_RSP] { break }
-        returned: native_debug_word(thread, cfa + row.offsets[NATIVE_CFI_RETURN]) ?? break
+        floor: frame.registers[X64_TRACE_RSP]
+        returned: native_build_stack_word(thread, ^low, ^window, floor, cfa + row.offsets[NATIVE_CFI_RETURN]) ?? break
         if returned <= 0 { break }
         registers = [loop value in frame.registers { value }]
         known = [loop _ in 0..<registers.len() { false }]
@@ -527,7 +530,7 @@ native_build_unwind: fn(batches: [NativeBuildBatch], pid: Int, thread: X64Trace,
             index: NATIVE_DEBUG_DWARF_REGISTERS[register]
             if row.rules[register] == NATIVE_CFI_LOST { known[index] = false }
             if row.rules[register] == NATIVE_CFI_SAVED {
-                saved: native_debug_word(thread, cfa + row.offsets[register])
+                saved: native_build_stack_word(thread, ^low, ^window, floor, cfa + row.offsets[register])
                 known[index] = saved != None
                 registers[index] = saved ?? 0
             }
@@ -540,6 +543,32 @@ native_build_unwind: fn(batches: [NativeBuildBatch], pid: Int, thread: X64Trace,
         if outermost { break }
     }
     frames
+}
+
+// The word at `address` on `thread`'s stack: from `window` (read from `low`),
+// sliding the window forward without dipping below `floor` when missed, else
+// read alone via native_debug_word.
+native_build_stack_word: fn(thread: X64Trace, low: ^Int, window: ^[U8], floor: Int, address: Int) -> Int? {
+    at: address - low
+    if at >= 0 && at + 8 <= window.len() {
+        return Val(native_number(window, at, 8, X64DebugEncoding.Signed))
+    }
+    if address > 0 {
+        start: if {
+            floor > 0 && address >= floor && address - NATIVE_DEBUG_STACK_BACK > floor -> address - NATIVE_DEBUG_STACK_BACK
+            floor > 0 && address >= floor -> floor
+            else -> address
+        }
+        if x64_trace_read(thread, start, NATIVE_DEBUG_STACK_WINDOW) == .Val(next) {
+            low = start
+            window = next
+            offset: address - low
+            if offset >= 0 && offset + 8 <= window.len() {
+                return Val(native_number(window, offset, 8, X64DebugEncoding.Signed))
+            }
+        }
+    }
+    native_debug_word(thread, address)
 }
 
 // The console's report of `stop`: where, the innermost frame's locals, the

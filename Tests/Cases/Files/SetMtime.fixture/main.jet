@@ -1,0 +1,127 @@
+package: {
+    name: "main"
+    authority: { allow: [FS, FS.Add, FS.Read, FS.Replace, IO] }
+}
+
+use files: core.files
+use time: core.time
+
+is_not_found: fn(result: IOError!) -> Bool {
+    if result == {
+        .Ok(_) -> false
+        .Err(.NotFound(_)) -> true
+        .Err(_) -> false
+    }
+}
+
+is_invalid_input: fn(result: IOError!) -> Bool {
+    if result == {
+        .Ok(_) -> false
+        .Err(.InvalidInput(_)) -> true
+        .Err(_) -> false
+    }
+}
+
+run: fn() {
+    scratch: files.temp_dir("set-mtime-case") !! panic("temp dir")
+    target: files.join(scratch.path, "target.txt")
+    files.write(target, "payload") !! panic("write target")
+
+    t_mod: time.from_unix_nanoseconds(1700000000123456789)
+    t_acc: time.from_unix_nanoseconds(1700000100000000000)
+    t_both_m: time.from_unix_nanoseconds(1700000200654321000)
+    t_both_a: time.from_unix_nanoseconds(1700000300000000000)
+    t_pre: time.from_unix_nanoseconds(-1500000000)
+    t_follow: time.from_unix_nanoseconds(1700000400111222333)
+    t_refuse: time.from_unix_nanoseconds(1700000500444555666)
+    t_regular: time.from_unix_nanoseconds(1700000600777888999)
+
+    // 1. files.set_times: modified only, accessed only (preserving modified), both, and neither (no-op).
+    files.set_times(target, modified: Val(t_mod)) !! panic("set modified")
+    mod_only: (files.stat(target) !! panic("stat mod")).modified == t_mod
+
+    files.set_times(target, accessed: Val(t_acc)) !! panic("set accessed")
+    acc_keeps_mod: (files.stat(target) !! panic("stat acc")).modified == t_mod
+
+    files.set_times(target, modified: Val(t_both_m), accessed: Val(t_both_a)) !! panic("set both")
+    both_ok: (files.stat(target) !! panic("stat both")).modified == t_both_m
+
+    files.set_times(target) !! panic("set neither")
+    omit_both_keeps: (files.stat(target) !! panic("stat omit")).modified == t_both_m
+    print("path_fields: mod_only={mod_only} acc_keeps_mod={acc_keeps_mod} both_ok={both_ok} omit_both_keeps={omit_both_keeps}")
+
+    // 2. Negative pre-epoch timestamp with subsecond remainder (-2s + 500_000_000ns).
+    files.set_times(target, modified: Val(t_pre)) !! panic("set pre-epoch")
+    pre_stat: files.stat(target) !! panic("stat pre-epoch")
+    pre_ok: pre_stat.modified == t_pre && pre_stat.modified.to_unix_s() == -2 && pre_stat.modified.nanosecond() == 500000000
+    print("pre_epoch: path_ok={pre_ok}")
+
+    // 3. LinkPolicy.Follow vs LinkPolicy.Refuse on symlinks and regular files.
+    link: files.join(scratch.path, "link.txt")
+    broken: files.join(scratch.path, "broken.txt")
+    files.symlink(target, link) !! panic("symlink")
+    files.symlink(files.join(scratch.path, "missing-target"), broken) !! panic("broken symlink")
+
+    files.set_times(link, modified: Val(t_follow), links: .Follow) !! panic("follow link")
+    follow_ok: (files.stat(target) !! panic("stat follow")).modified == t_follow
+
+    refuse_rejected: is_invalid_input(files.set_times(link, modified: Val(t_refuse), links: .Refuse))
+    refuse_unchanged: (files.stat(target) !! panic("stat after refuse")).modified == t_follow
+
+    files.set_times(target, modified: Val(t_regular), links: .Refuse) !! panic("refuse on regular")
+    refuse_regular_ok: (files.stat(target) !! panic("stat regular")).modified == t_regular
+
+    broken_not_found: is_not_found(files.set_times(broken, modified: Val(t_follow), links: .Follow))
+    print("links: follow_ok={follow_ok} refuse_rejected={refuse_rejected} refuse_unchanged={refuse_unchanged} refuse_regular_ok={refuse_regular_ok} broken_not_found={broken_not_found}")
+
+    // 4. Directory.set_times: fields, pre-epoch, links, and NotFound.
+    dir: files.open_directory(scratch.path) !! panic("open dir")
+    dir.set_times("target.txt", modified: Val(t_mod)) !! panic("dir mod")
+    dir_mod_ok: (dir.entry_stat("target.txt") !! panic("dir stat mod")).modified == t_mod
+
+    dir.set_times("target.txt", accessed: Val(t_acc)) !! panic("dir acc")
+    dir_acc_keeps_mod: (dir.entry_stat("target.txt") !! panic("dir stat acc")).modified == t_mod
+
+    dir.set_times("target.txt", modified: Val(t_both_m), accessed: Val(t_both_a)) !! panic("dir both")
+    dir_both_ok: (dir.entry_stat("target.txt") !! panic("dir stat both")).modified == t_both_m
+
+    dir.set_times("target.txt") !! panic("dir omit")
+    dir_omit_keeps: (dir.entry_stat("target.txt") !! panic("dir stat omit")).modified == t_both_m
+
+    dir.set_times("target.txt", modified: Val(t_pre)) !! panic("dir pre-epoch")
+    dir_pre_ok: (dir.entry_stat("target.txt") !! panic("dir stat pre")).modified == t_pre
+
+    dir.set_times("link.txt", modified: Val(t_follow), links: .Follow) !! panic("dir follow")
+    dir_follow_ok: (dir.entry_stat("target.txt") !! panic("dir stat follow")).modified == t_follow
+    dir_refuse_rejected: is_invalid_input(dir.set_times("link.txt", modified: Val(t_refuse), links: .Refuse))
+    dir_not_found: is_not_found(dir.set_times("missing.txt", modified: Val(t_mod)))
+    print("dir: mod_ok={dir_mod_ok} acc_keeps_mod={dir_acc_keeps_mod} both_ok={dir_both_ok} omit_keeps={dir_omit_keeps} pre_ok={dir_pre_ok} follow_ok={dir_follow_ok} refuse_rejected={dir_refuse_rejected} not_found={dir_not_found}")
+
+    // 5. Held-directory anchoring across directory rename and decoy replacement.
+    anchor_dir: files.join(scratch.path, "anchor")
+    moved_dir: files.join(scratch.path, "moved")
+    files.create_dir_all(anchor_dir) !! panic("mkdir anchor")
+    anchor_file: files.join(anchor_dir, "note.txt")
+    files.write(anchor_file, "real") !! panic("write real")
+    t_initial: time.from_unix_nanoseconds(1700000700000000000)
+    t_decoy: time.from_unix_nanoseconds(1700000800000000000)
+    t_anchored: time.from_unix_nanoseconds(1700000900123000000)
+    files.set_times(anchor_file, modified: Val(t_initial)) !! panic("seed anchor")
+
+    held: files.open_directory(anchor_dir) !! panic("open held")
+    files.rename(anchor_dir, moved_dir) !! panic("rename anchor")
+    files.create_dir_all(anchor_dir) !! panic("mkdir decoy")
+    decoy_file: files.join(anchor_dir, "note.txt")
+    files.write(decoy_file, "decoy") !! panic("write decoy")
+    files.set_times(decoy_file, modified: Val(t_decoy)) !! panic("seed decoy")
+
+    held.set_times("note.txt", modified: Val(t_anchored)) !! panic("held set_times")
+    moved_updated: (files.stat(files.join(moved_dir, "note.txt")) !! panic("stat moved")).modified == t_anchored
+    decoy_untouched: (files.stat(decoy_file) !! panic("stat decoy")).modified == t_decoy
+    print("anchor: moved_updated={moved_updated} decoy_untouched={decoy_untouched}")
+
+    // 6. Missing path reports IOError.NotFound.
+    missing_not_found: is_not_found(files.set_times(files.join(scratch.path, "no-such-file"), modified: Val(t_mod)))
+    missing_acc_not_found: is_not_found(files.set_times(files.join(scratch.path, "no-such-file"), accessed: Val(t_acc)))
+    print("missing: mod_not_found={missing_not_found} acc_not_found={missing_acc_not_found}")
+}

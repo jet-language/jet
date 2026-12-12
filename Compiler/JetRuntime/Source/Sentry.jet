@@ -43,8 +43,10 @@ SENTRY_ACTOR_WORDS: I64{20}
 SENTRY_PARK_SLOTS: I64{256}
 
 // Raw access modes: a read checks that its bytes were written, a write
-// marks them written, a release ends the storage, and a copy source moves
-// bytes whether or not they were written.
+// marks them written, a release ends the storage, a copy source moves
+// bytes whether or not they were written, and a read-write foreign edge
+// checks that bytes were written while also enforcing exclusive-lend and
+// write-race checks.
 SENTRY_MODE_READ: I64{0}
 
 SENTRY_MODE_WRITE: I64{1}
@@ -52,6 +54,8 @@ SENTRY_MODE_WRITE: I64{1}
 SENTRY_MODE_RELEASE: I64{2}
 
 SENTRY_MODE_COPY: I64{3}
+
+SENTRY_MODE_READ_WRITE: I64{4}
 
 ^sentry_root: I64{0}
 
@@ -879,13 +883,15 @@ sentry_checked_fault: fn(fault: I64, start: I64, alignment: I64) -> I64 {
 }
 
 // A raw pointer handed to the foreign function `operation` of the foreign
-// component `component`, which may read and write `bytes` bytes through it.
+// component `component`, which accesses `bytes` bytes through it in `mode`
+// (SENTRY_MODE_WRITE for an output buffer C initializes, or
+// SENTRY_MODE_READ_WRITE when C may read as well as write).
 // The check is not strict, since the pointer may name storage the
 // component owns; storage the sentry knows must be live, unlent and not
-// raced, and the component's writes leave its bytes written.
-#Export(c) jet_rt_sentry_foreign: fn(start: I64, bytes: I64, alignment: I64, operation: I64, operation_len: I64, component: I64, component_len: I64, site: I64, site_file: I64, site_file_len: I64) -> I64 {
+// raced, and a read-write edge requires its bytes written before C runs.
+#Export(c) jet_rt_sentry_foreign: fn(start: I64, bytes: I64, alignment: I64, operation: I64, operation_len: I64, component: I64, component_len: I64, site: I64, site_file: I64, site_file_len: I64, mode: I64) -> I64 {
     if (start == I64{0} || bytes <= I64{0} || sync_load(wrapping(thread_base() + I64{128})) == I64{0}) { return start }
-    fault: sentry_guard(start, bytes, alignment, I64{0}, SENTRY_MODE_WRITE)
+    fault: sentry_guard(start, bytes, alignment, I64{0}, mode)
     if (fault != I64{0}) {
         fenced: sync_load(wrapping(sentry_root + I64{8})) != I64{0}
         sentry_stop(fault, start, alignment, rt_text_copy(component, component_len), fenced, rt_text_copy(operation, operation_len), site, site_file, site_file_len)
@@ -935,7 +941,7 @@ sentry_watch_access: fn(start: I64, bytes: I64, mode: I64) -> I64 {
 // sentry_watch_access by task `actor`.
 sentry_watch_as: fn(start: I64, bytes: I64, mode: I64, actor: I64) -> I64 {
     end: sentry_range_end(start, if (bytes == I64{0}) { I64{1} } else { bytes })
-    writes: mode == SENTRY_MODE_WRITE || mode == SENTRY_MODE_RELEASE
+    writes: mode == SENTRY_MODE_WRITE || mode == SENTRY_MODE_RELEASE || mode == SENTRY_MODE_READ_WRITE
     ^fault: I64{0}
     sync_mutex_lock(sentry_root)
     if writes { fault = sentry_lent(start, end) }
@@ -1007,15 +1013,15 @@ sentry_shadow_access: fn(row: I64, start: I64, end: I64, actor: I64, at_event: I
     upto: sentry_shadow_upto(row, start, end)
     if (upto <= from) { return I64{0} }
     shadow: sync_load(wrapping(row + I64{16}))
-    if (mode == SENTRY_MODE_READ) {
+    if (mode == SENTRY_MODE_READ || mode == SENTRY_MODE_READ_WRITE) {
         ^at: from
         loop at < upto {
             if (trap_byte(wrapping(shadow + at)) == I64{0}) { return I64{8} }
             at += I64{1}
         }
     }
-    if (mode == SENTRY_MODE_WRITE) { sentry_shadow_mark(row, start, end) }
-    writes: mode == SENTRY_MODE_WRITE || mode == SENTRY_MODE_RELEASE
+    if (mode == SENTRY_MODE_WRITE || mode == SENTRY_MODE_READ_WRITE) { sentry_shadow_mark(row, start, end) }
+    writes: mode == SENTRY_MODE_WRITE || mode == SENTRY_MODE_RELEASE || mode == SENTRY_MODE_READ_WRITE
     states: wrapping(shadow + (wrapping(sync_load(wrapping(row + I64{8})) + I64{7}) >> I64{3}) * I64{8})
     ^granule: from >> I64{3}
     end_granule: (upto - I64{1}) >> I64{3}

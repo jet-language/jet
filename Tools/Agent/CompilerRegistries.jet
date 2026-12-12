@@ -1234,11 +1234,11 @@ scheduler_literal: fn(repo: String, name: String) -[FS]> String Problem! {
 }
 
 strips_transport: fn(name: String) -> Bool {
-    name.starts_with("JET_FRONT_") || ([String]{"JET_TEST_FILTER", "JET_NATIVE_TEST_ID", "FX_ONLY", "FX_HEAD", "FX_EXCLUDE", "SELFHOST_SKIP", "SELFHOST_ROOTS"}).contains(name)
+    name == "JET_LAUNCH_HANDOFF" || ([String]{"JET_TEST_FILTER", "JET_NATIVE_TEST_ID", "FX_ONLY", "FX_HEAD", "FX_EXCLUDE", "SELFHOST_SKIP", "SELFHOST_ROOTS"}).contains(name)
 }
 
 strips_registry: fn(name: String) -> Bool {
-    name.starts_with("JET_FRONT_") || name.starts_with("FX_") || ([String]{"JET_TEST_FILTER", "JET_TEST_SHUFFLE_SEED", "JET_TEST_SERIAL", "JET_TEST_TRACE_TIERS", "JET_NATIVE_TEST_ID", "JET_NATIVE_TEST_REPORT_PATH", "JET_NATIVE_TEST_RECORDS_PATH", "JET_UPDATE_SNAPSHOTS", "JET_SCHEMA_CACHE_DIR"}).contains(name)
+    name == "JET_LAUNCH_HANDOFF" || name.starts_with("FX_") || ([String]{"JET_TEST_FILTER", "JET_TEST_SHUFFLE_SEED", "JET_TEST_SERIAL", "JET_TEST_TRACE_TIERS", "JET_NATIVE_TEST_ID", "JET_NATIVE_TEST_REPORT_PATH", "JET_NATIVE_TEST_RECORDS_PATH", "JET_UPDATE_SNAPSHOTS", "JET_SCHEMA_CACHE_DIR"}).contains(name)
 }
 
 // A registry child's environment: the caller's, without selection, tracing or
@@ -1254,9 +1254,7 @@ registry_spec: fn(argv: [String], cwd: String, repo: String, extra: [Setting], t
     process_spec
 }
 
-front_timeout_ms: fn() -[Env]> Int {
-    Int.parse(process.env_nonempty("JET_FRONT_TIMEOUT_MS") ?? "") !! TRANSPORT_TIMEOUT_MS
-}
+front_timeout_ms: fn() -[Env]> Int { TRANSPORT_TIMEOUT_MS }
 
 registry_timeout_ms: fn() -[Env]> Int {
     Int.parse(process.env_nonempty("JET_REGISTRY_TIMEOUT_MS") ?? "") !! REGISTRY_TIMEOUT_MS
@@ -1356,8 +1354,9 @@ library: fn(lane: ^Lane, file: String, prefix: String, lifecycle: String) -[Env,
             files.remove("{prefix}{suffix}") !! return Err(problem("`{prefix}{suffix}` cannot be removed: {err:Debug}"))
         }
     }
-    hooks: [Setting]{Setting{name: "JET_FRONT_LIBRARY_OBJECT_OUTPUT", value: prefix.copy()}, Setting{name: "JET_FRONT_LIBRARY_LIFECYCLE", value: lifecycle.copy()}}
-    front(^lane, [String]{"doc", file}, prefix, files.dirname(file), hooks) !! return Err(err)
+    handoff: "{prefix}.handoff"
+    files.write(handoff, "front.library_object_output={prefix}\nfront.library_lifecycle={lifecycle}\n") !! return Err(problem("`{handoff}` cannot be written: {err:Debug}"))
+    front(^lane, [String]{"--handoff", "@{handoff}", "doc", file}, prefix, files.dirname(file), [Setting]{}) !! return Err(err)
     if files.exists("{prefix}.issues") { return Err(problem(files.read("{prefix}.issues") !! "")) }
     loop suffix in ([String]{".o", ".exports", ".abi.json", ".threads"}) {
         if !files.exists("{prefix}{suffix}") {

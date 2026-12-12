@@ -44,6 +44,7 @@ use {
         JetCLIPerfZonesWindow,
         jet_cli_canvas_profile_instructions,
         jet_cli_find_words,
+        jet_cli_perf_action_help,
         jet_cli_perf_attach_closed,
         jet_cli_perf_attach_keep_window,
         jet_cli_perf_attach_zoned,
@@ -55,6 +56,7 @@ use {
         jet_cli_perf_capture_bytes,
         jet_cli_perf_capture_source,
         jet_cli_perf_cites_corrupt,
+        jet_cli_perf_compare,
         jet_cli_perf_counts_capture,
         jet_cli_perf_counts_exit,
         jet_cli_perf_counts_lines,
@@ -79,6 +81,7 @@ use {
         jet_cli_perf_line_table,
         jet_cli_perf_line_totals,
         jet_cli_perf_log_spans_read,
+        jet_cli_perf_native_frame_lines,
         jet_cli_perf_observed,
         jet_cli_perf_outside_code_at,
         jet_cli_perf_outside_flame,
@@ -122,6 +125,7 @@ use {
         jet_cli_perf_tasks_section,
         jet_cli_perf_threads_section,
         jet_cli_perf_timed_first,
+        jet_cli_perf_view_text,
         jet_cli_perf_waits_read,
         jet_cli_perf_zones_section,
     ]
@@ -2237,7 +2241,7 @@ jet_cli_perf_test_line_row: fn(digest: String, at: Int, name: String) -> TracePr
     jettrace_validate_instructions(section.value, "instructions") !! panic(err.message)
     wrapped: `{"content":{"browser":[],"receipt_sections":[{"name":"instructions","value":`
     trace: canonical_json_parse("{wrapped}{expected}}}]}}}}\n".bytes()) !! panic(err.message)
-    assert_eq(jet_cli_perf_instructions_summary(trace), Val("instructions functions=2 kept=0 cut=2 code_bytes=0: `--instructions` lists them"))
+    assert_eq(jet_cli_perf_instructions_summary(trace), Val("instructions functions=2 kept=0 cut=2 code_bytes=0: `--instructions` lists them (`--instructions-in <name|file:line>` for any function or line)"))
     // Bare, the hottest function; no `perf` receipt names its sampler.
     hottest: jet_cli_perf_instructions_view(trace, "run.jettrace", "", "text", false)
     assert_eq(hottest.exit_code, 0)
@@ -2448,4 +2452,76 @@ perf_counts_test_lines: fn(counted: X64Counted, paranoid: Int?) -> [String] {
     assert(jet_cli_perf_run_binary_command("run", parsed_missing) == None)
     perf_test_files.remove(elf_path) !! panic("rm elf: {err:Debug}")
     perf_test_files.remove(txt_path) !! panic("rm txt: {err:Debug}")
+}
+
+#Test("perf view --frames all lists sampled native functions with counts and shares") {
+    fib: `{"address":4096,"code":"","cut":true,"events":[],"file":"fib.jet","inlined":[],"instructions":[{"events":[],"offset":4,"samples":3}],"level":2,"lines":[{"line":5,"offset":4}],"names":[],"samples":3,"size":256,"symbol":"fib"}`
+    alloc: `{"address":12288,"code":"","cut":true,"events":[],"file":"","inlined":[],"instructions":[{"events":[],"offset":4,"samples":5}],"level":null,"lines":[],"names":[],"samples":5,"size":16,"symbol":"jet_rt_alloc_value_8"}`
+    free_fn: `{"address":16384,"code":"","cut":true,"events":[],"file":"","inlined":[],"instructions":[{"events":[],"offset":4,"samples":2}],"level":null,"lines":[],"names":[],"samples":2,"size":16,"symbol":"jet_rt_free_8"}`
+    section: "{{\"name\":\"instructions\",\"value\":{{\"bytes\":0,\"cap_bytes\":1048576,\"counters\":[],\"cut\":3,\"functions\":[{fib},{free_fn},{alloc}],\"kept\":0,\"samples\":10}}}}"
+    raw: "{{\"content\":{{\"command\":\"run\",\"receipt_sections\":[{section}]}},\"trace_id\":\"trace-native\"}}\n"
+    trace: canonical_json_parse(raw.bytes()) !! panic(err.message)
+    lines: jet_cli_perf_native_frame_lines(trace)
+    assert_eq(lines, [String]{"generated-frames: native functions=2 samples=7 share=70.0%", "  jet_rt_alloc_value_8 samples=5 share=50.0%", "  jet_rt_free_8 samples=2 share=20.0%"})
+    all_text: jet_cli_perf_view_text(trace, "all", [String]{}, [String]{}, [String]{}, [String]{}, [String]{}, false)
+    assert(all_text.contains("generated-frames: native functions=2 samples=7 share=70.0%\n  jet_rt_alloc_value_8 samples=5 share=50.0%\n  jet_rt_free_8 samples=2 share=20.0%\n"), all_text)
+    assert(!all_text.contains("  fib samples="), all_text)
+    jet_text: jet_cli_perf_view_text(trace, "jet", [String]{}, [String]{}, [String]{}, [String]{}, [String]{}, false)
+    assert(!jet_text.contains("generated-frames:"), jet_text)
+    // Without retained native frames, --frames all keeps the generated-frames prefix.
+    empty_raw: `{"content":{"command":"attach","receipt_sections":[]},"trace_id":"trace-empty"}`
+    empty_trace: canonical_json_parse("{empty_raw}\n".bytes()) !! panic(err.message)
+    assert_eq(jet_cli_perf_native_frame_lines(empty_trace), [String]{"generated-frames: none retained in .jettrace"})
+}
+
+#Test("perf compare compares two compilers directly without --override-identity and still enforces within-side toolchain and hardware checks") {
+    scratch: perf_test_files.temp_dir("jet-perf-compare-toolchains") !! panic("temp_dir: {err:Debug}")
+    live: jet_cli_perf_live_from(jet_cli_perf_test_snapshot(17))
+    capture: jet_cli_perf_capture_source("app.jet", "run: fn() -> Int {{ 1 }}", [JetCLIPerfObservation]{JetCLIPerfObservation{at_ns: U64{10}, live: live}}, None, "x86_64-unknown-linux-gnu", Val(U64{100})) !! panic(err.message)
+    hw_same: TraceHardware{cpu_arch: "x86_64", logical_cpus: U64{4}, os: "linux", target: "x86_64-unknown-linux-gnu"}
+    hw_other: TraceHardware{cpu_arch: "x86_64", logical_cpus: U64{8}, os: "linux", target: "x86_64-unknown-linux-gnu"}
+    tool_old: TraceToolchain{jet_version: "0.1.0", compiler_build_id: "jet@0.1.0#old", stdlib_id: "jet-stdlib", runner_id: "jet-perf"}
+    tool_new: TraceToolchain{jet_version: "0.1.0", compiler_build_id: "jet@0.1.0#new", stdlib_id: "jet-stdlib", runner_id: "jet-perf"}
+    old_bytes: jet_cli_perf_capture_bytes(capture, "run", [String]{"app.jet"}, tool_old, hw_same) !! panic(err.message)
+    new_bytes: jet_cli_perf_capture_bytes(capture, "run", [String]{"app.jet"}, tool_new, hw_same) !! panic(err.message)
+    other_hw_bytes: jet_cli_perf_capture_bytes(capture, "run", [String]{"app.jet"}, tool_new, hw_other) !! panic(err.message)
+    base_path: "{scratch.path}/base.jettrace"
+    head_path: "{scratch.path}/head.jettrace"
+    other_hw_path: "{scratch.path}/other_hw.jettrace"
+    mixed_dir: "{scratch.path}/mixed"
+    perf_test_files.mkdir(mixed_dir, true) !! panic("mkdir: {err:Debug}")
+    perf_test_files.write_bytes(base_path, old_bytes) !! panic("write base: {err:Debug}")
+    perf_test_files.write_bytes(head_path, new_bytes) !! panic("write head: {err:Debug}")
+    perf_test_files.write_bytes(other_hw_path, other_hw_bytes) !! panic("write other_hw: {err:Debug}")
+    perf_test_files.write_bytes("{mixed_dir}/1.jettrace", old_bytes) !! panic("write mixed 1: {err:Debug}")
+    perf_test_files.write_bytes("{mixed_dir}/2.jettrace", new_bytes) !! panic("write mixed 2: {err:Debug}")
+    // Different compilers on the same hardware compare directly without --override-identity.
+    direct: jet_cli_perf_compare([String]{"{base_path}", "{head_path}"}, false)
+    assert_eq(direct.exit_code, 0)
+    assert(direct.stdout.contains("Compare OK"), direct.stdout)
+    assert(direct.stdout.contains("Toolchains: base 0.1.0 (jet@0.1.0#old, "), direct.stdout)
+    assert(direct.stdout.contains("-> head 0.1.0 (jet@0.1.0#new, "), direct.stdout)
+    assert(!direct.stdout.contains("identity override"), direct.stdout)
+    // JSON form records toolchains.different=true and identity_override=false.
+    direct_json: jet_cli_perf_compare([String]{"{base_path}", "{head_path}", "--json"}, false)
+    assert_eq(direct_json.exit_code, 0)
+    assert(direct_json.stdout.contains(`"identity_override":false`), direct_json.stdout)
+    assert(direct_json.stdout.contains(`"different":true`), direct_json.stdout)
+    // Mixed toolchains within one side are still refused without --override-identity.
+    mixed_fail: jet_cli_perf_compare([String]{"{mixed_dir}", "{head_path}"}, false)
+    assert_eq(mixed_fail.exit_code, 1)
+    assert(mixed_fail.stderr.contains("Toolchain identity mismatch within base captures"), mixed_fail.stderr)
+    mixed_ok: jet_cli_perf_compare([String]{"{mixed_dir}", "{head_path}", "--override-identity"}, false)
+    assert_eq(mixed_ok.exit_code, 0)
+    assert(mixed_ok.stdout.contains("identity override"), mixed_ok.stdout)
+    // Mismatched hardware across sides is still refused without --override-identity.
+    hw_fail: jet_cli_perf_compare([String]{"{base_path}", "{other_hw_path}"}, false)
+    assert_eq(hw_fail.exit_code, 1)
+    assert(hw_fail.stderr.contains("Hardware identity mismatch between traces"), hw_fail.stderr)
+    hw_ok: jet_cli_perf_compare([String]{"{base_path}", "{other_hw_path}", "--override-identity"}, false)
+    assert_eq(hw_ok.exit_code, 0)
+    assert(hw_ok.stdout.contains("identity override"), hw_ok.stdout)
+    // Compare help text matches Tests/CLI/perf_compare_help.txt.
+    help: jet_cli_perf_action_help("compare", "Compare two .jettrace artifacts")
+    assert(help.contains("  --override-identity          Compare traces of different machines or mixed\n                               toolchains within a side\n"), help)
 }

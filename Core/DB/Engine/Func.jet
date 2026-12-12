@@ -1530,13 +1530,12 @@ register_like_functions: fn(db: ^conn.Conn, case_sensitive: Bool) {
 // json() and jsonb() (json.c).
 //
 // The part of json.c that json(X) and jsonb(X) run, the one-argument
-// jsonRemoveFunc that Catalog.jet registers them as: the JSON text parser
-// that translates text into JSONB (jsonTranslateTextToBlob, with its JSON5
-// extensions) and the JSONB renderer (jsonTranslateBlobToText). The
-// JsonCache of parsed arguments (sqlite3_get_auxdata) is left out, as it
-// only saves a reparse. Nothing here can fail to allocate, so the C
-// JsonParse.oom and JSTRING_OOM states have no counterpart; the parse of
-// an argument is never edited, so JsonParse.delta is always 0.
+// jsonRemoveFunc that Catalog.jet registers them as: JSON5 text-to-JSONB
+// translation runs through `Core/Encoding/Syntax/JSON5.jet`'s checked
+// `Document` grammar (`json5_syntax.translate_to_jsonb`), and the binary
+// JSONB-to-JSON renderer (`json_translate_blob_to_text`) formats JSONB blobs
+// back to canonical JSON text. The JsonCache of parsed arguments
+// (sqlite3_get_auxdata) is left out, as it only saves a reparse.
 
 // The JSONB element types (JSONB_*).
 JSONB_NULL: 0
@@ -1568,652 +1567,14 @@ JSONB_OBJECT: 12
 // The subtype of a JSON text result (ASCII 'J').
 JSON_SUBTYPE: 74
 
-// The deepest nesting of arrays and objects the parser accepts.
-JSON_MAX_DEPTH: 1000
-
 // JsonString.eErr's JSTRING_MALFORMED.
 JSTRING_MALFORMED: 2
-
-// struct JsonParse, for the translation of JSON text into JSONB: json is
-// zJson (nJson bytes, the text of the argument), blob is aBlob (nBlob
-// bytes); i_err, i_depth and has_nonstd are iErr, iDepth and hasNonstd.
-JSONParse: struct {
-    blob: [U8],
-    json: [U8],
-    i_err: Int,
-    i_depth: Int,
-    has_nonstd: Bool,
-}
 
 // struct JsonString, for the rendering of JSONB into JSON text: buf is
 // zBuf (nUsed bytes), err is eErr.
 JSONString: struct {
     buf: [U8],
     err: Int,
-}
-
-// z[at] of zero-terminated JSON text: 0 at the end.
-json_byte: fn(p: JSONParse, at: Int) -> Int { util.sql_byte(p.json, at) }
-
-// jsonIsspace: the JSON whitespace of RFC 8259 (jsonSpaces).
-json_is_space: fn(c: Int) -> Bool { c == 32 || c == 9 || c == 10 || c == 13 }
-
-// jsonIsOk: the bytes a JSON string holds as they are, all but the
-// control characters, '"', '\'' and '\\'.
-json_is_ok: fn(c: Int) -> Bool { c >= 32 && c != 34 && c != 39 && c != 92 }
-
-// sqlite3JsonId1 and sqlite3JsonId2: the first and the later characters
-// of a JSON5 unquoted object label.
-json_id1: fn(c: Int) -> Bool { tk.id_char(c) && !util.is_digit(c) }
-
-json_id2: fn(c: Int) -> Bool { tk.id_char(c) }
-
-// jsonIs2Hex and jsonIs4Hex: two and four hexadecimal digits at z[at].
-json_is_2hex: fn(z: [U8], at: Int) -> Bool {
-    util.is_xdigit(util.sql_byte(z, at)) && util.is_xdigit(util.sql_byte(z, at + 1))
-}
-
-json_is_4hex: fn(z: [U8], at: Int) -> Bool { json_is_2hex(z, at) && json_is_2hex(z, at + 2) }
-
-// jsonIs4HexB: "u" and four hexadecimal digits at z[at], which makes a
-// label JSONB_TEXTJ.
-json_is_4hex_b: fn(z: [U8], at: Int) -> Bool {
-    util.sql_byte(z, at) == 117 && json_is_4hex(z, at + 1)
-}
-
-// ASCII lower case of byte c.
-json_lower: fn(c: Int) -> Int { if c >= 65 && c <= 90 { c + 32 } else { c } }
-
-// sqlite3StrNICmp(&z[at], lit, strlen(lit)) == 0.
-json_nicmp: fn(z: [U8], at: Int, lit: String) -> Bool {
-    b: lit.bytes()
-    loop k in 0..<b.len() {
-        if json_lower(util.sql_byte(z, at + k)) != json_lower(Int{b[k]}) { return false }
-    }
-    true
-}
-
-// strncmp(&z[at], lit, strlen(lit)) == 0.
-json_match: fn(z: [U8], at: Int, lit: String) -> Bool {
-    b: lit.bytes()
-    loop k in 0..<b.len() {
-        if util.sql_byte(z, at + k) != (Int{b[k]}) { return false }
-    }
-    true
-}
-
-// json5Whitespace: the bytes of JSON5 whitespace and comments at z[at].
-json5_whitespace: fn(z: [U8], at: Int) -> Int {
-    ^n: 0
-    loop {
-        c: util.sql_byte(z, at + n)
-        c1: util.sql_byte(z, at + n + 1)
-        c2: util.sql_byte(z, at + n + 2)
-        if c == 9 || c == 10 || c == 11 || c == 12 || c == 13 || c == 32 { n += 1 } else if c == 47 {
-            if c1 == 42 && c2 != 0 {
-                ^j: at + n + 3
-                loop util.sql_byte(z, j) != 47 || util.sql_byte(z, j - 1) != 42 {
-                    if util.sql_byte(z, j) == 0 { return n }
-                    j += 1
-                }
-                n = j + 1 - at
-            } else if c1 == 47 {
-                ^j: at + n + 2
-                loop util.sql_byte(z, j) != 0 {
-                    cj: util.sql_byte(z, j)
-                    if cj == 10 || cj == 13 { break }
-                    if cj == 226 && util.sql_byte(z, j + 1) == 128 && (util.sql_byte(z, j + 2) == 168 || util.sql_byte(z, j + 2) == 169) {
-                        j += 2
-                        break
-                    }
-                    j += 1
-                }
-                n = j - at
-                if util.sql_byte(z, at + n) != 0 { n += 1 }
-            } else { return n }
-        } else if c == 194 && c1 == 160 { n += 2 } else if c == 225 && c1 == 154 && c2 == 128 {
-            n += 3
-        } else if c == 226 && c1 == 128 && c2 >= 128 && (c2 <= 138 || c2 == 168 || c2 == 169 || c2 == 175) {
-            n += 3
-        } else if c == 226 && c1 == 129 && c2 == 159 { n += 3 } else if c == 227 && c1 == 128 && c2 == 128 {
-            n += 3
-        } else if c == 239 && c1 == 187 && c2 == 191 { n += 3 } else { return n }
-    }
-}
-
-// The type-and-size header of a JSONB node (jsonBlobAppendNode with no
-// payload): the payload follows it.
-json_blob_append_header: fn(p: ^JSONParse, e_type: Int, sz: Int) {
-    if sz <= 11 { p.blob.push(U8{e_type | sz << 4}) } else if sz <= 255 {
-        p.blob.push(U8{e_type | 192})
-        p.blob.push(U8{sz})
-    } else if sz <= 65535 {
-        p.blob.push(U8{e_type | 208})
-        p.blob.push(U8{(sz >> 8) & 255})
-        p.blob.push(U8{sz & 255})
-    } else {
-        p.blob.push(U8{e_type | 224})
-        p.blob.push(U8{(sz >> 24) & 255})
-        p.blob.push(U8{(sz >> 16) & 255})
-        p.blob.push(U8{(sz >> 8) & 255})
-        p.blob.push(U8{sz & 255})
-    }
-}
-
-// jsonBlobAppendNode: a node of type e_type whose payload is the sz bytes
-// of z at `from`.
-json_blob_append_node: fn(p: ^JSONParse, e_type: Int, z: [U8], from: Int, sz: Int) {
-    json_blob_append_header(^p, e_type, sz)
-    loop k in from..<(from + sz) { p.blob.push(z[k]) }
-}
-
-// jsonBlobAppendNode whose payload is the sz bytes of the JSON text at
-// `from`.
-json_blob_append_text: fn(p: ^JSONParse, e_type: Int, from: Int, sz: Int) {
-    json_blob_append_header(^p, e_type, sz)
-    loop k in from..<(from + sz) { p.blob.push(p.json[k]) }
-}
-
-// jsonBlobChangePayloadSize: make the header of the node at blob[i] give
-// a payload of sz bytes, growing or shrinking the header as it needs.
-json_blob_change_payload_size: fn(p: ^JSONParse, i: Int, sz: Int) {
-    sz_type: Int{p.blob[i]} >> 4
-    ^n_extra: 4
-    if sz_type <= 11 { n_extra = 0 } else if sz_type == 12 { n_extra = 1 } else if sz_type == 13 {
-        n_extra = 2
-    }
-    ^n_needed: 4
-    if sz <= 11 { n_needed = 0 } else if sz <= 255 { n_needed = 1 } else if sz <= 65535 {
-        n_needed = 2
-    }
-    delta: n_needed - n_extra
-    if delta != 0 {
-        ^out: p.blob[0..<(i + 1)].copy()
-        if delta > 0 {
-            loop _ in 0..<delta { out.push(U8{0}) }
-            loop k in (i + 1)..<p.blob.len() { out.push(p.blob[k]) }
-        } else {
-            loop k in (i + 1 - delta)..<p.blob.len() { out.push(p.blob[k]) }
-        }
-        p.blob = out
-    }
-    low: Int{p.blob[i]} & 15
-    if n_needed == 0 { p.blob[i] = U8{low | sz << 4} } else if n_needed == 1 {
-        p.blob[i] = U8{low | 192}
-        p.blob[i + 1] = U8{sz & 255}
-    } else if n_needed == 2 {
-        p.blob[i] = U8{low | 208}
-        p.blob[i + 1] = U8{(sz >> 8) & 255}
-        p.blob[i + 2] = U8{sz & 255}
-    } else {
-        p.blob[i] = U8{low | 224}
-        p.blob[i + 1] = U8{(sz >> 24) & 255}
-        p.blob[i + 2] = U8{(sz >> 16) & 255}
-        p.blob[i + 3] = U8{(sz >> 8) & 255}
-        p.blob[i + 4] = U8{sz & 255}
-    }
-}
-
-// jsonTranslateTextToBlob: translate the JSON element at json[i] into
-// JSONB appended to blob. The offset past the element; 0 at the end of
-// the input; -1 for a syntax error; -2, -3, -4 and -5 for a '}', ']', ','
-// or ':' seen, with i_err at it.
-json_translate_text_to_blob: fn(p: ^JSONParse, i_in: Int) -> Int {
-    ^i: i_in
-    loop {
-        w: json_byte(p, i)
-        if json_is_space(w) {
-            i += 1
-            loop json_is_space(json_byte(p, i)) { i += 1 }
-            skip
-        }
-        if w == 11 || w == 12 || w == 47 || w == 194 || w == 225 || w == 226 || w == 227 || w == 239 {
-            j: json5_whitespace(p.json, i)
-            if j > 0 {
-                i += j
-                p.has_nonstd = true
-                skip
-            }
-            p.i_err = i
-            return -1
-        }
-        break
-    }
-    c: json_byte(p, i)
-    if c == {
-        123 -> return json_parse_object(^p, i)
-        91 -> return json_parse_array(^p, i)
-        34 | 39 -> return json_parse_string(^p, i)
-        116 | 102 -> {
-            lit: if c == 116 { "true" } else { "false" }
-            n: lit.bytes().len()
-            if json_match(p.json, i, lit) && !util.is_alnum(json_byte(p, i + n)) {
-                p.blob.push(U8{if c == 116 { JSONB_TRUE } else { JSONB_FALSE }})
-                return i + n
-            }
-            p.i_err = i
-            return -1
-        }
-        else -> {}
-    }
-    if c == 43 || c == 45 || c == 46 || util.is_digit(c) { return json_parse_number(^p, i) }
-    if c == {
-        125 | 93 | 44 | 58 -> {
-            p.i_err = i
-            if c == {
-                125 -> return -2
-                93 -> return -3
-                44 -> return -4
-                else -> {}
-            }
-            return -5
-        }
-        0 -> return 0
-        else -> {}
-    }
-    if c == 110 && json_match(p.json, i, "null") && !util.is_alnum(json_byte(p, i + 4)) {
-        p.blob.push(U8{JSONB_NULL})
-        return i + 4
-    }
-    json_parse_nan_inf(^p, i)
-}
-
-// The object case of jsonTranslateTextToBlob, its '{' at json[i].
-json_parse_object: fn(p: ^JSONParse, i: Int) -> Int {
-    i_this: p.blob.len()
-    json_blob_append_header(^p, JSONB_OBJECT, p.json.len() - i)
-    p.i_depth += 1
-    if p.i_depth > JSON_MAX_DEPTH {
-        p.i_err = i
-        return -1
-    }
-    i_start: p.blob.len()
-    ^j: i + 1
-    loop {
-        i_blob: p.blob.len()
-        ^x: json_translate_text_to_blob(^p, j)
-        if x <= 0 {
-            if x == -2 {
-                j = p.i_err
-                if p.blob.len() != i_start { p.has_nonstd = true }
-                break
-            }
-            j += json5_whitespace(p.json, j)
-            ^op: JSONB_TEXT
-            c: json_byte(p, j)
-            ^is_label: json_id1(c)
-            if !is_label && c == 92 && json_is_4hex_b(p.json, j + 1) {
-                op = JSONB_TEXTJ
-                is_label = true
-            }
-            if !is_label {
-                if x != -1 { p.i_err = j }
-                return -1
-            }
-            ^k: j + 1
-            loop {
-                ck: json_byte(p, k)
-                if json_id2(ck) && json5_whitespace(p.json, k) == 0 { k += 1 } else if ck == 92 && json_is_4hex_b(p.json, k + 1) {
-                    op = JSONB_TEXTJ
-                    k += 1
-                } else { break }
-            }
-            json_blob_append_text(^p, op, j, k - j)
-            p.has_nonstd = true
-            x = k
-        }
-        node_type: Int{p.blob[i_blob]} & 15
-        if node_type < JSONB_TEXT || node_type > JSONB_TEXTRAW {
-            p.i_err = j
-            return -1
-        }
-        j = x
-        if json_byte(p, j) == 58 { j += 1 } else {
-            // A ':' after whitespace skips to parse_object_value.
-            ^colon: false
-            if json_is_space(json_byte(p, j)) {
-                j += 1
-                loop json_is_space(json_byte(p, j)) { j += 1 }
-                if json_byte(p, j) == 58 {
-                    j += 1
-                    colon = true
-                }
-            }
-            if !colon {
-                x = json_translate_text_to_blob(^p, j)
-                if x != -5 {
-                    if x != -1 { p.i_err = j }
-                    return -1
-                }
-                j = p.i_err + 1
-            }
-        }
-        x = json_translate_text_to_blob(^p, j)
-        if x <= 0 {
-            if x != -1 { p.i_err = j }
-            return -1
-        }
-        j = x
-        c: json_byte(p, j)
-        if c == {
-            44 -> {
-                j += 1
-                skip
-            }
-            125 -> break
-            else -> {}
-        }
-        if json_is_space(c) {
-            j += 1
-            loop json_is_space(json_byte(p, j)) { j += 1 }
-            c2: json_byte(p, j)
-            if c2 == {
-                44 -> {
-                    j += 1
-                    skip
-                }
-                125 -> break
-                else -> {}
-            }
-        }
-        x = json_translate_text_to_blob(^p, j)
-        if x == -4 {
-            j = p.i_err + 1
-            skip
-        }
-        if x == -2 {
-            j = p.i_err
-            break
-        }
-        p.i_err = j
-        return -1
-    }
-    json_blob_change_payload_size(^p, i_this, p.blob.len() - i_start)
-    p.i_depth -= 1
-    j + 1
-}
-
-// The array case of jsonTranslateTextToBlob, its '[' at json[i].
-json_parse_array: fn(p: ^JSONParse, i: Int) -> Int {
-    i_this: p.blob.len()
-    json_blob_append_header(^p, JSONB_ARRAY, p.json.len() - i)
-    i_start: p.blob.len()
-    p.i_depth += 1
-    if p.i_depth > JSON_MAX_DEPTH {
-        p.i_err = i
-        return -1
-    }
-    ^j: i + 1
-    loop {
-        ^x: json_translate_text_to_blob(^p, j)
-        if x <= 0 {
-            if x == -3 {
-                j = p.i_err
-                if p.blob.len() != i_start { p.has_nonstd = true }
-                break
-            }
-            if x != -1 { p.i_err = j }
-            return -1
-        }
-        j = x
-        c: json_byte(p, j)
-        if c == {
-            44 -> {
-                j += 1
-                skip
-            }
-            93 -> break
-            else -> {}
-        }
-        if json_is_space(c) {
-            j += 1
-            loop json_is_space(json_byte(p, j)) { j += 1 }
-            c2: json_byte(p, j)
-            if c2 == {
-                44 -> {
-                    j += 1
-                    skip
-                }
-                93 -> break
-                else -> {}
-            }
-        }
-        x = json_translate_text_to_blob(^p, j)
-        if x == -4 {
-            j = p.i_err + 1
-            skip
-        }
-        if x == -3 {
-            j = p.i_err
-            break
-        }
-        p.i_err = j
-        return -1
-    }
-    json_blob_change_payload_size(^p, i_this, p.blob.len() - i_start)
-    p.i_depth -= 1
-    j + 1
-}
-
-// The string case of jsonTranslateTextToBlob, its '"' (or JSON5 '\'')
-// at json[i]: the payload is the text between the quotes as it is, typed
-// by the escapes it holds.
-json_parse_string: fn(p: ^JSONParse, i: Int) -> Int {
-    c_delim: json_byte(p, i)
-    if c_delim == 39 { p.has_nonstd = true }
-    ^opcode: JSONB_TEXT
-    ^j: i + 1
-    loop {
-        if json_is_ok(json_byte(p, j)) {
-            if !json_is_ok(json_byte(p, j + 1)) { j += 1 } else if !json_is_ok(json_byte(p, j + 2)) {
-                j += 2
-            } else {
-                j += 3
-                skip
-            }
-        }
-        ^c: json_byte(p, j)
-        if c == c_delim { break }
-        if c == 92 {
-            j += 1
-            c = json_byte(p, j)
-            if c == 34 || c == 92 || c == 47 || c == 98 || c == 102 || c == 110 || c == 114 || c == 116 || (c == 117 && json_is_4hex(p.json, j + 1)) {
-                if opcode == JSONB_TEXT { opcode = JSONB_TEXTJ }
-            } else if c == 39 || c == 48 || c == 118 || c == 10 || (c == 226 && json_byte(p, j + 1) == 128 && (json_byte(p, j + 2) == 168 || json_byte(p, j + 2) == 169)) || (c == 120 && json_is_2hex(p.json, j + 1)) {
-                opcode = JSONB_TEXT5
-                p.has_nonstd = true
-            } else if c == 13 {
-                if json_byte(p, j + 1) == 10 { j += 1 }
-                opcode = JSONB_TEXT5
-                p.has_nonstd = true
-            } else {
-                p.i_err = j
-                return -1
-            }
-        } else if c <= 31 {
-            // Control characters are not allowed in strings.
-            p.i_err = j
-            return -1
-        } else if c == 34 { opcode = JSONB_TEXT5 }
-        j += 1
-    }
-    json_blob_append_text(^p, opcode, i + 1, j - 1 - i)
-    j + 1
-}
-
-// The number case of jsonTranslateTextToBlob, its '+', '-', '.' or digit
-// at json[i_in]. t's 0x01 bit marks JSON5, its 0x02 bit a float.
-json_parse_number: fn(p: ^JSONParse, i_in: Int) -> Int {
-    ^i: i_in
-    c0: json_byte(p, i)
-    ^number_type: 0
-    ^seen_e: false
-    ^j: 0
-    // 1: parse_number, 2: parse_number_2, 3: parse_number_finish.
-    ^stage: 1
-    if c0 == 43 { p.has_nonstd = true } else if c0 == 46 {
-        if !util.is_digit(json_byte(p, i + 1)) {
-            p.i_err = i
-            return -1
-        }
-        p.has_nonstd = true
-        number_type = 3
-        stage = 2
-    }
-    if stage == 1 && c0 <= 48 {
-        c1: json_byte(p, i + 1)
-        if c0 == 48 {
-            if (c1 == 120 || c1 == 88) && util.is_xdigit(json_byte(p, i + 2)) {
-                p.has_nonstd = true
-                number_type = 1
-                j = i + 3
-                loop util.is_xdigit(json_byte(p, j)) { j += 1 }
-                stage = 3
-            } else if util.is_digit(c1) {
-                p.i_err = i + 1
-                return -1
-            }
-        } else if !util.is_digit(c1) {
-            // JSON5's "+Infinity" and "-Infinity", in any case, and
-            // "+inf" and "-inf".
-            if (c1 == 73 || c1 == 105) && json_nicmp(p.json, i + 1, "inf") {
-                p.has_nonstd = true
-                if c0 == 45 { json_blob_append_node(^p, JSONB_FLOAT, "-9e999".bytes(), 0, 6) } else {
-                    json_blob_append_node(^p, JSONB_FLOAT, "9e999".bytes(), 0, 5)
-                }
-                return i + (if json_nicmp(p.json, i + 4, "inity") { 9 } else { 4 })
-            }
-            if c1 == 46 {
-                p.has_nonstd = true
-                number_type |= 1
-                stage = 2
-            } else {
-                p.i_err = i
-                return -1
-            }
-        } else if c1 == 48 {
-            c2: json_byte(p, i + 2)
-            if util.is_digit(c2) {
-                p.i_err = i + 1
-                return -1
-            }
-            if (c2 == 120 || c2 == 88) && util.is_xdigit(json_byte(p, i + 3)) {
-                p.has_nonstd = true
-                number_type |= 1
-                j = i + 4
-                loop util.is_xdigit(json_byte(p, j)) { j += 1 }
-                stage = 3
-            }
-        }
-    }
-    if stage != 3 {
-        j = i + 1
-        loop {
-            ^c: json_byte(p, j)
-            if util.is_digit(c) {
-                j += 1
-                skip
-            }
-            if c == 46 {
-                if number_type & 2 != 0 {
-                    p.i_err = j
-                    return -1
-                }
-                number_type |= 2
-                j += 1
-                skip
-            }
-            if c == 101 || c == 69 {
-                if json_byte(p, j - 1) < 48 {
-                    if json_byte(p, j - 1) == 46 && j - 2 >= i && util.is_digit(json_byte(p, j - 2)) {
-                        p.has_nonstd = true
-                        number_type |= 1
-                    } else {
-                        p.i_err = j
-                        return -1
-                    }
-                }
-                if seen_e {
-                    p.i_err = j
-                    return -1
-                }
-                number_type |= 2
-                seen_e = true
-                c = json_byte(p, j + 1)
-                if c == 43 || c == 45 {
-                    j += 1
-                    c = json_byte(p, j + 1)
-                }
-                if c < 48 || c > 57 {
-                    p.i_err = j
-                    return -1
-                }
-                j += 1
-                skip
-            }
-            break
-        }
-        if json_byte(p, j - 1) < 48 {
-            if json_byte(p, j - 1) == 46 && j - 2 >= i && util.is_digit(json_byte(p, j - 2)) {
-                p.has_nonstd = true
-                number_type |= 1
-            } else {
-                p.i_err = j
-                return -1
-            }
-        }
-    }
-    if json_byte(p, i) == 43 { i += 1 }
-    json_blob_append_text(^p, JSONB_INT + number_type, i, j - i)
-    j
-}
-
-// The default case of jsonTranslateTextToBlob: the names of aNanInfName,
-// in any case, Infinity a JSONB_FLOAT and NaN a JSONB_NULL.
-json_parse_nan_inf: fn(p: ^JSONParse, i: Int) -> Int {
-    names: [String]{"inf", "infinity", "NaN", "QNaN", "SNaN"}
-    c: json_lower(json_byte(p, i))
-    loop k in 0..<names.len() {
-        name: names[k].bytes()
-        if c != json_lower(Int{name[0]}) { skip }
-        nn: name.len()
-        if !json_nicmp(p.json, i, names[k]) { skip }
-        if util.is_alnum(json_byte(p, i + nn)) { skip }
-        if k < 2 { json_blob_append_node(^p, JSONB_FLOAT, "9e999".bytes(), 0, 5) } else {
-            p.blob.push(U8{JSONB_NULL})
-        }
-        p.has_nonstd = true
-        return i + nn
-    }
-    p.i_err = i
-    return -1
-}
-
-// jsonConvertTextToBlob: parse the whole of json into blob; true after an
-// error, the call's result then "malformed JSON".
-json_convert_text_to_blob: fn(db: conn.Conn, v: ^conn.Vdbe, p: ^JSONParse) -> Bool {
-    if json5_syntax.translate_to_jsonb(p.json) == .Val(res) {
-        p.blob = res.blob.copy()
-        p.has_nonstd = res.has_nonstd
-        return false
-    }
-    ^i: json_translate_text_to_blob(^p, 0)
-    if i > 0 {
-        loop json_is_space(json_byte(p, i)) { i += 1 }
-        if json_byte(p, i) != 0 {
-            i += json5_whitespace(p.json, i)
-            if json_byte(p, i) != 0 {
-                api.result_error(db, ^v, "malformed JSON".bytes(), -1)
-                return true
-            }
-            p.has_nonstd = true
-        }
-    }
-    if i <= 0 {
-        api.result_error(db, ^v, "malformed JSON".bytes(), -1)
-        return true
-    }
-    false
 }
 
 // jsonbPayloadSize: the header bytes n and payload bytes sz of the JSONB
@@ -2465,9 +1826,11 @@ json_parse_func_arg: fn(db: conn.Conn, v: ^conn.Vdbe, i: Int) -> [U8]? {
         api.result_error(db, ^v, "malformed JSON".bytes(), -1)
         return None
     }
-    ^p: JSONParse{blob: [U8]{}, json: text, i_err: 0, i_depth: 0, has_nonstd: false}
-    if json_convert_text_to_blob(db, ^v, ^p) { return None }
-    Val(p.blob.copy())
+    if json5_syntax.translate_to_jsonb(text) == .Val(res) {
+        return Val(res.blob.copy())
+    }
+    api.result_error(db, ^v, "malformed JSON".bytes(), -1)
+    None
 }
 
 // jsonReturnParse: the JSONB blob as the result of a jsonb function
@@ -3404,7 +2767,7 @@ t: fn(s: String) -> Mem { base.mem_text(s.bytes(), base.UTF8) }
     assert_eq(func_test_text(cat.FI_UNHEX, 0, [Mem]{t("AB CD")}), "<null>")
     ^db: conn.conn_new()
     ^u: func_test_vdbe(cat.FI_UNHEX, 0, [Mem]{t("AB CD"), t(" ")})
-    builtin_call(db, u, aux.FN_SFUNC)
+    builtin_call(^db, ^u, aux.FN_SFUNC)
     assert_eq(u.mem[0].z.len(), 2)
     assert_eq(Int{u.mem[0].z[0]}, 171)
     assert_eq(Int{u.mem[0].z[1]}, 205)
@@ -3426,7 +2789,7 @@ t: fn(s: String) -> Mem { base.mem_text(s.bytes(), base.UTF8) }
     assert_eq(func_test_text(cat.FI_ABS, 0, [Mem]{t("x")}), "0.0")
     ^db: conn.conn_new()
     ^o: func_test_vdbe(cat.FI_ABS, 0, [Mem]{base.mem_int(base.I64_MIN)})
-    builtin_call(db, o, aux.FN_SFUNC)
+    builtin_call(^db, ^o, aux.FN_SFUNC)
     assert_eq(o.fctx.is_error, base.ERROR)
     assert_eq(String.from_bytes(o.mem[0].z) !! panic("core.db.engine.func test: {err:Debug}"), "integer overflow")
     assert_eq(func_test_text(cat.FI_SIGN, 0, [Mem]{base.mem_real(-2.5)}), "-1")
@@ -3450,7 +2813,7 @@ t: fn(s: String) -> Mem { base.mem_text(s.bytes(), base.UTF8) }
     assert_eq(str_glob("a*?".bytes(), "a".bytes()), NOWILDCARDMATCH)
     ^db: conn.conn_new()
     ^e: func_test_vdbe(cat.FI_LIKE, norm, [Mem]{t("a"), t("a"), t("xy")})
-    builtin_call(db, e, aux.FN_SFUNC)
+    builtin_call(^db, ^e, aux.FN_SFUNC)
     assert_eq(String.from_bytes(e.mem[0].z) !! panic("core.db.engine.func test: {err:Debug}"), "ESCAPE expression must be a single character")
 }
 
@@ -3479,64 +2842,64 @@ agg_run: fn(db: ^conn.Conn, id: Int, user_data: Int, rows: [[Mem]], last: Int) -
 #Test("sum, total, avg, count, min, max and group_concat aggregate as SQLite") {
     ^db: conn.conn_new()
     rows: [[Mem]]{[Mem]{base.mem_int(1)}, [Mem]{base.mem_real(2.5)}, [Mem]{base.mem_null()}, [Mem]{base.mem_int(4)}}
-    assert_eq(agg_run(db, cat.FI_SUM, 0, rows, aux.FN_FINAL).mem[0].r, 7.5)
-    assert_eq(agg_run(db, cat.FI_TOTAL, 0, rows, aux.FN_FINAL).mem[0].r, 7.5)
-    assert_eq(agg_run(db, cat.FI_AVG, 0, rows, aux.FN_FINAL).mem[0].r, 2.5)
-    assert_eq(agg_run(db, cat.FI_COUNT, 0, rows, aux.FN_FINAL).mem[0].i, 3)
-    assert_eq(agg_run(db, cat.FI_MINMAX_AGG, 0, rows, aux.FN_FINAL).mem[0].i, 1)
-    assert_eq(agg_run(db, cat.FI_MINMAX_AGG, 1, rows, aux.FN_FINAL).mem[0].i, 4)
-    g: agg_run(db, cat.FI_GROUP_CONCAT, 0, rows, aux.FN_FINAL)
+    assert_eq(agg_run(^db, cat.FI_SUM, 0, rows, aux.FN_FINAL).mem[0].r, 7.5)
+    assert_eq(agg_run(^db, cat.FI_TOTAL, 0, rows, aux.FN_FINAL).mem[0].r, 7.5)
+    assert_eq(agg_run(^db, cat.FI_AVG, 0, rows, aux.FN_FINAL).mem[0].r, 2.5)
+    assert_eq(agg_run(^db, cat.FI_COUNT, 0, rows, aux.FN_FINAL).mem[0].i, 3)
+    assert_eq(agg_run(^db, cat.FI_MINMAX_AGG, 0, rows, aux.FN_FINAL).mem[0].i, 1)
+    assert_eq(agg_run(^db, cat.FI_MINMAX_AGG, 1, rows, aux.FN_FINAL).mem[0].i, 4)
+    g: agg_run(^db, cat.FI_GROUP_CONCAT, 0, rows, aux.FN_FINAL)
     assert_eq(String.from_bytes(g.mem[0].z) !! panic("core.db.engine.func test: {err:Debug}"), "1,2.5,4")
     sep: [[Mem]]{[Mem]{base.mem_int(1), t("; ")}, [Mem]{base.mem_real(2.5), t("; ")}, [Mem]{base.mem_int(4), t("; ")}}
-    gs: agg_run(db, cat.FI_GROUP_CONCAT, 0, sep, aux.FN_FINAL)
+    gs: agg_run(^db, cat.FI_GROUP_CONCAT, 0, sep, aux.FN_FINAL)
     assert_eq(String.from_bytes(gs.mem[0].z) !! panic("core.db.engine.func test: {err:Debug}"), "1; 2.5; 4")
     over: [[Mem]]{[Mem]{base.mem_int(9223372036854775807)}, [Mem]{base.mem_int(1)}}
-    o: agg_run(db, cat.FI_SUM, 0, over, aux.FN_FINAL)
+    o: agg_run(^db, cat.FI_SUM, 0, over, aux.FN_FINAL)
     assert_eq(o.fctx.is_error, base.ERROR)
     assert_eq(String.from_bytes(o.mem[0].z) !! panic("core.db.engine.func test: {err:Debug}"), "integer overflow")
     back: [[Mem]]{[Mem]{base.mem_int(9223372036854775807)}, [Mem]{base.mem_int(1)}, [Mem]{base.mem_real(-1.0)}}
-    assert_eq(agg_run(db, cat.FI_SUM, 0, back, aux.FN_FINAL).mem[0].r, 9223372036854775808.0)
+    assert_eq(agg_run(^db, cat.FI_SUM, 0, back, aux.FN_FINAL).mem[0].r, 9223372036854775808.0)
     big: [[Mem]]{[Mem]{base.mem_real(1e308)}, [Mem]{base.mem_real(1e308)}, [Mem]{base.mem_real(-1e308)}}
-    assert_eq(agg_run(db, cat.FI_SUM, 0, big, aux.FN_FINAL).mem[0].r, math.INFINITY)
+    assert_eq(agg_run(^db, cat.FI_SUM, 0, big, aux.FN_FINAL).mem[0].r, math.INFINITY)
 }
 
 #Test("group_concat as a window drops its oldest value with its separator") {
     ^db: conn.conn_new()
     ^v: func_test_vdbe(cat.FI_GROUP_CONCAT, 0, [Mem]{base.mem_int(1), t("-")})
-    builtin_call(db, v, aux.FN_STEP)
-    builtin_call(db, v, aux.FN_VALUE)
+    builtin_call(^db, ^v, aux.FN_STEP)
+    builtin_call(^db, ^v, aux.FN_VALUE)
     assert_eq(String.from_bytes(v.mem[0].z) !! panic("core.db.engine.func test: {err:Debug}"), "1")
     v.mem[2] = base.mem_int(2)
     v.mem[3] = t("++")
-    builtin_call(db, v, aux.FN_STEP)
-    builtin_call(db, v, aux.FN_VALUE)
+    builtin_call(^db, ^v, aux.FN_STEP)
+    builtin_call(^db, ^v, aux.FN_VALUE)
     assert_eq(String.from_bytes(v.mem[0].z) !! panic("core.db.engine.func test: {err:Debug}"), "1++2")
     v.mem[2] = base.mem_int(1)
     v.mem[3] = t("-")
-    builtin_call(db, v, aux.FN_INVERSE)
+    builtin_call(^db, ^v, aux.FN_INVERSE)
     v.mem[2] = base.mem_int(3)
     v.mem[3] = t("")
-    builtin_call(db, v, aux.FN_STEP)
-    builtin_call(db, v, aux.FN_VALUE)
+    builtin_call(^db, ^v, aux.FN_STEP)
+    builtin_call(^db, ^v, aux.FN_VALUE)
     assert_eq(String.from_bytes(v.mem[0].z) !! panic("core.db.engine.func test: {err:Debug}"), "23")
     v.mem[2] = base.mem_int(2)
     v.mem[3] = t("++")
-    builtin_call(db, v, aux.FN_INVERSE)
+    builtin_call(^db, ^v, aux.FN_INVERSE)
     v.mem[2] = base.mem_int(4)
     v.mem[3] = t("::")
-    builtin_call(db, v, aux.FN_STEP)
-    builtin_call(db, v, aux.FN_VALUE)
+    builtin_call(^db, ^v, aux.FN_STEP)
+    builtin_call(^db, ^v, aux.FN_VALUE)
     assert_eq(String.from_bytes(v.mem[0].z) !! panic("core.db.engine.func test: {err:Debug}"), "3::4")
 }
 
 #Test("case_sensitive_like makes like() the connection's own") {
     ^db: conn.conn_new()
-    register_like_functions(db, true)
+    register_like_functions(^db, true)
     def: cat.find_function(db, "like".bytes(), 2, base.UTF8) ?? panic("like() is missing")
     assert_eq(def.user_data, cat.LIKE_INFO_ALT)
     assert(def.flags & conn.FUNC_CASE != 0)
     assert(def.flags & conn.FUNC_UNSAFE == 0)
-    register_like_functions(db, false)
+    register_like_functions(^db, false)
     back: cat.find_function(db, "like".bytes(), 3, base.UTF8) ?? panic("like() is missing")
     assert_eq(back.user_data, cat.LIKE_INFO_NORM)
     assert(back.flags & conn.FUNC_CASE == 0)
@@ -3602,32 +2965,32 @@ json_test_text: fn(s: String) -[DB]> String {
     assert_eq(func_test_text(cat.FI_JSON_REMOVE, 0, [Mem]{base.mem_null()}), "<null>")
 }
 
-// The hand reader's parse of all of s, as json_convert_text_to_blob's
-// fallback reads it.
-json_hand_parse: fn(s: String) -> JSONParse {
-    ^p: JSONParse{blob: [U8]{}, json: s.bytes(), i_err: 0, i_depth: 0, has_nonstd: false}
-    end: json_translate_text_to_blob(^p, 0)
-    if end != s.count_bytes() { panic("the hand reader stopped at {end} in {s}") }
-    p
-}
-
-#Test("the JSON5 grammar takes the spaces, comments and labels the hand reader takes") {
-    loop s in [String]{"[1,\u{3000}2]", "{{a\u{2000}:1}}", "{{\u{1680}b:\u{202f}2}}", "// c\u{2028}[1]", "/* a **/[1]", "/***/[1]", "{{ключ:1}}"} {
-        grammar: json5_syntax.translate_to_jsonb(s.bytes()) ?? panic("the grammar refused {s}")
-        hand: json_hand_parse(s)
-        assert_eq(grammar.blob, hand.blob)
-        assert_eq(grammar.has_nonstd, hand.has_nonstd)
+#Test("the JSON5 grammar accepts JSON5 spaces, comments and Unicode labels") {
+    cases: [{input: String, expected: String}]{
+        {input: "[1,\u{3000}2]", expected: "[1,2]"},
+        {input: "{{a\u{2000}:1}}", expected: "{{\"a\":1}}"},
+        {input: "{{\u{1680}b:\u{202f}2}}", expected: "{{\"b\":2}}"},
+        {input: "// c\u{2028}[1]", expected: "[1]"},
+        {input: "/* a **/[1]", expected: "[1]"},
+        {input: "/***/[1]", expected: "[1]"},
+        {input: "{{ключ:1}}", expected: "{{\"ключ\":1}}"},
     }
-    // A space inside a label ends it, as it ends the hand reader's.
+    loop entry in cases {
+        grammar: json5_syntax.translate_to_jsonb(entry.input.bytes()) ?? panic("the grammar refused {entry.input}")
+        assert(grammar.has_nonstd)
+        assert_eq(json_test_text(entry.input), entry.expected)
+    }
+    // A Unicode space inside an unquoted label ends it.
     assert(json5_syntax.translate_to_jsonb("{{a\u{2000}b:1}}".bytes()) == None)
+    assert_eq(json_test_text("{{a\u{2000}b:1}}"), "malformed JSON")
 }
 
 #Test("a built-in whose C code is not ported fails by name") {
     ^db: conn.conn_new()
     def: cat.find_function(db, "json_array".bytes(), 1, base.UTF8) ?? panic("json_array() is missing")
     ^v: func_test_vdbe(def.impl_id, def.user_data, [Mem]{base.mem_int(1)})
-    v.fctx.i_op = aux.add_op4(db, v, opc.OP_FUNCTION, 0, 0, 0, conn.P4.FuncDef(def))
-    builtin_call(db, v, aux.FN_SFUNC)
+    v.fctx.i_op = aux.add_op4(^db, ^v, opc.OP_FUNCTION, 0, 0, 0, conn.P4.FuncDef(def))
+    builtin_call(^db, ^v, aux.FN_SFUNC)
     assert_eq(v.fctx.is_error, base.ERROR)
     assert_eq(String.from_bytes(v.mem[0].z) !! panic("core.db.engine.func test: {err:Debug}"), "The SQL function json_array() is not supported in this build")
 }

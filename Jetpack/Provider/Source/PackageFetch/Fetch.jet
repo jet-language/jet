@@ -4,7 +4,7 @@ use files: core.files
 // only after provider verification. Locked mode never writes or refreshes an index.
 pkg_fetch: fn(verification: StoreVerification, project_root: String, manifest: Manifest, existing: LockFile?, options: PackageFetchOptions) -[FS, Env, Exec, Net, Time, Time.Wait, State]> PackageFetchResult PackageFetchError! {
     root: files.canonicalize(project_root) !! return Err(pkg_fetch_error("E1224", "couldn't open project root", "{err:Debug}", "restore the package directory"))
-    pkg_check_toolchain(manifest, files.join(root, PACKAGE_FILE)) !! return Err(PackageFetchError{diagnostic: err.diagnostic})
+    pkg_check_toolchain(manifest, files.join(root, PACKAGE_FILE)) !! return Err(PackageFetchError{diagnostic: err.diagnostic.copy()})
     roots: pkg_resolve_roots()
     context: ProviderCtx{fixtures: provider_fixtures_from_env(None), store_dir: roots.hangar_dir(), offline: options.locked, project_dir: Val(root.copy()), nix_index: None, nix_roots: None, allow_local_nix_catalog: false}
     if options.locked {
@@ -55,7 +55,7 @@ pkg_fetch: fn(verification: StoreVerification, project_root: String, manifest: M
     // `existing` carried instead of appending a second copy.
     lock.semantic_text = if semantic.records.len() > 0 || semantic.inputs.len() > 0 || semantic.source_maps.len() > 0 { trust_write_semantic_lock(semantic) } else { "" }
     pkg_lock_write_atomically(root, pkg_lock_write(lock).bytes()) !! return Err(pkg_fetch_lock_error(err))
-    Ok(PackageFetchResult{lock: lock, directories: directories, replaced_views: resolver.replaced_views})
+    Ok(PackageFetchResult{lock: lock, directories: directories, replaced_views: resolver.replaced_views.copy()})
 }
 
 // Each dependency keeps the effect row `previous` recorded for it, by name: a
@@ -184,12 +184,12 @@ pkg_fetch_locked_source: fn(name: String, package: LockedPackage, tree: String?)
     path: pkg_source_store_path(name, package.version, package.fingerprint)
     expected: package.content_hash.copy() ?? if package.locked == .Val(revision) { revision.tree_hash } else { "" }
     if tree == .Val(directory) && expected != "" && !files.exists(path) {
-        snapshot: pkg_source_snapshot_tree(directory) !! return Err(PackageFetchError{diagnostic: err.diagnostic})
+        snapshot: pkg_source_snapshot_tree(directory) !! return Err(PackageFetchError{diagnostic: err.diagnostic.copy()})
         result: pkg_fetch_locked_install(name, package, expected, path, snapshot)!
         close(snapshot)
         return result
     }
-    pkg_source_store_verify(name, path, expected) !! return Err(PackageFetchError{diagnostic: err.diagnostic})
+    pkg_source_store_verify(name, path, expected) !! return Err(PackageFetchError{diagnostic: err.diagnostic.copy()})
     Ok(path)
 }
 
@@ -199,8 +199,8 @@ pkg_fetch_locked_install: fn(name: String, package: LockedPackage, expected: Str
     if snapshot.content_hash != expected {
         return Err(pkg_fetch_locked_error(name, "the dependency's source tree no longer hashes to its locked content hash"))
     }
-    _: pkg_source_store_ensure(name, package.version, package.fingerprint, snapshot.directory) !! return Err(PackageFetchError{diagnostic: err.diagnostic})
-    pkg_source_store_verify(name, path, expected) !! return Err(PackageFetchError{diagnostic: err.diagnostic})
+    _: pkg_source_store_ensure(name, package.version, package.fingerprint, snapshot.directory) !! return Err(PackageFetchError{diagnostic: err.diagnostic.copy()})
+    pkg_source_store_verify(name, path, expected) !! return Err(PackageFetchError{diagnostic: err.diagnostic.copy()})
     Ok(path)
 }
 
@@ -254,7 +254,7 @@ pkg_fetch_locked_registry: fn(verification: StoreVerification, roots: HangarRoot
             return Err(pkg_fetch_registry_error(name, "locked registry repository contains embedded credentials"))
         }
         config: PublicationRegistryConfig{name: registry.copy(), url: repository.copy(), mirror: false, require_signed: false, tier: publication_parse_tier(tier) ?? .Core}
-        repo: publication_ensure_local_index_clone(config) !! return Err(PackageFetchError{diagnostic: err.diagnostic})
+        repo: publication_ensure_local_index_clone(config) !! return Err(PackageFetchError{diagnostic: err.diagnostic.copy()})
         selected: if publication_find_entry(repo, name, package.version) == {
             .Val(value) -> value
             .None -> {
@@ -268,8 +268,8 @@ pkg_fetch_locked_registry: fn(verification: StoreVerification, roots: HangarRoot
             return Err(pkg_fetch_registry_error(name, "locked registry identity, hash, tier or gate status disagrees with the local index"))
         }
         all: publication_verify_registry_package(repo, registry, name) !! return Err(pkg_fetch_registry_evidence_error(name, err.diagnostic))
-        publication_verify_entry_tier(selected) !! return Err(PackageFetchError{diagnostic: err.diagnostic})
-        _: publication_verify_index_entry(all, selected, selected.tier == .Community, registry) !! return Err(PackageFetchError{diagnostic: err.diagnostic})
+        publication_verify_entry_tier(selected) !! return Err(PackageFetchError{diagnostic: err.diagnostic.copy()})
+        _: publication_verify_index_entry(all, selected, selected.tier == .Community, registry) !! return Err(PackageFetchError{diagnostic: err.diagnostic.copy()})
         snapshot: publication_snapshot_verified_artifact(repo, selected) !! return Err(pkg_fetch_registry_error(name, "locked artifact is unavailable: {err:Debug}"))
         dependency: pkg_fetch_load_manifest(snapshot.path(), name)!
         if dependency.package.name != name || dependency.package.version != package.version {
@@ -284,7 +284,7 @@ pkg_fetch_locked_registry: fn(verification: StoreVerification, roots: HangarRoot
         }
         edges: pkg_fetch_registry_edges(dependency, metadata, name)!
         ^expected: [String]{}
-        loop edge in edges { expected.push(edge.name) }
+        loop edge in edges { expected.push(edge.name.copy()) }
         loop child in pkg_lock_manifest_dependency_names(dependency) {
             if dependency.dependencies[child] == .Registry(_) { skip }
             expected.push(child)
@@ -300,7 +300,7 @@ pkg_fetch_locked_registry: fn(verification: StoreVerification, roots: HangarRoot
         if (publication_registry_artifact_hash(installed.out) !! "") != hash {
             return Err(pkg_fetch_registry_error(name, "stored registry artifact failed its content hash"))
         }
-        return Ok(installed.out)
+        return Ok(installed.out.copy())
     }
     Err(pkg_fetch_registry_error(name, "locked registry dependency has no exact package record"))
 }

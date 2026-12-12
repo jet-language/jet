@@ -46,7 +46,7 @@ CoreProvider: struct {
         canonical_package: if provider_find_canonical_package(repo, spec.package) == {
             .Ok(found) -> found
             .Err(error) -> {
-                return Err(ProviderError.CoreBuild(error.message))
+                return Err(ProviderError.CoreBuild(error.message.copy()))
             }
         }
         ^src_dir: ""
@@ -55,17 +55,17 @@ CoreProvider: struct {
         ^canonical_version: ""
         if canonical_package == {
             .Val(found) -> {
-                source: found.facts.source ?? "."
+                source: found.facts.source.copy() ?? "."
                 if !provider_is_contained_relative(source) {
                     return Err(ProviderError.CoreBuild("canonical Package source `{source}` escapes {found.root}"))
                 }
                 // The default `source: "."` is the member root itself: a
                 // trailing `.` component cannot be copied as a tree.
                 relative: pkg_normalize_member_path(source)
-                src_dir = if relative == "." || relative == "" { found.root } else { files.join(found.root, relative) }
+                src_dir = if relative == "." || relative == "" { found.root.copy() } else { files.join(found.root, relative) }
                 canonical_kind = Val(provider_canonical_package_kind(found.facts, spec.package) ?? provider_infer_package_kind(src_dir))
-                canonical_version = found.facts.version ?? ""
-                canonical = Val(found.facts)
+                canonical_version = found.facts.version.copy() ?? ""
+                canonical = Val(found.facts.copy())
             }
             .None -> {
                 src_dir = pkg_discover_module_in(repo, spec.package) !! return Err(provider_core_discovery_error(repo, err))
@@ -74,10 +74,10 @@ CoreProvider: struct {
         if !files.is_dir(src_dir) {
             return Err(ProviderError.CoreBuild("package source {src_dir} does not exist"))
         }
-        provider_validate_core_source_tree(src_dir) !! return Err(ProviderError.CoreBuild(err.message))
+        provider_validate_core_source_tree(src_dir) !! return Err(ProviderError.CoreBuild(err.message.copy()))
         // Content-address the materialized package so identical sources share
         // a store entry and changes get a fresh one.
-        fingerprint: provider_core_tree_fingerprint(src_dir) !! return Err(ProviderError.CoreBuild(err.message))
+        fingerprint: provider_core_tree_fingerprint(src_dir) !! return Err(ProviderError.CoreBuild(err.message.copy()))
         toolchain: CargoToolchain.resolve_for_core(ctx.offline)
         out_dir: files.join(ctx.store_dir, "{spec.package}-{provider_prefix(fingerprint, 12)}")
         // Reuse is owned by Store verification. Reaching the provider with an
@@ -95,22 +95,22 @@ CoreProvider: struct {
         artifact: provider_core_artifact(kind, out_dir, toolchain, ctx)!
         store_seal_local_output(out_dir) !! return Err(ProviderError.CoreBuild("could not seal package output: {err.message()}"))
         envelope: Envelope.for_output(out_dir, spec.raw, artifact.recipe_id)
-        recipe_identity: provider_core_recipe_identity(src_dir, spec.package, manifest, kind, canonical, toolchain) !! return Err(ProviderError.CoreBuild(err.message))
+        recipe_identity: provider_core_recipe_identity(src_dir, spec.package, manifest, kind, canonical, toolchain) !! return Err(ProviderError.CoreBuild(err.message.copy()))
         identity: provider_plain_cache_identity(fingerprint, recipe_identity, ctx)
         ^plan_facts: [String:String]{
             "action.kind": "core-build",
             "action.recipe": recipe_identity,
-            "build.sandbox": artifact.sandbox_class,
-            "build.sandbox_policy": artifact.sandbox_policy,
+            "build.sandbox": artifact.sandbox_class.copy(),
+            "build.sandbox_policy": artifact.sandbox_policy.copy(),
         }
         ^producer_facts: [String:String]{
             "source.kind": "core-package-tree",
             "source.tree_schema": PROVIDER_CORE_TREE_SCHEMA,
             "source.tree_fingerprint": fingerprint,
-            "artifact.kind": artifact.recipe_id,
+            "artifact.kind": artifact.recipe_id.copy(),
             "execution.platform": pkg_host_platform(),
-            "build.sandbox": artifact.sandbox_class,
-            "build.sandbox_policy": artifact.sandbox_policy,
+            "build.sandbox": artifact.sandbox_class.copy(),
+            "build.sandbox_policy": artifact.sandbox_policy.copy(),
         }
         if artifact.recipe_id == "core-cargo-rlib" {
             // An exact local build grant permits the action,
@@ -125,8 +125,8 @@ CoreProvider: struct {
                 version: version,
                 reference: spec.raw.copy(),
                 out: out_dir.copy(),
-                bin: artifact.bin,
-                rlib: artifact.rlib,
+                bin: artifact.bin.copy(),
+                rlib: artifact.rlib.copy(),
                 envelope: envelope,
                 cache_identity: identity,
                 source_state: SourceState.Built,
@@ -162,7 +162,7 @@ provider_core_artifact: fn(kind: PackageKind, out_dir: String, toolchain: CargoT
         return Err(ProviderError.CoreBuild("offline Core package delivery requires a realized pinned Jet toolchain; refusing the host toolchain"))
     }
     build: provider_build_rlib_from_cargo(out_dir, ctx.store_dir, tool, ctx.offline)!
-    Ok(CoreArtifact{bin: "", rlib: build.rlib, recipe_id: "core-cargo-rlib", sandbox_class: build.sandbox_class, sandbox_policy: build.sandbox_policy})
+    Ok(CoreArtifact{bin: "", rlib: build.rlib.copy(), recipe_id: "core-cargo-rlib", sandbox_class: build.sandbox_class.copy(), sandbox_policy: build.sandbox_policy.copy()})
 }
 
 // The source file declaring `module <name>`, as a core build error.
@@ -419,21 +419,21 @@ provider_build_rlib_in_scratch: fn(pkg_dir: String, scratch: CargoBuildScratch, 
     entries: files.list_dir(release) !! return Err(CargoBuildError.Failed("sandboxed cargo produced no release directory: {err:Debug}"))
     ^built: ""
     loop entry in entries {
-        if built == "" && provider_is_lib_rlib(entry.name) { built = entry.path }
+        if built == "" && provider_is_lib_rlib(entry.name) { built = entry.path.copy() }
     }
     if built == "" {
         return Err(CargoBuildError.Failed("sandboxed cargo produced no lib*.rlib artifact"))
     }
     destination: files.join(pkg_dir, files.basename(built))
     files.copy2(built, destination) !! return Err(CargoBuildError.Failed("could not copy rlib into package object: {err:Debug}"))
-    Ok(CargoBuildReceipt{rlib: destination, sandbox_class: sandboxed.mechanism, sandbox_policy: sandboxed.policy})
+    Ok(CargoBuildReceipt{rlib: destination, sandbox_class: sandboxed.mechanism.copy(), sandbox_policy: sandboxed.policy.copy()})
 }
 
 // A `lib*.rlib` already sitting in an object root (a cache hit).
 provider_find_rlib_in: fn(pkg_dir: String) -[FS]> String? {
     entries: files.list_dir(pkg_dir) !! return None
     loop entry in entries {
-        if provider_is_lib_rlib(entry.name) { return Val(entry.path) }
+        if provider_is_lib_rlib(entry.name) { return Val(entry.path.copy()) }
     }
     None
 }

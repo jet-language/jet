@@ -13,7 +13,7 @@ use {
         ["await: file missing timeout 2ms every 1ms", "await: dir missing timeout 2ms every 1ms", "write: value = \"wrong\"\nawait: file value = \"right\" timeout 2ms every 1ms"] {
         result: cases_test_advanced(root, "deadline", "{wait}\n")!
         assert_eq(result.verdict.status, "FAIL")
-        assert_eq(result.verdict.detail, "await deadline exceeded")
+        assert(result.verdict.detail.starts_with("await deadline exceeded: wall-clock limit 2 ms: used "), result.verdict.detail)
     }
     files.remove_all(root) !! panic("remove await file scratch")
 }
@@ -26,7 +26,7 @@ use {
         failed: "write: value = \"waiting\"\nawait: file value {predicate} timeout 2ms every 1ms # fixture readiness predicate\n"
         result: cases_test_advanced(root, "deadline", failed)!
         assert_eq(result.verdict.status, "FAIL")
-        assert_eq(result.verdict.detail, "await deadline exceeded")
+        assert(result.verdict.detail.starts_with("await deadline exceeded: wall-clock limit 2 ms: used "), result.verdict.detail)
         invalid: "write: value = \"ready\\nnext\\n\"\nawait: file value {predicate} timeout 1s every 1ms\n"
         assert_eq(cases_test_advanced(root, "missing-reason", invalid)!.verdict.status, "REFUSED")
     }
@@ -99,11 +99,23 @@ use {
     assert_eq(signaled.verdict.detail, "child terminated by signal")
     expired: cases_test_advanced(root, "child-timeout", "poll ready: jet -c 'sleep 20' until exit: 0 timeout 20ms every 1ms\n")!
     assert_eq(expired.verdict.status, "FAIL")
-    assert_eq(expired.verdict.detail, "poll deadline exceeded")
+    assert(expired.verdict.detail.starts_with("poll deadline exceeded: wall-clock guard 200 ms: used "), expired.verdict.detail)
     missing: cases_test_advanced(root, "invocation-error", "poll ready: {{work}}/no-such-command until exit: 0 timeout 1s every 1ms\n")!
     assert_eq(missing.verdict.status, "ERROR")
     assert(missing.verdict.detail.starts_with("spawn:"))
     files.remove_all(root) !! panic("remove poll failure scratch")
+}
+
+#Test("poll and await pass when a stalled host delays a low-CPU spawned child past timeout and fail at their wall-clock guard") {
+    root: cases_test_root("poll-await-cpu")
+    poll_stalled: cases_test_advanced(root, "poll-stalled", "spawn server: jet -c 'sleep 1; printf ready > marker; exec sleep 10'\npoll ready: cat marker until exit: 0 && stdout: = \"ready\" timeout 300ms every 20ms\nsignal server: KILL\nwait: server\nexit: any # the spawned server is stopped\n")!
+    assert(poll_stalled.verdict.status == "PASS", "{poll_stalled.verdict.status}: {poll_stalled.verdict.detail}")
+    await_stalled: cases_test_advanced(root, "await-stalled", "spawn server: jet -c 'sleep 1; printf ready > ready.txt; exec sleep 10'\nawait: file ready.txt = \"ready\" timeout 300ms every 20ms\nsignal server: KILL\nwait: server\nexit: any # the spawned server is stopped\n")!
+    assert(await_stalled.verdict.status == "PASS", "{await_stalled.verdict.status}: {await_stalled.verdict.detail}")
+    await_hung: cases_test_advanced(root, "await-hung", "spawn server: jet -c 'exec sleep 20'\nawait: file never.txt timeout 20ms every 5ms\nsignal server: KILL\nwait: server\nexit: any # unreachable after await fails\n")!
+    assert_eq(await_hung.verdict.status, "FAIL")
+    assert(await_hung.verdict.detail.starts_with("await deadline exceeded: wall-clock guard 200 ms: used "), await_hung.verdict.detail)
+    files.remove_all(root) !! panic("remove poll/await cpu scratch")
 }
 
 #Test("process assertions and awaits accept canonical non-zombie forms and reject aliases") {
@@ -134,7 +146,7 @@ use {
         assert_eq(missing.verdict.detail, "process state predicate failed")
         expired: cases_test_advanced(root, "deadline", "requires: os-name:linux\nawait: process -1 {mode} timeout 2ms every 1ms\n")!
         assert_eq(expired.verdict.status, "FAIL")
-        assert_eq(expired.verdict.detail, "await deadline exceeded")
+        assert(expired.verdict.detail.starts_with("await deadline exceeded: wall-clock limit 2 ms: used "), expired.verdict.detail)
     }
     files.remove_all(root) !! panic("remove nonzombie await scratch")
 }

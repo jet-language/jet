@@ -36,7 +36,8 @@ kit_steps_terminal_session: fn(steps: [KitStep], label: String, joined: [String]
 // spawn; on a terminal session, a send or close becomes a raw session send
 // (after a sleep for its delay) that runs where the line stands. A close
 // types the terminal's end-of-file character, as a terminal user ends input.
-// Partial terminal wiring such as `pty: stdout,stderr` stays refused.
+// `pty: stdout,stderr` is supported on one-shot steps with `stdin: null`;
+// other partial terminal wiring stays refused.
 kit_steps_terminal_line: fn(plan: KitPlan, key: String, original: String, joined: [String]) -> KitPlan Err! {
     ^result: plan
     i: result.steps.len() - 1
@@ -44,7 +45,8 @@ kit_steps_terminal_line: fn(plan: KitPlan, key: String, original: String, joined
     ^words: [String]{}
     loop token in tokens { words.push(token.text.copy()) }
     if key == "pty" {
-        if words[0] != "true" {
+        stdout_stderr: words[0] == "stdout,stderr" && result.steps[i].action == ""
+        if words[0] != "true" && !stdout_stderr {
             result.steps[i].refused_capability = "pty-stdio"
             return Ok(result)
         }
@@ -52,7 +54,7 @@ kit_steps_terminal_line: fn(plan: KitPlan, key: String, original: String, joined
             return Err("pty needs one process step or session")
         }
         size: if words.len() == 3 { kit_steps_terminal_dimensions(words[2]) ?? return Err("invalid terminal size") } else { [Int]{0, 0} }
-        result.steps[i].terminal = Val(KitTerminal{rows: size[0], cols: size[1]})
+        result.steps[i].terminal = Val(KitTerminal{rows: size[0], cols: size[1], stdin_null: stdout_stderr})
         return Ok(result)
     }
     if result.steps[i].refused_capability != "" { return Ok(result) }
@@ -63,6 +65,7 @@ kit_steps_terminal_line: fn(plan: KitPlan, key: String, original: String, joined
             at: kit_steps_offset_ns(words[2]) ?? return Err("invalid terminal event time")
             terminal.events.push(KitTerminalEvent{kind: "resize", at: at, rows: size[0], cols: size[1]})
         } else {
+            if terminal.stdin_null { return Err("{key} needs terminal stdin") }
             delay: kit_steps_offset_ns(words[words.len() - 1]) ?? return Err("invalid terminal event delay")
             terminal.clock += delay
             sending: key == "pty-send"

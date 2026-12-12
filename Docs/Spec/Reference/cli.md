@@ -34,7 +34,7 @@ jet budget [args]                    Check performance limits or update baseline
 jet env <command>                    Open the project development shell
 jet eval <code|file.jet> [<args>]    Run Jet code or a file and show its value (`--json` for JSON)
 jet review <base.jet> <head.jet>     Review meaning, authority, and proof changes
-jet audit [args]                     Inspect implicit copies, exercised memory witnesses, or dependencies
+jet audit <command>                  Inspect implicit copies, exercised memory witnesses, or dependencies
 jet import <language> <dir> [--dry-run|--update] Convert supported source code into editable Jet
 jet update [args]                    Update dependency or toolchain pins
 jet emit [args]                      Print generated build output
@@ -44,7 +44,7 @@ jet add [args]                       Add and download a dependency
 jet jobs [<name>]                    List named project jobs or show one
 jet cc [options] <sources>           Compile and link C with the pinned Jetpack toolchain
 jet bind <header.h> --pkg <lib>      Resolve and record a checked foreign binding plan
-jet lint [--a11y|--api|--complexity|--cost] <file.jet> Run optional code-quality checks
+jet lint [--a11y|--api|--complexity|--cost] [--rule <name>] <file.jet> Run optional code-quality checks
 jet image [args]                     Build a declared container image
 jet status [<file.jet|dir>]          Show what the project has proved
 jet merge [args]                     Merge Jet programs without losing code structure
@@ -131,6 +131,16 @@ jet primer [--json] [--check] [--list-sections] [--section <name>] Print the gen
   lenses, and `Extract function` refactoring. It fails closed with diagnostics
   on non-checking files and exits `2` on malformed or out-of-range line
   specifiers.
+- **Unbounded-store retention audit:** `jet audit retention [--json] [<entry.jet>]`
+  (also `jet inspect audit retention [--json] [<entry.jet>]`) lists every store
+  of the checked program that can grow without a bound — `#Memo(bound: none)`
+  caches (`kind=memo`), module `Shared{…}` globals holding growable data
+  (`kind=global`), and loops that never end by themselves while appending to
+  an outer collection (`kind=loop`, marked `may grow` / `exact: false`). Each
+  row gives `path:line:col`, kind, name, and type after an
+  `unbounded stores: N` header, or the `audit.retention` JSON envelope under
+  `--json`; a program with only bounded stores prints `unbounded stores: 0`
+  and no rows.
 - **Retained code inspection:** `jet inspect code [FILE] [--symbol S] [--view asm|disasm|mir|backend-ir|bridge] [--artifact SHA256 | --build ID | --run ID [--generation N] | --live PID] [--json]`
   reads the machine code a build or an observed run retained, without
   building, running, or writing anything. A file or package reads the newest

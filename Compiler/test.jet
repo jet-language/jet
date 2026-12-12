@@ -2,7 +2,7 @@
 // profiles of package.jet: `jet test Compiler --profile packages`, `core`,
 // `fuzz`, `selfhost`, `inline_census`, `perf` or `sqllogictest`. Each runs in its own child, where JET names the jet under test,
 // JET_COMPILER_IDENTITY its identity (that jet sets it when the caller didn't)
-// and JET_TEST_SUITE_ROOT this package's directory; the checkout is its
+// and JET_PROJECT_ROOT this package's directory; the checkout is its
 // parent. A row is one check; the profile compares the rows with
 // `.jet/test/<profile>/<suite>.rows`.
 use {
@@ -19,8 +19,10 @@ use {
         ENV_JETPACK_TEST_REPO_ROOT,
         ENV_JET_BIN,
         ENV_JET_COMPILER_IDENTITY,
+        ENV_JET_LAUNCH_HANDOFF,
+        ENV_JET_PROJECT_ROOT,
+        ENV_JET_SCRATCH_ROOT,
         ENV_JET_TEST_SUITE_MEMORY,
-        ENV_JET_TEST_SUITE_ROOT,
         ENV_JET_TOOLCHAIN_ROOT,
         ENV_PREFIX_JETPACK_BOOTSTRAP,
     ]
@@ -125,9 +127,9 @@ SuiteSetup: struct {
 
 suite_setup: fn(rows: TestRows) -> SuiteSetup? {
     jet: sys.get("JET") ?? ""
-    root: sys.get(ENV_JET_TEST_SUITE_ROOT) ?? ""
+    root: sys.get(ENV_JET_PROJECT_ROOT) ?? ""
     if jet == "" || root == "" {
-        rows.fail("setup", "JET or JET_TEST_SUITE_ROOT is unset: run the suite through `jet test Compiler --profile <profile>`")
+        rows.fail("setup", "JET or JET_PROJECT_ROOT is unset: run the suite through `jet test Compiler --profile <profile>`")
         return None
     }
     identity: sys.get(ENV_JET_COMPILER_IDENTITY) ?? ""
@@ -165,7 +167,7 @@ jet_child: fn(setup: SuiteSetup, jet: String, args: [String]) -> ProcessSpec {
     ^spec: process.cmd(argv).cwd(setup.checkout).env(ENV_JETPACK_TEST_REPO_ROOT, setup.checkout)
     names: sys.vars() !! [String]{}
     loop name in names {
-        if name.starts_with("JET_TEST_") || name.starts_with("JET_NATIVE_TEST_") || name.starts_with("JET_EVIDENCE_") {
+        if name.starts_with("JET_TEST_") || name.starts_with("JET_NATIVE_TEST_") || name == ENV_JET_LAUNCH_HANDOFF {
             spec = spec.env_remove(name)
         }
     }
@@ -1491,14 +1493,14 @@ sqllogictest_rows: fn(rows: TestRows) {
         rows.fail(SQLLOGICTEST_ROW, "{SQLLOGICTEST_CORPUS}/manifest.tsv has no `commit` row")
         return
     }
-    scratch: sys.get("JET_SCRATCH_ROOT") ?? ""
+    scratch: sys.get(ENV_JET_SCRATCH_ROOT) ?? ""
     cache: "{scratch}/cache/sqllogictest/{commit}"
     ^absent: 0
     loop file in pinned {
         if file.skip == "" && file.home == "cache" && rows.selects("{SQLLOGICTEST_ROW}: {file.path}") && (scratch == "" || !files.is_file(files.join(cache, file.path))) { absent += 1 }
     }
     if absent > 0 {
-        lack: if scratch == "" { "JET_SCRATCH_ROOT is not set" } else { "{absent} of them are not in {cache}" }
+        lack: if scratch == "" { "{ENV_JET_SCRATCH_ROOT} is not set" } else { "{absent} of them are not in {cache}" }
         rows.fail(SQLLOGICTEST_ROW, "the run needs the corpus cache files and {lack}; fetch them with: {sqllogictest_fetch(commit)}")
         return
     }

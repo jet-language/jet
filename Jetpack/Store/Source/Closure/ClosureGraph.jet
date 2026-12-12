@@ -108,7 +108,7 @@ ClosureGraph: struct {
         loop record in self.sorted_records() {
             if record.action_key != action_key { skip }
             projection: store_canonical_action_projection(record) !! skip
-            loop output in projection.outputs { out[output.key] = output.value }
+            loop output in projection.outputs { out[output.key] = output.value.copy() }
         }
         out
     }
@@ -116,7 +116,7 @@ ClosureGraph: struct {
     actions_for_output: fn(self, digest: String) -> [String] {
         ^actions: [String]{}
         loop record in self.sorted_records() {
-            if store_record_outputs_contain(record, digest) { actions.push(record.action_key) }
+            if store_record_outputs_contain(record, digest) { actions.push(record.action_key.move()) }
         }
         store_sorted_unique(actions)
     }
@@ -143,7 +143,7 @@ ClosureGraph: struct {
             loop reference in record.references {
                 ^current: index.get(reference) ?? [String]{}
                 loop output in record.outputs {
-                    if output.value != reference { current.push(output.value) }
+                    if output.value != reference { current.push(output.value.copy()) }
                 }
                 index[reference] = store_sorted_unique(current)
             }
@@ -219,7 +219,7 @@ store_closure_graph: fn(verification: StoreVerification, roots: HangarRoots) -> 
     _hangar_lock: env_runtime_lock(roots.root, "hangar")!
     migrated: store_migrate_closure_graph_unlocked(verification, roots)!
     store_validate_graph_store_proofs(verification, roots, migrated.graph, false)!
-    Ok(migrated.graph)
+    Ok(migrated.graph.move())
 }
 
 store_closure_graph_structure: fn(verification: StoreVerification, roots: HangarRoots) -> ClosureGraph StoreError! {
@@ -231,13 +231,13 @@ store_closure_graph_structure: fn(verification: StoreVerification, roots: Hangar
 // every call reads the committed state.
 store_closure_graph_structure_unlocked: fn(verification: StoreVerification, roots: HangarRoots) -> ClosureGraph StoreError! {
     migrated: store_migrate_closure_graph_unlocked(verification, roots)!
-    Ok(migrated.graph)
+    Ok(migrated.graph.move())
 }
 
 store_lifecycle_closure_graph_unlocked: fn(verification: StoreVerification, roots: HangarRoots) -> ClosureGraph StoreError! {
     migrated: store_migrate_closure_graph_unlocked(verification, roots)!
     store_validate_graph_store_proofs(verification, roots, migrated.graph, false)!
-    Ok(migrated.graph)
+    Ok(migrated.graph.move())
 }
 
 // GC plan variant: skip package projections already identified as
@@ -247,7 +247,7 @@ store_lifecycle_closure_graph_unlocked: fn(verification: StoreVerification, root
 store_lifecycle_closure_graph_unlocked_ignoring: fn(verification: StoreVerification, roots: HangarRoots, ignored: [String]) -> ClosureGraph StoreError! {
     migrated: store_migrate_closure_graph_unlocked_ignoring(verification, roots, ignored)!
     store_validate_graph_store_proofs(verification, roots, migrated.graph, false)!
-    Ok(migrated.graph)
+    Ok(migrated.graph.move())
 }
 
 // Verify the original WAL-bound record independently of missing object
@@ -484,7 +484,7 @@ store_wal_state_stamp: fn(roots: HangarRoots) -> String StoreError! {
         .Ok(entries) -> {
             ^names: [String]{}
             loop entry in entries {
-                if files.lexists(files.join(entry.path, "meta.json")) { names.push(entry.name) }
+                if files.lexists(files.join(entry.path, "meta.json")) { names.push(entry.name.copy()) }
             }
             names.sort()
             loop name in names {
@@ -739,7 +739,7 @@ store_register_entry_unlocked_mode: fn(verification: StoreVerification, roots: H
         if graph.objects.get(object.digest) != Val(object) { unchanged = false }
     }
     if unchanged { return Ok(false) }
-    transaction: ClosureJournalEntry{kind: ClosureJournalKind.Delta, objects: descriptor.objects, records: [ClosureRecord]{descriptor.record}, deleted_records: [String]{}}
+    transaction: ClosureJournalEntry{kind: ClosureJournalKind.Delta, objects: descriptor.objects.move(), records: [ClosureRecord]{descriptor.record.copy()}, deleted_records: [String]{}}
     ^candidate: graph
     store_apply_entry(^candidate, transaction)!
     store_validate_graph_structure_mode(roots, candidate, false)!
@@ -898,7 +898,7 @@ store_descriptor_for_entry: fn(verification: StoreVerification, roots: HangarRoo
                 digest: outputs[name]
                 path: if {
                     producer.provider == "nix" -> files.join(object_root, digest)
-                    name == "out" -> entry.out
+                    name == "out" -> entry.out.copy()
                     else -> producer.facts.get("nix.output.{name}") ?? (producer.facts.get("output.path.{name}") ?? files.join(object_root, digest))
                 }
                 objects.push(ClosureObject{digest: digest.copy(), path: path.copy(), external: !store_path_starts_with(path, hangar)})
@@ -919,7 +919,7 @@ store_descriptor_for_entry: fn(verification: StoreVerification, roots: HangarRoo
         .None -> {
             loop name in store_sorted_keys(outputs) {
                 digest: outputs[name]
-                path: if name == "out" { entry.out } else { files.join(object_root, digest) }
+                path: if name == "out" { entry.out.copy() } else { files.join(object_root, digest) }
                 objects.push(ClosureObject{digest: digest.copy(), path: path.copy(), external: !store_path_starts_with(path, hangar)})
             }
         }
@@ -933,12 +933,12 @@ store_descriptor_for_entry: fn(verification: StoreVerification, roots: HangarRoo
     ^package_entry: entry.copy()
     package_entry.named_outputs = outputs.copy()
     record: ClosureRecord{
-        id: entry.id,
+        id: entry.id.copy(),
         primary: primary.copy(),
         action_key: store_entry_action_key(entry),
         outputs: outputs,
         references: store_sorted_unique(entry.references),
-        producer_record: entry.producer_record,
+        producer_record: entry.producer_record.move(),
         package_meta: package_entry.meta_json(),
     }
     Ok({objects: unique, record: record})
@@ -957,7 +957,7 @@ store_normalize_legacy_entry: fn(original: StoreEntry) -> StoreEntry StoreError!
     if store_path_below(entry.out, "/nix/store") {
         return Err(StoreError.Other("legacy Nix package `{entry.id}` lacks exact derivation facts"))
     }
-    ^producer: ProducerRecord.decode(store_canonical_producer("legacy-migration", "cas:{identity.source_fingerprint}", identity.source_fingerprint, identity, [String:String]{"legacy.reference": entry.reference})!)!
+    ^producer: ProducerRecord.decode(store_canonical_producer("legacy-migration", "cas:{identity.source_fingerprint}", identity.source_fingerprint, identity, [String:String]{"legacy.reference": entry.reference.copy()})!)!
     producer.bind_cache_provenance(entry.reference, entry.envelope.output_hash, identity, entry.references)
     provider_refresh_provider_facts(^producer, entry.reference) !! return Err(StoreError.Other("{err:Debug}"))
     entry.producer_record = producer.encode()

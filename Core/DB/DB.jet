@@ -40,6 +40,8 @@ use {
     // A row policy is asked as an account by its id.
     auth: core.auth
     sql_syntax: __core_db_syntax_sql
+    core.grammar.[Grammar]
+    core.grammar.sink.[GrammarSink]
     // The settled-program hook that reports a query run once per row.
     compiler: core.compiler
 }
@@ -1786,26 +1788,45 @@ priv sql_skip_quoted: fn(raw: [U8], open_at: Int, quote: Int, limit: Int) -> Int
     at
 }
 
-priv sql_tokens: fn(raw: [U8]) -> [SQLToken] {
-    ^tokens: [SQLToken]{}
-    ^at: 0
-    loop at < raw.len() {
-        byte: Int{raw[at]}
-        if {
-            byte == 39 -> { at = sql_skip_quoted(raw, at, 39, raw.len()) }
-            sql_word_byte(byte) -> {
-                start: at
+priv WordStream: Grammar{
+        word_stream : items+=word_item* EOF ;
+        word_item   : text=SQ_STR # Sq
+                    | text=WORD # Word
+                    | text=OTHER # Other
+                    ;
+        WS          : [ \t\r\n]+ -> skip ;
+        SQ_STR      : '\'' ('\'\'' | [^'])* '\'' ;
+        WORD        : [0-9A-Za-z_]+ ;
+        OTHER       : [^ \t\r\n'0-9A-Za-z_]+ ;
+}
+
+priv SQLWordSink: struct {
+    raw: [U8],
+    tokens: [SQLToken],
+
+    impl GrammarSink {
+        open: fn(^self, _rule: Int) {}
+        close: fn(^self, _rule: Int) {}
+
+        token: fn(^self, kind: Int, start: Int, end: Int) {
+            tok: WordStreamToken.from_int(kind) !! return
+            if tok == .Word {
                 ^word: [U8]{}
-                loop at < raw.len() && sql_word_byte(Int{raw[at]}) {
-                    word.push(sql_lower(raw[at]))
-                    at += 1
-                }
-                tokens.push(SQLToken{start: start, end: at, word: String.from_bytes(word) !! panic("core.db.db.sql_tokens: Core-built text is not UTF-8: {err:Debug}")})
+                loop at in start..<end { word.push(sql_lower(self.raw[at])) }
+                self.tokens.push(SQLToken{
+                    start: start,
+                    end: end,
+                    word: String.from_bytes(word) !! panic("core.db.db.sql_tokens: Core-built text is not UTF-8: {err:Debug}"),
+                })
             }
-            else -> { at += 1 }
         }
     }
-    tokens
+}
+
+priv sql_tokens: fn(text: String) -> [SQLToken] {
+    ^sink: SQLWordSink{raw: text.bytes(), tokens: [SQLToken]{}}
+    if WordStream.parse_into(text, ^sink) == .Err(_) {}
+    sink.tokens.move()
 }
 
 priv sql_has_comment: fn(raw: [U8]) -> Bool {
@@ -2019,7 +2040,7 @@ priv policy_apply: fn(sql: SQL, row_policy: RowPolicy, user: String, allow_schem
     if row_policy.table != "" && (sql_blank(user_raw, 0, user_raw.len()) || user_raw.len() > 1048576 || sql_has_control(user_raw, false)) {
         return Err(db_error("policy user identity is empty, too long, or contains control characters"))
     }
-    tokens: sql_tokens(raw)
+    tokens: sql_tokens(sql.text)
     if tokens.len() == 0 { return Err(db_error("policy-scoped SQL is empty")) }
     if sql_is_migration_metadata(raw) {
         if !allow_schema { return Err(db_error("migration metadata is managed only by db.migrate")) }
@@ -2404,7 +2425,7 @@ DBScope: struct {
             return Err(db_error("a live query must be one SELECT"))
         }
         scoped: policy_apply(sql, self.policy, self.user, false) !! return Err(err)
-        tokens: sql_tokens(scoped.text.bytes())
+        tokens: sql_tokens(scoped.text)
         if tokens.len() == 0 || tokens[0].word != "select" {
             return Err(db_error("a live query must be one SELECT"))
         }
@@ -4685,7 +4706,7 @@ priv scope_execute: fn(scope: DBScope, sql: SQL, allow_schema: Bool) -> Int DBEr
 // policy_apply has already refused every other statement kind.
 priv scope_confine: fn(driver: ^DBDriver, row_policy: RowPolicy, scoped: SQL, allow_schema: Bool) -> DBError? {
     if row_policy.table == "" || allow_schema { return None }
-    tokens: sql_tokens(scoped.text.bytes())
+    tokens: sql_tokens(scoped.text)
     if tokens.len() == 0 { return None }
     tables: driver_tables(^driver, scoped.text) !! return None
     table: sql_lower_text(row_policy.table)
@@ -5135,7 +5156,7 @@ priv live_test_titles: fn(binding: Live<[[String:DBValue]], DBError>) -> String 
 // The table `sql` reads or writes: the target of SELECT, INSERT, UPDATE or
 // DELETE, or of CREATE, ALTER or DROP TABLE. None when it names no table.
 priv sql_table: fn(sql: SQL) -> String? {
-    tokens: sql_tokens(sql.text.bytes())
+    tokens: sql_tokens(sql.text)
     if tokens.len() == 0 { return None }
     kind: tokens[0].word.copy()
     if kind == "create" || kind == "alter" || kind == "drop" {
@@ -5157,7 +5178,7 @@ priv sql_table: fn(sql: SQL) -> String? {
 // Whether `sql` is a CREATE, ALTER or DROP statement, which changes its
 // table's shape however many rows it reports.
 priv sql_schema: fn(sql: SQL) -> Bool {
-    tokens: sql_tokens(sql.text.bytes())
+    tokens: sql_tokens(sql.text)
     if tokens.len() == 0 { return false }
     kind: tokens[0].word
     kind == "create" || kind == "alter" || kind == "drop"

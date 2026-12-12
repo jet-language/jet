@@ -1,0 +1,204 @@
+package: {
+    name: "io_error_kinds_all_tiers"
+    authority: { allow: [Exec, FS, FS.Add, FS.Read, FS.Replace, IO, Net, Time] }
+}
+
+use {
+    core.net.[TCPStream]
+    core.prelude.[Transient]
+    files: core.files
+    net: core.net
+    process: core.process
+    time: core.time
+}
+
+kind_tag: fn(error: IOError) -> String {
+    if error == .ResourceLimit(limit) {
+        label: if limit == {
+            .WallTime -> "WallTime"
+            .CPUTime -> "CPUTime"
+            .Memory -> "Memory"
+            .OpenFiles -> "OpenFiles"
+            .Output -> "Output"
+        }
+        return "ResourceLimit:{label}"
+    }
+    kind: if error == {
+        .InvalidInput(_) -> "InvalidInput"
+        .NotFound(_) -> "NotFound"
+        .PermissionDenied(_) -> "PermissionDenied"
+        .TimedOut(_) -> "TimedOut"
+        .Canceled(_) -> "Canceled"
+        .Closed(_) -> "Closed"
+        .Protocol(_) -> "Protocol"
+        .Other(_) -> "Other"
+        .AlreadyExists(_) -> "AlreadyExists"
+        .Unsupported(_) -> "Unsupported"
+        .ResourceLimit(_) -> "ResourceLimit"
+    }
+    ctx: if error == {
+        .InvalidInput(found) -> found
+        .NotFound(found) -> found
+        .PermissionDenied(found) -> found
+        .TimedOut(found) -> found
+        .Canceled(found) -> found
+        .Closed(found) -> found
+        .Protocol(found) -> found
+        .Other(found) -> found
+        .AlreadyExists(found) -> found
+        .Unsupported(found) -> found
+        .ResourceLimit(_) -> return kind
+    }
+    op: if ctx.operation == {
+        .Read -> "Read"
+        .Write -> "Write"
+        .Flush -> "Flush"
+        .Connect -> "Connect"
+        .Accept -> "Accept"
+        .Close -> "Close"
+        .Resolve -> "Resolve"
+        .Codec -> "Codec"
+    }
+    "{kind}:{op}:{ctx.os_code != None}:{ctx.cause != None}"
+}
+
+read_until_canceled: fn(stream: ^^TCPStream, started: Sender<Int>) -[Net, Time.Wait]> IOError {
+    ^s: stream.move()
+    started.send(1) !! panic("started send")
+    if s.read(16) == {
+        .Ok(_) -> panic("expected canceled read")
+        .Err(err) -> err
+    }
+}
+
+trigger_canceled_read: fn() -[Net, Time.Wait]> IOError {
+    loop _ in 0..<16 {
+        listener: net.tcp_listen("127.0.0.1:0") !! panic("cancel listen")
+        addr: listener.local_addr() !! panic("cancel addr")
+        _client: net.tcp_connect(addr) !! panic("cancel connect")
+        server: listener.accept(deadline: 1s) !! panic("cancel accept")
+        { sender: stx, receiver: srx }: channel<Int>(capacity: 1)
+        worker: task read_until_canceled(^^server, stx)
+        _: srx.receive() !! panic("cancel started")
+        time.sleep(20ms)
+        worker.cancel()
+        if worker.join() == {
+            .Ok(io_err) -> return io_err
+            .Err(failure) -> {
+                if failure != TaskFailure.Canceled { panic("unexpected cancel failure: {failure}") }
+            }
+        }
+    }
+    panic("expected IOError.Canceled")
+}
+
+run: fn() {
+    // 1. Canonical matrix of all 11 IOError kinds + all 8 IOOperation + all 5 ProcessResourceLimit.
+    ctx_read: IOContext{operation: .Read, resource: Val("res/a"), os_code: Val(2), cause: Val("missing")}
+    ctx_write: IOContext{operation: .Write, resource: Val("res/b"), os_code: Val(17), cause: Val("exists")}
+    ctx_flush: IOContext{operation: .Flush, resource: Val("res/c"), os_code: Val(13), cause: Val("denied")}
+    ctx_connect: IOContext{operation: .Connect, resource: Val("res/d"), os_code: Val(110), cause: Val("timed out")}
+    ctx_accept: IOContext{operation: .Accept, resource: Val("res/e"), os_code: None, cause: Val("canceled")}
+    ctx_close: IOContext{operation: .Close, resource: Val("res/f"), os_code: Val(32), cause: Val("closed")}
+    ctx_resolve: IOContext{operation: .Resolve, resource: Val("res/g"), os_code: Val(95), cause: Val("unsupported")}
+    ctx_codec: IOContext{operation: .Codec, resource: Val("res/h"), os_code: Val(71), cause: Val("bad frame")}
+
+    canonical: [IOError]{
+        IOError.InvalidInput(ctx_read.copy()),
+        IOError.NotFound(ctx_read.copy()),
+        IOError.PermissionDenied(ctx_flush),
+        IOError.TimedOut(ctx_connect),
+        IOError.Canceled(ctx_accept),
+        IOError.Closed(ctx_close),
+        IOError.Protocol(ctx_codec),
+        IOError.Other(ctx_read),
+        IOError.AlreadyExists(ctx_write),
+        IOError.Unsupported(ctx_resolve),
+        IOError.ResourceLimit(.WallTime),
+        IOError.ResourceLimit(.CPUTime),
+        IOError.ResourceLimit(.Memory),
+        IOError.ResourceLimit(.OpenFiles),
+        IOError.ResourceLimit(.Output),
+    }
+    loop err in canonical {
+        print("canonical|{kind_tag(err)}|transient={err.transient()}|display={err}|debug={err:Debug}")
+    }
+
+    // 2. Real Core providers exercising the runtime boundary.
+    scratch: files.temp_dir("io-error-kinds") !! panic("temp dir")
+    existing: files.join(scratch.path, "exists.txt")
+    files.write(existing, "abc") !! panic("write existing")
+
+    // InvalidInput (reader.read(0)).
+    ^reader: files.open(existing) !! panic("open existing")
+    inv_read: if reader.read(0) == {
+        .Ok(_) -> panic("expected zero read error")
+        .Err(err) -> "{kind_tag(err)}|display={err}"
+    }
+    print("provider.invalid_input={inv_read}")
+
+    // NotFound (files.read missing).
+    not_found: if files.read(files.join(scratch.path, "missing.txt")) == {
+        .Ok(_) -> panic("expected missing file error")
+        .Err(err) -> "{kind_tag(err)}|display={err}"
+    }
+    print("provider.not_found={not_found}")
+
+    // AlreadyExists (files.create_new on existing file).
+    exists_err: if files.create_new(existing) == {
+        .Ok(_) -> panic("expected already exists error")
+        .Err(err) -> "{kind_tag(err)}|display={err}"
+    }
+    print("provider.already_exists={exists_err}")
+
+    // PermissionDenied (files.scope traversal outside root).
+    scoped: files.scope(Authority.from_rights([String]{"FS.Read(\"{scratch.path}\")"}))
+    perm_err: if scoped.read("../escape.txt") == {
+        .Ok(_) -> panic("expected permission denied error")
+        .Err(err) -> "{kind_tag(err)}|display={err}"
+    }
+    print("provider.permission_denied={perm_err}")
+
+    // Other (files.read on a directory).
+    other_err: if files.read(scratch.path) == {
+        .Ok(_) -> panic("expected directory read error")
+        .Err(err) -> "{kind_tag(err)}|display={err}"
+    }
+    print("provider.other={other_err}")
+
+    // TimedOut and Closed via real TCPStream (core.net).
+    listener: net.tcp_listen("127.0.0.1:0") !! panic("tcp listen")
+    addr: listener.local_addr() !! panic("tcp addr")
+    ^client: net.tcp_connect(addr) !! panic("tcp connect")
+    ^server: listener.accept(deadline: 1s) !! panic("tcp accept")
+    ^timed_out_tag: ""
+    #Deadline(30ms) {
+        timed_out_tag = if server.read(16) == {
+            .Ok(_) -> panic("expected timeout error")
+            .Err(err) -> "{kind_tag(err)}|transient={err.transient()}|display={err}"
+        }
+    }
+    print("provider.timed_out={timed_out_tag}")
+
+    net.tcp_close(client) !! panic("tcp close")
+    closed_tag: if client.write("late") == {
+        .Ok(_) -> panic("expected closed write error")
+        .Err(err) -> "{kind_tag(err)}|transient={err.transient()}|display={err}"
+    }
+    print("provider.closed={closed_tag}")
+    server.close()
+
+    // Canceled via real TCPStream read cancellation.
+    canceled_err: trigger_canceled_read()
+    print("provider.canceled={kind_tag(canceled_err)}|transient={canceled_err.transient()}|display={canceled_err}")
+
+    // ResourceLimit(.Output) via real core.process output_limit.
+    limit_tag: if process.cmd(["printf", "%s", "0123456789abcdef"]).stdout(.Capture).output_limit(4).run() == {
+        .Ok(receipt) -> if process.check(receipt) == {
+            .Ok(_) -> panic("expected ResourceLimit.Output")
+            .Err(err) -> "{kind_tag(err)}|transient={err.transient()}|display={err}|debug={err:Debug}"
+        }
+        .Err(err) -> "{kind_tag(err)}|transient={err.transient()}|display={err}|debug={err:Debug}"
+    }
+    print("provider.resource_limit={limit_tag}")
+}

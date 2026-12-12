@@ -7,11 +7,28 @@ package: {
 // and `drive` read the anchor, and `from_parts` rebuilds the path. Empty parts
 // and `.` drop out, `..` stays, and a Windows drive counts as an absolute root.
 //
+// `p.components()` borrows `p`'s bytes with no copy: `next()` yields each
+// source-backed component and `rest()` returns the exact unread suffix with
+// provenance on `p`, so a saved remainder survives later `cursor.next()` calls
+// and dropping the local cursor.
+//
 // `Directory.entries` reads a folder's names lazily, in the order the system
 // gives them, and each item is an entry or that item's own error; `list` reads
 // every name and sorts them.
 use files: core.files
 use path: core.files.path
+
+span_text: fn(bytes: View<U8>) -> String {
+    String.from_bytes([loop b in bytes { b }]) !! panic("{err:Debug}")
+}
+
+// The local cursor drops when this function returns; its remainder still
+// borrows from `p`.
+unread_after_first: fn(p: path.Path) -> View<U8> from p {
+    ^cursor: p.components()
+    _: cursor.next()
+    cursor.rest()
+}
 
 row: fn(raw: String) {
     p: path.of(raw)
@@ -38,6 +55,30 @@ run: fn() {
     row("C:\\x\\y")
     row("C:x")
 
+    // Borrowed components cursor: exact unread suffix survives cursor.next()
+    // and dropping the local cursor while borrowing from `p`.
+    p: path.of("/srv//./store/abc")
+    ^cursor: p.components()
+    first: cursor.next() ?? panic("missing first")
+    left: cursor.rest()
+    second: cursor.next() ?? panic("missing second")
+    after_second: cursor.rest()
+    third: cursor.next() ?? panic("missing third")
+    fourth: cursor.next() ?? panic("missing fourth")
+    done: cursor.next() == None
+    print("cursor: first={span_text(first):Debug} left={span_text(left):Debug}({left.len()}) second={span_text(second):Debug} after_second={span_text(after_second):Debug} rest=[{span_text(third)}, {span_text(fourth)}] done={done} tail={span_text(cursor.rest()):Debug}")
+
+    escaped: unread_after_first(p)
+    print("escaped rest: {span_text(escaped):Debug}({escaped.len()})")
+
+    win: path.of("C:\\x\\y")
+    ^win_cursor: win.components()
+    win_drive: win_cursor.next() ?? panic("missing drive")
+    win_after_drive: win_cursor.rest()
+    win_root: win_cursor.next() ?? panic("missing root")
+    win_after_root: win_cursor.rest()
+    print("win cursor: drive={span_text(win_drive):Debug} after_drive={span_text(win_after_drive):Debug} root={span_text(win_root):Debug} after_root={span_text(win_after_root):Debug}")
+
     scratch: files.temp_dir("path-components")!
     files.write(files.join(scratch.path, "b.txt"), "")!
     files.create_dir_all(files.join(scratch.path, "a"))!
@@ -62,7 +103,7 @@ run: fn() {
     print("stopped after {taken} of {seen.len()}")
 
     ^sorted: [String]{}
-    loop entry in folder.list()! { sorted.push(entry.name) }
+    loop entry in folder.list()! { sorted.push(entry.name.copy()) }
     print("list: {sorted.join(", ")}")
 
     // A listing whose directory is already closed yields that one error and

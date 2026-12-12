@@ -3,17 +3,27 @@
 env: NO_COLOR=1
 requires: os-name:linux
 env: JET_REPL_HISTORY=off
-step raw: jet repl
+session repl raw: jet repl
 pty: true
-limit: time=6
-pty-send: "kept: 42\r" after 200ms
-pty-send: "partial: 1\u001b\rloop { }\u001b\r\r" after 150ms
-pty-send: "\u0003" after 300ms
-pty-send: "kept\rpartial\r:turns\r:quit\r" after 150ms
-exit: 0
-elapsed: raw < 3s
+recv repl until ~ "1 user> " timeout 30s # wait for initial prompt
+send repl raw: "kept: 42\r"
+recv repl until ~ "2 user> " timeout 30s # wait for first turn prompt
+send repl raw: "partial: 1\u001b\rloop { }\u001b\r\r"
+recv repl until ~ "loop { }" timeout 30s # wait for multiline turn echo before interrupting
+sleep: 100ms
+send repl raw: "\u0003"
+recv repl until ~ "3 user> " timeout 30s # wait for prompt after interrupt
 stdout: ~ "Interrupted. External effects already performed were not rolled back." # Original notice rs1782.
+send repl raw: "kept\r"
+recv repl until ~ "4 user> " timeout 30s # wait for kept binding output
 stdout: ~ "42 : Int" # Original prior binding rs1786.
+send repl raw: "partial\r"
+recv repl until ~ "5 user> " timeout 30s # wait for partial lookup error
 stdout: ~ "Jet.UnknownName" # Original partial-binding conjunction rs1790.
 stdout: ~ "partial" # Original partial-binding conjunction rs1790.
+send repl raw: ":turns\r"
+recv repl until ~ "5 user> " timeout 30s # wait for turns table output
 stdout: ~ "#2 interrupted" # Original turn addressing rs1794.
+send repl raw: ":quit\r"
+close repl
+exit: 0

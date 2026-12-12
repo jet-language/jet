@@ -1,0 +1,70 @@
+use iter: core.collections.iter
+
+guard: fn(x: Int) -> Int {
+    if x == 99 { panic("pulled past stop") }
+    x
+}
+
+same_int: fn(x: Int) -> Int { x }
+
+no_four: fn(a: Int, b: Int) -> Ordering Err! {
+    if a == 4 || b == 4 { return Err("cannot order 4") }
+    a <=> b
+}
+
+stop_at_zero: fn(total: ^Int, x: Int) -> Int? {
+    if x == 0 { return None }
+    total += x
+    Val(total)
+}
+
+run: fn() {
+    // 1. take(0) pulls nothing; take(n) stops before poisoned tails.
+    ^zero_pulls: 0
+    zero: iter.collect(iter.take(iter.interleave([Int]{99}.lazy().map(fn(^zero_pulls, x: Int) {
+        zero_pulls += 1
+        guard(x)
+    }), [Int]{99}.lazy().map(guard)), 0))
+    print("take0: {zero} pulls={zero_pulls}")
+
+    // 2. merge_sorted stops before poisoned tails on early stop and after IterError.
+    merged: iter.try_collect(iter.take(iter.merge_sorted([Int]{1, 3, 99}.lazy().map(guard), [Int]{2, 99}.lazy().map(guard)), 2)) !! panic("sorted")
+    print("merge_early: {merged}")
+
+    ^unsorted_ok: [Int]{}
+    ^unsorted_err: ""
+    loop item in iter.merge_sorted([Int]{1, 5, 3, 99}.lazy().map(guard), [Int]{2, 4, 6, 99}.lazy().map(guard)) {
+        if item == {
+            .Ok(v) -> unsorted_ok.push(v)
+            .Err(fault) -> unsorted_err = "{fault}"
+        }
+    }
+    print("merge_unsorted: ok={unsorted_ok} err={unsorted_err}")
+
+    ^comp_ok: [Int]{}
+    ^comp_err: ""
+    loop item in iter.merge_sorted_by([Int]{1, 4, 99}.lazy().map(guard), [Int]{2, 3, 99}.lazy().map(guard), no_four) {
+        if item == {
+            .Ok(v) -> comp_ok.push(v)
+            .Err(fault) -> comp_err = "{fault}"
+        }
+    }
+    print("merge_comp: ok={comp_ok} err={comp_err}")
+
+    // 3. interleave(.Shortest), union_by, unique_by, duplicates_by, scan_emit, chunk_by, cartesian.
+    short_out: iter.collect(iter.interleave([Int]{1}.lazy().map(guard), [Int]{10, 99}.lazy().map(guard), end: .Shortest))
+    union_out: iter.collect(iter.take(iter.union_by([Int]{1, 1, 2, 99}.lazy().map(guard), [Int]{99}.lazy().map(guard), same_int), 2))
+    uniq_out: iter.collect(iter.take(iter.unique_by([Int]{5, 5, 6, 99}.lazy().map(guard), same_int), 2))
+    dup_out: iter.collect(iter.take(iter.duplicates_by([Int]{5, 6, 5, 99}.lazy().map(guard), same_int), 1))
+    scan_out: iter.collect(iter.scan_emit([Int]{3, 4, 0, 99}.lazy().map(guard), 0, stop_at_zero))
+    ^runs: iter.chunk_by([Int]{7, 99}.lazy().map(guard), same_int)
+    chunk_first: if runs.next() == .Val(first_run) { first_run.next() ?? -1 } else { -1 }
+    ^cart_pulls: 0
+    unbounded: [Int]{0}.lazy().cycle().map(fn(^cart_pulls, _: Int) {
+        cart_pulls += 1
+        cart_pulls
+    })
+    ^cart_out: [Int]{}
+    loop pair in iter.take(iter.cartesian(unbounded, [Int]{10, 20}), 5) { cart_out.push(pair.a * 100 + pair.b) }
+    print("adapters: short={short_out} union={union_out} uniq={uniq_out} dup={dup_out} scan={scan_out} chunk={chunk_first} cart={cart_out} cart_pulls={cart_pulls}")
+}

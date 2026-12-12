@@ -565,13 +565,36 @@ ir_foreign_raw_element: fn(m: IRModule, p: IRProgram, ty: TypeID) -> TypeID? {
     None
 }
 
+// Whether a foreign raw pointer parameter name designates an output buffer
+// that C writes into before reading.
+ir_foreign_out_param_name: fn(name: String) -> Bool {
+    lower: name.to_lower()
+    if lower == {
+        "out" | "output" | "dst" | "dest" | "destination" | "result" | "target" | "into" -> true
+        else -> lower.starts_with("out_") || lower.starts_with("output_") || lower.starts_with("dst_") || lower.starts_with("dest_") || lower.ends_with("_out") || lower.ends_with("_output") || lower.ends_with("_dst") || lower.ends_with("_dest")
+    }
+}
+
+// Whether a foreign integer parameter name names an output buffer's
+// capacity rather than an initialized input length.
+ir_foreign_capacity_name: fn(name: String) -> Bool {
+    lower: name.to_lower()
+    if lower == {
+        "cap" | "capacity" -> true
+        else -> lower.starts_with("cap_") || lower.starts_with("capacity_") || lower.ends_with("_cap") || lower.ends_with("_capacity")
+    }
+}
+
 // The hardened sentry's fence of raw pointer argument `index` of a call of
 // `foreign` (its C word `pointer`; `words` each parameter's C word, -1 when
 // it crosses otherwise): before C runs, the bytes it may reach must lie in
 // storage the run still owns (jet_rt_sentry_foreign), else the run stops
 // naming the edge's component. They are the element's stride times the
 // first later integer parameter that names an array length
-// (sema_checked_foreign_array_length_name), else one element.
+// (sema_checked_foreign_array_length_name) or capacity, else one element.
+// An output-buffer pointer uses IR_SENTRY_WRITE so C may initialize it; any
+// other raw pointer uses IR_SENTRY_READ_WRITE so uninitialized reads fault
+// while exclusive-lend and race checks remain enforced.
 ir_foreign_sentry: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, foreign: SemaCheckedForeignFunction, index: Int, pointer: Int, words: [Int], span: Span) {
     ^width: 1
     ^alignment: 1
@@ -582,12 +605,21 @@ ir_foreign_sentry: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, foreign: SemaCh
             alignment = m.types[row].align
         }
     }
+    out_param: ir_foreign_out_param_name(foreign.params[index].name)
     ^length: -1
+    ^has_capacity: false
     loop at in index + 1..<foreign.params.len() {
         param: foreign.params[at]
-        if words[at] >= 0 && param.convention != AccessConvention.Write && sema_checked_foreign_array_length_name(param.name) {
-            length = words[at]
-            break
+        if words[at] >= 0 && param.convention != AccessConvention.Write {
+            if sema_checked_foreign_array_length_name(param.name) {
+                length = words[at]
+                break
+            }
+            if (at == index + 1 || out_param) && ir_foreign_capacity_name(param.name) {
+                length = words[at]
+                has_capacity = true
+                break
+            }
         }
     }
     width_slot: ir_word_const(^m, ^b, width)
@@ -596,8 +628,9 @@ ir_foreign_sentry: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, foreign: SemaCh
     operation: ir_static_text(p, ^m, ^b, foreign.symbol)
     component: ir_static_text(p, ^m, ^b, foreign.module_name)
     site: ir_sentry_site(^m, p, ^b, span)
+    mode: ir_word_const(^m, ^b, if out_param || has_capacity { IR_SENTRY_WRITE } else { IR_SENTRY_READ_WRITE })
     pointer_row: ir_pointer_row(^m)
-    _: ir_runtime(^m, ^b, "jet_rt_sentry_foreign", [Int]{pointer, bytes, align, operation[0], operation[1], component[0], component[1], site[0], site[1], site[2]}, pointer_row)
+    _: ir_runtime(^m, ^b, "jet_rt_sentry_foreign", [Int]{pointer, bytes, align, operation[0], operation[1], component[0], component[1], site[0], site[1], site[2], mode}, pointer_row)
 }
 
 // Nonzero when the String value at `value` may cross to C as its own bytes

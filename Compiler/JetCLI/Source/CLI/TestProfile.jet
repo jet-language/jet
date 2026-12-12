@@ -27,20 +27,22 @@ use {
         ENV_JET_TEST_SUITE,
         ENV_JET_TEST_SUITE_FILTER,
         ENV_JET_TEST_SUITE_MEMORY,
-        ENV_JET_TEST_SUITE_ROOT,
         ENV_JET_TEST_SUITE_ROWS,
     ]
     jet_foundation.[
-        EVIDENCE_REPORT_ENV,
+        EVIDENCE_REPORT_KEY,
         EvidenceExpectation,
         EvidenceKind,
         EvidenceRecord,
-        TEST_SETTINGS_ENV,
+        HANDOFF_FLAG,
+        HandoffEntry,
+        TEST_SETTINGS_KEY,
         TestSetting,
         build_option_level_flag,
         build_option_row,
         evidence_outcome_name,
         evidence_report_read,
+        handoff_encode,
         test_settings_get,
         test_settings_layered,
         test_settings_levels,
@@ -68,13 +70,13 @@ JET_CLI_TEST_ROW_FAILED: "failed"
 // Set in a code suite's child to the suite it runs, and to the file its
 // TestRows appends `id<TAB>state<TAB>detail` lines to (the core.testing
 // `Test.suite` method). Under a `filter`, the filter its TestRows selects row ids
-// by. The suite's code finds the package root it belongs to in
-// JET_TEST_SUITE_ROOT, and the jet under test in JET.
+// by. The suite's package root rides the child `--handoff` (`test.suite_root`)
+// and lands in `JET_PROJECT_ROOT` for the suite binary; the jet under test is `JET`.
 JET_CLI_TEST_SUITE_ENV: ENV_JET_TEST_SUITE
 
 JET_CLI_TEST_SUITE_ROWS_ENV: ENV_JET_TEST_SUITE_ROWS
 
-JET_CLI_TEST_SUITE_ROOT_ENV: ENV_JET_TEST_SUITE_ROOT
+JET_CLI_TEST_SUITE_ROOT_KEY: "test.suite_root"
 
 JET_CLI_TEST_SUITE_FILTER_ENV: ENV_JET_TEST_SUITE_FILTER
 
@@ -525,11 +527,22 @@ jet_cli_test_profile_runs: fn(profile: String, root: String, settings: [TestSett
     ^envs: [[String]]{}
     loop (index, run) in runs {
         labels.push(run.label.copy())
-        ^argv: [String]{executable.copy()}
+        handoff: if run.suite != "" {
+            handoff_encode([HandoffEntry]{
+                HandoffEntry{key: TEST_SETTINGS_KEY, value: "{inherited}"},
+                HandoffEntry{key: JET_CLI_TEST_SUITE_ROOT_KEY, value: "{root}"},
+            })
+        } else {
+            handoff_encode([HandoffEntry]{
+                HandoffEntry{key: TEST_SETTINGS_KEY, value: "{inherited}"},
+                HandoffEntry{key: EVIDENCE_REPORT_KEY, value: jet_cli_rooted_join(scratch.path, "{index}.bin")},
+            })
+        }
+        ^argv: [String]{executable.copy(), HANDOFF_FLAG, handoff}
         loop argument in run.args { argv.push(argument.copy()) }
         argvs.push(argv)
         if run.suite != "" {
-            ^env: [String]{JET_CLI_TEST_PROFILE_ENV, profile, TEST_SETTINGS_ENV, inherited.copy(), JET_CLI_TEST_SUITE_ENV, run.suite.copy(), JET_CLI_TEST_SUITE_ROWS_ENV, jet_cli_rooted_join(scratch.path, "{index}.rows"), JET_CLI_TEST_SUITE_ROOT_ENV, root, JET_CLI_TEST_SUITE_JET_ENV, executable.copy()}
+            ^env: [String]{JET_CLI_TEST_PROFILE_ENV, profile, JET_CLI_TEST_SUITE_ENV, run.suite.copy(), JET_CLI_TEST_SUITE_ROWS_ENV, jet_cli_rooted_join(scratch.path, "{index}.rows"), JET_CLI_TEST_SUITE_JET_ENV, executable.copy()}
             if filter == .Val(text) {
                 env.push(JET_CLI_TEST_SUITE_FILTER_ENV)
                 env.push(text.copy())
@@ -542,7 +555,7 @@ jet_cli_test_profile_runs: fn(profile: String, root: String, settings: [TestSett
             envs.push(^^env)
             skip
         }
-        envs.push([String]{JET_CLI_TEST_PROFILE_ENV, profile, TEST_SETTINGS_ENV, inherited.copy(), EVIDENCE_REPORT_ENV, jet_cli_rooted_join(scratch.path, "{index}.bin"), JET_CLI_TEST_SUITE_JET_ENV, executable.copy()})
+        envs.push([String]{JET_CLI_TEST_PROFILE_ENV, profile, JET_CLI_TEST_SUITE_JET_ENV, executable.copy()})
     }
     finished: jet_cli_test_members_run("test: profile `{profile}`, run", labels, argvs, envs, jet_cli_native_test_width(cli_sys.cpu_count(), jet_cli_memory_available(), JET_TEST_MEMBER_MEMORY), quiet)!
     ^exit_code: JET_DRIVER_EXIT_OK

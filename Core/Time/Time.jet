@@ -14,6 +14,7 @@ use {
     core: core
     rt: jet.runtime.time
     rfc3339_syntax: __core_time_syntax_rfc3339
+    core.grammar.[Grammar]
     core.prelude.[Transient]
 }
 
@@ -2689,7 +2690,7 @@ ZonedDateTime: struct {
     /// ams: zone("Europe/Amsterdam") !! panic("{err}")
     /// datetime(2024, 3, 15, 13, 45, 30).in_zone(ams).to_datetime() // => 2024-03-15 13:45:30 UTC
     /// ```
-    to_datetime: fn(self) -> DateTime { self.instant }
+    to_datetime: fn(self) -> DateTime { self.instant.copy() }
 
     /// The zone.
     ///
@@ -3477,21 +3478,21 @@ priv civil_split: fn(value: String, separator: String) -> {head: String, tail: S
 /// ```
 parse: fn(value: String) -> LocalDate TimeError! { civil_parse_date(value, true, true)! }
 
-priv civil_parse_date: fn(value: String, signed_year: Bool, require_fields: Bool) -> LocalDate TimeError! {
-    raw: value.bytes()
-    begin: if signed_year && raw.len() > 0 && raw[0] == (U8{45}) { 1 } else { 0 }
-    first: civil_find_byte(raw, U8{45}, begin)
-    second: if first >= 0 { civil_find_byte(raw, U8{45}, first + 1) } else { -1 }
-    if first < 0 || second < 0 { return Err(TimeError{reason: "invalid date: {value}"}) }
-    year_text: civil_slice(raw, 0, first)
-    month_text: civil_slice(raw, first + 1, second)
-    day_text: civil_slice(raw, second + 1, raw.len())
-    if require_fields && (year_text.len() == 0 || month_text.len() == 0 || day_text.len() == 0) {
+priv CivilDate: Grammar{
+        civil_date : sign=('+' | '-')? y=NUM '-' m=NUM '-' d=NUM EOF ;
+        NUM        : [0-9]+ ;
+}
+
+priv civil_parse_date: fn(value: String, signed_year: Bool, _require_fields: Bool) -> LocalDate TimeError! {
+    parsed: CivilDate.parse(value) !! return Err(TimeError{reason: "invalid date: {value}"})
+    sign: parsed.sign.copy() ?? ""
+    if sign == "-" && !signed_year {
         return Err(TimeError{reason: "invalid date: {value}"})
     }
+    year_text: "{sign}{parsed.y}"
     year: civil_integer(year_text, "year")!
-    month: civil_integer(month_text, "month")!
-    day: civil_integer(day_text, "day")!
+    month: civil_integer(parsed.m, "month")!
+    day: civil_integer(parsed.d, "day")!
     if month < 1 || month > 12 || day < 1 || day > days_in_month(year, month) {
         return Err(TimeError{reason: "date out of range: {value}"})
     }
@@ -3586,86 +3587,6 @@ parse_time: fn(value: String) -> LocalTime TimeError! {
     Ok(civil_time(parts.hour, parts.minute, parts.second, parts.nanos))
 }
 
-priv civil_rfc_time: fn(value: String) -> {time: LocalTime, leap: Bool} TimeError! {
-    parts: civil_time_parts(value, true)!
-    if parts.hour < 0 || parts.hour > 23 || parts.minute < 0 || parts.minute > 59 || parts.second < 0 || parts.second > 60 || (parts.second == 60 && (parts.hour != 23 || parts.minute != 59)) {
-        return Err(TimeError{reason: "time out of range: {value}"})
-    }
-    Ok({time: civil_time(parts.hour, parts.minute, parts.second, parts.nanos), leap: parts.second == 60})
-}
-
-// The value of the two ASCII digits at `at`, or -1 when one is not a digit.
-priv civil_two_digits: fn(raw: [U8], at: Int) -> Int {
-    high: raw[at]
-    low: raw[at + 1]
-    if high < (U8{48}) || high > (U8{57}) || low < (U8{48}) || low > (U8{57}) { return -1 }
-    Int{high} * 10 + Int{low} - 528
-}
-
-// `YYYY-MM-DDTHH:MM:SS[.F{1,9}](Z|±HH:MM)` with every field in range and no
-// leap second, read from one byte copy. That is exactly the set of values
-// the general path below accepts in this shape, with the same fields, so
-// a miss (any other shape, a field out of range, a leap second) hands the
-// value to the general path for its result or its error. A miss is
-// civil_rfc3339_miss's negative nanos, not None: the DateTime then comes
-// back in the caller's storage, with no Option box to allocate and copy.
-priv civil_rfc3339_fixed: fn(value: String) -> DateTime {
-    raw: value.bytes()
-    n: raw.len()
-    if n < 20 || raw[4] != (U8{45}) || raw[7] != (U8{45}) || raw[10] != (U8{84}) || raw[13] != (U8{58}) || raw[16] != (U8{58}) {
-        return civil_rfc3339_miss()
-    }
-    century: civil_two_digits(raw, 0)
-    year_low: civil_two_digits(raw, 2)
-    month: civil_two_digits(raw, 5)
-    day: civil_two_digits(raw, 8)
-    hour: civil_two_digits(raw, 11)
-    minute: civil_two_digits(raw, 14)
-    second: civil_two_digits(raw, 17)
-    if century < 0 || year_low < 0 { return civil_rfc3339_miss() }
-    year: century * 100 + year_low
-    if month < 1 || month > 12 || day < 1 || day > days_in_month(year, month) || hour < 0 || hour > 23 || minute < 0 || minute > 59 || second < 0 || second > 59 {
-        return civil_rfc3339_miss()
-    }
-    ^at: 19
-    ^nanos: 0
-    if raw[at] == (U8{46}) {
-        at += 1
-        ^digits: 0
-        loop at < n && raw[at] >= (U8{48}) && raw[at] <= (U8{57}) {
-            if digits == 9 { return civil_rfc3339_miss() }
-            nanos = nanos * 10 + Int{raw[at]} - 48
-            digits += 1
-            at += 1
-        }
-        if digits == 0 { return civil_rfc3339_miss() }
-        loop digits < 9 {
-            nanos *= 10
-            digits += 1
-        }
-    }
-    ^offset: 0
-    if n - at == 1 && raw[at] == (U8{90}) { offset = 0 } else if n - at == 6 && (raw[at] == (U8{43}) || raw[at] == (U8{45})) && raw[at + 3] == (U8{58}) {
-        offset_hour: civil_two_digits(raw, at + 1)
-        offset_minute: civil_two_digits(raw, at + 4)
-        if offset_hour < 0 || offset_hour > 23 || offset_minute < 0 || offset_minute > 59 {
-            return civil_rfc3339_miss()
-        }
-        offset = offset_hour * 3600 + offset_minute * 60
-        if raw[at] == (U8{45}) { offset = -offset }
-    } else { return civil_rfc3339_miss() }
-    // Every field is in range here, so new and civil_time would clamp
-    // nothing, and the nanos are below 10^9, so civil_timestamp's floor is 0.
-    // A year of at most 9999 keeps the seconds below 4 * 10^11 in magnitude:
-    // inside time_int_near, so civil_utc's civil_i64, saturating_sub_ns and
-    // civil_timestamp's civil_i64 return their operands unchanged.
-    seconds: (civil_day(LocalDate{date_y: year, date_m: month, date_d: day}) - 719162) * 86400 + hour * 3600 + minute * 60 + second - offset
-    DateTime{secs: seconds, nanos: nanos, leap_second: false}
-}
-
-// civil_rfc3339_fixed's miss: no DateTime it accepts has negative nanos.
-priv civil_rfc3339_miss: fn() -> DateTime { DateTime{secs: 0, nanos: -1, leap_second: false} }
-
 /// The UTC instant RFC 3339 text names: `YYYY-MM-DDTHH:MM:SS`, an optional
 /// fraction, then `Z` or a `±HH:MM` offset. A leap second must be in UTC on
 /// a day that had one.
@@ -3677,53 +3598,17 @@ priv civil_rfc3339_miss: fn() -> DateTime { DateTime{secs: 0, nanos: -1, leap_se
 /// parse_rfc3339("2024-03-15T23:59:60Z") == .Err(_) // => true
 /// ```
 parse_rfc3339: fn(value: String) -> DateTime TimeError! {
-    fixed: civil_rfc3339_fixed(value)
-    if fixed.nanos >= 0 { return Ok(fixed) }
-    parts: civil_split(value, "T") ?? return Err(TimeError{reason: "invalid RFC3339 datetime: {value}"})
-    if !civil_ascii(parts.tail) {
-        return Err(TimeError{reason: "invalid RFC3339 datetime: {value}"})
-    }
-    date: parse(parts.head)!
-    suffix: civil_rfc_suffix(parts.tail, value, "RFC3339 datetime needs Z or an offset")!
-    t: civil_rfc_time(suffix.head)!
-    offset: civil_parse_offset(suffix.tail)!
-    if t.leap && offset != 0 { return Err(TimeError{reason: "time out of range: {suffix.head}"}) }
-    seconds: saturating_sub_ns(civil_utc(date, t.time), offset)
-    if t.leap && !civil_leap_epoch(civil_i64(seconds + 1)) {
-        return Err(TimeError{reason: "time out of range: {suffix.head}"})
-    }
-    Ok(civil_timestamp(seconds, t.time.nanos, t.leap))
-}
-
-priv civil_rfc_suffix: fn(rest: String, whole: String, reason: String) -> {head: String, tail: String} TimeError! {
-    raw: rest.bytes()
-    if raw.len() > 0 && raw[raw.len() - 1] == (U8{90}) {
-        return Ok({head: civil_slice(raw, 0, raw.len() - 1), tail: "Z"})
-    }
-    if raw.len() >= 6 {
-        return Ok({head: civil_slice(raw, 0, raw.len() - 6), tail: civil_slice(raw, raw.len() - 6, raw.len())})
-    }
-    Err(TimeError{reason: "{reason}: {whole}"})
+    datetime_from_rfc3339_parts(value)!
 }
 
 priv civil_parse_offset: fn(value: String) -> Int TimeError! {
     if value == "Z" { return Ok(0) }
-    raw: value.bytes()
-    if raw.len() != 6 || raw[3] != (U8{58}) || (raw[0] != (U8{45}) && raw[0] != (U8{43})) {
-        return Err(TimeError{reason: "bad RFC3339 offset: {value}"})
-    }
-    h: civil_slice(raw, 1, 3)
-    m: civil_slice(raw, 4, 6)
-    if !civil_digits(h) || !civil_digits(m) {
-        return Err(TimeError{reason: "bad RFC3339 offset: {value}"})
-    }
-    hour: civil_integer(h, "RFC3339 offset hour")!
-    minute: civil_integer(m, "RFC3339 offset minute")!
-    if hour > 23 || minute > 59 {
+    p: rfc3339_syntax.parse_rfc3339_parts("2000-01-01T00:00:00{value}") ?? return Err(TimeError{reason: "bad RFC3339 offset: {value}"})
+    if p.offset_hour > 23 || p.offset_minute > 59 {
         return Err(TimeError{reason: "RFC3339 offset out of range: {value}"})
     }
-    offset: hour * 3600 + minute * 60
-    if raw[0] == (U8{45}) { return Ok(-offset) }
+    offset: p.offset_hour * 3600 + p.offset_minute * 60
+    if p.offset_neg { return Ok(-offset) }
     Ok(offset)
 }
 
@@ -4245,16 +4130,12 @@ parse_zoned: fn(value: String) -[Env, FS.Read]> ZonedDateTime TimeError! {
     }
     dt: civil_slice(raw, 0, split)
     parsed_zone: zone(civil_slice(raw, split + 1, raw.len() - 1))!
-    parts: civil_split(dt, "T") ?? return Err(TimeError{reason: "invalid RFC9557 datetime: {value}"})
-    if !civil_ascii(parts.tail) {
-        return Err(TimeError{reason: "invalid RFC9557 datetime: {value}"})
-    }
-    suffix: civil_rfc_suffix(parts.tail, value, "RFC9557 datetime needs an offset")!
-    offset: civil_parse_offset(suffix.tail)!
-    date: parse(parts.head)!
-    parsed: parse_rfc3339(dt)!
-    ^t: parsed.time()
-    if !parsed.leap_second { t = parse_time(suffix.head)! }
+    p: rfc3339_syntax.parse_rfc3339_parts(dt) ?? return Err(TimeError{reason: "invalid RFC9557 datetime: {value}"})
+    parsed: datetime_from_rfc3339_parts(dt)!
+    raw_offset: p.offset_hour * 3600 + p.offset_minute * 60
+    offset: if p.offset_neg { -raw_offset } else { raw_offset }
+    date: LocalDate{date_y: p.year, date_m: p.month, date_d: p.day}
+    t: civil_time(p.hour, p.minute, p.second, p.nanos)
     seconds: saturating_sub_ns(civil_utc(date, t), offset)
     if !civil_local_matches(parsed_zone, date, t, offset, seconds) {
         return Err(TimeError{reason: "RFC9557 offset does not match zone {parsed_zone.name()}"})
@@ -5167,21 +5048,19 @@ priv civil_dyn_datetime: fn(text: String) -> ZonedDateTime? {
     assert_eq(datetime(2024, 2, 29, 12, 34, 56).round("minute").minute(), 35)
 }
 
-#Test("The fixed RFC 3339 path reads in-shape values and misses every other one") {
-    hit: civil_rfc3339_fixed("2024-03-01T12:00:00.5-02:30")
+#Test("RFC 3339 parsing reads valid timestamps and rejects malformed or out-of-range inputs") {
+    hit: parse_rfc3339("2024-03-01T12:00:00.5-02:30") !! panic("offset fraction")
     assert_eq(hit.nanos, 500000000)
     assert_eq(hit.format_rfc3339(), "2024-03-01T14:30:00.500000000Z")
-    assert_eq(civil_rfc3339_fixed("1970-01-01T00:00:00Z").secs, 0)
-    assert(civil_rfc3339_miss().nanos < 0)
+    assert_eq((parse_rfc3339("1970-01-01T00:00:00Z") !! panic("epoch")).secs, 0)
     loop text in
-        ["2016-12-31T23:59:60Z", "2023-02-29T00:00:00Z", "2024-03-01T12:00:00", "2024-03-01T12:00:00.Z", "2024-03-01T12:00:00.1234567891Z", "2024-03-01T12:00:00+24:00", "2024-03-01 12:00:00Z", "2024-3-01T12:00:00Z"] {
-        assert(civil_rfc3339_fixed(text).nanos < 0)
+        ["2023-02-29T00:00:00Z", "2024-03-01T12:00:00", "2024-03-01T12:00:00.Z", "2024-03-01T12:00:00.1234567891Z", "2024-03-01T12:00:00+24:00", "2024-03-01 12:00:00Z", "2024-3-01T12:00:00Z"] {
+        if parse_rfc3339(text) == {
+            .Err(error) -> { assert(error.reason.len() > 0) }
+            .Ok(_) -> assert(false)
+        }
     }
     assert_eq((parse_rfc3339("2016-12-31T23:59:60Z") !! panic("leap second")).second(), 60)
-    if parse_rfc3339("2023-02-29T00:00:00Z") == {
-        .Err(error) -> { assert(error.reason.len() > 0) }
-        .Ok(_) -> assert(false)
-    }
 }
 
 #Test("Period totals and local-time rounding keep calendar and duration units distinct") {
@@ -5285,7 +5164,7 @@ priv civil_footer_test_stamp: fn(text: String) -> Int {
 #Test("Zoned equality compares instant and immutable zone name without a guard") {
     first: zoned(from_timestamp(0), utc())
     same_name: Zone{name_value: "UTC", data: ZoneData{transitions: [ZoneTransition]{}, infos: [ZoneInfo]{ZoneInfo{offset: 3600, is_dst: false}}}}
-    other_name: Zone{name_value: "other", data: same_name.data}
+    other_name: Zone{name_value: "other", data: same_name.data.copy()}
     assert_eq(same_name.name(), "UTC")
     assert_eq(other_name.name(), "other")
     assert_eq(first, zoned(from_timestamp(0), utc()))
@@ -5306,7 +5185,7 @@ priv civil_footer_test_stamp: fn(text: String) -> Int {
     assert((parse_time("01:02:03.123456789") !! panic("time")).encode() == Dyn.Text("01:02:03"))
     invalid_times: [String]{"-1:2:3", "24:2:3", "1:-1:3", "1:60:3", "1:2:-1", "1:2:60"}
     loop text in invalid_times {
-        if Dyn.Text(text).decode<LocalTime>() == {
+        if Dyn.Text(text.copy()).decode<LocalTime>() == {
             .Err(errors) -> {
                 assert_eq(errors.len(), 1)
                 assert_eq(errors[0].path, "")

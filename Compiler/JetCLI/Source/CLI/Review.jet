@@ -92,6 +92,19 @@ JetCLIReviewAuthorityChange: struct {
     after: String?,
 }
 
+// One opt-in advisory note from `jet review --advice`. Every item names its
+// checked source facts and locations, leaves business intent unknown, and
+// stays separate from complexity metrics.
+JetCLIReviewAdvice: struct {
+    kind: String,
+    intent: String,
+    symbols: [String],
+    locations: [String],
+    facts: [String],
+    uncertainty: String,
+    suggested_check: String,
+}
+
 JetCLIReviewSide: struct {
     path: String,
     inputs: [JetCLIReviewInput],
@@ -99,6 +112,7 @@ JetCLIReviewSide: struct {
     index: SemIndex,
     failures: [JetCLIFailureFunction],
     authority: [JetCLIReviewFact],
+    advice: [JetCLIReviewAdvice],
     source_hash: String,
     semantic_ops: [JetCLISemOp],
 }
@@ -213,6 +227,7 @@ JET_CLI_REVIEW_NO_ORDER: 9223372036854775807
 // `run_review`. `argv` starts at the command word.
 jet_cli_review: fn(argv: [String], json: Bool, color: Bool) -> JetDriverVerbOutput Err! {
     if argv.contains("--diagnostics") { return jet_cli_review_diagnostics(argv, json, color)! }
+    want_advice: argv.contains("--advice")
     paths: jet_cli_review_positional(argv)
     if paths.len() != 2 {
         return jet_cli_review_error("E2104", "`jet review` needs a base and a reviewed Jet file", "run `jet review base.jet head.jet --base-receipt base.jetproof --receipt head.jetproof`", color, json)
@@ -233,13 +248,13 @@ jet_cli_review: fn(argv: [String], json: Bool, color: Bool) -> JetDriverVerbOutp
     if annotations != "auto" && annotations != "none" && annotations != "github" {
         return jet_cli_review_error("E2104", "`--annotations` accepts auto, none, or github", "pass `--annotations auto`, `--annotations none`, or `--annotations github`", color, json)
     }
-    base: jet_cli_review_load(paths[0])!
+    base: jet_cli_review_load(paths[0], false)!
     if base == {
         .Failed(message) -> return jet_cli_review_input_error(paths[0], message, color, json)
         .Refused(output) -> return output.move()
         .Loaded(_) -> {}
     }
-    head: jet_cli_review_load(paths[1])!
+    head: jet_cli_review_load(paths[1], want_advice)!
     if head == {
         .Failed(message) -> return jet_cli_review_input_error(paths[1], message, color, json)
         .Refused(output) -> return output.move()
@@ -247,13 +262,13 @@ jet_cli_review: fn(argv: [String], json: Bool, color: Bool) -> JetDriverVerbOutp
     }
     if base == .Loaded(before) {
         if head == .Loaded(after) {
-            return jet_cli_review_compare(before, after, base_receipt.value, head_receipt.value, annotations, json, color)
+            return jet_cli_review_compare(before, after, base_receipt.value, head_receipt.value, annotations, want_advice, json, color)
         }
     }
     jet_cli_ice("`jet review` lost a checked side")
 }
 
-jet_cli_review_compare: fn(base: JetCLIReviewSide, head: JetCLIReviewSide, base_receipt: String?, head_receipt: String?, annotations: String, json: Bool, color: Bool) -> JetDriverVerbOutput {
+jet_cli_review_compare: fn(base: JetCLIReviewSide, head: JetCLIReviewSide, base_receipt: String?, head_receipt: String?, annotations: String, want_advice: Bool, json: Bool, color: Bool) -> JetDriverVerbOutput {
     base_proof: jet_cli_review_read_receipt(base_receipt) !! return jet_cli_review_error("E2105", err.message, "provide a readable `.jetproof` receipt", color, json)
     head_proof: jet_cli_review_read_receipt(head_receipt) !! return jet_cli_review_error("E2105", err.message, "provide a readable `.jetproof` receipt", color, json)
     paths: [String]{base.path.copy(), head.path.copy()}
@@ -274,11 +289,11 @@ jet_cli_review_compare: fn(base: JetCLIReviewSide, head: JetCLIReviewSide, base_
     receipts: jet_cli_review_receipt_diff(base_proof, head_proof, meaning)
     verdict: jet_cli_review_verdict(authority, receipts)
     if json {
-        return JetDriverVerbOutput{stdout: "{jet_cli_review_json(base, head, base_proof, head_proof, meaning, failures, authority, receipts, verdict)}\n", stderr: "", exit_code: JET_DRIVER_EXIT_OK}
+        return JetDriverVerbOutput{stdout: "{jet_cli_review_json(base, head, base_proof, head_proof, meaning, failures, authority, receipts, verdict, want_advice)}\n", stderr: "", exit_code: JET_DRIVER_EXIT_OK}
     }
     annotate: annotations == "github" || (annotations == "auto" && cli_sys.get("GITHUB_ACTIONS") == Val("true"))
     stderr: if annotate { jet_cli_review_failure_annotations(head.failures, failures) } else { "" }
-    JetDriverVerbOutput{stdout: jet_cli_review_text(meaning, failures, authority, receipts, verdict), stderr: stderr, exit_code: JET_DRIVER_EXIT_OK}
+    JetDriverVerbOutput{stdout: jet_cli_review_text(meaning, failures, authority, receipts, verdict, head.advice, want_advice), stderr: stderr, exit_code: JET_DRIVER_EXIT_OK}
 }
 
 // `positional`: the words after the command that are neither flags nor a
@@ -332,7 +347,7 @@ jet_cli_review_input_error: fn(path: String, message: String, color: Bool, json:
 // `load_side`: the checked side with the package/lock and trust writers added
 // to its gate ledger (`append_external_writers` with no invocation choices). A
 // side with errors is refused.
-jet_cli_review_load: fn(path: String) -> JetCLIReviewLoaded Err! {
+jet_cli_review_load: fn(path: String, want_advice: Bool) -> JetCLIReviewLoaded Err! {
     if jet_cli_prepare_overlays(path, path, [JetDriverSourceDocument]{}, false, None, JetDriverCompileMode.Doc) == {
         .Refused(output) -> JetCLIReviewLoaded.Refused{output: output.move()}
         .Prepared(request, snapshot) -> {
@@ -341,13 +356,13 @@ jet_cli_review_load: fn(path: String) -> JetCLIReviewLoaded Err! {
             gated.capture_gate_ledger = true
             if jet_cli_compile_prepared(JetCLIPrepared.Prepared{request: gated.move(), snapshot: snapshot.move()}, None)! == {
                 .Refused(output) -> JetCLIReviewLoaded.Refused{output: output.move()}
-                .Compiled(result, _) -> jet_cli_review_side(path, result)
+                .Compiled(result, _) -> jet_cli_review_side(path, result, want_advice)
             }
         }
     }
 }
 
-jet_cli_review_side: fn(path: String, result: JetDriverCompileResult) -> JetCLIReviewLoaded {
+jet_cli_review_side: fn(path: String, result: JetDriverCompileResult, want_advice: Bool) -> JetCLIReviewLoaded {
     errors: jet_cli_errors(result.diagnostics)
     if errors.len() > 0 {
         lines: [loop diagnostic in errors { diagnostic_headline(diagnostic.code, diagnostic.what) }]
@@ -391,6 +406,7 @@ jet_cli_review_side: fn(path: String, result: JetDriverCompileResult) -> JetCLIR
         else -> "complete"
     }
     authority: jet_cli_review_authority(ledger, index)
+    advice: if want_advice { jet_cli_review_advice(result.doc_modules, index) } else { [JetCLIReviewAdvice]{} }
     semantic_ops: jet_cli_sem_ops_for_file(path, hash)
     JetCLIReviewLoaded.Loaded{
         side: JetCLIReviewSide{
@@ -400,6 +416,7 @@ jet_cli_review_side: fn(path: String, result: JetDriverCompileResult) -> JetCLIR
             index: index,
             failures: jet_cli_failure_functions(result.doc_interner ?? interner(), result.doc_modules, entry, name_ledger: result.doc_name_ledger),
             authority: authority,
+            advice: advice,
             source_hash: hash.move(),
             semantic_ops: semantic_ops.move(),
         },
@@ -1819,7 +1836,7 @@ jet_cli_review_comparison_text: fn(comparison: JetCLIReviewComparison) -> String
 }
 
 // `render_text`.
-jet_cli_review_text: fn(meaning: [JetCLIReviewOp], failures: [JetCLIFailureChange], authority: [JetCLIReviewAuthorityChange], receipts: JetCLIReviewDiff, verdict: String) -> String {
+jet_cli_review_text: fn(meaning: [JetCLIReviewOp], failures: [JetCLIFailureChange], authority: [JetCLIReviewAuthorityChange], receipts: JetCLIReviewDiff, verdict: String, advice: [JetCLIReviewAdvice], want_advice: Bool) -> String {
     ^lines: [String]{}
     if meaning.len() == 0 { lines.push("meaning    no semantic changes") } else {
         lines.push("meaning    {meaning.len()} semantic change(s)")
@@ -1855,6 +1872,23 @@ jet_cli_review_text: fn(meaning: [JetCLIReviewOp], failures: [JetCLIFailureChang
     }
     loop change in receipts.preserved { lines.push("  {change.status}: {change.key}") }
     loop change in receipts.changed_contracts { lines.push("  {change.status}: {change.key}") }
+    if want_advice {
+        if {
+            advice.len() == 0 -> {
+                lines.push("advice     no advisory notes (opt-in; checked facts only, separate from complexity)")
+            }
+            else -> {
+                lines.push("advice     {advice.len()} advisory note(s) (opt-in; checked facts only, separate from complexity)")
+                loop item in advice {
+                    lines.push("  {item.kind} [intent={item.intent}]: {item.symbols.join(", ")}")
+                    loop location in item.locations { lines.push("    location: {location}") }
+                    loop fact in item.facts { lines.push("    fact: {fact}") }
+                    lines.push("    uncertainty: {item.uncertainty}")
+                    lines.push("    check: {item.suggested_check}")
+                }
+            }
+        }
+    }
     lines.push("verdict    {verdict}")
     "{lines.join("\n")}\n"
 }
@@ -1985,7 +2019,7 @@ jet_cli_review_snapshot_value: fn(side: JetCLIReviewSide, receipt: JetCLIReviewR
 }
 
 // `render_json`: the `review` field of a `jet.status/v1` envelope.
-jet_cli_review_json: fn(base: JetCLIReviewSide, head: JetCLIReviewSide, base_receipt: JetCLIReviewReceipt, head_receipt: JetCLIReviewReceipt, meaning: [JetCLIReviewOp], failures: [JetCLIFailureChange], authority: [JetCLIReviewAuthorityChange], receipts: JetCLIReviewDiff, verdict: String) -> String {
+jet_cli_review_json: fn(base: JetCLIReviewSide, head: JetCLIReviewSide, base_receipt: JetCLIReviewReceipt, head_receipt: JetCLIReviewReceipt, meaning: [JetCLIReviewOp], failures: [JetCLIFailureChange], authority: [JetCLIReviewAuthorityChange], receipts: JetCLIReviewDiff, verdict: String, want_advice: Bool) -> String {
     operations: [loop operation in meaning { jet_cli_status_object(
         [JetCLIStatusField]{
             jet_cli_status_field("kind", jet_cli_status_text(operation.kind)),
@@ -2025,27 +2059,256 @@ jet_cli_review_json: fn(base: JetCLIReviewSide, head: JetCLIReviewSide, base_rec
             jet_cli_status_field("unproved", jet_cli_review_comparison_values(receipts.unproved)),
         },
     )
-    review: jet_cli_status_object(
-        [JetCLIStatusField]{
-            jet_cli_status_field("schema", jet_cli_status_text("jet.review/v2")),
-            jet_cli_status_field("kind", jet_cli_status_text("review")),
-            jet_cli_status_field(
-                "snapshots",
-                jet_cli_status_object(
-                    [JetCLIStatusField]{
-                        jet_cli_status_field("base", jet_cli_review_snapshot_value(base, base_receipt)),
-                        jet_cli_status_field("head", jet_cli_review_snapshot_value(head, head_receipt)),
-                    },
-                ),
+    ^review_fields: [JetCLIStatusField]{
+        jet_cli_status_field("schema", jet_cli_status_text("jet.review/v2")),
+        jet_cli_status_field("kind", jet_cli_status_text("review")),
+        jet_cli_status_field(
+            "snapshots",
+            jet_cli_status_object(
+                [JetCLIStatusField]{
+                    jet_cli_status_field("base", jet_cli_review_snapshot_value(base, base_receipt)),
+                    jet_cli_status_field("head", jet_cli_review_snapshot_value(head, head_receipt)),
+                },
             ),
-            jet_cli_status_field("meaning", jet_cli_status_object([JetCLIStatusField]{jet_cli_status_field("semantic_ops", jet_cli_status_array(operations))})),
-            jet_cli_status_field("failures", jet_cli_status_object([JetCLIStatusField]{jet_cli_status_field("functions", jet_cli_failure_value(failures))})),
-            jet_cli_status_field("authority", jet_cli_status_object([JetCLIStatusField]{jet_cli_status_field("changes", jet_cli_status_array(changes))})),
-            jet_cli_status_field("receipts", proof),
-            jet_cli_status_field("verdict", jet_cli_status_text(verdict)),
-        },
-    )
+        ),
+        jet_cli_status_field("meaning", jet_cli_status_object([JetCLIStatusField]{jet_cli_status_field("semantic_ops", jet_cli_status_array(operations))})),
+        jet_cli_status_field("failures", jet_cli_status_object([JetCLIStatusField]{jet_cli_status_field("functions", jet_cli_failure_value(failures))})),
+        jet_cli_status_field("authority", jet_cli_status_object([JetCLIStatusField]{jet_cli_status_field("changes", jet_cli_status_array(changes))})),
+        jet_cli_status_field("receipts", proof),
+        jet_cli_status_field("verdict", jet_cli_status_text(verdict)),
+    }
+    if want_advice {
+        review_fields.push(jet_cli_status_field("advice", jet_cli_review_advice_values(head.advice)))
+    }
+    review: jet_cli_status_object(review_fields)
     jet_cli_status_render("review", true, [JetCLIStatusField]{jet_cli_status_field("review", review)})
+}
+
+// ---- `--advice` (evidence-bearing optional review advice) ----
+
+jet_cli_review_advice_values: fn(items: [JetCLIReviewAdvice]) -> JetCLIStatusValue {
+    values: [loop item in items { jet_cli_status_object(
+        [JetCLIStatusField]{
+            jet_cli_status_field("kind", jet_cli_status_text(item.kind)),
+            jet_cli_status_field("intent", jet_cli_status_text(item.intent)),
+            jet_cli_status_field("symbols", jet_cli_status_texts(item.symbols)),
+            jet_cli_status_field("locations", jet_cli_status_texts(item.locations)),
+            jet_cli_status_field("facts", jet_cli_status_texts(item.facts)),
+            jet_cli_status_field("uncertainty", jet_cli_status_text(item.uncertainty)),
+            jet_cli_status_field("suggested_check", jet_cli_status_text(item.suggested_check)),
+        },
+    ) }]
+    jet_cli_status_array(values)
+}
+
+jet_cli_review_advice_site: fn(modules: [JetDriverDocModule], module_path: String, offset: Int) -> String {
+    loop doc_module in modules {
+        if doc_module.path == module_path || doc_module.physical_path == module_path {
+            return "{doc_module.path}:{diagnostic_line_at(doc_module.source, offset)}"
+        }
+    }
+    "{module_path}:{offset}"
+}
+
+jet_cli_review_advice_effects_summary: fn(effects: [SemEffect], human_identity: String, name: String) -> String {
+    loop row in effects {
+        if row.function == human_identity || row.function == name || row.function.ends_with(".{name}") {
+            if row.maximal { return "maximal" }
+            if row.inferred.len() == 0 { return "pure" }
+            return jet_cli_review_sorted_join(row.inferred)
+        }
+    }
+    "pure"
+}
+
+JetCLIReviewAdviceKey: struct {
+    name: String,
+    module_path: String,
+    start: Int,
+    index: Int,
+}
+
+// Collect opt-in advisory notes from checked structure, effect, and
+// cross-module dependency facts on the reviewed head program. Every item
+// names its checked source facts, keeps business intent unknown, and omits
+// complexity metrics or scores.
+jet_cli_review_advice: fn(modules: [JetDriverDocModule], index: SemIndex) -> [JetCLIReviewAdvice] {
+    ^items: [JetCLIReviewAdvice]{}
+
+    // 1. Checked structure: functions sharing an identical checked signature.
+    ^sig_slots: [String:Int]{}
+    ^sig_keys: [String]{}
+    ^sig_groups: [[Int]]{}
+    ^fn_sites: [String:String]{}
+    ^def_module: [String:String]{}
+    ^def_name: [String:String]{}
+    loop (pos, fact) in index.definition_facts {
+        def_module["{fact.human_identity}"] = "{fact.module_path}"
+        def_name["{fact.human_identity}"] = "{fact.name}"
+        if fact.kind != "function" { skip }
+        site: jet_cli_review_advice_site(modules, fact.module_path, fact.span.start)
+        fn_sites["{fact.name}"] = "{site}"
+        fn_sites["{fact.human_identity}"] = "{site}"
+        if fact.name == "run" || fact.name.ends_with(".run") { skip }
+        if sig_slots.get(fact.signature_id) == {
+            .Val(slot) -> { sig_groups[slot].push(pos) }
+            .None -> {
+                slot: sig_groups.len()
+                sig_slots["{fact.signature_id}"] = slot
+                sig_keys.push("{fact.signature_id}")
+                sig_groups.push([Int]{pos})
+            }
+        }
+    }
+    sig_keys.sort()
+    loop sig_key in sig_keys {
+        slot: sig_slots.get(sig_key) ?? skip
+        if sig_groups[slot].len() < 2 { skip }
+        ^ordered: [JetCLIReviewAdviceKey]{}
+        loop pos in sig_groups[slot] {
+            f: index.definition_facts[pos]
+            ordered.push(JetCLIReviewAdviceKey{name: "{f.name}", module_path: "{f.module_path}", start: f.span.start, index: pos})
+        }
+        ordered.sort_by(fn(left: JetCLIReviewAdviceKey, right: JetCLIReviewAdviceKey) {
+            (left.name <=> right.name).then(left.module_path <=> right.module_path).then(left.start <=> right.start).then(left.index <=> right.index)
+        })
+        ^symbols: [String]{}
+        ^locations: [String]{}
+        ^facts: [String]{}
+        ^contents: [String]{}
+        loop entry in ordered {
+            f: index.definition_facts[entry.index]
+            site: jet_cli_review_advice_site(modules, f.module_path, f.span.start)
+            eff: jet_cli_review_advice_effects_summary(index.effects, f.human_identity, f.name)
+            symbols.push("{f.name}")
+            locations.push("{site}")
+            facts.push("definition `{f.name}` at {site} has checked signature {f.signature_id} and checked effects [{eff}]")
+            if !contents.contains(f.content_id) { contents.push("{f.content_id}") }
+        }
+        if {
+            contents.len() > 1 -> {
+                facts.push("checked bodies differ across {ordered.len()} functions ({contents.len()} distinct normalized content hashes)")
+            }
+            else -> {
+                facts.push("checked bodies match ({contents[0]})")
+            }
+        }
+        joined: symbols.join(", ")
+        items.push(JetCLIReviewAdvice{
+            kind: "agreement",
+            intent: "unknown",
+            symbols: symbols,
+            locations: locations,
+            facts: facts,
+            uncertainty: "matching checked signatures do not prove shared business intent; confirm whether these functions must agree or intentionally diverge",
+            suggested_check: "compare {joined} on shared inputs or confirm whether their differing rules are intentional",
+        })
+    }
+
+    // 2. Checked effects: functions that inherit effects transitively from callees.
+    ^effect_order: [JetCLIReviewAdviceKey]{}
+    loop (pos, row) in index.effects {
+        effect_order.push(JetCLIReviewAdviceKey{name: "{row.function}", module_path: "", start: 0, index: pos})
+    }
+    effect_order.sort_by(fn(left: JetCLIReviewAdviceKey, right: JetCLIReviewAdviceKey) {
+        (left.name <=> right.name).then(left.index <=> right.index)
+    })
+    loop entry in effect_order {
+        row: index.effects[entry.index]
+        if row.function == "run" || row.function.ends_with(".run") { skip }
+        ^inherited: [String]{}
+        loop eff in row.inferred {
+            if !row.direct.contains(eff) { inherited.push("{eff}") }
+        }
+        if inherited.len() == 0 { skip }
+        inherited_sorted: jet_cli_review_set_owned(^^inherited)
+        inherited_text: inherited_sorted.join(",")
+        direct_text: if row.direct.len() == 0 { "none" } else { jet_cli_review_sorted_join(row.direct) }
+        ^symbols: [String]{"{row.function}"}
+        ^callees: [String]{}
+        loop callee in row.callees {
+            if !callees.contains(callee) { callees.push("{callee}") }
+        }
+        callees.sort()
+        loop callee in callees {
+            if !symbols.contains(callee) { symbols.push("{callee}") }
+        }
+        ^locations: [String]{}
+        if fn_sites.get(row.function) == .Val(site) { locations.push("{site}") }
+        ^facts: [String]{
+            "function `{row.function}` declares direct effects [{direct_text}] and inherits [{inherited_text}] through checked callees [{callees.join(", ")}]",
+        }
+        loop prov in row.provenance {
+            if inherited_sorted.contains(prov.effect_name) && prov.call_path.len() > 0 {
+                facts.push("effect `{prov.effect_name}` reaches `{row.function}` along checked call path {prov.call_path.join(" -> ")}")
+            }
+        }
+        items.push(JetCLIReviewAdvice{
+            kind: "effect_boundary",
+            intent: "unknown",
+            symbols: symbols,
+            locations: locations,
+            facts: facts,
+            uncertainty: "transitive effect propagation may be intentional orchestration or accidental coupling; confirm whether this function belongs on the effect boundary",
+            suggested_check: "confirm whether `{row.function}` should hold [{inherited_text}] or keep pure logic separate from effectful callees",
+        })
+    }
+
+    // 3. Checked dependencies: calls crossing from one checked module into another.
+    ^edge_slots: [String:Int]{}
+    ^edge_keys: [String]{}
+    ^edge_calls: [[Int]]{}
+    loop (pos, call) in index.calls {
+        if call.declaration == .Val(decl) {
+            target_mod: def_module.get(decl) ?? skip
+            if target_mod == call.module_path { skip }
+            edge_key: "{call.module_path} -> {target_mod}"
+            if edge_slots.get(edge_key) == {
+                .Val(slot) -> { edge_calls[slot].push(pos) }
+                .None -> {
+                    slot: edge_calls.len()
+                    edge_slots["{edge_key}"] = slot
+                    edge_keys.push("{edge_key}")
+                    edge_calls.push([Int]{pos})
+                }
+            }
+        }
+    }
+    edge_keys.sort()
+    loop edge_key in edge_keys {
+        slot: edge_slots.get(edge_key) ?? skip
+        ^symbols: [String]{}
+        ^locations: [String]{}
+        ^facts: [String]{}
+        ^target_mod_name: ""
+        loop pos in edge_calls[slot] {
+            call: index.calls[pos]
+            if call.declaration == .Val(decl) {
+                target_mod: def_module.get(decl) ?? skip
+                target_sym: def_name.get(decl) ?? "{call.callee}"
+                target_mod_name = "{target_mod}"
+                site: jet_cli_review_advice_site(modules, call.module_path, call.span.start)
+                if !symbols.contains(call.caller) { symbols.push("{call.caller}") }
+                if !symbols.contains(target_sym) { symbols.push("{target_sym}") }
+                if !locations.contains(site) { locations.push("{site}") }
+                facts.push("checked call `{call.caller}` -> `{target_sym}` at {site} crosses from {call.module_path} into {target_mod}")
+            }
+        }
+        symbols.sort()
+        locations.sort()
+        facts.sort()
+        items.push(JetCLIReviewAdvice{
+            kind: "dependency_boundary",
+            intent: "unknown",
+            symbols: symbols,
+            locations: locations,
+            facts: facts,
+            uncertainty: "checked cross-module calls describe current coupling, not whether the module boundary is intentional or should be consolidated",
+            suggested_check: "review the checked call surface into {target_mod_name} to confirm callers depend on one stable boundary",
+        })
+    }
+
+    items
 }
 
 // ---- `--diagnostics` (run_diagnostic_review) ----

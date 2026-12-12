@@ -25,14 +25,15 @@ use {
         EvidenceReport,
         EvidenceRevision,
         EvidenceSource,
-        EVIDENCE_BUILD_REVISION_ENV,
-        EVIDENCE_PROFILE_ENV,
-        EVIDENCE_REPORT_ENV,
-        EVIDENCE_REPORT_ID_ENV,
-        EVIDENCE_REVISION_ENV,
-        EVIDENCE_SOURCE_REVISION_ENV,
-        EVIDENCE_TARGET_ENV,
-        EVIDENCE_TOOLCHAIN_ENV,
+        EVIDENCE_BUILD_REVISION_KEY,
+        EVIDENCE_PROFILE_KEY,
+        EVIDENCE_REPORT_KEY,
+        EVIDENCE_REPORT_ID_KEY,
+        EVIDENCE_REVISION_KEY,
+        EVIDENCE_SOURCE_REVISION_KEY,
+        EVIDENCE_TARGET_KEY,
+        EVIDENCE_TOOLCHAIN_KEY,
+        handoff_get,
         TTestFact,
         TTestKind,
         TTestLawFact,
@@ -102,9 +103,9 @@ JetCLITestOutcome: struct {
 }
 
 // EvidenceBuild.from_environment with a fallback: an unset or empty
-// variable takes `fallback`.
-jet_cli_test_env: fn(name: String, fallback: String) -[Env]> String {
-    value: cli_sys.get(name) ?? ""
+// handoff field takes `fallback`.
+jet_cli_test_env: fn(name: String, fallback: String) -[State.Read]> String {
+    value: handoff_get(name) ?? ""
     if value == "" { fallback.copy() } else { value }
 }
 
@@ -243,7 +244,7 @@ jet_cli_member_claims_floor: fn(dir: String, facts: PackageFacts) -[FS, Env]> Cl
 // Whether this run hands its report to a `jet prove` parent, which holds the
 // whole proof run to the floor instead.
 jet_cli_test_handoff: fn() -> Bool {
-    if cli_sys.get(EVIDENCE_REPORT_ENV) == .Val(handoff) { return handoff != "" }
+    if handoff_get(EVIDENCE_REPORT_KEY) == .Val(handoff) { return handoff != "" }
     false
 }
 
@@ -293,20 +294,20 @@ jet_cli_claims_floor_fix: fn(grade: ClaimsGrade, required: ClaimsGrade, target: 
 // The claims floor fails the run only through E2942 (`below`), which a run
 // with failing evidence never gets.
 jet_cli_test_outcome: fn(file: String, source: String, build_options: BuildOptions, wires: [String], tests: [JetCLITestClaim], contracts: [JetNativeTestContract], ran_ok: Bool, floor: ClaimsGrade?) -> JetCLITestOutcome Err! {
-    source_revision: jet_cli_test_env(EVIDENCE_SOURCE_REVISION_ENV, receipt_crypto.sha256(source.bytes()).hex())
+    source_revision: jet_cli_test_env(EVIDENCE_SOURCE_REVISION_KEY, receipt_crypto.sha256(source.bytes()).hex())
     short: if source_revision.len() > 16 { source_revision.slice(0, 16) } else { source_revision.copy() }
     // The run, not only its source, names the report: two runs of one file
     // never collide in `.jet/evidence`.
-    report_id: jet_cli_test_env(EVIDENCE_REPORT_ID_ENV, "test:{short}:{cli_process.current_pid()}:{cli_time.unix_ns()}")
+    report_id: jet_cli_test_env(EVIDENCE_REPORT_ID_KEY, "test:{short}:{cli_process.current_pid()}:{cli_time.unix_ns()}")
     profile_tag: "{build_options_key(build_options)};aot-target=native"
     default_profile: if build_options.profile == "" { JET_BUILD_DEFAULT_PROFILE } else { build_options.profile.copy() }
     build: EvidenceBuild{
-        toolchain: jet_cli_test_env(EVIDENCE_TOOLCHAIN_ENV, JET_VERSION),
-        target: jet_cli_test_env(EVIDENCE_TARGET_ENV, jet_cli_host_triple(cli_sys.arch(), cli_sys.name())),
-        profile: jet_cli_test_env(EVIDENCE_PROFILE_ENV, default_profile),
+        toolchain: jet_cli_test_env(EVIDENCE_TOOLCHAIN_KEY, JET_VERSION),
+        target: jet_cli_test_env(EVIDENCE_TARGET_KEY, jet_cli_host_triple(cli_sys.arch(), cli_sys.name())),
+        profile: jet_cli_test_env(EVIDENCE_PROFILE_KEY, default_profile),
     }
-    build_revision: jet_cli_test_env(EVIDENCE_BUILD_REVISION_ENV, receipt_crypto.sha256("jet-test-build-v1:{source_revision}:{profile_tag}".bytes()).hex())
-    run_revision: jet_cli_test_env(EVIDENCE_REVISION_ENV, receipt_crypto.sha256("jet-test-mir-v1:{source_revision}:{profile_tag}".bytes()).hex())
+    build_revision: jet_cli_test_env(EVIDENCE_BUILD_REVISION_KEY, receipt_crypto.sha256("jet-test-build-v1:{source_revision}:{profile_tag}".bytes()).hex())
+    run_revision: jet_cli_test_env(EVIDENCE_REVISION_KEY, receipt_crypto.sha256("jet-test-mir-v1:{source_revision}:{profile_tag}".bytes()).hex())
     revision: EvidenceRevision{source: source_revision.move(), build: build_revision, revision: run_revision}
     ^report: evidence_report_new(report_id, EvidenceProducerKind.Test, EvidenceSource{path: file.copy(), line: U32{0}, column: U32{1}}, build.copy(), revision.copy())
     ^tally: JetCLITestTally{passed: 0, failed: 0, skipped: 0, expected_failures: 0, unexpected_passes: 0}
@@ -488,11 +489,11 @@ jet_cli_test_contract_record: fn(contract: JetNativeTestContract, file: String, 
 
 // Optional history: the run's report as `.jet/evidence/<report id>.json`,
 // indexed against its source revision and unprotected. Under `jet prove` the
-// parent names a report file in EVIDENCE_REPORT_ENV; the report goes there
+// parent names a report file in EVIDENCE_REPORT_KEY; the report goes there
 // instead, and the parent persists it. A failure is one `history:` line for
 // stderr; the run's own result stands.
 jet_cli_test_persist: fn(report: EvidenceReport) -> String {
-    if cli_sys.get(EVIDENCE_REPORT_ENV) == .Val(handoff) {
+    if handoff_get(EVIDENCE_REPORT_KEY) == .Val(handoff) {
         if handoff != "" {
             evidence_report_write(report, handoff) !! return jet_cli_history_notice("handing test evidence to `jet prove`", err.message)
             return ""

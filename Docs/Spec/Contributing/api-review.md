@@ -40,7 +40,6 @@ one. Each is a `.Report` lint, so `jet lint <file>` lists it too:
 
 | Code | Lint name | What it reports | Question |
 | --- | --- | --- | --- |
-| L2401 | `positional_bool_parameter` | A `Bool` parameter a caller must pass and may pass by position. | 4, 5 |
 | L2402 | `constant_sibling` | A public function whose whole body passes a private worker its own parameters and constants. | 1, 2, 3 |
 | L2403 | `long_positional_list` | More than four required positional parameters. | 5 |
 

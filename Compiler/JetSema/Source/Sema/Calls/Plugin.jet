@@ -12,11 +12,13 @@ use jet_foundation.[
     ComponentTypeDescriptor,
     ComponentTypeField,
     ModuleID,
+    NAME_SELF,
     ParamZone,
     Span,
     TFailureCarrier,
     TTypeDef,
     Type,
+    module_text,
     owned_trait_codec_names,
     type_name,
     type_written_head,
@@ -53,12 +55,23 @@ sema_plugin_load_type: fn(type_table: Interner, type_delta: ^[InternerDelta], fa
 SEMA_CORE_ROLE_PLUGIN_LOAD: "InlinePluginLoad"
 
 // The type of `value`, a checked call of Core function `target`, when
-// `target` loads a plugin (SEMA_CORE_ROLE_PLUGIN_LOAD) and its first argument
-// is a literal artifact whose Component the compiler read:
-// `Plugin<identity>`. None for any other call, which keeps its declared type.
+// `target` loads a plugin (SEMA_CORE_ROLE_PLUGIN_LOAD):
+// - with an explicit trait type argument `plugin.load<T>(path, policy)`:
+//   `Plugin<PluginTrait__canonical__contract__...>`, whose exports are `T`'s
+//   methods, verified against the component at load;
+// - otherwise, when its first argument is a literal artifact whose Component
+//   the compiler read: `Plugin<identity>`.
+// None for any other call, which keeps its declared type.
 sema_call_plugin_load_type: fn(type_delta: ^[InternerDelta], target: SemaCallDirectTarget, value: TExpr, program: SemaProgramTables, environment: SemaScopeEnvironment, check: SemaBodyCheck) -> TypeID {
     graph: program.registration_graph
     if sema_core_symbol_role(graph, target.symbol) != SEMA_CORE_ROLE_PLUGIN_LOAD { return type_none() }
+    if target.type_args.len() == 1 {
+        resolved: sema_type_resolve_declared_with_generics(^type_delta, graph, target.type_args[0], environment.module_identity, environment.generic_params)
+        row: sema_plugin_resolve_trait_row(^type_delta, graph, resolved, environment.module_identity) ?? return type_none()
+        ^ignored: [Diagnostic]{}
+        interface: sema_plugin_trait_interface_from_row(^type_delta, graph, program, environment, check, row, value.span, ^ignored, false) ?? return type_none()
+        return sema_plugin_loaded_type(graph.interner, ^type_delta, interface)
+    }
     if value.kind == .Call(_, _, args) {
         if args.len() == 0 { return type_none() }
         artifact: sema_plugin_literal_text(args[0].value) ?? return type_none()
@@ -187,7 +200,9 @@ sema_plugin_component_descriptor: fn(type_delta: ^[InternerDelta], graph: SemaRe
                 .Enum(_, _) | .Distinct(_, _) | .UnitFamily(_, _) -> return None
             }
         }
-        .Char | .Map(_, _, _) | .Shared(_) | .Fn(_, _, _, _, _, _) | .TraitObject(_) | .Tuple(_) | .IntN(_, _) | .Float32 | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> return None
+        .IntN(_, _) -> return Val(ComponentTypeDescriptor.Int)
+        .Float32 -> return Val(ComponentTypeDescriptor.Float)
+        .Char | .Map(_, _, _) | .Shared(_) | .Fn(_, _, _, _, _, _) | .TraitObject(_) | .Tuple(_) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> return None
     }
 }
 
@@ -226,7 +241,7 @@ sema_plugin_method_diagnostic: fn(method: String, interface: SemaPluginInterface
             diagnostics.push(sema_error("E1257", span, "plugin interface `{value.artifact}` has no export `{method}`", "a loaded plugin exposes only its Component's function exports, with `-` in a name written `_`", "call one of the Component's exports, or rebuild the plugin with this export"))
         }
         .None -> {
-            diagnostics.push(sema_error("E1257", span, "plugin export `{method}` has no Component interface", "plugin members resolve only through a literal artifact path whose Component the compiler reads while it builds the host", "pass `core.plugin.load` a literal path, from the package root, of a readable WebAssembly Component"))
+            diagnostics.push(sema_error("E1257", span, "plugin export `{method}` has no Component interface", "plugin members resolve only through a literal artifact path whose Component the compiler reads while it builds the host, or an interface trait", "pass `core.plugin.load` a literal path, from the package root, of a readable WebAssembly Component, or name an interface trait: `plugin.load<Trait>(path, authority)`"))
         }
     }
 }
@@ -277,7 +292,10 @@ sema_call_try_plugin_method: fn(type_delta: ^[InternerDelta], tables: ASTTables,
         sema_plugin_infer_args(^type_delta, tables, args, program, environment, ^check)
         return SemaMethodSpecialCheck{handled: true, value: None}
     }
-    interface: sema_plugin_interface_by_identity(facts, identity)
+    ^interface: sema_plugin_interface_by_identity(facts, identity)
+    if interface == None {
+        interface = sema_plugin_trait_interface_by_identity(^type_delta, program.registration_graph, program, environment, check, identity)
+    }
     interface_value: interface ?? {
         if !sema_plugin_record_exec(^type_delta, method, TYPE_ID_UNIT, span, program, environment, ^check) {
             return SemaMethodSpecialCheck{handled: true, value: None}
@@ -382,3 +400,176 @@ sema_call_try_plugin_method: fn(type_delta: ^[InternerDelta], tables: ASTTables,
     value: sema_tree_node(program.registration_graph.interner, type_delta, result, TExprKind.HandleMethod{receiver: receiver_value.copy(), operation: BodyHandleOp.PluginInvoke{export_name: export_value.name.copy(), signature: signature}, args: values}, span)
     return SemaMethodSpecialCheck{handled: true, value: sema_expression_call_expected(^type_delta, value, expected, program, environment, ^check)}
 }
+
+// ---- runtime-path trait interface (`plugin.load<T>(path, policy)`) --------
+
+sema_plugin_resolve_trait_row: fn(type_delta: ^[InternerDelta], graph: SemaRegistrationGraph, ty: TypeID, module_identity: ModuleID) -> SemaRegistrationRowRef? {
+    row: sema_type_resolve_nominal_row(^type_delta, graph, ty, module_identity) ?? return None
+    if graph.modules[row.module_index].nominals[row.row].kind != SemaRegistrationNominalKind.Trait {
+        return None
+    }
+    Val(row)
+}
+
+// Extracts a `SemaPluginInterface` and its serialized runtime verification
+// contract from a registered Jet trait `row`. When `report_errors` is true,
+// emits E1257 for non-concrete/non-self trait signatures and E1260 for
+// unsupported Component Model shapes.
+sema_plugin_trait_interface_from_row: fn(type_delta: ^[InternerDelta], graph: SemaRegistrationGraph, program: SemaProgramTables, environment: SemaScopeEnvironment, check: SemaBodyCheck, row: SemaRegistrationRowRef, span: Span, diagnostics: ^[Diagnostic], report_errors: Bool) -> SemaPluginInterface? {
+    nominal: graph.modules[row.module_index].nominals[row.row]
+    if nominal.source == .SourceAST(item) {
+        if item == .Trait(definition) {
+            trait_name: "{nominal.symbol.name}"
+            if definition.type_params.len() > 0 || definition.assoc_types.len() > 0 {
+                if report_errors {
+                    diagnostics.push(sema_error("E1257", span, "plugin interface trait `{trait_name}` must be concrete", "a plugin interface trait cannot have type parameters or associated types", "declare `{trait_name}` without generic parameters or associated types"))
+                }
+                return None
+            }
+            trait_module: graph.modules[row.module_index].module_identity
+            ^exports: [SemaPluginInterfaceExport]{}
+            ^contract_rows: [String]{}
+            ^valid: true
+            loop method in definition.methods {
+                method_name: sema_graph_name_text(graph, method.name)
+                if method.type_params.len() > 0 {
+                    if report_errors {
+                        diagnostics.push(sema_error("E1257", span, "plugin trait method `{trait_name}.{method_name}` cannot be generic", "each method of a plugin interface trait maps to one monomorphic Component export", "remove the type parameters from `{method_name}`"))
+                    }
+                    valid = false
+                    skip
+                }
+                if method.params.len() == 0 || method.params[0].name != NAME_SELF || method.params[0].convention != AccessConvention.Read {
+                    if report_errors {
+                        diagnostics.push(sema_error("E1257", span, "plugin trait method `{trait_name}.{method_name}` must take read-only `self`", "every method of a plugin interface trait is called on a `Plugin<T>` handle", "write `{method_name}: fn(self, ...)`"))
+                    }
+                    valid = false
+                    skip
+                }
+                ^export_params: [SemaPluginExportParam]{}
+                ^param_codes: [String]{}
+                ^labels: [String]{}
+                ^method_ok: true
+                loop index in 1..<method.params.len() {
+                    parameter: method.params[index]
+                    if parameter.convention != AccessConvention.Read || parameter.variadic {
+                        if report_errors {
+                            diagnostics.push(sema_error("E1257", span, "plugin trait method `{trait_name}.{method_name}` parameter must be read-only", "plugin exports receive read-only values across the Component boundary", "pass every parameter by read access without variadics"))
+                        }
+                        method_ok = false
+                        skip
+                    }
+                    pty: types_intern_syntax(graph.interner, ^type_delta, parameter.ty)
+                    resolved_param: sema_type_resolve_declared(^type_delta, graph, pty, trait_module)
+                    descriptor: sema_plugin_component_descriptor(^type_delta, graph, program, environment, check, resolved_param, [SemaPluginDescriptorStep]{})
+                    if descriptor == {
+                        .None -> {
+                            if report_errors {
+                                sema_plugin_unsupported_component_diagnostic(graph.interner, type_delta, method_name, resolved_param, span, ^diagnostics)
+                            }
+                            method_ok = false
+                        }
+                        .Val(found) -> {
+                            param_codes.push(sema_plugin_descriptor_wire_code(found))
+                            param_syntax: types_syntax(graph.interner, type_delta, resolved_param)
+                            param_name: sema_graph_name_text(graph, parameter.name)
+                            labels.push("{param_name}: {type_name(param_syntax)}")
+                            export_params.push(SemaPluginExportParam{convention: AccessConvention.Read, ty: param_syntax})
+                        }
+                    }
+                }
+                ^ret_syntax: Type?{None}
+                ^result_order: [String]{}
+                ^ret_code: "-1"
+                if method.return_type == .Val(rt) {
+                    rt_id: types_intern_syntax(graph.interner, ^type_delta, rt)
+                    resolved_ret: sema_type_resolve_declared(^type_delta, graph, rt_id, trait_module)
+                    if resolved_ret != TYPE_ID_UNIT {
+                        if types_view(graph.interner, type_delta, resolved_ret) == .Tuple(members) {
+                            loop member in members { result_order.push("{member.name}") }
+                        }
+                        checked_ret: sema_plugin_result_descriptor(^type_delta, graph, program, environment, check, resolved_ret, result_order)
+                        if checked_ret == {
+                            .None -> {
+                                if report_errors {
+                                    sema_plugin_unsupported_component_diagnostic(graph.interner, type_delta, method_name, resolved_ret, span, ^diagnostics)
+                                }
+                                method_ok = false
+                            }
+                            .Val(found) -> {
+                                ret_code = sema_plugin_descriptor_wire_code(found)
+                                ret_syntax = Val(types_syntax(graph.interner, type_delta, resolved_ret))
+                            }
+                        }
+                    }
+                }
+                if !method_ok {
+                    valid = false
+                    skip
+                }
+                result_label: if ret_syntax == .Val(rty) { " {type_name(rty)}" } else { "" }
+                export_entry: SemaPluginInterfaceExport{
+                    name: "{method_name}",
+                    signature: "{method_name}: fn({labels.join(", ")}){result_label}",
+                    params: export_params,
+                    return_type: ret_syntax,
+                    result_order: result_order,
+                    unsupported: "",
+                }
+                exports.push(export_entry)
+                contract_rows.push("{method_name}|{param_codes.join(",")}|{ret_code}")
+            }
+            if !valid { return None }
+            // Deterministic export order so the contract wire is order-independent.
+            loop i in 1..<contract_rows.len() {
+                item_row: "{contract_rows[i]}"
+                ^j: i
+                loop j > 0 && contract_rows[j - 1] > item_row {
+                    contract_rows[j] = "{contract_rows[j - 1]}"
+                    j -= 1
+                }
+                contract_rows[j] = item_row
+            }
+            sema_plugin_sort_exports(^exports)
+            contract: if contract_rows.len() == 0 { "{trait_name}" } else { "{trait_name};{contract_rows.join(";")}" }
+            canonical: "{module_text(graph.module_table, nominal.symbol.module_identity)}.{nominal.symbol.name}"
+            identity: sema_plugin_trait_identity(canonical, contract)
+            return Val(SemaPluginInterface{artifact: trait_name, identity: identity, digest: sema_plugin_sha256(contract), exports: exports})
+        }
+    }
+    if report_errors {
+        diagnostics.push(sema_error("E1257", span, "`{nominal.symbol.name}` cannot serve as a plugin interface trait", "a runtime-path plugin interface must be a source-declared Jet trait", "declare a trait whose methods take `self` and use Component Model shapes"))
+    }
+    None
+}
+
+sema_plugin_trait_interface_by_identity: fn(type_delta: ^[InternerDelta], graph: SemaRegistrationGraph, program: SemaProgramTables, environment: SemaScopeEnvironment, check: SemaBodyCheck, identity: String) -> SemaPluginInterface? {
+    if !sema_plugin_is_trait_identity(identity) { return None }
+    canonical: sema_plugin_trait_canonical(identity)
+    row: sema_call_trait_row_for_bound(graph, canonical) ?? return None
+    ^ignored: [Diagnostic]{}
+    sema_plugin_trait_interface_from_row(^type_delta, graph, program, environment, check, row, Span{start: 0, end: 0}, ^ignored, false)
+}
+
+// Validates the explicit interface trait on `plugin.load<T>(path, policy)`.
+// Returns true when `target` has no type arguments or a valid interface trait.
+sema_call_plugin_load_validate_trait: fn(type_delta: ^[InternerDelta], target: SemaCallDirectTarget, span: Span, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> Bool {
+    graph: program.registration_graph
+    if sema_core_symbol_role(graph, target.symbol) != SEMA_CORE_ROLE_PLUGIN_LOAD { return true }
+    if target.type_args.len() == 0 { return true }
+    if target.type_args.len() != 1 {
+        check.diagnostics.push(sema_error("E1257", span, "`core.plugin.load` takes at most one interface trait type argument", "write `plugin.load<Trait>(path, authority)` for a runtime path, or `plugin.load(\"x.wasm\", authority)` for a literal artifact", "pass a single Jet trait as the type argument"))
+        return false
+    }
+    resolved: sema_type_resolve_declared_with_generics(^type_delta, graph, target.type_args[0], environment.module_identity, environment.generic_params)
+    row: sema_plugin_resolve_trait_row(^type_delta, graph, resolved, environment.module_identity) ?? {
+        shown: type_name(types_syntax(graph.interner, type_delta, resolved))
+        check.diagnostics.push(sema_error("E1257", span, "`{shown}` is not a trait and cannot be used as a `plugin.load<T>` interface", "runtime-path `plugin.load<T>(path, authority)` verifies the loaded component's exports against the methods of trait `T`", "pass a Jet trait whose methods describe the component's exports"))
+        return false
+    }
+    ^diags: [Diagnostic]{}
+    ok: sema_plugin_trait_interface_from_row(^type_delta, graph, program, environment, check, row, span, ^diags, true) != None
+    loop d in diags.move() { check.diagnostics.push(d) }
+    ok
+}
+

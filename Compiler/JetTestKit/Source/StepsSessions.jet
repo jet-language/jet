@@ -57,20 +57,77 @@ kit_steps_recv_limits: fn(form: KitRecvForm, env: KitEnv) -> KitRecvLimits {
     KitRecvLimits{cpu: kit_steps_answer_deadline(env, cpu), wall: kit_steps_answer_deadline(env, if scaled > floor { scaled } else { floor })}
 }
 
-// The FAIL detail of a recv that ran past a limit, or "": past `cpu` of the
-// session's CPU time, or past `wall` on the wall clock. `cpu` 0 (no CPU
-// limit, or a host whose process tree's CPU time cannot be read) leaves the
-// deadline a plain wall-clock limit.
-kit_steps_recv_exceeded: fn(limits: KitRecvLimits, used: Int, waited: Int) -> String {
+// Limits for a `wait`, `poll` or `await` with `timeout D`: when `track_cpu`
+// holds, the watched process trees may use D of CPU time on each core, and
+// the wall clock is only the hang guard (KIT_WALL_GUARD times D); otherwise
+// it stays a plain wall-clock limit. A known-failing case caps both at its
+// answer limit.
+kit_steps_wait_limits: fn(deadline: Int, env: KitEnv, track_cpu: Bool) -> KitRecvLimits {
+    if !track_cpu {
+        return KitRecvLimits{cpu: 0, wall: kit_steps_answer_deadline(env, deadline)}
+    }
+    cpu: kit_steps_recv_scaled(deadline, sys.cpu_count())
+    wall: kit_steps_recv_scaled(deadline, KIT_WALL_GUARD)
+    KitRecvLimits{cpu: kit_steps_answer_deadline(env, cpu), wall: kit_steps_answer_deadline(env, wall)}
+}
+
+// One live child process tree whose CPU time a wait tracks monotonically:
+// if the child exits during the wait, `delta` retains its last sampled work.
+KitWatchedTree: struct {
+    pid: Int,
+    base: Int,
+    delta: Int,
+}
+
+kit_steps_watch_pid: fn(pid: Int) -> [KitWatchedTree] {
+    if pid > 0 && sys.tree_cpu_time(pid) == .Ok(spent) {
+        return [KitWatchedTree{pid: pid, base: spent.ns, delta: 0}]
+    }
+    [KitWatchedTree]{}
+}
+
+kit_steps_watch_trees: fn(children: [KitPendingChild]) -> [KitWatchedTree] {
+    ^watched: [KitWatchedTree]{}
+    loop pending in children {
+        if pending.joined { skip }
+        pid: pending.child.id()
+        if pid > 0 && sys.tree_cpu_time(pid) == .Ok(spent) {
+            watched.push(KitWatchedTree{pid: pid, base: spent.ns, delta: 0})
+        }
+    }
+    watched
+}
+
+kit_steps_watch_sample: fn(trees: ^[KitWatchedTree]) -> Int {
+    ^total: 0
+    loop i in 0..<trees.len() {
+        if sys.tree_cpu_time(trees[i].pid) == .Ok(spent) {
+            delta: if spent.ns > trees[i].base { spent.ns - trees[i].base } else { 0 }
+            if delta > trees[i].delta { trees[i].delta = delta }
+        }
+        total += trees[i].delta
+    }
+    total
+}
+
+// The FAIL detail of a wait (`recv`, `wait`, `poll`, `await`) that ran past a
+// limit, or "": past `cpu` of the watched process trees' CPU time, or past
+// `wall` on the wall clock. `cpu` 0 leaves the deadline a plain wall-clock
+// limit.
+kit_steps_deadline_exceeded: fn(label: String, limits: KitRecvLimits, used: Int, waited: Int) -> String {
     detail: "used {used /% 1000000} ms CPU in {waited /% 1000000} ms wall"
     if limits.cpu > 0 && used >= limits.cpu {
-        return "recv deadline exceeded: cpu limit {limits.cpu /% 1000000} ms: {detail}"
+        return "{label} deadline exceeded: cpu limit {limits.cpu /% 1000000} ms: {detail}"
     }
     if waited >= limits.wall {
         kind: if limits.cpu > 0 { "wall-clock guard" } else { "wall-clock limit" }
-        return "recv deadline exceeded: {kind} {limits.wall /% 1000000} ms: {detail}"
+        return "{label} deadline exceeded: {kind} {limits.wall /% 1000000} ms: {detail}"
     }
     ""
+}
+
+kit_steps_recv_exceeded: fn(limits: KitRecvLimits, used: Int, waited: Int) -> String {
+    kit_steps_deadline_exceeded("recv", limits, used, waited)
 }
 
 KitRecvUnit: struct {
@@ -406,11 +463,20 @@ kit_steps_session_action: fn(step: KitStep, context: KitStepCtx, previous: KitSt
             } else { pending.child.stdin.close() }
         }
         if step.duration > 0 {
+            ^watched: kit_steps_watch_pid(pending.child.id())
+            limits: kit_steps_wait_limits(step.duration, context.env, watched.len() > 0)
             started: time.instant()
-            deadline: kit_steps_answer_deadline(context.env, step.duration)
+            ^used: 0
+            ^sample_due: 0
             loop !(pending.child.exited() !! return kit_steps_action_error(state, "wait status: {err:Debug}")) {
-                if started.elapsed().ns >= deadline {
-                    return KitStepResult{state: state, verdict: kit_expect_verdict("FAIL", "wait deadline exceeded")}
+                waited: started.elapsed().ns
+                if watched.len() > 0 && waited >= sample_due {
+                    sample_due = waited + KIT_RECV_CPU_SAMPLE_NS
+                    used = kit_steps_watch_sample(^watched)
+                }
+                overrun: kit_steps_deadline_exceeded("wait", limits, used, waited)
+                if overrun != "" {
+                    return KitStepResult{state: state, verdict: kit_expect_verdict("FAIL", overrun)}
                 }
                 time.sleep(1ms)
             }

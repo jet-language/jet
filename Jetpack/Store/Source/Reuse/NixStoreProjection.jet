@@ -82,7 +82,7 @@ store_nix_store_projection_for_entry_index: fn(roots: HangarRoots, entry: StoreE
                 if !key.starts_with("nix.output.") { skip }
                 name: key.removeprefix("nix.output.")
                 if name.contains(".") { skip }
-                output_digest: if name == "out" { candidate.envelope.output_hash } else { candidate.named_outputs.get(name) ?? return Err(StoreError.Other("Nix output `{name}` has no verified named-output digest")) }
+                output_digest: if name == "out" { candidate.envelope.output_hash.copy() } else { candidate.named_outputs.get(name) ?? return Err(StoreError.Other("Nix output `{name}` has no verified named-output digest")) }
                 path: store_reuse_canonical_nix_output_path(candidate_producer, name)!
                 if output_digest == digest { output_fact = true }
                 store_reuse_add_nix_projection_path(^logical_digests, path, output_digest)!
@@ -339,7 +339,7 @@ store_reuse_open_nix_projection_sources: fn(verification: StoreVerification, pro
         acquired: store_reuse_acquire_pooled_projection(verification, projection, info)!
         source: store_reuse_projection_shared_source(acquired.handle, projection.source)
         stable.push(NixProjectionPath{logical: projection.logical.copy(), source: source})
-        bindings.push(NixProjectionBinding{logical: projection.logical.copy(), digest: projection.digest.copy(), primary: projection.primary, source: projection.source.copy(), handle: Val(acquired.handle), pooled: acquired.pooled, pinned_id: Val(info.id), pinned_dir: info.is_dir, symlink_target: None})
+        bindings.push(NixProjectionBinding{logical: projection.logical.copy(), digest: projection.digest.copy(), primary: projection.primary, source: projection.source.copy(), handle: Val(acquired.handle.move()), pooled: acquired.pooled, pinned_id: Val(info.id), pinned_dir: info.is_dir, symlink_target: None})
     }
     Ok(OpenedNixProjection{stable: stable, bindings: bindings})
 }
@@ -360,7 +360,7 @@ store_reuse_try_pooled_projection: fn(verification: StoreVerification, source: S
     if permit.value.pinned_projections.get(source) == .Val(existing) {
         if existing.id == info.id && existing.is_dir == info.is_dir {
             shared: existing.handle
-            permit.value.pinned_projections[source] = PooledProjection{handle: existing.handle, id: existing.id, is_dir: existing.is_dir, refs: existing.refs + 1}
+            permit.value.pinned_projections[source] = PooledProjection{handle: existing.handle.copy(), id: existing.id, is_dir: existing.is_dir, refs: existing.refs + 1}
             return Val(shared.copy())
         }
     }
@@ -384,7 +384,7 @@ store_reuse_acquire_pooled_projection: fn(verification: StoreVerification, proje
     if permit.value.pinned_projections.get(projection.source) == .Val(existing) {
         if existing.id == info.id && existing.is_dir == info.is_dir {
             reused: existing.handle
-            permit.value.pinned_projections[projection.source] = PooledProjection{handle: existing.handle, id: existing.id, is_dir: existing.is_dir, refs: existing.refs + 1}
+            permit.value.pinned_projections[projection.source] = PooledProjection{handle: existing.handle.copy(), id: existing.id, is_dir: existing.is_dir, refs: existing.refs + 1}
             return Ok({handle: reused.copy(), pooled: true})
         }
         return Ok({handle: shared, pooled: false})
@@ -403,7 +403,7 @@ store_reuse_release_pooled_projection: fn(verification: StoreVerification, sourc
             return
         }
         if existing.refs <= 1 { _: permit.value.pinned_projections.remove(source) } else {
-            permit.value.pinned_projections[source] = PooledProjection{handle: existing.handle, id: existing.id, is_dir: existing.is_dir, refs: existing.refs - 1}
+            permit.value.pinned_projections[source] = PooledProjection{handle: existing.handle.move(), id: existing.id, is_dir: existing.is_dir, refs: existing.refs - 1}
         }
     }
 }

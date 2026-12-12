@@ -74,17 +74,26 @@ jet_driver_load_policy: fn(program: ^Program, package_policy: [PolicyDeclaration
             return false
         }
         // Target-specific chains: include every declaration at that exact
-        // function/block target, not a CLI reconstruction by line.
+        // function/block target (and, for `checks`, any enclosing function or
+        // block target in outer-to-inner order so inner widening is rejected).
         loop declaration in program.policy_declarations {
             if jet_driver_policy_outer(declaration.scope) || declaration.key != rule.key { skip }
             target: declaration.target ?? skip
             // copy: each target's chain extends its own copy of the shared outer prefix, and
             // `outer` is reused for the next declaration and rule.
             ^chain: outer.copy()
-            loop candidate in program.policy_declarations {
-                if !jet_driver_policy_outer(candidate.scope) && candidate.target == (Val(target)) {
-                    chain.push(candidate.copy())
-                }
+            ^matched: [Int]{}
+            loop candidate_index in 0..<program.policy_declarations.len() {
+                candidate: program.policy_declarations[candidate_index]
+                if jet_driver_policy_outer(candidate.scope) { skip }
+                encloses: if rule.key == PolicyKey.Checks { candidate.key == rule.key && jet_driver_policy_encloses(candidate.target, target) } else { candidate.target == (Val(target)) }
+                if encloses { matched.push(candidate_index) }
+            }
+            if rule.key == PolicyKey.Checks && matched.len() > 1 {
+                jet_driver_policy_sort_enclosing(program.policy_declarations, ^matched)
+            }
+            loop candidate_index in matched {
+                chain.push(program.policy_declarations[candidate_index].copy())
             }
             if policy_resolve(rule.key, chain) == .Err(error) {
                 diagnostics.push(jet_driver_policy_ladder_diagnostic(rule.key, error, path))
@@ -93,4 +102,29 @@ jet_driver_load_policy: fn(program: ^Program, package_policy: [PolicyDeclaration
         }
     }
     true
+}
+
+jet_driver_policy_encloses: fn(enclosing: Span?, inner: Span) -> Bool {
+    span: enclosing ?? return false
+    span.start <= inner.start && inner.end <= span.end
+}
+
+// Order enclosing spans outermost first (larger span width first) so nested
+// block policies resolve outer-to-inner in `policy_resolve`.
+jet_driver_policy_sort_enclosing: fn(declarations: [PolicyDeclaration], indices: ^[Int]) {
+    loop i in 1..<indices.len() {
+        key_idx: indices[i]
+        key_width: jet_driver_policy_target_width(declarations[key_idx].target)
+        ^j: i - 1
+        loop j >= 0 && jet_driver_policy_target_width(declarations[indices[j]].target) < key_width {
+            indices[j + 1] = indices[j]
+            j -= 1
+        }
+        indices[j + 1] = key_idx
+    }
+}
+
+jet_driver_policy_target_width: fn(target: Span?) -> Int {
+    span: target ?? return 0
+    span.end - span.start
 }

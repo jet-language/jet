@@ -1,0 +1,237 @@
+package: {
+    name: "datatree_json_rules_readers_and_select"
+    version: "0.1.0"
+    authority: { allow: [FS, FS.Read, IO] }
+}
+
+use {
+    encoding: core.encoding
+    json: core.encoding.json
+    jsonc: core.encoding.jsonc
+    jsonl: core.encoding.jsonl
+    files: core.files
+    testing: core.testing
+}
+
+ChunkReader: struct {
+    data: [U8],
+    at: Int,
+    step: Int,
+
+    impl Reader {
+        read_bytes: fn(^self, limit: Int) -> [U8] IOError! {
+            ^out: [U8]{}
+            _: self.read_into(^out, limit) !! return Err(err)
+            Ok(out)
+        }
+
+        read_into: fn(^self, buffer: ^[U8], limit: Int) -> Int IOError! {
+            ^count: 0
+            loop count < limit && count < self.step && self.at < self.data.len() {
+                buffer.push(self.data[self.at])
+                self.at += 1
+                count += 1
+            }
+            Ok(count)
+        }
+    }
+}
+
+#Codable
+StrictPair: struct {
+    count: Int,
+    ok: Bool,
+}
+
+#Codable
+Location: struct {
+    city: String,
+    zip: String,
+}
+
+#Codable
+TagBadge: struct {
+    raw: String,
+
+    impl Encode {
+        encode: fn(self) -> Dyn { Dyn.Text("badge:{self.raw}") }
+    }
+}
+
+#Codable
+Profile: struct {
+    #Rename("user_id") id: Int,
+    name: String,
+    #Codable(.Skip) internal_note: String,
+    token: #Secret String,
+    location: Location,
+    badge: TagBadge,
+    roles: [String],
+}
+
+event_label: fn(event: encoding.DataEvent) -> String {
+    if event == {
+        .Null -> "null"
+        .Bool(v) -> "bool:{v}"
+        .Int(n) -> "int:{n}"
+        .Float(f) -> "float:{f}"
+        .Number(text) -> "number:{text}"
+        .Text(s) -> "text:{s}"
+        .Bytes(b) -> "bytes:{b.len()}"
+        .ArrayStart -> "["
+        .ArrayEnd -> "]"
+        .ObjectStart -> "{{"
+        .Key(k) -> "key:{k}"
+        .ObjectEnd -> "}}"
+    }
+}
+
+drain_json: fn<R: Reader>(events: ^json.JSONReader<R>) -> String (EncodingError | IOError)! {
+    ^parts: [String]{}
+    loop {
+        if events.next() == {
+            .Ok(next) -> {
+                ev: next ?? break
+                parts.push(event_label(ev))
+            }
+            .Err(error) -> {
+                again_sticky: if events.next() == {
+                    .Ok(_) -> false
+                    .Err(second) -> second.kind == error.kind && second.path == error.path
+                }
+                return Ok("err:{error.kind == .Syntax}:{error.path}:sticky={again_sticky}")
+            }
+        }
+    }
+    Ok(parts.join(","))
+}
+
+drain_jsonl: fn<R: Reader>(rows: ^jsonl.JSONLReader<R>) -> String (EncodingError | IOError)! {
+    ^parts: [String]{}
+    loop {
+        row: rows.next()! ?? break
+        parts.push(json.to_string(row)!)
+    }
+    Ok(parts.join("|"))
+}
+
+run: fn() (EncodingError | IOError)! {
+    dir: Path.from(testing.temp_dir("datatree-json-rules"))
+
+    // 1. Unified JSONReader and JSONLReader next() shape across file and memory Reader sources.
+    sample_json: "{{\"a\":1,\"b\":[true,null,\"hi\"]}}"
+    json_path: dir.join("sample.json")
+    files.write(json_path.to_string(), sample_json) !! return
+    ^file_json_reader: json.reader(files.open(json_path) !! return) !! return
+    ^mem_json_reader: json.reader(ChunkReader{data: sample_json.bytes(), at: 0, step: 3}) !! return
+    from_file: drain_json(^file_json_reader) !! return
+    from_mem: drain_json(^mem_json_reader) !! return
+    print("json_reader_parity: {from_file == from_mem} {from_file}")
+
+    dup_json: "{{\"k\":1,\"k\":2}}"
+    dup_path: dir.join("dup.json")
+    files.write(dup_path.to_string(), dup_json) !! return
+    ^file_dup_strict: json.reader(files.open(dup_path) !! return) !! return
+    ^mem_dup_strict: json.reader(ChunkReader{data: dup_json.bytes(), at: 0, step: 2}) !! return
+    dup_file_err: drain_json(^file_dup_strict) !! return
+    dup_mem_err: drain_json(^mem_dup_strict) !! return
+    print("json_reader_dup_strict: {dup_file_err == dup_mem_err} {dup_file_err}")
+
+    ^file_dup_allow: json.reader_allow_duplicates(files.open(dup_path) !! return) !! return
+    ^mem_dup_allow: json.reader_allow_duplicates(ChunkReader{data: dup_json.bytes(), at: 0, step: 2}) !! return
+    dup_file_ok: drain_json(^file_dup_allow) !! return
+    dup_mem_ok: drain_json(^mem_dup_allow) !! return
+    print("json_reader_dup_allow: {dup_file_ok == dup_mem_ok} {dup_file_ok}")
+
+    sample_jsonl: "{{\"x\":1}}\n\n[2,3]\r\n"
+    jsonl_path: dir.join("sample.jsonl")
+    files.write(jsonl_path.to_string(), sample_jsonl) !! return
+    ^file_jsonl_reader: jsonl.reader(files.open(jsonl_path) !! return) !! return
+    ^mem_jsonl_reader: jsonl.reader(ChunkReader{data: sample_jsonl.bytes(), at: 0, step: 2}) !! return
+    jsonl_file: drain_jsonl(^file_jsonl_reader) !! return
+    jsonl_mem: drain_jsonl(^mem_jsonl_reader) !! return
+    print("jsonl_reader_parity: {jsonl_file == jsonl_mem} {jsonl_file}")
+
+    // 2. Exact numbers, duplicate keys, strict decode, comments, and limits.
+    exact: json.parse("{{\"d\":1.50,\"e\":1e400,\"big\":999999999999999999999999999999}}") !! return
+    print("exact: {json.to_string(exact) !! return}")
+    merged_dup: json.parse_allow_duplicates("{{\"z\":1,\"a\":2,\"z\":3}}") !! return
+    print("dup_allow_order: {json.to_string(merged_dup) !! return}")
+    jsonc_ok: jsonc.parse("{{ /* note */ \"k\": 1.50 }}") !! return
+    print("jsonc: {json.to_string(jsonc_ok) !! return}")
+    strict_int_bad: json.decode<StrictPair>("{{\"count\":\"42\",\"ok\":true}}") == .Err(_)
+    strict_bool_bad: json.decode<StrictPair>("{{\"count\":42,\"ok\":\"true\"}}") == .Err(_)
+    print("strict_decode: int_rejected={strict_int_bad} bool_rejected={strict_bool_bad}")
+    ^tight: encoding.EncodingLimits.safe()
+    tight.max_depth = 2
+    tight.max_total_bytes = Val(14)
+    depth_limited: if json.parse("[[[1]]]", limits: tight) == .Err(e) {
+        e.kind == .Limit
+    } else {
+        false
+    }
+    bytes_limited: if json.decode("{{\"a\":1,\"b\":2,\"c\":3}}", limits: tight) == .Err(e) {
+        e.kind == .Limit
+    } else {
+        false
+    }
+    print("limits: depth={depth_limited} bytes={bytes_limited}")
+
+    // 3. Direct-to-buffer json.to_string_selected parity with json.select and edge cases.
+    profile: Profile{
+        id: 7,
+        name: "Ada",
+        internal_note: "skip-me",
+        token: "secret-val",
+        location: Location{city: "London", zip: "SW1"},
+        badge: TagBadge{raw: "vip"},
+        roles: [String]{"admin", "owner"},
+    }
+    cases: [[String]]{
+        [String]{},
+        [String]{"user_id", "badge"},
+        [String]{"name", "location.city"},
+        [String]{"location.missing"},
+        [String]{"location.missing", "name"},
+        [String]{"name", "location.missing"},
+        [String]{"location", "location.city"},
+        [String]{"location.city", "location"},
+        [String]{"missing", "internal_note", "token", "name"},
+        [String]{"/location/city", "/user_id"},
+        [String]{"roles"},
+    }
+    ^all_match: true
+    loop fields in cases {
+        direct: json.to_string_selected(profile, fields) !! return
+        via_select: json.to_string(json.select(profile, fields) !! return) !! return
+        if direct != via_select { all_match = false }
+    }
+    print("select_parity: {all_match}")
+    print("select_missing_before: {json.to_string_selected(profile, [String]{"location.missing", "name"}) !! return}")
+    print("select_missing_after: {json.to_string_selected(profile, [String]{"name", "location.missing"}) !! return}")
+    print("select_exact_nums: {json.to_string_selected(exact, [String]{"d", "e"}) !! return}")
+    print("select_scalar_root: {json.to_string_selected(Dyn.Int(5), [String]{"a"}) !! return}")
+
+    nested: json.parse("{{\"org\":{{\"team\":{{\"roles\":[\"ops\"]}}}}}}") !! return
+    print("select_nested_whole_arr: {json.to_string_selected(nested, [String]{"org", "org.team.roles"}) !! return}")
+    deep_arr_err: if json.to_string_selected(nested, [String]{"org", "org.team.roles.0"}) == .Err(e) {
+        "{e.kind == .Unsupported}:{e.path}"
+    } else {
+        "accepted"
+    }
+    root_arr_err: if json.to_string_selected(Dyn.Array([Dyn]{Dyn.Int(1)}), [String]{"0"}) == .Err(e) {
+        "{e.kind == .Unsupported}:{e.path}"
+    } else {
+        "accepted"
+    }
+    empty_path_err: if json.to_string_selected(profile, [String]{""}) == .Err(e) {
+        "{e.kind == .Syntax}"
+    } else {
+        "accepted"
+    }
+    print("select_refusals: deep={deep_arr_err} root={root_arr_err} empty_path={empty_path_err}")
+
+    files.remove(json_path) !! return
+    files.remove(dup_path) !! return
+    files.remove(jsonl_path) !! return
+}
