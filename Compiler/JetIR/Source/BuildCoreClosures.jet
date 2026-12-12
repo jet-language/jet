@@ -182,6 +182,7 @@ ir_closure_copy: fn(p: IRProgram, m: ^IRModule, b: ^IRBuilder, slot: Int, row: I
     ir_open_if(^b.f, separate, b.line)
     start: ir_args(^b.f, [Int]{slot})
     ir_emit(^b.f, IROp.CallIndirect, copied, helper, start, 1, b.line)
+    ir_stop_check(^m, ^b)
     ir_else(^b.f, b.line)
     _: ir_runtime(^m, ^b, "jet_rt_native_closure_retain", [Int]{slot}, -1)
     ir_end(^b.f, b.line)
@@ -225,11 +226,22 @@ ir_closure_clone: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, bytes: Int, capt
     boxed: ir_new_slot(^a, pointer_row, IRSlotKind.Param, ir_intern_name(^m, "boxed"))
     a.f.result = pointer_row
     replica: ir_box_alloc(p, ^m, ^a, bytes, pointer_row)
+    if offsets.len() > 0 {
+        free_glue: ir_closure_release(^m, p, bytes, [IRCaptureSlot]{})
+        ir_hold_statement_guard(^a, replica, free_glue, false)
+    }
     ir_emit(^a.f, IROp.CopyBytes, -1, replica, boxed, ir_align8(bytes), a.line)
     one: ir_word_const(^m, ^a, 1)
     ir_emit(^a.f, IROp.Store, -1, replica, 0, one, a.line)
     loop (at, offset) in offsets {
         ir_copy_fixup_at(^m, p, ^a, rows[at], replica, offset)
+        if m.types[rows[at]].kind == .Aggregate && !ir_text_row(m, rows[at]) {
+            ir_stop_check(^m, ^a)
+        }
+        if at + 1 < offsets.len() && ir_glue_drops(m, rows[at]) {
+            held_slot: ir_load_at(m, ^a, replica, offset, rows[at])
+            if held_slot >= 0 { ir_hold_statement_guard(^a, held_slot, -1, true) }
+        }
     }
     if a.error != "" {
         ir_emit(^a.f, IROp.Unreachable, -1, -1, -1, -1, a.line)
@@ -388,6 +400,7 @@ ir_closure_release: fn(m: ^IRModule, p: IRProgram, bytes: Int, captures: [IRCapt
     if known >= 0 { return known }
     id: ir_reserve_slot(^m, key)
     ^a: ir_builder_new(ir_hashed_function(^m, "closure.release", key, "jet_ir_closure_release_", "", 0))
+    a.stopping = true
     boxed: ir_new_slot(^a, ir_pointer_row(^m), IRSlotKind.Param, ir_intern_name(^m, "boxed"))
     if unstarted.len() > 0 {
         word_row: ir_word_row(^m)

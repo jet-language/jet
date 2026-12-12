@@ -2,7 +2,7 @@ package: {
     name: "core.text.html"
     version: "0.0.1"
     edition: "2026"
-    description: "HTML escaping, entity decoding, and tag stripping."
+    description: "HTML escaping, entity decoding, tag stripping, and WHATWG HTML parsing."
     license: "MIT"
     outputs: {
         html: .Library{ entry: html }
@@ -12,6 +12,8 @@ package: {
 use {
     unicode: core.text
     html_syntax: __core_text_syntax_html
+    core.encoding.[Dyn]
+    core.prelude.[Transient]
 }
 
 // XML-safe escaping and bounded entity decoding. Decoding preserves literal
@@ -477,5 +479,4103 @@ priv slice_b: fn(raw: [U8], start: Int, end: Int) -> [U8] {
         if i >= end || i < 0 || i >= raw.len() { return out }
         out.push(raw[i])
         i += 1
+    }
+}
+
+// WHATWG HTML document parser (scripting flag disabled, no network fetching,
+// no script execution). Parses a decoded UTF-8 Jet `String` into a `Dyn` tree
+// with bounded resource limits and standard browser error recovery.
+
+/// Resource bounds for HTML parsing. Every field must be positive; the first
+/// bound exceeded returns `HTMLError` with kind `HTMLErrorKind.Limit` before
+/// any partial tree is published.
+///
+/// ```jet
+/// limits: HTMLLimits.safe()
+/// limits.max_input_bytes // => 1048576
+/// limits.max_depth // => 256
+/// limits.max_nodes // => 100000
+/// ```
+#Equatable
+HTMLLimits: struct {
+    max_input_bytes: Int{1048576},
+    max_depth: Int{256},
+    max_nodes: Int{100000},
+    max_attributes_per_element: Int{128},
+    max_name_bytes: Int{1024},
+    max_expansion_bytes: Int{16777216},
+
+    /// The default safe bounds: 1 MiB input, depth 256, 100,000 nodes, 128
+    /// attributes per element, 1024-byte names, and 16 MiB expansion budget.
+    ///
+    /// ```jet
+    /// limits: HTMLLimits.safe()
+    /// limits.max_attributes_per_element // => 128
+    /// limits.max_name_bytes // => 1024
+    /// limits.max_expansion_bytes // => 16777216
+    /// ```
+    safe: fn() -> HTMLLimits {
+        HTMLLimits{
+            max_input_bytes: 1048576,
+            max_depth: 256,
+            max_nodes: 100000,
+            max_attributes_per_element: 128,
+            max_name_bytes: 1024,
+            max_expansion_bytes: 16777216,
+        }
+    }
+}
+
+/// The category of an `HTMLError`. Broken markup is repaired rather than
+/// rejected; only invalid limits or exceeded resource limits fail.
+///
+/// ```jet
+/// HTMLErrorKind.Limit == HTMLErrorKind.Limit // => true
+/// HTMLErrorKind.Limit == HTMLErrorKind.InvalidLimits // => false
+/// ```
+#Equatable
+HTMLErrorKind: enum {
+    /// A document crossed one of the bounds in `HTMLLimits`.
+    Limit,
+    /// One or more fields of `HTMLLimits` were zero or negative.
+    InvalidLimits,
+}
+
+/// A limit or configuration refusal from `parse` or `parse_with`.
+///
+/// ```jet
+/// err: HTMLError{kind: .Limit, offset: 8, line: 1, column: 9, reason: "input exceeds max_input_bytes"}
+/// "{err}" // => HTML input exceeded parser limit.
+/// "{err:Debug}" // => html error [Limit] at 1:9 (byte 8): input exceeds max_input_bytes
+/// ```
+#[Error, Equatable]
+HTMLError: struct {
+    kind: HTMLErrorKind,
+    offset: Int,
+    line: Int,
+    column: Int,
+    reason: String,
+
+    impl Display {
+        /// A concise summary sentence for this error kind.
+        ///
+        /// ```jet
+        /// HTMLError{kind: .Limit, offset: 0, line: 1, column: 1, reason: "x"}.display() // => HTML input exceeded parser limit.
+        /// HTMLError{kind: .InvalidLimits, offset: 0, line: 1, column: 1, reason: "x"}.display() // => Invalid HTML parser limits.
+        /// ```
+        display: fn(self) -> String {
+            if self.kind == {
+                .Limit -> "HTML input exceeded parser limit."
+                .InvalidLimits -> "Invalid HTML parser limits."
+            }
+        }
+    }
+
+    impl Debug {
+        /// The error kind, 1-based line and column, byte offset, and reason.
+        ///
+        /// ```jet
+        /// HTMLError{kind: .InvalidLimits, offset: 0, line: 1, column: 1, reason: "bad"}.debug() // => html error [InvalidLimits] at 1:1 (byte 0): bad
+        /// ```
+        debug: fn(self) -> String {
+            "html error [{self.kind:Debug}] at {self.line}:{self.column} (byte {self.offset}): {self.reason}"
+        }
+    }
+
+    impl Transient {
+        /// HTML limit and configuration refusals are deterministic and never transient.
+        ///
+        /// ```jet
+        /// HTMLError{kind: .Limit, offset: 0, line: 1, column: 1, reason: "x"}.transient() // => false
+        /// ```
+        transient: fn(self) -[]> Bool {
+            if self.kind == {
+                .Limit | .InvalidLimits -> false
+            }
+        }
+    }
+}
+
+/// Parse a full HTML document with `HTMLLimits.safe()`, applying WHATWG error
+/// recovery with scripting disabled. Returns a `Dyn` document tree.
+///
+/// ```jet
+/// doc: parse("<p>A<p>B") !! panic("parse failed")
+/// ps: elements(doc, "p")
+/// ps.len() // => 2
+/// text_content(ps[0]) // => A
+/// text_content(ps[1]) // => B
+/// ```
+parse: fn(text: String) -> Dyn HTMLError! {
+    Ok(parse_with(text, HTMLLimits.safe())!)
+}
+
+/// Parse a full HTML document with caller-chosen `limits`, applying WHATWG
+/// error recovery with scripting disabled. Returns a `Dyn` document tree or an
+/// `HTMLError` if limits are invalid or exceeded.
+///
+/// ```jet
+/// limits: HTMLLimits{max_input_bytes: 16, max_depth: 16, max_nodes: 32, max_attributes_per_element: 8, max_name_bytes: 32, max_expansion_bytes: 128}
+/// doc: parse_with("<p>ok</p>", limits) !! panic("parse failed")
+/// text_content(doc) // => ok
+/// parse_with("<p>this string is longer than sixteen bytes</p>", limits) == .Err(_) // => true
+/// ```
+parse_with: fn(text: String, limits: HTMLLimits) -> Dyn HTMLError! {
+    html_validate_limits(limits)!
+    raw: text.bytes()
+    if raw.len() > limits.max_input_bytes {
+        pos: html_line_col_at(raw, limits.max_input_bytes)
+        return Err(HTMLError{
+            kind: .Limit,
+            offset: limits.max_input_bytes,
+            line: pos.line,
+            column: pos.column,
+            reason: "input exceeds max_input_bytes ({limits.max_input_bytes})",
+        })
+    }
+    ^parser: html_parser_new(raw, limits)
+    parser.run()!
+    Ok(parser.to_dyn()!)
+}
+
+/// All element nodes inside `tree` matching `name`, in document order.
+/// HTML-namespace elements match ASCII case-insensitively; foreign SVG and
+/// MathML elements match their spec-adjusted names. Template contents stay in
+/// their separate `template_content` fragment.
+///
+/// ```jet
+/// doc: parse("<div><p>one</p><p>two</p></div>") !! panic("parse failed")
+/// elements(doc, "p").len() // => 2
+/// ```
+elements: fn(tree: Dyn, name: String) -> [Dyn] {
+    lower_name: html_ascii_lower(name)
+    ^out: [Dyn]{}
+    ^stack: [Dyn]{tree.copy()}
+    loop stack.len() > 0 {
+        node: stack.pop() ?? break
+        if node == .Object(entries) {
+            kind: html_dyn_str(entries, "kind")
+            if kind == "element" {
+                el_name: html_dyn_str(entries, "name")
+                el_ns: html_dyn_str(entries, "namespace")
+                matched: if el_ns == HTML_NS_HTML { el_name == lower_name } else { el_name == name }
+                if matched { out.push(node.copy()) }
+            }
+            if kind == "document" || kind == "element" || kind == "fragment" {
+                children: html_dyn_array(entries, "children")
+                ^idx: children.len() - 1
+                loop idx >= 0 {
+                    stack.push(children[idx].copy())
+                    idx -= 1
+                }
+            }
+        }
+    }
+    out
+}
+
+/// Concatenate all descendant text nodes of `node` in document order.
+/// Comments, doctypes, and separate `<template>` fragments are not included.
+///
+/// ```jet
+/// doc: parse("<p>Hello <b>world</b><!--skip-->!</p>") !! panic("parse failed")
+/// text_content(doc) // => Hello world!
+/// ```
+text_content: fn(node: Dyn) -> String {
+    ^parts: [String]{}
+    ^stack: [Dyn]{node.copy()}
+    loop stack.len() > 0 {
+        cur: stack.pop() ?? break
+        if cur == .Object(entries) {
+            kind: html_dyn_str(entries, "kind")
+            if kind == "text" {
+                parts.push(html_dyn_str(entries, "data"))
+            } else if kind == "document" || kind == "element" || kind == "fragment" {
+                children: html_dyn_array(entries, "children")
+                ^idx: children.len() - 1
+                loop idx >= 0 {
+                    stack.push(children[idx].copy())
+                    idx -= 1
+                }
+            }
+        }
+    }
+    parts.join("")
+}
+
+priv HTML_NS_HTML: "http://www.w3.org/1999/xhtml"
+priv HTML_NS_SVG: "http://www.w3.org/2000/svg"
+priv HTML_NS_MATHML: "http://www.w3.org/1998/Math/MathML"
+priv HTML_NS_XLINK: "http://www.w3.org/1999/xlink"
+priv HTML_NS_XML: "http://www.w3.org/XML/1998/namespace"
+priv HTML_NS_XMLNS: "http://www.w3.org/2000/xmlns/"
+
+priv html_validate_limits: fn(limits: HTMLLimits) HTMLError! {
+    if limits.max_input_bytes <= 0 {
+        return Err(HTMLError{kind: .InvalidLimits, offset: 0, line: 1, column: 1, reason: "max_input_bytes must be positive"})
+    }
+    if limits.max_depth <= 0 {
+        return Err(HTMLError{kind: .InvalidLimits, offset: 0, line: 1, column: 1, reason: "max_depth must be positive"})
+    }
+    if limits.max_nodes <= 0 {
+        return Err(HTMLError{kind: .InvalidLimits, offset: 0, line: 1, column: 1, reason: "max_nodes must be positive"})
+    }
+    if limits.max_attributes_per_element <= 0 {
+        return Err(HTMLError{kind: .InvalidLimits, offset: 0, line: 1, column: 1, reason: "max_attributes_per_element must be positive"})
+    }
+    if limits.max_name_bytes <= 0 {
+        return Err(HTMLError{kind: .InvalidLimits, offset: 0, line: 1, column: 1, reason: "max_name_bytes must be positive"})
+    }
+    if limits.max_expansion_bytes <= 0 {
+        return Err(HTMLError{kind: .InvalidLimits, offset: 0, line: 1, column: 1, reason: "max_expansion_bytes must be positive"})
+    }
+}
+
+priv HTMLPos: struct {
+    line: Int,
+    column: Int,
+}
+
+priv html_line_col_at: fn(raw: [U8], target: Int) -> HTMLPos {
+    limit: if target < raw.len() { target } else { raw.len() }
+    ^line: 1
+    ^col: 1
+    ^i: 0
+    loop i < limit {
+        b: Int{raw[i]}
+        if b == 13 {
+            line += 1
+            col = 1
+            if i + 1 < limit && (Int{raw[i + 1]}) == 10 { i += 1 }
+        } else if b == 10 {
+            line += 1
+            col = 1
+        } else {
+            col += 1
+        }
+        i += 1
+    }
+    HTMLPos{line: line, column: col}
+}
+
+priv html_dyn_str: fn(entries: [{key: String, value: Dyn}], key: String) -> String {
+    loop entry in entries {
+        if entry.key == key {
+            if entry.value == .Text(s) { return s.copy() }
+            return ""
+        }
+    }
+    ""
+}
+
+priv html_dyn_array: fn(entries: [{key: String, value: Dyn}], key: String) -> [Dyn] {
+    loop entry in entries {
+        if entry.key == key {
+            if entry.value == .Array(items) { return items.copy() }
+            return [Dyn]{}
+        }
+    }
+    [Dyn]{}
+}
+
+priv html_ascii_lower: fn(text: String) -> String {
+    raw: text.bytes()
+    ^out: [U8]{}
+    loop byte in raw {
+        n: Int{byte}
+        if n >= 65 && n <= 90 { out.push(U8{n + 32}) } else { out.push(byte) }
+    }
+    String.from_bytes(out) !! text.copy()
+}
+
+priv html_is_ascii_alpha: fn(b: Int) -> Bool {
+    (b >= 65 && b <= 90) || (b >= 97 && b <= 122)
+}
+
+priv html_is_ascii_alnum: fn(b: Int) -> Bool {
+    html_is_ascii_alpha(b) || (b >= 48 && b <= 57)
+}
+
+priv html_is_ascii_ws: fn(b: Int) -> Bool {
+    b == 9 || b == 10 || b == 12 || b == 13 || b == 32
+}
+
+priv html_str_is_ascii_ws: fn(s: String) -> Bool {
+    loop byte in s.bytes() {
+        if !html_is_ascii_ws(Int{byte}) { return false }
+    }
+    true
+}
+
+priv html_str_strip_leading_ws: fn(s: String) -> String {
+    raw: s.bytes()
+    ^i: 0
+    loop i < raw.len() && html_is_ascii_ws(Int{raw[i]}) { i += 1 }
+    if i == 0 { return s.copy() }
+    if i >= raw.len() { return "" }
+    String.from_bytes(slice_b(raw, i, raw.len())) !! ""
+}
+
+priv html_int_list_remove: fn(list: ^[Int], index: Int) {
+    ^out: [Int]{}
+    loop i in 0..<list.len() {
+        if i != index { out.push(list[i]) }
+    }
+    list = out
+}
+
+priv html_int_list_insert: fn(list: ^[Int], index: Int, value: Int) {
+    ^out: [Int]{}
+    ^inserted: false
+    loop i in 0..<list.len() {
+        if i == index {
+            out.push(value)
+            inserted = true
+        }
+        out.push(list[i])
+    }
+    if !inserted { out.push(value) }
+    list = out
+}
+
+priv HTMLNodeKind: enum {
+    Document,
+    Doctype,
+    Element,
+    Text,
+    Comment,
+    Fragment,
+}
+
+#Equatable
+priv HTMLAttr: struct {
+    name: String,
+    namespace: String?,
+    value: String,
+}
+
+priv HTMLArenaNode: struct {
+    kind: HTMLNodeKind,
+    name: String,
+    namespace: String,
+    data: String,
+    public_id: String?,
+    system_id: String?,
+    quirks: String,
+    attrs: [HTMLAttr],
+    children: [Int],
+    parent: Int,
+    template_content: Int,
+}
+
+priv HTMLFmtEntry: struct {
+    is_marker: Bool,
+    node_id: Int,
+    tag_name: String,
+    attrs: [HTMLAttr],
+}
+
+priv HTMLTokMode: enum {
+    Data,
+    RCDATA,
+    RAWTEXT,
+    ScriptData,
+    Plaintext,
+}
+
+priv HTMLMode: enum {
+    Initial,
+    BeforeHTML,
+    BeforeHead,
+    InHead,
+    InHeadNoscript,
+    AfterHead,
+    InBody,
+    Text,
+    InTable,
+    InTableText,
+    InCaption,
+    InColumnGroup,
+    InTableBody,
+    InRow,
+    InCell,
+    InSelect,
+    InSelectInTable,
+    InTemplate,
+    AfterBody,
+    InFrameset,
+    AfterFrameset,
+    AfterAfterBody,
+    AfterAfterFrameset,
+}
+
+priv HTMLTokenKind: enum {
+    Doctype,
+    StartTag,
+    EndTag,
+    Comment,
+    Characters,
+    EOF,
+}
+
+priv HTMLToken: struct {
+    kind: HTMLTokenKind,
+    name: String,
+    data: String,
+    public_id: String?,
+    system_id: String?,
+    force_quirks: Bool,
+    self_closing: Bool,
+    attrs: [HTMLAttr],
+}
+
+priv html_tok_empty: fn(kind: HTMLTokenKind) -> HTMLToken {
+    HTMLToken{
+        kind: kind,
+        name: "",
+        data: "",
+        public_id: None,
+        system_id: None,
+        force_quirks: false,
+        self_closing: false,
+        attrs: [HTMLAttr]{},
+    }
+}
+
+priv html_char_ref_numeric: fn(code: Int) -> String {
+    if code == 0 || code > 1114111 || (code >= 55296 && code <= 57343) { return scalar(65533) }
+    if code >= 128 && code <= 159 {
+        mapped: if code == {
+            128 -> 8364
+            130 -> 8218
+            131 -> 402
+            132 -> 8222
+            133 -> 8230
+            134 -> 8224
+            135 -> 8225
+            136 -> 710
+            137 -> 8240
+            138 -> 352
+            139 -> 8249
+            140 -> 338
+            142 -> 381
+            145 -> 8216
+            146 -> 8217
+            147 -> 8220
+            148 -> 8221
+            149 -> 8226
+            150 -> 8211
+            151 -> 8212
+            152 -> 732
+            153 -> 8482
+            154 -> 353
+            155 -> 8250
+            156 -> 339
+            158 -> 382
+            159 -> 376
+            else -> code
+        }
+        return scalar(mapped)
+    }
+    scalar(code)
+}
+
+priv html_named_entity: fn(name: String, has_semi: Bool) -> String {
+    if name == {
+        "amp" | "AMP" -> return "&"
+        "lt" | "LT" -> return "<"
+        "gt" | "GT" -> return ">"
+        "quot" | "QUOT" -> return "\""
+        "nbsp" -> return " "
+        "copy" | "COPY" -> return "©"
+        "reg" | "REG" -> return "®"
+        "iexcl" -> return "¡"
+        "cent" -> return "¢"
+        "pound" -> return "£"
+        "curren" -> return "¤"
+        "yen" -> return "¥"
+        "brvbar" -> return "¦"
+        "sect" -> return "§"
+        "uml" -> return "¨"
+        "ordf" -> return "ª"
+        "laquo" -> return "«"
+        "not" -> return "¬"
+        "shy" -> return "­"
+        "macr" -> return "¯"
+        "deg" -> return "°"
+        "plusmn" -> return "±"
+        "sup2" -> return "²"
+        "sup3" -> return "³"
+        "acute" -> return "´"
+        "micro" -> return "µ"
+        "para" -> return "¶"
+        "middot" -> return "·"
+        "cedil" -> return "¸"
+        "sup1" -> return "¹"
+        "ordm" -> return "º"
+        "raquo" -> return "»"
+        "frac14" -> return "¼"
+        "frac12" -> return "½"
+        "frac34" -> return "¾"
+        "iquest" -> return "¿"
+        "times" -> return "×"
+        "divide" -> return "÷"
+        "szlig" -> return "ß"
+        "aacute" -> return "á"
+        "eacute" -> return "é"
+        "iacute" -> return "í"
+        "oacute" -> return "ó"
+        "uacute" -> return "ú"
+        "ntilde" -> return "ñ"
+        "uuml" -> return "ü"
+        else -> {}
+    }
+    if !has_semi { return "" }
+    if name == {
+        "apos" -> "'"
+        "trade" | "TRADE" -> "™"
+        "mdash" -> "—"
+        "ndash" -> "–"
+        "hellip" -> "…"
+        "lsquo" -> "‘"
+        "rsquo" -> "’"
+        "ldquo" -> "“"
+        "rdquo" -> "”"
+        "bull" -> "•"
+        "euro" -> "€"
+        "larr" -> "←"
+        "uarr" -> "↑"
+        "rarr" -> "→"
+        "darr" -> "↓"
+        "harr" -> "↔"
+        "ensp" -> " "
+        "emsp" -> " "
+        "thinsp" -> " "
+        "minus" -> "−"
+        "infin" -> "∞"
+        "ne" -> "≠"
+        "le" -> "≤"
+        "ge" -> "≥"
+        "Tab" -> "\t"
+        "NewLine" -> "\n"
+        "colon" -> ":"
+        "semi" -> ";"
+        "equals" -> "="
+        "sol" -> "/"
+        "bsol" -> "\\"
+        "lpar" -> "("
+        "rpar" -> ")"
+        "lsqb" -> "["
+        "rsqb" -> "]"
+        "lcub" -> "{{"
+        "rcub" -> "}}"
+        "num" -> "#"
+        "commat" -> "@"
+        "dollar" -> "$"
+        "percnt" -> "%"
+        "excl" -> "!"
+        "quest" -> "?"
+        "plus" -> "+"
+        "ast" -> "*"
+        "comma" -> ","
+        "period" -> "."
+        "lowbar" -> "_"
+        "grave" -> "`"
+        "Hat" -> "^"
+        "verbar" -> "|"
+        else -> ""
+    }
+}
+
+priv HTMLCharRefResult: struct {
+    decoded: String,
+    consumed: Int,
+}
+
+priv html_decode_char_ref: fn(raw: [U8], amp_pos: Int, in_attr: Bool) -> HTMLCharRefResult {
+    n: raw.len()
+    if amp_pos + 1 >= n { return HTMLCharRefResult{decoded: "&", consumed: 1} }
+    next_b: Int{raw[amp_pos + 1]}
+    if next_b == 35 {
+        // Numeric character reference
+        ^p: amp_pos + 2
+        if p >= n { return HTMLCharRefResult{decoded: "&", consumed: 1} }
+        ^hex_mode: false
+        b2: Int{raw[p]}
+        if b2 == 120 || b2 == 88 {
+            hex_mode = true
+            p += 1
+        }
+        digits_start: p
+        ^code: 0
+        loop p < n {
+            d_opt: if hex_mode { hex_val(raw[p]) } else { decimal_val(raw[p]) }
+            d: d_opt ?? break
+            if code <= 1114111 {
+                base: if hex_mode { 16 } else { 10 }
+                if code > (1114111 - d) /% base { code = 1114112 } else { code = code * base + d }
+            }
+            p += 1
+        }
+        if p == digits_start { return HTMLCharRefResult{decoded: "&", consumed: 1} }
+        if p < n && (Int{raw[p]}) == 59 { p += 1 }
+        return HTMLCharRefResult{decoded: html_char_ref_numeric(code), consumed: p - amp_pos}
+    }
+    if !html_is_ascii_alpha(next_b) { return HTMLCharRefResult{decoded: "&", consumed: 1} }
+    // Named character reference: collect ASCII alphanumerics up to 16 chars
+    ^p: amp_pos + 1
+    ^limit: amp_pos + 17
+    if limit > n { limit = n }
+    loop p < limit && html_is_ascii_alnum(Int{raw[p]}) { p += 1 }
+    has_semi: p < n && (Int{raw[p]}) == 59
+    if has_semi {
+        cand: String.from_bytes(slice_b(raw, amp_pos + 1, p)) !! ""
+        dec: html_named_entity(cand, true)
+        if dec != "" {
+            return HTMLCharRefResult{decoded: dec, consumed: (p + 1) - amp_pos}
+        }
+    }
+    // Try longest legacy prefix without semicolon
+    ^end_p: p
+    loop end_p > amp_pos + 1 {
+        cand: String.from_bytes(slice_b(raw, amp_pos + 1, end_p)) !! ""
+        dec: html_named_entity(cand, false)
+        if dec != "" {
+            if in_attr && end_p < n {
+                after: Int{raw[end_p]}
+                if after == 61 || html_is_ascii_alnum(after) {
+                    return HTMLCharRefResult{decoded: "&", consumed: 1}
+                }
+            }
+            return HTMLCharRefResult{decoded: dec, consumed: end_p - amp_pos}
+        }
+        end_p -= 1
+    }
+    HTMLCharRefResult{decoded: "&", consumed: 1}
+}
+
+priv HTMLParser: struct {
+    raw: [U8],
+    pos: Int,
+    limits: HTMLLimits,
+    expansion_bytes: Int,
+    tok_mode: HTMLTokMode,
+    last_start_tag: String,
+    mode: HTMLMode,
+    orig_mode: HTMLMode,
+    template_modes: [HTMLMode],
+    nodes: [HTMLArenaNode],
+    doc_id: Int,
+    open_elements: [Int],
+    active_fmt: [HTMLFmtEntry],
+    head_id: Int,
+    form_id: Int,
+    frameset_ok: Bool,
+    foster_parenting: Bool,
+    pending_table_chars: String,
+    ignore_next_lf: Bool,
+
+    priv limit_err: fn(self, offset: Int, reason: String) -> HTMLError {
+        loc: html_line_col_at(self.raw, offset)
+        HTMLError{
+            kind: .Limit,
+            offset: offset,
+            line: loc.line,
+            column: loc.column,
+            reason: reason.copy(),
+        }
+    }
+
+    priv charge_expansion: fn(^self, extra: Int, offset: Int) HTMLError! {
+        if extra <= 0 { return }
+        if extra > self.limits.max_expansion_bytes - self.expansion_bytes {
+            return Err(self.limit_err(offset, "expanded content exceeds max_expansion_bytes ({self.limits.max_expansion_bytes})"))
+        }
+        self.expansion_bytes += extra
+    }
+
+    priv check_name_len: fn(self, byte_len: Int, offset: Int) HTMLError! {
+        if byte_len > self.limits.max_name_bytes {
+            return Err(self.limit_err(offset, "name exceeds max_name_bytes ({self.limits.max_name_bytes})"))
+        }
+    }
+
+    priv alloc_node: fn(^self, node: HTMLArenaNode, offset: Int) -> Int HTMLError! {
+        if self.nodes.len() > self.limits.max_nodes + 64 {
+            return Err(self.limit_err(offset, "document exceeds max_nodes ({self.limits.max_nodes})"))
+        }
+        id: self.nodes.len()
+        self.nodes.push(node.copy())
+        Ok(id)
+    }
+
+    priv current_node: fn(self) -> Int {
+        if self.open_elements.len() == 0 { return self.doc_id }
+        self.open_elements[self.open_elements.len() - 1]
+    }
+
+    priv current_ns: fn(self) -> String {
+        if self.open_elements.len() == 0 { return HTML_NS_HTML }
+        self.nodes[self.current_node()].namespace.copy()
+    }
+
+    priv in_foreign_content: fn(self) -> Bool {
+        if self.open_elements.len() == 0 { return false }
+        self.nodes[self.current_node()].namespace != HTML_NS_HTML
+    }
+
+    priv peek_at: fn(self, idx: Int) -> Int {
+        if idx < 0 || idx >= self.raw.len() { return -1 }
+        Int{self.raw[idx]}
+    }
+
+    priv match_ci_at: fn(self, idx: Int, expected_lower: String) -> Bool {
+        eb: expected_lower.bytes()
+        if idx + eb.len() > self.raw.len() { return false }
+        loop i in 0..<eb.len() {
+            ^b: Int{self.raw[idx + i]}
+            if b >= 65 && b <= 90 { b += 32 }
+            if b != (Int{eb[i]}) { return false }
+        }
+        true
+    }
+
+    priv push_utf8_char: fn(self, out: ^[U8], ch: String) {
+        loop byte in ch.bytes() { out.push(byte) }
+    }
+
+    priv read_next_token: fn(^self) -> HTMLToken HTMLError! {
+        if self.pos >= self.raw.len() { return Ok(html_tok_empty(.EOF)) }
+        if self.tok_mode == {
+            .Data -> Ok(self.scan_data_token()!)
+            .RCDATA -> Ok(self.scan_raw_like_token(true)!)
+            .RAWTEXT -> Ok(self.scan_raw_like_token(false)!)
+            .ScriptData -> Ok(self.scan_script_token()!)
+            .Plaintext -> Ok(self.scan_plaintext_token()!)
+        }
+    }
+
+    priv scan_plaintext_token: fn(^self) -> HTMLToken HTMLError! {
+        start: self.pos
+        ^out: [U8]{}
+        loop self.pos < self.raw.len() {
+            b: Int{self.raw[self.pos]}
+            self.pos += 1
+            if b == 13 {
+                out.push(U8{10})
+                if self.pos < self.raw.len() && (Int{self.raw[self.pos]}) == 10 { self.pos += 1 }
+            } else if b == 0 {
+                self.push_utf8_char(^out, scalar(65533))
+            } else {
+                out.push(U8{b})
+            }
+        }
+        ^tok: html_tok_empty(.Characters)
+        tok.data = String.from_bytes(out) !! ""
+        self.charge_expansion(tok.data.bytes().len(), start)!
+        Ok(tok)
+    }
+
+    priv scan_data_token: fn(^self) -> HTMLToken HTMLError! {
+        start: self.pos
+        b0: Int{self.raw[self.pos]}
+        if b0 == 60 {
+            if self.pos + 1 < self.raw.len() {
+                b1: Int{self.raw[self.pos + 1]}
+                if b1 == 33 { return Ok(html_scan_markup_decl(^self)!) }
+                if b1 == 47 { return Ok(html_scan_end_tag(^self)!) }
+                if b1 == 63 { return Ok(html_scan_bogus_comment(^self, self.pos + 1)!) }
+                if html_is_ascii_alpha(b1) { return Ok(html_scan_start_tag(^self)!) }
+            }
+        }
+        // Scan a run of character data until `<` (when it starts markup) or EOF
+        ^out: [U8]{}
+        loop self.pos < self.raw.len() {
+            b: Int{self.raw[self.pos]}
+            if b == 60 && self.pos > start {
+                if self.pos + 1 < self.raw.len() {
+                    nb: Int{self.raw[self.pos + 1]}
+                    if nb == 33 || nb == 47 || nb == 63 || html_is_ascii_alpha(nb) { break }
+                }
+            }
+            if b == 38 {
+                res: html_decode_char_ref(self.raw, self.pos, false)
+                self.push_utf8_char(^out, res.decoded)
+                self.pos += res.consumed
+                skip
+            }
+            self.pos += 1
+            if b == 13 {
+                out.push(U8{10})
+                if self.pos < self.raw.len() && (Int{self.raw[self.pos]}) == 10 { self.pos += 1 }
+            } else {
+                out.push(U8{b})
+            }
+            if out.len() > self.limits.max_expansion_bytes {
+                return Err(self.limit_err(self.pos, "expanded content exceeds max_expansion_bytes ({self.limits.max_expansion_bytes})"))
+            }
+        }
+        ^tok: html_tok_empty(.Characters)
+        tok.data = String.from_bytes(out) !! ""
+        Ok(tok)
+    }
+
+    priv is_matching_close_tag_at: fn(self, idx: Int) -> Bool {
+        if idx + 2 >= self.raw.len() { return false }
+        if (Int{self.raw[idx]}) != 60 || (Int{self.raw[idx + 1]}) != 47 { return false }
+        if self.last_start_tag == "" { return false }
+        name_len: self.last_start_tag.bytes().len()
+        if !self.match_ci_at(idx + 2, self.last_start_tag) { return false }
+        after_idx: idx + 2 + name_len
+        if after_idx >= self.raw.len() { return false }
+        ab: Int{self.raw[after_idx]}
+        html_is_ascii_ws(ab) || ab == 47 || ab == 62
+    }
+
+    priv scan_raw_like_token: fn(^self, decode_entities: Bool) -> HTMLToken HTMLError! {
+        if self.is_matching_close_tag_at(self.pos) {
+            self.tok_mode = .Data
+            return Ok(html_scan_end_tag(^self)!)
+        }
+        start: self.pos
+        ^out: [U8]{}
+        loop self.pos < self.raw.len() {
+            if self.pos > start && self.is_matching_close_tag_at(self.pos) { break }
+            b: Int{self.raw[self.pos]}
+            if decode_entities && b == 38 {
+                res: html_decode_char_ref(self.raw, self.pos, false)
+                self.push_utf8_char(^out, res.decoded)
+                self.pos += res.consumed
+                skip
+            }
+            self.pos += 1
+            if b == 13 {
+                out.push(U8{10})
+                if self.pos < self.raw.len() && (Int{self.raw[self.pos]}) == 10 { self.pos += 1 }
+            } else if b == 0 {
+                self.push_utf8_char(^out, scalar(65533))
+            } else {
+                out.push(U8{b})
+            }
+            if out.len() > self.limits.max_expansion_bytes {
+                return Err(self.limit_err(self.pos, "expanded content exceeds max_expansion_bytes ({self.limits.max_expansion_bytes})"))
+            }
+        }
+        ^tok: html_tok_empty(.Characters)
+        tok.data = String.from_bytes(out) !! ""
+        Ok(tok)
+    }
+
+    priv scan_script_token: fn(^self) -> HTMLToken HTMLError! {
+        if self.is_matching_close_tag_at(self.pos) {
+            self.tok_mode = .Data
+            return Ok(html_scan_end_tag(^self)!)
+        }
+        start: self.pos
+        ^out: [U8]{}
+        ^escaped: false
+        ^double_escaped: false
+        loop self.pos < self.raw.len() {
+            if !double_escaped && self.pos > start && self.is_matching_close_tag_at(self.pos) { break }
+            if !escaped && self.match_ci_at(self.pos, "<!--") {
+                escaped = true
+                loop k in 0..<4 {
+                    out.push(self.raw[self.pos])
+                    self.pos += 1
+                }
+                skip
+            }
+            if escaped && self.match_ci_at(self.pos, "-->") {
+                escaped = false
+                double_escaped = false
+                loop k in 0..<3 {
+                    out.push(self.raw[self.pos])
+                    self.pos += 1
+                }
+                skip
+            }
+            if escaped && !double_escaped && self.match_ci_at(self.pos, "<script") {
+                after: self.peek_at(self.pos + 7)
+                if html_is_ascii_ws(after) || after == 47 || after == 62 { double_escaped = true }
+            } else if double_escaped && self.match_ci_at(self.pos, "</script") {
+                after: self.peek_at(self.pos + 8)
+                if html_is_ascii_ws(after) || after == 47 || after == 62 { double_escaped = false }
+            }
+            b: Int{self.raw[self.pos]}
+            self.pos += 1
+            if b == 13 {
+                out.push(U8{10})
+                if self.pos < self.raw.len() && (Int{self.raw[self.pos]}) == 10 { self.pos += 1 }
+            } else if b == 0 {
+                self.push_utf8_char(^out, scalar(65533))
+            } else {
+                out.push(U8{b})
+            }
+            if out.len() > self.limits.max_expansion_bytes {
+                return Err(self.limit_err(self.pos, "expanded content exceeds max_expansion_bytes ({self.limits.max_expansion_bytes})"))
+            }
+        }
+        ^tok: html_tok_empty(.Characters)
+        tok.data = String.from_bytes(out) !! ""
+        Ok(tok)
+    }
+
+    priv run: fn(^self) HTMLError! {
+        html_parser_run(^self)!
+    }
+
+    priv to_dyn: fn(self) -> Dyn HTMLError! {
+        Ok(html_parser_to_dyn(self)!)
+    }
+}
+
+priv html_parser_new: fn(raw: [U8], limits: HTMLLimits) -> HTMLParser {
+    doc_node: HTMLArenaNode{
+        kind: .Document,
+        name: "",
+        namespace: "",
+        data: "",
+        public_id: None,
+        system_id: None,
+        quirks: "no-quirks",
+        attrs: [HTMLAttr]{},
+        children: [Int]{},
+        parent: -1,
+        template_content: -1,
+    }
+    HTMLParser{
+        raw: raw.copy(),
+        pos: 0,
+        limits: limits,
+        expansion_bytes: 0,
+        tok_mode: .Data,
+        last_start_tag: "",
+        mode: .Initial,
+        orig_mode: .Initial,
+        template_modes: [HTMLMode]{},
+        nodes: [HTMLArenaNode]{doc_node},
+        doc_id: 0,
+        open_elements: [Int]{},
+        active_fmt: [HTMLFmtEntry]{},
+        head_id: -1,
+        form_id: -1,
+        frameset_ok: true,
+        foster_parenting: false,
+        pending_table_chars: "",
+        ignore_next_lf: false,
+    }
+}
+
+priv html_scan_bogus_comment: fn(p: ^HTMLParser, content_start: Int) -> HTMLToken HTMLError! {
+    p.pos = content_start
+    ^out: [U8]{}
+    loop p.pos < p.raw.len() {
+        b: Int{p.raw[p.pos]}
+        p.pos += 1
+        if b == 62 { break }
+        if b == 13 {
+            out.push(U8{10})
+            if p.pos < p.raw.len() && (Int{p.raw[p.pos]}) == 10 { p.pos += 1 }
+        } else if b == 0 {
+            p.push_utf8_char(^out, scalar(65533))
+        } else {
+            out.push(U8{b})
+        }
+    }
+    ^tok: html_tok_empty(.Comment)
+    tok.data = String.from_bytes(out) !! ""
+    Ok(tok)
+}
+
+priv html_scan_markup_decl: fn(p: ^HTMLParser) -> HTMLToken HTMLError! {
+    if p.match_ci_at(p.pos + 2, "--") {
+        return Ok(html_scan_comment(^p)!)
+    }
+    if p.match_ci_at(p.pos + 2, "doctype") {
+        return Ok(html_scan_doctype(^p)!)
+    }
+    if p.match_ci_at(p.pos + 2, "[cdata[") && p.in_foreign_content() {
+        return Ok(html_scan_cdata(^p)!)
+    }
+    Ok(html_scan_bogus_comment(^p, p.pos + 2)!)
+}
+
+priv html_scan_comment: fn(p: ^HTMLParser) -> HTMLToken HTMLError! {
+    p.pos += 4
+    // Abrupt closing: `<!-->` or `<!--->`
+    if p.peek_at(p.pos) == 62 {
+        p.pos += 1
+        return Ok(html_tok_empty(.Comment))
+    }
+    if p.peek_at(p.pos) == 45 && p.peek_at(p.pos + 1) == 62 {
+        p.pos += 2
+        return Ok(html_tok_empty(.Comment))
+    }
+    ^out: [U8]{}
+    loop p.pos < p.raw.len() {
+        b: Int{p.raw[p.pos]}
+        if b == 45 && p.peek_at(p.pos + 1) == 45 {
+            if p.peek_at(p.pos + 2) == 62 {
+                p.pos += 3
+                break
+            }
+            if p.peek_at(p.pos + 2) == 33 && p.peek_at(p.pos + 3) == 62 {
+                p.pos += 4
+                break
+            }
+        }
+        p.pos += 1
+        if b == 13 {
+            out.push(U8{10})
+            if p.pos < p.raw.len() && (Int{p.raw[p.pos]}) == 10 { p.pos += 1 }
+        } else if b == 0 {
+            p.push_utf8_char(^out, scalar(65533))
+        } else {
+            out.push(U8{b})
+        }
+        if out.len() > p.limits.max_expansion_bytes {
+            return Err(p.limit_err(p.pos, "expanded content exceeds max_expansion_bytes ({p.limits.max_expansion_bytes})"))
+        }
+    }
+    ^tok: html_tok_empty(.Comment)
+    tok.data = String.from_bytes(out) !! ""
+    Ok(tok)
+}
+
+priv html_scan_cdata: fn(p: ^HTMLParser) -> HTMLToken HTMLError! {
+    p.pos += 9
+    ^out: [U8]{}
+    loop p.pos < p.raw.len() {
+        if (Int{p.raw[p.pos]}) == 93 && p.peek_at(p.pos + 1) == 93 && p.peek_at(p.pos + 2) == 62 {
+            p.pos += 3
+            break
+        }
+        b: Int{p.raw[p.pos]}
+        p.pos += 1
+        if b == 13 {
+            out.push(U8{10})
+            if p.pos < p.raw.len() && (Int{p.raw[p.pos]}) == 10 { p.pos += 1 }
+        } else {
+            out.push(U8{b})
+        }
+        if out.len() > p.limits.max_expansion_bytes {
+            return Err(p.limit_err(p.pos, "expanded content exceeds max_expansion_bytes ({p.limits.max_expansion_bytes})"))
+        }
+    }
+    ^tok: html_tok_empty(.Characters)
+    tok.data = String.from_bytes(out) !! ""
+    Ok(tok)
+}
+
+priv html_skip_ws: fn(p: ^HTMLParser) {
+    loop p.pos < p.raw.len() && html_is_ascii_ws(Int{p.raw[p.pos]}) { p.pos += 1 }
+}
+
+priv html_scan_doctype_quoted: fn(p: ^HTMLParser) -> String? {
+    if p.pos >= p.raw.len() { return None }
+    q: Int{p.raw[p.pos]}
+    if q != 34 && q != 39 { return None }
+    p.pos += 1
+    ^out: [U8]{}
+    loop p.pos < p.raw.len() {
+        b: Int{p.raw[p.pos]}
+        p.pos += 1
+        if b == q { return Val(String.from_bytes(out) !! "") }
+        if b == 62 {
+            p.pos -= 1
+            return Val(String.from_bytes(out) !! "")
+        }
+        if b == 0 {
+            p.push_utf8_char(^out, scalar(65533))
+        } else {
+            out.push(U8{b})
+        }
+    }
+    Val(String.from_bytes(out) !! "")
+}
+
+priv html_scan_doctype: fn(p: ^HTMLParser) -> HTMLToken HTMLError! {
+    start: p.pos
+    p.pos += 9
+    ^tok: html_tok_empty(.Doctype)
+    html_skip_ws(^p)
+    if p.pos >= p.raw.len() || (Int{p.raw[p.pos]}) == 62 {
+        tok.force_quirks = true
+        if p.pos < p.raw.len() { p.pos += 1 }
+        return Ok(tok)
+    }
+    // Name
+    ^name_bytes: [U8]{}
+    loop p.pos < p.raw.len() {
+        b: Int{p.raw[p.pos]}
+        if html_is_ascii_ws(b) || b == 62 { break }
+        p.pos += 1
+        if b >= 65 && b <= 90 { name_bytes.push(U8{b + 32}) } else if b == 0 { p.push_utf8_char(^name_bytes, scalar(65533)) } else { name_bytes.push(U8{b}) }
+        p.check_name_len(name_bytes.len(), start)!
+    }
+    tok.name = String.from_bytes(name_bytes) !! ""
+    html_skip_ws(^p)
+    if p.pos < p.raw.len() && (Int{p.raw[p.pos]}) != 62 {
+        if p.match_ci_at(p.pos, "public") {
+            p.pos += 6
+            html_skip_ws(^p)
+            pub_opt: html_scan_doctype_quoted(^p)
+            if pub_opt == .Val(pub_id) {
+                tok.public_id = Val(pub_id)
+                html_skip_ws(^p)
+                sys_opt: html_scan_doctype_quoted(^p)
+                if sys_opt == .Val(sys_id) { tok.system_id = Val(sys_id) }
+            } else {
+                tok.force_quirks = true
+            }
+        } else if p.match_ci_at(p.pos, "system") {
+            p.pos += 6
+            html_skip_ws(^p)
+            sys_opt: html_scan_doctype_quoted(^p)
+            if sys_opt == .Val(sys_id) {
+                tok.system_id = Val(sys_id)
+            } else {
+                tok.force_quirks = true
+            }
+        } else {
+            tok.force_quirks = true
+        }
+    }
+    loop p.pos < p.raw.len() {
+        b: Int{p.raw[p.pos]}
+        p.pos += 1
+        if b == 62 { break }
+    }
+    Ok(tok)
+}
+
+priv html_scan_tag_attrs: fn(p: ^HTMLParser, tok: ^HTMLToken, track_attrs: Bool) HTMLError! {
+    loop p.pos < p.raw.len() {
+        html_skip_ws(^p)
+        if p.pos >= p.raw.len() { return }
+        b: Int{p.raw[p.pos]}
+        if b == 62 {
+            p.pos += 1
+            return
+        }
+        if b == 47 {
+            p.pos += 1
+            if p.peek_at(p.pos) == 62 {
+                tok.self_closing = true
+                p.pos += 1
+                return
+            }
+            skip
+        }
+        // Attribute name
+        attr_start: p.pos
+        ^aname: [U8]{}
+        loop p.pos < p.raw.len() {
+            ab: Int{p.raw[p.pos]}
+            if html_is_ascii_ws(ab) || ab == 47 || ab == 62 || ab == 61 { break }
+            p.pos += 1
+            if ab >= 65 && ab <= 90 { aname.push(U8{ab + 32}) } else if ab == 0 { p.push_utf8_char(^aname, scalar(65533)) } else { aname.push(U8{ab}) }
+            p.check_name_len(aname.len(), attr_start)!
+        }
+        name_str: String.from_bytes(aname) !! ""
+        html_skip_ws(^p)
+        ^val_str: ""
+        if p.peek_at(p.pos) == 61 {
+            p.pos += 1
+            html_skip_ws(^p)
+            if p.pos < p.raw.len() {
+                vb: Int{p.raw[p.pos]}
+                if vb == 34 || vb == 39 {
+                    q: vb
+                    p.pos += 1
+                    ^vbytes: [U8]{}
+                    loop p.pos < p.raw.len() {
+                        cb: Int{p.raw[p.pos]}
+                        if cb == q {
+                            p.pos += 1
+                            break
+                        }
+                        if cb == 38 {
+                            res: html_decode_char_ref(p.raw, p.pos, true)
+                            p.push_utf8_char(^vbytes, res.decoded)
+                            p.pos += res.consumed
+                            skip
+                        }
+                        p.pos += 1
+                        if cb == 13 {
+                            vbytes.push(U8{10})
+                            if p.pos < p.raw.len() && (Int{p.raw[p.pos]}) == 10 { p.pos += 1 }
+                        } else if cb == 0 {
+                            p.push_utf8_char(^vbytes, scalar(65533))
+                        } else {
+                            vbytes.push(U8{cb})
+                        }
+                        if vbytes.len() > p.limits.max_expansion_bytes {
+                            return Err(p.limit_err(p.pos, "expanded content exceeds max_expansion_bytes ({p.limits.max_expansion_bytes})"))
+                        }
+                    }
+                    val_str = String.from_bytes(vbytes) !! ""
+                } else {
+                    ^vbytes: [U8]{}
+                    loop p.pos < p.raw.len() {
+                        cb: Int{p.raw[p.pos]}
+                        if html_is_ascii_ws(cb) || cb == 62 { break }
+                        if cb == 38 {
+                            res: html_decode_char_ref(p.raw, p.pos, true)
+                            p.push_utf8_char(^vbytes, res.decoded)
+                            p.pos += res.consumed
+                            skip
+                        }
+                        p.pos += 1
+                        if cb == 0 {
+                            p.push_utf8_char(^vbytes, scalar(65533))
+                        } else {
+                            vbytes.push(U8{cb})
+                        }
+                        if vbytes.len() > p.limits.max_expansion_bytes {
+                            return Err(p.limit_err(p.pos, "expanded content exceeds max_expansion_bytes ({p.limits.max_expansion_bytes})"))
+                        }
+                    }
+                    val_str = String.from_bytes(vbytes) !! ""
+                }
+            }
+        }
+        if track_attrs && name_str != "" {
+            ^dup: false
+            loop existing in tok.attrs {
+                if existing.name == name_str {
+                    dup = true
+                    break
+                }
+            }
+            if !dup {
+                if tok.attrs.len() >= p.limits.max_attributes_per_element {
+                    return Err(p.limit_err(attr_start, "element exceeds max_attributes_per_element ({p.limits.max_attributes_per_element})"))
+                }
+                tok.attrs.push(HTMLAttr{name: name_str, namespace: None, value: val_str})
+            }
+        }
+    }
+}
+
+priv html_scan_start_tag: fn(p: ^HTMLParser) -> HTMLToken HTMLError! {
+    start: p.pos
+    p.pos += 1
+    ^name_bytes: [U8]{}
+    loop p.pos < p.raw.len() {
+        b: Int{p.raw[p.pos]}
+        if html_is_ascii_ws(b) || b == 47 || b == 62 { break }
+        p.pos += 1
+        if b >= 65 && b <= 90 { name_bytes.push(U8{b + 32}) } else if b == 0 { p.push_utf8_char(^name_bytes, scalar(65533)) } else { name_bytes.push(U8{b}) }
+        p.check_name_len(name_bytes.len(), start)!
+    }
+    ^tok: html_tok_empty(.StartTag)
+    tok.name = String.from_bytes(name_bytes) !! ""
+    html_scan_tag_attrs(^p, ^tok, true)!
+    Ok(tok)
+}
+
+priv html_scan_end_tag: fn(p: ^HTMLParser) -> HTMLToken HTMLError! {
+    start: p.pos
+    p.pos += 2
+    if p.pos >= p.raw.len() {
+        ^ct: html_tok_empty(.Characters)
+        ct.data = "</"
+        return Ok(ct)
+    }
+    b0: Int{p.raw[p.pos]}
+    if b0 == 62 {
+        p.pos += 1
+        return Ok(html_tok_empty(.Comment))
+    }
+    if !html_is_ascii_alpha(b0) {
+        return Ok(html_scan_bogus_comment(^p, p.pos)!)
+    }
+    ^name_bytes: [U8]{}
+    loop p.pos < p.raw.len() {
+        b: Int{p.raw[p.pos]}
+        if html_is_ascii_ws(b) || b == 47 || b == 62 { break }
+        p.pos += 1
+        if b >= 65 && b <= 90 { name_bytes.push(U8{b + 32}) } else if b == 0 { p.push_utf8_char(^name_bytes, scalar(65533)) } else { name_bytes.push(U8{b}) }
+        p.check_name_len(name_bytes.len(), start)!
+    }
+    ^tok: html_tok_empty(.EndTag)
+    tok.name = String.from_bytes(name_bytes) !! ""
+    html_scan_tag_attrs(^p, ^tok, false)!
+    Ok(tok)
+}
+
+priv HTMLInsertLoc: struct {
+    parent_id: Int,
+    before_idx: Int,
+}
+
+priv html_is_scope_boundary: fn(ns: String, name: String) -> Bool {
+    if ns == HTML_NS_HTML {
+        return if name == {
+            "applet" | "caption" | "html" | "table" | "td" | "th" | "marquee" | "object" | "template" -> true
+            else -> false
+        }
+    }
+    if ns == HTML_NS_MATHML {
+        return if name == {
+            "mi" | "mo" | "mn" | "ms" | "mtext" | "annotation-xml" -> true
+            else -> false
+        }
+    }
+    if ns == HTML_NS_SVG {
+        return if name == {
+            "foreignObject" | "desc" | "title" -> true
+            else -> false
+        }
+    }
+    false
+}
+
+priv html_is_special: fn(ns: String, name: String) -> Bool {
+    if ns == HTML_NS_MATHML {
+        return if name == {
+            "mi" | "mo" | "mn" | "ms" | "mtext" | "annotation-xml" -> true
+            else -> false
+        }
+    }
+    if ns == HTML_NS_SVG {
+        return if name == {
+            "foreignObject" | "desc" | "title" -> true
+            else -> false
+        }
+    }
+    if ns != HTML_NS_HTML { return false }
+    if name == {
+        "address" | "applet" | "area" | "article" | "aside" | "base" | "basefont" | "bgsound" | "blockquote" | "body" | "br" | "button" | "caption" | "center" | "col" | "colgroup" | "dd" | "details" | "dir" | "div" | "dl" | "dt" | "embed" | "fieldset" | "figcaption" | "figure" | "footer" | "form" | "frame" | "frameset" | "h1" | "h2" | "h3" | "h4" | "h5" | "h6" | "head" | "header" | "hgroup" | "hr" | "html" | "iframe" | "img" | "input" | "keygen" | "li" | "link" | "listing" | "main" | "marquee" | "menu" | "meta" | "nav" | "noembed" | "noframes" | "noscript" | "object" | "ol" | "p" | "param" | "plaintext" | "pre" | "script" | "search" | "section" | "select" | "source" | "style" | "summary" | "table" | "tbody" | "td" | "template" | "textarea" | "tfoot" | "th" | "thead" | "title" | "tr" | "track" | "ul" | "wbr" | "xmp" -> true
+        else -> false
+    }
+}
+
+priv html_is_formatting: fn(name: String) -> Bool {
+    if name == {
+        "a" | "b" | "big" | "code" | "em" | "font" | "i" | "nobr" | "s" | "small" | "strike" | "strong" | "tt" | "u" -> true
+        else -> false
+    }
+}
+
+priv html_in_scope_kind: fn(p: HTMLParser, target: String, kind: Int) -> Bool {
+    // kind: 0=default, 1=list_item, 2=button, 3=table, 4=select
+    ^i: p.open_elements.len() - 1
+    loop i >= 0 {
+        node: p.nodes[p.open_elements[i]]
+        if node.namespace == HTML_NS_HTML && node.name == target { return true }
+        if kind == 3 {
+            if node.namespace == HTML_NS_HTML && (node.name == "html" || node.name == "table" || node.name == "template") {
+                return false
+            }
+        } else if kind == 4 {
+            if !(node.namespace == HTML_NS_HTML && (node.name == "optgroup" || node.name == "option")) {
+                return false
+            }
+        } else {
+            if html_is_scope_boundary(node.namespace, node.name) { return false }
+            if kind == 1 && node.namespace == HTML_NS_HTML && (node.name == "ol" || node.name == "ul") { return false }
+            if kind == 2 && node.namespace == HTML_NS_HTML && node.name == "button" { return false }
+        }
+        i -= 1
+    }
+    false
+}
+
+priv html_has_heading_in_scope: fn(p: HTMLParser) -> Bool {
+    ^i: p.open_elements.len() - 1
+    loop i >= 0 {
+        node: p.nodes[p.open_elements[i]]
+        if node.namespace == HTML_NS_HTML {
+            if node.name == "h1" || node.name == "h2" || node.name == "h3" || node.name == "h4" || node.name == "h5" || node.name == "h6" {
+                return true
+            }
+        }
+        if html_is_scope_boundary(node.namespace, node.name) { return false }
+        i -= 1
+    }
+    false
+}
+
+priv html_has_open_element: fn(p: HTMLParser, name: String) -> Bool {
+    loop id in p.open_elements {
+        if p.nodes[id].namespace == HTML_NS_HTML && p.nodes[id].name == name { return true }
+    }
+    false
+}
+
+priv html_child_index_of: fn(p: HTMLParser, parent_id: Int, child_id: Int) -> Int {
+    kids: p.nodes[parent_id].children
+    loop i in 0..<kids.len() {
+        if kids[i] == child_id { return i }
+    }
+    -1
+}
+
+priv html_detach_node: fn(p: ^HTMLParser, node_id: Int) {
+    old_parent: p.nodes[node_id].parent
+    if old_parent < 0 { return }
+    idx: html_child_index_of(p, old_parent, node_id)
+    if idx >= 0 {
+        ^kids: p.nodes[old_parent].children.copy()
+        html_int_list_remove(^kids, idx)
+        p.nodes[old_parent].children = kids
+    }
+    p.nodes[node_id].parent = -1
+}
+
+priv html_insert_node_at: fn(p: ^HTMLParser, loc: HTMLInsertLoc, node_id: Int) {
+    html_detach_node(^p, node_id)
+    p.nodes[node_id].parent = loc.parent_id
+    if loc.before_idx < 0 || loc.before_idx >= p.nodes[loc.parent_id].children.len() {
+        p.nodes[loc.parent_id].children.push(node_id)
+    } else {
+        ^kids: p.nodes[loc.parent_id].children.copy()
+        html_int_list_insert(^kids, loc.before_idx, node_id)
+        p.nodes[loc.parent_id].children = kids
+    }
+}
+
+priv html_insert_loc: fn(p: HTMLParser, override_target: Int) -> HTMLInsertLoc {
+    target: if override_target >= 0 { override_target } else { p.current_node() }
+    if p.foster_parenting && target >= 0 && p.nodes[target].namespace == HTML_NS_HTML {
+        tname: p.nodes[target].name
+        if tname == "table" || tname == "tbody" || tname == "tfoot" || tname == "thead" || tname == "tr" {
+            ^last_tmpl: -1
+            ^last_table: -1
+            ^last_table_stack_idx: -1
+            loop i in 0..<p.open_elements.len() {
+                nid: p.open_elements[i]
+                if p.nodes[nid].namespace == HTML_NS_HTML {
+                    if p.nodes[nid].name == "template" { last_tmpl = nid }
+                    if p.nodes[nid].name == "table" {
+                        last_table = nid
+                        last_table_stack_idx = i
+                    }
+                }
+            }
+            if last_tmpl >= 0 {
+                ^tmpl_after_table: last_table < 0
+                if !tmpl_after_table {
+                    loop i in 0..<p.open_elements.len() {
+                        if p.open_elements[i] == last_tmpl { tmpl_after_table = i > last_table_stack_idx }
+                    }
+                }
+                if tmpl_after_table {
+                    frag: p.nodes[last_tmpl].template_content
+                    return HTMLInsertLoc{parent_id: frag, before_idx: -1}
+                }
+            }
+            if last_table < 0 {
+                return HTMLInsertLoc{parent_id: p.open_elements[0], before_idx: -1}
+            }
+            table_parent: p.nodes[last_table].parent
+            if table_parent >= 0 {
+                before: html_child_index_of(p, table_parent, last_table)
+                return HTMLInsertLoc{parent_id: table_parent, before_idx: before}
+            }
+            if last_table_stack_idx > 0 {
+                prev_el: p.open_elements[last_table_stack_idx - 1]
+                if p.nodes[prev_el].namespace == HTML_NS_HTML && p.nodes[prev_el].name == "template" {
+                    return HTMLInsertLoc{parent_id: p.nodes[prev_el].template_content, before_idx: -1}
+                }
+                return HTMLInsertLoc{parent_id: prev_el, before_idx: -1}
+            }
+        }
+    }
+    if target >= 0 && p.nodes[target].kind == .Element && p.nodes[target].namespace == HTML_NS_HTML && p.nodes[target].name == "template" {
+        return HTMLInsertLoc{parent_id: p.nodes[target].template_content, before_idx: -1}
+    }
+    HTMLInsertLoc{parent_id: target, before_idx: -1}
+}
+
+priv html_insert_text: fn(p: ^HTMLParser, text: String) HTMLError! {
+    if text == "" { return }
+    loc: html_insert_loc(p, -1)
+    if loc.parent_id == p.doc_id { return }
+    p.charge_expansion(text.bytes().len(), p.pos)!
+    kids: p.nodes[loc.parent_id].children
+    prev_idx: if loc.before_idx < 0 { kids.len() - 1 } else { loc.before_idx - 1 }
+    if prev_idx >= 0 && prev_idx < kids.len() {
+        prev_id: kids[prev_idx]
+        if p.nodes[prev_id].kind == .Text {
+            p.nodes[prev_id].data = "{p.nodes[prev_id].data}{text}"
+            return
+        }
+    }
+    nid: p.alloc_node(HTMLArenaNode{
+        kind: .Text,
+        name: "",
+        namespace: "",
+        data: text.copy(),
+        public_id: None,
+        system_id: None,
+        quirks: "",
+        attrs: [HTMLAttr]{},
+        children: [Int]{},
+        parent: -1,
+        template_content: -1,
+    }, p.pos)!
+    html_insert_node_at(^p, loc, nid)
+}
+
+priv html_insert_comment: fn(p: ^HTMLParser, data: String, target_override: Int) HTMLError! {
+    p.charge_expansion(data.bytes().len(), p.pos)!
+    loc: if target_override >= 0 { HTMLInsertLoc{parent_id: target_override, before_idx: -1} } else { html_insert_loc(p, -1) }
+    nid: p.alloc_node(HTMLArenaNode{
+        kind: .Comment,
+        name: "",
+        namespace: "",
+        data: data.copy(),
+        public_id: None,
+        system_id: None,
+        quirks: "",
+        attrs: [HTMLAttr]{},
+        children: [Int]{},
+        parent: -1,
+        template_content: -1,
+    }, p.pos)!
+    html_insert_node_at(^p, loc, nid)
+}
+
+priv html_create_element: fn(p: ^HTMLParser, name: String, ns: String, attrs: [HTMLAttr]) -> Int HTMLError! {
+    p.charge_expansion(name.bytes().len(), p.pos)!
+    loop attr in attrs {
+        p.charge_expansion(attr.name.bytes().len() + attr.value.bytes().len(), p.pos)!
+    }
+    ^tmpl_frag: -1
+    if ns == HTML_NS_HTML && name == "template" {
+        tmpl_frag = p.alloc_node(HTMLArenaNode{
+            kind: .Fragment,
+            name: "",
+            namespace: "",
+            data: "",
+            public_id: None,
+            system_id: None,
+            quirks: "",
+            attrs: [HTMLAttr]{},
+            children: [Int]{},
+            parent: -1,
+            template_content: -1,
+        }, p.pos)!
+    }
+    Ok(p.alloc_node(HTMLArenaNode{
+        kind: .Element,
+        name: name.copy(),
+        namespace: ns.copy(),
+        data: "",
+        public_id: None,
+        system_id: None,
+        quirks: "",
+        attrs: attrs.copy(),
+        children: [Int]{},
+        parent: -1,
+        template_content: tmpl_frag,
+    }, p.pos)!)
+}
+
+priv html_insert_element: fn(p: ^HTMLParser, name: String, ns: String, attrs: [HTMLAttr]) -> Int HTMLError! {
+    loc: html_insert_loc(p, -1)
+    nid: html_create_element(^p, name, ns, attrs)!
+    html_insert_node_at(^p, loc, nid)
+    p.open_elements.push(nid)
+    Ok(nid)
+}
+
+priv html_insert_html_element: fn(p: ^HTMLParser, name: String, attrs: [HTMLAttr]) -> Int HTMLError! {
+    Ok(html_insert_element(^p, name, HTML_NS_HTML, attrs)!)
+}
+
+priv html_merge_attrs: fn(p: ^HTMLParser, node_id: Int, attrs: [HTMLAttr]) HTMLError! {
+    loop incoming in attrs {
+        ^found: false
+        loop existing in p.nodes[node_id].attrs {
+            if existing.name == incoming.name {
+                found = true
+                break
+            }
+        }
+        if !found {
+            if p.nodes[node_id].attrs.len() >= p.limits.max_attributes_per_element {
+                return Err(p.limit_err(p.pos, "element exceeds max_attributes_per_element ({p.limits.max_attributes_per_element})"))
+            }
+            p.charge_expansion(incoming.name.bytes().len() + incoming.value.bytes().len(), p.pos)!
+            p.nodes[node_id].attrs.push(incoming.copy())
+        }
+    }
+}
+
+priv html_gen_implied_end_tags: fn(p: ^HTMLParser, exclude: String) {
+    loop p.open_elements.len() > 0 {
+        node: p.nodes[p.current_node()]
+        if node.namespace != HTML_NS_HTML || node.name == exclude { break }
+        if node.name == "dd" || node.name == "dt" || node.name == "li" || node.name == "optgroup" || node.name == "option" || node.name == "p" || node.name == "rb" || node.name == "rp" || node.name == "rt" || node.name == "rtc" {
+            _: p.open_elements.pop()
+        } else {
+            break
+        }
+    }
+}
+
+priv html_gen_implied_end_tags_thoroughly: fn(p: ^HTMLParser) {
+    loop p.open_elements.len() > 0 {
+        node: p.nodes[p.current_node()]
+        if node.namespace != HTML_NS_HTML { break }
+        if node.name == "caption" || node.name == "colgroup" || node.name == "dd" || node.name == "dt" || node.name == "li" || node.name == "optgroup" || node.name == "option" || node.name == "p" || node.name == "rb" || node.name == "rp" || node.name == "rt" || node.name == "rtc" || node.name == "tbody" || node.name == "td" || node.name == "tfoot" || node.name == "th" || node.name == "thead" || node.name == "tr" {
+            _: p.open_elements.pop()
+        } else {
+            break
+        }
+    }
+}
+
+priv html_close_p_element: fn(p: ^HTMLParser) {
+    html_gen_implied_end_tags(^p, "p")
+    loop p.open_elements.len() > 0 {
+        nid: p.open_elements.pop() ?? break
+        if p.nodes[nid].namespace == HTML_NS_HTML && p.nodes[nid].name == "p" { break }
+    }
+}
+
+priv html_pop_until_html: fn(p: ^HTMLParser, target: String) {
+    loop p.open_elements.len() > 0 {
+        nid: p.open_elements.pop() ?? break
+        if p.nodes[nid].namespace == HTML_NS_HTML && p.nodes[nid].name == target { break }
+    }
+}
+
+priv html_attrs_equal: fn(a: [HTMLAttr], b: [HTMLAttr]) -> Bool {
+    if a.len() != b.len() { return false }
+    loop i in 0..<a.len() {
+        if a[i] != b[i] { return false }
+    }
+    true
+}
+
+priv html_fmt_remove_at: fn(list: ^[HTMLFmtEntry], idx: Int) {
+    ^out: [HTMLFmtEntry]{}
+    loop i in 0..<list.len() {
+        if i != idx { out.push(list[i].copy()) }
+    }
+    list = out
+}
+
+priv html_fmt_insert_at: fn(list: ^[HTMLFmtEntry], idx: Int, item: HTMLFmtEntry) {
+    ^out: [HTMLFmtEntry]{}
+    ^done: false
+    loop i in 0..<list.len() {
+        if i == idx {
+            out.push(item.copy())
+            done = true
+        }
+        out.push(list[i].copy())
+    }
+    if !done { out.push(item.copy()) }
+    list = out
+}
+
+priv html_push_active_marker: fn(p: ^HTMLParser) {
+    p.active_fmt.push(HTMLFmtEntry{is_marker: true, node_id: -1, tag_name: "", attrs: [HTMLAttr]{}})
+}
+
+priv html_push_active_fmt: fn(p: ^HTMLParser, node_id: Int, tag_name: String, attrs: [HTMLAttr]) {
+    // Noah's Ark clause: at most 3 identical entries since last marker
+    ^count: 0
+    ^earliest: -1
+    ^i: p.active_fmt.len() - 1
+    loop i >= 0 {
+        entry: p.active_fmt[i]
+        if entry.is_marker { break }
+        if entry.tag_name == tag_name && html_attrs_equal(entry.attrs, attrs) {
+            count += 1
+            earliest = i
+        }
+        i -= 1
+    }
+    if count >= 3 && earliest >= 0 {
+        ^af: p.active_fmt.copy()
+        html_fmt_remove_at(^af, earliest)
+        p.active_fmt = af
+    }
+    p.active_fmt.push(HTMLFmtEntry{is_marker: false, node_id: node_id, tag_name: tag_name.copy(), attrs: attrs.copy()})
+}
+
+priv html_clear_active_to_marker: fn(p: ^HTMLParser) {
+    loop p.active_fmt.len() > 0 {
+        entry: p.active_fmt.pop() ?? break
+        if entry.is_marker { break }
+    }
+}
+
+priv html_stack_index_of: fn(p: HTMLParser, node_id: Int) -> Int {
+    loop i in 0..<p.open_elements.len() {
+        if p.open_elements[i] == node_id { return i }
+    }
+    -1
+}
+
+priv html_fmt_index_of: fn(p: HTMLParser, node_id: Int) -> Int {
+    loop i in 0..<p.active_fmt.len() {
+        if !p.active_fmt[i].is_marker && p.active_fmt[i].node_id == node_id { return i }
+    }
+    -1
+}
+
+priv html_reconstruct_active_fmt: fn(p: ^HTMLParser) HTMLError! {
+    if p.active_fmt.len() == 0 { return }
+    last_idx: p.active_fmt.len() - 1
+    if p.active_fmt[last_idx].is_marker || html_stack_index_of(p, p.active_fmt[last_idx].node_id) >= 0 {
+        return
+    }
+    ^idx: last_idx
+    loop idx > 0 {
+        prev: p.active_fmt[idx - 1]
+        if prev.is_marker || html_stack_index_of(p, prev.node_id) >= 0 { break }
+        idx -= 1
+    }
+    loop idx < p.active_fmt.len() {
+        entry: p.active_fmt[idx].copy()
+        new_id: html_insert_html_element(^p, entry.tag_name, entry.attrs)!
+        p.active_fmt[idx] = HTMLFmtEntry{is_marker: false, node_id: new_id, tag_name: entry.tag_name.copy(), attrs: entry.attrs.copy()}
+        idx += 1
+    }
+}
+
+priv html_adoption_agency: fn(p: ^HTMLParser, subject: String) HTMLError! {
+    if p.open_elements.len() > 0 {
+        cur: p.current_node()
+        if p.nodes[cur].namespace == HTML_NS_HTML && p.nodes[cur].name == subject && html_fmt_index_of(p, cur) < 0 {
+            _: p.open_elements.pop()
+            return
+        }
+    }
+    ^outer: 0
+    loop outer < 8 {
+        outer += 1
+        // 1. Find formatting element in active list after last marker
+        ^fmt_idx: -1
+        ^fi: p.active_fmt.len() - 1
+        loop fi >= 0 {
+            if p.active_fmt[fi].is_marker { break }
+            if p.active_fmt[fi].tag_name == subject {
+                fmt_idx = fi
+                break
+            }
+            fi -= 1
+        }
+        if fmt_idx < 0 {
+            html_in_body_any_other_end_tag(^p, subject)
+            return
+        }
+        fmt_entry: p.active_fmt[fmt_idx].copy()
+        fmt_id: fmt_entry.node_id
+        fmt_stack_idx: html_stack_index_of(p, fmt_id)
+        if fmt_stack_idx < 0 {
+            ^af: p.active_fmt.copy()
+            html_fmt_remove_at(^af, fmt_idx)
+            p.active_fmt = af
+            return
+        }
+        if !html_in_scope_kind(p, subject, 0) { return }
+        // 2. Find furthest block below formatting element on stack of open elements
+        ^fb_stack_idx: -1
+        loop si in (fmt_stack_idx + 1)..<p.open_elements.len() {
+            sn: p.nodes[p.open_elements[si]]
+            if html_is_special(sn.namespace, sn.name) {
+                fb_stack_idx = si
+                break
+            }
+        }
+        if fb_stack_idx < 0 {
+            loop p.open_elements.len() > 0 {
+                popped: p.open_elements.pop() ?? break
+                if popped == fmt_id { break }
+            }
+            ^af: p.active_fmt.copy()
+            html_fmt_remove_at(^af, fmt_idx)
+            p.active_fmt = af
+            return
+        }
+        fb_id: p.open_elements[fb_stack_idx]
+        common_ancestor: p.open_elements[fmt_stack_idx - 1]
+        ^bookmark: fmt_idx
+        ^node_id: fb_id
+        ^last_node_id: fb_id
+        ^node_stack_idx: fb_stack_idx
+        ^inner: 0
+        loop {
+            inner += 1
+            node_stack_idx -= 1
+            if node_stack_idx < 0 { break }
+            node_id = p.open_elements[node_stack_idx]
+            if node_id == fmt_id { break }
+            ^n_fmt_idx: html_fmt_index_of(p, node_id)
+            if inner > 3 && n_fmt_idx >= 0 {
+                ^af: p.active_fmt.copy()
+                html_fmt_remove_at(^af, n_fmt_idx)
+                p.active_fmt = af
+                if n_fmt_idx < bookmark { bookmark -= 1 }
+                n_fmt_idx = -1
+            }
+            if n_fmt_idx < 0 {
+                ^oe: p.open_elements.copy()
+                html_int_list_remove(^oe, node_stack_idx)
+                p.open_elements = oe
+                skip
+            }
+            // Clone active formatting element
+            n_entry: p.active_fmt[n_fmt_idx].copy()
+            cloned_id: html_create_element(^p, n_entry.tag_name, HTML_NS_HTML, n_entry.attrs)!
+            p.active_fmt[n_fmt_idx] = HTMLFmtEntry{is_marker: false, node_id: cloned_id, tag_name: n_entry.tag_name.copy(), attrs: n_entry.attrs.copy()}
+            p.open_elements[node_stack_idx] = cloned_id
+            node_id = cloned_id
+            if last_node_id == fb_id { bookmark = n_fmt_idx + 1 }
+            html_insert_node_at(^p, HTMLInsertLoc{parent_id: node_id, before_idx: -1}, last_node_id)
+            last_node_id = node_id
+        }
+        // Insert last_node into common_ancestor (respecting foster parenting)
+        ca_loc: html_insert_loc(p, common_ancestor)
+        html_insert_node_at(^p, ca_loc, last_node_id)
+        // Create new element for formatting element and move furthest block's children into it
+        new_fmt_id: html_create_element(^p, fmt_entry.tag_name, HTML_NS_HTML, fmt_entry.attrs)!
+        fb_children: p.nodes[fb_id].children.copy()
+        loop ch_id in fb_children {
+            html_insert_node_at(^p, HTMLInsertLoc{parent_id: new_fmt_id, before_idx: -1}, ch_id)
+        }
+        html_insert_node_at(^p, HTMLInsertLoc{parent_id: fb_id, before_idx: -1}, new_fmt_id)
+        // Update active formatting list
+        ^af2: p.active_fmt.copy()
+        html_fmt_remove_at(^af2, fmt_idx)
+        ins_pos: if bookmark > fmt_idx { bookmark - 1 } else { bookmark }
+        html_fmt_insert_at(^af2, ins_pos, HTMLFmtEntry{is_marker: false, node_id: new_fmt_id, tag_name: fmt_entry.tag_name.copy(), attrs: fmt_entry.attrs.copy()})
+        p.active_fmt = af2
+        // Update stack of open elements
+        cur_fmt_si: html_stack_index_of(p, fmt_id)
+        if cur_fmt_si >= 0 {
+            ^oe2: p.open_elements.copy()
+            html_int_list_remove(^oe2, cur_fmt_si)
+            p.open_elements = oe2
+        }
+        cur_fb_si: html_stack_index_of(p, fb_id)
+        if cur_fb_si >= 0 {
+            ^oe3: p.open_elements.copy()
+            html_int_list_insert(^oe3, cur_fb_si + 1, new_fmt_id)
+            p.open_elements = oe3
+        }
+    }
+}
+
+priv html_in_body_any_other_end_tag: fn(p: ^HTMLParser, name: String) {
+    ^i: p.open_elements.len() - 1
+    loop i >= 0 {
+        node: p.nodes[p.open_elements[i]]
+        if node.namespace == HTML_NS_HTML && node.name == name {
+            html_gen_implied_end_tags(^p, name)
+            loop p.open_elements.len() > 0 {
+                popped: p.open_elements.pop() ?? break
+                if p.nodes[popped].namespace == HTML_NS_HTML && p.nodes[popped].name == name { break }
+            }
+            return
+        }
+        if html_is_special(node.namespace, node.name) { return }
+        i -= 1
+    }
+}
+
+priv html_reset_insertion_mode: fn(p: ^HTMLParser) {
+    ^i: p.open_elements.len() - 1
+    loop i >= 0 {
+        node: p.nodes[p.open_elements[i]]
+        if node.namespace == HTML_NS_HTML {
+            if node.name == "select" {
+                ^j: i
+                loop j > 0 {
+                    j -= 1
+                    anc: p.nodes[p.open_elements[j]]
+                    if anc.namespace == HTML_NS_HTML && anc.name == "template" { break }
+                    if anc.namespace == HTML_NS_HTML && anc.name == "table" {
+                        p.mode = .InSelectInTable
+                        return
+                    }
+                }
+                p.mode = .InSelect
+                return
+            }
+            if node.name == "td" || node.name == "th" {
+                p.mode = .InCell
+                return
+            }
+            if node.name == "tr" {
+                p.mode = .InRow
+                return
+            }
+            if node.name == "tbody" || node.name == "thead" || node.name == "tfoot" {
+                p.mode = .InTableBody
+                return
+            }
+            if node.name == "caption" {
+                p.mode = .InCaption
+                return
+            }
+            if node.name == "colgroup" {
+                p.mode = .InColumnGroup
+                return
+            }
+            if node.name == "table" {
+                p.mode = .InTable
+                return
+            }
+            if node.name == "template" {
+                if p.template_modes.len() > 0 {
+                    p.mode = p.template_modes[p.template_modes.len() - 1].copy()
+                } else {
+                    p.mode = .InTemplate
+                }
+                return
+            }
+            if node.name == "head" && i > 0 {
+                p.mode = .InHead
+                return
+            }
+            if node.name == "body" {
+                p.mode = .InBody
+                return
+            }
+            if node.name == "frameset" {
+                p.mode = .InFrameset
+                return
+            }
+            if node.name == "html" {
+                if p.head_id < 0 { p.mode = .BeforeHead } else { p.mode = .AfterHead }
+                return
+            }
+        }
+        if i == 0 {
+            p.mode = .InBody
+            return
+        }
+        i -= 1
+    }
+    p.mode = .InBody
+}
+
+priv html_adjust_svg_tag: fn(name: String) -> String {
+    if name == {
+        "foreignobject" -> "foreignObject"
+        "lineargradient" -> "linearGradient"
+        "radialgradient" -> "radialGradient"
+        "clippath" -> "clipPath"
+        "textpath" -> "textPath"
+        "altglyph" -> "altGlyph"
+        "altglyphdef" -> "altGlyphDef"
+        "altglyphitem" -> "altGlyphItem"
+        "animatecolor" -> "animateColor"
+        "animatemotion" -> "animateMotion"
+        "animatetransform" -> "animateTransform"
+        "glyphref" -> "glyphRef"
+        else -> name.copy()
+    }
+}
+
+priv html_adjust_svg_attr: fn(name: String) -> String {
+    if name == {
+        "viewbox" -> "viewBox"
+        "preserveaspectratio" -> "preserveAspectRatio"
+        "gradienttransform" -> "gradientTransform"
+        "gradientunits" -> "gradientUnits"
+        "clippathunits" -> "clipPathUnits"
+        "patternunits" -> "patternUnits"
+        "patterntransform" -> "patternTransform"
+        "patterncontentunits" -> "patternContentUnits"
+        "stddeviation" -> "stdDeviation"
+        "spreadmethod" -> "spreadMethod"
+        "textlength" -> "textLength"
+        "markerwidth" -> "markerWidth"
+        "markerheight" -> "markerHeight"
+        "markerunits" -> "markerUnits"
+        "maskunits" -> "maskUnits"
+        "maskcontentunits" -> "maskContentUnits"
+        "pathlength" -> "pathLength"
+        "startoffset" -> "startOffset"
+        "refx" -> "refX"
+        "refy" -> "refY"
+        else -> name.copy()
+    }
+}
+
+priv html_adjust_foreign_attrs: fn(attrs: [HTMLAttr], is_svg: Bool, is_mathml: Bool) -> [HTMLAttr] {
+    ^out: [HTMLAttr]{}
+    loop a in attrs {
+        ^aname: a.name.copy()
+        ^ans: a.namespace.copy()
+        if is_mathml && aname == "definitionurl" { aname = "definitionURL" }
+        if is_svg { aname = html_adjust_svg_attr(aname) }
+        if aname == "xlink:href" || aname == "xlink:title" || aname == "xlink:type" || aname == "xlink:role" || aname == "xlink:arcrole" || aname == "xlink:show" || aname == "xlink:actuate" {
+            ans = Val(HTML_NS_XLINK)
+        } else if aname == "xml:lang" || aname == "xml:space" {
+            ans = Val(HTML_NS_XML)
+        } else if aname == "xmlns" || aname == "xmlns:xlink" {
+            ans = Val(HTML_NS_XMLNS)
+        }
+        out.push(HTMLAttr{name: aname, namespace: ans, value: a.value.copy()})
+    }
+    out
+}
+
+priv html_is_mathml_text_ip: fn(node: HTMLArenaNode) -> Bool {
+    if node.namespace != HTML_NS_MATHML { return false }
+    if node.name == {
+        "mi" | "mo" | "mn" | "ms" | "mtext" -> true
+        else -> false
+    }
+}
+
+priv html_is_html_ip: fn(node: HTMLArenaNode) -> Bool {
+    if node.namespace == HTML_NS_SVG {
+        return node.name == "foreignObject" || node.name == "desc" || node.name == "title"
+    }
+    if node.namespace == HTML_NS_MATHML && node.name == "annotation-xml" {
+        loop a in node.attrs {
+            if a.name == "encoding" {
+                enc: html_ascii_lower(a.value)
+                if enc == "text/html" || enc == "application/xhtml+xml" { return true }
+            }
+        }
+    }
+    false
+}
+
+priv html_is_foreign_breakout: fn(name: String, attrs: [HTMLAttr]) -> Bool {
+    if name == {
+        "b" | "big" | "blockquote" | "body" | "br" | "center" | "code" | "dd" | "div" | "dl" | "dt" | "em" | "embed" | "h1" | "h2" | "h3" | "h4" | "h5" | "h6" | "head" | "hr" | "i" | "img" | "li" | "listing" | "menu" | "meta" | "nobr" | "ol" | "p" | "pre" | "ruby" | "s" | "small" | "span" | "strong" | "strike" | "sub" | "sup" | "table" | "tt" | "u" | "ul" | "var" -> return true
+        else -> {}
+    }
+    if name == "font" {
+        loop a in attrs {
+            if a.name == "color" || a.name == "face" || a.name == "size" { return true }
+        }
+    }
+    false
+}
+
+priv html_doctype_quirks: fn(tok: HTMLToken) -> String {
+    if tok.force_quirks || tok.name != "html" { return "quirks" }
+    pub_low: if tok.public_id == .Val(s) { html_ascii_lower(s) } else { "" }
+    sys_low: if tok.system_id == .Val(s) { html_ascii_lower(s) } else { "" }
+    if pub_low == "" && sys_low == "" { return "no-quirks" }
+    if pub_low.starts_with("-//w3c//dtd xhtml 1.0 frameset//") || pub_low.starts_with("-//w3c//dtd xhtml 1.0 transitional//") {
+        return "limited-quirks"
+    }
+    if pub_low.starts_with("-//w3c//dtd html 4.01 frameset//") || pub_low.starts_with("-//w3c//dtd html 4.01 transitional//") {
+        if tok.system_id == .None { return "quirks" }
+        return "limited-quirks"
+    }
+    if pub_low.starts_with("-//w3c//dtd html 4.0 transitional//") || pub_low.starts_with("-//w3c//dtd html 3.") || pub_low.starts_with("-//ietf//dtd html") || pub_low == "html" {
+        return "quirks"
+    }
+    "no-quirks"
+}
+
+priv html_should_process_foreign: fn(p: HTMLParser, tok: HTMLToken) -> Bool {
+    if p.open_elements.len() == 0 { return false }
+    node: p.nodes[p.current_node()]
+    if node.namespace == HTML_NS_HTML { return false }
+    if tok.kind == .EOF { return false }
+    if html_is_mathml_text_ip(node) {
+        if tok.kind == .Characters { return false }
+        if tok.kind == .StartTag && tok.name != "mglyph" && tok.name != "malignmark" { return false }
+    }
+    if node.namespace == HTML_NS_MATHML && node.name == "annotation-xml" && tok.kind == .StartTag && tok.name == "svg" {
+        return false
+    }
+    if html_is_html_ip(node) && (tok.kind == .StartTag || tok.kind == .Characters) {
+        return false
+    }
+    true
+}
+
+priv html_process_foreign: fn(p: ^HTMLParser, tok: HTMLToken) HTMLError! {
+    if tok.kind == {
+        .Characters -> {
+            ^cleaned: [U8]{}
+            loop byte in tok.data.bytes() {
+                if (Int{byte}) == 0 {
+                    p.push_utf8_char(^cleaned, scalar(65533))
+                } else {
+                    cleaned.push(byte)
+                }
+            }
+            s: String.from_bytes(cleaned) !! ""
+            if !html_str_is_ascii_ws(s) { p.frameset_ok = false }
+            html_insert_text(^p, s)!
+        }
+        .Comment -> { html_insert_comment(^p, tok.data, -1)! }
+        .Doctype -> {}
+        .StartTag -> {
+            if html_is_foreign_breakout(tok.name, tok.attrs) {
+                loop p.open_elements.len() > 1 {
+                    cur: p.nodes[p.current_node()]
+                    if cur.namespace == HTML_NS_HTML || html_is_html_ip(cur) || html_is_mathml_text_ip(cur) { break }
+                    _: p.open_elements.pop()
+                }
+                html_dispatch_html(^p, tok)!
+                return
+            }
+            ns: p.current_ns()
+            is_svg: ns == HTML_NS_SVG
+            is_math: ns == HTML_NS_MATHML
+            adj_name: if is_svg { html_adjust_svg_tag(tok.name) } else { tok.name.copy() }
+            adj_attrs: html_adjust_foreign_attrs(tok.attrs, is_svg, is_math)
+            _: html_insert_element(^p, adj_name, ns, adj_attrs)!
+            if tok.self_closing {
+                _: p.open_elements.pop()
+            }
+        }
+        .EndTag -> {
+            ^i: p.open_elements.len() - 1
+            loop i >= 0 {
+                node: p.nodes[p.open_elements[i]]
+                if node.namespace == HTML_NS_HTML {
+                    html_dispatch_html(^p, tok)!
+                    return
+                }
+                if html_ascii_lower(node.name) == tok.name {
+                    loop p.open_elements.len() > i { _: p.open_elements.pop() }
+                    return
+                }
+                i -= 1
+            }
+        }
+        .EOF -> {}
+    }
+}
+
+priv html_enter_raw_text: fn(p: ^HTMLParser, tok: HTMLToken, tok_mode: HTMLTokMode) HTMLError! {
+    _: html_insert_html_element(^p, tok.name, tok.attrs)!
+    p.last_start_tag = tok.name.copy()
+    p.tok_mode = tok_mode
+    p.orig_mode = p.mode
+    p.mode = .Text
+}
+
+priv html_parser_run: fn(p: ^HTMLParser) HTMLError! {
+    loop {
+        tok: p.read_next_token()!
+        is_eof: tok.kind == .EOF
+        if html_should_process_foreign(p, tok) {
+            html_process_foreign(^p, tok)!
+        } else {
+            html_dispatch_html(^p, tok)!
+        }
+        if is_eof { break }
+    }
+}
+
+priv html_dispatch_html: fn(p: ^HTMLParser, tok: HTMLToken) HTMLError! {
+    if p.mode == {
+        .Initial -> html_mode_initial(^p, tok)!
+        .BeforeHTML -> html_mode_before_html(^p, tok)!
+        .BeforeHead -> html_mode_before_head(^p, tok)!
+        .InHead -> html_mode_in_head(^p, tok)!
+        .InHeadNoscript -> html_mode_in_head_noscript(^p, tok)!
+        .AfterHead -> html_mode_after_head(^p, tok)!
+        .InBody -> html_mode_in_body(^p, tok)!
+        .Text -> html_mode_text(^p, tok)!
+        .InTable -> html_mode_in_table(^p, tok)!
+        .InTableText -> html_mode_in_table_text(^p, tok)!
+        .InCaption -> html_mode_in_caption(^p, tok)!
+        .InColumnGroup -> html_mode_in_colgroup(^p, tok)!
+        .InTableBody -> html_mode_in_table_body(^p, tok)!
+        .InRow -> html_mode_in_row(^p, tok)!
+        .InCell -> html_mode_in_cell(^p, tok)!
+        .InSelect -> html_mode_in_select(^p, tok)!
+        .InSelectInTable -> html_mode_in_select_in_table(^p, tok)!
+        .InTemplate -> html_mode_in_template(^p, tok)!
+        .AfterBody -> html_mode_after_body(^p, tok)!
+        .InFrameset -> html_mode_in_frameset(^p, tok)!
+        .AfterFrameset -> html_mode_after_frameset(^p, tok)!
+        .AfterAfterBody -> html_mode_after_after_body(^p, tok)!
+        .AfterAfterFrameset -> html_mode_after_after_frameset(^p, tok)!
+    }
+}
+
+priv html_mode_initial: fn(p: ^HTMLParser, tok: HTMLToken) HTMLError! {
+    if tok.kind == {
+        .Characters -> {
+            trimmed: html_str_strip_leading_ws(tok.data)
+            if trimmed == "" { return }
+            p.nodes[p.doc_id].quirks = "quirks"
+            p.mode = .BeforeHTML
+            ^rem: tok.copy()
+            rem.data = trimmed
+            html_dispatch_html(^p, rem)!
+            return
+        }
+        .Comment -> { html_insert_comment(^p, tok.data, p.doc_id)! }
+        .Doctype -> {
+            p.charge_expansion(tok.name.bytes().len(), p.pos)!
+            if tok.public_id == .Val(s) { p.charge_expansion(s.bytes().len(), p.pos)! }
+            if tok.system_id == .Val(s) { p.charge_expansion(s.bytes().len(), p.pos)! }
+            nid: p.alloc_node(HTMLArenaNode{
+                kind: .Doctype,
+                name: tok.name.copy(),
+                namespace: "",
+                data: "",
+                public_id: tok.public_id.copy(),
+                system_id: tok.system_id.copy(),
+                quirks: "",
+                attrs: [HTMLAttr]{},
+                children: [Int]{},
+                parent: -1,
+                template_content: -1,
+            }, p.pos)!
+            html_insert_node_at(^p, HTMLInsertLoc{parent_id: p.doc_id, before_idx: -1}, nid)
+            p.nodes[p.doc_id].quirks = html_doctype_quirks(tok)
+            p.mode = .BeforeHTML
+        }
+        .StartTag | .EndTag | .EOF -> {
+            p.nodes[p.doc_id].quirks = "quirks"
+            p.mode = .BeforeHTML
+            html_dispatch_html(^p, tok)!
+            return
+        }
+    }
+}
+
+priv html_mode_before_html: fn(p: ^HTMLParser, tok: HTMLToken) HTMLError! {
+    if tok.kind == {
+        .Doctype -> { return }
+        .Comment -> { html_insert_comment(^p, tok.data, p.doc_id)!; return }
+        .Characters -> {
+            trimmed: html_str_strip_leading_ws(tok.data)
+            if trimmed == "" { return }
+            _: html_insert_html_element(^p, "html", [HTMLAttr]{})!
+            p.mode = .BeforeHead
+            ^rem: tok.copy()
+            rem.data = trimmed
+            html_dispatch_html(^p, rem)!
+            return
+        }
+        .StartTag -> {
+            if tok.name == "html" {
+                _: html_insert_html_element(^p, "html", tok.attrs)!
+                p.mode = .BeforeHead
+                return
+            }
+            _: html_insert_html_element(^p, "html", [HTMLAttr]{})!
+            p.mode = .BeforeHead
+            html_dispatch_html(^p, tok)!
+            return
+        }
+        .EndTag -> {
+            if tok.name != "head" && tok.name != "body" && tok.name != "html" && tok.name != "br" {
+                return
+            }
+            _: html_insert_html_element(^p, "html", [HTMLAttr]{})!
+            p.mode = .BeforeHead
+            html_dispatch_html(^p, tok)!
+            return
+        }
+        .EOF -> {
+            _: html_insert_html_element(^p, "html", [HTMLAttr]{})!
+            p.mode = .BeforeHead
+            html_dispatch_html(^p, tok)!
+            return
+        }
+    }
+}
+
+priv html_mode_before_head: fn(p: ^HTMLParser, tok: HTMLToken) HTMLError! {
+    if tok.kind == {
+        .Doctype -> { return }
+        .Comment -> { html_insert_comment(^p, tok.data, -1)!; return }
+        .Characters -> {
+            trimmed: html_str_strip_leading_ws(tok.data)
+            if trimmed == "" { return }
+            hid: html_insert_html_element(^p, "head", [HTMLAttr]{})!
+            p.head_id = hid
+            p.mode = .InHead
+            ^rem: tok.copy()
+            rem.data = trimmed
+            html_dispatch_html(^p, rem)!
+            return
+        }
+        .StartTag -> {
+            if tok.name == "html" { html_mode_in_body(^p, tok)!; return }
+            if tok.name == "head" {
+                hid: html_insert_html_element(^p, "head", tok.attrs)!
+                p.head_id = hid
+                p.mode = .InHead
+                return
+            }
+            hid: html_insert_html_element(^p, "head", [HTMLAttr]{})!
+            p.head_id = hid
+            p.mode = .InHead
+            html_dispatch_html(^p, tok)!
+            return
+        }
+        .EndTag -> {
+            if tok.name != "head" && tok.name != "body" && tok.name != "html" && tok.name != "br" {
+                return
+            }
+            hid: html_insert_html_element(^p, "head", [HTMLAttr]{})!
+            p.head_id = hid
+            p.mode = .InHead
+            html_dispatch_html(^p, tok)!
+            return
+        }
+        .EOF -> {
+            hid: html_insert_html_element(^p, "head", [HTMLAttr]{})!
+            p.head_id = hid
+            p.mode = .InHead
+            html_dispatch_html(^p, tok)!
+            return
+        }
+    }
+}
+
+priv html_mode_in_head: fn(p: ^HTMLParser, tok: HTMLToken) HTMLError! {
+    if tok.kind == {
+        .Doctype -> { return }
+        .Comment -> { html_insert_comment(^p, tok.data, -1)!; return }
+        .Characters -> {
+            raw: tok.data.bytes()
+            ^ws_end: 0
+            loop ws_end < raw.len() && html_is_ascii_ws(Int{raw[ws_end]}) { ws_end += 1 }
+            if ws_end > 0 {
+                ws_str: String.from_bytes(slice_b(raw, 0, ws_end)) !! ""
+                html_insert_text(^p, ws_str)!
+            }
+            if ws_end >= raw.len() { return }
+            _: p.open_elements.pop()
+            p.mode = .AfterHead
+            ^rem: tok.copy()
+            rem.data = String.from_bytes(slice_b(raw, ws_end, raw.len())) !! ""
+            html_dispatch_html(^p, rem)!
+            return
+        }
+        .StartTag -> {
+            if tok.name == "html" { html_mode_in_body(^p, tok)!; return }
+            if tok.name == "base" || tok.name == "basefont" || tok.name == "bgsound" || tok.name == "link" || tok.name == "meta" {
+                _: html_insert_html_element(^p, tok.name, tok.attrs)!
+                _: p.open_elements.pop()
+                return
+            }
+            if tok.name == "title" { html_enter_raw_text(^p, tok, .RCDATA)!; return }
+            if tok.name == "noframes" || tok.name == "style" { html_enter_raw_text(^p, tok, .RAWTEXT)!; return }
+            if tok.name == "noscript" {
+                // Scripting flag is disabled: parse noscript content as markup
+                _: html_insert_html_element(^p, "noscript", tok.attrs)!
+                p.mode = .InHeadNoscript
+                return
+            }
+            if tok.name == "script" { html_enter_raw_text(^p, tok, .ScriptData)!; return }
+            if tok.name == "head" { return }
+            if tok.name == "template" {
+                _: html_insert_html_element(^p, "template", tok.attrs)!
+                html_push_active_marker(^p)
+                p.frameset_ok = false
+                p.mode = .InTemplate
+                p.template_modes.push(.InTemplate)
+                return
+            }
+            _: p.open_elements.pop()
+            p.mode = .AfterHead
+            html_dispatch_html(^p, tok)!
+            return
+        }
+        .EndTag -> {
+            if tok.name == "head" {
+                _: p.open_elements.pop()
+                p.mode = .AfterHead
+                return
+            }
+            if tok.name == "template" {
+                if !html_has_open_element(p, "template") { return }
+                html_gen_implied_end_tags_thoroughly(^p)
+                html_pop_until_html(^p, "template")
+                html_clear_active_to_marker(^p)
+                _: p.template_modes.pop()
+                html_reset_insertion_mode(^p)
+                return
+            }
+            if tok.name == "body" || tok.name == "html" || tok.name == "br" {
+                _: p.open_elements.pop()
+                p.mode = .AfterHead
+                html_dispatch_html(^p, tok)!
+                return
+            }
+            return
+        }
+        .EOF -> {
+            _: p.open_elements.pop()
+            p.mode = .AfterHead
+            html_dispatch_html(^p, tok)!
+            return
+        }
+    }
+}
+
+priv html_mode_in_head_noscript: fn(p: ^HTMLParser, tok: HTMLToken) HTMLError! {
+    if tok.kind == {
+        .Doctype -> { return }
+        .Comment -> { html_mode_in_head(^p, tok)!; return }
+        .Characters -> {
+            if html_str_is_ascii_ws(tok.data) { html_mode_in_head(^p, tok)!; return }
+            _: p.open_elements.pop()
+            p.mode = .InHead
+            html_dispatch_html(^p, tok)!
+            return
+        }
+        .StartTag -> {
+            if tok.name == "html" { html_mode_in_body(^p, tok)!; return }
+            if tok.name == "basefont" || tok.name == "bgsound" || tok.name == "link" || tok.name == "meta" || tok.name == "noframes" || tok.name == "style" { html_mode_in_head(^p, tok)!; return }
+            if tok.name == "head" || tok.name == "noscript" { return }
+            _: p.open_elements.pop()
+            p.mode = .InHead
+            html_dispatch_html(^p, tok)!
+            return
+        }
+        .EndTag -> {
+            if tok.name == "noscript" {
+                _: p.open_elements.pop()
+                p.mode = .InHead
+                return
+            }
+            if tok.name == "br" {
+                _: p.open_elements.pop()
+                p.mode = .InHead
+                html_dispatch_html(^p, tok)!
+                return
+            }
+            return
+        }
+        .EOF -> {
+            _: p.open_elements.pop()
+            p.mode = .InHead
+            html_dispatch_html(^p, tok)!
+            return
+        }
+    }
+}
+
+priv html_mode_after_head: fn(p: ^HTMLParser, tok: HTMLToken) HTMLError! {
+    if tok.kind == {
+        .Doctype -> { return }
+        .Comment -> { html_insert_comment(^p, tok.data, -1)!; return }
+        .Characters -> {
+            raw: tok.data.bytes()
+            ^ws_end: 0
+            loop ws_end < raw.len() && html_is_ascii_ws(Int{raw[ws_end]}) { ws_end += 1 }
+            if ws_end > 0 {
+                ws_str: String.from_bytes(slice_b(raw, 0, ws_end)) !! ""
+                html_insert_text(^p, ws_str)!
+            }
+            if ws_end >= raw.len() { return }
+            _: html_insert_html_element(^p, "body", [HTMLAttr]{})!
+            p.mode = .InBody
+            ^rem: tok.copy()
+            rem.data = String.from_bytes(slice_b(raw, ws_end, raw.len())) !! ""
+            html_dispatch_html(^p, rem)!
+            return
+        }
+        .StartTag -> {
+            if tok.name == "html" { html_mode_in_body(^p, tok)!; return }
+            if tok.name == "body" {
+                _: html_insert_html_element(^p, "body", tok.attrs)!
+                p.frameset_ok = false
+                p.mode = .InBody
+                return
+            }
+            if tok.name == "frameset" {
+                _: html_insert_html_element(^p, "frameset", tok.attrs)!
+                p.mode = .InFrameset
+                return
+            }
+            if tok.name == "base" || tok.name == "basefont" || tok.name == "bgsound" || tok.name == "link" || tok.name == "meta" || tok.name == "noframes" || tok.name == "script" || tok.name == "style" || tok.name == "template" || tok.name == "title" {
+                if p.head_id >= 0 {
+                    p.open_elements.push(p.head_id)
+                    html_mode_in_head(^p, tok)!
+                    hidx: html_stack_index_of(p, p.head_id)
+                    if hidx >= 0 {
+                        ^oe: p.open_elements.copy()
+                        html_int_list_remove(^oe, hidx)
+                        p.open_elements = oe
+                    }
+                }
+                return
+            }
+            if tok.name == "head" { return }
+            _: html_insert_html_element(^p, "body", [HTMLAttr]{})!
+            p.mode = .InBody
+            html_dispatch_html(^p, tok)!
+            return
+        }
+        .EndTag -> {
+            if tok.name == "template" { html_mode_in_head(^p, tok)!; return }
+            if tok.name == "body" || tok.name == "html" || tok.name == "br" {
+                _: html_insert_html_element(^p, "body", [HTMLAttr]{})!
+                p.mode = .InBody
+                html_dispatch_html(^p, tok)!
+                return
+            }
+            return
+        }
+        .EOF -> {
+            _: html_insert_html_element(^p, "body", [HTMLAttr]{})!
+            p.mode = .InBody
+            html_dispatch_html(^p, tok)!
+            return
+        }
+    }
+}
+
+priv html_mode_text: fn(p: ^HTMLParser, tok: HTMLToken) HTMLError! {
+    if tok.kind == {
+        .Characters -> {
+            ^data: tok.data.copy()
+            if p.ignore_next_lf {
+                p.ignore_next_lf = false
+                if data.starts_with("\n") {
+                    db: data.bytes()
+                    data = String.from_bytes(slice_b(db, 1, db.len())) !! ""
+                }
+            }
+            html_insert_text(^p, data)!
+        }
+        .EndTag -> {
+            p.ignore_next_lf = false
+            _: p.open_elements.pop()
+            p.mode = p.orig_mode
+        }
+        .EOF -> {
+            p.ignore_next_lf = false
+            _: p.open_elements.pop()
+            p.mode = p.orig_mode
+            html_dispatch_html(^p, tok)!
+            return
+        }
+        .StartTag | .Comment | .Doctype -> {}
+    }
+}
+
+priv html_mode_after_body: fn(p: ^HTMLParser, tok: HTMLToken) HTMLError! {
+    if tok.kind == {
+        .Characters -> {
+            if html_str_is_ascii_ws(tok.data) { html_mode_in_body(^p, tok)!; return }
+            p.mode = .InBody
+            html_dispatch_html(^p, tok)!
+            return
+        }
+        .Comment -> {
+            target: if p.open_elements.len() > 0 { p.open_elements[0] } else { p.doc_id }
+            html_insert_comment(^p, tok.data, target)!
+            return
+        }
+        .Doctype | .EOF -> { return }
+        .StartTag -> {
+            if tok.name == "html" { html_mode_in_body(^p, tok)!; return }
+            p.mode = .InBody
+            html_dispatch_html(^p, tok)!
+            return
+        }
+        .EndTag -> {
+            if tok.name == "html" {
+                p.mode = .AfterAfterBody
+                return
+            }
+            p.mode = .InBody
+            html_dispatch_html(^p, tok)!
+            return
+        }
+    }
+}
+
+priv html_mode_in_frameset: fn(p: ^HTMLParser, tok: HTMLToken) HTMLError! {
+    if tok.kind == {
+        .Characters -> {
+            ^ws: [U8]{}
+            loop b in tok.data.bytes() {
+                if html_is_ascii_ws(Int{b}) { ws.push(b) }
+            }
+            if ws.len() > 0 { html_insert_text(^p, String.from_bytes(ws) !! "")! }
+        }
+        .Comment -> { html_insert_comment(^p, tok.data, -1)! }
+        .Doctype | .EOF -> {}
+        .StartTag -> {
+            if tok.name == "html" { html_mode_in_body(^p, tok)!; return }
+            if tok.name == "frameset" { _: html_insert_html_element(^p, "frameset", tok.attrs)! } else if tok.name == "frame" {
+                _: html_insert_html_element(^p, "frame", tok.attrs)!
+                _: p.open_elements.pop()
+            } else if tok.name == "noframes" { html_mode_in_head(^p, tok)!; return }
+        }
+        .EndTag -> {
+            if tok.name == "frameset" && p.open_elements.len() > 1 {
+                _: p.open_elements.pop()
+                if p.nodes[p.current_node()].name != "frameset" { p.mode = .AfterFrameset }
+            }
+        }
+    }
+}
+
+priv html_mode_after_frameset: fn(p: ^HTMLParser, tok: HTMLToken) HTMLError! {
+    if tok.kind == {
+        .Characters -> {
+            ^ws: [U8]{}
+            loop b in tok.data.bytes() {
+                if html_is_ascii_ws(Int{b}) { ws.push(b) }
+            }
+            if ws.len() > 0 { html_insert_text(^p, String.from_bytes(ws) !! "")! }
+        }
+        .Comment -> { html_insert_comment(^p, tok.data, -1)! }
+        .Doctype | .EOF -> {}
+        .StartTag -> {
+            if tok.name == "html" { html_mode_in_body(^p, tok)!; return }
+            if tok.name == "noframes" { html_mode_in_head(^p, tok)!; return }
+        }
+        .EndTag -> {
+            if tok.name == "html" { p.mode = .AfterAfterFrameset }
+        }
+    }
+}
+
+priv html_mode_after_after_body: fn(p: ^HTMLParser, tok: HTMLToken) HTMLError! {
+    if tok.kind == {
+        .Comment -> { html_insert_comment(^p, tok.data, p.doc_id)!; return }
+        .Doctype | .EOF -> { return }
+        .Characters -> {
+            if html_str_is_ascii_ws(tok.data) { html_mode_in_body(^p, tok)!; return }
+            p.mode = .InBody
+            html_dispatch_html(^p, tok)!
+            return
+        }
+        .StartTag -> {
+            if tok.name == "html" { html_mode_in_body(^p, tok)!; return }
+            p.mode = .InBody
+            html_dispatch_html(^p, tok)!
+            return
+        }
+        .EndTag -> {
+            p.mode = .InBody
+            html_dispatch_html(^p, tok)!
+            return
+        }
+    }
+}
+
+priv html_mode_after_after_frameset: fn(p: ^HTMLParser, tok: HTMLToken) HTMLError! {
+    if tok.kind == {
+        .Comment -> { html_insert_comment(^p, tok.data, p.doc_id)!; return }
+        .Doctype | .EOF -> { return }
+        .Characters -> {
+            if html_str_is_ascii_ws(tok.data) { html_mode_in_body(^p, tok)!; return }
+            return
+        }
+        .StartTag -> {
+            if tok.name == "html" { html_mode_in_body(^p, tok)!; return }
+            if tok.name == "noframes" { html_mode_in_head(^p, tok)!; return }
+            return
+        }
+        .EndTag -> { return }
+    }
+}
+
+priv html_mode_in_body: fn(p: ^HTMLParser, tok: HTMLToken) HTMLError! {
+    if tok.kind == {
+        .Doctype -> { return }
+        .Comment -> { html_insert_comment(^p, tok.data, -1)!; return }
+        .EOF -> {
+            if p.template_modes.len() > 0 { html_mode_in_template(^p, tok)!; return }
+            return
+        }
+        .Characters -> {
+            ^cleaned: [U8]{}
+            loop byte in tok.data.bytes() {
+                if (Int{byte}) != 0 { cleaned.push(byte) }
+            }
+            ^s: String.from_bytes(cleaned) !! ""
+            if p.ignore_next_lf {
+                p.ignore_next_lf = false
+                if s.starts_with("\n") {
+                    sb: s.bytes()
+                    s = String.from_bytes(slice_b(sb, 1, sb.len())) !! ""
+                }
+            }
+            if s == "" { return }
+            html_reconstruct_active_fmt(^p)!
+            if !html_str_is_ascii_ws(s) { p.frameset_ok = false }
+            html_insert_text(^p, s)!
+            return
+        }
+        .StartTag -> {
+            p.ignore_next_lf = false
+            html_mode_in_body_start(^p, tok)!
+            return
+        }
+        .EndTag -> {
+            p.ignore_next_lf = false
+            html_mode_in_body_end(^p, tok)!
+            return
+        }
+    }
+}
+
+priv html_mode_in_body_start: fn(p: ^HTMLParser, tok: HTMLToken) HTMLError! {
+    name: tok.name
+    if name == "html" {
+        if html_has_open_element(p, "template") { return }
+        if p.open_elements.len() > 0 { html_merge_attrs(^p, p.open_elements[0], tok.attrs)!; return }
+        return
+    }
+    if name == "base" || name == "basefont" || name == "bgsound" || name == "link" || name == "meta" || name == "noframes" || name == "script" || name == "style" || name == "template" || name == "title" { html_mode_in_head(^p, tok)!; return }
+    if name == "body" {
+        if p.open_elements.len() < 2 || p.nodes[p.open_elements[1]].name != "body" || html_has_open_element(p, "template") {
+            return
+        }
+        p.frameset_ok = false
+        html_merge_attrs(^p, p.open_elements[1], tok.attrs)!
+        return
+    }
+    if name == "frameset" {
+        if p.open_elements.len() < 2 || p.nodes[p.open_elements[1]].name != "body" || !p.frameset_ok {
+            return
+        }
+        body_id: p.open_elements[1]
+        html_detach_node(^p, body_id)
+        loop p.open_elements.len() > 1 { _: p.open_elements.pop() }
+        _: html_insert_html_element(^p, "frameset", tok.attrs)!
+        p.mode = .InFrameset
+        return
+    }
+    if name == "address" || name == "article" || name == "aside" || name == "blockquote" || name == "center" || name == "details" || name == "dialog" || name == "dir" || name == "div" || name == "dl" || name == "fieldset" || name == "figcaption" || name == "figure" || name == "footer" || name == "header" || name == "hgroup" || name == "main" || name == "menu" || name == "nav" || name == "ol" || name == "p" || name == "search" || name == "section" || name == "summary" || name == "ul" {
+        if html_in_scope_kind(p, "p", 2) { html_close_p_element(^p) }
+        _: html_insert_html_element(^p, name, tok.attrs)!
+        return
+    }
+    if name == "h1" || name == "h2" || name == "h3" || name == "h4" || name == "h5" || name == "h6" {
+        if html_in_scope_kind(p, "p", 2) { html_close_p_element(^p) }
+        cur: p.nodes[p.current_node()]
+        if cur.namespace == HTML_NS_HTML && (cur.name == "h1" || cur.name == "h2" || cur.name == "h3" || cur.name == "h4" || cur.name == "h5" || cur.name == "h6") {
+            _: p.open_elements.pop()
+        }
+        _: html_insert_html_element(^p, name, tok.attrs)!
+        return
+    }
+    if name == "pre" || name == "listing" {
+        if html_in_scope_kind(p, "p", 2) { html_close_p_element(^p) }
+        _: html_insert_html_element(^p, name, tok.attrs)!
+        p.ignore_next_lf = true
+        p.frameset_ok = false
+        return
+    }
+    if name == "form" {
+        has_tmpl: html_has_open_element(p, "template")
+        if p.form_id >= 0 && !has_tmpl { return }
+        if html_in_scope_kind(p, "p", 2) { html_close_p_element(^p) }
+        fid: html_insert_html_element(^p, "form", tok.attrs)!
+        if !has_tmpl { p.form_id = fid }
+        return
+    }
+    if name == "li" {
+        p.frameset_ok = false
+        ^i: p.open_elements.len() - 1
+        loop i >= 0 {
+            node: p.nodes[p.open_elements[i]]
+            if node.namespace == HTML_NS_HTML && node.name == "li" {
+                html_gen_implied_end_tags(^p, "li")
+                html_pop_until_html(^p, "li")
+                break
+            }
+            if html_is_special(node.namespace, node.name) && !(node.namespace == HTML_NS_HTML && (node.name == "address" || node.name == "div" || node.name == "p")) {
+                break
+            }
+            i -= 1
+        }
+        if html_in_scope_kind(p, "p", 2) { html_close_p_element(^p) }
+        _: html_insert_html_element(^p, "li", tok.attrs)!
+        return
+    }
+    if name == "dd" || name == "dt" {
+        p.frameset_ok = false
+        ^i: p.open_elements.len() - 1
+        loop i >= 0 {
+            node: p.nodes[p.open_elements[i]]
+            if node.namespace == HTML_NS_HTML && (node.name == "dd" || node.name == "dt") {
+                target: node.name.copy()
+                html_gen_implied_end_tags(^p, target)
+                html_pop_until_html(^p, target)
+                break
+            }
+            if html_is_special(node.namespace, node.name) && !(node.namespace == HTML_NS_HTML && (node.name == "address" || node.name == "div" || node.name == "p")) {
+                break
+            }
+            i -= 1
+        }
+        if html_in_scope_kind(p, "p", 2) { html_close_p_element(^p) }
+        _: html_insert_html_element(^p, name, tok.attrs)!
+        return
+    }
+    if name == "plaintext" {
+        if html_in_scope_kind(p, "p", 2) { html_close_p_element(^p) }
+        _: html_insert_html_element(^p, "plaintext", tok.attrs)!
+        p.tok_mode = .Plaintext
+        return
+    }
+    if name == "button" {
+        if html_in_scope_kind(p, "button", 0) {
+            html_gen_implied_end_tags(^p, "")
+            html_pop_until_html(^p, "button")
+        }
+        html_reconstruct_active_fmt(^p)!
+        _: html_insert_html_element(^p, "button", tok.attrs)!
+        p.frameset_ok = false
+        return
+    }
+    if name == "a" {
+        // Check if active formatting list already contains `a` after last marker
+        ^prev_a_idx: -1
+        ^ai: p.active_fmt.len() - 1
+        loop ai >= 0 {
+            if p.active_fmt[ai].is_marker { break }
+            if p.active_fmt[ai].tag_name == "a" {
+                prev_a_idx = ai
+                break
+            }
+            ai -= 1
+        }
+        if prev_a_idx >= 0 {
+            prev_a_id: p.active_fmt[prev_a_idx].node_id
+            html_adoption_agency(^p, "a")!
+            cur_fi: html_fmt_index_of(p, prev_a_id)
+            if cur_fi >= 0 {
+                ^af: p.active_fmt.copy()
+                html_fmt_remove_at(^af, cur_fi)
+                p.active_fmt = af
+            }
+            cur_si: html_stack_index_of(p, prev_a_id)
+            if cur_si >= 0 {
+                ^oe: p.open_elements.copy()
+                html_int_list_remove(^oe, cur_si)
+                p.open_elements = oe
+            }
+        }
+        html_reconstruct_active_fmt(^p)!
+        aid: html_insert_html_element(^p, "a", tok.attrs)!
+        html_push_active_fmt(^p, aid, "a", tok.attrs)
+        return
+    }
+    if html_is_formatting(name) {
+        html_reconstruct_active_fmt(^p)!
+        fid: html_insert_html_element(^p, name, tok.attrs)!
+        html_push_active_fmt(^p, fid, name, tok.attrs)
+        return
+    }
+    if name == "nobr" {
+        html_reconstruct_active_fmt(^p)!
+        if html_in_scope_kind(p, "nobr", 0) {
+            html_adoption_agency(^p, "nobr")!
+            html_reconstruct_active_fmt(^p)!
+        }
+        nid: html_insert_html_element(^p, "nobr", tok.attrs)!
+        html_push_active_fmt(^p, nid, "nobr", tok.attrs)
+        return
+    }
+    if name == "applet" || name == "marquee" || name == "object" {
+        html_reconstruct_active_fmt(^p)!
+        _: html_insert_html_element(^p, name, tok.attrs)!
+        html_push_active_marker(^p)
+        p.frameset_ok = false
+        return
+    }
+    if name == "table" {
+        if p.nodes[p.doc_id].quirks != "quirks" && html_in_scope_kind(p, "p", 2) {
+            html_close_p_element(^p)
+        }
+        _: html_insert_html_element(^p, "table", tok.attrs)!
+        p.frameset_ok = false
+        p.mode = .InTable
+        return
+    }
+    if name == "area" || name == "br" || name == "embed" || name == "img" || name == "keygen" || name == "wbr" {
+        html_reconstruct_active_fmt(^p)!
+        _: html_insert_html_element(^p, name, tok.attrs)!
+        _: p.open_elements.pop()
+        p.frameset_ok = false
+        return
+    }
+    if name == "input" {
+        html_reconstruct_active_fmt(^p)!
+        _: html_insert_html_element(^p, "input", tok.attrs)!
+        _: p.open_elements.pop()
+        ^is_hidden: false
+        loop a in tok.attrs {
+            if a.name == "type" && html_ascii_lower(a.value) == "hidden" { is_hidden = true }
+        }
+        if !is_hidden { p.frameset_ok = false }
+        return
+    }
+    if name == "param" || name == "source" || name == "track" {
+        _: html_insert_html_element(^p, name, tok.attrs)!
+        _: p.open_elements.pop()
+        return
+    }
+    if name == "hr" {
+        if html_in_scope_kind(p, "p", 2) { html_close_p_element(^p) }
+        _: html_insert_html_element(^p, "hr", tok.attrs)!
+        _: p.open_elements.pop()
+        p.frameset_ok = false
+        return
+    }
+    if name == "textarea" {
+        _: html_insert_html_element(^p, "textarea", tok.attrs)!
+        p.ignore_next_lf = true
+        p.last_start_tag = "textarea"
+        p.tok_mode = .RCDATA
+        p.orig_mode = p.mode
+        p.frameset_ok = false
+        p.mode = .Text
+        return
+    }
+    if name == "xmp" {
+        if html_in_scope_kind(p, "p", 2) { html_close_p_element(^p) }
+        html_reconstruct_active_fmt(^p)!
+        p.frameset_ok = false
+        html_enter_raw_text(^p, tok, .RAWTEXT)!
+        return
+    }
+    if name == "iframe" {
+        p.frameset_ok = false
+        html_enter_raw_text(^p, tok, .RAWTEXT)!
+        return
+    }
+    if name == "noembed" { html_enter_raw_text(^p, tok, .RAWTEXT)!; return }
+    if name == "select" {
+        html_reconstruct_active_fmt(^p)!
+        _: html_insert_html_element(^p, "select", tok.attrs)!
+        p.frameset_ok = false
+        if p.mode == .InTable || p.mode == .InCaption || p.mode == .InTableBody || p.mode == .InRow || p.mode == .InCell {
+            p.mode = .InSelectInTable
+        } else {
+            p.mode = .InSelect
+        }
+        return
+    }
+    if name == "optgroup" || name == "option" {
+        if p.nodes[p.current_node()].namespace == HTML_NS_HTML && p.nodes[p.current_node()].name == "option" {
+            _: p.open_elements.pop()
+        }
+        html_reconstruct_active_fmt(^p)!
+        _: html_insert_html_element(^p, name, tok.attrs)!
+        return
+    }
+    if name == "rb" || name == "rtc" {
+        if html_in_scope_kind(p, "ruby", 0) { html_gen_implied_end_tags(^p, "") }
+        _: html_insert_html_element(^p, name, tok.attrs)!
+        return
+    }
+    if name == "rp" || name == "rt" {
+        if html_in_scope_kind(p, "ruby", 0) { html_gen_implied_end_tags(^p, "rtc") }
+        _: html_insert_html_element(^p, name, tok.attrs)!
+        return
+    }
+    if name == "math" {
+        html_reconstruct_active_fmt(^p)!
+        adj: html_adjust_foreign_attrs(tok.attrs, false, true)
+        _: html_insert_element(^p, "math", HTML_NS_MATHML, adj)!
+        if tok.self_closing { _: p.open_elements.pop() }
+        return
+    }
+    if name == "svg" {
+        html_reconstruct_active_fmt(^p)!
+        adj: html_adjust_foreign_attrs(tok.attrs, true, false)
+        _: html_insert_element(^p, "svg", HTML_NS_SVG, adj)!
+        if tok.self_closing { _: p.open_elements.pop() }
+        return
+    }
+    if name == "caption" || name == "col" || name == "colgroup" || name == "frame" || name == "head" || name == "tbody" || name == "td" || name == "tfoot" || name == "th" || name == "thead" || name == "tr" {
+        return
+    }
+    html_reconstruct_active_fmt(^p)!
+    _: html_insert_html_element(^p, name, tok.attrs)!
+}
+
+priv html_mode_in_body_end: fn(p: ^HTMLParser, tok: HTMLToken) HTMLError! {
+    name: tok.name
+    if name == "template" { html_mode_in_head(^p, tok)!; return }
+    if name == "body" {
+        if !html_in_scope_kind(p, "body", 0) { return }
+        p.mode = .AfterBody
+        return
+    }
+    if name == "html" {
+        if !html_in_scope_kind(p, "body", 0) { return }
+        p.mode = .AfterBody
+        html_dispatch_html(^p, tok)!
+        return
+    }
+    if name == "address" || name == "article" || name == "aside" || name == "blockquote" || name == "button" || name == "center" || name == "details" || name == "dialog" || name == "dir" || name == "div" || name == "dl" || name == "fieldset" || name == "figcaption" || name == "figure" || name == "footer" || name == "header" || name == "hgroup" || name == "listing" || name == "main" || name == "menu" || name == "nav" || name == "ol" || name == "pre" || name == "search" || name == "section" || name == "summary" || name == "ul" {
+        if !html_in_scope_kind(p, name, 0) { return }
+        html_gen_implied_end_tags(^p, "")
+        html_pop_until_html(^p, name)
+        return
+    }
+    if name == "form" {
+        if !html_has_open_element(p, "template") {
+            fid: p.form_id
+            p.form_id = -1
+            if fid < 0 || !html_in_scope_kind(p, "form", 0) { return }
+            html_gen_implied_end_tags(^p, "")
+            fidx: html_stack_index_of(p, fid)
+            if fidx >= 0 {
+                ^oe: p.open_elements.copy()
+                html_int_list_remove(^oe, fidx)
+                p.open_elements = oe
+            }
+            return
+        }
+        if !html_in_scope_kind(p, "form", 0) { return }
+        html_gen_implied_end_tags(^p, "")
+        html_pop_until_html(^p, "form")
+        return
+    }
+    if name == "p" {
+        if !html_in_scope_kind(p, "p", 2) {
+            _: html_insert_html_element(^p, "p", [HTMLAttr]{})!
+        }
+        html_close_p_element(^p)
+        return
+    }
+    if name == "li" {
+        if !html_in_scope_kind(p, "li", 1) { return }
+        html_gen_implied_end_tags(^p, "li")
+        html_pop_until_html(^p, "li")
+        return
+    }
+    if name == "dd" || name == "dt" {
+        if !html_in_scope_kind(p, name, 0) { return }
+        html_gen_implied_end_tags(^p, name)
+        html_pop_until_html(^p, name)
+        return
+    }
+    if name == "h1" || name == "h2" || name == "h3" || name == "h4" || name == "h5" || name == "h6" {
+        if !html_has_heading_in_scope(p) { return }
+        html_gen_implied_end_tags(^p, "")
+        loop p.open_elements.len() > 0 {
+            popped: p.open_elements.pop() ?? break
+            pn: p.nodes[popped]
+            if pn.namespace == HTML_NS_HTML && (pn.name == "h1" || pn.name == "h2" || pn.name == "h3" || pn.name == "h4" || pn.name == "h5" || pn.name == "h6") {
+                break
+            }
+        }
+        return
+    }
+    if html_is_formatting(name) { html_adoption_agency(^p, name)!; return }
+    if name == "applet" || name == "marquee" || name == "object" {
+        if !html_in_scope_kind(p, name, 0) { return }
+        html_gen_implied_end_tags(^p, "")
+        html_pop_until_html(^p, name)
+        html_clear_active_to_marker(^p)
+        return
+    }
+    if name == "br" {
+        html_reconstruct_active_fmt(^p)!
+        _: html_insert_html_element(^p, "br", [HTMLAttr]{})!
+        _: p.open_elements.pop()
+        p.frameset_ok = false
+        return
+    }
+    html_in_body_any_other_end_tag(^p, name)
+}
+
+priv html_clear_stack_to_table: fn(p: ^HTMLParser) {
+    loop p.open_elements.len() > 0 {
+        node: p.nodes[p.current_node()]
+        if node.namespace == HTML_NS_HTML && (node.name == "table" || node.name == "template" || node.name == "html") { break }
+        _: p.open_elements.pop()
+    }
+}
+
+priv html_clear_stack_to_table_body: fn(p: ^HTMLParser) {
+    loop p.open_elements.len() > 0 {
+        node: p.nodes[p.current_node()]
+        if node.namespace == HTML_NS_HTML && (node.name == "tbody" || node.name == "tfoot" || node.name == "thead" || node.name == "template" || node.name == "html") { break }
+        _: p.open_elements.pop()
+    }
+}
+
+priv html_clear_stack_to_table_row: fn(p: ^HTMLParser) {
+    loop p.open_elements.len() > 0 {
+        node: p.nodes[p.current_node()]
+        if node.namespace == HTML_NS_HTML && (node.name == "tr" || node.name == "template" || node.name == "html") { break }
+        _: p.open_elements.pop()
+    }
+}
+
+priv html_mode_in_table: fn(p: ^HTMLParser, tok: HTMLToken) HTMLError! {
+    if tok.kind == {
+        .Characters -> {
+            cur: p.nodes[p.current_node()]
+            if cur.namespace == HTML_NS_HTML && (cur.name == "table" || cur.name == "tbody" || cur.name == "tfoot" || cur.name == "thead" || cur.name == "tr") {
+                p.pending_table_chars = ""
+                p.orig_mode = p.mode
+                p.mode = .InTableText
+                html_dispatch_html(^p, tok)!
+                return
+            }
+            html_mode_in_table_foster(^p, tok)!
+            return
+        }
+        .Comment -> { html_insert_comment(^p, tok.data, -1)!; return }
+        .Doctype -> { return }
+        .EOF -> { html_mode_in_body(^p, tok)!; return }
+        .StartTag -> {
+            name: tok.name
+            if name == "caption" {
+                html_clear_stack_to_table(^p)
+                html_push_active_marker(^p)
+                _: html_insert_html_element(^p, "caption", tok.attrs)!
+                p.mode = .InCaption
+                return
+            }
+            if name == "colgroup" {
+                html_clear_stack_to_table(^p)
+                _: html_insert_html_element(^p, "colgroup", tok.attrs)!
+                p.mode = .InColumnGroup
+                return
+            }
+            if name == "col" {
+                html_clear_stack_to_table(^p)
+                _: html_insert_html_element(^p, "colgroup", [HTMLAttr]{})!
+                p.mode = .InColumnGroup
+                html_dispatch_html(^p, tok)!
+                return
+            }
+            if name == "tbody" || name == "tfoot" || name == "thead" {
+                html_clear_stack_to_table(^p)
+                _: html_insert_html_element(^p, name, tok.attrs)!
+                p.mode = .InTableBody
+                return
+            }
+            if name == "td" || name == "th" || name == "tr" {
+                html_clear_stack_to_table(^p)
+                _: html_insert_html_element(^p, "tbody", [HTMLAttr]{})!
+                p.mode = .InTableBody
+                html_dispatch_html(^p, tok)!
+                return
+            }
+            if name == "table" {
+                if !html_in_scope_kind(p, "table", 3) { return }
+                html_pop_until_html(^p, "table")
+                html_reset_insertion_mode(^p)
+                html_dispatch_html(^p, tok)!
+                return
+            }
+            if name == "style" || name == "script" || name == "template" { html_mode_in_head(^p, tok)!; return }
+            if name == "input" {
+                ^is_hidden: false
+                loop a in tok.attrs {
+                    if a.name == "type" && html_ascii_lower(a.value) == "hidden" { is_hidden = true }
+                }
+                if is_hidden {
+                    _: html_insert_html_element(^p, "input", tok.attrs)!
+                    _: p.open_elements.pop()
+                    return
+                }
+                html_mode_in_table_foster(^p, tok)!
+                return
+            }
+            if name == "form" {
+                if html_has_open_element(p, "template") || p.form_id >= 0 { return }
+                fid: html_insert_html_element(^p, "form", tok.attrs)!
+                p.form_id = fid
+                _: p.open_elements.pop()
+                return
+            }
+            html_mode_in_table_foster(^p, tok)!
+            return
+        }
+        .EndTag -> {
+            name: tok.name
+            if name == "table" {
+                if !html_in_scope_kind(p, "table", 3) { return }
+                html_pop_until_html(^p, "table")
+                html_reset_insertion_mode(^p)
+                return
+            }
+            if name == "body" || name == "caption" || name == "col" || name == "colgroup" || name == "html" || name == "tbody" || name == "td" || name == "tfoot" || name == "th" || name == "thead" || name == "tr" {
+                return
+            }
+            if name == "template" { html_mode_in_head(^p, tok)!; return }
+            html_mode_in_table_foster(^p, tok)!
+            return
+        }
+    }
+}
+
+priv html_mode_in_table_foster: fn(p: ^HTMLParser, tok: HTMLToken) HTMLError! {
+    prev: p.foster_parenting
+    p.foster_parenting = true
+    html_mode_in_body(^p, tok) !! {
+        p.foster_parenting = prev
+        return Err(err)
+    }
+    p.foster_parenting = prev
+}
+
+priv html_mode_in_table_text: fn(p: ^HTMLParser, tok: HTMLToken) HTMLError! {
+    if tok.kind == .Characters {
+        ^cleaned: [U8]{}
+        loop b in tok.data.bytes() {
+            if (Int{b}) != 0 { cleaned.push(b) }
+        }
+        s: String.from_bytes(cleaned) !! ""
+        p.pending_table_chars = "{p.pending_table_chars}{s}"
+        return
+    }
+    pending: p.pending_table_chars.copy()
+    p.pending_table_chars = ""
+    if pending != "" {
+        if html_str_is_ascii_ws(pending) {
+            html_insert_text(^p, pending)!
+        } else {
+            ^ctok: html_tok_empty(.Characters)
+            ctok.data = pending
+            html_mode_in_table_foster(^p, ctok)!
+        }
+    }
+    p.mode = p.orig_mode
+    html_dispatch_html(^p, tok)!
+}
+
+priv html_mode_in_caption: fn(p: ^HTMLParser, tok: HTMLToken) HTMLError! {
+    if tok.kind == .EndTag && tok.name == "caption" {
+        if !html_in_scope_kind(p, "caption", 3) { return }
+        html_gen_implied_end_tags(^p, "")
+        html_pop_until_html(^p, "caption")
+        html_clear_active_to_marker(^p)
+        p.mode = .InTable
+        return
+    }
+    if (tok.kind == .StartTag && (tok.name == "caption" || tok.name == "col" || tok.name == "colgroup" || tok.name == "tbody" || tok.name == "td" || tok.name == "tfoot" || tok.name == "th" || tok.name == "thead" || tok.name == "tr")) || (tok.kind == .EndTag && tok.name == "table") {
+        if !html_in_scope_kind(p, "caption", 3) { return }
+        html_gen_implied_end_tags(^p, "")
+        html_pop_until_html(^p, "caption")
+        html_clear_active_to_marker(^p)
+        p.mode = .InTable
+        html_dispatch_html(^p, tok)!
+        return
+    }
+    if tok.kind == .EndTag && (tok.name == "body" || tok.name == "col" || tok.name == "colgroup" || tok.name == "html" || tok.name == "tbody" || tok.name == "td" || tok.name == "tfoot" || tok.name == "th" || tok.name == "thead" || tok.name == "tr") {
+        return
+    }
+    html_mode_in_body(^p, tok)!
+}
+
+priv html_mode_in_colgroup: fn(p: ^HTMLParser, tok: HTMLToken) HTMLError! {
+    if tok.kind == {
+        .Characters -> {
+            raw: tok.data.bytes()
+            ^ws_end: 0
+            loop ws_end < raw.len() && html_is_ascii_ws(Int{raw[ws_end]}) { ws_end += 1 }
+            if ws_end > 0 {
+                html_insert_text(^p, String.from_bytes(slice_b(raw, 0, ws_end)) !! "")!
+            }
+            if ws_end >= raw.len() { return }
+            if p.nodes[p.current_node()].name != "colgroup" { return }
+            _: p.open_elements.pop()
+            p.mode = .InTable
+            ^rem: tok.copy()
+            rem.data = String.from_bytes(slice_b(raw, ws_end, raw.len())) !! ""
+            html_dispatch_html(^p, rem)!
+            return
+        }
+        .Comment -> { html_insert_comment(^p, tok.data, -1)!; return }
+        .Doctype -> { return }
+        .EOF -> { html_mode_in_body(^p, tok)!; return }
+        .StartTag -> {
+            if tok.name == "html" { html_mode_in_body(^p, tok)!; return }
+            if tok.name == "col" {
+                _: html_insert_html_element(^p, "col", tok.attrs)!
+                _: p.open_elements.pop()
+                return
+            }
+            if tok.name == "template" { html_mode_in_head(^p, tok)!; return }
+            if p.nodes[p.current_node()].name != "colgroup" { return }
+            _: p.open_elements.pop()
+            p.mode = .InTable
+            html_dispatch_html(^p, tok)!
+            return
+        }
+        .EndTag -> {
+            if tok.name == "colgroup" {
+                if p.nodes[p.current_node()].name != "colgroup" { return }
+                _: p.open_elements.pop()
+                p.mode = .InTable
+                return
+            }
+            if tok.name == "col" { return }
+            if tok.name == "template" { html_mode_in_head(^p, tok)!; return }
+            if p.nodes[p.current_node()].name != "colgroup" { return }
+            _: p.open_elements.pop()
+            p.mode = .InTable
+            html_dispatch_html(^p, tok)!
+            return
+        }
+    }
+}
+
+priv html_mode_in_table_body: fn(p: ^HTMLParser, tok: HTMLToken) HTMLError! {
+    if tok.kind == .StartTag {
+        if tok.name == "tr" {
+            html_clear_stack_to_table_body(^p)
+            _: html_insert_html_element(^p, "tr", tok.attrs)!
+            p.mode = .InRow
+            return
+        }
+        if tok.name == "th" || tok.name == "td" {
+            html_clear_stack_to_table_body(^p)
+            _: html_insert_html_element(^p, "tr", [HTMLAttr]{})!
+            p.mode = .InRow
+            html_dispatch_html(^p, tok)!
+            return
+        }
+        if tok.name == "caption" || tok.name == "col" || tok.name == "colgroup" || tok.name == "tbody" || tok.name == "tfoot" || tok.name == "thead" {
+            if !html_in_scope_kind(p, "tbody", 3) && !html_in_scope_kind(p, "thead", 3) && !html_in_scope_kind(p, "tfoot", 3) {
+                return
+            }
+            html_clear_stack_to_table_body(^p)
+            _: p.open_elements.pop()
+            p.mode = .InTable
+            html_dispatch_html(^p, tok)!
+            return
+        }
+    } else if tok.kind == .EndTag {
+        if tok.name == "tbody" || tok.name == "tfoot" || tok.name == "thead" {
+            if !html_in_scope_kind(p, tok.name, 3) { return }
+            html_clear_stack_to_table_body(^p)
+            _: p.open_elements.pop()
+            p.mode = .InTable
+            return
+        }
+        if tok.name == "table" {
+            if !html_in_scope_kind(p, "tbody", 3) && !html_in_scope_kind(p, "thead", 3) && !html_in_scope_kind(p, "tfoot", 3) {
+                return
+            }
+            html_clear_stack_to_table_body(^p)
+            _: p.open_elements.pop()
+            p.mode = .InTable
+            html_dispatch_html(^p, tok)!
+            return
+        }
+        if tok.name == "body" || tok.name == "caption" || tok.name == "col" || tok.name == "colgroup" || tok.name == "html" || tok.name == "td" || tok.name == "th" || tok.name == "tr" {
+            return
+        }
+    }
+    html_mode_in_table(^p, tok)!
+}
+
+priv html_mode_in_row: fn(p: ^HTMLParser, tok: HTMLToken) HTMLError! {
+    if tok.kind == .StartTag {
+        if tok.name == "th" || tok.name == "td" {
+            html_clear_stack_to_table_row(^p)
+            _: html_insert_html_element(^p, tok.name, tok.attrs)!
+            p.mode = .InCell
+            html_push_active_marker(^p)
+            return
+        }
+        if tok.name == "caption" || tok.name == "col" || tok.name == "colgroup" || tok.name == "tbody" || tok.name == "tfoot" || tok.name == "thead" || tok.name == "tr" {
+            if !html_in_scope_kind(p, "tr", 3) { return }
+            html_clear_stack_to_table_row(^p)
+            _: p.open_elements.pop()
+            p.mode = .InTableBody
+            html_dispatch_html(^p, tok)!
+            return
+        }
+    } else if tok.kind == .EndTag {
+        if tok.name == "tr" {
+            if !html_in_scope_kind(p, "tr", 3) { return }
+            html_clear_stack_to_table_row(^p)
+            _: p.open_elements.pop()
+            p.mode = .InTableBody
+            return
+        }
+        if tok.name == "table" {
+            if !html_in_scope_kind(p, "tr", 3) { return }
+            html_clear_stack_to_table_row(^p)
+            _: p.open_elements.pop()
+            p.mode = .InTableBody
+            html_dispatch_html(^p, tok)!
+            return
+        }
+        if tok.name == "tbody" || tok.name == "tfoot" || tok.name == "thead" {
+            if !html_in_scope_kind(p, tok.name, 3) || !html_in_scope_kind(p, "tr", 3) { return }
+            html_clear_stack_to_table_row(^p)
+            _: p.open_elements.pop()
+            p.mode = .InTableBody
+            html_dispatch_html(^p, tok)!
+            return
+        }
+        if tok.name == "body" || tok.name == "caption" || tok.name == "col" || tok.name == "colgroup" || tok.name == "html" || tok.name == "td" || tok.name == "th" {
+            return
+        }
+    }
+    html_mode_in_table(^p, tok)!
+}
+
+priv html_close_cell: fn(p: ^HTMLParser) {
+    html_gen_implied_end_tags(^p, "")
+    loop p.open_elements.len() > 0 {
+        nid: p.open_elements.pop() ?? break
+        if p.nodes[nid].namespace == HTML_NS_HTML && (p.nodes[nid].name == "td" || p.nodes[nid].name == "th") { break }
+    }
+    html_clear_active_to_marker(^p)
+    p.mode = .InRow
+}
+
+priv html_mode_in_cell: fn(p: ^HTMLParser, tok: HTMLToken) HTMLError! {
+    if tok.kind == .EndTag {
+        if tok.name == "td" || tok.name == "th" {
+            if !html_in_scope_kind(p, tok.name, 3) { return }
+            html_gen_implied_end_tags(^p, "")
+            html_pop_until_html(^p, tok.name)
+            html_clear_active_to_marker(^p)
+            p.mode = .InRow
+            return
+        }
+        if tok.name == "body" || tok.name == "caption" || tok.name == "col" || tok.name == "colgroup" || tok.name == "html" {
+            return
+        }
+        if tok.name == "table" || tok.name == "tbody" || tok.name == "tfoot" || tok.name == "thead" || tok.name == "tr" {
+            if !html_in_scope_kind(p, tok.name, 3) { return }
+            html_close_cell(^p)
+            html_dispatch_html(^p, tok)!
+            return
+        }
+    } else if tok.kind == .StartTag {
+        if tok.name == "caption" || tok.name == "col" || tok.name == "colgroup" || tok.name == "tbody" || tok.name == "td" || tok.name == "tfoot" || tok.name == "th" || tok.name == "thead" || tok.name == "tr" {
+            if !html_in_scope_kind(p, "td", 3) && !html_in_scope_kind(p, "th", 3) { return }
+            html_close_cell(^p)
+            html_dispatch_html(^p, tok)!
+            return
+        }
+    }
+    html_mode_in_body(^p, tok)!
+}
+
+priv html_mode_in_select: fn(p: ^HTMLParser, tok: HTMLToken) HTMLError! {
+    if tok.kind == {
+        .Characters -> {
+            ^cleaned: [U8]{}
+            loop b in tok.data.bytes() {
+                if (Int{b}) != 0 { cleaned.push(b) }
+            }
+            s: String.from_bytes(cleaned) !! ""
+            html_insert_text(^p, s)!
+            return
+        }
+        .Comment -> { html_insert_comment(^p, tok.data, -1)!; return }
+        .Doctype -> { return }
+        .EOF -> { html_mode_in_body(^p, tok)!; return }
+        .StartTag -> {
+            name: tok.name
+            if name == "html" { html_mode_in_body(^p, tok)!; return }
+            if name == "option" {
+                if p.nodes[p.current_node()].name == "option" { _: p.open_elements.pop() }
+                _: html_insert_html_element(^p, "option", tok.attrs)!
+                return
+            }
+            if name == "optgroup" {
+                if p.nodes[p.current_node()].name == "option" { _: p.open_elements.pop() }
+                if p.nodes[p.current_node()].name == "optgroup" { _: p.open_elements.pop() }
+                _: html_insert_html_element(^p, "optgroup", tok.attrs)!
+                return
+            }
+            if name == "hr" {
+                if p.nodes[p.current_node()].name == "option" { _: p.open_elements.pop() }
+                if p.nodes[p.current_node()].name == "optgroup" { _: p.open_elements.pop() }
+                _: html_insert_html_element(^p, "hr", tok.attrs)!
+                _: p.open_elements.pop()
+                return
+            }
+            if name == "select" {
+                if !html_in_scope_kind(p, "select", 4) { return }
+                html_pop_until_html(^p, "select")
+                html_reset_insertion_mode(^p)
+                return
+            }
+            if name == "input" || name == "keygen" || name == "textarea" {
+                if !html_in_scope_kind(p, "select", 4) { return }
+                html_pop_until_html(^p, "select")
+                html_reset_insertion_mode(^p)
+                html_dispatch_html(^p, tok)!
+                return
+            }
+            if name == "script" || name == "template" { html_mode_in_head(^p, tok)!; return }
+            return
+        }
+        .EndTag -> {
+            name: tok.name
+            if name == "optgroup" {
+                if p.open_elements.len() >= 2 && p.nodes[p.current_node()].name == "option" && p.nodes[p.open_elements[p.open_elements.len() - 2]].name == "optgroup" {
+                    _: p.open_elements.pop()
+                }
+                if p.nodes[p.current_node()].name == "optgroup" { _: p.open_elements.pop() }
+                return
+            }
+            if name == "option" {
+                if p.nodes[p.current_node()].name == "option" { _: p.open_elements.pop() }
+                return
+            }
+            if name == "select" {
+                if !html_in_scope_kind(p, "select", 4) { return }
+                html_pop_until_html(^p, "select")
+                html_reset_insertion_mode(^p)
+                return
+            }
+            if name == "template" { html_mode_in_head(^p, tok)!; return }
+            return
+        }
+    }
+}
+
+priv html_mode_in_select_in_table: fn(p: ^HTMLParser, tok: HTMLToken) HTMLError! {
+    if tok.kind == .StartTag && (tok.name == "caption" || tok.name == "table" || tok.name == "tbody" || tok.name == "tfoot" || tok.name == "thead" || tok.name == "tr" || tok.name == "td" || tok.name == "th") {
+        html_pop_until_html(^p, "select")
+        html_reset_insertion_mode(^p)
+        html_dispatch_html(^p, tok)!
+        return
+    }
+    if tok.kind == .EndTag && (tok.name == "caption" || tok.name == "table" || tok.name == "tbody" || tok.name == "tfoot" || tok.name == "thead" || tok.name == "tr" || tok.name == "td" || tok.name == "th") {
+        if !html_in_scope_kind(p, tok.name, 3) { return }
+        html_pop_until_html(^p, "select")
+        html_reset_insertion_mode(^p)
+        html_dispatch_html(^p, tok)!
+        return
+    }
+    html_mode_in_select(^p, tok)!
+}
+
+priv html_mode_in_template: fn(p: ^HTMLParser, tok: HTMLToken) HTMLError! {
+    if tok.kind == {
+        .Characters | .Comment | .Doctype -> { html_mode_in_body(^p, tok)!; return }
+        .StartTag -> {
+            name: tok.name
+            if name == "base" || name == "basefont" || name == "bgsound" || name == "link" || name == "meta" || name == "noframes" || name == "script" || name == "style" || name == "template" || name == "title" { html_mode_in_head(^p, tok)!; return }
+            ^next_mode: HTMLMode.InBody
+            if name == "caption" || name == "colgroup" || name == "tbody" || name == "tfoot" || name == "thead" {
+                next_mode = .InTable
+            } else if name == "col" {
+                next_mode = .InColumnGroup
+            } else if name == "tr" {
+                next_mode = .InTableBody
+            } else if name == "td" || name == "th" {
+                next_mode = .InRow
+            }
+            _: p.template_modes.pop()
+            p.template_modes.push(next_mode)
+            p.mode = next_mode
+            html_dispatch_html(^p, tok)!
+            return
+        }
+        .EndTag -> {
+            if tok.name == "template" { html_mode_in_head(^p, tok)!; return }
+            return
+        }
+        .EOF -> {
+            if !html_has_open_element(p, "template") { return }
+            html_pop_until_html(^p, "template")
+            html_clear_active_to_marker(^p)
+            _: p.template_modes.pop()
+            html_reset_insertion_mode(^p)
+            html_dispatch_html(^p, tok)!
+            return
+        }
+    }
+}
+
+priv HTMLBuildFrame: struct {
+    node_id: Int,
+    depth: Int,
+    child_idx: Int,
+    did_template: Bool,
+    built_children: [Dyn],
+    built_template: Dyn?,
+}
+
+priv html_build_dyn_node: fn(node: HTMLArenaNode, children: [Dyn], tmpl_frag: Dyn?) -> Dyn {
+    if node.kind == {
+        .Document -> Dyn.Object([{key: String, value: Dyn}]{
+            {key: "kind", value: Dyn.Text("document")},
+            {key: "quirks", value: Dyn.Text(node.quirks.copy())},
+            {key: "children", value: Dyn.Array(children.copy())},
+        })
+        .Doctype -> {
+            pub_v: if node.public_id == .Val(s) { Dyn.Text(s.copy()) } else { Dyn.Null }
+            sys_v: if node.system_id == .Val(s) { Dyn.Text(s.copy()) } else { Dyn.Null }
+            Dyn.Object([{key: String, value: Dyn}]{
+                {key: "kind", value: Dyn.Text("doctype")},
+                {key: "name", value: Dyn.Text(node.name.copy())},
+                {key: "public_id", value: pub_v},
+                {key: "system_id", value: sys_v},
+            })
+        }
+        .Element -> {
+            ^attr_arr: [Dyn]{}
+            loop a in node.attrs {
+                ns_v: if a.namespace == .Val(s) { Dyn.Text(s.copy()) } else { Dyn.Null }
+                attr_arr.push(Dyn.Object([{key: String, value: Dyn}]{
+                    {key: "name", value: Dyn.Text(a.name.copy())},
+                    {key: "namespace", value: ns_v},
+                    {key: "value", value: Dyn.Text(a.value.copy())},
+                }))
+            }
+            ^entries: [{key: String, value: Dyn}]{
+                {key: "kind", value: Dyn.Text("element")},
+                {key: "name", value: Dyn.Text(node.name.copy())},
+                {key: "namespace", value: Dyn.Text(node.namespace.copy())},
+                {key: "attrs", value: Dyn.Array(attr_arr)},
+                {key: "children", value: Dyn.Array(children.copy())},
+            }
+            if tmpl_frag == .Val(frag) {
+                entries.push({key: "template_content", value: frag.copy()})
+            }
+            Dyn.Object(entries)
+        }
+        .Text -> Dyn.Object([{key: String, value: Dyn}]{
+            {key: "kind", value: Dyn.Text("text")},
+            {key: "data", value: Dyn.Text(node.data.copy())},
+        })
+        .Comment -> Dyn.Object([{key: String, value: Dyn}]{
+            {key: "kind", value: Dyn.Text("comment")},
+            {key: "data", value: Dyn.Text(node.data.copy())},
+        })
+        .Fragment -> Dyn.Object([{key: String, value: Dyn}]{
+            {key: "kind", value: Dyn.Text("fragment")},
+            {key: "children", value: Dyn.Array(children.copy())},
+        })
+    }
+}
+
+priv html_parser_to_dyn: fn(p: HTMLParser) -> Dyn HTMLError! {
+    // Iterative post-order build enforcing exact final-tree max_nodes and max_depth.
+    ^stack: [HTMLBuildFrame]{HTMLBuildFrame{
+        node_id: p.doc_id,
+        depth: 0,
+        child_idx: 0,
+        did_template: false,
+        built_children: [Dyn]{},
+        built_template: None,
+    }}
+    ^total_nodes: 0
+    ^result: Dyn.Null
+    loop stack.len() > 0 {
+        top_idx: stack.len() - 1
+        nid: stack[top_idx].node_id
+        depth: stack[top_idx].depth
+        node: p.nodes[nid]
+        if stack[top_idx].child_idx == 0 && !stack[top_idx].did_template {
+            total_nodes += 1
+            if total_nodes > p.limits.max_nodes {
+                return Err(p.limit_err(p.raw.len(), "document exceeds max_nodes ({p.limits.max_nodes})"))
+            }
+            if depth > p.limits.max_depth {
+                return Err(p.limit_err(p.raw.len(), "document exceeds max_depth ({p.limits.max_depth})"))
+            }
+        }
+        if stack[top_idx].child_idx < node.children.len() {
+            cid: node.children[stack[top_idx].child_idx]
+            stack[top_idx].child_idx += 1
+            cnode: p.nodes[cid]
+            next_depth: if cnode.kind == .Element { depth + 1 } else { depth }
+            stack.push(HTMLBuildFrame{
+                node_id: cid,
+                depth: next_depth,
+                child_idx: 0,
+                did_template: false,
+                built_children: [Dyn]{},
+                built_template: None,
+            })
+            skip
+        }
+        if node.template_content >= 0 && !stack[top_idx].did_template {
+            stack[top_idx].did_template = true
+            stack.push(HTMLBuildFrame{
+                node_id: node.template_content,
+                depth: depth,
+                child_idx: 0,
+                did_template: false,
+                built_children: [Dyn]{},
+                built_template: None,
+            })
+            skip
+        }
+        frame: stack.pop() ?? break
+        built: html_build_dyn_node(p.nodes[frame.node_id], frame.built_children, frame.built_template)
+        if stack.len() == 0 {
+            result = built
+        } else {
+            parent_idx: stack.len() - 1
+            if p.nodes[frame.node_id].kind == .Fragment {
+                stack[parent_idx].built_template = Val(built)
+            } else {
+                stack[parent_idx].built_children.push(built)
+            }
+        }
+    }
+    Ok(result)
+}
+
+priv html_test_field: fn(node: Dyn, key: String) -> Dyn {
+    if node == .Object(entries) {
+        loop entry in entries {
+            if entry.key == key { return entry.value.copy() }
+        }
+    }
+    Dyn.Null
+}
+
+priv html_test_str: fn(node: Dyn, key: String) -> String {
+    v: html_test_field(node, key)
+    if v == .Text(s) { return s.copy() }
+    ""
+}
+
+priv html_test_arr: fn(node: Dyn, key: String) -> [Dyn] {
+    v: html_test_field(node, key)
+    if v == .Array(items) { return items.copy() }
+    [Dyn]{}
+}
+
+#Test("HTML parse implied structure, doctype quirks, and paragraph repair") {
+    empty: parse("") !! panic("empty failed")
+    assert_eq(html_test_str(empty, "kind"), "document")
+    assert_eq(html_test_str(empty, "quirks"), "quirks")
+    assert_eq(elements(empty, "html").len(), 1)
+    assert_eq(elements(empty, "head").len(), 1)
+    assert_eq(elements(empty, "body").len(), 1)
+
+    doc: parse("<!DOCTYPE html><p>A<p>B") !! panic("parse failed")
+    assert_eq(html_test_str(doc, "quirks"), "no-quirks")
+    children: html_test_arr(doc, "children")
+    assert_eq(html_test_str(children[0], "kind"), "doctype")
+    assert_eq(html_test_str(children[0], "name"), "html")
+    assert(html_test_field(children[0], "public_id") == .Null)
+    assert(html_test_field(children[0], "system_id") == .Null)
+    ps: elements(doc, "p")
+    assert_eq(ps.len(), 2)
+    assert_eq(text_content(ps[0]), "A")
+    assert_eq(text_content(ps[1]), "B")
+
+    lq: parse("<!DOCTYPE html PUBLIC \"-//W3C//DTD HTML 4.01 Transitional//EN\" \"http://www.w3.org/TR/html4/loose.dtd\"><p>x</p>") !! panic("lq failed")
+    assert_eq(html_test_str(lq, "quirks"), "limited-quirks")
+
+    q: parse("<!DOCTYPE html PUBLIC \"-//W3C//DTD HTML 4.01 Transitional//EN\"><p>x</p>") !! panic("q failed")
+    assert_eq(html_test_str(q, "quirks"), "quirks")
+}
+
+#Test("HTML void elements, optional closing tags, and rawtext/RCDATA/noscript") {
+    doc: parse("<!DOCTYPE html><head><title>Tom &amp; <b>Jerry</b></title><style>.a > .b {{ content: \"&amp;\"; }}</style><noscript><link rel=\"stylesheet\" href=\"a.css\"></noscript></head><body><p>one<br>two<hr><p>three<ul><li>first<li>second</ul><h1>H1<h2>H2</h2><script>if (a < b) {{ /* <!-- <script></script> --> */ }}</script><textarea>\nline &lt;1&gt;</textarea></br></p></body>") !! panic("parse failed")
+    assert_eq(text_content(elements(doc, "title")[0]), "Tom & <b>Jerry</b>")
+    assert_eq(text_content(elements(doc, "style")[0]), ".a > .b {{ content: \"&amp;\"; }}")
+    assert_eq(elements(doc, "link").len(), 1)
+    assert_eq(elements(doc, "br").len(), 2)
+    assert_eq(html_test_arr(elements(doc, "br")[0], "children").len(), 0)
+    assert_eq(elements(doc, "hr").len(), 1)
+    assert_eq(elements(doc, "li").len(), 2)
+    assert_eq(text_content(elements(doc, "li")[0]), "first")
+    assert_eq(text_content(elements(doc, "li")[1]), "second")
+    assert_eq(text_content(elements(doc, "h1")[0]), "H1")
+    assert_eq(text_content(elements(doc, "h2")[0]), "H2")
+    assert_eq(text_content(elements(doc, "script")[0]), "if (a < b) {{ /* <!-- <script></script> --> */ }}")
+    assert_eq(text_content(elements(doc, "textarea")[0]), "line <1>")
+    // Stray </p> creates an empty third paragraph
+    assert_eq(elements(doc, "p").len(), 3)
+    assert_eq(text_content(elements(doc, "p")[2]), "")
+}
+
+#Test("HTML entities, numeric references, and duplicate attribute policy") {
+    doc: parse("<!DOCTYPE html><a href=\"/x?a=1&copy=2\" id=\"first\" ID=\"second\">&#65; &#128; &#x1F600; &copy &mdash;</a>") !! panic("parse failed")
+    a: elements(doc, "a")[0].copy()
+    attrs: html_test_arr(a, "attrs")
+    assert_eq(attrs.len(), 2)
+    assert_eq(html_test_str(attrs[0], "name"), "href")
+    assert_eq(html_test_str(attrs[0], "value"), "/x?a=1&copy=2")
+    assert(html_test_field(attrs[0], "namespace") == .Null)
+    assert_eq(html_test_str(attrs[1], "name"), "id")
+    assert_eq(html_test_str(attrs[1], "value"), "first")
+    assert_eq(text_content(a), "A € 😀 © —")
+}
+
+#Test("HTML adoption agency formatting repair") {
+    doc: parse("<!DOCTYPE html><b>1<i>2</b>3</i>") !! panic("parse failed")
+    body: elements(doc, "body")[0].copy()
+    kids: html_test_arr(body, "children")
+    assert_eq(kids.len(), 2)
+    assert_eq(html_test_str(kids[0], "name"), "b")
+    assert_eq(text_content(kids[0]), "12")
+    b_kids: html_test_arr(kids[0], "children")
+    assert_eq(b_kids.len(), 2)
+    assert_eq(html_test_str(b_kids[1], "name"), "i")
+    assert_eq(text_content(b_kids[1]), "2")
+    assert_eq(html_test_str(kids[1], "name"), "i")
+    assert_eq(text_content(kids[1]), "3")
+}
+
+#Test("HTML table repair, foster parenting, select, and template fragments") {
+    t_doc: parse("<!DOCTYPE html><table><b>foster</b><tr><td>A<td>B</table>") !! panic("table failed")
+    body: elements(t_doc, "body")[0].copy()
+    bkids: html_test_arr(body, "children")
+    assert_eq(bkids.len(), 2)
+    assert_eq(html_test_str(bkids[0], "name"), "b")
+    assert_eq(text_content(bkids[0]), "foster")
+    assert_eq(html_test_str(bkids[1], "name"), "table")
+    assert_eq(elements(t_doc, "tbody").len(), 1)
+    assert_eq(elements(t_doc, "td").len(), 2)
+    assert_eq(text_content(elements(t_doc, "td")[0]), "A")
+    assert_eq(text_content(elements(t_doc, "td")[1]), "B")
+
+    s_doc: parse("<!DOCTYPE html><select><option>One<option>Two<optgroup label=\"G\"><option>Three</select>") !! panic("select failed")
+    assert_eq(elements(s_doc, "option").len(), 3)
+    assert_eq(text_content(elements(s_doc, "option")[0]), "One")
+    assert_eq(text_content(elements(s_doc, "option")[2]), "Three")
+
+    tmpl_doc: parse("<!DOCTYPE html><template><tr><td>hidden</td></tr></template><p>visible</p>") !! panic("template failed")
+    assert_eq(elements(tmpl_doc, "td").len(), 0)
+    assert_eq(text_content(tmpl_doc), "visible")
+    tmpl: elements(tmpl_doc, "template")[0].copy()
+    assert_eq(html_test_arr(tmpl, "children").len(), 0)
+    frag: html_test_field(tmpl, "template_content")
+    assert_eq(html_test_str(frag, "kind"), "fragment")
+    assert_eq(elements(frag, "td").len(), 1)
+    assert_eq(text_content(frag), "hidden")
+}
+
+#Test("HTML foreign SVG and MathML namespaces and case adjustments") {
+    doc: parse("<!DOCTYPE html><svg viewbox=\"0 0 10 10\"><lineargradient><stop/></lineargradient><a xlink:href=\"#top\"></a><foreignobject><p>inside</p></foreignobject><![CDATA[a < b]]></svg><math definitionurl=\"u\"><mi>x</mi></math>") !! panic("foreign failed")
+    svg: elements(doc, "svg")[0].copy()
+    assert_eq(html_test_str(svg, "namespace"), "http://www.w3.org/2000/svg")
+    svg_attrs: html_test_arr(svg, "attrs")
+    assert_eq(html_test_str(svg_attrs[0], "name"), "viewBox")
+    assert_eq(elements(doc, "linearGradient").len(), 1)
+    assert_eq(elements(doc, "foreignObject").len(), 1)
+    svg_a: elements(svg, "a")[0].copy()
+    xlink_attr: html_test_arr(svg_a, "attrs")[0].copy()
+    assert_eq(html_test_str(xlink_attr, "name"), "xlink:href")
+    assert_eq(html_test_str(xlink_attr, "namespace"), "http://www.w3.org/1999/xlink")
+    p_in_svg: elements(doc, "p")[0].copy()
+    assert_eq(html_test_str(p_in_svg, "namespace"), "http://www.w3.org/1999/xhtml")
+    assert_eq(text_content(p_in_svg), "inside")
+    assert(text_content(svg).contains("a < b"))
+
+    math: elements(doc, "math")[0].copy()
+    assert_eq(html_test_str(math, "namespace"), "http://www.w3.org/1998/Math/MathML")
+    assert_eq(html_test_str(html_test_arr(math, "attrs")[0], "name"), "definitionURL")
+    assert_eq(text_content(elements(doc, "mi")[0]), "x")
+}
+
+#Test("HTML limits enforced at exact boundaries and invalid limits refused") {
+    // InvalidLimits on zero/negative fields
+    ^bad: HTMLLimits.safe()
+    bad.max_depth = 0
+    if parse_with("<p>x</p>", bad) == {
+        .Err(err) -> assert(err.kind == .InvalidLimits)
+        .Ok(_) -> panic("expected InvalidLimits")
+    }
+    ^bad2: HTMLLimits.safe()
+    bad2.max_nodes = -1
+    if parse_with("<p>x</p>", bad2) == {
+        .Err(err) -> assert(err.kind == .InvalidLimits)
+        .Ok(_) -> panic("expected InvalidLimits")
+    }
+
+    // max_input_bytes: exact vs +1
+    ^lim_in: HTMLLimits.safe()
+    lim_in.max_input_bytes = 8
+    assert(parse_with("<p>1</p>", lim_in) == .Ok(_))
+    if parse_with("<p>12</p>", lim_in) == {
+        .Err(err) -> assert(err.kind == .Limit)
+        .Ok(_) -> panic("expected max_input_bytes limit")
+    }
+
+    // max_name_bytes: exact vs +1
+    ^lim_name: HTMLLimits.safe()
+    lim_name.max_name_bytes = 4
+    assert(parse_with("<span/>", lim_name) == .Ok(_))
+    if parse_with("<spans/>", lim_name) == {
+        .Err(err) -> assert(err.kind == .Limit)
+        .Ok(_) -> panic("expected max_name_bytes limit")
+    }
+
+    // max_attributes_per_element: exact vs +1
+    ^lim_attr: HTMLLimits.safe()
+    lim_attr.max_attributes_per_element = 2
+    assert(parse_with("<div a=\"1\" b=\"2\"></div>", lim_attr) == .Ok(_))
+    if parse_with("<div a=\"1\" b=\"2\" c=\"3\"></div>", lim_attr) == {
+        .Err(err) -> assert(err.kind == .Limit)
+        .Ok(_) -> panic("expected max_attributes_per_element limit")
+    }
+
+    // max_nodes includes repair-created nodes ("" => doc, html, head, body = 4; <p>A<p>B => 8)
+    ^lim_nodes4: HTMLLimits.safe()
+    lim_nodes4.max_nodes = 4
+    assert(parse_with("", lim_nodes4) == .Ok(_))
+    ^lim_nodes3: HTMLLimits.safe()
+    lim_nodes3.max_nodes = 3
+    if parse_with("", lim_nodes3) == {
+        .Err(err) -> assert(err.kind == .Limit)
+        .Ok(_) -> panic("expected max_nodes limit on repair-created nodes")
+    }
+    ^lim_nodes8: HTMLLimits.safe()
+    lim_nodes8.max_nodes = 8
+    assert(parse_with("<p>A<p>B", lim_nodes8) == .Ok(_))
+    ^lim_nodes7: HTMLLimits.safe()
+    lim_nodes7.max_nodes = 7
+    if parse_with("<p>A<p>B", lim_nodes7) == {
+        .Err(err) -> assert(err.kind == .Limit)
+        .Ok(_) -> panic("expected max_nodes limit on <p>A<p>B")
+    }
+
+    // max_depth is final-tree element depth (html=1, body=2, div=3, span=4)
+    ^lim_d4: HTMLLimits.safe()
+    lim_d4.max_depth = 4
+    assert(parse_with("<div><span>ok</span></div>", lim_d4) == .Ok(_))
+    ^lim_d3: HTMLLimits.safe()
+    lim_d3.max_depth = 3
+    if parse_with("<div><span>ok</span></div>", lim_d3) == {
+        .Err(err) -> assert(err.kind == .Limit)
+        .Ok(_) -> panic("expected max_depth limit")
+    }
+
+    // max_expansion_bytes
+    ^lim_exp: HTMLLimits.safe()
+    lim_exp.max_expansion_bytes = 24
+    if parse_with("<p>01234567890123456789</p>", lim_exp) == {
+        .Err(err) -> assert(err.kind == .Limit)
+        .Ok(_) -> panic("expected max_expansion_bytes limit")
+    }
+}
+
+#Test("HTMLParse golden lines match") {
+    err_kind_name: fn(kind: HTMLErrorKind) -> String {
+        if kind == {
+            .Limit -> "Limit"
+            .InvalidLimits -> "InvalidLimits"
+        }
+    }
+    check_line: fn(label: String, input: String, limits: HTMLLimits) -> String {
+        if parse_with(input, limits) == {
+            .Ok(_) -> "{label}: ok"
+            .Err(err) -> "{label}: rejected {err_kind_name(err.kind)}"
+        }
+    }
+
+    ^lines: [String]{}
+    doc: parse("<!DOCTYPE html><p>A<p>B") !! panic("parse failed")
+    ps: elements(doc, "p")
+    lines.push("quirks: {html_test_str(doc, "quirks")} paragraphs={ps.len()} text={text_content(ps[0])},{text_content(ps[1])}")
+
+    lq: parse("<!DOCTYPE html PUBLIC \"-//W3C//DTD HTML 4.01 Transitional//EN\" \"http://www.w3.org/TR/html4/loose.dtd\"><p>x</p>") !! panic("lq failed")
+    q: parse("<p>no doctype</p>") !! panic("q failed")
+    lines.push("doctype modes: {html_test_str(lq, "quirks")} / {html_test_str(q, "quirks")}")
+
+    page: parse("<!DOCTYPE html><head><title>Tom &amp; <b>Jerry</b></title><style>p {{ color: red; }}</style><noscript><link rel=\"stylesheet\" href=\"https://example.invalid/a.css\"></noscript></head><body><ul><li>one<li>two</ul><script>if (a < b) {{ fetch('https://example.invalid'); }}</script></body>") !! panic("page failed")
+    lines.push("title rcdata: {text_content(elements(page, "title")[0])}")
+    lines.push("style rawtext: {text_content(elements(page, "style")[0])}")
+    lines.push("noscript links: {elements(page, "link").len()} list_items={elements(page, "li").len()}")
+    lines.push("script inert: {text_content(elements(page, "script")[0])}")
+
+    ent_doc: parse("<!DOCTYPE html><a href=\"/q?a=1&copy=2\" id=\"keep\" ID=\"drop\">&#65; &#128; &#x1F600; &copy &mdash;</a>") !! panic("ent failed")
+    a_el: elements(ent_doc, "a")[0].copy()
+    a_attrs: html_test_arr(a_el, "attrs")
+    lines.push("attrs: count={a_attrs.len()} href={html_test_str(a_attrs[0], "value")} id={html_test_str(a_attrs[1], "value")}")
+    lines.push("entities: {text_content(a_el)}")
+
+    aa_doc: parse("<!DOCTYPE html><b>1<i>2</b>3</i>") !! panic("aa failed")
+    aa_body: elements(aa_doc, "body")[0].copy()
+    aa_kids: html_test_arr(aa_body, "children")
+    lines.push("adoption agency: children={aa_kids.len()} first={html_test_str(aa_kids[0], "name")}({text_content(aa_kids[0])}) second={html_test_str(aa_kids[1], "name")}({text_content(aa_kids[1])})")
+
+    tbl_doc: parse("<!DOCTYPE html><table><b>foster</b><tr><td>A<td>B</table>") !! panic("tbl failed")
+    tbl_body: elements(tbl_doc, "body")[0].copy()
+    tbl_kids: html_test_arr(tbl_body, "children")
+    lines.push("foster parenting: first={html_test_str(tbl_kids[0], "name")}({text_content(tbl_kids[0])}) second={html_test_str(tbl_kids[1], "name")} tbody={elements(tbl_doc, "tbody").len()} td={elements(tbl_doc, "td").len()}")
+
+    sel_doc: parse("<!DOCTYPE html><select><option>One<option>Two<optgroup label=\"G\"><option>Three</select>") !! panic("sel failed")
+    lines.push("select options: {elements(sel_doc, "option").len()}")
+
+    tmpl_doc: parse("<!DOCTYPE html><template><tr><td>hidden</td></tr></template><p>visible</p>") !! panic("tmpl failed")
+    tmpl_el: elements(tmpl_doc, "template")[0].copy()
+    tmpl_frag: html_test_field(tmpl_el, "template_content")
+    lines.push("template: doc_td={elements(tmpl_doc, "td").len()} doc_text={text_content(tmpl_doc)} frag_kind={html_test_str(tmpl_frag, "kind")} frag_td={elements(tmpl_frag, "td").len()} frag_text={text_content(tmpl_frag)}")
+
+    for_doc: parse("<!DOCTYPE html><svg viewbox=\"0 0 10 10\"><lineargradient><stop/></lineargradient><a xlink:href=\"#top\"></a><foreignobject><p>in-svg</p></foreignobject></svg><math definitionurl=\"u\"><mi>x</mi></math>") !! panic("foreign failed")
+    svg_el: elements(for_doc, "svg")[0].copy()
+    svg_attr: html_test_arr(svg_el, "attrs")[0].copy()
+    svg_a: elements(svg_el, "a")[0].copy()
+    xlink_attr: html_test_arr(svg_a, "attrs")[0].copy()
+    math_el: elements(for_doc, "math")[0].copy()
+    math_attr: html_test_arr(math_el, "attrs")[0].copy()
+    lines.push("svg: ns={html_test_str(svg_el, "namespace")} attr={html_test_str(svg_attr, "name")} grad={elements(for_doc, "linearGradient").len()} xlink_ns={html_test_str(xlink_attr, "namespace")} html_p_ns={html_test_str(elements(for_doc, "p")[0], "namespace")}")
+    lines.push("mathml: ns={html_test_str(math_el, "namespace")} attr={html_test_str(math_attr, "name")} mi={text_content(elements(for_doc, "mi")[0])}")
+
+    ^bad_lim: HTMLLimits.safe()
+    bad_lim.max_depth = 0
+    lines.push(check_line("invalid_limits", "<p>x</p>", bad_lim))
+    ^lim_in: HTMLLimits.safe()
+    lim_in.max_input_bytes = 8
+    lines.push(check_line("input_exact", "<p>1</p>", lim_in))
+    lines.push(check_line("input_over", "<p>12</p>", lim_in))
+    ^lim_nodes4: HTMLLimits.safe()
+    lim_nodes4.max_nodes = 4
+    lines.push(check_line("nodes_repair_exact", "", lim_nodes4))
+    ^lim_nodes3: HTMLLimits.safe()
+    lim_nodes3.max_nodes = 3
+    lines.push(check_line("nodes_repair_over", "", lim_nodes3))
+    ^lim_depth4: HTMLLimits.safe()
+    lim_depth4.max_depth = 4
+    lines.push(check_line("depth_exact", "<div><span>ok</span></div>", lim_depth4))
+    ^lim_depth3: HTMLLimits.safe()
+    lim_depth3.max_depth = 3
+    lines.push(check_line("depth_over", "<div><span>ok</span></div>", lim_depth3))
+    ^lim_attrs: HTMLLimits.safe()
+    lim_attrs.max_attributes_per_element = 2
+    lines.push(check_line("attrs_exact", "<div a=\"1\" b=\"2\"></div>", lim_attrs))
+    lines.push(check_line("attrs_over", "<div a=\"1\" b=\"2\" c=\"3\"></div>", lim_attrs))
+    ^lim_name: HTMLLimits.safe()
+    lim_name.max_name_bytes = 4
+    lines.push(check_line("name_exact", "<span/>", lim_name))
+    lines.push(check_line("name_over", "<spans/>", lim_name))
+
+    expected: [String]{
+        "quirks: no-quirks paragraphs=2 text=A,B",
+        "doctype modes: limited-quirks / quirks",
+        "title rcdata: Tom & <b>Jerry</b>",
+        "style rawtext: p {{ color: red; }}",
+        "noscript links: 1 list_items=2",
+        "script inert: if (a < b) {{ fetch('https://example.invalid'); }}",
+        "attrs: count=2 href=/q?a=1&copy=2 id=keep",
+        "entities: A € 😀 © —",
+        "adoption agency: children=2 first=b(12) second=i(3)",
+        "foster parenting: first=b(foster) second=table tbody=1 td=2",
+        "select options: 3",
+        "template: doc_td=0 doc_text=visible frag_kind=fragment frag_td=1 frag_text=hidden",
+        "svg: ns=http://www.w3.org/2000/svg attr=viewBox grad=1 xlink_ns=http://www.w3.org/1999/xlink html_p_ns=http://www.w3.org/1999/xhtml",
+        "mathml: ns=http://www.w3.org/1998/Math/MathML attr=definitionURL mi=x",
+        "invalid_limits: rejected InvalidLimits",
+        "input_exact: ok",
+        "input_over: rejected Limit",
+        "nodes_repair_exact: ok",
+        "nodes_repair_over: rejected Limit",
+        "depth_exact: ok",
+        "depth_over: rejected Limit",
+        "attrs_exact: ok",
+        "attrs_over: rejected Limit",
+        "name_exact: ok",
+        "name_over: rejected Limit",
+    }
+    assert_eq(lines.len(), expected.len())
+    loop i in 0..<expected.len() {
+        assert_eq(lines[i], expected[i])
     }
 }

@@ -14,14 +14,18 @@ use jet_foundation.[
     Type,
     checked_symbol_local,
     Func,
+    AST_NODE_GENERATED,
     ASTTables,
     ExprNode,
+    ast_add_expr_ident,
     ast_over_expr_ident,
     ast_over_expr_if,
     ast_over_expr_kind,
     ast_over_expr_lambda,
     ast_over_expr_paren,
     ast_over_expr_span,
+    symbol_is_none,
+    symbol_none,
     TYPE_ID_UNIT,
     TypeID,
     Interner,
@@ -132,20 +136,27 @@ sema_call_value_checked_from_type: fn(type_delta: ^[InternerDelta], tables: ASTT
         resolved_binding = resolved
     }
     // A call reads the lambda's captures: not after one moved.
-    sema_ownership_check_closure_captures(program.registration_graph.interner, type_delta, program.registration_graph.interner.names, tables, ^check, callee)
+    unwrapped_callee: sema_call_value_unwrap_paren(tables, check.tables_own, callee)
+    sema_ownership_check_closure_captures(program.registration_graph.interner, type_delta, program.registration_graph.interner.names, tables, ^check, unwrapped_callee)
     // Calling a `#Once fn(...)` value moves the callee place.
     if !sema_ownership_call_once_fn(program.registration_graph.interner, type_delta, program.registration_graph.interner.names, tables, ^check, callee, resolved_signature, span) { return None }
     // A lambda that takes a capture with `.move()` runs once.
-    sema_ownership_call_once_lambda(program.registration_graph.interner.names, tables, ^check, callee)
+    sema_ownership_call_once_lambda(program.registration_graph.interner.names, tables, ^check, unwrapped_callee)
     // A lambda that writes a capture changes it: not while a loop reads it,
     // and not while a view looks into it.
-    if ast_over_expr_kind(tables, check.tables_own, callee) == .Ident {
-        ident_view_2: ast_over_expr_ident(tables, check.tables_own, callee)
+    if ast_over_expr_kind(tables, check.tables_own, unwrapped_callee) == .Ident {
+        ident_view_2: ast_over_expr_ident(tables, check.tables_own, unwrapped_callee)
         callee_name: ident_view_2.name
         callee_span: ident_view_2.span
-        sema_ownership_check_callee_closure_writes(program.registration_graph.interner, ^type_delta, program.registration_graph.interner.names, tables, ^check, callee, sema_name_text(program, check.context, callee_name), callee_span)
+        sema_ownership_check_callee_closure_writes(program.registration_graph.interner, ^type_delta, program.registration_graph.interner.names, tables, ^check, unwrapped_callee, sema_name_text(program, check.context, callee_name), callee_span)
     }
+    known_before_args: check.diagnostics.len()
     {^lowered, ^pins}: sema_call_check_bound_arguments_owned(^type_delta, tables, program, environment, ^check, shown_callee, params, None, false, resolved_binding, ^checked_args, span) ?? return None
+    // A closure that writes a `^`-captured place borrows it exclusively for
+    // the call: no explicit argument may retain an overlapping access.
+    if !sema_call_value_check_closure_write_arg_aliases(^type_delta, tables, program, environment, ^check, callee, callee_value, params, checked_args, known_before_args) {
+        return None
+    }
     if !sema_ownership_signature_denies_panic(program.registration_graph.interner, type_delta, resolved_signature) {
         sema_ownership_check_borrowed_gaps_call(check.state, shown_callee, span, check.scopes, ^check.diagnostics)
     }
@@ -370,4 +381,181 @@ sema_call_value_not_callable: fn(type_table: Interner, type_delta: [InternerDelt
     if ast_over_expr_kind(tables, own, callee) == .Ident { return sema_call_not_callable(type_table, type_delta, ast_over_name_text(ast_names, own, ast_over_expr_ident(tables, own, callee).name), ty, span) }
     arguments: Span{start: ast_over_expr_span(tables, own, callee).end, end: span.end}
     sema_error("E0803", arguments, "this is {sema_type_show(type_table, type_delta, ty)}, not a function", "parentheses call functions and lambdas only", "call a defined `fn` by name, or a function value with `(…)`")
+}
+
+priv sema_call_value_unwrap_paren: fn(tables: ASTTables, own: ASTTables, expr: ExprNode) -> ExprNode {
+    if ast_over_expr_kind(tables, own, expr) == .Paren {
+        paren_view: ast_over_expr_paren(tables, own, expr)
+        return sema_call_value_unwrap_paren(tables, own, paren_view.value)
+    }
+    expr
+}
+
+// The `^`-captured write places a local closure binding or inline lambda holds
+// across the call, modeled as reserved write accesses so explicit call
+// arguments cannot alias them.
+priv sema_call_value_closure_write_accesses: fn(ast_names: NameTable, tables: ASTTables, callee: ExprNode, callee_value: TExpr, check: ^SemaBodyCheck) -> [SemaOwnershipCallAccess] {
+    ^accesses: [SemaOwnershipCallAccess]{}
+    unwrapped: sema_call_value_unwrap_paren(tables, check.tables_own, callee)
+    callee_span: ast_over_expr_span(tables, check.tables_own, unwrapped)
+    ^write_names: [String]{}
+    ^bound_id: symbol_none()
+    if {
+        ast_over_expr_kind(tables, check.tables_own, unwrapped) == .Ident -> {
+            if sema_ownership_binding_for_expr(ast_names, tables, check.tables_own, ^check.state, unwrapped, check.scopes) == .Val(binding) {
+                bound_id = binding.symbol.id
+                ^row: -1
+                loop index in 0..<check.state.closure_writes.len() {
+                    if check.state.closure_writes[index].id == binding.symbol.id {
+                        row = index
+                    }
+                }
+                if row >= 0 {
+                    write_names = check.state.closure_writes[row].names.copy()
+                }
+            }
+        }
+        callee_value.kind == .Lambda(checked_lambda) -> {
+            write_names = checked_lambda.capture_facts.mutable.copy()
+        }
+    }
+    if write_names.len() == 0 { return accesses }
+    loop name in write_names {
+        ^from_captures: [SemaOwnershipPlace]{}
+        if !symbol_is_none(bound_id) {
+            loop captured in check.state.closure_captures {
+                if captured.id != bound_id { skip }
+                loop place in captured.places {
+                    if place.root == name {
+                        from_captures.push(sema_ownership_place_snapshot(place))
+                    }
+                }
+            }
+        }
+        if from_captures.len() > 0 {
+            loop place in from_captures {
+                accesses.push(SemaOwnershipCallAccess{
+                    place: sema_ownership_place_snapshot(place),
+                    access: AccessConvention.Write,
+                    span: callee_span,
+                    reserved: true,
+                    retained: true,
+                })
+                loop fact in check.state.views {
+                    if fact.active && fact.carrier_id == place.root_id {
+                        accesses.push(SemaOwnershipCallAccess{
+                            place: sema_ownership_place_snapshot(fact.source),
+                            access: AccessConvention.Write,
+                            span: callee_span,
+                            reserved: true,
+                            retained: true,
+                        })
+                    }
+                }
+            }
+            skip
+        }
+        owner: ast_add_expr_ident(^check.tables_own, sema_check_intern_name(ast_names, ^check.context, name), callee_span, AST_NODE_GENERATED)
+        sema_sync_own_names(^check)
+        loop place in sema_ownership_places_from_expr_in_state(ast_names, tables, check.tables_own, owner, check.scopes, check.state) {
+            accesses.push(SemaOwnershipCallAccess{
+                place: sema_ownership_place_snapshot(place),
+                access: AccessConvention.Write,
+                span: callee_span,
+                reserved: true,
+                retained: true,
+            })
+        }
+    }
+    accesses
+}
+
+priv sema_call_value_collect_forwarded_writer_events: fn(ast_names: NameTable, tables: ASTTables, own: ASTTables, state: ^SemaOwnershipState, expr: ExprNode, scopes: SemaScopeTable, events: ^[SemaOwnershipEvaluatedAccess]) {
+    unwrapped: sema_call_value_unwrap_paren(tables, own, expr)
+    if ast_over_expr_kind(tables, own, unwrapped) != .Ident { return }
+    binding: sema_ownership_binding_for_expr(ast_names, tables, own, ^state, unwrapped, scopes) ?? return
+    ^row: -1
+    loop index in 0..<state.closure_writes.len() {
+        if state.closure_writes[index].id == binding.symbol.id { row = index }
+    }
+    if row < 0 { return }
+    loop captured in state.closure_captures {
+        if captured.id != binding.symbol.id { skip }
+        loop place in captured.places {
+            access: if state.closure_writes[row].names.contains(place.root) { AccessConvention.Write } else { AccessConvention.Read }
+            events.push(SemaOwnershipEvaluatedAccess{place: sema_ownership_place_snapshot(place), capture_place: sema_ownership_place_snapshot(place), capture_ty: type_none(), capture_is_view: false, access: access, site: unwrapped, through_call: true, moves_owner: false})
+        }
+    }
+}
+
+// A closure call writes its `^`-captured places for the whole call, so no
+// explicit argument may retain a read, write, move, capture, or view that
+// overlaps any of those captured write places (E0204).
+priv sema_call_value_check_closure_write_arg_aliases: fn(type_delta: ^[InternerDelta], tables: ASTTables, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck, callee: ExprNode, callee_value: TExpr, params: [SemaCallParam], args: [CallArg], known: Int) -> Bool {
+    capture_accesses: sema_call_value_closure_write_accesses(program.registration_graph.interner.names, tables, callee, callee_value, ^check)
+    if capture_accesses.len() == 0 { return true }
+    ^accepted: true
+    loop index in 0..<args.len() {
+        arg: args[index]
+        param: sema_ownership_param_for_arg(params, arg, index) ?? skip
+        ^binder_rooted: false
+        ^places: [SemaOwnershipPlace]{}
+        if {
+            arg.flags.binder_refs.len() == 0 -> {
+                places = sema_ownership_places_from_expr_in_state(program.registration_graph.interner.names, tables, check.tables_own, arg.expr, check.scopes, check.state)
+            }
+            else -> {
+                binder_names: [loop reference in arg.flags.binder_refs { ast_over_name_text(program.registration_graph.interner.names, check.tables_own, reference.name) }]
+                loop place in sema_ownership_places_from_expr_in_state(program.registration_graph.interner.names, tables, check.tables_own, arg.expr, check.scopes, check.state) {
+                    if binder_names.contains(place.root) {
+                        binder_rooted = true
+                        skip
+                    }
+                    places.push(place)
+                }
+            }
+        }
+        if !binder_rooted && !sema_ownership_check_argument_evaluation(^type_delta, tables, ^check.tables_own, program, environment, ^check.state, capture_accesses, arg, places.len() > 0, check.scopes, known, ^check.diagnostics) {
+            accepted = false
+        }
+        param_is_copy: sema_ownership_state_type_is_copy(^type_delta, program, environment, check.state, type_or(param.ty, TYPE_ID_UNIT))
+        read_held: arg.convention == AccessConvention.Read && param.convention == AccessConvention.Read && !sema_ownership_type_is_scalar(program.registration_graph.interner, type_delta, type_or(param.ty, TYPE_ID_UNIT))
+        holds: read_held || arg.convention == AccessConvention.Move || (param.convention == AccessConvention.Move && !param_is_copy)
+        if places.len() > 0 {
+            arg_span: ast_over_expr_span(tables, check.tables_own, arg.expr)
+            loop actual in places {
+                if sema_ownership_call_access_conflict(capture_accesses, actual, arg.convention, false, holds) == .Val(active) {
+                    accepted = false
+                    if !sema_ownership_alias_reported(check.diagnostics, known, arg_span) {
+                        check.diagnostics.push(sema_ownership_diag_alias(sema_ownership_place_name(actual), active == AccessConvention.Write, arg_span))
+                    }
+                    break
+                }
+            }
+        }
+        if !binder_rooted {
+            ^events: [SemaOwnershipEvaluatedAccess]{}
+            ^checks: [SemaOwnershipNestedCheck]{}
+            ^bound: SemaOwnershipBoundNames{}
+            sema_ownership_collect_evaluated_expr_accesses(^type_delta, tables, ^check.tables_own, program, environment, ^check.state, arg.expr, SemaOwnershipAccessWalk.ConstructCaptures, ^bound, true, check.scopes, ^events, ^checks)
+            sema_call_value_collect_forwarded_writer_events(program.registration_graph.interner.names, tables, check.tables_own, ^check.state, arg.expr, check.scopes, ^events)
+            if !sema_ownership_check_nested_accesses(capture_accesses, checks, known, ^check.diagnostics) {
+                accepted = false
+            }
+            loop event in events {
+                if sema_ownership_call_access_conflict(capture_accesses, event.place, event.access, false, true) == .Val(active) {
+                    event_span: sema_ownership_capture_site_span(tables, check.tables_own, event.site)
+                    accepted = false
+                    if !sema_ownership_alias_reported(check.diagnostics, known, event_span) {
+                        check.diagnostics.push(sema_ownership_diag_alias(sema_ownership_place_name(event.place), active == AccessConvention.Write, event_span))
+                    }
+                }
+            }
+            ^view_accesses: capture_accesses.copy()
+            if !sema_ownership_record_call_result_views(program.registration_graph.interner, ^type_delta, program.registration_graph.interner.names, tables, check.tables_own, check.state, ^view_accesses, arg.expr, ^check.diagnostics) {
+                accepted = false
+            }
+        }
+    }
+    accepted
 }

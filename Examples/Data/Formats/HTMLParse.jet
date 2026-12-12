@@ -1,0 +1,130 @@
+// core.text.html parser: WHATWG HTML document parsing into Dyn with browser
+// error recovery, foreign SVG/MathML namespaces, separate template fragments,
+// inert scripts, and bounded resource limits.
+use html: core.text.html
+
+field_of: fn(node: Dyn, key: String) -> Dyn {
+    if node == .Object(entries) {
+        loop entry in entries {
+            if entry.key == key { return entry.value.copy() }
+        }
+    }
+    Dyn.Null
+}
+
+str_of: fn(node: Dyn, key: String) -> String {
+    v: field_of(node, key)
+    if v == .Text(s) { return s.copy() }
+    ""
+}
+
+arr_of: fn(node: Dyn, key: String) -> [Dyn] {
+    v: field_of(node, key)
+    if v == .Array(items) { return items.copy() }
+    [Dyn]{}
+}
+
+err_kind_name: fn(kind: html.HTMLErrorKind) -> String {
+    if kind == {
+        .Limit -> "Limit"
+        .InvalidLimits -> "InvalidLimits"
+    }
+}
+
+check_limit: fn(label: String, input: String, limits: html.HTMLLimits) {
+    if html.parse_with(input, limits) == {
+        .Ok(_) -> print("{label}: ok")
+        .Err(err) -> print("{label}: rejected {err_kind_name(err.kind)}")
+    }
+}
+
+run: fn() {
+    // 1. Unclosed paragraphs, doctype quirks, and implied structure.
+    doc: html.parse("<!DOCTYPE html><p>A<p>B") !! panic("parse failed")
+    ps: html.elements(doc, "p")
+    print("quirks: {str_of(doc, "quirks")} paragraphs={ps.len()} text={html.text_content(ps[0])},{html.text_content(ps[1])}")
+
+    lq: html.parse("<!DOCTYPE html PUBLIC \"-//W3C//DTD HTML 4.01 Transitional//EN\" \"http://www.w3.org/TR/html4/loose.dtd\"><p>x</p>") !! panic("lq failed")
+    q: html.parse("<p>no doctype</p>") !! panic("q failed")
+    print("doctype modes: {str_of(lq, "quirks")} / {str_of(q, "quirks")}")
+
+    // 2. Void tags, rawtext/RCDATA, inert script, and noscript with scripting disabled.
+    page: html.parse("<!DOCTYPE html><head><title>Tom &amp; <b>Jerry</b></title><style>p {{ color: red; }}</style><noscript><link rel=\"stylesheet\" href=\"https://example.invalid/a.css\"></noscript></head><body><ul><li>one<li>two</ul><script>if (a < b) {{ fetch('https://example.invalid'); }}</script></body>") !! panic("page failed")
+    print("title rcdata: {html.text_content(html.elements(page, "title")[0])}")
+    print("style rawtext: {html.text_content(html.elements(page, "style")[0])}")
+    print("noscript links: {html.elements(page, "link").len()} list_items={html.elements(page, "li").len()}")
+    print("script inert: {html.text_content(html.elements(page, "script")[0])}")
+
+    // 3. Entities, character references, and duplicate attribute deduplication.
+    ent_doc: html.parse("<!DOCTYPE html><a href=\"/q?a=1&copy=2\" id=\"keep\" ID=\"drop\">&#65; &#128; &#x1F600; &copy &mdash;</a>") !! panic("ent failed")
+    a_el: html.elements(ent_doc, "a")[0].copy()
+    a_attrs: arr_of(a_el, "attrs")
+    print("attrs: count={a_attrs.len()} href={str_of(a_attrs[0], "value")} id={str_of(a_attrs[1], "value")}")
+    print("entities: {html.text_content(a_el)}")
+
+    // 4. Adoption agency formatting repair.
+    aa_doc: html.parse("<!DOCTYPE html><b>1<i>2</b>3</i>") !! panic("aa failed")
+    aa_body: html.elements(aa_doc, "body")[0].copy()
+    aa_kids: arr_of(aa_body, "children")
+    print("adoption agency: children={aa_kids.len()} first={str_of(aa_kids[0], "name")}({html.text_content(aa_kids[0])}) second={str_of(aa_kids[1], "name")}({html.text_content(aa_kids[1])})")
+
+    // 5. Table repair, foster parenting, and select options.
+    tbl_doc: html.parse("<!DOCTYPE html><table><b>foster</b><tr><td>A<td>B</table>") !! panic("tbl failed")
+    tbl_body: html.elements(tbl_doc, "body")[0].copy()
+    tbl_kids: arr_of(tbl_body, "children")
+    print("foster parenting: first={str_of(tbl_kids[0], "name")}({html.text_content(tbl_kids[0])}) second={str_of(tbl_kids[1], "name")} tbody={html.elements(tbl_doc, "tbody").len()} td={html.elements(tbl_doc, "td").len()}")
+
+    sel_doc: html.parse("<!DOCTYPE html><select><option>One<option>Two<optgroup label=\"G\"><option>Three</select>") !! panic("sel failed")
+    print("select options: {html.elements(sel_doc, "option").len()}")
+
+    // 6. Template fragment kept separate from ordinary children and text_content.
+    tmpl_doc: html.parse("<!DOCTYPE html><template><tr><td>hidden</td></tr></template><p>visible</p>") !! panic("tmpl failed")
+    tmpl_el: html.elements(tmpl_doc, "template")[0].copy()
+    tmpl_frag: field_of(tmpl_el, "template_content")
+    print("template: doc_td={html.elements(tmpl_doc, "td").len()} doc_text={html.text_content(tmpl_doc)} frag_kind={str_of(tmpl_frag, "kind")} frag_td={html.elements(tmpl_frag, "td").len()} frag_text={html.text_content(tmpl_frag)}")
+
+    // 7. Foreign SVG and MathML namespaces with case adjustments.
+    for_doc: html.parse("<!DOCTYPE html><svg viewbox=\"0 0 10 10\"><lineargradient><stop/></lineargradient><a xlink:href=\"#top\"></a><foreignobject><p>in-svg</p></foreignobject></svg><math definitionurl=\"u\"><mi>x</mi></math>") !! panic("foreign failed")
+    svg_el: html.elements(for_doc, "svg")[0].copy()
+    svg_attr: arr_of(svg_el, "attrs")[0].copy()
+    svg_a: html.elements(svg_el, "a")[0].copy()
+    xlink_attr: arr_of(svg_a, "attrs")[0].copy()
+    math_el: html.elements(for_doc, "math")[0].copy()
+    math_attr: arr_of(math_el, "attrs")[0].copy()
+    print("svg: ns={str_of(svg_el, "namespace")} attr={str_of(svg_attr, "name")} grad={html.elements(for_doc, "linearGradient").len()} xlink_ns={str_of(xlink_attr, "namespace")} html_p_ns={str_of(html.elements(for_doc, "p")[0], "namespace")}")
+    print("mathml: ns={str_of(math_el, "namespace")} attr={str_of(math_attr, "name")} mi={html.text_content(html.elements(for_doc, "mi")[0])}")
+
+    // 8. Limit boundaries (exact limit accepted, one past rejected) and invalid limits.
+    ^bad_lim: html.HTMLLimits.safe()
+    bad_lim.max_depth = 0
+    check_limit("invalid_limits", "<p>x</p>", bad_lim)
+
+    ^lim_in: html.HTMLLimits.safe()
+    lim_in.max_input_bytes = 8
+    check_limit("input_exact", "<p>1</p>", lim_in)
+    check_limit("input_over", "<p>12</p>", lim_in)
+
+    ^lim_nodes4: html.HTMLLimits.safe()
+    lim_nodes4.max_nodes = 4
+    check_limit("nodes_repair_exact", "", lim_nodes4)
+    ^lim_nodes3: html.HTMLLimits.safe()
+    lim_nodes3.max_nodes = 3
+    check_limit("nodes_repair_over", "", lim_nodes3)
+
+    ^lim_depth4: html.HTMLLimits.safe()
+    lim_depth4.max_depth = 4
+    check_limit("depth_exact", "<div><span>ok</span></div>", lim_depth4)
+    ^lim_depth3: html.HTMLLimits.safe()
+    lim_depth3.max_depth = 3
+    check_limit("depth_over", "<div><span>ok</span></div>", lim_depth3)
+
+    ^lim_attrs: html.HTMLLimits.safe()
+    lim_attrs.max_attributes_per_element = 2
+    check_limit("attrs_exact", "<div a=\"1\" b=\"2\"></div>", lim_attrs)
+    check_limit("attrs_over", "<div a=\"1\" b=\"2\" c=\"3\"></div>", lim_attrs)
+
+    ^lim_name: html.HTMLLimits.safe()
+    lim_name.max_name_bytes = 4
+    check_limit("name_exact", "<span/>", lim_name)
+    check_limit("name_over", "<spans/>", lim_name)
+}

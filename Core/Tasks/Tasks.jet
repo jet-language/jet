@@ -674,41 +674,47 @@ map_concurrent: fn<T, U>(
     {sender: results_tx, receiver: results_rx}: bounded_pair<MapOutcome<U>>(limit)
     _pool: #Task(.Group) {
         ^workers: [Task<Int>]{}
-        loop _ in 0..<limit {
-            worker: #Task {
-                loop {
-                    job: jobs_rx.receive() !! break
-                    seq: job.seq
-                    item: job.item.move()
-                    ^outcome: MapOutcome<U>?{None}
-                    _attempt_group: #Task(.Group) {
-                        attempt: #Task work(item)
-                        if attempt.join() == {
-                            .Ok(value) -> { outcome = Val(MapOutcome<U>.Done{seq: seq, value: value.move()}) }
-                            .Err(.Panicked(reason)) -> { outcome = Val(MapOutcome<U>.Failed{seq: seq, reason: reason}) }
-                            .Err(.DeadlineBlown) -> { outcome = Val(MapOutcome<U>.Failed{seq: seq, reason: "deadline exceeded"}) }
-                            .Err(.Canceled) -> { outcome = None }
-                        }
-                    }
-                    ready: outcome.move() ?? break
-                    if results_tx.send(^^ready) == {
-                        .Ok(_) -> {}
-                        .Err(_) -> break
-                    }
-                }
-                0
-            }
-            workers.push(worker)
-        }
         #Defer {
             jobs_tx.close()
             results_rx.close()
+            loop i in 0..<workers.len() {
+                workers[i].cancel()
+            }
             loop worker in workers {
-                worker.cancel()
                 if worker.join() == {
                     .Ok(_) -> {}
                     .Err(_) -> {}
                 }
+            }
+        }
+        if limit > 0 {
+            worker_jobs_rx: jobs_rx.move()
+            worker_results_tx: results_tx.move()
+            loop _ in 0..<limit {
+                worker: #Task {
+                    loop {
+                        job: worker_jobs_rx.receive() !! break
+                        seq: job.seq
+                        item: job.item.move()
+                        ^outcome: MapOutcome<U>?{None}
+                        _attempt_group: #Task(.Group) {
+                            attempt: #Task work(item)
+                            if attempt.join() == {
+                                .Ok(value) -> { outcome = Val(MapOutcome<U>.Done{seq: seq, value: value.move()}) }
+                                .Err(.Panicked(reason)) -> { outcome = Val(MapOutcome<U>.Failed{seq: seq, reason: reason}) }
+                                .Err(.DeadlineBlown) -> { outcome = Val(MapOutcome<U>.Failed{seq: seq, reason: "deadline exceeded"}) }
+                                .Err(.Canceled) -> { outcome = None }
+                            }
+                        }
+                        ready: outcome.move() ?? break
+                        if worker_results_tx.send(^^ready) == {
+                            .Ok(_) -> {}
+                            .Err(_) -> break
+                        }
+                    }
+                    0
+                }
+                workers.push(worker)
             }
         }
 
@@ -739,8 +745,12 @@ map_concurrent: fn<T, U>(
             if failed_seq >= 0 { break }
 
             // Pause upstream pulls whenever admitted-but-unemitted work hits `limit`.
+            ^results_closed: false
             loop in_flight >= limit {
-                outcome: results_rx.receive() !! break
+                outcome: results_rx.receive() !! {
+                    results_closed = true
+                    break
+                }
                 ready: map_apply_outcome<U>(order, ^^outcome, ^in_flight, ^emit_seq, ^pending, ^failed_seq, ^failed_reason)
                 loop value in ready.move() { emit(value.move()) }
                 if failed_seq >= 0 {
@@ -748,7 +758,7 @@ map_concurrent: fn<T, U>(
                     break
                 }
             }
-            if failed_seq >= 0 { break }
+            if failed_seq >= 0 || results_closed { break }
         }
 
         jobs_tx.close()

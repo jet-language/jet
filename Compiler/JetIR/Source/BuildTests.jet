@@ -785,9 +785,9 @@ ir_test_install_runner: fn(m: ^IRModule, b: ^IRBuilder, runner: Int, release_id:
 }
 
 // The generated function that runs the Check Output `check` (function
-// `function`) once: a Bool `false` stops the program, any other result is
-// dropped unclassified. It carries the check function's name, which the
-// stop report shows.
+// `function`) once: a Result `Err`, Option `None`, or Bool `false` stops the
+// program; any other result is dropped unclassified. It carries the check
+// function's name, which the stop report shows.
 ir_test_check: fn(m: ^IRModule, p: IRProgram, check: IROutputCheck, function: Int, failures: ^[IRBuildFailure]) -> Int {
     check_name: ir_name(m, m.functions[function].name)
     ^b: ir_test_builder(^m, check_name, function, "check")
@@ -801,18 +801,53 @@ ir_test_check: fn(m: ^IRModule, p: IRProgram, check: IROutputCheck, function: In
         operands: ir_args(^b.f, [Int]{})
         ir_emit(^b.f, IROp.Call, result, function, operands, 0, b.line)
         ir_stop_check(^m, ^b)
-        if result >= 0 && m.types[row].kind == .Bool {
-            bool_row: ir_type_row(^m, TYPE_ID_BOOL) ?? 0
-            rejected: ir_temp(m, ^b, bool_row)
-            ir_emit(^b.f, IROp.Not, rejected, result, -1, -1, b.line)
-            ir_open_if(^b.f, rejected, b.line)
-            message: ir_test_text(p, ^m, ^b, "output check {check.name}")
-            null: ir_word_const(^m, ^b, 0)
-            location: TPanicLoc{file: ir_name(m, m.functions[function].source_file), source_line: "", line: m.functions[function].line, column: 0, caret: 0, function: ir_name(m, m.functions[function].name), locals: [TPanicLocal]{}}
-            ir_stop(^m, p, ^b, 2, message, null, null, location)
-            ir_end(^b.f, b.line)
+        if result >= 0 && !ir_failed(b) {
+            ty: ir_row_ty(m, p, row)
+            if ir_type_view(m, p, ir_untag(m, p, ty)) == {
+                .Result(_, err_ty) -> {
+                    if !ir_never_type(m, p, err_ty) {
+                        pointer_row: ir_pointer_row(^m)
+                        verdict: ir_load_word(p, ^m, ^b, result, 0)
+                        zero: ir_word_const(^m, ^b, 0)
+                        failed: ir_bool_op(p, ^m, ^b, IROp.Eq, verdict, zero)
+                        ir_open_if(^b.f, failed, b.line)
+                        err_row: ir_value_type(^m, p, err_ty) ?? pointer_row
+                        error: ir_load_at(m, ^b, result, 8, err_row)
+                        message: ir_render(^m, p, ^b, err_ty, error, IRRender.Debug, span)
+                        if !ir_failed(b) {
+                            null: ir_word_const(^m, ^b, 0)
+                            location: TPanicLoc{file: ir_name(m, m.functions[function].source_file), source_line: "", line: m.functions[function].line, column: 0, caret: 0, function: ir_name(m, m.functions[function].name), locals: [TPanicLocal]{}}
+                            ir_stop(^m, p, ^b, 2, message, null, null, location)
+                        }
+                        ir_end(^b.f, b.line)
+                    }
+                }
+                .Option(_) -> {
+                    if m.types[row].kind == .Pointer || ir_option_inline(m, row) {
+                        absent: ir_is_null(p, ^m, ^b, result)
+                        ir_open_if(^b.f, absent, b.line)
+                        message: ir_test_text(p, ^m, ^b, "output check {check.name} returned no value")
+                        null: ir_word_const(^m, ^b, 0)
+                        location: TPanicLoc{file: ir_name(m, m.functions[function].source_file), source_line: "", line: m.functions[function].line, column: 0, caret: 0, function: ir_name(m, m.functions[function].name), locals: [TPanicLocal]{}}
+                        ir_stop(^m, p, ^b, 2, message, null, null, location)
+                        ir_end(^b.f, b.line)
+                    }
+                }
+                .Bool -> {
+                    bool_row: ir_type_row(^m, TYPE_ID_BOOL) ?? 0
+                    rejected: ir_temp(m, ^b, bool_row)
+                    ir_emit(^b.f, IROp.Not, rejected, result, -1, -1, b.line)
+                    ir_open_if(^b.f, rejected, b.line)
+                    message: ir_test_text(p, ^m, ^b, "output check {check.name}")
+                    null: ir_word_const(^m, ^b, 0)
+                    location: TPanicLoc{file: ir_name(m, m.functions[function].source_file), source_line: "", line: m.functions[function].line, column: 0, caret: 0, function: ir_name(m, m.functions[function].name), locals: [TPanicLocal]{}}
+                    ir_stop(^m, p, ^b, 2, message, null, null, location)
+                    ir_end(^b.f, b.line)
+                }
+                .Int | .Float | .String | .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Fn(_, _, _, _, _, _) | .Named(_) | .Never | .Apply(_, _) | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> {}
+            }
+            ir_test_drop(m, ^b, result)
         }
-        ir_test_drop(m, ^b, result)
     }
     ir_emit(^b.f, IROp.Return, -1, -1, -1, -1, b.line)
     ir_test_finish(^m, p, b, ^failures)

@@ -72,12 +72,20 @@ sema_comptime_input_literal: fn(ast_names: NameTable, tables: ASTTables, own: AS
 // The name a comptime input's path or glob stands for: `\` read as `/`.
 sema_comptime_input_named: fn(path: String) -> String { path.replace("\\", "/") }
 
+// Whether `relative` starts with a Windows drive-letter prefix (`C:`, `c:/…`).
+sema_comptime_input_has_drive_prefix: fn(relative: String) -> Bool {
+    bytes: relative.bytes()
+    if bytes.len() < 2 || bytes[1] != (U8{58}) { return false }
+    first: bytes[0]
+    (first >= (U8{65}) && first <= (U8{90})) || (first >= (U8{97}) && first <= (U8{122}))
+}
+
 // The path law of a comptime input's normalized name (`named`), judged after
-// any `toolchain:` prefix: "absolute" for an absolute name, "parent" for a
-// `..` segment, else None.
+// any `toolchain:` prefix: "absolute" for an absolute or drive-prefixed name,
+// "parent" for a `..` segment, else None.
 sema_comptime_input_path_law: fn(named: String) -> String? {
     relative: named.removeprefix(JET_COMPTIME_TOOLCHAIN_PREFIX)
-    if relative.starts_with("/") { return Val("absolute") }
+    if relative.starts_with("/") || sema_comptime_input_has_drive_prefix(relative) { return Val("absolute") }
     loop part in relative.split("/") {
         if part == ".." { return Val("parent") }
     }

@@ -33,7 +33,6 @@ use {
         name_facts_leaf,
         name_ledger_declaration,
         name_ledger_display_path,
-        name_ledger_display_path_at,
         name_ledger_canonical_path,
         name_ledger_visible,
         name_leaf_rows,
@@ -869,6 +868,53 @@ semindex_symbol_module_at: fn(modules: [JetDriverDocModule]) -> [String:Int] {
     module_at
 }
 
+// The display path for `name` from indexed module `from`, scoped to
+// `indexed_modules`: preserves ledger display projections (such as lifted
+// inline-module types `geo.Point` or generated instance paths) and qualifies
+// only when another indexed module or visible import alias introduces a
+// competing path — never against unimported Core modules that happen to share
+// a leaf name like `load`, `run`, `parse`, or `Meter`.
+semindex_symbol_scoped_path: fn(ledger: NameLedger, indexed_modules: [Int:Bool], from: Int, name: String) -> String? {
+    if name.contains(".") || name.starts_with("__jet_") {
+        return name_ledger_display_path(ledger, from, name, Val(from))
+    }
+    decl: name_ledger_declaration(ledger, from, name) ?? return None
+    if ledger.display_paths.get({module_index: from, path: decl.path.copy()}) == .Val(projected) {
+        return Val(projected)
+    }
+    ^ambiguous: false
+    loop index in name_leaf_rows(ledger.declaration_names, name) {
+        row: ledger.facts.declarations[index]
+        if row.module_index == from || !indexed_modules.has_key(row.module_index) { skip }
+        if !name_ledger_visible(ledger, from, row.module_index, name) { skip }
+        other_path: ledger.display_paths.get({module_index: row.module_index, path: "{row.path}"}) ?? "{row.path}"
+        if other_path != decl.path {
+            ambiguous = true
+            break
+        }
+    }
+    if !ambiguous {
+        loop index in name_leaf_rows(ledger.alias_names, name) {
+            alias: ledger.facts.aliases[index]
+            if !indexed_modules.has_key(alias.module_index) { skip }
+            if !name_ledger_visible(ledger, from, alias.module_index, name) { skip }
+            ^target_path: String?{None}
+            if alias.target_module == .Val(target) {
+                if name_ledger_declaration(ledger, target, name_facts_leaf(alias.target)) == .Val(target_row) {
+                    target_path = Val(ledger.display_paths.get({module_index: target, path: target_row.path.copy()}) ?? target_row.path.copy())
+                }
+            }
+            if target_path == None && alias.target.contains(".") { target_path = Val("{alias.target}") }
+            if target_path == .Val(other_path) && other_path != decl.path {
+                ambiguous = true
+                break
+            }
+        }
+    }
+    if ambiguous { return Val(decl.path.copy()) }
+    Val("{name}")
+}
+
 // The display name of a declaration in `module_path` when spelling its
 // signature or owner: preserves ledger display projections (such as lifted
 // inline-module types `geo.Point` or generated instance paths), and qualifies
@@ -880,63 +926,49 @@ semindex_symbol_display: fn(modules: [JetDriverDocModule], module_at: [String:In
         doc_module: modules[position]
         ledger: name_ledger.copy() ?? return "{name}"
         from: doc_module.name_module_index
-        if name.contains(".") || name.starts_with("__jet_") {
-            return name_ledger_display_path(ledger, from, name, Val(from)) ?? "{name}"
-        }
-        decl: name_ledger_declaration(ledger, from, name) ?? return (name_ledger_display_path(ledger, from, name, Val(from)) ?? "{name}")
-        if ledger.display_paths.get({module_index: from, path: decl.path.copy()}) == .Val(projected) {
-            return projected
-        }
-        ^ambiguous: false
-        loop index in name_leaf_rows(ledger.declaration_names, name) {
-            row: ledger.facts.declarations[index]
-            if row.module_index == from || !indexed_modules.has_key(row.module_index) { skip }
-            if !name_ledger_visible(ledger, from, row.module_index, name) { skip }
-            other_path: ledger.display_paths.get({module_index: row.module_index, path: "{row.path}"}) ?? "{row.path}"
-            if other_path != decl.path {
-                ambiguous = true
-                break
-            }
-        }
-        if !ambiguous {
-            loop index in name_leaf_rows(ledger.alias_names, name) {
-                alias: ledger.facts.aliases[index]
-                if !indexed_modules.has_key(alias.module_index) { skip }
-                if !name_ledger_visible(ledger, from, alias.module_index, name) { skip }
-                ^target_path: String?{None}
-                if alias.target_module == .Val(target) {
-                    if name_ledger_declaration(ledger, target, name_facts_leaf(alias.target)) == .Val(target_row) {
-                        target_path = Val(ledger.display_paths.get({module_index: target, path: target_row.path.copy()}) ?? target_row.path.copy())
-                    }
-                }
-                if target_path == None && alias.target.contains(".") { target_path = Val("{alias.target}") }
-                if target_path == .Val(other_path) && other_path != decl.path {
-                    ambiguous = true
-                    break
-                }
-            }
-        }
-        if ambiguous { return decl.path.copy() }
-        return "{name}"
+        return semindex_symbol_scoped_path(ledger, indexed_modules, from, name) ?? (name_ledger_display_path(ledger, from, name, Val(from)) ?? "{name}")
     }
     // copy: `name` stays with the caller (`name` is a read parameter: no move out of it, E0201) and
     // the returned value owns its own.
     name.copy()
 }
 
-semindex_symbol_canonical_name: fn(modules: [JetDriverDocModule], module_at: [String:Int], module_path: String, name: String, owner: String?, span: Span, name_ledger: NameLedger?{None}) -> String {
+semindex_symbol_canonical_name: fn(modules: [JetDriverDocModule], module_at: [String:Int], indexed_modules: [Int:Bool], module_path: String, name: String, owner: String?, span: Span, name_ledger: NameLedger?{None}) -> String {
     fallback: if owner == .Val(value) { "{value}.{name}" } else { name.copy() }
     position: module_at.get(module_path) ?? return fallback
     doc_module: modules[position]
     ledger: name_ledger.copy() ?? return fallback
     module_index: doc_module.name_module_index
-    if name_ledger_display_path_at(ledger, module_index, span, name, owner, Val(module_index)) == .Val(path) {
-        return path
+    key: if owner == .Val(value) { "{value}.{name}" } else { name.copy() }
+    ^declaration: name_ledger_declaration(ledger, module_index, key)
+    if declaration == .Val(row) && row.span != span { declaration = None }
+    if declaration == None {
+        loop row in ledger.facts.declarations {
+            if row.module_index == module_index && row.span == span {
+                if declaration != None {
+                    declaration = None
+                    break
+                }
+                declaration = Val(row.copy())
+            }
+        }
     }
+    canonical: if declaration == .Val(row) { Val(ledger.display_paths.get({module_index: module_index, path: row.path.copy()}) ?? row.path.copy()) } else { None }
     if owner == .Val(value) {
+        if semindex_symbol_scoped_path(ledger, indexed_modules, module_index, value) == .Val(path) {
+            return "{path}.{name}"
+        }
+        if canonical == .Val(path) { return path.copy() }
         path: name_ledger_display_path(ledger, module_index, value, Val(module_index)) ?? (name_ledger_canonical_path(ledger, module_index, value) ?? value.copy())
         return "{path}.{name}"
     }
+    if declaration == .Val(row) && row.name.starts_with("__jet_") {
+        if canonical == .Val(path) { return path.copy() }
+    }
+    if semindex_symbol_scoped_path(ledger, indexed_modules, module_index, name) == .Val(path) {
+        return path
+    }
+    if canonical == .Val(path) { return path.copy() }
     name_ledger_display_path(ledger, module_index, name, Val(module_index)) ?? (name_ledger_canonical_path(ledger, module_index, name) ?? name.copy())
 }
 
@@ -987,7 +1019,7 @@ semindex_build_symbols: fn(index: SemIndex, modules: [JetDriverDocModule], name_
         }
         display_name: semindex_symbol_display(modules, module_at, indexed_modules, def.module_path, def.name, name_ledger)
         display_owner: if owner == .Val(value) { Val(semindex_symbol_display(modules, module_at, indexed_modules, def.module_path, value, name_ledger)) } else { None }
-        qualified_name: semindex_symbol_canonical_name(modules, module_at, def.module_path, def.name, owner, def.def_span, name_ledger)
+        qualified_name: semindex_symbol_canonical_name(modules, module_at, indexed_modules, def.module_path, def.name, owner, def.def_span, name_ledger)
         shape: semindex_symbol_shape(display_name, def.kind, display_owner)
         ^signature: shape.signature.copy()
         if module_at.get(def.module_path) == .Val(position) {

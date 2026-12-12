@@ -61,6 +61,7 @@ Run a lesson from the repository root, for example `jet run Examples/Collections
 - [ExtremaComparator](Iterators/ExtremaComparator.jet) — `min_by` and `max_by` take a key or a binary `Ordering` comparator, as `sort_by` does; equal comparisons keep the last item, and a comparator runs n - 1 times, as `compare(item, best)`.
 - [FilterMap](Iterators/FilterMap.jet) — filter_map and try_collect — failure-aware collection adapters.
 - [FoldAssociation](Iterators/FoldAssociation.jet)
+- [ForkReplay](Iterators/ForkReplay.jet) — Bounded fork and replay over a one-shot source, compared against cloned replayable sources.
 - [FromKeepsSource](Iterators/FromKeepsSource.jet) — Building a collection from a List reads the List: `Set.from(xs)`, `xs.to_set()` and `PriorityQueue.from(xs)` copy the elements, and the source binding keeps…
 - [Generators](Iterators/Generators.jet) — A generator returns `Stream<T>` and uses `emit(...)` (from Prelude `#Effect Emit: trait<T>`) to hand a value to the consumer, suspending until the next pull.
 - [HeldCursor](Iterators/HeldCursor.jet) — A writable, held user-defined Iterator cursor yields successive items.

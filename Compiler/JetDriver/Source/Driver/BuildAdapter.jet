@@ -9,7 +9,7 @@ use {
     build_input_url: core.net.url
     jet_parser.[jfmt_escape_str_lit, parse_type_text]
     jet_lexer.[TOKEN_HASH, TOKEN_IDENT, lex]
-    jet_sema.[SemaTypeIDHead, sema_comptime_reflection_merge_types, sema_comptime_reflection_type_id_headed]
+    jet_sema.[SemaTypeIDHead, sema_comptime_input_named, sema_comptime_input_path_error, sema_comptime_input_path_law, sema_comptime_reflection_merge_types, sema_comptime_reflection_type_id_headed]
 }
 
 JetDriverBuildHostEnv: struct {
@@ -1039,6 +1039,10 @@ JET_DRIVER_BUILD_MAX_FILE_BYTES: 536870912
 
 JET_DRIVER_BUILD_MAX_FETCH_BYTES: 67108864
 
+JET_DRIVER_BUILD_MAX_WALK_DEPTH: 64
+
+JET_DRIVER_BUILD_MAX_WALK_ENTRIES: 65536
+
 // std.io.ErrorKind.NotFound as the reference's error text spells it.
 JET_DRIVER_BUILD_NOT_FOUND: "No such file or directory (os error 2)"
 
@@ -1157,36 +1161,36 @@ jet_driver_build_glob_match: fn(pattern: [String], pi: Int, path: [String], qi: 
     qi < path.len() && jet_driver_build_segment_match(jet_driver_build_characters(pattern[pi]), 0, jet_driver_build_characters(path[qi]), 0) && jet_driver_build_glob_match(pattern, pi + 1, path, qi + 1)
 }
 
-// `walk_find`: entries in name order, never through a link.
-jet_driver_build_walk: fn(host: JetDriverSharedBuildInputs, directory: String, logical: String, pattern: [String], depth: Int, max_depth: Int, out: ^[String]) -[FS.Read]> String? {
+// `walk_find`: entries in name order, never through a link. When
+// `skip_dotfiles` is true, `.`-prefixed files and folders are excluded before
+// descending. Enforces explicit recursion depth (`depth_limit`) and visited
+// entry (`max_entries`) bounds so walks fail closed instead of running
+// unbounded.
+jet_driver_build_walk: fn(host: JetDriverSharedBuildInputs, directory: String, logical: String, pattern: [String], depth: Int, max_depth: Int, depth_limit: Int, max_entries: Int, skip_dotfiles: Bool, visited: ^Int, out: ^[String]) -[FS.Read]> String? {
     ^entries: host.entries(directory) !! return Val(err.message)
     entries = [loop fresh_item in entries { fresh_item }]
     entries.sort_by(fn(left: JetDriverBuildEntry, right: JetDriverBuildEntry) { left.name <=> right.name })
     loop entry in entries {
+        if skip_dotfiles && entry.name.starts_with(".") { skip }
+        visited += 1
+        if visited > max_entries {
+            return Val("directory walk exceeded the {max_entries}-entry limit")
+        }
         path: jet_driver_build_join(logical, entry.name)
         if entry.directory {
-            if depth + 1 < max_depth {
-                if jet_driver_build_walk(host, jet_driver_build_join(directory, entry.name), path, pattern, depth + 1, max_depth, ^out) == .Val(problem) {
-                    return Val(problem)
+            if depth + 1 >= max_depth {
+                if depth + 1 >= depth_limit {
+                    return Val("directory walk exceeded the {JET_DRIVER_BUILD_MAX_WALK_DEPTH}-level depth limit")
                 }
+                skip
+            }
+            if jet_driver_build_walk(host, jet_driver_build_join(directory, entry.name), path, pattern, depth + 1, max_depth, depth_limit, max_entries, skip_dotfiles, ^visited, ^out) == .Val(problem) {
+                return Val(problem)
             }
             skip
         }
         if entry.file && jet_driver_build_glob_match(pattern, 0, jet_driver_build_split_rel(path), 0) {
             out.push(path)
-        }
-    }
-    None
-}
-
-// `check_literal_embed_path` for a `find` glob (E0957).
-jet_driver_build_find_path_problem: fn(glob: String, span: Span) -> BuildSessionReply? {
-    if glob.starts_with("/") {
-        return Val(jet_driver_build_input_fail("E0957", "`find` glob must be relative", "an absolute glob reaches outside the project", "use a glob relative to this file's own directory", span))
-    }
-    loop part in glob.split("/") {
-        if part == ".." {
-            return Val(jet_driver_build_input_fail("E0957", "`find` glob can't use `..`", "comptime inputs are named from this file's own directory down, so a build can audit them; `..` is refused even when it names a file inside the package", "drop the `..` and use a glob under this file's directory", span))
         }
     }
     None
@@ -1198,8 +1202,11 @@ jet_driver_build_find_path_problem: fn(glob: String, span: Span) -> BuildSession
 // membership test (`jet dev`'s, the lock's) and a `#Dir` folder need only
 // the names.
 jet_driver_build_find: fn(host: JetDriverSharedBuildInputs, base_dir: String, raw: String, span: Span) -[FS.Read]> BuildSessionReply {
-    glob: raw.replace("\\", "/")
-    if jet_driver_build_find_path_problem(glob, span) == .Val(problem) { return problem }
+    glob: sema_comptime_input_named(raw)
+    if sema_comptime_input_path_law(glob) == .Val(problem) {
+        error: sema_comptime_input_path_error("find", problem, span)
+        return jet_driver_build_input_fail(error.code, error.what, error.why, error.fix, span)
+    }
     walk_what: "`find` can't walk `{raw}`"
     walk_fix: "check that every directory matched by the glob can be read"
     segments: jet_driver_build_split_rel(glob)
@@ -1212,6 +1219,10 @@ jet_driver_build_find: fn(host: JetDriverSharedBuildInputs, base_dir: String, ra
         prefix.push(segment)
     }
     recursive: segments.contains("**")
+    ^explicit_dot: false
+    loop index in prefix.len()..<segments.len() {
+        if segments[index].starts_with(".") { explicit_dot = true }
+    }
     ^root: if jet_driver_build_checked_path(host, base_dir, ".") == {
         .Val(root_path) -> root_path
         .None -> {
@@ -1239,8 +1250,10 @@ jet_driver_build_find: fn(host: JetDriverSharedBuildInputs, base_dir: String, ra
             matches.push(logical)
         }
     } else {
-        max_depth: if recursive { 9223372036854775807 } else { segments.len() }
-        if jet_driver_build_walk(host, root.path, logical, segments, prefix.len(), max_depth, ^matches) == .Val(problem) {
+        depth_limit: prefix.len() + JET_DRIVER_BUILD_MAX_WALK_DEPTH
+        max_depth: if recursive || segments.len() > depth_limit { depth_limit } else { segments.len() }
+        ^visited: 0
+        if jet_driver_build_walk(host, root.path, logical, segments, prefix.len(), max_depth, depth_limit, JET_DRIVER_BUILD_MAX_WALK_ENTRIES, !explicit_dot, ^visited, ^matches) == .Val(problem) {
             return jet_driver_build_input_fail("E0955", walk_what, problem, walk_fix, span)
         }
     }

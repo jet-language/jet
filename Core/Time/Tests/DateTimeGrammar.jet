@@ -3,31 +3,37 @@ use {
     core.time.[DateTime]
 }
 
-/// Returns the grammar refusal reason for `DateTime` literal `parts`, or `""` when valid.
+/// Returns the grammar refusal reason for `DateTime` literal `raw`, or `""` when valid.
 ///
 /// ```jet
-/// datetime_refusal([String]{"2024-02-29T13:04:05Z"}) == "" // => true
-/// datetime_refusal([String]{"not-a-timestamp"}) != "" // => true
+/// datetime_refusal("2024-02-29T13:04:05Z") == "" // => true
+/// datetime_refusal("not-a-timestamp") != "" // => true
 /// ```
-datetime_refusal: fn(parts: [String]) -> String {
-    _: DateTime.check(parts) ?? return err.reason
+datetime_refusal: fn(raw: String) -> String {
+    parsed: DateTime.parse(raw)
+    if parsed.errors.len() > 0 { return parsed.errors[0].message.copy() }
     ""
 }
 
 #Test("DateTime grammar accepts valid RFC 3339 timestamps with UTC, offset, and fractional seconds") {
-    assert_eq(datetime_refusal([String]{"2024-02-29T13:04:05Z"}), "")
-    assert_eq(datetime_refusal([String]{"2024-02-29T13:04:05.123456+02:30"}), "")
-    assert_eq(datetime_refusal([String]{"2024-12-31T23:59:59-05:00"}), "")
+    assert_eq(datetime_refusal("2024-02-29T13:04:05Z"), "")
+    assert_eq(datetime_refusal("2024-02-29T13:04:05.123456+02:30"), "")
+    assert_eq(datetime_refusal("2024-12-31T23:59:59-05:00"), "")
+    parsed: DateTime.parse("2024-02-29T13:04:05Z")
+    assert_eq(parsed.errors.len(), 0)
+    shape: parsed.shape ?? panic("expected DateTime shape")
     #Unsafe("dsl hook unit test") {
-        built: DateTime.build([String]{"2024-02-29T13:04:05Z"}, [String]{})
+        built: DateTime.build(shape, [String]{})
         assert_eq(built, time.parse_rfc3339("2024-02-29T13:04:05Z") !! panic("{err:Debug}"))
     }
+    lit: DateTime{2024-02-29T13:04:05Z}
+    assert_eq(lit, time.parse_rfc3339("2024-02-29T13:04:05Z") !! panic("{err:Debug}"))
 }
 
 #Test("DateTime grammar rejects holes, wrong separators, missing zones, and invalid calendar dates") {
-    assert_eq(datetime_refusal([String]{"2024-02-29T", ":04:05Z"}), "a `DateTime` literal cannot contain interpolation")
-    assert(datetime_refusal([String]{"2024-02-29 13:04:05Z"}) != "")
-    assert(datetime_refusal([String]{"2024-02-29T13:04:05"}) != "")
-    assert(datetime_refusal([String]{"2024-02-30T13:04:05Z"}) != "")
-    assert(datetime_refusal([String]{"not-a-timestamp"}) != "")
+    assert_eq(datetime_refusal("2024-02-29T{{hh}}:04:05Z"), "a `DateTime` literal cannot contain interpolation")
+    assert(datetime_refusal("2024-02-29 13:04:05Z") != "")
+    assert(datetime_refusal("2024-02-29T13:04:05") != "")
+    assert(datetime_refusal("2024-02-30T13:04:05Z") != "")
+    assert(datetime_refusal("not-a-timestamp") != "")
 }

@@ -2806,7 +2806,6 @@ jet_cli_build_result: fn(file: String, name: String, source: String, color: Bool
             return jet_driver_denied_warnings(file, source, warnings, "--deny-warnings", color)
         }
     }
-    if jet_cli_board_build_result(file, effective_name, color, options, use_json, quiet, result, inputs, snapshot) == .Val(board_built) { return board_built }
     if jet_cli_build_machine_refusal(options, color) == .Val(refused) { return refused }
     authority: jet_cli_traced_authority(invocation, result)
     if jet_cli_authority_report(file, source, color, false, authority) == .Val(refusal) {
@@ -3705,7 +3704,7 @@ jet_cli_test_result: fn(file: String, source: String, doctests: [JetCLIDoctestFi
     // `cases` keeps the tests its file names, then `shard` I/N runs its
     // slice of them (jet_cli_test_shard).
     listed_tests: if test_settings_get(options.settings, "cases") == .Val(list) { jet_cli_test_listed(measured_tests, cli_files.read(list) !! "") } else { measured_tests }
-    native_tests: if test_settings_shard_count(options.settings) > 1 { jet_cli_test_shard(listed_tests, options.settings) } else { listed_tests }
+    ^native_tests: if test_settings_shard_count(options.settings) > 1 { jet_cli_test_shard(listed_tests, options.settings) } else { listed_tests }
     // `list` names the tests the run selects, and runs none.
     if test_settings_on(options.settings, "list") {
         listed: ([loop test in native_tests { "{test.name}\n" }]).join("")
@@ -3734,15 +3733,23 @@ jet_cli_test_result: fn(file: String, source: String, doctests: [JetCLIDoctestFi
         begun: jet_cli_replay_record_begin(file, files, name, options.profile, options.build.settings) !! return jet_cli_prove_refused(err, color, options.json)
         replay_record = Val(begun)
     }
-    ^claims: jet_cli_test_claims(native_tests, plan.tests, doctests, file)
     ^check_names: [String]{}
     ^checks: [IROutputCheck]{}
     if !options.docs && measure == None && !code_suite {
-        loop check in plan.output_checks {
-            check_names.push(check.name.copy())
-            checks.push(IROutputCheck{name: check.name.copy(), key: check.function.key.copy()})
+        if native_tests.len() == 0 {
+            loop (index, check) in plan.output_checks {
+                if options.filter == .Val(needle) && !check.name.contains(needle) { skip }
+                id: checked(U64{plan.tests.len() + index + 1}) ?? U64{0}
+                native_tests.push(JetNativeTestCase{id: id, key: check.function.key.copy(), name: check.name.copy(), expected_failure: false})
+            }
+        } else {
+            loop check in plan.output_checks {
+                check_names.push(check.name.copy())
+                checks.push(IROutputCheck{name: check.name.copy(), key: check.function.key.copy()})
+            }
         }
     }
+    ^claims: jet_cli_test_claims(native_tests, plan.tests, doctests, file)
     // `coverage` probes the tested file's own functions (TestCoverage.jet).
     coverage: test_settings_on(options.settings, "coverage")
     covered: if coverage { jet_cli_coverage_functions(plan.interner, file, plan.functions, plan.tests, [loop check in plan.output_checks { check.function.key.copy() }]) } else { [JetCLICoverageFunction]{} }

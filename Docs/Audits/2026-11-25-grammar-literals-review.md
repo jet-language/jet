@@ -174,11 +174,22 @@ deferrable private `Syntax/*.jet` parts registered with empty `owns` in
   (`DateTime`, also driving `Core/Time/Time.jet`'s `parse_rfc3339`,
   `parse_zoned`, and `civil_parse_offset` via `parse_rfc3339_parts`, alongside
   `CivilDate: Grammar{…}` for `civil_parse_date`), `Core/Files/Syntax/Path.jet`
-  (`Path`), and `Core/Regex/Syntax/Regex.jet` (`Regex`). The only remaining
-  `impl T.DSL` checked literal heads in `Core/` are the three numeric
-  hypercomplex types `Complex`, `Complex32`, and `Quaternion`
-  (`Core/Math/Math.jet:10203-10290`, backed by `Core/Math/DSL.jet:85-236`),
-  kept hand-written as recorded below.
+  (`Path`), and `Core/Regex/Syntax/Regex.jet` (`Regex`). The remaining
+  hand-written checked literal heads in `Core/` are:
+  - the three numeric hypercomplex `impl DSL` heads `Complex`
+    (`Core/Math/Math.jet:8206-8262`), `Complex32`
+    (`Core/Math/Math.jet:8520-8576`), and `Quaternion`
+    (`Core/Math/Math.jet:13651-13713`), backed by `Core/Math/DSL.jet:86-238`;
+  - the three compiler-integrated `impl DSL` heads `Migration`
+    (`Core/Encoding/Migration.jet:55-104`, parser at `363-499`), `States`
+    (`Core/States/States.jet:64-113`, parser at `263-336`), and `Protocol`
+    (`Core/Tasks/Protocol.jet:56-92`, parser at `450-524`);
+  - the two `impl Literal.Text` (`#run from_literal`) checked string heads
+    `HeaderName` (`Core/HTTP/HTTP.jet:323-356`, `impl Literal.Text` at
+    `338-345`, checker `header_name_fault` at `405-415`) and `HeaderValue`
+    (`Core/HTTP/HTTP.jet:361-401`, `impl Literal.Text` at `384-390`, checker
+    `header_value_fault` at `419-427`),
+  all kept hand-written as recorded below.
 - **SQL engine and query parsers:** `Core/DB/Engine/Parse.jet` (`Step: Grammar{…}` with
   zero-copy `SQLSink` driving `SQLBuilder` / `ast.AST`; Lemon LALR tables in
   `ParseTables.jet` and the hand-written lexer in `Tokenize.jet` deleted),
@@ -202,7 +213,11 @@ deferrable private `Syntax/*.jet` parts registered with empty `owns` in
 
 | File(s) | Reason kept hand-written |
 |---|---|
-| `Core/Math/Math.jet:10203-10290`, `Core/Math/DSL.jet:85-236` (`Complex`, `Complex32`, `Quaternion`) | Numeric hypercomplex component accumulation (`a + bi + cj + dk`) with IEEE-754 float parsing, arbitrary term order/sign folding, and zero-alloc compile-time numeric evaluation where a generic grammar AST adds overhead without structural ambiguity |
+| `Core/Math/Math.jet:8206-8262` (`Complex`), `Core/Math/Math.jet:8520-8576` (`Complex32`), `Core/Math/Math.jet:13651-13713` (`Quaternion`), `Core/Math/DSL.jet:86-238` | Numeric hypercomplex component accumulation (`a + bi + cj + dk`) with IEEE-754 float parsing, arbitrary term order/sign folding, runtime expression holes (`y * i`), and zero-alloc compile-time numeric evaluation where a generic grammar AST adds overhead without structural ambiguity |
+| `Core/Encoding/Migration.jet:55-104, 363-499` (`Migration`) | Compiler-integrated `ExpandItems` schema-migration head embedding arbitrary Jet type annotations and raw default/converter expressions (`add field: Type = default`, `change field: Old -> New via { … }`) with balanced-delimiter scanning and verbatim byte-span mapping (`copied`/`copied_from`) so Jet type/expression errors point into the literal |
+| `Core/States/States.jet:64-113, 263-336` (`States`) | Resilient line-oriented typestate declaration head (`Draft -> Confirmed, Canceled`, `Open: Draft \| Confirmed`) that recovers per-entry so a syntax error never hides sibling declarations, supplies exact `DSLSpan` coordinates to sema typestate checking, and directly drives canonical `States.format` and editor tokens |
+| `Core/Tasks/Protocol.jet:56-92, 450-524` (`Protocol`) | Compiler-integrated `ExpandItems` session-protocol head embedding arbitrary Jet field type annotations inside `client`/`server` steps and mapping verbatim byte spans (`copied`/`copied_from`) into generated `#Linear` typestate handles and message structs |
+| `Core/HTTP/HTTP.jet:323-356, 405-415` (`HeaderName`), `Core/HTTP/HTTP.jet:361-401, 419-427` (`HeaderValue`) | Plain string-literal heads (`impl Literal.Text` / `#run from_literal`) performing single-pass RFC 9110 token/field-value byte-class checks with exact offending-byte and 1-based offset diagnostics, where a grammar AST would add unnecessary overhead |
 | `Core/Encoding/YAML.jet` | Indentation- and context-sensitive block/flow layout outside context-free grammars |
 | `Core/Encoding/Stream.jet` | Incremental resumable pull/push codec over chunked `Reader`/`Writer` streams |
 | `Core/Encoding/CSV.jet` (custom delimiter path) | Runtime-selected delimiter, quote, and header policy; default RFC 4180 comma CSV runs on `Core/Encoding/Syntax/CSV.jet` |

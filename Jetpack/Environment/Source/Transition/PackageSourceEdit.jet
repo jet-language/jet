@@ -21,8 +21,21 @@ use {
         pkg_debug_str_map,
         pkg_sha256_hex,
     ]
+    jet_foundation.[BLOCK_COMMENT_CLOSE, BLOCK_COMMENT_OPEN, COMMENT_PREFIX]
     files: core.files
 }
+
+ENV_EDIT_LINE_COMMENT_FIRST: #run { Int{COMMENT_PREFIX.bytes()[0]} }
+
+ENV_EDIT_LINE_COMMENT_SECOND: #run { Int{COMMENT_PREFIX.bytes()[1]} }
+
+ENV_EDIT_BLOCK_OPEN_FIRST: #run { Int{BLOCK_COMMENT_OPEN.bytes()[0]} }
+
+ENV_EDIT_BLOCK_OPEN_SECOND: #run { Int{BLOCK_COMMENT_OPEN.bytes()[1]} }
+
+ENV_EDIT_BLOCK_CLOSE_FIRST: #run { Int{BLOCK_COMMENT_CLOSE.bytes()[0]} }
+
+ENV_EDIT_BLOCK_CLOSE_SECOND: #run { Int{BLOCK_COMMENT_CLOSE.bytes()[1]} }
 
 // One top-level source entry: its raw text and, when it declares one, the
 // field it assigns (`name`, or `::name` for an inline `name: Config{...}`).
@@ -77,11 +90,12 @@ env_transition_source_entries: fn(source: String) -> [TransitionSourceEntry] {
             }
             skip
         }
+        if byte == ENV_EDIT_LINE_COMMENT_FIRST && pkg_bytes_code(raw, index + 1) == ENV_EDIT_LINE_COMMENT_SECOND {
+            line_comment = true
+            skip
+        }
         if byte == {
             34 -> quoted = true
-            47 -> {
-                if pkg_bytes_code(raw, index + 1) == 47 { line_comment = true }
-            }
             123 | 91 | 40 -> depth += 1
             125 | 93 | 41 -> depth -= 1
             10 | 44 -> {
@@ -374,7 +388,7 @@ env_transition_strip_comments: fn(value: String) -> String {
                 quoted = true
                 output.push(byte)
             }
-            code == 47 && pkg_bytes_code(raw, index) == 47 -> {
+            code == ENV_EDIT_LINE_COMMENT_FIRST && pkg_bytes_code(raw, index) == ENV_EDIT_LINE_COMMENT_SECOND -> {
                 index += 1
                 loop index < raw.len() {
                     comment: raw[index]
@@ -411,13 +425,13 @@ env_transition_mask_comments: fn(value: String) -> String {
         }
         if block_depth > 0 {
             if {
-                code == 47 && next_code == 42 -> {
+                code == ENV_EDIT_BLOCK_OPEN_FIRST && next_code == ENV_EDIT_BLOCK_OPEN_SECOND -> {
                     bytes[index] = U8{32}
                     bytes[index + 1] = U8{32}
                     block_depth += 1
                     index += 2
                 }
-                code == 42 && next_code == 47 -> {
+                code == ENV_EDIT_BLOCK_CLOSE_FIRST && next_code == ENV_EDIT_BLOCK_CLOSE_SECOND -> {
                     bytes[index] = U8{32}
                     bytes[index + 1] = U8{32}
                     block_depth -= 1
@@ -448,13 +462,13 @@ env_transition_mask_comments: fn(value: String) -> String {
                 quoted = true
                 index += 1
             }
-            code == 47 && next_code == 47 -> {
+            code == ENV_EDIT_LINE_COMMENT_FIRST && next_code == ENV_EDIT_LINE_COMMENT_SECOND -> {
                 bytes[index] = U8{32}
                 bytes[index + 1] = U8{32}
                 line_comment = true
                 index += 2
             }
-            code == 47 && next_code == 42 -> {
+            code == ENV_EDIT_BLOCK_OPEN_FIRST && next_code == ENV_EDIT_BLOCK_OPEN_SECOND -> {
                 bytes[index] = U8{32}
                 bytes[index + 1] = U8{32}
                 block_depth = 1

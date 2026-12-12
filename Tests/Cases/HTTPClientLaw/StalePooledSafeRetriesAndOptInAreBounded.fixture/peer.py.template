@@ -1,0 +1,142 @@
+import os
+import socket
+import struct
+import sys
+
+
+def read_request_head(conn):
+    conn.settimeout(5.0)
+    buf = bytearray()
+    while b"\r\n\r\n" not in buf:
+        chunk = conn.recv(512)
+        if not chunk:
+            raise AssertionError("client closed before request head")
+        buf.extend(chunk)
+        if len(buf) > 65536:
+            raise AssertionError("request head exceeded bound")
+    return bytes(buf)
+
+
+def rst_close(conn):
+    conn.setsockopt(socket.SOL_SOCKET, socket.SO_LINGER, struct.pack("ii", 1, 0))
+    conn.close()
+
+
+def accept_conn(listener):
+    listener.settimeout(10.0)
+    conn, _ = listener.accept()
+    conn.settimeout(5.0)
+    return conn
+
+
+def expect_head(conn, prefix):
+    head = read_request_head(conn)
+    if not head.startswith(prefix):
+        raise AssertionError("expected %r, got %r" % (prefix, head[:80]))
+    return head
+
+
+def main():
+    addr_path = sys.argv[1]
+    listener = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    listener.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+    listener.bind(("127.0.0.1", 0))
+    listener.listen(16)
+    host, port = listener.getsockname()
+    tmp_path = addr_path + ".tmp"
+    with open(tmp_path, "wb") as f:
+        f.write(("%s:%d" % (host, port)).encode("ascii"))
+    os.replace(tmp_path, addr_path)
+
+    accepts = 0
+    put_retries = 0
+
+    # 1) Same TCP connection proves keep-alive pool reuse, then RST drops GET /retry.
+    s1 = accept_conn(listener)
+    accepts += 1
+    expect_head(s1, b"GET /warm HTTP/1.1\r\n")
+    s1.sendall(b"HTTP/1.1 200 OK\r\nContent-Length: 1\r\nConnection: keep-alive\r\n\r\nw")
+    expect_head(s1, b"GET /reuse HTTP/1.1\r\n")
+    s1.sendall(b"HTTP/1.1 200 OK\r\nContent-Length: 1\r\nConnection: keep-alive\r\n\r\nr")
+    expect_head(s1, b"GET /retry HTTP/1.1\r\n")
+    rst_close(s1)
+
+    # 2) Safe GET reconnects once and succeeds, then RST drops HEAD /head-retry.
+    s2 = accept_conn(listener)
+    accepts += 1
+    expect_head(s2, b"GET /retry HTTP/1.1\r\n")
+    s2.sendall(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: keep-alive\r\n\r\nok")
+    expect_head(s2, b"HEAD /head-retry HTTP/1.1\r\n")
+    rst_close(s2)
+
+    # 3) Safe HEAD reconnects once and succeeds, then RST drops GET /bounded.
+    s3 = accept_conn(listener)
+    accepts += 1
+    expect_head(s3, b"HEAD /head-retry HTTP/1.1\r\n")
+    s3.sendall(b"HTTP/1.1 200 OK\r\nContent-Length: 5\r\nConnection: keep-alive\r\n\r\n")
+    expect_head(s3, b"GET /bounded HTTP/1.1\r\n")
+    rst_close(s3)
+
+    # 4) Bounded retry: fresh GET /bounded retry also RSTs; client must not dial again.
+    s4 = accept_conn(listener)
+    accepts += 1
+    expect_head(s4, b"GET /bounded HTTP/1.1\r\n")
+    rst_close(s4)
+
+    # 5) Safe policy: warm + stale POST RST fails without dialing a retry.
+    s5 = accept_conn(listener)
+    accepts += 1
+    expect_head(s5, b"GET /warm2 HTTP/1.1\r\n")
+    s5.sendall(b"HTTP/1.1 200 OK\r\nContent-Length: 1\r\nConnection: keep-alive\r\n\r\nx")
+    expect_head(s5, b"POST /unsafe HTTP/1.1\r\n")
+    rst_close(s5)
+
+    # 6) retries(None): warm + stale GET RST fails without dialing a retry.
+    s6 = accept_conn(listener)
+    accepts += 1
+    expect_head(s6, b"GET /warm3 HTTP/1.1\r\n")
+    s6.sendall(b"HTTP/1.1 200 OK\r\nContent-Length: 1\r\nConnection: keep-alive\r\n\r\ny")
+    expect_head(s6, b"GET /again HTTP/1.1\r\n")
+    rst_close(s6)
+
+    # 7) Safe policy denies PUT retry (no fresh dial).
+    s7 = accept_conn(listener)
+    accepts += 1
+    expect_head(s7, b"GET /warm4 HTTP/1.1\r\n")
+    s7.sendall(b"HTTP/1.1 200 OK\r\nContent-Length: 1\r\nConnection: keep-alive\r\n\r\nz")
+    expect_head(s7, b"PUT /denied HTTP/1.1\r\n")
+    rst_close(s7)
+
+    # 8) retries(.Idempotent) opts in PUT retry on stale pooled connection.
+    s8 = accept_conn(listener)
+    accepts += 1
+    expect_head(s8, b"GET /warm5 HTTP/1.1\r\n")
+    s8.sendall(b"HTTP/1.1 200 OK\r\nContent-Length: 1\r\nConnection: keep-alive\r\n\r\nq")
+    expect_head(s8, b"PUT /allowed HTTP/1.1\r\n")
+    rst_close(s8)
+
+    # 9) Fresh PUT /allowed succeeds, then even .Idempotent denies POST retry.
+    s9 = accept_conn(listener)
+    accepts += 1
+    expect_head(s9, b"PUT /allowed HTTP/1.1\r\n")
+    put_retries += 1
+    s9.sendall(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: keep-alive\r\n\r\nok")
+    expect_head(s9, b"POST /idem-post HTTP/1.1\r\n")
+    rst_close(s9)
+
+    # 10) Sentinel request proves POST /idem-post did not dial a retry.
+    s10 = accept_conn(listener)
+    accepts += 1
+    expect_head(s10, b"GET /done HTTP/1.1\r\n")
+    s10.sendall(b"HTTP/1.1 200 OK\r\nContent-Length: 4\r\nConnection: close\r\n\r\ndone")
+    s10.close()
+    listener.close()
+
+    if accepts != 10:
+        raise AssertionError("expected 10 accepts, got %d" % accepts)
+    if put_retries != 1:
+        raise AssertionError("expected 1 PUT retry, got %d" % put_retries)
+
+
+if __name__ == "__main__":
+    main()

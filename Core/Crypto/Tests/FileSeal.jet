@@ -36,13 +36,13 @@ priv is_destination_exists: fn(result: crypto.FileCryptoError!) -> Bool {
     loop i in 0..<(2 * 1048576 + 4321) { plain.push(U8{i %% 251}) }
     files.write_bytes(source, plain) !! panic("write large source")
 
-    sealed.seal([recipient], source: source, destination: dest) !! panic("seal large")
+    sealed.seal([recipient.copy()], source: source, destination: dest) !! panic("seal large")
     first_sealed: files.read_bytes(dest) !! panic("read first sealed")
     assert(first_sealed.len() > plain.len())
 
     // Second seal onto the existing destination must fail with DestinationExists
     // and leave the existing bytes untouched.
-    assert(is_destination_exists(sealed.seal([recipient], source: source, destination: dest)))
+    assert(is_destination_exists(sealed.seal([recipient.copy()], source: source, destination: dest)))
     after_denied: files.read_bytes(dest) !! panic("read unchanged dest")
     assert_eq(after_denied, first_sealed)
 
@@ -70,7 +70,7 @@ priv is_destination_exists: fn(result: crypto.FileCryptoError!) -> Bool {
     ^migrate_exists: false
     ^migrated: false
     #Unsafe("crypto expert: exercise audited migrate_v1 no-overwrite and v1->v2 migration") {
-        migrate_exists = if sealed.migrate_v1(v1_key, v1_path, [recipient], dest) == {
+        migrate_exists = if sealed.migrate_v1(v1_key, v1_path, [recipient.copy()], dest) == {
             .Err(.DestinationExists) -> true
             .Ok(_) | .Err(_) -> false
         }
@@ -94,8 +94,8 @@ priv is_destination_exists: fn(result: crypto.FileCryptoError!) -> Bool {
     files.write_bytes(source, "signature-check".bytes()) !! panic("write source")
 
     // Compile-time & runtime proof that seal returns FileCryptoError! (not Bool).
-    assert(is_seal_ok(sealed.seal([recipient], source: source, destination: sealed_path)))
-    assert(is_destination_exists(sealed.seal([recipient], source: source, destination: sealed_path)))
+    assert(is_seal_ok(sealed.seal([recipient.copy()], source: source, destination: sealed_path)))
+    assert(is_destination_exists(sealed.seal([recipient.copy()], source: source, destination: sealed_path)))
 
     // open borrows X25519SecretKey (not moved): reuse `identity` across multiple calls.
     sealed.open(identity, source: sealed_path, destination: out1) !! panic("first open")
@@ -117,7 +117,7 @@ priv is_destination_exists: fn(result: crypto.FileCryptoError!) -> Bool {
 
     // Seal exercises jet_crypto_jetc_tmpfile + jet_crypto_jetc_link
     // (linkat(AT_FDCWD, "/proc/self/fd/<fd>", parent, name, AT_SYMLINK_FOLLOW)).
-    sealed.seal([recipient], source: source, destination: published) !! panic("unprivileged seal publish failed")
+    sealed.seal([recipient.copy()], source: source, destination: published) !! panic("unprivileged seal publish failed")
     assert(files.exists(published))
 
     // Re-publishing to the same path must fail with DestinationExists (EEXIST).

@@ -19,8 +19,9 @@ use {
     cli_term: core.term
     cli_time: core.time
     flash_crypto: core.crypto
+    jet_backend.[os_rt_sigprocmask_i64]
     jet_driver.[JET_DRIVER_EXIT_OK, JET_DRIVER_EXIT_USAGE, JET_DRIVER_EXIT_USER_ERROR, JET_DRIVER_TARGET_MACHINE_NAMES, JetDriverVerbOutput, jet_driver_target_machine_by_name]
-    jet_foundation.[Diagnostic, FlashBudget, FlashImage, TargetMachine, TargetProgrammerFacts, diagnostic_registry_row, diagnostic_render_all, jet_flash_budget, jet_flash_budget_overruns, jet_flash_budget_render, jet_flash_elf_machine, jet_flash_image_read, jet_flash_programmer_invocations, jet_target_memory_kind_label, jet_target_programmer_adapter_name]
+    jet_foundation.[Diagnostic, FlashBudget, TargetMachine, TargetProgrammerFacts, diagnostic_registry_row, diagnostic_render_all, jet_flash_budget, jet_flash_budget_overruns, jet_flash_budget_render, jet_flash_elf_machine, jet_flash_image_read, jet_flash_programmer_invocations, jet_target_memory_kind_label, jet_target_programmer_adapter_name]
     jet_pkg_model.[JET_VERSION]
 }
 
@@ -45,7 +46,6 @@ JetCLIFlashReceipt: struct {
 priv JetCLIFlashPreparedImage: struct {
     image_path: String,
     bytes: [U8],
-    read: FlashImage,
     budget: FlashBudget,
     table: String,
 }
@@ -202,7 +202,7 @@ priv jet_cli_flash_prepare_image: fn(board: String, machine: TargetMachine, imag
         row: diagnostic_registry_row("E3316") ?? panic("E3316 is not registered")
         return JetCLIFlashPreparedResult.Failed{plan: JetCLIPlan.Done{output: jet_cli_report_output(if json { "" } else { table }, "E3316", row.what.replace("{{image}}", image_path).replace("{{board}}", board), row.why.replace("{{overruns}}", overruns.join("; ")), row.fix, color, JET_DRIVER_EXIT_USER_ERROR)}}
     }
-    JetCLIFlashPreparedResult.Ready{prepared: JetCLIFlashPreparedImage{image_path: image_path.copy(), bytes: bytes, read: read, budget: budget, table: table}}
+    JetCLIFlashPreparedResult.Ready{prepared: JetCLIFlashPreparedImage{image_path: image_path.copy(), bytes: bytes, budget: budget, table: table}}
 }
 
 // Program `image_path` once onto `board`, write the receipt, and return the CLI plan.
@@ -308,9 +308,29 @@ priv jet_cli_flash_source_root: fn(source_file: String) -[FS, Env]> String {
     jet_cli_manifest_root(parent) ?? parent
 }
 
+// Spawn `spec` with SIGINT and SIGTERM temporarily unblocked when the watch
+// loop owns `sig_fd`, then immediately re-block them in the parent so child
+// programmers, emulators, and rebuild processes inherit normal unblocked
+// signal masks while the watch loop keeps catching stop signals via signalfd.
+priv jet_cli_flash_spawn_unblocked: fn(spec: cli_process.ProcessSpec, unmask: Bool) -[Exec, FFI]> ProcessChild IOError! {
+    if unmask {
+        ^_: os_rt_sigprocmask_i64(I64{SESSION_SIG_UNBLOCK}, I64{SESSION_SIG_MASK})
+    }
+    child: spec.spawn() !! {
+        if unmask {
+            ^_: os_rt_sigprocmask_i64(I64{SESSION_SIG_BLOCK}, I64{SESSION_SIG_MASK})
+        }
+        return Err(err)
+    }
+    if unmask {
+        ^_: os_rt_sigprocmask_i64(I64{SESSION_SIG_BLOCK}, I64{SESSION_SIG_MASK})
+    }
+    child
+}
+
 // Build `source_file` for `board` via `jet build --target <board>`, returning
 // the emitted ELF image path on success or a failure `JetCLIPlan`.
-priv jet_cli_flash_build_once: fn(board: String, source_file: String, threads_arg: String?, color: Bool) -[FS, Env, Exec]> JetCLIFlashBuildOutcome {
+priv jet_cli_flash_build_once: fn(board: String, source_file: String, threads_arg: String?, color: Bool, sig_fd: Int{-1}) -[FS, Env, Exec, FFI]> JetCLIFlashBuildOutcome {
     if !cli_files.is_file(source_file) {
         return JetCLIFlashBuildOutcome.Failed{plan: jet_cli_fail("E2105", "couldn't read `{source_file}`", jet_cli_why("E2105"), "pass an existing Jet firmware file to `jet flash`", color, JET_DRIVER_EXIT_USER_ERROR)}
     }
@@ -321,12 +341,16 @@ priv jet_cli_flash_build_once: fn(board: String, source_file: String, threads_ar
         argv.push(t.copy())
     }
     argv.push(source_file.copy())
-    ran: cli_process.cmd(argv).stdout(.Capture).stderr(.Capture).run() !! return JetCLIFlashBuildOutcome.Failed{plan: jet_cli_fail("E2105", "couldn't run `jet build --target {board}`: {jet_cli_io_error_text(err)}", jet_cli_why("E2105"), "check that `jet` is executable", color, JET_DRIVER_EXIT_USER_ERROR)}
+    child: jet_cli_flash_spawn_unblocked(cli_process.cmd(argv).stdout(.Capture).stderr(.Capture), sig_fd >= 0) !! return JetCLIFlashBuildOutcome.Failed{plan: jet_cli_fail("E2105", "couldn't run `jet build --target {board}`: {jet_cli_io_error_text(err)}", jet_cli_why("E2105"), "check that `jet` is executable", color, JET_DRIVER_EXIT_USER_ERROR)}
+    ran: child.wait() !! return JetCLIFlashBuildOutcome.Failed{plan: jet_cli_fail("E2105", "couldn't run `jet build --target {board}`: {jet_cli_io_error_text(err)}", jet_cli_why("E2105"), "check that `jet` is executable", color, JET_DRIVER_EXIT_USER_ERROR)}
     if ran.code != 0 {
         return JetCLIFlashBuildOutcome.Failed{plan: JetCLIPlan.Done{output: JetDriverVerbOutput{stdout: ran.output.move(), stderr: ran.errors.move(), exit_code: ran.code}}}
     }
     root: jet_cli_flash_source_root(source_file)
-    image_path: jet_cli_board_output_path(source_file, root)
+    stem: jet_cli_stem(source_file)
+    elf_path: if stem.ends_with(".elf") { "{root}/.jet/build/{stem}" } else { "{root}/.jet/build/{stem}.elf" }
+    plain_path: "{root}/.jet/build/{stem}"
+    image_path: if cli_files.is_file(elf_path) { elf_path } else { plain_path }
     JetCLIFlashBuildOutcome.Built{image_path: image_path}
 }
 
@@ -466,15 +490,21 @@ priv jet_cli_flash_spawn_watch: fn(
     board: String,
     programmer: TargetProgrammerFacts,
     prepared: JetCLIFlashPreparedImage,
-) -[Exec, IO]> JetCLIFlashActiveRun? {
+    sig_fd: Int,
+) -[Time, Exec, IO, FFI]> JetCLIFlashActiveRun? {
     adapter_name: jet_target_programmer_adapter_name(programmer.adapter)
     invocations: jet_flash_programmer_invocations(programmer, prepared.image_path)
     cli_term.eprint("{prepared.table}Flashing {board} with {adapter_name}: {invocations[0].join(" ")}")
     if invocations.len() == 0 { return None }
     last_idx: invocations.len() - 1
     loop idx in 0..<last_idx {
-        ran: cli_process.cmd(invocations[idx]).stdin(.Inherit).stdout(.Inherit).stderr(.Inherit).run() !! {
+        if jet_cli_flash_signal_poll(sig_fd, 0) { return None }
+        step_child: jet_cli_flash_spawn_unblocked(cli_process.cmd(invocations[idx]).stdin(.Inherit).stdout(.Inherit).stderr(.Inherit), sig_fd >= 0) !! {
             cli_term.eprint("jet flash: could not start `{invocations[idx][0]}`: {jet_cli_io_error_text(err)}")
+            return None
+        }
+        ran: step_child.wait() !! {
+            cli_term.eprint("jet flash: failed waiting for `{invocations[idx][0]}`: {jet_cli_io_error_text(err)}")
             return None
         }
         if ran.code != 0 || ran.signal != None {
@@ -482,7 +512,8 @@ priv jet_cli_flash_spawn_watch: fn(
             return None
         }
     }
-    spawned: cli_process.cmd(invocations[last_idx]).stdin(.Inherit).stdout(.Inherit).stderr(.Inherit).spawn() !! {
+    if jet_cli_flash_signal_poll(sig_fd, 0) { return None }
+    spawned: jet_cli_flash_spawn_unblocked(cli_process.cmd(invocations[last_idx]).stdin(.Inherit).stdout(.Inherit).stderr(.Inherit), sig_fd >= 0) !! {
         cli_term.eprint("jet flash: could not start `{invocations[last_idx][0]}`: {jet_cli_io_error_text(err)}")
         return None
     }
@@ -530,6 +561,12 @@ priv jet_cli_flash_watch: fn(
     sig_fd: jet_cli_session_signalfd_open()
     ^active: JetCLIFlashActiveRun?{None}
     loop {
+        if jet_cli_flash_signal_poll(sig_fd, 0) {
+            jet_cli_flash_stop_active(^active, board, machine, adapter_name, programmer_path, color)
+            jet_cli_session_signalfd_close(sig_fd)
+            cli_term.eprint("jet flash: stopped watching {board}")
+            return JetCLIPlan.Done{output: JetDriverVerbOutput{stdout: "", stderr: "", exit_code: JET_DRIVER_EXIT_OK}}
+        }
         stamp: if watch_source == .Val(src) {
             jet_cli_flash_watch_stamp_sources(watch_root, src)
         } else {
@@ -538,7 +575,7 @@ priv jet_cli_flash_watch: fn(
         // Build (if watching source) and flash.
         ^next_image: String?{None}
         if watch_source == .Val(src) {
-            if jet_cli_flash_build_once(board, src, threads_arg, color) == {
+            if jet_cli_flash_build_once(board, src, threads_arg, color, sig_fd) == {
                 .Built(built_path) -> { next_image = Val(built_path) }
                 .Failed(failed_plan) -> {
                     jet_cli_flash_print_plan_error(failed_plan)
@@ -561,7 +598,7 @@ priv jet_cli_flash_watch: fn(
                     jet_cli_flash_print_plan_error(plan)
                 }
                 .Ready(prepared) -> {
-                    active = jet_cli_flash_spawn_watch(board, programmer, prepared)
+                    active = jet_cli_flash_spawn_watch(board, programmer, prepared, sig_fd)
                 }
             }
         }

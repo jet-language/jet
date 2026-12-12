@@ -197,7 +197,9 @@ use jet_foundation.[
     ast_expr_present,
     ast_expr_range,
     ast_expr_raw_of,
+    ForKind,
     ast_expr_slice,
+    ast_expr_span,
     ast_expr_spread,
     ast_expr_str,
     ast_expr_struct_lit,
@@ -244,6 +246,11 @@ use jet_foundation.[
     ast_view_owned,
 ]
 
+SemaEffectLoopSpan: struct {
+    span: Span,
+    iterations: Int?{None},
+}
+
 SemaEffectFunctionSource: struct {
     key: String,
     name: String,
@@ -257,9 +264,9 @@ SemaEffectFunctionSource: struct {
     unsafe_span: Span?,
     // The body's `#FX(…)` regions with valid cap lists (E0712).
     fx_regions: [SemaEffectFxRegion]{[SemaEffectFxRegion]{}},
-    // Loop statement spans; memory work inside one has no
-    // static execution count.
-    loop_spans: [Span]{[Span]{}},
+    // Loop statement spans and their statically proven iteration bounds,
+    // when known; None means unbounded.
+    loop_spans: [SemaEffectLoopSpan]{[SemaEffectLoopSpan]{}},
     // `assume_deterministic` blocks suspend E3403.
     assume_det_spans: [Span]{[Span]{}},
     // The authored `#Transact` blocks, outermost only: a call in one whose
@@ -698,7 +705,7 @@ SemaEffectNode: struct {
     // (sema_effect_memory_call_key), so a call site found again is one
     // lookup, not a scan of the body's calls.
     memory_call_rows: [Int:Bool]{[Int:Bool]{}},
-    loop_spans: [Span]{[Span]{}},
+    loop_spans: [SemaEffectLoopSpan]{[SemaEffectLoopSpan]{}},
     // This pure body made a non-deterministic Core call (E3403 reported).
     nondeterministic_call: Bool{false},
     memo_span: Span?{None},
@@ -934,7 +941,7 @@ SemaEffectScopedCall: struct {
 // for a top-level function its pending kernel (sema_kernel_pending).
 SemaEffectBodyFacts: struct {
     fx_regions: [SemaEffectFxRegion]{[SemaEffectFxRegion]{}},
-    loop_spans: [Span]{[Span]{}},
+    loop_spans: [SemaEffectLoopSpan]{[SemaEffectLoopSpan]{}},
     assume_det_spans: [Span]{[Span]{}},
     transact_spans: [Span]{[Span]{}},
     kernel: SemaKernelPending?{None},
@@ -1077,6 +1084,90 @@ sema_effect_memo_subject: fn(name: String) -> String {
     "`{name}`"
 }
 
+// A constant integer literal expression (with optional parens and leading `-`),
+// or None when the expression is not a static integer literal.
+priv sema_effect_ast_int_literal: fn(tables: ASTTables, expr: ExprNode) -> Int? {
+    kind: ast_expr_kind(tables, expr)
+    if kind == .Int {
+        return Val(ast_expr_int(tables, expr).value)
+    }
+    if kind == .Paren {
+        return sema_effect_ast_int_literal(tables, ast_expr_paren(tables, expr).value)
+    }
+    if kind == .Unary {
+        unary_view: ast_expr_unary(tables, expr)
+        if unary_view.op == .Neg {
+            inner: sema_effect_ast_int_literal(tables, unary_view.operand) ?? return None
+            if inner > -9223372036854775807 { return Val(-inner) }
+        }
+    }
+    None
+}
+
+// A constant positive stride literal (defaulting to 1 when omitted), or None
+// when the stride is dynamic or non-positive.
+priv sema_effect_ast_step_literal: fn(tables: ASTTables, step: ExprNode?) -> Int? {
+    stride_expr: step ?? return Val(1)
+    stride: sema_effect_ast_int_literal(tables, stride_expr) ?? return None
+    if stride <= 0 { return None }
+    Val(stride)
+}
+
+// The exact element count of a bare list literal without spreads, or None.
+priv sema_effect_ast_list_literal_len: fn(tables: ASTTables, expr: ExprNode) -> Int? {
+    kind: ast_expr_kind(tables, expr)
+    if kind == .Paren {
+        return sema_effect_ast_list_literal_len(tables, ast_expr_paren(tables, expr).value)
+    }
+    if kind != .ListLit { return None }
+    list_view: ast_expr_list_lit(tables, expr)
+    elements: ast_view_owned(list_view.elements)
+    loop element in elements {
+        element_kind: ast_expr_kind(tables, element)
+        if element_kind == .Spread || element_kind == .MemberSpread { return None }
+    }
+    Val(elements.len())
+}
+
+// Exact static iteration count for a `For` loop (`loop x in a..b, s` or
+// `loop x in [a, b, ...], s`), or None when any bound or stride is dynamic.
+priv sema_effect_for_iterations: fn(tables: ASTTables, kind: ForKind) -> Int? {
+    if kind == {
+        .Range(start, end, step, exclusive) -> {
+            low: sema_effect_ast_int_literal(tables, start) ?? return None
+            high: sema_effect_ast_int_literal(tables, end) ?? return None
+            stride: sema_effect_ast_step_literal(tables, step) ?? return None
+            limit: 4611686018427387904
+            if low < -limit || low > limit || high < -limit || high > limit { return None }
+            if exclusive {
+                if low >= high { return Val(0) }
+                return Val(1 + (high - low - 1) /% stride)
+            }
+            if low > high { return Val(0) }
+            Val(1 + (high - low) /% stride)
+        }
+        .In(collection, step, _) | .InMut(collection, step, _) -> {
+            length: sema_effect_ast_list_literal_len(tables, collection) ?? return None
+            stride: sema_effect_ast_step_literal(tables, step) ?? return None
+            if length == 0 { return Val(0) }
+            Val(1 + (length - 1) /% stride)
+        }
+    }
+}
+
+// Span covering the body of a `For` loop (after its header expressions, which
+// evaluate once before iteration starts).
+priv sema_effect_for_body_span: fn(tables: ASTTables, kind: ForKind, loop_span: Span) -> Span {
+    header_end: if kind == {
+        .Range(_, end, step, _) -> if step == .Val(s) { ast_expr_span(tables, s).end } else { ast_expr_span(tables, end).end }
+        .In(collection, step, _) | .InMut(collection, step, _) -> if step == .Val(s) { ast_expr_span(tables, s).end } else { ast_expr_span(tables, collection).end }
+    }
+    if header_end > loop_span.start && header_end < loop_span.end {
+        return Span{start: header_end, end: loop_span.end}
+    }
+    loop_span
+}
+
 // Gathers into `facts` the spans of the loops, the `assume_deterministic`
 // blocks and the authored `#Transact` blocks of `statements`. A `#Transact`
 // block inside another is left out: its calls are the outer block's.
@@ -1088,7 +1179,7 @@ sema_effect_collect_statement_spans: fn(tables: ASTTables, statements: [StmtNode
                 // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
                 body: ast_view_owned(while_view.body)
                 span: while_view.span
-                facts.loop_spans.push(span)
+                facts.loop_spans.push(SemaEffectLoopSpan{span: span, iterations: None})
                 sema_effect_collect_statement_spans(tables, body, ^facts)
             }
             .For -> {
@@ -1096,7 +1187,9 @@ sema_effect_collect_statement_spans: fn(tables: ASTTables, statements: [StmtNode
                 // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
                 body: ast_view_owned(for_view.body)
                 span: for_view.span
-                facts.loop_spans.push(span)
+                body_span: sema_effect_for_body_span(tables, for_view.kind, span)
+                iterations: sema_effect_for_iterations(tables, for_view.kind)
+                facts.loop_spans.push(SemaEffectLoopSpan{span: body_span, iterations: iterations})
                 sema_effect_collect_statement_spans(tables, body, ^facts)
             }
             .Loop -> {
@@ -1104,7 +1197,7 @@ sema_effect_collect_statement_spans: fn(tables: ASTTables, statements: [StmtNode
                 // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
                 body: ast_view_owned(loop_view.body)
                 span: loop_view.span
-                facts.loop_spans.push(span)
+                facts.loop_spans.push(SemaEffectLoopSpan{span: span, iterations: None})
                 sema_effect_collect_statement_spans(tables, body, ^facts)
             }
             .CountedLoop -> {
@@ -1112,7 +1205,7 @@ sema_effect_collect_statement_spans: fn(tables: ASTTables, statements: [StmtNode
                 // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
                 body: ast_view_owned(counted_loop_view.body)
                 span: counted_loop_view.span
-                facts.loop_spans.push(span)
+                facts.loop_spans.push(SemaEffectLoopSpan{span: span, iterations: None})
                 sema_effect_collect_statement_spans(tables, body, ^facts)
             }
             .AssumeDet -> {
@@ -1462,12 +1555,24 @@ sema_effect_comptime_callee_name: fn(key: String) -> String {
     "{owner.slice(10..<owner.len())}.{leaf}()"
 }
 
-// One execution, or None inside a loop.
+// One execution outside loops; inside loops, the product of each enclosing
+// loop's statically proven iteration bound, or None if any enclosing loop is
+// unbounded.
 sema_effect_memory_executions: fn(node: SemaEffectNode, span: Span) -> Int? {
-    loop loop_span in node.loop_spans {
-        if sema_effect_span_contains(loop_span, span) { return None }
+    ^total: I64{1}
+    limit: I64{4611686018427387904}
+    loop entry in node.loop_spans {
+        if !sema_effect_span_contains(entry.span, span) { skip }
+        count: entry.iterations ?? return None
+        if count == 0 {
+            total = I64{0}
+            skip
+        }
+        step: I64{count}
+        if total > I64{0} && step > limit /% total { return None }
+        total *= step
     }
-    Val(1)
+    Val(Int{total})
 }
 
 // The key of a `memory_calls` row: one call site, a callee's node `callee`
@@ -5553,7 +5658,11 @@ sema_effect_check_callback_bounds: fn(nodes: [SemaEffectNode], node_by_key: Sema
     loop obligation in rare.lambda_bounds {
         resolved: sema_effect_resolve_callback_row(obligation.row, library) ?? skip
         ^inferred: obligation.direct.copy()
-        if obligation.maximal { sema_effect_set_union(^inferred, authority_grantable_roots()) }
+        if obligation.maximal {
+            sema_effect_set_union(^inferred, authority_grantable_roots())
+            sema_effect_set_add(^inferred, "Panic")
+            if !module_is_core(nodes[node_index].module_identity) { sema_effect_set_add(^inferred, "Unsafe") }
+        }
         ^lambda_lib_reached: [String]{}
         loop edge in obligation.call_edges {
             if edge == "__jet_panic__" {
@@ -5608,10 +5717,14 @@ sema_effect_record_dispatch: fn(type_table: Interner, type_delta: [InternerDelta
             owner_key: symbol_key(facts.symbols, tree.symbols, trait_owner)
             if facts.trait_caps.get(trait_owner.id) == .Val(found) {
                 // A bare `#FX` above the trait is the empty ceiling: the
-                // dispatch reaches nothing.
+                // dispatch reaches nothing, though `Panic` stays ambient unless
+                // the cap explicitly denies it.
                 if sema_effect_cap_ceiling(found.cap.cap) == .Val(ceiling) {
                     loop effect_name in ceiling {
                         sema_effect_node_add_direct(^nodes, node_index, effect_name, fact.span)
+                    }
+                    if !sema_ownership_effects_deny_panic(Val(found.cap.cap.entries.copy())) {
+                        sema_effect_node_add_edge(^nodes, node_index, "__jet_panic__")
                     }
                     if sema_effect_row_admits_state(ceiling) { sema_effect_node_add_erased(^nodes, node_index, "{symbol_key_leaf(owner_key)}.{method.name}", fact.span) }
                     return
@@ -5733,6 +5846,9 @@ sema_effect_add_unbounded_trait_dispatch: fn(nodes: ^[SemaEffectNode], facts: Se
             if sema_effect_cap_ceiling(found.cap.cap) == .Val(ceiling) {
                 loop effect_name in ceiling {
                     sema_effect_node_add_direct(^nodes, node_index, effect_name, span)
+                }
+                if !sema_ownership_effects_deny_panic(Val(found.cap.cap.entries.copy())) {
+                    sema_effect_node_add_edge(^nodes, node_index, "__jet_panic__")
                 }
                 if sema_effect_row_admits_state(ceiling) { sema_effect_node_add_erased(^nodes, node_index, "{symbol_key_leaf(trait_key)}.{method_name}", span) }
                 return
@@ -6529,6 +6645,28 @@ sema_effect_walk_record_exact_fact: fn(type_table: Interner, nodes: ^[SemaEffect
     }
 }
 
+// True when an indirect call handled by `sema_effect_pass_record_indirect`
+// resolved through a struct `#FX(...)` cap whose row does not deny `Panic`
+// (and not through a pass-through parameter, which charges its callers).
+priv sema_effect_capped_field_may_panic: fn(node: SemaEffectNode, facts: SemaEffectCallIndex, tree: BodyTree, callee: Int) -> Bool {
+    if node.maximal || module_is_core(node.module_identity) { return false }
+    if node.rare == .Val(rare) && rare.pass_params.len() > 0 {
+        if sema_effect_pass_resolve_expr(tree, callee, rare.pass_params, facts.symbols) == .Val(resolved) {
+            if (resolved.kind == SEMA_PASS_KIND_FN && resolved.field_path.len() == 0) || (resolved.kind == SEMA_PASS_KIND_FIELD && resolved.field_path.len() > 0) {
+                return false
+            }
+        }
+    }
+    callee_node: body_node(tree, callee)
+    if callee_node.kind == .Field(_, field) {
+        owner_sym: field.owner ?? return false
+        found: facts.type_caps.get(owner_sym.id) ?? return false
+        if sema_effect_cap_ceiling(found.cap.cap) == None { return false }
+        return !sema_ownership_effects_deny_panic(Val(found.cap.cap.entries.copy()))
+    }
+    false
+}
+
 // sema_effect_walk_expr's own work on `node`, the node at `expression`;
 // false when its children aren't walked. Fused into one NodeKind dispatch so
 // non-call leaf/expression nodes skip comptime-input, context, value-read, and
@@ -6570,10 +6708,17 @@ sema_effect_walk_expr_enter: fn(type_table: Interner, type_delta: ^[InternerDelt
             ^pass_trait_handled: false
             if !sema_effect_in_assume_det(nodes[node_index], node.span) {
                 if method.trait_owner == .Val(trait_owner) {
-                    has_bound: if sema_effect_find_fact(facts, module_facts, caller, node.span) == .Val(pos) {
-                        module_facts[pos].facts.effect_bound != None
-                    } else { false }
+                    ^fact_bound: [EffectRowEntry]?{None}
+                    if sema_effect_find_fact(facts, module_facts, caller, node.span) == .Val(pos) {
+                        fact_bound = module_facts[pos].facts.effect_bound.copy()
+                    }
+                    has_bound: fact_bound != None
                     pass_trait_handled = sema_effect_pass_record_trait_call(type_table, type_delta, ^nodes, facts, node_index, tree, receiver, method.name, trait_owner, node.span, has_bound)
+                    if !pass_trait_handled && has_bound && !sema_ownership_effects_deny_panic(fact_bound) {
+                        if types_view(type_table, type_delta, body_type(type_table, tree, receiver)) == .TraitObject(_) {
+                            sema_effect_node_add_edge(^nodes, node_index, "__jet_panic__")
+                        }
+                    }
                 }
                 if !pass_trait_handled && sema_effect_walk_record_call_node(type_table, ^type_delta, ^nodes, node_index, tree, node, facts, module_facts, ^diagnostics, caller) {
                     return true
@@ -6584,7 +6729,7 @@ sema_effect_walk_expr_enter: fn(type_table: Interner, type_delta: ^[InternerDelt
             }
             sema_effect_record_value_reads(type_table, ^nodes, facts, node_index, tree, expression, node)
         }
-        .IndirectCall(callee, _, args, _) -> {
+        .IndirectCall(callee, _, args, signature) -> {
             local_lambda: sema_effect_local_lambda_call(tree, node.kind)
             if !local_lambda {
                 nodes[node_index].context_open = true
@@ -6592,8 +6737,18 @@ sema_effect_walk_expr_enter: fn(type_table: Interner, type_delta: ^[InternerDelt
                 if sema_effect_pass_record_indirect(type_table, type_delta, ^nodes, facts, node_index, tree, callee, node.span) {
                     // Handled as a pass-through parameter, struct `#FX` cap,
                     // or unbounded stored fn-field dispatch (E0743).
-                } else if !sema_effect_in_assume_det(nodes[node_index], node.span) && sema_effect_walk_record_call_node(type_table, ^type_delta, ^nodes, node_index, tree, node, facts, module_facts, ^diagnostics, caller) {
-                    return true
+                    if sema_effect_capped_field_may_panic(nodes[node_index], facts, tree, callee) {
+                        sema_effect_node_add_edge(^nodes, node_index, "__jet_panic__")
+                    }
+                } else {
+                    // `Panic` is ambient under any function type that does not
+                    // explicitly deny it (`!Panic`), including `fn(...) -[]> ...`.
+                    if !sema_ownership_signature_denies_panic(type_table, type_delta, signature) {
+                        sema_effect_node_add_edge(^nodes, node_index, "__jet_panic__")
+                    }
+                    if !sema_effect_in_assume_det(nodes[node_index], node.span) && sema_effect_walk_record_call_node(type_table, ^type_delta, ^nodes, node_index, tree, node, facts, module_facts, ^diagnostics, caller) {
+                        return true
+                    }
                 }
             }
             sema_effect_record_function_arguments(type_table, ^nodes, facts, node_index, tree, args)
@@ -7337,6 +7492,7 @@ sema_effect_solve_slow: fn(nodes: [SemaEffectNode], callers: [[Int]]) -> [[Strin
         ^row: node.direct.copy()
         if node.maximal {
             sema_effect_set_union(^row, authority_grantable_roots())
+            sema_effect_set_add(^row, "Panic")
             // An opaque call outside Core fails closed for `!Unsafe`.
             if !module_is_core(node.module_identity) { sema_effect_set_add(^row, "Unsafe") }
         }
@@ -7396,7 +7552,7 @@ sema_effect_solve: fn(nodes: [SemaEffectNode], callers: [[Int]]) -> [[String]] {
             mask |= 1 << id
         }
         if node.maximal {
-            mask |= grantable_mask
+            mask |= grantable_mask | panic_mask
             // An opaque call outside Core fails closed for `!Unsafe`.
             if !module_is_core(node.module_identity) { mask |= unsafe_mask }
         }
@@ -9350,6 +9506,7 @@ sema_effect_region_inferred: fn(type_table: Interner, type_delta: ^[InternerDelt
     walked_rare: walked.rare.copy() ?? SEMA_EFFECT_NODE_NO_RARE
     if walked.maximal {
         sema_effect_set_union(^inferred, authority_grantable_roots())
+        ^_: sema_effect_set_add(^inferred, "Panic")
         // An opaque call outside Core fails closed for `!Unsafe`, as a
         // function's own row does (sema_effect_solve).
         if !module_is_core(walked.module_identity) { ^_: sema_effect_set_add(^inferred, "Unsafe") }
@@ -9925,7 +10082,9 @@ priv sema_effect_check_denied_instances: fn(nodes: [SemaEffectNode], solved: [[S
 priv sema_effect_denied_instance_diagnostic: fn(nodes: [SemaEffectNode], node: SemaEffectNode, entry: SemaEffectDeniedInstance, reached: [String]) -> Diagnostic {
     denier: nodes[entry.denier]
     target: nodes[entry.target]
-    declared: sema_effect_show(denier.prohibited)
+    // Each prohibited effect keeps its own `!`, as the row is written:
+    // `-[!Time.Wait, !Unsafe]>`, never `-[!Time.Wait, Unsafe]>`.
+    declared: [loop effect_name in denier.prohibited { "!{effect_name}" }].join(", ")
     reaches_panic: loop effect_name in reached {
         if sema_effect_root(effect_name) == "Panic" {
             break true
@@ -9934,17 +10093,17 @@ priv sema_effect_denied_instance_diagnostic: fn(nodes: [SemaEffectNode], node: S
     if reaches_panic {
         steps: sema_effect_panic_steps(nodes, entry.target)
         site: sema_effect_panic_site_name(target, steps)
-        found: sema_error("E0749", entry.span, "`{entry.label}` can stop, but `{denier.name}` denies Panic with `-[!{declared}]>`", "`{site}` can stop; the row holds for the implementation each instantiation of `{denier.name}` picks, `{target.chain_name}` here, as for any callee", "instantiate `{denier.name}` with a type whose implementation doesn't stop, or drop the `-[!{declared}]>` prohibition")
+        found: sema_error("E0749", entry.span, "`{entry.label}` can stop, but `{denier.name}` denies Panic with `-[{declared}]>`", "`{site}` can stop; the row holds for the implementation each instantiation of `{denier.name}` picks, `{target.chain_name}` here, as for any callee", "instantiate `{denier.name}` with a type whose implementation doesn't stop, or drop the `-[{declared}]>` prohibition")
         return sema_effect_label_denier(diagnostic_with_rights(found, "invocation", sema_effect_panic_chain(denier.name, sema_effect_panic_chain(target.chain_name, steps)), [String]{}, None), denier, node)
     }
     if sema_effect_reaches_unsafe(reached) {
         reach: sema_effect_unsafe_reach(nodes, entry.target)
         opener: sema_effect_panic_site_name(target, reach.steps)
-        found: sema_error("E0749", entry.span, "`{entry.label}` reaches `#Unsafe` code, but `{denier.name}` denies Unsafe with `-[!{declared}]>`", "`{opener}` {sema_effect_unsafe_gate_text(reach.gate)}; the row holds for the implementation each instantiation of `{denier.name}` picks, `{target.chain_name}` here, as for any callee", "instantiate `{denier.name}` with a type whose implementation stays out of `#Unsafe` code, or drop the `-[!{declared}]>` prohibition")
+        found: sema_error("E0749", entry.span, "`{entry.label}` reaches `#Unsafe` code, but `{denier.name}` denies Unsafe with `-[{declared}]>`", "`{opener}` {sema_effect_unsafe_gate_text(reach.gate)}; the row holds for the implementation each instantiation of `{denier.name}` picks, `{target.chain_name}` here, as for any callee", "instantiate `{denier.name}` with a type whose implementation stays out of `#Unsafe` code, or drop the `-[{declared}]>` prohibition")
         return sema_effect_label_denier(diagnostic_with_rights(found, "invocation", sema_effect_panic_chain(denier.name, sema_effect_panic_chain(target.chain_name, reach.steps)), [String]{}, None), denier, node)
     }
     reached_list: sema_effect_show(reached)
-    found: sema_error("E0749", entry.span, "`{entry.label}` reaches the `{reached_list}` effect, which `{denier.name}` prohibits with `-[!{declared}]>`", "the row holds for the implementation each instantiation of `{denier.name}` picks, `{target.chain_name}` here, as for any callee", "instantiate `{denier.name}` with a type whose implementation doesn't use `{reached_list}`, or drop the `-[!{declared}]>` prohibition")
+    found: sema_error("E0749", entry.span, "`{entry.label}` reaches the `{reached_list}` effect, which `{denier.name}` prohibits with `-[{declared}]>`", "the row holds for the implementation each instantiation of `{denier.name}` picks, `{target.chain_name}` here, as for any callee", "instantiate `{denier.name}` with a type whose implementation doesn't use `{reached_list}`, or drop the `-[{declared}]>` prohibition")
     sema_effect_label_denier(diagnostic_with_rights(found, "invocation", [String]{denier.name.copy(), target.chain_name.copy()}, [String]{}, None), denier, node)
 }
 
@@ -10811,9 +10970,12 @@ sema_effect_walk_enter: fn(type_table: Interner, type_delta: ^[InternerDelta], w
                     sema_effect_record_comptime_input(^nodes, node_index, node)
                     sema_effect_record_context(type_table, ^nodes, node_index, tree, node)
                 }
-                .IndirectCall(_, _, _, _) -> {
+                .IndirectCall(_, _, _, signature) -> {
                     if !sema_effect_local_lambda_call(tree, node.kind) {
                         nodes[node_index].context_open = true
+                        if !sema_ownership_signature_denies_panic(type_table, type_delta, signature) {
+                            sema_effect_node_add_edge(^nodes, node_index, "__jet_panic__")
+                        }
                     }
                 }
                 .Lambda(value) -> {
@@ -11221,6 +11383,24 @@ sema_effect_walk_expr_children: fn(type_table: Interner, type_delta: ^[InternerD
     }
 }
 
+// Element expression IDs of a literal list (`[a, b, ...]`) without spread
+// entries, or None for any other expression.
+priv sema_effect_list_literal_elements: fn(tree: BodyTree, expression: Int) -> [Int]? {
+    node: body_node(tree, expression)
+    ^elements: [Int]{}
+    if node.kind == .List(values, _) {
+        elements = values.copy()
+    } else if node.kind == .ListLit(values) {
+        elements = values.copy()
+    } else {
+        return None
+    }
+    loop element in elements {
+        if body_node(tree, element).kind == .ListSpread(_) { return None }
+    }
+    Val(elements)
+}
+
 // body_each_stmt_child's children (see sema_effect_walk_expr_children).
 sema_effect_walk_stmt_children: fn(type_table: Interner, type_delta: ^[InternerDelta], walk: SemaEffectWalk, nodes: ^[SemaEffectNode], facts: SemaEffectCallIndex, module_facts: [SemaCallSiteFact], diagnostics: ^[Diagnostic], caller: SemaEffectCaller, tree: BodyTree, statement: StmtKind) {
     if statement == {
@@ -11342,8 +11522,24 @@ sema_effect_walk_stmt_children: fn(type_table: Interner, type_delta: ^[InternerD
             sema_effect_walk_stmt_list_children(type_table, ^type_delta, walk, ^nodes, facts, module_facts, ^diagnostics, caller, tree, else_body)
         }
         .ForIn(_, _, _, source, collection, step, method_kind, _, _, _, body, span) -> {
-            sema_effect_walk_visit(type_table, ^type_delta, walk, ^nodes, facts, module_facts, ^diagnostics, caller, tree, source)
-            sema_effect_walk_visit(type_table, ^type_delta, walk, ^nodes, facts, module_facts, ^diagnostics, caller, tree, collection)
+            source_elements: sema_effect_list_literal_elements(tree, source)
+            if source_elements == .Val(elements) {
+                loop element in elements {
+                    sema_effect_walk_visit(type_table, ^type_delta, walk, ^nodes, facts, module_facts, ^diagnostics, caller, tree, element)
+                }
+            } else {
+                sema_effect_walk_visit(type_table, ^type_delta, walk, ^nodes, facts, module_facts, ^diagnostics, caller, tree, source)
+            }
+            same_lit: source_elements != None && (collection == source || body_node(tree, collection).span == body_node(tree, source).span)
+            if !same_lit {
+                if sema_effect_list_literal_elements(tree, collection) == .Val(elements) {
+                    loop element in elements {
+                        sema_effect_walk_visit(type_table, ^type_delta, walk, ^nodes, facts, module_facts, ^diagnostics, caller, tree, element)
+                    }
+                } else {
+                    sema_effect_walk_visit(type_table, ^type_delta, walk, ^nodes, facts, module_facts, ^diagnostics, caller, tree, collection)
+                }
+            }
             if method_kind == .Val(kind) {
                 if kind == .Iterable(_, iter_type, iter_symbol, next_symbol, _, _) {
                     sema_effect_record_iterable_loop(walk, ^nodes, facts, iter_type, iter_symbol, next_symbol, span)

@@ -184,6 +184,7 @@ use jet_foundation.[
     ast_list_owned,
     ast_view_owned,
 ]
+use jet_parser.[parse_generated_source]
 
 SemaOwnershipProjection: enum {
     Field(name: String, span: Span),
@@ -2908,7 +2909,10 @@ sema_ownership_diag_owner_read: fn(type_table: Interner, type_delta: ^[InternerD
 }
 
 // The E0220 check on one complete place expression, before its base is read.
+// Skipped while descending into a projected base whose outer place (such as a
+// write window or deeper field access) already owns the access check.
 sema_ownership_check_owner_read: fn(type_table: Interner, type_delta: ^[InternerDelta], ast_names: NameTable, tables: ASTTables, check: ^SemaBodyCheck, expr: ExprNode) -> Bool {
+    if check.context.suppress_partial_move_root_read { return true }
     loop place in sema_ownership_places_from_expr_in_state(ast_names, tables, check.tables_own, expr, check.scopes, check.state) {
         if sema_ownership_conflicting_view_for_expr(ast_names, tables, check.tables_own, ^check.state, place, AccessConvention.Read, expr, check.scopes) == .Val(fact) {
             check.diagnostics.push(sema_ownership_diag_owner_read(type_table, ^type_delta, fact, place, ast_over_expr_span(tables, check.tables_own, expr), check.scopes))
@@ -10162,3 +10166,125 @@ sema_ownership_report_lending_view_escape: fn(type_table: Interner, type_delta: 
     check.diagnostics.push(sema_error("E0212", ast_over_expr_span(tables, check.tables_own, expr), "the lent mutable view `{name}` cannot {action}", "the view is valid only while the current iteration or callback invocation is active", "use the view inside that scope, and keep only owned values outside it"))
     true
 }
+
+#Test("disjoint nested field range windows pass while overlapping windows and owner reads fail") {
+    disjoint_source: `
+Holder: struct {
+    values: [Int],
+}
+
+Inner: struct {
+    x: Int,
+    y: Int,
+}
+
+Outer: struct {
+    inner: Inner,
+}
+
+run: fn() {
+    ^values: [1, 2, 3, 4]
+    first: values[0].in_place()
+    print("between root")
+    last: values[3].in_place()
+    first = 8
+    last = 9
+    print("root: {first},{last}")
+
+    ^adjacent: Holder{values: [10, 11, 12, 13]}
+    adjacent_first: adjacent.values[0..1].in_place()
+    adjacent_last: adjacent.values[2..3].in_place()
+    adjacent_first[0] = 18
+    adjacent_last[0] = 19
+    print("nested adjacent: {adjacent_first[0]},{adjacent_last[0]}")
+
+    ^interleaved: Holder{values: [20, 21, 22, 23]}
+    interleaved_first: interleaved.values[0..1].in_place()
+    print("between nested")
+    interleaved_last: interleaved.values[2..3].in_place()
+    interleaved_first[0] = 28
+    interleaved_last[0] = 29
+    print("nested interleaved: {interleaved_first[0]},{interleaved_last[0]}")
+
+    ^outer: Outer{inner: Inner{x: 1, y: 2}}
+    wx: outer.inner.x.in_place()
+    read_y: outer.inner.y
+    wx = 10
+    print("{read_y},{wx}")
+}
+`
+    parsed_ok: parse_generated_source(disjoint_source.bytes())
+    assert(parsed_ok.diagnostics.is_empty())
+    checked_ok: check_program(parsed_ok.names, parsed_ok.program.move(), "test", "test.jet", [SemaSourceSegment]{})
+    assert_eq(checked_ok.diagnostics.len(), 0)
+
+    overlap_source: `
+Holder: struct {
+    values: [Int],
+}
+
+run: fn() {
+    ^adjacent: Holder{values: [10, 11, 12, 13]}
+    adjacent_first: adjacent.values[0..1].in_place()
+    adjacent_overlap: adjacent.values[1..2].in_place()
+    adjacent_first[0] = 18
+    adjacent_overlap[0] = 19
+}
+`
+    parsed_overlap: parse_generated_source(overlap_source.bytes())
+    assert(parsed_overlap.diagnostics.is_empty())
+    checked_overlap: check_program(parsed_overlap.names, parsed_overlap.program.move(), "test", "test.jet", [SemaSourceSegment]{})
+    ^overlap_e0212: false
+    loop diag in checked_overlap.diagnostics {
+        if diag.code == "E0212" { overlap_e0212 = true }
+    }
+    assert(overlap_e0212)
+
+    owner_read_source: `
+Holder: struct {
+    values: [Int],
+}
+
+run: fn() {
+    ^adjacent: Holder{values: [10, 11, 12, 13]}
+    adjacent_first: adjacent.values[0..1].in_place()
+    print(adjacent.values[0])
+    adjacent_first[0] = 18
+}
+`
+    parsed_owner_read: parse_generated_source(owner_read_source.bytes())
+    assert(parsed_owner_read.diagnostics.is_empty())
+    checked_owner_read: check_program(parsed_owner_read.names, parsed_owner_read.program.move(), "test", "test.jet", [SemaSourceSegment]{})
+    ^owner_read_e0220: false
+    loop diag in checked_owner_read.diagnostics {
+        if diag.code == "E0220" { owner_read_e0220 = true }
+    }
+    assert(owner_read_e0220)
+
+    field_read_source: `
+Inner: struct {
+    x: Int,
+    y: Int,
+}
+
+Outer: struct {
+    inner: Inner,
+}
+
+run: fn() {
+    ^outer: Outer{inner: Inner{x: 1, y: 2}}
+    wx: outer.inner.x.in_place()
+    print(outer.inner.x)
+    wx = 10
+}
+`
+    parsed_field_read: parse_generated_source(field_read_source.bytes())
+    assert(parsed_field_read.diagnostics.is_empty())
+    checked_field_read: check_program(parsed_field_read.names, parsed_field_read.program.move(), "test", "test.jet", [SemaSourceSegment]{})
+    ^field_read_e0220: false
+    loop diag in checked_field_read.diagnostics {
+        if diag.code == "E0220" { field_read_e0220 = true }
+    }
+    assert(field_read_e0220)
+}
+

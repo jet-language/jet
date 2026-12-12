@@ -170,21 +170,69 @@ dc_producer_package: fn(path: String) -> String {
     dc_slice(path, 0, at + 7)
 }
 
+// Whether `byte` can appear inside a Jet identifier (`[A-Za-z0-9_]`).
+dc_ident_byte: fn(byte: U8) -> Bool {
+    (byte >= (U8{48}) && byte <= (U8{57})) || (byte >= (U8{65}) && byte <= (U8{90})) || (byte >= (U8{97}) && byte <= (U8{122})) || byte == (U8{95})
+}
+
+// Top-level helper function names in `code` whose body builds a path from
+// `template` (`"{directory}/{"`).
+dc_template_checkers: fn(code: String, template: String) -> [String] {
+    ^helpers: [String]{}
+    ^current: ""
+    loop line in code.split("\n") {
+        if !line.starts_with(" ") && !line.starts_with("\t") {
+            if line.contains(": fn(") {
+                colon: line.index(": fn(") ?? -1
+                if colon > 0 {
+                    name: dc_slice(line, 0, colon).trim().copy()
+                    if name != "" && name.bytes().all(fn(byte) { dc_ident_byte(byte) }) {
+                        current = name
+                    }
+                }
+            } else if line.trim() != "" {
+                current = ""
+            }
+        }
+        if current != "" && line.contains(template) {
+            dc_add(^helpers, current)
+        }
+    }
+    helpers
+}
+
+// Whether `code` calls `helper` with `stem` as its first string argument
+// (`helper("stem"`), honoring an identifier boundary before `helper`.
+dc_calls_helper: fn(code: String, helper: String, stem: String) -> Bool {
+    needle: "{helper}(\"{stem}\""
+    needle_len: needle.count_bytes()
+    ^rest: code
+    loop {
+        at: rest.index(needle) ?? return false
+        bytes: rest.bytes()
+        if at == 0 || !dc_ident_byte(bytes[at - 1]) { return true }
+        rest = dc_slice(rest, at + needle_len, rest.count_bytes())
+    }
+}
+
 // Whether a live producer compares the report fixture `name` in `directory`:
-// a producer's code names the file, or a producer builds the path from the
-// directory and an interpolated name (`"{directory}/{code}.stderr"`) and a
-// producer of its package quotes the fixture's `stem` (`"E1327"`).
+// a producer's code names the file, or a helper function in a test package
+// builds the path from the directory and an interpolated name
+// (`"{directory}/{code}.stderr"`) and a producer of its package passes the
+// fixture's `stem` to that helper (`helper("E1327", ...)`).
 dc_producer_checked: fn(producers: [DcProducer], directory: String, name: String, stem: String) -> Bool {
     loop producer in producers {
         if producer.code.contains(name) { return true }
     }
     template: "{directory}/{{"
-    quoted: "\"{stem}\""
     loop producer in producers {
         package: dc_producer_package(producer.path)
         if package == "" || !producer.code.contains(template) { skip }
-        loop other in producers {
-            if other.path.starts_with(package) && other.code.contains(quoted) { return true }
+        helpers: dc_template_checkers(producer.code, template)
+        loop helper in helpers {
+            loop other in producers {
+                if other.path.starts_with(package) && dc_calls_helper(other.code, helper, stem) { return true }
+            }
         }
     }
     false

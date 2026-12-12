@@ -916,14 +916,18 @@ plug_verify_function: fn(code: [U8], func: PlugVerifyFunc, bounds: PlugVerifyBou
                 base_tag: if insn.mem_base >= 0 && insn.mem_base < 16 { st.regs[insn.mem_base] } else { PV_UNKNOWN }
                 idx_tag: if insn.mem_index >= 0 && insn.mem_index < 16 { st.regs[insn.mem_index] } else { -1 }
                 if insn.dst == 4 {
-                    if !(base_tag == PV_STACK && insn.mem_index < 0 && insn.mem_disp >= 0 - PLUG_VERIFY_MAX_FRAME && insn.mem_disp <= 0) {
+                    if !(insn.wide && insn.mem_base == 5 && base_tag == PV_STACK && insn.mem_index < 0 && insn.mem_disp >= 0 - PLUG_VERIFY_MAX_FRAME && insn.mem_disp <= 0) {
                         return Val(plug_verify_fail(func.name, insn.offset - func.offset, "lea into rsp is forbidden"))
                     }
                     st.regs[4] = PV_STACK
                     st.frame_size = if insn.mem_disp < 0 { 0 - insn.mem_disp } else { 0 }
-                } else if base_tag == PV_STACK && insn.mem_index < 0 && insn.mem_disp >= 0 - PLUG_VERIFY_MAX_FRAME && insn.mem_disp <= 128 {
+                } else if insn.dst == 5 {
+                    // Demote rbp so it can never be shifted downward via lea while
+                    // keeping PV_STACK anchor status to bypass the frame cap.
+                    st.regs[5] = PV_UNKNOWN
+                } else if insn.wide && base_tag == PV_STACK && insn.mem_index < 0 && insn.mem_disp >= 0 - PLUG_VERIFY_MAX_FRAME && insn.mem_disp <= 128 {
                     st.regs[insn.dst] = PV_STACK
-                } else if base_tag == PV_MEM_BASE && (insn.mem_index < 0 || (idx_tag == PV_BOUNDED32 && insn.mem_scale == 1)) && insn.mem_disp >= 0 {
+                } else if insn.wide && base_tag == PV_MEM_BASE && (insn.mem_index < 0 || (idx_tag == PV_BOUNDED32 && insn.mem_scale == 1)) && insn.mem_disp >= 0 {
                     st.regs[insn.dst] = PV_MEM_PTR
                 } else if !insn.wide && insn.width == 4 {
                     st.regs[insn.dst] = PV_BOUNDED32
@@ -1126,4 +1130,52 @@ plug_verify_module: fn(code: [U8], funcs: [PlugVerifyFunc], bounds: PlugVerifyBo
         0xc3,
     }
     assert(plug_verify_module(c_spill, [PlugVerifyFunc]{PlugVerifyFunc{name: "bad_spill", offset: 0, size: c_spill.len(), has_area: false, area_reg: -1}}, bounds, [Int]{}) != None)
+}
+
+#Test("plugin code verifier enforces anchored 64-bit lea into rsp and demotes lea into rbp") {
+    bounds: PlugVerifyBounds{memories: 0, tables: 0, globals: 0, datas: 0, elems: 0}
+    // 1. Valid 64-bit lea rsp, [rbp - 24] in epilogue restore is accepted.
+    c_ok: [U8]{
+        0x55,
+        0x48, 0x89, 0xe5,
+        0x48, 0x83, 0xec, 0x20,
+        0x48, 0x8d, 0x65, 0xe8,
+        0x48, 0x83, 0xc4, 0x18,
+        0x5d,
+        0xc3,
+    }
+    assert(plug_verify_module(c_ok, [PlugVerifyFunc]{PlugVerifyFunc{name: "ok_lea_rsp", offset: 0, size: c_ok.len(), has_area: false, area_reg: -1}}, bounds, [Int]{}) == None)
+    // 2. Non-stack lea rsp, [rax - 8] is rejected.
+    c_nonstack: [U8]{0x48, 0x8d, 0x60, 0xf8, 0xc3}
+    r_nonstack: plug_verify_module(c_nonstack, [PlugVerifyFunc]{PlugVerifyFunc{name: "bad_lea_rax", offset: 0, size: c_nonstack.len(), has_area: false, area_reg: -1}}, bounds, [Int]{})
+    assert(r_nonstack != None)
+    if r_nonstack == .Val(f) { assert(f.reason == "lea into rsp is forbidden") }
+    // 3. Self-relative lea rsp, [rsp - 65536] is rejected so loops cannot bypass the stack guard.
+    c_self_rsp: [U8]{0x48, 0x8d, 0xa4, 0x24, 0x00, 0x00, 0xff, 0xff, 0xc3}
+    r_self_rsp: plug_verify_module(c_self_rsp, [PlugVerifyFunc]{PlugVerifyFunc{name: "bad_lea_rsp_self", offset: 0, size: c_self_rsp.len(), has_area: false, area_reg: -1}}, bounds, [Int]{})
+    assert(r_self_rsp != None)
+    if r_self_rsp == .Val(f) { assert(f.reason == "lea into rsp is forbidden") }
+    // 4. Non-wide 32-bit lea esp, [rbp - 16] and 16-bit lea sp, [rbp - 16] are rejected.
+    c_lea32: [U8]{0x55, 0x48, 0x89, 0xe5, 0x8d, 0x65, 0xf0, 0x5d, 0xc3}
+    r_lea32: plug_verify_module(c_lea32, [PlugVerifyFunc]{PlugVerifyFunc{name: "bad_lea_esp", offset: 0, size: c_lea32.len(), has_area: false, area_reg: -1}}, bounds, [Int]{})
+    assert(r_lea32 != None)
+    if r_lea32 == .Val(f) { assert(f.reason == "lea into rsp is forbidden") }
+    c_lea16: [U8]{0x55, 0x48, 0x89, 0xe5, 0x66, 0x8d, 0x65, 0xf0, 0x5d, 0xc3}
+    r_lea16: plug_verify_module(c_lea16, [PlugVerifyFunc]{PlugVerifyFunc{name: "bad_lea_sp", offset: 0, size: c_lea16.len(), has_area: false, area_reg: -1}}, bounds, [Int]{})
+    assert(r_lea16 != None)
+    if r_lea16 == .Val(f) { assert(f.reason == "lea into rsp is forbidden") }
+    // 5. Shifting rbp via lea rbp, [rbp - 65536] demotes rbp so subsequent lea rsp, [rbp - 65536] is rejected.
+    c_shift_rbp: [U8]{
+        0x55,
+        0x48, 0x89, 0xe5,
+        0x48, 0x8d, 0xad, 0x00, 0x00, 0xff, 0xff,
+        0x48, 0x8d, 0xa5, 0x00, 0x00, 0xff, 0xff,
+        0xc3,
+    }
+    r_shift_rbp: plug_verify_module(c_shift_rbp, [PlugVerifyFunc]{PlugVerifyFunc{name: "bad_lea_rbp_shift", offset: 0, size: c_shift_rbp.len(), has_area: false, area_reg: -1}}, bounds, [Int]{})
+    assert(r_shift_rbp != None)
+    if r_shift_rbp == .Val(f) {
+        assert(f.reason == "lea into rsp is forbidden")
+        assert(f.offset == 11)
+    }
 }

@@ -119,7 +119,6 @@ use jet_foundation.[
     diagnostic_registry_row,
     diagnostic_registry_row_named,
     diagnostic_with_edit_grade,
-    expr_is_map_slot_or,
     expr_written_span,
     interner,
     name_empty,
@@ -1463,21 +1462,8 @@ sema_stmt_check_projected_assignment: fn(type_delta: ^[InternerDelta], tables: A
             return kp_written.stmt.copy()
         }
     }
-    if target == {
-        .Index(_, slot, span, _) -> {
-            // `map[key, or: start] op= value` names a slot that exists, so only
-            // an index without a starting value is refused.
-            started: ast_over_expr_kind(tables, check.tables_own, slot) == .Call && expr_is_map_slot_or(ast_over_expr_call(tables, check.tables_own, slot).call)
-            if op != None && !started {
-                operator: op
-                check.diagnostics.push(sema_error("E0164", span, "compound assignment can't target an indexed slot.", "a compound update reads an indexed slot before it writes; that read can panic when a map key is missing.", "give the slot a starting value, such as `map[key, or: 0] {sema_expr_binary_name(operator)}= 1`"))
-                return sema_stmt_assign_exit(^check, exit_diagnostics, exit_reasons, "projected_assignment exit 1")
-            }
-        }
-        .Local(_, _) | .Field(_, _, _) -> {}
-    }
-    // `base[key] = value` on a type with an `Index` impl is its `IndexMut`
-    // `set(key, value)`.
+    // `base[key] = value` (and `base[key] op= value`) on a type with an
+    // `Index` impl is its `IndexMut` `set(key, value)`.
     if target == .Index(hook_base, hook_index, hook_span, _) {
         hook_ty: sema_stmt_return_known_type(program.registration_graph.interner, ^type_delta, program.registration_graph.interner.names, tables, check.tables_own, hook_base, environment, check.scopes)
         if !type_is_none(hook_ty) {
@@ -1487,9 +1473,17 @@ sema_stmt_check_projected_assignment: fn(type_delta: ^[InternerDelta], tables: A
                     check.diagnostics.push(sema_error("E0505", hook_span, "`{shown}` can be read with `[ ]` but not written — it has no `IndexMut` impl", "bracket assignment needs `impl Type.IndexMut {{ set: fn(^self, k, v) }}` with the write-access marker `^`", "use `.set(key, value)` instead, or add `impl {shown}.IndexMut`"))
                     return sema_stmt_assign_exit(^check, exit_diagnostics, exit_reasons, "projected_assignment index hook")
                 }
+                value: if {
+                    op == .Val(operator) -> {
+                        current: ast_add_expr_index(^check.tables_own, hook_base, hook_index, hook_span, IndexKind.Unknown, AST_NODE_GENERATED)
+                        value_end: ast_over_expr_span(tables, check.tables_own, expr).end
+                        ast_add_expr_binary(^check.tables_own, operator, current, expr, Span{start: hook_span.start, end: value_end}, AST_NODE_GENERATED)
+                    }
+                    else -> expr
+                }
                 receiver_span: ast_over_expr_span(tables, check.tables_own, hook_base)
                 receiver: ast_add_expr_place(^check.tables_own, hook_base, PlaceAccess.Write, receiver_span, AST_NODE_GENERATED)
-                call: sema_expression_index_hook_call(program.registration_graph.interner.names, tables, receiver, sema_expression_index_hook_method(OWNED_ROLE_INDEX_MUT), [ExprNode]{hook_index, expr}, hook_span, ^check)
+                call: sema_expression_index_hook_call(program.registration_graph.interner.names, tables, receiver, sema_expression_index_hook_method(OWNED_ROLE_INDEX_MUT), [ExprNode]{hook_index, value}, hook_span, ^check)
                 checked: sema_check_expression(^type_delta, tables, call, TYPE_ID_UNIT, program, environment, ^check) ?? return sema_stmt_assign_exit(^check, exit_diagnostics, exit_reasons, "projected_assignment index hook set")
                 return Val(TStmt.ExprStmt{value: checked, span: Span{start: hook_span.start, end: ast_over_expr_span(tables, check.tables_own, expr).end}})
             }
@@ -1726,7 +1720,7 @@ sema_stmt_check_place_assignment: fn(type_delta: ^[InternerDelta], tables: ASTTa
     // in place.
     if place.kind == .HandleMethod(_, operation, _) && sema_stmt_is_dyn_index(operation) {
         if op != None {
-            check.diagnostics.push(sema_error("E0164", place.span, "compound assignment can't target a Dyn path", "a compound update reads the path before it writes", "write the Dyn path assignment explicitly"))
+            check.diagnostics.push(sema_error("E0184", place.span, "compound assignment can't target a Dyn path", "a compound update reads the path before it writes", "write the Dyn path assignment explicitly"))
             return sema_stmt_assign_exit(^check, exit_diagnostics, exit_reasons, "place_assignment exit 12")
         }
         ^keys: [Bool]{}
@@ -2208,8 +2202,9 @@ sema_stmt_compound_missing_struct_hook: fn(type_delta: ^[InternerDelta], op: Bin
 // takes `Decimal` and `core.math.Decimal` as one type and lifts an Int
 // operand), or reports the missing hook as E0360 at the operator. Numbers and
 // `String +=` keep the compound route.
-// Only a local or a field of a local qualifies: a nominal field below an
-// index keeps E0362, and an indexed slot keeps E0164.
+// Only a local or a field of a local qualifies for an operator-hook rewrite:
+// a nominal field below an index keeps E0362, while numeric and `String`
+// indexed slots use the ordinary compound place route.
 sema_stmt_compound_hook_operator: fn(op: BinOp?) -> BinOp? {
     operator: op.copy() ?? return None
     if operator != BinOp.Add && operator != BinOp.Sub && operator != BinOp.Mul && operator != BinOp.Div {

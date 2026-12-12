@@ -147,6 +147,14 @@ jet_cli_elf_loader: fn(bytes: [U8]) -> JetCLIElfLoader JetCLIElfError! {
     Ok(loader)
 }
 
+// Whether an effect row names foreign code: the bare `FFI` root (or scoped
+// `FFI("…")`) or a qualified provider kind of it such as `python.FFI`,
+// `python.FFI("ops")`, `c.FFI`, or its canonical `pkg/FFI` token.
+jet_cli_foreign_audit_is_ffi_effect: fn(row: String) -> Bool {
+    if row == "FFI" || row.starts_with("FFI(") { return true }
+    row.ends_with(".FFI") || row.contains(".FFI(") || row.ends_with("/FFI") || row.contains("/FFI(")
+}
+
 // The audit of a program whose checked foreign facts are `facts`, whose entry
 // requires `effects`, and whose linked image has the loader needs `loader`.
 jet_cli_foreign_audit: fn(facts: JetDriverForeignLinkFacts, effects: [String], loader: JetCLIElfLoader) -> JetCLIForeignAudit {
@@ -155,7 +163,7 @@ jet_cli_foreign_audit: fn(facts: JetDriverForeignLinkFacts, effects: [String], l
     loop row in effects {
         if {
             ffi.contains(row) || host.contains(row) -> skip
-            row == "FFI" || row.starts_with("FFI(") -> ffi.push(row.copy())
+            jet_cli_foreign_audit_is_ffi_effect(row) -> ffi.push(row.copy())
             else -> host.push(row.copy())
         }
     }
@@ -363,4 +371,13 @@ jet_cli_elf_test_refusal: fn(bytes: [U8]) -> String {
     assert(!jet_cli_foreign_audit_clean(foreign))
     assert_eq(foreign.c_libraries, [String]{"m", "z"})
     assert_eq(jet_cli_foreign_audit_text(foreign), "Foreign declarations: 1\n  /p/run.jet:3  c  abs -> abs\nFFI effects reached: FFI\nC libraries linked: m, z\nDynamic loader: none (static ELF, no needed libraries)\nHost effects: FS\nForeign code: present\n")
+}
+
+#Test("qualified provider FFI effects classify as foreign effects, not host effects") {
+    empty_facts: JetDriverForeignLinkFacts{libraries: [String]{}, direct_links: [String]{}, transitive_links: [String]{}, c_or_rust_rows: false, inline_c: [JetDriverInlineC]{}, declarations: [JetDriverForeignDeclaration]{}}
+    static: JetCLIElfLoader{interpreter: None, dynamic: false, needed: [String]{}}
+    qualified: jet_cli_foreign_audit(empty_facts, [String]{"python.FFI", "python.FFI(\"ops\")", "c.FFI", "FS", "IO"}, static)
+    assert(!jet_cli_foreign_audit_clean(qualified))
+    assert_eq(qualified.ffi_effects, [String]{"c.FFI", "python.FFI", "python.FFI(\"ops\")"})
+    assert_eq(qualified.host_effects, [String]{"FS", "IO"})
 }

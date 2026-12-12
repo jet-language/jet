@@ -3453,8 +3453,11 @@ fix is to bind it first (`at: last(cell)`, then
 The complete assignment place stays under that lock: `store.items[key] = value`
 updates the stored map, and nested field or indexed-record writes update the
 payload rather than a copied read. This also holds inside `#Transact` and through
-an expert edit guard. Direct indexed `+=`/`-=` still follows the ordinary E0164
-rule: use a total update with an explicit missing-key fallback instead. See the
+an expert edit guard. Direct indexed `+=`/`-=` (such as `store.items[key] += 1`
+or `store.numbers[0] += 1`) updates the indexed slot in place with one lookup
+under the lock, stopping on a missing map key or out-of-range list index just as
+the long form does; use `store.items[key, or: 0] += 1` or `get(key) ?? 0` when a
+missing key should start from a default instead. See the
 [compound-place test](../../Tests/Cases/SharedTransaction/SharedCompoundPlacesMatchO0O1O2.fixture/run.jet).
 
 A `Shared.Weak<T>` link reads and

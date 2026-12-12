@@ -1,8 +1,9 @@
 // Bounded fork and replay over a one-shot source, compared against cloned
 // replayable sources.
 //
-// A one-shot Iter hands out each item once, so two branches reading it at
-// different speeds share a bounded sliding window:
+// A one-shot source (`Stream<T>` generator or one-shot `Iter`) hands out each
+// item once, so two branches reading it at different speeds share a bounded
+// sliding window:
 // - Retained items track the lag between the fast and slow branches; closing a
 //   branch immediately reclaims every item only that branch still needed.
 // - A finite capacity fails explicitly when the fast branch outruns the slow
@@ -145,6 +146,15 @@ pull_ok: fn(fork: ^BoundedFork<Int>, fast: Bool) -> Int {
     out ?? -1
 }
 
+// A genuine one-shot generator: each value is emitted once and suspended until pulled.
+one_shot_range: fn(start: Int, stop_inclusive: Int) -> Stream<Int> {
+    ^n: start
+    loop n <= stop_inclusive {
+        emit(n)
+        n += 1
+    }
+}
+
 run: fn() {
     // 1. Fast/slow lag, catch-up, and immediate cleanup when the slow branch closes.
     print("== fast/slow retained and close cleanup ==")
@@ -195,9 +205,10 @@ run: fn() {
     if f2.seek_branch(false, 0) == .Err(fault) {
         print("seek evicted: {fault}")
     }
-    rewound: f2.seek_branch(false, 1) !! panic("seek inside retained window")
-    replayed: pull_ok(^f2, false)
-    print("seek retained ok={rewound} replayed={replayed}")
+    before_rewind: f2.fast_pos
+    rewound: f2.seek_branch(true, 1) !! panic("seek inside retained window")
+    replayed: pull_ok(^f2, true)
+    print("seek retained fast {before_rewind}->1 ok={rewound} replayed={replayed} pulls={f2.source_pulls}")
     f2.close_branch(true)
     f2.close_branch(false)
     print("closed both: retained={f2.retained()} evicted={f2.evicted_count}")
@@ -223,7 +234,7 @@ run: fn() {
     print("replayable cycle: {cycled} map_runs={cycle_runs} retained=0")
 
     ^oneshot_runs: 0
-    oneshot_src: [1, 2, 3].lazy().map(fn(^oneshot_runs, x: Int) {
+    oneshot_src: one_shot_range(1, 3).map(fn(^oneshot_runs, x: Int) {
         oneshot_runs += 1
         x * 10
     })

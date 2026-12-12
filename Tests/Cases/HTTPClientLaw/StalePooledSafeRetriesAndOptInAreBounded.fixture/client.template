@@ -1,0 +1,108 @@
+use {
+    http: core.http.client
+    message: core.http
+}
+
+drain: fn(response: HTTPResponse) -> [U8] {
+    ^out: [U8]{}
+    loop chunk in response.body().chunks(64) {
+        bytes: chunk !! panic("drain")
+        loop byte in bytes { out.push(byte) }
+    }
+    return out
+}
+
+request: fn(method: String, path: String) -> HTTPRequest {
+    return http.request(method, "http://{cap:addr}/{path}")
+        .timeout(2s)
+        .connect_timeout(2s)
+        .read_timeout(2s)
+        .total_timeout(2s)
+        .dns_timeout(2s)
+        .tls_timeout(2s)
+        .write_timeout(2s)
+        .first_byte_timeout(2s)
+}
+
+run: fn() {
+    safe: http.Client.new().protocols(false, true, false).timeouts(2000, 2000, 2000, 2000, 2000, 2000, 2000)
+
+    // 1) Pool reuse on the same TCP connection.
+    first: safe.send(request("GET", "warm")) !! panic("warm")
+    assert(!first.reused_connection())
+    assert_eq(drain(first), "w".bytes())
+
+    pooled: safe.send(request("GET", "reuse")) !! panic("reuse")
+    assert(pooled.reused_connection())
+    assert_eq(drain(pooled), "r".bytes())
+
+    // 2) Safe GET retries once on a fresh connection when pooled socket drops.
+    retry: safe.send(request("GET", "retry")) !! panic("retry")
+    assert(!retry.reused_connection())
+    assert_eq(drain(retry), "ok".bytes())
+
+    // 3) Safe HEAD retries once on a fresh connection when pooled socket drops.
+    head_retry: safe.send(request("HEAD", "head-retry")) !! panic("head-retry")
+    assert(!head_retry.reused_connection())
+    assert_eq(head_retry.status(), 200)
+    assert_eq(drain(head_retry), [U8]{})
+
+    // 4) Retry is bounded: when the fresh retry also drops, fail with IO error.
+    if safe.send(request("GET", "bounded")) == {
+        .Err(.IO(_)) -> {}
+        .Err(other) -> panic("bounded expected IO error, got {other:Debug}")
+        .Ok(_) -> panic("bounded GET must fail after single retry")
+    }
+
+    // 5) Safe policy does not retry POST on stale pooled connection.
+    third: safe.send(request("GET", "warm2")) !! panic("warm2")
+    assert(!third.reused_connection())
+    assert_eq(drain(third), "x".bytes())
+    if safe.send(message.with_body(request("POST", "unsafe"), message.body_bytes("nope".bytes()))) == {
+        .Err(.IO(_)) -> {}
+        .Err(other) -> panic("unsafe POST expected IO error, got {other:Debug}")
+        .Ok(_) -> panic("Safe must refuse POST retry")
+    }
+
+    // 6) retries(None) does not retry even GET on stale pooled connection.
+    none: http.Client.new().protocols(false, true, false).retries(.None).timeouts(2000, 2000, 2000, 2000, 2000, 2000, 2000)
+    fourth: none.send(request("GET", "warm3")) !! panic("warm3")
+    assert(!fourth.reused_connection())
+    assert_eq(drain(fourth), "y".bytes())
+    if none.send(request("GET", "again")) == {
+        .Err(.IO(_)) -> {}
+        .Err(other) -> panic("None GET expected IO error, got {other:Debug}")
+        .Ok(_) -> panic("None must refuse GET retry")
+    }
+
+    // 7) Safe policy denies PUT retry on stale pooled connection.
+    fifth: safe.send(request("GET", "warm4")) !! panic("warm4")
+    assert(!fifth.reused_connection())
+    assert_eq(drain(fifth), "z".bytes())
+    if safe.send(request("PUT", "denied")) == {
+        .Err(.IO(_)) -> {}
+        .Err(other) -> panic("Safe PUT expected IO error, got {other:Debug}")
+        .Ok(_) -> panic("Safe must refuse PUT retry")
+    }
+
+    // 8) retries(.Idempotent) opts in PUT retry and succeeds on fresh connection.
+    idem: http.Client.new().protocols(false, true, false).retries(.Idempotent).timeouts(2000, 2000, 2000, 2000, 2000, 2000, 2000)
+    sixth: idem.send(request("GET", "warm5")) !! panic("warm5")
+    assert(!sixth.reused_connection())
+    assert_eq(drain(sixth), "q".bytes())
+    seventh: idem.send(request("PUT", "allowed")) !! panic("allowed")
+    assert(!seventh.reused_connection())
+    assert_eq(drain(seventh), "ok".bytes())
+
+    // 9) Even .Idempotent refuses POST retry on stale pooled connection.
+    if idem.send(message.with_body(request("POST", "idem-post"), message.body_bytes("no".bytes()))) == {
+        .Err(.IO(_)) -> {}
+        .Err(other) -> panic("Idempotent POST expected IO error, got {other:Debug}")
+        .Ok(_) -> panic("Idempotent must refuse POST retry")
+    }
+
+    // 10) Sentinel request confirms no extra dial occurred.
+    done: safe.send(request("GET", "done")) !! panic("done")
+    assert(!done.reused_connection())
+    assert_eq(drain(done), "done".bytes())
+}

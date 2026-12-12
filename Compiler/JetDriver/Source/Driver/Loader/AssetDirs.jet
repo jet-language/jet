@@ -57,7 +57,6 @@ use {
 // refused and reported.
 jet_driver_expand_asset_dirs: fn(names: ^NameTable, modules: ^[JetDriverLoadedModule], source_units: [JetDriverSourceUnit], request: JetDriverCompileRequest, diagnostics: ^[Diagnostic]) -[FS.Read]> Bool {
     snapshot: request.authorized_sources
-    spelled: "#{MARKER_DIR}"
     ^clean: true
     loop index in 0..<modules.len() {
         unit_index: modules[index].source_unit_index
@@ -66,10 +65,11 @@ jet_driver_expand_asset_dirs: fn(names: ^NameTable, modules: ^[JetDriverLoadedMo
         if unit.root_index < 0 || unit.root_index >= snapshot.roots.len() { skip }
         root: snapshot.roots[unit.root_index]
         if unit.file_index < 0 || unit.file_index >= root.files.len() { skip }
-        if !root.files[unit.file_index].source.contains(spelled) { skip }
+        sites: ast_expr_nodes_of_kind(modules[index].program.tables, .Tainted)
+        if sites.len() == 0 { skip }
         inputs: jet_driver_shared_build_inputs_opt_clone(request.build_inputs) ?? skip
         base_dir: jet_driver_parent_path(jet_driver_comptime_physical_file(request, unit.path))
-        loop site in ast_expr_nodes_of_kind(modules[index].program.tables, .Tainted) {
+        loop site in sites {
             tag: ast_expr_tainted(modules[index].program.tables, site).tag
             if ast_name_text(names, tag) != MARKER_DIR { skip }
             ^problems: [Diagnostic]{}
@@ -114,26 +114,14 @@ jet_driver_expand_asset_dir: fn(names: ^NameTable, tables: ^ASTTables, site: Exp
     folder: jet_driver_build_split_rel(named).join("/")
     glob: if folder == "" { "**" } else { "{folder}/**" }
     shown: if folder == "" { "." } else { "{folder}" }
-    // The folder's membership is recorded before it is judged, so a folder
-    // created or filled after a refused build rebuilds it too.
-    reply: jet_driver_build_find(inputs, base_dir, glob, span)
-    members: jet_driver_comptime_find_members(reply) ?? {
-        if reply.error == .Val(error) {
-            problems.push(diagnostic_from_registry(error.code, Val(span), error.what.replace("`find`", "`#Dir`"), error.why, error.fix))
-        } else {
-            problems.push(diagnostic_from_registry("E0955", Val(span), "`#Dir` can't read `{shown}`", "the comptime input transport walked no folder", "check that the folder and every folder inside it can be read"))
-        }
-        return
-    }
-    jet_driver_comptime_glob_record(request.comptime_input_log, base_dir, "", glob, jet_driver_comptime_members_digest(members))
-    if jet_driver_build_checked_path(inputs, base_dir, shown) == {
-        .Val(found) -> {
-            if found.file {
-                problems.push(diagnostic_from_registry("E0955", Val(span), "`#Dir` names `{shown}`, a file", "`#Dir` reads a folder, and its value is the folder's files", "name the folder that holds the file, or embed the file with `embed_bytes(\"{shown}\")`"))
-                return
-            }
-        }
+    // Check the folder once, then walk it directly (excluding `.`-prefixed
+    // entries before digesting so hidden files and `.git`/`.jet` cannot pollute
+    // membership). Record the glob even for missing/file targets so a folder
+    // created or fixed after a refused build rebuilds it too.
+    found: if jet_driver_build_checked_path(inputs, base_dir, shown) == {
+        .Val(path) -> path
         .None -> {
+            jet_driver_comptime_glob_record(request.comptime_input_log, base_dir, "", glob, jet_driver_comptime_members_digest([String]{}))
             problems.push(diagnostic_from_registry("E0955", Val(span), "`#Dir` can't find the folder `{shown}`", "there is no folder `{shown}` in this file's directory", "create the folder beside this file, or fix the path — it is relative to the file's own directory"))
             return
         }
@@ -142,6 +130,23 @@ jet_driver_expand_asset_dir: fn(names: ^NameTable, tables: ^ASTTables, site: Exp
             return
         }
     }
+    if found.file {
+        file_members: if folder == "" { [String]{} } else { [String]{"{folder}"} }
+        jet_driver_comptime_glob_record(request.comptime_input_log, base_dir, "", glob, jet_driver_comptime_members_digest(file_members))
+        problems.push(diagnostic_from_registry("E0955", Val(span), "`#Dir` names `{shown}`, a file", "`#Dir` reads a folder, and its value is the folder's files", "name the folder that holds the file, or embed the file with `embed_bytes(\"{shown}\")`"))
+        return
+    }
+    segments: jet_driver_build_split_rel(glob)
+    prefix_depth: if folder == "" { 0 } else { jet_driver_build_split_rel(folder).len() }
+    depth_limit: prefix_depth + JET_DRIVER_BUILD_MAX_WALK_DEPTH
+    ^members: [String]{}
+    ^visited: 0
+    if jet_driver_build_walk(inputs, found.path, folder, segments, prefix_depth, depth_limit, depth_limit, JET_DRIVER_BUILD_MAX_WALK_ENTRIES, true, ^visited, ^members) == .Val(problem) {
+        problems.push(diagnostic_from_registry("E0955", Val(span), "`#Dir` can't walk `{shown}`", problem, "check that the folder and every folder inside it can be read"))
+        return
+    }
+    members.sort()
+    jet_driver_comptime_glob_record(request.comptime_input_log, base_dir, "", glob, jet_driver_comptime_members_digest(members))
     prefix: if folder == "" { "" } else { "{folder}/" }
     ^relative: [String]{}
     loop member in members { relative.push(member.removeprefix(prefix)) }
@@ -205,7 +210,12 @@ jet_driver_asset_dir_value: fn(names: ^NameTable, tables: ^ASTTables, members: [
             value = Val(ast_add_expr_str(^tables, [StrPart]{StrPart.Lit{text: path}}, span, AST_NODE_GENERATED))
         }
         if jet_driver_asset_dir_field_problem(field) == .Val(why) {
-            problems.push(diagnostic_from_registry("E0458", Val(span), "`{shown}/{entry}` makes no `#Dir` field", why, "rename `{entry}` so its name starts with a letter"))
+            fix: if KEYWORD_NAMES.contains(field) {
+                "rename `{entry}` so its field isn't the keyword `{field}`"
+            } else {
+                "rename `{entry}` so its name starts with a letter"
+            }
+            problems.push(diagnostic_from_registry("E0458", Val(span), "`{shown}/{entry}` makes no `#Dir` field", why, fix))
             skip
         }
         clash: loop (at, earlier) in taken {

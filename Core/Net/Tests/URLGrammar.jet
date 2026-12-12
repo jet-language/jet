@@ -2,37 +2,46 @@ use {
     core.net.url.[URL]
 }
 
-/// Returns the grammar refusal reason for URL literal `parts`, or `""` when valid.
+/// Returns the grammar refusal reason for URL literal `raw`, or `""` when valid.
 ///
 /// ```jet
-/// url_refusal([String]{"https://example.com/files/", ""}) == "" // => true
-/// url_refusal([String]{"not-a-url"}) != "" // => true
+/// url_refusal("https://example.com/files/{{name}}") == "" // => true
+/// url_refusal("not-a-url") != "" // => true
 /// ```
-url_refusal: fn(parts: [String]) -> String {
-    _: URL.check(parts) ?? return err.reason
+url_refusal: fn(raw: String) -> String {
+    parsed: URL.parse(raw)
+    if parsed.errors.len() > 0 { return parsed.errors[0].message.copy() }
     ""
 }
 
 #Test("URL grammar accepts hierarchical, opaque, IPv6, and data URL templates") {
-    assert_eq(url_refusal([String]{"https://example.com/files/", ""}), "")
-    assert_eq(url_refusal([String]{"https://example.com/search?q=", "#top"}), "")
-    assert_eq(url_refusal([String]{"http://[::1]:8080/items/", ""}), "")
-    assert_eq(url_refusal([String]{"https://user:pass@", "/home"}), "")
-    assert_eq(url_refusal([String]{"mailto:", ""}), "")
-    assert_eq(url_refusal([String]{"data:text/plain,", ""}), "")
+    assert_eq(url_refusal("https://example.com/files/{{name}}"), "")
+    assert_eq(url_refusal("https://example.com/search?q={{q}}#top"), "")
+    assert_eq(url_refusal("http://[::1]:8080/items/{{id}}"), "")
+    assert_eq(url_refusal("https://user:pass@{{host}}/home"), "")
+    assert_eq(url_refusal("mailto:{{addr}}"), "")
+    assert_eq(url_refusal("data:text/plain,{{body}}"), "")
+    parsed: URL.parse("https://example.com/files/{{name}}")
+    assert_eq(parsed.errors.len(), 0)
+    assert_eq(parsed.holes.len(), 1)
+    shape: parsed.shape ?? panic("expected URL shape")
     #Unsafe("dsl hook unit test") {
-        built: URL.build([String]{"https://example.com/files/", ""}, [String]{"a b"})!
+        built: URL.build(shape, [String]{"a b"})
         assert_eq(built.host() ?? "", "example.com")
         assert_eq("{built}", "https://example.com/files/a%20b")
     }
+    name: "a b"
+    lit: URL{https://example.com/files/{name}}
+    assert_eq(lit.host() ?? "", "example.com")
+    assert_eq("{lit}", "https://example.com/files/a%20b")
 }
 
 #Test("URL grammar rejects scheme holes, port holes, data MIME holes, and malformed syntax") {
-    assert_eq(url_refusal([String]{"", "://example.com/"}), "URL scheme cannot contain interpolation")
-    assert_eq(url_refusal([String]{"https://example.com:", "/"}), "URL port cannot contain interpolation")
-    assert_eq(url_refusal([String]{"https://user:pass@example.com:", "/"}), "URL port cannot contain interpolation")
-    assert_eq(url_refusal([String]{"data:", ",hello"}), "data URL MIME metadata cannot contain interpolation")
-    assert_eq(url_refusal([String]{"data:", ""}), "data URL payload needs a MIME separator")
-    assert_eq(url_refusal([String]{"http://[::1/", ""}), "the text is not a valid URL (Syntax)")
-    assert_eq(url_refusal([String]{"not-a-url"}), "the text is not a valid URL (Syntax)")
+    assert_eq(url_refusal("{{scheme}}://example.com/"), "URL scheme cannot contain interpolation")
+    assert_eq(url_refusal("https://example.com:{{port}}/"), "URL port cannot contain interpolation")
+    assert_eq(url_refusal("https://user:pass@example.com:{{port}}/"), "URL port cannot contain interpolation")
+    assert_eq(url_refusal("data:{{mime}},hello"), "data URL MIME metadata cannot contain interpolation")
+    assert_eq(url_refusal("data:{{payload}}"), "data URL payload needs a MIME separator")
+    assert_eq(url_refusal("http://[::1/{{x}}"), "the text is not a valid URL (Syntax)")
+    assert_eq(url_refusal("not-a-url"), "the text is not a valid URL (Syntax)")
 }
