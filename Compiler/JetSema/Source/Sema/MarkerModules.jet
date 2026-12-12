@@ -3,7 +3,7 @@
 // spelling of its import alias and module path (`use core.http.server as
 // server` gives `#Server.Get`); a lowercase library part is E0087.
 use {
-    jet_foundation.[ast_module_is_code, ASTTables, AppliedRuleApplication, CORE_FORMAT_NAMES, CompilerThreads, Diagnostic, EFFECT_VOCABULARY_ROOTS, Func, Item, MARKER_ALLOW, MARKER_FX, MARKER_SOURCE, Marker, MarkerDecl, ModuleID, Program, RuleSite, Span, TAppliedRuleArgumentMenu, TagDef, TextEdit, ast_expr_kind, ast_program, compiler_threads_admit, compiler_threads_joined, compiler_threads_partition, core_bare_marker_module, diagnostic_with_edit, diagnostic_with_source_path, foundation_core_argument_menus, module_is_core, module_none, owned_trait, registration_marker_rule, registration_marker_rules, sema_casing_marker_qualifier, InternerDelta, interner, NAME_DEFAULT, NAME_MARKER_UNSAFE, NameTable, NAME_MARKER_IMPURE, ast_name_text, Name, NAME_MARKER_FX]
+    jet_foundation.[AST_NODE_GENERATED, ast_module_is_code, ASTTables, AppliedRuleApplication, CORE_FORMAT_NAMES, CompilerThreads, Diagnostic, EFFECT_VOCABULARY_ROOTS, EnumLitArg, ExprNode, Func, Item, MARKER_SOURCE, Marker, MarkerDecl, MarkerDeclParam, ModuleID, NAME_DOLLAR_SITES, Program, RuleSite, Span, TAppliedRuleArgumentMenu, TagDef, TextEdit, ast_add_expr_enum_lit, ast_add_expr_list_lit, ast_expr_kind, ast_program, compiler_threads_admit, compiler_threads_joined, compiler_threads_partition, core_bare_marker_module, diagnostic_with_edit, diagnostic_with_source_path, foundation_core_argument_menus, module_is_core, module_none, name_empty, name_find, owned_trait, registration_marker_rule, registration_marker_rules, sema_casing_marker_qualifier, InternerDelta, interner, NAME_DEFAULT, NAME_MARKER_UNSAFE, NameTable, NAME_MARKER_IMPURE, ast_name_text, Name, NAME_MARKER_FX]
     jet_parser.[parse_generated_source]
 }
 
@@ -443,9 +443,38 @@ sema_marker_module_bind_items: fn(ast_names: NameTable, items: ^[Item], bindings
                 sema_marker_module_bind_functions(ast_names, ^row.methods, bindings)
                 items[index] = Item.Impl{value: row}
             }
+            .TypeAlias(definition) -> {
+                ^row: definition.copy()
+                sema_marker_module_bind_markers(ast_names, ^row.markers, bindings)
+                items[index] = Item.TypeAlias{value: row}
+            }
+            .UnitFamily(definition) -> {
+                ^row: definition.copy()
+                sema_marker_module_bind_markers(ast_names, ^row.markers, bindings)
+                items[index] = Item.UnitFamily{value: row}
+            }
+            .Trait(definition) -> {
+                ^row: definition.copy()
+                sema_marker_module_bind_markers(ast_names, ^row.markers, bindings)
+                loop method_index in 0..<row.methods.len() {
+                    sema_marker_module_bind_markers(ast_names, ^row.methods[method_index].markers, bindings)
+                }
+                items[index] = Item.Trait{value: row}
+            }
+            .Const(definition) -> {
+                ^row: definition.copy()
+                sema_marker_module_bind_markers(ast_names, ^row.markers, bindings)
+                items[index] = Item.Const{value: row}
+            }
+            .Test(definition) -> {
+                ^row: definition.copy()
+                sema_marker_module_bind_markers(ast_names, ^row.markers, bindings)
+                items[index] = Item.Test{value: row}
+            }
             .Module(code_module) -> {
                 if ast_module_is_code(code_module) {
                     ^row: code_module.copy()
+                    sema_marker_module_bind_markers(ast_names, ^row.markers, bindings)
                     if row.body != None {
                         ^body: row.body.copy() ?? [Item]{}
                         sema_marker_module_bind_items(ast_names, ^body, bindings)
@@ -454,7 +483,7 @@ sema_marker_module_bind_items: fn(ast_names: NameTable, items: ^[Item], bindings
                     items[index] = Item.Module{value: row}
                 }
             }
-            .TypeAlias(_) | .UnitFamily(_) | .Trait(_) | .Tag(_) | .EffectDecl(_) | .Const(_) | .Test(_) | .ExternRust(_) | .TemplateLoop(_) | .MarkerDecl(_) | .FactDecl(_) -> {}
+            .Tag(_) | .EffectDecl(_) | .ExternRust(_) | .TemplateLoop(_) | .MarkerDecl(_) | .FactDecl(_) -> {}
         }
     }
 }
@@ -808,7 +837,6 @@ sema_marker_module_check_range: fn(graph: SemaRegistrationGraph, applied: TAppli
         sema_marker_module_check_groups(graph, graph.modules[module_row_index].module_identity, graph.modules[module_row_index].program.items, "", true, catalog, ^diagnostics)
         sema_marker_module_check_trait_collisions(graph.interner.names, graph.modules[module_row_index].program.tables, catalog, graph.modules[module_row_index].program.items, ^diagnostics)
         sema_name_wins_check_markers(graph.interner.names, catalog, graph.modules[module_row_index].module_identity, graph.modules[module_row_index].program, ^diagnostics)
-        sema_marker_module_check_unbuilt_rules(graph.interner.names, catalog, graph.modules[module_row_index].program, ^diagnostics)
         sema_marker_module_check_builtin_sites(graph.interner.names, catalog, graph.modules[module_row_index].program, ^diagnostics)
         if !repeat_checked {
             sema_marker_rules_validate_repeatability(graph.interner.names, catalog, graph.modules[module_row_index].program, ^diagnostics)
@@ -929,7 +957,7 @@ sema_marker_package_check: fn(type_delta: ^[InternerDelta], graph: SemaRegistrat
         markers.push(marker)
         marker_rows.push(written_index)
     }
-    sema_marker_module_check_unbuilt_rules(graph.interner.names, catalog, site, ^diagnostics)
+    sema_marker_module_check_builtin_sites(graph.interner.names, catalog, site, ^diagnostics)
     if sema_registration_module_index(graph, entry_identity) == .Val(entry) {
         if sema_scope_members_build_marker_registry(^type_delta, graph, entry_identity, graph.modules[entry].program, applied) == .Val(built) {
             ^registry: built
@@ -984,71 +1012,16 @@ sema_marker_module_check_trait_collisions: fn(ast_names: NameTable, tables: ASTT
     }
 }
 
-// An applied builtin rule the checker has no route for
-// (sema_marker_rules_application_unsupported): at a site its row does not allow it is E0355;
-// at a legal site it is a ratified program form whose Jet implementation has
-// not landed (E2104, card #6078). An unknown or source-declared marker is
-// reported by the vocabulary and site checks above.
-sema_marker_module_check_unbuilt_rules: fn(ast_names: NameTable, catalog: SemaScopeMembersMarkerRegistry, program: Program, diagnostics: ^[Diagnostic]) {
-    if !sema_marker_rules_has_unsupported_applications(ast_names, program) {
-        return
-    }
-    applications: sema_marker_rules_applications(ast_names, program)
-    ^reported: SemaKeyRows{}
-    loop application in program.applied_rules {
-        if sema_marker_rules_application_unsupported(ast_names, application, false) {
-            sema_marker_module_check_unbuilt_rule(ast_names, catalog, application, applications, ^reported, ^diagnostics)
-        }
-    }
-    loop application in program.rule_facts {
-        if sema_marker_rules_application_unsupported(ast_names, application, true) {
-            sema_marker_module_check_unbuilt_rule(ast_names, catalog, application, applications, ^reported, ^diagnostics)
-        }
-    }
-}
-
-// One unbuilt applied rule's refusal (sema_marker_module_check_unbuilt_rules).
-sema_marker_module_check_unbuilt_rule: fn(ast_names: NameTable, catalog: SemaScopeMembersMarkerRegistry, application: AppliedRuleApplication, applications: [AppliedRuleApplication], reported: ^SemaKeyRows, diagnostics: ^[Diagnostic]) {
-    index: sema_marker_rules_builtin_index(ast_names, catalog, application.marker) ?? return
-    if !sema_marker_rules_first_application(ast_names, ^reported, application) { return }
-    if application.site == .Val(site) {
-        if !sema_marker_rules_fact_allows(ast_names, catalog.applied_rules[index], application, applications) {
-            diagnostics.push(sema_marker_rules_applied_site_error(ast_names, application.marker, catalog.applied_rules[index], site))
-            return
-        }
-    }
-    diagnostics.push(sema_error("E2104", application.marker.span, "`#{ast_name_text(ast_names, application.marker.name)}` is not built yet", "This `jet` has no implementation of the program form `#{ast_name_text(ast_names, application.marker.name)}` applies yet, and no other `jet` can check or run it.", "Remove `#{ast_name_text(ast_names, application.marker.name)}` for now; this program form needs its Jet implementation first (card #6078)."))
-}
-
 // A builtin rule written at a site its registry row does not allow is E0355.
-// The unbuilt-rule check above reports its own applications; this one covers
-// every other site: a declaration, a function, a method, a module. `#FX`
-// caps a block, a module, a type or a trait; a function states its limit in
-// its effect row.
-// Without this refusal `#FX` above a `fn` reached body checking as an
-// internal fault, and a misplaced rule such as `#Job` on a method checked
-// clean.
+// Every applied rule site is checked uniformly against its registry row.
 sema_marker_module_check_builtin_sites: fn(ast_names: NameTable, catalog: SemaScopeMembersMarkerRegistry, program: Program, diagnostics: ^[Diagnostic]) {
     ^reported: SemaKeyRows{}
-    loop application in program.applied_rules {
-        if sema_marker_rules_application_unsupported(ast_names, application, false) { ^_: sema_marker_rules_first_application(ast_names, ^reported, application) }
-    }
-    loop application in program.rule_facts {
-        if sema_marker_rules_application_unsupported(ast_names, application, true) { ^_: sema_marker_rules_first_application(ast_names, ^reported, application) }
-    }
     applications: sema_marker_rules_applications(ast_names, program)
     loop application in applications {
         site: application.site ?? skip
-        // A lint allowance is placed by its own check
-        // (sema_marker_rules_validate_allow), not by its registry row.
-        if ast_name_text(ast_names, application.marker.name) == MARKER_ALLOW { skip }
         index: sema_marker_rules_builtin_index(ast_names, catalog, application.marker) ?? skip
         if !sema_marker_rules_first_application(ast_names, ^reported, application) { skip }
         if sema_marker_rules_fact_allows(ast_names, catalog.applied_rules[index], application, applications) {
-            skip
-        }
-        if ast_name_text(ast_names, application.marker.name) == MARKER_FX && (site == RuleSite.Function || site == RuleSite.Method) {
-            diagnostics.push(sema_error("E0355", application.marker.span, "`#FX` cannot attach to a function", "`#FX(…)` caps a block, a module, a type or a trait; a function states its limit in its effect row", "write the limit in the function's row, such as `show: fn() -[IO]> {{ … }}`, or put `#FX(…)` on a block inside it"))
             skip
         }
         diagnostics.push(sema_marker_rules_applied_site_error(ast_names, application.marker, catalog.applied_rules[index], site))
@@ -1061,10 +1034,24 @@ sema_marker_module_check_builtin_sites: fn(ast_names: NameTable, catalog: SemaSc
 // Compiler/Toolchain/PreludeRows, so neither a compile nor the compiler's build
 // parses the marker text; a text that does not parse is that tool's error.
 sema_marker_module_prelude_program: fn() -> Program SemaPreludeTextError! {
-    parsed: parse_generated_source(MARKER_SOURCE.bytes())
+    ^parsed: parse_generated_source(MARKER_SOURCE.bytes())
     if parsed.diagnostics.len() > 0 {
         return Err(sema_prelude_text_error("Prelude/Markers.jet", MARKER_SOURCE, parsed.diagnostics))
     }
+    type_use_name: name_find(parsed.names, "TypeUse") ?? name_empty()
+    expr_name: name_find(parsed.names, "Expression") ?? name_empty()
+    ^with_tag_decls: [Item]{}
+    loop item in parsed.program.items {
+        with_tag_decls.push(item.copy())
+        if item == .Tag(tag) {
+            type_use_node: ast_add_expr_enum_lit(^parsed.program.tables, name_empty(), type_use_name, Val(tag.span), [EnumLitArg]{}, true, tag.span, AST_NODE_GENERATED)
+            expr_node: ast_add_expr_enum_lit(^parsed.program.tables, name_empty(), expr_name, Val(tag.span), [EnumLitArg]{}, true, tag.span, AST_NODE_GENERATED)
+            sites_node: ast_add_expr_list_lit(^parsed.program.tables, [ExprNode]{type_use_node, expr_node}, tag.span, AST_NODE_GENERATED)
+            sites_param: MarkerDeclParam{name: NAME_DOLLAR_SITES, name_span: tag.name_span, ty: None, value: Val(sites_node), variadic: false}
+            with_tag_decls.push(Item.MarkerDecl{value: MarkerDecl{name: tag.name, name_span: tag.name_span, is_pub: tag.is_pub, is_package_pub: tag.is_package_pub, params: [MarkerDeclParam]{sites_param}, body: None, span: tag.span}})
+        }
+    }
+    parsed.program.items = with_tag_decls
     Ok(parsed.program.move())
 }
 

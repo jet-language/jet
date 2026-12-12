@@ -122,6 +122,11 @@ use {
         type_structural_head_names,
         NAME_C,
         NAME_SELF,
+        TagDef,
+        ast_add_expr_list_lit,
+        ast_expr_enum_lit,
+        ast_expr_list_lit,
+        ast_view_owned,
         name_empty,
     ]
     jet_lexer.[
@@ -317,7 +322,7 @@ parser_parse_item_or_import: fn(state: ^JetParserState) -> ParsedItemOrImport {
             if value.fact == .Val(declaration) {
                 return ParsedItemOrImport{item: Val(Item.FactDecl{value: declaration}), handled: true}
             }
-            if parser_tag_struct(^state, value) == .Val(declaration) {
+            if parser_tag_struct_allowing_expression(^state, value) == .Val(declaration) {
                 return ParsedItemOrImport{item: Val(Item.Tag{value: declaration}), handled: true}
             }
             return ParsedItemOrImport{item: Val(Item.Struct{value: value.copy()}), handled: true, companions: parser_type_companions(value.marker, value.effect_impl)}
@@ -338,6 +343,47 @@ parser_parse_item_or_import: fn(state: ^JetParserState) -> ParsedItemOrImport {
         token.kind == TOKEN_KW_EXTERN -> return ParsedItemOrImport{item: Val(parser_parse_extern_rust(^state)), handled: true}
     }
     ParsedItemOrImport{item: None, handled: false}
+}
+
+priv parser_tag_struct_allowing_expression: fn(state: ^JetParserState, value: StructDef) -> TagDef? {
+    declaration: value.marker ?? return None
+    ^filtered: value.copy()
+    ^decl: declaration.copy()
+    loop i in 0..<decl.params.len() {
+        if parser_name_is(state, decl.params[i].name, "$sites") {
+            written: decl.params[i].value ?? break
+            if ast_expr_kind(state.ast[0], written) == .ListLit {
+                elements: ast_view_owned(ast_expr_list_lit(state.ast[0], written).elements)
+                ^has_type_use: false
+                ^has_expr: false
+                ^kept: [ExprNode]{}
+                loop element in elements {
+                    if ast_expr_kind(state.ast[0], element) == .EnumLit {
+                        variant: ast_expr_enum_lit(state.ast[0], element).variant
+                        if parser_name_is(state, variant, "TypeUse") {
+                            has_type_use = true
+                            kept.push(element)
+                            skip
+                        }
+                        if parser_name_is(state, variant, "Expression") {
+                            has_expr = true
+                            skip
+                        }
+                    }
+                    kept.push(element)
+                }
+                if has_type_use && has_expr {
+                    span: ast_expr_span(state.ast[0], written)
+                    id: parser_node_id(^state)
+                    decl.params[i].value = Val(ast_add_expr_list_lit(^state.ast[0], kept, span, id))
+                    filtered.marker = Val(decl)
+                    return parser_tag_struct(^state, filtered)
+                }
+            }
+            break
+        }
+    }
+    parser_tag_struct(^state, value)
 }
 
 // Detects `Name: error { ... }` (or `Name<T>: error { ... }`) so the parser
@@ -618,7 +664,7 @@ parser_parse_marker: fn(state: ^JetParserState) -> Marker {
     if negated { parser_check_signed_marker(^state, bang_start, name) } else { parser_check_unsigned_marker(^state, name) }
     ^args: ParsedMarkerArgs{args: [MarkerCallArg]{}, labels: [CallLabel?]{}}
     ^end: name.span.copy()
-    if parser_current_kind(^state) == TOKEN_LPAREN {
+    if parser_current_kind(^state) == TOKEN_LPAREN && parser_current(^state).span.start == name.span.end {
         open: parser_current(^state).span
         marker_name: parser_value(state, name)
         args = parser_parse_marker_args(^state, marker_name)
@@ -1093,12 +1139,11 @@ parser_parse_param: fn(state: ^JetParserState, zone: ParamZone) -> Param {
     loop parser_current_kind(^state) == TOKEN_HASH {
         marker: parser_parse_marker(^state)
         if parser_marker_is_hook(state, marker, MarkerHook.Root) { root = true }
-        // An unregistered name applies to the parameter site, where sema
-        // reports it from the shared applied-rule vocabulary (E0927).
-        if !marker_registered(parser_name_text(state, marker.name)) {
-            span: marker.span
-            state.statement_rules.push(AppliedRuleApplication{marker: marker, target: Val(span), site: Val(RuleSite.Parameter)})
-        }
+        // Record every parameter marker at RuleSite.Parameter so builtin site
+        // checking (E0355), unknown-name checking (E0927), reflection, and the
+        // formatter all observe one uniform application list.
+        span: marker.span
+        state.statement_rules.push(AppliedRuleApplication{marker: marker, target: Val(span), site: Val(RuleSite.Parameter)})
         parser_flatten_marker_list(^state)
     }
     ^convention: AccessConvention.Read
@@ -3279,7 +3324,7 @@ parser_parse_type_alias: fn(state: ^JetParserState, modifiers: ParsedItemModifie
         end = parser_prev_token_end(state)
     }
     parser_finish_statement(^state)
-    TypeAliasDef{is_pub: modifiers.is_pub, is_package_pub: modifiers.is_package_pub, name: name.decoded.copy(), name_span: name.span.copy(), type_params: type_params.move(), target: target.ty.copy(), target_span: target.span.copy(), span: Span{start: name.span.start, end: end}, choices: choices}
+    TypeAliasDef{is_pub: modifiers.is_pub, is_package_pub: modifiers.is_package_pub, name: name.decoded.copy(), name_span: name.span.copy(), type_params: type_params.move(), target: target.ty.copy(), target_span: target.span.copy(), span: Span{start: name.span.start, end: end}, choices: choices, markers: modifiers.markers.copy()}
 }
 
 // A computed alias's choices, after the `{` of its `#run` body:
@@ -3356,7 +3401,7 @@ parser_parse_function_type_alias: fn(state: ^JetParserState, modifiers: ParsedIt
     name: parser_bump(^state)
     target: parser_parse_function_type_from(^state, 0, keyword.span)
     parser_finish_statement(^state)
-    TypeAliasDef{is_pub: modifiers.is_pub, is_package_pub: modifiers.is_package_pub, name: name.decoded.copy(), name_span: name.span.copy(), type_params: [TypeParam]{}, target: target.ty.copy(), target_span: target.span.copy(), span: parser_cover(name.span, target.span)}
+    TypeAliasDef{is_pub: modifiers.is_pub, is_package_pub: modifiers.is_package_pub, name: name.decoded.copy(), name_span: name.span.copy(), type_params: [TypeParam]{}, target: target.ty.copy(), target_span: target.span.copy(), span: parser_cover(name.span, target.span), markers: modifiers.markers.copy()}
 }
 
 parser_apply_type_markers: fn(state: JetParserState, value: ^StructDef, markers: [Marker]) {

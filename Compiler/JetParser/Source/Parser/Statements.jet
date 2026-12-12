@@ -8,7 +8,6 @@ use {
         NAME_CLOSE,
         NAME_GET,
         NAME_MARKER_UNSAFE,
-        NAME_MARKER_TRANSACT,
         NAME_MARKER_FX,
         AccessConvention,
         AppliedRuleApplication,
@@ -3213,7 +3212,7 @@ parser_parse_marked_statement: fn(state: ^JetParserState) -> StmtNode {
         return ast_add_stmt_expr(^state.ast[0], expr_expr_3)
     }
     // A context field is set with `name: value`.
-    if word == "Context" && parser_current_kind(^state) == TOKEN_LPAREN && parser_kind_at(^state, 1) == TOKEN_IDENT && parser_kind_at(^state, 2) == TOKEN_EQ {
+    if word == "Context" && parser_current_kind(^state) == TOKEN_LPAREN && parser_current(^state).span.start == name.span.end && parser_kind_at(^state, 1) == TOKEN_IDENT && parser_kind_at(^state, 2) == TOKEN_EQ {
         field: parser_lookahead(^state, 1)
         eq: parser_lookahead(^state, 2)
         field_name: parser_value(state, field)
@@ -3225,7 +3224,7 @@ parser_parse_marked_statement: fn(state: ^JetParserState) -> StmtNode {
     }
     ^args: [CallArg]{}
     ^end: name.span.copy()
-    if parser_current_kind(^state) == TOKEN_LPAREN {
+    if parser_current_kind(^state) == TOKEN_LPAREN && parser_current(^state).span.start == name.span.end {
         open: parser_current(^state).span
         args = parser_parse_call_args(^state, 1, true)
         if state.position > 0 { end = parser_lookahead(^state, -1).span }
@@ -3253,7 +3252,9 @@ parser_parse_marked_statement: fn(state: ^JetParserState) -> StmtNode {
             loop parser_kind_at(^state, offset) == TOKEN_SEMI { offset += 1 }
             if (parser_kind_at(^state, offset) == TOKEN_IDENT && parser_kind_at(^state, offset + 1) == TOKEN_COLON) || parser_changeable_name_ahead(^state, offset) {
                 parser_skip_semicolons(^state)
+                target_start: parser_current(^state).span.start
                 statement: parser_parse_binding_statement(^state)
+                state.statement_rules.push(AppliedRuleApplication{marker: marker.copy(), target: Val(Span{start: target_start, end: parser_previous_end(state)}), site: Val(RuleSite.Declaration)})
                 if ast_stmt_kind(state.ast[0], statement) == .Val {
                     // The parsed binding is rebuilt to carry its marker.
                     ^marked: ast_stmt_val(state.ast[0], statement).binding
@@ -3301,6 +3302,30 @@ parser_parse_marked_statement: fn(state: ^JetParserState) -> StmtNode {
             return ast_add_stmt_switched(^state.ast[0], marker, [StmtNode]{statement}, switched_span)
         }
     }
+    // `#Policy(...) stmt` and `#Runtime(...) stmt` govern one non-brace
+    // statement as a one-statement block policy at the Statement site.
+    if word == "Policy" || word == "Runtime" {
+        ^policy_ahead: 0
+        loop parser_kind_at(^state, policy_ahead) == TOKEN_SEMI { policy_ahead += 1 }
+        if parser_kind_at(^state, policy_ahead) != TOKEN_LBRACE {
+            parser_skip_semicolons(^state)
+            statement: parser_parse_statement(^state)
+            stmt_span: Span{start: hash.span.start, end: parser_previous_end(state)}
+            state.statement_rules.push(AppliedRuleApplication{marker: marker.copy(), target: Val(stmt_span), site: Val(RuleSite.Statement)})
+            if word == "Policy" {
+                policed: parser_policy_block_stmt(^state, marker, [StmtNode]{statement}, stmt_span)
+                if policed == {
+                    .Val(policy_stmt) -> return policy_stmt
+                    .None -> {
+                        policy_unit_id: parser_node_id(^state)
+                        policy_unit: ast_add_expr_unit(^state.ast[0], hash.span, policy_unit_id)
+                        return ast_add_stmt_expr(^state.ast[0], policy_unit)
+                    }
+                }
+            }
+            return parser_runtime_block_stmt(^state, marker, [StmtNode]{statement}, stmt_span)
+        }
+    }
     // A name the registry doesn't know, written before an ordinary statement,
     // applies to that statement, so sema reports it from the shared applied-rule
     // vocabulary (E0927) or as a declared marker, not as a missing block.
@@ -3335,18 +3360,15 @@ parser_parse_marked_statement: fn(state: ^JetParserState) -> StmtNode {
     state.callable_tail_value = saved_tail_value
     span: parser_cover(hash.span, body.span)
     // A marked block is a Block-site application, so the vocabulary, site,
-    // repeatability and argument checks see it like any other applied rule. A
-    // bare `#Transact { … }` takes no arguments and records no application.
-    if marker.name != NAME_MARKER_TRANSACT || args.len() > 0 {
-        // copy: the application row and the statement built below each keep the marker.
-        ^application: marker.copy()
-        // `name:` binds the scoped Authority handle, not a rule parameter, so the
-        // application row carries the effects unlabeled.
-        if marker.name == NAME_MARKER_FX {
-            application.arg_labels = ([loop _ in marker.arg_labels { CallLabel?{None} }])
-        }
-        state.statement_rules.push(AppliedRuleApplication{marker: application, target: Val(span), site: Val(RuleSite.Block)})
+    // repeatability and argument checks see it like any other applied rule.
+    // copy: the application row and the statement built below each keep the marker.
+    ^application: marker.copy()
+    // `name:` binds the scoped Authority handle, not a rule parameter, so the
+    // application row carries the effects unlabeled.
+    if marker.name == NAME_MARKER_FX {
+        application.arg_labels = ([loop _ in marker.arg_labels { CallLabel?{None} }])
     }
+    state.statement_rules.push(AppliedRuleApplication{marker: application, target: Val(span), site: Val(RuleSite.Block)})
     if parser_name_text(state, marker.name) == {
         "Unsafe" -> {
             ^reason: name_empty()

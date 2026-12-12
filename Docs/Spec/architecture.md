@@ -85,7 +85,7 @@ class and semantic home (enforced by `Tests/Guards/architecture_rows.jet`):
 | `core.encoding.yaml` | Kernel | Typed YAML uses the shared codec kernel. |
 | `core.builtin` | Intrinsic | String length and map projections marshal through the shared builtin value operations. |
 | `core.sys` | Host | Explicit comptime environment authority and policy boundary. |
-| `core.event` | Host | Callback registration crosses the runtime closure boundary; the host only marshals shared event values. |
+| `core.events` | Host | Callback registration crosses the runtime closure boundary; the host only marshals shared event values. |
 | `core.files` | Host | Explicit comptime filesystem authority and policy boundary. |
 | `core.text.fmt` | Kernel | `Core/Text/Fmt.jet` owns number, decimal, grouping, byte, duration, ordinal, plural, and padding rules; adapters marshal values. |
 | `core.term` | Host | I/O authority boundary (`Core/Term/Term.jet`). |

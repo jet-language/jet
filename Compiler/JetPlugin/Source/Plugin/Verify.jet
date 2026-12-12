@@ -602,10 +602,10 @@ plug_x64_decode: fn(code: [U8], start: Int, end: Int) -> PlugX64Insn {
     if op != 0x90 && (rep_f2 || rep_f3) {
         return plug_x64_err(start, "forbidden REP prefix on non-SSE instruction")
     }
-    // NOP (0x90) / PAUSE (F3 90) and CDQ/CQO (0x99).
+    // NOP (0x90), canonical 2-byte NOP (66 90), PAUSE (F3 90), and CDQ/CQO (0x99).
     if op == {
         0x90 -> {
-            if rex_b != 0 || op66 || rep_f2 || (rep_f3 && rex != 0) {
+            if rex_b != 0 || rep_f2 || ((op66 || rep_f3) && (rex != 0 || prefix_count != 1)) {
                 return plug_x64_err(start, "forbidden prefix or REX.B on 0x90")
             }
             return PlugX64Insn{offset: start, length: pos - start, kind: PV_OP_NOP, dst: -1, src: -1, has_mem: false, mem_base: -1, mem_index: -1, mem_scale: 1, mem_disp: 0, width: 0, imm: 0, alu_op: -1, wide: false, error: ""}
@@ -2429,10 +2429,20 @@ plug_verify_module: fn(code: [U8], funcs: [PlugVerifyFunc], bounds: PlugVerifyBo
     assert(r_nop_66_41 != None)
     if r_nop_66_41 == .Val(f) { assert(f.reason == "forbidden prefix or REX.B on 0x90") }
 
-    c_nop_66: [U8]{0x66, 0x90, 0xc3}
-    r_nop_66: plug_verify_module(c_nop_66, [PlugVerifyFunc]{PlugVerifyFunc{name: "bad_66_90", offset: 0, size: c_nop_66.len(), has_area: false, area_reg: -1}}, bounds, [Int]{})
-    assert(r_nop_66 != None)
-    if r_nop_66 == .Val(f) { assert(f.reason == "forbidden prefix or REX.B on 0x90") }
+    c_nop_66_48: [U8]{0x66, 0x48, 0x90, 0xc3}
+    r_nop_66_48: plug_verify_module(c_nop_66_48, [PlugVerifyFunc]{PlugVerifyFunc{name: "bad_66_48_90", offset: 0, size: c_nop_66_48.len(), has_area: false, area_reg: -1}}, bounds, [Int]{})
+    assert(r_nop_66_48 != None)
+    if r_nop_66_48 == .Val(f) { assert(f.reason == "forbidden prefix or REX.B on 0x90") }
+
+    c_nop_66_66: [U8]{0x66, 0x66, 0x90, 0xc3}
+    r_nop_66_66: plug_verify_module(c_nop_66_66, [PlugVerifyFunc]{PlugVerifyFunc{name: "bad_66_66_90", offset: 0, size: c_nop_66_66.len(), has_area: false, area_reg: -1}}, bounds, [Int]{})
+    assert(r_nop_66_66 != None)
+    if r_nop_66_66 == .Val(f) { assert(f.reason == "forbidden prefix or REX.B on 0x90") }
+
+    c_nop_66_f3: [U8]{0x66, 0xf3, 0x90, 0xc3}
+    r_nop_66_f3: plug_verify_module(c_nop_66_f3, [PlugVerifyFunc]{PlugVerifyFunc{name: "bad_66_f3_90", offset: 0, size: c_nop_66_f3.len(), has_area: false, area_reg: -1}}, bounds, [Int]{})
+    assert(r_nop_66_f3 != None)
+    if r_nop_66_f3 == .Val(f) { assert(f.reason == "forbidden prefix or REX.B on 0x90") }
 
     c_nop_f2: [U8]{0xf2, 0x90, 0xc3}
     r_nop_f2: plug_verify_module(c_nop_f2, [PlugVerifyFunc]{PlugVerifyFunc{name: "bad_f2_90", offset: 0, size: c_nop_f2.len(), has_area: false, area_reg: -1}}, bounds, [Int]{})
@@ -2639,8 +2649,9 @@ plug_verify_module: fn(code: [U8], funcs: [PlugVerifyFunc], bounds: PlugVerifyBo
 #Test("plugin code verifier accepts PAUSE, 8-byte instance SSE reads, pure-value helpers, and typed helper area pointers") {
     bounds: PlugVerifyBounds{memories: 1, tables: 0, globals: 0, datas: 0, elems: 0}
 
-    // 1. Plain NOP (0x90) and PAUSE (F3 90 without REX) plus 8-byte SSE load of FUEL.
-    c_pause_and_sse8: [U8]{0x90, 0xf3, 0x90, 0xf2, 0x0f, 0x10, 0x47, 0x10, 0xc3}
+    // 1. Plain NOP (0x90), canonical 2-byte NOP (66 90), 9-byte multi-byte NOP,
+    //    and PAUSE (F3 90 without REX) plus 8-byte SSE load of FUEL.
+    c_pause_and_sse8: [U8]{0x90, 0x66, 0x90, 0x66, 0x0f, 0x1f, 0x84, 0x00, 0x00, 0x00, 0x00, 0x00, 0xf3, 0x90, 0xf2, 0x0f, 0x10, 0x47, 0x10, 0xc3}
     assert(
         plug_verify_module(
             c_pause_and_sse8,

@@ -14,11 +14,14 @@ use jet_foundation.[
     BindPattern,
     Call,
     CallArg,
+    CallLabel,
     Diagnostic,
     ASTTables,
     ExternFn,
     Field,
     Func,
+    Marker,
+    MarkerCallArg,
     ModuleID,
     NameTable,
     NamedSpan,
@@ -28,6 +31,7 @@ use jet_foundation.[
     TextEdit,
     Type,
     diagnostic_with_edit,
+    registration_marker_rule,
     expr_binary_operands,
     module_is_core,
     module_is_none,
@@ -1162,12 +1166,43 @@ sema_taint_validate_tag: fn(tag_value: String, program: SemaProgramTables, envir
     false
 }
 
+sema_taint_tag_exists_in_graph: fn(tag_value: String, module_identity: ModuleID, graph: SemaRegistrationGraph) -> Bool {
+    if sema_taint_builtin_tag(graph.interner.names, tag_value) != None || tag_value == SEMA_TAINT_ORIGIN_NET || tag_value == SEMA_TAINT_ORIGIN_FS || tag_value == SEMA_TAINT_ORIGIN_ENV || tag_value == SEMA_TAINT_ORIGIN_PROCESS || tag_value == SEMA_TAINT_ORIGIN_FFI {
+        return true
+    }
+    ^catalog: sema_taint_catalog_init(graph.interner.names)
+    ^temporary: [Diagnostic]{}
+    sema_taint_collect_tag_declarations(^catalog, graph, ^temporary)
+    sema_taint_find_tag(catalog, graph, module_identity, tag_value) != None
+}
+
+sema_taint_catalog_has_tag: fn(catalog: SemaTaintCatalog, name: String) -> Bool {
+    if name == SEMA_TAINT_ORIGIN_NET || name == SEMA_TAINT_ORIGIN_FS || name == SEMA_TAINT_ORIGIN_ENV || name == SEMA_TAINT_ORIGIN_PROCESS || name == SEMA_TAINT_ORIGIN_FFI {
+        return true
+    }
+    loop tag in catalog.tags {
+        if tag.name == name { return true }
+    }
+    false
+}
+
 sema_taint_validate_type_tags: fn(type_delta: [InternerDelta], graph: SemaRegistrationGraph, ty: TypeID, module_identity: ModuleID, state: ^SemaTaintFlowState, span: Span) {
     if types_view(graph.interner, type_delta, ty) == {
         .Tagged(marker, inner) -> {
             if marker == {
                 .User(name) -> {
-                    ^_: sema_taint_validate_tag_in_catalog(name, module_identity, state.catalog, graph, span, ^state.frames[state.top].diagnostics)
+                    if sema_taint_find_tag(state.catalog, graph, module_identity, name) == None {
+                        ^is_known_marker: registration_marker_rule(name) != None
+                        if !is_known_marker {
+                            if name_find(graph.interner.names, name) == .Val(marker_name) {
+                                resolved: sema_marker_module_resolve_application(graph, module_identity, Marker{name: marker_name, negated: false, name_span: span, args: [MarkerCallArg]{}, arg_labels: [CallLabel?]{}, span: span, ct: None})
+                                is_known_marker = resolved.status == "found"
+                            }
+                        }
+                        if !is_known_marker {
+                            ^_: sema_taint_validate_tag_in_catalog(name, module_identity, state.catalog, graph, span, ^state.frames[state.top].diagnostics)
+                        }
+                    }
                 }
                 .Internal(_) -> {}
             }
@@ -1509,7 +1544,9 @@ sema_taint_tags_of: fn(type_table: Interner, type_delta: ^[InternerDelta], ast_n
             tag_value: tainted_view.tag
             ^tags: sema_taint_tags_of(type_table, ^type_delta, ast_names, tables, ^state, inner)
             actual: (if tag_value != name_empty() { ast_name_text(ast_names, tag_value) } else { "Input" })
-            sema_taint_add(^tags, actual)
+            if tag_value == name_empty() || sema_taint_catalog_has_tag(state.catalog, actual) {
+                sema_taint_add(^tags, actual)
+            }
             return tags
         }
         .Ident -> {

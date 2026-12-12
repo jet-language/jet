@@ -8,7 +8,7 @@ use {
     jet_foundation.[CompilerThreads, DeclTable, IR_MARKER_ARG_VALUE, Interner, InternerMarks, NameTable, SymbolTable, TComptimeEnumArg, TComptimeField, TComptimeKey, TComptimeKeyField, TComptimeMapEntry, TComptimeReport, TComptimeValue, TConstantDef, TImplDef, TTypeDef, TYPE_ID_INT, TYPE_ID_STRING, TYPE_ID_U8, Type, TypeID, compiler_threads_single, checked_comptime_integer_key, interner_empty, interner_marks, interner_truncate, symbol_table_count, type_find_syntax, type_is_none, type_name, type_none, FnBody]
     jet_ir.[IRBuildFailure, IRMember, IRModule, IRProgram, IRSourceTexts, IR_OPTION_INT_NONE, ir_build_roots_in, ir_declared_field_type, ir_default_err, ir_default_err_drift, ir_enum_def, ir_fixed_shape, ir_foreign_index, ir_handle_row_is, ir_host_value_row, ir_keyed_function, ir_list_stride, ir_map_row_hashed, ir_map_shape, ir_module_intern_tid, ir_module_new, ir_name, ir_option_inline, ir_program_bind, ir_program_new, ir_program_put_constant, ir_program_take_sources, ir_row_args, ir_row_ty, ir_source_index, ir_static_map_order, ir_struct_members, ir_intern_tid, ir_text_row, ir_tid_syntax, ir_tuple_members, ir_type_args, ir_type_def, ir_type_handle_row, ir_type_view, ir_untag, ir_value_type, ir_variant_members]
     jet_sema.[SemaCheckedForeignFunction]
-    jet_backend.[ERR_BYTES, ERR_CAUSE, ERR_CODE, ERR_CONTEXT, ERR_CONTEXT_BYTES, ERR_CONVERSIONS, ERR_CONVERSION_BYTES, ERR_DETAILS, ERR_DETAILS_BYTES, ERR_DETAILS_END, ERR_DETAILS_FIELDS, ERR_DETAILS_HAS_SPAN, ERR_DETAILS_START, ERR_DETAILS_VARIANT, ERR_FIELD_BYTES, ERR_HAS_CODE, ERR_HAS_IDENTITY, ERR_IDENTITY, ERR_MESSAGE, ERR_ROW_SECOND, ERR_ROW_WORDS]
+    jet_backend.[ERR_BYTES, ERR_CAUSE, ERR_CODE, ERR_CONTEXT, ERR_CONTEXT_BYTES, ERR_CONVERSIONS, ERR_CONVERSION_BYTES, ERR_DETAILS, ERR_DETAILS_BYTES, ERR_DETAILS_END, ERR_DETAILS_FIELDS, ERR_DETAILS_HAS_SPAN, ERR_DETAILS_START, ERR_DETAILS_VARIANT, ERR_FIELD_BYTES, ERR_HAS_CODE, ERR_HAS_IDENTITY, ERR_IDENTITY, ERR_MESSAGE, ERR_ROW_SECOND, ERR_ROW_WORDS, ERR_TRANSIENT]
 }
 
 // What one IR evaluation produced: its value (when it completed with data),
@@ -417,6 +417,7 @@ jet_eval_ir_err_data: fn(m: ^IRModule, p: IRProgram, s: ^JetEvalIRState, ty: Typ
             },
         }
     }
+    transient_word: jet_eval_ir_read_word(^s, error + Int{ERR_TRANSIENT}) ?? return None
     metadata: TComptimeValue.Struct{
         type_name: "__jet_ErrorMetadata",
         fields: [TComptimeField]{
@@ -424,6 +425,7 @@ jet_eval_ir_err_data: fn(m: ^IRModule, p: IRProgram, s: ^JetEvalIRState, ty: Typ
             {name: "context_frames", value: frames},
             {name: "conversion_history", value: conversions},
             {name: "details", value: details},
+            {name: "transient", value: TComptimeValue.Bool{value: transient_word != 0}},
         },
     }
     Val(TComptimeValue.Struct{
@@ -508,6 +510,16 @@ jet_eval_ir_err_word: fn(m: IRModule, p: IRProgram, s: ^JetEvalIRState, ty: Type
     conversions: jet_eval_ir_err_member(^s, metadata, "conversion_history") ?? return None
     if !jet_eval_ir_err_put_rows(^s, error + Int{ERR_CONVERSIONS}, Int{ERR_CONVERSION_BYTES}, conversions, [String]{"source", "target"}, None) {
         return None
+    }
+    loop field in metadata {
+        if field.name == "transient" {
+            if field.value == .Bool(flag) {
+                if flag && !jet_eval_ir_write(^s, error + Int{ERR_TRANSIENT}, 8, 1) { return None }
+            } else {
+                jet_eval_ir_problem(^s, "default Err field `transient` is not a Bool: {field.value}")
+                return None
+            }
+        }
     }
     details: jet_eval_ir_err_member(^s, metadata, "details") ?? return None
     if details == .Failed(_) { return Val(error) }

@@ -8,9 +8,27 @@
 // provider's slot), and released once by the release helper.
 use jet_foundation.[Span, BodyEnumArg, BodyEnumPayload, BodyHandleOp, TConstantDef, Type, type_carrier_identity, TYPE_ID_INT, TYPE_ID_UNIT, TypeID, TypeView, interner, type_is_none, type_view]
 
-// The compiler-known `Event<T>`.
+IR_EVENTS_CORE_PREFIX: "<corelib>/core.events."
+
+// The `core.events` handle leaf `name` names (`Event`, `Hook`, `DecisionHook`,
+// `AsyncEvent`, `DispatchReport`, `FfiCallbackEvent`), or None for any other
+// type (a program's own declaration of the same leaf included).
+ir_event_core_leaf: fn(p: IRProgram, name: String) -[]> String? {
+    if name.starts_with(IR_EVENTS_CORE_PREFIX) { return Val(ir_short_name(name)) }
+    if ir_type_def(p, name) == .Val(row) {
+        key: p.types[row].key
+        if !key.starts_with(IR_EVENTS_CORE_PREFIX) { return None }
+        return Val(ir_short_name(key))
+    }
+    if name.contains(".") || name.contains(":") || name.starts_with("<") { return None }
+    Val(name.copy())
+}
+
+// The compiler-known `core.events.Event<T>`.
 ir_event_type: fn(m: IRModule, p: IRProgram, ty: TypeID) -> Bool {
-    if ir_type_view(m, p, ir_untag(m, p, ty)) == .Apply(name, args) { return name == "Event" && args.len() == 1 }
+    if ir_type_view(m, p, ir_untag(m, p, ty)) == .Apply(name, args) {
+        return (ir_event_core_leaf(p, name) ?? "") == "Event" && args.len() == 1
+    }
     false
 }
 
@@ -19,7 +37,7 @@ ir_event_row: fn(m: ^IRModule, p: IRProgram, ty: TypeID) -> Int {
     ir_owned_row(^m, type_carrier_identity(ir_tid_syntax(m, p, ty)), IRTypeKind.Pointer, tid, "jet_rt_handle_drop_jet_event", "jet_rt_handle_clone_jet_event")
 }
 
-// core.event's `event_make<T>(policy)` (Build.jet IR_CORE_INTRINSICS): the
+// core.events's `event_make<T>(policy)` (Build.jet IR_CORE_INTRINSICS): the
 // provider borrows the policy, which is released here when consumed.
 ir_event_with_policy: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, result_ty: TypeID, args: [Int], span: Span) -> Int {
     if !ir_event_type(m, p, result_ty) {
@@ -36,7 +54,7 @@ ir_event_with_policy: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, result_ty: T
     event
 }
 
-// A fresh synchronous `Event<T>` of type `ty`, as `event.point<T>()` makes
+// A fresh synchronous `Event<T>` of type `ty`, as `events.point<T>()` makes
 // it: a declared event point's (ir_point_new).
 ir_event_new: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, ty: TypeID, span: Span) -> Int {
     policy_ty: ir_type_make(^m, p, TypeView.Named{name: IR_CORE_EVENT_POLICY})
@@ -48,7 +66,7 @@ ir_event_new: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, ty: TypeID, span: Sp
     event
 }
 
-// Every `core.event` method row the providers implement, by the provider
+// Every `core.events` method row the providers implement, by the provider
 // symbol sema put on the operation; None leaves any other to ir_handle_method.
 ir_event_method: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, ty: TypeID, receiver: Int, operation: BodyHandleOp, args: [Int], span: Span) -> Int? {
     symbol: if operation == {
@@ -210,23 +228,24 @@ ir_event_emit: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, ty: TypeID, receive
 // The compiler-known handle rows of the hook and async families: Hook<T, R>
 // and DecisionHook<T, E> (one hook box), AsyncEvent<T, E> and
 // DispatchReport<E>; None for any other type, a declared one of the same
-// name included.
+// name outside `core.events` included.
 ir_event_family_row: fn(m: ^IRModule, p: IRProgram, ty: TypeID) -> Int? {
     if ir_type_view(m, p, ir_untag(m, p, ty)) == .Apply(name, args) {
-        handle: if name == {
+        leaf: ir_event_core_leaf(p, name) ?? return None
+        handle: if leaf == {
             "Hook" | "DecisionHook" -> if args.len() == 2 { "hook" } else { "" }
             "AsyncEvent" -> if args.len() == 2 { "async_event" } else { "" }
             "DispatchReport" -> if args.len() == 1 { "dispatch_report" } else { "" }
             else -> ""
         }
-        if handle == "" || ir_type_def(p, name) != None { return None }
+        if handle == "" { return None }
         tid: ir_intern_tid(^m, p, ir_tid_syntax(m, p, ty))
         return Val(ir_owned_row(^m, type_carrier_identity(ir_tid_syntax(m, p, ty)), IRTypeKind.Pointer, tid, "jet_rt_handle_drop_jet_{handle}", "jet_rt_handle_clone_jet_{handle}"))
     }
     None
 }
 
-// core.event's `hook_make<T, R>(fallback)`: the hook takes over the moved
+// core.events's `hook_make<T, R>(fallback)`: the hook takes over the moved
 // fallback under R's descriptor.
 ir_hook_new: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, result_ty: TypeID, args: [Int], span: Span) -> Int {
     if args.len() != 1 { return ir_fail_slot(^b, span, "Hook.new with {args.len()} arguments") }
@@ -253,7 +272,7 @@ ir_hook_make: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, result_ty: TypeID, f
     hook
 }
 
-// core.event's `decision_hook_make<T, E>(policy)`.
+// core.events's `decision_hook_make<T, E>(policy)`.
 ir_decision_hook_new: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, result_ty: TypeID, args: [Int], span: Span) -> Int {
     if args.len() != 1 {
         return ir_fail_slot(^b, span, "DecisionHook.new with {args.len()} arguments")
@@ -273,13 +292,13 @@ ir_decision_hook_make: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, result_ty: 
     hook
 }
 
-// Whether `ty` is a declared point's carrier: core.event's Event<T>,
+// Whether `ty` is a declared point's carrier: core.events's Event<T>,
 // Hook<T, R> or DecisionHook<T, E>, not a declared type of the same name.
 ir_point_type: fn(p: IRProgram, ty: TypeID) -[]> Bool {
     if type_view(p.interner, ir_interner_untag(p.interner, ty)) == .Apply(name, args) {
-        if ir_type_def(p, name) != None { return false }
-        if name == "Event" { return args.len() == 1 }
-        return (name == "Hook" || name == "DecisionHook") && args.len() == 2
+        leaf: ir_event_core_leaf(p, name) ?? return false
+        if leaf == "Event" { return args.len() == 1 }
+        return (leaf == "Hook" || leaf == "DecisionHook") && args.len() == 2
     }
     false
 }
@@ -289,7 +308,8 @@ ir_point_type: fn(p: IRProgram, ty: TypeID) -[]> Bool {
 // under the landed policy (ir_point_holder_read, ir_storage_start_helper).
 ir_point_new: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, definition: TConstantDef, span: Span) -[]> Int {
     if ir_type_view(m, p, ir_untag(m, p, definition.ty)) == .Apply(name, args) {
-        if name == {
+        leaf: ir_event_core_leaf(p, name) ?? ""
+        if leaf == {
             "Event" -> return ir_event_new(^m, p, ^b, definition.ty, span)
             "Hook" -> {
                 fallback: if ir_unit_type(m, p, args[1]) { -1 } else { ir_comptime(^m, p, ^b, args[1], definition.value, span) }
@@ -308,7 +328,7 @@ ir_point_new: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, definition: TConstan
     ir_fail_slot(^b, span, "point of {ir_type_name(m, p, definition.ty)}")
 }
 
-// core.event's `async_event_make<T, E>(policy, failures)`: an
+// core.events's `async_event_make<T, E>(policy, failures)`: an
 // AsyncEvent<T, E> of type `event_ty`, whose capacity the source validated;
 // the policy record is borrowed and released here when consumed. The
 // provider keeps E's descriptor and the handler result's

@@ -277,8 +277,10 @@ use {
         compiler_threads_joined,
         comptime_value_drop_type_id_handles,
         comptime_walk_identifiers,
+        core_bare_source_declared,
         core_record_field_types,
         core_record_literal_fields,
+        core_type_head,
         diagnostic_from_registry,
         diagnostic_origin,
         diagnostic_registry_row,
@@ -4773,7 +4775,75 @@ sema_derive_candidate_add: fn(readiness: ^SemaDeriveReadiness, name: String, nod
     }
 }
 
+// Top-level structs in `source` whose body declares `impl <trait_name>`.
+sema_derive_core_source_impl_structs: fn(source: String, trait_name: String) -> [String] {
+    ^found: [String]{}
+    ^current: ""
+    needle: "    impl {trait_name} {{"
+    loop line in source.split("\n").to_list() {
+        if line == "" { skip }
+        if !line.starts_with(" ") && !line.starts_with("\t") {
+            if line.ends_with(": struct {{") {
+                current = line.slice(0..<line.len() - ": struct {{".len())
+            } else {
+                current = ""
+            }
+            skip
+        }
+        if current != "" && line == needle && !found.contains(current) {
+            found.push(current.copy())
+        }
+    }
+    found
+}
+
+// Top-level structs in `source` that implement `Comparable` without `Encode`
+// (Core/Time's monotonic clock instant).
+sema_derive_core_time_monotonic_types: fn(source: String) -> [String] {
+    comparable: sema_derive_core_source_impl_structs(source, "Comparable")
+    encoded: sema_derive_core_source_impl_structs(source, "Encode")
+    ^found: [String]{}
+    loop name in comparable {
+        if !encoded.contains(name) { found.push(name.copy()) }
+    }
+    found
+}
+
+// The `Core/Time/Time.jet` struct whose `impl Encode` produces a `Dyn.DateTime`
+// payload (`ZonedDateTime`), verified through `core_type_head`.
+sema_derive_core_dyn_datetime_payload: fn(source: String) -> String {
+    ^current: ""
+    loop line in source.split("\n").to_list() {
+        if line == "" { skip }
+        if !line.starts_with(" ") && !line.starts_with("\t") {
+            if line.ends_with(": struct {{") {
+                current = line.slice(0..<line.len() - ": struct {{".len())
+            } else {
+                current = ""
+            }
+            skip
+        }
+        if current != "" && line.contains("encode: fn(self) -> Dyn {{ Dyn.DateTime(self.copy()) }}") {
+            return core_type_head(current)
+        }
+    }
+    ""
+}
+
+SEMA_CORE_TIME_SOURCE: #run embed_file("toolchain:Core/Time/Time.jet")
+
+SEMA_DERIVE_TIME_CODEC_TYPES: #run sema_derive_core_source_impl_structs(SEMA_CORE_TIME_SOURCE, "Encode")
+
+SEMA_DERIVE_TIME_COMPARABLE_TYPES: #run sema_derive_core_source_impl_structs(SEMA_CORE_TIME_SOURCE, "Comparable")
+
+SEMA_TIME_MONOTONIC_TYPES: #run sema_derive_core_time_monotonic_types(SEMA_CORE_TIME_SOURCE)
+
+SEMA_CORE_TIME_DSL_TYPES: #run sema_derive_core_source_impl_structs(SEMA_CORE_TIME_SOURCE, "DSL")
+
+SEMA_DYN_DATETIME_PAYLOAD: #run sema_derive_core_dyn_datetime_payload(SEMA_CORE_TIME_SOURCE)
+
 sema_derive_builtin_supports: fn(name: String, trait_name: String) -> Bool {
+    canonical: core_bare_source_declared(name) ?? name.copy()
     // A codec admits the scalars and the Core value carriers whose Core
     // source declares their codec (`sema_codec_trait_satisfied`). The data
     // tree answers from the impls written for it (sema_derive_foreign_ready).
@@ -4781,14 +4851,13 @@ sema_derive_builtin_supports: fn(name: String, trait_name: String) -> Bool {
         if name == "Int" || name == "Float" || name == "Bool" || name == "String" || name == "Char" || name == "U8" {
             return true
         }
-        return name == "Decimal" || name == "Date" || name == "LocalDate" || name == "LocalTime" || name == "DateTime" || name == "Duration" || name == "ZonedDateTime"
+        return name == "Decimal" || name == "Duration" || SEMA_DERIVE_TIME_CODEC_TYPES.contains(canonical)
     }
     if name == {
-        "Int" | "Bool" | "String" | "Char" | "U8" | "Ordering" | "Float" | "Float32" -> return true
-        // The Prelude carriers with registered value equality and order.
-        "DateTime" | "LocalDate" | "LocalTime" | "Duration" | "Instant" | "ZonedDateTime" -> return true
+        "Int" | "Bool" | "String" | "Char" | "U8" | "Ordering" | "Float" | "Float32" | "Duration" -> return true
         else -> {}
     }
+    if SEMA_DERIVE_TIME_COMPARABLE_TYPES.contains(canonical) { return true }
     if trait_name == "Comparable" { return name == "Decimal" }
     name == "Range" || name == "TLSVersion" || name == "EncodingErrorKind" || name == "EncodingFormat" || name == "EncodingCause" || name == "EncodingError" || name == "EncodingLimits" || name == "DataError" || name == "DataErrorKind" || name == "DataLimits" || name == "ComputeError"
 }

@@ -15,6 +15,7 @@ use {
         METHOD_FREEZE,
         AST_NODE_GENERATED,
         AST_TAG_DIR_REFUSED,
+        MARKER_DEADLINE,
         MARKER_DIR,
         AccessConvention,
         BindName,
@@ -118,6 +119,18 @@ use {
         types_intern_syntax,
         slots_parts,
         ast_view_owned,
+        CallLabel,
+        Lambda,
+        Marker,
+        MarkerCallArg,
+        MarkerHook,
+        RuleSite,
+        StmtNode,
+        ast_add_stmt_expr,
+        ast_over_stmt_expr,
+        ast_over_stmt_kind,
+        checked_generated_local,
+        registration_marker_rule,
 ]
 }
 
@@ -758,7 +771,7 @@ sema_check_expression_cold: fn(type_delta: ^[InternerDelta], tables: ASTTables, 
                 check.diagnostics.push(sema_error("E0955", span, "`#Dir` can't read its folder here", "the loader reads a `#Dir` folder beside a program file on disk while the program builds, and this compile read no folder for it", "check or build the file on disk with `jet check`, `jet build` or `jet run`"))
                 return None
             }
-            if tag_value != name_empty() && !sema_taint_validate_tag(tag_text, program, environment, ^check, span) { return None }
+            if tag_value != name_empty() && !sema_expr_check_tainted_tag(tag_value, tag_text, span, program, environment, ^check) { return None }
             sema_check_expression(^type_delta, tables, value, expected, program, environment, ^check)
         }
         .Copy -> {
@@ -783,7 +796,135 @@ sema_check_expression_cold: fn(type_delta: ^[InternerDelta], tables: ASTTables, 
     }
 }
 
+priv sema_expr_check_tainted_tag: fn(tag_value: Name, tag_text: String, span: Span, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> Bool {
+    if program.registration_graph.mode != .Snapshot {
+        if sema_taint_tag_exists_in_graph(tag_text, environment.module_identity, program.registration_graph) {
+            return true
+        }
+        marker: Marker{name: tag_value, negated: false, name_span: span, args: [MarkerCallArg]{}, arg_labels: [CallLabel?]{}, span: span, ct: None}
+        resolved: sema_marker_module_resolve_application(program.registration_graph, environment.module_identity, marker)
+        if resolved.status == "found" && resolved.declaration == .Val(declaration) {
+            if declaration.group != None { return true }
+            if sema_registration_module_index(program.registration_graph, resolved.declaring_module_identity) == .Val(declaring_index) {
+                if sema_scope_members_declared_sites(program.registration_graph.interner.names, program.registration_graph.modules[declaring_index].program.tables, declaration) == .Val(sites) {
+                    if sites.contains("Expression") { return true }
+                    legal: [loop s in sites { "`{s}`" }]
+                    allowed: if legal.len() == 0 { "no active attachment sites" } else { legal.join(", ") }
+                    check.diagnostics.push(sema_error("E0355", span, "`#{tag_text}` cannot attach at the Expression site", "the declaration allows `#{tag_text}` only at: {allowed}", "move `#{tag_text}` to one of its declared sites"))
+                    return false
+                }
+            }
+        }
+        if registration_marker_rule(tag_text) == .Val(rule) {
+            if rule.sites.contains("Expression") { return true }
+            check.diagnostics.push(sema_marker_rules_applied_site_error(program.registration_graph.interner.names, marker, rule, RuleSite.Expression))
+            return false
+        }
+    }
+    sema_taint_validate_tag(tag_text, program, environment, ^check, span)
+}
+
+priv sema_expr_check_deadline_value_block: fn(type_delta: ^[InternerDelta], tables: ASTTables, lambda: Lambda, span: Span, expected: TypeID, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> TExpr? {
+    signature_valid: sema_marker_rules_check_context_fact(^type_delta, tables, span, program, environment, ^check)
+    ^complete: signature_valid
+    ^guards: [TContextGuard]{}
+    graph: program.registration_graph
+    row: sema_scope_caller_row(environment, graph)
+    if row >= 0 {
+        loop index in 0..<graph.modules[row].program.rule_facts.len() {
+            if !sema_marker_is_hook(graph.modules[row].program.rule_facts[index].marker, MarkerHook.Deadline) || graph.modules[row].program.rule_facts[index].target != (Val(span)) {
+                skip
+            }
+            marker: sema_marker_rules_fact_marker(tables, program, row, index, ^check)
+            loop arg in marker.args {
+                if arg == .Expr(limit_expr) {
+                    checked_limit: sema_check_expression(^type_delta, tables, limit_expr, type_none(), program, environment, ^check) ?? {
+                        complete = false
+                        break
+                    }
+                    if signature_valid {
+                        guards.push(sema_stmt_deadline_guard(graph.interner, type_delta, checked_limit, ast_over_expr_span(tables, check.tables_own, limit_expr)))
+                    }
+                    break
+                }
+            }
+            break
+        }
+    }
+    statements: if lambda.body == {
+        .Block(body) -> body.copy()
+        .Expr(inner) -> [StmtNode]{ast_add_stmt_expr(^check.tables_own, inner)}
+    }
+    ^body_stmts: [StmtNode]{}
+    ^tail: ExprNode?{None}
+    loop i in 0..<statements.len() {
+        if i == statements.len() - 1 && ast_over_stmt_kind(tables, check.tables_own, statements[i]) == .Expr {
+            tail = Val(ast_over_stmt_expr(tables, check.tables_own, statements[i]).expr)
+        } else {
+            body_stmts.push(statements[i])
+        }
+    }
+    block_mark: sema_scope_mark(^check.scopes)
+    sema_scope_enter(^check.scopes, ^check.state, "deadline@{span.start}")
+    return_type: check.scopes.return_type
+    loop_depth: check.scopes.loop_depth
+    checked_block: sema_check_statements_before(^type_delta, tables, body_stmts, tail, return_type, program, environment, ^check, loop_depth)
+    if !checked_block.complete {
+        sema_scope_leave(^check.scopes, ^check.state)
+        return None
+    }
+    ^tail_value: TExpr?{None}
+    if tail == .Val(tail_node) {
+        tail_value = sema_check_expression(^type_delta, tables, tail_node, expected, program, environment, ^check)
+        if tail_value == None {
+            sema_scope_leave(^check.scopes, ^check.state)
+            return None
+        }
+    }
+    sema_linear_leave_scope(^check)
+    sema_scope_rollback(^check.scopes, block_mark)
+    if !complete { return None }
+    if tail_value == .Val(checked_tail) {
+        if checked_tail.ty != TYPE_ID_UNIT && checked_tail.ty != TYPE_ID_NEVER {
+            ^out_local: checked_generated_local("__jet_deadline_out_{span.start}", span, checked_tail.ty)
+            out_local.mutable = true
+            let_stmt: TStmt.Let{
+                local: out_local.copy(),
+                let_ty: TLetTy.Annotated{ty: checked_tail.ty, wrapper: TLetWrapper.Plain},
+                init: sema_node(graph.interner, ^check.context, checked_tail.ty, NodeKind.Uninit, span),
+                span: span,
+            }
+            ^ctx_body: checked_block.value.copy()
+            ctx_body.push(TStmt.Assign{place: TPlace.Local{local: out_local.copy()}, op: None, value: checked_tail.copy(), line: 0, span: checked_tail.span})
+            ctx_stmt: TStmt.ContextBlock{guards: guards, body: ctx_body, span: span}
+            out_expr: sema_tree_node(graph.interner, type_delta, checked_tail.ty, TExprKind.Local{local: out_local}, span)
+            inline_block: sema_tree_node(graph.interner, type_delta, checked_tail.ty, TExprKind.InlineBlock{body: [TStmt]{let_stmt, ctx_stmt, TStmt.ExprStmt{value: out_expr, span: span}}}, span)
+            return sema_expr_expected_owned(^type_delta, inline_block, expected, environment, program, ^check.diagnostics)
+        } else {
+            ^ctx_body: checked_block.value.copy()
+            ctx_body.push(TStmt.ExprStmt{value: checked_tail.copy(), span: checked_tail.span})
+            ctx_stmt: TStmt.ContextBlock{guards: guards, body: ctx_body, span: span}
+            inline_block: sema_tree_node(graph.interner, type_delta, checked_tail.ty, TExprKind.InlineBlock{body: [TStmt]{ctx_stmt}}, span)
+            return sema_expr_expected_owned(^type_delta, inline_block, expected, environment, program, ^check.diagnostics)
+        }
+    } else {
+        result_ty: if !sema_stmt_tree_block_can_fall_through(checked_block.value) { TYPE_ID_NEVER } else { TYPE_ID_UNIT }
+        ctx_stmt: TStmt.ContextBlock{guards: guards, body: checked_block.value.copy(), span: span}
+        inline_block: sema_tree_node(graph.interner, type_delta, result_ty, TExprKind.InlineBlock{body: [TStmt]{ctx_stmt}}, span)
+        return sema_expr_expected_owned(^type_delta, inline_block, expected, environment, program, ^check.diagnostics)
+    }
+}
+
 sema_expr_check_paren: fn(type_delta: ^[InternerDelta], tables: ASTTables, value: ExprNode, span: Span, expected: TypeID, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> TExpr? {
+    if ast_over_expr_kind(tables, check.tables_own, value) == .CallValue {
+        call_val: ast_over_expr_call_value(tables, check.tables_own, value)
+        if call_val.args.len() == 0 && ast_over_expr_kind(tables, check.tables_own, call_val.callee) == .Lambda {
+            lambda: ast_over_expr_lambda(tables, check.tables_own, call_val.callee).lambda
+            if lambda.meta.value_block == .Val(marker_name) && marker_name == MARKER_DEADLINE && lambda.params.len() == 0 {
+                return sema_expr_check_deadline_value_block(^type_delta, tables, lambda, span, expected, program, environment, ^check)
+            }
+        }
+    }
     // The parser gives each arm of a hole table its header twice wrapped in
     // parentheses that span the written header; a call written there runs
     // once per arm (E0442).

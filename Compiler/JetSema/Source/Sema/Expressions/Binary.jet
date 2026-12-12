@@ -465,41 +465,6 @@ sema_expr_check_binary_operands_marked: fn(type_delta: ^[InternerDelta], tables:
         value: sema_expression_measurement_source_call(^type_delta, role, operands, measured_type, span, program, environment, ^check) ?? return None
         return sema_expr_expected_owned(^type_delta, value, expected, environment, program, ^check.diagnostics)
     }
-    left_point: if types_view(program.registration_graph.interner, type_delta, lhs.ty) == {
-        .Never -> false
-        .Named(name) -> name.ends_with(".Instant") && core_source_owns_type(name)
-        .Int | .Float | .Bool | .String | .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Option(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .Apply(_, _) | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> false
-    }
-    right_point: if types_view(program.registration_graph.interner, type_delta, rhs.ty) == {
-        .Never -> false
-        .Named(name) -> name.ends_with(".Instant") && core_source_owns_type(name)
-        .Int | .Float | .Bool | .String | .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Option(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .Apply(_, _) | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> false
-    }
-    left_delta: types_view(program.registration_graph.interner, type_delta, lhs.ty) == TypeView.Named{name: SEMA_CORE_DURATION}
-    right_delta: types_view(program.registration_graph.interner, type_delta, rhs.ty) == TypeView.Named{name: SEMA_CORE_DURATION}
-    ^point_method: ""
-    if {
-        op == BinOp.Add && left_point && right_delta -> point_method = "__add"
-        op == BinOp.Add && left_delta && right_point -> point_method = "__delta_add"
-        op == BinOp.Sub && left_point && right_delta -> point_method = "__subtract"
-        op == BinOp.Sub && left_point && right_point -> point_method = "__difference"
-        else -> {}
-    }
-    if point_method != "" {
-        arguments: [CallArg]{
-            {convention: AccessConvention.Read, expr: left, span: span, flags: AST_EMPTY_CALL_ARG_FLAGS, label: None, spread: false},
-            {convention: AccessConvention.Read, expr: right, span: span, flags: AST_EMPTY_CALL_ARG_FLAGS, label: None, spread: false},
-        }
-        interned_name_420_0: sema_intern_name(program, ^check.context, "Instant")
-        instant: ast_add_expr_ident(^check.tables_own, interned_name_420_0, span, AST_NODE_GENERATED)
-        interned_name_421_0: sema_intern_name(program, ^check.context, point_method)
-        constructor: ast_add_expr_method_call(^check.tables_own, instant, interned_name_421_0, span, [Type]{}, [Type]{}, arguments, AST_NODE_GENERATED)
-        return sema_check_expression(^type_delta, tables, constructor, expected, program, environment, ^check)
-    }
-    if (op == BinOp.Add && left_point && right_point) || (op == BinOp.Sub && left_delta && right_point) {
-        check.diagnostics.push(sema_error("E0127", span, "`{sema_expr_binary_name(op)}` is not available between `{type_name(types_syntax(program.registration_graph.interner, type_delta, lhs.ty))}` and `{type_name(types_syntax(program.registration_graph.interner, type_delta, rhs.ty))}`", "Time points are positions; only point + delta, point - delta, point - point, and delta + delta are defined", "subtract two Instants for a Duration, or add a Duration to an Instant"))
-        return None
-    }
     duration: sema_expr_check_duration_binary(program.registration_graph.interner, ^type_delta, op, lhs, rhs, span)
     if duration != None {
         return sema_expr_expected(^type_delta, duration, expected, environment, program, ^check.diagnostics)
@@ -508,16 +473,24 @@ sema_expr_check_binary_operands_marked: fn(type_delta: ^[InternerDelta], tables:
     if time != None {
         return sema_expr_expected(^type_delta, time, expected, environment, program, ^check.diagnostics)
     }
-    if (types_view(program.registration_graph.interner, type_delta, lhs.ty) == TypeView.Named{name: SEMA_CORE_INSTANT} && types_view(program.registration_graph.interner, type_delta, rhs.ty) == TypeView.Named{name: SEMA_CORE_INSTANT} && op == BinOp.Add) || (types_view(program.registration_graph.interner, type_delta, lhs.ty) == TypeView.Named{name: SEMA_CORE_DURATION} && types_view(program.registration_graph.interner, type_delta, rhs.ty) == TypeView.Named{name: SEMA_CORE_INSTANT} && op == BinOp.Sub) {
-        check.diagnostics.push(sema_error("E0127", span, "`{sema_expr_binary_name(op)}` is not available between `{type_name(types_syntax(program.registration_graph.interner, type_delta, lhs.ty))}` and `{type_name(types_syntax(program.registration_graph.interner, type_delta, rhs.ty))}`", "Time points are positions; only point + delta, point - delta, point - point, and delta + delta are defined", "subtract two Instants for a Duration, or add a Duration to an Instant"))
+    unit_present: sema_expr_unit_fact(type_delta, lhs.ty, environment, program) != None || sema_expr_unit_fact(type_delta, rhs.ty, environment, program) != None || sema_expr_unit_dimension(type_delta, lhs.ty, environment, program) != None || sema_expr_unit_dimension(type_delta, rhs.ty, environment, program) != None
+    if unit_present {
+        if sema_expr_operator_trait(op) != None && !(equality && sema_call_reflection_secret_bearing(program.registration_graph.interner, type_delta, lhs.ty)) {
+            unit_left_name: sema_expr_type_base_name(program.registration_graph.interner, type_delta, lhs.ty) ?? ""
+            unit_right_name: sema_expr_type_base_name(program.registration_graph.interner, type_delta, rhs.ty) ?? ""
+            unit_caller: sema_scope_caller_row(environment, program.registration_graph)
+            if sema_type_source_owns_nominal(^type_delta, program.registration_graph, unit_left_name, unit_caller) || sema_type_source_owns_nominal(^type_delta, program.registration_graph, unit_right_name, unit_caller) {
+                before: check.diagnostics.len()
+                value: sema_expr_check_operator(^type_delta, tables, op, left, right, lhs, rhs, span, expected, program, environment, ^check, line, ^operand_fork)
+                if value != None || check.diagnostics.len() != before { return value }
+            }
+        }
+        unit: sema_expr_check_unit_binary(^type_delta, op, lhs, rhs, span, line, environment, program, ^check.scopes, ^check.context, ^check.diagnostics)
+        if unit != None {
+            return sema_expr_expected(^type_delta, unit, expected, environment, program, ^check.diagnostics)
+        }
         return None
     }
-    unit_present: sema_expr_unit_fact(type_delta, lhs.ty, environment, program) != None || sema_expr_unit_fact(type_delta, rhs.ty, environment, program) != None || sema_expr_unit_dimension(type_delta, lhs.ty, environment, program) != None || sema_expr_unit_dimension(type_delta, rhs.ty, environment, program) != None
-    unit: sema_expr_check_unit_binary(^type_delta, op, lhs, rhs, span, line, environment, program, ^check.scopes, ^check.context, ^check.diagnostics)
-    if unit != None {
-        return sema_expr_expected(^type_delta, unit, expected, environment, program, ^check.diagnostics)
-    }
-    if unit_present { return None }
     distinct_lhs: sema_expr_distinct_facts(^type_delta, lhs.ty, program, environment, ^check)
     distinct_rhs: sema_expr_distinct_facts(^type_delta, rhs.ty, program, environment, ^check)
     if distinct_lhs != None || distinct_rhs != None {

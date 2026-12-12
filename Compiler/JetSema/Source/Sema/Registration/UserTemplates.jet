@@ -110,6 +110,11 @@ use {
         authority_covers_any,
         ast_copy_expr,
         ast_expr_paren,
+        ast_expr_tainted,
+        ASTExprKind,
+        AST_TAG_DIR_REFUSED,
+        MARKER_DIR,
+        Span,
         ast_add_stmt_expr,
         ast_expr_paren_set_value,
         ast_stmt_set_expr,
@@ -2132,10 +2137,42 @@ sema_user_wrap_lower_expressions: fn(type_delta: ^[InternerDelta], graph: ^SemaR
             }
         }
     }
+    ^planned_tainted: [SemaUserWrapTainted]{}
+    module_identity: graph.modules[module_index].module_identity
+    expr_count: graph.modules[module_index].program.tables.expr_tag.len()
+    expr_base: graph.modules[module_index].program.tables.expr_base
+    loop row in 0..<expr_count {
+        node: ExprNode{id: expr_base + U32{row}}
+        if ast_expr_kind(graph.modules[module_index].program.tables, node) != .Tainted { skip }
+        tainted_view: ast_expr_tainted(graph.modules[module_index].program.tables, node)
+        tag: tainted_view.tag
+        if tag == name_empty() { skip }
+        tag_text: sema_graph_name_text(graph, tag)
+        if tag_text == AST_TAG_DIR_REFUSED || tag_text == MARKER_DIR { skip }
+        if sema_taint_tag_exists_in_graph(tag_text, module_identity, graph) { skip }
+        span: tainted_view.span
+        bare_marker: Marker{name: tag, negated: false, name_span: span, args: [MarkerCallArg]{}, arg_labels: [CallLabel?]{}, span: span, ct: None}
+        resolved: sema_marker_module_resolve_application(graph, module_identity, bare_marker)
+        if resolved.status != "found" { skip }
+        declaration: resolved.declaration ?? skip
+        declaring_index: sema_registration_module_index(graph, resolved.declaring_module_identity) ?? skip
+        ^allows_expr: declaration.group != None
+        if !allows_expr {
+            if sema_scope_members_declared_sites(graph.interner.names, graph.modules[declaring_index].program.tables, declaration) == .Val(sites) {
+                allows_expr = sites.contains("Expression")
+            }
+        }
+        if !allows_expr { skip }
+        ^uses: [SemaUserWrapUse]{}
+        sema_user_wrap_collect(^type_delta, graph, module_index, module_identity, bare_marker, ^scratch, ^uses, ^problems, 0)
+        if uses.len() > 0 {
+            planned_tainted.push(SemaUserWrapTainted{node: node, target: span, uses: uses.move()})
+        }
+    }
     loop problem in problems {
         sema_registration_push_graph_diagnostic(^graph, module_index, problem)
     }
-    if planned.len() == 0 { return }
+    if planned.len() == 0 && planned_tainted.len() == 0 { return }
     wrap_name: name_intern(^graph.interner.names, "wrap")
     loop each in planned.move() {
         target: each.target
@@ -2161,6 +2198,30 @@ sema_user_wrap_lower_expressions: fn(type_delta: ^[InternerDelta], graph: ^SemaR
             ast_stmt_set_expr(^graph.modules[module_index].program.tables, block, value)
         }
     }
+    loop each in planned_tainted.move() {
+        node: each.node
+        target: each.target
+        uses: each.uses.move()
+        applications: sema_user_wrap_place_uses(^graph, module_index, scratch, ^^uses)
+        ^value: ast_expr_tainted(graph.modules[module_index].program.tables, node).value
+        ^index: applications.len()
+        loop index > 0 {
+            index -= 1
+            body: [StmtNode]{ast_add_stmt_expr(^graph.modules[module_index].program.tables, value)}
+            result: Type?{None}
+            value = sema_marker_rules_wrap_call(^graph.modules[module_index].program.tables, applications[index], wrap_name, ^^body, ^^result, target)
+        }
+        row_index: Int{node.id - graph.modules[module_index].program.tables.expr_base}
+        graph.modules[module_index].program.tables.expr_tag[row_index] = ASTExprKind.Paren
+        graph.modules[module_index].program.tables.expr_a[row_index] = value.id
+        graph.modules[module_index].program.tables.expr_b[row_index] = U32{0}
+    }
+}
+
+priv SemaUserWrapTainted: struct {
+    node: ExprNode,
+    target: Span,
+    uses: [SemaUserWrapUse],
 }
 
 // The grouping node the parser holds a marked value in: the one spanned

@@ -1,0 +1,51 @@
+// Conditional `if` and match expressions producing `Option<View<T>>` must
+// preserve view provenance across their arms so returning a dangling local
+// view, mutating the owner while the view is live, or capturing it in a stored
+// lambda are all rejected at compile time, while parameter-backed views stay
+// allowed.
+as_opt_view: fn(v: View<String>) -> View<String>? { Val(v) }
+
+escape_if_opt: fn() -> View<String>? {
+    items: [String]{"hello", "world"}
+    ov: if true { as_opt_view(items[0..1]) } else { None }
+    ov
+}
+
+escape_switch_opt: fn(n: Int) -> View<String>? {
+    items: [String]{"hello", "world"}
+    ov: if n == {
+        1 -> as_opt_view(items[0..1])
+        else -> None
+    }
+    ov
+}
+
+escape_if_opt_closure: fn() -> fn() -> String {
+    items: [String]{"hello", "world"}
+    ov: if true { as_opt_view(items[0..1]) } else { None }
+    fn() -> String {
+        if ov == .Val(v) { v[0].copy() } else { "" }
+    }
+}
+
+mutate_while_if_opt_live: fn() {
+    ^items: [String]{"hello", "world"}
+    items.push("third")
+    ov: if true { as_opt_view(items[0..1]) } else { None }
+    items.clear()
+    if ov == .Val(v) { print("{v[0]}") }
+}
+
+allowed_param_if_opt: fn(items: [String], flag: Bool) -> View<String>? from items {
+    ov: if flag { as_opt_view(items[0..1]) } else { None }
+    ov
+}
+
+run: fn() {
+    xs: [String]{"ok"}
+    _a: escape_if_opt()
+    _b: escape_switch_opt(1)
+    _c: escape_if_opt_closure()
+    mutate_while_if_opt_live()
+    if allowed_param_if_opt(xs, true) == .Val(v) { print("{v[0]}") }
+}

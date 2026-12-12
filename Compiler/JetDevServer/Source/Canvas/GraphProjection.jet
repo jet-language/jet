@@ -529,7 +529,7 @@ trait_impl_fact_json: fn(ast_names: NameTable, type_path: String, trait_path: St
     "{{\"kind\":\"trait_impl\",\"type\":{json_str(type_path)},\"trait\":{json_str(name_facts_leaf(trait_path))},\"scope\":{json_str(path_scope(trait_path))},\"methods\":[{method_names.join(",")}],\"associated_types\":[{associated_types.join(",")}],\"delegation_field\":{json_optional_str(delegation_field)},\"source_span\":{span_json(span)},\"diagnostic_affordance\":\"surface_missing_trait_members\"}}"
 }
 
-// The `core.event` operations the module read from `path` performs, one
+// The `core.events` operations the module read from `path` performs, one
 // fact per checked call.
 event_dispatcher_facts: fn(path: String, source: String, modules: [JetDriverDocModule], index: SemIndex) -> [String] {
     ^facts: [String]{}
@@ -554,7 +554,7 @@ event_dispatcher_facts: fn(path: String, source: String, modules: [JetDriverDocM
         receiver_span: if receiver == .Val(found) { span_json(found.span) } else { "null" }
         scope_name: if scope == .Val(found) { json_str(found.name) } else { "null" }
         scope_span: if scope == .Val(found) { span_json(found.span) } else { "null" }
-        facts.push("{{\"kind\":{json_str(found_kind)},\"source\":{json_str(call_source)},\"source_span\":{span_json(call_source_span)},\"receiver\":{receiver_name},\"receiver_source_span\":{receiver_span},\"receiver_type\":{json_optional_str(receiver_type)},\"scope\":{scope_name},\"scope_source_span\":{scope_span},\"fact_source\":\"semindex_checked_call\",\"lifetime\":\"EventScope-owned\",\"observables\":[\"listener_count\",\"blocked_count\",\"queued_count\",\"running_count\",\"DispatchReport.trace\"],\"semantics\":\"core.event_source_truth\"}}")
+        facts.push("{{\"kind\":{json_str(found_kind)},\"source\":{json_str(call_source)},\"source_span\":{span_json(call_source_span)},\"receiver\":{receiver_name},\"receiver_source_span\":{receiver_span},\"receiver_type\":{json_optional_str(receiver_type)},\"scope\":{scope_name},\"scope_source_span\":{scope_span},\"fact_source\":\"semindex_checked_call\",\"lifetime\":\"EventScope-owned\",\"observables\":[\"listener_count\",\"blocked_count\",\"queued_count\",\"running_count\",\"DispatchReport.trace\"],\"semantics\":\"core.events_source_truth\"}}")
     }
     facts
 }
@@ -569,12 +569,12 @@ canvas_event_module: fn(path: String, source: String, modules: [JetDriverDocModu
     None
 }
 
-// The names the module imports `core.event` under.
+// The names the module imports `core.events` under.
 event_module_aliases: fn(ast_names: NameTable, imports: [ImportDecl]) -> [String] {
     ^aliases: [String]{}
     loop import in imports {
         alias_text: ast_name_text(ast_names, import.alias)
-        if import.kind == .Module(name, _) && ast_name_text(ast_names, name) == "core.event" && alias_text != "" && !aliases.contains(alias_text) {
+        if import.kind == .Module(name, _) && ast_name_text(ast_names, name) == "core.events" && alias_text != "" && !aliases.contains(alias_text) {
             aliases.push(alias_text)
         }
     }
@@ -621,6 +621,14 @@ constructor_type: fn(callee: String, source: String) -> String? {
         "decision_hook" -> Val("DecisionHook<{args}>")
         else -> None
     }
+}
+
+// Strips the canonical `<corelib>/core.events.` prefix from an event carrier
+// type spelling so projection matches `core.events` handles while ignoring
+// same-named types owned by user modules or other Core modules.
+event_canonical_type_head: fn(ty: String) -> String {
+    if ty.starts_with("<corelib>/core.events.") { return ty.removeprefix("<corelib>/core.events.") }
+    ty.copy()
 }
 
 // From the callee through the call's closing paren.
@@ -674,7 +682,7 @@ event_scope_argument: fn(index: SemIndex, call_span: Span, module_path: String) 
         }
         target: reference.target ?? skip
         definition: definition_for_anchor(index, target) ?? skip
-        if definition.kind == .Local(_, .Val(ty)) && type_name(ty) == "EventScope" {
+        if definition.kind == .Local(_, .Val(ty)) && event_canonical_type_head(type_name(ty)) == "EventScope" {
             if best == .Val(current) && current.span.start <= reference.span.start { skip }
             best = Val(CanvasEventOperand{name: reference.name.copy(), ty: "EventScope", span: reference.span})
         }
@@ -682,12 +690,13 @@ event_scope_argument: fn(index: SemIndex, call_span: Span, module_path: String) 
     best
 }
 
-// The `core.event` operation `receiver_type.method(…)` performs.
+// The `core.events` operation `receiver_type.method(…)` performs.
 event_method_kind: fn(receiver_type: String, method: String) -> String? {
-    handler: is_event_handler_type(receiver_type)
-    stream: receiver_type.starts_with("Event<")
-    async_stream: receiver_type.starts_with("AsyncEvent<")
-    report: receiver_type.starts_with("DispatchReport<")
+    normalized: event_canonical_type_head(receiver_type)
+    handler: is_event_handler_type(normalized)
+    stream: normalized.starts_with("Event<")
+    async_stream: normalized.starts_with("AsyncEvent<")
+    report: normalized.starts_with("DispatchReport<")
     if handler && method == "on" { return Val("event_subscribe") }
     if handler && method == "once" { return Val("event_subscribe_once") }
     if handler && method == "on_priority" { return Val("event_subscribe_priority") }
@@ -698,20 +707,20 @@ event_method_kind: fn(receiver_type: String, method: String) -> String? {
     if async_stream && method == "queued_count" { return Val("event_queued_count") }
     if async_stream && method == "running_count" { return Val("event_running_count") }
     if async_stream && method == "blocked_count" { return Val("event_pending_count") }
-    if receiver_type.starts_with("Hook<") && method == "run" { return Val("hook_run") }
-    if receiver_type.starts_with("DecisionHook<") && method == "run" {
+    if normalized.starts_with("Hook<") && method == "run" { return Val("hook_run") }
+    if normalized.starts_with("DecisionHook<") && method == "run" {
         return Val("decision_hook_run")
     }
-    if receiver_type == "EventScope" && method == "cancel" { return Val("event_scope_cancel") }
-    if receiver_type == "EventScope" && method == "active_count" {
+    if normalized == "EventScope" && method == "cancel" { return Val("event_scope_cancel") }
+    if normalized == "EventScope" && method == "active_count" {
         return Val("event_scope_active_count")
     }
-    if receiver_type == "Subscription" && method == "unsubscribe" { return Val("event_unsubscribe") }
-    if receiver_type == "Subscription" && method == "is_active" {
+    if normalized == "Subscription" && method == "unsubscribe" { return Val("event_unsubscribe") }
+    if normalized == "Subscription" && method == "is_active" {
         return Val("event_subscription_active")
     }
-    if receiver_type == "EventTrace" && method == "summary" { return Val("event_trace_summary") }
-    if receiver_type == "EventTrace" && (method == "delivered" || method == "queued" || method == "dropped") {
+    if normalized == "EventTrace" && method == "summary" { return Val("event_trace_summary") }
+    if normalized == "EventTrace" && (method == "delivered" || method == "queued" || method == "dropped") {
         return Val("event_trace_count")
     }
     if report && method == "accepted" { return Val("event_report_accepted") }
@@ -723,7 +732,8 @@ event_method_kind: fn(receiver_type: String, method: String) -> String? {
 }
 
 is_event_handler_type: fn(ty: String) -> Bool {
-    ty.starts_with("Event<") || ty.starts_with("AsyncEvent<") || ty.starts_with("Hook<") || ty.starts_with("DecisionHook<")
+    normalized: event_canonical_type_head(ty)
+    normalized.starts_with("Event<") || normalized.starts_with("AsyncEvent<") || normalized.starts_with("Hook<") || normalized.starts_with("DecisionHook<")
 }
 
 task_flow_facts: fn(path: String, src: String, modules: [JetDriverDocModule]) -> [String] {

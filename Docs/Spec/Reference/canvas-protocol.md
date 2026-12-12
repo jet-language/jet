@@ -219,7 +219,7 @@ meaning, plus an optional live event projection:
   observations:
   subscriptions, queue and backpressure counts, priority, failures, and
   lifecycle. A source call that did not execute does not appear.
-- `event_dispatchers` contains checked source facts for `core.event`
+- `event_dispatchers` contains checked source facts for `core.events`
   constructors and Event/AsyncEvent/Hook/DecisionHook/Subscription/EventScope
   calls. Each fact carries source span and text, resolved receiver type, and
   source-backed subscription scope when present. These facts are ordinary Jet

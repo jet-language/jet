@@ -336,7 +336,7 @@
     if (!Array.isArray(dispatchers)) return [];
     return dispatchers.map((fact, index) => ({
       title: (fact.receiver || "Event") + " · " + String(fact.kind || "event").replace(/_/g, " "),
-      detail: fact.source || fact.receiver_type || "checked core.event source",
+      detail: fact.source || fact.receiver_type || "checked core.events source",
       group: "Events",
       kind: "canvas.event_dispatcher",
       action_id: "canvas.event:" + (fact.source_span ? fact.source_span.start + ":" + fact.source_span.end : index),

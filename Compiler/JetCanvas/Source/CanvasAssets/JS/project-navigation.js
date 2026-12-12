@@ -950,7 +950,7 @@
       const scope = fact.scope ? `scope ${fact.scope}` : "scope from source";
       return `<div class="signature-board" data-event-kind="${escapeAttr(fact.kind)}"><div class="signature-head"><div><span class="sig-eyebrow">${escapeHtml(eventFactLabel(fact))}</span><b>${escapeHtml(fact.receiver || fact.kind)}</b><code>${escapeHtml(type)}</code></div>${jumpButton(fact.source_span, "Open Source")}</div><div class="lane-meta">${escapeHtml(scope)} · source-backed · ${escapeHtml(fact.lifetime || "EventScope-owned")}</div><code>${escapeHtml(fact.source || "")}</code></div>`;
     }).join("");
-    panel.innerHTML = `<section class="project-section"><div class="lane-head"><h3>Events</h3><span class="lane-meta">${dispatchers.length}</span></div><div class="edit-grid"><button type="button" data-event-actions>Open Event Actions</button></div>${rows || "<div class=\"tag\">no core.event calls</div>"}</section>`;
+    panel.innerHTML = `<section class="project-section"><div class="lane-head"><h3>Events</h3><span class="lane-meta">${dispatchers.length}</span></div><div class="edit-grid"><button type="button" data-event-actions>Open Event Actions</button></div>${rows || "<div class=\"tag\">no core.events calls</div>"}</section>`;
     panel.querySelectorAll("[data-event-jump]").forEach((button) => {
       button.addEventListener("click", () => {
         const target = jumps[Number(button.getAttribute("data-event-jump"))];
@@ -962,7 +962,7 @@
     });
     panel.querySelectorAll("[data-event-actions]").forEach((button) => {
       button.addEventListener("click", () => {
-        openGraphActionPalette(window.innerWidth / 2 - 210, 72, "core.event");
+        openGraphActionPalette(window.innerWidth / 2 - 210, 72, "core.events");
       });
     });
     window.__jetCanvasEventsPanel = {

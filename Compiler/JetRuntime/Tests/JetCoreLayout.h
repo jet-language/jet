@@ -8,7 +8,7 @@
 #ifndef JET_CORE_LAYOUT_H
 #define JET_CORE_LAYOUT_H
 
-/* AsyncPolicy (Core/Event/Event.jet) */
+/* AsyncPolicy (Core/Events/Events.jet) */
 #define JET_LAYOUT_ASYNC_POLICY_BYTES 16
 #define JET_LAYOUT_ASYNC_POLICY_CAPACITY 0
 #define JET_LAYOUT_ASYNC_POLICY_OVERFLOW 8

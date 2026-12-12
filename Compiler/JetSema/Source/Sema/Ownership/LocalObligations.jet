@@ -7,6 +7,7 @@ use jet_foundation.[
     NAME_UNDERSCORE,
     AccessConvention,
     CallArg,
+    IR_RUNTIME_HANDLES,
     LOCAL_OBLIGATIONS_MAX_PER_FUNCTION,
     LocalObligationActiveView,
     LocalObligationPoint,
@@ -14,9 +15,12 @@ use jet_foundation.[
     Span,
     SymbolID,
     SymbolKind,
+    Type,
+    core_identity_in_module,
+    core_module_has_type,
+    ir_runtime_handle_row,
     symbol_is_local,
     type_name,
-    type_nominal_heads_equal,
     ASTTables,
     ExprNode,
     StmtNode,
@@ -301,6 +305,22 @@ sema_local_obligation_push: fn(check: ^SemaBodyCheck, point: ^^LocalObligationPo
     check.context.local_obligations.push(^^point)
 }
 
+// Whether `ty` is an owned, non-cloneable `core.mem` allocator handle
+// (`IR_RUNTIME_HANDLES`); a borrow carried by one is lexical to its binding.
+sema_local_obligation_is_mem_allocator: fn(ty: Type) -> Bool {
+    if ty == .Named(name) {
+        if core_identity_in_module(name, "core.mem") {
+            row: ir_runtime_handle_row(name) ?? return false
+            return !IR_RUNTIME_HANDLES[row].clone
+        }
+        if core_module_has_type("core.mem", name) {
+            row: ir_runtime_handle_row("<corelib>/core.mem.{name}") ?? return false
+            return !IR_RUNTIME_HANDLES[row].clone
+        }
+    }
+    false
+}
+
 // Captures one immutable snapshot for local binding `name` at `(span, edge)`
 // strictly from the existing `check.scopes` and `check.state`.
 sema_local_obligation_capture_binding: fn(check: ^SemaBodyCheck, name: String, span: Span, edge: String, required_access: String, reachable: Bool) {
@@ -389,8 +409,7 @@ sema_local_obligation_capture_binding: fn(check: ^SemaBodyCheck, name: String, s
         if !is_lexical {
             if sema_scope_resolve_index_at(check.scopes, view.carrier, view.carrier_span) == .Val(carrier_idx) {
                 if check.scopes.bindings[carrier_idx].symbol.ty == .Val(carrier_ty) {
-                    carrier_name: type_name(carrier_ty)
-                    if type_nominal_heads_equal(carrier_name, SEMA_CORE_FIXED) {
+                    if sema_local_obligation_is_mem_allocator(carrier_ty) {
                         is_lexical = true
                     }
                 }

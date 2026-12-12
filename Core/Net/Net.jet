@@ -1021,6 +1021,7 @@ NetErrorDetail: struct {
 NetDNSError: enum {
     NotFound(String),
     Failure(String),
+    Temporary(String),
 
     impl Display {
         /// The public text, which never names the host.
@@ -1045,21 +1046,25 @@ NetDNSError: enum {
             if self == {
                 .NotFound(name) -> "DNS name not found: `{name}`"
                 .Failure(message) -> "DNS lookup failed: {message}"
+                .Temporary(message) -> "temporary DNS lookup failure: {message}"
             }
         }
     }
 
     // NXDOMAIN and unstructured resolver failures do not establish that
-    // repeating the lookup unchanged will succeed.
+    // repeating the lookup unchanged will succeed; temporary resolver
+    // failures (SERVFAIL / try again) may clear on a later attempt.
     impl Transient {
         /// Whether repeating the DNS lookup unchanged may succeed.
         ///
         /// ```jet
         /// NetDNSError.NotFound("example.test").transient() // => false
         /// NetDNSError.Failure("lookup failed").transient() // => false
+        /// NetDNSError.Temporary("SERVFAIL").transient() // => true
         /// ```
         transient: fn(self) -[]> Bool {
             if self == {
+                .Temporary(_) -> true
                 .NotFound(_) | .Failure(_) -> false
             }
         }
@@ -1155,7 +1160,7 @@ priv net_error_text: fn(failure: NetError) -> String {
     if failure == .DNS(dns) {
         return if dns == {
             .NotFound(name) -> "DNS name not found: `{name}`"
-            .Failure(message) -> message
+            .Failure(message) | .Temporary(message) -> message
         }
     } else {
         detail: error_detail(failure) ?? panic("NetError detail")
@@ -1166,16 +1171,18 @@ priv net_error_text: fn(failure: NetError) -> String {
 #Test("NetError display retains DNS and detail projections") {
     assert(net_error_text(NetError.DNS(NetDNSError.NotFound("example.test"))) == "DNS name not found: `example.test`")
     assert(net_error_text(NetError.DNS(NetDNSError.Failure("lookup failed"))) == "lookup failed")
+    assert(net_error_text(NetError.DNS(NetDNSError.Temporary("SERVFAIL"))) == "SERVFAIL")
     detail: NetErrorDetail{operation: "read", address: None, name: None, message: "closed", os_code: None}
     assert(net_error_text(NetError.Closed(detail)) == "closed")
 }
 
-#Test("NetError is transient only when refused or timed out") {
+#Test("NetError is transient only when refused, timed out, or temporary DNS") {
     detail: NetErrorDetail{operation: "connect", address: None, name: None, message: "x", os_code: None}
     assert(NetError.ConnectionRefused(detail.copy()).transient())
     assert(NetError.Timeout(detail.copy()).transient())
     assert(!NetDNSError.NotFound("example.test").transient())
     assert(!NetDNSError.Failure("lookup failed").transient())
+    assert(NetDNSError.Temporary("SERVFAIL").transient())
     assert(!NetError.InvalidInput(detail.copy()).transient())
     assert(!NetError.PermissionDenied(detail.copy()).transient())
     assert(!NetError.AddressInUse(detail.copy()).transient())
@@ -1190,6 +1197,7 @@ priv net_error_text: fn(failure: NetError) -> String {
     assert(!NetError.Other(detail.copy()).transient())
     assert(!NetError.DNS(NetDNSError.NotFound("example.test")).transient())
     assert(!NetError.DNS(NetDNSError.Failure("lookup failed")).transient())
+    assert(NetError.DNS(NetDNSError.Temporary("SERVFAIL")).transient())
 }
 
 // A received datagram. The runtime record also holds the sender's native
@@ -2344,6 +2352,9 @@ priv dns_error: fn(name: String, message: String) -> NetError {
     if message.contains("timed out") || message.contains("timeout") {
         return NetError.Timeout(detail)
     }
+    if message.ends_with(": RCODE 2") || message.ends_with(": Try again") || message.contains("SERVFAIL") || message.contains("Temporary failure") || message.contains("temporary failure") {
+        return NetError.DNS(NetDNSError.Temporary(message.copy()))
+    }
     NetError.DNS(NetDNSError.Failure(message.copy()))
 }
 
@@ -2378,6 +2389,18 @@ priv dns_error: fn(name: String, message: String) -> NetError {
         if dns_error("example.test", message) == .Timeout(_) {
 
         } else { panic("DNS timeout") }
+    }
+    loop message in ([String]{"DNS server failure for `example.test`: RCODE 2", "DNS lookup for `example.test` failed: failed to lookup address information: Try again", "resolver returned SERVFAIL"}) {
+        temp: dns_error("example.test", message)
+        if temp == {
+            .DNS(.Temporary(said)) -> {
+                assert(said == message)
+                assert(temp.transient())
+            }
+            .InvalidInput(_) | .PermissionDenied(_) | .AddressInUse(_) | .AddressUnavailable(_) | .ConnectionRefused(_) | .ConnectionReset(_) | .NotConnected(_) | .Closed(_) | .Timeout(_) | .Canceled(_) | .Unsupported(_) | .TLS(_) | .Protocol(_) | .Other(_) | .DNS(_) -> {
+                panic("DNS temporary")
+            }
+        }
     }
     failure: dns_error("example.test", "DNS lookup worker failed")
     if failure == {

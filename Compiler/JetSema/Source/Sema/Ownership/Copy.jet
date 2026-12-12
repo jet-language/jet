@@ -1559,18 +1559,26 @@ sema_copy_holds_declared_in: fn(type_delta: ^[InternerDelta], ty: TypeID, enviro
 // used by being held, so it is no unused binding (L0101).
 sema_copy_acts_when_dropped: fn(type_delta: ^[InternerDelta], ty: TypeID, program: SemaProgramTables, environment: SemaScopeEnvironment, check: SemaBodyCheck, generic_params: [TGenericParam]) -> Bool {
     if sema_copy_carrier_declares(program.registration_graph.interner, type_delta, ty, MarkerHook.Linear) { return true }
-    if types_view(program.registration_graph.interner, type_delta, ty) == {
+    graph: program.registration_graph
+    caller: sema_type_module_row(graph, environment.module_identity)
+    if types_view(graph.interner, type_delta, ty) == {
         .Int | .Float | .Bool | .IntN(_, _) | .Float32 | .Char | .String | .Fn(_, _, _, _, _, _) -> return false
         .Named(_) | .Apply(_, _) | .Never -> {
-            name: type_written_head(types_syntax(program.registration_graph.interner, type_delta, ty))
-            if name == "SharedGuard" || name == "ProcessChild" || type_nominal_heads_equal(name, SEMA_CORE_TEMP_DIR) {
+            name: type_written_head(types_syntax(graph.interner, type_delta, ty))
+            if name == "SharedGuard" { return true }
+            if types_view(graph.interner, type_delta, ty) == .Named(_) && builtin_carrier_named(name) && !builtin_carrier_declares(name, MarkerHook.Copy) {
+                return true
+            }
+            if sema_type_resolve_nominal_row_at(^type_delta, graph, ty, caller) == .Val(row) {
+                if sema_type_provider_close_owner(graph, graph.modules[row.module_index].nominals[row.row]) {
+                    return true
+                }
+            } else if ir_runtime_handle_row(name) == .Val(handle_row) && IR_RUNTIME_HANDLES[handle_row].runtime.ends_with("Owner") {
                 return true
             }
         }
         .List(_) | .Map(_, _, _) | .Shared(_) | .Option(_) | .Result(_, _) | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .InlineRange(_, _, _) | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> {}
     }
-    graph: program.registration_graph
-    caller: sema_type_module_row(graph, environment.module_identity)
     ^walk: sema_copy_walk()
     facts: sema_copy_type_facts(^type_delta, ty, program.registration_graph, program.copy_facts, caller, generic_params, ^walk)
     facts.resource || facts.holds_resource

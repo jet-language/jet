@@ -236,7 +236,7 @@ priv AppUpload: struct {
     service: String,
     at: Int,
     signed_in: Bool,
-    check: fn(RemoteArgs) -[Net, FS.Read]> String [FieldError]!,
+    check: fn(RemoteArgs) -[Net, FS.Read, State]> String [FieldError]!,
     files: fn(calls.FileJob) -[Net, FS.Read]> builtin.FileDone [FieldError]!,
 }
 
@@ -518,7 +518,7 @@ App: struct {
     // call is answered under (`app_remote_reply`); a method whose reply type
     // is cached `.Public` also answers GET `path`
     // (`app_remote_get_response`).
-    __remote_public: fn(self, path: String, answer: ^^fn(RemoteArgs) -[Net, FS.Read]> String [FieldError]!, limit: Int, window_ns: Int, reply: String, at: SourceLocation{#caller}) -> App {
+    __remote_public: fn(self, path: String, answer: ^^fn(RemoteArgs) -[Net, FS.Read, State]> String [FieldError]!, limit: Int, window_ns: Int, reply: String, at: SourceLocation{#caller}) -> App {
         endpoint: AppRemote{path: path.copy(), answer: answer, limit: app_remote_limit(limit, window_ns), reply: reply.copy(), kept: Shared{[String:AppKeptReply]{}}}
         app_traced(self, path, app_endpoint_method(path))
         app_service_add(self, AppService{path: path.copy(), at: at.copy(), remote: Val(endpoint), signed_in: false, hook: None, mounted: None, upload: None})
@@ -528,7 +528,7 @@ App: struct {
     // An `#App.SignedIn` method of `app.mount(service)` answers POST `path`
     // (sema lowers each here) as `__remote_public` does, for a signed-in
     // caller only (`app_signed_in_response`).
-    __remote_signed_in: fn(self, path: String, answer: ^^fn(RemoteArgs) -[Net, FS.Read]> String [FieldError]!, limit: Int, window_ns: Int, at: SourceLocation{#caller}) -> App {
+    __remote_signed_in: fn(self, path: String, answer: ^^fn(RemoteArgs) -[Net, FS.Read, State]> String [FieldError]!, limit: Int, window_ns: Int, at: SourceLocation{#caller}) -> App {
         endpoint: AppRemote{path: path.copy(), answer: answer, limit: app_remote_limit(limit, window_ns), reply: "", kept: Shared{[String:AppKeptReply]{}}}
         app_traced(self, path, app_endpoint_method(path))
         app_service_add(self, AppService{path: path.copy(), at: at.copy(), remote: Val(endpoint), signed_in: true, hook: None, mounted: None, upload: None})
@@ -546,7 +546,7 @@ App: struct {
     // steps of its files (the app module's `FileJob`). `service` keys the app
     // graph's `.api` row, whose `max_upload` bounds the body; `limit` and
     // `window_ns` are the marker's `limit:` and `per:` (`AppRemote`).
-    __remote_upload: fn(self, path: String, service: String, upload_at: Int, signed_in: Bool, check: ^^fn(RemoteArgs) -[Net, FS.Read]> String [FieldError]!, files: ^^fn(calls.FileJob) -[Net, FS.Read]> builtin.FileDone [FieldError]!, answer: ^^fn(RemoteArgs) -[Net, FS.Read]> String [FieldError]!, limit: Int, window_ns: Int, at: SourceLocation{#caller}) -> App {
+    __remote_upload: fn(self, path: String, service: String, upload_at: Int, signed_in: Bool, check: ^^fn(RemoteArgs) -[Net, FS.Read, State]> String [FieldError]!, files: ^^fn(calls.FileJob) -[Net, FS.Read]> builtin.FileDone [FieldError]!, answer: ^^fn(RemoteArgs) -[Net, FS.Read, State]> String [FieldError]!, limit: Int, window_ns: Int, at: SourceLocation{#caller}) -> App {
         endpoint: AppRemote{path: path.copy(), answer: answer, limit: app_remote_limit(limit, window_ns), reply: "", kept: Shared{[String:AppKeptReply]{}}}
         upload: AppUpload{service: service.copy(), at: upload_at, signed_in: signed_in, check: check, files: files}
         app_traced(self, path, app_endpoint_method(path))
@@ -1084,7 +1084,7 @@ app: fn() -> App {
 // point: each run is the request itself, continued. The name is plural
 // because no local may reuse a module binding's name, and this file's
 // handlers each name their parameter `request`.
-requests: core.event.decision_point<HTTPRequest, HTTPResponse>(HookPolicy.FirstCancelElseTransform)
+requests: core.events.decision_point<HTTPRequest, HTTPResponse>(HookPolicy.FirstCancelElseTransform)
 
 /// Scopes a request decision `handler` to requests whose path is `prefix` or a child segment of it.
 ///
@@ -1140,7 +1140,7 @@ priv app_request_answer: fn(next: HTTPHandler, asked: ^^HTTPRequest) -[Net, FS.R
 /// Decodes typed `Settings` from environment variables prefixed with `prefix`, builds the app, and serves it.
 ///
 /// ```jet
-/// run_app: fn(build: fn(String) -> App Err!) -[Env, IO, Net, FS, Exec, Time, Rand, State]> {
+/// run_app: fn(build: fn(String) -[]> App Err!) -[Env, IO, Net, FS, Exec, Time, Rand, State]> {
 ///     serve<String>(prefix: "APP_", build: build)
 /// }
 /// _f: run_app
@@ -1155,7 +1155,7 @@ serve: fn<Settings: Decode>(*, prefix: String, build: fn(Settings) -> App Err!, 
 /// Decodes typed `Settings` from environment variables prefixed with `prefix`, builds the app, and binds it on `address`.
 ///
 /// ```jet
-/// bind_app: fn(build: fn(String) -> App Err!) -[Env, IO, Net, FS, Exec, Time, Rand, State]> HTTPServer HTTPError! {
+/// bind_app: fn(build: fn(String) -[]> App Err!) -[Env, IO, Net, FS, Exec, Time, Rand, State]> HTTPServer HTTPError! {
 ///     bind<String>("127.0.0.1:0", prefix: "APP_", build: build)!
 /// }
 /// _f: bind_app
@@ -2846,7 +2846,7 @@ priv app_mount_response: fn(table: HTTPMux, handler: AppHandler, request: HTTPRe
 // by the call's JSON array of arguments (`app_kept_reply`).
 priv AppRemote: struct {
     path: String,
-    answer: fn(RemoteArgs) -[Net, FS.Read]> String [FieldError]!,
+    answer: fn(RemoteArgs) -[Net, FS.Read, State]> String [FieldError]!,
     limit: AppRemoteLimit,
     reply: String,
     kept: Shared<[String:AppKeptReply]>,
@@ -5075,7 +5075,7 @@ priv app_webhook_test_status: fn(hook: AppWebhook, project: String, sent: String
         push_wire.push_test_serve(fcm_listener, [Int]{200, 200, 200, 200, 200}, [String]{grant, "{{}}", "{{}}", "{{}}", "{{}}"})
     }
     web_server: task {
-        push_wire.push_test_serve(web_listener, [Int]{201, 201, 201, 201}, [String]{"", "", "", ""})
+        app_push_test_serve_web(web_listener, [Int]{201, 201, 201, 201})
     }
     app_push_test_job_run("job-retried", [Int]{7, 8, 9})
     app_push_test_job_run("job-retried", [Int]{8, 9, 7})
@@ -5107,6 +5107,54 @@ priv app_push_test_job_run: fn(key: String, order: [Int]) -[Net, Time, Rand, Env
         calls.App.__notify(auth.AccountID.from_string(to), "Due today", "Task {id}", "/tasks/{id}")
     }
     _: calls.transactions.end(call, false)
+}
+
+// A fake Web Push receiver: reads each request's HTTP head and sealed binary
+// body, answers with `statuses[i]`, and returns the UTF-8 request headers.
+priv app_push_test_serve_web: fn(listener: TCPListener, statuses: [Int]) -[Net, Time.Wait]> [String] {
+    deadline: Duration{ns: 10000000000}
+    ^seen: [String]{}
+    loop status in statuses {
+        ^stream: core.net.tcp_accept(listener) !! panic("accept: {err:Debug}")
+        ^input: [U8]{}
+        ^buffer: [U8]{}
+        ^head: -1
+        ^length: 0
+        loop head < 0 || input.len() < head + length {
+            buffer.clear()
+            ^read: 0
+            #Deadline(deadline) { read = stream.read_into(^buffer, 8192) !! panic("read: {err:Debug}") }
+            if read == 0 { panic("the client closed before its request ended") }
+            input.extend(buffer.copy())
+            if head < 0 {
+                loop at in 0..<input.len() - 3 {
+                    if input[at] == (U8{13}) && input[at + 1] == (U8{10}) && input[at + 2] == (U8{13}) && input[at + 3] == (U8{10}) {
+                        head = at + 4
+                        break
+                    }
+                }
+                if head >= 0 {
+                    head_str: String.from_bytes(input.slice(0, head)) !! panic("request head is not UTF-8: {err:Debug}")
+                    loop line in head_str.split("\r\n") {
+                        if !line.to_lower().starts_with("content-length:") { skip }
+                        ^n: 0
+                        loop byte in line.bytes() {
+                            if byte >= (U8{48}) && byte <= (U8{57}) { n = n * 10 + Int{byte} - 48 }
+                        }
+                        length = n
+                        break
+                    }
+                }
+            }
+        }
+        seen.push(String.from_bytes(input.slice(0, head)) !! panic("request head is not UTF-8: {err:Debug}"))
+        reply: "HTTP/1.1 {status} X\r\ncontent-type: application/json\r\ncontent-length: 0\r\nconnection: close\r\n\r\n".bytes()
+        ^sent: 0
+        loop sent < reply.len() {
+            #Deadline(deadline) { sent += stream.write_some(reply.slice(sent, reply.len())) !! panic("write: {err:Debug}") }
+        }
+    }
+    seen
 }
 
 // The text of `seen` between the first `start` and the `end` after it.

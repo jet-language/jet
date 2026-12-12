@@ -388,9 +388,13 @@ sema_ownership_crossing_type_inner: fn(type_delta: [InternerDelta], ty: TypeID, 
             if view_apply {
                 return Val(sema_ownership_crossing_new_problem(SemaSendProblemKind.ViewBorrow))
             }
-            // A Plugin's instance, active call and owner count are words its
-            // thread updates unlocked, so a second thread would race them.
-            if sema_ownership_crossing_intrinsic_apply(^walk.type_delta, ty, leaf, environment, program, true) && (leaf == "Cell" || leaf == "Plugin") {
+            // A local Cell is thread-confined Shared, and a Plugin's instance,
+            // active call and owner count are words its thread updates
+            // unlocked, so a second thread would race them.
+            if sema_shared_access_is_cell_type(program.registration_graph.interner, walk.type_delta, ty) && sema_ownership_crossing_intrinsic_apply(^walk.type_delta, ty, leaf, environment, program, true) {
+                return Val(sema_ownership_crossing_new_problem(SemaSendProblemKind.ThreadConfined{name: leaf}))
+            }
+            if sema_ownership_crossing_intrinsic_apply(^walk.type_delta, ty, leaf, environment, program, true) && leaf == "Plugin" {
                 return Val(sema_ownership_crossing_new_problem(SemaSendProblemKind.ThreadConfined{name: leaf}))
             }
             // A weak link counts the same lock-backed cell a Shared cell does
@@ -601,9 +605,15 @@ sema_ownership_crossing_describe: fn(problem: SemaSendabilityProblem) -> String 
     }
 }
 
-sema_ownership_crossing_local_cell: fn(problem: SemaSendabilityProblem) -> Bool {
+sema_ownership_crossing_local_cell: fn(type_table: Interner, type_delta: [InternerDelta], ty: TypeID, problem: SemaSendabilityProblem) -> Bool {
     if problem.kind == {
-        .ThreadConfined(name) -> name == "Cell"
+        .ThreadConfined(name) -> {
+            if sema_ownership_crossing_plugin(problem) { return false }
+            if sema_shared_access_is_cell_type(type_table, type_delta, sema_expr_unwrap_tag(type_table, type_delta, ty)) { return true }
+            ^scratch: type_delta.copy()
+            probe: types_intern_syntax(type_table, ^scratch, Type.Apply{name: name.copy(), args: [Type]{Type.Int}})
+            sema_shared_access_is_cell_type(type_table, scratch, probe)
+        }
         .ClosureNeedsTake | .ClosureCaptures | .CallableValue | .TraitValue(_) | .DeclaredLocal(_) | .LocalReactive(_) | .ViewBorrow | .SharedMutation | .UnknownType(_) -> false
     }
 }
@@ -672,7 +682,7 @@ sema_ownership_crossing_diagnostic: fn(type_table: Interner, type_delta: [Intern
         crossing == SemaSendCrossing.SharedStorage -> "shared storage can be accessed from multiple threads, so its contents must be safe to share"
         else -> "{description}; tasks and channels move owned values between threads"
     }
-    local_cell: sema_ownership_crossing_local_cell(problem)
+    local_cell: sema_ownership_crossing_local_cell(type_table, type_delta, ty, problem)
     fix: if {
         local_reactive && crossing == SemaSendCrossing.TaskCapture -> "remove `#Local`, or send owned values through a channel"
         local_reactive && crossing == SemaSendCrossing.ChannelSend -> "remove `#Local`, or send an owned copy of the value"
@@ -744,7 +754,7 @@ sema_ownership_foreign_callback_diagnostic: fn(type_table: Interner, type_delta:
         else -> "{value_text} can't be captured by a foreign C callback because `{type_name_value}` isn't sendable"
     }
     why: if local_reactive { description } else { "foreign C callbacks are retained by C and invoked on a thread C chooses, so their captured state must be owned and thread-safe" }
-    local_cell: sema_ownership_crossing_local_cell(problem)
+    local_cell: sema_ownership_crossing_local_cell(type_table, type_delta, ty, problem)
     fix: if {
         local_reactive -> "remove `#Local`, or keep the callback on its creating thread"
         local_cell -> "capture only owned sendable values in the foreign callback, or use `Shared<T>` for synchronized state"

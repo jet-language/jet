@@ -5391,7 +5391,84 @@ sema_effect_is_compiler_intrinsic: fn(kind: NodeKind) -> Bool {
     }
 }
 
-sema_effect_merge_lambda: fn(nodes: ^[SemaEffectNode], node_index: Int, lambda: BodyLambda) {
+// Resolves `value` to a lambda written in this body: the lambda itself, a
+// borrow of one, or a `:` local bound to one.
+priv sema_effect_written_lambda_body: fn(tree: BodyTree, value: Int) -> BodyLambda? {
+    node: body_node(tree, value)
+    if node.kind == .Lambda(lambda) { return Val(lambda) }
+    if node.kind == .Borrow(place, _) { return sema_effect_written_lambda_body(tree, place) }
+    if node.kind == .Local(local) {
+        if local.mutable || local.symbol_id == None { return None }
+        loop statement in tree.stmts {
+            if statement == .Let(bound, _, init, _) {
+                if bound.symbol_id != local.symbol_id { skip }
+                return sema_effect_written_lambda_body(tree, init)
+            }
+        }
+    }
+    None
+}
+
+// Finds an indirect call at `span` in `tree` whose callee is a lambda written
+// in the same body (such as a block-wrap thunk calling its inner value block).
+priv sema_effect_local_lambda_call_body_at: fn(tree: BodyTree, span: Span) -> BodyLambda? {
+    loop node in tree.nodes {
+        if node.span.start != span.start || node.span.end != span.end { skip }
+        if node.kind == .IndirectCall(callee, _, _, _) {
+            if sema_effect_written_lambda_body(tree, callee) == .Val(target) {
+                return Val(target)
+            }
+        }
+    }
+    None
+}
+
+// Whether `lambda`'s `maximal` bit comes from a genuine opaque callee (foreign
+// opaque call, unbounded function value, or unbounded trait object) rather than
+// an inline immediately-invoked lambda synthesized for a marked value block.
+priv sema_effect_lambda_is_truly_maximal_inner: fn(facts: SemaEffectCallIndex, module_facts: [SemaCallSiteFact], caller: SemaEffectCaller, tree: BodyTree, lambda: BodyLambda, seen_slots: ^[Int]) -> Bool {
+    if !lambda.effects.maximal { return false }
+    lambda_caller: sema_effect_caller_slot(facts, caller.module_index, "lambda@{lambda.source_span.start}")
+    if lambda_caller.slot < 0 { return true }
+    if seen_slots.contains(lambda_caller.slot) { return false }
+    seen_slots.push(lambda_caller.slot)
+    calls: facts.modules[lambda_caller.module_index]
+    loop at in sema_effect_caller_from(calls, lambda_caller.slot)..<calls.caller_ends[lambda_caller.slot] {
+        fact: module_facts[calls.positions[at]]
+        if fact.detail == .Val(detail) && detail.foreign_effect_root != None {
+            if detail.foreign_opaque { return true }
+            skip
+        }
+        if fact.callee != None { skip }
+        if fact.facts.local_lambda == .Val(called) {
+            if !called.maximal { skip }
+            if sema_effect_local_lambda_call_body_at(tree, fact.span) == .Val(target) {
+                if sema_effect_lambda_is_truly_maximal_inner(facts, module_facts, caller, tree, target, ^seen_slots) {
+                    return true
+                }
+                skip
+            }
+            return true
+        }
+        if fact.facts.effect_bound != None { skip }
+        if sema_effect_local_lambda_call_body_at(tree, fact.span) == .Val(target) {
+            if sema_effect_lambda_is_truly_maximal_inner(facts, module_facts, caller, tree, target, ^seen_slots) {
+                return true
+            }
+            skip
+        }
+        return true
+    }
+    false
+}
+
+priv sema_effect_lambda_is_truly_maximal: fn(facts: SemaEffectCallIndex, module_facts: [SemaCallSiteFact], caller: SemaEffectCaller, tree: BodyTree, lambda: BodyLambda) -> Bool {
+    if !lambda.effects.maximal { return false }
+    ^seen_slots: [Int]{}
+    sema_effect_lambda_is_truly_maximal_inner(facts, module_facts, caller, tree, lambda, ^seen_slots)
+}
+
+sema_effect_merge_lambda: fn(nodes: ^[SemaEffectNode], node_index: Int, facts: SemaEffectCallIndex, module_facts: [SemaCallSiteFact], caller: SemaEffectCaller, tree: BodyTree, lambda: BodyLambda) {
     loop effect_name in lambda.effects.direct {
         ^span: lambda.source_span
         loop entry in lambda.effects.direct_spans {
@@ -5400,7 +5477,7 @@ sema_effect_merge_lambda: fn(nodes: ^[SemaEffectNode], node_index: Int, lambda: 
         sema_effect_node_add_direct(^nodes, node_index, effect_name, span)
     }
     loop edge in lambda.effects.call_edges { sema_effect_node_add_edge(^nodes, node_index, edge) }
-    if lambda.effects.maximal {
+    if lambda.effects.maximal && sema_effect_lambda_is_truly_maximal(facts, module_facts, caller, tree, lambda) {
         nodes[node_index].maximal = true
         nodes[node_index].maximal_span = Val(lambda.source_span)
     }
@@ -5420,19 +5497,7 @@ sema_effect_local_lambda_call: fn(tree: BodyTree, kind: NodeKind) -> Bool {
 // arguments reads its callee through a generated `:` binder local, which is
 // followed the same way.
 sema_effect_written_lambda: fn(tree: BodyTree, value: Int) -> Bool {
-    node: body_node(tree, value)
-    if node.kind == .Lambda(_) { return true }
-    if node.kind == .Borrow(place, _) { return sema_effect_written_lambda(tree, place) }
-    if node.kind == .Local(local) {
-        if local.mutable || local.symbol_id == None { return false }
-        loop statement in tree.stmts {
-            if statement == .Let(bound, _, init, _) {
-                if bound.symbol_id != local.symbol_id { skip }
-                return sema_effect_written_lambda(tree, init)
-            }
-        }
-    }
-    false
+    sema_effect_written_lambda_body(tree, value) != None
 }
 
 sema_effect_record_call_decl_instantiation: fn(type_table: Interner, type_delta: [InternerDelta], nodes: ^[SemaEffectNode], facts: SemaEffectCallIndex, node_index: Int, callee: DeclID, type_args: [TypeID], span: Span) {
@@ -6043,7 +6108,7 @@ sema_effect_walk_isolated_lambda: fn(type_table: Interner, type_delta: ^[Interne
     }
     nodes.push(lambda_node)
     lambda_index: nodes.len() - 1
-    sema_effect_merge_lambda(^nodes, lambda_index, lambda)
+    sema_effect_merge_lambda(^nodes, lambda_index, facts, module_facts, caller, tree, lambda)
     ^ignored: [Diagnostic]{}
     sema_effect_walk_lambda_children(type_table, ^type_delta, SemaEffectWalk.LambdaBody{node_index: lambda_index, isolated: true}, ^nodes, facts, module_facts, ^ignored, caller, tree, lambda)
     if charge_pass_through {
@@ -6934,11 +6999,153 @@ priv SemaEffectTraitBoxParam: struct {
     target_ty: TypeID,
 }
 
+priv SemaEffectViewTraitDispatch: struct {
+    param: String,
+    method_row: Int,
+    type_args: [TypeID],
+    arg_types: [TypeID],
+}
+
 priv sema_effect_trait_box_params_has: fn(items: [SemaEffectTraitBoxParam], param: String) -> Bool {
     loop item in items {
         if item.param == param { return true }
     }
     false
+}
+
+priv sema_effect_view_trait_dispatches_has: fn(items: [SemaEffectViewTraitDispatch], param: String, method_row: Int, type_args: [TypeID], arg_types: [TypeID]) -> Bool {
+    loop item in items {
+        if item.param != param || item.method_row != method_row || item.type_args.len() != type_args.len() || item.arg_types.len() != arg_types.len() { skip }
+        ^same: true
+        loop i in 0..<type_args.len() {
+            if item.type_args[i] != type_args[i] {
+                same = false
+                break
+            }
+        }
+        if !same { skip }
+        loop i in 0..<arg_types.len() {
+            if item.arg_types[i] != arg_types[i] {
+                same = false
+                break
+            }
+        }
+        if same { return true }
+    }
+    false
+}
+
+priv sema_effect_bind_param_from_arg: fn(type_table: Interner, type_delta: [InternerDelta], pattern: TypeID, actual: TypeID, target_param: String) -> TypeID {
+    if type_is_none(pattern) || type_is_none(actual) { return type_none() }
+    ^p: pattern
+    ^a: actual
+    if types_view(type_table, type_delta, p) == .Tagged(_, inner) { p = inner }
+    if types_view(type_table, type_delta, a) == .Tagged(_, inner) { a = inner }
+    if types_view(type_table, type_delta, p) == {
+        .Named(name) -> {
+            if name == target_param { return a }
+            return type_none()
+        }
+        .Option(p_inner) -> {
+            if types_view(type_table, type_delta, a) == .Option(a_inner) {
+                return sema_effect_bind_param_from_arg(type_table, type_delta, p_inner, a_inner, target_param)
+            }
+            return type_none()
+        }
+        .List(p_inner) -> {
+            if types_view(type_table, type_delta, a) == .List(a_inner) {
+                return sema_effect_bind_param_from_arg(type_table, type_delta, p_inner, a_inner, target_param)
+            }
+            return type_none()
+        }
+        .FixedList(p_inner, _) -> {
+            if types_view(type_table, type_delta, a) == .FixedList(a_inner, _) {
+                return sema_effect_bind_param_from_arg(type_table, type_delta, p_inner, a_inner, target_param)
+            }
+            return type_none()
+        }
+        .Shared(p_inner) -> {
+            if types_view(type_table, type_delta, a) == .Shared(a_inner) {
+                return sema_effect_bind_param_from_arg(type_table, type_delta, p_inner, a_inner, target_param)
+            }
+            return type_none()
+        }
+        .Result(p_ok, p_err) -> {
+            if types_view(type_table, type_delta, a) == .Result(a_ok, a_err) {
+                found_ok: sema_effect_bind_param_from_arg(type_table, type_delta, p_ok, a_ok, target_param)
+                if !type_is_none(found_ok) { return found_ok }
+                return sema_effect_bind_param_from_arg(type_table, type_delta, p_err, a_err, target_param)
+            }
+            return type_none()
+        }
+        .Apply(p_name, p_args) -> {
+            if types_view(type_table, type_delta, a) == .Apply(a_name, a_args) && p_name == a_name && p_args.len() == a_args.len() {
+                loop i in 0..<p_args.len() {
+                    found: sema_effect_bind_param_from_arg(type_table, type_delta, p_args[i], a_args[i], target_param)
+                    if !type_is_none(found) { return found }
+                }
+            }
+            return type_none()
+        }
+        .Tuple(p_fields) -> {
+            if types_view(type_table, type_delta, a) == .Tuple(a_fields) && p_fields.len() == a_fields.len() {
+                loop i in 0..<p_fields.len() {
+                    found: sema_effect_bind_param_from_arg(type_table, type_delta, p_fields[i].ty, a_fields[i].ty, target_param)
+                    if !type_is_none(found) { return found }
+                }
+            }
+            return type_none()
+        }
+        .Int | .Float | .Bool | .String | .Char | .Map(_, _, _) | .Fn(_, _, _, _, _, _) | .TraitObject(_) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) | .Never -> return type_none()
+    }
+}
+
+priv sema_effect_resolved_insts_has: fn(items: [SemaEffectInstantiation], callee_node: Int, owner_args: [TypeID], type_args: [TypeID], span: Span) -> Bool {
+    loop item in items {
+        if item.callee_node != callee_node || item.span != span || item.owner_args.len() != owner_args.len() || item.type_args.len() != type_args.len() { skip }
+        ^same: true
+        loop i in 0..<owner_args.len() {
+            if item.owner_args[i] != owner_args[i] {
+                same = false
+                break
+            }
+        }
+        if !same { skip }
+        loop i in 0..<type_args.len() {
+            if item.type_args[i] != type_args[i] {
+                same = false
+                break
+            }
+        }
+        if same { return true }
+    }
+    false
+}
+
+priv sema_effect_inst_subst_type: fn(type_table: Interner, type_delta: ^[InternerDelta], callee: SemaEffectNode, inst: SemaEffectInstantiation, ty: TypeID) -> TypeID {
+    if type_is_none(ty) { return ty }
+    ^params: [String]{}
+    ^args: [TypeID]{}
+    if callee.owner_params.len() == 0 && inst.owner_args.len() == 1 {
+        params.push("Self")
+        args.push(inst.owner_args[0])
+    } else if callee.owner_params.len() == inst.owner_args.len() {
+        loop (pos, name) in callee.owner_params {
+            params.push(name.copy())
+            args.push(inst.owner_args[pos])
+        }
+    }
+    ^own: 0
+    loop name in callee.type_params {
+        if callee.owner_params.contains(name) { skip }
+        if own < inst.type_args.len() {
+            params.push(name.copy())
+            args.push(inst.type_args[own])
+        }
+        own += 1
+    }
+    if params.len() == 0 { return ty }
+    sema_inference_substitute_type(type_table, ^type_delta, ty, params, args)
 }
 
 // Collects every generic type parameter of `node` (`type_params`, `owner_params`,
@@ -7079,12 +7286,14 @@ priv sema_effect_lambda_capture_view_diagnostic: fn(type_table: Interner, type_d
 
 // Refuses `KeyPath.set` / `KeyPath.modify` calls targeting any type that
 // directly or transitively carries `#Check` predicates (including through
-// generic forwarding functions and compound generic roots), refuses mutating
-// builtin/closure/handle methods on fields referenced by an enclosing `#Check`
-// rule, refuses any `TraitBox` node whose boxed concrete value (directly or
-// via generic instantiation) transitively holds a borrowed view, and refuses
-// instantiations of generic functions whose escaping lambdas capture a type
-// parameter instantiated with a direct or transitive view-holding concrete type.
+// generic forwarding functions, generic trait dispatches, and compound generic
+// roots), refuses mutating builtin/closure/handle methods on fields referenced
+// by an enclosing `#Check` rule, refuses any `TraitBox` node whose boxed
+// concrete value (directly or via generic instantiation / trait dispatch)
+// transitively holds a borrowed view, and refuses instantiations of generic
+// functions (including through trait-bound dispatch) whose escaping lambdas
+// capture a type parameter instantiated with a direct or transitive
+// view-holding concrete type.
 sema_effect_check_key_path_writes_and_trait_boxes: fn(type_table: Interner, type_delta: ^[InternerDelta], modules: [SemaGraphModuleResult], registration_modules: [SemaRegistrationModule], inputs: [SemaEffectModuleInput], nodes: [SemaEffectNode], calls: SemaEffectCallIndex, diagnostics: ^[Diagnostic]) {
     ^any_check_rules: false
     loop reg_mod in registration_modules {
@@ -7099,6 +7308,9 @@ sema_effect_check_key_path_writes_and_trait_boxes: fn(type_table: Interner, type
     ^any_generic_trait_box: false
     ^lambda_capture_params: [[String]]{[loop _ in nodes { [String]{} }]}
     ^any_generic_lambda_capture: false
+    ^trait_dispatches: [[SemaEffectViewTraitDispatch]]{[loop _ in nodes { [SemaEffectViewTraitDispatch]{} }]}
+    ^fn_param_types: [[TypeID]]{[loop _ in nodes { [TypeID]{} }]}
+    ^any_trait_dispatch: false
     loop input_index in 0..<inputs.len() {
         graph_module: inputs[input_index].module_index
         if module_is_core(modules[graph_module].module_identity) { skip }
@@ -7106,23 +7318,50 @@ sema_effect_check_key_path_writes_and_trait_boxes: fn(type_table: Interner, type
         loop function in modules[graph_module].functions {
             if function.synthetic { skip }
             fn_node: sema_effect_node_index(calls.node_by_key, function.key) ?? -1
+            if fn_node >= 0 && fn_param_types[fn_node].is_empty() {
+                ^ptys: [TypeID]{}
+                loop param in function.params {
+                    if param.name == "self" { skip }
+                    ptys.push(param.ty)
+                }
+                fn_param_types[fn_node] = ptys.move()
+            }
             loop node in function.tree.nodes {
-                if node.kind == .MethodCall(receiver, method, _, _) {
-                    if !any_check_rules || (method.name != "set" && method.name != "modify") { skip }
+                if node.kind == .MethodCall(receiver, method, type_args, call_args) {
                     ^recv_ty: body_type(type_table, function.tree, receiver)
                     if !type_is_none(recv_ty) && types_view(type_table, type_delta, recv_ty) == .Tagged(_, inner) { recv_ty = inner }
-                    if !type_is_none(recv_ty) && types_view(type_table, type_delta, recv_ty) == .Apply(kp_name, kp_args) && kp_args.len() == 2 && (sema_key_path_name(kp_name) || kp_name == "KeyPath") {
-                        root_ty: kp_args[0]
-                        ^seen: [U32:Bool]{}
-                        if sema_effect_type_check_rule(type_table, ^type_delta, modules, registration_modules, graph_module, calls.symbols, root_ty, ^seen) == .Val(rule) {
-                            batch.push(sema_key_path_check_write_diagnostic(rule, node.span))
-                        } else if fn_node >= 0 {
-                            ^kp_params: [String]{}
-                            if sema_effect_collect_node_type_params(type_table, type_delta, nodes[fn_node], root_ty, ^kp_params) {
-                                loop param_name in kp_params {
-                                    if !mutating_params[fn_node].contains(param_name) {
-                                        mutating_params[fn_node].push(param_name.copy())
-                                        any_generic_kp = true
+                    if fn_node >= 0 && method.trait_owner == .Val(trait_owner) && !type_is_none(recv_ty) {
+                        if types_view(type_table, type_delta, recv_ty) == .Named(param) {
+                            trait_key: symbol_key(calls.symbols, function.tree.symbols, trait_owner)
+                            trait_leaf: symbol_key_leaf(trait_key)
+                            if nodes[fn_node].type_params.contains(param) || nodes[fn_node].owner_params.contains(param) || param == "Self" || param == trait_leaf {
+                                dispatch_param: if nodes[fn_node].type_params.contains(param) || nodes[fn_node].owner_params.contains(param) { "{param}" } else { "Self" }
+                                method_row: sema_effect_method_row(calls.impls, trait_key, method.name)
+                                if method_row >= 0 {
+                                    copied_targs: [loop ta in type_args { ta }]
+                                    copied_arg_types: [loop ca in call_args { body_type(type_table, function.tree, ca.value) }]
+                                    if !sema_effect_view_trait_dispatches_has(trait_dispatches[fn_node], dispatch_param, method_row, copied_targs, copied_arg_types) {
+                                        trait_dispatches[fn_node].push(SemaEffectViewTraitDispatch{param: dispatch_param.move(), method_row: method_row, type_args: copied_targs.move(), arg_types: copied_arg_types.move()})
+                                        any_trait_dispatch = true
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    if any_check_rules && (method.name == "set" || method.name == "modify") {
+                        if !type_is_none(recv_ty) && types_view(type_table, type_delta, recv_ty) == .Apply(kp_name, kp_args) && kp_args.len() == 2 && (sema_key_path_name(kp_name) || kp_name == "KeyPath") {
+                            root_ty: kp_args[0]
+                            ^seen: [U32:Bool]{}
+                            if sema_effect_type_check_rule(type_table, ^type_delta, modules, registration_modules, graph_module, calls.symbols, root_ty, ^seen) == .Val(rule) {
+                                batch.push(sema_key_path_check_write_diagnostic(rule, node.span))
+                            } else if fn_node >= 0 {
+                                ^kp_params: [String]{}
+                                if sema_effect_collect_node_type_params(type_table, type_delta, nodes[fn_node], root_ty, ^kp_params) {
+                                    loop param_name in kp_params {
+                                        if !mutating_params[fn_node].contains(param_name) {
+                                            mutating_params[fn_node].push(param_name.copy())
+                                            any_generic_kp = true
+                                        }
                                     }
                                 }
                             }
@@ -7202,14 +7441,117 @@ sema_effect_check_key_path_writes_and_trait_boxes: fn(type_table: Interner, type
             sema_effect_publish_diagnostics(^diagnostics, inputs[input_index].source_segments, batch)
         }
     }
+    if !((any_generic_kp && any_check_rules) || any_generic_trait_box || any_generic_lambda_capture) {
+        return
+    }
+    // Seed any transitive `param_dispatches` already recorded on nodes (e.g. from
+    // Core helpers) alongside the body-scanned trait dispatches above.
+    loop node_idx in 0..<nodes.len() {
+        if nodes[node_idx].rare == .Val(rare) && rare.param_dispatches.len() > 0 {
+            loop pd in rare.param_dispatches {
+                if pd.method_row < 0 { skip }
+                empty_targs: [TypeID]{}
+                empty_args: [TypeID]{}
+                if !sema_effect_view_trait_dispatches_has(trait_dispatches[node_idx], pd.param, pd.method_row, empty_targs, empty_args) {
+                    trait_dispatches[node_idx].push(SemaEffectViewTraitDispatch{param: pd.param.copy(), method_row: pd.method_row, type_args: empty_targs, arg_types: empty_args})
+                    any_trait_dispatch = true
+                }
+            }
+        }
+    }
+    // Resolve generic trait dispatches into concrete / partially-instantiated
+    // call edges so `KeyPath`, `TraitBox`, and escaping-lambda checks propagate
+    // through trait-bound generic calls (`fn<R: ToReader>(r: ^^R)`), generic
+    // trait methods, and default trait methods.
+    ^resolved_insts: [[SemaEffectInstantiation]]{[loop i in 0..<nodes.len() {
+        [loop inst in nodes[i].instantiations {
+            callee_idx: if inst.callee_node >= 0 { inst.callee_node } else { sema_effect_node_index(calls.node_by_key, inst.callee) ?? -1 }
+            SemaEffectInstantiation{callee: inst.callee.copy(), callee_node: callee_idx, owner_args: inst.owner_args.copy(), type_args: inst.type_args.copy(), label: inst.label.copy(), span: inst.span}
+        }]
+    }]}
+    if any_trait_dispatch {
+        ^disp_changed: true
+        ^disp_round: 0
+        loop disp_changed && disp_round < 32 {
+            disp_changed = false
+            disp_round += 1
+            loop caller_idx in 0..<nodes.len() {
+                if module_is_core(nodes[caller_idx].module_identity) { skip }
+                inst_count: resolved_insts[caller_idx].len()
+                loop inst_pos in 0..<inst_count {
+                    inst: resolved_insts[caller_idx][inst_pos].copy()
+                    callee_idx: inst.callee_node
+                    if callee_idx < 0 || trait_dispatches[callee_idx].len() == 0 { skip }
+                    callee_disps: trait_dispatches[callee_idx].copy()
+                    loop disp in callee_disps {
+                        ^bound: sema_effect_param_binding(nodes[callee_idx], inst, disp.param)
+                        if type_is_none(bound) { skip }
+                        if types_view(type_table, type_delta, bound) == .Tagged(_, inner) { bound = inner }
+                        if types_view(type_table, type_delta, bound) == .TraitObject(_) { skip }
+                        ^sub_targs: [loop ta in disp.type_args { sema_effect_inst_subst_type(type_table, ^type_delta, nodes[callee_idx], inst, ta) }]
+                        sub_args: [loop aty in disp.arg_types { sema_effect_inst_subst_type(type_table, ^type_delta, nodes[callee_idx], inst, aty) }]
+                        if types_view(type_table, type_delta, bound) == .Named(caller_param) && (nodes[caller_idx].type_params.contains(caller_param) || nodes[caller_idx].owner_params.contains(caller_param) || caller_param == "Self") {
+                            if !sema_effect_view_trait_dispatches_has(trait_dispatches[caller_idx], caller_param, disp.method_row, sub_targs, sub_args) {
+                                trait_dispatches[caller_idx].push(SemaEffectViewTraitDispatch{param: caller_param.copy(), method_row: disp.method_row, type_args: sub_targs.move(), arg_types: sub_args.move()})
+                                disp_changed = true
+                            }
+                            skip
+                        }
+                        owner: symbol_key_leaf(type_written_head(types_syntax(type_table, type_delta, bound)))
+                        ^resolved_impl: String?{None}
+                        if name_find(calls.impls.names, owner) == .Val(owner_id) {
+                            resolved_impl = sema_effect_trait_impl_of(calls.impls, disp.method_row, name_index(owner_id))
+                        }
+                        if resolved_impl == None && disp.method_row >= 0 {
+                            resolved_impl = calls.impls.default_methods.get(disp.method_row)
+                        }
+                        impl_key: resolved_impl ?? skip
+                        impl_idx: sema_effect_node_index(calls.node_by_key, impl_key) ?? skip
+                        if nodes[impl_idx].type_params.len() > 0 && sub_targs.len() < nodes[impl_idx].type_params.len() && sub_args.len() > 0 && fn_param_types[impl_idx].len() > 0 {
+                            pair_count: if sub_args.len() < fn_param_types[impl_idx].len() { sub_args.len() } else { fn_param_types[impl_idx].len() }
+                            ^inferred: [TypeID]{}
+                            loop tp_pos in 0..<nodes[impl_idx].type_params.len() {
+                                if tp_pos < sub_targs.len() && !type_is_none(sub_targs[tp_pos]) {
+                                    inferred.push(sub_targs[tp_pos])
+                                    skip
+                                }
+                                ^found: type_none()
+                                loop ai in 0..<pair_count {
+                                    matched: sema_effect_bind_param_from_arg(type_table, type_delta, fn_param_types[impl_idx][ai], sub_args[ai], nodes[impl_idx].type_params[tp_pos])
+                                    if !type_is_none(matched) {
+                                        found = matched
+                                        break
+                                    }
+                                }
+                                inferred.push(found)
+                            }
+                            sub_targs = inferred.move()
+                        }
+                        ^impl_owner_args: [TypeID]{}
+                        if nodes[impl_idx].owner_params.len() > 0 {
+                            if types_view(type_table, type_delta, bound) == .Apply(_, bargs) {
+                                impl_owner_args = [loop ba in bargs { ba }]
+                            }
+                        } else {
+                            impl_owner_args.push(bound)
+                        }
+                        if !sema_effect_resolved_insts_has(resolved_insts[caller_idx], impl_idx, impl_owner_args, sub_targs, inst.span) {
+                            resolved_insts[caller_idx].push(SemaEffectInstantiation{callee: impl_key.copy(), callee_node: impl_idx, owner_args: impl_owner_args.move(), type_args: sub_targs.move(), label: inst.label.copy(), span: inst.span})
+                            disp_changed = true
+                        }
+                    }
+                }
+            }
+        }
+    }
     if any_generic_kp && any_check_rules {
         ^changed: true
         loop changed {
             changed = false
             loop caller_idx in 0..<nodes.len() {
                 if module_is_core(nodes[caller_idx].module_identity) { skip }
-                loop inst in nodes[caller_idx].instantiations {
-                    callee_idx: if inst.callee_node >= 0 { inst.callee_node } else { sema_effect_node_index(calls.node_by_key, inst.callee) ?? -1 }
+                loop inst in resolved_insts[caller_idx] {
+                    callee_idx: inst.callee_node
                     if callee_idx < 0 || mutating_params[callee_idx].len() == 0 { skip }
                     loop param_name in mutating_params[callee_idx] {
                         bound: sema_effect_param_binding(nodes[callee_idx], inst, param_name)
@@ -7230,9 +7572,11 @@ sema_effect_check_key_path_writes_and_trait_boxes: fn(type_table: Interner, type
         loop caller_idx in 0..<nodes.len() {
             if module_is_core(nodes[caller_idx].module_identity) { skip }
             ^inst_batch: [Diagnostic]{}
+            ^reported_spans: [Span]{}
             caller_mod: inputs[nodes[caller_idx].module_index].module_index
-            loop inst in nodes[caller_idx].instantiations {
-                callee_idx: if inst.callee_node >= 0 { inst.callee_node } else { sema_effect_node_index(calls.node_by_key, inst.callee) ?? -1 }
+            loop inst in resolved_insts[caller_idx] {
+                if reported_spans.contains(inst.span) { skip }
+                callee_idx: inst.callee_node
                 if callee_idx < 0 || mutating_params[callee_idx].len() == 0 { skip }
                 loop param_name in mutating_params[callee_idx] {
                     bound: sema_effect_param_binding(nodes[callee_idx], inst, param_name)
@@ -7240,6 +7584,7 @@ sema_effect_check_key_path_writes_and_trait_boxes: fn(type_table: Interner, type
                     ^seen: [U32:Bool]{}
                     if sema_effect_type_check_rule(type_table, ^type_delta, modules, registration_modules, caller_mod, calls.symbols, bound, ^seen) == .Val(rule) {
                         inst_batch.push(sema_key_path_check_write_diagnostic(rule, inst.span))
+                        reported_spans.push(inst.span)
                         break
                     }
                 }
@@ -7255,8 +7600,8 @@ sema_effect_check_key_path_writes_and_trait_boxes: fn(type_table: Interner, type
             tb_changed = false
             loop caller_idx in 0..<nodes.len() {
                 if module_is_core(nodes[caller_idx].module_identity) { skip }
-                loop inst in nodes[caller_idx].instantiations {
-                    callee_idx: if inst.callee_node >= 0 { inst.callee_node } else { sema_effect_node_index(calls.node_by_key, inst.callee) ?? -1 }
+                loop inst in resolved_insts[caller_idx] {
+                    callee_idx: inst.callee_node
                     if callee_idx < 0 || trait_box_params[callee_idx].len() == 0 { skip }
                     loop req in trait_box_params[callee_idx] {
                         bound: sema_effect_param_binding(nodes[callee_idx], inst, req.param)
@@ -7277,9 +7622,11 @@ sema_effect_check_key_path_writes_and_trait_boxes: fn(type_table: Interner, type
         loop caller_idx in 0..<nodes.len() {
             if module_is_core(nodes[caller_idx].module_identity) { skip }
             ^tb_batch: [Diagnostic]{}
+            ^reported_spans: [Span]{}
             caller_mod: inputs[nodes[caller_idx].module_index].module_index
-            loop inst in nodes[caller_idx].instantiations {
-                callee_idx: if inst.callee_node >= 0 { inst.callee_node } else { sema_effect_node_index(calls.node_by_key, inst.callee) ?? -1 }
+            loop inst in resolved_insts[caller_idx] {
+                if reported_spans.contains(inst.span) { skip }
+                callee_idx: inst.callee_node
                 if callee_idx < 0 || trait_box_params[callee_idx].len() == 0 { skip }
                 loop req in trait_box_params[callee_idx] {
                     bound: sema_effect_param_binding(nodes[callee_idx], inst, req.param)
@@ -7288,6 +7635,7 @@ sema_effect_check_key_path_writes_and_trait_boxes: fn(type_table: Interner, type
                     ^view_seen: [U32:Bool]{}
                     if sema_effect_type_holds_view_in(type_table, ^type_delta, modules, registration_modules, caller_mod, calls.symbols, bound, ^view_seen) {
                         tb_batch.push(sema_expr_trait_box_view_diagnostic(type_table, type_delta, bound, req.target_ty, inst.span))
+                        reported_spans.push(inst.span)
                         break
                     }
                 }
@@ -7303,8 +7651,8 @@ sema_effect_check_key_path_writes_and_trait_boxes: fn(type_table: Interner, type
             lc_changed = false
             loop caller_idx in 0..<nodes.len() {
                 if module_is_core(nodes[caller_idx].module_identity) { skip }
-                loop inst in nodes[caller_idx].instantiations {
-                    callee_idx: if inst.callee_node >= 0 { inst.callee_node } else { sema_effect_node_index(calls.node_by_key, inst.callee) ?? -1 }
+                loop inst in resolved_insts[caller_idx] {
+                    callee_idx: inst.callee_node
                     if callee_idx < 0 || lambda_capture_params[callee_idx].len() == 0 { skip }
                     loop param_name in lambda_capture_params[callee_idx] {
                         bound: sema_effect_param_binding(nodes[callee_idx], inst, param_name)
@@ -7325,9 +7673,11 @@ sema_effect_check_key_path_writes_and_trait_boxes: fn(type_table: Interner, type
         loop caller_idx in 0..<nodes.len() {
             if module_is_core(nodes[caller_idx].module_identity) { skip }
             ^lc_batch: [Diagnostic]{}
+            ^reported_spans: [Span]{}
             caller_mod: inputs[nodes[caller_idx].module_index].module_index
-            loop inst in nodes[caller_idx].instantiations {
-                callee_idx: if inst.callee_node >= 0 { inst.callee_node } else { sema_effect_node_index(calls.node_by_key, inst.callee) ?? -1 }
+            loop inst in resolved_insts[caller_idx] {
+                if reported_spans.contains(inst.span) { skip }
+                callee_idx: inst.callee_node
                 if callee_idx < 0 || lambda_capture_params[callee_idx].len() == 0 { skip }
                 loop param_name in lambda_capture_params[callee_idx] {
                     bound: sema_effect_param_binding(nodes[callee_idx], inst, param_name)
@@ -7335,6 +7685,7 @@ sema_effect_check_key_path_writes_and_trait_boxes: fn(type_table: Interner, type
                     ^view_seen: [U32:Bool]{}
                     if sema_effect_type_holds_view_in(type_table, ^type_delta, modules, registration_modules, caller_mod, calls.symbols, bound, ^view_seen) {
                         lc_batch.push(sema_effect_lambda_capture_view_diagnostic(type_table, type_delta, bound, inst.span))
+                        reported_spans.push(inst.span)
                         break
                     }
                 }
@@ -8739,7 +9090,7 @@ sema_effect_walk_expr_enter: fn(type_table: Interner, type_delta: ^[InternerDelt
         }
         .Lambda(value) -> {
             sema_effect_walk_record_exact_fact(type_table, ^nodes, node_index, tree, node, facts, module_facts, ^diagnostics, caller)
-            sema_effect_merge_lambda(^nodes, node_index, value)
+            sema_effect_merge_lambda(^nodes, node_index, facts, module_facts, caller, tree, value)
             sema_effect_walk_lambda_children(type_table, ^type_delta, SemaEffectWalk.LambdaBody{node_index: node_index, isolated: false}, ^nodes, facts, module_facts, ^diagnostics, caller, tree, value)
             sema_effect_record_lambda_bound(type_table, ^type_delta, ^nodes, node_index, facts, module_facts, caller, tree, value, body_type(type_table, tree, expression), node.span, expression)
             return false
@@ -9424,10 +9775,13 @@ sema_effect_core_http_net_leaf: fn(node: SemaEffectNode) -> String? {
     }
     ^leaf: String?{None}
     loop name in node.declared {
-        if name == "Net" { return None }
-        if name == "Net.Read" || name == "Net.Add" || name == "Net.Replace" {
-            if leaf != None { return None }
-            leaf = Val(name.copy())
+        if name == {
+            "Net" -> return None
+            "Net.Read" | "Net.Add" | "Net.Replace" -> {
+                if leaf != None { return None }
+                leaf = Val(name.copy())
+            }
+            else -> {}
         }
     }
     leaf
@@ -13119,7 +13473,7 @@ sema_effect_walk_enter: fn(type_table: Interner, type_delta: ^[InternerDelta], w
                     }
                 }
                 .Lambda(value) -> {
-                    sema_effect_merge_lambda(^nodes, node_index, value)
+                    sema_effect_merge_lambda(^nodes, node_index, facts, module_facts, caller, tree, value)
                     sema_effect_record_lambda_bound(type_table, ^type_delta, ^nodes, node_index, facts, module_facts, caller, tree, value, body_type(type_table, tree, expression), node.span, expression)
                 }
                 .IntLit(_, _) | .FloatLit(_) | .BoolLit(_) | .CharLit(_) | .StrLit(_) | .Local(_) | .Unit | .Uninit | .CtLit(_) | .TraitConst(_, _, _) | .GlobalShared(_, _) | .DistinctCtor(_) | .DistinctConvert(_, _, _, _, _) | .TraitBox(_, _) | .UnitConvert(_, _, _, _, _, _, _, _) | .MathBuiltin(_, _, _) | .PreciseBuiltin(_, _, _) | .Print(_) | .Drop(_) | .Close(_) | .Move(_) | .Binary(_, _, _, _, _) | .CompareChain(_, _, _) | .Unary(_, _) | .StructLit(_) | .Field(_, _) | .Range(_, _, _) | .Tuple(_) | .EnumCtor(_, _, _) | .Try(_, _, _) | .TryWithContext(_, _, _, _, _, _) | .Borrow(_, _) | .RawAddressOf(_) | .Deref(_) | .PtrFromAddr(_, _) | .LayoutLiteral(_) | .LayoutCompare(_, _, _) | .SharedGuardValue(_) | .SharedGuardMap(_, _, _) | .SharedGuardSplit(_, _, _, _) | .SharedGuardWait(_, _, _) | .ConditionNotify(_, _) | .AllocNew(_, _) | .EnumLit(_, _, _) | .JSONLit(_, _, _) | .PoolSlot(_, _, _, _, _, _) | .Clone(_, _) | .ExplicitCopy(_) | .MaterializeView(_) | .DecodeUnder(_, _) | .BuiltinMethod(_, _, _) | .RawOf(_) | .InvariantViolation(_, _) | .DistinctRaw(_) | .Present(_) | .Absent | .Ok(_) | .Err(_) | .OptField(_, _, _) | .OptMethodCall(_, _, _, _) | .PatternMatches(_, _) | .OptionLift2(_, _, _) | .ClosureMethod(_, _, _) | .NumericMethod(_, _) | .NumericBinaryMethod(_, _, _) | .OverflowOpt(_, _, _, _, _) | .HandleMethod(_, _, _) | .CoreClosureCall(_) | .TaskGroupAll(_) | .TaskGroupRace(_) | .TaskGroupAny(_) | .SelectStart | .SelectRecv(_, _) | .SelectAfter(_, _, _) | .SelectWait(_, _) | .TypeTest(_, _) | .TypePath(_) | .NumberParam(_) | .CopyPhase(_, _, _, _) -> {}

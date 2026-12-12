@@ -135,65 +135,93 @@ policy_scope_rank: fn(scope: PolicyScope) -> Int {
     }
 }
 
-PolicyCombine: enum {
-    Tighten,
-}
-
-// PolicyCombine picks from Core's MarkerResolution: a policy setting is an
-// inheriting marker setting, so it meets the outer one the way a marker does,
-// never `SiteBound`. While the compiler builds, POLICY_COMBINE_COUNT stops the
-// build naming any case MarkerResolution lacks.
-POLICY_COMBINE_COUNT: #run effect_vocabulary_view_count("Policy/Policy.jet", embed_file("Policy.jet"), "PolicyCombine", "Core/Prelude/Prelude.jet", embed_file("toolchain:Core/Prelude/Prelude.jet"), "MarkerResolution", [String]{})!
-
 PolicyRule: struct {
     key: PolicyKey,
     scopes: [PolicyScope],
-    combine: PolicyCombine,
+    resolution: String,
 }
-
-POLICY_PACKAGE_SCOPES: #run { [PolicyScope]{PolicyScope.Package, PolicyScope.Module, PolicyScope.Function, PolicyScope.Block} }
 
 POLICY_ALL_SCOPES: #run { [PolicyScope]{PolicyScope.Organization, PolicyScope.Package, PolicyScope.Module, PolicyScope.Function, PolicyScope.Block} }
 
-// The run-time policy (`#Runtime`) is a function, method or block policy.
-POLICY_BODY_SCOPES: #run { [PolicyScope]{PolicyScope.Function, PolicyScope.Block} }
-
-POLICY_RULES: #run { [PolicyRule]{
-    {key: PolicyKey.Unsafe, scopes: POLICY_ALL_SCOPES, combine: PolicyCombine.Tighten},
-    {key: PolicyKey.Impure, scopes: POLICY_ALL_SCOPES, combine: PolicyCombine.Tighten},
-    {key: PolicyKey.Nondeterministic, scopes: POLICY_ALL_SCOPES, combine: PolicyCombine.Tighten},
-    {key: PolicyKey.DependencyGrant, scopes: POLICY_ALL_SCOPES, combine: PolicyCombine.Tighten},
-    {key: PolicyKey.BuildFlag, scopes: POLICY_ALL_SCOPES, combine: PolicyCombine.Tighten},
-    {key: PolicyKey.SessionFlag, scopes: POLICY_ALL_SCOPES, combine: PolicyCombine.Tighten},
-    {key: PolicyKey.TrustGrant, scopes: POLICY_ALL_SCOPES, combine: PolicyCombine.Tighten},
-    {key: PolicyKey.ForcePin, scopes: POLICY_ALL_SCOPES, combine: PolicyCombine.Tighten},
-    {key: PolicyKey.TaintScrub, scopes: POLICY_ALL_SCOPES, combine: PolicyCombine.Tighten},
-    {key: PolicyKey.DutyDrop, scopes: POLICY_ALL_SCOPES, combine: PolicyCombine.Tighten},
-    {key: PolicyKey.StateTransition, scopes: POLICY_ALL_SCOPES, combine: PolicyCombine.Tighten},
-    {key: PolicyKey.PrecisionDemotion, scopes: POLICY_ALL_SCOPES, combine: PolicyCombine.Tighten},
-    {key: PolicyKey.Structure, scopes: POLICY_ALL_SCOPES, combine: PolicyCombine.Tighten},
-    {key: PolicyKey.LintAllow, scopes: POLICY_ALL_SCOPES, combine: PolicyCombine.Tighten},
-    {key: PolicyKey.CheckRemoval, scopes: POLICY_ALL_SCOPES, combine: PolicyCombine.Tighten},
-    {key: PolicyKey.LinkOverride, scopes: POLICY_ALL_SCOPES, combine: PolicyCombine.Tighten},
-    {key: PolicyKey.HostFacts, scopes: POLICY_ALL_SCOPES, combine: PolicyCombine.Tighten},
-    {key: PolicyKey.ExplicitUnits, scopes: POLICY_PACKAGE_SCOPES, combine: PolicyCombine.Tighten},
-    // `#Runtime(.NoEager)` inside `#Runtime(.Only)` would widen it.
-    {key: PolicyKey.Runtime, scopes: POLICY_BODY_SCOPES, combine: PolicyCombine.Tighten},
-    // `#Policy(checks: .Allow)` inside `#Policy(checks: .Forbid)` would widen it.
-    {key: PolicyKey.Checks, scopes: POLICY_PACKAGE_SCOPES, combine: PolicyCombine.Tighten},
+POLICY_ALL_KEYS: #run { [PolicyKey]{
+    PolicyKey.Unsafe,
+    PolicyKey.Impure,
+    PolicyKey.Nondeterministic,
+    PolicyKey.DependencyGrant,
+    PolicyKey.BuildFlag,
+    PolicyKey.SessionFlag,
+    PolicyKey.TrustGrant,
+    PolicyKey.ForcePin,
+    PolicyKey.TaintScrub,
+    PolicyKey.DutyDrop,
+    PolicyKey.StateTransition,
+    PolicyKey.PrecisionDemotion,
+    PolicyKey.Structure,
+    PolicyKey.LintAllow,
+    PolicyKey.CheckRemoval,
+    PolicyKey.LinkOverride,
+    PolicyKey.HostFacts,
+    PolicyKey.ExplicitUnits,
+    PolicyKey.Runtime,
+    PolicyKey.Checks,
 } }
 
-// The rule POLICY_RULES gives `key`, or none for a key it leaves out.
+policy_scope_parse: fn(name: String) -> PolicyScope? {
+    if name == {
+        "Organization" -> Val(PolicyScope.Organization)
+        "Package" -> Val(PolicyScope.Package)
+        "Module" -> Val(PolicyScope.Module)
+        "Function" -> Val(PolicyScope.Function)
+        "Block" -> Val(PolicyScope.Block)
+        else -> None
+    }
+}
+
+policy_key_marker_name: fn(key: PolicyKey) -> String {
+    if key == {
+        .Unsafe -> "Unsafe"
+        .Impure -> "Impure"
+        .Nondeterministic -> "Nondeterministic"
+        .Runtime -> "Runtime"
+        .ExplicitUnits | .Checks -> "Policy"
+        .DependencyGrant | .BuildFlag | .SessionFlag | .TrustGrant | .ForcePin | .TaintScrub | .DutyDrop | .StateTransition | .PrecisionDemotion | .Structure | .LintAllow | .CheckRemoval | .LinkOverride | .HostFacts -> "Unsafe"
+    }
+}
+
+// The rule `registration_marker_rules()` gives `key`, or none when its
+// governing marker is absent or does not inherit.
 policy_rule: fn(key: PolicyKey) -> PolicyRule? {
-    loop row in POLICY_RULES {
-        if row.key == key { return Val(row) }
+    marker_name: policy_key_marker_name(key)
+    loop rule in registration_marker_rules() {
+        if rule.name != marker_name { skip }
+        if !rule.inherits { return None }
+        ^scopes: [PolicyScope]{}
+        loop scope_name in rule.policy_scopes {
+            if policy_scope_parse(scope_name) == .Val(scope) {
+                scopes.push(scope)
+            }
+        }
+        return Val(PolicyRule{key: key, scopes: scopes, resolution: rule.resolution.copy()})
     }
     None
 }
 
+// Every registered policy key's rule, derived from `registration_marker_rules()`.
+policy_rules: fn() -> [PolicyRule] {
+    ^rules: [PolicyRule]{}
+    loop key in POLICY_ALL_KEYS {
+        if policy_rule(key) == .Val(row) {
+            rules.push(row)
+        }
+    }
+    rules
+}
+
 #Test("every policy rule tightens: an inner declaration never widens its outer one") {
-    loop row in POLICY_RULES {
-        assert(row.combine == PolicyCombine.Tighten, policy_key_name(row.key))
+    rules: policy_rules()
+    assert_eq(rules.len(), POLICY_ALL_KEYS.len())
+    loop row in rules {
+        assert(row.resolution == "Tighten", policy_key_name(row.key))
     }
 }
 
@@ -327,7 +355,7 @@ policy_resolve: fn(key: PolicyKey, declarations: [PolicyDeclaration]) -> Effecti
     }
     // A key with no rule is allowed at no scope, so its first declaration is
     // refused (ProhibitedScope).
-    registry: policy_rule(key) ?? PolicyRule{key: key, scopes: [PolicyScope]{}, combine: PolicyCombine.Tighten}
+    registry: policy_rule(key) ?? PolicyRule{key: key, scopes: [PolicyScope]{}, resolution: "Tighten"}
     ^chain: [PolicyDeclaration]{}
     ^effective: PolicyValue?{None}
     loop declaration in ordered {
@@ -341,7 +369,7 @@ policy_resolve: fn(key: PolicyKey, declarations: [PolicyDeclaration]) -> Effecti
         }
         if effective == .Val(outer) {
             widens: policy_widens(key, outer, declaration.value)
-            if registry.combine == PolicyCombine.Tighten && widens {
+            if registry.resolution == "Tighten" && widens {
                 return Err(PolicyError.Widening{key: key, outer: outer, inner: declaration.value.copy(), span: declaration.span.copy(), outer_site: chain[chain.len() - 1].copy()})
             }
         }

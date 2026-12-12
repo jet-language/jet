@@ -1,8 +1,14 @@
-// `#Retry.Retry(...)` calls the marked value again while its failure says it may
-// clear. A failure type says so by implementing `Transient`: here a busy
-// store may clear and a missing record never does. Core's I/O, network, HTTP,
-// database, service, and `Err` types implement it the same way, so a timeout is
-// retried and a refused request is not.
+// `#Retry(...)` (exported in Prelude from `core.retry`) calls the marked value
+// or block again while its failure says it may clear. A failure type says so
+// by implementing `Transient`: here a busy store may clear and a missing
+// record never does. Core's I/O, network, HTTP, database, service, and `Err`
+// types implement it the same way, so a timeout is retried and a refused
+// request is not.
+//
+// Lifting a typed error into `Err` via `!` captures `source.transient()` onto
+// `Err`'s private metadata bit and preserves it across `!("note")` context
+// frames. Manually constructed `Err` values fail closed (`false`) without
+// walking `.cause`, unless explicitly marked with `.as_transient()`.
 //
 // The marker covers the whole call, its `!` included, so each attempt's
 // failure passes to the retry; `!!` is outside it and runs once, after the
@@ -14,8 +20,6 @@ package: {
     name: "transient_retry"
     authority: { allow: [IO] }
 }
-
-use retry: core.retry
 
 #Error
 StoreError: enum {
@@ -51,14 +55,40 @@ read_record: fn(calls: Shared<Int>, ready: Int, missing: Bool) -> Int StoreError
     Ok(guard.value)
 }
 
-#[Deadline(200ms), Retry.Retry(attempts: 3, backoff: 1ms)]
+#[Deadline(200ms), Retry(attempts: 3, backoff: 1ms)]
 read_with_deadline: fn(calls: Shared<Int>, ready: Int) -[IO, Time.Wait, Context.Read, State.Replace]> Int StoreError! {
     read_record(calls, ready, false)!
 }
 
-#[Deadline(20ms), Retry.Retry(attempts: 5, backoff: 500ms)]
+#[Deadline(20ms), Retry(attempts: 5, backoff: 500ms)]
 read_past_budget: fn(calls: Shared<Int>) -[IO, Time.Wait, Context.Read, State.Replace]> Int StoreError! {
     read_record(calls, 9, false)!
+}
+
+fail_io_timeout: fn() -> Int IOError! {
+    Err(IOError.TimedOut(IOContext{operation: .Read, resource: Val("records.db"), os_code: None, cause: None}))
+}
+
+fail_io_not_found: fn() -> Int IOError! {
+    Err(IOError.NotFound(IOContext{operation: .Read, resource: Val("records.db"), os_code: None, cause: None}))
+}
+
+lift_timeout_err: fn(fallback: Bool) -> Int Err! {
+    if fallback { return Err("fallback") }
+    fail_io_timeout()!
+}
+
+lift_timeout_noted_err: fn() -> Int Err! {
+    lift_timeout_err(false)!("reading records")
+}
+
+lift_not_found_err: fn(fallback: Bool) -> Int Err! {
+    if fallback { return Err("fallback") }
+    fail_io_not_found()!("reading records")
+}
+
+err_is_transient: fn(error: Err) -> Bool {
+    error.transient()
 }
 
 run: fn() {
@@ -67,30 +97,45 @@ run: fn() {
     print("plain Err is transient: {Err("bad input").transient()}")
     marked: Err("queue full").as_transient()
     print("marked Err message: {marked.message}")
+    print("marked Err is transient: {marked.transient()}")
+    wrapped_cause: Err{message: "outer", code: None, cause: Val(Err("inner").as_transient())}
+    print("outer Err with transient cause is transient: {wrapped_cause.transient()}")
+
+    _: lift_timeout_err(false) !! {
+        print("lifted IOError.TimedOut is transient: {err_is_transient(err)}")
+        0
+    }
+    _: lift_timeout_noted_err() !! {
+        print("noted IOError.TimedOut is transient: {err_is_transient(err)}")
+        0
+    }
+    _: lift_not_found_err(false) !! {
+        print("lifted IOError.NotFound is transient: {err_is_transient(err)}")
+        0
+    }
 
     busy_then_ok: Shared{0}
-    value: #Retry.Retry(attempts: 3, backoff: 1ms) read_record(busy_then_ok, 3, false)! !! {
+    value: #Retry(attempts: 3, backoff: 1ms) read_record(busy_then_ok, 3, false)! !! {
         print("gave up: {err}")
         0
     }
     print("value after retries: {value}")
 
     always_busy: Shared{0}
-    _: #Retry.Retry(attempts: 2, backoff: 1ms) read_record(always_busy, 9, false)! !! {
+    _: #Retry(attempts: 2, backoff: 1ms) read_record(always_busy, 9, false)! !! {
         print("gave up: {err}")
         0
     }
 
     missing: Shared{0}
-    _: #Retry.Retry(attempts: 3, backoff: 1ms) read_record(missing, 1, true)! !! {
+    _: #Retry(attempts: 3, backoff: 1ms) read_record(missing, 1, true)! !! {
         print("gave up: {err}")
         0
     }
 
     block_calls: Shared{0}
-    block_value: #Deadline(200ms) {
-        v: #Retry.Retry(attempts: 3, backoff: 1ms) read_record(block_calls, 3, false)!
-        v
+    block_value: #[Deadline(200ms), Retry(attempts: 3, backoff: 1ms)] {
+        read_record(block_calls, 3, false)!
     } !! {
         print("gave up: {err}")
         0

@@ -4,14 +4,19 @@
 use {
     jet_foundation.[
         AccessConvention,
+        AppliedRuleApplication,
         CallContractRow,
+        CallLabel,
         EffectRowEntry,
         FunctionCallMetadata,
         FunctionDefaultRef,
+        Marker,
+        MarkerCallArg,
         MarkerHook,
         Measure,
         MeasureRule,
         ParamZone,
+        RuleSite,
         Span,
         TagMarker,
         TextEdit,
@@ -279,6 +284,12 @@ parser_unique_fn_type_ahead_at: fn(state: ^JetParserState, offset: Int) -> Bool 
     next == TOKEN_HASH && parser_kind_at(^state, offset + 4) == TOKEN_IDENT && parser_kind_at(^state, offset + 5) == TOKEN_KW_FN && parser_marker_name_is_hook(state, parser_value_at(^state, offset + 4), pos, MarkerHook.Once)
 }
 
+priv parser_marker_before_fn_type_ahead: fn(state: ^JetParserState) -> Bool {
+    if parser_current_kind(^state) != TOKEN_HASH { return false }
+    offset: parser_marker_head_end(^state, 0)
+    offset > 0 && parser_kind_at(^state, offset) == TOKEN_KW_FN
+}
+
 parser_tokens_text: fn(state: JetParserState, first: Int, end: Int) -> String {
     ^out: ""
     ^previous_end: -1
@@ -409,11 +420,14 @@ parser_parse_type_base: fn(state: ^JetParserState, depth: Int) -> ParsedType {
     site_value: kind == TOKEN_HASH && parser_kind_at(^state, 1) == TOKEN_IDENT && parser_site_value_ahead(^state)
     if !site_value && kind == TOKEN_HASH && parser_kind_at(^state, 1) == TOKEN_BANG && parser_kind_at(^state, 2) == TOKEN_IDENT && parser_marker_name_is_hook(state, parser_value_at(^state, 2), start.span.start, MarkerHook.Copy) {
         if parser_kind_at(^state, 3) == TOKEN_KW_FN {
+            hash_tok: parser_bump(^state)
             parser_bump(^state)
+            copy_tok: parser_bump(^state)
             parser_bump(^state)
-            parser_bump(^state)
-            parser_bump(^state)
-            return parser_parse_function_type_with_caps(^state, depth + 1, start.span, false, true)
+            fn_type: parser_parse_function_type_with_caps(^state, depth + 1, start.span, false, true)
+            fn_marker: Marker{name: copy_tok.decoded.copy(), negated: true, name_span: copy_tok.span.copy(), args: [MarkerCallArg]{}, arg_labels: [CallLabel?]{}, span: parser_cover(hash_tok.span, copy_tok.span), ct: None}
+            state.statement_rules.push(AppliedRuleApplication{marker: fn_marker, target: Val(fn_type.span), site: Val(RuleSite.FunctionType)})
+            return fn_type
         }
         if parser_kind_at(^state, 3) == TOKEN_HASH && parser_kind_at(^state, 4) == TOKEN_IDENT && parser_kind_at(^state, 5) == TOKEN_KW_FN && parser_marker_name_is_hook(state, parser_value_at(^state, 4), start.span.start, MarkerHook.Once) {
             bad_end: parser_lookahead(^state, 4).span
@@ -429,10 +443,13 @@ parser_parse_type_base: fn(state: ^JetParserState, depth: Int) -> ParsedType {
     }
     if !site_value && kind == TOKEN_HASH && parser_kind_at(^state, 1) == TOKEN_IDENT && parser_marker_name_is_hook(state, parser_value_at(^state, 1), start.span.start, MarkerHook.Once) {
         if parser_kind_at(^state, 2) == TOKEN_KW_FN {
+            hash_tok: parser_bump(^state)
+            once_tok: parser_bump(^state)
             parser_bump(^state)
-            parser_bump(^state)
-            parser_bump(^state)
-            return parser_parse_function_type_with_caps(^state, depth + 1, start.span, true, false)
+            fn_type: parser_parse_function_type_with_caps(^state, depth + 1, start.span, true, false)
+            fn_marker: Marker{name: once_tok.decoded.copy(), negated: false, name_span: once_tok.span.copy(), args: [MarkerCallArg]{}, arg_labels: [CallLabel?]{}, span: parser_cover(hash_tok.span, once_tok.span), ct: None}
+            state.statement_rules.push(AppliedRuleApplication{marker: fn_marker, target: Val(fn_type.span), site: Val(RuleSite.FunctionType)})
+            return fn_type
         }
         if parser_kind_at(^state, 2) == TOKEN_HASH && parser_kind_at(^state, 3) == TOKEN_BANG && parser_kind_at(^state, 4) == TOKEN_IDENT && parser_marker_name_is_hook(state, parser_value_at(^state, 4), start.span.start, MarkerHook.Copy) && parser_kind_at(^state, 5) == TOKEN_KW_FN {
             bad_end: parser_lookahead(^state, 4).span
@@ -446,12 +463,21 @@ parser_parse_type_base: fn(state: ^JetParserState, depth: Int) -> ParsedType {
             return parser_parse_function_type_with_caps(^state, depth + 1, start.span, true, false)
         }
     }
+    if !site_value && parser_marker_before_fn_type_ahead(^state) {
+        parser_flatten_marker_list(^state)
+        fn_marker: parser_parse_marker(^state)
+        parser_bump(^state)
+        fn_type: parser_parse_function_type_with_caps(^state, depth + 1, start.span, false, false)
+        state.statement_rules.push(AppliedRuleApplication{marker: fn_marker, target: Val(fn_type.span), site: Val(RuleSite.FunctionType)})
+        return fn_type
+    }
     if !site_value && parser_type_tag_ahead(^state) {
         parser_flatten_marker_list(^state)
-        parser_bump(^state)
-        marker_token: parser_bump(^state)
+        type_marker: parser_parse_marker(^state)
         inner: parser_parse_type(^state, depth + 1)
-        return ParsedType{ty: Type.Tagged{marker: TagMarker.User{name: parser_value(state, marker_token)}, inner: inner.ty.copy()}, span: parser_cover(start.span, inner.span)}
+        span: parser_cover(start.span, inner.span)
+        state.statement_rules.push(AppliedRuleApplication{marker: type_marker.copy(), target: Val(span), site: Val(RuleSite.TypeUse)})
+        return ParsedType{ty: Type.Tagged{marker: TagMarker.User{name: parser_name_text(state, type_marker.name)}, inner: inner.ty.copy()}, span: span}
     }
     if kind == {
         TOKEN_STAR -> {

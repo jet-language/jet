@@ -379,9 +379,47 @@ sema_call_reflection_text: fn(type_table: Interner, type_delta: [InternerDelta],
     sema_tree_node(type_table, type_delta, TYPE_ID_STRING, TExprKind.StrLit{parts: [TStrPart]{TStrPart.Literal{text: text.copy()}}}, span)
 }
 
+// Structs `Core/Crypto/Crypto.jet` declares with `impl Close` (each wipes
+// secret material on drop and refuses codable/equatable projection). When
+// `require_from_bytes` is true, keeps only the storable secret/key types that
+// also declare `from_bytes` (for `ExpiringSecret`).
+sema_crypto_declared_secret_types: fn(source: String, require_from_bytes: Bool) -> [String] {
+    ^found: [String]{}
+    ^current: ""
+    ^has_close: false
+    ^has_from_bytes: false
+    loop line in source.split("\n").to_list() {
+        if line == "" { skip }
+        if !line.starts_with(" ") && !line.starts_with("\t") {
+            if current != "" && has_close && (!require_from_bytes || has_from_bytes) {
+                found.push(current.copy())
+            }
+            if line.ends_with(": struct {{") {
+                current = line.slice(0..<line.len() - ": struct {{".len())
+            } else {
+                current = ""
+            }
+            has_close = false
+            has_from_bytes = false
+            skip
+        }
+        if current != "" {
+            if line == "    impl Close {{" { has_close = true }
+            if line.starts_with("    from_bytes: ") { has_from_bytes = true }
+        }
+    }
+    if current != "" && has_close && (!require_from_bytes || has_from_bytes) {
+        found.push(current)
+    }
+    found
+}
+
+SEMA_CRYPTO_SECRET_TYPES: #run sema_crypto_declared_secret_types(embed_file("toolchain:Core/Crypto/Crypto.jet"), false)
+
+SEMA_CRYPTO_VAULT_SECRET_TYPES: #run sema_crypto_declared_secret_types(embed_file("toolchain:Core/Crypto/Crypto.jet"), true)
+
 sema_call_reflection_secret_leaf: fn(name: String) -> Bool {
-    leaf: sema_call_reflection_leaf_name(name)
-    leaf == "Secret" || leaf == "SigningKey" || leaf == "X25519SecretKey" || leaf == "SharedSecret"
+    SEMA_CRYPTO_SECRET_TYPES.contains(sema_call_reflection_leaf_name(name))
 }
 
 // A Core crypto secret: tagged by a registry signature, or named by its

@@ -148,7 +148,10 @@ use jet_foundation.[
     ast_stmt_emit,
     ast_lvalue,
     Interner,
+    TypeID,
+    TypeView,
     interner,
+    type_view,
     ast_view_owned,
 ]
 
@@ -434,7 +437,7 @@ sema_core_demand_waves: fn(type_delta: ^[InternerDelta], owned: ^^SemaRegistrati
         loop result in comptime_functions {
             if result.demand_round != round { skip }
             if result.function == .Val(function) {
-                sema_core_demand_body_names(function, graph.decls, graph.symbols, ^tally.names)
+                sema_core_demand_body_names_in_graph(function, graph, ^tally.names)
             }
             loop fact in result.call_facts {
                 if fact.callee == .Val(callee) {
@@ -823,7 +826,7 @@ sema_core_bound_counters: fn(graph: SemaRegistrationGraph, modules: [SemaGraphMo
         loop position in 0..<modules[module_index].functions.len() {
             key: modules[module_index].functions[position].key
             if sema_core_demand_row(graph.core_demand, key) == None {
-                sema_core_demand_body_keys(modules[module_index].functions[position], graph.decls, graph.symbols, ^names)
+                sema_core_demand_body_keys_in_graph(modules[module_index].functions[position], graph, ^names)
                 sema_core_bound_values(modules[module_index].functions[position], graph, ^valued, ^names)
                 skip
             }
@@ -860,7 +863,7 @@ sema_core_bound_counters: fn(graph: SemaRegistrationGraph, modules: [SemaGraphMo
     ^timed: sema_core_demand_names_new()
     loop result in comptime_functions {
         if result.function == .Val(function) {
-            sema_core_demand_body_keys(function, graph.decls, graph.symbols, ^timed)
+            sema_core_demand_body_keys_in_graph(function, graph, ^timed)
         }
         loop fact in result.call_facts {
             if fact.callee == .Val(callee) {
@@ -957,7 +960,7 @@ sema_core_bound_walk: fn(graph: SemaRegistrationGraph, modules: [SemaGraphModule
         reached[id.id] = true
         if places.get(id.id) == .Val(module_index) {
             function: modules[module_index].functions[positions.get(id.id) ?? 0]
-            sema_core_demand_body_keys(function, graph.decls, graph.symbols, ^names)
+            sema_core_demand_body_keys_in_graph(function, graph, ^names)
             sema_core_bound_values(function, graph, ^valued, ^names)
         }
         if fact_index.get(id.id) == .Val(at) {
@@ -1038,7 +1041,7 @@ sema_core_demand_named: fn(type_delta: ^[InternerDelta], graph: ^SemaRegistratio
             first: parts[part_index].first
             loop at in 0..<parts[part_index].from.len() {
                 module_index: first + at
-                sema_core_demand_apply(^parts[part_index].reads, if at == 0 { 0 } else { parts[part_index].ends[at - 1] }, parts[part_index].ends[at], graph.decls, graph.symbols, ^names)
+                sema_core_demand_apply_in_graph(^parts[part_index].reads, if at == 0 { 0 } else { parts[part_index].ends[at - 1] }, parts[part_index].ends[at], graph, ^names)
                 read_functions[module_index] = parts[part_index].from[at] + parts[part_index].counts[at]
                 loop position in read_facts[module_index]..<modules[module_index].call_facts.len() {
                     if modules[module_index].call_facts[position].callee == .Val(callee) {
@@ -1081,12 +1084,15 @@ SemaCoreDemandReads: struct {
 
 // One name a body holds: a declaration row, a run-wide symbol, or the key
 // of a declared error conversion (`conversion`, empty for any other name).
-// `full`: named where a stand-in will not do; `value`: named as a function
-// value.
+// `transient_source` names the lifted source type when an error lift targets
+// `Err` (`transient_target` None means `Err` directly). `full`: named where a
+// stand-in will not do; `value`: named as a function value.
 SemaCoreDemandRead: struct {
     decl: DeclID?,
     symbol: SymbolID?,
     conversion: [String],
+    transient_source: TypeID?{None},
+    transient_target: TypeID?{None},
     full: Bool{false},
     value: Bool{false},
 }
@@ -1169,6 +1175,107 @@ sema_core_demand_apply: fn(reads: ^SemaCoreDemandReads, start: Int, end: Int, de
         }
         if reads.names[at].conversion.len() > 0 {
             compiler_transfer_rows<String>(^names.full, ^reads.names[at].conversion)
+        }
+    }
+}
+
+// Like sema_core_demand_apply, and when an error conversion lifts a typed
+// failure into `Err`, also demands that source type's `impl Transient`
+// (`transient`) symbol key if it implements `Transient`.
+sema_core_demand_apply_in_graph: fn(reads: ^SemaCoreDemandReads, start: Int, end: Int, graph: SemaRegistrationGraph, names: ^SemaCoreDemandNames) {
+    loop at in start..<end {
+        whole: reads.names[at].full || reads.names[at].value
+        if reads.names[at].decl == .Val(id) {
+            if whole { sema_core_demand_decl_full(graph.decls, graph.symbols, id, reads.names[at].value, ^names) } else {
+                sema_core_demand_decl_key(graph.decls, graph.symbols, id, ^names)
+            }
+        }
+        if reads.names[at].symbol == .Val(id) {
+            if whole { sema_core_demand_symbol_full(graph.symbols, id, ^names) } else {
+                sema_core_demand_symbol_key(graph.symbols, id, ^names)
+            }
+        }
+        if reads.names[at].conversion.len() > 0 {
+            compiler_transfer_rows<String>(^names.full, ^reads.names[at].conversion)
+        }
+        if reads.names[at].transient_source == .Val(source) {
+            targets_err: if reads.names[at].transient_target == .Val(target) {
+                sema_core_demand_is_err_type(graph.interner, target)
+            } else { true }
+            if targets_err {
+                sema_core_demand_transient_source(graph, source, ^names)
+            }
+        }
+    }
+}
+
+sema_core_demand_untag: fn(type_table: Interner, ty: TypeID) -> TypeID {
+    ^current: ty
+    loop {
+        if type_view(type_table, current) == .Tagged(_, inner) {
+            current = inner
+        } else {
+            return current
+        }
+    }
+}
+
+sema_core_demand_is_err_type: fn(type_table: Interner, ty: TypeID) -> Bool {
+    type_view(type_table, sema_core_demand_untag(type_table, ty)) == TypeView.Named{name: "Err"}
+}
+
+sema_core_demand_type_head: fn(type_table: Interner, ty: TypeID) -> String {
+    if type_view(type_table, sema_core_demand_untag(type_table, ty)) == {
+        .Named(name) -> name
+        .Apply(name, _) -> name
+        .Int | .Float | .Bool | .String | .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Option(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .Never | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> ""
+    }
+}
+
+sema_core_demand_transient_impl_matches: fn(head: String, leaf: String, implementation: SemaRegistrationImpl) -> Bool {
+    implementation.target_type_name == head || (head.contains(".") && implementation.target_type_name == leaf && head.ends_with(".{implementation.target_type_name}"))
+}
+
+sema_core_demand_transient_impl_push: fn(graph: SemaRegistrationGraph, implementation: SemaRegistrationImpl, names: ^SemaCoreDemandNames) {
+    loop method in implementation.methods {
+        if method.symbol.name == "transient" {
+            sema_core_demand_symbol_full(graph.symbols, method.symbol.id, ^names)
+        }
+    }
+}
+
+// Demands `source`'s `impl Transient` (`transient`) symbol key when `source`
+// implements `Transient`.
+sema_core_demand_transient_source: fn(graph: SemaRegistrationGraph, source: TypeID, names: ^SemaCoreDemandNames) {
+    head: sema_core_demand_type_head(graph.interner, source)
+    if head == "" { return }
+    ^leaf: head.copy()
+    if head.contains(".") {
+        loop part in head.split(".") { leaf = part.copy() }
+    }
+    if graph.impl_traits_indexed {
+        if sema_registration_impl_trait_name_slot(graph, "Transient") == .Val(found) {
+            loop impl_row in graph.impl_trait_name_buckets[found] {
+                implementation: graph.modules[impl_row.module_index].impls[impl_row.row]
+                if sema_core_demand_transient_impl_matches(head, leaf, implementation) {
+                    sema_core_demand_transient_impl_push(graph, implementation, ^names)
+                }
+            }
+        }
+        return
+    }
+    loop graph_module in graph.modules {
+        loop implementation in graph_module.impls {
+            ^trait_matches: false
+            if implementation.trait_name == .Val(trait_name) {
+                if trait_name == "Transient" { trait_matches = true }
+            }
+            if implementation.trait_symbol == .Val(trait_symbol) {
+                if trait_symbol.name == "Transient" { trait_matches = true }
+            }
+            if trait_matches && sema_core_demand_transient_impl_matches(head, leaf, implementation) {
+                sema_core_demand_transient_impl_push(graph, implementation, ^names)
+            }
         }
     }
 }
@@ -1746,6 +1853,14 @@ sema_core_demand_body_keys: fn(function: FnBody, decls: DeclTable, symbols: Symb
     loop key in full.move() { names.keys.push(key) }
 }
 
+sema_core_demand_body_keys_in_graph: fn(function: FnBody, graph: SemaRegistrationGraph, names: ^SemaCoreDemandNames) {
+    sema_core_demand_body_names_in_graph(function, graph, ^names)
+    values: sema_core_demand_take(^names.values)
+    loop key in values.move() { names.keys.push(key) }
+    full: sema_core_demand_take(^names.full)
+    loop key in full.move() { names.keys.push(key) }
+}
+
 // Every key of `list`, in order, leaving it empty.
 sema_core_demand_take: fn(list: ^[String]) -> [String] {
     ^reversed: [String]{}
@@ -1770,13 +1885,21 @@ sema_core_demand_body_names: fn(function: FnBody, decls: DeclTable, symbols: Sym
     sema_core_demand_apply(^reads, 0, count, decls, symbols, ^names)
 }
 
+sema_core_demand_body_names_in_graph: fn(function: FnBody, graph: SemaRegistrationGraph, names: ^SemaCoreDemandNames) {
+    ^reads: sema_core_demand_reads_new()
+    sema_core_demand_body_reads(function, ^reads)
+    count: reads.names.len()
+    sema_core_demand_apply_in_graph(^reads, 0, count, graph, ^names)
+}
+
 // The names checked body `function` holds that may name a function, into
 // `reads` in tree node order. A body's own id names no Core body, so it adds
-// no name. A read of a failure value as `Err` names its conversion routine.
+// no name. A read of a failure value as `Err` names its conversion routine
+// and its source type so a `Transient` implementation is demanded too.
 sema_core_demand_body_reads: fn(function: FnBody, reads: ^SemaCoreDemandReads) {
     loop idx in 0..<function.tree.nodes.len() {
         if failure_into_err_node(function.tree, function.tree.nodes[idx].kind) == .Val(read) {
-            reads.names.push(SemaCoreDemandRead{decl: None, symbol: None, conversion: [String]{read.key.copy()}})
+            reads.names.push(SemaCoreDemandRead{decl: None, symbol: None, conversion: [String]{read.key.copy()}, transient_source: Val(read.source)})
         }
         sema_core_demand_expr_reads(function.tree.nodes[idx], ^reads)
     }
@@ -1901,11 +2024,15 @@ sema_core_demand_read_whole_symbol: fn(id: SymbolID, reads: ^SemaCoreDemandReads
 }
 
 sema_core_demand_read_conversion: fn(conversion: TTryConvert, reads: ^SemaCoreDemandReads) {
-    key: if conversion == {
-        .Typed(key, _, _) | .TypedIntoUnion(key, _, _, _, _) -> key
+    if conversion == {
+        .Typed(key, source, target) -> {
+            reads.names.push(SemaCoreDemandRead{decl: None, symbol: None, conversion: [String]{key.copy()}, transient_source: Val(source), transient_target: Val(target)})
+        }
+        .TypedIntoUnion(key, source, target, _, _) -> {
+            reads.names.push(SemaCoreDemandRead{decl: None, symbol: None, conversion: [String]{key.copy()}, transient_source: Val(source), transient_target: Val(target)})
+        }
         .NoConversion | .Never | .DefaultErr | .WidenUnion(_, _) | .RewidenUnion(_) -> {
             return
         }
     }
-    reads.names.push(SemaCoreDemandRead{decl: None, symbol: None, conversion: [String]{key}})
 }

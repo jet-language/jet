@@ -21,6 +21,7 @@ use jet_foundation.[
     EffectRowEntry,
     ExprNode,
     FunctionDefaultRef,
+    IR_RUNTIME_HANDLES,
     Interner,
     InternerDelta,
     ModuleID,
@@ -64,12 +65,15 @@ use jet_foundation.[
     core_call_source_member,
     core_call_source_role,
     core_module_export,
+    core_module_has_type,
+    core_module_type_leaf,
     core_source_owns_type,
     core_unbuilt_call,
     core_unbuilt_method,
     diagnostic_with_edit,
     foundation_byte_text,
     interner,
+    ir_runtime_handle_row,
     module_find,
     module_is_core,
     module_text,
@@ -601,8 +605,8 @@ sema_call_core_unknown_item: fn(module_name: String, member: String, span: Span)
     if module_name == "core.time.expiring" && member == "new" {
         return sema_error("E1004", span, "`expiring.new` is not a Core member", "fresh values use a type-owned `new` constructor", "use `ExpiringValue.new(value, ttl, clock)`")
     }
-    if module_name == "core.event" && member == "policy_async" {
-        return sema_error("E1004", span, "`event.policy_async` is not a Core member", "a synchronous `Event<T>` cannot provide real queued dispatch; `AsyncEvent<T, E>` is the sole asynchronous event model", "use `event.async_result<T, E>(AsyncPolicy.{{ capacity: n, overflow: .Block }}, FailurePolicy.Collect)`")
+    if module_name == "core.events" && member == "policy_async" {
+        return sema_error("E1004", span, "`events.policy_async` is not a Core member", "a synchronous `Event<T>` cannot provide real queued dispatch; `AsyncEvent<T, E>` is the sole asynchronous event model", "use `events.async_result<T, E>(AsyncPolicy.{{ capacity: n, overflow: .Block }}, FailurePolicy.Collect)`")
     }
     if module_name == "core.crypto" && member == "constant_time_eq" {
         return sema_error("E1004", span, "`crypto.constant_time_eq` is not a Core member", "`eq` is not one of Jet's blessed API abbreviations", "use `crypto.constant_time_equal_bytes(a, b)`")
@@ -1553,13 +1557,23 @@ sema_builtin_handle_param: fn(name: String, ty: TypeID, convention: AccessConven
     }
 }
 
+sema_builtin_core_files_handle: fn(leaf: String) -> Bool {
+    if !core_module_has_type("core.files", leaf) { return false }
+    row: ir_runtime_handle_row("<corelib>/core.files.{leaf}") ?? return false
+    IR_RUNTIME_HANDLES[row].runtime.starts_with("Jet")
+}
+
 sema_builtin_handle_owner: fn(type_table: Interner, type_delta: [InternerDelta], ty: TypeID) -> String? {
     if types_view(type_table, type_delta, ty) == {
         .Named(_) | .Apply(_, _) | .Never -> {
             name: type_written_head(types_syntax(type_table, type_delta, ty))
             if core_source_owns_type(name) { return None }
+            leaf: core_module_type_leaf(name)
+            if (name == leaf || name.ends_with(".{leaf}")) && sema_builtin_core_files_handle(leaf) {
+                return Val(leaf)
+            }
             loop owner in
-                ([String]{"Sender", "Receiver", "MappedFile", "FileScope", "FileReader", "FileWriter", "TempDir", "TempFile", "FileLock", "StdinHandle", "Stdout", "Stderr", "JSONLReader", "JSONLWriter", "CSVReader", "CSVWriter", "XMLReader", "XMLWriter", "Reader", "Cursor", "Path"}) {
+                ([String]{"Sender", "Receiver", "StdinHandle", "Stdout", "Stderr", "JSONLReader", "JSONLWriter", "CSVReader", "CSVWriter", "XMLReader", "XMLWriter", "Reader", "Cursor", "Path"}) {
                 // The built-in `Path` has no declaring module: a canonical
                 // `<module>.Path` is a different record (`core.files.path`).
                 if name == owner || (owner != "Path" && name.ends_with(".{owner}")) {
@@ -1573,8 +1587,8 @@ sema_builtin_handle_owner: fn(type_table: Interner, type_delta: [InternerDelta],
 }
 
 sema_builtin_handle_owner_module: fn(owner: String) -> String {
+    if sema_builtin_core_files_handle(owner) { return "core.files" }
     if owner == {
-        "MappedFile" | "FileScope" | "FileReader" | "FileWriter" | "TempDir" | "TempFile" | "FileLock" -> return "core.files"
         "StdinHandle" | "Stdout" | "Stderr" | "Reader" -> return "core.term"
         "JSONLReader" | "JSONLWriter" -> return "core.encoding.jsonl"
         "CSVReader" | "CSVWriter" -> return "core.encoding.csv"
@@ -1607,7 +1621,7 @@ sema_builtin_handle_is_canonical: fn(type_delta: ^[InternerDelta], ty: TypeID, o
 // recording a receiver convention, so a written mark has no convention to be
 // checked against; `lines` on the file and stdin readers records none either.
 sema_builtin_handle_reports_no_receiver_convention: fn(owner: String) -> Bool {
-    owner == "FileReader" || owner == "StdinHandle" || owner == "Cursor" || owner == "Reader"
+    owner == "StdinHandle" || owner == "Cursor" || owner == "Reader"
 }
 
 sema_handle_infer_args: fn(type_delta: ^[InternerDelta], tables: ASTTables, args: [CallArg], program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) {

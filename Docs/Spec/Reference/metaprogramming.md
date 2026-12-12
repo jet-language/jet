@@ -1138,25 +1138,34 @@ once, many times or not at all. Markers wrap outer to inner in written order,
 and a group's wrap members wrap where the group is written, in its order.
 
 A wrap marker lists only sites with a body: `.Function`, `.Method`, `.Block`
-and `.Expression`. Another site, or an `inherits` or `jumps` setting, is
-E0978, and a wrap marker on a declaration with no body, such as a trait
-method, is E0979. At `.Expression`, `#Audit("value") load()` wraps that one
-value. The marked value is the operand with its whole postfix chain, as
-minus reads one: calls, members, indexes and the failure marks `!` and `?`
-belong to it, so `#M a.b(c)[i]` marks `a.b(c)[i]`, while binary operators,
-`!!` and `??` included, stay outside, so `#M a + b` is `(#M a) + b`. At
-`.Block`, a marked block wraps the block: a value block
-`x: #Audit("block") { … }`, whose last value is what `call()` returns, or a
-block on its own line, `#Audit("step") { … }`, whose last value the
-statement drops. When `call` is fallible (`fn() -> R F!`), the marked value
-is the body of `call`, so a fallible call in it writes its own `!` to pass
-each attempt's failure to the wrap: `#Retry.Retry(…) load(id)!`. The marked
-value is the wrap's result, failure included, so passing its last failure
-up takes a second mark outside, `(#Retry.Retry(…) load(id)!)!`, and in
-`#Retry.Retry(…) load(id)! !! fallback` the fallback runs once, after the
-last attempt. A failure in a marked block passes to the
-wrap, which decides what to do with it; a `return`, or a `break` or `skip`
-that would leave the block, is E0983, since it would leave the wrap midway.
+and `.Expression`. Its body's jump class is derived from the wrap role rather
+than declared, so listing another site or setting `inherits`, `resolution`,
+`scopes` or `jumps` is E0978, and a wrap marker on a declaration with no body,
+such as a trait method, is E0979. Globally across every marker site, `(`
+attaches as the marker's arguments only when it touches the marker's name with
+no intervening space: `#M(x) y` passes `x` to `M` on `y`, whereas `#M (x)`
+applies bare `M` to the parenthesized value `(x)` (likewise a path segment
+joins the name only when `.` touches it, so `#M .Red` applies `M` to `.Red`).
+At `.Expression`, a bare marker (`#M expr`), a marker with arguments
+(`#Audit("value") load()`), or a stacked marker list (`#[A, B] expr`, applied
+outermost first) marks that one value with its whole postfix chain, as minus
+reads one: calls, members, indexes and the failure marks `!` and `?` belong to
+it, so `#M a.b(c)[i]` marks `a.b(c)[i]`, while binary operators, `!!` and `??`
+included, stay outside, so `#M a + b` is `(#M a) + b`. At `.Block`, a marked
+block or stacked marker list wraps the block outermost first: a value block
+`x: #Audit("block") { … }` or `#[Deadline(200ms), Retry(attempts: 3, backoff:
+1ms)] { … }` (where an outer `#Deadline` bounds the whole retry budget), whose
+last value is what `call()` returns, or a block on its own line,
+`#Audit("step") { … }`, whose last value the statement drops. When `call` is
+fallible (`fn() -> R F!`), the marked value is the body of `call`, so a
+fallible call in it writes its own `!` to pass each attempt's failure to the
+wrap: `#Retry(…) load(id)!`. The marked value is the wrap's result, failure
+included, so passing its last failure up takes a second mark outside,
+`(#Retry(…) load(id)!)!`, and in `#Retry(…) load(id)! !! fallback` the
+fallback runs once, after the last attempt. A failure in a marked block passes
+to the wrap, which decides what to do with it; a `return`, or a `break` or
+`skip` that would leave the block, is E0983, since it would leave the wrap
+midway.
 
 `apply(Audit("users.load"), load)` wraps a function value the same way,
 outermost first; applying to a value that is already wrapped keeps its wraps
@@ -1173,8 +1182,8 @@ so it is the same every run, and it is also written to the file's companion
 what one marker made, and `--lens all` shows every other lens, one section
 each ([`WrapMarkerSites.jet`](../../../Examples/Basics/Functions/WrapMarkerSites.jet)).
 
-Core's `Retry` marker (core.retry, written through its import as
-`#Retry.Retry(attempts: n, backoff: d)`) is a wrap marker: it calls the
+Core's `#Retry` marker (exported in the Prelude from `core.retry`, written
+bare as `#Retry(attempts: n, backoff: d)`) is a wrap marker: it calls the
 marked value again while its failure's `Transient.transient()` says the
 failure may clear, waiting `d` and doubling the wait before each later call
 ([`TransientRetry.jet`](../../../Examples/ErrorsAndEffects/Errors/TransientRetry.jet)).

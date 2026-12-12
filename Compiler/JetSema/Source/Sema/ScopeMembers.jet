@@ -127,7 +127,10 @@ sema_scope_members_site_name: fn(ast_names: NameTable, tables: ASTTables, value:
 }
 
 sema_scope_members_site_is_known: fn(name: String) -> Bool {
-    name == "Package" || name == "File" || name == "Module" || name == "Function" || name == "Method" || name == "Block" || name == "Statement" || name == "Expression" || name == "Type" || name == "Impl" || name == "Trait" || name == "Declaration" || name == "Constant" || name == "Field" || name == "Variant" || name == "Parameter" || name == "Test" || name == "Arm" || name == "TypeUse" || name == "FunctionType"
+    loop row in MARKER_RULE_SITES {
+        if row.name == name { return true }
+    }
+    false
 }
 
 // The `$sites` a marker declaration names; `tables` are the AST tables of the
@@ -224,6 +227,23 @@ sema_scope_members_registry_add_identity: fn(type_table: Interner, type_delta: ^
 sema_scope_members_registry_add_program: fn(type_table: Interner, type_delta: ^[InternerDelta], ast_names: NameTable, registry: ^SemaScopeMembersMarkerRegistry, program: Program) -> Bool {
     loop declaration in sema_marker_module_declarations(ast_names, program.items, "", false) {
         if !sema_scope_members_registry_add_declaration(type_table, ^type_delta, ast_names, ^registry, program.tables, declaration.declaration) { return false }
+    }
+    loop item in program.items {
+        if item == .Tag(tag) {
+            tag_name: ast_name_text(ast_names, tag.name)
+            registry.marker_rules.push(
+                SemaScopeMembersMarkerRule{
+                    name: tag_name.copy(),
+                    sites: [String]{"TypeUse", "Expression"},
+                    first_parameter_is_type: false,
+                    repeatable: false,
+                    params: [MarkerDeclParam]{},
+                    declaration_module: None,
+                    declaration_span: None,
+                },
+            )
+            sema_scope_members_append_name(^registry.known_marker_names, tag_name)
+        }
     }
     true
 }

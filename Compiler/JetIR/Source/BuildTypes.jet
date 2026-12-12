@@ -4648,12 +4648,15 @@ ir_try_widened: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, payload: Int, sour
 
 // The failure `payload` (of type `source`, laid out as `source_row`) converted
 // into `target` by the conversion routine `function_name`; a conversion into
-// the default `Err` also records its `source -> Err` step and leaves a copy
-// of the failure on it (ir_err_payload_node).
+// the default `Err` also records its `source -> Err` step, preserves whether
+// `source` reports transient, and leaves a copy of the failure on it
+// (ir_err_payload_node).
 ir_try_convert_typed: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, payload: Int, source: TypeID, source_row: Int, function_name: String, target: TypeID, span: Span) -> Int {
     if !ir_default_err(m, p, target) {
         return ir_try_convert_routine(^m, p, ^b, payload, source_row, function_name, target, span)
     }
+    transient: ir_err_source_transient(^m, p, ^b, payload, source, span)
+    if ir_failed(b) { return -1 }
     node: ir_err_payload_node(^m, p, ^b, payload, source, source_row, span)
     converted: ir_try_convert_routine(^m, p, ^b, payload, source_row, function_name, target, span)
     if ir_failed(b) { return converted }
@@ -4665,10 +4668,61 @@ ir_try_convert_typed: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, payload: Int
     target_name: ir_temp(m, ^b, string_row)
     ir_emit(^b.f, IROp.ConstText, target_name, target_text, -1, -1, b.line)
     error_row: b.f.slot_type[converted]
-    applied: ir_runtime(^m, ^b, "jet_err_apply_conversion", [Int]{converted, source_name, target_name, node}, error_row)
+    applied: ir_runtime(^m, ^b, "jet_err_apply_conversion", [Int]{converted, source_name, target_name, node, transient}, error_row)
     b.fresh[applied] = true
     ir_release(m, ^b, converted)
     applied
+}
+
+// Whether `payload` (of type `source`) implements `Transient` and returns true,
+// as a Word (0 or 1) for `jet_err_apply_conversion`. Runs before conversion
+// consumes `payload`, so a borrowing `transient(self)` never takes ownership.
+ir_err_source_transient: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, payload: Int, source: TypeID, span: Span) -> Int {
+    word_row: ir_word_row(^m)
+    transient_impls: ir_trait_method_slot(p.trait_methods, "Transient", "transient")
+    if transient_impls == 0 { return ir_word_const(^m, ^b, 0) }
+    key: ir_render_type_key(m, p, p.type_rows_keys, p.type_rows, p.types, source)
+    ^matched_row: -1
+    loop row in p.trait_methods.rows[transient_impls] {
+        matched: if p.functions[row].kind == {
+            .TraitMethod(_, convention, owner_type, _, _) -> convention != None && ir_render_type_key(m, p, p.type_rows_keys, p.type_rows, p.types, owner_type) == key
+            .Method(convention, owner_type) -> convention != None && ir_render_type_key(m, p, p.type_rows_keys, p.type_rows, p.types, owner_type) == key
+            .TopLevel -> false
+        }
+        if matched {
+            matched_row = row
+            break
+        }
+    }
+    if matched_row < 0 { return ir_word_const(^m, ^b, 0) }
+    function: p.functions[matched_row]
+    if function.generic_params.len() > 0 || function.params.len() != 0 {
+        return ir_word_const(^m, ^b, 0)
+    }
+    owner_args: ir_owner_args(^m, p, function, source) ?? return ir_word_const(^m, ^b, 0)
+    callee: ir_function_row_id(^m, p, matched_row, owner_args) ?? return ir_word_const(^m, ^b, 0)
+    returned: ir_executable_return(m, p, function)
+    if type_is_none(returned) || returned != TYPE_ID_BOOL {
+        return ir_word_const(^m, ^b, 0)
+    }
+    bool_row: ir_value_type(^m, p, returned) ?? return ir_word_const(^m, ^b, 0)
+    ^receiver: payload
+    moved: ir_receiver_access(function.kind) == "move" && ir_has_drop(m, b, payload)
+    if moved {
+        receiver = ir_copy_value(^m, p, ^b, payload, span)
+        if ir_failed(b) { return -1 }
+    }
+    flag: ir_temp(m, ^b, bool_row)
+    start: ir_args(^b.f, [Int]{receiver})
+    ir_emit(^b.f, IROp.Call, flag, callee, start, 1, b.line)
+    if moved { b.fresh[receiver] = false }
+    ir_stop_check(^m, ^b)
+    word: ir_temp(m, ^b, word_row)
+    ir_emit(^b.f, IROp.Const, word, 0, -1, -1, b.line)
+    ir_open_if(^b.f, flag, b.line)
+    ir_emit(^b.f, IROp.Const, word, 1, -1, -1, b.line)
+    ir_end(^b.f, b.line)
+    word
 }
 
 // The node a conversion into the default Err hands jet_err_apply_conversion

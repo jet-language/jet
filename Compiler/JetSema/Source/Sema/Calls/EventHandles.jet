@@ -19,7 +19,10 @@ use jet_foundation.[
     Interner,
     InternerDelta,
     TYPE_ID_UNIT,
+    core_identity_module,
+    core_record_leaf,
     interner,
+    module_is_core,
     type_view,
     TypeView,
     types_make,
@@ -28,37 +31,61 @@ use jet_foundation.[
     types_syntax,
 ]
 
+SEMA_EVENTS_MODULE: "core.events"
+SEMA_EVENTS_PREFIX: "<corelib>/core.events."
+
 sema_event_unit: fn() -> TypeID { TYPE_ID_UNIT }
+
+// The `core.events` handle leaf a nominal head names, or None when it names
+// another module's type. Accepts canonical `<corelib>/core.events.<Leaf>` and
+// bare `<Leaf>` (checked against caller-scope nominal resolution below).
+sema_event_type_leaf: fn(name: String) -> String? {
+    if core_identity_module(name) == Val(SEMA_EVENTS_MODULE) {
+        return Val(core_record_leaf(name))
+    }
+    if name.contains(".") || name.contains(":") || name.starts_with("<") { return None }
+    Val(name.copy())
+}
 
 // The handle family a receiver type is named for: `Event<T>`, `Hook<T, R>`,
 // `DecisionHook<T, E>`, `AsyncEvent<T, E>`, `DispatchReport<E>`,
-// `EventScope`, `Subscription`, `EventTrace`; None for any other type (a
-// non-generic `Event` included).
+// `FfiCallbackEvent<T>`, `EventScope`, `Subscription`, `EventTrace`; None for
+// any other type (a non-generic `Event` or another module's nominal included).
 sema_event_handle_family: fn(type_table: Interner, type_delta: [InternerDelta], ty: TypeID) -> String? {
     if types_view(type_table, type_delta, ty) == {
-        .Apply(name, args) -> if name == {
-            "Event" | "DispatchReport" | "FfiCallbackEvent" -> if args.len() == 1 { Val(name) } else { None }
-            "Hook" | "DecisionHook" | "AsyncEvent" -> if args.len() == 2 { Val(name) } else { None }
-            else -> None
+        .Apply(name, args) -> {
+            leaf: sema_event_type_leaf(name) ?? return None
+            if leaf == {
+                "Event" | "DispatchReport" | "FfiCallbackEvent" -> if args.len() == 1 { Val(leaf) } else { None }
+                "Hook" | "DecisionHook" | "AsyncEvent" -> if args.len() == 2 { Val(leaf) } else { None }
+                else -> None
+            }
         }
         .Never -> None
-        .Named(name) -> if name == "EventScope" || name == "Subscription" || name == "EventTrace" { Val(name) } else { None }
+        .Named(name) -> {
+            leaf: sema_event_type_leaf(name) ?? return None
+            if leaf == "EventScope" || leaf == "Subscription" || leaf == "EventTrace" { Val(leaf) } else { None }
+        }
         .Int | .Float | .Bool | .String | .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Option(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> None
     }
 }
 
-// The built-in handle family of a receiver: a nominal of the same name that
-// the caller's module declares or imports shadows it, as a user
-// `Sender`/`Receiver` shadows the channel endpoints (Calls/Core.jet
-// `sema_builtin_handle_is_canonical`). A same-named nominal of another module
-// (a user module's or `core.compiler.Event`) is another type, keyed by its
-// owner path: a bare handle name, one of SYMBOL_BUILTIN_TYPES, never resolves
-// to it only because its module is loaded (TypeRelations.jet
-// `sema_type_graph_unique_type_owner`).
+// The `core.events` handle family of a receiver: a canonical
+// `<corelib>/core.events.<Leaf>` head is always `core.events`'s own handle,
+// even when the caller declares or imports a same-named type. A bare spelling
+// is shadowed by any nominal outside `core.events` that resolves in scope
+// (such as a user `Event`/`Hook`/`Subscription` or `core.compiler.Event`).
 sema_event_handle_owner: fn(type_delta: ^[InternerDelta], ty: TypeID, program: SemaProgramTables, environment: SemaScopeEnvironment, check: SemaBodyCheck) -> String? {
     owner: sema_event_handle_family(program.registration_graph.interner, type_delta, ty) ?? return None
+    if sema_type_graph_base_name(program.registration_graph.interner, type_delta, ty) == .Val(base) {
+        if core_identity_module(base) == Val(SEMA_EVENTS_MODULE) { return Val(owner) }
+    }
     graph: program.registration_graph
-    if sema_type_resolve_nominal_row(^type_delta, graph, ty, environment.module_identity) != None {
+    if sema_type_resolve_nominal_row(^type_delta, graph, ty, environment.module_identity) == .Val(row) {
+        owner_module: graph.modules[row.module_index]
+        if module_is_core(owner_module.module_identity) && owner_module.module_name == SEMA_EVENTS_MODULE {
+            return Val(owner)
+        }
         return None
     }
     Val(owner)
@@ -117,19 +144,19 @@ sema_event_method_result: fn(type_table: Interner, type_delta: ^[InternerDelta],
     owned_args: args.move()
     if owner == "Event" || owner == "Hook" || owner == "DecisionHook" || owner == "AsyncEvent" {
         if method == {
-            "on" | "once" | "on_priority" -> return types_make(type_table, ^type_delta, TypeView.Named{name: SEMA_CORE_SUBSCRIPTION})
+            "on" | "once" | "on_priority" -> return types_make(type_table, ^type_delta, TypeView.Named{name: "{SEMA_EVENTS_PREFIX}Subscription"})
             "listener_count" -> return TYPE_ID_INT
             else -> {}
         }
     }
     if owner == {
-        "Event" -> if method == "emit" { types_make(type_table, ^type_delta, TypeView.Named{name: SEMA_CORE_EVENT_TRACE}) } else { TYPE_ID_STRING }
+        "Event" -> if method == "emit" { types_make(type_table, ^type_delta, TypeView.Named{name: "{SEMA_EVENTS_PREFIX}EventTrace"}) } else { TYPE_ID_STRING }
         "Hook" -> if method == "run" { if owned_args.len() > 0 { owned_args[owned_args.len() - 1] } else { sema_event_unit() } } else { TYPE_ID_STRING }
         "DecisionHook" -> types_make(type_table, ^type_delta, TypeView.Apply{name: SEMA_CORE_HOOK_OUTCOME, args: owned_args.move()})
         "AsyncEvent" -> if method == {
             "emit_async" -> {
                 err_ty: if owned_args.len() > 0 { owned_args[owned_args.len() - 1] } else { sema_event_unit() }
-                report: types_make(type_table, ^type_delta, TypeView.Apply{name: SEMA_CORE_DISPATCH_REPORT, args: [TypeID]{err_ty}})
+                report: types_make(type_table, ^type_delta, TypeView.Apply{name: "{SEMA_EVENTS_PREFIX}DispatchReport", args: [TypeID]{err_ty}})
                 types_make(type_table, ^type_delta, TypeView.Apply{name: "Task", args: [TypeID]{report}})
             }
             "close" -> sema_event_unit()
@@ -143,7 +170,7 @@ sema_event_method_result: fn(type_table: Interner, type_delta: ^[InternerDelta],
                 apply_id: types_make(type_table, ^type_delta, TypeView.Apply{name: SEMA_CORE_DISPATCH_FAILURE, args: owned_args.move()})
                 types_make(type_table, ^type_delta, TypeView.List{element: apply_id})
             }
-            else -> types_make(type_table, ^type_delta, TypeView.Named{name: SEMA_CORE_EVENT_TRACE})
+            else -> types_make(type_table, ^type_delta, TypeView.Named{name: "{SEMA_EVENTS_PREFIX}EventTrace"})
         }
         "EventScope" -> if method == "cancel" { sema_event_unit() } else { TYPE_ID_INT }
         "Subscription" -> if method == "unsubscribe" { sema_event_unit() } else { TYPE_ID_BOOL }
@@ -161,7 +188,7 @@ sema_event_parameter: fn(name: String, ty: TypeID, convention: AccessConvention)
 sema_event_value_parameters: fn(type_table: Interner, type_delta: ^[InternerDelta], owner: String, method: String, args: [TypeID]) -> [SemaCallParam] {
     ^params: [SemaCallParam]{}
     if method == "on" || method == "once" || method == "on_priority" {
-        params.push(sema_event_parameter("scope", types_make(type_table, ^type_delta, TypeView.Named{name: SEMA_CORE_EVENT_SCOPE}), AccessConvention.Read))
+        params.push(sema_event_parameter("scope", types_make(type_table, ^type_delta, TypeView.Named{name: "{SEMA_EVENTS_PREFIX}EventScope"}), AccessConvention.Read))
     }
     if method == "on_priority" {
         params.push(sema_event_parameter("priority", TYPE_ID_INT, AccessConvention.Read))
@@ -243,7 +270,7 @@ sema_call_try_event_handle_method: fn(type_delta: ^[InternerDelta], tables: ASTT
         handler_type: sema_event_handler_type(program.registration_graph.interner, ^type_delta, owner, ^^type_args)
         handler: sema_expression_lambda_host_callback_stored(^type_delta, tables, args[args.len() - 1].expr, handler_type, false, program, environment, ^check) ?? return SemaMethodSpecialCheck{handled: true, value: None}
         values.push(handler)
-        types_make(program.registration_graph.interner, ^type_delta, TypeView.Named{name: SEMA_CORE_SUBSCRIPTION})
+        types_make(program.registration_graph.interner, ^type_delta, TypeView.Named{name: "{SEMA_EVENTS_PREFIX}Subscription"})
     } else { sema_event_method_result(program.registration_graph.interner, ^type_delta, owner, method, ^^type_args) }
     value: sema_tree_node(program.registration_graph.interner, type_delta, result_type, TExprKind.HandleMethod{receiver: receiver_value.copy(), operation: BodyHandleOp.EventMethod{symbol: sema_event_route_symbol(owner, method)}, args: values}, span)
     checked: sema_expression_call_expected(^type_delta, value, expected, program, environment, ^check) ?? return SemaMethodSpecialCheck{handled: true, value: None}

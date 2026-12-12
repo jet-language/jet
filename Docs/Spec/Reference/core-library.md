@@ -677,7 +677,7 @@ The built-module inventory is a source-facing registry, not a missing-domain led
 - `core.encoding.jsonc`
 - `core.encoding.toml`
 - `core.encoding.xml`
-- `core.event`
+- `core.events`
 - `core.files`
 - `core.files.data`
 - `core.encoding.yaml`
@@ -723,7 +723,7 @@ The built-module inventory is a source-facing registry, not a missing-domain led
 - `core.reactive.loadable`
 - `core.reflect`
 - `core.regex`
-- `core.retry` — the `#Retry.Retry(attempts:, backoff:)` wrap marker and `retry_run`, which call a value again while its failure's `Transient.transient()` answers true (see [`Examples/ErrorsAndEffects/Errors/TransientRetry.jet`](../../../Examples/ErrorsAndEffects/Errors/TransientRetry.jet))
+- `core.retry` — the `#Retry(attempts:, backoff:)` wrap marker (exported in Prelude from `core.retry`) and `retry_run`, which call a value again while its failure's `Transient.transient()` answers true (see [`Examples/ErrorsAndEffects/Errors/TransientRetry.jet`](../../../Examples/ErrorsAndEffects/Errors/TransientRetry.jet))
 - `core.rt`
 - `core.service`
 - `core.states` — `States`: Core's reading of a `States{…}` member of a struct or enum body into its owner's states, moves, and groups (see [`Examples/Types/StatesDSL.jet`](../../../Examples/Types/StatesDSL.jet))
@@ -2033,7 +2033,7 @@ reader: fn<R: Reader>(input: ^^R, limits: EncodingLimits{EncodingLimits.safe()},
 writer: fn<W: Writer>(output: ^^W, limits: EncodingLimits{EncodingLimits.safe()}, xml: XMLRenderOptions{XMLRenderOptions.safe()}) -> XMLWriter<W> EncodingError!
 ```
 
-### `core.event`
+### `core.events`
 
 ```text
 scope: fn() -> EventScope

@@ -1,11 +1,12 @@
 // The IR builder's Shared<T> (Transaction.jet): an owned runtime cell handle
 // over the value's native slot; a guard is an owned runtime permit whose
 // payload is the cell's slot itself. The local `Cell<T>` is the same native
-// cell, confined: its handle, accesses and guards call the runtime's
-// jet_rt_native_cell_* entries (JetRuntime Shared.jet), chosen here by its
-// type, which take no lock. Element descriptors and helpers are
+// cell, confined: its single-shot accesses lower inline with plain non-atomic
+// exclusivity checks and direct payload loads/stores, trapping on re-entry
+// conflict, while guards and fallback paths call jet_rt_native_cell_*
+// (JetRuntime Shared.jet). Element descriptors and helpers are
 // BuildRuntimeMeta.jet's.
-use jet_foundation.[BodyTree, Span, TYPE_ID_BOOL, TYPE_ID_INT, TypeID, TypeView, body_each_expr_child, body_each_stmt_child, body_node_index, body_type, type_is_none, TypeIDTupleField, TYPE_ID_I64]
+use jet_foundation.[AccessConvention, BodyLambda, BodyTree, Span, TFailureCarrier, TYPE_ID_BOOL, TYPE_ID_I64, TYPE_ID_INT, TypeID, TypeIDTupleField, TypeView, body_each_expr_child, body_each_stmt_child, body_node_index, body_type, symbol_none, type_is_none]
 
 // `Shared.new(value)` (and a local `Cell.new(value)`, the same native cell,
 // which only the Cell entries reach): the cell
@@ -306,12 +307,389 @@ ir_shared_call_raw: fn(m: ^IRModule, b: ^IRBuilder, symbol: String, args: [Int])
     ir_route_can_stop(m, symbol)
 }
 
+IRCellInlinePlan: struct {
+    eligible: Bool,
+    may_call: Bool,
+}
+
+// Whether dropping a value of `row` could run code or drop another `Cell`
+// handle (requiring an inline owner pin across an in-place edit).
+ir_cell_row_may_drop_cell: fn(m: ^IRModule, p: IRProgram, row: Int, depth: Int) -> Bool {
+    if depth > 8 { return true }
+    ty: ir_untag(m, p, ir_row_ty(m, p, row))
+    if !type_is_none(ir_local_cell_inner(m, p, ty)) { return true }
+    if ir_name(m, m.types[row].clone) == ir_closure_share() || ir_trait_row(m, row) { return true }
+    kind: m.types[row].kind
+    if ir_text_row(m, row) { return false }
+    if kind == .Aggregate {
+        if ir_buffer_element(^m, p, row) == .Val(element) {
+            return ir_cell_row_may_drop_cell(^m, p, element, depth + 1)
+        }
+        members: ir_inline_members(^m, p, row) ?? return true
+        loop member in members {
+            if ir_cell_row_may_drop_cell(^m, p, member.ty, depth + 1) { return true }
+        }
+        return false
+    }
+    if kind != .Pointer || m.types[row].drop.id == U32{0} || ir_type_view(m, p, ty) == .String { return false }
+    if ir_type_view(m, p, ty) == .Option(inner) {
+        inner_row: ir_value_type(^m, p, inner) ?? return true
+        return ir_cell_row_may_drop_cell(^m, p, inner_row, depth + 1)
+    }
+    if ir_type_view(m, p, ty) == .Shared(_) { return true }
+    if ir_type_view(m, p, ty) == .Result(ok, err) {
+        ok_row: ir_value_type(^m, p, ok) ?? return true
+        err_row: ir_value_type(^m, p, err) ?? return true
+        return ir_cell_row_may_drop_cell(^m, p, ok_row, depth + 1) || ir_cell_row_may_drop_cell(^m, p, err_row, depth + 1)
+    }
+    definition: ir_enum_def(m, p, row) ?? return true
+    if p.types[definition].kind == .Enum(variants, _) {
+        args: ir_type_args(m, p, ty)
+        loop index in 0..<variants.len() {
+            members: ir_variant_members(^m, p, definition, args, index) ?? return true
+            loop member in members {
+                if ir_cell_row_may_drop_cell(^m, p, member.ty, depth + 1) { return true }
+            }
+        }
+        return false
+    }
+    true
+}
+
+// Walks expressions inside a confined Cell callback to determine whether it
+// can be lowered inline without closure boxing or C-ABI `coll_call3`, and
+// whether it may execute calls that require an inline owner pin.
+ir_cell_inline_scan_exprs: fn(tree: BodyTree, work: ^[Int], may_call: ^Bool) -> Bool {
+    loop work.len() > 0 {
+        id: work.pop() ?? break
+        if id == -1 || id <= IR_FIRST_NODE_ID { skip }
+        idx: body_node_index(tree, id)
+        if idx < 0 || idx >= tree.nodes.len() { return false }
+        node: tree.nodes[idx]
+        if node.kind == {
+            .Try(_, _, _) | .TryWithContext(_, _, _, _, _, _) | .Lambda(_) | .InlineBlock(_) | .Never(_, _) | .RequireStop(_, _, _) -> return false
+            .Call(_, _, _) | .IndirectCall(_, _, _, _) | .MethodCall(_, _, _, _) | .StaticCall(_, _, _, _, _) | .BuiltinMethod(_, _, _) | .HostCall(_) | .ClosureMethod(_, _, _) | .HandleMethod(_, _, _) | .CoreClosureCall(_) | .Drop(_) | .Close(_) | .TaskGroupAll(_) | .TaskGroupRace(_) | .TaskGroupAny(_) | .SelectStart | .SelectRecv(_, _) | .SelectAfter(_, _, _) | .SelectWait(_, _) | .DecodeUnder(_, _) | .Print(_) | .AllocNew(_, _) -> {
+                may_call = true
+            }
+            .IntLit(_, _) | .FloatLit(_) | .BoolLit(_) | .CharLit(_) | .StrLit(_) | .Local(_) | .Unit | .Uninit | .CtLit(_) | .ConstRef(_) | .TraitConst(_, _, _) | .NumberParam(_) | .CopyPhase(_, _, _, _) | .GlobalShared(_, _) | .DistinctCtor(_) | .DistinctConvert(_, _, _, _, _) | .TraitBox(_, _) | .UnitConvert(_, _, _, _, _, _, _, _) | .MathBuiltin(_, _, _) | .PreciseBuiltin(_, _, _) | .Move(_) | .Binary(_, _, _, _, _) | .CompareChain(_, _, _) | .Unary(_, _) | .StructLit(_) | .Field(_, _) | .Index(_, _, _, _, _, _) | .Slice(_, _, _, _, _) | .Range(_, _, _) | .Tuple(_) | .List(_, _) | .Map(_) | .EnumCtor(_, _, _) | .Borrow(_, _) | .RawAddressOf(_) | .Deref(_) | .PtrFromAddr(_, _) | .LayoutLiteral(_) | .LayoutCompare(_, _, _) | .SharedGuardValue(_) | .SharedGuardMap(_, _, _) | .SharedGuardSplit(_, _, _, _) | .SharedGuardWait(_, _, _) | .ConditionNotify(_, _) | .EnumLit(_, _, _) | .JSONLit(_, _, _) | .ListLit(_) | .ListSpread(_) | .MapLit(_) | .PoolSlot(_, _, _, _, _, _) | .Clone(_, _) | .ExplicitCopy(_) | .MaterializeView(_) | .IfExpr(_, _, _, _, _) | .RawOf(_) | .InvariantViolation(_, _) | .DistinctRaw(_) | .Present(_) | .Absent | .Ok(_) | .Err(_) | .OrFallback(_, _, _) | .OptField(_, _, _) | .OptMethodCall(_, _, _, _) | .PatternMatches(_, _) | .OptionLift2(_, _, _) | .NumericMethod(_, _) | .NumericBinaryMethod(_, _, _) | .OverflowOpt(_, _, _, _, _) | .FnValue(_) | .TypeTest(_, _) | .TypePath(_) -> {}
+        }
+        body_each_expr_child(tree, node, fn(^work, child: Int) { work.push(child) })
+    }
+    true
+}
+
+ir_cell_inline_check: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, executable: BodyLambda, inner_row: Int, edit: Bool, span: Span) -> IRCellInlinePlan {
+    if b.row == None { return IRCellInlinePlan{eligible: false, may_call: false} }
+    if executable.source_params.len() != 1 || executable.param_types.len() != 1 {
+        return IRCellInlinePlan{eligible: false, may_call: false}
+    }
+    if executable.failure_carrier != .Infallible || executable.uses_stack_sentry {
+        return IRCellInlinePlan{eligible: false, may_call: false}
+    }
+    if executable.materialized_captures.len() > 0 || executable.frozen_captures.len() > 0 {
+        return IRCellInlinePlan{eligible: false, may_call: false}
+    }
+    if m.types[inner_row].kind == .Unit {
+        return IRCellInlinePlan{eligible: false, may_call: false}
+    }
+    ^work: [Int]{}
+    ^may_call: false
+    if executable.executable == {
+        .Expr(expr_id) -> { work.push(expr_id) }
+        .Block(stmts) -> {
+            loop stmt_id in stmts {
+                stmt: ir_body_stmt(p, b, stmt_id)
+                if stmt == {
+                    .Assign(_, _, _, _, _) | .Let(_, _, _, _) | .ExprStmt(_, _) -> {
+                        body_each_stmt_child(ir_builder_body(p, b.row)[0].tree, stmt, fn(^work, child: Int) { work.push(child) })
+                    }
+                    .Contract(_) | .ContractScope(_, _, _, _, _) | .RefutableBind(_, _, _, _) | .TupleDestructure(_, _, _, _, _) | .StructDestructure(_, _, _, _, _) | .ListDestructure(_, _, _, _, _, _) | .CountedLoop(_, _, _, _, _, _, _) | .ForRange(_, _, _, _, _, _, _, _, _) | .Range(_, _, _, _, _, _, _, _, _, _) | .Return(_, _) | .TaskGroup(_, _, _, _) | .DeferClose(_, _, _) | .If(_, _, _, _, _) | .Loop(_, _, _) | .While(_, _, _, _) | .Break(_, _) | .BreakValue(_, _, _) | .Continue(_, _) | .Match(_, _, _, _) | .EnumMatch(_, _, _, _, _) | .RangeSwitch(_, _, _, _) | .ForIn(_, _, _, _, _, _, _, _, _, _, _, _) | .Inline(_, _) | .DebugOnly(_, _) | .DeepCheck(_, _) | .MixedSwitch(_, _, _, _, _) | .Unsafe(_, _) | .UnsafeBlock(_, _, _) | .Impure(_, _) | .Reactive(_, _) | .Region(_, _) | .Layout(_, _, _, _) | .ContextBlock(_, _, _) | .Live(_, _) | .Shield(_, _) | .Defer(_, _, _) | .ScopeMember(_, _, _) | .Transact(_, _, _, _) -> return IRCellInlinePlan{eligible: false, may_call: false}
+                }
+            }
+        }
+    }
+    if !ir_cell_inline_scan_exprs(ir_builder_body(p, b.row)[0].tree, ^work, ^may_call) {
+        return IRCellInlinePlan{eligible: false, may_call: false}
+    }
+    if edit && !may_call {
+        if ir_close_glue(^m, p, ^b, inner_row, false, span) >= 0 {
+            may_call = true
+        } else if !ir_failed(b) && ir_cell_row_may_drop_cell(^m, p, inner_row, 0) {
+            may_call = true
+        }
+    }
+    IRCellInlinePlan{eligible: !ir_failed(b), may_call: may_call}
+}
+
+// Deterministic cold re-entry trap for confined `Cell` borrow conflicts.
+ir_cell_reentry_trap: fn(p: IRProgram, m: ^IRModule, b: ^IRBuilder, editable: Bool) {
+    text: if editable {
+        "Cell already borrowed: cannot take edit access while an active borrow is held"
+    } else {
+        "Cell already mutably borrowed: cannot take read access while an active edit borrow is held"
+    }
+    message: ir_static_text(p, ^m, ^b, text)
+    _: ir_runtime(^m, ^b, "jet_rt_panic_message", message, -1)
+    ir_emit(^b.f, IROp.Unreachable, -1, -1, -1, -1, b.line)
+}
+
+// Inline non-atomic owner retain for a confined `Cell` (`cell + 0`); only
+// dead/overflow counts fall back to `jet_rt_native_cell_clone`.
+ir_cell_inline_retain: fn(p: IRProgram, m: ^IRModule, b: ^IRBuilder, shared: Int) {
+    word_row: ir_word_row(^m)
+    bool_row: ir_type_row(^m, TYPE_ID_BOOL) ?? 0
+    refs: ir_load_at(m, ^b, shared, 0, word_row)
+    mask: ir_word_const(^m, ^b, 4294967295)
+    count: ir_temp(m, ^b, word_row)
+    ir_emit(^b.f, IROp.BitAnd, count, refs, mask, -1, b.line)
+    zero: ir_word_const(^m, ^b, 0)
+    max_refs: ir_word_const(^m, ^b, 2147483647)
+    in_range: ir_new_slot(^b, bool_row, IRSlotKind.Local, -1)
+    ir_emit(^b.f, IROp.Const, in_range, 0, -1, -1, b.line)
+    above_zero: ir_bool_op(p, ^m, ^b, IROp.Gt, count, zero)
+    ir_open_if(^b.f, above_zero, b.line)
+    below_max: ir_bool_op(p, ^m, ^b, IROp.Lt, count, max_refs)
+    ir_emit(^b.f, IROp.Copy, in_range, below_max, -1, -1, b.line)
+    ir_end(^b.f, b.line)
+    ir_open_if(^b.f, in_range, b.line)
+    one: ir_word_const(^m, ^b, 1)
+    next: ir_temp(m, ^b, word_row)
+    ir_emit(^b.f, IROp.Add, next, refs, one, IR_OVERFLOW_WRAP, b.line)
+    ir_emit(^b.f, IROp.Store, -1, shared, 0, next, b.line)
+    ir_else(^b.f, b.line)
+    _: ir_runtime(^m, ^b, "jet_rt_native_cell_clone", [Int]{shared}, word_row)
+    ir_end(^b.f, b.line)
+}
+
+// Inline non-atomic owner release for a confined `Cell` (`cell + 0`); only
+// final retirement falls back to `jet_rt_native_cell_drop`.
+ir_cell_inline_release: fn(p: IRProgram, m: ^IRModule, b: ^IRBuilder, shared: Int) {
+    word_row: ir_word_row(^m)
+    refs: ir_load_at(m, ^b, shared, 0, word_row)
+    mask: ir_word_const(^m, ^b, 4294967295)
+    count: ir_temp(m, ^b, word_row)
+    ir_emit(^b.f, IROp.BitAnd, count, refs, mask, -1, b.line)
+    one: ir_word_const(^m, ^b, 1)
+    more: ir_bool_op(p, ^m, ^b, IROp.Gt, count, one)
+    ir_open_if(^b.f, more, b.line)
+    prev: ir_temp(m, ^b, word_row)
+    ir_emit(^b.f, IROp.Sub, prev, refs, one, IR_OVERFLOW_WRAP, b.line)
+    ir_emit(^b.f, IROp.Store, -1, shared, 0, prev, b.line)
+    ir_else(^b.f, b.line)
+    _: ir_runtime(^m, ^b, "jet_rt_native_cell_drop", [Int]{shared}, -1)
+    ir_end(^b.f, b.line)
+}
+
+// Plain non-atomic exclusivity check on a confined `Cell`: traps immediately
+// when a conflicting borrow is already held.
+ir_cell_check_free_inline: fn(p: IRProgram, m: ^IRModule, b: ^IRBuilder, shared: Int, editable: Bool, drop_shared_on_trap: Bool) {
+    word_row: ir_word_row(^m)
+    zero: ir_word_const(^m, ^b, 0)
+    writer: ir_load_at(m, ^b, shared, 32, word_row)
+    ^busy: -1
+    if editable {
+        readers: ir_load_at(m, ^b, shared, 24, word_row)
+        held: ir_temp(m, ^b, word_row)
+        ir_emit(^b.f, IROp.BitOr, held, writer, readers, -1, b.line)
+        busy = ir_bool_op(p, ^m, ^b, IROp.Ne, held, zero)
+    } else {
+        busy = ir_bool_op(p, ^m, ^b, IROp.Ne, writer, zero)
+    }
+    ir_open_if(^b.f, busy, b.line)
+    if drop_shared_on_trap {
+        ir_emit(^b.f, IROp.Drop, -1, shared, -1, -1, b.line)
+    }
+    ir_cell_reentry_trap(p, ^m, ^b, editable)
+    ir_end(^b.f, b.line)
+}
+
+// Plain non-atomic permit acquire on a confined `Cell` after
+// `ir_cell_check_free_inline` confirmed no conflicting borrow is held.
+ir_cell_permit_set_inline: fn(m: ^IRModule, b: ^IRBuilder, shared: Int, editable: Bool) {
+    word_row: ir_word_row(^m)
+    one: ir_word_const(^m, ^b, 1)
+    if editable {
+        ir_emit(^b.f, IROp.Store, -1, shared, 32, one, b.line)
+        return
+    }
+    readers: ir_load_at(m, ^b, shared, 24, word_row)
+    next_readers: ir_temp(m, ^b, word_row)
+    ir_emit(^b.f, IROp.Add, next_readers, readers, one, IR_OVERFLOW_WRAP, b.line)
+    ir_emit(^b.f, IROp.Store, -1, shared, 24, next_readers, b.line)
+}
+
+// Plain non-atomic permit release on a confined `Cell`.
+ir_cell_permit_clear_inline: fn(m: ^IRModule, b: ^IRBuilder, shared: Int, editable: Bool) {
+    word_row: ir_word_row(^m)
+    if editable {
+        zero: ir_word_const(^m, ^b, 0)
+        ir_emit(^b.f, IROp.Store, -1, shared, 32, zero, b.line)
+        return
+    }
+    one: ir_word_const(^m, ^b, 1)
+    readers: ir_load_at(m, ^b, shared, 24, word_row)
+    prev_readers: ir_temp(m, ^b, word_row)
+    ir_emit(^b.f, IROp.Sub, prev_readers, readers, one, IR_OVERFLOW_WRAP, b.line)
+    ir_emit(^b.f, IROp.Store, -1, shared, 24, prev_readers, b.line)
+}
+
+// Inline confined `Cell` read/edit fast path: plain non-atomic exclusivity
+// check + direct payload access without closure boxing or `coll_call3`.
+ir_cell_access_inline: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, result_ty: TypeID, shared: Int, inner_row: Int, executable: BodyLambda, edit: Bool, tracked: Bool, info: IRSharedAccessInfo, suppress_track: Bool, release_shared: Bool, pin_owner: Bool, span: Span) -> Int {
+    unit: ir_unit_type(m, p, result_ty) || ir_never_type(m, p, result_ty)
+    row: if unit { -1 } else { ir_value_type(^m, p, result_ty) ?? return ir_type_fail(m, p, ^b, span, result_ty) }
+    inline: row >= 0 && m.types[row].kind == .Aggregate
+    drop_on_trap: release_shared && b.fresh[shared]
+
+    ir_cell_check_free_inline(p, ^m, ^b, shared, edit, drop_on_trap)
+    if tracked {
+        if edit {
+            _: ir_runtime(^m, ^b, "jet_reactive_edit_enter", [Int]{shared}, -1)
+        } else if !suppress_track && !info.uses_slots {
+            slot_word: ir_word_const(^m, ^b, -1)
+            key_word: if !type_is_none(ir_pool_inner(m, p, result_ty)) { 0 } else { info.field_key }
+            field_word: ir_word_const(^m, ^b, key_word)
+            _: ir_runtime(^m, ^b, "jet_reactive_track_key", [Int]{shared, slot_word, field_word}, -1)
+        }
+    }
+    if pin_owner { ir_cell_inline_retain(p, ^m, ^b, shared) }
+    ir_cell_permit_set_inline(^m, ^b, shared, edit)
+
+    pointer_row: ir_pointer_row(^m)
+    word_row: ir_word_row(^m)
+    payload: ir_load_at(m, ^b, shared, 64, pointer_row)
+
+    ^result: -1
+    if !unit {
+        if inline {
+            result = ir_fresh_temp(m, ^b, row)
+            ir_emit(^b.f, IROp.StackAddress, result, ir_align8(m.types[row].size), 8, -1, b.line)
+        } else {
+            result = ir_new_slot(^b, row, IRSlotKind.Local, -1)
+        }
+    }
+
+    stop_wrap: m.stop_points && !b.stopping
+    ^done: -1
+    ^did_stop: -1
+    ^body_op_start: 0
+    if stop_wrap {
+        did_stop = ir_new_slot(^b, word_row, IRSlotKind.Local, -1)
+        ir_emit(^b.f, IROp.Const, did_stop, 1, -1, -1, b.line)
+        done = ir_open(^b.f, IROp.Block, b.line)
+        b.defer_stops.push(IRDeferStopFrame{exit: done, mark: b.bindings.len(), scopes: b.scopes.len(), tx: b.transactions.len()})
+        body_op_start = b.f.op.len()
+    }
+
+    guards_mark: b.statement_guards.len()
+    ir_scope_open(^b)
+    param_name: executable.source_params[0].copy()
+    param_symbol: if executable.source_param_symbols.len() > 0 { executable.source_param_symbols[0] } else { symbol_none() }
+    param_write: if executable.host_param_conventions == .Val(convs) { convs.len() > 0 && convs[0] == .Write } else { false }
+    if param_write && m.types[inner_row].kind != .Aggregate {
+        b.bindings.push(IRBinding{name: param_name, slot: payload, indirect: inner_row, write: true, symbol: param_symbol})
+    } else {
+        view: ir_load_at(m, ^b, payload, 0, inner_row)
+        b.bindings.push(IRBinding{name: param_name, slot: view, owned: false, write: param_write, symbol: param_symbol})
+    }
+
+    if executable.executable == {
+        .Expr(expr_id) -> {
+            if unit {
+                value: ir_expr(^m, p, ^b, expr_id)
+                if value >= 0 { ir_release(m, ^b, value) }
+            } else {
+                raw: ir_value_as(^m, p, ^b, expr_id, row, span)
+                if !ir_failed(b) && raw >= 0 {
+                    if inline { ir_store_at(^m, p, ^b, result, 0, raw) } else { ir_store(^m, p, ^b, result, raw) }
+                }
+            }
+        }
+        .Block(stmts) -> {
+            if unit || stmts.len() == 0 {
+                ir_stmts(^m, p, ^b, stmts)
+            } else {
+                loop index in 0..<(stmts.len() - 1) {
+                    if ir_failed(b) { break }
+                    ir_stmt(^m, p, ^b, stmts[index])
+                }
+                tail_stmt: ir_body_stmt(p, b, stmts[stmts.len() - 1])
+                if tail_stmt == .ExprStmt(tail, _) {
+                    raw: ir_value_as(^m, p, ^b, tail, row, span)
+                    if !ir_failed(b) && raw >= 0 {
+                        if inline { ir_store_at(^m, p, ^b, result, 0, raw) } else { ir_store(^m, p, ^b, result, raw) }
+                    }
+                } else {
+                    ir_stmt(^m, p, ^b, stmts[stmts.len() - 1])
+                }
+            }
+        }
+    }
+
+    ir_release_statement_guards(m, ^b, guards_mark)
+    ir_scope_close(^m, ^b)
+
+    ^body_has_stop: false
+    if stop_wrap {
+        ir_emit(^b.f, IROp.Const, did_stop, 0, -1, -1, b.line)
+        loop k in body_op_start..<b.f.op.len() {
+            if b.f.op[k] == .Br {
+                body_has_stop = true
+                break
+            }
+        }
+        _: b.defer_stops.pop()
+        ir_end(^b.f, b.line)
+    }
+
+    ir_cell_permit_clear_inline(^m, ^b, shared, edit)
+    if pin_owner { ir_cell_inline_release(p, ^m, ^b, shared) }
+
+    if tracked && edit {
+        zero: ir_word_const(^m, ^b, 0)
+        if !info.uses_slots {
+            slot_word: ir_word_const(^m, ^b, -1)
+            field_word: ir_word_const(^m, ^b, info.field_key)
+            if body_has_stop {
+                ok_exit: ir_bool_op(p, ^m, ^b, IROp.Eq, did_stop, zero)
+                ir_open_if(^b.f, ok_exit, b.line)
+                _: ir_runtime(^m, ^b, "jet_reactive_notify_key", [Int]{shared, slot_word, field_word}, -1)
+                ir_end(^b.f, b.line)
+            } else {
+                _: ir_runtime(^m, ^b, "jet_reactive_notify_key", [Int]{shared, slot_word, field_word}, -1)
+            }
+        }
+        _: ir_runtime(^m, ^b, "jet_reactive_edit_leave", [Int]{zero}, -1)
+    }
+
+    if body_has_stop {
+        zero: ir_word_const(^m, ^b, 0)
+        stopped: ir_bool_op(p, ^m, ^b, IROp.Ne, did_stop, zero)
+        ir_open_if(^b.f, stopped, b.line)
+        if drop_on_trap {
+            ir_emit(^b.f, IROp.Drop, -1, shared, -1, -1, b.line)
+        }
+        if b.defer_stops.len() > 0 {
+            ir_defer_stop_handle(^m, ^b)
+        } else {
+            ir_stop_catches(^m, ^b)
+            ir_stop_return(^m, ^b)
+        }
+        ir_end(^b.f, b.line)
+    }
+
+    if release_shared { ir_release(m, ^b, shared) }
+    if !unit && !inline { b.fresh[result] = true }
+    result
+}
+
 // `shared.field` (the SharedAccess.jet desugar to `shared.read` with a
-// one-parameter callback; a write through the cell desugars to `shared.edit`): the runtime takes the read lock and runs the
-// closure through lazy.callback over the cell's slot; the callback writes its
-// owned result into `out`, an inline result straight into its own frame
-// storage. A local Cell's `cell.read`/`cell.edit` runs the same over its
-// confined cell.
+// one-parameter callback; a write through the cell desugars to `shared.edit`):
+// for `Shared<T>`, the runtime takes the read lock and runs the closure
+// through lazy.callback over the cell's slot; the callback writes its owned
+// result into `out`, an inline result straight into its own frame storage.
+// For a local `Cell<T>`, eligible accesses lower inline without locking,
+// closure boxing, or `coll_call3`.
 ir_shared_read: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, result_ty: TypeID, receiver: Int, args: [Int], access: String, runtime: String, span: Span) -> Int {
     shared: ir_expr(^m, p, ^b, receiver)
     if ir_failed(b) || shared < 0 { return -1 }
@@ -324,6 +702,28 @@ ir_shared_read_on: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, result_ty: Type
     closure_ty: ir_ty(^m, p, b, args[0])
     arity: if ir_type_view(m, p, ir_untag(m, p, closure_ty)) == .Fn(params, _, _, _, _, _) { params.len() } else { -1 }
     if arity != 1 { return ir_fail_slot(^b, span, "{access} callback {ir_type_name(m, p, closure_ty)}") }
+    cell_inner: ir_local_cell_inner(m, p, receiver_ty)
+    inner: if ir_type_view(m, p, ir_untag(m, p, receiver_ty)) == .Shared(v) { v } else { cell_inner }
+    tracked: !type_is_none(inner) && ir_reactive_type_tracked(m, p, inner)
+    edit: access == "shared.edit" || access == "cell.edit"
+    if (access == "cell.read" || access == "cell.edit") && !type_is_none(cell_inner) {
+        info: if tracked { ir_shared_access_info(m, p, b, args[0], edit) } else { IRSharedAccessInfo{uses_slots: false, field_key: 0} }
+        if !tracked || !info.uses_slots {
+            if ir_body_node(p, b, args[0]).kind == .Lambda(executable) {
+                inner_row: ir_value_type(^m, p, cell_inner) ?? -1
+                if inner_row >= 0 {
+                    plan: ir_cell_inline_check(^m, p, ^b, executable, inner_row, edit, span)
+                    if ir_failed(b) {
+                        if release_shared { ir_release(m, ^b, shared) }
+                        return -1
+                    }
+                    if plan.eligible {
+                        return ir_cell_access_inline(^m, p, ^b, result_ty, shared, inner_row, executable, edit, tracked, info, suppress_track, release_shared, plan.may_call, span)
+                    }
+                }
+            }
+        }
+    }
     unit: ir_unit_type(m, p, result_ty) || ir_never_type(m, p, result_ty)
     // Sema checks the callback against the read's result but erases that
     // result from a Shared callback's type (SharedAccess.jet
@@ -354,10 +754,6 @@ ir_shared_read_on: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, result_ty: Type
         ir_emit(^b.f, IROp.StackAddress, result, ir_align8(m.types[row].size), 8, -1, b.line)
         out = result
     } else { out = ir_out_slot(p, ^m, ^b, 1) }
-    cell_inner: ir_local_cell_inner(m, p, receiver_ty)
-    inner: if ir_type_view(m, p, ir_untag(m, p, receiver_ty)) == .Shared(v) { v } else { cell_inner }
-    tracked: !type_is_none(inner) && ir_reactive_type_tracked(m, p, inner)
-    edit: access == "shared.edit" || access == "cell.edit"
     stm_slot: if access == "shared.read" || access == "shared.edit" { ir_shared_active_stm(b) } else { -1 }
     call_sym: if stm_slot >= 0 {
         if edit { "jet_rt_native_shared_edit_txn" } else { "jet_rt_native_shared_read_txn" }
@@ -750,11 +1146,89 @@ ir_shared_access_info: fn(_m: IRModule, p: IRProgram, b: IRBuilder, callback_nod
     IRSharedAccessInfo{uses_slots: false, field_key: 0}
 }
 
+// Inline confined `cell.peek()`: plain non-atomic exclusivity check + direct
+// payload copy without calling `jet_reactive_shared_peek`.
+ir_cell_peek_inline: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, ty: TypeID, shared: Int, span: Span) -> Int {
+    drop_on_trap: b.fresh[shared]
+    ir_cell_check_free_inline(p, ^m, ^b, shared, false, drop_on_trap)
+    if ir_unit_type(m, p, ty) {
+        ir_release(m, ^b, shared)
+        return -1
+    }
+    row: ir_value_type(^m, p, ty) ?? return ir_type_fail(m, p, ^b, span, ty)
+    inline: m.types[row].kind == .Aggregate
+    ir_cell_permit_set_inline(^m, ^b, shared, false)
+    pointer_row: ir_pointer_row(^m)
+    word_row: ir_word_row(^m)
+    payload: ir_load_at(m, ^b, shared, 64, pointer_row)
+    ^result: -1
+    if inline {
+        result = ir_fresh_temp(m, ^b, row)
+        ir_emit(^b.f, IROp.StackAddress, result, ir_align8(m.types[row].size), 8, -1, b.line)
+    } else {
+        result = ir_new_slot(^b, row, IRSlotKind.Local, -1)
+    }
+    stop_wrap: m.stop_points && !b.stopping
+    ^done: -1
+    ^did_stop: -1
+    ^body_op_start: 0
+    if stop_wrap {
+        did_stop = ir_new_slot(^b, word_row, IRSlotKind.Local, -1)
+        ir_emit(^b.f, IROp.Const, did_stop, 1, -1, -1, b.line)
+        done = ir_open(^b.f, IROp.Block, b.line)
+        b.defer_stops.push(IRDeferStopFrame{exit: done, mark: b.bindings.len(), scopes: b.scopes.len(), tx: b.transactions.len()})
+        body_op_start = b.f.op.len()
+    }
+    view: ir_load_at(m, ^b, payload, 0, row)
+    if view >= 0 {
+        if inline {
+            ir_store_at(^m, p, ^b, result, 0, view)
+        } else {
+            copied: ir_copy_value(^m, p, ^b, view, span)
+            if !ir_failed(b) && copied >= 0 { ir_store(^m, p, ^b, result, copied) }
+        }
+    }
+    ^body_has_stop: false
+    if stop_wrap {
+        ir_emit(^b.f, IROp.Const, did_stop, 0, -1, -1, b.line)
+        loop k in body_op_start..<b.f.op.len() {
+            if b.f.op[k] == .Br {
+                body_has_stop = true
+                break
+            }
+        }
+        _: b.defer_stops.pop()
+        ir_end(^b.f, b.line)
+    }
+    ir_cell_permit_clear_inline(^m, ^b, shared, false)
+    if body_has_stop {
+        zero: ir_word_const(^m, ^b, 0)
+        stopped: ir_bool_op(p, ^m, ^b, IROp.Ne, did_stop, zero)
+        ir_open_if(^b.f, stopped, b.line)
+        if drop_on_trap {
+            ir_emit(^b.f, IROp.Drop, -1, shared, -1, -1, b.line)
+        }
+        if b.defer_stops.len() > 0 {
+            ir_defer_stop_handle(^m, ^b)
+        } else {
+            ir_stop_catches(^m, ^b)
+            ir_stop_return(^m, ^b)
+        }
+        ir_end(^b.f, b.line)
+    }
+    ir_release(m, ^b, shared)
+    if !inline { b.fresh[result] = true }
+    result
+}
+
 // `shared.peek()` / `cell.peek()`: an untracked copy of the cell's value.
 ir_shared_peek: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, ty: TypeID, receiver: Int, confined: Bool, span: Span) -> Int {
     shared: ir_expr(^m, p, ^b, receiver)
     if ir_failed(b) || shared < 0 { return -1 }
-    confined_arg: ir_word_const(^m, ^b, if confined { 1 } else { 0 })
+    if confined {
+        return ir_cell_peek_inline(^m, p, ^b, ty, shared, span)
+    }
+    confined_arg: ir_word_const(^m, ^b, 0)
     if ir_unit_type(m, p, ty) {
         zero: ir_word_const(^m, ^b, 0)
         _: ir_runtime(^m, ^b, "jet_reactive_shared_peek", [Int]{shared, confined_arg, zero}, -1)

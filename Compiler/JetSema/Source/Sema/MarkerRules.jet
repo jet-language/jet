@@ -20,14 +20,8 @@ use {
         Lambda,
         LambdaBody,
         LambdaParam,
-        MARKER_ALLOW,
-        MARKER_CONTEXT_KEY,
-        MARKER_HTML,
-        MARKER_NO_PRELUDE,
-        MARKER_STEP_LIMIT,
         MarkerCallArg,
         ModuleID,
-        NAME_MARKER_TARGET,
         NamedSpan,
         ExprField,
         ast_add_expr_bool,
@@ -1842,31 +1836,13 @@ sema_marker_rules_function_applications: fn(ast_names: NameTable, function: Func
     sema_marker_rules_attach(function.markers, function.name_span, site, ^applications)
 }
 
-// An impl's markers that are rule applications: the parser owns
-// `#Target(OS.…)` on an impl as its OS gate.
-priv sema_marker_rules_attach_impl_markers: fn(markers: [Marker], os_target: String?, target: Span, site: RuleSite, applications: ^[AppliedRuleApplication]) {
-    loop marker in markers {
-        if sema_marker_is_hook(marker, MarkerHook.Target) && os_target != None { skip }
-        applications.push(AppliedRuleApplication{marker: marker.copy(), target: Val(target), site: Val(site)})
-    }
-}
-
-// The parser owns `#FX` on a module, a struct, an enum or a trait as its
-// effect cap, so it is no rule application there.
-priv sema_marker_rules_attach_without_cap: fn(markers: [Marker], target: Span, site: RuleSite, applications: ^[AppliedRuleApplication]) {
-    loop marker in markers {
-        if sema_marker_is_hook(marker, MarkerHook.FX) { skip }
-        applications.push(AppliedRuleApplication{marker: marker.copy(), target: Val(target), site: Val(site)})
-    }
-}
-
 sema_marker_rules_item_applications: fn(ast_names: NameTable, item: Item, applications: ^[AppliedRuleApplication]) {
     if item == {
         .Func(function) -> {
             sema_marker_rules_function_applications(ast_names, function, RuleSite.Function, ^applications)
         }
         .Struct(definition) -> {
-            sema_marker_rules_attach_without_cap(definition.type_markers, definition.name_span, RuleSite.Type, ^applications)
+            sema_marker_rules_attach(definition.type_markers, definition.name_span, RuleSite.Type, ^applications)
             loop field in definition.fields {
                 sema_marker_rules_attach(field.serde_markers, field.name_span, RuleSite.Field, ^applications)
             }
@@ -1874,14 +1850,14 @@ sema_marker_rules_item_applications: fn(ast_names: NameTable, item: Item, applic
                 sema_marker_rules_function_applications(ast_names, method, RuleSite.Method, ^applications)
             }
             loop implementation in definition.trait_impls {
-                sema_marker_rules_attach_impl_markers(implementation.markers, (if implementation.os_target != name_empty() { Val(ast_name_text(ast_names, implementation.os_target)) } else { None }), implementation.trait_span, RuleSite.Impl, ^applications)
+                sema_marker_rules_attach(implementation.markers, implementation.trait_span, RuleSite.Impl, ^applications)
                 loop method in implementation.methods {
                     sema_marker_rules_function_applications(ast_names, method, RuleSite.Method, ^applications)
                 }
             }
         }
         .Enum(definition) -> {
-            sema_marker_rules_attach_without_cap(definition.type_markers, definition.name_span, RuleSite.Type, ^applications)
+            sema_marker_rules_attach(definition.type_markers, definition.name_span, RuleSite.Type, ^applications)
             loop variant in definition.variants {
                 sema_marker_rules_attach(variant.serde_markers, variant.name_span, RuleSite.Variant, ^applications)
             }
@@ -1889,7 +1865,7 @@ sema_marker_rules_item_applications: fn(ast_names: NameTable, item: Item, applic
                 sema_marker_rules_function_applications(ast_names, method, RuleSite.Method, ^applications)
             }
             loop implementation in definition.trait_impls {
-                sema_marker_rules_attach_impl_markers(implementation.markers, (if implementation.os_target != name_empty() { Val(ast_name_text(ast_names, implementation.os_target)) } else { None }), implementation.trait_span, RuleSite.Impl, ^applications)
+                sema_marker_rules_attach(implementation.markers, implementation.trait_span, RuleSite.Impl, ^applications)
                 loop method in implementation.methods {
                     sema_marker_rules_function_applications(ast_names, method, RuleSite.Method, ^applications)
                 }
@@ -1898,14 +1874,30 @@ sema_marker_rules_item_applications: fn(ast_names: NameTable, item: Item, applic
         .Distinct(definition) -> {
             sema_marker_rules_attach(definition.type_markers, definition.name_span, RuleSite.Type, ^applications)
         }
+        .TypeAlias(definition) -> {
+            sema_marker_rules_attach(definition.markers, definition.name_span, RuleSite.Type, ^applications)
+        }
+        .UnitFamily(definition) -> {
+            sema_marker_rules_attach(definition.markers, definition.family_span, RuleSite.Type, ^applications)
+        }
+        .Const(definition) -> {
+            const_name: ast_name_text(ast_names, definition.name)
+            const_bytes: const_name.bytes()
+            is_upper: const_bytes.len() > 0 && const_bytes[0] >= 65 && const_bytes[0] <= 90
+            site: if definition.is_comptime || (!definition.mutable && is_upper) { RuleSite.Constant } else { RuleSite.Declaration }
+            sema_marker_rules_attach(definition.markers, definition.name_span, site, ^applications)
+        }
+        .Test(definition) -> {
+            sema_marker_rules_attach(definition.markers, definition.name_span, RuleSite.Test, ^applications)
+        }
         .Impl(implementation) -> {
-            sema_marker_rules_attach_impl_markers(implementation.markers, (if implementation.os_target != name_empty() { Val(ast_name_text(ast_names, implementation.os_target)) } else { None }), implementation.type_span, RuleSite.Impl, ^applications)
+            sema_marker_rules_attach(implementation.markers, implementation.type_span, RuleSite.Impl, ^applications)
             loop method in implementation.methods {
                 sema_marker_rules_function_applications(ast_names, method, RuleSite.Method, ^applications)
             }
         }
         .Trait(definition) -> {
-            sema_marker_rules_attach_without_cap(definition.markers, definition.name_span, RuleSite.Trait, ^applications)
+            sema_marker_rules_attach(definition.markers, definition.name_span, RuleSite.Trait, ^applications)
             loop method in definition.methods {
                 sema_marker_rules_attach(method.markers, method.name_span, RuleSite.Method, ^applications)
             }
@@ -1913,7 +1905,7 @@ sema_marker_rules_item_applications: fn(ast_names: NameTable, item: Item, applic
         .Module(code_module) -> {
             if {
                 ast_module_is_code(code_module) -> {
-                    sema_marker_rules_attach_without_cap(code_module.markers, code_module.name_span, RuleSite.Module, ^applications)
+                    sema_marker_rules_attach(code_module.markers, code_module.name_span, RuleSite.Module, ^applications)
                     if code_module.body == .Val(body) {
                         loop nested in body { sema_marker_rules_item_applications(ast_names, nested, ^applications) }
                     }
@@ -1924,7 +1916,7 @@ sema_marker_rules_item_applications: fn(ast_names: NameTable, item: Item, applic
                 else -> {}
             }
         }
-        .TypeAlias(_) | .UnitFamily(_) | .Tag(_) | .EffectDecl(_) | .Const(_) | .Test(_) | .ExternRust(_) | .TemplateLoop(_) | .MarkerDecl(_) | .FactDecl(_) -> {}
+        .Tag(_) | .EffectDecl(_) | .ExternRust(_) | .TemplateLoop(_) | .MarkerDecl(_) | .FactDecl(_) -> {}
     }
 }
 
@@ -1938,7 +1930,7 @@ priv sema_marker_rules_owned_item_applications: fn(ast_names: NameTable, item: I
     next_owner += 1
     if item == .Module(code_module) && ast_module_is_code(code_module) {
         before: applications.len()
-        sema_marker_rules_attach_without_cap(code_module.markers, code_module.name_span, RuleSite.Module, ^applications)
+        sema_marker_rules_attach(code_module.markers, code_module.name_span, RuleSite.Module, ^applications)
         loop _ in before..<applications.len() { owners.push(owner) }
         if code_module.body == .Val(body) {
             loop nested in body { sema_marker_rules_owned_item_applications(ast_names, nested, ^next_owner, ^applications, ^owners) }
@@ -2233,6 +2225,7 @@ sema_marker_rules_validate_vocabulary: fn(ast_names: NameTable, registry: SemaSc
         application_row: application_rows.rows.get(row_key) ?? -1
         site: if application_row >= 0 { applications[application_row].site.copy() } else { None }
         if sema_marker_rules_is_guest_marker(ast_names, program.tables, marker, site) { skip }
+        if site == Val(RuleSite.TypeUse) { skip }
         if sema_marker_rules_builtin_index(ast_names, registry, marker) == None && !sema_marker_rules_marker_is_known(ast_names, registry, marker) {
             diagnostics.push(sema_marker_rules_unknown_error(ast_names, registry, marker))
         }
@@ -3444,60 +3437,6 @@ sema_marker_rules_apply_operand_error: fn(written: String, span: Span) -> Diagno
     sema_error("E0982", span, "`apply` takes wrap markers before its function, and `{written}` is not one", "`apply(Name(args), …, f)` runs each named marker's `wrap` around every call of `f`; a name that is no marker, or a marker without a `wrap` member, has nothing to run", "name a marker whose `impl Marker` has `wrap: fn(self, call: fn() -> R F!) -> R F!`, or call `f` directly")
 }
 
-// ---------------------------------------------------------------------------
-// Applied-rule routes. A marked block or switched statement
-// (parser_parse_marked_statement) is also its own statement form (Unsafe,
-// Live, Context, ScopeMember, ...), which the statement checker checks or
-// refuses, and a marked arm (`#Through`, parser_parse_arm_through) is its
-// switch's own arm form; any other Jet-registered applied rule without a
-// check route is one the checker does not support.
 sema_marker_rules_has_unsupported_applications: fn(ast_names: NameTable, program: Program) -> Bool {
-    loop application in program.applied_rules {
-        if sema_marker_rules_application_unsupported(ast_names, application, false) { return true }
-    }
-    loop application in program.rule_facts {
-        if sema_marker_rules_application_unsupported(ast_names, application, true) { return true }
-    }
-    false
-}
-
-// Whether the checker has no route for `application`, one of a program's
-// `applied_rules` or, with `fact`, its `rule_facts` (sema_marker_module_check
-// reports each one, in source order). A source-declared marker (`Name:
-// struct { impl Marker { sites: [...] } }`, bound to its declaring module)
-// has its route: it means only what its declaration states, the vocabulary
-// and site checks judge where it is written, and its consumer reads it from
-// the program (a `#Web.ColumnOf` parameter, sema_web_param_marker).
-sema_marker_rules_application_unsupported: fn(ast_names: NameTable, application: AppliedRuleApplication, fact: Bool) -> Bool {
-    if fact {
-        // A file `#Target`, `#NoPrelude` or `#HTML(page)` is lowered by the
-        // parser into the Program's target fields, its no_prelude flag or its
-        // html_path (the web output's companion page), which are checked on
-        // their own.
-        if application.site == .Val(site) && site == RuleSite.File && (application.marker.name == NAME_MARKER_TARGET || ast_name_text(ast_names, application.marker.name) == MARKER_NO_PRELUDE || ast_name_text(ast_names, application.marker.name) == MARKER_HTML) {
-            return false
-        }
-        // An error conversion's markers stay its impl's markers after the
-        // conversion became its routine (sema_error_conversion_items), and are
-        // checked as every impl's markers are.
-        if application.site == .Val(site) && site == RuleSite.Impl { return false }
-    }
-    if sema_marker_rules_statement_form(ast_names, application) || application.marker.declaration_module != None {
-        return false
-    }
-    ast_name_text(ast_names, application.marker.name) != MARKER_ALLOW
-}
-
-// A module binding's `#ContextKey` and `#StepLimit(n)` are the binding's own
-// forms too: the binding carries each as its marker, and the context-key
-// check (sema_context_key_declared) and the binding's compile-time step limit
-// (sema_comptime_step_limit) read it there.
-sema_marker_rules_statement_form: fn(ast_names: NameTable, application: AppliedRuleApplication) -> Bool {
-    if application.site == .Val(site) {
-        if site == RuleSite.Declaration {
-            return ast_name_text(ast_names, application.marker.name) == MARKER_CONTEXT_KEY || ast_name_text(ast_names, application.marker.name) == MARKER_STEP_LIMIT
-        }
-        return site == RuleSite.Block || site == RuleSite.Statement || site == RuleSite.Arm
-    }
     false
 }

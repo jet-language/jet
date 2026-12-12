@@ -5,7 +5,7 @@ use {
     jet_foundation.[AccessConvention, BinEndian, BinMatchPart, BinOp, BodyNode, COMPTIME_SITE_TRAIT, DeclID, Span, StrMatchPart, SymbolID, Type, TBinaryPatternPart, TBuiltinOp, BodyCallArg, TCanonicalField, TComptimeEnumArg, TComptimeField, TComptimeKey, TComptimeMapEntry, TComptimeValue, TDestructureBinding, BodyEnumArg, BodyEnumPayload, NodeKind, FnBody, TFuncKind, BodyHandleOp, BodyIfCond, BodyLambda, BodyListSpreadPart, TLocal, BodyMapPatternEntry, BodyMatchArm, TMethodRef, BodyMixedArm, BodyNestedPattern, TNarrowOutcome, TNumericOp, BodyOrFallback, TPanicLoc, BodyPattern, BodyPatternBinding, BodyPatternShape, BodyRangeArm, BodyRequireKind, TStaticOwner, BodyStrPart, BodyStructFieldValue, TTextPatternPart, TTryConvert, TypeTupleField, comptime_site_constant_key, measure_literal_value, body_each_expr_child, body_each_or_fallback_child, body_each_stmt_child, body_node_index, body_stmt, checked_generated_local, checked_user_local, type_carrier_identity, StmtKind, TYPE_ID_BOOL, TYPE_ID_CHAR, TYPE_ID_FLOAT, TYPE_ID_I64, TYPE_ID_INT, TYPE_ID_STRING, TYPE_ID_U64, TYPE_ID_U8, TYPE_ID_UNIT, TypeID, TypeIDTupleField, TypeView, TYPE_ID_FLOAT32, type_is_none, type_none, type_or, type_view, type_syntax]
     jet_foundation.[AutoVectorizationFacts, NameTable, ast_name_text, FunctionCallMetadata, core_identity_is, function_param_writes, ir_host_value_name, name_column_get, name_column_set, number_argument_value, symbol_key_names, symbol_none, type_is_once_fn]
     jet_foundation.[ComponentSignatureDescriptor, ComponentTypeDescriptor, ComponentTypeField, FAILURE_INTO_ERR_METHOD]
-    jet_backend.[ERR_CONTEXT, ERR_CONTEXT_BYTES, ERR_CONVERSIONS, ERR_CONVERSION_BYTES, ERR_DETAILS, ERR_DETAILS_BYTES, ERR_DETAILS_END, ERR_DETAILS_FIELDS, ERR_DETAILS_HAS_SPAN, ERR_DETAILS_START, ERR_DETAILS_VARIANT, ERR_FIELD_BYTES, ERR_HAS_IDENTITY, ERR_IDENTITY, ERR_PAYLOAD, ERR_ROW_SECOND, ERR_ROW_WORDS]
+    jet_backend.[ERR_CONTEXT, ERR_CONTEXT_BYTES, ERR_CONVERSIONS, ERR_CONVERSION_BYTES, ERR_DETAILS, ERR_DETAILS_BYTES, ERR_DETAILS_END, ERR_DETAILS_FIELDS, ERR_DETAILS_HAS_SPAN, ERR_DETAILS_START, ERR_DETAILS_VARIANT, ERR_FIELD_BYTES, ERR_HAS_IDENTITY, ERR_IDENTITY, ERR_PAYLOAD, ERR_ROW_SECOND, ERR_ROW_WORDS, ERR_TRANSIENT]
     jet_sema.[sema_type_def_instance_type]
 }
 
@@ -99,7 +99,7 @@ ir_build_function: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, function: FnBod
         return
     }
     ir_entry_check(^m, ^b)
-    if ir_handle_equal_body(^m, p, ^b, function) {
+    if ir_handle_equal_body(^m, p, ^b, function) || ir_err_transient_body(^m, p, ^b, function) {
         return
     }
     ir_stmts(^m, p, ^b, function.body)
@@ -3013,8 +3013,16 @@ ir_expr_slot_in: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, expression: Int, 
                 if method.starts_with(FAILURE_INTO_ERR_METHOD) {
                     return ir_failure_into_err(^m, p, ^b, receiver, method.slice(FAILURE_INTO_ERR_METHOD.len(), method.len()), span)
                 }
-                if method == "as" && args.len() == 0 && ir_default_err(m, p, ir_ty(^m, p, b, receiver)) {
-                    return ir_err_as(^m, p, ^b, expression_ty, receiver, span)
+                if args.len() == 0 && ir_default_err(m, p, ir_ty(^m, p, b, receiver)) {
+                    if method == "as" {
+                        return ir_err_as(^m, p, ^b, expression_ty, receiver, span)
+                    }
+                    if method == "transient" {
+                        return ir_err_transient(^m, p, ^b, receiver, span)
+                    }
+                    if method == "as_transient" {
+                        return ir_err_as_transient(^m, p, ^b, receiver, span)
+                    }
                 }
                 receiver_ty: ir_ty(^m, p, b, receiver)
                 if method == "add" && args.len() == 1 {
@@ -6036,7 +6044,7 @@ IRErrABIRecord: struct {
 
 IR_DEFAULT_ERR_ABI: #run { [IRErrABIRecord]{
     {name: "Err", fields: [String]{"message: String", "code: String?", "cause: Err?", "__jet___memo_error_metadata: __jet_ErrorMetadata"}},
-    {name: "__jet_ErrorMetadata", fields: [String]{"typed_identity: String?", "context_frames: [__jet_ErrorContextFrame]", "conversion_history: [__jet_ErrorConversion]", "details: __jet_ErrorDetails?"}},
+    {name: "__jet_ErrorMetadata", fields: [String]{"typed_identity: String?", "context_frames: [__jet_ErrorContextFrame]", "conversion_history: [__jet_ErrorConversion]", "details: __jet_ErrorDetails?", "transient: Bool"}},
     {name: "__jet_ErrorContextFrame", fields: [String]{"text: String", "file: String", "line: Int"}},
     {name: "__jet_ErrorConversion", fields: [String]{"source: String", "target: String"}},
     {name: "__jet_ErrorDetails", fields: [String]{"variant: String", "fields: [__jet_ErrorField]", "source_span: __jet_ErrorSpan?"}},
@@ -6106,18 +6114,20 @@ ir_default_err_drift: fn(m: IRModule, p: IRProgram, ty: TypeID) -> String? {
 }
 
 // Whether expression `value` is the declared `__jet_ErrorMetadata` default:
-// no identity, context frame, conversion or details, the state a fresh native
-// JetErr already holds. E0067 keeps any other metadata out of program source.
+// no identity, context frame, conversion, details or transient flag, the state
+// a fresh native JetErr already holds. E0067 keeps any other metadata out of
+// program source.
 ir_default_err_fresh_metadata: fn(p: IRProgram, b: IRBuilder, value: Int) -> Bool {
     node: ir_body_node(p, b, value)
     if node.kind == .StructLit(fields) {
-        if fields.len() != 4 { return false }
+        if fields.len() != 5 { return false }
         loop field in fields {
             empty: if ir_body_node(p, b, field.value).kind == {
                 .Absent -> true
+                .BoolLit(flag) -> !flag
                 .ListLit(values) -> values.len() == 0
                 .List(values, _) -> values.len() == 0
-                .IntLit(_, _) | .FloatLit(_) | .BoolLit(_) | .CharLit(_) | .StrLit(_) | .Local(_) | .Unit | .InlineBlock(_) | .Uninit | .CtLit(_) | .ConstRef(_) | .TraitConst(_, _, _) | .GlobalShared(_, _) | .Call(_, _, _) | .IndirectCall(_, _, _, _) | .MethodCall(_, _, _, _) | .DistinctCtor(_) | .DistinctConvert(_, _, _, _, _) | .TraitBox(_, _) | .UnitConvert(_, _, _, _, _, _, _, _) | .MathBuiltin(_, _, _) | .PreciseBuiltin(_, _, _) | .Print(_) | .Drop(_) | .Close(_) | .Move(_) | .RequireStop(_, _, _) | .Binary(_, _, _, _, _) | .CompareChain(_, _, _) | .Unary(_, _) | .StructLit(_) | .Field(_, _) | .Index(_, _, _, _, _, _) | .Slice(_, _, _, _, _) | .Range(_, _, _) | .Tuple(_) | .Map(_) | .EnumCtor(_, _, _) | .Try(_, _, _) | .TryWithContext(_, _, _, _, _, _) | .Lambda(_) | .Borrow(_, _) | .RawAddressOf(_) | .Deref(_) | .PtrFromAddr(_, _) | .LayoutLiteral(_) | .LayoutCompare(_, _, _) | .SharedGuardValue(_) | .SharedGuardMap(_, _, _) | .SharedGuardSplit(_, _, _, _) | .SharedGuardWait(_, _, _) | .ConditionNotify(_, _) | .HostCall(_) | .AllocNew(_, _) | .EnumLit(_, _, _) | .JSONLit(_, _, _) | .ListSpread(_) | .MapLit(_) | .PoolSlot(_, _, _, _, _, _) | .Clone(_, _) | .ExplicitCopy(_) | .MaterializeView(_) | .StaticCall(_, _, _, _, _) | .DecodeUnder(_, _) | .BuiltinMethod(_, _, _) | .IfExpr(_, _, _, _, _) | .RawOf(_) | .InvariantViolation(_, _) | .DistinctRaw(_) | .Present(_) | .Ok(_) | .Err(_) | .OrFallback(_, _, _) | .OptField(_, _, _) | .OptMethodCall(_, _, _, _) | .PatternMatches(_, _) | .OptionLift2(_, _, _) | .ClosureMethod(_, _, _) | .NumericMethod(_, _) | .NumericBinaryMethod(_, _, _) | .OverflowOpt(_, _, _, _, _) | .HandleMethod(_, _, _) | .CoreClosureCall(_) | .TaskGroupAll(_) | .TaskGroupRace(_) | .TaskGroupAny(_) | .SelectStart | .SelectRecv(_, _) | .SelectAfter(_, _, _) | .SelectWait(_, _) | .FnValue(_) | .Never(_, _) | .TypeTest(_, _) | .TypePath(_) | .NumberParam(_) | .CopyPhase(_, _, _, _) -> false
+                .IntLit(_, _) | .FloatLit(_) | .CharLit(_) | .StrLit(_) | .Local(_) | .Unit | .InlineBlock(_) | .Uninit | .CtLit(_) | .ConstRef(_) | .TraitConst(_, _, _) | .GlobalShared(_, _) | .Call(_, _, _) | .IndirectCall(_, _, _, _) | .MethodCall(_, _, _, _) | .DistinctCtor(_) | .DistinctConvert(_, _, _, _, _) | .TraitBox(_, _) | .UnitConvert(_, _, _, _, _, _, _, _) | .MathBuiltin(_, _, _) | .PreciseBuiltin(_, _, _) | .Print(_) | .Drop(_) | .Close(_) | .Move(_) | .RequireStop(_, _, _) | .Binary(_, _, _, _, _) | .CompareChain(_, _, _) | .Unary(_, _) | .StructLit(_) | .Field(_, _) | .Index(_, _, _, _, _, _) | .Slice(_, _, _, _, _) | .Range(_, _, _) | .Tuple(_) | .Map(_) | .EnumCtor(_, _, _) | .Try(_, _, _) | .TryWithContext(_, _, _, _, _, _) | .Lambda(_) | .Borrow(_, _) | .RawAddressOf(_) | .Deref(_) | .PtrFromAddr(_, _) | .LayoutLiteral(_) | .LayoutCompare(_, _, _) | .SharedGuardValue(_) | .SharedGuardMap(_, _, _) | .SharedGuardSplit(_, _, _, _) | .SharedGuardWait(_, _, _) | .ConditionNotify(_, _) | .HostCall(_) | .AllocNew(_, _) | .EnumLit(_, _, _) | .JSONLit(_, _, _) | .ListSpread(_) | .MapLit(_) | .PoolSlot(_, _, _, _, _, _) | .Clone(_, _) | .ExplicitCopy(_) | .MaterializeView(_) | .StaticCall(_, _, _, _, _) | .DecodeUnder(_, _) | .BuiltinMethod(_, _, _) | .IfExpr(_, _, _, _, _) | .RawOf(_) | .InvariantViolation(_, _) | .DistinctRaw(_) | .Present(_) | .Ok(_) | .Err(_) | .OrFallback(_, _, _) | .OptField(_, _, _) | .OptMethodCall(_, _, _, _) | .PatternMatches(_, _) | .OptionLift2(_, _, _) | .ClosureMethod(_, _, _) | .NumericMethod(_, _) | .NumericBinaryMethod(_, _, _) | .OverflowOpt(_, _, _, _, _) | .HandleMethod(_, _, _) | .CoreClosureCall(_) | .TaskGroupAll(_) | .TaskGroupRace(_) | .TaskGroupAny(_) | .SelectStart | .SelectRecv(_, _) | .SelectAfter(_, _, _) | .SelectWait(_, _) | .FnValue(_) | .Never(_, _) | .TypeTest(_, _) | .TypePath(_) | .NumberParam(_) | .CopyPhase(_, _, _, _) -> false
             }
             if !empty { return false }
         }
@@ -10716,11 +10726,64 @@ ir_err_as: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, ty: TypeID, receiver: I
     result
 }
 
+// `err.transient()` on the default Err: reads ERR_TRANSIENT without walking `.cause`.
+ir_err_transient: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, receiver: Int, span: Span) -> Int {
+    error: ir_expr(^m, p, ^b, receiver)
+    if ir_failed(b) || error < 0 { return -1 }
+    bool_row: ir_type_row(^m, TYPE_ID_BOOL) ?? return ir_type_fail(m, p, ^b, span, TYPE_ID_BOOL)
+    flag: ir_runtime(^m, ^b, "jet_err_is_transient", [Int]{error}, bool_row)
+    ir_release(m, ^b, error)
+    flag
+}
+
+// `err.as_transient()` on the default Err: marks ERR_TRANSIENT in place on the
+// consumed error and returns the same handle without copying.
+ir_err_as_transient: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, receiver: Int, span: Span) -> Int {
+    taken: ir_move_receiver(^m, p, ^b, receiver, span)
+    if ir_failed(b) || taken < 0 { return -1 }
+    owned: ir_own(^m, p, ^b, taken)
+    if ir_failed(b) || owned < 0 { return -1 }
+    error_row: b.f.slot_type[owned]
+    marked: ir_runtime(^m, ^b, "jet_err_mark_transient", [Int]{owned}, error_row)
+    b.fresh[owned] = false
+    b.fresh[marked] = true
+    marked
+}
+
+// Lowers the Prelude bodies of `Err.Transient.transient(self)` and
+// `Err.as_transient(^^self)` directly to the runtime exports so generic
+// `F: Transient` calls, trait objects, and direct calls share the same bit.
+ir_err_transient_body: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, function: FnBody) -> Bool {
+    if function.generic_params.len() > 0 || b.bindings.len() != 1 || b.f.result < 0 || b.bindings[0].indirect >= 0 {
+        return false
+    }
+    self_slot: b.bindings[0].slot
+    self_row: b.f.slot_type[self_slot]
+    if !ir_is_handle(m, self_row) || !ir_default_err(m, p, ir_row_ty(m, p, self_row)) {
+        return false
+    }
+    returned: ir_executable_return(m, p, function)
+    if type_is_none(returned) { return false }
+    if function.name == "transient" && returned == TYPE_ID_BOOL {
+        flag: ir_runtime(^m, ^b, "jet_err_is_transient", [Int]{self_slot}, b.f.result)
+        ir_return_slot(^m, p, ^b, flag, function.source_span)
+        return true
+    }
+    if function.name == "as_transient" && ir_receiver_access(function.kind) == "move" && ir_default_err(m, p, returned) {
+        marked: ir_runtime(^m, ^b, "jet_err_mark_transient", [Int]{self_slot}, b.f.result)
+        b.fresh[marked] = true
+        ir_disown(^b, self_slot)
+        ir_return_slot(^m, p, ^b, marked, function.source_span)
+        return true
+    }
+    false
+}
+
 // A default Err constant (ir_default_err): a fresh JetErr from its message,
 // code and cause (ir_default_err_new), then its metadata record's words at
 // the native layout's offsets (JetBackend ErrLayout.jet), which
 // ir_default_err_drift holds the checked declaration to: the typed identity,
-// the context frame and conversion rows, and the details box.
+// the context frame and conversion rows, the details box, and the transient bit.
 ir_comptime_default_err: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, ty: TypeID, row: Int, fields: [TComptimeField], span: Span) -> Int {
     if ir_default_err_drift(m, p, ty) == .Val(drift) {
         return ir_fail_slot(^b, span, "the default Err declaration against the native JetErr: {drift}")
@@ -10772,6 +10835,9 @@ ir_comptime_default_err: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, ty: TypeI
         ir_comptime_err_word(^m, p, ^b, holder, Int{ERR_DETAILS_START}, start)
         ir_comptime_err_word(^m, p, ^b, holder, Int{ERR_DETAILS_END}, end)
         ir_store_at(^m, p, ^b, error, Int{ERR_DETAILS}, holder)
+    }
+    if ir_comptime_field(metadata, "transient") == .Val(.Bool(flag)) && flag {
+        ir_comptime_err_word(^m, p, ^b, error, Int{ERR_TRANSIENT}, 1)
     }
     if ir_failed(b) { return -1 }
     error

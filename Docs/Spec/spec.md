@@ -193,13 +193,29 @@ vocabulary](vocabulary.md).
   (core.prelude) whose constants are the settings: `sites: [Site]`,
   `repeatable: Bool{false}`, `owns_menu: Bool{false}`,
   `inherits: Bool{false}`, `resolution: MarkerResolution{.SiteBound}`,
-  `scopes: [MarkerScope]{[]}` and `jumps: MarkerJumps{.Transparent}`. The
+  `scopes: [MarkerScope]{[]}` and `jumps: MarkerJumps{.Transparent}`. Every
+  marker's legal attachment points (`sites`), lexical reach (`scopes`),
+  inheritance (`inherits`), and combination rule (`resolution`: `.SiteBound`,
+  `.Override`, `.Merge`, or `.Tighten`) are read uniformly from its
+  declaration alone across every site, with no per-marker site exceptions; a
+  `.Method` site maps into the `.Function` scope. `#Policy(...)` accepts
+  `.Statement` as well as `.Package`, `.Module`, `.Function`, `.Method`, and
+  `.Block`: a Statement-site `#Policy(...) stmt` application is a `.Block`
+  scope covering that single statement alone (adding no extra `MarkerScope`
+  variant) and joins the same outer-to-inner `.Tighten` ladder, so an inner
+  block or statement may tighten an enclosing policy and never widen it
+  (E0355; `Examples/Metaprogramming/Attributes/PolicyScopes.jet`). The
   `jumps` setting is the body's jump class under the composition laws' Law 8
   (`.Sealed`: no `return`, `break`, `skip` or failure may leave it, E0519;
   `.Unwinding`: jumps leave after the exited scopes' cleanup;
-  `.Transparent`: jumps pass through). Every Prelude marker with a `.Block` or
-  `.Statement` site writes it, and the compiler build refuses one that does
-  not, so a new body marker can't land unclassified. The block gives them as `name: value`
+  `.Transparent`: jumps pass through). Every non-wrap Prelude marker with a
+  `.Block` or `.Statement` site writes it, and the compiler build refuses one
+  that does not, so a new body marker can't land unclassified. A marker with
+  a `wrap` member never declares `jumps` (nor `inherits`, `resolution`, or
+  `scopes`, E0978): its jump class is derived from the wrap role because its
+  body lowers as the closure `call` passed to `wrap`, so failures (`!`/`?`)
+  pass to `wrap` while `return`, `break`, and `skip` cannot leave a wrapped
+  block (E0983). The block gives them as `name: value`
   (`sites: [...]`, `repeatable: true`, …), checked like any trait
   constants (E0933-E0937), and code reads them as `T.sites`
   (Examples/Metaprogramming/Attributes/MarkerSettings.jet). The `///` doc
@@ -2744,21 +2760,40 @@ twice, or about the time left: a retry reads it, and its own attempt count
 and the caller's deadline bound the attempts.
 
 Every member of the Core error family implements it, `BuildError` aside.
-The true cases are `IOError.TimedOut`, `NetError.ConnectionRefused` and
-`NetError.Timeout`, `HTTPError.Timeout`, `WsError.Timeout` and
+The true cases are `IOError.TimedOut`, `NetError.ConnectionRefused`,
+`NetError.Timeout`, `NetError.DNS(NetDNSError.Temporary(_))` (`NetError.DNS`
+delegates to `NetDNSError.transient()`, where `Temporary` answers true and
+`NotFound` and `Failure` answer false), `HTTPError.Timeout`,
+`HTTPError.ResourceUnavailable`, `WsError.Timeout` and
 `ServiceError.Partitioned` (with core.service's `Refused`, which answers
-for its reason). Every other case is false, among them each case of the
-parse, codec, archive, crypto, data, compute, environment, module, plugin,
-regex, time, UI host and allocation errors, a full or closed channel, a
-join's `TaskFailure` and a supervised group's `GroupFailure`. core.db keeps
-the engine's cause where its result code names one: `DBError.Busy`,
-`DBError.Locked` and `DBError.SnapshotConflict` (a transaction whose
-snapshot another connection has written past) carry the engine's message
-and answer false, since the transaction, not the statement that met the
-condition, is what may run again. A program's
-own `#Error` type implements `Transient` the same way to be retried; Core's
-`#Retry.Retry` wrap marker calls a marked value again while its failure
-answers true ([Wrap markers](Reference/metaprogramming.md#wrap-markers),
+for its reason). `HTTPResponse.error_for_status()` turns HTTP error status
+codes into typed `HTTPError` values: statuses `100..=399` stay `Ok`, `408`
+and `504` map to `HTTPError.Timeout` (transient), `429` and other `5xx`
+statuses map to `HTTPError.ResourceUnavailable` (transient), other `4xx`
+statuses map to `HTTPError.Policy` (non-transient), and out-of-range codes
+map to `HTTPError.InvalidStatus` (non-transient). Every other case is false,
+among them each case of the parse, codec, archive, crypto, data, compute,
+environment, module, plugin, regex, time, UI host and allocation errors, a
+full or closed channel, a join's `TaskFailure` and a supervised group's
+`GroupFailure`. core.db keeps the engine's cause where its result code names
+one: `DBError.Busy`, `DBError.Locked` and `DBError.SnapshotConflict` (a
+transaction whose snapshot another connection has written past) carry the
+engine's message and answer false, since the transaction, not the statement
+that met the condition, is what may run again.
+
+`Err` implements `Transient` through a private metadata bit: when `!` or
+`!("note")` (error propagation and lifting into `Err`) converts a typed error
+into `Err`, the lift captures `source.transient()` onto that bit (or `false`
+when the source type does not implement `Transient`), and attaching context
+frames with `!("note")` preserves the captured bit. Manually constructed
+`Err(...)` and `Err{…}` values fail closed (`false`) and never walk `.cause`
+(an outer `Err` whose `.cause` is transient still answers `false`). Calling
+`Err.as_transient()` consumes an `Err` and returns it marked transient while
+preserving its message, code, cause and context frames. A program's own
+`#Error` type implements `Transient` the same way to be retried; Prelude's
+bare `#Retry` wrap marker (exported from `core.retry`) calls a marked value
+or block again while its failure answers true ([Wrap
+markers](Reference/metaprogramming.md#wrap-markers),
 `Examples/ErrorsAndEffects/Errors/TransientRetry.jet`).
 
 ### Scope cleanup (`#Defer`)
@@ -7541,7 +7576,7 @@ file is available. Query state and queue transitions are defined by
 
 ### Events and hooks
 
-`use event: core.event` exposes typed compiler-known event values; it does
+`use event: core.events` exposes typed compiler-known event values; it does
 not add an event declaration syntax. `event.new<T>()` creates an infallible
 synchronous `Event<T>`. `event.scope()` creates an owner for subscriptions;
 `scope.cancel()` is idempotent, unsubscribes every owned listener, and makes
@@ -7581,7 +7616,7 @@ creates a typed fold. Handlers return `HookDecision.Continue`,
 scope, priority, and once rules as events.
 
 ```jet
-use event: core.event
+use event: core.events
 
 run: fn() {
     scope: event.scope()
@@ -7606,7 +7641,7 @@ named by the identity of the module-level static it carries, `static:` and its
 dotted module path and name (`static:app.counter`), the kind-prefix scheme of
 the semantic index and `jet expand`; a snapshot with any other value id is
 refused. The public API is
-[`Core/Event/Event.jet`](../../Core/Event/Event.jet); the executable event
+[`Core/Events/Events.jet`](../../Core/Events/Events.jet); the executable event
 example has no running test yet.
 
 ## Terminal direct input

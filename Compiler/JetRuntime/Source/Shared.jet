@@ -134,8 +134,7 @@ shared_acquire_checked: fn(shared: I64, editable: Bool) -> Bool {
 // Under `jet run --record` the permit taken or given up is a sync event,
 // logged under the value's mutex; under `jet debug --replay` the acquire
 // waits for its recorded turn and a recorded give-up gives up at once
-// (RecordReplay.jet). `confined`: a confined cell's held permit
-// (cell_permit_acquire), whose edit permit stores shared_writer's 1.
+// (RecordReplay.jet). `confined`: whether an edit permit stores shared_writer's 1.
 shared_acquire_until: fn(shared: I64, editable: Bool, deadline_ns: I64, checked: Bool, confined: Bool) -> Bool {
     family: if editable { REPLAY_EDIT } else { REPLAY_READ }
     object: sync_load(wrapping(shared + I64{96}))
@@ -611,11 +610,9 @@ shared_guard_payload: fn(guard: I64) -> I64 {
 // whose handles, accesses and guards the IR routes here by the Cell type alone.
 // Only the task that made it ever reaches it, so each word takes a plain
 // load and store, the mutex is never taken and no task ever waits on it to
-// be woken. A held permit (a recursive acquire of its own task) waits as a
-// Shared acquire does (shared_acquire_until): no other task can release it,
-// and the wait-cycle walk follows no holder that is the waiter itself
-// (WaitCycle.jet wait_cycle_follow), so the task blocks, as a recursive
-// Shared acquire blocks.
+// be woken. A conflicting recursive acquire of its own task cannot wait: no
+// other task can release the permit, so it traps immediately through the
+// standard panic boundary (cell_reentry_panic).
 
 // A new logical owner, as shared_retain; a dead cell or a full count takes
 // shared_retain's report.
@@ -654,10 +651,24 @@ shared_guard_payload: fn(guard: I64) -> I64 {
     true
 }
 
-// cell_permit_take, or the Shared wait for a held permit; false: the wait
-// closed a wait cycle, which stopped the task.
+// Cold trap for a conflicting re-entrant borrow of a confined Cell: publishes
+// through the standard panic boundary so root exits deterministically and
+// tasks unwind cleanly across all tiers and web.
+cell_reentry_panic: fn(editable: Bool) {
+    message: if editable {
+        rt_static_text("Cell already borrowed: cannot take edit access while an active borrow is held")
+    } else {
+        rt_static_text("Cell already mutably borrowed: cannot take read access while an active edit borrow is held")
+    }
+    jet_rt_panic_message(rt_text_data(message), rt_text_len(message))
+}
+
+// Takes a free permit, or traps immediately on conflicting re-entry.
+// false: a task panic was published and the caller must return to unwind.
 #Inline(Always) cell_permit_acquire: fn(cell: I64, editable: Bool) -> Bool {
-    cell_permit_take(cell, editable) || shared_acquire_until(cell, editable, I64{-1}, true, true)
+    if cell_permit_take(cell, editable) { return true }
+    cell_reentry_panic(editable)
+    false
 }
 
 // Gives a permit back; no task waits on the cell, so none is woken.
