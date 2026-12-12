@@ -8,6 +8,7 @@ use ds_files: core.files
 // rendered CLI and tool reports.
 DS_REPORT_FIXTURE_DIRS: [{directory: String, suffix: String}]{
     {directory: "Tests/CLI", suffix: ".txt"},
+    {directory: "Tests/CLI", suffix: ".json"},
     {directory: "Tests/Release", suffix: ".txt"},
     {directory: "Tests/Fixtures/CLIDiagnostics", suffix: ".stderr"},
     {directory: "Tests/Fixtures/JetpackDiagnostics", suffix: ".stderr"},
@@ -105,7 +106,7 @@ ds_known_failing: fn() -> [String] {
 // else the path without its snapshot extension.
 ds_entry: fn(path: String) -> String {
     if path.ends_with("/stderr") { return dc_slice(path, 0, path.count_bytes() - 7) }
-    loop suffix in [".stderr", ".warn", ".txt"] {
+    loop suffix in [".stderr", ".warn", ".txt", ".json"] {
         if path.ends_with(suffix) {
             return dc_slice(path, 0, path.count_bytes() - suffix.count_bytes())
         }
@@ -285,7 +286,8 @@ ds_orphan_snapshots: fn(expected: [String], ui_files: [String], fixtures: [{dire
 // A Tests/CLI snapshot shadowed by a same-named sibling beside a `.case` file,
 // referenced only via a cross-suite relative path, hidden in an inline `#` or
 // `//` comment, mentioned only inside a quoted `.case` literal or bare `.jet`
-// filename, or referenced only by an `opt-in:` `.case` file is an orphan.
+// filename, or referenced only by an `opt-in:`, `refused:`, or `repo-cwd:`
+// `.case` file is an orphan.
 #Test("path_shadowed_inline_commented_and_opt_in_snapshots_are_orphans") {
     fixtures: [{directory: String, suffix: String, name: String}]{
         {directory: "Tests/CLI", suffix: ".txt", name: "shadowed.txt"},
@@ -293,9 +295,12 @@ ds_orphan_snapshots: fn(expected: [String], ui_files: [String], fixtures: [{dire
         {directory: "Tests/CLI", suffix: ".txt", name: "inline_case_comment.txt"},
         {directory: "Tests/CLI", suffix: ".txt", name: "quoted_case.txt"},
         {directory: "Tests/CLI", suffix: ".txt", name: "opt_in_only.txt"},
+        {directory: "Tests/CLI", suffix: ".txt", name: "refused_only.txt"},
+        {directory: "Tests/CLI", suffix: ".txt", name: "repo_cwd_only.txt"},
         {directory: "Tests/CLI", suffix: ".txt", name: "bare_jet.txt"},
         {directory: "Tests/CLI", suffix: ".txt", name: "inline_jet_comment.txt"},
         {directory: "Tests/CLI", suffix: ".txt", name: "live_case.txt"},
+        {directory: "Tests/CLI", suffix: ".json", name: "live_case.json"},
         {directory: "Tests/CLI", suffix: ".txt", name: "live_jet.txt"},
         {directory: "Tests/CLI", suffix: ".txt", name: "live_jet_root.txt"},
     }
@@ -305,7 +310,9 @@ ds_orphan_snapshots: fn(expected: [String], ui_files: [String], fixtures: [{dire
         DcProducer{path: "Tests/Cases/SomeSuite/inline.case", code: dc_code_lines("stderr: = other.txt # ../../CLI/inline_case_comment.txt\n", "#")},
         DcProducer{path: "Tests/Cases/SomeSuite/quoted.case", code: dc_code_lines("stderr: ~ \"../../CLI/quoted_case.txt\" # substring only\n", "#")},
         DcProducer{path: "Tests/Cases/SomeSuite/opt_in.case", code: dc_code_lines("opt-in: manual\nstderr: = ../../CLI/opt_in_only.txt\n", "#")},
-        DcProducer{path: "Tests/Cases/SomeSuite/live.case", code: dc_code_lines("stderr: = ../../CLI/live_case.txt.trim # keep live\n", "#")},
+        DcProducer{path: "Tests/Cases/SomeSuite/refused.case", code: dc_code_lines("refused: package-tests\nstderr: = ../../CLI/refused_only.txt\n", "#")},
+        DcProducer{path: "Tests/Cases/SomeSuite/repo_cwd.case", code: dc_code_lines("repo-cwd: golden-only\nstdout: = ../../CLI/repo_cwd_only.txt\n", "#")},
+        DcProducer{path: "Tests/Cases/SomeSuite/live.case", code: dc_code_lines("stderr: = ../../CLI/live_case.txt.trim # keep live\nstdout: = ../../CLI/live_case.json\n", "#")},
         DcProducer{
             path: "Compiler/JetCLI/Tests/Sample.jet",
             code: dc_code_lines("url: \"https://example.com\"\nbare: \"bare_jet.txt\" // \"Tests/CLI/inline_jet_comment.txt\"\na: read(\"Tests/CLI/live_jet.txt\")\nb: read(\"{{root}}/Tests/CLI/live_jet_root.txt\")\n", "//"),
@@ -313,7 +320,7 @@ ds_orphan_snapshots: fn(expected: [String], ui_files: [String], fixtures: [{dire
     }
     assert_eq(
         ds_orphan_snapshots([String]{}, [String]{}, fixtures, producers).join("\n"),
-        "Tests/CLI/bare_jet.txt\nTests/CLI/cross_suite.txt\nTests/CLI/inline_case_comment.txt\nTests/CLI/inline_jet_comment.txt\nTests/CLI/opt_in_only.txt\nTests/CLI/quoted_case.txt\nTests/CLI/shadowed.txt",
+        "Tests/CLI/bare_jet.txt\nTests/CLI/cross_suite.txt\nTests/CLI/inline_case_comment.txt\nTests/CLI/inline_jet_comment.txt\nTests/CLI/opt_in_only.txt\nTests/CLI/quoted_case.txt\nTests/CLI/refused_only.txt\nTests/CLI/repo_cwd_only.txt\nTests/CLI/shadowed.txt",
     )
 }
 
@@ -372,7 +379,7 @@ ds_set_diff: fn(left: [String], right: [String]) -> {left_only: [String], right_
     guards_enter_root()
     paths: dc_snapshot_texts().map(fn(snapshot) { snapshot.path })
     loop expected in
-        ["Tests/Fixtures/ModuleEvalDiagnostics/E0970.stderr", "Tests/Fixtures/ModuleEvalDiagnostics/E0971.stderr", "Tests/CLI/doctor_l2101.txt", "Tests/CLI/fetch_no_git_e1203.txt"] {
+        ["Tests/Fixtures/ModuleEvalDiagnostics/E0970.stderr", "Tests/Fixtures/ModuleEvalDiagnostics/E0971.stderr", "Tests/CLI/doctor_l2101.txt", "Tests/CLI/fetch_no_git_e1203.txt", "Tests/CLI/inspect_provenance.json"] {
         assert(dc_has(paths, expected), "voice scan omitted {expected}")
     }
 }

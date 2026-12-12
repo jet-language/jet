@@ -121,6 +121,28 @@ jet_driver_is_ui_capability: fn(name: String) -> Bool {
     cases.contains(name.slice(3, name.len()))
 }
 
+jet_driver_authority_needs_entry_name: fn(tokens: [Token], tables: TokenTables, item_index: Int, item: JetDriverManifestFieldValue) -> String {
+    ^name: item.text.trim().replace(" ", "").replace("\t", "").replace("\r", "").replace("\n", "")
+    if item.next_index == item_index + 1 && jet_driver_is_manifest_string(tokens[item_index].kind) {
+        name = token_decoded(tables, tokens[item_index])
+    }
+    if name.starts_with(".") { name = name.slice(1, name.len()) }
+    name
+}
+
+jet_driver_authority_needs_entry_is_deny_only: fn(name: String) -> Bool {
+    if name.len() == 0 { return false }
+    if effect_vocabulary_bundle_members(name) != None && authority_is_deny_only(name) {
+        return true
+    }
+    root: sema_effect_root(name)
+    if !jet_driver_is_ui_capability(name) && sema_effect_parse_name(root) == None {
+        return false
+    }
+    if name.contains("(") { return false }
+    authority_is_deny_only(name)
+}
+
 jet_driver_parse_authority_needs: fn(source: String, tokens: [Token], tables: TokenTables, open_index: Int, close_index: Int, span: Span, diagnostics: ^[Diagnostic]) -> [String] {
     ^needs: [String]{}
     ^needs_seen: false
@@ -140,18 +162,20 @@ jet_driver_parse_authority_needs: fn(source: String, tokens: [Token], tables: To
                 index += 1
                 skip
             }
-            ^item_index: list_open_index + 1
-            loop item_index < list_close {
-                if tokens[item_index].kind == TOKEN_COMMA || tokens[item_index].kind == TOKEN_SEMI || tokens[item_index].kind == TOKEN_LINE_COMMENT || tokens[item_index].kind == TOKEN_BLOCK_COMMENT {
-                    item_index += 1
-                    skip
-                }
+            items: jet_driver_manifest_list_items(source, tokens, list_open_index + 1, list_close)
+            ^item_nexts: [Int]{}
+            ^item_names: [String]{}
+            ^removed: [Bool]{}
+            loop item_index in items {
                 item: jet_driver_manifest_field_value(source, tokens, item_index)
-                ^name: item.text.trim().replace(" ", "").replace("\t", "").replace("\r", "").replace("\n", "")
-                if item.next_index == item_index + 1 && jet_driver_is_manifest_string(tokens[item_index].kind) {
-                    name = token_decoded(tables, tokens[item_index])
-                }
-                if name.starts_with(".") { name = name.slice(1, name.len()) }
+                name: jet_driver_authority_needs_entry_name(tokens, tables, item_index, item)
+                item_nexts.push(item.next_index)
+                removed.push(jet_driver_authority_needs_entry_is_deny_only(name))
+                item_names.push(name)
+            }
+            loop position in 0..<items.len() {
+                name: item_names[position].copy()
+                item_next: item_nexts[position]
                 if {
                     name.len() == 0 -> {
                         diagnostics.push(jet_driver_authority_diagnostic(span, "`authority.needs:` must be a list like `[DB, Net, UI.Clipboard]`"))
@@ -161,7 +185,7 @@ jet_driver_parse_authority_needs: fn(source: String, tokens: [Token], tables: To
                         if {
                             // A deny-only bundle (`Ambient`) is no grant, as its members are not.
                             effect_vocabulary_bundle_members(name) != None && authority_is_deny_only(name) -> {
-                                diagnostics.push(jet_driver_authority_diagnostic(span, "`{name}` is deny-only and cannot be declared in `authority.needs`"))
+                                diagnostics.push(jet_driver_authority_deny_only_grant(source, tokens, items, removed, position, item_next, list_close, span, name, "authority.needs"))
                             }
                             !jet_driver_is_ui_capability(name) && sema_effect_parse_name(root) == None -> {
                                 diagnostics.push(jet_driver_authority_diagnostic(span, "`{name}` isn't a known effect or UI right"))
@@ -169,16 +193,12 @@ jet_driver_parse_authority_needs: fn(source: String, tokens: [Token], tables: To
                             name.contains("(") -> {
                                 diagnostics.push(jet_driver_authority_diagnostic(span, jet_driver_authority_needs_argument(name)))
                             }
-                            root == "Panic" || root == "Mem" || root == "Unsafe" -> {
-                                diagnostics.push(jet_driver_authority_diagnostic(span, "`{name}` is deny-only and cannot be declared in `authority.needs`"))
+                            authority_is_deny_only(name) -> {
+                                diagnostics.push(jet_driver_authority_deny_only_grant(source, tokens, items, removed, position, item_next, list_close, span, name, "authority.needs"))
                             }
                             else -> needs.push(name)
                         }
                     }
-                }
-                item_index = item.next_index
-                if item_index < list_close && (tokens[item_index].kind == TOKEN_COMMA || tokens[item_index].kind == TOKEN_SEMI) {
-                    item_index += 1
                 }
             }
             index = list_close
@@ -212,30 +232,74 @@ jet_driver_manifest_item_span: fn(tokens: [Token], start_index: Int, next_index:
 }
 
 // The Safe edit that deletes list entry `position` along with its separator.
-jet_driver_manifest_list_item_removal: fn(source: String, tokens: [Token], items: [Int], position: Int, item_next: Int, list_close: Int) -> TextEdit {
+// `removed` marks every entry in `items` being deleted so adjacent deletions
+// produce disjoint spans and leave valid list syntax: every removed entry with
+// a kept entry after it deletes through the start of the next entry; the
+// trailing suffix of removed entries deletes from the previous entry's end
+// (or from its own start when removing the entire list), plus any trailing
+// separator on the last entry.
+jet_driver_manifest_list_item_removal: fn(source: String, tokens: [Token], items: [Int], removed: [Bool], position: Int, item_next: Int, list_close: Int) -> TextEdit {
     entry: jet_driver_manifest_item_span(tokens, items[position], item_next)
-    if position + 1 < items.len() {
+    ^has_kept_after: false
+    loop later in (position + 1)..<items.len() {
+        if !removed[later] {
+            has_kept_after = true
+            break
+        }
+    }
+    if has_kept_after {
         return TextEdit{span: Span{start: entry.start, end: tokens[items[position + 1]].span.start}, new_text: ""}
+    }
+    ^end: entry.end
+    if position + 1 == items.len() && item_next < list_close && (tokens[item_next].kind == TOKEN_COMMA || tokens[item_next].kind == TOKEN_SEMI) {
+        end = tokens[item_next].span.end
     }
     if position > 0 {
         prev_start: items[position - 1]
         prev_next: jet_driver_manifest_field_value(source, tokens, prev_start).next_index
         prev_end: jet_driver_manifest_item_span(tokens, prev_start, prev_next).end
-        return TextEdit{span: Span{start: prev_end, end: entry.end}, new_text: ""}
+        return TextEdit{span: Span{start: prev_end, end: end}, new_text: ""}
     }
-    if item_next < list_close && (tokens[item_next].kind == TOKEN_COMMA || tokens[item_next].kind == TOKEN_SEMI) {
-        return TextEdit{span: Span{start: entry.start, end: tokens[item_next].span.end}, new_text: ""}
-    }
-    TextEdit{span: entry, new_text: ""}
+    TextEdit{span: Span{start: entry.start, end: end}, new_text: ""}
 }
 
-jet_driver_authority_deny_only_grant: fn(source: String, tokens: [Token], items: [Int], position: Int, item_next: Int, list_close: Int, span: Span, name: String, field: String) -> Diagnostic {
-    edit: jet_driver_manifest_list_item_removal(source, tokens, items, position, item_next, list_close)
-    diagnostic_with_migration_edit(jet_driver_authority_diagnostic(span, "`{name}` is deny-only: it can't be granted, only denied, so delete it from `{field}`"), edit)
+jet_driver_authority_deny_only_grant: fn(source: String, tokens: [Token], items: [Int], removed: [Bool], position: Int, item_next: Int, list_close: Int, span: Span, name: String, field: String) -> Diagnostic {
+    edit: jet_driver_manifest_list_item_removal(source, tokens, items, removed, position, item_next, list_close)
+    detail: if {
+        field == "authority.needs" -> "`{name}` is deny-only and cannot be declared in `authority.needs`"
+        else -> "`{name}` is deny-only: it can't be granted, only denied, so delete it from `{field}`"
+    }
+    diagnostic_with_migration_edit(jet_driver_authority_diagnostic(span, detail), edit)
 }
 
 jet_driver_manifest_panic_grant: fn(field: String, span: Span) -> Diagnostic {
     jet_driver_diagnostic("E0751", span, "`Panic` can't be granted, only denied", "`Panic` is a deny-only effect row; no positive effect bound or authority can grant it", "drop `Panic` from `{field}`; to forbid stops, list it in `authority.deny`")
+}
+
+jet_driver_authority_effect_entry_name: fn(tokens: [Token], tables: TokenTables, item_index: Int, item: JetDriverManifestFieldValue) -> String {
+    // Layout whitespace goes; a scope argument (`FS.Read("my data/")`) keeps its text.
+    written: effect_scope_split(item.text)
+    ^name: written.base.replace(" ", "").replace("\t", "").replace("\r", "").replace("\n", "")
+    if written.scope == .Val(scope) { name = effect_scope_name(name, scope) }
+    if item.next_index == item_index + 1 && jet_driver_is_manifest_string(tokens[item_index].kind) {
+        name = token_decoded(tables, tokens[item_index])
+    }
+    name
+}
+
+jet_driver_authority_effect_entry_is_deny_only_grant: fn(tokens: [Token], item_index: Int, item_next: Int, name: String, field: String) -> Bool {
+    if field.ends_with("deny") || name.len() == 0 { return false }
+    if effect_vocabulary_bundle_members(name) != None {
+        return authority_is_deny_only(name)
+    }
+    if sema_effect_parse_name(sema_effect_root(name)) == None && !authority_package_effect(name) && !(effect_scope_is_scoped(name) && authority_package_effect(effect_scope_split(name).base) && effect_scope_split(name).base.ends_with(".FFI")) {
+        return false
+    }
+    if sema_effect_builtin_leaf_diagnostic(name, jet_driver_manifest_item_span(tokens, item_index, item_next)) != None {
+        return false
+    }
+    if sema_effect_root(name) == "Panic" { return false }
+    !name.contains("(") && authority_is_deny_only(name)
 }
 
 jet_driver_parse_authority_effect_list: fn(source: String, tokens: [Token], tables: TokenTables, start_index: Int, close_index: Int, span: Span, field: String, diagnostics: ^[Diagnostic]) -> JetDriverParsedAuthorityList {
@@ -249,16 +313,20 @@ jet_driver_parse_authority_effect_list: fn(source: String, tokens: [Token], tabl
     }
     ^names: [String]{}
     items: jet_driver_manifest_list_items(source, tokens, list_open_index + 1, list_close)
+    ^item_nexts: [Int]{}
+    ^item_names: [String]{}
+    ^removed: [Bool]{}
+    loop item_index in items {
+        item: jet_driver_manifest_field_value(source, tokens, item_index)
+        name: jet_driver_authority_effect_entry_name(tokens, tables, item_index, item)
+        item_nexts.push(item.next_index)
+        removed.push(jet_driver_authority_effect_entry_is_deny_only_grant(tokens, item_index, item.next_index, name, field))
+        item_names.push(name)
+    }
     loop position in 0..<items.len() {
         item_index: items[position]
-        item: jet_driver_manifest_field_value(source, tokens, item_index)
-        // Layout whitespace goes; a scope argument (`FS.Read("my data/")`) keeps its text.
-        written: effect_scope_split(item.text)
-        ^name: written.base.replace(" ", "").replace("\t", "").replace("\r", "").replace("\n", "")
-        if written.scope == .Val(scope) { name = effect_scope_name(name, scope) }
-        if item.next_index == item_index + 1 && jet_driver_is_manifest_string(tokens[item_index].kind) {
-            name = token_decoded(tables, tokens[item_index])
-        }
+        item_next: item_nexts[position]
+        name: item_names[position].copy()
         // A positive `Panic` entry is one E0751 at that entry and grants nothing.
         if {
             name.len() == 0 -> {
@@ -270,25 +338,25 @@ jet_driver_parse_authority_effect_list: fn(source: String, tokens: [Token], tabl
             effect_vocabulary_bundle_members(name) == .Val(members) -> {
                 if {
                     field.ends_with("deny") -> names.extend(members)
-                    authority_is_deny_only(name) -> diagnostics.push(jet_driver_authority_deny_only_grant(source, tokens, items, position, item.next_index, list_close, span, name, field))
+                    authority_is_deny_only(name) -> diagnostics.push(jet_driver_authority_deny_only_grant(source, tokens, items, removed, position, item_next, list_close, span, name, field))
                     else -> names.extend(authority_expand_bundle(name))
                 }
             }
             sema_effect_parse_name(sema_effect_root(name)) == None && !authority_package_effect(name) && !(effect_scope_is_scoped(name) && authority_package_effect(effect_scope_split(name).base) && effect_scope_split(name).base.ends_with(".FFI")) -> {
                 diagnostics.push(jet_driver_authority_unknown_effect(name, span))
             }
-            sema_effect_builtin_leaf_diagnostic(name, jet_driver_manifest_item_span(tokens, item_index, item.next_index)) == .Val(leaf_diagnostic) -> {
+            sema_effect_builtin_leaf_diagnostic(name, jet_driver_manifest_item_span(tokens, item_index, item_next)) == .Val(leaf_diagnostic) -> {
                 diagnostics.push(leaf_diagnostic)
             }
             !field.ends_with("deny") && sema_effect_root(name) == "Panic" -> {
-                diagnostics.push(jet_driver_manifest_panic_grant(field, jet_driver_manifest_item_span(tokens, item_index, item.next_index)))
+                diagnostics.push(jet_driver_manifest_panic_grant(field, jet_driver_manifest_item_span(tokens, item_index, item_next)))
             }
             // A deny-only right (`Mem.Alloc`, `Time.Wait`, `Unsafe`) holds
             // already and can only be refused: listed as a grant it is
             // refused with its deletion, never turned into a denial or
             // dropped.
             !field.ends_with("deny") && !name.contains("(") && authority_is_deny_only(name) -> {
-                diagnostics.push(jet_driver_authority_deny_only_grant(source, tokens, items, position, item.next_index, list_close, span, name, field))
+                diagnostics.push(jet_driver_authority_deny_only_grant(source, tokens, items, removed, position, item_next, list_close, span, name, field))
             }
             jet_driver_authority_ffi_library(name) == .Val(ffi_library) -> {
                 diagnostics.push(jet_driver_authority_diagnostic(span, ffi_library))
@@ -307,7 +375,7 @@ jet_driver_parse_authority_effect_list: fn(source: String, tokens: [Token], tabl
             }
             else -> names.push(name)
         }
-        after: item.next_index
+        after: item_next
         if after < list_close && tokens[after].kind != TOKEN_COMMA && tokens[after].kind != TOKEN_SEMI {
             diagnostics.push(jet_driver_authority_diagnostic(span, "`{field}:` must be a comma-separated effect list"))
         }

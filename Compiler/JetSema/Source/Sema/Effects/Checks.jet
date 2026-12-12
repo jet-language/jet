@@ -508,6 +508,9 @@ SemaEffectLambdaBound: struct {
     maximal: Bool,
     row: SemaEffectCallbackRow,
     span: Span,
+    instantiations: [SemaEffectInstantiation]{[SemaEffectInstantiation]{}},
+    lambda_node_id: Int{-1},
+    pass_charged: Bool{false},
 }
 
 // An HTTP route handler lambda of a safe method (GET, HEAD, OPTIONS) or an
@@ -4396,7 +4399,7 @@ sema_effect_unsafe_site: fn(gate: TUnsafeGate) -> String {
 sema_effect_walk_unsafe_gate: fn(walk: SemaEffectWalk, nodes: ^[SemaEffectNode], gate: TUnsafeGate, span: Span?) {
     node_index: if walk == {
         .Collect(index) | .TransactCollect(index) | .LambdaBody(index, _) -> index
-        .Unsafe(_) | .Region(_, _, _) -> {
+        .Unsafe(_) | .Region(_, _, _) | .PassChargeLambda(_) -> {
             return
         }
     }
@@ -5388,6 +5391,42 @@ sema_effect_record_call_decl_instantiation: fn(type_table: Interner, type_delta:
     nodes[node_index].instantiations.push(SemaEffectInstantiation{callee: callee_key.move(), owner_args: [TypeID]{}, type_args: copied_args.move(), label: "{name}<{shown}>", span: span, guards: sema_effect_open_guards(nodes[node_index])})
 }
 
+sema_effect_record_method_or_static_instantiation: fn(type_table: Interner, type_delta: [InternerDelta], nodes: ^[SemaEffectNode], facts: SemaEffectCallIndex, tree: BodyTree, node_index: Int, owner_type: TypeID, method: TMethodRef, type_args: [TypeID], span: Span) {
+    if symbol_is_none(method.symbol) { return }
+    callee_key: symbol_key(facts.symbols, tree.symbols, method.symbol)
+    ^owner_args: [TypeID]{}
+    ^owner_label: ""
+    if !type_is_none(owner_type) {
+        if types_view(type_table, type_delta, owner_type) == .Apply(_, values) {
+            owner_args = [loop each_type in values { each_type }]
+            owner_label = type_name(types_syntax(type_table, type_delta, owner_type))
+        } else if method.trait_owner == .Val(trait_owner) {
+            trait_key: symbol_key(facts.symbols, tree.symbols, trait_owner)
+            method_row: sema_effect_method_row(facts.impls, trait_key, method.name)
+            if method_row >= 0 {
+                if facts.impls.default_methods.get(method_row) == .Val(def_key) && def_key == callee_key {
+                    owner_args = [TypeID]{owner_type}
+                    owner_label = symbol_key_leaf(type_written_head(types_syntax(type_table, type_delta, owner_type)))
+                }
+            }
+        }
+    }
+    if owner_args.len() == 0 && type_args.len() == 0 { return }
+    loop existing in nodes[node_index].instantiations {
+        if existing.callee == callee_key && existing.span == span { return }
+    }
+    ^label: owner_label.copy()
+    if type_args.len() > 0 {
+        shown: ([loop arg in type_args { type_name(types_syntax(type_table, type_delta, arg)) }]).join(", ")
+        name: symbol_key_leaf(callee_key)
+        label = if owner_label == "" { "{name}<{shown}>" } else { "{owner_label}.{name}<{shown}>" }
+    } else if label != "" {
+        label = "{label}.{method.name}"
+    }
+    copied_args: [loop arg in type_args { arg }]
+    nodes[node_index].instantiations.push(SemaEffectInstantiation{callee: callee_key.move(), owner_args: owner_args.move(), type_args: copied_args.move(), label: label, span: span, guards: sema_effect_open_guards(nodes[node_index])})
+}
+
 sema_effect_record_unresolved_call: fn(type_table: Interner, type_delta: [InternerDelta], nodes: ^[SemaEffectNode], facts: SemaEffectCallIndex, tree: BodyTree, node_index: Int, expression: BodyNode) {
     // A direct call and a shared global's initializer name their callee's
     // node through the callee's DeclID.
@@ -5544,77 +5583,370 @@ priv sema_effect_callback_row_satisfies: fn(actual: SemaEffectCallbackRow, requi
     true
 }
 
-// When a branching expression (`if`, `switch` inline block, or `??`) produces
-// a function type with a closed effect row (e.g. `if cond { safe } else { boom }`
-// inheriting `safe`'s `-[!Panic]>` type), verify every branch leaf against that
-// row so no branch escapes its denial or ceiling.
-sema_effect_record_branch_callback_bound: fn(type_table: Interner, type_delta: ^[InternerDelta], nodes: ^[SemaEffectNode], node_index: Int, facts: SemaEffectCallIndex, module_facts: [SemaCallSiteFact], caller: SemaEffectCaller, tree: BodyTree, expression: Int, ty: TypeID, _span: Span) {
-    row: sema_effect_callback_row(type_table, type_delta, ty) ?? return
-    ^branches: [Int]{}
-    if !sema_effect_pass_extract_branches(tree, expression, ^branches, 0) { return }
-    loop branch_expr in branches {
-        branch_idx: sema_effect_pass_node_index(tree, branch_expr)
-        if branch_idx < 0 { skip }
-        branch_span: tree.nodes[branch_idx].span
-        branch_ty: body_type_id(tree, branch_expr)
-        // If this branch is a direct named fn or lambda whose own type already
-        // carries a row at least as strict as `row`, its own node visit already
-        // recorded the obligation.
-        ^branch_row_ok: false
-        if !type_is_none(branch_ty) {
-            if sema_effect_callback_row(type_table, type_delta, branch_ty) == .Val(actual_row) {
-                branch_row_ok = sema_effect_callback_row_satisfies(actual_row, row)
+priv sema_effect_callback_row_equal: fn(left: SemaEffectCallbackRow, right: SemaEffectCallbackRow) -> Bool {
+    if left.bound.len() != right.bound.len() || left.denied.len() != right.denied.len() || left.library_bound.len() != right.library_bound.len() || left.library_denied.len() != right.library_denied.len() {
+        return false
+    }
+    loop i in 0..<left.bound.len() {
+        if left.bound[i] != right.bound[i] { return false }
+    }
+    loop i in 0..<left.denied.len() {
+        if left.denied[i] != right.denied[i] { return false }
+    }
+    loop i in 0..<left.library_bound.len() {
+        if left.library_bound[i] != right.library_bound[i] { return false }
+    }
+    loop i in 0..<left.library_denied.len() {
+        if left.library_denied[i] != right.library_denied[i] { return false }
+    }
+    true
+}
+
+priv sema_effect_push_callback_bound_dedup: fn(nodes: ^[SemaEffectNode], node_index: Int, callee: String, row: SemaEffectCallbackRow, span: Span) {
+    sema_effect_node_rare_open(^nodes[node_index])
+    if nodes[node_index].rare.in_place() == .Val(rare) {
+        loop existing in rare.callback_bounds {
+            if existing.callee == callee && existing.span == span && sema_effect_callback_row_equal(existing.row, row) {
+                return
             }
         }
-        if branch_row_ok { skip }
-        if sema_effect_pass_find_lambda(tree, branch_expr) == .Val(lambda_idx) {
-            if tree.nodes[lambda_idx].kind == .Lambda(lambda) {
-                sema_effect_record_lambda_bound(type_table, ^type_delta, ^nodes, node_index, facts, module_facts, caller, tree, lambda, ty, branch_span)
+        rare.callback_bounds.push(SemaEffectCallbackBound{callee: callee.copy(), row: row.copy(), span: span})
+    }
+}
+
+priv sema_effect_push_lambda_bound_dedup: fn(nodes: ^[SemaEffectNode], node_index: Int, bound: SemaEffectLambdaBound) {
+    sema_effect_node_rare_open(^nodes[node_index])
+    if nodes[node_index].rare.in_place() == .Val(rare) {
+        loop existing in rare.lambda_bounds {
+            if existing.span == bound.span && sema_effect_callback_row_equal(existing.row, bound.row) {
+                return
             }
-            skip
         }
-        if sema_effect_pass_named_fn_key(tree, branch_expr, facts) == .Val(fn_key) {
-            if sema_effect_node_index(facts.node_by_key, fn_key) != None {
-                sema_effect_node_rare_open(^nodes[node_index])
-                if nodes[node_index].rare.in_place() == .Val(rare) {
-                    rare.callback_bounds.push(SemaEffectCallbackBound{callee: fn_key.move(), row: row.copy(), span: branch_span})
-                }
+        rare.lambda_bounds.push(bound.copy())
+    }
+}
+
+sema_effect_type_has_closed_fn_row: fn(type_table: Interner, type_delta: [InternerDelta], ty: TypeID) -> Bool {
+    if type_is_none(ty) { return false }
+    if types_view(type_table, type_delta, ty) == {
+        .Fn(_, _, _, _, _, _) -> sema_effect_callback_row(type_table, type_delta, ty) != None
+        .List(inner) | .FixedList(inner, _) | .Option(inner) | .Shared(inner) | .Tagged(_, inner) | .Case(_, inner) -> sema_effect_type_has_closed_fn_row(type_table, type_delta, inner)
+        .Result(ok, err) -> sema_effect_type_has_closed_fn_row(type_table, type_delta, ok) || sema_effect_type_has_closed_fn_row(type_table, type_delta, err)
+        .Map(key, _, value) -> sema_effect_type_has_closed_fn_row(type_table, type_delta, key) || sema_effect_type_has_closed_fn_row(type_table, type_delta, value)
+        .Tuple(fields) -> {
+            loop field in fields {
+                if sema_effect_type_has_closed_fn_row(type_table, type_delta, field.ty) { return true }
             }
-            skip
+            false
         }
-        if !type_is_none(branch_ty) {
-            if sema_effect_callback_row(type_table, type_delta, branch_ty) == .Val(actual_row) {
+        .Union(members) -> {
+            loop member in members {
+                if sema_effect_type_has_closed_fn_row(type_table, type_delta, member) { return true }
+            }
+            false
+        }
+        .Apply(_, args) -> {
+            loop arg in args {
+                if sema_effect_type_has_closed_fn_row(type_table, type_delta, arg) { return true }
+            }
+            false
+        }
+        .Int | .Float | .Bool | .String | .Char | .Named(_) | .Never | .TraitObject(_) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Quantity(_, _) | .Measure(_) -> false
+    }
+}
+
+// Compares two container/function types structurally and records a callback
+// bound obligation whenever `expected_ty` carries a closed function effect row
+// that `actual_ty` does not satisfy at the corresponding position.
+priv sema_effect_record_type_row_mismatch: fn(type_table: Interner, type_delta: [InternerDelta], nodes: ^[SemaEffectNode], node_index: Int, expected_ty: TypeID, actual_ty: TypeID, span: Span) {
+    if type_is_none(expected_ty) || type_is_none(actual_ty) { return }
+    if types_view(type_table, type_delta, actual_ty) == .Never { return }
+    if types_view(type_table, type_delta, expected_ty) == {
+        .Fn(_, _, _, _, _, _) -> {
+            row: sema_effect_callback_row(type_table, type_delta, expected_ty) ?? return
+            if sema_effect_callback_row(type_table, type_delta, actual_ty) == .Val(actual_row) {
+                if sema_effect_callback_row_satisfies(actual_row, row) { return }
                 ^direct: actual_row.bound.copy()
-                if !sema_ownership_signature_denies_panic(type_table, type_delta, branch_ty) {
+                if !sema_ownership_signature_denies_panic(type_table, type_delta, actual_ty) {
                     ^_: sema_effect_set_add(^direct, "Panic")
                 }
-                sema_effect_node_rare_open(^nodes[node_index])
-                if nodes[node_index].rare.in_place() == .Val(rare) {
-                    rare.lambda_bounds.push(SemaEffectLambdaBound{direct: direct.move(), call_edges: [String]{}, maximal: false, row: row.copy(), span: branch_span})
-                }
-                skip
+                sema_effect_push_lambda_bound_dedup(^nodes, node_index, SemaEffectLambdaBound{direct: direct.move(), call_edges: [String]{}, maximal: false, row: row, span: span})
+                return
+            }
+            sema_effect_push_lambda_bound_dedup(^nodes, node_index, SemaEffectLambdaBound{direct: [String]{}, call_edges: [String]{}, maximal: true, row: row, span: span})
+        }
+        .List(exp_inner) -> {
+            if types_view(type_table, type_delta, actual_ty) == .List(act_inner) {
+                sema_effect_record_type_row_mismatch(type_table, type_delta, ^nodes, node_index, exp_inner, act_inner, span)
+            } else if types_view(type_table, type_delta, actual_ty) == .FixedList(act_inner, _) {
+                sema_effect_record_type_row_mismatch(type_table, type_delta, ^nodes, node_index, exp_inner, act_inner, span)
             }
         }
-        if tree.nodes[branch_idx].kind == .Field(_, field) {
-            if field.owner == .Val(owner_sym) {
-                if facts.type_caps.get(owner_sym.id) == .Val(found) {
-                    if sema_effect_cap_bound(found.cap.cap, module_is_core(nodes[node_index].module_identity)) == .Val(cap_bound) {
-                        ^direct: cap_bound.effects.copy()
-                        if cap_bound.may_panic { ^_: sema_effect_set_add(^direct, "Panic") }
-                        sema_effect_node_rare_open(^nodes[node_index])
-                        if nodes[node_index].rare.in_place() == .Val(rare) {
-                            rare.lambda_bounds.push(SemaEffectLambdaBound{direct: direct.move(), call_edges: [String]{}, maximal: false, row: row.copy(), span: branch_span})
-                        }
-                        skip
+        .FixedList(exp_inner, _) -> {
+            if types_view(type_table, type_delta, actual_ty) == .FixedList(act_inner, _) {
+                sema_effect_record_type_row_mismatch(type_table, type_delta, ^nodes, node_index, exp_inner, act_inner, span)
+            }
+        }
+        .Option(exp_inner) -> {
+            if types_view(type_table, type_delta, actual_ty) == .Option(act_inner) {
+                sema_effect_record_type_row_mismatch(type_table, type_delta, ^nodes, node_index, exp_inner, act_inner, span)
+            }
+        }
+        .Shared(exp_inner) -> {
+            if types_view(type_table, type_delta, actual_ty) == .Shared(act_inner) {
+                sema_effect_record_type_row_mismatch(type_table, type_delta, ^nodes, node_index, exp_inner, act_inner, span)
+            }
+        }
+        .Result(exp_ok, exp_err) -> {
+            if types_view(type_table, type_delta, actual_ty) == .Result(act_ok, act_err) {
+                sema_effect_record_type_row_mismatch(type_table, type_delta, ^nodes, node_index, exp_ok, act_ok, span)
+                sema_effect_record_type_row_mismatch(type_table, type_delta, ^nodes, node_index, exp_err, act_err, span)
+            }
+        }
+        .Map(exp_key, _, exp_val) -> {
+            if types_view(type_table, type_delta, actual_ty) == .Map(act_key, _, act_val) {
+                sema_effect_record_type_row_mismatch(type_table, type_delta, ^nodes, node_index, exp_key, act_key, span)
+                sema_effect_record_type_row_mismatch(type_table, type_delta, ^nodes, node_index, exp_val, act_val, span)
+            }
+        }
+        .Tuple(exp_fields) -> {
+            if types_view(type_table, type_delta, actual_ty) == .Tuple(act_fields) && exp_fields.len() == act_fields.len() {
+                loop i in 0..<exp_fields.len() {
+                    sema_effect_record_type_row_mismatch(type_table, type_delta, ^nodes, node_index, exp_fields[i].ty, act_fields[i].ty, span)
+                }
+            }
+        }
+        .Apply(exp_name, exp_args) -> {
+            if types_view(type_table, type_delta, actual_ty) == .Apply(act_name, act_args) && exp_name == act_name && exp_args.len() == act_args.len() {
+                loop i in 0..<exp_args.len() {
+                    sema_effect_record_type_row_mismatch(type_table, type_delta, ^nodes, node_index, exp_args[i], act_args[i], span)
+                }
+            }
+        }
+        .Union(exp_members) -> {
+            if types_view(type_table, type_delta, actual_ty) == .Union(act_members) && exp_members.len() == act_members.len() {
+                loop i in 0..<exp_members.len() {
+                    sema_effect_record_type_row_mismatch(type_table, type_delta, ^nodes, node_index, exp_members[i], act_members[i], span)
+                }
+            }
+        }
+        .Tagged(_, exp_inner) -> {
+            act_inner: if types_view(type_table, type_delta, actual_ty) == .Tagged(_, inner) { inner } else { actual_ty }
+            sema_effect_record_type_row_mismatch(type_table, type_delta, ^nodes, node_index, exp_inner, act_inner, span)
+        }
+        .Case(_, exp_inner) -> {
+            if types_view(type_table, type_delta, actual_ty) == .Case(_, act_inner) {
+                sema_effect_record_type_row_mismatch(type_table, type_delta, ^nodes, node_index, exp_inner, act_inner, span)
+            }
+        }
+        .Int | .Float | .Bool | .String | .Char | .Named(_) | .Never | .TraitObject(_) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Quantity(_, _) | .Measure(_) -> {}
+    }
+}
+
+priv sema_effect_record_fn_leaf_obligation: fn(type_table: Interner, type_delta: ^[InternerDelta], nodes: ^[SemaEffectNode], node_index: Int, facts: SemaEffectCallIndex, module_facts: [SemaCallSiteFact], caller: SemaEffectCaller, tree: BodyTree, leaf_expr: Int, expected_ty: TypeID, row: SemaEffectCallbackRow, leaf_span: Span) {
+    leaf_idx: sema_effect_pass_node_index(tree, leaf_expr)
+    if leaf_idx < 0 { return }
+    leaf_ty: body_type_id(tree, leaf_expr)
+    if !type_is_none(leaf_ty) && types_view(type_table, type_delta, leaf_ty) == .Never { return }
+    // If this leaf's own type already carries a row at least as strict as `row`,
+    // its own node visit already recorded the obligation.
+    ^leaf_row_ok: false
+    if !type_is_none(leaf_ty) {
+        if sema_effect_callback_row(type_table, type_delta, leaf_ty) == .Val(actual_row) {
+            leaf_row_ok = sema_effect_callback_row_satisfies(actual_row, row)
+        }
+    }
+    if leaf_row_ok { return }
+    if sema_effect_pass_find_lambda(tree, leaf_expr) == .Val(lambda_idx) {
+        if tree.nodes[lambda_idx].kind == .Lambda(lambda) {
+            sema_effect_record_lambda_bound(type_table, ^type_delta, ^nodes, node_index, facts, module_facts, caller, tree, lambda, expected_ty, leaf_span, tree.nodes[lambda_idx].id)
+        }
+        return
+    }
+    if sema_effect_pass_named_fn_key(tree, leaf_expr, facts) == .Val(fn_key) {
+        if sema_effect_node_index(facts.node_by_key, fn_key) != None {
+            sema_effect_push_callback_bound_dedup(^nodes, node_index, fn_key.move(), row.copy(), leaf_span)
+        }
+        return
+    }
+    if !type_is_none(leaf_ty) {
+        if sema_effect_callback_row(type_table, type_delta, leaf_ty) == .Val(actual_row) {
+            ^direct: actual_row.bound.copy()
+            if !sema_ownership_signature_denies_panic(type_table, type_delta, leaf_ty) {
+                ^_: sema_effect_set_add(^direct, "Panic")
+            }
+            sema_effect_push_lambda_bound_dedup(^nodes, node_index, SemaEffectLambdaBound{direct: direct.move(), call_edges: [String]{}, maximal: false, row: row.copy(), span: leaf_span})
+            return
+        }
+    }
+    if tree.nodes[leaf_idx].kind == .Field(_, field) {
+        if field.owner == .Val(owner_sym) {
+            if facts.type_caps.get(owner_sym.id) == .Val(found) {
+                if sema_effect_cap_bound(found.cap.cap, module_is_core(nodes[node_index].module_identity)) == .Val(cap_bound) {
+                    ^direct: cap_bound.effects.copy()
+                    if cap_bound.may_panic { ^_: sema_effect_set_add(^direct, "Panic") }
+                    sema_effect_push_lambda_bound_dedup(^nodes, node_index, SemaEffectLambdaBound{direct: direct.move(), call_edges: [String]{}, maximal: false, row: row.copy(), span: leaf_span})
+                    return
+                }
+            }
+        }
+    }
+    sema_effect_push_lambda_bound_dedup(^nodes, node_index, SemaEffectLambdaBound{direct: [String]{}, call_edges: [String]{}, maximal: true, row: row.copy(), span: leaf_span})
+}
+
+// When a branching expression (`if`, `switch` inline block, `??`) or container
+// literal (`[safe, boom]`, `[k: v]`, `Val(...)`, tuples, etc.) produces a type
+// carrying a closed function effect row anywhere inside it, verify every
+// branch/element recursively against that row so no function escapes its
+// denial or ceiling via type unification.
+sema_effect_record_value_row_obligations: fn(type_table: Interner, type_delta: ^[InternerDelta], nodes: ^[SemaEffectNode], node_index: Int, facts: SemaEffectCallIndex, module_facts: [SemaCallSiteFact], caller: SemaEffectCaller, tree: BodyTree, expression: Int, expected_ty: TypeID, fallback_span: Span, depth: Int{0}) {
+    if depth >= 16 { return }
+    if !sema_effect_type_has_closed_fn_row(type_table, type_delta, expected_ty) { return }
+    idx: sema_effect_pass_node_index(tree, expression)
+    if idx < 0 { return }
+    node: tree.nodes[idx]
+    span: node.span
+    if {
+        node.kind == .Move(inner) -> {
+            sema_effect_record_value_row_obligations(type_table, ^type_delta, ^nodes, node_index, facts, module_facts, caller, tree, inner, expected_ty, span, depth + 1)
+            return
+        }
+        node.kind == .Clone(inner, _) -> {
+            sema_effect_record_value_row_obligations(type_table, ^type_delta, ^nodes, node_index, facts, module_facts, caller, tree, inner, expected_ty, span, depth + 1)
+            return
+        }
+        node.kind == .ExplicitCopy(inner) -> {
+            sema_effect_record_value_row_obligations(type_table, ^type_delta, ^nodes, node_index, facts, module_facts, caller, tree, inner, expected_ty, span, depth + 1)
+            return
+        }
+        node.kind == .MaterializeView(inner) -> {
+            sema_effect_record_value_row_obligations(type_table, ^type_delta, ^nodes, node_index, facts, module_facts, caller, tree, inner, expected_ty, span, depth + 1)
+            return
+        }
+        node.kind == .Borrow(inner, _) -> {
+            sema_effect_record_value_row_obligations(type_table, ^type_delta, ^nodes, node_index, facts, module_facts, caller, tree, inner, expected_ty, span, depth + 1)
+            return
+        }
+        node.kind == .IfExpr(_, _, then_value, _, else_value) -> {
+            sema_effect_record_value_row_obligations(type_table, ^type_delta, ^nodes, node_index, facts, module_facts, caller, tree, then_value, expected_ty, span, depth + 1)
+            sema_effect_record_value_row_obligations(type_table, ^type_delta, ^nodes, node_index, facts, module_facts, caller, tree, else_value, expected_ty, span, depth + 1)
+            return
+        }
+        node.kind == .OrFallback(base, fallback, _) -> {
+            if fallback == .Value(fb_val) {
+                base_ty: body_type_id(tree, base)
+                if !type_is_none(base_ty) {
+                    if types_view(type_table, type_delta, base_ty) == .Option(_) {
+                        opt_expected: types_make(type_table, ^type_delta, TypeView.Option{inner: expected_ty})
+                        sema_effect_record_value_row_obligations(type_table, ^type_delta, ^nodes, node_index, facts, module_facts, caller, tree, base, opt_expected, span, depth + 1)
+                    } else if types_view(type_table, type_delta, base_ty) == .Result(_, err_ty) {
+                        res_expected: types_make(type_table, ^type_delta, TypeView.Result{ok: expected_ty, err: err_ty})
+                        sema_effect_record_value_row_obligations(type_table, ^type_delta, ^nodes, node_index, facts, module_facts, caller, tree, base, res_expected, span, depth + 1)
+                    }
+                }
+                sema_effect_record_value_row_obligations(type_table, ^type_delta, ^nodes, node_index, facts, module_facts, caller, tree, fb_val, expected_ty, span, depth + 1)
+            }
+            return
+        }
+        node.kind == .InlineBlock(_) -> {
+            ^branches: [Int]{}
+            if sema_effect_pass_extract_branches(tree, expression, ^branches, 0) {
+                loop branch_expr in branches {
+                    sema_effect_record_value_row_obligations(type_table, ^type_delta, ^nodes, node_index, facts, module_facts, caller, tree, branch_expr, expected_ty, span, depth + 1)
+                }
+            }
+            return
+        }
+        node.kind == .List(values, _) -> {
+            elem_ty: if types_view(type_table, type_delta, expected_ty) == {
+                .List(inner) -> inner
+                .FixedList(inner, _) -> inner
+                .Int | .Float | .Bool | .String | .Char | .Map(_, _, _) | .Shared(_) | .Option(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .Named(_) | .Apply(_, _) | .TraitObject(_) | .Tuple(_) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) | .Never -> type_none()
+            }
+            if !type_is_none(elem_ty) {
+                loop item in values {
+                    sema_effect_record_value_row_obligations(type_table, ^type_delta, ^nodes, node_index, facts, module_facts, caller, tree, item, elem_ty, span, depth + 1)
+                }
+            }
+            return
+        }
+        node.kind == .ListLit(values) -> {
+            elem_ty: if types_view(type_table, type_delta, expected_ty) == {
+                .List(inner) -> inner
+                .FixedList(inner, _) -> inner
+                .Int | .Float | .Bool | .String | .Char | .Map(_, _, _) | .Shared(_) | .Option(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .Named(_) | .Apply(_, _) | .TraitObject(_) | .Tuple(_) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) | .Never -> type_none()
+            }
+            if !type_is_none(elem_ty) {
+                loop item in values {
+                    sema_effect_record_value_row_obligations(type_table, ^type_delta, ^nodes, node_index, facts, module_facts, caller, tree, item, elem_ty, span, depth + 1)
+                }
+            }
+            return
+        }
+        node.kind == .ListSpread(parts) -> {
+            elem_ty: if types_view(type_table, type_delta, expected_ty) == .List(inner) { inner } else { type_none() }
+            if !type_is_none(elem_ty) {
+                loop part in parts {
+                    if part == {
+                        .Element(item) -> sema_effect_record_value_row_obligations(type_table, ^type_delta, ^nodes, node_index, facts, module_facts, caller, tree, item, elem_ty, span, depth + 1)
+                        .Spread(spread_expr) -> sema_effect_record_value_row_obligations(type_table, ^type_delta, ^nodes, node_index, facts, module_facts, caller, tree, spread_expr, expected_ty, span, depth + 1)
                     }
                 }
             }
+            return
         }
-        sema_effect_node_rare_open(^nodes[node_index])
-        if nodes[node_index].rare.in_place() == .Val(rare) {
-            rare.lambda_bounds.push(SemaEffectLambdaBound{direct: [String]{}, call_edges: [String]{}, maximal: true, row: row.copy(), span: branch_span})
+        node.kind == .Map(entries) -> {
+            if types_view(type_table, type_delta, expected_ty) == .Map(key_ty, _, val_ty) {
+                loop entry in entries {
+                    sema_effect_record_value_row_obligations(type_table, ^type_delta, ^nodes, node_index, facts, module_facts, caller, tree, entry.key, key_ty, span, depth + 1)
+                    sema_effect_record_value_row_obligations(type_table, ^type_delta, ^nodes, node_index, facts, module_facts, caller, tree, entry.value, val_ty, span, depth + 1)
+                }
+            }
+            return
+        }
+        node.kind == .MapLit(entries) -> {
+            if types_view(type_table, type_delta, expected_ty) == .Map(key_ty, _, val_ty) {
+                loop entry in entries {
+                    sema_effect_record_value_row_obligations(type_table, ^type_delta, ^nodes, node_index, facts, module_facts, caller, tree, entry.key, key_ty, span, depth + 1)
+                    sema_effect_record_value_row_obligations(type_table, ^type_delta, ^nodes, node_index, facts, module_facts, caller, tree, entry.value, val_ty, span, depth + 1)
+                }
+            }
+            return
+        }
+        node.kind == .Present(inner) -> {
+            if types_view(type_table, type_delta, expected_ty) == .Option(inner_ty) {
+                sema_effect_record_value_row_obligations(type_table, ^type_delta, ^nodes, node_index, facts, module_facts, caller, tree, inner, inner_ty, span, depth + 1)
+            }
+            return
+        }
+        node.kind == .Absent -> return
+        node.kind == .Ok(inner) -> {
+            if types_view(type_table, type_delta, expected_ty) == .Result(ok_ty, _) {
+                sema_effect_record_value_row_obligations(type_table, ^type_delta, ^nodes, node_index, facts, module_facts, caller, tree, inner, ok_ty, span, depth + 1)
+            }
+            return
+        }
+        node.kind == .Err(inner) -> {
+            if types_view(type_table, type_delta, expected_ty) == .Result(_, err_ty) {
+                sema_effect_record_value_row_obligations(type_table, ^type_delta, ^nodes, node_index, facts, module_facts, caller, tree, inner, err_ty, span, depth + 1)
+            }
+            return
+        }
+        node.kind == .Tuple(items) -> {
+            if types_view(type_table, type_delta, expected_ty) == .Tuple(fields) && items.len() == fields.len() {
+                loop i in 0..<items.len() {
+                    sema_effect_record_value_row_obligations(type_table, ^type_delta, ^nodes, node_index, facts, module_facts, caller, tree, items[i], fields[i].ty, span, depth + 1)
+                }
+            }
+            return
         }
     }
+    if sema_effect_callback_row(type_table, type_delta, expected_ty) == .Val(row) {
+        sema_effect_record_fn_leaf_obligation(type_table, ^type_delta, ^nodes, node_index, facts, module_facts, caller, tree, expression, expected_ty, row, span)
+        return
+    }
+    actual_ty: body_type_id(tree, expression)
+    sema_effect_record_type_row_mismatch(type_table, type_delta, ^nodes, node_index, expected_ty, actual_ty, if span.end > span.start { span } else { fallback_span })
 }
 
 // A lambda whose value type carries a closed effect row (the row of the slot
@@ -5625,7 +5957,7 @@ sema_effect_record_branch_callback_bound: fn(type_table: Interner, type_delta: ^
 // again. A lambda handed the root's `Compiler` value (a `meta.events`
 // handler) records the same as a compiler hook
 // (sema_effect_check_compiler_hooks).
-sema_effect_walk_isolated_lambda: fn(type_table: Interner, type_delta: ^[InternerDelta], nodes: ^[SemaEffectNode], node_index: Int, facts: SemaEffectCallIndex, module_facts: [SemaCallSiteFact], caller: SemaEffectCaller, tree: BodyTree, lambda: BodyLambda) -> SemaEffectNode {
+sema_effect_walk_isolated_lambda: fn(type_table: Interner, type_delta: ^[InternerDelta], nodes: ^[SemaEffectNode], node_index: Int, facts: SemaEffectCallIndex, module_facts: [SemaCallSiteFact], caller: SemaEffectCaller, tree: BodyTree, lambda: BodyLambda, charge_pass_through: Bool{false}) -> SemaEffectNode {
     // copy: the lambda node starts from its owner's facts and spans; the
     // owner node stays in the graph.
     ^lambda_node: nodes[node_index].copy()
@@ -5633,6 +5965,7 @@ sema_effect_walk_isolated_lambda: fn(type_table: Interner, type_delta: ^[Interne
     lambda_node.direct = [String]{}
     lambda_node.direct_spans = [TEffectSpan]{}
     lambda_node.call_edges = [String]{}
+    lambda_node.instantiations = [SemaEffectInstantiation]{}
     lambda_node.maximal = false
     lambda_node.maximal_span = None
     if lambda_node.rare.in_place() == .Val(rare) {
@@ -5641,15 +5974,53 @@ sema_effect_walk_isolated_lambda: fn(type_table: Interner, type_delta: ^[Interne
         rare.lambda_bounds = [SemaEffectLambdaBound]{}
         rare.hook_lambdas = [SemaEffectHookLambda]{}
         rare.routes = [SemaEffectRoute]{}
+        rare.pass_params = [SemaEffectPassParam]{}
+        rare.pass_through = [SemaEffectPassThrough]{}
+        rare.pass_restrictions = [SemaEffectPassRestriction]{}
+        rare.param_dispatches = [SemaEffectParamDispatch]{}
     }
     nodes.push(lambda_node)
     lambda_index: nodes.len() - 1
     sema_effect_merge_lambda(^nodes, lambda_index, lambda)
     ^ignored: [Diagnostic]{}
     sema_effect_walk_lambda_children(type_table, ^type_delta, SemaEffectWalk.LambdaBody{node_index: lambda_index, isolated: true}, ^nodes, facts, module_facts, ^ignored, caller, tree, lambda)
+    if charge_pass_through {
+        sema_effect_walk_lambda_children(type_table, ^type_delta, SemaEffectWalk.PassChargeLambda{node_index: lambda_index}, ^nodes, facts, module_facts, ^ignored, caller, tree, lambda)
+    }
     ^walked: nodes.pop() ?? panic("the lambda's row node left the graph")
     sema_effect_node_settle_edges(^walked)
     walked
+}
+
+// Resolves pass-through calls inside an already-recorded isolated lambda once
+// Pass 2 has populated `pass_through` summaries across all functions.
+sema_effect_charge_isolated_lambda_pass_through: fn(type_table: Interner, type_delta: ^[InternerDelta], nodes: ^[SemaEffectNode], node_index: Int, facts: SemaEffectCallIndex, module_facts: [SemaCallSiteFact], caller: SemaEffectCaller, tree: BodyTree, lambda: BodyLambda) -> SemaEffectNode {
+    ^lambda_node: nodes[node_index].copy()
+    lambda_node.key = "{nodes[node_index].key}#lambda-pass@{lambda.source_span.start}"
+    lambda_node.direct = [String]{}
+    lambda_node.direct_spans = [TEffectSpan]{}
+    lambda_node.call_edges = [String]{}
+    lambda_node.instantiations = [SemaEffectInstantiation]{}
+    lambda_node.maximal = false
+    lambda_node.maximal_span = None
+    if lambda_node.rare.in_place() == .Val(rare) {
+        rare.callback_bounds = [SemaEffectCallbackBound]{}
+        rare.callback_library_calls = [SemaLibraryEffectName]{}
+        rare.lambda_bounds = [SemaEffectLambdaBound]{}
+        rare.hook_lambdas = [SemaEffectHookLambda]{}
+        rare.routes = [SemaEffectRoute]{}
+        rare.pass_params = [SemaEffectPassParam]{}
+        rare.pass_through = [SemaEffectPassThrough]{}
+        rare.pass_restrictions = [SemaEffectPassRestriction]{}
+        rare.param_dispatches = [SemaEffectParamDispatch]{}
+    }
+    nodes.push(lambda_node)
+    lambda_index: nodes.len() - 1
+    ^ignored: [Diagnostic]{}
+    sema_effect_walk_lambda_children(type_table, ^type_delta, SemaEffectWalk.PassChargeLambda{node_index: lambda_index}, ^nodes, facts, module_facts, ^ignored, caller, tree, lambda)
+    ^charged: nodes.pop() ?? panic("the lambda pass node left the graph")
+    sema_effect_node_settle_edges(^charged)
+    charged
 }
 
 sema_effect_body_str_literal: fn(node: BodyNode) -> String? {
@@ -5688,7 +6059,7 @@ sema_effect_route_is_safe: fn(verb: String) -> Bool { verb == "GET" || verb == "
 // identical request must leave it as the first did, E0786.
 sema_effect_route_is_idempotent: fn(verb: String) -> Bool { verb == "PUT" || verb == "DELETE" }
 
-sema_effect_record_lambda_bound: fn(type_table: Interner, type_delta: ^[InternerDelta], nodes: ^[SemaEffectNode], node_index: Int, facts: SemaEffectCallIndex, module_facts: [SemaCallSiteFact], caller: SemaEffectCaller, tree: BodyTree, lambda: BodyLambda, ty: TypeID, span: Span) {
+sema_effect_record_lambda_bound: fn(type_table: Interner, type_delta: ^[InternerDelta], nodes: ^[SemaEffectNode], node_index: Int, facts: SemaEffectCallIndex, module_facts: [SemaCallSiteFact], caller: SemaEffectCaller, tree: BodyTree, lambda: BodyLambda, ty: TypeID, span: Span, lambda_node_id: Int{-1}) {
     row: sema_effect_callback_row(type_table, type_delta, ty)
     hook: sema_effect_compiler_hook_param(type_table, type_delta, if types_view(type_table, type_delta, ty) == .Fn(params, _, _, _, _, _) { params } else { [TypeID]{} })
     if row == None && hook == None {
@@ -5708,13 +6079,13 @@ sema_effect_record_lambda_bound: fn(type_table: Interner, type_delta: ^[Interner
         }
     }
     sema_effect_node_rare_open(^nodes[node_index])
-    if nodes[node_index].rare.in_place() == .Val(rare) {
-        if hook == .Val(taken) {
+    if hook == .Val(taken) {
+        if nodes[node_index].rare.in_place() == .Val(rare) {
             rare.hook_lambdas.push(SemaEffectHookLambda{direct: walked.direct.copy(), call_edges: walked.call_edges.copy(), maximal: walked.maximal, taken: taken, span: span})
         }
-        if row == .Val(bound) {
-            rare.lambda_bounds.push(SemaEffectLambdaBound{direct: walked.direct.move(), call_edges: walked.call_edges.move(), maximal: walked.maximal, row: bound, span: span})
-        }
+    }
+    if row == .Val(bound) {
+        sema_effect_push_lambda_bound_dedup(^nodes, node_index, SemaEffectLambdaBound{direct: walked.direct.move(), call_edges: walked.call_edges.move(), maximal: walked.maximal, row: bound, span: span, instantiations: walked.instantiations.move(), lambda_node_id: lambda_node_id})
     }
 }
 
@@ -5770,7 +6141,7 @@ sema_effect_check_callback_bounds: fn(nodes: [SemaEffectNode], node_by_key: Sema
     loop obligation in rare.callback_bounds {
         target: sema_effect_node_index(node_by_key, obligation.callee) ?? skip
         resolved: sema_effect_resolve_callback_row(obligation.row, library) ?? skip
-        has_pass_through: if nodes[target].rare == .Val(tr) { tr.pass_through.len() > 0 } else { false }
+        has_pass_through: if nodes[target].rare == .Val(tr) { tr.pass_through.len() > 0 || tr.param_dispatches.len() > 0 } else { false }
         ^row: if nodes[target].has_declared_row || nodes[target].is_pure { nodes[target].declared.copy() } else { solved[target].copy() }
         ^target_solved: solved[target].copy()
         if has_pass_through {
@@ -5828,6 +6199,13 @@ sema_effect_check_callback_bounds: fn(nodes: [SemaEffectNode], node_by_key: Sema
             }
             target: sema_effect_node_index(node_by_key, edge) ?? skip
             sema_effect_set_union(^inferred, solved[target])
+            if !obligation.pass_charged {
+                if nodes[target].rare == .Val(tr) && tr.pass_through.len() > 0 {
+                    sema_effect_set_union(^inferred, authority_grantable_roots())
+                    ^_: sema_effect_set_add(^inferred, "Panic")
+                    if !module_is_core(nodes[target].module_identity) { ^_: sema_effect_set_add(^inferred, "Unsafe") }
+                }
+            }
             loop token in library_reach.reached[target] { sema_effect_set_add(^lambda_lib_reached, token) }
         }
         over: sema_effect_uncovered(inferred, resolved.bound)
@@ -6322,6 +6700,113 @@ sema_effect_resolve_type_params: fn(type_table: Interner, type_delta: [InternerD
         if nodes[slot].rare.in_place() == .Val(rare) { rare.param_dispatches = rows }
         slot += 1
     }
+    // Resolve generic trait dispatches inside isolated lambdas (`lambda_bounds`
+    // and `pass_restrictions`) using the transitive `param_dispatches` computed
+    // above, so calling a generic helper inside a `-[!Panic]>` or `#FX(!Panic)`
+    // lambda resolves concrete impls (or fails closed on unbounded trait params).
+    loop owner_index in 0..<nodes.len() {
+        has_work: if nodes[owner_index].rare == .Val(rare) { rare.lambda_bounds.len() > 0 || rare.pass_restrictions.len() > 0 } else { false }
+        if !has_work { skip }
+        ^updated_lambdas: if nodes[owner_index].rare == .Val(rare) { rare.lambda_bounds.copy() } else { [SemaEffectLambdaBound]{} }
+        ^updated_pass: if nodes[owner_index].rare == .Val(rare) { rare.pass_restrictions.copy() } else { [SemaEffectPassRestriction]{} }
+        loop li in 0..<updated_lambdas.len() {
+            sema_effect_resolve_isolated_instantiations(type_table, type_delta, nodes, owner_index, calls, updated_lambdas[li].instantiations, ^updated_lambdas[li].direct, ^updated_lambdas[li].call_edges, ^updated_lambdas[li].maximal)
+        }
+        loop pi in 0..<updated_pass.len() {
+            if updated_pass[pi].target_key == "" {
+                sema_effect_resolve_isolated_instantiations(type_table, type_delta, nodes, owner_index, calls, updated_pass[pi].instantiations, ^updated_pass[pi].direct, ^updated_pass[pi].call_edges, ^updated_pass[pi].maximal)
+            }
+        }
+        if nodes[owner_index].rare.in_place() == .Val(rare) {
+            rare.lambda_bounds = updated_lambdas.move()
+            rare.pass_restrictions = updated_pass.move()
+        }
+    }
+}
+
+priv sema_effect_isolated_apply_unbounded_trait: fn(nodes: [SemaEffectNode], owner_index: Int, calls: SemaEffectCallIndex, trait_owner_id: Int, direct: ^[String], call_edges: ^[String], maximal: ^Bool) {
+    if trait_owner_id >= 0 {
+        if calls.trait_caps.get(U32{trait_owner_id}) == .Val(found) {
+            if sema_effect_cap_bound(found.cap.cap, module_is_core(nodes[owner_index].module_identity)) == .Val(cap_bound) {
+                loop effect_name in cap_bound.effects {
+                    ^_: sema_effect_set_add(^direct, effect_name)
+                }
+                if cap_bound.may_panic {
+                    ^_: sema_effect_set_add(^call_edges, "__jet_panic__")
+                }
+                return
+            }
+        }
+    }
+    maximal = true
+    ^_: sema_effect_set_add(^call_edges, "__jet_panic__")
+}
+
+priv sema_effect_resolve_isolated_instantiations: fn(type_table: Interner, type_delta: [InternerDelta], nodes: [SemaEffectNode], owner_index: Int, calls: SemaEffectCallIndex, instantiations: [SemaEffectInstantiation], direct: ^[String], call_edges: ^[String], maximal: ^Bool) {
+    ^bound_callees: [String]{}
+    loop site in instantiations {
+        callee: sema_effect_node_index(calls.node_by_key, site.callee) ?? skip
+        sema_effect_set_add(^bound_callees, site.callee)
+        dispatches: if nodes[callee].rare == .Val(cr) { cr.param_dispatches.copy() } else { [SemaEffectParamDispatch]{} }
+        loop dispatch in dispatches {
+            bound: sema_effect_param_binding(nodes[callee], site, dispatch.param)
+            if !type_is_none(bound) {
+                ty: bound
+                is_type_param: if types_view(type_table, type_delta, ty) == .Named(name) { nodes[owner_index].type_params.contains(name) } else { false }
+                if types_view(type_table, type_delta, ty) == .TraitObject(_) || is_type_param {
+                    sema_effect_isolated_apply_unbounded_trait(nodes, owner_index, calls, dispatch.trait_owner_id, ^direct, ^call_edges, ^maximal)
+                    skip
+                }
+                owner: symbol_key_leaf(type_written_head(types_syntax(type_table, type_delta, ty)))
+                ^resolved_impl: String?{None}
+                ^used_default: false
+                if name_find(calls.impls.names, owner) == .Val(owner_id) {
+                    resolved_impl = sema_effect_trait_impl_of(calls.impls, dispatch.method_row, name_index(owner_id))
+                }
+                if resolved_impl == None && dispatch.method_row >= 0 {
+                    resolved_impl = calls.impls.default_methods.get(dispatch.method_row)
+                    if resolved_impl != None { used_default = true }
+                }
+                if resolved_impl == .Val(impl_key) {
+                    sema_effect_set_add(^call_edges, impl_key)
+                    if used_default {
+                        sema_effect_set_add(^bound_callees, impl_key)
+                        if sema_effect_node_index(calls.node_by_key, impl_key) == .Val(def_node) {
+                            sub_dispatches: if nodes[def_node].rare == .Val(dr) { dr.param_dispatches.copy() } else { [SemaEffectParamDispatch]{} }
+                            loop sub in sub_dispatches {
+                                if sub.param != "Self" { skip }
+                                ^sub_impl: String?{None}
+                                if name_find(calls.impls.names, owner) == .Val(sub_owner_id) {
+                                    sub_impl = sema_effect_trait_impl_of(calls.impls, sub.method_row, name_index(sub_owner_id))
+                                }
+                                if sub_impl == None && sub.method_row >= 0 {
+                                    sub_impl = calls.impls.default_methods.get(sub.method_row)
+                                }
+                                if sub_impl == .Val(sub_key) {
+                                    sema_effect_set_add(^call_edges, sub_key)
+                                } else {
+                                    sema_effect_isolated_apply_unbounded_trait(nodes, owner_index, calls, sub.trait_owner_id, ^direct, ^call_edges, ^maximal)
+                                }
+                            }
+                        }
+                    }
+                    skip
+                }
+            }
+            sema_effect_isolated_apply_unbounded_trait(nodes, owner_index, calls, dispatch.trait_owner_id, ^direct, ^call_edges, ^maximal)
+        }
+    }
+    settled: call_edges.len()
+    loop at in 0..<settled {
+        edge: "{call_edges[at]}"
+        callee: sema_effect_node_index(calls.node_by_key, edge) ?? skip
+        if bound_callees.contains(edge) { skip }
+        dispatches: if nodes[callee].rare == .Val(cr) { cr.param_dispatches.copy() } else { [SemaEffectParamDispatch]{} }
+        loop dispatch in dispatches {
+            if dispatch.param == "Self" { skip }
+            sema_effect_isolated_apply_unbounded_trait(nodes, owner_index, calls, dispatch.trait_owner_id, ^direct, ^call_edges, ^maximal)
+        }
+    }
 }
 
 // A call that binds a callee's type parameter to a larger type holding one
@@ -6739,7 +7224,7 @@ sema_effect_record_close: fn(type_table: Interner, type_delta: [InternerDelta], 
 sema_effect_record_iterable_loop: fn(walk: SemaEffectWalk, nodes: ^[SemaEffectNode], facts: SemaEffectCallIndex, iter_type: String, iter_symbol: String, next_symbol: String, span: Span) {
     node_index: if walk == {
         .Collect(index) | .TransactCollect(index) | .LambdaBody(index, _) -> index
-        .Unsafe(_) -> {
+        .Unsafe(_) | .PassChargeLambda(_) -> {
             return
         }
         .Region(index, region, _) -> if sema_effect_span_contains(region, span) { index } else {
@@ -7049,9 +7534,7 @@ sema_effect_walk_expr_enter: fn(type_table: Interner, type_delta: ^[InternerDelt
             if fallback == .Panic(_, _) {
                 sema_effect_node_add_edge(^nodes, node_index, "__jet_panic__")
             }
-            if type_kind(type_table, body_type_id(tree, expression)) == TypeKind.Fn {
-                sema_effect_record_branch_callback_bound(type_table, ^type_delta, ^nodes, node_index, facts, module_facts, caller, tree, expression, body_type(type_table, tree, expression), node.span)
-            }
+            sema_effect_record_value_row_obligations(type_table, ^type_delta, ^nodes, node_index, facts, module_facts, caller, tree, expression, body_type(type_table, tree, expression), node.span)
         }
         .Index(_, _, kind, _, _, _) -> {
             sema_effect_walk_record_exact_fact(type_table, ^nodes, node_index, tree, node, facts, module_facts, ^diagnostics, caller)
@@ -7063,7 +7546,7 @@ sema_effect_walk_expr_enter: fn(type_table: Interner, type_delta: ^[InternerDelt
             sema_effect_walk_record_exact_fact(type_table, ^nodes, node_index, tree, node, facts, module_facts, ^diagnostics, caller)
             sema_effect_merge_lambda(^nodes, node_index, value)
             sema_effect_walk_lambda_children(type_table, ^type_delta, SemaEffectWalk.LambdaBody{node_index: node_index, isolated: false}, ^nodes, facts, module_facts, ^diagnostics, caller, tree, value)
-            sema_effect_record_lambda_bound(type_table, ^type_delta, ^nodes, node_index, facts, module_facts, caller, tree, value, body_type(type_table, tree, expression), node.span)
+            sema_effect_record_lambda_bound(type_table, ^type_delta, ^nodes, node_index, facts, module_facts, caller, tree, value, body_type(type_table, tree, expression), node.span, expression)
             return false
         }
         .StrLit(parts) -> {
@@ -7090,6 +7573,7 @@ sema_effect_walk_expr_enter: fn(type_table: Interner, type_delta: ^[InternerDelt
             if values.len() > 0 && types_kind(type_table, type_delta, body_type_id(tree, expression)) != TypeKind.FixedList {
                 sema_effect_push_memory_event(^nodes, node_index, node.span, "list construction allocates backing storage", "alloc", None)
             }
+            sema_effect_record_value_row_obligations(type_table, ^type_delta, ^nodes, node_index, facts, module_facts, caller, tree, expression, body_type(type_table, tree, expression), node.span)
         }
         // A `[U8]{"…"}` byte value (one checked byte constant) builds the same
         // backing storage its per-element list spelling would.
@@ -7105,6 +7589,7 @@ sema_effect_walk_expr_enter: fn(type_table: Interner, type_delta: ^[InternerDelt
             if entries.len() > 0 {
                 sema_effect_push_memory_event(^nodes, node_index, node.span, "map construction allocates backing storage", "alloc", None)
             }
+            sema_effect_record_value_row_obligations(type_table, ^type_delta, ^nodes, node_index, facts, module_facts, caller, tree, expression, body_type(type_table, tree, expression), node.span)
         }
         // A copy of a Shared cell's handle retains one more reference.
         .ExplicitCopy(_) -> {
@@ -7139,13 +7624,11 @@ sema_effect_walk_expr_enter: fn(type_table: Interner, type_delta: ^[InternerDelt
             sema_effect_walk_record_exact_fact(type_table, ^nodes, node_index, tree, node, facts, module_facts, ^diagnostics, caller)
             return false
         }
-        .IfExpr(_, _, _, _, _) | .InlineBlock(_) -> {
+        .IfExpr(_, _, _, _, _) | .InlineBlock(_) | .ListSpread(_) -> {
             sema_effect_walk_record_exact_fact(type_table, ^nodes, node_index, tree, node, facts, module_facts, ^diagnostics, caller)
-            if type_kind(type_table, body_type_id(tree, expression)) == TypeKind.Fn {
-                sema_effect_record_branch_callback_bound(type_table, ^type_delta, ^nodes, node_index, facts, module_facts, caller, tree, expression, body_type(type_table, tree, expression), node.span)
-            }
+            sema_effect_record_value_row_obligations(type_table, ^type_delta, ^nodes, node_index, facts, module_facts, caller, tree, expression, body_type(type_table, tree, expression), node.span)
         }
-        .DistinctCtor(_) | .DistinctConvert(_, _, _, _, _) | .TraitBox(_, _) | .UnitConvert(_, _, _, _, _, _, _, _) | .Move(_) | .Binary(_, _, _, _, _) | .CompareChain(_, _, _) | .Unary(_, _) | .StructLit(_) | .Field(_, _) | .Range(_, _, _) | .Tuple(_) | .EnumCtor(_, _, _) | .Try(_, _, _) | .TryWithContext(_, _, _, _, _, _) | .Borrow(_, _) | .RawAddressOf(_) | .Deref(_) | .PtrFromAddr(_, _) | .LayoutLiteral(_) | .LayoutCompare(_, _, _) | .SharedGuardValue(_) | .SharedGuardMap(_, _, _) | .SharedGuardSplit(_, _, _, _) | .ConditionNotify(_, _) | .EnumLit(_, _, _) | .JSONLit(_, _, _) | .ListSpread(_) | .PoolSlot(_, _, _, _, _, _) | .MaterializeView(_) | .DecodeUnder(_, _) | .RawOf(_) | .DistinctRaw(_) | .Present(_) | .Ok(_) | .Err(_) | .OptField(_, _, _) | .OptMethodCall(_, _, _, _) | .PatternMatches(_, _) | .OptionLift2(_, _, _) | .OverflowOpt(_, _, _, _, _) | .TaskGroupAll(_) | .TaskGroupRace(_) | .TaskGroupAny(_) | .SelectRecv(_, _) | .SelectAfter(_, _, _) | .SelectWait(_, _) -> {
+        .DistinctCtor(_) | .DistinctConvert(_, _, _, _, _) | .TraitBox(_, _) | .UnitConvert(_, _, _, _, _, _, _, _) | .Move(_) | .Binary(_, _, _, _, _) | .CompareChain(_, _, _) | .Unary(_, _) | .StructLit(_) | .Field(_, _) | .Range(_, _, _) | .Tuple(_) | .EnumCtor(_, _, _) | .Try(_, _, _) | .TryWithContext(_, _, _, _, _, _) | .Borrow(_, _) | .RawAddressOf(_) | .Deref(_) | .PtrFromAddr(_, _) | .LayoutLiteral(_) | .LayoutCompare(_, _, _) | .SharedGuardValue(_) | .SharedGuardMap(_, _, _) | .SharedGuardSplit(_, _, _, _) | .ConditionNotify(_, _) | .EnumLit(_, _, _) | .JSONLit(_, _, _) | .PoolSlot(_, _, _, _, _, _) | .MaterializeView(_) | .DecodeUnder(_, _) | .RawOf(_) | .DistinctRaw(_) | .Present(_) | .Ok(_) | .Err(_) | .OptField(_, _, _) | .OptMethodCall(_, _, _, _) | .PatternMatches(_, _) | .OptionLift2(_, _, _) | .OverflowOpt(_, _, _, _, _) | .TaskGroupAll(_) | .TaskGroupRace(_) | .TaskGroupAny(_) | .SelectRecv(_, _) | .SelectAfter(_, _, _) | .SelectWait(_, _) -> {
             sema_effect_walk_record_exact_fact(type_table, ^nodes, node_index, tree, node, facts, module_facts, ^diagnostics, caller)
         }
     }
@@ -11185,6 +11668,7 @@ SemaEffectWalk: enum {
     Unsafe(audited: Bool),
     Region(node_index: Int, region: Span, in_transact: Bool),
     LambdaBody(node_index: Int, isolated: Bool),
+    PassChargeLambda(node_index: Int),
 }
 
 // A lambda body: its Iterable loops, value reads and stops, none of which
@@ -11209,6 +11693,31 @@ sema_effect_walk_enter: fn(type_table: Interner, type_delta: ^[InternerDelta], w
         }
         .Unsafe(audited) -> if sema_effect_check_unsafe_enter(type_table, ^type_delta, ^nodes, facts, module_facts, caller, tree, node, audited, ^diagnostics) { Val(walk.copy()) } else { None }
         .Region(node_index, region, in_transact) -> sema_effect_walk_region_enter(type_table, ^type_delta, ^nodes, node_index, tree, expression, node, region, in_transact, facts, module_facts, ^diagnostics, caller)
+        .PassChargeLambda(node_index) -> {
+            if {
+                node.kind == .Call(callee, _, args) -> {
+                    target: sema_effect_decl_node(facts, callee)
+                    if target >= 0 && target < nodes.len() && sema_effect_node_has_pass_through(nodes[target]) {
+                        sema_effect_pass_charge_site(type_table, ^type_delta, ^nodes, facts, module_facts, node_index, caller, target, tree, args, node.span)
+                    }
+                }
+                node.kind == .MethodCall(_, method, _, args) -> {
+                    if !symbol_is_none(method.symbol) {
+                        if sema_effect_node_index(facts.node_by_key, symbol_key(facts.symbols, tree.symbols, method.symbol)) == .Val(target) && target >= 0 && target < nodes.len() && sema_effect_node_has_pass_through(nodes[target]) {
+                            sema_effect_pass_charge_site(type_table, ^type_delta, ^nodes, facts, module_facts, node_index, caller, target, tree, args, node.span)
+                        }
+                    }
+                }
+                node.kind == .StaticCall(_, _, method, _, args) -> {
+                    if !symbol_is_none(method.symbol) {
+                        if sema_effect_node_index(facts.node_by_key, symbol_key(facts.symbols, tree.symbols, method.symbol)) == .Val(target) && target >= 0 && target < nodes.len() && sema_effect_node_has_pass_through(nodes[target]) {
+                            sema_effect_pass_charge_site(type_table, ^type_delta, ^nodes, facts, module_facts, node_index, caller, target, tree, args, node.span)
+                        }
+                    }
+                }
+            }
+            Val(walk.copy())
+        }
         .LambdaBody(node_index, isolated) -> {
             // A lambda body's value reads and stops are the enclosing node's,
             // as its calls are the enclosing node's edges; so are the bounded
@@ -11223,12 +11732,13 @@ sema_effect_walk_enter: fn(type_table: Interner, type_delta: ^[InternerDelta], w
                 .FnValue(_) -> {
                     sema_effect_record_value_reads(type_table, ^nodes, facts, node_index, tree, expression, node)
                 }
-                .MethodCall(receiver, method, _, args) -> {
+                .MethodCall(receiver, method, type_args, args) -> {
                     sema_effect_record_route(type_table, ^type_delta, ^nodes, node_index, facts, module_facts, caller, tree, method.name, args)
                     sema_effect_record_value_reads(type_table, ^nodes, facts, node_index, tree, expression, node)
+                    receiver_type: body_type(type_table, tree, receiver)
                     if {
                         method.trait_owner == .Val(trait_owner) -> {
-                            receiver_view: types_view(type_table, type_delta, body_type(type_table, tree, receiver))
+                            receiver_view: types_view(type_table, type_delta, receiver_type)
                             trait_key: symbol_key(facts.symbols, tree.symbols, trait_owner)
                             trait_leaf: symbol_key_leaf(trait_key)
                             is_trait_obj: receiver_view == .TraitObject(_)
@@ -11288,13 +11798,24 @@ sema_effect_walk_enter: fn(type_table: Interner, type_delta: ^[InternerDelta], w
                                         }
                                     }
                                 }
-                                else -> sema_effect_record_lambda_call_row(^nodes, facts, module_facts, ^diagnostics, caller, tree, node_index, node)
+                                else -> {
+                                    sema_effect_record_method_or_static_instantiation(type_table, type_delta, ^nodes, facts, tree, node_index, receiver_type, method, type_args, node.span)
+                                    sema_effect_record_lambda_call_row(^nodes, facts, module_facts, ^diagnostics, caller, tree, node_index, node)
+                                }
                             }
                         }
-                        else -> sema_effect_record_lambda_call_row(^nodes, facts, module_facts, ^diagnostics, caller, tree, node_index, node)
+                        else -> {
+                            sema_effect_record_method_or_static_instantiation(type_table, type_delta, ^nodes, facts, tree, node_index, receiver_type, method, type_args, node.span)
+                            sema_effect_record_lambda_call_row(^nodes, facts, module_facts, ^diagnostics, caller, tree, node_index, node)
+                        }
                     }
                 }
-                .Call(_, _, _) | .StaticCall(_, _, _, _, _) -> {
+                .Call(callee, type_args, _) -> {
+                    sema_effect_record_call_decl_instantiation(type_table, type_delta, ^nodes, facts, node_index, callee, type_args, node.span)
+                    sema_effect_record_lambda_call_row(^nodes, facts, module_facts, ^diagnostics, caller, tree, node_index, node)
+                }
+                .StaticCall(_, owner_type, method, type_args, _) -> {
+                    sema_effect_record_method_or_static_instantiation(type_table, type_delta, ^nodes, facts, tree, node_index, owner_type, method, type_args, node.span)
                     sema_effect_record_lambda_call_row(^nodes, facts, module_facts, ^diagnostics, caller, tree, node_index, node)
                 }
                 .RequireStop(_, _, _) | .Never(_, _) | .Slice(_, _, _, _, _) -> {
@@ -11304,13 +11825,13 @@ sema_effect_walk_enter: fn(type_table: Interner, type_delta: ^[InternerDelta], w
                     if fallback == .Panic(_, _) {
                         sema_effect_node_add_edge(^nodes, node_index, "__jet_panic__")
                     }
-                    if type_kind(type_table, body_type_id(tree, expression)) == TypeKind.Fn {
-                        sema_effect_record_branch_callback_bound(type_table, ^type_delta, ^nodes, node_index, facts, module_facts, caller, tree, expression, body_type(type_table, tree, expression), node.span)
+                    if !isolated {
+                        sema_effect_record_value_row_obligations(type_table, ^type_delta, ^nodes, node_index, facts, module_facts, caller, tree, expression, body_type(type_table, tree, expression), node.span)
                     }
                 }
-                .IfExpr(_, _, _, _, _) | .InlineBlock(_) -> {
-                    if type_kind(type_table, body_type_id(tree, expression)) == TypeKind.Fn {
-                        sema_effect_record_branch_callback_bound(type_table, ^type_delta, ^nodes, node_index, facts, module_facts, caller, tree, expression, body_type(type_table, tree, expression), node.span)
+                .IfExpr(_, _, _, _, _) | .InlineBlock(_) | .List(_, _) | .ListLit(_) | .ListSpread(_) | .Map(_) | .MapLit(_) -> {
+                    if !isolated {
+                        sema_effect_record_value_row_obligations(type_table, ^type_delta, ^nodes, node_index, facts, module_facts, caller, tree, expression, body_type(type_table, tree, expression), node.span)
                     }
                 }
                 .Index(_, _, kind, _, _, _) -> {
@@ -11331,9 +11852,10 @@ sema_effect_walk_enter: fn(type_table: Interner, type_delta: ^[InternerDelta], w
                     }
                 }
                 .Lambda(value) -> {
-                    sema_effect_record_lambda_bound(type_table, ^type_delta, ^nodes, node_index, facts, module_facts, caller, tree, value, body_type(type_table, tree, expression), node.span)
+                    sema_effect_merge_lambda(^nodes, node_index, value)
+                    sema_effect_record_lambda_bound(type_table, ^type_delta, ^nodes, node_index, facts, module_facts, caller, tree, value, body_type(type_table, tree, expression), node.span, expression)
                 }
-                .IntLit(_, _) | .FloatLit(_) | .BoolLit(_) | .CharLit(_) | .StrLit(_) | .Local(_) | .Unit | .Uninit | .CtLit(_) | .TraitConst(_, _, _) | .GlobalShared(_, _) | .DistinctCtor(_) | .DistinctConvert(_, _, _, _, _) | .TraitBox(_, _) | .UnitConvert(_, _, _, _, _, _, _, _) | .MathBuiltin(_, _, _) | .PreciseBuiltin(_, _, _) | .Print(_) | .Drop(_) | .Close(_) | .Move(_) | .Binary(_, _, _, _, _) | .CompareChain(_, _, _) | .Unary(_, _) | .StructLit(_) | .Field(_, _) | .Range(_, _, _) | .Tuple(_) | .List(_, _) | .Map(_) | .EnumCtor(_, _, _) | .Try(_, _, _) | .TryWithContext(_, _, _, _, _, _) | .Borrow(_, _) | .RawAddressOf(_) | .Deref(_) | .PtrFromAddr(_, _) | .LayoutLiteral(_) | .LayoutCompare(_, _, _) | .SharedGuardValue(_) | .SharedGuardMap(_, _, _) | .SharedGuardSplit(_, _, _, _) | .SharedGuardWait(_, _, _) | .ConditionNotify(_, _) | .AllocNew(_, _) | .EnumLit(_, _, _) | .JSONLit(_, _, _) | .ListLit(_) | .ListSpread(_) | .MapLit(_) | .PoolSlot(_, _, _, _, _, _) | .Clone(_, _) | .ExplicitCopy(_) | .MaterializeView(_) | .DecodeUnder(_, _) | .BuiltinMethod(_, _, _) | .RawOf(_) | .InvariantViolation(_, _) | .DistinctRaw(_) | .Present(_) | .Absent | .Ok(_) | .Err(_) | .OptField(_, _, _) | .OptMethodCall(_, _, _, _) | .PatternMatches(_, _) | .OptionLift2(_, _, _) | .ClosureMethod(_, _, _) | .NumericMethod(_, _) | .NumericBinaryMethod(_, _, _) | .OverflowOpt(_, _, _, _, _) | .HandleMethod(_, _, _) | .CoreClosureCall(_) | .TaskGroupAll(_) | .TaskGroupRace(_) | .TaskGroupAny(_) | .SelectStart | .SelectRecv(_, _) | .SelectAfter(_, _, _) | .SelectWait(_, _) | .TypeTest(_, _) | .TypePath(_) | .NumberParam(_) | .CopyPhase(_, _, _, _) -> {}
+                .IntLit(_, _) | .FloatLit(_) | .BoolLit(_) | .CharLit(_) | .StrLit(_) | .Local(_) | .Unit | .Uninit | .CtLit(_) | .TraitConst(_, _, _) | .GlobalShared(_, _) | .DistinctCtor(_) | .DistinctConvert(_, _, _, _, _) | .TraitBox(_, _) | .UnitConvert(_, _, _, _, _, _, _, _) | .MathBuiltin(_, _, _) | .PreciseBuiltin(_, _, _) | .Print(_) | .Drop(_) | .Close(_) | .Move(_) | .Binary(_, _, _, _, _) | .CompareChain(_, _, _) | .Unary(_, _) | .StructLit(_) | .Field(_, _) | .Range(_, _, _) | .Tuple(_) | .EnumCtor(_, _, _) | .Try(_, _, _) | .TryWithContext(_, _, _, _, _, _) | .Borrow(_, _) | .RawAddressOf(_) | .Deref(_) | .PtrFromAddr(_, _) | .LayoutLiteral(_) | .LayoutCompare(_, _, _) | .SharedGuardValue(_) | .SharedGuardMap(_, _, _) | .SharedGuardSplit(_, _, _, _) | .SharedGuardWait(_, _, _) | .ConditionNotify(_, _) | .AllocNew(_, _) | .EnumLit(_, _, _) | .JSONLit(_, _, _) | .PoolSlot(_, _, _, _, _, _) | .Clone(_, _) | .ExplicitCopy(_) | .MaterializeView(_) | .DecodeUnder(_, _) | .BuiltinMethod(_, _, _) | .RawOf(_) | .InvariantViolation(_, _) | .DistinctRaw(_) | .Present(_) | .Absent | .Ok(_) | .Err(_) | .OptField(_, _, _) | .OptMethodCall(_, _, _, _) | .PatternMatches(_, _) | .OptionLift2(_, _, _) | .ClosureMethod(_, _, _) | .NumericMethod(_, _) | .NumericBinaryMethod(_, _, _) | .OverflowOpt(_, _, _, _, _) | .HandleMethod(_, _, _) | .CoreClosureCall(_) | .TaskGroupAll(_) | .TaskGroupRace(_) | .TaskGroupAny(_) | .SelectStart | .SelectRecv(_, _) | .SelectAfter(_, _, _) | .SelectWait(_, _) | .TypeTest(_, _) | .TypePath(_) | .NumberParam(_) | .CopyPhase(_, _, _, _) -> {}
             }
             Val(walk.copy())
         }
@@ -12020,7 +12542,7 @@ sema_effect_walk_stmt_list_children: fn(type_table: Interner, type_delta: ^[Inte
 sema_effect_walk_collect_node: fn(walk: SemaEffectWalk) -> Int? {
     if walk == {
         .Collect(node_index) | .TransactCollect(node_index) -> Val(node_index)
-        .Unsafe(_) | .Region(_, _, _) | .LambdaBody(_, _) -> None
+        .Unsafe(_) | .Region(_, _, _) | .LambdaBody(_, _) | .PassChargeLambda(_) -> None
     }
 }
 
@@ -12248,7 +12770,7 @@ sema_effect_walk_host_call_children: fn(type_table: Interner, type_delta: ^[Inte
 sema_effect_walk_node_index: fn(walk: SemaEffectWalk) -> Int? {
     if walk == {
         .Collect(node_index) | .TransactCollect(node_index) | .Region(node_index, _, _) | .LambdaBody(node_index, _) -> Val(node_index)
-        .Unsafe(_) -> None
+        .Unsafe(_) | .PassChargeLambda(_) -> None
     }
 }
 

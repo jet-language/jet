@@ -1,4 +1,7 @@
-use generated_reasons_files: core.files
+use {
+    generated_reasons_files: core.files
+    generated_reasons_process: core.process
+}
 
 // Every committed generated copy says why it is committed rather than
 // computed while building. A file is a generated copy when its first three
@@ -16,6 +19,8 @@ GENERATED_REASONS_PHRASE: "stays committed"
 
 // The first eight lines fit in this many bytes.
 GENERATED_REASONS_HEADER_BYTES: 2048
+
+GENERATED_REASONS_GIT_OUTPUT_LIMIT: 67108864
 
 // The words of the first `count` lines of `text`, lowercased and joined by
 // single spaces, without the comment markers that open or close a line.
@@ -49,40 +54,69 @@ generated_reasons_marker_problem: fn(path: String, text: String) -> String {
     ""
 }
 
-// The generated copies under `path` that give no reason, and the markers that
-// fail; `covered` is whether a marker above `path` gives the reason.
-generated_reasons_scan: fn(path: String, covered: Bool, problems: ^[String]) {
-    kind: generated_reasons_files.stat(path) !! return
-    if kind.is_symlink { return }
-    if !kind.is_dir {
-        if covered { return }
+generated_reasons_is_marker: fn(path: String) -> Bool {
+    path == GENERATED_REASONS_MARKER || path.ends_with("/{GENERATED_REASONS_MARKER}")
+}
+
+generated_reasons_marker_prefix: fn(marker: String) -> String {
+    if marker == GENERATED_REASONS_MARKER { return "" }
+    marker.remove_suffix(GENERATED_REASONS_MARKER)
+}
+
+generated_reasons_is_covered: fn(path: String, covered_prefixes: [String]) -> Bool {
+    loop prefix in covered_prefixes {
+        if prefix == "" || path.starts_with(prefix) { return true }
+    }
+    false
+}
+
+// Tracked paths under `roots`, excluding untracked and gitignored build outputs.
+generated_reasons_tracked_files: fn(roots: [String]) -> [String] {
+    ^argv: [String]{"git", "-c", "core.quotePath=false", "ls-files", "--"}
+    loop root in roots { argv.push(root.copy()) }
+    ran: generated_reasons_process.cmd(argv).stdout(.Capture).stderr(.Capture).output_limit(GENERATED_REASONS_GIT_OUTPUT_LIMIT).run() !! panic("run git ls-files: {err}")
+    assert(ran.code == 0, "git ls-files failed: {generated_reasons_process.combined_output(ran).trim()}")
+    ^paths: [String]{}
+    loop line in generated_reasons_process.stdout_lines(ran) {
+        if line.len() > 0 { paths.push(line.copy()) }
+    }
+    paths
+}
+
+// Checks every tracked generated copy and tracked GENERATED marker in `paths`.
+generated_reasons_scan_tracked: fn(paths: [String], problems: ^[String]) {
+    ^covered_prefixes: [String]{}
+    loop path in paths {
+        if !generated_reasons_is_marker(path) { skip }
+        kind: generated_reasons_files.stat(path) !! skip
+        if kind.is_symlink || kind.is_dir { skip }
+        problem: generated_reasons_marker_problem(path, generated_reasons_files.read(path) !! panic("read {path}: {err}"))
+        if problem != "" {
+            problems.push(problem)
+        } else {
+            covered_prefixes.push(generated_reasons_marker_prefix(path))
+        }
+    }
+    loop path in paths {
+        if generated_reasons_is_marker(path) { skip }
+        if generated_reasons_is_covered(path, covered_prefixes) { skip }
+        kind: generated_reasons_files.stat(path) !! skip
+        if kind.is_symlink || kind.is_dir { skip }
         bytes: generated_reasons_files.read_at(path, 0, GENERATED_REASONS_HEADER_BYTES) !! panic("read {path}: {err}")
         text: String.from_bytes_lossy(bytes)
         if generated_reasons_generated(text) && !generated_reasons_reasoned(text) {
             problems.push("{path}: a generated copy says why it {GENERATED_REASONS_PHRASE} in its first eight lines, or its tree's {GENERATED_REASONS_MARKER} marker does")
         }
-        return
-    }
-    marker: "{path}/{GENERATED_REASONS_MARKER}"
-    ^marked: covered
-    if generated_reasons_files.exists(marker) {
-        problem: generated_reasons_marker_problem(marker, generated_reasons_files.read(marker) !! panic("read {marker}: {err}"))
-        if problem != "" { problems.push(problem) } else { marked = true }
-    }
-    loop child in (generated_reasons_files.list_dir(path) !! panic("list {path}: {err}")) {
-        if child.name.starts_with(".") || child.name == "target" || child.name == "build" || child.name == "node_modules" { skip }
-        if child.name == GENERATED_REASONS_MARKER { skip }
-        generated_reasons_scan("{path}/{child.name}", marked, ^problems)
     }
 }
 
 #Test("every committed generated copy says why it stays committed, in its header or its tree's marker") {
     guards_enter_root()
-    ^problems: [String]{}
     loop root in GENERATED_REASONS_ROOTS {
         assert(generated_reasons_files.is_dir(root), "the generated-reasons root {root} must exist")
-        generated_reasons_scan(root, false, ^problems)
     }
+    ^problems: [String]{}
+    generated_reasons_scan_tracked(generated_reasons_tracked_files(GENERATED_REASONS_ROOTS), ^problems)
     problems.sort()
     assert_eq(problems.join("\n"), "")
 }
@@ -103,4 +137,6 @@ generated_reasons_scan: fn(path: String, covered: Bool, problems: ^[String]) {
     assert_eq(generated_reasons_marker_problem("e/GENERATED", "Generated by X; do not edit.\nEvery page here stays committed: the site serves it.\n"), "")
     assert_eq(generated_reasons_marker_problem("e/GENERATED", "Every page here stays committed.\n"), "e/GENERATED: a GENERATED marker names the generator of its tree with `Generated by`")
     assert_eq(generated_reasons_marker_problem("e/GENERATED", "Generated by X; do not edit.\n"), "e/GENERATED: a GENERATED marker says why its tree stays committed")
+    assert(generated_reasons_is_covered("e/sub/a.html", [String]{generated_reasons_marker_prefix("e/GENERATED")}))
+    assert(!generated_reasons_is_covered("other/a.html", [String]{generated_reasons_marker_prefix("e/GENERATED")}))
 }

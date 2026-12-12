@@ -417,7 +417,8 @@ assemble: fn(config: Config, members: [String]) -> Assembled Err! {
             config.own == .Val(own) -> entry.section == own
             else -> true
         }
-        text: if judged { imports_kept } else { allow_members(imports_kept) }
+        member_text: if judged { imports_kept } else { allow_members(imports_kept) }
+        text: if entry.path.starts_with("Compiler/") { allow_flattened_names(member_text) } else { member_text }
         if test_paths.get(entry.path) ?? false {
             render_tests(text, entry.path, entry.section, ^claims, ^claim_seen) !! return Err(err.message.copy())
         }
@@ -1939,14 +1940,24 @@ STRUCT_ALLOW: "Allow(Jet.UnreadField, \"judged by its own package's check\")"
 
 ENUM_ALLOW: "Allow(Jet.UnbuiltCase, \"judged by its own package's check\")"
 
+FLATTENED_NAME_ALLOW: "Allow(Jet.NameSilentlyWins, \"flattened across packages; judged by its own package's check\")"
+
 allow_members: fn(text: String) -> String {
+    allow_declarations(text, false)
+}
+
+allow_flattened_names: fn(text: String) -> String {
+    allow_declarations(text, true)
+}
+
+allow_declarations: fn(text: String, flattened_fns: Bool) -> String {
     raw: text.bytes()
     ^out: [U8]{}
     ^copied: 0
     ^at: 0
     loop at < raw.len() {
         if at == 0 || raw[at - 1] == (U8{10}) {
-            allow: member_allow(raw, at)
+            allow: if flattened_fns { flattened_fn_allow(raw, at) } else { member_allow(raw, at) }
             above: if at == 0 { 0 } else { line_start(raw, at - 1) }
             merged: if allow == "" || at == 0 { "" } else { marker_with(text_of(raw, above, at - 1).trim_end(), allow) }
             if {
@@ -1973,6 +1984,14 @@ member_allow: fn(raw: [U8], at: Int) -> String {
     found: kind_declaration(raw, priv_end(raw, at))
     if found.end >= 6 && text_of(raw, found.end - 6, found.end) == "struct" { return STRUCT_ALLOW }
     if found.end >= 4 && text_of(raw, found.end - 4, found.end) == "enum" { return ENUM_ALLOW }
+    ""
+}
+
+// The allowance for a top-level function declared at line start `at` in a
+// flattened Compiler/ source, else "".
+flattened_fn_allow: fn(raw: [U8], at: Int) -> String {
+    found: kind_declaration(raw, priv_end(raw, at))
+    if found.is_fn { return FLATTENED_NAME_ALLOW }
     ""
 }
 

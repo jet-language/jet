@@ -158,13 +158,16 @@ ex_grants_collect_targets: fn(dir: String, out: ^[ExGrantTarget]) {
     }
 }
 
-#Test("example_grants") {
-    guards_enter_root()
-    jet: md_jet()
-    ^targets: [ExGrantTarget]{}
-    ex_grants_collect_targets("Examples", ^targets)
-    assert(targets.len() > 0, "no Examples targets with authority.allow found")
+ex_grants_unused_for_target: fn(grants: [String], reaches: [String], all_ok: Bool) -> [String] {
+    if !all_ok { return [String]{} }
+    ^unused: [String]{}
+    loop grant in grants {
+        if !ex_grants_is_used(grant, reaches) { unused.push(grant.copy()) }
+    }
+    unused
+}
 
+ex_grants_check_targets: fn(jet: String, targets: [ExGrantTarget]) -> [String] {
     // Build one flat command list for bounded parallel execution: four at a
     // time, since each `explain effects` holds a whole compile (0.6–1.5 GB)
     // and the guard shard runs under GUARD_MEMORY.
@@ -172,16 +175,19 @@ ex_grants_collect_targets: fn(dir: String, out: ^[ExGrantTarget]) {
     ^owner_idx: [Int]{}
     loop ti in 0..<targets.len() {
         loop entry in targets[ti].entries {
-            specs.push(ex_grants_process.cmd([String]{jet.copy(), "explain", "effects", "--json", entry}).stdout(.Capture).stderr(.Capture))
+            specs.push(ex_grants_process.cmd([String]{jet.copy(), "explain", "effects", "--json", entry.copy()}).stdout(.Capture).stderr(.Capture))
             owner_idx.push(ti)
         }
     }
     results: ex_grants_process.run_all(specs, 4) !! panic("run_all explain effects: {err}")
 
-    ^ok_flags: [Bool]{}
+    // A package's grants can only be proven unused when every target file in
+    // that package checked; a partial failure leaves the failing file's
+    // reaches unobserved.
+    ^all_ok: [Bool]{}
     ^reaches_by_target: [[String]]{}
-    loop _ in 0..<targets.len() {
-        ok_flags.push(false)
+    loop ti in 0..<targets.len() {
+        all_ok.push(targets[ti].entries.len() > 0)
         reaches_by_target.push([String]{})
     }
     loop i in 0..<results.len() {
@@ -189,27 +195,36 @@ ex_grants_collect_targets: fn(dir: String, out: ^[ExGrantTarget]) {
         if results[i] == {
             .Ok(receipt) -> {
                 if receipt.code == 0 {
-                    ok_flags[ti] = true
                     loop eff in ex_grants_extract_reaches(receipt.output) {
                         reaches_by_target[ti].push(eff)
                     }
+                } else {
+                    all_ok[ti] = false
                 }
             }
-            .Err(_) -> {}
+            .Err(_) -> {
+                all_ok[ti] = false
+            }
         }
     }
 
     ^unused_reports: [String]{}
     loop ti in 0..<targets.len() {
-        if !ok_flags[ti] { skip }
-        ^unused: [String]{}
-        loop grant in targets[ti].grants {
-            if !ex_grants_is_used(grant, reaches_by_target[ti]) { unused.push(grant) }
-        }
+        unused: ex_grants_unused_for_target(targets[ti].grants, reaches_by_target[ti], all_ok[ti])
         if unused.len() > 0 {
             unused_reports.push("{targets[ti].manifest}: unused [{unused.join(", ")}]")
         }
     }
+    unused_reports
+}
+
+#Test("example_grants") {
+    guards_enter_root()
+    jet: md_jet()
+    ^targets: [ExGrantTarget]{}
+    ex_grants_collect_targets("Examples", ^targets)
+    assert(targets.len() > 0, "no Examples targets with authority.allow found")
+    unused_reports: ex_grants_check_targets(jet, targets)
     assert(unused_reports.len() == 0, "unused permission grants in Examples/ ({unused_reports.len()} files):\n{unused_reports.join("\n")}")
 }
 
@@ -221,4 +236,15 @@ ex_grants_collect_targets: fn(dir: String, out: ^[ExGrantTarget]) {
     assert(ex_grants_is_used("Mem.Alloc", reaches))
     assert(!ex_grants_is_used("Net", reaches))
     assert(!ex_grants_is_used("Exec", reaches))
+    assert_eq(ex_grants_unused_for_target([String]{"IO", "Net"}, reaches, true).join(","), "Net")
+    assert_eq(ex_grants_unused_for_target([String]{"IO", "FFI"}, [String]{}, false).len(), 0)
+}
+
+#Test("example_grants_skips_incomplete_package") {
+    guards_enter_root()
+    jet: md_jet()
+    ^targets: [ExGrantTarget]{}
+    ex_grants_collect_targets("Examples/Interop/Languages/Python", ^targets)
+    assert_eq(targets.len(), 1)
+    assert_eq(ex_grants_check_targets(jet, targets).join("\n"), "")
 }

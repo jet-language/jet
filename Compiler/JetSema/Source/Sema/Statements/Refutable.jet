@@ -333,21 +333,29 @@ sema_stmt_collect_category_keys: fn(ast_names: NameTable, tables: ASTTables, own
     }
 }
 
-// L0514: two or more adjacent else-less guards that each compare one
-// stable local with literals (`if key == "rev" || key == "r" { … }`) are one
-// categorical dispatch; an ordered subject table states it once. A guard body
-// that assigns the subject makes the guards order-dependent, so it ends the run.
-// One subjectless arm table that does the same is checked with the table
-// (sema_stmt_lint_same_subject_table).
+// L0514: two or more adjacent guards that each compare one stable local with
+// literals (`if key == "rev" || key == "r" { … }`) are one categorical
+// dispatch; an ordered subject table states it once. Earlier guards in the run
+// have no `else`; a trailing `else` on the final guard ends the run and
+// becomes the table's `else` arm. A guard body that assigns the subject makes
+// the guards order-dependent, so it keeps the run as written. One subjectless
+// arm table that does the same is checked with the table
+// (sema_stmt_lint_same_subject_table / sema_expr_lint_same_subject_table).
 sema_stmt_lint_same_subject_dispatch: fn(tables: ASTTables, statements: [StmtNode], program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) {
+    names: program.registration_graph.interner.names
     ^index: 0
     loop index < statements.len() {
         ^run_end: index + 1
-        if sema_stmt_categorical_guard_subject(program.registration_graph.interner.names, tables, check.tables_own, statements[index]) == .Val(subject) {
-            loop run_end < statements.len() && sema_stmt_categorical_guard_subject(program.registration_graph.interner.names, tables, check.tables_own, statements[run_end]) == (Val(subject)) {
+        if sema_stmt_categorical_guard_subject(names, tables, check.tables_own, statements[index], false) == .Val(subject) {
+            loop run_end < statements.len() {
+                if sema_stmt_categorical_guard_subject(names, tables, check.tables_own, statements[run_end], true) != (Val(subject)) {
+                    break
+                }
+                has_else: sema_stmt_categorical_guard_has_else(tables, check.tables_own, statements[run_end])
                 run_end += 1
+                if has_else { break }
             }
-            if run_end - index >= 2 && sema_stmt_categorical_guard_distinct_count(program.registration_graph.interner.names, tables, check.tables_own, statements, index, run_end) >= 2 && sema_stmt_guard_run_keeps_subject(program.registration_graph.interner.names, tables, check.tables_own, statements, index, run_end, subject) && !sema_stmt_guard_run_writes_subject(tables, statements, index, run_end, subject, program, environment, check) {
+            if run_end - index >= 2 && sema_stmt_categorical_guard_distinct_count(names, tables, check.tables_own, statements, index, run_end) >= 2 && sema_stmt_guard_run_keeps_subject(names, tables, check.tables_own, statements, index, run_end, subject) && !sema_stmt_guard_run_writes_subject(tables, statements, index, run_end, subject, program, environment, check) {
                 ^diagnostic: sema_lint("L0514", sema_compiler_index_stmt_span(tables, check.tables_own, statements[index]), "Adjacent categorical guards over `{subject}` can be one ordered subject table", "Exclusive guards repeat one stable subject; an ordered table keeps the categories together", "Rewrite as `if {subject} == {{ … }}` and group aliases with `|`; see `Examples/Apps/Programs/Dispatch.jet`")
                 if sema_stmt_same_subject_table_edit(tables, statements, index, run_end, subject, program, environment, check) == .Val(edit) {
                     diagnostic = diagnostic_with_edit_grade(diagnostic, edit, DiagnosticFixApplicability.Suggested, DiagnosticFixSafety.NeedsReview)
@@ -389,12 +397,98 @@ sema_stmt_lint_same_subject_table: fn(tables: ASTTables, arms: [SwitchArm], else
     check.diagnostics.push(diagnostic_with_edit_grade(diagnostic, edit, DiagnosticFixApplicability.Suggested, DiagnosticFixSafety.NeedsReview))
 }
 
+// L0514 on an expression-position or value-tail subjectless arm table
+// (`if { … }`), which the parser lowers to nested `ExprKind.If` nodes sharing
+// the whole table's span. Only the first arm (head) checks the full chain,
+// verified against the source text so inner `else_value` links and classic
+// `if … else …` expressions never fire here.
+sema_expr_lint_same_subject_table: fn(tables: ASTTables, condition: ExprNode, then_body: [StmtNode], else_body: [StmtNode], else_value: ExprNode, span: Span, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) {
+    if check.context.compiler_generated { return }
+    graph: program.registration_graph
+    caller: sema_scope_caller_index(environment, graph) ?? return
+    raw: graph.modules[caller].source_bytes
+    first_cond_span: ast_over_expr_span(tables, check.tables_own, condition)
+    if !sema_expr_is_subjectless_table_head(raw, span, first_cond_span) { return }
+    head: Span{start: span.start, end: span.start + 2}
+    if sema_stmt_has_lint_at(check.diagnostics, "L0514", head) { return }
+    names: graph.interner.names
+    subject: sema_stmt_categorical_condition_subject(names, tables, check.tables_own, condition) ?? return
+    ^conditions: [ExprNode]{condition}
+    ^keys: [String]{}
+    sema_stmt_collect_category_keys(names, tables, check.tables_own, condition, ^keys)
+    loop body_statement in then_body {
+        if sema_stmt_assigned_local(names, tables, check.tables_own, body_statement) == (Val(subject)) { return }
+    }
+    ^cur_else_body: else_body
+    ^cur_else_value: else_value
+    loop cur_else_body.len() == 0 && ast_over_expr_kind(tables, check.tables_own, cur_else_value) == .If && ast_over_expr_span(tables, check.tables_own, cur_else_value) == span {
+        next_if: ast_over_expr_if(tables, check.tables_own, cur_else_value)
+        next_cond: next_if.cond
+        if sema_stmt_categorical_condition_subject(names, tables, check.tables_own, next_cond) != (Val(subject)) { return }
+        conditions.push(next_cond)
+        sema_stmt_collect_category_keys(names, tables, check.tables_own, next_cond, ^keys)
+        next_then_body: ast_view_owned(next_if.then_body)
+        loop body_statement in next_then_body {
+            if sema_stmt_assigned_local(names, tables, check.tables_own, body_statement) == (Val(subject)) { return }
+        }
+        cur_else_body = ast_view_owned(next_if.else_body)
+        cur_else_value = next_if.else_value
+    }
+    if conditions.len() < 2 || keys.len() < 2 || sema_stmt_keys_repeat(keys) { return }
+    loop body_statement in cur_else_body {
+        if sema_stmt_assigned_local(names, tables, check.tables_own, body_statement) == (Val(subject)) { return }
+    }
+    has_else: !(cur_else_body.len() == 0 && ast_over_expr_kind(tables, check.tables_own, cur_else_value) == .NoElse)
+    edit: sema_stmt_subjectless_table_conditions_edit(tables, conditions, has_else, head, subject, program, environment, check) ?? return
+    diagnostic: sema_lint("L0514", head, "This guard table compares only `{subject}` and can be one ordered subject table", "Every arm repeats one stable subject; a subject table names it once and keeps the categories together", "Rewrite as `if {subject} == {{ … }}` and group aliases with `|`; see `Examples/Apps/Programs/Dispatch.jet`")
+    check.diagnostics.push(diagnostic_with_edit_grade(diagnostic, edit, DiagnosticFixApplicability.Suggested, DiagnosticFixSafety.NeedsReview))
+}
+
+// Whether `span` opens a subjectless guard table (`if { … }`) whose very first
+// arm condition starts at `first_cond_span.start`.
+sema_expr_is_subjectless_table_head: fn(raw: [U8], span: Span, first_cond_span: Span) -> Bool {
+    if span.start < 0 || span.start + 2 > raw.len() || span.end > raw.len() { return false }
+    if raw[span.start] != (U8{105}) || raw[span.start + 1] != (U8{102}) { return false }
+    ^at: span.start + 2
+    loop at < raw.len() && (raw[at] == (U8{32}) || raw[at] == (U8{9})) { at += 1 }
+    if at >= raw.len() || raw[at] != (U8{123}) { return false }
+    at += 1
+    loop at < raw.len() {
+        if raw[at] == (U8{32}) || raw[at] == (U8{9}) || raw[at] == (U8{10}) || raw[at] == (U8{13}) || raw[at] == (U8{59}) {
+            at += 1
+            skip
+        }
+        if raw[at] == (U8{47}) {
+            skipped: sema_stmt_source_skip(raw, at)
+            if skipped > at {
+                at = skipped
+                skip
+            }
+        }
+        break
+    }
+    at == first_cond_span.start
+}
+
+sema_stmt_has_lint_at: fn(diagnostics: [Diagnostic], code: String, site: Span) -> Bool {
+    loop diagnostic in diagnostics {
+        if diagnostic.code == code && (diagnostic.span ?? Span{start: -1, end: -1}) == site { return true }
+    }
+    false
+}
+
 // The subject table for one subjectless arm table whose `if` is `head`: each
 // arm's condition becomes its literal heads, and everything else (arrows,
 // bodies, the `else` arm, comments) stays as written. A table with no `else`
 // arm gains an empty one, since a subject table over an open subject needs it.
 // None unless the source opens the table with `if {`.
 sema_stmt_subjectless_table_edit: fn(tables: ASTTables, arms: [SwitchArm], has_else: Bool, head: Span, subject: String, program: SemaProgramTables, environment: SemaScopeEnvironment, check: SemaBodyCheck) -> TextEdit? {
+    ^conditions: [ExprNode]{}
+    loop arm in arms { conditions.push(arm.cond) }
+    sema_stmt_subjectless_table_conditions_edit(tables, conditions, has_else, head, subject, program, environment, check)
+}
+
+sema_stmt_subjectless_table_conditions_edit: fn(tables: ASTTables, conditions: [ExprNode], has_else: Bool, head: Span, subject: String, program: SemaProgramTables, environment: SemaScopeEnvironment, check: SemaBodyCheck) -> TextEdit? {
     graph: program.registration_graph
     caller: sema_scope_caller_index(environment, graph) ?? return None
     raw: graph.modules[caller].source_bytes
@@ -404,11 +498,11 @@ sema_stmt_subjectless_table_edit: fn(tables: ASTTables, arms: [SwitchArm], has_e
     if sema_stmt_text_writes_word(table.text, subject) { return None }
     ^text: "if {subject} =="
     ^at: head.end
-    loop arm in arms {
-        cond: ast_over_expr_span(tables, check.tables_own, arm.cond)
+    loop condition in conditions {
+        cond: ast_over_expr_span(tables, check.tables_own, condition)
         if cond.start < at || cond.end > table.end { return None }
         ^heads: [String]{}
-        if !sema_stmt_category_heads(tables, check.tables_own, arm.cond, raw, ^heads) { return None }
+        if !sema_stmt_category_heads(tables, check.tables_own, condition, raw, ^heads) { return None }
         between: String.from_bytes(raw[at..<cond.start]) !! return None
         text = "{text}{between}{heads.join(" | ")}"
         at = cond.end
@@ -760,9 +854,10 @@ sema_stmt_identifier_byte: fn(byte: U8) -> Bool {
 
 // The L0514 rewrite: one `if subject == { … }` table whose arms keep the
 // guards' order, with each guard's literals as one `|` head and its body as
-// the arm body, closed by an empty `else` (a String or Int subject is open).
-// Comments between the guards stay: one on a guard's closing line ends its
-// arm, and one on its own line sits between the arms.
+// the arm body, closed by the final guard's trailing `else` body when present
+// or an empty `else` (a String or Int subject is open). Comments between the
+// guards stay: one on a guard's closing line ends its arm, and one on its own
+// line sits between the arms.
 sema_stmt_same_subject_table_edit: fn(tables: ASTTables, statements: [StmtNode], start: Int, end: Int, subject: String, program: SemaProgramTables, environment: SemaScopeEnvironment, check: SemaBodyCheck) -> TextEdit? {
     graph: program.registration_graph
     caller: sema_scope_caller_index(environment, graph) ?? return None
@@ -774,6 +869,7 @@ sema_stmt_same_subject_table_edit: fn(tables: ASTTables, statements: [StmtNode],
     ^indent: ""
     loop _ in line_start..<first.start { indent = "{indent} " }
     ^text: "if {subject} == {{\n"
+    ^else_arm: "{{}}"
     ^table_end: first.start
     loop index in start..<end {
         if ast_over_stmt_kind(tables, check.tables_own, statements[index]) == {
@@ -798,12 +894,43 @@ sema_stmt_same_subject_table_edit: fn(tables: ASTTables, statements: [StmtNode],
                 body: sema_stmt_guard_body_text(raw, ast_over_expr_span(tables, check.tables_own, arms[0].cond).end, indent) ?? return None
                 text = "{text}{indent}    {heads.join(" | ")} -> {body.text}\n"
                 table_end = body.end
+                if switch_view.else_body != None {
+                    if index + 1 != end { return None }
+                    else_body_text: sema_stmt_guard_else_body_text(raw, body.end, indent) ?? return None
+                    else_arm = else_body_text.text.copy()
+                    table_end = else_body_text.end
+                }
             }
             .Expr | .Val | .Assign | .Return | .While | .For | .Break | .BreakValue | .Continue | .BreakLabel | .BreakLabelValue | .ContinueLabel | .Loop | .CountedLoop | .Unsafe | .Impure | .Reactive | .Shield | .Defer | .Switched | .Region | .Policy | .TaskGroup | .Layout | .AuthorityScope | .ComptimeIf | .ComptimeSwitch | .ComptimeBlock | .ContextBlock | .Live | .AssumeDet | .Transact | .Emit | .ScopeMember | .DeferClose -> return None
         }
     }
-    text = "{text}{indent}    else -> {{}}\n{indent}}}"
+    text = "{text}{indent}    else -> {else_arm}\n{indent}}}"
     Val(TextEdit{span: Span{start: first.start, end: table_end}, new_text: text})
+}
+
+// The braced `else { … }` body following a guard's closing `}` at `from`,
+// formatted as an arm body.
+sema_stmt_guard_else_body_text: fn(raw: [U8], from: Int, indent: String) -> {text: String, end: Int}? {
+    ^at: from
+    loop at < raw.len() {
+        if raw[at] == (U8{32}) || raw[at] == (U8{9}) || raw[at] == (U8{10}) || raw[at] == (U8{13}) {
+            at += 1
+            skip
+        }
+        if raw[at] == (U8{47}) {
+            skipped: sema_stmt_source_skip(raw, at)
+            if skipped > at {
+                at = skipped
+                skip
+            }
+        }
+        break
+    }
+    if at + 4 > raw.len() || raw[at] != (U8{101}) || raw[at + 1] != (U8{108}) || raw[at + 2] != (U8{115}) || raw[at + 3] != (U8{101}) {
+        return None
+    }
+    if at + 4 < raw.len() && sema_stmt_identifier_byte(raw[at + 4]) { return None }
+    sema_stmt_guard_body_text(raw, at + 4, indent)
 }
 
 // Whether a guard body of the run writes `subject` at any depth
@@ -819,6 +946,11 @@ sema_stmt_guard_run_writes_subject: fn(tables: ASTTables, statements: [StmtNode]
                 arms: switch_view.arms
                 body: sema_stmt_guard_body_text(raw, ast_over_expr_span(tables, check.tables_own, arms[0].cond).end, "") ?? skip
                 if sema_stmt_text_writes_word(body.text, subject) { return true }
+                if switch_view.else_body != None {
+                    if sema_stmt_guard_else_body_text(raw, body.end, "") == .Val(else_text) && sema_stmt_text_writes_word(else_text.text, subject) {
+                        return true
+                    }
+                }
             }
             .Expr | .Val | .Assign | .Return | .While | .For | .Break | .BreakValue | .Continue | .BreakLabel | .BreakLabelValue | .ContinueLabel | .Loop | .CountedLoop | .Unsafe | .Impure | .Reactive | .Shield | .Defer | .Switched | .Region | .Policy | .TaskGroup | .Layout | .AuthorityScope | .ComptimeIf | .ComptimeSwitch | .ComptimeBlock | .ContextBlock | .Live | .AssumeDet | .Transact | .Emit | .ScopeMember | .DeferClose -> {}
         }
@@ -1019,9 +1151,10 @@ sema_stmt_source_skip: fn(raw: [U8], at: Int) -> Int {
     raw.len()
 }
 
-// The local a classic else-less one-arm `if` compares with literals, when
-// every disjunct of its condition is `local == literal`.
-sema_stmt_categorical_guard_subject: fn(ast_names: NameTable, tables: ASTTables, own: ASTTables, statement: StmtNode) -> String? {
+// The local a classic one-arm `if` compares with literals, when every disjunct
+// of its condition is `local == literal`. Only the final guard of a run may
+// carry a trailing `else` (`allow_else`).
+sema_stmt_categorical_guard_subject: fn(ast_names: NameTable, tables: ASTTables, own: ASTTables, statement: StmtNode, allow_else: Bool) -> String? {
     if ast_over_stmt_kind(tables, own, statement) == {
         .Switch -> {
             switch_view: ast_over_stmt_switch(tables, own, statement)
@@ -1029,13 +1162,20 @@ sema_stmt_categorical_guard_subject: fn(ast_names: NameTable, tables: ASTTables,
             arms: switch_view.arms
             else_body: switch_view.else_body
             span: switch_view.span
-            if else_body != None || arms.len() != 1 || !sema_stmt_refutable_is_subjectless_guard(tables, own, subject, span) {
+            if (!allow_else && else_body != None) || arms.len() != 1 || !sema_stmt_refutable_is_subjectless_guard(tables, own, subject, span) {
                 return None
             }
             sema_stmt_categorical_condition_subject(ast_names, tables, own, arms[0].cond)
         }
         .Expr | .Val | .Assign | .Return | .While | .For | .Break | .BreakValue | .Continue | .BreakLabel | .BreakLabelValue | .ContinueLabel | .Loop | .CountedLoop | .Unsafe | .Impure | .Reactive | .Shield | .Defer | .Switched | .Region | .Policy | .TaskGroup | .Layout | .AuthorityScope | .ComptimeIf | .ComptimeSwitch | .ComptimeBlock | .ContextBlock | .Live | .AssumeDet | .Transact | .Emit | .ScopeMember | .DeferClose -> None
     }
+}
+
+sema_stmt_categorical_guard_has_else: fn(tables: ASTTables, own: ASTTables, statement: StmtNode) -> Bool {
+    if ast_over_stmt_kind(tables, own, statement) == .Switch {
+        return ast_over_stmt_switch(tables, own, statement).else_body != None
+    }
+    false
 }
 
 sema_stmt_categorical_condition_subject: fn(ast_names: NameTable, tables: ASTTables, own: ASTTables, condition: ExprNode) -> String? {
@@ -1084,6 +1224,11 @@ sema_stmt_guard_run_keeps_subject: fn(ast_names: NameTable, tables: ASTTables, o
                 arms: switch_view.arms
                 loop arm in arms {
                     loop statement in arm.body {
+                        if sema_stmt_assigned_local(ast_names, tables, own, statement) == (Val(subject)) { return false }
+                    }
+                }
+                if switch_view.else_body == .Val(else_statements) {
+                    loop statement in else_statements {
                         if sema_stmt_assigned_local(ast_names, tables, own, statement) == (Val(subject)) { return false }
                     }
                 }

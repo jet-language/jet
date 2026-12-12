@@ -175,11 +175,15 @@ dc_code_lines: fn(text: String, comment: String) -> String {
     kept.join("\n")
 }
 
-// Whether a `.case` file carries an `opt-in:` header (skipped by default
-// runs, so it never counts as a live snapshot producer).
-dc_case_is_opt_in: fn(code: String) -> Bool {
+// Whether a `.case` file carries a header (`opt-in:`, `refused:`, or
+// `repo-cwd:`) that prevents JetTestKit from executing its steps on default
+// runs, so it never counts as a live snapshot producer.
+dc_case_is_non_live: fn(code: String) -> Bool {
     loop line in code.split("\n") {
-        if line.trim().starts_with("opt-in:") { return true }
+        trimmed: line.trim()
+        if trimmed.starts_with("opt-in:") || trimmed.starts_with("refused:") || trimmed.starts_with("repo-cwd:") {
+            return true
+        }
     }
     false
 }
@@ -277,7 +281,7 @@ dc_case_unquoted_words: fn(line: String) -> [String] {
 // `dirname(producer.path)` (or its `fixture:` directory when not beside the
 // case, matching JetTestKit).
 dc_case_checks_snapshot: fn(producer: DcProducer, target: String, name: String) -> Bool {
-    if !producer.code.contains(name) || dc_case_is_opt_in(producer.code) { return false }
+    if !producer.code.contains(name) || dc_case_is_non_live(producer.code) { return false }
     case_dir: dc_dirname(producer.path)
     fixture: dc_case_fixture(producer.code)
     loop line in producer.code.split("\n") {
@@ -307,8 +311,9 @@ dc_jet_checks_snapshot: fn(code: String, target: String) -> Bool {
 }
 
 // The producers under `directory`: every default-run `.case` (excluding
-// `opt-in:` cases) and every `.jet` under a package's `Tests` directory (its
-// package suite runs each), skipping dot directories.
+// `opt-in:`, `refused:`, and `repo-cwd:` cases) and every `.jet` under a
+// package's `Tests` directory (its package suite runs each), skipping dot
+// directories.
 dc_producer_walk: fn(directory: String, tests: Bool, out: ^[DcProducer]) {
     if !dc_files.exists(directory) {
         return
@@ -322,7 +327,7 @@ dc_producer_walk: fn(directory: String, tests: Bool, out: ^[DcProducer]) {
             }
             child.name.ends_with(".case") -> {
                 code: dc_code_lines(dc_read(child.path), "#")
-                if !dc_case_is_opt_in(code) {
+                if !dc_case_is_non_live(code) {
                     out.push(DcProducer{path: child.path.copy(), code: code})
                 }
             }

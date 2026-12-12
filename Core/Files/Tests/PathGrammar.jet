@@ -1,26 +1,38 @@
-/// Returns the grammar refusal reason for literal `parts`, or `""` when valid.
+use {
+    core.files.path.[Path]
+}
+
+/// Returns the grammar refusal reason for `Path` literal `raw`, or `""` when valid.
 ///
 /// ```jet
-/// path_refusal([String]{"/srv/data/file.txt"}) == "" // => true
+/// path_refusal("/srv/data/file.txt") == "" // => true
 /// ```
-path_refusal: fn(parts: [String]) -> String {
-    _: Path.check(parts) ?? return err.reason
+path_refusal: fn(raw: String) -> String {
+    parsed: Path.parse(raw)
+    if parsed.errors.len() > 0 { return parsed.errors[0].message.copy() }
     ""
 }
 
 #Test("Path grammar accepts literal and interpolated paths without NUL bytes") {
-    assert_eq(path_refusal([String]{"/srv/data/file.txt"}), "")
-    assert_eq(path_refusal([String]{"/srv/", "/data/", ""}), "")
-    assert_eq(path_refusal([String]{""}), "")
-    assert_eq(Path.encode_hole(42, .Text)!, "42")
+    assert_eq(path_refusal("/srv/data/file.txt"), "")
+    assert_eq(path_refusal("/srv/{{a}}/data/{{b}}"), "")
+    assert_eq(path_refusal(""), "")
+    parsed: Path.parse("/srv/{{name}}/data")
+    assert_eq(parsed.errors.len(), 0)
+    assert_eq(parsed.holes.len(), 1)
+    assert_eq(Path.encode_hole(42, .Text), "42")
+    shape: parsed.shape ?? panic("expected Path shape")
     #Unsafe("dsl hook unit test") {
-        built: Path.build([String]{"/srv/", "/data"}, [String]{"a/b"})!
+        built: Path.build(shape, [String]{"a/b"})
         assert_eq("{built}", "/srv/a%2Fb/data")
     }
+    seg: "a/b"
+    lit: Path{/srv/{seg}/data}
+    assert_eq("{lit}", "/srv/a%2Fb/data")
 }
 
 #Test("Path grammar rejects NUL bytes in any literal part") {
     nul: String.from_bytes([U8]{47, 97, 0, 98}) !! panic("{err:Debug}")
-    assert_eq(path_refusal([String]{nul}), "a Path cannot contain a NUL character")
-    assert_eq(path_refusal([String]{"/srv/", nul}), "a Path cannot contain a NUL character")
+    assert_eq(path_refusal(nul.copy()), "a Path cannot contain a NUL character")
+    assert_eq(path_refusal("/srv/{{name}}{nul}"), "a Path cannot contain a NUL character")
 }

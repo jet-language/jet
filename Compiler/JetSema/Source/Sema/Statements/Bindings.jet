@@ -14,6 +14,7 @@ use jet_foundation.[
     BindName,
     BindPattern,
     Binding,
+    BodyTree,
     CallArg,
     Diagnostic,
     ExprNode,
@@ -46,6 +47,7 @@ use jet_foundation.[
     integer_bounds_exact,
     measure_literal_value,
     symbol_key_text,
+    symbol_is_none,
     symbol_table_key,
     dead_key_circumflex_base,
     checked_generated_local,
@@ -64,17 +66,21 @@ use jet_foundation.[
     ast_add_expr_place,
     ast_over_expr_binary,
     ast_over_expr_call_value,
+    ast_over_expr_copy,
     ast_over_expr_field,
     ast_over_expr_ident,
+    ast_over_expr_if,
     ast_over_expr_index,
     ast_over_expr_int,
     ast_over_expr_kind,
     ast_over_expr_lambda,
     ast_over_expr_list_lit,
     ast_over_expr_method_call,
+    ast_over_expr_ok,
     ast_over_expr_or_fallback,
     ast_over_expr_paren,
     ast_over_expr_place,
+    ast_over_expr_present,
     ast_over_expr_range,
     ast_over_expr_source_span,
     ast_over_expr_span,
@@ -110,6 +116,132 @@ sema_stmt_destructure_names: fn(pattern: BindPattern) -> [BindName] {
         .Struct(_, _, fields, _, _) -> fields
         .List(elements, _) | .Tuple(elements, _) -> elements
         .Refutable(_, _, names, _) -> names
+    }
+}
+
+priv sema_stmt_unwrap_paren: fn(tables: ASTTables, own: ASTTables, expr: ExprNode) -> ExprNode {
+    ^current: expr
+    loop ast_over_expr_kind(tables, own, current) == .Paren {
+        current = ast_over_expr_paren(tables, own, current).value
+    }
+    current
+}
+
+priv sema_stmt_record_closure_captures_flat: fn(type_table: Interner, type_delta: [InternerDelta], tree: BodyTree, state: ^SemaOwnershipState, target_id: SymbolID, expr_id: Int, scopes: SemaScopeTable) {
+    if symbol_is_none(target_id) { return }
+    index: expr_id - tree.node_base
+    if index < 0 || index >= tree.nodes.len() { return }
+    if tree.nodes[index].kind == {
+        .Lambda(viewing_lambda) -> {
+            sema_ownership_bind_closure_captures(type_table, type_delta, ^state, target_id, viewing_lambda.source_span, viewing_lambda.captures, viewing_lambda.capture_facts, scopes)
+        }
+        .Local(local) -> {
+            source_id: if {
+                local.symbol_id == .Val(id) -> id
+                sema_scope_resolve_index(scopes, local.name) == .Val(found) -> scopes.bindings[found].symbol.id
+                else -> return
+            }
+            sema_ownership_alias_closure_captures(^state, target_id, source_id)
+            sema_ownership_alias_closure_bodies(^state, target_id, source_id)
+        }
+        .Clone(inner, _) | .ExplicitCopy(inner) | .Move(inner) | .Present(inner) | .Ok(inner) | .TraitBox(inner, _) -> {
+            sema_stmt_record_closure_captures_flat(type_table, type_delta, tree, ^state, target_id, inner, scopes)
+        }
+        .IfExpr(_, _, then_value, _, else_value) -> {
+            sema_stmt_record_closure_captures_flat(type_table, type_delta, tree, ^state, target_id, then_value, scopes)
+            sema_stmt_record_closure_captures_flat(type_table, type_delta, tree, ^state, target_id, else_value, scopes)
+        }
+        .OrFallback(value, fallback, _) -> {
+            sema_stmt_record_closure_captures_flat(type_table, type_delta, tree, ^state, target_id, value, scopes)
+            if fallback == .Value(other) {
+                sema_stmt_record_closure_captures_flat(type_table, type_delta, tree, ^state, target_id, other, scopes)
+            }
+        }
+        .InlineBlock(body) -> {
+            if body.len() > 0 {
+                stmt_idx: body[body.len() - 1] - tree.stmt_base
+                if stmt_idx >= 0 && stmt_idx < tree.stmts.len() && tree.stmts[stmt_idx] == .ExprStmt(tail, _) {
+                    sema_stmt_record_closure_captures_flat(type_table, type_delta, tree, ^state, target_id, tail, scopes)
+                }
+            }
+        }
+        .IntLit(_, _) | .FloatLit(_) | .BoolLit(_) | .CharLit(_) | .StrLit(_) | .Unit | .Uninit | .CtLit(_) | .ConstRef(_) | .TraitConst(_, _, _) | .NumberParam(_) | .CopyPhase(_, _, _, _) | .GlobalShared(_, _) | .Call(_, _, _) | .IndirectCall(_, _, _, _) | .MethodCall(_, _, _, _) | .DistinctCtor(_) | .DistinctConvert(_, _, _, _, _) | .UnitConvert(_, _, _, _, _, _, _, _) | .MathBuiltin(_, _, _) | .PreciseBuiltin(_, _, _) | .Print(_) | .Drop(_) | .Close(_) | .RequireStop(_, _, _) | .Binary(_, _, _, _, _) | .CompareChain(_, _, _) | .Unary(_, _) | .StructLit(_) | .Field(_, _) | .Index(_, _, _, _, _, _) | .Slice(_, _, _, _, _) | .Range(_, _, _) | .Tuple(_) | .List(_, _) | .Map(_) | .EnumCtor(_, _, _) | .Try(_, _, _) | .TryWithContext(_, _, _, _, _, _) | .Borrow(_, _) | .RawAddressOf(_) | .Deref(_) | .PtrFromAddr(_, _) | .LayoutLiteral(_) | .LayoutCompare(_, _, _) | .SharedGuardValue(_) | .SharedGuardMap(_, _, _) | .SharedGuardSplit(_, _, _, _) | .SharedGuardWait(_, _, _) | .ConditionNotify(_, _) | .HostCall(_) | .AllocNew(_, _) | .EnumLit(_, _, _) | .JSONLit(_, _, _) | .ListLit(_) | .ListSpread(_) | .MapLit(_) | .PoolSlot(_, _, _, _, _, _) | .MaterializeView(_) | .StaticCall(_, _, _, _, _) | .DecodeUnder(_, _) | .BuiltinMethod(_, _, _) | .RawOf(_) | .InvariantViolation(_, _) | .DistinctRaw(_) | .Absent | .Err(_) | .OptField(_, _, _) | .OptMethodCall(_, _, _, _) | .PatternMatches(_, _) | .OptionLift2(_, _, _) | .ClosureMethod(_, _, _) | .NumericMethod(_, _) | .NumericBinaryMethod(_, _, _) | .OverflowOpt(_, _, _, _, _) | .HandleMethod(_, _, _) | .CoreClosureCall(_) | .TaskGroupAll(_) | .TaskGroupRace(_) | .TaskGroupAny(_) | .SelectStart | .SelectRecv(_, _) | .SelectAfter(_, _, _) | .SelectWait(_, _) | .FnValue(_) | .Never(_, _) | .TypeTest(_, _) | .TypePath(_) -> {}
+    }
+}
+
+priv sema_stmt_record_closure_captures: fn(type_table: Interner, type_delta: [InternerDelta], tree: BodyTree, state: ^SemaOwnershipState, target_id: SymbolID, expr: TExpr, scopes: SemaScopeTable) {
+    if symbol_is_none(target_id) { return }
+    if expr.kind == {
+        .Flat(expr_id) -> {
+            sema_stmt_record_closure_captures_flat(type_table, type_delta, tree, ^state, target_id, expr_id, scopes)
+        }
+        .Lambda(viewing_lambda) -> {
+            sema_ownership_bind_closure_captures(type_table, type_delta, ^state, target_id, viewing_lambda.source_span, viewing_lambda.captures, viewing_lambda.capture_facts, scopes)
+        }
+        .Local(local) -> {
+            source_id: if {
+                local.symbol_id == .Val(id) -> id
+                sema_scope_resolve_index(scopes, local.name) == .Val(index) -> scopes.bindings[index].symbol.id
+                else -> return
+            }
+            sema_ownership_alias_closure_captures(^state, target_id, source_id)
+            sema_ownership_alias_closure_bodies(^state, target_id, source_id)
+        }
+        .Clone(inner, _) | .ExplicitCopy(inner) | .Move(inner) | .Present(inner) | .Ok(inner) | .TraitBox(inner, _) -> {
+            sema_stmt_record_closure_captures(type_table, type_delta, tree, ^state, target_id, inner, scopes)
+        }
+        .IfExpr(_, _, then_value, _, else_value) -> {
+            sema_stmt_record_closure_captures(type_table, type_delta, tree, ^state, target_id, then_value, scopes)
+            sema_stmt_record_closure_captures(type_table, type_delta, tree, ^state, target_id, else_value, scopes)
+        }
+        .OrFallback(value, fallback, _) -> {
+            sema_stmt_record_closure_captures(type_table, type_delta, tree, ^state, target_id, value, scopes)
+            if fallback == .Value(other) {
+                sema_stmt_record_closure_captures(type_table, type_delta, tree, ^state, target_id, other, scopes)
+            }
+        }
+        .InlineBlock(body) -> {
+            if body.len() > 0 && body[body.len() - 1] == .ExprStmt(tail, _) {
+                sema_stmt_record_closure_captures(type_table, type_delta, tree, ^state, target_id, tail, scopes)
+            }
+        }
+        .IntLit(_, _) | .StrLit(_) | .CtLit(_) | .Call(_, _, _) | .IndirectCall(_, _, _, _) | .MethodCall(_, _, _, _) | .DistinctCtor(_) | .UnitConvert(_, _, _, _, _, _, _, _) | .MathBuiltin(_, _, _) | .PreciseBuiltin(_, _, _) | .Print(_) | .Drop(_) | .Close(_) | .RequireStop(_, _, _) | .Binary(_, _, _, _, _) | .CompareChain(_, _, _) | .Unary(_, _) | .StructLit(_) | .Field(_, _) | .Index(_, _, _, _, _, _) | .Slice(_, _, _, _, _) | .Range(_, _, _) | .Tuple(_) | .List(_, _) | .Map(_) | .Try(_, _, _) | .TryWithContext(_, _, _, _, _, _) | .Borrow(_, _) | .RawAddressOf(_) | .Deref(_) | .PtrFromAddr(_, _) | .LayoutLiteral(_) | .LayoutCompare(_, _, _) | .SharedGuardValue(_) | .SharedGuardWait(_, _, _) | .HostCall(_) | .AllocNew(_, _) | .EnumLit(_, _, _) | .JSONLit(_, _, _) | .ListLit(_) | .ListSpread(_) | .MapLit(_) | .PoolSlot(_, _, _, _, _, _) | .MaterializeView(_) | .StaticCall(_, _, _, _, _) | .BuiltinMethod(_, _, _) | .RawOf(_) | .DistinctRaw(_) | .Err(_) | .OptField(_, _, _) | .OptMethodCall(_, _, _, _) | .PatternMatches(_, _) | .ClosureMethod(_, _, _) | .NumericMethod(_, _) | .NumericBinaryMethod(_, _, _) | .OverflowOpt(_, _, _, _, _) | .HandleMethod(_, _, _) | .CoreClosureCall(_) | .TaskGroupAll(_) | .TaskGroupRace(_) | .TaskGroupAny(_) | .SelectRecv(_, _) | .SelectAfter(_, _, _) | .FnValue(_) -> {}
+    }
+}
+
+priv sema_stmt_record_closure_bodies: fn(ast_names: NameTable, tables: ASTTables, own: ASTTables, state: ^SemaOwnershipState, target_id: SymbolID, expr: ExprNode, scopes: SemaScopeTable) {
+    if symbol_is_none(target_id) { return }
+    if ast_over_expr_kind(tables, own, expr) == {
+        .Paren -> sema_stmt_record_closure_bodies(ast_names, tables, own, ^state, target_id, ast_over_expr_paren(tables, own, expr).value, scopes)
+        .Lambda -> sema_ownership_bind_closure_body(^state, target_id, ast_over_expr_lambda(tables, own, expr).lambda)
+        .Ident -> {
+            name: ast_over_name_text(ast_names, own, ast_over_expr_ident(tables, own, expr).name)
+            if sema_scope_resolve_index(scopes, name) == .Val(index) {
+                sema_ownership_alias_closure_bodies(^state, target_id, scopes.bindings[index].symbol.id)
+            }
+        }
+        .Copy -> sema_stmt_record_closure_bodies(ast_names, tables, own, ^state, target_id, ast_over_expr_copy(tables, own, expr).value, scopes)
+        .Present -> sema_stmt_record_closure_bodies(ast_names, tables, own, ^state, target_id, ast_over_expr_present(tables, own, expr).value, scopes)
+        .Ok -> sema_stmt_record_closure_bodies(ast_names, tables, own, ^state, target_id, ast_over_expr_ok(tables, own, expr).value, scopes)
+        .If -> {
+            if_view: ast_over_expr_if(tables, own, expr)
+            sema_stmt_record_closure_bodies(ast_names, tables, own, ^state, target_id, if_view.then_value, scopes)
+            sema_stmt_record_closure_bodies(ast_names, tables, own, ^state, target_id, if_view.else_value, scopes)
+        }
+        .OrFallback -> {
+            or_view: ast_over_expr_or_fallback(tables, own, expr)
+            sema_stmt_record_closure_bodies(ast_names, tables, own, ^state, target_id, or_view.value, scopes)
+            if or_view.fallback == {
+                .Value(other) -> sema_stmt_record_closure_bodies(ast_names, tables, own, ^state, target_id, other, scopes)
+                .Block(_, fallback_value, _) -> {
+                    if fallback_value != None {
+                        sema_stmt_record_closure_bodies(ast_names, tables, own, ^state, target_id, fallback_value, scopes)
+                    }
+                }
+                .Return(_, _) | .Panic(_, _) | .Break(_) | .Continue(_) | .BreakLabel(_, _) | .ContinueLabel(_, _) -> {}
+            }
+        }
+        .Str | .StrMatchLit | .BinMatchLit | .Int | .Float | .Bool | .Unit | .Char | .ListLit | .MemberSpread | .Spread | .MapLit | .Index | .Slice | .Range | .Call | .Unary | .Binary | .CompareChain | .UnitLit | .Deref | .RawOf | .Place | .Field | .OptField | .MethodCall | .OptMethodCall | .StructLit | .TypedLit | .EnumLit | .Tainted | .Absent | .Todo | .NoElse | .PatternTest | .Err | .Try | .TupleLit | .CallValue | .PtrFromAddr | .ComptimeName | .Pipe | .TypeValue -> {}
     }
 }
 
@@ -890,8 +1022,9 @@ sema_stmt_check_binding: fn(type_delta: ^[InternerDelta], tables: ASTTables, bin
     sema_ownership_note_frozen_binding(program.registration_graph.interner.names, tables, check.tables_own, ^check.state, symbol.id, binding.init, check.scopes)
     // A bound lambda that takes a capture runs once; one that writes a
     // capture changes it at each call.
-    if ast_over_expr_kind(tables, check.tables_own, binding.init) == .Lambda {
-        lambda_view: ast_over_expr_lambda(tables, check.tables_own, binding.init)
+    unwrapped_init: sema_stmt_unwrap_paren(tables, check.tables_own, binding.init)
+    if ast_over_expr_kind(tables, check.tables_own, unwrapped_init) == .Lambda {
+        lambda_view: ast_over_expr_lambda(tables, check.tables_own, unwrapped_init)
         bound_lambda: lambda_view.lambda
         sema_ownership_bind_once_lambda(^check.state, bound_lambda.span, symbol.id)
     }
@@ -908,13 +1041,8 @@ sema_stmt_check_binding: fn(type_delta: ^[InternerDelta], tables: ASTTables, bin
         closure: sema_comptime_reflection_closure_info(graph, ^type_delta, environment.module_identity, sema_name_text(program, check.context, binding.name), binding.name_span, reflected_lambda, closure_location, environment.source_file)
         sema_scope_mark_closure(^check.scopes, sema_name_text(program, check.context, binding.name), closure)
     }
-    if ast_over_expr_kind(tables, check.tables_own, binding.init) == .Lambda {
-        lambda_view: ast_over_expr_lambda(tables, check.tables_own, binding.init)
-        captured_lambda: lambda_view.lambda
-        if init.kind == .Lambda(viewing_lambda) {
-            sema_ownership_bind_closure_captures(program.registration_graph.interner, type_delta, ^check.state, symbol.id, captured_lambda.span, viewing_lambda.captures, viewing_lambda.capture_facts, check.scopes)
-        }
-    }
+    sema_stmt_record_closure_captures(program.registration_graph.interner, type_delta, check.context.arena.tree, ^check.state, symbol.id, init, check.scopes)
+    sema_stmt_record_closure_bodies(program.registration_graph.interner.names, tables, check.tables_own, ^check.state, symbol.id, binding.init, check.scopes)
     sema_linear_note_binding(^type_delta, program, environment, ^check, symbol)
     sema_ownership_attach_gap_holder(program.registration_graph.interner.names, check.context, tables, check.tables_own, ^check.state, binding.init, symbol.id)
     if binding.name == NAME_UNDERSCORE {
@@ -1678,6 +1806,10 @@ sema_stmt_check_local_assignment: fn(type_delta: ^[InternerDelta], tables: ASTTa
             places: sema_stmt_view_value_places(program.registration_graph.interner.names, tables, check.tables_own, expr, check.scopes, check.state)
             if places.len() > 0 { stored_views.push(SemaCallReturnViewFact{slot: [String]{}, access: access, places: places, sources: [ViewSourcePath]{}}) }
         }
+    }
+    if op == None && binding.symbol.kind == SymbolKind.Local {
+        sema_stmt_record_closure_captures(program.registration_graph.interner, type_delta, check.context.arena.tree, ^check.state, binding.symbol.id, checked, check.scopes)
+        sema_stmt_record_closure_bodies(program.registration_graph.interner.names, tables, check.tables_own, ^check.state, binding.symbol.id, expr, check.scopes)
     }
     interned_name_1602_0: sema_intern_name(program, ^check.context, name)
     sema_ownership_release_value_only_views(program.registration_graph.interner, ^type_delta, program.registration_graph.interner.names, tables, ^check, LValue.Local{name: interned_name_1602_0, name_span: name_span})

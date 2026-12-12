@@ -1,0 +1,86 @@
+// Isolated `-[!Panic]>` lambdas and `#FX(!Panic)` struct-field lambdas must
+// resolve pass-through helper calls and generic trait-dispatch calls against
+// their concrete arguments so panicking callees are rejected while safe ones
+// stay accepted.
+boom: fn(n: Int) -[]> Int {
+    if {
+        n < 0 -> panic("boom")
+        else -> n
+    }
+}
+
+safe: fn(n: Int) -[!Panic]> Int { n + 1 }
+
+id_call: fn(f: fn(Int) -> Int, x: Int) -> Int { f(x) }
+
+Runner: trait {
+    step: fn(self, n: Int) -> Int,
+}
+
+BoomRunner: struct {
+    impl Runner {
+        step: fn(self, n: Int) -> Int {
+            if {
+                n < 0 -> panic("boom runner")
+                else -> n
+            }
+        }
+    }
+}
+
+SafeRunner: struct {
+    impl Runner {
+        step: fn(self, n: Int) -[!Panic]> Int { n + 1 }
+    }
+}
+
+call_runner: fn<R: Runner>(r: R, n: Int) -> Int { r.step(n) }
+
+#FX(!Panic)
+PanicOnlyCapped: struct {
+    f: fn(Int) -> Int,
+}
+
+bad_lambda_passthrough: fn() -> fn(Int) -[!Panic]> Int {
+    fn(x: Int) -[!Panic]> Int { id_call(boom, x) }
+}
+
+bad_lambda_generic: fn() -> fn(Int) -[!Panic]> Int {
+    fn(n: Int) -[!Panic]> Int { call_runner(BoomRunner{}, n) }
+}
+
+bad_struct_cap_passthrough: fn() -> PanicOnlyCapped {
+    PanicOnlyCapped{f: fn(n: Int) { id_call(boom, n) }}
+}
+
+bad_struct_cap_generic: fn() -> PanicOnlyCapped {
+    PanicOnlyCapped{f: fn(n: Int) { call_runner(BoomRunner{}, n) }}
+}
+
+ok_lambda_passthrough: fn() -> fn(Int) -[!Panic]> Int {
+    fn(x: Int) -[!Panic]> Int { id_call(safe, x) }
+}
+
+ok_lambda_generic: fn() -> fn(Int) -[!Panic]> Int {
+    fn(n: Int) -[!Panic]> Int { call_runner(SafeRunner{}, n) }
+}
+
+ok_struct_cap_passthrough: fn() -> PanicOnlyCapped {
+    PanicOnlyCapped{f: fn(n: Int) { id_call(safe, n) }}
+}
+
+ok_struct_cap_generic: fn() -> PanicOnlyCapped {
+    PanicOnlyCapped{f: fn(n: Int) { call_runner(SafeRunner{}, n) }}
+}
+
+run: fn() {
+    a: bad_lambda_passthrough()
+    b: bad_lambda_generic()
+    c: bad_struct_cap_passthrough()
+    d: bad_struct_cap_generic()
+    e: ok_lambda_passthrough()
+    f: ok_lambda_generic()
+    g: ok_struct_cap_passthrough()
+    h: ok_struct_cap_generic()
+    print("{a(1)} {b(1)} {c.f(1)} {d.f(1)} {e(1)} {f(1)} {g.f(1)} {h.f(1)}")
+}

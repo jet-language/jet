@@ -246,8 +246,18 @@ sema_effect_bound_compatible: fn(required: [EffectRowEntry]?, offered: [EffectRo
     required_row: required.copy() ?? return true
     offered_row: offered.copy() ?? return false
     loop offered_entry in offered_row {
+        if offered_entry.name.starts_with("!") { skip }
         found: loop required_entry in required_row {
             if required_entry.name == offered_entry.name {
+                break true
+            }
+        } ?? false
+        if !found { return false }
+    }
+    loop required_entry in required_row {
+        if !required_entry.name.starts_with("!") { skip }
+        found: loop offered_entry in offered_row {
+            if offered_entry.name == required_entry.name {
                 break true
             }
         } ?? false
@@ -292,7 +302,17 @@ sema_function_obligations_satisfy: fn(offered: FunctionObligations, required: Fu
     if required.effect_bound == .Val(required_effects) {
         offered_effects: offered.effect_bound ?? return false
         loop offered_effect in offered_effects {
+            if offered_effect.starts_with("!") { skip }
             found: loop required_effect in required_effects {
+                if offered_effect == required_effect {
+                    break true
+                }
+            } ?? false
+            if !found { return false }
+        }
+        loop required_effect in required_effects {
+            if !required_effect.starts_with("!") { skip }
+            found: loop offered_effect in offered_effects {
                 if offered_effect == required_effect {
                     break true
                 }
@@ -458,8 +478,19 @@ sema_type_obligations_nested: fn(type_table: Interner, type_delta: [InternerDelt
                 return true
             }
         }
+        .Apply(required_name, required_args) -> {
+            if types_view(type_table, type_delta, offered) == .Apply(offered_name, offered_args) {
+                if required_name != offered_name || required_args.len() != offered_args.len() { return false }
+                loop (index, required_arg) in required_args {
+                    if !sema_type_obligations_nested(type_table, type_delta, required_arg, offered_args[index]) {
+                        return false
+                    }
+                }
+                return true
+            }
+        }
         .Tagged(marker, inner) -> return marker == TagMarker.Internal{internal_tag: InternalTag.CoreCryptoNominal} || sema_type_obligations_nested(type_table, type_delta, inner, offered)
-        .Int | .Float | .Bool | .String | .Char | .Named(_) | .Never | .Apply(_, _) | .TraitObject(_) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Measure(_) -> {}
+        .Int | .Float | .Bool | .String | .Char | .Named(_) | .Never | .TraitObject(_) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Measure(_) -> {}
     }
     if types_view(type_table, type_delta, offered) == {
         .Tagged(marker, inner) -> marker == TagMarker.Internal{internal_tag: InternalTag.CoreCryptoNominal} || sema_type_obligations_nested(type_table, type_delta, required, inner)
@@ -1049,12 +1080,12 @@ sema_type_assignable: fn(type_table: Interner, type_delta: [InternerDelta], requ
     if types_view(type_table, type_delta, required) == {
         .List(required_element) -> {
             if types_view(type_table, type_delta, offered) == .FixedList(offered_element, _) {
-                return type_identity_equal(types_syntax(type_table, type_delta, required_element), types_syntax(type_table, type_delta, offered_element))
+                return type_identity_equal(types_syntax(type_table, type_delta, required_element), types_syntax(type_table, type_delta, offered_element)) && sema_type_obligations_satisfy(type_table, type_delta, required_element, offered_element)
             }
         }
         .Union(members) -> {
             loop member in members {
-                if type_identity_equal(types_syntax(type_table, type_delta, member), types_syntax(type_table, type_delta, offered)) { return true }
+                if type_identity_equal(types_syntax(type_table, type_delta, member), types_syntax(type_table, type_delta, offered)) && sema_type_obligations_satisfy(type_table, type_delta, member, offered) { return true }
             }
             // A smaller union widens whole into one holding all its members.
             // A container of it does not (sema_type_carrier_compatible).
@@ -1086,7 +1117,7 @@ sema_type_record_converts: fn(type_table: Interner, type_delta: [InternerDelta],
         if required_field.name != offered_fields[index].name { reordered = true }
         matched: loop offered_field in offered_fields {
             if offered_field.name == required_field.name {
-                break type_identity_equal(types_syntax(type_table, type_delta, required_field.ty), types_syntax(type_table, type_delta, offered_field.ty))
+                break type_identity_equal(types_syntax(type_table, type_delta, required_field.ty), types_syntax(type_table, type_delta, offered_field.ty)) && sema_type_obligations_satisfy(type_table, type_delta, required_field.ty, offered_field.ty)
             }
         } ?? false
         if !matched { return false }
@@ -1098,7 +1129,7 @@ sema_type_record_converts: fn(type_table: Interner, type_delta: [InternerDelta],
 sema_type_union_covers: fn(type_table: Interner, type_delta: [InternerDelta], members: [TypeID], offered_members: [TypeID]) -> Bool {
     loop offered_member in offered_members {
         covered: loop member in members {
-            if type_identity_equal(types_syntax(type_table, type_delta, member), types_syntax(type_table, type_delta, offered_member)) {
+            if type_identity_equal(types_syntax(type_table, type_delta, member), types_syntax(type_table, type_delta, offered_member)) && sema_type_obligations_satisfy(type_table, type_delta, member, offered_member) {
                 break true
             }
         } ?? false

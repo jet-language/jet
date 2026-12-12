@@ -6,7 +6,23 @@
 // it runs now, byte for byte in CBOR.
 use {
     cbor: core.encoding.cbor
-    jet_foundation.[InternerDelta, MARKER_SOURCE, ast_name_text, interner, name_table_compilation, registration_marker_rules]
+    jet_foundation.[
+        ASTTables,
+        ExprNode,
+        InternerDelta,
+        MARKER_SOURCE,
+        PatternNode,
+        Program,
+        StmtNode,
+        ast_expr_equal,
+        ast_name_text,
+        ast_pattern_equal,
+        ast_stmt_equal,
+        ast_tables,
+        interner,
+        name_table_compilation,
+        registration_marker_rules,
+    ]
     jet_parser.[parse_generated_source, parser_line_starts]
     jet_sema.[
         SEMA_PRELUDE_DERIVE_PROVIDERS,
@@ -44,6 +60,45 @@ prelude_build_rows_same: fn<T: Encode>(built: T, read: T, what: String) {
     }
 }
 
+// `PreludeRows` emits `ASTTables` builders in `(exprs, stmts, patterns)`
+// order, whereas the parser interleaves writes into the shared `extra` pool.
+// Verify all non-table `Program` fields and table metadata byte-for-byte in
+// CBOR, then verify every expr, stmt, and pattern row structurally.
+prelude_build_program_same: fn(built: Program, read: Program, what: String) {
+    ^built_head: built.copy()
+    built_head.tables = ast_tables()
+    ^read_head: read.copy()
+    read_head.tables = ast_tables()
+    prelude_build_rows_same(built_head, read_head, "{what} items")
+    prelude_build_tables_same(built.tables, read.tables, "{what} AST tables")
+}
+
+prelude_build_tables_same: fn(built: ASTTables, read: ASTTables, what: String) {
+    assert_eq(built.expr_base, read.expr_base)
+    assert_eq(built.stmt_base, read.stmt_base)
+    assert_eq(built.pattern_base, read.pattern_base)
+    prelude_build_rows_same(built.expr_tag, read.expr_tag, "{what} expr tags")
+    prelude_build_rows_same(built.expr_span_start, read.expr_span_start, "{what} expr span starts")
+    prelude_build_rows_same(built.expr_span_end, read.expr_span_end, "{what} expr span ends")
+    prelude_build_rows_same(built.expr_fact_id, read.expr_fact_id, "{what} expr fact ids")
+    prelude_build_rows_same(built.stmt_tag, read.stmt_tag, "{what} stmt tags")
+    prelude_build_rows_same(built.pattern_tag, read.pattern_tag, "{what} pattern tags")
+    prelude_build_rows_same(built.call_closes, read.call_closes, "{what} call closes")
+    assert_eq(built.extra.len(), read.extra.len())
+    loop i in 0..<built.expr_tag.len() {
+        node: ExprNode{id: built.expr_base + U32{i}}
+        assert(ast_expr_equal(built, node, read, node), "the build-time {what} expr {i} differs from the parsed expr")
+    }
+    loop i in 0..<built.stmt_tag.len() {
+        node: StmtNode{id: built.stmt_base + U32{i}}
+        assert(ast_stmt_equal(built, node, read, node), "the build-time {what} stmt {i} differs from the parsed stmt")
+    }
+    loop i in 0..<built.pattern_tag.len() {
+        node: PatternNode{id: built.pattern_base + U32{i}}
+        assert(ast_pattern_equal(built, node, read, node), "the build-time {what} pattern {i} differs from the parsed pattern")
+    }
+}
+
 // The marker declarations and the AST tables they index parse to the stored
 // rows, and each one's applied-rule row, read from the parsed declaration, is
 // the marker row the registration table holds for it, in the same order.
@@ -57,7 +112,12 @@ prelude_build_rows_same: fn<T: Encode>(built: T, read: T, what: String) {
     assert_eq(rules.len(), declarations.len())
     loop index in 0..<declarations.len() {
         ^type_delta: [InternerDelta]{}
-        row: sema_marker_rules_applied_row(interner(), ^type_delta, name_table_compilation(), marker_program.tables, declarations[index], MARKER_SOURCE) ?? panic("`#{ast_name_text(name_table_compilation(), declarations[index].name)}` reads no applied-rule row")
+        ^row: sema_marker_rules_applied_row(interner(), ^type_delta, name_table_compilation(), marker_program.tables, declarations[index], MARKER_SOURCE) ?? panic("`#{ast_name_text(name_table_compilation(), declarations[index].name)}` reads no applied-rule row")
+        // Jet's own Prelude markers are charged no `Meta.*` roles in the
+        // registration table, whereas `sema_marker_rules_applied_row` computes
+        // package-marker roles via `sema_marker_rules_roles`.
+        assert(rules[index].roles.is_empty(), "`#{row.name}` registration row should charge no Meta roles")
+        row.roles = [String]{}
         prelude_build_rows_same(rules[index], row, "`#{row.name}` rule row")
     }
 }
@@ -84,7 +144,7 @@ prelude_build_rows_same: fn<T: Encode>(built: T, read: T, what: String) {
 
 #Test("the build-time contract rule module equals the rule source read now") {
     rules: sema_registration_rule_program() !! panic("{err.file}: {err.message}")
-    prelude_build_rows_same(SEMA_PRELUDE_RULE_PROGRAM, rules, "contract rule program")
+    prelude_build_program_same(SEMA_PRELUDE_RULE_PROGRAM, rules, "contract rule program")
     ^markers: 0
     loop item in SEMA_PRELUDE_RULE_PROGRAM.items {
         if item == .MarkerDecl(_) { markers += 1 }

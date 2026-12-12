@@ -140,9 +140,21 @@ PlugVerifyFunc: struct {
     area_reg: Int,
 }
 
+// Typed ABI contract for one runtime helper target in a translated code image.
+// `needs_instance` requires `rdi == PV_INSTANCE` at every call site (false for
+// pure-value helpers such as `clz`/`f64_min`). `has_area` requires `area_reg`
+// to hold a verified export area, stack, or linear memory pointer.
+PlugVerifyHelperSpec: struct {
+    target: Int,
+    needs_instance: Bool,
+    has_area: Bool,
+    area_reg: Int,
+}
+
 // Call target ABI contract checked at every direct PV_OP_CALL_REL site.
 PlugCallTarget: struct {
     is_guest: Bool,
+    needs_instance: Bool,
     has_area: Bool,
     area_reg: Int,
 }
@@ -487,6 +499,15 @@ plug_x64_decode: fn(code: [U8], start: Int, end: Int) -> PlugX64Insn {
                 else -> {}
             }
             if op2 >= 0x20 && op2 <= 0x23 { return plug_x64_err(start, "forbidden control/debug register access") }
+            // SSE scalar/packed floating-point / conversions / moves.
+            if op2 == 0x10 || op2 == 0x11 || op2 == 0x28 || op2 == 0x29 || op2 == 0x2a || op2 == 0x2c || op2 == 0x2d || op2 == 0x2e || op2 == 0x2f || (op2 >= 0x51 && op2 <= 0x5f) || op2 == 0x6e || op2 == 0x7e {
+                m: plug_decode_modrm(code, pos, end, rex_r, rex_x, rex_b)
+                if m.error != "" { return plug_x64_err(start, m.error) }
+                return plug_decode_sse(start, op2, op66, rep_f2, rep_f3, wide, m)
+            }
+            if rep_f2 || rep_f3 {
+                return plug_x64_err(start, "forbidden REP prefix on non-SSE instruction")
+            }
             if op2 == 0x0b {
                 return PlugX64Insn{offset: start, length: pos - start, kind: PV_OP_UD2, dst: -1, src: -1, has_mem: false, mem_base: -1, mem_index: -1, mem_scale: 1, mem_disp: 0, width: 0, imm: 0, alu_op: -1, wide: false, error: ""}
             }
@@ -557,12 +578,6 @@ plug_x64_decode: fn(code: [U8], start: Int, end: Int) -> PlugX64Insn {
                 }
                 else -> {}
             }
-            // SSE scalar/packed floating-point / conversions / moves.
-            if op2 == 0x10 || op2 == 0x11 || op2 == 0x28 || op2 == 0x29 || op2 == 0x2a || op2 == 0x2c || op2 == 0x2d || op2 == 0x2e || op2 == 0x2f || (op2 >= 0x51 && op2 <= 0x5f) || op2 == 0x6e || op2 == 0x7e {
-                m: plug_decode_modrm(code, pos, end, rex_r, rex_x, rex_b)
-                if m.error != "" { return plug_x64_err(start, m.error) }
-                return plug_decode_sse(start, op2, op66, rep_f2, rep_f3, wide, m)
-            }
             return plug_x64_err(start, "unsupported 0F opcode 0x{op2}")
         }
         0xcc | 0xcd | 0xce | 0xcf | 0xf1 -> return plug_x64_err(start, "forbidden interrupt/iret instruction")
@@ -573,9 +588,17 @@ plug_x64_decode: fn(code: [U8], start: Int, end: Int) -> PlugX64Insn {
     if op == 0xe4 || op == 0xe5 || op == 0xe6 || op == 0xe7 || op == 0xec || op == 0xed || op == 0xee || op == 0xef || (op >= 0x6c && op <= 0x6f) {
         return plug_x64_err(start, "forbidden port I/O instruction")
     }
-    // NOP (0x90) / CDQ/CQO (0x99).
+    if op != 0x90 && (rep_f2 || rep_f3) {
+        return plug_x64_err(start, "forbidden REP prefix on non-SSE instruction")
+    }
+    // NOP (0x90) / PAUSE (F3 90) and CDQ/CQO (0x99).
     if op == {
-        0x90 -> return PlugX64Insn{offset: start, length: pos - start, kind: PV_OP_NOP, dst: -1, src: -1, has_mem: false, mem_base: -1, mem_index: -1, mem_scale: 1, mem_disp: 0, width: 0, imm: 0, alu_op: -1, wide: false, error: ""}
+        0x90 -> {
+            if rex_b != 0 || op66 || rep_f2 || (rep_f3 && rex != 0) {
+                return plug_x64_err(start, "forbidden prefix or REX.B on 0x90")
+            }
+            return PlugX64Insn{offset: start, length: pos - start, kind: PV_OP_NOP, dst: -1, src: -1, has_mem: false, mem_base: -1, mem_index: -1, mem_scale: 1, mem_disp: 0, width: 0, imm: 0, alu_op: -1, wide: false, error: ""}
+        }
         0x99 -> return PlugX64Insn{offset: start, length: pos - start, kind: PV_OP_PLAIN, dst: 2, src: 0, has_mem: false, mem_base: -1, mem_index: -1, mem_scale: 1, mem_disp: 0, width: width, imm: 0, alu_op: -1, wide: wide, error: ""}
         else -> {}
     }
@@ -891,21 +914,23 @@ plug_verify_state_merge: fn(target: ^PlugVerifyState, incoming: PlugVerifyState,
         target.rbp_depth = incoming.rbp_depth
         changed = true
     }
+    min_rbp_off: target.rbp_depth - target.min_frame_size
     ^to_drop: [Int]{}
     loop (slot, tag) in target.slots {
         if tag == PV_UNKNOWN { skip }
         other: incoming.slots.get(slot) ?? PV_UNKNOWN
-        if origin_mismatch || other != tag { to_drop.push(slot) }
+        if origin_mismatch || !target.rbp_anchored || slot < min_rbp_off || other != tag { to_drop.push(slot) }
     }
     loop slot in to_drop {
         target.slots[slot] = PV_UNKNOWN
         changed = true
     }
+    min_saved_off: 0 - target.min_frame_size
     ^saved_drop: [Int]{}
     loop (slot, tag) in target.saved_slots {
         if tag == PV_UNKNOWN { skip }
         other: incoming.saved_slots.get(slot) ?? PV_UNKNOWN
-        if other != tag { saved_drop.push(slot) }
+        if slot < min_saved_off || other != tag { saved_drop.push(slot) }
     }
     loop slot in saved_drop {
         target.saved_slots[slot] = PV_UNKNOWN
@@ -937,6 +962,31 @@ plug_verify_forget_all_slots: fn(slots: ^[Int:Int]) {
         if tag != PV_UNKNOWN { kill.push(slot) }
     }
     loop slot in kill { slots[slot] = PV_UNKNOWN }
+}
+
+// Invalidates any tracked frame slot or saved callee-saved register slot that
+// lies strictly below the guaranteed-live stack pointer (`rsp`).
+plug_verify_forget_below_rsp: fn(st: ^PlugVerifyState) {
+    if !st.rbp_anchored {
+        plug_verify_forget_all_slots(^st.slots)
+    } else {
+        min_rbp_off: st.rbp_depth - st.min_frame_size
+        ^kill_slots: [Int]{}
+        loop (slot, tag) in st.slots {
+            if tag != PV_UNKNOWN && slot < min_rbp_off {
+                kill_slots.push(slot)
+            }
+        }
+        loop slot in kill_slots { st.slots[slot] = PV_UNKNOWN }
+    }
+    min_saved_off: 0 - st.min_frame_size
+    ^kill_saved: [Int]{}
+    loop (slot, tag) in st.saved_slots {
+        if tag != PV_UNKNOWN && slot < min_saved_off {
+            kill_saved.push(slot)
+        }
+    }
+    loop slot in kill_saved { st.saved_slots[slot] = PV_UNKNOWN }
 }
 
 // Invalidates any spilled frame slot and saved callee-saved register slot
@@ -1003,6 +1053,9 @@ plug_verify_mem_access: fn(state: PlugVerifyState, bounds: PlugVerifyBounds, bas
         if base_reg != 5 || !state.rbp_anchored || index_reg >= 0 {
             return PlugMemCheck{ok: false, loaded_tag: PV_UNKNOWN, reason: "indexed or unanchored frame access is forbidden"}
         }
+        if state.min_frame_size < 0 || disp < state.rbp_depth - state.min_frame_size {
+            return PlugMemCheck{ok: false, loaded_tag: PV_UNKNOWN, reason: "stack access disp {disp} below rsp is forbidden"}
+        }
         if disp < 0 - PLUG_VERIFY_MAX_FRAME || state.rbp_depth - disp > PLUG_VERIFY_MAX_FRAME {
             return PlugMemCheck{ok: false, loaded_tag: PV_UNKNOWN, reason: "stack access disp {disp} exceeds guest frame bound"}
         }
@@ -1027,8 +1080,11 @@ plug_verify_mem_access: fn(state: PlugVerifyState, bounds: PlugVerifyBounds, bas
         if base_reg != 4 || index_reg >= 0 {
             return PlugMemCheck{ok: false, loaded_tag: PV_UNKNOWN, reason: "indexed stack access is forbidden"}
         }
+        if disp < 0 || state.min_frame_size < 0 {
+            return PlugMemCheck{ok: false, loaded_tag: PV_UNKNOWN, reason: "stack access disp {disp} below rsp is forbidden"}
+        }
         header_bytes: if state.rbp_anchored { state.rbp_depth } else { 0 }
-        if disp < 0 - PLUG_VERIFY_MAX_FRAME || state.frame_size - disp > PLUG_VERIFY_MAX_FRAME {
+        if state.frame_size - disp > PLUG_VERIFY_MAX_FRAME {
             return PlugMemCheck{ok: false, loaded_tag: PV_UNKNOWN, reason: "stack access disp {disp} exceeds guest frame bound"}
         }
         if is_write {
@@ -1048,7 +1104,11 @@ plug_verify_mem_access: fn(state: PlugVerifyState, bounds: PlugVerifyBounds, bas
         }
         eff_lo: state.stack_lo[base_reg] + disp
         eff_hi: state.stack_hi[base_reg] + disp + width
-        if eff_lo < 0 - PLUG_VERIFY_MAX_FRAME || state.rbp_depth - eff_lo > PLUG_VERIFY_MAX_FRAME {
+        origin_depth: if state.rbp_anchored { state.rbp_depth } else { 0 }
+        if state.min_frame_size < 0 || eff_lo < origin_depth - state.min_frame_size {
+            return PlugMemCheck{ok: false, loaded_tag: PV_UNKNOWN, reason: "stack pointer access disp {disp} below rsp is forbidden"}
+        }
+        if eff_lo < 0 - PLUG_VERIFY_MAX_FRAME || origin_depth - eff_lo > PLUG_VERIFY_MAX_FRAME {
             return PlugMemCheck{ok: false, loaded_tag: PV_UNKNOWN, reason: "stack pointer access disp {disp} exceeds guest frame bound"}
         }
         if is_write {
@@ -1072,7 +1132,7 @@ plug_verify_mem_access: fn(state: PlugVerifyState, bounds: PlugVerifyBounds, bas
             }
             return PlugMemCheck{ok: false, loaded_tag: PV_UNKNOWN, reason: "write to read-only guest instance offset {disp}"}
         }
-        if disp == PLUG_VERIFY_INST_TRAP || disp == PLUG_VERIFY_INST_FUEL || disp == PLUG_VERIFY_INST_DEPTH {
+        if (disp == PLUG_VERIFY_INST_TRAP || disp == PLUG_VERIFY_INST_FUEL || disp == PLUG_VERIFY_INST_DEPTH) && width > 0 && width <= 8 {
             return PlugMemCheck{ok: true, loaded_tag: PV_UNKNOWN, reason: ""}
         }
         if disp == PLUG_VERIFY_INST_MEMORIES && width == 8 { return PlugMemCheck{ok: true, loaded_tag: PV_MEM_ROWS, reason: ""} }
@@ -1336,6 +1396,7 @@ plug_verify_function: fn(code: [U8], func: PlugVerifyFunc, bounds: PlugVerifyBou
                         st.regs[4] = PV_RSP
                         st.frame_size = st.rbp_depth
                         st.min_frame_size = st.rbp_depth
+                        plug_verify_forget_below_rsp(^st)
                     } else if insn.src == 4 && st.regs[4] == PV_RSP {
                         // Self-move `mov rsp, rsp` is a no-op.
                     } else {
@@ -1405,6 +1466,7 @@ plug_verify_function: fn(code: [U8], func: PlugVerifyFunc, bounds: PlugVerifyBou
                     st.regs[4] = PV_RSP
                     st.frame_size = new_frame
                     st.min_frame_size = new_frame
+                    plug_verify_forget_below_rsp(^st)
                 } else if insn.dst == 5 {
                     // Demote rbp so it can never be shifted downward via lea while
                     // keeping PV_FRAME_ANCHOR status to bypass the frame cap.
@@ -1450,6 +1512,7 @@ plug_verify_function: fn(code: [U8], func: PlugVerifyFunc, bounds: PlugVerifyBou
                         }
                         st.frame_size -= insn.imm
                         st.min_frame_size -= insn.imm
+                        plug_verify_forget_below_rsp(^st)
                     } else {
                         return Val(plug_verify_fail(func.name, insn.offset - func.offset, "unsupported stack pointer adjustment"))
                     }
@@ -1543,6 +1606,7 @@ plug_verify_function: fn(code: [U8], func: PlugVerifyFunc, bounds: PlugVerifyBou
             popped_saved: if st.frame_size == st.min_frame_size { st.saved_slots.get(0 - st.frame_size) ?? PV_UNKNOWN } else { PV_UNKNOWN }
             st.frame_size -= 8
             st.min_frame_size -= 8
+            plug_verify_forget_below_rsp(^st)
             if insn.dst >= 0 && insn.dst < 16 {
                 st.regs[insn.dst] = if plug_is_saved_tag(popped_saved) { popped_saved } else { PV_UNKNOWN }
             }
@@ -1555,6 +1619,7 @@ plug_verify_function: fn(code: [U8], func: PlugVerifyFunc, bounds: PlugVerifyBou
             st.regs[5] = if plug_is_saved_tag(popped_saved) { popped_saved } else { PV_UNKNOWN }
             st.frame_size = st.rbp_depth - 8
             st.min_frame_size = st.rbp_depth - 8
+            plug_verify_forget_below_rsp(^st)
         } else if insn.kind == PV_OP_RET {
             if st.frame_size != 0 || st.min_frame_size != 0 {
                 return Val(plug_verify_fail(func.name, insn.offset - func.offset, "ret with unbalanced stack frame is forbidden"))
@@ -1580,15 +1645,39 @@ plug_verify_function: fn(code: [U8], func: PlugVerifyFunc, bounds: PlugVerifyBou
         } else if insn.kind == PV_OP_CALL_REL {
             target: rip_next + insn.imm
             ct: call_targets.get(target) ?? return Val(plug_verify_fail(func.name, insn.offset - func.offset, "call targets unverified address 0x{target}"))
-            if st.regs[7] != PV_INSTANCE {
+            if ct.needs_instance && st.regs[7] != PV_INSTANCE {
                 return Val(plug_verify_fail(func.name, insn.offset - func.offset, "call without verified guest instance pointer in rdi"))
             }
-            if ct.has_area && ct.area_reg >= 0 && ct.area_reg < 16 && st.regs[ct.area_reg] != PV_AREA {
-                return Val(plug_verify_fail(func.name, insn.offset - func.offset, "call without verified export area pointer in r{ct.area_reg}"))
+            if ct.has_area {
+                if ct.area_reg < 0 || ct.area_reg >= 16 {
+                    return Val(plug_verify_fail(func.name, insn.offset - func.offset, "call target has invalid area register r{ct.area_reg}"))
+                }
+                area_tag: st.regs[ct.area_reg]
+                if ct.is_guest {
+                    if area_tag != PV_AREA {
+                        return Val(plug_verify_fail(func.name, insn.offset - func.offset, "call without verified export area pointer in r{ct.area_reg}"))
+                    }
+                } else {
+                    origin_depth: if st.rbp_anchored { st.rbp_depth } else { 0 }
+                    area_ok: if area_tag == PV_STACK_PTR {
+                        st.min_frame_size >= 0 && st.stack_lo[ct.area_reg] >= origin_depth - st.min_frame_size && st.stack_hi[ct.area_reg] + 8 <= 0
+                    } else {
+                        area_tag == PV_AREA || area_tag == PV_MEM_BASE || area_tag == PV_MEM_PTR
+                    }
+                    if !area_ok {
+                        return Val(plug_verify_fail(func.name, insn.offset - func.offset, "call without verified area/stack/linear pointer in r{ct.area_reg}"))
+                    }
+                    if area_tag == PV_STACK_PTR {
+                        plug_verify_forget_all_slots(^st.slots)
+                        span: (st.stack_hi[ct.area_reg] - st.stack_lo[ct.area_reg]) + 8
+                        plug_verify_forget_overlapping_slots(^st.saved_slots, st.stack_lo[ct.area_reg] - origin_depth, span)
+                    }
+                }
             }
             if st.frame_size + 8 > PLUG_VERIFY_MAX_FRAME {
                 return Val(plug_verify_fail(func.name, insn.offset - func.offset, "call exceeds 64 KiB guest stack frame cap"))
             }
+            plug_verify_forget_below_rsp(^st)
             // System V caller-saved registers become Unknown across calls;
             // callee-saved (rbx, rbp, r12..r15) and rsp are preserved because
             // every guest function proves restoration at every `ret`.
@@ -1672,15 +1761,26 @@ plug_verify_function: fn(code: [U8], func: PlugVerifyFunc, bounds: PlugVerifyBou
     None
 }
 
-// Verifies every translated function in a code image. Returns `None` when the
-// whole image is proved safe, else the first `PlugVerifyFailure`.
-plug_verify_module: fn(code: [U8], funcs: [PlugVerifyFunc], bounds: PlugVerifyBounds, helper_targets: [Int]) -> PlugVerifyFailure? {
+// Verifies every translated function in a code image using explicit per-helper
+// ABI contracts. Returns `None` when the whole image is proved safe, else the
+// first `PlugVerifyFailure`.
+plug_verify_module_helpers: fn(code: [U8], funcs: [PlugVerifyFunc], bounds: PlugVerifyBounds, helpers: [PlugVerifyHelperSpec]) -> PlugVerifyFailure? {
     ^call_targets: [Int:PlugCallTarget]{}
-    loop helper in helper_targets {
-        call_targets[helper] = PlugCallTarget{is_guest: false, has_area: false, area_reg: -1}
+    loop helper in helpers {
+        call_targets[helper.target] = PlugCallTarget{
+            is_guest: false,
+            needs_instance: helper.needs_instance,
+            has_area: helper.has_area,
+            area_reg: helper.area_reg,
+        }
     }
     loop func in funcs {
-        call_targets[func.offset] = PlugCallTarget{is_guest: true, has_area: func.has_area, area_reg: func.area_reg}
+        call_targets[func.offset] = PlugCallTarget{
+            is_guest: true,
+            needs_instance: true,
+            has_area: func.has_area,
+            area_reg: func.area_reg,
+        }
     }
     loop func in funcs {
         if plug_verify_function(code, func, bounds, call_targets) == .Val(failure) {
@@ -1688,6 +1788,16 @@ plug_verify_module: fn(code: [U8], funcs: [PlugVerifyFunc], bounds: PlugVerifyBo
         }
     }
     None
+}
+
+// Verifies every translated function in a code image. Returns `None` when the
+// whole image is proved safe, else the first `PlugVerifyFailure`.
+plug_verify_module: fn(code: [U8], funcs: [PlugVerifyFunc], bounds: PlugVerifyBounds, helper_targets: [Int]) -> PlugVerifyFailure? {
+    ^helpers: [PlugVerifyHelperSpec]{}
+    loop target in helper_targets {
+        helpers.push(PlugVerifyHelperSpec{target: target, needs_instance: true, has_area: false, area_reg: -1})
+    }
+    plug_verify_module_helpers(code, funcs, bounds, helpers)
 }
 
 // ---- verifier unit tests ---------------------------------------------------
@@ -2253,4 +2363,303 @@ plug_verify_module: fn(code: [U8], funcs: [PlugVerifyFunc], bounds: PlugVerifyBo
         ) == None,
     )
 }
+
+#Test("plugin code verifier rejects REX.B 0x90, below-rsp stack slots, non-SSE REP prefixes, 16-byte instance reads, and invalid helper area pointers") {
+    bounds: PlugVerifyBounds{memories: 1, tables: 1, globals: 1, datas: 0, elems: 0}
+
+    // 1. 0x90 with REX.B (xchg r8/r8d/r8w, rax/eax/ax) or invalid prefixes.
+    c_nop_49: [U8]{0x49, 0x90, 0xc3}
+    r_nop_49: plug_verify_module(c_nop_49, [PlugVerifyFunc]{PlugVerifyFunc{name: "bad_49_90", offset: 0, size: c_nop_49.len(), has_area: false, area_reg: -1}}, bounds, [Int]{})
+    assert(r_nop_49 != None)
+    if r_nop_49 == .Val(f) { assert(f.reason == "forbidden prefix or REX.B on 0x90") }
+
+    c_nop_41: [U8]{0x41, 0x90, 0xc3}
+    r_nop_41: plug_verify_module(c_nop_41, [PlugVerifyFunc]{PlugVerifyFunc{name: "bad_41_90", offset: 0, size: c_nop_41.len(), has_area: false, area_reg: -1}}, bounds, [Int]{})
+    assert(r_nop_41 != None)
+    if r_nop_41 == .Val(f) { assert(f.reason == "forbidden prefix or REX.B on 0x90") }
+
+    c_nop_66_41: [U8]{0x66, 0x41, 0x90, 0xc3}
+    r_nop_66_41: plug_verify_module(c_nop_66_41, [PlugVerifyFunc]{PlugVerifyFunc{name: "bad_66_41_90", offset: 0, size: c_nop_66_41.len(), has_area: false, area_reg: -1}}, bounds, [Int]{})
+    assert(r_nop_66_41 != None)
+    if r_nop_66_41 == .Val(f) { assert(f.reason == "forbidden prefix or REX.B on 0x90") }
+
+    c_nop_66: [U8]{0x66, 0x90, 0xc3}
+    r_nop_66: plug_verify_module(c_nop_66, [PlugVerifyFunc]{PlugVerifyFunc{name: "bad_66_90", offset: 0, size: c_nop_66.len(), has_area: false, area_reg: -1}}, bounds, [Int]{})
+    assert(r_nop_66 != None)
+    if r_nop_66 == .Val(f) { assert(f.reason == "forbidden prefix or REX.B on 0x90") }
+
+    c_nop_f2: [U8]{0xf2, 0x90, 0xc3}
+    r_nop_f2: plug_verify_module(c_nop_f2, [PlugVerifyFunc]{PlugVerifyFunc{name: "bad_f2_90", offset: 0, size: c_nop_f2.len(), has_area: false, area_reg: -1}}, bounds, [Int]{})
+    assert(r_nop_f2 != None)
+    if r_nop_f2 == .Val(f) { assert(f.reason == "forbidden prefix or REX.B on 0x90") }
+
+    c_nop_f3_rex: [U8]{0xf3, 0x48, 0x90, 0xc3}
+    r_nop_f3_rex: plug_verify_module(c_nop_f3_rex, [PlugVerifyFunc]{PlugVerifyFunc{name: "bad_f3_48_90", offset: 0, size: c_nop_f3_rex.len(), has_area: false, area_reg: -1}}, bounds, [Int]{})
+    assert(r_nop_f3_rex != None)
+    if r_nop_f3_rex == .Val(f) { assert(f.reason == "forbidden prefix or REX.B on 0x90") }
+
+    // 2. Below-rsp stack store + call + reload via rbp, rsp, and stack pointer,
+    //    plus frame-shrink slot invalidation and saved_slots below-rsp hijack.
+    c_below_rbp_call: [U8]{
+        0x55,
+        0x48, 0x89, 0xe5,
+        0x48, 0x89, 0x7d, 0xf8,
+        0xe8, 0x0b, 0x00, 0x00, 0x00,
+        0x48, 0x8b, 0x45, 0xf8,
+        0x48, 0x8b, 0x40, 0x30,
+        0x5d,
+        0xc3,
+        0x90,
+        0xc3,
+    }
+    r_below_rbp_call: plug_verify_module(
+        c_below_rbp_call,
+        [PlugVerifyFunc]{PlugVerifyFunc{name: "bad_below_rbp_call", offset: 0, size: 23, has_area: false, area_reg: -1}},
+        bounds,
+        [Int]{24},
+    )
+    assert(r_below_rbp_call != None)
+    if r_below_rbp_call == .Val(f) { assert(f.reason == "stack access disp -8 below rsp is forbidden") }
+
+    // Store PV_INSTANCE inside frame, shrink frame, call helper, re-grow frame, reload and deref.
+    c_shrink_call_reload: [U8]{
+        0x55,
+        0x48, 0x89, 0xe5,
+        0x48, 0x83, 0xec, 0x10,
+        0x48, 0x89, 0x7d, 0xf8,
+        0x48, 0x83, 0xc4, 0x10,
+        0xe8, 0x13, 0x00, 0x00, 0x00,
+        0x48, 0x83, 0xec, 0x10,
+        0x48, 0x8b, 0x45, 0xf8,
+        0x48, 0x8b, 0x40, 0x30,
+        0x48, 0x83, 0xc4, 0x10,
+        0x5d,
+        0xc3,
+        0x90,
+        0xc3,
+    }
+    r_shrink_call_reload: plug_verify_module(
+        c_shrink_call_reload,
+        [PlugVerifyFunc]{PlugVerifyFunc{name: "bad_shrink_call_reload", offset: 0, size: 39, has_area: false, area_reg: -1}},
+        bounds,
+        [Int]{40},
+    )
+    assert(r_shrink_call_reload != None)
+    if r_shrink_call_reload == .Val(f) { assert(f.reason == "memory access through unverified register r0") }
+
+    // Below-rsp write via rsp (`mov [rsp - 8], rsi; ret`).
+    c_below_rsp: [U8]{0x48, 0x89, 0x74, 0x24, 0xf8, 0xc3}
+    r_below_rsp: plug_verify_module(c_below_rsp, [PlugVerifyFunc]{PlugVerifyFunc{name: "bad_below_rsp", offset: 0, size: c_below_rsp.len(), has_area: false, area_reg: -1}}, bounds, [Int]{})
+    assert(r_below_rsp != None)
+    if r_below_rsp == .Val(f) { assert(f.reason == "stack access disp -8 below rsp is forbidden") }
+
+    // Below-rsp write via PV_STACK_PTR after frame shrink.
+    c_below_stack_ptr: [U8]{
+        0x55,
+        0x48, 0x89, 0xe5,
+        0x48, 0x83, 0xec, 0x10,
+        0x48, 0x8d, 0x45, 0xf0,
+        0x48, 0x83, 0xc4, 0x10,
+        0x48, 0x89, 0x30,
+        0x5d,
+        0xc3,
+    }
+    r_below_stack_ptr: plug_verify_module(c_below_stack_ptr, [PlugVerifyFunc]{PlugVerifyFunc{name: "bad_below_stack_ptr", offset: 0, size: c_below_stack_ptr.len(), has_area: false, area_reg: -1}}, bounds, [Int]{})
+    assert(r_below_stack_ptr != None)
+    if r_below_stack_ptr == .Val(f) { assert(f.reason == "stack pointer access disp 0 below rsp is forbidden") }
+
+    // saved_slots below-rsp hijack: push rbx, clobber rbx, add rsp 8, call helper, sub rsp 8, pop rbx, pop rbp, ret.
+    c_saved_hijack: [U8]{
+        0x55,
+        0x48, 0x89, 0xe5,
+        0x53,
+        0x48, 0x89, 0xf3,
+        0x48, 0x83, 0xc4, 0x08,
+        0xe8, 0x08, 0x00, 0x00, 0x00,
+        0x48, 0x83, 0xec, 0x08,
+        0x5b,
+        0x5d,
+        0xc3,
+        0x90,
+        0xc3,
+    }
+    r_saved_hijack: plug_verify_module(
+        c_saved_hijack,
+        [PlugVerifyFunc]{PlugVerifyFunc{name: "bad_saved_hijack", offset: 0, size: 24, has_area: false, area_reg: -1}},
+        bounds,
+        [Int]{25},
+    )
+    assert(r_saved_hijack != None)
+    if r_saved_hijack == .Val(f) { assert(f.reason == "ret without restoring callee-saved register r3") }
+
+    // 3. REP (F2/F3) prefixes on non-SSE 1-byte and 0F instructions.
+    c_rep_ret: [U8]{0xf3, 0xc3}
+    r_rep_ret: plug_verify_module(c_rep_ret, [PlugVerifyFunc]{PlugVerifyFunc{name: "bad_rep_ret", offset: 0, size: c_rep_ret.len(), has_area: false, area_reg: -1}}, bounds, [Int]{})
+    assert(r_rep_ret != None)
+    if r_rep_ret == .Val(f) { assert(f.reason == "forbidden REP prefix on non-SSE instruction") }
+
+    c_repne_mov: [U8]{0xf2, 0x48, 0x89, 0xf0, 0xc3}
+    r_repne_mov: plug_verify_module(c_repne_mov, [PlugVerifyFunc]{PlugVerifyFunc{name: "bad_repne_mov", offset: 0, size: c_repne_mov.len(), has_area: false, area_reg: -1}}, bounds, [Int]{})
+    assert(r_repne_mov != None)
+    if r_repne_mov == .Val(f) { assert(f.reason == "forbidden REP prefix on non-SSE instruction") }
+
+    c_rep_imul: [U8]{0xf3, 0x0f, 0xaf, 0xc0, 0xc3}
+    r_rep_imul: plug_verify_module(c_rep_imul, [PlugVerifyFunc]{PlugVerifyFunc{name: "bad_rep_imul", offset: 0, size: c_rep_imul.len(), has_area: false, area_reg: -1}}, bounds, [Int]{})
+    assert(r_rep_imul != None)
+    if r_rep_imul == .Val(f) { assert(f.reason == "forbidden REP prefix on non-SSE instruction") }
+
+    c_repne_movzx: [U8]{0xf2, 0x0f, 0xb6, 0xc0, 0xc3}
+    r_repne_movzx: plug_verify_module(c_repne_movzx, [PlugVerifyFunc]{PlugVerifyFunc{name: "bad_repne_movzx", offset: 0, size: c_repne_movzx.len(), has_area: false, area_reg: -1}}, bounds, [Int]{})
+    assert(r_repne_movzx != None)
+    if r_repne_movzx == .Val(f) { assert(f.reason == "forbidden REP prefix on non-SSE instruction") }
+
+    // 4. 16-byte SSE reads over PV_INSTANCE TRAP/FUEL/DEPTH fields.
+    c_inst_sse_trap: [U8]{0x0f, 0x10, 0x07, 0xc3}
+    r_inst_sse_trap: plug_verify_module(c_inst_sse_trap, [PlugVerifyFunc]{PlugVerifyFunc{name: "bad_inst_sse_trap", offset: 0, size: c_inst_sse_trap.len(), has_area: false, area_reg: -1}}, bounds, [Int]{})
+    assert(r_inst_sse_trap != None)
+    if r_inst_sse_trap == .Val(f) { assert(f.reason == "out-of-bounds read on guest instance offset 0") }
+
+    c_inst_sse_fuel: [U8]{0x0f, 0x10, 0x47, 0x10, 0xc3}
+    r_inst_sse_fuel: plug_verify_module(c_inst_sse_fuel, [PlugVerifyFunc]{PlugVerifyFunc{name: "bad_inst_sse_fuel", offset: 0, size: c_inst_sse_fuel.len(), has_area: false, area_reg: -1}}, bounds, [Int]{})
+    assert(r_inst_sse_fuel != None)
+    if r_inst_sse_fuel == .Val(f) { assert(f.reason == "out-of-bounds read on guest instance offset 16") }
+
+    c_inst_sse_depth: [U8]{0x0f, 0x10, 0x47, 0x18, 0xc3}
+    r_inst_sse_depth: plug_verify_module(c_inst_sse_depth, [PlugVerifyFunc]{PlugVerifyFunc{name: "bad_inst_sse_depth", offset: 0, size: c_inst_sse_depth.len(), has_area: false, area_reg: -1}}, bounds, [Int]{})
+    assert(r_inst_sse_depth != None)
+    if r_inst_sse_depth == .Val(f) { assert(f.reason == "out-of-bounds read on guest instance offset 24") }
+
+    // 5. Invalid area_reg on a typed `has_area` runtime helper, below-rsp stack pointer,
+    //    and spilled PV_INSTANCE reloaded after passing a stack pointer to a helper.
+    c_helper_bad_area: [U8]{
+        0xe8, 0x02, 0x00, 0x00, 0x00,
+        0xc3,
+        0x90,
+        0xc3,
+    }
+    r_helper_bad_area: plug_verify_module_helpers(
+        c_helper_bad_area,
+        [PlugVerifyFunc]{PlugVerifyFunc{name: "bad_helper_area", offset: 0, size: 6, has_area: false, area_reg: -1}},
+        bounds,
+        [PlugVerifyHelperSpec]{PlugVerifyHelperSpec{target: 7, needs_instance: true, has_area: true, area_reg: 6}},
+    )
+    assert(r_helper_bad_area != None)
+    if r_helper_bad_area == .Val(f) { assert(f.reason == "call without verified area/stack/linear pointer in r6") }
+
+    c_helper_below_rsp: [U8]{
+        0x55,
+        0x48, 0x89, 0xe5,
+        0x48, 0x8d, 0x75, 0xf8,
+        0xe8, 0x03, 0x00, 0x00, 0x00,
+        0x5d,
+        0xc3,
+        0x90,
+        0xc3,
+    }
+    r_helper_below_rsp: plug_verify_module_helpers(
+        c_helper_below_rsp,
+        [PlugVerifyFunc]{PlugVerifyFunc{name: "bad_helper_below_rsp", offset: 0, size: 15, has_area: false, area_reg: -1}},
+        bounds,
+        [PlugVerifyHelperSpec]{PlugVerifyHelperSpec{target: 16, needs_instance: true, has_area: true, area_reg: 6}},
+    )
+    assert(r_helper_below_rsp != None)
+    if r_helper_below_rsp == .Val(f) { assert(f.reason == "call without verified area/stack/linear pointer in r6") }
+
+    c_helper_clobber_spill: [U8]{
+        0x55,
+        0x48, 0x89, 0xe5,
+        0x48, 0x83, 0xec, 0x10,
+        0x48, 0x89, 0x7d, 0xf8,
+        0x48, 0x8d, 0x75, 0xf8,
+        0xe8, 0x0f, 0x00, 0x00, 0x00,
+        0x48, 0x8b, 0x45, 0xf8,
+        0x48, 0x8b, 0x40, 0x30,
+        0x48, 0x83, 0xc4, 0x10,
+        0x5d,
+        0xc3,
+        0x90,
+        0xc3,
+    }
+    r_helper_clobber_spill: plug_verify_module_helpers(
+        c_helper_clobber_spill,
+        [PlugVerifyFunc]{PlugVerifyFunc{name: "bad_helper_clobber_spill", offset: 0, size: 35, has_area: false, area_reg: -1}},
+        bounds,
+        [PlugVerifyHelperSpec]{PlugVerifyHelperSpec{target: 36, needs_instance: true, has_area: true, area_reg: 6}},
+    )
+    assert(r_helper_clobber_spill != None)
+    if r_helper_clobber_spill == .Val(f) { assert(f.reason == "memory access through unverified register r0") }
+}
+
+#Test("plugin code verifier accepts PAUSE, 8-byte instance SSE reads, pure-value helpers, and typed helper area pointers") {
+    bounds: PlugVerifyBounds{memories: 1, tables: 0, globals: 0, datas: 0, elems: 0}
+
+    // 1. Plain NOP (0x90) and PAUSE (F3 90 without REX) plus 8-byte SSE load of FUEL.
+    c_pause_and_sse8: [U8]{0x90, 0xf3, 0x90, 0xf2, 0x0f, 0x10, 0x47, 0x10, 0xc3}
+    assert(
+        plug_verify_module(
+            c_pause_and_sse8,
+            [PlugVerifyFunc]{PlugVerifyFunc{name: "ok_pause_sse8", offset: 0, size: c_pause_and_sse8.len(), has_area: false, area_reg: -1}},
+            bounds,
+            [Int]{},
+        ) == None,
+    )
+
+    // 2. Pure-value helper (`needs_instance: false`) called after overwriting rdi.
+    c_pure_helper: [U8]{
+        0x48, 0x89, 0xf7,
+        0xe8, 0x02, 0x00, 0x00, 0x00,
+        0xc3,
+        0x90,
+        0x31, 0xc0, 0xc3,
+    }
+    assert(
+        plug_verify_module_helpers(
+            c_pure_helper,
+            [PlugVerifyFunc]{PlugVerifyFunc{name: "ok_pure_helper", offset: 0, size: 9, has_area: false, area_reg: -1}},
+            bounds,
+            [PlugVerifyHelperSpec]{PlugVerifyHelperSpec{target: 10, needs_instance: false, has_area: false, area_reg: -1}},
+        ) == None,
+    )
+
+    // 3. Helper with `has_area: true, area_reg: 6` receiving a verified live-frame stack pointer.
+    c_helper_stack_ptr: [U8]{
+        0x55,
+        0x48, 0x89, 0xe5,
+        0x48, 0x83, 0xec, 0x10,
+        0x48, 0x8d, 0x75, 0xf0,
+        0xe8, 0x07, 0x00, 0x00, 0x00,
+        0x48, 0x83, 0xc4, 0x10,
+        0x5d,
+        0xc3,
+        0x90,
+        0xc3,
+    }
+    assert(
+        plug_verify_module_helpers(
+            c_helper_stack_ptr,
+            [PlugVerifyFunc]{PlugVerifyFunc{name: "ok_helper_stack_ptr", offset: 0, size: 23, has_area: false, area_reg: -1}},
+            bounds,
+            [PlugVerifyHelperSpec]{PlugVerifyHelperSpec{target: 24, needs_instance: true, has_area: true, area_reg: 6}},
+        ) == None,
+    )
+
+    // 4. Helper with `has_area: true, area_reg: 6` receiving a verified linear memory pointer.
+    c_helper_linear_ptr: [U8]{
+        0x48, 0x8b, 0x47, 0x30,
+        0x48, 0x8b, 0x30,
+        0xe8, 0x02, 0x00, 0x00, 0x00,
+        0xc3,
+        0x90,
+        0xc3,
+    }
+    assert(
+        plug_verify_module_helpers(
+            c_helper_linear_ptr,
+            [PlugVerifyFunc]{PlugVerifyFunc{name: "ok_helper_linear_ptr", offset: 0, size: 13, has_area: false, area_reg: -1}},
+            bounds,
+            [PlugVerifyHelperSpec]{PlugVerifyHelperSpec{target: 14, needs_instance: true, has_area: true, area_reg: 6}},
+        ) == None,
+    )
+}
+
 

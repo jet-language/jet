@@ -1,0 +1,52 @@
+// Mutably borrowing an unrowed `fn`-typed field of a `#FX(!Panic)` struct
+// (`^m.f`) would allow an unrestricted callee to overwrite the field with a
+// panicking function, so it must be rejected; direct safe assignment and
+// mutable borrows of fields whose own signature denies `Panic` stay allowed.
+#FX(!Panic)
+MutHolder: struct {
+    f: fn(Int) -> Int,
+}
+
+#FX(!Panic)
+SafeTypedHolder: struct {
+    f: fn(Int) -[!Panic]> Int,
+}
+
+boom: fn(n: Int) -[]> Int {
+    if {
+        n < 0 -> panic("boom")
+        else -> n
+    }
+}
+
+safe: fn(n: Int) -[!Panic]> Int { n + 1 }
+
+smuggle_mut: fn(slot: ^fn(Int) -> Int) {
+    slot = boom
+}
+
+replace_safe: fn(slot: ^fn(Int) -[!Panic]> Int) {
+    slot = safe
+}
+
+bad_mut_borrow: fn() -[!Panic]> Int {
+    ^m: MutHolder{f: safe}
+    smuggle_mut(^m.f)
+    m.f(-1)
+}
+
+ok_direct_assign_and_call: fn() -[!Panic]> Int {
+    ^m: MutHolder{f: safe}
+    m.f = safe
+    m.f(1)
+}
+
+ok_typed_field_mut_borrow: fn() -[!Panic]> Int {
+    ^m: SafeTypedHolder{f: safe}
+    replace_safe(^m.f)
+    m.f(1)
+}
+
+run: fn() {
+    print("{bad_mut_borrow()} {ok_direct_assign_and_call()} {ok_typed_field_mut_borrow()}")
+}

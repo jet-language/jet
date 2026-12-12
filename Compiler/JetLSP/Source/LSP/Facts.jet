@@ -7,7 +7,7 @@ use {
     jet_foundation.[Span, foundation_byte_text, foundation_json_quote]
     jet_lexer.[Lexed, Token, TOKEN_IDENT]
     jet_pkg_model.[pkg_mask_inline_package_source]
-    jet_semindex.[SemDef, SemIndex, SemKind, SemSymbol]
+    jet_semindex.[SemDef, SemIndex, SemKind, SemSymbol, semindex_display_path]
 }
 
 LSPView: struct {
@@ -153,9 +153,27 @@ lsp_written_at: fn(bytes: [U8], span: Span, name: String) -> Bool {
     foundation_byte_text(bytes, span.end - width, span.end) == name
 }
 
+// Whether `name` or its ledger display leaf (for lifted inline-module types
+// whose internal name differs from the source spelling) is written at `span`.
+lsp_name_written_at: fn(index: SemIndex, bytes: [U8], span: Span, name: String) -> Bool {
+    if lsp_written_at(bytes, span, name) { return true }
+    display: semindex_display_path(index, name) ?? return false
+    lsp_written_at(bytes, span, lsp_display_leaf(display))
+}
+
+lsp_display_leaf: fn(path: String) -> String {
+    bytes: path.bytes()
+    ^at: bytes.len()
+    loop at > 0 {
+        at -= 1
+        if bytes[at] == U8{46} { return foundation_byte_text(bytes, at + 1, bytes.len()) }
+    }
+    path.copy()
+}
+
 // The declaration at `offset` in the document: the resolved reference
 // covering it, else the definition whose name covers it, each written
-// there (lsp_written_at). The narrowest span wins.
+// there (lsp_name_written_at). The narrowest span wins.
 lsp_target_at: fn(view: LSPView, offset: Int) -> LSPTarget? {
     index: view.checked.index ?? return None
     module_path: view.module_path ?? return None
@@ -165,7 +183,7 @@ lsp_target_at: fn(view: LSPView, offset: Int) -> LSPTarget? {
     loop reference in index.references {
         if reference.module_path != module_path || !lsp_span_holds(reference.span, offset) { skip }
         anchor: reference.target ?? skip
-        if !lsp_written_at(bytes, reference.span, reference.name) { skip }
+        if !lsp_name_written_at(index, bytes, reference.span, reference.name) { skip }
         if width < 0 || reference.span.end - reference.span.start < width {
             best = Val(LSPTarget{module_path: anchor.module_path.copy(), span: anchor.def_span})
             width = reference.span.end - reference.span.start
@@ -174,7 +192,7 @@ lsp_target_at: fn(view: LSPView, offset: Int) -> LSPTarget? {
     loop definition in index.definitions {
         def: definition.def
         if def.module_path != module_path || !lsp_span_holds(def.def_span, offset) { skip }
-        if !lsp_written_at(bytes, def.def_span, def.name) { skip }
+        if !lsp_name_written_at(index, bytes, def.def_span, def.name) { skip }
         if width < 0 || def.def_span.end - def.def_span.start < width {
             best = Val(LSPTarget{module_path: def.module_path.copy(), span: def.def_span})
             width = def.def_span.end - def.def_span.start
