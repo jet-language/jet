@@ -207,7 +207,7 @@ the true quotient, and it pairs with the floored `%`, so
 card #6012)*: a unit test that starts tasks can ask to run up to N times, each
 in another order of
 its tasks' turns at the pause points (a task's start, a spawn or join, a
-`Shared` read or edit, a channel send or receive, a `select`). The orders are
+`Shared` read or edit, a channel send or receive, a `select`, or a yield). The orders are
 searched depth-first; the first that fails fails the test, and its report
 prints the rerun, the order number, each step with its task and line, and the
 command that replays it, `jet test FILE "name" --seed N`. A test with fewer
@@ -215,7 +215,8 @@ orders than N runs each once and passes with `(all K orders)`. N is a
 whole-number literal of at least 1 (E0649), and a property test takes no
 `reruns:` (E0650). The run's `reruns` setting (a TestProfile's `reruns:`,
 `t.reruns(n)` in `test: fn`, `--reruns <n>`, in that order) replaces N for
-every test that writes `reruns:` and changes no other test.
+every test that writes `reruns:` and changes no other test. The registry row
+is `TEST_RERUNS_PARAM` in `Data/Syntax/MathLayout.jet`.
 
 ### Guard-pinned rulings
 

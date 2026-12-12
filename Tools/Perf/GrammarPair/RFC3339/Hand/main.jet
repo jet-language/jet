@@ -1,11 +1,11 @@
 // The hand arm of the rfc3339 grammar pair (Tools/Perf/GrammarPair.jet):
-// core.time's hand-written `parse_rfc3339`, which built every checked
-// `DateTime{"…"}` literal before the head read its text through the
-// Timestamp grammar, run N times over the pair's corpus, one timestamp per
-// line. Each is read to its Unix second and nanosecond, or refused.
-// Grammar/main.jet reads the same text through the Timestamp grammar of
-// Core/Time/Syntax/RFC3339.jet and the head's calendar checks, and both
-// print the same digest.
+// core.time's pre-cutover hand-written `parse_rfc3339` (`civil_rfc3339_fixed`
+// and general byte-splitting path before RFC 3339 reading moved onto the
+// Timestamp grammar of Core/Time/Syntax/RFC3339.jet), run N times over the
+// pair's corpus, one timestamp per line. Each is read to its Unix second and
+// nanosecond, or refused. Grammar/main.jet reads the same text through the
+// Timestamp grammar and the head's calendar checks, and both print the same
+// digest.
 use {
     files: core.files
     time: core.time
@@ -22,9 +22,74 @@ Stamp: struct {
     nanos: Int,
 }
 
-read_stamp: fn(text: String) -> Stamp? {
-    at: time.parse_rfc3339(text) !! return None
-    Val(Stamp{secs: at.to_timestamp(), nanos: at.nanosecond()})
+civil_month_offset: fn(year: Int, month: Int) -> Int {
+    offset: (367 * month - 362) /% 12
+    if month <= 2 { return offset }
+    if time.is_leap_year(year) { return offset - 1 }
+    offset - 2
+}
+
+civil_day: fn(year: Int, month: Int, day: Int) -> Int {
+    y: year - 1
+    365 * y + y /% 4 - y /% 100 + y /% 400 + civil_month_offset(year, month) + day - 1
+}
+
+// copy: pre-cutover core.time `civil_two_digits` and `civil_rfc3339_fixed`,
+// with None for misses and leap seconds (corpus holds no leap second).
+civil_two_digits: fn(raw: [U8], at: Int) -> Int {
+    high: raw[at]
+    low: raw[at + 1]
+    if high < (U8{48}) || high > (U8{57}) || low < (U8{48}) || low > (U8{57}) { return -1 }
+    Int{high} * 10 + Int{low} - 528
+}
+
+read_stamp: fn(value: String) -> Stamp? {
+    raw: value.bytes()
+    n: raw.len()
+    if n < 20 || raw[4] != (U8{45}) || raw[7] != (U8{45}) || raw[10] != (U8{84}) || raw[13] != (U8{58}) || raw[16] != (U8{58}) {
+        return None
+    }
+    century: civil_two_digits(raw, 0)
+    year_low: civil_two_digits(raw, 2)
+    month: civil_two_digits(raw, 5)
+    day: civil_two_digits(raw, 8)
+    hour: civil_two_digits(raw, 11)
+    minute: civil_two_digits(raw, 14)
+    second: civil_two_digits(raw, 17)
+    if century < 0 || year_low < 0 { return None }
+    year: century * 100 + year_low
+    if month < 1 || month > 12 || day < 1 || day > time.days_in_month(year, month) || hour < 0 || hour > 23 || minute < 0 || minute > 59 || second < 0 || second > 59 {
+        return None
+    }
+    ^at: 19
+    ^nanos: 0
+    if raw[at] == (U8{46}) {
+        at += 1
+        ^digits: 0
+        loop at < n && raw[at] >= (U8{48}) && raw[at] <= (U8{57}) {
+            if digits == 9 { return None }
+            nanos = nanos * 10 + Int{raw[at]} - 48
+            digits += 1
+            at += 1
+        }
+        if digits == 0 { return None }
+        loop digits < 9 {
+            nanos *= 10
+            digits += 1
+        }
+    }
+    ^offset: 0
+    if n - at == 1 && raw[at] == (U8{90}) { offset = 0 } else if n - at == 6 && (raw[at] == (U8{43}) || raw[at] == (U8{45})) && raw[at + 3] == (U8{58}) {
+        offset_hour: civil_two_digits(raw, at + 1)
+        offset_minute: civil_two_digits(raw, at + 4)
+        if offset_hour < 0 || offset_hour > 23 || offset_minute < 0 || offset_minute > 59 {
+            return None
+        }
+        offset = offset_hour * 3600 + offset_minute * 60
+        if raw[at] == (U8{45}) { offset = -offset }
+    } else { return None }
+    seconds: (civil_day(year, month, day) - 719162) * 86400 + hour * 3600 + minute * 60 + second - offset
+    Val(Stamp{secs: seconds, nanos: nanos})
 }
 
 corpus_stamps: fn(text: String) -> [String] {

@@ -1,0 +1,354 @@
+// The hand arm of the predicate grammar pair (Tools/Perf/GrammarPair.jet):
+// core.predicate's pre-cutover hand-written `PredicateParser` tokenizer and
+// recursive-descent parser (before Core/Predicate/Predicate.jet moved onto
+// `PredGrammar: Grammar`), run N times over the corpus. Grammar/main.jet reads
+// the same corpus through `PredGrammar`, and both print the exact same digest.
+use {
+    files: core.files
+}
+
+#CLI
+Args: struct {
+    corpus: String,
+    n: Int,
+}
+
+#Equatable
+TokKind: enum {
+    Ident,
+    Member,
+    Int,
+    Float,
+    Text,
+    Op,
+    Open,
+    Close,
+    Comma,
+    End,
+    Bad,
+}
+
+Tok: struct {
+    kind: TokKind,
+    text: String,
+}
+
+PParser: struct {
+    toks: [Tok],
+    at: Int,
+    failed: Bool,
+}
+
+is_alpha: fn(c: Int) -> Bool { (c >= 65 && c <= 90) || (c >= 97 && c <= 122) || c == 95 }
+is_digit: fn(c: Int) -> Bool { c >= 48 && c <= 57 }
+is_alnum: fn(c: Int) -> Bool { is_alpha(c) || is_digit(c) }
+
+tokenize: fn(src: String) -> [Tok] {
+    raw: src.bytes()
+    ^out: [Tok]{}
+    ^i: 0
+    loop i < raw.len() {
+        c: Int{raw[i]}
+        if c == 32 || c == 9 || c == 10 || c == 13 {
+            i += 1
+            skip
+        }
+        if c == 40 {
+            out.push(Tok{kind: .Open, text: "("})
+            i += 1
+            skip
+        }
+        if c == 41 {
+            out.push(Tok{kind: .Close, text: ")"})
+            i += 1
+            skip
+        }
+        if c == 44 {
+            out.push(Tok{kind: .Comma, text: ","})
+            i += 1
+            skip
+        }
+        if c == 34 {
+            start: i
+            i += 1
+            ^ok: false
+            loop i < raw.len() {
+                b: Int{raw[i]}
+                if b == 123 || b == 125 { break }
+                if b == 92 {
+                    if i + 1 >= raw.len() { break }
+                    e: Int{raw[i + 1]}
+                    if e != 110 && e != 116 && e != 34 && e != 92 { break }
+                    i += 2
+                    skip
+                }
+                if b == 34 {
+                    i += 1
+                    ok = true
+                    break
+                }
+                i += 1
+            }
+            if !ok {
+                out.push(Tok{kind: .Bad, text: ""})
+                break
+            }
+            out.push(Tok{kind: .Text, text: String.from_bytes(raw.slice(start, i)) !! ""})
+            skip
+        }
+        if c == 46 && i + 1 < raw.len() && is_alpha(Int{raw[i + 1]}) {
+            start: i
+            i += 2
+            loop i < raw.len() && is_alnum(Int{raw[i]}) { i += 1 }
+            out.push(Tok{kind: .Member, text: String.from_bytes(raw.slice(start, i)) !! ""})
+            skip
+        }
+        if is_alpha(c) {
+            start: i
+            i += 1
+            loop i < raw.len() && is_alnum(Int{raw[i]}) { i += 1 }
+            out.push(Tok{kind: .Ident, text: String.from_bytes(raw.slice(start, i)) !! ""})
+            skip
+        }
+        if is_digit(c) {
+            start: i
+            i += 1
+            loop i < raw.len() && (is_digit(Int{raw[i]}) || raw[i] == (U8{95})) { i += 1 }
+            if i + 1 < raw.len() && raw[i] == (U8{46}) && is_digit(Int{raw[i + 1]}) {
+                i += 2
+                loop i < raw.len() && (is_digit(Int{raw[i]}) || raw[i] == (U8{95})) { i += 1 }
+                out.push(Tok{kind: .Float, text: String.from_bytes(raw.slice(start, i)) !! ""})
+            } else {
+                out.push(Tok{kind: .Int, text: String.from_bytes(raw.slice(start, i)) !! ""})
+            }
+            skip
+        }
+        next_c: if i + 1 < raw.len() { Int{raw[i + 1]} } else { 0 }
+        if (c == 124 && next_c == 124) || (c == 38 && next_c == 38) || (c == 61 && next_c == 61) || (c == 33 && next_c == 61) || (c == 60 && next_c == 61) || (c == 62 && next_c == 61) {
+            out.push(Tok{kind: .Op, text: String.from_bytes(raw.slice(i, i + 2)) !! ""})
+            i += 2
+            skip
+        }
+        if c == 33 || c == 60 || c == 62 || c == 43 || c == 45 || c == 42 || c == 47 || c == 37 {
+            out.push(Tok{kind: .Op, text: String.from_bytes(raw.slice(i, i + 1)) !! ""})
+            i += 1
+            skip
+        }
+        out.push(Tok{kind: .Bad, text: ""})
+        break
+    }
+    out.push(Tok{kind: .End, text: ""})
+    out
+}
+
+peek: fn(p: PParser) -> Tok {
+    if p.at < p.toks.len() { p.toks[p.at].copy() } else { Tok{kind: .End, text: ""} }
+}
+
+bump: fn(p: ^PParser) -> Tok {
+    t: peek(p)
+    if p.at < p.toks.len() { p.at += 1 }
+    t
+}
+
+parse_or: fn(p: ^PParser) -> String {
+    ^acc: parse_and(^p)
+    loop !p.failed && peek(p).kind == .Op && peek(p).text == "||" {
+        _: bump(^p)
+        rhs: parse_and(^p)
+        acc = "(|| {acc} {rhs})"
+    }
+    acc
+}
+
+parse_and: fn(p: ^PParser) -> String {
+    ^acc: parse_not(^p)
+    loop !p.failed && peek(p).kind == .Op && peek(p).text == "&&" {
+        _: bump(^p)
+        rhs: parse_not(^p)
+        acc = "(&& {acc} {rhs})"
+    }
+    acc
+}
+
+parse_not: fn(p: ^PParser) -> String {
+    if peek(p).kind == .Op && peek(p).text == "!" {
+        _: bump(^p)
+        inner: parse_not(^p)
+        return "(! {inner})"
+    }
+    parse_cmp(^p)
+}
+
+parse_cmp: fn(p: ^PParser) -> String {
+    ^acc: parse_add(^p)
+    loop !p.failed && peek(p).kind == .Op {
+        op: peek(p).text
+        if op != "==" && op != "!=" && op != "<=" && op != ">=" && op != "<" && op != ">" { break }
+        _: bump(^p)
+        rhs: parse_add(^p)
+        acc = "({op} {acc} {rhs})"
+    }
+    acc
+}
+
+parse_add: fn(p: ^PParser) -> String {
+    ^acc: parse_mul(^p)
+    loop !p.failed && peek(p).kind == .Op && (peek(p).text == "+" || peek(p).text == "-") {
+        op: bump(^p).text
+        rhs: parse_mul(^p)
+        acc = "({op} {acc} {rhs})"
+    }
+    acc
+}
+
+parse_mul: fn(p: ^PParser) -> String {
+    ^acc: parse_unary(^p)
+    loop !p.failed && peek(p).kind == .Op && (peek(p).text == "*" || peek(p).text == "/" || peek(p).text == "%") {
+        op: bump(^p).text
+        rhs: parse_unary(^p)
+        acc = "({op} {acc} {rhs})"
+    }
+    acc
+}
+
+parse_unary: fn(p: ^PParser) -> String {
+    if peek(p).kind == .Op && peek(p).text == "-" {
+        _: bump(^p)
+        inner: parse_unary(^p)
+        return "(neg {inner})"
+    }
+    parse_postfix(^p)
+}
+
+parse_args: fn(p: ^PParser) -> [String] {
+    _: bump(^p)
+    ^args: [String]{}
+    if peek(p).kind == .Close {
+        _: bump(^p)
+        return args
+    }
+    loop {
+        args.push(parse_or(^p))
+        if p.failed { return args }
+        if peek(p).kind == .Comma {
+            _: bump(^p)
+            skip
+        }
+        break
+    }
+    if peek(p).kind != .Close { p.failed = true } else { _: bump(^p) }
+    args
+}
+
+parse_postfix: fn(p: ^PParser) -> String {
+    ^acc: parse_primary(^p)
+    loop !p.failed && peek(p).kind == .Member {
+        m: bump(^p).text
+        if peek(p).kind == .Open {
+            args: parse_args(^p)
+            acc = "(call {acc}{m} {args.join(",")})"
+        } else {
+            acc = "(get {acc}{m})"
+        }
+    }
+    acc
+}
+
+parse_primary: fn(p: ^PParser) -> String {
+    t: peek(p)
+    if t.kind == {
+        .Member -> {
+            _: bump(^p)
+            if peek(p).kind == .Open {
+                args: parse_args(^p)
+                return "(call {t.text} {args.join(",")})"
+            }
+            t.text.copy()
+        }
+        .Ident -> {
+            _: bump(^p)
+            if peek(p).kind == .Open {
+                args: parse_args(^p)
+                return "(call {t.text} {args.join(",")})"
+            }
+            t.text.copy()
+        }
+        .Float | .Int | .Text -> {
+            _: bump(^p)
+            t.text.copy()
+        }
+        .Open -> {
+            _: bump(^p)
+            inner: parse_or(^p)
+            if peek(p).kind != .Close { p.failed = true } else { _: bump(^p) }
+            inner
+        }
+        .Op | .Close | .Comma | .End | .Bad -> {
+            p.failed = true
+            ""
+        }
+    }
+}
+
+parse_pred: fn(src: String) -> String? {
+    ^p: PParser{toks: tokenize(src), at: 0, failed: false}
+    expr: parse_or(^p)
+    if p.failed || peek(p).kind != .End { return None }
+    Val(expr)
+}
+
+corpus_lines: fn(raw: String) -> [String] {
+    ^lines: [String]{}
+    loop line in raw.split("\n") {
+        if line != "" { lines.push(line) }
+    }
+    lines
+}
+
+read_all: fn(lines: [String]) -> [String?] {
+    ^out: [String?]{}
+    loop line in lines { out.push(parse_pred(line)) }
+    out
+}
+
+len_sum: fn(rows: [String?]) -> Int {
+    ^sum: 0
+    loop row in rows {
+        if row == .Val(s) { sum += s.len() }
+    }
+    sum
+}
+
+mix: fn(hash: Int, s: String) -> Int {
+    ^h: hash
+    loop b in s.bytes() { h = (h * 31 + Int{b}) %% 4294967296 }
+    (h * 31 + 256) %% 4294967296
+}
+
+digest: fn(rows: [String?]) -> String {
+    ^refused: 0
+    ^hash: 7
+    loop row in rows {
+        s: row.copy() ?? {
+            refused += 1
+            hash = mix(hash, "refused")
+            skip
+        }
+        hash = mix(hash, s)
+    }
+    "preds {rows.len()} refused {refused} hash {hash}"
+}
+
+run: fn(args: Args) {
+    raw: files.read(args.corpus) !! panic("{args.corpus}: {err:Debug}")
+    lines: corpus_lines(raw)
+    first: read_all(lines)
+    per_pass: len_sum(first)
+    ^count: per_pass
+    loop _ in 1..<args.n {
+        count += len_sum(read_all(lines))
+    }
+    if count != per_pass * args.n { panic("a pass read another corpus") }
+    print(digest(first))
+}

@@ -1,0 +1,37 @@
+// A suspected livelock: task 2 holds Shared value 1 and spins on yield_now
+// past SCHEDULE_STEPS_MAX turns while task 3 waits for Shared value 1.
+use livelock_tasks: core.tasks
+
+LivelockCell: struct {
+    count: Int,
+}
+
+livelock_holder: fn(cell: Shared<LivelockCell>, ready: Sender<Int>, go: Receiver<Int>) -> Int Err! {
+    guard: cell.guard_edit()
+    ready.send(1)!
+    ^_: go.receive()!
+    loop _ in 0..<100500 {
+        livelock_tasks.yield_now()
+    }
+    guard.value.count += 1
+    1
+}
+
+livelock_waiter: fn(cell: Shared<LivelockCell>, started: Sender<Int>) -> Int Err! {
+    started.send(1)!
+    cell.count += 1
+    1
+}
+
+#Test("spinning yield reports suspected livelock", reruns: 5) {
+    cell: Shared{LivelockCell{count: 0}}
+    { sender: ready_tx, receiver: ready_rx }: channel<Int>()
+    { sender: go_tx, receiver: go_rx }: channel<Int>()
+    { sender: started_tx, receiver: started_rx }: channel<Int>()
+    holder: task livelock_holder(cell, ready_tx, go_rx)!
+    ^_: ready_rx.receive()!
+    waiter: task livelock_waiter(cell, started_tx)!
+    ^_: started_rx.receive()!
+    go_tx.send(1)!
+    assert_eq((holder.join() !! 0) + (waiter.join() !! 0), 2)
+}

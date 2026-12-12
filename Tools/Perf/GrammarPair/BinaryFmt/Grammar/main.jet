@@ -1,0 +1,122 @@
+// The grammar arm of the binary_fmt grammar pair (Tools/Perf/GrammarPair.jet):
+// core.encoding.binary's `FormatSpec` grammar from Core/Encoding/Binary.jet,
+// run N times over the corpus. Hand/main.jet runs the pre-cutover `parse_fmt`
+// byte scanner, and both print the exact same digest.
+use {
+    core.grammar.[Grammar]
+    files: core.files
+}
+
+#CLI
+Args: struct {
+    corpus: String,
+    n: Int,
+}
+
+Op: struct {
+    code: Int,
+    repeat: Int,
+}
+
+Spec: struct {
+    little: Bool,
+    size: Int,
+    count: Int,
+    ops: [Op],
+}
+
+// copy: Core/Encoding/Binary.jet `FormatSpec` and `parse_fmt`.
+FormatSpec: Grammar{
+        format_spec : endian=ENDIAN? items+=format_item* EOF ;
+        format_item : count=COUNT? code=CODE ;
+        ENDIAN      : [<>=!] ;
+        COUNT       : '0'* [1-9] [0-9]* ;
+        CODE        : [xcbBhHiIlLqQ] ;
+}
+
+width: fn(code: Int) -> Int? {
+    if code == {
+        120 | 99 | 98 | 66 -> Val(1)
+        104 | 72 -> Val(2)
+        105 | 73 | 108 | 76 -> Val(4)
+        113 | 81 -> Val(8)
+        else -> None
+    }
+}
+
+parse_fmt: fn(fmt: String) -> Spec? {
+    parsed: FormatSpec.parse(fmt) !! return None
+    little: if parsed.endian == .Val(prefix) { prefix == "<" || prefix == "=" } else { true }
+    ^ops: [Op]{}
+    ^size: 0
+    ^count: 0
+    loop item in parsed.items {
+        rep: if item.count == .Val(digits) {
+            Int.parse(digits) !! return None
+        } else {
+            1
+        }
+        code: Int{item.code.bytes()[0]}
+        w: width(code) ?? return None
+        ops.push(Op{code: code, repeat: rep})
+        size += w * rep
+        if code != 120 { count += rep }
+    }
+    Val(Spec{little: little, size: size, count: count, ops: ops})
+}
+
+corpus_lines: fn(raw: String) -> [String] {
+    ^lines: [String]{}
+    loop line in raw.split("\n") {
+        if line != "" { lines.push(line) }
+    }
+    lines
+}
+
+read_all: fn(lines: [String]) -> [Spec?] {
+    ^out: [Spec?]{}
+    loop line in lines { out.push(parse_fmt(line)) }
+    out
+}
+
+spec_sum: fn(rows: [Spec?]) -> Int {
+    ^sum: 0
+    loop row in rows {
+        if row == .Val(s) { sum += 1 + s.size + s.count + s.ops.len() }
+    }
+    sum
+}
+
+mix: fn(hash: Int, s: String) -> Int {
+    ^h: hash
+    loop b in s.bytes() { h = (h * 31 + Int{b}) %% 4294967296 }
+    (h * 31 + 256) %% 4294967296
+}
+
+digest: fn(rows: [Spec?]) -> String {
+    ^refused: 0
+    ^hash: 7
+    loop row in rows {
+        s: row.copy() ?? {
+            refused += 1
+            hash = mix(hash, "refused")
+            skip
+        }
+        hash = mix(hash, "{if s.little { "L" } else { "B" }}:{s.size}:{s.count}:{s.ops.len()}")
+        loop op in s.ops { hash = mix(hash, "{op.code}x{op.repeat}") }
+    }
+    "formats {rows.len()} refused {refused} hash {hash}"
+}
+
+run: fn(args: Args) {
+    raw: files.read(args.corpus) !! panic("{args.corpus}: {err:Debug}")
+    lines: corpus_lines(raw)
+    first: read_all(lines)
+    per_pass: spec_sum(first)
+    ^count: per_pass
+    loop _ in 1..<args.n {
+        count += spec_sum(read_all(lines))
+    }
+    if count != per_pass * args.n { panic("a pass read another corpus") }
+    print(digest(first))
+}

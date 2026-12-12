@@ -6,6 +6,7 @@ use {
         PolicyDeclaration,
         PolicyKey,
         PolicyScope,
+        PolicyValue,
         Span,
         lint_parse_policy_lints,
         policy_key_name,
@@ -71,7 +72,10 @@ pkg_parse_policy: fn(body: String, package_only_fields: Bool) -> [PolicyDeclarat
         if name == "trust" || name == "providers" {
             return Err(PackageParseError.RetiredAuthorityField{field: "policy.{name}", replacement: "authority.{name}"})
         }
-        if package_only_fields && (name == POLICY_FIELD_UNSAFE || name == POLICY_FIELD_EXPERT || name == POLICY_FIELD_DEPS || name == POLICY_FIELD_CLAIMS || name == POLICY_FIELD_MEMORY) {
+        if package_only_fields && (name == POLICY_FIELD_EXPERT || name == POLICY_FIELD_DEPS || name == POLICY_FIELD_CLAIMS || name == POLICY_FIELD_MEMORY) {
+            skip
+        }
+        if package_only_fields && name == POLICY_FIELD_UNSAFE && pkg_is_unsafe_path_value(raw) {
             skip
         }
         if policy_key_parse(name) == None {
@@ -159,9 +163,13 @@ pkg_parse_package_policy_surface: fn(body: String) -> PackagePolicySurface Packa
                 }
                 unsafe_seen = true
                 value: raw.trim()
-                if value.copy() == ".Deny" { surface.unsafe_paths = Val([String]{}) } else {
-                    list: pkg_strip_wrapped(value.copy(), ".Paths(", ")") ?? return Err(pkg_bad_policy("`policy.unsafe` must be `.Deny` or `.Paths([\"src/audited\"])`"))
-                    surface.unsafe_paths = Val(pkg_parse_policy_path_list(list, "policy.unsafe")!)
+                if {
+                    value.copy() == ".Deny" -> surface.unsafe_paths = Val([String]{})
+                    pkg_is_unsafe_mode_value(value.copy()) -> {}
+                    else -> {
+                        list: pkg_strip_wrapped(value.copy(), ".Paths(", ")") ?? return Err(pkg_bad_policy("`policy.unsafe` must be `.Forbid`, `.Default`, `.GateOnly`, `.Obligations`, `.Relaxed`, `.PerSite`, `.Deny`, or `.Paths([\"src/audited\"])`"))
+                        surface.unsafe_paths = Val(pkg_parse_policy_path_list(list, "policy.unsafe")!)
+                    }
                 }
             }
             POLICY_FIELD_MEMORY -> {
@@ -567,4 +575,39 @@ pkg_parse_organization_document: fn(text: String) -> PackageOrganizationDocument
         return Err(pkg_bad_mem("expected `policy: {{ … }}` or `authority: {{ deny: [...] }}`"))
     }
     Ok(document)
+}
+
+// Package-only path restriction spellings for `policy.unsafe`.
+pkg_is_unsafe_path_value: fn(raw: String) -> Bool {
+    value: raw.trim()
+    value.copy() == ".Deny" || value.starts_with(".Paths(")
+}
+
+// Package-level audited-gate obligation modes for `policy.unsafe`.
+pkg_is_unsafe_mode_value: fn(raw: String) -> Bool {
+    value: raw.trim()
+    if value == {
+        ".Forbid" | ".Default" | ".GateOnly" | ".Obligations" | ".Relaxed" | ".PerSite" -> true
+        else -> false
+    }
+}
+
+#Test("package policy.unsafe accepts obligation modes and path restrictions") {
+    spellings: [String]{".GateOnly", ".Relaxed", ".Obligations", ".PerSite", ".Forbid", ".Default"}
+    expected: [PolicyValue]{PolicyValue.GateOnly, PolicyValue.Relaxed, PolicyValue.Obligations, PolicyValue.PerSite, PolicyValue.Forbid, PolicyValue.Default}
+    loop (index, spelling) in spellings {
+        parsed: PackageFacts.parse("name: \"demo\"\nversion: \"0.1.0\"\npolicy: {{ unsafe: {spelling} }}\n", "package.jet") !! panic("mode {spelling} should parse")
+        assert_eq(parsed.policy.unsafe_paths, None)
+        assert_eq(parsed.policy.declarations.len(), 1)
+        assert_eq(parsed.policy.declarations[0].key, PolicyKey.Unsafe)
+        assert_eq(parsed.policy.declarations[0].value, expected[index])
+    }
+
+    denied: PackageFacts.parse("name: \"demo\"\nversion: \"0.1.0\"\npolicy: {{ unsafe: .Deny }}\n", "package.jet") !! panic(".Deny should parse")
+    assert_eq(denied.policy.unsafe_paths, Val([String]{}))
+    assert_eq(denied.policy.declarations.len(), 0)
+
+    scoped: PackageFacts.parse("name: \"demo\"\nversion: \"0.1.0\"\npolicy: {{ unsafe: .Paths([\"src/audited\"]) }}\n", "package.jet") !! panic(".Paths should parse")
+    assert_eq(scoped.policy.unsafe_paths, Val([String]{"src/audited"}))
+    assert_eq(scoped.policy.declarations.len(), 0)
 }

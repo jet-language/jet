@@ -365,24 +365,26 @@ policy_widens: fn(key: PolicyKey, outer: PolicyValue, inner: PolicyValue) -> Boo
 
 // Whether a gate widens, arm for arm (including its non-reflexive cases).
 policy_gate_widens: fn(outer: PolicyValue, inner: PolicyValue) -> Bool {
-    if outer == PolicyValue.Forbid && inner == PolicyValue.Allow { return true }
-    if inner == PolicyValue.Allow { return false }
-    if outer == PolicyValue.Forbid { return inner != PolicyValue.Forbid }
-    if outer == PolicyValue.Obligations {
-        return inner != PolicyValue.Obligations && inner != PolicyValue.Track
-    }
-    if outer == PolicyValue.PerSite && (inner == PolicyValue.Track || inner == PolicyValue.Skip || inner == PolicyValue.PerSite) {
-        return false
-    }
-    if outer == PolicyValue.Default || outer == PolicyValue.GateOnly || outer == PolicyValue.Relaxed {
-        if inner == {
-            .Track | .Obligations | .Default | .GateOnly | .Relaxed | .Skip -> return false
-            .Enabled | .Limit(_) | .Forbid | .PerSite | .Allow | .NoEager | .Only -> {}
+    if outer == {
+        .Forbid -> inner != PolicyValue.Forbid
+        .Obligations | .Track -> if inner == {
+            .Forbid | .Obligations | .Track -> false
+            .Enabled | .Limit(_) | .Default | .GateOnly | .Relaxed | .PerSite | .Skip | .Allow | .NoEager | .Only -> true
         }
+        .PerSite -> if inner == {
+            .Forbid | .Obligations | .PerSite | .Track | .Skip -> false
+            .Enabled | .Limit(_) | .Default | .GateOnly | .Relaxed | .Allow | .NoEager | .Only -> true
+        }
+        .Default | .GateOnly | .Skip | .Allow -> if inner == {
+            .Forbid | .Obligations | .PerSite | .Track | .Default | .GateOnly | .Skip | .Allow -> false
+            .Enabled | .Limit(_) | .Relaxed | .NoEager | .Only -> true
+        }
+        .Relaxed -> if inner == {
+            .Forbid | .Obligations | .PerSite | .Track | .Default | .GateOnly | .Skip | .Relaxed | .Allow -> false
+            .Enabled | .Limit(_) | .NoEager | .Only -> true
+        }
+        .Enabled | .Limit(_) | .NoEager | .Only -> true
     }
-    if outer == PolicyValue.Track && inner == PolicyValue.Track { return false }
-    if outer == PolicyValue.Skip && inner == PolicyValue.Skip { return false }
-    true
 }
 
 // The refusal is returned as a `String`.
@@ -443,4 +445,43 @@ policy_parse_value: fn(key: PolicyKey, raw: String) -> PolicyValue PolicyValueEr
         .Val(_) | .None | .Err(_) -> false
     }
     assert(widened, "Forbid -> Allow must be rejected as widening")
+}
+
+#Test("unsafe gate widening and tightening order") {
+    assert(policy_gate_widens(PolicyValue.GateOnly, PolicyValue.Relaxed), "GateOnly -> Relaxed widens")
+    assert(policy_gate_widens(PolicyValue.Default, PolicyValue.Relaxed), "Default -> Relaxed widens")
+    assert(policy_gate_widens(PolicyValue.Obligations, PolicyValue.Allow), "Obligations -> Allow widens")
+    assert(policy_gate_widens(PolicyValue.Obligations, PolicyValue.GateOnly), "Obligations -> GateOnly widens")
+    assert(policy_gate_widens(PolicyValue.Obligations, PolicyValue.Relaxed), "Obligations -> Relaxed widens")
+    assert(policy_gate_widens(PolicyValue.Obligations, PolicyValue.Skip), "Obligations -> Skip widens")
+    assert(policy_gate_widens(PolicyValue.PerSite, PolicyValue.GateOnly), "PerSite -> GateOnly widens")
+    assert(policy_gate_widens(PolicyValue.PerSite, PolicyValue.Relaxed), "PerSite -> Relaxed widens")
+    assert(policy_gate_widens(PolicyValue.PerSite, PolicyValue.Allow), "PerSite -> Allow widens")
+    assert(policy_gate_widens(PolicyValue.Forbid, PolicyValue.Allow), "Forbid -> Allow widens")
+
+    assert(!policy_gate_widens(PolicyValue.Obligations, PolicyValue.Forbid), "Obligations -> Forbid tightens")
+    assert(!policy_gate_widens(PolicyValue.GateOnly, PolicyValue.Forbid), "GateOnly -> Forbid tightens")
+    assert(!policy_gate_widens(PolicyValue.Default, PolicyValue.Forbid), "Default -> Forbid tightens")
+    assert(!policy_gate_widens(PolicyValue.PerSite, PolicyValue.Forbid), "PerSite -> Forbid tightens")
+    assert(!policy_gate_widens(PolicyValue.Relaxed, PolicyValue.Forbid), "Relaxed -> Forbid tightens")
+    assert(!policy_gate_widens(PolicyValue.Relaxed, PolicyValue.GateOnly), "Relaxed -> GateOnly tightens")
+    assert(!policy_gate_widens(PolicyValue.GateOnly, PolicyValue.PerSite), "GateOnly -> PerSite tightens")
+    assert(!policy_gate_widens(PolicyValue.GateOnly, PolicyValue.Obligations), "GateOnly -> Obligations tightens")
+    assert(!policy_gate_widens(PolicyValue.GateOnly, PolicyValue.Allow), "GateOnly allows invocation gate")
+    assert(!policy_gate_widens(PolicyValue.PerSite, PolicyValue.Track), "PerSite allows Track")
+    assert(!policy_gate_widens(PolicyValue.PerSite, PolicyValue.Skip), "PerSite allows Skip")
+
+    org_obligations: PolicyDeclaration{key: PolicyKey.Unsafe, value: PolicyValue.Obligations, scope: PolicyScope.Organization, span: Span{start: 0, end: 1}, target: None, source: "org.jet"}
+    pkg_forbid: PolicyDeclaration{key: PolicyKey.Unsafe, value: PolicyValue.Forbid, scope: PolicyScope.Package, span: Span{start: 0, end: 1}, target: None, source: "package.jet"}
+    tightened: policy_resolve(PolicyKey.Unsafe, [PolicyDeclaration]{org_obligations, pkg_forbid}) !! panic("Obligations -> Forbid should tighten")
+    resolved: tightened ?? panic("expected effective unsafe policy")
+    assert_eq(resolved.value, PolicyValue.Forbid)
+
+    org_gate: PolicyDeclaration{key: PolicyKey.Unsafe, value: PolicyValue.GateOnly, scope: PolicyScope.Organization, span: Span{start: 0, end: 1}, target: None, source: "org.jet"}
+    pkg_relaxed: PolicyDeclaration{key: PolicyKey.Unsafe, value: PolicyValue.Relaxed, scope: PolicyScope.Package, span: Span{start: 0, end: 1}, target: None, source: "package.jet"}
+    relaxed_widened: if policy_resolve(PolicyKey.Unsafe, [PolicyDeclaration]{org_gate, pkg_relaxed}) == {
+        .Err(.Widening(PolicyKey.Unsafe, PolicyValue.GateOnly, PolicyValue.Relaxed, _, _)) -> true
+        .Val(_) | .None | .Err(_) -> false
+    }
+    assert(relaxed_widened, "GateOnly -> Relaxed must fail as widening")
 }

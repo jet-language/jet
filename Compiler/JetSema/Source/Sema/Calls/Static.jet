@@ -2150,7 +2150,22 @@ sema_call_static_selected: fn(type_delta: ^[InternerDelta], tables: ASTTables, t
             }
         }
     }
-    selected: sema_call_resolve_direct_candidates(program.registration_graph.interner, type_delta, program.registration_graph.interner.names, tables, check.tables_own, "{type_name_value}.{method}", args, direct_targets, span, ^check.diagnostics) ?? return SemaMethodSpecialCheck{handled: true, value: None}
+    ^selected: sema_call_resolve_direct_candidates(program.registration_graph.interner, type_delta, program.registration_graph.interner.names, tables, check.tables_own, "{type_name_value}.{method}", args, direct_targets, span, ^check.diagnostics) ?? return SemaMethodSpecialCheck{handled: true, value: None}
+    if targets.len() > 1 {
+        if sema_call_positional_bool_labeled_args(program.registration_graph.interner, type_delta, program.registration_graph.interner.names, ^check.context, tables, check.tables_own, "{type_name_value}.{method}", selected.signature, 0, args, span) == .Val(labeled_args) {
+            ^labeled_matches: 0
+            ^same_selected: false
+            loop candidate in targets {
+                if sema_call_direct_shape_matches_in(program.registration_graph.interner, type_delta, program.registration_graph.interner.names, ^check.context, tables, check.tables_own, candidate.target, "{type_name_value}.{method}", labeled_args, span) {
+                    labeled_matches += 1
+                    if candidate.target.symbol.id == selected.symbol.id { same_selected = true }
+                }
+            }
+            if labeled_matches != 1 || !same_selected {
+                selected.suppress_positional_bool_lint = true
+            }
+        }
+    }
     ^target: targets[0].copy()
     loop candidate in targets {
         if candidate.target.symbol.id == selected.symbol.id {
@@ -2159,7 +2174,11 @@ sema_call_static_selected: fn(type_delta: ^[InternerDelta], tables: ASTTables, t
         }
     }
     ^probe_args: args
-    binding: sema_call_bind_direct(program.registration_graph.interner, type_delta, program.registration_graph.interner.names, ^check.context, tables, check.tables_own, "{type_name_value}.{method}", selected.signature, ^probe_args, span, ^check.diagnostics) ?? return SemaMethodSpecialCheck{handled: true, value: None}
+    was_suppressed: check.context.suppress_positional_bool_lint
+    check.context.suppress_positional_bool_lint = true
+    binding_opt: sema_call_bind_direct(program.registration_graph.interner, type_delta, program.registration_graph.interner.names, ^check.context, tables, check.tables_own, "{type_name_value}.{method}", selected.signature, ^probe_args, span, ^check.diagnostics)
+    check.context.suppress_positional_bool_lint = was_suppressed
+    binding: binding_opt ?? return SemaMethodSpecialCheck{handled: true, value: None}
     // Snapshot: a lone program's defaults are its own declarations'.
     defaults: if program.registration_graph.mode == .Snapshot { sema_call_static_local_defaults(tables, target, binding, program, environment, check) ?? return SemaMethodSpecialCheck{handled: true, value: None} } else { sema_call_registration_defaults(program.registration_graph, binding, ^check.tables_own) ?? return SemaMethodSpecialCheck{handled: true, value: None} }
     call: Call{name: sema_intern_name(program, ^check.context, "{type_name_value}.{method}"), name_span: span, type_args: [loop each_type in type_args { types_syntax(program.registration_graph.interner, type_delta, each_type) }], args: args.copy()}

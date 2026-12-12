@@ -1,0 +1,246 @@
+// Canonical syntax round-trip census: reads the live AST and written-form
+// denominators directly from compiler source, verifies the fmt, LSP and Canvas
+// coverage matrix for every AST variant, pins the canonical round-trip proof
+// surfaces, and tests the fail-closed gate for newly added syntax variants.
+use src_files: core.files
+
+SyntaxRoundtripFamilySpec: struct {
+    family: String,
+    enum_path: String,
+    enum_header: String,
+    fmt_path: String,
+    lsp_path: String,
+}
+
+SyntaxRoundtripFamilyForms: struct {
+    family: String,
+    forms: [String],
+    fmt_text: String,
+    lsp_text: String,
+}
+
+SRC_CANVAS_PARITY_PATH: "Compiler/JetCanvas/Source/Projection/Parity.jet"
+
+SRC_SPELLINGS_PATH: "Compiler/JetFoundation/Data/Syntax/Spellings.jet"
+
+SRC_SYNTAX_SURFACE_PATH: "Docs/Spec/Reference/syntax-surface.jet"
+
+SRC_FMT_STRUCTURE_PATH: "Compiler/JetParser/Source/Formatter/Structure.jet"
+
+SRC_FAMILY_SPECS: [SyntaxRoundtripFamilySpec]{
+    SyntaxRoundtripFamilySpec{
+        family: "item",
+        enum_path: "Compiler/JetFoundation/Source/AST/Items.jet",
+        enum_header: "Item: enum {{",
+        fmt_path: "Compiler/JetParser/Source/Formatter/Items.jet",
+        lsp_path: "Compiler/JetSemIndex/Source/SemIndex/Build.jet",
+    },
+    SyntaxRoundtripFamilySpec{
+        family: "stmt",
+        enum_path: "Compiler/JetFoundation/Source/AST/Nodes.jet",
+        enum_header: "ASTStmtKind: enum {{",
+        fmt_path: "Compiler/JetParser/Source/Formatter/Statements.jet",
+        lsp_path: "Compiler/JetSemIndex/Source/SemIndex/Build.jet",
+    },
+    SyntaxRoundtripFamilySpec{
+        family: "expr",
+        enum_path: "Compiler/JetFoundation/Source/AST/Nodes.jet",
+        enum_header: "ASTExprKind: enum {{",
+        fmt_path: "Compiler/JetParser/Source/Formatter/Expressions.jet",
+        lsp_path: "Compiler/JetSemIndex/Source/SemIndex/Build.jet",
+    },
+    SyntaxRoundtripFamilySpec{
+        family: "pattern",
+        enum_path: "Compiler/JetFoundation/Source/AST/Nodes.jet",
+        enum_header: "ASTPatternKind: enum {{",
+        fmt_path: "Compiler/JetParser/Source/Formatter/Expressions.jet",
+        lsp_path: "Compiler/JetSemIndex/Source/SemIndex/Build.jet",
+    },
+    SyntaxRoundtripFamilySpec{
+        family: "type",
+        enum_path: "Compiler/JetFoundation/Source/Types/Types.jet",
+        enum_header: "Type: enum {{",
+        fmt_path: "Compiler/JetParser/Source/Formatter/Expressions.jet",
+        lsp_path: "Compiler/JetSemIndex/Source/SemIndex/Symbols.jet",
+    },
+}
+
+src_is_ident_byte: fn(b: U8) -> Bool {
+    (b >= (U8{65}) && b <= (U8{90})) || (b >= (U8{97}) && b <= (U8{122})) || (b >= (U8{48}) && b <= (U8{57})) || b == (U8{95})
+}
+
+src_enum_variants: fn(text: String, header: String) -> [String] {
+    ^forms: [String]{}
+    ^inside: false
+    loop line in text.lines() {
+        if !inside {
+            if line == header { inside = true }
+            skip
+        }
+        if line.starts_with("}}") { break }
+        trimmed: line.trim()
+        if trimmed == "" || trimmed.starts_with("//") { skip }
+        ^end: 0
+        bytes: trimmed.bytes()
+        loop end < bytes.len() && src_is_ident_byte(bytes[end]) { end += 1 }
+        if end > 0 { forms.push(trimmed.slice(0, end).copy()) }
+    }
+    forms
+}
+
+src_lexical_ledger_count: fn(text: String) -> Int {
+    ^count: 0
+    ^inside: false
+    loop line in text.lines() {
+        if !inside {
+            if line == "LEXICAL_LEDGER: [LexicalEntry]{{" { inside = true }
+            skip
+        }
+        if line.starts_with("}}") { break }
+        trimmed: line.trim()
+        if trimmed.starts_with("{{spelling:") { count += 1 }
+    }
+    count
+}
+
+// True when `text` matches `.variant` followed by a non-identifier boundary
+// (so `.IntN` does not spuriously satisfy `.Int`).
+src_text_handles_variant: fn(text: String, variant: String) -> Bool {
+    needle: ".{variant}"
+    hay: text.bytes()
+    pat: needle.bytes()
+    if pat.len() == 0 || hay.len() < pat.len() { return false }
+    limit: hay.len() - pat.len()
+    ^i: 0
+    loop i <= limit {
+        ^matched: true
+        ^j: 0
+        loop j < pat.len() {
+            if hay[i + j] != pat[j] {
+                matched = false
+                break
+            }
+            j += 1
+        }
+        if matched {
+            after: i + pat.len()
+            if after == hay.len() || !src_is_ident_byte(hay[after]) { return true }
+        }
+        i += 1
+    }
+    false
+}
+
+src_coverage_matrix_problems: fn(families: [SyntaxRoundtripFamilyForms], canvas_table: String) -> [String] {
+    ^problems: [String]{}
+    loop entry in families {
+        loop form in entry.forms {
+            if !src_text_handles_variant(entry.fmt_text, form) {
+                problems.push("{entry.family}.{form} is missing fmt coverage")
+            }
+            if !src_text_handles_variant(entry.lsp_text, form) {
+                problems.push("{entry.family}.{form} is missing LSP coverage")
+            }
+            canvas_row: "family: \"{entry.family}\", form: \"{form}\""
+            if !canvas_table.contains(canvas_row) {
+                problems.push("{entry.family}.{form} is missing Canvas parity coverage")
+            }
+        }
+    }
+    problems
+}
+
+src_load_families: fn() -> [SyntaxRoundtripFamilyForms] {
+    ^loaded: [SyntaxRoundtripFamilyForms]{}
+    loop spec in SRC_FAMILY_SPECS {
+        enum_text: src_files.read(spec.enum_path) !! panic("read {spec.enum_path}: {err}")
+        forms: src_enum_variants(enum_text, spec.enum_header)
+        assert(forms.len() > 0, "{spec.enum_path} declared no `{spec.enum_header}` variants")
+        fmt_text: src_files.read(spec.fmt_path) !! panic("read {spec.fmt_path}: {err}")
+        lsp_text: src_files.read(spec.lsp_path) !! panic("read {spec.lsp_path}: {err}")
+        loaded.push(SyntaxRoundtripFamilyForms{family: spec.family.copy(), forms: forms, fmt_text: fmt_text, lsp_text: lsp_text})
+    }
+    loaded
+}
+
+#Test("syntax_roundtrip_census: full AST and written-form denominator is complete and unique") {
+    guards_enter_root()
+    families: src_load_families()
+    ^total_ast_forms: 0
+    loop entry in families {
+        ^seen: [String:Bool]{}
+        loop form in entry.forms {
+            assert(seen.get(form) == None, "duplicate AST form {entry.family}.{form}")
+            seen[form.copy()] = true
+        }
+        total_ast_forms += entry.forms.len()
+    }
+    assert(total_ast_forms >= 140, "expected full AST denominator >= 140 forms, got {total_ast_forms}")
+    spellings: src_files.read(SRC_SPELLINGS_PATH) !! panic("read {SRC_SPELLINGS_PATH}: {err}")
+    written_forms: src_lexical_ledger_count(spellings)
+    assert(written_forms >= 80, "expected written-form denominator >= 80 rows, got {written_forms}")
+}
+
+#Test("syntax_roundtrip_census: fmt, LSP and Canvas coverage matrix covers every AST variant") {
+    guards_enter_root()
+    families: src_load_families()
+    canvas_table: src_files.read(SRC_CANVAS_PARITY_PATH) !! panic("read {SRC_CANVAS_PARITY_PATH}: {err}")
+    problems: src_coverage_matrix_problems(families, canvas_table)
+    assert_eq(problems.join("\n"), "")
+}
+
+#Test("syntax_roundtrip_census: canonical syntax round-trip surface and formatter proofs stay present") {
+    guards_enter_root()
+    surface: src_files.read(SRC_SYNTAX_SURFACE_PATH) !! panic("read {SRC_SYNTAX_SURFACE_PATH}: {err}")
+    assert(surface.len() > 10000, "canonical syntax surface shrank unexpectedly")
+    assert(surface.contains("Stream<Int>"), "canonical syntax surface lost stream section")
+    assert(surface.contains("emit(i)"), "canonical syntax surface lost emit form")
+    structure: src_files.read(SRC_FMT_STRUCTURE_PATH) !! panic("read {SRC_FMT_STRUCTURE_PATH}: {err}")
+    assert(structure.contains("jfmt_structure"), "formatter structure guard missing jfmt_structure")
+    required_proofs: [String]{
+        "Compiler/JetParser/Tests/FormatKeepsMeaning.jet",
+        "Compiler/JetCLI/Tests/FmtLossless.jet",
+        "Tests/Cases/Fmt/fmt_canonical_signatures.case",
+        "Tests/Cases/Fmt/leading_comment_block_keeps_blank_line.case",
+    }
+    loop path in required_proofs {
+        text: src_files.read(path) !! panic("missing round-trip proof {path}: {err}")
+        assert(text.len() > 0, "empty round-trip proof {path}")
+    }
+    regressions: src_files.list_dir("Tests/Cases/FmtRoundTripRegressions") !! panic("list FmtRoundTripRegressions: {err}")
+    ^case_count: 0
+    loop entry in regressions {
+        if entry.name.ends_with(".case") { case_count += 1 }
+    }
+    assert(case_count >= 10, "expected >= 10 round-trip regression cases, got {case_count}")
+}
+
+#Test("syntax_roundtrip_census: fail-closed gate rejects a new syntax variant missing fmt, LSP or Canvas coverage") {
+    synthetic: [SyntaxRoundtripFamilyForms]{
+        SyntaxRoundtripFamilyForms{
+            family: "expr",
+            forms: [String]{"Int", "SyntheticForm"},
+            fmt_text: "if kind == {{ .IntN -> {{}} }}",
+            lsp_text: "if kind == {{ .Int -> {{}} }}",
+        },
+        SyntaxRoundtripFamilyForms{
+            family: "stmt",
+            forms: [String]{"Return", "SyntheticStmt"},
+            fmt_text: "if kind == {{ .Return -> {{}} .SyntheticStmt -> {{}} }}",
+            lsp_text: "if kind == {{ .Return -> {{}} }}",
+        },
+    }
+    canvas_table: "CanvasParityRow{{family: \"expr\", form: \"Int\"}}\nCanvasParityRow{{family: \"stmt\", form: \"Return\"}}\n"
+    problems: src_coverage_matrix_problems(synthetic, canvas_table)
+    assert_eq(
+        problems.join("\n"),
+        [String]{
+            "expr.Int is missing fmt coverage",
+            "expr.SyntheticForm is missing fmt coverage",
+            "expr.SyntheticForm is missing LSP coverage",
+            "expr.SyntheticForm is missing Canvas parity coverage",
+            "stmt.SyntheticStmt is missing LSP coverage",
+            "stmt.SyntheticStmt is missing Canvas parity coverage",
+        }.join("\n"),
+    )
+}

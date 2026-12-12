@@ -1724,8 +1724,43 @@ jfmt_table_arms_close: fn(f: ^JetFmt, arms: JetFmtTableArms) {
 }
 
 // S69 did the author break the line before this chain step's `.`?
+// Ignore newlines inside nested delimiter groups belonging to the receiver
+// (such as a multiline call `foo(\n    arg,\n).bar()`, whose AST span ends at
+// `foo`), checking only top-level gaps between `from` and `to`.
 jfmt_chain_break_between: fn(f: JetFmt, from: Int, to: Int) -> Bool {
-    from <= to && jfmt_src_valid(f, from, to) && jfmt_bytes_have_newline(f.src_bytes, from, to)
+    if from > to || !jfmt_src_valid(f, from, to) { return false }
+    if !jfmt_bytes_have_newline(f.src_bytes, from, to) { return false }
+    ^parens: 0
+    ^brackets: 0
+    ^braces: 0
+    ^angles: 0
+    ^cursor: from
+    loop index in jfmt_first_token_at(f, from)..<f.source_toks.len() {
+        token: f.source_toks[index]
+        if token.span.start >= to { break }
+        depth: parens + brackets + braces + angles
+        if depth == 0 && jfmt_bytes_have_newline(f.src_bytes, cursor, token.span.start) {
+            return true
+        }
+        kind: token.kind
+        in_group: parens > 0 || brackets > 0 || braces > 0
+        if {
+            kind == TOKEN_LPAREN -> parens += 1
+            kind == TOKEN_RPAREN -> parens = jfmt_saturating_sub(parens, 1)
+            kind == TOKEN_LBRACKET -> brackets += 1
+            kind == TOKEN_RBRACKET -> brackets = jfmt_saturating_sub(brackets, 1)
+            kind == TOKEN_LBRACE -> braces += 1
+            kind == TOKEN_RBRACE -> braces = jfmt_saturating_sub(braces, 1)
+            !in_group && kind == TOKEN_LT -> angles += 1
+            !in_group && kind == TOKEN_GT -> angles = jfmt_saturating_sub(angles, 1)
+            !in_group && kind == TOKEN_SHR -> angles = jfmt_saturating_sub(angles, 2)
+            else -> {}
+        }
+        if !jfmt_is_comment_kind(kind) && parens + brackets + braces + angles == 0 {
+            cursor = token.span.end
+        }
+    }
+    parens + brackets + braces + angles == 0 && jfmt_bytes_have_newline(f.src_bytes, cursor, to)
 }
 
 jfmt_saturating_sub: fn(value: Int, amount: Int) -> Int {

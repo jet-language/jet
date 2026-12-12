@@ -160,7 +160,7 @@ run: fn() {
         "native-edit" -> native_edit()
         "native-history" -> native_history()
         "native-markers" -> native_markers()
-        "native-revisions" | "native-recoverable" | "native-bounded" | "native-converge" | "native-projection" -> native_copy(mode)
+        "native-revisions" | "native-recoverable" | "native-bounded" | "native-converge" | "native-projection" | "native-trait-impl" -> native_copy(mode)
         "native-protocol" -> native_protocol()
         "native-debug-panels" -> native_debug_panels()
         "native-debug-replay" -> native_debug_replay(rest)
@@ -172,7 +172,7 @@ run: fn() {
 }
 
 usage: fn(message: String) -> Never {
-    process.fail(2, "{message}\nusage: Run.jet scenario --scenario N [--browser B] [--out-dir D] [--seed S] [--source P [--record R] | --port P [--session S]]\n       Run.jet native-lifecycle | native-serve | native-edit | native-history | native-markers | native-revisions | native-recoverable | native-bounded | native-converge | native-projection | native-protocol | native-debug-panels | native-debug-replay [--replay-source P] [--dump-source P] | native-preview [--source P] | driver-lifecycle [COUNT] | gecko-lifecycle")
+    process.fail(2, "{message}\nusage: Run.jet scenario --scenario N [--browser B] [--out-dir D] [--seed S] [--source P [--record R] | --port P [--session S]]\n       Run.jet native-lifecycle | native-serve | native-edit | native-history | native-markers | native-revisions | native-recoverable | native-bounded | native-converge | native-projection | native-trait-impl | native-protocol | native-debug-panels | native-debug-replay [--replay-source P] [--dump-source P] | native-preview [--source P] | driver-lifecycle [COUNT] | gecko-lifecycle")
 }
 
 fail: fn(message: String) -> Never { process.fail(1, "FAIL {message}") }
@@ -691,7 +691,7 @@ native_copy: fn(mode: String) {
     scratch: files.temp_dir("canvas-{mode}") !! fail("cannot make a scratch folder: {err:Debug}")
     entry: "{scratch.path}/main.jet"
     files.write(entry, original) !! fail("cannot write {entry}: {err:Debug}")
-    server: process.cmd([String]{jet, "dev", entry.copy(), "--canvas"})
+    server: process.cmd([String]{jet, "dev", entry.copy(), "--canvas"}).cwd(scratch.path)
         .env("JET_CANVAS_BROWSER", "/definitely/missing/canvas-browser")
         .stdout(.Capture).stderr(.Capture).spawn() !! fail("cannot start jet dev: {err:Debug}")
     ^canvas_url: ""
@@ -727,6 +727,7 @@ native_copy_probe: fn(mode: String, canvas_url: String, entry: String, original:
         "native-recoverable" -> Ok(recoverable_edits(canvas_url, entry, original)!)
         "native-bounded" -> Ok(bounded_and_stale(canvas_url, entry, original)!)
         "native-projection" -> Ok(projected_forms(canvas_url)!)
+        "native-trait-impl" -> Ok(projected_trait_impl(canvas_url, entry, original)!)
         else -> Ok(converging_clients(canvas_url, entry, original)!)
     }
 }
@@ -762,8 +763,70 @@ projected_forms: fn(canvas_url: String) -> String Failure! {
         }
         lines.push("diagnostic {text(at(diagnostic, "code"))} {text(at(diagnostic, "severity"))} {text(at(diagnostic, "form"))}: {text(at(diagnostic, "why"))}")
     }
+    projected_task_palette(^lines, first)
     loop line in lines { print(line) }
     Ok("projects every form of the entry the same on every read, with a source span on every node and pin")
+}
+
+// The insertable core.tasks actions the graph document's node catalog offers
+// in the palette.
+projected_task_palette: fn(lines: ^[String], doc: Dyn) {
+    loop descriptor in items(at(doc, "node_descriptors")) {
+        if text(at(descriptor, "palette.category")) != "Tasks" { skip }
+        if !truthy(at(descriptor, "palette.insertable")) { skip }
+        lines.push("palette task {text(at(descriptor, "id"))} tx={text(at(descriptor, "transaction"))} visible={truthy(at(descriptor, "palette.visible"))} insertable={truthy(at(descriptor, "palette.insertable"))}")
+    }
+}
+
+// Trait/impl projection and authoring: shows initial views, verifies an
+// incomplete impl is refused with the real Jet compiler error, then runs
+// create_trait_impl to write member stubs and re-projects the updated views.
+projected_trait_impl: fn(canvas_url: String, entry: String, original: String) -> String Failure! {
+    projected_forms(canvas_url)!
+    token: url_param(canvas_url, "session")
+    start: canvas_revision(canvas_url, token)!
+    transaction_url: dev_url(canvas_url, "/canvas/transaction")
+    incomplete: "{original.trim_end()}\n\nimpl Circle.Shape {{\n    area: fn(self) -> Int {{ self.radius }}\n}}\n"
+    missing: canvas_post(transaction_url, token, edit_request("replace_source", start.copy(), Val(incomplete), client: "native-trait-impl"))!
+    if missing.status != 409 || text(at(missing.tree, "canvas.kind")) != "diagnostic" {
+        return Err(fail_with("an impl missing a trait member must be refused with diagnostics: HTTP {missing.status} {short_text(missing.body, 600)}"))
+    }
+    diags: items(at(missing.tree, "canvas.diagnostics"))
+    if diags.len() == 0 {
+        return Err(fail_with("missing-member refusal must include Jet diagnostics: {short_text(missing.body, 600)}"))
+    }
+    if (files.read(entry) !! "") != original {
+        return Err(fail_with("missing-member refusal must leave the file on disk unchanged"))
+    }
+    rendered_lines: text(at(missing.tree, "canvas.message")).lines()
+    headline: if rendered_lines.len() > 0 { rendered_lines[0].trim().copy() } else { "" }
+    print("missing member refused: HTTP {missing.status} kind={text(at(missing.tree, "canvas.kind"))} error={headline}")
+    create_req: js(obj([{key: String, value: Dyn}]{
+        {key: "schema_version", value: Dyn.Int(1)},
+        {key: "op", value: Dyn.Text("create_trait_impl")},
+        {key: "revision", value: Dyn.Text(start.copy())},
+        {key: "client_id", value: Dyn.Text("native-trait-impl")},
+        {key: "type_name", value: Dyn.Text("Circle")},
+        {key: "trait_name", value: Dyn.Text("Shape")},
+    }))
+    created: canvas_post(transaction_url, token, create_req)!
+    if created.status != 200 || !truthy(at(created.tree, "canvas.changed")) {
+        return Err(fail_with("create_trait_impl must succeed: HTTP {created.status} kind={text(at(created.tree, "canvas.kind"))} message={text(at(created.tree, "canvas.message"))}"))
+    }
+    after_rev: text(at(created.tree, "canvas.revision"))
+    written: files.read(entry) !! ""
+    if after_rev == "" || after_rev == start || written != text(at(created.tree, "canvas.source_text")) {
+        return Err(fail_with("create_trait_impl must advance revision and write source: {short_text(created.body, 600)}"))
+    }
+    has_impl: written.contains("impl Circle.Shape")
+    has_area: written.contains("area: fn(self) -> Int")
+    has_name: written.contains("name: fn(self) -> String")
+    print("create_trait_impl Circle.Shape: HTTP 200 changed=true has_impl={has_impl} has_area_stub={has_area} has_name_stub={has_name}")
+    updated: projection_document(canvas_url, token)!
+    ^after_lines: [String]{}
+    loop view in items(at(updated, "declarations")) { projected_view(^after_lines, view)! }
+    loop line in after_lines { print("after create_trait_impl {line}") }
+    Ok("projects trait views, writes member stubs via create_trait_impl, and surfaces real Jet errors for missing members")
 }
 
 projection_document: fn(canvas_url: String, token: String) -> Dyn Failure! {
@@ -1233,7 +1296,7 @@ served_source: fn(canvas_url: String, token: String) -> String Failure! {
     if reply.status != 200 {
         return Err(fail_with("the source route answered HTTP {reply.status}: {short_text(reply.body, 400)}"))
     }
-    Ok(reply.body)
+    Ok(reply.body.copy())
 }
 
 // The graph titles the Canvas serves now, and the source revision its
@@ -2188,7 +2251,7 @@ wait_status: fn(url: String) -> Dyn Failure! {
     loop alive(w) {
         if authorized_get(url) == {
             .Ok(tree) -> return Ok(tree)
-            .Err(problem) -> last = problem.message
+            .Err(problem) -> last = problem.message.copy()
         }
         sleep_ms(50)
     }

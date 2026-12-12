@@ -524,7 +524,7 @@ sema_stmt_subjectless_table_conditions_edit: fn(tables: ASTTables, conditions: [
     caller: sema_scope_caller_index(environment, graph) ?? return None
     raw: graph.modules[caller].source_bytes
     if head.start < 0 || head.end > raw.len() || head.end - head.start != 2 { return None }
-    table: sema_stmt_guard_body_text(raw, head.end, "") ?? return None
+    table: sema_stmt_guard_body_text(raw, head.end, "", false) ?? return None
     // A body that writes the subject at any depth keeps the table as written.
     if sema_stmt_text_writes_word(table.text, subject) { return None }
     ^text: "if {subject} =="
@@ -914,13 +914,13 @@ sema_stmt_same_subject_table_edit: fn(tables: ASTTables, statements: [StmtNode],
                 arms: switch_view.arms
                 ^heads: [String]{}
                 if !sema_stmt_category_heads(tables, check.tables_own, arms[0].cond, raw, ^heads) { return None }
-                body: sema_stmt_guard_body_text(raw, ast_over_expr_span(tables, check.tables_own, arms[0].cond).end, indent) ?? return None
+                body: sema_stmt_guard_body_text(raw, ast_over_expr_span(tables, check.tables_own, arms[0].cond).end, indent, arms[0].body.len() > 1) ?? return None
                 arm_body: sema_stmt_guard_arm_body(body.text, value_tail)
                 text = "{text}{indent}    {heads.join(" | ")} -> {arm_body}\n"
                 table_end = body.end
-                if switch_view.else_body != None {
+                if switch_view.else_body == .Val(else_statements) {
                     if index + 1 != end || tail_guard != None { return None }
-                    else_body_text: sema_stmt_guard_else_body_text(raw, body.end, indent) ?? return None
+                    else_body_text: sema_stmt_guard_else_body_text(raw, body.end, indent, else_statements.len() > 1) ?? return None
                     else_arm = else_body_text.text.copy()
                     table_end = else_body_text.end
                 }
@@ -974,10 +974,10 @@ sema_stmt_guard_if_expr_arm_edit: fn(tables: ASTTables, own: ASTTables, if_expr:
     if_view: ast_over_expr_if(tables, own, if_expr)
     ^heads: [String]{}
     if !sema_stmt_category_heads(tables, own, if_view.cond, raw, ^heads) { return false }
-    body: sema_stmt_guard_body_text(raw, ast_over_expr_span(tables, own, if_view.cond).end, indent) ?? return false
+    body: sema_stmt_guard_body_text(raw, ast_over_expr_span(tables, own, if_view.cond).end, indent, if_view.then_body.len() > 1) ?? return false
     then_arm: sema_stmt_guard_arm_body(body.text, if_view.then_body.len() > 0)
     text = "{text}{indent}    {heads.join(" | ")} -> {then_arm}\n"
-    else_body_text: sema_stmt_guard_else_body_text(raw, body.end, indent) ?? return false
+    else_body_text: sema_stmt_guard_else_body_text(raw, body.end, indent, if_view.else_body.len() > 1) ?? return false
     else_arm = sema_stmt_guard_arm_body(else_body_text.text, if_view.else_body.len() > 0)
     table_end = else_body_text.end
     true
@@ -985,7 +985,7 @@ sema_stmt_guard_if_expr_arm_edit: fn(tables: ASTTables, own: ASTTables, if_expr:
 
 // The braced `else { … }` body following a guard's closing `}` at `from`,
 // formatted as an arm body.
-sema_stmt_guard_else_body_text: fn(raw: [U8], from: Int, indent: String) -> {text: String, end: Int}? {
+sema_stmt_guard_else_body_text: fn(raw: [U8], from: Int, indent: String, keep_braces: Bool) -> {text: String, end: Int}? {
     ^at: from
     loop at < raw.len() {
         if raw[at] == (U8{32}) || raw[at] == (U8{9}) || raw[at] == (U8{10}) || raw[at] == (U8{13}) {
@@ -1005,7 +1005,7 @@ sema_stmt_guard_else_body_text: fn(raw: [U8], from: Int, indent: String) -> {tex
         return None
     }
     if at + 4 < raw.len() && sema_stmt_identifier_byte(raw[at + 4]) { return None }
-    sema_stmt_guard_body_text(raw, at + 4, indent)
+    sema_stmt_guard_body_text(raw, at + 4, indent, keep_braces)
 }
 
 // Whether a guard body of the run writes `subject` at any depth
@@ -1019,10 +1019,10 @@ sema_stmt_guard_run_writes_subject: fn(tables: ASTTables, statements: [StmtNode]
             .Switch -> {
                 switch_view: ast_over_stmt_switch(tables, check.tables_own, statements[index])
                 arms: switch_view.arms
-                body: sema_stmt_guard_body_text(raw, ast_over_expr_span(tables, check.tables_own, arms[0].cond).end, "") ?? skip
+                body: sema_stmt_guard_body_text(raw, ast_over_expr_span(tables, check.tables_own, arms[0].cond).end, "", false) ?? skip
                 if sema_stmt_text_writes_word(body.text, subject) { return true }
                 if switch_view.else_body != None {
-                    if sema_stmt_guard_else_body_text(raw, body.end, "") == .Val(else_text) && sema_stmt_text_writes_word(else_text.text, subject) {
+                    if sema_stmt_guard_else_body_text(raw, body.end, "", false) == .Val(else_text) && sema_stmt_text_writes_word(else_text.text, subject) {
                         return true
                     }
                 }
@@ -1043,9 +1043,9 @@ sema_stmt_guard_run_writes_subject: fn(tables: ASTTables, statements: [StmtNode]
 sema_stmt_if_expr_writes_subject: fn(tables: ASTTables, own: ASTTables, expr: ExprNode, raw: [U8], subject: String) -> Bool {
     if ast_over_expr_kind(tables, own, expr) != .If { return false }
     if_view: ast_over_expr_if(tables, own, expr)
-    body: sema_stmt_guard_body_text(raw, ast_over_expr_span(tables, own, if_view.cond).end, "") ?? return false
+    body: sema_stmt_guard_body_text(raw, ast_over_expr_span(tables, own, if_view.cond).end, "", false) ?? return false
     if sema_stmt_text_writes_word(body.text, subject) { return true }
-    else_text: sema_stmt_guard_else_body_text(raw, body.end, "") ?? return false
+    else_text: sema_stmt_guard_else_body_text(raw, body.end, "", false) ?? return false
     sema_stmt_text_writes_word(else_text.text, subject)
 }
 
@@ -1110,11 +1110,12 @@ sema_stmt_category_heads: fn(tables: ASTTables, own: ASTTables, condition: ExprN
     }
 }
 
-// A guard's braced body after its condition, as an arm body: one line becomes
-// an arrow body, and a longer body stays braced one level deeper. The closing
+// A guard's braced body after its condition, as an arm body: one line with a
+// single statement becomes an arrow body, while a multi-statement line
+// (`keep_braces`) or a longer body stays braced one level deeper. The closing
 // brace is matched past comments and text (sema_stmt_source_close), so a
 // brace inside either never ends the body.
-sema_stmt_guard_body_text: fn(raw: [U8], from: Int, indent: String) -> {text: String, end: Int}? {
+sema_stmt_guard_body_text: fn(raw: [U8], from: Int, indent: String, keep_braces: Bool) -> {text: String, end: Int}? {
     ^at: from
     loop at < raw.len() && (raw[at] == (U8{32}) || raw[at] == (U8{9})) { at += 1 }
     if at >= raw.len() || raw[at] != (U8{123}) { return None }
@@ -1124,7 +1125,10 @@ sema_stmt_guard_body_text: fn(raw: [U8], from: Int, indent: String) -> {text: St
     inner: String.from_bytes(raw[at + 1..<close]) !! return None
     lines: [loop line in inner.split("\n") if line.trim().len() > 0 { line.trim_end() }]
     if lines.len() == 0 { return Val({text: "{{}}", end: close + 1}) }
-    if lines.len() == 1 { return Val({text: lines[0].trim(), end: close + 1}) }
+    if lines.len() == 1 {
+        trimmed: lines[0].trim()
+        return Val({text: if keep_braces { "{{ {trimmed} }}" } else { trimmed }, end: close + 1})
+    }
     ^text: "{{\n"
     loop line in lines { text = "{text}    {line}\n" }
     Val({text: "{text}{indent}    }}", end: close + 1})
@@ -1283,8 +1287,8 @@ sema_stmt_categorical_if_expr_subject: fn(ast_names: NameTable, tables: ASTTable
     if raw[span.start] != (U8{105}) || raw[span.start + 1] != (U8{102}) { return None }
     cond_span: ast_over_expr_span(tables, own, if_view.cond)
     if sema_expr_is_subjectless_table_head(raw, span, cond_span) { return None }
-    body: sema_stmt_guard_body_text(raw, cond_span.end, "") ?? return None
-    else_body: sema_stmt_guard_else_body_text(raw, body.end, "") ?? return None
+    body: sema_stmt_guard_body_text(raw, cond_span.end, "", false) ?? return None
+    else_body: sema_stmt_guard_else_body_text(raw, body.end, "", false) ?? return None
     if else_body.end > span.end { return None }
     Val(subject)
 }
@@ -1343,7 +1347,12 @@ sema_stmt_categorical_condition_subject: fn(ast_names: NameTable, tables: ASTTab
 
 sema_stmt_is_category_literal: fn(tables: ASTTables, own: ASTTables, expr: ExprNode) -> Bool {
     if ast_over_expr_kind(tables, own, expr) == {
-        .Str | .Int | .Char -> true
+        .Str -> {
+            str_view: ast_over_expr_str(tables, own, expr)
+            parts: str_view.parts
+            parts.len() == 1 && parts[0] == .Lit(_)
+        }
+        .Int | .Char -> true
         .StrMatchLit | .BinMatchLit | .Float | .Bool | .Unit | .ListLit | .MemberSpread | .Spread | .MapLit | .Index | .Slice | .Range | .Ident | .Call | .Unary | .Binary | .CompareChain | .UnitLit | .Deref | .RawOf | .Copy | .Place | .Field | .OptField | .MethodCall | .OptMethodCall | .StructLit | .TypedLit | .EnumLit | .Tainted | .Present | .Absent | .Todo | .NoElse | .PatternTest | .Ok | .Err | .Try | .OrFallback | .If | .TupleLit | .Lambda | .CallValue | .PtrFromAddr | .ComptimeName | .Paren | .Pipe | .TypeValue -> false
     }
 }

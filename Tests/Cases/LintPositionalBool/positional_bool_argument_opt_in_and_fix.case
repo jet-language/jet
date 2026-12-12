@@ -1,0 +1,73 @@
+# Claim: positional_bool_argument is off by default under `jet check` and plain `jet lint`.
+# Claim: `jet lint --rule positional_bool_argument` lists qualifying bare `Bool` literal calls and
+# skips variadic tails, ambiguous-if-labeled overloads, function-value calls, and `#Allow` targets.
+# Claim: `jet fix --rule positional_bool_argument` writes Safe argument labels (using public labels,
+# labeling following bare arguments, leaving skipped sites untouched), preserves behavior, and is
+# idempotent on a second pass.
+# Claim: under `policy.lints.deny: [positional_bool_argument]`, `jet check` fails with
+# `Jet.DeniedLint`, `jet fix --rule positional_bool_argument` repairs non-allowed sites pre-deny
+# while preserving `#Allow` targets, and `jet check` then passes.
+fixture: PositionalBoolArgumentOptInAndFix.fixture
+env: NO_COLOR=1
+
+# 1. Off by default: check and plain lint print nothing; run prints baseline output.
+step: jet check --verbose app/main.jet
+exit: 0
+stderr: !~ "PositionalBoolArgument" # opt-in lint stays quiet on default jet check
+stderr: ~ "has no problems" # verbose check confirms clean baseline
+step: jet lint app/main.jet
+exit: 0
+stdout+stderr: !~ "PositionalBoolArgument" # opt-in lint stays quiet on plain jet lint
+step before_app: jet run app/main.jet
+exit: 0
+stdout: = "443\ncache:off\n30\nv:a,b\ncli!:hi\n3\n5\n443\n7\n"
+
+# 2. Opt-in listing and Safe fix with candidate-preservation and #Allow.
+step: jet lint --rule positional_bool_argument app/main.jet
+exit: 0
+stderr: ~ "Jet.PositionalBoolArgument" # explicit --rule lists the opt-in lint
+stderr: ~ "secure" # names the first bare bool parameter
+stderr: ~ "enabled" # names the single bool parameter
+stderr: ~ "timeout" # names the trailing bool parameter
+stderr: ~ "urgent" # names the method bool parameter
+stderr: ~ "5 reports found" # exact count excludes variadic, ambiguous overload, fn value, and #Allow
+step: jet fix --rule positional_bool_argument app/main.jet
+exit: 0
+file: app/main.jet ~ "connect(\"db\", secure: true, retry: retry)" # labels bare bool and trailing positional args
+file: app/main.jet ~ "toggle(\"cache\", enabled: false)" # labels single bool arg
+file: app/main.jet ~ "wait_for(timeout: true)" # labels sole bool arg
+file: app/main.jet ~ "client.send(\"hi\", urgent: true)" # labels method bool arg
+file: app/main.jet ~ "SafeValue.from(flag: true).code" # labels unambiguous static constructor bool arg
+file: app/main.jet ~ "log_all(true, \"a\", \"b\")" # variadic tail stays bare
+file: app/main.jet ~ "FlagValue.from(true).code" # ambiguous-if-labeled overload stays bare
+file: app/main.jet ~ "connect(\"legacy\", true, false)" # #Allow target stays bare
+file: app/main.jet ~ "cb(true)" # function value call stays bare
+step: jet check app/main.jet
+exit: 0
+step after_app: jet run app/main.jet
+exit: 0
+stdout: == before_app
+step: jet fix --rule positional_bool_argument app/main.jet
+exit: 0
+stderr: ~ "no changes made" # second fix pass is idempotent
+step: jet lint --rule positional_bool_argument app/main.jet
+exit: 0
+stdout: ~ "has no reports" # zero reports remain after fix
+
+# 3. Package deny enforcement + pre-deny fix + #Allow precedence.
+step: jet check main.jet
+cwd: denied
+exit: nonzero
+stderr: ~ "Jet.DeniedLint" # package policy.lints.deny fails jet check
+step: jet fix --rule positional_bool_argument main.jet
+cwd: denied
+exit: 0
+file: denied/main.jet ~ "connect(\"db\", secure: true, retry: false)" # pre-deny fix labels non-allowed call
+file: denied/main.jet ~ "connect(\"legacy\", true, false)" # #Allow target stays bare under deny
+step: jet check main.jet
+cwd: denied
+exit: 0
+step: jet run main.jet
+cwd: denied
+exit: 0
+stdout: = "443\n443\n"

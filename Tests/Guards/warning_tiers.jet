@@ -1,0 +1,273 @@
+// Deterministic guard over the reporting tiers of every active lint row in
+// Compiler/Prelude/Diagnostics.jet.
+//
+// A compiler diagnostic with `severity: .Lint` and omitted `tier` (defaults to
+// `.Error`) prints as a default warning on `jet check`. Only the audited set
+// of compiler warnings and subcommand/tool advisories below may occupy that
+// slot; any new default warning fails this guard until audited and registered,
+// and removing or re-tiering one requires shrinking the table in the same
+// change. Opt-in rows (`tier: .OptIn`) are validated explicitly alongside
+// `.Tidy` and `.Report` rows.
+
+WtRow: struct {
+    name: String,
+    code: String,
+    severity: String,
+    tier: String,
+    lint_name: String,
+    has_what: Bool,
+    has_why: Bool,
+    has_fix: Bool,
+}
+
+// Audited compiler default warnings (`severity: .Lint`, `tier: .Error`):
+// liveness, cleanup, typestate, deprecation, defer, and policy warnings
+// accepted on ordinary `jet check`.
+WT_AUDITED_COMPILER_WARNINGS: [String]{
+    "L0102",
+    "L0103",
+    "L0104",
+    "L0105",
+    "L0106",
+    "L0107",
+    "L0152",
+    "L0153",
+    "L0208",
+    "L0304",
+    "L0308",
+    "L0309",
+    "L0507",
+    "L0533",
+    "L0534",
+    "L0537",
+    "L0542",
+    "L0601",
+    "L0619",
+    "L2001",
+    "L2421",
+    "L2511",
+    "L2512",
+    "L2513",
+    "L2901",
+    "L3102",
+    "L3103",
+    "L3405",
+    "E2818",
+    "E2934",
+}
+
+// Audited tool, package-manager, and flag-gated subcommand lints
+// (`jet check --style`, `jet lint --a11y`, `jet self doctor`, `jet import`,
+// `jet bridge`, `jet registry publish`, Jetpack). None prints on plain
+// `jet check`.
+WT_TOOL_SUBCOMMAND_LINTS: [String]{
+    "L0203",
+    "L0204",
+    "L0205",
+    "L0535",
+    "L0536",
+    "L2101",
+    "L2608",
+    "E2930",
+    "E2931",
+    "JT0101",
+}
+
+WT_VALID_TIERS: [String]{".Error", ".Tidy", ".Report", ".OptIn"}
+
+wt_quoted_field: fn(line: String, prefix: String) -> String? {
+    if !line.starts_with(prefix) || !line.ends_with("\",") { return None }
+    Val(dc_slice(line, prefix.count_bytes(), line.count_bytes() - 2))
+}
+
+wt_enum_field: fn(line: String, prefix: String) -> String? {
+    if !line.starts_with(prefix) || !line.ends_with(",") { return None }
+    Val(dc_slice(line, prefix.count_bytes(), line.count_bytes() - 1).trim().copy())
+}
+
+wt_parse_rows: fn(source: String) -> [WtRow] {
+    ^rows: [WtRow]{}
+    ^name: ""
+    ^code: ""
+    ^severity: ".Error"
+    ^tier: ".Error"
+    ^lint_name: ""
+    ^has_what: false
+    ^has_why: false
+    ^has_fix: false
+    ^open: false
+    loop line in source.split("\n") {
+        if {
+            !line.starts_with(" ") && line.ends_with(": struct {{") -> {
+                name = "Jet.{dc_slice(line, 0, line.count_bytes() - 10)}"
+            }
+            line == "    impl Diagnostic {{" -> {
+                code = ""
+                severity = ".Error"
+                tier = ".Error"
+                lint_name = ""
+                has_what = false
+                has_why = false
+                has_fix = false
+                open = true
+            }
+            open -> {
+                if {
+                    wt_quoted_field(line, "        code: \"") == .Val(found) -> { code = found }
+                    wt_enum_field(line, "        severity: ") == .Val(found) -> { severity = found }
+                    wt_enum_field(line, "        tier: ") == .Val(found) -> { tier = found }
+                    wt_quoted_field(line, "        lint_name: \"") == .Val(found) -> { lint_name = found }
+                    line.starts_with("        what: fn(") -> { has_what = true }
+                    line.starts_with("        why: fn(") -> { has_why = true }
+                    line.starts_with("        fix: fn(") -> { has_fix = true }
+                    line == "    }}" -> {
+                        rows.push(WtRow{
+                            name: name.copy(),
+                            code: code.copy(),
+                            severity: severity.copy(),
+                            tier: tier.copy(),
+                            lint_name: lint_name.copy(),
+                            has_what: has_what,
+                            has_why: has_why,
+                            has_fix: has_fix,
+                        })
+                        open = false
+                    }
+                    else -> {}
+                }
+            }
+            else -> {}
+        }
+    }
+    rows
+}
+
+wt_is_allowed_default_warning: fn(code: String) -> Bool {
+    dc_has(WT_AUDITED_COMPILER_WARNINGS, code) || dc_has(WT_TOOL_SUBCOMMAND_LINTS, code)
+}
+
+wt_default_warning_violations: fn(rows: [WtRow]) -> [String] {
+    ^violations: [String]{}
+    ^seen_default_warnings: [String]{}
+    loop row in rows {
+        if row.severity == ".Lint" && row.tier == ".Error" {
+            seen_default_warnings.push(row.code.copy())
+            if !wt_is_allowed_default_warning(row.code) {
+                violations.push("unratified default warning {row.code} ({row.name}, lint_name `{row.lint_name}`): set `tier: .Report`, `.OptIn`, or `.Tidy`, or audit and register its tier")
+            }
+        }
+    }
+    loop expected in WT_AUDITED_COMPILER_WARNINGS {
+        if !dc_has(seen_default_warnings, expected) {
+            violations.push("stale WT_AUDITED_COMPILER_WARNINGS entry `{expected}`: no longer an active default warning in Compiler/Prelude/Diagnostics.jet")
+        }
+    }
+    loop expected in WT_TOOL_SUBCOMMAND_LINTS {
+        if !dc_has(seen_default_warnings, expected) {
+            violations.push("stale WT_TOOL_SUBCOMMAND_LINTS entry `{expected}`: no longer an active default warning in Compiler/Prelude/Diagnostics.jet")
+        }
+    }
+    violations
+}
+
+wt_tier_contract_violations: fn(rows: [WtRow]) -> [String] {
+    ^violations: [String]{}
+    loop row in rows {
+        if !dc_has(WT_VALID_TIERS, row.tier) {
+            violations.push("{row.code} ({row.name}) has invalid tier `{row.tier}`")
+        }
+        if row.tier != ".Error" && row.severity != ".Lint" {
+            violations.push("{row.code} ({row.name}) sets tier `{row.tier}` without `severity: .Lint`")
+        }
+        if row.severity == ".Lint" {
+            if row.lint_name == "" {
+                violations.push("{row.code} ({row.name}) has `severity: .Lint` without a `lint_name`")
+            }
+            if !row.has_what || !row.has_why || !row.has_fix {
+                violations.push("{row.code} ({row.name}) is missing one of `what`/`why`/`fix`")
+            }
+        }
+        if row.tier == ".OptIn" && (row.severity != ".Lint" || row.lint_name == "") {
+            violations.push("opt-in row {row.code} ({row.name}) must set `severity: .Lint` and a non-empty `lint_name`")
+        }
+    }
+    violations
+}
+
+wt_row_by_code: fn(rows: [WtRow], code: String) -> WtRow? {
+    loop row in rows {
+        if row.code == code { return Val(row.copy()) }
+    }
+    None
+}
+
+#Test("warning_tiers_only_audited_default_warnings_exist") {
+    guards_enter_root()
+    rows: wt_parse_rows(dc_read("Compiler/Prelude/Diagnostics.jet"))
+    assert(rows.len() > 100, "the typed diagnostic rows must be readable")
+    assert_eq(wt_default_warning_violations(rows).join("\n"), "")
+
+    // HiddenCopyInLoop (L2511) keeps its ratified default warning tier.
+    l2511: wt_row_by_code(rows, "L2511") ?? panic("L2511 must remain registered")
+    assert(l2511.severity == ".Lint" && l2511.tier == ".Error", "L2511 must remain a default warning, found severity={l2511.severity} tier={l2511.tier}")
+
+    // Retired declaration-side positional-Bool lint L2401 must stay deleted.
+    assert(wt_row_by_code(rows, "L2401") == None, "L2401 must remain deleted")
+
+    // Ratified cleanup and debug-trace warnings keep their default warning tier.
+    loop code in ["L0103", "L0104", "L3405"] {
+        row: wt_row_by_code(rows, code) ?? panic("{code} must remain registered")
+        assert(row.severity == ".Lint" && row.tier == ".Error", "{code} must remain a default warning, found severity={row.severity} tier={row.tier}")
+    }
+
+    // Negative check: an unratified default warning must be caught.
+    ^seeded: [WtRow]{}
+    loop row in rows { seeded.push(row.copy()) }
+    seeded.push(WtRow{
+        name: "Jet.UnratifiedSample",
+        code: "L9999",
+        severity: ".Lint",
+        tier: ".Error",
+        lint_name: "unratified_sample",
+        has_what: true,
+        has_why: true,
+        has_fix: true,
+    })
+    seeded_violations: wt_default_warning_violations(seeded)
+    assert_eq(seeded_violations.len(), 1)
+    assert(seeded_violations[0].contains("L9999"), seeded_violations[0])
+}
+
+#Test("warning_tiers_every_lint_and_opt_in_row_has_complete_contract") {
+    guards_enter_root()
+    rows: wt_parse_rows(dc_read("Compiler/Prelude/Diagnostics.jet"))
+    assert_eq(wt_tier_contract_violations(rows).join("\n"), "")
+
+    // Opt-in rows are explicitly verified rather than skipped.
+    ^opt_in_codes: [String]{}
+    loop row in rows {
+        if row.tier == ".OptIn" {
+            assert(row.severity == ".Lint", "opt-in row {row.code} must be .Lint")
+            assert(row.lint_name != "", "opt-in row {row.code} must declare lint_name")
+            assert(row.has_what && row.has_why && row.has_fix, "opt-in row {row.code} must declare what/why/fix")
+            opt_in_codes.push(row.code.copy())
+        }
+    }
+    assert(dc_has(opt_in_codes, "L2404"), "L2404 (positional_bool_argument) must be checked on .OptIn")
+
+    // Negative check: a malformed .OptIn row without lint_name or .Lint severity must fail.
+    bad_opt_in: [WtRow]{
+        WtRow{
+            name: "Jet.BadOptIn",
+            code: "L9998",
+            severity: ".Error",
+            tier: ".OptIn",
+            lint_name: "",
+            has_what: true,
+            has_why: true,
+            has_fix: true,
+        },
+    }
+    bad_violations: wt_tier_contract_violations(bad_opt_in)
+    assert(bad_violations.len() >= 2, "malformed .OptIn row must produce contract violations")
+}

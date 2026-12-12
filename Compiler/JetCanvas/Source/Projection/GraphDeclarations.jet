@@ -5,7 +5,15 @@
 use {
     jet_driver.[JetDriverDocModule]
     jet_foundation.[ast_module_is_code, NameTable, ast_name_text, EnumDef, ImportDecl, Item, Span, StructDef, TestDef, TraitDef, TraitImplBlock, type_name]
+    jet_parser.[parse_source]
     jet_semindex.[SemIndex]
+}
+
+// One `#loop` item recovered from unexpanded source when template expansion
+// already replaced it in the checked item list.
+TemplateLoopHit: struct {
+    var_name: String,
+    span: Span,
 }
 
 // The node, pin and wire JSON of one declaration view as it is built.
@@ -38,7 +46,8 @@ module_aliases_of: fn(ast_names: NameTable, imports: [ImportDecl]) -> [String:St
 // The views, test graphs and Canvas errors of `items`, one module of `doc`;
 // `owner` is the dotted path of a nested module, "" at the top.
 collect_declarations: fn(index: SemIndex, doc: JetDriverDocModule, items: [Item], owner: String, span: Span, sink: ^GraphSink) {
-    sink.views.push(module_view_json(doc, items, owner, span))
+    expanded_loops: recovered_template_loops(doc, items, owner)
+    sink.views.push(module_view_json(doc, items, expanded_loops, owner, span))
     loop item in items {
         if item == {
             .Struct(s) -> sink.views.push(struct_view_json(doc, items, s))
@@ -56,6 +65,48 @@ collect_declarations: fn(index: SemIndex, doc: JetDriverDocModule, items: [Item]
             .Func(_) | .Distinct(_) | .TypeAlias(_) | .UnitFamily(_) | .Tag(_) | .EffectDecl(_) | .Impl(_) | .Const(_) | .MarkerDecl(_) | .FactDecl(_) -> {}
         }
     }
+    loop hit in expanded_loops {
+        sink.diagnostics.push(unsupported_form_json("TemplateLoop", "item template loop", hit.span))
+    }
+}
+
+// `#loop` items written in `doc.source` under `owner` that template expansion
+// already replaced before projection saw `items`.
+recovered_template_loops: fn(doc: JetDriverDocModule, items: [Item], owner: String) -> [TemplateLoopHit] {
+    ^hits: [TemplateLoopHit]{}
+    if !doc.source.contains("#loop ") { return hits }
+    ^present: [String]{}
+    loop item in items {
+        if item == .TemplateLoop(template) {
+            present.push("{template.span.start}:{template.span.end}")
+        }
+    }
+    parsed: parse_source(doc.source.bytes())
+    collect_raw_template_loops(parsed.names, parsed.program.items, "", owner, present, ^hits)
+    hits
+}
+
+collect_raw_template_loops: fn(ast_names: NameTable, items: [Item], current: String, target: String, present: [String], hits: ^[TemplateLoopHit]) {
+    loop item in items {
+        if item == {
+            .TemplateLoop(template) -> {
+                if current == target {
+                    key: "{template.span.start}:{template.span.end}"
+                    if !present.contains(key) {
+                        hits.push(TemplateLoopHit{var_name: ast_name_text(ast_names, template.var), span: template.span})
+                    }
+                }
+            }
+            .Module(m) -> {
+                if ast_module_is_code(m) && m.body == .Val(body) {
+                    mname: ast_name_text(ast_names, m.name)
+                    next_owner: if current == "" { mname } else { "{current}.{mname}" }
+                    collect_raw_template_loops(ast_names, body, next_owner, target, present, ^hits)
+                }
+            }
+            .Func(_) | .Struct(_) | .Enum(_) | .Distinct(_) | .TypeAlias(_) | .UnitFamily(_) | .Trait(_) | .Tag(_) | .EffectDecl(_) | .Impl(_) | .Const(_) | .Test(_) | .ExternRust(_) | .MarkerDecl(_) | .FactDecl(_) -> {}
+        }
+    }
 }
 
 // The Canvas error of a form the parity table marks unsupported: what Canvas
@@ -65,7 +116,7 @@ unsupported_form_json: fn(form: String, label: String, span: Span) -> String {
     "{{\"code\":\"canvas.unsupported_form\",\"severity\":\"error\",\"form\":{json_str("item.{form}")},\"what\":{json_str("Canvas does not draw this {label}")},\"why\":{json_str(reason)},\"fix\":\"edit it in Code view; Canvas keeps its source as written\",\"source_span\":{span_json(span)}}}"
 }
 
-module_view_json: fn(doc: JetDriverDocModule, items: [Item], owner: String, span: Span) -> String {
+module_view_json: fn(doc: JetDriverDocModule, items: [Item], expanded_loops: [TemplateLoopHit], owner: String, span: Span) -> String {
     title: if owner == "" { "{doc.path}" } else { "{owner}" }
     view_id: if owner == "" { "module:{doc.path}" } else { "module:{doc.path}:{owner}" }
     decl: "{view_id}:decl"
@@ -73,11 +124,17 @@ module_view_json: fn(doc: JetDriverDocModule, items: [Item], owner: String, span
     parts.nodes.push(view_node_json(parts.decl, "module_decl", title, span, 40, 40, [String]{"source_jump"}, "{{\"form\":\"Module\"}}"))
     parts.pins.push(view_pin_json(parts.decl, "items", "output", "items", span))
     loop item in items {
+        if item == .Impl(i) && i.is_generated_serde { skip }
         form: canvas_item_form(item)
         reason: canvas_parity_unsupported_reason("item", form)
         link: if item == .Func(f) { ",\"graph_id\":{json_str(graph_id(doc.ast_names, doc.path, f))}" } else { "" }
         meta: "{{\"form\":{json_str(form)},\"reason\":{json_optional_str(reason)}{link}}}"
         view_member(^parts, "items", item_descriptor(item), "item", item_title(doc.ast_names, item), item_span(item), [String]{"source_jump"}, meta)
+    }
+    loop hit in expanded_loops {
+        reason: canvas_parity_unsupported_reason("item", "TemplateLoop")
+        meta: "{{\"form\":\"TemplateLoop\",\"reason\":{json_optional_str(reason)}}}"
+        view_member(^parts, "items", "unsupported", "item", "template loop {hit.var_name}", hit.span, [String]{"source_jump"}, meta)
     }
     view_json(parts, "module", title, span)
 }
@@ -145,7 +202,7 @@ trait_view_json: fn(doc: JetDriverDocModule, items: [Item], t: TraitDef) -> Stri
                 }
             }
             .Impl(i) -> {
-                if ast_name_text(doc.ast_names, i.trait_name) == name {
+                if !i.is_generated_serde && ast_name_text(doc.ast_names, i.trait_name) == name {
                     implementer(^parts, doc, name, ast_name_text(doc.ast_names, i.type_name), i.span)
                 }
             }
@@ -177,7 +234,7 @@ type_decl_node: fn(parts: ^ViewParts, doc: JetDriverDocModule, items: [Item], na
                 }
             }
             .Impl(i) -> {
-                if ast_name_text(doc.ast_names, i.type_name) == name && i.trait_span != None {
+                if !i.is_generated_serde && ast_name_text(doc.ast_names, i.type_name) == name && i.trait_span != None {
                     trait_name: ast_name_text(doc.ast_names, i.trait_name)
                     loop method in i.methods {
                         method_name: ast_name_text(doc.ast_names, method.name)
@@ -229,7 +286,7 @@ impl_block_node: fn(parts: ^ViewParts, doc: JetDriverDocModule, items: [Item], t
 impl_item_nodes: fn(parts: ^ViewParts, doc: JetDriverDocModule, items: [Item], type_name_text: String) {
     loop item in items {
         if item == .Impl(i) {
-            if ast_name_text(doc.ast_names, i.type_name) != type_name_text || i.trait_span == None { skip }
+            if i.is_generated_serde || ast_name_text(doc.ast_names, i.type_name) != type_name_text || i.trait_span == None { skip }
             trait_name: ast_name_text(doc.ast_names, i.trait_name)
             members: [loop method in i.methods { json_str(ast_name_text(doc.ast_names, method.name)) }]
             view_member(^parts, "traits", "trait_impl", "impl", "impl {trait_name}", i.span, [String]{"jump_to_trait", "source_jump"}, "{{\"form\":\"Impl\",\"trait\":{json_str(trait_name)},\"type\":{json_str(type_name_text)},\"members\":[{members.join(",")}],\"jump_to_trait\":{trait_span_json(doc, items, trait_name)},\"trait_view\":{json_str("type:{doc.path}:{trait_name}")}}}")

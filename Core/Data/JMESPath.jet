@@ -31,6 +31,8 @@
 //   failed on (see `JMESPathError.path`).
 use {
     core.encoding.[Dyn]
+    core.grammar.[Grammar]
+    core.grammar.sink.[GrammarSink]
     json: core.encoding.json
     math: core.math
 }
@@ -194,301 +196,137 @@ JMESPathLimits: struct {
     }
 }
 
-// --- Tokens & Lexer ---
+// --- Grammar & CST Sink ---
 
-priv T_EOF: 0
-priv T_IDENT: 1
-priv T_QUOTED_IDENT: 2
-priv T_RAW_STRING: 3
-priv T_LITERAL: 4
-priv T_NUMBER: 5
-priv T_DOT: 6
-priv T_STAR: 7
-priv T_PIPE: 8
-priv T_OR: 9
-priv T_AND: 10
-priv T_NOT: 11
 priv T_EQ: 12
 priv T_NE: 13
 priv T_LT: 14
 priv T_LE: 15
 priv T_GT: 16
 priv T_GE: 17
-priv T_LBRACKET: 18
-priv T_RBRACKET: 19
-priv T_FLATTEN: 20
-priv T_FILTER: 21
-priv T_LBRACE: 22
-priv T_RBRACE: 23
-priv T_LPAREN: 24
-priv T_RPAREN: 25
-priv T_COMMA: 26
-priv T_COLON: 27
-priv T_CURRENT: 28
-priv T_EXPREF: 29
 
-priv Token: struct {
-    kind: Int,
-    text: String,
-    num: Int,
-    offset: Int,
+#Allow(Jet.RawMultilineHtml, "JMESPath grammar uses `<` and `>` comparison operators")
+priv JpGrammar: Grammar{
+        jp_grammar    : body=jp_pipe EOF ;
+        jp_pipe       : first=jp_expref ('|' rest+=jp_expref)* ;
+        jp_expref     : '&' inner=jp_expref # ExpRef
+                      | body=jp_or          # Or
+                      ;
+        jp_or         : first=jp_and ('||' rest+=jp_and)* ;
+        jp_and        : first=jp_cmp ('&&' rest+=jp_cmp)* ;
+        jp_cmp        : first=jp_not rest+=jp_cmp_arm* ;
+        jp_cmp_arm    : op=('==' | '!=' | '<=' | '>=' | '<' | '>') rhs=jp_not ;
+        jp_not        : '!' inner=jp_not # Not
+                      | body=jp_chain    # Chain
+                      ;
+        jp_chain      : base=jp_primary suffixes+=jp_suffix* ;
+        jp_suffix     : '.' rhs=jp_after_dot      # Dot
+                      | '[]'                      # Flatten
+                      | '[?' cond=jp_pipe ']'     # Filter
+                      | '[' body=jp_post_br ']'   # Bracket
+                      ;
+        jp_post_br    : '*'                                  # Wild
+                      | ':' stop=NUMBER? step=jp_slice_step? # SliceNoStart
+                      | start=NUMBER tail=jp_num_tail?       # NumOrSlice
+                      ;
+        jp_num_tail   : ':' stop=NUMBER? step=jp_slice_step? ;
+        jp_slice_step : ':' step=NUMBER? ;
+        jp_after_dot  : name=IDENT call=jp_call_args? # IdentOrCall
+                      | name=QUOTED_IDENT             # Quoted
+                      | '*'                           # Wild
+                      | list=jp_multi_list            # MultiList
+                      | hash=jp_multi_hash            # MultiHash
+                      ;
+        jp_call_args  : '(' (first=jp_pipe (',' rest+=jp_pipe)*)? ')' ;
+        jp_multi_list : '[' first=jp_pipe (',' rest+=jp_pipe)* ']' ;
+        jp_multi_hash : '{' first=jp_hash_pair (',' rest+=jp_hash_pair)* '}' ;
+        jp_hash_pair  : key=jp_hash_key ':' val=jp_pipe ;
+        jp_hash_key   : name=IDENT        # Bare
+                      | name=QUOTED_IDENT # Quoted
+                      ;
+        jp_primary    : name=IDENT call=jp_call_args? # IdentOrCall
+                      | name=QUOTED_IDENT             # Quoted
+                      | raw=RAW_STRING                # RawStr
+                      | raw=LITERAL                   # JsonLit
+                      | '@'                           # Current
+                      | '*'                           # ObjectWild
+                      | '(' inner=jp_pipe ')'         # Group
+                      | hash=jp_multi_hash            # MultiHash
+                      | '[]'                          # RootFlatten
+                      | '[?' cond=jp_pipe ']'         # RootFilter
+                      | '[' body=jp_root_br ']'       # RootBracket
+                      ;
+        jp_root_br    : ':' stop=NUMBER? step=jp_slice_step? # SliceNoStart
+                      | start=NUMBER tail=jp_num_tail?       # NumOrSlice
+                      | first=jp_pipe (',' rest+=jp_pipe)*   # MultiOrWild
+                      ;
+
+        IDENT        : [A-Za-z_] [A-Za-z0-9_]* ;
+        NUMBER       : '-'? [0-9]+ ;
+        QUOTED_IDENT : '"' ('\\' (["\\/bfnrt] | 'u' [0-9A-Fa-f] [0-9A-Fa-f] [0-9A-Fa-f] [0-9A-Fa-f]) | [^\u{0}-\u{1f}"\\])* '"' ;
+        RAW_STRING   : '\'' ('\\' ('\'' | [^']) | [^'\\])* '\'' ;
+        LITERAL      : '`' ('\\' ('`' | [^`]) | [^`\\])* '`' ;
+        WS           : [ \t\r\n]+ -> skip ;
 }
 
-priv is_ident_start: fn(b: Int) -> Bool {
-    (b >= 65 && b <= 90) || (b >= 97 && b <= 122) || b == 95
+priv JpCstNode: struct {
+    rule: Int,
+    tok: Int,
+    start: Int,
+    end: Int,
+    children: [Int],
 }
 
-priv is_ident_cont: fn(b: Int) -> Bool {
-    is_ident_start(b) || (b >= 48 && b <= 57)
-}
+priv JpSink: struct {
+    nodes: [JpCstNode],
+    stack: [Int],
+    expr_depth: Int,
+    max_nesting: Int,
+    last_end: Int,
+    overflow_offset: Int,
 
-priv is_digit: fn(b: Int) -> Bool {
-    b >= 48 && b <= 57
-}
-
-priv is_ws: fn(b: Int) -> Bool {
-    b == 32 || b == 9 || b == 10 || b == 13
-}
-
-priv lex_jmespath: fn(source: String) -> [Token] JMESPathError! {
-    bytes: source.bytes()
-    n: bytes.len()
-    ^i: 0
-    ^out: [Token]{}
-    loop i < n {
-        b: (Int{bytes[i]})
-        if is_ws(b) {
-            i += 1
-            skip
+    impl GrammarSink {
+        open: fn(^self, rule: Int) {
+            r: JpGrammarRule.from_int(rule) !! JpGrammarRule.JpGrammar
+            if r == .JpPipe {
+                self.expr_depth += 1
+                if self.expr_depth > self.max_nesting && self.overflow_offset < 0 {
+                    self.overflow_offset = self.last_end
+                }
+            }
+            idx: self.nodes.len()
+            self.nodes.push(JpCstNode{rule: rule, tok: -1, start: -1, end: -1, children: [Int]{}})
+            if self.stack.len() > 0 {
+                parent: self.stack[self.stack.len() - 1]
+                self.nodes[parent].children.push(idx)
+            }
+            self.stack.push(idx)
         }
-        start: i
-        if is_ident_start(b) {
-            i += 1
-            loop i < n && is_ident_cont(Int{bytes[i]}) { i += 1 }
-            text: String.from_bytes(bytes[start..<i]) !! return Err(jerr(.Syntax, start, "invalid UTF-8 in identifier"))
-            out.push(Token{kind: T_IDENT, text: text, num: 0, offset: start})
-            skip
+
+        close: fn(^self, rule: Int) {
+            r: JpGrammarRule.from_int(rule) !! JpGrammarRule.JpGrammar
+            if r == .JpPipe && self.expr_depth > 0 { self.expr_depth -= 1 }
+            if self.stack.len() == 0 { return }
+            idx: self.stack.pop() ?? return
+            kids: self.nodes[idx].children
+            if kids.len() > 0 {
+                self.nodes[idx].start = self.nodes[kids[0]].start
+                self.nodes[idx].end = self.nodes[kids[kids.len() - 1]].end
+            }
         }
-        if is_digit(b) || (b == 45 && i + 1 < n && is_digit(Int{bytes[i + 1]})) {
-            i += 1
-            loop i < n && is_digit(Int{bytes[i]}) { i += 1 }
-            text: String.from_bytes(bytes[start..<i]) !! return Err(jerr(.Syntax, start, "invalid number"))
-            val: Int.parse(text) !! return Err(jerr(.Syntax, start, "invalid integer literal `{text}`"))
-            out.push(Token{kind: T_NUMBER, text: text, num: val, offset: start})
-            skip
+
+        token: fn(^self, kind: Int, start: Int, end: Int) {
+            t: JpGrammarToken.from_int(kind) !! JpGrammarToken.Eof
+            if t == .Ws || t == .Eof { return }
+            self.last_end = end
+            idx: self.nodes.len()
+            self.nodes.push(JpCstNode{rule: -1, tok: kind, start: start, end: end, children: [Int]{}})
+            if self.stack.len() > 0 {
+                parent: self.stack[self.stack.len() - 1]
+                self.nodes[parent].children.push(idx)
+            }
         }
-        if b == {
-            34 -> {
-                // Quoted identifier (JSON string syntax).
-                i += 1
-                loop i < n {
-                    ch: (Int{bytes[i]})
-                    if ch == {
-                        92 -> {
-                            i += 2
-                            skip
-                        }
-                        34 -> {
-                            i += 1
-                            break
-                        }
-                        else -> {}
-                    }
-                    i += 1
-                }
-                if i > n || (Int{bytes[i - 1]}) != 34 {
-                    return Err(jerr(.Syntax, start, "unterminated quoted identifier"))
-                }
-                raw_json: String.from_bytes(bytes[start..<i]) !! return Err(jerr(.Syntax, start, "invalid UTF-8 in quoted identifier"))
-                parsed: json.parse(raw_json) !! return Err(jerr(.Syntax, start, "invalid escape in quoted identifier"))
-                decoded: parsed.decode<String>() !! return Err(jerr(.Syntax, start, "quoted identifier must be a string"))
-                out.push(Token{kind: T_QUOTED_IDENT, text: decoded, num: 0, offset: start})
-                skip
-            }
-            39 -> {
-                // Raw string literal: only \' is unescaped; every other backslash,
-                // including `\\`, stays literal (the pinned compliance corpus).
-                i += 1
-                ^buf: [U8]{}
-                ^closed: false
-                loop i < n {
-                    ch: (Int{bytes[i]})
-                    if ch == 92 && i + 1 < n {
-                        if (Int{bytes[i + 1]}) == 39 {
-                            buf.push(bytes[i + 1])
-                            i += 2
-                            skip
-                        }
-                        buf.push(bytes[i])
-                        buf.push(bytes[i + 1])
-                        i += 2
-                        skip
-                    }
-                    if ch == 39 {
-                        i += 1
-                        closed = true
-                        break
-                    }
-                    buf.push(bytes[i])
-                    i += 1
-                }
-                if !closed { return Err(jerr(.Syntax, start, "unterminated raw string literal")) }
-                text: String.from_bytes(buf) !! return Err(jerr(.Syntax, start, "invalid UTF-8 in raw string literal"))
-                out.push(Token{kind: T_RAW_STRING, text: text, num: 0, offset: start})
-                skip
-            }
-            96 -> {
-                // Backtick JSON literal: \` unescapes to `.
-                i += 1
-                ^buf: [U8]{}
-                ^closed: false
-                loop i < n {
-                    ch: (Int{bytes[i]})
-                    if ch == 92 && i + 1 < n && (Int{bytes[i + 1]}) == 96 {
-                        buf.push(U8{96})
-                        i += 2
-                        skip
-                    }
-                    if ch == 96 {
-                        i += 1
-                        closed = true
-                        break
-                    }
-                    buf.push(bytes[i])
-                    i += 1
-                }
-                if !closed { return Err(jerr(.Syntax, start, "unterminated JSON literal")) }
-                text: String.from_bytes(buf) !! return Err(jerr(.Syntax, start, "invalid UTF-8 in JSON literal"))
-                out.push(Token{kind: T_LITERAL, text: text, num: 0, offset: start})
-                skip
-            }
-            46 -> {
-                out.push(Token{kind: T_DOT, text: ".", num: 0, offset: start})
-                i += 1
-                skip
-            }
-            42 -> {
-                out.push(Token{kind: T_STAR, text: "*", num: 0, offset: start})
-                i += 1
-                skip
-            }
-            124 -> {
-                if i + 1 < n && (Int{bytes[i + 1]}) == 124 {
-                    out.push(Token{kind: T_OR, text: "||", num: 0, offset: start})
-                    i += 2
-                } else {
-                    out.push(Token{kind: T_PIPE, text: "|", num: 0, offset: start})
-                    i += 1
-                }
-                skip
-            }
-            38 -> {
-                if i + 1 < n && (Int{bytes[i + 1]}) == 38 {
-                    out.push(Token{kind: T_AND, text: "&&", num: 0, offset: start})
-                    i += 2
-                } else {
-                    out.push(Token{kind: T_EXPREF, text: "&", num: 0, offset: start})
-                    i += 1
-                }
-                skip
-            }
-            33 -> {
-                if i + 1 < n && (Int{bytes[i + 1]}) == 61 {
-                    out.push(Token{kind: T_NE, text: "!=", num: 0, offset: start})
-                    i += 2
-                } else {
-                    out.push(Token{kind: T_NOT, text: "!", num: 0, offset: start})
-                    i += 1
-                }
-                skip
-            }
-            61 -> {
-                if i + 1 < n && (Int{bytes[i + 1]}) == 61 {
-                    out.push(Token{kind: T_EQ, text: "==", num: 0, offset: start})
-                    i += 2
-                    skip
-                }
-                return Err(jerr(.Syntax, start, "unexpected `=`; did you mean `==`?"))
-            }
-            60 -> {
-                if i + 1 < n && (Int{bytes[i + 1]}) == 61 {
-                    out.push(Token{kind: T_LE, text: "<=", num: 0, offset: start})
-                    i += 2
-                } else {
-                    out.push(Token{kind: T_LT, text: "<", num: 0, offset: start})
-                    i += 1
-                }
-                skip
-            }
-            62 -> {
-                if i + 1 < n && (Int{bytes[i + 1]}) == 61 {
-                    out.push(Token{kind: T_GE, text: ">=", num: 0, offset: start})
-                    i += 2
-                } else {
-                    out.push(Token{kind: T_GT, text: ">", num: 0, offset: start})
-                    i += 1
-                }
-                skip
-            }
-            91 -> {
-                if i + 1 < n && (Int{bytes[i + 1]}) == 93 {
-                    out.push(Token{kind: T_FLATTEN, text: "[]", num: 0, offset: start})
-                    i += 2
-                } else if i + 1 < n && (Int{bytes[i + 1]}) == 63 {
-                    out.push(Token{kind: T_FILTER, text: "[?", num: 0, offset: start})
-                    i += 2
-                } else {
-                    out.push(Token{kind: T_LBRACKET, text: "[", num: 0, offset: start})
-                    i += 1
-                }
-                skip
-            }
-            93 -> {
-                out.push(Token{kind: T_RBRACKET, text: "]", num: 0, offset: start})
-                i += 1
-                skip
-            }
-            123 -> {
-                out.push(Token{kind: T_LBRACE, text: "{{", num: 0, offset: start})
-                i += 1
-                skip
-            }
-            125 -> {
-                out.push(Token{kind: T_RBRACE, text: "}}", num: 0, offset: start})
-                i += 1
-                skip
-            }
-            40 -> {
-                out.push(Token{kind: T_LPAREN, text: "(", num: 0, offset: start})
-                i += 1
-                skip
-            }
-            41 -> {
-                out.push(Token{kind: T_RPAREN, text: ")", num: 0, offset: start})
-                i += 1
-                skip
-            }
-            44 -> {
-                out.push(Token{kind: T_COMMA, text: ",", num: 0, offset: start})
-                i += 1
-                skip
-            }
-            58 -> {
-                out.push(Token{kind: T_COLON, text: ":", num: 0, offset: start})
-                i += 1
-                skip
-            }
-            64 -> {
-                out.push(Token{kind: T_CURRENT, text: "@", num: 0, offset: start})
-                i += 1
-                skip
-            }
-            else -> {}
-        }
-        return Err(jerr(.Syntax, start, "unexpected character in JMESPath expression"))
     }
-    out.push(Token{kind: T_EOF, text: "", num: 0, offset: n})
-    Ok(out)
 }
 
 // --- Arena AST ---
@@ -674,9 +512,9 @@ priv unique_entries: fn(entries: [{key: String, value: Dyn}], budget: ^Budget, o
     Ok()
 }
 
-priv Parser: struct {
-    toks: [Token],
-    pos: Int,
+priv JpLower: struct {
+    bytes: [U8],
+    cst: [JpCstNode],
     nodes: [ExprNode],
     // The tree depth of each node in `nodes`, and the deepest so far.
     depths: [Int],
@@ -685,21 +523,6 @@ priv Parser: struct {
     // `JMESPathLimits.max_nesting`.
     depth: Int,
     max_nesting: Int,
-
-    peek: fn(self) -> Token {
-        if self.pos < self.toks.len() { self.toks[self.pos].copy() } else { self.toks[self.toks.len() - 1].copy() }
-    }
-
-    peek_at: fn(self, delta: Int) -> Token {
-        idx: self.pos + delta
-        if idx < self.toks.len() { self.toks[idx].copy() } else { self.toks[self.toks.len() - 1].copy() }
-    }
-
-    advance: fn(^self) -> Token {
-        t: self.peek()
-        if self.pos + 1 < self.toks.len() { self.pos += 1 }
-        t
-    }
 
     child_depth: fn(self, node: ExprNode) -> Int {
         ^deepest: 0
@@ -733,11 +556,11 @@ priv Parser: struct {
         id
     }
 
-    enter: fn(^self) JMESPathError! {
+    enter: fn(^self, offset: Int) JMESPathError! {
         self.depth += 1
         if self.depth > self.max_nesting {
             self.depth -= 1
-            return Err(jerr(.ResourceLimit, self.peek().offset, "expression nesting exceeds the limit ({self.max_nesting})"))
+            return Err(jerr(.ResourceLimit, offset, "expression nesting exceeds the limit ({self.max_nesting})"))
         }
         Ok()
     }
@@ -745,199 +568,98 @@ priv Parser: struct {
     leave: fn(^self) {
         self.depth -= 1
     }
-
-    expect: fn(^self, kind: Int, label: String) -> Token JMESPathError! {
-        t: self.peek()
-        if t.kind != kind { return Err(jerr(.Syntax, t.offset, "expected {label}")) }
-        Ok(self.advance())
-    }
 }
 
-priv lbp: fn(kind: Int) -> Int {
-    if kind == {
-        T_PIPE -> 1
-        T_OR -> 2
-        T_AND -> 3
-        T_EQ | T_NE | T_LT | T_LE | T_GT | T_GE -> 5
-        T_FLATTEN -> 9
-        T_DOT -> 40
-        T_LBRACKET | T_FILTER -> 50
-        else -> 0
-    }
+priv jp_slice: fn(bytes: [U8], start: Int, end: Int) -> String JMESPathError! {
+    String.from_bytes(bytes[start..<end]) !! return Err(jerr(.Syntax, start, "invalid UTF-8 in JMESPath expression"))
 }
 
-priv is_projection_rhs_start: fn(kind: Int) -> Bool {
-    kind == T_DOT || kind == T_LBRACKET || kind == T_FILTER
+priv jp_decode_quoted: fn(bytes: [U8], start: Int, end: Int) -> String JMESPathError! {
+    raw_json: jp_slice(bytes, start, end)!
+    parsed: json.parse(raw_json) !! return Err(jerr(.Syntax, start, "invalid escape in quoted identifier"))
+    decoded: parsed.decode<String>() !! return Err(jerr(.Syntax, start, "quoted identifier must be a string"))
+    Ok(decoded)
 }
 
-priv parse_projection_rhs: fn(p: ^Parser, stop_bp: Int) -> Int JMESPathError! {
-    k: p.peek().kind
-    if !is_projection_rhs_start(k) { return Ok(p.push_node(ExprNode.Current)) }
-    // A projection's right side nests inside it, so a chain of projections
-    // counts against the nesting cap like nested brackets do.
-    p.enter()!
-    ^rhs: if k == T_DOT {
-        _: p.advance()
-        parse_after_dot(^p) !! {
-            p.leave()
-            return Err(err)
-        }
-    } else {
-        cur: p.push_node(ExprNode.Current)
-        parse_bracket_postfix(^p, cur) !! {
-            p.leave()
-            return Err(err)
-        }
-    }
-    loop lbp(p.peek().kind) > stop_bp {
-        rhs = parse_led(^p, rhs) !! {
-            p.leave()
-            return Err(err)
-        }
-    }
-    p.leave()
-    Ok(rhs)
-}
-
-priv parse_after_dot: fn(p: ^Parser) -> Int JMESPathError! {
-    t: p.peek()
-    if t.kind == T_IDENT && p.peek_at(1).kind == T_LPAREN {
-        // `foo[].to_string(@)`: a function call is a valid sub-expression rhs.
-        _: p.advance()
-        return parse_call(^p, t)!
-    }
-    if t.kind == T_IDENT || t.kind == T_QUOTED_IDENT {
-        _: p.advance()
-        return Ok(p.push_node(ExprNode.Field{name: t.text.copy()}))
-    }
-    if t.kind == T_STAR {
-        _: p.advance()
-        cur: p.push_node(ExprNode.Current)
-        wild: p.push_node(ExprNode.ObjectWildcard{left: cur})
-        rhs: parse_projection_rhs(^p, 10) !! return Err(err)
-        return Ok(p.push_node(ExprNode.Project{left: wild, right: rhs}))
-    }
-    if t.kind == T_LBRACKET {
-        return parse_multiselect_list(^p)!
-    }
-    if t.kind == T_LBRACE {
-        return parse_multiselect_hash(^p)!
-    }
-    Err(jerr(.Syntax, t.offset, "expected identifier, `*`, `[`, or `{{` after `.`"))
-}
-
-priv parse_multiselect_list: fn(p: ^Parser) -> Int JMESPathError! {
-    _: p.expect(T_LBRACKET, "`[`") !! return Err(err)
-    if p.peek().kind == T_RBRACKET {
-        return Err(jerr(.Syntax, p.peek().offset, "multiselect list cannot be empty"))
-    }
-    ^items: [Int]{}
-    loop {
-        item: parse_expr(^p, 0) !! return Err(err)
-        items.push(item)
-        if p.peek().kind == T_COMMA {
-            _: p.advance()
+priv jp_decode_raw_string: fn(bytes: [U8], start: Int, end: Int) -> String JMESPathError! {
+    // Raw string literal: only \' is unescaped; every other backslash,
+    // including `\\`, stays literal (the pinned compliance corpus).
+    ^buf: [U8]{}
+    ^i: start + 1
+    limit: end - 1
+    loop i < limit {
+        ch: Int{bytes[i]}
+        if ch == 92 && i + 1 < limit {
+            if (Int{bytes[i + 1]}) == 39 {
+                buf.push(bytes[i + 1])
+                i += 2
+                skip
+            }
+            buf.push(bytes[i])
+            buf.push(bytes[i + 1])
+            i += 2
             skip
         }
-        break
+        buf.push(bytes[i])
+        i += 1
     }
-    _: p.expect(T_RBRACKET, "`]`") !! return Err(err)
-    Ok(p.push_node(ExprNode.MultiList{items: items}))
+    text: String.from_bytes(buf) !! return Err(jerr(.Syntax, start, "invalid UTF-8 in raw string literal"))
+    Ok(text)
 }
 
-priv parse_multiselect_hash: fn(p: ^Parser) -> Int JMESPathError! {
-    _: p.expect(T_LBRACE, "`{{`") !! return Err(err)
-    if p.peek().kind == T_RBRACE {
-        return Err(jerr(.Syntax, p.peek().offset, "multiselect hash cannot be empty"))
-    }
-    ^pairs: [HashPair]{}
-    loop {
-        kt: p.peek()
-        if kt.kind != T_IDENT && kt.kind != T_QUOTED_IDENT {
-            return Err(jerr(.Syntax, kt.offset, "expected key identifier in multiselect hash"))
-        }
-        _: p.advance()
-        _: p.expect(T_COLON, "`:`") !! return Err(err)
-        val_expr: parse_expr(^p, 0) !! return Err(err)
-        pairs.push(HashPair{key: kt.text.copy(), expr: val_expr})
-        if p.peek().kind == T_COMMA {
-            _: p.advance()
+priv jp_decode_literal: fn(bytes: [U8], start: Int, end: Int) -> Dyn JMESPathError! {
+    // Backtick JSON literal: \` unescapes to `.
+    ^buf: [U8]{}
+    ^i: start + 1
+    limit: end - 1
+    loop i < limit {
+        ch: Int{bytes[i]}
+        if ch == 92 && i + 1 < limit && (Int{bytes[i + 1]}) == 96 {
+            buf.push(U8{96})
+            i += 2
             skip
         }
-        break
+        buf.push(bytes[i])
+        i += 1
     }
-    _: p.expect(T_RBRACE, "`}}`") !! return Err(err)
-    Ok(p.push_node(ExprNode.MultiHash{pairs: pairs}))
+    text: String.from_bytes(buf) !! return Err(jerr(.Syntax, start, "invalid UTF-8 in JSON literal"))
+    parsed: json.parse(text) !! return Err(jerr(.Syntax, start, "invalid JSON literal: {err.reason}"))
+    // A literal number no finite Float holds (`1e400`) would round to an
+    // infinity the moment it is read; refuse it where it is written.
+    if nonfinite_at(parsed, true) == .Val(at) {
+        place: if at == "" { "" } else { " at `{at}`" }
+        return Err(jerr(.InvalidValue, start, "literal number{place} has no finite value"))
+    }
+    Ok(parsed)
 }
 
-priv parse_slice_body: fn(p: ^Parser, first_num: Int?) -> Int JMESPathError! {
-    // Called right after the first `:` has been consumed.
-    ^stop: Int?{None}
-    if p.peek().kind == T_NUMBER {
-        stop = Val(p.advance().num)
-    }
-    ^step: Int?{None}
-    ^step_offset: 0
-    if p.peek().kind == T_COLON {
-        _: p.advance()
-        if p.peek().kind == T_NUMBER {
-            step_tok: p.advance()
-            step_offset = step_tok.offset
-            step = Val(step_tok.num)
-        }
-    }
-    // A malformed slice (a fourth part, a stray token) is a syntax error even
-    // when its step is 0, so the step is checked only once `]` closes it.
-    _: p.expect(T_RBRACKET, "`]`") !! return Err(err)
-    if (step ?? 1) == 0 { return Err(jerr(.InvalidValue, step_offset, "slice step cannot be 0")) }
-    Ok(p.push_node(ExprNode.Slice{start: first_num.copy(), stop: stop, step: step}))
+priv jp_decode_int: fn(bytes: [U8], start: Int, end: Int) -> Int JMESPathError! {
+    raw: jp_slice(bytes, start, end)!
+    val: Int.parse(raw) !! return Err(jerr(.Syntax, start, "invalid integer literal `{raw}`"))
+    Ok(val)
 }
 
-priv parse_bracket_postfix: fn(p: ^Parser, left: Int) -> Int JMESPathError! {
-    t: p.peek()
-    if t.kind == T_FLATTEN {
-        _: p.advance()
-        flat: p.push_node(ExprNode.Flatten{left: left})
-        rhs: parse_projection_rhs(^p, 9) !! return Err(err)
-        return Ok(p.push_node(ExprNode.Project{left: flat, right: rhs}))
+priv jp_is_star_token: fn(bytes: [U8], cst: [JpCstNode], idx: Int) -> Bool {
+    ^cur: idx
+    loop cst[cur].rule >= 0 {
+        if cst[cur].children.len() != 1 { return false }
+        cur = cst[cur].children[0]
     }
-    if t.kind == T_FILTER {
-        _: p.advance()
-        cond: parse_expr(^p, 0) !! return Err(err)
-        _: p.expect(T_RBRACKET, "`]`") !! return Err(err)
-        filt: p.push_node(ExprNode.Filter{left: left, cond: cond})
-        rhs: parse_projection_rhs(^p, 10) !! return Err(err)
-        return Ok(p.push_node(ExprNode.Project{left: filt, right: rhs}))
-    }
-    _: p.expect(T_LBRACKET, "`[`") !! return Err(err)
-    nxt: p.peek()
-    if nxt.kind == T_STAR {
-        _: p.advance()
-        _: p.expect(T_RBRACKET, "`]`") !! return Err(err)
-        wild: p.push_node(ExprNode.ListWildcard{left: left})
-        rhs: parse_projection_rhs(^p, 10) !! return Err(err)
-        return Ok(p.push_node(ExprNode.Project{left: wild, right: rhs}))
-    }
-    if nxt.kind == T_COLON {
-        _: p.advance()
-        sl: parse_slice_body(^p, None) !! return Err(err)
-        sub: p.push_node(ExprNode.Sub{left: left, right: sl})
-        rhs: parse_projection_rhs(^p, 10) !! return Err(err)
-        return Ok(p.push_node(ExprNode.Project{left: sub, right: rhs}))
-    }
-    if nxt.kind == T_NUMBER {
-        num: p.advance().num
-        if p.peek().kind == T_COLON {
-            _: p.advance()
-            sl: parse_slice_body(^p, Val(num)) !! return Err(err)
-            sub: p.push_node(ExprNode.Sub{left: left, right: sl})
-            rhs: parse_projection_rhs(^p, 10) !! return Err(err)
-            return Ok(p.push_node(ExprNode.Project{left: sub, right: rhs}))
-        }
-        _: p.expect(T_RBRACKET, "`]`") !! return Err(err)
-        return Ok(p.push_node(ExprNode.IndexExpr{left: left, index: num}))
-    }
-    Err(jerr(.Syntax, nxt.offset, "expected index, slice, or `*` inside `[...]`"))
+    cst[cur].tok >= 0 && (cst[cur].end - cst[cur].start) == 1 && (Int{bytes[cst[cur].start]}) == 42
+}
+
+priv jp_suffix_is_flatten: fn(bytes: [U8], cst: [JpCstNode], idx: Int) -> Bool {
+    kids: cst[idx].children
+    if kids.len() == 0 { return false }
+    t: cst[kids[0]]
+    (t.end - t.start) == 2 && (Int{bytes[t.start]}) == 91 && (Int{bytes[t.start + 1]}) == 93
+}
+
+priv jp_suffix_is_dot: fn(bytes: [U8], cst: [JpCstNode], idx: Int) -> Bool {
+    kids: cst[idx].children
+    if kids.len() == 0 { return false }
+    t: cst[kids[0]]
+    (t.end - t.start) == 1 && (Int{bytes[t.start]}) == 46
 }
 
 // The standard built-ins and their arity: `max_args` -1 is variadic. Unknown
@@ -957,188 +679,348 @@ priv func_arity: fn(name: String) -> FuncArity? {
     }
 }
 
-// Parses `name(arg, ...)` once `name` has been consumed and `(` is next.
-priv parse_call: fn(p: ^Parser, name_tok: Token) -> Int JMESPathError! {
-    _: p.expect(T_LPAREN, "`(`") !! return Err(err)
-    ^args: [Int]{}
-    if p.peek().kind != T_RPAREN {
-        loop {
-            arg: parse_expr(^p, 0) !! return Err(err)
-            args.push(arg)
-            if p.peek().kind == T_COMMA {
-                _: p.advance()
-                skip
-            }
-            break
-        }
-    }
-    _: p.expect(T_RPAREN, "`)`") !! return Err(err)
-    name: name_tok.text
-    arity: func_arity(name) ?? return Err(jerr(.UnknownFunction, name_tok.offset, "unknown JMESPath function `{name}`"))
-    if args.len() < arity.min_args || (arity.max_args >= 0 && args.len() > arity.max_args) {
-        expected: if arity.max_args < 0 { "at least {arity.min_args}" } else { "{arity.min_args}" }
-        return Err(jerr(.InvalidArity, name_tok.offset, "`{name}` expects {expected} argument(s), got {args.len()}"))
-    }
-    Ok(p.push_node(ExprNode.FuncCall{name: name.copy(), args: args, offset: name_tok.offset}))
-}
-
-priv parse_nud: fn(p: ^Parser) -> Int JMESPathError! {
-    t: p.peek()
-    if t.kind == T_IDENT {
-        _: p.advance()
-        if p.peek().kind == T_LPAREN { return parse_call(^p, t)! }
-        return Ok(p.push_node(ExprNode.Field{name: t.text.copy()}))
-    }
-    if t.kind == T_QUOTED_IDENT {
-        _: p.advance()
-        return Ok(p.push_node(ExprNode.Field{name: t.text.copy()}))
-    }
-    if t.kind == T_RAW_STRING {
-        _: p.advance()
-        return Ok(p.push_node(ExprNode.Literal{value: Dyn.Text(t.text)}))
-    }
-    if t.kind == T_LITERAL {
-        _: p.advance()
-        parsed: json.parse(t.text) !! return Err(jerr(.Syntax, t.offset, "invalid JSON literal: {err.reason}"))
-        // A literal number no finite Float holds (`1e400`) would round to an
-        // infinity the moment it is read; refuse it where it is written.
-        if nonfinite_at(parsed, true) == .Val(at) {
-            place: if at == "" { "" } else { " at `{at}`" }
-            return Err(jerr(.InvalidValue, t.offset, "literal number{place} has no finite value"))
-        }
-        return Ok(p.push_node(ExprNode.Literal{value: parsed}))
-    }
-    if t.kind == T_CURRENT {
-        _: p.advance()
-        return Ok(p.push_node(ExprNode.Current))
-    }
-    if t.kind == T_STAR {
-        _: p.advance()
-        cur: p.push_node(ExprNode.Current)
-        wild: p.push_node(ExprNode.ObjectWildcard{left: cur})
-        rhs: parse_projection_rhs(^p, 10) !! return Err(err)
-        return Ok(p.push_node(ExprNode.Project{left: wild, right: rhs}))
-    }
-    if t.kind == T_NOT {
-        _: p.advance()
-        inner: parse_expr(^p, 40) !! return Err(err)
-        return Ok(p.push_node(ExprNode.Not{inner: inner}))
-    }
-    if t.kind == T_EXPREF {
-        _: p.advance()
-        inner: parse_expr(^p, 1) !! return Err(err)
-        return Ok(p.push_node(ExprNode.ExpRef{inner: inner}))
-    }
-    if t.kind == T_LPAREN {
-        _: p.advance()
-        inner: parse_expr(^p, 0) !! return Err(err)
-        _: p.expect(T_RPAREN, "`)`") !! return Err(err)
-        return Ok(inner)
-    }
-    if t.kind == T_LBRACE {
-        return parse_multiselect_hash(^p)!
-    }
-    if t.kind == T_FLATTEN {
-        _: p.advance()
-        cur: p.push_node(ExprNode.Current)
-        flat: p.push_node(ExprNode.Flatten{left: cur})
-        rhs: parse_projection_rhs(^p, 9) !! return Err(err)
-        return Ok(p.push_node(ExprNode.Project{left: flat, right: rhs}))
-    }
-    if t.kind == T_FILTER {
-        _: p.advance()
-        cond: parse_expr(^p, 0) !! return Err(err)
-        _: p.expect(T_RBRACKET, "`]`") !! return Err(err)
-        cur: p.push_node(ExprNode.Current)
-        filt: p.push_node(ExprNode.Filter{left: cur, cond: cond})
-        rhs: parse_projection_rhs(^p, 10) !! return Err(err)
-        return Ok(p.push_node(ExprNode.Project{left: filt, right: rhs}))
-    }
-    if t.kind == T_LBRACKET {
-        // Distinguish [0], [*], [a:b:c] from multiselect list [expr, ...].
-        n1: p.peek_at(1).kind
-        n2: p.peek_at(2).kind
-        if n1 == T_STAR && n2 == T_RBRACKET {
-            _: p.advance()
-            _: p.advance()
-            _: p.advance()
-            cur: p.push_node(ExprNode.Current)
-            wild: p.push_node(ExprNode.ListWildcard{left: cur})
-            rhs: parse_projection_rhs(^p, 10) !! return Err(err)
-            return Ok(p.push_node(ExprNode.Project{left: wild, right: rhs}))
-        }
-        if n1 == T_COLON {
-            _: p.advance()
-            _: p.advance()
-            sl: parse_slice_body(^p, None) !! return Err(err)
-            rhs: parse_projection_rhs(^p, 10) !! return Err(err)
-            return Ok(p.push_node(ExprNode.Project{left: sl, right: rhs}))
-        }
-        if n1 == T_NUMBER && n2 == T_RBRACKET {
-            _: p.advance()
-            num: p.advance().num
-            _: p.advance()
-            return Ok(p.push_node(ExprNode.Index{index: num}))
-        }
-        if n1 == T_NUMBER && n2 == T_COLON {
-            _: p.advance()
-            num: p.advance().num
-            _: p.advance()
-            sl: parse_slice_body(^p, Val(num)) !! return Err(err)
-            rhs: parse_projection_rhs(^p, 10) !! return Err(err)
-            return Ok(p.push_node(ExprNode.Project{left: sl, right: rhs}))
-        }
-        return parse_multiselect_list(^p)!
-    }
-    Err(jerr(.Syntax, t.offset, "unexpected token `{t.text}`"))
-}
-
-priv parse_led: fn(p: ^Parser, left: Int) -> Int JMESPathError! {
-    t: p.peek()
-    if t.kind == T_DOT {
-        _: p.advance()
-        right: parse_after_dot(^p) !! return Err(err)
-        return Ok(p.push_node(ExprNode.Sub{left: left, right: right}))
-    }
-    if t.kind == T_LBRACKET || t.kind == T_FLATTEN || t.kind == T_FILTER {
-        return parse_bracket_postfix(^p, left)!
-    }
-    if t.kind == T_PIPE {
-        _: p.advance()
-        right: parse_expr(^p, 1) !! return Err(err)
-        return Ok(p.push_node(ExprNode.Pipe{left: left, right: right}))
-    }
-    if t.kind == T_OR {
-        _: p.advance()
-        right: parse_expr(^p, 2) !! return Err(err)
-        return Ok(p.push_node(ExprNode.Or{left: left, right: right}))
-    }
-    if t.kind == T_AND {
-        _: p.advance()
-        right: parse_expr(^p, 3) !! return Err(err)
-        return Ok(p.push_node(ExprNode.And{left: left, right: right}))
-    }
-    if t.kind == T_EQ || t.kind == T_NE || t.kind == T_LT || t.kind == T_LE || t.kind == T_GT || t.kind == T_GE {
-        op: p.advance().kind
-        right: parse_expr(^p, 5) !! return Err(err)
-        return Ok(p.push_node(ExprNode.Compare{op: op, left: left, right: right}))
-    }
-    Err(jerr(.Syntax, t.offset, "unexpected operator `{t.text}`"))
-}
-
-priv parse_expr: fn(p: ^Parser, min_bp: Int) -> Int JMESPathError! {
-    p.enter()!
-    ^left: parse_nud(^p) !! {
+priv jp_lower_pipe: fn(p: ^JpLower, idx: Int) -> Int JMESPathError! {
+    p.enter(p.cst[idx].start)!
+    kids: p.cst[idx].children.copy()
+    ^left: jp_lower_expref(^p, kids[0]) !! {
         p.leave()
         return Err(err)
     }
-    loop lbp(p.peek().kind) > min_bp {
-        left = parse_led(^p, left) !! {
+    loop k in 1..<kids.len() {
+        child: kids[k]
+        if p.cst[child].rule < 0 { skip }
+        right: jp_lower_expref(^p, child) !! {
+            p.leave()
+            return Err(err)
+        }
+        left = p.push_node(ExprNode.Pipe{left: left, right: right})
+    }
+    p.leave()
+    Ok(left)
+}
+
+priv jp_lower_expref: fn(p: ^JpLower, idx: Int) -> Int JMESPathError! {
+    kids: p.cst[idx].children.copy()
+    if p.cst[kids[0]].tok >= 0 {
+        p.enter(p.cst[kids[0]].start)!
+        inner: jp_lower_expref(^p, kids[1]) !! {
+            p.leave()
+            return Err(err)
+        }
+        p.leave()
+        return Ok(p.push_node(ExprNode.ExpRef{inner: inner}))
+    }
+    jp_lower_or(^p, kids[0])!
+}
+
+priv jp_lower_or: fn(p: ^JpLower, idx: Int) -> Int JMESPathError! {
+    kids: p.cst[idx].children.copy()
+    ^left: jp_lower_and(^p, kids[0])!
+    loop k in 1..<kids.len() {
+        child: kids[k]
+        if p.cst[child].rule < 0 { skip }
+        right: jp_lower_and(^p, child)!
+        left = p.push_node(ExprNode.Or{left: left, right: right})
+    }
+    Ok(left)
+}
+
+priv jp_lower_and: fn(p: ^JpLower, idx: Int) -> Int JMESPathError! {
+    kids: p.cst[idx].children.copy()
+    ^left: jp_lower_cmp(^p, kids[0])!
+    loop k in 1..<kids.len() {
+        child: kids[k]
+        if p.cst[child].rule < 0 { skip }
+        right: jp_lower_cmp(^p, child)!
+        left = p.push_node(ExprNode.And{left: left, right: right})
+    }
+    Ok(left)
+}
+
+priv jp_lower_cmp: fn(p: ^JpLower, idx: Int) -> Int JMESPathError! {
+    kids: p.cst[idx].children.copy()
+    ^left: jp_lower_not(^p, kids[0])!
+    loop k in 1..<kids.len() {
+        arm: p.cst[kids[k]].children.copy()
+        op_tok: p.cst[arm[0]]
+        op_text: jp_slice(p.bytes, op_tok.start, op_tok.end)!
+        op: if op_text == {
+            "==" -> T_EQ
+            "!=" -> T_NE
+            "<" -> T_LT
+            "<=" -> T_LE
+            ">" -> T_GT
+            else -> T_GE
+        }
+        right: jp_lower_not(^p, arm[1])!
+        left = p.push_node(ExprNode.Compare{op: op, left: left, right: right})
+    }
+    Ok(left)
+}
+
+priv jp_lower_not: fn(p: ^JpLower, idx: Int) -> Int JMESPathError! {
+    kids: p.cst[idx].children.copy()
+    if p.cst[kids[0]].tok >= 0 {
+        p.enter(p.cst[kids[0]].start)!
+        inner: jp_lower_not(^p, kids[1]) !! {
+            p.leave()
+            return Err(err)
+        }
+        p.leave()
+        return Ok(p.push_node(ExprNode.Not{inner: inner}))
+    }
+    jp_lower_chain(^p, kids[0])!
+}
+
+priv jp_lower_slice_tail: fn(p: ^JpLower, tail_kids: [Int], first_num: Int?) -> Int JMESPathError! {
+    // `tail_kids` starts with the first `:` token, followed by optional NUMBER
+    // (`stop`) and optional `jp_slice_step` (`:` NUMBER?).
+    ^stop: Int?{None}
+    ^step: Int?{None}
+    ^step_offset: 0
+    loop k in 1..<tail_kids.len() {
+        child: p.cst[tail_kids[k]]
+        if child.tok >= 0 {
+            stop = Val(jp_decode_int(p.bytes, child.start, child.end)!)
+        } else {
+            step_kids: child.children.copy()
+            if step_kids.len() >= 2 {
+                st: p.cst[step_kids[1]]
+                step_offset = st.start
+                step = Val(jp_decode_int(p.bytes, st.start, st.end)!)
+            }
+        }
+    }
+    if (step ?? 1) == 0 { return Err(jerr(.InvalidValue, step_offset, "slice step cannot be 0")) }
+    Ok(p.push_node(ExprNode.Slice{start: first_num.copy(), stop: stop, step: step}))
+}
+
+priv jp_lower_call: fn(p: ^JpLower, name: String, name_offset: Int, args_idx: Int) -> Int JMESPathError! {
+    ^args: [Int]{}
+    loop child in p.cst[args_idx].children.copy() {
+        if p.cst[child].rule >= 0 {
+            args.push(jp_lower_pipe(^p, child)!)
+        }
+    }
+    arity: func_arity(name) ?? return Err(jerr(.UnknownFunction, name_offset, "unknown JMESPath function `{name}`"))
+    if args.len() < arity.min_args || (arity.max_args >= 0 && args.len() > arity.max_args) {
+        expected: if arity.max_args < 0 { "at least {arity.min_args}" } else { "{arity.min_args}" }
+        return Err(jerr(.InvalidArity, name_offset, "`{name}` expects {expected} argument(s), got {args.len()}"))
+    }
+    Ok(p.push_node(ExprNode.FuncCall{name: name.copy(), args: args, offset: name_offset}))
+}
+
+priv jp_lower_multi_list: fn(p: ^JpLower, idx: Int) -> Int JMESPathError! {
+    ^items: [Int]{}
+    loop child in p.cst[idx].children.copy() {
+        if p.cst[child].rule >= 0 {
+            items.push(jp_lower_pipe(^p, child)!)
+        }
+    }
+    Ok(p.push_node(ExprNode.MultiList{items: items}))
+}
+
+priv jp_lower_multi_hash: fn(p: ^JpLower, idx: Int) -> Int JMESPathError! {
+    ^pairs: [HashPair]{}
+    loop child in p.cst[idx].children.copy() {
+        if p.cst[child].rule < 0 { skip }
+        pkids: p.cst[child].children.copy()
+        key_node: p.cst[p.cst[pkids[0]].children[0]]
+        key_kind: JpGrammarToken.from_int(key_node.tok) !! JpGrammarToken.Eof
+        key: if key_kind == .QuotedIdent {
+            jp_decode_quoted(p.bytes, key_node.start, key_node.end)!
+        } else {
+            jp_slice(p.bytes, key_node.start, key_node.end)!
+        }
+        val_expr: jp_lower_pipe(^p, pkids[2])!
+        pairs.push(HashPair{key: key, expr: val_expr})
+    }
+    Ok(p.push_node(ExprNode.MultiHash{pairs: pairs}))
+}
+
+priv jp_lower_after_dot: fn(p: ^JpLower, idx: Int, suffixes: [Int], pos: ^Int) -> Int JMESPathError! {
+    kids: p.cst[idx].children.copy()
+    first: p.cst[kids[0]]
+    if first.rule >= 0 {
+        r: JpGrammarRule.from_int(first.rule) !! JpGrammarRule.JpGrammar
+        if r == .JpMultiList { return jp_lower_multi_list(^p, kids[0])! }
+        return jp_lower_multi_hash(^p, kids[0])!
+    }
+    tok_kind: JpGrammarToken.from_int(first.tok) !! JpGrammarToken.Eof
+    if tok_kind == .Ident {
+        name: jp_slice(p.bytes, first.start, first.end)!
+        if kids.len() == 2 { return jp_lower_call(^p, name, first.start, kids[1])! }
+        return Ok(p.push_node(ExprNode.Field{name: name}))
+    }
+    if tok_kind == .QuotedIdent {
+        name: jp_decode_quoted(p.bytes, first.start, first.end)!
+        return Ok(p.push_node(ExprNode.Field{name: name}))
+    }
+    // `*`: object wildcard projection.
+    cur: p.push_node(ExprNode.Current)
+    wild: p.push_node(ExprNode.ObjectWildcard{left: cur})
+    rhs: jp_lower_proj_rhs(^p, suffixes, ^pos)!
+    Ok(p.push_node(ExprNode.Project{left: wild, right: rhs}))
+}
+
+priv jp_lower_proj_rhs: fn(p: ^JpLower, suffixes: [Int], pos: ^Int) -> Int JMESPathError! {
+    if pos >= suffixes.len() || jp_suffix_is_flatten(p.bytes, p.cst, suffixes[pos]) {
+        return Ok(p.push_node(ExprNode.Current))
+    }
+    // A projection's right side nests inside it, so a chain of projections
+    // counts against the nesting cap like nested brackets do.
+    p.enter(p.cst[suffixes[pos]].start)!
+    ^rhs: if jp_suffix_is_dot(p.bytes, p.cst, suffixes[pos]) {
+        after_dot_idx: p.cst[suffixes[pos]].children[1]
+        pos += 1
+        jp_lower_after_dot(^p, after_dot_idx, suffixes, ^pos) !! {
+            p.leave()
+            return Err(err)
+        }
+    } else {
+        cur: p.push_node(ExprNode.Current)
+        jp_apply_suffix(^p, cur, suffixes, ^pos) !! {
+            p.leave()
+            return Err(err)
+        }
+    }
+    loop pos < suffixes.len() && !jp_suffix_is_flatten(p.bytes, p.cst, suffixes[pos]) {
+        rhs = jp_apply_suffix(^p, rhs, suffixes, ^pos) !! {
             p.leave()
             return Err(err)
         }
     }
     p.leave()
+    Ok(rhs)
+}
+
+priv jp_apply_suffix: fn(p: ^JpLower, left: Int, suffixes: [Int], pos: ^Int) -> Int JMESPathError! {
+    s_idx: suffixes[pos]
+    pos += 1
+    s_kids: p.cst[s_idx].children.copy()
+    tok0: p.cst[s_kids[0]]
+    op_text: jp_slice(p.bytes, tok0.start, tok0.end)!
+    if op_text == "." {
+        right: jp_lower_after_dot(^p, s_kids[1], suffixes, ^pos)!
+        return Ok(p.push_node(ExprNode.Sub{left: left, right: right}))
+    }
+    if op_text == "[]" {
+        flat: p.push_node(ExprNode.Flatten{left: left})
+        rhs: jp_lower_proj_rhs(^p, suffixes, ^pos)!
+        return Ok(p.push_node(ExprNode.Project{left: flat, right: rhs}))
+    }
+    if op_text == "[?" {
+        cond: jp_lower_pipe(^p, s_kids[1])!
+        filt: p.push_node(ExprNode.Filter{left: left, cond: cond})
+        rhs: jp_lower_proj_rhs(^p, suffixes, ^pos)!
+        return Ok(p.push_node(ExprNode.Project{left: filt, right: rhs}))
+    }
+    // `[` jp_post_br `]`
+    br_kids: p.cst[s_kids[1]].children.copy()
+    b0: p.cst[br_kids[0]]
+    b0_kind: JpGrammarToken.from_int(b0.tok) !! JpGrammarToken.Eof
+    if b0_kind == .Number {
+        num: jp_decode_int(p.bytes, b0.start, b0.end)!
+        if br_kids.len() == 2 {
+            sl: jp_lower_slice_tail(^p, p.cst[br_kids[1]].children.copy(), Val(num))!
+            sub: p.push_node(ExprNode.Sub{left: left, right: sl})
+            rhs: jp_lower_proj_rhs(^p, suffixes, ^pos)!
+            return Ok(p.push_node(ExprNode.Project{left: sub, right: rhs}))
+        }
+        return Ok(p.push_node(ExprNode.IndexExpr{left: left, index: num}))
+    }
+    b0_text: jp_slice(p.bytes, b0.start, b0.end)!
+    if b0_text == "*" {
+        wild: p.push_node(ExprNode.ListWildcard{left: left})
+        rhs: jp_lower_proj_rhs(^p, suffixes, ^pos)!
+        return Ok(p.push_node(ExprNode.Project{left: wild, right: rhs}))
+    }
+    sl: jp_lower_slice_tail(^p, br_kids, None)!
+    sub: p.push_node(ExprNode.Sub{left: left, right: sl})
+    rhs: jp_lower_proj_rhs(^p, suffixes, ^pos)!
+    Ok(p.push_node(ExprNode.Project{left: sub, right: rhs}))
+}
+
+priv jp_lower_chain: fn(p: ^JpLower, idx: Int) -> Int JMESPathError! {
+    kids: p.cst[idx].children.copy()
+    ^suffixes: [Int]{}
+    loop k in 1..<kids.len() { suffixes.push(kids[k]) }
+    ^pos: 0
+    prim_kids: p.cst[kids[0]].children.copy()
+    p0: p.cst[prim_kids[0]]
+    ^left: if p0.rule >= 0 {
+        jp_lower_multi_hash(^p, prim_kids[0])!
+    } else {
+        tok_kind: JpGrammarToken.from_int(p0.tok) !! JpGrammarToken.Eof
+        if tok_kind == .Ident {
+            name: jp_slice(p.bytes, p0.start, p0.end)!
+            if prim_kids.len() == 2 { jp_lower_call(^p, name, p0.start, prim_kids[1])! } else { p.push_node(ExprNode.Field{name: name}) }
+        } else if tok_kind == .QuotedIdent {
+            name: jp_decode_quoted(p.bytes, p0.start, p0.end)!
+            p.push_node(ExprNode.Field{name: name})
+        } else if tok_kind == .RawString {
+            text: jp_decode_raw_string(p.bytes, p0.start, p0.end)!
+            p.push_node(ExprNode.Literal{value: Dyn.Text(text)})
+        } else if tok_kind == .Literal {
+            parsed: jp_decode_literal(p.bytes, p0.start, p0.end)!
+            p.push_node(ExprNode.Literal{value: parsed})
+        } else {
+            p0_text: jp_slice(p.bytes, p0.start, p0.end)!
+            if p0_text == "@" {
+                p.push_node(ExprNode.Current)
+            } else if p0_text == "*" {
+                cur: p.push_node(ExprNode.Current)
+                wild: p.push_node(ExprNode.ObjectWildcard{left: cur})
+                rhs: jp_lower_proj_rhs(^p, suffixes, ^pos)!
+                p.push_node(ExprNode.Project{left: wild, right: rhs})
+            } else if p0_text == "(" {
+                jp_lower_pipe(^p, prim_kids[1])!
+            } else if p0_text == "[]" {
+                cur: p.push_node(ExprNode.Current)
+                flat: p.push_node(ExprNode.Flatten{left: cur})
+                rhs: jp_lower_proj_rhs(^p, suffixes, ^pos)!
+                p.push_node(ExprNode.Project{left: flat, right: rhs})
+            } else if p0_text == "[?" {
+                cond: jp_lower_pipe(^p, prim_kids[1])!
+                cur: p.push_node(ExprNode.Current)
+                filt: p.push_node(ExprNode.Filter{left: cur, cond: cond})
+                rhs: jp_lower_proj_rhs(^p, suffixes, ^pos)!
+                p.push_node(ExprNode.Project{left: filt, right: rhs})
+            } else {
+                // `[` jp_root_br `]`
+                br_idx: prim_kids[1]
+                br_kids: p.cst[br_idx].children.copy()
+                b0: p.cst[br_kids[0]]
+                if b0.tok >= 0 {
+                    b0_kind: JpGrammarToken.from_int(b0.tok) !! JpGrammarToken.Eof
+                    if b0_kind == .Number {
+                        num: jp_decode_int(p.bytes, b0.start, b0.end)!
+                        if br_kids.len() == 2 {
+                            sl: jp_lower_slice_tail(^p, p.cst[br_kids[1]].children.copy(), Val(num))!
+                            rhs: jp_lower_proj_rhs(^p, suffixes, ^pos)!
+                            p.push_node(ExprNode.Project{left: sl, right: rhs})
+                        } else {
+                            p.push_node(ExprNode.Index{index: num})
+                        }
+                    } else {
+                        sl: jp_lower_slice_tail(^p, br_kids, None)!
+                        rhs: jp_lower_proj_rhs(^p, suffixes, ^pos)!
+                        p.push_node(ExprNode.Project{left: sl, right: rhs})
+                    }
+                } else if br_kids.len() == 1 && jp_is_star_token(p.bytes, p.cst, br_kids[0]) {
+                    cur: p.push_node(ExprNode.Current)
+                    wild: p.push_node(ExprNode.ListWildcard{left: cur})
+                    rhs: jp_lower_proj_rhs(^p, suffixes, ^pos)!
+                    p.push_node(ExprNode.Project{left: wild, right: rhs})
+                } else {
+                    jp_lower_multi_list(^p, br_idx)!
+                }
+            }
+        }
+    }
+    loop pos < suffixes.len() {
+        left = jp_apply_suffix(^p, left, suffixes, ^pos)!
+    }
     Ok(left)
 }
 
@@ -1162,13 +1044,32 @@ compile: fn(expression: String, limits: JMESPathLimits{JMESPathLimits.safe()}) -
     if size > limits.max_expression_bytes {
         return Err(jerr(.ResourceLimit, 0, "expression is {size} bytes, over the limit ({limits.max_expression_bytes})"))
     }
-    toks: lex_jmespath(expression) !! return Err(err)
-    if toks.len() <= 1 { return Err(jerr(.Syntax, 0, "empty JMESPath expression")) }
-    ^p: Parser{toks: toks, pos: 0, nodes: [ExprNode]{}, depths: [Int]{}, tree_depth: 0, depth: 0, max_nesting: limits.max_nesting}
-    root: parse_expr(^p, 0) !! return Err(err)
-    if p.peek().kind != T_EOF {
-        return Err(jerr(.Syntax, p.peek().offset, "unexpected trailing token `{p.peek().text}`"))
+    bytes: expression.bytes()
+    ^only_ws: true
+    loop b in bytes {
+        n: Int{b}
+        if n != 32 && n != 9 && n != 10 && n != 13 {
+            only_ws = false
+            break
+        }
     }
+    if only_ws { return Err(jerr(.Syntax, 0, "empty JMESPath expression")) }
+    ^sink: JpSink{nodes: [JpCstNode]{}, stack: [Int]{}, expr_depth: 0, max_nesting: limits.max_nesting, last_end: 0, overflow_offset: -1}
+    if JpGrammar.parse_into(expression, ^sink) == .Err(gerr) {
+        if sink.overflow_offset >= 0 || "{gerr}".contains("nesting deeper than") {
+            at: if sink.overflow_offset >= 0 { sink.overflow_offset } else { gerr.offset }
+            return Err(jerr(.ResourceLimit, at, "expression nesting exceeds the limit ({limits.max_nesting})"))
+        }
+        return Err(jerr(.Syntax, gerr.offset, "{gerr}"))
+    }
+    if sink.overflow_offset >= 0 {
+        return Err(jerr(.ResourceLimit, sink.overflow_offset, "expression nesting exceeds the limit ({limits.max_nesting})"))
+    }
+    if sink.nodes.len() == 0 || sink.nodes[0].children.len() == 0 {
+        return Err(jerr(.Syntax, 0, "empty JMESPath expression"))
+    }
+    ^p: JpLower{bytes: bytes.copy(), cst: sink.nodes.move(), nodes: [ExprNode]{}, depths: [Int]{}, tree_depth: 0, depth: 0, max_nesting: limits.max_nesting}
+    root: jp_lower_pipe(^p, p.cst[0].children[0]) !! return Err(err)
     if p.tree_depth > C_JMESPATH_MAX_TREE_DEPTH {
         return Err(jerr(.ResourceLimit, 0, "expression tree depth {p.tree_depth} is over the limit ({C_JMESPATH_MAX_TREE_DEPTH})"))
     }

@@ -2809,6 +2809,9 @@ scheduler_park_duration: fn(wait_kind: I64, duration_ns: I64) -> I64 {
         sync_park_drop(virtual_slot)
         return status
     }
+    if (replay_mode == REPLAY_SCHEDULE && schedule_sleep(duration_ns)) {
+        return jet_scheduler_native_propagate()
+    }
     // The park's own timeout ends the sleep; no timer thread is involved.
     slot: sync_park_new()
     status: scheduler_yield(wait_kind, slot, duration_ns)
@@ -2841,11 +2844,16 @@ scheduler_park_duration: fn(wait_kind: I64, duration_ns: I64) -> I64 {
 }
 
 #Export(c) jet_task_yield: fn() {
-    kind: scheduler_msg_yield()
-    slot: sync_park_new()
-    ^_: scheduler_yield(kind, slot, I64{0})
-    sync_park_drop(slot)
-    jet_rt_string_drop(kind)
+    ticket: replay_take(REPLAY_YIELD, I64{0})
+    if !schedule_paused() {
+        kind: scheduler_msg_yield()
+        slot: sync_park_new()
+        ^_: scheduler_yield(kind, slot, I64{0})
+        sync_park_drop(slot)
+        jet_rt_string_drop(kind)
+    }
+    replay_log(REPLAY_YIELD, I64{0})
+    replay_give(ticket)
 }
 
 // Owner-thread deadline nodes24B: next0 deadline8 taskId16. Queue24B uses

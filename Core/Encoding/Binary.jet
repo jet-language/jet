@@ -19,7 +19,10 @@ package: {
 //
 // There is no native alignment (`@`). Repeat counts (`3I`) are supported.
 // A missing or extra value is a typed BinaryError, not a panic.
-use math: core.math
+use {
+    core.grammar.[Grammar]
+    math: core.math
+}
 
 #Error
 BinaryError: enum {
@@ -423,57 +426,32 @@ priv Spec: struct {
     ops: [Op],
 }
 
+#Allow(Jet.RawMultilineHtml, "Binary format grammar uses `<` and `>` endian prefix literals")
+priv FormatSpec: Grammar{
+        format_spec : endian=ENDIAN? items+=format_item* EOF ;
+        format_item : count=COUNT? code=CODE ;
+        ENDIAN      : [<>=!] ;
+        COUNT       : '0'* [1-9] [0-9]* ;
+        CODE        : [xcbBhHiIlLqQ] ;
+}
+
 priv parse_fmt: fn(fmt: String) -> Spec BinaryError! {
-    raw: fmt.bytes()
-    ^i: 0
-    ^little: true
-    if raw.len() > 0 {
-        n: raw[0]
-        if n == {
-            60 -> {
-                little = true
-                i = 1
-            }
-            62 | 33 -> {
-                little = false
-                i = 1
-            }
-            61 -> {
-                little = true
-                i = 1
-            }
-            64 -> return Err(BinaryError.Format)
-            else -> {}
-        }
-    }
+    parsed: FormatSpec.parse(fmt) !! return Err(BinaryError.Format)
+    little: if parsed.endian == .Val(prefix) { prefix == "<" || prefix == "=" } else { true }
     ^ops: [Op]{}
     ^size: 0
     ^count: 0
-    loop i < raw.len() {
-        n: u8_int(raw[i])
-        if n >= 48 && n <= 57 {
-            ^rep: 0
-            loop i < raw.len() {
-                d: u8_int(raw[i])
-                if d < 48 || d > 57 { break }
-                rep = rep * 10 + (d - 48)
-                i += 1
-            }
-            if i >= raw.len() { return Err(BinaryError.Format) }
-            code: u8_int(raw[i])
-            i += 1
-            if rep < 1 { return Err(BinaryError.Format) }
-            w: width(code) ?? return Err(BinaryError.Format)
-            ops.push(Op{code: code, repeat: rep})
-            size += w * rep
-            if code != 120 { count += rep }
-            skip
+    loop item in parsed.items {
+        rep: if item.count == .Val(digits) {
+            Int.parse(digits) !! return Err(BinaryError.Format)
+        } else {
+            1
         }
-        w: width(n) ?? return Err(BinaryError.Format)
-        ops.push(Op{code: n, repeat: 1})
-        size += w
-        if n != 120 { count += 1 }
-        i += 1
+        code: u8_int(item.code.bytes()[0])
+        w: width(code) ?? return Err(BinaryError.Format)
+        ops.push(Op{code: code, repeat: rep})
+        size += w * rep
+        if code != 120 { count += rep }
     }
     Ok({little: little, size: size, count: count, ops: ops})
 }
@@ -572,4 +550,24 @@ priv unpack_one: fn(code: Int, little: Bool, data: [U8], offset: Int) -> {next: 
     assert_eq(sign_extend(0x7FFFFFFFFFFFFFFF, 64), 9223372036854775807)
     assert_eq(sign_extend(0x8000000000000000, 64), -9223372036854775808)
     assert_eq(sign_extend(0xFFFFFFFFFFFFFFFF, 64), -1)
+}
+
+#Test("binary struct format grammar handles endian prefixes, repeats, pads, and rejects malformed specs") {
+    assert_eq(calcsize("") !! -1, 0)
+    assert_eq(calcsize("<") !! -1, 0)
+    assert_eq(calcsize(">") !! -1, 0)
+    assert_eq(calcsize("!") !! -1, 0)
+    assert_eq(calcsize("=") !! -1, 0)
+    assert_eq(calcsize("<3x2H1qQ03B") !! -1, 3 + 4 + 8 + 8 + 3)
+    assert_eq(pack("!H2xB", [Int]{0x0102, 7}) !! [U8]{}, [U8]{1, 2, 0, 0, 7})
+    assert_eq(pack("=H", [Int]{0x0102}) !! [U8]{}, [U8]{2, 1})
+    assert_eq(unpack("!H2xB", [U8]{1, 2, 9, 9, 7}) !! [Int]{}, [Int]{0x0102, 7})
+    assert_eq(calcsize("@H") == .Err(.Format), true)
+    assert_eq(calcsize("0B") == .Err(.Format), true)
+    assert_eq(calcsize("00B") == .Err(.Format), true)
+    assert_eq(calcsize("3") == .Err(.Format), true)
+    assert_eq(calcsize("<<H") == .Err(.Format), true)
+    assert_eq(calcsize("< H") == .Err(.Format), true)
+    assert_eq(calcsize("<Z") == .Err(.Format), true)
+    assert_eq(iter_unpack("", [U8]{}) == .Err(.Format), true)
 }

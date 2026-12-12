@@ -330,3 +330,115 @@ run: fn() {
 `
     name_wins_verify_case("struct_type_param_shadows_builtin", struct_source, "L0538", 2)!
 }
+
+// A local shadowing an imported Core host-leaf (Foreign symbol): L0538 with
+// multi-site rename edits.
+#Test("name_wins_local_shadows_foreign_and_fix") {
+    source: `use core.process.[argv]
+
+run: fn() {
+    argv: 7
+    print("{argv}")
+}
+`
+    name_wins_verify_case("local_shadows_foreign", source, "L0538", 2)!
+}
+
+// Import forms over prelude aliases: multi-item member list, explicit row
+// alias, dotless two-segment member import, quoted file import, and
+// single-segment local module import all get Safe jet fix edits.
+#Test("name_wins_prelude_import_all_forms_and_fix") {
+    multi_item: `use helpers.[other, print]
+
+helpers: module {
+    other: fn() -> Int { 1 }
+    print: fn(text: String) -> Int { text.len() }
+}
+
+run: fn() { _: other() + print("hi") }
+`
+    name_wins_verify_case("multi_item_member_list_prelude", multi_item, "L0510", 3)!
+
+    row_alias: `use print: helpers.log
+
+helpers: module {
+    log: fn(text: String) -> Int { text.len() }
+}
+
+run: fn() { _: print("hi") }
+`
+    name_wins_verify_case("explicit_alias_prelude", row_alias, "L0510", 2)!
+
+    dotless_member: `use helpers.print
+
+helpers: module {
+    print: fn(text: String) -> Int { text.len() }
+}
+
+run: fn() { _: print("hi") }
+`
+    name_wins_verify_case("dotless_member_prelude", dotless_member, "L0510", 2)!
+
+    quoted_file: `use "./print"
+
+run: fn() { _: print.count("hi") }
+`
+    print_sibling: [JetDriverAuthorizedSourceFile]{
+        JetDriverAuthorizedSourceFile{
+            path: "/name-wins-fixture/print.jet",
+            relative_path: "print.jet",
+            identity: "name-wins-print-sibling",
+            source: `count: fn(text: String) -> Int { text.len() }
+`,
+        },
+    }
+    name_wins_verify_case_with("quoted_file_prelude", quoted_file, print_sibling.copy(), "L0510", 2)!
+
+    bare_module: `use print
+
+run: fn() { _: print.count("hi") }
+`
+    name_wins_verify_case_with("bare_module_prelude", bare_module, print_sibling, "L0510", 2)!
+}
+
+// Dotted-owner single-item and multi-item member lists shadowing a package
+// declaration both produce clean jet fix edits.
+#Test("name_wins_package_import_member_list_and_fix") {
+    siblings: [JetDriverAuthorizedSourceFile]{
+        JetDriverAuthorizedSourceFile{
+            path: "/name-wins-fixture/package.jet",
+            relative_path: "package.jet",
+            identity: "name-wins-pkg-member",
+            source: `name: "times"
+version: "0.1.0"
+`,
+        },
+        JetDriverAuthorizedSourceFile{
+            path: "/name-wins-fixture/names.jet",
+            relative_path: "names.jet",
+            identity: "name-wins-pkg-time",
+            source: `LocalTime: struct {
+    tick: Int,
+}
+`,
+        },
+    }
+    single_member: `use core.time.[LocalTime]
+
+probe: fn(t: LocalTime) -> Int {
+    ^_: t
+    1
+}
+`
+    name_wins_verify_case_with("package_single_member_list", single_member, siblings.copy(), "L0538", 2)!
+
+    multi_member: `use core.time.[LocalDate, LocalTime]
+
+probe: fn(d: LocalDate, t: LocalTime) -> Int {
+    ^_: d
+    ^_: t
+    1
+}
+`
+    name_wins_verify_case_with("package_multi_member_list", multi_member, siblings, "L0538", 3)!
+}

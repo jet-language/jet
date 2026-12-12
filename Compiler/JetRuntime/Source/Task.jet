@@ -188,8 +188,30 @@ task_drop: fn(child: I64) {
     jet_rt_free(child, task_state_bytes(), I64{8})
 }
 
+// Whether tasks run inline on the spawning thread instead of starting a
+// scheduler worker pool (JetIR IR.jet IR_HOST_PROVIDER). Native and browser
+// hosts return 0; a single-threaded host without OS threads or coroutine
+// suspension (WASI core WebAssembly) defines it as 1.
+#Export(c) jet_rt_host_inline_tasks: fn() -> I64 { I64{0} }
+
+task_run_inline: fn(child: I64) {
+    root: scheduler_root_required()
+    sync_thread_lock(root)
+    ^_: sync_add(wrapping(root + I64{40}), I64{1})
+    sync_thread_unlock(root)
+    task_run(child)
+    sync_thread_lock(root)
+    ^_: sync_add(wrapping(root + I64{40}), I64{-1})
+    ^_: sync_add(wrapping(root + I64{280}), I64{-1})
+    sync_thread_unlock(root)
+}
+
 task_spawn_state: fn(site: I64, label: I64, env: I64, invoke: I64, release: I64, meta: I64, group: I64, permit: I64) -> I64 {
     child: task_state_new(site, label, env, invoke, release, meta, group, permit)
+    if (jet_rt_host_inline_tasks() != I64{0}) {
+        task_run_inline(child)
+        return child
+    }
     scheduler_submit(child)
     child
 }
@@ -201,6 +223,10 @@ task_spawn_typed_deadline: fn(label: I64, env: I64, invoke: I64, release: I64, m
     child: task_state_new(I64{0}, label, env, invoke, release, meta, I64{0}, I64{0})
     #Unsafe("child has not been submitted yet") {
         rt_ptr<TaskStateLayout>(child).typed_deadline = I64{1}
+    }
+    if (jet_rt_host_inline_tasks() != I64{0}) {
+        task_run_inline(child)
+        return child
     }
     scheduler_submit(child)
     child
@@ -302,7 +328,7 @@ task_state_new: fn(site: I64, label: I64, env: I64, invoke: I64, release: I64, m
 // task is submitted as jet_rt_native_group_spawn's is; so do a test's
 // reruns (TestSchedule.jet), whose tasks each take their own turns.
 #Export(c) jet_rt_native_group_spawn_joined: fn(group: I64, site: I64, label: I64, env: I64, invoke: I64, release: I64, meta: I64) -> I64 {
-    if (world_current() != I64{0} || replay_mode == REPLAY_SCHEDULE) {
+    if (world_current() != I64{0} || replay_mode == REPLAY_SCHEDULE || jet_rt_host_inline_tasks() != I64{0}) {
         return jet_rt_native_group_spawn(group, site, label, env, invoke, release, meta)
     }
     state: sync_load(group)
@@ -494,7 +520,9 @@ task_run: fn(child: I64) {
 
 // A deferred task no join claimed runs on a carrier, as any other.
 task_drain: fn(child: I64) {
-    if task_claim(child) { scheduler_submit(child) }
+    if task_claim(child) {
+        if (jet_rt_host_inline_tasks() != I64{0}) { task_run_inline(child) } else { scheduler_submit(child) }
+    }
     loop sync_load(wrapping(child + I64{24})) == (I64{0}) {
         ^_: sync_wait(child + I64{24}, I64{0}, I64{-1})
     }
@@ -795,11 +823,15 @@ task_take_outcome: fn(child: I64, flatten: Bool, out: I64) -> I64 {
 // a test's reruns pause it: its start waits for its own turn.
 #Export(c) jet_rt_native_task_join: fn(child: I64, flatten: I64, out: I64) -> I64 {
     if (child != I64{0}) {
-        if task_claim(child) {
-            if (jet_scheduler_native_propagate() != I64{0} || !task_run_joined(child)) {
-                scheduler_submit(child)
+        if {
+            task_claim(child) -> {
+                if {
+                    (jet_rt_host_inline_tasks() != I64{0}) -> task_run_inline(child)
+                    (jet_scheduler_native_propagate() != I64{0} || !task_run_joined(child)) -> scheduler_submit(child)
+                }
             }
-        } else if !schedule_paused() { task_run_stolen(child) }
+            !schedule_paused() -> task_run_stolen(child)
+        }
     }
     if (task_join_wait(child) != I64{0}) {
         scheduler_control_cancel(sync_load(wrapping(child + I64{8})))

@@ -1,0 +1,57 @@
+// `jet build --target wasm.wasi <file>`: compiles the checked program into a
+// standalone core WebAssembly WASI preview1 module (`<build_dir>/<name>.wasm`)
+// by lowering the program against the packaged runtime partition receipt and
+// linking both partitions through `jet_web.web_wasi_program`.
+use {
+    jet_driver.[
+        JetDriverAuthorizedSourceSnapshot,
+        JetDriverCompileResult,
+        JetDriverIceRow,
+        JetDriverLoweringInputs,
+        JetDriverVerbOutput,
+        JET_DRIVER_EXIT_OK,
+        jet_driver_entry_root_path,
+        jet_driver_ice_record,
+    ]
+    jet_foundation.[BuildOptions, cli_schema_embed_wasm_record]
+    jet_web.[web_wasi_program]
+}
+
+// Builds a standalone core-Wasm WASI image at `<build_dir>/<name>.wasm`.
+jet_cli_build_wasi: fn(file: String, name: String, color: Bool, options: BuildOptions, result: JetDriverCompileResult, inputs: ^^JetDriverLoweringInputs?, snapshot: JetDriverAuthorizedSourceSnapshot) -[Env, FS, Time, Exec.Args, State]> JetDriverVerbOutput {
+    if result.internal_problem == .Val(problem) { return jet_cli_ice(problem) }
+    if !result.complete { return jet_cli_ice("the Jet compiler stopped before finishing `{file}`") }
+    if jet_cli_build_option_gate_refusal(file, snapshot.roots[0].canonical_path, result, options, color) == .Val(refused) {
+        return refused
+    }
+    checked: inputs.move() ?? return jet_cli_ice("the Jet compiler finished `{file}` without its checked functions")
+    if checked.entry_key == None {
+        return jet_cli_native_report(file, "build", JetCLINativeFailure.NoEntry, color)
+    }
+    runtime_dir: jet_cli_runtime_dir()
+    runtime: jet_cli_runtime_exports(runtime_dir)
+    if runtime.failure == .Val(failure) {
+        return jet_cli_native_report(file, "build", failure, color)
+    }
+    partition: jet_cli_runtime_bytes(runtime_dir, JET_CLI_RUNTIME_WEB_FILE) !! return jet_cli_native_report(file, "build", JetCLINativeFailure.Runtime{what: "couldn't read the Jet runtime's web partition: {err.message}"}, color)
+    receipt_bytes: jet_cli_runtime_bytes(runtime_dir, JET_CLI_RUNTIME_WEB_RECEIPT_FILE) !! return jet_cli_native_report(file, "build", JetCLINativeFailure.Runtime{what: "couldn't read the Jet runtime's web receipt: {err.message}"}, color)
+    receipt: String.from_bytes(receipt_bytes) !! return jet_cli_native_report(file, "build", JetCLINativeFailure.Runtime{what: "the Jet runtime's web receipt {jet_cli_runtime_label(runtime_dir, JET_CLI_RUNTIME_WEB_RECEIPT_FILE)} is not UTF-8"}, color)
+    ^census: [JetDriverIceRow]{}
+    built: jet_cli_native_program(result, checked, None, options, runtime, ^census, file, jet_driver_entry_root_path(snapshot))
+    if built.failure == .Val(failure) { return jet_cli_native_report(file, "build", failure, color) }
+    if result.trace_sink == .Val(sink) { sink.begin("wasi.module", "", -1, -1) }
+    linked: web_wasi_program(built.program.move(), partition, receipt)
+    if result.trace_sink == .Val(sink) { sink.end("wasi.module", linked.bytes.len()) }
+    loop error in linked.errors { jet_driver_ice_record(^census, "-", "wasi", "link", error) }
+    if census.len() > 0 { return jet_cli_ice_census(file, census) }
+    build_dir: jet_cli_output_dir_path(snapshot, options)
+    if jet_cli_build_dir(build_dir, color) == .Val(refused) { return refused }
+    ^image: linked.bytes.move()
+    if result.command_record.len() > 0 {
+        cli_schema_embed_wasm_record(^image, result.command_record, U64{4294967295}) !! return jet_cli_ice("the WASI image of `{file}` is not a well-framed Wasm module: {err.display()}")
+    }
+    if jet_cli_web_write(file, color, "{build_dir}/{name}.wasm", image) == .Val(failure) {
+        return failure
+    }
+    JetDriverVerbOutput{stdout: "", stderr: "", exit_code: JET_DRIVER_EXIT_OK}
+}

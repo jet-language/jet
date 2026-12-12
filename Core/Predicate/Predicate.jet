@@ -1,4 +1,8 @@
-use core.encoding.[Dyn, Encode]
+use {
+    core.encoding.[Dyn, Encode]
+    core.grammar.[Grammar]
+    core.grammar.sink.[GrammarSink]
+}
 
 // core.predicate: the one value a rule over a `T` is. `#Check`, a `Range`
 // field, `#Pre` and `#Post` each publish a rule the compiler reads as a
@@ -288,37 +292,95 @@ PredicateInfo: struct {
 // ---------------------------------------------------------------------------
 // Lifting: the canonical spelling read into a node arena.
 
-#Equatable
-priv PredicateTokKind: enum {
-    Member,
-    Ident,
-    Int,
-    Float,
-    Text,
-    Op,
-    Open,
-    Close,
-    Comma,
-    End,
-    Bad,
+#Allow(Jet.RawMultilineHtml, "predicate grammar uses `<` and `>` comparison operators")
+priv PredGrammar: Grammar{
+        pred_grammar   : body=pred_or EOF ;
+        pred_or        : first=pred_and ('||' rest+=pred_and)* ;
+        pred_and       : first=pred_not ('&&' rest+=pred_not)* ;
+        pred_not       : '!' inner=pred_not # Not
+                       | body=pred_cmp      # Cmp
+                       ;
+        pred_cmp       : first=pred_add rest+=pred_cmp_arm* ;
+        pred_cmp_arm   : op=('==' | '!=' | '<=' | '>=' | '<' | '>') rhs=pred_add ;
+        pred_add       : first=pred_mul rest+=pred_add_arm* ;
+        pred_add_arm   : op=('+' | '-') rhs=pred_mul ;
+        pred_mul       : first=pred_unary rest+=pred_mul_arm* ;
+        pred_mul_arm   : op=('*' | '/' | '%') rhs=pred_unary ;
+        pred_unary     : '-' inner=pred_unary # Neg
+                       | body=pred_postfix    # Post
+                       ;
+        pred_postfix   : base=pred_primary suffixes+=pred_suffix* ;
+        pred_suffix    : name=MEMBER args=pred_call_args? ;
+        pred_call_args : '(' (first=pred_or (',' rest+=pred_or)*)? ')' ;
+        pred_primary   : member=MEMBER call=pred_call_args? # Member
+                       | ident=IDENT call=pred_call_args?   # Ident
+                       | raw=FLOAT                          # FloatLit
+                       | raw=INT                            # IntLit
+                       | raw=TEXT                           # TextLit
+                       | '(' inner=pred_or ')'              # Group
+                       ;
+
+        MEMBER : '.' [A-Za-z_] [A-Za-z0-9_]* ;
+        IDENT  : [A-Za-z_] [A-Za-z0-9_]* ;
+        FLOAT  : [0-9] [0-9_]* '.' [0-9] [0-9_]* ;
+        INT    : [0-9] [0-9_]* ;
+        TEXT   : '"' ('\\' [nt"\\] | [^"\\{}])* '"' ;
+        WS     : [ \t\r\n]+ -> skip ;
 }
 
-priv PredicateTok: struct {
-    kind: PredicateTokKind,
-    text: String,
+priv PredCstNode: struct {
+    rule: Int,
+    tok: Int,
     start: Int,
     end: Int,
+    children: [Int],
 }
 
-priv PredicateParser: struct {
-    source: String,
-    toks: [PredicateTok],
-    at: Int,
+priv PredSink: struct {
+    nodes: [PredCstNode],
+    stack: [Int],
+
+    impl GrammarSink {
+        open: fn(^self, rule: Int) {
+            idx: self.nodes.len()
+            self.nodes.push(PredCstNode{rule: rule, tok: -1, start: -1, end: -1, children: [Int]{}})
+            if self.stack.len() > 0 {
+                parent: self.stack[self.stack.len() - 1]
+                self.nodes[parent].children.push(idx)
+            }
+            self.stack.push(idx)
+        }
+
+        close: fn(^self, _rule: Int) {
+            if self.stack.len() == 0 { return }
+            idx: self.stack.pop() ?? return
+            kids: self.nodes[idx].children
+            if kids.len() > 0 {
+                self.nodes[idx].start = self.nodes[kids[0]].start
+                self.nodes[idx].end = self.nodes[kids[kids.len() - 1]].end
+            }
+        }
+
+        token: fn(^self, kind: Int, start: Int, end: Int) {
+            t: PredGrammarToken.from_int(kind) !! PredGrammarToken.Eof
+            if t == .Ws || t == .Eof { return }
+            idx: self.nodes.len()
+            self.nodes.push(PredCstNode{rule: -1, tok: kind, start: start, end: end, children: [Int]{}})
+            if self.stack.len() > 0 {
+                parent: self.stack[self.stack.len() - 1]
+                self.nodes[parent].children.push(idx)
+            }
+        }
+    }
+}
+
+priv PredLower: struct {
+    bytes: [U8],
+    cst: [PredCstNode],
     nodes: [PredicateNode],
     subject: String,
     captures: [PredicateCapture],
     bound: Bool,
-    failed: Bool,
 }
 
 /// `source` as a rule over the value `subject` names (`""` for the value
@@ -332,15 +394,24 @@ priv PredicateParser: struct {
 /// expr.paths()[0] // => age
 /// ```
 lift: fn(source: String, subject: String, captures: [PredicateCapture]?) -> PredicateExpr {
-    bound: captures != None
-    ^parser: PredicateParser{source: source.copy(), toks: predicate_tokens(source), at: 0, nodes: [PredicateNode]{}, subject: subject.copy(), captures: captures.copy() ?? [PredicateCapture]{}, bound: bound, failed: false}
-    root: predicate_parse_or(^parser)
-    if !parser.failed && predicate_peek(parser).kind == .End {
-        return PredicateExpr{nodes: parser.nodes.copy(), root: root}
+    bytes: source.bytes()
+    ^sink: PredSink{nodes: [PredCstNode]{}, stack: [Int]{}}
+    if PredGrammar.parse_into(source, ^sink) == .Ok(_) && sink.nodes.len() > 0 && sink.nodes[0].children.len() > 0 {
+        bound: captures != None
+        ^lower: PredLower{
+            bytes: bytes.copy(),
+            cst: sink.nodes.move(),
+            nodes: [PredicateNode]{},
+            subject: subject.copy(),
+            captures: captures.copy() ?? [PredicateCapture]{},
+            bound: bound,
+        }
+        root: predicate_lower_or(^lower, lower.cst[0].children[0])
+        return PredicateExpr{nodes: lower.nodes.copy(), root: root}
     }
     whole: source.trim()
     ^node: predicate_node(PredicateKind.Opaque, whole.copy(), 0, -1, -1)
-    node.end = source.bytes().len()
+    node.end = bytes.len()
     PredicateExpr{nodes: [PredicateNode]{node}, root: 0}
 }
 
@@ -367,350 +438,202 @@ priv predicate_join_path: fn(prefix: String, path: String) -> String {
     "{prefix}.{path}"
 }
 
-priv predicate_is_letter: fn(byte: U8) -> Bool {
-    (byte >= U8{65} && byte <= U8{90}) || (byte >= U8{97} && byte <= U8{122}) || byte == U8{95}
-}
-
-priv predicate_is_digit: fn(byte: U8) -> Bool { byte >= U8{48} && byte <= U8{57} }
-
-priv predicate_is_space: fn(byte: U8) -> Bool {
-    byte == U8{32} || byte == U8{9} || byte == U8{10} || byte == U8{13}
-}
-
 priv predicate_slice: fn(bytes: [U8], start: Int, end: Int) -> String {
     String.from_bytes(bytes.slice(start, end)) !! ""
 }
 
-priv predicate_tok: fn(kind: PredicateTokKind, text: String, start: Int, end: Int) -> PredicateTok {
-    PredicateTok{kind: kind, text: text.copy(), start: start, end: end}
-}
-
-priv predicate_tokens: fn(source: String) -> [PredicateTok] {
-    bytes: source.bytes()
-    ^out: [PredicateTok]{}
-    ^i: 0
-    loop i < bytes.len() {
-        byte: bytes[i]
-        if predicate_is_space(byte) {
-            i += 1
-            skip
-        }
-        start: i
-        if byte == U8{46} {
-            ^j: i + 1
-            if j < bytes.len() && predicate_is_letter(bytes[j]) {
-                loop j < bytes.len() && (predicate_is_letter(bytes[j]) || predicate_is_digit(bytes[j])) { j += 1 }
-                out.push(predicate_tok(PredicateTokKind.Member, predicate_slice(bytes, i + 1, j), start, j))
-                i = j
-                skip
+priv predicate_unescape_text: fn(bytes: [U8], start: Int, end: Int) -> String {
+    ^out: [U8]{}
+    ^j: start + 1
+    limit: end - 1
+    loop j < limit {
+        at: bytes[j]
+        if at == U8{92} && j + 1 < limit {
+            escaped: bytes[j + 1]
+            if escaped == {
+                U8{110} -> out.push(U8{10})
+                U8{116} -> out.push(U8{9})
+                else -> out.push(escaped)
             }
-            out.push(predicate_tok(PredicateTokKind.Bad, ".", start, i + 1))
-            return out
-        }
-        if predicate_is_letter(byte) {
-            ^j: i + 1
-            loop j < bytes.len() && (predicate_is_letter(bytes[j]) || predicate_is_digit(bytes[j])) { j += 1 }
-            out.push(predicate_tok(PredicateTokKind.Ident, predicate_slice(bytes, i, j), start, j))
-            i = j
+            j += 2
             skip
         }
-        if predicate_is_digit(byte) {
-            ^j: i
-            loop j < bytes.len() && (predicate_is_digit(bytes[j]) || bytes[j] == U8{95}) { j += 1 }
-            kind: if {
-                j + 1 < bytes.len() && bytes[j] == U8{46} && predicate_is_digit(bytes[j + 1]) -> PredicateTokKind.Float
-                else -> PredicateTokKind.Int
-            }
-            if kind == .Float {
-                j += 1
-                loop j < bytes.len() && (predicate_is_digit(bytes[j]) || bytes[j] == U8{95}) { j += 1 }
-            }
-            out.push(predicate_tok(kind, predicate_slice(bytes, i, j).replace("_", ""), start, j))
-            i = j
-            skip
-        }
-        if byte == U8{34} {
-            ^text: [U8]{}
-            ^j: i + 1
-            ^closed: false
-            loop j < bytes.len() {
-                at: bytes[j]
-                // An interpolation or a brace escape is no literal the rule can spell.
-                if at == U8{123} || at == U8{125} { return predicate_bad(out, start) }
-                if at == U8{34} {
-                    closed = true
-                    j += 1
-                    break
-                }
-                if at == U8{92} {
-                    if j + 1 >= bytes.len() { return predicate_bad(out, start) }
-                    escaped: bytes[j + 1]
-                    if escaped == {
-                        U8{110} -> text.push(U8{10})
-                        U8{116} -> text.push(U8{9})
-                        U8{34} | U8{92} -> text.push(escaped)
-                        else -> { return predicate_bad(out, start) }
-                    }
-                    j += 2
-                    skip
-                }
-                text.push(at)
-                j += 1
-            }
-            if !closed { return predicate_bad(out, start) }
-            out.push(predicate_tok(PredicateTokKind.Text, String.from_bytes(text) !! "", start, j))
-            i = j
-            skip
-        }
-        if byte == U8{40} {
-            out.push(predicate_tok(PredicateTokKind.Open, "(", start, i + 1))
-            i += 1
-            skip
-        }
-        if byte == U8{41} {
-            out.push(predicate_tok(PredicateTokKind.Close, ")", start, i + 1))
-            i += 1
-            skip
-        }
-        if byte == U8{44} {
-            out.push(predicate_tok(PredicateTokKind.Comma, ",", start, i + 1))
-            i += 1
-            skip
-        }
-        two: if i + 1 < bytes.len() { predicate_slice(bytes, i, i + 2) } else { "" }
-        if two == "==" || two == "!=" || two == "<=" || two == ">=" || two == "&&" || two == "||" {
-            out.push(predicate_tok(PredicateTokKind.Op, two, start, i + 2))
-            i += 2
-            skip
-        }
-        one: predicate_slice(bytes, i, i + 1)
-        if one == "<" || one == ">" || one == "!" || one == "+" || one == "-" || one == "*" || one == "/" || one == "%" {
-            out.push(predicate_tok(PredicateTokKind.Op, one, start, i + 1))
-            i += 1
-            skip
-        }
-        return predicate_bad(out, start)
+        out.push(at)
+        j += 1
     }
-    out.push(predicate_tok(PredicateTokKind.End, "", bytes.len(), bytes.len()))
-    out
+    String.from_bytes(out) !! ""
 }
 
-priv predicate_bad: fn(toks: [PredicateTok], start: Int) -> [PredicateTok] {
-    ^out: toks.copy()
-    out.push(predicate_tok(PredicateTokKind.Bad, "", start, start))
-    out
-}
-
-priv predicate_peek: fn(parser: PredicateParser) -> PredicateTok {
-    if parser.at < parser.toks.len() { return parser.toks[parser.at].copy() }
-    predicate_tok(PredicateTokKind.End, "", parser.source.bytes().len(), parser.source.bytes().len())
-}
-
-priv predicate_peek_after: fn(parser: PredicateParser) -> PredicateTok {
-    if parser.at + 1 < parser.toks.len() { return parser.toks[parser.at + 1].copy() }
-    predicate_tok(PredicateTokKind.End, "", parser.source.bytes().len(), parser.source.bytes().len())
-}
-
-priv predicate_is_op: fn(parser: PredicateParser, op: String) -> Bool {
-    tok: predicate_peek(parser)
-    tok.kind == .Op && tok.text == op
-}
-
-priv predicate_add: fn(parser: ^PredicateParser, node: ^^PredicateNode) -> Int {
-    parser.nodes.push(node)
-    parser.nodes.len() - 1
+priv predicate_add: fn(lower: ^PredLower, node: ^^PredicateNode) -> Int {
+    lower.nodes.push(node)
+    lower.nodes.len() - 1
 }
 
 // A node over `left` and `right`, spanning both.
-priv predicate_binary: fn(parser: ^PredicateParser, kind: PredicateKind, text: String, left: Int, right: Int) -> Int {
+priv predicate_binary: fn(lower: ^PredLower, kind: PredicateKind, text: String, left: Int, right: Int) -> Int {
     ^node: predicate_node(kind, text, 0, left, right)
-    node.start = parser.nodes[left].start
-    node.end = parser.nodes[right].end
-    predicate_add(^parser, ^^node)
+    node.start = lower.nodes[left].start
+    node.end = lower.nodes[right].end
+    predicate_add(^lower, ^^node)
 }
 
 // The source bytes `start` to `end` as one Opaque leaf.
-priv predicate_opaque: fn(parser: ^PredicateParser, start: Int, end: Int) -> Int {
-    bytes: parser.source.bytes()
-    ^node: predicate_node(PredicateKind.Opaque, predicate_slice(bytes, start, end).trim(), 0, -1, -1)
+priv predicate_opaque: fn(lower: ^PredLower, start: Int, end: Int) -> Int {
+    ^node: predicate_node(PredicateKind.Opaque, predicate_slice(lower.bytes, start, end).trim(), 0, -1, -1)
     node.start = start
     node.end = end
-    predicate_add(^parser, ^^node)
+    predicate_add(^lower, ^^node)
 }
 
-// The index a failed parse gives in place of a node.
-priv PREDICATE_NO_NODE: -1
-
-priv predicate_fail: fn(parser: ^PredicateParser) -> Int {
-    parser.failed = true
-    PREDICATE_NO_NODE
-}
-
-priv predicate_parse_or: fn(parser: ^PredicateParser) -> Int {
-    ^left: predicate_parse_and(^parser)
-    loop !parser.failed && predicate_is_op(parser, "||") {
-        parser.at += 1
-        right: predicate_parse_and(^parser)
-        if parser.failed { return -1 }
-        left = predicate_binary(^parser, PredicateKind.Or, "", left, right)
+priv predicate_lower_or: fn(lower: ^PredLower, idx: Int) -> Int {
+    kids: lower.cst[idx].children.copy()
+    ^left: predicate_lower_and(^lower, kids[0])
+    loop k in 1..<kids.len() {
+        child: kids[k]
+        if lower.cst[child].rule < 0 { skip }
+        right: predicate_lower_and(^lower, child)
+        left = predicate_binary(^lower, PredicateKind.Or, "", left, right)
     }
     left
 }
 
-priv predicate_parse_and: fn(parser: ^PredicateParser) -> Int {
-    ^left: predicate_parse_not(^parser)
-    loop !parser.failed && predicate_is_op(parser, "&&") {
-        parser.at += 1
-        right: predicate_parse_not(^parser)
-        if parser.failed { return -1 }
-        left = predicate_binary(^parser, PredicateKind.And, "", left, right)
+priv predicate_lower_and: fn(lower: ^PredLower, idx: Int) -> Int {
+    kids: lower.cst[idx].children.copy()
+    ^left: predicate_lower_not(^lower, kids[0])
+    loop k in 1..<kids.len() {
+        child: kids[k]
+        if lower.cst[child].rule < 0 { skip }
+        right: predicate_lower_not(^lower, child)
+        left = predicate_binary(^lower, PredicateKind.And, "", left, right)
     }
     left
 }
 
-priv predicate_parse_not: fn(parser: ^PredicateParser) -> Int {
-    if predicate_is_op(parser, "!") {
-        start: predicate_peek(parser).start
-        parser.at += 1
-        inner: predicate_parse_not(^parser)
-        if parser.failed { return -1 }
+priv predicate_lower_not: fn(lower: ^PredLower, idx: Int) -> Int {
+    kids: lower.cst[idx].children.copy()
+    if lower.cst[kids[0]].tok >= 0 {
+        start: lower.cst[kids[0]].start
+        inner: predicate_lower_not(^lower, kids[1])
         ^node: predicate_node(PredicateKind.Not, "", 0, inner, -1)
         node.start = start
-        node.end = parser.nodes[inner].end
-        return predicate_add(^parser, ^^node)
+        node.end = lower.nodes[inner].end
+        return predicate_add(^lower, ^^node)
     }
-    predicate_parse_compare(^parser)
+    predicate_lower_cmp(^lower, kids[0])
 }
 
-priv predicate_compare_op: fn(parser: PredicateParser) -> String {
-    tok: predicate_peek(parser)
-    if tok.kind != .Op { return "" }
-    if tok.text == "==" || tok.text == "!=" || tok.text == "<" || tok.text == "<=" || tok.text == ">" || tok.text == ">=" { return tok.text.copy() }
-    ""
-}
-
-priv predicate_parse_compare: fn(parser: ^PredicateParser) -> Int {
-    left: predicate_parse_add(^parser)
-    if parser.failed { return -1 }
-    first: predicate_compare_op(parser)
-    if first == "" { return left }
-    parser.at += 1
-    ^right: predicate_parse_add(^parser)
-    if parser.failed { return -1 }
-    ^chain: predicate_binary(^parser, PredicateKind.Compare, first, left, right)
+priv predicate_lower_cmp: fn(lower: ^PredLower, idx: Int) -> Int {
+    kids: lower.cst[idx].children.copy()
+    left: predicate_lower_add(^lower, kids[0])
+    if kids.len() == 1 { return left }
+    arm0: lower.cst[kids[1]].children.copy()
+    op0: predicate_slice(lower.bytes, lower.cst[arm0[0]].start, lower.cst[arm0[0]].end)
+    ^right: predicate_lower_add(^lower, arm0[1])
+    ^chain: predicate_binary(^lower, PredicateKind.Compare, op0, left, right)
     // `a < b < c` is `a < b && b < c`; the arena shares `b`.
-    loop !parser.failed && predicate_compare_op(parser) != "" {
-        op: predicate_compare_op(parser)
-        parser.at += 1
-        next: predicate_parse_add(^parser)
-        if parser.failed { return -1 }
-        link: predicate_binary(^parser, PredicateKind.Compare, op, right, next)
-        chain = predicate_binary(^parser, PredicateKind.And, "", chain, link)
+    loop k in 2..<kids.len() {
+        arm: lower.cst[kids[k]].children.copy()
+        op: predicate_slice(lower.bytes, lower.cst[arm[0]].start, lower.cst[arm[0]].end)
+        next: predicate_lower_add(^lower, arm[1])
+        link: predicate_binary(^lower, PredicateKind.Compare, op, right, next)
+        chain = predicate_binary(^lower, PredicateKind.And, "", chain, link)
         right = next
     }
     chain
 }
 
-priv predicate_parse_add: fn(parser: ^PredicateParser) -> Int {
-    ^left: predicate_parse_mul(^parser)
-    loop !parser.failed && (predicate_is_op(parser, "+") || predicate_is_op(parser, "-")) {
-        kind: if predicate_is_op(parser, "+") { PredicateKind.Add } else { PredicateKind.Sub }
-        parser.at += 1
-        right: predicate_parse_mul(^parser)
-        if parser.failed { return -1 }
-        left = predicate_binary(^parser, kind, "", left, right)
+priv predicate_lower_add: fn(lower: ^PredLower, idx: Int) -> Int {
+    kids: lower.cst[idx].children.copy()
+    ^left: predicate_lower_mul(^lower, kids[0])
+    loop k in 1..<kids.len() {
+        arm: lower.cst[kids[k]].children.copy()
+        op: predicate_slice(lower.bytes, lower.cst[arm[0]].start, lower.cst[arm[0]].end)
+        kind: if op == "+" { PredicateKind.Add } else { PredicateKind.Sub }
+        right: predicate_lower_mul(^lower, arm[1])
+        left = predicate_binary(^lower, kind, "", left, right)
     }
     left
 }
 
-priv predicate_parse_mul: fn(parser: ^PredicateParser) -> Int {
-    ^left: predicate_parse_unary(^parser)
-    loop !parser.failed && (predicate_is_op(parser, "*") || predicate_is_op(parser, "/") || predicate_is_op(parser, "%")) {
-        modeled: predicate_is_op(parser, "*")
-        parser.at += 1
-        right: predicate_parse_unary(^parser)
-        if parser.failed { return -1 }
+priv predicate_lower_mul: fn(lower: ^PredLower, idx: Int) -> Int {
+    kids: lower.cst[idx].children.copy()
+    ^left: predicate_lower_unary(^lower, kids[0])
+    loop k in 1..<kids.len() {
+        arm: lower.cst[kids[k]].children.copy()
+        op: predicate_slice(lower.bytes, lower.cst[arm[0]].start, lower.cst[arm[0]].end)
+        right: predicate_lower_unary(^lower, arm[1])
         // Division and remainder round differently in SQL and solvers; the
         // structure keeps them as source.
-        left = if modeled { predicate_binary(^parser, PredicateKind.Mul, "", left, right) } else { predicate_opaque(^parser, parser.nodes[left].start, parser.nodes[right].end) }
+        left = if op == "*" { predicate_binary(^lower, PredicateKind.Mul, "", left, right) } else { predicate_opaque(^lower, lower.nodes[left].start, lower.nodes[right].end) }
     }
     left
 }
 
-priv predicate_parse_unary: fn(parser: ^PredicateParser) -> Int {
-    if predicate_is_op(parser, "-") {
-        start: predicate_peek(parser).start
-        parser.at += 1
-        inner: predicate_parse_unary(^parser)
-        if parser.failed { return -1 }
-        held: parser.nodes[inner].copy()
+priv predicate_lower_unary: fn(lower: ^PredLower, idx: Int) -> Int {
+    kids: lower.cst[idx].children.copy()
+    if lower.cst[kids[0]].tok >= 0 {
+        start: lower.cst[kids[0]].start
+        inner: predicate_lower_unary(^lower, kids[1])
+        held: lower.nodes[inner].copy()
         if held.kind == .Int && held.left < 0 {
             ^negated: held
             negated.int = 0 - negated.int
             negated.start = start
-            return predicate_add(^parser, ^^negated)
+            return predicate_add(^lower, ^^negated)
         }
         if held.kind == .Float {
             ^negated: held
             negated.float = 0.0 - negated.float
             negated.start = start
-            return predicate_add(^parser, ^^negated)
+            return predicate_add(^lower, ^^negated)
         }
         ^node: predicate_node(PredicateKind.Neg, "", 0, inner, -1)
         node.start = start
         node.end = held.end
-        return predicate_add(^parser, ^^node)
+        return predicate_add(^lower, ^^node)
     }
-    predicate_parse_postfix(^parser)
+    predicate_lower_postfix(^lower, kids[0])
 }
 
-priv predicate_parse_postfix: fn(parser: ^PredicateParser) -> Int {
-    ^base: predicate_parse_primary(^parser)
-    loop !parser.failed {
-        tok: predicate_peek(parser)
-        if tok.kind != .Member { break }
-        if predicate_peek_after(parser).kind == .Open {
-            base = predicate_parse_method(^parser, base)
+priv predicate_lower_postfix: fn(lower: ^PredLower, idx: Int) -> Int {
+    kids: lower.cst[idx].children.copy()
+    ^base: predicate_lower_primary(^lower, kids[0])
+    loop k in 1..<kids.len() {
+        suffix: lower.cst[kids[k]].children.copy()
+        mem: lower.cst[suffix[0]]
+        name: predicate_slice(lower.bytes, mem.start + 1, mem.end)
+        if suffix.len() == 2 {
+            base = predicate_lower_method(^lower, base, name, suffix[1])
             skip
         }
-        parser.at += 1
-        start: parser.nodes[base].start
-        if parser.nodes[base].kind != .Path {
-            base = predicate_opaque(^parser, start, tok.end)
+        start: lower.nodes[base].start
+        if lower.nodes[base].kind != .Path {
+            base = predicate_opaque(^lower, start, mem.end)
             skip
         }
-        parser.nodes[base].text = predicate_join_path(parser.nodes[base].text, tok.text)
-        parser.nodes[base].end = tok.end
+        lower.nodes[base].text = predicate_join_path(lower.nodes[base].text, name)
+        lower.nodes[base].end = mem.end
     }
     base
 }
 
 // `.name(args)` on `base`: a modeled String method, or an Opaque leaf.
-priv predicate_parse_method: fn(parser: ^PredicateParser, base: Int) -> Int {
-    name: predicate_peek(parser).text
-    parser.at += 2
+priv predicate_lower_method: fn(lower: ^PredLower, base: Int, name: String, call_idx: Int) -> Int {
+    call_node: lower.cst[call_idx]
+    call_kids: call_node.children.copy()
     ^args: [Int]{}
-    if predicate_peek(parser).kind != .Close {
-        loop {
-            arg: predicate_parse_or(^parser)
-            if parser.failed { return -1 }
-            args.push(arg)
-            if predicate_peek(parser).kind == .Comma {
-                parser.at += 1
-                skip
-            }
-            break
+    loop child in call_kids {
+        if lower.cst[child].rule >= 0 {
+            args.push(predicate_lower_or(^lower, child))
         }
     }
-    close: predicate_peek(parser)
-    if close.kind != .Close { return predicate_fail(^parser) }
-    parser.at += 1
-    start: parser.nodes[base].start
+    start: lower.nodes[base].start
+    close_end: call_node.end
     if name == "len" && args.len() == 0 {
         ^node: predicate_node(PredicateKind.Len, "", 0, base, -1)
         node.start = start
-        node.end = close.end
-        return predicate_add(^parser, ^^node)
+        node.end = close_end
+        return predicate_add(^lower, ^^node)
     }
     if args.len() == 1 && (name == "starts_with" || name == "ends_with" || name == "contains") {
         kind: if name == {
@@ -720,115 +643,102 @@ priv predicate_parse_method: fn(parser: ^PredicateParser, base: Int) -> Int {
         }
         ^node: predicate_node(kind, "", 0, base, args[0])
         node.start = start
-        node.end = close.end
-        return predicate_add(^parser, ^^node)
+        node.end = close_end
+        return predicate_add(^lower, ^^node)
     }
-    predicate_opaque(^parser, start, close.end)
+    predicate_opaque(^lower, start, close_end)
 }
 
-priv predicate_parse_primary: fn(parser: ^PredicateParser) -> Int {
-    tok: predicate_peek(parser)
-    if tok.kind == {
+priv predicate_lower_primary: fn(lower: ^PredLower, idx: Int) -> Int {
+    kids: lower.cst[idx].children.copy()
+    tok_node: lower.cst[kids[0]]
+    tok_kind: PredGrammarToken.from_int(tok_node.tok) !! PredGrammarToken.Eof
+    if tok_kind == {
         .Member -> {
+            name: predicate_slice(lower.bytes, tok_node.start + 1, tok_node.end)
             // `.len()` with no path first reads the subject itself.
-            if predicate_peek_after(parser).kind == .Open {
-                ^node: predicate_node(PredicateKind.Path, parser.subject, 0, -1, -1)
-                node.start = tok.start
-                node.end = tok.start
-                return predicate_add(^parser, ^^node)
+            if kids.len() == 2 {
+                ^base_node: predicate_node(PredicateKind.Path, lower.subject, 0, -1, -1)
+                base_node.start = tok_node.start
+                base_node.end = tok_node.start
+                base: predicate_add(^lower, ^^base_node)
+                return predicate_lower_method(^lower, base, name, kids[1])
             }
-            parser.at += 1
-            first: tok.text.bytes()[0]
+            first: name.bytes()[0]
             // `.Name` is an enum case, which the structure keeps as source.
-            if first >= U8{65} && first <= U8{90} { return predicate_opaque(^parser, tok.start, tok.end) }
-            ^node: predicate_node(PredicateKind.Path, predicate_join_path(parser.subject, tok.text), 0, -1, -1)
-            node.start = tok.start
-            node.end = tok.end
-            predicate_add(^parser, ^^node)
+            if first >= U8{65} && first <= U8{90} { return predicate_opaque(^lower, tok_node.start, tok_node.end) }
+            ^node: predicate_node(PredicateKind.Path, predicate_join_path(lower.subject, name), 0, -1, -1)
+            node.start = tok_node.start
+            node.end = tok_node.end
+            predicate_add(^lower, ^^node)
         }
         .Ident -> {
-            parser.at += 1
-            if predicate_peek(parser).kind == .Open { return predicate_parse_call(^parser, tok.start) }
-            if tok.text == "true" || tok.text == "false" {
-                ^node: predicate_node(PredicateKind.Bool, "", if tok.text == "true" { 1 } else { 0 }, -1, -1)
-                node.start = tok.start
-                node.end = tok.end
-                return predicate_add(^parser, ^^node)
+            // `name(args)`: a call of a function, which the structure keeps as source.
+            if kids.len() == 2 {
+                return predicate_opaque(^lower, tok_node.start, lower.cst[kids[1]].end)
             }
-            if tok.text == "None" {
+            name: predicate_slice(lower.bytes, tok_node.start, tok_node.end)
+            if name == "true" || name == "false" {
+                ^node: predicate_node(PredicateKind.Bool, "", if name == "true" { 1 } else { 0 }, -1, -1)
+                node.start = tok_node.start
+                node.end = tok_node.end
+                return predicate_add(^lower, ^^node)
+            }
+            if name == "None" {
                 ^node: predicate_node(PredicateKind.Absent, "", 0, -1, -1)
-                node.start = tok.start
-                node.end = tok.end
-                return predicate_add(^parser, ^^node)
+                node.start = tok_node.start
+                node.end = tok_node.end
+                return predicate_add(^lower, ^^node)
             }
-            predicate_capture_node(^parser, tok)
+            predicate_capture_node(^lower, name, tok_node.start, tok_node.end)
         }
         .Int -> {
-            parser.at += 1
-            value: Int.parse(tok.text) !! return predicate_opaque(^parser, tok.start, tok.end)
+            raw: predicate_slice(lower.bytes, tok_node.start, tok_node.end).replace("_", "")
+            value: Int.parse(raw) !! return predicate_opaque(^lower, tok_node.start, tok_node.end)
             ^node: predicate_node(PredicateKind.Int, "", value, -1, -1)
-            node.start = tok.start
-            node.end = tok.end
-            predicate_add(^parser, ^^node)
+            node.start = tok_node.start
+            node.end = tok_node.end
+            predicate_add(^lower, ^^node)
         }
         .Float -> {
-            parser.at += 1
-            value: Float.parse(tok.text) !! return predicate_opaque(^parser, tok.start, tok.end)
+            raw: predicate_slice(lower.bytes, tok_node.start, tok_node.end).replace("_", "")
+            value: Float.parse(raw) !! return predicate_opaque(^lower, tok_node.start, tok_node.end)
             ^node: predicate_node(PredicateKind.Float, "", 0, -1, -1)
             node.float = value
-            node.start = tok.start
-            node.end = tok.end
-            predicate_add(^parser, ^^node)
+            node.start = tok_node.start
+            node.end = tok_node.end
+            predicate_add(^lower, ^^node)
         }
         .Text -> {
-            parser.at += 1
-            ^node: predicate_node(PredicateKind.Text, tok.text, 0, -1, -1)
-            node.start = tok.start
-            node.end = tok.end
-            predicate_add(^parser, ^^node)
+            decoded: predicate_unescape_text(lower.bytes, tok_node.start, tok_node.end)
+            ^node: predicate_node(PredicateKind.Text, decoded, 0, -1, -1)
+            node.start = tok_node.start
+            node.end = tok_node.end
+            predicate_add(^lower, ^^node)
         }
-        .Open -> {
-            parser.at += 1
-            inner: predicate_parse_or(^parser)
-            if parser.failed { return -1 }
-            close: predicate_peek(parser)
-            if close.kind != .Close { return predicate_fail(^parser) }
-            parser.at += 1
-            ^held: parser.nodes[inner].copy()
-            held.start = tok.start
-            held.end = close.end
-            parser.nodes[inner] = held
+        .LeftParen -> {
+            inner: predicate_lower_or(^lower, kids[1])
+            ^held: lower.nodes[inner].copy()
+            held.start = tok_node.start
+            held.end = lower.cst[kids[2]].end
+            lower.nodes[inner] = held
             inner
         }
-        .Op | .Close | .Comma | .End | .Bad -> predicate_fail(^parser)
-    }
-}
-
-// `name(args)`: a call of a function, which the structure keeps as source.
-priv predicate_parse_call: fn(parser: ^PredicateParser, start: Int) -> Int {
-    ^depth: 0
-    loop parser.at < parser.toks.len() {
-        tok: predicate_peek(parser)
-        if tok.kind == .End || tok.kind == .Bad { return predicate_fail(^parser) }
-        parser.at += 1
-        if tok.kind == .Open { depth += 1 }
-        if tok.kind == .Close {
-            depth -= 1
-            if depth == 0 { return predicate_opaque(^parser, start, tok.end) }
+        .Eof | .Ws | .PipePipe | .AmpAmp | .Bang | .EqualsEquals | .BangEquals | .LessEquals | .GreaterEquals | .Less | .Greater | .Plus | .Minus | .Star | .Slash | .Percent | .Comma | .RightParen -> {
+            predicate_opaque(^lower, tok_node.start, tok_node.end)
         }
     }
-    predicate_fail(^parser)
 }
 
-priv predicate_capture_node: fn(parser: ^PredicateParser, tok: PredicateTok) -> Int {
-    if !parser.bound {
-        ^node: predicate_node(PredicateKind.Capture, tok.text, 0, -1, -1)
-        node.start = tok.start
-        node.end = tok.end
-        return predicate_add(^parser, ^^node)
+priv predicate_capture_node: fn(lower: ^PredLower, name: String, start: Int, end: Int) -> Int {
+    if !lower.bound {
+        ^node: predicate_node(PredicateKind.Capture, name, 0, -1, -1)
+        node.start = start
+        node.end = end
+        return predicate_add(^lower, ^^node)
     }
-    loop held in parser.captures {
-        if held.name != tok.text { skip }
+    loop held in lower.captures {
+        if held.name != name { skip }
         ^node: if held.value == {
             .Int(number) -> predicate_node(PredicateKind.Int, "", number, -1, -1)
             .Bool(flag) -> predicate_node(PredicateKind.Bool, "", if flag { 1 } else { 0 }, -1, -1)
@@ -839,13 +749,13 @@ priv predicate_capture_node: fn(parser: ^PredicateParser, tok: PredicateTok) -> 
                 made
             }
             .Null -> predicate_node(PredicateKind.Absent, "", 0, -1, -1)
-            .Number(_) | .Bytes(_) | .DateTime(_) | .Array(_) | .Object(_) -> predicate_node(PredicateKind.Opaque, tok.text, 0, -1, -1)
+            .Number(_) | .Bytes(_) | .DateTime(_) | .Array(_) | .Object(_) -> predicate_node(PredicateKind.Opaque, name, 0, -1, -1)
         }
-        node.start = tok.start
-        node.end = tok.end
-        return predicate_add(^parser, ^^node)
+        node.start = start
+        node.end = end
+        return predicate_add(^lower, ^^node)
     }
-    predicate_opaque(^parser, tok.start, tok.end)
+    predicate_opaque(^lower, start, end)
 }
 
 // ---------------------------------------------------------------------------

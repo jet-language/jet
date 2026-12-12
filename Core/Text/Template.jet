@@ -1,4 +1,8 @@
-use core.encoding.[Dyn, Encode]
+use {
+    core.encoding.[Dyn, Encode]
+    core.grammar.[Grammar]
+    core.grammar.sink.[GrammarSink]
+}
 
 // core.text.template — one bounded renderer for data templates. A template is
 // parsed once (`parse_html` or `parse_text`) into an immutable `Template`, and
@@ -206,121 +210,292 @@ priv RenderState: struct {
     limits: TemplateLimits,
 }
 
-priv OPEN_BRACE: U8{123}
-priv CLOSE_BRACE: U8{125}
+priv TemplateDoc: Grammar{
+        template_doc    : lead=text_run? tags+=tag_and_text* trail=LBRACE? EOF ;
+        text_run        : lead=PLAIN tail+=brace_text*        # PlainFirst
+                        | tail+=brace_text+                   # BraceFirst
+                        ;
+        brace_text      : LBRACE text=PLAIN ;
+        tag_and_text    : tag=tpl_tag tail=text_run? ;
+        tpl_tag         : RAW_OPEN body=raw_content? RAW_CLOSE # RawTag
+                        | TAG_OPEN body=tag_content? TAG_CLOSE # Tag
+                        ;
+        raw_content     : lead=RAW_PLAIN tail+=raw_rbrace*    # PlainFirst
+                        | tail+=raw_rbrace+                   # BraceFirst
+                        ;
+        raw_rbrace      : RBRACE2 text=RAW_PLAIN              # Two
+                        | RBRACE1 text=RAW_PLAIN              # One
+                        ;
+        tag_content     : lead=TAG_PLAIN_FIRST tail+=tag_rbrace* # PlainFirst
+                        | tail+=tag_rbrace+                      # BraceFirst
+                        ;
+        tag_rbrace      : RBRACE1 text=TAG_PLAIN ;
+        RAW_OPEN        : '\u{7B}\u{7B}\u{7B}' ;
+        RAW_CLOSE       : '\u{7D}\u{7D}\u{7D}' ;
+        TAG_OPEN        : '\u{7B}\u{7B}' ;
+        TAG_CLOSE       : '\u{7D}\u{7D}' ;
+        RBRACE2         : '\u{7D}\u{7D}' ;
+        RBRACE1         : '\u{7D}' ;
+        RAW_PLAIN       : [^\u{7D}]+ ;
+        TAG_PLAIN_FIRST : [^\u{7B}\u{7D}] [^\u{7D}]* ;
+        TAG_PLAIN       : [^\u{7D}]+ ;
+        PLAIN           : [^\u{7B}]+ ;
+        LBRACE          : '\u{7B}' ;
+}
+
+priv TagBody: Grammar{
+        tag_body     : lead=WS? inner=tag_inner EOF ;
+        tag_inner    : '!' body=COMMENT_BODY?                # Comment
+                     | '#' gap=WS? name=field_name trail=WS? # Section
+                     | '^' gap=WS? name=field_name trail=WS? # Inverted
+                     | '/' gap=WS? name=field_name trail=WS? # Close
+                     | name=escaped_name trail=WS?           # Escaped
+                     ;
+        field_name   : '.'                                   # Current
+                     | first=SEG rest+=dot_seg*              # Dotted
+                     ;
+        escaped_name : '.'                                   # Current
+                     | first=ESC_SEG rest+=dot_seg*          # Dotted
+                     ;
+        dot_seg      : '.' seg=SEG ;
+        COMMENT_BODY : [\u{0}-\u{10FFFF}]+ ;
+        ESC_SEG      : [^!#^/. \t\r\n\u{7B}\u{7D}] [^. \t\r\n\u{7B}\u{7D}]* ;
+        SEG          : [^. \t\r\n\u{7B}\u{7D}]+ ;
+        WS           : [ \t\r\n]+ ;
+}
+
+priv RawTagBody: Grammar{
+        raw_tag_body : lead=WS? name=raw_name trail=WS? EOF ;
+        raw_name     : '.'                                   # Current
+                     | first=RAW_SEG rest+=raw_dot_seg*      # Dotted
+                     ;
+        raw_dot_seg  : '.' seg=RAW_SEG ;
+        RAW_SEG      : [^. \t\r\n\u{7B}\u{7D}]+ ;
+        WS           : [ \t\r\n]+ ;
+}
+
+priv field_name_parts: fn(name: FieldName) -> {text: String, path: [String]} {
+    if name == {
+        .Current -> {text: ".", path: [String]{}}
+        .Dotted(first, rest) -> {
+            ^parts: [String]{first.copy()}
+            loop seg in rest { parts.push(seg.seg.copy()) }
+            {text: parts.join("."), path: parts}
+        }
+    }
+}
+
+priv escaped_name_parts: fn(name: EscapedName) -> {text: String, path: [String]} {
+    if name == {
+        .Current -> {text: ".", path: [String]{}}
+        .Dotted(first, rest) -> {
+            ^parts: [String]{first.copy()}
+            loop seg in rest { parts.push(seg.seg.copy()) }
+            {text: parts.join("."), path: parts}
+        }
+    }
+}
+
+priv raw_name_parts: fn(name: RawName) -> {text: String, path: [String]} {
+    if name == {
+        .Current -> {text: ".", path: [String]{}}
+        .Dotted(first, rest) -> {
+            ^parts: [String]{first.copy()}
+            loop seg in rest { parts.push(seg.seg.copy()) }
+            {text: parts.join("."), path: parts}
+        }
+    }
+}
+
+priv TemplateSink: struct {
+    raw: [U8],
+    html: Bool,
+    limits: TemplateLimits,
+    nodes: [TemplateNode],
+    open: [Int],
+    cursor: Cursor,
+    text_start: Int,
+    text_end: Int,
+    in_tag: Bool,
+    tag_triple: Bool,
+    tag_start: Int,
+    body_start: Int,
+    body_end: Int,
+    error: TemplateError?,
+
+    flush_text: fn(^self) {
+        if self.text_start >= 0 && self.text_end > self.text_start {
+            self.nodes.push(text_node(self.raw, self.text_start, self.text_end, ^self.cursor))
+        }
+        self.text_start = -1
+        self.text_end = -1
+    }
+
+    finish_tag: fn(^self, triple: Bool, tag_start: Int, tag_end: Int, body_start: Int, body_end: Int) {
+        ^first: body_start
+        loop first < body_end && is_space(self.raw[first]) { first += 1 }
+        ^last: body_end
+        loop last > first && is_space(self.raw[last - 1]) { last -= 1 }
+        if first == last {
+            self.error = Val(tag_error(self.raw, .MalformedTag, tag_start, tag_end, "the tag is empty"))
+            return
+        }
+        body_text: byte_text(self.raw, body_start, body_end)
+        ^kind: NodeKind.Escaped
+        ^name_text: ""
+        ^path: [String]{}
+        if triple {
+            parsed: RawTagBody.parse(body_text) !! {
+                self.error = Val(tag_error(self.raw, .MalformedTag, tag_start, tag_end, "`{byte_text(self.raw, first, last)}` names no field; a name is `.` or dot-separated parts without spaces or braces"))
+                return
+            }
+            info: raw_name_parts(parsed.name)
+            kind = NodeKind.Raw
+            name_text = info.text.copy()
+            path = info.path.copy()
+        } else {
+            parsed: TagBody.parse(body_text) !! {
+                self.error = Val(tag_error(self.raw, .MalformedTag, tag_start, tag_end, "`{byte_text(self.raw, first, last)}` names no field; a name is `.` or dot-separated parts without spaces or braces"))
+                return
+            }
+            if parsed.inner == {
+                .Comment(_) -> return
+                .Section(_, name, _) -> {
+                    info: field_name_parts(name)
+                    kind = NodeKind.Section
+                    name_text = info.text.copy()
+                    path = info.path.copy()
+                }
+                .Inverted(_, name, _) -> {
+                    info: field_name_parts(name)
+                    kind = NodeKind.Inverted
+                    name_text = info.text.copy()
+                    path = info.path.copy()
+                }
+                .Close(_, name, _) -> {
+                    info: field_name_parts(name)
+                    kind = NodeKind.Close
+                    name_text = info.text.copy()
+                    path = info.path.copy()
+                }
+                .Escaped(name, _) -> {
+                    info: escaped_name_parts(name)
+                    kind = NodeKind.Escaped
+                    name_text = info.text.copy()
+                    path = info.path.copy()
+                }
+            }
+        }
+        advance(self.raw, ^self.cursor, tag_start)
+        node: TemplateNode{kind: kind, text: name_text, bytes: [U8]{}, path: path, start: tag_start, end: tag_end, line: self.cursor.line, column: self.cursor.column, close: -1}
+        if {
+            kind == .Section || kind == .Inverted -> {
+                if self.open.len() >= self.limits.max_depth {
+                    self.error = Val(tag_error(self.raw, .TooDeep, tag_start, tag_end, "sections nest deeper than max_depth {self.limits.max_depth}"))
+                    return
+                }
+                self.open.push(self.nodes.len())
+            }
+            kind == .Close -> {
+                if self.open.len() == 0 {
+                    self.error = Val(tag_error(self.raw, .Unbalanced, tag_start, tag_end, "`{{{{/{node.text}}}}}` closes no open section"))
+                    return
+                }
+                opener: self.open[self.open.len() - 1]
+                if self.nodes[opener].text != node.text {
+                    self.error = Val(tag_error(self.raw, .Unbalanced, tag_start, tag_end, "`{{{{/{node.text}}}}}` closes the section `{self.nodes[opener].text}` opened at {self.nodes[opener].line}:{self.nodes[opener].column}"))
+                    return
+                }
+                _: self.open.pop()
+                self.nodes[opener].close = self.nodes.len()
+            }
+            else -> {}
+        }
+        self.nodes.push(node)
+    }
+
+    impl GrammarSink {
+        open: fn(^self, _rule: Int) {}
+
+        close: fn(^self, _rule: Int) {}
+
+        token: fn(^self, kind: Int, start: Int, end: Int) {
+            if self.error != None { return }
+            tok: TemplateDocToken.from_int(kind) !! return
+            if tok == {
+                .Plain | .Lbrace -> {
+                    if self.text_start < 0 { self.text_start = start }
+                    self.text_end = end
+                }
+                .RawOpen -> {
+                    self.flush_text()
+                    if !self.html {
+                        self.error = Val(tag_error(self.raw, .RawInText, start, start + 3, "triple braces are raw HTML output; a text template writes every value as it is"))
+                        return
+                    }
+                    self.in_tag = true
+                    self.tag_triple = true
+                    self.tag_start = start
+                    self.body_start = end
+                    self.body_end = end
+                }
+                .TagOpen -> {
+                    self.flush_text()
+                    self.in_tag = true
+                    self.tag_triple = false
+                    self.tag_start = start
+                    self.body_start = end
+                    self.body_end = end
+                }
+                .RawPlain | .TagPlainFirst | .TagPlain | .Rbrace2 | .Rbrace1 -> {
+                    self.body_end = end
+                }
+                .RawClose | .TagClose -> {
+                    self.in_tag = false
+                    self.finish_tag(self.tag_triple, self.tag_start, end, self.body_start, self.body_end)
+                }
+                .Eof -> self.flush_text()
+            }
+        }
+    }
+}
 
 priv compile: fn(source: String, html: Bool, limits: TemplateLimits) -> Template TemplateError! {
     raw: source.bytes()
     if raw.len() > limits.max_template_bytes {
         return Err(whole_error(.TemplateTooLarge, "the template is {raw.len()} bytes, above max_template_bytes {limits.max_template_bytes}"))
     }
-    ^nodes: [TemplateNode]{}
-    ^open: [Int]{}
-    ^cursor: Cursor{at: 0, line: 1, column: 1}
-    ^text_start: 0
-    ^at: 0
-    loop at < raw.len() {
-        if raw[at] != OPEN_BRACE || at + 1 >= raw.len() || raw[at + 1] != OPEN_BRACE {
-            at += 1
-            skip
-        }
-        if at > text_start { nodes.push(text_node(raw, text_start, at, ^cursor)) }
-        tag_start: at
-        triple: at + 2 < raw.len() && raw[at + 2] == OPEN_BRACE
-        if triple && !html {
-            return Err(tag_error(raw, .RawInText, tag_start, tag_start + 3, "triple braces are raw HTML output; a text template writes every value as it is"))
-        }
-        body_start: tag_start + if triple { 3 } else { 2 }
-        width: if triple { 3 } else { 2 }
-        closer: if triple { "}}}}}}" } else { "}}}}" }
-        close_at: find_close(raw, body_start, width) ?? return Err(tag_error(raw, .MalformedTag, tag_start, raw.len(), "the tag is never closed with `{closer}`"))
-        tag_end: close_at + width
-        ^first: body_start
-        loop first < close_at && is_space(raw[first]) { first += 1 }
-        ^last: close_at
-        loop last > first && is_space(raw[last - 1]) { last -= 1 }
-        if first == last { return Err(tag_error(raw, .MalformedTag, tag_start, tag_end, "the tag is empty")) }
-        sigil: if triple { U8{0} } else { raw[first] }
-        if sigil == (U8{33}) {
-            at = tag_end
-            text_start = at
-            skip
-        }
-        kind: if {
-            triple -> NodeKind.Raw
-            sigil == (U8{35}) -> NodeKind.Section
-            sigil == (U8{94}) -> NodeKind.Inverted
-            sigil == (U8{47}) -> NodeKind.Close
-            else -> NodeKind.Escaped
-        }
-        ^name_start: if kind == .Raw || kind == .Escaped { first } else { first + 1 }
-        loop name_start < last && is_space(raw[name_start]) { name_start += 1 }
-        name: name_path(raw, name_start, last) ?? return Err(tag_error(raw, .MalformedTag, tag_start, tag_end, "`{byte_text(raw, first, last)}` names no field; a name is `.` or dot-separated parts without spaces or braces"))
-        advance(raw, ^cursor, tag_start)
-        node: TemplateNode{kind: kind, text: byte_text(raw, name_start, last), bytes: [U8]{}, path: name, start: tag_start, end: tag_end, line: cursor.line, column: cursor.column, close: -1}
-        if {
-            kind == .Section || kind == .Inverted -> {
-                if open.len() >= limits.max_depth {
-                    return Err(tag_error(raw, .TooDeep, tag_start, tag_end, "sections nest deeper than max_depth {limits.max_depth}"))
-                }
-                open.push(nodes.len())
-            }
-            kind == .Close -> {
-                if open.len() == 0 {
-                    return Err(tag_error(raw, .Unbalanced, tag_start, tag_end, "`{{{{/{node.text}}}}}` closes no open section"))
-                }
-                opener: open[open.len() - 1]
-                if nodes[opener].text != node.text {
-                    return Err(tag_error(raw, .Unbalanced, tag_start, tag_end, "`{{{{/{node.text}}}}}` closes the section `{nodes[opener].text}` opened at {nodes[opener].line}:{nodes[opener].column}"))
-                }
-                _: open.pop()
-                nodes[opener].close = nodes.len()
-            }
-            else -> {}
-        }
-        nodes.push(node)
-        at = tag_end
-        text_start = at
+    ^sink: TemplateSink{
+        raw: raw.copy(),
+        html: html,
+        limits: limits,
+        nodes: [TemplateNode]{},
+        open: [Int]{},
+        cursor: Cursor{at: 0, line: 1, column: 1},
+        text_start: -1,
+        text_end: -1,
+        in_tag: false,
+        tag_triple: false,
+        tag_start: 0,
+        body_start: 0,
+        body_end: 0,
+        error: None,
     }
-    if raw.len() > text_start { nodes.push(text_node(raw, text_start, raw.len(), ^cursor)) }
-    if open.len() > 0 {
-        opener: nodes[open[open.len() - 1]]
+    if TemplateDoc.parse_into(source, ^sink) == {
+        .Ok(_) -> {
+            if sink.error == .Val(err) { return Err(err) }
+        }
+        .Err(_) -> {
+            if sink.error == .Val(err) { return Err(err) }
+            closer: if sink.tag_triple { "}}}}}}" } else { "}}}}" }
+            return Err(tag_error(raw, .MalformedTag, sink.tag_start, raw.len(), "the tag is never closed with `{closer}`"))
+        }
+    }
+    if sink.open.len() > 0 {
+        opener: sink.nodes[sink.open[sink.open.len() - 1]]
         return Err(TemplateError{kind: .Unbalanced, start: opener.start, end: opener.end, line: opener.line, column: opener.column, path: "", reason: "the section `{opener.text}` is never closed"})
     }
-    Ok(Template{html: html, nodes: nodes})
-}
-
-// The first `}}` (or `}}}` for a raw tag) at or after `from`.
-priv find_close: fn(raw: [U8], from: Int, width: Int) -> Int? {
-    ^at: from
-    loop at + width <= raw.len() {
-        if raw[at] == CLOSE_BRACE && raw[at + 1] == CLOSE_BRACE && (width == 2 || raw[at + 2] == CLOSE_BRACE) {
-            return Val(at)
-        }
-        at += 1
-    }
-    None
-}
-
-// `.` is the current item; otherwise non-empty parts split on `.`, with no
-// space or brace in any part.
-priv name_path: fn(raw: [U8], start: Int, end: Int) -> [String]? {
-    if start >= end { return None }
-    if end - start == 1 && raw[start] == (U8{46}) { return Val([String]{}) }
-    ^parts: [String]{}
-    ^part_start: start
-    loop at in start..<(end + 1) {
-        if {
-            at == end || raw[at] == (U8{46}) -> {
-                if at == part_start { return None }
-                parts.push(byte_text(raw, part_start, at))
-                part_start = at + 1
-            }
-            is_space(raw[at]) || raw[at] == OPEN_BRACE || raw[at] == CLOSE_BRACE -> { return None }
-            else -> {}
-        }
-    }
-    Val(parts)
+    Ok(Template{html: html, nodes: sink.nodes.copy()})
 }
 
 priv is_space: fn(b: U8) -> Bool { b == (U8{32}) || b == (U8{9}) || b == (U8{10}) || b == (U8{13}) }
@@ -667,6 +842,34 @@ priv scalar_bytes: fn(state: RenderState, value: Dyn, node: TemplateNode) -> [U8
         .Ok(text) -> panic("rendered {text}")
         .Err(error) -> assert_eq("{error.kind} {error.path}", "TooDeep a.b")
     }
+}
+
+#Test("template grammar handles lone braces, extra closing braces, raw tags, and dotted-space errors") {
+    kind_of: fn(parsed: Template TemplateError!) -> String {
+        if parsed == {
+            .Ok(_) -> "parsed"
+            .Err(error) -> "{error.kind} {error.start}..{error.end}"
+        }
+    }
+    data: Dyn.Object([{key: "a", value: Dyn.Text("<b>")}, {key: "!raw", value: Dyn.Text("<r>")}])
+    // Lone `{` in text and at EOF stay literal text.
+    lone: parse_text("x {{ y }} {{{{a}}}} z {{") !! panic("{err}")
+    assert_eq(lone.render_tree(data) !! panic("{err}"), "x {{ y }} <b> z {{")
+    // Extra `}` after `}}` or `}}}` stays literal text.
+    extra2: parse_text("{{{{a}}}}}}") !! panic("{err}")
+    assert_eq(extra2.render_tree(data) !! panic("{err}"), "<b>}}")
+    extra3: parse_html("{{{{{{a}}}}}}}}") !! panic("{err}")
+    assert_eq(extra3.render_tree(data) !! panic("{err}"), "<b>}}")
+    // Raw tags treat `!` as part of the field name, not a comment; double-brace comments skip multiline text.
+    raw_bang: parse_html("{{{{{{ !raw }}}}}}{{{{! line1\nline2 }}}}") !! panic("{err}")
+    assert_eq(raw_bang.render_tree(data) !! panic("{err}"), "<r>")
+    // Malformed / unclosed brace edge cases.
+    assert_eq(kind_of(parse_html("{{{{{{a}}}}")), "MalformedTag 0..6")
+    assert_eq(kind_of(parse_html("{{{{{{{{a}}}}}}}}")), "MalformedTag 0..8")
+    assert_eq(kind_of(parse_text("{{{{a}}b}}}}")), "MalformedTag 0..7")
+    assert_eq(kind_of(parse_text("{{{{ a . b }}}}")), "MalformedTag 0..11")
+    assert_eq(kind_of(parse_text("{{{{}}}}}}")), "MalformedTag 0..4")
+    assert_eq(kind_of(parse_html("{{{{{{}}}}}}")), "MalformedTag 0..6")
 }
 
 // Encoded test data for the #Tests above.

@@ -977,7 +977,10 @@ sema_call_resolve_method_with_inference: fn(type_delta: ^[InternerDelta], tables
         if receiver_matches.len() == 1 {
             reported: check.diagnostics.len()
             ^probe: args
+            was_suppressed: check.context.suppress_positional_bool_lint
+            check.context.suppress_positional_bool_lint = true
             _: sema_call_bind_method(program.registration_graph.interner, type_delta, program.registration_graph.interner.names, ^check.context, tables, check.tables_own, method, candidates[receiver_matches[0]].signature, candidates[receiver_matches[0]].receiver_offset, ^probe, span, ^check.diagnostics)
+            check.context.suppress_positional_bool_lint = was_suppressed
             if check.diagnostics.len() > reported { return None }
         }
         check.diagnostics.push(sema_call_missing_method_diagnostic(^type_delta, receiver_type, method, args.len(), span, environment, program))
@@ -988,7 +991,11 @@ sema_call_resolve_method_with_inference: fn(type_delta: ^[InternerDelta], tables
         candidate: candidates[match_index]
         ^probe_args: args
         ^probe_diagnostics: [Diagnostic]{}
-        if sema_call_bind_method(program.registration_graph.interner, type_delta, program.registration_graph.interner.names, ^check.context, tables, check.tables_own, method, candidate.signature, candidate.receiver_offset, ^probe_args, span, ^probe_diagnostics) == .Val(binding) {
+        was_suppressed: check.context.suppress_positional_bool_lint
+        check.context.suppress_positional_bool_lint = true
+        probe_binding: sema_call_bind_method(program.registration_graph.interner, type_delta, program.registration_graph.interner.names, ^check.context, tables, check.tables_own, method, candidate.signature, candidate.receiver_offset, ^probe_args, span, ^probe_diagnostics)
+        check.context.suppress_positional_bool_lint = was_suppressed
+        if probe_binding == .Val(binding) {
             if sema_call_params_from_type_after(program.registration_graph.interner, type_delta, candidate.signature, candidate.receiver_offset) == .Val(params) {
                 ^parameter_types: [TypeID]{}
                 ^actual_types: [TypeID]{}
@@ -1021,16 +1028,97 @@ sema_call_resolve_method_with_inference: fn(type_delta: ^[InternerDelta], tables
         }
     }
     if {
-        viable.len() == 1 -> Val(viable[0].copy())
+        viable.len() == 1 -> {
+            ^winner: viable[0].copy()
+            if receiver_matches.len() > 1 && !sema_call_method_labeled_preserves_candidate(^type_delta, tables, receiver_type, method, args, argument_types, expected, candidates, receiver_matches, winner, program, environment, ^check, span) {
+                winner.suppress_positional_bool_lint = true
+            }
+            Val(winner)
+        }
         viable.len() > 1 -> {
             check.diagnostics.push(sema_error("E0772", span, "this call to `{method}` matches more than one callable body", "generic inference left more than one method candidate viable", "add labels or explicit type arguments that select one method"))
             None
         }
-        shape_matches.len() == 1 -> Val(candidates[shape_matches[0]].copy())
+        shape_matches.len() == 1 -> {
+            ^winner: candidates[shape_matches[0]].copy()
+            if receiver_matches.len() > 1 && !sema_call_method_labeled_preserves_candidate(^type_delta, tables, receiver_type, method, args, argument_types, expected, candidates, receiver_matches, winner, program, environment, ^check, span) {
+                winner.suppress_positional_bool_lint = true
+            }
+            Val(winner)
+        }
         else -> {
             check.diagnostics.push(sema_error("E0772", span, "this call to `{method}` matches more than one callable body", "the overload set has no unique inferred method", "add labels or type arguments that select one method"))
             None
         }
+    }
+}
+
+// Verifies that applying the planned L2404 argument labels to `args` still
+// resolves uniquely to `winner` among all receiver-compatible candidates.
+priv sema_call_method_labeled_preserves_candidate: fn(type_delta: ^[InternerDelta], tables: ASTTables, receiver_type: TypeID, method: String, args: [CallArg], argument_types: [TypeID], expected: TypeID, candidates: [SemaCallMethodCandidate], receiver_matches: [Int], winner: SemaCallMethodCandidate, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck, span: Span) -> Bool {
+    labeled_args: sema_call_positional_bool_labeled_args(program.registration_graph.interner, type_delta, program.registration_graph.interner.names, ^check.context, tables, check.tables_own, method, winner.signature, winner.receiver_offset, args, span) ?? return true
+    ^labeled_shape_matches: [Int]{}
+    loop index in receiver_matches {
+        if sema_call_method_shape_matches_in(program.registration_graph.interner, type_delta, program.registration_graph.interner.names, ^check.context, tables, check.tables_own, candidates[index], method, labeled_args, span) {
+            labeled_shape_matches.push(index)
+        }
+    }
+    if labeled_shape_matches.len() == 0 { return false }
+    ^labeled_viable: [SemaCallMethodCandidate]{}
+    loop match_index in labeled_shape_matches {
+        candidate: candidates[match_index]
+        ^probe_args: [CallArg]{}
+        loop arg in labeled_args { probe_args.push(arg.copy()) }
+        ^probe_diagnostics: [Diagnostic]{}
+        was_suppressed: check.context.suppress_positional_bool_lint
+        check.context.suppress_positional_bool_lint = true
+        probe_binding: sema_call_bind_method(program.registration_graph.interner, type_delta, program.registration_graph.interner.names, ^check.context, tables, check.tables_own, method, candidate.signature, candidate.receiver_offset, ^probe_args, span, ^probe_diagnostics)
+        check.context.suppress_positional_bool_lint = was_suppressed
+        if probe_binding == .Val(binding) {
+            if sema_call_params_from_type_after(program.registration_graph.interner, type_delta, candidate.signature, candidate.receiver_offset) == .Val(params) {
+                ^parameter_types: [TypeID]{}
+                ^actual_types: [TypeID]{}
+                receiver_expected: sema_call_method_receiver_type(program.registration_graph.interner, type_delta, candidate.signature, candidate.receiver_offset)
+                if !type_is_none(receiver_expected) {
+                    parameter_types.push(receiver_expected)
+                    actual_types.push(receiver_type.copy())
+                }
+                ^types_ok: true
+                loop source_index in 0..<argument_types.len() {
+                    if !type_is_none(argument_types[source_index]) && source_index < binding.slots.len() {
+                        slot: binding.slots[source_index]
+                        if slot >= 0 && slot < params.len() {
+                            required: sema_call_parameter_type(program.registration_graph.interner, type_delta, params[slot])
+                            if type_is_none(required) {
+                                types_ok = false
+                                break
+                            }
+                            parameter_types.push(required)
+                            argument_types2: argument_types[source_index]
+                            if type_is_none(argument_types2) {
+                                types_ok = false
+                                break
+                            }
+                            actual_types.push(argument_types2)
+                        }
+                    }
+                }
+                if !types_ok { skip }
+                actual_types_id: [loop each_type in actual_types { types_intern_syntax(program.registration_graph.interner, ^type_delta, types_syntax(program.registration_graph.interner, type_delta, each_type)) }]
+                if sema_call_infer_method_candidate_from_types(^type_delta, candidate, parameter_types, actual_types_id, expected, environment, program, check.scopes, span, ^probe_diagnostics) == .Val(specialized) {
+                    specialized_params: sema_call_params_from_type_after(program.registration_graph.interner, type_delta, specialized.signature, specialized.receiver_offset) ?? [SemaCallParam]{}
+                    if sema_call_method_candidate_types_compatible(^type_delta, specialized, receiver_type, argument_types, binding, specialized_params, expected, program, environment, check) {
+                        labeled_viable.push(specialized)
+                    }
+                }
+            }
+        }
+    }
+    if {
+        labeled_viable.len() == 1 -> labeled_viable[0].method.symbol.id == winner.method.symbol.id
+        labeled_viable.len() > 1 -> false
+        labeled_shape_matches.len() == 1 -> candidates[labeled_shape_matches[0]].method.symbol.id == winner.method.symbol.id
+        else -> false
     }
 }
 
@@ -1206,7 +1294,13 @@ sema_call_method_checked_visible: fn(type_delta: ^[InternerDelta], tables: ASTTa
     ^resolved_candidate: candidate
     ^params: sema_call_params_from_type_after(program.registration_graph.interner, type_delta, resolved_candidate.signature, resolved_candidate.receiver_offset) ?? return None
     ^checked_args: args
-    ^binding: sema_call_bind_method(program.registration_graph.interner, type_delta, program.registration_graph.interner.names, ^check.context, tables, check.tables_own, resolved_candidate.method.name, resolved_candidate.signature, resolved_candidate.receiver_offset, ^checked_args, span, ^check.diagnostics) ?? return None
+    was_suppressed_cand: check.context.suppress_positional_bool_lint
+    if resolved_candidate.suppress_positional_bool_lint {
+        check.context.suppress_positional_bool_lint = true
+    }
+    binding_opt: sema_call_bind_method(program.registration_graph.interner, type_delta, program.registration_graph.interner.names, ^check.context, tables, check.tables_own, resolved_candidate.method.name, resolved_candidate.signature, resolved_candidate.receiver_offset, ^checked_args, span, ^check.diagnostics)
+    check.context.suppress_positional_bool_lint = was_suppressed_cand
+    ^binding: binding_opt ?? return None
     if resolved_candidate.generic_params.len() > 0 && resolved_candidate.generic_substitutions.len() != resolved_candidate.generic_params.len() {
         inferred_facts: sema_call_collect_method_inference_facts(^type_delta, tables, resolved_candidate, receiver_value, params, binding, args, program, environment, ^check)
         ^inference_diagnostics: [Diagnostic]{}

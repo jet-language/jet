@@ -693,6 +693,41 @@ priv sema_call_lint_positional_bool: fn(type_table: Interner, type_delta: [Inter
     diagnostics.push(diag)
 }
 
+// Build the CallArg list with the planned labels applied to bare arguments,
+// preserving source spans and expressions for overload re-binding checks.
+sema_call_apply_positional_bool_labels: fn(ast_names: NameTable, context: ^SemaCheckContext, args: [CallArg], plan: SemaCallPositionalBoolPlan) -> [CallArg] {
+    ^labeled: [CallArg]{}
+    loop idx in 0..<args.len() {
+        ^arg: args[idx].copy()
+        if idx < plan.labels.len() && plan.labels[idx] == .Val(label_text) {
+            arg.label = Val(CallLabel{name: sema_check_intern_name(ast_names, ^context, label_text), span: Span{start: arg.span.start, end: arg.span.start}})
+        }
+        labeled.push(arg)
+    }
+    labeled
+}
+
+// When `positional_bool_argument` is requested and the winning signature would
+// trigger an L2404 edit on `args`, returns the call arguments with those labels
+// attached so overload resolvers can verify that the labeled call still binds
+// the exact same single candidate.
+sema_call_positional_bool_labeled_args: fn(type_table: Interner, type_delta: [InternerDelta], ast_names: NameTable, context: ^SemaCheckContext, tables: ASTTables, own: ASTTables, callee: String, signature: TypeID, parameter_offset: Int, args: [CallArg], call_span: Span) -> [CallArg]? {
+    if context.suppress_positional_bool_lint || context.requested_lints.len() == 0 || !context.requested_lints.contains("positional_bool_argument") {
+        return None
+    }
+    params: sema_call_params_from_type_after(type_table, type_delta, signature, parameter_offset) ?? return None
+    ^probe_args: [CallArg]{}
+    loop arg in args { probe_args.push(arg.copy()) }
+    ^probe_diagnostics: [Diagnostic]{}
+    was_suppressed: context.suppress_positional_bool_lint
+    context.suppress_positional_bool_lint = true
+    binding_opt: sema_call_bind_args(type_table, type_delta, ast_names, ^context, tables, own, callee, params, ^probe_args, call_span, ^probe_diagnostics)
+    context.suppress_positional_bool_lint = was_suppressed
+    binding: binding_opt ?? return None
+    plan: sema_call_positional_bool_plan(type_table, type_delta, tables, own, params, args, binding.slots) ?? return None
+    Val(sema_call_apply_positional_bool_labels(ast_names, ^context, args, plan))
+}
+
 sema_call_bind_signature: fn(type_table: Interner, type_delta: [InternerDelta], ast_names: NameTable, context: ^SemaCheckContext, tables: ASTTables, own: ASTTables, callee: String, signature: TypeID, parameter_offset: Int, args: ^[CallArg], call_span: Span, diagnostics: ^[Diagnostic]) -> SemaCallBinding? {
     params: sema_call_params_from_type_after(type_table, type_delta, signature, parameter_offset) ?? return None
     sema_call_bind_args(type_table, type_delta, ast_names, ^context, tables, own, callee, params, ^args, call_span, ^diagnostics)
@@ -704,7 +739,11 @@ sema_call_bind_direct: fn(type_table: Interner, type_delta: [InternerDelta], ast
 
 sema_call_bind_value: fn(type_table: Interner, type_delta: [InternerDelta], ast_names: NameTable, context: ^SemaCheckContext, tables: ASTTables, own: ASTTables, signature: TypeID, args: ^[CallArg], call_span: Span, diagnostics: ^[Diagnostic]) -> SemaCallBinding? {
     params: sema_call_params_from_value_type(type_table, type_delta, signature) ?? return None
-    sema_call_bind_args(type_table, type_delta, ast_names, ^context, tables, own, "this function value", params, ^args, call_span, ^diagnostics)
+    was_suppressed: context.suppress_positional_bool_lint
+    context.suppress_positional_bool_lint = true
+    result: sema_call_bind_args(type_table, type_delta, ast_names, ^context, tables, own, "this function value", params, ^args, call_span, ^diagnostics)
+    context.suppress_positional_bool_lint = was_suppressed
+    result
 }
 
 sema_call_bind_method: fn(type_table: Interner, type_delta: [InternerDelta], ast_names: NameTable, context: ^SemaCheckContext, tables: ASTTables, own: ASTTables, method: String, signature: TypeID, receiver_offset: Int, args: ^[CallArg], call_span: Span, diagnostics: ^[Diagnostic]) -> SemaCallBinding? {

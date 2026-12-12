@@ -86,6 +86,7 @@ SemaCallDirectTarget: struct {
     generic_params: [SemaInferenceTypeParam],
     generic_substitutions: [SemaInferenceBinding],
     generic_evidence: [SemaInferenceBoundEvidence],
+    suppress_positional_bool_lint: Bool{false},
 }
 
 // Registration supplies one row for every viable method/trait/Core candidate.
@@ -102,6 +103,7 @@ SemaCallMethodCandidate: struct {
     generic_substitutions: [SemaInferenceBinding],
     generic_evidence: [SemaInferenceBoundEvidence],
     receiver_footprint: [String]?{None},
+    suppress_positional_bool_lint: Bool{false},
 }
 
 sema_call_signature_return: fn(type_table: Interner, type_delta: [InternerDelta], signature: TypeID) -> TypeID {
@@ -562,12 +564,20 @@ sema_call_method_receiver_candidate_type: fn(type_table: Interner, type_delta: [
     sema_call_method_receiver_type(type_table, type_delta, candidate.signature, candidate.receiver_offset)
 }
 
-sema_call_direct_shape_matches: fn(type_table: Interner, type_delta: [InternerDelta], ast_names: NameTable, tables: ASTTables, own: ASTTables, target: SemaCallDirectTarget, name: String, args: [CallArg], span: Span) -> Bool {
+sema_call_direct_shape_matches_in: fn(type_table: Interner, type_delta: [InternerDelta], ast_names: NameTable, context: ^SemaCheckContext, tables: ASTTables, own: ASTTables, target: SemaCallDirectTarget, name: String, args: [CallArg], span: Span) -> Bool {
     ^probe: [CallArg]{}
     loop arg in args { probe.push(arg.copy()) }
     ^probe_diagnostics: [Diagnostic]{}
+    was_suppressed: context.suppress_positional_bool_lint
+    context.suppress_positional_bool_lint = true
+    matched: sema_call_bind_direct(type_table, type_delta, ast_names, ^context, tables, own, name, target.signature, ^probe, span, ^probe_diagnostics) != None
+    context.suppress_positional_bool_lint = was_suppressed
+    matched
+}
+
+sema_call_direct_shape_matches: fn(type_table: Interner, type_delta: [InternerDelta], ast_names: NameTable, tables: ASTTables, own: ASTTables, target: SemaCallDirectTarget, name: String, args: [CallArg], span: Span) -> Bool {
     ^probe_context: sema_check_context_init()
-    sema_call_bind_direct(type_table, type_delta, ast_names, ^probe_context, tables, own, name, target.signature, ^probe, span, ^probe_diagnostics) != None
+    sema_call_direct_shape_matches_in(type_table, type_delta, ast_names, ^probe_context, tables, own, target, name, args, span)
 }
 
 sema_call_resolve_direct_candidates: fn(type_table: Interner, type_delta: [InternerDelta], ast_names: NameTable, tables: ASTTables, own: ASTTables, name: String, args: [CallArg], candidates: [SemaCallDirectTarget], span: Span, diagnostics: ^[Diagnostic]) -> SemaCallDirectTarget? {
@@ -590,12 +600,20 @@ sema_call_resolve_direct_candidates: fn(type_table: Interner, type_delta: [Inter
     }
 }
 
-sema_call_method_shape_matches: fn(type_table: Interner, type_delta: [InternerDelta], ast_names: NameTable, tables: ASTTables, own: ASTTables, candidate: SemaCallMethodCandidate, method: String, args: [CallArg], span: Span) -> Bool {
+sema_call_method_shape_matches_in: fn(type_table: Interner, type_delta: [InternerDelta], ast_names: NameTable, context: ^SemaCheckContext, tables: ASTTables, own: ASTTables, candidate: SemaCallMethodCandidate, method: String, args: [CallArg], span: Span) -> Bool {
     ^probe: [CallArg]{}
     loop arg in args { probe.push(arg.copy()) }
     ^probe_diagnostics: [Diagnostic]{}
+    was_suppressed: context.suppress_positional_bool_lint
+    context.suppress_positional_bool_lint = true
+    matched: sema_call_bind_method(type_table, type_delta, ast_names, ^context, tables, own, method, candidate.signature, candidate.receiver_offset, ^probe, span, ^probe_diagnostics) != None
+    context.suppress_positional_bool_lint = was_suppressed
+    matched
+}
+
+sema_call_method_shape_matches: fn(type_table: Interner, type_delta: [InternerDelta], ast_names: NameTable, tables: ASTTables, own: ASTTables, candidate: SemaCallMethodCandidate, method: String, args: [CallArg], span: Span) -> Bool {
     ^probe_context: sema_check_context_init()
-    sema_call_bind_method(type_table, type_delta, ast_names, ^probe_context, tables, own, method, candidate.signature, candidate.receiver_offset, ^probe, span, ^probe_diagnostics) != None
+    sema_call_method_shape_matches_in(type_table, type_delta, ast_names, ^probe_context, tables, own, candidate, method, args, span)
 }
 
 sema_call_resolve_method: fn(type_delta: ^[InternerDelta], tables: ASTTables, receiver_type: TypeID, method: String, args: [CallArg], span: Span, candidates: [SemaCallMethodCandidate], program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> SemaCallMethodCandidate? {
@@ -615,7 +633,25 @@ sema_call_resolve_method: fn(type_delta: ^[InternerDelta], tables: ASTTables, re
     }
     shape_matches: [loop index in receiver_matches if sema_call_method_shape_matches(program.registration_graph.interner, type_delta, program.registration_graph.interner.names, tables, check.tables_own, candidates[index], method, args, span) { index }]
     if {
-        shape_matches.len() == 1 -> Val(candidates[shape_matches[0]].copy())
+        shape_matches.len() == 1 -> {
+            ^winner: candidates[shape_matches[0]].copy()
+            if receiver_matches.len() > 1 {
+                if sema_call_positional_bool_labeled_args(program.registration_graph.interner, type_delta, program.registration_graph.interner.names, ^check.context, tables, check.tables_own, method, winner.signature, winner.receiver_offset, args, span) == .Val(labeled_args) {
+                    ^labeled_matches: 0
+                    ^same_winner: false
+                    loop index in receiver_matches {
+                        if sema_call_method_shape_matches_in(program.registration_graph.interner, type_delta, program.registration_graph.interner.names, ^check.context, tables, check.tables_own, candidates[index], method, labeled_args, span) {
+                            labeled_matches += 1
+                            if candidates[index].method.symbol.id == winner.method.symbol.id { same_winner = true }
+                        }
+                    }
+                    if labeled_matches != 1 || !same_winner {
+                        winner.suppress_positional_bool_lint = true
+                    }
+                }
+            }
+            Val(winner)
+        }
         shape_matches.len() > 1 -> {
             check.diagnostics.push(sema_error("E0772", span, "this call to `{method}` matches more than one callable body", "overload resolution requires one candidate after receiver and argument shape filtering", "add an explicit type argument or make the argument labels/types select one method"))
             None

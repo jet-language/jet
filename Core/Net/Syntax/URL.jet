@@ -664,3 +664,113 @@ url_check_parts: fn(trimmed_parts: [String]) -> [Int] URLSyntaxError! {
     }
     Ok(slots)
 }
+
+URLQueryRawPair: struct {
+    key: String,
+    value: String,
+}
+
+priv QueryList: Grammar{
+        query_list    : '?' first=qsl_slot? rest+=qsl_more* EOF     # Prefixed
+                      | first=qsl_bare_slot rest+=qsl_more* EOF     # Bare
+                      | rest+=qsl_more+ EOF                         # LeadAmp
+                      | EOF                                         # Empty
+                      ;
+        qsl_more      : '&' slot=qsl_slot? ;
+        qsl_slot      : first=QTEXT tail+=qsl_k_tail* val=qsl_val?  # TextKey
+                      | tail+=qsl_k_tail+ val=qsl_val?              # QKey
+                      | '=' lead=QTEXT? tail+=qsl_v_tail*           # EmptyKey
+                      ;
+        qsl_bare_slot : first=QTEXT tail+=qsl_k_tail* val=qsl_val?  # TextKey
+                      | '=' lead=QTEXT? tail+=qsl_v_tail*           # EmptyKey
+                      ;
+        qsl_k_tail    : '?' text=QTEXT? ;
+        qsl_val       : '=' lead=QTEXT? tail+=qsl_v_tail* ;
+        qsl_v_tail    : '?' text=QTEXT? # Q
+                      | '=' text=QTEXT? # Eq
+                      ;
+        QTEXT         : [^&=?]+ ;
+}
+
+priv qsl_join_ktail: fn(lead: String, tail: [QslKTail]) -> String {
+    ^out: lead.copy()
+    loop item in tail {
+        out = "{out}?"
+        if item.text == .Val(t) { out = "{out}{t}" }
+    }
+    out
+}
+
+priv qsl_join_val: fn(lead_opt: String?, tail: [QslVTail]) -> String {
+    ^out: lead_opt.copy() ?? ""
+    loop item in tail {
+        if item == {
+            .Q(t_opt) -> {
+                out = "{out}?"
+                if t_opt == .Val(t) { out = "{out}{t}" }
+            }
+            .Eq(t_opt) -> {
+                out = "{out}="
+                if t_opt == .Val(t) { out = "{out}{t}" }
+            }
+        }
+    }
+    out
+}
+
+priv qsl_push_slot: fn(slot: QslSlot, out: ^[URLQueryRawPair]) {
+    if slot == {
+        .TextKey(first, tail, val_opt) -> {
+            val: if val_opt == .Val(v) { qsl_join_val(v.lead, v.tail) } else { "" }
+            out.push(URLQueryRawPair{key: qsl_join_ktail(first, tail), value: val})
+        }
+        .QKey(tail, val_opt) -> {
+            val: if val_opt == .Val(v) { qsl_join_val(v.lead, v.tail) } else { "" }
+            out.push(URLQueryRawPair{key: qsl_join_ktail("", tail), value: val})
+        }
+        .EmptyKey(lead_opt, tail) -> {
+            out.push(URLQueryRawPair{key: "", value: qsl_join_val(lead_opt, tail)})
+        }
+    }
+}
+
+priv qsl_push_bare: fn(slot: QslBareSlot, out: ^[URLQueryRawPair]) {
+    if slot == {
+        .TextKey(first, tail, val_opt) -> {
+            val: if val_opt == .Val(v) { qsl_join_val(v.lead, v.tail) } else { "" }
+            out.push(URLQueryRawPair{key: qsl_join_ktail(first, tail), value: val})
+        }
+        .EmptyKey(lead_opt, tail) -> {
+            out.push(URLQueryRawPair{key: "", value: qsl_join_val(lead_opt, tail)})
+        }
+    }
+}
+
+/// Parses raw form-encoded query text (skipping one optional leading `?` and
+/// empty `&`-separated segments) into undecoded `(key, value)` pairs via the
+/// `QueryList` grammar.
+url_parse_qsl_raw: fn(query_text: String) -> [URLQueryRawPair] {
+    parsed: QueryList.parse(query_text) !! return [URLQueryRawPair]{}
+    ^out: [URLQueryRawPair]{}
+    if parsed == {
+        .Prefixed(first_opt, rest) -> {
+            if first_opt == .Val(slot) { qsl_push_slot(slot, ^out) }
+            loop m in rest {
+                if m.slot == .Val(slot) { qsl_push_slot(slot, ^out) }
+            }
+        }
+        .Bare(first, rest) -> {
+            qsl_push_bare(first, ^out)
+            loop m in rest {
+                if m.slot == .Val(slot) { qsl_push_slot(slot, ^out) }
+            }
+        }
+        .LeadAmp(rest) -> {
+            loop m in rest {
+                if m.slot == .Val(slot) { qsl_push_slot(slot, ^out) }
+            }
+        }
+        .Empty -> {}
+    }
+    out
+}

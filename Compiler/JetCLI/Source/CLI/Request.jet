@@ -1323,15 +1323,17 @@ jet_cli_reached_paths: fn(ast_names: NameTable, root: String, relative: String, 
                 if resolved.valid { pending.push(resolved.path.copy()) }
             }
             .Module(name, _) -> {
+                candidates: jet_cli_module_candidates(ast_name_text(ast_names, name))
                 ^found: false
-                loop candidate in jet_cli_module_candidates(ast_name_text(ast_names, name)) {
+                loop candidate in candidates {
                     candidate_path: jet_cli_authority_path(root, candidate)
                     if cli_files.exists(candidate_path) || cli_files.is_symlink(candidate_path) {
-                        pending.push(candidate)
+                        pending.push(candidate.copy())
                         found = true
                     }
                 }
                 if !found { return false }
+                jet_cli_reach_module_subdirs(root, "", 0, candidates, ^pending)
             }
             .Unqualified(_, _, _, _, _) -> {}
         }
@@ -1359,6 +1361,37 @@ jet_cli_module_candidates: fn(name: String) -> [String] {
     }
     pascal: jet_driver_pascal_segment(name)
     [String]{"{name}.jet", "{pascal}.jet", "{name}/run.jet", "{pascal}/run.jet"}
+}
+
+// Finds deeper files under `root` whose relative path ends with one of
+// `candidates` (Loader/ModuleImports.jet jet_driver_module_matches_once),
+// without opening unrelated files, links, or nested projects.
+jet_cli_reach_module_subdirs: fn(root: String, relative: String, depth: Int, candidates: [String], pending: ^[String]) -[FS]> {
+    if depth >= JET_CLI_MAX_TREE_DEPTH { return }
+    directory: if relative == "" { root.copy() } else { jet_cli_authority_path(root, relative) }
+    entries: cli_files.list_dir(directory) !! return
+    loop entry in entries {
+        if !entry.is_dir { skip }
+        dir_name: entry.name
+        if pkg_authority_source_walk_skips(dir_name) { skip }
+        child: if relative == "" { dir_name.copy() } else { "{relative}/{dir_name}" }
+        child_path: jet_cli_authority_path(root, child)
+        child_stat: cli_files.stat(child_path) !! skip
+        if child_stat.is_symlink || !child_stat.is_dir { skip }
+        if jet_cli_is_project_boundary(child_path) { skip }
+        loop candidate in candidates {
+            nested: "{child}/{candidate}"
+            nested_path: jet_cli_authority_path(root, nested)
+            if cli_files.exists(nested_path) || cli_files.is_symlink(nested_path) {
+                pending.push(nested)
+            }
+        }
+        // On filesystems that count child directories in `links` (`.` + `..`
+        // = 2), a leaf directory has no subdirectories to list.
+        if child_stat.links != 2 {
+            jet_cli_reach_module_subdirs(root, child, depth + 1, candidates, ^pending)
+        }
+    }
 }
 
 jet_cli_held_project_boundary: fn(directory: cli_files.Directory) -[FS]> Bool JetCLIReadError! {

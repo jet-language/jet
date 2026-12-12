@@ -1693,19 +1693,18 @@ priv html_scan_doctype_quoted: fn(p: ^HTMLParser) -> HTMLDoctypeQuoted HTMLError
     loop p.pos < p.raw.len() {
         b: Int{p.raw[p.pos]}
         p.pos += 1
-        if b == q {
-            p.charge_expansion(out.len(), p.pos)!
-            return Ok(HTMLDoctypeQuoted{found: true, value: String.from_bytes(out) !! "", closed: true})
-        }
-        if b == 62 {
-            p.pos -= 1
-            p.charge_expansion(out.len(), p.pos)!
-            return Ok(HTMLDoctypeQuoted{found: true, value: String.from_bytes(out) !! "", closed: false})
-        }
-        if b == 0 {
-            p.push_utf8_char(^out, scalar(65533))
-        } else {
-            out.push(U8{b})
+        if {
+            b == q -> {
+                p.charge_expansion(out.len(), p.pos)!
+                return Ok(HTMLDoctypeQuoted{found: true, value: String.from_bytes(out) !! "", closed: true})
+            }
+            b == 62 -> {
+                p.pos -= 1
+                p.charge_expansion(out.len(), p.pos)!
+                return Ok(HTMLDoctypeQuoted{found: true, value: String.from_bytes(out) !! "", closed: false})
+            }
+            b == 0 -> p.push_utf8_char(^out, scalar(65533))
+            else -> out.push(U8{b})
         }
         if out.len() > p.limits.max_expansion_bytes - p.expansion_bytes {
             return Err(p.limit_err(p.pos, "expanded content exceeds max_expansion_bytes ({p.limits.max_expansion_bytes})"))
@@ -2251,9 +2250,8 @@ priv html_create_element: fn(p: ^HTMLParser, name: String, ns: String, attrs: [H
     loop attr in attrs {
         p.charge_expansion(attr.name.bytes().len() + attr.value.bytes().len(), p.pos)!
     }
-    ^tmpl_frag: -1
-    if ns == HTML_NS_HTML && name == "template" {
-        tmpl_frag = p.alloc_node(HTMLArenaNode{
+    tmpl_frag: if ns == HTML_NS_HTML && name == "template" {
+        p.alloc_node(HTMLArenaNode{
             kind: .Fragment,
             name: "",
             namespace: "",
@@ -2266,6 +2264,8 @@ priv html_create_element: fn(p: ^HTMLParser, name: String, ns: String, attrs: [H
             parent: -1,
             template_content: -1,
         }, p.pos)!
+    } else {
+        -1
     }
     Ok(p.alloc_node(HTMLArenaNode{
         kind: .Element,

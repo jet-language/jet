@@ -134,7 +134,9 @@ PlugVerifyBounds: struct {
 // entry (7 for rdi on guest functions and thunks, 6 for rsi on the guest entry
 // dispatcher `guest(op, instance, area)`). `has_area` is true for guest
 // entries and thunks receiving the export area pointer (`area_reg`: 2 for rdx
-// on guest entry, 6 for rsi on thunk).
+// on guest entry, 6 for rsi on thunk). `stack_arg_bytes` is the exact byte
+// count of caller-provided stack arguments above the return address (0 for
+// `guest_entry` and <=6-arg functions).
 PlugVerifyFunc: struct {
     name: String,
     offset: Int,
@@ -142,6 +144,7 @@ PlugVerifyFunc: struct {
     has_area: Bool,
     area_reg: Int,
     inst_reg: Int{7},
+    stack_arg_bytes: Int{0},
 }
 
 // Typed ABI contract for one runtime helper target in a translated code image.
@@ -164,6 +167,7 @@ PlugCallTarget: struct {
     has_area: Bool,
     area_reg: Int,
     area_bytes: Int,
+    stack_arg_bytes: Int{0},
 }
 
 PlugVerifyFailure: struct {
@@ -1039,7 +1043,7 @@ PlugMemCheck: struct {
     reason: String,
 }
 
-plug_verify_mem_access: fn(state: PlugVerifyState, bounds: PlugVerifyBounds, base_reg: Int, index_reg: Int, scale: Int, disp: Int, width: Int, is_write: Bool, rip_next: Int, code_len: Int) -> PlugMemCheck {
+plug_verify_mem_access: fn(state: PlugVerifyState, bounds: PlugVerifyBounds, base_reg: Int, index_reg: Int, scale: Int, disp: Int, width: Int, is_write: Bool, rip_next: Int, code_len: Int, stack_arg_bytes: Int) -> PlugMemCheck {
     // RIP-relative reads (descriptor blob or float constants) are read-only
     // and must remain strictly inside the verified code image `[0, code_len)`.
     if base_reg == -2 {
@@ -1073,7 +1077,8 @@ plug_verify_mem_access: fn(state: PlugVerifyState, bounds: PlugVerifyBounds, bas
             }
             return PlugMemCheck{ok: true, loaded_tag: PV_UNKNOWN, reason: ""}
         }
-        if disp + width > 128 {
+        stack_arg_read: stack_arg_bytes > 0 && disp >= state.rbp_depth + 8 && disp + width <= state.rbp_depth + 8 + stack_arg_bytes
+        if disp + width > 0 && !stack_arg_read {
             return PlugMemCheck{ok: false, loaded_tag: PV_UNKNOWN, reason: "stack access disp {disp} exceeds guest frame bound"}
         }
         if width == 8 && disp < 0 {
@@ -1100,7 +1105,8 @@ plug_verify_mem_access: fn(state: PlugVerifyState, bounds: PlugVerifyBounds, bas
             }
             return PlugMemCheck{ok: true, loaded_tag: PV_UNKNOWN, reason: ""}
         }
-        if disp + width > state.min_frame_size + 128 {
+        stack_arg_read: stack_arg_bytes > 0 && disp >= state.frame_size + 8 && disp + width <= state.min_frame_size + 8 + stack_arg_bytes
+        if disp + width > state.min_frame_size && !stack_arg_read {
             return PlugMemCheck{ok: false, loaded_tag: PV_UNKNOWN, reason: "stack read via rsp exceeds guest frame bound"}
         }
         return PlugMemCheck{ok: true, loaded_tag: PV_UNKNOWN, reason: ""}
@@ -1124,7 +1130,8 @@ plug_verify_mem_access: fn(state: PlugVerifyState, bounds: PlugVerifyBounds, bas
             }
             return PlugMemCheck{ok: true, loaded_tag: PV_UNKNOWN, reason: ""}
         }
-        if eff_hi > 128 {
+        stack_arg_read: stack_arg_bytes > 0 && eff_lo >= origin_depth + 8 && eff_hi <= origin_depth + 8 + stack_arg_bytes
+        if eff_hi > 0 && !stack_arg_read {
             return PlugMemCheck{ok: false, loaded_tag: PV_UNKNOWN, reason: "stack pointer read exceeds guest frame bound"}
         }
         return PlugMemCheck{ok: true, loaded_tag: PV_UNKNOWN, reason: ""}
@@ -1279,6 +1286,9 @@ plug_verify_function: fn(code: [U8], func: PlugVerifyFunc, bounds: PlugVerifyBou
             return Val(plug_verify_fail(func.name, 0, "function has invalid area register r{func.area_reg}"))
         }
     }
+    if func.stack_arg_bytes < 0 || func.stack_arg_bytes > PLUG_VERIFY_MAX_FRAME || (func.inst_reg != 7 && func.stack_arg_bytes != 0) {
+        return Val(plug_verify_fail(func.name, 0, "function has invalid stack_arg_bytes {func.stack_arg_bytes}"))
+    }
     entry_regs[3] = PV_SAVED_RBX
     entry_regs[4] = PV_RSP
     entry_regs[5] = PV_SAVED_RBP
@@ -1337,7 +1347,7 @@ plug_verify_function: fn(code: [U8], func: PlugVerifyFunc, bounds: PlugVerifyBou
         ^st: plug_verify_state_clone(states[idx])
         // Enforce memory access rules and compute transfer function.
         if insn.kind == PV_OP_MOV_LOAD {
-            mc: plug_verify_mem_access(st, bounds, insn.mem_base, insn.mem_index, insn.mem_scale, insn.mem_disp, insn.width, false, rip_next, code_len)
+            mc: plug_verify_mem_access(st, bounds, insn.mem_base, insn.mem_index, insn.mem_scale, insn.mem_disp, insn.width, false, rip_next, code_len, func.stack_arg_bytes)
             if !mc.ok { return Val(plug_verify_fail(func.name, insn.offset - func.offset, mc.reason)) }
             if insn.dst >= 0 && insn.dst < 16 {
                 if insn.dst == 4 { return Val(plug_verify_fail(func.name, insn.offset - func.offset, "loading into rsp is forbidden")) }
@@ -1365,7 +1375,7 @@ plug_verify_function: fn(code: [U8], func: PlugVerifyFunc, bounds: PlugVerifyBou
                 }
             }
         } else if insn.kind == PV_OP_MOV_STORE {
-            mc: plug_verify_mem_access(st, bounds, insn.mem_base, insn.mem_index, insn.mem_scale, insn.mem_disp, insn.width, true, rip_next, code_len)
+            mc: plug_verify_mem_access(st, bounds, insn.mem_base, insn.mem_index, insn.mem_scale, insn.mem_disp, insn.width, true, rip_next, code_len, func.stack_arg_bytes)
             if !mc.ok { return Val(plug_verify_fail(func.name, insn.offset - func.offset, mc.reason)) }
             plug_verify_invalidate_stack_write(^st, insn.mem_base, insn.mem_index, insn.mem_disp, insn.width)
             if insn.wide && insn.width == 8 && insn.mem_index < 0 && insn.src >= 0 && insn.src < 16 {
@@ -1381,7 +1391,7 @@ plug_verify_function: fn(code: [U8], func: PlugVerifyFunc, bounds: PlugVerifyBou
                 }
             }
         } else if insn.kind == PV_OP_MEM_READ {
-            mc: plug_verify_mem_access(st, bounds, insn.mem_base, insn.mem_index, insn.mem_scale, insn.mem_disp, insn.width, false, rip_next, code_len)
+            mc: plug_verify_mem_access(st, bounds, insn.mem_base, insn.mem_index, insn.mem_scale, insn.mem_disp, insn.width, false, rip_next, code_len, func.stack_arg_bytes)
             if !mc.ok { return Val(plug_verify_fail(func.name, insn.offset - func.offset, mc.reason)) }
             if insn.dst >= 0 && insn.dst < 16 {
                 if insn.dst == 4 { return Val(plug_verify_fail(func.name, insn.offset - func.offset, "writing rsp from memory is forbidden")) }
@@ -1389,12 +1399,12 @@ plug_verify_function: fn(code: [U8], func: PlugVerifyFunc, bounds: PlugVerifyBou
             }
             if insn.alu_op == 99 { st.regs[2] = PV_UNKNOWN }
         } else if insn.kind == PV_OP_MEM_WRITE {
-            mc: plug_verify_mem_access(st, bounds, insn.mem_base, insn.mem_index, insn.mem_scale, insn.mem_disp, insn.width, true, rip_next, code_len)
+            mc: plug_verify_mem_access(st, bounds, insn.mem_base, insn.mem_index, insn.mem_scale, insn.mem_disp, insn.width, true, rip_next, code_len, func.stack_arg_bytes)
             if !mc.ok { return Val(plug_verify_fail(func.name, insn.offset - func.offset, mc.reason)) }
             plug_verify_invalidate_stack_write(^st, insn.mem_base, insn.mem_index, insn.mem_disp, insn.width)
         } else if insn.kind == PV_OP_ZERO32 {
             if insn.has_mem {
-                mc: plug_verify_mem_access(st, bounds, insn.mem_base, insn.mem_index, insn.mem_scale, insn.mem_disp, insn.width, false, rip_next, code_len)
+                mc: plug_verify_mem_access(st, bounds, insn.mem_base, insn.mem_index, insn.mem_scale, insn.mem_disp, insn.width, false, rip_next, code_len, func.stack_arg_bytes)
                 if !mc.ok { return Val(plug_verify_fail(func.name, insn.offset - func.offset, mc.reason)) }
             }
             if insn.dst >= 0 && insn.dst < 16 {
@@ -1542,7 +1552,7 @@ plug_verify_function: fn(code: [U8], func: PlugVerifyFunc, bounds: PlugVerifyBou
                 }
             }
         } else if insn.kind == PV_OP_ALU_IMM_M {
-            mc: plug_verify_mem_access(st, bounds, insn.mem_base, insn.mem_index, insn.mem_scale, insn.mem_disp, insn.width, insn.alu_op != 7, rip_next, code_len)
+            mc: plug_verify_mem_access(st, bounds, insn.mem_base, insn.mem_index, insn.mem_scale, insn.mem_disp, insn.width, insn.alu_op != 7, rip_next, code_len, func.stack_arg_bytes)
             if !mc.ok { return Val(plug_verify_fail(func.name, insn.offset - func.offset, mc.reason)) }
             if insn.alu_op != 7 {
                 plug_verify_invalidate_stack_write(^st, insn.mem_base, insn.mem_index, insn.mem_disp, insn.width)
@@ -1573,7 +1583,7 @@ plug_verify_function: fn(code: [U8], func: PlugVerifyFunc, bounds: PlugVerifyBou
                 }
             }
         } else if insn.kind == PV_OP_ALU_RM {
-            mc: plug_verify_mem_access(st, bounds, insn.mem_base, insn.mem_index, insn.mem_scale, insn.mem_disp, insn.width, false, rip_next, code_len)
+            mc: plug_verify_mem_access(st, bounds, insn.mem_base, insn.mem_index, insn.mem_scale, insn.mem_disp, insn.width, false, rip_next, code_len, func.stack_arg_bytes)
             if !mc.ok { return Val(plug_verify_fail(func.name, insn.offset - func.offset, mc.reason)) }
             if insn.alu_op != 7 && insn.dst >= 0 && insn.dst < 16 {
                 if insn.dst == 4 { return Val(plug_verify_fail(func.name, insn.offset - func.offset, "dynamic rsp modification from memory is forbidden")) }
@@ -1584,12 +1594,12 @@ plug_verify_function: fn(code: [U8], func: PlugVerifyFunc, bounds: PlugVerifyBou
                 }
             }
         } else if insn.kind == PV_OP_ALU_MR {
-            mc: plug_verify_mem_access(st, bounds, insn.mem_base, insn.mem_index, insn.mem_scale, insn.mem_disp, insn.width, true, rip_next, code_len)
+            mc: plug_verify_mem_access(st, bounds, insn.mem_base, insn.mem_index, insn.mem_scale, insn.mem_disp, insn.width, true, rip_next, code_len, func.stack_arg_bytes)
             if !mc.ok { return Val(plug_verify_fail(func.name, insn.offset - func.offset, mc.reason)) }
             plug_verify_invalidate_stack_write(^st, insn.mem_base, insn.mem_index, insn.mem_disp, insn.width)
         } else if insn.kind == PV_OP_PUSH {
             if insn.has_mem {
-                mc: plug_verify_mem_access(st, bounds, insn.mem_base, insn.mem_index, insn.mem_scale, insn.mem_disp, insn.width, false, rip_next, code_len)
+                mc: plug_verify_mem_access(st, bounds, insn.mem_base, insn.mem_index, insn.mem_scale, insn.mem_disp, insn.width, false, rip_next, code_len, func.stack_arg_bytes)
                 if !mc.ok { return Val(plug_verify_fail(func.name, insn.offset - func.offset, mc.reason)) }
             }
             st.frame_size += 8
@@ -1690,6 +1700,12 @@ plug_verify_function: fn(code: [U8], func: PlugVerifyFunc, bounds: PlugVerifyBou
                         span: (st.stack_hi[ct.area_reg] - st.stack_lo[ct.area_reg]) + ct.area_bytes
                         plug_verify_forget_overlapping_slots(^st.saved_slots, st.stack_lo[ct.area_reg] - origin_depth, span)
                     }
+                }
+            }
+            if ct.is_guest && ct.stack_arg_bytes > 0 {
+                header_bytes: if st.rbp_anchored { st.rbp_depth } else { 0 }
+                if st.min_frame_size - header_bytes < ct.stack_arg_bytes {
+                    return Val(plug_verify_fail(func.name, insn.offset - func.offset, "call to function expecting {ct.stack_arg_bytes} stack arg bytes with insufficient caller frame"))
                 }
             }
             if st.frame_size + 8 > PLUG_VERIFY_MAX_FRAME {
@@ -1794,6 +1810,7 @@ plug_verify_module_helpers: fn(code: [U8], funcs: [PlugVerifyFunc], bounds: Plug
             has_area: helper.has_area,
             area_reg: helper.area_reg,
             area_bytes: helper.area_bytes,
+            stack_arg_bytes: 0,
         }
     }
     // Only standard guest functions (instance in rdi == 7) are guest-callable;
@@ -1807,6 +1824,7 @@ plug_verify_module_helpers: fn(code: [U8], funcs: [PlugVerifyFunc], bounds: Plug
                 has_area: func.has_area,
                 area_reg: func.area_reg,
                 area_bytes: 0,
+                stack_arg_bytes: func.stack_arg_bytes,
             }
         }
     }
@@ -2855,6 +2873,154 @@ plug_verify_module: fn(code: [U8], funcs: [PlugVerifyFunc], bounds: PlugVerifyBo
     )
     assert(r_bad_area_huge != None)
 }
+
+#Test("plugin code verifier rejects OOB stack reads above rbp/entry_rsp and clamps to stack_arg_bytes") {
+    bounds: PlugVerifyBounds{memories: 1, tables: 0, globals: 0, datas: 0, elems: 0}
+
+    // 1. `[rsp + 8]` read in `guest_entry` (row 0, inst_reg=6) and 0-stack-arg guest function -> rejected.
+    c_rsp_plus8: [U8]{0x48, 0x8b, 0x44, 0x24, 0x08, 0xc3}
+    r_entry_rsp8: plug_verify_module_helpers(
+        c_rsp_plus8,
+        [PlugVerifyFunc]{PlugVerifyFunc{name: "guest_entry", offset: 0, size: c_rsp_plus8.len(), has_area: true, area_reg: 2, inst_reg: 6}},
+        bounds,
+        [PlugVerifyHelperSpec]{},
+    )
+    assert(r_entry_rsp8 != None)
+    if r_entry_rsp8 == .Val(f) { assert(f.reason == "stack read via rsp exceeds guest frame bound") }
+
+    r_fn_rsp8: plug_verify_module_helpers(
+        c_rsp_plus8,
+        [PlugVerifyFunc]{PlugVerifyFunc{name: "fn_zero_args", offset: 0, size: c_rsp_plus8.len(), has_area: false, area_reg: -1}},
+        bounds,
+        [PlugVerifyHelperSpec]{},
+    )
+    assert(r_fn_rsp8 != None)
+    if r_fn_rsp8 == .Val(f) { assert(f.reason == "stack read via rsp exceeds guest frame bound") }
+
+    // 2. `[rsp + 0]` (saved return address) read -> rejected even with stack_arg_bytes=8.
+    c_rsp_0: [U8]{0x48, 0x8b, 0x04, 0x24, 0xc3}
+    r_rsp_0: plug_verify_module_helpers(
+        c_rsp_0,
+        [PlugVerifyFunc]{PlugVerifyFunc{name: "bad_rsp_retaddr", offset: 0, size: c_rsp_0.len(), has_area: false, area_reg: -1, stack_arg_bytes: 8}},
+        bounds,
+        [PlugVerifyHelperSpec]{},
+    )
+    assert(r_rsp_0 != None)
+    if r_rsp_0 == .Val(f) { assert(f.reason == "stack read via rsp exceeds guest frame bound") }
+
+    // 3. `[rbp + 16]` read in `guest_entry` and 0-stack-arg guest function -> rejected.
+    c_rbp_plus16: [U8]{0x55, 0x48, 0x89, 0xe5, 0x48, 0x8b, 0x45, 0x10, 0x5d, 0xc3}
+    r_entry_rbp16: plug_verify_module_helpers(
+        c_rbp_plus16,
+        [PlugVerifyFunc]{PlugVerifyFunc{name: "guest_entry", offset: 0, size: c_rbp_plus16.len(), has_area: true, area_reg: 2, inst_reg: 6}},
+        bounds,
+        [PlugVerifyHelperSpec]{},
+    )
+    assert(r_entry_rbp16 != None)
+    if r_entry_rbp16 == .Val(f) { assert(f.reason == "stack access disp 16 exceeds guest frame bound") }
+
+    r_fn_rbp16: plug_verify_module_helpers(
+        c_rbp_plus16,
+        [PlugVerifyFunc]{PlugVerifyFunc{name: "fn_zero_args", offset: 0, size: c_rbp_plus16.len(), has_area: false, area_reg: -1}},
+        bounds,
+        [PlugVerifyHelperSpec]{},
+    )
+    assert(r_fn_rbp16 != None)
+    if r_fn_rbp16 == .Val(f) { assert(f.reason == "stack access disp 16 exceeds guest frame bound") }
+
+    // 4. `[rbp + 8]` (return address) and `[rbp + 24]` (past 8-byte stack arg) -> rejected even when stack_arg_bytes=8.
+    c_rbp_plus8: [U8]{0x55, 0x48, 0x89, 0xe5, 0x48, 0x8b, 0x45, 0x08, 0x5d, 0xc3}
+    r_rbp_plus8: plug_verify_module_helpers(
+        c_rbp_plus8,
+        [PlugVerifyFunc]{PlugVerifyFunc{name: "bad_rbp_retaddr", offset: 0, size: c_rbp_plus8.len(), has_area: false, area_reg: -1, stack_arg_bytes: 8}},
+        bounds,
+        [PlugVerifyHelperSpec]{},
+    )
+    assert(r_rbp_plus8 != None)
+    if r_rbp_plus8 == .Val(f) { assert(f.reason == "stack access disp 8 exceeds guest frame bound") }
+
+    c_rbp_plus24: [U8]{0x55, 0x48, 0x89, 0xe5, 0x48, 0x8b, 0x45, 0x18, 0x5d, 0xc3}
+    r_rbp_plus24: plug_verify_module_helpers(
+        c_rbp_plus24,
+        [PlugVerifyFunc]{PlugVerifyFunc{name: "bad_rbp_oob", offset: 0, size: c_rbp_plus24.len(), has_area: false, area_reg: -1, stack_arg_bytes: 8}},
+        bounds,
+        [PlugVerifyHelperSpec]{},
+    )
+    assert(r_rbp_plus24 != None)
+    if r_rbp_plus24 == .Val(f) { assert(f.reason == "stack access disp 24 exceeds guest frame bound") }
+
+    // 5. PV_STACK_PTR reading `[rbp + 16]` with stack_arg_bytes=0 -> rejected.
+    c_sptr_rbp16: [U8]{
+        0x55,
+        0x48, 0x89, 0xe5,
+        0x48, 0x83, 0xec, 0x10,
+        0x48, 0x8d, 0x45, 0xf8,
+        0x48, 0x8b, 0x40, 0x18,
+        0x48, 0x83, 0xc4, 0x10,
+        0x5d,
+        0xc3,
+    }
+    r_sptr_rbp16: plug_verify_module_helpers(
+        c_sptr_rbp16,
+        [PlugVerifyFunc]{PlugVerifyFunc{name: "bad_sptr_oob", offset: 0, size: c_sptr_rbp16.len(), has_area: false, area_reg: -1}},
+        bounds,
+        [PlugVerifyHelperSpec]{},
+    )
+    assert(r_sptr_rbp16 != None)
+    if r_sptr_rbp16 == .Val(f) { assert(f.reason == "stack pointer read exceeds guest frame bound") }
+
+    // 6. Valid `[rbp + 16]` and `[rsp + 8]` reads when `stack_arg_bytes: 8` -> accepted;
+    //    caller must allocate at least 8 bytes of local frame before calling.
+    assert(
+        plug_verify_module_helpers(
+            c_rbp_plus16,
+            [PlugVerifyFunc]{PlugVerifyFunc{name: "ok_rbp16", offset: 0, size: c_rbp_plus16.len(), has_area: false, area_reg: -1, stack_arg_bytes: 8}},
+            bounds,
+            [PlugVerifyHelperSpec]{},
+        ) == None,
+    )
+    assert(
+        plug_verify_module_helpers(
+            c_rsp_plus8,
+            [PlugVerifyFunc]{PlugVerifyFunc{name: "ok_rsp8", offset: 0, size: c_rsp_plus8.len(), has_area: false, area_reg: -1, stack_arg_bytes: 8}},
+            bounds,
+            [PlugVerifyHelperSpec]{},
+        ) == None,
+    )
+
+    c_bad_caller: [U8]{
+        0x55, 0x48, 0x89, 0xe5, 0x48, 0x8b, 0x45, 0x10, 0x5d, 0xc3,
+        0xe8, 0xf1, 0xff, 0xff, 0xff, 0xc3,
+    }
+    r_bad_caller: plug_verify_module_helpers(
+        c_bad_caller,
+        [PlugVerifyFunc]{
+            PlugVerifyFunc{name: "callee_1arg", offset: 0, size: 10, has_area: false, area_reg: -1, stack_arg_bytes: 8},
+            PlugVerifyFunc{name: "bad_caller", offset: 10, size: 6, has_area: false, area_reg: -1},
+        },
+        bounds,
+        [PlugVerifyHelperSpec]{},
+    )
+    assert(r_bad_caller != None)
+    if r_bad_caller == .Val(f) { assert(f.reason == "call to function expecting 8 stack arg bytes with insufficient caller frame") }
+
+    c_ok_caller: [U8]{
+        0x55, 0x48, 0x89, 0xe5, 0x48, 0x8b, 0x45, 0x10, 0x5d, 0xc3,
+        0x48, 0x83, 0xec, 0x10, 0xe8, 0xed, 0xff, 0xff, 0xff, 0x48, 0x83, 0xc4, 0x10, 0xc3,
+    }
+    assert(
+        plug_verify_module_helpers(
+            c_ok_caller,
+            [PlugVerifyFunc]{
+                PlugVerifyFunc{name: "callee_1arg", offset: 0, size: 10, has_area: false, area_reg: -1, stack_arg_bytes: 8},
+                PlugVerifyFunc{name: "ok_caller", offset: 10, size: 14, has_area: false, area_reg: -1},
+            },
+            bounds,
+            [PlugVerifyHelperSpec]{},
+        ) == None,
+    )
+}
+
 
 
 

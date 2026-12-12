@@ -1,0 +1,66 @@
+// Module-level constants of generic structs with compound field types
+// (`[T]`, `T?`, `[K: T]`, and nested `Outer<Inner<T>>`) must recursively
+// substitute type parameters and enforce `-[!Panic]>` function rows, while
+// safe constants remain accepted.
+GenList: struct<T> {
+    items: [T],
+}
+
+GenOpt: struct<T> {
+    item: T?,
+}
+
+GenMap: struct<T> {
+    entries: [String: T],
+}
+
+Inner: struct<T> {
+    f: T,
+}
+
+Outer: struct<T> {
+    inner: Inner<T>,
+}
+
+boom: fn(n: Int) -[]> Int {
+    if {
+        n < 0 -> panic("boom")
+        else -> n
+    }
+}
+
+safe: fn(n: Int) -[!Panic]> Int { n + 1 }
+
+safe2: fn(n: Int) -[!Panic]> Int { n + 2 }
+
+BAD_GEN_LIST: GenList{items: [safe, boom]}
+
+BAD_GEN_OPT: GenOpt{item: if false { Val(safe) } else { Val(boom) }}
+
+BAD_GEN_MAP: GenMap{entries: ["a": safe, "b": boom]}
+
+BAD_OUTER_INNER: Outer{inner: Inner{f: if false { safe } else { boom }}}
+
+OK_GEN_LIST: GenList{items: [safe, safe2]}
+
+OK_GEN_OPT: GenOpt{item: Val(safe)}
+
+OK_GEN_MAP: GenMap{entries: ["a": safe, "b": safe2]}
+
+OK_OUTER_INNER: Outer{inner: Inner{f: safe}}
+
+use_constants: fn() -[!Panic]> Int {
+    f1: BAD_GEN_LIST.items.get(1) ?? safe
+    f2: BAD_GEN_OPT.item ?? safe
+    f3: BAD_GEN_MAP.entries.get("b") ?? safe
+    f4: BAD_OUTER_INNER.inner.f
+    g1: OK_GEN_LIST.items.get(0) ?? safe
+    g2: OK_GEN_OPT.item ?? safe
+    g3: OK_GEN_MAP.entries.get("a") ?? safe
+    g4: OK_OUTER_INNER.inner.f
+    f1(-1) + f2(-1) + f3(-1) + f4(-1) + g1(1) + g2(1) + g3(1) + g4(1)
+}
+
+run: fn() {
+    print("{use_constants()}")
+}

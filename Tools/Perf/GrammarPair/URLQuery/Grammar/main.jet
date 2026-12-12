@@ -1,0 +1,175 @@
+// The grammar arm of the url_query grammar pair (Tools/Perf/GrammarPair.jet):
+// core.net.url's `QueryList` grammar from Core/Net/Syntax/URL.jet, run N times
+// over the corpus. Hand/main.jet runs the pre-cutover `parse_qsl` splitter,
+// and both print the exact same digest.
+use {
+    core.grammar.[Grammar]
+    files: core.files
+}
+
+#CLI
+Args: struct {
+    corpus: String,
+    n: Int,
+}
+
+RawPair: struct {
+    key: String,
+    value: String,
+}
+
+// copy: Core/Net/Syntax/URL.jet `QueryList` and `url_parse_qsl_raw`.
+QueryList: Grammar{
+        query_list    : '?' first=qsl_slot? rest+=qsl_more* EOF     # Prefixed
+                      | first=qsl_bare_slot rest+=qsl_more* EOF     # Bare
+                      | rest+=qsl_more+ EOF                         # LeadAmp
+                      | EOF                                         # Empty
+                      ;
+        qsl_more      : '&' slot=qsl_slot? ;
+        qsl_slot      : first=QTEXT tail+=qsl_k_tail* val=qsl_val?  # TextKey
+                      | tail+=qsl_k_tail+ val=qsl_val?              # QKey
+                      | '=' lead=QTEXT? tail+=qsl_v_tail*           # EmptyKey
+                      ;
+        qsl_bare_slot : first=QTEXT tail+=qsl_k_tail* val=qsl_val?  # TextKey
+                      | '=' lead=QTEXT? tail+=qsl_v_tail*           # EmptyKey
+                      ;
+        qsl_k_tail    : '?' text=QTEXT? ;
+        qsl_val       : '=' lead=QTEXT? tail+=qsl_v_tail* ;
+        qsl_v_tail    : '?' text=QTEXT? # Q
+                      | '=' text=QTEXT? # Eq
+                      ;
+        QTEXT         : [^&=?]+ ;
+}
+
+qsl_join_ktail: fn(lead: String, tail: [QslKTail]) -> String {
+    ^out: lead.copy()
+    loop item in tail {
+        out = "{out}?"
+        if item.text == .Val(t) { out = "{out}{t}" }
+    }
+    out
+}
+
+qsl_join_val: fn(lead_opt: String?, tail: [QslVTail]) -> String {
+    ^out: lead_opt.copy() ?? ""
+    loop item in tail {
+        if item == {
+            .Q(t_opt) -> {
+                out = "{out}?"
+                if t_opt == .Val(t) { out = "{out}{t}" }
+            }
+            .Eq(t_opt) -> {
+                out = "{out}="
+                if t_opt == .Val(t) { out = "{out}{t}" }
+            }
+        }
+    }
+    out
+}
+
+qsl_push_slot: fn(slot: QslSlot, out: ^[RawPair]) {
+    if slot == {
+        .TextKey(first, tail, val_opt) -> {
+            val: if val_opt == .Val(v) { qsl_join_val(v.lead, v.tail) } else { "" }
+            out.push(RawPair{key: qsl_join_ktail(first, tail), value: val})
+        }
+        .QKey(tail, val_opt) -> {
+            val: if val_opt == .Val(v) { qsl_join_val(v.lead, v.tail) } else { "" }
+            out.push(RawPair{key: qsl_join_ktail("", tail), value: val})
+        }
+        .EmptyKey(lead_opt, tail) -> {
+            out.push(RawPair{key: "", value: qsl_join_val(lead_opt, tail)})
+        }
+    }
+}
+
+qsl_push_bare: fn(slot: QslBareSlot, out: ^[RawPair]) {
+    if slot == {
+        .TextKey(first, tail, val_opt) -> {
+            val: if val_opt == .Val(v) { qsl_join_val(v.lead, v.tail) } else { "" }
+            out.push(RawPair{key: qsl_join_ktail(first, tail), value: val})
+        }
+        .EmptyKey(lead_opt, tail) -> {
+            out.push(RawPair{key: "", value: qsl_join_val(lead_opt, tail)})
+        }
+    }
+}
+
+parse_qsl_raw: fn(query_text: String) -> [RawPair] {
+    parsed: QueryList.parse(query_text) !! return [RawPair]{}
+    ^out: [RawPair]{}
+    if parsed == {
+        .Prefixed(first_opt, rest) -> {
+            if first_opt == .Val(slot) { qsl_push_slot(slot, ^out) }
+            loop m in rest {
+                if m.slot == .Val(slot) { qsl_push_slot(slot, ^out) }
+            }
+        }
+        .Bare(first, rest) -> {
+            qsl_push_bare(first, ^out)
+            loop m in rest {
+                if m.slot == .Val(slot) { qsl_push_slot(slot, ^out) }
+            }
+        }
+        .LeadAmp(rest) -> {
+            loop m in rest {
+                if m.slot == .Val(slot) { qsl_push_slot(slot, ^out) }
+            }
+        }
+        .Empty -> {}
+    }
+    out
+}
+
+corpus_lines: fn(raw: String) -> [String] {
+    ^lines: [String]{}
+    loop line in raw.split("\n") {
+        if line != "" { lines.push(line) }
+    }
+    lines
+}
+
+read_all: fn(lines: [String]) -> [[RawPair]] {
+    ^out: [[RawPair]]{}
+    loop line in lines { out.push(parse_qsl_raw(line)) }
+    out
+}
+
+pair_sum: fn(rows: [[RawPair]]) -> Int {
+    ^sum: 0
+    loop row in rows { sum += row.len() }
+    sum
+}
+
+mix: fn(hash: Int, s: String) -> Int {
+    ^h: hash
+    loop b in s.bytes() { h = (h * 31 + Int{b}) %% 4294967296 }
+    (h * 31 + 256) %% 4294967296
+}
+
+digest: fn(rows: [[RawPair]]) -> String {
+    ^pairs: 0
+    ^hash: 7
+    loop row in rows {
+        hash = mix(hash, "R:{row.len()}")
+        loop p in row {
+            pairs += 1
+            hash = mix(hash, p.key)
+            hash = mix(hash, p.value)
+        }
+    }
+    "queries {rows.len()} pairs {pairs} hash {hash}"
+}
+
+run: fn(args: Args) {
+    raw: files.read(args.corpus) !! panic("{args.corpus}: {err:Debug}")
+    lines: corpus_lines(raw)
+    first: read_all(lines)
+    per_pass: pair_sum(first)
+    ^count: per_pass
+    loop _ in 1..<args.n {
+        count += pair_sum(read_all(lines))
+    }
+    if count != per_pass * args.n { panic("a pass read another corpus") }
+    print(digest(first))
+}

@@ -26,6 +26,7 @@ use jet_foundation.[
     Lambda,
     LambdaBody,
     LambdaParam,
+    ModuleID,
     NAME_GET,
     NAME_MOVE,
     NameTable,
@@ -73,6 +74,7 @@ use jet_foundation.[
     type_none,
     type_syntax,
     type_view,
+    types_intern_syntax,
     types_make,
     types_syntax,
     types_view,
@@ -705,6 +707,98 @@ SemaKeyPathAssignResult: struct {
     stmt: TStmt?,
 }
 
+sema_key_path_check_write_diagnostic: fn(rule: SemaCheckRule, span: Span) -> Diagnostic {
+    sema_error("E2433", span, "writing through a `KeyPath` may break `{rule.type_name}`'s check `{sema_refinement_rule_text(rule)}`", "a `{rule.type_name}` satisfies its `#Check` rules wherever it exists; writing through a `KeyPath` cannot be proved to preserve `#Check` predicates", "build the whole new `{rule.type_name}` value under a condition that implies the rule")
+}
+
+// First `#Check` rule on `ty` or any nominal type transitively reachable inside
+// `ty` (through struct/enum fields, generic arguments, or containers). `seen`
+// records visited nominal symbol IDs so recursive types terminate.
+sema_key_path_type_check_rule: fn(type_delta: ^[InternerDelta], graph: SemaRegistrationGraph, module_identity: ModuleID, ty: TypeID, seen: ^[U32:Bool]) -> SemaCheckRule? {
+    if type_is_none(ty) { return None }
+    if types_view(graph.interner, type_delta, ty) == {
+        .Tagged(_, inner) | .Option(inner) | .List(inner) | .FixedList(inner, _) | .Shared(inner) | .Case(_, inner) | .Quantity(inner, _) -> {
+            return sema_key_path_type_check_rule(^type_delta, graph, module_identity, inner, ^seen)
+        }
+        .Result(ok, err) -> {
+            if sema_key_path_type_check_rule(^type_delta, graph, module_identity, ok, ^seen) == .Val(rule) { return Val(rule) }
+            return sema_key_path_type_check_rule(^type_delta, graph, module_identity, err, ^seen)
+        }
+        .Map(key, _, value) -> {
+            if sema_key_path_type_check_rule(^type_delta, graph, module_identity, key, ^seen) == .Val(rule) { return Val(rule) }
+            return sema_key_path_type_check_rule(^type_delta, graph, module_identity, value, ^seen)
+        }
+        .Tuple(fields) -> {
+            loop field in fields {
+                if sema_key_path_type_check_rule(^type_delta, graph, module_identity, field.ty, ^seen) == .Val(rule) { return Val(rule) }
+            }
+            return None
+        }
+        .Union(members) -> {
+            loop member in members {
+                if sema_key_path_type_check_rule(^type_delta, graph, module_identity, member, ^seen) == .Val(rule) { return Val(rule) }
+            }
+            return None
+        }
+        .Apply(_, args) -> {
+            loop arg in args {
+                if sema_key_path_type_check_rule(^type_delta, graph, module_identity, arg, ^seen) == .Val(rule) { return Val(rule) }
+            }
+            return sema_key_path_nominal_check_rule(^type_delta, graph, module_identity, ty, ^seen)
+        }
+        .Named(_) | .Never -> {
+            return sema_key_path_nominal_check_rule(^type_delta, graph, module_identity, ty, ^seen)
+        }
+        .Int | .Float | .Bool | .String | .Char | .Fn(_, _, _, _, _, _) | .TraitObject(_) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Measure(_) -> return None
+    }
+    None
+}
+
+priv sema_key_path_nominal_check_rule: fn(type_delta: ^[InternerDelta], graph: SemaRegistrationGraph, module_identity: ModuleID, named_id: TypeID, seen: ^[U32:Bool]) -> SemaCheckRule? {
+    row: sema_type_resolve_nominal_row(^type_delta, graph, named_id, module_identity) ?? return None
+    nominal: graph.modules[row.module_index].nominals[row.row]
+    if seen.get(nominal.symbol.id.id) != None { return None }
+    seen[nominal.symbol.id.id] = true
+    if graph.modules[row.module_index].check_rules.len() > 0 {
+        loop rule in graph.modules[row.module_index].check_rules {
+            if rule.type_name == nominal.symbol.name { return Val(rule.copy()) }
+        }
+    }
+    if nominal.kind == SemaRegistrationNominalKind.TypeAlias || nominal.kind == SemaRegistrationNominalKind.Distinct {
+        if nominal.source == .SourceAST(item) {
+            if item == {
+                .TypeAlias(definition) -> {
+                    target_id: types_intern_syntax(graph.interner, ^type_delta, definition.target)
+                    return sema_key_path_type_check_rule(^type_delta, graph, nominal.symbol.module_identity, target_id, ^seen)
+                }
+                .Distinct(definition) -> {
+                    base_id: types_intern_syntax(graph.interner, ^type_delta, definition.base)
+                    return sema_key_path_type_check_rule(^type_delta, graph, nominal.symbol.module_identity, base_id, ^seen)
+                }
+                .Func(_) | .Struct(_) | .Enum(_) | .UnitFamily(_) | .Trait(_) | .Tag(_) | .EffectDecl(_) | .Impl(_) | .Const(_) | .Test(_) | .ExternRust(_) | .Module(_) | .TemplateLoop(_) | .MarkerDecl(_) | .FactDecl(_) -> {}
+            }
+        }
+        return None
+    }
+    if nominal.kind == SemaRegistrationNominalKind.Struct || nominal.kind == SemaRegistrationNominalKind.Enum {
+        loop field in nominal.fields {
+            if sema_key_path_type_check_rule(^type_delta, graph, nominal.symbol.module_identity, field.ty, ^seen) == .Val(rule) {
+                return Val(rule)
+            }
+        }
+    }
+    if nominal.kind == SemaRegistrationNominalKind.Enum {
+        loop variant in nominal.variants {
+            if !type_is_none(variant.payload_type) {
+                if sema_key_path_type_check_rule(^type_delta, graph, nominal.symbol.module_identity, variant.payload_type, ^seen) == .Val(rule) {
+                    return Val(rule)
+                }
+            }
+        }
+    }
+    None
+}
+
 // Check whether `target = expr` (or `target op= expr`) is a key-path index
 // write (`u[.a.b] = v`, `u[p] = v`, or compound `u[p] += d`).
 sema_key_path_try_assign: fn(type_delta: ^[InternerDelta], tables: ASTTables, base: ExprNode, index: ExprNode, op: BinOp?, op_span: Span, value: ExprNode, index_span: Span, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> SemaKeyPathAssignResult {
@@ -720,7 +814,12 @@ sema_key_path_try_assign: fn(type_delta: ^[InternerDelta], tables: ASTTables, ba
             }
             field_place: sema_key_path_chain_expr(program.registration_graph.interner.names, base, chain.segments, index_span, ^check)
             field_target: ast_over_lvalue(tables, check.tables_own, field_place)
-            return SemaKeyPathAssignResult{handled: true, stmt: sema_stmt_check_projected_assignment(^type_delta, tables, field_place, field_target, op, op_span, value, program, environment, ^check)}
+            checked_stmt: sema_stmt_check_projected_assignment(^type_delta, tables, field_place, field_target, op, op_span, value, program, environment, ^check)
+            if checked_stmt == .Val(.Assign(.Expr(place), _, _, _, _)) {
+                write_span: Span{start: ast_over_expr_span(tables, check.tables_own, base).start, end: ast_over_expr_span(tables, check.tables_own, value).end}
+                sema_stmt_check_refinement_place(^type_delta, tables, place, op, value, write_span, program, environment, ^check)
+            }
+            return SemaKeyPathAssignResult{handled: true, stmt: checked_stmt}
         }
         return SemaKeyPathAssignResult{handled: false, stmt: None}
     }
@@ -748,6 +847,11 @@ sema_key_path_try_assign: fn(type_delta: ^[InternerDelta], tables: ASTTables, ba
             }
         }
         full_span: Span{start: index_span.start, end: ast_over_expr_span(tables, check.tables_own, value).end}
+        ^kp_check_seen: [U32:Bool]{}
+        if sema_key_path_type_check_rule(^type_delta, program.registration_graph, environment.module_identity, kp_root, ^kp_check_seen) == .Val(rule) {
+            check.diagnostics.push(sema_key_path_check_write_diagnostic(rule, full_span))
+            return SemaKeyPathAssignResult{handled: true, stmt: None}
+        }
         write_base_arg: CallArg{convention: AccessConvention.Write, expr: base, span: ast_over_expr_span(tables, check.tables_own, base), flags: AST_EMPTY_CALL_ARG_FLAGS, label: None, spread: false, mark: Val(CallMark{access: PlaceAccess.Write, span: ast_over_expr_span(tables, check.tables_own, base)})}
         if op == .Val(operator) {
             interned_name_824_0: sema_intern_name(program, ^check.context, "__kp_cur")

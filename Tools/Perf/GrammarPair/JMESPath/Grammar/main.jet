@@ -1,0 +1,282 @@
+// The grammar arm of the jmespath grammar pair (Tools/Perf/GrammarPair.jet):
+// core.data.jmespath's `JpGrammar` from Core/Data/JMESPath.jet, run N times
+// over the corpus. Hand/main.jet runs the pre-cutover tokenizer and parser,
+// and both print the exact same digest.
+use {
+    core.grammar.[Grammar]
+    files: core.files
+}
+
+#CLI
+Args: struct {
+    corpus: String,
+    n: Int,
+}
+
+// copy: Core/Data/JMESPath.jet `JpGrammar`.
+JpGrammar: Grammar{
+        jp_grammar    : body=jp_pipe EOF ;
+        jp_pipe       : first=jp_expref ('|' rest+=jp_expref)* ;
+        jp_expref     : '&' inner=jp_expref # ExpRef
+                      | body=jp_or          # Or
+                      ;
+        jp_or         : first=jp_and ('||' rest+=jp_and)* ;
+        jp_and        : first=jp_cmp ('&&' rest+=jp_cmp)* ;
+        jp_cmp        : first=jp_not rest+=jp_cmp_arm* ;
+        jp_cmp_arm    : op=('==' | '!=' | '<=' | '>=' | '<' | '>') rhs=jp_not ;
+        jp_not        : '!' inner=jp_not # Not
+                      | body=jp_chain    # Chain
+                      ;
+        jp_chain      : base=jp_primary suffixes+=jp_suffix* ;
+        jp_suffix     : '.' rhs=jp_after_dot      # Dot
+                      | '[]'                      # Flatten
+                      | '[?' cond=jp_pipe ']'     # Filter
+                      | '[' body=jp_post_br ']'   # Bracket
+                      ;
+        jp_post_br    : '*'                                  # Wild
+                      | ':' stop=NUMBER? step=jp_slice_step? # SliceNoStart
+                      | start=NUMBER tail=jp_num_tail?       # NumOrSlice
+                      ;
+        jp_num_tail   : ':' stop=NUMBER? step=jp_slice_step? ;
+        jp_slice_step : ':' step=NUMBER? ;
+        jp_after_dot  : name=IDENT call=jp_call_args? # IdentOrCall
+                      | name=QUOTED_IDENT             # Quoted
+                      | '*'                           # Wild
+                      | list=jp_multi_list            # MultiList
+                      | hash=jp_multi_hash            # MultiHash
+                      ;
+        jp_call_args  : '(' (first=jp_pipe (',' rest+=jp_pipe)*)? ')' ;
+        jp_multi_list : '[' first=jp_pipe (',' rest+=jp_pipe)* ']' ;
+        jp_multi_hash : '{' first=jp_hash_pair (',' rest+=jp_hash_pair)* '}' ;
+        jp_hash_pair  : key=jp_hash_key ':' val=jp_pipe ;
+        jp_hash_key   : name=IDENT        # Bare
+                      | name=QUOTED_IDENT # Quoted
+                      ;
+        jp_primary    : name=IDENT call=jp_call_args? # IdentOrCall
+                      | name=QUOTED_IDENT             # Quoted
+                      | raw=RAW_STRING                # RawStr
+                      | raw=LITERAL                   # JsonLit
+                      | '@'                           # Current
+                      | '*'                           # ObjectWild
+                      | '(' inner=jp_pipe ')'         # Group
+                      | hash=jp_multi_hash            # MultiHash
+                      | '[]'                          # RootFlatten
+                      | '[?' cond=jp_pipe ']'         # RootFilter
+                      | '[' body=jp_root_br ']'       # RootBracket
+                      ;
+        jp_root_br    : ':' stop=NUMBER? step=jp_slice_step? # SliceNoStart
+                      | start=NUMBER tail=jp_num_tail?       # NumOrSlice
+                      | first=jp_pipe (',' rest+=jp_pipe)*   # MultiOrWild
+                      ;
+
+        IDENT        : [A-Za-z_] [A-Za-z0-9_]* ;
+        NUMBER       : '-'? [0-9]+ ;
+        QUOTED_IDENT : '"' ('\\' (["\\/bfnrt] | 'u' [0-9A-Fa-f] [0-9A-Fa-f] [0-9A-Fa-f] [0-9A-Fa-f]) | [^\u{0}-\u{1f}"\\])* '"' ;
+        RAW_STRING   : '\'' ('\\' ('\'' | [^']) | [^'\\])* '\'' ;
+        LITERAL      : '`' ('\\' ('`' | [^`]) | [^`\\])* '`' ;
+        WS           : [ \t\r\n]+ -> skip ;
+}
+
+lower_pipe: fn(n: JpPipe) -> String {
+    ^acc: lower_expref(n.first)
+    loop r in n.rest { acc = "(| {acc} {lower_expref(r)})" }
+    acc
+}
+
+lower_expref: fn(n: JpExpref) -> String {
+    if n == {
+        .ExpRef(inner) -> "(& {lower_expref(inner)})"
+        .Or(body) -> lower_or(body)
+    }
+}
+
+lower_or: fn(n: JpOr) -> String {
+    ^acc: lower_and(n.first)
+    loop r in n.rest { acc = "(|| {acc} {lower_and(r)})" }
+    acc
+}
+
+lower_and: fn(n: JpAnd) -> String {
+    ^acc: lower_cmp(n.first)
+    loop r in n.rest { acc = "(&& {acc} {lower_cmp(r)})" }
+    acc
+}
+
+lower_cmp: fn(n: JpCmp) -> String {
+    ^acc: lower_not(n.first)
+    loop arm in n.rest { acc = "({arm.op} {acc} {lower_not(arm.rhs)})" }
+    acc
+}
+
+lower_not: fn(n: JpNot) -> String {
+    if n == {
+        .Not(inner) -> "(! {lower_not(inner)})"
+        .Chain(body) -> lower_chain(body)
+    }
+}
+
+lower_args: fn(a: JpCallArgs) -> String {
+    ^items: [String]{}
+    if a.first == .Val(f) { items.push(lower_pipe(f)) }
+    loop r in a.rest { items.push(lower_pipe(r)) }
+    items.join(",")
+}
+
+lower_mlist: fn(l: JpMultiList) -> String {
+    ^items: [String]{lower_pipe(l.first)}
+    loop r in l.rest { items.push(lower_pipe(r)) }
+    "(mlist {items.join(",")})"
+}
+
+lower_mhash: fn(h: JpMultiHash) -> String {
+    ^pairs: [String]{}
+    all: [JpHashPair]{h.first.copy()}
+    ^ps: all
+    loop r in h.rest { ps.push(r.copy()) }
+    loop p in ps {
+        k: if p.key == {
+            .Bare(s) -> s.copy()
+            .Quoted(s) -> s.copy()
+        }
+        pairs.push("{k}={lower_pipe(p.val)}")
+    }
+    "(mhash {pairs.join(",")})"
+}
+
+lower_slice_step: fn(step_opt: JpSliceStep?) -> String {
+    if step_opt == .Val(st) { return st.step.copy() ?? "" }
+    ""
+}
+
+lower_after_dot: fn(n: JpAfterDot) -> String {
+    if n == {
+        .IdentOrCall(name, call_opt) -> {
+            if call_opt == .Val(c) { return "(call {name} {lower_args(c)})" }
+            name.copy()
+        }
+        .Quoted(name) -> name.copy()
+        .Wild -> "*"
+        .MultiList(l) -> lower_mlist(l)
+        .MultiHash(h) -> lower_mhash(h)
+    }
+}
+
+lower_post_br: fn(n: JpPostBr) -> String {
+    if n == {
+        .Wild -> "(wild)"
+        .SliceNoStart(stop, step) -> "(slice :{stop.copy() ?? ""}:{lower_slice_step(step)})"
+        .NumOrSlice(start, tail_opt) -> {
+            if tail_opt == .Val(t) {
+                return "(slice {start}:{t.stop.copy() ?? ""}:{lower_slice_step(t.step)})"
+            }
+            "(idx {start})"
+        }
+    }
+}
+
+lower_chain: fn(n: JpChain) -> String {
+    ^acc: lower_primary(n.base)
+    loop suf in n.suffixes {
+        if suf == {
+            .Dot(rhs) -> acc = "(. {acc} {lower_after_dot(rhs)})"
+            .Flatten -> acc = "(flat {acc})"
+            .Filter(cond) -> acc = "(filter {acc} {lower_pipe(cond)})"
+            .Bracket(body) -> acc = "(br {acc} {lower_post_br(body)})"
+        }
+    }
+    acc
+}
+
+lower_root_br: fn(n: JpRootBr) -> String {
+    if n == {
+        .SliceNoStart(stop, step) -> "(slice :{stop.copy() ?? ""}:{lower_slice_step(step)})"
+        .NumOrSlice(start, tail_opt) -> {
+            if tail_opt == .Val(t) {
+                return "(slice {start}:{t.stop.copy() ?? ""}:{lower_slice_step(t.step)})"
+            }
+            "(idx {start})"
+        }
+        .MultiOrWild(first, rest) -> {
+            ^items: [String]{lower_pipe(first)}
+            loop r in rest { items.push(lower_pipe(r)) }
+            "(rlist {items.join(",")})"
+        }
+    }
+}
+
+lower_primary: fn(n: JpPrimary) -> String {
+    if n == {
+        .IdentOrCall(name, call_opt) -> {
+            if call_opt == .Val(c) { return "(call {name} {lower_args(c)})" }
+            name.copy()
+        }
+        .Quoted(s) | .RawStr(s) | .JsonLit(s) -> s.copy()
+        .Current -> "@"
+        .ObjectWild -> "*"
+        .Group(inner) -> lower_pipe(inner)
+        .MultiHash(h) -> lower_mhash(h)
+        .RootFlatten -> "(rflat)"
+        .RootFilter(cond) -> "(rfilter {lower_pipe(cond)})"
+        .RootBracket(body) -> "(rbr {lower_root_br(body)})"
+    }
+}
+
+parse_jp: fn(src: String) -> String? {
+    parsed: JpGrammar.parse(src) !! return None
+    Val(lower_pipe(parsed.body))
+}
+
+corpus_lines: fn(raw: String) -> [String] {
+    ^lines: [String]{}
+    loop line in raw.split("\n") {
+        if line != "" { lines.push(line) }
+    }
+    lines
+}
+
+read_all: fn(lines: [String]) -> [String?] {
+    ^out: [String?]{}
+    loop line in lines { out.push(parse_jp(line)) }
+    out
+}
+
+len_sum: fn(rows: [String?]) -> Int {
+    ^sum: 0
+    loop row in rows {
+        if row == .Val(s) { sum += s.len() }
+    }
+    sum
+}
+
+mix: fn(hash: Int, s: String) -> Int {
+    ^h: hash
+    loop b in s.bytes() { h = (h * 31 + Int{b}) %% 4294967296 }
+    (h * 31 + 256) %% 4294967296
+}
+
+digest: fn(rows: [String?]) -> String {
+    ^refused: 0
+    ^hash: 7
+    loop row in rows {
+        s: row.copy() ?? {
+            refused += 1
+            hash = mix(hash, "refused")
+            skip
+        }
+        hash = mix(hash, s)
+    }
+    "exprs {rows.len()} refused {refused} hash {hash}"
+}
+
+run: fn(args: Args) {
+    raw: files.read(args.corpus) !! panic("{args.corpus}: {err:Debug}")
+    lines: corpus_lines(raw)
+    first: read_all(lines)
+    per_pass: len_sum(first)
+    ^count: per_pass
+    loop _ in 1..<args.n {
+        count += len_sum(read_all(lines))
+    }
+    if count != per_pass * args.n { panic("a pass read another corpus") }
+    print(digest(first))
+}

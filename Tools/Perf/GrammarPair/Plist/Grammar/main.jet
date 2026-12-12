@@ -1,0 +1,178 @@
+// The grammar arm of the plist grammar pair (Tools/Perf/GrammarPair.jet):
+// core.encoding.plist's `PlistDoc`, `PlistDate`, `PlistInteger`, and
+// `PlistReal` grammars from Core/Encoding/Plist.jet, run N times over the
+// corpus. Hand/main.jet runs the pre-cutover XML plist scanner, and both print
+// the exact same digest.
+use {
+    core.grammar.[Grammar]
+    files: core.files
+    text: core.text
+}
+
+#CLI
+Args: struct {
+    corpus: String,
+    n: Int,
+}
+
+// copy: Core/Encoding/Plist.jet `PlistDate`, `PlistInteger`, `PlistReal`, `PlistDoc`.
+PlistDate: Grammar{
+        plist_date : value=DATE_LIT EOF ;
+        DATE_LIT   : [0-9] [0-9] [0-9] [0-9] '-' [0-9] [0-9] '-' [0-9] [0-9] 'T' [0-9] [0-9] ':' [0-9] [0-9] ':' [0-9] [0-9] 'Z' ;
+}
+
+PlistInteger: Grammar{
+        plist_integer : '-'? digits=INT_DIGITS EOF ;
+        INT_DIGITS    : [0-9]+ ;
+}
+
+PlistReal: Grammar{
+        plist_real : sign=SIGN? body=real_body exp=real_exp? EOF ;
+        real_body  : whole=REAL_DIGITS frac=real_frac? # Whole
+                   | '.' frac=REAL_DIGITS              # DotOnly
+                   ;
+        real_frac  : '.' digits=REAL_DIGITS? ;
+        real_exp   : exp=EXP_MARK sign=SIGN? digits=REAL_DIGITS ;
+        SIGN       : [+\-] ;
+        EXP_MARK   : [eE] ;
+        REAL_DIGITS: [0-9]+ ;
+}
+
+PlistDoc: Grammar{
+        plist_doc      : decl=XML_DECL? pre+=xml_misc* dtd=xml_dtd_part? root=xml_elem post+=xml_misc* EOF ;
+        xml_misc       : text=XML_COMMENT # Comment
+                       | text=XML_PI      # Pi
+                       ;
+        xml_dtd_part   : dtd=xml_doctype after+=xml_misc* ;
+        xml_doctype    : DTD_OPEN name=XML_NAME items+=xml_dtd_atom* subset=XML_SUBSET? TAG_END ;
+        xml_dtd_atom   : text=XML_QUOTED # Quoted
+                       | text=XML_NAME   # Word
+                       ;
+        xml_elem       : TAG_OPEN name=XML_NAME attrs+=xml_attr* close=xml_elem_close ;
+        xml_attr       : key=XML_NAME '=' val=XML_QUOTED ;
+        xml_elem_close : TAG_EMPTY                                                         # Empty
+                       | TAG_END lead=XML_TEXT? items+=xml_markup* END_OPEN close=XML_NAME TAG_END # Pair
+                       ;
+        xml_markup     : elem=xml_elem tail=XML_TEXT?    # Elem
+                       | text=XML_CDATA tail=XML_TEXT?   # Cdata
+                       | text=XML_COMMENT tail=XML_TEXT? # Comment
+                       | text=XML_PI tail=XML_TEXT?      # Pi
+                       | text=XML_REF tail=XML_TEXT?     # Ref
+                       | text=XML_BARE_AMP               # BareAmp
+                       ;
+
+        XML_DECL       : '<?xml' ([ \t\r\n] ([^?] | '?' [^>])*)? '?>' ;
+        XML_PI         : '<?' ([^x?] | 'x' [^m?] | 'xm' [^l?] | 'xml' [^ \t\r\n?]) ([^?] | '?' [^>])* '?>'
+                       | '<?' ('x' | 'xm')? '?>'
+                       ;
+        XML_COMMENT    : '<!--' ([^\-] | '-' [^\-] | '--' [^>])* '-->' ;
+        XML_CDATA      : '<![CDATA[' ([^\]] | ']' [^\]] | ']]' [^>])* ']]>' ;
+        DTD_OPEN       : '<!DOCTYPE' ;
+        XML_SUBSET     : '[' ([^\]"'] | '"' [^"]* '"' | '\'' [^']* '\'')* ']' ;
+        TAG_EMPTY      : '/>' ;
+        END_OPEN       : '</' ;
+        TAG_OPEN       : '<' ;
+        TAG_END        : '>' ;
+        XML_QUOTED     : '"' [^"]* '"' | '\'' [^']* '\'' ;
+        XML_NAME       : [A-Za-z0-9_:.\-\u{80}-\u{10FFFF}]+ ;
+        XML_REF        : '&' [^;&<]* ';' ;
+        XML_BARE_AMP   : '&' [^;&<]* ;
+        XML_TEXT       : [^<& \t\r\n] [^<&]* ;
+        XML_WS         : [ \t\r\n]+ -> skip ;
+}
+
+lower_elem: fn(el: XmlElem) -> String? {
+    name: el.name.copy()
+    if el.close == {
+        .Empty -> {
+            if name == "true" || name == "false" || name == "dict" || name == "array" || name == "string" {
+                return Val("({name})")
+            }
+            return None
+        }
+        .Pair(lead, items, close) -> {
+            if close != name { return None }
+            if name == "plist" || name == "dict" || name == "array" {
+                if lead != None { return None }
+                ^kids: [String]{}
+                loop m in items {
+                    if m == {
+                        .Elem(child, tail) -> {
+                            if tail != None { return None }
+                            rendered: lower_elem(child) ?? return None
+                            kids.push(rendered)
+                        }
+                        .Cdata(_, _) | .Comment(_, _) | .Pi(_, _) | .Ref(_, _) | .BareAmp(_) -> return None
+                    }
+                }
+                return Val("({name} {kids.join(",")})")
+            }
+            if items.len() != 0 { return None }
+            body: text.trim(lead.copy() ?? "")
+            if name == "integer" { _: PlistInteger.parse(body) !! return None }
+            if name == "real" { _: PlistReal.parse(body) !! return None }
+            if name == "date" { _: PlistDate.parse(body) !! return None }
+            Val("({name} {body})")
+        }
+    }
+}
+
+parse_plist: fn(src: String) -> String? {
+    parsed: PlistDoc.parse(src) !! return None
+    lower_elem(parsed.root)
+}
+
+corpus_docs: fn(raw: String) -> [String] {
+    ^docs: [String]{}
+    loop doc in raw.split("\n%%\n") {
+        if doc != "" { docs.push(doc) }
+    }
+    docs
+}
+
+read_all: fn(docs: [String]) -> [String?] {
+    ^out: [String?]{}
+    loop d in docs { out.push(parse_plist(d)) }
+    out
+}
+
+len_sum: fn(rows: [String?]) -> Int {
+    ^sum: 0
+    loop row in rows {
+        if row == .Val(s) { sum += s.len() }
+    }
+    sum
+}
+
+mix: fn(hash: Int, s: String) -> Int {
+    ^h: hash
+    loop b in s.bytes() { h = (h * 31 + Int{b}) %% 4294967296 }
+    (h * 31 + 256) %% 4294967296
+}
+
+digest: fn(rows: [String?]) -> String {
+    ^refused: 0
+    ^hash: 7
+    loop row in rows {
+        s: row.copy() ?? {
+            refused += 1
+            hash = mix(hash, "refused")
+            skip
+        }
+        hash = mix(hash, s)
+    }
+    "plists {rows.len()} refused {refused} hash {hash}"
+}
+
+run: fn(args: Args) {
+    raw: files.read(args.corpus) !! panic("{args.corpus}: {err:Debug}")
+    docs: corpus_docs(raw)
+    first: read_all(docs)
+    per_pass: len_sum(first)
+    ^count: per_pass
+    loop _ in 1..<args.n {
+        count += len_sum(read_all(docs))
+    }
+    if count != per_pass * args.n { panic("a pass read another corpus") }
+    print(digest(first))
+}

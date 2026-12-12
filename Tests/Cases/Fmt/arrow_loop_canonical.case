@@ -1,0 +1,46 @@
+# Canonical loop formatting and retired arrow-loop migration:
+# 1. A retired `loop ... -> ...` body is refused by `jet fmt` (Jet.ArrowControlBody)
+#    and left as written.
+# 2. `jet fix` rewrites retired arrow-loop bodies into canonical braced loops.
+# 3. `jet fmt` collapses short single-statement braced loops into canonical
+#    one-line form, keeps collecting loops canonical, typechecks cleanly, and
+#    is idempotent on a second pass.
+env: NO_COLOR=1
+env: JETPACK_ROOT={work}/jetpack
+
+write: arrow.jet = "run: fn() {\n    xs: [1, 2, 3]\n    ^total: 0\n    loop x in xs -> total += x\n    loop i in 0..<2 -> print(i)\n    print(total)\n}\n"
+
+step: jet fmt arrow.jet
+exit: 2
+stderr: ~ "Jet.ArrowControlBody" # retired arrow loop body is refused by fmt
+file: arrow.jet ~ "loop x in xs -> total += x" # fmt leaves retired arrow loop untouched
+
+step: jet fix arrow.jet
+exit: 0
+file: arrow.jet ~ "loop x in xs { total += x }" # fix rewrites arrow loop to canonical braces
+file: arrow.jet ~ "loop i in 0..<2 { print(i) }" # fix rewrites range arrow loop to canonical braces
+
+step: jet fmt arrow.jet
+exit: 0
+file: arrow.jet ~ "loop x in xs { total += x }" # canonical one-line braced loop kept
+file: arrow.jet ~ "loop i in 0..<2 { print(i) }" # canonical range loop kept
+
+step: jet fmt --check arrow.jet
+exit: 0
+
+step: jet check arrow.jet
+exit: 0
+
+write: canonical.jet = "run: fn() {\n    xs: [1, 2, 3]\n    ^sum: 0\n    loop x in xs {\n        sum += x\n    }\n    loop ^i: 0, i < 3 {\n        i += 1\n    }\n    doubled: [loop x in xs {\n        x * 2\n    }]\n    print(\"{sum} {doubled.len()}\")\n}\n"
+
+step: jet fmt canonical.jet
+exit: 0
+file: canonical.jet ~ "    loop x in xs { sum += x }\n" # short single-statement loop collapses to canonical one-line form
+file: canonical.jet ~ "    loop ^i: 0, i < 3 { i += 1 }\n" # short counted loop collapses to canonical one-line form
+file: canonical.jet ~ "    doubled: [loop x in xs { x * 2 }]\n" # collecting loop stays canonical
+
+step: jet fmt --check canonical.jet
+exit: 0
+
+step: jet check canonical.jet
+exit: 0

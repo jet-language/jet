@@ -1,0 +1,47 @@
+# Namespaces needed by used dotted, grouped, or forward-alias member imports
+# (both Core modules and local files) are never reported unused and survive
+# Safe `jet fix`, while genuinely unused namespaces warn with L0103 and are
+# pruned cleanly and idempotently.
+env: NO_COLOR=1
+env: TERM=dumb
+write: math_lib.jet = "add_one: fn(x: Int) -> Int { x + 1 }\n\nsub_one: fn(x: Int) -> Int { x - 1 }\n\nmul_two: fn(x: Int) -> Int { x * 2 }\n"
+write: unused_lib.jet = "unused_val: fn() -> Int { 0 }\n"
+write: main.jet = "use {\n    m_grouped: \"./math_lib\"\n    m_grouped.[add_one]\n    m_dotted: \"./math_lib\"\n    m_dotted.sub_one\n    m_alias: \"./math_lib\"\n    twice: m_alias.mul_two\n    \"./math_lib\"\n    twice_unaliased: math_lib.mul_two\n    m_core_g: core.math\n    m_core_g.[abs]\n    m_core_d: core.math\n    m_core_d.sqrt\n    m_core_a: core.math\n    raise: m_core_a.exp\n    unused_local: \"./unused_lib\"\n    unused_mod: core.files\n}\n\nrun: fn() {\n    ints: add_one(1) + sub_one(2) + twice(3) + twice_unaliased(4) + abs(-5)\n    floats: sqrt(4.0) + raise(0.0)\n    print(\"{ints}:{floats}\")\n}\n"
+step: jet check main.jet
+exit: 0
+stderr: ~ "Warning: Jet.UnusedImport: Import `unused_local` is never used." # genuinely unused local namespace warns
+stderr: ~ "Warning: Jet.UnusedImport: Import `unused_mod` is never used." # genuinely unused module namespace warns
+stderr: !~ "Import `m_grouped`" # grouped owner stays live
+stderr: !~ "Import `m_dotted`" # dotted owner stays live
+stderr: !~ "Import `m_alias`" # forward-alias owner stays live
+stderr: !~ "Import `math_lib`" # unaliased owner stays live
+stderr: !~ "Import `m_core_g`" # Core grouped owner stays live
+stderr: !~ "Import `m_core_d`" # Core dotted owner stays live
+stderr: !~ "Import `m_core_a`" # Core forward-alias owner stays live
+stderr: !~ "Error: Jet.UnusedImport" # L0103 is a warning, not a tidy error
+step: jet check --deny-warnings main.jet
+exit: 1
+stderr: ~ "2 warnings denied by `--deny-warnings`" # deny-warnings fails on the two genuine warnings
+step: jet build --release main.jet
+exit: 0
+stderr: !~ "denied by" # release keeps warnings advisory
+step: jet fix main.jet
+exit: 0
+file: main.jet !~ "unused_local" # genuinely unused local import removed
+file: main.jet !~ "unused_mod" # genuinely unused module import removed
+file: main.jet ~ "m_grouped: \"./math_lib\"" # grouped namespace survives Safe fix
+file: main.jet ~ "m_dotted: \"./math_lib\"" # dotted namespace survives Safe fix
+file: main.jet ~ "m_alias: \"./math_lib\"" # forward-alias namespace survives Safe fix
+file: main.jet ~ "\"./math_lib\"" # unaliased file namespace survives Safe fix
+file: main.jet ~ "m_core_g: core.math" # Core grouped namespace survives Safe fix
+file: main.jet ~ "m_core_d: core.math" # Core dotted namespace survives Safe fix
+file: main.jet ~ "m_core_a: core.math" # Core forward-alias namespace survives Safe fix
+step: jet fix main.jet
+exit: 0
+stdout+stderr: ~ "no changes made" # second Safe fix pass is idempotent
+step: jet check --deny-warnings main.jet
+exit: 0
+stderr: !~ "Jet.UnusedImport" # pruned file checks clean under --deny-warnings
+step: jet run main.jet
+exit: 0
+stdout: = "22:3.0\n" # program still builds and runs with exact value

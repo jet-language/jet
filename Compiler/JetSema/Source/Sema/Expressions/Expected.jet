@@ -7,6 +7,7 @@ use jet_foundation.[
     CallContractRow,
     Diagnostic,
     ExprField,
+    ModuleID,
     ParamZone,
     Span,
     Type,
@@ -24,6 +25,7 @@ use jet_foundation.[
     type_syntax,
     type_view,
     TypeView,
+    types_intern_syntax,
     types_make,
     types_syntax,
     types_view,
@@ -76,20 +78,137 @@ sema_expr_expected_assignable: fn(type_delta: ^[InternerDelta], required: TypeID
     sema_type_assignable_in_graph_at(^type_delta, graph_value, required, offered, sema_scope_caller_row(environment, graph_value), environment.generic_params)
 }
 
-sema_expr_expected_trait_coercion: fn(type_delta: [InternerDelta], value: ^^TExpr, required: TypeID, offered: TypeID, environment: SemaScopeEnvironment, program: SemaProgramTables) -> TExpr {
+sema_expr_trait_box_view_diagnostic: fn(type_table: Interner, type_delta: [InternerDelta], offered: TypeID, required: TypeID, span: Span) -> Diagnostic {
+    offered_shown: type_name(types_syntax(type_table, type_delta, offered))
+    required_shown: type_name(types_syntax(type_table, type_delta, required))
+    sema_error("E0631", span, "`{offered_shown}` cannot be boxed into `{required_shown}` — it holds a view that would lose its borrow lifetime", "erasing a view-holding value into a trait object hides the view's borrow provenance and lets it outlive the storage it borrows from", "copy the view into an owned value before boxing into `{required_shown}`, or pass the concrete type without trait-object erasure")
+}
+
+sema_expr_is_view_head: fn(name: String) -> Bool {
+    name == "View" || name == "ViewMut" || name == "ViewIter" || name == "Pin" || name.ends_with(".View") || name.ends_with(".ViewMut") || name.ends_with(".ViewIter") || name.ends_with(".Pin")
+}
+
+// Whether `ty` directly or transitively holds a borrowed view (`View`, `ViewMut`,
+// `ViewIter`, or `Pin`) through containers, generic arguments, aliases, distinct
+// wrappers, struct fields, or enum shared fields and variant payloads.
+sema_expr_type_holds_view: fn(type_delta: ^[InternerDelta], graph: SemaRegistrationGraph, module_identity: ModuleID, ty: TypeID, seen: ^[U32:Bool]) -> Bool {
+    if type_is_none(ty) { return false }
+    if types_view(graph.interner, type_delta, ty) == {
+        .Apply(name, args) -> {
+            if sema_expr_is_view_head(name) { return true }
+            loop arg in args {
+                if sema_expr_type_holds_view(^type_delta, graph, module_identity, arg, ^seen) { return true }
+            }
+            if graph.mode == .Program {
+                return sema_expr_nominal_holds_view(^type_delta, graph, module_identity, ty, ^seen)
+            }
+            return false
+        }
+        .Named(_) | .Never -> {
+            if graph.mode == .Program {
+                return sema_expr_nominal_holds_view(^type_delta, graph, module_identity, ty, ^seen)
+            }
+            return false
+        }
+        .Option(inner) | .List(inner) | .Shared(inner) | .Tagged(_, inner) | .Case(_, inner) | .FixedList(inner, _) | .Quantity(inner, _) -> {
+            return sema_expr_type_holds_view(^type_delta, graph, module_identity, inner, ^seen)
+        }
+        .Result(ok, err) -> {
+            if sema_expr_type_holds_view(^type_delta, graph, module_identity, ok, ^seen) { return true }
+            return sema_expr_type_holds_view(^type_delta, graph, module_identity, err, ^seen)
+        }
+        .Map(key, _, value) -> {
+            if sema_expr_type_holds_view(^type_delta, graph, module_identity, key, ^seen) { return true }
+            return sema_expr_type_holds_view(^type_delta, graph, module_identity, value, ^seen)
+        }
+        .Tuple(fields) -> {
+            loop field in fields {
+                if sema_expr_type_holds_view(^type_delta, graph, module_identity, field.ty, ^seen) { return true }
+            }
+            return false
+        }
+        .Union(members) -> {
+            loop member in members {
+                if sema_expr_type_holds_view(^type_delta, graph, module_identity, member, ^seen) { return true }
+            }
+            return false
+        }
+        .Fn(_, _, _, _, _, _) | .Int | .Float | .Bool | .String | .Char | .TraitObject(_) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Measure(_) -> {}
+    }
+    false
+}
+
+priv sema_expr_nominal_holds_view: fn(type_delta: ^[InternerDelta], graph: SemaRegistrationGraph, module_identity: ModuleID, named_id: TypeID, seen: ^[U32:Bool]) -> Bool {
+    nominal_row: sema_type_resolve_nominal_row(^type_delta, graph, named_id, module_identity) ?? return false
+    nominal: graph.modules[nominal_row.module_index].nominals[nominal_row.row]
+    if seen.get(nominal.symbol.id.id) != None { return false }
+    seen[nominal.symbol.id.id] = true
+    if nominal.kind == SemaRegistrationNominalKind.TypeAlias || nominal.kind == SemaRegistrationNominalKind.Distinct {
+        if nominal.source == .SourceAST(item) {
+            if item == {
+                .TypeAlias(definition) -> {
+                    target_id: types_intern_syntax(graph.interner, ^type_delta, definition.target)
+                    return sema_expr_type_holds_view(^type_delta, graph, nominal.symbol.module_identity, target_id, ^seen)
+                }
+                .Distinct(definition) -> {
+                    base_id: types_intern_syntax(graph.interner, ^type_delta, definition.base)
+                    return sema_expr_type_holds_view(^type_delta, graph, nominal.symbol.module_identity, base_id, ^seen)
+                }
+                .Func(_) | .Struct(_) | .Enum(_) | .UnitFamily(_) | .Trait(_) | .Tag(_) | .EffectDecl(_) | .Impl(_) | .Const(_) | .Test(_) | .ExternRust(_) | .Module(_) | .TemplateLoop(_) | .MarkerDecl(_) | .FactDecl(_) -> {}
+            }
+        }
+        return false
+    }
+    if nominal.kind == SemaRegistrationNominalKind.Struct || nominal.kind == SemaRegistrationNominalKind.Enum {
+        loop field in nominal.fields {
+            if sema_expr_type_holds_view(^type_delta, graph, nominal.symbol.module_identity, field.ty, ^seen) {
+                return true
+            }
+        }
+    }
+    if nominal.kind == SemaRegistrationNominalKind.Enum {
+        loop variant in nominal.variants {
+            if variant.payload == {
+                .Unit -> {}
+                .Single(payload_ty, _) -> {
+                    payload_ty_id: types_intern_syntax(graph.interner, ^type_delta, payload_ty)
+                    if sema_expr_type_holds_view(^type_delta, graph, nominal.symbol.module_identity, payload_ty_id, ^seen) {
+                        return true
+                    }
+                }
+                .Named(fields) -> {
+                    loop field in fields {
+                        ty_id: types_intern_syntax(graph.interner, ^type_delta, field.ty)
+                        if sema_expr_type_holds_view(^type_delta, graph, nominal.symbol.module_identity, ty_id, ^seen) {
+                            return true
+                        }
+                    }
+                }
+            }
+        }
+    }
+    false
+}
+
+sema_expr_expected_trait_coercion: fn(type_delta: ^[InternerDelta], value: ^^TExpr, required: TypeID, offered: TypeID, environment: SemaScopeEnvironment, program: SemaProgramTables, diagnostics: ^[Diagnostic]) -> TExpr? {
     ^updated: value
     if types_view(program.registration_graph.interner, type_delta, required) == {
         .TraitObject(bounds) -> {
-            if bounds.len() != 1 { return updated }
-            if types_view(program.registration_graph.interner, type_delta, offered) == .TraitObject(_) { return updated }
+            if bounds.len() != 1 { return Val(updated) }
+            if types_view(program.registration_graph.interner, type_delta, offered) == .TraitObject(_) { return Val(updated) }
+            ^seen: [U32:Bool]{}
+            if sema_expr_type_holds_view(^type_delta, program.registration_graph, environment.module_identity, offered, ^seen) {
+                diagnostics.push(sema_expr_trait_box_view_diagnostic(program.registration_graph.interner, type_delta, offered, required, updated.span))
+                return None
+            }
             source: updated.copy()
             tree_expr_retype(program.registration_graph.interner, type_delta, ^updated, required)
             updated.kind = TExprKind.TraitBox{value: source, target: required}
-            return updated
+            return Val(updated)
         }
         .Int | .Float | .Bool | .String | .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Option(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .Named(_) | .Never | .Apply(_, _) | .Tuple(_) | .FixedList(_, _) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> {}
     }
-    updated
+    Val(updated)
 }
 
 // A plain `T` fills a slot whose checked type is `T?`. The slot
@@ -251,7 +370,7 @@ sema_expr_expected_owned: fn(type_delta: ^[InternerDelta], value: ^^TExpr, expec
         diagnostics.push(sema_expr_mismatch_diagnostic(^type_delta, required, offered, owned.span, program))
         return None
     }
-    Val(sema_expr_expected_trait_coercion(type_delta, owned, required, offered, environment, program))
+    sema_expr_expected_trait_coercion(^type_delta, owned, required, offered, environment, program, ^diagnostics)
 }
 
 // Safe widening, the one implicit numeric crossing at a typed slot: a whole

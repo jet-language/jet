@@ -1,0 +1,433 @@
+// The hand arm of the jmespath grammar pair (Tools/Perf/GrammarPair.jet):
+// core.data.jmespath's pre-cutover hand-written tokenizer and recursive-descent
+// expression parser (before Core/Data/JMESPath.jet moved onto `JpGrammar`),
+// run N times over the corpus. Grammar/main.jet reads the same corpus through
+// `JpGrammar`, and both print the exact same digest.
+use {
+    files: core.files
+}
+
+#CLI
+Args: struct {
+    corpus: String,
+    n: Int,
+}
+
+#Equatable
+JTokKind: enum {
+    Ident,
+    Number,
+    Quoted,
+    RawStr,
+    Literal,
+    Sym,
+    End,
+    Bad,
+}
+
+JTok: struct {
+    kind: JTokKind,
+    text: String,
+}
+
+JParser: struct {
+    toks: [JTok],
+    at: Int,
+    failed: Bool,
+}
+
+is_alpha: fn(c: Int) -> Bool { (c >= 65 && c <= 90) || (c >= 97 && c <= 122) || c == 95 }
+is_digit: fn(c: Int) -> Bool { c >= 48 && c <= 57 }
+is_alnum: fn(c: Int) -> Bool { is_alpha(c) || is_digit(c) }
+
+tokenize: fn(src: String) -> [JTok] {
+    raw: src.bytes()
+    ^out: [JTok]{}
+    ^i: 0
+    loop i < raw.len() {
+        c: Int{raw[i]}
+        if c == 32 || c == 9 || c == 10 || c == 13 {
+            i += 1
+            skip
+        }
+        if is_alpha(c) {
+            start: i
+            i += 1
+            loop i < raw.len() && is_alnum(Int{raw[i]}) { i += 1 }
+            out.push(JTok{kind: .Ident, text: String.from_bytes(raw.slice(start, i)) !! ""})
+            skip
+        }
+        if is_digit(c) || (c == 45 && i + 1 < raw.len() && is_digit(Int{raw[i + 1]})) {
+            start: i
+            i += 1
+            loop i < raw.len() && is_digit(Int{raw[i]}) { i += 1 }
+            out.push(JTok{kind: .Number, text: String.from_bytes(raw.slice(start, i)) !! ""})
+            skip
+        }
+        if c == 34 || c == 39 || c == 96 {
+            delim: c
+            start: i
+            i += 1
+            ^ok: false
+            loop i < raw.len() {
+                b: Int{raw[i]}
+                if b == 92 {
+                    if i + 1 >= raw.len() { break }
+                    i += 2
+                    skip
+                }
+                if b == delim {
+                    i += 1
+                    ok = true
+                    break
+                }
+                i += 1
+            }
+            if !ok {
+                out.push(JTok{kind: .Bad, text: ""})
+                break
+            }
+            kind: if {
+                delim == 34 -> JTokKind.Quoted
+                delim == 39 -> JTokKind.RawStr
+                else -> JTokKind.Literal
+            }
+            out.push(JTok{kind: kind, text: String.from_bytes(raw.slice(start, i)) !! ""})
+            skip
+        }
+        next_c: if i + 1 < raw.len() { Int{raw[i + 1]} } else { 0 }
+        if (c == 124 && next_c == 124) || (c == 38 && next_c == 38) || (c == 61 && next_c == 61) || (c == 33 && next_c == 61) || (c == 60 && next_c == 61) || (c == 62 && next_c == 61) || (c == 91 && next_c == 93) || (c == 91 && next_c == 63) {
+            out.push(JTok{kind: .Sym, text: String.from_bytes(raw.slice(i, i + 2)) !! ""})
+            i += 2
+            skip
+        }
+        if c == 124 || c == 38 || c == 33 || c == 60 || c == 62 || c == 46 || c == 42 || c == 64 || c == 40 || c == 41 || c == 91 || c == 93 || c == 123 || c == 125 || c == 58 || c == 44 {
+            out.push(JTok{kind: .Sym, text: String.from_bytes(raw.slice(i, i + 1)) !! ""})
+            i += 1
+            skip
+        }
+        out.push(JTok{kind: .Bad, text: ""})
+        break
+    }
+    out.push(JTok{kind: .End, text: ""})
+    out
+}
+
+peek: fn(p: JParser) -> JTok {
+    if p.at < p.toks.len() { p.toks[p.at].copy() } else { JTok{kind: .End, text: ""} }
+}
+
+bump: fn(p: ^JParser) -> JTok {
+    t: peek(p)
+    if p.at < p.toks.len() { p.at += 1 }
+    t
+}
+
+is_sym: fn(p: JParser, s: String) -> Bool {
+    t: peek(p)
+    t.kind == .Sym && t.text == s
+}
+
+eat_sym: fn(p: ^JParser, s: String) -> Bool {
+    if is_sym(p, s) {
+        _: bump(^p)
+        return true
+    }
+    false
+}
+
+parse_pipe: fn(p: ^JParser) -> String {
+    ^acc: parse_expref(^p)
+    loop !p.failed && eat_sym(^p, "|") {
+        rhs: parse_expref(^p)
+        acc = "(| {acc} {rhs})"
+    }
+    acc
+}
+
+parse_expref: fn(p: ^JParser) -> String {
+    if eat_sym(^p, "&") {
+        return "(& {parse_expref(^p)})"
+    }
+    parse_or(^p)
+}
+
+parse_or: fn(p: ^JParser) -> String {
+    ^acc: parse_and(^p)
+    loop !p.failed && eat_sym(^p, "||") {
+        rhs: parse_and(^p)
+        acc = "(|| {acc} {rhs})"
+    }
+    acc
+}
+
+parse_and: fn(p: ^JParser) -> String {
+    ^acc: parse_cmp(^p)
+    loop !p.failed && eat_sym(^p, "&&") {
+        rhs: parse_cmp(^p)
+        acc = "(&& {acc} {rhs})"
+    }
+    acc
+}
+
+parse_cmp: fn(p: ^JParser) -> String {
+    ^acc: parse_not(^p)
+    loop !p.failed && peek(p).kind == .Sym {
+        op: peek(p).text
+        if op != "==" && op != "!=" && op != "<=" && op != ">=" && op != "<" && op != ">" { break }
+        _: bump(^p)
+        rhs: parse_not(^p)
+        acc = "({op} {acc} {rhs})"
+    }
+    acc
+}
+
+parse_not: fn(p: ^JParser) -> String {
+    if eat_sym(^p, "!") {
+        return "(! {parse_not(^p)})"
+    }
+    parse_chain(^p)
+}
+
+parse_slice_tail: fn(p: ^JParser, start: String) -> String {
+    stop: if peek(p).kind == .Number { bump(^p).text } else { "" }
+    step: if eat_sym(^p, ":") {
+        if peek(p).kind == .Number { bump(^p).text } else { "" }
+    } else { "" }
+    "(slice {start}:{stop}:{step})"
+}
+
+parse_call_args: fn(p: ^JParser) -> String {
+    _: bump(^p)
+    ^args: [String]{}
+    if eat_sym(^p, ")") { return "" }
+    loop {
+        args.push(parse_pipe(^p))
+        if p.failed { return "" }
+        if eat_sym(^p, ",") { skip }
+        break
+    }
+    if !eat_sym(^p, ")") { p.failed = true }
+    args.join(",")
+}
+
+parse_multi_list: fn(p: ^JParser) -> String {
+    _: bump(^p)
+    ^items: [String]{}
+    loop {
+        items.push(parse_pipe(^p))
+        if p.failed { return "" }
+        if eat_sym(^p, ",") { skip }
+        break
+    }
+    if !eat_sym(^p, "]") { p.failed = true }
+    "(mlist {items.join(",")})"
+}
+
+parse_multi_hash: fn(p: ^JParser) -> String {
+    _: bump(^p)
+    ^pairs: [String]{}
+    loop {
+        kt: peek(p)
+        if kt.kind != .Ident && kt.kind != .Quoted {
+            p.failed = true
+            return ""
+        }
+        _: bump(^p)
+        if !eat_sym(^p, ":") {
+            p.failed = true
+            return ""
+        }
+        v: parse_pipe(^p)
+        pairs.push("{kt.text}={v}")
+        if p.failed { return "" }
+        if eat_sym(^p, ",") { skip }
+        break
+    }
+    if !eat_sym(^p, "}}") { p.failed = true }
+    "(mhash {pairs.join(",")})"
+}
+
+parse_after_dot: fn(p: ^JParser) -> String {
+    t: peek(p)
+    if t.kind == {
+        .Ident -> {
+            _: bump(^p)
+            if is_sym(p, "(") { return "(call {t.text} {parse_call_args(^p)})" }
+            t.text.copy()
+        }
+        .Quoted -> {
+            _: bump(^p)
+            t.text.copy()
+        }
+        .Sym -> {
+            if eat_sym(^p, "*") { return "*" }
+            if is_sym(p, "[") { return parse_multi_list(^p) }
+            if is_sym(p, "{{") { return parse_multi_hash(^p) }
+            p.failed = true
+            ""
+        }
+        .Number | .RawStr | .Literal | .End | .Bad -> {
+            p.failed = true
+            ""
+        }
+    }
+}
+
+parse_post_bracket: fn(p: ^JParser) -> String {
+    _: bump(^p)
+    ^inner: ""
+    if {
+        eat_sym(^p, "*") -> inner = "(wild)"
+        eat_sym(^p, ":") -> inner = parse_slice_tail(^p, "")
+        peek(p).kind == .Number -> {
+            n: bump(^p).text
+            if eat_sym(^p, ":") { inner = parse_slice_tail(^p, n) } else { inner = "(idx {n})" }
+        }
+        else -> {
+            p.failed = true
+            return ""
+        }
+    }
+    if !eat_sym(^p, "]") { p.failed = true }
+    inner
+}
+
+parse_chain: fn(p: ^JParser) -> String {
+    ^acc: parse_primary(^p)
+    loop !p.failed {
+        if {
+            eat_sym(^p, ".") -> acc = "(. {acc} {parse_after_dot(^p)})"
+            eat_sym(^p, "[]") -> acc = "(flat {acc})"
+            eat_sym(^p, "[?") -> {
+                cond: parse_pipe(^p)
+                if !eat_sym(^p, "]") { p.failed = true }
+                acc = "(filter {acc} {cond})"
+            }
+            is_sym(p, "[") -> acc = "(br {acc} {parse_post_bracket(^p)})"
+            else -> break
+        }
+    }
+    acc
+}
+
+parse_primary: fn(p: ^JParser) -> String {
+    t: peek(p)
+    if t.kind == {
+        .Ident -> {
+            _: bump(^p)
+            if is_sym(p, "(") { return "(call {t.text} {parse_call_args(^p)})" }
+            t.text.copy()
+        }
+        .Quoted | .RawStr | .Literal -> {
+            _: bump(^p)
+            t.text.copy()
+        }
+        .Sym -> {
+            if eat_sym(^p, "@") { return "@" }
+            if eat_sym(^p, "*") { return "*" }
+            if eat_sym(^p, "(") {
+                inner: parse_pipe(^p)
+                if !eat_sym(^p, ")") { p.failed = true }
+                return inner
+            }
+            if is_sym(p, "{{") { return parse_multi_hash(^p) }
+            if eat_sym(^p, "[]") { return "(rflat)" }
+            if eat_sym(^p, "[?") {
+                cond: parse_pipe(^p)
+                if !eat_sym(^p, "]") { p.failed = true }
+                return "(rfilter {cond})"
+            }
+            if eat_sym(^p, "[") {
+                ^res: ""
+                if {
+                    eat_sym(^p, ":") -> res = parse_slice_tail(^p, "")
+                    peek(p).kind == .Number -> {
+                        n: bump(^p).text
+                        if eat_sym(^p, ":") { res = parse_slice_tail(^p, n) } else { res = "(idx {n})" }
+                    }
+                    else -> {
+                        ^items: [String]{}
+                        loop {
+                            items.push(parse_pipe(^p))
+                            if p.failed { return "" }
+                            if eat_sym(^p, ",") { skip }
+                            break
+                        }
+                        res = "(rlist {items.join(",")})"
+                    }
+                }
+                if !eat_sym(^p, "]") { p.failed = true }
+                return "(rbr {res})"
+            }
+            p.failed = true
+            ""
+        }
+        .Number | .End | .Bad -> {
+            p.failed = true
+            ""
+        }
+    }
+}
+
+parse_jp: fn(src: String) -> String? {
+    ^p: JParser{toks: tokenize(src), at: 0, failed: false}
+    expr: parse_pipe(^p)
+    if p.failed || peek(p).kind != .End { return None }
+    Val(expr)
+}
+
+corpus_lines: fn(raw: String) -> [String] {
+    ^lines: [String]{}
+    loop line in raw.split("\n") {
+        if line != "" { lines.push(line) }
+    }
+    lines
+}
+
+read_all: fn(lines: [String]) -> [String?] {
+    ^out: [String?]{}
+    loop line in lines { out.push(parse_jp(line)) }
+    out
+}
+
+len_sum: fn(rows: [String?]) -> Int {
+    ^sum: 0
+    loop row in rows {
+        if row == .Val(s) { sum += s.len() }
+    }
+    sum
+}
+
+mix: fn(hash: Int, s: String) -> Int {
+    ^h: hash
+    loop b in s.bytes() { h = (h * 31 + Int{b}) %% 4294967296 }
+    (h * 31 + 256) %% 4294967296
+}
+
+digest: fn(rows: [String?]) -> String {
+    ^refused: 0
+    ^hash: 7
+    loop row in rows {
+        s: row.copy() ?? {
+            refused += 1
+            hash = mix(hash, "refused")
+            skip
+        }
+        hash = mix(hash, s)
+    }
+    "exprs {rows.len()} refused {refused} hash {hash}"
+}
+
+run: fn(args: Args) {
+    raw: files.read(args.corpus) !! panic("{args.corpus}: {err:Debug}")
+    lines: corpus_lines(raw)
+    first: read_all(lines)
+    per_pass: len_sum(first)
+    ^count: per_pass
+    loop _ in 1..<args.n {
+        count += len_sum(read_all(lines))
+    }
+    if count != per_pass * args.n { panic("a pass read another corpus") }
+    print(digest(first))
+}

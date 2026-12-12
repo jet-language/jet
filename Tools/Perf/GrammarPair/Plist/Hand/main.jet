@@ -1,0 +1,287 @@
+// The hand arm of the plist grammar pair (Tools/Perf/GrammarPair.jet):
+// core.encoding.plist's pre-cutover hand-written XML property-list scanner and
+// scalar validators (before Core/Encoding/Plist.jet moved onto `PlistDoc`,
+// `PlistDate`, `PlistInteger`, and `PlistReal` grammars), run N times over the
+// corpus. Grammar/main.jet reads the same corpus through those grammars, and
+// both print the exact same digest.
+use {
+    files: core.files
+    text: core.text
+}
+
+#CLI
+Args: struct {
+    corpus: String,
+    n: Int,
+}
+
+PlistParser: struct {
+    raw: [U8],
+    at: Int,
+    failed: Bool,
+}
+
+is_ws: fn(b: U8) -> Bool { b == (U8{32}) || b == (U8{9}) || b == (U8{10}) || b == (U8{13}) }
+is_digit: fn(b: U8) -> Bool { b >= (U8{48}) && b <= (U8{57}) }
+
+skip_ws: fn(p: ^PlistParser) {
+    loop p.at < p.raw.len() && is_ws(p.raw[p.at]) { p.at += 1 }
+}
+
+starts_with_at: fn(raw: [U8], at: Int, pat: [U8]) -> Bool {
+    if at + pat.len() > raw.len() { return false }
+    loop i in 0..<pat.len() {
+        if raw[at + i] != pat[i] { return false }
+    }
+    true
+}
+
+date_shape: fn(s: String) -> Bool {
+    b: s.bytes()
+    if b.len() != 20 { return false }
+    if b[4] != (U8{45}) || b[7] != (U8{45}) || b[10] != (U8{84}) || b[13] != (U8{58}) || b[16] != (U8{58}) || b[19] != (U8{90}) {
+        return false
+    }
+    loop idx in [Int]{0, 1, 2, 3, 5, 6, 8, 9, 11, 12, 14, 15, 17, 18} {
+        if !is_digit(b[idx]) { return false }
+    }
+    true
+}
+
+integer_shape: fn(s: String) -> Bool {
+    b: s.bytes()
+    if b.len() == 0 { return false }
+    ^i: 0
+    if b[0] == (U8{45}) {
+        if b.len() == 1 { return false }
+        i = 1
+    }
+    loop i < b.len() {
+        if !is_digit(b[i]) { return false }
+        i += 1
+    }
+    true
+}
+
+real_shape: fn(s: String) -> Bool {
+    b: s.bytes()
+    if b.len() == 0 { return false }
+    ^i: 0
+    if b[0] == (U8{43}) || b[0] == (U8{45}) { i = 1 }
+    ^digits: 0
+    loop i < b.len() && is_digit(b[i]) {
+        digits += 1
+        i += 1
+    }
+    if i < b.len() && b[i] == (U8{46}) {
+        i += 1
+        loop i < b.len() && is_digit(b[i]) {
+            digits += 1
+            i += 1
+        }
+    }
+    if digits == 0 { return false }
+    if i < b.len() && (b[i] == (U8{101}) || b[i] == (U8{69})) {
+        i += 1
+        if i < b.len() && (b[i] == (U8{43}) || b[i] == (U8{45})) { i += 1 }
+        ^ed: 0
+        loop i < b.len() && is_digit(b[i]) {
+            ed += 1
+            i += 1
+        }
+        if ed == 0 { return false }
+    }
+    i == b.len()
+}
+
+read_name: fn(p: ^PlistParser) -> String {
+    start: p.at
+    loop p.at < p.raw.len() {
+        b: p.raw[p.at]
+        if is_ws(b) || b == (U8{62}) || b == (U8{47}) || b == (U8{61}) { break }
+        p.at += 1
+    }
+    String.from_bytes(p.raw.slice(start, p.at)) !! ""
+}
+
+skip_attrs: fn(p: ^PlistParser) {
+    loop {
+        skip_ws(^p)
+        if p.at >= p.raw.len() || p.raw[p.at] == (U8{62}) || p.raw[p.at] == (U8{47}) { return }
+        _: read_name(^p)
+        skip_ws(^p)
+        if p.at >= p.raw.len() || p.raw[p.at] != (U8{61}) {
+            p.failed = true
+            return
+        }
+        p.at += 1
+        skip_ws(^p)
+        if p.at >= p.raw.len() || (p.raw[p.at] != (U8{34}) && p.raw[p.at] != (U8{39})) {
+            p.failed = true
+            return
+        }
+        q: p.raw[p.at]
+        p.at += 1
+        loop p.at < p.raw.len() && p.raw[p.at] != q { p.at += 1 }
+        if p.at >= p.raw.len() {
+            p.failed = true
+            return
+        }
+        p.at += 1
+    }
+}
+
+parse_elem: fn(p: ^PlistParser) -> String {
+    skip_ws(^p)
+    if p.at >= p.raw.len() || p.raw[p.at] != (U8{60}) {
+        p.failed = true
+        return ""
+    }
+    p.at += 1
+    name: read_name(^p)
+    if name == "" {
+        p.failed = true
+        return ""
+    }
+    skip_attrs(^p)
+    if p.failed || p.at >= p.raw.len() {
+        p.failed = true
+        return ""
+    }
+    if p.raw[p.at] == (U8{47}) {
+        if p.at + 1 >= p.raw.len() || p.raw[p.at + 1] != (U8{62}) {
+            p.failed = true
+            return ""
+        }
+        p.at += 2
+        if name == "true" || name == "false" || name == "dict" || name == "array" || name == "string" {
+            return "({name})"
+        }
+        p.failed = true
+        return ""
+    }
+    if p.raw[p.at] != (U8{62}) {
+        p.failed = true
+        return ""
+    }
+    p.at += 1
+    if name == "plist" || name == "dict" || name == "array" {
+        ^kids: [String]{}
+        loop {
+            skip_ws(^p)
+            if p.at + 1 < p.raw.len() && p.raw[p.at] == (U8{60}) && p.raw[p.at + 1] == (U8{47}) { break }
+            kids.push(parse_elem(^p))
+            if p.failed { return "" }
+        }
+        p.at += 2
+        close: read_name(^p)
+        skip_ws(^p)
+        if close != name || p.at >= p.raw.len() || p.raw[p.at] != (U8{62}) {
+            p.failed = true
+            return ""
+        }
+        p.at += 1
+        return "({name} {kids.join(",")})"
+    }
+    tstart: p.at
+    loop p.at < p.raw.len() && p.raw[p.at] != (U8{60}) { p.at += 1 }
+    body: text.trim(String.from_bytes(p.raw.slice(tstart, p.at)) !! "")
+    if p.at + 1 >= p.raw.len() || p.raw[p.at] != (U8{60}) || p.raw[p.at + 1] != (U8{47}) {
+        p.failed = true
+        return ""
+    }
+    p.at += 2
+    close: read_name(^p)
+    skip_ws(^p)
+    if close != name || p.at >= p.raw.len() || p.raw[p.at] != (U8{62}) {
+        p.failed = true
+        return ""
+    }
+    p.at += 1
+    if name == "integer" && !integer_shape(body) {
+        p.failed = true
+        return ""
+    }
+    if name == "real" && !real_shape(body) {
+        p.failed = true
+        return ""
+    }
+    if name == "date" && !date_shape(body) {
+        p.failed = true
+        return ""
+    }
+    "({name} {body})"
+}
+
+parse_plist: fn(src: String) -> String? {
+    ^p: PlistParser{raw: src.bytes(), at: 0, failed: false}
+    skip_ws(^p)
+    if starts_with_at(p.raw, p.at, "<?xml".bytes()) {
+        loop p.at + 1 < p.raw.len() {
+            if p.raw[p.at] == (U8{63}) && p.raw[p.at + 1] == (U8{62}) {
+                p.at += 2
+                break
+            }
+            p.at += 1
+        }
+    }
+    res: parse_elem(^p)
+    skip_ws(^p)
+    if p.failed || p.at != p.raw.len() { return None }
+    Val(res)
+}
+
+corpus_docs: fn(raw: String) -> [String] {
+    ^docs: [String]{}
+    loop doc in raw.split("\n%%\n") {
+        if doc != "" { docs.push(doc) }
+    }
+    docs
+}
+
+read_all: fn(docs: [String]) -> [String?] {
+    ^out: [String?]{}
+    loop d in docs { out.push(parse_plist(d)) }
+    out
+}
+
+len_sum: fn(rows: [String?]) -> Int {
+    ^sum: 0
+    loop row in rows {
+        if row == .Val(s) { sum += s.len() }
+    }
+    sum
+}
+
+mix: fn(hash: Int, s: String) -> Int {
+    ^h: hash
+    loop b in s.bytes() { h = (h * 31 + Int{b}) %% 4294967296 }
+    (h * 31 + 256) %% 4294967296
+}
+
+digest: fn(rows: [String?]) -> String {
+    ^refused: 0
+    ^hash: 7
+    loop row in rows {
+        s: row.copy() ?? {
+            refused += 1
+            hash = mix(hash, "refused")
+            skip
+        }
+        hash = mix(hash, s)
+    }
+    "plists {rows.len()} refused {refused} hash {hash}"
+}
+
+run: fn(args: Args) {
+    raw: files.read(args.corpus) !! panic("{args.corpus}: {err:Debug}")
+    docs: corpus_docs(raw)
+    first: read_all(docs)
+    per_pass: len_sum(first)
+    ^count: per_pass
+    loop _ in 1..<args.n {
+        count += len_sum(read_all(docs))
+    }
+    if count != per_pass * args.n { panic("a pass read another corpus") }
+    print(digest(first))
+}

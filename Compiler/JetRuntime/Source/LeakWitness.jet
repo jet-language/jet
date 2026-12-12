@@ -1,0 +1,1192 @@
+// Extended runtime leak witness: foreign handle lifecycle tracking, Shared
+// ownership cycle detection, and user `#Unsafe` allocation provenance.
+//
+// Release builds carry zero tracking overhead: every registration hook checks
+// `leak_witness_active()` and returns immediately without mapping any memory.
+// In checked builds (`--checked-alloc`, `jet test`, `jet dev`), tables live in
+// private `mmap` regions (`alloc_map_try`) outside the tracked heap so the
+// witness never perturbs live block counts or allocates while holding locks.
+//
+// `#Unsafe` provenance reads the active user gate stored by
+// `jet_rt_sentry_scope_enter` (`thread_base() + 128..168`). Runtime-internal
+// `#Unsafe` blocks do not enter a user sentry gate, so ordinary safe-Jet code
+// calling into the runtime always records safe provenance.
+
+// Foreign handle kinds recorded in the handle lifecycle table.
+LEAK_HANDLE_FILE: I64{1}
+
+LEAK_HANDLE_SOCKET: I64{2}
+
+LEAK_HANDLE_PROCESS: I64{3}
+
+LEAK_HANDLE_FOREIGN: I64{4}
+
+LEAK_HANDLE_DATABASE: I64{5}
+
+LEAK_HANDLE_LIBRARY: I64{6}
+
+// Table capacities and entry strides (all mmap-backed, never on tracked heap).
+LEAK_WITNESS_CHAIN_WORDS: I64{10}
+
+LEAK_HANDLE_CAP: I64{2048}
+
+LEAK_HANDLE_STRIDE: I64{160}
+
+LEAK_PROV_CAP: I64{4096}
+
+LEAK_PROV_STRIDE: I64{64}
+
+LEAK_SHARED_CAP: I64{2048}
+
+LEAK_SHARED_STRIDE: I64{128}
+
+// Maximum Shared cells analyzed in one witness sweep without heap allocation.
+LEAK_SHARED_SCAN_CAP: I64{1024}
+
+// Handle slot states.
+LEAK_HANDLE_EMPTY: I64{0}
+
+LEAK_HANDLE_LIVE: I64{1}
+
+LEAK_HANDLE_RELEASED: I64{2}
+
+LEAK_HANDLE_REPORTED: I64{3}
+
+// Shared Cell104 layout constants (matching Shared.jet).
+LEAK_SHARED_CELL_BYTES: I64{104}
+
+LEAK_SHARED_OFF_META: I64{56}
+
+LEAK_SHARED_OFF_PAYLOAD: I64{64}
+
+LEAK_SHARED_OFF_WEAK: I64{88}
+
+// Lazily mapped 4096-byte state page for the extended witness tables:
+//   0: handle mutex        8: handle table      16: handle live count
+//  24: provenance mutex   32: provenance table  40: provenance live count
+//  48: shared mutex       56: shared table      64: shared live count
+//  72: forced-enable flag (0 = follow alloc_check_witness_on, 1 = active)
+^leak_witness_root: I64{0}
+
+priv leak_witness_active: fn() -> Bool {
+    if alloc_check_witness_on() { return true }
+    root: leak_witness_root
+    if (root == I64{0}) { return false }
+    sync_load(wrapping(root + I64{72})) != I64{0}
+}
+
+priv leak_witness_state: fn() -> I64 {
+    existing: leak_witness_root
+    if (existing != I64{0}) { return existing }
+    page: alloc_map_try(I64{4096})
+    if (page == I64{0}) { return I64{0} }
+    thread_zero(page, I64{4096})
+    #Unsafe("one-time publication of lazily mapped witness state page") {
+        if (leak_witness_root == I64{0}) {
+            leak_witness_root = page
+            return page
+        }
+    }
+    alloc_unmap(page, I64{4096})
+    leak_witness_root
+}
+
+// Explicitly enables or disables the extended witness tables for isolated tests.
+#Export(c) jet_rt_leak_witness_set_enabled: fn(enabled: I64) {
+    root: leak_witness_state()
+    if (root == I64{0}) { return }
+    sync_store(wrapping(root + I64{72}), if (enabled != I64{0}) { I64{1} } else { I64{0} })
+}
+
+// Clears all entries from the foreign handle, provenance, and Shared tables.
+#Export(c) jet_rt_leak_witness_reset: fn() {
+    root: leak_witness_root
+    if (root == I64{0}) { return }
+    sync_mutex_lock(root)
+    handles: sync_load(wrapping(root + I64{8}))
+    if (handles != I64{0}) {
+        thread_zero(handles, wrapping(LEAK_HANDLE_CAP * LEAK_HANDLE_STRIDE))
+    }
+    sync_store(wrapping(root + I64{16}), I64{0})
+    sync_mutex_unlock(root)
+
+    sync_mutex_lock(wrapping(root + I64{24}))
+    prov: sync_load(wrapping(root + I64{32}))
+    if (prov != I64{0}) {
+        thread_zero(prov, wrapping(LEAK_PROV_CAP * LEAK_PROV_STRIDE))
+    }
+    sync_store(wrapping(root + I64{40}), I64{0})
+    sync_mutex_unlock(wrapping(root + I64{24}))
+
+    sync_mutex_lock(wrapping(root + I64{48}))
+    shared: sync_load(wrapping(root + I64{56}))
+    if (shared != I64{0}) {
+        thread_zero(shared, wrapping(LEAK_SHARED_CAP * LEAK_SHARED_STRIDE))
+    }
+    sync_store(wrapping(root + I64{64}), I64{0})
+    sync_mutex_unlock(wrapping(root + I64{48}))
+}
+
+// Captures up to `count` return addresses along the current frame chain into `out`.
+priv leak_witness_capture_frames: fn(out: I64, count: I64) {
+    alloc_check_frames(out, count)
+}
+
+// ---------------------------------------------------------------------------
+// #Unsafe provenance tracking
+// ---------------------------------------------------------------------------
+
+// Returns 1 when a user `#Unsafe("audit")` sentry gate is active on this
+// thread, 0 for safe user code (even while executing inside runtime code).
+#Export(c) jet_rt_leak_unsafe_active: fn() -> I64 {
+    base: thread_base()
+    if (base == I64{0}) { return I64{0} }
+    if (sync_load(wrapping(base + I64{128})) != I64{0}) { I64{1} } else { I64{0} }
+}
+
+priv leak_prov_table: fn(root: I64) -> I64 {
+    existing: sync_load(wrapping(root + I64{32}))
+    if (existing != I64{0}) { return existing }
+    bytes: wrapping(LEAK_PROV_CAP * LEAK_PROV_STRIDE)
+    table: alloc_map_try(bytes)
+    if (table == I64{0}) { return I64{0} }
+    thread_zero(table, bytes)
+    sync_store(wrapping(root + I64{32}), table)
+    table
+}
+
+priv leak_prov_hash: fn(block: I64) -> I64 {
+    h: (block >> I64{4}) ~ (block >> I64{16})
+    h & wrapping(LEAK_PROV_CAP - I64{1})
+}
+
+// Records `#Unsafe` gate provenance for `block` when a user `#Unsafe` gate is
+// active on the current thread. Safe allocations take the fast path and record
+// nothing.
+#Export(c) jet_rt_leak_provenance_record: fn(block: I64) {
+    if (block == I64{0} || !leak_witness_active()) { return }
+    base: thread_base()
+    if (base == I64{0} || sync_load(wrapping(base + I64{128})) == I64{0}) { return }
+    file: sync_load(wrapping(base + I64{136}))
+    file_len: sync_load(wrapping(base + I64{144}))
+    line: sync_load(wrapping(base + I64{152}))
+    reason: sync_load(wrapping(base + I64{160}))
+    reason_len: sync_load(wrapping(base + I64{168}))
+    root: leak_witness_state()
+    if (root == I64{0}) { return }
+    lock: wrapping(root + I64{24})
+    sync_mutex_lock(lock)
+    table: leak_prov_table(root)
+    if (table != I64{0}) {
+        mask: wrapping(LEAK_PROV_CAP - I64{1})
+        start: leak_prov_hash(block)
+        ^probe: I64{0}
+        ^first_tomb: I64{-1}
+        ^placed: false
+        loop probe < LEAK_PROV_CAP {
+            slot: wrapping(start + probe) & mask
+            entry: wrapping(table + wrapping(slot * LEAK_PROV_STRIDE))
+            key: rt_text_word(entry)
+            if (key == block) {
+                rt_text_store(wrapping(entry + I64{8}), file)
+                rt_text_store(wrapping(entry + I64{16}), file_len)
+                rt_text_store(wrapping(entry + I64{24}), line)
+                rt_text_store(wrapping(entry + I64{32}), reason)
+                rt_text_store(wrapping(entry + I64{40}), reason_len)
+                rt_text_store(wrapping(entry + I64{48}), I64{1})
+                placed = true
+                break
+            }
+            if (key == I64{-1} && first_tomb < I64{0}) {
+                first_tomb = slot
+            }
+            if (key == I64{0}) {
+                dest: if (first_tomb >= I64{0}) { first_tomb } else { slot }
+                dentry: wrapping(table + wrapping(dest * LEAK_PROV_STRIDE))
+                rt_text_store(dentry, block)
+                rt_text_store(wrapping(dentry + I64{8}), file)
+                rt_text_store(wrapping(dentry + I64{16}), file_len)
+                rt_text_store(wrapping(dentry + I64{24}), line)
+                rt_text_store(wrapping(dentry + I64{32}), reason)
+                rt_text_store(wrapping(dentry + I64{40}), reason_len)
+                rt_text_store(wrapping(dentry + I64{48}), I64{1})
+                sync_store(wrapping(root + I64{40}), wrapping(sync_load(wrapping(root + I64{40})) + I64{1}))
+                placed = true
+                break
+            }
+            probe = wrapping(probe + I64{1})
+        }
+        if (!placed && first_tomb >= I64{0}) {
+            dentry: wrapping(table + wrapping(first_tomb * LEAK_PROV_STRIDE))
+            rt_text_store(dentry, block)
+            rt_text_store(wrapping(dentry + I64{8}), file)
+            rt_text_store(wrapping(dentry + I64{16}), file_len)
+            rt_text_store(wrapping(dentry + I64{24}), line)
+            rt_text_store(wrapping(dentry + I64{32}), reason)
+            rt_text_store(wrapping(dentry + I64{40}), reason_len)
+            rt_text_store(wrapping(dentry + I64{48}), I64{1})
+            sync_store(wrapping(root + I64{40}), wrapping(sync_load(wrapping(root + I64{40})) + I64{1}))
+        }
+    }
+    sync_mutex_unlock(lock)
+}
+
+// Removes `#Unsafe` provenance when `block` is freed.
+#Export(c) jet_rt_leak_provenance_clear: fn(block: I64) {
+    root: leak_witness_root
+    if (block == I64{0} || root == I64{0}) { return }
+    if (sync_load(wrapping(root + I64{40})) == I64{0}) { return }
+    lock: wrapping(root + I64{24})
+    sync_mutex_lock(lock)
+    table: sync_load(wrapping(root + I64{32}))
+    if (table != I64{0}) {
+        mask: wrapping(LEAK_PROV_CAP - I64{1})
+        start: leak_prov_hash(block)
+        ^probe: I64{0}
+        loop probe < LEAK_PROV_CAP {
+            slot: wrapping(start + probe) & mask
+            entry: wrapping(table + wrapping(slot * LEAK_PROV_STRIDE))
+            key: rt_text_word(entry)
+            if (key == I64{0}) { break }
+            if (key == block) {
+                rt_text_store(entry, I64{-1})
+                rt_text_store(wrapping(entry + I64{48}), I64{0})
+                prev: sync_load(wrapping(root + I64{40}))
+                if (prev > I64{0}) { sync_store(wrapping(root + I64{40}), wrapping(prev - I64{1})) }
+                break
+            }
+            probe = wrapping(probe + I64{1})
+        }
+    }
+    sync_mutex_unlock(lock)
+}
+
+priv leak_prov_find_locked: fn(table: I64, block: I64) -> I64 {
+    if (table == I64{0} || block == I64{0}) { return I64{0} }
+    mask: wrapping(LEAK_PROV_CAP - I64{1})
+    start: leak_prov_hash(block)
+    ^probe: I64{0}
+    loop probe < LEAK_PROV_CAP {
+        slot: wrapping(start + probe) & mask
+        entry: wrapping(table + wrapping(slot * LEAK_PROV_STRIDE))
+        key: rt_text_word(entry)
+        if (key == I64{0}) { return I64{0} }
+        if (key == block && rt_text_word(wrapping(entry + I64{48})) != I64{0}) {
+            return entry
+        }
+        probe = wrapping(probe + I64{1})
+    }
+    I64{0}
+}
+
+#Export(c) jet_rt_leak_provenance_is_unsafe: fn(block: I64) -> I64 {
+    if leak_witness_block_is_unsafe(block) { I64{1} } else { I64{0} }
+}
+
+#Export(c) jet_rt_leak_provenance_line: fn(block: I64) -> I64 {
+    root: leak_witness_root
+    if (root == I64{0} || block == I64{0}) { return I64{0} }
+    lock: wrapping(root + I64{24})
+    sync_mutex_lock(lock)
+    entry: leak_prov_find_locked(sync_load(wrapping(root + I64{32})), block)
+    line: if (entry != I64{0}) { rt_text_word(wrapping(entry + I64{24})) } else { I64{0} }
+    sync_mutex_unlock(lock)
+    line
+}
+
+leak_witness_block_is_unsafe: fn(block: I64) -> Bool {
+    root: leak_witness_root
+    if (root == I64{0} || block == I64{0}) { return false }
+    if (sync_load(wrapping(root + I64{40})) == I64{0}) { return false }
+    lock: wrapping(root + I64{24})
+    sync_mutex_lock(lock)
+    found: leak_prov_find_locked(sync_load(wrapping(root + I64{32})), block) != I64{0}
+    sync_mutex_unlock(lock)
+    found
+}
+
+leak_witness_report_provenance: fn(block: I64) {
+    root: leak_witness_root
+    if (root == I64{0} || block == I64{0}) { return }
+    lock: wrapping(root + I64{24})
+    sync_mutex_lock(lock)
+    entry: leak_prov_find_locked(sync_load(wrapping(root + I64{32})), block)
+    if (entry != I64{0}) {
+        file: rt_text_word(wrapping(entry + I64{8}))
+        file_len: rt_text_word(wrapping(entry + I64{16}))
+        line: rt_text_word(wrapping(entry + I64{24}))
+        reason: rt_text_word(wrapping(entry + I64{32}))
+        reason_len: rt_text_word(wrapping(entry + I64{40}))
+        alloc_check_say(rt_static_text(" [from #Unsafe at "))
+        if (file != I64{0} && file_len > I64{0}) {
+            alloc_check_write(file, file_len)
+        } else {
+            alloc_check_say(rt_static_text("<unknown>"))
+        }
+        alloc_check_say(rt_static_text(":"))
+        alloc_write_size(line)
+        if (reason != I64{0} && reason_len > I64{0}) {
+            alloc_check_say(rt_static_text(" (\""))
+            alloc_check_write(reason, reason_len)
+            alloc_check_say(rt_static_text("\")"))
+        }
+        alloc_check_say(rt_static_text("]"))
+    }
+    sync_mutex_unlock(lock)
+}
+
+leak_witness_format_provenance: fn(block: I64, buf: I64, cap: I64, used: I64) -> I64 {
+    root: leak_witness_root
+    if (root == I64{0} || block == I64{0}) { return used }
+    ^out: used
+    lock: wrapping(root + I64{24})
+    sync_mutex_lock(lock)
+    entry: leak_prov_find_locked(sync_load(wrapping(root + I64{32})), block)
+    if (entry != I64{0}) {
+        file: rt_text_word(wrapping(entry + I64{8}))
+        file_len: rt_text_word(wrapping(entry + I64{16}))
+        line: rt_text_word(wrapping(entry + I64{24}))
+        reason: rt_text_word(wrapping(entry + I64{32}))
+        reason_len: rt_text_word(wrapping(entry + I64{40}))
+        out = alloc_check_buf_text(buf, cap, out, rt_static_text(" [from #Unsafe at "))
+        if (file != I64{0} && file_len > I64{0}) {
+            out = alloc_check_buf_bytes(buf, cap, out, file, file_len)
+        } else {
+            out = alloc_check_buf_text(buf, cap, out, rt_static_text("<unknown>"))
+        }
+        out = alloc_check_buf_byte(buf, cap, out, I64{58})
+        out = alloc_check_buf_size(buf, cap, out, line)
+        if (reason != I64{0} && reason_len > I64{0}) {
+            out = alloc_check_buf_text(buf, cap, out, rt_static_text(" (\""))
+            out = alloc_check_buf_bytes(buf, cap, out, reason, reason_len)
+            out = alloc_check_buf_text(buf, cap, out, rt_static_text("\")"))
+        }
+        out = alloc_check_buf_byte(buf, cap, out, I64{93})
+    }
+    sync_mutex_unlock(lock)
+    out
+}
+
+// ---------------------------------------------------------------------------
+// Foreign handle lifecycle tracking
+// ---------------------------------------------------------------------------
+
+priv leak_handle_table: fn(root: I64) -> I64 {
+    existing: sync_load(wrapping(root + I64{8}))
+    if (existing != I64{0}) { return existing }
+    bytes: wrapping(LEAK_HANDLE_CAP * LEAK_HANDLE_STRIDE)
+    table: alloc_map_try(bytes)
+    if (table == I64{0}) { return I64{0} }
+    thread_zero(table, bytes)
+    sync_store(wrapping(root + I64{8}), table)
+    table
+}
+
+priv leak_handle_kind_text: fn(kind: I64) -> I64 {
+    if (kind == LEAK_HANDLE_FILE) { return rt_static_text("file") }
+    if (kind == LEAK_HANDLE_SOCKET) { return rt_static_text("socket") }
+    if (kind == LEAK_HANDLE_PROCESS) { return rt_static_text("process") }
+    if (kind == LEAK_HANDLE_DATABASE) { return rt_static_text("database") }
+    if (kind == LEAK_HANDLE_LIBRARY) { return rt_static_text("library") }
+    rt_static_text("foreign")
+}
+
+// Registers a live foreign/OS handle (`handle_id` + `kind`) and optional owning
+// heap block (`owner_block`, 0 if standalone) along with its creation call
+// chain and user `#Unsafe` provenance.
+#Export(c) jet_rt_leak_handle_register: fn(handle_id: I64, kind: I64, owner_block: I64) {
+    if (!leak_witness_active()) { return }
+    root: leak_witness_state()
+    if (root == I64{0}) { return }
+    base: thread_base()
+    unsafe_on: base != I64{0} && sync_load(wrapping(base + I64{128})) != I64{0}
+    ufile: if unsafe_on { sync_load(wrapping(base + I64{136})) } else { I64{0} }
+    ufile_len: if unsafe_on { sync_load(wrapping(base + I64{144})) } else { I64{0} }
+    uline: if unsafe_on { sync_load(wrapping(base + I64{152})) } else { I64{0} }
+    ureason: if unsafe_on { sync_load(wrapping(base + I64{160})) } else { I64{0} }
+    ureason_len: if unsafe_on { sync_load(wrapping(base + I64{168})) } else { I64{0} }
+
+    sync_mutex_lock(root)
+    table: leak_handle_table(root)
+    if (table != I64{0}) {
+        ^target: I64{-1}
+        ^idx: I64{0}
+        loop idx < LEAK_HANDLE_CAP {
+            entry: wrapping(table + wrapping(idx * LEAK_HANDLE_STRIDE))
+            st: rt_text_word(entry)
+            if (st == LEAK_HANDLE_EMPTY) {
+                if (target < I64{0}) { target = idx }
+                break
+            }
+            if (rt_text_word(wrapping(entry + I64{8})) == handle_id && rt_text_word(wrapping(entry + I64{16})) == kind) {
+                target = idx
+                break
+            }
+            if (st == LEAK_HANDLE_RELEASED && target < I64{0}) {
+                target = idx
+            }
+            idx = wrapping(idx + I64{1})
+        }
+        if (target >= I64{0}) {
+            entry: wrapping(table + wrapping(target * LEAK_HANDLE_STRIDE))
+            prev_st: rt_text_word(entry)
+            rt_text_store(entry, LEAK_HANDLE_LIVE)
+            rt_text_store(wrapping(entry + I64{8}), handle_id)
+            rt_text_store(wrapping(entry + I64{16}), kind)
+            rt_text_store(wrapping(entry + I64{24}), owner_block)
+            rt_text_store(wrapping(entry + I64{32}), if unsafe_on { I64{1} } else { I64{0} })
+            rt_text_store(wrapping(entry + I64{40}), ufile)
+            rt_text_store(wrapping(entry + I64{48}), ufile_len)
+            rt_text_store(wrapping(entry + I64{56}), uline)
+            rt_text_store(wrapping(entry + I64{64}), ureason)
+            rt_text_store(wrapping(entry + I64{72}), ureason_len)
+            leak_witness_capture_frames(wrapping(entry + I64{80}), LEAK_WITNESS_CHAIN_WORDS)
+            if (prev_st != LEAK_HANDLE_LIVE && prev_st != LEAK_HANDLE_REPORTED) {
+                sync_store(wrapping(root + I64{16}), wrapping(sync_load(wrapping(root + I64{16})) + I64{1}))
+            }
+        }
+    }
+    sync_mutex_unlock(root)
+}
+
+// Marks a foreign handle released. Returns:
+//   1  when a live handle was released cleanly,
+//  -1  when the handle was already released (double-close),
+//   0  when the handle was not registered (or witness is off).
+#Export(c) jet_rt_leak_handle_release: fn(handle_id: I64, kind: I64) -> I64 {
+    root: leak_witness_root
+    if (root == I64{0} || !leak_witness_active()) { return I64{0} }
+    ^result: I64{0}
+    sync_mutex_lock(root)
+    table: sync_load(wrapping(root + I64{8}))
+    if (table != I64{0}) {
+        ^idx: I64{0}
+        loop idx < LEAK_HANDLE_CAP {
+            entry: wrapping(table + wrapping(idx * LEAK_HANDLE_STRIDE))
+            st: rt_text_word(entry)
+            if (st == LEAK_HANDLE_EMPTY) { break }
+            if (rt_text_word(wrapping(entry + I64{8})) == handle_id && rt_text_word(wrapping(entry + I64{16})) == kind) {
+                if (st == LEAK_HANDLE_LIVE || st == LEAK_HANDLE_REPORTED) {
+                    rt_text_store(entry, LEAK_HANDLE_RELEASED)
+                    prev: sync_load(wrapping(root + I64{16}))
+                    if (prev > I64{0}) { sync_store(wrapping(root + I64{16}), wrapping(prev - I64{1})) }
+                    result = I64{1}
+                } else {
+                    result = I64{-1}
+                }
+                break
+            }
+            idx = wrapping(idx + I64{1})
+        }
+    }
+    sync_mutex_unlock(root)
+    result
+}
+
+// Count of currently live unreleased safe foreign handles (excludes handles
+// opened inside user `#Unsafe` gates or already reported in an earlier test).
+#Export(c) jet_rt_leak_handle_live_count: fn() -> I64 {
+    root: leak_witness_root
+    if (root == I64{0}) { return I64{0} }
+    ^count: I64{0}
+    sync_mutex_lock(root)
+    table: sync_load(wrapping(root + I64{8}))
+    if (table != I64{0}) {
+        ^idx: I64{0}
+        loop idx < LEAK_HANDLE_CAP {
+            entry: wrapping(table + wrapping(idx * LEAK_HANDLE_STRIDE))
+            st: rt_text_word(entry)
+            if (st == LEAK_HANDLE_EMPTY) { break }
+            if (st == LEAK_HANDLE_LIVE && rt_text_word(wrapping(entry + I64{32})) == I64{0}) {
+                count = wrapping(count + I64{1})
+            }
+            idx = wrapping(idx + I64{1})
+        }
+    }
+    sync_mutex_unlock(root)
+    count
+}
+
+// Count of currently live unreleased handles with user `#Unsafe` provenance.
+#Export(c) jet_rt_leak_handle_unsafe_count: fn() -> I64 {
+    root: leak_witness_root
+    if (root == I64{0}) { return I64{0} }
+    ^count: I64{0}
+    sync_mutex_lock(root)
+    table: sync_load(wrapping(root + I64{8}))
+    if (table != I64{0}) {
+        ^idx: I64{0}
+        loop idx < LEAK_HANDLE_CAP {
+            entry: wrapping(table + wrapping(idx * LEAK_HANDLE_STRIDE))
+            st: rt_text_word(entry)
+            if (st == LEAK_HANDLE_EMPTY) { break }
+            if (st == LEAK_HANDLE_LIVE && rt_text_word(wrapping(entry + I64{32})) != I64{0}) {
+                count = wrapping(count + I64{1})
+            }
+            idx = wrapping(idx + I64{1})
+        }
+    }
+    sync_mutex_unlock(root)
+    count
+}
+
+// Prints every unreleased foreign handle to stderr with kind, id, provenance,
+// and creation call chain.
+leak_witness_report_handles: fn(image: I64, bias: I64) {
+    root: leak_witness_root
+    if (root == I64{0}) { return }
+    sync_mutex_lock(root)
+    table: sync_load(wrapping(root + I64{8}))
+    if (table != I64{0}) {
+        ^live_total: I64{0}
+        ^idx: I64{0}
+        loop idx < LEAK_HANDLE_CAP {
+            entry: wrapping(table + wrapping(idx * LEAK_HANDLE_STRIDE))
+            st: rt_text_word(entry)
+            if (st == LEAK_HANDLE_EMPTY) { break }
+            if (st == LEAK_HANDLE_LIVE) { live_total = wrapping(live_total + I64{1}) }
+            idx = wrapping(idx + I64{1})
+        }
+        if (live_total > I64{0}) {
+            alloc_check_say(rt_static_text("jet checked allocator: "))
+            alloc_write_size(live_total)
+            alloc_check_say(if (live_total == I64{1}) { rt_static_text(" unreleased foreign handle at exit\n") } else { rt_static_text(" unreleased foreign handles at exit\n") })
+            ^shown: I64{0}
+            idx = I64{0}
+            loop idx < LEAK_HANDLE_CAP && shown < ALLOC_CHECK_WITNESS_CHAINS {
+                entry: wrapping(table + wrapping(idx * LEAK_HANDLE_STRIDE))
+                st: rt_text_word(entry)
+                if (st == LEAK_HANDLE_EMPTY) { break }
+                if (st == LEAK_HANDLE_LIVE) {
+                    alloc_check_say(rt_static_text("  "))
+                    alloc_check_say(leak_handle_kind_text(rt_text_word(wrapping(entry + I64{16}))))
+                    alloc_check_say(rt_static_text(" handle "))
+                    alloc_check_hex(rt_text_word(wrapping(entry + I64{8})))
+                    if (rt_text_word(wrapping(entry + I64{32})) != I64{0}) {
+                        ufile: rt_text_word(wrapping(entry + I64{40}))
+                        ufile_len: rt_text_word(wrapping(entry + I64{48}))
+                        uline: rt_text_word(wrapping(entry + I64{56}))
+                        alloc_check_say(rt_static_text(" [from #Unsafe at "))
+                        if (ufile != I64{0} && ufile_len > I64{0}) {
+                            alloc_check_write(ufile, ufile_len)
+                        } else {
+                            alloc_check_say(rt_static_text("<unknown>"))
+                        }
+                        alloc_check_say(rt_static_text(":"))
+                        alloc_write_size(uline)
+                        alloc_check_say(rt_static_text("]"))
+                    }
+                    alloc_check_say(rt_static_text(" opened at:\n"))
+                    alloc_check_chain(image, bias, wrapping(entry + I64{80}), LEAK_WITNESS_CHAIN_WORDS)
+                    shown = wrapping(shown + I64{1})
+                }
+                idx = wrapping(idx + I64{1})
+            }
+            if (shown < live_total) {
+                alloc_check_say(rt_static_text("  and "))
+                alloc_write_size(wrapping(live_total - shown))
+                alloc_check_say(rt_static_text(" more\n"))
+            }
+        }
+    }
+    sync_mutex_unlock(root)
+}
+
+// Formats unreleased foreign handles into `[buf, cap)` for per-test reporting
+// and marks reported handles so subsequent tests are not blamed for them.
+leak_witness_format_handles: fn(image: I64, bias: I64, buf: I64, cap: I64, used: I64) -> I64 {
+    root: leak_witness_root
+    if (root == I64{0}) { return used }
+    ^out: used
+    sync_mutex_lock(root)
+    table: sync_load(wrapping(root + I64{8}))
+    if (table != I64{0}) {
+        ^live_total: I64{0}
+        ^idx: I64{0}
+        loop idx < LEAK_HANDLE_CAP {
+            entry: wrapping(table + wrapping(idx * LEAK_HANDLE_STRIDE))
+            st: rt_text_word(entry)
+            if (st == LEAK_HANDLE_EMPTY) { break }
+            if (st == LEAK_HANDLE_LIVE) { live_total = wrapping(live_total + I64{1}) }
+            idx = wrapping(idx + I64{1})
+        }
+        if (live_total > I64{0}) {
+            out = alloc_check_buf_text(buf, cap, out, rt_static_text("jet checked allocator: "))
+            out = alloc_check_buf_size(buf, cap, out, live_total)
+            out = alloc_check_buf_text(buf, cap, out, if (live_total == I64{1}) { rt_static_text(" unreleased foreign handle leaked by test\n") } else { rt_static_text(" unreleased foreign handles leaked by test\n") })
+            ^shown: I64{0}
+            idx = I64{0}
+            loop idx < LEAK_HANDLE_CAP {
+                entry: wrapping(table + wrapping(idx * LEAK_HANDLE_STRIDE))
+                st: rt_text_word(entry)
+                if (st == LEAK_HANDLE_EMPTY) { break }
+                if (st == LEAK_HANDLE_LIVE) {
+                    if (shown < ALLOC_CHECK_WITNESS_CHAINS) {
+                        out = alloc_check_buf_text(buf, cap, out, rt_static_text("  "))
+                        out = alloc_check_buf_text(buf, cap, out, leak_handle_kind_text(rt_text_word(wrapping(entry + I64{16}))))
+                        out = alloc_check_buf_text(buf, cap, out, rt_static_text(" handle "))
+                        out = alloc_check_buf_hex(buf, cap, out, rt_text_word(wrapping(entry + I64{8})))
+                        if (rt_text_word(wrapping(entry + I64{32})) != I64{0}) {
+                            ufile: rt_text_word(wrapping(entry + I64{40}))
+                            ufile_len: rt_text_word(wrapping(entry + I64{48}))
+                            uline: rt_text_word(wrapping(entry + I64{56}))
+                            out = alloc_check_buf_text(buf, cap, out, rt_static_text(" [from #Unsafe at "))
+                            if (ufile != I64{0} && ufile_len > I64{0}) {
+                                out = alloc_check_buf_bytes(buf, cap, out, ufile, ufile_len)
+                            } else {
+                                out = alloc_check_buf_text(buf, cap, out, rt_static_text("<unknown>"))
+                            }
+                            out = alloc_check_buf_byte(buf, cap, out, I64{58})
+                            out = alloc_check_buf_size(buf, cap, out, uline)
+                            out = alloc_check_buf_byte(buf, cap, out, I64{93})
+                        }
+                        out = alloc_check_buf_text(buf, cap, out, rt_static_text(" opened at:\n"))
+                        out = alloc_check_buf_chain(buf, cap, out, image, bias, wrapping(entry + I64{80}), LEAK_WITNESS_CHAIN_WORDS)
+                        shown = wrapping(shown + I64{1})
+                    }
+                    rt_text_store(entry, LEAK_HANDLE_REPORTED)
+                }
+                idx = wrapping(idx + I64{1})
+            }
+            if (shown < live_total) {
+                out = alloc_check_buf_text(buf, cap, out, rt_static_text("  and "))
+                out = alloc_check_buf_size(buf, cap, out, wrapping(live_total - shown))
+                out = alloc_check_buf_text(buf, cap, out, rt_static_text(" more\n"))
+            }
+        }
+    }
+    sync_mutex_unlock(root)
+    out
+}
+
+// ---------------------------------------------------------------------------
+// Shared<T> cell registry and strong ownership cycle detection
+// ---------------------------------------------------------------------------
+
+priv leak_shared_table: fn(root: I64) -> I64 {
+    existing: sync_load(wrapping(root + I64{56}))
+    if (existing != I64{0}) { return existing }
+    bytes: wrapping(LEAK_SHARED_CAP * LEAK_SHARED_STRIDE)
+    table: alloc_map_try(bytes)
+    if (table == I64{0}) { return I64{0} }
+    thread_zero(table, bytes)
+    sync_store(wrapping(root + I64{56}), table)
+    table
+}
+
+// Registers a live `Shared` cell (`Cell104`) with its creation call chain and
+// `#Unsafe` provenance.
+#Export(c) jet_rt_leak_shared_register: fn(cell: I64) {
+    if (cell == I64{0} || !leak_witness_active()) { return }
+    root: leak_witness_state()
+    if (root == I64{0}) { return }
+    base: thread_base()
+    unsafe_on: base != I64{0} && sync_load(wrapping(base + I64{128})) != I64{0}
+    uline: if unsafe_on { sync_load(wrapping(base + I64{152})) } else { I64{0} }
+    lock: wrapping(root + I64{48})
+    sync_mutex_lock(lock)
+    table: leak_shared_table(root)
+    if (table != I64{0}) {
+        ^target: I64{-1}
+        ^idx: I64{0}
+        loop idx < LEAK_SHARED_CAP {
+            entry: wrapping(table + wrapping(idx * LEAK_SHARED_STRIDE))
+            st: rt_text_word(entry)
+            if (st == I64{0}) {
+                if (target < I64{0}) { target = idx }
+                break
+            }
+            if (rt_text_word(wrapping(entry + I64{8})) == cell) {
+                target = idx
+                break
+            }
+            if (st == I64{2} && target < I64{0}) { target = idx }
+            idx = wrapping(idx + I64{1})
+        }
+        if (target >= I64{0}) {
+            entry: wrapping(table + wrapping(target * LEAK_SHARED_STRIDE))
+            prev: rt_text_word(entry)
+            rt_text_store(entry, I64{1})
+            rt_text_store(wrapping(entry + I64{8}), cell)
+            rt_text_store(wrapping(entry + I64{16}), if unsafe_on { I64{1} } else { I64{0} })
+            rt_text_store(wrapping(entry + I64{24}), uline)
+            leak_witness_capture_frames(wrapping(entry + I64{32}), LEAK_WITNESS_CHAIN_WORDS)
+            if (prev != I64{1}) {
+                sync_store(wrapping(root + I64{64}), wrapping(sync_load(wrapping(root + I64{64})) + I64{1}))
+            }
+        }
+    }
+    sync_mutex_unlock(lock)
+}
+
+// Unregisters a `Shared` cell when its `Cell104` is freed.
+#Export(c) jet_rt_leak_shared_unregister: fn(cell: I64) {
+    root: leak_witness_root
+    if (cell == I64{0} || root == I64{0}) { return }
+    lock: wrapping(root + I64{48})
+    sync_mutex_lock(lock)
+    table: sync_load(wrapping(root + I64{56}))
+    if (table != I64{0}) {
+        ^idx: I64{0}
+        loop idx < LEAK_SHARED_CAP {
+            entry: wrapping(table + wrapping(idx * LEAK_SHARED_STRIDE))
+            st: rt_text_word(entry)
+            if (st == I64{0}) { break }
+            if (rt_text_word(wrapping(entry + I64{8})) == cell) {
+                if (st == I64{1}) {
+                    rt_text_store(entry, I64{2})
+                    prev: sync_load(wrapping(root + I64{64}))
+                    if (prev > I64{0}) { sync_store(wrapping(root + I64{64}), wrapping(prev - I64{1})) }
+                }
+                break
+            }
+            idx = wrapping(idx + I64{1})
+        }
+    }
+    sync_mutex_unlock(lock)
+}
+
+priv leak_shared_registered_entry: fn(cell: I64) -> I64 {
+    root: leak_witness_root
+    if (root == I64{0} || cell == I64{0}) { return I64{0} }
+    table: sync_load(wrapping(root + I64{56}))
+    if (table == I64{0}) { return I64{0} }
+    ^idx: I64{0}
+    loop idx < LEAK_SHARED_CAP {
+        entry: wrapping(table + wrapping(idx * LEAK_SHARED_STRIDE))
+        st: rt_text_word(entry)
+        if (st == I64{0}) { return I64{0} }
+        if (st == I64{1} && rt_text_word(wrapping(entry + I64{8})) == cell) {
+            return entry
+        }
+        idx = wrapping(idx + I64{1})
+    }
+    I64{0}
+}
+
+// Binary search over `sorted` (`[addr, size]` 16-byte pairs) returning the index
+// of the block containing `addr`, or -1 if none.
+priv leak_witness_sorted_find: fn(sorted: I64, count: I64, addr: I64) -> I64 {
+    ^low: I64{0}
+    ^high: count
+    loop low < high {
+        mid: wrapping(low + ((high - low) >> I64{1}))
+        start: rt_text_word(wrapping(sorted + (mid << I64{4})))
+        if (start <= addr) { low = wrapping(mid + I64{1}) } else { high = mid }
+    }
+    if (low == I64{0}) { return I64{-1} }
+    found: wrapping(low - I64{1})
+    entry: wrapping(sorted + (found << I64{4}))
+    start: rt_text_word(entry)
+    size: rt_text_word(wrapping(entry + I64{8}))
+    if (addr >= start && addr < wrapping(start + size)) { found } else { I64{-1} }
+}
+
+// Checks whether an unreached live block is a live `Shared` `Cell104`:
+// either explicitly registered in the `Shared` table, or structurally valid
+// (`size == 104`, positive strong logical owners and weak count, with both
+// `owned_meta` at +56 and `payload` at +64 pointing to live blocks in `sorted`).
+priv leak_witness_is_shared_cell: fn(sorted: I64, count: I64, block: I64, size: I64) -> Bool {
+    if (size != LEAK_SHARED_CELL_BYTES) { return false }
+    strong: rt_text_word(block) & I64{4294967295}
+    weak: rt_text_word(wrapping(block + LEAK_SHARED_OFF_WEAK))
+    if (strong <= I64{0} || weak <= I64{0}) { return false }
+    if (leak_shared_registered_entry(block) != I64{0}) { return true }
+    meta: rt_text_word(wrapping(block + LEAK_SHARED_OFF_META))
+    payload: rt_text_word(wrapping(block + LEAK_SHARED_OFF_PAYLOAD))
+    if (meta == I64{0} || payload == I64{0}) { return false }
+    leak_witness_sorted_find(sorted, count, meta) >= I64{0} && leak_witness_sorted_find(sorted, count, payload) >= I64{0}
+}
+
+// Looks up `block` in `cells[0..<cell_count]`, returning its index or -1.
+priv leak_shared_cell_index: fn(cells: I64, cell_count: I64, block: I64) -> I64 {
+    ^low: I64{0}
+    ^high: cell_count
+    loop low < high {
+        mid: wrapping(low + ((high - low) >> I64{1}))
+        at: rt_text_word(wrapping(cells + (mid << I64{3})))
+        if (at < block) { low = wrapping(mid + I64{1}) } else { high = mid }
+    }
+    if (low < cell_count && rt_text_word(wrapping(cells + (low << I64{3}))) == block) { low } else { I64{-1} }
+}
+
+// Discovers all direct ownership edges from `Shared` cell `u_idx` (`cells[u_idx]`)
+// to other unreached `Shared` cells by walking `u`'s payload block and owned
+// non-`Shared` child blocks (lists, boxes, closure environments), stopping at
+// `Shared` cell boundaries. Writes target cell indices into `adj_out` (up to
+// `adj_cap`), returning the number of distinct outgoing edges.
+priv leak_shared_collect_edges: fn(
+    sorted: I64,
+    count: I64,
+    cells: I64,
+    cell_count: I64,
+    u_idx: I64,
+    scratch: I64,
+    adj_out: I64,
+    adj_cap: I64,
+) -> I64 {
+    // `scratch` holds two arrays of `count` bytes/words:
+    //   visited_blocks: [count * 1] bytes (rounded up to 8)
+    //   work_stack:     [count * 8] bytes
+    // Caller allocates `scratch` of size `count * 9 + 64`.
+    cell: rt_text_word(wrapping(cells + (u_idx << I64{3})))
+    payload: rt_text_word(wrapping(cell + LEAK_SHARED_OFF_PAYLOAD))
+    p_sorted: leak_witness_sorted_find(sorted, count, payload)
+    if (p_sorted < I64{0}) { return I64{0} }
+
+    visited: scratch
+    work: wrapping(scratch + (wrapping(count + I64{63}) & I64{-8}))
+    thread_zero(visited, count)
+    ^sp: I64{0}
+    rt_text_put(wrapping(visited + p_sorted), I64{1})
+    rt_text_store(wrapping(work + (sp << I64{3})), p_sorted)
+    sp = wrapping(sp + I64{1})
+
+    ^edge_count: I64{0}
+    loop sp > I64{0} {
+        sp = wrapping(sp - I64{1})
+        b_idx: rt_text_word(wrapping(work + (sp << I64{3})))
+        entry: wrapping(sorted + (b_idx << I64{4}))
+        b_addr: rt_text_word(entry)
+        b_size: rt_text_word(wrapping(entry + I64{8}))
+        ^off: I64{0}
+        loop wrapping(off + I64{8}) <= b_size {
+            word: rt_text_word(wrapping(b_addr + off))
+            if (word != I64{0}) {
+                // First check if `word` directly names a `Shared` cell.
+                v_idx: leak_shared_cell_index(cells, cell_count, word)
+                if (v_idx >= I64{0}) {
+                    // Add distinct edge `u_idx -> v_idx`.
+                    ^dup: false
+                    ^k: I64{0}
+                    loop k < edge_count {
+                        if (rt_text_word(wrapping(adj_out + (k << I64{3}))) == v_idx) {
+                            dup = true
+                            break
+                        }
+                        k = wrapping(k + I64{1})
+                    }
+                    if (!dup && edge_count < adj_cap) {
+                        rt_text_store(wrapping(adj_out + (edge_count << I64{3})), v_idx)
+                        edge_count = wrapping(edge_count + I64{1})
+                    }
+                } else {
+                    // Otherwise follow owned non-`Shared` child heap blocks
+                    // (e.g., List buffer, Option box, closure env).
+                    child_idx: leak_witness_sorted_find(sorted, count, word)
+                    if (child_idx >= I64{0} && rt_text_byte(wrapping(visited + child_idx)) == I64{0}) {
+                        c_entry: wrapping(sorted + (child_idx << I64{4}))
+                        c_addr: rt_text_word(c_entry)
+                        if (leak_shared_cell_index(cells, cell_count, c_addr) < I64{0}) {
+                            rt_text_put(wrapping(visited + child_idx), I64{1})
+                            rt_text_store(wrapping(work + (sp << I64{3})), child_idx)
+                            sp = wrapping(sp + I64{1})
+                        }
+                    }
+                }
+            }
+            off = wrapping(off + I64{8})
+        }
+    }
+    edge_count
+}
+
+// Detects `Shared` ownership cycles among unreached live blocks in `sorted`
+// (`marks` at `sorted + count*16`). Writes cycle records into `out_buf` (each
+// record is `[len, cell_0, cell_1, ..., cell_{len-1}]` as I64 words, up to
+// `out_words` total words) and returns the number of cycles found.
+priv leak_witness_find_shared_cycles: fn(sorted: I64, count: I64, out_buf: I64, out_words: I64) -> I64 {
+    if (count <= I64{0}) { return I64{0} }
+    marks: wrapping(sorted + wrapping(count * I64{16}))
+    // Map temporary workspace outside the tracked heap:
+    //   cells[LEAK_SHARED_SCAN_CAP] (8 KiB)
+    //   color[LEAK_SHARED_SCAN_CAP] (8 KiB): 0=unvisited, 1=on-stack, 2=done
+    //   path[LEAK_SHARED_SCAN_CAP]  (8 KiB): current DFS node stack
+    //   adj_tmp[64]                 (512 B)
+    //   scratch[count * 9 + 64]
+    ws_cells_bytes: wrapping(LEAK_SHARED_SCAN_CAP * I64{8})
+    ws_scratch_bytes: wrapping(count * I64{9} + I64{128})
+    // Full adjacency matrix for up to LEAK_SHARED_SCAN_CAP cells: store
+    // compact edge lists (max 16 edges/cell = 128 KiB).
+    max_deg: I64{16}
+    ws_deg_bytes: wrapping(LEAK_SHARED_SCAN_CAP * I64{8})
+    ws_adj_bytes: wrapping(LEAK_SHARED_SCAN_CAP * max_deg * I64{8})
+    total_ws: wrapping(ws_cells_bytes * I64{4} + ws_deg_bytes + ws_adj_bytes + ws_scratch_bytes)
+    ws: alloc_map_try(total_ws)
+    if (ws == I64{0}) { return I64{0} }
+
+    cells: ws
+    color: wrapping(cells + ws_cells_bytes)
+    path: wrapping(color + ws_cells_bytes)
+    iter: wrapping(path + ws_cells_bytes)
+    deg: wrapping(iter + ws_cells_bytes)
+    adj: wrapping(deg + ws_deg_bytes)
+    scratch: wrapping(adj + ws_adj_bytes)
+
+    // Collect all unreached Shared cells in sorted address order.
+    ^cell_count: I64{0}
+    ^i: I64{0}
+    loop i < count && cell_count < LEAK_SHARED_SCAN_CAP {
+        if (rt_text_word(wrapping(marks + (i << I64{3}))) == I64{0}) {
+            entry: wrapping(sorted + (i << I64{4}))
+            addr: rt_text_word(entry)
+            sz: rt_text_word(wrapping(entry + I64{8}))
+            if leak_witness_is_shared_cell(sorted, count, addr, sz) {
+                rt_text_store(wrapping(cells + (cell_count << I64{3})), addr)
+                cell_count = wrapping(cell_count + I64{1})
+            }
+        }
+        i = wrapping(i + I64{1})
+    }
+    if (cell_count == I64{0}) {
+        alloc_unmap(ws, total_ws)
+        return I64{0}
+    }
+
+    // Build directed ownership adjacency lists over unreached Shared cells.
+    i = I64{0}
+    loop i < cell_count {
+        row: wrapping(adj + wrapping(i * max_deg * I64{8}))
+        d: leak_shared_collect_edges(sorted, count, cells, cell_count, i, scratch, row, max_deg)
+        rt_text_store(wrapping(deg + (i << I64{3})), d)
+        rt_text_store(wrapping(color + (i << I64{3})), I64{0})
+        i = wrapping(i + I64{1})
+    }
+
+    // Iterative 3-color DFS to extract elementary cycles.
+    ^cycles: I64{0}
+    ^out_pos: I64{0}
+    ^start: I64{0}
+    loop start < cell_count {
+        if (rt_text_word(wrapping(color + (start << I64{3}))) != I64{0}) {
+            start = wrapping(start + I64{1})
+            skip
+        }
+        ^depth: I64{0}
+        rt_text_store(wrapping(color + (start << I64{3})), I64{1})
+        rt_text_store(wrapping(path + (depth << I64{3})), start)
+        rt_text_store(wrapping(iter + (depth << I64{3})), I64{0})
+        depth = I64{1}
+
+        loop depth > I64{0} {
+            top: wrapping(depth - I64{1})
+            u: rt_text_word(wrapping(path + (top << I64{3})))
+            e_idx: rt_text_word(wrapping(iter + (top << I64{3})))
+            u_deg: rt_text_word(wrapping(deg + (u << I64{3})))
+            if (e_idx >= u_deg) {
+                rt_text_store(wrapping(color + (u << I64{3})), I64{2})
+                depth = top
+                skip
+            }
+            rt_text_store(wrapping(iter + (top << I64{3})), wrapping(e_idx + I64{1}))
+            v: rt_text_word(wrapping(adj + wrapping(wrapping(u * max_deg + e_idx) * I64{8})))
+            v_col: rt_text_word(wrapping(color + (v << I64{3})))
+            if (v_col == I64{0}) {
+                rt_text_store(wrapping(color + (v << I64{3})), I64{1})
+                rt_text_store(wrapping(path + (depth << I64{3})), v)
+                rt_text_store(wrapping(iter + (depth << I64{3})), I64{0})
+                depth = wrapping(depth + I64{1})
+            } else if (v_col == I64{1}) {
+                // Back-edge `u -> v` closes a strong Shared ownership cycle.
+                ^pos: top
+                loop pos >= I64{0} && rt_text_word(wrapping(path + (pos << I64{3}))) != v {
+                    pos = wrapping(pos - I64{1})
+                }
+                if (pos >= I64{0}) {
+                    cyc_len: wrapping(depth - pos)
+                    cycles = wrapping(cycles + I64{1})
+                    if (out_buf != I64{0} && wrapping(out_pos + cyc_len + I64{1}) <= out_words) {
+                        rt_text_store(wrapping(out_buf + (out_pos << I64{3})), cyc_len)
+                        out_pos = wrapping(out_pos + I64{1})
+                        ^p: pos
+                        loop p < depth {
+                            node_idx: rt_text_word(wrapping(path + (p << I64{3})))
+                            node_addr: rt_text_word(wrapping(cells + (node_idx << I64{3})))
+                            rt_text_store(wrapping(out_buf + (out_pos << I64{3})), node_addr)
+                            out_pos = wrapping(out_pos + I64{1})
+                            p = wrapping(p + I64{1})
+                        }
+                    }
+                }
+            }
+        }
+        start = wrapping(start + I64{1})
+    }
+
+    alloc_unmap(ws, total_ws)
+    cycles
+}
+
+// Prints every detected `Shared` ownership cycle to stderr with cell strong
+// counts, `#Unsafe` provenance (if any), and allocating call chains.
+leak_witness_report_shared_cycles: fn(image: I64, bias: I64, sorted: I64, count: I64) {
+    out_words: I64{1024}
+    out_bytes: wrapping(out_words * I64{8})
+    out_buf: alloc_map_try(out_bytes)
+    if (out_buf == I64{0}) { return }
+    cycles: leak_witness_find_shared_cycles(sorted, count, out_buf, out_words)
+    if (cycles > I64{0}) {
+        alloc_check_say(rt_static_text("jet checked allocator: "))
+        alloc_write_size(cycles)
+        alloc_check_say(if (cycles == I64{1}) { rt_static_text(" Shared ownership cycle live at exit\n") } else { rt_static_text(" Shared ownership cycles live at exit\n") })
+        ^pos: I64{0}
+        ^shown: I64{0}
+        loop shown < cycles && shown < ALLOC_CHECK_WITNESS_CHAINS && pos < out_words {
+            cyc_len: rt_text_word(wrapping(out_buf + (pos << I64{3})))
+            if (cyc_len <= I64{0} || wrapping(pos + I64{1} + cyc_len) > out_words) { break }
+            pos = wrapping(pos + I64{1})
+            alloc_check_say(rt_static_text("  cycle of "))
+            alloc_write_size(cyc_len)
+            alloc_check_say(if (cyc_len == I64{1}) { rt_static_text(" Shared cell:\n") } else { rt_static_text(" Shared cells:\n") })
+            ^k: I64{0}
+            loop k < cyc_len {
+                cell: rt_text_word(wrapping(out_buf + (wrapping(pos + k) << I64{3})))
+                strong: rt_text_word(cell) & I64{4294967295}
+                weak: rt_text_word(wrapping(cell + LEAK_SHARED_OFF_WEAK))
+                alloc_check_say(rt_static_text("    Shared "))
+                alloc_check_hex(cell)
+                alloc_check_say(rt_static_text(" (strong="))
+                alloc_write_size(strong)
+                alloc_check_say(rt_static_text(", weak="))
+                alloc_write_size(weak)
+                alloc_check_say(rt_static_text(")"))
+                leak_witness_report_provenance(cell)
+                alloc_check_say(rt_static_text(" allocated at:\n"))
+                reg: leak_shared_registered_entry(cell)
+                chain_ptr: if (reg != I64{0}) { wrapping(reg + I64{32}) } else { alloc_check_live_chain(cell) }
+                alloc_check_chain(image, bias, chain_ptr, LEAK_WITNESS_CHAIN_WORDS)
+                k = wrapping(k + I64{1})
+            }
+            pos = wrapping(pos + cyc_len)
+            shown = wrapping(shown + I64{1})
+        }
+    }
+    alloc_unmap(out_buf, out_bytes)
+}
+
+// Formats detected `Shared` ownership cycles into `[buf, cap)` for per-test
+// witness reports.
+leak_witness_format_shared_cycles: fn(image: I64, bias: I64, sorted: I64, count: I64, buf: I64, cap: I64, used: I64) -> I64 {
+    out_words: I64{1024}
+    out_bytes: wrapping(out_words * I64{8})
+    out_buf: alloc_map_try(out_bytes)
+    if (out_buf == I64{0}) { return used }
+    ^out: used
+    cycles: leak_witness_find_shared_cycles(sorted, count, out_buf, out_words)
+    if (cycles > I64{0}) {
+        out = alloc_check_buf_text(buf, cap, out, rt_static_text("jet checked allocator: "))
+        out = alloc_check_buf_size(buf, cap, out, cycles)
+        out = alloc_check_buf_text(buf, cap, out, if (cycles == I64{1}) { rt_static_text(" Shared ownership cycle leaked by test\n") } else { rt_static_text(" Shared ownership cycles leaked by test\n") })
+        ^pos: I64{0}
+        ^shown: I64{0}
+        loop shown < cycles && shown < ALLOC_CHECK_WITNESS_CHAINS && pos < out_words {
+            cyc_len: rt_text_word(wrapping(out_buf + (pos << I64{3})))
+            if (cyc_len <= I64{0} || wrapping(pos + I64{1} + cyc_len) > out_words) { break }
+            pos = wrapping(pos + I64{1})
+            out = alloc_check_buf_text(buf, cap, out, rt_static_text("  cycle of "))
+            out = alloc_check_buf_size(buf, cap, out, cyc_len)
+            out = alloc_check_buf_text(buf, cap, out, if (cyc_len == I64{1}) { rt_static_text(" Shared cell:\n") } else { rt_static_text(" Shared cells:\n") })
+            ^k: I64{0}
+            loop k < cyc_len {
+                cell: rt_text_word(wrapping(out_buf + (wrapping(pos + k) << I64{3})))
+                strong: rt_text_word(cell) & I64{4294967295}
+                weak: rt_text_word(wrapping(cell + LEAK_SHARED_OFF_WEAK))
+                out = alloc_check_buf_text(buf, cap, out, rt_static_text("    Shared "))
+                out = alloc_check_buf_hex(buf, cap, out, cell)
+                out = alloc_check_buf_text(buf, cap, out, rt_static_text(" (strong="))
+                out = alloc_check_buf_size(buf, cap, out, strong)
+                out = alloc_check_buf_text(buf, cap, out, rt_static_text(", weak="))
+                out = alloc_check_buf_size(buf, cap, out, weak)
+                out = alloc_check_buf_byte(buf, cap, out, I64{41})
+                out = leak_witness_format_provenance(cell, buf, cap, out)
+                out = alloc_check_buf_text(buf, cap, out, rt_static_text(" allocated at:\n"))
+                reg: leak_shared_registered_entry(cell)
+                chain_ptr: if (reg != I64{0}) { wrapping(reg + I64{32}) } else { alloc_check_live_chain(cell) }
+                out = alloc_check_buf_chain(buf, cap, out, image, bias, chain_ptr, LEAK_WITNESS_CHAIN_WORDS)
+                k = wrapping(k + I64{1})
+            }
+            pos = wrapping(pos + cyc_len)
+            shown = wrapping(shown + I64{1})
+        }
+    }
+    alloc_unmap(out_buf, out_bytes)
+    out
+}
+
+// ---------------------------------------------------------------------------
+// Unified extended witness reporting & structured summary counts
+// ---------------------------------------------------------------------------
+
+// Reports all extended witness sections to stderr: unreleased foreign handles,
+// Shared ownership cycles, and `#Unsafe`-attributed live block counts.
+#Export(c) jet_rt_leak_witness_full_report: fn(image: I64, bias: I64, sorted: I64, count: I64) {
+    if (!leak_witness_active()) { return }
+    leak_witness_report_handles(image, bias)
+    if (sorted != I64{0} && count > I64{0}) {
+        leak_witness_report_shared_cycles(image, bias, sorted, count)
+        marks: wrapping(sorted + wrapping(count * I64{16}))
+        ^unsafe_blocks: I64{0}
+        ^i: I64{0}
+        loop i < count {
+            if (rt_text_word(wrapping(marks + (i << I64{3}))) == I64{0}) {
+                block: rt_text_word(wrapping(sorted + (i << I64{4})))
+                if leak_witness_block_is_unsafe(block) {
+                    unsafe_blocks = wrapping(unsafe_blocks + I64{1})
+                }
+            }
+            i = wrapping(i + I64{1})
+        }
+        if (unsafe_blocks > I64{0}) {
+            alloc_check_say(rt_static_text("jet checked allocator: "))
+            alloc_write_size(unsafe_blocks)
+            alloc_check_say(if (unsafe_blocks == I64{1}) { rt_static_text(" live block carries #Unsafe provenance\n") } else { rt_static_text(" live blocks carry #Unsafe provenance\n") })
+        }
+    }
+}
+
+// Appends unreleased foreign handles and Shared ownership cycles to `[buf, cap)`
+// for per-test witness reports (`jet test` and `jet dev`).
+#Export(c) jet_rt_leak_witness_format_extra: fn(image: I64, bias: I64, sorted: I64, count: I64, buf: I64, cap: I64, used: I64) -> I64 {
+    if (!leak_witness_active()) { return used }
+    ^out: leak_witness_format_handles(image, bias, buf, cap, used)
+    if (sorted != I64{0} && count > I64{0}) {
+        out = leak_witness_format_shared_cycles(image, bias, sorted, count, buf, cap, out)
+    }
+    out
+}
+
+// Writes 4 structured summary words to `out_counts`:
+//   out_counts[0] = safe unreached heap blocks (outside `#Unsafe`)
+//   out_counts[1] = `#Unsafe`-provenance unreached heap blocks
+//   out_counts[2] = safe unreleased foreign handles
+//   out_counts[3] = Shared ownership cycles among unreached blocks
+#Export(c) jet_rt_leak_witness_summary_counts: fn(sorted: I64, count: I64, out_counts: I64) {
+    if (out_counts == I64{0}) { return }
+    ^safe_blocks: I64{0}
+    ^unsafe_blocks: I64{0}
+    if (sorted != I64{0} && count > I64{0}) {
+        marks: wrapping(sorted + wrapping(count * I64{16}))
+        ^i: I64{0}
+        loop i < count {
+            if (rt_text_word(wrapping(marks + (i << I64{3}))) == I64{0}) {
+                block: rt_text_word(wrapping(sorted + (i << I64{4})))
+                if leak_witness_block_is_unsafe(block) {
+                    unsafe_blocks = wrapping(unsafe_blocks + I64{1})
+                } else {
+                    safe_blocks = wrapping(safe_blocks + I64{1})
+                }
+            }
+            i = wrapping(i + I64{1})
+        }
+    }
+    safe_handles: jet_rt_leak_handle_live_count()
+    cycles: if (sorted != I64{0} && count > I64{0}) {
+        leak_witness_find_shared_cycles(sorted, count, I64{0}, I64{0})
+    } else {
+        I64{0}
+    }
+    rt_text_store(out_counts, safe_blocks)
+    rt_text_store(wrapping(out_counts + I64{8}), unsafe_blocks)
+    rt_text_store(wrapping(out_counts + I64{16}), safe_handles)
+    rt_text_store(wrapping(out_counts + I64{24}), cycles)
+}

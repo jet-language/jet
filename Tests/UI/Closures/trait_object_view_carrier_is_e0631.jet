@@ -1,0 +1,81 @@
+// Boxing or coercing a concrete type that directly or transitively holds a
+// `View` into a `TraitObject` must be rejected with E0631 so view borrow
+// provenance cannot be erased across returns, calls, struct fields, or lists,
+// while owned concrete types remain boxable.
+Show: trait {
+    show: fn(self) -> String
+}
+
+ViewBox: struct {
+    v: View<String>,
+
+    impl Show {
+        show: fn(self) -> String { self.v[0].copy() }
+    }
+}
+
+NestedViewBox: struct {
+    inner: ViewBox,
+
+    impl Show {
+        show: fn(self) -> String { self.inner.show() }
+    }
+}
+
+OwnedBox: struct {
+    text: String,
+
+    impl Show {
+        show: fn(self) -> String { self.text.copy() }
+    }
+}
+
+ShowHolder: struct {
+    item: Show,
+}
+
+id_show: fn(value: ^^Show) -> Show {
+    value
+}
+
+consume_show: fn(value: Show) -> String {
+    value.show()
+}
+
+escape_via_trait_object: fn() -> Show {
+    items: [String]{"hello"}
+    boxed: ViewBox{v: items[0..1]}
+    id_show(boxed)
+}
+
+pass_direct_view_box: fn() -> String {
+    items: [String]{"hello"}
+    boxed: ViewBox{v: items[0..1]}
+    consume_show(boxed)
+}
+
+pass_nested_view_box: fn() -> String {
+    items: [String]{"hello"}
+    nested: NestedViewBox{inner: ViewBox{v: items[0..1]}}
+    consume_show(nested)
+}
+
+store_in_holder_and_list: fn() -> String {
+    items: [String]{"hello"}
+    h: ShowHolder{item: ViewBox{v: items[0..1]}}
+    xs: [Show]{ViewBox{v: items[0..1]}}
+    "{h.item.show()}:{xs[0].show()}"
+}
+
+owned_box_ok: fn() -> String {
+    consume_show(OwnedBox{text: "ok"})
+}
+
+run: fn() {
+    a: escape_via_trait_object()
+    print(a.show())
+    print(pass_direct_view_box())
+    print(pass_nested_view_box())
+    print(store_in_holder_and_list())
+    print(owned_box_ok())
+}

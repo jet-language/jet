@@ -1,0 +1,269 @@
+// The hand arm of the spdx grammar pair (Tools/Perf/GrammarPair.jet):
+// core.package's pre-cutover hand-written `LicenseParser` tokenizer and
+// recursive-descent parser (before Core/Package/Package.jet moved onto
+// `SpdxGrammar: Grammar`), run N times over the corpus. Grammar/main.jet reads
+// the same corpus through `SpdxGrammar`, and both print the exact same digest.
+use {
+    files: core.files
+}
+
+#CLI
+Args: struct {
+    corpus: String,
+    n: Int,
+}
+
+SpdxExpr: enum {
+    One(String),
+    OrLater(String),
+    With(base: String, exception: String),
+    And([SpdxExpr]),
+    Or([SpdxExpr]),
+}
+
+LicenseParser: struct {
+    tokens: [String],
+    index: Int,
+}
+
+word_byte: fn(n: Int) -> Bool {
+    (n >= 65 && n <= 90) || (n >= 97 && n <= 122) || (n >= 48 && n <= 57) || n == 45 || n == 46 || n == 43 || n == 58
+}
+
+ascii_upper: fn(s: String) -> String {
+    ^out: [U8]{}
+    loop b in s.bytes() {
+        n: Int{b}
+        if n >= 97 && n <= 122 { out.push(U8{n - 32}) } else { out.push(b) }
+    }
+    String.from_bytes(out) !! ""
+}
+
+is_wrong_case_op: fn(word: String) -> Bool {
+    u: ascii_upper(word)
+    (u == "AND" || u == "OR" || u == "WITH") && word != u
+}
+
+tokenize: fn(text: String) -> [String]? {
+    bytes: text.bytes()
+    ^out: [String]{}
+    ^i: 0
+    loop i < bytes.len() {
+        n: Int{bytes[i]}
+        if n == 32 || n == 9 || n == 10 || n == 13 {
+            i += 1
+            skip
+        }
+        if n == 40 {
+            out.push("(")
+            i += 1
+            skip
+        }
+        if n == 41 {
+            out.push(")")
+            i += 1
+            skip
+        }
+        if !word_byte(n) { return None }
+        start: i
+        loop i < bytes.len() && word_byte(Int{bytes[i]}) { i += 1 }
+        out.push(String.from_bytes(bytes.slice(start, i)) !! return None)
+    }
+    Val(out)
+}
+
+take_tok: fn(p: ^LicenseParser, expected: String) -> Bool {
+    if p.index < p.tokens.len() && p.tokens[p.index] == expected {
+        p.index += 1
+        return true
+    }
+    false
+}
+
+next_tok: fn(p: ^LicenseParser) -> String? {
+    if p.index >= p.tokens.len() { return None }
+    p.index += 1
+    Val(p.tokens[p.index - 1].copy())
+}
+
+push_op: fn(operands: ^[SpdxExpr], operand: SpdxExpr, is_or: Bool) {
+    if operand == {
+        .Or(inner) -> {
+            if is_or {
+                loop item in inner { operands.push(item.copy()) }
+                return
+            }
+        }
+        .And(inner) -> {
+            if !is_or {
+                loop item in inner { operands.push(item.copy()) }
+                return
+            }
+        }
+        .One(_) | .OrLater(_) | .With(_, _) -> {}
+    }
+    operands.push(operand.copy())
+}
+
+parse_simple: fn(word: String) -> SpdxExpr? {
+    if is_wrong_case_op(word) { return None }
+    raw: word.bytes()
+    if raw.len() == 0 || Int{raw[0]} == 43 { return None }
+    or_later: Int{raw[raw.len() - 1]} == 43
+    body: if or_later { String.from_bytes(raw.slice(0, raw.len() - 1)) !! return None } else { word.copy() }
+    if body.len() == 0 { return None }
+    if or_later { return Val(SpdxExpr.OrLater(body)) }
+    Val(SpdxExpr.One(body))
+}
+
+parse_primary: fn(p: ^LicenseParser) -> SpdxExpr? {
+    word: next_tok(^p) ?? return None
+    if word == {
+        "(" -> {
+            inner: parse_or(^p) ?? return None
+            if !take_tok(^p, ")") { return None }
+            return Val(inner)
+        }
+        ")" | "AND" | "OR" | "WITH" -> return None
+        else -> {}
+    }
+    parse_simple(word)
+}
+
+parse_with: fn(p: ^LicenseParser) -> SpdxExpr? {
+    grouped: p.index < p.tokens.len() && p.tokens[p.index] == "("
+    base: parse_primary(^p) ?? return None
+    if !take_tok(^p, "WITH") { return Val(base) }
+    if grouped { return None }
+    exc: next_tok(^p) ?? return None
+    if exc == "(" || exc == ")" || exc == "AND" || exc == "OR" || exc == "WITH" || is_wrong_case_op(exc) {
+        return None
+    }
+    if p.index < p.tokens.len() && p.tokens[p.index] == "WITH" { return None }
+    base_name: if base == {
+        .One(n) -> n
+        .OrLater(n) -> "{n}+"
+        .With(_, _) | .And(_) | .Or(_) -> return None
+    }
+    Val(SpdxExpr.With{base: base_name, exception: exc})
+}
+
+parse_and: fn(p: ^LicenseParser) -> SpdxExpr? {
+    first: parse_with(^p) ?? return None
+    if !take_tok(^p, "AND") { return Val(first) }
+    ^operands: [SpdxExpr]{}
+    push_op(^operands, first, false)
+    loop {
+        item: parse_with(^p) ?? return None
+        push_op(^operands, item, false)
+        if !take_tok(^p, "AND") { break }
+    }
+    Val(SpdxExpr.And(operands))
+}
+
+parse_or: fn(p: ^LicenseParser) -> SpdxExpr? {
+    first: parse_and(^p) ?? return None
+    if !take_tok(^p, "OR") { return Val(first) }
+    ^operands: [SpdxExpr]{}
+    push_op(^operands, first, true)
+    loop {
+        item: parse_and(^p) ?? return None
+        push_op(^operands, item, true)
+        if !take_tok(^p, "OR") { break }
+    }
+    Val(SpdxExpr.Or(operands))
+}
+
+parse_expr: fn(text: String) -> SpdxExpr? {
+    toks: tokenize(text) ?? return None
+    if toks.len() == 0 { return None }
+    ^p: LicenseParser{tokens: toks, index: 0}
+    expr: parse_or(^p) ?? return None
+    if p.index != p.tokens.len() { return None }
+    Val(expr)
+}
+
+expr_nodes: fn(e: SpdxExpr) -> Int {
+    if e == {
+        .One(_) | .OrLater(_) -> 1
+        .With(_, _) -> 2
+        .And(items) | .Or(items) -> {
+            ^n: 1
+            loop item in items { n += expr_nodes(item) }
+            n
+        }
+    }
+}
+
+expr_text: fn(e: SpdxExpr) -> String {
+    if e == {
+        .One(n) -> n.copy()
+        .OrLater(n) -> "{n}+"
+        .With(b, x) -> "{b} WITH {x}"
+        .And(items) -> {
+            ^parts: [String]{}
+            loop item in items { parts.push(expr_text(item)) }
+            "AND({parts.join(",")})"
+        }
+        .Or(items) -> {
+            ^parts: [String]{}
+            loop item in items { parts.push(expr_text(item)) }
+            "OR({parts.join(",")})"
+        }
+    }
+}
+
+corpus_lines: fn(raw: String) -> [String] {
+    ^lines: [String]{}
+    loop line in raw.split("\n") {
+        if line != "" { lines.push(line) }
+    }
+    lines
+}
+
+read_all: fn(lines: [String]) -> [SpdxExpr?] {
+    ^out: [SpdxExpr?]{}
+    loop line in lines { out.push(parse_expr(line)) }
+    out
+}
+
+node_sum: fn(rows: [SpdxExpr?]) -> Int {
+    ^sum: 0
+    loop row in rows {
+        if row == .Val(e) { sum += expr_nodes(e) }
+    }
+    sum
+}
+
+mix: fn(hash: Int, s: String) -> Int {
+    ^h: hash
+    loop b in s.bytes() { h = (h * 31 + Int{b}) %% 4294967296 }
+    (h * 31 + 256) %% 4294967296
+}
+
+digest: fn(rows: [SpdxExpr?]) -> String {
+    ^refused: 0
+    ^hash: 7
+    loop row in rows {
+        e: row.copy() ?? {
+            refused += 1
+            hash = mix(hash, "refused")
+            skip
+        }
+        hash = mix(hash, expr_text(e))
+    }
+    "exprs {rows.len()} refused {refused} hash {hash}"
+}
+
+run: fn(args: Args) {
+    raw: files.read(args.corpus) !! panic("{args.corpus}: {err:Debug}")
+    lines: corpus_lines(raw)
+    first: read_all(lines)
+    per_pass: node_sum(first)
+    ^count: per_pass
+    loop _ in 1..<args.n {
+        count += node_sum(read_all(lines))
+    }
+    if count != per_pass * args.n { panic("a pass read another corpus") }
+    print(digest(first))
+}

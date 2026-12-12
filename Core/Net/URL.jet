@@ -9,7 +9,6 @@
 // authority port is remembered so rendering keeps it even when it equals the
 // scheme default; `port` itself follows the default-port convention.
 use {
-    mime: core.net.mime
     core.net.mime.[MIME]
     core.prelude.[Transient]
     unicode: core.text
@@ -1226,25 +1225,10 @@ priv punycode_adapt: fn(delta_in: Int, points: Int, first: Bool) -> Int {
 /// ```
 parse_qsl: fn(query_text: String) -> [[String]] URLError! {
     ^rows: [[String]]{}
-    raw: query_text.bytes()
-    if raw.len() == 0 { return rows }
-    ^start: 0
-    if raw[0] == (U8{63}) { start = 1 }
-    ^i: start
-    loop i <= raw.len() {
-        if i == raw.len() || raw[i] == (U8{38}) {
-            piece: slice(raw, start, i)
-            if piece.bytes().len() > 0 {
-                eq: index_of(piece.bytes(), 61)
-                if eq >= 0 {
-                    k: form_percent_decode(slice(piece.bytes(), 0, eq))!
-                    v: form_percent_decode(slice(piece.bytes(), eq + 1, piece.bytes().len()))!
-                    rows.push([String]{k, v})
-                } else { rows.push([String]{form_percent_decode(piece)!, ""}) }
-            }
-            start = i + 1
-        }
-        i += 1
+    loop pair in url_syntax.url_parse_qsl_raw(query_text) {
+        k: form_percent_decode(pair.key)!
+        v: form_percent_decode(pair.value)!
+        rows.push([String]{k, v})
     }
     rows
 }
@@ -1685,4 +1669,25 @@ priv slice_bytes: fn(raw: [U8], start: Int, end: Int) -> [U8] {
     assert(parsed == typed)
     padded: URL{　https://example.test/a　}
     assert(padded.raw == "https://example.test/a")
+}
+
+#Test("parse_qsl grammar handles leading ?, empty segments, repeated =, and form decoding") {
+    assert_eq(parse_qsl("") !! [[String]]{}, [[String]]{})
+    assert_eq(parse_qsl("?") !! [[String]]{}, [[String]]{})
+    assert_eq(parse_qsl("&") !! [[String]]{}, [[String]]{})
+    assert_eq(parse_qsl("?&") !! [[String]]{}, [[String]]{})
+    assert_eq(parse_qsl("??a=1") !! [[String]]{}, [[String]]{[String]{"?a", "1"}})
+    assert_eq(parse_qsl("&&a=1&&b=2&") !! [[String]]{}, [[String]]{[String]{"a", "1"}, [String]{"b", "2"}})
+    assert_eq(parse_qsl("a=1=2&=v&=&==&k=&bare&a?b=c?d") !! [[String]]{}, [[String]]{
+        [String]{"a", "1=2"},
+        [String]{"", "v"},
+        [String]{"", ""},
+        [String]{"", "="},
+        [String]{"k", ""},
+        [String]{"bare", ""},
+        [String]{"a?b", "c?d"},
+    })
+    assert_eq(parse_qsl("?a+b=c%20d&?=1") !! [[String]]{}, [[String]]{[String]{"a b", "c d"}, [String]{"?", "1"}})
+    assert_eq(parse_qsl("a=%zz") == .Err(.Percent), true)
+    assert_eq(parse_qsl("%zz=1") == .Err(.Percent), true)
 }

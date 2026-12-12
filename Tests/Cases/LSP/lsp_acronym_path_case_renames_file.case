@@ -1,0 +1,34 @@
+# Acronym path-case lint over real `jet self lsp` stdio:
+# Opening `Core/Net/Tls.jet` inside a tree containing the acronym lexicon home
+# publishes `L0536` (`Jet.AcronymPathCase`) and `textDocument/codeAction` offers
+# the `RenameFile` quickfix (`Rename `Tls.jet` to `TLS.jet``).
+write: Compiler/JetFoundation/Data/Syntax/Acronyms.jet = "// home\n"
+write: Core/Net/Tls.jet = "tls: fn() {}\n"
+
+session lsp content-length: jet self lsp
+stderr: null
+
+send lsp: "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\"params\":{\"rootUri\":\"file://{work}\",\"capabilities\":{\"workspace\":{\"workspaceEdit\":{\"documentChanges\":true,\"resourceOperations\":[\"rename\"]}}}}}"
+recv lsp until $.id = 1
+stdout: ~ "\"codeActionProvider\"" # initialize advertises codeActionProvider
+send lsp: "{\"jsonrpc\":\"2.0\",\"method\":\"initialized\",\"params\":{}}"
+
+send lsp: "{\"jsonrpc\":\"2.0\",\"method\":\"textDocument/didOpen\",\"params\":{\"textDocument\":{\"uri\":\"file://{work}/Core/Net/Tls.jet\",\"languageId\":\"jet\",\"version\":1,\"text\":\"tls: fn() {}\\n\"}}}"
+recv lsp until $.method = "textDocument/publishDiagnostics"
+json: stdout doc $.params.uri = "file://{work}/Core/Net/Tls.jet"
+json: stdout doc $.params.diagnostics[?code="L0536"] #= 1
+stdout: ~ "write `TLS`" # L0536 diagnostic names the canonical acronym spelling
+
+send lsp: "{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"textDocument/codeAction\",\"params\":{\"textDocument\":{\"uri\":\"file://{work}/Core/Net/Tls.jet\"},\"range\":{\"start\":{\"line\":0,\"character\":0},\"end\":{\"line\":0,\"character\":0}},\"context\":{\"diagnostics\":[]}}}"
+recv lsp until $.id = 2
+json: stdout doc $.result[?kind="quickfix"] #>= 1
+json: stdout doc $.result[?kind="quickfix"][0].title = "Rename `Tls.jet` to `TLS.jet`"
+json: stdout doc $.result[?kind="quickfix"][0].edit.documentChanges #= 1
+json: stdout doc $.result[?kind="quickfix"][0].edit.documentChanges[0].kind = "rename"
+json: stdout doc $.result[?kind="quickfix"][0].edit.documentChanges[0].oldUri = "file://{work}/Core/Net/Tls.jet"
+json: stdout doc $.result[?kind="quickfix"][0].edit.documentChanges[0].newUri = "file://{work}/Core/Net/TLS.jet"
+
+send lsp: "{\"jsonrpc\":\"2.0\",\"id\":99,\"method\":\"shutdown\",\"params\":{}}"
+recv lsp until $.id = 99
+close lsp
+exit: 0

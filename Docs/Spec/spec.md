@@ -2572,7 +2572,11 @@ value, and each `Err` of a cause chain keeps its own:
 A failure whose error type is a member of the enclosing error union widens
 into that union without a declared conversion. So does a failure whose error
 type is itself a union, when every one of its members is a member of the
-enclosing union: each member keeps its own variant in the wider union. A
+enclosing union: each member keeps its own variant in the wider union. Union
+membership takes precedence over any declared `impl Err.From(Source)` or
+default conversion: a member failure widens as itself first, and conversions
+apply only to failures outside the enclosing union (see
+[`Examples/Errors/FromSubtypeOverlap.jet`](../../Examples/Errors/FromSubtypeOverlap.jet)). A
 failure with any member outside the enclosing union needs a conversion.
 
 A fallible call propagates its failure to the caller: success continues with
@@ -5892,7 +5896,7 @@ workspace, environment, DAP, and stdin are not write authority.
 
 ## Concurrency
 
-`task` is the reserved concurrency word. `core.tasks` supplies task control and
+`task` is a contextual concurrency word (`task: "…"` binds normally). `core.tasks` supplies task control and
 timer helpers, and typed channels use `channel<T>()`.
 
 ### Tasks, ownership, and crossing boundaries

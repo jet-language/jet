@@ -1,0 +1,1500 @@
+// Standalone core WebAssembly WASI image linker (Module.jet, Build.jet).
+// Merges the pre-selected runtime partition (`jet_runtime.wasm`) and a
+// program partition (`app.wasm`) into one self-contained core WebAssembly
+// module whose sole imports come from `wasi_snapshot_preview1`, exporting
+// `memory` and `_start`. All `rt.*`, `host.*`, and `c.*` imports resolve to
+// merged internal functions and a WASI preview1 syscall/host bridge.
+use {
+    jet_ir.[IRModule]
+    jet_wasm.[WASM_I32, WASM_I64, WASM_PAGE, wasm_put_fixed, wasm_put_signed, wasm_put_unsigned, wat_put_name, wat_put_vec_section]
+}
+
+// Stack reserved between static data and the dynamic mmap heap (8 MiB,
+// matching the browser host's stack and prlimit64 RLIMIT_STACK).
+WASI_STACK_BYTES: 8388608
+
+// Low-memory scratch offsets below WEB_DATA_BASE (1024).
+WASI_SCRATCH_IOV: 128
+
+WASI_SCRATCH_NREAD: 136
+
+WASI_SCRATCH_TIME: 144
+
+WASI_SCRATCH_ARGV: 176
+
+WASI_SCRATCH_ENVP: 184
+
+WASI_AUX_RANDOM: 496
+
+// Section IDs beyond Encode.jet's constants.
+WASI_SECTION_TABLE: 4
+
+WASI_SECTION_MEMORY: 5
+
+// Merged globals: 0=sp, 1=tls, 2=edx match WEB_GLOBAL_*, followed by the
+// linear-memory bump allocator state for SYS_mmap.
+WASI_GLOBAL_MMAP_CURSOR: 3
+
+WASI_GLOBAL_MMAP_END: 4
+
+WasiImage: struct {
+    bytes: [U8],
+    errors: [String],
+}
+
+priv WasiFuncImport: struct {
+    space: String,
+    name: String,
+    type_index: Int,
+}
+
+priv WasiElemSeg: struct {
+    offset: Int,
+    items: [Int],
+}
+
+priv WasiDataSeg: struct {
+    offset: Int,
+    bytes: [U8],
+}
+
+priv WasiBodySlice: struct {
+    start: Int,
+    end: Int,
+}
+
+priv WasiParsedModule: struct {
+    types: [String],
+    func_imports: [WasiFuncImport],
+    funcs: [Int],
+    exports: [String:Int],
+    elems: [WasiElemSeg],
+    bodies: [WasiBodySlice],
+    datas: [WasiDataSeg],
+    table_min: Int,
+    memory_min: Int,
+    errors: [String],
+}
+
+// Lowers `program` against the packaged runtime `receipt` and links it with
+// `runtime_bytes` into a standalone WASI preview1 core WebAssembly module.
+web_wasi_program: fn(program: ^^IRModule, runtime_bytes: [U8], receipt: String) -> WasiImage {
+    built: web_program(^^program, receipt)
+    if built.errors.len() > 0 {
+        return WasiImage{bytes: [U8]{}, errors: built.errors.move()}
+    }
+    ^stdout_direct: -1
+    loop line in receipt.split("\n").to_list() {
+        fields: line.split("\t").to_list()
+        if fields.len() == 3 && fields[0] == "data" && fields[1] == "jet_rt_host_stdout_direct" {
+            stdout_direct = Int.parse(fields[2]) !! -1
+        }
+    }
+    wasi_link_modules(runtime_bytes, built.bytes, stdout_direct)
+}
+
+// Links a runtime core-Wasm partition (`runtime_bytes`) and a program
+// core-Wasm partition (`app_bytes`) into a single core-Wasm WASI module.
+// When `stdout_direct_addr > 0`, `_start` sets that address to 1 after
+// `jet_web_init` so stdout flushes each line directly to `fd_write` before
+// any later host trap.
+wasi_link_modules: fn(runtime_bytes: [U8], app_bytes: [U8], stdout_direct_addr: Int) -> WasiImage {
+    ^errors: [String]{}
+    rt: wasi_parse_module(runtime_bytes, "runtime")
+    loop e in rt.errors { errors.push(e) }
+    app: wasi_parse_module(app_bytes, "program")
+    loop e in app.errors { errors.push(e) }
+    if errors.len() > 0 { return WasiImage{bytes: [U8]{}, errors: errors.move()} }
+    // Unified deduplicated type table.
+    ^types: [String]{}
+    ^type_rows: [String:Int]{}
+    // WASI preview1 imports (function indices 0..7).
+    wasi_names: [String]{"fd_write", "fd_read", "fd_close", "random_get", "clock_time_get", "clock_res_get", "proc_exit", "sched_yield"}
+    wasi_sigs: [String]{"iiii:i", "iiii:i", "i:i", "ii:i", "ili:i", "ii:i", "i:", ":i"}
+    wasi_import_types: [loop sig in wasi_sigs { wasi_type_intern(^types, ^type_rows, sig) }]
+    wasi_fd_write: 0
+    wasi_fd_read: 1
+    wasi_fd_close: 2
+    wasi_random_get: 3
+    wasi_clock_time_get: 4
+    wasi_proc_exit: 6
+    wasi_sched_yield: 7
+    wasi_import_count: wasi_names.len()
+    rt_type_map: [loop sig in rt.types { wasi_type_intern(^types, ^type_rows, sig) }]
+    app_type_map: [loop sig in app.types { wasi_type_intern(^types, ^type_rows, sig) }]
+    // Defined function index layout:
+    //   [0 .. wasi_import_count)          wasi_snapshot_preview1 imports
+    //   [rt_base .. app_base)             runtime defined functions
+    //   [app_base .. shim_base)           program defined functions
+    //   [shim_base .. total_funcs)        bridge helpers, host shims, _start
+    rt_base: wasi_import_count
+    app_base: rt_base + rt.funcs.len()
+    shim_base: app_base + app.funcs.len()
+    ^shim_types: [Int]{}
+    ^shim_bodies: [[U8]]{}
+    // Synthesized bridge functions: mmap helper, Linux syscall bridge, fiber switch trap.
+    fn_mmap: shim_base + shim_types.len()
+    shim_types.push(wasi_type_intern(^types, ^type_rows, "l:l"))
+    shim_bodies.push(wasi_emit_mmap_body())
+    fn_syscall: shim_base + shim_types.len()
+    shim_types.push(wasi_type_intern(^types, ^type_rows, "lllllll:l"))
+    shim_bodies.push(wasi_emit_syscall_body(wasi_fd_read, wasi_fd_write, wasi_fd_close, wasi_random_get, wasi_clock_time_get, wasi_proc_exit, wasi_sched_yield, fn_mmap))
+    fn_switch: shim_base + shim_types.len()
+    shim_types.push(wasi_type_intern(^types, ^type_rows, "ll:l"))
+    shim_bodies.push(wasi_emit_trap_body())
+    // On-demand `c.*` shims deduplicated by `name\tsig`.
+    ^c_shims: [String:Int]{}
+    // Remap runtime function indices.
+    ^rt_func_map: [Int]{}
+    loop imp in rt.func_imports {
+        sig: rt.types[imp.type_index]
+        target: wasi_resolve_host_import(imp.space, imp.name, sig, fn_syscall, fn_switch, shim_base, ^types, ^type_rows, ^shim_types, ^shim_bodies, ^c_shims, ^errors)
+        rt_func_map.push(target)
+    }
+    loop j in 0..<rt.funcs.len() { rt_func_map.push(rt_base + j) }
+    // Remap program function indices (resolving `rt.*` against runtime exports).
+    ^app_func_map: [Int]{}
+    loop imp in app.func_imports {
+        sig: app.types[imp.type_index]
+        if imp.space == "rt" {
+            rt_idx: rt.exports.get(imp.name) ?? -1
+            if {
+                rt_idx < 0 || rt_idx >= rt_func_map.len() -> {
+                    errors.push("WASI link: runtime export `{imp.name}` missing for program import")
+                    app_func_map.push(0)
+                }
+                else -> app_func_map.push(rt_func_map[rt_idx])
+            }
+            skip
+        }
+        target: wasi_resolve_host_import(imp.space, imp.name, sig, fn_syscall, fn_switch, shim_base, ^types, ^type_rows, ^shim_types, ^shim_bodies, ^c_shims, ^errors)
+        app_func_map.push(target)
+    }
+    loop j in 0..<app.funcs.len() { app_func_map.push(app_base + j) }
+    // Required entry hooks for `_start`.
+    rt_init_orig: rt.exports.get("jet_web_init") ?? -1
+    rt_fini_orig: rt.exports.get("jet_web_fini") ?? -1
+    rt_args_orig: rt.exports.get("jet_rt_host_arguments") ?? -1
+    app_run_orig: app.exports.get("jet_export_run") ?? -1
+    if rt_init_orig < 0 { errors.push("WASI link: runtime partition has no `jet_web_init` export") }
+    if rt_fini_orig < 0 { errors.push("WASI link: runtime partition has no `jet_web_fini` export") }
+    if rt_args_orig < 0 { errors.push("WASI link: runtime partition has no `jet_rt_host_arguments` export") }
+    if app_run_orig < 0 { errors.push("WASI link: program partition has no `jet_export_run` export") }
+    if errors.len() > 0 { return WasiImage{bytes: [U8]{}, errors: errors.move()} }
+    fn_start: shim_base + shim_types.len()
+    shim_types.push(wasi_type_intern(^types, ^type_rows, ":"))
+    shim_bodies.push(wasi_emit_start_body(rt_func_map[rt_init_orig], rt_func_map[rt_args_orig], app_func_map[app_run_orig], rt_func_map[rt_fini_orig], wasi_proc_exit, stdout_direct_addr))
+    // Compute unified table size and linear memory layout.
+    ^table_size: if rt.table_min > app.table_min { rt.table_min } else { app.table_min }
+    loop seg in rt.elems {
+        end: seg.offset + seg.items.len()
+        if end > table_size { table_size = end }
+    }
+    loop seg in app.elems {
+        end: seg.offset + seg.items.len()
+        if end > table_size { table_size = end }
+    }
+    ^data_end: WEB_DATA_BASE
+    if rt.memory_min * WASM_PAGE > data_end { data_end = rt.memory_min * WASM_PAGE }
+    if app.memory_min * WASM_PAGE > data_end { data_end = app.memory_min * WASM_PAGE }
+    loop seg in rt.datas {
+        end: seg.offset + seg.bytes.len()
+        if end > data_end { data_end = end }
+    }
+    loop seg in app.datas {
+        end: seg.offset + seg.bytes.len()
+        if end > data_end { data_end = end }
+    }
+    stack_top: web_align_up(data_end, WASM_PAGE) + WASI_STACK_BYTES
+    initial_pages: stack_top /% WASM_PAGE
+    // Assemble the single core-Wasm binary in canonical section order.
+    ^out: [U8]{}
+    wasm_put_fixed(^out, 0x6d736100, 4)
+    wasm_put_fixed(^out, 1, 4)
+    // Section 1: Type.
+    ^section: [U8]{}
+    loop key in types { web_put_func_type(^section, key) }
+    wat_put_vec_section(^out, WEB_SECTION_TYPE, types.len(), section)
+    // Section 2: Import (wasi_snapshot_preview1 only).
+    section = [U8]{}
+    loop (i, name) in wasi_names {
+        wat_put_name(^section, "wasi_snapshot_preview1")
+        wat_put_name(^section, name)
+        section.push(0x00)
+        wasm_put_unsigned(^section, wasi_import_types[i])
+    }
+    wat_put_vec_section(^out, WEB_SECTION_IMPORT, wasi_names.len(), section)
+    // Section 3: Function.
+    section = [U8]{}
+    total_defined: rt.funcs.len() + app.funcs.len() + shim_types.len()
+    loop ty in rt.funcs { wasm_put_unsigned(^section, rt_type_map[ty]) }
+    loop ty in app.funcs { wasm_put_unsigned(^section, app_type_map[ty]) }
+    loop ty in shim_types { wasm_put_unsigned(^section, ty) }
+    wat_put_vec_section(^out, WEB_SECTION_FUNCTION, total_defined, section)
+    // Section 4: Table.
+    section = [U8]{}
+    section.push(0x70)
+    section.push(0x00)
+    wasm_put_unsigned(^section, table_size)
+    wat_put_vec_section(^out, WASI_SECTION_TABLE, 1, section)
+    // Section 5: Memory.
+    section = [U8]{}
+    section.push(0x00)
+    wasm_put_unsigned(^section, initial_pages)
+    wat_put_vec_section(^out, WASI_SECTION_MEMORY, 1, section)
+    // Section 6: Global (sp, tls, edx, mmap_cursor, mmap_end).
+    section = [U8]{}
+    wasi_put_global_i64(^section, stack_top)
+    wasi_put_global_i64(^section, 0)
+    wasi_put_global_i32(^section, 0)
+    wasi_put_global_i64(^section, stack_top)
+    wasi_put_global_i64(^section, stack_top)
+    wat_put_vec_section(^out, WEB_SECTION_GLOBAL, 5, section)
+    // Section 7: Export (`memory` and `_start`).
+    section = [U8]{}
+    wat_put_name(^section, "memory")
+    section.push(0x02)
+    wasm_put_unsigned(^section, 0)
+    wat_put_name(^section, "_start")
+    section.push(0x00)
+    wasm_put_unsigned(^section, fn_start)
+    wat_put_vec_section(^out, WEB_SECTION_EXPORT, 2, section)
+    // Section 9: Element.
+    elem_count: rt.elems.len() + app.elems.len()
+    if elem_count > 0 {
+        section = [U8]{}
+        loop seg in rt.elems {
+            section.push(0x00)
+            web_put_const_i32(^section, seg.offset)
+            wasm_put_unsigned(^section, seg.items.len())
+            loop item in seg.items { wasm_put_unsigned(^section, rt_func_map[item]) }
+        }
+        loop seg in app.elems {
+            section.push(0x00)
+            web_put_const_i32(^section, seg.offset)
+            wasm_put_unsigned(^section, seg.items.len())
+            loop item in seg.items { wasm_put_unsigned(^section, app_func_map[item]) }
+        }
+        wat_put_vec_section(^out, WEB_SECTION_ELEMENT, elem_count, section)
+    }
+    // Section 10: Code.
+    section = [U8]{}
+    loop body in rt.bodies {
+        rewritten: wasi_rewrite_body(runtime_bytes, body.start, body.end, rt_func_map, rt_type_map, ^errors)
+        wasm_put_unsigned(^section, rewritten.len())
+        section.extend(rewritten)
+    }
+    loop body in app.bodies {
+        rewritten: wasi_rewrite_body(app_bytes, body.start, body.end, app_func_map, app_type_map, ^errors)
+        wasm_put_unsigned(^section, rewritten.len())
+        section.extend(rewritten)
+    }
+    loop body in shim_bodies {
+        wasm_put_unsigned(^section, body.len())
+        section.extend(body)
+    }
+    if errors.len() > 0 { return WasiImage{bytes: [U8]{}, errors: errors.move()} }
+    wat_put_vec_section(^out, WEB_SECTION_CODE, total_defined, section)
+    // Section 11: Data (static AUX_RANDOM seed + runtime + program data).
+    section = [U8]{}
+    aux_bytes: [U8]{0x4a, 0x65, 0x74, 0x57, 0x61, 0x73, 0x69, 0x31, 0x67, 0x75, 0x61, 0x72, 0x64, 0x32, 0x30, 0x36}
+    section.push(0x00)
+    web_put_const_i32(^section, WASI_AUX_RANDOM)
+    wasm_put_unsigned(^section, aux_bytes.len())
+    section.extend(aux_bytes)
+    ^data_count: 1
+    loop seg in rt.datas {
+        section.push(0x00)
+        web_put_const_i32(^section, seg.offset)
+        wasm_put_unsigned(^section, seg.bytes.len())
+        section.extend(seg.bytes.copy())
+        data_count += 1
+    }
+    loop seg in app.datas {
+        section.push(0x00)
+        web_put_const_i32(^section, seg.offset)
+        wasm_put_unsigned(^section, seg.bytes.len())
+        section.extend(seg.bytes.copy())
+        data_count += 1
+    }
+    wat_put_vec_section(^out, WEB_SECTION_DATA, data_count, section)
+    WasiImage{bytes: out.move(), errors: errors.move()}
+}
+
+priv wasi_type_intern: fn(types: ^[String], rows: ^[String:Int], sig: String) -> Int {
+    found: rows.get(sig) ?? -1
+    if found >= 0 { return found }
+    id: types.len()
+    types.push(sig.copy())
+    rows[sig.copy()] = id
+    id
+}
+
+priv wasi_resolve_host_import: fn(space: String, name: String, sig: String, fn_syscall: Int, fn_switch: Int, shim_base: Int, types: ^[String], type_rows: ^[String:Int], shim_types: ^[Int], shim_bodies: ^[[U8]], c_shims: ^[String:Int], errors: ^[String]) -> Int {
+    if space == "host" {
+        if name == "syscall" { return fn_syscall }
+        if name == "switch" { return fn_switch }
+        errors.push("WASI link: unsupported host import `host.{name}`")
+        return 0
+    }
+    if space == "c" {
+        key: "{name}\t{sig}"
+        found: c_shims.get(key) ?? -1
+        if found >= 0 { return found }
+        idx: shim_base + shim_types.len()
+        shim_types.push(wasi_type_intern(^types, ^type_rows, sig))
+        shim_bodies.push(wasi_emit_c_stub_body(name, sig))
+        c_shims[key] = idx
+        return idx
+    }
+    errors.push("WASI link: unsupported import `{space}.{name}`")
+    0
+}
+
+priv wasi_put_global_i64: fn(out: ^[U8], init: Int) {
+    out.push(U8{WASM_I64})
+    out.push(0x01)
+    out.push(0x42)
+    wasm_put_signed(^out, init)
+    out.push(0x0b)
+}
+
+priv wasi_put_global_i32: fn(out: ^[U8], init: Int) {
+    out.push(U8{WASM_I32})
+    out.push(0x01)
+    out.push(0x41)
+    wasm_put_signed(^out, init)
+    out.push(0x0b)
+}
+
+// ---------------------------------------------------------------------------
+// Core WebAssembly binary reader (module sections).
+
+priv wasi_read_u32: fn(bytes: [U8], at: ^Int, end: Int) -> Int {
+    ^result: 0
+    ^shift: 0
+    loop at < end && shift < 35 {
+        b: Int{bytes[at]}
+        at += 1
+        result |= (b & 0x7f) << shift
+        shift += 7
+        if (b & 0x80) == 0 { return result }
+    }
+    -1
+}
+
+priv wasi_read_s33: fn(bytes: [U8], at: ^Int, end: Int) -> Int {
+    ^result: 0
+    ^shift: 0
+    loop at < end && shift < 35 {
+        b: Int{bytes[at]}
+        at += 1
+        result |= (b & 0x7f) << shift
+        shift += 7
+        if (b & 0x80) == 0 {
+            if (b & 0x40) != 0 { result -= 1 << shift }
+            return result
+        }
+    }
+    0
+}
+
+priv wasi_skip_leb: fn(bytes: [U8], at: ^Int, end: Int) {
+    loop at < end {
+        b: Int{bytes[at]}
+        at += 1
+        if (b & 0x80) == 0 { return }
+    }
+}
+
+priv wasi_read_name: fn(bytes: [U8], at: ^Int, end: Int) -> String {
+    len: wasi_read_u32(bytes, ^at, end)
+    if len < 0 || at + len > end { return "" }
+    raw: bytes[at..<(at + len)].copy()
+    at += len
+    String.from_bytes(raw) !! ""
+}
+
+priv wasi_read_const_i32: fn(bytes: [U8], at: ^Int, end: Int) -> Int {
+    if at >= end { return 0 }
+    op: Int{bytes[at]}
+    at += 1
+    val: if {
+        op == 0x41 -> wasi_read_s33(bytes, ^at, end)
+        else -> {
+            wasi_skip_leb(bytes, ^at, end)
+            0
+        }
+    }
+    if at < end && bytes[at] == 0x0b { at += 1 }
+    val
+}
+
+priv wasi_parse_module: fn(bytes: [U8], label: String) -> WasiParsedModule {
+    ^parsed: WasiParsedModule{
+        types: [String]{},
+        func_imports: [WasiFuncImport]{},
+        funcs: [Int]{},
+        exports: [String:Int]{},
+        elems: [WasiElemSeg]{},
+        bodies: [WasiBodySlice]{},
+        datas: [WasiDataSeg]{},
+        table_min: 0,
+        memory_min: 0,
+        errors: [String]{},
+    }
+    if bytes.len() < 8 || bytes[0] != 0x00 || bytes[1] != 0x61 || bytes[2] != 0x73 || bytes[3] != 0x6d || bytes[4] != 0x01 || bytes[5] != 0x00 || bytes[6] != 0x00 || bytes[7] != 0x00 {
+        parsed.errors.push("WASI link: {label} module is not a core WebAssembly v1 binary")
+        return parsed
+    }
+    ^at: 8
+    limit: bytes.len()
+    loop at < limit {
+        sec_id: Int{bytes[at]}
+        at += 1
+        sec_len: wasi_read_u32(bytes, ^at, limit)
+        if sec_len < 0 || at + sec_len > limit {
+            parsed.errors.push("WASI link: truncated section {sec_id} in {label} module")
+            return parsed
+        }
+        sec_end: at + sec_len
+        if sec_id == {
+            1 -> {
+                count: wasi_read_u32(bytes, ^at, sec_end)
+                loop _ in 0..<count {
+                    if at >= sec_end || bytes[at] != 0x60 {
+                        parsed.errors.push("WASI link: invalid function type in {label} module")
+                        return parsed
+                    }
+                    at += 1
+                    p_count: wasi_read_u32(bytes, ^at, sec_end)
+                    ^sig: ""
+                    loop _ in 0..<p_count {
+                        sig = "{sig}{web_type_letter(Int{bytes[at]})}"
+                        at += 1
+                    }
+                    sig = "{sig}:"
+                    r_count: wasi_read_u32(bytes, ^at, sec_end)
+                    loop _ in 0..<r_count {
+                        sig = "{sig}{web_type_letter(Int{bytes[at]})}"
+                        at += 1
+                    }
+                    parsed.types.push(sig)
+                }
+            }
+            2 -> {
+                count: wasi_read_u32(bytes, ^at, sec_end)
+                loop _ in 0..<count {
+                    space: wasi_read_name(bytes, ^at, sec_end)
+                    name: wasi_read_name(bytes, ^at, sec_end)
+                    kind: Int{bytes[at]}
+                    at += 1
+                    if kind == {
+                        0 -> {
+                            ty: wasi_read_u32(bytes, ^at, sec_end)
+                            parsed.func_imports.push(WasiFuncImport{space: space, name: name, type_index: ty})
+                        }
+                        1 -> {
+                            at += 1
+                            flags: Int{bytes[at]}
+                            at += 1
+                            min_val: wasi_read_u32(bytes, ^at, sec_end)
+                            if (flags & 1) != 0 { ^_: wasi_read_u32(bytes, ^at, sec_end) }
+                            if min_val > parsed.table_min { parsed.table_min = min_val }
+                        }
+                        2 -> {
+                            flags: Int{bytes[at]}
+                            at += 1
+                            min_val: wasi_read_u32(bytes, ^at, sec_end)
+                            if (flags & 1) != 0 { ^_: wasi_read_u32(bytes, ^at, sec_end) }
+                            if min_val > parsed.memory_min { parsed.memory_min = min_val }
+                        }
+                        3 -> {
+                            at += 2
+                        }
+                        else -> {
+                            parsed.errors.push("WASI link: unknown import kind {kind} in {label} module")
+                            return parsed
+                        }
+                    }
+                }
+            }
+            3 -> {
+                count: wasi_read_u32(bytes, ^at, sec_end)
+                loop _ in 0..<count { parsed.funcs.push(wasi_read_u32(bytes, ^at, sec_end)) }
+            }
+            7 -> {
+                count: wasi_read_u32(bytes, ^at, sec_end)
+                loop _ in 0..<count {
+                    name: wasi_read_name(bytes, ^at, sec_end)
+                    kind: Int{bytes[at]}
+                    at += 1
+                    idx: wasi_read_u32(bytes, ^at, sec_end)
+                    if kind == 0 { parsed.exports[name] = idx }
+                }
+            }
+            9 -> {
+                count: wasi_read_u32(bytes, ^at, sec_end)
+                loop _ in 0..<count {
+                    flags: wasi_read_u32(bytes, ^at, sec_end)
+                    if flags != 0 {
+                        parsed.errors.push("WASI link: unsupported element segment flags {flags} in {label} module")
+                        return parsed
+                    }
+                    offset: wasi_read_const_i32(bytes, ^at, sec_end)
+                    n: wasi_read_u32(bytes, ^at, sec_end)
+                    ^items: [Int]{}
+                    loop _ in 0..<n { items.push(wasi_read_u32(bytes, ^at, sec_end)) }
+                    parsed.elems.push(WasiElemSeg{offset: offset, items: items})
+                }
+            }
+            10 -> {
+                count: wasi_read_u32(bytes, ^at, sec_end)
+                loop _ in 0..<count {
+                    body_len: wasi_read_u32(bytes, ^at, sec_end)
+                    if body_len < 0 || at + body_len > sec_end {
+                        parsed.errors.push("WASI link: truncated code body in {label} module")
+                        return parsed
+                    }
+                    parsed.bodies.push(WasiBodySlice{start: at, end: at + body_len})
+                    at += body_len
+                }
+            }
+            11 -> {
+                count: wasi_read_u32(bytes, ^at, sec_end)
+                loop _ in 0..<count {
+                    flags: wasi_read_u32(bytes, ^at, sec_end)
+                    if flags != 0 {
+                        parsed.errors.push("WASI link: unsupported data segment flags {flags} in {label} module")
+                        return parsed
+                    }
+                    offset: wasi_read_const_i32(bytes, ^at, sec_end)
+                    n: wasi_read_u32(bytes, ^at, sec_end)
+                    if n < 0 || at + n > sec_end {
+                        parsed.errors.push("WASI link: truncated data segment in {label} module")
+                        return parsed
+                    }
+                    data: bytes[at..<(at + n)].copy()
+                    at += n
+                    parsed.datas.push(WasiDataSeg{offset: offset, bytes: data})
+                }
+            }
+            else -> {}
+        }
+        at = sec_end
+    }
+    parsed
+}
+
+// ---------------------------------------------------------------------------
+// Core WebAssembly instruction stream rewriter.
+// Copies unchanged spans verbatim and rewrites function indices (`call`,
+// `return_call`, `ref.func`) and type indices (`call_indirect`,
+// `return_call_indirect`, and non-negative block types).
+
+priv wasi_rewrite_body: fn(bytes: [U8], start: Int, end: Int, func_map: [Int], type_map: [Int], errors: ^[String]) -> [U8] {
+    ^at: start
+    groups: wasi_read_u32(bytes, ^at, end)
+    loop _ in 0..<groups {
+        ^_: wasi_read_u32(bytes, ^at, end)
+        at += 1
+    }
+    ^out: [U8]{}
+    ^copy_from: start
+    ^depth: 1
+    loop depth > 0 && at < end {
+        op_at: at
+        op: Int{bytes[at]}
+        at += 1
+        if {
+            op == 0x00 || op == 0x01 || op == 0x05 || op == 0x0f || op == 0x1a || op == 0x1b || op == 0xd1 -> {}
+            op == 0x0b -> depth -= 1
+            op == 0x02 || op == 0x03 || op == 0x04 -> {
+                depth += 1
+                bt: wasi_read_s33(bytes, ^at, end)
+                if bt >= 0 {
+                    out.extend(bytes[copy_from..<op_at])
+                    out.push(U8{op})
+                    wasm_put_signed(^out, type_map[bt])
+                    copy_from = at
+                }
+            }
+            op == 0x0c || op == 0x0d || op == 0x20 || op == 0x21 || op == 0x22 || op == 0x23 || op == 0x24 || op == 0x25 || op == 0x26 || op == 0x3f || op == 0x40 -> {
+                wasi_skip_leb(bytes, ^at, end)
+            }
+            op == 0x0e -> {
+                n: wasi_read_u32(bytes, ^at, end)
+                loop _ in 0..<(n + 1) { wasi_skip_leb(bytes, ^at, end) }
+            }
+            op == 0x10 || op == 0x12 || op == 0xd2 -> {
+                idx: wasi_read_u32(bytes, ^at, end)
+                out.extend(bytes[copy_from..<op_at])
+                out.push(U8{op})
+                wasm_put_unsigned(^out, func_map[idx])
+                copy_from = at
+            }
+            op == 0x11 || op == 0x13 -> {
+                ty_idx: wasi_read_u32(bytes, ^at, end)
+                tbl_idx: wasi_read_u32(bytes, ^at, end)
+                out.extend(bytes[copy_from..<op_at])
+                out.push(U8{op})
+                wasm_put_unsigned(^out, type_map[ty_idx])
+                wasm_put_unsigned(^out, tbl_idx)
+                copy_from = at
+            }
+            op == 0x1c -> {
+                n: wasi_read_u32(bytes, ^at, end)
+                at += n
+            }
+            op >= 0x28 && op <= 0x3e -> {
+                wasi_skip_leb(bytes, ^at, end)
+                wasi_skip_leb(bytes, ^at, end)
+            }
+            op == 0x41 || op == 0x42 -> wasi_skip_leb(bytes, ^at, end)
+            op == 0x43 -> at += 4
+            op == 0x44 -> at += 8
+            op >= 0x45 && op <= 0xc4 -> {}
+            op == 0xd0 -> at += 1
+            op == 0xfc -> {
+                sub: wasi_read_u32(bytes, ^at, end)
+                if {
+                    sub <= 7 -> {}
+                    sub == 8 || sub == 10 || sub == 12 || sub == 14 -> {
+                        wasi_skip_leb(bytes, ^at, end)
+                        wasi_skip_leb(bytes, ^at, end)
+                    }
+                    sub == 9 || sub == 11 || sub == 13 || sub == 15 || sub == 16 || sub == 17 -> {
+                        wasi_skip_leb(bytes, ^at, end)
+                    }
+                    else -> {
+                        errors.push("WASI link: unsupported 0xfc sub-opcode {sub}")
+                        return out
+                    }
+                }
+            }
+            else -> {
+                errors.push("WASI link: unsupported WebAssembly opcode {op}")
+                return out
+            }
+        }
+    }
+    if copy_from < end { out.extend(bytes[copy_from..<end]) }
+    out
+}
+
+// ---------------------------------------------------------------------------
+// Synthesized WASI bridge and host shim bodies.
+
+priv wasi_body_wrap: fn(extra_i64: Int, extra_i32: Int, code: ^^[U8]) -> [U8] {
+    ^out: [U8]{}
+    ^groups: 0
+    if extra_i64 > 0 { groups += 1 }
+    if extra_i32 > 0 { groups += 1 }
+    wasm_put_unsigned(^out, groups)
+    if extra_i64 > 0 {
+        wasm_put_unsigned(^out, extra_i64)
+        out.push(U8{WASM_I64})
+    }
+    if extra_i32 > 0 {
+        wasm_put_unsigned(^out, extra_i32)
+        out.push(U8{WASM_I32})
+    }
+    out.extend(^^code)
+    out.push(0x0b)
+    out
+}
+
+priv wasi_emit_i32: fn(c: ^[U8], v: Int) {
+    c.push(0x41)
+    wasm_put_signed(^c, v)
+}
+
+priv wasi_emit_i64: fn(c: ^[U8], v: Int) {
+    c.push(0x42)
+    wasm_put_signed(^c, v)
+}
+
+priv wasi_emit_lget: fn(c: ^[U8], idx: Int) {
+    c.push(0x20)
+    wasm_put_unsigned(^c, idx)
+}
+
+priv wasi_emit_lset: fn(c: ^[U8], idx: Int) {
+    c.push(0x21)
+    wasm_put_unsigned(^c, idx)
+}
+
+priv wasi_emit_ltee: fn(c: ^[U8], idx: Int) {
+    c.push(0x22)
+    wasm_put_unsigned(^c, idx)
+}
+
+priv wasi_emit_gget: fn(c: ^[U8], idx: Int) {
+    c.push(0x23)
+    wasm_put_unsigned(^c, idx)
+}
+
+priv wasi_emit_gset: fn(c: ^[U8], idx: Int) {
+    c.push(0x24)
+    wasm_put_unsigned(^c, idx)
+}
+
+priv wasi_emit_call: fn(c: ^[U8], idx: Int) {
+    c.push(0x10)
+    wasm_put_unsigned(^c, idx)
+}
+
+priv wasi_emit_mem: fn(c: ^[U8], op: Int, align: Int, offset: Int) {
+    c.push(U8{op})
+    wasm_put_unsigned(^c, align)
+    wasm_put_unsigned(^c, offset)
+}
+
+priv wasi_emit_memfill: fn(c: ^[U8]) {
+    c.push(0xfc)
+    c.push(0x0b)
+    c.push(0x00)
+}
+
+priv wasi_emit_if_void: fn(c: ^[U8]) {
+    c.push(0x04)
+    c.push(0x40)
+}
+
+priv wasi_emit_trap_body: fn() -> [U8] {
+    wasi_body_wrap(0, 0, [U8]{0x00})
+}
+
+// `wasi_mmap(len: i64) -> i64`: page-aligned linear-memory bump allocator
+// backed by `memory.grow`. Returns `-ENOMEM` (-12) on growth failure.
+priv wasi_emit_mmap_body: fn() -> [U8] {
+    // param 0 = len (i64)
+    // locals: 1=aligned, 2=cur, 3=next, 4=end, 5=pages (i64); 6=old (i32)
+    ^c: [U8]{}
+    // if len <= 0 { return -22 }
+    wasi_emit_lget(^c, 0)
+    wasi_emit_i64(^c, 0)
+    c.push(0x57)
+    wasi_emit_if_void(^c)
+    wasi_emit_i64(^c, -22)
+    c.push(0x0f)
+    c.push(0x0b)
+    // aligned = (len + 4095) & -4096
+    wasi_emit_lget(^c, 0)
+    wasi_emit_i64(^c, 4095)
+    c.push(0x7c)
+    wasi_emit_i64(^c, -4096)
+    c.push(0x83)
+    wasi_emit_lset(^c, 1)
+    // cur = global.get MMAP_CURSOR; next = cur + aligned; end = global.get MMAP_END
+    wasi_emit_gget(^c, WASI_GLOBAL_MMAP_CURSOR)
+    wasi_emit_ltee(^c, 2)
+    wasi_emit_lget(^c, 1)
+    c.push(0x7c)
+    wasi_emit_lset(^c, 3)
+    wasi_emit_gget(^c, WASI_GLOBAL_MMAP_END)
+    wasi_emit_lset(^c, 4)
+    // if next >u end
+    wasi_emit_lget(^c, 3)
+    wasi_emit_lget(^c, 4)
+    c.push(0x56)
+    wasi_emit_if_void(^c)
+    // pages = ((next - end) + 65535) >>u 16
+    wasi_emit_lget(^c, 3)
+    wasi_emit_lget(^c, 4)
+    c.push(0x7d)
+    wasi_emit_i64(^c, 65535)
+    c.push(0x7c)
+    wasi_emit_i64(^c, 16)
+    c.push(0x88)
+    wasi_emit_ltee(^c, 5)
+    c.push(0xa7)
+    c.push(0x40)
+    c.push(0x00)
+    wasi_emit_ltee(^c, 6)
+    wasi_emit_i32(^c, -1)
+    c.push(0x46)
+    wasi_emit_if_void(^c)
+    wasi_emit_i64(^c, -12)
+    c.push(0x0f)
+    c.push(0x0b)
+    // mmap_end = end + (pages << 16)
+    wasi_emit_lget(^c, 4)
+    wasi_emit_lget(^c, 5)
+    wasi_emit_i64(^c, 16)
+    c.push(0x86)
+    c.push(0x7c)
+    wasi_emit_gset(^c, WASI_GLOBAL_MMAP_END)
+    c.push(0x0b)
+    // mmap_cursor = next; return cur
+    wasi_emit_lget(^c, 3)
+    wasi_emit_gset(^c, WASI_GLOBAL_MMAP_CURSOR)
+    wasi_emit_lget(^c, 2)
+    wasi_body_wrap(5, 1, c)
+}
+
+// Emits `if num == target { ... }` prefix for `wasi_emit_syscall_body`.
+priv wasi_case_eq: fn(c: ^[U8], target: Int) {
+    wasi_emit_lget(^c, 0)
+    wasi_emit_i64(^c, target)
+    c.push(0x51)
+    wasi_emit_if_void(^c)
+}
+
+// `wasi_syscall(num, a0, a1, a2, a3, a4, a5) -> i64`: Linux x86-64 syscall
+// bridge implemented over `wasi_snapshot_preview1` imports.
+priv wasi_emit_syscall_body: fn(wasi_fd_read: Int, wasi_fd_write: Int, wasi_fd_close: Int, wasi_random_get: Int, wasi_clock_time_get: Int, wasi_proc_exit: Int, wasi_sched_yield: Int, fn_mmap: Int) -> [U8] {
+    // params: 0=num, 1=a0, 2=a1, 3=a2, 4=a3, 5=a4, 6=a5 (i64)
+    // extras: 7=t0, 8=t1, 9=t2, 10=t3 (i64); 11=err, 12=p (i32)
+    ^c: [U8]{}
+    // 318: getrandom(buf, len, flags) -> filled | -EINTR (-4) | -EIO (-5).
+    wasi_case_eq(^c, 318)
+    wasi_emit_lget(^c, 2)
+    wasi_emit_i64(^c, 0)
+    c.push(0x57)
+    wasi_emit_if_void(^c)
+    wasi_emit_i64(^c, 0)
+    c.push(0x0f)
+    c.push(0x0b)
+    wasi_emit_lget(^c, 1)
+    c.push(0xa7)
+    wasi_emit_lget(^c, 2)
+    c.push(0xa7)
+    wasi_emit_call(^c, wasi_random_get)
+    wasi_emit_ltee(^c, 11)
+    c.push(0x45)
+    wasi_emit_if_void(^c)
+    wasi_emit_lget(^c, 2)
+    c.push(0x0f)
+    c.push(0x0b)
+    // WASI ERRNO_INTR = 27 -> Linux -EINTR (-4); any other errno -> -EIO (-5).
+    wasi_emit_lget(^c, 11)
+    wasi_emit_i32(^c, 27)
+    c.push(0x46)
+    wasi_emit_if_void(^c)
+    wasi_emit_i64(^c, -4)
+    c.push(0x0f)
+    c.push(0x0b)
+    wasi_emit_i64(^c, -5)
+    c.push(0x0f)
+    c.push(0x0b)
+    // 1: write(fd, buf, len)
+    wasi_case_eq(^c, 1)
+    wasi_emit_lget(^c, 3)
+    wasi_emit_i64(^c, 0)
+    c.push(0x57)
+    wasi_emit_if_void(^c)
+    wasi_emit_i64(^c, 0)
+    c.push(0x0f)
+    c.push(0x0b)
+    wasi_emit_i32(^c, WASI_SCRATCH_IOV)
+    wasi_emit_lget(^c, 2)
+    c.push(0xa7)
+    wasi_emit_mem(^c, 0x36, 2, 0)
+    wasi_emit_i32(^c, WASI_SCRATCH_IOV + 4)
+    wasi_emit_lget(^c, 3)
+    c.push(0xa7)
+    wasi_emit_mem(^c, 0x36, 2, 0)
+    wasi_emit_lget(^c, 1)
+    c.push(0xa7)
+    wasi_emit_i32(^c, WASI_SCRATCH_IOV)
+    wasi_emit_i32(^c, 1)
+    wasi_emit_i32(^c, WASI_SCRATCH_NREAD)
+    wasi_emit_call(^c, wasi_fd_write)
+    c.push(0x45)
+    wasi_emit_if_void(^c)
+    wasi_emit_i32(^c, WASI_SCRATCH_NREAD)
+    wasi_emit_mem(^c, 0x28, 2, 0)
+    c.push(0xad)
+    c.push(0x0f)
+    c.push(0x0b)
+    wasi_emit_i64(^c, -5)
+    c.push(0x0f)
+    c.push(0x0b)
+    // 20: writev(fd, iov, count)
+    wasi_case_eq(^c, 20)
+    wasi_emit_i64(^c, 0)
+    wasi_emit_lset(^c, 7)
+    wasi_emit_i64(^c, 0)
+    wasi_emit_lset(^c, 8)
+    // block $done { loop $next { if idx >= count br $done; ... } }
+    c.push(0x02)
+    c.push(0x40)
+    c.push(0x03)
+    c.push(0x40)
+    wasi_emit_lget(^c, 7)
+    wasi_emit_lget(^c, 3)
+    c.push(0x59)
+    c.push(0x0d)
+    c.push(0x01)
+    // p = i32(iov + idx * 16)
+    wasi_emit_lget(^c, 2)
+    wasi_emit_lget(^c, 7)
+    wasi_emit_i64(^c, 16)
+    c.push(0x7e)
+    c.push(0x7c)
+    c.push(0xa7)
+    wasi_emit_ltee(^c, 12)
+    wasi_emit_mem(^c, 0x29, 3, 0)
+    wasi_emit_lset(^c, 9)
+    wasi_emit_lget(^c, 12)
+    wasi_emit_mem(^c, 0x29, 3, 8)
+    wasi_emit_ltee(^c, 10)
+    wasi_emit_i64(^c, 0)
+    c.push(0x55)
+    wasi_emit_if_void(^c)
+    wasi_emit_i32(^c, WASI_SCRATCH_IOV)
+    wasi_emit_lget(^c, 9)
+    c.push(0xa7)
+    wasi_emit_mem(^c, 0x36, 2, 0)
+    wasi_emit_i32(^c, WASI_SCRATCH_IOV + 4)
+    wasi_emit_lget(^c, 10)
+    c.push(0xa7)
+    wasi_emit_mem(^c, 0x36, 2, 0)
+    wasi_emit_lget(^c, 1)
+    c.push(0xa7)
+    wasi_emit_i32(^c, WASI_SCRATCH_IOV)
+    wasi_emit_i32(^c, 1)
+    wasi_emit_i32(^c, WASI_SCRATCH_NREAD)
+    wasi_emit_call(^c, wasi_fd_write)
+    wasi_emit_ltee(^c, 11)
+    wasi_emit_i32(^c, 0)
+    c.push(0x47)
+    wasi_emit_if_void(^c)
+    wasi_emit_lget(^c, 8)
+    wasi_emit_i64(^c, 0)
+    c.push(0x55)
+    wasi_emit_if_void(^c)
+    wasi_emit_lget(^c, 8)
+    c.push(0x0f)
+    c.push(0x0b)
+    wasi_emit_i64(^c, -5)
+    c.push(0x0f)
+    c.push(0x0b)
+    // t2 = wrote; total += t2; if t2 < len return total
+    wasi_emit_i32(^c, WASI_SCRATCH_NREAD)
+    wasi_emit_mem(^c, 0x28, 2, 0)
+    c.push(0xad)
+    wasi_emit_ltee(^c, 9)
+    wasi_emit_lget(^c, 8)
+    c.push(0x7c)
+    wasi_emit_lset(^c, 8)
+    wasi_emit_lget(^c, 9)
+    wasi_emit_lget(^c, 10)
+    c.push(0x53)
+    wasi_emit_if_void(^c)
+    wasi_emit_lget(^c, 8)
+    c.push(0x0f)
+    c.push(0x0b)
+    c.push(0x0b)
+    // idx += 1; br $next
+    wasi_emit_lget(^c, 7)
+    wasi_emit_i64(^c, 1)
+    c.push(0x7c)
+    wasi_emit_lset(^c, 7)
+    c.push(0x0c)
+    c.push(0x00)
+    c.push(0x0b)
+    c.push(0x0b)
+    wasi_emit_lget(^c, 8)
+    c.push(0x0f)
+    c.push(0x0b)
+    // 0: read(fd, buf, len)
+    wasi_case_eq(^c, 0)
+    wasi_emit_lget(^c, 3)
+    wasi_emit_i64(^c, 0)
+    c.push(0x57)
+    wasi_emit_if_void(^c)
+    wasi_emit_i64(^c, 0)
+    c.push(0x0f)
+    c.push(0x0b)
+    wasi_emit_i32(^c, WASI_SCRATCH_IOV)
+    wasi_emit_lget(^c, 2)
+    c.push(0xa7)
+    wasi_emit_mem(^c, 0x36, 2, 0)
+    wasi_emit_i32(^c, WASI_SCRATCH_IOV + 4)
+    wasi_emit_lget(^c, 3)
+    c.push(0xa7)
+    wasi_emit_mem(^c, 0x36, 2, 0)
+    wasi_emit_lget(^c, 1)
+    c.push(0xa7)
+    wasi_emit_i32(^c, WASI_SCRATCH_IOV)
+    wasi_emit_i32(^c, 1)
+    wasi_emit_i32(^c, WASI_SCRATCH_NREAD)
+    wasi_emit_call(^c, wasi_fd_read)
+    c.push(0x45)
+    wasi_emit_if_void(^c)
+    wasi_emit_i32(^c, WASI_SCRATCH_NREAD)
+    wasi_emit_mem(^c, 0x28, 2, 0)
+    c.push(0xad)
+    c.push(0x0f)
+    c.push(0x0b)
+    wasi_emit_i64(^c, -5)
+    c.push(0x0f)
+    c.push(0x0b)
+    // 3: close(fd)
+    wasi_case_eq(^c, 3)
+    wasi_emit_lget(^c, 1)
+    wasi_emit_i64(^c, 2)
+    c.push(0x57)
+    wasi_emit_if_void(^c)
+    wasi_emit_i64(^c, 0)
+    c.push(0x0f)
+    c.push(0x0b)
+    wasi_emit_lget(^c, 1)
+    c.push(0xa7)
+    wasi_emit_call(^c, wasi_fd_close)
+    c.push(0x45)
+    wasi_emit_if_void(^c)
+    wasi_emit_i64(^c, 0)
+    c.push(0x0f)
+    c.push(0x0b)
+    wasi_emit_i64(^c, -9)
+    c.push(0x0f)
+    c.push(0x0b)
+    // 9: mmap(addr, len, prot, flags, fd, offset)
+    wasi_case_eq(^c, 9)
+    wasi_emit_lget(^c, 3)
+    wasi_emit_i64(^c, 2)
+    c.push(0x83)
+    wasi_emit_i64(^c, 0)
+    c.push(0x52)
+    wasi_emit_if_void(^c)
+    wasi_emit_lget(^c, 4)
+    wasi_emit_i64(^c, 0x21)
+    c.push(0x83)
+    wasi_emit_i64(^c, 1)
+    c.push(0x51)
+    wasi_emit_if_void(^c)
+    wasi_emit_i64(^c, -38)
+    c.push(0x0f)
+    c.push(0x0b)
+    c.push(0x0b)
+    wasi_emit_lget(^c, 2)
+    wasi_emit_call(^c, fn_mmap)
+    c.push(0x0f)
+    c.push(0x0b)
+    // 10: mprotect(addr, len, prot)
+    wasi_case_eq(^c, 10)
+    wasi_emit_lget(^c, 3)
+    wasi_emit_i64(^c, 4)
+    c.push(0x83)
+    wasi_emit_i64(^c, 0)
+    c.push(0x52)
+    wasi_emit_if_void(^c)
+    wasi_emit_i64(^c, -13)
+    c.push(0x0f)
+    c.push(0x0b)
+    wasi_emit_i64(^c, 0)
+    c.push(0x0f)
+    c.push(0x0b)
+    // 11: munmap
+    wasi_case_eq(^c, 11)
+    wasi_emit_i64(^c, 0)
+    c.push(0x0f)
+    c.push(0x0b)
+    // 12: brk
+    wasi_case_eq(^c, 12)
+    wasi_emit_i64(^c, -12)
+    c.push(0x0f)
+    c.push(0x0b)
+    // 13: rt_sigaction(sig, act, old)
+    wasi_case_eq(^c, 13)
+    wasi_emit_lget(^c, 3)
+    wasi_emit_i64(^c, 0)
+    c.push(0x52)
+    wasi_emit_if_void(^c)
+    wasi_emit_lget(^c, 3)
+    c.push(0xa7)
+    wasi_emit_i32(^c, 0)
+    wasi_emit_i32(^c, 32)
+    wasi_emit_memfill(^c)
+    c.push(0x0b)
+    wasi_emit_i64(^c, 0)
+    c.push(0x0f)
+    c.push(0x0b)
+    // 14: rt_sigprocmask(how, set, old)
+    wasi_case_eq(^c, 14)
+    wasi_emit_lget(^c, 3)
+    wasi_emit_i64(^c, 0)
+    c.push(0x52)
+    wasi_emit_if_void(^c)
+    wasi_emit_lget(^c, 3)
+    c.push(0xa7)
+    wasi_emit_i32(^c, 0)
+    wasi_emit_i32(^c, 8)
+    wasi_emit_memfill(^c)
+    c.push(0x0b)
+    wasi_emit_i64(^c, 0)
+    c.push(0x0f)
+    c.push(0x0b)
+    // 16: ioctl
+    wasi_case_eq(^c, 16)
+    wasi_emit_i64(^c, -25)
+    c.push(0x0f)
+    c.push(0x0b)
+    // 24: sched_yield
+    wasi_case_eq(^c, 24)
+    wasi_emit_call(^c, wasi_sched_yield)
+    c.push(0x1a)
+    wasi_emit_i64(^c, 0)
+    c.push(0x0f)
+    c.push(0x0b)
+    // 28: madvise(addr, len, advice)
+    wasi_case_eq(^c, 28)
+    wasi_emit_lget(^c, 3)
+    wasi_emit_i64(^c, 4)
+    c.push(0x51)
+    wasi_emit_if_void(^c)
+    wasi_emit_lget(^c, 1)
+    c.push(0xa7)
+    wasi_emit_i32(^c, 0)
+    wasi_emit_lget(^c, 2)
+    c.push(0xa7)
+    wasi_emit_memfill(^c)
+    c.push(0x0b)
+    wasi_emit_i64(^c, 0)
+    c.push(0x0f)
+    c.push(0x0b)
+    // 39: getpid, 124: getsid, 186: gettid, 218: set_tid_address
+    loop nr in [Int]{39, 124, 186, 218} {
+        wasi_case_eq(^c, nr)
+        wasi_emit_i64(^c, 1)
+        c.push(0x0f)
+        c.push(0x0b)
+    }
+    // 60: exit, 231: exit_group
+    loop nr in [Int]{60, 231} {
+        wasi_case_eq(^c, nr)
+        wasi_emit_lget(^c, 1)
+        wasi_emit_i64(^c, 255)
+        c.push(0x83)
+        c.push(0xa7)
+        wasi_emit_call(^c, wasi_proc_exit)
+        c.push(0x00)
+        c.push(0x0b)
+    }
+    // 62: kill(pid, sig)
+    wasi_case_eq(^c, 62)
+    wasi_emit_lget(^c, 2)
+    c.push(0x50)
+    wasi_emit_if_void(^c)
+    wasi_emit_i64(^c, 0)
+    c.push(0x0f)
+    c.push(0x0b)
+    wasi_emit_i32(^c, 128)
+    wasi_emit_lget(^c, 2)
+    wasi_emit_i64(^c, 127)
+    c.push(0x83)
+    c.push(0xa7)
+    c.push(0x6a)
+    wasi_emit_call(^c, wasi_proc_exit)
+    c.push(0x00)
+    c.push(0x0b)
+    // 234: tgkill(tgid, tid, sig)
+    wasi_case_eq(^c, 234)
+    wasi_emit_lget(^c, 3)
+    c.push(0x50)
+    wasi_emit_if_void(^c)
+    wasi_emit_i64(^c, 0)
+    c.push(0x0f)
+    c.push(0x0b)
+    wasi_emit_i32(^c, 128)
+    wasi_emit_lget(^c, 3)
+    wasi_emit_i64(^c, 127)
+    c.push(0x83)
+    c.push(0xa7)
+    c.push(0x6a)
+    wasi_emit_call(^c, wasi_proc_exit)
+    c.push(0x00)
+    c.push(0x0b)
+    // 72: fcntl(fd, cmd)
+    wasi_case_eq(^c, 72)
+    wasi_emit_lget(^c, 2)
+    wasi_emit_i64(^c, 3)
+    c.push(0x51)
+    wasi_emit_if_void(^c)
+    wasi_emit_i64(^c, 2)
+    c.push(0x0f)
+    c.push(0x0b)
+    wasi_emit_i64(^c, 0)
+    c.push(0x0f)
+    c.push(0x0b)
+    // 97: getrlimit(resource, old)
+    wasi_case_eq(^c, 97)
+    wasi_emit_rlimit(^c, 1, 2)
+    c.push(0x0b)
+    // 302: prlimit64(pid, resource, new_limit, old)
+    wasi_case_eq(^c, 302)
+    wasi_emit_rlimit(^c, 2, 4)
+    c.push(0x0b)
+    // 102..115, 149, 273: return 0
+    loop nr in [Int]{102, 104, 107, 108, 110, 115, 149, 273} {
+        wasi_case_eq(^c, nr)
+        wasi_emit_i64(^c, 0)
+        c.push(0x0f)
+        c.push(0x0b)
+    }
+    // 131: sigaltstack(ss, old)
+    wasi_case_eq(^c, 131)
+    wasi_emit_lget(^c, 2)
+    wasi_emit_i64(^c, 0)
+    c.push(0x52)
+    wasi_emit_if_void(^c)
+    wasi_emit_lget(^c, 2)
+    c.push(0xa7)
+    wasi_emit_i32(^c, 0)
+    wasi_emit_i32(^c, 24)
+    wasi_emit_memfill(^c)
+    wasi_emit_lget(^c, 2)
+    c.push(0xa7)
+    wasi_emit_i32(^c, 2)
+    wasi_emit_mem(^c, 0x36, 2, 8)
+    c.push(0x0b)
+    wasi_emit_i64(^c, 0)
+    c.push(0x0f)
+    c.push(0x0b)
+    // 157: prctl(option)
+    wasi_case_eq(^c, 157)
+    wasi_emit_lget(^c, 1)
+    wasi_emit_i64(^c, 15)
+    c.push(0x51)
+    wasi_emit_if_void(^c)
+    wasi_emit_i64(^c, 0)
+    c.push(0x0f)
+    c.push(0x0b)
+    wasi_emit_i64(^c, -22)
+    c.push(0x0f)
+    c.push(0x0b)
+    // 158: arch_prctl(code, addr)
+    wasi_case_eq(^c, 158)
+    wasi_emit_lget(^c, 1)
+    wasi_emit_i64(^c, 0x1001)
+    c.push(0x51)
+    wasi_emit_if_void(^c)
+    wasi_emit_lget(^c, 2)
+    wasi_emit_gset(^c, WEB_GLOBAL_TLS)
+    wasi_emit_i64(^c, 0)
+    c.push(0x0f)
+    c.push(0x0b)
+    wasi_emit_lget(^c, 1)
+    wasi_emit_i64(^c, 0x1004)
+    c.push(0x51)
+    wasi_emit_if_void(^c)
+    wasi_emit_lget(^c, 2)
+    c.push(0xa7)
+    wasi_emit_gget(^c, WEB_GLOBAL_TLS)
+    wasi_emit_mem(^c, 0x37, 3, 0)
+    wasi_emit_i64(^c, 0)
+    c.push(0x0f)
+    c.push(0x0b)
+    wasi_emit_i64(^c, -22)
+    c.push(0x0f)
+    c.push(0x0b)
+    // 202: futex(addr, op, val, timeout)
+    wasi_case_eq(^c, 202)
+    wasi_emit_lget(^c, 2)
+    wasi_emit_i64(^c, 127)
+    c.push(0x83)
+    wasi_emit_ltee(^c, 7)
+    c.push(0x50)
+    wasi_emit_if_void(^c)
+    wasi_emit_i64(^c, -11)
+    c.push(0x0f)
+    c.push(0x0b)
+    wasi_emit_lget(^c, 7)
+    wasi_emit_i64(^c, 9)
+    c.push(0x51)
+    wasi_emit_if_void(^c)
+    wasi_emit_i64(^c, -11)
+    c.push(0x0f)
+    c.push(0x0b)
+    wasi_emit_i64(^c, 0)
+    c.push(0x0f)
+    c.push(0x0b)
+    // 204: sched_getaffinity(pid, size, mask)
+    wasi_case_eq(^c, 204)
+    wasi_emit_lget(^c, 2)
+    wasi_emit_i64(^c, 0)
+    c.push(0x55)
+    wasi_emit_if_void(^c)
+    wasi_emit_lget(^c, 3)
+    c.push(0xa7)
+    wasi_emit_i32(^c, 0)
+    wasi_emit_lget(^c, 2)
+    c.push(0xa7)
+    wasi_emit_memfill(^c)
+    wasi_emit_lget(^c, 3)
+    c.push(0xa7)
+    wasi_emit_i32(^c, 1)
+    wasi_emit_mem(^c, 0x3a, 0, 0)
+    c.push(0x0b)
+    wasi_emit_i64(^c, 8)
+    c.push(0x0f)
+    c.push(0x0b)
+    // 228: clock_gettime(clock, timespec)
+    wasi_case_eq(^c, 228)
+    wasi_emit_lget(^c, 1)
+    c.push(0x50)
+    c.push(0x04)
+    c.push(U8{WASM_I32})
+    wasi_emit_i32(^c, 0)
+    c.push(0x05)
+    wasi_emit_i32(^c, 1)
+    c.push(0x0b)
+    wasi_emit_i64(^c, 1)
+    wasi_emit_i32(^c, WASI_SCRATCH_TIME)
+    wasi_emit_call(^c, wasi_clock_time_get)
+    wasi_emit_i32(^c, 0)
+    c.push(0x47)
+    wasi_emit_if_void(^c)
+    wasi_emit_i64(^c, -22)
+    c.push(0x0f)
+    c.push(0x0b)
+    wasi_emit_i32(^c, WASI_SCRATCH_TIME)
+    wasi_emit_mem(^c, 0x29, 3, 0)
+    wasi_emit_lset(^c, 7)
+    wasi_emit_lget(^c, 2)
+    c.push(0xa7)
+    wasi_emit_lget(^c, 7)
+    wasi_emit_i64(^c, 1000000000)
+    c.push(0x80)
+    wasi_emit_mem(^c, 0x37, 3, 0)
+    wasi_emit_lget(^c, 2)
+    c.push(0xa7)
+    wasi_emit_lget(^c, 7)
+    wasi_emit_i64(^c, 1000000000)
+    c.push(0x82)
+    wasi_emit_mem(^c, 0x37, 3, 8)
+    wasi_emit_i64(^c, 0)
+    c.push(0x0f)
+    c.push(0x0b)
+    // 229: clock_getres(clock, timespec)
+    wasi_case_eq(^c, 229)
+    wasi_emit_lget(^c, 2)
+    wasi_emit_i64(^c, 0)
+    c.push(0x52)
+    wasi_emit_if_void(^c)
+    wasi_emit_lget(^c, 2)
+    c.push(0xa7)
+    wasi_emit_i64(^c, 0)
+    wasi_emit_mem(^c, 0x37, 3, 0)
+    wasi_emit_lget(^c, 2)
+    c.push(0xa7)
+    wasi_emit_i64(^c, 1)
+    wasi_emit_mem(^c, 0x37, 3, 8)
+    c.push(0x0b)
+    wasi_emit_i64(^c, 0)
+    c.push(0x0f)
+    c.push(0x0b)
+    // Default: -ENOSYS (-38).
+    wasi_emit_i64(^c, -38)
+    wasi_body_wrap(4, 2, c)
+}
+
+priv wasi_emit_rlimit: fn(c: ^[U8], res_local: Int, old_local: Int) {
+    wasi_emit_lget(^c, old_local)
+    wasi_emit_i64(^c, 0)
+    c.push(0x52)
+    wasi_emit_if_void(^c)
+    wasi_emit_i64(^c, -1)
+    wasi_emit_lset(^c, 7)
+    wasi_emit_lget(^c, res_local)
+    wasi_emit_i64(^c, 3)
+    c.push(0x51)
+    wasi_emit_if_void(^c)
+    wasi_emit_i64(^c, WASI_STACK_BYTES)
+    wasi_emit_lset(^c, 7)
+    c.push(0x0b)
+    wasi_emit_lget(^c, res_local)
+    wasi_emit_i64(^c, 7)
+    c.push(0x51)
+    wasi_emit_if_void(^c)
+    wasi_emit_i64(^c, 1024)
+    wasi_emit_lset(^c, 7)
+    c.push(0x0b)
+    wasi_emit_lget(^c, old_local)
+    c.push(0xa7)
+    wasi_emit_lget(^c, 7)
+    wasi_emit_mem(^c, 0x37, 3, 0)
+    wasi_emit_lget(^c, old_local)
+    c.push(0xa7)
+    wasi_emit_lget(^c, 7)
+    wasi_emit_mem(^c, 0x37, 3, 8)
+    c.push(0x0b)
+    wasi_emit_i64(^c, 0)
+    c.push(0x0f)
+}
+
+priv wasi_emit_c_stub_body: fn(name: String, sig: String) -> [U8] {
+    ^c: [U8]{}
+    if name == "getauxval" {
+        wasi_emit_lget(^c, 0)
+        wasi_emit_i64(^c, 6)
+        c.push(0x51)
+        wasi_emit_if_void(^c)
+        wasi_emit_i64(^c, 4096)
+        c.push(0x0f)
+        c.push(0x0b)
+        wasi_emit_lget(^c, 0)
+        wasi_emit_i64(^c, 25)
+        c.push(0x51)
+        wasi_emit_if_void(^c)
+        wasi_emit_i64(^c, WASI_AUX_RANDOM)
+        c.push(0x0f)
+        c.push(0x0b)
+        wasi_emit_i64(^c, 0)
+        return wasi_body_wrap(0, 0, c)
+    }
+    res: web_sig_result(sig)
+    if res == "" { return wasi_body_wrap(0, 0, c) }
+    if res == "i" {
+        wasi_emit_i32(^c, 0)
+        return wasi_body_wrap(0, 0, c)
+    }
+    if res == "f" {
+        c.push(0x43)
+        wasm_put_fixed(^c, 0, 4)
+        return wasi_body_wrap(0, 0, c)
+    }
+    if res == "d" {
+        c.push(0x44)
+        wasm_put_fixed(^c, 0, 8)
+        return wasi_body_wrap(0, 0, c)
+    }
+    val: if name == {
+        "jet_rt_host_inline_tasks" -> 1
+        "jet_rt_host_wait" -> -38
+        "jet_rt_host_frames" | "jet_ui_provider_settle" -> -1
+        else -> 0
+    }
+    wasi_emit_i64(^c, val)
+    wasi_body_wrap(0, 0, c)
+}
+
+priv wasi_emit_start_body: fn(fn_init: Int, fn_args: Int, fn_run: Int, fn_fini: Int, fn_proc_exit: Int, stdout_direct_addr: Int) -> [U8] {
+    // local 0: status (i64)
+    ^c: [U8]{}
+    wasi_emit_call(^c, fn_init)
+    if stdout_direct_addr > 0 {
+        wasi_emit_i32(^c, stdout_direct_addr)
+        wasi_emit_i64(^c, 1)
+        wasi_emit_mem(^c, 0x37, 3, 0)
+    }
+    wasi_emit_i64(^c, 0)
+    wasi_emit_i64(^c, WASI_SCRATCH_ARGV)
+    wasi_emit_i64(^c, WASI_SCRATCH_ENVP)
+    wasi_emit_call(^c, fn_args)
+    wasi_emit_call(^c, fn_run)
+    wasi_emit_lset(^c, 0)
+    wasi_emit_call(^c, fn_fini)
+    wasi_emit_lget(^c, 0)
+    wasi_emit_i64(^c, 0)
+    c.push(0x52)
+    wasi_emit_if_void(^c)
+    wasi_emit_lget(^c, 0)
+    c.push(0xa7)
+    wasi_emit_call(^c, fn_proc_exit)
+    c.push(0x0b)
+    wasi_body_wrap(1, 0, c)
+}

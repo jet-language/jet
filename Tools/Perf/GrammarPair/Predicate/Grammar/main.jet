@@ -1,0 +1,195 @@
+// The grammar arm of the predicate grammar pair (Tools/Perf/GrammarPair.jet):
+// core.predicate's `PredGrammar` from Core/Predicate/Predicate.jet, run N
+// times over the corpus. Hand/main.jet runs the pre-cutover `PredicateParser`,
+// and both print the exact same digest.
+use {
+    core.grammar.[Grammar]
+    files: core.files
+}
+
+#CLI
+Args: struct {
+    corpus: String,
+    n: Int,
+}
+
+// copy: Core/Predicate/Predicate.jet `PredGrammar`.
+PredGrammar: Grammar{
+        pred_grammar   : body=pred_or EOF ;
+        pred_or        : first=pred_and ('||' rest+=pred_and)* ;
+        pred_and       : first=pred_not ('&&' rest+=pred_not)* ;
+        pred_not       : '!' inner=pred_not # Not
+                       | body=pred_cmp      # Cmp
+                       ;
+        pred_cmp       : first=pred_add rest+=pred_cmp_arm* ;
+        pred_cmp_arm   : op=('==' | '!=' | '<=' | '>=' | '<' | '>') rhs=pred_add ;
+        pred_add       : first=pred_mul rest+=pred_add_arm* ;
+        pred_add_arm   : op=('+' | '-') rhs=pred_mul ;
+        pred_mul       : first=pred_unary rest+=pred_mul_arm* ;
+        pred_mul_arm   : op=('*' | '/' | '%') rhs=pred_unary ;
+        pred_unary     : '-' inner=pred_unary # Neg
+                       | body=pred_postfix    # Post
+                       ;
+        pred_postfix   : base=pred_primary suffixes+=pred_suffix* ;
+        pred_suffix    : name=MEMBER args=pred_call_args? ;
+        pred_call_args : '(' (first=pred_or (',' rest+=pred_or)*)? ')' ;
+        pred_primary   : member=MEMBER call=pred_call_args? # Member
+                       | ident=IDENT call=pred_call_args?   # Ident
+                       | raw=FLOAT                          # FloatLit
+                       | raw=INT                            # IntLit
+                       | raw=TEXT                           # TextLit
+                       | '(' inner=pred_or ')'              # Group
+                       ;
+
+        MEMBER : '.' [A-Za-z_] [A-Za-z0-9_]* ;
+        IDENT  : [A-Za-z_] [A-Za-z0-9_]* ;
+        FLOAT  : [0-9] [0-9_]* '.' [0-9] [0-9_]* ;
+        INT    : [0-9] [0-9_]* ;
+        TEXT   : '"' ('\\' [nt"\\] | [^"\\{}])* '"' ;
+        WS     : [ \t\r\n]+ -> skip ;
+}
+
+lower_or: fn(n: PredOr) -> String {
+    ^acc: lower_and(n.first)
+    loop rhs in n.rest { acc = "(|| {acc} {lower_and(rhs)})" }
+    acc
+}
+
+lower_and: fn(n: PredAnd) -> String {
+    ^acc: lower_not(n.first)
+    loop rhs in n.rest { acc = "(&& {acc} {lower_not(rhs)})" }
+    acc
+}
+
+lower_not: fn(n: PredNot) -> String {
+    if n == {
+        .Not(inner) -> "(! {lower_not(inner)})"
+        .Cmp(body) -> lower_cmp(body)
+    }
+}
+
+lower_cmp: fn(n: PredCmp) -> String {
+    ^acc: lower_add(n.first)
+    loop arm in n.rest { acc = "({arm.op} {acc} {lower_add(arm.rhs)})" }
+    acc
+}
+
+lower_add: fn(n: PredAdd) -> String {
+    ^acc: lower_mul(n.first)
+    loop arm in n.rest { acc = "({arm.op} {acc} {lower_mul(arm.rhs)})" }
+    acc
+}
+
+lower_mul: fn(n: PredMul) -> String {
+    ^acc: lower_unary(n.first)
+    loop arm in n.rest { acc = "({arm.op} {acc} {lower_unary(arm.rhs)})" }
+    acc
+}
+
+lower_unary: fn(n: PredUnary) -> String {
+    if n == {
+        .Neg(inner) -> "(neg {lower_unary(inner)})"
+        .Post(body) -> lower_postfix(body)
+    }
+}
+
+lower_args: fn(a: PredCallArgs) -> [String] {
+    ^args: [String]{}
+    if a.first == .Val(f) { args.push(lower_or(f)) }
+    loop r in a.rest { args.push(lower_or(r)) }
+    args
+}
+
+lower_postfix: fn(n: PredPostfix) -> String {
+    ^acc: lower_primary(n.base)
+    loop suf in n.suffixes {
+        if suf.args == .Val(a) {
+            args: lower_args(a)
+            acc = "(call {acc}{suf.name} {args.join(",")})"
+        } else {
+            acc = "(get {acc}{suf.name})"
+        }
+    }
+    acc
+}
+
+lower_primary: fn(n: PredPrimary) -> String {
+    if n == {
+        .Member(m, call_opt) -> {
+            if call_opt == .Val(a) {
+                args: lower_args(a)
+                return "(call {m} {args.join(",")})"
+            }
+            m.copy()
+        }
+        .Ident(id, call_opt) -> {
+            if call_opt == .Val(a) {
+                args: lower_args(a)
+                return "(call {id} {args.join(",")})"
+            }
+            id.copy()
+        }
+        .FloatLit(r) | .IntLit(r) | .TextLit(r) -> r.copy()
+        .Group(inner) -> lower_or(inner)
+    }
+}
+
+parse_pred: fn(src: String) -> String? {
+    parsed: PredGrammar.parse(src) !! return None
+    Val(lower_or(parsed.body))
+}
+
+corpus_lines: fn(raw: String) -> [String] {
+    ^lines: [String]{}
+    loop line in raw.split("\n") {
+        if line != "" { lines.push(line) }
+    }
+    lines
+}
+
+read_all: fn(lines: [String]) -> [String?] {
+    ^out: [String?]{}
+    loop line in lines { out.push(parse_pred(line)) }
+    out
+}
+
+len_sum: fn(rows: [String?]) -> Int {
+    ^sum: 0
+    loop row in rows {
+        if row == .Val(s) { sum += s.len() }
+    }
+    sum
+}
+
+mix: fn(hash: Int, s: String) -> Int {
+    ^h: hash
+    loop b in s.bytes() { h = (h * 31 + Int{b}) %% 4294967296 }
+    (h * 31 + 256) %% 4294967296
+}
+
+digest: fn(rows: [String?]) -> String {
+    ^refused: 0
+    ^hash: 7
+    loop row in rows {
+        s: row.copy() ?? {
+            refused += 1
+            hash = mix(hash, "refused")
+            skip
+        }
+        hash = mix(hash, s)
+    }
+    "preds {rows.len()} refused {refused} hash {hash}"
+}
+
+run: fn(args: Args) {
+    raw: files.read(args.corpus) !! panic("{args.corpus}: {err:Debug}")
+    lines: corpus_lines(raw)
+    first: read_all(lines)
+    per_pass: len_sum(first)
+    ^count: per_pass
+    loop _ in 1..<args.n {
+        count += len_sum(read_all(lines))
+    }
+    if count != per_pass * args.n { panic("a pass read another corpus") }
+    print(digest(first))
+}

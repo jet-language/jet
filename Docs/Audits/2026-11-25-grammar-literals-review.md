@@ -166,21 +166,29 @@ unrun.
 
 All Core checked-text heads and Core text format/protocol grammars live in
 deferrable private `Syntax/*.jet` parts registered with empty `owns` in
-`Compiler/Prelude/CoreSourceParts.tsv`:
+`Compiler/Prelude/CoreSourceParts.tsv` (24 `Syntax/*.jet` parts) plus the
+inline private `Grammar{…}` items in `Core/DB/Engine/Parse.jet`,
+`Core/DB/DB.jet`, `Core/DB/SQL.jet`, `Core/Time/Time.jet`,
+`Core/Browser/Browser.jet`, `Core/Encoding/Binary.jet`,
+`Core/Encoding/Plist.jet`, `Core/Package/Package.jet`,
+`Core/Predicate/Predicate.jet`, `Core/Data/JMESPath.jet`, and
+`Core/Text/Template.jet`:
 
 - **Checked-text heads:** `Core/Process/Syntax/Sh.jet` (`Sh`),
   `Core/Text/Syntax/HTML.jet` (`HTML`), `Core/DB/Syntax/SQL.jet` (`SQL`),
-  `Core/Net/Syntax/URL.jet` (`URL`), `Core/Time/Syntax/RFC3339.jet`
+  `Core/Net/Syntax/URL.jet` (`URL`, plus `QueryList` at line 673 driving
+  `Core/Net/URL.jet`'s `parse_qsl` and `parse_qs`), `Core/Time/Syntax/RFC3339.jet`
   (`DateTime`, also driving `Core/Time/Time.jet`'s `parse_rfc3339`,
   `parse_zoned`, and `civil_parse_offset` via `parse_rfc3339_parts`, alongside
-  `CivilDate`, `IsoWeekDate`, and `CivilTime` `Grammar{…}` rules for
-  `civil_parse_date`, `parse_iso_week_date`, and `civil_time_parts`/`parse_time`),
+  `CivilDate`, `IsoWeekDate`, and `CivilTime` `Grammar{…}` rules at
+  `Core/Time/Time.jet:3481, 3523, 3552` for `civil_parse_date`,
+  `parse_iso_week_date`, and `civil_time_parts`/`parse_time`),
   `Core/Files/Syntax/Path.jet` (`Path`), and `Core/Regex/Syntax/Regex.jet`
   (`Regex`). The remaining hand-written checked literal heads in `Core/` are:
   - the three numeric hypercomplex `impl DSL` heads `Complex`
-    (`Core/Math/Math.jet:8206-8262`), `Complex32`
-    (`Core/Math/Math.jet:8520-8576`), and `Quaternion`
-    (`Core/Math/Math.jet:13651-13713`), backed by `Core/Math/DSL.jet:86-238`;
+    (`Core/Math/Math.jet:8212-8268`), `Complex32`
+    (`Core/Math/Math.jet:8526-8582`), and `Quaternion`
+    (`Core/Math/Math.jet:13657-13719`), backed by `Core/Math/DSL.jet:86-238`;
   - the three compiler-integrated `impl DSL` heads `Migration`
     (`Core/Encoding/Migration.jet:55-104`, parser at `363-499`), `States`
     (`Core/States/States.jet:64-113`, parser at `263-336`), and `Protocol`
@@ -191,50 +199,114 @@ deferrable private `Syntax/*.jet` parts registered with empty `owns` in
     (`Core/HTTP/HTTP.jet:361-401`, `impl Literal.Text` at `384-390`, checker
     `header_value_fault` at `419-427`),
   all kept hand-written as recorded below.
-- **SQL engine and query parsers:** `Core/DB/Engine/Parse.jet` (`Step: Grammar{…}` with
-  zero-copy `SQLSink` driving `SQLBuilder` / `ast.AST`; Lemon LALR tables in
-  `ParseTables.jet` and the hand-written lexer in `Tokenize.jet` deleted),
-  `Core/DB/DB.jet` (`WordStream: Grammar{…}` with zero-copy `SQLWordSink`
-  replacing its hand-written `sql_tokens` byte scanner),
-  `Core/DB/Engine/Func.jet` (SQLite `json()`/`jsonb()` JSON5 text-to-JSONB
-  translation running exclusively on `Core/Encoding/Syntax/JSON5.jet`'s checked
-  `Document` grammar via `translate_to_jsonb`, with the hand-written JSON5
-  fallback parser deleted), and `Core/DB/SQL.jet` (`TokenStream` and
-  `QueryStmt` grammars replacing the hand-written `sql_tokens` and
-  `parse_sql_query` readers, with `Core/DB/Query.jet`'s
-  `analytics_sql_columns` reading through `parse_sql_query`).
-- **Format and protocol grammars:** `Core/Net/Syntax/{MIME,IP}.jet`,
-  `Core/Encoding/Syntax/{Ini,JSON,CSV,TOML,XML,JSON5}.jet`,
+- **SQL engine and query parsers:** `Core/DB/Engine/Parse.jet` (`Step: Grammar{…}`
+  at line 77 with zero-copy `SQLSink` driving `SQLBuilder` / `ast.AST`; Lemon
+  LALR tables in `ParseTables.jet` and the hand-written lexer in `Tokenize.jet`
+  deleted), `Core/DB/DB.jet` (`WordStream: Grammar{…}` at line 1792 with
+  zero-copy `SQLWordSink` replacing its hand-written `sql_tokens` byte
+  scanner), `Core/DB/Engine/Func.jet` (SQLite `json()`/`jsonb()` JSON5
+  text-to-JSONB translation running exclusively on
+  `Core/Encoding/Syntax/JSON5.jet`'s checked `Document` grammar via
+  `translate_to_jsonb`, with the hand-written JSON5 fallback parser deleted),
+  and `Core/DB/SQL.jet` (`TokenStream` at line 96 and `QueryStmt` at line 248
+  replacing the hand-written `sql_tokens` and `parse_sql_query` readers, with
+  `Core/DB/Query.jet`'s `analytics_sql_columns` reading through
+  `parse_sql_query`).
+- **Format, query, and protocol grammars:** `Core/Net/Syntax/{MIME,IP,URL}.jet`
+  (with `Core/Net/Net.jet:2845-2859` `parse_ipv4_bytes`/`parse_ip_bytes`
+  delegating through `core.net.ip` and `Core/Net/URL.jet`'s
+  `parse_qsl`/`parse_qs` driven by `QueryList`),
+  `Core/Encoding/Syntax/{Ini,JSON,CSV,TOML,XML,JSON5}.jet` (with
+  `Core/Encoding/JSONC.jet` reading comments via
+  `Core/Encoding/Syntax/JSON.jet` `json_parse_text(..., comments: true)` and
+  `Core/Encoding/JSONL.jet` reading each line record via `json.parse`),
+  `Core/Encoding/Binary.jet` (`FormatSpec` at line 430 for `parse_fmt`),
+  `Core/Encoding/Plist.jet` (`PlistCharRef`, `PlistDate`, `PlistInteger`,
+  `PlistReal`, `PlistAttrs`, and `PlistDoc` at lines 674-774),
   `Core/Log/Syntax/Filter.jet`, `Core/Crypto/Syntax/{UUID,PEM}.jet`,
   `Core/HTTP/Syntax/{Head,Route}.jet`,
   `Core/App/Syntax/{Cron,SyncDocument}.jet`, `Core/UI/Syntax/Xkb.jet`,
-  `Core/Service/Syntax/Record.jet`, and `Core/Browser/Browser.jet`
-  (`LockDoc: Grammar{…}` for `parse_locked` `.jet/lock` `[[browser]]` entries).
+  `Core/Service/Syntax/Record.jet`, `Core/Browser/Browser.jet` (`LockDoc` at
+  line 3482 for `parse_locked`), `Core/Package/Package.jet` (`SpdxGrammar` at
+  line 331 for SPDX `LicenseExpr.parse`), `Core/Predicate/Predicate.jet`
+  (`PredGrammar` at line 296 for `lift`), `Core/Data/JMESPath.jet`
+  (`JpGrammar` at line 209 for JMESPath expressions), and
+  `Core/Text/Template.jet` (`TemplateDoc`, `TagBody`, and `RawTagBody` at
+  lines 213, 246, and 267 for `parse_html` and `parse_text`).
 
 ### Kept hand-written parsers and rationale
 
 | File(s) | Reason kept hand-written |
 |---|---|
-| `Core/Math/Math.jet:8206-8262` (`Complex`), `Core/Math/Math.jet:8520-8576` (`Complex32`), `Core/Math/Math.jet:13651-13713` (`Quaternion`), `Core/Math/DSL.jet:86-238` | Numeric hypercomplex component accumulation (`a + bi + cj + dk`) with IEEE-754 float parsing, arbitrary term order/sign folding, runtime expression holes (`y * i`), and zero-alloc compile-time numeric evaluation where a generic grammar AST adds overhead without structural ambiguity |
+| `Core/Math/Math.jet:8212-8268` (`Complex`), `Core/Math/Math.jet:8526-8582` (`Complex32`), `Core/Math/Math.jet:13657-13719` (`Quaternion`), `Core/Math/DSL.jet:86-238` | Numeric hypercomplex component accumulation (`a + bi + cj + dk`) with IEEE-754 float parsing, arbitrary term order/sign folding, runtime expression holes (`y * i`), and zero-alloc compile-time numeric evaluation where a generic grammar AST adds overhead without structural ambiguity |
 | `Core/Encoding/Migration.jet:55-104, 363-499` (`Migration`) | Compiler-integrated `ExpandItems` schema-migration head embedding arbitrary Jet type annotations and raw default/converter expressions (`add field: Type = default`, `change field: Old -> New via { … }`) with balanced-delimiter scanning and verbatim byte-span mapping (`copied`/`copied_from`) so Jet type/expression errors point into the literal |
 | `Core/States/States.jet:64-113, 263-336` (`States`) | Resilient line-oriented typestate declaration head (`Draft -> Confirmed, Canceled`, `Open: Draft \| Confirmed`) that recovers per-entry so a syntax error never hides sibling declarations, supplies exact `DSLSpan` coordinates to sema typestate checking, and directly drives canonical `States.format` and editor tokens |
 | `Core/Tasks/Protocol.jet:56-92, 450-524` (`Protocol`) | Compiler-integrated `ExpandItems` session-protocol head embedding arbitrary Jet field type annotations inside `client`/`server` steps and mapping verbatim byte spans (`copied`/`copied_from`) into generated `#Linear` typestate handles and message structs |
 | `Core/HTTP/HTTP.jet:323-356, 405-415` (`HeaderName`), `Core/HTTP/HTTP.jet:361-401, 419-427` (`HeaderValue`) | Plain string-literal heads (`impl Literal.Text` / `#run from_literal`) performing single-pass RFC 9110 token/field-value byte-class checks with exact offending-byte and 1-based offset diagnostics, where a grammar AST would add unnecessary overhead |
 | `Core/Text/HTML.jet` | WHATWG error-recovering non-CFG HTML5 tree builder (adoption agency algorithm, foster parenting, active formatting elements, and foreign-content namespace switching); checked `HTML{…}` literals run on `Core/Text/Syntax/HTML.jet` |
-| `Core/Encoding/Plist.jet` | Strict Apple XML property-list subset (`<plist>`/`<dict>`/`<array>`/`<data>`/`<date>`) with closed tag vocabulary and typed base64/date decoding |
 | `Core/Encoding/YAML.jet` | Indentation- and context-sensitive block/flow layout outside context-free grammars |
 | `Core/Encoding/Stream.jet` | Incremental resumable pull/push codec over chunked `Reader`/`Writer` streams |
 | `Core/Encoding/CSV.jet` (custom delimiter path) | Runtime-selected delimiter, quote, and header policy; default RFC 4180 comma CSV runs on `Core/Encoding/Syntax/CSV.jet` |
-| `Core/Encoding/Binary.jet` (`parse_fmt`) | Compact Python `struct`-style binary pack/unpack format descriptor (`<`/`>`/`!`, repeat counts, single-character field codes) |
 | `Core/UI/Draw.jet` (`parse_atlas`) | Permissive line-oriented texture-atlas manifest (`atlas:`/`texture:`/`region:`) that tolerates unknown or malformed lines and derives fallback texture paths from the atlas filename |
 | `Core/HTTP/HTTP.jet` (`cookies_parse`) | Permissive `Cookie` request-header `name=value` semicolon splitter that tolerates malformed segments without failing; HTTP head/route parsing runs on `Core/HTTP/Syntax/{Head,Route}.jet` |
-| `Core/Text/Parse.jet`, `Core/Math/Math.jet` (`decimal_parse`) | Primitive scalar number parsers called by grammar tree lowerers |
+| `Core/Text/Parse.jet`, `Core/Math/DecimalKernels.jet:72` (`decimal_parse`), `Core/Web/{Forms,Router}.jet` (`parse_kind`, `parse_int_text`, `parse_float_text`, `parse_json_query`) | Primitive scalar number parsers called by grammar tree lowerers and thin scalar/JSON web parameter adapters |
 | `Core/Files/Runtime/KernelPathComponents.jet` | Byte-level OS path separator and drive/UNC prefix splitting (`Path{…}` literals run on `Core/Files/Syntax/Path.jet`) |
 | `Core/Data/Data.jet` (`parse_format`) | Fixed format-name keyword lookup table, not a grammar |
-| `Core/DB/DB.jet` (`table_parse_policy_join`, `parse_trace`) | Compiler-emitted tab-delimited `__guard_plan` wire strings (`join\t…` / `table\t…` / `col\t…`) and test-only VFS trace log helper, not user-written text |
+| `Core/DB/DB.jet` (`table_parse_policy_join`, `parse_trace`), `Core/DB/Engine/Func.jet:1958-2350` (`parse_date_or_time`, `parse_modifier`, `parse_modifier_amount`) | Compiler-emitted tab-delimited `__guard_plan` wire strings (`join\t…` / `table\t…` / `col\t…`), test-only VFS trace log helper, and SQLite's permissive byte-prefix date/time scalar-function modifier reader |
 | `Core/Time/Time.jet` (`civil_parse_*_format`, `civil_codec_datetime`, `civil_tz_rule`) | Runtime `strftime` format-string interpreter, permissive `Dyn` wire codec (`2024-02-29T01:02:03.1a2Z`), and TZif binary footer POSIX rule decoder; public RFC 3339, RFC 9557, offset, civil-date, ISO week-date, and civil-time parsing run on `Core/Time/Syntax/RFC3339.jet` and `CivilDate` / `IsoWeekDate` / `CivilTime` |
 | `Core/Args/Args.jet` | Operates on already-split `[String]` argv lists, not raw text |
-| Binary format modules (`Core/Crypto/{ASN1,X509*,PKCS*,Jetc}`, `Core/Net/SSL/*`, `Core/Data/Parquet.jet`, `Core/Archive/*`, `Core/Encoding/{CBOR*,Binary,Eetf}`, `Core/DB/Engine/{Btree,Record}`, `Core/DB/Engine/Func.jet` JSONB binary blob renderer, `Core/Image/*`, `Core/UI/Font.jet`) | Binary wire and container layouts, not text grammars |
+| Binary format modules (`Core/Crypto/{ASN1,X509*,PKCS*,Jetc}`, `Core/Net/SSL/*`, `Core/Data/Parquet.jet`, `Core/Archive/*`, `Core/Encoding/{Beve,BSON,CBOR*,Binary,Eetf,MsgPack}`, `Core/DB/Engine/{Btree,Record}`, `Core/DB/Engine/Func.jet` JSONB binary blob renderer, `Core/Image/*`, `Core/UI/Font.jet`) | Binary wire and container layouts, not text grammars (note: `Core/Encoding/Binary.jet`'s text format descriptor `parse_fmt` runs on `FormatSpec: Grammar{…}`) |
 | `Core/Encoding/XMLEngine.jet`, `Core/Regex/Regex.jet`, `Core/HTTP/{HTTP,Server}.jet`, `Core/Service/Service.jet`, `Core/UI/Xkb.jet`, `Core/Crypto/PEM.jet` | Lossless lexical/UTF-16/C14N/entity-policy engines, constant-time secret decoding, and diagnostic fallback paths retained where exact UTF-8 byte/scalar offsets or nesting beyond `GRAMMAR_MAX_DEPTH` are required alongside their checked `Syntax/*.jet` grammars |
 | `Core/Compiler/Compiler.jet` | Jet's own language frontend parser |
 
+### Paired parse-speed inventory (`Tools/Perf/GrammarPair/` and `Tools/Gauntlet/measurement-manifest.json`)
+
+Every Core text-format parser replaced by a `Grammar{…}` literal has a paired
+`Hand` vs `Grammar` benchmark under `Tools/Perf/GrammarPair/` registered in
+`Tools/Gauntlet/measurement-manifest.json` (`grammar_pairs.pairs`, 34 pairs
+total):
+
+| Pair ID | Directory | Replaces | Timed gate command |
+|---|---|---|---|
+| `url` | `Tools/Perf/GrammarPair/URL` | `Core/Net/URL.jet` (`parse`) | `jet Tools/Perf/GrammarPair.jet --pair url --output Tools/Perf/GrammarPair/URL/evidence.json` |
+| `regex` | `Tools/Perf/GrammarPair/Regex` | `Core/Regex/Regex.jet` (`PatternParser`) | `jet Tools/Perf/GrammarPair.jet --pair regex --output Tools/Perf/GrammarPair/Regex/evidence.json` |
+| `csv` | `Tools/Perf/GrammarPair/CSV` | `Core/Encoding/CSV.jet` (comma `parse_rows_with`) | `jet Tools/Perf/GrammarPair.jet --pair csv --output Tools/Perf/GrammarPair/CSV/evidence.json` |
+| `toml` | `Tools/Perf/GrammarPair/TOML` | `Core/Encoding/TOML.jet` (`TOMLParser`) | `jet Tools/Perf/GrammarPair.jet --pair toml --output Tools/Perf/GrammarPair/TOML/evidence.json` |
+| `http_head` | `Tools/Perf/GrammarPair/HTTPHead` | `Core/HTTP/{HTTP,Server,Client}.jet` head readers | `jet Tools/Perf/GrammarPair.jet --pair http_head --output Tools/Perf/GrammarPair/HTTPHead/evidence.json` |
+| `route` | `Tools/Perf/GrammarPair/Route` | `Core/HTTP/Server.jet` (`route_parse`) | `jet Tools/Perf/GrammarPair.jet --pair route --output Tools/Perf/GrammarPair/Route/evidence.json` |
+| `cron` | `Tools/Perf/GrammarPair/Cron` | `Core/App/App.jet` (`cron_parse`) | `jet Tools/Perf/GrammarPair.jet --pair cron --output Tools/Perf/GrammarPair/Cron/evidence.json` |
+| `service_record` | `Tools/Perf/GrammarPair/ServiceRecord` | `Core/Service/Service.jet` authority record reader | `jet Tools/Perf/GrammarPair.jet --pair service_record --output Tools/Perf/GrammarPair/ServiceRecord/evidence.json` |
+| `sync` | `Tools/Perf/GrammarPair/SyncDocument` | `Core/App/App.jet` `SyncDocument` body reader | `jet Tools/Perf/GrammarPair.jet --pair sync --output Tools/Perf/GrammarPair/SyncDocument/evidence.json` |
+| `mime` | `Tools/Perf/GrammarPair/MIME` | `Core/Net/MIME.jet` media-type reader | `jet Tools/Perf/GrammarPair.jet --pair mime --output Tools/Perf/GrammarPair/MIME/evidence.json` |
+| `ip` | `Tools/Perf/GrammarPair/IP` | `Core/Net/IP.jet` IPv4, CIDR, IPv6 readers | `jet Tools/Perf/GrammarPair.jet --pair ip --output Tools/Perf/GrammarPair/IP/evidence.json` |
+| `uuid` | `Tools/Perf/GrammarPair/UUID` | `Core/Crypto/UUID.jet` UUID reader | `jet Tools/Perf/GrammarPair.jet --pair uuid --output Tools/Perf/GrammarPair/UUID/evidence.json` |
+| `log_filter` | `Tools/Perf/GrammarPair/LogFilter` | `Core/Log/Log.jet` filter-entry reader | `jet Tools/Perf/GrammarPair.jet --pair log_filter --output Tools/Perf/GrammarPair/LogFilter/evidence.json` |
+| `pem` | `Tools/Perf/GrammarPair/PEM` | `Core/Crypto/PEM.jet` header stepping | `jet Tools/Perf/GrammarPair.jet --pair pem --output Tools/Perf/GrammarPair/PEM/evidence.json` |
+| `xkb` | `Tools/Perf/GrammarPair/Xkb` | `Core/UI/Xkb.jet` byte lexer | `jet Tools/Perf/GrammarPair.jet --pair xkb --output Tools/Perf/GrammarPair/Xkb/evidence.json` |
+| `xml_open_tag` | `Tools/Perf/GrammarPair/XMLOpenTag` | `Core/Encoding/XMLEngine.jet` (`Scanner.open`) | `jet Tools/Perf/GrammarPair.jet --pair xml_open_tag --output Tools/Perf/GrammarPair/XMLOpenTag/evidence.json` |
+| `xml_prolog` | `Tools/Perf/GrammarPair/XMLProlog` | `Core/Encoding/XMLEngine.jet` (`doctype_fields`, declaration fields) | `jet Tools/Perf/GrammarPair.jet --pair xml_prolog --output Tools/Perf/GrammarPair/XMLProlog/evidence.json` |
+| `rfc3339` | `Tools/Perf/GrammarPair/RFC3339` | `Core/Time/Time.jet` (`parse_rfc3339`) | `jet Tools/Perf/GrammarPair.jet --pair rfc3339 --output Tools/Perf/GrammarPair/RFC3339/evidence.json` |
+| `json5` | `Tools/Perf/GrammarPair/JSON5` | `Core/DB/Engine/Func.jet` (`json_translate_text_to_blob`) | `jet Tools/Perf/GrammarPair.jet --pair json5 --output Tools/Perf/GrammarPair/JSON5/evidence.json` |
+| `json` | `Tools/Perf/GrammarPair/JSON` | `Core/Encoding/JSON.jet` (`Parser.parse_value`) | `jet Tools/Perf/GrammarPair.jet --pair json --output Tools/Perf/GrammarPair/JSON/evidence.json` |
+| `net_ip` | `Tools/Perf/GrammarPair/NetIP` | `Core/Net/Net.jet` (`parse_ipv4_bytes`, `parse_ip_bytes`) | `jet Tools/Perf/GrammarPair.jet --pair net_ip --output Tools/Perf/GrammarPair/NetIP/evidence.json` |
+| `sql_engine` | `Tools/Perf/GrammarPair/SQLEngine` | `Core/DB/Engine/Parse.jet`, `ParseTables.jet`, `Tokenize.jet` | `jet Tools/Perf/GrammarPair.jet --pair sql_engine --output Tools/Perf/GrammarPair/SQLEngine/evidence.json` |
+| `ini` | `Tools/Perf/GrammarPair/Ini` | `Core/Encoding/Ini.jet` INI line scanner | `jet Tools/Perf/GrammarPair.jet --pair ini --output Tools/Perf/GrammarPair/Ini/evidence.json` |
+| `sql_policy` | `Tools/Perf/GrammarPair/SQLPolicy` | `Core/DB/DB.jet` (`sql_tokens`, `sql_simple_target`, `sql_insert_shape`) | `jet Tools/Perf/GrammarPair.jet --pair sql_policy --output Tools/Perf/GrammarPair/SQLPolicy/evidence.json` |
+| `browser_lock` | `Tools/Perf/GrammarPair/BrowserLock` | `Core/Browser/Browser.jet` (`parse_locked`) | `jet Tools/Perf/GrammarPair.jet --pair browser_lock --output Tools/Perf/GrammarPair/BrowserLock/evidence.json` |
+| `civil_time` | `Tools/Perf/GrammarPair/CivilTime` | `Core/Time/Time.jet` (`civil_parse_date`, `parse_iso_week_date`, `civil_time_parts`) | `jet Tools/Perf/GrammarPair.jet --pair civil_time --output Tools/Perf/GrammarPair/CivilTime/evidence.json` |
+| `sql_query` | `Tools/Perf/GrammarPair/SQLQuery` | `Core/DB/SQL.jet` (`sql_tokens`, `parse_sql_query`) | `jet Tools/Perf/GrammarPair.jet --pair sql_query --output Tools/Perf/GrammarPair/SQLQuery/evidence.json` |
+| `binary_fmt` | `Tools/Perf/GrammarPair/BinaryFmt` | `Core/Encoding/Binary.jet` (`parse_fmt`) | `jet Tools/Perf/GrammarPair.jet --pair binary_fmt --output Tools/Perf/GrammarPair/BinaryFmt/evidence.json` |
+| `url_query` | `Tools/Perf/GrammarPair/URLQuery` | `Core/Net/URL.jet` (`parse_qsl`, `parse_qs`) | `jet Tools/Perf/GrammarPair.jet --pair url_query --output Tools/Perf/GrammarPair/URLQuery/evidence.json` |
+| `spdx` | `Tools/Perf/GrammarPair/SPDX` | `Core/Package/Package.jet` (`LicenseParser`) | `jet Tools/Perf/GrammarPair.jet --pair spdx --output Tools/Perf/GrammarPair/SPDX/evidence.json` |
+| `template` | `Tools/Perf/GrammarPair/Template` | `Core/Text/Template.jet` (`compile`, `parse_html`, `parse_text`) | `jet Tools/Perf/GrammarPair.jet --pair template --output Tools/Perf/GrammarPair/Template/evidence.json` |
+| `predicate` | `Tools/Perf/GrammarPair/Predicate` | `Core/Predicate/Predicate.jet` (`PredicateParser`) | `jet Tools/Perf/GrammarPair.jet --pair predicate --output Tools/Perf/GrammarPair/Predicate/evidence.json` |
+| `jmespath` | `Tools/Perf/GrammarPair/JMESPath` | `Core/Data/JMESPath.jet` (`Parser`) | `jet Tools/Perf/GrammarPair.jet --pair jmespath --output Tools/Perf/GrammarPair/JMESPath/evidence.json` |
+| `plist` | `Tools/Perf/GrammarPair/Plist` | `Core/Encoding/Plist.jet` XML property-list scanner | `jet Tools/Perf/GrammarPair.jet --pair plist --output Tools/Perf/GrammarPair/Plist/evidence.json` |
+
+Verification commands for the non-timed build, output-parity, manifest, and doc
+checks:
+
+- Check every pair arm: `jet check Tools/Perf/GrammarPair/<Pair>/{Hand,Grammar}/main.jet`
+- Run every pair arm at `n = 1` and verify byte-exact stdout against `expected.out`: `jet run Tools/Perf/GrammarPair/<Pair>/{Hand,Grammar}/main.jet -- --corpus Tools/Perf/GrammarPair/<Pair>/<corpus> --n 1`
+- Validate manifest schema: `node --test Tools/Gauntlet/Harness/measurement-manifest.test.mjs`
+- Validate documentation policy and flag references: `jet Tools/Agent/AgentDocFlags.jet -- --policy-only`

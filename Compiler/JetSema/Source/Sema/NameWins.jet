@@ -460,7 +460,8 @@ sema_name_wins_local_report: fn(binding: SemaScopeBinding, retired: Bool, bytes:
             .Import -> { shadowed = "the imported module `{name}`" }
             .Module -> { shadowed = "the module `{name}`" }
             .Function -> { shadowed = "the function `{name}` in this module" }
-            .Constant | .Type | .Trait | .Variant | .Field | .Local | .Parameter | .Impl | .Foreign | .Label -> {}
+            .Foreign -> { shadowed = "the foreign function `{name}`" }
+            .Constant | .Type | .Trait | .Variant | .Field | .Local | .Parameter | .Impl | .Label -> {}
         }
     }
     if shadowed == "" && check_prelude && SEMA_CALL_PRELUDE_NAMES.contains(name) {
@@ -646,40 +647,197 @@ sema_name_wins_check_module: fn(environment: SemaScopeEnvironment, program: Sema
     sema_attach_diagnostic_source_locations(^module_result.diagnostics, start, module_row.source_segments)
 }
 
+// Whether `byte` is ASCII whitespace in an import clause (space, tab, LF, CR).
+sema_name_wins_is_space: fn(byte: U8) -> Bool {
+    byte == 32 || byte == 9 || byte == 10 || byte == 13
+}
+
+// Whether `pos` opens an import row (start of source, whitespace, or `{`).
+sema_name_wins_row_opens: fn(bytes: [U8], pos: Int) -> Bool {
+    pos == 0 || sema_name_wins_is_space(bytes[pos - 1]) || bytes[pos - 1] == 123
+}
+
+// Appends bare mention renames of `local` -> `suggested` outside `skip_regions`,
+// skipping `name:` field and named-argument labels.
+sema_name_wins_push_import_mentions: fn(source: String, bytes: [U8], local: String, suggested: String, skip_regions: [Span], diag: ^Diagnostic) {
+    ^scanned: [Span]{}
+    sema_name_wins_scan_ident_spans(source, Span{start: 0, end: bytes.len()}, local, ^scanned)
+    loop mention in scanned {
+        ^skipped: false
+        loop region in skip_regions {
+            if mention.start < region.end && mention.end > region.start {
+                skipped = true
+                break
+            }
+        }
+        if skipped { skip }
+        ^after: mention.end
+        loop after < bytes.len() && (bytes[after] == 32 || bytes[after] == 9) { after += 1 }
+        if after < bytes.len() && bytes[after] == 58 { skip }
+        diag.fix_edits.push(TextEdit{span: mention, new_text: suggested.copy()})
+    }
+}
+
+// Attaches `jet fix` rename edits for an import binding `local` (written at
+// `span`), covering explicit row aliases (`alias: path`), quoted file imports
+// (`"./path"`), implicit module/member paths (`core.text`, `text`,
+// `helpers.print`), single-item member lists (`owner.[item]` with single or
+// dotted owner), and multi-item member lists (`owner.[a, item, b]`).
+sema_name_wins_import_edits: fn(base: ^^Diagnostic, source: String, local: String, span: Span, skip_regions: [Span], suggested: String) -> Diagnostic {
+    bytes: source.bytes()
+    if span.start < 0 || span.end > bytes.len() || span.end <= span.start { return base }
+
+    // 1. Quoted file import without an explicit alias: `use "./text"`.
+    if bytes[span.start] == 34 && bytes[span.end - 1] == 34 && span.end - span.start >= 2 {
+        if !sema_name_wins_row_opens(bytes, span.start) { return base }
+        ^all_skips: skip_regions.copy()
+        all_skips.push(span)
+        ^diag: diagnostic_with_edit_grade(base, TextEdit{span: Span{start: span.start, end: span.start}, new_text: "{suggested}: "}, DiagnosticFixApplicability.Safe, DiagnosticFixSafety.BehaviorPreserving)
+        sema_name_wins_push_import_mentions(source, bytes, local, suggested, all_skips, ^diag)
+        return diag
+    }
+
+    if !sema_name_wins_exact_span(span, local) { return base }
+
+    // 2. Explicit row alias: `local: path` (followed by `:`).
+    ^after_span: span.end
+    loop after_span < bytes.len() && (bytes[after_span] == 32 || bytes[after_span] == 9) { after_span += 1 }
+    if after_span < bytes.len() && bytes[after_span] == 58 {
+        ^target_end: after_span + 1
+        loop target_end < bytes.len() && (bytes[target_end] == 32 || bytes[target_end] == 9) { target_end += 1 }
+        if {
+            target_end < bytes.len() && bytes[target_end] == 34 -> {
+                target_end += 1
+                loop target_end < bytes.len() {
+                    if bytes[target_end] == 92 && target_end + 1 < bytes.len() {
+                        target_end += 2
+                        skip
+                    }
+                    if bytes[target_end] == 34 {
+                        target_end += 1
+                        break
+                    }
+                    target_end += 1
+                }
+            }
+            else -> {
+                loop target_end < bytes.len() && (sema_name_wins_ident_byte(bytes[target_end]) || bytes[target_end] == 46 || bytes[target_end] == 35) {
+                    target_end += 1
+                }
+            }
+        }
+        ^all_skips: skip_regions.copy()
+        all_skips.push(Span{start: span.start, end: target_end})
+        ^diag: diagnostic_with_edit_grade(base, TextEdit{span: span, new_text: suggested.copy()}, DiagnosticFixApplicability.Safe, DiagnosticFixSafety.BehaviorPreserving)
+        sema_name_wins_push_import_mentions(source, bytes, local, suggested, all_skips, ^diag)
+        return diag
+    }
+
+    // 3. Member list item: `owner.[..., item, ...]` (owner may be dotted).
+    ^item_start: span.start
+    loop item_start > 0 && (sema_name_wins_ident_byte(bytes[item_start - 1]) || bytes[item_start - 1] == 46) { item_start -= 1 }
+    ^prev_tok: item_start - 1
+    loop prev_tok >= 0 && sema_name_wins_is_space(bytes[prev_tok]) { prev_tok -= 1 }
+    if prev_tok >= 0 && (bytes[prev_tok] == 91 || bytes[prev_tok] == 44) {
+        ^bracket_open: prev_tok
+        loop bracket_open >= 0 && bytes[bracket_open] != 91 {
+            if !sema_name_wins_ident_byte(bytes[bracket_open]) && bytes[bracket_open] != 46 && bytes[bracket_open] != 44 && !sema_name_wins_is_space(bytes[bracket_open]) { break }
+            bracket_open -= 1
+        }
+        ^bracket_close: span.end
+        loop bracket_close < bytes.len() && bytes[bracket_close] != 93 {
+            if !sema_name_wins_ident_byte(bytes[bracket_close]) && bytes[bracket_close] != 46 && bytes[bracket_close] != 44 && !sema_name_wins_is_space(bytes[bracket_close]) { break }
+            bracket_close += 1
+        }
+        if bracket_open < 1 || bytes[bracket_open] != 91 || bytes[bracket_open - 1] != 46 || bracket_close >= bytes.len() || bytes[bracket_close] != 93 { return base }
+        path_end: bracket_open - 1
+        ^path_start: path_end
+        loop path_start > 0 && (sema_name_wins_ident_byte(bytes[path_start - 1]) || bytes[path_start - 1] == 46) { path_start -= 1 }
+        if path_start == path_end || bytes[path_start] == 46 || !sema_name_wins_row_opens(bytes, path_start) { return base }
+        owner: String.from_bytes(bytes[path_start..<path_end]) !! return base
+        item_text: String.from_bytes(bytes[item_start..<span.end]) !! return base
+        row_span: Span{start: path_start, end: bracket_close + 1}
+        ^next_tok: span.end
+        loop next_tok < bracket_close && sema_name_wins_is_space(bytes[next_tok]) { next_tok += 1 }
+        ^only_item: prev_tok == bracket_open
+        if only_item && next_tok < bracket_close {
+            if {
+                bytes[next_tok] == 44 -> {
+                    ^tail: next_tok + 1
+                    loop tail < bracket_close && sema_name_wins_is_space(bytes[tail]) { tail += 1 }
+                    only_item = tail == bracket_close
+                }
+                else -> { only_item = false }
+            }
+        }
+        if only_item {
+            ^all_skips: skip_regions.copy()
+            all_skips.push(row_span)
+            ^diag: diagnostic_with_edit_grade(base, TextEdit{span: row_span, new_text: "{suggested}: {owner}.{item_text}"}, DiagnosticFixApplicability.Safe, DiagnosticFixSafety.BehaviorPreserving)
+            sema_name_wins_push_import_mentions(source, bytes, local, suggested, all_skips, ^diag)
+            return diag
+        }
+        // Multi-item member list: remove this item from the list and add a new
+        // aliased import row right after `]`.
+        ^del_start: item_start
+        ^del_end: span.end
+        if {
+            next_tok < bracket_close && bytes[next_tok] == 44 -> {
+                ^after_comma: next_tok + 1
+                loop after_comma < bracket_close && (bytes[after_comma] == 32 || bytes[after_comma] == 9) { after_comma += 1 }
+                if after_comma < bracket_close && bytes[after_comma] == 13 { after_comma += 1 }
+                if after_comma < bracket_close && bytes[after_comma] == 10 {
+                    after_comma += 1
+                    loop after_comma < bracket_close && (bytes[after_comma] == 32 || bytes[after_comma] == 9) { after_comma += 1 }
+                }
+                del_end = after_comma
+            }
+            bytes[prev_tok] == 44 -> { del_start = prev_tok }
+            else -> { return base }
+        }
+        ^line_start: path_start
+        loop line_start > 0 && bytes[line_start - 1] != 10 { line_start -= 1 }
+        ^indent_end: line_start
+        loop indent_end < path_start && (bytes[indent_end] == 32 || bytes[indent_end] == 9) { indent_end += 1 }
+        indent: String.from_bytes(bytes[line_start..<indent_end]) !! return base
+        prefix_raw: String.from_bytes(bytes[indent_end..<path_start]) !! return base
+        ^row_prefix: ""
+        if {
+            prefix_raw == "use " || prefix_raw == "#run use " -> { row_prefix = prefix_raw }
+            prefix_raw != "" && !prefix_raw.ends_with("{{") && !prefix_raw.ends_with("{{ ") -> { return base }
+        }
+        ^insert_at: bracket_close + 1
+        ^scan_end: insert_at
+        loop scan_end < bytes.len() && (bytes[scan_end] == 32 || bytes[scan_end] == 9) { scan_end += 1 }
+        if scan_end + 1 < bytes.len() && bytes[scan_end] == SEMA_NAME_WINS_LINE_COMMENT_FIRST && bytes[scan_end + 1] == SEMA_NAME_WINS_LINE_COMMENT_SECOND {
+            loop scan_end < bytes.len() && bytes[scan_end] != 10 && bytes[scan_end] != 13 { scan_end += 1 }
+            insert_at = scan_end
+        }
+        ^all_skips: skip_regions.copy()
+        all_skips.push(Span{start: path_start, end: insert_at})
+        ^diag: diagnostic_with_edit_grade(base, TextEdit{span: Span{start: del_start, end: del_end}, new_text: ""}, DiagnosticFixApplicability.Safe, DiagnosticFixSafety.BehaviorPreserving)
+        diag.fix_edits.push(TextEdit{span: Span{start: insert_at, end: insert_at}, new_text: "\n{indent}{row_prefix}{suggested}: {owner}.{item_text}"})
+        sema_name_wins_push_import_mentions(source, bytes, local, suggested, all_skips, ^diag)
+        return diag
+    }
+
+    // 4. Implicit module or two-segment member alias: `use core.text`, `use text`, `use helpers.print`.
+    if item_start == span.end || bytes[item_start] == 46 || !sema_name_wins_row_opens(bytes, item_start) { return base }
+    ^all_skips: skip_regions.copy()
+    all_skips.push(Span{start: item_start, end: span.end})
+    ^diag: diagnostic_with_edit_grade(base, TextEdit{span: Span{start: item_start, end: item_start}, new_text: "{suggested}: "}, DiagnosticFixApplicability.Safe, DiagnosticFixSafety.BehaviorPreserving)
+    sema_name_wins_push_import_mentions(source, bytes, local, suggested, all_skips, ^diag)
+    diag
+}
+
 // Emits L0538 when an import (module alias or non-function item) silently
 // shadows a declaration in the same package namespace. The rename covers the
 // import's local name and this file's bare mentions of it (the import row
-// itself aside). A name the path's last segment spells (`use core.text`)
-// gains a `text_imported: ` row alias in front of its dotted path, since
-// renaming the segment would name another module; a name inside a member
-// list (`use m.[Text]`) or a quoted path keeps the hint without an edit.
+// itself aside).
 sema_name_wins_package_import_diagnostic: fn(source: String, local: String, span: Span, declaration_span: Span) -> Diagnostic {
     suggested: "{local}_imported"
     base: sema_lint("L0538", span, "Import `{local}` silently shadows the package declaration `{local}`", "Two names in scope share `{local}`, and the inner or local one silently wins without a visible tiebreaker, so a reader cannot tell which one a mention resolves to.", "Rename `{local}` to `{suggested}` (or run `jet fix`).")
-    bytes: source.bytes()
-    if !sema_name_wins_exact_span(span, local) || span.end > bytes.len() { return base }
-    ^before: span.start - 1
-    loop before >= 0 && (bytes[before] == 32 || bytes[before] == 9) { before -= 1 }
-    if before >= 0 && (bytes[before] == 91 || bytes[before] == 44) { return base }
-    ^scanned: [Span]{}
-    sema_name_wins_scan_ident_spans(source, Span{start: 0, end: bytes.len()}, local, ^scanned)
-    ^mentions: [Span]{}
-    loop mention in scanned {
-        if mention.start < declaration_span.end && mention.end > declaration_span.start { skip }
-        mentions.push(mention)
-    }
-    if !sema_name_wins_after_dot(bytes, span) {
-        return sema_name_wins_with_edits(base, span, mentions, local, suggested)
-    }
-    // An implicit alias: walk back over the dotted path to its first segment,
-    // which must open the row (after blank space or the group's `{`).
-    ^path_start: span.start
-    loop path_start > 0 && (sema_name_wins_ident_byte(bytes[path_start - 1]) || bytes[path_start - 1] == 46) { path_start -= 1 }
-    row_opens: path_start == 0 || bytes[path_start - 1] == 32 || bytes[path_start - 1] == 9 || bytes[path_start - 1] == 10 || bytes[path_start - 1] == 13 || bytes[path_start - 1] == 123
-    if !row_opens { return base }
-    ^diag: diagnostic_with_edit_grade(base, TextEdit{span: Span{start: path_start, end: path_start}, new_text: "{suggested}: "}, DiagnosticFixApplicability.Safe, DiagnosticFixSafety.BehaviorPreserving)
-    loop mention in mentions { diag.fix_edits.push(TextEdit{span: mention, new_text: suggested.copy()}) }
-    diag
+    sema_name_wins_import_edits(base, source, local, span, [Span]{declaration_span}, suggested)
 }
 
 // L0510 for each import of this file whose local name is a Core prelude
@@ -715,45 +873,13 @@ sema_name_wins_check_prelude_imports: fn(module_row: SemaRegistrationModule, mod
     }
 }
 
-// The L0510 for import name `local` (written at `span`) over the prelude's.
-// A one-item member list over a single-segment owner (`use helpers.[print]`)
-// is rewritten to the row alias `print_imported: helpers.print`, and this
-// file's bare mentions of `print` outside `module_spans` follow it; a `name:`
-// site (a field, a named argument) is not a mention. Any other spelling (a
-// longer list, a dotted owner, a row alias) keeps the hint without an edit.
+// The L0510 for import name `local` (written at `span`) over the prelude's,
+// attaching `jet fix` rename edits for every import spelling and this file's
+// bare mentions outside `module_spans`.
 sema_name_wins_prelude_import_diagnostic: fn(source: String, local: String, span: Span, module_spans: [Span]) -> Diagnostic {
     suggested: "{local}_imported"
     what: "Import `{local}` replaces the Core prelude alias `{local}`."
     why: "The readable Core prelude opens `{local}` in every file, and this import silently wins over it in its file, so a call that reads like the prelude's runs the imported one."
     base: sema_lint("L0510", span, what, why, "Import it under a name the prelude does not open with a row alias, like `use {suggested}: owner.{local}`, and call it by that name (or run `jet fix`).")
-    bytes: source.bytes()
-    if !sema_name_wins_exact_span(span, local) || span.end > bytes.len() { return base }
-    ^open: span.start - 1
-    loop open >= 0 && (bytes[open] == 32 || bytes[open] == 9) { open -= 1 }
-    ^close: span.end
-    loop close < bytes.len() && (bytes[close] == 32 || bytes[close] == 9) { close += 1 }
-    if open < 1 || bytes[open] != 91 || bytes[open - 1] != 46 || close >= bytes.len() || bytes[close] != 93 { return base }
-    path_end: open - 1
-    ^path_start: path_end
-    loop path_start > 0 && sema_name_wins_ident_byte(bytes[path_start - 1]) { path_start -= 1 }
-    row_opens: path_start == 0 || bytes[path_start - 1] == 32 || bytes[path_start - 1] == 9 || bytes[path_start - 1] == 10 || bytes[path_start - 1] == 13 || bytes[path_start - 1] == 123
-    if path_start == path_end || !row_opens { return base }
-    owner: String.from_bytes(bytes[path_start..<path_end]) !! return base
-    row: Span{start: path_start, end: close + 1}
-    ^scanned: [Span]{}
-    sema_name_wins_scan_ident_spans(source, Span{start: 0, end: bytes.len()}, local, ^scanned)
-    ^diag: diagnostic_with_edit_grade(base, TextEdit{span: row, new_text: "{suggested}: {owner}.{local}"}, DiagnosticFixApplicability.Safe, DiagnosticFixSafety.BehaviorPreserving)
-    loop mention in scanned {
-        if mention.start < row.end && mention.end > row.start { skip }
-        ^inside_module: false
-        loop region in module_spans {
-            if mention.start >= region.start && mention.end <= region.end { inside_module = true }
-        }
-        if inside_module { skip }
-        ^after: mention.end
-        loop after < bytes.len() && (bytes[after] == 32 || bytes[after] == 9) { after += 1 }
-        if after < bytes.len() && bytes[after] == 58 { skip }
-        diag.fix_edits.push(TextEdit{span: mention, new_text: suggested.copy()})
-    }
-    diag
+    sema_name_wins_import_edits(base, source, local, span, module_spans, suggested)
 }

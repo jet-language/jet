@@ -219,6 +219,7 @@ JetCLIReplOutcome: enum {
 // session, or a turn's statements built into the binary its child runs.
 JetCLIReplChecked: enum {
     Checked(binary: String, locals: [JetCLIReplLocal]),
+    NeverReport(locals: [JetCLIReplLocal]),
     Failed(diagnostics: [Diagnostic], reports: Bool),
     Refused(report: String),
 }
@@ -292,6 +293,7 @@ JetCLIReplSource: struct {
     statements_at: Int,
     reports_at: Int,
     marks: [Span]{[Span]{}},
+    reported_names: [String]{[String]{}},
 }
 
 // `TurnResult` for the line loop and `jet eval`.
@@ -587,15 +589,20 @@ jet_cli_repl_source: fn(session: JetCLIReplSession, extra_import: String, extra_
     statements_at: text.count_bytes()
     if statements != "" { text = "{text}{jet_cli_repl_rename_run(statements, rename)}\n" }
     reports_at: text.count_bytes()
+    ^reported_names: [String]{}
     loop (index, report) in reports {
+        reported_names.push(report.name.copy())
         shown: "jet_repl_s_{session.nonce}_{index}"
         count: "jet_repl_n_{session.nonce}_{index}"
         text = "{text}{shown}: \"{{{report.name}}}\"\n{count}: {shown}.count_bytes()\nprint(\"{mark}value {index} {{{count}}}\")\nprint({shown})\n"
     }
     keeper: "jet_repl_keep_{session.nonce}"
-    loop name in held_names { text = "{text}{keeper}(^{name})\n" }
+    loop name in held_names {
+        reported_names.push(name.copy())
+        text = "{text}{keeper}(^{name})\n"
+    }
     if held_names.len() > 0 { text = "{text}}}\n{keeper}: fn<T>(_value: ^T) {{}}\n" } else { text = "{text}}}\n" }
-    JetCLIReplSource{text: text, import_at: import_at, item_at: item_at, statements_at: statements_at, reports_at: reports_at}
+    JetCLIReplSource{text: text, import_at: import_at, item_at: item_at, statements_at: statements_at, reports_at: reports_at, reported_names: reported_names}
 }
 
 // --- the in-process compile -------------------------------------------------
@@ -641,6 +648,7 @@ jet_cli_repl_source_clone: fn(program: JetCLIReplSource) -> JetCLIReplSource {
         statements_at: program.statements_at,
         reports_at: program.reports_at,
         marks: marks,
+        reported_names: jet_cli_repl_clone_strings(program.reported_names),
     }
 }
 
@@ -713,6 +721,9 @@ jet_cli_repl_built_core: fn(anchor: String, anchor_real: String, program: JetCLI
         return JetCLIReplWorkerReply.Built{checked: JetCLIReplChecked.Refused{report: jet_cli_ice(problem).stderr}, non_io_effect: false, denied: false, fresh_noticed: [String]{}}
     }
     locals: jet_cli_repl_locals(inputs)
+    if jet_cli_repl_has_never_report(locals, program.reported_names) {
+        return JetCLIReplWorkerReply.Built{checked: JetCLIReplChecked.NeverReport{locals: locals}, non_io_effect: false, denied: false, fresh_noticed: [String]{}}
+    }
     ^non_io_effect: false
     loop effect in result.entry_effects {
         if effect != "IO" && !effect.starts_with("IO.") { non_io_effect = true }
@@ -1596,6 +1607,20 @@ jet_cli_repl_is_unit: fn(ty: Type?) -> Bool {
     false
 }
 
+jet_cli_repl_is_never: fn(ty: Type?) -> Bool {
+    if ty == .Val(known) { return known == .Never || type_name(known) == "Never" }
+    false
+}
+
+jet_cli_repl_has_never_report: fn(locals: [JetCLIReplLocal], reported_names: [String]) -> Bool {
+    loop local in locals {
+        if (local.ty == .Never || type_name(local.ty) == "Never") && reported_names.contains(local.name) {
+            return true
+        }
+    }
+    false
+}
+
 jet_cli_repl_is_string: fn(ty: Type?) -> Bool {
     if ty == .Val(known) { return type_name(known) == "String" }
     false
@@ -1618,7 +1643,7 @@ jet_cli_repl_stmts: fn(session: ^JetCLIReplSession, ast_names: NameTable, tables
     echo_name: shown_ident.copy() ?? "jet_repl_echo_{session.nonce}_{session.step}"
     prefix: if !echo { "" } else if shown_ident != None { "_: " } else { "{echo_name}: " }
     ^statement: "{head}{prefix}{tail}"
-    replayed: if echo { "{head}_: {tail}" } else { statement.copy() }
+    ^replayed: if echo { "{head}_: {tail}" } else { statement.copy() }
     moved: jet_cli_repl_moves(session, ast_names, tables, body)
     // This turn's new bindings, the last of a name winning; the compile gives
     // their types.
@@ -1704,6 +1729,42 @@ jet_cli_repl_stmts: fn(session: ^JetCLIReplSession, ast_names: NameTable, tables
         if unshown { built = rebuilt }
     }
     shown_bindings: if unshown { [JetCLIReplReport]{} } else { bindings }
+    // A Never-typed expression (`panic("boom")`, `#Todo`, `fn() -> Never`)
+    // never produces a value, so binding/reading an echo or report local for it
+    // would fail lowering on an unknown local. Re-emit directly without the
+    // Never-typed echo binding or report/keeper reads so it compiles and traps
+    // at run time.
+    ^never_locals: [JetCLIReplLocal]?{None}
+    if !session.turn_interrupted && built == .NeverReport(locals) {
+        never_locals = Val([loop local in locals { JetCLIReplLocal{name: local.name.copy(), ty: local.ty.copy()} }])
+    }
+    if never_locals == .Val(locals) {
+        never_echo: echo && shown_ident == None && jet_cli_repl_is_never(jet_cli_repl_local_type(locals, echo_name))
+        if never_echo {
+            statement = "{head}{tail}"
+            replayed = "{head}{tail}"
+            echoed = false
+        }
+        ^clean_reports: [JetCLIReplReport]{}
+        if !never_echo {
+            if echoed && !jet_cli_repl_is_never(jet_cli_repl_local_type(locals, echo_name)) {
+                clean_reports.push(JetCLIReplReport{name: echo_name.copy(), ty: None, mutable: false})
+            }
+            loop report in shown_bindings {
+                if !jet_cli_repl_is_never(jet_cli_repl_local_type(locals, report.name)) {
+                    clean_reports.push(report.copy())
+                }
+            }
+        }
+        ^clean_held: [String]{}
+        loop name in held_names {
+            if !jet_cli_repl_is_never(jet_cli_repl_local_type(locals, name)) {
+                clean_held.push(name.copy())
+            }
+        }
+        direct: jet_cli_repl_turn_source(session, statement, starts, clean_reports, clean_held)
+        built = jet_cli_repl_build(^session, direct, direct.statements_at + if never_echo { 0 } else { prefix.count_bytes() }, true)!
+    }
     // A Unit value (`print(...)`) has no `Display` and nothing to show: when
     // only the value lines fail, the turn is built again without the echo's.
     // A value of another type with no `Display` (`data.query(rows)`) still
@@ -1728,6 +1789,7 @@ jet_cli_repl_stmts: fn(session: ^JetCLIReplSession, ast_names: NameTable, tables
     if built == {
         .Refused(report) -> JetCLIReplTurnResult.Failed{stdout: "", stderr: "", diagnostics: [Diagnostic]{}, report: report}
         .Failed(diagnostics, _) -> JetCLIReplTurnResult.Failed{stdout: "", stderr: "", diagnostics: diagnostics, report: ""}
+        .NeverReport(_) -> JetCLIReplTurnResult.Failed{stdout: "", stderr: "", diagnostics: [Diagnostic]{}, report: ""}
         .Checked(binary, locals) -> {
             echo_ty: if echoed { jet_cli_repl_local_type(locals, echo_name) } else { Type?{None} }
             // The echo's value line comes first (`values` index 0) and is
@@ -2013,6 +2075,7 @@ jet_cli_repl_declaration: fn(session: ^JetCLIReplSession, text: String, program:
             jet_cli_repl_render(session, text, diagnostics)
             jet_cli_repl_record_full(^session, text, kind, "", jet_cli_repl_error_summary(diagnostics), JetCLIReplStatus.Error, false, [String]{})
         }
+        .NeverReport(_) -> {}
         .Checked(_, _) -> {
             if import { session.imports.push(source.copy()) } else {
                 session.items.push(source.copy())
@@ -2117,6 +2180,7 @@ jet_cli_repl_run_program: fn(session: ^JetCLIReplSession, statements: String) ->
     }
     if built == {
         .Checked(binary, _) -> jet_cli_repl_ran_program(^session, binary)
+        .NeverReport(_) -> ""
         .Failed(diagnostics, _) -> diagnostic_render_all("", "", jet_cli_repl_unplaced(diagnostics), session.color)
         .Refused(report) -> if report == "" || report.ends_with("\n") { report.copy() } else { "{report}\n" }
     }

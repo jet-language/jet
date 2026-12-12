@@ -86,11 +86,13 @@ SCHEDULE_POLL_NS: I64{50000000}
 // State: mutex0, seq8 (bumped and woken at each turn), free16, taskCount24,
 // tasks32, steps40, depth48, choices56, counts64, forcedCount72, forced80,
 // seeded88 (1: the choices decode `remainder`), remainder96, flagged104 (1
-// deadlock, 2 livelock), report112 (the deadlock's lines), stepLines120,
+// deadlock, 2 livelock), report112 (the deadlock or livelock lines), stepLines120,
 // last128 (the row that took the last turn, -1), objects136, objectCount144,
 // holds152, holdCount160, stalled168, product176, capped184, seed192,
-// lineCount200, sharedCount208, channelCount216.
-SCHEDULE_STATE_BYTES: I64{224}
+// lineCount200, sharedCount208, channelCount216, virtualClockNs224.
+SCHEDULE_STATE_BYTES: I64{232}
+
+SCHEDULE_WORKERS_MAX: I64{4}
 
 ^schedule_state: I64{0}
 
@@ -168,6 +170,7 @@ schedule_run_begin: fn(state: I64) {
     schedule_set(state, I64{200}, I64{0})
     schedule_set(state, I64{208}, I64{0})
     schedule_set(state, I64{216}, I64{0})
+    schedule_set(state, I64{224}, I64{0})
     schedule_register(state, I64{1}, SCHEDULE_RUNNING)
 }
 
@@ -251,6 +254,40 @@ schedule_any_running: fn(state: I64) -> Bool {
     false
 }
 
+// Advances the virtual clock to the earliest sleeping task's wake deadline
+// and enables every sleeping task due at or before that instant. False when
+// no task is sleeping.
+schedule_advance_timers: fn(state: I64) -> Bool {
+    count: schedule_word(state, I64{24})
+    ^found: false
+    ^earliest: I64{0}
+    ^index: I64{0}
+    loop index < count {
+        task: schedule_task(state, index)
+        if (sync_load(wrapping(task + I64{8})) == SCHEDULE_BLOCKED && sync_load(wrapping(task + I64{16})) == REPLAY_SLEEP) {
+            wake: sync_load(wrapping(task + I64{24}))
+            if (!found || wake < earliest) {
+                earliest = wake
+                found = true
+            }
+        }
+        index += I64{1}
+    }
+    if !found { return false }
+    if (earliest > schedule_word(state, I64{224})) {
+        schedule_set(state, I64{224}, earliest)
+    }
+    index = I64{0}
+    loop index < count {
+        task: schedule_task(state, index)
+        if (sync_load(wrapping(task + I64{8})) == SCHEDULE_BLOCKED && sync_load(wrapping(task + I64{16})) == REPLAY_SLEEP && sync_load(wrapping(task + I64{24})) <= earliest) {
+            sync_store(wrapping(task + I64{8}), SCHEDULE_ENABLED)
+        }
+        index += I64{1}
+    }
+    true
+}
+
 // Gives the turn to one waiting task, under the state's mutex, once no task
 // runs.
 schedule_decide: fn(state: I64) {
@@ -269,13 +306,24 @@ schedule_decide: fn(state: I64) {
         index += I64{1}
     }
     if (choices == I64{0}) {
-        if blocked { schedule_deadlock(state) }
-        return
+        if blocked {
+            if schedule_advance_timers(state) {
+                index = I64{0}
+                loop index < count {
+                    if schedule_candidate(schedule_status(state, index)) { choices += I64{1} }
+                    index += I64{1}
+                }
+            } else {
+                schedule_flag(state, I64{1})
+                return
+            }
+        } else {
+            return
+        }
     }
     steps: schedule_word(state, I64{40})
     if (steps >= SCHEDULE_STEPS_MAX) {
-        schedule_set(state, I64{104}, I64{2})
-        schedule_release_all(state)
+        schedule_flag(state, I64{2})
         return
     }
     choice: if (choices > I64{1}) { schedule_choose(state, choices) } else { I64{0} }
@@ -335,14 +383,14 @@ schedule_choose: fn(state: I64, choices: I64) -> I64 {
     choice
 }
 
-// The next order depth first, as the forced choices of the next run: false
-// when every order ran.
-schedule_next: fn(state: I64) -> Bool {
+// The next order depth first within the subtree at depth `min_depth`, as the
+// forced choices of the next run: false when every order in that subtree ran.
+schedule_next_within: fn(state: I64, min_depth: I64) -> Bool {
     choices: schedule_word(state, I64{56})
     counts: schedule_word(state, I64{64})
     forced: schedule_word(state, I64{80})
     ^depth: schedule_word(state, I64{48}) - I64{1}
-    loop depth >= I64{0} {
+    loop depth >= min_depth {
         choice: sync_load(wrapping(choices + depth * I64{8}))
         if (choice + I64{1} < sync_load(wrapping(counts + depth * I64{8}))) {
             ^at: I64{0}
@@ -359,14 +407,18 @@ schedule_next: fn(state: I64) -> Bool {
     false
 }
 
+// The next order depth first, as the forced choices of the next run: false
+// when every order ran.
+schedule_next: fn(state: I64) -> Bool { schedule_next_within(state, I64{0}) }
+
 // A step on `object` lets each task blocked on it (or in a select) try
-// again.
+// again. Sleeping tasks wake only when virtual time reaches their deadline.
 schedule_progress: fn(state: I64, object: I64) {
     count: schedule_word(state, I64{24})
     ^index: I64{0}
     loop index < count {
         task: schedule_task(state, index)
-        if (sync_load(wrapping(task + I64{8})) == SCHEDULE_BLOCKED) {
+        if (sync_load(wrapping(task + I64{8})) == SCHEDULE_BLOCKED && sync_load(wrapping(task + I64{16})) != REPLAY_SLEEP) {
             waits: sync_load(wrapping(task + I64{24}))
             if (waits == object || waits == REPLAY_SCHEDULE_ANY || object == REPLAY_SCHEDULE_ANY) {
                 sync_store(wrapping(task + I64{8}), SCHEDULE_ENABLED)
@@ -433,11 +485,51 @@ schedule_await: fn(state: I64, index: I64) -> Bool {
     took
 }
 
+// Fills the two-word clock sample at `out` (seconds, nanoseconds) from the
+// running rerun's virtual clock.
+schedule_virtual_clock: fn(out: I64) {
+    state: schedule_state
+    if (state == I64{0}) {
+        return
+    }
+    ns: schedule_word(state, I64{224})
+    sync_store(out, ns /% I64{1000000000})
+    sync_store(wrapping(out + I64{8}), ns % I64{1000000000})
+}
+
+// A sleep under `#Test(reruns:)`: parks the task on the schedule's virtual
+// clock until `virtualClockNs + duration_ns`, advancing virtual time
+// immediately once every other runnable task has paused or blocked.
+schedule_sleep: fn(duration_ns: I64) -> Bool {
+    state: schedule_state
+    if (state == I64{0}) { return false }
+    id: replay_task(scheduler_control_current())
+    if (id == I64{0}) { return false }
+    site: wait_cycle_site()
+    sync_mutex_lock(state)
+    index: schedule_find(state, id)
+    if (index < I64{0}) {
+        sync_mutex_unlock(state)
+        if (site != I64{0}) { jet_rt_string_drop(site) }
+        return false
+    }
+    if schedule_free(state) {
+        sync_mutex_unlock(state)
+        if (site != I64{0}) { jet_rt_string_drop(site) }
+        return true
+    }
+    now: schedule_word(state, I64{224})
+    wake: if (duration_ns > I64{9223372036854775807} - now) { I64{9223372036854775807} } else { now + duration_ns }
+    schedule_note(state, index, SCHEDULE_BLOCKED, REPLAY_SLEEP, wake, site)
+    ^_: schedule_await(state, index)
+    true
+}
+
 // A pause point (RecordReplay.jet jet_rt_replay_take_turn): the task waits
 // for the turn before its step, `kind` on `object`. Prints and inputs are not
-// pause points. Always -1: there is no ticket to give back.
+// pause points; yields are. Always -1: there is no ticket to give back.
 schedule_turn: fn(kind: I64, object: I64) -> I64 {
-    if (kind >= REPLAY_PRINT) { return I64{-1} }
+    if (kind >= REPLAY_PRINT && kind != REPLAY_YIELD) { return I64{-1} }
     schedule_pause(SCHEDULE_PENDING, kind, object)
     I64{-1}
 }
@@ -568,7 +660,7 @@ schedule_push_task: fn(state: I64, text: I64, id: I64) {
 }
 
 // The step `kind` on `object`: `start`, `spawn of task 2`, `edit of Shared
-// value 1`, `send on channel 1`, `select`.
+// value 1`, `send on channel 1`, `yield`, `sleep`, `select`.
 schedule_push_step: fn(state: I64, text: I64, kind: I64, object: I64) {
     family: kind & I64{-16}
     if {
@@ -589,18 +681,21 @@ schedule_push_step: fn(state: I64, text: I64, kind: I64, object: I64) {
             schedule_push(text, replay_channel_verb(family, false))
             schedule_push_object(state, text, object, I64{1})
         }
+        (family == REPLAY_YIELD) -> schedule_push(text, rt_static_text("yield"))
+        (family == REPLAY_SLEEP) -> schedule_push(text, rt_static_text("sleep"))
         else -> schedule_push(text, rt_static_text("select"))
     }
 }
 
-// What a blocked task waits for: `Shared value 2`, `channel 1`, `task 3`, or
-// `a select's channels`.
+// What a blocked task waits for: `Shared value 2`, `channel 1`, `task 3`,
+// `virtual time`, or `a select's channels`.
 schedule_push_wait: fn(state: I64, text: I64, kind: I64, object: I64) {
     family: kind & I64{-16}
     if {
         (family == REPLAY_JOIN) -> schedule_push_task(state, text, object)
         (family == REPLAY_READ || family == REPLAY_EDIT) -> schedule_push_object(state, text, object, I64{0})
         (family >= REPLAY_SEND && family < REPLAY_SELECT) -> schedule_push_object(state, text, object, I64{1})
+        (family == REPLAY_SLEEP) -> schedule_push(text, rt_static_text("virtual time"))
         else -> schedule_push(text, rt_static_text("a select's channels"))
     }
 }
@@ -637,9 +732,10 @@ schedule_step_line: fn(state: I64, index: I64) {
     schedule_push(text, rt_static_text("\n"))
 }
 
-// Every task left is blocked: `task 1 holds Shared value 1, waits for Shared
-// value 2   run.jet:14`, one line per blocked task. Then every task goes on.
-schedule_deadlock: fn(state: I64) {
+// Deadlock (`flagged` 1) or suspected livelock (`flagged` 2): writes one line
+// per unfinished task naming the Shared values it holds and what it waits for
+// (or the step it is paused at), then lets every task go on.
+schedule_flag: fn(state: I64, flagged: I64) {
     report: jet_rt_string_builder_new()
     holds: schedule_word(state, I64{152})
     hold_count: schedule_word(state, I64{160})
@@ -647,7 +743,9 @@ schedule_deadlock: fn(state: I64) {
     ^index: I64{0}
     loop index < count {
         task: schedule_task(state, index)
-        if (sync_load(wrapping(task + I64{8})) == SCHEDULE_BLOCKED) {
+        status: sync_load(wrapping(task + I64{8}))
+        include: if (flagged == I64{1}) { status == SCHEDULE_BLOCKED } else { status != SCHEDULE_DONE }
+        if include {
             schedule_push(report, rt_static_text("task "))
             rt_text_push_number(report, index + I64{1})
             ^held: false
@@ -661,8 +759,13 @@ schedule_deadlock: fn(state: I64) {
                 }
                 at += I64{1}
             }
-            schedule_push(report, if held { rt_static_text(", waits for ") } else { rt_static_text(" waits for ") })
-            schedule_push_wait(state, report, sync_load(wrapping(task + I64{16})), sync_load(wrapping(task + I64{24})))
+            if (status == SCHEDULE_BLOCKED) {
+                schedule_push(report, if held { rt_static_text(", waits for ") } else { rt_static_text(" waits for ") })
+                schedule_push_wait(state, report, sync_load(wrapping(task + I64{16})), sync_load(wrapping(task + I64{24})))
+            } else {
+                schedule_push(report, if held { rt_static_text(", waits at ") } else { rt_static_text(" waits at ") })
+                schedule_push_step(state, report, sync_load(wrapping(task + I64{16})), sync_load(wrapping(task + I64{24})))
+            }
             schedule_push_site(report, task)
             schedule_push(report, rt_static_text("\n"))
         }
@@ -670,7 +773,7 @@ schedule_deadlock: fn(state: I64) {
     }
     old: sync_swap(wrapping(state + I64{112}), report)
     if (old != I64{0}) { jet_rt_string_drop(old) }
-    schedule_set(state, I64{104}, I64{1})
+    schedule_set(state, I64{104}, flagged)
     schedule_release_all(state)
 }
 
@@ -696,6 +799,372 @@ schedule_env_number: fn(key: I64) -> I64 {
     number
 }
 
+// Writes `length` bytes from `buffer` to `fd`, retrying EINTR.
+schedule_pipe_write_all: fn(fd: I64, buffer: I64, length: I64) -> Bool {
+    ^sent: I64{0}
+    loop sent < length {
+        wrote: host_sys_write(fd, wrapping(buffer + sent), wrapping(length - sent))
+        if (wrote == I64{-4}) { skip }
+        if (wrote <= I64{0}) { return false }
+        sent = wrapping(sent + wrote)
+    }
+    true
+}
+
+// Reads `length` bytes from `fd` into `buffer`, retrying EINTR.
+schedule_pipe_read_all: fn(fd: I64, buffer: I64, length: I64) -> Bool {
+    ^got: I64{0}
+    loop got < length {
+        read: host_sys_read(fd, wrapping(buffer + got), wrapping(length - got))
+        if (read == I64{-4}) { skip }
+        if (read <= I64{0}) { return false }
+        got = wrapping(got + read)
+    }
+    true
+}
+
+// Reads and discards `length` bytes from `fd`.
+schedule_pipe_discard: fn(fd: I64, length: I64) {
+    if (length <= I64{0}) {
+        return
+    }
+    scratch: jet_rt_alloc(I64{4096}, I64{8})
+    ^left: length
+    loop left > I64{0} {
+        chunk: if (left > I64{4096}) { I64{4096} } else { left }
+        if !schedule_pipe_read_all(fd, scratch, chunk) { break }
+        left -= chunk
+    }
+    jet_rt_free(scratch, I64{4096}, I64{8})
+}
+
+// Reads `length` bytes from `fd` into an owned E4 text handle; 0 on short read.
+schedule_pipe_read_text: fn(fd: I64, length: I64) -> I64 {
+    if (length <= I64{0}) { return test_text_new(I64{0}) }
+    buffer: jet_rt_alloc(length, I64{1})
+    ok: schedule_pipe_read_all(fd, buffer, length)
+    text: if ok { rt_text_copy(buffer, length) } else { I64{0} }
+    jet_rt_free(buffer, length, I64{1})
+    text
+}
+
+// Reaps `pid`, retrying EINTR.
+schedule_wait_child: fn(pid: I64) {
+    status_box: jet_rt_alloc(I64{8}, I64{8})
+    loop {
+        reaped: host_sys_wait4(pid, status_box, I64{0}, I64{0})
+        if (reaped == I64{-4}) { skip }
+        break
+    }
+    jet_rt_free(status_box, I64{8}, I64{8})
+}
+
+// Sets `state`'s forced prefix to `base_choices[0..<depth]` followed by `choice`.
+schedule_set_prefix: fn(state: I64, base_choices: I64, depth: I64, choice: I64) {
+    forced: schedule_word(state, I64{80})
+    ^at: I64{0}
+    loop at < depth {
+        sync_store(wrapping(forced + at * I64{8}), sync_load(wrapping(base_choices + at * I64{8})))
+        at += I64{1}
+    }
+    sync_store(wrapping(forced + depth * I64{8}), choice)
+    schedule_set(state, I64{72}, depth + I64{1})
+    schedule_set(state, I64{88}, I64{0})
+}
+
+// Runs one DFS subtree in a forked worker child and writes the 9-word header
+// plus payload texts to `write_fd`.
+schedule_worker_run: fn(state: I64, name: I64, env: I64, invoke: I64, base_choices: I64, depth: I64, choice: I64, budget: I64, write_fd: I64) {
+    schedule_set_prefix(state, base_choices, depth, choice)
+    min_depth: depth + I64{1}
+    ^ran: I64{0}
+    ^status: I64{0}
+    ^outcome: I64{0}
+    loop ran < budget {
+        schedule_run_begin(state)
+        current: jet_rt_test_unit(name, false, env, invoke)
+        ran += I64{1}
+        if (outcome != I64{0}) { jet_rt_test_outcome_drop(outcome) }
+        outcome = current
+        flags: trap_word(current)
+        if ((flags & I64{4}) != I64{0}) {
+            status = I64{3}
+            break
+        }
+        if ((flags & I64{1}) == I64{0} || schedule_word(state, I64{104}) != I64{0}) {
+            status = I64{1}
+            break
+        }
+        if (schedule_word(state, I64{168}) != I64{0}) {
+            status = I64{2}
+            break
+        }
+        if !schedule_next_within(state, min_depth) {
+            status = I64{0}
+            break
+        }
+        if (ran == budget) {
+            status = I64{4}
+            break
+        }
+    }
+    header: jet_rt_alloc(I64{72}, I64{8})
+    flags: if (outcome != I64{0}) { trap_word(outcome) } else { I64{0} }
+    stdout_text: if (outcome != I64{0}) { trap_word(wrapping(outcome + I64{16})) } else { I64{0} }
+    stderr_text: if (outcome != I64{0}) { trap_word(wrapping(outcome + I64{24})) } else { I64{0} }
+    flagged: schedule_word(state, I64{104})
+    report_text: if (status == I64{1} && flagged != I64{0}) { schedule_word(state, I64{112}) } else { I64{0} }
+    steps_text: if (status == I64{1}) { schedule_word(state, I64{120}) } else { I64{0} }
+    stdout_len: if (stdout_text != I64{0}) { rt_text_len(stdout_text) } else { I64{0} }
+    stderr_len: if (stderr_text != I64{0}) { rt_text_len(stderr_text) } else { I64{0} }
+    report_len: if (report_text != I64{0}) { rt_text_len(report_text) } else { I64{0} }
+    steps_len: if (steps_text != I64{0}) { rt_text_len(steps_text) } else { I64{0} }
+    sync_store(header, status)
+    sync_store(wrapping(header + I64{8}), ran)
+    sync_store(wrapping(header + I64{16}), flags)
+    sync_store(wrapping(header + I64{24}), schedule_word(state, I64{192}))
+    sync_store(wrapping(header + I64{32}), flagged)
+    sync_store(wrapping(header + I64{40}), stdout_len)
+    sync_store(wrapping(header + I64{48}), stderr_len)
+    sync_store(wrapping(header + I64{56}), report_len)
+    sync_store(wrapping(header + I64{64}), steps_len)
+    ^ok: schedule_pipe_write_all(write_fd, header, I64{72})
+    if (ok && stdout_len > I64{0}) { ok = schedule_pipe_write_all(write_fd, rt_text_data(stdout_text), stdout_len) }
+    if (ok && stderr_len > I64{0}) { ok = schedule_pipe_write_all(write_fd, rt_text_data(stderr_text), stderr_len) }
+    if (ok && report_len > I64{0}) { ok = schedule_pipe_write_all(write_fd, rt_text_data(report_text), report_len) }
+    if (ok && steps_len > I64{0}) { ok = schedule_pipe_write_all(write_fd, rt_text_data(steps_text), steps_len) }
+    jet_rt_free(header, I64{72}, I64{8})
+    ^_: host_sys_close(write_fd)
+    ^_: host_sys_exit_group(I64{0})
+}
+
+// Serial fallback for one DFS subtree in the parent process when fork/pipe
+// fails; updates `summary` [run0, kind8, failed16, stopped24] and returns the
+// latest owned outcome.
+schedule_serial_subtree: fn(state: I64, name: I64, env: I64, invoke: I64, replay: I64, base_choices: I64, depth: I64, choice: I64, count: I64, last_subtree: Bool, outcome_in: I64, summary: I64) -> I64 {
+    schedule_set_prefix(state, base_choices, depth, choice)
+    min_depth: depth + I64{1}
+    ^outcome: outcome_in
+    ^run: sync_load(summary)
+    loop run < count {
+        schedule_run_begin(state)
+        current: jet_rt_test_unit(name, false, env, invoke)
+        run += I64{1}
+        if (outcome != I64{0}) { jet_rt_test_outcome_drop(outcome) }
+        outcome = current
+        flags: trap_word(current)
+        if ((flags & I64{4}) != I64{0}) {
+            sync_store(summary, run)
+            sync_store(wrapping(summary + I64{24}), I64{1})
+            return outcome
+        }
+        if ((flags & I64{1}) == I64{0} || schedule_word(state, I64{104}) != I64{0}) {
+            schedule_report(state, current, run, count, replay)
+            sync_store(summary, run)
+            sync_store(wrapping(summary + I64{16}), I64{1})
+            sync_store(wrapping(summary + I64{24}), I64{1})
+            return outcome
+        }
+        if (schedule_word(state, I64{168}) != I64{0}) {
+            sync_store(summary, run)
+            sync_store(wrapping(summary + I64{8}), TEST_RERUNS_STALLED)
+            sync_store(wrapping(summary + I64{24}), I64{1})
+            return outcome
+        }
+        if !schedule_next_within(state, min_depth) {
+            sync_store(summary, run)
+            if (run == count) {
+                if last_subtree { sync_store(wrapping(summary + I64{8}), TEST_RERUNS_ALL) }
+                sync_store(wrapping(summary + I64{24}), I64{1})
+            }
+            return outcome
+        }
+    }
+    sync_store(summary, run)
+    sync_store(wrapping(summary + I64{24}), I64{1})
+    outcome
+}
+
+// Explores the remaining DFS frontier from run 1 in parallel waves of forked
+// workers, preserving exact DFS rerun ordering, failure seed, and `all N
+// orders` completion semantics. `summary` holds [run0, kind8, failed16,
+// stopped24].
+schedule_parallel_reruns: fn(state: I64, name: I64, env: I64, invoke: I64, replay: I64, count: I64, workers: I64, base_choices: I64, frontier_depths: I64, frontier_choices: I64, frontier_count: I64, outcome_in: I64, summary: I64) -> I64 {
+    ^outcome: outcome_in
+    pids: jet_rt_alloc(workers * I64{8}, I64{8})
+    read_fds: jet_rt_alloc(workers * I64{8}, I64{8})
+    pair: jet_rt_alloc(I64{8}, I64{8})
+    header: jet_rt_alloc(I64{72}, I64{8})
+    ^cursor: I64{0}
+    loop cursor < frontier_count && sync_load(wrapping(summary + I64{24})) == I64{0} {
+        run_before: sync_load(summary)
+        budget: count - run_before
+        if (budget <= I64{0}) { break }
+        left: frontier_count - cursor
+        batch: if (left < workers) { left } else { workers }
+        // Shut down any scheduler threads before forking if a prior fallback
+        // ran in the parent process.
+        if (jet_rt_scheduler_shutdown() < I64{0}) {
+            loop cursor < frontier_count && sync_load(wrapping(summary + I64{24})) == I64{0} {
+                d: sync_load(wrapping(frontier_depths + cursor * I64{8}))
+                c: sync_load(wrapping(frontier_choices + cursor * I64{8}))
+                outcome = schedule_serial_subtree(state, name, env, invoke, replay, base_choices, d, c, count, cursor + I64{1} == frontier_count, outcome, summary)
+                cursor += I64{1}
+            }
+            break
+        }
+        ^launched: I64{0}
+        loop launched < batch {
+            sync_store(pair, I64{0})
+            if (host_sys_pipe2(pair, I64{524288}) < I64{0}) { break }
+            packed: sync_load(pair)
+            rfd: packed & I64{4294967295}
+            wfd: (packed >> I64{32}) & I64{4294967295}
+            pid: host_sys_fork()
+            if (pid < I64{0}) {
+                ^_: host_sys_close(rfd)
+                ^_: host_sys_close(wfd)
+                break
+            }
+            if (pid == I64{0}) {
+                ^close_at: I64{0}
+                loop close_at < launched {
+                    ^_: host_sys_close(sync_load(wrapping(read_fds + close_at * I64{8})))
+                    close_at += I64{1}
+                }
+                ^_: host_sys_close(rfd)
+                idx: cursor + launched
+                schedule_worker_run(state, name, env, invoke, base_choices, sync_load(wrapping(frontier_depths + idx * I64{8})), sync_load(wrapping(frontier_choices + idx * I64{8})), budget, wfd)
+            }
+            ^_: host_sys_close(wfd)
+            sync_store(wrapping(pids + launched * I64{8}), pid)
+            sync_store(wrapping(read_fds + launched * I64{8}), rfd)
+            launched += I64{1}
+        }
+        if (launched == I64{0}) {
+            d: sync_load(wrapping(frontier_depths + cursor * I64{8}))
+            c: sync_load(wrapping(frontier_choices + cursor * I64{8}))
+            outcome = schedule_serial_subtree(state, name, env, invoke, replay, base_choices, d, c, count, cursor + I64{1} == frontier_count, outcome, summary)
+            cursor += I64{1}
+            skip
+        }
+        ^w: I64{0}
+        loop w < launched {
+            rfd: sync_load(wrapping(read_fds + w * I64{8}))
+            pid: sync_load(wrapping(pids + w * I64{8}))
+            stopped: sync_load(wrapping(summary + I64{24})) != I64{0}
+            got_header: schedule_pipe_read_all(rfd, header, I64{72})
+            if !got_header {
+                ^_: host_sys_close(rfd)
+                schedule_wait_child(pid)
+                if !stopped {
+                    idx: cursor + w
+                    outcome = schedule_serial_subtree(state, name, env, invoke, replay, base_choices, sync_load(wrapping(frontier_depths + idx * I64{8})), sync_load(wrapping(frontier_choices + idx * I64{8})), count, idx + I64{1} == frontier_count, outcome, summary)
+                }
+                w += I64{1}
+                skip
+            }
+            w_status: sync_load(header)
+            w_ran: sync_load(wrapping(header + I64{8}))
+            w_flags: sync_load(wrapping(header + I64{16}))
+            w_seed: sync_load(wrapping(header + I64{24}))
+            w_flagged: sync_load(wrapping(header + I64{32}))
+            stdout_len: sync_load(wrapping(header + I64{40}))
+            stderr_len: sync_load(wrapping(header + I64{48}))
+            report_len: sync_load(wrapping(header + I64{56}))
+            steps_len: sync_load(wrapping(header + I64{64}))
+            cur_run: sync_load(summary)
+            in_budget: cur_run + w_ran <= count
+            keep_payload: !stopped && ((w_status == I64{1} && in_budget) || w_status == I64{3})
+            ^stdout_text: I64{0}
+            ^stderr_text: I64{0}
+            ^report_text: I64{0}
+            ^steps_text: I64{0}
+            if keep_payload {
+                stdout_text = schedule_pipe_read_text(rfd, stdout_len)
+                stderr_text = if (stderr_len > I64{0}) { schedule_pipe_read_text(rfd, stderr_len) } else { I64{0} }
+                report_text = if (report_len > I64{0}) { schedule_pipe_read_text(rfd, report_len) } else { I64{0} }
+                steps_text = if (steps_len > I64{0}) { schedule_pipe_read_text(rfd, steps_len) } else { jet_rt_string_builder_new() }
+            } else {
+                schedule_pipe_discard(rfd, stdout_len)
+                schedule_pipe_discard(rfd, stderr_len)
+                schedule_pipe_discard(rfd, report_len)
+                schedule_pipe_discard(rfd, steps_len)
+            }
+            ^_: host_sys_close(rfd)
+            schedule_wait_child(pid)
+            if !stopped {
+                if (w_status == I64{3}) {
+                    if (stdout_text == I64{0}) { stdout_text = test_text_new(I64{0}) }
+                    next_outcome: jet_rt_test_unit_outcome(name, false, true, stdout_text, stderr_text)
+                    trap_store(next_outcome, w_flags)
+                    if (outcome != I64{0}) { jet_rt_test_outcome_drop(outcome) }
+                    outcome = next_outcome
+                    if (report_text != I64{0}) { jet_rt_string_drop(report_text) }
+                    if (steps_text != I64{0}) { jet_rt_string_drop(steps_text) }
+                    sync_store(summary, if in_budget { cur_run + w_ran } else { count })
+                    sync_store(wrapping(summary + I64{24}), I64{1})
+                } else if (w_status == I64{1}) {
+                    if in_budget {
+                        total_run: cur_run + w_ran
+                        if (stdout_text == I64{0}) { stdout_text = test_text_new(I64{0}) }
+                        next_outcome: jet_rt_test_unit_outcome(name, false, false, stdout_text, stderr_text)
+                        trap_store(next_outcome, w_flags)
+                        if (outcome != I64{0}) { jet_rt_test_outcome_drop(outcome) }
+                        outcome = next_outcome
+                        schedule_set(state, I64{192}, w_seed)
+                        schedule_set(state, I64{104}, w_flagged)
+                        old_report: sync_swap(wrapping(state + I64{112}), report_text)
+                        if (old_report != I64{0}) { jet_rt_string_drop(old_report) }
+                        old_steps: sync_swap(wrapping(state + I64{120}), steps_text)
+                        if (old_steps != I64{0}) { jet_rt_string_drop(old_steps) }
+                        schedule_report(state, outcome, total_run, count, replay)
+                        sync_store(summary, total_run)
+                        sync_store(wrapping(summary + I64{16}), I64{1})
+                        sync_store(wrapping(summary + I64{24}), I64{1})
+                    } else {
+                        sync_store(summary, count)
+                        sync_store(wrapping(summary + I64{24}), I64{1})
+                    }
+                } else if (w_status == I64{2}) {
+                    if in_budget {
+                        sync_store(summary, cur_run + w_ran)
+                        sync_store(wrapping(summary + I64{8}), TEST_RERUNS_STALLED)
+                    } else {
+                        sync_store(summary, count)
+                    }
+                    sync_store(wrapping(summary + I64{24}), I64{1})
+                } else if (w_status == I64{4}) {
+                    sync_store(summary, if (cur_run + w_ran >= count) { count } else { cur_run + w_ran })
+                    sync_store(wrapping(summary + I64{24}), I64{1})
+                } else {
+                    // w_status == 0: subtree exhausted without failure.
+                    total_run: cur_run + w_ran
+                    if (total_run >= count) {
+                        sync_store(summary, count)
+                        if (total_run == count && cursor + w + I64{1} == frontier_count) {
+                            sync_store(wrapping(summary + I64{8}), TEST_RERUNS_ALL)
+                        }
+                        sync_store(wrapping(summary + I64{24}), I64{1})
+                    } else {
+                        sync_store(summary, total_run)
+                    }
+                }
+            }
+            w += I64{1}
+        }
+        cursor += launched
+    }
+    if (sync_load(wrapping(summary + I64{24})) == I64{0}) {
+        sync_store(wrapping(summary + I64{8}), TEST_RERUNS_ALL)
+    }
+    jet_rt_free(header, I64{72}, I64{8})
+    jet_rt_free(pair, I64{8}, I64{8})
+    jet_rt_free(read_fds, workers * I64{8}, I64{8})
+    jet_rt_free(pids, workers * I64{8}, I64{8})
+    outcome
+}
+
 // `#Test(reruns: n)`: runs the test in up to `reruns` task orders
 // (JET_TEST_RERUNS in place of `reruns`), or in the one order
 // JET_TEST_RERUN_SEED numbers, until one fails. `replay` is the command
@@ -718,7 +1187,88 @@ schedule_env_number: fn(key: I64) -> I64 {
     ^run: I64{0}
     ^kind: TEST_RERUNS_COUNT
     ^failed: false
-    loop run < count {
+    // Run 1 in-process to check skip/fail/stall/alone and discover the DFS
+    // frontier before deciding whether to fan out in parallel.
+    schedule_set(state, I64{96}, seed)
+    schedule_run_begin(state)
+    outcome = jet_rt_test_unit(name, false, env, invoke)
+    run = I64{1}
+    first_flags: trap_word(outcome)
+    ^done: (first_flags & I64{4}) != I64{0}
+    if (!done && ((first_flags & I64{1}) == I64{0} || schedule_word(state, I64{104}) != I64{0})) {
+        failed = true
+        schedule_report(state, outcome, run, count, replay)
+        done = true
+    }
+    if (!done && schedule_word(state, I64{168}) != I64{0}) {
+        kind = TEST_RERUNS_STALLED
+        done = true
+    }
+    if (!done && schedule_word(state, I64{48}) == I64{0} && seed < I64{0}) {
+        kind = TEST_RERUNS_ALONE
+        done = true
+    }
+    if (!done && run < count && seed < I64{0}) {
+        depth: schedule_word(state, I64{48})
+        choices_ptr: schedule_word(state, I64{56})
+        counts_ptr: schedule_word(state, I64{64})
+        ^frontier_count: I64{0}
+        ^d: depth - I64{1}
+        loop d >= I64{0} {
+            rem: sync_load(wrapping(counts_ptr + d * I64{8})) - sync_load(wrapping(choices_ptr + d * I64{8})) - I64{1}
+            if (rem > I64{0}) { frontier_count += rem }
+            d -= I64{1}
+        }
+        cpus: cpu_available_parallelism(I64{0}, I64{0})
+        workers: if (cpus > SCHEDULE_WORKERS_MAX) { SCHEDULE_WORKERS_MAX } else { cpus }
+        if (frontier_count == I64{0}) {
+            kind = TEST_RERUNS_ALL
+            done = true
+        } else if (workers >= I64{2} && frontier_count >= I64{2} && count >= I64{4}) {
+            base_choices: jet_rt_alloc(depth * I64{8}, I64{8})
+            frontier_depths: jet_rt_alloc(frontier_count * I64{8}, I64{8})
+            frontier_choices: jet_rt_alloc(frontier_count * I64{8}, I64{8})
+            ^at: I64{0}
+            loop at < depth {
+                sync_store(wrapping(base_choices + at * I64{8}), sync_load(wrapping(choices_ptr + at * I64{8})))
+                at += I64{1}
+            }
+            ^fill: I64{0}
+            d = depth - I64{1}
+            loop d >= I64{0} {
+                ^c: sync_load(wrapping(choices_ptr + d * I64{8})) + I64{1}
+                limit: sync_load(wrapping(counts_ptr + d * I64{8}))
+                loop c < limit {
+                    sync_store(wrapping(frontier_depths + fill * I64{8}), d)
+                    sync_store(wrapping(frontier_choices + fill * I64{8}), c)
+                    fill += I64{1}
+                    c += I64{1}
+                }
+                d -= I64{1}
+            }
+            summary: jet_rt_alloc(I64{32}, I64{8})
+            sync_store(summary, run)
+            sync_store(wrapping(summary + I64{8}), kind)
+            sync_store(wrapping(summary + I64{16}), I64{0})
+            sync_store(wrapping(summary + I64{24}), I64{0})
+            outcome = schedule_parallel_reruns(state, name, env, invoke, replay, count, workers, base_choices, frontier_depths, frontier_choices, frontier_count, outcome, summary)
+            run = sync_load(summary)
+            kind = sync_load(wrapping(summary + I64{8}))
+            failed = sync_load(wrapping(summary + I64{16})) != I64{0}
+            jet_rt_free(summary, I64{32}, I64{8})
+            jet_rt_free(frontier_choices, frontier_count * I64{8}, I64{8})
+            jet_rt_free(frontier_depths, frontier_count * I64{8}, I64{8})
+            jet_rt_free(base_choices, depth * I64{8}, I64{8})
+            done = true
+        }
+    }
+    if (!done && seed < I64{0}) {
+        if !schedule_next(state) {
+            kind = TEST_RERUNS_ALL
+            done = true
+        }
+    }
+    loop !done && run < count {
         schedule_set(state, I64{96}, seed)
         schedule_run_begin(state)
         current: jet_rt_test_unit(name, false, env, invoke)
@@ -734,10 +1284,6 @@ schedule_env_number: fn(key: I64) -> I64 {
         }
         if (schedule_word(state, I64{168}) != I64{0}) {
             kind = TEST_RERUNS_STALLED
-            break
-        }
-        if (run == I64{1} && schedule_word(state, I64{48}) == I64{0} && seed < I64{0}) {
-            kind = TEST_RERUNS_ALONE
             break
         }
         if (seed < I64{0} && !schedule_next(state)) {
@@ -780,7 +1326,7 @@ schedule_report: fn(state: I64, outcome: I64, run: I64, count: I64, replay: I64)
     }
     schedule_push(text, rt_static_text("\n"))
     report: schedule_word(state, I64{112})
-    if (flagged == I64{1} && report != I64{0}) { schedule_push(text, report) }
+    if (flagged != I64{0} && report != I64{0}) { schedule_push(text, report) }
     schedule_push(text, rt_static_text("order number (seed): "))
     rt_text_push_number(text, seed)
     schedule_push(text, rt_static_text("\n"))

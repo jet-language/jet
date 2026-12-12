@@ -20,6 +20,8 @@
 //   calls: `+` only on a listed license, `WITH` only on one license, `AND`
 //   and `OR` with two or more operands.
 use {
+    core.grammar.[Grammar]
+    core.grammar.error.[GrammarError]
     spdx_catalog: __core_package_spdx_catalog
 }
 
@@ -244,20 +246,11 @@ LicenseExpr: enum {
     /// LicenseExpr.parse("MIT or Apache-2.0") == .Err(_) // => true
     /// ```
     parse: fn(text: String) -> LicenseExpr LicenseError! {
-        tokens: license_tokens(text)!
-        if tokens.len() == 0 { return Err(LicenseError.Empty) }
-        ^parser: LicenseParser{tokens: tokens, index: 0}
-        expr: license_parse_or(^parser)!
-        if parser.index < parser.tokens.len() {
-            word: parser.tokens[parser.index]
-            if word == ")" { return Err(LicenseError.Syntax("a `)` has no matching `(`")) }
-            if word.starts_with("+") { return Err(LicenseError.Syntax("`+` follows its license id with no space between them")) }
-            if license_operator_spelling(word) == .Val(operator) {
-                return Err(LicenseError.Syntax("SPDX operators are upper case: write `{operator}`, not `{word}`"))
-            }
-            return Err(LicenseError.Syntax("expected `AND`, `OR`, or `WITH` before `{word}`"))
+        if license_is_blank(text) { return Err(LicenseError.Empty) }
+        if SpdxGrammar.parse(text) == {
+            .Ok(parsed) -> Ok(license_lower_or(parsed.expr)!)
+            .Err(gerr) -> Err(license_classify_syntax(text, gerr))
         }
-        Ok(expr)
     }
 
     /// Refuse a value no parse could produce: `+` on a custom license, `WITH`
@@ -335,9 +328,18 @@ LicenseExpr: enum {
     }
 }
 
-priv LicenseParser: struct {
-    tokens: [String],
-    index: Int,
+priv SpdxGrammar: Grammar{
+        spdx_grammar : expr=spdx_or EOF ;
+        spdx_or      : first=spdx_and ('OR' rest+=spdx_and)* ;
+        spdx_and     : first=spdx_with ('AND' rest+=spdx_with)* ;
+        spdx_with    : base=spdx_atom tail=spdx_exc? ;
+        spdx_exc     : 'WITH' exc=WORD ;
+        spdx_atom    : '(' inner=spdx_or ')' # Group
+                     | word=WORD             # Word
+                     ;
+
+        WORD : [A-Za-z0-9.+\-:]+ ;
+        WS   : [ \t\r\n]+ -> skip ;
 }
 
 priv license_error_text: fn(error: LicenseError) -> String {
@@ -387,31 +389,12 @@ priv license_collect: fn(expr: LicenseExpr, found: ^[String]) {
     }
 }
 
-// Words split at ASCII whitespace; `(` and `)` are words of their own.
-priv license_tokens: fn(text: String) -> [String] LicenseError! {
-    ^tokens: [String]{}
-    ^word: [U8]{}
+priv license_is_blank: fn(text: String) -> Bool {
     loop b in text.bytes() {
         n: Int{b}
-        if n == 32 || n == 9 || n == 10 || n == 13 || n == 40 || n == 41 {
-            if word.len() > 0 {
-                tokens.push(license_text(word))
-                word = [U8]{}
-            }
-            if n == {
-                40 -> tokens.push("(")
-                41 -> tokens.push(")")
-                else -> {}
-            }
-            skip
-        }
-        if !license_word_byte(n) {
-            return Err(LicenseError.Syntax("`{text}` holds a character no license expression uses; ids are ASCII letters, digits, `.`, `-`, `+` and `:`"))
-        }
-        word.push(b)
+        if n != 32 && n != 9 && n != 10 && n != 13 { return false }
     }
-    if word.len() > 0 { tokens.push(license_text(word)) }
-    Ok(tokens)
+    true
 }
 
 priv license_word_byte: fn(n: Int) -> Bool {
@@ -422,40 +405,50 @@ priv license_text: fn(raw: [U8]) -> String {
     String.from_bytes(raw) !! panic("core.package.license_text: ASCII bytes are not UTF-8: {err:Debug}")
 }
 
-priv license_take: fn(parser: ^LicenseParser, word: String) -> Bool {
-    if parser.index < parser.tokens.len() && parser.tokens[parser.index] == word {
-        parser.index += 1
-        return true
+priv license_classify_syntax: fn(text: String, gerr: GrammarError) -> LicenseError {
+    bytes: text.bytes()
+    loop b in bytes {
+        n: Int{b}
+        if n != 32 && n != 9 && n != 10 && n != 13 && n != 40 && n != 41 && !license_word_byte(n) {
+            return LicenseError.Syntax("`{text}` holds a character no license expression uses; ids are ASCII letters, digits, `.`, `-`, `+` and `:`")
+        }
     }
-    false
+    if gerr.offset >= 0 && gerr.offset < bytes.len() {
+        n: Int{bytes[gerr.offset]}
+        if n == 41 { return LicenseError.Syntax("a `)` has no matching `(`") }
+        if license_word_byte(n) {
+            ^end: gerr.offset
+            loop end < bytes.len() && license_word_byte(Int{bytes[end]}) { end += 1 }
+            word: license_text(bytes[gerr.offset..<end])
+            if word.starts_with("+") { return LicenseError.Syntax("`+` follows its license id with no space between them") }
+            if license_operator_spelling(word) == .Val(operator) {
+                return LicenseError.Syntax("SPDX operators are upper case: write `{operator}`, not `{word}`")
+            }
+            if word == "WITH" { return LicenseError.Syntax("one license takes one `WITH` exception") }
+            return LicenseError.Syntax("expected `AND`, `OR`, or `WITH` before `{word}`")
+        }
+    }
+    LicenseError.Syntax("{gerr}")
 }
 
-priv license_next: fn(parser: ^LicenseParser) -> String? {
-    if parser.index >= parser.tokens.len() { return None }
-    parser.index += 1
-    Val(parser.tokens[parser.index - 1].copy())
-}
-
-priv license_parse_or: fn(parser: ^LicenseParser) -> LicenseExpr LicenseError! {
-    first: license_parse_and(^parser)!
-    if !license_take(^parser, "OR") { return Ok(first) }
+priv license_lower_or: fn(node: SpdxOr) -> LicenseExpr LicenseError! {
+    first: license_lower_and(node.first)!
+    if node.rest.len() == 0 { return Ok(first) }
     ^operands: [LicenseExpr]{}
     license_push_operand(^operands, first, true)
-    loop {
-        license_push_operand(^operands, license_parse_and(^parser)!, true)
-        if !license_take(^parser, "OR") { break }
+    loop item in node.rest {
+        license_push_operand(^operands, license_lower_and(item)!, true)
     }
     Ok(LicenseExpr.Or(operands))
 }
 
-priv license_parse_and: fn(parser: ^LicenseParser) -> LicenseExpr LicenseError! {
-    first: license_parse_with(^parser)!
-    if !license_take(^parser, "AND") { return Ok(first) }
+priv license_lower_and: fn(node: SpdxAnd) -> LicenseExpr LicenseError! {
+    first: license_lower_with(node.first)!
+    if node.rest.len() == 0 { return Ok(first) }
     ^operands: [LicenseExpr]{}
     license_push_operand(^operands, first, false)
-    loop {
-        license_push_operand(^operands, license_parse_with(^parser)!, false)
-        if !license_take(^parser, "AND") { break }
+    loop item in node.rest {
+        license_push_operand(^operands, license_lower_with(item)!, false)
     }
     Ok(LicenseExpr.And(operands))
 }
@@ -481,34 +474,22 @@ priv license_push_operand: fn(operands: ^[LicenseExpr], operand: LicenseExpr, or
     operands.push(operand.copy())
 }
 
-priv license_parse_with: fn(parser: ^LicenseParser) -> LicenseExpr LicenseError! {
-    grouped: parser.index < parser.tokens.len() && parser.tokens[parser.index] == "("
-    base: license_parse_primary(^parser)!
-    if !license_take(^parser, "WITH") { return Ok(base) }
-    if grouped { return Err(LicenseError.CompoundWith) }
-    word: license_next(^parser) ?? return Err(LicenseError.Syntax("`WITH` needs an exception id after it"))
-    if word == "(" || word == ")" || word == "AND" || word == "OR" || word == "WITH" {
-        return Err(LicenseError.Syntax("`WITH` needs an exception id after it, not `{word}`"))
+priv license_lower_with: fn(node: SpdxWith) -> LicenseExpr LicenseError! {
+    grouped: node.base == .Group(_)
+    base: license_lower_atom(node.base)!
+    if node.tail == .Val(exc) {
+        if grouped { return Err(LicenseError.CompoundWith) }
+        exception: ExceptionID.parse(exc.exc)!
+        return Ok(LicenseExpr.With{base: base, exception: exception})
     }
-    exception: ExceptionID.parse(word)!
-    if parser.index < parser.tokens.len() && parser.tokens[parser.index] == "WITH" {
-        return Err(LicenseError.Syntax("one license takes one `WITH` exception"))
-    }
-    Ok(LicenseExpr.With{base: base, exception: exception})
+    Ok(base)
 }
 
-priv license_parse_primary: fn(parser: ^LicenseParser) -> LicenseExpr LicenseError! {
-    word: license_next(^parser) ?? return Err(LicenseError.Syntax("the expression ends where a license id belongs"))
-    if word == {
-        "(" -> {
-            inner: license_parse_or(^parser)!
-            if !license_take(^parser, ")") { return Err(LicenseError.Syntax("a `(` has no matching `)`")) }
-            return Ok(inner)
-        }
-        ")" | "AND" | "OR" | "WITH" -> return Err(LicenseError.Syntax("`{word}` appears where a license id belongs"))
-        else -> {}
+priv license_lower_atom: fn(node: SpdxAtom) -> LicenseExpr LicenseError! {
+    if node == {
+        .Group(inner) -> Ok(license_lower_or(inner)!)
+        .Word(word) -> Ok(license_simple(word)!)
     }
-    license_simple(word)!
 }
 
 // One license word: `id`, `id+`, or a custom reference.

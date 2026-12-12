@@ -1,0 +1,54 @@
+# An unused private function (L0104) is a warning, not a tidy error:
+# `jet run`, `jet dev` and `jet test` succeed without showing it, `jet check`
+# lists it as a warning and succeeds, `jet build` succeeds, `--deny-warnings`
+# fails check, build and test on it, and `jet build --release` keeps it
+# advisory. `jet fix` applies its Safe edit, a second `jet fix` is a no-op,
+# and the cleaned file passes `--deny-warnings`.
+env: NO_COLOR=1
+env: TERM=dumb
+write: main.jet = "priv dead_helper: fn(n: Int) -> Int { n + 1 }\n\npriv live_helper: fn(n: Int) -> Int { n * 2 }\n\nrun: fn() {\n    print(\"{live_helper(21)}\")\n}\n\n#Test(\"live_helper_doubles\") {\n    assert_eq(live_helper(21), 42)\n}\n"
+step: jet run main.jet
+exit: 0
+stdout: = "42\n" # run executes cleanly
+stdout+stderr: !~ "Jet.UnusedPrivateFn" # run hides the warning
+step: jet dev main.jet --no-watch
+exit: 0
+stdout: ~ "42" # dev executes cleanly
+stdout+stderr: !~ "Jet.UnusedPrivateFn" # dev hides the warning
+step: jet test --capture all main.jet
+exit: 0
+stdout+stderr: ~ "1 passed, 0 failed" # test runs cleanly
+stdout+stderr: !~ "Jet.UnusedPrivateFn" # test hides the warning
+step: jet check main.jet
+exit: 0
+stderr: ~ "Warning: Jet.UnusedPrivateFn: Private function `dead_helper` is never called or used as a value." # check reports L0104 as a warning
+stderr: ~ "has no errors (1 warning)" # check passes with warnings
+stderr: !~ "Error: Jet.UnusedPrivateFn" # never a tidy error
+step: jet build main.jet
+exit: 0
+stderr: !~ "Error: Jet.UnusedPrivateFn" # build succeeds with advisory warning
+step: jet check --deny-warnings main.jet
+exit: 1
+stderr: ~ "1 warning denied by `--deny-warnings`" # check refuses under flag
+step: jet build --deny-warnings main.jet
+exit: 1
+stderr: ~ "1 warning denied by `--deny-warnings`" # build refuses under flag
+step: jet test --deny-warnings main.jet
+exit: 1
+stderr: ~ "1 warning denied by `--deny-warnings`" # test refuses under flag
+step: jet build --release main.jet
+exit: 0
+stderr: !~ "denied by" # release build keeps warnings advisory
+step: jet fix main.jet
+exit: 0
+file: main.jet !~ "dead_helper" # Safe fix prunes the unused private function
+file: main.jet ~ "live_helper" # used private function stays
+step: jet fix main.jet
+exit: 0
+stdout+stderr: ~ "no changes made" # second fix pass is idempotent
+step: jet check --deny-warnings main.jet
+exit: 0
+stderr: !~ "Jet.UnusedPrivateFn" # cleaned file passes under --deny-warnings
+step: jet run main.jet
+exit: 0
+stdout: = "42\n" # behavior preserved after fix
