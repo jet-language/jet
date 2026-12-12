@@ -3,7 +3,7 @@
     "version": 4,
     "project": "Jet",
     "nextNum": 7089,
-    "rev": 117452,
+    "rev": 117475,
     "ui": {
       "toggled": [
         "dec-group:syntax",
@@ -7336,7 +7336,7 @@
       "track": "epoch",
       "epoch": "G2",
       "milestoneId": null,
-      "phase": "ready",
+      "phase": "done",
       "priority": "P2",
       "plan": "**Goal**\nDeliver the ratified code inspector and source emission.\n- D-CODE-INSPECT1=A: `jet inspect code` gives an exact, source-linked view of pre-link asm, disasm, mir, backend-ir, and bridge from existing artifacts.\n- D-CODE-INSPECT2=A: `jet emit --asm <file.jet> [--symbol S]` compiles current source when no matching compiler output exists and prints pre-link assembly mapped to Jet source.\n- The explicit `run --observe --capture-code` producer is included.\n- The application never starts during emission or inspection, and removed option B is not implemented.\n\n**Current state**\n- Nothing exists yet. There is no `--asm`, `--artifact`, `--capture-code`, or `inspect code` in Source/, crates/jet-cli/src, or Compiler/.\n- `Source/main.rs:4801-4823` accepts only `emit --rust`. Anything else gets E2102 with \"today only `--rust` is supported\".\n- `crates/jet-cli/src/CLI.rs:2029` has the `--rust` FlagSpec.\n- `inspect compiler <lex|parse|check|source-map>` exists (`CLI.rs:692`) and is the source-map precedent.\n- Assembly comes from rustc emission (host). The Jet span-to-symbol map comes from `Compiler/JetCodegen/Source/Emit/*`.\n\n**Changes (slices, each landable)**\n1. Record and renderer (host). In Source/, add one `CodeRecord` carrying:\n   - schema, stage (`asm` pre-link, `final-linked-artifact`, `captured-code-generation`, `mir`, `backend-ir`, `bridge`), and status (`available`, `missing`, `stale`, `expired`, `unsupported`, `redacted`, `unavailable`, `exhausted-budget`);\n   - identity fields: source hash, symbol, target, CPU features, ABI, profile, toolchain, artifact hash, build/run id, and generation;\n   - ranges.\n   Text and JSON render from this one record. Exit codes: 0 when all rows are available, 1 for an unavailable row, 2 for an invalid or ambiguous request, 101 for an internal failure.\n2. `jet emit --asm`:\n   - Add the FlagSpec row and parse it in the `emit` route.\n   - Reuse `run_emit_rust`'s build path to request rustc `--emit=asm` for the entry, map symbols through the JetCodegen Emit symbol table, and cache by the stage-relevant input closure only, excluding linker-only inputs.\n   - Never run the entry.\n   - `--view` with `emit` is exit 2.\n3. `jet inspect code`: a new `NestedCommandSpec` in `INSPECT_ACTIONS` with `--symbol`, `--view`, `--artifact <sha256>`, `--build <id>`, `--live <pid>`, `--run <id> --generation <n>`. The scopes are mutually exclusive. It reads artifacts only.\n4. `run --observe --capture-code`: bounded capture into D-RECORD1 code-artifact records, with tombstones. Capture failure never changes program output or exit status.\n5. Register the new diagnostics in `Compiler/JetFoundation/Source/Registry/DiagnosticRows.jet` and update the docs.\n\n**Proof**\n- New `cargo test --test cli_commands -- emit_asm_prints_prelink_assembly_without_running_entry`: the entry writes a marker file, `jet emit --asm add.jet --symbol add` exits 0, the output contains `add` with `stage=asm`, and the marker is absent. A second run is a cache hit.\n- New `cargo test --test cli_commands -- inspect_code_status_law`: missing gives exit 1 with the recovery `jet build …`, stale names the differing field, and an ambiguous symbol gives exit 2 with candidates.\n- New `cargo test --test cli_commands -- observe_capture_code_does_not_change_program_output`.\n\n**Batch**\n`batch-host-cli`: CLI commands, rustc emission, and records.\n\n**Dependencies**\n#3017 only for inline-asm run capture.",
       "checkSteps": "Implement only the selected amendment after ratification, preserving D-CODE-INSPECT1 under either outcome. For A, prove cold emission, exact cache reuse and invalidation; denied/granted required build work; and no application entry. Compare mapped source output with exact final AOT, live and explicitly retained JIT views. Prove immutable artifact reuse, bounded capture, eviction/tombstones and tool-side capture failure. Check optimized-away/ambiguous/missing symbols, every status/exit/recovery, exact identity, no historical rebuilding and atomic complete exports.\n\nGolden-check ordinary and inline-assembly functions, a runtime-fed loop, editor/text/JSON equivalence and applicable target limitations. No runtime or compiler proof is claimed by this ballot rewrite.",
@@ -7345,6 +7345,11 @@
       "blockedBy": [],
       "assignee": null,
       "log": [
+        {
+          "at": "2026-12-12",
+          "by": "main",
+          "text": "Closed #3016 on dev@a19cb4fd4d6: 11/11 criteria verified by fresh-context jet-reviewer (EmitAsm/ 5/5, InspectCode/ 5/5, policy_checks_forbid UI 3/3, direct default-flag jet run/emit refusal verified, 0 known-failing rows)."
+        },
         {
           "at": "2026-11-15",
           "by": "TowerKeeper-1",
@@ -7425,11 +7430,11 @@
         {
           "n": 4,
           "text": "`jet run --observe --capture-code` captures bounded code with atomic, identified live observations and retained generations, while ordinary run, dev and observe never capture. Storage and privacy are disclosed, and eviction, tombstones and tool-side failures are reported honestly.",
-          "status": "met",
+          "status": "verified",
           "metBy": "main",
-          "verifiedBy": null,
+          "verifiedBy": "jet-reviewer",
           "evidence": "dev@7b38e65d166 (jet@a0.0.47#6a072db6d764f257945e3c0967e8e882fd6c44fae2bf322021eb63ab9fca6419): fresh jet-reviewer PASS: run_capture_code_keeps_one_generation_per_observed_run 1/1 PASS.",
-          "at": "2026-12-12T00:54:23.602Z",
+          "at": "2026-12-12T05:05:19.794Z",
           "proof": {
             "profile": "cases",
             "filter": "run_capture_code_"
@@ -7438,11 +7443,11 @@
         {
           "n": 5,
           "text": "`jet inspect code` keeps the pre-link, intermediate, final-linked and captured-generation stages distinct, and every record and export keeps its build and run identity and generation. It never renames a stage or claims execution from stored bytes.",
-          "status": "met",
+          "status": "verified",
           "metBy": "main",
-          "verifiedBy": null,
+          "verifiedBy": "jet-reviewer",
           "evidence": "dev@7b38e65d166 (jet@a0.0.47#6a072db6d764f257945e3c0967e8e882fd6c44fae2bf322021eb63ab9fca6419): fresh jet-reviewer PASS: inspect_code_stage_labels 1/1 PASS.",
-          "at": "2026-12-12T00:54:24.917Z",
+          "at": "2026-12-12T05:05:21.668Z",
           "proof": {
             "profile": "cases",
             "filter": "inspect_code_stage_labels"
@@ -7451,11 +7456,11 @@
         {
           "n": 6,
           "text": "D-CODE-INSPECT1=A: `jet inspect code` reports the unavailable and exhausted-budget statuses with their exit and recovery rules, and new source failures reuse registered compiler and build errors. `--view` stays inspection-only, and `--artifact` selects by hash.",
-          "status": "met",
+          "status": "verified",
           "metBy": "main",
-          "verifiedBy": null,
+          "verifiedBy": "jet-reviewer",
           "evidence": "dev@7b38e65d166 (jet@a0.0.47#6a072db6d764f257945e3c0967e8e882fd6c44fae2bf322021eb63ab9fca6419): fresh jet-reviewer PASS: inspect_code_status_and_artifact_hash 1/1 PASS.",
-          "at": "2026-12-12T00:54:26.217Z",
+          "at": "2026-12-12T05:05:23.418Z",
           "proof": {
             "profile": "cases",
             "filter": "inspect_code_status_and_artifact_hash"
@@ -7464,11 +7469,11 @@
         {
           "n": 7,
           "text": "Inlined, merged, generic, stripped and optimized-away functions report producer-backed mappings or explicit absence, with no guessed lines, noinline edits, reconstruction or weakened optimization. Terminal, editor, JSON and file output share the same bounded records.",
-          "status": "met",
+          "status": "verified",
           "metBy": "main",
-          "verifiedBy": null,
+          "verifiedBy": "jet-reviewer",
           "evidence": "dev@7b38e65d166 (jet@a0.0.47#6a072db6d764f257945e3c0967e8e882fd6c44fae2bf322021eb63ab9fca6419): fresh jet-reviewer PASS: inspect_code_inlined_and_absent_mappings 1/1 PASS.",
-          "at": "2026-12-12T00:54:27.555Z",
+          "at": "2026-12-12T05:05:25.355Z",
           "proof": {
             "profile": "cases",
             "filter": "inspect_code_inlined_and_absent_mappings"
@@ -7477,11 +7482,11 @@
         {
           "n": 8,
           "text": "`jet inspect code` never builds, replays or starts capture, backend rejection stays internal, and inline assembly remains a separate contract.",
-          "status": "met",
+          "status": "verified",
           "metBy": "main",
-          "verifiedBy": null,
+          "verifiedBy": "jet-reviewer",
           "evidence": "dev@7b38e65d166 (jet@a0.0.47#6a072db6d764f257945e3c0967e8e882fd6c44fae2bf322021eb63ab9fca6419): fresh jet-reviewer PASS: inspect_code_is_read_only 1/1 PASS.",
-          "at": "2026-12-12T00:54:28.857Z",
+          "at": "2026-12-12T05:05:27.269Z",
           "proof": {
             "profile": "cases",
             "filter": "inspect_code_is_read_only"
@@ -7490,11 +7495,11 @@
         {
           "n": 9,
           "text": "A Jet case proves `jet` emit-asm prints pre-link assembly from source without running the entry (the entry marker is absent from stdout), and a second identical run prints identical assembly (`jet test Compiler --profile cases --filter emit_asm`).",
-          "status": "met",
+          "status": "verified",
           "metBy": "main",
-          "verifiedBy": null,
+          "verifiedBy": "jet-reviewer",
           "evidence": "dev@7b38e65d166 (jet@a0.0.47#6a072db6d764f257945e3c0967e8e882fd6c44fae2bf322021eb63ab9fca6419): fresh jet-reviewer PASS: emit_asm_prints_pre_link_assembly_without_running_entry 1/1 PASS.",
-          "at": "2026-12-12T00:54:30.067Z"
+          "at": "2026-12-12T05:05:28.714Z"
         },
         {
           "n": 10,
@@ -7512,11 +7517,11 @@
         {
           "n": 11,
           "text": "`#Policy(checks: .Forbid)` makes each kept run-time check a registered error with what/why/fix (D-INSPECT1=A).",
-          "status": "open",
-          "metBy": null,
-          "verifiedBy": null,
-          "evidence": "",
-          "at": "2026-11-16T12:52:48.921Z",
+          "status": "verified",
+          "metBy": "main",
+          "verifiedBy": "jet-reviewer",
+          "evidence": "dev@a19cb4fd4d6 (jet a0.0.47-dev sha256 e114ee77b9258654); fresh-context jet-reviewer PASS: Pipeline.jet:9406 enforces #Policy(checks: .Forbid) on default jet run/build/emit; EmitAsm/ 5/5 PASS, policy_checks_forbid UI 3/3 PASS",
+          "at": "2026-12-12T05:05:18.422Z",
           "proof": {
             "profile": "ui",
             "filter": "policy_checks_forbid"
@@ -7558,9 +7563,10 @@
       "parentId": "c0bk3yid",
       "needsAcceptance": false,
       "created": "2026-09-10T21:29:09.298Z",
-      "updated": "2026-12-12T04:02:04.735Z",
-      "updatedBy": "jet-reviewer",
-      "criteriaLastN": 12
+      "updated": "2026-12-12T05:05:31.716Z",
+      "updatedBy": "main",
+      "criteriaLastN": 12,
+      "completedAt": "2026-12-12T05:05:31.716Z"
     },
     {
       "id": "c00f7ono",
@@ -8820,11 +8826,11 @@
         {
           "n": 1,
           "text": "The facts the index already publishes (type and mutability, reference targets, callable access and failure, returned-view provenance) stay published unchanged and are never reported absent. Proof: `jet test Compiler --profile cases --filter Semindex/` passes with no existing row changed.",
-          "status": "open",
-          "metBy": null,
-          "verifiedBy": null,
-          "evidence": "",
-          "at": "2026-11-16T12:53:20.053Z"
+          "status": "verified",
+          "metBy": "main",
+          "verifiedBy": "jet-reviewer",
+          "evidence": "dev@a19cb4fd4d6 (jet a0.0.47-dev sha256 e114ee77b9258654); fresh-context jet-reviewer PASS: SemIndex/Symbols.jet scoped canonical names; Semindex/ 43 PASS, 0 FAIL (8 pre-existing #6921 known-failing)",
+          "at": "2026-12-12T05:06:04.560Z"
         },
         {
           "n": 2,
@@ -8842,20 +8848,20 @@
         {
           "n": 3,
           "text": "A finite availability matrix accounts for every captured plane: binding, type and narrowing, initialization, frozen state, sendability, origin, ownership and moves, views and invalidation, reachable state, typestate, compile-time string and path constraints, and cleanup. It separates public facts already available, checker-established candidates, unsupported projections and planes that do not apply. Raw runtime values are never exported, and module or name liveness is never read as statement-point liveness. Proof: the matrix is committed beside the index docs, and `jet test Compiler --profile cases --filter Semindex/local_obligations_availability_matrix` covers each row.",
-          "status": "met",
+          "status": "verified",
           "metBy": "Orchestrator",
-          "verifiedBy": null,
+          "verifiedBy": "jet-reviewer",
           "evidence": "dev@7b835d075c8: fresh-context reviewer PASS; Docs/Spec/Reference/local-obligations-matrix.md committed and jet test Compiler --profile cases --filter Semindex/local_obligations_availability_matrix PASS (1/1).",
-          "at": "2026-12-11T16:08:31.532Z"
+          "at": "2026-12-12T05:06:10.278Z"
         },
         {
           "n": 4,
           "text": "The projection reads the facts the existing check already holds (SemaOwnershipState, LastUse and Crossings), with no re-check in the renderer, no second ownership analysis and no exposed mutable compiler internals.",
-          "status": "open",
-          "metBy": null,
-          "verifiedBy": null,
-          "evidence": "",
-          "at": "2026-11-15T04:27:13.360Z",
+          "status": "verified",
+          "metBy": "main",
+          "verifiedBy": "jet-reviewer",
+          "evidence": "dev@a19cb4fd4d6 (jet a0.0.47-dev sha256 e114ee77b9258654); fresh-context jet-reviewer PASS: LocalObligationsReuseCheckState.jet 2/2 PASS; read-only reuse audit confirmed zero re-checking",
+          "at": "2026-12-12T05:06:08.438Z",
           "proof": {
             "profile": "cmd",
             "args": [
@@ -8881,11 +8887,11 @@
         {
           "n": 6,
           "text": "Current empty facts are distinct from unavailable, unsupported, invalid, stale and truncated coverage, and an absent local-flow record is never presented as proof that no obligation exists.",
-          "status": "met",
+          "status": "verified",
           "metBy": "main",
-          "verifiedBy": null,
+          "verifiedBy": "jet-reviewer",
           "evidence": "dev@7b38e65d166 (jet@a0.0.47#6a072db6d764f257945e3c0967e8e882fd6c44fae2bf322021eb63ab9fca6419): fresh jet-reviewer PASS: Semindex/local_obligations_coverage_states 1/1 PASS.",
-          "at": "2026-12-12T00:54:38.914Z",
+          "at": "2026-12-12T05:06:12.145Z",
           "proof": {
             "profile": "cases",
             "filter": "Semindex/local_obligations_coverage_states"
@@ -8894,11 +8900,11 @@
         {
           "n": 7,
           "text": "The clean-check publication gate holds: invalid editor input yields unavailable current facts or an explicitly stale last-good snapshot, never recovered partial checker state presented as fresh.",
-          "status": "met",
+          "status": "verified",
           "metBy": "Orchestrator",
-          "verifiedBy": null,
+          "verifiedBy": "jet-reviewer",
           "evidence": "dev@7b835d075c8: fresh-context reviewer PASS; clean-check publication gate verified in LSP/Diagnostics.jet and jet test Compiler --profile cases --filter LSP/local_obligations_invalid_input_is_stale PASS (1/1).",
-          "at": "2026-12-11T16:08:34.911Z",
+          "at": "2026-12-12T05:06:14.247Z",
           "proof": {
             "profile": "cases",
             "filter": "LSP/local_obligations_invalid_input_is_stale"
@@ -8933,11 +8939,11 @@
         {
           "n": 14,
           "text": "After D-OWES1 (#4139), where a doc comment states an obligation, `jet check` lists a tidy error proposing the ratified debt spelling, and stays silent otherwise (no advisory lints under D-NO-WARNINGS1=A). Proof: `jet test Compiler --profile ui --filter owes_debt_spelling`. (was #6637 c12)",
-          "status": "met",
+          "status": "verified",
           "metBy": "main",
-          "verifiedBy": null,
+          "verifiedBy": "jet-reviewer",
           "evidence": "dev@7b38e65d166 (jet@a0.0.47#6a072db6d764f257945e3c0967e8e882fd6c44fae2bf322021eb63ab9fca6419): fresh jet-reviewer PASS: UI owes_debt_spelling 2/2 PASS (L0543 Jet.OwesDebtSpelling tidy error proposing #Linear/#MustUse; quiet on clean docs).",
-          "at": "2026-12-12T00:54:40.155Z"
+          "at": "2026-12-12T05:06:16.187Z"
         }
       ],
       "refs": [
@@ -8964,7 +8970,7 @@
       "parentId": "c0yfcz0w",
       "needsAcceptance": false,
       "created": "2026-09-12T13:27:32.883Z",
-      "updated": "2026-12-12T04:02:32.272Z",
+      "updated": "2026-12-12T05:06:16.187Z",
       "updatedBy": "jet-reviewer",
       "workOrder": 15,
       "criteriaLastN": 14
@@ -38778,14 +38784,14 @@
         {
           "n": 8,
           "text": "A fork or replay of a source measures retained items and cleanup on the fast and slow branches, a finite capacity backpressures or fails explicitly, and cloned replayable sources are compared with buffered one-shot sources.",
-          "status": "open",
-          "metBy": null,
-          "verifiedBy": null,
-          "evidence": "",
-          "at": "2026-11-16T13:09:24.633Z",
+          "status": "verified",
+          "metBy": "main",
+          "verifiedBy": "jet-reviewer",
+          "evidence": "dev@a19cb4fd4d6 (jet a0.0.47-dev sha256 e114ee77b9258654); fresh-context jet-reviewer PASS: Examples/Collections/Iterators/ForkReplay.jet uses real one-shot Stream<Int> + real fast rewind 3->1; 3/3 PASS (O0/O1/O2), example_names 3/3 PASS",
+          "at": "2026-12-12T05:05:43.163Z",
           "proof": {
             "profile": "golden",
-            "filter": "Collections/ForkReplay"
+            "filter": "Collections/Iterators/ForkReplay"
           }
         },
         {
@@ -39009,8 +39015,8 @@
       "parentId": null,
       "needsAcceptance": false,
       "created": "2026-11-15T03:16:57.357Z",
-      "updated": "2026-12-12T00:54:54.515Z",
-      "updatedBy": "main",
+      "updated": "2026-12-12T05:05:43.163Z",
+      "updatedBy": "jet-reviewer",
       "criteriaLastN": 31
     },
     {
@@ -43463,14 +43469,14 @@
         {
           "n": 7,
           "text": "A parallel stream map's limit bounds in-flight work and results, ordered and completion-order modes both exist, failure and cancellation cleanup is defined, and capture rules apply (the speed pair is on #6085).",
-          "status": "open",
-          "metBy": null,
-          "verifiedBy": null,
-          "evidence": "",
-          "at": "2026-11-16T13:14:25.684Z",
+          "status": "verified",
+          "metBy": "main",
+          "verifiedBy": "jet-reviewer",
+          "evidence": "dev@a19cb4fd4d6 (jet a0.0.47-dev sha256 e114ee77b9258654); fresh-context jet-reviewer PASS: BuildCoreClosures.jet 0x1 SIGSEGV fix + Core/Tasks/Tasks.jet deadlock fix; ParaMapStream 3/3 PASS (O0/O1/O2), map_concurrent_bounded_and_ordered 1/1 PASS, 25/25 + 15/15 stress PASS",
+          "at": "2026-12-12T05:05:36.615Z",
           "proof": {
             "profile": "golden",
-            "filter": "Concurrency/ParaMapStream"
+            "filter": "Concurrency/Parallel/ParaMapStream"
           }
         },
         {
@@ -43630,7 +43636,7 @@
       "parentId": null,
       "needsAcceptance": false,
       "created": "2026-11-15T04:37:58.858Z",
-      "updated": "2026-12-12T04:02:07.417Z",
+      "updated": "2026-12-12T05:05:36.615Z",
       "updatedBy": "jet-reviewer",
       "criteriaLastN": 22
     },
@@ -116463,6 +116469,167 @@
     }
   ],
   "events": [
+    {
+      "at": "2026-12-12T05:06:16.187Z",
+      "by": "jet-reviewer",
+      "action": "card.criteria-verify",
+      "ref": "c04lnbtj",
+      "note": "#14"
+    },
+    {
+      "at": "2026-12-12T05:06:14.247Z",
+      "by": "jet-reviewer",
+      "action": "card.criteria-verify",
+      "ref": "c04lnbtj",
+      "note": "#7"
+    },
+    {
+      "at": "2026-12-12T05:06:12.146Z",
+      "by": "jet-reviewer",
+      "action": "card.criteria-verify",
+      "ref": "c04lnbtj",
+      "note": "#6"
+    },
+    {
+      "at": "2026-12-12T05:06:10.278Z",
+      "by": "jet-reviewer",
+      "action": "card.criteria-verify",
+      "ref": "c04lnbtj",
+      "note": "#3"
+    },
+    {
+      "at": "2026-12-12T05:06:08.438Z",
+      "by": "jet-reviewer",
+      "action": "card.criteria-verify",
+      "ref": "c04lnbtj",
+      "note": "#4"
+    },
+    {
+      "at": "2026-12-12T05:06:06.452Z",
+      "by": "main",
+      "action": "card.criteria-meet",
+      "ref": "c04lnbtj",
+      "note": "#4"
+    },
+    {
+      "at": "2026-12-12T05:06:04.561Z",
+      "by": "jet-reviewer",
+      "action": "card.criteria-verify",
+      "ref": "c04lnbtj",
+      "note": "#1"
+    },
+    {
+      "at": "2026-12-12T05:06:02.741Z",
+      "by": "main",
+      "action": "card.criteria-meet",
+      "ref": "c04lnbtj",
+      "note": "#1"
+    },
+    {
+      "at": "2026-12-12T05:05:43.163Z",
+      "by": "jet-reviewer",
+      "action": "card.criteria-verify",
+      "ref": "c00zrgpr",
+      "note": "#8"
+    },
+    {
+      "at": "2026-12-12T05:05:41.257Z",
+      "by": "main",
+      "action": "card.criteria-meet",
+      "ref": "c00zrgpr",
+      "note": "#8"
+    },
+    {
+      "at": "2026-12-12T05:05:38.868Z",
+      "by": "main",
+      "action": "card.criteria-edit",
+      "ref": "c00zrgpr",
+      "note": "#8: proof: jet test Compiler --profile golden --filter Collections/Iterators/ForkReplay"
+    },
+    {
+      "at": "2026-12-12T05:05:36.615Z",
+      "by": "jet-reviewer",
+      "action": "card.criteria-verify",
+      "ref": "c0dbs1yh",
+      "note": "#7"
+    },
+    {
+      "at": "2026-12-12T05:05:34.846Z",
+      "by": "main",
+      "action": "card.criteria-meet",
+      "ref": "c0dbs1yh",
+      "note": "#7"
+    },
+    {
+      "at": "2026-12-12T05:05:33.040Z",
+      "by": "main",
+      "action": "card.criteria-edit",
+      "ref": "c0dbs1yh",
+      "note": "#7: proof: jet test Compiler --profile golden --filter Concurrency/Parallel/ParaMapStream"
+    },
+    {
+      "at": "2026-12-12T05:05:31.716Z",
+      "by": "main",
+      "action": "card.update",
+      "ref": "c0qecom2",
+      "note": "phase,logEntry"
+    },
+    {
+      "at": "2026-12-12T05:05:28.714Z",
+      "by": "jet-reviewer",
+      "action": "card.criteria-verify",
+      "ref": "c0qecom2",
+      "note": "#9"
+    },
+    {
+      "at": "2026-12-12T05:05:27.269Z",
+      "by": "jet-reviewer",
+      "action": "card.criteria-verify",
+      "ref": "c0qecom2",
+      "note": "#8"
+    },
+    {
+      "at": "2026-12-12T05:05:25.355Z",
+      "by": "jet-reviewer",
+      "action": "card.criteria-verify",
+      "ref": "c0qecom2",
+      "note": "#7"
+    },
+    {
+      "at": "2026-12-12T05:05:23.418Z",
+      "by": "jet-reviewer",
+      "action": "card.criteria-verify",
+      "ref": "c0qecom2",
+      "note": "#6"
+    },
+    {
+      "at": "2026-12-12T05:05:21.668Z",
+      "by": "jet-reviewer",
+      "action": "card.criteria-verify",
+      "ref": "c0qecom2",
+      "note": "#5"
+    },
+    {
+      "at": "2026-12-12T05:05:19.794Z",
+      "by": "jet-reviewer",
+      "action": "card.criteria-verify",
+      "ref": "c0qecom2",
+      "note": "#4"
+    },
+    {
+      "at": "2026-12-12T05:05:18.423Z",
+      "by": "jet-reviewer",
+      "action": "card.criteria-verify",
+      "ref": "c0qecom2",
+      "note": "#11"
+    },
+    {
+      "at": "2026-12-12T05:05:17.106Z",
+      "by": "main",
+      "action": "card.criteria-meet",
+      "ref": "c0qecom2",
+      "note": "#11"
+    },
     {
       "at": "2026-12-12T04:08:15.399Z",
       "by": "main",
