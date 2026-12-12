@@ -1,0 +1,33 @@
+use {
+    files: core.files
+    random: core.crypto.random
+    testing: core.testing
+    core.effects.[FixedClock, MemoryFS]
+}
+
+read_stamped: fn(path: String) -[Time, FS]> String {
+    body: FS.read_text(path) !! "missing"
+    "{Time.now_ms()}:{body}"
+}
+
+#Test("tests install pure fakes through #Context over the same service traits") {
+    fs: MemoryFS.new().with_file("/note.txt", "hello")
+    ^got: ""
+    #Context(Time: FixedClock{at_ms: 1234}, FS: fs) {
+        got = read_stamped("/note.txt")
+    }
+    assert_eq(got, "1234:hello")
+}
+
+#Test("short test fault form injects FS.Read failure cleanly", faults: [FS.Read]) {
+    dir: testing.temp_dir("provider-choice-fault-fs")
+    path: "{dir}/data.txt"
+    files.write(path, "ok") !! panic("setup write failed: {err}")
+    text: files.read(path) !! "faulted"
+    assert(text == "ok" || text == "faulted")
+}
+
+#Test("short test fault form injects Rand failure cleanly", faults: [Rand]) {
+    buf: random.bytes(8) !! [U8]{}
+    assert(buf.len() == 8 || buf.len() == 0)
+}

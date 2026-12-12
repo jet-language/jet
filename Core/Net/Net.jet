@@ -1048,6 +1048,22 @@ NetDNSError: enum {
             }
         }
     }
+
+    // NXDOMAIN and unstructured resolver failures do not establish that
+    // repeating the lookup unchanged will succeed.
+    impl Transient {
+        /// Whether repeating the DNS lookup unchanged may succeed.
+        ///
+        /// ```jet
+        /// NetDNSError.NotFound("example.test").transient() // => false
+        /// NetDNSError.Failure("lookup failed").transient() // => false
+        /// ```
+        transient: fn(self) -[]> Bool {
+            if self == {
+                .NotFound(_) | .Failure(_) -> false
+            }
+        }
+    }
 }
 
 // Preserve checked surface ordinals (jet_net_error_surface_parts), not
@@ -1114,10 +1130,9 @@ NetError: enum {
 
     // A refused connection and an expired wait may clear. A reset is an
     // exchange cut off after its bytes may have reached the peer, `Closed`
-    // a local closed socket, and a DNS failure's text can't tell a passing
-    // outage from a permanent one, so each is false.
+    // is a local closed socket, and DNS delegates to `NetDNSError.transient()`.
     impl Transient {
-        /// True for a refused connection and an expired wait.
+        /// True for a refused connection, an expired wait, or a transient DNS failure.
         ///
         /// ```jet
         /// detail: NetErrorDetail{operation: "connect", address: None, name: None, message: "refused", os_code: None}
@@ -1127,7 +1142,8 @@ NetError: enum {
         transient: fn(self) -[]> Bool {
             if self == {
                 .ConnectionRefused(_) | .Timeout(_) -> true
-                .InvalidInput(_) | .PermissionDenied(_) | .AddressInUse(_) | .AddressUnavailable(_) | .ConnectionReset(_) | .NotConnected(_) | .Closed(_) | .Canceled(_) | .Unsupported(_) | .TLS(_) | .Protocol(_) | .Other(_) | .DNS(_) -> false
+                .DNS(dns) -> dns.transient()
+                .InvalidInput(_) | .PermissionDenied(_) | .AddressInUse(_) | .AddressUnavailable(_) | .ConnectionReset(_) | .NotConnected(_) | .Closed(_) | .Canceled(_) | .Unsupported(_) | .TLS(_) | .Protocol(_) | .Other(_) -> false
             }
         }
     }
@@ -1158,6 +1174,8 @@ priv net_error_text: fn(failure: NetError) -> String {
     detail: NetErrorDetail{operation: "connect", address: None, name: None, message: "x", os_code: None}
     assert(NetError.ConnectionRefused(detail.copy()).transient())
     assert(NetError.Timeout(detail.copy()).transient())
+    assert(!NetDNSError.NotFound("example.test").transient())
+    assert(!NetDNSError.Failure("lookup failed").transient())
     assert(!NetError.InvalidInput(detail.copy()).transient())
     assert(!NetError.PermissionDenied(detail.copy()).transient())
     assert(!NetError.AddressInUse(detail.copy()).transient())

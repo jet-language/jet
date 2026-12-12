@@ -31,6 +31,7 @@ use {
         x64_dev_state_pipe,
         x64_dev_state_read,
         x64_dev_stop_pipe,
+        x64_executable_add_parts,
         x64_executable_add_section,
         x64_executable_bytes,
         x64_executable_complete,
@@ -216,6 +217,7 @@ use {
         test_settings_shard_count,
         test_settings_shard_index,
         test_settings_time_limit_ms,
+        Type,
     ]
     jet_ir.[
         IRFunction,
@@ -236,6 +238,7 @@ use {
         IRSourceTexts,
         IRTestCase,
         IRTestHarness,
+        IRTypeKind,
         ir_build_program,
         ir_checks_of,
         ir_checks_stock,
@@ -268,9 +271,11 @@ use {
         jet_format_source,
     ]
     jet_plugin.[
+        PLUG_RUNTIME_NAMES,
         PlugVerifyBounds,
         PlugVerifyFunc,
         PlugVerifyHelperSpec,
+        jet_plugin_component_exports,
         jet_plugin_link,
         plug_link_component,
         plug_verify_module_helpers,
@@ -1441,6 +1446,14 @@ jet_cli_native_executable: fn(result: JetDriverCompileResult, inputs: ^^JetDrive
     }
     built: objects.pop() ?? panic("the native route lost its object")
     if built.failure == .Val(failure) { return JetCLINativeLinked.Failed{failure: failure} }
+    ^has_plugin_load: false
+    loop symbol in built.imports {
+        if symbol == "jet_plugin_load" {
+            has_plugin_load = true
+            break
+        }
+    }
+    plugin_needs: jet_cli_plugin_needs(result)
     realized: closures.pop() ?? panic("the native route lost its C closure")
     ^object: built.bytes.move()
     ^split_bufs: built.split_bufs.move()
@@ -1501,7 +1514,7 @@ jet_cli_native_executable: fn(result: JetDriverCompileResult, inputs: ^^JetDrive
                 .Refused(_, what, _) -> return JetCLINativeLinked.Failed{failure: JetCLINativeFailure.Foreign{message: what}}
                 .Planned(kept_parts, is_dynamic) -> {
                     if is_dynamic {
-                        return jet_cli_native_dynamic_finish(^^object, runtime_dir, runtime_exports.core != None, kept, None, sources, kept_parts, result.command_record)
+                        return jet_cli_native_dynamic_finish(^^object, runtime_dir, runtime_exports.core != None, kept, None, sources, kept_parts, result.command_record, has_plugin_load, plugin_needs)
                     }
                     if jet_cli_native_c_linked(kept) || kept.inline_c.len() > 0 {
                         live_closure: jet_cli_native_foreign_realize(kept, None, sources, runtime_dir, runtime_key, false)
@@ -1522,7 +1535,7 @@ jet_cli_native_executable: fn(result: JetDriverCompileResult, inputs: ^^JetDrive
         if jet_cli_link_plan(first_facts, sources, options, rust_helper) == {
             .Refused(_, what, _) -> return JetCLINativeLinked.Failed{failure: JetCLINativeFailure.Foreign{message: what}}
             .Planned(parts, _) -> {
-                return jet_cli_native_dynamic_finish(^^object, runtime_dir, runtime_exports.core != None, first_facts, rust_helper, sources, parts, result.command_record)
+                return jet_cli_native_dynamic_finish(^^object, runtime_dir, runtime_exports.core != None, first_facts, rust_helper, sources, parts, result.command_record, has_plugin_load, plugin_needs)
             }
         }
     }
@@ -1563,7 +1576,8 @@ jet_cli_native_executable: fn(result: JetDriverCompileResult, inputs: ^^JetDrive
         loop error in errors { jet_driver_ice_record(^census, "-", "native.link", "link", error) }
         return JetCLINativeLinked.Failed{failure: JetCLINativeFailure.Faulted}
     }
-    JetCLINativeLinked.Image{executable: jet_cli_native_with_command(executable, result.command_record)}
+    with_command: jet_cli_native_with_command(executable, result.command_record)
+    JetCLINativeLinked.Image{executable: jet_cli_native_with_plugin_parts(with_command, has_plugin_load, plugin_needs)}
 }
 
 // The report of a link that stopped only at C functions the program's
@@ -1596,6 +1610,21 @@ jet_cli_native_unprovided: fn(facts: JetDriverForeignLinkFacts, undefined: [Stri
 jet_cli_native_with_command: fn(executable: ^^X64Executable, record: [U8]) -> X64Executable {
     ^exe: executable.move()
     if record.len() > 0 { x64_executable_add_section(^exe, ELF_SECTION, record) }
+    exe
+}
+
+// Standalone native binaries that link `jet_plugin_load` carry two read-only
+// ELF parts: `jet.plugin.translator` (the path of this `jet` executable for
+// isolated child translation/verification) and `jet.plugin.needs` (the loading
+// package's `authority.needs` ceiling).
+jet_cli_native_with_plugin_parts: fn(executable: ^^X64Executable, has_plugin_load: Bool, needs: [String]) -> X64Executable {
+    ^exe: executable.move()
+    if !has_plugin_load || exe.image_end != 0 || exe.tail.len() < 64 { return exe }
+    translator_path: cli_sys.executable()
+    needs_text: needs.join("\n")
+    if x64_executable_add_parts(exe.tail.copy(), [String]{"jet.plugin.translator", "jet.plugin.needs"}, [[U8]]{translator_path.bytes(), needs_text.bytes()}) == .Ok(with_parts) {
+        exe.tail = with_parts
+    }
     exe
 }
 
@@ -1747,7 +1776,7 @@ jet_cli_native_foreign_realize: fn(facts: JetDriverForeignLinkFacts, rust_helper
 
 // Link a dynamically linked native executable from `object`, the Jet-only
 // runtime object, optional Core object, and settled dynamic link plan `parts`.
-jet_cli_native_dynamic_finish: fn(object: ^^[U8], runtime_dir: String, with_core: Bool, facts: JetDriverForeignLinkFacts, rust_helper: String?, sources: JetCLIForeignSources, parts: [JetCLILinkPart], command_record: [U8]) -[FS, Env, Exec, Time.Wait, State]> JetCLINativeLinked {
+jet_cli_native_dynamic_finish: fn(object: ^^[U8], runtime_dir: String, with_core: Bool, facts: JetDriverForeignLinkFacts, rust_helper: String?, sources: JetCLIForeignSources, parts: [JetCLILinkPart], command_record: [U8], has_plugin_load: Bool, plugin_needs: [String]) -[FS, Env, Exec, Time.Wait, State]> JetCLINativeLinked {
     runtime_obj: jet_cli_runtime_bytes(runtime_dir, JET_CLI_RUNTIME_OBJECT_FILE) !! return JetCLINativeLinked.Failed{failure: JetCLINativeFailure.Runtime{what: "couldn't read the Jet runtime: {err.message}"}}
     ^core_obj: [U8]?{None}
     if with_core {
@@ -1755,7 +1784,8 @@ jet_cli_native_dynamic_finish: fn(object: ^^[U8], runtime_dir: String, with_core
         core_obj = Val(core_bytes)
     }
     bytes: jet_cli_dynamic_link(object.move(), runtime_obj, core_obj, facts, rust_helper, sources, parts) !! return JetCLINativeLinked.Failed{failure: JetCLINativeFailure.Foreign{message: err.message.copy()}}
-    JetCLINativeLinked.Image{executable: jet_cli_native_with_command(x64_executable_whole(bytes), command_record)}
+    with_command: jet_cli_native_with_command(x64_executable_whole(bytes), command_record)
+    JetCLINativeLinked.Image{executable: jet_cli_native_with_plugin_parts(with_command, has_plugin_load, plugin_needs)}
 }
 
 // The runtime's key, its exports file's bytes (one exported symbol per
@@ -3198,7 +3228,7 @@ jet_cli_perf_samples_image: fn(executable: X64Executable) {
 // (jet_cli_launch). `json` is `jet run --json`'s.
 JetCLIRunStep: enum {
     Output(output: JetDriverVerbOutput),
-    Launch(executable: X64Executable, file: String, binary: String, program_args: [String], options: BuildOptions, invocation: JetCLIInvocationAuthority?, scope: EffectScopePaths, verbose: Bool, color: Bool, json: Bool, authorized_files: [String], dev_mode: Bool, dev_no_capture: Bool),
+    Launch(executable: X64Executable, file: String, binary: String, program_args: [String], options: BuildOptions, invocation: JetCLIInvocationAuthority?, scope: EffectScopePaths, verbose: Bool, color: Bool, json: Bool, authorized_files: [String], dev_mode: Bool, dev_no_capture: Bool, plugin_needs: String),
 }
 
 // Finish `step` on this thread: run its program (jet_cli_launch) with the
@@ -3213,7 +3243,7 @@ jet_cli_run_step: fn(step: ^^JetCLIRunStep, discovery: ^WorkspaceDeclarationCach
     ^result: JetDriverVerbOutput{stdout: "", stderr: "", exit_code: JET_DRIVER_EXIT_OK}
     if step.move() == {
         .Output(output) -> { result = output }
-        .Launch(executable, file, binary, program_args, options, invocation, scope, verbose, color, json, authorized_files, dev_mode, dev_no_capture) -> {
+        .Launch(executable, file, binary, program_args, options, invocation, scope, verbose, color, json, authorized_files, dev_mode, dev_no_capture, plugin_needs) -> {
             ^vars: jet_cli_production_receipt_env(^discovery, file, program_args)
             jet_cli_discovery_counters(discovery)
             if json { vars.push(JetCLIEnvVar{name: ENV_JET_RUN_JSON, value: "1"}) }
@@ -3221,6 +3251,7 @@ jet_cli_run_step: fn(step: ^^JetCLIRunStep, discovery: ^WorkspaceDeclarationCach
                 loop field in jet_cli_observe_env(file) { vars.push(field) }
             }
             if dev_mode { vars.push(JetCLIEnvVar{name: ENV_JET_DEV, value: "1"}) }
+            if plugin_needs != "" { vars.push(JetCLIEnvVar{name: "JET_PLUGIN_NEEDS", value: plugin_needs}) }
             if options.capture_code { jet_cli_code_capture(executable, file, authorized_files, options, vars) }
             ^output: JetDriverVerbOutput{stdout: "", stderr: "", exit_code: JET_DRIVER_EXIT_OK}
             if {
@@ -3370,7 +3401,10 @@ jet_cli_launch: fn(executable: X64Executable, file: String, binary: String, prog
     if jet_cli_native_write(binary, executable) == .Val(failure) {
         return jet_cli_native_report(file, "run", failure, color)
     }
-    jet_cli_launch_failed(x64_file_exec(binary, launch), color)
+    run_vars.push(JetCLIEnvVar{name: "JET_PLUGIN_TRANSLATOR_BIN", value: cli_sys.executable()})
+    ^disk_launch: jet_cli_launch_plan(file, program_args, options, invocation, scope, run_vars)
+    if temp != "" { disk_launch.scope.read.push(temp.copy()) }
+    jet_cli_launch_failed(x64_file_exec(binary, disk_launch), color)
 }
 
 // `jet run --record NAME`: the program runs in a child, its runtime writing
@@ -3587,7 +3621,7 @@ jet_cli_run_result: fn(file: String, source: String, color: Bool, options: Build
     built: jet_cli_run_build(file, source, color, options, verbose, json, invocation, result, inputs, snapshot, designations)
     if built.move() == {
         .Failed(failure) -> JetCLIRunStep.Output{output: failure}
-        .Image(executable, path) -> JetCLIRunStep.Launch{executable: executable.move(), file: file.copy(), binary: path, program_args: program_args.copy(), options: options.copy(), invocation: invocation.copy(), scope: scope, verbose: verbose, color: color, json: json, authorized_files: authorized_files, dev_mode: dev_mode, dev_no_capture: dev_no_capture}
+        .Image(executable, path) -> JetCLIRunStep.Launch{executable: executable.move(), file: file.copy(), binary: path, program_args: program_args.copy(), options: options.copy(), invocation: invocation.copy(), scope: scope, verbose: verbose, color: color, json: json, authorized_files: authorized_files, dev_mode: dev_mode, dev_no_capture: dev_no_capture, plugin_needs: jet_cli_plugin_needs(result).join("\n")}
     }
 }
 
@@ -5482,12 +5516,29 @@ jet_cli_plan_allows_attach: fn(plan: JetCLIPlan) -> Bool {
     }
 }
 
-// Isolated runtime-path plugin translator child entry (PluginHost.jet
-// pg_translate_in_child): reads raw binary .wasm Component bytes from fd 3,
-// translates and compiles every guest function, lays out a flat position-
-// independent image with entry at offset 0 and descriptor/data appended,
-// verifies every guest function with plug_verify_module_helpers before any
-// code can run, and writes the verified image to memfd fd 4 (diagnostics to fd 5).
+// Isolated runtime-path plugin translator & independent verifier child entries
+// (PluginHost.jet pg_translate_stage / pg_verify_stage):
+// - Stage 1 (`JET_PLUGIN_TRANSLATOR=1`): reads raw binary `.wasm` Component
+//   bytes from fd 3, translates and compiles every guest function, lays out a
+//   flat position-independent guest image (entry at offset 0, read-only data
+//   appended, function/data relocations resolved, runtime helper calls recorded
+//   as `(place, helper_id)` without emitting helper stubs or verifying inside
+//   the untrusted translator), and writes the non-executable bundle to fd 4.
+// - Stage 2 (`JET_PLUGIN_VERIFIER=1`): runs in a fresh isolated process over
+//   the host-patched bundle on fd 3 and raw `.wasm` Component bytes on fd 4,
+//   verifies every guest function with `plug_verify_module_helpers` against the
+//   host's fixed helper trampoline targets, and cross-checks the descriptor's
+//   exports against `jet_plugin_component_exports(wasm_bytes)`.
+JET_CLI_PLUGIN_BUNDLE_MAGIC: 1196183626
+
+JET_CLI_PLUGIN_BUNDLE_VERSION: 2
+
+JET_CLI_PLUGIN_BUNDLE_HEADER: 112
+
+JET_CLI_PLUGIN_TRAMPOLINE_COMMON: 112
+
+JET_CLI_PLUGIN_TRAMPOLINE_ENTRY: 16
+
 jet_cli_plugin_translator_fail: fn(code: Int, message: String) -> Never {
     cli_files.write_bytes("/proc/self/fd/5", message.bytes()).drop("the translator error pipe may already be closed")
     cli_process.exit(code)
@@ -5499,6 +5550,11 @@ jet_cli_plugin_u64: fn(bytes: [U8], at: Int) -> Int {
     value
 }
 
+jet_cli_plugin_s64: fn(bytes: [U8], at: Int) -> Int {
+    raw: jet_cli_plugin_u64(bytes, at)
+    if raw >= 9223372036854775808 { raw - 18446744073709551616 } else { raw }
+}
+
 jet_cli_plugin_put32: fn(bytes: ^[U8], at: Int, value: Int) {
     bytes[at] = U8{value & 255}
     bytes[at + 1] = U8{(value >> 8) & 255}
@@ -5506,34 +5562,16 @@ jet_cli_plugin_put32: fn(bytes: ^[U8], at: Int, value: Int) {
     bytes[at + 3] = U8{(value >> 24) & 255}
 }
 
-jet_cli_plugin_helper_stub: fn(symbol: String) -> [U8] {
-    if symbol == {
-        "jet_plugin_trap" -> [U8]{
-            0x48, 0x83, 0x3f, 0x00,
-            0x75, 0x14,
-            0x48, 0x83, 0xfe, 0x09,
-            0xb8, 0x01, 0x00, 0x00, 0x00,
-            0xba, 0x03, 0x00, 0x00, 0x00,
-            0x0f, 0x44, 0xc2,
-            0x48, 0x89, 0x07,
-            0xc3,
-        }
-        "jet_plugin_fuel" -> [U8]{
-            0x48, 0x83, 0x3f, 0x00,
-            0x75, 0x07,
-            0x48, 0xc7, 0x07, 0x03, 0x00, 0x00, 0x00,
-            0xc3,
-        }
-        "jet_plugin_frame" -> [U8]{0xc3}
-        "jet_plugin_clz" | "jet_plugin_ctz" | "jet_plugin_popcnt" | "jet_plugin_f64_from_u64" | "jet_plugin_f32_from_i64" | "jet_plugin_f64_min" | "jet_plugin_f64_max" | "jet_plugin_f64_copysign" | "jet_plugin_f64_abs" | "jet_plugin_f64_neg" | "jet_plugin_f64_nearest" | "jet_std_math_ceil" | "jet_std_math_floor" | "jet_std_math_trunc" | "jet_std_math_sqrt" -> [U8]{0x31, 0xc0, 0xc3}
-        else -> [U8]{
-            0x48, 0x83, 0x3f, 0x00,
-            0x75, 0x07,
-            0x48, 0xc7, 0x07, 0x06, 0x00, 0x00, 0x00,
-            0x48, 0xc7, 0xc0, 0xff, 0xff, 0xff, 0xff,
-            0xc3,
-        }
+jet_cli_plugin_push64: fn(bytes: ^[U8], value: Int) {
+    raw: if value < 0 { value + 18446744073709551616 } else { value }
+    loop k in 0..<8 { bytes.push(U8{(raw >> (k * 8)) & 255}) }
+}
+
+jet_cli_plugin_helper_id: fn(symbol: String) -> Int {
+    loop (idx, name) in PLUG_RUNTIME_NAMES {
+        if name == symbol { return idx }
     }
+    -1
 }
 
 jet_cli_plugin_helper_spec: fn(symbol: String, target: Int) -> PlugVerifyHelperSpec {
@@ -5562,6 +5600,23 @@ jet_cli_plugin_helper_spec: fn(symbol: String, target: Int) -> PlugVerifyHelperS
     }
 }
 
+jet_cli_plugin_func_stack_arg_bytes: fn(m: IRModule, row: Int) -> Int {
+    f: m.functions[row]
+    ^int_regs: 0
+    ^fp_regs: 0
+    ^stack_bytes: 0
+    loop p in 0..<f.param_count {
+        trow: f.slot_type[p]
+        is_fp: trow >= 0 && trow < m.types.len() && (m.types[trow].kind == IRTypeKind.Float || m.types[trow].kind == IRTypeKind.Float32)
+        if is_fp {
+            if fp_regs < 8 { fp_regs += 1 } else { stack_bytes += 8 }
+        } else {
+            if int_regs < 6 { int_regs += 1 } else { stack_bytes += 8 }
+        }
+    }
+    stack_bytes
+}
+
 jet_cli_plugin_translator_main: fn() -> Never {
     ^wasm_bytes: [U8]{}
     loop x64_dev_state_read(3, ^wasm_bytes) {}
@@ -5585,24 +5640,24 @@ jet_cli_plugin_translator_main: fn() -> Never {
             break
         }
     }
-    bounds: if {
-        desc_row >= 0 && desc_row < m.data_start.len() && m.data_len[desc_row] >= 208 -> {
-            start: m.data_start[desc_row]
-            PlugVerifyBounds{
-                memories: jet_cli_plugin_u64(m.data_bytes, start + 11 * 8),
-                tables: jet_cli_plugin_u64(m.data_bytes, start + 13 * 8),
-                globals: jet_cli_plugin_u64(m.data_bytes, start + 15 * 8),
-                datas: jet_cli_plugin_u64(m.data_bytes, start + 17 * 8),
-                elems: jet_cli_plugin_u64(m.data_bytes, start + 19 * 8),
-            }
-        }
-        else -> PlugVerifyBounds{memories: 0, tables: 0, globals: 0, datas: 0, elems: 0}
+    if desc_row < 0 || desc_row >= m.data_start.len() || m.data_len[desc_row] < 208 {
+        jet_cli_plugin_translator_fail(1, "translated plugin produced no valid Component descriptor")
+    }
+    desc_start: m.data_start[desc_row]
+    bounds: PlugVerifyBounds{
+        memories: jet_cli_plugin_u64(m.data_bytes, desc_start + 11 * 8),
+        tables: jet_cli_plugin_u64(m.data_bytes, desc_start + 13 * 8),
+        globals: jet_cli_plugin_u64(m.data_bytes, desc_start + 15 * 8),
+        datas: jet_cli_plugin_u64(m.data_bytes, desc_start + 17 * 8),
+        elems: jet_cli_plugin_u64(m.data_bytes, desc_start + 19 * 8),
     }
     ^func_names: [String]{}
     ^is_thunk: [Bool]{}
+    ^stack_args: [Int]{}
     loop row in 0..<m.functions.len() {
         func_names.push("{ir_name(m, m.functions[row].name)}")
         is_thunk.push(ir_name(m, m.functions[row].key).starts_with("#plugin.thunk<"))
+        stack_args.push(jet_cli_plugin_func_stack_arg_bytes(m, row))
     }
     tables: ir_x64_tables(m)
     ^functions: [X64CompiledFunction]{}
@@ -5615,43 +5670,15 @@ jet_cli_plugin_translator_main: fn() -> Never {
     }
     ^image: [U8]{}
     ^func_offsets: [Int]{}
-    ^verify_funcs: [PlugVerifyFunc]{}
+    ^func_sizes: [Int]{}
     loop (row, func) in functions {
         if row > 0 {
             align: if func.align > 16 { func.align } else { 16 }
             loop image.len() % align != 0 { image.push(U8{0x90}) }
         }
-        offset: image.len()
-        func_offsets.push(offset)
-        verify_funcs.push(
-            PlugVerifyFunc{
-                name: "{func_names[row]}",
-                offset: offset,
-                size: func.code.len(),
-                has_area: row == 0 || is_thunk[row],
-                area_reg: if {
-                    row == 0 -> 2
-                    is_thunk[row] -> 6
-                    else -> -1
-                },
-                inst_reg: if row == 0 { 6 } else { 7 },
-            },
-        )
+        func_offsets.push(image.len())
+        func_sizes.push(func.code.len())
         loop byte in func.code { image.push(byte) }
-    }
-    ^helper_offsets: [String:Int]{}
-    ^helper_specs: [PlugVerifyHelperSpec]{}
-    loop func in functions {
-        loop reloc in func.relocs {
-            if reloc.kind != X64_RELOC_RUNTIME { skip }
-            sym: x64_reloc_symbol(reloc, tables.runtime_symbols)
-            if helper_offsets.get(sym) != None { skip }
-            loop image.len() % 16 != 0 { image.push(U8{0x90}) }
-            at: image.len()
-            helper_offsets[sym] = at
-            helper_specs.push(jet_cli_plugin_helper_spec(sym, at))
-            loop byte in jet_cli_plugin_helper_stub(sym) { image.push(byte) }
-        }
     }
     ^data_offsets: [Int]{}
     loop data in tables.data {
@@ -5664,6 +5691,13 @@ jet_cli_plugin_translator_main: fn() -> Never {
         loop byte in data.bytes { image.push(byte) }
     }
     loop image.len() % 8 != 0 { image.push(U8{0}) }
+    if desc_row >= data_offsets.len() {
+        jet_cli_plugin_translator_fail(1, "descriptor data row out of range")
+    }
+    desc_offset: data_offsets[desc_row]
+    desc_len: tables.data[desc_row].bytes.len()
+    ^reloc_places: [Int]{}
+    ^reloc_helpers: [Int]{}
     loop (row, func) in functions {
         base: func_offsets[row]
         loop reloc in func.relocs {
@@ -5671,42 +5705,221 @@ jet_cli_plugin_translator_main: fn() -> Never {
             if place < 0 || place + 4 > image.len() {
                 jet_cli_plugin_translator_fail(1, "relocation offset out of range in `{func_names[row]}`")
             }
-            target: if reloc.kind == {
+            if reloc.kind == {
                 X64_RELOC_FUNCTION -> {
                     if reloc.target < 0 || reloc.target >= func_offsets.len() {
                         jet_cli_plugin_translator_fail(1, "invalid function relocation target {reloc.target}")
                     }
-                    func_offsets[reloc.target]
+                    disp: func_offsets[reloc.target] - 4 - place
+                    if disp < -2147483648 || disp > 2147483647 {
+                        jet_cli_plugin_translator_fail(1, "relocation displacement out of 32-bit range in `{func_names[row]}`")
+                    }
+                    jet_cli_plugin_put32(^image, place, disp)
                 }
                 X64_RELOC_DATA -> {
                     if reloc.target < 0 || reloc.target >= data_offsets.len() {
                         jet_cli_plugin_translator_fail(1, "invalid data relocation target {reloc.target}")
                     }
-                    data_offsets[reloc.target]
+                    disp: data_offsets[reloc.target] - 4 - place
+                    if disp < -2147483648 || disp > 2147483647 {
+                        jet_cli_plugin_translator_fail(1, "relocation displacement out of 32-bit range in `{func_names[row]}`")
+                    }
+                    jet_cli_plugin_put32(^image, place, disp)
                 }
                 X64_RELOC_RUNTIME -> {
                     sym: x64_reloc_symbol(reloc, tables.runtime_symbols)
-                    helper_offsets.get(sym) ?? jet_cli_plugin_translator_fail(1, "unresolved runtime helper `{sym}`")
+                    hid: jet_cli_plugin_helper_id(sym)
+                    if hid < 0 {
+                        jet_cli_plugin_translator_fail(1, "unsupported runtime helper `{sym}`")
+                    }
+                    jet_cli_plugin_put32(^image, place, 0)
+                    reloc_places.push(place)
+                    reloc_helpers.push(hid)
                 }
                 else -> jet_cli_plugin_translator_fail(1, "unsupported relocation kind {reloc.kind}")
             }
-            disp: target - 4 - place
-            if disp < -2147483648 || disp > 2147483647 {
-                jet_cli_plugin_translator_fail(1, "relocation displacement out of 32-bit range in `{func_names[row]}`")
-            }
-            jet_cli_plugin_put32(^image, place, disp)
         }
     }
-    if plug_verify_module_helpers(image, verify_funcs, bounds, helper_specs) == .Val(failure) {
+    stub_base: ((image.len() + 15) /% 16) * 16
+    ^bundle: [U8]{}
+    jet_cli_plugin_push64(^bundle, JET_CLI_PLUGIN_BUNDLE_MAGIC)
+    jet_cli_plugin_push64(^bundle, JET_CLI_PLUGIN_BUNDLE_VERSION)
+    jet_cli_plugin_push64(^bundle, image.len())
+    jet_cli_plugin_push64(^bundle, desc_offset)
+    jet_cli_plugin_push64(^bundle, desc_len)
+    jet_cli_plugin_push64(^bundle, func_offsets.len())
+    jet_cli_plugin_push64(^bundle, reloc_places.len())
+    jet_cli_plugin_push64(^bundle, bounds.memories)
+    jet_cli_plugin_push64(^bundle, bounds.tables)
+    jet_cli_plugin_push64(^bundle, bounds.globals)
+    jet_cli_plugin_push64(^bundle, bounds.datas)
+    jet_cli_plugin_push64(^bundle, bounds.elems)
+    jet_cli_plugin_push64(^bundle, stub_base)
+    jet_cli_plugin_push64(^bundle, 0)
+    loop row in 0..<func_offsets.len() {
+        jet_cli_plugin_push64(^bundle, func_offsets[row])
+        jet_cli_plugin_push64(^bundle, func_sizes[row])
+        jet_cli_plugin_push64(^bundle, if row == 0 || is_thunk[row] { 1 } else { 0 })
+        jet_cli_plugin_push64(^bundle, if { row == 0 -> 2, is_thunk[row] -> 6, else -> -1 })
+        jet_cli_plugin_push64(^bundle, if row == 0 { 6 } else { 7 })
+        jet_cli_plugin_push64(^bundle, stack_args[row])
+    }
+    loop r in 0..<reloc_places.len() {
+        jet_cli_plugin_push64(^bundle, reloc_places[r])
+        jet_cli_plugin_push64(^bundle, reloc_helpers[r])
+    }
+    loop byte in image { bundle.push(byte) }
+    cli_files.write_bytes("/proc/self/fd/4", bundle) !! jet_cli_plugin_translator_fail(1, "couldn't write translated code bundle: {err:Debug}")
+    cli_process.exit(0)
+}
+
+jet_cli_plugin_type_matches_code: fn(ty: Type, code: Int) -> Bool {
+    if ty == {
+        .Bool -> code == 0
+        .Int -> code >= 1 && code <= 8
+        .Float32 -> code == 9
+        .Float -> code == 10
+        .Char -> code == 11
+        .String -> code == 12
+        .Tuple(_) -> code == 14
+        .Named(name) -> if name == "record" || name == "tuple" { code == 13 || code == 14 } else { code == 13 }
+        .List(_) | .Map(_, _, _) | .Shared(_) | .Option(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .Apply(_, _) | .TraitObject(_) | .FixedList(_, _) | .IntN(_, _) | .InlineRange(_, _, _) | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) | .Never -> code == 13
+    }
+}
+
+jet_cli_plugin_verifier_main: fn() -> Never {
+    ^bundle: [U8]{}
+    loop x64_dev_state_read(3, ^bundle) {}
+    ^wasm_bytes: [U8]{}
+    loop x64_dev_state_read(4, ^wasm_bytes) {}
+    if bundle.len() < JET_CLI_PLUGIN_BUNDLE_HEADER {
+        jet_cli_plugin_translator_fail(1, "truncated verification bundle")
+    }
+    magic: jet_cli_plugin_u64(bundle, 0)
+    version: jet_cli_plugin_u64(bundle, 8)
+    if magic != JET_CLI_PLUGIN_BUNDLE_MAGIC || version != JET_CLI_PLUGIN_BUNDLE_VERSION {
+        jet_cli_plugin_translator_fail(1, "invalid verification bundle header")
+    }
+    guest_len: jet_cli_plugin_s64(bundle, 16)
+    desc_offset: jet_cli_plugin_s64(bundle, 24)
+    desc_len: jet_cli_plugin_s64(bundle, 32)
+    func_count: jet_cli_plugin_s64(bundle, 40)
+    reloc_count: jet_cli_plugin_s64(bundle, 48)
+    bounds: PlugVerifyBounds{
+        memories: jet_cli_plugin_s64(bundle, 56),
+        tables: jet_cli_plugin_s64(bundle, 64),
+        globals: jet_cli_plugin_s64(bundle, 72),
+        datas: jet_cli_plugin_s64(bundle, 80),
+        elems: jet_cli_plugin_s64(bundle, 88),
+    }
+    stub_base: jet_cli_plugin_s64(bundle, 96)
+    if guest_len <= 0 || func_count < 1 || reloc_count < 0 || stub_base != ((guest_len + 15) /% 16) * 16 {
+        jet_cli_plugin_translator_fail(1, "malformed verification bundle metadata")
+    }
+    guest_off: JET_CLI_PLUGIN_BUNDLE_HEADER + func_count * 48 + reloc_count * 16
+    if guest_off + guest_len != bundle.len() || desc_offset < 0 || desc_len < 208 || desc_offset + desc_len > guest_len {
+        jet_cli_plugin_translator_fail(1, "verification bundle length mismatch")
+    }
+    ^verify_funcs: [PlugVerifyFunc]{}
+    loop i in 0..<func_count {
+        base: JET_CLI_PLUGIN_BUNDLE_HEADER + i * 48
+        foff: jet_cli_plugin_s64(bundle, base)
+        fsize: jet_cli_plugin_s64(bundle, base + 8)
+        farea: jet_cli_plugin_s64(bundle, base + 16)
+        fareareg: jet_cli_plugin_s64(bundle, base + 24)
+        finst: jet_cli_plugin_s64(bundle, base + 32)
+        fstack: jet_cli_plugin_s64(bundle, base + 40)
+        if i == 0 && (foff != 0 || finst != 6 || farea != 1 || fareareg != 2) {
+            jet_cli_plugin_translator_fail(1, "invalid guest entry function descriptor")
+        }
+        if i > 0 && finst != 7 {
+            jet_cli_plugin_translator_fail(1, "invalid guest function instance register")
+        }
+        verify_funcs.push(
+            PlugVerifyFunc{
+                name: "guest_fn_{i}",
+                offset: foff,
+                size: fsize,
+                has_area: farea != 0,
+                area_reg: fareareg,
+                inst_reg: finst,
+                stack_arg_bytes: fstack,
+            },
+        )
+    }
+    ^helper_specs: [PlugVerifyHelperSpec]{}
+    loop (hid, sym) in PLUG_RUNTIME_NAMES {
+        target: stub_base + JET_CLI_PLUGIN_TRAMPOLINE_COMMON + hid * JET_CLI_PLUGIN_TRAMPOLINE_ENTRY
+        helper_specs.push(jet_cli_plugin_helper_spec(sym, target))
+    }
+    guest_image: bundle[guest_off..<bundle.len()]
+    if plug_verify_module_helpers(guest_image, verify_funcs, bounds, helper_specs) == .Val(failure) {
         jet_cli_plugin_translator_fail(1, "code verification failed in `{failure.function}` at 0x{failure.offset}: {failure.reason}")
     }
-    cli_files.write_bytes("/proc/self/fd/4", image) !! jet_cli_plugin_translator_fail(1, "couldn't write verified code image: {err:Debug}")
+    // Cross-check descriptor export table against raw `.wasm` Component bytes.
+    facts: jet_plugin_component_exports(wasm_bytes.copy()) !! jet_cli_plugin_translator_fail(1, "component export cross-check failed: {err.render()}")
+    desc_base: desc_offset
+    desc_exp_count: jet_cli_plugin_s64(guest_image, desc_base + 7 * 8)
+    desc_exp_off: jet_cli_plugin_s64(guest_image, desc_base + 8 * 8)
+    if desc_exp_count != facts.len() || desc_exp_off < 0 || desc_exp_off + desc_exp_count * 96 > desc_len {
+        jet_cli_plugin_translator_fail(1, "descriptor export table does not match WebAssembly Component")
+    }
+    loop (k, fact) in facts {
+        rec: desc_base + desc_exp_off + k * 96
+        name_off: jet_cli_plugin_s64(guest_image, rec)
+        name_len: jet_cli_plugin_s64(guest_image, rec + 8)
+        if name_off < 0 || name_len < 0 || name_off + name_len > desc_len {
+            jet_cli_plugin_translator_fail(1, "descriptor export name out of bounds")
+        }
+        desc_name: foundation_byte_text(guest_image, desc_base + name_off, desc_base + name_off + name_len).replace("-", "_")
+        if desc_name != fact.name {
+            jet_cli_plugin_translator_fail(1, "descriptor export `{desc_name}` does not match Component export `{fact.name}`")
+        }
+        pcount: jet_cli_plugin_s64(guest_image, rec + 24)
+        poff: jet_cli_plugin_s64(guest_image, rec + 32)
+        if pcount != fact.params.len() || poff < 0 || poff + pcount * 8 > desc_len {
+            jet_cli_plugin_translator_fail(1, "descriptor parameter count mismatch on export `{fact.name}`")
+        }
+        loop (j, param) in fact.params {
+            code: jet_cli_plugin_s64(guest_image, desc_base + poff + j * 8)
+            if !jet_cli_plugin_type_matches_code(param.ty, code) {
+                jet_cli_plugin_translator_fail(1, "descriptor parameter type mismatch on export `{fact.name}`")
+            }
+        }
+        rcode: jet_cli_plugin_s64(guest_image, rec + 40)
+        if fact.result == {
+            .None -> if rcode != -1 {
+                jet_cli_plugin_translator_fail(1, "descriptor result type mismatch on export `{fact.name}`")
+            }
+            .Val(rty) -> {
+                if !jet_cli_plugin_type_matches_code(rty, rcode) {
+                    jet_cli_plugin_translator_fail(1, "descriptor result type mismatch on export `{fact.name}`")
+                }
+                if rty == .Tuple(fields) {
+                    fcount: jet_cli_plugin_s64(guest_image, rec + 80)
+                    foff: jet_cli_plugin_s64(guest_image, rec + 88)
+                    if fcount != fields.len() || foff < 0 || foff + fcount * 8 > desc_len {
+                        jet_cli_plugin_translator_fail(1, "descriptor tuple field count mismatch on export `{fact.name}`")
+                    }
+                    loop (fi, field) in fields {
+                        fcode: jet_cli_plugin_s64(guest_image, desc_base + foff + fi * 8)
+                        if !jet_cli_plugin_type_matches_code(field.ty, fcode) {
+                            jet_cli_plugin_translator_fail(1, "descriptor tuple field type mismatch on export `{fact.name}`")
+                        }
+                    }
+                }
+            }
+        }
+    }
     cli_process.exit(0)
 }
 
 jet_cli_main: fn(args: [String]) Err! {
     if (cli_sys.get(["JET", "PLUGIN", "TRANSLATOR"].join("_")) ?? "") == "1" {
         jet_cli_plugin_translator_main()
+    }
+    if (cli_sys.get(["JET", "PLUGIN", "VERIFIER"].join("_")) ?? "") == "1" {
+        jet_cli_plugin_verifier_main()
     }
     clean: jet_cli_strip_handoff_args(args)
     if jet_cli_session_try_attach(clean) == {

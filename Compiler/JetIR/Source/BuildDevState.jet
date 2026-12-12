@@ -1,0 +1,306 @@
+// Dev-state carry-across for `#Persist NAME: Shared{...}` module holders
+// (JetRuntime DevState.jet). Each carried `#Persist` Shared holder builds one
+// deterministic layout signature (`Shared<State{hits:Int,label:String}>`) and
+// one 1-arg publish helper (`dev_state.publish.<key>(site)`). Before `run`
+// starts, `jet_rt_dev_state_shared_begin` checks identity and layout against
+// `JET_DEV_STATE`, reports `kept`, `reset`, or `fresh` on `DEV_STATE_FD`, and
+// registers the publish helper for the stop watcher. On `kept`, the entry
+// decodes the wire bytes into a fresh `Shared<T>` cell in the program heap and
+// publishes it into the holder's site word so every read sees the restored
+// values; on return or stop, the publish helper locks the cell for reading and
+// emits `value\t<key>\t<sig>\t<hex>\n`.
+use jet_foundation.[Span, TConstantDef, TypeID, TypeView]
+
+// The constant rows of every `#Persist NAME: Shared{...}` module holder in a
+// `jet dev` build (IRChecks.dev_state). Empty in any other build.
+ir_dev_state_shared_holders: fn(p: IRProgram) -> [Int] {
+    ^holders: [Int]{}
+    if !p.checks.dev_state { return holders }
+    loop (at, definition) in p.constant_defs {
+        if definition.persist && definition.shared_holder { holders.push(at) }
+    }
+    holders
+}
+
+// The inner payload `T` of a `Shared<T>` holder type, or None.
+priv ir_dev_state_shared_inner: fn(m: IRModule, p: IRProgram, ty: TypeID) -> TypeID? {
+    if ir_type_view(m, p, ir_untag(m, p, ty)) == .Shared(inner) { Val(inner) } else { None }
+}
+
+// Members of a struct or tuple payload `ty` if it is a supported aggregate.
+priv ir_dev_state_aggregate_members: fn(m: ^IRModule, p: IRProgram, ty: TypeID) -> [IRMember]? {
+    clean: ir_untag(m, p, ty)
+    if ir_type_view(m, p, clean) == {
+        .Named(name) -> {
+            def_row: ir_type_def(p, name) ?? return None
+            if p.types[def_row].kind == .Struct(_, _) {
+                return ir_struct_members(^m, p, def_row, [TypeID]{})
+            }
+            None
+        }
+        .Apply(name, args) -> {
+            def_row: ir_type_def(p, name) ?? return None
+            if p.types[def_row].kind == .Struct(_, _) {
+                return ir_struct_members(^m, p, def_row, args)
+            }
+            None
+        }
+        .Tuple(fields) -> ir_tuple_members(^m, p, fields)
+        .Int | .Float | .Bool | .String | .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Option(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .TraitObject(_) | .FixedList(_, _) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) | .Never -> None
+    }
+}
+
+// Whether `ty` can be serialized and restored across `jet dev` reloads.
+ir_dev_state_type_supported: fn(m: ^IRModule, p: IRProgram, ty: TypeID, visiting: [String]) -> Bool {
+    clean: ir_untag(m, p, ty)
+    if ir_type_view(m, p, clean) == {
+        .Int | .Float | .Float32 | .Bool | .Char | .String -> true
+        .IntN(_, bits) -> bits <= 64
+        .Tuple(_) | .Named(_) | .Apply(_, _) -> {
+            key: ir_type_name(m, p, clean)
+            if visiting.contains(key) { return false }
+            members: ir_dev_state_aggregate_members(^m, p, clean) ?? return false
+            ^next: visiting.copy()
+            next.push(key)
+            loop member in members {
+                if member.boxed { return false }
+                member_ty: m.types[member.ty].ty
+                if !ir_dev_state_type_supported(^m, p, member_ty, next) { return false }
+            }
+            true
+        }
+        .List(_) | .Map(_, _, _) | .Shared(_) | .Option(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .TraitObject(_) | .FixedList(_, _) | .InlineRange(_, _, _) | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) | .Never -> false
+    }
+}
+
+// Deterministic, tab-free layout signature for a `#Persist` Shared holder's
+// payload type (e.g. `Shared<State{hits:Int,label:String}>`). Any field
+// addition, removal, rename, reorder, or type change changes this signature.
+ir_dev_state_layout_signature: fn(m: ^IRModule, p: IRProgram, ty: TypeID, visiting: [String]) -> String {
+    clean: ir_untag(m, p, ty)
+    if ir_type_view(m, p, clean) == {
+        .Int -> "Int"
+        .Float -> "Float"
+        .Float32 -> "Float32"
+        .Bool -> "Bool"
+        .Char -> "Char"
+        .String -> "String"
+        .IntN(signed, bits) -> "{if signed { "I" } else { "U" }}{bits}"
+        .Tuple(_) -> {
+            key: ir_type_name(m, p, clean)
+            if visiting.contains(key) { return key }
+            members: ir_dev_state_aggregate_members(^m, p, clean) ?? return key
+            ^next: visiting.copy()
+            next.push(key)
+            ^parts: [String]{}
+            loop member in members {
+                member_ty: m.types[member.ty].ty
+                parts.push(ir_dev_state_layout_signature(^m, p, member_ty, next))
+            }
+            "Tuple({parts.join(",")})"
+        }
+        .Named(name) | .Apply(name, _) -> {
+            key: ir_type_name(m, p, clean)
+            if visiting.contains(key) { return ir_short_name(name) }
+            members: ir_dev_state_aggregate_members(^m, p, clean) ?? return ir_short_name(name)
+            ^next: visiting.copy()
+            next.push(key)
+            ^parts: [String]{}
+            loop member in members {
+                label: ir_name(m, member.name)
+                member_ty: m.types[member.ty].ty
+                parts.push("{label}:{ir_dev_state_layout_signature(^m, p, member_ty, next)}")
+            }
+            "{ir_short_name(name)}{{{parts.join(",")}}}"
+        }
+        .List(_) | .Map(_, _, _) | .Shared(_) | .Option(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .TraitObject(_) | .FixedList(_, _) | .InlineRange(_, _, _) | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) | .Never -> ir_type_name(m, p, clean)
+    }
+}
+
+ir_dev_state_shared_signature: fn(m: ^IRModule, p: IRProgram, inner: TypeID) -> String {
+    "Shared<{ir_dev_state_layout_signature(^m, p, inner, [String]{})}>"
+}
+
+priv ir_dev_state_offset: fn(m: ^IRModule, b: ^IRBuilder, base: Int, offset: Int) -> Int {
+    if offset == 0 { return base }
+    pointer_row: ir_pointer_row(^m)
+    ptr: ir_temp(m, ^b, pointer_row)
+    ir_emit(^b.f, IROp.Offset, ptr, base, offset, -1, b.line)
+    ptr
+}
+
+// Encodes the value of type `ty` at `base + offset` into `writer`.
+priv ir_dev_state_encode_at: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, writer: Int, base: Int, offset: Int, ty: TypeID, span: Span) {
+    clean: ir_untag(m, p, ty)
+    row: ir_value_type(^m, p, clean) ?? return
+    if ir_type_view(m, p, clean) == .String {
+        ptr: ir_dev_state_offset(^m, ^b, base, offset)
+        _: ir_runtime(^m, ^b, "jet_rt_dev_state_writer_string", [Int]{writer, ptr}, -1)
+        return
+    }
+    kind: m.types[row].kind
+    if kind == .Int || kind == .Word || kind == .Float || kind == .Float32 || kind == .Bool || kind == .Char {
+        word_row: ir_word_row(^m)
+        ^word: -1
+        if m.types[row].size == 8 {
+            word = ir_load_at(m, ^b, base, offset, word_row)
+        } else {
+            pointer_row: ir_pointer_row(^m)
+            scratch: ir_temp(m, ^b, pointer_row)
+            ir_emit(^b.f, IROp.StackAddress, scratch, 8, 8, -1, b.line)
+            zero: ir_word_const(^m, ^b, 0)
+            ir_emit(^b.f, IROp.Store, -1, scratch, 0, zero, b.line)
+            src: ir_dev_state_offset(^m, ^b, base, offset)
+            ir_emit(^b.f, IROp.CopyBytes, -1, scratch, src, m.types[row].size, b.line)
+            word = ir_load_at(m, ^b, scratch, 0, word_row)
+        }
+        exact: ir_word_const(^m, ^b, if kind == .Int { 1 } else { 0 })
+        _: ir_runtime(^m, ^b, "jet_rt_dev_state_writer_word", [Int]{writer, word, exact}, -1)
+        return
+    }
+    if ir_dev_state_aggregate_members(^m, p, clean) == .Val(members) {
+        loop member in members {
+            member_ty: m.types[member.ty].ty
+            ir_dev_state_encode_at(^m, p, ^b, writer, base, offset + member.offset, member_ty, span)
+        }
+    }
+}
+
+// Decodes a value of type `ty` from `reader` into `base + offset`.
+priv ir_dev_state_decode_at: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, reader: Int, base: Int, offset: Int, ty: TypeID, span: Span) {
+    clean: ir_untag(m, p, ty)
+    row: ir_value_type(^m, p, clean) ?? return
+    if ir_type_view(m, p, clean) == .String {
+        ptr: ir_dev_state_offset(^m, ^b, base, offset)
+        _: ir_runtime(^m, ^b, "jet_rt_dev_state_reader_string", [Int]{reader, ptr}, -1)
+        return
+    }
+    kind: m.types[row].kind
+    if kind == .Int || kind == .Word || kind == .Float || kind == .Float32 || kind == .Bool || kind == .Char {
+        word_row: ir_word_row(^m)
+        word: ir_runtime(^m, ^b, "jet_rt_dev_state_reader_word", [Int]{reader}, word_row)
+        if m.types[row].size == 8 {
+            ir_emit(^b.f, IROp.Store, -1, base, offset, word, b.line)
+        } else {
+            pointer_row: ir_pointer_row(^m)
+            scratch: ir_temp(m, ^b, pointer_row)
+            ir_emit(^b.f, IROp.StackAddress, scratch, 8, 8, -1, b.line)
+            ir_emit(^b.f, IROp.Store, -1, scratch, 0, word, b.line)
+            dst: ir_dev_state_offset(^m, ^b, base, offset)
+            ir_emit(^b.f, IROp.CopyBytes, -1, dst, scratch, m.types[row].size, b.line)
+        }
+        return
+    }
+    if ir_dev_state_aggregate_members(^m, p, clean) == .Val(members) {
+        loop member in members {
+            member_ty: m.types[member.ty].ty
+            ir_dev_state_decode_at(^m, p, ^b, reader, base, offset + member.offset, member_ty, span)
+        }
+    }
+}
+
+// Builds `dev_state.publish.<key>(site: Pointer)`, which locks the holder's
+// `Shared<T>` cell (when published), encodes its payload, and emits its
+// `value` row on `DEV_STATE_FD`. Used both at entry return and by the stop
+// watcher thread.
+priv ir_dev_state_shared_publish_fn: fn(m: ^IRModule, p: IRProgram, definition: TConstantDef, inner: TypeID, sig: String, span: Span) -> Int {
+    key: "dev_state.publish.{definition.key}"
+    if ir_keyed_function(m, key) == .Val(known) { return known }
+    id: ir_reserve_slot(^m, key)
+    ^a: ir_builder_new(ir_hashed_function(^m, "dev_state.publish", key, "jet_ir_dev_state_pub_", "", 0))
+    pointer_row: ir_pointer_row(^m)
+    word_row: ir_word_row(^m)
+    site: ir_new_slot(^a, pointer_row, IRSlotKind.Param, ir_intern_name(^m, "site"))
+    zero: ir_word_const(^m, ^a, 0)
+    owner: ir_load_at(m, ^a, site, 0, word_row)
+    present: ir_bool_op(p, ^m, ^a, IROp.Ne, owner, zero)
+    ir_open_if(^a.f, present, a.line)
+    writer: ir_runtime(^m, ^a, "jet_rt_dev_state_writer_new", [Int]{}, pointer_row)
+    live: ir_bool_op(p, ^m, ^a, IROp.Ne, writer, zero)
+    ir_open_if(^a.f, live, a.line)
+    permit: ir_runtime(^m, ^a, "jet_rt_native_shared_guard_read", [Int]{owner}, pointer_row)
+    payload: ir_runtime(^m, ^a, "jet_rt_native_shared_read_guard_deref", [Int]{permit}, pointer_row)
+    ir_dev_state_encode_at(^m, p, ^a, writer, payload, 0, inner, span)
+    _: ir_runtime(^m, ^a, "jet_rt_native_shared_read_guard_drop", [Int]{permit}, -1)
+    ^finish_args: ir_static_text(p, ^m, ^a, definition.key)
+    finish_args.extend(ir_static_text(p, ^m, ^a, sig))
+    finish_args.push(writer)
+    _: ir_runtime(^m, ^a, "jet_rt_dev_state_writer_finish", finish_args, -1)
+    ir_end(^a.f, a.line)
+    ir_end(^a.f, a.line)
+    _: ir_emit(^a.f, IROp.Return, -1, -1, -1, -1, a.line)
+    ir_resolve_deferred(^m, p, ^a)
+    m.functions[id] = a.f.move()
+    id
+}
+
+// Restores every carried `#Persist NAME: Shared{...}` holder before `run` and
+// returns the `(site_key, publish_fn_id)` pairs to publish on return.
+IRDevStateSharedEntry: struct {
+    key: String,
+    publish_id: Int,
+}
+
+ir_dev_state_shared_restore: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, holders: [Int], span: Span) -> [IRDevStateSharedEntry] {
+    ^entries: [IRDevStateSharedEntry]{}
+    pointer_row: ir_pointer_row(^m)
+    word_row: ir_word_row(^m)
+    zero: ir_word_const(^m, ^b, 0)
+    loop at in holders {
+        definition: p.constant_defs[at]
+        inner: ir_dev_state_shared_inner(m, p, definition.ty) ?? skip
+        if !ir_dev_state_type_supported(^m, p, inner, [String]{}) { skip }
+        inner_row: ir_value_type(^m, p, inner) ?? skip
+        sig: ir_dev_state_shared_signature(^m, p, inner)
+        publish_id: ir_dev_state_shared_publish_fn(^m, p, definition, inner, sig, span)
+        if publish_id < 0 { skip }
+        site: ir_shared_site_word(^m, ^b, "holder:{definition.key}")
+        publish_addr: ir_lazy_address(^m, ^b, publish_id)
+        ^args: ir_static_text(p, ^m, ^b, definition.key)
+        args.extend(ir_static_text(p, ^m, ^b, sig))
+        args.push(site)
+        args.push(publish_addr)
+        reader: ir_runtime(^m, ^b, "jet_rt_dev_state_shared_begin", args, pointer_row)
+        has_reader: ir_bool_op(p, ^m, ^b, IROp.Ne, reader, zero)
+        ir_open_if(^b.f, has_reader, b.line)
+        held: ir_runtime(^m, ^b, "jet_rt_move_enter", [Int]{zero}, word_row)
+        buf: ir_temp(m, ^b, pointer_row)
+        size: if m.types[inner_row].size > 0 { m.types[inner_row].size } else { 8 }
+        align: if m.types[inner_row].align > 0 { m.types[inner_row].align } else { 8 }
+        ir_emit(^b.f, IROp.StackAddress, buf, size, align, -1, b.line)
+        ir_dev_state_decode_at(^m, p, ^b, reader, buf, 0, inner, span)
+        ok: ir_runtime(^m, ^b, "jet_rt_dev_state_reader_ok", [Int]{reader}, word_row)
+        good: ir_bool_op(p, ^m, ^b, IROp.Ne, ok, zero)
+        val: ir_load_at(m, ^b, buf, 0, inner_row)
+        if val >= 0 { b.fresh[val] = ir_has_drop(m, b, val) }
+        ir_open_if(^b.f, good, b.line)
+        if val >= 0 {
+            candidate: ir_shared_new(^m, p, ^b, [Int]{val}, definition.ty, span)
+            if !ir_failed(b) && candidate >= 0 {
+                _: ir_runtime(^m, ^b, "jet_rt_shared_site_publish", [Int]{site, candidate, zero}, word_row)
+                b.fresh[candidate] = false
+            }
+        }
+        ir_else(^b.f, b.line)
+        if val >= 0 && ir_has_drop(m, b, val) {
+            ir_emit(^b.f, IROp.Drop, -1, val, -1, -1, b.line)
+        }
+        ir_end(^b.f, b.line)
+        if val >= 0 { b.fresh[val] = false }
+        _: ir_runtime(^m, ^b, "jet_rt_move_leave", [Int]{held}, -1)
+        _: ir_runtime(^m, ^b, "jet_rt_dev_state_reader_drop", [Int]{reader}, -1)
+        ir_end(^b.f, b.line)
+        entries.push(IRDevStateSharedEntry{key: definition.key.copy(), publish_id: publish_id})
+    }
+    entries
+}
+
+// Publishes every restored `#Persist NAME: Shared{...}` holder when `run`
+// returns normally.
+ir_dev_state_shared_publish: fn(m: ^IRModule, b: ^IRBuilder, entries: [IRDevStateSharedEntry]) {
+    loop entry in entries {
+        site: ir_shared_site_word(^m, ^b, "holder:{entry.key}")
+        operands: ir_args(^b.f, [Int]{site})
+        ir_emit(^b.f, IROp.Call, -1, entry.publish_id, operands, 1, b.line)
+    }
+}

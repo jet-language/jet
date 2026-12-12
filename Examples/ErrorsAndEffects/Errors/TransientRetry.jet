@@ -1,14 +1,15 @@
 // `#Retry.Retry(...)` calls the marked value again while its failure says it may
 // clear. A failure type says so by implementing `Transient`: here a busy
 // store may clear and a missing record never does. Core's I/O, network, HTTP,
-// database and service errors implement it the same way, so a timeout is
+// database, service, and `Err` types implement it the same way, so a timeout is
 // retried and a refused request is not.
 //
 // The marker covers the whole call, its `!` included, so each attempt's
 // failure passes to the retry; `!!` is outside it and runs once, after the
 // last attempt. `attempts` counts calls, the first included; the wait before
-// each later call doubles from `backoff`. A failure that is not transient, or
-// the last attempt's failure, is the marked value's failure as it was.
+// each later call doubles from `backoff`. Stacking `#[Deadline(...), Retry(...)]`
+// wraps a block or a function identically, and an active `#Deadline` bounds the
+// total retry budget so backoff never sleeps past it.
 package: {
     name: "transient_retry"
     authority: { allow: [IO] }
@@ -40,6 +41,7 @@ StoreError: enum {
 }
 
 // Fails busy until its `ready`th call, then answers the call count.
+#Repeatable("simulated read advances only a demo attempt counter")
 read_record: fn(calls: Shared<Int>, ready: Int, missing: Bool) -> Int StoreError! {
     ^guard: calls.guard_edit()
     guard.value += 1
@@ -49,9 +51,22 @@ read_record: fn(calls: Shared<Int>, ready: Int, missing: Bool) -> Int StoreError
     Ok(guard.value)
 }
 
+#[Deadline(200ms), Retry.Retry(attempts: 3, backoff: 1ms)]
+read_with_deadline: fn(calls: Shared<Int>, ready: Int) -[IO, Time.Wait, Context.Read, State.Replace]> Int StoreError! {
+    read_record(calls, ready, false)!
+}
+
+#[Deadline(20ms), Retry.Retry(attempts: 5, backoff: 500ms)]
+read_past_budget: fn(calls: Shared<Int>) -[IO, Time.Wait, Context.Read, State.Replace]> Int StoreError! {
+    read_record(calls, 9, false)!
+}
+
 run: fn() {
     print("busy is transient: {StoreError.Busy.transient()}")
     print("missing is transient: {StoreError.Missing.transient()}")
+    print("plain Err is transient: {Err("bad input").transient()}")
+    marked: Err("queue full").as_transient()
+    print("marked Err message: {marked.message}")
 
     busy_then_ok: Shared{0}
     value: #Retry.Retry(attempts: 3, backoff: 1ms) read_record(busy_then_ok, 3, false)! !! {
@@ -69,6 +84,29 @@ run: fn() {
     missing: Shared{0}
     _: #Retry.Retry(attempts: 3, backoff: 1ms) read_record(missing, 1, true)! !! {
         print("gave up: {err}")
+        0
+    }
+
+    block_calls: Shared{0}
+    block_value: #Deadline(200ms) {
+        v: #Retry.Retry(attempts: 3, backoff: 1ms) read_record(block_calls, 3, false)!
+        v
+    } !! {
+        print("gave up: {err}")
+        0
+    }
+    print("block value: {block_value}")
+
+    fn_calls: Shared{0}
+    fn_value: read_with_deadline(fn_calls, 3) !! {
+        print("gave up: {err}")
+        0
+    }
+    print("fn value: {fn_value}")
+
+    short_budget: Shared{0}
+    _: read_past_budget(short_budget) !! {
+        print("budget stopped: {err}")
         0
     }
 }

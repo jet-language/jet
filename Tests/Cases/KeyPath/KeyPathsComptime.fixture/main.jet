@@ -1,0 +1,50 @@
+// Comptime and runtime parity for KeyPath<T, V>: reading, writing, compound
+// assignment, composition via `.then`, `.modify`, `.name`, `.segments`, `==`,
+// `Display`, and generic-root inference produce identical results under `#run`
+// and at runtime.
+Address: struct {
+    city: String,
+    zip: Int,
+}
+
+User: struct {
+    name: String,
+    age: Int,
+    address: Address,
+}
+
+read_field: fn<T, V>(root: T, path: KeyPath<T, V>) -> V { root[path] }
+
+write_field: fn<T, V>(root: ^T, path: KeyPath<T, V>, value: ^^V) {
+    root[path] = value.move()
+}
+
+exercise_key_paths: fn() -> String {
+    city_path: KeyPath<User, String>{.address.city}
+    addr_path: KeyPath<User, Address>{.address}
+    zip_path: addr_path.then(KeyPath<Address, Int>{.zip})
+    city_composed: addr_path.then(KeyPath<Address, String>{.city})
+
+    ^user: User{
+        name: "Ada",
+        age: 36,
+        address: Address{city: "London", zip: 1000},
+    }
+
+    before_city: read_field(user, .address.city)
+    before_zip: user[.address.zip]
+    user[city_path] = "Wellington"
+    user[zip_path] += 23
+    user[.age] += 1
+    write_field(^user, .name, "Grace")
+    city_path.modify(^user, fn(c: ^String) Never! { c = "{c} NZ" })
+
+    "path={city_path} segs={city_path.segments().len()} eq={city_path == city_composed} before={before_city}:{before_zip} after={user.name}:{user.age}:{user[city_path]}:{user[zip_path]}"
+}
+
+COMPTIME_RESULT: #run exercise_key_paths()
+
+run: fn() {
+    print("comptime: {COMPTIME_RESULT}")
+    print("runtime:  {exercise_key_paths()}")
+}

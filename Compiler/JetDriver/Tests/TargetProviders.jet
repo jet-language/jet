@@ -8,7 +8,7 @@ use {
         jet_driver_profile_providers,
         jet_driver_target_provider_binding,
     ]
-    jet_foundation.[name_text]
+    jet_foundation.[ast_stmt_context_block, ast_stmt_kind, name_text]
     jet_parser.[parse_source]
 }
 
@@ -55,3 +55,49 @@ LifoBoard: struct {
     }
     assert(has_push && has_pop, "expected table-driven target provider binding to emit scheduler hooks")
 }
+
+#Test("target providers table binds Core #Effect struct providers on entry and skips lowercase host tokens") {
+    assert(jet_driver_target_provider_binding("wall_clock") != None)
+    assert(jet_driver_target_provider_binding("files") != None)
+    assert(jet_driver_target_provider_binding("log") != None)
+    src: `use core.target.[Machine, MachineFacts, MachineLayout]
+
+SensorBoard: struct {
+    impl Machine {
+        facts: MachineFacts{
+            triple: "x86_64-unknown-linux-gnu",
+            layout: MachineLayout{pointer_bits: 64, word_bits: 64, cache_line: 64, atomic_bits: 64},
+            allocator: "system",
+            panic: "stderr",
+            byte_sink: "stdio",
+            wall_clock: "BoardClock",
+            files: "BoardFS",
+            log: "BoardLog",
+        },
+    }
+}
+
+run: fn() {
+    print("ok")
+}
+`
+    parsed: parse_source(src.bytes())
+    assert_eq(parsed.diagnostics.len(), 0)
+    ^names: parsed.names.move()
+    ^program: parsed.program.move()
+    bound: jet_driver_bind_target_providers(^names, ^program, "SensorBoard")
+    assert_eq(bound, [String]{"wall_clock", "files", "log"})
+    ^wrapped_fields: [String]{}
+    loop item in program.items {
+        if item == .Func(func) && name_text(names, func.name) == "run" {
+            assert_eq(func.body.len(), 1)
+            assert(ast_stmt_kind(program.tables, func.body[0]) == .ContextBlock, "expected run body to be wrapped in #Context")
+            view: ast_stmt_context_block(program.tables, func.body[0])
+            loop field in view.fields {
+                wrapped_fields.push(name_text(names, field.name))
+            }
+        }
+    }
+    assert_eq(wrapped_fields, [String]{"Time", "FS", "Log"})
+}
+

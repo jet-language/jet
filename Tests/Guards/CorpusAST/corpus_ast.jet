@@ -22,12 +22,12 @@ policy_parse_program: fn(source_label: String, source: String) -> {program: Prog
     parsed: parse_source(stripped.bytes())
     ^errors: [String]{}
     loop diagnostic in parsed.diagnostics {
-        if diagnostic.severity == DIAGNOSTIC_ERROR { errors.push(diagnostic.code) }
+        if diagnostic.severity == DIAGNOSTIC_ERROR { errors.push(diagnostic.code.copy()) }
     }
     if errors.len() > 0 {
         return Err(PolicyError{message: "Jet parser rejected corpus source `{source_label}`: {errors.join(",")}"})
     }
-    Ok({program: parsed.program, names: parsed.names})
+    Ok({program: parsed.program.move(), names: parsed.names.move()})
 }
 
 policy_strip_inline_package: fn(source: String, tokens: [Token]) -> String {
@@ -2604,10 +2604,10 @@ policy_check_cli_recipe_inventory: fn(manifest: PolicyManifest, root: String) Po
             if policy_has_args_builder(program, names) { builder = true }
             if policy_has_raw_process_boundary(program, names) { raw = true }
         }
-        valid: if {
-            profile == "typed-cli" -> count > 0 && typed_count == count
-            profile == "typed-cli-doc" -> typed_count > 0 && policy_has_jet_run_command(source)
-            profile == "builder-cli" -> builder
+        valid: if profile == {
+            "typed-cli" -> count > 0 && typed_count == count
+            "typed-cli-doc" -> typed_count > 0 && policy_has_jet_run_command(source)
+            "builder-cli" -> builder
             else -> raw
         }
         if !valid {
@@ -2635,7 +2635,7 @@ policy_check_gate: fn(manifest: PolicyManifest, root: String, gate: String) Poli
         if entry.path == "package.jet" || entry.path.ends_with("/package.jet") { skip }
         source: policy_read_source(root, entry.path)!
         found: policy_evaluate_source(manifest, entry.path, source) !! {
-            rejected.push(err.message)
+            rejected.push(err.message.copy())
             skip
         }
         loop violation in found { violations.push(violation) }
@@ -2763,7 +2763,7 @@ policy_ast_test_allow_source_reason: fn() PolicyError! {
     manifest: policy_manifest()
     ^error: ""
     if policy_evaluate_source(manifest, "Examples/Text/unreviewed_allow.jet", "run: fn() {{ #Allow(Jet.UnitScalarRewrap) print(\"kept\") }}") == {
-        .Err(failure) -> { error = failure.message }
+        .Err(failure) -> { error = failure.message.copy() }
         .Ok(_) -> panic("maintained guidance allowance must explain itself")
     }
     assert(error.contains("reason at its source site"), error)
@@ -3100,7 +3100,7 @@ policy_ast_test_core_reference: fn() {
     ^missing: [String]{}
     loop module_entry in CORE_MODULE_EXPORTS {
         if module_entry.module_name == "core" { skip }
-        if !docs.contains("`{module_entry.module_name}`") { missing.push(module_entry.module_name) }
+        if !docs.contains("`{module_entry.module_name}`") { missing.push(module_entry.module_name.copy()) }
     }
     assert(missing.is_empty(), "Docs/Spec/Reference/core-library.md must list every built Core module from KNOWN_CORE_MODULES: {missing}")
 }
@@ -3179,7 +3179,7 @@ policy_ast_test_planted_rule_pairs: fn() PolicyError! {
         // real corpus exceptions or scope changes. Checked-manifest tests above
         // still require every original source/provenance/classification.
         path: if pair.rule == "first-hour-doc-recipe" { "Examples/Types/TypedLiteralForms.jet" } else { "planted/{pair.rule}.jet" }
-        manifest: PolicyManifest{sources: [PolicySourceRow]{PolicySourceRow{selector: "file:{path}", role: "canonical-teaching", profile: "typed-cli", decision: "planted", proof: "planted", owner: "corpus-policy", reason: "planted AST pair"}}, scopes: [corpus_manifest.PolicyScopeRow]{corpus_manifest.PolicyScopeRow{rule: pair.rule, selector: "file:{path}", reason: "planted AST pair"}}, producers: [corpus_manifest.PolicyProducerRow]{}, artifacts: [corpus_manifest.PolicyArtifactRow]{}, findings: [corpus_manifest.PolicyFindingRow]{}, exceptions: [corpus_manifest.PolicyExceptionRow]{}}
+        manifest: PolicyManifest{sources: [PolicySourceRow]{PolicySourceRow{selector: "file:{path}", role: "canonical-teaching", profile: "typed-cli", decision: "planted", proof: "planted", owner: "corpus-policy", reason: "planted AST pair"}}, scopes: [corpus_manifest.PolicyScopeRow]{corpus_manifest.PolicyScopeRow{rule: pair.rule.copy(), selector: "file:{path}", reason: "planted AST pair"}}, producers: [corpus_manifest.PolicyProducerRow]{}, artifacts: [corpus_manifest.PolicyArtifactRow]{}, findings: [corpus_manifest.PolicyFindingRow]{}, exceptions: [corpus_manifest.PolicyExceptionRow]{}}
         bad: policy_evaluate_source(manifest, path, pair.rejected)!
         assert(bad.len() == 1, "{pair.rule}: exactly one planted violation")
         assert_eq(bad[0].file, path)

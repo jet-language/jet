@@ -1,0 +1,94 @@
+// End-to-end KeyPath integration across FieldChecks, nested `#Check(..., at: .a.b)`,
+// json.decode, typed forms, apply_validation, and errors_at.
+use {
+    forms: core.web.forms
+    json: core.encoding.json
+    web: core.web
+}
+
+Seats: distinct Int(1..8)
+
+#[Web.Form, Check(.end > .start, "end must follow start")]
+BookingForm: struct {
+    #Check(.len() > 0 && .len() <= 64 && .contains("@"), "valid email required")
+    email: String,
+    age: Int(18..120),
+    seats: Seats,
+    start: Int,
+    end: Int,
+}
+
+submit_booking: fn(input: BookingForm) -> String { "booked:{input.email}" }
+
+#Codable
+ShipAddress: struct {
+    country: String,
+    zip: String,
+}
+
+#[Codable, Check(.ship_to.country == "US", "US destination required", at: .ship_to.country)]
+ShipOrder: struct {
+    email: String,
+    ship_to: ShipAddress,
+}
+
+ManualOrder: struct {
+    email: String,
+    ship_to: ShipAddress,
+
+    impl Validate {
+        validate: fn(self) ValidationError! {
+            FieldChecks.over(self)
+                .check(self.email.contains("@"), at: .email, reason: "invalid email")
+                .check(self.ship_to.country.len() == 2, at: .ship_to.country, reason: "two-letter country required")
+                .finish()!
+        }
+    }
+}
+
+run: fn() {
+    // 1. Imperative FieldChecks with nested KeyPath locations.
+    manual: ManualOrder{email: "bad", ship_to: ShipAddress{country: "France", zip: "75001"}}
+    if manual.validate() == .Err(failed) {
+        action_err: forms.action_validation(failed)
+        print("manual={action_err.errors_at(KeyPath<ManualOrder, String>{.email})[0]}|{action_err.errors_at(KeyPath<ManualOrder, String>{.ship_to.country})[0]}")
+    }
+
+    // 2. Declarative `#Check(..., at: .ship_to.country)` feeds TypeInfo.predicates(), decode, and forms.
+    order_rules: ShipOrder.reflect().predicates()
+    print("predicate={order_rules.len()}:{order_rules[0].path}")
+
+    email_spec: forms.WebFormFieldSpec{
+        name: "email",
+        value_type: forms.WebFormValueType.String,
+        required: true,
+        default: None,
+        label: "Email",
+        control: forms.WebFormControl.Email,
+        group: None,
+        wire_name: "email",
+    }
+    order_input: forms.input("ShipOrder", [forms.WebFormFieldSpec]{email_spec}) !! panic("order input")
+    ^order_form: forms.typed<ShipOrder>(order_input, "/orders") !! panic("order form")
+    if json.decode<ShipOrder>("{{\"email\":\"ada@example.com\",\"ship_to\":{{\"country\":\"CA\",\"zip\":\"90210\"}}}}") == {
+        .Ok(_) -> panic("expected nested check failure")
+        .Err(fields) -> {
+            failed: ValidationError{fields: fields}
+            order_form.apply_validation(failed)
+            form_errs: order_form.errors_at(.ship_to.country)
+            action_err: forms.action_validation(failed)
+            action_errs: action_err.errors_at(KeyPath<ShipOrder, String>{.ship_to.country})
+            print("nested={form_errs[0]}|{action_errs[0]}")
+        }
+    }
+
+    // 3. Typed web.form enforces `#Check` + range predicates and reports by KeyPath.
+    ^form: web.form(BookingForm, action: submit_booking)
+    form.set(.email, "bad") !! panic("set email")
+    form.set(.age, "12") !! panic("set age")
+    form.set(.seats, "12") !! panic("set seats")
+    form.set(.start, "10") !! panic("set start")
+    form.set(.end, "5") !! panic("set end")
+    _: form.submit() !! ""
+    print("form={form.errors_at(.email)[0]}|{form.errors_at(.age)[0]}|{form.errors_at(.seats)[0]}|{form.form.form_error}")
+}

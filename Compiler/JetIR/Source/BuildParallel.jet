@@ -5,11 +5,11 @@
 // para_fold, whose ranges are exactly its 64-item chunks; the
 // helper reads its inputs through a frame env the caller lends until every
 // worker has joined, and writes disjoint output slots.
-use jet_foundation.[Span, Type, TClosureOp, TypeTupleField, type_carrier_identity, TYPE_ID_BOOL, TYPE_ID_INT, TypeID, TypeView, type_is_none, TypeIDTupleField]
+use jet_foundation.[Span, Type, TClosureOp, TypeTupleField, type_carrier_identity, TYPE_ID_BOOL, TYPE_ID_INT, TYPE_ID_UNIT, TypeID, TypeView, type_is_none, TypeIDTupleField]
 
 // A callback's parameter types and the value its call hands over: a
 // `T Never!` callback (a named function's value) hands over its `T`
-// (ir_call_callback).
+// (ir_call_callback), and a void callback hands over `Unit`.
 IRParaSignature: struct {
     params: [TypeID],
     result: TypeID,
@@ -17,11 +17,18 @@ IRParaSignature: struct {
 
 ir_para_signature: fn(m: IRModule, p: IRProgram, ty: TypeID) -> IRParaSignature? {
     if ir_type_view(m, p, ir_untag(m, p, ty)) == .Fn(params, _, _, _, _, _) {
-        result: ir_callback_result(m, p, ty)
-        if type_is_none(result) { return None }
+        raw: ir_callback_result(m, p, ty)
+        result: if type_is_none(raw) { TYPE_ID_UNIT } else { raw }
         return Val(IRParaSignature{params: params.copy(), result: result.move()})
     }
     None
+}
+
+// Loads an accumulator of row `row` at `base + offset`, or makes a fresh Unit
+// temp when `row` is Unit so indirect callback calls still pass a Unit slot.
+ir_para_acc_load: fn(m: IRModule, b: ^IRBuilder, base: Int, offset: Int, row: Int) -> Int {
+    if m.types[row].kind == .Unit { return ir_temp(m, ^b, row) }
+    ir_load_at(m, ^b, base, offset, row)
 }
 
 // The id of parallel helper `role` for `ty`, built on first use; -1 with `b`
@@ -120,9 +127,12 @@ ir_para_fold_body: fn(m: ^IRModule, p: IRProgram, a: ^IRBuilder, ty: TypeID, spa
     }
     acc_row: ir_value_type(^m, p, seed_signature.result) ?? return ir_fail(^a, span, "type {ir_type_name(m, p, seed_signature.result)}")
     elem_row: ir_value_type(^m, p, step_signature.params[1]) ?? return ir_fail(^a, span, "type {ir_type_name(m, p, step_signature.params[1])}")
-    if m.types[acc_row].kind == .Unit || m.types[elem_row].kind == .Unit {
-        return ir_fail(^a, span, "parallel fold over Unit")
+    if m.types[elem_row].kind == .Unit {
+        return ir_fail(^a, span, "parallel fold over Unit items")
     }
+    unit_acc: m.types[acc_row].kind == .Unit
+    acc_close: if unit_acc { -1 } else { ir_close_glue(^m, p, ^a, acc_row, false, span) }
+    if ir_failed(a) { return }
     pointer_row: ir_pointer_row(^m)
     word_row: ir_word_row(^m)
     env: ir_new_slot(^a, pointer_row, IRSlotKind.Param, ir_intern_name(^m, "env"))
@@ -131,22 +141,28 @@ ir_para_fold_body: fn(m: ^IRModule, p: IRProgram, a: ^IRBuilder, ty: TypeID, spa
     seed: ir_load_word(p, ^m, ^a, env, 0)
     step: ir_load_word(p, ^m, ^a, env, 8)
     input: ir_load_word(p, ^m, ^a, env, 16)
-    accumulators: ir_load_word(p, ^m, ^a, env, 24)
-    six: ir_word_const(^m, ^a, 6)
-    chunk: ir_word_op(p, ^m, ^a, IROp.Shr, begin, six)
-    acc_stride: ir_list_stride(m, acc_row)
     elem_stride: ir_list_stride(m, elem_row)
-    target: ir_element_address(p, ^m, ^a, accumulators, chunk, acc_stride)
+    ^target: -1
+    if !unit_acc {
+        accumulators: ir_load_word(p, ^m, ^a, env, 24)
+        six: ir_word_const(^m, ^a, 6)
+        chunk: ir_word_op(p, ^m, ^a, IROp.Shr, begin, six)
+        acc_stride: ir_list_stride(m, acc_row)
+        target = ir_element_address(p, ^m, ^a, accumulators, chunk, acc_stride)
+    }
     first: ir_call_callback(^m, p, ^a, seed, fields[0].ty, [Int]{}, acc_row, span)
-    ir_store_at(^m, p, ^a, target, 0, first)
+    if !unit_acc { ir_store_at(^m, p, ^a, target, 0, first) }
     index: ir_para_range_open(p, ^m, ^a, begin, end)
     source: ir_element_address(p, ^m, ^a, input, index, elem_stride)
     item: ir_load_at(m, ^a, source, 0, elem_row)
-    current: ir_load_at(m, ^a, target, 0, acc_row)
+    current: ir_para_acc_load(m, ^a, target, 0, acc_row)
     next_value: ir_call_callback(^m, p, ^a, step, fields[1].ty, [Int]{current, item}, acc_row, span)
-    // The step's value replaces the accumulator's, whose old value ends.
-    if ir_has_drop(m, a, current) { ir_emit(^a.f, IROp.Drop, -1, current, -1, -1, a.line) }
-    ir_store_at(^m, p, ^a, target, 0, next_value)
+    if !unit_acc {
+        // The step's value replaces the accumulator's, whose old value ends.
+        if acc_close >= 0 { ir_close_call(^a, acc_close, current) }
+        if ir_has_drop(m, a, current) { ir_emit(^a.f, IROp.Drop, -1, current, -1, -1, a.line) }
+        ir_store_at(^m, p, ^a, target, 0, next_value)
+    }
     ir_walk_close(p, ^m, ^a, IRWalk{index: index, item: item})
     _: ir_emit(^a.f, IROp.Return, -1, -1, -1, -1, a.line)
 }
@@ -155,10 +171,14 @@ ir_para_fold_body: fn(m: ^IRModule, p: IRProgram, a: ^IRBuilder, ty: TypeID, spa
 // calling `callback` (type `callback_ty`) with `args` makes: a fallible
 // callback's own box, or a total callback's value (row `acc_row`) as Ok.
 ir_para_fold_call: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, callback: Int, callback_ty: TypeID, args: [Int], ty: TypeID, box_row: Int, acc_row: Int, span: Span) -> Int {
+    if !(ir_type_view(m, p, ir_untag(m, p, callback_ty)) == .Fn(_, _, _, _, _, _)) {
+        return ir_fail_slot(^b, span, "parallel fold callback {ir_type_name(m, p, callback_ty)}")
+    }
     ret: ir_closure_result(m, p, callback_ty)
-    if type_is_none(ret) { return ir_fail_slot(^b, span, "parallel fold callback {ir_type_name(m, p, callback_ty)}") }
-    if ir_type_view(m, p, ir_untag(m, p, ret)) == .Result(_, err) {
-        if !ir_never_type(m, p, err) { return ir_call_closure(^m, p, ^b, callback, args, box_row) }
+    if !type_is_none(ret) {
+        if ir_type_view(m, p, ir_untag(m, p, ret)) == .Result(_, err) {
+            if !ir_never_type(m, p, err) { return ir_call_closure(^m, p, ^b, callback, args, box_row) }
+        }
     }
     value: ir_call_callback(^m, p, ^b, callback, callback_ty, args, acc_row, span)
     ir_result_box(^m, p, ^b, ty, true, value)
@@ -180,9 +200,11 @@ ir_para_fold_try_body: fn(m: ^IRModule, p: IRProgram, a: ^IRBuilder, fields: [Ty
     box_row: ir_value_type(^m, p, ty) ?? return ir_fail(^a, span, "type {ir_type_name(m, p, ty)}")
     acc_row: ir_value_type(^m, p, acc_ty) ?? return ir_fail(^a, span, "type {ir_type_name(m, p, acc_ty)}")
     elem_row: ir_value_type(^m, p, step_signature.params[1]) ?? return ir_fail(^a, span, "type {ir_type_name(m, p, step_signature.params[1])}")
-    if m.types[acc_row].kind == .Unit || m.types[elem_row].kind == .Unit {
-        return ir_fail(^a, span, "parallel fold over Unit")
+    if m.types[elem_row].kind == .Unit {
+        return ir_fail(^a, span, "parallel fold over Unit items")
     }
+    box_close: ir_close_glue(^m, p, ^a, box_row, false, span)
+    if ir_failed(a) { return }
     pointer_row: ir_pointer_row(^m)
     word_row: ir_word_row(^m)
     env: ir_new_slot(^a, pointer_row, IRSlotKind.Param, ir_intern_name(^m, "env"))
@@ -207,9 +229,10 @@ ir_para_fold_try_body: fn(m: ^IRModule, p: IRProgram, a: ^IRBuilder, fields: [Ty
     ir_open_if(^a.f, stepping, a.line)
     source: ir_element_address(p, ^m, ^a, input, index, elem_stride)
     item: ir_load_at(m, ^a, source, 0, elem_row)
-    held: ir_load_at(m, ^a, current, 8, acc_row)
+    held: ir_para_acc_load(m, ^a, current, 8, acc_row)
     next_value: ir_para_fold_call(^m, p, ^a, step, fields[1].ty, [Int]{held, item}, ty, box_row, acc_row, span)
     // The step's box replaces the accumulator's, whose old box ends.
+    if box_close >= 0 { ir_close_call(^a, box_close, current) }
     ir_emit(^a.f, IROp.Drop, -1, current, -1, -1, a.line)
     ir_store_at(^m, p, ^a, target, 0, next_value)
     ir_end(^a.f, a.line)
@@ -521,7 +544,8 @@ ir_para_fold_try: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, ty: TypeID, acc_
     int_row: ir_type_row(^m, TYPE_ID_INT) ?? 0
     box_row: ir_value_type(^m, p, ty) ?? return ir_type_fail(m, p, ^b, span, ty)
     acc_row: ir_value_type(^m, p, acc_ty) ?? return ir_type_fail(m, p, ^b, span, acc_ty)
-    if m.types[acc_row].kind == .Unit { return ir_fail_slot(^b, span, "para_fold to Unit") }
+    box_close: ir_close_glue(^m, p, ^b, box_row, false, span)
+    if ir_failed(b) { return -1 }
     seed: operands[0]
     step: operands[1]
     merge: operands[2]
@@ -582,18 +606,24 @@ ir_para_fold_try: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, ty: TypeID, acc_
     right_ok: ir_bool_op(p, ^m, ^b, IROp.Ne, right_selector, zero)
     ir_open_if(^b.f, left_ok, b.line)
     ir_open_if(^b.f, right_ok, b.line)
-    left_value: ir_load_at(m, ^b, left, 8, acc_row)
-    right_value: ir_load_at(m, ^b, right, 8, acc_row)
+    left_value: ir_para_acc_load(m, ^b, left, 8, acc_row)
+    right_value: ir_para_acc_load(m, ^b, right, 8, acc_row)
     merged: ir_para_fold_call(^m, p, ^b, merge, merge_ty, [Int]{left_value, right_value}, ty, box_row, acc_row, span)
+    if box_close >= 0 {
+        ir_close_call(^b, box_close, left)
+        ir_close_call(^b, box_close, right)
+    }
     ir_emit(^b.f, IROp.Drop, -1, left, -1, -1, b.line)
     ir_emit(^b.f, IROp.Drop, -1, right, -1, -1, b.line)
     ir_store_at(^m, p, ^b, left_address, 0, merged)
     ir_else(^b.f, b.line)
     // The right chunk's failure is the lowest: it takes the left slot.
+    if box_close >= 0 { ir_close_call(^b, box_close, left) }
     ir_emit(^b.f, IROp.Drop, -1, left, -1, -1, b.line)
     ir_emit(^b.f, IROp.Store, -1, left_address, 0, right, b.line)
     ir_end(^b.f, b.line)
     ir_else(^b.f, b.line)
+    if box_close >= 0 { ir_close_call(^b, box_close, right) }
     ir_emit(^b.f, IROp.Drop, -1, right, -1, -1, b.line)
     ir_end(^b.f, b.line)
     ir_emit(^b.f, IROp.Add, left_at, left_at, pair_step, IR_OVERFLOW_WRAP, b.line)
@@ -628,7 +658,9 @@ ir_para_fold: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, ty: TypeID, length: 
     pointer_row: ir_pointer_row(^m)
     int_row: ir_type_row(^m, TYPE_ID_INT) ?? 0
     result_row: ir_value_type(^m, p, ty) ?? return ir_type_fail(m, p, ^b, span, ty)
-    if m.types[result_row].kind == .Unit { return ir_fail_slot(^b, span, "para_fold to Unit") }
+    unit_acc: m.types[result_row].kind == .Unit
+    acc_close: if unit_acc { -1 } else { ir_close_glue(^m, p, ^b, result_row, false, span) }
+    if ir_failed(b) { return -1 }
     seed: operands[0]
     step: operands[1]
     merge: operands[2]
@@ -637,9 +669,9 @@ ir_para_fold: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, ty: TypeID, length: 
     id: ir_para_helper(^m, p, ^b, "fold", tuple_ty, span)
     if id < 0 { return -1 }
     chunk_fold: ir_lazy_address(^m, ^b, id)
-    stride: ir_list_stride(m, result_row)
-    result: ir_fresh_temp(m, ^b, result_row)
-    if m.types[result_row].kind == .Aggregate {
+    stride: if unit_acc { 0 } else { ir_list_stride(m, result_row) }
+    result: if unit_acc { -1 } else { ir_fresh_temp(m, ^b, result_row) }
+    if !unit_acc && m.types[result_row].kind == .Aggregate {
         ir_emit(^b.f, IROp.StackAddress, result, m.types[result_row].size, m.types[result_row].align, -1, b.line)
     }
     zero: ir_word_const(^m, ^b, 0)
@@ -647,16 +679,21 @@ ir_para_fold: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, ty: TypeID, length: 
     ir_open_if(^b.f, empty, b.line)
     seed_ty: ir_row_ty(m, p, b.f.slot_type[seed])
     seeded: ir_call_callback(^m, p, ^b, seed, seed_ty, [Int]{}, result_row, span)
-    ir_para_move_into(m, ^b, result, seeded, result_row)
+    if !unit_acc { ir_para_move_into(m, ^b, result, seeded, result_row) }
     ir_else(^b.f, b.line)
     sixty_three: ir_word_const(^m, ^b, 63)
     six: ir_word_const(^m, ^b, 6)
     rounded: ir_word_op(p, ^m, ^b, IROp.Add, length, sixty_three)
     chunks: ir_word_op(p, ^m, ^b, IROp.Shr, rounded, six)
-    width: ir_word_const(^m, ^b, stride)
-    bytes: ir_word_op(p, ^m, ^b, IROp.Mul, chunks, width)
-    align: ir_word_const(^m, ^b, 8)
-    accumulators: ir_runtime(^m, ^b, "jet_rt_alloc", [Int]{bytes, align}, word_row)
+    ^bytes: -1
+    ^align: -1
+    ^accumulators: zero
+    if !unit_acc {
+        width: ir_word_const(^m, ^b, stride)
+        bytes = ir_word_op(p, ^m, ^b, IROp.Mul, chunks, width)
+        align = ir_word_const(^m, ^b, 8)
+        accumulators = ir_runtime(^m, ^b, "jet_rt_alloc", [Int]{bytes, align}, word_row)
+    }
     env: ir_temp(m, ^b, pointer_row)
     ir_emit(^b.f, IROp.StackAddress, env, 32, 8, -1, b.line)
     ir_emit(^b.f, IROp.Store, -1, env, 0, seed, b.line)
@@ -680,17 +717,27 @@ ir_para_fold: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, ty: TypeID, length: 
     right_at: ir_word_op(p, ^m, ^b, IROp.Add, left_at, gap)
     more_pairs: ir_bool_op(p, ^m, ^b, IROp.Lt, right_at, chunks)
     ir_exit_unless(m, ^b, more_pairs, pairs)
-    left_address: ir_element_address(p, ^m, ^b, accumulators, left_at, stride)
-    right_address: ir_element_address(p, ^m, ^b, accumulators, right_at, stride)
-    left: ir_load_at(m, ^b, left_address, 0, result_row)
-    right: ir_load_at(m, ^b, right_address, 0, result_row)
+    ^left_address: -1
+    ^right_address: -1
+    if !unit_acc {
+        left_address = ir_element_address(p, ^m, ^b, accumulators, left_at, stride)
+        right_address = ir_element_address(p, ^m, ^b, accumulators, right_at, stride)
+    }
+    left: ir_para_acc_load(m, ^b, left_address, 0, result_row)
+    right: ir_para_acc_load(m, ^b, right_address, 0, result_row)
     merge_ty: ir_row_ty(m, p, b.f.slot_type[merge])
     merged: ir_call_callback(^m, p, ^b, merge, merge_ty, [Int]{left, right}, result_row, span)
-    if ir_has_drop(m, b, left) {
-        ir_emit(^b.f, IROp.Drop, -1, left, -1, -1, b.line)
-        ir_emit(^b.f, IROp.Drop, -1, right, -1, -1, b.line)
+    if !unit_acc {
+        if acc_close >= 0 {
+            ir_close_call(^b, acc_close, left)
+            ir_close_call(^b, acc_close, right)
+        }
+        if ir_has_drop(m, b, left) {
+            ir_emit(^b.f, IROp.Drop, -1, left, -1, -1, b.line)
+            ir_emit(^b.f, IROp.Drop, -1, right, -1, -1, b.line)
+        }
+        ir_store_at(^m, p, ^b, left_address, 0, merged)
     }
-    ir_store_at(^m, p, ^b, left_address, 0, merged)
     ir_emit(^b.f, IROp.Add, left_at, left_at, pair_step, IR_OVERFLOW_WRAP, b.line)
     ir_emit(^b.f, IROp.Br, -1, 0, -1, -1, b.line)
     ir_end(^b.f, b.line)
@@ -699,11 +746,13 @@ ir_para_fold: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, ty: TypeID, length: 
     ir_emit(^b.f, IROp.Br, -1, 0, -1, -1, b.line)
     ir_end(^b.f, b.line)
     ir_end(^b.f, b.line)
-    // The folded value moves out of slot 0; the buffer is freed without
-    // dropping it.
-    folded: ir_load_at(m, ^b, accumulators, 0, result_row)
-    ir_para_move_into(m, ^b, result, folded, result_row)
-    _: ir_runtime(^m, ^b, "jet_rt_free", [Int]{accumulators, bytes, align}, -1)
+    if !unit_acc {
+        // The folded value moves out of slot 0; the buffer is freed without
+        // dropping it.
+        folded: ir_load_at(m, ^b, accumulators, 0, result_row)
+        ir_para_move_into(m, ^b, result, folded, result_row)
+        _: ir_runtime(^m, ^b, "jet_rt_free", [Int]{accumulators, bytes, align}, -1)
+    }
     ir_end(^b.f, b.line)
     result
 }

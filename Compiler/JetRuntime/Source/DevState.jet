@@ -103,9 +103,21 @@ rt_dev_state_watcher_address: fn() -> I64 {
     if (worker >= I64{0}) { ^_: thread_detach(worker) }
 }
 
+// The `#Persist NAME: Shared{...}` holders jet_rt_dev_state_shared_begin was
+// handed, for the stop thread (jet_rt_dev_state_watcher): 16 bytes each
+// (`site` word address, then `publish_fn` code address).
+DEV_STATE_SHARED_BYTES: I64{16}
+
+^dev_state_shared: I64{0}
+
+^dev_state_shared_count: I64{0}
+
+^dev_state_shared_capacity: I64{0}
+
 // Waits on the stop pipe. When jet closes its write end (or writes to it),
-// it hands every cell back and ends with `stopped`. A run with no stop pipe
-// (EBADF) hands nothing back here; its entry still publishes on return.
+// it hands every cell and `#Persist` Shared holder back and ends with
+// `stopped`. A run with no stop pipe (EBADF) hands nothing back here; its
+// entry still publishes on return.
 #Export(c) jet_rt_dev_state_watcher: fn(_argument: I64) -> I64 {
     scratch: jet_rt_alloc(I64{8}, I64{8})
     ^moved: I64{-4}
@@ -117,6 +129,14 @@ rt_dev_state_watcher_address: fn() -> I64 {
         record: wrapping(dev_state_cells + wrapping(at * DEV_STATE_CELL_BYTES))
         dev_state_send_value(sync_load(record), sync_load(wrapping(record + I64{8})), sync_load(wrapping(record + I64{16})), sync_load(wrapping(record + I64{24})), sync_load(wrapping(record + I64{32})), sync_load(wrapping(record + I64{40})))
         at = wrapping(at + I64{1})
+    }
+    ^holder_at: I64{0}
+    loop holder_at < dev_state_shared_count {
+        record: wrapping(dev_state_shared + wrapping(holder_at * DEV_STATE_SHARED_BYTES))
+        site: sync_load(record)
+        publish_fn: sync_load(wrapping(record + I64{8}))
+        if (publish_fn != I64{0}) { ^_: coll_call1(publish_fn, site) }
+        holder_at = wrapping(holder_at + I64{1})
     }
     stopped: rt_static_text("stopped\n")
     ^_: host_write_all(DEV_STATE_FD, rt_text_data(stopped), rt_text_len(stopped))
@@ -166,6 +186,271 @@ dev_state_remember: fn(key: I64, key_length: I64, type_name: I64, type_length: I
     #Unsafe("only the entry's restores, before any other thread, add cells") {
         dev_state_count = wrapping(dev_state_count + I64{1})
     }
+}
+
+// Adds one `#Persist` Shared holder to dev_state_shared, growing twofold when full.
+dev_state_shared_remember: fn(site: I64, publish_fn: I64) {
+    if (dev_state_shared_count == dev_state_shared_capacity) {
+        capacity: if (dev_state_shared_capacity == I64{0}) { I64{8} } else { wrapping(dev_state_shared_capacity * I64{2}) }
+        grown: jet_rt_alloc(wrapping(capacity * DEV_STATE_SHARED_BYTES), I64{8})
+        words: wrapping(dev_state_shared_count * I64{2})
+        ^at: I64{0}
+        loop at < words {
+            sync_store(wrapping(grown + wrapping(at * I64{8})), sync_load(wrapping(dev_state_shared + wrapping(at * I64{8}))))
+            at = wrapping(at + I64{1})
+        }
+        if (dev_state_shared != I64{0}) { jet_rt_free(dev_state_shared, wrapping(dev_state_shared_capacity * DEV_STATE_SHARED_BYTES), I64{8}) }
+        #Unsafe("only the entry's restores, before any other thread, grow the holder table") {
+            dev_state_shared = grown
+            dev_state_shared_capacity = capacity
+        }
+    }
+    record: wrapping(dev_state_shared + wrapping(dev_state_shared_count * DEV_STATE_SHARED_BYTES))
+    sync_store(record, site)
+    sync_store(wrapping(record + I64{8}), publish_fn)
+    #Unsafe("only the entry's restores, before any other thread, add holders") {
+        dev_state_shared_count = wrapping(dev_state_shared_count + I64{1})
+    }
+}
+
+// Begins restoring a `#Persist NAME: Shared{...}` holder: checks identity and
+// layout signature against JET_DEV_STATE, reports `kept`, `reset`, or `fresh`
+// on DEV_STATE_FD, registers the holder's publish callback for the stop thread,
+// and returns a reader handle when the stored bytes should be decoded (else 0).
+#Export(c) jet_rt_dev_state_shared_begin: fn(key: I64, key_length: I64, type_name: I64, type_length: I64, site: I64, publish_fn: I64) -> I64 {
+    store: rt_env_get(env_name_jet_dev_state())
+    if (store == I64{0}) { return I64{0} }
+    #Unsafe("the entry restores its holders before any other thread exists") {
+        dev_state_live = I64{1}
+        dev_state_shared_remember(site, publish_fn)
+    }
+    data_value: rt_text_data(store)
+    length: rt_text_len(store)
+    report: jet_rt_string_builder_new()
+    ^reader: I64{0}
+    ^done: false
+    ^line: I64{0}
+    loop !done && line < length {
+        end: dev_state_field_end(data_value, line, length, I64{10})
+        key_end: dev_state_field_end(data_value, line, end, I64{9})
+        if (key_end < end && dev_state_same(wrapping(data_value + line), wrapping(key_end - line), key, key_length)) {
+            type_start: wrapping(key_end + I64{1})
+            type_end: dev_state_field_end(data_value, type_start, end, I64{9})
+            if (type_end < end) {
+                done = true
+                if {
+                    dev_state_same(wrapping(data_value + type_start), wrapping(type_end - type_start), type_name, type_length) -> {
+                        reader = dev_state_hex_reader(wrapping(data_value + wrapping(type_end + I64{1})), wrapping(end - wrapping(type_end + I64{1})))
+                        if (reader != I64{0}) {
+                            jet_rt_string_builder_push(report, rt_static_text("kept\t"))
+                            jet_rt_string_builder_push_static(report, key, key_length)
+                        } else {
+                            jet_rt_string_builder_push(report, rt_static_text("fresh\t"))
+                            jet_rt_string_builder_push_static(report, key, key_length)
+                        }
+                    }
+                    else -> {
+                        jet_rt_string_builder_push(report, rt_static_text("reset\t"))
+                        jet_rt_string_builder_push_static(report, key, key_length)
+                        jet_rt_string_builder_push(report, rt_static_text("\t"))
+                        jet_rt_string_builder_push_static(report, wrapping(data_value + type_start), wrapping(type_end - type_start))
+                        jet_rt_string_builder_push(report, rt_static_text("\t"))
+                        jet_rt_string_builder_push_static(report, type_name, type_length)
+                    }
+                }
+            }
+        }
+        line = wrapping(end + I64{1})
+    }
+    if !done {
+        jet_rt_string_builder_push(report, rt_static_text("fresh\t"))
+        jet_rt_string_builder_push_static(report, key, key_length)
+    }
+    jet_rt_string_builder_push(report, rt_static_text("\n"))
+    ^_: host_write_all(DEV_STATE_FD, rt_text_data(report), rt_text_len(report))
+    jet_rt_string_drop(report)
+    jet_rt_string_drop(store)
+    reader
+}
+
+// Reader layout (32 bytes): [0]=data_ptr, [8]=len, [16]=pos, [24]=ok.
+dev_state_hex_nibble: fn(byte: I64) -> I64 {
+    if (byte >= I64{48} && byte <= I64{57}) { return wrapping(byte - I64{48}) }
+    if (byte >= I64{97} && byte <= I64{102}) { return wrapping(byte - I64{87}) }
+    if (byte >= I64{65} && byte <= I64{70}) { return wrapping(byte - I64{55}) }
+    I64{-1}
+}
+
+dev_state_hex_reader: fn(hex: I64, hex_len: I64) -> I64 {
+    if (hex_len < I64{0} || (hex_len & I64{1}) != I64{0}) { return I64{0} }
+    raw_len: hex_len >> I64{1}
+    raw: if (raw_len > I64{0}) { jet_rt_alloc(raw_len, I64{1}) } else { I64{0} }
+    ^at: I64{0}
+    loop at < raw_len {
+        hi: dev_state_hex_nibble(rt_text_byte(wrapping(hex + wrapping(at * I64{2}))))
+        lo: dev_state_hex_nibble(rt_text_byte(wrapping(hex + wrapping(at * I64{2} + I64{1}))))
+        if (hi < I64{0} || lo < I64{0}) {
+            if (raw != I64{0}) { jet_rt_free(raw, raw_len, I64{1}) }
+            return I64{0}
+        }
+        rt_text_put(wrapping(raw + at), (hi << I64{4}) | lo)
+        at = wrapping(at + I64{1})
+    }
+    reader: jet_rt_alloc(I64{32}, I64{8})
+    sync_store(reader, raw)
+    sync_store(wrapping(reader + I64{8}), raw_len)
+    sync_store(wrapping(reader + I64{16}), I64{0})
+    sync_store(wrapping(reader + I64{24}), I64{1})
+    reader
+}
+
+#Export(c) jet_rt_dev_state_reader_byte: fn(reader: I64) -> I64 {
+    if (reader == I64{0} || sync_load(wrapping(reader + I64{24})) == I64{0}) { return I64{0} }
+    pos: sync_load(wrapping(reader + I64{16}))
+    len: sync_load(wrapping(reader + I64{8}))
+    if (pos >= len) {
+        sync_store(wrapping(reader + I64{24}), I64{0})
+        return I64{0}
+    }
+    data: sync_load(reader)
+    val: rt_text_byte(wrapping(data + pos))
+    sync_store(wrapping(reader + I64{16}), wrapping(pos + I64{1}))
+    val
+}
+
+#Export(c) jet_rt_dev_state_reader_word: fn(reader: I64) -> I64 {
+    if (reader == I64{0} || sync_load(wrapping(reader + I64{24})) == I64{0}) { return I64{0} }
+    pos: sync_load(wrapping(reader + I64{16}))
+    len: sync_load(wrapping(reader + I64{8}))
+    if (wrapping(pos + I64{8}) > len) {
+        sync_store(wrapping(reader + I64{24}), I64{0})
+        return I64{0}
+    }
+    data: sync_load(reader)
+    ^word: I64{0}
+    ^shift: I64{0}
+    ^i: I64{0}
+    loop i < I64{8} {
+        byte: rt_text_byte(wrapping(data + wrapping(pos + i))) & I64{255}
+        word = word | (byte << shift)
+        shift = wrapping(shift + I64{8})
+        i = wrapping(i + I64{1})
+    }
+    sync_store(wrapping(reader + I64{16}), wrapping(pos + I64{8}))
+    word
+}
+
+#Export(c) jet_rt_dev_state_reader_string: fn(reader: I64, out: I64) {
+    n: jet_rt_dev_state_reader_word(reader)
+    if (reader == I64{0} || sync_load(wrapping(reader + I64{24})) == I64{0} || n < I64{0}) {
+        if (reader != I64{0}) { sync_store(wrapping(reader + I64{24}), I64{0}) }
+        empty: jet_rt_string_builder_new()
+        jet_rt_string_builder_finish_into(out, empty)
+        return
+    }
+    pos: sync_load(wrapping(reader + I64{16}))
+    len: sync_load(wrapping(reader + I64{8}))
+    if (wrapping(pos + n) > len) {
+        sync_store(wrapping(reader + I64{24}), I64{0})
+        empty: jet_rt_string_builder_new()
+        jet_rt_string_builder_finish_into(out, empty)
+        return
+    }
+    data: sync_load(reader)
+    builder: jet_rt_string_builder_new()
+    if (n > I64{0}) { jet_rt_string_builder_push_static(builder, wrapping(data + pos), n) }
+    jet_rt_string_builder_finish_into(out, builder)
+    sync_store(wrapping(reader + I64{16}), wrapping(pos + n))
+}
+
+#Export(c) jet_rt_dev_state_reader_ok: fn(reader: I64) -> I64 {
+    if (reader == I64{0}) { return I64{0} }
+    ok: sync_load(wrapping(reader + I64{24}))
+    pos: sync_load(wrapping(reader + I64{16}))
+    len: sync_load(wrapping(reader + I64{8}))
+    if (ok != I64{0} && pos == len) { I64{1} } else { I64{0} }
+}
+
+#Export(c) jet_rt_dev_state_reader_drop: fn(reader: I64) {
+    if (reader == I64{0}) { return }
+    data: sync_load(reader)
+    len: sync_load(wrapping(reader + I64{8}))
+    if (data != I64{0} && len > I64{0}) { jet_rt_free(data, len, I64{1}) }
+    jet_rt_free(reader, I64{32}, I64{8})
+}
+
+// Writer layout (16 bytes): [0]=builder, [8]=ok.
+dev_state_push_hex_byte: fn(builder: I64, byte: I64) {
+    table: rt_static_text("0123456789abcdef")
+    table_data: rt_text_data(table)
+    hi: (byte >> I64{4}) & I64{15}
+    lo: byte & I64{15}
+    jet_rt_string_builder_push_static(builder, wrapping(table_data + hi), I64{1})
+    jet_rt_string_builder_push_static(builder, wrapping(table_data + lo), I64{1})
+}
+
+#Export(c) jet_rt_dev_state_writer_new: fn() -> I64 {
+    if (dev_state_live == I64{0}) { return I64{0} }
+    writer: jet_rt_alloc(I64{16}, I64{8})
+    sync_store(writer, jet_rt_string_builder_new())
+    sync_store(wrapping(writer + I64{8}), I64{1})
+    writer
+}
+
+#Export(c) jet_rt_dev_state_writer_byte: fn(writer: I64, byte: I64) {
+    if (writer == I64{0} || sync_load(wrapping(writer + I64{8})) == I64{0}) { return }
+    dev_state_push_hex_byte(sync_load(writer), byte)
+}
+
+#Export(c) jet_rt_dev_state_writer_word: fn(writer: I64, word: I64, exact: I64) {
+    if (writer == I64{0} || sync_load(wrapping(writer + I64{8})) == I64{0}) { return }
+    if (exact != I64{0} && !int_inline(word)) {
+        sync_store(wrapping(writer + I64{8}), I64{0})
+        return
+    }
+    builder: sync_load(writer)
+    ^i: I64{0}
+    ^shift: I64{0}
+    loop i < I64{8} {
+        dev_state_push_hex_byte(builder, (word >> shift) & I64{255})
+        shift = wrapping(shift + I64{8})
+        i = wrapping(i + I64{1})
+    }
+}
+
+#Export(c) jet_rt_dev_state_writer_string: fn(writer: I64, text_ptr: I64) {
+    if (writer == I64{0} || sync_load(wrapping(writer + I64{8})) == I64{0}) { return }
+    data: rt_text_data(text_ptr)
+    len: rt_text_len(text_ptr)
+    jet_rt_dev_state_writer_word(writer, len, I64{0})
+    builder: sync_load(writer)
+    ^at: I64{0}
+    loop at < len {
+        dev_state_push_hex_byte(builder, rt_text_byte(wrapping(data + at)))
+        at = wrapping(at + I64{1})
+    }
+}
+
+#Export(c) jet_rt_dev_state_writer_finish: fn(key: I64, key_length: I64, type_name: I64, type_length: I64, writer: I64) {
+    if (writer == I64{0}) { return }
+    builder: sync_load(writer)
+    ok: sync_load(wrapping(writer + I64{8}))
+    report: jet_rt_string_builder_new()
+    jet_rt_string_builder_push(report, rt_static_text("value\t"))
+    jet_rt_string_builder_push_static(report, key, key_length)
+    jet_rt_string_builder_push(report, rt_static_text("\t"))
+    jet_rt_string_builder_push_static(report, type_name, type_length)
+    jet_rt_string_builder_push(report, rt_static_text("\t"))
+    if (ok != I64{0}) {
+        jet_rt_string_builder_push_static(report, rt_text_data(builder), rt_text_len(builder))
+    } else {
+        jet_rt_string_builder_push(report, rt_static_text("-"))
+    }
+    jet_rt_string_builder_push(report, rt_static_text("\n"))
+    ^_: host_write_all(DEV_STATE_FD, rt_text_data(report), rt_text_len(report))
+    jet_rt_string_drop(report)
+    jet_rt_string_drop(builder)
+    jet_rt_free(writer, I64{16}, I64{8})
 }
 
 // The index of the first byte `stop` in `data_value[from..<end]`, else `end`.

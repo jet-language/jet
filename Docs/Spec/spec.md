@@ -4083,13 +4083,26 @@ read-only functions are automatically repeatable; leaf primitives audit their
 promise with `#Repeatable("reason")`; checked `#Repeatable` functions are
 refused (E0778) if they reach a non-repeatable callee; and `#Repeatable(key:
 expr)` deduplicates retries using a key built from stable parameters and
-constants (E0779 when the key reaches `Rand` or `Time`). Retried `#App.Job`
-methods (`retries > 0`) must guard every reached irreversible call with
-`#Repeatable`, `#Repeatable(key: ...)`, or `app.enqueue`, unless the job opts
-into duplicate delivery with `#App.Job(at_least_once: true)` (E0780). A
-package effect counts as irreversible here and in `#Transact` when its
-`irreversible` returns `true`. A function that reaches a package effect, written
-in its row or only through a callee, takes that effect's declared access class.
+constants (E0779 when the key reaches `Rand` or `Time`). Keeping repeatability
+on operations rather than effect leaves preserves distinct idempotency for
+operations that share a leaf (such as overwriting a row vs. incrementing it
+under `DB.Replace`), while
+[Tools/Agent/RepeatableCensus.jet](../../Tools/Agent/RepeatableCensus.jet)
+generates the Core mutating-boundary review census from the canonical effect
+declarations so every `Adds`/`Replaces` Core boundary and its `#Repeatable`
+audit status stay visible and verified. Retried `#App.Job` methods
+(`retries > 0`) and `#Retry` scopes must guard every reached non-repeatable
+operation (including bare non-transactional `DB` writes, `State.Replace`,
+escaping child tasks, `Net`, `FS`, `Exec`, and mutating package effects) with
+`#Repeatable`, `#Repeatable(key: ...)`, or `app.enqueue`, unless a job opts
+into duplicate delivery with `#App.Job(at_least_once: true)` (E0780). Work
+proven inside a single-attempt atomic rollback scope (`db.transaction` for
+database operations, or `#Transact` for `Shared` memory) with no escaping
+non-transactional writes is automatically exempt because failed attempts roll
+back uncommitted writes without needing a redundant idempotency key. A package
+effect counts as irreversible in `#Transact` (E0746) when its `irreversible`
+returns `true`. A function that reaches a package effect, written in its row or
+only through a callee, takes that effect's declared access class.
 
 HTTP route handlers follow the method's semantics (RFC 9110). A `GET`, `HEAD`,
 or `OPTIONS` handler is safe: one that reaches an effect that `Replaces` kept

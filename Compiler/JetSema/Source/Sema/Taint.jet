@@ -1371,8 +1371,8 @@ sema_taint_type_of_expr: fn(type_table: Interner, type_delta: ^[InternerDelta], 
         }
         .StructLit -> {
             struct_lit_view: ast_expr_struct_lit(tables, expression)
-            type_name: struct_lit_view.type_name
-            return Val(ast_name_text(ast_names, type_name))
+            lit_type_name: struct_lit_view.type_name
+            return Val(ast_name_text(ast_names, lit_type_name))
         }
         // `Row{field: value}` parses as a typed literal headed by its type.
         .TypedLit -> {
@@ -1458,8 +1458,8 @@ sema_taint_field_tags: fn(type_table: Interner, type_delta: ^[InternerDelta], as
     if !state.catalog.has_tagged_field { return tags }
     owner: sema_taint_type_of_expr(type_table, ^type_delta, ast_names, tables, state, base)
     if owner == {
-        .Val(type_name) -> {
-            fact: sema_taint_find_field(state.catalog, state.frames[state.top].module_identity, type_name, field)
+        .Val(owner_type_name) -> {
+            fact: sema_taint_find_field(state.catalog, state.frames[state.top].module_identity, owner_type_name, field)
             if fact == {
                 .Val(row) -> { sema_taint_union(^tags, row.tags) }
                 .None -> {}
@@ -3563,7 +3563,7 @@ sema_taint_check_stmt: fn(type_delta: ^[InternerDelta], tables: ASTTables, graph
             sema_taint_check_expr(^type_delta, tables, graph, ^state, binding.init)
             ^tags: sema_taint_tags_of(graph.interner, ^type_delta, graph.interner.names, tables, ^state, binding.init)
             sema_taint_union(^tags, state.frames[state.top].under)
-            ^type_name: String?{None}
+            ^binding_type_name: String?{None}
             if binding.ty == {
                 .Val(ty) -> {
                     sema_taint_union(^tags, sema_taint_type_tags(graph.interner, type_delta, types_intern_syntax(graph.interner, ^type_delta, ty)))
@@ -3572,9 +3572,9 @@ sema_taint_check_stmt: fn(type_delta: ^[InternerDelta], tables: ASTTables, graph
                     sema_taint_validate_type_tags(type_delta, graph, ty_id, module_identity, ^state, binding.ty_span ?? ast_expr_span(tables, binding.init))
                     ty_id2: types_intern_syntax(graph.interner, ^type_delta, ty)
                     sema_taint_check_wide_type(graph.interner, type_delta, ^state, ty_id2, binding.ty_span ?? ast_expr_span(tables, binding.init))
-                    type_name = sema_taint_type_name(graph.interner, type_delta, types_intern_syntax(graph.interner, ^type_delta, ty))
+                    binding_type_name = sema_taint_type_name(graph.interner, type_delta, types_intern_syntax(graph.interner, ^type_delta, ty))
                 }
-                .None -> type_name = sema_taint_type_of_expr(graph.interner, ^type_delta, graph.interner.names, tables, state, binding.init)
+                .None -> binding_type_name = sema_taint_type_of_expr(graph.interner, ^type_delta, graph.interner.names, tables, state, binding.init)
             }
             if binding.pattern == {
                 .Val(pattern) -> {
@@ -3583,7 +3583,7 @@ sema_taint_check_stmt: fn(type_delta: ^[InternerDelta], tables: ASTTables, graph
                     }
                 }
                 .None -> {
-                    if binding.name != name_empty() { sema_taint_bind(^state, sema_graph_name_text(graph, binding.name), tags, type_name) }
+                    if binding.name != name_empty() { sema_taint_bind(^state, sema_graph_name_text(graph, binding.name), tags, binding_type_name) }
                 }
             }
         }

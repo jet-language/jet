@@ -700,7 +700,7 @@ sema_finalize_bodies: fn(type_delta: ^[InternerDelta], resolved: ^^SemaRegistrat
     resolved_graph.derive_checked = [U32:Bool]{}
     web_checks: sema_web_partition_active(resolved_graph)
     upfront: sema_core_demand_index(^resolved_graph, (resolved_graph.check_tests || resolved_graph.core_lowering_roots != None || resolved_graph.retained_core_demand) && (!resolved_graph.retain_programs || resolved_graph.retained_core_demand) && !resolved_graph.every_core_body && !web_checks)
-    checked_modules: [loop module_index in 0..<resolved_graph.modules.len() { module_index }]
+    checked_modules: [loop mod_idx in 0..<resolved_graph.modules.len() { mod_idx }]
     // The Core bodies this pass checks up front are read ahead on compiler
     // threads, as a demand wave's are (sema_core_demand_pass), unless a
     // per-function trace times each load at its turn.
@@ -817,9 +817,9 @@ sema_finalize_program: fn(type_delta: ^[InternerDelta], owned: ^^SemaRegistratio
     if type_delta.len() > 0 { ^_: type_delta.pop() }
     // The export and import rows read the projected declarations.
     if final_graph.retain_programs {
-        loop module_index in 0..<modules.len() {
-            modules[module_index].exports = final_graph.modules[module_index].exports.copy()
-            modules[module_index].imports = final_graph.modules[module_index].imports.copy()
+        loop mod_idx in 0..<modules.len() {
+            modules[mod_idx].exports = final_graph.modules[mod_idx].exports.copy()
+            modules[mod_idx].imports = final_graph.modules[mod_idx].imports.copy()
         }
     }
     // A case creation the mint reported (E0105) reports nothing more.
@@ -1138,12 +1138,12 @@ sema_finalize_program: fn(type_delta: ^[InternerDelta], owned: ^^SemaRegistratio
     // `authority.needs` (E2937).
     ui_index: sema_core_ui_index(final_graph, core_usage.modules)
     if ui_index.capabilities.len() > 0 {
-        loop module_index in 0..<modules.len() {
-            usage_index: sema_registration_module_index(final_graph, modules[module_index].module_identity) ?? skip
+        loop mod_idx in 0..<modules.len() {
+            usage_index: sema_registration_module_index(final_graph, modules[mod_idx].module_identity) ?? skip
             source_module: final_graph.modules[usage_index]
             policy: sema_comptime_policy_for_package(stage.package_policies, source_module.package_identity) ?? skip
             diagnostic_start: diagnostics.len()
-            sema_core_check_ui_capabilities_indexed(modules[module_index].call_facts, ui_index, core_usage.modules, source_module.module_identity, policy.authority_needs, ^diagnostics)
+            sema_core_check_ui_capabilities_indexed(modules[mod_idx].call_facts, ui_index, core_usage.modules, source_module.module_identity, policy.authority_needs, ^diagnostics)
             if diagnostics.len() == diagnostic_start { skip }
             sema_attach_diagnostic_source_locations(^diagnostics, diagnostic_start, source_module.source_segments)
             complete = false
@@ -1766,11 +1766,11 @@ sema_finalize_side_checks: fn(type_delta: ^[InternerDelta], graph: ^^SemaRegistr
             if module_row.functions.len() == 0 { skip }
             typestate_found.extend(sema_typestate_check_module(^type_delta, owned, table, module_row))
         }
-        loop module_index in 0..<owned.modules.len() {
-            context: sema_core_module_context(owned, owned.modules[module_index], modules[module_index].call_facts)
+        loop mod_idx in 0..<owned.modules.len() {
+            context: sema_core_module_context(owned, owned.modules[mod_idx], modules[mod_idx].call_facts)
             ^collected: sema_core_collected_empty()
-            sema_core_collect_item_range(owned.interner, ^type_delta, owned.interner.names, owned.modules[module_index].program.tables, owned.modules[module_index].program.items, 0, owned.modules[module_index].program.items.len(), context, ^collected)
-            cores.push(sema_core_module_usage_assemble(owned.interner, ^type_delta, owned.interner.names, owned.modules[module_index].program.tables, owned.modules[module_index], context, modules[module_index].exact_int_reachable, collected))
+            sema_core_collect_item_range(owned.interner, ^type_delta, owned.interner.names, owned.modules[mod_idx].program.tables, owned.modules[mod_idx].program.items, 0, owned.modules[mod_idx].program.items.len(), context, ^collected)
+            cores.push(sema_core_module_usage_assemble(owned.interner, ^type_delta, owned.interner.names, owned.modules[mod_idx].program.tables, owned.modules[mod_idx], context, modules[mod_idx].exact_int_reachable, collected))
         }
         return SemaFinalizeSideChecksResult{graph: owned.move(), incomplete: joined.incomplete, liveness: joined.liveness.move(), type_caps: type_caps.move()}
     }
@@ -1847,11 +1847,11 @@ sema_finalize_side_run: fn(type_delta: ^[InternerDelta], job: Int, graph: SemaRe
             part: job - SEMA_FINALIZE_SIDE_EFFECT_FIRST
             first: effect_bounds[part]
             last: effect_bounds[part + 1]
-            loop module_index in first..<last {
-                source_index: sema_registration_module_index(graph, modules[module_index].module_identity) ?? skip
-                input: sema_effect_module_input(^type_delta, graph, source_index, module_index, type_caps, library)
+            loop mod_idx in first..<last {
+                source_index: sema_registration_module_index(graph, modules[mod_idx].module_identity) ?? skip
+                input: sema_effect_module_input(^type_delta, graph, source_index, mod_idx, type_caps, library)
                 // Input positions count from the part's first input; the join shifts them.
-                sema_effect_prepare_module(graph.interner, ^type_delta, graph.interner.names, ^side.effect_prepared, modules[module_index].functions, modules[module_index].call_facts, input, side.effect_inputs.len(), graph.decls, graph.symbols)
+                sema_effect_prepare_module(graph.interner, ^type_delta, graph.interner.names, ^side.effect_prepared, modules[mod_idx].functions, modules[mod_idx].call_facts, input, side.effect_inputs.len(), graph.decls, graph.symbols)
                 side.effect_inputs.push(input)
             }
         }
@@ -1939,9 +1939,9 @@ sema_finalize_side_claimed: fn(graph: SemaRegistrationGraph, modules: [SemaGraph
         }
         position: rank - side_jobs
         if position < typestate_count {
-            module_index: inputs.typestate_order[position]
-            if modules[module_index].functions.len() == 0 { skip }
-            claimed.typestate.push(SemaFinalizeTypestate{module_index: module_index, found: sema_typestate_check_module(^type_delta, graph, inputs.table, modules[module_index])})
+            mod_idx: inputs.typestate_order[position]
+            if modules[mod_idx].functions.len() == 0 { skip }
+            claimed.typestate.push(SemaFinalizeTypestate{module_index: mod_idx, found: sema_typestate_check_module(^type_delta, graph, inputs.table, modules[mod_idx])})
             skip
         }
         job: position - typestate_count

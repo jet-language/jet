@@ -4,6 +4,13 @@ Analyzer: trait {
     analyze: fn(self, value: Int) -> Int,
 }
 
+BudgetStep: trait {
+    burn: fn(self, n: Int) -> Int,
+    grow: fn(self) -> Int,
+    extend: fn(self) -> Int,
+    ping: fn(self) -> Int,
+}
+
 explain: fn(error: plugin.PluginError) -> String {
     if error == {
         .Guest(fault) -> "Guest in {fault.export}: {fault.message}"
@@ -44,5 +51,35 @@ run: fn() {
     if wrong.analyze(1) == {
         .Ok(answer) -> { print("runtime wrong: returned {answer}") }
         .Err(error) -> print("runtime wrong: {explain(error)}")
+    }
+
+    // Policy limits (fuel refill, lifetime memory cap, lifetime table cap) hold
+    // identically to compile-time plugins.
+    budget_path: pick_path("budget")
+    capped: plugin.load<BudgetStep>(budget_path, policy, limits: plugin.Limits{fuel: 4000, memory_bytes: 196_608, table_elements: 4})
+    first_burn: capped.burn(3000) !! -1
+    second_burn: capped.burn(3000) !! -1
+    print("runtime fuel refill: {first_burn + second_burn}")
+    if capped.burn(10_000) == {
+        .Ok(value) -> { print("runtime fuel: returned {value}") }
+        .Err(error) -> print("runtime fuel: {explain(error)}")
+    }
+    print("runtime memory grows once: {capped.grow() !! -1}")
+    if capped.grow() == {
+        .Ok(value) -> { print("runtime memory: returned {value}") }
+        .Err(error) -> print("runtime memory: {explain(error)}")
+    }
+    if capped.extend() == {
+        .Ok(value) -> { print("runtime table: returned {value}") }
+        .Err(error) -> print("runtime table: {explain(error)}")
+    }
+    print("runtime ping after limits: {capped.ping() !! -1}")
+
+    // Missing FS.Read authority is refused at load as Denied.
+    no_read: Authority.from_rights([String]{})
+    denied: plugin.load<Analyzer>(good_path, no_read)
+    if denied.analyze(1) == {
+        .Ok(value) -> { print("runtime denied: returned {value}") }
+        .Err(error) -> print("runtime denied: {explain(error)}")
     }
 }

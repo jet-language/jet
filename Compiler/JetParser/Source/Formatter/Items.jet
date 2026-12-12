@@ -56,6 +56,7 @@ use {
         Span,
         StateDecl,
         StructDef,
+        StructFieldLoop,
         TestDef,
         TraitDef,
         TraitImplBlock,
@@ -145,6 +146,8 @@ JFMT_MEMBER_EFFECT_IMPL: 11
 JFMT_MEMBER_MARKER: 12
 
 JFMT_MEMBER_LAW: 13
+
+JFMT_MEMBER_FIELD_LOOP: 14
 
 JetFmtMember: struct {
     kind: Int,
@@ -2174,7 +2177,7 @@ jfmt_fmt_state_section: fn(f: ^JetFmt, state: StateDecl) {
 
 // Print one type-body member. `derives_decode` is the type-level `Decode`
 // fact a field's type spelling depends on.
-jfmt_fmt_type_body_member: fn(tables: ASTTables, own: ASTTables, f: ^JetFmt, member: JetFmtMember, body: JetFmtTypeBody, derives_decode: Bool) {
+jfmt_fmt_type_body_member: fn(tables: ASTTables, own: ASTTables, f: ^JetFmt, member: JetFmtMember, body: JetFmtTypeBody, field_loops: [StructFieldLoop], derives_decode: Bool) {
     if {
         member.kind == JFMT_MEMBER_STATE -> {
             state: body.state ?? return
@@ -2187,6 +2190,9 @@ jfmt_fmt_type_body_member: fn(tables: ASTTables, own: ASTTables, f: ^JetFmt, mem
             jfmt_fmt_field(tables, own, ^f, field, derives_decode && !skipped)
             jfmt_write(^f, ",")
             jfmt_emit_trailing(^f, jfmt_field_source_end(tables, own, field))
+        }
+        member.kind == JFMT_MEMBER_FIELD_LOOP -> {
+            jfmt_fmt_struct_field_loop(tables, own, ^f, field_loops[member.index], derives_decode)
         }
         member.kind == JFMT_MEMBER_CLI_BINDING -> {
             binding: body.cli_bindings[member.index]
@@ -2213,6 +2219,36 @@ jfmt_fmt_type_body_member: fn(tables: ASTTables, own: ASTTables, f: ^JetFmt, mem
             jfmt_fmt_effect_impl(tables, own, ^f, declared)
         }
     }
+}
+
+// `#loop var in source { fields... }` inside a template struct body.
+jfmt_fmt_struct_field_loop: fn(tables: ASTTables, own: ASTTables, f: ^JetFmt, field_loop: StructFieldLoop, derives_decode: Bool) {
+    jfmt_emit_leading(^f, field_loop.span.start)
+    jfmt_write(^f, "#loop ")
+    jfmt_write(^f, jfmt_name(f, field_loop.var))
+    jfmt_write(^f, " in ")
+    jfmt_fmt_expr(tables, own, ^f, field_loop.source, JFMT_PREC_OR_FALLBACK)
+    if field_loop.fields.len() == 0 {
+        jfmt_fmt_empty_type_body(^f, ast_over_expr_span(tables, own, field_loop.source).end, field_loop.span.end)
+        jfmt_emit_trailing(^f, field_loop.span.end)
+        return
+    }
+    jfmt_write(^f, " {{")
+    jfmt_newline(^f)
+    f.indent += 1
+    loop index in 0..<field_loop.fields.len() {
+        if index > 0 { jfmt_newline(^f) }
+        field: field_loop.fields[index]
+        jfmt_emit_leading_declaration(^f, field.name_span.start)
+        skipped: if marker_find(field.serde_markers, NAME_MARKER_CODABLE) == .Val(cm) { marker_unlabeled_word(tables, own, field.serde_markers[cm]) == Val(NAME_SKIP) || marker_unlabeled_word(tables, own, field.serde_markers[cm]) == Val(NAME_FLATTEN) } else { false }
+        jfmt_fmt_field(tables, own, ^f, field, derives_decode && !skipped)
+        jfmt_write(^f, ",")
+        jfmt_emit_trailing(^f, jfmt_field_source_end(tables, own, field))
+    }
+    jfmt_emit_leading(^f, field_loop.span.end)
+    f.indent -= 1
+    jfmt_end_template_block(^f)
+    jfmt_emit_trailing(^f, field_loop.span.end)
 }
 
 // `impl Marker { … }`: the settings stack on adjacent lines with the group,
@@ -2431,7 +2467,7 @@ jfmt_item_prints_inside_type: fn(items: [Item], index: Int) -> Bool {
 // Emit a source-ordered type-body member list. `preceded` says whether the
 // body already printed something this list must be separated from (an enum's
 // variant list).
-jfmt_fmt_type_body_members: fn(tables: ASTTables, own: ASTTables, f: ^JetFmt, members: [JetFmtMember], body: JetFmtTypeBody, derives_decode: Bool, preceded: Bool) {
+jfmt_fmt_type_body_members: fn(tables: ASTTables, own: ASTTables, f: ^JetFmt, members: [JetFmtMember], body: JetFmtTypeBody, field_loops: [StructFieldLoop], derives_decode: Bool, preceded: Bool) {
     loop position in 0..<members.len() {
         member: members[position]
         if position > 0 || preceded {
@@ -2439,7 +2475,7 @@ jfmt_fmt_type_body_members: fn(tables: ASTTables, own: ASTTables, f: ^JetFmt, me
             compact_pair: position > 0 && jfmt_member_is_compact(members[position - 1]) && jfmt_member_is_compact(member)
             if !compact_pair { jfmt_newline(^f) }
         }
-        jfmt_fmt_type_body_member(tables, own, ^f, member, body, derives_decode)
+        jfmt_fmt_type_body_member(tables, own, ^f, member, body, field_loops, derives_decode)
     }
 }
 
@@ -2459,6 +2495,9 @@ jfmt_fmt_struct: fn(tables: ASTTables, own: ASTTables, f: ^JetFmt, s: StructDef)
     }
     loop index in 0..<s.fields.len() {
         members.push(JetFmtMember{kind: JFMT_MEMBER_FIELD, index: index, start: s.fields[index].name_span.start})
+    }
+    loop index in 0..<s.field_loops.len() {
+        members.push(JetFmtMember{kind: JFMT_MEMBER_FIELD_LOOP, index: index, start: s.field_loops[index].span.start})
     }
     loop index in 0..<s.cli_bindings.len() {
         members.push(JetFmtMember{kind: JFMT_MEMBER_CLI_BINDING, index: index, start: s.cli_bindings[index].name_span.start})
@@ -2500,7 +2539,7 @@ jfmt_fmt_struct: fn(tables: ASTTables, own: ASTTables, f: ^JetFmt, s: StructDef)
     jfmt_newline(^f)
     f.indent += 1
     body: JetFmtTypeBody{state: s.state.copy(), fields: s.fields.copy(), cli_bindings: s.cli_bindings.copy(), trait_impls: s.trait_impls.copy(), methods: s.methods.copy(), marker: s.marker.copy(), marker_expand_span: s.marker_expand_span.copy(), effect_impl: s.effect_impl.copy(), markers: s.type_markers.copy()}
-    jfmt_fmt_type_body_members(tables, own, ^f, jfmt_sort_members(members), body, derives_decode, false)
+    jfmt_fmt_type_body_members(tables, own, ^f, jfmt_sort_members(members), body, s.field_loops, derives_decode, false)
     f.indent -= 1
     jfmt_end_block(^f)
 }
@@ -2641,7 +2680,7 @@ jfmt_fmt_enum: fn(tables: ASTTables, own: ASTTables, f: ^JetFmt, e: EnumDef) {
         }
     }
     body: JetFmtTypeBody{state: e.state.copy(), fields: [Field]{}, cli_bindings: [CLICommandBinding]{}, trait_impls: e.trait_impls.copy(), methods: e.methods.copy(), effect_impl: e.effect_impl.copy(), markers: e.type_markers.copy()}
-    jfmt_fmt_type_body_members(tables, own, ^f, jfmt_sort_members(members), body, derives_decode, e.variants.len() > 0 || e.fields.len() > 0)
+    jfmt_fmt_type_body_members(tables, own, ^f, jfmt_sort_members(members), body, [StructFieldLoop]{}, derives_decode, e.variants.len() > 0 || e.fields.len() > 0)
     f.indent -= 1
     jfmt_end_block(^f)
 }

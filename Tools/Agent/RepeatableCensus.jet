@@ -1,0 +1,1020 @@
+#!/usr/bin/env jet
+// Core mutating-boundary repeatability review census.
+//
+// Reads the canonical effect access classes and irreversibility facts directly
+// from Compiler/Prelude/Effects.jet and Core/Effects/Effects.jet, walks every
+// public Core source module listed in Compiler/Prelude/Core.rows, and reports
+// every exported function or method whose declared effect row mutates kept
+// state (EffectAccess.Adds or EffectAccess.Replaces) together with its
+// `#Repeatable` review status.
+//
+// Usage (from the repository root):
+//   jet Tools/Agent/RepeatableCensus.jet            print the Markdown census
+//   jet Tools/Agent/RepeatableCensus.jet --json     print the census as JSON
+//   jet Tools/Agent/RepeatableCensus.jet --check    verify vocabulary and audit rules
+use {
+    files: core.files
+    process: core.process
+}
+
+PRELUDE_EFFECTS_PATH: "Compiler/Prelude/Effects.jet"
+
+CORE_EFFECTS_PATH: "Core/Effects/Effects.jet"
+
+CORE_ROWS_PATH: "Compiler/Prelude/Core.rows"
+
+#Error
+RepeatableCensusError: struct {
+    message: String,
+    code: Int,
+}
+
+census_fail: fn(message: String) -> RepeatableCensusError {
+    RepeatableCensusError{message: "repeatable-census: {message}", code: 1}
+}
+
+EffectFact: struct {
+    name: String,
+    access: String,
+    irreversible: Bool,
+}
+
+CoreSourceEntry: struct {
+    module_name: String,
+    path: String,
+}
+
+RepeatableAttr: struct {
+    status: String,
+    reason: String,
+}
+
+MutatingBoundary: struct {
+    module_name: String,
+    path: String,
+    line: Int,
+    symbol: String,
+    effects: [String],
+    access: String,
+    irreversible: Bool,
+    status: String,
+    reason: String,
+    has_test_ref: Bool,
+}
+
+CensusFinding: struct {
+    path: String,
+    line: Int,
+    symbol: String,
+    message: String,
+}
+
+CensusReport: struct {
+    boundaries: [MutatingBoundary],
+    findings: [CensusFinding],
+    modules_scanned: Int,
+}
+
+byte_slice: fn(text: String, start: Int, end: Int) -> String {
+    String.from_bytes_lossy(text.bytes()[start..<end])
+}
+
+byte_len: fn(text: String) -> Int { text.bytes().len() }
+
+is_space_byte: fn(b: U8) -> Bool {
+    b == U8{32} || b == U8{9} || b == U8{13} || b == U8{10}
+}
+
+is_ident_start_byte: fn(b: U8) -> Bool {
+    (b >= U8{65} && b <= U8{90}) || (b >= U8{97} && b <= U8{122}) || b == U8{95}
+}
+
+is_ident_byte: fn(b: U8) -> Bool {
+    is_ident_start_byte(b) || (b >= U8{48} && b <= U8{57})
+}
+
+is_upper_byte: fn(b: U8) -> Bool { b >= U8{65} && b <= U8{90} }
+
+// Whether trimmed line `trimmed` begins with a Jet line comment (two `/` bytes).
+is_comment_line: fn(trimmed: String) -> Bool {
+    bytes: trimmed.bytes()
+    bytes.len() >= 2 && bytes[0] == U8{47} && bytes[1] == U8{47}
+}
+
+// Strips any trailing line comment outside double-quoted strings.
+strip_line_comment: fn(line: String) -> String {
+    bytes: line.bytes()
+    ^in_string: false
+    ^escaped: false
+    ^index: 0
+    loop index < bytes.len() {
+        b: bytes[index]
+        if in_string {
+            if {
+                escaped -> escaped = false
+                b == U8{92} -> escaped = true
+                b == U8{34} -> in_string = false
+                else -> {}
+            }
+            index += 1
+            skip
+        }
+        if b == U8{34} {
+            in_string = true
+            index += 1
+            skip
+        }
+        if b == U8{47} && index + 1 < bytes.len() && bytes[index + 1] == U8{47} {
+            return byte_slice(line, 0, index)
+        }
+        index += 1
+    }
+    line.copy()
+}
+
+// Counts net `{` minus `}` outside double-quoted strings and comments.
+brace_delta: fn(line: String) -> Int {
+    clean: strip_line_comment(line)
+    bytes: clean.bytes()
+    ^in_string: false
+    ^escaped: false
+    ^delta: 0
+    loop b in bytes {
+        if in_string {
+            if {
+                escaped -> escaped = false
+                b == U8{92} -> escaped = true
+                b == U8{34} -> in_string = false
+                else -> {}
+            }
+            skip
+        }
+        if b == U8{34} {
+            in_string = true
+            skip
+        }
+        if b == U8{123} { delta += 1 }
+        if b == U8{125} { delta -= 1 }
+    }
+    delta
+}
+
+access_rank: fn(access: String) -> Int {
+    if access == {
+        "Replaces" -> 2
+        "Adds" -> 1
+        else -> 0
+    }
+}
+
+stronger_access: fn(left: String, right: String) -> String {
+    if access_rank(right) > access_rank(left) { right.copy() } else { left.copy() }
+}
+
+// Extracts the first quoted string literal starting at or after `from` in `text`.
+extract_quoted: fn(text: String, from: Int) -> String? {
+    bytes: text.bytes()
+    ^start: from
+    loop start < bytes.len() && bytes[start] != U8{34} { start += 1 }
+    if start >= bytes.len() { return None }
+    ^end: start + 1
+    ^escaped: false
+    loop end < bytes.len() {
+        b: bytes[end]
+        if escaped {
+            escaped = false
+            end += 1
+            skip
+        }
+        if b == U8{92} {
+            escaped = true
+            end += 1
+            skip
+        }
+        if b == U8{34} {
+            return Val(byte_slice(text, start + 1, end))
+        }
+        end += 1
+    }
+    None
+}
+
+// Evaluates a simple `access: fn(self) -> EffectAccess { ... }` body for enum case `variant`.
+eval_access_body: fn(body: String, variant: String) -> String {
+    needle: "self == .{variant}"
+    if body.find(needle) == .Val(pos) {
+        tail: byte_slice(body, pos + byte_len(needle), byte_len(body))
+        reads_at: tail.find(".Reads")
+        adds_at: tail.find(".Adds")
+        replaces_at: tail.find(".Replaces")
+        ^best_pos: 1000000
+        ^best: "Reads"
+        if reads_at == .Val(p) && p < best_pos {
+            best_pos = p
+            best = "Reads"
+        }
+        if adds_at == .Val(p) && p < best_pos {
+            best_pos = p
+            best = "Adds"
+        }
+        if replaces_at == .Val(p) && p < best_pos {
+            best_pos = p
+            best = "Replaces"
+        }
+        if best_pos < 1000000 { return best }
+    }
+    if body.find("else") == .Val(else_pos) {
+        tail: byte_slice(body, else_pos, byte_len(body))
+        if tail.contains(".Replaces") { return "Replaces" }
+        if tail.contains(".Adds") { return "Adds" }
+        if tail.contains(".Reads") { return "Reads" }
+    }
+    if body.contains(".Replaces") { return "Replaces" }
+    if body.contains(".Adds") { return "Adds" }
+    "Reads"
+}
+
+// Evaluates a simple `irreversible: fn(self) -> Bool { ... }` body for enum case `variant`.
+eval_irreversible_body: fn(body: String, variant: String) -> Bool {
+    if body == "" { return false }
+    if body.contains("self == .{variant}") { return true }
+    if body.contains("self == .") { return false }
+    body.contains("true")
+}
+
+// Parses effect access and irreversibility facts from canonical effect source text.
+parse_effect_vocabulary: fn(source: String, path: String) -> [EffectFact] RepeatableCensusError! {
+    ^facts: [EffectFact]{}
+    ^current_name: ""
+    ^current_is_enum: false
+    ^current_depth: 0
+    ^in_impl_effect: false
+    ^impl_depth: 0
+    ^variants: [String]{}
+    ^access_body: ""
+    ^capturing_access: false
+    ^access_depth: 0
+    ^irrev_body: ""
+    ^has_members_only: false
+    ^has_parent: ""
+    ^depth: 0
+
+    loop raw_line in source.split("\n") {
+        trimmed: strip_line_comment(raw_line).trim().copy()
+        delta: brace_delta(raw_line)
+        if trimmed == "" {
+            depth += delta
+            skip
+        }
+
+        if current_name == "" && depth == 0 {
+            if trimmed.ends_with(": struct {{") || trimmed.ends_with(": enum {{") {
+                colon: trimmed.find(":") ?? -1
+                if colon > 0 {
+                    name: byte_slice(trimmed, 0, colon).trim().copy()
+                    if byte_len(name) > 0 && is_upper_byte(name.bytes()[0]) {
+                        current_name = name
+                        current_is_enum = trimmed.ends_with(": enum {{")
+                        current_depth = depth
+                        in_impl_effect = false
+                        impl_depth = 0
+                        variants = [String]{}
+                        access_body = ""
+                        capturing_access = false
+                        access_depth = 0
+                        irrev_body = ""
+                        has_members_only = false
+                        has_parent = ""
+                    }
+                }
+            }
+            depth += delta
+            skip
+        }
+
+        next_depth: depth + delta
+        if current_name != "" {
+            if current_is_enum && depth == current_depth + 1 && !in_impl_effect {
+                if trimmed.ends_with(",") && !trimmed.contains(":") && !trimmed.contains("(") && !trimmed.contains(" ") {
+                    variant: byte_slice(trimmed, 0, byte_len(trimmed) - 1).trim().copy()
+                    if byte_len(variant) > 0 && is_upper_byte(variant.bytes()[0]) {
+                        variants.push(variant)
+                    }
+                }
+            }
+            if {
+                trimmed.starts_with("impl Effect {{") -> {
+                    in_impl_effect = true
+                    impl_depth = depth
+                }
+                in_impl_effect -> {
+                    if trimmed.starts_with("members:") { has_members_only = true }
+                    if trimmed.starts_with("parent:") {
+                        tail: byte_slice(trimmed, 7, byte_len(trimmed)).trim().copy()
+                        has_parent = if tail.ends_with(",") { byte_slice(tail, 0, byte_len(tail) - 1).trim().copy() } else { tail }
+                    }
+                    if trimmed.starts_with("irreversible:") {
+                        irrev_body = trimmed.copy()
+                    }
+                    if {
+                        trimmed.starts_with("access:") -> {
+                            access_body = trimmed.copy()
+                            if next_depth > depth {
+                                capturing_access = true
+                                access_depth = depth
+                            }
+                        }
+                        capturing_access -> {
+                            access_body = "{access_body} {trimmed}"
+                            if next_depth <= access_depth { capturing_access = false }
+                        }
+                        else -> {}
+                    }
+                    if next_depth <= impl_depth { in_impl_effect = false }
+                }
+                else -> {}
+            }
+
+            if next_depth <= current_depth {
+                if !has_members_only {
+                    if {
+                        current_is_enum && variants.len() > 0 -> {
+                            ^root_access: "Reads"
+                            ^root_irrev: false
+                            ^leaf_facts: [EffectFact]{}
+                            loop variant in variants {
+                                v_access: eval_access_body(access_body, variant)
+                                v_irrev: eval_irreversible_body(irrev_body, variant)
+                                root_access = stronger_access(root_access, v_access)
+                                if v_irrev { root_irrev = true }
+                                leaf_facts.push(EffectFact{
+                                    name: "{current_name}.{variant}",
+                                    access: v_access,
+                                    irreversible: v_irrev,
+                                })
+                            }
+                            if {
+                                has_parent != "" && current_name == "FSInclude" -> {
+                                    // FSInclude is a child case mounted under FS.Read.
+                                    loop leaf in leaf_facts {
+                                        facts.push(EffectFact{
+                                            name: "{has_parent}.{byte_slice(leaf.name, byte_len(current_name) + 1, byte_len(leaf.name))}",
+                                            access: leaf.access.copy(),
+                                            irreversible: leaf.irreversible,
+                                        })
+                                    }
+                                }
+                                else -> {
+                                    facts.push(EffectFact{
+                                        name: current_name.copy(),
+                                        access: root_access,
+                                        irreversible: root_irrev,
+                                    })
+                                    loop leaf in leaf_facts { facts.push(leaf) }
+                                }
+                            }
+                        }
+                        else -> {
+                            s_access: eval_access_body(access_body, "")
+                            s_irrev: eval_irreversible_body(irrev_body, "")
+                            facts.push(EffectFact{
+                                name: current_name.copy(),
+                                access: s_access,
+                                irreversible: s_irrev,
+                            })
+                        }
+                    }
+                }
+                current_name = ""
+            }
+        }
+        depth = next_depth
+    }
+
+    if facts.len() == 0 {
+        return Err(census_fail("{path} declared no effect vocabulary entries"))
+    }
+    Ok(facts)
+}
+
+load_vocabulary: fn() -[FS.Read]> [EffectFact] RepeatableCensusError! {
+    prelude_text: files.read(PRELUDE_EFFECTS_PATH) !! return Err(census_fail("cannot read {PRELUDE_EFFECTS_PATH}: {err:Debug}"))
+    core_text: files.read(CORE_EFFECTS_PATH) !! return Err(census_fail("cannot read {CORE_EFFECTS_PATH}: {err:Debug}"))
+    ^facts: parse_effect_vocabulary(prelude_text, PRELUDE_EFFECTS_PATH)!
+    core_facts: parse_effect_vocabulary(core_text, CORE_EFFECTS_PATH)!
+    loop fact in core_facts { facts.push(fact) }
+    Ok(facts)
+}
+
+lookup_effect_fact: fn(vocab: [EffectFact], raw_token: String) -> EffectFact? {
+    ^token: raw_token.trim().copy()
+    if token == "" || token.starts_with("!") { return None }
+    if token.find("(") == .Val(paren) {
+        token = byte_slice(token, 0, paren).trim().copy()
+    }
+    loop fact in vocab {
+        if fact.name == token { return Val(fact.copy()) }
+    }
+    if token.find(".") == .Val(dot) {
+        root: byte_slice(token, 0, dot)
+        loop fact in vocab {
+            if fact.name == root { return Val(fact.copy()) }
+        }
+    }
+    None
+}
+
+// Reads every public Core source module entry from Compiler/Prelude/Core.rows.
+parse_core_source_modules: fn(rows_text: String) -> [CoreSourceEntry] {
+    ^entries: [CoreSourceEntry]{}
+    prefix: "source_module "
+    path_marker: " path "
+    loop raw_line in rows_text.split("\n") {
+        if !raw_line.starts_with(prefix) { skip }
+        rest: byte_slice(raw_line, byte_len(prefix), byte_len(raw_line))
+        marker_at: rest.find(path_marker) ?? skip
+        module_name: byte_slice(rest, 0, marker_at).trim().copy()
+        if module_name.starts_with("__") { skip }
+        after_path: byte_slice(rest, marker_at + byte_len(path_marker), byte_len(rest))
+        space_at: after_path.find(" ") ?? byte_len(after_path)
+        file_path: byte_slice(after_path, 0, space_at).trim().copy()
+        if !file_path.starts_with("Core/") || !file_path.ends_with(".jet") { skip }
+        ^seen: false
+        loop existing in entries {
+            if existing.path == file_path {
+                seen = true
+                break
+            }
+        }
+        if !seen {
+            entries.push(CoreSourceEntry{module_name: module_name, path: file_path})
+        }
+    }
+    entries
+}
+
+// Parses a `#Repeatable` marker on a line (standalone or leading a declaration).
+parse_repeatable_marker: fn(trimmed: String) -> RepeatableAttr? {
+    pos: trimmed.find("#Repeatable") ?? return None
+    after_start: pos + byte_len("#Repeatable")
+    if after_start < byte_len(trimmed) {
+        next_b: trimmed.bytes()[after_start]
+        if is_ident_byte(next_b) { return None }
+    }
+    rest: byte_slice(trimmed, after_start, byte_len(trimmed)).trim().copy()
+    if !rest.starts_with("(") {
+        return Val(RepeatableAttr{status: "checked", reason: ""})
+    }
+    close_pos: rest.find(")") ?? byte_len(rest)
+    inside: byte_slice(rest, 1, close_pos).trim().copy()
+    if inside.starts_with("key:") || inside.contains("key:") {
+        return Val(RepeatableAttr{status: "keyed", reason: inside})
+    }
+    if extract_quoted(inside, 0) == .Val(reason) {
+        return Val(RepeatableAttr{status: "audited", reason: reason})
+    }
+    Val(RepeatableAttr{status: "audited", reason: ""})
+}
+
+// Strips leading `#Marker(...)` / `#[...]` annotations from a declaration line.
+strip_leading_markers: fn(trimmed: String) -> String {
+    ^rest: trimmed.trim().copy()
+    loop rest.starts_with("#") {
+        bytes: rest.bytes()
+        ^index: 1
+        if {
+            index < bytes.len() && bytes[index] == U8{91} -> {
+                ^bracket_depth: 1
+                index += 1
+                loop index < bytes.len() && bracket_depth > 0 {
+                    if bytes[index] == U8{91} { bracket_depth += 1 }
+                    if bytes[index] == U8{93} { bracket_depth -= 1 }
+                    index += 1
+                }
+            }
+            else -> {
+                loop index < bytes.len() && (is_ident_byte(bytes[index]) || bytes[index] == U8{46}) {
+                    index += 1
+                }
+                if index < bytes.len() && bytes[index] == U8{40} {
+                    ^paren_depth: 1
+                    ^in_str: false
+                    ^esc: false
+                    index += 1
+                    loop index < bytes.len() && paren_depth > 0 {
+                        b: bytes[index]
+                        if {
+                            in_str -> {
+                                if {
+                                    esc -> esc = false
+                                    b == U8{92} -> esc = true
+                                    b == U8{34} -> in_str = false
+                                    else -> {}
+                                }
+                            }
+                            b == U8{34} -> in_str = true
+                            b == U8{40} -> paren_depth += 1
+                            b == U8{41} -> paren_depth -= 1
+                            else -> {}
+                        }
+                        index += 1
+                    }
+                }
+            }
+        }
+        rest = byte_slice(rest, index, byte_len(rest)).trim().copy()
+    }
+    rest
+}
+
+// Extracts `name` from a public function/method declaration header `name: fn...`.
+parse_public_fn_name: fn(trimmed: String) -> String? {
+    head: strip_leading_markers(trimmed)
+    if head.starts_with("priv ") || head.starts_with("extern ") || head.starts_with("impl ") || head.starts_with("use ") {
+        return None
+    }
+    colon: head.find(":") ?? return None
+    name: byte_slice(head, 0, colon).trim().copy()
+    if byte_len(name) == 0 || name.starts_with("__") { return None }
+    bytes: name.bytes()
+    if !is_ident_start_byte(bytes[0]) { return None }
+    loop b in bytes {
+        if !is_ident_byte(b) { return None }
+    }
+    rhs: byte_slice(head, colon + 1, byte_len(head)).trim().copy()
+    if rhs.starts_with("fn(") || rhs.starts_with("fn<") {
+        return Val(name)
+    }
+    None
+}
+
+// Extracts the effect list from `-[...]>`, skipping `-[...]` inside parameter types.
+extract_effect_row: fn(sig: String) -> [String]? {
+    // Find the closing `)` of the function's parameter list after `fn`.
+    fn_at: sig.find(": fn") ?? return None
+    bytes: sig.bytes()
+    ^index: fn_at + 4
+    // Skip optional generic parameter list `<...>`.
+    if index < bytes.len() && bytes[index] == U8{60} {
+        ^angle: 1
+        index += 1
+        loop index < bytes.len() && angle > 0 {
+            if bytes[index] == U8{60} { angle += 1 }
+            if bytes[index] == U8{62} { angle -= 1 }
+            index += 1
+        }
+    }
+    if index >= bytes.len() || bytes[index] != U8{40} { return None }
+    ^paren: 1
+    index += 1
+    loop index < bytes.len() && paren > 0 {
+        if bytes[index] == U8{40} { paren += 1 }
+        if bytes[index] == U8{41} { paren -= 1 }
+        index += 1
+    }
+    after_params: byte_slice(sig, index, byte_len(sig)).trim().copy()
+    if !after_params.starts_with("-[") { return None }
+    close: after_params.find("]>") ?? return None
+    inner: byte_slice(after_params, 2, close).trim().copy()
+    ^out: [String]{}
+    if inner == "" { return Val(out) }
+    // Split by top-level commas (respecting parentheses in scoped effects).
+    inner_bytes: inner.bytes()
+    ^start: 0
+    ^p_depth: 0
+    ^i: 0
+    loop i < inner_bytes.len() {
+        b: inner_bytes[i]
+        if b == U8{40} { p_depth += 1 }
+        if b == U8{41} { p_depth -= 1 }
+        if b == U8{44} && p_depth == 0 {
+            part: byte_slice(inner, start, i).trim().copy()
+            if part != "" { out.push(part) }
+            start = i + 1
+        }
+        i += 1
+    }
+    last: byte_slice(inner, start, inner_bytes.len()).trim().copy()
+    if last != "" { out.push(last) }
+    Val(out)
+}
+
+// Extracts an enclosing type name from `Name: struct {`, `Name: enum {`, or `Name: trait {`.
+parse_public_type_name: fn(trimmed: String) -> String? {
+    head: strip_leading_markers(trimmed)
+    if head.starts_with("priv ") { return None }
+    if !head.ends_with(": struct {{") && !head.ends_with(": enum {{") && !head.ends_with(": trait {{") {
+        return None
+    }
+    colon: head.find(":") ?? return None
+    name: byte_slice(head, 0, colon).trim().copy()
+    if byte_len(name) == 0 || name.starts_with("__") || !is_upper_byte(name.bytes()[0]) {
+        return None
+    }
+    Val(name)
+}
+
+// Whether `source` contains a `#Test` or doc-example call mentioning `fn_name`.
+source_has_test_reference: fn(source: String, fn_name: String) -> Bool {
+    call_pattern: "{fn_name}("
+    ^in_test: false
+    ^test_depth: 0
+    ^depth: 0
+    loop raw_line in source.split("\n") {
+        trimmed: raw_line.trim().copy()
+        if is_comment_line(trimmed) {
+            // Doc-comment examples (`///`) exercise Core boundaries under `jet test`.
+            if trimmed.contains(call_pattern) { return true }
+            skip
+        }
+        if trimmed.starts_with("#Test(") {
+            in_test = true
+            test_depth = depth
+        }
+        if in_test && trimmed.contains(call_pattern) { return true }
+        depth += brace_delta(raw_line)
+        if in_test && depth <= test_depth { in_test = false }
+    }
+    false
+}
+
+// Scans one Core source file for public mutating boundaries and `#Repeatable` audit status.
+scan_core_source: fn(module_name: String, path: String, source: String, vocab: [EffectFact], boundaries: ^[MutatingBoundary], findings: ^[CensusFinding]) {
+    ^depth: 0
+    ^type_name: ""
+    ^type_depth: -1
+    ^in_priv_type: false
+    ^priv_type_depth: -1
+    ^in_test: false
+    ^test_depth: -1
+    ^in_impl: false
+    ^impl_depth: -1
+    ^pending_repeat: RepeatableAttr?{None}
+    ^line_num: 0
+
+    loop raw_line in source.split("\n") {
+        line_num += 1
+        trimmed_raw: raw_line.trim().copy()
+        if trimmed_raw == "" || is_comment_line(trimmed_raw) { skip }
+
+        clean: strip_line_comment(raw_line).trim().copy()
+        delta: brace_delta(raw_line)
+        next_depth: depth + delta
+
+        if depth == 0 && clean.starts_with("#Test(") {
+            in_test = true
+            test_depth = depth
+            pending_repeat = None
+            depth = next_depth
+            if depth <= test_depth { in_test = false }
+            skip
+        }
+        if in_test {
+            depth = next_depth
+            if depth <= test_depth { in_test = false }
+            skip
+        }
+
+        if depth == 0 && (clean.starts_with("priv ") && (clean.ends_with(": struct {{") || clean.ends_with(": enum {{") || clean.ends_with(": trait {{"))) {
+            in_priv_type = true
+            priv_type_depth = depth
+            pending_repeat = None
+            depth = next_depth
+            if depth <= priv_type_depth { in_priv_type = false }
+            skip
+        }
+        if in_priv_type {
+            depth = next_depth
+            if depth <= priv_type_depth { in_priv_type = false }
+            skip
+        }
+
+        if depth == 0 {
+            if parse_public_type_name(clean) == .Val(opened) {
+                type_name = opened
+                type_depth = depth
+                pending_repeat = None
+                depth = next_depth
+                if depth <= type_depth {
+                    type_name = ""
+                    type_depth = -1
+                }
+                skip
+            }
+        }
+
+        if type_name != "" && depth == type_depth + 1 && clean.starts_with("impl ") && clean.ends_with("{{") {
+            in_impl = true
+            impl_depth = depth
+            pending_repeat = None
+            depth = next_depth
+            if depth <= impl_depth { in_impl = false }
+            skip
+        }
+
+        // Only top-level functions (depth == 0) or direct/impl methods of a public type.
+        at_decl_depth: depth == 0 || (type_name != "" && (depth == type_depth + 1 || (in_impl && depth == impl_depth + 1)))
+
+        if at_decl_depth {
+            inline_repeat: parse_repeatable_marker(clean)
+            fn_name_opt: parse_public_fn_name(clean)
+            if inline_repeat == .Val(attr) && fn_name_opt == None {
+                pending_repeat = Val(attr)
+                depth = next_depth
+                skip
+            }
+            if {
+                fn_name_opt == .Val(fn_name) -> {
+                    repeat_attr: if inline_repeat == .Val(a) { Val(a) } else { pending_repeat.copy() }
+                    pending_repeat = None
+                    symbol: if type_name != "" { "{type_name}.{fn_name}" } else { fn_name.copy() }
+
+                    ^strongest: "Reads"
+                    ^any_irrev: false
+                    ^mutating_effects: [String]{}
+                    if extract_effect_row(clean) == .Val(row_effects) {
+                        loop eff in row_effects {
+                            if lookup_effect_fact(vocab, eff) == .Val(fact) {
+                                strongest = stronger_access(strongest, fact.access)
+                                if fact.irreversible { any_irrev = true }
+                                if fact.access != "Reads" {
+                                    mutating_effects.push(eff.copy())
+                                }
+                            }
+                        }
+                    }
+
+                    if {
+                        strongest != "Reads" -> {
+                            status: if repeat_attr == .Val(a) { a.status.copy() } else { "non-repeatable" }
+                            reason: if repeat_attr == .Val(a) { a.reason.copy() } else { "" }
+                            has_test: if status == "audited" { source_has_test_reference(source, fn_name) } else { false }
+                            if status == "audited" {
+                                if byte_len(reason.trim().copy()) < 10 {
+                                    findings.push(CensusFinding{
+                                        path: path.copy(),
+                                        line: line_num,
+                                        symbol: symbol.copy(),
+                                        message: "`#Repeatable(\"...\")` on `{module_name}.{symbol}` needs a concrete audit reason explaining why repeated calls leave kept state unchanged",
+                                    })
+                                }
+                                if !has_test {
+                                    findings.push(CensusFinding{
+                                        path: path.copy(),
+                                        line: line_num,
+                                        symbol: symbol.copy(),
+                                        message: "audited `#Repeatable` boundary `{module_name}.{symbol}` has no test or doc-example reference in `{path}`",
+                                    })
+                                }
+                            }
+                            boundaries.push(MutatingBoundary{
+                                module_name: module_name.copy(),
+                                path: path.copy(),
+                                line: line_num,
+                                symbol: symbol,
+                                effects: mutating_effects,
+                                access: strongest,
+                                irreversible: any_irrev,
+                                status: status,
+                                reason: reason,
+                                has_test_ref: has_test,
+                            })
+                        }
+                        repeat_attr == .Val(a) && a.status == "audited" -> {
+                            findings.push(CensusFinding{
+                                path: path.copy(),
+                                line: line_num,
+                                symbol: symbol.copy(),
+                                message: "read-only `{module_name}.{symbol}` carries redundant `#Repeatable(\"reason\")`; read-only operations are automatically repeatable",
+                            })
+                        }
+                        else -> {}
+                    }
+                }
+                !clean.starts_with("#") -> {
+                    pending_repeat = None
+                }
+                else -> {}
+            }
+        }
+
+        depth = next_depth
+        if in_impl && depth <= impl_depth {
+            in_impl = false
+            impl_depth = -1
+        }
+        if type_name != "" && depth <= type_depth {
+            type_name = ""
+            type_depth = -1
+        }
+    }
+}
+
+build_census: fn() -[FS.Read]> CensusReport RepeatableCensusError! {
+    vocab: load_vocabulary()!
+    rows_text: files.read(CORE_ROWS_PATH) !! return Err(census_fail("cannot read {CORE_ROWS_PATH}: {err:Debug}"))
+    entries: parse_core_source_modules(rows_text)
+    if entries.len() == 0 {
+        return Err(census_fail("{CORE_ROWS_PATH} listed no Core source modules"))
+    }
+    ^boundaries: [MutatingBoundary]{}
+    ^findings: [CensusFinding]{}
+    ^scanned: 0
+    loop entry in entries {
+        source: files.read(entry.path) !! return Err(census_fail("cannot read {entry.path}: {err:Debug}"))
+        scan_core_source(entry.module_name, entry.path, source, vocab, ^boundaries, ^findings)
+        scanned += 1
+    }
+    Ok(CensusReport{
+        boundaries: boundaries,
+        findings: findings,
+        modules_scanned: scanned,
+    })
+}
+
+json_escape: fn(text: String) -> String {
+    ^out: ""
+    loop ch in text.chars() {
+        if {
+            ch == '"' -> out = "{out}\\\""
+            ch == '\\' -> out = "{out}\\\\"
+            ch == '\n' -> out = "{out}\\n"
+            ch == '\t' -> out = "{out}\\t"
+            else -> out = "{out}{ch}"
+        }
+    }
+    out
+}
+
+render_markdown: fn(report: CensusReport) -> String {
+    ^adds_count: 0
+    ^replaces_count: 0
+    ^irrev_count: 0
+    ^audited_count: 0
+    ^checked_count: 0
+    ^keyed_count: 0
+    ^non_rep_count: 0
+    loop row in report.boundaries {
+        if row.access == "Adds" { adds_count += 1 } else { replaces_count += 1 }
+        if row.irreversible { irrev_count += 1 }
+        if row.status == {
+            "audited" -> audited_count += 1
+            "checked" -> checked_count += 1
+            "keyed" -> keyed_count += 1
+            else -> non_rep_count += 1
+        }
+    }
+    ^lines: [String]{
+        "# Core mutating-boundary repeatability census",
+        "",
+        "Scanned {report.modules_scanned} public Core source modules against `{PRELUDE_EFFECTS_PATH}` and `{CORE_EFFECTS_PATH}`.",
+        "",
+        "- Total mutating boundaries: {report.boundaries.len()} (`Adds`: {adds_count}, `Replaces`: {replaces_count}, irreversible: {irrev_count})",
+        "- Review status: `audited`: {audited_count}, `checked`: {checked_count}, `keyed`: {keyed_count}, `non-repeatable`: {non_rep_count}",
+        "",
+        "| Module | Symbol | Location | Effects | Access | Irreversible | Review status | Audit reason |",
+        "| --- | --- | --- | --- | --- | --- | --- | --- |",
+    }
+    loop row in report.boundaries {
+        effects_text: row.effects.join(", ")
+        irrev_text: if row.irreversible { "yes" } else { "no" }
+        reason_text: if row.reason == "" { "-" } else { row.reason.replace("|", "\\|") }
+        lines.push("| `{row.module_name}` | `{row.symbol}` | `{row.path}:{row.line}` | `{effects_text}` | `{row.access}` | {irrev_text} | `{row.status}` | {reason_text} |")
+    }
+    "{lines.join("\n")}\n"
+}
+
+render_json: fn(report: CensusReport) -> String {
+    ^items: [String]{}
+    loop row in report.boundaries {
+        ^eff_json: [String]{}
+        loop eff in row.effects { eff_json.push("\"{json_escape(eff)}\"") }
+        irrev_text: if row.irreversible { "true" } else { "false" }
+        test_text: if row.has_test_ref { "true" } else { "false" }
+        items.push("    {{\"module\":\"{json_escape(row.module_name)}\",\"symbol\":\"{json_escape(row.symbol)}\",\"path\":\"{json_escape(row.path)}\",\"line\":{row.line},\"effects\":[{eff_json.join(",")}],\"access\":\"{row.access}\",\"irreversible\":{irrev_text},\"status\":\"{row.status}\",\"reason\":\"{json_escape(row.reason)}\",\"has_test_ref\":{test_text}}}")
+    }
+    "{{\n  \"modules_scanned\": {report.modules_scanned},\n  \"total_mutating\": {report.boundaries.len()},\n  \"findings\": {report.findings.len()},\n  \"boundaries\": [\n{items.join(",\n")}\n  ]\n}}\n"
+}
+
+census_main: fn(args: [String]) -[FS.Read]> String RepeatableCensusError! {
+    mode: if args.len() == 0 { "--table" } else { args[0].copy() }
+    if args.len() > 1 || (mode != "--table" && mode != "--json" && mode != "--check") {
+        return Err(census_fail("usage: jet Tools/Agent/RepeatableCensus.jet [--check|--json]"))
+    }
+    report: build_census()!
+    if mode == "--json" { return Ok(render_json(report)) }
+    if mode == "--table" { return Ok(render_markdown(report)) }
+    if report.findings.len() > 0 {
+        ^details: [String]{}
+        loop f in report.findings {
+            details.push("  {f.path}:{f.line} ({f.symbol}): {f.message}")
+        }
+        return Err(census_fail("found {report.findings.len()} audit problem(s):\n{details.join("\n")}"))
+    }
+    ^audited: 0
+    ^non_rep: 0
+    loop row in report.boundaries {
+        if row.status == "audited" { audited += 1 }
+        if row.status == "non-repeatable" { non_rep += 1 }
+    }
+    if audited == 0 {
+        return Err(census_fail("expected audited `#Repeatable` Core primitives, found 0"))
+    }
+    Ok("repeatable-census: OK ({report.modules_scanned} Core modules, {report.boundaries.len()} mutating boundaries, {audited} audited #Repeatable, {non_rep} non-repeatable)\n")
+}
+
+run: fn() -[Exec.Args, Exec.Exit, FS.Read, IO]> {
+    print(census_main(process.args()) !! process.fail(err.code, err.message))
+}
+
+#Test("effect vocabulary parser reads access and irreversibility from canonical effect sources") {
+    vocab: load_vocabulary() !! panic("load_vocabulary: {err.message}")
+    fs_read: lookup_effect_fact(vocab, "FS.Read") ?? panic("missing FS.Read")
+    assert_eq(fs_read.access, "Reads")
+    assert(!fs_read.irreversible)
+
+    fs_add: lookup_effect_fact(vocab, "FS.Add") ?? panic("missing FS.Add")
+    assert_eq(fs_add.access, "Adds")
+    assert(fs_add.irreversible)
+
+    fs_replace: lookup_effect_fact(vocab, "FS.Replace") ?? panic("missing FS.Replace")
+    assert_eq(fs_replace.access, "Replaces")
+    assert(fs_replace.irreversible)
+
+    db_read: lookup_effect_fact(vocab, "DB.Read") ?? panic("missing DB.Read")
+    assert_eq(db_read.access, "Reads")
+    assert(!db_read.irreversible)
+
+    db_add: lookup_effect_fact(vocab, "DB.Add") ?? panic("missing DB.Add")
+    assert_eq(db_add.access, "Adds")
+    assert(!db_add.irreversible)
+
+    db_replace: lookup_effect_fact(vocab, "DB.Replace") ?? panic("missing DB.Replace")
+    assert_eq(db_replace.access, "Replaces")
+    assert(!db_replace.irreversible)
+
+    db_schema: lookup_effect_fact(vocab, "DB.Schema") ?? panic("missing DB.Schema")
+    assert_eq(db_schema.access, "Replaces")
+    assert(!db_schema.irreversible)
+
+    net_read: lookup_effect_fact(vocab, "Net.Read") ?? panic("missing Net.Read")
+    assert_eq(net_read.access, "Reads")
+    assert(!net_read.irreversible)
+
+    net_add: lookup_effect_fact(vocab, "Net.Add") ?? panic("missing Net.Add")
+    assert_eq(net_add.access, "Adds")
+    assert(net_add.irreversible)
+
+    env_replace: lookup_effect_fact(vocab, "Env.Replace") ?? panic("missing Env.Replace")
+    assert_eq(env_replace.access, "Replaces")
+
+    state_replace: lookup_effect_fact(vocab, "State.Replace") ?? panic("missing State.Replace")
+    assert_eq(state_replace.access, "Replaces")
+
+    exec_exit: lookup_effect_fact(vocab, "Exec.Exit") ?? panic("missing Exec.Exit")
+    assert_eq(exec_exit.access, "Replaces")
+    assert(exec_exit.irreversible)
+}
+
+#Test("scanner classifies audited, keyed, checked, and non-repeatable boundaries and flags bad audits") {
+    vocab: load_vocabulary() !! panic("load_vocabulary: {err.message}")
+    good_src: "read_only: fn(p: String) -[FS.Read]> String {{ p }}\n#Repeatable(\"overwrites the whole file so repeating leaves the file identical\")\nwrite_all: fn(p: String) -[FS.Replace]> {{ }}\nappend_one: fn(p: String) -[FS.Add]> {{ }}\npriv hidden_write: fn(p: String) -[FS.Replace]> {{ }}\n#Test(\"covers write_all\") {{\n    write_all(\"a\")\n}}\n"
+    ^boundaries: [MutatingBoundary]{}
+    ^findings: [CensusFinding]{}
+    scan_core_source("core.sample", "Core/Sample/Sample.jet", good_src, vocab, ^boundaries, ^findings)
+    assert_eq(findings.len(), 0)
+    assert_eq(boundaries.len(), 2)
+    assert_eq(boundaries[0].symbol, "write_all")
+    assert_eq(boundaries[0].status, "audited")
+    assert_eq(boundaries[0].access, "Replaces")
+    assert(boundaries[0].irreversible)
+    assert(boundaries[0].has_test_ref)
+    assert_eq(boundaries[1].symbol, "append_one")
+    assert_eq(boundaries[1].status, "non-repeatable")
+    assert_eq(boundaries[1].access, "Adds")
+
+    bad_src: "#Repeatable(\"\")\nblank_reason: fn(p: String) -[FS.Replace]> {{ }}\n#Repeatable(\"redundant audit on read-only operation\")\nread_marked: fn(p: String) -[FS.Read]> {{ }}\n"
+    ^bad_boundaries: [MutatingBoundary]{}
+    ^bad_findings: [CensusFinding]{}
+    scan_core_source("core.bad", "Core/Bad/Bad.jet", bad_src, vocab, ^bad_boundaries, ^bad_findings)
+    assert(bad_findings.len() >= 2, "expected blank-reason and redundant-read findings, got {bad_findings.len()}")
+}
+
+#Test("live Core mutating-boundary census passes and accounts for audited primitives") {
+    summary: census_main([String]{"--check"}) !! panic("census_main --check failed: {err.message}")
+    assert(summary.starts_with("repeatable-census: OK"))
+    report: build_census() !! panic("build_census failed: {err.message}")
+    assert(report.modules_scanned > 20, "expected >20 Core source modules, got {report.modules_scanned}")
+    assert(report.boundaries.len() > 20, "expected >20 mutating Core boundaries, got {report.boundaries.len()}")
+    ^saw_sys_set: false
+    ^saw_files_write: false
+    ^saw_files_append: false
+    loop row in report.boundaries {
+        if row.module_name == "core.sys" && row.symbol == "set" && row.status == "audited" { saw_sys_set = true }
+        if row.module_name == "core.files" && row.symbol == "write" && row.status == "audited" { saw_files_write = true }
+        if row.module_name == "core.files" && row.symbol == "append_all" && row.status == "non-repeatable" { saw_files_append = true }
+    }
+    assert(saw_sys_set, "expected core.sys.set as audited #Repeatable")
+    assert(saw_files_write, "expected core.files.write as audited #Repeatable")
+    assert(saw_files_append, "expected core.files.append_all as non-repeatable")
+}

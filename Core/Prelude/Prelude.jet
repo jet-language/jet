@@ -255,9 +255,9 @@ DebugItem: struct {
 }
 
 priv KeyPathOps: struct<T, V> {
-    reader: fn(T) -> V,
-    writer: fn(^T, ^^V),
-    modifier: fn(^T, ^^fn(^V)),
+    reader: fn(T) -[Mem, Time.Wait]> V,
+    writer: fn(^T, ^^V) -[Mem, Time.Wait]>,
+    modifier: fn(^T, ^^fn(^V) -[Mem, Time.Wait]>) -[Mem, Time.Wait]>,
 }
 
 // A typed, compiler-checked path to a stored field (or nested stored field
@@ -307,7 +307,7 @@ KeyPath: struct<T, V> {
     /// row: DebugItem{label: "port", value: "8080"}
     /// label.get(row) // => port
     /// ```
-    get: fn(self, root: T) -> V {
+    get: fn(self, root: T) -[Mem, Time.Wait]> V {
         guard: self.ops.guard_read()
         guard.value.reader(root)
     }
@@ -320,7 +320,7 @@ KeyPath: struct<T, V> {
     /// label.set(^row, "host")
     /// row.label // => host
     /// ```
-    set: fn(self, root: ^T, value: ^^V) {
+    set: fn(self, root: ^T, value: ^^V) -[Mem, Time.Wait]> {
         guard: self.ops.guard_read()
         guard.value.writer(^root, ^^value)
     }
@@ -345,50 +345,42 @@ KeyPath: struct<T, V> {
     /// ```jet
     /// span: KeyPath<DSLToken, DSLSpan>{.span}
     /// end: KeyPath<DSLSpan, Int>{.end}
-    /// token_end: span.then(end)
-    /// token: DSLToken.keyword(2, 5)
+    /// compose_pure: fn(a: KeyPath<DSLToken, DSLSpan>, b: KeyPath<DSLSpan, Int>) -[Mem, Time.Wait]> KeyPath<DSLToken, Int> {
+    ///     a.then(b)
+    /// }
+    /// token_end: compose_pure(span, end)
+    /// ^token: DSLToken.keyword(2, 5)
+    /// before: token_end.get(token)
+    /// token_end.set(^token, 9)
     /// token_end.name() // => span.end
-    /// token_end.get(token) // => 5
+    /// before // => 5
+    /// token_end.get(token) // => 9
     /// ```
-    then: fn<W>(self, next: KeyPath<V, W>) -> KeyPath<T, W> {
-        a_r: self.ops.copy()
-        b_r: next.ops.copy()
-        a_w: self.ops.copy()
-        b_w: next.ops.copy()
-        a_m: self.ops.copy()
-        b_m: next.ops.copy()
+    then: fn<W>(self, next: KeyPath<V, W>) -[Mem, Time.Wait]> KeyPath<T, W> {
+        a_r: self.copy()
+        b_r: next.copy()
+        a_w: self.copy()
+        b_w: next.copy()
+        a_m: self.copy()
+        b_m: next.copy()
         KeyPath<T, W>{
             path_name: "{self.path_name}.{next.path_name}",
             ops: Shared{KeyPathOps<T, W>{
-                reader: fn(root: T) -> W Never! {
-                    ga: a_r.guard_read()
-                    mid: ga.value.reader(root)
-                    gb: b_r.guard_read()
-                    gb.value.reader(mid)
+                reader: fn(root: T) -[Mem, Time.Wait]> W Never! {
+                    mid: a_r.get(root)
+                    b_r.get(mid)
                 },
-                writer: fn(root: ^T, value: ^^W) Never! {
-                    ga: a_w.guard_read()
-                    b_in: b_w.copy()
-                    vslot: Shared{[W]{value.move()}}
-                    ga.value.modifier(^root, fn(mid: ^V) Never! {
-                        gb: b_in.guard_read()
-                        ^gv: vslot.guard_edit()
-                        if gv.value.pop() == .Val(val) {
-                            gb.value.writer(^mid, ^^val)
-                        }
-                    })
+                writer: fn(root: ^T, value: ^^W) -[Mem, Time.Wait]> Never! {
+                    ^mid: a_w.get(root)
+                    b_w.set(^mid, ^^value)
+                    a_w.set(^root, ^^mid)
                 },
-                modifier: fn(root: ^T, f: ^^fn(^W)) Never! {
-                    ga: a_m.guard_read()
-                    b_in: b_m.copy()
-                    fslot: Shared{[fn(^W)]{f.move()}}
-                    ga.value.modifier(^root, fn(mid: ^V) Never! {
-                        gb: b_in.guard_read()
-                        ^gf: fslot.guard_edit()
-                        if gf.value.pop() == .Val(cb) {
-                            gb.value.modifier(^mid, ^^cb)
-                        }
-                    })
+                modifier: fn(root: ^T, f: ^^fn(^W) -[Mem, Time.Wait]>) -[Mem, Time.Wait]> Never! {
+                    ^mid: a_m.get(root)
+                    ^leaf: b_m.get(mid)
+                    f(^leaf)
+                    b_m.set(^mid, ^^leaf)
+                    a_m.set(^root, ^^mid)
                 },
             }},
         }
@@ -743,6 +735,45 @@ impl Err.Debug {
         }
         head
     }
+}
+
+impl Err {
+    /// Consumes this error and returns it marked as transient so retry wrappers
+    /// may attempt the operation again while the condition clears, preserving
+    /// its message, code, cause, and context frames in place.
+    ///
+    /// ```jet
+    /// busy: Err("queue full").as_transient()
+    /// busy.message // => queue full
+    /// ```
+    as_transient: fn(^^self) -> Err { self }
+}
+
+impl Err.Transient {
+    /// Whether this error represents a temporary condition that may clear on a
+    /// later attempt. Fresh `Err` values default to `false` and never walk
+    /// `.cause`; the private metadata bit is set by `as_transient()` and
+    /// preserved when `!`/`?` lifts a `Transient` typed error into `Err`.
+    ///
+    /// ```jet
+    /// plain: Err("bad input")
+    /// plain.transient() // => false
+    /// ```
+    transient: fn(self) -[]> Bool { false }
+}
+
+#Test("Err.transient defaults false and as_transient preserves payload") {
+    plain: Err("bad input")
+    assert(!plain.transient())
+
+    coded: Err{message: "queue full", code: Val("busy"), cause: None}.as_transient()
+    assert_eq(coded.message, "queue full")
+    assert(coded.code == Val("busy"))
+    assert(coded.cause == None)
+
+    outer: Err{message: "outer", code: None, cause: Val(Err("inner").as_transient())}
+    assert(!outer.transient())
+    assert_eq(outer.message, "outer")
 }
 
 impl IOError.Display {

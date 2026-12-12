@@ -221,7 +221,7 @@ send_push_once: fn(id: Int) -[Net]> Int {
     send_push(id)
 }
 
-save_db: fn(id: Int) -[DB.Replace]> Int { id }
+read_db: fn(id: Int) -[DB.Read]> Int { id }
 
 Mailer: struct {
     #App.Job(retries: 3, at_least_once: true)
@@ -240,22 +240,165 @@ Mailer: struct {
     }
 
     #App.Job(retries: 3)
-    save_only_reversible_db: fn(self, id: Int) -[DB.Replace]> Int {
-        save_db(id)
+    read_only_db: fn(self, id: Int) -[DB.Read]> Int {
+        read_db(id)
     }
 }
 
-main: fn() -[Net, DB.Replace]> {
+main: fn() -[Net, DB.Read]> {
     m: Mailer{}
     _: m.notify_at_least_once(1)
     _: m.notify_no_retry(2)
     _: m.notify_keyed(3)
-    _: m.save_only_reversible_db(4)
+    _: m.read_only_db(4)
 }
 `,
         [JetDriverCoreSource]{effect_access_test_app_stub()},
     )!
     assert_eq(effect_access_test_error_codes(safe_jobs.diagnostics), [String]{})
+}
+
+#Test("effect_access_retry_guards_bare_db_state_spawns_and_exempts_rollback_scopes") {
+    bad_bare_db: effect_access_test_compile(
+        `use { app }
+
+insert_row: fn(id: Int) -[DB.Add]> Int { id }
+
+Orders: struct {
+    #App.Job(retries: 3)
+    save_bare: fn(self, id: Int) -[DB.Add]> Int {
+        insert_row(id)
+    }
+}
+
+main: fn() -[DB.Add]> {
+    o: Orders{}
+    _: o.save_bare(1)
+}
+`,
+        [JetDriverCoreSource]{effect_access_test_app_stub()},
+    )!
+    assert(effect_access_test_has_code(bad_bare_db.diagnostics, "E0780"), "expected E0780 for retried #App.Job reaching bare DB.Add, got: {effect_access_test_error_codes(bad_bare_db.diagnostics)}")
+
+    bad_state: effect_access_test_compile(
+        `use { app }
+
+bump_state: fn(id: Int) -[State.Replace]> Int { id }
+
+Orders: struct {
+    #App.Job(retries: 3)
+    dirty_state: fn(self, id: Int) -[State.Replace]> Int {
+        bump_state(id)
+    }
+}
+
+main: fn() -[State.Replace]> {
+    o: Orders{}
+    _: o.dirty_state(1)
+}
+`,
+        [JetDriverCoreSource]{effect_access_test_app_stub()},
+    )!
+    assert(effect_access_test_has_code(bad_state.diagnostics, "E0780"), "expected E0780 for retried #App.Job reaching bare State.Replace, got: {effect_access_test_error_codes(bad_state.diagnostics)}")
+
+    good_db_tx: effect_access_check_real_source(
+        `use {
+    app
+    db: core.db
+}
+
+Orders: struct {
+    #App.Job(retries: 3)
+    save_tx: fn(self, scope: db.DBScope) -[DB, Time.Wait, State]> Int db.DBError! {
+        db.transaction(scope, "order", [SQL]{SQL{INSERT INTO orders (id) VALUES (1)}})!
+    }
+}
+
+run: fn() -[DB, Time.Wait, State]> {
+    store: db.open_memory()
+    o: Orders{}
+    _: o.save_tx(store.all_rows())
+}
+`,
+    )!
+    assert(!good_db_tx.contains("Jet.RetryReachesUnkeyedIrreversible"), "expected clean db.transaction rollback scope to pass E0780, got:\n{good_db_tx}")
+
+    good_transact_shared: effect_access_check_real_source(
+        `use { app }
+
+Counter: struct {
+    hits: Shared<Int>,
+
+    #App.Job(retries: 3)
+    bump_tx: fn(self) -[State.Replace]> Int {
+        #Transact {
+            ^g: self.hits.guard_edit()
+            g.value += 1
+        }
+        1
+    }
+}
+
+run: fn() -[State.Replace]> {
+    c: Counter{hits: Shared{0}}
+    _: c.bump_tx()
+}
+`,
+    )!
+    assert(!good_transact_shared.contains("Jet.RetryReachesUnkeyedIrreversible"), "expected clean #Transact Shared mutation to pass E0780, got:\n{good_transact_shared}")
+
+    bad_spawn: effect_access_check_real_source(
+        `use { app }
+
+insert_row: fn(id: Int) -[DB.Add]> Int { id }
+
+Orders: struct {
+    #App.Job(retries: 3)
+    spawn_write: fn(self, id: Int) -[DB.Add]> Int {
+        h: task { insert_row(id) }
+        h.await()
+    }
+}
+
+run: fn() -[DB.Add]> {
+    o: Orders{}
+    _: o.spawn_write(1)
+}
+`,
+    )!
+    assert(bad_spawn.contains("Jet.RetryReachesUnkeyedIrreversible"), "expected E0780 for retried #App.Job spawning non-repeatable task, got:\n{bad_spawn}")
+
+    bad_retry_wrap: effect_access_check_real_source(
+        `use {
+    retry: core.retry
+}
+
+insert_row: fn(id: Int) -[DB.Add]> Int IOError! { Ok(id) }
+
+run: fn() -[DB.Add, Time.Wait]> {
+    _: #Retry.Retry(attempts: 3, backoff: 1ms) insert_row(1)! !! 0
+}
+`,
+    )!
+    assert(bad_retry_wrap.contains("Jet.RetryReachesUnkeyedIrreversible"), "expected E0780 for #Retry over non-repeatable DB.Add, got:\n{bad_retry_wrap}")
+
+    good_retry_wrap: effect_access_check_real_source(
+        `use {
+    db: core.db
+    retry: core.retry
+}
+
+#Repeatable(key: "order:{id}")
+insert_keyed: fn(id: Int) -[DB.Add]> Int IOError! { Ok(id) }
+
+run: fn() -[DB, Time.Wait, State]> {
+    _: #Retry.Retry(attempts: 3, backoff: 1ms) insert_keyed(1)! !! 0
+    store: db.open_memory()
+    _: #Retry.Retry(attempts: 3, backoff: 1ms) db.transaction(store.all_rows(), "order", [SQL]{SQL{INSERT INTO orders (id) VALUES (1)}})! !! 0
+}
+`,
+    )!
+    assert(!good_retry_wrap.contains("Jet.RetryReachesUnkeyedIrreversible"), "expected #Retry over #Repeatable(key:) and db.transaction to pass E0780, got:\n{good_retry_wrap}")
 }
 
 #Test("effect_access_reader_and_reflection_project_access_open_world_and_repeatable") {

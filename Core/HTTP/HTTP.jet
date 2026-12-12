@@ -141,22 +141,23 @@ HTTPError: enum {
         }
     }
 
-    // Only an expired wait may clear. `Connect` wraps any NetError, a
-    // refused port and a deterministic address error alike, and
-    // `ResourceUnavailable` and `IO` carry free text, so neither can say
-    // the failure may clear. A cancellation is never transient.
+    // Timeouts and temporary server/rate-limit unavailability may clear.
+    // `Connect` wraps any NetError, a refused port and a deterministic address
+    // error alike, and `IO` carries free text, so neither can say the failure
+    // may clear. A cancellation is never transient.
     impl Transient {
-        /// Whether trying again may succeed: only a timeout.
+        /// Whether trying again may succeed: timeouts and temporary unavailability.
         ///
         /// ```jet
         /// may_clear: fn(e: HTTPError) -> Bool { e.transient() }
         /// may_clear(HTTPError.Timeout{phase: "read"}) // => true
+        /// may_clear(HTTPError.ResourceUnavailable{resource: "status 503"}) // => true
         /// may_clear(HTTPError.Canceled) // => false
         /// ```
         transient: fn(self) -[]> Bool {
             if self == {
-                .Timeout(_) -> true
-                .InvalidMethod | .InvalidURL | .InvalidHeader | .InvalidStatus | .BodyConsumed | .InvalidFraming | .Decode(_) | .UnsupportedEncoding | .Canceled | .BodyTooLarge(_) | .Resolve(_) | .Connect(_) | .TLS(_) | .Proxy(_) | .Redirect(_) | .Protocol(_) | .IO(_) | .Policy(_) | .ResourceUnavailable(_) | .Internal(_) | .UnsupportedTarget(_) -> false
+                .Timeout(_) | .ResourceUnavailable(_) -> true
+                .InvalidMethod | .InvalidURL | .InvalidHeader | .InvalidStatus | .BodyConsumed | .InvalidFraming | .Decode(_) | .UnsupportedEncoding | .Canceled | .BodyTooLarge(_) | .Resolve(_) | .Connect(_) | .TLS(_) | .Proxy(_) | .Redirect(_) | .Protocol(_) | .IO(_) | .Policy(_) | .Internal(_) | .UnsupportedTarget(_) -> false
             }
         }
     }
@@ -172,8 +173,9 @@ priv decode_failures: fn(errors: [FieldError]) -> String {
     out
 }
 
-#Test("HTTPError is transient only when timed out") {
+#Test("HTTPError is transient only for timeouts and temporary unavailability") {
     assert(HTTPError.Timeout{phase: "read"}.transient())
+    assert(HTTPError.ResourceUnavailable{resource: "status 503"}.transient())
     assert(!HTTPError.InvalidMethod.transient())
     assert(!HTTPError.InvalidURL.transient())
     assert(!HTTPError.InvalidHeader.transient())
@@ -192,7 +194,6 @@ priv decode_failures: fn(errors: [FieldError]) -> String {
     assert(!HTTPError.Protocol{version: "HTTP/1.1"}.transient())
     assert(!HTTPError.IO{operation: "write"}.transient())
     assert(!HTTPError.Policy{reason: "denied"}.transient())
-    assert(!HTTPError.ResourceUnavailable{resource: "pool"}.transient())
     assert(!HTTPError.Internal{incident_id: "i1"}.transient())
     assert(!HTTPError.UnsupportedTarget{operation: .ClientConnect}.transient())
 }
@@ -1214,6 +1215,122 @@ HTTPResponse: struct {
     /// response_ok(body_empty()).remote_address() == "" // => true
     /// ```
     remote_address: fn(self) -> String { self.__remote.copy() }
+
+    /// The `Retry-After` delay when the response carries a valid non-negative
+    /// delta-seconds header (RFC 9110); `None` when absent, malformed, or
+    /// overflowing `Duration`.
+    ///
+    /// ```jet
+    /// resp: parse_response("http://localhost/", "HTTP/1.1 503 Service Unavailable\r\nRetry-After: 5\r\nContent-Length: 0\r\n\r\n".bytes()) !! panic("{err}")
+    /// resp.retry_after() == Val(5s) // => true
+    /// response_ok(body_empty()).retry_after() == None // => true
+    /// ```
+    retry_after: fn(self) -> Duration? {
+        raw: headers_get(self.headers, "retry-after") ?? return None
+        parse_retry_after_delta_seconds(raw)
+    }
+
+    /// Returns this response when its status is `100..=399`, or converts an
+    /// error status into a typed `HTTPError`. Statuses `408`, `429`, and `5xx`
+    /// map to transient `HTTPError` variants (`Timeout` for `408`/`504`,
+    /// `ResourceUnavailable` for `429` and other `5xx`); other `4xx` statuses
+    /// map to non-transient `HTTPError.Policy`, and out-of-range codes map to
+    /// non-transient `HTTPError.InvalidStatus`.
+    ///
+    /// ```jet
+    /// ok: response_ok(body_empty()).error_for_status() !! panic("{err}")
+    /// ok.status() // => 200
+    /// ^busy_transient: false
+    /// _: HTTPResponse{status: 503, body: body_empty(), headers: headers()}.error_for_status() !! { busy_transient = err.transient(); response_ok(body_empty()) }
+    /// busy_transient // => true
+    /// ^missing_transient: true
+    /// _: HTTPResponse{status: 404, body: body_empty(), headers: headers()}.error_for_status() !! { missing_transient = err.transient(); response_ok(body_empty()) }
+    /// missing_transient // => false
+    /// ```
+    error_for_status: fn(self) -> HTTPResponse HTTPError! {
+        code: self.status
+        if code < 100 || code > 599 { return Err(.InvalidStatus) }
+        if code < 400 { return Ok(self.copy()) }
+        if code == 408 || code == 504 { return Err(.Timeout{phase: "status {code}"}) }
+        if code == 429 || code >= 500 { return Err(.ResourceUnavailable{resource: "status {code}"}) }
+        Err(.Policy{reason: "status {code}"})
+    }
+}
+
+// RFC 9110 Retry-After delta-seconds: 1*DIGIT with optional surrounding OWS,
+// bounded so `seconds * 1_000_000_000` fits in `Int` without overflow.
+priv parse_retry_after_delta_seconds: fn(raw: String) -> Duration? {
+    trimmed: raw.trim()
+    bytes: trimmed.bytes()
+    if bytes.len() == 0 { return None }
+    ^seconds: 0
+    max_seconds: 9223372036
+    loop byte in bytes {
+        digit: Int{byte} - 48
+        if digit < 0 || digit > 9 { return None }
+        if seconds > (max_seconds - digit) /% 10 { return None }
+        seconds = seconds * 10 + digit
+    }
+    Val(Duration{ns: seconds * 1000000000})
+}
+
+#Test("HTTPResponse.error_for_status classifies 2xx/3xx as Ok, 408/429/5xx as transient, and other 4xx as non-transient") {
+    ok200: response_ok(body_empty()).error_for_status() !! panic("expected Ok for 200")
+    assert_eq(ok200.status(), 200)
+    ok204: HTTPResponse{status: 204, body: body_empty(), headers: headers()}.error_for_status() !! panic("expected Ok for 204")
+    assert_eq(ok204.status(), 204)
+    ok302: HTTPResponse{status: 302, body: body_empty(), headers: headers()}.error_for_status() !! panic("expected Ok for 302")
+    assert_eq(ok302.status(), 302)
+
+    loop code in [Int]{408, 429, 500, 502, 503, 504} {
+        ^failed: false
+        ^is_transient: false
+        _: HTTPResponse{status: code, body: body_empty(), headers: headers()}.error_for_status() !! {
+            failed = true
+            is_transient = err.transient()
+            response_ok(body_empty())
+        }
+        assert(failed)
+        assert(is_transient)
+    }
+
+    loop code in [Int]{400, 401, 403, 404, 422} {
+        ^failed: false
+        ^is_transient: true
+        _: HTTPResponse{status: code, body: body_empty(), headers: headers()}.error_for_status() !! {
+            failed = true
+            is_transient = err.transient()
+            response_ok(body_empty())
+        }
+        assert(failed)
+        assert(!is_transient)
+    }
+
+    ^invalid_ok: false
+    _: HTTPResponse{status: 99, body: body_empty(), headers: headers()}.error_for_status() !! {
+        invalid_ok = err == .InvalidStatus && !err.transient()
+        response_ok(body_empty())
+    }
+    assert(invalid_ok)
+}
+
+#Test("HTTPResponse.retry_after parses valid delta-seconds and rejects malformed or overflowing values") {
+    r0: parse_response("http://localhost/", "HTTP/1.1 503 Service Unavailable\r\nRetry-After: 0\r\nContent-Length: 0\r\n\r\n".bytes()) !! panic("{err}")
+    assert(r0.retry_after() == Val(0s))
+
+    r1: parse_response("http://localhost/", "HTTP/1.1 429 Too Many Requests\r\nRetry-After: 120\r\nContent-Length: 0\r\n\r\n".bytes()) !! panic("{err}")
+    assert(r1.retry_after() == Val(120s))
+
+    bad_neg: parse_response("http://localhost/", "HTTP/1.1 503 Service Unavailable\r\nRetry-After: -5\r\nContent-Length: 0\r\n\r\n".bytes()) !! panic("{err}")
+    assert(bad_neg.retry_after() == None)
+
+    bad_text: parse_response("http://localhost/", "HTTP/1.1 503 Service Unavailable\r\nRetry-After: soon\r\nContent-Length: 0\r\n\r\n".bytes()) !! panic("{err}")
+    assert(bad_text.retry_after() == None)
+
+    bad_overflow: parse_response("http://localhost/", "HTTP/1.1 503 Service Unavailable\r\nRetry-After: 99999999999999999999\r\nContent-Length: 0\r\n\r\n".bytes()) !! panic("{err}")
+    assert(bad_overflow.retry_after() == None)
+
+    assert(response_ok(body_empty()).retry_after() == None)
 }
 
 /// A body read in bounded pieces: `loop chunk in body.chunks(n)` yields each

@@ -1,0 +1,136 @@
+use {
+    effects: core.effects
+    core.effects.[
+        BufferConsole,
+        BufferLogger,
+        FixedClock,
+        MemoryEnvironment,
+        MemoryFS,
+        SeededRandom,
+        StubNetwork,
+        StubProcessRunner,
+    ]
+    core.target.[MachineFacts, MachineLayout]
+}
+
+// A board-style hardware driver implementing the same `Time` trait as Core's test fakes.
+BoardClock: struct {
+    ticks_ms: Int,
+
+    impl effects.Time {
+        now_ms: fn(self) -> Int { self.ticks_ms }
+        monotonic_ns: fn(self) -> Int { self.ticks_ms * 1000000 }
+    }
+}
+
+// A board-style storage driver implementing the same `FS` trait as Core's `MemoryFS`.
+BoardROM: struct {
+    banner: String,
+
+    impl effects.FS {
+        read_text: fn(self, path: String) -> String IOError! {
+            if path == "/rom/banner" { return Ok(self.banner.copy()) }
+            Err(IOError.NotFound(IOContext{operation: .Read, resource: Val(path.copy()), os_code: None, cause: Val("absent from rom")}))
+        }
+
+        write_text: fn(self, path: String, _content: String) IOError! {
+            Err(IOError.PermissionDenied(IOContext{operation: .Write, resource: Val(path.copy()), os_code: None, cause: Val("read-only rom")}))
+        }
+
+        exists: fn(self, path: String) -> Bool { path == "/rom/banner" }
+    }
+}
+
+service_summary: fn() -[Time, FS, Rand, Env, IO, Log, Net, Exec]> String {
+    ts: Time.now_ms()
+    roll: Rand.next_int(100)
+    mode: Env.get("MODE") ?? "unset"
+    _: FS.write_text("/state.txt", "{mode}:{ts}:{roll}") !! ()
+    saved: FS.read_text("/state.txt") !! "missing"
+    addrs: Net.resolve("svc.local", 443)
+    rc: Exec.run_status([String]{"probe", mode}) !! -1
+    Log.log("info", "saved={saved}")
+    IO.write_line("summary={saved}")
+    "{saved}:addrs={addrs.len()}:rc={rc}"
+}
+
+// Pure lock-free scope: board drivers and Core fakes discharge effects statically under `-[!Time, !FS, !Env, !Net]>`.
+pure_scoped_discharge: fn() -[!Time, !FS, !Env, !Net]> String {
+    ^out: ""
+    #Context(
+        Time: BoardClock{ticks_ms: 5000},
+        FS: BoardROM{banner: "board-v1"},
+        Env: MemoryEnvironment{vars: [String:String]{"MODE": "pure"}},
+        Net: StubNetwork{hosts: [String:[String]]{"svc.local": [String]{"10.0.0.2:443"}}},
+    ) {
+        mode: Env.get("MODE") ?? "unset"
+        banner: FS.read_text("/rom/banner") !! "err"
+        addrs: Net.resolve("svc.local", 443)
+        outer_ts: Time.now_ms()
+        ^inner_ts: 0
+        #Context(Time: FixedClock{at_ms: 7777}) {
+            inner_ts = Time.now_ms()
+        }
+        out = "{mode}:{outer_ts}:{inner_ts}:{Time.now_ms()}:{banner}:{addrs.len()}"
+    }
+    out
+}
+
+// All eight non-DB Core services replaced through `#Context` discharge every external effect.
+scoped_all_services: fn() -[!FS, !Rand, !Env, !IO, !Log, !Net, !Exec]> String {
+    fs: MemoryFS.new()
+    rng: SeededRandom.new(42)
+    env: MemoryEnvironment{vars: [String:String]{"MODE": "scope"}}
+    console: BufferConsole.new()
+    logger: BufferLogger.new()
+    net: StubNetwork{hosts: [String:[String]]{"svc.local": [String]{"10.0.0.2:443"}}}
+    proc: StubProcessRunner.new(0)
+    ^out: ""
+    #Context(
+        Time: BoardClock{ticks_ms: 5000},
+        FS: fs,
+        Rand: rng,
+        Env: env,
+        IO: console,
+        Log: logger,
+        Net: net,
+        Exec: proc,
+    ) {
+        out = service_summary()
+    }
+    "{out} | lines={console.output().len()} logs={logger.entries().len()} ran={proc.ran().len()}"
+}
+
+task_inherits_choice: fn() -> Int {
+    ^inherited: -1
+    #Context(Time: BoardClock{ticks_ms: 5000}) {
+        child: task Time.now_ms()
+        inherited = child.join() !! -1
+    }
+    inherited
+}
+
+machine_facts_choice: fn() -> String {
+    facts: MachineFacts{
+        triple: "x86_64-unknown-linux-gnu",
+        layout: MachineLayout{pointer_bits: 64, word_bits: 64, cache_line: 64, atomic_bits: 64},
+        allocator: Val("system"),
+        panic: Val("stderr"),
+        wall_clock: Val("BoardClock"),
+        files: Val("BoardROM"),
+        entropy: Val("SeededRandom"),
+        env: Val("MemoryEnvironment"),
+        scheduler: Val("Lifo"),
+    }
+    t: facts.provider("Time") ?? "none"
+    f: facts.provider("FS") ?? "none"
+    r: facts.provider("Rand") ?? "none"
+    e: facts.provider("Env") ?? "none"
+    s: facts.provider("Scheduler") ?? "none"
+    "facts={t},{f},{r},{e},{s}"
+}
+
+run: fn() {
+    print("{pure_scoped_discharge()} | {scoped_all_services()} | child={task_inherits_choice()}")
+    print(machine_facts_choice())
+}

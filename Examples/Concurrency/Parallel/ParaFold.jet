@@ -8,6 +8,22 @@ FoldStop: struct {
     message: String,
 }
 
+Counter: struct {
+    n: Int,
+}
+
+Bucket: struct {
+    sum: Int,
+    count: Int,
+    closes: Shared<Counter>,
+
+    impl Close {
+        close: fn(^^self) {
+            self.closes.n += 1
+        }
+    }
+}
+
 // 130 items make chunks of 64, 64 and 2, merged as (c0 merge c1) merge c2.
 laws: fn(items: [Int]) {
     sum: items.para_fold(fn() { 0 }, fn(acc: Int, n: Int) { acc + n }, fn(left: Int, right: Int) { left + right })
@@ -40,6 +56,87 @@ failures: fn(items: [Int]) {
         if guarded_total(list) == {
             .Ok(total) -> print("guarded: total {total}")
             .Err(err) -> print("guarded: stopped {err.message}")
+        }
+    }
+}
+
+stop_bucket_at_ten_or_seventy: fn(acc: Bucket, n: Int) -> Bucket FoldStop! {
+    if n == 10 || n == 70 { return Err(FoldStop{message: "at {n}"}) }
+    Ok(Bucket{sum: acc.sum + n, count: acc.count + 1, closes: acc.closes.copy()})
+}
+
+// A Close resource accumulator: each chunk starts from a fresh resource
+// without copying any seed, and every replaced or discarded accumulator
+// closes exactly once.
+resource_fold: fn(items: [Int]) {
+    closes: Shared.new(Counter{n: 0})
+    folded: items.para_fold(
+        fn() -> Bucket { Bucket{sum: 0, count: 0, closes: closes.copy()} },
+        fn(acc: Bucket, n: Int) -> Bucket { Bucket{sum: acc.sum + n, count: acc.count + 1, closes: acc.closes.copy()} },
+        fn(left: Bucket, right: Bucket) -> Bucket { Bucket{sum: left.sum + right.sum, count: left.count + right.count, closes: left.closes.copy()} },
+    )
+    total: folded.sum
+    count: folded.count
+    close(folded)
+    print("resource: sum {total}, count {count}, closes {closes.n}")
+
+    none: [Int]{}
+    empty_closes: Shared.new(Counter{n: 0})
+    empty_bucket: none.para_fold(
+        fn() -> Bucket { Bucket{sum: 7, count: 0, closes: empty_closes.copy()} },
+        fn(acc: Bucket, n: Int) -> Bucket { Bucket{sum: acc.sum + n, count: acc.count + 1, closes: acc.closes.copy()} },
+        fn(left: Bucket, right: Bucket) -> Bucket { Bucket{sum: left.sum + right.sum, count: left.count + right.count, closes: left.closes.copy()} },
+    )
+    empty_sum: empty_bucket.sum
+    close(empty_bucket)
+    print("resource empty: sum {empty_sum}, closes {empty_closes.n}")
+
+    err_closes: Shared.new(Counter{n: 0})
+    if items.para_fold(
+        fn() -> Bucket { Bucket{sum: 0, count: 0, closes: err_closes.copy()} },
+        stop_bucket_at_ten_or_seventy,
+        fn(left: Bucket, right: Bucket) -> Bucket { Bucket{sum: left.sum + right.sum, count: left.count + right.count, closes: left.closes.copy()} },
+    ) == {
+        .Ok(done) -> {
+            done_sum: done.sum
+            close(done)
+            print("resource guarded: sum {done_sum}, closes {err_closes.n}")
+        }
+        .Err(err) -> print("resource guarded: stopped {err.message}, closes {err_closes.n}")
+    }
+}
+
+stop_unit_at_ten_or_seventy: fn(_acc: Unit, n: Int) FoldStop! {
+    if n == 10 || n == 70 { return Err(FoldStop{message: "at {n}"}) }
+    Ok()
+}
+
+// A Unit accumulator runs each chunk's start, step, and merge tree with no
+// accumulator buffer allocation, and supports fallible steps identically.
+unit_fold: fn(items: [Int]) {
+    seeds: Shared.new(Counter{n: 0})
+    steps: Shared.new(Counter{n: 0})
+    merges: Shared.new(Counter{n: 0})
+    items.para_fold(
+        fn() { seeds.n += 1 },
+        fn(_acc: Unit, _n: Int) { steps.n += 1 },
+        fn(_left: Unit, _right: Unit) { merges.n += 1 },
+    )
+    print("unit: seeds {seeds.n}, steps {steps.n}, merges {merges.n}")
+
+    none: [Int]{}
+    empty_seeds: Shared.new(Counter{n: 0})
+    none.para_fold(
+        fn() { empty_seeds.n += 1 },
+        fn(_acc: Unit, _n: Int) {},
+        fn(_left: Unit, _right: Unit) {},
+    )
+    print("unit empty: seeds {empty_seeds.n}")
+
+    loop list in [[Int]]{items.copy(), [Int]{1, 2, 3}} {
+        if list.para_fold(fn() {}, stop_unit_at_ten_or_seventy, fn(_left: Unit, _right: Unit) {}) == {
+            .Ok(_) -> print("unit guarded: ok")
+            .Err(err) -> print("unit guarded: stopped {err.message}")
         }
     }
 }
@@ -84,5 +181,7 @@ run: fn() {
     loop i in 0..<130 { items.push(i) }
     laws(items)
     failures(items)
+    resource_fold(items)
+    unit_fold(items)
     float_sum()
 }

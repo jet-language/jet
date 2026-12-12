@@ -326,3 +326,78 @@ structure_kept: fn(source: String, kept: String) {
     formatted: jet_format_source(source, false)
     assert(formatted.text.starts_with("// The head.\n"), formatted.text)
 }
+
+#Test("a struct field loop in a comptime template stays intact") {
+    source: `Patchable: struct {
+    impl Marker {
+        sites: [.Type],
+
+        expand: fn(self, target: Target) -[Meta.Generate]> {
+            #if patch_ok {
+                #!Codable
+                #{patch_name}: struct {
+                    #loop patch_f in target.fields {
+                        #{patch_f_name}: #{patch_f_type_name}? = None,
+                    }
+
+                    merge: fn(self, other: ^^#{patch_name}) -> #{patch_name} {
+                        return #{patch_name}{...#{patch_merge_fields}}
+                    }
+                }
+            }
+        }
+    }
+}
+`
+    structure_kept(source, `#loop patch_f in target.fields {
+                        #{patch_f_name}: #{patch_f_type_name}?{None},
+                    }
+`)
+    formatted: jet_format_source(source, false)
+    assert_eq(jet_format_source(formatted.text, false).text, formatted.text)
+    simplified: jet_format_source(source, true)
+    assert(simplified.ok)
+    assert(simplified.text.contains(`#loop patch_f in target.fields {`), simplified.text)
+    assert(simplified.text.contains(`#{patch_f_name}: #{patch_f_type_name}?{None},`), simplified.text)
+    assert_eq(jet_format_source(simplified.text, true).text, simplified.text)
+}
+
+#Test("a struct field loop keeps member order empty body and comments") {
+    source: `Gen: struct {
+    impl Marker {
+        sites: [.Type],
+
+        expand: fn(self, target: Target) -[Meta.Generate]> {
+            Generated: struct {
+                header: Int,
+
+                // Repeated fields.
+                #loop f in target.fields {
+                    // One generated field.
+                    #{f_name}: String,  // trailing note
+                    // Inside tail.
+                }  // loop tail
+
+                #loop empty in none {}
+
+                footer: Bool,
+            }
+        }
+    }
+}
+`
+    structure_kept(source, `#loop f in target.fields {`)
+    formatted: jet_format_source(source, false)
+    assert(formatted.text.contains("// Repeated fields.\n                #loop f in target.fields {{\n"), formatted.text)
+    assert(formatted.text.contains(`// One generated field.
+                    #{f_name}: String,  // trailing note
+`), formatted.text)
+    assert(formatted.text.contains("// Inside tail.\n                }}  // loop tail\n"), formatted.text)
+    assert(formatted.text.contains("#loop empty in none {{}}\n"), formatted.text)
+    header_pos: formatted.text.find("header: Int,") ?? -1
+    loop_pos: formatted.text.find("#loop f in target.fields") ?? -1
+    empty_pos: formatted.text.find("#loop empty in none {{}}") ?? -1
+    footer_pos: formatted.text.find("footer: Bool,") ?? -1
+    assert(header_pos >= 0 && loop_pos > header_pos && empty_pos > loop_pos && footer_pos > empty_pos, formatted.text)
+    assert_eq(jet_format_source(formatted.text, false).text, formatted.text)
+}

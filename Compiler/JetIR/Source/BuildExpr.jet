@@ -139,10 +139,9 @@ ir_arm_params: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, function: FnBody) {
             return
         }
         self_slot: b.bindings[0].slot
-        ^own_close: false
-        if function.name == "close" && b.bindings[0].indirect < 0 {
-            own_close = ir_function_row(p, function.key) == (Val(ir_close_method(m, p, b.f.slot_type[self_slot])))
-        }
+        own_close: if function.name == "close" && b.bindings[0].indirect < 0 {
+            ir_function_row(p, function.key) == (Val(ir_close_method(m, p, b.f.slot_type[self_slot])))
+        } else { false }
         if own_close {
             ir_close_arm(^m, p, ^b, self_slot, true, function.source_span)
             ir_disown(^b, self_slot)
@@ -5445,10 +5444,9 @@ ir_call_row_emit: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, row: Int, type_a
     // (ir_held_bound).
     ^bound: ir_core_bound(^m, p, b, row, type_args, slots, span)
     if bound == "" { bound = ir_held_bound(^m, p, b, row, type_args, span) }
-    ^callee: -1
-    if bound == "" {
-        callee = ir_function_row_id(^m, p, row, type_args) ?? return ir_fail_slot(^b, span, "call of {p.functions[row].key}")
-    }
+    callee: if bound == "" {
+        ir_function_row_id(^m, p, row, type_args) ?? return ir_fail_slot(^b, span, "call of {p.functions[row].key}")
+    } else { -1 }
     ^dst: -1
     returned: ir_call_return(^m, p, b, row, type_args, span)
     if ir_failed(b) { return -1 }
@@ -5503,8 +5501,7 @@ ir_tag_method: fn(m: IRModule, p: IRProgram, row: Int, left: Int, right: Int) ->
     }
     returned: ir_executable_return(m, p, p.functions[row])
     if type_is_none(returned) { return "" }
-    ^ordered: false
-    if ir_type_view(m, p, returned) == .Named(name) { ordered = ir_short_name(name) == "Ordering" }
+    ordered: if ir_type_view(m, p, returned) == .Named(name) { ir_short_name(name) == "Ordering" } else { false }
     if (p.functions[row].name == "equal" && returned != TYPE_ID_BOOL) || (p.functions[row].name == "compare" && !ordered) {
         return ""
     }
@@ -7658,8 +7655,7 @@ ir_present_lent: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, ty: TypeID, value
 // `Ok(value)`, a Result of type `ty`, lent (ir_carrier_lent). A view
 // Result (ir_view_result) is built as it is anywhere else.
 ir_ok_lent: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, ty: TypeID, value: Int, lends: ^[IRBoxLend], span: Span) -> Int {
-    ^payload_row: -1
-    if ir_type_view(m, p, ir_untag(m, p, ty)) == .Result(ok_ty, _) { payload_row = ir_value_type(^m, p, ok_ty) ?? -1 }
+    payload_row: if ir_type_view(m, p, ir_untag(m, p, ty)) == .Result(ok_ty, _) { ir_value_type(^m, p, ok_ty) ?? -1 } else { -1 }
     if payload_row < 0 || ir_view_result(m, p, ty) {
         return ir_result_ctor(^m, p, ^b, ty, value, true, span)
     }
@@ -7734,10 +7730,9 @@ ir_names_place: fn(p: IRProgram, b: IRBuilder, value: Int) -> Bool {
 }
 
 ir_result_ctor: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, ty: TypeID, value: Int, success: Bool, span: Span) -> Int {
-    ^payload_row: -1
-    if ir_type_view(m, p, ir_untag(m, p, ty)) == .Result(ok_ty, err_ty) {
-        payload_row = ir_value_type(^m, p, if success { ok_ty } else { err_ty }) ?? -1
-    }
+    payload_row: if ir_type_view(m, p, ir_untag(m, p, ty)) == .Result(ok_ty, err_ty) {
+        ir_value_type(^m, p, if success { ok_ty } else { err_ty }) ?? -1
+    } else { -1 }
     if payload_row < 0 { return ir_fail_slot(^b, span, "Result constructor of {ir_type_name(m, p, ty)}") }
     slot: ir_value_as(^m, p, ^b, value, payload_row, span)
     if ir_failed(b) { return -1 }
@@ -8740,8 +8735,7 @@ ir_list_literal: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, ty: TypeID, value
 // element of each spread list, in order.
 ir_list_spread: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, ty: TypeID, parts: [BodyListSpreadPart], span: Span) -> Int {
     row: ir_value_type(^m, p, ty) ?? return ir_type_fail(m, p, ^b, span, ty)
-    ^element_row: -1
-    if ir_type_view(m, p, ir_untag(m, p, ty)) == .List(element) { element_row = ir_value_type(^m, p, element) ?? -1 }
+    element_row: if ir_type_view(m, p, ir_untag(m, p, ty)) == .List(element) { ir_value_type(^m, p, element) ?? -1 } else { -1 }
     if element_row < 0 { return ir_fail_slot(^b, span, "list spread of {ir_type_name(m, p, ty)}") }
     list: ir_list_empty(^m, p, ^b, row)
     // The List holds each part once pushed: a later part's exit or stop
@@ -10912,8 +10906,7 @@ ir_comptime_enum: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, ty: TypeID, slot
 // A byte-list constant: a new buffer of its own filled from a read-only
 // data row (the list may be mutated like any other).
 ir_comptime_bytes: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, ty: TypeID, row: Int, bytes: [U8], span: Span) -> Int {
-    ^element_row: -1
-    if ir_type_view(m, p, ir_untag(m, p, ty)) == .List(element) { element_row = ir_value_type(^m, p, element) ?? -1 }
+    element_row: if ir_type_view(m, p, ir_untag(m, p, ty)) == .List(element) { ir_value_type(^m, p, element) ?? -1 } else { -1 }
     if element_row < 0 || m.types[element_row].kind != .Word || m.types[element_row].size != 1 {
         return ir_fail_slot(^b, span, "byte constant of {ir_type_name(m, p, ty)}")
     }
@@ -11094,7 +11087,7 @@ ir_stop_site: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, descriptor: Int, loc
     column: ir_word_const(^m, ^b, location.column)
     ir_emit(^b.f, IROp.Store, -1, descriptor, 56, column, b.line)
     caret: ir_word_const(^m, ^b, location.caret)
-    ir_emit(^b.f, IROp.Store, -1, descriptor, 64, caret, b.line)
+    ir_emit(^b.f, IROp.Store, -1, descriptor, 64, caret, b.line).drop("emitted instruction index is unused")
 }
 
 // The stop call through `descriptor`, whose site is already written: the

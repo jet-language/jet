@@ -415,7 +415,7 @@ module.exports = grammar({
           1,
           choice(
             "priv", "null", "const", "copy", "move", "mutate",
-            "as", "distinct", "uninit", "rust", "via",
+            "as", "distinct", "uninit", "rust",
           ),
         ),
       ),

@@ -324,6 +324,55 @@ SemaEffectJobRetrySpec: struct {
     at_least_once: Bool,
 }
 
+// A resolved call site inside an isolated `#Retry` or rollback-scope lambda.
+SemaEffectRetryCall: struct {
+    callee: String,
+    span: Span,
+}
+
+// A child `task { ... }` spawn recorded for retry-escape checking (E0780).
+SemaEffectRetrySpawn: struct {
+    direct: [String],
+    call_edges: [String],
+    maximal: Bool,
+    span: Span,
+}
+
+// A candidate attempt-local rollback scope (`db.transaction` for DB writes, or
+// `#Transact` for `Shared`/`State.Replace` writes). Cleanliness is proven
+// post-solve by checking that no escaping non-transactional work occurs inside.
+SemaEffectRollbackScope: struct {
+    span: Span,
+    db_transaction: Bool,
+    has_closure: Bool{false},
+    direct: [String]{[String]{}},
+    direct_spans: [TEffectSpan]{[TEffectSpan]{}},
+    call_edges: [String]{[String]{}},
+    retry_calls: [SemaEffectRetryCall]{[SemaEffectRetryCall]{}},
+    maximal: Bool{false},
+    spawns: [SemaEffectRetrySpawn]{[SemaEffectRetrySpawn]{}},
+}
+
+// A `#Retry(...)` wrap or `core.retry.retry_run` call whose body is retried on
+// transient failure (E0780).
+SemaEffectRetryScope: struct {
+    direct: [String],
+    direct_spans: [TEffectSpan],
+    call_edges: [String],
+    retry_calls: [SemaEffectRetryCall],
+    maximal: Bool,
+    rollback_scopes: [SemaEffectRollbackScope],
+    spawns: [SemaEffectRetrySpawn],
+    span: Span,
+}
+
+// The first unguarded non-repeatable operation reached by a retried job or
+// `#Retry` scope, paired with whether the operation is irreversible.
+SemaEffectRetryOffender: struct {
+    name: String,
+    irreversible: Bool,
+}
+
 // A `#Server.*` route handler's marker: its lowercase verb, the path it
 // writes (empty when no literal), whether `side_adds: true` lets a safe
 // method add new kept data, and the marker's span.
@@ -836,6 +885,12 @@ SemaEffectNodeRare: struct {
     // The `#Repeatable` marker contract and `#App.Job` retry contract.
     repeatable: SemaEffectRepeatableSpec?{None},
     job_retry: SemaEffectJobRetrySpec?{None},
+    // `#Retry` wrap scopes, candidate `db.transaction`/`#Transact` rollback
+    // scopes, child `task` spawns, and isolated lambda call sites for E0780.
+    retry_scopes: [SemaEffectRetryScope]{[SemaEffectRetryScope]{}},
+    rollback_scopes: [SemaEffectRollbackScope]{[SemaEffectRollbackScope]{}},
+    retry_spawns: [SemaEffectRetrySpawn]{[SemaEffectRetrySpawn]{}},
+    retry_calls: [SemaEffectRetryCall]{[SemaEffectRetryCall]{}},
     // Direct `#Effect` trait calls not discharged by an enclosing `#Context`.
     direct_library: [TEffectSpan]{[TEffectSpan]{}},
     // Calls made inside `#Context(Effect: concrete_handler)` blocks, with the
@@ -5977,6 +6032,10 @@ sema_effect_walk_isolated_lambda: fn(type_table: Interner, type_delta: ^[Interne
         rare.lambda_bounds = [SemaEffectLambdaBound]{}
         rare.hook_lambdas = [SemaEffectHookLambda]{}
         rare.routes = [SemaEffectRoute]{}
+        rare.retry_scopes = [SemaEffectRetryScope]{}
+        rare.rollback_scopes = [SemaEffectRollbackScope]{}
+        rare.retry_spawns = [SemaEffectRetrySpawn]{}
+        rare.retry_calls = [SemaEffectRetryCall]{}
         rare.pass_params = [SemaEffectPassParam]{}
         rare.pass_through = [SemaEffectPassThrough]{}
         rare.pass_restrictions = [SemaEffectPassRestriction]{}
@@ -6012,6 +6071,10 @@ sema_effect_charge_isolated_lambda_pass_through: fn(type_table: Interner, type_d
         rare.lambda_bounds = [SemaEffectLambdaBound]{}
         rare.hook_lambdas = [SemaEffectHookLambda]{}
         rare.routes = [SemaEffectRoute]{}
+        rare.retry_scopes = [SemaEffectRetryScope]{}
+        rare.rollback_scopes = [SemaEffectRollbackScope]{}
+        rare.retry_spawns = [SemaEffectRetrySpawn]{}
+        rare.retry_calls = [SemaEffectRetryCall]{}
         rare.pass_params = [SemaEffectPassParam]{}
         rare.pass_through = [SemaEffectPassThrough]{}
         rare.pass_restrictions = [SemaEffectPassRestriction]{}
@@ -6031,6 +6094,147 @@ sema_effect_body_str_literal: fn(node: BodyNode) -> String? {
         if parts[0] == .Literal(text) { return Val(text.copy()) }
     }
     None
+}
+
+// Whether `callee_key` names a `core.db.transaction` boundary.
+sema_effect_is_db_transaction_key: fn(callee_key: String) -> Bool {
+    callee_key == "function:<corelib>/core.db.transaction" || callee_key == "function:<corelib>/db.transaction" || (callee_key.contains(":<corelib>/core.db.") && symbol_key_leaf(callee_key) == "transaction")
+}
+
+// Whether `policy_expr` is a literal `Retry{attempts: n, ...}` with `n <= 1`,
+// which never retries on failure.
+sema_effect_retry_policy_single_attempt: fn(tree: BodyTree, policy_expr: Int) -> Bool {
+    policy_node: body_node(tree, policy_expr)
+    if policy_node.kind == .StructLit(fields) {
+        loop field in fields {
+            if field.field.name == "attempts" {
+                if body_node(tree, field.value).kind == .IntLit(value, _) && value <= 1 {
+                    return true
+                }
+            }
+        }
+    }
+    false
+}
+
+// Adds any `State.Replace` module/shared writes recorded on `lambda` or inside
+// `lambda.source_span` on its enclosing node `host` into `walked`.
+sema_effect_merge_lambda_state_writes: fn(host: SemaEffectNode, lambda: BodyLambda, walked: ^SemaEffectNode) {
+    loop write in lambda.effects.module_writes {
+        ^_: sema_effect_set_add(^walked.direct, SEMA_EFFECT_STATE_REPLACE)
+        walked.direct_spans.push(TEffectSpan{name: SEMA_EFFECT_STATE_REPLACE, span: write.span})
+    }
+    if host.rare == .Val(host_rare) {
+        loop write in host_rare.module_writes {
+            if sema_effect_span_contains(lambda.source_span, write.span) {
+                ^_: sema_effect_set_add(^walked.direct, SEMA_EFFECT_STATE_REPLACE)
+                walked.direct_spans.push(TEffectSpan{name: SEMA_EFFECT_STATE_REPLACE, span: write.span})
+            }
+        }
+    }
+}
+
+// Records a `#Retry(...)` wrap (`core.retry.Retry.wrap`) or `core.retry.retry_run`
+// call so post-solve checking applies the same non-repeatable + rollback-scope
+// guard (E0780) across both `#App.Job` and `#Retry`.
+sema_effect_record_retry_scope: fn(type_table: Interner, type_delta: ^[InternerDelta], nodes: ^[SemaEffectNode], node_index: Int, facts: SemaEffectCallIndex, module_facts: [SemaCallSiteFact], caller: SemaEffectCaller, tree: BodyTree, callee_key: String, policy_expr: Int, call_expr: Int, call_span: Span) {
+    if module_is_core(nodes[node_index].module_identity) { return }
+    is_retry: callee_key.contains(":<corelib>/core.retry.Retry.wrap") || callee_key == "function:<corelib>/core.retry.retry_run"
+    if !is_retry { return }
+    if sema_effect_retry_policy_single_attempt(tree, policy_expr) { return }
+    target_node: body_node(tree, call_expr)
+    if target_node.kind == .Lambda(lambda) {
+        ^walked: sema_effect_walk_isolated_lambda(type_table, ^type_delta, ^nodes, node_index, facts, module_facts, caller, tree, lambda)
+        sema_effect_merge_lambda_state_writes(nodes[node_index], lambda, ^walked)
+        ^rollbacks: [SemaEffectRollbackScope]{}
+        ^spawns: [SemaEffectRetrySpawn]{}
+        ^calls: [SemaEffectRetryCall]{}
+        if walked.rare == .Val(wr) {
+            rollbacks = wr.rollback_scopes.copy()
+            spawns = wr.retry_spawns.copy()
+            calls = wr.retry_calls.copy()
+        }
+        sema_effect_node_rare_open(^nodes[node_index])
+        if nodes[node_index].rare.in_place() == .Val(rare) {
+            rare.retry_scopes.push(SemaEffectRetryScope{
+                direct: walked.direct.move(),
+                direct_spans: walked.direct_spans.move(),
+                call_edges: walked.call_edges.move(),
+                retry_calls: calls,
+                maximal: walked.maximal,
+                rollback_scopes: rollbacks,
+                spawns: spawns,
+                span: call_span,
+            })
+        }
+        return
+    }
+    ^edges: [String]{}
+    ^calls: [SemaEffectRetryCall]{}
+    ^is_open: true
+    if target_node.kind == .ConstRef(sym) {
+        key: symbol_key(facts.symbols, tree.symbols, sym)
+        edges.push(key.copy())
+        calls.push(SemaEffectRetryCall{callee: key, span: target_node.span})
+        is_open = false
+    }
+    sema_effect_node_rare_open(^nodes[node_index])
+    if nodes[node_index].rare.in_place() == .Val(rare) {
+        rare.retry_scopes.push(SemaEffectRetryScope{
+            direct: [String]{},
+            direct_spans: [TEffectSpan]{},
+            call_edges: edges,
+            retry_calls: calls,
+            maximal: is_open,
+            rollback_scopes: [SemaEffectRollbackScope]{},
+            spawns: [SemaEffectRetrySpawn]{},
+            span: call_span,
+        })
+    }
+}
+
+// Records a `db.transaction(...)` call (SQL-list or closure form) as a
+// candidate attempt-local DB rollback scope on `nodes[node_index]`.
+sema_effect_record_db_transaction: fn(type_table: Interner, type_delta: ^[InternerDelta], nodes: ^[SemaEffectNode], node_index: Int, facts: SemaEffectCallIndex, module_facts: [SemaCallSiteFact], caller: SemaEffectCaller, tree: BodyTree, callee_key: String, args: [BodyCallArg], call_span: Span) {
+    if !sema_effect_is_db_transaction_key(callee_key) { return }
+    ^scope: SemaEffectRollbackScope{span: call_span, db_transaction: true}
+    loop arg in args {
+        arg_node: body_node(tree, arg.value)
+        if arg_node.kind == .Lambda(lambda) {
+            ^walked: sema_effect_walk_isolated_lambda(type_table, ^type_delta, ^nodes, node_index, facts, module_facts, caller, tree, lambda)
+            sema_effect_merge_lambda_state_writes(nodes[node_index], lambda, ^walked)
+            scope.has_closure = true
+            scope.direct = walked.direct.move()
+            scope.direct_spans = walked.direct_spans.move()
+            scope.call_edges = walked.call_edges.move()
+            scope.maximal = walked.maximal
+            if walked.rare == .Val(wr) {
+                scope.retry_calls = wr.retry_calls.copy()
+                scope.spawns = wr.retry_spawns.copy()
+            }
+            break
+        }
+    }
+    sema_effect_node_rare_open(^nodes[node_index])
+    if nodes[node_index].rare.in_place() == .Val(rare) {
+        rare.rollback_scopes.push(scope)
+    }
+}
+
+// Records a child `task { ... }` spawn for retry-escape checking (E0780).
+sema_effect_record_retry_spawn: fn(type_table: Interner, type_delta: ^[InternerDelta], nodes: ^[SemaEffectNode], node_index: Int, facts: SemaEffectCallIndex, module_facts: [SemaCallSiteFact], caller: SemaEffectCaller, tree: BodyTree, executable: BodyLambda) {
+    if module_is_core(nodes[node_index].module_identity) { return }
+    ^walked: sema_effect_walk_isolated_lambda(type_table, ^type_delta, ^nodes, node_index, facts, module_facts, caller, tree, executable)
+    sema_effect_merge_lambda_state_writes(nodes[node_index], executable, ^walked)
+    sema_effect_node_rare_open(^nodes[node_index])
+    if nodes[node_index].rare.in_place() == .Val(rare) {
+        rare.retry_spawns.push(SemaEffectRetrySpawn{
+            direct: walked.direct.move(),
+            call_edges: walked.call_edges.move(),
+            maximal: walked.maximal,
+            span: executable.source_span,
+        })
+    }
 }
 
 // Records a safe (GET, HEAD, OPTIONS) or idempotent (PUT, DELETE) route
@@ -6110,6 +6314,12 @@ sema_effect_record_lambda_call_row: fn(nodes: ^[SemaEffectNode], facts: SemaEffe
     if fact.detail == .Val(detail) && detail.foreign_effect_root != None { return }
     callee: fact.callee ?? return
     callee_key: symbol_key(facts.symbols, tree.symbols, callee)
+    if nodes[node_index].key.contains("#lambda@") {
+        sema_effect_node_rare_open(^nodes[node_index])
+        if nodes[node_index].rare.in_place() == .Val(rare) {
+            rare.retry_calls.push(SemaEffectRetryCall{callee: callee_key.copy(), span: fact.span})
+        }
+    }
     sema_effect_record_declared_row(^nodes, node_index, fact, callee_key, sema_effect_node_index(facts.node_by_key, callee_key) != None, ^diagnostics)
 }
 
@@ -8304,6 +8514,19 @@ priv sema_effect_capped_field_may_panic: fn(node: SemaEffectNode, facts: SemaEff
     false
 }
 
+sema_effect_call_callee_key: fn(facts: SemaEffectCallIndex, module_facts: [SemaCallSiteFact], caller: SemaEffectCaller, tree: BodyTree, callee: DeclID, span: Span) -> String {
+    target_idx: sema_effect_decl_node(facts, callee)
+    if target_idx >= 0 && target_idx < facts.node_keys.len() {
+        return facts.node_keys[target_idx].copy()
+    }
+    if sema_effect_find_fact(facts, module_facts, caller, span) == .Val(pos) {
+        if module_facts[pos].callee == .Val(sym) {
+            return symbol_key(facts.symbols, tree.symbols, sym)
+        }
+    }
+    ""
+}
+
 // sema_effect_walk_expr's own work on `node`, the node at `expression`;
 // false when its children aren't walked. Fused into one NodeKind dispatch so
 // non-call leaf/expression nodes skip comptime-input, context, value-read, and
@@ -8311,6 +8534,13 @@ priv sema_effect_capped_field_may_panic: fn(node: SemaEffectNode, facts: SemaEff
 sema_effect_walk_expr_enter: fn(type_table: Interner, type_delta: ^[InternerDelta], nodes: ^[SemaEffectNode], node_index: Int, tree: BodyTree, expression: Int, node: BodyNode, facts: SemaEffectCallIndex, module_facts: [SemaCallSiteFact], diagnostics: ^[Diagnostic], caller: SemaEffectCaller) -> Bool {
     if node.kind == {
         .Call(callee, type_args, args) -> {
+            call_key: sema_effect_call_callee_key(facts, module_facts, caller, tree, callee, node.span)
+            if call_key != "" {
+                if args.len() == 2 {
+                    sema_effect_record_retry_scope(type_table, ^type_delta, ^nodes, node_index, facts, module_facts, caller, tree, call_key, args[0].value, args[1].value, node.span)
+                }
+                sema_effect_record_db_transaction(type_table, ^type_delta, ^nodes, node_index, facts, module_facts, caller, tree, call_key, args, node.span)
+            }
             if !sema_effect_in_assume_det(nodes[node_index], node.span) && sema_effect_walk_record_call_node(type_table, ^type_delta, ^nodes, node_index, tree, node, facts, module_facts, ^diagnostics, caller) {
                 return true
             }
@@ -8342,6 +8572,13 @@ sema_effect_walk_expr_enter: fn(type_table: Interner, type_delta: ^[InternerDelt
         }
         .MethodCall(receiver, method, _, args) -> {
             sema_effect_record_route(type_table, ^type_delta, ^nodes, node_index, facts, module_facts, caller, tree, method.name, args)
+            if !symbol_is_none(method.symbol) {
+                method_key: symbol_key(facts.symbols, tree.symbols, method.symbol)
+                if args.len() == 1 {
+                    sema_effect_record_retry_scope(type_table, ^type_delta, ^nodes, node_index, facts, module_facts, caller, tree, method_key, receiver, args[0].value, node.span)
+                }
+                sema_effect_record_db_transaction(type_table, ^type_delta, ^nodes, node_index, facts, module_facts, caller, tree, method_key, args, node.span)
+            }
             ^pass_trait_handled: false
             if !sema_effect_in_assume_det(nodes[node_index], node.span) {
                 if method.trait_owner == .Val(trait_owner) {
@@ -9176,11 +9413,36 @@ sema_effect_intern_bit: fn(names: ^NameTable, name: String) -> Int {
     id
 }
 
+// Core HTTP verb wrappers (`core.http.client.get`, `session_post`, ...) run
+// over shared TCP/TLS transport (`Net`) and declare the exact RFC 9110 leaf
+// (`Net.Read`, `Net.Add`, `Net.Replace`) for their fixed method. Returns that
+// leaf when `node` is such a Core HTTP wrapper, or None otherwise.
+sema_effect_core_http_net_leaf: fn(node: SemaEffectNode) -> String? {
+    if !module_is_core(node.module_identity) { return None }
+    if !node.key.contains(":<corelib>/core.http.client.") && !node.key.contains(":<corelib>/core.http.") {
+        return None
+    }
+    ^leaf: String?{None}
+    loop name in node.declared {
+        if name == "Net" { return None }
+        if name == "Net.Read" || name == "Net.Add" || name == "Net.Replace" {
+            if leaf != None { return None }
+            leaf = Val(name.copy())
+        }
+    }
+    leaf
+}
+
 sema_effect_solve_slow: fn(nodes: [SemaEffectNode], callers: [[Int]]) -> [[String]] {
+    http_net_leaves: [loop node in nodes { sema_effect_core_http_net_leaf(node) }]
     ^solved: [[String]]{}
     ^pending: [SemaEffectPending]{}
     loop (index, node) in nodes {
-        ^row: node.direct.copy()
+        ^row: [String]{}
+        loop name in node.direct {
+            mapped: if name == "Net" { http_net_leaves[index].copy() ?? name.copy() } else { name.copy() }
+            ^_: sema_effect_set_add(^row, mapped)
+        }
         if node.maximal {
             sema_effect_set_union(^row, authority_grantable_roots())
             sema_effect_set_add(^row, "Panic")
@@ -9201,10 +9463,11 @@ sema_effect_solve_slow: fn(nodes: [SemaEffectNode], callers: [[Int]]) -> [[Strin
         incoming: pending[cursor]
         cursor += 1
         loop caller in callers[incoming.node] {
+            propagated: if incoming.name == "Net" { http_net_leaves[caller].copy() ?? incoming.name.copy() } else { incoming.name.copy() }
             if nodes[caller].rare == .Val(rare) && rare.scoped_calls.len() > 0 {
-                sema_effect_solve_scoped(^solved, ^pending, nodes[caller], caller, nodes[incoming.node].key, incoming.name)
-            } else if sema_effect_set_add(^solved[caller], incoming.name) {
-                pending.push(SemaEffectPending{node: caller, name: incoming.name.copy()})
+                sema_effect_solve_scoped(^solved, ^pending, nodes[caller], caller, nodes[incoming.node].key, propagated)
+            } else if sema_effect_set_add(^solved[caller], propagated) {
+                pending.push(SemaEffectPending{node: caller, name: propagated.copy()})
             }
         }
     }
@@ -9225,9 +9488,22 @@ sema_effect_solve: fn(nodes: [SemaEffectNode], callers: [[Int]]) -> [[String]] {
     }
     unsafe_id: sema_effect_intern_bit(^names, "Unsafe")
     panic_id: sema_effect_intern_bit(^names, "Panic")
-    if unsafe_id < 0 || panic_id < 0 { return sema_effect_solve_slow(nodes, callers) }
+    net_id: sema_effect_intern_bit(^names, "Net")
+    if unsafe_id < 0 || panic_id < 0 || net_id < 0 { return sema_effect_solve_slow(nodes, callers) }
     unsafe_mask: 1 << unsafe_id
     panic_mask: 1 << panic_id
+    net_mask: 1 << net_id
+    ^http_net_leaf_masks: [Int]{}
+    if nodes.len() > 0 { http_net_leaf_masks.try_reserve(nodes.len()) !! () }
+    loop node in nodes {
+        if sema_effect_core_http_net_leaf(node) == .Val(leaf) {
+            leaf_id: sema_effect_intern_bit(^names, leaf)
+            if leaf_id < 0 { return sema_effect_solve_slow(nodes, callers) }
+            http_net_leaf_masks.push(1 << leaf_id)
+        } else {
+            http_net_leaf_masks.push(0)
+        }
+    }
     ^bits: [Int]{}
     ^in_queue: [Bool]{}
     ^queue: [Int]{}
@@ -9237,10 +9513,14 @@ sema_effect_solve: fn(nodes: [SemaEffectNode], callers: [[Int]]) -> [[String]] {
     }
     loop (index, node) in nodes {
         ^mask: 0
+        leaf_mask: http_net_leaf_masks[index]
         loop name in node.direct {
             id: sema_effect_intern_bit(^names, name)
             if id < 0 { return sema_effect_solve_slow(nodes, callers) }
             mask |= 1 << id
+        }
+        if leaf_mask != 0 && (mask & net_mask) != 0 {
+            mask = (mask - (mask & net_mask)) | leaf_mask
         }
         if node.maximal {
             mask |= grantable_mask | panic_mask
@@ -9267,6 +9547,7 @@ sema_effect_solve: fn(nodes: [SemaEffectNode], callers: [[Int]]) -> [[String]] {
         cur_bits: bits[node_index]
         if cur_bits == 0 { skip }
         loop caller in callers[node_index] {
+            leaf_mask: http_net_leaf_masks[caller]
             if nodes[caller].rare == .Val(rare) && rare.scoped_calls.len() > 0 {
                 callee_key: nodes[node_index].key
                 ^add_bits: 0
@@ -9285,6 +9566,9 @@ sema_effect_solve: fn(nodes: [SemaEffectNode], callers: [[Int]]) -> [[String]] {
                     }
                     if !renamed || bare_ok { add_bits |= bit }
                 }
+                if leaf_mask != 0 && (add_bits & net_mask) != 0 {
+                    add_bits = (add_bits - (add_bits & net_mask)) | leaf_mask
+                }
                 before: bits[caller]
                 after: before | add_bits
                 if after != before {
@@ -9295,8 +9579,12 @@ sema_effect_solve: fn(nodes: [SemaEffectNode], callers: [[Int]]) -> [[String]] {
                     }
                 }
             } else {
+                ^add_bits: cur_bits
+                if leaf_mask != 0 && (add_bits & net_mask) != 0 {
+                    add_bits = (add_bits - (add_bits & net_mask)) | leaf_mask
+                }
                 before: bits[caller]
-                after: before | cur_bits
+                after: before | add_bits
                 if after != before {
                     bits[caller] = after
                     if !in_queue[caller] {
@@ -12699,6 +12987,13 @@ sema_effect_walk_enter: fn(type_table: Interner, type_delta: ^[InternerDelta], w
                 }
                 .MethodCall(receiver, method, type_args, args) -> {
                     sema_effect_record_route(type_table, ^type_delta, ^nodes, node_index, facts, module_facts, caller, tree, method.name, args)
+                    if !symbol_is_none(method.symbol) {
+                        method_key: symbol_key(facts.symbols, tree.symbols, method.symbol)
+                        if args.len() == 1 {
+                            sema_effect_record_retry_scope(type_table, ^type_delta, ^nodes, node_index, facts, module_facts, caller, tree, method_key, receiver, args[0].value, node.span)
+                        }
+                        sema_effect_record_db_transaction(type_table, ^type_delta, ^nodes, node_index, facts, module_facts, caller, tree, method_key, args, node.span)
+                    }
                     sema_effect_record_value_reads(type_table, ^nodes, facts, node_index, tree, expression, node)
                     receiver_type: body_type(type_table, tree, receiver)
                     if {
@@ -12775,7 +13070,14 @@ sema_effect_walk_enter: fn(type_table: Interner, type_delta: ^[InternerDelta], w
                         }
                     }
                 }
-                .Call(callee, type_args, _) -> {
+                .Call(callee, type_args, args) -> {
+                    call_key: sema_effect_call_callee_key(facts, module_facts, caller, tree, callee, node.span)
+                    if call_key != "" {
+                        if args.len() == 2 {
+                            sema_effect_record_retry_scope(type_table, ^type_delta, ^nodes, node_index, facts, module_facts, caller, tree, call_key, args[0].value, args[1].value, node.span)
+                        }
+                        sema_effect_record_db_transaction(type_table, ^type_delta, ^nodes, node_index, facts, module_facts, caller, tree, call_key, args, node.span)
+                    }
                     sema_effect_record_call_decl_instantiation(type_table, type_delta, ^nodes, facts, node_index, callee, type_args, node.span)
                     sema_effect_record_lambda_call_row(^nodes, facts, module_facts, ^diagnostics, caller, tree, node_index, node)
                 }
@@ -13485,7 +13787,13 @@ sema_effect_walk_stmt_children: fn(type_table: Interner, type_delta: ^[InternerD
             }
             sema_effect_walk_stmt_list_children(type_table, ^type_delta, walk, ^nodes, facts, module_facts, ^diagnostics, caller, tree, body)
         }
-        .Transact(_, _, body, _) -> {
+        .Transact(_, _, body, span) -> {
+            if sema_effect_walk_node_index(walk) == .Val(node_index) {
+                sema_effect_node_rare_open(^nodes[node_index])
+                if nodes[node_index].rare.in_place() == .Val(rare) {
+                    rare.rollback_scopes.push(SemaEffectRollbackScope{span: span, db_transaction: false})
+                }
+            }
             sema_effect_walk_stmt_list_children(type_table, ^type_delta, walk, ^nodes, facts, module_facts, ^diagnostics, caller, tree, body)
         }
         .Break(_, _) | .Continue(_, _) -> {}
@@ -13756,6 +14064,9 @@ sema_effect_walk_core_closure_children: fn(type_table: Interner, type_delta: ^[I
         .Spawn(group, _, _, executable) -> {
             if group == .Val(group_value) {
                 sema_effect_walk_visit(type_table, ^type_delta, walk, ^nodes, facts, module_facts, ^diagnostics, caller, tree, group_value)
+            }
+            if sema_effect_walk_node_index(walk) == .Val(node_index) {
+                sema_effect_record_retry_spawn(type_table, ^type_delta, ^nodes, node_index, facts, module_facts, caller, tree, executable)
             }
             sema_effect_walk_lambda_children(type_table, ^type_delta, walk, ^nodes, facts, module_facts, ^diagnostics, caller, tree, executable)
         }
@@ -14071,43 +14382,377 @@ sema_effect_key_collect_calls: fn(type_table: Interner, type_delta: ^[InternerDe
     }
 }
 
-// Walks non-repeatable, non-deferred callees starting at `start` to find any
-// direct irreversible effect, returning the first offending callee or effect
-// name, or None when every reached irreversible effect is guarded. A library
-// effect is irreversible as its package declares it
-// (sema_effect_library_name_irreversible).
-sema_effect_find_unkeyed_irreversible: fn(nodes: [SemaEffectNode], inputs: [SemaEffectModuleInput], solved: [[String]], start: Int, seen: ^[Bool], visited: ^[Int]) -> String? {
+SemaEffectCleanRollbacks: struct {
+    db_spans: [Span],
+    transact_spans: [Span],
+}
+
+// Whether `span` lies within any span in `spans`.
+sema_effect_span_in_any: fn(spans: [Span], span: Span) -> Bool {
+    loop outer in spans {
+        if sema_effect_span_contains(outer, span) { return true }
+    }
+    false
+}
+
+// Whether `span` matches any span in `spans` exactly.
+sema_effect_span_equals_any: fn(spans: [Span], span: Span) -> Bool {
+    loop outer in spans {
+        if outer.start == span.start && outer.end == span.end { return true }
+    }
+    false
+}
+
+// Whether `target` performs only read-only effects and `DB.*` work (plus
+// internal `core.db` driver `State`), with no escaping I/O, user state,
+// dynamic dispatch, or non-repeatable spawned tasks.
+sema_effect_node_only_db_work: fn(nodes: [SemaEffectNode], inputs: [SemaEffectModuleInput], solved: [[String]], target: Int) -> Bool {
+    node: nodes[target]
+    if node.maximal { return false }
+    is_core_db: module_is_core(node.module_identity) && node.key.contains(":<corelib>/core.db.")
+    library: inputs[node.module_index].library_effects
+    if node.rare == .Val(rare) {
+        loop name in rare.library_reached {
+            if name.access != EffectAccess.Reads { return false }
+        }
+        loop row in rare.library_rows {
+            if row.access != EffectAccess.Reads { return false }
+        }
+        if rare.retry_spawns.len() > 0 { return false }
+    }
+    loop effect_name in solved[target] {
+        if effect_name.starts_with("!") { skip }
+        if sema_effect_access(effect_name, library) == EffectAccess.Reads { skip }
+        root: sema_effect_root(effect_scope_split(effect_name).base)
+        if root == "DB" { skip }
+        if is_core_db && root == "State" { skip }
+        return false
+    }
+    loop effect_name in node.declared {
+        if effect_name.starts_with("!") { skip }
+        if sema_effect_access(effect_name, library) == EffectAccess.Reads { skip }
+        root: sema_effect_root(effect_scope_split(effect_name).base)
+        if root == "DB" { skip }
+        if is_core_db && root == "State" { skip }
+        return false
+    }
+    true
+}
+
+// Whether `target` performs only read-only effects and `State.*` work, with no
+// escaping I/O, bare `DB`, dynamic dispatch, or non-repeatable spawned tasks.
+sema_effect_node_only_state_work: fn(nodes: [SemaEffectNode], inputs: [SemaEffectModuleInput], solved: [[String]], target: Int) -> Bool {
+    node: nodes[target]
+    if node.maximal { return false }
+    library: inputs[node.module_index].library_effects
+    if node.rare == .Val(rare) {
+        loop name in rare.library_reached {
+            if name.access != EffectAccess.Reads { return false }
+        }
+        loop row in rare.library_rows {
+            if row.access != EffectAccess.Reads { return false }
+        }
+        if rare.retry_spawns.len() > 0 { return false }
+    }
+    loop effect_name in solved[target] {
+        if effect_name.starts_with("!") { skip }
+        if sema_effect_access(effect_name, library) == EffectAccess.Reads { skip }
+        root: sema_effect_root(effect_scope_split(effect_name).base)
+        if root == "State" { skip }
+        return false
+    }
+    loop effect_name in node.declared {
+        if effect_name.starts_with("!") { skip }
+        if sema_effect_access(effect_name, library) == EffectAccess.Reads { skip }
+        root: sema_effect_root(effect_scope_split(effect_name).base)
+        if root == "State" { skip }
+        return false
+    }
+    true
+}
+
+// Whether spawned child task `spawn` reaches any non-repeatable work.
+sema_effect_spawn_unrepeatable: fn(nodes: [SemaEffectNode], inputs: [SemaEffectModuleInput], node_by_key: SemaEffectNodeKeys, solved: [[String]], library: [SemaLibraryEffectName], spawn: SemaEffectRetrySpawn) -> SemaEffectRetryOffender? {
+    if spawn.maximal {
+        return Val(SemaEffectRetryOffender{name: "a spawned task", irreversible: false})
+    }
+    loop effect_name in spawn.direct {
+        if sema_effect_access(effect_name, library) != EffectAccess.Reads {
+            return Val(SemaEffectRetryOffender{name: "a spawned task ({effect_name})", irreversible: sema_effect_irreversible_named(effect_name, library)})
+        }
+    }
+    loop edge in spawn.call_edges {
+        if edge == "__jet_panic__" { skip }
+        target: sema_effect_node_index(node_by_key, edge) ?? skip
+        if sema_effect_is_deferred_enqueue(nodes, target) || sema_effect_node_is_repeatable(nodes, inputs, solved, target) { skip }
+        ^any_irrev: false
+        target_lib: inputs[nodes[target].module_index].library_effects
+        loop eff in solved[target] {
+            if sema_effect_irreversible_named(eff, target_lib) { any_irrev = true }
+        }
+        return Val(SemaEffectRetryOffender{name: "a spawned task calling `{nodes[target].name}`", irreversible: any_irrev})
+    }
+    None
+}
+
+// Computes the proven-clean `db.transaction` and `#Transact` rollback scope
+// spans for a function or `#Retry` scope: a scope is clean only when no
+// escaping non-transactional write or non-repeatable child task occurs inside.
+sema_effect_clean_rollbacks: fn(nodes: [SemaEffectNode], inputs: [SemaEffectModuleInput], node_by_key: SemaEffectNodeKeys, solved: [[String]], library: [SemaLibraryEffectName], rollbacks: [SemaEffectRollbackScope], direct_spans: [TEffectSpan], calls: [SemaEffectRetryCall], spawns: [SemaEffectRetrySpawn]) -> SemaEffectCleanRollbacks {
+    ^clean: SemaEffectCleanRollbacks{db_spans: [Span]{}, transact_spans: [Span]{}}
+    if rollbacks.len() == 0 { return clean }
+    // Pass 1: prove `db.transaction` scopes first so `#Transact` can recognize
+    // a clean nested `db.transaction`.
+    loop rb in rollbacks {
+        if !rb.db_transaction { skip }
+        ^ok: true
+        if rb.has_closure {
+            if rb.maximal { ok = false }
+            if ok {
+                loop sp in rb.spawns {
+                    if sema_effect_spawn_unrepeatable(nodes, inputs, node_by_key, solved, library, sp) != None {
+                        ok = false
+                        break
+                    }
+                }
+            }
+            if ok {
+                loop site in rb.direct_spans {
+                    if sema_effect_access(site.name, library) == EffectAccess.Reads { skip }
+                    root: sema_effect_root(effect_scope_split(site.name).base)
+                    if root == "DB" { skip }
+                    if root == "State" && site.name == "State" {
+                        // Internal `core.db` call-site declared `State` is allowed
+                        // when matched by a `core.db` call at the same span.
+                        matched_db_call: loop rc in rb.retry_calls {
+                            if rc.span.start == site.span.start && rc.span.end == site.span.end && rc.callee.contains(":<corelib>/core.db.") {
+                                break true
+                            }
+                        } ?? false
+                        if matched_db_call { skip }
+                    }
+                    ok = false
+                    break
+                }
+            }
+            if ok {
+                loop edge in rb.call_edges {
+                    if edge == "__jet_panic__" { skip }
+                    target: sema_effect_node_index(node_by_key, edge) ?? skip
+                    if sema_effect_is_deferred_enqueue(nodes, target) || sema_effect_node_is_repeatable(nodes, inputs, solved, target) { skip }
+                    if !sema_effect_node_only_db_work(nodes, inputs, solved, target) {
+                        ok = false
+                        break
+                    }
+                }
+            }
+        }
+        if ok {
+            loop sp in spawns {
+                if sema_effect_span_contains(rb.span, sp.span) && sema_effect_spawn_unrepeatable(nodes, inputs, node_by_key, solved, library, sp) != None {
+                    ok = false
+                    break
+                }
+            }
+        }
+        if ok {
+            loop call in calls {
+                if !sema_effect_span_contains(rb.span, call.span) { skip }
+                if sema_effect_is_db_transaction_key(call.callee) { skip }
+                target: sema_effect_node_index(node_by_key, call.callee) ?? skip
+                if sema_effect_is_deferred_enqueue(nodes, target) || sema_effect_node_is_repeatable(nodes, inputs, solved, target) { skip }
+                if !sema_effect_node_only_db_work(nodes, inputs, solved, target) {
+                    ok = false
+                    break
+                }
+            }
+        }
+        if ok {
+            loop site in direct_spans {
+                if !sema_effect_span_contains(rb.span, site.span) { skip }
+                if site.span.start == rb.span.start && site.span.end == rb.span.end { skip }
+                if sema_effect_access(site.name, library) == EffectAccess.Reads { skip }
+                root: sema_effect_root(effect_scope_split(site.name).base)
+                if root == "DB" { skip }
+                ok = false
+                break
+            }
+        }
+        if ok { clean.db_spans.push(rb.span) }
+    }
+    // Pass 2: prove `#Transact` scopes (attempt-local `Shared`/`State.Replace`
+    // rollback; bare `DB` or external I/O inside breaks cleanliness unless
+    // inside a clean nested `db.transaction`).
+    loop rb in rollbacks {
+        if rb.db_transaction { skip }
+        ^ok: true
+        loop sp in spawns {
+            if sema_effect_span_contains(rb.span, sp.span) && sema_effect_spawn_unrepeatable(nodes, inputs, node_by_key, solved, library, sp) != None {
+                ok = false
+                break
+            }
+        }
+        if ok {
+            loop call in calls {
+                if !sema_effect_span_contains(rb.span, call.span) { skip }
+                if sema_effect_span_in_any(clean.db_spans, call.span) { skip }
+                target: sema_effect_node_index(node_by_key, call.callee) ?? skip
+                if sema_effect_is_deferred_enqueue(nodes, target) || sema_effect_node_is_repeatable(nodes, inputs, solved, target) { skip }
+                if !sema_effect_node_only_state_work(nodes, inputs, solved, target) {
+                    ok = false
+                    break
+                }
+            }
+        }
+        if ok {
+            loop site in direct_spans {
+                if !sema_effect_span_contains(rb.span, site.span) { skip }
+                if sema_effect_span_in_any(clean.db_spans, site.span) { skip }
+                if sema_effect_access(site.name, library) == EffectAccess.Reads { skip }
+                root: sema_effect_root(effect_scope_split(site.name).base)
+                if root == "State" { skip }
+                ok = false
+                break
+            }
+        }
+        if ok { clean.transact_spans.push(rb.span) }
+    }
+    clean
+}
+
+// Whether direct effect `site` is exempt inside one of `clean`'s proven
+// rollback scopes.
+sema_effect_retry_effect_exempt: fn(site: TEffectSpan, clean: SemaEffectCleanRollbacks) -> Bool {
+    root: sema_effect_root(effect_scope_split(site.name).base)
+    if sema_effect_span_in_any(clean.db_spans, site.span) {
+        if root == "DB" { return true }
+        // `core.db.transaction`'s own declared row names internal `State` at
+        // the exact transaction call span.
+        if root == "State" && sema_effect_span_equals_any(clean.db_spans, site.span) { return true }
+    }
+    if sema_effect_span_in_any(clean.transact_spans, site.span) && root == "State" {
+        return true
+    }
+    false
+}
+
+// Whether resolved call `callee_key` at `call_span` is exempt inside one of
+// `clean`'s proven rollback scopes.
+sema_effect_retry_call_exempt: fn(nodes: [SemaEffectNode], inputs: [SemaEffectModuleInput], solved: [[String]], callee_key: String, target: Int, call_span: Span, clean: SemaEffectCleanRollbacks) -> Bool {
+    if sema_effect_span_in_any(clean.db_spans, call_span) {
+        if sema_effect_is_db_transaction_key(callee_key) || sema_effect_node_only_db_work(nodes, inputs, solved, target) {
+            return true
+        }
+    }
+    if sema_effect_span_in_any(clean.transact_spans, call_span) {
+        if sema_effect_node_only_state_work(nodes, inputs, solved, target) {
+            return true
+        }
+    }
+    false
+}
+
+// Walks non-repeatable, non-deferred, non-rollback-exempt callees starting at
+// `start` to find any unguarded non-repeatable operation (across `DB`,
+// `State.Replace`, child tasks, `Net`, `FS`, `Exec`, `FFI`, `Browser`, and
+// mutating package effects). Returns the first offending callee or effect, or
+// None when every reached mutation is repeatable, deferred, or inside a proven
+// rollback scope.
+sema_effect_find_unrepeatable_retry_work: fn(nodes: [SemaEffectNode], inputs: [SemaEffectModuleInput], node_by_key: SemaEffectNodeKeys, solved: [[String]], start: Int, seen: ^[Bool], visited: ^[Int]) -> SemaEffectRetryOffender? {
     if seen[start] { return None }
     seen[start] = true
     visited.push(start)
     node: nodes[start]
-    loop effect_name in node.direct {
-        if sema_effect_vocabulary_irreversible(effect_name) {
-            return Val(if node.name != "" { node.name.copy() } else { effect_name.copy() })
+    library: inputs[node.module_index].library_effects
+    if node.maximal {
+        return Val(SemaEffectRetryOffender{name: if node.name != "" { node.name.copy() } else { "a function value" }, irreversible: false})
+    }
+    ^rollbacks: [SemaEffectRollbackScope]{}
+    ^spawns: [SemaEffectRetrySpawn]{}
+    if node.rare == .Val(rare) {
+        rollbacks = rare.rollback_scopes.copy()
+        spawns = rare.retry_spawns.copy()
+    }
+    call_sites: [loop mc in node.memory_calls { SemaEffectRetryCall{callee: mc.callee.copy(), span: mc.span} }]
+    clean: sema_effect_clean_rollbacks(nodes, inputs, node_by_key, solved, library, rollbacks, node.direct_spans, call_sites, spawns)
+    loop sp in spawns {
+        if sema_effect_spawn_unrepeatable(nodes, inputs, node_by_key, solved, library, sp) == .Val(found) {
+            return Val(found)
         }
     }
     ^has_guarded_callee: false
-    loop target in node.call_targets {
-        if target < 0 { skip }
+    if node.direct_spans.len() > 0 {
+        loop site in node.direct_spans {
+            if sema_effect_access(site.name, library) == EffectAccess.Reads { skip }
+            if sema_effect_retry_effect_exempt(site, clean) {
+                has_guarded_callee = true
+                skip
+            }
+            return Val(SemaEffectRetryOffender{
+                name: if node.name != "" { node.name.copy() } else { site.name.copy() },
+                irreversible: sema_effect_irreversible_named(site.name, library),
+            })
+        }
+    } else {
+        loop effect_name in node.direct {
+            if sema_effect_access(effect_name, library) != EffectAccess.Reads {
+                return Val(SemaEffectRetryOffender{
+                    name: if node.name != "" { node.name.copy() } else { effect_name.copy() },
+                    irreversible: sema_effect_irreversible_named(effect_name, library),
+                })
+            }
+        }
+    }
+    ^checked_targets: [Int]{}
+    loop call in node.memory_calls {
+        target: sema_effect_node_index(node_by_key, call.callee) ?? skip
+        checked_targets.push(target)
         if sema_effect_is_deferred_enqueue(nodes, target) || sema_effect_node_is_repeatable(nodes, inputs, solved, target) {
             has_guarded_callee = true
             skip
         }
-        if sema_effect_find_unkeyed_irreversible(nodes, inputs, solved, target, ^seen, ^visited) == .Val(found) {
+        if sema_effect_retry_call_exempt(nodes, inputs, solved, call.callee, target, call.span, clean) {
+            has_guarded_callee = true
+            skip
+        }
+        if sema_effect_find_unrepeatable_retry_work(nodes, inputs, node_by_key, solved, target, ^seen, ^visited) == .Val(found) {
+            return Val(found)
+        }
+    }
+    loop target in node.call_targets {
+        if target < 0 || checked_targets.contains(target) { skip }
+        if sema_effect_is_deferred_enqueue(nodes, target) || sema_effect_node_is_repeatable(nodes, inputs, solved, target) {
+            has_guarded_callee = true
+            skip
+        }
+        if sema_effect_find_unrepeatable_retry_work(nodes, inputs, node_by_key, solved, target, ^seen, ^visited) == .Val(found) {
             return Val(found)
         }
     }
     if !has_guarded_callee {
-        library: inputs[node.module_index].library_effects
         loop effect_name in node.declared {
-            if sema_effect_irreversible_named(effect_name, library) {
-                return Val(if node.name != "" { node.name.copy() } else { effect_name.copy() })
+            if sema_effect_access(effect_name, library) != EffectAccess.Reads {
+                return Val(SemaEffectRetryOffender{
+                    name: if node.name != "" { node.name.copy() } else { effect_name.copy() },
+                    irreversible: sema_effect_irreversible_named(effect_name, library),
+                })
             }
         }
         if node.rare == .Val(rare) {
             loop row in rare.library_rows {
-                if sema_effect_library_name_irreversible(row) {
-                    return Val(if node.name != "" { node.name.copy() } else { row.written.copy() })
+                if row.access != EffectAccess.Reads {
+                    return Val(SemaEffectRetryOffender{
+                        name: if node.name != "" { node.name.copy() } else { row.written.copy() },
+                        irreversible: sema_effect_library_name_irreversible(row),
+                    })
+                }
+            }
+            loop row in rare.library_reached {
+                if row.access != EffectAccess.Reads {
+                    return Val(SemaEffectRetryOffender{
+                        name: if node.name != "" { node.name.copy() } else { row.written.copy() },
+                        irreversible: sema_effect_library_name_irreversible(row),
+                    })
                 }
             }
         }
@@ -14115,12 +14760,42 @@ sema_effect_find_unkeyed_irreversible: fn(nodes: [SemaEffectNode], inputs: [Sema
     None
 }
 
+sema_effect_retry_job_diagnostic: fn(fn_name: String, span: Span, offender: SemaEffectRetryOffender) -> Diagnostic {
+    if offender.irreversible {
+        return sema_error(
+            "E0780",
+            span,
+            "retried job `{fn_name}` reaches irreversible `{offender.name}` without `#Repeatable`, an idempotency key, or `at_least_once: true`",
+            "when a retried job fails and runs again, an irreversible call that is neither repeatable nor keyed will run more than once and leave duplicate external side effects",
+            "wrap the call in a `#Repeatable(key: ...)` operation, defer it with `app.enqueue`, set `retries: 0`, or mark the job `#App.Job(at_least_once: true)` if duplicate delivery is acceptable",
+        )
+    }
+    sema_error(
+        "E0780",
+        span,
+        "retried job `{fn_name}` reaches non-repeatable `{offender.name}` without `#Repeatable`, a rollback scope, or `at_least_once: true`",
+        "when a retried job fails and runs again, a non-repeatable operation outside a proven rollback scope (`db.transaction` or `#Transact`) will run more than once and leave duplicate writes or stale state",
+        "wrap database writes in `db.transaction`, wrap shared-state writes in `#Transact`, mark or key the operation with `#Repeatable(key: ...)`, defer it with `app.enqueue`, set `retries: 0`, or mark the job `#App.Job(at_least_once: true)`",
+    )
+}
+
+sema_effect_retry_wrap_diagnostic: fn(fn_name: String, span: Span, offender_name: String) -> Diagnostic {
+    sema_error(
+        "E0780",
+        span,
+        "`#Retry` in `{fn_name}` reaches non-repeatable `{offender_name}` without `#Repeatable` or a rollback scope",
+        "when `#Retry` runs the operation again after a transient failure, a non-repeatable operation outside a proven rollback scope (`db.transaction` or `#Transact`) will run more than once and leave duplicate writes or stale state",
+        "wrap database writes in `db.transaction`, wrap shared-state writes in `#Transact`, mark or key the operation with `#Repeatable(key: ...)`, or move the mutating work outside `#Retry`",
+    )
+}
+
 // Checks `#Repeatable` / `#Repeatable(key: ...)` (E0778, E0779) and retried
-// `#App.Job` bodies (E0780) once every function's effect row has been solved.
+// `#App.Job` / `#Retry` bodies (E0780) once every function's effect row has
+// been solved.
 sema_effect_check_repeatable_and_retries: fn(nodes: [SemaEffectNode], inputs: [SemaEffectModuleInput], node_by_key: SemaEffectNodeKeys, solved: [[String]], diagnostics: ^[Diagnostic]) {
     ^any_marked: false
     loop node in nodes {
-        if node.rare == .Val(rare) && (rare.repeatable != None || rare.job_retry != None) {
+        if node.rare == .Val(rare) && (rare.repeatable != None || rare.job_retry != None || rare.retry_scopes.len() > 0) {
             any_marked = true
             break
         }
@@ -14131,6 +14806,7 @@ sema_effect_check_repeatable_and_retries: fn(nodes: [SemaEffectNode], inputs: [S
     loop node_index in 0..<nodes.len() {
         rare: nodes[node_index].rare ?? skip
         node: nodes[node_index]
+        library: inputs[node.module_index].library_effects
         ^node_diagnostics: [Diagnostic]{}
         if rare.repeatable == .Val(spec) {
             if spec.key_calls == .Val(key_calls) {
@@ -14197,7 +14873,7 @@ sema_effect_check_repeatable_and_retries: fn(nodes: [SemaEffectNode], inputs: [S
                 }
                 if !reported_bad {
                     loop site in node.direct_spans {
-                        if sema_effect_access(site.name, inputs[node.module_index].library_effects) != EffectAccess.Reads {
+                        if sema_effect_access(site.name, library) != EffectAccess.Reads {
                             node_diagnostics.push(
                                 sema_error(
                                     "E0778",
@@ -14215,45 +14891,48 @@ sema_effect_check_repeatable_and_retries: fn(nodes: [SemaEffectNode], inputs: [S
         }
         if rare.job_retry == .Val(job) && job.retries > 0 && !job.at_least_once {
             if !sema_effect_node_is_repeatable(nodes, inputs, solved, node_index) {
+                call_sites: [loop mc in node.memory_calls { SemaEffectRetryCall{callee: mc.callee.copy(), span: mc.span} }]
+                clean: sema_effect_clean_rollbacks(nodes, inputs, node_by_key, solved, library, rare.rollback_scopes, node.direct_spans, call_sites, rare.retry_spawns)
                 ^reported_retry: false
-                loop call in node.memory_calls {
-                    target: sema_effect_node_index(node_by_key, call.callee) ?? skip
-                    if sema_effect_is_deferred_enqueue(nodes, target) { skip }
-                    if sema_effect_node_is_repeatable(nodes, inputs, solved, target) { skip }
-                    found: sema_effect_find_unkeyed_irreversible(nodes, inputs, solved, target, ^seen, ^visited)
-                    loop row in visited { seen[row] = false }
-                    visited = [Int]{}
-                    if found == .Val(offender) {
-                        node_diagnostics.push(
-                            sema_error(
-                                "E0780",
-                                call.span,
-                                "retried job `{node.name}` reaches irreversible `{offender}` without `#Repeatable`, an idempotency key, or `at_least_once: true`",
-                                "when a retried job fails and runs again, an irreversible call that is neither repeatable nor keyed will run more than once and leave duplicate external side effects",
-                                "wrap the call in a `#Repeatable(key: ...)` operation, defer it with `app.enqueue`, set `retries: 0`, or mark the job `#App.Job(at_least_once: true)` if duplicate delivery is acceptable",
-                            ),
-                        )
-                        reported_retry = true
-                        break
+                if node.maximal {
+                    node_diagnostics.push(sema_effect_retry_job_diagnostic(node.name, node.maximal_span ?? job.span, SemaEffectRetryOffender{name: "a function value", irreversible: false}))
+                    reported_retry = true
+                }
+                if !reported_retry {
+                    loop sp in rare.retry_spawns {
+                        if sema_effect_spawn_unrepeatable(nodes, inputs, node_by_key, solved, library, sp) == .Val(offender) {
+                            node_diagnostics.push(sema_effect_retry_job_diagnostic(node.name, sp.span, offender))
+                            reported_retry = true
+                            break
+                        }
+                    }
+                }
+                ^checked_job_targets: [Int]{}
+                if !reported_retry {
+                    loop call in node.memory_calls {
+                        target: sema_effect_node_index(node_by_key, call.callee) ?? skip
+                        checked_job_targets.push(target)
+                        if sema_effect_is_deferred_enqueue(nodes, target) || sema_effect_node_is_repeatable(nodes, inputs, solved, target) { skip }
+                        if sema_effect_retry_call_exempt(nodes, inputs, solved, call.callee, target, call.span, clean) { skip }
+                        found: sema_effect_find_unrepeatable_retry_work(nodes, inputs, node_by_key, solved, target, ^seen, ^visited)
+                        loop row in visited { seen[row] = false }
+                        visited = [Int]{}
+                        if found == .Val(offender) {
+                            node_diagnostics.push(sema_effect_retry_job_diagnostic(node.name, call.span, offender))
+                            reported_retry = true
+                            break
+                        }
                     }
                 }
                 if !reported_retry {
                     loop target in node.call_targets {
-                        if target < 0 || sema_effect_is_deferred_enqueue(nodes, target) { skip }
-                        if sema_effect_node_is_repeatable(nodes, inputs, solved, target) { skip }
-                        found: sema_effect_find_unkeyed_irreversible(nodes, inputs, solved, target, ^seen, ^visited)
+                        if target < 0 || checked_job_targets.contains(target) { skip }
+                        if sema_effect_is_deferred_enqueue(nodes, target) || sema_effect_node_is_repeatable(nodes, inputs, solved, target) { skip }
+                        found: sema_effect_find_unrepeatable_retry_work(nodes, inputs, node_by_key, solved, target, ^seen, ^visited)
                         loop row in visited { seen[row] = false }
                         visited = [Int]{}
                         if found == .Val(offender) {
-                            node_diagnostics.push(
-                                sema_error(
-                                    "E0780",
-                                    job.span,
-                                    "retried job `{node.name}` reaches irreversible `{offender}` without `#Repeatable`, an idempotency key, or `at_least_once: true`",
-                                    "when a retried job fails and runs again, an irreversible call that is neither repeatable nor keyed will run more than once and leave duplicate external side effects",
-                                    "wrap the call in a `#Repeatable(key: ...)` operation, defer it with `app.enqueue`, set `retries: 0`, or mark the job `#App.Job(at_least_once: true)` if duplicate delivery is acceptable",
-                                ),
-                            )
+                            node_diagnostics.push(sema_effect_retry_job_diagnostic(node.name, job.span, offender))
                             reported_retry = true
                             break
                         }
@@ -14261,18 +14940,79 @@ sema_effect_check_repeatable_and_retries: fn(nodes: [SemaEffectNode], inputs: [S
                 }
                 if !reported_retry {
                     loop site in node.direct_spans {
-                        if sema_effect_vocabulary_irreversible(site.name) {
-                            node_diagnostics.push(
-                                sema_error(
-                                    "E0780",
-                                    site.span,
-                                    "retried job `{node.name}` reaches irreversible `{site.name}` without `#Repeatable`, an idempotency key, or `at_least_once: true`",
-                                    "when a retried job fails and runs again, an irreversible call that is neither repeatable nor keyed will run more than once and leave duplicate external side effects",
-                                    "wrap the call in a `#Repeatable(key: ...)` operation, defer it with `app.enqueue`, set `retries: 0`, or mark the job `#App.Job(at_least_once: true)` if duplicate delivery is acceptable",
-                                ),
-                            )
+                        if sema_effect_access(site.name, library) == EffectAccess.Reads { skip }
+                        if sema_effect_retry_effect_exempt(site, clean) { skip }
+                        node_diagnostics.push(sema_effect_retry_job_diagnostic(node.name, site.span, SemaEffectRetryOffender{
+                            name: site.name.copy(),
+                            irreversible: sema_effect_irreversible_named(site.name, library),
+                        }))
+                        reported_retry = true
+                        break
+                    }
+                }
+            }
+        }
+        // Check `#Retry` wrap scopes (`#Retry(...) fn`, `#Retry(...) { ... }`,
+        // `#Retry(...) expr`, and `core.retry.retry_run`). Skip when the
+        // enclosing function carries an audited/keyed `#Repeatable` promise.
+        enclosing_audited_repeatable: if rare.repeatable == .Val(spec) { spec.has_reason || spec.key_calls != None } else { false }
+        if !enclosing_audited_repeatable && rare.retry_scopes.len() > 0 {
+            loop scope in rare.retry_scopes {
+                clean: sema_effect_clean_rollbacks(nodes, inputs, node_by_key, solved, library, scope.rollback_scopes, scope.direct_spans, scope.retry_calls, scope.spawns)
+                ^reported_scope: false
+                if scope.maximal {
+                    node_diagnostics.push(sema_effect_retry_wrap_diagnostic(node.name, scope.span, "a function value"))
+                    reported_scope = true
+                }
+                if !reported_scope {
+                    loop sp in scope.spawns {
+                        if sema_effect_spawn_unrepeatable(nodes, inputs, node_by_key, solved, library, sp) == .Val(offender) {
+                            node_diagnostics.push(sema_effect_retry_wrap_diagnostic(node.name, sp.span, offender.name))
+                            reported_scope = true
                             break
                         }
+                    }
+                }
+                ^checked_scope_targets: [Int]{}
+                if !reported_scope {
+                    loop call in scope.retry_calls {
+                        target: sema_effect_node_index(node_by_key, call.callee) ?? skip
+                        checked_scope_targets.push(target)
+                        if sema_effect_is_deferred_enqueue(nodes, target) || sema_effect_node_is_repeatable(nodes, inputs, solved, target) { skip }
+                        if sema_effect_retry_call_exempt(nodes, inputs, solved, call.callee, target, call.span, clean) { skip }
+                        found: sema_effect_find_unrepeatable_retry_work(nodes, inputs, node_by_key, solved, target, ^seen, ^visited)
+                        loop row in visited { seen[row] = false }
+                        visited = [Int]{}
+                        if found == .Val(offender) {
+                            node_diagnostics.push(sema_effect_retry_wrap_diagnostic(node.name, call.span, offender.name))
+                            reported_scope = true
+                            break
+                        }
+                    }
+                }
+                if !reported_scope {
+                    loop edge in scope.call_edges {
+                        if edge == "__jet_panic__" { skip }
+                        target: sema_effect_node_index(node_by_key, edge) ?? skip
+                        if checked_scope_targets.contains(target) { skip }
+                        if sema_effect_is_deferred_enqueue(nodes, target) || sema_effect_node_is_repeatable(nodes, inputs, solved, target) { skip }
+                        found: sema_effect_find_unrepeatable_retry_work(nodes, inputs, node_by_key, solved, target, ^seen, ^visited)
+                        loop row in visited { seen[row] = false }
+                        visited = [Int]{}
+                        if found == .Val(offender) {
+                            node_diagnostics.push(sema_effect_retry_wrap_diagnostic(node.name, scope.span, offender.name))
+                            reported_scope = true
+                            break
+                        }
+                    }
+                }
+                if !reported_scope {
+                    loop site in scope.direct_spans {
+                        if sema_effect_access(site.name, library) == EffectAccess.Reads { skip }
+                        if sema_effect_retry_effect_exempt(site, clean) { skip }
+                        node_diagnostics.push(sema_effect_retry_wrap_diagnostic(node.name, site.span, site.name))
+                        reported_scope = true
+                        break
                     }
                 }
             }

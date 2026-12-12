@@ -2744,7 +2744,8 @@ ir_entry_function: fn(m: ^IRModule, p: IRProgram, entry: Int, failures: ^[IRBuil
     }
     row: m.functions[entry].result
     carried: ir_dev_state_cells(p)
-    if m.functions[entry].param_count > 0 || (row < 0 && p.checks.backtrace == .Full && p.checks.counting == None && p.checks.temp_storage == 4096 && p.checks.jobs.len() == 0 && !p.checks.checked_alloc && !p.checks.observe && p.checks.log_package == "" && p.checks.log_flag == "" && p.checks.entry_package == "" && !ir_timing_admitted(p) && p.sentries && !p.checks.harden && carried.len() == 0) {
+    shared_holders: ir_dev_state_shared_holders(p)
+    if m.functions[entry].param_count > 0 || (row < 0 && p.checks.backtrace == .Full && p.checks.counting == None && p.checks.temp_storage == 4096 && p.checks.jobs.len() == 0 && !p.checks.checked_alloc && !p.checks.observe && p.checks.log_package == "" && p.checks.log_flag == "" && p.checks.entry_package == "" && !ir_timing_admitted(p) && p.sentries && !p.checks.harden && carried.len() == 0 && shared_holders.len() == 0) {
         return entry
     }
     ty: if row >= 0 { ir_row_ty(m, p, row) } else { TYPE_ID_UNIT }
@@ -2775,7 +2776,8 @@ ir_entry_function: fn(m: ^IRModule, p: IRProgram, entry: Int, failures: ^[IRBuil
         _: ir_runtime(^m, ^b, "jet_rt_scratch_capacity", [Int]{bytes}, -1)
     }
     ir_dev_state_call(^m, p, ^b, carried, "jet_rt_dev_state_restore", span)
-    if carried.len() > 0 { _: ir_runtime(^m, ^b, "jet_rt_dev_state_watch", [Int]{}, -1) }
+    shared_entries: ir_dev_state_shared_restore(^m, p, ^b, shared_holders, span)
+    if carried.len() > 0 || shared_entries.len() > 0 { _: ir_runtime(^m, ^b, "jet_rt_dev_state_watch", [Int]{}, -1) }
     loop job in p.checks.jobs { ir_entry_job(^m, p, ^b, job, p.checks.declared_jobs, span) }
     ^selectable: false
     loop job in p.checks.jobs {
@@ -2789,6 +2791,7 @@ ir_entry_function: fn(m: ^IRModule, p: IRProgram, entry: Int, failures: ^[IRBuil
     }
     ir_entry_call(^m, p, ^b, entry, row, ty, span)
     ir_dev_state_call(^m, p, ^b, carried, "jet_rt_dev_state_publish", span)
+    ir_dev_state_shared_publish(^m, ^b, shared_entries)
     ir_emit(^b.f, IROp.Return, -1, -1, -1, -1, b.line)
     if b.error != "" {
         failures.push(IRBuildFailure{key: key.copy(), name: "entry", message: b.error.copy(), source_file: source_file, span: b.error_span.copy()})
@@ -2916,10 +2919,9 @@ ir_entry_job: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, job: IRJob, declared
     } else {
         returned: if !type_is_none(function.ret) { ir_fact(^m, p, ^b, function.ret, function.source_span) } else { type_none() }
         job_ty: type_or(ir_executable_return_in(m, p, function, returned), TYPE_ID_UNIT)
-        ^job_result: -1
-        if !ir_unit_type(m, p, job_ty) && !ir_never_type(m, p, job_ty) {
-            job_result = ir_value_type(^m, p, job_ty) ?? return ir_fail(^b, function.source_span, "job result type {ir_type_name(m, p, job_ty)}")
-        }
+        job_result: if !ir_unit_type(m, p, job_ty) && !ir_never_type(m, p, job_ty) {
+            ir_value_type(^m, p, job_ty) ?? return ir_fail(^b, function.source_span, "job result type {ir_type_name(m, p, job_ty)}")
+        } else { -1 }
         callee: ir_function_row_id(^m, p, job_row, [TypeID]{}) ?? return ir_fail(^b, function.source_span, "the job {job.name}")
         ir_entry_call(^m, p, ^b, callee, job_result, job_ty, span)
         ir_emit(^b.f, IROp.Return, -1, -1, -1, -1, b.line)
@@ -5600,10 +5602,9 @@ ir_alloc_served: fn(m: IRModule, row: Int) -> IRAllocServed? {
     buffer: ir_list_alloc_row(^m, p, word)
     assert(buffer != word && ir_list_alloc_row(^m, p, word) == buffer)
     assert(m.types[buffer].kind == m.types[word].kind && m.types[buffer].size == 8 && m.types[buffer].bits == m.types[word].bits)
-    ^served: ""
-    if ir_type_view(m, p, ir_module_row_ty(m, buffer)) == .Apply(name, args) && args.len() == 1 && ir_type_view(m, p, args[0]) == .List(element) {
-        served = "{name} {ir_type_name(m, p, element)}"
-    }
+    served: if ir_type_view(m, p, ir_module_row_ty(m, buffer)) == .Apply(name, args) && args.len() == 1 && ir_type_view(m, p, args[0]) == .List(element) {
+        "{name} {ir_type_name(m, p, element)}"
+    } else { "" }
     assert(served == ("{IR_ALLOC_TYPE} I64"))
     assert((m.alloc_held.get(buffer) ?? -1) == word)
     held: ir_alloc_served(m, buffer) ?? IRAllocServed{name: "", held: -1}

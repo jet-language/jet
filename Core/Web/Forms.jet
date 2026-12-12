@@ -337,6 +337,19 @@ WebFormTyped: struct<Model> {
         self.path_errors.get(wanted) ?? [String]{}
     }
 
+    /// Whether any validation error is currently recorded at `path`.
+    ///
+    /// ```jet
+    /// spec: WebFormFieldSpec{name: "name", value_type: .String, required: true, default: None, label: "Name", control: .Text, group: None, wire_name: "name"}
+    /// form_input: input("Person", [spec]) !! panic("bad input")
+    /// ^form: typed<WebFormFieldState>(form_input, "save") !! panic("bad form")
+    /// typed_validate(^form) !! ()
+    /// form.has_error_at(.name) // => true
+    /// ```
+    has_error_at: fn<F>(self, path: KeyPath<Model, F>) -> Bool {
+        !self.errors_at(path).is_empty()
+    }
+
     /// Maps each failure in `failed` onto the matching field (by its dotted
     /// key path) or onto the form root when `FieldError.path` is empty, and
     /// marks the form invalid when any failure is recorded.
@@ -416,6 +429,26 @@ WebFormActionError: struct {
     /// ```
     errors_at: fn<Model, F>(self, path: KeyPath<Model, F>) -> [String] {
         self.field_errors.get(path.name()) ?? [String]{}
+    }
+
+    /// Whether any action error is recorded at `path`.
+    ///
+    /// ```jet
+    /// error: action_error().with_error_at(KeyPath<WebFormFieldState, String>{.name}, "taken")
+    /// error.has_error_at(KeyPath<WebFormFieldState, String>{.name}) // => true
+    /// ```
+    has_error_at: fn<Model, F>(self, path: KeyPath<Model, F>) -> Bool {
+        !self.errors_at(path).is_empty()
+    }
+
+    /// This action error with `message` recorded at the typed field `path`.
+    ///
+    /// ```jet
+    /// error: action_error().with_error_at(KeyPath<WebFormFieldState, String>{.name}, "taken")
+    /// error.errors_at(KeyPath<WebFormFieldState, String>{.name})[0] // => taken
+    /// ```
+    with_error_at: fn<Model, F>(self, path: KeyPath<Model, F>, message: String) -> WebFormActionError {
+        action_field_error(self, path.name(), message)
     }
 
     impl Display {
@@ -2387,6 +2420,14 @@ priv FormTestOrder: struct {
     }
     form.apply_validation(failed)
     assert_eq(form.state(), "invalid")
+    assert(failed.has_error_at(KeyPath<FormTestOrder, String>{.email}))
+    assert(failed.has_error_at(KeyPath<FormTestOrder, String>{.ship_to.country}))
+    assert(!failed.has_error_at(KeyPath<FormTestOrder, String>{.ship_to.zip}))
+    assert_eq(failed.errors_at(KeyPath<FormTestOrder, String>{.ship_to.country})[0], "unsupported destination")
+    assert_eq(failed.form_errors()[0], "order window closed")
+    assert(form.has_error_at(.email))
+    assert(form.has_error_at(.ship_to.country))
+    assert(!form.has_error_at(.ship_to.zip))
     assert_eq(form.errors_at(.email)[0], "already registered")
     assert_eq(form.errors_at(.ship_to.country)[0], "unsupported destination")
     assert_eq(form.errors_at(.ship_to.zip).len(), 0)
@@ -2394,8 +2435,11 @@ priv FormTestOrder: struct {
     err_state: form.errors()
     assert_eq((err_state.fields.get("ship_to.country") ?? [String]{})[0], "unsupported destination")
 
-    action_err: action_validation(failed)
+    action_err: action_validation(failed).with_error_at(KeyPath<FormTestOrder, String>{.ship_to.zip}, "postal code required")
+    assert(action_err.has_error_at(KeyPath<FormTestOrder, String>{.ship_to.country}))
+    assert(action_err.has_error_at(KeyPath<FormTestOrder, String>{.ship_to.zip}))
     assert_eq(action_err.errors_at(KeyPath<FormTestOrder, String>{.ship_to.country})[0], "unsupported destination")
+    assert_eq(action_err.errors_at(KeyPath<FormTestOrder, String>{.ship_to.zip})[0], "postal code required")
     assert_eq(action_err.errors_at(KeyPath<FormTestOrder, String>{.email})[0], "already registered")
     assert_eq(action_err.form_errors[0], "order window closed")
 }
