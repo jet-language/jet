@@ -3,7 +3,7 @@
     "version": 4,
     "project": "Jet",
     "nextNum": 7089,
-    "rev": 118041,
+    "rev": 118050,
     "ui": {
       "toggled": [
         "dec-group:syntax",
@@ -51,7 +51,7 @@
         "radar:G3"
       ]
     },
-    "completionCursor": "2026-12-12T19:30:11.734Z",
+    "completionCursor": "2026-12-12T20:46:35.130Z",
     "dayStart": {
       "date": "2026-12-12",
       "openCards": 261,
@@ -53772,8 +53772,8 @@
       "parentId": null,
       "needsAcceptance": false,
       "created": "2026-11-27T21:28:08.583Z",
-      "updated": "2026-12-12T20:39:35.354Z",
-      "updatedBy": "Wave-J-Closer-3",
+      "updated": "2026-12-12T21:07:25.960Z",
+      "updatedBy": "Orchestrator",
       "criteriaLastN": 14
     },
     {
@@ -53998,7 +53998,7 @@
       "parentId": null,
       "needsAcceptance": false,
       "created": "2026-11-27T21:28:10.503Z",
-      "updated": "2026-12-12T20:10:19.052Z",
+      "updated": "2026-12-12T21:06:19.894Z",
       "updatedBy": "Orchestrator",
       "criteriaLastN": 6
     },
@@ -114625,223 +114625,214 @@
       "id": "D-FOREIGN-BRIDGE1",
       "cardId": "c0im9zg7",
       "group": "other",
-      "title": "External foreign bridges: typed link facts, unsealed FFI under Unsafe, worker Python, and consuming finish",
-      "situation": "Jet is moving its C, Python, and Rust bridges out of the compiler into ordinary external libraries. Today those bridges depend on hardcoded compiler link steps, Core-only unsafe seals, and a hardcoded C effect name on targets. Every programmer who calls foreign code or audits unsafe dependencies feels this boundary. This ballot sets the public contract for external bridge libraries across build linking, unsafe safety checks, Python execution, and fallible handle closing. We recommend Option A: typed link facts from item expansion, no third-party unsafe seals, crash-isolated worker Python by default, and consuming finish beside infallible close.",
-      "gist": "How should external foreign bridge libraries handle native linking, unsafe boundaries, default Python execution, and fallible handle closing?",
-      "lesson": "A foreign bridge has two jobs: generating checked Jet wrappers at compile time and linking native code during the build. Pure compile-time expansion cannot run external tools or hide unsafe code from callers. Running native toolchains in explicit build stages and keeping foreign effects unsealed under Unsafe preserves auditing. Defaulting Python to an isolated worker and pairing infallible close with consuming finish keeps one safety rule across Jet.",
-      "explainer": "External bridge packages implement a public ForeignBridge trait alongside item expansion. Pure expansion emits checked foreign declarations plus a typed link request and bridge-identity digest. The build stage then invokes native toolchains under explicit Exec and FS authority without arbitrary linker flags.\n\nNo third-party package receives Core's unsafe seal. Foreign calls charge the package's FFI effect under Unsafe, so denying Unsafe always blocks them. Worker Python stays the crash-isolated default, while in-process CPython requires an unsafe block and a GIL token. Foreign handles follow Jet's consuming finish law beside infallible close.",
-      "story": "Maya uses external C and Python packages to parse binary files and run a small model. Her team denies Unsafe on its request-handling package and expects every foreign call to fail compilation there. When a Python extension crashes, her Jet server should catch a normal error instead of dying. When she writes to a C file handle, she wants explicit close errors through finish while automatic cleanup stays safe on early returns.",
-      "inWild": "// Rust PyO3 gates in-process CPython behind a GIL token and owned vs borrowed handles:\n// https://docs.rs/pyo3/latest/pyo3/\nPython::with_gil(|py| -> PyResult<i64> { py.import(\"ops\")?.call_method1(\"add\", (2, 3))?.extract() })\n// Rust cxx and Mozilla UniFFI ship external bridge generators over a minimal C ABI:\n// https://cxx.rs/ and https://mozilla.github.io/uniffi-rs/",
-      "detail": "This ballot settles the remaining public-API and safety-boundary gates for card `#7066 c3` (audit §9 items B3, B4, and B5). Prior ratifications already settle the surrounding choices. `D-FFI-FIRSTPARTY1=B` makes all language readers external packages, with C and Python top priority. `D-CONSTTIME-HOME1=B` keeps `Compiler/JetTimingCheck/` as a versioned internal compiler component. `D-PYTHON-MODE1=A` places `FFI` and package effects (`c.FFI`, `python.FFI`, `python.FFI(\"ops\")`) beneath `Unsafe`.\n\nLive code already provides open `FFI` (`Compiler/Prelude/Effects.jet:165-177`), `ExpandItems` (`Core/Prelude/Prelude.jet:820-836`), `Language` (`Core/Prelude/Prelude.jet:1297-1300`), and `JetDriverForeignLinkFacts` (`Compiler/JetDriver/Source/Driver/ForeignDeps.jet:84-92`). However, `ForeignBridge` does not yet exist, and 24 hardcoded `Language` structs plus 9,155 compiler LOC still host foreign binding and linking. Core seals `#Unsafe` via `module_is_core` (`Compiler/JetSema/Source/Sema/Effects/Checks.jet:4061-4064,4115-4123`). `Core/Target/Target.jet:79,101` hardcodes the `\"c.FFI\"` alias string, and `Tests/diagnostics_coverage_allowlist.tsv:66-68` still leaves `E3201`, `E3209`, and `E3210` without UI snapshots.\n\nUnder Option A, `ForeignBridge` pairs with `DSL` and `ExpandItems`. Pure `expand_items` emits checked C-ABI `extern` declarations and safe wrappers carrying `<pkg>.FFI(\"<lib>\")`. Pure `expand_data` emits a typed `ForeignLinkRequest` plus a deterministic bridge-identity digest into `JetDriverForeignLinkFacts`. Native tools (`cc`, `cargo`, `clang`, `pkg-config`) run only in the explicit build stage under `Exec` and `FS` authority. Respecting `R-NO-COMPILE-CACHING-OR-2F32BB`, Jet source always compiles fresh; the bridge digest verifies native foreign-archive provenance and prevents stale `.a` reuse across toolchain upgrades.\n\nOption A grants no third-party `#Unsafe` seal, keeping Core's `module_is_core` rule intact. Because `D-PYTHON-MODE1=A` puts every `<pkg>.FFI` under `Unsafe`, `deny: [Unsafe]` and `-[!Unsafe]>` always refuse foreign calls by ancestry. Generated bridge wrappers marshal over safe Jet primitives (`[U8]`, `#Layout(c)` records) around the single raw `extern` edge, avoiding bare `Unsafe` leaks when callers grant `python.FFI(\"ops\")`. `Core/Target/Target.jet:79,101` replaces the `\"c.FFI\"` string with a native-ABI capability check independent of local import aliases.\n\nOption A keeps the crash-isolated supervised worker process (`python.FFI(\"<lib>\")`) as the safe Python default. Optional in-process CPython requires `#Unsafe(\"reason\")`, an explicit `^PyGIL` capability token (accounting for free-threaded CPython 3.13t), and distinct owned (`#!Copy`, `impl Close`) versus borrowed object handles. Foreign handles with fallible close (`fclose`, `sqlite3_close`) follow ratified `D-FILEWRITER-CLOSE1=A`. They pair infallible `Close.close(^^self) Never!` with consuming `finish: fn(^^self) ... E!`, keeping quiet post-error cleanup and loud unhandled normal-exit loss.\n\nEvery option keeps Jet's minimal C ABI floor in core: `#Layout(c)`, C-ABI `extern` lowering (`BuildForeign.jet`), and C-safe checks (`Guest.jet`). Core also retains callback trampolines (`FFICallback.jet`), the `FFI` + `#Unsafe` floor, comptime foreign refusal, and `#build.target.layout.*`. Pre-extraction UI snapshots for `E3201`, `E3209`, and `E3210` apply under every option. `D-UNSAFE-SCOPE1` remains open separately; Option A stays compatible either way.",
+      "title": "External foreign bridges: typed link facts and unsealed FFI under Unsafe",
+      "situation": "A foreign bridge lets a Jet library call code written in another language, such as C or Python. Today those bridges live inside the compiler, relying on hardcoded link steps and Core-only safety exemptions that ordinary packages cannot use. Teams that move bridges into external packages or audit unsafe dependencies need one clear contract for native linking and safety boundaries. This vote decides how external bridges declare native link facts and unsafe boundaries; we recommend typed link requests with no third-party unsafe exemptions.",
+      "gist": "How should external foreign bridge packages declare native link facts and enforce unsafe boundaries?",
+      "lesson": "A foreign bridge generates checked Jet wrappers at compile time and links native libraries during the build. Pure compile-time expansion cannot run external tools or hide unsafe operations from callers. Emitting typed link requests for the build stage keeps native toolchains auditable. Keeping foreign effects unsealed under Unsafe preserves one clear safety audit rule across every library.",
+      "explainer": "External bridge packages implement a public ForeignBridge trait alongside item expansion. Pure expansion emits checked foreign declarations plus a typed link request and compile-time identity inputs. The explicit build stage then runs native toolchains under Exec and FS authority and records toolchain fingerprints.\n\nNo third-party package receives Core's unsafe seal. Core foreign imports bind the bridge package's own FFI effect directly under Unsafe, so denying Unsafe always blocks foreign calls. Settled Jet rules for worker Python and fallible handle closing stay unchanged across every option.",
+      "story": "Maya installs external C and Python bridge packages for a web service. Her team denies Unsafe in its request handlers and expects every foreign call there to fail compilation. When her team upgrades the system C compiler, she wants the build to detect stale native archives automatically instead of silently linking outdated binaries.",
+      "inWild": "// Rust cxx generates typed C++ bridges over a C ABI (https://cxx.rs/):\n#[cxx::bridge] mod ffi { extern \"C++\" { fn add(a: i64, b: i64) -> i64; } }\n// Cargo build.rs emits untyped linker strings to stdout (https://doc.rust-lang.org/cargo/reference/build-scripts.html):\nprintln!(\"cargo:rustc-link-lib=static=ops_bridge\");",
+      "detail": "This ballot settles the public bridge-contract gate for card `#7066 c3`. Prior ratifications already settle the surrounding choices. `D-FFI-FIRSTPARTY1=B` moves language readers into external packages, prioritizing C and Python. `D-CONSTTIME-HOME1=B` keeps `Compiler/JetTimingCheck/` as a versioned internal compiler component. `D-PYTHON-MODE1=A` places `python.FFI` beneath `Unsafe`, while `D-FFI-PY1=A` settles supervised worker Python as the default alongside an opt-in in-process embed tier with explicit GIL management. `D-FILEWRITER-CLOSE1=A` pairs infallible `Close.close(^^self)` with consuming `finish`. Every option keeps those rulings unchanged.\n\nOn `dev` (`4ed106bcf053`), `ExpandItems` lives at `Core/Prelude/Prelude.jet:1301-1317`. `Language` lives at `Core/Prelude/Prelude.jet:1790-1793`, followed by 24 language structs (`:1798-1942`). `Unsafe` lives at `Compiler/Prelude/Effects.jet:209-220` alongside open `FFI` (`:165-177`). `JetDriverForeignLinkFacts` lives at `Compiler/JetDriver/Source/Driver/ForeignDeps.jet:84-92`.\n\nToday 9,172 compiler LOC across 16 dedicated FFI files still host foreign binding and linking. Core seals `#Unsafe` through `module_is_core` at `Compiler/JetSema/Source/Sema/Effects/Checks.jet:4739-4744`. `Core/Target/Target.jet:81,111` still hardcodes the `\"c.FFI\"` alias string. `Tests/diagnostics_coverage_allowlist.tsv` also leaves `E3201`, `E3209`, and `E3210` without UI snapshots.\n\nUnder Option A, `ForeignBridge` pairs with `DSL` and `ExpandItems`. Pure `expand_items` emits checked `#Import` C-ABI declarations and safe wrappers. Pure `expand_data` (`-[]>`) emits `ForeignLinkRequest` plus compile-time identity inputs: bridge version, source digest, and `#build.target`. A new sema/driver pass collects `ForeignLinkRequest` from `__jet_expand_data_*` into `JetDriverForeignLinkFacts`. The explicit build stage runs `cc`, `cargo`, `clang`, or `pkg-config` under `Exec` and `FS` authority. That stage folds native toolchain fingerprints into archive provenance, while Jet source compiles fresh per `R-NO-COMPILE-CACHING-OR-2F32BB`.\n\nOption A adds no third-party `#Unsafe` seal, keeping Core's `module_is_core` rule intact. Core `#Import` binds a declared `#Effect(parent: FFI)` child effect such as `python.FFI(\"ops\")` directly while preserving unforgeable `FFI` and `Unsafe` ancestry. Consequently, `deny: [Unsafe]` and `-[!Unsafe]>` always refuse foreign calls. Wrappers marshal through `[U8]` and `#Layout(c)` records around `#Import`, avoiding bare `Unsafe` leaks when callers grant `python.FFI(\"ops\")`. `Core/Target/Target.jet:81,111` replaces `\"c.FFI\"` with a native-ABI capability check.\n\nIn the wild, Rust's `cxx` and Mozilla UniFFI prove external bridges work well over a minimal C ABI. By contrast, Cargo `build.rs` scripts show how untyped linker strings and opaque build steps weaken auditing and archive provenance. Zig embeds Clang for `@cImport`, trading a much larger compiler for direct C macro translation.\n\nEvery option keeps Jet's minimal C-ABI floor in Core: `#Layout(c)`, `#Import` lowering (`BuildForeign.jet`), C-safe checks (`Guest.jet`), and callback trampolines (`FFICallback.jet`). Core also keeps open `FFI` under `#Unsafe`, comptime foreign refusal, and `#build.target.layout.*`. Pre-extraction UI snapshots for `E3201`, `E3209`, and `E3210` apply under every option. `D-UNSAFE-SCOPE1` stays open separately, and every option remains compatible either way.",
       "options": [
         {
           "key": "A",
-          "name": "Typed bridge link facts, unsealed FFI, worker Python, consuming finish",
-          "detail": "Add a public `ForeignBridge` trait paired with `DSL` and `ExpandItems`. Pure expansion emits checked foreign wrappers plus a typed `ForeignLinkRequest` and deterministic bridge-identity digest. Native toolchains run only in the explicit build stage under `Exec` and `FS` authority.\n\nNo third-party `#Unsafe` seal is added; external bridges charge `<pkg>.FFI` under `Unsafe` and marshal safely around the raw `extern` edge. Target rules drop the hardcoded `\"c.FFI\"` alias string. Python defaults to a supervised worker process, gating in-process CPython behind `#Unsafe` and `^PyGIL`, while fallible foreign handles pair infallible `Close` with consuming `finish`.",
-          "technical": "`ExpandItems.expand_data` feeds `ForeignLinkRequest` and bridge-identity bytes (bridge version, source, native toolchain, target) into `JetDriverForeignLinkFacts` (`Compiler/JetDriver/Source/Driver/ForeignDeps.jet:84-92`). Jet source stays uncached per `R-NO-COMPILE-CACHING-OR-2F32BB`; the digest verifies native archive provenance only.\n\nKeep Core's `module_is_core` seal (`Checks.jet:4061-4064`) unchanged and migrate `Core/Target/Target.jet:79,101` from `\"c.FFI\"` to a native-ABI capability check. Gate optional in-process CPython behind `#Unsafe(\"reason\")`, `^PyGIL`, and `#!Copy` owned vs borrowed handles. Standardize fallible foreign close on `D-FILEWRITER-CLOSE1=A`: `Close.close(^^self) Never!` plus consuming `finish: fn(^^self) ... E!`.",
-          "code": "// Proposed external bridge contract (Option A):\nPyOps: PyBridge{ module \"ops\"; fn add(a: Int, b: Int) -> Int }\n// Worker Python by default under python.FFI(\"ops\") (child of Unsafe):\nsum: PyOps.add(2, 3)!\n// Opt-in expert in-process CPython requires #Unsafe + ^PyGIL:\n#Unsafe(\"GIL held; owned PyObject\") { fast_add(^gil, 2, 3)! }\n// Fallible foreign handles pair infallible Close with consuming finish:\nfile.finish()!"
+          "name": "Typed bridge link facts and unsealed FFI under Unsafe",
+          "detail": "Add a public `ForeignBridge` trait paired with `DSL` and `ExpandItems`. Pure item expansion emits checked `#Import` declarations, safe wrappers, a typed `ForeignLinkRequest`, and compile-time identity inputs. Native toolchains run only in the explicit build stage under `Exec` and `FS` authority, recording toolchain fingerprints.\n\nNo third-party `#Unsafe` seal is added. Core `#Import` binds the package's declared child effect under `FFI` and `Unsafe`, so denying `Unsafe` always blocks foreign calls. Target rules replace the hardcoded C alias with a native-ABI capability check, while worker Python and consuming `finish` stay unchanged.",
+          "technical": "Pure `ExpandItems.expand_data` (`-[]>`) emits `ForeignLinkRequest` plus compile-time identity inputs (bridge version, DSL/source digest, `#build.target`). A new sema/driver pass collects `ForeignLinkRequest` from `__jet_expand_data_*` into `JetDriverForeignLinkFacts` (`Compiler/JetDriver/Source/Driver/ForeignDeps.jet:84-92`). The build stage runs `cc`, `cargo`, `clang`, or `pkg-config` under `Exec`/`FS` and folds toolchain fingerprints into archive provenance. Jet source stays uncached per `R-NO-COMPILE-CACHING-OR-2F32BB`.\n\nCore keeps `module_is_core` (`Compiler/JetSema/Source/Sema/Effects/Checks.jet:4739-4744`) unchanged. Core `#Import` binds declared `#Effect(parent: FFI)` child effects (`python.FFI(\"ops\")`) directly while preserving `FFI` -> `Unsafe` ancestry. `Core/Target/Target.jet:81,111` replaces `\"c.FFI\"` with a native-ABI capability check. Settled baselines `D-PYTHON-MODE1=A`, `D-FFI-PY1=A`, and `D-FILEWRITER-CLOSE1=A` (`Close.close(^^self)` plus consuming `finish`) stay unchanged.",
+          "code": "// Option A: typed ForeignBridge link facts + unsealed <pkg>.FFI\nPyOps: PyBridge{ module \"ops\"; add: fn(a: Int, b: Int) -> Int }\n// Pure expand_data emits ForeignLinkRequest; build stage fingerprints cc/cargo.\nsum: PyOps.add(2, 3)!                          // ok with python.FFI(\"ops\")\n#Unsafe(\"GIL held\") { fast_add(^gil, 2, 3)! }  // expert in-process path unchanged\n// deny: [Unsafe] -> compile error (python.FFI sits under Unsafe by ancestry)"
         },
         {
           "key": "B",
-          "name": "Typed bridge link facts, manifest Unsafe seals, fallible Close",
-          "detail": "Keep Option A's typed `ForeignBridge` link facts, build-stage authority, non-alias target check, and worker-default Python. Add an explicit package-manifest trust seal so a root package can seal named external bridges' internal `#Unsafe` marshaling behind `<pkg>.FFI`.\n\nAlso allow foreign handles to report close errors through a fallible close contract during automatic scope exit instead of requiring a separate consuming `finish` call.",
-          "technical": "Extends `package.jet` trust policy so approved bridge packages share Core's `module_is_core` `#Unsafe` sealing for internal pointer marshaling while still charging `<pkg>.FFI` under `Unsafe`. Lets bridges write raw-pointer marshaling freely without leaking bare `Unsafe` to callers holding `python.FFI(\"ops\")`.\n\nAmends `D-FILEWRITER-CLOSE1=A` and `Compiler/Prelude/Traits.jet:254-258` (`Close`). Adds either fallible `Close` or a sibling `TryClose` trait for foreign handles, requiring new unwinding and double-failure rules.",
-          "code": "// Proposed Option B: manifest trust seal + fallible scope close\n// In package.jet: policy: { trust_unsafe_bridges: [\"c\", \"python\"] }\nPyOps: PyBridge{ module \"ops\"; fn add(a: Int, b: Int) -> Int }\nsum: PyOps.add(2, 3)!\n// Foreign handle reports close failure via fallible Close / TryClose\nhandle: c_files.open(\"data.bin\")!"
+          "name": "Typed bridge link facts plus manifest Unsafe trust seals",
+          "detail": "Keep Option A's `ForeignBridge` trait, typed `ForeignLinkRequest`, build-stage toolchain provenance, and non-alias target check. Add a `package.jet` trust-seal list so approved external bridges can seal internal `#Unsafe` pointer marshaling behind `<pkg>.FFI`.\n\nForeign calls still charge `<pkg>.FFI` beneath `Unsafe`, so denying `Unsafe` still blocks them. Settled rules for worker Python and infallible `Close.close(^^self)` plus consuming `finish` stay unchanged.",
+          "technical": "Uses the same pure `ExpandItems.expand_data` (`-[]>`) link request, sema/driver collection pass into `JetDriverForeignLinkFacts`, and build-stage toolchain fingerprinting as Option A. Extends `package.jet` policy so listed bridge packages share Core's `module_is_core` `#Unsafe` seal (`Compiler/JetSema/Source/Sema/Effects/Checks.jet:4739-4744`).\n\nApproved bridges can write raw-pointer marshaling freely without leaking bare `Unsafe` to callers holding `python.FFI(\"ops\")`, while `deny: [Unsafe]` still blocks `<pkg>.FFI`. Keeps `D-PYTHON-MODE1=A`, `D-FFI-PY1=A`, `D-FILEWRITER-CLOSE1=A`, and the `Core/Target/Target.jet:81,111` native-ABI check unchanged.",
+          "code": "// Option B: typed link facts + package.jet Unsafe trust seal\n// package.jet -> policy: { trust_unsafe_bridges: [\"c\", \"python\"] }\nPyOps: PyBridge{ module \"ops\"; add: fn(a: Int, b: Int) -> Int }\nsum: PyOps.add(2, 3)!                          // seals internal #Unsafe in python.FFI\n#Unsafe(\"GIL held\") { fast_add(^gil, 2, 3)! }  // expert in-process path unchanged\n// deny: [Unsafe] -> compile error (python.FFI still sits under Unsafe)"
         },
         {
           "key": "C",
-          "name": "Build-script linking, unsealed FFI, in-process Python default, consuming finish",
-          "detail": "Skip adding a `ForeignBridge` driver link-request contract. External bridge packages run `cc`, `cargo`, `clang`, and `pkg-config` directly through ordinary `build.jet` steps. Unsealed FFI under `Unsafe`, the non-alias target check, and consuming `finish` beside infallible `Close` remain the same as Option A.\n\nMake in-process CPython with `^PyGIL` and owned/borrowed handles the default Python mode. That lowers call latency and enables direct object sharing, while moving the isolated worker process to opt-in.",
-          "technical": "Avoids adding `ForeignLinkRequest` or bridge-identity digests to `JetDriverForeignLinkFacts`. Relies on each bridge package's `build.jet` script for native compilation and linker inputs, leaving provenance and stale-archive detection to each bridge.\n\nDefaults Python calls to in-process CPython linked into the Jet binary under `python.FFI`, requiring a `^PyGIL` token on default calls. A Python C-extension segfault or unhandled native abort terminates the host Jet process instead of returning a recoverable Jet error.",
-          "code": "// Proposed Option C: build.jet linking + in-process Python default\n// Native cc/cargo/pkg-config runs in package build.jet (no bridge link facts)\nsum: py_ops.add(^gil, 2, 3)!   // in-process CPython by default\nfile.finish()!                 // consuming finish beside infallible Close"
+          "name": "Ordinary build-script linking and unsealed FFI under Unsafe",
+          "detail": "Skip adding a `ForeignBridge` trait or driver link-fact contract. External bridge packages invoke `cc`, `cargo`, `clang`, and `pkg-config` directly through ordinary `build.jet` scripts, managing their own native archives and linker inputs.\n\nKeep unsealed `<pkg>.FFI` under `Unsafe`, the `#Import` child-effect binding, and the non-alias target check from Option A. Settled rules for worker Python and infallible `Close.close(^^self)` plus consuming `finish` stay unchanged.",
+          "technical": "Avoids adding `ForeignBridge`, `ForeignLinkRequest`, or a sema/driver collection pass into `JetDriverForeignLinkFacts` (`Compiler/JetDriver/Source/Driver/ForeignDeps.jet:84-92`). Each external bridge package compiles native code and passes linker flags through `build.jet`, leaving toolchain fingerprinting and stale-archive detection to each bridge.\n\nKeeps Core's `module_is_core` seal (`Compiler/JetSema/Source/Sema/Effects/Checks.jet:4739-4744`) and `#Import` child-effect binding unchanged. Also keeps the `Core/Target/Target.jet:81,111` native-ABI check, `D-PYTHON-MODE1=A`, `D-FFI-PY1=A`, and `D-FILEWRITER-CLOSE1=A` unchanged.",
+          "code": "// Option C: ordinary build.jet linking + unsealed <pkg>.FFI\n// build.jet runs cc, cargo, clang, or pkg-config directly (no link-fact trait)\nPyOps: PyBridge{ module \"ops\"; add: fn(a: Int, b: Int) -> Int }\nsum: PyOps.add(2, 3)!                          // ok with python.FFI(\"ops\")\n#Unsafe(\"GIL held\") { fast_add(^gil, 2, 3)! }  // expert in-process path unchanged\n// deny: [Unsafe] -> compile error; stale archive checks stay inside build.jet"
         }
       ],
       "comparisons": [
         {
-          "lang": "Rust (PyO3 and cxx)",
-          "note": "PyO3 gates in-process CPython behind a Python<'py> GIL token and distinct owned (Py<T>) vs borrowed handles. cxx and UniFFI ship external bridge generators over a minimal C ABI. Sources: https://docs.rs/pyo3/latest/pyo3/ and https://cxx.rs/.",
-          "code": "Python::with_gil(|py| -> PyResult<i64> {\n    py.import(\"ops\")?.call_method1(\"add\", (2, 3))?.extract()\n})"
+          "lang": "Rust (cxx and Cargo build.rs)",
+          "note": "Rust cxx generates external typed bridges over a minimal C ABI, while Cargo build.rs emits untyped linker strings that weaken archive provenance. Sources: https://cxx.rs/ and https://doc.rust-lang.org/cargo/reference/build-scripts.html.",
+          "code": "#[cxx::bridge] mod ffi {\n    extern \"C++\" { fn add(a: i64, b: i64) -> i64; }\n}\n// In build.rs:\nprintln!(\"cargo:rustc-link-lib=static=ops_bridge\");"
         },
         {
-          "lang": "Zig",
-          "note": "Zig embeds Clang for @cImport so C macros and bitfields translate directly, whereas pure-library parsers must bound their C subset honestly. Source: https://ziglang.org/documentation/master/#cImport.",
+          "lang": "Zig (@cImport)",
+          "note": "Zig embeds Clang for @cImport so C macros and bitfields translate directly, whereas pure-library parsers keep the compiler small and bound their C subset honestly. Source: https://ziglang.org/documentation/master/#cImport.",
           "code": "const c = @cImport({ @cInclude(\"stdio.h\"); });"
         }
       ],
       "rec": "A",
       "recommendation": {
         "rec": "A",
-        "why": "Option A keeps Jet safe by default and uniform across all libraries. Typed link facts give auditable native linking without arbitrary build scripts. Keeping foreign effects unsealed preserves one clear Unsafe boundary, worker Python isolates crashes by default, and consuming finish matches Jet's single close law.",
+        "why": "Option A keeps Jet auditable, uniform, and safe by default. Typed link requests give build-stage toolchain provenance without arbitrary linker scripts, while unsealed foreign effects keep one clear Unsafe boundary with zero third-party exemptions.",
         "gains": [
-          "Typed link requests and bridge digests prevent stale native archives and arbitrary flags.",
-          "One unsealed Unsafe ancestry law with zero third-party trust-seal exceptions.",
-          "Crash-isolated worker Python by default, with opt-in expert in-process CPython.",
-          "One cross-Core close law: infallible Close plus consuming finish for fallible foreign handles."
+          "Typed link requests and build-stage toolchain fingerprints prevent stale native archives and arbitrary flags.",
+          "One unsealed Unsafe ancestry law with zero third-party manifest trust-seal exemptions.",
+          "Core #Import binds package FFI child effects directly without compiler-only hooks."
         ],
         "losses": [
           {
             "loss": "External bridges using raw pointers for marshaling cannot hide bare Unsafe behind FFI.",
-            "mitigation": "Bridges marshal through safe Jet byte slices and C-layout records around the single raw extern call, reserving raw pointer helpers for explicit expert unsafe blocks."
+            "mitigation": "Bridges marshal normal bindings through safe byte slices and C-layout records around #Import, keeping raw pointers in explicit expert unsafe helpers."
           },
           {
-            "loss": "Worker Python adds process-boundary copy latency compared to in-process calls.",
-            "mitigation": "Experts opt into in-process CPython explicitly with an unsafe reason, a GIL token, and owned versus borrowed handles whenever tight call latency matters."
+            "loss": "Bridges must express native link inputs as typed requests instead of arbitrary linker flags.",
+            "mitigation": "ForeignLinkRequest covers native archives, libraries, and search paths declaratively, while build.jet compiles custom native artifacts under Exec and FS authority."
           }
         ],
         "whyNot": [
           {
             "key": "B",
-            "reason": "B introduces a second trust-seal mechanism in package manifests and breaks Jet's single infallible Close plus consuming finish law with a separate fallible close path."
+            "reason": "B adds a second trust-seal mechanism in package manifests and hides third-party unsafe pointer blocks from local Unsafe audits."
           },
           {
             "key": "C",
-            "reason": "C gives up structured link provenance in favor of ad-hoc build scripts and lets a Python C-extension crash kill the Jet process by default."
+            "reason": "C drops typed link provenance and toolchain fingerprinting, leaving linker flags and stale native archive detection to ad-hoc build scripts."
           }
         ],
-        "tradeoff": "Safe marshaling discipline and opt-in in-process Python in exchange for auditable native linking, one Unsafe boundary, crash isolation, and one close law."
+        "tradeoff": "Structured link requests and explicit raw-pointer marshaling buy auditable native linking and one uniform Unsafe boundary."
       },
       "hybrid": null,
       "ballotMode": "short",
       "shortAuthorizedBy": null,
       "ballotProcessVersion": 5,
       "reviewPasses": null,
-      "checkInstructions": "Verify live citations on dev: `Compiler/JetDriver/Source/Driver/ForeignDeps.jet:84-92` (`JetDriverForeignLinkFacts`), `Compiler/Prelude/Effects.jet:165-177,193-204`, `Compiler/JetSema/Source/Sema/Effects/Checks.jet:4061-4064,4115-4123`, `Core/Target/Target.jet:79,101`, `Core/Prelude/Prelude.jet:820-836,1297-1300`, `Compiler/Prelude/Traits.jet:254-258`, and `Tests/diagnostics_coverage_allowlist.tsv:66-68` (`E3201`, `E3209`, `E3210`).\n\nVerify ratified Tower records: `D-FFI-FIRSTPARTY1=B`, `D-CONSTTIME-HOME1=B`, `D-PYTHON-MODE1=A`, `D-FILEWRITER-CLOSE1=A`, `D-MOVEONLY-OPTOUT1=C`, and `R-NO-COMPILE-CACHING-OR-2F32BB`. Confirm `D-UNSAFE-SCOPE1` is still open. Before closing `#7066 c3`, land UI snapshots for `E3201`, `E3209`, and `E3210`. Also migrate built-in binders from bare `FFI` to `<pkg>.FFI` and prove O0, O1, and O2 goldens.",
+      "checkInstructions": "Verify live citations on `dev` (`4ed106bcf053`): `Core/Prelude/Prelude.jet:1301-1317` (`ExpandItems`) and `:1790-1793` (`Language`, 24 structs `:1798-1942`). Check `Compiler/Prelude/Effects.jet:165-177` (`FFI`) and `:209-220` (`Unsafe`), plus `Compiler/JetDriver/Source/Driver/ForeignDeps.jet:84-92` (`JetDriverForeignLinkFacts`). Check `Compiler/JetSema/Source/Sema/Effects/Checks.jet:4739-4744` (`module_is_core`) and `Core/Target/Target.jet:81,111` (`\"c.FFI\"`). Confirm 9,172 compiler FFI LOC across 16 dedicated FFI files.\n\nVerify ratified Tower records: `D-FFI-FIRSTPARTY1=B`, `D-CONSTTIME-HOME1=B`, `D-PYTHON-MODE1=A`, `D-FFI-PY1=A`, `D-FILEWRITER-CLOSE1=A`, and `R-NO-COMPILE-CACHING-OR-2F32BB`. Confirm `D-UNSAFE-SCOPE1` remains open. Before closing `#7066 c3`, add UI snapshots for `E3201`, `E3209`, and `E3210` in `Tests/diagnostics_coverage_allowlist.tsv`. Also migrate built-in binders to `<pkg>.FFI` and prove O0, O1, and O2 goldens.",
       "surface": {
-        "gist": "How should external foreign bridges handle native linking, unsafe checks, default Python execution, and fallible close?",
-        "lesson": "External bridges generate checked wrappers at compile time and link native code during the build. Pure expansion cannot run tools or hide unsafe code. Keeping FFI unsealed, defaulting Python to a worker, and using consuming finish keeps one safety rule.",
+        "gist": "How should external foreign bridges declare native link facts and enforce unsafe boundaries?",
+        "lesson": "A foreign bridge generates checked wrappers at compile time and links native code during the build. Pure expansion cannot run tools or hide unsafe code. Typed link requests keep native linking auditable, while unsealed FFI under Unsafe keeps one safety rule.",
         "trio": {
           "current": {
-            "note": "Compiler-owned bridges use hardcoded link steps, Core unsafe seals, and a hardcoded C alias.",
-            "code": "// Today: 24 compiler-owned language roots, hardcoded native link steps,\n// Core-only #Unsafe sealing, and bare FFI on Python worker bindings."
+            "note": "Today, compiler-owned bridges rely on hardcoded link steps and Core-only unsafe seals.",
+            "code": "// Today: compiler-owned bridges, hardcoded link steps, bare FFI.\nuse py_ops: py.ops\nsum: py_ops.add(2, 3)!   // bare FFI; Core hides internal #Unsafe"
           },
           "wild": {
-            "lang": "Rust (PyO3 + cxx)",
-            "note": "PyO3 requires a GIL token; cxx generates external bridges over a minimal C ABI.",
-            "code": "Python::with_gil(|py| py.import(\"ops\")?.call_method1(\"add\", (2, 3))?.extract())"
+            "lang": "Rust (cxx + build.rs)",
+            "note": "Rust cxx generates typed bridges, while Cargo build.rs prints untyped linker strings (https://cxx.rs/).",
+            "code": "// build.rs emits untyped linker strings to stdout:\nprintln!(\"cargo:rustc-link-lib=static=ops_bridge\");\n// cxx generates checked bridges over a minimal C ABI:\n#[cxx::bridge] mod ffi { extern \"C++\" { fn add(a: i64, b: i64) -> i64; } }"
           }
         },
         "options": [
           {
             "key": "A",
-            "name": "Typed link facts, unsealed FFI, worker Python",
-            "gist": "Typed link facts, unsealed FFI, worker Python default, consuming finish.",
+            "name": "Typed link facts and unsealed FFI",
+            "gist": "Pure expansion emits typed link requests; build stage links; no third-party seals.",
             "gains": [
-              "Auditable native linking without arbitrary flags.",
-              "One Unsafe rule and crash-isolated Python.",
-              "Matches Jet's single close plus finish law."
+              "Typed link requests prevent stale archives and arbitrary flags.",
+              "One Unsafe boundary with zero third-party exemptions.",
+              "Core imports bind package FFI child effects directly."
             ],
             "losses": [
               "Raw-pointer marshaling stays visibly unsafe.",
-              "Worker Python adds copy latency."
+              "Bridges declare typed inputs instead of arbitrary flags."
             ],
             "proposed": {
-              "code": "PyOps: PyBridge{ module \"ops\"; fn add(a: Int, b: Int) -> Int }\nsum: PyOps.add(2, 3)!                       // worker default under python.FFI\n#Unsafe(\"GIL held\") { fast_add(^gil, 2)! }  // opt-in in-process CPython\nfile.finish()!                              // fallible close beside Close"
+              "code": "PyOps: PyBridge{ module \"ops\"; add: fn(a: Int, b: Int) -> Int }\n// Pure expand_data emits ForeignLinkRequest; build stage fingerprints tools.\nsum: PyOps.add(2, 3)!              // charges python.FFI(\"ops\") (< Unsafe)\n#Unsafe(\"GIL held\") { fast_add(^gil, 2, 3)! }  // expert path unchanged\n// deny: [Unsafe] -> compile error (blocked by FFI -> Unsafe ancestry)"
             }
           },
           {
             "key": "B",
-            "name": "Manifest Unsafe seals and fallible Close",
-            "gist": "Same link facts and worker Python, plus manifest Unsafe seals and fallible close.",
+            "name": "Typed link facts plus manifest Unsafe seals",
+            "gist": "Same typed link facts as A, plus manifest seals for bridge unsafe code.",
             "gains": [
-              "Raw-pointer marshaling hides behind FFI.",
-              "Close errors surface on scope exit."
+              "Same auditable native link requests as Option A.",
+              "Approved bridges seal raw-pointer marshaling behind FFI."
             ],
             "losses": [
               "Adds manifest trust-seal policy.",
-              "Splits Jet's single close law."
+              "Weakens local Unsafe audits inside approved bridges."
             ],
             "proposed": {
-              "code": "// package.jet: policy: { trust_unsafe_bridges: [\"c\", \"python\"] }\nsum: PyOps.add(2, 3)!\nhandle: c_files.open(\"data.bin\")!   // fallible Close on scope exit"
+              "code": "// package.jet: policy: { trust_unsafe_bridges: [\"c\", \"python\"] }\nPyOps: PyBridge{ module \"ops\"; add: fn(a: Int, b: Int) -> Int }\nsum: PyOps.add(2, 3)!              // seals internal #Unsafe in python.FFI\n#Unsafe(\"GIL held\") { fast_add(^gil, 2, 3)! }  // expert path unchanged\n// deny: [Unsafe] -> compile error (python.FFI still sits under Unsafe)"
             }
           },
           {
             "key": "C",
-            "name": "Build-script linking and in-process Python default",
-            "gist": "Run native tools in build scripts; default Python to in-process CPython with GIL tokens.",
+            "name": "Build-script linking and unsealed FFI",
+            "gist": "Run native tools in build scripts while keeping unsealed FFI under Unsafe.",
             "gains": [
-              "No driver link-fact types.",
-              "Fast in-process Python by default."
+              "No driver link-request trait.",
+              "Keeps one unsealed Unsafe boundary."
             ],
             "losses": [
-              "Build scripts weaken link provenance.",
-              "Python crashes kill the Jet process."
+              "Build scripts allow arbitrary flags and weaken provenance.",
+              "Each bridge handles stale-archive detection itself."
             ],
             "proposed": {
-              "code": "// Native cc/cargo runs in package build.jet (no bridge link facts)\nsum: py_ops.add(^gil, 2, 3)!   // in-process CPython by default\nfile.finish()!                 // consuming finish beside Close"
+              "code": "// package build.jet runs cc/cargo/pkg-config directly (no link-fact trait)\nPyOps: PyBridge{ module \"ops\"; add: fn(a: Int, b: Int) -> Int }\nsum: PyOps.add(2, 3)!              // unsealed python.FFI(\"ops\") (< Unsafe)\n#Unsafe(\"GIL held\") { fast_add(^gil, 2, 3)! }  // expert path unchanged\n// deny: [Unsafe] -> compile error; stale archives left to build.jet"
             }
           }
         ],
         "recommendation": {
           "rec": "A",
-          "why": "Option A gives auditable native linking without arbitrary build scripts. It preserves one Unsafe boundary, crash-isolated Python by default, and Jet's single close plus finish law.",
+          "why": "Option A gives auditable native linking without arbitrary build scripts. It preserves one clear Unsafe boundary across every package while keeping settled Python and handle-close laws intact.",
           "gains": [
-            "Typed link facts prevent stale native archives.",
-            "One Unsafe rule, worker isolation, and one close law."
+            "Typed link requests and build-stage fingerprints prevent stale archives.",
+            "One unsealed Unsafe rule with zero third-party exemptions."
           ],
           "losses": [
             {
               "loss": "Raw-pointer marshaling stays visibly unsafe.",
-              "mitigation": "Marshal through safe byte slices and C-layout records around the single raw extern call."
+              "mitigation": "Marshal through safe byte slices and C-layout records around #Import, keeping raw pointers in explicit unsafe helpers."
             },
             {
-              "loss": "Worker Python adds copy latency.",
-              "mitigation": "Opt into in-process CPython with an unsafe block, a GIL token, and owned handles."
+              "loss": "Bridges declare typed inputs instead of arbitrary flags.",
+              "mitigation": "Typed requests cover archives, libraries, and search paths; build.jet compiles custom native artifacts under Exec and FS."
             }
           ],
           "whyNot": [
             {
               "key": "B",
-              "reason": "B adds manifest trust seals and splits Jet's single close plus finish law."
+              "reason": "B adds a manifest trust-seal policy that weakens local Unsafe audits."
             },
             {
               "key": "C",
-              "reason": "C drops auditable link facts and lets Python crashes kill the Jet process."
+              "reason": "C drops typed link provenance and fingerprinting for ad-hoc build scripts."
             }
           ],
-          "tradeoff": "Safe marshaling and opt-in in-process Python buy auditable linking, crash isolation, and one close law."
+          "tradeoff": "Typed link requests and safe marshaling buy auditable linking and one Unsafe boundary."
         }
       },
       "designAway": [
         {
-          "loss": "External bridge raw-pointer marshaling can leak bare Unsafe even when callers grant python.FFI(\"ops\").",
+          "loss": "External bridge raw-pointer marshaling can leak bare Unsafe when callers grant <pkg>.FFI(\"<lib>\").",
           "attempts": [
-            "Grant third-party bridge packages Core's privileged #Unsafe seal via package.jet (Option B; adds a second trust-grant mechanism and weakens Unsafe audits).",
-            "Marshal bridge arguments through safe Jet primitives ([U8], #Layout(c) records) around the single core extern boundary so only <pkg>.FFI is charged."
+            "Grant third-party bridge packages Core's privileged #Unsafe seal via package.jet (Option B; adds a second trust-grant mechanism and weakens local Unsafe audits).",
+            "Let Core #Import bind declared #Effect(parent: FFI) child effects directly while wrappers marshal through safe [U8] slices and #Layout(c) records around the #Import edge."
           ],
-          "resolution": "Safe marshaling eliminates bare Unsafe leaks for normal bindings without granting third-party seals; raw-pointer marshaling stays visibly marked #Unsafe."
+          "resolution": "Safe marshaling plus direct #Import child-effect binding eliminates bare Unsafe leaks for normal wrappers without granting third-party seals; raw-pointer helpers stay visibly #Unsafe."
         },
         {
-          "loss": "External ForeignBridge DSLs need cc, cargo, clang, or pkg-config while ExpandItems stays pure.",
+          "loss": "External ForeignBridge packages need native toolchains (cc, cargo, clang, pkg-config) while ExpandItems.expand_data stays pure (-[]>).",
           "attempts": [
-            "Allow DSL.parse and ExpandItems to execute subprocesses during compilation (rejected: breaks reproducible pure compilation and supply-chain sandboxing).",
-            "Run native tools only in ad-hoc build.jet scripts with no driver link facts (Option C; loses typed link provenance and stale-archive detection)."
+            "Allow DSL.parse and ExpandItems to spawn native toolchains during compilation (rejected: breaks pure reproducible compilation and supply-chain sandboxing).",
+            "Drop driver link facts and let each bridge pass arbitrary linker flags in build.jet (Option C; loses typed link provenance and stale-archive detection)."
           ],
-          "resolution": "Pure ExpandItems.expand_data emits typed ForeignLinkRequest and bridge-identity facts into JetDriverForeignLinkFacts, while native toolchains execute only in the build stage under explicit Exec and FS authority."
-        },
-        {
-          "loss": "Foreign handles like fclose or sqlite3_close can fail on close while Close.close(^^self) Never! is infallible.",
-          "attempts": [
-            "Make Close fallible or add a second TryClose trait (Option B; splits Jet's single finalization law and adds double-failure unwinding complexity).",
-            "Swallow foreign close errors silently inside Close (rejected: hides real flush and close data loss)."
-          ],
-          "resolution": "Follow ratified D-FILEWRITER-CLOSE1=A uniformly: infallible Close for automatic exit plus consuming finish: fn(^^self) ... E! with quiet post-error cleanup and loud unhandled normal-exit loss."
+          "resolution": "Pure expand_data emits typed ForeignLinkRequest and compile-time identity inputs into JetDriverForeignLinkFacts via a sema/driver pass, while the build stage runs native tools under Exec and FS authority and folds in toolchain fingerprints."
         }
       ],
       "reports": [
         {
           "title": "DSL, library, and FFI extraction pre-build audit",
           "path": "Docs/Audits/2026-12-11-dsl-library-extraction-audit.md",
-          "note": "Section 6 (external FFI extraction gaps G-F1 to G-F5), section 8.5 cutover list, and section 9 ballots B3-B5."
-        },
-        {
-          "title": "Rust PyO3 documentation",
-          "url": "https://docs.rs/pyo3/latest/pyo3/",
-          "note": "GIL capability token (Python<'py>) and owned vs borrowed Python object handle model."
+          "note": "Section 6 (external FFI extraction gaps G-F1 to G-F5), section 8.5 cutover list, and section 9 bridge contract gates."
         },
         {
           "title": "Rust cxx bridge documentation",
           "url": "https://cxx.rs/",
-          "note": "External bridge generator over a minimal C ABI boundary."
+          "note": "External typed bridge generator over a minimal C ABI boundary."
+        },
+        {
+          "title": "Cargo build scripts reference",
+          "url": "https://doc.rust-lang.org/cargo/reference/build-scripts.html",
+          "note": "Untyped stdout linker directives in build.rs compared against typed driver link requests."
         },
         {
           "title": "Zig @cImport reference",
@@ -114850,10 +114841,248 @@
         }
       ],
       "draftedBy": "Orchestrator",
+      "reviewedBy": "jet-reviewer:a811fbf8",
+      "draft": false,
+      "status": "open",
+      "created": "2026-12-12T20:10:19.052Z"
+    },
+    {
+      "id": "D-WAIT-CARRIER1",
+      "cardId": "c0mvk3ul",
+      "group": "other",
+      "title": "How timed waits report timeouts without breaking ordinary locks",
+      "situation": "Jet bounds waits with #Deadline, while locks, semaphores, and terminal reads also carry separate _within timeout methods. Under the #Deadline contract, non-typed waits like Semaphore.acquire() stop the task when time expires, and wiring plain locks to #Deadline would do the same. Removing _within methods therefore either breaks timeout recovery or forces error handling onto every ordinary lock. This vote decides how programs recover from expired waits; we recommend infallible plain waits paired with one scoped tasks.timeout helper.",
+      "gist": "How should timed waits report expiry without adding error boilerplate to every ordinary lock?",
+      "lesson": "A timeout stops waiting and falls back when a lock stays busy. A deadline block sets a hard scope budget, stopping the task when a non-typed wait expires. Every option keeps non-blocking try probes and removes imperative task.timeout. This vote picks how recoverable timeouts are spelled and typed.",
+      "explainer": "",
+      "story": "Maya builds a service that shares metrics and cache entries across worker tasks. Forty places lock that shared state with no timeout at all. One hot path needs a 20 millisecond lock attempt that falls back to a cached answer when the lock stays busy. Her service also wraps every incoming request in a 5 second #Deadline so slow requests never hang forever.",
+      "inWild": "// Kotlinx Coroutines: plain lock stays infallible; withTimeoutOrNull catches scoped expiry\n// https://kotlinlang.org/api/kotlinx.coroutines/kotlinx-coroutines-core/kotlinx.coroutines/with-timeout-or-null.html\nval plain = mutex.withLock { cache.value }\nval timed = withTimeoutOrNull(20) { mutex.withLock { cache.value } } ?: -1\n// Java Lock: separate timed tryLock overload beside plain lock()\n// https://docs.oracle.com/en/java/javase/21/docs/api/java.base/java/util/concurrent/locks/Lock.html\nif (lock.tryLock(20, TimeUnit.MILLISECONDS)) { /* use lock */ }",
+      "detail": "Live authority was checked on card #7064 c3 and ratified decisions D-WAIT-WITHIN1=B, D-DEADLINE-ONE1=A, and D-SHAREDGUARD2=A. The pre-build audit (Docs/Audits/2026-12-11-effects-concurrency-cell-audit.md, finding G5, Ballot B3) verified the surface conflict. Ratified D-WAIT-WITHIN1=B retired *_within names in favor of #Deadline, but left wait signatures and the timeout error carrier unspecified.\n\nFour timed wait methods remain live on dev (4ed106bcf053). Shared.guard_read_within and guard_edit_within return SharedGuard<T>?. They appear 16 times across 9 .jet files (20/11 including docs/cases; 17/10 in the 2026-12-11 audit). Semaphore.acquire_within appears 11 times in 5 files and returns Bool. Core/Term/Term.jet defines term.take_within returning [U8]? IOError! (7/5 hits; 13/10 including terminal8_take_within; 6/4 in the audit).\n\nThe plain lock waits are Shared.guard_read and guard_edit (SharedOwner.jet:202-236, SharedAccess.jet:206). The other plain waits are Semaphore.acquire (Core/Tasks/Tasks.jet:265-270) and term.take_bytes (Core/Term/Term.jet:654-662). Under the #Deadline contract (Docs/Spec/spec.md:6172-6190, Deadline.jet:58,219-228), typed-error I/O waits return IOError.TimedOut. Non-typed waits through scheduler_yield, such as Semaphore.acquire (Condition.jet:94,167,172), stop with E3003.\n\nToday Shared.guard_read()/guard_edit() (Shared.jet:122-124,168-263,498-506) and term.take_bytes() (RouteTerm.jet:251-276) do not yet observe the active #Deadline. Wiring them to #Deadline is part of this cutover. Once wired, deleting *_within without a timeout carrier would crash timeout recovery paths.\n\nShared work under every option stays fixed. Non-blocking probes (try_guard_read, try_guard_edit, and Semaphore.try_acquire) stay intact because they never wait or read a clock. Non-deadline predicates like Path.is_within and body_bytes_within stay untouched.\n\nImperative task.timeout(d) is retired under every option, amending #7064 c3's parenthetical `(task.timeout as sugar)`. It appears 35 times in 20 .jet files (45/29 across all files; 42/27 in the audit; TaskGroups.jet:1409-1443, Core/Time/Time.jet:98-103). It mutates the whole task deadline without lexical restore. Core/Tasks/Tasks.jet:508 (`core.tasks.timeout(delay)`) is already a retired sleep wrapper.\n\nOption A's core.tasks.timeout installs an inner deadline frame and uses a compiler-lowered stop-catch boundary (JetIR and JetWeb). It catches only expiry of its own frame token as TimeoutError. An outer #Deadline that expires earlier still propagates cleanly instead of being swallowed. Cleanup (#Defer, Close, and dropped guards) runs normally before TimeoutError returns. A SharedGuard<T> (preserving InternalTag.SharedGuardEdit) can move out of the closure.\n\nPeer ecosystems show the exact trap to avoid. Kotlinx Coroutines keeps plain Mutex.withLock infallible and pairs hard withTimeout with recoverable withTimeoutOrNull, avoiding error signatures on ordinary locks. Go's context.WithTimeout tightens deadlines monotonically across call trees without adding timeout parameters to locks. Java's Lock.tryLock(time, unit) avoids boilerplate on plain lock() but duplicates blocking APIs with timed twins.\n\nReconciliation with #7064 c3 and D-WAIT-WITHIN1=B is explicit for every choice. Option A amends D-WAIT-WITHIN1=B and #7064 c3's `(task.timeout as sugar)` note so plain waits stay infallible while #Deadline and tasks.timeout replace *_within and task.timeout. Option B executes D-WAIT-WITHIN1=B literally by adding TimeoutError! to every plain wait and retiring task.timeout. Option C supersedes D-WAIT-WITHIN1=B to keep *_within methods and amend #7064 c3.\n\nKeeping recoverable capture in core.tasks.timeout avoids adding new syntax to #Deadline, which uses transparent jumps on blocks and functions. Placing the surface in Core with one shared compiler catch boundary follows Jet's library-first design and keeps one runtime behavior across O0, O1, O2, and web. Making #Deadline itself yield a fallible result would change marker syntax and require a full syntax ballot.",
+      "options": [
+        {
+          "key": "A",
+          "name": "Scoped tasks.timeout with infallible waits",
+          "detail": "Keep un-deadlined Shared.guard_read(), guard_edit(), Semaphore.acquire(), and term.take_bytes() at their current signatures with zero error boilerplate. Retire all four *_within methods and imperative task.timeout(d), while keeping try_guard_read(), try_guard_edit(), and try_acquire(). Pair #Deadline(d) with core.tasks.timeout returning T TimeoutError! so recoverable waits catch expiry cleanly.",
+          "technical": "Add #Error TimeoutError to Core/Tasks/Tasks.jet implementing Display, Debug, Transient, and Err.From(TimeoutError). Replace sleep-only core.tasks.timeout (Core/Tasks/Tasks.jet:508) with scoped timeout taking a Duration and work closure. Infallible closures return T TimeoutError! (collapsing T (Never | TimeoutError)! per Once.call at Tasks.jet:215 and FailureUnion.jet:737). Fallible closures return T (E | TimeoutError)!, surfacing IOError.TimedOut for typed I/O waits or TimeoutError for stop waits. Preserve InternalTag.SharedGuardEdit through T so returned guard_edit() handles keep edit permission and guard.wait(...).\n\nWire Shared.jet (`shared_acquire_wait`, :168-263) and RouteTerm.jet (`jet_terminal8_take`, :251-276) to observe the active #Deadline. Widen deadline save slots in Deadline.jet and BuildScopes.jet:210 from 16 to 24 bytes (`{present, ms, owner_token}`). Replace `owner_token` only when strictly tightening (`inner_ms < outer_ms`), and re-arm an expired outer watch via `scheduler_deadline_attend()` on pop.\n\nLower `core.tasks.timeout` through a compiler-emitted stop-catch boundary in JetIR (`IR_STOP_POLL_KEY` / `ir_stop_catches`, Build.jet:5354-5407) and JetWeb. Catch only kind-2 stops matching its `owner_token` after #Defer, Close, and local guard drops unwind. Never swallow Canceled, Panic, faults, or an earlier outer #Deadline. Delete guard_read_within, guard_edit_within, acquire_within, take_within, and task.timeout across Compiler, Core, and Spec.",
+          "code": "use tasks: core.tasks\nuse term: core.term\n\n// Ordinary waits stay infallible with zero error boilerplate\nplain: cache.guard_read().value                                     // => 42\nsem.acquire()                                                       // => true\n\n// Recoverable timeouts use one scoped helper for any wait or sequence\ntimed: tasks.timeout(20ms, fn() { cache.guard_read().value }) !! -1 // => -1 on expiry\ngot: tasks.timeout(20ms, fn() { sem.acquire() }) !! false           // => false on expiry\nchunk: tasks.timeout(20ms, fn() { term.take_bytes(64)! }) !! [U8]{} // => [] on timeout/error\n\n// Hard request budgets stay on #Deadline(5s) { ... }; try_* probes stay intact"
+        },
+        {
+          "key": "B",
+          "name": "Fallible waits everywhere",
+          "detail": "Implement ratified D-WAIT-WITHIN1=B literally. Change Shared.guard_read(), guard_edit(), and Semaphore.acquire() to return TimeoutError!, and map term.take_bytes() expiry to IOError.TimedOut. Retire all four *_within methods and task.timeout(d) while keeping non-blocking try_* probes. Every blocking wait then uses #Deadline alone and exposes timeout failure directly in its return type.",
+          "technical": "Add #Error TimeoutError to Core/Prelude/Prelude.jet and Err.From(TimeoutError) to Compiler/Prelude/Errors.jet. Wire Shared.jet (`shared_acquire_wait`, :168-263) and RouteTerm.jet (`jet_terminal8_take`, :251-276) to observe the active #Deadline. Update SharedOwner.jet:219 so Shared.guard_read and guard_edit return SharedGuard<T> TimeoutError!, while local Cell stays infallible.\n\nUpdate Semaphore.acquire (Core/Tasks/Tasks.jet:265-270) to return Bool TimeoutError!. Migrate every Shared guard and Semaphore caller across Compiler, Core, Jetpack, Examples, and Tests, including KeyPath, Once, and SupervisedGroup. Retire imperative task.timeout (TaskGroups.jet:1409-1443, Core/Time/Time.jet:98-103) and sleep-only core.tasks.timeout (Core/Tasks/Tasks.jet:508).",
+          "code": "// Plain waits must handle TimeoutError even when no deadline is active\ng: cache.guard_read() !! panic(\"no deadline\")           // g.value => 42\nok: sem.acquire() !! false                               // => true\n\n// Bounded waits rely on #Deadline alone to trigger TimeoutError\nread_fast: fn(c: Shared<Int>) -> Int {\n    #Deadline(20ms) { return (c.guard_read() !! return -1).value }\n}                                                        // => -1 on expiry"
+        },
+        {
+          "key": "C",
+          "name": "Keep _within methods beside #Deadline",
+          "detail": "Keep guard_read_within, guard_edit_within, acquire_within, and take_within for per-call recoverable timeouts. Keep plain guard_read, guard_edit, acquire, and take_bytes unchanged alongside #Deadline for scope budgets. Retire only imperative task.timeout(d) and the sleep-only core.tasks.timeout.",
+          "technical": "Supersede D-WAIT-WITHIN1=B and amend #7064 c3 to retain *_within methods. Keep SharedOwner.jet:202-236, Core/Tasks/Tasks.jet:296-308, and Core/Term/Term.jet:669-678. Wire Shared.jet (:168-263,512-521) and RouteTerm.jet (:251-305) so plain and *_within waits tighten against any outer #Deadline. Delete imperative task.timeout across 20 .jet files (TaskGroups.jet:1409-1443, Core/Time/Time.jet:98-103) and sleep-only core.tasks.timeout (Core/Tasks/Tasks.jet:508).",
+          "code": "// Plain waits keep exact infallible return types\nplain: cache.guard_read().value                                      // => 42\n\n// Per-call timeouts keep *_within twins on each blocking type\ntimed: if cache.guard_read_within(20ms) == .Val(g) { g.value } else { -1 } // => -1 on expiry\ngot: sem.acquire_within(20ms)                                              // => false on expiry\nchunk: (term.take_within(64, 20ms) !! None) ?? [U8]{}                      // => [] on expiry"
+        }
+      ],
+      "comparisons": [
+        {
+          "lang": "Kotlin",
+          "note": "Kotlinx Coroutines keeps plain Mutex.withLock infallible and pairs hard withTimeout with recoverable withTimeoutOrNull. See https://kotlinlang.org/api/kotlinx.coroutines/kotlinx-coroutines-core/kotlinx.coroutines/with-timeout-or-null.html.",
+          "code": "val plain = mutex.withLock { cache.value }\nval timed = withTimeoutOrNull(20) { mutex.withLock { cache.value } } ?: -1"
+        },
+        {
+          "lang": "Go",
+          "note": "Go's context.WithTimeout tightens deadlines monotonically across call trees and surfaces DeadlineExceeded without adding timeout parameters to locks. See https://pkg.go.dev/context#WithTimeout.",
+          "code": "ctx, cancel := context.WithTimeout(parent, 20*time.Millisecond)\ndefer cancel()"
+        },
+        {
+          "lang": "Java",
+          "note": "Java's Lock keeps plain lock() infallible and adds timed tryLock(time, unit) per type, matching Option C. See https://docs.oracle.com/en/java/javase/21/docs/api/java.base/java/util/concurrent/locks/Lock.html.",
+          "code": "lock.lock()\nif (lock.tryLock(20, TimeUnit.MILLISECONDS)) { /* use lock */ }"
+        }
+      ],
+      "rec": "A",
+      "recommendation": {
+        "rec": "A",
+        "why": "A follows Jet's core design rules: zero friction on the common no-timeout case, one mechanism for deadlines, and library composition over suffix duplication. Plain locks stay clean and infallible, while one scoped tasks.timeout helper covers every recoverable single or multi-step wait.",
+        "gains": [
+          "Common un-deadlined locks and semaphore waits stay infallible and noise-free.",
+          "One scoped tasks.timeout helper replaces every *_within twin and bounds multi-step waits.",
+          "Retires imperative task.timeout(d) and adds zero new syntax."
+        ],
+        "losses": [
+          {
+            "loss": "Recoverable timeouts wrap waits in a tasks.timeout closure.",
+            "mitigation": "One helper bounds any single or multi-step wait, guards can move out, and !! handles expiry inline."
+          },
+          {
+            "loss": "Unwrapped locks inside bare #Deadline still stop on expiry.",
+            "mitigation": "Use tasks.timeout wherever expiry is recoverable; bare #Deadline stays a hard scope budget."
+          }
+        ],
+        "whyNot": [
+          {
+            "key": "B",
+            "reason": "B forces TimeoutError handling onto every ordinary un-deadlined lock and semaphore wait across the language and Core."
+          },
+          {
+            "key": "C",
+            "reason": "C keeps a parallel *_within suffix family beside #Deadline and forces every new blocking API to duplicate itself."
+          }
+        ],
+        "tradeoff": "Wrap recoverable waits in tasks.timeout so ordinary locks stay clean and *_within twins disappear."
+      },
+      "hybrid": null,
+      "ballotMode": "short",
+      "shortAuthorizedBy": null,
+      "ballotProcessVersion": 5,
+      "reviewPasses": null,
+      "checkInstructions": null,
+      "surface": {
+        "gist": "How should timed waits report expiry without adding error boilerplate to every ordinary lock?",
+        "lesson": "A timeout stops waiting and falls back when a lock stays busy. A deadline block sets a hard scope budget, stopping the task when a non-typed wait expires. Every option keeps non-blocking try probes and removes imperative task.timeout. This vote picks how recoverable timeouts are spelled and typed.",
+        "trio": {
+          "current": {
+            "note": "Plain locks stay infallible, _within methods handle timeouts, and #Deadline stops non-typed waits on expiry.",
+            "code": "// Plain read (infallible) vs timed read (separate *_within method)\nplain: cache.guard_read().value           // => 42\ntimed: if cache.guard_read_within(20ms) == .Val(g) { g.value } else { -1 }\n// => -1 if lock stays held past 20ms\n// #Deadline(20ms) { sem.acquire() }      -> stops task with E3003\n// task.timeout(20ms)                     -> mutates task deadline"
+          },
+          "wild": {
+            "lang": "Kotlin",
+            "note": "Kotlin keeps plain locks infallible and catches scoped timeouts with withTimeoutOrNull (kotlinlang.org).",
+            "code": "// https://kotlinlang.org/api/kotlinx.coroutines/kotlinx-coroutines-core/kotlinx.coroutines/with-timeout-or-null.html\nval plain = mutex.withLock { cache.value }           // => 42\nval timed = withTimeoutOrNull(20) {                  // scoped timeout\n    mutex.withLock { cache.value }\n} ?: -1                                              // => -1 on expiry"
+          }
+        },
+        "options": [
+          {
+            "key": "A",
+            "name": "Scoped tasks.timeout with infallible waits",
+            "gist": "Keep plain waits infallible, remove _within methods, and catch expiry with tasks.timeout.",
+            "gains": [
+              "Zero error boilerplate on ordinary locks and semaphore waits.",
+              "One helper bounds any single wait or multi-step sequence.",
+              "Retires all four _within methods and imperative task.timeout."
+            ],
+            "losses": [
+              "Recoverable timeouts wrap waits in a tasks.timeout closure.",
+              "Unwrapped locks inside bare #Deadline still stop on expiry."
+            ],
+            "proposed": {
+              "code": "// Ordinary read: no timeout, zero error handling\nplain: cache.guard_read().value                      // => 42\n// Recoverable timeout: scoped helper returns T TimeoutError!\ntimed: tasks.timeout(20ms, fn() {\n    cache.guard_read().value\n}) !! -1                                             // => -1 on timeout"
+            }
+          },
+          {
+            "key": "B",
+            "name": "Fallible waits everywhere",
+            "gist": "Make plain lock, semaphore, and terminal waits return TimeoutError under #Deadline.",
+            "gains": [
+              "Only #Deadline handles timeouts, with no wrapper helper.",
+              "Every wait site explicitly shows timeout failure in its type."
+            ],
+            "losses": [
+              "Adds error handling to every ordinary un-deadlined lock and wait.",
+              "Requires migrating every lock and semaphore call repo-wide."
+            ],
+            "proposed": {
+              "code": "// Plain read must handle TimeoutError even with no deadline\ng: cache.guard_read() !! panic(\"no deadline\")       // g.value => 42\n// Bounded read: #Deadline triggers TimeoutError on the wait\nread_fast: fn(c: Shared<Int>) -> Int {\n    #Deadline(20ms) { return (c.guard_read() !! return -1).value }\n}                                                   // => -1 on timeout"
+            }
+          },
+          {
+            "key": "C",
+            "name": "Keep _within methods beside #Deadline",
+            "gist": "Keep _within methods for per-call timeouts and #Deadline for scopes.",
+            "gains": [
+              "Ordinary locks stay infallible with exact return types.",
+              "Short per-call timeout syntax needs no wrapper closure."
+            ],
+            "losses": [
+              "Keeps two competing timeout mechanisms across blocking APIs.",
+              "Every new blocking API must add another _within twin."
+            ],
+            "proposed": {
+              "code": "// Plain read stays infallible with zero error plumbing\nplain: cache.guard_read().value                     // => 42\n// Per-call timeout keeps guard_read_within returning SharedGuard?\ntimed: if cache.guard_read_within(20ms) == .Val(g) {\n    g.value\n} else { -1 }                                       // => -1 on timeout"
+            }
+          }
+        ],
+        "recommendation": {
+          "rec": "A",
+          "why": "A keeps common un-deadlined locks completely clean while removing all _within twins. One scoped tasks.timeout helper gives recoverable TimeoutError handling for any wait.",
+          "gains": [
+            "Common un-deadlined locks stay infallible and noise-free.",
+            "One scoped timeout helper replaces every _within twin."
+          ],
+          "losses": [
+            {
+              "loss": "Recoverable timeouts wrap waits in a tasks.timeout closure.",
+              "mitigation": "One helper bounds any single or multi-step wait, and !! handles expiry inline."
+            },
+            {
+              "loss": "Unwrapped locks inside bare #Deadline still stop on expiry.",
+              "mitigation": "Use tasks.timeout wherever expiry is recoverable; bare #Deadline stays a hard scope budget."
+            }
+          ],
+          "whyNot": [
+            {
+              "key": "B",
+              "reason": "Forces error boilerplate onto every ordinary lock and wait without a deadline."
+            },
+            {
+              "key": "C",
+              "reason": "Keeps parallel _within twins beside #Deadline on every blocking API."
+            }
+          ],
+          "tradeoff": "Wrap recoverable waits in tasks.timeout so ordinary locks stay clean and _within twins go."
+        }
+      },
+      "designAway": [
+        {
+          "loss": "Making #Deadline catch TimeoutError directly would add new block-marker expression syntax and conflict with transparent jumps.",
+          "attempts": [
+            "Turn #Deadline(d) { ... } into a Result-returning block expression (rejected: changes Data/Syntax and #Deadline's transparent-jump contract on blocks and functions).",
+            "Provide core.tasks.timeout(limit, work) -> T TimeoutError! in Core backed by one compiler-lowered stop-catch boundary in JetIR and JetWeb."
+          ],
+          "resolution": "Library surface with a shared compiler stop-catch boundary delivers scoped recoverable TimeoutError handling with zero new syntax and full O0/O1/O2/web parity."
+        },
+        {
+          "loss": "An inner tasks.timeout could accidentally swallow an earlier outer #Deadline or trap a SharedGuard inside the closure.",
+          "attempts": [
+            "Catch any E3003 inside tasks.timeout (rejected: hides outer request-level deadline expiry).",
+            "Tag each 24-byte deadline frame with an owner token so the stop-catch boundary catches only its own expiry, and preserve InternalTag.SharedGuardEdit when a SharedGuard<T> moves out."
+          ],
+          "resolution": "Outer deadlines still propagate monotonically, and callers may either do guarded work inside the closure or return an acquired read or edit guard."
+        },
+        {
+          "loss": "Removing *_within could hurt non-blocking lock probes or break non-deadline predicates named *_within.",
+          "attempts": [
+            "Replace try_guard_read and try_acquire with #Deadline(0ms) (rejected: adds clock reads and scheduler overhead to a single-word try-lock).",
+            "Keep try_guard_read, try_guard_edit, and try_acquire intact and leave non-deadline predicates like Path.is_within untouched."
+          ],
+          "resolution": "Zero-wait probes keep single-word performance and only the four timed *_within methods plus imperative task.timeout are retired."
+        }
+      ],
+      "reports": [
+        {
+          "title": "Pre-Build Adversarial Audit: Effects, Cell, Concurrency, core.events, and #Task",
+          "path": "Docs/Audits/2026-12-11-effects-concurrency-cell-audit.md",
+          "note": "Section 3.4, section 4.5, finding G5, and Ballot B3 verifying live *_within and task.timeout hits and the D-WAIT-WITHIN1=B carrier conflict."
+        },
+        {
+          "title": "Kotlinx Coroutines withTimeoutOrNull",
+          "url": "https://kotlinlang.org/api/kotlinx.coroutines/kotlinx-coroutines-core/kotlinx.coroutines/with-timeout-or-null.html",
+          "note": "Scoped recoverable timeout wrapper keeping plain lock APIs infallible."
+        },
+        {
+          "title": "Go context.WithTimeout",
+          "url": "https://pkg.go.dev/context#WithTimeout",
+          "note": "Monotonic deadline tightening across call trees with typed DeadlineExceeded."
+        },
+        {
+          "title": "Java Lock interface",
+          "url": "https://docs.oracle.com/en/java/javase/21/docs/api/java.base/java/util/concurrent/locks/Lock.html",
+          "note": "Separate timed tryLock(time, unit) overloads beside plain lock()."
+        }
+      ],
+      "draftedBy": "Orchestrator",
       "reviewedBy": null,
       "draft": true,
       "status": "open",
-      "created": "2026-12-12T20:10:19.052Z"
+      "created": "2026-12-12T20:58:22.422Z"
     }
   ],
   "questions": [
@@ -117012,6 +117241,69 @@
     }
   ],
   "events": [
+    {
+      "at": "2026-12-12T21:07:25.960Z",
+      "by": "Orchestrator",
+      "action": "decision.update",
+      "ref": "D-WAIT-CARRIER1",
+      "note": "review cleared by the edit"
+    },
+    {
+      "at": "2026-12-12T21:06:38.631Z",
+      "by": "jet-reviewer:0f85fb9b",
+      "action": "decision.review",
+      "ref": "D-WAIT-CARRIER1",
+      "note": "passed"
+    },
+    {
+      "at": "2026-12-12T21:06:19.894Z",
+      "by": "Orchestrator",
+      "action": "decision.post",
+      "ref": "D-FOREIGN-BRIDGE1",
+      "note": "reviewed by jet-reviewer:a811fbf8"
+    },
+    {
+      "at": "2026-12-12T21:06:18.685Z",
+      "by": "jet-reviewer:a811fbf8",
+      "action": "decision.review",
+      "ref": "D-FOREIGN-BRIDGE1",
+      "note": "passed"
+    },
+    {
+      "at": "2026-12-12T21:06:04.953Z",
+      "by": "Orchestrator",
+      "action": "decision.update",
+      "ref": "D-WAIT-CARRIER1",
+      "note": ""
+    },
+    {
+      "at": "2026-12-12T21:04:12.834Z",
+      "by": "Orchestrator",
+      "action": "decision.update",
+      "ref": "D-FOREIGN-BRIDGE1",
+      "note": ""
+    },
+    {
+      "at": "2026-12-12T20:58:22.422Z",
+      "by": "Orchestrator",
+      "action": "decision.add",
+      "ref": "D-WAIT-CARRIER1",
+      "note": "How timed waits report timeouts without breaking ordinary locks (draft)"
+    },
+    {
+      "at": "2026-12-12T20:58:20.433Z",
+      "by": "Orchestrator",
+      "action": "decision.update",
+      "ref": "D-FOREIGN-BRIDGE1",
+      "note": ""
+    },
+    {
+      "at": "2026-12-12T20:46:35.130Z",
+      "by": "owner",
+      "action": "done.clear",
+      "ref": null,
+      "note": "2026-12-12T20:46:35.130Z"
+    },
     {
       "at": "2026-12-12T20:39:38.042Z",
       "by": "Wave-J-Closer-3",
