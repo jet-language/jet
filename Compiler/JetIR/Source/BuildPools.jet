@@ -52,7 +52,7 @@
 // reflected type holds to that layout (ir_pool_reflect, IRChecks.pool_pins),
 // so the program lays them out as the compile-time code saw them; a
 // run-time read answers with the program's own bytes.
-use jet_foundation.[LAYOUT_GUARANTEE_STORES, NameTable, TComptimeField, TComptimeValue, Type, TypeID, TypeKind, body_type, comptime_type_id_row, name_column, name_column_get, name_column_set, name_column_table, name_column_value, name_find, name_intern, name_text, slots_index_bits, slots_parts, type_a_name, type_count, type_kind, type_syntax, TYPE_ID_BOOL, TYPE_ID_I64, TYPE_ID_INT, TYPE_ID_U32, TypeView, type_is_none, type_none, type_view, TYPE_ID_U8, TYPE_ID_U16, type_id_carrier_identity]
+use jet_foundation.[BodyLambda, BodyTree, LAYOUT_GUARANTEE_STORES, NameTable, TComptimeField, TComptimeValue, TLocal, Type, TypeID, TypeKind, body_each_expr_child, body_each_stmt_child, body_node_index, body_stmt, body_type, comptime_type_id_row, name_column, name_column_get, name_column_set, name_column_table, name_column_value, name_find, name_intern, name_text, slots_index_bits, slots_parts, symbol_table_key, type_a_name, type_count, type_kind, type_syntax, TYPE_ID_BOOL, TYPE_ID_I64, TYPE_ID_INT, TYPE_ID_U32, TypeView, type_is_none, type_none, type_view, TYPE_ID_U8, TYPE_ID_U16, type_id_carrier_identity]
 
 IRPoolShape: struct {
     // Byte offsets of the lineage word (-1 with one lineage), the live count
@@ -190,6 +190,9 @@ IRPoolFacts: struct {
     open: IRPoolFact?,
     removed: NameTable,
     remove_open: Bool,
+    has_reactive: Bool{false},
+    reactive_types: NameTable{name_column_table()},
+    reactive_open: Bool{false},
 }
 
 ir_pool_facts_none: fn() -> IRPoolFacts {
@@ -209,6 +212,7 @@ ir_pool_facts_none: fn() -> IRPoolFacts {
 ir_pool_facts: fn(p: IRProgram, pins: ^^[IRPoolMark]) -> IRPoolFacts {
     ^facts: IRPoolFacts{known: true, keys: name_column_table(), rows: name_column(), facts: [IRPoolFact]{}, open: None, removed: name_column_table(), remove_open: false}
     generics: ir_pool_generic_names(p)
+    ir_pool_reactive_facts(p, generics, ^facts)
     loop index in 1..<type_count(p.interner) {
         id: TypeID{id: U32{index}}
         if type_kind(p.interner, id) != TypeKind.Apply { skip }
@@ -868,23 +872,29 @@ ir_pool_method: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, ty: TypeID, receiv
     element_id: ir_intern_tid(^m, p, parts.element)
     shape: ir_pool_shape(^m, p, element_id) ?? return ir_type_fail(m, p, ^b, span, receiver_ty)
     if method == "add" && args.len() == 1 {
-        return ir_pool_add(^m, p, ^b, shape, ty, parts.limit, receiver, args[0], span)
+        return ir_pool_add(^m, p, ^b, shape, element_id, ty, parts.limit, receiver, args[0], span)
     }
     if method == "get" && args.len() == 1 {
-        return ir_pool_get(^m, p, ^b, shape, receiver, args[0], span)
+        return ir_pool_get(^m, p, ^b, shape, element_id, receiver, args[0], true, span)
     }
     if method == "remove" && args.len() == 1 {
-        return ir_pool_remove(^m, p, ^b, shape, receiver, args[0], span)
+        return ir_pool_remove(^m, p, ^b, shape, element_id, receiver, args[0], span)
     }
     if method == "has" && args.len() == 1 {
-        return ir_pool_has(^m, p, ^b, shape, receiver, args[0], span)
+        return ir_pool_has(^m, p, ^b, shape, element_id, receiver, args[0], span)
     }
-    if method == "ids" && args.len() == 0 { return ir_pool_ids(^m, p, ^b, ty, shape, receiver, span) }
+    if method == "ids" && args.len() == 0 { return ir_pool_ids(^m, p, ^b, ty, shape, element_id, receiver, span) }
     if method == "len" && args.len() == 0 {
-        pool: ir_expr(^m, p, ^b, receiver)
-        if ir_failed(b) || pool < 0 { return -1 }
+        src: ir_pool_eval_source(^m, p, ^b, receiver, span)
+        if ir_failed(b) || src.pool < 0 { return -1 }
+        if ir_reactive_type_tracked(m, p, element_id) {
+            store_wide: ir_word_const(^m, ^b, -1)
+            liveness: ir_word_const(^m, ^b, -1)
+            _: ir_runtime(^m, ^b, "jet_reactive_track_key", [Int]{src.key, store_wide, liveness}, -1)
+        }
         word_row: ir_word_row(^m)
-        live: ir_load_at(m, ^b, pool, shape.live, word_row)
+        live: ir_load_at(m, ^b, src.pool, shape.live, word_row)
+        if src.release_key { ir_release(m, ^b, src.key) }
         return ir_core_word_int(^m, p, ^b, live, span)
     }
     if method == "capacity" && args.len() == 0 && parts.limit == .Val(limit) {
@@ -1039,13 +1049,13 @@ ir_pool_record: fn(m: IRModule, b: ^IRBuilder, row: Int) -> Int {
 // a `Refused<T>` holding the value when the store holds `limit` values
 // (Full) or its next position is past what the element type's index names
 // (Spent).
-ir_pool_add: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, shape: IRPoolShape, ty: TypeID, limit: Int?, receiver: Int, argument: Int, span: Span) -> Int {
+ir_pool_add: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, shape: IRPoolShape, element_id: TypeID, ty: TypeID, limit: Int?, receiver: Int, argument: Int, span: Span) -> Int {
     pool: ir_expr(^m, p, ^b, receiver)
     if ir_failed(b) || pool < 0 { return -1 }
     value: ir_value_as(^m, p, ^b, argument, shape.element, span)
     if ir_failed(b) { return -1 }
     owned: ir_own(^m, p, ^b, value)
-    bound: limit.copy() ?? return ir_pool_append(^m, p, ^b, shape, pool, owned)
+    bound: limit.copy() ?? return ir_pool_append(^m, p, ^b, shape, element_id, pool, owned)
     err_ty: if ir_type_view(m, p, ir_untag(m, p, ty)) == .Result(_, err) { err } else {
         return ir_fail_slot(^b, span, "a bounded Slots add as {ir_type_name(m, p, ty)}")
     }
@@ -1088,7 +1098,7 @@ ir_pool_add: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, shape: IRPoolShape, t
     ir_store_at(^m, p, ^b, boxed, 8, storage)
     ir_else(^b.f, b.line)
     b.fresh[owned] = true
-    id: ir_pool_append(^m, p, ^b, shape, pool, owned)
+    id: ir_pool_append(^m, p, ^b, shape, element_id, pool, owned)
     ir_store_at(^m, p, ^b, boxed, 8, id)
     ir_end(^b.f, b.line)
     b.fresh[owned] = false
@@ -1099,7 +1109,7 @@ ir_pool_add: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, shape: IRPoolShape, t
 // A new entry of the store at `pool` holding `owned`, stamped with the
 // store's lineage (and a removal count of 0), counted live; its ID names
 // the slot. With one lineage neither carries a stamp.
-ir_pool_append: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, shape: IRPoolShape, pool: Int, owned: Int) -> Int {
+ir_pool_append: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, shape: IRPoolShape, element_id: TypeID, pool: Int, owned: Int) -> Int {
     element_size: m.types[shape.element].size
     made: ir_option_make(^m, p, ^b, shape.option, owned, element_size)
     entries: ir_pool_own_entries(^m, p, ^b, shape, pool)
@@ -1113,6 +1123,11 @@ ir_pool_append: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, shape: IRPoolShape
     ir_pool_id_set_index(m, ^b, shape, id, index)
     if !shape.single { ir_pool_set_stamp(p, ^m, ^b, shape, id, shape.id_generation, generation) }
     ir_pool_count(p, ^m, ^b, shape, pool, 1)
+    if ir_reactive_type_tracked(m, p, element_id) {
+        store_wide: ir_word_const(^m, ^b, -1)
+        liveness: ir_word_const(^m, ^b, -1)
+        _: ir_runtime(^m, ^b, "jet_reactive_notify_key", [Int]{pool, store_wide, liveness}, -1)
+    }
     id
 }
 
@@ -1205,14 +1220,26 @@ ir_pool_missing_stop: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, shape: IRPoo
 
 // `pool.get(id)`: a copy of the live value `id` names, or None for a removed
 // slot or an ID another store made.
-ir_pool_get: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, shape: IRPoolShape, receiver: Int, argument: Int, _span: Span) -> Int {
-    pool: ir_expr(^m, p, ^b, receiver)
-    if ir_failed(b) || pool < 0 { return -1 }
+ir_pool_get: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, shape: IRPoolShape, element_id: TypeID, receiver: Int, argument: Int, track: Bool, span: Span) -> Int {
+    src: ir_pool_eval_source(^m, p, ^b, receiver, span)
+    if ir_failed(b) || src.pool < 0 { return -1 }
     id: ir_expr(^m, p, ^b, argument)
-    if ir_failed(b) || id < 0 { return -1 }
+    if ir_failed(b) || id < 0 {
+        if src.release_key { ir_release(m, ^b, src.key) }
+        return -1
+    }
+    if track && ir_reactive_type_tracked(m, p, element_id) {
+        slot_index: ir_pool_id_index(p, ^m, ^b, shape, id)
+        get_node: ir_pool_get_node_id(p, b, receiver, argument)
+        field_keys: ir_pool_parent_field_keys(p, b, get_node)
+        loop field_key in field_keys {
+            field_word: ir_word_const(^m, ^b, field_key)
+            _: ir_runtime(^m, ^b, "jet_reactive_track_key", [Int]{src.key, slot_index, field_word}, -1)
+        }
+    }
     result: ir_fresh_temp(m, ^b, shape.option)
     ir_option_none(m, ^b, result)
-    entries: ir_pool_entries(m, ^b, shape, pool)
+    entries: ir_pool_entries(m, ^b, shape, src.pool)
     found: ir_pool_find(p, ^m, ^b, shape, entries, id)
     ir_open_if(^b.f, found.live, b.line)
     current: ir_load_at(m, ^b, found.entry, shape.value, shape.option)
@@ -1220,14 +1247,24 @@ ir_pool_get: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, shape: IRPoolShape, r
     ir_emit(^b.f, IROp.Copy, result, owned, -1, -1, b.line)
     ir_end(^b.f, b.line)
     ir_release(m, ^b, id)
+    if src.release_key { ir_release(m, ^b, src.key) }
     result
+}
+
+// `pool.peek(id)`: an untracked lookup of `id` in `pool`.
+ir_pool_peek: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, receiver: Int, argument: Int, span: Span) -> Int {
+    receiver_ty: ir_ty(^m, p, b, receiver)
+    inner: ir_pool_inner(m, p, receiver_ty)
+    if type_is_none(inner) { return ir_fail_slot(^b, span, "Slots.peek on {ir_type_name(m, p, receiver_ty)}") }
+    shape: ir_pool_shape(^m, p, inner) ?? return ir_type_fail(m, p, ^b, span, receiver_ty)
+    ir_pool_get(^m, p, ^b, shape, inner, receiver, argument, false, span)
 }
 
 // `pool.remove(id)`: the live value `id` names, taken out of its slot (whose
 // generation moves on), or None for a stale or foreign ID. The facts make
 // an element type a `remove` names generational, so an add-only shape here
 // is a fact this build got wrong, refused rather than built.
-ir_pool_remove: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, shape: IRPoolShape, receiver: Int, argument: Int, span: Span) -> Int {
+ir_pool_remove: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, shape: IRPoolShape, element_id: TypeID, receiver: Int, argument: Int, span: Span) -> Int {
     if shape.addonly { return ir_fail_slot(^b, span, "a Slots remove on an element type laid out add-only") }
     pool: ir_expr(^m, p, ^b, receiver)
     if ir_failed(b) || pool < 0 { return -1 }
@@ -1251,6 +1288,14 @@ ir_pool_remove: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, shape: IRPoolShape
         ir_emit(^b.f, IROp.Store, -1, found.entry, shape.generation, bumped, b.line)
     }
     ir_pool_count(p, ^m, ^b, shape, pool, -1)
+    if ir_reactive_type_tracked(m, p, element_id) {
+        slot_index: ir_pool_id_index(p, ^m, ^b, shape, id)
+        wild: ir_word_const(^m, ^b, 0)
+        store_wide: ir_word_const(^m, ^b, -1)
+        liveness: ir_word_const(^m, ^b, -1)
+        _: ir_runtime(^m, ^b, "jet_reactive_notify_key", [Int]{pool, slot_index, wild}, -1)
+        _: ir_runtime(^m, ^b, "jet_reactive_notify_key", [Int]{pool, store_wide, liveness}, -1)
+    }
     ir_end(^b.f, b.line)
     ir_release(m, ^b, id)
     result
@@ -1258,23 +1303,37 @@ ir_pool_remove: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, shape: IRPoolShape
 
 // `pool.has(id)`: whether `id` still names a live entry of this store — false
 // for a removed slot and for an ID another store made.
-ir_pool_has: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, shape: IRPoolShape, receiver: Int, argument: Int, _span: Span) -> Int {
-    pool: ir_expr(^m, p, ^b, receiver)
-    if ir_failed(b) || pool < 0 { return -1 }
+ir_pool_has: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, shape: IRPoolShape, element_id: TypeID, receiver: Int, argument: Int, span: Span) -> Int {
+    src: ir_pool_eval_source(^m, p, ^b, receiver, span)
+    if ir_failed(b) || src.pool < 0 { return -1 }
     id: ir_expr(^m, p, ^b, argument)
-    if ir_failed(b) || id < 0 { return -1 }
-    entries: ir_pool_entries(m, ^b, shape, pool)
+    if ir_failed(b) || id < 0 {
+        if src.release_key { ir_release(m, ^b, src.key) }
+        return -1
+    }
+    if ir_reactive_type_tracked(m, p, element_id) {
+        slot_index: ir_pool_id_index(p, ^m, ^b, shape, id)
+        liveness: ir_word_const(^m, ^b, -1)
+        _: ir_runtime(^m, ^b, "jet_reactive_track_key", [Int]{src.key, slot_index, liveness}, -1)
+    }
+    entries: ir_pool_entries(m, ^b, shape, src.pool)
     found: ir_pool_find(p, ^m, ^b, shape, entries, id)
     ir_release(m, ^b, id)
+    if src.release_key { ir_release(m, ^b, src.key) }
     found.live
 }
 
 // `pool.ids()`: the ID of every live entry, in slot order.
-ir_pool_ids: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, ty: TypeID, shape: IRPoolShape, receiver: Int, span: Span) -> Int {
+ir_pool_ids: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, ty: TypeID, shape: IRPoolShape, element_id: TypeID, receiver: Int, span: Span) -> Int {
     row: ir_value_type(^m, p, ty) ?? return ir_type_fail(m, p, ^b, span, ty)
-    pool: ir_expr(^m, p, ^b, receiver)
-    if ir_failed(b) || pool < 0 { return -1 }
-    entries: ir_pool_entries(m, ^b, shape, pool)
+    src: ir_pool_eval_source(^m, p, ^b, receiver, span)
+    if ir_failed(b) || src.pool < 0 { return -1 }
+    if ir_reactive_type_tracked(m, p, element_id) {
+        store_wide: ir_word_const(^m, ^b, -1)
+        liveness: ir_word_const(^m, ^b, -1)
+        _: ir_runtime(^m, ^b, "jet_reactive_track_key", [Int]{src.key, store_wide, liveness}, -1)
+    }
+    entries: ir_pool_entries(m, ^b, shape, src.pool)
     result: ir_list_empty(^m, p, ^b, row)
     stamp_row: if shape.addonly { shape.tag_row } else { ir_word_row(^m) }
     stride: ir_list_stride(m, shape.entry)
@@ -1302,6 +1361,7 @@ ir_pool_ids: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, ty: TypeID, shape: IR
     ir_emit(^b.f, IROp.Br, -1, 0, -1, -1, b.line)
     ir_end(^b.f, b.line)
     ir_end(^b.f, b.line)
+    if src.release_key { ir_release(m, ^b, src.key) }
     result
 }
 
@@ -1313,11 +1373,19 @@ ir_pool_slot_address: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, pool_node: I
     inner: ir_pool_inner(m, p, pool_ty)
     if type_is_none(inner) { return ir_fail_slot(^b, span, "Slots slot of {ir_type_name(m, p, pool_ty)}") }
     shape: ir_pool_shape(^m, p, inner) ?? return ir_type_fail(m, p, ^b, span, pool_ty)
-    pool: ir_expr(^m, p, ^b, pool_node)
-    if ir_failed(b) || pool < 0 { return -1 }
+    src: if writes {
+        raw_pool: ir_expr(^m, p, ^b, pool_node)
+        IRPoolSource{pool: raw_pool, key: raw_pool, release_key: false}
+    } else {
+        ir_pool_eval_source(^m, p, ^b, pool_node, span)
+    }
+    if ir_failed(b) || src.pool < 0 { return -1 }
     id: ir_expr(^m, p, ^b, id_node)
-    if ir_failed(b) || id < 0 { return -1 }
-    entries: if writes { ir_pool_own_entries(^m, p, ^b, shape, pool) } else { ir_pool_entries(m, ^b, shape, pool) }
+    if ir_failed(b) || id < 0 {
+        if src.release_key { ir_release(m, ^b, src.key) }
+        return -1
+    }
+    entries: if writes { ir_pool_own_entries(^m, p, ^b, shape, src.pool) } else { ir_pool_entries(m, ^b, shape, src.pool) }
     found: ir_pool_find(p, ^m, ^b, shape, entries, id)
     stale: ir_temp_like(m, ^b, found.live)
     ir_emit(^b.f, IROp.Not, stale, found.live, -1, -1, b.line)
@@ -1325,14 +1393,29 @@ ir_pool_slot_address: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, pool_node: I
     report: TPanicLoc{file: ir_name(m, b.f.source_file), source_line: source_line.copy(), line: line, column: 0, caret: 0, function: "", locals: [TPanicLocal]{}}
     ir_pool_missing_stop(^m, p, ^b, shape, entries, id, report)
     ir_end(^b.f, b.line)
+    if ir_reactive_type_tracked(m, p, inner) {
+        slot_index: ir_pool_id_index(p, ^m, ^b, shape, id)
+        slot_node: ir_pool_slot_node_id(p, b, pool_node, id_node)
+        if writes {
+            field_word: ir_word_const(^m, ^b, ir_pool_parent_field_key(p, b, slot_node))
+            _: ir_runtime(^m, ^b, "jet_reactive_notify_key", [Int]{src.key, slot_index, field_word}, -1)
+        } else {
+            field_keys: ir_pool_parent_field_keys(p, b, slot_node)
+            loop field_key in field_keys {
+                field_word: ir_word_const(^m, ^b, field_key)
+                _: ir_runtime(^m, ^b, "jet_reactive_track_key", [Int]{src.key, slot_index, field_word}, -1)
+            }
+        }
+    }
     ir_release(m, ^b, id)
-    ir_pool_value_address(^m, p, ^b, shape, found.entry, writes)
+    if src.release_key { ir_release(m, ^b, src.key) }
+    ir_pool_value_address_raw(^m, p, ^b, shape, found.entry, writes)
 }
 
 // The address of the value an entry at `entry` holds: an inline option's
 // payload in the entry, any other in its box. A write (`writes`) makes a box
 // another copy of the store still holds the entry's own first.
-ir_pool_value_address: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, shape: IRPoolShape, entry: Int, writes: Bool) -> Int {
+ir_pool_value_address_raw: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, shape: IRPoolShape, entry: Int, writes: Bool) -> Int {
     if ir_option_inline(m, shape.option) { return ir_address_at(^m, ^b, entry, shape.value) }
     boxed: ir_load_at(m, ^b, entry, shape.value, shape.option)
     if writes {
@@ -1340,6 +1423,24 @@ ir_pool_value_address: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, shape: IRPo
         ir_emit(^b.f, IROp.Store, -1, entry, shape.value, boxed, b.line)
     }
     boxed
+}
+
+// Called by `ir_get_address` (`pool.get(id)?.field = ...`): emits the
+// fine-grained slot write notification only when the lookup hit a live slot.
+ir_pool_value_address: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, shape: IRPoolShape, entry: Int, writes: Bool) -> Int {
+    if writes && b.get_hits.len() > 0 {
+        hit_idx: b.get_hits.len() - 1
+        inner: ir_pool_inner(m, p, b.get_hits[hit_idx].ty)
+        if !type_is_none(inner) && ir_reactive_type_tracked(m, p, inner) {
+            pool: b.get_hits[hit_idx].collection
+            at: b.get_hits[hit_idx].at
+            getter_node: b.get_hits[hit_idx].node
+            slot_index: ir_pool_id_index(p, ^m, ^b, shape, at)
+            field_word: ir_word_const(^m, ^b, ir_pool_parent_field_key(p, b, getter_node))
+            _: ir_runtime(^m, ^b, "jet_reactive_notify_key", [Int]{pool, slot_index, field_word}, -1)
+        }
+    }
+    ir_pool_value_address_raw(^m, p, ^b, shape, entry, writes)
 }
 
 // `pool[id]` read in place.
@@ -1463,3 +1564,434 @@ ir_pool_id_comptime: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, ty: TypeID, v
     ir_pool_set_stamp(p, ^m, ^b, shape, id, shape.id_generation, stamp)
     id
 }
+
+// ---------------------------------------------------------------------------
+// Reactive tracked-type analysis and fine-grained field keys.
+//
+// Only `Shared<T>` / `Cell<T>` inner types and `Slots<T>` element types read
+// inside a reactive scope (or a function reachable from one) emit reactive
+// track/notify calls. Programs without reactive scopes and types never read in
+// a reactive scope pay zero notification code.
+
+// Evaluated `Slots<T>` receiver paired with its stable reactive key handle.
+// When `receiver` is a desugared `shared.read`/`cell.read` of a `Slots` field
+// (e.g. `town.people`), `key` is the stable `Shared<T>`/`Cell<T>` handle rather
+// than the ephemeral stack copy returned by `shared.read`.
+IRPoolSource: struct {
+    pool: Int,
+    key: Int,
+    release_key: Bool,
+}
+
+ir_pool_unwrap_expr: fn(p: IRProgram, b: IRBuilder, expr: Int) -> Int {
+    if expr == -1 { return -1 }
+    node: ir_body_node(p, b, expr)
+    if node.kind == .Borrow(inner, _) { return ir_pool_unwrap_expr(p, b, inner) }
+    if node.kind == .Move(inner) { return ir_pool_unwrap_expr(p, b, inner) }
+    if node.kind == .Clone(inner, _) { return ir_pool_unwrap_expr(p, b, inner) }
+    if node.kind == .ExplicitCopy(inner) { return ir_pool_unwrap_expr(p, b, inner) }
+    if node.kind == .MaterializeView(inner) { return ir_pool_unwrap_expr(p, b, inner) }
+    expr
+}
+
+ir_pool_eval_source: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, receiver: Int, span: Span) -> IRPoolSource {
+    unwrapped: ir_pool_unwrap_expr(p, b, receiver)
+    if unwrapped != -1 {
+        node: ir_body_node(p, b, unwrapped)
+        if node.kind == .HostCall(call) {
+            if call == .Method(shared_recv, method, args) && (method == "shared.read" || method == "cell.read") && args.len() == 1 {
+                shared_ty: ir_ty(^m, p, b, shared_recv)
+                is_shared: ir_type_view(m, p, ir_untag(m, p, shared_ty)) == .Shared(_)
+                is_cell: !is_shared && !type_is_none(ir_local_cell_inner(m, p, shared_ty))
+                if is_shared || is_cell {
+                    shared_val: ir_expr(^m, p, ^b, shared_recv)
+                    if ir_failed(b) || shared_val < 0 {
+                        return IRPoolSource{pool: -1, key: -1, release_key: false}
+                    }
+                    runtime: if is_cell { "jet_rt_native_cell_read" } else { "jet_rt_native_shared_read" }
+                    pool_ty: ir_ty(^m, p, b, unwrapped)
+                    pool_val: ir_shared_read_on(^m, p, ^b, pool_ty, shared_val, shared_ty, args, method, runtime, true, false, span)
+                    if ir_failed(b) || pool_val < 0 {
+                        ir_release(m, ^b, shared_val)
+                        return IRPoolSource{pool: -1, key: -1, release_key: false}
+                    }
+                    return IRPoolSource{pool: pool_val, key: shared_val, release_key: true}
+                }
+            }
+        }
+    }
+    pool: ir_expr(^m, p, ^b, receiver)
+    IRPoolSource{pool: pool, key: pool, release_key: false}
+}
+
+ir_reactive_field_key: fn(name: String) -> Int {
+    ^hash: 2166136261
+    loop byte in name.bytes() {
+        hash = ((hash * 31) + Int{byte}) & 72057594037927935
+    }
+    hash | 1
+}
+
+ir_pool_reactive_shared_inner_in: fn(table: Interner, ty: TypeID) -> TypeID {
+    if type_view(table, ir_interner_untag(table, ty)) == {
+        .Shared(inner) -> inner
+        .Apply(name, args) -> if (name == "Cell" || name == "Shared.Weak" || name == "SharedGuard") && args.len() == 1 { args[0] } else { type_none() }
+        .Int | .Float | .Bool | .String | .Char | .List(_) | .Map(_, _, _) | .Option(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .Named(_) | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) | .Never -> type_none()
+    }
+}
+
+ir_pool_reactive_note_type: fn(p: IRProgram, generics: NameTable, ty: TypeID, facts: ^IRPoolFacts) {
+    if type_is_none(ty) { return }
+    if ir_pool_open(p, generics, ty) {
+        facts.reactive_open = true
+        return
+    }
+    _: name_intern(^facts.reactive_types, ir_trait_identity_in(p, ty))
+}
+
+ir_pool_reactive_collect_lambda: fn(tree: BodyTree, executable: BodyLambda, work: ^[Int]) {
+    if executable.executable == {
+        .Expr(value) -> work.push(value)
+        .Block(body) -> {
+            loop stmt_id in body {
+                body_each_stmt_child(tree, body_stmt(tree, stmt_id), fn(^work, child: Int) { work.push(child) })
+            }
+        }
+    }
+}
+
+ir_pool_reactive_walk_exprs: fn(p: IRProgram, generics: NameTable, tree: BodyTree, work: ^[Int], facts: ^IRPoolFacts, pending_fns: ^[Int]) {
+    loop work.len() > 0 {
+        id: work.pop() ?? break
+        idx: body_node_index(tree, id)
+        if idx < 0 || idx >= tree.nodes.len() { skip }
+        node: tree.nodes[idx]
+        if node.kind == .HandleMethod(receiver, op, _) && op == .ReactiveEffectMethod {
+            recv_ty: body_type(p.interner, tree, receiver)
+            is_effect: if type_view(p.interner, ir_interner_untag(p.interner, recv_ty)) == .Named(name) {
+                name == "Effect" || name.ends_with(".Effect")
+            } else { false }
+            if !is_effect { skip }
+        }
+        if node.kind == .PoolSlot(pool, _, _, _, _, _) {
+            el: ir_slots_element_in(p.interner, body_type(p.interner, tree, pool))
+            ir_pool_reactive_note_type(p, generics, el, ^facts)
+        } else if node.kind == .Index(base, _, kind, _, _, _) && kind == .Get {
+            el: ir_slots_element_in(p.interner, body_type(p.interner, tree, base))
+            ir_pool_reactive_note_type(p, generics, el, ^facts)
+        } else if node.kind == .SharedGuardValue(guard) {
+            inner: ir_pool_reactive_shared_inner_in(p.interner, body_type(p.interner, tree, guard))
+            ir_pool_reactive_note_type(p, generics, inner, ^facts)
+        } else if node.kind == .HostCall(call) {
+            if call == .Method(receiver, method, _) {
+                recv_ty: body_type(p.interner, tree, receiver)
+                if method == "get" || method == "has" || method == "ids" || method == "len" {
+                    el: ir_slots_element_in(p.interner, recv_ty)
+                    ir_pool_reactive_note_type(p, generics, el, ^facts)
+                }
+                if method == "shared.read" || method == "shared.read_txn" || method == "cell.read" || method == "guard_read" || method == "try_guard_read" || method == "guard_read_within" || method == "capture" || method == "upgrade" {
+                    inner: ir_pool_reactive_shared_inner_in(p.interner, recv_ty)
+                    ir_pool_reactive_note_type(p, generics, inner, ^facts)
+                }
+            }
+        } else if node.kind == .Call(callee, _, _) {
+            row: ir_decl_row(p, callee)
+            if row >= 0 { pending_fns.push(row) }
+        } else if node.kind == .MethodCall(receiver, method, _, _) {
+            recv_ty: body_type(p.interner, tree, receiver)
+            if type_view(p.interner, ir_interner_untag(p.interner, recv_ty)) == .TraitObject(_) {
+                facts.reactive_open = true
+            } else if method.symbol.id != U32{0} {
+                if ir_function_row(p, symbol_table_key(p.symbols, method.symbol)) == .Val(row) {
+                    pending_fns.push(row)
+                }
+            }
+        } else if node.kind == .StaticCall(_, _, method, _, _) {
+            if method.symbol.id != U32{0} {
+                if ir_function_row(p, symbol_table_key(p.symbols, method.symbol)) == .Val(row) {
+                    pending_fns.push(row)
+                }
+            }
+        } else if node.kind == .IndirectCall(_, _, _, _) {
+            facts.reactive_open = true
+        }
+        body_each_expr_child(tree, node, fn(^work, child: Int) { work.push(child) })
+    }
+}
+
+ir_pool_reactive_has_roots: fn(p: IRProgram) -> Bool {
+    loop function in p.functions {
+        loop stmt in function.tree.stmts {
+            if stmt == .Reactive(_, _) { return true }
+        }
+        loop node in function.tree.nodes {
+            if node.kind == .CoreClosureCall(kind) {
+                if kind == .ReactiveDerived(_) || kind == .ReactiveEffect(_) || kind == .UIReactiveRender(_) {
+                    return true
+                }
+            }
+        }
+    }
+    false
+}
+
+ir_pool_reactive_facts: fn(p: IRProgram, generics: NameTable, facts: ^IRPoolFacts) {
+    if !ir_pool_reactive_has_roots(p) { return }
+    facts.has_reactive = true
+    ^visited: [loop _ in 0..<p.functions.len() { false }]
+    ^pending_fns: [Int]{}
+    loop fn_idx in 0..<p.functions.len() {
+        ^work: [Int]{}
+        loop stmt in p.functions[fn_idx].tree.stmts {
+            if stmt == .Reactive(executable, _) {
+                ir_pool_reactive_collect_lambda(p.functions[fn_idx].tree, executable, ^work)
+            }
+        }
+        loop node in p.functions[fn_idx].tree.nodes {
+            if node.kind == .CoreClosureCall(kind) {
+                if kind == {
+                    .ReactiveDerived(executable) | .ReactiveEffect(executable) | .UIReactiveRender(executable) -> {
+                        ir_pool_reactive_collect_lambda(p.functions[fn_idx].tree, executable, ^work)
+                    }
+                    .Spawn(_, _, _, _) | .UIClickSlot(_) | .UIDropSlot(_) -> {}
+                }
+            }
+        }
+        if work.len() > 0 {
+            ir_pool_reactive_walk_exprs(p, generics, p.functions[fn_idx].tree, ^work, ^facts, ^pending_fns)
+        }
+    }
+    loop pending_fns.len() > 0 {
+        fn_row: pending_fns.pop() ?? break
+        if fn_row < 0 || fn_row >= visited.len() || visited[fn_row] { skip }
+        visited[fn_row] = true
+        ^work: [Int]{}
+        loop stmt in p.functions[fn_row].tree.stmts {
+            body_each_stmt_child(p.functions[fn_row].tree, stmt, fn(^work, child: Int) { work.push(child) })
+        }
+        if work.len() > 0 {
+            ir_pool_reactive_walk_exprs(p, generics, p.functions[fn_row].tree, ^work, ^facts, ^pending_fns)
+        }
+    }
+}
+
+// Whether `ty` (a `Shared<T>`/`Cell<T>` inner type or `Slots<T>` element type)
+// is read in any reactive scope of program `p`. Non-tracked types emit zero
+// reactive tracking or notification instructions.
+ir_reactive_type_tracked: fn(m: IRModule, p: IRProgram, ty: TypeID) -> Bool {
+    if p.pools.known {
+        if !p.pools.has_reactive { return false }
+        if p.pools.reactive_open { return true }
+        return name_find(p.pools.reactive_types, ir_trait_identity(m, p, ty)) != None
+    }
+    if !ir_pool_reactive_has_roots(p) { return false }
+    ^tmp: ir_pool_facts_none()
+    ir_pool_reactive_facts(p, ir_pool_generic_names(p), ^tmp)
+    if tmp.reactive_open { return true }
+    name_find(tmp.reactive_types, ir_trait_identity(m, p, ty)) != None
+}
+
+ir_pool_slot_node_id: fn(p: IRProgram, b: IRBuilder, pool_node: Int, id_node: Int) -> Int {
+    if b.row != None {
+        loop node in ir_builder_body(p, b.row)[0].tree.nodes {
+            if node.kind == .PoolSlot(pool, id, _, _, _, _) && pool == pool_node && id == id_node {
+                return node.id
+            }
+        }
+    }
+    loop node in b.made.nodes {
+        if node.kind == .PoolSlot(pool, id, _, _, _, _) && pool == pool_node && id == id_node {
+            return node.id
+        }
+    }
+    -1
+}
+
+ir_pool_get_node_id: fn(p: IRProgram, b: IRBuilder, pool_node: Int, id_node: Int) -> Int {
+    if b.row != None {
+        loop node in ir_builder_body(p, b.row)[0].tree.nodes {
+            if node.kind == .HostCall(call) {
+                if call == .Method(receiver, method, args) && method == "get" && receiver == pool_node && args.len() == 1 && args[0] == id_node {
+                    return node.id
+                }
+            }
+        }
+    }
+    loop node in b.made.nodes {
+        if node.kind == .HostCall(call) {
+            if call == .Method(receiver, method, args) && method == "get" && receiver == pool_node && args.len() == 1 && args[0] == id_node {
+                return node.id
+            }
+        }
+    }
+    -1
+}
+
+ir_pool_wraps_node: fn(p: IRProgram, b: IRBuilder, expr: Int, target: Int) -> Bool {
+    if expr == target { return true }
+    if expr == -1 { return false }
+    node: ir_body_node(p, b, expr)
+    if node.kind == .Borrow(inner, _) { return ir_pool_wraps_node(p, b, inner, target) }
+    if node.kind == .Deref(inner) { return ir_pool_wraps_node(p, b, inner, target) }
+    if node.kind == .Move(inner) { return ir_pool_wraps_node(p, b, inner, target) }
+    if node.kind == .Clone(inner, _) { return ir_pool_wraps_node(p, b, inner, target) }
+    if node.kind == .ExplicitCopy(inner) { return ir_pool_wraps_node(p, b, inner, target) }
+    if node.kind == .MaterializeView(inner) { return ir_pool_wraps_node(p, b, inner, target) }
+    if node.kind == .OrFallback(inner, _, _) { return ir_pool_wraps_node(p, b, inner, target) }
+    if node.kind == .Try(inner, _, _) { return ir_pool_wraps_node(p, b, inner, target) }
+    if node.kind == .TryWithContext(inner, _, _, _, _, _) { return ir_pool_wraps_node(p, b, inner, target) }
+    if node.kind == .HostCall(call) {
+        if call == .OptionProbe(inner, kind) && kind == .Unwrap {
+            return ir_pool_wraps_node(p, b, inner, target)
+        }
+    }
+    false
+}
+
+ir_pool_parent_field_key: fn(p: IRProgram, b: IRBuilder, child_node: Int) -> Int {
+    if child_node == -1 { return 0 }
+    child: ir_body_node(p, b, child_node)
+    if child.kind == .PoolSlot(_, _, _, field, _, _) {
+        if field == .Val(name) { return ir_reactive_field_key(name) }
+    }
+    if b.row != None {
+        loop node in ir_builder_body(p, b.row)[0].tree.nodes {
+            if node.kind == .Field(base, field) && ir_pool_wraps_node(p, b, base, child_node) {
+                return ir_reactive_field_key(field.name)
+            }
+            if node.kind == .OptField(base, member, _) && ir_pool_wraps_node(p, b, base, child_node) {
+                return ir_reactive_field_key(member)
+            }
+        }
+    }
+    loop node in b.made.nodes {
+        if node.kind == .Field(base, field) && ir_pool_wraps_node(p, b, base, child_node) {
+            return ir_reactive_field_key(field.name)
+        }
+        if node.kind == .OptField(base, member, _) && ir_pool_wraps_node(p, b, base, child_node) {
+            return ir_reactive_field_key(member)
+        }
+    }
+    0
+}
+
+ir_pool_same_local: fn(a: TLocal, b: TLocal) -> Bool {
+    if a.symbol_id == .Val(sa) && b.symbol_id == .Val(sb) {
+        return sa.id == sb.id
+    }
+    a.name == b.name
+}
+
+ir_pool_local_leaf: fn(p: IRProgram, b: IRBuilder, expr: Int, target: TLocal) -> Int {
+    if expr == -1 { return -1 }
+    node: ir_body_node(p, b, expr)
+    if node.kind == .Local(local) {
+        return if ir_pool_same_local(local, target) { node.id } else { -1 }
+    }
+    if node.kind == .Borrow(inner, _) { return ir_pool_local_leaf(p, b, inner, target) }
+    if node.kind == .Deref(inner) { return ir_pool_local_leaf(p, b, inner, target) }
+    if node.kind == .Move(inner) { return ir_pool_local_leaf(p, b, inner, target) }
+    if node.kind == .Clone(inner, _) { return ir_pool_local_leaf(p, b, inner, target) }
+    if node.kind == .ExplicitCopy(inner) { return ir_pool_local_leaf(p, b, inner, target) }
+    if node.kind == .MaterializeView(inner) { return ir_pool_local_leaf(p, b, inner, target) }
+    -1
+}
+
+ir_pool_lambda_captures_local: fn(lam: BodyLambda, target: TLocal) -> Bool {
+    loop cap in lam.captures {
+        if ir_pool_same_local(cap.local, target) || cap.source == target.name {
+            return true
+        }
+    }
+    false
+}
+
+ir_pool_push_unique: fn(items: ^[Int], value: Int) {
+    loop existing in items {
+        if existing == value { return }
+    }
+    items.push(value)
+}
+
+// Field keys read from an immutable local bound to a `Slots.get(id)` /
+// `Slots[id]` lookup (e.g. `person: town.people.get(who) ?? return "nobody"`
+// followed by `person.parent`). Returns `[0]` (wildcard) whenever the local
+// escapes whole, is mutated, is captured by a closure, or reads no field.
+ir_pool_local_field_keys: fn(p: IRProgram, b: IRBuilder, local: TLocal) -> [Int] {
+    if local.mutable || b.row == None { return [Int]{0} }
+    ^keys: [Int]{}
+    ^consumed: [Int]{}
+    loop node in ir_builder_body(p, b.row)[0].tree.nodes {
+        if node.kind == .Field(base, field) {
+            leaf: ir_pool_local_leaf(p, b, base, local)
+            if leaf != -1 {
+                ir_pool_push_unique(^keys, ir_reactive_field_key(field.name))
+                consumed.push(leaf)
+            }
+        } else if node.kind == .OptField(base, member, _) {
+            leaf: ir_pool_local_leaf(p, b, base, local)
+            if leaf != -1 {
+                ir_pool_push_unique(^keys, ir_reactive_field_key(member))
+                consumed.push(leaf)
+            }
+        } else if node.kind == .RawAddressOf(place) {
+            if place == .Local(l) && ir_pool_same_local(l, local) {
+                return [Int]{0}
+            }
+        } else if node.kind == .Lambda(lam) {
+            if ir_pool_lambda_captures_local(lam, local) { return [Int]{0} }
+        } else if node.kind == .CoreClosureCall(kind) {
+            captured: if kind == {
+                .Spawn(_, _, _, lam) | .UIClickSlot(lam) | .UIDropSlot(lam) | .ReactiveDerived(lam) | .ReactiveEffect(lam) | .UIReactiveRender(lam) -> ir_pool_lambda_captures_local(lam, local)
+            }
+            if captured { return [Int]{0} }
+        } else if node.kind == .SharedGuardWait(_, _, lam) {
+            if ir_pool_lambda_captures_local(lam, local) { return [Int]{0} }
+        } else if node.kind == .FnValue(kind) {
+            if kind == .NamedFn(_, lam_opt) {
+                if lam_opt == .Val(lam) && ir_pool_lambda_captures_local(lam, local) {
+                    return [Int]{0}
+                }
+            }
+        }
+    }
+    loop stmt in ir_builder_body(p, b.row)[0].tree.stmts {
+        if stmt == .Assign(place, _, _, _, _) {
+            if place == .Local(l) && ir_pool_same_local(l, local) {
+                return [Int]{0}
+            }
+        } else if stmt == .Reactive(lam, _) {
+            if ir_pool_lambda_captures_local(lam, local) { return [Int]{0} }
+        }
+    }
+    loop node in ir_builder_body(p, b.row)[0].tree.nodes {
+        if node.kind == .Local(l) && ir_pool_same_local(l, local) {
+            ^found: false
+            loop used_id in consumed {
+                if used_id == node.id {
+                    found = true
+                    break
+                }
+            }
+            if !found { return [Int]{0} }
+        }
+    }
+    if keys.len() == 0 { return [Int]{0} }
+    keys
+}
+
+ir_pool_parent_field_keys: fn(p: IRProgram, b: IRBuilder, child_node: Int) -> [Int] {
+    if child_node == -1 { return [Int]{0} }
+    direct: ir_pool_parent_field_key(p, b, child_node)
+    if direct != 0 { return [Int]{direct} }
+    if b.row != None {
+        loop stmt in ir_builder_body(p, b.row)[0].tree.stmts {
+            if stmt == .Let(local, _, init, _) && ir_pool_wraps_node(p, b, init, child_node) {
+                return ir_pool_local_field_keys(p, b, local)
+            }
+        }
+    }
+    [Int]{0}
+}
+
+

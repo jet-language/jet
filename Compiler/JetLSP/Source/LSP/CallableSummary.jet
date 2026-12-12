@@ -410,6 +410,59 @@ lsp_callable_find_snapshot_index: fn(snap: LSPCallableSummarySnapshot, doc: LSPD
     best
 }
 
+// Matches `selector` against a retained clean `SemIndex` using the same
+// precedence as `lsp_callable_find_snapshot_index`, without eagerly
+// serializing every function in the package on publish.
+lsp_callable_find_clean_def_index: fn(index: SemIndex, doc: LSPDocument, selector: Dyn) -> Int? {
+    if selector == .Text(symbol) {
+        loop (row_idx, row) in index.definitions {
+            def: row.def
+            if def.kind == .Function(_) {
+                if def.name == symbol || def.qualified_name == symbol || def.identity == symbol {
+                    return Val(row_idx)
+                }
+            }
+        }
+        return None
+    }
+    pos: lsp_pos_from_json(selector) ?? return None
+    bytes: doc.text.bytes()
+    table: lsp_line_table_bytes(bytes)
+    offset: lsp_clamped_offset_bytes(table, bytes, pos) ?? return None
+    loop (row_idx, row) in index.definitions {
+        def: row.def
+        if def.kind == .Function(_) && lsp_span_holds(def.def_span, offset) {
+            return Val(row_idx)
+        }
+    }
+    ^best: Int?{None}
+    ^best_dist: -1
+    loop (row_idx, row) in index.definitions {
+        def: row.def
+        if def.kind == .Function(_) {
+            dist: if offset >= def.def_span.start { offset - def.def_span.start } else { def.def_span.start - offset }
+            if best_dist < 0 || dist < best_dist {
+                best_dist = dist
+                best = Val(row_idx)
+            }
+        }
+    }
+    best
+}
+
+lsp_callable_stale_response: fn(uri: String, doc: LSPDocument, current_sha: String, expanded: Bool, checked_version: Int, checked_sha: String, clean_checked: LSPChecked, selector: Dyn, id: Dyn) -> String? {
+    index: clean_checked.index ?? return None
+    def_idx: lsp_callable_find_clean_def_index(index, doc, selector) ?? return None
+    def: index.definitions[def_idx].def
+    if def.kind == .Function(callable) {
+        ^rows: lsp_callable_rows(clean_checked, index)
+        fields: lsp_callable_build_fields_json(clean_checked, index, ^rows, def, callable)
+        stale_reason: "document changed or failed to check cleanly since version {checked_version}"
+        return Val(lsp_response(id, "{{\"kind\":\"jet.callable-summary/v1\",\"uri\":{foundation_json_quote(uri)},\"document_version\":{doc.version},\"checked_version\":{checked_version},\"source_sha256\":{foundation_json_quote(current_sha)},\"checked_source_sha256\":{foundation_json_quote(checked_sha)},\"freshness\":\"stale\",\"status\":\"stale\",\"stale_reason\":{foundation_json_quote(stale_reason)},\"expanded\":{expanded},{fields}}}"))
+    }
+    None
+}
+
 lsp_callable_unavailable_json: fn(uri: String, doc: LSPDocument, sha: String, reason: String) -> String {
     unavail_reason: foundation_json_quote(reason)
     unavailable_facts: "[{{\"fact\":\"callable_summary\",\"status\":\"unavailable\",\"reason\":{unavail_reason}}},{{\"fact\":\"failure\",\"status\":\"unavailable\",\"reason\":{unavail_reason}}},{{\"fact\":\"write_access\",\"status\":\"unavailable\",\"reason\":{unavail_reason}}},{{\"fact\":\"effects\",\"status\":\"unavailable\",\"reason\":{unavail_reason}}},{{\"fact\":\"links\",\"status\":\"unavailable\",\"reason\":{unavail_reason}}},{{\"fact\":\"cleanup_execution\",\"status\":\"unavailable\",\"reason\":\"not established by checked facts\"}}]"
@@ -453,6 +506,18 @@ lsp_callable_summary_response: fn(server: LSPServer, params: Dyn?, id: Dyn) -> S
             entry: snap.entries[entry_idx]
             stale_reason: "document changed or failed to check cleanly since version {snap.version}"
             return lsp_response(id, "{{\"kind\":\"jet.callable-summary/v1\",\"uri\":{foundation_json_quote(uri)},\"document_version\":{doc.version},\"checked_version\":{snap.version},\"source_sha256\":{foundation_json_quote(current_sha)},\"checked_source_sha256\":{foundation_json_quote(snap.source_sha256)},\"freshness\":\"stale\",\"status\":\"stale\",\"stale_reason\":{foundation_json_quote(stale_reason)},\"expanded\":{expanded},{entry.fields_json}}}")
+        }
+    }
+    if server.clean_snapshots.get(uri) == .Val(snap) {
+        if lsp_callable_stale_response(uri, doc, current_sha, expanded, snap.version, snap.source_sha256, snap.checked, selector, id) == .Val(reply) {
+            return reply
+        }
+    }
+    if server.clean_published_meta.get(uri) == .Val(meta) {
+        if server.published.get(uri) == .Val(clean_checked) {
+            if lsp_callable_stale_response(uri, doc, current_sha, expanded, meta.version, sha256_hex(meta.text), clean_checked, selector, id) == .Val(reply) {
+                return reply
+            }
         }
     }
     lsp_response(id, lsp_callable_unavailable_json(uri, doc, current_sha, "document has no clean checked facts"))

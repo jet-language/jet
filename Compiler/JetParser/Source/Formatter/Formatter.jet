@@ -143,10 +143,15 @@ use {
         ast_view_owned,
 ]
     jet_lexer.[
+        TOKEN_BANG,
         TOKEN_BLOCK_COMMENT,
+        TOKEN_CARET,
+        TOKEN_CARET_CARET,
         TOKEN_COMMA,
+        TOKEN_DOT,
         TOKEN_EOF,
         TOKEN_GT,
+        TOKEN_HASH,
         TOKEN_IDENT,
         TOKEN_KW_ELSE,
         TOKEN_KW_PRIV,
@@ -3170,7 +3175,7 @@ jfmt_inline_rules: fn(applications: [AppliedRuleApplication]) -> [AppliedRuleApp
     ^rules: [AppliedRuleApplication]{}
     loop application in applications {
         if application.target == None { skip }
-        if jfmt_rule_at(application, RuleSite.Statement) || jfmt_rule_at(application, RuleSite.Expression) || jfmt_rule_at(application, RuleSite.Block) || jfmt_rule_at(application, RuleSite.Parameter) || jfmt_rule_at(application, RuleSite.Method) || jfmt_rule_at(application, RuleSite.Declaration) {
+        if jfmt_rule_at(application, RuleSite.Statement) || jfmt_rule_at(application, RuleSite.Expression) || jfmt_rule_at(application, RuleSite.Block) || jfmt_rule_at(application, RuleSite.Parameter) || jfmt_rule_at(application, RuleSite.Method) || jfmt_rule_at(application, RuleSite.Declaration) || jfmt_rule_at(application, RuleSite.Arm) {
             rules.push(application.copy())
         }
     }
@@ -3179,7 +3184,7 @@ jfmt_inline_rules: fn(applications: [AppliedRuleApplication]) -> [AppliedRuleApp
 
 // Writes `#Name ` for each kept rule of `site` that prefixes the construct
 // starting at `start`. A statement or declaration row targets the construct;
-// a parameter or trait-member row targets its own marker, which the
+// a parameter, arm or trait-member row targets its own marker, which the
 // construct follows.
 jfmt_fmt_rules_before: fn(tables: ASTTables, own: ASTTables, f: ^JetFmt, site: RuleSite, start: Int) {
     loop application in f.inline_rules {
@@ -3190,12 +3195,102 @@ jfmt_fmt_rules_before: fn(tables: ASTTables, own: ASTTables, f: ^JetFmt, site: R
     }
 }
 
+// Like `jfmt_fmt_rules_before`, omitting the rule whose marker span matches
+// `skip_span` (already emitted by a `#Off`/`#On` switched statement itself).
+jfmt_fmt_rules_before_skip_span: fn(tables: ASTTables, own: ASTTables, f: ^JetFmt, site: RuleSite, start: Int, skip_span: Span) {
+    loop application in f.inline_rules {
+        if !jfmt_rule_anchored(f, application, site, start) { skip }
+        if application.marker.span.start == skip_span.start && application.marker.span.end == skip_span.end { skip }
+        jfmt_write(^f, "#")
+        jfmt_fmt_marker(tables, own, ^f, application.marker)
+        jfmt_write(^f, " ")
+    }
+}
+
+// The byte offset of the item that follows the marker ending at `after` (or
+// starts at `after` past any prefix markers). Skips comments, the tail of an
+// enclosing `#[…]` marker list, any following `#…` / `#[…]` markers, and
+// (for parameters) a receiver's leading `^` / `^^`.
+jfmt_rule_anchor_after: fn(f: JetFmt, after: Int, skip_caret: Bool) -> Int {
+    ^index: jfmt_first_token_at(f, after)
+    loop index < f.source_toks.len() {
+        tok: f.source_toks[index]
+        if jfmt_is_comment_kind(tok.kind) || tok.kind == TOKEN_RBRACKET {
+            index += 1
+            skip
+        }
+        if tok.kind == TOKEN_COMMA {
+            index += 1
+            ^depth: 0
+            loop index < f.source_toks.len() {
+                k: f.source_toks[index].kind
+                if {
+                    k == TOKEN_LPAREN || k == TOKEN_LBRACKET || k == TOKEN_LBRACE -> depth += 1
+                    k == TOKEN_RBRACKET && depth == 0 -> {
+                        index += 1
+                        break
+                    }
+                    (k == TOKEN_RPAREN || k == TOKEN_RBRACKET || k == TOKEN_RBRACE) && depth > 0 -> depth -= 1
+                }
+                index += 1
+            }
+            skip
+        }
+        if tok.kind == TOKEN_HASH {
+            index += 1
+            loop index < f.source_toks.len() && jfmt_is_comment_kind(f.source_toks[index].kind) { index += 1 }
+            if index < f.source_toks.len() && f.source_toks[index].kind == TOKEN_LBRACKET {
+                index += 1
+                ^depth: 1
+                loop index < f.source_toks.len() && depth > 0 {
+                    k: f.source_toks[index].kind
+                    if {
+                        k == TOKEN_LPAREN || k == TOKEN_LBRACKET || k == TOKEN_LBRACE -> depth += 1
+                        k == TOKEN_RPAREN || k == TOKEN_RBRACKET || k == TOKEN_RBRACE -> depth -= 1
+                    }
+                    index += 1
+                }
+                skip
+            }
+            if index < f.source_toks.len() && f.source_toks[index].kind == TOKEN_BANG { index += 1 }
+            ^prev_end: -1
+            if index < f.source_toks.len() && f.source_toks[index].kind == TOKEN_IDENT {
+                prev_end = f.source_toks[index].span.end
+                index += 1
+                loop index + 1 < f.source_toks.len() && f.source_toks[index].kind == TOKEN_DOT && f.source_toks[index].span.start == prev_end && f.source_toks[index + 1].kind == TOKEN_IDENT {
+                    prev_end = f.source_toks[index + 1].span.end
+                    index += 2
+                }
+            }
+            if index < f.source_toks.len() && f.source_toks[index].kind == TOKEN_LPAREN && f.source_toks[index].span.start == prev_end {
+                index += 1
+                ^depth: 1
+                loop index < f.source_toks.len() && depth > 0 {
+                    k: f.source_toks[index].kind
+                    if {
+                        k == TOKEN_LPAREN || k == TOKEN_LBRACKET || k == TOKEN_LBRACE -> depth += 1
+                        k == TOKEN_RPAREN || k == TOKEN_RBRACKET || k == TOKEN_RBRACE -> depth -= 1
+                    }
+                    index += 1
+                }
+            }
+            skip
+        }
+        if skip_caret && (tok.kind == TOKEN_CARET || tok.kind == TOKEN_CARET_CARET) {
+            index += 1
+            skip
+        }
+        return tok.span.start
+    }
+    after
+}
+
 // Whether `application` is a `site` rule row of the item that starts at
 // `start`.
 jfmt_rule_anchored: fn(f: JetFmt, application: AppliedRuleApplication, site: RuleSite, start: Int) -> Bool {
     if !jfmt_rule_at(application, site) { return false }
     target: application.target ?? return false
-    anchor: if site == RuleSite.Parameter || site == RuleSite.Method { jfmt_trim_start_bytes(f.src_bytes, target.end) } else { target.start }
+    anchor: if site == RuleSite.Parameter || site == RuleSite.Method || site == RuleSite.Arm { jfmt_rule_anchor_after(f, target.end, site == RuleSite.Parameter) } else { target.start }
     anchor == start
 }
 

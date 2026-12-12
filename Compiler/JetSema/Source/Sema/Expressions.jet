@@ -116,6 +116,7 @@ use {
         types_syntax,
         types_view,
         types_intern_syntax,
+        slots_parts,
         ast_view_owned,
 ]
 }
@@ -915,7 +916,7 @@ sema_expr_check_method_call_expr: fn(type_delta: ^[InternerDelta], tables: ASTTa
     if !written_place && sema_receiver_mark_place_root(program.registration_graph.interner.names, tables, check.tables_own, receiver) != None {
         place: ast_add_expr_place(^check.tables_own, receiver, PlaceAccess.Write, ast_over_expr_span(tables, check.tables_own, receiver), AST_NODE_GENERATED)
         if sema_shared_access_call_place(^type_delta, tables, place, method_span, program, environment, ^check) == .Val(cell) {
-            if sema_expr_shared_place_call_writes(^type_delta, tables, receiver, method, method_span, owner_type_args, type_args, args, program, environment, ^check) {
+            if sema_expr_shared_place_call_writes(^type_delta, tables, receiver, method, method_span, owner_type_args, type_args, args, program, environment, ^check) || sema_expr_shared_slots_call_writes(^type_delta, tables, receiver, method, program, environment, ^check) {
                 sema_shared_access_refuse_locking_edit(^type_delta, tables, cell.handle, cell.place, args, program, environment, ^check)
                 rewritten: sema_shared_access_desugar_place_call(program.registration_graph.interner, type_delta, program.registration_graph.interner.names, ^check.tables_own, ^check.context, cell.handle, cell.place, cell.place_span, method, method_span, owner_type_args, type_args, args, cell.span, cell.name)
                 edited: sema_check_expression(^type_delta, tables, rewritten, expected, program, environment, ^check)
@@ -963,6 +964,19 @@ sema_expr_check_method_call_expr: fn(type_delta: ^[InternerDelta], tables: ASTTa
         if ast_over_expr_kind(tables, check.tables_own, receiver) == .Place { sema_shared_cycle_check_call(^type_delta, tables, ast_over_expr_place(tables, check.tables_own, receiver).value, args, program, environment, ^check) }
     }
     checked
+}
+
+// `Slots.add` and `Slots.remove` write their store in place without a `^` mark
+// (their pool handler checks receiver writability directly instead of recording
+// a Write receiver frame). Recognize them when the receiver is a place inside a
+// `Shared`/`Cell` so `town.people.add(...)` edits the cell in place rather than
+// mutating a discarded stack copy.
+sema_expr_shared_slots_call_writes: fn(type_delta: ^[InternerDelta], tables: ASTTables, receiver: ExprNode, method: String, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> Bool {
+    if method != "add" && method != "remove" { return false }
+    place_ty: sema_shared_access_place_type(^type_delta, tables, check.tables_own, receiver, environment, program, ^check.scopes)
+    if type_is_none(place_ty) { return false }
+    resolved: sema_call_resolved_type(^type_delta, place_ty, environment, program)
+    slots_parts(types_syntax(program.registration_graph.interner, type_delta, resolved)) != None
 }
 
 // A method that writes its receiver (`enemies.push(e)`, a `^self` method)

@@ -913,10 +913,15 @@ plug_verify_function: fn(code: [U8], func: PlugVerifyFunc, bounds: PlugVerifyBou
             }
         } else if insn.kind == PV_OP_LEA {
             if insn.dst >= 0 && insn.dst < 16 {
-                if insn.dst == 4 { return Val(plug_verify_fail(func.name, insn.offset - func.offset, "lea into rsp is forbidden")) }
                 base_tag: if insn.mem_base >= 0 && insn.mem_base < 16 { st.regs[insn.mem_base] } else { PV_UNKNOWN }
                 idx_tag: if insn.mem_index >= 0 && insn.mem_index < 16 { st.regs[insn.mem_index] } else { -1 }
-                if base_tag == PV_STACK && insn.mem_index < 0 && insn.mem_disp >= 0 - PLUG_VERIFY_MAX_FRAME && insn.mem_disp <= 128 {
+                if insn.dst == 4 {
+                    if !(base_tag == PV_STACK && insn.mem_index < 0 && insn.mem_disp >= 0 - PLUG_VERIFY_MAX_FRAME && insn.mem_disp <= 0) {
+                        return Val(plug_verify_fail(func.name, insn.offset - func.offset, "lea into rsp is forbidden"))
+                    }
+                    st.regs[4] = PV_STACK
+                    st.frame_size = if insn.mem_disp < 0 { 0 - insn.mem_disp } else { 0 }
+                } else if base_tag == PV_STACK && insn.mem_index < 0 && insn.mem_disp >= 0 - PLUG_VERIFY_MAX_FRAME && insn.mem_disp <= 128 {
                     st.regs[insn.dst] = PV_STACK
                 } else if base_tag == PV_MEM_BASE && (insn.mem_index < 0 || (idx_tag == PV_BOUNDED32 && insn.mem_scale == 1)) && insn.mem_disp >= 0 {
                     st.regs[insn.dst] = PV_MEM_PTR

@@ -1,0 +1,29 @@
+# `jet emit --asm` runs under ordinary permission, source-admission and
+# build-script preparation rules: denied work fails before build-script or
+# application execution, and no new network or preparation authority is granted.
+write: main.jet = "run: fn() {\n    print(\"ENTRY_MARKER_NEVER_RUN\")\n}\n"
+
+step denied_cli_authority: jet emit --asm main.jet --deny IO
+env: NO_COLOR=1
+exit: 1
+stdout: !~ "ENTRY_MARKER_NEVER_RUN" # denied CLI authority fails before entry execution
+
+write: denied_build/package.jet = "name: \"denied_build\"\nversion: \"0.1.0\"\nauthority: {\n    allow: [IO],\n    deny: [Net],\n    trust: {\n        default: allow\n    },\n}\n"
+write: denied_build/build.jet = "use net: core.net\nuse files: core.files\n\nprobe_port: fn() -> Bool {\n    _: net.tcp_listen(\"127.0.0.1:0\") !! return false\n    true\n}\n\nbuild: fn(b: Build) Err! {\n    #Impure(\"probe\") {\n        if probe_port() { files.write(\"BUILD_EXECUTED.marker\", \"ran\") !! return }\n        files.write(\"BUILD_EXECUTED.marker\", \"ran\") !! return\n    }\n    app: b.add_executable(\"app\", [\"app.jet\"], [])!\n    b.default(app)\n}\n"
+write: denied_build/app.jet = "run: fn() {\n    print(\"ENTRY_MARKER_NEVER_RUN\")\n}\n"
+
+step denied_build_script: jet emit --asm denied_build/app.jet
+env: NO_COLOR=1
+exit: 1
+stderr: ~ "Jet.ProhibitedEffectReached" # denied build action reports prohibited effect error
+stderr: ~ "reaches the `Net` effect, which the package denies" # error identifies package-denied Net effect
+stdout: !~ "ENTRY_MARKER_NEVER_RUN" # denied build script stops before application entry
+file: denied_build/BUILD_EXECUTED.marker absent
+
+step denied_build_script_allow_cannot_lift: jet emit --asm --allow Net denied_build/app.jet
+env: NO_COLOR=1
+exit: 1
+stderr: ~ "Jet.ProhibitedEffectReached" # CLI --allow cannot grant network authority denied by package
+stderr: ~ "reaches the `Net` effect, which the package denies" # error identifies package-denied Net effect
+stdout: !~ "ENTRY_MARKER_NEVER_RUN" # denied build script stops before application entry
+file: denied_build/BUILD_EXECUTED.marker absent

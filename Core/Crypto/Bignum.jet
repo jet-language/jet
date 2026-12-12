@@ -130,9 +130,9 @@ mul_wide: fn(a: U64, b: U64) -> {hi: U64, lo: U64} {
     p10: wrapping(a1 * b0)
     p11: wrapping(a1 * b1)
     // Each term is below 2^32, so the middle column never wraps.
-    mid: wrapping((p00 >> 32) + (p01 & half) + (p10 & half))
+    mid: wrapping(wrapping((p00 >> 32) + (p01 & half)) + (p10 & half))
     lo: (p00 & half) | (mid << 32)
-    hi: wrapping(p11 + (p01 >> 32) + (p10 >> 32) + (mid >> 32))
+    hi: wrapping(wrapping(wrapping(p11 + (p01 >> 32)) + (p10 >> 32)) + (mid >> 32))
     {hi: hi, lo: lo}
 }
 
@@ -755,8 +755,8 @@ grow: fn(x: ^Mpi, limbs: Int) MpiError! {
     if have >= limbs { return }
     ^fresh: limb_buffer(limbs)!
     copy_limbs(^fresh, x.p, have)
-    ^old: mem.replace(^x.p, ^^fresh)
-    cipher.wipe_words(^old)
+    cipher.wipe_words(^x.p)
+    x.p = fresh
 }
 
 /// Shrink x to its significant limbs but at least `limbs`; grow it when it
@@ -771,8 +771,8 @@ shrink: fn(x: ^Mpi, limbs: Int) MpiError! {
     if keep == have { return }
     ^fresh: limb_buffer(keep)!
     copy_limbs(^fresh, x.p, keep)
-    ^old: mem.replace(^x.p, ^^fresh)
-    cipher.wipe_words(^old)
+    cipher.wipe_words(^x.p)
+    x.p = fresh
 }
 
 /// Zero in exactly `limbs` limbs.
@@ -1416,7 +1416,7 @@ mod_int: fn(a: Mpi, b: Int) -> U64 MpiError! {
 /// computed in constant time, since the modulus may be a CRT prime.
 mont_r2: fn(rr: ^Mpi, n: Mpi) MpiError! {
     if rr.p.len() != 0 { return }
-    if n.s < 0 || n.p.len() == 0 || (n.p[0] & U64{1}) == (U64{0}) || cmp_int(n, 1) <= 0 { return Err(.BadInput) }
+    if !modinv_args_ok(from_int(0), n, true) { return Err(.BadInput) }
     computed: core_get_mont_r2_ct(n)!
     set_mpi_ct(^rr, computed)!
 }
@@ -1869,7 +1869,7 @@ StepRNG: struct {
     impl RNG {
         fill: fn(^self, out: ^[U8]) -> Bool {
             loop i in 0..<out.len() {
-                self.state = wrapping(self.state * U64{6364136223846793005} + U64{1442695040888963407})
+                self.state = wrapping(wrapping(self.state * U64{6364136223846793005}) + U64{1442695040888963407})
                 out[i] = wrapping(U8{self.state >> 56})
             }
             true

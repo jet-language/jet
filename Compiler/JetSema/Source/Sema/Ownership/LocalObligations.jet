@@ -6,6 +6,7 @@ use jet_foundation.[
     NameTable,
     NAME_UNDERSCORE,
     AccessConvention,
+    CallArg,
     LOCAL_OBLIGATIONS_MAX_PER_FUNCTION,
     LocalObligationActiveView,
     LocalObligationPoint,
@@ -33,6 +34,7 @@ use jet_foundation.[
     ast_over_expr_place,
     ast_over_expr_present,
     ast_over_expr_slice,
+    ast_over_expr_source_span,
     ast_over_expr_span,
     ast_over_expr_tainted,
     ast_over_expr_try,
@@ -159,8 +161,23 @@ sema_local_obligation_is_local: fn(scopes: SemaScopeTable, name: String, span: S
     symbol_is_local(sym.id) && (sym.kind == SymbolKind.Local || sym.kind == SymbolKind.Parameter)
 }
 
+sema_local_obligation_arg_access: fn(arg: CallArg) -> String? {
+    if arg.convention == {
+        .Move -> Val("take")
+        .Write -> Val("write")
+        .Read -> if arg.mark == {
+            .Val(mark) -> if mark.access == {
+                .Take -> Val("take")
+                .Write -> Val("write")
+                .Read -> None
+            }
+            .None -> None
+        }
+    }
+}
+
 sema_local_obligation_expr_target: fn(ast_names: NameTable, tables: ASTTables, own: ASTTables, expr: ExprNode, state: SemaOwnershipState, scopes: SemaScopeTable) -> SemaLocalObligationTarget? {
-    span: ast_over_expr_span(tables, own, expr)
+    span: ast_over_expr_source_span(tables, own, expr)
     if ast_over_expr_kind(tables, own, expr) == {
         .Ident -> {
             ident_view: ast_over_expr_ident(tables, own, expr)
@@ -196,7 +213,8 @@ sema_local_obligation_expr_target: fn(ast_names: NameTable, tables: ASTTables, o
             }
             loop arg in args {
                 if sema_local_obligation_expr_target(ast_names, tables, own, arg.expr, state, scopes) == .Val(found) {
-                    return Val(SemaLocalObligationTarget{name: found.name.copy(), span: span, access: found.access.copy()})
+                    req: sema_local_obligation_arg_access(arg) ?? found.access.copy()
+                    return Val(SemaLocalObligationTarget{name: found.name.copy(), span: span, access: req})
                 }
             }
             None
@@ -216,13 +234,15 @@ sema_local_obligation_expr_target: fn(ast_names: NameTable, tables: ASTTables, o
         .Call -> {
             call_view: ast_over_expr_call(tables, own, expr)
             call: call_view.call
+            callee_name: ast_over_name_text(ast_names, own, call.name)
             loop arg in call.args {
                 if sema_local_obligation_expr_target(ast_names, tables, own, arg.expr, state, scopes) == .Val(found) {
-                    return Val(SemaLocalObligationTarget{name: found.name.copy(), span: span, access: found.access.copy()})
+                    req: sema_local_obligation_arg_access(arg) ?? if callee_name == "close" { "take" } else { found.access.copy() }
+                    return Val(SemaLocalObligationTarget{name: found.name.copy(), span: span, access: req})
                 }
             }
-            if sema_local_obligation_is_local(scopes, ast_over_name_text(ast_names, own, call.name), span) {
-                return Val(SemaLocalObligationTarget{name: "{ast_over_name_text(ast_names, own, call.name)}", span: span, access: "read"})
+            if sema_local_obligation_is_local(scopes, callee_name, span) {
+                return Val(SemaLocalObligationTarget{name: "{callee_name}", span: span, access: "read"})
             }
             None
         }
@@ -472,7 +492,7 @@ sema_local_obligation_record_stmt: fn(ast_names: NameTable, tables: ASTTables, c
             binding: val_view.binding
             if edge == "before" {
                 if sema_local_obligation_expr_target(ast_names, tables, check.tables_own, binding.init, check.state, check.scopes) == .Val(src) {
-                    sema_local_obligation_capture_binding(^check, src.name, ast_over_expr_span(tables, check.tables_own, binding.init), "before", src.access, reachable)
+                    sema_local_obligation_capture_binding(^check, src.name, src.span, "before", src.access, reachable)
                 }
             } else {
                 if binding.name != NAME_UNDERSCORE && binding.pattern == None {

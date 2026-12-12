@@ -62,7 +62,7 @@ Run a lesson from the repository root, for example `jet run Examples/Collections
 - [FilterMap](Iterators/FilterMap.jet) — filter_map and try_collect — failure-aware collection adapters.
 - [FoldAssociation](Iterators/FoldAssociation.jet)
 - [FromKeepsSource](Iterators/FromKeepsSource.jet) — Building a collection from a List reads the List: `Set.from(xs)`, `xs.to_set()` and `PriorityQueue.from(xs)` copy the elements, and the source binding keeps…
-- [Generators](Iterators/Generators.jet) — A generator returns `Stream<T>` and uses `yield` to hand a value to the consumer, suspending until the next pull.
+- [Generators](Iterators/Generators.jet) — A generator returns `Stream<T>` and uses `emit(...)` (from Prelude `#Effect Emit: trait<T>`) to hand a value to the consumer, suspending until the next pull.
 - [HeldCursor](Iterators/HeldCursor.jet) — A writable, held user-defined Iterator cursor yields successive items.
 - [Interleave](Iterators/Interleave.jet) — `iter.interleave` alternates two one-shot sources by pull and states its end policy: `.Longest` drains the other source, `.Shortest` stops without pulling it again.
 - [IterAdapters](Iterators/IterAdapters.jet) — Concrete collection map/filter are eager and return plain collections.

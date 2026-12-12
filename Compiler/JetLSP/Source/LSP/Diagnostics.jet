@@ -4,7 +4,6 @@
 use {
     lsp_diag_term: core.term
     jet_foundation.[Diagnostic, DiagnosticRecord, DiagnosticRecordOrigin, Span, diagnostic_cause_matches, diagnostic_record, diagnostic_source_text_string, diagnostic_tier_word, foundation_json_quote, sha256_hex]
-    jet_semindex.[semindex_local_obligations_for_editor]
 }
 
 // One framed JSON-RPC message: its header counts bytes, not characters.
@@ -135,10 +134,13 @@ lsp_publish_diagnostics: fn(uri: String, version: Int?, items: String) -> String
 }
 
 lsp_diagnostic_items_json: fn(uri: String, src: String, diagnostics: [Diagnostic], reports: [String], indices: [Int]) -> String {
+    if indices.len() == 0 { return "[]" }
+    bytes: src.bytes()
+    table: lsp_line_table_bytes(bytes)
     ^items: [String]{}
     loop index in indices {
         report: if index < reports.len() { reports[index].copy() } else { "" }
-        items.push(lsp_diagnostic_json(diagnostics[index], src, uri, diagnostics, report))
+        items.push(lsp_diagnostic_json_in_table(diagnostics[index], bytes, table, uri, diagnostics, report))
     }
     "[{items.join(",")}]"
 }
@@ -148,13 +150,19 @@ lsp_diagnostic_items_json: fn(uri: String, src: String, diagnostics: [Diagnostic
 // `src`, the text whose SHA-256 its origin holds, and its code and message.
 // The host's whole report, when it rendered one, is its `data`.
 lsp_diagnostic_json: fn(diagnostic: Diagnostic, src: String, uri: String, diagnostics: [Diagnostic], report: String) -> String {
+    bytes: src.bytes()
+    lsp_diagnostic_json_in_table(diagnostic, bytes, lsp_line_table_bytes(bytes), uri, diagnostics, report)
+}
+
+// lsp_diagnostic_json over a source's bytes and line table built once.
+lsp_diagnostic_json_in_table: fn(diagnostic: Diagnostic, bytes: [U8], table: LineTable, uri: String, diagnostics: [Diagnostic], report: String) -> String {
     record: lsp_diagnostic_record(diagnostic)
     severity: if lsp_record_is_warning(record, diagnostic) { 2 } else { 1 }
     range: if record.span == {
-        .Val(span) -> lsp_byte_span_to_range(src, lsp_clamped_span(src, Span{start: span.start, end: span.end}))
-        .None -> lsp_full_document_range(src)
+        .Val(span) -> lsp_byte_span_in_table(bytes, table, lsp_clamped_span_bytes(bytes, Span{start: span.start, end: span.end}))
+        .None -> LSPRange{start: LSPPos{line: 0, character: 0}, end: lsp_byte_offset_in_table(bytes, table, bytes.len())}
     }
-    related: lsp_related_information_json(diagnostic, uri, src, diagnostics)
+    related: lsp_related_information_json_in_table(diagnostic, uri, bytes, table, diagnostics)
     data: if report.len() > 0 { ",\"data\":{report}" } else { "" }
     "{{\"range\":{lsp_range_json(range)},\"severity\":{severity},\"code\":{foundation_json_quote(record.code)},\"source\":\"jet\",\"message\":{foundation_json_quote(record.message)},\"codeDescription\":{{\"href\":{foundation_json_quote(lsp_diagnostic_explanation_uri(record.code))}}}{related}{data}}}"
 }
@@ -198,6 +206,13 @@ lsp_diagnostic_explanation_uri: fn(code: String) -> String { "jet://explain/{cod
 // Each cause names an earlier report by code, span and source; the first
 // report it matches with a span becomes a related location.
 lsp_related_information_json: fn(diagnostic: Diagnostic, uri: String, src: String, diagnostics: [Diagnostic]) -> String {
+    if diagnostic.cause.len() == 0 { return "" }
+    bytes: src.bytes()
+    lsp_related_information_json_in_table(diagnostic, uri, bytes, lsp_line_table_bytes(bytes), diagnostics)
+}
+
+lsp_related_information_json_in_table: fn(diagnostic: Diagnostic, uri: String, bytes: [U8], table: LineTable, diagnostics: [Diagnostic]) -> String {
+    if diagnostic.cause.len() == 0 { return "" }
     ^related: [String]{}
     loop identity in diagnostic.cause {
         loop cause in diagnostics {
@@ -207,7 +222,7 @@ lsp_related_information_json: fn(diagnostic: Diagnostic, uri: String, src: Strin
                 .Val(origin) -> {
                     related.push(lsp_related_location_json(lsp_path_to_uri(origin.path), diagnostic_source_text_string(origin.text), span, cause.what))
                 }
-                .None -> related.push(lsp_related_location_json(uri, src, span, cause.what))
+                .None -> related.push(lsp_related_location_json_in_table(uri, bytes, table, span, cause.what))
             }
             break
         }
@@ -217,7 +232,12 @@ lsp_related_information_json: fn(diagnostic: Diagnostic, uri: String, src: Strin
 }
 
 lsp_related_location_json: fn(uri: String, src: String, span: Span, what: String) -> String {
-    "{{\"location\":{{\"uri\":{foundation_json_quote(uri)},\"range\":{lsp_range_json(lsp_byte_span_to_range(src, lsp_clamped_span(src, span)))}}},\"message\":{foundation_json_quote(what)}}}"
+    bytes: src.bytes()
+    lsp_related_location_json_in_table(uri, bytes, lsp_line_table_bytes(bytes), span, what)
+}
+
+lsp_related_location_json_in_table: fn(uri: String, bytes: [U8], table: LineTable, span: Span, what: String) -> String {
+    "{{\"location\":{{\"uri\":{foundation_json_quote(uri)},\"range\":{lsp_range_json(lsp_byte_span_in_table(bytes, table, lsp_clamped_span_bytes(bytes, span)))}}},\"message\":{foundation_json_quote(what)}}}"
 }
 
 // The diagnostics reported in the document itself: those with no origin, and
@@ -260,9 +280,16 @@ lsp_publish_document_diagnostics: fn(server: ^LSPServer, uri: String, stdout: ^l
     checked: server.check(doc)
     ^targets: [String:Bool]{}
     groups: lsp_diagnostic_groups(server.diagnostic_state, uri, checked, ^targets)
+    // Publish the opened/checked document first so its diagnostics reach the
+    // editor immediately, followed by any sibling targets in sorted order.
     ^ordered: [String]{}
-    loop (target, _) in groups { ordered.push(target) }
-    ordered.sort()
+    if groups.has_key(uri) { ordered.push(uri.copy()) }
+    ^others: [String]{}
+    loop (target, _) in groups {
+        if target != uri { others.push(target) }
+    }
+    others.sort()
+    loop target in others { ordered.push(target) }
     // A client that pulls diagnostics asks for them; the publication is
     // still recorded, as the dirty documents and the clears read it.
     if !server.pull_diagnostics {
@@ -272,11 +299,24 @@ lsp_publish_document_diagnostics: fn(server: ^LSPServer, uri: String, stdout: ^l
     }
     server.diagnostic_state.diagnostic_targets[uri] = targets
     server.diagnostic_state.checked_modules[uri] = lsp_checked_module_paths(checked)
-    if lsp_checked_is_clean(checked) {
-        if checked.index == .Val(idx) {
-            server.clean_local_obligations[uri] = semindex_local_obligations_for_editor(true, Val(idx.local_obligations), None, "", "")
+    if {
+        lsp_checked_is_clean(checked) -> {
+            server.clean_published_meta[uri] = LSPCleanMeta{version: doc.version, text: doc.text.copy()}
+            ^_: server.clean_snapshots.remove(uri)
+            ^_: server.clean_local_obligations.remove(uri)
+            ^_: server.clean_callable_summaries.remove(uri)
         }
-        server.clean_callable_summaries[uri] = lsp_capture_callable_summary_snapshot(doc, checked)
+        else -> {
+            if server.clean_published_meta.remove(uri) == .Val(meta) {
+                if server.published.remove(uri) == .Val(prev) {
+                    server.clean_snapshots[uri] = LSPCleanSnapshot{
+                        version: meta.version,
+                        source_sha256: sha256_hex(meta.text),
+                        checked: prev,
+                    }
+                }
+            }
+        }
     }
     server.published[uri] = checked
 }
@@ -285,7 +325,7 @@ lsp_publish_document_diagnostics: fn(server: ^LSPServer, uri: String, stdout: ^l
 lsp_checked_is_clean: fn(checked: LSPChecked) -> Bool {
     if checked.index == None { return false }
     loop diagnostic in checked.diagnostics {
-        if !lsp_record_is_warning(lsp_diagnostic_record(diagnostic), diagnostic) { return false }
+        if (diagnostic_tier_word(diagnostic) ?? "") != "warning" { return false }
     }
     true
 }
@@ -372,6 +412,8 @@ lsp_close_document: fn(server: ^LSPServer, uri: String, stdout: ^lsp_diag_term.S
     ^_: server.published.remove(uri)
     ^_: server.clean_local_obligations.remove(uri)
     ^_: server.clean_callable_summaries.remove(uri)
+    ^_: server.clean_published_meta.remove(uri)
+    ^_: server.clean_snapshots.remove(uri)
     ^_: server.semantic_results.remove(uri)
     lsp_close_document_state(^server.diagnostic_state, uri, ^stdout) !! return Err(err)
 }

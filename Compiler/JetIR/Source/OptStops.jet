@@ -609,7 +609,11 @@ ir_opt_polls_checks_call: fn(m: IRModule, f: IRFunction, poll: Int, trap: Int, t
 // Where the poll at `at` meets the call it checks
 // (ir_opt_polls_checks_call): the call, or the End of the construct whose
 // stop edge hands one on or whose unchecked call falls through to it; -1
-// when it checks none. X64Select.jet ir_x64_zone_holds reads it too.
+// when it checks none. Stepping past an enclosing If or jumping from an
+// Else to before its matching If lets a poll inside an outcome guard's
+// branches (BuildExpr.jet ir_outcome_stop_check) still see the stopping
+// call right before the If, while stopping at any earlier poll or turn
+// that already checked it. X64Select.jet ir_x64_zone_holds reads it too.
 ir_opt_polls_checked: fn(m: IRModule, f: IRFunction, poll: Int, trap: Int, turn: Int, at: Int) -> Int {
     ^k: at - 1
     loop k >= 0 {
@@ -620,7 +624,20 @@ ir_opt_polls_checked: fn(m: IRModule, f: IRFunction, poll: Int, trap: Int, turn:
             skip
         }
         if ir_opt_polls_stopping_call(m, f, poll, trap, turn, k) { return k }
-        if op == .Block || op == .Loop || op == .If || op == .Else { return -1 }
+        if op == .Call && f.a[k] >= 0 && (f.a[k] == poll || f.a[k] == turn) { return -1 }
+        if op == .Else {
+            end: f.a[k]
+            if end < 0 || end >= f.op.len() { return -1 }
+            opener: f.a[end]
+            if opener < 0 || opener >= k { return -1 }
+            k = opener - 1
+            skip
+        }
+        if op == .If {
+            k -= 1
+            skip
+        }
+        if op == .Block || op == .Loop || op == .Return || op == .Unreachable || op == .Br { return -1 }
         k -= 1
     }
     -1

@@ -1,0 +1,48 @@
+use plugin: core.plugin
+
+Analyzer: trait {
+    analyze: fn(self, value: Int) -> Int,
+}
+
+explain: fn(error: plugin.PluginError) -> String {
+    if error == {
+        .Guest(fault) -> "Guest in {fault.export}: {fault.message}"
+        .Denied(fault) -> "Denied in {fault.export}: {fault.message}"
+        .Budget(limit, fault) -> "Budget({limit}) in {fault.export}: {fault.message}"
+        .Defect(fault) -> "Defect in {fault.export}: {fault.message}"
+    }
+}
+
+pick_path: fn(stem: String) -> String { "{stem}.wasm" }
+
+run: fn() {
+    policy: Authority.from_rights(["FS.Read(\".\")"])
+
+    // Literal-path load stays unchanged.
+    lit: plugin.load("literal.wat", policy)
+    print("literal: {lit.ping() !! -1}")
+
+    // Runtime-path load matching the trait succeeds and ignores extra exports.
+    good_path: pick_path("good")
+    good: plugin.load<Analyzer>(good_path, policy)
+    if good.analyze(41) == {
+        .Ok(answer) -> { print("runtime good: {answer}") }
+        .Err(error) -> print("runtime good failed: {explain(error)}")
+    }
+
+    // Missing trait method is refused at load naming the export and trait.
+    missing_path: pick_path("missing")
+    missing: plugin.load<Analyzer>(missing_path, policy)
+    if missing.analyze(1) == {
+        .Ok(answer) -> { print("runtime missing: returned {answer}") }
+        .Err(error) -> print("runtime missing: {explain(error)}")
+    }
+
+    // Export with mismatched component type is refused at load.
+    wrong_path: pick_path("wrong_type")
+    wrong: plugin.load<Analyzer>(wrong_path, policy)
+    if wrong.analyze(1) == {
+        .Ok(answer) -> { print("runtime wrong: returned {answer}") }
+        .Err(error) -> print("runtime wrong: {explain(error)}")
+    }
+}

@@ -10,7 +10,7 @@ use {
     native_hex: core.encoding.hex
     native_math: core.math
     native_crypto: core.crypto
-    jet_backend.[X64DebugEncoding, X64DwarfSymbols, X64FunctionDebug, X64LineRow, X64Trace, X64TraceResume, X64_ALLOC_ROOT_SYMBOL, X64_DEBUG_ITEMS_DROP_SYMBOL, X64_OBSERVE_ROOT_SYMBOL, X64_RELOC_RUNTIME, X64_TRACE_EVENT_CLONE, X64_TRACE_EVENT_EXIT, X64_TRACE_EVENT_STOP, X64_TRACE_GS_BASE, X64_TRACE_ORIG_RAX, X64_TRACE_RBP, X64_TRACE_RDI, X64_TRACE_RIP, X64_TRACE_RSI, X64_TRACE_RSP, dwarf_eh_frame, link_debug_le, link_debug_uleb, x64_debug_eval_symbols, x64_jetline_find, x64_jetline_line, x64_jetline_next, x64_jetline_place, x64_jetline_sleb, x64_jetline_text, x64_reloc_symbol, x64_trace_attach, x64_trace_close, x64_trace_debug_register, x64_trace_detach, x64_trace_event_message, x64_trace_fault_address, x64_trace_follow_exits, x64_trace_peek, x64_trace_permitted, x64_trace_poke, x64_trace_read, x64_trace_registers, x64_trace_resume, x64_trace_seize, x64_trace_set_debug_register, x64_trace_set_registers, x64_trace_spawn, x64_trace_stop, x64_trace_wait, x64_trace_wait_for, x64_trace_wait_or_input, x64_trace_write]
+    jet_backend.[X64DebugEncoding, X64DwarfSymbols, X64FunctionDebug, X64JetlineFunction, X64LineRow, X64Trace, X64TraceResume, X64_ALLOC_ROOT_SYMBOL, X64_DEBUG_ITEMS_DROP_SYMBOL, X64_OBSERVE_ROOT_SYMBOL, X64_RELOC_RUNTIME, X64_TRACE_EVENT_CLONE, X64_TRACE_EVENT_EXIT, X64_TRACE_EVENT_STOP, X64_TRACE_GS_BASE, X64_TRACE_ORIG_RAX, X64_TRACE_RBP, X64_TRACE_RDI, X64_TRACE_RIP, X64_TRACE_RSI, X64_TRACE_RSP, dwarf_eh_frame, link_debug_le, link_debug_uleb, x64_debug_eval_symbols, x64_jetline_find, x64_jetline_line, x64_jetline_next, x64_jetline_place, x64_jetline_sleb, x64_jetline_text, x64_reloc_symbol, x64_trace_attach, x64_trace_close, x64_trace_debug_register, x64_trace_detach, x64_trace_event_message, x64_trace_fault_address, x64_trace_follow_exits, x64_trace_peek, x64_trace_permitted, x64_trace_poke, x64_trace_read, x64_trace_registers, x64_trace_resume, x64_trace_seize, x64_trace_set_debug_register, x64_trace_set_registers, x64_trace_spawn, x64_trace_stop, x64_trace_wait, x64_trace_wait_for, x64_trace_wait_or_input, x64_trace_write]
     jet_environment_names.[ENV_JET_RECORD]
     jet_foundation.[DeepChecks, Diagnostic, EXIT_ICE, EXIT_RUNTIME_PANIC, MODULE_CORE_PREFIX, deep_checks_flags, diagnostic_display_identities, diagnostic_from_registry, diagnostic_registry_row, diagnostic_render_all, foundation_named_type]
 }
@@ -6628,12 +6628,30 @@ native_event_line: fn(event: Int, reached: NativeStop?, current: Bool{false}) ->
     "{mark} {event}  not reached\n"
 }
 
+// Whether `functions[index]` is a compiler-generated `entry` wrapper standing
+// for another Jet function at the same file, directory and declaration line
+// (Jetline.jet x64_jetline_entry_runs). Such a wrapper is outside user source
+// and does not appear as a Jet frame below the entry it runs.
+native_jetline_is_generated_entry: fn(functions: [X64JetlineFunction], index: Int) -[]> Bool {
+    entry: functions[index]
+    if entry.name != "entry" { return false }
+    loop (other_index, function) in functions {
+        if other_index != index && function.name != "entry" && function.decl == entry.decl && function.file == entry.file && function.dir == entry.dir {
+            return true
+        }
+    }
+    false
+}
+
 // The frame `lookup` lies in: its Jet function, file and line, or, outside
 // Jet code, the DWARF function's name (`?` without one) and line 0.
 native_frame_at: fn(image: NativeImage, lookup: Int) -> NativeFrame {
     index: x64_jetline_find(image.lines, lookup)
     if index >= 0 {
         function: image.lines.functions[index]
+        if native_jetline_is_generated_entry(image.lines.functions, index) {
+            return NativeFrame{function: function.name.copy(), file: "", line: 0, inlined: false}
+        }
         return NativeFrame{function: function.name.copy(), file: native_files.basename(function.file), line: x64_jetline_line(image.lines, function, lookup) ?? 0, inlined: false, path: native_line_source(function.dir, function.file)}
     }
     named: native_function_at(image, lookup) ?? return NativeFrame{function: "?", file: "", line: 0, inlined: false}
@@ -6650,7 +6668,7 @@ native_lookup: fn(index: Int, pc: Int) -[]> Int { if index == 0 { pc } else { pc
 // line and column. None at any other row.
 native_call_row: fn(image: NativeImage, lookup: Int) -> X64LineRow? {
     index: x64_jetline_find(image.lines, lookup)
-    if index < 0 { return None }
+    if index < 0 || native_jetline_is_generated_entry(image.lines.functions, index) { return None }
     row: x64_jetline_place(image.lines, image.lines.functions[index], lookup) ?? return None
     if !row.call || row.column <= 0 { return None }
     Val(row)

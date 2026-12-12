@@ -279,6 +279,7 @@ shared_release: fn(shared: I64, editable: Bool) {
     wait_cycle_writer_drop(writer)
     if (at != I64{0}) { perf_samples_wake(wrapping(shared + I64{16}), at, I64{-1}) }
     if (replay_mode == REPLAY_SCHEDULE) { schedule_released(sync_load(wrapping(shared + I64{96}))) }
+    if editable { reactive_stm_note_commit(shared) }
 }
 
 shared_revision_stop: fn() {
@@ -307,6 +308,13 @@ shared_revision_stop: fn() {
 }
 
 #Export(c) jet_rt_native_shared_read: fn(shared: I64, env: I64, invoke: I64, out: I64) {
+    stm_state: reactive_stm_current()
+    if (stm_state != I64{0}) {
+        pushed: reactive_active_cell_push(shared)
+        jet_rt_native_shared_read_txn(shared, stm_state, env, invoke, out)
+        if pushed { reactive_active_cell_pop() }
+        return
+    }
     if !shared_borrow_pin(shared) {
         return
     }
@@ -314,13 +322,22 @@ shared_revision_stop: fn() {
         shared_borrow_unpin(shared)
         return
     }
+    pushed: reactive_active_cell_push(shared)
     ^_: coll_call3(invoke, env, sync_load(wrapping(shared + I64{64})), out)
+    if pushed { reactive_active_cell_pop() }
     // No output is inspected here: a stopped callback leaves it uninitialized.
     shared_release(shared, false)
     shared_borrow_unpin(shared)
 }
 
 #Export(c) jet_rt_native_shared_edit: fn(shared: I64, env: I64, invoke: I64, out: I64) {
+    stm_state: reactive_stm_current()
+    if (stm_state != I64{0}) {
+        pushed: reactive_active_cell_push(shared)
+        jet_rt_native_shared_edit_txn(shared, stm_state, env, invoke, out)
+        if pushed { reactive_active_cell_pop() }
+        return
+    }
     if !shared_borrow_pin(shared) {
         return
     }
@@ -335,7 +352,9 @@ shared_revision_stop: fn() {
         shared_revision_stop()
         return
     }
+    pushed: reactive_active_cell_push(shared)
     ^_: coll_call3(invoke, env, sync_load(wrapping(shared + I64{64})), out)
+    if pushed { reactive_active_cell_pop() }
     if (jet_rt_session_propagate() == I64{0}) {
         sync_store(wrapping(shared + I64{48}), wrapping(revision + I64{1}))
     }
@@ -548,10 +567,14 @@ shared_guard_payload: fn(guard: I64) -> I64 {
     }
     revision: sync_load(wrapping(cell + I64{48}))
     exhausted: revision == I64{-1}
+    payload: sync_load(wrapping(cell + I64{64}))
+    meta: sync_load(wrapping(cell + I64{56}))
+    payload_size: if (meta != I64{0}) { coll_size(meta) } else { I64{0} }
     // An edit guard is dirty from acquisition: even a
     // read-only edit guard, or a drop on a delivered stop rail, commits once.
     if !exhausted { sync_store(wrapping(cell + I64{48}), wrapping(revision + I64{1})) }
     shared_release(cell, true)
+    if !exhausted { reactive_notify_guard_commit(cell, payload, payload_size, false) }
     jet_rt_native_shared_drop(cell)
     // The payload's final drop glue may reenter Shared. The permit and guard
     // owner must already be released before generation exhaustion is delivered.
@@ -652,7 +675,9 @@ shared_guard_payload: fn(guard: I64) -> I64 {
         cell_owner_release(cell)
         return
     }
+    pushed: reactive_active_cell_push(cell)
     ^_: coll_call3(invoke, env, sync_load(wrapping(cell + I64{64})), out)
+    if pushed { reactive_active_cell_pop() }
     cell_permit_give(cell, editable)
     cell_owner_release(cell)
 }
@@ -696,7 +721,14 @@ cell_guard_drop: fn(guard: I64) {
         return
     }
     cell: shared_guard_cell(root)
-    if shared_guard_held(root) { cell_permit_give(cell, sync_load(wrapping(cell + I64{32})) != I64{0}) }
+    if shared_guard_held(root) {
+        editing: sync_load(wrapping(cell + I64{32})) != I64{0}
+        payload: if editing { sync_load(wrapping(cell + I64{64})) } else { I64{0} }
+        meta: if editing { sync_load(wrapping(cell + I64{56})) } else { I64{0} }
+        payload_size: if (meta != I64{0}) { coll_size(meta) } else { I64{0} }
+        cell_permit_give(cell, editing)
+        if editing { reactive_notify_guard_commit(cell, payload, payload_size, true) }
+    }
     cell_owner_release(cell)
 }
 
@@ -750,6 +782,7 @@ shared_count_release: fn(shared: I64, pin: Bool, confined: Bool) {
     if temporary_weak { ^_: sync_sole_add(wrapping(shared + I64{88}), I64{1}, sole) }
     if !confined { sync_sole_exit(wrapping(shared + I64{8}), sole) }
     if meta != (I64{0}) {
+        reactive_source_retire(shared, payload, coll_size(meta))
         if drop_code != (I64{0}) { ^_: coll_call1(drop_code, payload) }
         jet_rt_free(payload, coll_size(meta), I64{8})
         coll_meta_drop(meta)
@@ -759,7 +792,10 @@ shared_count_release: fn(shared: I64, pin: Bool, confined: Bool) {
 }
 
 #Export(c) jet_rt_native_shared_drop: fn(shared: I64) {
-    if shared != (I64{0}) { shared_count_release(shared, false, false) }
+    if shared != (I64{0}) {
+        shared_count_release(shared, false, false)
+        reactive_stm_on_drop(shared)
+    }
 }
 
 shared_weak_release: fn(weak: I64) {

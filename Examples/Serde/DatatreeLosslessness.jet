@@ -156,44 +156,6 @@ bin_stop: fn(failure: EncodingError) -> String {
     "{failure.kind:Debug} at byte {failure.byte_offset}, path {failure.path}: {failure.reason}"
 }
 
-// Structural stop coordinate comparison for JSON where reader paths use `$[...]`
-// and full-parse paths use RFC 6901 `/...`. Full paths and reasons are still
-// printed explicitly so nothing is hidden.
-norm_json_path: fn(path: String) -> String {
-    if path == "$" || path == "/" || path == "" { return "/" }
-    if path.starts_with("/") { return path.copy() }
-    ^out: ""
-    ^i: 0
-    bytes: path.bytes()
-    if bytes.len() > 0 && bytes[0] == (U8{36}) { i = 1 }
-    loop i < bytes.len() {
-        if bytes[i] == (U8{91}) {
-            i += 1
-            if i < bytes.len() && bytes[i] == (U8{34}) {
-                i += 1
-                start: i
-                loop i < bytes.len() && bytes[i] != (U8{34}) { i += 1 }
-                seg: String.from_bytes(bytes.slice(start, i)) !! ""
-                out = "{out}/{seg}"
-                if i < bytes.len() { i += 1 }
-            } else {
-                start: i
-                loop i < bytes.len() && bytes[i] != (U8{93}) { i += 1 }
-                seg: String.from_bytes(bytes.slice(start, i)) !! ""
-                out = "{out}/{seg}"
-            }
-            if i < bytes.len() && bytes[i] == (U8{93}) { i += 1 }
-        } else {
-            i += 1
-        }
-    }
-    if out == "" { "/" } else { out }
-}
-
-json_stop_key: fn(failure: EncodingError) -> String {
-    "{failure.kind:Debug} at byte {failure.byte_offset}, line {failure.line ?? 0}, column {failure.column ?? 0}, loc {norm_json_path(failure.path)}"
-}
-
 json_reader_err: fn(text: String, limits: EncodingLimits) -> EncodingError? {
     ^reader: json.reader(Chunks{data: text.bytes(), at: 0, step: 1}, limits) !! return Val(err)
     loop {
@@ -208,10 +170,7 @@ json_stop_parity: fn(text: String, limits: EncodingLimits) -> String {
         .Ok(_) -> EncodingError?{None}
         .Err(err) -> Val(err)
     }
-    if r_err == .Val(re) && p_err == .Val(pe) {
-        coords: same(json_stop_key(re), json_stop_key(pe))
-        return "{coords} | reader [{re.path}: {re.reason}] | parse [{pe.path}: {pe.reason}]"
-    }
+    if r_err == .Val(re) && p_err == .Val(pe) { return same(stop(re), stop(pe)) }
     "DIFFERENT reader={r_err:Debug} / parse={p_err:Debug}"
 }
 
@@ -334,13 +293,7 @@ jsonl_stop_parity: fn(lines: String, limits: EncodingLimits) -> String {
         .Ok(_) -> EncodingError?{None}
         .Err(err) -> Val(err)
     }
-    if r_err == .Val(re) && p_err == .Val(pe) {
-        coords: same(
-            "{re.kind:Debug} at byte {re.byte_offset}, line {re.line ?? 0}, column {re.column ?? 0}",
-            "{pe.kind:Debug} at byte {pe.byte_offset}, line {pe.line ?? 0}, column {pe.column ?? 0}",
-        )
-        return "{coords} | reader [{re.path}: {re.reason}] | parse [{pe.path}: {pe.reason}]"
-    }
+    if r_err == .Val(re) && p_err == .Val(pe) { return same(stop(re), stop(pe)) }
     "DIFFERENT reader={r_err:Debug} / parse={p_err:Debug}"
 }
 
@@ -559,14 +512,10 @@ cbor_stop_parity: fn(bytes: [U8], depth: Int) -> String {
         .Err(err) -> Val(err)
     }
     if r_err == .Val(re) && p_err == .Val(pe) {
-        r_full: "{re.kind:Debug} at byte {re.byte_offset}, path {re.path}: {re.reason}"
-        p_full: "{pe.kind:Debug} at byte {pe.byte_offset}, path {pe.path}: {pe.reason}"
-        if r_full == p_full { return "same {r_full}" }
-        coords: same(
-            "{re.kind:Debug} at byte {re.byte_offset}, path {re.path}",
-            "{pe.kind:Debug} at byte {pe.byte_offset}, path {pe.path}",
+        return same(
+            "{re.kind:Debug} at byte {re.byte_offset}, path {re.path}: {re.reason}",
+            "{pe.kind:Debug} at byte {pe.byte_offset}, path {pe.path}: {pe.reason}",
         )
-        return "{coords} | reader [{re.reason}] | parse [{pe.reason}]"
     }
     "DIFFERENT reader={r_err:Debug} / parse={p_err:Debug}"
 }

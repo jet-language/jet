@@ -10,20 +10,34 @@
 //   Sources count their subscribers (refs) but never own them: an owner (an
 //   Effect handle, a derived cell, the thread's root effects) disposes its
 //   observer when its last owner goes, which detaches it from every source.
-// Observer104: refs0 owners8 id16 active24 running32 env40 invoke48
+// Observer128: refs0 owners8 id16 active24 running32 env40 invoke48
 //   release56 deps{len64 cap72 data80} target88 (a derived's cell, not
-//   counted) last96
+//   counted) last96 key_deps{len104 cap112 data120}
 //   invoke(env, out) is the lowering's lazy.callback of the `() -> T` body;
-//   release(env) frees the closure once. deps count each source cell.
-// Thread48: stack{len0 cap8 data16} roots{len24 cap32 data40}
+//   release(env) frees the closure once. deps count each source cell;
+//   key_deps count each ReactiveKeyEntry.
+// Thread152: stack{len0 cap8 data16} roots{len24 cap32 data40} edit_depth48
+//   tx_aborted56 pending{len64 cap72 data80} tx_active88
+//   tx_cells{len96 cap104 data112} active_cells{len120 cap128 data136}
+//   tx_committed144
+// Key64: refs0 source8 slot16 field24 subs{len32 cap40 data48} next56
+// KeysState32: mutex0 count8 buckets16 mask24
 
 REACTIVE_CELL_BYTES: I64{64}
 
-REACTIVE_OBSERVER_BYTES: I64{104}
+REACTIVE_OBSERVER_BYTES: I64{128}
 
-REACTIVE_THREAD_BYTES: I64{48}
+REACTIVE_THREAD_BYTES: I64{152}
+
+REACTIVE_KEY_BYTES: I64{64}
+
+REACTIVE_KEYS_STATE_BYTES: I64{32}
+
+REACTIVE_KEYS_INITIAL_BUCKETS: I64{64}
 
 ^reactive_thread_key: I64{0}
+
+^reactive_keys_state: I64{0}
 
 ^reactive_next_observer: I64{1}
 
@@ -31,13 +45,19 @@ reactive_word: fn(address: I64) -> I64 { trap_word(address) }
 
 reactive_store: fn(address: I64, value: I64) { trap_store(address, value) }
 
-// runtime-init: 3 when reactive_thread_key
+// runtime-init: 3 when reactive_thread_key,reactive_keys_state
 #Export(c) jet_rt_reactive_init: fn() {
-    if (reactive_thread_key != I64{0}) {
-        return
+    if (reactive_thread_key == I64{0}) {
+        #Unsafe("runtime-init runs before any other thread exists") {
+            reactive_thread_key = jet_rt_tls_key_new(I64{0})
+        }
     }
-    #Unsafe("runtime-init runs before any other thread exists") {
-        reactive_thread_key = jet_rt_tls_key_new(I64{0})
+    if (reactive_keys_state == I64{0}) {
+        state: jet_rt_alloc(REACTIVE_KEYS_STATE_BYTES, I64{8})
+        coll_zero(state, REACTIVE_KEYS_STATE_BYTES)
+        #Unsafe("runtime-init runs before any other thread exists") {
+            reactive_keys_state = state
+        }
     }
 }
 
@@ -52,6 +72,7 @@ reactive_thread: fn() -> I64 {
 
 // The observer recomputing on this thread, 0 outside every observer.
 reactive_active_observer: fn() -> I64 {
+    if (reactive_thread_key == I64{0}) { return I64{0} }
     state: jet_rt_tls_get(reactive_thread_key)
     if (state == I64{0}) { return I64{0} }
     length: reactive_word(state)
@@ -99,6 +120,7 @@ reactive_observer_release: fn(observer: I64) {
     reactive_clear_dependencies(observer)
     reactive_release_closure(observer)
     event_words_free(reactive_word(wrapping(observer + I64{80})), reactive_word(wrapping(observer + I64{72})))
+    event_words_free(reactive_word(wrapping(observer + I64{120})), reactive_word(wrapping(observer + I64{112})))
     jet_rt_free(observer, REACTIVE_OBSERVER_BYTES, I64{8})
 }
 
@@ -117,6 +139,7 @@ reactive_clear_dependencies: fn(observer: I64) {
         at += I64{1}
     }
     event_words_free(data_value, capacity)
+    reactive_clear_key_dependencies(observer)
 }
 
 reactive_cell_unsubscribe: fn(cell: I64, observer: I64) {
@@ -236,12 +259,24 @@ reactive_cell_replace: fn(cell: I64, slot: I64) {
     coll_slot_free(previous, meta)
 }
 
-// Runs a snapshot of the subscribers; a stop ends the propagation.
+// Runs a snapshot of the subscribers; a stop ends the propagation. When an
+// edit scope or transaction batch is active on this thread, defers delivery
+// until that batch flushes so observers see every write once.
 reactive_cell_notify: fn(cell: I64) {
     base: wrapping(cell + I64{32})
     length: reactive_word(base)
     if (length == I64{0}) {
         return
+    }
+    if (reactive_thread_key != I64{0}) {
+        state: jet_rt_tls_get(reactive_thread_key)
+        if (state != I64{0}) {
+            if (reactive_word(wrapping(state + I64{48})) > I64{0} || reactive_word(wrapping(state + I64{88})) != I64{0}) {
+                reactive_cell_retain(cell)
+                reactive_pending_push(state, cell, I64{-2}, I64{0})
+                return
+            }
+        }
     }
     snapshot: jet_rt_alloc(length * I64{8}, I64{8})
     ^at: I64{0}
@@ -416,3 +451,889 @@ reactive_cell_read: fn(cell: I64, out: I64) {
     if (owners == I64{0}) { reactive_observer_dispose(observer) }
     reactive_observer_release(observer)
 }
+
+// ---------------------------------------------------------------------------
+// Fine-grained reactive key subscriptions for Shared<T>, Cell<T> and Slots<T>.
+// Each subscription is keyed by (source, slot, field):
+//   - Shared<T> / Cell<T>: source = cell handle, slot = -1, field = field hash
+//     (or 0 for wildcard whole-cell reads/writes).
+//   - Slots<T>: source = store address, slot = slot index (or -1 for
+//     store-wide reads like len()/ids()), field = field hash (0 for whole
+//     slot / remove, -1 for liveness/length).
+// Notifications check a single count word first so unwatched sources pay one
+// branch. Writes inside a Shared/Cell edit defer until the lock releases;
+// writes inside `#Transact` defer until commit and discard on rollback.
+
+reactive_keys_hash: fn(source: I64, mask: I64) -> I64 {
+    ((source >> I64{3}) ~ (source >> I64{11})) & mask
+}
+
+reactive_keys_ensure_buckets: fn(ks: I64) {
+    if (reactive_word(wrapping(ks + I64{16})) != I64{0}) {
+        return
+    }
+    bytes: REACTIVE_KEYS_INITIAL_BUCKETS * I64{8}
+    buckets: jet_rt_alloc(bytes, I64{8})
+    coll_zero(buckets, bytes)
+    reactive_store(wrapping(ks + I64{16}), buckets)
+    reactive_store(wrapping(ks + I64{24}), REACTIVE_KEYS_INITIAL_BUCKETS - I64{1})
+}
+
+reactive_keys_rehash: fn(ks: I64) {
+    old_buckets: reactive_word(wrapping(ks + I64{16}))
+    old_mask: reactive_word(wrapping(ks + I64{24}))
+    old_len: old_mask + I64{1}
+    new_len: old_len * I64{2}
+    new_mask: new_len - I64{1}
+    new_buckets: jet_rt_alloc(new_len * I64{8}, I64{8})
+    coll_zero(new_buckets, new_len * I64{8})
+    ^bucket: I64{0}
+    loop bucket < old_len {
+        ^entry: reactive_word(wrapping(old_buckets + bucket * I64{8}))
+        loop entry != I64{0} {
+            following: reactive_word(wrapping(entry + I64{56}))
+            src: reactive_word(wrapping(entry + I64{8}))
+            idx: reactive_keys_hash(src, new_mask)
+            head_addr: wrapping(new_buckets + idx * I64{8})
+            reactive_store(wrapping(entry + I64{56}), reactive_word(head_addr))
+            reactive_store(head_addr, entry)
+            entry = following
+        }
+        bucket += I64{1}
+    }
+    jet_rt_free(old_buckets, old_len * I64{8}, I64{8})
+    reactive_store(wrapping(ks + I64{16}), new_buckets)
+    reactive_store(wrapping(ks + I64{24}), new_mask)
+}
+
+reactive_key_retain: fn(entry: I64) {
+    reactive_store(entry, reactive_word(entry) + I64{1})
+}
+
+reactive_key_release: fn(entry: I64) {
+    refs: reactive_word(entry) - I64{1}
+    reactive_store(entry, refs)
+    if (refs != I64{0}) {
+        return
+    }
+    event_words_free(reactive_word(wrapping(entry + I64{48})), reactive_word(wrapping(entry + I64{40})))
+    jet_rt_free(entry, REACTIVE_KEY_BYTES, I64{8})
+}
+
+reactive_key_matches: fn(entry_slot: I64, entry_field: I64, notify_slot: I64, notify_field: I64) -> Bool {
+    slot_ok: if (notify_slot == I64{-1}) { notify_field == I64{0} || entry_slot == I64{-1} } else { entry_slot == notify_slot || (entry_slot == I64{-1} && entry_field == I64{0}) }
+    if !slot_ok { return false }
+    if (notify_field == I64{0} || entry_field == I64{0}) { return true }
+    entry_field == notify_field
+}
+
+// Unlinks `entry` from its bucket in `ks` if still linked (caller holds `ks`).
+reactive_key_unlink: fn(ks: I64, entry: I64) {
+    src: reactive_word(wrapping(entry + I64{8}))
+    if (src == I64{0}) {
+        return
+    }
+    buckets: reactive_word(wrapping(ks + I64{16}))
+    mask: reactive_word(wrapping(ks + I64{24}))
+    if (buckets == I64{0}) {
+        reactive_store(wrapping(entry + I64{8}), I64{0})
+        return
+    }
+    idx: reactive_keys_hash(src, mask)
+    head_addr: wrapping(buckets + idx * I64{8})
+    ^prev: I64{0}
+    ^cur: reactive_word(head_addr)
+    loop cur != I64{0} {
+        following: reactive_word(wrapping(cur + I64{56}))
+        if (cur == entry) {
+            if (prev == I64{0}) { reactive_store(head_addr, following) } else { reactive_store(wrapping(prev + I64{56}), following) }
+            reactive_store(wrapping(entry + I64{56}), I64{0})
+            reactive_store(wrapping(entry + I64{8}), I64{0})
+            reactive_store(wrapping(ks + I64{8}), reactive_word(wrapping(ks + I64{8})) - I64{1})
+            reactive_key_release(entry)
+            return
+        }
+        prev = cur
+        cur = following
+    }
+}
+
+// Detaches `observer` from every fine-grained key entry it subscribed to.
+reactive_clear_key_dependencies: fn(observer: I64) {
+    base: wrapping(observer + I64{104})
+    length: reactive_word(base)
+    if (length == I64{0}) {
+        return
+    }
+    capacity: reactive_word(wrapping(base + I64{8}))
+    data_value: reactive_word(wrapping(base + I64{16}))
+    event_words_take(base)
+    ks: reactive_keys_state
+    ^removed_refs: I64{0}
+    if (ks != I64{0}) {
+        sole: sync_sole_enter(ks)
+        ^at: I64{0}
+        loop at < length {
+            entry: reactive_word(wrapping(data_value + at * I64{8}))
+            subs: wrapping(entry + I64{32})
+            sub_len: reactive_word(subs)
+            ^pos: I64{0}
+            loop pos < sub_len {
+                if (event_words_get(subs, pos) == observer) {
+                    event_words_remove(subs, pos)
+                    removed_refs += I64{1}
+                    break
+                }
+                pos += I64{1}
+            }
+            if (reactive_word(subs) == I64{0}) { reactive_key_unlink(ks, entry) }
+            reactive_key_release(entry)
+            at += I64{1}
+        }
+        sync_sole_exit(ks, sole)
+    } else {
+        ^at: I64{0}
+        loop at < length {
+            reactive_key_release(reactive_word(wrapping(data_value + at * I64{8})))
+            at += I64{1}
+        }
+    }
+    event_words_free(data_value, capacity)
+    loop removed_refs > I64{0} {
+        reactive_observer_release(observer)
+        removed_refs -= I64{1}
+    }
+}
+
+// Retires any key subscriptions on `cell` or a `Slots` store inside its
+// payload `[payload, payload + payload_size)` when the cell's payload drops.
+reactive_source_retire: fn(cell: I64, payload: I64, payload_size: I64) {
+    ks: reactive_keys_state
+    if (ks == I64{0} || reactive_word(wrapping(ks + I64{8})) == I64{0}) {
+        return
+    }
+    sole: sync_sole_enter(ks)
+    if (reactive_word(wrapping(ks + I64{8})) != I64{0}) {
+        buckets: reactive_word(wrapping(ks + I64{16}))
+        mask: reactive_word(wrapping(ks + I64{24}))
+        if (buckets != I64{0}) {
+            if (cell != I64{0}) {
+                idx: reactive_keys_hash(cell, mask)
+                ^entry: reactive_word(wrapping(buckets + idx * I64{8}))
+                loop entry != I64{0} {
+                    following: reactive_word(wrapping(entry + I64{56}))
+                    if (reactive_word(wrapping(entry + I64{8})) == cell) { reactive_key_unlink(ks, entry) }
+                    entry = following
+                }
+            }
+            if (payload != I64{0} && payload_size > I64{0} && reactive_word(wrapping(ks + I64{8})) != I64{0}) {
+                end: wrapping(payload + payload_size)
+                bucket_count: mask + I64{1}
+                ^bucket: I64{0}
+                loop bucket < bucket_count {
+                    ^entry: reactive_word(wrapping(buckets + bucket * I64{8}))
+                    loop entry != I64{0} {
+                        following: reactive_word(wrapping(entry + I64{56}))
+                        src: reactive_word(wrapping(entry + I64{8}))
+                        if (src >= payload && src < end) { reactive_key_unlink(ks, entry) }
+                        entry = following
+                    }
+                    bucket += I64{1}
+                }
+            }
+        }
+    }
+    sync_sole_exit(ks, sole)
+}
+
+// Appends `observer` to `snapshot` (an event_words header) once, retaining it.
+reactive_snapshot_add: fn(snapshot: I64, observer: I64) {
+    length: reactive_word(snapshot)
+    ^at: I64{0}
+    loop at < length {
+        if (event_words_get(snapshot, at) == observer) {
+            return
+        }
+        at += I64{1}
+    }
+    reactive_observer_retain(observer)
+    event_words_push(snapshot, observer)
+}
+
+// Collects every observer matching `(source, slot, field)` into `snapshot`.
+reactive_collect_key_observers: fn(source: I64, slot: I64, field: I64, snapshot: I64) {
+    ks: reactive_keys_state
+    if (ks == I64{0} || reactive_word(wrapping(ks + I64{8})) == I64{0} || source == I64{0}) {
+        return
+    }
+    sole: sync_sole_enter(ks)
+    buckets: reactive_word(wrapping(ks + I64{16}))
+    mask: reactive_word(wrapping(ks + I64{24}))
+    if (buckets != I64{0} && reactive_word(wrapping(ks + I64{8})) != I64{0}) {
+        idx: reactive_keys_hash(source, mask)
+        ^entry: reactive_word(wrapping(buckets + idx * I64{8}))
+        loop entry != I64{0} {
+            if (reactive_word(wrapping(entry + I64{8})) == source && reactive_key_matches(reactive_word(wrapping(entry + I64{16})), reactive_word(wrapping(entry + I64{24})), slot, field)) {
+                subs: wrapping(entry + I64{32})
+                sub_len: reactive_word(subs)
+                ^at: I64{0}
+                loop at < sub_len {
+                    reactive_snapshot_add(snapshot, event_words_get(subs, at))
+                    at += I64{1}
+                }
+            }
+            entry = reactive_word(wrapping(entry + I64{56}))
+        }
+    }
+    sync_sole_exit(ks, sole)
+}
+
+// Collects every observer on `cell` or any store inside `[payload, payload + size)`.
+reactive_collect_range_observers: fn(cell: I64, payload: I64, payload_size: I64, snapshot: I64) {
+    ks: reactive_keys_state
+    if (ks == I64{0} || reactive_word(wrapping(ks + I64{8})) == I64{0}) {
+        return
+    }
+    sole: sync_sole_enter(ks)
+    buckets: reactive_word(wrapping(ks + I64{16}))
+    mask: reactive_word(wrapping(ks + I64{24}))
+    if (buckets != I64{0} && reactive_word(wrapping(ks + I64{8})) != I64{0}) {
+        if (cell != I64{0}) {
+            idx: reactive_keys_hash(cell, mask)
+            ^entry: reactive_word(wrapping(buckets + idx * I64{8}))
+            loop entry != I64{0} {
+                if (reactive_word(wrapping(entry + I64{8})) == cell) {
+                    subs: wrapping(entry + I64{32})
+                    sub_len: reactive_word(subs)
+                    ^at: I64{0}
+                    loop at < sub_len {
+                        reactive_snapshot_add(snapshot, event_words_get(subs, at))
+                        at += I64{1}
+                    }
+                }
+                entry = reactive_word(wrapping(entry + I64{56}))
+            }
+        }
+        if (payload != I64{0} && payload_size > I64{0}) {
+            end: wrapping(payload + payload_size)
+            bucket_count: mask + I64{1}
+            ^bucket: I64{0}
+            loop bucket < bucket_count {
+                ^entry: reactive_word(wrapping(buckets + bucket * I64{8}))
+                loop entry != I64{0} {
+                    src: reactive_word(wrapping(entry + I64{8}))
+                    if (src >= payload && src < end) {
+                        subs: wrapping(entry + I64{32})
+                        sub_len: reactive_word(subs)
+                        ^at: I64{0}
+                        loop at < sub_len {
+                            reactive_snapshot_add(snapshot, event_words_get(subs, at))
+                            at += I64{1}
+                        }
+                    }
+                    entry = reactive_word(wrapping(entry + I64{56}))
+                }
+                bucket += I64{1}
+            }
+        }
+    }
+    sync_sole_exit(ks, sole)
+}
+
+// Drains pending notifications queued during a derived recomputation pass into
+// `snapshot` (deduplicated) so diamond dependencies fire each effect once.
+reactive_drain_pending_into: fn(state: I64, snapshot: I64) {
+    base: wrapping(state + I64{64})
+    length: reactive_word(base)
+    if (length == I64{0}) {
+        return
+    }
+    capacity: reactive_word(wrapping(base + I64{8}))
+    data_value: reactive_word(wrapping(base + I64{16}))
+    event_words_take(base)
+    ^at: I64{0}
+    loop at + I64{2} < length {
+        src: reactive_word(wrapping(data_value + at * I64{8}))
+        slot: reactive_word(wrapping(data_value + (at + I64{1}) * I64{8}))
+        field: reactive_word(wrapping(data_value + (at + I64{2}) * I64{8}))
+        if (slot == I64{-2}) {
+            subs: wrapping(src + I64{32})
+            sub_len: reactive_word(subs)
+            ^pos: I64{0}
+            loop pos < sub_len {
+                reactive_snapshot_add(snapshot, event_words_get(subs, pos))
+                pos += I64{1}
+            }
+            reactive_cell_release(src)
+        } else {
+            reactive_collect_key_observers(src, slot, field, snapshot)
+        }
+        at += I64{3}
+    }
+    event_words_free(data_value, capacity)
+}
+
+// Runs every observer in `snapshot`, deriveds first so effects see consistent
+// values and diamond graphs fire each effect once, then releases and frees.
+reactive_run_snapshot: fn(snapshot: I64) {
+    if (reactive_word(snapshot) == I64{0}) {
+        return
+    }
+    ^derived_cursor: I64{0}
+    loop derived_cursor < reactive_word(snapshot) {
+        round_end: reactive_word(snapshot)
+        ^ran_derived: false
+        ^at: derived_cursor
+        loop at < round_end {
+            observer: event_words_get(snapshot, at)
+            if (reactive_word(wrapping(observer + I64{88})) != I64{0} && !reactive_stopped()) {
+                state: reactive_thread()
+                reactive_store(wrapping(state + I64{48}), reactive_word(wrapping(state + I64{48})) + I64{1})
+                reactive_observer_run(observer)
+                depth: reactive_word(wrapping(state + I64{48})) - I64{1}
+                reactive_store(wrapping(state + I64{48}), if (depth < I64{0}) { I64{0} } else { depth })
+                ran_derived = true
+            }
+            at += I64{1}
+        }
+        derived_cursor = round_end
+        if (ran_derived && reactive_thread_key != I64{0}) {
+            state: jet_rt_tls_get(reactive_thread_key)
+            if (state != I64{0}) { reactive_drain_pending_into(state, snapshot) }
+        }
+    }
+    length: reactive_word(snapshot)
+    capacity: reactive_word(wrapping(snapshot + I64{8}))
+    data_value: reactive_word(wrapping(snapshot + I64{16}))
+    event_words_take(snapshot)
+    ^at: I64{0}
+    loop at < length {
+        observer: reactive_word(wrapping(data_value + at * I64{8}))
+        if (reactive_word(wrapping(observer + I64{88})) == I64{0} && !reactive_stopped()) {
+            reactive_observer_run(observer)
+        }
+        reactive_observer_release(observer)
+        at += I64{1}
+    }
+    event_words_free(data_value, capacity)
+}
+
+// Appends `(source, slot, field)` to the thread's pending batch, deduplicated.
+reactive_pending_push: fn(state: I64, source: I64, slot: I64, field: I64) {
+    base: wrapping(state + I64{64})
+    length: reactive_word(base)
+    ^at: I64{0}
+    loop at + I64{2} < length {
+        if (event_words_get(base, at) == source && event_words_get(base, at + I64{1}) == slot && event_words_get(base, at + I64{2}) == field) {
+            if (slot == I64{-2}) { reactive_cell_release(source) }
+            return
+        }
+        at += I64{3}
+    }
+    event_words_push(base, source)
+    event_words_push(base, slot)
+    event_words_push(base, field)
+}
+
+// Flushes every pending notification on `state` in one deduplicated pass.
+reactive_flush_pending: fn(state: I64) {
+    base: wrapping(state + I64{64})
+    length: reactive_word(base)
+    if (length == I64{0}) {
+        return
+    }
+    capacity: reactive_word(wrapping(base + I64{8}))
+    data_value: reactive_word(wrapping(base + I64{16}))
+    event_words_take(base)
+    snapshot: jet_rt_alloc(I64{24}, I64{8})
+    coll_zero(snapshot, I64{24})
+    ^at: I64{0}
+    loop at + I64{2} < length {
+        src: reactive_word(wrapping(data_value + at * I64{8}))
+        slot: reactive_word(wrapping(data_value + (at + I64{1}) * I64{8}))
+        field: reactive_word(wrapping(data_value + (at + I64{2}) * I64{8}))
+        if (slot == I64{-2}) {
+            subs: wrapping(src + I64{32})
+            sub_len: reactive_word(subs)
+            ^pos: I64{0}
+            loop pos < sub_len {
+                reactive_snapshot_add(snapshot, event_words_get(subs, pos))
+                pos += I64{1}
+            }
+            reactive_cell_release(src)
+        } else {
+            reactive_collect_key_observers(src, slot, field, snapshot)
+        }
+        at += I64{3}
+    }
+    event_words_free(data_value, capacity)
+    reactive_run_snapshot(snapshot)
+    jet_rt_free(snapshot, I64{24}, I64{8})
+}
+
+// Discards every pending notification on `state` (used on `#Transact` rollback).
+reactive_discard_pending: fn(state: I64) {
+    base: wrapping(state + I64{64})
+    length: reactive_word(base)
+    if (length == I64{0}) {
+        return
+    }
+    capacity: reactive_word(wrapping(base + I64{8}))
+    data_value: reactive_word(wrapping(base + I64{16}))
+    event_words_take(base)
+    ^at: I64{0}
+    loop at + I64{2} < length {
+        src: reactive_word(wrapping(data_value + at * I64{8}))
+        slot: reactive_word(wrapping(data_value + (at + I64{1}) * I64{8}))
+        if (slot == I64{-2}) { reactive_cell_release(src) }
+        at += I64{3}
+    }
+    event_words_free(data_value, capacity)
+}
+
+// Active `#Transact` state on this thread, or 0 outside a transaction.
+reactive_stm_current: fn() -> I64 {
+    if (stm_key == I64{0}) { return I64{0} }
+    jet_rt_tls_get(stm_key)
+}
+
+reactive_words_clear: fn(base: I64) {
+    length: reactive_word(base)
+    if (length == I64{0}) { return }
+    capacity: reactive_word(wrapping(base + I64{8}))
+    data_value: reactive_word(wrapping(base + I64{16}))
+    event_words_take(base)
+    event_words_free(data_value, capacity)
+}
+
+// Tracks the enclosing `Shared<T>` / `Cell<T>` handle while its read/edit
+// callback runs so `Slots<T>` fields inside the cell key by the stable cell
+// pointer instead of an ephemeral stack copy or swappable payload buffer.
+reactive_active_cell_push: fn(cell: I64) -> Bool {
+    if (reactive_thread_key == I64{0} || cell == I64{0}) { return false }
+    ks: reactive_keys_state
+    ^state: jet_rt_tls_get(reactive_thread_key)
+    if (state == I64{0}) {
+        if (ks == I64{0} || reactive_word(wrapping(ks + I64{8})) == I64{0}) { return false }
+        state = reactive_thread()
+    } else if (reactive_word(state) == I64{0} && (ks == I64{0} || reactive_word(wrapping(ks + I64{8})) == I64{0})) {
+        return false
+    }
+    event_words_push(wrapping(state + I64{120}), cell)
+    true
+}
+
+reactive_active_cell_pop: fn() {
+    if (reactive_thread_key == I64{0}) { return }
+    state: jet_rt_tls_get(reactive_thread_key)
+    if (state == I64{0}) { return }
+    base: wrapping(state + I64{120})
+    length: reactive_word(base)
+    if (length > I64{0}) { event_words_remove(base, length - I64{1}) }
+}
+
+// Resolves a `Slots<T>` address inside an active `Shared<T>` / `Cell<T>`
+// payload (or STM staged clone) to its stable cell handle.
+reactive_resolve_source: fn(source: I64) -> I64 {
+    if (source == I64{0} || reactive_thread_key == I64{0}) { return source }
+    state: jet_rt_tls_get(reactive_thread_key)
+    if (state == I64{0}) { return source }
+    base: wrapping(state + I64{120})
+    length: reactive_word(base)
+    if (length == I64{0}) { return source }
+    stm_state: reactive_stm_current()
+    ^at: length - I64{1}
+    loop at >= I64{0} {
+        cell: event_words_get(base, at)
+        if (cell != I64{0}) {
+            if (source == cell) { return cell }
+            meta: sync_load(wrapping(cell + I64{56}))
+            if (meta != I64{0}) {
+                size: coll_size(meta)
+                if (size > I64{0}) {
+                    payload: sync_load(wrapping(cell + I64{64}))
+                    if (payload != I64{0} && source >= payload && source < wrapping(payload + size)) {
+                        return cell
+                    }
+                    if (stm_state != I64{0}) {
+                        staged: stm_staged(stm_state, cell)
+                        if (staged != I64{0} && source >= staged && source < wrapping(staged + size)) {
+                            return cell
+                        }
+                    }
+                }
+            }
+        }
+        at -= I64{1}
+    }
+    source
+}
+
+// Whether `cell` is already a recorded `Shared<T>` participant of `stm_state`
+// or an enclosing transaction.
+reactive_stm_has_part: fn(stm_state: I64, cell: I64) -> Bool {
+    if (stm_state == I64{0} || cell == I64{0}) { return false }
+    ^cur: stm_state
+    loop cur != I64{0} {
+        ^part: sync_load(wrapping(cur + I64{16}))
+        loop part != I64{0} {
+            if (sync_load(wrapping(part + I64{8})) == cell) { return true }
+            part = sync_load(part)
+        }
+        cur = sync_load(wrapping(cur + I64{8}))
+    }
+    false
+}
+
+// Called from `Shared.jet:shared_release` when an edit permit releases.
+// `stm_commit` pops `stm_key` before releasing permits, whereas `stm_rollback`
+// never calls `shared_release`. Records each released participant cell and
+// marks `tx_aborted` if prepare failed (a stop is propagating or a cell hit
+// revision exhaustion `-1`).
+reactive_stm_note_commit: fn(cell: I64) {
+    if (reactive_thread_key == I64{0} || cell == I64{0}) {
+        return
+    }
+    state: jet_rt_tls_get(reactive_thread_key)
+    if (state == I64{0} || reactive_word(wrapping(state + I64{88})) == I64{0}) {
+        return
+    }
+    if (reactive_stm_current() == I64{0}) {
+        reactive_store(wrapping(state + I64{144}), I64{1})
+        if (reactive_stopped() || sync_load(wrapping(cell + I64{48})) == I64{-1}) {
+            reactive_store(wrapping(state + I64{56}), I64{1})
+        }
+        event_words_push(wrapping(state + I64{96}), cell)
+    }
+}
+
+// Called from `Shared.jet:jet_rt_native_shared_drop` after releasing the ref.
+// On commit, waits until the last participant cell in `stm_parts_drop` drops,
+// discards if prepare aborted (`prepared == false`), and otherwise releases
+// `stm_gate` around flushing observers so observers never run under the global
+// transaction gate. On rollback, discards pending notifications immediately.
+reactive_stm_on_drop: fn(cell: I64) {
+    if (reactive_thread_key == I64{0} || cell == I64{0}) {
+        return
+    }
+    state: jet_rt_tls_get(reactive_thread_key)
+    if (state == I64{0} || reactive_word(wrapping(state + I64{88})) == I64{0}) {
+        return
+    }
+    if (reactive_stm_current() != I64{0}) {
+        return
+    }
+    committed: reactive_word(wrapping(state + I64{144}))
+    if (committed != I64{0}) {
+        cells_base: wrapping(state + I64{96})
+        cells_len: reactive_word(cells_base)
+        if (cells_len > I64{0}) {
+            ^pos: I64{0}
+            ^matched: false
+            loop pos < cells_len {
+                if (event_words_get(cells_base, pos) == cell) {
+                    event_words_remove(cells_base, pos)
+                    matched = true
+                    break
+                }
+                pos += I64{1}
+            }
+            if (!matched || reactive_word(cells_base) > I64{0}) {
+                return
+            }
+        }
+        aborted: reactive_word(wrapping(state + I64{56}))
+        reactive_store(wrapping(state + I64{56}), I64{0})
+        reactive_store(wrapping(state + I64{88}), I64{0})
+        reactive_store(wrapping(state + I64{144}), I64{0})
+        reactive_words_clear(cells_base)
+        if (aborted != I64{0}) {
+            reactive_discard_pending(state)
+            return
+        }
+        me: sync_load(wrapping(thread_base() + I64{8}))
+        held_gate: stm_root != I64{0} && sync_load(wrapping(stm_root + I64{8})) == me && sync_load(wrapping(stm_root + I64{16})) == I64{1}
+        if held_gate { stm_gate_leave() }
+        reactive_flush_pending(state)
+        if held_gate { stm_gate_enter() }
+        return
+    }
+    reactive_store(wrapping(state + I64{56}), I64{0})
+    reactive_store(wrapping(state + I64{88}), I64{0})
+    reactive_store(wrapping(state + I64{144}), I64{0})
+    reactive_words_clear(wrapping(state + I64{96}))
+    reactive_discard_pending(state)
+}
+
+// Called from `Shared.jet` after an edit guard releases its permit.
+// `confined` is true for a local `Cell<T>` guard (which does not participate in
+// STM and must never call `stm_part` or set `tx_active`).
+reactive_notify_guard_commit: fn(cell: I64, payload: I64, payload_size: I64, confined: Bool) {
+    ks: reactive_keys_state
+    if (ks == I64{0} || reactive_word(wrapping(ks + I64{8})) == I64{0}) {
+        return
+    }
+    if (reactive_thread_key != I64{0}) {
+        state: jet_rt_tls_get(reactive_thread_key)
+        if (state != I64{0} && reactive_word(wrapping(state + I64{48})) > I64{0}) {
+            reactive_pending_push(state, cell, I64{-1}, I64{0})
+            return
+        }
+    }
+    if !confined {
+        stm_state: reactive_stm_current()
+        if (stm_state != I64{0}) {
+            state: reactive_thread()
+            reactive_pending_push(state, cell, I64{-1}, I64{0})
+            if (payload != I64{0} && payload_size > I64{0}) {
+                sole: sync_sole_enter(ks)
+                buckets: reactive_word(wrapping(ks + I64{16}))
+                mask: reactive_word(wrapping(ks + I64{24}))
+                if (buckets != I64{0} && reactive_word(wrapping(ks + I64{8})) != I64{0}) {
+                    end: wrapping(payload + payload_size)
+                    bucket_count: mask + I64{1}
+                    ^bucket: I64{0}
+                    loop bucket < bucket_count {
+                        ^entry: reactive_word(wrapping(buckets + bucket * I64{8}))
+                        loop entry != I64{0} {
+                            src: reactive_word(wrapping(entry + I64{8}))
+                            if (src >= payload && src < end) { reactive_pending_push(state, src, I64{-1}, I64{0}) }
+                            entry = reactive_word(wrapping(entry + I64{56}))
+                        }
+                        bucket += I64{1}
+                    }
+                }
+                sync_sole_exit(ks, sole)
+            }
+            reactive_store(wrapping(state + I64{88}), I64{1})
+            if (cell != I64{0}) { ^_: stm_part(stm_state, cell) }
+            return
+        }
+    }
+    snapshot: jet_rt_alloc(I64{24}, I64{8})
+    coll_zero(snapshot, I64{24})
+    reactive_collect_range_observers(cell, payload, payload_size, snapshot)
+    reactive_run_snapshot(snapshot)
+    jet_rt_free(snapshot, I64{24}, I64{8})
+}
+
+// Subscribes the active observer on this thread to `(source, slot, field)`.
+#Export(c) jet_reactive_track_key: fn(source: I64, slot: I64, field: I64) {
+    observer: reactive_active_observer()
+    if (observer == I64{0} || source == I64{0}) {
+        return
+    }
+    resolved: reactive_resolve_source(source)
+    ks: reactive_keys_state
+    if (ks == I64{0}) {
+        return
+    }
+    sole: sync_sole_enter(ks)
+    reactive_keys_ensure_buckets(ks)
+    ^buckets: reactive_word(wrapping(ks + I64{16}))
+    ^mask: reactive_word(wrapping(ks + I64{24}))
+    ^idx: reactive_keys_hash(resolved, mask)
+    ^entry: reactive_word(wrapping(buckets + idx * I64{8}))
+    loop entry != I64{0} {
+        if (reactive_word(wrapping(entry + I64{8})) == resolved && reactive_word(wrapping(entry + I64{16})) == slot && reactive_word(wrapping(entry + I64{24})) == field) {
+            break
+        }
+        entry = reactive_word(wrapping(entry + I64{56}))
+    }
+    if (entry == I64{0}) {
+        if (reactive_word(wrapping(ks + I64{8})) > mask) {
+            reactive_keys_rehash(ks)
+            buckets = reactive_word(wrapping(ks + I64{16}))
+            mask = reactive_word(wrapping(ks + I64{24}))
+            idx = reactive_keys_hash(resolved, mask)
+        }
+        entry = jet_rt_alloc(REACTIVE_KEY_BYTES, I64{8})
+        coll_zero(entry, REACTIVE_KEY_BYTES)
+        reactive_store(entry, I64{1})
+        reactive_store(wrapping(entry + I64{8}), resolved)
+        reactive_store(wrapping(entry + I64{16}), slot)
+        reactive_store(wrapping(entry + I64{24}), field)
+        head_addr: wrapping(buckets + idx * I64{8})
+        reactive_store(wrapping(entry + I64{56}), reactive_word(head_addr))
+        reactive_store(head_addr, entry)
+        reactive_store(wrapping(ks + I64{8}), reactive_word(wrapping(ks + I64{8})) + I64{1})
+    }
+    subs: wrapping(entry + I64{32})
+    sub_len: reactive_word(subs)
+    ^already: false
+    ^at: I64{0}
+    loop at < sub_len {
+        if (event_words_get(subs, at) == observer) {
+            already = true
+            break
+        }
+        at += I64{1}
+    }
+    if !already {
+        reactive_observer_retain(observer)
+        event_words_push(subs, observer)
+        reactive_key_retain(entry)
+        event_words_push(wrapping(observer + I64{104}), entry)
+    }
+    sync_sole_exit(ks, sole)
+}
+
+// Notifies observers subscribed to `(source, slot, field)`. Fast-exits in one
+// load when no key subscriptions exist. Defers during active edit scopes or
+// `#Transact` blocks when `resolved` is a participating `Shared<T>` cell.
+#Export(c) jet_reactive_notify_key: fn(source: I64, slot: I64, field: I64) {
+    if reactive_stopped() {
+        return
+    }
+    ks: reactive_keys_state
+    if (ks == I64{0} || reactive_word(wrapping(ks + I64{8})) == I64{0} || source == I64{0}) {
+        return
+    }
+    resolved: reactive_resolve_source(source)
+    if (reactive_thread_key != I64{0}) {
+        state: jet_rt_tls_get(reactive_thread_key)
+        if (state != I64{0} && reactive_word(wrapping(state + I64{48})) > I64{0}) {
+            reactive_pending_push(state, resolved, slot, field)
+            return
+        }
+    }
+    stm_state: reactive_stm_current()
+    if (stm_state != I64{0} && reactive_stm_has_part(stm_state, resolved)) {
+        state: reactive_thread()
+        reactive_pending_push(state, resolved, slot, field)
+        reactive_store(wrapping(state + I64{88}), I64{1})
+        return
+    }
+    snapshot: jet_rt_alloc(I64{24}, I64{8})
+    coll_zero(snapshot, I64{24})
+    reactive_collect_key_observers(resolved, slot, field, snapshot)
+    reactive_run_snapshot(snapshot)
+    jet_rt_free(snapshot, I64{24}, I64{8})
+}
+
+// Opens an edit deferral bracket around a Shared/Cell write callback so
+// notifications fire only after the store completes and the lock releases,
+// while recording `cell` as the active enclosing cell for nested `Slots<T>`.
+#Export(c) jet_reactive_edit_enter: fn(cell: I64) {
+    if (reactive_thread_key == I64{0}) {
+        return
+    }
+    state: reactive_thread()
+    reactive_store(wrapping(state + I64{48}), reactive_word(wrapping(state + I64{48})) + I64{1})
+    event_words_push(wrapping(state + I64{120}), cell)
+}
+
+// Closes an edit deferral bracket. Inside `#Transact`, defers notifications for
+// `Shared<T>` cells (`shared_cell != 0`) so commit flushes once and rollback
+// discards; confined `Cell<T>` edits pass `0` and flush immediately so
+// `tx_active` is never left stuck in a Cell-only transaction.
+#Export(c) jet_reactive_edit_leave: fn(shared_cell: I64) {
+    if (reactive_thread_key == I64{0}) {
+        return
+    }
+    state: jet_rt_tls_get(reactive_thread_key)
+    if (state == I64{0}) {
+        return
+    }
+    cells_base: wrapping(state + I64{120})
+    cells_len: reactive_word(cells_base)
+    if (cells_len > I64{0}) { event_words_remove(cells_base, cells_len - I64{1}) }
+    depth: reactive_word(wrapping(state + I64{48})) - I64{1}
+    reactive_store(wrapping(state + I64{48}), if (depth < I64{0}) { I64{0} } else { depth })
+    if (depth > I64{0}) {
+        return
+    }
+    if reactive_stopped() {
+        if (reactive_stm_current() == I64{0}) { reactive_discard_pending(state) }
+        return
+    }
+    if (reactive_word(wrapping(state + I64{64})) == I64{0}) {
+        return
+    }
+    stm_state: reactive_stm_current()
+    if (stm_state != I64{0} && shared_cell != I64{0}) {
+        reactive_store(wrapping(state + I64{88}), I64{1})
+        ^_: stm_part(stm_state, shared_cell)
+        return
+    }
+    reactive_flush_pending(state)
+}
+
+// Pauses reactive tracking on this thread by pushing a 0 sentinel onto the
+// observer stack; paired with `jet_reactive_untracked_leave`.
+#Export(c) jet_reactive_untracked_enter: fn() {
+    if (reactive_thread_key == I64{0}) {
+        return
+    }
+    event_words_push(reactive_thread(), I64{0})
+}
+
+#Export(c) jet_reactive_untracked_leave: fn() {
+    if (reactive_thread_key == I64{0}) {
+        return
+    }
+    state: jet_rt_tls_get(reactive_thread_key)
+    if (state == I64{0}) {
+        return
+    }
+    length: reactive_word(state)
+    if (length > I64{0}) { event_words_remove(state, length - I64{1}) }
+}
+
+// Copies a Shared<T> or Cell<T> payload into `out` without subscribing the
+// active reactive observer.
+#Export(c) jet_reactive_shared_peek: fn(shared: I64, confined: I64, out: I64) {
+    if (confined != I64{0}) {
+        cell_owner_retain(shared)
+        if !cell_permit_acquire(shared, false) {
+            cell_owner_release(shared)
+            return
+        }
+        meta: sync_load(wrapping(shared + I64{56}))
+        payload: sync_load(wrapping(shared + I64{64}))
+        if (payload != I64{0} && out != I64{0}) {
+            if (reactive_word(wrapping(meta + I64{8})) == I64{0}) {
+                coll_copy(payload, out, coll_payload(meta))
+            } else {
+                coll_slot_clone(payload, out, meta)
+            }
+        }
+        cell_permit_give(shared, false)
+        cell_owner_release(shared)
+        return
+    }
+    stm_state: reactive_stm_current()
+    if (stm_state != I64{0}) {
+        staged: stm_staged(stm_state, shared)
+        if (staged != I64{0}) {
+            meta: sync_load(wrapping(shared + I64{56}))
+            if (meta != I64{0} && out != I64{0}) {
+                if (reactive_word(wrapping(meta + I64{8})) == I64{0}) {
+                    coll_copy(staged, out, coll_payload(meta))
+                } else {
+                    coll_slot_clone(staged, out, meta)
+                }
+            }
+            return
+        }
+    }
+    if !shared_borrow_pin(shared) {
+        return
+    }
+    if !shared_acquire_checked(shared, false) {
+        shared_borrow_unpin(shared)
+        return
+    }
+    meta: sync_load(wrapping(shared + I64{56}))
+    payload: sync_load(wrapping(shared + I64{64}))
+    if (payload != I64{0} && out != I64{0}) {
+        if (reactive_word(wrapping(meta + I64{8})) == I64{0}) {
+            coll_copy(payload, out, coll_payload(meta))
+        } else {
+            coll_slot_clone(payload, out, meta)
+        }
+    }
+    shared_release(shared, false)
+    shared_borrow_unpin(shared)
+}
+

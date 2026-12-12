@@ -1,0 +1,67 @@
+# `jet emit --asm <file.jet> [--symbol S]` compiles current source when no
+# matching compiler output exists and prints pre-link assembly mapped to Jet
+# source lines; selecting a final artifact still checks the full input closure.
+write: main.jet = "add: fn(a: Int, b: Int) -> Int {\n    a + b\n}\n\nrun: fn() {\n    print(\"ENTRY_MARKER_NEVER_RUN\")\n    print(add(20, 22))\n}\n"
+
+step emit_all: jet emit --asm -O0 main.jet
+env: NO_COLOR=1
+exit: 0
+stdout: ~ "; stage: pre-link asm" # pre-link listing prints asm stage header
+stdout: ~ "fn add [" # full listing includes add function header
+stdout: ~ "fn run [" # full listing includes run function header
+stdout: ~ "main.jet:2" # pre-link assembly maps add body to source line 2
+stdout: ~ "ret" # emitted functions include return instructions
+stdout: !~ "ENTRY_MARKER_NEVER_RUN" # emit --asm never executes application entry
+
+step emit_symbol: jet emit --asm -O0 main.jet --symbol add
+env: NO_COLOR=1
+exit: 0
+stdout: ~ "; stage: pre-link asm" # symbol listing prints pre-link asm stage header
+stdout: ~ "fn add [" # symbol filter includes requested function header
+stdout: ~ "main.jet:2" # symbol disassembly maps instructions to source line 2
+stdout: ~ "ret" # emitted function ends with return instruction
+stdout: !~ "fn run [" # symbol filter omits unselected functions
+stdout: !~ "ENTRY_MARKER_NEVER_RUN" # symbol emit never executes application entry
+
+step emit_symbol_json: jet emit --asm -O0 --json main.jet --symbol add
+env: NO_COLOR=1
+exit: 0
+json: stdout doc $ valid # JSON envelope includes instruction bytes and metadata
+stdout: ~ "\"tier\":\"asm\"" # JSON records asm tier
+stdout: ~ "\"stage\":\"pre-link\"" # JSON records pre-link stage
+stdout: ~ "\"name\":\"add\"" # JSON names requested symbol
+stdout: ~ "\"status\":\"emitted\"" # JSON reports emitted status
+stdout: !~ "ENTRY_MARKER_NEVER_RUN" # JSON emit never executes application entry
+
+step build_final: jet build -O0 main.jet
+env: NO_COLOR=1
+exit: 0
+capture: bin = sha256 file .jet/build/main
+
+step inspect_final_matches: jet inspect code main.jet --symbol add --json
+env: NO_COLOR=1
+exit: 0
+json: stdout doc $ valid # final artifact inspection returns valid JSON record
+json: stdout doc $.ok = true
+json: stdout doc $.records[0].status = "available"
+json: stdout doc $.records[0].stage = "final-linked-artifact"
+json: stdout doc $.records[0].identity.artifact_sha256 = "{cap:bin}"
+
+write: main.jet = "add: fn(a: Int, b: Int) -> Int {\n    a * b\n}\n\nrun: fn() {\n    print(\"ENTRY_MARKER_NEVER_RUN\")\n    print(add(6, 7))\n}\n"
+
+step inspect_final_stale: jet inspect code main.jet --json
+env: NO_COLOR=1
+exit: 1
+json: stdout doc $ valid # stale artifact report returns valid JSON
+json: stdout doc $.ok = false
+json: stdout doc $.records[0].status = "stale"
+stdout: ~ "\"expected\":{\"input:main.jet\":\"" # stale report records expected input digest
+stdout: ~ "\"actual\":{\"input:main.jet\":\"" # stale report records current input digest
+
+step emit_after_edit: jet emit --asm -O0 main.jet --symbol add
+env: NO_COLOR=1
+exit: 0
+stdout: ~ "; stage: pre-link asm" # emit --asm compiles updated source after edit
+stdout: ~ "fn add [" # updated symbol listing includes add header
+stdout: ~ "main.jet:2" # updated symbol listing maps to source line 2
+stdout: !~ "ENTRY_MARKER_NEVER_RUN" # updated emit never executes application entry

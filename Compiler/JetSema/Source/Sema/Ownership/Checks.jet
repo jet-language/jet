@@ -3136,11 +3136,32 @@ sema_ownership_defer_moves: fn(state: ^SemaOwnershipState, moved_before: Int) {
     sema_ownership_defer_moves_at(^state, moved_before, state.scope_depth)
 }
 
+// Moving a handle that exclusively borrows a backing buffer (such as
+// `close(fixed)` on `Fixed.over(^backing)`) ends its lexical backing borrow.
+sema_ownership_release_backing_views: fn(state: ^SemaOwnershipState, root_id: SymbolID) {
+    loop index in 0..<state.views.len() {
+        if state.views[index].active && state.views[index].lexical && state.views[index].carrier_id == root_id && state.views[index].output_path.len() == 1 && state.views[index].output_path[0] == "[backing]" {
+            seq: state.views[index].seq
+            carrier_id: state.views[index].carrier_id
+            state.views[index].active = false
+            sema_ownership_release_view_loans(^state, seq, carrier_id)
+        }
+    }
+}
+
 // The moves a `#Defer` body just recorded from `moved_before` on happen when
 // the target scope at `target_depth` exits.
 sema_ownership_defer_moves_at: fn(state: ^SemaOwnershipState, moved_before: Int, target_depth: Int) {
     loop index in moved_before..<state.moved.len() {
         state.moved[index].origin.deferred_depth = Val(target_depth)
+        if state.moved[index].place.projections.len() == 0 {
+            root_id: state.moved[index].place.root_id
+            loop view_index in 0..<state.views.len() {
+                if !state.views[view_index].active && !state.views[view_index].invalidated && state.views[view_index].lexical && state.views[view_index].carrier_id == root_id && state.views[view_index].output_path.len() == 1 && state.views[view_index].output_path[0] == "[backing]" {
+                    state.views[view_index].active = true
+                }
+            }
+        }
     }
 }
 
@@ -4742,6 +4763,11 @@ sema_ownership_mark_move_with_gap: fn(type_delta: ^[InternerDelta], tables: ASTT
         if sema_linear_key(state, places[0].root_id) { origin.retained_ty = type_none() }
         before_count: state.moved.len()
         sema_ownership_record_moved_places(program.registration_graph.interner.names, tables, own, ^state, expr, places, scopes, unmarked, origin)
+        loop place in places {
+            if place.projections.len() == 0 {
+                sema_ownership_release_backing_views(^state, place.root_id)
+            }
+        }
         if opens_borrowed_gap {
             loop gap_index in before_count..<state.moved.len() {
                 state.moved[gap_index].borrowed_gap = true

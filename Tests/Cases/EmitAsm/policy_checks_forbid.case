@@ -1,0 +1,64 @@
+# `#Policy(checks: .Forbid)` makes each kept run-time check after IR
+# optimization a registered compile error (Jet.ForbiddenCheckKept) with
+# what/why/fix, while scopes whose checks are proved away compile and run
+# cleanly. Widening `.Forbid` to `.Allow` in an inner scope is rejected.
+
+write: kept_bounds.jet = "#Policy(checks: .Forbid)\nbad_index: fn(xs: [Int], i: Int) -> Int {\n    xs[i]\n}\n\nrun: fn() {\n    xs: [Int]{1, 2, 3}\n    print(bad_index(xs, 1))\n}\n"
+
+step kept_bounds_check: jet check kept_bounds.jet
+env: NO_COLOR=1
+exit: 1
+stderr: ~ "Jet.ForbiddenCheckKept" # kept bounds check emits E2128
+stderr: ~ "bounds check" # diagnostic names bounds check kind
+stderr: ~ "kept_bounds.jet:3" # diagnostic cites kept check line
+stderr: ~ "Why:" # diagnostic includes Why explanation
+stderr: ~ "Fix:" # diagnostic includes Fix suggestion
+
+write: kept_overflow.jet = "#Policy(checks: .Forbid)\nbad_add: fn(a: U8, b: U8) -> U8 {\n    a + b\n}\n\nrun: fn() {\n    print(bad_add(U8{1}, U8{2}))\n}\n"
+
+step kept_overflow_check: jet check kept_overflow.jet
+env: NO_COLOR=1
+exit: 1
+stderr: ~ "Jet.ForbiddenCheckKept" # kept overflow check emits E2128
+stderr: ~ "overflow check" # diagnostic names overflow check kind
+stderr: ~ "kept_overflow.jet:3" # diagnostic cites kept overflow line
+
+write: block_scope.jet = "pick_block: fn(xs: [Int], i: Int, j: Int) -> Int {\n    outside: xs[i]\n    ^inside: 0\n    #Policy(checks: .Forbid) {\n        inside = xs[j]\n    }\n    outside + inside\n}\n\nrun: fn() {\n    xs: [Int]{1, 2, 3}\n    print(pick_block(xs, 1, 2))\n}\n"
+
+step block_scope_check: jet check block_scope.jet
+env: NO_COLOR=1
+exit: 1
+stderr: ~ "Jet.ForbiddenCheckKept" # block-scoped kept check emits E2128
+stderr: ~ "bounds check" # diagnostic names bounds check kind
+stderr: ~ "block_scope.jet:5" # cites check inside #Policy block
+stderr: !~ "block_scope.jet:2" # check outside #Policy block stays allowed
+
+write: module_scope.jet = "#Policy(checks: .Forbid)\n\nbad_div: fn(a: Int, b: Int) -> Int {\n    a /% b\n}\n\nrun: fn() {\n    print(bad_div(10, 2))\n}\n"
+
+step module_scope_check: jet check module_scope.jet
+env: NO_COLOR=1
+exit: 1
+stderr: ~ "Jet.ForbiddenCheckKept" # module-scoped kept division check emits E2128
+stderr: ~ "division check" # diagnostic names division check kind
+stderr: ~ "module_scope.jet:4" # cites division line
+
+write: proved_away.jet = "#Policy(checks: .Allow)\n\n#Policy(checks: .Forbid)\nsafe_sum: fn(xs: [Int]) -> Int {\n    ^total: 0\n    loop i in 0..<xs.len() { total += xs[i] }\n    total\n}\n\n#Policy(checks: .Forbid)\nsafe_add: fn(a: U8) -> U8 {\n    if a < U8{100} { return a + U8{1} }\n    U8{0}\n}\n\n#Policy(checks: .Forbid)\nsafe_div: fn(a: Int) -> Int {\n    a /% 2\n}\n\nrun: fn() {\n    xs: [Int]{10, 20, 30}\n    print(safe_sum(xs))\n    print(safe_add(U8{5}))\n    print(safe_div(84))\n}\n"
+
+step proved_away_check: jet check proved_away.jet
+env: NO_COLOR=1
+exit: 0
+
+step proved_away_run: jet run proved_away.jet
+env: NO_COLOR=1
+exit: 0
+stdout: ~ "60" # proved-away loop sum output
+stdout: ~ "6" # proved-away bounded U8 add output
+stdout: ~ "42" # proved-away nonzero constant div output
+
+write: widen_fn_block.jet = "#Policy(checks: .Forbid)\nouter: fn(xs: [Int], i: Int) -> Int {\n    #Policy(checks: .Allow) {\n        return xs[i]\n    }\n    0\n}\n\nrun: fn() {\n    xs: [Int]{1, 2, 3}\n    print(outer(xs, 1))\n}\n"
+
+step widen_fn_block_check: jet check widen_fn_block.jet
+env: NO_COLOR=1
+exit: 1
+stderr: ~ "Jet.InvalidScopedPolicy" # inner widening refused as E0355
+stderr: ~ "widen_fn_block.jet:3" # cites inner widening policy line

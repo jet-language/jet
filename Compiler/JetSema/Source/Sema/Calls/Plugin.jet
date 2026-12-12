@@ -15,6 +15,7 @@ use jet_foundation.[
     NAME_SELF,
     ParamZone,
     Span,
+    SymbolKind,
     TFailureCarrier,
     TTypeDef,
     Type,
@@ -404,11 +405,19 @@ sema_call_try_plugin_method: fn(type_delta: ^[InternerDelta], tables: ASTTables,
 // ---- runtime-path trait interface (`plugin.load<T>(path, policy)`) --------
 
 sema_plugin_resolve_trait_row: fn(type_delta: ^[InternerDelta], graph: SemaRegistrationGraph, ty: TypeID, module_identity: ModuleID) -> SemaRegistrationRowRef? {
-    row: sema_type_resolve_nominal_row(^type_delta, graph, ty, module_identity) ?? return None
-    if graph.modules[row.module_index].nominals[row.row].kind != SemaRegistrationNominalKind.Trait {
+    name: if types_view(graph.interner, type_delta, ty) == .TraitObject(bounds) {
+        if bounds.len() == 1 { bounds[0].copy() } else { return None }
+    } else {
+        sema_type_graph_base_name(graph.interner, type_delta, ty) ?? return None
+    }
+    caller: sema_type_module_row(graph, module_identity)
+    if sema_type_graph_lookup_symbol_at(^type_delta, graph, caller, name) == .Val(found) {
+        if sema_resolved_kind(graph, found) == SymbolKind.Trait {
+            return sema_type_graph_resolved_nominal_row(graph, found)
+        }
         return None
     }
-    Val(row)
+    sema_call_trait_row_for_bound(graph, name)
 }
 
 // Extracts a `SemaPluginInterface` and its serialized runtime verification

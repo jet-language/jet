@@ -153,7 +153,7 @@ CBORPull: struct<R: Reader> {
         }
         ^value: U64{0}
         loop _ in 0..<width {
-            byte: self.required(start, "CBOR argument ended before all bytes were present") !! return Err(err)
+            byte: self.required(start, "CBOR length argument is truncated") !! return Err(err)
             value = (value << 8) | U64{Int{byte}}
         }
         Ok(Val(value))
@@ -176,7 +176,7 @@ CBORPull: struct<R: Reader> {
         ^out: [U8]{}
         loop _ in 0..<(Int{byte_len}) {
             self.grow_payload(^out) !! return Err(err)
-            byte: self.required(start, "CBOR payload ended before its declared length") !! {
+            byte: self.required(start, "CBOR byte/text string is truncated") !! {
                 release<U8>(^self.allocation, ^out)
                 return Err(err)
             }
@@ -195,7 +195,7 @@ CBORPull: struct<R: Reader> {
         ^out: [U8]{}
         loop {
             chunk: self.total
-            head: self.required(chunk, "indefinite CBOR string ended before break") !! {
+            head: self.required(chunk, "indefinite CBOR string ended before its break") !! {
                 release<U8>(^self.allocation, ^out)
                 return Err(err)
             }
@@ -222,7 +222,7 @@ CBORPull: struct<R: Reader> {
             }
             loop _ in 0..<(Int{n}) {
                 self.grow_payload(^out) !! return Err(err)
-                value: self.required(chunk, "CBOR payload ended before its declared length") !! {
+                value: self.required(chunk, "CBOR byte/text string chunk is truncated") !! {
                     release<U8>(^self.allocation, ^out)
                     return Err(err)
                 }
@@ -303,7 +303,7 @@ CBORPull: struct<R: Reader> {
         name: if width == 2 { "Float16" } else if width == 4 { "Float32" } else { "Float64" }
         ^bits: 0
         loop i in 0..<width {
-            raw_byte: self.required(start, "truncated CBOR {name}") !! return Err(err)
+            raw_byte: self.required(start, "CBOR {name} is truncated") !! return Err(err)
             byte: Int{raw_byte}
             if width == 8 && i == 0 && byte >= 128 { bits = byte - 256 } else {
                 bits = (bits << 8) | byte
@@ -828,3 +828,58 @@ writer: fn<W: Writer>(output: ^^W, limits: EncodingLimits) -> CBORPush<W> Encodi
     assert_eq(entries[0].key, [U8]{0})
     assert_eq(entries[3].value, [U8]{30})
 }
+
+priv TestCBORBytes: struct {
+    data: [U8],
+    at: Int,
+
+    impl Reader {
+        read_bytes: fn(^self, limit: Int) -> [U8] IOError! {
+            ^out: [U8]{}
+            if self.at < self.data.len() && limit > 0 {
+                out.push(self.data[self.at])
+                self.at += 1
+            }
+            Ok(out)
+        }
+
+        read_into: fn(^self, buffer: ^[U8], limit: Int) -> Int IOError! {
+            if self.at < self.data.len() && limit > 0 {
+                buffer.push(self.data[self.at])
+                self.at += 1
+                return Ok(1)
+            }
+            Ok(0)
+        }
+    }
+}
+
+priv drain_cbor_error: fn(bytes: ^^[U8]) -> EncodingError {
+    ^pull: reader(TestCBORBytes{data: bytes, at: 0}, EncodingLimits.safe()) !! return err
+    loop {
+        next: pull.next() !! return err
+        _: next ?? panic("expected CBOR reader error")
+    }
+}
+
+#Test("CBOR reader truncated errors match whole-value parser wording") {
+    // Map {"count": 2, "name": <truncated 1-byte text string>}
+    trunc_str: drain_cbor_error([U8]{162, 101, 99, 111, 117, 110, 116, 2, 100, 110, 97, 109, 101, 97})
+    assert_eq(trunc_str.kind, EncodingErrorKind.Truncated)
+    assert_eq(trunc_str.byte_offset, 14)
+    assert_eq(trunc_str.path, "$[\"name\"]")
+    assert_eq(trunc_str.reason, "CBOR byte/text string is truncated")
+
+    trunc_chunk: drain_cbor_error([U8]{127, 98, 97})
+    assert_eq(trunc_chunk.kind, EncodingErrorKind.Truncated)
+    assert_eq(trunc_chunk.reason, "CBOR byte/text string chunk is truncated")
+
+    trunc_arg: drain_cbor_error([U8]{24})
+    assert_eq(trunc_arg.kind, EncodingErrorKind.Truncated)
+    assert_eq(trunc_arg.reason, "CBOR length argument is truncated")
+
+    trunc_f16: drain_cbor_error([U8]{249, 62})
+    assert_eq(trunc_f16.kind, EncodingErrorKind.Truncated)
+    assert_eq(trunc_f16.reason, "CBOR Float16 is truncated")
+}
+

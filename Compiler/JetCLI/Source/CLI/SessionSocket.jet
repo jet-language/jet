@@ -27,6 +27,7 @@ use {
         os_map,
         os_openat_i64,
         os_poll_i64,
+        os_read_i64,
         os_rt_sigprocmask_i64,
         os_signalfd4_i64,
         os_socket_i64,
@@ -543,9 +544,15 @@ jet_cli_session_signalfd_open: fn() -> Int {
     sfd
 }
 
-// Close signalfd and unblock SIGINT and SIGTERM.
+// Close signalfd and unblock SIGINT and SIGTERM after draining any queued
+// signalfd_siginfo records so unblocking never re-delivers a handled signal.
 jet_cli_session_signalfd_close: fn(sig_fd: Int) {
     if sig_fd >= 0 {
+        buf: os_map(4096, OS_PROT_READ | OS_PROT_WRITE)
+        if !os_failed(buf) {
+            loop os_read_i64(I64{sig_fd}, I64{buf}, I64{128}) > I64{0} {}
+            ^_: os_unmap(buf, 4096)
+        }
         jet_cli_session_close_fd(sig_fd)
     }
     ^_: os_rt_sigprocmask_i64(I64{SESSION_SIG_UNBLOCK}, I64{SESSION_SIG_MASK})

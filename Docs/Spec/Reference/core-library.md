@@ -666,7 +666,7 @@ The built-module inventory is a source-facing registry, not a missing-domain led
 - `core.encoding.eetf`
 - `core.encoding.hex`
 - `core.encoding.ini`
-- `core.encoding.migration`
+- `core.encoding.migration` — `Migration`: library DSL for published `#Codable(published)` record migrations (`rename`, `remove`, `add`, `change`), read by the compiler before builds compare schema snapshots (see [`Docs/Spec/spec.md`](../spec.md#published-schemas-and-migrations))
 - `core.encoding.msgpack`
 - `core.encoding.patchable`
 - `core.encoding.plist`
@@ -730,7 +730,7 @@ The built-module inventory is a source-facing registry, not a missing-domain led
 - `core.sync`
 - `core.sys`
 - `core.tasks`
-- `core.tasks.protocol`
+- `core.tasks.protocol` — `Protocol`: library DSL expanding a `Protocol{…}` two-party message exchange into `#Linear` typestate `Client` and `Server` handles, message structs, and a shared `Link` (see [`Examples/Concurrency/Protocol.jet`](../../../Examples/Concurrency/Protocol.jet) and [`Examples/Types/ClauseSublanguageMarkers.jet`](../../../Examples/Types/ClauseSublanguageMarkers.jet))
 - `core.target`
 - `core.term` — stdio handles, terminal style, and the `Interaction` provider trait (`TerminalInteraction` default; `ask`, `readline`, `choose`, `confirm`, `secret`, `input_secret`, and `progress(label)` dispatched via `context.interaction` / `#Context(interaction:)`; `guided_mode` and `guided_page` for guided typed pages, which `#CLI` parses use through `core.args.cli_guided`; see [`Examples/Systems/Terminal/InteractionProvider.jet`](../../../Examples/Systems/Terminal/InteractionProvider.jet)). `progress(items, description, template)` wraps a List or an Iter in a lazy Iter that reports each item as the consumer pulls it, with no bookkeeping by the caller: the count is the items actually pulled, never clamped or filled in; the total, percent and remaining time come from a source that knows its length and show `?` otherwise; the template's `{{description}}`, `{{unit}}`, `{{percent}}`, `{{count}}`, `{{total}}`, `{{elapsed}}`, `{{remaining}}` and `{{rate}}` are filled by the shared renderer, and an absent or empty template is its default line (including `{{unit}}` when non-empty). Explicit task progress uses `ProgressTask` and `ProgressStatus` (`Running`, `Finished`, `Failed`, `Canceled`) with `increment`, `set_total`, `set_unknown_total`, `set_label`, `set_column`, `set_transient`, `child`, `finish`, `fail`, and `cancel`, plus the scoped helpers `progress_task`, `progress_each`, and `progress_bytes` (unit `"B"`, counting each buffer's byte length only after its callback succeeds, settling `.Finished` on `Ok`, `.Failed` on `Err`, and `.Canceled` via `#Defer` if unwound while still running). On a terminal stderr the line is redrawn in place and closed with a newline (or cleared in place with `\u{1b}[2K` when transient) when finished; off a terminal each update is its own line; NO_COLOR strips the template's ANSI sequences, FORCE_COLOR keeps them, and `JET_MACHINE_OUTPUT=1` writes none (see [`Examples/IO/Progress.jet`](../../../Examples/IO/Progress.jet))
 - `core.testing` — deterministic tests, goldens, snapshots, and fake clocks; ambient `assert` renders aligned subexpression values on failure across `O0`/`O1`/`O2` with zero passing-path formatting, and `assert_eq` prints path-level structural diffs for structs, lists, maps, and text

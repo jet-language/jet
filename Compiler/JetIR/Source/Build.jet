@@ -375,6 +375,9 @@ IRBuilder: struct {
     // the arms numbered so far (BuildTests.jet ir_branch_probe).
     branch_probe: Int{-1},
     branch_arms: Int{0},
+    // Per-function instruction cap enforced by ir_new_slot; settled-hook
+    // comptime items raise this to IR_BUILD_SETTLED_INSTRUCTION_BUDGET.
+    instruction_budget: Int{IR_BUILD_INSTRUCTION_BUDGET},
 }
 
 // One open moved-out gap in a borrowed writable place.
@@ -3061,6 +3064,9 @@ ir_build_queued: fn(m: ^IRModule, p: IRProgram, failures: ^[IRBuildFailure], que
     }
     ir_builder_from(^b, Val(queued.row))
     b.entry = queued.row == p.entry && b.instance.args.len() == 0
+    if p.functions[queued.row].name == "__comptime_item" && p.functions[queued.row].key.contains(".__comptime_item.settled.") {
+        b.instruction_budget = IR_BUILD_SETTLED_INSTRUCTION_BUDGET
+    }
     ir_build_function(^m, p, ^b, p.functions[queued.row])
     ir_keep_failures(^failures, b, m, queued.id, p.functions[queued.row].source_file, p.functions[queued.row].source_span)
     ir_resolve_deferred(^m, p, ^b)
@@ -4482,10 +4488,15 @@ ir_aggregate_take: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, value: Int, add
 // the census records it) instead of growing until the process dies.
 IR_BUILD_INSTRUCTION_BUDGET: 4000000
 
+// Synthetic `__comptime_item.settled.` bodies materialize the whole checked
+// program's `compiler.Round` constant (declarations and `FunctionInfo` rows),
+// which grows linearly with program size.
+IR_BUILD_SETTLED_INSTRUCTION_BUDGET: 64000000
+
 ir_new_slot: fn(b: ^IRBuilder, ty: Int, kind: IRSlotKind, name: Int) -> Int {
     emitted: b.f.op.len()
-    if emitted > IR_BUILD_INSTRUCTION_BUDGET {
-        ir_fail(^b, Span{start: 0, end: 0}, "budget exceeded: {emitted} instructions (budget {IR_BUILD_INSTRUCTION_BUDGET})")
+    if emitted > b.instruction_budget {
+        ir_fail(^b, Span{start: 0, end: 0}, "budget exceeded: {emitted} instructions (budget {b.instruction_budget})")
     }
     b.fresh.push(false)
     ir_slot(^b.f, ty, kind, name, b.line)

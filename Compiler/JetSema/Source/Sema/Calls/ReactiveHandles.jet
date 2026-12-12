@@ -275,8 +275,8 @@ sema_reactive_type_name: fn(type_table: Interner, type_delta: [InternerDelta], t
 
 sema_reactive_handle_member: fn(owner: String, method: String) -> Bool {
     if owner == {
-        "Signal" -> return method == "get" || method == "set"
-        "Derived" | "Computed" -> return method == "get"
+        "Signal" -> return method == "get" || method == "set" || method == "peek"
+        "Derived" | "Computed" -> return method == "get" || method == "peek"
         "Effect" -> return method == "unsubscribe" || method == "is_active"
         else -> {}
     }
@@ -285,7 +285,7 @@ sema_reactive_handle_member: fn(owner: String, method: String) -> Bool {
 
 sema_reactive_handle_result: fn(type_table: Interner, type_delta: [InternerDelta], owner: String, method: String, receiver_type: TypeID) -> TypeID {
     if method == {
-        "get" -> return sema_reactive_element_type(type_table, type_delta, receiver_type, owner, TYPE_ID_INT)
+        "get" | "peek" -> return sema_reactive_element_type(type_table, type_delta, receiver_type, owner, TYPE_ID_INT)
         "is_active" -> return TYPE_ID_BOOL
         else -> {}
     }
@@ -315,23 +315,110 @@ sema_reactive_checked_handle_args: fn(type_delta: ^[InternerDelta], tables: ASTT
     Val(typed.values.copy())
 }
 
+sema_reactive_slots_element: fn(type_table: Interner, type_delta: [InternerDelta], ty: TypeID) -> TypeID {
+    if types_view(type_table, type_delta, ty) == .Apply(name, args) {
+        if (name == "Slots" || name.ends_with(".Slots")) && args.len() >= 1 { return args[0] }
+    }
+    type_none()
+}
+
+sema_reactive_peek_check_copy: fn(type_delta: ^[InternerDelta], owner: String, inner: TypeID, span: Span, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> Bool {
+    facts: sema_copy_classify(^type_delta, inner, SemaCopyIntent.Clone, environment, program, check.context.generic_params, false)
+    if facts.complete && (!facts.accepted || facts.holds_resource) {
+        fix: if owner == "Slots" {
+            "read fields through `get(id)` or `slots[id]` instead, or add the required copy implementation"
+        } else {
+            "use `{owner}.untracked(fn(value) {{ … }})` to borrow the value without copying"
+        }
+        check.diagnostics.push(sema_error("E0112", span, "`{owner}<{type_name(types_syntax(program.registration_graph.interner, type_delta, inner))}>.peek()` cannot copy its value", "`peek` returns an owned copy without subscribing, so the stored type must support copying", fix))
+        return false
+    }
+    if facts.complete {
+        sema_generic_duty_note(type_delta, inner, "{owner}.peek()", false, environment, program, ^check.context)
+    }
+    true
+}
+
 sema_call_try_reactive_handle_method: fn(type_delta: ^[InternerDelta], tables: ASTTables, receiver: ExprNode, receiver_value: TExpr, method: String, args: [CallArg], span: Span, expected: TypeID, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> SemaMethodSpecialCheck {
-    owner: sema_reactive_type_name(program.registration_graph.interner, type_delta, receiver_value.ty)
-    if !sema_reactive_handle_member(owner, method) {
-        return SemaMethodSpecialCheck{handled: false, value: None}
-    }
-    expected_arity: if method == "set" { 1 } else { 0 }
-    if args.len() != expected_arity {
-        ^_: sema_reactive_infer_args(^type_delta, tables, args, program, environment, ^check)
-        check.diagnostics.push(sema_call_arity_diagnostic("{owner}.{method}", expected_arity, args.len(), false, span))
-        return SemaMethodSpecialCheck{handled: true, value: None}
-    }
-    result_type: sema_reactive_handle_result(program.registration_graph.interner, type_delta, owner, method, receiver_value.ty)
-    checked_args: sema_reactive_checked_handle_args(^type_delta, tables, owner, method, args, receiver, receiver_value.ty, span, program, environment, ^check) ?? return SemaMethodSpecialCheck{handled: true, value: None}
-    operation: if {
-        owner == "Effect" -> BodyHandleOp.ReactiveEffectMethod
-        method == "set" -> BodyHandleOp.ReactiveSet
-        else -> BodyHandleOp.ReactiveGet
+    ^result_type: type_none()
+    ^operation: BodyHandleOp.ReactiveEffectMethod
+    ^checked_args: [TExpr]{}
+    shared_inner: sema_shared_access_guarded_inner(program.registration_graph.interner, type_delta, receiver_value.ty)
+    slots_elem: if type_is_none(shared_inner) { sema_reactive_slots_element(program.registration_graph.interner, type_delta, receiver_value.ty) } else { type_none() }
+    if !type_is_none(shared_inner) && (method == "peek" || method == "untracked") {
+        owner_name: if sema_shared_access_is_shared_type(program.registration_graph.interner, type_delta, receiver_value.ty) { "Shared" } else { "Cell" }
+        expected_arity: if method == "untracked" { 1 } else { 0 }
+        if args.len() != expected_arity {
+            ^_: sema_reactive_infer_args(^type_delta, tables, args, program, environment, ^check)
+            check.diagnostics.push(sema_call_arity_diagnostic("{owner_name}.{method}", expected_arity, args.len(), false, span))
+            return SemaMethodSpecialCheck{handled: true, value: None}
+        }
+        if method == "peek" {
+            ^no_args: args
+            ownership: sema_ownership_check_method_call(^type_delta, tables, program, environment, ^check, "{owner_name}.peek", receiver, AccessConvention.Read, [SemaCallParam]{}, ^no_args, span)
+            if !ownership.accepted || !ownership.complete { return SemaMethodSpecialCheck{handled: true, value: None} }
+            if !sema_reactive_peek_check_copy(^type_delta, owner_name, shared_inner, span, program, environment, ^check) {
+                return SemaMethodSpecialCheck{handled: true, value: None}
+            }
+            result_type = shared_inner
+        } else {
+            arity: sema_reactive_source_lambda_arity(tables, check.tables_own, args[0].expr) ?? {
+                ^_: sema_reactive_infer_args(^type_delta, tables, args, program, environment, ^check)
+                check.diagnostics.push(sema_error("E2910", args[0].span, "`{owner_name}.untracked` needs a lambda", "an untracked read passes the cell value to a `fn(value) {{ … }}` callback without subscribing", "write `{owner_name}.untracked(fn(v) {{ … }})`"))
+                return SemaMethodSpecialCheck{handled: true, value: None}
+            }
+            if arity != 1 {
+                ^_: sema_reactive_infer_args(^type_delta, tables, args, program, environment, ^check)
+                check.diagnostics.push(sema_error("E2911", args[0].span, "`{owner_name}.untracked` needs a 1-parameter lambda, got {arity}", "the callback receives the cell's value as its single parameter", "write `untracked(fn(v) {{ … }})`"))
+                return SemaMethodSpecialCheck{handled: true, value: None}
+            }
+            cb_ty: types_make(program.registration_graph.interner, ^type_delta, TypeView.Fn{params: [TypeID]{shared_inner}, ret: expected, effect_bound: None, param_contract: None, call_metadata: None, return_view_provenance: None})
+            cb_expr: sema_expression_lambda_host_callback(^type_delta, tables, args[0].expr, cb_ty, false, program, environment, ^check) ?? return SemaMethodSpecialCheck{handled: true, value: None}
+            result_type = if cb_expr.kind == .Lambda(lam) { type_or(lam.ret, TYPE_ID_UNIT) } else { TYPE_ID_UNIT }
+            ^cb_args: args
+            ownership: sema_ownership_check_method_call(^type_delta, tables, program, environment, ^check, "{owner_name}.untracked", receiver, AccessConvention.Read, [SemaCallParam]{sema_reactive_method_parameter("body", cb_expr.ty, AccessConvention.Read)}, ^cb_args, span)
+            if !ownership.accepted || !ownership.complete { return SemaMethodSpecialCheck{handled: true, value: None} }
+            checked_args.push(cb_expr)
+        }
+        if owner_name == "Shared" {
+            if !sema_reactive_call_fact(^type_delta, program, environment, ^check, "Shared.{method}", span, result_type, [TypeID]{}, "Time.Wait") {
+                return SemaMethodSpecialCheck{handled: true, value: None}
+            }
+        }
+    } else if !type_is_none(slots_elem) && method == "peek" {
+        if args.len() != 1 {
+            ^_: sema_reactive_infer_args(^type_delta, tables, args, program, environment, ^check)
+            check.diagnostics.push(sema_call_arity_diagnostic("Slots.peek", 1, args.len(), false, span))
+            return SemaMethodSpecialCheck{handled: true, value: None}
+        }
+        id_ty: types_make(program.registration_graph.interner, ^type_delta, TypeView.Apply{name: "ID", args: [TypeID]{slots_elem}})
+        id_expr: sema_check_expression(^type_delta, tables, args[0].expr, id_ty, program, environment, ^check) ?? return SemaMethodSpecialCheck{handled: true, value: None}
+        ^id_args: args
+        ownership: sema_ownership_check_method_call(^type_delta, tables, program, environment, ^check, "Slots.peek", receiver, AccessConvention.Read, [SemaCallParam]{sema_reactive_method_parameter("id", id_ty, AccessConvention.Read)}, ^id_args, span)
+        if !ownership.accepted || !ownership.complete { return SemaMethodSpecialCheck{handled: true, value: None} }
+        if !sema_reactive_peek_check_copy(^type_delta, "Slots", slots_elem, span, program, environment, ^check) {
+            return SemaMethodSpecialCheck{handled: true, value: None}
+        }
+        result_type = types_make(program.registration_graph.interner, ^type_delta, TypeView.Option{inner: slots_elem})
+        checked_args.push(id_expr)
+    } else {
+        owner: sema_reactive_type_name(program.registration_graph.interner, type_delta, receiver_value.ty)
+        if !sema_reactive_handle_member(owner, method) {
+            return SemaMethodSpecialCheck{handled: false, value: None}
+        }
+        expected_arity: if method == "set" { 1 } else { 0 }
+        if args.len() != expected_arity {
+            ^_: sema_reactive_infer_args(^type_delta, tables, args, program, environment, ^check)
+            check.diagnostics.push(sema_call_arity_diagnostic("{owner}.{method}", expected_arity, args.len(), false, span))
+            return SemaMethodSpecialCheck{handled: true, value: None}
+        }
+        result_type = sema_reactive_handle_result(program.registration_graph.interner, type_delta, owner, method, receiver_value.ty)
+        checked_args = sema_reactive_checked_handle_args(^type_delta, tables, owner, method, args, receiver, receiver_value.ty, span, program, environment, ^check) ?? return SemaMethodSpecialCheck{handled: true, value: None}
+        operation = if {
+            owner == "Effect" || method == "peek" -> BodyHandleOp.ReactiveEffectMethod
+            method == "set" -> BodyHandleOp.ReactiveSet
+            else -> BodyHandleOp.ReactiveGet
+        }
     }
     value: sema_tree_node(program.registration_graph.interner, type_delta, result_type, TExprKind.HandleMethod{receiver: receiver_value.copy(), operation: operation, args: checked_args}, span)
     checked: sema_expression_call_expected(^type_delta, value, expected, program, environment, ^check) ?? return SemaMethodSpecialCheck{handled: true, value: None}

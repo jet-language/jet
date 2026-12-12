@@ -270,22 +270,25 @@ JSONPull: struct<R: Reader> {
         Ok(result)
     }
 
-    path: fn(self) -> String {
-        ^out: "$"
+    path_prefix: fn(self, count: Int) -> String {
+        ^out: ""
         ^object: 0
-        loop frame in self.frames {
+        loop i in 0..<count {
+            frame: self.frames[i]
             if frame == {
-                .ArrayValueOrEnd(_, index) | .ArrayCommaOrEnd(index) -> out = "{out}[{index}]"
+                .ArrayValueOrEnd(_, index) | .ArrayCommaOrEnd(index) -> out = "{out}/{index}"
                 .ObjectColonValue | .ObjectCommaOrEnd -> {
                     end: if object + 1 < self.seen_starts.len() { self.seen_starts[object + 1] } else { self.seen_keys.len() }
-                    out = "{out}[{quote_path(self.seen_keys[end - 1])}]"
+                    out = "{out}/{self.seen_keys[end - 1]}"
                     object += 1
                 }
                 .ObjectKeyOrEnd(_) -> object += 1
             }
         }
-        out
+        if out == "" { "/" } else { out }
     }
+
+    path: fn(self) -> String { self.path_prefix(self.frames.len()) }
 
     discard: fn(^self) {
         ^bytes: mem.__list_capacity<ReadFrame>(self.frames) * mem.__type_size<ReadFrame>()
@@ -622,7 +625,7 @@ JSONPull: struct<R: Reader> {
     parse_value: fn(^self) -[IO, Time.Wait]> DataEvent EncodingError! {
         self.skip_ws()!
         first: self.consume()!
-        if first == None { return Err(self.error(.Truncated, "expected a JSON value")) }
+        if first == None { return Err(self.error(.Truncated, "input ended before the value was complete")) }
         byte: first
         if byte == (U8{110}) { return self.literal([U8#4]{117, 108, 108, 0}, 3, DataEvent.Null)! }
         if byte == (U8{116}) {
@@ -637,7 +640,7 @@ JSONPull: struct<R: Reader> {
         }
         if byte == (U8{91}) || byte == (U8{123}) {
             if self.frames.len() >= self.limits.max_depth {
-                return Err(stream_error(.Limit, self.offset - 1, self.line, self.column - 1, "max_depth {self.limits.max_depth} exceeded"))
+                return Err(stream_error(.Limit, self.offset - 1, self.line, self.column - 1, "nesting exceeds max_depth ({self.limits.max_depth})"))
             }
             if byte == (U8{91}) {
                 self.push_frame(.ArrayValueOrEnd{first: true, index: U64{0}})!
@@ -650,7 +653,7 @@ JSONPull: struct<R: Reader> {
         if byte == (U8{45}) || (byte >= (U8{48}) && byte <= (U8{57})) {
             return self.number(byte)!
         }
-        return Err(stream_error(.Syntax, self.offset - 1, self.line, self.column - 1, "unexpected byte {debug_byte(byte)} while reading a JSON value"))
+        return Err(stream_error(.Syntax, self.offset - 1, self.line, self.column - 1, "expected a JSON value (object, array, string, number, true, false, or null)"))
     }
 
     next_inner: fn(^self) -[IO, Time.Wait]> DataEvent? EncodingError! {
@@ -690,7 +693,9 @@ JSONPull: struct<R: Reader> {
                     byte: self.fill()!
                     if byte == (Val(U8{93})) {
                         if !first {
-                            return Err(self.error(.Syntax, "expected a JSON value after `,`"))
+                            ^error: self.error(.Syntax, "trailing commas are not allowed in JSON")
+                            error.path = self.path_prefix(count - 1)
+                            return Err(error)
                         }
                         _: self.consume()!
                         _: self.frames.pop()
@@ -723,7 +728,7 @@ JSONPull: struct<R: Reader> {
                     byte: self.fill()!
                     if byte == (Val(U8{125})) {
                         if !first {
-                            return Err(self.error(.Syntax, "expected an object key after `,`"))
+                            return Err(self.error(.Syntax, "trailing commas are not allowed in JSON"))
                         }
                         _: self.consume()!
                         _: self.frames.pop()
@@ -734,7 +739,7 @@ JSONPull: struct<R: Reader> {
                         return Err(self.error(.Truncated, "unterminated JSON object"))
                     }
                     if byte != (Val(U8{34})) {
-                        return Err(self.error(.Syntax, "expected a quoted object key"))
+                        return Err(self.error(.Syntax, "object keys must be strings"))
                     }
                     line: self.line
                     column: self.column
@@ -745,7 +750,8 @@ JSONPull: struct<R: Reader> {
                         loop index in start..<self.seen_keys.len() {
                             if self.seen_keys[index] == key {
                                 ^error: self.error(.Syntax, "duplicate object key `{key}` (first at line {self.seen_places[2 * index]}, column {self.seen_places[2 * index + 1]})")
-                                error.path = "{self.path()}[{quote_path(key)}]"
+                                base: self.path()
+                                error.path = if base == "/" { "/{key}" } else { "{base}/{key}" }
                                 return Err(error)
                             }
                         }
@@ -1966,7 +1972,7 @@ JSONLinesPull: struct<R: Reader> {
                 // the record's open frames, so its own path is the deepest known.
                 ^inner: failure
                 if inner.path == "" { inner.path = self.parser.path() }
-                ^error: jsonl_under(inner, "$[{self.record_index}]")
+                ^error: jsonl_under(inner, "/{self.record_index}")
                 error.format = .JSONL
                 self.parser.discard()
                 self.terminal = Val(error)
@@ -2062,15 +2068,15 @@ write_tree: fn<W: Writer>(writer: ^JSONPush<W>, value: Dyn) -[IO]> EncodingError
 
 jsonl_under: fn(error: EncodingError, segment: String) -> EncodingError {
     ^out: error.copy()
-    suffix: if out.path.starts_with("$") { out.path.slice(1, out.path.len()) } else { out.path.copy() }
+    suffix: if out.path == "/" || out.path == "$" { "" } else if out.path.starts_with("$") { out.path.slice(1, out.path.len()) } else { out.path.copy() }
     out.path = "{segment}{suffix}"
     out
 }
 
 jsonl_tree_size: fn(value: Dyn, depth: Int, limits: EncodingLimits) -> Int EncodingError! {
     if (value == .Array(_) || value == .Object(_)) && depth >= limits.max_depth {
-        ^out: stream_error(.Limit, 0, 1, 1, "max_depth {limits.max_depth} exceeded")
-        out.path = "$"
+        ^out: stream_error(.Limit, 0, 1, 1, "nesting exceeds max_depth ({limits.max_depth})")
+        out.path = "/"
         return Err(out)
     }
     ^size: 0
@@ -2080,7 +2086,7 @@ jsonl_tree_size: fn(value: Dyn, depth: Int, limits: EncodingLimits) -> Int Encod
         .Float(number) -> {
             if !math.is_finite(number) {
                 ^out: stream_error(.Unsupported, 0, 1, 1, "JSON cannot encode a non-finite Float")
-                out.path = "$"
+                out.path = "/"
                 return Err(out)
             }
             size = 8
@@ -2088,7 +2094,7 @@ jsonl_tree_size: fn(value: Dyn, depth: Int, limits: EncodingLimits) -> Int Encod
         .Number(text) -> {
             if !valid_number_text(text) {
                 ^out: stream_error(.Syntax, 0, 1, 1, "invalid JSON number")
-                out.path = "$"
+                out.path = "/"
                 return Err(out)
             }
             size = text.count_bytes()
@@ -2097,14 +2103,14 @@ jsonl_tree_size: fn(value: Dyn, depth: Int, limits: EncodingLimits) -> Int Encod
         .Array(items) -> {
             size = 1
             loop index in 0..<items.len() {
-                child: jsonl_tree_size(items[index], depth + 1, limits) !! return Err(jsonl_under(err, "$[{index}]"))
+                child: jsonl_tree_size(items[index], depth + 1, limits) !! return Err(jsonl_under(err, "/{index}"))
                 size += child
             }
         }
         .Object(_) -> {
             size = 1
             loop entry in object_entries(value) {
-                child: jsonl_tree_size(entry.value, depth + 1, limits) !! return Err(jsonl_under(err, "$[{quote_path(entry.key)}]"))
+                child: jsonl_tree_size(entry.value, depth + 1, limits) !! return Err(jsonl_under(err, "/{entry.key}"))
                 size += entry.key.count_bytes() + child
             }
         }
@@ -2118,13 +2124,13 @@ jsonl_tree_size: fn(value: Dyn, depth: Int, limits: EncodingLimits) -> Int Encod
                 }
             }
             ^out: stream_error(kind, 0, 1, 1, reason)
-            out.path = "$"
+            out.path = "/"
             return Err(out)
         }
     }
     if size > limits.max_item_bytes {
         ^out: stream_error(.Limit, 0, 1, 1, "max_item_bytes {limits.max_item_bytes} exceeded")
-        out.path = "$"
+        out.path = "/"
         return Err(out)
     }
     Ok(size)
@@ -2225,7 +2231,7 @@ JSONLinesPush: struct<W: Writer> {
     }
 
     fail: fn(^self, error: EncodingError) EncodingError! {
-        ^first: jsonl_under(error, "$[{self.record_index}]")
+        ^first: jsonl_under(error, "/{self.record_index}")
         first.format = .JSONL
         if self.terminal == None { self.writer.discard() }
         if self.terminal == .Val(prior) { return Err(prior.copy()) }
@@ -2301,12 +2307,12 @@ jsonl_writer: fn<W: Writer>(output: ^^W, limits: EncodingLimits) -> JSONLinesPus
     if jsonl_tree_size(value, 0, limits) == {
         .Err(error) -> {
             assert_eq(error.kind, EncodingErrorKind.Limit)
-            assert_eq(error.path, "$[\"a\"]")
+            assert_eq(error.path, "/a")
         }
         .Ok(_) -> panic("oversized nested text must fail before any output")
     }
-    projected: jsonl_under(stream_error(.State, 0, 1, 1, "state"), "$[2]")
-    assert_eq(projected.path, "$[2]")
+    projected: jsonl_under(stream_error(.State, 0, 1, 1, "state"), "/2")
+    assert_eq(projected.path, "/2")
 }
 
 #Test("JSONL preflight classifies private Bytes without exposing its payload") {
@@ -2316,7 +2322,7 @@ jsonl_writer: fn<W: Writer>(output: ^^W, limits: EncodingLimits) -> JSONLinesPus
             .Err(error) -> {
                 assert_eq(error.kind, EncodingErrorKind.Unsupported)
                 assert_eq(error.reason, "JSON cannot encode Bytes; encode bytes as Text explicitly")
-                assert_eq(error.path, "$")
+                assert_eq(error.path, "/")
             }
             .Ok(_) -> panic("JSON must reject byte carriers before output")
         }
@@ -2440,4 +2446,89 @@ priv TestByteWriter: struct {
         }
     }
 }
+
+priv drain_json_error: fn(text: String, limits: EncodingLimits) -> EncodingError {
+    ^reader: json_reader(TestByteReader{data: text.bytes(), at: 0}, limits, false) !! return err
+    loop {
+        next: reader.next() !! return err
+        _: next ?? panic("expected JSON reader error for: {text}")
+    }
+}
+
+priv drain_jsonl_error: fn(text: String, limits: EncodingLimits) -> EncodingError {
+    ^reader: jsonl_reader(TestByteReader{data: text.bytes(), at: 0}, limits) !! return err
+    loop {
+        next: reader.next() !! return err
+        _: next ?? panic("expected JSONL reader error for: {text}")
+    }
+}
+
+#Test("JSON and JSONL readers report unified slash paths and parser-matching reasons") {
+    safe: EncodingLimits.safe()
+    malformed: drain_json_error("{{\"count\":2,\"tags\":x}}", safe)
+    assert_eq(malformed.kind, EncodingErrorKind.Syntax)
+    assert_eq(malformed.byte_offset, 18)
+    assert_eq(malformed.line, Val(1))
+    assert_eq(malformed.column, Val(19))
+    assert_eq(malformed.path, "/tags")
+    assert_eq(malformed.reason, "expected a JSON value (object, array, string, number, true, false, or null)")
+
+    truncated: drain_json_error("{{\"count\":2,\"tags\":", safe)
+    assert_eq(truncated.kind, EncodingErrorKind.Truncated)
+    assert_eq(truncated.byte_offset, 18)
+    assert_eq(truncated.line, Val(1))
+    assert_eq(truncated.column, Val(19))
+    assert_eq(truncated.path, "/tags")
+    assert_eq(truncated.reason, "input ended before the value was complete")
+
+    ^tight: EncodingLimits.safe()
+    tight.max_depth = 2
+    deep: drain_json_error("[[[1]]]", tight)
+    assert_eq(deep.kind, EncodingErrorKind.Limit)
+    assert_eq(deep.byte_offset, 2)
+    assert_eq(deep.line, Val(1))
+    assert_eq(deep.column, Val(3))
+    assert_eq(deep.path, "/0/0")
+    assert_eq(deep.reason, "nesting exceeds max_depth (2)")
+
+    non_str_key: drain_json_error("{{1:2}}", safe)
+    assert_eq(non_str_key.kind, EncodingErrorKind.Syntax)
+    assert_eq(non_str_key.path, "/")
+    assert_eq(non_str_key.reason, "object keys must be strings")
+
+    obj_trail: drain_json_error("{{\"a\":1,}}", safe)
+    assert_eq(obj_trail.kind, EncodingErrorKind.Syntax)
+    assert_eq(obj_trail.path, "/")
+    assert_eq(obj_trail.reason, "trailing commas are not allowed in JSON")
+
+    dup_key: drain_json_error("{{\"a\":1,\"a\":2}}", safe)
+    assert_eq(dup_key.kind, EncodingErrorKind.Syntax)
+    assert_eq(dup_key.path, "/a")
+    assert_eq(dup_key.reason, "duplicate object key `a` (first at line 1, column 2)")
+
+    jsonl_bad: drain_jsonl_error("{{\"a\":1}}\n{{\"a\":[1,]}}\n", safe)
+    assert_eq(jsonl_bad.kind, EncodingErrorKind.Syntax)
+    assert_eq(jsonl_bad.byte_offset, 16)
+    assert_eq(jsonl_bad.line, Val(2))
+    assert_eq(jsonl_bad.column, Val(9))
+    assert_eq(jsonl_bad.path, "/1/a")
+    assert_eq(jsonl_bad.reason, "trailing commas are not allowed in JSON")
+
+    jsonl_trunc: drain_jsonl_error("{{\"a\":1}}\n{{\"a\":", safe)
+    assert_eq(jsonl_trunc.kind, EncodingErrorKind.Truncated)
+    assert_eq(jsonl_trunc.byte_offset, 13)
+    assert_eq(jsonl_trunc.line, Val(2))
+    assert_eq(jsonl_trunc.column, Val(6))
+    assert_eq(jsonl_trunc.path, "/1/a")
+    assert_eq(jsonl_trunc.reason, "input ended before the value was complete")
+
+    jsonl_deep: drain_jsonl_error("[[[1]]]\n", tight)
+    assert_eq(jsonl_deep.kind, EncodingErrorKind.Limit)
+    assert_eq(jsonl_deep.byte_offset, 2)
+    assert_eq(jsonl_deep.line, Val(1))
+    assert_eq(jsonl_deep.column, Val(3))
+    assert_eq(jsonl_deep.path, "/0/0/0")
+    assert_eq(jsonl_deep.reason, "nesting exceeds max_depth (2)")
+}
+
 

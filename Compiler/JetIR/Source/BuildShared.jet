@@ -5,7 +5,7 @@
 // jet_rt_native_cell_* entries (JetRuntime Shared.jet), chosen here by its
 // type, which take no lock. Element descriptors and helpers are
 // BuildRuntimeMeta.jet's.
-use jet_foundation.[Span, TYPE_ID_BOOL, TYPE_ID_INT, TypeID, TypeView, type_is_none, TypeIDTupleField, TYPE_ID_I64]
+use jet_foundation.[BodyTree, Span, TYPE_ID_BOOL, TYPE_ID_INT, TypeID, TypeView, body_each_expr_child, body_each_stmt_child, body_node_index, body_type, type_is_none, TypeIDTupleField, TYPE_ID_I64]
 
 // `Shared.new(value)` (and a local `Cell.new(value)`, the same native cell,
 // which only the Cell entries reach): the cell
@@ -65,6 +65,14 @@ ir_shared_guard: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, ty: TypeID, recei
     row: ir_value_type(^m, p, ty) ?? return ir_type_fail(m, p, ^b, span, ty)
     shared: ir_expr(^m, p, ^b, receiver)
     if ir_failed(b) || shared < 0 { return -1 }
+    if !editable {
+        inner: ir_shared_guard_inner(m, p, ty)
+        if !type_is_none(inner) && ir_reactive_type_tracked(m, p, inner) {
+            slot_word: ir_word_const(^m, ^b, -1)
+            wild: ir_word_const(^m, ^b, 0)
+            _: ir_runtime(^m, ^b, "jet_reactive_track_key", [Int]{shared, slot_word, wild}, -1)
+        }
+    }
     name: if {
         confined && editable -> "jet_rt_native_cell_guard_edit"
         confined -> "jet_rt_native_cell_guard_read"
@@ -114,6 +122,14 @@ ir_shared_guard_within: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, ty: TypeID
     result: ir_temp(m, ^b, row)
     ir_option_none(m, ^b, result)
     ir_open_if(^b.f, taken, b.line)
+    if !editable {
+        inner: ir_shared_guard_inner(m, p, guard_ty)
+        if !type_is_none(inner) && ir_reactive_type_tracked(m, p, inner) {
+            slot_word: ir_word_const(^m, ^b, -1)
+            wild: ir_word_const(^m, ^b, 0)
+            _: ir_runtime(^m, ^b, "jet_reactive_track_key", [Int]{shared, slot_word, wild}, -1)
+        }
+    }
     guard: ir_load_at(m, ^b, out, 0, guard_row)
     b.fresh[guard] = true
     made: ir_option_make(^m, p, ^b, row, guard, m.types[guard_row].size)
@@ -181,6 +197,11 @@ ir_shared_capture: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, ty: TypeID, rec
     value_member: ir_member_of_row(^m, p, row, "value") ?? return ir_type_fail(m, p, ^b, span, ty)
     shared: ir_expr(^m, p, ^b, receiver)
     if ir_failed(b) || shared < 0 { return -1 }
+    if ir_reactive_type_tracked(m, p, inner) {
+        slot_word: ir_word_const(^m, ^b, -1)
+        wild: ir_word_const(^m, ^b, 0)
+        _: ir_runtime(^m, ^b, "jet_reactive_track_key", [Int]{shared, slot_word, wild}, -1)
+    }
     ^closure: -1
     if args.len() == 1 {
         closure = ir_expr(^m, p, ^b, args[0])
@@ -255,9 +276,34 @@ ir_shared_try_replace: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, ty: TypeID,
     }
     if owned >= 0 { b.fresh[owned] = false }
     accepted: ir_bool_op(p, ^m, ^b, IROp.Ne, published, zero)
+    if ir_reactive_type_tracked(m, p, inner) {
+        ir_open_if(^b.f, accepted, b.line)
+        slot_word: ir_word_const(^m, ^b, -1)
+        wild: ir_word_const(^m, ^b, 0)
+        _: ir_runtime(^m, ^b, "jet_reactive_notify_key", [Int]{shared, slot_word, wild}, -1)
+        ir_end(^b.f, b.line)
+    }
     ir_release(m, ^b, snapshot)
     ir_release(m, ^b, shared)
     ir_result_box(^m, p, ^b, ty, true, accepted)
+}
+
+// The innermost active `#Transact` Stm slot in `b.transactions`, or -1 outside.
+ir_shared_active_stm: fn(b: IRBuilder) -> Int {
+    ^idx: b.transactions.len() - 1
+    loop idx >= 0 {
+        if b.transactions[idx].stm >= 0 { return b.transactions[idx].stm }
+        idx -= 1
+    }
+    -1
+}
+
+// Emits a void runtime call without an immediate stop check so callers can
+// close reactive brackets (`edit_leave`/`untracked_leave`) before unwinding.
+ir_shared_call_raw: fn(m: ^IRModule, b: ^IRBuilder, symbol: String, args: [Int]) -> Bool {
+    start: ir_args(^b.f, args)
+    ir_emit(^b.f, IROp.CallRuntime, -1, ir_intern_name(^m, symbol), start, args.len(), b.line)
+    ir_route_can_stop(m, symbol)
 }
 
 // `shared.field` (the SharedAccess.jet desugar to `shared.read` with a
@@ -267,6 +313,13 @@ ir_shared_try_replace: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, ty: TypeID,
 // storage. A local Cell's `cell.read`/`cell.edit` runs the same over its
 // confined cell.
 ir_shared_read: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, result_ty: TypeID, receiver: Int, args: [Int], access: String, runtime: String, span: Span) -> Int {
+    shared: ir_expr(^m, p, ^b, receiver)
+    if ir_failed(b) || shared < 0 { return -1 }
+    receiver_ty: ir_ty(^m, p, b, receiver)
+    ir_shared_read_on(^m, p, ^b, result_ty, shared, receiver_ty, args, access, runtime, false, true, span)
+}
+
+ir_shared_read_on: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, result_ty: TypeID, shared: Int, receiver_ty: TypeID, args: [Int], access: String, runtime: String, suppress_track: Bool, release_shared: Bool, span: Span) -> Int {
     if args.len() != 1 { return ir_fail_slot(^b, span, "{access} with {args.len()} arguments") }
     closure_ty: ir_ty(^m, p, b, args[0])
     arity: if ir_type_view(m, p, ir_untag(m, p, closure_ty)) == .Fn(params, _, _, _, _, _) { params.len() } else { -1 }
@@ -282,12 +335,16 @@ ir_shared_read: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, result_ty: TypeID,
         callback_ty = ir_type_make(^m, p, TypeView.Fn{params: fn_params, ret: if unit { fn_ret } else { result_ty.copy() }, effect_bound: effect_bound, param_contract: param_contract, call_metadata: if write_metadata != None { write_metadata } else { call_metadata }, return_view_provenance: return_view_provenance})
     }
     row: if unit { -1 } else { ir_value_type(^m, p, result_ty) ?? return ir_type_fail(m, p, ^b, span, result_ty) }
-    shared: ir_expr(^m, p, ^b, receiver)
-    if ir_failed(b) || shared < 0 { return -1 }
     closure: ir_expr(^m, p, ^b, args[0])
-    if ir_failed(b) || closure < 0 { return -1 }
+    if ir_failed(b) || closure < 0 {
+        if release_shared { ir_release(m, ^b, shared) }
+        return -1
+    }
     id: ir_lazy_helper(^m, p, ^b, if write_metadata != None { "callback_write" } else { "callback" }, callback_ty, span)
-    if id < 0 { return -1 }
+    if id < 0 {
+        if release_shared { ir_release(m, ^b, shared) }
+        return -1
+    }
     invoke: ir_lazy_address(^m, ^b, id)
     inline: row >= 0 && m.types[row].kind == .Aggregate
     ^result: -1
@@ -297,12 +354,60 @@ ir_shared_read: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, result_ty: TypeID,
         ir_emit(^b.f, IROp.StackAddress, result, ir_align8(m.types[row].size), 8, -1, b.line)
         out = result
     } else { out = ir_out_slot(p, ^m, ^b, 1) }
-    _: ir_runtime(^m, ^b, runtime, [Int]{shared, closure, invoke, out}, -1)
+    cell_inner: ir_local_cell_inner(m, p, receiver_ty)
+    inner: if ir_type_view(m, p, ir_untag(m, p, receiver_ty)) == .Shared(v) { v } else { cell_inner }
+    tracked: !type_is_none(inner) && ir_reactive_type_tracked(m, p, inner)
+    edit: access == "shared.edit" || access == "cell.edit"
+    stm_slot: if access == "shared.read" || access == "shared.edit" { ir_shared_active_stm(b) } else { -1 }
+    call_sym: if stm_slot >= 0 {
+        if edit { "jet_rt_native_shared_edit_txn" } else { "jet_rt_native_shared_read_txn" }
+    } else {
+        runtime.copy()
+    }
+    call_args: if stm_slot >= 0 {
+        [Int]{shared, stm_slot, closure, invoke, out}
+    } else {
+        [Int]{shared, closure, invoke, out}
+    }
+    if tracked {
+        info: ir_shared_access_info(m, p, b, args[0], edit)
+        if edit {
+            _: ir_runtime(^m, ^b, "jet_reactive_edit_enter", [Int]{shared}, -1)
+            can_stop: ir_shared_call_raw(^m, ^b, call_sym, call_args)
+            if !info.uses_slots {
+                slot_word: ir_word_const(^m, ^b, -1)
+                field_word: ir_word_const(^m, ^b, info.field_key)
+                _: ir_runtime(^m, ^b, "jet_reactive_notify_key", [Int]{shared, slot_word, field_word}, -1)
+            }
+            cell_arg: if access == "cell.edit" { ir_word_const(^m, ^b, 0) } else { shared }
+            _: ir_runtime(^m, ^b, "jet_reactive_edit_leave", [Int]{cell_arg}, -1)
+            if can_stop { ir_stop_check(^m, ^b) }
+        } else {
+            if !suppress_track && !info.uses_slots {
+                slot_word: ir_word_const(^m, ^b, -1)
+                // A standalone read copying a whole `Slots<T>` out of a cell
+                // (e.g. `helper(town.people, id)`) depends on any slot change
+                // on that cell, so subscribe with wildcard field 0.
+                key_word: if !type_is_none(ir_pool_inner(m, p, result_ty)) { 0 } else { info.field_key }
+                field_word: ir_word_const(^m, ^b, key_word)
+                _: ir_runtime(^m, ^b, "jet_reactive_track_key", [Int]{shared, slot_word, field_word}, -1)
+            }
+            if stm_slot >= 0 && info.uses_slots {
+                // Route through `jet_rt_native_shared_read` so the active cell
+                // is pushed before delegating to `_read_txn`.
+                _: ir_runtime(^m, ^b, runtime, [Int]{shared, closure, invoke, out}, -1)
+            } else {
+                _: ir_runtime(^m, ^b, call_sym, call_args, -1)
+            }
+        }
+    } else {
+        _: ir_runtime(^m, ^b, call_sym, call_args, -1)
+    }
     if row >= 0 && !inline {
         result = ir_load_at(m, ^b, out, 0, row)
         b.fresh[result] = true
     }
-    ir_release(m, ^b, shared)
+    if release_shared { ir_release(m, ^b, shared) }
     ir_release(m, ^b, closure)
     result
 }
@@ -399,3 +504,321 @@ ir_shared_guard_payload: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, guard: In
     b.fresh[payload] = false
     payload
 }
+
+IRSharedAccessInfo: struct {
+    uses_slots: Bool,
+    field_key: Int,
+}
+
+IRSharedFieldScan: struct {
+    key: Int,
+    wildcard: Bool,
+}
+
+ir_shared_field_scan_note: fn(scan: ^IRSharedFieldScan, key: Int) {
+    if scan.wildcard { return }
+    if key == 0 {
+        scan.wildcard = true
+        scan.key = 0
+        return
+    }
+    if scan.key == 0 {
+        scan.key = key
+    } else if scan.key != key {
+        scan.wildcard = true
+        scan.key = 0
+    }
+}
+
+// Whether `expr` refers directly to the callback parameter `param` after
+// unwrapping place/borrow/move/copy wrappers (`^p`, `*p`, `p.copy()`, etc.).
+ir_shared_is_param_root: fn(p: IRProgram, b: IRBuilder, expr: Int, param: String) -> Bool {
+    if param == "" || expr == -1 { return false }
+    node: ir_body_node(p, b, expr)
+    if node.kind == .Local(local) { return local.name == param }
+    if node.kind == .Borrow(inner, _) { return ir_shared_is_param_root(p, b, inner, param) }
+    if node.kind == .Deref(inner) { return ir_shared_is_param_root(p, b, inner, param) }
+    if node.kind == .Move(inner) { return ir_shared_is_param_root(p, b, inner, param) }
+    if node.kind == .Clone(inner, _) { return ir_shared_is_param_root(p, b, inner, param) }
+    if node.kind == .ExplicitCopy(inner) { return ir_shared_is_param_root(p, b, inner, param) }
+    if node.kind == .MaterializeView(inner) { return ir_shared_is_param_root(p, b, inner, param) }
+    false
+}
+
+ir_shared_root_field_key: fn(p: IRProgram, b: IRBuilder, expr: Int, param: String) -> Int {
+    if param == "" || expr == -1 { return 0 }
+    node: ir_body_node(p, b, expr)
+    if node.kind == .Field(base, field) {
+        if ir_shared_is_param_root(p, b, base, param) {
+            return ir_reactive_field_key(field.name)
+        }
+        return ir_shared_root_field_key(p, b, base, param)
+    }
+    if node.kind == .OptField(base, member, _) {
+        if ir_shared_is_param_root(p, b, base, param) {
+            return ir_reactive_field_key(member)
+        }
+        return ir_shared_root_field_key(p, b, base, param)
+    }
+    if node.kind == .Borrow(base, _) { return ir_shared_root_field_key(p, b, base, param) }
+    if node.kind == .Deref(base) { return ir_shared_root_field_key(p, b, base, param) }
+    if node.kind == .Move(base) { return ir_shared_root_field_key(p, b, base, param) }
+    if node.kind == .Clone(base, _) { return ir_shared_root_field_key(p, b, base, param) }
+    if node.kind == .ExplicitCopy(base) { return ir_shared_root_field_key(p, b, base, param) }
+    if node.kind == .MaterializeView(base) { return ir_shared_root_field_key(p, b, base, param) }
+    if node.kind == .Index(base, _, _, _, _, _) { return ir_shared_root_field_key(p, b, base, param) }
+    if node.kind == .Slice(base, _, _, _, _) { return ir_shared_root_field_key(p, b, base, param) }
+    if node.kind == .PoolSlot(base, _, _, _, _, _) { return ir_shared_root_field_key(p, b, base, param) }
+    if node.kind == .MethodCall(base, _, _, _) { return ir_shared_root_field_key(p, b, base, param) }
+    if node.kind == .BuiltinMethod(base, _, _) { return ir_shared_root_field_key(p, b, base, param) }
+    if node.kind == .HostCall(call) {
+        if call == .TupleIndex(base, _) { return ir_shared_root_field_key(p, b, base, param) }
+        if call == .Method(base, _, _) { return ir_shared_root_field_key(p, b, base, param) }
+    }
+    0
+}
+
+// Scans an expression tree for every reference to `param` and records the top-level
+// field hash(es) accessed through `param`; whole-param references mark wildcard.
+ir_shared_scan_expr_fields: fn(p: IRProgram, b: IRBuilder, tree: BodyTree, root: Int, param: String, scan: ^IRSharedFieldScan) {
+    if root == -1 || scan.wildcard { return }
+    ^work: [Int]{root}
+    loop work.len() > 0 && !scan.wildcard {
+        id: work.pop() ?? break
+        if id == -1 { skip }
+        node: ir_body_node(p, b, id)
+        if node.kind == .Field(base, field) {
+            if ir_shared_is_param_root(p, b, base, param) {
+                ir_shared_field_scan_note(^scan, ir_reactive_field_key(field.name))
+                skip
+            }
+            work.push(base)
+            skip
+        }
+        if node.kind == .OptField(base, member, _) {
+            if ir_shared_is_param_root(p, b, base, param) {
+                ir_shared_field_scan_note(^scan, ir_reactive_field_key(member))
+                skip
+            }
+            work.push(base)
+            skip
+        }
+        if node.kind == .Local(local) {
+            if local.name == param { ir_shared_field_scan_note(^scan, 0) }
+            skip
+        }
+        body_each_expr_child(tree, node, fn(^work, child: Int) { work.push(child) })
+    }
+}
+
+ir_shared_scan_block_fields: fn(p: IRProgram, b: IRBuilder, tree: BodyTree, body: [Int], param: String, is_edit: Bool) -> Int {
+    ^scan: IRSharedFieldScan{key: 0, wildcard: false}
+    loop stmt_id in body {
+        if scan.wildcard { break }
+        stmt: ir_body_stmt(p, b, stmt_id)
+        if stmt == .Assign(place, _, value, _, _) {
+            if place == .Expr(target) {
+                target_key: ir_shared_root_field_key(p, b, target, param)
+                if target_key != 0 {
+                    ir_shared_field_scan_note(^scan, target_key)
+                } else {
+                    ir_shared_scan_expr_fields(p, b, tree, target, param, ^scan)
+                    if !is_edit { ir_shared_scan_expr_fields(p, b, tree, value, param, ^scan) }
+                }
+            } else if place == .Local(local) {
+                if local.name == param {
+                    ir_shared_field_scan_note(^scan, 0)
+                } else {
+                    ir_shared_scan_expr_fields(p, b, tree, value, param, ^scan)
+                }
+            }
+        } else if stmt == .Let(_, _, init, _) {
+            ir_shared_scan_expr_fields(p, b, tree, init, param, ^scan)
+        } else if stmt == .ExprStmt(expr, _) {
+            if is_edit {
+                direct: ir_shared_root_field_key(p, b, expr, param)
+                if direct != 0 {
+                    ir_shared_field_scan_note(^scan, direct)
+                } else {
+                    ir_shared_scan_expr_fields(p, b, tree, expr, param, ^scan)
+                }
+            } else {
+                ir_shared_scan_expr_fields(p, b, tree, expr, param, ^scan)
+            }
+        } else if stmt == .Return(val, _) {
+            if val == .Val(expr) {
+                if is_edit {
+                    direct: ir_shared_root_field_key(p, b, expr, param)
+                    if direct != 0 {
+                        ir_shared_field_scan_note(^scan, direct)
+                    } else {
+                        ir_shared_scan_expr_fields(p, b, tree, expr, param, ^scan)
+                    }
+                } else {
+                    ir_shared_scan_expr_fields(p, b, tree, expr, param, ^scan)
+                }
+            }
+        } else {
+            ^children: [Int]{}
+            body_each_stmt_child(tree, stmt, fn(^children, child: Int) { children.push(child) })
+            loop child in children {
+                ir_shared_scan_expr_fields(p, b, tree, child, param, ^scan)
+            }
+        }
+    }
+    if scan.wildcard { 0 } else { scan.key }
+}
+
+ir_shared_expr_uses_slots: fn(p: IRProgram, tree: BodyTree, work: ^[Int]) -> Bool {
+    loop work.len() > 0 {
+        id: work.pop() ?? break
+        if id == -1 || id <= IR_FIRST_NODE_ID { skip }
+        idx: body_node_index(tree, id)
+        if idx < 0 || idx >= tree.nodes.len() { skip }
+        node: tree.nodes[idx]
+        if node.kind == .PoolSlot(_, _, _, _, _, _) { return true }
+        if node.kind == .Index(base, _, kind, _, _, _) && kind == .Get {
+            if !type_is_none(ir_slots_element_in(p.interner, body_type(p.interner, tree, base))) { return true }
+        }
+        if node.kind == .HandleMethod(recv, op, _) && op == .ReactiveEffectMethod {
+            if !type_is_none(ir_slots_element_in(p.interner, body_type(p.interner, tree, recv))) { return true }
+        }
+        if node.kind == .HostCall(call) {
+            if call == .Method(recv, method, _) {
+                if (method == "get" || method == "has" || method == "ids" || method == "len" || method == "add" || method == "remove") && !type_is_none(ir_slots_element_in(p.interner, body_type(p.interner, tree, recv))) {
+                    return true
+                }
+            }
+        }
+        body_each_expr_child(tree, node, fn(^work, child: Int) { work.push(child) })
+    }
+    false
+}
+
+ir_shared_access_info: fn(_m: IRModule, p: IRProgram, b: IRBuilder, callback_node: Int, is_edit: Bool) -> IRSharedAccessInfo {
+    node: ir_body_node(p, b, callback_node)
+    if node.kind == .Lambda(executable) {
+        if b.row != None {
+            ^work: [Int]{}
+            ir_pool_reactive_collect_lambda(ir_builder_body(p, b.row)[0].tree, executable, ^work)
+            if ir_shared_expr_uses_slots(p, ir_builder_body(p, b.row)[0].tree, ^work) {
+                return IRSharedAccessInfo{uses_slots: true, field_key: 0}
+            }
+        }
+        if executable.source_params.len() != 1 { return IRSharedAccessInfo{uses_slots: false, field_key: 0} }
+        param: executable.source_params[0]
+        field_key: if executable.executable == {
+            .Expr(value) -> {
+                if !is_edit && b.row != None {
+                    ^scan: IRSharedFieldScan{key: 0, wildcard: false}
+                    ir_shared_scan_expr_fields(p, b, ir_builder_body(p, b.row)[0].tree, value, param, ^scan)
+                    if scan.wildcard { 0 } else { scan.key }
+                } else {
+                    direct: ir_shared_root_field_key(p, b, value, param)
+                    if direct != 0 {
+                        direct
+                    } else if b.row != None {
+                        ^scan: IRSharedFieldScan{key: 0, wildcard: false}
+                        ir_shared_scan_expr_fields(p, b, ir_builder_body(p, b.row)[0].tree, value, param, ^scan)
+                        if scan.wildcard { 0 } else { scan.key }
+                    } else {
+                        0
+                    }
+                }
+            }
+            .Block(body) -> {
+                if b.row != None {
+                    ir_shared_scan_block_fields(p, b, ir_builder_body(p, b.row)[0].tree, body, param, is_edit)
+                } else if body.len() == 1 {
+                    stmt: ir_body_stmt(p, b, body[0])
+                    if stmt == .Assign(place, _, _, _, _) {
+                        if place == .Expr(target) { ir_shared_root_field_key(p, b, target, param) } else { 0 }
+                    } else if stmt == .ExprStmt(expr, _) {
+                        ir_shared_root_field_key(p, b, expr, param)
+                    } else if stmt == .Return(val, _) {
+                        if val == .Val(expr) { ir_shared_root_field_key(p, b, expr, param) } else { 0 }
+                    } else {
+                        0
+                    }
+                } else {
+                    0
+                }
+            }
+        }
+        return IRSharedAccessInfo{uses_slots: false, field_key: field_key}
+    }
+    IRSharedAccessInfo{uses_slots: false, field_key: 0}
+}
+
+// `shared.peek()` / `cell.peek()`: an untracked copy of the cell's value.
+ir_shared_peek: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, ty: TypeID, receiver: Int, confined: Bool, span: Span) -> Int {
+    shared: ir_expr(^m, p, ^b, receiver)
+    if ir_failed(b) || shared < 0 { return -1 }
+    confined_arg: ir_word_const(^m, ^b, if confined { 1 } else { 0 })
+    if ir_unit_type(m, p, ty) {
+        zero: ir_word_const(^m, ^b, 0)
+        _: ir_runtime(^m, ^b, "jet_reactive_shared_peek", [Int]{shared, confined_arg, zero}, -1)
+        ir_release(m, ^b, shared)
+        return -1
+    }
+    row: ir_value_type(^m, p, ty) ?? return ir_type_fail(m, p, ^b, span, ty)
+    stride: ir_align8(ir_list_stride(m, row))
+    bytes: if stride < 8 { 8 } else { stride }
+    ^result: -1
+    if m.types[row].kind == .Aggregate {
+        storage: ir_fresh_temp(m, ^b, row)
+        ir_emit(^b.f, IROp.StackAddress, storage, bytes, 8, -1, b.line)
+        _: ir_runtime(^m, ^b, "jet_reactive_shared_peek", [Int]{shared, confined_arg, storage}, -1)
+        result = storage
+    } else {
+        out: ir_out_slot(p, ^m, ^b, bytes.div_nonneg(8))
+        _: ir_runtime(^m, ^b, "jet_reactive_shared_peek", [Int]{shared, confined_arg, out}, -1)
+        result = ir_load_at(m, ^b, out, 0, row)
+        b.fresh[result] = true
+    }
+    ir_release(m, ^b, shared)
+    result
+}
+
+// `shared.untracked(fn(v) { ... })` / `cell.untracked(fn(v) { ... })`: runs the
+// read callback with reactive tracking paused so neither the cell nor any
+// `Slots` store read inside the callback subscribes the active observer.
+ir_shared_untracked: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, result_ty: TypeID, receiver: Int, callback: Int, confined: Bool, span: Span) -> Int {
+    closure_ty: ir_ty(^m, p, b, callback)
+    arity: if ir_type_view(m, p, ir_untag(m, p, closure_ty)) == .Fn(params, _, _, _, _, _) { params.len() } else { -1 }
+    if arity != 1 { return ir_fail_slot(^b, span, "untracked callback {ir_type_name(m, p, closure_ty)}") }
+    unit: ir_unit_type(m, p, result_ty) || ir_never_type(m, p, result_ty)
+    ^callback_ty: closure_ty
+    if ir_type_view(m, p, ir_untag(m, p, closure_ty)) == .Fn(fn_params, fn_ret, effect_bound, param_contract, call_metadata, return_view_provenance) {
+        callback_ty = ir_type_make(^m, p, TypeView.Fn{params: fn_params, ret: if unit { fn_ret } else { TypeID{id: result_ty.id} }, effect_bound: effect_bound, param_contract: param_contract, call_metadata: call_metadata, return_view_provenance: return_view_provenance})
+    }
+    row: if unit { -1 } else { ir_value_type(^m, p, result_ty) ?? return ir_type_fail(m, p, ^b, span, result_ty) }
+    shared: ir_expr(^m, p, ^b, receiver)
+    if ir_failed(b) || shared < 0 { return -1 }
+    closure: ir_expr(^m, p, ^b, callback)
+    if ir_failed(b) || closure < 0 { return -1 }
+    id: ir_lazy_helper(^m, p, ^b, "callback", callback_ty, span)
+    if id < 0 { return -1 }
+    invoke: ir_lazy_address(^m, ^b, id)
+    inline: row >= 0 && m.types[row].kind == .Aggregate
+    ^result: -1
+    ^out: -1
+    if inline {
+        result = ir_fresh_temp(m, ^b, row)
+        ir_emit(^b.f, IROp.StackAddress, result, ir_align8(m.types[row].size), 8, -1, b.line)
+        out = result
+    } else { out = ir_out_slot(p, ^m, ^b, 1) }
+    runtime: if confined { "jet_rt_native_cell_read" } else { "jet_rt_native_shared_read" }
+    _: ir_runtime(^m, ^b, "jet_reactive_untracked_enter", [Int]{}, -1)
+    can_stop: ir_shared_call_raw(^m, ^b, runtime, [Int]{shared, closure, invoke, out})
+    _: ir_runtime(^m, ^b, "jet_reactive_untracked_leave", [Int]{}, -1)
+    if can_stop { ir_stop_check(^m, ^b) }
+    if row >= 0 && !inline {
+        result = ir_load_at(m, ^b, out, 0, row)
+        b.fresh[result] = true
+    }
+    ir_release(m, ^b, shared)
+    ir_release(m, ^b, closure)
+    result
+}
+

@@ -43,7 +43,7 @@
 (inline_package "package" @keyword)
 
 ; BEGIN GENERATED JET SYNTAX HIGHLIGHTS
-; keyword.control: after break else if in loop return skip task
+; keyword.control: after break else if in loop return skip
 [
   "break"
   "else"

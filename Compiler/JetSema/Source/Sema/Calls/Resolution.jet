@@ -365,11 +365,19 @@ sema_call_resolve_direct: fn(type_delta: ^[InternerDelta], name: String, type_ar
     callee_bound_module: sema_call_direct_bound_module(program, environment, symbol)
     generic_params: sema_inference_type_params(program.registration_graph.interner.names, generic_params_source, callee_bound_module)
     if generic_params.len() == 0 {
+        ^kept_type_args: [TypeID]{}
         if type_args.len() > 0 {
-            check.diagnostics.push(sema_call_not_generic_diagnostic(name, span))
+            if sema_core_symbol_role(program.registration_graph, symbol) != SEMA_CORE_ROLE_PLUGIN_LOAD {
+                check.diagnostics.push(sema_call_not_generic_diagnostic(name, span))
+                return None
+            }
+            loop arg in type_args { kept_type_args.push(TypeID{id: arg.id}) }
+        }
+        target: SemaCallDirectTarget{symbol: symbol.copy(), signature: types_intern_syntax(program.registration_graph.interner, ^type_delta, signature), type_args: kept_type_args, generic_params: [SemaInferenceTypeParam]{}, generic_substitutions: [SemaInferenceBinding]{}, generic_evidence: [SemaInferenceBoundEvidence]{}}
+        if target.type_args.len() > 0 && !sema_call_plugin_load_validate_trait(^type_delta, target, span, program, environment, ^check) {
             return None
         }
-        return SemaCallDirectTarget{symbol: symbol.copy(), signature: types_intern_syntax(program.registration_graph.interner, ^type_delta, signature), type_args: [TypeID]{}, generic_params: [SemaInferenceTypeParam]{}, generic_substitutions: [SemaInferenceBinding]{}, generic_evidence: [SemaInferenceBoundEvidence]{}}
+        return target
     }
     if type_args.len() == 0 {
         return SemaCallDirectTarget{symbol: symbol, signature: types_intern_syntax(program.registration_graph.interner, ^type_delta, signature), type_args: [TypeID]{}, generic_params: generic_params.copy(), generic_substitutions: [SemaInferenceBinding]{}, generic_evidence: [SemaInferenceBoundEvidence]{}}
@@ -506,11 +514,15 @@ sema_call_infer_direct_target_from_types: fn(type_delta: ^[InternerDelta], targe
 sema_call_direct_target_from_registration: fn(type_delta: ^[InternerDelta], function: SemaRegistrationFunction, graph: SemaRegistrationGraph, caller_module_identity: ModuleID, caller_package_identity: String, lexical_generic_params: [TGenericParam], type_args: [TypeID], span: Span, diagnostics: ^[Diagnostic]) -> SemaCallDirectTarget? {
     generic_params: sema_inference_registration_params(function.generic_params)
     if generic_params.len() == 0 {
+        ^kept_type_args: [TypeID]{}
         if type_args.len() > 0 {
-            diagnostics.push(sema_call_not_generic_diagnostic(function.symbol.name, span))
-            return None
+            if sema_core_symbol_role(graph, function.symbol) != SEMA_CORE_ROLE_PLUGIN_LOAD {
+                diagnostics.push(sema_call_not_generic_diagnostic(function.symbol.name, span))
+                return None
+            }
+            loop arg in type_args { kept_type_args.push(TypeID{id: arg.id}) }
         }
-        return SemaCallDirectTarget{symbol: function.symbol.copy(), signature: function.signature, type_args: [TypeID]{}, generic_params: [SemaInferenceTypeParam]{}, generic_substitutions: [SemaInferenceBinding]{}, generic_evidence: [SemaInferenceBoundEvidence]{}}
+        return SemaCallDirectTarget{symbol: function.symbol.copy(), signature: function.signature, type_args: kept_type_args, generic_params: [SemaInferenceTypeParam]{}, generic_substitutions: [SemaInferenceBinding]{}, generic_evidence: [SemaInferenceBoundEvidence]{}}
     }
     if type_args.len() == 0 {
         return SemaCallDirectTarget{symbol: function.symbol.copy(), signature: function.signature, type_args: [TypeID]{}, generic_params: generic_params.copy(), generic_substitutions: [SemaInferenceBinding]{}, generic_evidence: [SemaInferenceBoundEvidence]{}}

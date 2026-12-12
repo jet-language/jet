@@ -181,17 +181,26 @@ in any format (`Jet.NotSerializable`). (D-DATATREE-RULES1=A)
 | ETF | a key that is not text is `Unsupported` | atoms are `Text` | binaries are base64 text in the `to_json` view | bignums are exact |
 
 The bounded readers mean what the full decode means. JSON reader events equal
-`json.events` of the parsed tree for text, literals and nesting. JSONL reader
-records equal `jsonl.parse`, CSV reader rows equal `csv.rows`, and XML reader
-events list the same tags, attributes and character data as the parsed tree.
-An element written as one empty tag has no `element_end` event and no end tag
-in the tree. CBOR reader events equal `json.events` of `cbor.parse`. A
-malformed input, a truncated input and a `max_depth` limit stop the reader and
-the full decode with the same kind at the same byte (and line and column,
-for text), each in its own wording. A typed projection such as
-`json.decode<Small>` still checks the whole input, so a malformed field it
-does not keep is still an error. `Examples/Serde/DatatreeLosslessness.jet`
-holds one fixture for each cell. (D-ENCSTREAM1=A)
+`json.events` of the parsed tree for every category, including numbers: parsed
+JSON numbers surface as `DataEvent.Number(String)` keeping their exact validated
+spelling across arbitrary chunk splits, and ordinary `json.writer` re-emits
+validated `Number` tokens unchanged while canonical JSON and CBOR writers
+refuse `Number` as `Unsupported` (D-JSON-READER-NUMBERS1=A). JSONL reader
+records equal `jsonl.parse`, CSV reader rows equal `csv.rows`, and byte-mode
+XML `xml.reader` -> `xml.writer` matches `xml.parse_bytes` -> `xml.to_bytes`
+across UTF-8 and UTF-16 encodings while text-mode `xml.parse` -> `xml.to_string`
+keeps decoded semantics and String roundtrip. An element written as one empty
+tag has no `element_end` event and no end tag in the tree. CBOR reader events
+equal `json.events` of `cbor.parse`. Under identical input, effective limits,
+and complete consumption, a malformed input, a truncated input, and a
+`max_depth` limit stop the reader and the full decode with the same first wire
+failure after the ratified format-to-`EncodingError` projection: the same kind,
+byte offset, line and column (for text), path, and reason (a stream may yield a
+valid prefix before failing; full parsing returns no partial tree). A typed
+projection such as `json.decode<Small>` still checks the whole input, so a
+malformed field it does not keep is still an error.
+`Examples/Serde/DatatreeLosslessness.jet` holds one fixture for each cell.
+(D-ENCSTREAM1=A; D-JSON-READER-NUMBERS1=A)
 
 <a id="d-encstream-surface1--public-streaming-encoding-surface"></a>
 ## Bounded reader and writer lifecycle
@@ -249,17 +258,28 @@ The format-specific item rules are these:
   the same event algebra and rejects tags other than 0 and 1, non-text map
   keys, bignums, and values outside `Dyn` as `Unsupported`, without coercion.
   The event variants are `Null`, `Bool(Bool)`, `Int(Int)`, `Float(Float)`,
-  `Text(String)`, `Bytes([U8])`, `DateTime(ZonedDateTime)`, `ArrayStart`,
-  `ArrayEnd`, `ObjectStart`, `Key(String)`, and `ObjectEnd`.
+  `Number(String)`, `Text(String)`, `Bytes([U8])`, `DateTime(ZonedDateTime)`,
+  `ArrayStart`, `ArrayEnd`, `ObjectStart`, `Key(String)`, and `ObjectEnd`.
 
 `Number(String)` preserves exact parsed number spelling in `Dyn`
-(D-DATATREE-RULES1=A). The incremental JSON reader exposes the same lexical
-number event; typed decoding performs numeric conversion only at the read
-boundary, without rounding through binary64.
+(D-DATATREE-RULES1=A) and in `json.reader` / `json.reader_allow_duplicates`
+(D-JSON-READER-NUMBERS1=A); typed decoding performs numeric conversion only at
+the read boundary, without rounding through binary64. Programmatic `Int(Int)`
+and `Float(Float)` events remain distinct.
 JSON object-colon transitions move the existing top key frame into its next
 state before mutating the input cursor; they do not clone a key or grow the
 already-reserved frame storage to preserve its path.
 
+- An ordinary (non-canonical) JSON writer accepts `DataEvent.Number(String)` by
+  validating the full token against the RFC 8259 number grammar and checking
+  `max_item_bytes` and `max_total_bytes` before emitting any separator or
+  payload bytes; malformed caller-built text fails with `Syntax`, emits zero
+  bytes for the rejected event, and latches as a sticky terminal error (earlier
+  accepted events may already have flushed). Canonical JSON
+  (`json.writer(..., canonical: true)`) and `cbor.writer` refuse
+  `DataEvent.Number(String)` as `Unsupported` with zero bytes emitted; callers
+  convert explicitly to `Int` or `Float` at canonical or cross-format
+  boundaries. (D-JSON-READER-NUMBERS1=A)
 - A JSON writer writes `DataEvent.Bytes` as a standard padded base64 string and
   `DataEvent.DateTime` as its canonical RFC 3339 string, exactly as whole-value
   JSON renders `Dyn.Bytes` and `Dyn.DateTime` (D-INFER-PRIVATE1=A). It rejects a

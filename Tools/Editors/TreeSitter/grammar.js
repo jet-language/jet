@@ -14,7 +14,7 @@
 // parses every Examples/**/*.jet with it and fails on any ERROR or MISSING node.
 
 // BEGIN GENERATED JET SYNTAX HIGHLIGHTS
-const JET_HIGHLIGHT_KEYWORD_CONTROL = ["after", "break", "else", "if", "in", "loop", "return", "skip", "task"];
+const JET_HIGHLIGHT_KEYWORD_CONTROL = ["after", "break", "else", "if", "in", "loop", "return", "skip"];
 const JET_HIGHLIGHT_KEYWORD_DECLARATION = ["Context", "Impure", "Reactive", "Scrub", "Test", "Todo", "Transact", "Unsafe", "as", "distinct", "enum", "extern", "fn", "impl", "module", "priv", "rust", "struct", "trait", "use"];
 const JET_HIGHLIGHT_KEYWORD_OWNERSHIP = ["uninit"];
 const JET_HIGHLIGHT_KEYWORD_OTHER = ["#build", "#caller", "#code", "#here", "#if", "#loop", "#package", "#phase", "#program", "#run", "@SOURCE", "@TYPES", "self"];

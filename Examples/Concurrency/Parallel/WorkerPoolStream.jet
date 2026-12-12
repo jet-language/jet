@@ -1,0 +1,444 @@
+// Worker-pool stream built directly on channels, `#Task(.Group)`, and `Stream`
+// (with no new pool, scheduler, or tuning API):
+// - Reports real per-worker initialize, clone, and drop counts across worker
+//   slots (each worker initializes or clones its resource once and reuses it
+//   across multiple items rather than per item).
+// - Demonstrates both `.Source` ordered delivery and `.Completion` any-completion
+//   delivery.
+// - Measures in-flight effects and per-worker drop cleanup when the consumer
+//   cancels by breaking out early.
+
+use time: core.time
+
+PoolOrder: enum {
+    Source,
+    Completion,
+}
+
+WorkerSlotCounts: struct {
+    inits: Int,
+    clones: Int,
+    drops: Int,
+}
+
+PoolTelemetry: struct {
+    template_inits: Int,
+    template_drops: Int,
+    workers: [WorkerSlotCounts],
+    items_processed: Int,
+}
+
+make_telemetry: fn(worker_count: Int) -> Shared<PoolTelemetry> {
+    ^slots: [WorkerSlotCounts]{}
+    loop _ in 0..<worker_count {
+        slots.push(WorkerSlotCounts{inits: 0, clones: 0, drops: 0})
+    }
+    Shared{PoolTelemetry{
+        template_inits: 0,
+        template_drops: 0,
+        workers: slots,
+        items_processed: 0,
+    }}
+}
+
+bump_int: fn(cell: Shared<Int>, delta: Int) -> Int {
+    ^guard: cell.guard_edit()
+    guard.value += delta
+    guard.value
+}
+
+bump_processed: fn(telemetry: Shared<PoolTelemetry>) {
+    ^guard: telemetry.guard_edit()
+    guard.value.items_processed += 1
+}
+
+bump_template_init: fn(telemetry: Shared<PoolTelemetry>) {
+    ^guard: telemetry.guard_edit()
+    guard.value.template_inits += 1
+}
+
+bump_worker_init: fn(telemetry: Shared<PoolTelemetry>, worker_id: Int) {
+    ^guard: telemetry.guard_edit()
+    guard.value.workers[worker_id].inits += 1
+}
+
+bump_worker_clone: fn(telemetry: Shared<PoolTelemetry>, worker_id: Int) {
+    ^guard: telemetry.guard_edit()
+    guard.value.workers[worker_id].clones += 1
+}
+
+WorkerResource: struct {
+    slot: Int,
+    factor: Int,
+    telemetry: Shared<PoolTelemetry>,
+
+    init_template: fn(factor: Int, telemetry: Shared<PoolTelemetry>) -> WorkerResource {
+        bump_template_init(telemetry)
+        WorkerResource{slot: -1, factor: factor, telemetry: telemetry.copy()}
+    }
+
+    init_for_worker: fn(worker_id: Int, factor: Int, telemetry: Shared<PoolTelemetry>) -> WorkerResource {
+        bump_worker_init(telemetry, worker_id)
+        WorkerResource{slot: worker_id, factor: factor, telemetry: telemetry.copy()}
+    }
+
+    clone_for_worker: fn(self, worker_id: Int) -> WorkerResource {
+        bump_worker_clone(self.telemetry, worker_id)
+        WorkerResource{slot: worker_id, factor: self.factor, telemetry: self.telemetry.copy()}
+    }
+
+    impl Close {
+        close: fn(^^self) {
+            ^guard: self.telemetry.guard_edit()
+            if self.slot < 0 {
+                guard.value.template_drops += 1
+            } else {
+                guard.value.workers[self.slot].drops += 1
+            }
+        }
+    }
+}
+
+PoolJob: struct {
+    seq: Int,
+    item: Int,
+}
+
+PoolResult: struct {
+    seq: Int,
+    value: Int,
+}
+
+take_pending: fn(pending: ^[PoolResult], target_seq: Int) -> Int? {
+    ^at: 0
+    loop at < pending.len() {
+        if pending[at].seq == target_seq {
+            if pending.remove(at, .Slot) == .Val(entry) {
+                return Val(entry.value)
+            }
+            return None
+        }
+        at += 1
+    }
+    None
+}
+
+emit_outcome: fn(
+    order: PoolOrder,
+    res: PoolResult,
+    in_flight: ^Int,
+    emit_seq: ^Int,
+    pending: ^[PoolResult],
+) -> [Int] {
+    ^ready: [Int]{}
+    if order == .Completion {
+        in_flight -= 1
+        ready.push(res.value)
+        return ready
+    }
+    if res.seq == emit_seq {
+        in_flight -= 1
+        emit_seq += 1
+        ready.push(res.value)
+        loop {
+            next_val: take_pending(^pending, emit_seq) ?? break
+            in_flight -= 1
+            emit_seq += 1
+            ready.push(next_val)
+        }
+    } else {
+        pending.push(res)
+    }
+    ready
+}
+
+numbers: fn(count: Int) -> Stream<Int> {
+    loop i in 1..count { emit(i) }
+}
+
+// Worker-pool stream where each worker initializes its own WorkerResource once
+// on startup and drops it on exit (normal completion or consumer cancel).
+worker_pool_init_stream: fn(
+    source: ^^Stream<Int>,
+    worker_count: Int,
+    factor: Int,
+    order: PoolOrder,
+    telemetry: Shared<PoolTelemetry>,
+    work: ^^fn(Int, Int) -> Int,
+) -> Stream<Int> {
+    {sender: jobs_tx, receiver: jobs_rx}: channel<PoolJob>(capacity: worker_count)
+    {sender: results_tx, receiver: results_rx}: channel<PoolResult>(capacity: worker_count)
+    {sender: ready_tx, receiver: ready_rx}: channel<Int>(capacity: worker_count)
+    _pool: #Task(.Group) {
+        ^workers: [Task<Int>]{}
+        loop wid in 0..<worker_count {
+            jobs_rx_w: jobs_rx.copy()
+            results_tx_w: results_tx.copy()
+            ready_tx_w: ready_tx.copy()
+            telemetry_w: telemetry.copy()
+            worker: #Task {
+                res: WorkerResource.init_for_worker(wid, factor, telemetry_w.copy())
+                if ready_tx_w.send(wid) == {
+                    .Ok(_) -> {}
+                    .Err(_) -> {}
+                }
+                loop {
+                    job: jobs_rx_w.receive() !! break
+                    out: work(job.item, res.factor)
+                    bump_processed(telemetry_w)
+                    if results_tx_w.send(PoolResult{seq: job.seq, value: out}) == {
+                        .Ok(_) -> {}
+                        .Err(_) -> break
+                    }
+                }
+                0
+            }
+            workers.push(worker)
+        }
+        loop _ in 0..<worker_count {
+            _: ready_rx.receive() !! break
+        }
+        #Defer {
+            jobs_tx.close()
+            results_rx.close()
+            loop worker in workers {
+                worker.cancel()
+                if worker.join() == {
+                    .Ok(_) -> {}
+                    .Err(_) -> {}
+                }
+            }
+        }
+
+        ^in_flight: 0
+        ^next_seq: 0
+        ^emit_seq: 0
+        ^pending: [PoolResult]{}
+        loop item in source {
+            seq: next_seq
+            next_seq += 1
+            jobs_tx.send(PoolJob{seq: seq, item: item}) !! break
+            in_flight += 1
+
+            loop {
+                res: results_rx.try_receive() ?? break
+                ready: emit_outcome(order, res, ^in_flight, ^emit_seq, ^pending)
+                loop v in ready { emit(v) }
+            }
+            loop in_flight >= worker_count {
+                res: results_rx.receive() !! break
+                ready: emit_outcome(order, res, ^in_flight, ^emit_seq, ^pending)
+                loop v in ready { emit(v) }
+            }
+        }
+        jobs_tx.close()
+        loop in_flight > 0 {
+            res: results_rx.receive() !! break
+            ready: emit_outcome(order, res, ^in_flight, ^emit_seq, ^pending)
+            loop v in ready { emit(v) }
+        }
+    }
+}
+
+// Worker-pool stream where one template WorkerResource is initialized once and
+// cloned once into each worker slot.
+worker_pool_clone_stream: fn(
+    source: ^^Stream<Int>,
+    worker_count: Int,
+    factor: Int,
+    order: PoolOrder,
+    telemetry: Shared<PoolTelemetry>,
+    work: ^^fn(Int, Int) -> Int,
+) -> Stream<Int> {
+    {sender: jobs_tx, receiver: jobs_rx}: channel<PoolJob>(capacity: worker_count)
+    {sender: results_tx, receiver: results_rx}: channel<PoolResult>(capacity: worker_count)
+    {sender: ready_tx, receiver: ready_rx}: channel<Int>(capacity: worker_count)
+    _pool: #Task(.Group) {
+        template: WorkerResource.init_template(factor, telemetry.copy())
+        ^workers: [Task<Int>]{}
+        loop wid in 0..<worker_count {
+            worker_res: template.clone_for_worker(wid)
+            jobs_rx_w: jobs_rx.copy()
+            results_tx_w: results_tx.copy()
+            ready_tx_w: ready_tx.copy()
+            telemetry_w: telemetry.copy()
+            worker: #Task {
+                res: worker_res.move()
+                if ready_tx_w.send(wid) == {
+                    .Ok(_) -> {}
+                    .Err(_) -> {}
+                }
+                loop {
+                    job: jobs_rx_w.receive() !! break
+                    out: work(job.item, res.factor)
+                    bump_processed(telemetry_w)
+                    if results_tx_w.send(PoolResult{seq: job.seq, value: out}) == {
+                        .Ok(_) -> {}
+                        .Err(_) -> break
+                    }
+                }
+                0
+            }
+            workers.push(worker)
+        }
+        close(template)
+        loop _ in 0..<worker_count {
+            _: ready_rx.receive() !! break
+        }
+        #Defer {
+            jobs_tx.close()
+            results_rx.close()
+            loop worker in workers {
+                worker.cancel()
+                if worker.join() == {
+                    .Ok(_) -> {}
+                    .Err(_) -> {}
+                }
+            }
+        }
+
+        ^in_flight: 0
+        ^next_seq: 0
+        ^emit_seq: 0
+        ^pending: [PoolResult]{}
+        loop item in source {
+            seq: next_seq
+            next_seq += 1
+            jobs_tx.send(PoolJob{seq: seq, item: item}) !! break
+            in_flight += 1
+
+            loop {
+                res: results_rx.try_receive() ?? break
+                ready: emit_outcome(order, res, ^in_flight, ^emit_seq, ^pending)
+                loop v in ready { emit(v) }
+            }
+            loop in_flight >= worker_count {
+                res: results_rx.receive() !! break
+                ready: emit_outcome(order, res, ^in_flight, ^emit_seq, ^pending)
+                loop v in ready { emit(v) }
+            }
+        }
+        jobs_tx.close()
+        loop in_flight > 0 {
+            res: results_rx.receive() !! break
+            ready: emit_outcome(order, res, ^in_flight, ^emit_seq, ^pending)
+            loop v in ready { emit(v) }
+        }
+    }
+}
+
+print_telemetry: fn(label: String, telemetry: Shared<PoolTelemetry>) {
+    snap: telemetry.guard_read().value.copy()
+    ^total_inits: snap.template_inits
+    ^total_clones: 0
+    ^total_drops: snap.template_drops
+    ^parts: [String]{}
+    loop i in 0..<snap.workers.len() {
+        w: snap.workers[i]
+        total_inits += w.inits
+        total_clones += w.clones
+        total_drops += w.drops
+        parts.push("w{i}(init={w.inits},clone={w.clones},drop={w.drops})")
+    }
+    balanced: total_drops == total_inits + total_clones
+    print("{label}: template(init={snap.template_inits},drop={snap.template_drops}) workers=[{parts.join(" ")}] totals(init={total_inits},clone={total_clones},drop={total_drops},items={snap.items_processed},balanced={balanced})")
+}
+
+run: fn() {
+    // 1. Ordered mode (.Source): 2 workers initialize once each and process 6 items.
+    ordered_tel: make_telemetry(2)
+    ^ordered: [Int]{}
+    loop v in worker_pool_init_stream(
+        numbers(6),
+        2,
+        11,
+        .Source,
+        ordered_tel.copy(),
+        fn(item: Int, factor: Int) -> Int { item * factor },
+    ) {
+        ordered.push(v)
+    }
+    print("ordered: {ordered}")
+    print_telemetry("ordered_counts", ordered_tel)
+
+    // 2. Any-completion mode (.Completion): 1 template cloned once into each of 2 workers.
+    comp_tel: make_telemetry(2)
+    {sender: gate_tx, receiver: gate_rx}: channel<Int>(capacity: 1)
+    {sender: first_tx, receiver: first_rx}: channel<Int>(capacity: 1)
+    comp_task: task {
+        ^out: [Int]{}
+        loop v in worker_pool_clone_stream(
+            numbers(4),
+            2,
+            11,
+            .Completion,
+            comp_tel.copy(),
+            fn(item: Int, factor: Int) -> Int {
+                if item == 1 { _: gate_rx.receive() !! 0 }
+                item * factor
+            },
+        ) {
+            out.push(v)
+            if out.len() == 1 {
+                if first_tx.send(v) == {
+                    .Ok(_) -> {}
+                    .Err(_) -> {}
+                }
+            }
+        }
+        out
+    }
+    first: first_rx.receive() !! panic("first completion missing")
+    gate_tx.send(1) !! panic("gate closed")
+    ^comp_out: comp_task.join() !! panic("completion worker pool failed")
+    comp_out.sort()
+    print("completion_first: {first}")
+    print("completion_sorted: {comp_out}")
+    print_telemetry("completion_counts", comp_tel)
+
+    // 3. Cancel/break early: item 2 is in flight when consumer breaks after item 1.
+    cancel_tel: make_telemetry(2)
+    started: Shared{0}
+    committed: Shared{0}
+    active: Shared{0}
+    started_w: started.copy()
+    committed_w: committed.copy()
+    active_w: active.copy()
+    {sender: second_started_tx, receiver: second_started_rx}: channel<Int>(capacity: 1)
+    ^emitted: [Int]{}
+    loop v in worker_pool_init_stream(
+        numbers(6),
+        2,
+        1,
+        .Source,
+        cancel_tel.copy(),
+        fn(item: Int, factor: Int) -> Int {
+            _: bump_int(started_w, 1)
+            _: bump_int(active_w, 1)
+            #Defer { _: bump_int(active_w, -1) }
+            if {
+                item == 1 -> {
+                    _: second_started_rx.receive() !! 0
+                }
+                else -> {
+                    if second_started_tx.send(1) == {
+                        .Ok(_) -> {}
+                        .Err(_) -> {}
+                    }
+                    time.sleep(2s)
+                }
+            }
+            _: bump_int(committed_w, 1)
+            item * factor
+        },
+    ) {
+        emitted.push(v)
+        break
+    }
+    started_n: started.guard_read().value
+    committed_n: committed.guard_read().value
+    active_n: active.guard_read().value
+    print("cancel_emitted: {emitted}")
+    print("cancel_effects: committed={committed_n} started>=2={started_n >= 2} canceled_in_flight>=1={started_n - committed_n >= 1} active={active_n}")
+    print_telemetry("cancel_counts", cancel_tel)
+}

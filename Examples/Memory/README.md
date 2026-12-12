@@ -18,6 +18,7 @@ Run a lesson from the repository root, for example `jet run Examples/Memory/<Les
 - [EntityWorld](EntityWorld.jet) — Slots: `Slots<T>`/`ID<T>` — a generational value store.
 - [ExpiringSecret](ExpiringSecret.jet)
 - [HandleNavigation](HandleNavigation.jet) — A relationship held as an `ID<T>` handle is followed through its store at every hop (`people[who].parent`); `get` with `?.` and `??` skips a removed entry on reads and writes, and `people[id]` stops on one.
+- [HandleNavigationReactive](HandleNavigationReactive.jet) — Fine-grained reactive subscriptions over `Shared<T>` fields and `Slots<T>` handle navigation, `#Transact` batching/rollback, and untracked `peek`/`untracked` reads.
 - [InspectMemoryReport](InspectMemoryReport.jet) — `jet inspect memory` prints the worst-case stack and heap of each entry point.
 - [IntrusiveList](IntrusiveList.jet) — Intrusive ready-queue links embedded directly in `Job` records inside `Slots<Job>`.
 - [LocalCache](LocalCache.jet)

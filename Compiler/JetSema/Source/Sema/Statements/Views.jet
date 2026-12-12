@@ -67,12 +67,14 @@ use jet_foundation.[
     ast_over_expr_try,
     ast_over_expr_tuple_lit,
     ast_over_expr_typed_lit,
+    ast_over_name_is,
     ast_over_name_text,
     ast_view_owned,
     interner,
     name_empty,
     type_is_none,
     type_is_string_view_element,
+    type_nominal_heads_equal,
     type_none,
     type_view,
     types_intern_syntax,
@@ -1178,11 +1180,47 @@ sema_stmt_whole_list_window: fn(type_delta: ^[InternerDelta], tables: ASTTables,
     Val(ast_add_expr_slice(^check.tables_own, value, slice_start, length, Val(whole), span, AST_NODE_GENERATED))
 }
 
+sema_stmt_fixed_over_target: fn(ast_names: NameTable, tables: ASTTables, own: ASTTables, expr: ExprNode) -> ExprNode? {
+    kind: ast_over_expr_kind(tables, own, expr)
+    if kind == .Paren {
+        return sema_stmt_fixed_over_target(ast_names, tables, own, ast_over_expr_paren(tables, own, expr).value)
+    }
+    if kind != .MethodCall { return None }
+    method_call_view: ast_over_expr_method_call(tables, own, expr)
+    if !ast_over_name_is(ast_names, own, method_call_view.method, "over") || method_call_view.args.len() != 1 {
+        return None
+    }
+    arg_expr: method_call_view.args[0].expr
+    if ast_over_expr_kind(tables, own, arg_expr) == .Place {
+        return Val(ast_over_expr_place(tables, own, arg_expr).value)
+    }
+    Val(arg_expr)
+}
+
+// `fixed: mem.Fixed.over(^backing)` exclusively borrows `backing` for the
+// lifetime of `fixed` (until `close(fixed)` or scope exit). Recording it with
+// the `[backing]` slot path keeps `fixed` itself as the allocator handle for
+// `fixed.alloc(...)`, `fixed.reset()`, and `close(fixed)` while blocking any
+// overlapping access to `backing`.
+sema_stmt_record_fixed_over_binding: fn(type_table: Interner, type_delta: [InternerDelta], ast_names: NameTable, tables: ASTTables, own: ASTTables, state: ^SemaOwnershipState, binding: Binding, init_ty: TypeID, scopes: SemaScopeTable) -> Bool {
+    is_fixed: if types_view(type_table, type_delta, sema_expr_unwrap_tag(type_table, type_delta, init_ty)) == .Named(name) { type_nominal_heads_equal(name, SEMA_CORE_FIXED) } else { false }
+    if !is_fixed { return false }
+    target: sema_stmt_fixed_over_target(ast_names, tables, own, binding.init) ?? return false
+    places: sema_ownership_places_from_expr_in_state(ast_names, tables, own, target, scopes, state)
+    if places.len() != 1 { return false }
+    if !sema_ownership_record_view_fact(^state, ast_over_name_text(ast_names, own, binding.name), binding.name_span, places[0], [String]{"[backing]"}, AccessConvention.Write, scopes, -1) {
+        return false
+    }
+    state.views[state.views.len() - 1].lexical = true
+    true
+}
+
 sema_stmt_record_binding_views: fn(type_delta: ^[InternerDelta], type_table: Interner, ast_names: NameTable, tables: ASTTables, own: ^ASTTables, binding: Binding, init_ty: TypeID, may_hold_view: Bool, scopes: SemaScopeTable, state: ^SemaOwnershipState, context: ^SemaCheckContext, diagnostics: ^[Diagnostic]) -> Bool {
     if sema_pin_record_binding(type_table, type_delta, ast_names, tables, own, ^state, binding, init_ty, scopes) { return true }
     // `_: view_call(..)` discards the value at once: no local holds the
     // view, so there is no loan to record (and no binding to carry it).
     if binding.name == NAME_UNDERSCORE { return true }
+    if sema_stmt_record_fixed_over_binding(type_table, type_delta, ast_names, tables, own, ^state, binding, init_ty, scopes) { return true }
     // `x: arena.alloc(v)`
     // makes `x` a scope-bound view into `arena`; a reset invalidates it
     // (E0632) and it may not leave the region (E0631). So do

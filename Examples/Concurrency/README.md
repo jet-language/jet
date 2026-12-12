@@ -51,7 +51,9 @@ Run a lesson from the repository root, for example `jet run Examples/Concurrency
 - [ParallelIter](Parallel/ParallelIter.jet) — Explicit parallel collection adapters.
 - [ParallelScan](Parallel/ParallelScan.jet) — Parallel file scan.
 - [ParallelScanExpert](Parallel/ParallelScanExpert.jet) — Expert variant of ParallelScan.jet.
+- [ParaMapStream](Parallel/ParaMapStream.jet) — Bounded parallel stream mapping with ordered (`.Source`) and completion-order (`.Completion`) delivery, failure cleanup, and cancel propagation.
 - [Pipeline](Parallel/Pipeline.jet)
+- [WorkerPoolStream](Parallel/WorkerPoolStream.jet) — Worker-pool stream built on channels, `#Task(.Group)`, and `Stream` with per-worker init/clone/drop telemetry and cancellation cleanup.
 
 ## Services
 

@@ -503,7 +503,7 @@ read_trace: fn(text: String) -> Trace {
         ts: event.ts ?? skip
         if event.ph == "B" {
             if trace.first_us < 0 { trace.first_us = ts }
-            stack.push(OpenSpan{kind: event.cat ?? event.name, ts: ts})
+            stack.push(OpenSpan{kind: event.cat.move() ?? event.name.move(), ts: ts})
             skip
         }
         open: stack.pop() ?? skip
@@ -511,7 +511,7 @@ read_trace: fn(text: String) -> Trace {
         trace.last_us = ts
         index: at.get(open.kind) ?? {
             at[open.kind] = trace.phases.len()
-            trace.phases.push(Phase{kind: open.kind})
+            trace.phases.push(Phase{kind: open.kind.move()})
             trace.phases.len() - 1
         }
         trace.phases[index].wall_ns += (ts - open.ts) * 1000
@@ -747,7 +747,7 @@ CountsTrace: struct {
 trace_counts: fn(text: String) -> Counts {
     trace: json.decode<CountsTrace>(text) !! return Counts{}
     loop section in trace.content.receipt_sections {
-        if section.name == "counts" { return section.value }
+        if section.name == "counts" { return section.value.move() }
     }
     Counts{}
 }
@@ -1245,7 +1245,7 @@ build_phases: fn(text: String) -> [Phase] {
         if event.tid != lanes[slot] { skip }
         ts: event.ts ?? skip
         if event.ph == "B" {
-            stacks[slot].push(OpenSpan{kind: event.cat ?? event.name, ts: ts})
+            stacks[slot].push(OpenSpan{kind: event.cat.move() ?? event.name.move(), ts: ts})
             skip
         }
         open: stacks[slot].pop() ?? skip
@@ -1466,7 +1466,7 @@ batch_budgets: fn(options: Options, runs: [Run], lines: Int) -> {lines: [String]
         trace_file: files.join(slot_dir(options, "current", mode, median.repeat), "trace.jsonl")
         text: files.read(trace_file) !! skip
         checked: budget_lines(file, median, text, lines)
-        out.extend(checked.lines)
+        out.extend(checked.lines.move())
         if checked.unowned { unowned = true }
     }
     {lines: out, unowned: unowned}
@@ -2069,7 +2069,7 @@ budget_table: fn(file: BudgetFile) -> [String] {
 // names no owner card.
 budget_lines: fn(file: BudgetFile, run_value: Run, trace_text: String, lines: Int) -> {lines: [String], unowned: Bool} {
     cell: read_cell_trace(trace_text)
-    sample: Sample{label: "median", wall_ns: run_value.wall_ns, cpu_user_ns: run_value.cpu_ns, cpu_sys_ns: 0, peak_rss_bytes: run_value.peak_bytes, parallelism_pct: 0, startup_ns: -1, phases: cell.phases, counters: [Counter]{}, artifact_sha256: "", diagnostic_sha256: "", run_exit: -1, stdout_sha256: "", problems: [String]{}}
+    sample: Sample{label: "median", wall_ns: run_value.wall_ns, cpu_user_ns: run_value.cpu_ns, cpu_sys_ns: 0, peak_rss_bytes: run_value.peak_bytes, parallelism_pct: 0, startup_ns: -1, phases: cell.phases.move(), counters: [Counter]{}, artifact_sha256: "", diagnostic_sha256: "", run_exit: -1, stdout_sha256: "", problems: [String]{}}
     checked: phase_budget_check(file, summarize([Sample]{sample}), lines)
     ^out: [String]{"", "{run_value.mode}.{run_value.repeat} (current median) phase budgets at {checked.column}, {lines} lines: row, phase, lines/s, budget lines/s, status"}
     ^unowned: false
@@ -2411,8 +2411,8 @@ cell_sample: fn(options: Options, inputs: [String], jet: String, identity: Strin
     text: files.read(trace_file) !! ""
     if text == "" { sample.problems.push("no JET_TRACE_FILE trace") }
     trace: read_cell_trace(text)
-    sample.phases = trace.phases
-    sample.counters = trace.counters
+    sample.phases = trace.phases.move()
+    sample.counters = trace.counters.move()
     if trace.first_us >= 0 && trace.start_unix_ms >= 0 {
         sample.startup_ns = (trace.start_unix_ms - spawned_ms) * 1000000 + trace.first_us * 1000
     }
@@ -2464,8 +2464,8 @@ quick_checks: fn(options: Options, pin_dir: String, complete: [Program], receipt
     budgets: json.decode<PerfBaseline>(files.read(files.join(options.tree, "Tools/Perf/baseline.json")) !! "") !! usage("cannot read Tools/Perf/baseline.json")
     baseline_file: if options.baseline != "" { options.baseline.copy() } else { files.join(pin_dir, "quick-baseline.json") }
     compared: quick_compare(read_baseline(baseline_file), receipt.machine, complete, budgets.budgets)
-    receipt.failures.extend(compared.failures)
-    receipt.quick = Val(Quick{baseline: baseline_file, latency_regression_pct: budgets.budgets.latency_regression_pct, memory_regression_pct: budgets.budgets.memory_regression_pct, time_floor_ns: QUICK_TIME_FLOOR_NS, memory_floor_bytes: QUICK_MEMORY_FLOOR_BYTES, comparisons: compared.comparisons})
+    receipt.failures.extend(compared.failures.move())
+    receipt.quick = Val(Quick{baseline: baseline_file, latency_regression_pct: budgets.budgets.latency_regression_pct, memory_regression_pct: budgets.budgets.memory_regression_pct, time_floor_ns: QUICK_TIME_FLOOR_NS, memory_floor_bytes: QUICK_MEMORY_FLOOR_BYTES, comparisons: compared.comparisons.move()})
 }
 
 // The second form: the gauntlet cell. Returns the exit code.
@@ -2505,7 +2505,7 @@ run_lane: fn(options: Options, jet: String, identity: String) -> Int {
     loop id in options.programs {
         program_dir: files.join(options.work, id)
         ^prepared: if id == "selfhost" { prepare_selfhost(options, inputs) } else { prepare_bench(options, pins, id, files.join(program_dir, "prepare")) }
-        receipt.failures.extend(prepared.failures)
+        receipt.failures.extend(prepared.failures.copy())
         if prepared.failures.len() > 0 {
             receipt.programs.push(prepared.program.copy())
             skip

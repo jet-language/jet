@@ -1464,7 +1464,7 @@ field in one struct is E1129, and `#As` on a computed field is E1131.
 ### Encoding and validation
 
 `Encode.encode(self) -> Dyn` and
-`Decode.decode(tree: Dyn) -> Self ![FieldError]` are ordinary trait methods.
+`Decode.decode(tree: Dyn) -> Self [FieldError]!` are ordinary trait methods.
 `Dyn.decode<T>()` is the public typed-dispatch path for primitive,
 container, generated, and hand-written implementations. A built-in derive adds
 typed Jet items beside the marked type and sends them through the same sema, IR builder,
@@ -1799,8 +1799,8 @@ version, and fields, and flags pending E0910 changes. `jet inspect schema squash
 squash boundary, and changes only `.jet/cache/schema/`. There is no
 `jet inspect schema check`; the E0910 from `jet build` is the CI gate.
 
-Typed `decode<T>` is the one codec contract and returns `T ![FieldError]` (or
-`[T] ![FieldError]` for CSV). Schema migration is silent inside that call; it
+Typed `decode<T>` is the one codec contract and returns `T [FieldError]!` (or
+`[T] [FieldError]!` for CSV). Schema migration is silent inside that call; it
 has no second decoder or migration-report result.
 
 For a concrete `#Codable(published)` type that derives `Decode` and has
@@ -4019,9 +4019,13 @@ Sibling leaves never cover each other: `FS.Add` does not cover `FS.Replace`.
 
 `FFI` is the one root for calls into foreign code, and it is a kind of
 `Unsafe`. A binding package declares its language as its own kind of `FFI`
-(`impl Effect { parent: FFI }`), named through the package like any package
-effect: `c.FFI`, `python.FFI`. A grant of `FFI` covers every language; a
-grant of `c.FFI` covers C calls only.
+(`#Effect(parent: FFI)` on `FFI: trait {}`), named through the package like any
+package effect: `c.FFI`, `python.FFI`. Write `python.FFI` once: its place under
+`FFI` and `Unsafe` in the provider tree implies `Unsafe`, so denying `Unsafe`
+(`!Unsafe` or `-[!Unsafe]>`) rejects foreign calls while `FFI` stays grantable.
+A grant of `FFI` covers every language, a grant of `c.FFI` or `python.FFI`
+covers that language only, and `FFI("<lib>")` or `python.FFI("<lib>")` narrows
+a grant to one library.
 
 The compiler builds in the **machine effects**: `Net`, `FS`, `IO`, `Time`,
 `Rand`, `Env`, `State`, `Context`, `Exec`, `GPU`, `FFI`, `Browser`, `Panic`,
@@ -6076,6 +6080,46 @@ run-time capacity below 1 stops the program, never clamping. Seed a channel with
 active; `Examples/Concurrency/Parallel/BoundedWorkers.jet` demonstrates the
 pattern.
 
+### Session protocols (`Protocol{…}`)
+
+An ordered two-party message exchange is declared with Core's `Protocol` DSL
+(`core.tasks.protocol`), one message per line or `;`:
+
+```jet
+use core.tasks.protocol.[Protocol]
+
+Payment: Protocol{
+    client: Hello(version: Int)
+    server: Ack(session: Int)
+    client: Charge(cents: Int)
+    server: Receipt(id: Int)
+}
+```
+
+Each line names the sender (`client` or `server`; any other sender word is
+E0154), followed by a PascalCase message name and optional `snake_case` fields
+(E0357 on invalid casing); a message with no fields may omit `()`. A message may
+not reuse the generated member names (`Client`, `Server`, `Link`, `Wire`), and a
+field may not be named `self`.
+
+The binding expands into:
+
+- two `#Linear` typestate handles, `Payment.Client` and `Payment.Server`, whose
+  `States{…}` members advance one state per step (`S0 -> S1`, …);
+- one struct per message (`Payment.Hello{version: Int}`, …), with field names
+  and types checked at their written spans; and
+- a shared link (`Payment.Link`) opened with `Payment.Link.open()`.
+
+`Payment.Client.client(link)` and `Payment.Server.server(link)` open the two
+handles in `S0`. The sending side calls `Hello(version)` and the receiving side
+calls `recv_Hello(fn(msg: Payment.Hello) { … })`; each consumes its handle and
+returns the next state (or settles the final step), so out-of-order sends or
+receives fail typestate checking (E0150) and abandoned handles fail linear-duty
+checking (E0140). Examples:
+[`Examples/Concurrency/Protocol.jet`](../../Examples/Concurrency/Protocol.jet)
+and
+[`Examples/Types/ClauseSublanguageMarkers.jet`](../../Examples/Types/ClauseSublanguageMarkers.jet).
+
 ### Bounded buffering law
 
 Jet bounded buffers preserve accepted values and apply backpressure by default.
@@ -6988,12 +7032,17 @@ functions, malformed signatures, and other annotations are rejected with the
 binder error E3208.
 
 **Boundary.** The generated `.jet/bindings/py/<lib>.jet` wrapper, supervised
-worker, C archive, and provenance record form one checked scalar surface. Calls
-carry `-[FFI]>`; worker stdout/stderr, exception text, tracebacks, command
-strings, and raw symbols do not cross into Jet. Non-finite values and malformed
-worker results fail closed. Python package installation remains the PyPI
-provider's responsibility; the binder consumes the provisioned `python3` and
-records its identity.
+worker, C archive, and provenance record form one checked scalar surface. The
+generated binding declares `#Effect(parent: FFI)` on `FFI: trait {}` and
+launders worker failures into `PythonError`: each wrapper carries `-[FFI]>` and
+returns `<T> PythonError!`. Callers write `python.FFI` once (or
+`python.FFI("<lib>")` to scope an admission grant to one library); because
+`FFI` is a child of `Unsafe` in the provider tree, `python.FFI` implies `Unsafe`
+and denying `Unsafe` (`!Unsafe` or `-[!Unsafe]>`) rejects Python calls. Worker
+stdout/stderr, exception text, tracebacks, command strings, and raw symbols do
+not cross into Jet. Non-finite values and malformed worker results fail closed.
+Python package installation remains the PyPI provider's responsibility; the
+binder consumes the provisioned `python3` and records its identity.
 
 **Evidence.** The scalar archive is under
 `.jet/bindings/py/.bridges/<identity>/`, with a stable `lib<abi>.a` projection.

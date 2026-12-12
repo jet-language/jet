@@ -9,6 +9,8 @@ use {
         BindName,
         BindPattern,
         Binding,
+        BLOCK_COMMENT_CLOSE,
+        BLOCK_COMMENT_OPEN,
         COMMENT_PREFIX,
         FencedNames,
         FencedStatement,
@@ -99,6 +101,7 @@ use {
         TOKEN_HASH,
         TOKEN_IDENT,
         TOKEN_KW_ELSE,
+        TOKEN_KW_FN,
         TOKEN_LBRACE,
         TOKEN_LBRACKET,
         TOKEN_LE,
@@ -117,9 +120,21 @@ use {
     ]
 }
 
+JFMT_LINE_COMMENT_FIRST: #run { Int{COMMENT_PREFIX.bytes()[0]} }
+
+JFMT_LINE_COMMENT_SECOND: #run { Int{COMMENT_PREFIX.bytes()[1]} }
+
+JFMT_BLOCK_OPEN_FIRST: #run { Int{BLOCK_COMMENT_OPEN.bytes()[0]} }
+
+JFMT_BLOCK_OPEN_SECOND: #run { Int{BLOCK_COMMENT_OPEN.bytes()[1]} }
+
+JFMT_BLOCK_CLOSE_FIRST: #run { Int{BLOCK_COMMENT_CLOSE.bytes()[0]} }
+
+JFMT_BLOCK_CLOSE_SECOND: #run { Int{BLOCK_COMMENT_CLOSE.bytes()[1]} }
+
 // The typed values a dedicated block-construct node carries for its marker row.
 JetFmtMarkerArgument: enum {
-    Expr(label: String?, value: ExprNode),
+    Expr(label: String?, borrowed: Bool, value: ExprNode),
     Ident(value: String),
     Idents(label: String?, values: [String]),
     Text(value: String),
@@ -266,7 +281,7 @@ jfmt_block_marker: fn(f: JetFmt, tables: ASTTables, own: ASTTables, stmt: StmtNo
             ^args: [JetFmtMarkerArgument]{}
             if {
                 audit_expr == .Val(value) -> {
-                    args.push(JetFmtMarkerArgument.Expr{label: None, value: value})
+                    args.push(JetFmtMarkerArgument.Expr{label: None, borrowed: false, value: value})
                 }
                 audit != name_empty() -> { args.push(JetFmtMarkerArgument.Text{value: jfmt_name(f, audit)}) }
             }
@@ -292,7 +307,7 @@ jfmt_block_marker: fn(f: JetFmt, tables: ASTTables, own: ASTTables, stmt: StmtNo
             ^args: [JetFmtMarkerArgument]{}
             if {
                 reason_expr == .Val(value) -> {
-                    args.push(JetFmtMarkerArgument.Expr{label: None, value: value})
+                    args.push(JetFmtMarkerArgument.Expr{label: None, borrowed: false, value: value})
                 }
                 reason != name_empty() -> { args.push(JetFmtMarkerArgument.Text{value: jfmt_name(f, reason)}) }
             }
@@ -334,7 +349,7 @@ jfmt_block_marker: fn(f: JetFmt, tables: ASTTables, own: ASTTables, stmt: StmtNo
             positional: deadline || frame
             ^args: [JetFmtMarkerArgument]{}
             loop field in fields {
-                args.push(JetFmtMarkerArgument.Expr{label: if positional { None } else { Val(jfmt_name(f, field.name)) }, value: field.value})
+                args.push(JetFmtMarkerArgument.Expr{label: if positional { None } else { Val(jfmt_name(f, field.name)) }, borrowed: field.borrowed, value: field.value})
             }
             marker_name: if {
                 deadline -> "Deadline"
@@ -347,7 +362,7 @@ jfmt_block_marker: fn(f: JetFmt, tables: ASTTables, own: ASTTables, stmt: StmtNo
         .AssumeDet -> {
             assume_det_view: ast_over_stmt_assume_det(tables, own, stmt)
             reason_expr: assume_det_view.reason_expr.copy()
-            Val(JetFmtBlockMarker{name: "Nondeterministic", negated: false, args: [JetFmtMarkerArgument]{JetFmtMarkerArgument.Expr{label: None, value: reason_expr}}})
+            Val(JetFmtBlockMarker{name: "Nondeterministic", negated: false, args: [JetFmtMarkerArgument]{JetFmtMarkerArgument.Expr{label: None, borrowed: false, value: reason_expr}}})
         }
         .Transact -> {
             Val(JetFmtBlockMarker{name: "Transact", negated: false, args: [JetFmtMarkerArgument]{}})
@@ -382,22 +397,22 @@ jfmt_uses_classic_if_spelling: fn(bytes: [U8], if_span: Span, first_condition: S
         next_code: if index + 1 < end { (Int{bytes[index + 1]}) } else { -1 }
         if {
             jfmt_is_ascii_space(bytes[index]) -> index += 1
-            code == 47 && next_code == 47 -> {
+            code == JFMT_LINE_COMMENT_FIRST && next_code == JFMT_LINE_COMMENT_SECOND -> {
                 index += 2
                 loop index < end && (Int{bytes[index]}) != 10 { index += 1 }
             }
-            code == 47 && next_code == 42 -> {
+            code == JFMT_BLOCK_OPEN_FIRST && next_code == JFMT_BLOCK_OPEN_SECOND -> {
                 index += 2
                 ^depth: 1
                 loop index < end && depth > 0 {
                     here: Int{bytes[index]}
                     after: if index + 1 < end { (Int{bytes[index + 1]}) } else { -1 }
                     if {
-                        here == 47 && after == 42 -> {
+                        here == JFMT_BLOCK_OPEN_FIRST && after == JFMT_BLOCK_OPEN_SECOND -> {
                             depth += 1
                             index += 2
                         }
-                        here == 42 && after == 47 -> {
+                        here == JFMT_BLOCK_CLOSE_FIRST && after == JFMT_BLOCK_CLOSE_SECOND -> {
                             depth -= 1
                             index += 2
                         }
@@ -421,7 +436,7 @@ jfmt_fmt_statement_switch_attr: fn(tables: ASTTables, own: ASTTables, f: ^JetFmt
     ^body_is_block: false
     loop token in f.source_toks {
         if token.span.start < marker.span.end || token.span.start >= body_start { skip }
-        if token.kind == TOKEN_LINE_COMMENT || token.kind == TOKEN_BLOCK_COMMENT { skip }
+        if token.kind == TOKEN_LINE_COMMENT || token.kind == TOKEN_BLOCK_COMMENT || token.kind == TOKEN_RBRACKET { skip }
         body_is_block = token.kind == TOKEN_LBRACE
         break
     }
@@ -880,12 +895,13 @@ jfmt_fmt_block_marker: fn(tables: ASTTables, own: ASTTables, f: ^JetFmt, marker:
         ^first: true
         loop argument in marker.args {
             if argument == {
-                .Expr(label, value) -> {
+                .Expr(label, borrowed, value) -> {
                     jfmt_fmt_marker_arg_separator(^f, ^first, multiline)
                     if label == .Val(text) {
                         jfmt_write(^f, text)
                         jfmt_write(^f, ": ")
                     }
+                    if borrowed { jfmt_write(^f, "^") }
                     jfmt_fmt_expr(tables, own, ^f, value, JFMT_PREC_OR_FALLBACK)
                 }
                 .Ident(value) -> {
@@ -975,14 +991,16 @@ jfmt_comptime_else_chain: fn(tables: ASTTables, own: ASTTables, f: JetFmt, body:
 }
 
 jfmt_fmt_stmt: fn(tables: ASTTables, own: ASTTables, f: ^JetFmt, stmt: StmtNode) {
-    is_switched: if ast_over_stmt_kind(tables, own, stmt) == {
-        .Switched -> true
-        .Expr | .Val | .Assign | .Return | .While | .For | .Switch | .Break | .BreakValue | .Continue | .BreakLabel | .BreakLabelValue | .ContinueLabel | .Loop | .CountedLoop | .Unsafe | .Impure | .Reactive | .Shield | .Defer | .Region | .Policy | .TaskGroup | .Layout | .AuthorityScope | .ComptimeIf | .ComptimeSwitch | .ComptimeBlock | .ContextBlock | .Live | .AssumeDet | .Transact | .Emit | .ScopeMember | .DeferClose -> false
-    }
-    if !is_switched {
-        jfmt_fmt_statement_rules(tables, own, ^f, stmt)
-        if jfmt_block_marker(f, tables, own, stmt, f.policy_declarations) == .Val(marker) {
-            jfmt_fmt_block_marker(tables, own, ^f, marker, jfmt_stmt_span(tables, own, stmt).start)
+    if ast_over_stmt_kind(tables, own, stmt) == {
+        .Switched -> {
+            switched_head: ast_over_stmt_switched(tables, own, stmt)
+            jfmt_fmt_rules_before_skip_span(tables, own, ^f, RuleSite.Statement, switched_head.span.start, switched_head.marker.span)
+        }
+        .Expr | .Val | .Assign | .Return | .While | .For | .Switch | .Break | .BreakValue | .Continue | .BreakLabel | .BreakLabelValue | .ContinueLabel | .Loop | .CountedLoop | .Unsafe | .Impure | .Reactive | .Shield | .Defer | .Region | .Policy | .TaskGroup | .Layout | .AuthorityScope | .ComptimeIf | .ComptimeSwitch | .ComptimeBlock | .ContextBlock | .Live | .AssumeDet | .Transact | .Emit | .ScopeMember | .DeferClose -> {
+            jfmt_fmt_statement_rules(tables, own, ^f, stmt)
+            if jfmt_block_marker(f, tables, own, stmt, f.policy_declarations) == .Val(marker) {
+                jfmt_fmt_block_marker(tables, own, ^f, marker, jfmt_stmt_span(tables, own, stmt).start)
+            }
         }
     }
     if ast_over_stmt_kind(tables, own, stmt) == {
@@ -1688,6 +1706,30 @@ jfmt_fmt_dispatch: fn(tables: ASTTables, own: ASTTables, f: ^JetFmt, subject: Ex
     jfmt_fmt_dispatch_table(tables, own, ^f, subject, arms, else_body, false)
 }
 
+// Whether the `{ … }` block from `open` to `close` is a hole-table arm block
+// rather than a classic `if` body (such as `|> if <> < 1 { a } else { <> }`).
+jfmt_brace_body_is_hole_table: fn(f: JetFmt, open: Int, close: Int) -> Bool {
+    ^after: close + 1
+    loop after < f.source_toks.len() && jfmt_is_comment_kind(f.source_toks[after].kind) { after += 1 }
+    if after < f.source_toks.len() && f.source_toks[after].kind == TOKEN_KW_ELSE { return false }
+    ^at: open + 1
+    loop at < close && (jfmt_is_comment_kind(f.source_toks[at].kind) || f.source_toks[at].kind == TOKEN_SEMI) { at += 1 }
+    ^depth: 0
+    loop at < close {
+        kind: f.source_toks[at].kind
+        if depth == 0 {
+            if kind == TOKEN_UNIFIED_ARROW { return true }
+            if kind == TOKEN_SEMI || kind == TOKEN_KW_FN { return false }
+        }
+        if {
+            kind == TOKEN_LPAREN || kind == TOKEN_LBRACKET || kind == TOKEN_LBRACE -> depth += 1
+            (kind == TOKEN_RPAREN || kind == TOKEN_RBRACKET || kind == TOKEN_RBRACE) && depth > 0 -> depth -= 1
+        }
+        at += 1
+    }
+    false
+}
+
 // A hole table (`if n % <> == 0 { 15 -> … }`) keeps its source as written,
 // since its arms hold the header filled with each candidate. The end of the
 // table's closing `}` for the `if` at `start`; -1 when the header has no
@@ -1701,7 +1743,9 @@ jfmt_hole_table_end: fn(f: JetFmt, start: Int) -> Int {
         if groups == 0 {
             if token.kind == TOKEN_LBRACE {
                 if !hole || index >= f.brace_closes.len() || f.brace_closes[index] < 0 { return -1 }
-                return f.source_toks[f.brace_closes[index]].span.end
+                close: f.brace_closes[index]
+                if !jfmt_brace_body_is_hole_table(f, index, close) { return -1 }
+                return f.source_toks[close].span.end
             }
             if token.kind == TOKEN_UNIFIED_ARROW || token.kind == TOKEN_SEMI || token.kind == TOKEN_RBRACE {
                 return -1
@@ -2023,7 +2067,13 @@ jfmt_emit_classic_if_condition_trivia: fn(f: ^JetFmt, condition_start: Int) {
 }
 
 jfmt_fmt_switch_arm: fn(tables: ASTTables, own: ASTTables, f: ^JetFmt, subject: ExprNode, table_op: BinOp, arm: SwitchArm, force_braces: Bool, statement_table: Bool) {
-    if arm.through != None { jfmt_write(^f, "#Through ") }
+    arm_start: jfmt_rule_anchor_after(f, arm.span.start, false)
+    if {
+        jfmt_rules_anchored_at(f, RuleSite.Arm, arm_start) -> {
+            jfmt_fmt_rules_before(tables, own, ^f, RuleSite.Arm, arm_start)
+        }
+        arm.through != None -> jfmt_write(^f, "#Through ")
+    }
     jfmt_fmt_switch_cond(tables, own, ^f, subject, table_op, arm.cond, JFMT_PREC_OR_FALLBACK)
     jfmt_write(^f, " ")
     jfmt_write(^f, "->")

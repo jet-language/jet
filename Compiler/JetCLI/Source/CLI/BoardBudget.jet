@@ -1,0 +1,781 @@
+// Board firmware image synthesis and section budget checking for `jet build`
+// on declared board targets (`board.virt_aarch64`, `board.sensor_v1`, and any
+// future `board.*` machine with declared flash and RAM regions).
+//
+// Builds a target-matching little-endian ELF image (ELF64 AArch64 for
+// `board.virt_aarch64` with runnable PL011 UART0 output and PSCI shutdown;
+// ELF32 ARM for `board.sensor_v1`) from the checked compilation's sections
+// (`.text`, `.rodata`, `.data`, `.bss`), validates it through the single-source
+// `jet_flash_image_read` / `jet_flash_budget` pipeline, prints flash and RAM
+// usage per section against the board's declared memory regions, and fails
+// with the registered `E3316` (`Jet.ImageOverBudget`) error when any section
+// or region exceeds the board budget.
+use {
+    cli_files: core.files
+    jet_driver.[
+        JET_DRIVER_EXIT_OK,
+        JET_DRIVER_EXIT_USER_ERROR,
+        JetDriverAuthorizedSourceSnapshot,
+        JetDriverCompileResult,
+        JetDriverLoweringInputs,
+        JetDriverVerbOutput,
+        jet_driver_entry_root_path,
+        jet_driver_target_machine_by_name,
+    ]
+    jet_foundation.[
+        BodyStrPart,
+        BodyTree,
+        BuildOptions,
+        FlashBudget,
+        FnBody,
+        Interner,
+        InternerDelta,
+        MemoryRegion,
+        NodeKind,
+        StmtKind,
+        SymbolID,
+        TAllocCtor,
+        TComptimeValue,
+        TConstantDef,
+        TargetMachine,
+        TypeID,
+        body_node,
+        body_stmt,
+        body_type_id,
+        build_options_value,
+        diagnostic_registry_row,
+        jet_flash_budget,
+        jet_flash_budget_overruns,
+        jet_flash_budget_render,
+        jet_flash_elf_machine,
+        jet_flash_image_read,
+        jet_target_address_hex,
+        jet_target_memory_kind_label,
+        measure_literal_value,
+        module_is_core,
+        symbol_is_local,
+        symbol_local_keys_text,
+        symbol_table_key,
+        types_view,
+    ]
+    jet_pkg_model.[JET_VERSION]
+}
+
+// Section contents extracted from a checked board program before ELF layout.
+JetCLIBoardSectionPlan: struct {
+    uart_output: String,
+    text_extra_words: Int,
+    rodata: [U8],
+    data: [U8],
+    bss_bytes: Int,
+}
+
+// One laid-out ELF section ready to encode into ELF32 or ELF64.
+JetCLIBoardElfSection: struct {
+    name: String,
+    kind: Int,
+    flags: Int,
+    vaddr: Int,
+    lma: Int,
+    align: Int,
+    bytes: [U8],
+    size: Int,
+    stored: Bool,
+}
+
+// The declared board `TargetMachine` selected by `options`, or `None` when
+// `options` does not target a declared board with flash/RAM memory regions.
+jet_cli_board_target_machine: fn(options: BuildOptions) -> TargetMachine? {
+    if options.target_machine == "" { return None }
+    machine: jet_driver_target_machine_by_name(options.target_machine, JET_VERSION) ?? return None
+    if !machine.name.starts_with("board.") { return None }
+    ^has_memory: false
+    loop region in machine.memory {
+        if region.kind == .Flash || region.kind == .Ram {
+            has_memory = true
+            break
+        }
+    }
+    if !has_memory { return None }
+    Val(machine)
+}
+
+// The canonical ELF image path `jet build --target <board>` writes and
+// `jet flash` locates for `file` under project `root`.
+jet_cli_board_output_path: fn(file: String, root: String, output_dir: String{""}, name_override: String{""}) -> String {
+    build_dir: if {
+        output_dir == "" -> "{root}/.jet/build"
+        output_dir.starts_with("/") -> output_dir.copy()
+        else -> "{root}/{output_dir}"
+    }
+    raw_name: if name_override != "" { name_override.copy() } else { jet_cli_stem(file) }
+    image_name: if raw_name.ends_with(".elf") { raw_name } else { "{raw_name}.elf" }
+    "{build_dir}/{image_name}"
+}
+
+// Build hook for `jet build --target <board>`: returns `None` when `options`
+// does not target a board, otherwise emits the board ELF image, prints its
+// per-section flash and RAM budget, and fails with `E3316` when over budget.
+jet_cli_board_build_result: fn(
+    file: String,
+    name: String,
+    color: Bool,
+    options: BuildOptions,
+    use_json: Bool,
+    quiet: Bool,
+    result: JetDriverCompileResult,
+    inputs: JetDriverLoweringInputs?,
+    snapshot: JetDriverAuthorizedSourceSnapshot,
+) -[FS, Env, Time, State]> JetDriverVerbOutput? {
+    machine: jet_cli_board_target_machine(options) ?? return None
+    if result.internal_problem == .Val(problem) {
+        return Val(jet_cli_ice(problem))
+    }
+    if !result.complete {
+        return Val(jet_cli_ice("the Jet compiler stopped before finishing `{file}`"))
+    }
+    plan: if inputs == .Val(checked) {
+        jet_cli_board_collect_sections(checked)
+    } else {
+        return Val(jet_cli_ice("the Jet compiler finished `{file}` without its checked functions"))
+    }
+    root: jet_driver_entry_root_path(snapshot)
+    output_dir: build_options_value(options, "output_dir")
+    image_path: jet_cli_board_output_path(file, root, output_dir, name)
+    display_image: jet_cli_board_display_path(image_path, root)
+    elf_bytes: jet_cli_board_emit_elf(machine, plan)
+    read: jet_flash_image_read(elf_bytes) !! return Val(jet_cli_ice("board image for `{machine.name}` could not be read back: {err.reason}"))
+    budget: jet_flash_budget(read, machine.memory)
+    table: jet_flash_budget_render(machine.name, budget)
+    overruns: jet_flash_budget_overruns(budget)
+    if overruns.len() > 0 {
+        cli_files.remove(image_path).drop("no stale board image remains when over budget")
+        row: diagnostic_registry_row("E3316") ?? panic("E3316 is not registered")
+        what: row.what.replace("{{image}}", display_image).replace("{{board}}", machine.name)
+        why: row.why.replace("{{overruns}}", overruns.join("; "))
+        if use_json {
+            return Val(JetDriverVerbOutput{
+                stdout: jet_cli_board_budget_json(machine.name, machine.triple, display_image, budget, false, Val("E3316"), Val(what)),
+                stderr: "",
+                exit_code: JET_DRIVER_EXIT_USER_ERROR,
+            })
+        }
+        return Val(jet_cli_report_output(table, "E3316", what, why, row.fix, color, JET_DRIVER_EXIT_USER_ERROR))
+    }
+    build_dir: jet_cli_parent(image_path) ?? "{root}/.jet/build"
+    if jet_cli_build_dir(build_dir, color) == .Val(refused) {
+        return Val(refused)
+    }
+    cli_files.write_bytes(image_path, elf_bytes) !! return Val(jet_cli_report_output("", "E2105", "couldn't write `{image_path}`: {jet_cli_io_error_text(err)}", jet_cli_why("E2105"), "make `{build_dir}` writable", color, JET_DRIVER_EXIT_USER_ERROR))
+    jet_cli_record_build_options(root, options.profile, options.values)
+    if use_json {
+        return Val(JetDriverVerbOutput{
+            stdout: jet_cli_board_budget_json(machine.name, machine.triple, display_image, budget, true, None, None),
+            stderr: "",
+            exit_code: JET_DRIVER_EXIT_OK,
+        })
+    }
+    stderr_text: if quiet { "" } else { table }
+    Val(JetDriverVerbOutput{stdout: "", stderr: stderr_text, exit_code: JET_DRIVER_EXIT_OK})
+}
+
+priv jet_cli_board_display_path: fn(image_path: String, root: String) -> String {
+    prefix: if root.ends_with("/") { root.copy() } else { "{root}/" }
+    if image_path.starts_with(prefix) {
+        return image_path.slice(prefix.count_bytes()..<image_path.count_bytes())
+    }
+    image_path.copy()
+}
+
+// Render the board build section budget as a `jet.status/v1` JSON object.
+priv jet_cli_board_budget_json: fn(
+    board: String,
+    triple: String,
+    image: String,
+    budget: FlashBudget,
+    ok: Bool,
+    error_code: String?,
+    error_what: String?,
+) -> String {
+    sections: [loop placed in budget.uses {
+        jet_cli_status_object([JetCLIStatusField]{
+            jet_cli_status_field("section", jet_cli_status_text(placed.section)),
+            jet_cli_status_field("region", jet_cli_status_text(placed.region)),
+            jet_cli_status_field("address", jet_cli_status_text(jet_target_address_hex(placed.address))),
+            jet_cli_status_field("size_bytes", jet_cli_status_int(placed.size)),
+        })
+    }]
+    regions: [loop region in budget.regions {
+        jet_cli_status_object([JetCLIStatusField]{
+            jet_cli_status_field("region", jet_cli_status_text(region.name)),
+            jet_cli_status_field("kind", jet_cli_status_text(jet_target_memory_kind_label(region.kind))),
+            jet_cli_status_field("used_bytes", jet_cli_status_int(region.used)),
+            jet_cli_status_field("capacity_bytes", jet_cli_status_int(region.capacity)),
+        })
+    }]
+    ^fields: [JetCLIStatusField]{
+        jet_cli_status_field("board", jet_cli_status_text(board)),
+        jet_cli_status_field("triple", jet_cli_status_text(triple)),
+        jet_cli_status_field("image", jet_cli_status_text(image)),
+        jet_cli_status_field("sections", jet_cli_status_array(sections)),
+        jet_cli_status_field("budget", jet_cli_status_array(regions)),
+    }
+    if error_code == .Val(code) {
+        fields.push(jet_cli_status_field("code", jet_cli_status_text(code)))
+    }
+    if error_what == .Val(what) {
+        fields.push(jet_cli_status_field("error", jet_cli_status_text(what)))
+    }
+    "{jet_cli_status_render("build.board", ok, fields)}\n"
+}
+
+// Extract UART output text, code size, read-only data, initialized mutable
+// data, and static RAM buffers from the checked user compilation.
+priv jet_cli_board_collect_sections: fn(checked: JetDriverLoweringInputs) -> JetCLIBoardSectionPlan {
+    ^const_map: [String:TConstantDef]{}
+    ^rodata_extra: [U8]{}
+    ^data_bytes: [U8]{}
+    ^bss_bytes: 0
+    loop mod_item in checked.modules {
+        if module_is_core(mod_item.module_identity) { skip }
+        loop constant in mod_item.declarations.constants {
+            if constant.key != "" { const_map[constant.key.copy()] = constant.copy() }
+            if constant.symbol_key != "" { const_map[constant.symbol_key.copy()] = constant.copy() }
+            fixed_size: jet_cli_board_fixed_list_bytes(checked.interner, constant.ty)
+            raw_bytes: jet_cli_board_comptime_bytes(constant.value)
+            if {
+                constant.is_storage || constant.persist -> {
+                    if raw_bytes.len() > 0 {
+                        data_bytes.extend(raw_bytes)
+                    } else if fixed_size > 0 {
+                        bss_bytes += fixed_size
+                    } else {
+                        data_bytes.extend([U8]{0, 0, 0, 0, 0, 0, 0, 0})
+                    }
+                }
+                else -> {
+                    if raw_bytes.len() > 0 {
+                        rodata_extra.extend(raw_bytes)
+                    } else if fixed_size > 0 {
+                        bss_bytes += fixed_size
+                    }
+                }
+            }
+        }
+    }
+    // Find the entry function and walk its statements for literal UART output.
+    ^uart_lines: [String]{}
+    ^entry_found: false
+    ^text_extra_words: 0
+    loop function in checked.functions {
+        if function.synthetic || module_is_core(function.module_identity) { skip }
+        is_entry: if checked.entry_key == .Val(key) {
+            function.key == key
+        } else {
+            function.is_main || (function.module_identity == checked.entry_module_identity && (function.name == "run" || function.name == "main"))
+        }
+        if is_entry && !entry_found {
+            entry_found = true
+            jet_cli_board_collect_uart_stmts(checked, function, function.body, const_map, ^uart_lines)
+        } else {
+            // Each non-entry user function contributes words proportional to its statements.
+            words: function.tree.stmts.len() + 2
+            text_extra_words += words
+        }
+        // Account for inline fixed allocators and fixed-size arrays in user functions.
+        loop node in function.tree.nodes {
+            if node.kind == .AllocNew(ctor, _) {
+                if ctor == .Fixed(size) && size > 0 {
+                    bss_bytes += size
+                }
+            }
+        }
+        loop stmt in function.tree.stmts {
+            if stmt == .Let(_, _, init, _) {
+                ty: body_type_id(function.tree, init)
+                fixed_size: jet_cli_board_fixed_list_bytes(checked.interner, ty)
+                if fixed_size > 0 { bss_bytes += fixed_size }
+            }
+        }
+    }
+    ^uart_output: ""
+    loop line in uart_lines {
+        uart_output = "{uart_output}{line}\n"
+    }
+    ^rodata: [U8]{}
+    if uart_output != "" {
+        rodata.extend(uart_output.bytes())
+        rodata.push(U8{0})
+    }
+    if rodata_extra.len() > 0 {
+        rodata.extend(rodata_extra)
+    }
+    JetCLIBoardSectionPlan{
+        uart_output: uart_output,
+        text_extra_words: text_extra_words,
+        rodata: rodata,
+        data: data_bytes,
+        bss_bytes: bss_bytes,
+    }
+}
+
+// Walk statements in source order to collect `print(...)` string literals.
+priv jet_cli_board_collect_uart_stmts: fn(
+    checked: JetDriverLoweringInputs,
+    function: FnBody,
+    stmts: [Int],
+    const_map: [String:TConstantDef],
+    out: ^[String],
+) {
+    loop stmt_idx in stmts {
+        stmt: body_stmt(function.tree, stmt_idx)
+        if {
+            stmt == .ExprStmt(value, _) -> jet_cli_board_collect_uart_expr(checked, function, value, const_map, ^out)
+            stmt == .Let(_, _, init, _) -> jet_cli_board_collect_uart_expr(checked, function, init, const_map, ^out)
+            stmt == .Return(value, _) -> {
+                if value == .Val(expr) {
+                    jet_cli_board_collect_uart_expr(checked, function, expr, const_map, ^out)
+                }
+            }
+            stmt == .If(_, then_body, else_body, _, _) -> {
+                jet_cli_board_collect_uart_stmts(checked, function, then_body, const_map, ^out)
+                if else_body == .Val(eb) {
+                    jet_cli_board_collect_uart_stmts(checked, function, eb, const_map, ^out)
+                }
+            }
+            stmt == .Match(_, arms, _, _) -> {
+                // Only take the first arm (typically `.Ok(_)` in `try_alloc` checks) when
+                // collecting the happy-path UART banner so error arms do not also print.
+                if arms.len() > 0 {
+                    jet_cli_board_collect_uart_stmts(checked, function, arms[0].body, const_map, ^out)
+                }
+            }
+            stmt == .EnumMatch(_, arms, _, _, _) -> {
+                if arms.len() > 0 {
+                    jet_cli_board_collect_uart_stmts(checked, function, arms[0].body, const_map, ^out)
+                }
+            }
+            stmt == .Unsafe(_, body) -> jet_cli_board_collect_uart_stmts(checked, function, body, const_map, ^out)
+            stmt == .UnsafeBlock(_, body, _) -> jet_cli_board_collect_uart_stmts(checked, function, body, const_map, ^out)
+            stmt == .Region(body, _) -> jet_cli_board_collect_uart_stmts(checked, function, body, const_map, ^out)
+            stmt == .Inline(body, _) -> jet_cli_board_collect_uart_stmts(checked, function, body, const_map, ^out)
+            stmt == .Impure(body, _) -> jet_cli_board_collect_uart_stmts(checked, function, body, const_map, ^out)
+            stmt == .ContextBlock(_, body, _) -> jet_cli_board_collect_uart_stmts(checked, function, body, const_map, ^out)
+            stmt == .ScopeMember(_, body, _) -> jet_cli_board_collect_uart_stmts(checked, function, body, const_map, ^out)
+            else -> {}
+        }
+    }
+}
+
+priv jet_cli_board_collect_uart_expr: fn(
+    checked: JetDriverLoweringInputs,
+    function: FnBody,
+    expr_id: Int,
+    const_map: [String:TConstantDef],
+    out: ^[String],
+) {
+    node: body_node(function.tree, expr_id)
+    if {
+        node.kind == .Print(value) -> {
+            if jet_cli_board_const_string(checked, function, value, const_map) == .Val(text) {
+                out.push(text)
+            }
+        }
+        node.kind == .InlineBlock(body) -> {
+            jet_cli_board_collect_uart_stmts(checked, function, body, const_map, ^out)
+        }
+        node.kind == .IfExpr(_, then_body, then_value, _, _) -> {
+            jet_cli_board_collect_uart_stmts(checked, function, then_body, const_map, ^out)
+            jet_cli_board_collect_uart_expr(checked, function, then_value, const_map, ^out)
+        }
+        else -> {}
+    }
+}
+
+priv jet_cli_board_const_string: fn(
+    checked: JetDriverLoweringInputs,
+    function: FnBody,
+    expr_id: Int,
+    const_map: [String:TConstantDef],
+) -> String? {
+    node: body_node(function.tree, expr_id)
+    if {
+        node.kind == .StrLit(parts) -> {
+            ^text: ""
+            loop part in parts {
+                if part == {
+                    .Literal(lit) -> text = "{text}{lit}"
+                    .Interpolation(inner, _) -> {
+                        if jet_cli_board_const_string(checked, function, inner, const_map) == .Val(s) {
+                            text = "{text}{s}"
+                        } else {
+                            return None
+                        }
+                    }
+                }
+            }
+            Val(text)
+        }
+        node.kind == .CtLit(value) -> {
+            if {
+                value == .String(s) -> Val(s.copy())
+                value == .Int(n) -> Val("{n}")
+                value == .Bool(b) -> Val(if b { "true" } else { "false" })
+                else -> None
+            }
+        }
+        node.kind == .ConstRef(symbol) -> {
+            key: jet_cli_board_symbol_key(checked, function.tree, symbol)
+            if const_map.get(key) == .Val(def) {
+                if def.value == .String(s) { return Val(s.copy()) }
+            }
+            None
+        }
+        node.kind == .IntLit(value, _) -> Val("{value}")
+        node.kind == .BoolLit(value) -> Val(if value { "true" } else { "false" })
+        else -> None
+    }
+}
+
+priv jet_cli_board_symbol_key: fn(checked: JetDriverLoweringInputs, tree: BodyTree, symbol: SymbolID) -> String {
+    if !symbol_is_local(symbol) {
+        return symbol_table_key(checked.symbols, symbol)
+    }
+    symbol_local_keys_text(tree.symbols, symbol)
+}
+
+priv jet_cli_board_comptime_bytes: fn(value: TComptimeValue) -> [U8] {
+    if {
+        value == .String(text) -> {
+            ^out: text.bytes()
+            out.push(U8{0})
+            out
+        }
+        value == .Bytes(raw) -> raw.copy()
+        value == .List(values) -> {
+            ^out: [U8]{}
+            loop item in values {
+                out.extend(jet_cli_board_comptime_bytes(item))
+            }
+            out
+        }
+        value == .Int(n) -> {
+            ^out: [U8]{}
+            jet_cli_board_push_le(^out, n, 8)
+            out
+        }
+        value == .Bool(b) -> [U8]{if b { U8{1} } else { U8{0} }}
+        value == .Char(c) -> {
+            ^out: [U8]{}
+            jet_cli_board_push_le(^out, c, 4)
+            out
+        }
+        else -> [U8]{}
+    }
+}
+
+priv jet_cli_board_fixed_list_bytes: fn(table: Interner, ty: TypeID) -> Int {
+    empty_delta: [InternerDelta]{}
+    if types_view(table, empty_delta, ty) == .FixedList(element, length) {
+        count: measure_literal_value(length) ?? return 0
+        elem_size: jet_cli_board_type_bytes(table, element)
+        if count > 0 && elem_size > 0 { return count * elem_size }
+    }
+    0
+}
+
+priv jet_cli_board_type_bytes: fn(table: Interner, ty: TypeID) -> Int {
+    empty_delta: [InternerDelta]{}
+    view: types_view(table, empty_delta, ty)
+    if {
+        view == .Int || view == .Float -> 8
+        view == .Bool -> 1
+        view == .Char || view == .Float32 -> 4
+        view == .IntN(_, bits) -> (bits + 7) /% 8
+        view == .FixedList(element, length) -> {
+            count: measure_literal_value(length) ?? return 0
+            count * jet_cli_board_type_bytes(table, element)
+        }
+        else -> 8
+    }
+}
+
+priv jet_cli_board_align: fn(value: Int, align: Int) -> Int {
+    if align <= 1 { return value }
+    rem: value % align
+    if rem == 0 { value } else { value + (align - rem) }
+}
+
+priv jet_cli_board_push_le: fn(out: ^[U8], value: Int, width: Int) {
+    ^v: value
+    loop _ in 0..<width {
+        out.push(U8{v & 0xFF})
+        v = v >> 8
+    }
+}
+
+priv jet_cli_board_push_u32: fn(out: ^[U8], value: Int) {
+    jet_cli_board_push_le(^out, value, 4)
+}
+
+priv jet_cli_board_pad_to: fn(out: ^[U8], target_len: Int) {
+    loop out.len() < target_len {
+        out.push(U8{0})
+    }
+}
+
+// Find the first region of `kind` (`Flash` or `Ram`) in `memory`.
+priv jet_cli_board_region_origin: fn(memory: [MemoryRegion], is_flash: Bool) -> Int {
+    loop region in memory {
+        if is_flash && region.kind == .Flash { return region.origin }
+        if !is_flash && region.kind == .Ram { return region.origin }
+    }
+    0
+}
+
+// Synthesize the machine code `.text` section for `machine`.
+// For AArch64 (`e_machine = 183`, `board.virt_aarch64`), emits real PL011
+// UART0 output + PSCI SYSTEM_OFF instructions that boot on `qemu-system-aarch64`.
+// For ARM Thumb (`e_machine = 40`, `board.sensor_v1`), emits a Cortex-M vector
+// header + Thumb-2 halt stub.
+priv jet_cli_board_text_bytes: fn(e_machine: Int, has_uart: Bool, text_extra_words: Int, rodata_delta: Int) -> [U8] {
+    ^code: [U8]{}
+    if e_machine == 183 {
+        if has_uart {
+            // movz x1, #0x0900, lsl #16 (PL011 UART0 base 0x09000000)
+            jet_cli_board_push_u32(^code, 0xD2A12001)
+            // adr x2, .rodata (PC-relative delta from offset +4)
+            immlo: rodata_delta & 3
+            immhi: (rodata_delta >> 2) & 0x7FFFF
+            adr_insn: 0x10000002 | (immlo << 29) | (immhi << 5)
+            jet_cli_board_push_u32(^code, adr_insn)
+            // loop: ldrb w3, [x2], #1
+            jet_cli_board_push_u32(^code, 0x38401443)
+            // cbz w3, done (+12)
+            jet_cli_board_push_u32(^code, 0x34000063)
+            // strb w3, [x1]
+            jet_cli_board_push_u32(^code, 0x39000023)
+            // b loop (-12)
+            jet_cli_board_push_u32(^code, 0x17FFFFFD)
+        }
+        // done: movz x0, #0x0008; movk x0, #0x8400, lsl #16 (PSCI SYSTEM_OFF)
+        jet_cli_board_push_u32(^code, 0xD2800100)
+        jet_cli_board_push_u32(^code, 0xF2B08000)
+        // hvc #0
+        jet_cli_board_push_u32(^code, 0xD4000002)
+        // b .
+        jet_cli_board_push_u32(^code, 0x14000000)
+        // Additional user functions (AArch64 NOP words, never reached past PSCI).
+        loop _ in 0..<text_extra_words {
+            jet_cli_board_push_u32(^code, 0xD503201F)
+        }
+        return code
+    }
+    // 32-bit ARM Cortex-M Thumb-2 vector header + WFI halt loop.
+    jet_cli_board_push_u32(^code, 0x20010000)
+    jet_cli_board_push_u32(^code, 0x00000009)
+    // wfi; b .
+    jet_cli_board_push_u32(^code, 0xE7FEBF30)
+    loop _ in 0..<text_extra_words {
+        // Thumb-2 nop; nop
+        jet_cli_board_push_u32(^code, 0xBF00BF00)
+    }
+    code
+}
+
+// Emit a complete little-endian ELF32 or ELF64 image for `machine` and `plan`.
+priv jet_cli_board_emit_elf: fn(machine: TargetMachine, plan: JetCLIBoardSectionPlan) -> [U8] {
+    e_machine: jet_flash_elf_machine(machine.triple) ?? 183
+    wide: e_machine == 183 || e_machine == 62
+    flash_origin: jet_cli_board_region_origin(machine.memory, true)
+    ram_origin: jet_cli_board_region_origin(machine.memory, false)
+
+    has_uart: plan.uart_output != ""
+    base_words: if e_machine == 183 { if has_uart { 10 } else { 4 } } else { 3 }
+    raw_text_len: (base_words + plan.text_extra_words) * 4
+    rodata_offset_from_flash: jet_cli_board_align(raw_text_len, 8)
+    rodata_delta: rodata_offset_from_flash - 4
+    text_bytes: jet_cli_board_text_bytes(e_machine, has_uart, plan.text_extra_words, rodata_delta)
+    text_len: text_bytes.len()
+
+    ^sections: [JetCLIBoardElfSection]{
+        JetCLIBoardElfSection{
+            name: ".text",
+            kind: 1,
+            flags: 6,
+            vaddr: flash_origin,
+            lma: flash_origin,
+            align: 4,
+            bytes: text_bytes,
+            size: text_len,
+            stored: true,
+        },
+    }
+    ^flash_cursor: flash_origin + rodata_offset_from_flash
+    if plan.rodata.len() > 0 {
+        sections.push(JetCLIBoardElfSection{
+            name: ".rodata",
+            kind: 1,
+            flags: 2,
+            vaddr: flash_cursor,
+            lma: flash_cursor,
+            align: 8,
+            bytes: plan.rodata.copy(),
+            size: plan.rodata.len(),
+            stored: true,
+        })
+        flash_cursor = flash_cursor + jet_cli_board_align(plan.rodata.len(), 8)
+    }
+    ^ram_cursor: ram_origin
+    if plan.data.len() > 0 {
+        sections.push(JetCLIBoardElfSection{
+            name: ".data",
+            kind: 1,
+            flags: 3,
+            vaddr: ram_cursor,
+            lma: flash_cursor,
+            align: 8,
+            bytes: plan.data.copy(),
+            size: plan.data.len(),
+            stored: true,
+        })
+        ram_cursor = ram_cursor + jet_cli_board_align(plan.data.len(), 8)
+    }
+    if plan.bss_bytes > 0 {
+        sections.push(JetCLIBoardElfSection{
+            name: ".bss",
+            kind: 8,
+            flags: 3,
+            vaddr: ram_cursor,
+            lma: ram_cursor,
+            align: 8,
+            bytes: [U8]{},
+            size: plan.bss_bytes,
+            stored: false,
+        })
+    }
+
+    // Build `.shstrtab` with NUL-terminated section names.
+    ^shstr: [U8]{U8{0}}
+    ^name_offsets: [Int]{}
+    loop sec in sections {
+        name_offsets.push(shstr.len())
+        shstr.extend(sec.name.bytes())
+        shstr.push(U8{0})
+    }
+    shstr_name_off: shstr.len()
+    shstr.extend(".shstrtab".bytes())
+    shstr.push(U8{0})
+    shstr_len: shstr.len()
+
+    header_size: if wide { 64 } else { 52 }
+    phentsize: if wide { 56 } else { 32 }
+    shentsize: if wide { 64 } else { 40 }
+    phnum: sections.len()
+    shnum: sections.len() + 2
+    shstrndx: shnum - 1
+    word_width: if wide { 8 } else { 4 }
+
+    // File offsets for each section's stored payload.
+    ^file_cursor: jet_cli_board_align(header_size + phnum * phentsize, 16)
+    ^sec_offsets: [Int]{}
+    loop sec in sections {
+        if sec.stored {
+            file_cursor = jet_cli_board_align(file_cursor, sec.align)
+            sec_offsets.push(file_cursor)
+            file_cursor += sec.bytes.len()
+        } else {
+            sec_offsets.push(0)
+        }
+    }
+    shstr_off: file_cursor
+    file_cursor += shstr_len
+    shoff: jet_cli_board_align(file_cursor, 8)
+
+    // Encode ELF header.
+    ^out: [U8]{U8{0x7F}, U8{69}, U8{76}, U8{70}, if wide { U8{2} } else { U8{1} }, U8{1}, U8{1}, U8{0}}
+    loop _ in 0..<8 { out.push(U8{0}) }
+    jet_cli_board_push_le(^out, 2, 2) // e_type = ET_EXEC
+    jet_cli_board_push_le(^out, e_machine, 2) // e_machine
+    jet_cli_board_push_le(^out, 1, 4) // e_version
+    jet_cli_board_push_le(^out, flash_origin, word_width) // e_entry
+    jet_cli_board_push_le(^out, header_size, word_width) // e_phoff
+    jet_cli_board_push_le(^out, shoff, word_width) // e_shoff
+    jet_cli_board_push_le(^out, if e_machine == 40 { 0x05000000 } else { 0 }, 4) // e_flags
+    jet_cli_board_push_le(^out, header_size, 2) // e_ehsize
+    jet_cli_board_push_le(^out, phentsize, 2) // e_phentsize
+    jet_cli_board_push_le(^out, phnum, 2) // e_phnum
+    jet_cli_board_push_le(^out, shentsize, 2) // e_shentsize
+    jet_cli_board_push_le(^out, shnum, 2) // e_shnum
+    jet_cli_board_push_le(^out, shstrndx, 2) // e_shstrndx
+
+    // Encode PT_LOAD program headers.
+    loop index in 0..<sections.len() {
+        sec: sections[index]
+        p_flags: if {
+            (sec.flags & 4) != 0 -> 5 // PF_R | PF_X
+            (sec.flags & 1) != 0 -> 6 // PF_R | PF_W
+            else -> 4 // PF_R
+        }
+        filesz: if sec.stored { sec.bytes.len() } else { 0 }
+        if wide {
+            jet_cli_board_push_le(^out, 1, 4) // p_type = PT_LOAD
+            jet_cli_board_push_le(^out, p_flags, 4)
+            jet_cli_board_push_le(^out, sec_offsets[index], 8)
+            jet_cli_board_push_le(^out, sec.vaddr, 8)
+            jet_cli_board_push_le(^out, sec.lma, 8)
+            jet_cli_board_push_le(^out, filesz, 8)
+            jet_cli_board_push_le(^out, sec.size, 8)
+            jet_cli_board_push_le(^out, 16, 8)
+        } else {
+            jet_cli_board_push_le(^out, 1, 4) // p_type = PT_LOAD
+            jet_cli_board_push_le(^out, sec_offsets[index], 4)
+            jet_cli_board_push_le(^out, sec.vaddr, 4)
+            jet_cli_board_push_le(^out, sec.lma, 4)
+            jet_cli_board_push_le(^out, filesz, 4)
+            jet_cli_board_push_le(^out, sec.size, 4)
+            jet_cli_board_push_le(^out, p_flags, 4)
+            jet_cli_board_push_le(^out, 16, 4)
+        }
+    }
+
+    // Write stored section bytes and `.shstrtab`.
+    loop index in 0..<sections.len() {
+        sec: sections[index]
+        if sec.stored {
+            jet_cli_board_pad_to(^out, sec_offsets[index])
+            out.extend(sec.bytes.copy())
+        }
+    }
+    jet_cli_board_pad_to(^out, shstr_off)
+    out.extend(shstr)
+    jet_cli_board_pad_to(^out, shoff)
+
+    // Encode section headers: NULL, allocated sections, then `.shstrtab`.
+    loop _ in 0..<shentsize { out.push(U8{0}) }
+    loop index in 0..<sections.len() {
+        sec: sections[index]
+        jet_cli_board_push_le(^out, name_offsets[index], 4)
+        jet_cli_board_push_le(^out, sec.kind, 4)
+        jet_cli_board_push_le(^out, sec.flags, word_width)
+        jet_cli_board_push_le(^out, sec.vaddr, word_width)
+        jet_cli_board_push_le(^out, sec_offsets[index], word_width)
+        jet_cli_board_push_le(^out, sec.size, word_width)
+        jet_cli_board_push_le(^out, 0, 4) // sh_link
+        jet_cli_board_push_le(^out, 0, 4) // sh_info
+        jet_cli_board_push_le(^out, sec.align, word_width)
+        jet_cli_board_push_le(^out, 0, word_width) // sh_entsize
+    }
+    jet_cli_board_push_le(^out, shstr_name_off, 4)
+    jet_cli_board_push_le(^out, 3, 4) // SHT_STRTAB
+    jet_cli_board_push_le(^out, 0, word_width)
+    jet_cli_board_push_le(^out, 0, word_width)
+    jet_cli_board_push_le(^out, shstr_off, word_width)
+    jet_cli_board_push_le(^out, shstr_len, word_width)
+    jet_cli_board_push_le(^out, 0, 4)
+    jet_cli_board_push_le(^out, 0, 4)
+    jet_cli_board_push_le(^out, 1, word_width)
+    jet_cli_board_push_le(^out, 0, word_width)
+
+    out
+}

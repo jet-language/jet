@@ -24,6 +24,7 @@ use {
         NameTable,
         SourceFile,
         module_index,
+        module_is_core,
         module_table,
         module_text,
         name_column,
@@ -45,14 +46,13 @@ use {
         SemaFunctionMemoryPlan,
         SemaRegistrationGraph,
         SemaRegistrationModuleInput,
-        SemaRootLoopValue,
         SemaRegistrationPackagePolicy,
         sema_collect_comptime_declarations,
         sema_comptime_graph_with_values,
         sema_finalize_graph,
         sema_graph_trail_init,
         sema_graph_trail_undo,
-        sema_registration_prepare_graph,
+        sema_registration_prepare_graph_with_hooks,
         sema_trait_laws_add,
         SemaGraphModuleResult,
         SemaOutputIntent,
@@ -340,13 +340,23 @@ jet_driver_compiler_check: fn(input: JetDriverCompilerCheckInput) -> JetDriverCo
     // A script's functions take the script variables they name, as a build's
     // do, so the query's facts show the same parameters.
     jet_driver_script_helpers(input.request, ^load, providers, target)
-    // Each `States{…}` member is read by Core's `States`, as a compile reads
-    // it (StatesRound.jet), so the query's owners carry their state lists.
+    // Registration expands each `ExpandItems` binding (`Name: Head{...}`) and
+    // each `States{…}` member as a compile reads them (Pipeline.jet / StatesRound.jet).
     // The entry module's members are the document's.
-    ^states_cache: SemaCoreBodiesCache{}
-    states_rows: jet_driver_states_round_over(input.request, ^states_cache, load, [SemaRootLoopValue]{}, false, input.parsed.parsed.program.items, true)!
+    ^core_cache: SemaCoreBodiesCache{}
+    ^expanded_items: jet_driver_comptime_expansions(input.request, ^core_cache, load, false)!
+    loop row in jet_driver_states_round_over(input.request, ^core_cache, load, expanded_items, false, input.parsed.parsed.program.items, true)! {
+        expanded_items.push(row)
+    }
     registration_inputs_option: jet_driver_registration_module_inputs(^load.modules, load.source_units, load.source_files, load.packages, providers, ^load.diagnostics, input.request.core_sources, false)
     ^registration_inputs: registration_inputs_option ?? return jet_driver_compiler_check_failure(load, JetDriverStage.Load, None)
+    if !input.request.every_core_body && input.request.core_tests == "" {
+        loop index in 0..<registration_inputs.len() {
+            if module_is_core(registration_inputs[index].module_identity) {
+                registration_inputs[index].check_casing = false
+            }
+        }
+    }
     canonical_identity: canonical.module_identity
     registration_inputs.push(canonical)
     loop index in 0..<registration_inputs.len() {
@@ -363,9 +373,9 @@ jet_driver_compiler_check: fn(input: JetDriverCompilerCheckInput) -> JetDriverCo
             jet_driver_script_carry_parameters(load, ^registration_inputs[index].program)
         }
     }
-    // Each member's value joins its module's input, as the compile's
+    // Each expansion/member value joins its module's input, as the compile's
     // expansion values do (Pipeline.jet), for registration to lower.
-    loop row in states_rows.move() {
+    loop row in expanded_items.move() {
         loop index in 0..<registration_inputs.len() {
             if module_text(load.module_table, registration_inputs[index].module_identity) == row.module_identity {
                 registration_inputs[index].expand_binding_names.push("{row.name}")
@@ -383,7 +393,7 @@ jet_driver_compiler_check: fn(input: JetDriverCompilerCheckInput) -> JetDriverCo
     loaded_module_table: load.module_table.move()
     load.module_table = module_table()
     ^td: [InternerDelta]{}
-    ^registration: sema_registration_prepare_graph(
+    ^registration: sema_registration_prepare_graph_with_hooks(
         registration_inputs,
         load.imports,
         load.package_identity,
@@ -395,9 +405,15 @@ jet_driver_compiler_check: fn(input: JetDriverCompilerCheckInput) -> JetDriverCo
         jet_driver_build_facts(load, input.request, target),
         false,
         input.request.compiler_threads,
+        derive_hooks: input.request.host_hooks,
+        core_cache: ^core_cache,
+        attach_derives: !input.request.core_seal,
+        capture_derives: false,
+        core_marker_laws: false,
         compilation_names: ^^loaded_names,
     )!
     if input.retain_projection { registration.retain_programs = true }
+    if input.request.doc_core_on_demand { registration.retained_core_demand = true }
     registration.plugin_facts = plugin_facts
     registration.entry_run_module = load.entry_run_module.copy()
     if input.request.mode == JetDriverCompileMode.Test {
@@ -421,7 +437,6 @@ jet_driver_compiler_check: fn(input: JetDriverCompilerCheckInput) -> JetDriverCo
     // A registration error or an incomplete module stops the check here; any
     // other declaration error goes on, and the bodies are checked too (Pipeline.jet).
     registration_errors: jet_driver_has_errors(registration.diagnostics)
-    ^core_cache: SemaCoreBodiesCache{}
     ^stage: sema_collect_comptime_declarations(^td, registration, jet_driver_compiler_check_package_policies(load), input.request.compiler_threads, input.request.trace_sink)!
     declared_registration: stage.graph.move()
     stage.graph = None

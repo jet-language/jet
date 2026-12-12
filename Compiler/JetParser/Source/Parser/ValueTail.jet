@@ -21,8 +21,23 @@ use jet_foundation.[
     ast_stmt_unsafe,
     ast_expr_source_span,
     ast_expr_source_start,
+    BLOCK_COMMENT_CLOSE,
+    BLOCK_COMMENT_OPEN,
+    COMMENT_PREFIX,
     ast_view_owned,
 ]
+
+PARSER_TAIL_LINE_COMMENT_FIRST: #run { COMMENT_PREFIX.bytes()[0] }
+
+PARSER_TAIL_LINE_COMMENT_SECOND: #run { COMMENT_PREFIX.bytes()[1] }
+
+PARSER_TAIL_BLOCK_OPEN_FIRST: #run { BLOCK_COMMENT_OPEN.bytes()[0] }
+
+PARSER_TAIL_BLOCK_OPEN_SECOND: #run { BLOCK_COMMENT_OPEN.bytes()[1] }
+
+PARSER_TAIL_BLOCK_CLOSE_FIRST: #run { BLOCK_COMMENT_CLOSE.bytes()[0] }
+
+PARSER_TAIL_BLOCK_CLOSE_SECOND: #run { BLOCK_COMMENT_CLOSE.bytes()[1] }
 
 // One arm's `return value`: where `return` starts.
 ParserArmReturn: struct {
@@ -279,8 +294,8 @@ parser_table_close: fn(raw: [U8], start: Int) -[]> Int? {
         byte: raw[at]
         next_byte: if at + 1 < raw.len() { raw[at + 1] } else { (U8{0}) }
         if {
-            byte == (U8{47}) && next_byte == (U8{47}) -> at = parser_line_comment_end(raw, at + 2)
-            byte == (U8{47}) && next_byte == (U8{42}) -> at = parser_block_comment_end(raw, at + 2)
+            byte == PARSER_TAIL_LINE_COMMENT_FIRST && next_byte == PARSER_TAIL_LINE_COMMENT_SECOND -> at = parser_line_comment_end(raw, at + 2)
+            byte == PARSER_TAIL_BLOCK_OPEN_FIRST && next_byte == PARSER_TAIL_BLOCK_OPEN_SECOND -> at = parser_block_comment_end(raw, at + 2)
             byte == (U8{34}) -> at = parser_string_end(raw, at)
             byte == (U8{39}) -> at = parser_char_end(raw, at + 1)
             byte == (U8{123}) -> {
@@ -306,8 +321,8 @@ parser_authored_semicolon: fn(raw: [U8], from: Int) -[]> Int? {
         next_byte: if at + 1 < raw.len() { raw[at + 1] } else { (U8{0}) }
         if {
             parser_tail_space(byte) -> at += 1
-            byte == (U8{47}) && next_byte == (U8{47}) -> at = parser_line_comment_end(raw, at + 2)
-            byte == (U8{47}) && next_byte == (U8{42}) -> at = parser_block_comment_end(raw, at + 2)
+            byte == PARSER_TAIL_LINE_COMMENT_FIRST && next_byte == PARSER_TAIL_LINE_COMMENT_SECOND -> at = parser_line_comment_end(raw, at + 2)
+            byte == PARSER_TAIL_BLOCK_OPEN_FIRST && next_byte == PARSER_TAIL_BLOCK_OPEN_SECOND -> at = parser_block_comment_end(raw, at + 2)
             byte == (U8{59}) -> return Val(at)
             else -> return None
         }
@@ -325,7 +340,7 @@ parser_line_comment_end: fn(raw: [U8], at: Int) -[]> Int {
 // The offset just past the `*/` that ends a `/*` comment whose text starts at `at`.
 parser_block_comment_end: fn(raw: [U8], at: Int) -[]> Int {
     ^end: at
-    loop end + 1 < raw.len() && !(raw[end] == (U8{42}) && raw[end + 1] == (U8{47})) { end += 1 }
+    loop end + 1 < raw.len() && !(raw[end] == PARSER_TAIL_BLOCK_CLOSE_FIRST && raw[end + 1] == PARSER_TAIL_BLOCK_CLOSE_SECOND) { end += 1 }
     if end + 2 < raw.len() { end + 2 } else { raw.len() }
 }
 
