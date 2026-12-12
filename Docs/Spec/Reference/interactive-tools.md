@@ -142,7 +142,7 @@ jet inspect expand --lens source --marker <name> <file.jet>
 jet inspect expand --lens inline --json <file.jet>
 ```
 
-`--facts` is the same flag as `--lens`. The registered lenses are `source`,
+The registered lenses are `source`,
 `inline`, `memory`, `web`, `effects`, `layout`, `origin`, `reflect`, `derive`,
 `templates`, `callable-signature`, and `all`.
 

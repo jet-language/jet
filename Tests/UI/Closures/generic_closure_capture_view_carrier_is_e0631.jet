@@ -1,0 +1,133 @@
+// Generic functions that capture a type parameter (or compound type containing
+// a type parameter) inside an escaping lambda must reject instantiations with
+// a direct or transitive view-holding concrete type (E0631), while allowing
+// owned concrete types, non-escaping closures, and closures capturing only
+// function pointers over the type parameter.
+Show: trait {
+    show: fn(self) -> String
+}
+
+ViewBox: struct {
+    v: View<String>,
+
+    impl Show {
+        show: fn(self) -> String { self.v[0].copy() }
+    }
+}
+
+NestedViewBox: struct {
+    inner: ViewBox,
+
+    impl Show {
+        show: fn(self) -> String { self.inner.show() }
+    }
+}
+
+OwnedBox: struct {
+    text: String,
+
+    impl Show {
+        show: fn(self) -> String { self.text.copy() }
+    }
+}
+
+Box: struct<T: Show> {
+    item: T,
+
+    impl Show {
+        show: fn(self) -> String { self.item.show() }
+    }
+
+    to_reader: fn(^^self) -> fn() -> String {
+        fn() -> String { self.show() }
+    }
+}
+
+make_reader: fn<T: Show>(x: ^^T) -> fn() -> String {
+    fn() -> String { x.show() }
+}
+
+thunk: fn<T>(x: ^^T, read: fn(T) -> String) -> fn() -> String {
+    fn() -> String { read(x) }
+}
+
+forward_reader: fn<U: Show>(u: ^^U) -> fn() -> String {
+    make_reader(u)
+}
+
+make_box_reader: fn<T: Show>(b: ^^Box<T>) -> fn() -> String {
+    fn() -> String { b.show() }
+}
+
+wrap_fn: fn<T>(f: fn(T) -> String) -> fn(T) -> String {
+    fn(v: T) -> String { f(v) }
+}
+
+call_local_map: fn<T: Show>(xs: [T]) -> [String] {
+    xs.map(fn(item: T) -> String { item.show() })
+}
+
+escape_trait_bounded: fn() -> fn() -> String {
+    items: [String]{"hello"}
+    boxed: ViewBox{v: items[0..1]}
+    make_reader(boxed)
+}
+
+escape_unbounded_thunk: fn() -> fn() -> String {
+    items: [String]{"hello"}
+    boxed: ViewBox{v: items[0..1]}
+    thunk(boxed, fn(b: ViewBox) -> String { b.v[0].copy() })
+}
+
+escape_direct_view_thunk: fn() -> fn() -> String {
+    items: [String]{"hello"}
+    thunk<View<String>>(items[0..1], fn(v: View<String>) -> String { v[0].copy() })
+}
+
+escape_nested_view: fn() -> fn() -> String {
+    items: [String]{"hello"}
+    nested: NestedViewBox{inner: ViewBox{v: items[0..1]}}
+    make_reader(nested)
+}
+
+escape_forwarded: fn() -> fn() -> String {
+    items: [String]{"hello"}
+    boxed: ViewBox{v: items[0..1]}
+    forward_reader(boxed)
+}
+
+escape_compound: fn() -> fn() -> String {
+    items: [String]{"hello"}
+    boxed: Box<ViewBox>{item: ViewBox{v: items[0..1]}}
+    make_box_reader(boxed)
+}
+
+escape_owner_method: fn() -> fn() -> String {
+    items: [String]{"hello"}
+    boxed: Box<ViewBox>{item: ViewBox{v: items[0..1]}}
+    boxed.to_reader()
+}
+
+allowed_cases: fn() -> String {
+    a: make_reader(OwnedBox{text: "a"})()
+    b: thunk(OwnedBox{text: "b"}, fn(o: OwnedBox) -> String { o.text.copy() })()
+    c: forward_reader(OwnedBox{text: "c"})()
+    d: make_box_reader(Box<OwnedBox>{item: OwnedBox{text: "d"}})()
+    e: Box<OwnedBox>{item: OwnedBox{text: "e"}}.to_reader()()
+    items: [String]{"ok"}
+    wrapped: wrap_fn(fn(vb: ViewBox) -> String { vb.v[0].copy() })
+    f: wrapped(ViewBox{v: items[0..1]})
+    mapped: call_local_map([ViewBox]{ViewBox{v: items[0..1]}})
+    "{a}:{b}:{c}:{d}:{e}:{f}:{mapped[0]}"
+}
+
+run: fn() {
+    print(escape_trait_bounded()())
+    print(escape_unbounded_thunk()())
+    print(escape_direct_view_thunk()())
+    print(escape_nested_view()())
+    print(escape_forwarded()())
+    print(escape_compound()())
+    print(escape_owner_method()())
+    print(allowed_cases())
+}

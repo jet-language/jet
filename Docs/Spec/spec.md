@@ -728,7 +728,7 @@ locals the functions it calls reach. A call made before a local it needs is set 
 the function, the chain of calls and the line that sets the local. A function that changes a local
 is E0227 when used as a function value and E1101 when called in a task, and an argument that
 overlaps one of its extra parameters is E0204; each text names the extra parameter. Hover and
-`jet inspect expand --facts callable-signature` show the extra parameters. A program is either
+`jet inspect expand --lens callable-signature` show the extra parameters. A program is either
 script style or one `run: fn` entry, never mixed: top-level statements anywhere in the program's
 load graph, package or project beside a `run: fn` there (in any module, nested module or
 generated file, or bound by an import such as `use { run: other.main }`), or in a file other than
@@ -1453,7 +1453,7 @@ range type refuses an out-of-range value as a decode error at its path.
 type whose base has it, and a distinct type is a map key or set element exactly
 when its base is. A base without the named trait (`#Numeric` over a `String`)
 is E0905 at the marker, naming the trait and the base. `jet inspect expand
---facts derive` shows the generated members as Jet source.
+--lens derive` shows the generated members as Jet source.
 
 `#As` on one stored field lets the struct pass where that field's type is
 expected, read as that field: with `Labeled: struct { #As at:
@@ -3767,7 +3767,7 @@ API row, like its effect row (`fn fill() -[!Mem.Alloc(above: 64), IO]> Int`):
 callers' own denials lean on them. Removing a denial or raising its bound under
 a non-major release is E1218, and adding one or lowering its bound
 (`!Mem.Alloc` is lower than any `!Mem.Alloc(above: N)`) is a minor change,
-E2612 under a patch release. `jet inspect expand --facts memory` lists each
+E2612 under a patch release. `jet inspect expand --lens memory` lists each
 denial, its bound and its proof.
 
 `!Mem.Stack(above: N)` bounds the stack every call path may take, in bytes. Sema bounds each frame by a fixed allowance for call linkage

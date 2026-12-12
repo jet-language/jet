@@ -437,6 +437,28 @@ the one data tree: a format (JSON, TOML, YAML, CSV) is a Core module whose
 `Dyn.Text("ada")`, `Dyn.Null` or `Dyn.from(value)`, and read it into a type
 with `tree.decode<T>()`.
 
+**D-NO-HIDDEN-COPY1=A (`D-VERDICT-7061-1`, `D-VERDICT-7061-2`) — No hidden
+deep copies; explicit `.copy()` everywhere** *(ratified 2026-12-01, card
+#7061)*: the compiler never duplicates a value's backing data implicitly. Every
+reuse of a value is a move or a borrow, or else a written `.copy()`; the rule is
+always active, superseding `D-COPIES-LINT1`'s optional lint (`D-VERDICT-7061-1`).
+Ordinary values carry no reference count and copy-on-write is removed. The only
+unwritten copies are bitwise transfers whose cost matches a move (small scalars,
+pointers); as amended in `D-VERDICT-7061-2`, arbitrary-precision heap `Int`
+reuse counts shared limbs instead of deep-copying them, and `Shared<T>` keeps
+its counted handle.
+
+**D-STRING-SLICE-NOCOW1=A — Unique-owner `String` with zero-copy borrowed
+slices and builder methods** *(ratified 2026-12-04, card #7061)*: `String` drops
+copy-on-write reference counting for a unique-owner 24-byte SSO layout. Slices
+(`trim`, `split`, `before`, `byte_slice`) stay the single `String` type as
+zero-copy borrows of their source: local reads and helpers that return a slice
+stay zero-copy (sema infers the source from the argument as for `View` returns),
+while keeping a slice past its source requires a written `.copy()`
+(`names.push(name.copy())`). Unique `^String` exposes first-class in-place
+builder methods: `String.with_capacity(n)`, `^s.push_str(text)`,
+`^s.push_byte(b)`, and `^s.clear()`.
+
 **D-FX-EMPTY1=A — Visible empty cap `#FX()`** *(ratified 2026-11-29, card
 #7064)*: a zero-argument invocation of a marker with a variadic tail is written
 with empty parentheses, so the pure cap is `#FX()`. A bare `#FX` is refused

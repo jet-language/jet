@@ -876,7 +876,7 @@ with its own `case()`. A capture lists every case its enum could hold, so a
 payload that can't be reflected (a `Shared` cell, a secret) refuses the value
 whichever case it holds; an enum met again inside its own payload holds no
 case there. [`enum_case_meta`](../../../Tests/Run/Reflect/enum_case_meta.jet)
-walks each kind of case. `jet inspect expand --facts reflect` lists each call
+walks each kind of case. `jet inspect expand --lens reflect` lists each call
 with the type, field and case tree it retains.
 
 An optional or result value holds the built-in case its patterns name: an

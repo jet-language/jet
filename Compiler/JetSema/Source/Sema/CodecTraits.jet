@@ -30,7 +30,6 @@ use jet_foundation.[
     symbol_key_leaf,
     symbol_key_names,
     type_name,
-    type_nominal_heads_equal,
     type_written_head,
     types_syntax,
     types_view,
@@ -227,8 +226,18 @@ priv sema_codec_registered_implementation: fn(type_delta: ^[InternerDelta], prog
     graph: program.registration_graph
     // Snapshot: an empty graph holds no impl row to register the codec.
     if graph.mode == .Snapshot { return false }
-    resolved: sema_type_graph_lookup_symbol(^type_delta, graph, module_identity, name) ?? return false
-    sema_codec_trait_impl_rows(graph, resolved.target_module_identity, sema_resolved_name(graph, resolved), sema_codec_trait_name(direction))
+    wanted: sema_codec_trait_name(direction)
+    if sema_type_graph_lookup_symbol(^type_delta, graph, module_identity, name) == .Val(resolved) {
+        return sema_codec_trait_impl_rows(graph, resolved.target_module_identity, sema_resolved_name(graph, resolved), wanted)
+    }
+    leaf: symbol_key_leaf(name)
+    owners: sema_registration_source_impl_owners(graph, leaf) ?? return false
+    loop owner_index in owners {
+        if sema_codec_trait_impl_rows(graph, graph.modules[owner_index].module_identity, leaf, wanted) {
+            return true
+        }
+    }
+    false
 }
 
 priv sema_codec_trait_impl_rows: fn(graph: SemaRegistrationGraph, module_identity: ModuleID, name: String, wanted: String) -> Bool {
@@ -368,12 +377,7 @@ sema_codec_trait_satisfied_in: fn(type_delta: ^[InternerDelta], environment: Sem
         .Tagged(_, _) | .Case(_, _) -> false
         .Named(_) | .Never -> {
             name: type_written_head(types_syntax(program.registration_graph.interner, type_delta, resolved))
-            if sema_codec_builtin_type_name(name) { return true }
-            if type_nominal_heads_equal(name, SEMA_CORE_ZONED_DATE_TIME) {
-                return true
-            }
             if sema_codec_data_tree(^type_delta, program, module_identity, resolved, name, direction) == .Val(found) { return found }
-            if direction == SemaCodecDirection.Decode && name == "Secret" { return true }
             if sema_codec_generic_bound(environment, program, name, direction) { return true }
             row: sema_checked_type_row_in(^type_delta, environment, program, module_identity, name) ?? return sema_codec_registered_implementation(^type_delta, program, module_identity, name, direction)
             sema_codec_trait_implementation(environment, program, program.checked_types[row], direction)
@@ -383,8 +387,11 @@ sema_codec_trait_satisfied_in: fn(type_delta: ^[InternerDelta], environment: Sem
     }
 }
 
+// Reserved literal types whose Core source implements `Encode` / `Decode`
+// (`Decimal` in core.math, `Duration` in core.time), so compiler-owned-type
+// rejection paths do not treat them as non-codable built-ins like `Bytes`.
 sema_codec_builtin_type_name: fn(name: String) -> Bool {
-    name == "Decimal" || name == "Date" || name == "LocalDate" || name == "LocalTime" || name == "DateTime" || name == "Duration"
+    name == "Decimal" || name == "Duration"
 }
 
 sema_codec_trait_shape_fix: fn(type_table: Interner, type_delta: [InternerDelta], ty: TypeID, codec: String) -> String? {

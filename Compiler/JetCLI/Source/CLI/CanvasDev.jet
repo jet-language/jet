@@ -13,6 +13,8 @@
 // previews (Previews.jet). The session ends only when its
 // server stops, or with the process on Ctrl-C.
 use {
+    core.encoding.[Dyn]
+    cli_json: core.encoding.json
     cli_files: core.files
     cli_process: core.process
     cli_sys: core.sys
@@ -28,13 +30,8 @@ use {
         canvas_graph_projection,
         canvas_host_app,
         canvas_host_bound,
-        canvas_host_edit_accept,
-        canvas_host_edit_admit,
         canvas_host_edit_applied,
-        canvas_host_edit_refuse,
-        canvas_host_edit_refuse_check,
         canvas_host_edit_refuse_operation,
-        canvas_host_edit_write,
         canvas_host_new,
         canvas_host_project_answer,
         canvas_host_publish_failure,
@@ -55,9 +52,9 @@ use {
         JET_DRIVER_EXIT_USER_ERROR,
         jet_driver_present_diagnostics,
     ]
-    jet_devserver.[apply_edit_transaction, apply_project_transaction]
+    jet_devserver.[apply_project_transaction_json, apply_transaction_json]
     jet_environment_names.[ENV_JET_CANVAS_BROWSER]
-    jet_foundation.[diagnostic_render_all]
+    jet_foundation.[diagnostic_render_all, foundation_json_parse, foundation_parse_protocol_json_with_limit]
 }
 
 // The dev loop checks the sources for a change every this many clock ticks.
@@ -299,97 +296,84 @@ jet_cli_dev_canvas_publish_project: fn(state: Shared<CanvasHostState>, snapshot:
     canvas_host_publish_project(state, root.canonical_path, entry, files)
 }
 
-// Apply one Canvas source transaction: the host's own checks, then for `noop`
-// and a plain `replace_source` the formatter (unless the transaction restores
-// an undo) and the same Doc-mode check the dev loop projects with, over the
-// candidate text in place of the entry. A clean candidate replaces the entry
-// when it is still the text the transaction was made against. Any other
-// operation goes to the Canvas edit engine (jet_cli_dev_canvas_operate). The
-// graph is projected again before a written transaction is answered. The
-// answer is whether the entry was written.
+// Apply one Canvas source transaction through the Canvas machine API
+// (JetDevServer SchemaAPI.jet `apply_transaction_json`): it decodes and
+// validates the request, formats and checks the candidate in place of the
+// entry, and writes it while the entry is still the text the edit was drawn
+// against. A preview writes nothing. The graph is projected again before a
+// written transaction is answered. The answer is whether the entry was
+// written.
 jet_cli_dev_canvas_transact: fn(state: Shared<CanvasHostState>, file: String, source_id: String, taken: CanvasHostEdit) -> Bool Err! {
-    if canvas_host_edit_admit(state, taken)! == {
-        .Answered -> false
-        .Admitted(edit, text) -> jet_cli_dev_canvas_apply(state, file, source_id, edit, text)!
-        .Operation(edit, request) -> jet_cli_dev_canvas_operate(state, file, source_id, edit, request)!
-    }
-}
-
-// Apply a graph operation with the Canvas edit engine (JetDevServer
-// EditActions.jet): it turns the operation into source, formats it, checks it
-// in place of the entry and writes it while the entry is still the text the
-// operation was drawn on. A preview operation writes nothing. The answer is
-// whether the entry was written.
-jet_cli_dev_canvas_operate: fn(state: Shared<CanvasHostState>, file: String, source_id: String, edit: CanvasEdit, request: String) -> Bool Err! {
-    if apply_edit_transaction(JetCLILSPChecker{}, file, request) == {
+    before: read_source_without_symlinks(file) !! ""
+    edit: jet_cli_dev_canvas_edit_meta(taken, before)
+    if apply_transaction_json(JetCLILSPChecker{}, file, taken.body) == {
         .Err(refusal) -> {
-            canvas_host_edit_refuse_operation(state, edit, refusal.message)
+            canvas_host_edit_refuse_operation(state, edit, jet_cli_dev_canvas_unwrap_payload(refusal.message))
             false
         }
         .Ok(answer) -> {
             written: (read_source_without_symlinks(file) !! edit.before.copy()) != edit.before  // copy: an unreadable entry counts as unwritten
             if written { jet_cli_dev_canvas_project(state, file, source_id)! }
-            canvas_host_edit_applied(state, edit, answer)!
+            canvas_host_edit_applied(state, edit, jet_cli_dev_canvas_unwrap_payload(answer))!
             written
         }
     }
 }
 
 // Apply one Canvas project transaction (`/project/transaction`, a rename
-// across the project's sources or a package, workspace or env edit) with the
-// Canvas edit engine (JetDevServer ProjectTransactions.jet), which checks its
-// project revision and the revisions of the files it touches before it
-// writes. The graph is projected again before a written transaction is
-// answered. The answer is whether the entry was written.
+// across the project's sources or a package, workspace or env edit) through
+// the Canvas machine API (JetDevServer SchemaAPI.jet
+// `apply_project_transaction_json`), which checks its project revision and the
+// revisions of the files it touches before it writes. The graph is projected
+// again before a written transaction is answered. The answer is whether the
+// entry was written.
 jet_cli_dev_canvas_project_transact: fn(state: Shared<CanvasHostState>, file: String, source_id: String, taken: CanvasHostEdit) -> Bool Err! {
     before: read_source_without_symlinks(file) !! ""
-    if apply_project_transaction(JetCLILSPChecker{}, file, taken.body) == {
+    if apply_project_transaction_json(JetCLILSPChecker{}, file, taken.body) == {
         .Err(refusal) -> {
-            canvas_host_project_answer(state, taken, false, refusal.message)!
+            canvas_host_project_answer(state, taken, false, jet_cli_dev_canvas_unwrap_payload(refusal.message))!
             false
         }
         .Ok(answer) -> {
             written: (read_source_without_symlinks(file) !! before.copy()) != before  // copy: an unreadable entry counts as unwritten
             if written { jet_cli_dev_canvas_project(state, file, source_id)! }
-            canvas_host_project_answer(state, taken, true, answer)!
+            canvas_host_project_answer(state, taken, true, jet_cli_dev_canvas_unwrap_payload(answer))!
             written
         }
     }
 }
 
-jet_cli_dev_canvas_apply: fn(state: Shared<CanvasHostState>, file: String, source_id: String, edit: CanvasEdit, text: ^^String) -> Bool Err! {
-    ^candidate: text
-    if edit.format {
-        formatted: jet_cli_fmt_ordinary(candidate, false, false)
-        if !formatted.ok {
-            canvas_host_edit_refuse_check(state, edit, candidate, diagnostic_render_all(file, candidate, formatted.diagnostics, false), jet_cli_reports_json(None, file, candidate, formatted.diagnostics))
-            return false
-        }
-        candidate = formatted.text.move()
-    }
-    changed: candidate != edit.before
-    if changed {
-        overlay: candidate.copy()  // copy: the check reads the candidate in place of the entry, and the write needs it after
-        if jet_cli_compile_entry(file, false, None, JetDriverCompileMode.Doc, Val(overlay), None)! == {
-            .Refused(refusal) -> {
-                canvas_host_edit_refuse(state, edit, "check", refusal.stderr)
-                return false
-            }
-            .Compiled(result, snapshot) -> {
-                if jet_cli_errors(result.diagnostics).len() > 0 {
-                    diagnostics: jet_driver_present_diagnostics(result.diagnostics, snapshot, result.generated_source_files)
-                    canvas_host_edit_refuse_check(state, edit, candidate, diagnostic_render_all(file, candidate, diagnostics, false), jet_cli_reports_json(None, file, candidate, diagnostics))
-                    return false
-                }
-                if result.internal_problem == .Val(problem) {
-                    canvas_host_edit_refuse(state, edit, "check", "the Jet compiler stopped on `{file}`: {problem}")
-                    return false
-                }
+// Receipt metadata for one incoming source transaction.
+jet_cli_dev_canvas_edit_meta: fn(taken: CanvasHostEdit, before: String) -> CanvasEdit {
+    parsed: foundation_json_parse(taken.body) !! Dyn.Null
+    op: jet_cli_dev_canvas_json_text(parsed, "op") ?? ""
+    revision: jet_cli_dev_canvas_json_text(parsed, "revision") ?? ""
+    client: jet_cli_dev_canvas_json_text(parsed, "client_id") ?? ""
+    CanvasEdit{op: op, revision: revision, client: client, before: before.copy(), format: false, reply: taken.reply.copy()}
+}
+
+jet_cli_dev_canvas_json_text: fn(value: Dyn, key: String) -> String? {
+    if value == .Object(fields) {
+        loop field in fields {
+            if field.key == key && field.value == .Text(text) {
+                return Val(text.copy())
             }
         }
-        if !canvas_host_edit_write(state, edit, candidate) { return false }
-        jet_cli_dev_canvas_project(state, file, source_id)!
     }
-    canvas_host_edit_accept(state, edit, candidate)!
-    changed
+    None
+}
+
+// Unwraps the `canvas` payload from a `SchemaAPI` machine envelope so the host
+// wraps it once in its session-bearing `jet.report/v1` response.
+jet_cli_dev_canvas_unwrap_payload: fn(envelope: String) -> String {
+    parsed: foundation_parse_protocol_json_with_limit(envelope, 16777216) ?? return envelope.copy()
+    if parsed == .Object(fields) {
+        loop field in fields {
+            if field.key == "canvas" {
+                if field.value == .Text(text) { return text.copy() }
+                return cli_json.to_string(field.value) !! envelope.copy()
+            }
+        }
+    }
+    envelope.copy()
 }

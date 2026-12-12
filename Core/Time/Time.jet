@@ -521,9 +521,7 @@ priv saturating_scale_ns: fn(value: Int, scale: Int) -> Int {
 /// is_leap_year(1900) // => false
 /// is_leap_year(2000) // => true
 /// ```
-is_leap_year: fn(year: Int) -> Bool {
-    (year %% 4 == 0 && year %% 100 != 0) || year %% 400 == 0
-}
+is_leap_year: fn(year: Int) -> Bool { (year %% 4 == 0 && year %% 100 != 0) || year %% 400 == 0 }
 
 /// Number of days in a Gregorian month. Unrecognized months retain the
 /// civil carrier's 30-day result; constructors constrain months separately.
@@ -579,9 +577,7 @@ isoformat_time: fn(t: LocalTime) -> String {
 /// ```jet
 /// isoformat(datetime(2024, 3, 15, 13, 45, 30)) // => 2024-03-15T13:45:30
 /// ```
-isoformat: fn(dt: DateTime) -> String {
-    "{isoformat_date(dt.date())}T{isoformat_time(dt.time())}"
-}
+isoformat: fn(dt: DateTime) -> String { "{isoformat_date(dt.date())}T{isoformat_time(dt.time())}" }
 
 // Format a UTC DateTime through the canonical single-pass percent-code engine
 // shared by strftime, Date/LocalTime/DateTime/ZonedDateTime.format,
@@ -780,9 +776,7 @@ duration_hours: fn(hours: Int) -> Duration {
 /// ```jet
 /// duration_days(1).ns // => 86400000000000
 /// ```
-duration_days: fn(days: Int) -> Duration {
-    duration_ns(saturating_scale_ns(days, 86400000000000))
-}
+duration_days: fn(days: Int) -> Duration { duration_ns(saturating_scale_ns(days, 86400000000000)) }
 
 /// The whole milliseconds in `d`, rounded toward negative infinity.
 ///
@@ -829,9 +823,7 @@ add_minutes: fn(dt: DateTime, minutes: Int) -> DateTime {
 /// ```jet
 /// add_hours(datetime(2024, 3, 15, 13, 45, 30), 11) // => 2024-03-16 00:45:30 UTC
 /// ```
-add_hours: fn(dt: DateTime, hours: Int) -> DateTime {
-    add_duration(dt, duration_hours(hours))
-}
+add_hours: fn(dt: DateTime, hours: Int) -> DateTime { add_duration(dt, duration_hours(hours)) }
 
 /// Midnight UTC at the start of `date`.
 ///
@@ -969,18 +961,14 @@ priv duration_unit_ns: fn(unit: DurationUnit) -> Int {
     duration_sub(d, other)
 }
 
-#Builtin.Role(.DurationAbs) priv __duration_abs: fn(d: Duration) -> Duration {
-    duration_abs(d)
-}
+#Builtin.Role(.DurationAbs) priv __duration_abs: fn(d: Duration) -> Duration { duration_abs(d) }
 
 #Builtin.Role(.DurationNegated) priv __duration_negated: fn(d: Duration) -> Duration {
     if d.ns == time_int_min() { return duration_ns(time_int_max()) }
     duration_ns(0 - d.ns)
 }
 
-#Builtin.Role(.DurationSign) priv __duration_sign: fn(d: Duration) -> Int {
-    civil_sign(d.ns)
-}
+#Builtin.Role(.DurationSign) priv __duration_sign: fn(d: Duration) -> Int { civil_sign(d.ns) }
 
 // The span in `unit` (a civil_unit_ns name) as a Float; 0.0 for a unit
 // with no such name.
@@ -996,6 +984,28 @@ priv duration_unit_ns: fn(unit: DurationUnit) -> Int {
     rounded: civil_round(d.ns, unit, increment, rounding_mode)
     if rounded < time_int_min() || rounded > time_int_max() { return d.copy() }
     duration_ns(rounded)
+}
+
+impl Duration.Encode {
+    /// The duration as `Dyn.Int` holding signed nanoseconds.
+    ///
+    /// ```jet
+    /// duration_ms(250).encode() == Dyn.Int(250000000) // => true
+    /// ```
+    encode: fn(self) -> Dyn { Dyn.Int(self.ns) }
+}
+
+impl Duration.Decode {
+    /// The duration an integer nanosecond node holds.
+    ///
+    /// ```jet
+    /// (Dyn.Int(250000000).decode<Duration>() !! duration_zero()).ns // => 250000000
+    /// Dyn.Text("nope").decode<Duration>() == .Err(_) // => true
+    /// ```
+    decode: fn(tree: Dyn) -> Duration [FieldError]! {
+        ns: tree.decode<Int>()!
+        Duration.nanoseconds(ns) !! return Err([FieldError]{FieldError{path: "", reason: "expected Duration: {err.reason}"}})
+    }
 }
 
 #Test("the Duration methods count, compare and round the span") {
@@ -1016,6 +1026,45 @@ priv duration_unit_ns: fn(unit: DurationUnit) -> Int {
     assert_eq(__duration_round(span, "min", increment: 2, rounding_mode: "ceil").ns, 0)
     assert_eq(__duration_round(span, "s", 0).ns, span.ns)
     assert_eq(__duration_round(duration_ns(time_int_max()), "week", 1, "expand").ns, time_int_max())
+}
+
+#Test("Duration Encode and Decode roundtrip signed nanoseconds and reject invalid nodes") {
+    samples: [Duration]{
+        duration_zero(),
+        duration_ms(250),
+        duration_ns(-90500000000),
+        duration_ns(time_int_max()),
+        duration_ns(time_int_min()),
+    }
+    loop sample in samples {
+        encoded: sample.encode()
+        assert(encoded == Dyn.Int(sample.ns))
+        decoded: encoded.decode<Duration>() !! panic("Duration decode failed")
+        assert_eq(decoded.ns, sample.ns)
+        via_from: Dyn.from(sample)
+        assert(via_from == Dyn.Int(sample.ns))
+        decoded_from: via_from.decode<Duration>() !! panic("Dyn.from Duration decode failed")
+        assert_eq(decoded_from.ns, sample.ns)
+    }
+    if Dyn.Int(time_int_max() + 1).decode<Duration>() == {
+        .Err(errors) -> {
+            assert_eq(errors.len(), 1)
+            assert_eq(errors[0].path, "")
+            assert(errors[0].reason.starts_with("expected Duration: "))
+        }
+        .Ok(_) -> assert(false)
+    }
+    if Dyn.Int(time_int_min() - 1).decode<Duration>() == {
+        .Err(errors) -> {
+            assert_eq(errors.len(), 1)
+            assert_eq(errors[0].path, "")
+            assert(errors[0].reason.starts_with("expected Duration: "))
+        }
+        .Ok(_) -> assert(false)
+    }
+    assert(Dyn.Text("250ms").decode<Duration>() == .Err(_))
+    assert(Dyn.Null.decode<Duration>() == .Err(_))
+    assert(Dyn.Float(1.5).decode<Duration>() == .Err(_))
 }
 
 /// The earlier of two days.
@@ -1268,9 +1317,7 @@ LocalDate: struct {
     /// ```jet
     /// new(2024, 3, 15).subtract_period(period(months: 1, days: 5)) // => 2024-02-10
     /// ```
-    subtract_period: fn(self, value: Period) -> LocalDate {
-        self.add_period(value.negated())
-    }
+    subtract_period: fn(self, value: Period) -> LocalDate { self.add_period(value.negated()) }
 
     /// The ISO 8601 week-numbering year, which differs from the calendar year
     /// near January 1.
@@ -1863,9 +1910,7 @@ DateTime: struct {
     /// datetime(2024, 3, 15, 13, 45, 30).to_unix_s() // => 1710510330
     /// datetime(1969, 12, 31, 23, 59, 59).to_unix_s() // => -1
     /// ```
-    to_unix_s: fn(self) -> Int {
-        civil_i64(civil_floor(civil_datetime_ns(self), 1000000000))
-    }
+    to_unix_s: fn(self) -> Int { civil_i64(civil_floor(civil_datetime_ns(self), 1000000000)) }
 
     /// Whole milliseconds since the Unix epoch.
     ///
@@ -1911,9 +1956,7 @@ DateTime: struct {
     /// datetime(2024, 3, 15, 13, 45, 30).format_rfc3339() // => 2024-03-15T13:45:30Z
     /// (parse_rfc3339("2024-03-15T15:45:30.5+02:00") !! panic("{err}")).format_rfc3339() // => 2024-03-15T13:45:30.500000000Z
     /// ```
-    format_rfc3339: fn(self) -> String {
-        "{self.date().to_string()}T{self.time().to_string()}Z"
-    }
+    format_rfc3339: fn(self) -> String { "{self.date().to_string()}T{self.time().to_string()}Z" }
 
     /// The instant formatted by strftime-style `pattern`, in UTC.
     ///
@@ -2215,7 +2258,6 @@ DateTime: struct {
         }
     }
 
-
     // A checked `DateTime{…}` literal is one complete RFC 3339 instant, checked
     // before the program runs by the RFC 3339 grammar and calendar rules.
     impl DSL {
@@ -2358,9 +2400,7 @@ Period: struct {
     /// period(years: 1, months: 2, days: 3).to_string() // => P1Y2M3D
     /// period(months: -1).to_string() // => P0Y-1M0D
     /// ```
-    to_string: fn(self) -> String {
-        "P{self.years_value}Y{self.months_value}M{self.days_value}D"
-    }
+    to_string: fn(self) -> String { "P{self.years_value}Y{self.months_value}M{self.days_value}D" }
 
     /// The sign of the first nonzero field: 1, -1, or 0 for an empty period.
     ///
@@ -2743,9 +2783,7 @@ ZonedDateTime: struct {
     /// at: zoned_local(new(2024, 4, 15), local_time(9, 0, 0), ams) !! panic("{err}")
     /// at.subtract_period(period(months: 1)) // => 2024-03-15 09:00:00 Europe/Amsterdam (+01:00)
     /// ```
-    subtract_period: fn(self, value: Period) -> ZonedDateTime {
-        self.add_period(value.negated())
-    }
+    subtract_period: fn(self, value: Period) -> ZonedDateTime { self.add_period(value.negated()) }
 
     /// The same local day at time `t`; `disambiguation` settles a time that
     /// a daylight saving change skips or repeats.
@@ -3214,9 +3252,7 @@ local_time: fn(hour: Int, minute: Int, second: Int) -> LocalTime {
 /// ```jet
 /// time(13, 45, 30) // => 13:45:30
 /// ```
-time: fn(hour: Int, minute: Int, second: Int) -> LocalTime {
-    local_time(hour, minute, second)
-}
+time: fn(hour: Int, minute: Int, second: Int) -> LocalTime { local_time(hour, minute, second) }
 
 priv civil_time: fn(hour: Int, minute: Int, second: Int, nanos: Int) -> LocalTime {
     LocalTime{hour_value: civil_clamp(hour, 0, 23), minute_value: civil_clamp(minute, 0, 59), second_value: civil_clamp(second, 0, 59), nanos: civil_clamp(nanos, 0, 999999999)}
@@ -3486,9 +3522,7 @@ priv CivilDate: Grammar{
 priv civil_parse_date: fn(value: String, signed_year: Bool, _require_fields: Bool) -> LocalDate TimeError! {
     parsed: CivilDate.parse(value) !! return Err(TimeError{reason: "invalid date: {value}"})
     sign: parsed.sign.copy() ?? ""
-    if sign == "-" && !signed_year {
-        return Err(TimeError{reason: "invalid date: {value}"})
-    }
+    if sign == "-" && !signed_year { return Err(TimeError{reason: "invalid date: {value}"}) }
     year_text: "{sign}{parsed.y}"
     year: civil_integer(year_text, "year")!
     month: civil_integer(parsed.m, "month")!
@@ -3566,9 +3600,7 @@ priv civil_time_parts: fn(value: String, fractions: Bool) -> CivilTimeParts Time
     ^nanos: 0
     if parsed.frac == .Val(frac) {
         frac_digits: frac.digits.copy() ?? ""
-        if !fractions {
-            return Err(TimeError{reason: "bad second: {sec_text}.{frac_digits}"})
-        }
+        if !fractions { return Err(TimeError{reason: "bad second: {sec_text}.{frac_digits}"}) }
         if frac_digits.len() == 0 || frac_digits.bytes().len() > 9 {
             return Err(TimeError{reason: "bad fractional second: {sec_text}.{frac_digits}"})
         }
@@ -3606,9 +3638,7 @@ parse_time: fn(value: String) -> LocalTime TimeError! {
 /// parse_rfc3339("2024-03-15 13:45:30Z") == .Err(_) // => true
 /// parse_rfc3339("2024-03-15T23:59:60Z") == .Err(_) // => true
 /// ```
-parse_rfc3339: fn(value: String) -> DateTime TimeError! {
-    datetime_from_rfc3339_parts(value)!
-}
+parse_rfc3339: fn(value: String) -> DateTime TimeError! { datetime_from_rfc3339_parts(value)! }
 
 priv civil_parse_offset: fn(value: String) -> Int TimeError! {
     if value == "Z" { return Ok(0) }
@@ -3712,7 +3742,9 @@ priv civil_zone_file: fn(name: String, path: String) -[FS.Read]> Zone {
 }
 
 priv civil_be: fn(bytes: [U8], offset: Int, width: Int, signed: Bool) -> Int TimeError! {
-    if offset < 0 || offset + width > bytes.len() { return Err(TimeError{reason: "truncated tzif"}) }
+    if offset < 0 || offset + width > bytes.len() {
+        return Err(TimeError{reason: "truncated tzif"})
+    }
     ^value: 0
     loop i in offset..<(offset + width) { value = value * 256 + Int{bytes[i]} }
     if signed && bytes[offset] >= (U8{128}) {
@@ -3936,7 +3968,11 @@ priv civil_rule_day: fn(edge: ZoneRuleEdge, year: Int) -> Int {
     first: civil_day(new(year, 1, 1))
     if edge.form == {
         // February 29 is never counted, so `J60` is March 1 in every year.
-        .Julian -> if is_leap_year(year) && edge.day >= 60 { first + edge.day } else { first + edge.day - 1 }
+        .Julian -> if is_leap_year(year) && edge.day >= 60 {
+            first + edge.day
+        } else {
+            first + edge.day - 1
+        }
         .Ordinal -> first + edge.day
         .Weekday -> {
             start_value: civil_day(new(year, edge.month, 1))
@@ -3972,7 +4008,11 @@ priv civil_rule_info: fn(rule: ZoneRule, seconds: Int) -> ZoneInfo {
     begin: civil_rule_edge_utc(saving.start, year, rule.standard.offset)
     end: civil_rule_edge_utc(saving.end, year, saving.info.offset)
     // A southern zone's daylight time runs across the new year.
-    inside: if begin < end { seconds >= begin && seconds < end } else { seconds < end || seconds >= begin }
+    inside: if begin < end {
+        seconds >= begin && seconds < end
+    } else {
+        seconds < end || seconds >= begin
+    }
     if inside { return saving.info.copy() }
     rule.standard.copy()
 }
@@ -4049,10 +4089,14 @@ priv civil_local_utc: fn(value: Zone, date: LocalDate, t: LocalTime, disambiguat
         if !civil_local_matches(value, date, t, info.offset, candidate) { skip }
         if first == .Val(minimum) {
             if candidate < minimum { first = Val(candidate) }
-        } else { first = Val(candidate) }
+        } else {
+            first = Val(candidate)
+        }
         if last == .Val(maximum) {
             if candidate > maximum { last = Val(candidate) }
-        } else { last = Val(candidate) }
+        } else {
+            last = Val(candidate)
+        }
     }
     if first == .Val(minimum) {
         maximum: last ?? minimum
@@ -4252,10 +4296,14 @@ priv civil_scalar_at: fn(raw: [U8], at: Int) -> String {
 #Test("a format pattern keeps non-ASCII text and names a bad token by its whole scalar") {
     if civil_format_tokenize("%é ok", true, true) == .Err(error) {
         assert_eq(error.message, "Jet.InvalidTimeFormat: unsupported format token `%é`")
-    } else { panic("a `%é` token is refused") }
+    } else {
+        panic("a `%é` token is refused")
+    }
     if civil_format_tokenize("%:日", true, true) == .Err(error) {
         assert_eq(error.message, "Jet.InvalidTimeFormat: unsupported format token `%:日`")
-    } else { panic("a `%:日` token is refused") }
+    } else {
+        panic("a `%:日` token is refused")
+    }
     kept: civil_format_engine("Ünï %é 😀", None, None, None, false) !! panic("lenient format: {err:Debug}")
     assert_eq(kept, "Ünï %é 😀")
 }
@@ -4362,23 +4410,33 @@ priv civil_format_tokenize: fn(pattern: String, strict: Bool, allow_quotes: Bool
 }
 
 priv civil_format_render_directive: fn(code: String, no_pad: Bool, raw_token: String, date_opt: LocalDate?, time_opt: LocalTime?, zone_opt: {name: String, offset: Int}?, strict: Bool) -> String TextError! {
-    spec: civil_format_spec_lookup(code) ?? return if strict { Err(TextError{message: "Jet.InvalidTimeFormat: unsupported format token `{raw_token}`"}) } else { Ok(raw_token) }
+    spec: civil_format_spec_lookup(code) ?? return if strict {
+        Err(TextError{message: "Jet.InvalidTimeFormat: unsupported format token `{raw_token}`"})
+    } else {
+        Ok(raw_token)
+    }
     if spec.part == .Literal { return Ok("%") }
     if spec.part == .Date || spec.part == .DateTime {
         if date_opt == None {
-            if strict { return Err(TextError{message: "Jet.InvalidTimeFormat: format token `{raw_token}` requires a date"}) }
+            if strict {
+                return Err(TextError{message: "Jet.InvalidTimeFormat: format token `{raw_token}` requires a date"})
+            }
             return Ok(raw_token)
         }
     }
     if spec.part == .Clock || spec.part == .DateTime {
         if time_opt == None {
-            if strict { return Err(TextError{message: "Jet.InvalidTimeFormat: format token `{raw_token}` requires a time"}) }
+            if strict {
+                return Err(TextError{message: "Jet.InvalidTimeFormat: format token `{raw_token}` requires a time"})
+            }
             return Ok(raw_token)
         }
     }
     if spec.part == .Zone {
         if zone_opt == None {
-            if strict { return Err(TextError{message: "Jet.InvalidTimeFormat: format token `{raw_token}` requires a zone"}) }
+            if strict {
+                return Err(TextError{message: "Jet.InvalidTimeFormat: format token `{raw_token}` requires a zone"})
+            }
             return Ok(raw_token)
         }
     }
@@ -4447,8 +4505,12 @@ priv civil_format_engine: fn(pattern: String, date_opt: LocalDate?, time_opt: Lo
     ^out: [U8]{}
     loop tok in tokens {
         if tok == {
-            .Text(s) -> { loop b in s.bytes() { out.push(b) } }
-            .RawBytes(bs) -> { loop b in bs { out.push(b) } }
+            .Text(s) -> {
+                loop b in s.bytes() { out.push(b) }
+            }
+            .RawBytes(bs) -> {
+                loop b in bs { out.push(b) }
+            }
             .Directive(code, no_pad, raw_token) -> {
                 piece: civil_format_render_directive(code, no_pad, raw_token, date_opt, time_opt, zone_opt, strict)!
                 loop b in piece.bytes() { out.push(b) }
@@ -4678,7 +4740,9 @@ priv civil_parse_fields: fn(text: String, pattern: String, allow_date: Bool, all
                         pos += 1
                         oh: civil_parse_digits(raw, ^pos, 2, 2)!
                         om: civil_parse_digits(raw, ^pos, 2, 2)!
-                        if oh > 23 || om > 59 { return Err(TimeError{reason: "offset out of range"}) }
+                        if oh > 23 || om > 59 {
+                            return Err(TimeError{reason: "offset out of range"})
+                        }
                         sec: oh * 3600 + om * 60
                         fields.offset_seconds = Val(if neg { -sec } else { sec })
                     }
@@ -4687,7 +4751,9 @@ priv civil_parse_fields: fn(text: String, pattern: String, allow_date: Bool, all
                         pos += 1
                         fields.offset_seconds = Val(0)
                     } else {
-                        if pos + 6 > raw.len() { return Err(TimeError{reason: "bad offset at byte {pos}"}) }
+                        if pos + 6 > raw.len() {
+                            return Err(TimeError{reason: "bad offset at byte {pos}"})
+                        }
                         piece: civil_slice(raw, pos, pos + 6)
                         sec: civil_parse_offset(piece)!
                         pos += 6
@@ -4701,15 +4767,15 @@ priv civil_parse_fields: fn(text: String, pattern: String, allow_date: Bool, all
                         if !ok { break }
                         pos += 1
                     }
-                    if pos == zstart { return Err(TimeError{reason: "expected zone name at byte {zstart}"}) }
+                    if pos == zstart {
+                        return Err(TimeError{reason: "expected zone name at byte {zstart}"})
+                    }
                     fields.zone_name = Val(civil_slice(raw, zstart, pos))
                 }
             }
         }
     }
-    if pos != raw.len() {
-        return Err(TimeError{reason: "unexpected trailing text at byte {pos}"})
-    }
+    if pos != raw.len() { return Err(TimeError{reason: "unexpected trailing text at byte {pos}"}) }
     Ok(fields)
 }
 
@@ -4717,13 +4783,17 @@ priv civil_build_parsed_date: fn(fields: TimeParsedFields) -> LocalDate TimeErro
     y: fields.year ?? return Err(TimeError{reason: "parsed date is missing year"})
     if fields.doy == .Val(doy) {
         max_doy: if is_leap_year(y) { 366 } else { 365 }
-        if doy < 1 || doy > max_doy { return Err(TimeError{reason: "day of year out of range: {doy}"}) }
+        if doy < 1 || doy > max_doy {
+            return Err(TimeError{reason: "day of year out of range: {doy}"})
+        }
         return Ok(new(y, 1, 1).add_days(doy - 1))
     }
     m: fields.month ?? return Err(TimeError{reason: "parsed date is missing month"})
     d: fields.day ?? return Err(TimeError{reason: "parsed date is missing day"})
     if m < 1 || m > 12 { return Err(TimeError{reason: "month out of range: {m}"}) }
-    if d < 1 || d > days_in_month(y, m) { return Err(TimeError{reason: "day out of range: {y}-{m}-{d}"}) }
+    if d < 1 || d > days_in_month(y, m) {
+        return Err(TimeError{reason: "day out of range: {y}-{m}-{d}"})
+    }
     Ok(new(y, m, d))
 }
 
@@ -4732,15 +4802,19 @@ priv civil_build_parsed_clock: fn(fields: TimeParsedFields, allow_leap: Bool) ->
     if fields.hour == .Val(v) {
         h = v
     } else if fields.hour12 == .Val(v12) {
-        if v12 < 1 || v12 > 12 { return Err(TimeError{reason: "12-hour value out of range: {v12}"}) }
+        if v12 < 1 || v12 > 12 {
+            return Err(TimeError{reason: "12-hour value out of range: {v12}"})
+        }
         pm: fields.meridiem_pm.copy() ?? false
-        h = if pm { (if v12 == 12 { 12 } else { v12 + 12 }) } else { (if v12 == 12 { 0 } else { v12 }) }
+        h = if pm {
+            (if v12 == 12 { 12 } else { v12 + 12 })
+        } else {
+            (if v12 == 12 { 0 } else { v12 })
+        }
     }
     m: fields.minute.copy() ?? 0
     s: fields.second.copy() ?? 0
-    if h < 0 || h > 23 || m < 0 || m > 59 {
-        return Err(TimeError{reason: "time out of range"})
-    }
+    if h < 0 || h > 23 || m < 0 || m > 59 { return Err(TimeError{reason: "time out of range"}) }
     if s == 60 {
         if !allow_leap || h != 23 || m != 59 {
             return Err(TimeError{reason: "second 60 is only valid at UTC 23:59:60"})
@@ -4767,7 +4841,9 @@ priv civil_parse_datetime_format: fn(text: String, pattern: String) -> DateTime 
     date: civil_build_parsed_date(fields)!
     clock: civil_build_parsed_clock(fields, true)!
     offset: fields.offset_seconds ?? 0
-    if clock.leap && offset != 0 { return Err(TimeError{reason: "leap second requires UTC offset"}) }
+    if clock.leap && offset != 0 {
+        return Err(TimeError{reason: "leap second requires UTC offset"})
+    }
     seconds: saturating_sub_ns(civil_utc(date, clock.time), offset)
     if clock.leap && !civil_leap_epoch(civil_i64(seconds + 1)) {
         return Err(TimeError{reason: "no UTC leap second on {date}"})
@@ -5013,7 +5089,9 @@ priv civil_dyn_datetime: fn(text: String) -> ZonedDateTime? {
         if hours > 23 || minutes > 59 { return None }
         offset = hours * 3600 + minutes * 60
         if raw[at] == (U8{45}) { offset = -offset }
-    } else if rest != 1 || (raw[at] != (U8{90}) && raw[at] != (U8{122})) { return None }
+    } else if rest != 1 || (raw[at] != (U8{90}) && raw[at] != (U8{122})) {
+        return None
+    }
     seconds: civil_utc(new(year, month, day), civil_time(hour, minute, second, 0)) - offset
     Val(zoned(civil_timestamp(seconds, nanos, second == 60), civil_fixed_zone(offset)))
 }
@@ -5378,7 +5456,9 @@ priv civil_footer_test_stamp: fn(text: String) -> Int {
     assert_eq(DateTime.parse_format("2016-12-31 23:59:60 +0000", "%F %T %z") !! panic("parse_format leap"), leap0)
     if parse_rfc3339("2024-06-30T23:59:60Z") == .Ok(_) { panic("non-leap date must fail") }
     if parse_rfc3339("2016-12-31T23:59:60+01:00") == .Ok(_) { panic("non-UTC leap must fail") }
-    if DateTime.parse_format("2024-06-30 23:59:60 +0000", "%F %T %z") == .Ok(_) { panic("parse_format non-leap must fail") }
+    if DateTime.parse_format("2024-06-30 23:59:60 +0000", "%F %T %z") == .Ok(_) {
+        panic("parse_format non-leap must fail")
+    }
 }
 
 #Test("Zone lookup resolves known zones and returns typed TimeError when zone or DB is missing") {
@@ -5393,4 +5473,3 @@ priv civil_footer_test_stamp: fn(text: String) -> Int {
         .Ok(_) -> panic("traversal zone must return TimeError")
     }
 }
-

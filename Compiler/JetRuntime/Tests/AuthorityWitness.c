@@ -132,7 +132,7 @@ int main(int argc,char **argv) {
     nul_bytes[2]='x';
     jet_rt_handle_drop_jet_authority(held);
     assert(jet_rt_handle_eq_jet_authority(clone,permuted));
-    Text *other_net=heap("Net.Write");
+    Text *other_net=heap("Net.Replace");
     Text *changed_slots[]={other_net,empty,nul,unicode,fs,fsread};
     Authority *changed=from(changed_slots,6);
     assert(changed->len==clone->len && !jet_rt_handle_eq_jet_authority(changed,clone));

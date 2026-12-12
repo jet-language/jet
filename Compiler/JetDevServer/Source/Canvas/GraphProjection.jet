@@ -5,7 +5,69 @@ use {
     jet_ast: jet_foundation
     jet_canvas.[Projection, canvas_graph_projection, json_bool, json_optional_str, json_str, json_strs, snippet, span_json]
     jet_driver.[JetDriverDocModule]
-    jet_foundation.[ast_module_is_code, NameTable, ast_name_text, name_empty, ASTTables, DerivationRecord, ExprNode, Func, ImportDecl, Item, NameDeclaration, NameLedger, Span, TraitDef, TraitMethodSig, ast_expr_field, ast_expr_kind, ast_expr_method_call, ast_expr_paren, ast_expr_span, ast_visit_body, derivation_record_json, foundation_byte_text, name_facts_leaf, name_ledger_display_path, name_ledger_display_path_at, name_ledger_visible, type_name]
+    jet_foundation.[
+        ASTTables,
+        DerivationRecord,
+        ExprNode,
+        Func,
+        ImportDecl,
+        Item,
+        NameDeclaration,
+        NameLedger,
+        NameTable,
+        Span,
+        StmtNode,
+        TaskForm,
+        TraitDef,
+        TraitMethodSig,
+        ast_expr_call,
+        ast_expr_field,
+        ast_expr_if,
+        ast_expr_kind,
+        ast_expr_lambda,
+        ast_expr_method_call,
+        ast_expr_or_fallback,
+        ast_expr_paren,
+        ast_expr_span,
+        ast_module_is_code,
+        ast_name_text,
+        ast_stmt_assume_det,
+        ast_stmt_authority_scope,
+        ast_stmt_comptime_block,
+        ast_stmt_comptime_if,
+        ast_stmt_comptime_switch,
+        ast_stmt_context_block,
+        ast_stmt_counted_loop,
+        ast_stmt_defer,
+        ast_stmt_for,
+        ast_stmt_impure,
+        ast_stmt_kind,
+        ast_stmt_layout,
+        ast_stmt_live,
+        ast_stmt_loop,
+        ast_stmt_policy,
+        ast_stmt_reactive,
+        ast_stmt_region,
+        ast_stmt_scope_member,
+        ast_stmt_shield,
+        ast_stmt_switch,
+        ast_stmt_switched,
+        ast_stmt_task_group,
+        ast_stmt_transact,
+        ast_stmt_unsafe,
+        ast_stmt_while,
+        ast_view_owned,
+        ast_visit_body,
+        derivation_record_json,
+        foundation_byte_text,
+        name_empty,
+        name_facts_leaf,
+        name_ledger_display_path,
+        name_ledger_display_path_at,
+        name_ledger_visible,
+        task_form_of,
+        type_name,
+    ]
     jet_semindex.[SemAnchor, SemDef, SemIndex, SemOutput, SemRef, SemStateGraph]
 }
 
@@ -32,10 +94,11 @@ CanvasReasoningFamily: struct {
     needles: [String],
 }
 
-// One source spelling of a task or channel operation and its fact kind.
-CanvasTaskNeedle: struct {
-    needle: String,
+// One parsed task, channel, or deadline node projected into task_flows.
+CanvasTaskFact: struct {
     kind: String,
+    source: String,
+    span: Span,
 }
 
 // A named value a call reads: the event receiver or the scope argument.
@@ -178,7 +241,7 @@ canvas_blueprint_facts_json: fn(path: String, src: String, modules: [JetDriverDo
         if fact.kind == "asset" { assets.push(canvas_game_fact_json(fact)) }
         if fact.kind == "component" { components.push(canvas_game_fact_json(fact)) }
     }
-    "{{\"runtime_events\":{runtime_events ?? "null"},\"event_dispatchers\":[{event_dispatcher_facts(path, src, modules, index).join(",")}],\"interfaces\":[{interfaces.join(",")}],\"task_flows\":[{task_flow_facts(src).join(",")}],\"outputs\":[{outputs.join(",")}],\"state_graphs\":[{state_graphs.join(",")}],\"assets\":[{assets.join(",")}],\"components\":[{components.join(",")}],\"package_facts\":null,\"workspace_overlays\":null,\"source_truth\":\"ordinary_jet_source\"}}"
+    "{{\"runtime_events\":{runtime_events ?? "null"},\"event_dispatchers\":[{event_dispatcher_facts(path, src, modules, index).join(",")}],\"interfaces\":[{interfaces.join(",")}],\"task_flows\":[{task_flow_facts(path, src, modules).join(",")}],\"outputs\":[{outputs.join(",")}],\"state_graphs\":[{state_graphs.join(",")}],\"assets\":[{assets.join(",")}],\"components\":[{components.join(",")}],\"package_facts\":null,\"workspace_overlays\":null,\"source_truth\":\"ordinary_jet_source\"}}"
 }
 
 canvas_game_fact_json: fn(fact: CanvasGameFact) -> String {
@@ -663,25 +726,200 @@ is_event_handler_type: fn(ty: String) -> Bool {
     ty.starts_with("Event<") || ty.starts_with("AsyncEvent<") || ty.starts_with("Hook<") || ty.starts_with("DecisionHook<")
 }
 
-task_flow_facts: fn(src: String) -> [String] {
-    needles: [CanvasTaskNeedle]{
-        CanvasTaskNeedle{needle: "#Task(.Group)", kind: "structured_task_scope"},
-        CanvasTaskNeedle{needle: "task ", kind: "task_spawn"},
-        CanvasTaskNeedle{needle: "#Task {{", kind: "task_all"},
-        CanvasTaskNeedle{needle: "#Task(.All)", kind: "task_all"},
-        CanvasTaskNeedle{needle: "#Task(.Race)", kind: "task_race"},
-        CanvasTaskNeedle{needle: "#Task(.Any)", kind: "task_any"},
-        CanvasTaskNeedle{needle: ".join(", kind: "join_task"},
-        CanvasTaskNeedle{needle: "channel", kind: "channel_create"},
-        CanvasTaskNeedle{needle: ".send(", kind: "channel_send"},
-        CanvasTaskNeedle{needle: ".receive(", kind: "channel_receive"},
-        CanvasTaskNeedle{needle: "#Deadline", kind: "deadline_context"},
-    }
-    ^facts: [String]{}
-    loop entry in needles {
-        loop span in text_matches(src, entry.needle) {
-            facts.push("{{\"kind\":{json_str(entry.kind)},\"source\":{json_str(entry.needle)},\"source_span\":{span_json(span)},\"rail\":\"async\",\"semantics\":\"core.tasks_source_truth\"}}")
+task_flow_facts: fn(path: String, src: String, modules: [JetDriverDocModule]) -> [String] {
+    position: canvas_event_module(path, src, modules) ?? return [String]{}
+    doc_module: modules[position]
+    task_flow_facts_for_items(doc_module.ast_names, doc_module.tables, doc_module.items, doc_module.source)
+}
+
+// Task, channel, and deadline facts collected directly from parsed AST nodes,
+// in source-span order.
+task_flow_facts_for_items: fn(ast_names: NameTable, tables: ASTTables, items: [Item], src: String) -> [String] {
+    ^collected: [CanvasTaskFact]{}
+    collect_task_items(ast_names, tables, items, src, ^collected)
+    collected.sort_by(fn(left: CanvasTaskFact, right: CanvasTaskFact) { (left.span.start <=> right.span.start).then(left.span.end <=> right.span.end) })
+    [loop fact in collected { "{{\"kind\":{json_str(fact.kind)},\"source\":{json_str(fact.source)},\"source_span\":{span_json(fact.span)},\"rail\":\"async\",\"semantics\":\"core.tasks_source_truth\"}}" }]
+}
+
+collect_task_items: fn(ast_names: NameTable, tables: ASTTables, items: [Item], src: String, out: ^[CanvasTaskFact]) {
+    loop item in items {
+        if {
+            item == .Func(function) -> {
+                collect_task_fn_body(ast_names, tables, function.body, src, ^out)
+            }
+            item == .Struct(structure) -> {
+                loop method in structure.methods {
+                    collect_task_fn_body(ast_names, tables, method.body, src, ^out)
+                }
+                loop block in structure.trait_impls {
+                    loop method in block.methods {
+                        collect_task_fn_body(ast_names, tables, method.body, src, ^out)
+                    }
+                }
+            }
+            item == .Enum(definition) -> {
+                loop method in definition.methods {
+                    collect_task_fn_body(ast_names, tables, method.body, src, ^out)
+                }
+                loop block in definition.trait_impls {
+                    loop method in block.methods {
+                        collect_task_fn_body(ast_names, tables, method.body, src, ^out)
+                    }
+                }
+            }
+            item == .Impl(implementation) -> {
+                loop method in implementation.methods {
+                    collect_task_fn_body(ast_names, tables, method.body, src, ^out)
+                }
+            }
+            item == .Module(module_value) && ast_module_is_code(module_value) -> {
+                if module_value.body == .Val(body) {
+                    collect_task_items(ast_names, tables, body, src, ^out)
+                }
+            }
         }
     }
-    facts
+}
+
+collect_task_fn_body: fn(ast_names: NameTable, tables: ASTTables, body: [StmtNode], src: String, out: ^[CanvasTaskFact]) {
+    ^combinator_heads: [Span]{}
+    collect_task_stmt_blocks(ast_names, tables, body, ^out)
+    ast_visit_body(tables, tables, body, fn(^out, ^combinator_heads, expression: ExprNode) { note_task_expr(ast_names, tables, src, expression, ^out, ^combinator_heads) }, true)
+}
+
+collect_task_stmt_blocks: fn(ast_names: NameTable, tables: ASTTables, body: [StmtNode], out: ^[CanvasTaskFact]) {
+    loop stmt in body {
+        if ast_stmt_kind(tables, stmt) == {
+            .TaskGroup -> {
+                view: ast_stmt_task_group(tables, stmt)
+                out.push(CanvasTaskFact{kind: "structured_task_scope", source: "#Task(.Group)", span: view.span})
+                collect_task_stmt_blocks(ast_names, tables, ast_view_owned(view.body), ^out)
+            }
+            .ContextBlock -> {
+                view: ast_stmt_context_block(tables, stmt)
+                loop field in ast_view_owned(view.fields) {
+                    if ast_name_text(ast_names, field.name) == "deadline" {
+                        out.push(CanvasTaskFact{kind: "deadline_context", source: "#Deadline", span: view.span})
+                        break
+                    }
+                }
+                collect_task_stmt_blocks(ast_names, tables, ast_view_owned(view.body), ^out)
+            }
+            .While -> collect_task_stmt_blocks(ast_names, tables, ast_view_owned(ast_stmt_while(tables, stmt).body), ^out)
+            .For -> collect_task_stmt_blocks(ast_names, tables, ast_view_owned(ast_stmt_for(tables, stmt).body), ^out)
+            .Loop -> collect_task_stmt_blocks(ast_names, tables, ast_view_owned(ast_stmt_loop(tables, stmt).body), ^out)
+            .CountedLoop -> collect_task_stmt_blocks(ast_names, tables, ast_view_owned(ast_stmt_counted_loop(tables, stmt).body), ^out)
+            .Switch -> {
+                view: ast_stmt_switch(tables, stmt)
+                loop arm in ast_view_owned(view.arms) {
+                    collect_task_stmt_blocks(ast_names, tables, arm.body, ^out)
+                }
+                if view.else_body == .Val(else_stmts) {
+                    collect_task_stmt_blocks(ast_names, tables, ast_view_owned(else_stmts), ^out)
+                }
+            }
+            .Switched -> collect_task_stmt_blocks(ast_names, tables, ast_view_owned(ast_stmt_switched(tables, stmt).body), ^out)
+            .Unsafe -> collect_task_stmt_blocks(ast_names, tables, ast_view_owned(ast_stmt_unsafe(tables, stmt).body), ^out)
+            .Impure -> collect_task_stmt_blocks(ast_names, tables, ast_view_owned(ast_stmt_impure(tables, stmt).body), ^out)
+            .Reactive -> collect_task_stmt_blocks(ast_names, tables, ast_view_owned(ast_stmt_reactive(tables, stmt).body), ^out)
+            .Shield -> collect_task_stmt_blocks(ast_names, tables, ast_view_owned(ast_stmt_shield(tables, stmt).body), ^out)
+            .Defer -> collect_task_stmt_blocks(ast_names, tables, ast_view_owned(ast_stmt_defer(tables, stmt).body), ^out)
+            .Region -> collect_task_stmt_blocks(ast_names, tables, ast_view_owned(ast_stmt_region(tables, stmt).body), ^out)
+            .Policy -> collect_task_stmt_blocks(ast_names, tables, ast_view_owned(ast_stmt_policy(tables, stmt).body), ^out)
+            .Layout -> collect_task_stmt_blocks(ast_names, tables, ast_view_owned(ast_stmt_layout(tables, stmt).body), ^out)
+            .AuthorityScope -> collect_task_stmt_blocks(ast_names, tables, ast_view_owned(ast_stmt_authority_scope(tables, stmt).body), ^out)
+            .ComptimeIf -> {
+                view: ast_stmt_comptime_if(tables, stmt)
+                collect_task_stmt_blocks(ast_names, tables, ast_view_owned(view.then_body), ^out)
+                if view.else_body == .Val(else_stmts) {
+                    collect_task_stmt_blocks(ast_names, tables, ast_view_owned(else_stmts), ^out)
+                }
+            }
+            .ComptimeSwitch -> {
+                view: ast_stmt_comptime_switch(tables, stmt)
+                loop arm in ast_view_owned(view.arms) {
+                    collect_task_stmt_blocks(ast_names, tables, arm.body, ^out)
+                }
+                if view.else_body == .Val(else_stmts) {
+                    collect_task_stmt_blocks(ast_names, tables, ast_view_owned(else_stmts), ^out)
+                }
+            }
+            .ComptimeBlock -> collect_task_stmt_blocks(ast_names, tables, ast_view_owned(ast_stmt_comptime_block(tables, stmt).body), ^out)
+            .Live -> collect_task_stmt_blocks(ast_names, tables, ast_view_owned(ast_stmt_live(tables, stmt).body), ^out)
+            .AssumeDet -> collect_task_stmt_blocks(ast_names, tables, ast_view_owned(ast_stmt_assume_det(tables, stmt).body), ^out)
+            .Transact -> collect_task_stmt_blocks(ast_names, tables, ast_view_owned(ast_stmt_transact(tables, stmt).body), ^out)
+            .ScopeMember -> collect_task_stmt_blocks(ast_names, tables, ast_view_owned(ast_stmt_scope_member(tables, stmt).body), ^out)
+            .Expr | .Val | .Assign | .Return | .Break | .BreakValue | .Continue | .BreakLabel | .BreakLabelValue | .ContinueLabel | .Emit | .DeferClose -> {}
+        }
+    }
+}
+
+note_task_expr: fn(ast_names: NameTable, tables: ASTTables, src: String, expression: ExprNode, out: ^[CanvasTaskFact], combinator_heads: ^[Span]) {
+    if ast_expr_kind(tables, expression) == {
+        .If -> {
+            view: ast_expr_if(tables, expression)
+            collect_task_stmt_blocks(ast_names, tables, ast_view_owned(view.then_body), ^out)
+            collect_task_stmt_blocks(ast_names, tables, ast_view_owned(view.else_body), ^out)
+        }
+        .Lambda -> {
+            lambda: ast_expr_lambda(tables, expression).lambda
+            if lambda.body == .Block(block_body) {
+                collect_task_stmt_blocks(ast_names, tables, block_body, ^out)
+            }
+        }
+        .OrFallback -> {
+            view: ast_expr_or_fallback(tables, expression)
+            if view.fallback == .Block(block_body, _, _) {
+                collect_task_stmt_blocks(ast_names, tables, block_body, ^out)
+            }
+        }
+        .MethodCall -> {
+            view: ast_expr_method_call(tables, expression)
+            span: ast_expr_span(tables, expression)
+            if task_form_of(tables, tables, view.receiver, view.method) == {
+                .Val(.Spawn) -> {
+                    if !task_span_in(combinator_heads, view.method_span) {
+                        out.push(CanvasTaskFact{kind: "task_spawn", source: "task", span: span})
+                    }
+                }
+                .Val(.All) -> {
+                    combinator_heads.push(view.method_span)
+                    source_label: if snippet(src, view.method_span).contains(".All") { "#Task(.All)" } else { "#Task {{" }
+                    out.push(CanvasTaskFact{kind: "task_all", source: source_label, span: span})
+                }
+                .Val(.Race) -> {
+                    combinator_heads.push(view.method_span)
+                    out.push(CanvasTaskFact{kind: "task_race", source: "#Task(.Race)", span: span})
+                }
+                .Val(.Any) -> {
+                    combinator_heads.push(view.method_span)
+                    out.push(CanvasTaskFact{kind: "task_any", source: "#Task(.Any)", span: span})
+                }
+                .Val(.Timeout) -> {}
+                .None -> {
+                    method: ast_name_text(ast_names, view.method)
+                    if method == {
+                        "join" -> out.push(CanvasTaskFact{kind: "join_task", source: ".join(", span: span})
+                        "send" -> out.push(CanvasTaskFact{kind: "channel_send", source: ".send(", span: span})
+                        "receive" -> out.push(CanvasTaskFact{kind: "channel_receive", source: ".receive(", span: span})
+                        else -> {}
+                    }
+                }
+            }
+        }
+        .Call -> {
+            view: ast_expr_call(tables, expression)
+            if ast_name_text(ast_names, view.call.name) == "channel" {
+                out.push(CanvasTaskFact{kind: "channel_create", source: "channel", span: ast_expr_span(tables, expression)})
+            }
+        }
+        .Str | .StrMatchLit | .BinMatchLit | .Int | .Float | .Bool | .Unit | .Char | .ListLit | .MemberSpread | .Spread | .MapLit | .Index | .Slice | .Range | .Ident | .Unary | .Binary | .CompareChain | .UnitLit | .Deref | .RawOf | .Copy | .Place | .Field | .OptField | .OptMethodCall | .StructLit | .TypedLit | .EnumLit | .Tainted | .Present | .Absent | .Todo | .NoElse | .PatternTest | .Ok | .Err | .Try | .TupleLit | .CallValue | .PtrFromAddr | .ComptimeName | .TypeValue | .Paren | .Pipe -> {}
+    }
+}
+
+task_span_in: fn(spans: [Span], target: Span) -> Bool {
+    loop span in spans {
+        if span.start == target.start && span.end == target.end { return true }
+    }
+    false
 }

@@ -39,6 +39,7 @@ use jet_foundation.[
     core_identity_module,
     core_record_leaf,
     interner,
+    type_identity_equal,
     type_is_none,
     type_name,
     type_none,
@@ -391,10 +392,20 @@ sema_call_try_reactive_handle_method: fn(type_delta: ^[InternerDelta], tables: A
             check.diagnostics.push(sema_call_arity_diagnostic("Slots.peek", 1, args.len(), false, span))
             return SemaMethodSpecialCheck{handled: true, value: None}
         }
-        id_ty: types_make(program.registration_graph.interner, ^type_delta, TypeView.Apply{name: "ID", args: [TypeID]{slots_elem}})
-        id_expr: sema_check_expression(^type_delta, tables, args[0].expr, id_ty, program, environment, ^check) ?? return SemaMethodSpecialCheck{handled: true, value: None}
+        id_expr: sema_check_expression(^type_delta, tables, args[0].expr, type_none(), program, environment, ^check) ?? return SemaMethodSpecialCheck{handled: true, value: None}
+        id_unwrapped: sema_expr_unwrap_tag(program.registration_graph.interner, type_delta, id_expr.ty)
+        valid_id: if {
+            sema_call_reflection_pool_id(program.registration_graph.interner, type_delta, id_unwrapped) && types_view(program.registration_graph.interner, type_delta, id_unwrapped) == .Apply(_, id_args_ty) && id_args_ty.len() == 1 -> {
+                id_args_ty[0] == slots_elem || type_identity_equal(types_syntax(program.registration_graph.interner, type_delta, id_args_ty[0]), types_syntax(program.registration_graph.interner, type_delta, slots_elem)) || (sema_type_assignable_in_graph_with_generics(^type_delta, program.registration_graph, slots_elem, id_args_ty[0], environment.module_identity, check.context.generic_params) ?? false)
+            }
+            else -> false
+        }
+        if !valid_id {
+            check.diagnostics.push(sema_error("E0112", ast_over_expr_span(tables, check.tables_own, args[0].expr), "`Slots.peek` needs a matching `ID<T>`, not {sema_type_show(program.registration_graph.interner, type_delta, id_expr.ty)}", "a slot is only reached through the `ID<T>` its own `.add()` returned", "pass the `ID<T>` handle from `.add(...)`"))
+            return SemaMethodSpecialCheck{handled: true, value: None}
+        }
         ^id_args: args
-        ownership: sema_ownership_check_method_call(^type_delta, tables, program, environment, ^check, "Slots.peek", receiver, AccessConvention.Read, [SemaCallParam]{sema_reactive_method_parameter("id", id_ty, AccessConvention.Read)}, ^id_args, span)
+        ownership: sema_ownership_check_method_call(^type_delta, tables, program, environment, ^check, "Slots.peek", receiver, AccessConvention.Read, [SemaCallParam]{sema_reactive_method_parameter("id", id_expr.ty, AccessConvention.Read)}, ^id_args, span)
         if !ownership.accepted || !ownership.complete { return SemaMethodSpecialCheck{handled: true, value: None} }
         if !sema_reactive_peek_check_copy(^type_delta, "Slots", slots_elem, span, program, environment, ^check) {
             return SemaMethodSpecialCheck{handled: true, value: None}

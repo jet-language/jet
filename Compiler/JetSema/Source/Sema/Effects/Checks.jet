@@ -4075,7 +4075,7 @@ sema_effect_cap_bound: fn(cap: ModuleCap, is_core: Bool) -> SemaEffectCapBound? 
     if denied.len() == 0 { return None }
     ^effects: [String]{}
     loop root in authority_grantable_roots() {
-        if root == "Secret" { skip }
+        if sema_effect_is_secret_root(root) { skip }
         if !sema_effect_is_covered_by(root, denied) {
             ^_: sema_effect_set_add(^effects, root)
         }
@@ -6633,6 +6633,7 @@ priv sema_effect_nominal_check_rule: fn(type_table: Interner, type_delta: ^[Inte
 
 priv sema_effect_type_holds_view_in: fn(type_table: Interner, type_delta: ^[InternerDelta], modules: [SemaGraphModuleResult], registration_modules: [SemaRegistrationModule], graph_module: Int, symbols: SymbolTable, ty: TypeID, seen: ^[U32:Bool]) -> Bool {
     if type_is_none(ty) { return false }
+    if sema_ownership_is_allocator_view(type_table, type_delta, ty) { return true }
     if types_view(type_table, type_delta, ty) == {
         .Apply(name, args) -> {
             if sema_expr_is_view_head(name) { return true }
@@ -6835,37 +6836,45 @@ priv sema_effect_field_check_rule: fn(type_table: Interner, type_delta: ^[Intern
 }
 
 priv sema_effect_check_mutated_place: fn(type_table: Interner, type_delta: ^[InternerDelta], modules: [SemaGraphModuleResult], registration_modules: [SemaRegistrationModule], graph_module: Int, symbols: SymbolTable, tree: BodyTree, receiver_id: Int, call_span: Span, batch: ^[Diagnostic]) {
+    if tree.nodes.len() == 0 { return }
     ^cursor: receiver_id
     loop {
-        if cursor < 0 || cursor >= tree.nodes.len() { break }
-        cur_node: tree.nodes[cursor]
-        if cur_node.kind == .Field(base, field_ref) {
-            base_ty: body_type(type_table, tree, base)
-            if !type_is_none(base_ty) {
-                ^seen: [U32:Bool]{}
-                if sema_effect_field_check_rule(type_table, ^type_delta, modules, registration_modules, graph_module, symbols, base_ty, field_ref.name, ^seen) == .Val(rule) {
-                    batch.push(sema_refinement_unproved_write(rule, field_ref.name, call_span))
+        cur_node: body_node(tree, cursor)
+        if cur_node.kind == {
+            .Field(base, field_ref) -> {
+                base_ty: body_type(type_table, tree, base)
+                if !type_is_none(base_ty) {
+                    ^seen: [U32:Bool]{}
+                    if sema_effect_field_check_rule(type_table, ^type_delta, modules, registration_modules, graph_module, symbols, base_ty, field_ref.name, ^seen) == .Val(rule) {
+                        batch.push(sema_refinement_unproved_write(rule, field_ref.name, call_span))
+                    }
                 }
+                cursor = base
             }
-            cursor = base
-        } else if cur_node.kind == .Index(base, _, _, _, _, _) {
-            cursor = base
-        } else if cur_node.kind == .Borrow(inner, _) {
-            cursor = inner
-        } else if cur_node.kind == .Deref(inner) {
-            cursor = inner
-        } else {
-            break
+            .Index(base, _, _, _, _, _) | .PoolSlot(base, _, _, _, _, _) | .Slice(base, _, _, _, _) -> {
+                cursor = base
+            }
+            .Borrow(inner, _) | .Move(inner) | .Deref(inner) -> {
+                cursor = inner
+            }
+            .IntLit(_, _) | .FloatLit(_) | .BoolLit(_) | .CharLit(_) | .StrLit(_) | .Local(_) | .Unit | .InlineBlock(_) | .Uninit | .CtLit(_) | .ConstRef(_) | .TraitConst(_, _, _) | .NumberParam(_) | .CopyPhase(_, _, _, _) | .GlobalShared(_, _) | .Call(_, _, _) | .IndirectCall(_, _, _, _) | .MethodCall(_, _, _, _) | .DistinctCtor(_) | .DistinctConvert(_, _, _, _, _) | .TraitBox(_, _) | .UnitConvert(_, _, _, _, _, _, _, _) | .MathBuiltin(_, _, _) | .PreciseBuiltin(_, _, _) | .Print(_) | .Drop(_) | .Close(_) | .RequireStop(_, _, _) | .Binary(_, _, _, _, _) | .CompareChain(_, _, _) | .Unary(_, _) | .StructLit(_) | .Range(_, _, _) | .Tuple(_) | .List(_, _) | .Map(_) | .EnumCtor(_, _, _) | .Try(_, _, _) | .TryWithContext(_, _, _, _, _, _) | .Lambda(_) | .RawAddressOf(_) | .PtrFromAddr(_, _) | .LayoutLiteral(_) | .LayoutCompare(_, _, _) | .SharedGuardValue(_) | .SharedGuardMap(_, _, _) | .SharedGuardSplit(_, _, _, _) | .SharedGuardWait(_, _, _) | .ConditionNotify(_, _) | .HostCall(_) | .AllocNew(_, _) | .EnumLit(_, _, _) | .JSONLit(_, _, _) | .ListLit(_) | .ListSpread(_) | .MapLit(_) | .Clone(_, _) | .ExplicitCopy(_) | .MaterializeView(_) | .StaticCall(_, _, _, _, _) | .DecodeUnder(_, _) | .BuiltinMethod(_, _, _) | .IfExpr(_, _, _, _, _) | .RawOf(_) | .InvariantViolation(_, _) | .DistinctRaw(_) | .Present(_) | .Absent | .Ok(_) | .Err(_) | .OrFallback(_, _, _) | .OptField(_, _, _) | .OptMethodCall(_, _, _, _) | .PatternMatches(_, _) | .OptionLift2(_, _, _) | .ClosureMethod(_, _, _) | .NumericMethod(_, _) | .NumericBinaryMethod(_, _, _) | .OverflowOpt(_, _, _, _, _) | .HandleMethod(_, _, _) | .CoreClosureCall(_) | .TaskGroupAll(_) | .TaskGroupRace(_) | .TaskGroupAny(_) | .SelectStart | .SelectRecv(_, _) | .SelectAfter(_, _, _) | .SelectWait(_, _) | .FnValue(_) | .Never(_, _) | .TypeTest(_, _) | .TypePath(_) -> break
         }
     }
+}
+
+priv sema_effect_lambda_capture_view_diagnostic: fn(type_table: Interner, type_delta: [InternerDelta], bound: TypeID, span: Span) -> Diagnostic {
+    bound_name: type_name(types_syntax(type_table, type_delta, bound))
+    sema_error("E0631", span, "`{bound_name}` cannot be shared — it holds a view that cannot be captured by an escaping lambda", "a view borrows storage owned by the surrounding scope; capturing a view-holding value inside an escaping lambda could outlive that storage", "copy the view into an owned value before passing it here, or keep the lambda inside the view's scope")
 }
 
 // Refuses `KeyPath.set` / `KeyPath.modify` calls targeting any type that
 // directly or transitively carries `#Check` predicates (including through
 // generic forwarding functions and compound generic roots), refuses mutating
 // builtin/closure/handle methods on fields referenced by an enclosing `#Check`
-// rule, and refuses any `TraitBox` node whose boxed concrete value (directly
-// or via generic instantiation) transitively holds a borrowed view.
+// rule, refuses any `TraitBox` node whose boxed concrete value (directly or
+// via generic instantiation) transitively holds a borrowed view, and refuses
+// instantiations of generic functions whose escaping lambdas capture a type
+// parameter instantiated with a direct or transitive view-holding concrete type.
 sema_effect_check_key_path_writes_and_trait_boxes: fn(type_table: Interner, type_delta: ^[InternerDelta], modules: [SemaGraphModuleResult], registration_modules: [SemaRegistrationModule], inputs: [SemaEffectModuleInput], nodes: [SemaEffectNode], calls: SemaEffectCallIndex, diagnostics: ^[Diagnostic]) {
     ^any_check_rules: false
     loop reg_mod in registration_modules {
@@ -6878,6 +6887,8 @@ sema_effect_check_key_path_writes_and_trait_boxes: fn(type_table: Interner, type
     ^any_generic_kp: false
     ^trait_box_params: [[SemaEffectTraitBoxParam]]{[loop _ in nodes { [SemaEffectTraitBoxParam]{} }]}
     ^any_generic_trait_box: false
+    ^lambda_capture_params: [[String]]{[loop _ in nodes { [String]{} }]}
+    ^any_generic_lambda_capture: false
     loop input_index in 0..<inputs.len() {
         graph_module: inputs[input_index].module_index
         if module_is_core(modules[graph_module].module_identity) { skip }
@@ -6954,6 +6965,21 @@ sema_effect_check_key_path_writes_and_trait_boxes: fn(type_table: Interner, type
                                     if !sema_effect_trait_box_params_has(trait_box_params[fn_node], param_name) {
                                         trait_box_params[fn_node].push(SemaEffectTraitBoxParam{param: param_name.copy(), target_ty: target_ty})
                                         any_generic_trait_box = true
+                                    }
+                                }
+                            }
+                        }
+                    }
+                } else if node.kind == .Lambda(lambda) {
+                    if lambda.capture_facts.escapes && fn_node >= 0 {
+                        loop capture in lambda.captures {
+                            if lambda.materialized_captures.contains(capture.source) || type_is_none(capture.ty) { skip }
+                            ^lc_params: [String]{}
+                            if sema_effect_collect_node_type_params(type_table, type_delta, nodes[fn_node], capture.ty, ^lc_params) {
+                                loop param_name in lc_params {
+                                    if !lambda_capture_params[fn_node].contains(param_name) {
+                                        lambda_capture_params[fn_node].push(param_name.copy())
+                                        any_generic_lambda_capture = true
                                     }
                                 }
                             }
@@ -7058,6 +7084,53 @@ sema_effect_check_key_path_writes_and_trait_boxes: fn(type_table: Interner, type
             }
             if tb_batch.len() > 0 {
                 sema_effect_publish_diagnostics(^diagnostics, inputs[nodes[caller_idx].module_index].source_segments, tb_batch)
+            }
+        }
+    }
+    if any_generic_lambda_capture {
+        ^lc_changed: true
+        loop lc_changed {
+            lc_changed = false
+            loop caller_idx in 0..<nodes.len() {
+                if module_is_core(nodes[caller_idx].module_identity) { skip }
+                loop inst in nodes[caller_idx].instantiations {
+                    callee_idx: if inst.callee_node >= 0 { inst.callee_node } else { sema_effect_node_index(calls.node_by_key, inst.callee) ?? -1 }
+                    if callee_idx < 0 || lambda_capture_params[callee_idx].len() == 0 { skip }
+                    loop param_name in lambda_capture_params[callee_idx] {
+                        bound: sema_effect_param_binding(nodes[callee_idx], inst, param_name)
+                        if type_is_none(bound) { skip }
+                        ^caller_params: [String]{}
+                        if sema_effect_collect_node_type_params(type_table, type_delta, nodes[caller_idx], bound, ^caller_params) {
+                            loop caller_param in caller_params {
+                                if !lambda_capture_params[caller_idx].contains(caller_param) {
+                                    lambda_capture_params[caller_idx].push(caller_param.copy())
+                                    lc_changed = true
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        loop caller_idx in 0..<nodes.len() {
+            if module_is_core(nodes[caller_idx].module_identity) { skip }
+            ^lc_batch: [Diagnostic]{}
+            caller_mod: inputs[nodes[caller_idx].module_index].module_index
+            loop inst in nodes[caller_idx].instantiations {
+                callee_idx: if inst.callee_node >= 0 { inst.callee_node } else { sema_effect_node_index(calls.node_by_key, inst.callee) ?? -1 }
+                if callee_idx < 0 || lambda_capture_params[callee_idx].len() == 0 { skip }
+                loop param_name in lambda_capture_params[callee_idx] {
+                    bound: sema_effect_param_binding(nodes[callee_idx], inst, param_name)
+                    if type_is_none(bound) { skip }
+                    ^view_seen: [U32:Bool]{}
+                    if sema_effect_type_holds_view_in(type_table, ^type_delta, modules, registration_modules, caller_mod, calls.symbols, bound, ^view_seen) {
+                        lc_batch.push(sema_effect_lambda_capture_view_diagnostic(type_table, type_delta, bound, inst.span))
+                        break
+                    }
+                }
+            }
+            if lc_batch.len() > 0 {
+                sema_effect_publish_diagnostics(^diagnostics, inputs[nodes[caller_idx].module_index].source_segments, lc_batch)
             }
         }
     }
@@ -9282,6 +9355,10 @@ sema_effect_solve_scoped: fn(solved: ^[[String]], pending: ^[SemaEffectPending],
     }
 }
 
+priv sema_effect_is_secret_root: fn(effect_name: String) -> Bool {
+    sema_effect_root(effect_name) == "Secret"
+}
+
 // The "secret" reachability row: only a direct `Secret` read seeds it, never
 // the every-root row of an open-world (maximal) call, and callers inherit it
 // along call edges. E1264 consults this row, not `solved`.
@@ -10952,7 +11029,7 @@ sema_effect_check_node: fn(node: SemaEffectNode, solved: [String], secret_reache
         valid = false
     }
     secret_granted: loop bound in node.declared {
-        if sema_effect_root(bound) == "Secret" {
+        if sema_effect_is_secret_root(bound) {
             break true
         }
     } ?? false

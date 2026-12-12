@@ -1,0 +1,124 @@
+// A struct with a compiler-answered member before later fields (such as
+// `MarkerArgInfo`, whose `value` precedes `span`) must lay out into static
+// data without misaligning `ir_static_struct`'s cached field plan.
+use {
+    jet_foundation.[FnBody, TComptimeField, TComptimeValue, TConstantDef, TImplDef, TTypeDef, Type, TypeTupleField, interner, symbol_table]
+    jet_ir.[IRStaticBuild, IRStaticReloc, ir_intern_tid, ir_module_new, ir_name, ir_program_declared, ir_rows_test_struct, ir_static_members, ir_static_new, ir_static_struct_at, ir_value_type]
+}
+
+// Reads an 8-byte little-endian word from `bytes` starting at `offset`.
+static_test_read_i64: fn(bytes: [U8], offset: Int) -> Int {
+    ^word: 0
+    loop byte in 0..<8 {
+        word = word | (Int{bytes[offset + byte]} << (8 * byte))
+    }
+    word
+}
+
+#Test("ir_static_struct skips answered members without misaligning later fields in its plan") {
+    ^table: interner()
+    span_def: ir_rows_test_struct(
+        ^table,
+        "SourceSpan",
+        [String]{},
+        [TypeTupleField]{
+            TypeTupleField{name: "file", ty: Type.String},
+            TypeTupleField{name: "start", ty: Type.Int},
+            TypeTupleField{name: "end", ty: Type.Int},
+        },
+    )
+    marker_arg_def: ir_rows_test_struct(
+        ^table,
+        "MarkerArgInfo",
+        [String]{},
+        [TypeTupleField]{
+            TypeTupleField{name: "name", ty: Type.String},
+            TypeTupleField{name: "type", ty: Type.Int},
+            TypeTupleField{name: "value", ty: Type.Int},
+            TypeTupleField{name: "span", ty: Type.Named{name: "SourceSpan"}},
+        },
+    )
+    p: ir_program_declared([TTypeDef]{span_def, marker_arg_def}, [TImplDef]{}, [TConstantDef]{}, [FnBody]{}, symbol_table(), table)
+    ^m: ir_module_new()
+
+    marker_arg_ty: ir_intern_tid(^m, p, Type.Named{name: "MarkerArgInfo"})
+    marker_arg_row: ir_value_type(^m, p, marker_arg_ty) ?? panic("MarkerArgInfo lays out")
+    span_ty: ir_intern_tid(^m, p, Type.Named{name: "SourceSpan"})
+    span_row: ir_value_type(^m, p, span_ty) ?? panic("SourceSpan lays out")
+
+    marker_members: ir_static_members(^m, p, marker_arg_row) ?? panic("MarkerArgInfo members")
+    span_members: ir_static_members(^m, p, span_row) ?? panic("SourceSpan members")
+    ^value_offset: -1
+    ^span_offset: -1
+    loop member in marker_members {
+        if ir_name(m, member.name) == "value" { value_offset = member.offset }
+        if ir_name(m, member.name) == "span" { span_offset = member.offset }
+    }
+    ^start_offset: -1
+    ^end_offset: -1
+    loop member in span_members {
+        if ir_name(m, member.name) == "start" { start_offset = member.offset }
+        if ir_name(m, member.name) == "end" { end_offset = member.offset }
+    }
+    assert(value_offset >= 0 && span_offset >= 0 && start_offset >= 0 && end_offset >= 0)
+
+    first_fields: [TComptimeField]{
+        TComptimeField{name: "name", value: TComptimeValue.String{value: "reason"}},
+        TComptimeField{name: "type", value: TComptimeValue.Int{value: 7}},
+        TComptimeField{name: "value", value: TComptimeValue.Int{value: 999}},
+        TComptimeField{
+            name: "span",
+            value: TComptimeValue.Struct{
+                type_name: "SourceSpan",
+                fields: [TComptimeField]{
+                    TComptimeField{name: "file", value: TComptimeValue.String{value: "a.jet"}},
+                    TComptimeField{name: "start", value: TComptimeValue.Int{value: 10}},
+                    TComptimeField{name: "end", value: TComptimeValue.Int{value: 25}},
+                },
+            },
+        },
+    }
+    second_fields: [TComptimeField]{
+        TComptimeField{name: "name", value: TComptimeValue.String{value: "note"}},
+        TComptimeField{name: "type", value: TComptimeValue.Int{value: 11}},
+        TComptimeField{name: "value", value: TComptimeValue.Int{value: 888}},
+        TComptimeField{
+            name: "span",
+            value: TComptimeValue.Struct{
+                type_name: "SourceSpan",
+                fields: [TComptimeField]{
+                    TComptimeField{name: "file", value: TComptimeValue.String{value: "b.jet"}},
+                    TComptimeField{name: "start", value: TComptimeValue.Int{value: 40}},
+                    TComptimeField{name: "end", value: TComptimeValue.Int{value: 55}},
+                },
+            },
+        },
+    }
+
+    ^s: IRStaticBuild{bytes: [[U8]]{}, relocs: [[IRStaticReloc]]{}}
+    first_obj: ir_static_new(^s, m.types[marker_arg_row].size)
+    second_obj: ir_static_new(^s, m.types[marker_arg_row].size)
+    assert(ir_static_struct_at(^m, p, ^s, first_obj, 0, marker_arg_ty, marker_arg_row, first_fields))
+    assert(ir_static_struct_at(^m, p, ^s, second_obj, 0, marker_arg_ty, marker_arg_row, second_fields))
+
+    // Answered `value` stays zero in runtime statics; `span` after it is written.
+    assert_eq(static_test_read_i64(s.bytes[first_obj], value_offset), 0)
+    assert_eq(static_test_read_i64(s.bytes[first_obj], span_offset + start_offset), 10)
+    assert_eq(static_test_read_i64(s.bytes[first_obj], span_offset + end_offset), 25)
+    assert_eq(static_test_read_i64(s.bytes[second_obj], value_offset), 0)
+    assert_eq(static_test_read_i64(s.bytes[second_obj], span_offset + start_offset), 40)
+    assert_eq(static_test_read_i64(s.bytes[second_obj], span_offset + end_offset), 55)
+
+    // Cached plan for MarkerArgInfo keeps the three emitted fields in order.
+    ^found_plan: false
+    loop layout in s.layouts {
+        if layout.row == marker_arg_row {
+            found_plan = true
+            assert_eq(layout.plan.len(), 3)
+            assert_eq(layout.plan[0].name, "name")
+            assert_eq(layout.plan[1].name, "type")
+            assert_eq(layout.plan[2].name, "span")
+        }
+    }
+    assert(found_plan)
+}

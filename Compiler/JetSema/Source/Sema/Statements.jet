@@ -24,6 +24,7 @@ use jet_foundation.[
     NamedSpan,
     NodeKind,
     OrFallback,
+    PolicyKey,
     Span,
     StmtNode,
     SwitchArm,
@@ -112,6 +113,7 @@ use jet_foundation.[
     expr_source_end,
     interner,
     name_empty,
+    policy_widens,
     registration_marker_seals,
     symbol_key_text,
     type_is_none,
@@ -2025,11 +2027,27 @@ sema_stmt_check_scoped_statement: fn(type_delta: ^[InternerDelta], tables: ASTTa
             span: ast_over_stmt_policy(tables, check.tables_own, statement).span
             previous_unit_policy: sema_scope_push_unit_policy(^check.scopes, declarations)
             // `#Runtime(mode) { … }` is the run-time policy over the block,
-            // read as `context.runtime_policy`. `.Only` holds through any
-            // nested `.NoEager`, which would widen it.
+            // read as `context.runtime_policy`. Widening an outer `.Only` with
+            // an inner `.NoEager` is refused with E0355 while keeping `.Only`
+            // active for the body.
             outer_runtime: check.context.runtime_policy
-            if sema_policy_runtime_mode(declarations) == .Val(mode) && !sema_runtime_policy_only(outer_runtime) {
-                check.context.runtime_policy = Val(mode)
+            if sema_policy_runtime_mode(declarations) == .Val(mode) {
+                if {
+                    outer_runtime == .Val(outer_mode) && policy_widens(PolicyKey.Runtime, outer_mode, mode) -> {
+                        ^runtime_span: span
+                        loop declaration in declarations {
+                            if declaration.key == PolicyKey.Runtime {
+                                runtime_span = declaration.span
+                                break
+                            }
+                        }
+                        check.diagnostics.push(sema_error("E0355", runtime_span, "invalid effective `runtime` policy", "package, module, function, and block declarations share one ladder; inner declarations may not conflict with or widen an outer safety constraint", "remove the conflict or tighten the inner declaration"))
+                    }
+                    !sema_runtime_policy_only(outer_runtime) -> {
+                        check.context.runtime_policy = Val(mode)
+                    }
+                    else -> {}
+                }
             }
             if check.scopes.comptime_execution_depth > 0 && sema_runtime_policy_only(sema_policy_runtime_mode(declarations)) {
                 check.diagnostics.push(sema_runtime_only_build_time_diagnostic("Compile-time code runs this block", span))

@@ -157,21 +157,21 @@ jet_config_data_value: fn(value: ^^CtValue) -> CtValue {
             items: [loop entry in entries { CtMapEntry{key: entry.key.copy(), value: jet_config_data_value(entry.value.copy())} }]
             CtValue.Map{entries: items}
         }
-        .Struct(type_name, fields) -> {
+        .Struct(struct_name, fields) -> {
             ^kept: [NamedCtValue]{}
             loop field in fields {
                 if jet_config_value_absent(field.value) { skip }
                 kept.push(NamedCtValue{name: field.name.copy(), value: jet_config_data_value(field.value.copy())})
             }
-            CtValue.Struct{type_name: type_name, fields: kept}
+            CtValue.Struct{type_name: struct_name, fields: kept}
         }
-        .Enum(type_name, variant, args) -> {
+        .Enum(enum_name, variant, args) -> {
             ^kept: [CtEnumArg]{}
             loop argument in args {
                 if jet_config_value_absent(argument.value) { skip }
                 kept.push(CtEnumArg{label: argument.label.copy(), value: jet_config_data_value(argument.value.copy())})
             }
-            CtValue.Enum{type_name: type_name, variant: variant, args: kept}
+            CtValue.Enum{type_name: enum_name, variant: variant, args: kept}
         }
         .Present(inner) -> jet_config_data_value(inner)
         .Int(_) | .Float(_) | .Bool(_) | .Char(_) | .Str(_) | .BigInt(_) | .Bytes(_) | .Failed(_) | .Unit | .Closure(_) -> value
@@ -311,20 +311,20 @@ compiler_service_value_wire: fn(value: CtValue) -> Dyn? {
             }
             Val(compiler_service_tag("Map", Dyn.Array(items)))
         }
-        .Struct(type_name, fields) -> {
+        .Struct(struct_name, fields) -> {
             ^items: [Dyn]{}
             loop field in fields {
                 items.push(Dyn.Object(["name": Dyn.Text(field.name), "value": compiler_service_value_wire(field.value) ?? return None]))
             }
-            Val(compiler_service_tag("Struct", Dyn.Object(["type": Dyn.Text(type_name), "fields": Dyn.Array(items)])))
+            Val(compiler_service_tag("Struct", Dyn.Object(["type": Dyn.Text(struct_name), "fields": Dyn.Array(items)])))
         }
-        .Enum(type_name, variant, args) -> {
+        .Enum(enum_name, variant, args) -> {
             ^items: [Dyn]{}
             loop argument in args {
                 label: if argument.label == .Val(text) { Dyn.Text(text) } else { Dyn.Null }
                 items.push(Dyn.Object(["label": label, "value": compiler_service_value_wire(argument.value) ?? return None]))
             }
-            Val(compiler_service_tag("Enum", Dyn.Object(["type": Dyn.Text(type_name), "variant": Dyn.Text(variant), "args": Dyn.Array(items)])))
+            Val(compiler_service_tag("Enum", Dyn.Object(["type": Dyn.Text(enum_name), "variant": Dyn.Text(variant), "args": Dyn.Array(items)])))
         }
         .Present(inner) -> Val(compiler_service_tag("Present", compiler_service_value_wire(inner) ?? return None))
         .Unit -> Val(Dyn.Text("Unit"))
@@ -396,17 +396,17 @@ compiler_service_value_from_wire: fn(value: Dyn) -> CtValue? {
             Val(CtValue.Map{entries: entries})
         }
         "Struct" -> {
-            type_name: compiler_service_text(payload, "type") ?? return None
+            struct_name: compiler_service_text(payload, "type") ?? return None
             ^fields: [NamedCtValue]{}
             loop item in compiler_service_array(payload, "fields") ?? return None {
                 name: compiler_service_text(item, "name") ?? return None
                 field_value: compiler_service_value_from_wire(compiler_service_get(item, "value") ?? return None) ?? return None
                 fields.push(NamedCtValue{name: name, value: field_value})
             }
-            Val(CtValue.Struct{type_name: type_name, fields: fields})
+            Val(CtValue.Struct{type_name: struct_name, fields: fields})
         }
         "Enum" -> {
-            type_name: compiler_service_text(payload, "type") ?? return None
+            enum_name: compiler_service_text(payload, "type") ?? return None
             variant: compiler_service_text(payload, "variant") ?? return None
             ^args: [CtEnumArg]{}
             loop item in compiler_service_array(payload, "args") ?? return None {
@@ -414,7 +414,7 @@ compiler_service_value_from_wire: fn(value: Dyn) -> CtValue? {
                 argument_value: compiler_service_value_from_wire(compiler_service_get(item, "value") ?? return None) ?? return None
                 args.push(CtEnumArg{label: label, value: argument_value})
             }
-            Val(CtValue.Enum{type_name: type_name, variant: variant, args: args})
+            Val(CtValue.Enum{type_name: enum_name, variant: variant, args: args})
         }
         "Present" -> Val(CtValue.Present{value: compiler_service_value_from_wire(payload) ?? return None})
         else -> None
@@ -434,8 +434,8 @@ compiler_service_key_wire: fn(key: CtKey) -> Dyn {
         .Bool(flag) -> compiler_service_tag("Bool", Dyn.Bool(flag))
         .Char(character) -> compiler_service_tag("Char", Dyn.Text("{character}"))
         .Tuple(fields) -> compiler_service_tag("Tuple", compiler_service_named_keys_wire(fields))
-        .Struct(type_name, fields) -> compiler_service_tag("Struct", Dyn.Object(["type": Dyn.Text(type_name), "fields": compiler_service_named_keys_wire(fields)]))
-        .Enum(type_name, variant) -> compiler_service_tag("Enum", Dyn.Object(["type": Dyn.Text(type_name), "variant": Dyn.Text(variant)]))
+        .Struct(struct_name, fields) -> compiler_service_tag("Struct", Dyn.Object(["type": Dyn.Text(struct_name), "fields": compiler_service_named_keys_wire(fields)]))
+        .Enum(enum_name, variant) -> compiler_service_tag("Enum", Dyn.Object(["type": Dyn.Text(enum_name), "variant": Dyn.Text(variant)]))
     }
 }
 
@@ -475,12 +475,12 @@ compiler_service_key_from_wire: fn(value: Dyn) -> CtKey? {
         }
         "Tuple" -> Val(CtKey.Tuple{fields: compiler_service_named_keys_from_wire(payload) ?? return None})
         "Struct" -> {
-            type_name: compiler_service_text(payload, "type") ?? return None
-            Val(CtKey.Struct{type_name: type_name, fields: compiler_service_named_keys_from_wire(compiler_service_get(payload, "fields") ?? return None) ?? return None})
+            struct_name: compiler_service_text(payload, "type") ?? return None
+            Val(CtKey.Struct{type_name: struct_name, fields: compiler_service_named_keys_from_wire(compiler_service_get(payload, "fields") ?? return None) ?? return None})
         }
         "Enum" -> {
-            type_name: compiler_service_text(payload, "type") ?? return None
-            Val(CtKey.Enum{type_name: type_name, variant: compiler_service_text(payload, "variant") ?? return None})
+            enum_name: compiler_service_text(payload, "type") ?? return None
+            Val(CtKey.Enum{type_name: enum_name, variant: compiler_service_text(payload, "variant") ?? return None})
         }
         else -> None
     }

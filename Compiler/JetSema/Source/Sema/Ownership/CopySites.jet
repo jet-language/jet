@@ -11,6 +11,7 @@ use jet_foundation.[
     ASTTables,
     AccessConvention,
     Binding,
+    CallArg,
     Diagnostic,
     DiagnosticFixApplicability,
     ExprNode,
@@ -21,6 +22,7 @@ use jet_foundation.[
     NAME_UNDERSCORE,
     NAME_VAL,
     NameTable,
+    PlaceAccess,
     Span,
     SymbolKind,
     TextEdit,
@@ -39,6 +41,7 @@ use jet_foundation.[
     ast_over_expr_paren,
     ast_over_expr_present,
     ast_over_expr_slice,
+    ast_over_expr_source_span,
     ast_over_expr_span,
     ast_over_name_text,
     diagnostic_with_edit_grade,
@@ -89,10 +92,10 @@ sema_copy_site_carrier_payload: fn(ast_names: NameTable, tables: ASTTables, own:
         }
         .EnumLit -> {
             enum_lit_view: ast_over_expr_enum_lit(tables, own, value)
-            type_name: enum_lit_view.type_name
+            enum_type_name: enum_lit_view.type_name
             variant: enum_lit_view.variant
             args: enum_lit_view.args
-            if type_name != name_empty() || args.len() != 1 || (variant != NAME_VAL && variant != NAME_OK && variant != NAME_ERR) { None } else if args[0] == .Positional(inner) { Val(inner) } else { None }
+            if enum_type_name != name_empty() || args.len() != 1 || (variant != NAME_VAL && variant != NAME_OK && variant != NAME_ERR) { None } else if args[0] == .Positional(inner) { Val(inner) } else { None }
         }
         // A `x.move()` argument is the mark's own move.
         .Call -> {
@@ -409,6 +412,7 @@ sema_copy_site_require_move_mark: fn(type_delta: ^[InternerDelta], tables: ASTTa
             return true
         }
         span: Span{start: root.span.start, end: value.span.end}
+        if sema_copy_site_has_written_take_mark(tables, check.tables_own, span) { return true }
         loop reported in check.diagnostics {
             if reported.code == "E0209" && reported.span == .Val(known) {
                 if sema_ownership_span_same(known, span) { return false }
@@ -419,8 +423,41 @@ sema_copy_site_require_move_mark: fn(type_delta: ^[InternerDelta], tables: ASTTa
         return false
     }
     // A payload name (`found`) is its own root: it comes out of its subject.
+    span: Span{start: root.span.start, end: value.span.end}
+    if field && sema_copy_site_has_written_take_mark(tables, check.tables_own, span) { return true }
     owner: if value.kind == .Local(_) { "its matched subject" } else if root.kind == .Local(local) { "`{local.name}`" } else { "its owner" }
-    check.diagnostics.push(sema_copy_site_move_mark_diagnostic(sema_copy_site_place_text(value), Span{start: root.span.start, end: value.span.end}, owner))
+    check.diagnostics.push(sema_copy_site_move_mark_diagnostic(sema_copy_site_place_text(value), span, owner))
+    false
+}
+
+// Whether a call argument carries a written `^^` take mark directly on the
+// field place at `span`. Call-mark checking (`CallMarks.jet`) reports E0225 on
+// `^^owner.field` with the `.move()` replacement edit, so the field-copy check
+// defers to it instead of stopping argument typing early with E0209.
+sema_copy_site_call_arg_has_written_take_mark: fn(tables: ASTTables, own: ASTTables, arg: CallArg, span: Span) -> Bool {
+    if arg.mark == .Val(mark) && mark.access == PlaceAccess.Take {
+        return sema_ownership_span_same(ast_over_expr_source_span(tables, own, arg.expr), span)
+    }
+    false
+}
+
+sema_copy_site_has_written_take_mark: fn(tables: ASTTables, own: ASTTables, span: Span) -> Bool {
+    loop call in tables.calls {
+        loop arg in call.args {
+            if sema_copy_site_call_arg_has_written_take_mark(tables, own, arg, span) { return true }
+        }
+    }
+    loop arg in tables.list_call_arg {
+        if sema_copy_site_call_arg_has_written_take_mark(tables, own, arg, span) { return true }
+    }
+    loop call in own.calls {
+        loop arg in call.args {
+            if sema_copy_site_call_arg_has_written_take_mark(tables, own, arg, span) { return true }
+        }
+    }
+    loop arg in own.list_call_arg {
+        if sema_copy_site_call_arg_has_written_take_mark(tables, own, arg, span) { return true }
+    }
     false
 }
 
