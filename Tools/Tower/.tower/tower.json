@@ -3,7 +3,7 @@
     "version": 4,
     "project": "Jet",
     "nextNum": 7089,
-    "rev": 118034,
+    "rev": 118037,
     "ui": {
       "toggled": [
         "dec-group:syntax",
@@ -51632,7 +51632,7 @@
       "parentId": null,
       "needsAcceptance": false,
       "created": "2026-11-25T17:38:39.163Z",
-      "updated": "2026-12-12T20:05:37.571Z",
+      "updated": "2026-12-12T20:10:17.655Z",
       "updatedBy": "Orchestrator"
     },
     {
@@ -53998,8 +53998,8 @@
       "parentId": null,
       "needsAcceptance": false,
       "created": "2026-11-27T21:28:10.503Z",
-      "updated": "2026-12-12T18:56:44.674Z",
-      "updatedBy": "jet-reviewer",
+      "updated": "2026-12-12T20:10:19.052Z",
+      "updatedBy": "Orchestrator",
       "criteriaLastN": 6
     },
     {
@@ -114390,8 +114390,8 @@
         }
       ],
       "draftedBy": "Orchestrator",
-      "reviewedBy": null,
-      "draft": true,
+      "reviewedBy": "Ballot-Re-Reviewer-5ac0fece",
+      "draft": false,
       "status": "open",
       "created": "2026-12-12T19:32:39.563Z"
     },
@@ -114620,6 +114620,240 @@
       "draft": true,
       "status": "open",
       "created": "2026-12-12T19:32:41.468Z"
+    },
+    {
+      "id": "D-FOREIGN-BRIDGE1",
+      "cardId": "c0im9zg7",
+      "group": "other",
+      "title": "External foreign bridges: typed link facts, unsealed FFI under Unsafe, worker Python, and consuming finish",
+      "situation": "Jet is moving its C, Python, and Rust bridges out of the compiler into ordinary external libraries. Today those bridges depend on hardcoded compiler link steps, Core-only unsafe seals, and a hardcoded C effect name on targets. Every programmer who calls foreign code or audits unsafe dependencies feels this boundary. This ballot sets the public contract for external bridge libraries across build linking, unsafe safety checks, Python execution, and fallible handle closing. We recommend Option A: typed link facts from item expansion, no third-party unsafe seals, crash-isolated worker Python by default, and consuming finish beside infallible close.",
+      "gist": "How should external foreign bridge libraries handle native linking, unsafe boundaries, default Python execution, and fallible handle closing?",
+      "lesson": "A foreign bridge has two jobs: generating checked Jet wrappers at compile time and linking native code during the build. Pure compile-time expansion cannot run external tools or hide unsafe code from callers. Running native toolchains in explicit build stages and keeping foreign effects unsealed under Unsafe preserves auditing. Defaulting Python to an isolated worker and pairing infallible close with consuming finish keeps one safety rule across Jet.",
+      "explainer": "External bridge packages implement a public ForeignBridge trait alongside item expansion. Pure expansion emits checked foreign declarations plus a typed link request and bridge-identity digest. The build stage then invokes native toolchains under explicit Exec and FS authority without arbitrary linker flags.\n\nNo third-party package receives Core's unsafe seal. Foreign calls charge the package's FFI effect under Unsafe, so denying Unsafe always blocks them. Worker Python stays the crash-isolated default, while in-process CPython requires an unsafe block and a GIL token. Foreign handles follow Jet's consuming finish law beside infallible close.",
+      "story": "Maya uses external C and Python packages to parse binary files and run a small model. Her team denies Unsafe on its request-handling package and expects every foreign call to fail compilation there. When a Python extension crashes, her Jet server should catch a normal error instead of dying. When she writes to a C file handle, she wants explicit close errors through finish while automatic cleanup stays safe on early returns.",
+      "inWild": "// Rust PyO3 gates in-process CPython behind a GIL token and owned vs borrowed handles:\n// https://docs.rs/pyo3/latest/pyo3/\nPython::with_gil(|py| -> PyResult<i64> { py.import(\"ops\")?.call_method1(\"add\", (2, 3))?.extract() })\n// Rust cxx and Mozilla UniFFI ship external bridge generators over a minimal C ABI:\n// https://cxx.rs/ and https://mozilla.github.io/uniffi-rs/",
+      "detail": "This ballot settles the remaining public-API and safety-boundary gates for card `#7066 c3` (audit §9 items B3, B4, and B5). Prior ratifications already settle the surrounding choices. `D-FFI-FIRSTPARTY1=B` makes all language readers external packages, with C and Python top priority. `D-CONSTTIME-HOME1=B` keeps `Compiler/JetTimingCheck/` as a versioned internal compiler component. `D-PYTHON-MODE1=A` places `FFI` and package effects (`c.FFI`, `python.FFI`, `python.FFI(\"ops\")`) beneath `Unsafe`.\n\nLive code already provides open `FFI` (`Compiler/Prelude/Effects.jet:165-177`), `ExpandItems` (`Core/Prelude/Prelude.jet:820-836`), `Language` (`Core/Prelude/Prelude.jet:1297-1300`), and `JetDriverForeignLinkFacts` (`Compiler/JetDriver/Source/Driver/ForeignDeps.jet:84-92`). However, `ForeignBridge` does not yet exist, and 24 hardcoded `Language` structs plus 9,155 compiler LOC still host foreign binding and linking. Core seals `#Unsafe` via `module_is_core` (`Compiler/JetSema/Source/Sema/Effects/Checks.jet:4061-4064,4115-4123`). `Core/Target/Target.jet:79,101` hardcodes the `\"c.FFI\"` alias string, and `Tests/diagnostics_coverage_allowlist.tsv:66-68` still leaves `E3201`, `E3209`, and `E3210` without UI snapshots.\n\nUnder Option A, `ForeignBridge` pairs with `DSL` and `ExpandItems`. Pure `expand_items` emits checked C-ABI `extern` declarations and safe wrappers carrying `<pkg>.FFI(\"<lib>\")`. Pure `expand_data` emits a typed `ForeignLinkRequest` plus a deterministic bridge-identity digest into `JetDriverForeignLinkFacts`. Native tools (`cc`, `cargo`, `clang`, `pkg-config`) run only in the explicit build stage under `Exec` and `FS` authority. Respecting `R-NO-COMPILE-CACHING-OR-2F32BB`, Jet source always compiles fresh; the bridge digest verifies native foreign-archive provenance and prevents stale `.a` reuse across toolchain upgrades.\n\nOption A grants no third-party `#Unsafe` seal, keeping Core's `module_is_core` rule intact. Because `D-PYTHON-MODE1=A` puts every `<pkg>.FFI` under `Unsafe`, `deny: [Unsafe]` and `-[!Unsafe]>` always refuse foreign calls by ancestry. Generated bridge wrappers marshal over safe Jet primitives (`[U8]`, `#Layout(c)` records) around the single raw `extern` edge, avoiding bare `Unsafe` leaks when callers grant `python.FFI(\"ops\")`. `Core/Target/Target.jet:79,101` replaces the `\"c.FFI\"` string with a native-ABI capability check independent of local import aliases.\n\nOption A keeps the crash-isolated supervised worker process (`python.FFI(\"<lib>\")`) as the safe Python default. Optional in-process CPython requires `#Unsafe(\"reason\")`, an explicit `^PyGIL` capability token (accounting for free-threaded CPython 3.13t), and distinct owned (`#!Copy`, `impl Close`) versus borrowed object handles. Foreign handles with fallible close (`fclose`, `sqlite3_close`) follow ratified `D-FILEWRITER-CLOSE1=A`. They pair infallible `Close.close(^^self) Never!` with consuming `finish: fn(^^self) ... E!`, keeping quiet post-error cleanup and loud unhandled normal-exit loss.\n\nEvery option keeps Jet's minimal C ABI floor in core: `#Layout(c)`, C-ABI `extern` lowering (`BuildForeign.jet`), and C-safe checks (`Guest.jet`). Core also retains callback trampolines (`FFICallback.jet`), the `FFI` + `#Unsafe` floor, comptime foreign refusal, and `#build.target.layout.*`. Pre-extraction UI snapshots for `E3201`, `E3209`, and `E3210` apply under every option. `D-UNSAFE-SCOPE1` remains open separately; Option A stays compatible either way.",
+      "options": [
+        {
+          "key": "A",
+          "name": "Typed bridge link facts, unsealed FFI, worker Python, consuming finish",
+          "detail": "Add a public `ForeignBridge` trait paired with `DSL` and `ExpandItems`. Pure expansion emits checked foreign wrappers plus a typed `ForeignLinkRequest` and deterministic bridge-identity digest. Native toolchains run only in the explicit build stage under `Exec` and `FS` authority.\n\nNo third-party `#Unsafe` seal is added; external bridges charge `<pkg>.FFI` under `Unsafe` and marshal safely around the raw `extern` edge. Target rules drop the hardcoded `\"c.FFI\"` alias string. Python defaults to a supervised worker process, gating in-process CPython behind `#Unsafe` and `^PyGIL`, while fallible foreign handles pair infallible `Close` with consuming `finish`.",
+          "technical": "`ExpandItems.expand_data` feeds `ForeignLinkRequest` and bridge-identity bytes (bridge version, source, native toolchain, target) into `JetDriverForeignLinkFacts` (`Compiler/JetDriver/Source/Driver/ForeignDeps.jet:84-92`). Jet source stays uncached per `R-NO-COMPILE-CACHING-OR-2F32BB`; the digest verifies native archive provenance only.\n\nKeep Core's `module_is_core` seal (`Checks.jet:4061-4064`) unchanged and migrate `Core/Target/Target.jet:79,101` from `\"c.FFI\"` to a native-ABI capability check. Gate optional in-process CPython behind `#Unsafe(\"reason\")`, `^PyGIL`, and `#!Copy` owned vs borrowed handles. Standardize fallible foreign close on `D-FILEWRITER-CLOSE1=A`: `Close.close(^^self) Never!` plus consuming `finish: fn(^^self) ... E!`.",
+          "code": "// Proposed external bridge contract (Option A):\nPyOps: PyBridge{ module \"ops\"; fn add(a: Int, b: Int) -> Int }\n// Worker Python by default under python.FFI(\"ops\") (child of Unsafe):\nsum: PyOps.add(2, 3)!\n// Opt-in expert in-process CPython requires #Unsafe + ^PyGIL:\n#Unsafe(\"GIL held; owned PyObject\") { fast_add(^gil, 2, 3)! }\n// Fallible foreign handles pair infallible Close with consuming finish:\nfile.finish()!"
+        },
+        {
+          "key": "B",
+          "name": "Typed bridge link facts, manifest Unsafe seals, fallible Close",
+          "detail": "Keep Option A's typed `ForeignBridge` link facts, build-stage authority, non-alias target check, and worker-default Python. Add an explicit package-manifest trust seal so a root package can seal named external bridges' internal `#Unsafe` marshaling behind `<pkg>.FFI`.\n\nAlso allow foreign handles to report close errors through a fallible close contract during automatic scope exit instead of requiring a separate consuming `finish` call.",
+          "technical": "Extends `package.jet` trust policy so approved bridge packages share Core's `module_is_core` `#Unsafe` sealing for internal pointer marshaling while still charging `<pkg>.FFI` under `Unsafe`. Lets bridges write raw-pointer marshaling freely without leaking bare `Unsafe` to callers holding `python.FFI(\"ops\")`.\n\nAmends `D-FILEWRITER-CLOSE1=A` and `Compiler/Prelude/Traits.jet:254-258` (`Close`). Adds either fallible `Close` or a sibling `TryClose` trait for foreign handles, requiring new unwinding and double-failure rules.",
+          "code": "// Proposed Option B: manifest trust seal + fallible scope close\n// In package.jet: policy: { trust_unsafe_bridges: [\"c\", \"python\"] }\nPyOps: PyBridge{ module \"ops\"; fn add(a: Int, b: Int) -> Int }\nsum: PyOps.add(2, 3)!\n// Foreign handle reports close failure via fallible Close / TryClose\nhandle: c_files.open(\"data.bin\")!"
+        },
+        {
+          "key": "C",
+          "name": "Build-script linking, unsealed FFI, in-process Python default, consuming finish",
+          "detail": "Skip adding a `ForeignBridge` driver link-request contract. External bridge packages run `cc`, `cargo`, `clang`, and `pkg-config` directly through ordinary `build.jet` steps. Unsealed FFI under `Unsafe`, the non-alias target check, and consuming `finish` beside infallible `Close` remain the same as Option A.\n\nMake in-process CPython with `^PyGIL` and owned/borrowed handles the default Python mode. That lowers call latency and enables direct object sharing, while moving the isolated worker process to opt-in.",
+          "technical": "Avoids adding `ForeignLinkRequest` or bridge-identity digests to `JetDriverForeignLinkFacts`. Relies on each bridge package's `build.jet` script for native compilation and linker inputs, leaving provenance and stale-archive detection to each bridge.\n\nDefaults Python calls to in-process CPython linked into the Jet binary under `python.FFI`, requiring a `^PyGIL` token on default calls. A Python C-extension segfault or unhandled native abort terminates the host Jet process instead of returning a recoverable Jet error.",
+          "code": "// Proposed Option C: build.jet linking + in-process Python default\n// Native cc/cargo/pkg-config runs in package build.jet (no bridge link facts)\nsum: py_ops.add(^gil, 2, 3)!   // in-process CPython by default\nfile.finish()!                 // consuming finish beside infallible Close"
+        }
+      ],
+      "comparisons": [
+        {
+          "lang": "Rust (PyO3 and cxx)",
+          "note": "PyO3 gates in-process CPython behind a Python<'py> GIL token and distinct owned (Py<T>) vs borrowed handles. cxx and UniFFI ship external bridge generators over a minimal C ABI. Sources: https://docs.rs/pyo3/latest/pyo3/ and https://cxx.rs/.",
+          "code": "Python::with_gil(|py| -> PyResult<i64> {\n    py.import(\"ops\")?.call_method1(\"add\", (2, 3))?.extract()\n})"
+        },
+        {
+          "lang": "Zig",
+          "note": "Zig embeds Clang for @cImport so C macros and bitfields translate directly, whereas pure-library parsers must bound their C subset honestly. Source: https://ziglang.org/documentation/master/#cImport.",
+          "code": "const c = @cImport({ @cInclude(\"stdio.h\"); });"
+        }
+      ],
+      "rec": "A",
+      "recommendation": {
+        "rec": "A",
+        "why": "Option A keeps Jet safe by default and uniform across all libraries. Typed link facts give auditable native linking without arbitrary build scripts. Keeping foreign effects unsealed preserves one clear Unsafe boundary, worker Python isolates crashes by default, and consuming finish matches Jet's single close law.",
+        "gains": [
+          "Typed link requests and bridge digests prevent stale native archives and arbitrary flags.",
+          "One unsealed Unsafe ancestry law with zero third-party trust-seal exceptions.",
+          "Crash-isolated worker Python by default, with opt-in expert in-process CPython.",
+          "One cross-Core close law: infallible Close plus consuming finish for fallible foreign handles."
+        ],
+        "losses": [
+          {
+            "loss": "External bridges using raw pointers for marshaling cannot hide bare Unsafe behind FFI.",
+            "mitigation": "Bridges marshal through safe Jet byte slices and C-layout records around the single raw extern call, reserving raw pointer helpers for explicit expert unsafe blocks."
+          },
+          {
+            "loss": "Worker Python adds process-boundary copy latency compared to in-process calls.",
+            "mitigation": "Experts opt into in-process CPython explicitly with an unsafe reason, a GIL token, and owned versus borrowed handles whenever tight call latency matters."
+          }
+        ],
+        "whyNot": [
+          {
+            "key": "B",
+            "reason": "B introduces a second trust-seal mechanism in package manifests and breaks Jet's single infallible Close plus consuming finish law with a separate fallible close path."
+          },
+          {
+            "key": "C",
+            "reason": "C gives up structured link provenance in favor of ad-hoc build scripts and lets a Python C-extension crash kill the Jet process by default."
+          }
+        ],
+        "tradeoff": "Safe marshaling discipline and opt-in in-process Python in exchange for auditable native linking, one Unsafe boundary, crash isolation, and one close law."
+      },
+      "hybrid": null,
+      "ballotMode": "short",
+      "shortAuthorizedBy": null,
+      "ballotProcessVersion": 5,
+      "reviewPasses": null,
+      "checkInstructions": "Verify live citations on dev: `Compiler/JetDriver/Source/Driver/ForeignDeps.jet:84-92` (`JetDriverForeignLinkFacts`), `Compiler/Prelude/Effects.jet:165-177,193-204`, `Compiler/JetSema/Source/Sema/Effects/Checks.jet:4061-4064,4115-4123`, `Core/Target/Target.jet:79,101`, `Core/Prelude/Prelude.jet:820-836,1297-1300`, `Compiler/Prelude/Traits.jet:254-258`, and `Tests/diagnostics_coverage_allowlist.tsv:66-68` (`E3201`, `E3209`, `E3210`).\n\nVerify ratified Tower records: `D-FFI-FIRSTPARTY1=B`, `D-CONSTTIME-HOME1=B`, `D-PYTHON-MODE1=A`, `D-FILEWRITER-CLOSE1=A`, `D-MOVEONLY-OPTOUT1=C`, and `R-NO-COMPILE-CACHING-OR-2F32BB`. Confirm `D-UNSAFE-SCOPE1` is still open. Before closing `#7066 c3`, land UI snapshots for `E3201`, `E3209`, and `E3210`. Also migrate built-in binders from bare `FFI` to `<pkg>.FFI` and prove O0, O1, and O2 goldens.",
+      "surface": {
+        "gist": "How should external foreign bridges handle native linking, unsafe checks, default Python execution, and fallible close?",
+        "lesson": "External bridges generate checked wrappers at compile time and link native code during the build. Pure expansion cannot run tools or hide unsafe code. Keeping FFI unsealed, defaulting Python to a worker, and using consuming finish keeps one safety rule.",
+        "trio": {
+          "current": {
+            "note": "Compiler-owned bridges use hardcoded link steps, Core unsafe seals, and a hardcoded C alias.",
+            "code": "// Today: 24 compiler-owned language roots, hardcoded native link steps,\n// Core-only #Unsafe sealing, and bare FFI on Python worker bindings."
+          },
+          "wild": {
+            "lang": "Rust (PyO3 + cxx)",
+            "note": "PyO3 requires a GIL token; cxx generates external bridges over a minimal C ABI.",
+            "code": "Python::with_gil(|py| py.import(\"ops\")?.call_method1(\"add\", (2, 3))?.extract())"
+          }
+        },
+        "options": [
+          {
+            "key": "A",
+            "name": "Typed link facts, unsealed FFI, worker Python",
+            "gist": "Typed link facts, unsealed FFI, worker Python default, consuming finish.",
+            "gains": [
+              "Auditable native linking without arbitrary flags.",
+              "One Unsafe rule and crash-isolated Python.",
+              "Matches Jet's single close plus finish law."
+            ],
+            "losses": [
+              "Raw-pointer marshaling stays visibly unsafe.",
+              "Worker Python adds copy latency."
+            ],
+            "proposed": {
+              "code": "PyOps: PyBridge{ module \"ops\"; fn add(a: Int, b: Int) -> Int }\nsum: PyOps.add(2, 3)!                       // worker default under python.FFI\n#Unsafe(\"GIL held\") { fast_add(^gil, 2)! }  // opt-in in-process CPython\nfile.finish()!                              // fallible close beside Close"
+            }
+          },
+          {
+            "key": "B",
+            "name": "Manifest Unsafe seals and fallible Close",
+            "gist": "Same link facts and worker Python, plus manifest Unsafe seals and fallible close.",
+            "gains": [
+              "Raw-pointer marshaling hides behind FFI.",
+              "Close errors surface on scope exit."
+            ],
+            "losses": [
+              "Adds manifest trust-seal policy.",
+              "Splits Jet's single close law."
+            ],
+            "proposed": {
+              "code": "// package.jet: policy: { trust_unsafe_bridges: [\"c\", \"python\"] }\nsum: PyOps.add(2, 3)!\nhandle: c_files.open(\"data.bin\")!   // fallible Close on scope exit"
+            }
+          },
+          {
+            "key": "C",
+            "name": "Build-script linking and in-process Python default",
+            "gist": "Run native tools in build scripts; default Python to in-process CPython with GIL tokens.",
+            "gains": [
+              "No driver link-fact types.",
+              "Fast in-process Python by default."
+            ],
+            "losses": [
+              "Build scripts weaken link provenance.",
+              "Python crashes kill the Jet process."
+            ],
+            "proposed": {
+              "code": "// Native cc/cargo runs in package build.jet (no bridge link facts)\nsum: py_ops.add(^gil, 2, 3)!   // in-process CPython by default\nfile.finish()!                 // consuming finish beside Close"
+            }
+          }
+        ],
+        "recommendation": {
+          "rec": "A",
+          "why": "Option A gives auditable native linking without arbitrary build scripts. It preserves one Unsafe boundary, crash-isolated Python by default, and Jet's single close plus finish law.",
+          "gains": [
+            "Typed link facts prevent stale native archives.",
+            "One Unsafe rule, worker isolation, and one close law."
+          ],
+          "losses": [
+            {
+              "loss": "Raw-pointer marshaling stays visibly unsafe.",
+              "mitigation": "Marshal through safe byte slices and C-layout records around the single raw extern call."
+            },
+            {
+              "loss": "Worker Python adds copy latency.",
+              "mitigation": "Opt into in-process CPython with an unsafe block, a GIL token, and owned handles."
+            }
+          ],
+          "whyNot": [
+            {
+              "key": "B",
+              "reason": "B adds manifest trust seals and splits Jet's single close plus finish law."
+            },
+            {
+              "key": "C",
+              "reason": "C drops auditable link facts and lets Python crashes kill the Jet process."
+            }
+          ],
+          "tradeoff": "Safe marshaling and opt-in in-process Python buy auditable linking, crash isolation, and one close law."
+        }
+      },
+      "designAway": [
+        {
+          "loss": "External bridge raw-pointer marshaling can leak bare Unsafe even when callers grant python.FFI(\"ops\").",
+          "attempts": [
+            "Grant third-party bridge packages Core's privileged #Unsafe seal via package.jet (Option B; adds a second trust-grant mechanism and weakens Unsafe audits).",
+            "Marshal bridge arguments through safe Jet primitives ([U8], #Layout(c) records) around the single core extern boundary so only <pkg>.FFI is charged."
+          ],
+          "resolution": "Safe marshaling eliminates bare Unsafe leaks for normal bindings without granting third-party seals; raw-pointer marshaling stays visibly marked #Unsafe."
+        },
+        {
+          "loss": "External ForeignBridge DSLs need cc, cargo, clang, or pkg-config while ExpandItems stays pure.",
+          "attempts": [
+            "Allow DSL.parse and ExpandItems to execute subprocesses during compilation (rejected: breaks reproducible pure compilation and supply-chain sandboxing).",
+            "Run native tools only in ad-hoc build.jet scripts with no driver link facts (Option C; loses typed link provenance and stale-archive detection)."
+          ],
+          "resolution": "Pure ExpandItems.expand_data emits typed ForeignLinkRequest and bridge-identity facts into JetDriverForeignLinkFacts, while native toolchains execute only in the build stage under explicit Exec and FS authority."
+        },
+        {
+          "loss": "Foreign handles like fclose or sqlite3_close can fail on close while Close.close(^^self) Never! is infallible.",
+          "attempts": [
+            "Make Close fallible or add a second TryClose trait (Option B; splits Jet's single finalization law and adds double-failure unwinding complexity).",
+            "Swallow foreign close errors silently inside Close (rejected: hides real flush and close data loss)."
+          ],
+          "resolution": "Follow ratified D-FILEWRITER-CLOSE1=A uniformly: infallible Close for automatic exit plus consuming finish: fn(^^self) ... E! with quiet post-error cleanup and loud unhandled normal-exit loss."
+        }
+      ],
+      "reports": [
+        {
+          "title": "DSL, library, and FFI extraction pre-build audit",
+          "path": "Docs/Audits/2026-12-11-dsl-library-extraction-audit.md",
+          "note": "Section 6 (external FFI extraction gaps G-F1 to G-F5), section 8.5 cutover list, and section 9 ballots B3-B5."
+        },
+        {
+          "title": "Rust PyO3 documentation",
+          "url": "https://docs.rs/pyo3/latest/pyo3/",
+          "note": "GIL capability token (Python<'py>) and owned vs borrowed Python object handle model."
+        },
+        {
+          "title": "Rust cxx bridge documentation",
+          "url": "https://cxx.rs/",
+          "note": "External bridge generator over a minimal C ABI boundary."
+        },
+        {
+          "title": "Zig @cImport reference",
+          "url": "https://ziglang.org/documentation/master/#cImport",
+          "note": "Embedded Clang C header translation baseline compared against pure-library C header parsers."
+        }
+      ],
+      "draftedBy": "Orchestrator",
+      "reviewedBy": null,
+      "draft": true,
+      "status": "open",
+      "created": "2026-12-12T20:10:19.052Z"
     }
   ],
   "questions": [
@@ -116778,6 +117012,27 @@
     }
   ],
   "events": [
+    {
+      "at": "2026-12-12T20:10:19.052Z",
+      "by": "Orchestrator",
+      "action": "decision.add",
+      "ref": "D-FOREIGN-BRIDGE1",
+      "note": "External foreign bridges: typed link facts, unsealed FFI under Unsafe, worker Python, and consuming finish (draft)"
+    },
+    {
+      "at": "2026-12-12T20:10:17.655Z",
+      "by": "Orchestrator",
+      "action": "decision.post",
+      "ref": "D-KEYPATH-CONTRACT1",
+      "note": "reviewed by Ballot-Re-Reviewer-5ac0fece"
+    },
+    {
+      "at": "2026-12-12T20:10:16.304Z",
+      "by": "Ballot-Re-Reviewer-5ac0fece",
+      "action": "decision.review",
+      "ref": "D-KEYPATH-CONTRACT1",
+      "note": "passed"
+    },
     {
       "at": "2026-12-12T20:09:44.879Z",
       "by": "Wave-J-Closer-1",
