@@ -251,10 +251,12 @@ priv width_for: fn(count: Int) -> Int {
 
 // The marker of a `width`-byte integer.
 priv int_marker: fn(width: Int) -> Int {
-    if width == 1 { return 0x10 }
-    if width == 2 { return 0x11 }
-    if width == 4 { return 0x12 }
-    0x13
+    if width == {
+        1 -> 0x10
+        2 -> 0x11
+        4 -> 0x12
+        else -> 0x13
+    }
 }
 
 // `cp` as UTF-8, without checking that it is a scalar value.
@@ -535,9 +537,10 @@ priv BinaryReader: struct {
     scalar: fn(^self, marker: Int, start: Int, path: String) -> Dyn EncodingError! {
         high: marker >> 4
         low: marker & 15
-        if marker == 0x08 || marker == 0x09 { return Ok(Dyn.Bool(marker == 0x09)) }
-        if marker == 0x00 {
-            return Err(plist_error(.Unsupported, start, path, "the binary null marker 0x00 has no XML form and no value in this profile"))
+        if marker == {
+            0x08 | 0x09 -> return Ok(Dyn.Bool(marker == 0x09))
+            0x00 -> return Err(plist_error(.Unsupported, start, path, "the binary null marker 0x00 has no XML form and no value in this profile"))
+            else -> {}
         }
         if high == 1 {
             if low > 4 {
@@ -581,31 +584,31 @@ priv BinaryReader: struct {
             }
             return Ok(Dyn.Float(value))
         }
-        if high == 4 {
-            size: self.count(low, start, path) !! return Err(err)
-            self.need(size, start, path) !! return Err(err)
-            self.item(size, start, path) !! return Err(err)
-            data: self.bytes.slice(self.at, self.at + size)
-            self.at += size
-            return Ok(Dyn.Bytes(data))
-        }
-        if high == 5 || high == 6 { return Ok(Dyn.Text(self.text(marker, start, path)!)) }
-        if high == 8 {
-            width: low + 1
-            if width > 8 {
-                return Err(plist_error(.Unsupported, start, path, "a {width}-byte UID is beyond the 64-bit UID range"))
+        if high == {
+            4 -> {
+                size: self.count(low, start, path) !! return Err(err)
+                self.need(size, start, path) !! return Err(err)
+                self.item(size, start, path) !! return Err(err)
+                data: self.bytes.slice(self.at, self.at + size)
+                self.at += size
+                Ok(Dyn.Bytes(data))
             }
-            self.need(width, start, path) !! return Err(err)
-            uid: self.take(width)
-            if !self.typed {
-                return Err(plist_error(.Unsupported, start, path, "a UID has no Dyn category; decode it into plist.PlistUID"))
+            5 | 6 -> Ok(Dyn.Text(self.text(marker, start, path)!))
+            8 -> {
+                width: low + 1
+                if width > 8 {
+                    return Err(plist_error(.Unsupported, start, path, "a {width}-byte UID is beyond the 64-bit UID range"))
+                }
+                self.need(width, start, path) !! return Err(err)
+                uid: self.take(width)
+                if !self.typed {
+                    return Err(plist_error(.Unsupported, start, path, "a UID has no Dyn category; decode it into plist.PlistUID"))
+                }
+                Ok(PlistUID{value: U64{uid}}.encode())
             }
-            return Ok(PlistUID{value: U64{uid}}.encode())
+            0xC -> Err(plist_error(.Unsupported, start, path, "a set has no property-list XML form and no value in this profile"))
+            else -> Err(plist_error(.Syntax, start, path, "the marker 0x{bytes_to_hex([U8]{U8{marker}})} is not a bplist00 object"))
         }
-        if high == 0xC {
-            return Err(plist_error(.Unsupported, start, path, "a set has no property-list XML form and no value in this profile"))
-        }
-        Err(plist_error(.Syntax, start, path, "the marker 0x{bytes_to_hex([U8]{U8{marker}})} is not a bplist00 object"))
     }
 
     container: fn(^self, ref: Int, marker: Int, start: Int, again: Bool, path: String, depth: Int) -> Dyn EncodingError! {

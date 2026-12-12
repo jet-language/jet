@@ -10943,11 +10943,29 @@ sema_effect_walk_enter: fn(type_table: Interner, type_delta: ^[InternerDelta], w
                 .FnValue(_) -> {
                     sema_effect_record_value_reads(type_table, ^nodes, facts, node_index, tree, expression, node)
                 }
-                .MethodCall(_, method, _, args) -> {
+                .MethodCall(receiver, method, _, args) -> {
                     sema_effect_record_route(type_table, ^type_delta, ^nodes, node_index, facts, module_facts, caller, tree, method.name, args)
                     sema_effect_record_value_reads(type_table, ^nodes, facts, node_index, tree, expression, node)
-                    if method.trait_owner == None {
-                        sema_effect_record_lambda_call_row(^nodes, facts, module_facts, ^diagnostics, caller, tree, node_index, node)
+                    if {
+                        method.trait_owner == .Val(trait_owner) -> {
+                            if types_view(type_table, type_delta, body_type(type_table, tree, receiver)) == .TraitObject(_) {
+                                ^fact_bound: [EffectRowEntry]?{None}
+                                if sema_effect_find_fact(facts, module_facts, caller, node.span) == .Val(pos) {
+                                    if sema_effect_span_contains(node.span, module_facts[pos].span) {
+                                        fact_bound = module_facts[pos].facts.effect_bound.copy()
+                                    }
+                                }
+                                denies_panic: if {
+                                    fact_bound != None -> sema_ownership_effects_deny_panic(fact_bound)
+                                    facts.trait_caps.get(trait_owner.id) == .Val(found) -> sema_ownership_effects_deny_panic(Val(found.cap.cap.entries.copy()))
+                                    else -> false
+                                }
+                                if !denies_panic {
+                                    sema_effect_node_add_edge(^nodes, node_index, "__jet_panic__")
+                                }
+                            }
+                        }
+                        else -> sema_effect_record_lambda_call_row(^nodes, facts, module_facts, ^diagnostics, caller, tree, node_index, node)
                     }
                 }
                 .Call(_, _, _) | .StaticCall(_, _, _, _, _) -> {

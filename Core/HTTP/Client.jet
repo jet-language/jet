@@ -1543,9 +1543,9 @@ priv C_CLIENT_REDIRECTS: 10
 
 priv C_CLIENT_HEAD_BYTES: 65536
 
-// The most body bytes a reply read whole holds: one `jet prove` journals,
-// or one with no read time left. A body left on its connection has no
-// transport bound; its reads keep to the body's cap (core.http Body).
+// The most body bytes an HTTP/1.1 response may declare or stream (and a
+// reply read whole may hold). HTTP/2 streams keep to the body's own cap
+// (core.http Body).
 priv C_CLIENT_BODY_BYTES: 67108864
 
 priv C_CLIENT_UPLOAD_BYTES: 8388608
@@ -2954,8 +2954,9 @@ priv C_LIVE_LINE_BYTES: 8192
 // C_LIVE_H2 (to the end of the HTTP/2 stream). Each socket read or write is
 // one deadline-bound Net operation of at most `read_ns`; one that waits
 // longer fails the body with Timeout (on HTTP/2, waiting `read_ns` in all
-// with no byte for the body). The transport sets no bound on a body: its
-// reads count bytes against the body's own cap (core.http Body). A body sent with
+// with no byte for the body). An HTTP/1.1 chunked or to-the-end body past
+// C_CLIENT_BODY_BYTES is InvalidFraming; an HTTP/2 body keeps to the
+// body's own cap (core.http Body). A body sent with
 // Content-Encoding gzip and decoded (`inflater`) hands out decoded bytes
 // as its compressed ones arrive, `inflated` of them so far, at most
 // C_CLIENT_GZIP_BYTES. `kept` holds what whole-body reads took, so a later
@@ -3133,6 +3134,9 @@ priv live_step: fn(live: ^LiveBody, max: Int, out: ^[U8]) -[Net, State.Replace]>
     loop index in 0..<count { out.push(live.buffer[live.at + index]) }
     live.at += count
     live.total += count
+    if live.framing != C_LIVE_LENGTH && live.total > C_CLIENT_BODY_BYTES {
+        return Err(.InvalidFraming)
+    }
     if live.framing != C_LIVE_EOF { live.left -= count }
     if live.framing == C_LIVE_CHUNKED && live.left == 0 {
         crlf: live_line(^live) !! return Err(err)
@@ -3174,14 +3178,20 @@ priv live_fill: fn(live: ^LiveBody) -[Net, State.Replace]> Int HTTPError! {
     live.buffer.clear()
     live.at = 0
     wait: Duration{ns: live.read_ns}
-    #Deadline(wait) {
-        if live.tls == .Val(stream) {
+    if live.tls == .Val(stream) {
+        guard_ns: if live.read_ns > C_BUILD_INT_MAX - 1000000000 { C_BUILD_INT_MAX } else { live.read_ns + 1000000000 }
+        #Deadline(Duration{ns: guard_ns}) {
+            if stream.ready(.Read, deadline: wait) == .Err(error) {
+                return Err(live_tls_error(error))
+            }
             if build_tls.read_state_into(stream.state, ^live.buffer, C_BUILD_READ_BYTES) == {
                 .Ok(count) -> return Ok(count)
                 .Err(error) -> return Err(live_tls_error(error))
             }
         }
-        if live.tcp.len() > 0 {
+    }
+    if live.tcp.len() > 0 {
+        #Deadline(wait) {
             if net_rt.tcp_read_into(live.tcp[0], ^live.buffer, C_BUILD_READ_BYTES) == {
                 .Ok(count) -> return Ok(count)
                 .Err(error) -> return Err(live_error(error))
@@ -4431,6 +4441,9 @@ priv client_exchange: fn(wire: ^BuildWire, method: String, url: ClientURL, field
         }
     }
     bodyless: method == "HEAD" || reply.status == 204 || reply.status == 304
+    if !bodyless && length == .Val(declared) && declared > C_CLIENT_BODY_BYTES {
+        return Err(.InvalidFraming)
+    }
     keep_alive: pool_key != "" && client_response_keep_alive(reply.headers, fields)
     ^payload: [U8]{}
     ^failure: HTTPError?{None}

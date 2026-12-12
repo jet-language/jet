@@ -52,7 +52,7 @@
 // reflected type holds to that layout (ir_pool_reflect, IRChecks.pool_pins),
 // so the program lays them out as the compile-time code saw them; a
 // run-time read answers with the program's own bytes.
-use jet_foundation.[BodyLambda, BodyTree, LAYOUT_GUARANTEE_STORES, NameTable, TComptimeField, TComptimeValue, TLocal, Type, TypeID, TypeKind, body_each_expr_child, body_each_stmt_child, body_node_index, body_stmt, body_type, comptime_type_id_row, name_column, name_column_get, name_column_set, name_column_table, name_column_value, name_find, name_intern, name_text, slots_index_bits, slots_parts, symbol_table_key, type_a_name, type_count, type_kind, type_syntax, TYPE_ID_BOOL, TYPE_ID_I64, TYPE_ID_INT, TYPE_ID_U32, TypeView, type_is_none, type_none, type_view, TYPE_ID_U8, TYPE_ID_U16, type_id_carrier_identity]
+use jet_foundation.[BodyLambda, BodyTree, LAYOUT_GUARANTEE_STORES, NameTable, TComptimeField, TComptimeValue, TLocal, Type, TypeID, TypeKind, body_each_expr_child, body_each_stmt_child, body_node_index, body_stmt, body_type, comptime_type_id_row, name_column, name_column_get, name_column_set, name_column_table, name_column_value, name_find, name_intern, name_text, slots_index_bits, slots_parts, symbol_key, type_a_name, type_count, type_kind, type_syntax, TYPE_ID_BOOL, TYPE_ID_I64, TYPE_ID_INT, TYPE_ID_U32, TypeView, type_is_none, type_none, type_view, TYPE_ID_U8, TYPE_ID_U16, type_id_carrier_identity]
 
 IRPoolShape: struct {
     // Byte offsets of the lineage word (-1 with one lineage), the live count
@@ -1685,13 +1685,16 @@ ir_pool_reactive_walk_exprs: fn(p: IRProgram, generics: NameTable, tree: BodyTre
         } else if node.kind == .HostCall(call) {
             if call == .Method(receiver, method, _) {
                 recv_ty: body_type(p.interner, tree, receiver)
-                if method == "get" || method == "has" || method == "ids" || method == "len" {
-                    el: ir_slots_element_in(p.interner, recv_ty)
-                    ir_pool_reactive_note_type(p, generics, el, ^facts)
-                }
-                if method == "shared.read" || method == "shared.read_txn" || method == "cell.read" || method == "guard_read" || method == "try_guard_read" || method == "guard_read_within" || method == "capture" || method == "upgrade" {
-                    inner: ir_pool_reactive_shared_inner_in(p.interner, recv_ty)
-                    ir_pool_reactive_note_type(p, generics, inner, ^facts)
+                if method == {
+                    "get" | "has" | "ids" | "len" -> {
+                        el: ir_slots_element_in(p.interner, recv_ty)
+                        ir_pool_reactive_note_type(p, generics, el, ^facts)
+                    }
+                    "shared.read" | "shared.read_txn" | "cell.read" | "guard_read" | "try_guard_read" | "guard_read_within" | "capture" | "upgrade" -> {
+                        inner: ir_pool_reactive_shared_inner_in(p.interner, recv_ty)
+                        ir_pool_reactive_note_type(p, generics, inner, ^facts)
+                    }
+                    else -> {}
                 }
             }
         } else if node.kind == .Call(callee, _, _) {
@@ -1702,13 +1705,13 @@ ir_pool_reactive_walk_exprs: fn(p: IRProgram, generics: NameTable, tree: BodyTre
             if type_view(p.interner, ir_interner_untag(p.interner, recv_ty)) == .TraitObject(_) {
                 facts.reactive_open = true
             } else if method.symbol.id != U32{0} {
-                if ir_function_row(p, symbol_table_key(p.symbols, method.symbol)) == .Val(row) {
+                if ir_function_row(p, symbol_key(p.symbols, tree.symbols, method.symbol)) == .Val(row) {
                     pending_fns.push(row)
                 }
             }
         } else if node.kind == .StaticCall(_, _, method, _, _) {
             if method.symbol.id != U32{0} {
-                if ir_function_row(p, symbol_table_key(p.symbols, method.symbol)) == .Val(row) {
+                if ir_function_row(p, symbol_key(p.symbols, tree.symbols, method.symbol)) == .Val(row) {
                     pending_fns.push(row)
                 }
             }

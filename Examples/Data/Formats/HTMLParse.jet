@@ -83,18 +83,50 @@ run: fn() {
     tmpl_frag: field_of(tmpl_el, "template_content")
     print("template: doc_td={html.elements(tmpl_doc, "td").len()} doc_text={html.text_content(tmpl_doc)} frag_kind={str_of(tmpl_frag, "kind")} frag_td={html.elements(tmpl_frag, "td").len()} frag_text={html.text_content(tmpl_frag)}")
 
-    // 7. Foreign SVG and MathML namespaces with case adjustments.
-    for_doc: html.parse("<!DOCTYPE html><svg viewbox=\"0 0 10 10\"><lineargradient><stop/></lineargradient><a xlink:href=\"#top\"></a><foreignobject><p>in-svg</p></foreignobject></svg><math definitionurl=\"u\"><mi>x</mi></math>") !! panic("foreign failed")
+    // 7. Foreign SVG and MathML namespaces with case adjustments (incl. fe* filters & SVG attrs).
+    for_doc: html.parse("<!DOCTYPE html><svg viewbox=\"0 0 10 10\"><lineargradient><stop/></lineargradient><filter filterunits=\"userSpaceOnUse\"><fegaussianblur stddeviation=\"2\"/><fedisplacementmap xchannelselector=\"R\" ychannelselector=\"G\"/></filter><animate attributename=\"x\" calcmode=\"linear\" keytimes=\"0;1\" repeatcount=\"indefinite\" systemlanguage=\"en\"/><a xlink:href=\"#top\"></a><foreignobject><p>in-svg</p></foreignobject></svg><math definitionurl=\"u\"><mi>x</mi></math>") !! panic("foreign failed")
     svg_el: html.elements(for_doc, "svg")[0].copy()
     svg_attr: arr_of(svg_el, "attrs")[0].copy()
     svg_a: html.elements(svg_el, "a")[0].copy()
     xlink_attr: arr_of(svg_a, "attrs")[0].copy()
+    svg_flt: html.elements(svg_el, "filter")[0].copy()
+    svg_anim: html.elements(svg_el, "animate")[0].copy()
+    svg_disp: html.elements(svg_el, "feDisplacementMap")[0].copy()
     math_el: html.elements(for_doc, "math")[0].copy()
     math_attr: arr_of(math_el, "attrs")[0].copy()
-    print("svg: ns={str_of(svg_el, "namespace")} attr={str_of(svg_attr, "name")} grad={html.elements(for_doc, "linearGradient").len()} xlink_ns={str_of(xlink_attr, "namespace")} html_p_ns={str_of(html.elements(for_doc, "p")[0], "namespace")}")
+    print("svg: ns={str_of(svg_el, "namespace")} attr={str_of(svg_attr, "name")} grad={html.elements(for_doc, "linearGradient").len()} blur={html.elements(for_doc, "feGaussianBlur").len()} flt_attr={str_of(arr_of(svg_flt, "attrs")[0], "name")} anim_attr={str_of(arr_of(svg_anim, "attrs")[0], "name")} disp_attr={str_of(arr_of(svg_disp, "attrs")[0], "name")} xlink_ns={str_of(xlink_attr, "namespace")} html_p_ns={str_of(html.elements(for_doc, "p")[0], "namespace")}")
     print("mathml: ns={str_of(math_el, "namespace")} attr={str_of(math_attr, "name")} mi={html.text_content(html.elements(for_doc, "mi")[0])}")
 
-    // 8. Limit boundaries (exact limit accepted, one past rejected) and invalid limits.
+    // 8. html5lib tree-construction and tokenizer seed cases.
+    nobr_doc: html.parse("<!DOCTYPE html><nobr>1<nobr>2</nobr>") !! panic("nobr failed")
+    nobrs: html.elements(nobr_doc, "nobr")
+    print("seed nobr: count={nobrs.len()} t0={html.text_content(nobrs[0])} t1={html.text_content(nobrs[1])}")
+
+    aaf_doc: html.parse("<!DOCTYPE html><table><b><div></b></div></table>") !! panic("aaf failed")
+    aaf_kids: arr_of(html.elements(aaf_doc, "body")[0], "children")
+    print("seed table-aa-foster: count={aaf_kids.len()} k0={str_of(aaf_kids[0], "name")} k1={str_of(aaf_kids[1], "name")} k2={str_of(aaf_kids[2], "name")}")
+
+    svg_p_doc: html.parse("<!DOCTYPE html><svg></p>") !! panic("svg_p failed")
+    svg_p_kids: arr_of(html.elements(svg_p_doc, "body")[0], "children")
+    print("seed svg-end-p: count={svg_p_kids.len()} k0={str_of(svg_p_kids[0], "name")} k1={str_of(svg_p_kids[1], "name")} p_ns={str_of(svg_p_kids[1], "namespace")}")
+
+    img_doc: html.parse("<!DOCTYPE html><image src=\"a.png\">after") !! panic("img failed")
+    img_el: html.elements(img_doc, "img")[0].copy()
+    print("seed image-to-img: imgs={html.elements(img_doc, "img").len()} images={html.elements(img_doc, "image").len()} src={str_of(arr_of(img_el, "attrs")[0], "value")} text={html.text_content(img_doc)}")
+
+    full_ent: html.parse("<!DOCTYPE html><p>&notin; &alpha; &CounterClockwiseContourIntegral; &notit;</p>") !! panic("full_ent failed")
+    print("seed entities: {html.text_content(html.elements(full_ent, "p")[0])}")
+
+    ibm_q: html.parse("<!DOCTYPE html SYSTEM \"http://www.ibm.com/data/dtd/v11/ibmxhtml1-transitional.dtd\"><p>q</p>") !! panic("ibm_q failed")
+    trunc_q: html.parse("<!DOCTYPE html") !! panic("trunc_q failed")
+    ns_doc: html.parse("<!DOCTYPE html><head><noscript>  x</noscript></head>") !! panic("ns failed")
+    cmt_doc: html.parse("<!DOCTYPE html><!--a--") !! panic("cmt failed")
+    eq_doc: html.parse("<!DOCTYPE html><a =b>ok</a>") !! panic("eq failed")
+    eof_tag: html.parse("<!DOCTYPE html><p>hi<div") !! panic("eof_tag failed")
+    cmt_kids: arr_of(cmt_doc, "children")
+    print("seed quirks-and-tok: ibm={str_of(ibm_q, "quirks")} trunc={str_of(trunc_q, "quirks")} noscript_len={html.text_content(html.elements(ns_doc, "noscript")[0]).bytes().len()} body_ns={html.text_content(html.elements(ns_doc, "body")[0])} cmt={str_of(cmt_kids[1], "data")} eq_attr={str_of(arr_of(html.elements(eq_doc, "a")[0], "attrs")[0], "name")} eof_divs={html.elements(eof_tag, "div").len()}")
+
+    // 9. All 6 limit boundaries (exact limit accepted, one past rejected) and invalid limits.
     ^bad_lim: html.HTMLLimits.safe()
     bad_lim.max_depth = 0
     check_limit("invalid_limits", "<p>x</p>", bad_lim)
@@ -127,4 +159,9 @@ run: fn() {
     lim_name.max_name_bytes = 4
     check_limit("name_exact", "<span/>", lim_name)
     check_limit("name_over", "<spans/>", lim_name)
+
+    ^lim_exp: html.HTMLLimits.safe()
+    lim_exp.max_expansion_bytes = 18
+    check_limit("expansion_exact", "<p>hello</p>", lim_exp)
+    check_limit("expansion_over", "<p>hello!</p>", lim_exp)
 }

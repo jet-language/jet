@@ -228,36 +228,38 @@ priv BeveReader: struct {
         self.need(1, start, path) !! return Err(err)
         header: self.take(1)
         type: header & 7
-        if type == 0 {
-            if header == 0 { return Ok(Dyn.Null) }
-            if header == 0x08 || header == 0x18 { return Ok(Dyn.Bool(header == 0x18)) }
-            return Err(reserved(header, start, path))
-        }
-        if type == 1 { return Ok(self.number(header, start, path)!) }
-        if type == 2 {
-            if header != 2 { return Err(reserved(header, start, path)) }
-            return Ok(Dyn.Text(self.text(start, path)!))
-        }
-        if type == 3 { return Ok(self.object(header, start, path, depth)!) }
-        if type == 4 { return Ok(self.typed(header, start, path, depth)!) }
-        if type == 5 {
-            if header != 5 { return Err(reserved(header, start, path)) }
-            return Ok(self.generic(start, path, depth)!)
-        }
-        if type == 6 {
-            id: header >> 3
-            reason: if id == {
-                0 -> "a data delimiter (extension 0) separates values in a stream; parse reads exactly one value"
-                1 -> "extension 1 is the Version 1 type tag, which a Version 2 read never takes as a value"
-                2 -> "a matrix (extension 2) needs shape and layout support this profile does not have"
-                3 -> "a complex number (extension 3) has no Dyn category"
-                else -> {
-                    return Err(beve_error(.Syntax, start, path, "BEVE Version 2 defines no extension {id}"))
-                }
+        if type == {
+            0 -> if header == {
+                0 -> Ok(Dyn.Null)
+                0x08 | 0x18 -> Ok(Dyn.Bool(header == 0x18))
+                else -> Err(reserved(header, start, path))
             }
-            return Err(beve_error(.Unsupported, start, path, reason))
+            1 -> Ok(self.number(header, start, path)!)
+            2 -> {
+                if header != 2 { return Err(reserved(header, start, path)) }
+                Ok(Dyn.Text(self.text(start, path)!))
+            }
+            3 -> Ok(self.object(header, start, path, depth)!)
+            4 -> Ok(self.typed(header, start, path, depth)!)
+            5 -> {
+                if header != 5 { return Err(reserved(header, start, path)) }
+                Ok(self.generic(start, path, depth)!)
+            }
+            6 -> {
+                id: header >> 3
+                reason: if id == {
+                    0 -> "a data delimiter (extension 0) separates values in a stream; parse reads exactly one value"
+                    1 -> "extension 1 is the Version 1 type tag, which a Version 2 read never takes as a value"
+                    2 -> "a matrix (extension 2) needs shape and layout support this profile does not have"
+                    3 -> "a complex number (extension 3) has no Dyn category"
+                    else -> {
+                        return Err(beve_error(.Syntax, start, path, "BEVE Version 2 defines no extension {id}"))
+                    }
+                }
+                Err(beve_error(.Unsupported, start, path, reason))
+            }
+            else -> Err(reserved(header, start, path))
         }
-        Err(reserved(header, start, path))
     }
 
     number: fn(^self, header: Int, start: Int, path: String) -> Dyn EncodingError! {
@@ -274,10 +276,13 @@ priv BeveReader: struct {
     // One number of `kind`, `width` bytes wide; `need` checked it.
     scalar: fn(^self, kind: Int, width: Int, start: Int, path: String) -> Dyn EncodingError! {
         raw: self.take(width)
-        if kind == 2 { return Ok(Dyn.Int(raw)) }
-        if kind == 1 {
-            half: 1 << (8 * width - 1)
-            return Ok(Dyn.Int(if raw >= half { raw - 2 * half } else { raw }))
+        if kind == {
+            2 -> return Ok(Dyn.Int(raw))
+            1 -> {
+                half: 1 << (8 * width - 1)
+                return Ok(Dyn.Int(if raw >= half { raw - 2 * half } else { raw }))
+            }
+            else -> {}
         }
         value: if width == 4 {
             Float{math.f32_from_bits(U32{raw})}

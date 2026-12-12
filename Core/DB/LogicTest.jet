@@ -121,24 +121,27 @@ priv replay_record: fn(db: ^conn.Conn, name: String, lines: [ScriptLine], first:
     }
     at: "{name}:{lines[if head < end { head } else { end - 1 }].number}"
     kind: header[0]
-    if kind == "statement" {
-        replay.commands += 1
-        rc: prep.exec_sql(^db, record_sql(lines, head + 1, end).bytes())
-        if token_at(header, 1) == {
-            "ok" -> {
-                if rc != base.OK { replay.failures.push("{at}: statement error: {prep.errmsg(db)}") }
+    if kind == {
+        "statement" -> {
+            replay.commands += 1
+            rc: prep.exec_sql(^db, record_sql(lines, head + 1, end).bytes())
+            if token_at(header, 1) == {
+                "ok" -> {
+                    if rc != base.OK { replay.failures.push("{at}: statement error: {prep.errmsg(db)}") }
+                }
+                "error" -> {
+                    if rc == base.OK { replay.failures.push("{at}: statement error: the statement ran; the script expects an error") }
+                }
+                else -> { replay.failures.push("{at}: statement argument should be 'ok' or 'error'") }
             }
-            "error" -> {
-                if rc == base.OK { replay.failures.push("{at}: statement error: the statement ran; the script expects an error") }
-            }
-            else -> { replay.failures.push("{at}: statement argument should be 'ok' or 'error'") }
+            return true
         }
-        return true
-    }
-    if kind == "query" { return replay_query(^db, at, header, lines, head + 1, end, ^labels, threshold, ^replay) }
-    if kind == "hash-threshold" {
-        threshold = token_at(header, 1).to_int() !! 0
-        return true
+        "query" -> return replay_query(^db, at, header, lines, head + 1, end, ^labels, threshold, ^replay)
+        "hash-threshold" -> {
+            threshold = token_at(header, 1).to_int() !! 0
+            return true
+        }
+        else -> {}
     }
     if kind != "halt" { replay.failures.push("{at}: unknown record type: '{kind}'") }
     false
@@ -230,8 +233,11 @@ priv query_values: fn(db: ^conn.Conn, sql: String, types: [U8]) -[DB]> QueryAnsw
 
 priv cell_text: fn(db: ^conn.Conn, s: Int, column: Int, kind: U8) -[DB]> String {
     if api.column_type(^db, s, column) == base.SQL_NULL { return "NULL" }
-    if kind == 73 { return "{api.column_int(^db, s, column)}" }
-    if kind == 82 { return ascii_text(printf.snprintf(200, "%.3f".bytes(), [base.Mem]{base.mem_real(api.column_double(^db, s, column))})) }
+    if kind == {
+        73 -> return "{api.column_int(^db, s, column)}"
+        82 -> return ascii_text(printf.snprintf(200, "%.3f".bytes(), [base.Mem]{base.mem_real(api.column_double(^db, s, column))}))
+        else -> {}
+    }
     text: api.column_text(^db, s, column) ?? [U8]{}
     ^shown: [U8]{}
     loop byte in text {

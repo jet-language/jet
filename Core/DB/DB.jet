@@ -1878,9 +1878,9 @@ priv sql_clause_start: fn(tokens: [SQLToken], after: Int) -> Int {
 }
 
 priv sql_target_index: fn(tokens: [SQLToken], kind: String) -> Int {
-    keyword: if {
-        kind == "select" || kind == "delete" -> "from"
-        kind == "insert" -> "into"
+    keyword: if kind == {
+        "select" | "delete" -> "from"
+        "insert" -> "into"
         else -> kind.copy()
     }
     found: sql_word_index(tokens, keyword)
@@ -2654,12 +2654,156 @@ priv WhereSQL: struct {
             if call.args.len() == 0 { return None }
             rule: call.args[0]
             if rule.value == .Val(.Text(source)) {
-                if predicate.sql_where(predicate.lift(source, "", None), TABLE_ROW_COLUMN) == {
-                    .Ok(_) -> {}
+                if where_sql_bind_captures(predicate.lift(source, "", None), rule.expr) == {
+                    .Ok(expr) -> {
+                        if predicate.sql_where(expr, TABLE_ROW_COLUMN) == {
+                            .Ok(_) -> {}
+                            .Err(failure) -> reject(PredicateNotSQL{leaf: failure.leaf.copy(), reason: failure.reason.copy()}, at: rule)
+                        }
+                    }
                     .Err(failure) -> reject(PredicateNotSQL{leaf: failure.leaf.copy(), reason: failure.reason.copy()}, at: rule)
                 }
             }
         }
+    }
+}
+
+// Replace each `.Capture` node that stands for a bound SQL parameter with a
+// placeholder of its scalar kind so `predicate.sql_where` validates the rule's
+// SQL shape while compiling. Captures in column-only slots (`x == None`,
+// `x.starts_with(.name)`) stay unbound so `sql_where` rejects them by name,
+// and captures whose known static type has no SQL scalar encoding fail here.
+priv where_sql_bind_captures: fn(expr: predicate.PredicateExpr, written: ExprInfo?) -> predicate.PredicateExpr predicate.PredicateSQLError! {
+    ^names: [String]{}
+    ^types: [Type]{}
+    if written == .Val(tree) {
+        where_sql_collect_names(tree, ^names, ^types)
+    }
+    ^nodes: expr.nodes.copy()
+    if where_sql_bind_bool(expr, expr.root, names, types, ^nodes) == .Val(failure) {
+        return Err(failure)
+    }
+    Ok(predicate.PredicateExpr{nodes: nodes, root: expr.root})
+}
+
+priv where_sql_collect_names: fn(node: ExprInfo, names: ^[String], types: ^[Type]) {
+    if node.kind == .Name && node.text != "" && node.type.name != "" && node.type.name != "_" {
+        if !names.contains(node.text) {
+            names.push(node.text.copy())
+            types.push(node.type.copy())
+        }
+    }
+    loop child in node.args {
+        where_sql_collect_names(child, ^names, ^types)
+    }
+}
+
+priv where_sql_bind_bool: fn(expr: predicate.PredicateExpr, index: Int, names: [String], types: [Type], nodes: ^[predicate.PredicateNode]) -> predicate.PredicateSQLError? {
+    if index < 0 || index >= expr.nodes.len() { return None }
+    node: expr.nodes[index]
+    if node.kind == {
+        .And | .Or -> {
+            if where_sql_bind_bool(expr, node.left, names, types, ^nodes) == .Val(failure) { return Val(failure) }
+            where_sql_bind_bool(expr, node.right, names, types, ^nodes)
+        }
+        .Not -> where_sql_bind_bool(expr, node.left, names, types, ^nodes)
+        .Capture -> {
+            kind: where_sql_capture_kind(node.text, true, names, types) !! return Val(err)
+            ^bound: nodes[index].copy()
+            bound.kind = kind
+            bound.int = 1
+            nodes[index] = bound
+            None
+        }
+        .Compare -> {
+            left: expr.nodes[node.left]
+            right: expr.nodes[node.right]
+            if left.kind == .Absent || right.kind == .Absent { return None }
+            if where_sql_bind_operand(expr, node.left, names, types, ^nodes) == .Val(failure) { return Val(failure) }
+            where_sql_bind_operand(expr, node.right, names, types, ^nodes)
+        }
+        .StartsWith | .EndsWith | .Contains -> {
+            needle: expr.nodes[node.right]
+            if needle.kind == .Capture {
+                kind: where_sql_capture_kind(needle.text, false, names, types) !! return Val(err)
+                ^bound: nodes[node.right].copy()
+                bound.kind = kind
+                bound.text = ""
+                nodes[node.right] = bound
+            }
+            None
+        }
+        .Path | .Int | .Float | .Text | .Bool | .Absent | .Add | .Sub | .Mul | .Neg | .Len | .Opaque -> None
+    }
+}
+
+priv where_sql_bind_operand: fn(expr: predicate.PredicateExpr, index: Int, names: [String], types: [Type], nodes: ^[predicate.PredicateNode]) -> predicate.PredicateSQLError? {
+    if index < 0 || index >= expr.nodes.len() { return None }
+    node: expr.nodes[index]
+    if node.kind == {
+        .Capture -> {
+            kind: where_sql_capture_kind(node.text, false, names, types) !! return Val(err)
+            ^bound: nodes[index].copy()
+            bound.kind = kind
+            bound.text = ""
+            bound.int = 0
+            bound.float = 0.0
+            nodes[index] = bound
+            None
+        }
+        .Add | .Sub | .Mul -> {
+            if where_sql_bind_operand(expr, node.left, names, types, ^nodes) == .Val(failure) { return Val(failure) }
+            where_sql_bind_operand(expr, node.right, names, types, ^nodes)
+        }
+        .Neg -> where_sql_bind_operand(expr, node.left, names, types, ^nodes)
+        .Path | .Int | .Float | .Text | .Bool | .Absent | .Compare | .And | .Or | .Not | .Len | .StartsWith | .EndsWith | .Contains | .Opaque -> None
+    }
+}
+
+priv where_sql_capture_kind: fn(name: String, as_bool: Bool, names: [String], types: [Type]) -> predicate.PredicateKind predicate.PredicateSQLError! {
+    loop (index, seen) in names {
+        if seen != name { skip }
+        ty: types[index]
+        if where_sql_type_non_scalar(ty) {
+            return Err(predicate.PredicateSQLError{leaf: name.copy(), reason: "a captured `{ty.name}` value has no SQL scalar form"})
+        }
+        if where_sql_type_kind(ty) == .Val(kind) { return Ok(kind) }
+        break
+    }
+    Ok(if as_bool { predicate.PredicateKind.Bool } else { predicate.PredicateKind.Text })
+}
+
+priv where_sql_type_non_scalar: fn(ty: Type) -> Bool {
+    if ty.kind == {
+        .List | .FixedList | .Map | .Tuple -> true
+        .Option -> {
+            loop binding in ty.generic_bindings {
+                if where_sql_type_non_scalar(binding.type) { return true }
+            }
+            false
+        }
+        .Builtin -> ty.name == "Bytes"
+        .Struct -> ty.name == "ZonedDateTime" || ty.identity.ends_with(".ZonedDateTime")
+        .Enum | .Trait | .Distinct | .Number(_, _) | .Result | .Shared | .Function | .Range | .Quantity | .Union | .TraitObject -> false
+    }
+}
+
+priv where_sql_type_kind: fn(ty: Type) -> predicate.PredicateKind? {
+    if ty.kind == {
+        .Number(_, float) -> Val(if float { predicate.PredicateKind.Float } else { predicate.PredicateKind.Int })
+        .Range -> Val(predicate.PredicateKind.Int)
+        .Builtin -> {
+            if ty.name == "Bool" { return Val(predicate.PredicateKind.Bool) }
+            if ty.name == "String" || ty.name == "Char" { return Val(predicate.PredicateKind.Text) }
+            None
+        }
+        .Option -> {
+            loop binding in ty.generic_bindings {
+                return where_sql_type_kind(binding.type)
+            }
+            None
+        }
+        .Struct | .Enum | .Trait | .Distinct | .List | .Map | .Result | .Shared | .Tuple | .Function | .FixedList | .Quantity | .Union | .TraitObject -> None
     }
 }
 
@@ -6755,6 +6899,36 @@ priv driver_cache_parity_probe: fn() {
     assert_eq(hex16(hash_field(fnv_offset(), "")).len(), 16)
     assert(migration_checksum("v1", [SQL]{sql_raw("CREATE TABLE a (x)")}).starts_with("migration-v2:"))
     assert(migration_checksum("v1", [SQL]{sql_raw("CREATE TABLE a (x)")}) != migration_checksum("v2", [SQL]{sql_raw("CREATE TABLE a (x)")}))
+}
+
+#Test("WhereSQL binds captured values for compile-time SQL checks and refuses non-SQL positions") {
+    valid_rules: [String]{
+        ".beds >= least && .floor < 3",
+        ".name.starts_with(prefix)",
+        ".name.ends_with(suffix) && .name.contains(part)",
+        "only_open && .floor < 3",
+        "!closed || .beds >= base + offset",
+        ".beds >= -delta",
+    }
+    loop rule in valid_rules {
+        bound: where_sql_bind_captures(predicate.lift(rule, "", None), None) !! panic("bind `{rule}`: {err:Debug}")
+        _: predicate.sql_where(bound, TABLE_ROW_COLUMN) !! panic("sql_where `{rule}`: {err:Debug}")
+    }
+    bad_column_left: where_sql_bind_captures(predicate.lift("prefix.starts_with(.name)", "", None), None) !! panic("bind left capture")
+    if predicate.sql_where(bad_column_left, TABLE_ROW_COLUMN) == {
+        .Ok(_) -> panic("capture on left of starts_with must fail")
+        .Err(failure) -> assert_eq(failure.leaf, "prefix")
+    }
+    bad_none: where_sql_bind_captures(predicate.lift("maybe == None && .floor < 3", "", None), None) !! panic("bind none capture")
+    if predicate.sql_where(bad_none, TABLE_ROW_COLUMN) == {
+        .Ok(_) -> panic("capture compared with None must fail")
+        .Err(failure) -> assert_eq(failure.leaf, "maybe")
+    }
+    bad_len: where_sql_bind_captures(predicate.lift(".name.len() > least", "", None), None) !! panic("bind len rule")
+    if predicate.sql_where(bad_len, TABLE_ROW_COLUMN) == {
+        .Ok(_) -> panic("len() must fail SQL check")
+        .Err(failure) -> assert_eq(failure.leaf, ".name.len()")
+    }
 }
 
 // In-module crash-reopen consistency tests (uses priv Store.trace_vfs).

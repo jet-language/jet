@@ -917,14 +917,18 @@ priv sema_effect_pass_charge_fn_value: fn(type_table: Interner, type_delta: ^[In
     arg_ty: checked_expr_type_id(tree.expr_types, arg_expr) ?? type_none()
     if !type_is_none(arg_ty) {
         if sema_effect_callback_row(type_table, type_delta, arg_ty) == .Val(row) {
+            may_panic: !sema_ownership_signature_denies_panic(type_table, type_delta, arg_ty)
             loop bi in 0..<row.bound.len() {
                 sema_effect_node_add_direct(^nodes, caller_node, row.bound[bi], arg_span)
             }
+            if may_panic { sema_effect_node_add_edge(^nodes, caller_node, "__jet_panic__") }
             if sema_effect_row_admits_state(row.bound) { sema_effect_node_add_erased(^nodes, caller_node, sema_effect_pass_erased_label(calls, tree, arg_expr), arg_span) }
             if has_restrictions {
+                ^direct: row.bound.move()
+                if may_panic { ^_: sema_effect_set_add(^direct, "Panic") }
                 sema_effect_node_rare_open(^nodes[caller_node])
                 if nodes[caller_node].rare.in_place() == .Val(rare) {
-                    rare.pass_restrictions.push(SemaEffectPassRestriction{helper_name: "{helper_name}", direct: row.bound.move(), region_caps: pt_regions.move(), prohibited: pt_prohibited.move(), span: arg_span})
+                    rare.pass_restrictions.push(SemaEffectPassRestriction{helper_name: "{helper_name}", direct: direct.move(), region_caps: pt_regions.move(), prohibited: pt_prohibited.move(), span: arg_span})
                 }
             }
             return
@@ -939,12 +943,16 @@ priv sema_effect_pass_charge_fn_value: fn(type_table: Interner, type_delta: ^[In
         if field.owner == .Val(owner_sym) {
             if calls.type_caps.get(owner_sym.id) == .Val(found) {
                 if sema_effect_cap_ceiling(found.cap.cap) == .Val(ceiling) {
+                    may_panic: !sema_ownership_effects_deny_panic(Val(found.cap.cap.entries.copy()))
                     loop ci in 0..<ceiling.len() { sema_effect_node_add_direct(^nodes, caller_node, ceiling[ci], arg_span) }
+                    if may_panic { sema_effect_node_add_edge(^nodes, caller_node, "__jet_panic__") }
                     if sema_effect_row_admits_state(ceiling) { sema_effect_node_add_erased(^nodes, caller_node, "{symbol_key_leaf(symbol_key(calls.symbols, tree.symbols, owner_sym))}.{field.name}", arg_span) }
                     if has_restrictions {
+                        ^direct: ceiling.move()
+                        if may_panic { ^_: sema_effect_set_add(^direct, "Panic") }
                         sema_effect_node_rare_open(^nodes[caller_node])
                         if nodes[caller_node].rare.in_place() == .Val(rare) {
-                            rare.pass_restrictions.push(SemaEffectPassRestriction{helper_name: "{helper_name}", direct: ceiling.move(), region_caps: pt_regions.move(), prohibited: pt_prohibited.move(), span: arg_span})
+                            rare.pass_restrictions.push(SemaEffectPassRestriction{helper_name: "{helper_name}", direct: direct.move(), region_caps: pt_regions.move(), prohibited: pt_prohibited.move(), span: arg_span})
                         }
                     }
                     return
@@ -959,6 +967,12 @@ priv sema_effect_pass_charge_fn_value: fn(type_table: Interner, type_delta: ^[In
             sema_effect_record_dispatch_meta(^nodes[caller_node], SemaEffectDispatchMeta{dispatch_index: dispatch_idx, kind: SEMA_DISPATCH_KIND_FIELD, owner_key: owner_key.move(), owner_sym_id: Int{owner_sym.id}, member_name: "{field.name}"})
             nodes[caller_node].maximal = true
             nodes[caller_node].maximal_span = Val(arg_span)
+            if has_restrictions {
+                sema_effect_node_rare_open(^nodes[caller_node])
+                if nodes[caller_node].rare.in_place() == .Val(rare) {
+                    rare.pass_restrictions.push(SemaEffectPassRestriction{helper_name: "{helper_name}", maximal: true, region_caps: pt_regions.move(), prohibited: pt_prohibited.move(), span: arg_span})
+                }
+            }
             return
         }
     }
@@ -1012,6 +1026,12 @@ priv sema_effect_pass_charge_trait_value: fn(type_table: Interner, type_delta: [
     sema_effect_record_dispatch_meta(^nodes[caller_node], SemaEffectDispatchMeta{dispatch_index: dispatch_idx, kind: SEMA_DISPATCH_KIND_TRAIT, owner_key: "{trait_key}", member_name: "{method_name}", method_row: method_row})
     nodes[caller_node].maximal = true
     nodes[caller_node].maximal_span = Val(arg_span)
+    if has_restrictions {
+        sema_effect_node_rare_open(^nodes[caller_node])
+        if nodes[caller_node].rare.in_place() == .Val(rare) {
+            rare.pass_restrictions.push(SemaEffectPassRestriction{helper_name: "{helper_name}", maximal: true, region_caps: pt_regions.move(), prohibited: pt_prohibited.move(), span: call_span})
+        }
+    }
 }
 
 priv sema_effect_pass_charge_struct_value: fn(type_table: Interner, type_delta: ^[InternerDelta], nodes: ^[SemaEffectNode], calls: SemaEffectCallIndex, module_facts: [SemaCallSiteFact], caller_node: Int, caller_slot: SemaEffectCaller, tree: BodyTree, arg_expr: Int, arg_span: Span, call_span: Span, helper_name: String, owner_key: String, owner_sym_id: Int, field_path: ^^[String], pt_regions: ^^[[String]], pt_prohibited: ^^[String], has_restrictions: Bool) {
@@ -1028,12 +1048,16 @@ priv sema_effect_pass_charge_struct_value: fn(type_table: Interner, type_delta: 
     if owner_sym_id >= 0 {
         if calls.type_caps.get(U32{owner_sym_id}) == .Val(found) {
             if sema_effect_cap_ceiling(found.cap.cap) == .Val(ceiling) {
+                may_panic: !sema_ownership_effects_deny_panic(Val(found.cap.cap.entries.copy()))
                 loop ci in 0..<ceiling.len() { sema_effect_node_add_direct(^nodes, caller_node, ceiling[ci], call_span) }
+                if may_panic { sema_effect_node_add_edge(^nodes, caller_node, "__jet_panic__") }
                 if sema_effect_row_admits_state(ceiling) { sema_effect_node_add_erased(^nodes, caller_node, "{leaf_owner}.{field_label}", call_span) }
                 if has_restrictions {
+                    ^direct: ceiling.move()
+                    if may_panic { ^_: sema_effect_set_add(^direct, "Panic") }
                     sema_effect_node_rare_open(^nodes[caller_node])
                     if nodes[caller_node].rare.in_place() == .Val(rare) {
-                        rare.pass_restrictions.push(SemaEffectPassRestriction{helper_name: "{helper_name}", direct: ceiling.move(), region_caps: pt_regions.move(), prohibited: pt_prohibited.move(), span: call_span})
+                        rare.pass_restrictions.push(SemaEffectPassRestriction{helper_name: "{helper_name}", direct: direct.move(), region_caps: pt_regions.move(), prohibited: pt_prohibited.move(), span: call_span})
                     }
                 }
                 return
@@ -1047,6 +1071,12 @@ priv sema_effect_pass_charge_struct_value: fn(type_table: Interner, type_delta: 
     sema_effect_record_dispatch_meta(^nodes[caller_node], SemaEffectDispatchMeta{dispatch_index: dispatch_idx, kind: SEMA_DISPATCH_KIND_FIELD, owner_key: "{owner_key}", owner_sym_id: owner_sym_id, member_name: leaf_field.move()})
     nodes[caller_node].maximal = true
     nodes[caller_node].maximal_span = Val(arg_span)
+    if has_restrictions {
+        sema_effect_node_rare_open(^nodes[caller_node])
+        if nodes[caller_node].rare.in_place() == .Val(rare) {
+            rare.pass_restrictions.push(SemaEffectPassRestriction{helper_name: "{helper_name}", maximal: true, region_caps: pt_regions.move(), prohibited: pt_prohibited.move(), span: call_span})
+        }
+    }
 }
 
 // ── Value extraction helpers (literals, boxed values, named functions) ───────
@@ -1228,7 +1258,11 @@ sema_effect_check_pass_restrictions: fn(nodes: [SemaEffectNode], inputs: [SemaEf
                     }
                 } else {
                     sema_effect_set_union(^inferred, rare.pass_restrictions[ri].direct)
-                    if rare.pass_restrictions[ri].maximal { sema_effect_set_union(^inferred, authority_grantable_roots()) }
+                    if rare.pass_restrictions[ri].maximal {
+                        sema_effect_set_union(^inferred, authority_grantable_roots())
+                        ^_: sema_effect_set_add(^inferred, "Panic")
+                        if !module_is_core(nodes[node_index].module_identity) { ^_: sema_effect_set_add(^inferred, "Unsafe") }
+                    }
                     loop ei in 0..<rare.pass_restrictions[ri].call_edges.len() {
                         if rare.pass_restrictions[ri].call_edges[ei] == "__jet_panic__" {
                             ^_: sema_effect_set_add(^inferred, "Panic")

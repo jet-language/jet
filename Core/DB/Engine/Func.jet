@@ -2190,82 +2190,85 @@ date_normalize_month: fn(p: ^DateTime) {
 // it is not a modifier or does not apply.
 parse_modifier: fn(db: conn.Conn, v: ^conn.Vdbe, z: [U8], idx: Int, p: ^DateTime) -> Bool {
     c0: util.lower_byte(util.sql_byte(z, 0))
-    if c0 == 97 {
-        // auto
-        if util.str_icmp(z, "auto".bytes()) != 0 || idx > 1 { return true }
-        if !p.raw_s || p.valid_jd {
+    if c0 == {
+        97 -> {
+            // auto
+            if util.str_icmp(z, "auto".bytes()) != 0 || idx > 1 { return true }
+            if !p.raw_s || p.valid_jd {
+                p.raw_s = false
+                return false
+            }
+            if p.s < -210866760000.0 || p.s > 253402300799.0 { return true }
+            r: p.s * 1000.0 + 210866760000000.0
+            clear_ymd_hms_tz(^p)
+            p.i_jd = mem.real_to_i64(r + 0.5)
+            p.valid_jd = true
             p.raw_s = false
             return false
         }
-        if p.s < -210866760000.0 || p.s > 253402300799.0 { return true }
-        r: p.s * 1000.0 + 210866760000000.0
-        clear_ymd_hms_tz(^p)
-        p.i_jd = mem.real_to_i64(r + 0.5)
-        p.valid_jd = true
-        p.raw_s = false
-        return false
-    }
-    if c0 == 106 {
-        // julianday
-        if util.str_icmp(z, "julianday".bytes()) != 0 || idx > 1 || !p.valid_jd || !p.raw_s { return true }
-        p.raw_s = false
-        return false
-    }
-    if c0 == 117 {
-        // unixepoch
-        if util.str_icmp(z, "unixepoch".bytes()) != 0 || !p.raw_s || idx > 1 { return true }
-        r: p.s * 1000.0 + 210866760000000.0
-        if r < 0.0 || r >= 464269060800000.0 { return true }
-        clear_ymd_hms_tz(^p)
-        p.i_jd = mem.real_to_i64(r + 0.5)
-        p.valid_jd = true
-        p.raw_s = false
-        return false
-    }
-    if c0 == 119 {
-        // weekday N
-        if util.str_nicmp(z, "weekday ".bytes(), 8) != 0 { return true }
-        a: util.atof(z[8..<z.len()].copy(), base.UTF8)
-        r: a.value
-        if a.kind <= 0 || r < 0.0 || r >= 7.0 || util.int_to_double(mem.real_to_i64(r)) != r { return true }
-        n: mem.real_to_i64(r)
-        compute_ymd_hms(^p)
-        p.valid_tz = false
-        p.valid_jd = false
-        compute_jd(^p)
-        ^wd: (p.i_jd + 129600000) /% 86400000 % 7
-        if wd > n { wd -= 7 }
-        p.i_jd += (n - wd) * 86400000
-        clear_ymd_hms_tz(^p)
-        return false
-    }
-    if c0 == 115 {
-        // start of month, year or day; subsec and subsecond
-        if util.str_nicmp(z, "start of ".bytes(), 9) != 0 {
-            if util.str_icmp(z, "subsec".bytes()) != 0 && util.str_icmp(z, "subsecond".bytes()) != 0 { return true }
-            p.use_subsec = true
+        106 -> {
+            // julianday
+            if util.str_icmp(z, "julianday".bytes()) != 0 || idx > 1 || !p.valid_jd || !p.raw_s { return true }
+            p.raw_s = false
             return false
         }
-        if !p.valid_jd && !p.valid_ymd && !p.valid_hms { return true }
-        unit: z[9..<z.len()].copy()
-        compute_ymd(^p)
-        p.valid_hms = true
-        p.h = 0
-        p.mi = 0
-        p.s = 0.0
-        p.raw_s = false
-        p.valid_tz = false
-        p.valid_jd = false
-        if util.str_icmp(unit, "month".bytes()) == 0 {
-            p.d = 1
+        117 -> {
+            // unixepoch
+            if util.str_icmp(z, "unixepoch".bytes()) != 0 || !p.raw_s || idx > 1 { return true }
+            r: p.s * 1000.0 + 210866760000000.0
+            if r < 0.0 || r >= 464269060800000.0 { return true }
+            clear_ymd_hms_tz(^p)
+            p.i_jd = mem.real_to_i64(r + 0.5)
+            p.valid_jd = true
+            p.raw_s = false
             return false
         }
-        if util.str_icmp(unit, "year".bytes()) == 0 {
-            p.mo = 1
-            p.d = 1
+        119 -> {
+            // weekday N
+            if util.str_nicmp(z, "weekday ".bytes(), 8) != 0 { return true }
+            a: util.atof(z[8..<z.len()].copy(), base.UTF8)
+            r: a.value
+            if a.kind <= 0 || r < 0.0 || r >= 7.0 || util.int_to_double(mem.real_to_i64(r)) != r { return true }
+            n: mem.real_to_i64(r)
+            compute_ymd_hms(^p)
+            p.valid_tz = false
+            p.valid_jd = false
+            compute_jd(^p)
+            ^wd: (p.i_jd + 129600000) /% 86400000 % 7
+            if wd > n { wd -= 7 }
+            p.i_jd += (n - wd) * 86400000
+            clear_ymd_hms_tz(^p)
             return false
         }
-        return util.str_icmp(unit, "day".bytes()) != 0
+        115 -> {
+            // start of month, year or day; subsec and subsecond
+            if util.str_nicmp(z, "start of ".bytes(), 9) != 0 {
+                if util.str_icmp(z, "subsec".bytes()) != 0 && util.str_icmp(z, "subsecond".bytes()) != 0 { return true }
+                p.use_subsec = true
+                return false
+            }
+            if !p.valid_jd && !p.valid_ymd && !p.valid_hms { return true }
+            unit: z[9..<z.len()].copy()
+            compute_ymd(^p)
+            p.valid_hms = true
+            p.h = 0
+            p.mi = 0
+            p.s = 0.0
+            p.raw_s = false
+            p.valid_tz = false
+            p.valid_jd = false
+            if util.str_icmp(unit, "month".bytes()) == 0 {
+                p.d = 1
+                return false
+            }
+            if util.str_icmp(unit, "year".bytes()) == 0 {
+                p.mo = 1
+                p.d = 1
+                return false
+            }
+            return util.str_icmp(unit, "day".bytes()) != 0
+        }
+        else -> {}
     }
     if c0 == 43 || c0 == 45 || util.is_digit(c0) { return parse_modifier_amount(z, ^p) }
     true

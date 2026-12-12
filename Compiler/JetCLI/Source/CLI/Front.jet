@@ -1883,7 +1883,7 @@ jet_cli_authority_flags: fn(jet_argv: [String], color: Bool) -> JetCLIAuthorityF
             index += 1
             skip
         }
-        kind: if { argument == "--allow" -> "allow", argument == "--deny" -> "deny", else -> "" }
+        kind: if argument == { "--allow" -> "allow", "--deny" -> "deny", else -> "" }
         if kind == "" {
             index += 1
             skip
@@ -3305,15 +3305,69 @@ jet_cli_plan_with: fn(raw: [String], discovery: ^WorkspaceDeclarationCache) -[FS
     // Moved and grouped spellings. copy: `raw` stays with the caller (`raw` is a read parameter:
     // no move out of it, E0201) and the binding `argv` owns its own.
     ^argv: raw
+    if jet_cli_moved_command(argv[0]) == .Val(moved) {
+        group: JET_CLI_COMMANDS[moved.group].name
+        return jet_cli_fail(
+            "E2101",
+            "`{argv[0]}` moved under `jet {group}`.",
+            "infrequent commands live in a named area so daily Jet commands stay easy to scan.",
+            "run `jet {group} {argv.join(" ")}`.",
+            color,
+            JET_DRIVER_EXIT_USAGE,
+        )
+    }
+    // The flags the settings files remember for this command
+    // (CommandLayers.jet), after the words typed, or before the file of the
+    // `jet <file>` shorthand, whose later words are the program's. Applied
+    // before `eval` rewrites to `run` and before `perf` or `self lsp` return,
+    // so every command reads and validates its settings through one path. A
+    // compiler control's setting is left to its reader, which ranks it below
+    // the environment variable (Controls.jet). A remembered output flag sets
+    // the output as its typed word does; a typed flag's setting adds no word.
+    if jet_cli_settings_word(owned) == .Val(word) {
+        if jet_cli_command_flag_words(word, owned, false) == {
+            .Refused(reports) -> return JetCLIPlan.Done{output: jet_cli_command_settings_output(reports, color)}
+            .Words(words) -> {
+                if words.len() > 0 {
+                    at: jet_cli_shorthand_file(argv) ?? owned.len()
+                    ^remembered: jet_cli_prefix(argv, at)
+                    loop (position, item) in words {
+                        if item == {
+                            "--quiet" -> quiet = true
+                            "--verbose" -> verbose = true
+                            "--json" -> json = true
+                            "--color" -> {
+                                value: if position + 1 < words.len() { words[position + 1].copy() } else { "" }
+                                color_request = jet_cli_color_request(value.bytes()) !! return jet_cli_report_done("", "E2104", "invalid color request {jet_cli_debug_quote(value)}; expected auto, always, or never", jet_cli_why("E2104"), "Set the `color` setting to \"auto\", \"always\", or \"never\"", false, JET_DRIVER_EXIT_USAGE)
+                            }
+                            else -> {}
+                        }
+                        remembered.push(item.copy())  // copy: the settings keep their words.
+                    }
+                    loop item in jet_cli_tail(argv, at) { remembered.push(item) }
+                    argv = remembered
+                    color = (jet_cli_output_settle(color_request, json) !! return jet_cli_output_refused()).ansi_enabled
+                }
+            }
+        }
+    }
     // `jet eval CODE [args...]` is `jet run <file> [args...]` of the file that
     // holds CODE as the body of `run: fn` (EntryFile.jet jet_cli_eval_file);
     // the flags between `eval` and CODE are the run's.
     if jet_cli_eval_code_at(argv) == .Val(found) {
         file: jet_cli_eval_file(argv[found.code]) ?? return jet_cli_fail("E2105", "couldn't write the file `jet eval` runs", jet_cli_why("E2105"), "set `XDG_CACHE_HOME` or `HOME` to a writable directory", color, JET_DRIVER_EXIT_USER_ERROR)
-        ^rewritten: jet_cli_prefix(argv, found.code)
-        rewritten[found.verb] = "run"
+        ^rewritten: [String]{}
+        loop (index, word) in jet_cli_prefix(argv, found.code) {
+            if word == "--no-pure" { skip }
+            rewritten.push(if index == found.verb { "run" } else { word })
+        }
         rewritten.push(file)
-        loop word in jet_cli_tail(argv, found.code + 1) { rewritten.push(word) }
+        ^after_sep: false
+        loop word in jet_cli_tail(argv, found.code + 1) {
+            if word == "--" { after_sep = true }
+            if !after_sep && word == "--no-pure" { skip }
+            rewritten.push(word)
+        }
         argv = rewritten
     }
     // `jet run - [args...]` runs the program read from standard input, written
@@ -3333,17 +3387,6 @@ jet_cli_plan_with: fn(raw: [String], discovery: ^WorkspaceDeclarationCache) -[FS
         argv[at] = jet_cli_notebook_entry(path) !! return jet_cli_fail("E2105", "notebook `{path}` failed to compile as one program: {err.message}", jet_cli_why("E2105"), "fix the `.jetnb` document, or open it with `jet notebook {path}`", color, JET_DRIVER_EXIT_USER_ERROR)
         notebook = Val(path)
     }
-    if jet_cli_moved_command(argv[0]) == .Val(moved) {
-        group: JET_CLI_COMMANDS[moved.group].name
-        return jet_cli_fail(
-            "E2101",
-            "`{argv[0]}` moved under `jet {group}`.",
-            "infrequent commands live in a named area so daily Jet commands stay easy to scan.",
-            "run `jet {group} {argv.join(" ")}`.",
-            color,
-            JET_DRIVER_EXIT_USAGE,
-        )
-    }
     // copy: `argv[0]` stays in its list (owner: `argv`; no move out of an element, E0225) and the
     // binding `group` owns its own.
     group: argv[0]
@@ -3353,7 +3396,7 @@ jet_cli_plan_with: fn(raw: [String], discovery: ^WorkspaceDeclarationCache) -[FS
         second_asks: argv.len() > 1 && (argv[1] == "help" || jet_cli_is_help_flag(argv[1]))
         // A group word with only flags after it (`jet self --json`) asks for
         // its help as the bare word does, under the output its flags and
-        // settings choose (jet_cli_settled_json).
+        // settings choose.
         group_words: jet_cli_owned_flags(argv)
         flags_only: jet_cli_positionals(group_words).len() == 1
         asks_help: if group == "env" { second_asks } else { flags_only || second_asks }
@@ -3362,7 +3405,7 @@ jet_cli_plan_with: fn(raw: [String], discovery: ^WorkspaceDeclarationCache) -[FS
             if !second_asks {
                 if jet_cli_check_flags(group_words, group, color) == .Val(refusal) { return refusal }
             }
-            return jet_cli_renderable(jet_cli_group_help(group), jet_cli_settled_json(raw))
+            return jet_cli_renderable(jet_cli_group_help(group), json)
         }
     }
     if argv.len() > 1 {
@@ -3397,8 +3440,8 @@ jet_cli_plan_with: fn(raw: [String], discovery: ^WorkspaceDeclarationCache) -[FS
     // The program's words: everything after the first standalone `--`, or
     // every word after the file of the `jet <file>` shorthand (a `--` right
     // after that file still only separates).
-    ^separator: jet_cli_owned_end(argv)
-    ^jet_argv: jet_cli_prefix(argv, separator)
+    separator: jet_cli_owned_end(argv)
+    jet_argv: jet_cli_prefix(argv, separator)
     ^passthrough: [String]?{None}
     if separator < argv.len() {
         passthrough = Val(jet_cli_tail(argv, if argv[separator] == "--" { separator + 1 } else { separator }))
@@ -3427,41 +3470,6 @@ jet_cli_plan_with: fn(raw: [String], discovery: ^WorkspaceDeclarationCache) -[FS
     command: args[0]
     if !jet_cli_is_builtin(command) && !command.ends_with(".jet") {
         if jet_cli_project_job(argv, command, color, quiet, verbose) == .Val(plan) { return plan }
-    }
-    // The flags the settings files remember for this command
-    // (CommandLayers.jet), after the words typed, or before the file of the
-    // `jet <file>` shorthand, whose later words are the program's. A compiler
-    // control's setting is left to its reader, which ranks it below the
-    // environment variable (Controls.jet). A remembered output flag sets the
-    // output as its typed word does; a typed flag's setting adds no word.
-    if jet_cli_settings_word(jet_argv) == .Val(word) {
-        if jet_cli_command_flag_words(word, jet_argv, false) == {
-            .Refused(reports) -> return JetCLIPlan.Done{output: jet_cli_command_settings_output(reports, color)}
-            .Words(words) -> {
-                if words.len() > 0 {
-                    at: jet_cli_shorthand_file(argv) ?? separator
-                    ^remembered: jet_cli_prefix(argv, at)
-                    loop (position, item) in words {
-                        if item == {
-                            "--quiet" -> quiet = true
-                            "--verbose" -> verbose = true
-                            "--json" -> json = true
-                            "--color" -> {
-                                value: if position + 1 < words.len() { words[position + 1].copy() } else { "" }
-                                color_request = jet_cli_color_request(value.bytes()) !! return jet_cli_report_done("", "E2104", "invalid color request {jet_cli_debug_quote(value)}; expected auto, always, or never", jet_cli_why("E2104"), "Set the `color` setting to \"auto\", \"always\", or \"never\"", false, JET_DRIVER_EXIT_USAGE)
-                            }
-                            else -> {}
-                        }
-                        remembered.push(item.copy())  // copy: the settings keep their words.
-                    }
-                    loop item in jet_cli_tail(argv, at) { remembered.push(item) }
-                    argv = remembered
-                    separator += words.len()
-                    jet_argv = jet_cli_prefix(argv, separator)
-                    color = (jet_cli_output_settle(color_request, json) !! return jet_cli_output_refused()).ansi_enabled
-                }
-            }
-        }
     }
 
     // `--lib` and `--output` belong to the commands that produce those artifacts.

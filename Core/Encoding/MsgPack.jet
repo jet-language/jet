@@ -319,11 +319,12 @@ priv MsgPackReader: struct {
         if lead <= 0x8F { return Ok(self.map(lead & 15, start, path, depth)!) }
         if lead <= 0x9F { return Ok(self.array(lead & 15, start, path, depth)!) }
         if lead <= 0xBF { return Ok(self.text(lead & 31, start, path)!) }
-        if lead == 0xC0 { return Ok(Dyn.Null) }
-        if lead == 0xC1 {
-            return Err(msgpack_error(.Syntax, start, path, "the byte 0xC1 is never used in MessagePack"))
+        if lead == {
+            0xC0 -> return Ok(Dyn.Null)
+            0xC1 -> return Err(msgpack_error(.Syntax, start, path, "the byte 0xC1 is never used in MessagePack"))
+            0xC2 | 0xC3 -> return Ok(Dyn.Bool(lead == 0xC3))
+            else -> {}
         }
-        if lead == 0xC2 || lead == 0xC3 { return Ok(Dyn.Bool(lead == 0xC3)) }
         if lead <= 0xC6 {
             size: self.length(1 << (lead - 0xC4), start, path) !! return Err(err)
             bytes: self.payload(size, start, path) !! return Err(err)
@@ -333,15 +334,18 @@ priv MsgPackReader: struct {
             size: self.length(1 << (lead - 0xC7), start, path) !! return Err(err)
             return Ok(self.extension(size, start, path)!)
         }
-        if lead == 0xCA {
-            self.need(4, start, path) !! return Err(err)
-            bits: self.uint(4)
-            return Ok(self.finite(Float{math.f32_from_bits(U32{bits})}, start, path)!)
-        }
-        if lead == 0xCB {
-            self.need(8, start, path) !! return Err(err)
-            bits: self.uint(8)
-            return Ok(self.finite(math.from_bits(if bits > I64_MAX { bits - TWO_64 } else { bits }), start, path)!)
+        if lead == {
+            0xCA -> {
+                self.need(4, start, path) !! return Err(err)
+                bits: self.uint(4)
+                return Ok(self.finite(Float{math.f32_from_bits(U32{bits})}, start, path)!)
+            }
+            0xCB -> {
+                self.need(8, start, path) !! return Err(err)
+                bits: self.uint(8)
+                return Ok(self.finite(math.from_bits(if bits > I64_MAX { bits - TWO_64 } else { bits }), start, path)!)
+            }
+            else -> {}
         }
         if lead <= 0xCF {
             width: 1 << (lead - 0xCC)
