@@ -7833,9 +7833,15 @@ jet_driver_comptime_expand_load: fn(load: JetDriverLoadResult, waits: [JetDriver
         }
         if spans.contains(edge.declaration.span) { imports.push(edge.copy()) }
     }
+    ^batch_packages: load.packages.copy()
+    loop index in 0..<batch_packages.len() {
+        batch_packages[index].markers = [Marker]{}
+        batch_packages[index].marker_tables = [ASTTables]{}
+        batch_packages[index].marker_names = [[String]]{}
+    }
     JetDriverLoadResult{
         package_identity: load.package_identity.copy(),
-        packages: load.packages.copy(),
+        packages: batch_packages.move(),
         source_units: load.source_units.copy(),
         entry_source_identity: load.entry_source_identity.copy(),
         entry_module_identity: load.entry_module_identity,
@@ -8292,6 +8298,14 @@ jet_driver_compile_loaded_stages: fn(request: JetDriverCompileRequest, core_cach
     if request.preserve_rule_edits && request.requested_lints.len() > 0 {
         load.preserve_rule_edits = request.requested_lints.copy()
     }
+    // A ComptimeBatch pass stubs or trims the entry module, so package-header
+    // markers (resolved against the entry module's declarations) must wait for
+    // the real compile instead of failing batch registration/check.
+    ^build_facts: jet_driver_build_facts(load, request, target_machine)
+    if comptime_batch {
+        build_facts.package_markers = [Marker]{}
+        build_facts.package_marker_tables = [ASTTables]{}
+    }
     ^td_reg: [InternerDelta]{}
     ^registration_graph: sema_registration_prepare_graph_with_hooks(
         registration_inputs,
@@ -8302,7 +8316,7 @@ jet_driver_compile_loaded_stages: fn(request: JetDriverCompileRequest, core_cach
         load.module_table.copy(),
         foreign_provider_inputs,
         target_machine,
-        jet_driver_build_facts(load, request, target_machine),
+        build_facts.move(),
         counting,
         request.compiler_threads,
         // The Core library's check records each Core module's derive

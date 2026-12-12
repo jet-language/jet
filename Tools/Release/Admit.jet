@@ -823,7 +823,7 @@ absolute_or: fn(path: String) -[Env, FS]> String { files.absolute(path) !! path.
 preconditions: fn(options: AdmitOptions, root: String) -[Env, Exec, FS, Time.Wait]> Pre {
     ^errors: options.errors.copy()
     dev: dev_roots(root, [String]{"JET_STATE_ROOT", "JET_SEEDS"})
-    if dev.err != "" { errors.push(dev.err) }
+    if dev.err != "" { errors.push(dev.err.copy()) }
     state: dev.roots.get("JET_STATE_ROOT") ?? ""
     seeds: absolute_or(if options.seeds != "" { options.seeds } else { dev.roots.get("JET_SEEDS") ?? "" })
     work_root: absolute_or(if options.work != "" { options.work } else { process.env_nonempty("JET_RELEASE_WORK") ?? files.join(state, "release") })
@@ -1640,7 +1640,7 @@ reuse_plan: fn(ctx: Ctx) -[Env, Exec, FS, Time.Wait]> ReusePlan {
     parsed: git_in(ctx.root, [String]{"rev-parse", "--verify", "{file.commit}^{{commit}}"})
     if parsed.rc != 0 { problems.push("{path} names {file.commit}, no commit of this repository") } else {
         plan.prior = parsed.out.copy()
-        if git_in(ctx.root, [String]{"merge-base", "--is-ancestor", plan.prior, ctx.sha.copy()}).rc != 0 {
+        if git_in(ctx.root, [String]{"merge-base", "--is-ancestor", plan.prior.copy(), ctx.sha.copy()}).rc != 0 {
             problems.push("{shortened(plan.prior, 10)} is not an ancestor of {shortened(ctx.sha, 10)}")
         }
     }
@@ -1648,7 +1648,7 @@ reuse_plan: fn(ctx: Ctx) -[Env, Exec, FS, Time.Wait]> ReusePlan {
         plan.error = problems.join("; ")
         return plan
     }
-    changed: git_in(ctx.root, [String]{"diff", "--name-status", "--no-renames", plan.prior, ctx.sha.copy()})
+    changed: git_in(ctx.root, [String]{"diff", "--name-status", "--no-renames", plan.prior.copy(), ctx.sha.copy()})
     // A changed known-failing ledger reruns the rows whose lines it added or
     // removed, so each row's tracked status is the current ledger's.
     ledger: ledger_changes(git_in(ctx.root, [String]{"show", "{plan.prior}:{KNOWN_LEDGER}"}).out, git_in(ctx.root, [String]{"show", "{ctx.sha}:{KNOWN_LEDGER}"}).out)
@@ -1759,7 +1759,7 @@ carried_rows: fn(ctx: Ctx, sources: [String:String]) -[Exec, FS, Time.Wait]> Car
     if file.commit == ctx.sha {
         return Carried{rows: file.rows.copy(), from: file.commit.copy(), dropped: 0}
     }
-    diff: git_in(ctx.root, [String]{"diff", "--name-only", "--no-renames", file.commit, ctx.sha.copy()})
+    diff: git_in(ctx.root, [String]{"diff", "--name-only", "--no-renames", file.commit.copy(), ctx.sha.copy()})
     if diff.rc != 0 { return no_carry() }
     ^paths: [String]{}
     loop line in diff.out.split("\n").to_list() {
@@ -2418,7 +2418,7 @@ merge_plan: fn(ctx: Ctx) -[Exec, Time.Wait]> MergePlan {
     // The release merges dev into master (--no-ff): master carries board commits
     // dev lacks, so dev never fast-forwards it. The merge's first parent is local
     // master, so pushing it fast-forwards origin/master when local master holds it.
-    plan.fast_forward = plan.origin == "" || git_in(ctx.root, [String]{"merge-base", "--is-ancestor", plan.origin, "refs/heads/master"}).rc == 0
+    plan.fast_forward = plan.origin == "" || git_in(ctx.root, [String]{"merge-base", "--is-ancestor", plan.origin.copy(), "refs/heads/master"}).rc == 0
     plan
 }
 
@@ -2843,7 +2843,7 @@ run_gate: fn(options: AdmitOptions, pre: Pre) -[Env, Exec, FS, IO, Time, Time.Wa
     failed: failed_rows(ctx)
     verdict: if failed.len() == 0 { "PASS" } else { "FAIL" }
     files.write(files.join(work, "REPORT.md"), render_report(ctx, verdict, plan)) !! ()
-    scratch: [String]{ctx.tree, ctx.release_tree, files.join(work, "pack")}
+    scratch: [String]{ctx.tree.copy(), ctx.release_tree.copy(), files.join(work, "pack")}
     loop dir in scratch { remove_tree(dir) }
     if verdict != "PASS" {
         ^names: [String]{}
@@ -2861,7 +2861,7 @@ run_gate: fn(options: AdmitOptions, pre: Pre) -[Env, Exec, FS, IO, Time, Time.Wa
         if !published.ok {
             why: "{ctx.next} not admitted: publication step \"{published.step}\" failed ({published.detail}); log {published.log}"
             if !published.pushed {
-                if published.tagged { _: git_in(ctx.root, [String]{"tag", "-d", ctx.next}) }
+                if published.tagged { _: git_in(ctx.root, [String]{"tag", "-d", ctx.next.copy()}) }
                 aside: files.join(ctx.seeds, ".{ctx.next}.unpublished-{sys.pid()}")
                 files.rename(released.dest, aside) !! ()
                 print("FAIL: {why}. {ctx.seeds} has no {ctx.next}: the assembled release moved to {aside}.")

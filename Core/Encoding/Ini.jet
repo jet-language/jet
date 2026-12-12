@@ -983,3 +983,15 @@ priv ini_tree_text: fn(tree: Dyn) -> String { json.to_string(tree) !! panic("{er
         }
     }
 }
+
+#Test("INI parse, interpolation, and rendering preserve non-ASCII UTF-8 text") {
+    text: "[DEFAULT]\nbase = /données\n[café]\ngreeting = Bonjour 日本語\npath = %(base)s/straße\nlines = naïve\n    über\n"
+    tree: parse(text) !! panic("{err:Debug}")
+    written: to_string(tree) !! panic("{err:Debug}")
+    assert_eq(ini_tree_text(parse(written) !! panic("{err:Debug}")), ini_tree_text(tree))
+    basic: decode_interpolated<Dyn>(text) !! panic(ini_failure_text(err))
+    assert_eq(ini_tree_text(basic), "{{\"café\":{{\"greeting\":\"Bonjour 日本語\",\"path\":\"/données/straße\",\"lines\":\"naïve\\nüber\",\"base\":\"/données\"}}}}")
+    ext_text: "[données]\nhôte = café.local\n[app]\nurl = https://${{données:hôte}}/日本語\n"
+    extended: decode_interpolated_extended<Dyn>(ext_text) !! panic(ini_failure_text(err))
+    assert_eq(ini_tree_text(extended), "{{\"données\":{{\"hôte\":\"café.local\"}},\"app\":{{\"url\":\"https://café.local/日本語\"}}}}")
+}

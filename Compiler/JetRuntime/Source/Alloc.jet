@@ -3291,6 +3291,9 @@ alloc_check_notify: fn(observer: I64, pointer: I64, size: I64, align: I64) {
         } else { alloc_check_track(pointer, ALLOC_CHECK_LINKED_BEFORE) }
         alloc_unlock(lock)
     }
+    if ((tracking == I64{1} && alloc_check_track_thread()) || leak_witness_root != I64{0}) {
+        jet_rt_leak_provenance_record(pointer)
+    }
     observer: alloc_check_take_observer
     if (observer != I64{0}) { alloc_check_notify(observer, pointer, size, align) }
     pointer
@@ -3327,6 +3330,9 @@ alloc_check_notify: fn(observer: I64, pointer: I64, size: I64, align: I64) {
     }
     observer: alloc_check_give_observer
     if (observer != I64{0}) { alloc_check_notify(observer, pointer, size, align) }
+    if (leak_witness_root != I64{0}) {
+        jet_rt_leak_provenance_clear(pointer)
+    }
     alloc_check_frames(wrapping(pointer - I64{200}), I64{10})
     alloc_check_fill(pointer, size)
     alloc_lock(lock)
@@ -3760,6 +3766,17 @@ priv alloc_check_test_sweep_run: fn() -> I64 {
         block = rt_text_word(wrapping(block - I64{128}))
     }
     if (count == I64{0}) {
+        if (jet_rt_leak_handle_live_count() > I64{0}) {
+            ebuf: alloc_map_try(ALLOC_CHECK_TEST_REPORT_CAP)
+            if (ebuf != I64{0}) {
+                eused: jet_rt_leak_witness_format_extra(image, bias, I64{0}, I64{0}, ebuf, ALLOC_CHECK_TEST_REPORT_CAP, I64{0})
+                alloc_check_track_release()
+                if (registry != I64{0}) { sync_thread_unlock(registry) }
+                extra_report: if (eused > I64{0}) { rt_text_copy(ebuf, eused) } else { I64{0} }
+                alloc_unmap(ebuf, ALLOC_CHECK_TEST_REPORT_CAP)
+                return extra_report
+            }
+        }
         alloc_check_track_release()
         if (registry != I64{0}) { sync_thread_unlock(registry) }
         return I64{0}
@@ -3781,7 +3798,8 @@ priv alloc_check_test_sweep_run: fn() -> I64 {
         }
         index = wrapping(index + I64{1})
     }
-    if (leaked == I64{0}) {
+    leaked_handles: jet_rt_leak_handle_live_count()
+    if (leaked == I64{0} && leaked_handles == I64{0}) {
         alloc_unmap(sorted, index_bytes)
         alloc_check_track_release()
         if (registry != I64{0}) { sync_thread_unlock(registry) }
@@ -3790,7 +3808,11 @@ priv alloc_check_test_sweep_run: fn() -> I64 {
     buf: alloc_map_try(ALLOC_CHECK_TEST_REPORT_CAP)
     ^used: I64{0}
     if (buf != I64{0}) {
-        used = alloc_check_witness_format(image, bias, sorted, count, buf, ALLOC_CHECK_TEST_REPORT_CAP)
+        if (leaked > I64{0}) {
+            used = alloc_check_witness_format(image, bias, sorted, count, buf, ALLOC_CHECK_TEST_REPORT_CAP)
+            alloc_check_witness_restore_marks(sorted, count)
+        }
+        used = jet_rt_leak_witness_format_extra(image, bias, sorted, count, buf, ALLOC_CHECK_TEST_REPORT_CAP, used)
     }
     index = I64{0}
     loop index < count {
@@ -3806,7 +3828,7 @@ priv alloc_check_test_sweep_run: fn() -> I64 {
     if (buf == I64{0}) {
         return I64{-1}
     }
-    report: rt_text_copy(buf, used)
+    report: if (used > I64{0}) { rt_text_copy(buf, used) } else { I64{0} }
     alloc_unmap(buf, ALLOC_CHECK_TEST_REPORT_CAP)
     report
 }
@@ -3849,10 +3871,15 @@ alloc_check_witness: fn() {
     // mark (0 unreached, 1 reached, 2 reported) and a slot of the walk's stack.
     index_bytes: wrapping(count * I64{32})
     sorted: if (count == I64{0}) { I64{0} } else { alloc_map_try(index_bytes) }
-    if (sorted != I64{0}) {
-        alloc_check_witness_walk(image, bias, registry, sorted, count, I64{0}, I64{0}, I64{0})
-        alloc_check_witness_report(image, bias, sorted, count)
-        alloc_unmap(sorted, index_bytes)
+    if {
+        sorted != I64{0} -> {
+            alloc_check_witness_walk(image, bias, registry, sorted, count, I64{0}, I64{0}, I64{0})
+            alloc_check_witness_report(image, bias, sorted, count)
+            alloc_check_witness_restore_marks(sorted, count)
+            jet_rt_leak_witness_full_report(image, bias, sorted, count)
+            alloc_unmap(sorted, index_bytes)
+        }
+        else -> jet_rt_leak_witness_full_report(image, bias, I64{0}, I64{0})
     }
     alloc_check_track_release()
     if (registry != I64{0}) { sync_thread_unlock(registry) }
@@ -4171,6 +4198,21 @@ priv alloc_check_witness_same_words: fn(first: I64, second: I64) -> Bool {
     true
 }
 
+// Restores unreached marks changed from 0 to 2 by reporting so subsequent
+// extended witness passes (Shared cycles, #Unsafe provenance counts) see every
+// unreached block as 0.
+priv alloc_check_witness_restore_marks: fn(sorted: I64, count: I64) {
+    marks: wrapping(sorted + wrapping(count * I64{16}))
+    ^index: I64{0}
+    loop index < count {
+        mark_at: wrapping(marks + (index << I64{3}))
+        if (rt_text_word(mark_at) == I64{2}) {
+            rt_text_store(mark_at, I64{0})
+        }
+        index = wrapping(index + I64{1})
+    }
+}
+
 // Formats the unreached blocks of `sorted` into `[buf, cap)` for a per-test
 // sweep; returns the number of formatted bytes (0 when none leaked).
 priv alloc_check_witness_format: fn(image: I64, bias: I64, sorted: I64, count: I64, buf: I64, cap: I64) -> I64 {
@@ -4217,7 +4259,9 @@ priv alloc_check_witness_format: fn(image: I64, bias: I64, sorted: I64, count: I
             used = alloc_check_buf_size(buf, cap, used, blocks)
             used = alloc_check_buf_text(buf, cap, used, if (blocks == I64{1}) { rt_static_text(" block (") } else { rt_static_text(" blocks (") })
             used = alloc_check_buf_size(buf, cap, used, group_bytes)
-            used = alloc_check_buf_text(buf, cap, used, rt_static_text(" bytes) allocated at:\n"))
+            used = alloc_check_buf_text(buf, cap, used, rt_static_text(" bytes)"))
+            used = leak_witness_format_provenance(first, buf, cap, used)
+            used = alloc_check_buf_text(buf, cap, used, rt_static_text(" allocated at:\n"))
             used = alloc_check_buf_chain(buf, cap, used, image, bias, alloc_check_live_chain(first), I64{10})
             chains = wrapping(chains + I64{1})
             shown = wrapping(shown + blocks)
@@ -4285,7 +4329,9 @@ priv alloc_check_witness_report: fn(image: I64, bias: I64, sorted: I64, count: I
             alloc_write_size(blocks)
             alloc_check_say(if (blocks == I64{1}) { rt_static_text(" block (") } else { rt_static_text(" blocks (") })
             alloc_write_size(group_bytes)
-            alloc_check_say(rt_static_text(" bytes) allocated at:\n"))
+            alloc_check_say(rt_static_text(" bytes)"))
+            leak_witness_report_provenance(first)
+            alloc_check_say(rt_static_text(" allocated at:\n"))
             alloc_check_chain(image, bias, alloc_check_live_chain(first), I64{10})
             chains = wrapping(chains + I64{1})
             shown = wrapping(shown + blocks)

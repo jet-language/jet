@@ -16,6 +16,7 @@ use {
         AST_NODE_GENERATED,
         ASTTables,
         AccessConvention,
+        BinOp,
         BinderRef,
         CallArg,
         DIAGNOSTIC_ERROR,
@@ -355,42 +356,93 @@ sema_call_return_view_parameter_expr: fn(parameter: Int, binding: SemaCallBindin
 // result: a surrounding expression would read freed storage. A string literal
 // is static text that is never freed, so only a kept view refuses it.
 sema_call_return_view_facts: fn(type_table: Interner, type_delta: [InternerDelta], ast_names: NameTable, tables: ASTTables, signature: TypeID, receiver: ExprNode?, args: [CallArg], binding: SemaCallBinding, check: ^SemaBodyCheck, span: Span) -> [SemaCallReturnViewFact] {
-    map: if types_view(type_table, type_delta, signature) == {
-        .Fn(_, _, _, _, _, return_view_provenance) -> return_view_provenance ?? return [SemaCallReturnViewFact]{}
+    fn_ret: if types_view(type_table, type_delta, signature) == {
+        .Fn(_, ret, _, _, _, _) -> ret
         .Int | .Float | .Bool | .String | .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Option(_) | .Result(_, _) | .Named(_) | .Never | .Apply(_, _) | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> {
             return [SemaCallReturnViewFact]{}
         }
     }
-    ^facts: [SemaCallReturnViewFact]{}
-    loop entry in map.entries {
-        ^places: [SemaOwnershipPlace]{}
-        ^temporaries: [Span]{}
-        loop source_path in entry.value.sources {
-            if source_path.source == {
-                .Receiver -> {
-                    if receiver == .Val(expression) {
-                        sema_call_return_view_collect_source(ast_names, tables, expression, source_path.projections, span, ^check, ^places, ^temporaries)
+    provenance_opt: if types_view(type_table, type_delta, signature) == {
+        .Fn(_, _, _, _, _, return_view_provenance) -> return_view_provenance
+        .Int | .Float | .Bool | .String | .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Option(_) | .Result(_, _) | .Named(_) | .Never | .Apply(_, _) | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> None
+    }
+    if provenance_opt == .Val(map) {
+        ^facts: [SemaCallReturnViewFact]{}
+        loop entry in map.entries {
+            ^places: [SemaOwnershipPlace]{}
+            ^temporaries: [Span]{}
+            loop source_path in entry.value.sources {
+                if source_path.source == {
+                    .Receiver -> {
+                        if receiver == .Val(expression) {
+                            sema_call_return_view_collect_source(ast_names, tables, expression, source_path.projections, span, ^check, ^places, ^temporaries)
+                        }
                     }
-                }
-                .Parameter(parameter) -> {
-                    if sema_call_return_view_parameter_expr(parameter, binding, args) == .Val(expression) {
-                        sema_call_return_view_collect_source(ast_names, tables, expression, source_path.projections, span, ^check, ^places, ^temporaries)
+                    .Parameter(parameter) -> {
+                        if sema_call_return_view_parameter_expr(parameter, binding, args) == .Val(expression) {
+                            sema_call_return_view_collect_source(ast_names, tables, expression, source_path.projections, span, ^check, ^places, ^temporaries)
+                        }
                     }
+                    .Static(_, _) -> {}
                 }
-                .Static(_, _) -> {}
+            }
+            access: if entry.value.mutable { AccessConvention.Write } else { AccessConvention.Read }
+            facts.push(
+                SemaCallReturnViewFact{
+                    slot: entry.slot.copy(),
+                    access: access,
+                    places: places,
+                    sources: entry.value.sources.copy(),
+                    temporaries: temporaries,
+                },
+            )
+        }
+        sema_ownership_note_call_views(^check.state, span, facts)
+        return facts
+    }
+    // Generic passthrough calls (`fn<T>(x: ^^T) -> T`), closures, and other
+    // callees without declared or inferred return-view provenance still preserve
+    // view-carrier provenance whenever the concrete return type can hold a view.
+    if !sema_ownership_cached_type_holds_view(type_table, type_delta, check.state, fn_ret) {
+        return [SemaCallReturnViewFact]{}
+    }
+    direct_view_ret: sema_stmt_view_access(type_table, type_delta, sema_call_view_result_success(type_table, type_delta, fn_ret)) != None
+    ^local_delta: type_delta.copy()
+    ^raw_facts: sema_ownership_eval_call_value_views(type_table, ^local_delta, ast_names, tables, check.tables_own, check.state, args, span)
+    if raw_facts.len() == 0 {
+        if receiver == .Val(recv_expr) {
+            loop fact in sema_ownership_call_arg_view_facts(type_table, ^local_delta, ast_names, tables, check.tables_own, check.state, recv_expr) {
+                raw_facts.push(fact)
             }
         }
-        access: if entry.value.mutable { AccessConvention.Write } else { AccessConvention.Read }
+        loop arg in args {
+            loop fact in sema_ownership_call_arg_view_facts(type_table, ^local_delta, ast_names, tables, check.tables_own, check.state, arg.expr) {
+                raw_facts.push(fact)
+            }
+        }
+    }
+    ^facts: [SemaCallReturnViewFact]{}
+    loop fact in raw_facts {
+        if fact.places.len() == 0 && fact.sources.len() == 0 && fact.temporaries.len() == 0 { skip }
+        ^slot: [String]{}
+        if !direct_view_ret {
+            loop part in fact.slot {
+                slot.push(if part.starts_with(".") { part.slice(1, part.len()) } else { part.copy() })
+            }
+        }
         facts.push(
             SemaCallReturnViewFact{
-                slot: entry.slot.copy(),
-                access: access,
-                places: places,
-                sources: entry.value.sources.copy(),
-                temporaries: temporaries,
+                slot: slot,
+                access: fact.access.copy(),
+                places: fact.places.copy(),
+                sources: fact.sources.copy(),
+                temporaries: fact.temporaries.copy(),
+                span: Val(span),
             },
         )
     }
+    if facts.len() == 0 { return facts }
+    check.state.erased_view_carrier_spans[sema_ownership_span_key(span)] = true
     sema_ownership_note_call_views(^check.state, span, facts)
     facts
 }
@@ -1217,11 +1269,23 @@ sema_call_typecheck_bound_arguments: fn(type_delta: ^[InternerDelta], tables: AS
             complete = false
             skip
         }
+        sema_ownership_note_view_carrier_type(^type_delta, program, environment, ^check.state, checked_value.ty)
+        sema_ownership_note_view_carrier_type(^type_delta, program, environment, ^check.state, required)
         // A module place lent for writing is written by the callee, so the
         // caller's row reaches `State.Replace`; a `^` parameter does not
         // record its own writes.
         if parameter.convention == AccessConvention.Write {
             sema_scope_record_lent_write(^type_delta, tables, args[index].expr, ast_over_expr_span(tables, check.tables_own, args[index].expr), program, environment, ^check)
+            // A write-borrowed field or indexed element can be overwritten with
+            // any value by the callee, so enclosing `#Check` invariants must
+            // hold against arbitrary mutation of that field.
+            ^write_place: checked_value.copy()
+            loop write_place.kind == .Borrow(inner, _) {
+                write_place = inner.copy()
+            }
+            if write_place.kind == .Field(_, _) || write_place.kind == .Index(_, _, _, _, _, _) {
+                sema_stmt_check_refinement_place(^type_delta, tables, write_place, Val(BinOp.Add), args[index].expr, ast_over_expr_span(tables, check.tables_own, args[index].expr), program, environment, ^check)
+            }
         }
         // A collection a loop is reading, lent for writing, can be changed by
         // the callee (cleared, refilled) while the loop still reads it.

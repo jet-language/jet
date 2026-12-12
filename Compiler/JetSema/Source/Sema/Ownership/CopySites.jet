@@ -183,6 +183,7 @@ sema_copy_site_guard_projection: fn(value: TExpr) -> Bool {
 // does not take with `.move()` is refused instead of copied. `exact_move` is a
 // `.move()` at the position itself.
 sema_copy_site_check_guard_owned: fn(type_delta: ^[InternerDelta], tables: ASTTables, value: TExpr, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck, exact_move: Bool) -> Bool {
+    sema_ownership_note_view_carrier_type(^type_delta, program, environment, ^check.state, value.ty)
     walk: SemaCopySiteWalk{exact_move: exact_move, taken: exact_move, forwarded: false, binds_view: false}
     sema_copy_site_check_owned_walk(^type_delta, tables, value, program, environment, ^check, walk)
 }
@@ -192,6 +193,7 @@ sema_copy_site_check_guard_owned: fn(type_delta: ^[InternerDelta], tables: ASTTa
 // so the `.move()` an owning position needs to take a resource out is not asked of
 // it; every other check is the owning position's.
 sema_copy_site_check_view_binding: fn(type_delta: ^[InternerDelta], tables: ASTTables, value: TExpr, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> Bool {
+    sema_ownership_note_view_carrier_type(^type_delta, program, environment, ^check.state, value.ty)
     walk: SemaCopySiteWalk{exact_move: false, taken: false, forwarded: false, binds_view: true}
     sema_copy_site_check_owned_walk(^type_delta, tables, value, program, environment, ^check, walk)
 }
@@ -800,6 +802,7 @@ sema_copy_site_check_borrowed_binding: fn(type_delta: ^[InternerDelta], tables: 
 // unless the value is move-equivalent. A returned carrier owns its payload,
 // so a borrowed resource in it is refused as in any owning position (E0201).
 sema_copy_site_check_borrowed_return: fn(type_delta: ^[InternerDelta], tables: ASTTables, value: ExprNode, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) {
+    sema_ownership_check_returned_view_carrier_escape(^type_delta, tables, value, program, environment, ^check)
     if sema_copy_site_carrier_payload(program.registration_graph.interner.names, tables, check.tables_own, value) != None {
         ^_: sema_copy_site_refuse_borrowed_copy(^type_delta, tables, value, "the returned value", program, environment, ^check)
         return
@@ -893,6 +896,25 @@ sema_copy_site_owned_ident: fn(type_delta: ^[InternerDelta], tables: ASTTables, 
 // A read or write parameter assigned into an owned place: E0120 unless the
 // value is move-equivalent. True when E0120 was reported.
 sema_copy_site_check_assignment: fn(type_delta: ^[InternerDelta], tables: ASTTables, value: ExprNode, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> Bool {
+    ast_names: program.registration_graph.interner.names
+    if sema_ownership_expr_has_erased_view_carrier(ast_names, tables, check.tables_own, check.state, value) {
+        raw_facts: sema_ownership_call_arg_view_facts(program.registration_graph.interner, ^type_delta, ast_names, tables, check.tables_own, check.state, value)
+        if raw_facts.len() > 0 {
+            ^owner_facts: [SemaOwnershipCallViewFact]{}
+            loop fact in raw_facts {
+                if fact.places.len() == 0 { skip }
+                owner_facts.push(SemaOwnershipCallViewFact{
+                    output_path: sema_stmt_view_owner_path(fact.slot),
+                    access: fact.access.copy(),
+                    places: fact.places.copy(),
+                })
+            }
+            if owner_facts.len() > 0 {
+                val_span: ast_over_expr_span(tables, check.tables_own, value)
+                check.state.pending_binding_views[sema_ownership_span_key(val_span)] = owner_facts
+            }
+        }
+    }
     if ast_over_expr_kind(tables, check.tables_own, value) == {
         .Ident -> {
             ident_view: ast_over_expr_ident(tables, check.tables_own, value)
@@ -918,6 +940,7 @@ sema_copy_site_check_assignment: fn(type_delta: ^[InternerDelta], tables: ASTTab
 // owning destination itself. `checked` is the checked initializer, whose arm
 // tails say which binding each arm names.
 sema_copy_site_check_conditional: fn(type_delta: ^[InternerDelta], tables: ASTTables, init: ExprNode, checked: TExpr, declared: TypeID, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) {
+    sema_ownership_stash_pending_binding_views(^type_delta, tables, init, checked.ty, program, environment, ^check)
     if !type_is_none(declared) {
         declared_ty: TypeID{id: declared.id}
         if types_view(program.registration_graph.interner, type_delta, declared_ty) == .Apply(name, _) {

@@ -1,0 +1,102 @@
+// Generic functions that erase a type parameter (or compound type containing a
+// type parameter) into a `TraitObject` must reject instantiations with a
+// direct or transitive view-holding concrete type (E0631), while allowing
+// owned concrete types.
+Show: trait {
+    show: fn(self) -> String
+}
+
+ViewBox: struct {
+    v: View<String>,
+
+    impl Show {
+        show: fn(self) -> String { self.v[0].copy() }
+    }
+}
+
+NestedViewBox: struct {
+    inner: ViewBox,
+
+    impl Show {
+        show: fn(self) -> String { self.inner.show() }
+    }
+}
+
+OwnedBox: struct {
+    text: String,
+
+    impl Show {
+        show: fn(self) -> String { self.text.copy() }
+    }
+}
+
+Box: struct<T: Show> {
+    item: T,
+
+    impl Show {
+        show: fn(self) -> String { self.item.show() }
+    }
+
+    to_show: fn(^^self) -> Show {
+        self
+    }
+}
+
+erase_show: fn<T: Show>(v: ^^T) -> Show {
+    v
+}
+
+forward_erase_show: fn<U: Show>(u: ^^U) -> Show {
+    erase_show(u)
+}
+
+erase_box: fn<T: Show>(b: ^^Box<T>) -> Show {
+    b
+}
+
+escape_direct: fn() -> Show {
+    items: [String]{"hello"}
+    boxed: ViewBox{v: items[0..1]}
+    erase_show(boxed)
+}
+
+escape_nested: fn() -> Show {
+    items: [String]{"hello"}
+    nested: NestedViewBox{inner: ViewBox{v: items[0..1]}}
+    erase_show(nested)
+}
+
+escape_forwarded: fn() -> Show {
+    items: [String]{"hello"}
+    boxed: ViewBox{v: items[0..1]}
+    forward_erase_show(boxed)
+}
+
+escape_compound: fn() -> Show {
+    items: [String]{"hello"}
+    boxed: Box<ViewBox>{item: ViewBox{v: items[0..1]}}
+    erase_box(boxed)
+}
+
+escape_owner_method: fn() -> Show {
+    items: [String]{"hello"}
+    boxed: Box<ViewBox>{item: ViewBox{v: items[0..1]}}
+    boxed.to_show()
+}
+
+owned_generic_ok: fn() -> String {
+    a: erase_show(OwnedBox{text: "a"})
+    b: forward_erase_show(OwnedBox{text: "b"})
+    c: erase_box(Box<OwnedBox>{item: OwnedBox{text: "c"}})
+    d: Box<OwnedBox>{item: OwnedBox{text: "d"}}.to_show()
+    "{a.show()}:{b.show()}:{c.show()}:{d.show()}"
+}
+
+run: fn() {
+    print(escape_direct().show())
+    print(escape_nested().show())
+    print(escape_forwarded().show())
+    print(escape_compound().show())
+    print(escape_owner_method().show())
+    print(owned_generic_ok())
+}

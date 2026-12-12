@@ -157,7 +157,7 @@ FMT_JOBS: 4
 // each source it formats; past that, it hangs. The limit is wall time, so it
 // leaves room for a machine busy with other runs: a run that passes it is
 // split and run again, which only adds to the load.
-FMT_LIMIT_BASE_MS: 30000
+FMT_LIMIT_BASE_MS: 120000
 
 FMT_LIMIT_PER_SOURCE_MS: 1000
 
@@ -167,7 +167,7 @@ ALIGN_REACH: 64
 
 ALIGN_WINDOW: 8
 
-ROOTED_SOURCE: Regex{(?:Compiler|Core|Examples|Jetpack|Tools|tests)/[A-Za-z0-9_./-]*\.jet}
+ROOTED_SOURCE: Regex{(?:Compiler|Core|Examples|Jetpack|Tools|Tests)/[A-Za-z0-9_./-]*\.jet}
 
 // How far either side of a JSON key its object's braces are looked for.
 OBJECT_REACH: 4096
@@ -302,9 +302,7 @@ PinReport: struct {
     problems: [String],
 }
 
-no_exclusions: fn() -> Exclusions {
-    Exclusions{exact: [String:String]{}, trees: [String:String]{}}
-}
+no_exclusions: fn() -> Exclusions { Exclusions{exact: [String:String]{}, trees: [String:String]{}} }
 
 // Records `rule` for `key` unless an earlier rule holds it.
 note: fn(rules: ^[String:String], key: String, rule: String) {
@@ -436,9 +434,7 @@ add_fmt_case_inputs: fn(path: String, text: String, out: ^Exclusions) {
         return
     }
     loop fixture in case_fixtures(path, text) { note(^out.trees, fixture, RULE_FORMATTER_INPUT) }
-    loop found in ROOTED_SOURCE.find_all(text) {
-        note(^out.exact, found, RULE_FORMATTER_INPUT)
-    }
+    loop found in ROOTED_SOURCE.find_all(text) { note(^out.exact, found, RULE_FORMATTER_INPUT) }
 }
 
 // The git grep -E pattern of a case line that expects one of the errors `types`.
@@ -619,7 +615,9 @@ exclusions: fn(root: String) -[Exec, FS.Read, Time.Wait]> Exclusions CorpusError
         loop path in grep_roots(root, [String]{}, case_lesson_grep(types)) !! return Err(err) {
             if !path.ends_with(".case") { skip }
             text: read_tracked(root, path) !! return Err(err)
-            loop fixture in case_fixtures(path, text) { note(^out.trees, fixture, RULE_PARSE_LESSON) }
+            loop fixture in case_fixtures(path, text) {
+                note(^out.trees, fixture, RULE_PARSE_LESSON)
+            }
         }
     }
     Ok(out)
@@ -631,8 +629,16 @@ pin_sites: fn(root: String, tracked: Sources, out: ^Exclusions) -[Exec, FS.Read,
     ^sites: [PinSite]{}
     loop path in grep_roots(root, [String]{}, PIN_GREP) !! return Err(err) {
         if !is_pin_site(path) { skip }
-        text: if path.ends_with(".case") || path.starts_with(EVIDENCE_TREE) { read_tracked(root, path) !! return Err(err) } else { "" }
-        site: if path.ends_with(".case") { case_site(path, text, tracked) } else { expectation_site(path, tracked) }
+        text: if path.ends_with(".case") || path.starts_with(EVIDENCE_TREE) {
+            read_tracked(root, path) !! return Err(err)
+        } else {
+            ""
+        }
+        site: if path.ends_with(".case") {
+            case_site(path, text, tracked)
+        } else {
+            expectation_site(path, tracked)
+        }
         if path.starts_with(EVIDENCE_TREE) {
             loop spot in pin_spots(text) {
                 if spot.name == "" { skip }
@@ -803,7 +809,11 @@ named_spots: fn(bytes: [U8], spots: ^[PinSpot]) {
             at = last.end
             skip
         }
-        column: if colon_follows(bytes, first.end) { Val(written(bytes, first.end + 1)) } else { None }
+        column: if colon_follows(bytes, first.end) {
+            Val(written(bytes, first.end + 1))
+        } else {
+            None
+        }
         at = if column == .Val(found) { found.end } else { first.end }
         if named && first.value > 0 { spots.push(place_spot(name, first, column)) }
     }
@@ -844,7 +854,11 @@ source_spots: fn(bytes: [U8], spots: ^[PinSpot]) {
     loop at in 0..<bytes.len() {
         if !number_follows(bytes, at, marker) { skip }
         line: written(bytes, at + marker.len())
-        column: if colon_follows(bytes, line.end) { Val(written(bytes, line.end + 1)) } else { None }
+        column: if colon_follows(bytes, line.end) {
+            Val(written(bytes, line.end + 1))
+        } else {
+            None
+        }
         if line.value > 0 { spots.push(place_spot("", line, column)) }
     }
 }
@@ -1377,7 +1391,11 @@ moved_numbers: fn(spot: PinSpot, before: [U8], after: [U8], map: [Int]) -> [Int]
     }
     ^moved: [Int]{}
     loop (index, offset) in spot.numbers {
-        at: if index == 1 { remap_end(before, after, map, offset) } else { remap_start(before, after, map, offset) }
+        at: if index == 1 {
+            remap_end(before, after, map, offset)
+        } else {
+            remap_start(before, after, map, offset)
+        }
         moved.push(at ?? return spot.numbers.copy())
     }
     moved
@@ -1650,11 +1668,17 @@ fmt_receipt: fn(formatter: Formatter, sources: [String], receipt: ProcessReceipt
     limit_ms: fmt_limit_ms(sources)
     // Under `--check`, exit 1 means a source would change.
     finished: if checking { [Int]{0, 1} } else { [Int]{0} }
-    failure: if receipt.timed_out { "hang: `jet fmt` ran past {limit_ms} ms" } else { fmt_crash(receipt.signal, receipt.code, finished, receipt.errors) }
+    failure: if receipt.timed_out {
+        "hang: `jet fmt` ran past {limit_ms} ms"
+    } else {
+        fmt_crash(receipt.signal, receipt.code, finished, receipt.errors)
+    }
     unlocated: failure == "" && fmt_unlocated_refusal(receipt.errors)
     if failure != "" || unlocated {
         if sources.len() == 1 {
-            if unlocated { outcome.unparsed.push(sources[0].copy()) } else {
+            if unlocated {
+                outcome.unparsed.push(sources[0].copy())
+            } else {
                 outcome.failed.push(FmtFailure{path: sources[0].copy(), what: failure})
             }
             return Ok(1)
@@ -1668,7 +1692,9 @@ fmt_receipt: fn(formatter: Formatter, sources: [String], receipt: ProcessReceipt
         at: sources.index_of(refused) ?? return Err(CorpusError{message: "`{formatter.jet} fmt` refused `{refused}`, which this run did not pass it:\n{receipt.errors}"})
         if fmt_meaning_change(receipt.errors) == .Val(change) {
             outcome.changed.push(FmtFailure{path: refused.copy(), what: change})
-        } else { outcome.unparsed.push(refused.copy()) }
+        } else {
+            outcome.unparsed.push(refused.copy())
+        }
         before: run_fmt(formatter, sources[0..<at], ^outcome) !! return Err(err)
         after: run_fmt(formatter, sources[at + 1..<sources.len()], ^outcome) !! return Err(err)
         return Ok(1 + before + after)

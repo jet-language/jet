@@ -8,17 +8,22 @@ use {
         JetDriverAuthorizedSourceFile,
         JetDriverAuthorizedSourceRoot,
         JetDriverAuthorizedSourceSnapshot,
+        JetDriverCheckedProjectionCapture,
         JetDriverCompileMode,
         JetDriverCompileRequest,
         JetDriverCoreSource,
         JetDriverLoadResult,
+        JetDriverStagesPass,
+        jet_driver_compile_loaded_stages,
         jet_driver_comptime_expand_load,
         jet_driver_comptime_expand_waits,
         jet_driver_core_text,
         jet_driver_has_errors,
+        jet_driver_keep_going_log,
         jet_driver_load,
     ]
     jet_foundation.[module_text, name_text]
+    jet_sema.[SemaCoreBodiesCache, SemaRootLoopValue]
 }
 
 priv comptime_closure_request: fn(files: [JetDriverAuthorizedSourceFile], core_sources: ^^[JetDriverCoreSource]) -> JetDriverCompileRequest {
@@ -157,4 +162,73 @@ priv comptime_closure_stub_core: fn() -> [JetDriverCoreSource] {
     assert(comptime_closure_has_module(batch, "core.prelude"))
     assert(!comptime_closure_has_module(batch, "unrelated"))
     assert(!comptime_closure_has_edge_touching(batch, "unrelated"))
+}
+
+#Test("ComptimeBatch clears package header markers when stubbing the entry module") {
+    manifest: "#FromPackage\nname: \"pkg_marker_expand\"\nversion: \"0.1.0\"\n"
+    main_src: "use gram: \"gram.jet\"\n\nFromPackage: struct {{\n    impl Marker {{\n        sites: [.Package],\n    }}\n}}\n\nrun: fn() {{}}\n"
+    gram_src: "use core.grammar.[Grammar]\n\nPair: Grammar{{\n    pair : key=WORD '=' value=WORD ;\n    WORD : [a-z]+ ;\n}}\n"
+    files: [JetDriverAuthorizedSourceFile]{
+        comptime_closure_file("package.jet", manifest),
+        comptime_closure_file("main.jet", main_src),
+        comptime_closure_file("gram.jet", gram_src),
+    }
+    request: comptime_closure_request(files, comptime_closure_stub_core())
+    load: jet_driver_load(request)!
+    assert(load.complete && !jet_driver_has_errors(load.diagnostics), "package marker fixture loads cleanly")
+    assert_eq(load.packages.len(), 1)
+    assert_eq(load.packages[0].markers.len(), 1)
+
+    waits: jet_driver_comptime_expand_waits(load)
+    assert_eq(waits.len(), 1)
+    assert_eq(waits[0].name, "Pair")
+
+    batch: jet_driver_comptime_expand_load(load, waits)
+    assert_eq(batch.packages.len(), 1)
+    assert_eq(batch.packages[0].markers.len(), 0)
+    assert_eq(batch.packages[0].marker_tables.len(), 0)
+    assert_eq(batch.packages[0].marker_names.len(), 0)
+    assert(comptime_closure_has_module(batch, "gram"))
+    assert(comptime_closure_has_module(batch, "main"))
+    loop loaded in batch.modules {
+        if loaded.module_name == "main" {
+            assert_eq(loaded.program.items.len(), 0)
+            assert_eq(loaded.program.imports.len(), 0)
+        }
+    }
+    consts: comptime_closure_const_names(batch, "gram")
+    assert(consts.contains("Pair"))
+}
+
+#Test("ComptimeBatch stage ignores retained package header markers on stubbed entry modules") {
+    manifest: "#FromPackage\nname: \"pkg_marker_stage\"\nversion: \"0.1.0\"\n"
+    main_src: "use gram: \"gram.jet\"\n\nFromPackage: struct {{\n    impl Marker {{\n        sites: [.Package],\n    }}\n}}\n\nrun: fn() {{}}\n"
+    gram_src: "use core.grammar.[Grammar]\n\nPair: Grammar{{\n    pair : key=WORD '=' value=WORD ;\n    WORD : [a-z]+ ;\n}}\n"
+    files: [JetDriverAuthorizedSourceFile]{
+        comptime_closure_file("package.jet", manifest),
+        comptime_closure_file("main.jet", main_src),
+        comptime_closure_file("gram.jet", gram_src),
+    }
+    request: comptime_closure_request(files, comptime_closure_stub_core())
+    load: jet_driver_load(request)!
+    assert(load.complete && !jet_driver_has_errors(load.diagnostics), "package marker stage fixture loads cleanly")
+
+    waits: jet_driver_comptime_expand_waits(load)
+    assert_eq(waits.len(), 1)
+
+    // Restore package markers on the stubbed batch load (as StatesRound and
+    // DSLScanRecovery do when copying load.packages verbatim) to prove
+    // jet_driver_compile_loaded_stages itself drops package_markers on
+    // ComptimeBatch passes.
+    ^batch: jet_driver_comptime_expand_load(load, waits)
+    batch.packages = load.packages.copy()
+    assert_eq(batch.packages[0].markers.len(), 1)
+
+    ^core_cache: SemaCoreBodiesCache{}
+    ^batch_log: jet_driver_keep_going_log(None)
+    ^batch_capture: JetDriverCheckedProjectionCapture{}
+    result: jet_driver_compile_loaded_stages(request, ^core_cache, ^batch_log, ^^batch, false, ^batch_capture, [SemaRootLoopValue]{}, [SemaRootLoopValue]{}, JetDriverStagesPass.ComptimeBatch)!
+    loop diagnostic in result.diagnostics {
+        assert(!diagnostic.what.contains("FromPackage"), "ComptimeBatch must not resolve package header markers against a stubbed entry module: {diagnostic.what}")
+    }
 }

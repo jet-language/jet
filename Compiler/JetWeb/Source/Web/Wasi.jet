@@ -331,24 +331,32 @@ priv wasi_type_intern: fn(types: ^[String], rows: ^[String:Int], sig: String) ->
 }
 
 priv wasi_resolve_host_import: fn(space: String, name: String, sig: String, fn_syscall: Int, fn_switch: Int, shim_base: Int, types: ^[String], type_rows: ^[String:Int], shim_types: ^[Int], shim_bodies: ^[[U8]], c_shims: ^[String:Int], errors: ^[String]) -> Int {
-    if space == "host" {
-        if name == "syscall" { return fn_syscall }
-        if name == "switch" { return fn_switch }
-        errors.push("WASI link: unsupported host import `host.{name}`")
-        return 0
+    if space == {
+        "host" -> {
+            if name == {
+                "syscall" -> return fn_syscall
+                "switch" -> return fn_switch
+                else -> {
+                    errors.push("WASI link: unsupported host import `host.{name}`")
+                    return 0
+                }
+            }
+        }
+        "c" -> {
+            key: "{name}\t{sig}"
+            found: c_shims.get(key) ?? -1
+            if found >= 0 { return found }
+            idx: shim_base + shim_types.len()
+            shim_types.push(wasi_type_intern(^types, ^type_rows, sig))
+            shim_bodies.push(wasi_emit_c_stub_body(name, sig))
+            c_shims[key] = idx
+            return idx
+        }
+        else -> {
+            errors.push("WASI link: unsupported import `{space}.{name}`")
+            0
+        }
     }
-    if space == "c" {
-        key: "{name}\t{sig}"
-        found: c_shims.get(key) ?? -1
-        if found >= 0 { return found }
-        idx: shim_base + shim_types.len()
-        shim_types.push(wasi_type_intern(^types, ^type_rows, sig))
-        shim_bodies.push(wasi_emit_c_stub_body(name, sig))
-        c_shims[key] = idx
-        return idx
-    }
-    errors.push("WASI link: unsupported import `{space}.{name}`")
-    0
 }
 
 priv wasi_put_global_i64: fn(out: ^[U8], init: Int) {
@@ -1447,20 +1455,23 @@ priv wasi_emit_c_stub_body: fn(name: String, sig: String) -> [U8] {
         return wasi_body_wrap(0, 0, c)
     }
     res: web_sig_result(sig)
-    if res == "" { return wasi_body_wrap(0, 0, c) }
-    if res == "i" {
-        wasi_emit_i32(^c, 0)
-        return wasi_body_wrap(0, 0, c)
-    }
-    if res == "f" {
-        c.push(0x43)
-        wasm_put_fixed(^c, 0, 4)
-        return wasi_body_wrap(0, 0, c)
-    }
-    if res == "d" {
-        c.push(0x44)
-        wasm_put_fixed(^c, 0, 8)
-        return wasi_body_wrap(0, 0, c)
+    if res == {
+        "" -> return wasi_body_wrap(0, 0, c)
+        "i" -> {
+            wasi_emit_i32(^c, 0)
+            return wasi_body_wrap(0, 0, c)
+        }
+        "f" -> {
+            c.push(0x43)
+            wasm_put_fixed(^c, 0, 4)
+            return wasi_body_wrap(0, 0, c)
+        }
+        "d" -> {
+            c.push(0x44)
+            wasm_put_fixed(^c, 0, 8)
+            return wasi_body_wrap(0, 0, c)
+        }
+        else -> {}
     }
     val: if name == {
         "jet_rt_host_inline_tasks" -> 1

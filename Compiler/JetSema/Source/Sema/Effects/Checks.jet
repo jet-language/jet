@@ -6718,10 +6718,154 @@ priv sema_effect_nominal_holds_view_in: fn(type_table: Interner, type_delta: ^[I
     false
 }
 
+priv SemaEffectTraitBoxParam: struct {
+    param: String,
+    target_ty: TypeID,
+}
+
+priv sema_effect_trait_box_params_has: fn(items: [SemaEffectTraitBoxParam], param: String) -> Bool {
+    loop item in items {
+        if item.param == param { return true }
+    }
+    false
+}
+
+// Collects every generic type parameter of `node` (`type_params`, `owner_params`,
+// or `Self`) appearing anywhere inside `ty`, including nested inside compound
+// types (`.Apply`, `.List`, `.FixedList`, `.Option`, `.Shared`, `.Tagged`,
+// `.Case`, `.Quantity`, `.Tuple`, `.Map`, `.Result`, `.Union`).
+priv sema_effect_collect_node_type_params: fn(type_table: Interner, type_delta: [InternerDelta], node: SemaEffectNode, ty: TypeID, out: ^[String]) -> Bool {
+    if type_is_none(ty) { return false }
+    if types_view(type_table, type_delta, ty) == {
+        .Named(param_name) -> {
+            if node.type_params.contains(param_name) || node.owner_params.contains(param_name) || param_name == "Self" {
+                if !out.contains(param_name) {
+                    out.push(param_name.copy())
+                    return true
+                }
+            }
+            return false
+        }
+        .Apply(name, args) -> {
+            ^added: false
+            if node.type_params.contains(name) || node.owner_params.contains(name) || name == "Self" {
+                if !out.contains(name) {
+                    out.push(name.copy())
+                    added = true
+                }
+            }
+            loop arg in args {
+                if sema_effect_collect_node_type_params(type_table, type_delta, node, arg, ^out) { added = true }
+            }
+            return added
+        }
+        .Tagged(_, inner) | .Option(inner) | .List(inner) | .FixedList(inner, _) | .Shared(inner) | .Case(_, inner) | .Quantity(inner, _) -> {
+            return sema_effect_collect_node_type_params(type_table, type_delta, node, inner, ^out)
+        }
+        .Result(ok, err) -> {
+            ^added: sema_effect_collect_node_type_params(type_table, type_delta, node, ok, ^out)
+            if sema_effect_collect_node_type_params(type_table, type_delta, node, err, ^out) { added = true }
+            return added
+        }
+        .Map(key, _, value) -> {
+            ^added: sema_effect_collect_node_type_params(type_table, type_delta, node, key, ^out)
+            if sema_effect_collect_node_type_params(type_table, type_delta, node, value, ^out) { added = true }
+            return added
+        }
+        .Tuple(fields) -> {
+            ^added: false
+            loop field in fields {
+                if sema_effect_collect_node_type_params(type_table, type_delta, node, field.ty, ^out) { added = true }
+            }
+            return added
+        }
+        .Union(members) -> {
+            ^added: false
+            loop member in members {
+                if sema_effect_collect_node_type_params(type_table, type_delta, node, member, ^out) { added = true }
+            }
+            return added
+        }
+        .Int | .Float | .Bool | .String | .Char | .Never | .Fn(_, _, _, _, _, _) | .TraitObject(_) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Measure(_) -> return false
+    }
+    false
+}
+
+priv sema_effect_closure_mutates_receiver: fn(op: TClosureOp) -> Bool {
+    if op == {
+        .EditDisjoint | .MapMut | .EachMut | .SortBy | .SortByDesc | .TrySortBy | .TrySortByDesc | .SortByCompare | .UpdateFirst | .Retain | .TryRetain | .Drain | .TryDrain | .ExtractIf | .TryExtractIf | .Splice | .TrySplice -> true
+        .Map | .TryMap | .Filter | .TryFilter | .Each | .TryEach | .EachMap | .MapAny | .MapAll | .MapFilter | .MapMap | .MapFold | .MapFlatMap | .ListBinarySearchBy | .ListMinMaxBy | .Find | .Any | .BagAny | .All | .CountWhere | .Reduce | .TakeWhile | .SkipWhile | .FlatMap | .Scan | .Position | .MinBy | .MaxBy | .Fold | .GroupBy | .CountBy | .Partition | .DedupBy | .IsSortedBy | .ChunkWhile | .FilterMap | .ParaMap | .ParaFilter | .ParaPartition | .ParaFold | .OptionMap | .ViewFold | .ViewMap | .IntersperseWith | .MinByCompare | .MaxByCompare -> false
+    }
+}
+
+priv sema_effect_field_check_rule: fn(type_table: Interner, type_delta: ^[InternerDelta], modules: [SemaGraphModuleResult], registration_modules: [SemaRegistrationModule], graph_module: Int, symbols: SymbolTable, owner_ty: TypeID, field_name: String, seen: ^[U32:Bool]) -> SemaCheckRule? {
+    if type_is_none(owner_ty) || registration_modules.len() == 0 { return None }
+    ^unwrapped: owner_ty
+    loop {
+        if types_view(type_table, type_delta, unwrapped) == .Tagged(_, inner) {
+            unwrapped = inner
+        } else {
+            break
+        }
+    }
+    qualified_name: if types_view(type_table, type_delta, unwrapped) == {
+        .Named(name) -> name
+        .Apply(name, _) -> name
+        .Int | .Float | .Bool | .String | .Char | .Never | .List(_) | .FixedList(_, _) | .Map(_, _, _) | .Shared(_) | .Option(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .TraitObject(_) | .Tuple(_) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> return None
+    }
+    nom_ref: sema_effect_find_nominal(modules, registration_modules, graph_module, symbols, qualified_name, symbol_key_leaf(qualified_name)) ?? return None
+    nominal: registration_modules[nom_ref.module_index].nominals[nom_ref.nominal_index]
+    if seen.get(nominal.symbol.id.id) != None { return None }
+    seen[nominal.symbol.id.id] = true
+    if nominal.kind == SemaRegistrationNominalKind.TypeAlias {
+        if nominal.source == .SourceAST(item) && item == .TypeAlias(definition) {
+            target_id: types_intern_syntax(type_table, ^type_delta, definition.target)
+            return sema_effect_field_check_rule(type_table, ^type_delta, modules, registration_modules, nom_ref.module_index, symbols, target_id, field_name, ^seen)
+        }
+        return None
+    }
+    if registration_modules[nom_ref.module_index].check_rules.len() > 0 {
+        loop rule in registration_modules[nom_ref.module_index].check_rules {
+            if rule.type_name == nominal.symbol.name && sema_refinement_roots(sema_refinement_rule(rule)).contains(field_name) {
+                return Val(rule.copy())
+            }
+        }
+    }
+    None
+}
+
+priv sema_effect_check_mutated_place: fn(type_table: Interner, type_delta: ^[InternerDelta], modules: [SemaGraphModuleResult], registration_modules: [SemaRegistrationModule], graph_module: Int, symbols: SymbolTable, tree: BodyTree, receiver_id: Int, call_span: Span, batch: ^[Diagnostic]) {
+    ^cursor: receiver_id
+    loop {
+        if cursor < 0 || cursor >= tree.nodes.len() { break }
+        cur_node: tree.nodes[cursor]
+        if cur_node.kind == .Field(base, field_ref) {
+            base_ty: body_type(type_table, tree, base)
+            if !type_is_none(base_ty) {
+                ^seen: [U32:Bool]{}
+                if sema_effect_field_check_rule(type_table, ^type_delta, modules, registration_modules, graph_module, symbols, base_ty, field_ref.name, ^seen) == .Val(rule) {
+                    batch.push(sema_refinement_unproved_write(rule, field_ref.name, call_span))
+                }
+            }
+            cursor = base
+        } else if cur_node.kind == .Index(base, _, _, _, _, _) {
+            cursor = base
+        } else if cur_node.kind == .Borrow(inner, _) {
+            cursor = inner
+        } else if cur_node.kind == .Deref(inner) {
+            cursor = inner
+        } else {
+            break
+        }
+    }
+}
+
 // Refuses `KeyPath.set` / `KeyPath.modify` calls targeting any type that
 // directly or transitively carries `#Check` predicates (including through
-// generic forwarding functions), and refuses any `TraitBox` node whose boxed
-// concrete value transitively holds a borrowed view.
+// generic forwarding functions and compound generic roots), refuses mutating
+// builtin/closure/handle methods on fields referenced by an enclosing `#Check`
+// rule, and refuses any `TraitBox` node whose boxed concrete value (directly
+// or via generic instantiation) transitively holds a borrowed view.
 sema_effect_check_key_path_writes_and_trait_boxes: fn(type_table: Interner, type_delta: ^[InternerDelta], modules: [SemaGraphModuleResult], registration_modules: [SemaRegistrationModule], inputs: [SemaEffectModuleInput], nodes: [SemaEffectNode], calls: SemaEffectCallIndex, diagnostics: ^[Diagnostic]) {
     ^any_check_rules: false
     loop reg_mod in registration_modules {
@@ -6732,6 +6876,8 @@ sema_effect_check_key_path_writes_and_trait_boxes: fn(type_table: Interner, type
     }
     ^mutating_params: [[String]]{[loop _ in nodes { [String]{} }]}
     ^any_generic_kp: false
+    ^trait_box_params: [[SemaEffectTraitBoxParam]]{[loop _ in nodes { [SemaEffectTraitBoxParam]{} }]}
+    ^any_generic_trait_box: false
     loop input_index in 0..<inputs.len() {
         graph_module: inputs[input_index].module_index
         if module_is_core(modules[graph_module].module_identity) { skip }
@@ -6749,11 +6895,14 @@ sema_effect_check_key_path_writes_and_trait_boxes: fn(type_table: Interner, type
                         ^seen: [U32:Bool]{}
                         if sema_effect_type_check_rule(type_table, ^type_delta, modules, registration_modules, graph_module, calls.symbols, root_ty, ^seen) == .Val(rule) {
                             batch.push(sema_key_path_check_write_diagnostic(rule, node.span))
-                        } else if fn_node >= 0 && types_view(type_table, type_delta, root_ty) == .Named(param_name) {
-                            if nodes[fn_node].type_params.contains(param_name) || nodes[fn_node].owner_params.contains(param_name) || param_name == "Self" {
-                                if !mutating_params[fn_node].contains(param_name) {
-                                    mutating_params[fn_node].push(param_name.copy())
-                                    any_generic_kp = true
+                        } else if fn_node >= 0 {
+                            ^kp_params: [String]{}
+                            if sema_effect_collect_node_type_params(type_table, type_delta, nodes[fn_node], root_ty, ^kp_params) {
+                                loop param_name in kp_params {
+                                    if !mutating_params[fn_node].contains(param_name) {
+                                        mutating_params[fn_node].push(param_name.copy())
+                                        any_generic_kp = true
+                                    }
                                 }
                             }
                         }
@@ -6768,14 +6917,29 @@ sema_effect_check_key_path_writes_and_trait_boxes: fn(type_table: Interner, type
                         ^seen: [U32:Bool]{}
                         if sema_effect_type_check_rule(type_table, ^type_delta, modules, registration_modules, graph_module, calls.symbols, root_ty, ^seen) == .Val(rule) {
                             batch.push(sema_key_path_check_write_diagnostic(rule, node.span))
-                        } else if fn_node >= 0 && types_view(type_table, type_delta, root_ty) == .Named(param_name) {
-                            if nodes[fn_node].type_params.contains(param_name) || nodes[fn_node].owner_params.contains(param_name) || param_name == "Self" {
-                                if !mutating_params[fn_node].contains(param_name) {
-                                    mutating_params[fn_node].push(param_name.copy())
-                                    any_generic_kp = true
+                        } else if fn_node >= 0 {
+                            ^kp_params: [String]{}
+                            if sema_effect_collect_node_type_params(type_table, type_delta, nodes[fn_node], root_ty, ^kp_params) {
+                                loop param_name in kp_params {
+                                    if !mutating_params[fn_node].contains(param_name) {
+                                        mutating_params[fn_node].push(param_name.copy())
+                                        any_generic_kp = true
+                                    }
                                 }
                             }
                         }
+                    }
+                } else if node.kind == .BuiltinMethod(receiver, op, _) {
+                    if any_check_rules && sema_footprint_builtin_receiver_access(op) == PlaceAccess.Write {
+                        sema_effect_check_mutated_place(type_table, ^type_delta, modules, registration_modules, graph_module, calls.symbols, function.tree, receiver, node.span, ^batch)
+                    }
+                } else if node.kind == .ClosureMethod(receiver, op, _) {
+                    if any_check_rules && sema_effect_closure_mutates_receiver(op) {
+                        sema_effect_check_mutated_place(type_table, ^type_delta, modules, registration_modules, graph_module, calls.symbols, function.tree, receiver, node.span, ^batch)
+                    }
+                } else if node.kind == .HandleMethod(receiver, op, _) {
+                    if any_check_rules && sema_footprint_handle_receiver_access(op) == PlaceAccess.Write {
+                        sema_effect_check_mutated_place(type_table, ^type_delta, modules, registration_modules, graph_module, calls.symbols, function.tree, receiver, node.span, ^batch)
                     }
                 } else if node.kind == .TraitBox(boxed_val, target_ty) {
                     inner_ty: body_type(type_table, function.tree, boxed_val)
@@ -6783,6 +6947,16 @@ sema_effect_check_key_path_writes_and_trait_boxes: fn(type_table: Interner, type
                         ^view_seen: [U32:Bool]{}
                         if sema_effect_type_holds_view_in(type_table, ^type_delta, modules, registration_modules, graph_module, calls.symbols, inner_ty, ^view_seen) {
                             batch.push(sema_expr_trait_box_view_diagnostic(type_table, type_delta, inner_ty, target_ty, node.span))
+                        } else if fn_node >= 0 {
+                            ^tb_params: [String]{}
+                            if sema_effect_collect_node_type_params(type_table, type_delta, nodes[fn_node], inner_ty, ^tb_params) {
+                                loop param_name in tb_params {
+                                    if !sema_effect_trait_box_params_has(trait_box_params[fn_node], param_name) {
+                                        trait_box_params[fn_node].push(SemaEffectTraitBoxParam{param: param_name.copy(), target_ty: target_ty})
+                                        any_generic_trait_box = true
+                                    }
+                                }
+                            }
                         }
                     }
                 }
@@ -6804,8 +6978,9 @@ sema_effect_check_key_path_writes_and_trait_boxes: fn(type_table: Interner, type
                     loop param_name in mutating_params[callee_idx] {
                         bound: sema_effect_param_binding(nodes[callee_idx], inst, param_name)
                         if type_is_none(bound) { skip }
-                        if types_view(type_table, type_delta, bound) == .Named(caller_param) {
-                            if nodes[caller_idx].type_params.contains(caller_param) || nodes[caller_idx].owner_params.contains(caller_param) || caller_param == "Self" {
+                        ^caller_params: [String]{}
+                        if sema_effect_collect_node_type_params(type_table, type_delta, nodes[caller_idx], bound, ^caller_params) {
+                            loop caller_param in caller_params {
                                 if !mutating_params[caller_idx].contains(caller_param) {
                                     mutating_params[caller_idx].push(caller_param.copy())
                                     changed = true
@@ -6835,6 +7010,54 @@ sema_effect_check_key_path_writes_and_trait_boxes: fn(type_table: Interner, type
             }
             if inst_batch.len() > 0 {
                 sema_effect_publish_diagnostics(^diagnostics, inputs[nodes[caller_idx].module_index].source_segments, inst_batch)
+            }
+        }
+    }
+    if any_generic_trait_box {
+        ^tb_changed: true
+        loop tb_changed {
+            tb_changed = false
+            loop caller_idx in 0..<nodes.len() {
+                if module_is_core(nodes[caller_idx].module_identity) { skip }
+                loop inst in nodes[caller_idx].instantiations {
+                    callee_idx: if inst.callee_node >= 0 { inst.callee_node } else { sema_effect_node_index(calls.node_by_key, inst.callee) ?? -1 }
+                    if callee_idx < 0 || trait_box_params[callee_idx].len() == 0 { skip }
+                    loop req in trait_box_params[callee_idx] {
+                        bound: sema_effect_param_binding(nodes[callee_idx], inst, req.param)
+                        if type_is_none(bound) { skip }
+                        ^caller_params: [String]{}
+                        if sema_effect_collect_node_type_params(type_table, type_delta, nodes[caller_idx], bound, ^caller_params) {
+                            loop caller_param in caller_params {
+                                if !sema_effect_trait_box_params_has(trait_box_params[caller_idx], caller_param) {
+                                    trait_box_params[caller_idx].push(SemaEffectTraitBoxParam{param: caller_param.copy(), target_ty: req.target_ty})
+                                    tb_changed = true
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        loop caller_idx in 0..<nodes.len() {
+            if module_is_core(nodes[caller_idx].module_identity) { skip }
+            ^tb_batch: [Diagnostic]{}
+            caller_mod: inputs[nodes[caller_idx].module_index].module_index
+            loop inst in nodes[caller_idx].instantiations {
+                callee_idx: if inst.callee_node >= 0 { inst.callee_node } else { sema_effect_node_index(calls.node_by_key, inst.callee) ?? -1 }
+                if callee_idx < 0 || trait_box_params[callee_idx].len() == 0 { skip }
+                loop req in trait_box_params[callee_idx] {
+                    bound: sema_effect_param_binding(nodes[callee_idx], inst, req.param)
+                    if type_is_none(bound) { skip }
+                    if types_view(type_table, type_delta, bound) == .TraitObject(_) { skip }
+                    ^view_seen: [U32:Bool]{}
+                    if sema_effect_type_holds_view_in(type_table, ^type_delta, modules, registration_modules, caller_mod, calls.symbols, bound, ^view_seen) {
+                        tb_batch.push(sema_expr_trait_box_view_diagnostic(type_table, type_delta, bound, req.target_ty, inst.span))
+                        break
+                    }
+                }
+            }
+            if tb_batch.len() > 0 {
+                sema_effect_publish_diagnostics(^diagnostics, inputs[nodes[caller_idx].module_index].source_segments, tb_batch)
             }
         }
     }

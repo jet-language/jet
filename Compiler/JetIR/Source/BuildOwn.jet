@@ -1520,8 +1520,46 @@ ir_close_glue: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, row: Int, members_o
                 word_row: ir_word_row(^m)
                 saved = ir_runtime(^m, ^a, "jet_rt_cleanup_enter", [Int]{}, word_row)
             }
+            // Close.close may return a boxed Result carrier (such as Result<Unit, Never>
+            // from an un-inlined Close method); bind its executable return slot and
+            // drop it on normal return so the returned box never leaks.
+            ^returned: ir_call_return(^m, p, a, method, args, span)
+            if ir_unit_type(m, p, returned) {
+                if p.functions[method].failure_carrier == .Result(ok, err) {
+                    ok_ty: ir_callee_fact(^m, p, a, method, args, ok, span)
+                    err_ty: ir_callee_fact(^m, p, a, method, args, err, span)
+                    if !type_is_none(ok_ty) && !type_is_none(err_ty) {
+                        returned = ir_type_make(^m, p, TypeView.Result{ok: ok_ty, err: err_ty})
+                    }
+                }
+            }
+            ^result_slot: -1
+            if !ir_unit_type(m, p, returned) && !ir_never_type(m, p, returned) {
+                if ir_value_type(^m, p, returned) == .Val(result_row) {
+                    result_slot = ir_fresh_temp(m, ^a, result_row)
+                }
+            }
             start: ir_args(^a.f, [Int]{value})
-            ir_emit(^a.f, IROp.Call, -1, callee, start, 1, a.line)
+            if {
+                result_slot >= 0 && ir_has_drop(m, a, result_slot) && m.stop_points -> {
+                    done: ir_open(^a.f, IROp.Block, a.line)
+                    ir_emit(^a.f, IROp.Call, result_slot, callee, start, 1, a.line)
+                    bool_row: ir_type_row(^m, TYPE_ID_BOOL) ?? 0
+                    stopped: ir_temp(m, ^a, bool_row)
+                    poll: ir_stop_poll(^m, IR_STOP_POLL_KEY)
+                    none: ir_args(^a.f, [Int]{})
+                    ir_emit(^a.f, IROp.Call, stopped, poll, none, 0, a.line)
+                    ir_open_if(^a.f, stopped, a.line)
+                    ir_emit(^a.f, IROp.Br, -1, ir_depth(a.f, done), -1, -1, a.line)
+                    ir_end(^a.f, a.line)
+                    ir_release(m, ^a, result_slot)
+                    ir_end(^a.f, a.line)
+                }
+                else -> {
+                    ir_emit(^a.f, IROp.Call, result_slot, callee, start, 1, a.line)
+                    if result_slot >= 0 { ir_release(m, ^a, result_slot) }
+                }
+            }
             if saved >= 0 { _: ir_runtime(^m, ^a, "jet_rt_cleanup_leave", [Int]{saved}, -1) }
             a.stopping = false
         }

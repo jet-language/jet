@@ -562,6 +562,30 @@ SemaOwnershipState: struct {
     // (sema_ownership_state_type_is_copy) beside the program tables and scope
     // environment its caller passes.
     copy_generics: [TGenericParam]{[TGenericParam]{}},
+    // Concrete TypeIDs observed in this body that directly or transitively hold
+    // a borrowed view, cached from `sema_expr_type_holds_view`.
+    view_carrier_types: [U32:Bool]{[U32:Bool]{}},
+    // Callee expressions of indirect/closure calls keyed by call span, so call
+    // return-view provenance can evaluate local or inline lambda bodies.
+    call_value_callees: [Int:ExprNode]{[Int:ExprNode]{}},
+    // Spans (sema_ownership_span_key) of calls whose return-view provenance was
+    // preserved from view-carrying arguments or closure bodies rather than
+    // declared or inferred on the callee signature.
+    erased_view_carrier_spans: [Int:Bool]{[Int:Bool]{}},
+    // SymbolIDs of locals bound from an erased-provenance view-carrier call or
+    // `if`-expression branch.
+    erased_view_carrier_ids: [U32:Bool]{[U32:Bool]{}},
+    // View facts derived from a binding or assignment initializer before its
+    // symbol is declared (keyed by initializer span key).
+    pending_binding_views: [Int:[SemaOwnershipCallViewFact]]{[Int:[SemaOwnershipCallViewFact]]{}},
+    // Binding-time derived view facts kept across `sema_ownership_record_call_view_batch`
+    // so a mixed-arm `if` does not drop a generic-call arm's views.
+    binding_derived_views: [U32:SemaOwnershipBindingDerivedViews]{[U32:SemaOwnershipBindingDerivedViews]{}},
+}
+
+SemaOwnershipBindingDerivedViews: struct {
+    carrier_span: Span,
+    facts: [SemaOwnershipCallViewFact],
 }
 
 // The allocator a `#Context(allocator: a)` block allocates from: `name` as
@@ -2674,6 +2698,26 @@ sema_ownership_record_call_view_batch: fn(state: ^SemaOwnershipState, carrier: S
             }
         }
     }
+    if state.binding_derived_views.get(id.id) == .Val(derived) {
+        if sema_ownership_span_same(derived.carrier_span, carrier_span) {
+            loop extra in derived.facts {
+                loop place in extra.places {
+                    ^already: false
+                    loop existing in state.views {
+                        if existing.active && existing.carrier_id == id && existing.access == extra.access && sema_ownership_view_slot_equal(existing.output_path, extra.output_path) && sema_ownership_place_exact(existing.source, place) {
+                            already = true
+                            break
+                        }
+                    }
+                    if !already {
+                        if !sema_ownership_record_view_fact_inner(^state, carrier, carrier_span, place, extra.output_path, extra.access, scopes, -1) {
+                            valid = false
+                        }
+                    }
+                }
+            }
+        }
+    }
     valid
 }
 
@@ -2861,17 +2905,46 @@ sema_ownership_diag_view_return_access: fn(span: Span) -> Diagnostic {
     sema_error("E2305", span, "returned view paths disagree about read or write access", "one public output slot cannot sometimes be a read view and sometimes be an exclusive write view", "return the same view access on every path")
 }
 
+sema_ownership_diag_generic_view_escape: fn(place: SemaOwnershipPlace, span: Span, aggregate: Bool) -> Diagnostic {
+    owner: if aggregate { place.root.copy() } else { sema_ownership_view_owner_name(place) }
+    sema_error("E0631", span, "view borrowing `{owner}` cannot escape this scope", "`{owner}` is owned by this function and freed when it returns; returning a view-carrying value that borrows `{owner}` would outlive its backing storage", "keep the view-carrying value inside `{owner}`'s scope, copy the viewed data into an owned value with `.copy()`, or accept `{owner}` as a parameter")
+}
+
+sema_ownership_diag_generic_view_consumed_escape: fn(place: SemaOwnershipPlace, span: Span, aggregate: Bool) -> Diagnostic {
+    owner: if aggregate { place.root.copy() } else { sema_ownership_view_owner_name(place) }
+    sema_error("E0631", span, "view borrowing `{owner}` cannot escape this scope", "the `^^` parameter `{owner}` moves into this function and is freed when it returns; returning a view-carrying value that borrows `{owner}` would outlive its backing storage", "take `{owner}` as a read or `^` parameter so the caller keeps owning it, or copy the viewed data into an owned value with `.copy()`")
+}
+
+priv sema_ownership_span_is_erased_view_carrier: fn(state: SemaOwnershipState, span: Span) -> Bool {
+    if state.erased_view_carrier_spans.get(sema_ownership_span_key(span)) != None {
+        return true
+    }
+    ^ref_index: state.references.len() - 1
+    loop ref_index >= 0 {
+        ref: state.references[ref_index]
+        if ref.use_span.start == span.start && ref.use_span.end == span.end {
+            if state.erased_view_carrier_ids.get(ref.def_id.id) != None {
+                return true
+            }
+            break
+        }
+        ref_index -= 1
+    }
+    false
+}
+
 sema_ownership_record_view_return: fn(state: SemaOwnershipState, place: SemaOwnershipPlace, access: AccessConvention, output_path: [String], receiver_id: SymbolID, parameter_ids: [SymbolID], scopes: SemaScopeTable, provenance: ^ViewProvenanceMap, span: Span, diagnostics: ^[Diagnostic]) -> Bool {
     if sema_ownership_place_has_fresh_projection(place) {
         diagnostics.push(sema_ownership_diag_view_return_boundary(span))
         return false
     }
+    erased: sema_ownership_span_is_erased_view_carrier(state, span)
     source_path: sema_ownership_view_source_for_place(place, receiver_id, parameter_ids) ?? {
-        diagnostics.push(sema_ownership_diag_view_return_owner(place, span, output_path.len() > 0))
+        diagnostics.push(if erased { sema_ownership_diag_generic_view_escape(place, span, output_path.len() > 0) } else { sema_ownership_diag_view_return_owner(place, span, output_path.len() > 0) })
         return false
     }
     if sema_ownership_consumed_view_owner(place, scopes) {
-        diagnostics.push(sema_ownership_diag_view_return_consumed(place, span, output_path.len() > 0))
+        diagnostics.push(if erased { sema_ownership_diag_generic_view_consumed_escape(place, span, output_path.len() > 0) } else { sema_ownership_diag_view_return_consumed(place, span, output_path.len() > 0) })
         return false
     }
     mutable: access == AccessConvention.Write
@@ -2907,11 +2980,15 @@ sema_ownership_record_view_returns: fn(state: SemaOwnershipState, places: [SemaO
         diagnostics.push(sema_ownership_diag_view_return_boundary(span))
         return false
     }
+    erased: sema_ownership_span_is_erased_view_carrier(state, span)
     loop place in places {
         if sema_ownership_view_source_for_place(place, receiver_id, parameter_ids) == None {
             if {
                 sema_ownership_place_has_fresh_projection(place) -> {
                     diagnostics.push(sema_ownership_diag_view_return_boundary(span))
+                }
+                erased -> {
+                    diagnostics.push(sema_ownership_diag_generic_view_escape(place, span, output_path.len() > 0))
                 }
                 else -> {
                     diagnostics.push(sema_ownership_diag_view_return_owner(place, span, output_path.len() > 0))
@@ -6073,6 +6150,7 @@ priv sema_ownership_expr_is_bare_ident: fn(tables: ASTTables, own: ASTTables, ex
 // calling after forwarding, or calling inside a loop reports E0121. A `#Once`
 // field or element inside borrowed storage cannot be consumed (E0120).
 sema_ownership_call_once_fn: fn(type_table: Interner, type_delta: [InternerDelta], ast_names: NameTable, tables: ASTTables, check: ^SemaBodyCheck, callee: ExprNode, signature: TypeID, span: Span) -> Bool {
+    check.state.call_value_callees[sema_ownership_span_key(span)] = callee.copy()
     if !type_is_once_fn(types_syntax(type_table, type_delta, signature)) { return true }
     places: sema_ownership_places_from_expr_in_state(ast_names, tables, check.tables_own, callee, check.scopes, check.state)
     if places.len() == 0 { return true }
@@ -6833,6 +6911,10 @@ sema_ownership_note_lambda_body: fn(state: ^SemaOwnershipState, body: ^^SemaOwne
     loop (key, value) in body.receiver_accesses.move() { state.receiver_accesses[key] = value }
     loop (key, value) in body.place_types.move() { state.place_types[key] = value }
     loop (key, value) in body.call_views.move() { state.call_views[key] = value }
+    loop (key, value) in body.view_carrier_types.move() { state.view_carrier_types[key] = value }
+    loop (key, value) in body.call_value_callees.move() { state.call_value_callees[key] = value }
+    loop (key, value) in body.erased_view_carrier_spans.move() { state.erased_view_carrier_spans[key] = value }
+    loop (key, value) in body.erased_view_carrier_ids.move() { state.erased_view_carrier_ids[key] = value }
     loop closure_body in body.closure_bodies.move() {
         sema_ownership_bind_closure_body(^state, closure_body.id, closure_body.lambda)
     }
@@ -8377,6 +8459,322 @@ priv sema_ownership_call_result_views_inner: fn(type_table: Interner, type_delta
 // it fills. A copy of a plain read-only View is an owned value again.
 sema_ownership_call_result_views: fn(type_table: Interner, type_delta: ^[InternerDelta], ast_names: NameTable, tables: ASTTables, own: ASTTables, state: SemaOwnershipState, expr: ExprNode, allow_opaque: Bool{true}) -> [SemaCallReturnViewFact] {
     sema_ownership_call_result_views_inner(type_table, ^type_delta, ast_names, tables, own, state, expr, false, [String:SemaOwnershipBranchLocal]{}, allow_opaque: allow_opaque)
+}
+
+// Records whether `ty` (and any types nested inside a callable or container
+// signature) directly or transitively holds a borrowed view, so call-return
+// provenance can check concrete return types without re-walking the graph.
+sema_ownership_note_view_carrier_type: fn(type_delta: ^[InternerDelta], program: SemaProgramTables, environment: SemaScopeEnvironment, state: ^SemaOwnershipState, ty: TypeID) {
+    if type_is_none(ty) { return }
+    if state.view_carrier_types.get(ty.id) != None { return }
+    ^seen: [U32:Bool]{}
+    holds: sema_expr_type_holds_view(^type_delta, program.registration_graph, environment.module_identity, ty, ^seen)
+    state.view_carrier_types[ty.id] = holds
+    if types_view(program.registration_graph.interner, type_delta, ty) == {
+        .Fn(params, ret, _, _, _, _) -> {
+            sema_ownership_note_view_carrier_type(^type_delta, program, environment, ^state, ret)
+            loop param in params {
+                sema_ownership_note_view_carrier_type(^type_delta, program, environment, ^state, param)
+            }
+        }
+        .Option(inner) | .List(inner) | .Shared(inner) | .Tagged(_, inner) | .Case(_, inner) | .FixedList(inner, _) | .Quantity(inner, _) -> {
+            sema_ownership_note_view_carrier_type(^type_delta, program, environment, ^state, inner)
+        }
+        .Result(ok, err) -> {
+            sema_ownership_note_view_carrier_type(^type_delta, program, environment, ^state, ok)
+            sema_ownership_note_view_carrier_type(^type_delta, program, environment, ^state, err)
+        }
+        .Map(key, _, value) -> {
+            sema_ownership_note_view_carrier_type(^type_delta, program, environment, ^state, key)
+            sema_ownership_note_view_carrier_type(^type_delta, program, environment, ^state, value)
+        }
+        .Tuple(fields) -> {
+            loop field in fields {
+                sema_ownership_note_view_carrier_type(^type_delta, program, environment, ^state, field.ty)
+            }
+        }
+        .Apply(_, args) -> {
+            loop arg in args {
+                sema_ownership_note_view_carrier_type(^type_delta, program, environment, ^state, arg)
+            }
+        }
+        .Union(members) -> {
+            loop member in members {
+                sema_ownership_note_view_carrier_type(^type_delta, program, environment, ^state, member)
+            }
+        }
+        .Int | .Float | .Bool | .String | .Char | .Named(_) | .Never | .TraitObject(_) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Measure(_) -> {}
+    }
+}
+
+// Whether `ty` is known to hold a borrowed view directly or through containers,
+// using the per-body cache populated by `sema_ownership_note_view_carrier_type`.
+sema_ownership_cached_type_holds_view: fn(type_table: Interner, type_delta: [InternerDelta], state: SemaOwnershipState, ty: TypeID) -> Bool {
+    if type_is_none(ty) { return false }
+    if state.view_carrier_types.get(ty.id) == .Val(cached) { return cached }
+    if types_view(type_table, type_delta, ty) == {
+        .Apply(name, args) -> {
+            if sema_expr_is_view_head(name) { return true }
+            loop arg in args {
+                if sema_ownership_cached_type_holds_view(type_table, type_delta, state, arg) { return true }
+            }
+            false
+        }
+        .Option(inner) | .List(inner) | .Shared(inner) | .Tagged(_, inner) | .Case(_, inner) | .FixedList(inner, _) | .Quantity(inner, _) -> {
+            sema_ownership_cached_type_holds_view(type_table, type_delta, state, inner)
+        }
+        .Result(ok, err) -> {
+            if sema_ownership_cached_type_holds_view(type_table, type_delta, state, ok) { return true }
+            sema_ownership_cached_type_holds_view(type_table, type_delta, state, err)
+        }
+        .Map(key, _, value) -> {
+            if sema_ownership_cached_type_holds_view(type_table, type_delta, state, key) { return true }
+            sema_ownership_cached_type_holds_view(type_table, type_delta, state, value)
+        }
+        .Tuple(fields) -> {
+            loop field in fields {
+                if sema_ownership_cached_type_holds_view(type_table, type_delta, state, field.ty) { return true }
+            }
+            false
+        }
+        .Union(members) -> {
+            loop member in members {
+                if sema_ownership_cached_type_holds_view(type_table, type_delta, state, member) { return true }
+            }
+            false
+        }
+        .Fn(_, _, _, _, _, _) | .Int | .Float | .Bool | .String | .Char | .Named(_) | .Never | .TraitObject(_) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Measure(_) -> false
+    }
+}
+
+// Nested view facts carried by an expression (including direct views, slices,
+// view-carrying locals, composite literals, `if` branches, and calls).
+sema_ownership_call_arg_view_facts: fn(type_table: Interner, type_delta: ^[InternerDelta], ast_names: NameTable, tables: ASTTables, own: ASTTables, state: SemaOwnershipState, expr: ExprNode) -> [SemaCallReturnViewFact] {
+    sema_ownership_call_result_views_inner(type_table, ^type_delta, ast_names, tables, own, state, expr, true, [String:SemaOwnershipBranchLocal]{}, allow_opaque: true)
+}
+
+// Evaluates returned-view facts of a local or inline closure call recorded at `span`.
+sema_ownership_eval_call_value_views: fn(type_table: Interner, type_delta: ^[InternerDelta], ast_names: NameTable, tables: ASTTables, own: ASTTables, state: SemaOwnershipState, args: [CallArg], span: Span) -> [SemaCallReturnViewFact] {
+    ^sources: [SemaCallReturnViewFact]{}
+    callee: state.call_value_callees.get(sema_ownership_span_key(span)) ?? return sources
+    ^lambdas: [Lambda]{}
+    ^_: sema_ownership_collect_callee_lambdas(ast_names, tables, own, state, callee, [String:SemaOwnershipBranchLocal]{}, ^lambdas)
+    loop inline in lambdas {
+        loop fact in sema_ownership_eval_lambda_call_views(type_table, ^type_delta, ast_names, tables, own, state, inline, args, [String:SemaOwnershipBranchLocal]{}, 0) {
+            sources.push(fact)
+        }
+    }
+    sources
+}
+
+// Whether `expr` carries a view whose provenance flowed through an unannotated
+// generic passthrough call, closure, or `if`-expression branch.
+sema_ownership_expr_has_erased_view_carrier: fn(ast_names: NameTable, tables: ASTTables, own: ASTTables, state: SemaOwnershipState, expr: ExprNode, depth: Int{0}) -> Bool {
+    if depth > 12 { return false }
+    if ast_over_expr_kind(tables, own, expr) == {
+        .Call -> {
+            call: ast_over_expr_call(tables, own, expr).call
+            if state.erased_view_carrier_spans.get(sema_ownership_span_key(call.name_span)) != None { return true }
+            if state.erased_view_carrier_spans.get(sema_ownership_span_key(sema_expr_local_call_span(tables, own, call))) != None { return true }
+            false
+        }
+        .MethodCall -> {
+            mc: ast_over_expr_method_call(tables, own, expr)
+            if state.erased_view_carrier_spans.get(sema_ownership_span_key(mc.method_span)) != None { return true }
+            if ast_over_name_is(ast_names, own, mc.method, "move") && mc.args.len() == 0 && mc.type_args.len() == 0 {
+                return sema_ownership_expr_has_erased_view_carrier(ast_names, tables, own, state, mc.receiver, depth: depth + 1)
+            }
+            false
+        }
+        .OptMethodCall -> {
+            omc: ast_over_expr_opt_method_call(tables, own, expr)
+            state.erased_view_carrier_spans.get(sema_ownership_span_key(omc.method_span)) != None
+        }
+        .CallValue -> {
+            cv: ast_over_expr_call_value(tables, own, expr)
+            state.erased_view_carrier_spans.get(sema_ownership_span_key(cv.span)) != None
+        }
+        .Ident -> {
+            ident_view: ast_over_expr_ident(tables, own, expr)
+            place: sema_ownership_state_place_ident(state, ast_over_name_text(ast_names, own, ident_view.name), ident_view.span) ?? return false
+            state.erased_view_carrier_ids.get(place.root_id.id) != None
+        }
+        .Paren -> sema_ownership_expr_has_erased_view_carrier(ast_names, tables, own, state, ast_over_expr_paren(tables, own, expr).value, depth: depth + 1)
+        .Place -> sema_ownership_expr_has_erased_view_carrier(ast_names, tables, own, state, ast_over_expr_place(tables, own, expr).value, depth: depth + 1)
+        .Tainted -> sema_ownership_expr_has_erased_view_carrier(ast_names, tables, own, state, ast_over_expr_tainted(tables, own, expr).value, depth: depth + 1)
+        .Try -> sema_ownership_expr_has_erased_view_carrier(ast_names, tables, own, state, ast_over_expr_try(tables, own, expr).value, depth: depth + 1)
+        .Present -> sema_ownership_expr_has_erased_view_carrier(ast_names, tables, own, state, ast_over_expr_present(tables, own, expr).value, depth: depth + 1)
+        .Ok -> sema_ownership_expr_has_erased_view_carrier(ast_names, tables, own, state, ast_over_expr_ok(tables, own, expr).value, depth: depth + 1)
+        .Err -> sema_ownership_expr_has_erased_view_carrier(ast_names, tables, own, state, ast_over_expr_err(tables, own, expr).value, depth: depth + 1)
+        .Field -> sema_ownership_expr_has_erased_view_carrier(ast_names, tables, own, state, ast_over_expr_field(tables, own, expr).base, depth: depth + 1)
+        .OptField -> sema_ownership_expr_has_erased_view_carrier(ast_names, tables, own, state, ast_over_expr_opt_field(tables, own, expr).base, depth: depth + 1)
+        .Index -> sema_ownership_expr_has_erased_view_carrier(ast_names, tables, own, state, ast_over_expr_index(tables, own, expr).base, depth: depth + 1)
+        .Slice -> sema_ownership_expr_has_erased_view_carrier(ast_names, tables, own, state, ast_over_expr_slice(tables, own, expr).base, depth: depth + 1)
+        .If -> {
+            if_view: ast_over_expr_if(tables, own, expr)
+            if sema_ownership_expr_has_erased_view_carrier(ast_names, tables, own, state, if_view.then_value, depth: depth + 1) { return true }
+            sema_ownership_expr_has_erased_view_carrier(ast_names, tables, own, state, if_view.else_value, depth: depth + 1)
+        }
+        .OrFallback -> {
+            of: ast_over_expr_or_fallback(tables, own, expr)
+            if sema_ownership_expr_has_erased_view_carrier(ast_names, tables, own, state, of.value, depth: depth + 1) { return true }
+            if of.fallback == {
+                .Value(other) -> sema_ownership_expr_has_erased_view_carrier(ast_names, tables, own, state, other, depth: depth + 1)
+                .Block(_, fallback_value, _) -> if fallback_value != None { sema_ownership_expr_has_erased_view_carrier(ast_names, tables, own, state, fallback_value, depth: depth + 1) } else { false }
+                .Return(_, _) | .Panic(_, _) | .Break(_) | .Continue(_) | .BreakLabel(_, _) | .ContinueLabel(_, _) -> false
+            }
+        }
+        .Pipe -> {
+            pv: ast_over_expr_pipe(tables, own, expr)
+            steps: ast_view_owned(pv.steps)
+            if steps.len() == 0 {
+                return sema_ownership_expr_has_erased_view_carrier(ast_names, tables, own, state, pv.head, depth: depth + 1)
+            }
+            if sema_ownership_expr_has_erased_view_carrier(ast_names, tables, own, state, steps[steps.len() - 1].value, depth: depth + 1) { return true }
+            sema_ownership_expr_has_erased_view_carrier(ast_names, tables, own, state, pv.head, depth: depth + 1)
+        }
+        .StructLit -> {
+            loop field in ast_over_expr_struct_lit(tables, own, expr).fields {
+                if sema_ownership_expr_has_erased_view_carrier(ast_names, tables, own, state, field.value, depth: depth + 1) { return true }
+            }
+            false
+        }
+        .TypedLit -> {
+            body: ast_over_expr_typed_lit(tables, own, expr).body
+            if body == {
+                .Fields(fields) -> {
+                    loop field in fields {
+                        if sema_ownership_expr_has_erased_view_carrier(ast_names, tables, own, state, field.value, depth: depth + 1) { return true }
+                    }
+                    false
+                }
+                .Elements(elements) -> {
+                    loop element in elements {
+                        if sema_ownership_expr_has_erased_view_carrier(ast_names, tables, own, state, element, depth: depth + 1) { return true }
+                    }
+                    false
+                }
+                .Entries(entries) -> {
+                    loop entry in entries {
+                        if sema_ownership_expr_has_erased_view_carrier(ast_names, tables, own, state, entry.key, depth: depth + 1) { return true }
+                        if sema_ownership_expr_has_erased_view_carrier(ast_names, tables, own, state, entry.value, depth: depth + 1) { return true }
+                    }
+                    false
+                }
+                .Value(value) -> sema_ownership_expr_has_erased_view_carrier(ast_names, tables, own, state, value, depth: depth + 1)
+                .ByteText(_) | .Empty -> false
+            }
+        }
+        .TupleLit -> {
+            loop field in ast_over_expr_tuple_lit(tables, own, expr).fields {
+                if sema_ownership_expr_has_erased_view_carrier(ast_names, tables, own, state, field.value, depth: depth + 1) { return true }
+            }
+            false
+        }
+        .ListLit -> {
+            loop element in ast_over_expr_list_lit(tables, own, expr).elements {
+                if sema_ownership_expr_has_erased_view_carrier(ast_names, tables, own, state, element, depth: depth + 1) { return true }
+            }
+            false
+        }
+        .MapLit -> {
+            loop entry in ast_over_expr_map_lit(tables, own, expr).entries {
+                if sema_ownership_expr_has_erased_view_carrier(ast_names, tables, own, state, entry.key, depth: depth + 1) { return true }
+                if sema_ownership_expr_has_erased_view_carrier(ast_names, tables, own, state, entry.value, depth: depth + 1) { return true }
+            }
+            false
+        }
+        .EnumLit -> {
+            loop arg in ast_over_expr_enum_lit(tables, own, expr).args {
+                inner: if arg == {
+                    .Positional(p) -> p
+                    .Named(_, n) -> n
+                }
+                if sema_ownership_expr_has_erased_view_carrier(ast_names, tables, own, state, inner, depth: depth + 1) { return true }
+            }
+            false
+        }
+        .Str | .StrMatchLit | .BinMatchLit | .Int | .Float | .Bool | .Unit | .Char | .MemberSpread | .Spread | .Range | .Unary | .Binary | .CompareChain | .UnitLit | .Deref | .RawOf | .Copy | .Absent | .Todo | .NoElse | .PatternTest | .Lambda | .PtrFromAddr | .ComptimeName | .TypeValue -> false
+    }
+}
+
+// Stashes view-carrier facts derived from a binding or assignment initializer
+// whose checked type holds a view (for `if`/closure/generic-call initializers)
+// so `sema_ownership_note_frozen_binding` attaches them once the local symbol
+// is declared.
+sema_ownership_stash_pending_binding_views: fn(type_delta: ^[InternerDelta], tables: ASTTables, init: ExprNode, init_ty: TypeID, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) {
+    sema_ownership_note_view_carrier_type(^type_delta, program, environment, ^check.state, init_ty)
+    if !sema_ownership_cached_type_holds_view(program.registration_graph.interner, type_delta, check.state, init_ty) {
+        return
+    }
+    ast_names: program.registration_graph.interner.names
+    if !sema_ownership_expr_has_erased_view_carrier(ast_names, tables, check.tables_own, check.state, init) {
+        return
+    }
+    raw_facts: sema_ownership_call_arg_view_facts(program.registration_graph.interner, ^type_delta, ast_names, tables, check.tables_own, check.state, init)
+    if raw_facts.len() == 0 { return }
+    ^owner_facts: [SemaOwnershipCallViewFact]{}
+    loop fact in raw_facts {
+        if fact.places.len() == 0 { skip }
+        owner_facts.push(SemaOwnershipCallViewFact{
+            output_path: sema_stmt_view_owner_path(fact.slot),
+            access: fact.access.copy(),
+            places: fact.places.copy(),
+        })
+    }
+    if owner_facts.len() == 0 { return }
+    init_span: ast_over_expr_span(tables, check.tables_own, init)
+    check.state.pending_binding_views[sema_ownership_span_key(init_span)] = owner_facts
+}
+
+// Safety net for returned expressions (such as composites wrapping `if` or
+// generic calls like `[id<ViewBox>(...)]`, `Val(if { ... })`, or optional
+// fields) whose escaping view-carrier provenance was not already diagnosed by
+// `sema_stmt_record_returned_value_views`.
+sema_ownership_check_returned_view_carrier_escape: fn(type_delta: ^[InternerDelta], tables: ASTTables, value: ExprNode, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) {
+    return_ty: check.scopes.return_type
+    if type_is_none(return_ty) { return }
+    sema_ownership_note_view_carrier_type(^type_delta, program, environment, ^check.state, return_ty)
+    if !sema_ownership_cached_type_holds_view(program.registration_graph.interner, type_delta, check.state, return_ty) {
+        return
+    }
+    value_span: ast_over_expr_span(tables, check.tables_own, value)
+    loop existing in check.diagnostics {
+        if (existing.code == "E0631" || existing.code == "E2305") && existing.span == .Val(s) {
+            if s.start >= value_span.start && s.end <= value_span.end {
+                return
+            }
+        }
+    }
+    ast_names: program.registration_graph.interner.names
+    facts: sema_ownership_call_arg_view_facts(program.registration_graph.interner, ^type_delta, ast_names, tables, check.tables_own, check.state, value)
+    if facts.len() == 0 { return }
+    erased: sema_ownership_expr_has_erased_view_carrier(ast_names, tables, check.tables_own, check.state, value)
+    receiver_id: check.context.return_view_receiver_id
+    parameter_ids: check.context.return_view_parameter_ids
+    loop fact in facts {
+        report_span: fact.span ?? value_span
+        loop place in fact.places {
+            if sema_ownership_view_source_for_place(place, receiver_id, parameter_ids) == None {
+                if {
+                    sema_ownership_place_has_fresh_projection(place) -> {
+                        check.diagnostics.push(sema_ownership_diag_view_return_boundary(report_span))
+                    }
+                    erased -> {
+                        check.diagnostics.push(sema_ownership_diag_generic_view_escape(place, report_span, fact.slot.len() > 0))
+                    }
+                    else -> {
+                        check.diagnostics.push(sema_ownership_diag_view_return_owner(place, report_span, fact.slot.len() > 0))
+                    }
+                }
+                return
+            }
+            if sema_ownership_consumed_view_owner(place, check.scopes) {
+                check.diagnostics.push(if erased { sema_ownership_diag_generic_view_consumed_escape(place, report_span, fact.slot.len() > 0) } else { sema_ownership_diag_view_return_consumed(place, report_span, fact.slot.len() > 0) })
+                return
+            }
+        }
+    }
 }
 
 sema_ownership_call_view_prefixed: fn(fact: ^^SemaCallReturnViewFact, prefix: ^^[String]) -> SemaCallReturnViewFact {
@@ -11492,8 +11890,18 @@ sema_ownership_frozen_expr_site: fn(ast_names: NameTable, tables: ASTTables, own
 sema_ownership_note_frozen_binding: fn(ast_names: NameTable, tables: ASTTables, own: ASTTables, state: ^SemaOwnershipState, id: SymbolID, init: ExprNode, scopes: SemaScopeTable) {
     site: sema_ownership_frozen_expr_site(ast_names, tables, own, state, init, scopes)
     index: sema_ownership_declaration_index(state, id) ?? return
+    decl_name: state.declarations[index].name.copy()
+    decl_span: state.declarations[index].span.copy()
     sema_ownership_note_undo(^state, index)
     state.declarations[index].frozen_site = site
+    if sema_ownership_expr_has_erased_view_carrier(ast_names, tables, own, state, init) {
+        state.erased_view_carrier_ids[id.id] = true
+    }
+    init_key: sema_ownership_span_key(ast_over_expr_span(tables, own, init))
+    if state.pending_binding_views.get(init_key) == .Val(pending) {
+        state.binding_derived_views[id.id] = SemaOwnershipBindingDerivedViews{carrier_span: decl_span, facts: pending.copy()}
+        ^_: sema_ownership_record_call_view_batch(^state, decl_name, decl_span, pending, scopes)
+    }
 }
 
 sema_ownership_reject_frozen_write: fn(ast_names: NameTable, tables: ASTTables, own: ASTTables, state: SemaOwnershipState, expr: ExprNode, action: String, span: Span, scopes: SemaScopeTable, diagnostics: ^[Diagnostic]) -> Bool {

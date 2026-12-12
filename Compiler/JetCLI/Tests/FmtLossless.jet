@@ -117,6 +117,8 @@ FL_CODE_RESERVED_NAME: "E0067"
 
 FL_ADAPTATION_AFTER_FILE: "after.jet"
 
+FL_DSL_SCAN_END_EXAMPLE: "Examples/Text/DSL/DSLScanEnd.jet"
+
 FL_MARKER_TARGET: "Target"
 
 FL_MARKER_HTML: "HTML"
@@ -1586,6 +1588,12 @@ fl_is_generated_projection: fn(path: String, src: String) -> Bool {
     true
 }
 
+// The `DSL.scan_end` example intentionally places an unbalanced `}` inside a
+// custom comment so only the compiler's comptime `DSL.scan_end` recovery can
+// read it; parser-only formatting cannot parse it, and its golden run verifies
+// it instead.
+fl_is_dsl_scan_end_example: fn(path: String) -> Bool { path == FL_DSL_SCAN_END_EXAMPLE }
+
 // Run from the repository root.
 #Test("fmt_is_lossless_on_supported_source_corpus") {
     example_files: fl_collect_sorted("Examples")
@@ -1594,6 +1602,7 @@ fl_is_generated_projection: fn(path: String, src: String) -> Bool {
     ^example_programs: 0
     ^example_configs: 0
     ^example_generated: 0
+    ^example_scan_end: 0
     loop path in example_files {
         if fl_is_config(path) {
             example_configs += 1
@@ -1602,6 +1611,10 @@ fl_is_generated_projection: fn(path: String, src: String) -> Bool {
         src: fl_files.read(path.copy()) !! panic("cannot read {path}: {err:Debug}")
         if fl_is_generated_projection(path, src) {
             example_generated += 1
+            skip
+        }
+        if fl_is_dsl_scan_end_example(path) {
+            example_scan_end += 1
             skip
         }
         formatted: fl_format(src)
@@ -1655,7 +1668,7 @@ fl_is_generated_projection: fn(path: String, src: String) -> Bool {
     }
     assert(mismatches.len() == 0, "UI corpus parser-validity mismatches ({mismatches.len()} found):\n{mismatches.join("\n")}")
     assert(failures.len() == 0, "formatter token-stream failures ({failures.len()} found):\n{failures.join("\n")}")
-    assert(example_files.len() == example_programs + example_configs + example_generated, "every example .jet file must be program source, explicit package/workspace config or a generated adaptation facade")
+    assert(example_files.len() == example_programs + example_configs + example_generated + example_scan_end, "every example .jet file must be program source, explicit package/workspace config, a generated adaptation facade, or the comptime DSL.scan_end lesson")
     assert(ui_files.len() == ui_parse_valid + ui_parse_invalid + ui_configs, "every UI .jet fixture must be classified by its actual formatter parse result")
     loop index in 1..<pinned.len() {
         assert(fl_text_before(pinned[index - 1], pinned[index]), "UI parse-invalid manifest must be sorted and duplicate-free: {pinned[index]}")
