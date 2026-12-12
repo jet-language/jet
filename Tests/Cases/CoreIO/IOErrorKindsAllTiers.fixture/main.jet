@@ -1,15 +1,17 @@
 package: {
     name: "io_error_kinds_all_tiers"
-    authority: { allow: [Exec, FS, FS.Add, FS.Read, FS.Replace, IO, Net, Time] }
+    authority: { allow: [Exec, FS, FS.Add, FS.Read, FS.Replace, IO, Net, State, Time] }
 }
 
 use {
     core.net.[TCPStream]
     core.prelude.[Transient]
     files: core.files
+    http: core.http
     net: core.net
     process: core.process
     time: core.time
+    zstd: core.compress.zstd
 }
 
 kind_tag: fn(error: IOError) -> String {
@@ -201,4 +203,32 @@ run: fn() {
         .Err(err) -> "{kind_tag(err)}|transient={err.transient()}|display={err}|debug={err:Debug}"
     }
     print("provider.resource_limit={limit_tag}")
+
+    // Unsupported via real core.compress.zstd.reader (dictionary flag set).
+    zstd_path: files.join(scratch.path, "dict.zst")
+    files.write_bytes(zstd_path, [U8]{40, 181, 47, 253, 33, 1, 0}) !! panic("write zstd dict frame")
+    zstd_file: files.open(zstd_path) !! panic("open zstd dict frame")
+    ^zstd_stream: zstd.reader(zstd_file)
+    unsupported_tag: if zstd_stream.read_bytes(16) == {
+        .Ok(_) -> panic("expected IOError.Unsupported from zstd reader")
+        .Err(err) -> "{kind_tag(err)}|transient={err.transient()}|display={err}"
+    }
+    print("provider.unsupported={unsupported_tag}")
+
+    // Protocol via real core.http.body_reader_sized short-file framing violation.
+    short_file: files.open(existing) !! panic("open short body")
+    ^framed_body: http.body_reader_sized(^^short_file, 9) !! panic("body_reader_sized")
+    ^protocol_tag: ""
+    loop {
+        if framed_body.read_bytes(16) == {
+            .Ok(chunk) -> {
+                if chunk.len() == 0 { panic("expected IOError.Protocol from short HTTP body") }
+            }
+            .Err(err) -> {
+                protocol_tag = "{kind_tag(err)}|transient={err.transient()}|display={err}"
+                break
+            }
+        }
+    }
+    print("provider.protocol={protocol_tag}")
 }

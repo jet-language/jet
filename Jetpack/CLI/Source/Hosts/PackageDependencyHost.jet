@@ -24,6 +24,10 @@ PACKAGE_DEPENDENCY_COMMANDS: [String]{"add", "remove", "fetch", "update", "vendo
 // jet's output flags, already applied by the front.
 PACKAGE_DEPENDENCY_OUTPUT_FLAGS: [String]{"--json", "--quiet", "-q", "--verbose", "-v"}
 
+// Off-forms of jet's output switches, accepted so a later layer or flag can
+// turn a remembered switch back off.
+PACKAGE_DEPENDENCY_OUTPUT_OFF_FLAGS: [String]{"--no-json", "--no-quiet", "--no-verbose"}
+
 PACKAGE_DEPENDENCY_VALUE_FLAGS: [String]{"--path", "--git", "--tag", "--branch", "--rev"}
 
 PackageDependencyOutput: struct {
@@ -96,7 +100,7 @@ cli_package_dependency_words: fn(raw: [String], color: Bool, json_value: Bool) -
             if index < raw.len() { index += 1 }
             skip
         }
-        if PACKAGE_DEPENDENCY_OUTPUT_FLAGS.contains(word) { skip }
+        if PACKAGE_DEPENDENCY_OUTPUT_FLAGS.contains(word) || PACKAGE_DEPENDENCY_OUTPUT_OFF_FLAGS.contains(word) { skip }
         if word.starts_with("--") && word.split_once("=") == .Val(halves) {
             return Err(cli_package_dependency_cli_error("E2102", "`{word}` is not how jet writes this flag", Val("write `{halves.before} {halves.after}`: jet writes every flag one way, with its value as the next word"), color, json_value))
         }
@@ -107,7 +111,16 @@ cli_package_dependency_words: fn(raw: [String], color: Bool, json_value: Bool) -
             index += 1
             skip
         }
-        if command == "fetch" && (word == "--locked" || word == "--offline") { skip }
+        if (command == "add" || command == "update") && (word == "--fixtures" || (command == "update" && (word == "--env" || word == "--preset"))) {
+            if index >= raw.len() {
+                return Err(cli_package_dependency_cli_error("E2104", "`{word}` needs a value", Val("write `jet {cli_package_dependency_spelling(command)} {word} <value>`"), color, json_value))
+            }
+            index += 1
+            skip
+        }
+        if command == "fetch" && (word == "--locked" || word == "--no-locked" || word == "--offline" || word == "--no-offline" || word == "--no-lock") { skip }
+        if command == "add" && (word == "--offline" || word == "--no-offline" || word == "--adapt" || word == "--no-adapt" || word == "--shell-on-fail" || word == "--no-shell-on-fail" || word == "--no-fixtures") { skip }
+        if command == "update" && (word == "--offline" || word == "--no-offline" || word == "--deps" || word == "--no-deps" || word == "--tools" || word == "--no-tools" || word == "--shell-on-fail" || word == "--no-shell-on-fail" || word == "--no-fixtures") { skip }
         if command == "vendor" && word == "--vendor-dir" {
             if index >= raw.len() {
                 return Err(cli_package_dependency_cli_error("E2104", "`--vendor-dir` needs a directory", Val("write `jet registry vendor --vendor-dir <dir>`"), color, json_value))
@@ -130,6 +143,48 @@ cli_package_dependency_words: fn(raw: [String], color: Bool, json_value: Bool) -
         return Err(cli_package_dependency_cli_error("E2104", "`jet {cli_package_dependency_spelling(command)}` takes {takes}, not `{words[limit]}`", None, color, json_value))
     }
     Ok(words)
+}
+
+// The effective value of a boolean switch across `raw` after the command word,
+// starting from `initial`. Value-flag arguments are skipped so a flag-shaped
+// value never toggles a switch.
+cli_package_dependency_switch: fn(raw: [String], on: [String], off: String, initial: Bool) -> Bool {
+    command: raw[0]
+    ^enabled: initial
+    ^index: 1
+    loop index < raw.len() {
+        word: raw[index]
+        index += 1
+        if word == "--color" || (command == "add" && PACKAGE_DEPENDENCY_VALUE_FLAGS.contains(word)) || ((command == "add" || command == "update") && word == "--fixtures") || (command == "update" && (word == "--env" || word == "--preset")) || (command == "vendor" && word == "--vendor-dir") || (command == "fetch" && word == "--lock") {
+            if index < raw.len() { index += 1 }
+            skip
+        }
+        if on.contains(word) { enabled = true }
+        if word == off { enabled = false }
+    }
+    enabled
+}
+
+// The effective script path of `fetch --lock <script>`, cleared by a later
+// `--no-lock`.
+cli_package_dependency_lock_script: fn(raw: [String]) -> String? {
+    ^script: String?{None}
+    ^index: 1
+    loop index < raw.len() {
+        word: raw[index]
+        index += 1
+        if word == "--color" {
+            if index < raw.len() { index += 1 }
+            skip
+        }
+        if word == "--lock" {
+            script = raw.get(index)
+            if index < raw.len() { index += 1 }
+            skip
+        }
+        if word == "--no-lock" { script = None }
+    }
+    script
 }
 
 // The command as the user spells it: vendoring lives under `jet registry`.
@@ -432,31 +487,34 @@ cli_package_dependency_inline_copy: fn(root: String, name: String, version: Stri
 // success silent; the lock check of `jet build --locked` runs that way.
 cli_package_dependency: fn(root: String, entry: String, raw: [String], color: Bool, json_value: Bool) -[FS, Env, Exec, Net, Time, Time.Wait, State]> PackageDependencyOutput {
     command: raw[0]
-    words: cli_package_dependency_words(raw, color, json_value) !! return err.output
-    quiet: raw.contains("--quiet") || raw.contains("-q")
-    if command == "fetch" && cli_package_dependency_flag(raw, "--lock") == .Val(script) {
-        return cli_package_dependency_script_lock(root, script, raw.contains("--offline"), quiet, color, json_value)
+    effective_json: cli_package_dependency_switch(raw, [String]{"--json"}, "--no-json", json_value)
+    words: cli_package_dependency_words(raw, color, effective_json) !! return err.output
+    quiet: cli_package_dependency_switch(raw, [String]{"--quiet", "-q"}, "--no-quiet", false)
+    offline: cli_package_dependency_switch(raw, [String]{"--offline"}, "--no-offline", false)
+    locked: cli_package_dependency_switch(raw, [String]{"--locked"}, "--no-locked", false)
+    if command == "fetch" && cli_package_dependency_lock_script(raw) == .Val(script) {
+        return cli_package_dependency_script_lock(root, script, offline, quiet, color, effective_json)
     }
     ^prefix: ""
     if command == "add" || command == "remove" {
         ^name: ""
         ^spec: DepSpec?{None}
         if command == "add" {
-            selected: cli_package_dependency_add_spec(root, raw, words.get(1), color, json_value) !! return err.output
+            selected: cli_package_dependency_add_spec(root, raw, words.get(1), color, effective_json) !! return err.output
             name = selected.name.copy()
             spec = Val(selected.spec.copy())
         } else {
-            name = words.get(1) ?? return cli_package_dependency_cli_error("E2104", "`jet remove` needs a dependency name", Val("try `jet remove mylib`"), color, json_value).output
+            name = words.get(1) ?? return cli_package_dependency_cli_error("E2104", "`jet remove` needs a dependency name", Val("try `jet remove mylib`"), color, effective_json).output
         }
-        input: cli_package_dependency_input(root, entry, color, json_value) !! return err.output
+        input: cli_package_dependency_input(root, entry, color, effective_json) !! return err.output
         if command == "remove" && input.manifest.dependencies.get(name) == None {
-            return cli_package_dependency_cli_error("E2104", "dependency `{name}` is not present in {files.basename(input.path)}", Val("remove a dependency listed in {files.basename(input.path)}, or add `{name}` first"), color, json_value).output
+            return cli_package_dependency_cli_error("E2104", "dependency `{name}` is not present in {files.basename(input.path)}", Val("remove a dependency listed in {files.basename(input.path)}, or add `{name}` first"), color, effective_json).output
         }
-        cli_package_dependency_publish(input, cli_package_dependency_edit(input, name, spec)) !! return cli_package_dependency_cli_error("E2105", "couldn't write {input.path}: {err.message}", None, color, json_value).output
+        cli_package_dependency_publish(input, cli_package_dependency_edit(input, name, spec)) !! return cli_package_dependency_cli_error("E2105", "couldn't write {input.path}: {err.message}", None, color, effective_json).output
         if !quiet { prefix = cli_package_dependency_edit_success(command, name, input.path) }
     }
-    options: PackageFetchOptions{locked: command == "fetch" && (raw.contains("--locked") || raw.contains("--offline")), update: command == "update", update_dep: if command == "update" { words.get(1) } else { None }}
-    input: cli_package_dependency_input(root, entry, color, json_value) !! {
+    options: PackageFetchOptions{locked: command == "fetch" && (locked || offline), update: command == "update", update_dep: if command == "update" { words.get(1) } else { None }}
+    input: cli_package_dependency_input(root, entry, color, effective_json) !! {
         failed: err.output
         return PackageDependencyOutput{stdout: "{prefix}{failed.stdout}", stderr: failed.stderr.copy(), exit_code: failed.exit_code}
     }
@@ -466,7 +524,7 @@ cli_package_dependency: fn(root: String, entry: String, raw: [String], color: Bo
         return PackageDependencyOutput{stdout: prefix, stderr: failed.stderr.copy(), exit_code: failed.exit_code}
     }
     if command == "vendor" {
-        return cli_package_dependency_vendor(root, raw, fetched, quiet, color, json_value)
+        return cli_package_dependency_vendor(root, raw, fetched, quiet, color, effective_json)
     }
     if quiet { return PackageDependencyOutput{} }
     PackageDependencyOutput{stdout: "{prefix}{cli_package_dependency_success(fetched, options)}"}

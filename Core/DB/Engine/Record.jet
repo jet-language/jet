@@ -644,30 +644,28 @@ compare_by: fn(kind: Int, n_key1: Int, buf: [U8], at: Int, p: ^UnpackedRecord) -
 
 #Test("records round-trip every storage class and integer width") {
     ^values: [Mem]{base.mem_null(), base.mem_int(0), base.mem_int(1), base.mem_int(-1), base.mem_int(300), base.mem_int(-8388608), base.mem_int(2147483648), base.mem_int(140737488355327), base.mem_int(-9223372036854775808), base.mem_real(2.5), base.mem_real(-0.0), base.mem_text([U8]{104, 105}, base.UTF8), base.mem_blob([U8]{0, 255}), base.mem_text([U8]{}, base.UTF8)}
-    rec: make_record(values, 4)
+    rec: make_record(^values, 4)
     ^back: decode_record(rec, base.UTF8) !! panic("decode")
     assert_eq(back.len(), values.len())
     loop i in 0..<values.len() {
-        ^x: back[i]
-        ^y: values[i]
-        assert_eq(serial_type(x, 4), serial_type(y, 4))
+        assert_eq(serial_type(^back[i], 4), serial_type(^values[i], 4))
     }
-    assert_eq(make_record(back, 4), rec)
+    assert_eq(make_record(^back, 4), rec)
     // Schema format 1 stores 0 and 1 in a byte.
     ^old: [Mem]{base.mem_int(0), base.mem_int(1)}
-    assert_eq(make_record(old, 1), [U8]{3, 1, 1, 0, 1})
+    assert_eq(make_record(^old, 1), [U8]{3, 1, 1, 0, 1})
 }
 
 #Test("an IntReal past six bytes is stored as a REAL") {
     ^m: base.mem_init(MEM_INT_REAL)
     m.i = 1 << 50
-    assert_eq(serial_type(m, 4), 7)
+    assert_eq(serial_type(^m, 4), 7)
     assert(m.flags == MEM_REAL && m.r == Float{1 << 50})
     ^z: base.mem_init(MEM_BLOB | MEM_ZERO)
     z.z = [U8]{7}
     z.i = 2
     ^vals: [Mem]{z}
-    assert_eq(make_record(vals, 4), [U8]{2, 18, 7, 0, 0})
+    assert_eq(make_record(^vals, 4), [U8]{2, 18, 7, 0, 0})
 }
 
 #Test("a record header past the end is corrupt") {
@@ -703,69 +701,69 @@ compare_by: fn(kind: Int, n_key1: Int, buf: [U8], at: Int, p: ^UnpackedRecord) -
 
 #Test("record comparisons follow sqlite3VdbeRecordCompare and its fast paths") {
     ^vals: [Mem]{base.mem_int(5), base.mem_text("abc".bytes(), base.UTF8), base.mem_int(1)}
-    rec: make_record(vals, 4)
+    rec: make_record(^vals, 4)
     n: rec.len()
     asc: KeyInfo{enc: base.UTF8, n_key_field: 2, n_all_field: 3, sort_flags: [Int]{0, 0, 0}, colls: [Int]{COLL_NONE, COLL_NONE, COLL_NONE}}
     // A record unpacked compares equal to itself.
     ^p: unpacked_record_alloc(asc)
-    record_unpack(asc, n, rec, p)
+    record_unpack(asc, n, rec, ^p)
     assert_eq(p.n_field, 3)
-    assert_eq(record_compare(n, rec, 0, p), 0)
+    assert_eq(record_compare(n, rec, 0, ^p), 0)
     assert(p.eq_seen)
     // The integer fast path agrees with the general comparison.
     p.n_field = 1
     p.mem[0] = base.mem_int(4)
-    k_int: find_compare(p)
+    k_int: find_compare(^p)
     assert_eq(k_int, COMPARE_INT)
-    assert(compare_by(k_int, n, rec, 0, p) > 0 && record_compare(n, rec, 0, p) > 0)
+    assert(compare_by(k_int, n, rec, 0, ^p) > 0 && record_compare(n, rec, 0, ^p) > 0)
     p.mem[0] = base.mem_int(6)
-    k_int6: find_compare(p)
-    assert(compare_by(k_int6, n, rec, 0, p) < 0 && record_compare(n, rec, 0, p) < 0)
+    k_int6: find_compare(^p)
+    assert(compare_by(k_int6, n, rec, 0, ^p) < 0 && record_compare(n, rec, 0, ^p) < 0)
     // An equal prefix answers default_rc.
     p.mem[0] = base.mem_int(5)
     p.default_rc = -1
-    k_eq: find_compare(p)
-    assert_eq(compare_by(k_eq, n, rec, 0, p), -1)
+    k_eq: find_compare(^p)
+    assert_eq(compare_by(k_eq, n, rec, 0, ^p), -1)
     p.default_rc = 0
     // A NULL key sorts before every value.
     p.mem[0] = base.mem_null()
-    assert(record_compare(n, rec, 0, p) > 0)
+    assert(record_compare(n, rec, 0, ^p) > 0)
     // DESC inverts the order; BIGNULL takes the general comparison.
     desc: KeyInfo{enc: base.UTF8, n_key_field: 1, n_all_field: 1, sort_flags: [Int]{KEYINFO_ORDER_DESC}, colls: [Int]{COLL_NONE}}
     ^d: unpacked_record_alloc(desc)
     d.n_field = 1
     d.mem[0] = base.mem_int(4)
-    k_desc: find_compare(d)
+    k_desc: find_compare(^d)
     assert_eq(k_desc, COMPARE_INT)
-    assert(compare_by(k_desc, n, rec, 0, d) < 0 && record_compare(n, rec, 0, d) < 0)
+    assert(compare_by(k_desc, n, rec, 0, ^d) < 0 && record_compare(n, rec, 0, ^d) < 0)
     big: KeyInfo{enc: base.UTF8, n_key_field: 1, n_all_field: 1, sort_flags: [Int]{KEYINFO_ORDER_BIGNULL}, colls: [Int]{COLL_NONE}}
     ^g: unpacked_record_alloc(big)
     g.n_field = 1
     g.mem[0] = base.mem_null()
-    assert_eq(find_compare(g), COMPARE_GENERIC)
-    assert(record_compare(n, rec, 0, g) < 0)
+    assert_eq(find_compare(^g), COMPARE_GENERIC)
+    assert(record_compare(n, rec, 0, ^g) < 0)
     // The string fast path, on a record whose first field is text.
     ^svals: [Mem]{base.mem_text("abc".bytes(), base.UTF8), base.mem_int(7)}
-    srec: make_record(svals, 4)
+    srec: make_record(^svals, 4)
     sn: srec.len()
     ^s: unpacked_record_alloc(asc)
     s.n_field = 1
     s.mem[0] = base.mem_text("abd".bytes(), base.UTF8)
-    k_str: find_compare(s)
+    k_str: find_compare(^s)
     assert_eq(k_str, COMPARE_STRING)
-    assert(compare_by(k_str, sn, srec, 0, s) < 0 && record_compare(sn, srec, 0, s) < 0)
+    assert(compare_by(k_str, sn, srec, 0, ^s) < 0 && record_compare(sn, srec, 0, ^s) < 0)
     s.mem[0] = base.mem_text("ab".bytes(), base.UTF8)
-    k_short: find_compare(s)
-    assert(compare_by(k_short, sn, srec, 0, s) > 0 && record_compare(sn, srec, 0, s) > 0)
+    k_short: find_compare(^s)
+    assert(compare_by(k_short, sn, srec, 0, ^s) > 0 && record_compare(sn, srec, 0, ^s) > 0)
     // A text key sorts after the integer of the first record.
     s.mem[0] = base.mem_text("abc".bytes(), base.UTF8)
-    k_txt: find_compare(s)
-    assert(compare_by(k_txt, n, rec, 0, s) < 0)
+    k_txt: find_compare(^s)
+    assert(compare_by(k_txt, n, rec, 0, ^s) < 0)
     // A NOCASE column compares through the general path.
     nocase: KeyInfo{enc: base.UTF8, n_key_field: 1, n_all_field: 2, sort_flags: [Int]{0, 0}, colls: [Int]{COLL_NOCASE, COLL_NONE}}
     ^c: unpacked_record_alloc(nocase)
     c.n_field = 1
     c.mem[0] = base.mem_text("ABC".bytes(), base.UTF8)
-    assert_eq(find_compare(c), COMPARE_GENERIC)
-    assert_eq(record_compare(sn, srec, 0, c), 0)
+    assert_eq(find_compare(^c), COMPARE_GENERIC)
+    assert_eq(record_compare(sn, srec, 0, ^c), 0)
 }

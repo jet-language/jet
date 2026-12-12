@@ -1,0 +1,66 @@
+// Indirect calls through opaque function values (struct field, list element,
+// returned function, enum-unwrapped function) and multi-hop optional method
+// chains preserve view provenance, so aliasing the owner with a write parameter
+// is E0204.
+Box: struct {
+    v: View<String>,
+
+    self_opt: fn(self) -> Box? { Val(self) }
+    get_v: fn(self) -> View<String> { self.v }
+}
+
+FnHolder: struct {
+    f: fn(View<String>) -> View<String>,
+}
+
+FnWrap: enum {
+    Fn(fn(View<String>) -> View<String>),
+}
+
+get_id: fn() -> fn(View<String>) -> View<String> {
+    fn(v: View<String>) -> View<String> { v }
+}
+
+clobber: fn(items: ^[String], v: View<String>) {
+    items.clear()
+    print(v[0])
+}
+
+check_field_call: fn() {
+    ^items: [String]{"a", "b"}
+    h: FnHolder{f: fn(v: View<String>) -> View<String> { v }}
+    clobber(^items, (h.f)(items[0..1]))
+}
+
+check_list_call: fn() {
+    ^items: [String]{"a", "b"}
+    fs: [fn(View<String>) -> View<String>]{fn(v: View<String>) -> View<String> { v }}
+    clobber(^items, (fs[0])(items[0..1]))
+}
+
+check_returned_fn_call: fn() {
+    ^items: [String]{"a", "b"}
+    clobber(^items, get_id()(items[0..1]))
+}
+
+check_enum_unwrapped_call: fn() {
+    ^items: [String]{"a", "b"}
+    w: FnWrap.Fn(fn(v: View<String>) -> View<String> { v })
+    if w == .Fn(f) {
+        clobber(^items, f(items[0..1]))
+    }
+}
+
+check_chained_opt_method: fn() {
+    ^items: [String]{"a", "b"}
+    other: [String]{"c", "d"}
+    clobber(^items, Val(Box{v: items[0..1]})?.self_opt()?.get_v() ?? other[0..1])
+}
+
+run: fn() {
+    check_field_call()
+    check_list_call()
+    check_returned_fn_call()
+    check_enum_unwrapped_call()
+    check_chained_opt_method()
+}

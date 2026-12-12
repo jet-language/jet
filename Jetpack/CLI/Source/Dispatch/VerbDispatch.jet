@@ -1,7 +1,12 @@
 // The jetpack verb dispatcher, ported from jetpack::CLI::parse::main. It
 // refuses any flag the verb does not take, runs the user-tools drift check
 // before mutating commands, and routes one typed verb to its command.
-use term: core.term
+use {
+    files: core.files
+    json: core.encoding.json
+    sys: core.sys
+    term: core.term
+}
 
 // Every verb this dispatcher routes.
 JetpackVerb: enum {
@@ -92,17 +97,296 @@ cli_read_only_command: fn(verb: String, parsed: CLIParsed) -> Bool {
     shared_status || verb == "doctor" || verb == "audit" || verb == JETPACK_WHY || verb == JETPACK_LOCK_VERB || hangar_doctor || hangar_list
 }
 
+// One resolved command-setting entry for a verb: its canonical flag spelling
+// (`--json`, `--color`, `-p`), the verb's flag table spelling, and the argv
+// words it contributes.
+CLISettingEntry: struct {
+    flag: String,
+    spelling: String,
+    words: [String],
+}
+
+// Outcome of loading and resolving settings layers for one jetpack verb.
+CLISettingsResult: enum {
+    Args(args: [String]),
+    Refused(reports: [Diagnostic]),
+}
+
+// The user configuration directory, from `XDG_CONFIG_HOME` and the home
+// directory: the variable when it is an absolute path, else `.config` in an
+// absolute home directory, else None.
+cli_settings_user_config_dir: fn(xdg: String?, home: String?) -> String? {
+    if xdg == .Val(set) && files.is_absolute(set) { return Val(set.copy()) }
+    if home == .Val(root) && files.is_absolute(root) {
+        return Val(files.join(root, ".config"))
+    }
+    None
+}
+
+// The user settings file under the configuration directory `config`.
+cli_settings_user_file: fn(config: String) -> String {
+    files.join_all([String]{config, "jet", "settings.jet"})
+}
+
+// The nearest directory at or above `directory` that holds `package.jet`.
+cli_settings_manifest_root: fn(directory: String) -[FS, Env]> String? {
+    if directory == "" { return None }
+    ^current: directory.copy()
+    loop {
+        if files.is_file(files.join(current, PACKAGE_FILE)) { return Val(current) }
+        parent: files.dirname(current)
+        if parent == "" || parent == current {
+            if !files.is_absolute(current) {
+                canonical: files.canonicalize(current) !! return None
+                next: files.dirname(canonical)
+                if next == "" || next == canonical { return None }
+                current = next
+                skip
+            }
+            return None
+        }
+        current = parent
+    }
+}
+
+// Command key prefixes that apply to `verb` and its typed `rest` arguments,
+// lowest precedence first (`hangar clean` reads `hangar.*`, then `clean.*`).
+cli_settings_prefixes: fn(verb: String, rest: [String]) -> [String] {
+    if verb == "hangar" {
+        first: cli_parse_args_for(verb, rest).positional.get(0) ?? ""
+        if first == "clean" { return [String]{"hangar", "clean"} }
+    }
+    [String]{verb.copy()}
+}
+
+// The typed-only reason name of `flag` in the shared CLI flag registry, if
+// the flag cannot be persisted in a settings file.
+cli_settings_typed_reason: fn(flag: String) -> String? {
+    loop spec in JET_CLI_FLAGS {
+        if spec.long == flag && spec.typed != "" {
+            return Val(spec.typed.copy())
+        }
+    }
+    None
+}
+
+// The argv words a setting value writes for `flag` (whose verb-flag entry is
+// `spelling`), or None when the value's shape does not match the flag.
+cli_settings_value_words: fn(spelling: String, flag: String, value: Dyn) -> [String]? {
+    takes_value: spelling.contains(" <")
+    repeated: spelling.ends_with("...")
+    if !takes_value {
+        if value == .Bool(on) {
+            if on { return Val([String]{flag.copy()}) }
+            if cli_flag_off_form(spelling) == .Val(off) { return Val([String]{off}) }
+            return Val([String]{})
+        }
+        return None
+    }
+    if repeated {
+        if value == .Text(text) && text != "" {
+            return Val([String]{flag.copy(), text.copy()})
+        }
+        if value == .Array(items) {
+            ^words: [String]{}
+            loop item in items {
+                if item == .Text(text) && text != "" {
+                    words.push(flag.copy())
+                    words.push(text.copy())
+                    skip
+                }
+                return None
+            }
+            return Val(words)
+        }
+        return None
+    }
+    if value == {
+        .Text(text) -> if text != "" { Val([String]{flag.copy(), text.copy()}) } else { None }
+        .Bool(on) -> {
+            if !on {
+                if cli_flag_off_form(spelling) == .Val(off) { return Val([String]{off}) }
+            }
+            Val([String]{flag.copy(), if on { "true" } else { "false" }})
+        }
+        .Null | .Int(_) | .Float(_) | .Number(_) | .Bytes(_) | .DateTime(_) | .Array(_) | .Object(_) -> None
+    }
+}
+
+// Whether `flag` (or its off-form or alias) is already explicitly present in
+// `args` before `--`. Value-taking flags skip their following value token.
+cli_argv_has_flag: fn(verb: String, args: [String], flag: String, spelling: String) -> Bool {
+    legal: cli_verb_flags(verb)
+    off: cli_flag_off_form(spelling)
+    ^index: 0
+    loop index < args.len() {
+        arg: args[index]
+        if arg == "--" { return false }
+        index += 1
+        if !arg.starts_with("-") || arg == "-" { skip }
+        if arg == flag { return true }
+        if off == .Val(off_flag) && arg == off_flag { return true }
+        if flag == "--color" && arg == "--no-color" { return true }
+        if flag == CLI_FLAG_YES_LONG && arg == CLI_FLAG_YES_SHORT { return true }
+        if flag == CLI_FLAG_YES_SHORT && arg == CLI_FLAG_YES_LONG { return true }
+        if cli_flag_takes_next_value(legal, arg) {
+            scope_without_value: arg == TRUST_FLAG_SCOPE && (args.get(index) ?? "-").starts_with("-")
+            if !scope_without_value { index += 1 }
+        }
+    }
+    false
+}
+
+// Fold one settings layer's entries matching `prefixes` into `chosen`,
+// replacing any earlier layer's entry for the same flag.
+cli_settings_apply_layer: fn(prefixes: [String], legal: [String], source: String, entries: [ManifestEntry], chosen: ^[CLISettingEntry], reports: ^[Diagnostic]) {
+    loop prefix in prefixes {
+        dot_prefix: "{prefix}."
+        loop entry in entries {
+            if !entry.key.starts_with(dot_prefix) { skip }
+            name: entry.key.slice(dot_prefix.len()..<entry.key.len())
+            if name == "" || name.contains(".") { skip }
+            flag: if name.len() == 1 { "-{name}" } else { "--{name.replace("_", "-")}" }
+            ^matched_spelling: String?{None}
+            loop spelling in legal {
+                if cli_flag_spelling_head(spelling) == flag {
+                    matched_spelling = Val(spelling.copy())
+                    break
+                }
+            }
+            spelling: matched_spelling ?? skip
+            if cli_settings_typed_reason(flag) == .Val(typed_name) {
+                row: diagnostic_registry_row("E2117") ?? panic("E2117 is not registered")
+                reason: (jet_cli_flag_typed_reason(typed_name) ?? panic("flag `{flag}` names no typed reason `{typed_name}`")).reason
+                place: "`{source}`"
+                what: row.what.replace("{{key}}", entry.key).replace("{{flag}}", flag).replace("{{source}}", place).replace("{{reason}}", reason)
+                why: row.why.replace("{{key}}", entry.key).replace("{{flag}}", flag).replace("{{source}}", place).replace("{{reason}}", reason)
+                fix: row.fix.replace("{{key}}", entry.key).replace("{{flag}}", flag).replace("{{source}}", place).replace("{{reason}}", reason)
+                reports.push(diagnostic_from_registry("E2117", None, what, why, fix))
+                skip
+            }
+            value: json.parse(entry.value) !! Dyn.Null
+            words: cli_settings_value_words(spelling, flag, value) ?? {
+                reports.push(diagnostic_from_registry("E2104", None, "`{entry.key}` in `{source}` has an invalid value for `{flag}`.", "Jet needs valid command input before it can run this command", "Write a valid value for `{entry.key}`, or remove it."))
+                skip
+            }
+            next_entry: CLISettingEntry{flag: flag, spelling: spelling, words: words}
+            ^found: -1
+            loop (index, earlier) in chosen {
+                if earlier.flag == next_entry.flag { found = index }
+            }
+            if found >= 0 { chosen[found] = next_entry } else { chosen.push(next_entry) }
+        }
+    }
+}
+
+// Load the user settings file (`settings.jet`) and nearest project
+// `package.jet` `commands:` block, resolve precedence (project over user, CLI
+// over both), and splice any non-overridden flag words for `verb` before `--`.
+// Because any flag already present on `rest` is skipped, flags already applied
+// by the compiler front are never applied twice.
+cli_apply_command_settings: fn(verb: String, rest: [String], directory: String, config: String?) -[FS, Env]> CLISettingsResult {
+    prefixes: cli_settings_prefixes(verb, rest)
+    legal: cli_verb_flags(verb)
+    ^chosen: [CLISettingEntry]{}
+    ^reports: [Diagnostic]{}
+    if config == .Val(base) {
+        user_file: cli_settings_user_file(base)
+        if files.is_file(user_file) {
+            if files.read(user_file) == {
+                .Err(error) -> {
+                    reports.push(diagnostic_from_registry("E2105", None, "couldn't read the settings in `{user_file}`: {error:Debug}", "Jet could not complete the named file, tool, or operating-system operation", "Make `{user_file}` readable, or remove it."))
+                }
+                .Ok(text) -> {
+                    if pkg_parse_user_settings(text) == {
+                        .Ok(entries) -> cli_settings_apply_layer(prefixes, legal, user_file, entries, ^chosen, ^reports)
+                        .Err(error) -> {
+                            what: if error == .UnknownField(field) { "`{field}:` in `{user_file}` isn't a settings field" } else { "`{user_file}` is malformed: {error.message()}" }
+                            reports.push(diagnostic_from_registry("E2104", None, what, "Jet needs valid command input before it can run this command", "Write the remembered flags as `commands: {{ \"<command>.<flag>\": value }}`, the only field `{user_file}` holds."))
+                        }
+                    }
+                }
+            }
+        }
+    }
+    if cli_settings_manifest_root(directory) == .Val(root) {
+        pkg_file: files.join(root, PACKAGE_FILE)
+        if files.read(pkg_file) == {
+            .Err(error) -> {
+                reports.push(diagnostic_from_registry("E2105", None, "couldn't read the settings in `{pkg_file}`: {error:Debug}", "Jet could not complete the named file, tool, or operating-system operation", "Make `{pkg_file}` readable, or remove it."))
+            }
+            .Ok(text) -> {
+                if pkg_package_command_settings(text) == {
+                    .Ok(entries) -> {
+                        if entries.len() > 0 {
+                            cli_settings_apply_layer(prefixes, legal, pkg_file, entries, ^chosen, ^reports)
+                        }
+                    }
+                    .Err(error) -> {
+                        ^report: pkg_manifest_parse_diagnostic(pkg_file, error)
+                        report.source_path = Val(pkg_file.copy())
+                        reports.push(report)
+                    }
+                }
+            }
+        }
+    }
+    if reports.len() > 0 { return CLISettingsResult.Refused{reports: reports} }
+    ^injected: [String]{}
+    loop item in chosen {
+        if cli_argv_has_flag(verb, rest, item.flag, item.spelling) { skip }
+        loop word in item.words { injected.push(word.copy()) }
+    }
+    if injected.len() == 0 { return CLISettingsResult.Args{args: rest.copy()} }
+    ^sep: rest.len()
+    loop (index, word) in rest {
+        if word == "--" {
+            sep = index
+            break
+        }
+    }
+    ^out: [String]{}
+    loop index in 0..<sep { out.push(rest[index].copy()) }
+    loop word in injected { out.push(word) }
+    loop index in sep..<rest.len() { out.push(rest[index].copy()) }
+    CLISettingsResult.Args{args: out}
+}
+
 // Process entry after invocation setup. Returns the process exit code.
 cli_main: fn(args: [String], invocation: DiagnosticInvocation) -[IO, FS, Env, Exec, Net, Time, Time.Wait, Rand, Context.Read, State]> Int {
     verification: StoreVerification.new()
     // Bare `jetpack` is the keyboard-first dashboard; its own TTY guard keeps
     // the status-summary floor for pipes, CI, and redirected output.
     verb: args.get(0) ?? return cli_run_dashboard(verification)
-    rest: cli_tail(args, 1)
-    if verb == "cc" || verb == "c++" { return cli_cc_main(verification, verb, rest) }
+    raw_rest: cli_tail(args, 1)
+    if verb == "cc" || verb == "c++" { return cli_cc_main(verification, verb, raw_rest) }
+    known_verb: JetpackVerb.parse(verb)
+    checks_flags: if known_verb == {
+        .Val(_) -> verb != "help" && verb != "--help" && verb != "-h"
+        .None -> false
+    }
+    rest: if checks_flags && !verb.starts_with("__") {
+        if cli_apply_command_settings(verb, raw_rest, cli_current_dir(), cli_settings_user_config_dir(sys.get("XDG_CONFIG_HOME"), sys.home_dir())) == {
+            .Args(effective) -> effective
+            .Refused(reports) -> {
+                raw_parsed: cli_parse_args_for(verb, raw_rest)
+                if raw_parsed.flags.json { invocation.answer_json(verb) }
+                raw_color: if raw_parsed.flags.json { ColorChoice.Never } else { raw_parsed.flags.color }
+                raw_theme: Theme.resolve_choice(raw_color).with_invocation(invocation)
+                loop report in reports {
+                    raw_theme.error_coded(report.code, report.what, report.why, report.fix)
+                }
+                return EXIT_USAGE
+            }
+        }
+    } else {
+        raw_rest
+    }
     // Invocation choices must be refused before migration, profile drift
     // repair, or any command.
-    if pkg_check_invocation_flags(cli_current_dir(), cli_before_argument_separator(args)) == .Err(error) {
+    ^effective_args: [String]{verb.copy()}
+    loop word in rest { effective_args.push(word.copy()) }
+    if pkg_check_invocation_flags(cli_current_dir(), cli_before_argument_separator(effective_args)) == .Err(error) {
         loop diagnostic in error.diagnostics {
             terminal_write_output(diagnostic_render_all("command line", "", [Diagnostic]{diagnostic}, false))
         }
@@ -114,11 +398,6 @@ cli_main: fn(args: [String], invocation: DiagnosticInvocation) -[IO, FS, Env, Ex
     if parsed.flags.json { invocation.answer_json(verb) }
     color: if parsed.flags.json { ColorChoice.Never } else { parsed.flags.color }
     theme: Theme.resolve_choice(color).with_invocation(invocation)
-    known_verb: JetpackVerb.parse(verb)
-    checks_flags: if known_verb == {
-        .Val(_) -> verb != "help" && verb != "--help" && verb != "-h"
-        .None -> false
-    }
     if checks_flags {
         if cli_unknown_flag(verb, rest) == .Val(flag) {
             if cli_flag_equals_replacement(verb, flag) == .Val(replacement) {

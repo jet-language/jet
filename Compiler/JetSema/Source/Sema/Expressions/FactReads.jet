@@ -20,6 +20,7 @@ use jet_foundation.[
     AST_NODE_GENERATED,
     COMPTIME_SITE_TRAIT,
     Diagnostic,
+    DiagnosticFixApplicability,
     InternerDelta,
     EnumLitArg,
     FactRead,
@@ -61,6 +62,7 @@ use jet_foundation.[
     ViewSourcePath,
     core_record_field,
     diagnostic_with_edit,
+    diagnostic_with_edit_grade,
     jet_target_layout_cache_line,
     foundation_named_type,
     jet_target_layout_cpu_features,
@@ -230,8 +232,24 @@ sema_suggest_field: fn(name: String, candidates: [String]) -> String? {
     if best == "" || ambiguous { None } else { Val(best) }
 }
 
+// An enum case whose name changed; the old spelling gets a direct rewrite to
+// the current case.
+sema_enum_renamed_variant: fn(display_type_name: String, variant: String, variants: [String]) -> String? {
+    if (display_type_name == "DataInvalidationCause" || display_type_name.ends_with(".DataInvalidationCause")) && variant.len() == 10 && variant.starts_with("Capabil") && variant.ends_with("ity") && variants.contains("Authority") {
+        return Val("Authority")
+    }
+    None
+}
+
 // An enum literal names a variant the enum lacks.
 sema_enum_unknown_variant: fn(display_type_name: String, variant: String, variants: [String], span: Span, variant_span: Span?) -> Diagnostic {
+    if sema_enum_renamed_variant(display_type_name, variant, variants) == .Val(renamed) {
+        diagnostic: sema_error("E0304", span, "`{variant}` was renamed; use `{display_type_name}.{renamed}`", "access rights in Jet are named `Authority`, matching the loader's `authority` field", "replace `{variant}` with `{renamed}`")
+        if variant_span == .Val(edit_span) {
+            return diagnostic_with_edit_grade(diagnostic, TextEdit{span: edit_span, new_text: renamed}, DiagnosticFixApplicability.Safe, DiagnosticFixSafety.BehaviorPreserving)
+        }
+        return diagnostic
+    }
     suggestion: sema_suggest_field(variant, variants)
     fix: if suggestion == .Val(candidate) { "did you mean `{candidate}`?" } else { "check the variant name" }
     diagnostic: sema_error("E0304", span, "`{display_type_name}` has no variant `{variant}`", "enum literals must name a variant on the type", fix)

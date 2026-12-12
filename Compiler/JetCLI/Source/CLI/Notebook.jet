@@ -181,6 +181,16 @@ JetCLINotebookControl: struct {
     error: String?,
 }
 
+// Session snapshot recorded right before a cell first executes in the current
+// session, so editing a downstream cell rolls back only from that cell onward
+// while preserving earlier non-descendant cells.
+JetCLINotebookCheckpoint: struct {
+    cell: String,
+    statements: [String],
+    bindings: [JetCLIReplBinding],
+    executed: [String],
+}
+
 JetCLINotebookKernel: struct {
     doc: JetCLINotebookDoc,
     path: String?,
@@ -200,6 +210,7 @@ JetCLINotebookKernel: struct {
     controls: [JetCLINotebookControl],
     root: String?,
     session_id: String,
+    checkpoints: [JetCLINotebookCheckpoint]{[JetCLINotebookCheckpoint]{}},
 }
 
 // --- `jet notebook` -----------------------------------------------------------
@@ -544,16 +555,63 @@ jet_cli_notebook_reset: fn(k: ^JetCLINotebookKernel) {
     k.pending = [String]{}
     k.errors = [JetCLINotebookCellError]{}
     k.root = None
+    k.checkpoints = [JetCLINotebookCheckpoint]{}
 }
 
-// Change a cell's source. Its dependents' outputs go stale; its effectful
-// dependents wait for confirmation when it next runs.
+priv jet_cli_notebook_record_checkpoint: fn(k: ^JetCLINotebookKernel, checkpoint: ^^JetCLINotebookCheckpoint) {
+    loop existing in k.checkpoints {
+        if existing.cell == checkpoint.cell { return }
+    }
+    k.checkpoints.push(^^checkpoint)
+}
+
+// Roll back session state from the earliest checkpoint whose cell is in
+// `invalidated`, preserving earlier non-descendant cells.
+priv jet_cli_notebook_rollback: fn(k: ^JetCLINotebookKernel, invalidated: [String]) {
+    ^cut: -1
+    loop (index, checkpoint) in k.checkpoints {
+        if invalidated.contains(checkpoint.cell) {
+            cut = index
+            break
+        }
+    }
+    if cut >= 0 {
+        saved: k.checkpoints[cut]
+        k.session.statements = saved.statements.copy()
+        k.session.bindings = saved.bindings.copy()
+        k.executed = saved.executed.copy()
+        ^kept_checkpoints: [JetCLINotebookCheckpoint]{}
+        loop index in 0..<cut {
+            kept_checkpoints.push(k.checkpoints[index].copy())
+        }
+        k.checkpoints = kept_checkpoints
+    }
+    k.executed = jet_cli_notebook_without_all(k.executed, invalidated)
+    k.pending = jet_cli_notebook_without_all(k.pending, invalidated)
+    ^errors: [JetCLINotebookCellError]{}
+    loop failure in k.errors {
+        if !invalidated.contains(failure.id) { errors.push(failure.copy()) }
+    }
+    k.errors = errors
+}
+
+// Change a cell's source. Earlier non-descendant cells stay executed in the
+// session; the edited cell and its dependents roll back, their outputs go
+// stale, and its effectful dependents wait for confirmation when it next runs.
 jet_cli_notebook_edit: fn(k: ^JetCLINotebookKernel, id: String, source: String) Err! {
+    before_descendants: jet_cli_notebook_descendants(k.doc, id)!
     if jet_cli_notebook_edit_doc(^k.doc, id, source)! {
-        jet_cli_notebook_reset(^k)
+        after_descendants: jet_cli_notebook_descendants(k.doc, id)!
+        ^invalidated: [String]{id.copy()}
+        loop dep in before_descendants {
+            if !invalidated.contains(dep) { invalidated.push(dep.copy()) }
+        }
+        loop dep in after_descendants {
+            if !invalidated.contains(dep) { invalidated.push(dep.copy()) }
+        }
+        jet_cli_notebook_rollback(^k, invalidated)
         k.root = Val(id.copy())
-        descendants: jet_cli_notebook_descendants(k.doc, id)!
-        loop dependent in descendants {
+        loop dependent in after_descendants {
             if k.effectful.contains(dependent) && !k.pending.contains(dependent) { k.pending.push(dependent.copy()) }
         }
     }
@@ -661,7 +719,10 @@ jet_cli_notebook_set_control: fn(k: ^JetCLINotebookKernel, function: String, nam
     k.controls[at].error = None
     order: jet_cli_notebook_order(k.doc, spec.cell)!
     loop step in order {
-        if step != spec.cell && !k.executed.contains(step) { _: jet_cli_notebook_execute_once(^k, step)! }
+        if step != spec.cell && !k.executed.contains(step) {
+            upstream: jet_cli_notebook_execute_once(^k, step)!
+            if !upstream.ok { return [String]{} }
+        }
     }
     ran: jet_cli_notebook_execute_once(^k, spec.cell)!
     ^reran: [String]{spec.cell.copy()}  // copy: the spec's cell also names the dependents' root.
@@ -800,7 +861,11 @@ jet_cli_notebook_execute: fn(k: ^JetCLINotebookKernel, id: String) -> JetCLINote
     loop step in order {
         if step != id && k.executed.contains(step) { skip }
         ran: jet_cli_notebook_execute_once(^k, step)!
-        if step == id { result = Val(ran) }
+        if step == id {
+            result = Val(ran)
+        } else if !ran.ok {
+            return ran
+        }
     }
     final: result ?? return Err("unknown cell `{id}`")
     if k.root == .Val(current) && current == id && final.ok {
@@ -823,11 +888,15 @@ jet_cli_notebook_confirm: fn(k: ^JetCLINotebookKernel, id: String) -> [String] E
 }
 
 // Rerun `root`'s dependents in dependency order. A lazy cell, and unless
-// `confirmed` an effectful one, waits for confirmation instead.
+// `confirmed` an effectful one, waits for confirmation instead. When a
+// dependent fails, its own descendants do not run and do not wait for
+// confirmation; a fatal session restart stops the pass immediately.
 jet_cli_notebook_rerun_dependents: fn(k: ^JetCLINotebookKernel, root: String, confirmed: Bool) -> [String] Err! {
     dependents: jet_cli_notebook_descendants(k.doc, root)!
     ^ran: [String]{}
+    ^blocked: [String]{}
     loop id in dependents {
+        if blocked.contains(id) { skip }
         index: jet_cli_notebook_index(k.doc, id) ?? skip
         if k.doc.cells[index].markdown { skip }
         held: k.lazy.contains(id) || (!confirmed && (k.effectful.contains(id) || jet_cli_notebook_may_effect(k.doc.cells[index].source)))
@@ -835,7 +904,16 @@ jet_cli_notebook_rerun_dependents: fn(k: ^JetCLINotebookKernel, root: String, co
             if !k.pending.contains(id) { k.pending.push(id.copy()) }
             skip
         }
-        _: jet_cli_notebook_execute_once(^k, id)!
+        before_executed: k.executed.len()
+        step: jet_cli_notebook_execute_once(^k, id)!
+        if !step.ok {
+            if before_executed > 0 && k.executed.len() == 0 { break }
+            downstream: jet_cli_notebook_descendants(k.doc, id)!
+            loop dep in downstream {
+                if !blocked.contains(dep) { blocked.push(dep.copy()) }
+            }
+            skip
+        }
         ran.push(id.copy())
     }
     ran
@@ -849,7 +927,9 @@ jet_cli_notebook_may_effect: fn(source: String) -> Bool {
 }
 
 // Run one Jet cell in the session and keep its output under the cell's
-// closure key.
+// closure key when it succeeds. A failed cell is never marked executed, and
+// it and its descendants leave `doc.cache` and `k.pending` so descendants
+// stay stale rather than awaiting confirmation.
 jet_cli_notebook_execute_once: fn(k: ^JetCLINotebookKernel, id: String) -> JetCLINotebookExec Err! {
     index: jet_cli_notebook_index(k.doc, id) ?? return Err("unknown cell `{id}`")
     if k.doc.cells[index].markdown { return Err("markdown cells are not executed") }
@@ -859,6 +939,13 @@ jet_cli_notebook_execute_once: fn(k: ^JetCLINotebookKernel, id: String) -> JetCL
         }
     }
     source: k.doc.cells[index].source.copy()
+    before_checkpoint: JetCLINotebookCheckpoint{
+        cell: id.copy(),
+        statements: k.session.statements.copy(),
+        bindings: k.session.bindings.copy(),
+        executed: k.executed.copy(),
+    }
+    before_statements: k.session.statements.len()
     started: nb_time.unix_ns()
     ^ran: jet_cli_notebook_run_cell(^k, id, source)!
     calls: if ran.ok { jet_cli_notebook_control_calls(k, id) } else { [String]{} }
@@ -887,8 +974,22 @@ jet_cli_notebook_execute_once: fn(k: ^JetCLINotebookKernel, id: String) -> JetCL
     k.errors = errors
     bundle: jet_cli_notebook_bundle_for(ran.text)
     shown: jet_cli_notebook_display(bundle)
-    jet_cli_notebook_store(^k.doc, id, bundle, k.count)
-    if !k.executed.contains(id) { k.executed.push(id.copy()) }
+    if ran.ok {
+        jet_cli_notebook_record_checkpoint(^k, ^^before_checkpoint)
+        jet_cli_notebook_store(^k.doc, id, bundle, k.count)
+        if !k.executed.contains(id) { k.executed.push(id.copy()) }
+    } else {
+        if k.session.statements.len() > before_statements {
+            jet_cli_notebook_record_checkpoint(^k, ^^before_checkpoint)
+        }
+        jet_cli_notebook_drop_cached(^k.doc, id)!
+        k.doc.cells[index].output = Val(JetCLINotebookOutput{bundle: bundle.copy(), count: Val(k.count), cache_key: None})
+        descendants: jet_cli_notebook_descendants(k.doc, id)!
+        k.pending = jet_cli_notebook_without_all(k.pending, descendants)
+        k.executed = jet_cli_notebook_without(k.executed, id)
+        k.executed = jet_cli_notebook_without_all(k.executed, descendants)
+        if k.pending.len() == 0 && k.root == .Val(root_id) && root_id == id { k.root = None }
+    }
     JetCLINotebookExec{ok: ran.ok, text: shown.text.copy(), count: k.count, turn: k.session.turns.len(), elapsed_ms: if elapsed > 0 { elapsed.div_nonneg(1000000) } else { 0 }}
 }
 
@@ -947,6 +1048,8 @@ jet_cli_notebook_run_cell: fn(k: ^JetCLINotebookKernel, id: String, source: Stri
 jet_cli_notebook_run_statements: fn(k: ^JetCLINotebookKernel, label: String, source: String, ast_names: NameTable, tables: ASTTables, body: [StmtNode], suppress: Bool, echo: Bool, check_source: String) -> JetCLINotebookRun Err! {
     jet_cli_notebook_scope(^k, "")
     k.session.last_turn_effects = false
+    before_statements: k.session.statements.len()
+    before_bindings: k.session.bindings.len()
     result: jet_cli_repl_stmts(^k.session, ast_names, tables, body, suppress, echo, check_source)!
     if result == {
         .Interrupted -> {
@@ -962,6 +1065,10 @@ jet_cli_notebook_run_statements: fn(k: ^JetCLINotebookKernel, label: String, sou
             JetCLINotebookRun{ok: true, text: text, effect: effect}
         }
         .Failed(stdout, stderr, diagnostics, report) -> {
+            if (before_statements > 0 || before_bindings > 0) && k.session.statements.len() == 0 && k.session.bindings.len() == 0 {
+                k.executed = [String]{}
+                k.checkpoints = [JetCLINotebookCheckpoint]{}
+            }
             text: "{stdout}{stderr}{jet_cli_notebook_render(label, source.trim(), diagnostics)}{report}"
             summary: if diagnostics.len() > 0 { jet_cli_repl_error_summary(diagnostics) } else { jet_cli_repl_summary(report) }
             jet_cli_repl_record_full(^k.session, source, JET_CLI_REPL_KIND_STMTS, text, summary, JetCLIReplStatus.Error, false, [String]{})

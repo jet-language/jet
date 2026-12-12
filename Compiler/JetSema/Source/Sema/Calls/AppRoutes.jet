@@ -54,6 +54,8 @@ use jet_foundation.[
     StmtNode,
     StrPart,
     SymbolKind,
+    TPredicateOrigin,
+    TPredicateRule,
     TYPE_ID_BOOL,
     TYPE_ID_FLOAT,
     TYPE_ID_INT,
@@ -1229,6 +1231,67 @@ sema_call_try_web_form: fn(type_delta: ^[InternerDelta], tables: ASTTables, modu
     checked
 }
 
+sema_call_http_form_field_kind: fn(type_delta: ^[InternerDelta], graph: SemaRegistrationGraph, field_type: TypeID, module_identity: ModuleID) -> {value_variant: String, control_variant: String, range: {lo: Int, hi: Int}?}? {
+    if field_type == TYPE_ID_STRING {
+        return Val({value_variant: "String", control_variant: "Text", range: None})
+    }
+    if field_type == TYPE_ID_INT {
+        return Val({value_variant: "Int", control_variant: "Number", range: None})
+    }
+    if field_type == TYPE_ID_BOOL {
+        return Val({value_variant: "Bool", control_variant: "Checkbox", range: None})
+    }
+    if field_type == TYPE_ID_FLOAT {
+        return Val({value_variant: "Float", control_variant: "Number", range: None})
+    }
+    if types_view(graph.interner, type_delta, field_type) == .InlineRange(_, lo, hi) {
+        return Val({value_variant: "Int", control_variant: "Number", range: Val({lo: lo, hi: hi})})
+    }
+    if sema_type_resolve_nominal_row(^type_delta, graph, field_type, module_identity) == .Val(field_row) {
+        nominal: graph.modules[field_row.module_index].nominals[field_row.row]
+        if nominal.kind == SemaRegistrationNominalKind.Distinct && nominal.source == .SourceAST(item) && item == .Distinct(distinct_def) {
+            distinct_module: graph.modules[field_row.module_index].module_identity
+            base_id: types_intern_syntax(graph.interner, ^type_delta, distinct_def.base)
+            base_type: sema_type_resolve_declared(^type_delta, graph, base_id, distinct_module)
+            if base_type == TYPE_ID_INT {
+                range: if distinct_def.range == .Val(bounds) { Val({lo: bounds.lo, hi: bounds.hi}) } else { None }
+                return Val({value_variant: "Int", control_variant: "Number", range: range})
+            }
+            if types_view(graph.interner, type_delta, base_type) == .InlineRange(_, lo, hi) {
+                return Val({value_variant: "Int", control_variant: "Number", range: Val({lo: lo, hi: hi})})
+            }
+            if base_type == TYPE_ID_STRING {
+                return Val({value_variant: "String", control_variant: "Text", range: None})
+            }
+            if base_type == TYPE_ID_BOOL {
+                return Val({value_variant: "Bool", control_variant: "Checkbox", range: None})
+            }
+            if base_type == TYPE_ID_FLOAT {
+                return Val({value_variant: "Float", control_variant: "Number", range: None})
+            }
+        }
+    }
+    None
+}
+
+sema_call_http_form_has_range_rule: fn(rules: [TPredicateRule], field_name: String) -> Bool {
+    loop rule in rules {
+        if rule.origin == TPredicateOrigin.Range && rule.path == field_name { return true }
+    }
+    false
+}
+
+sema_call_http_core_source_private: fn(type_delta: ^[InternerDelta], module_name: String, member: String, type_args: [TypeID], values: [TExpr], span: Span, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> TExpr? {
+    identity: sema_call_core_module_identity(environment, program, module_name) ?? return None
+    target: sema_call_core_source_target(^type_delta, environment, program, identity, member, type_args, span, true, ^check.diagnostics) ?? return None
+    result: sema_call_signature_return(program.registration_graph.interner, type_delta, target.signature)
+    if type_is_none(result) { return None }
+    params: sema_call_params_from_type(program.registration_graph.interner, type_delta, target.signature) ?? return None
+    if params.len() != values.len() { return None }
+    callee: sema_call_callee_decl(program, target.symbol.id, span, ^check.diagnostics) ?? return None
+    Val(sema_tree_node(program.registration_graph.interner, type_delta, result, TExprKind.Call{callee: callee, type_args: type_args.copy(), args: sema_call_core_source_arguments(^type_delta, values, params, program, environment, check)}, span))
+}
+
 sema_call_http_web_form: fn(type_delta: ^[InternerDelta], tables: ASTTables, args: [CallArg], type_args: [TypeID], span: Span, expected: TypeID, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> SemaDirectSpecialCheck {
     if !sema_call_core_check_type_args(SEMA_WEB_MARKER_MODULE, "form", 0, false, type_args, span, ^check.diagnostics) {
         return SemaDirectSpecialCheck{handled: true, value: None}
@@ -1294,39 +1357,23 @@ sema_call_http_web_form: fn(type_delta: ^[InternerDelta], tables: ASTTables, arg
     }
 
     ^descriptor_values: [TExpr]{}
+    ^extra_ranges: [{name: String, lo: Int, hi: Int}]{}
     ^valid: true
     loop field in definition.fields {
         if field.computed != None { skip }
-        ^value_variant: ""
-        ^control_variant: ""
         ty_id: types_intern_syntax(program.registration_graph.interner, ^type_delta, field.ty)
         field_type: sema_type_resolve_declared(^type_delta, graph, ty_id, model_module_identity)
-        if {
-            field_type == TYPE_ID_STRING -> {
-                value_variant = "String"
-                control_variant = "Text"
-            }
-            field_type == TYPE_ID_INT -> {
-                value_variant = "Int"
-                control_variant = "Number"
-            }
-            field_type == TYPE_ID_BOOL -> {
-                value_variant = "Bool"
-                control_variant = "Checkbox"
-            }
-            field_type == TYPE_ID_FLOAT -> {
-                value_variant = "Float"
-                control_variant = "Number"
-            }
-            else -> {
-                check.diagnostics.push(sema_error("E2474", field.name_span, "form field `{sema_name_text(program, check.context, field.name)}` on `{sema_name_text(program, check.context, model_name)}` has unsupported type `{type_name(types_syntax(program.registration_graph.interner, type_delta, field_type))}`", "web forms decode scalar controls into the declared model fields without a second coercion policy", "change `{sema_name_text(program, check.context, field.name)}` to `String`, `Int`, `Bool`, or `Float`"))
-                valid = false
-                skip
-            }
+        kind: sema_call_http_form_field_kind(^type_delta, graph, field_type, model_module_identity) ?? {
+            check.diagnostics.push(sema_error("E2474", field.name_span, "form field `{sema_name_text(program, check.context, field.name)}` on `{sema_name_text(program, check.context, model_name)}` has unsupported type `{type_name(types_syntax(program.registration_graph.interner, type_delta, field_type))}`", "web forms decode scalar controls into the declared model fields without a second coercion policy", "change `{sema_name_text(program, check.context, field.name)}` to `String`, `Int`, `Bool`, or `Float`"))
+            valid = false
+            skip
+        }
+        if kind.range == .Val(bounds) {
+            extra_ranges.push({name: sema_name_text(program, check.context, field.name), lo: bounds.lo, hi: bounds.hi})
         }
         // The descriptor is made of fresh nodes only, so it is built in the
         // check's own tables (SemaBodyCheck `tables_own`) and checked there.
-        descriptor: sema_call_http_core_form_descriptor(program.registration_graph.interner.names, ^check.tables_own, ^check.context, field, value_variant, control_variant)
+        descriptor: sema_call_http_core_form_descriptor(program.registration_graph.interner.names, ^check.tables_own, ^check.context, field, kind.value_variant, kind.control_variant)
         named_id6: types_make(program.registration_graph.interner, ^type_delta, TypeView.Named{name: SEMA_CORE_WEB_FORM_FIELD_SPEC})
         descriptor_checked: sema_check_expression(^type_delta, tables, descriptor, named_id6, program, environment, ^check)
         descriptor_value: descriptor_checked ?? {
@@ -1337,10 +1384,34 @@ sema_call_http_web_form: fn(type_delta: ^[InternerDelta], tables: ASTTables, arg
     }
     if !valid { return SemaDirectSpecialCheck{handled: true, value: None} }
 
+    ^predicate_rules: sema_refinement_predicates_at(type_delta, graph, model_row)
+    loop extra in extra_ranges {
+        if !sema_call_http_form_has_range_rule(predicate_rules, extra.name) {
+            predicate_rules.push(TPredicateRule{origin: TPredicateOrigin.Range, site: "", path: extra.name.copy(), message: "must be from {extra.lo} to {extra.hi}", source: ".{extra.name} >= {extra.lo} && .{extra.name} <= {extra.hi}"})
+        }
+    }
+
     named_id: types_make(program.registration_graph.interner, ^type_delta, TypeView.Named{name: SEMA_CORE_WEB_FORM_FIELD_SPEC})
     input_values: [TExpr]{sema_call_http_core_string(program.registration_graph.interner, type_delta, sema_name_text(program, check.context, model_name), span), sema_tree_node(program.registration_graph.interner, type_delta, types_make(program.registration_graph.interner, ^type_delta, TypeView.List{element: named_id}), TExprKind.ListLit{values: descriptor_values}, span)}
     input_call: sema_call_core_source_declared(^type_delta, "core.web.forms", "input", [TypeID]{}, input_values, span, program, environment, ^check) ?? return SemaDirectSpecialCheck{handled: true, value: None}
-    input: sema_call_http_core_unwrap_result(input_call, types_make(program.registration_graph.interner, ^type_delta, TypeView.Named{name: SEMA_CORE_WEB_FORM_INPUT}), "web.form could not construct its derived input", span, program, environment, check)
+    ^input: sema_call_http_core_unwrap_result(input_call, types_make(program.registration_graph.interner, ^type_delta, TypeView.Named{name: SEMA_CORE_WEB_FORM_INPUT}), "web.form could not construct its derived input", span, program, environment, check)
+    loop rule in predicate_rules {
+        origin_text: if rule.origin == {
+            .Check -> "Check"
+            .Range -> "Range"
+            .Pre -> "Pre"
+            .Post -> "Post"
+        }
+        rule_args: [TExpr]{
+            input,
+            sema_call_http_core_string(program.registration_graph.interner, type_delta, origin_text, span),
+            sema_call_http_core_string(program.registration_graph.interner, type_delta, rule.site, span),
+            sema_call_http_core_string(program.registration_graph.interner, type_delta, rule.path, span),
+            sema_call_http_core_string(program.registration_graph.interner, type_delta, rule.message, span),
+            sema_call_http_core_string(program.registration_graph.interner, type_delta, rule.source, span),
+        }
+        input = sema_call_http_core_source_private(^type_delta, "core.web.forms", "__input_with_rule", [TypeID]{}, rule_args, span, program, environment, ^check) ?? return SemaDirectSpecialCheck{handled: true, value: None}
+    }
 
     named_id5: types_make(program.registration_graph.interner, ^type_delta, TypeView.Named{name: sema_name_text(program, check.context, model_name)})
     model_args: [Type]{types_syntax(program.registration_graph.interner, type_delta, sema_expr_expected_type(^type_delta, named_id5, environment, program))}

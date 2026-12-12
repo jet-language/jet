@@ -1525,6 +1525,10 @@ PG_MFD_ALLOW_SEALING: I64{2}
 
 PG_MFD_NOEXEC_SEAL: I64{8}
 
+PG_F_DUPFD: I64{0}
+
+PG_F_SETFD: I64{2}
+
 PG_F_ADD_SEALS: I64{1033}
 
 // F_SEAL_SEAL (1) | F_SEAL_SHRINK (2) | F_SEAL_GROW (4) | F_SEAL_WRITE (8).
@@ -1546,12 +1550,15 @@ PG_TRANSLATE_MEM_CAP: I64{1073741824}
 ^pg_runtime_state: I64{0}
 
 pg_runtime_state_get: fn() -> I64 {
+    host_lock()
     if (pg_runtime_state == I64{0}) {
         fresh: jet_rt_alloc(I64{16}, I64{8})
         coll_zero(fresh, I64{16})
-        #Unsafe("process-lifetime plugin runtime state block, serialized by its internal lock") { pg_runtime_state = fresh }
+        #Unsafe("process-lifetime plugin runtime state block, serialized under the host lock") { pg_runtime_state = fresh }
     }
-    pg_runtime_state
+    state: pg_runtime_state
+    host_unlock()
+    state
 }
 
 // Acquires the runtime translation lock, waiting at most until `deadline`.
@@ -1900,9 +1907,41 @@ pg_translate_in_child: fn(bytes: I64, path: I64, deadline: I64, out_err: I64) ->
     if (pid == I64{0}) {
         // Child process: wire fds 3=wasm_in, 4=code_memfd, 5=err_out, cap
         // address space, lock privileges, and exec `/proc/self/exe`.
-        ^_: host_sys_dup2(in_r, I64{3})
-        ^_: host_sys_dup2(code_fd, I64{4})
-        ^_: host_sys_dup2(err_w, I64{5})
+        // First relocate any source fd colliding with {3, 4, 5} to >= 6 so
+        // dup2 neither clobbers another source nor no-ops with O_CLOEXEC set.
+        ^c_in: in_r
+        ^c_code: code_fd
+        ^c_err: err_w
+        if (c_in >= I64{3} && c_in <= I64{5}) {
+            moved: host_sys_fcntl(c_in, PG_F_DUPFD, I64{6})
+            if (moved < I64{0}) { ^_: host_sys_exit_group(I64{127}) }
+            c_in = moved
+        }
+        if (c_code >= I64{3} && c_code <= I64{5}) {
+            moved: host_sys_fcntl(c_code, PG_F_DUPFD, I64{6})
+            if (moved < I64{0}) { ^_: host_sys_exit_group(I64{127}) }
+            c_code = moved
+        }
+        if (c_err >= I64{3} && c_err <= I64{5}) {
+            moved: host_sys_fcntl(c_err, PG_F_DUPFD, I64{6})
+            if (moved < I64{0}) { ^_: host_sys_exit_group(I64{127}) }
+            c_err = moved
+        }
+        ^r_in: host_sys_dup2(c_in, I64{3})
+        loop r_in == I64{-4} { r_in = host_sys_dup2(c_in, I64{3}) }
+        if (r_in < I64{0}) { ^_: host_sys_exit_group(I64{127}) }
+        ^r_code: host_sys_dup2(c_code, I64{4})
+        loop r_code == I64{-4} { r_code = host_sys_dup2(c_code, I64{4}) }
+        if (r_code < I64{0}) { ^_: host_sys_exit_group(I64{127}) }
+        ^r_err: host_sys_dup2(c_err, I64{5})
+        loop r_err == I64{-4} { r_err = host_sys_dup2(c_err, I64{5}) }
+        if (r_err < I64{0}) { ^_: host_sys_exit_group(I64{127}) }
+        if (host_sys_fcntl(I64{3}, PG_F_SETFD, I64{0}) < I64{0}) { ^_: host_sys_exit_group(I64{127}) }
+        if (host_sys_fcntl(I64{4}, PG_F_SETFD, I64{0}) < I64{0}) { ^_: host_sys_exit_group(I64{127}) }
+        if (host_sys_fcntl(I64{5}, PG_F_SETFD, I64{0}) < I64{0}) { ^_: host_sys_exit_group(I64{127}) }
+        if (c_in >= I64{6}) { pg_close(c_in) }
+        if (c_code >= I64{6}) { pg_close(c_code) }
+        if (c_err >= I64{6}) { pg_close(c_err) }
         ^_: host_sys_setrlimit(PG_RLIMIT_AS, rlimit)
         ^_: host_sys_prctl(I64{38}, I64{1}, I64{0}, I64{0}, I64{0})
         ^_: host_sys_execve(exe_path, argv, envp)

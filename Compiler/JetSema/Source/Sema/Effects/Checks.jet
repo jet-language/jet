@@ -103,6 +103,8 @@ use jet_foundation.[
     StmtKind,
     TBuiltinOp,
     TClosureOp,
+    TComptimeValue,
+    TConstantDef,
     TEffectFacts,
     TEffectLibraryFact,
     TEffectSpan,
@@ -6136,52 +6138,291 @@ sema_effect_library_token_denies: fn(denied_token: String, token: String) -> Boo
 // undeclared function is judged by its solved row. A denial is judged by the
 // solved row, which holds the deny-only rights (`Panic`, `Mem`); one the
 // function's own row already denies is its own E0749.
-sema_effect_check_callback_bounds: fn(nodes: [SemaEffectNode], node_by_key: SemaEffectNodeKeys, solved: [[String]], library_reach: SemaLibraryEffectReach, library: [SemaLibraryEffectName], node_index: Int, diagnostics: ^[Diagnostic]) {
-    rare: nodes[node_index].rare ?? return
-    loop obligation in rare.callback_bounds {
-        target: sema_effect_node_index(node_by_key, obligation.callee) ?? skip
-        resolved: sema_effect_resolve_callback_row(obligation.row, library) ?? skip
-        has_pass_through: if nodes[target].rare == .Val(tr) { tr.pass_through.len() > 0 || tr.param_dispatches.len() > 0 } else { false }
-        ^row: if nodes[target].has_declared_row || nodes[target].is_pure { nodes[target].declared.copy() } else { solved[target].copy() }
-        ^target_solved: solved[target].copy()
-        if has_pass_through {
-            if !nodes[target].has_declared_row && !nodes[target].is_pure {
-                sema_effect_set_union(^row, authority_grantable_roots())
-                ^_: sema_effect_set_add(^row, "Panic")
-                if !module_is_core(nodes[target].module_identity) { ^_: sema_effect_set_add(^row, "Unsafe") }
-            }
-            sema_effect_set_union(^target_solved, authority_grantable_roots())
-            ^_: sema_effect_set_add(^target_solved, "Panic")
-            if !module_is_core(nodes[target].module_identity) { ^_: sema_effect_set_add(^target_solved, "Unsafe") }
+priv sema_effect_check_one_callback_bound: fn(nodes: [SemaEffectNode], node_by_key: SemaEffectNodeKeys, solved: [[String]], library_reach: SemaLibraryEffectReach, library: [SemaLibraryEffectName], callee: String, obligation_row: SemaEffectCallbackRow, span: Span, diagnostics: ^[Diagnostic]) {
+    target: sema_effect_node_index(node_by_key, callee) ?? return
+    resolved: sema_effect_resolve_callback_row(obligation_row, library) ?? return
+    has_pass_through: if nodes[target].rare == .Val(tr) { tr.pass_through.len() > 0 || tr.param_dispatches.len() > 0 } else { false }
+    ^row: if nodes[target].has_declared_row || nodes[target].is_pure { nodes[target].declared.copy() } else { solved[target].copy() }
+    ^target_solved: solved[target].copy()
+    if has_pass_through {
+        if !nodes[target].has_declared_row && !nodes[target].is_pure {
+            sema_effect_set_union(^row, authority_grantable_roots())
+            ^_: sema_effect_set_add(^row, "Panic")
+            if !module_is_core(nodes[target].module_identity) { ^_: sema_effect_set_add(^row, "Unsafe") }
         }
-        over: sema_effect_uncovered(row, resolved.bound)
-        if over.len() > 0 {
-            if obligation.row.library_bound.len() > 0 {
-                ^names: [loop item in obligation.row.bound { "{item}" }]
-                loop item in obligation.row.library_bound { sema_effect_set_add(^names, item) }
-                diagnostics.push(sema_effect_callback_diagnostic(over, names, obligation.span))
-            } else {
-                diagnostics.push(sema_effect_callback_diagnostic(over, resolved.bound, obligation.span))
+        sema_effect_set_union(^target_solved, authority_grantable_roots())
+        ^_: sema_effect_set_add(^target_solved, "Panic")
+        if !module_is_core(nodes[target].module_identity) { ^_: sema_effect_set_add(^target_solved, "Unsafe") }
+    }
+    over: sema_effect_uncovered(row, resolved.bound)
+    if over.len() > 0 {
+        if obligation_row.library_bound.len() > 0 {
+            ^names: [loop item in obligation_row.bound { "{item}" }]
+            loop item in obligation_row.library_bound { sema_effect_set_add(^names, item) }
+            diagnostics.push(sema_effect_callback_diagnostic(over, names, span))
+        } else {
+            diagnostics.push(sema_effect_callback_diagnostic(over, resolved.bound, span))
+        }
+    }
+    ^denied: [String]{}
+    loop name in sema_effect_covered(target_solved, resolved.denied) {
+        if !sema_effect_is_covered_by(name, nodes[target].prohibited) {
+            sema_effect_set_add(^denied, name)
+        }
+    }
+    loop (idx, denied_token) in resolved.library_denied {
+        written_denied: obligation_row.library_denied[idx]
+        loop reached_token in library_reach.reached[target] {
+            if sema_effect_library_token_denies(denied_token, reached_token) {
+                sema_effect_set_add(^denied, written_denied)
+                break
             }
         }
-        ^denied: [String]{}
-        loop name in sema_effect_covered(target_solved, resolved.denied) {
-            if !sema_effect_is_covered_by(name, nodes[target].prohibited) {
-                sema_effect_set_add(^denied, name)
+    }
+    if denied.len() > 0 {
+        diagnostics.push(sema_effect_callback_denied_diagnostic(denied, obligation_row, span))
+    }
+}
+
+SemaEffectNominalRef: struct {
+    module_index: Int,
+    nominal_index: Int,
+}
+
+sema_effect_type_may_hold_fn: fn(type_table: Interner, type_delta: [InternerDelta], ty: TypeID) -> Bool {
+    if type_is_none(ty) { return false }
+    if types_view(type_table, type_delta, ty) == {
+        .Fn(_, _, _, _, _, _) | .Named(_) | .Apply(_, _) | .TraitObject(_) -> true
+        .List(inner) | .FixedList(inner, _) | .Option(inner) | .Shared(inner) | .Tagged(_, inner) | .Case(_, inner) -> sema_effect_type_may_hold_fn(type_table, type_delta, inner)
+        .Result(ok, err) -> sema_effect_type_may_hold_fn(type_table, type_delta, ok) || sema_effect_type_may_hold_fn(type_table, type_delta, err)
+        .Map(_, _, val) -> sema_effect_type_may_hold_fn(type_table, type_delta, val)
+        .Tuple(fields) -> {
+            loop f in fields {
+                if sema_effect_type_may_hold_fn(type_table, type_delta, f.ty) { return true }
+            }
+            false
+        }
+        .Union(members) -> {
+            loop m in members {
+                if sema_effect_type_may_hold_fn(type_table, type_delta, m) { return true }
+            }
+            false
+        }
+        .Int | .Float | .Bool | .String | .Char | .Never | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Quantity(_, _) | .Measure(_) -> false
+    }
+}
+
+sema_effect_find_nominal: fn(modules: [SemaGraphModuleResult], registration_modules: [SemaRegistrationModule], graph_module: Int, symbols: SymbolTable, qualified_name: String, leaf_name: String) -> SemaEffectNominalRef? {
+    if registration_modules.len() > 0 {
+        if qualified_name != "" {
+            type_key: "type:{qualified_name}"
+            loop m in 0..<registration_modules.len() {
+                loop ni in 0..<registration_modules[m].nominals.len() {
+                    nom: registration_modules[m].nominals[ni]
+                    if symbol_table_key(symbols, nom.symbol.id) == type_key || "{registration_modules[m].module_name}.{nom.symbol.name}" == qualified_name {
+                        return Val(SemaEffectNominalRef{module_index: m, nominal_index: ni})
+                    }
+                }
             }
         }
-        loop (idx, denied_token) in resolved.library_denied {
-            written_denied: obligation.row.library_denied[idx]
-            loop reached_token in library_reach.reached[target] {
-                if sema_effect_library_token_denies(denied_token, reached_token) {
-                    sema_effect_set_add(^denied, written_denied)
+        if graph_module >= 0 && graph_module < registration_modules.len() {
+            loop ni in 0..<registration_modules[graph_module].nominals.len() {
+                if registration_modules[graph_module].nominals[ni].symbol.name == leaf_name {
+                    return Val(SemaEffectNominalRef{module_index: graph_module, nominal_index: ni})
+                }
+            }
+        }
+        loop m in 0..<registration_modules.len() {
+            loop ni in 0..<registration_modules[m].nominals.len() {
+                if registration_modules[m].nominals[ni].symbol.name == leaf_name {
+                    return Val(SemaEffectNominalRef{module_index: m, nominal_index: ni})
+                }
+            }
+        }
+        return None
+    }
+    if qualified_name != "" {
+        type_key: "type:{qualified_name}"
+        loop m in 0..<modules.len() {
+            loop ni in 0..<modules[m].nominals.len() {
+                nom: modules[m].nominals[ni]
+                if symbol_table_key(symbols, nom.symbol.id) == type_key || "{modules[m].module_name}.{nom.symbol.name}" == qualified_name {
+                    return Val(SemaEffectNominalRef{module_index: m, nominal_index: ni})
+                }
+            }
+        }
+    }
+    if graph_module >= 0 && graph_module < modules.len() {
+        loop ni in 0..<modules[graph_module].nominals.len() {
+            if modules[graph_module].nominals[ni].symbol.name == leaf_name {
+                return Val(SemaEffectNominalRef{module_index: graph_module, nominal_index: ni})
+            }
+        }
+    }
+    loop m in 0..<modules.len() {
+        loop ni in 0..<modules[m].nominals.len() {
+            if modules[m].nominals[ni].symbol.name == leaf_name {
+                return Val(SemaEffectNominalRef{module_index: m, nominal_index: ni})
+            }
+        }
+    }
+    None
+}
+
+sema_effect_constant_span: fn(modules: [SemaGraphModuleResult], graph_module: Int, symbols: SymbolTable, constant: TConstantDef) -> Span {
+    if graph_module >= 0 && graph_module < modules.len() {
+        loop reg in modules[graph_module].constants {
+            if (constant.symbol_key != "" && symbol_table_key(symbols, reg.symbol.id) == constant.symbol_key) || reg.symbol.name == constant.name {
+                return reg.declaration.name_span
+            }
+        }
+    }
+    constant.span
+}
+
+sema_effect_constant_field_ty: fn(type_table: Interner, type_delta: [InternerDelta], nominal: SemaRegistrationNominal, field_ty: TypeID, expected_ty: TypeID) -> TypeID {
+    if nominal.generic_params.len() == 0 || type_is_none(expected_ty) || type_is_none(field_ty) { return field_ty }
+    if types_view(type_table, type_delta, expected_ty) == .Apply(_, type_args) {
+        if types_view(type_table, type_delta, field_ty) == .Named(param_name) {
+            loop pi in 0..<nominal.generic_params.len() {
+                if pi < type_args.len() && nominal.generic_params[pi].name == param_name {
+                    return type_args[pi]
+                }
+            }
+        }
+    }
+    field_ty
+}
+
+// Enforces closed function effect rows on every folded/evaluated module-level
+// constant (such as `[safe, boom]`, `["a": safe, "b": boom]`, branch-unified
+// function values, and rowed struct fields).
+sema_effect_check_module_constant_rows: fn(type_table: Interner, type_delta: [InternerDelta], modules: [SemaGraphModuleResult], registration_modules: [SemaRegistrationModule], inputs: [SemaEffectModuleInput], nodes: [SemaEffectNode], calls: SemaEffectCallIndex, solved: [[String]], library_reach: SemaLibraryEffectReach, diagnostics: ^[Diagnostic]) {
+    loop input_index in 0..<inputs.len() {
+        graph_module: inputs[input_index].module_index
+        if modules[graph_module].declarations.constants.len() == 0 { skip }
+        ^batch: [Diagnostic]{}
+        loop constant in modules[graph_module].declarations.constants {
+            ^expected_ty: constant.ty
+            if constant.shared_holder && !type_is_none(expected_ty) {
+                if types_view(type_table, type_delta, expected_ty) == .Shared(inner) {
+                    expected_ty = inner
+                }
+            }
+            if type_is_none(expected_ty) || !sema_effect_type_may_hold_fn(type_table, type_delta, expected_ty) { skip }
+            span: sema_effect_constant_span(modules, graph_module, calls.symbols, constant)
+            sema_effect_check_comptime_value_rows(type_table, type_delta, modules, registration_modules, graph_module, constant.value, expected_ty, span, nodes, calls, solved, library_reach, inputs[input_index].library_effects, ^batch, 0)
+        }
+        if batch.len() > 0 {
+            sema_effect_publish_diagnostics(^diagnostics, inputs[input_index].source_segments, batch)
+        }
+    }
+}
+
+priv sema_effect_check_comptime_value_rows: fn(type_table: Interner, type_delta: [InternerDelta], modules: [SemaGraphModuleResult], registration_modules: [SemaRegistrationModule], graph_module: Int, value: TComptimeValue, expected_ty: TypeID, span: Span, nodes: [SemaEffectNode], calls: SemaEffectCallIndex, solved: [[String]], library_reach: SemaLibraryEffectReach, library: [SemaLibraryEffectName], diagnostics: ^[Diagnostic], depth: Int) {
+    if depth >= 32 || type_is_none(expected_ty) { return }
+    eff_ty: if types_view(type_table, type_delta, expected_ty) == .Tagged(_, inner) { inner } else { expected_ty }
+    if value == {
+        .Function(fn_key) -> {
+            if sema_effect_callback_row(type_table, type_delta, eff_ty) == .Val(row) {
+                sema_effect_check_one_callback_bound(nodes, calls.node_by_key, solved, library_reach, library, fn_key, row, span, ^diagnostics)
+            }
+        }
+        .List(values) -> {
+            elem_ty: if types_view(type_table, type_delta, eff_ty) == {
+                .List(inner) -> inner
+                .FixedList(inner, _) -> inner
+                .Int | .Float | .Bool | .String | .Char | .Map(_, _, _) | .Shared(_) | .Option(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .Named(_) | .Apply(_, _) | .TraitObject(_) | .Tuple(_) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) | .Never -> type_none()
+            }
+            if !type_is_none(elem_ty) && sema_effect_type_may_hold_fn(type_table, type_delta, elem_ty) {
+                loop item in values {
+                    sema_effect_check_comptime_value_rows(type_table, type_delta, modules, registration_modules, graph_module, item, elem_ty, span, nodes, calls, solved, library_reach, library, ^diagnostics, depth + 1)
+                }
+            }
+        }
+        .Map(entries) -> {
+            if types_view(type_table, type_delta, eff_ty) == .Map(_, _, val_ty) && sema_effect_type_may_hold_fn(type_table, type_delta, val_ty) {
+                loop entry in entries {
+                    sema_effect_check_comptime_value_rows(type_table, type_delta, modules, registration_modules, graph_module, entry.value, val_ty, span, nodes, calls, solved, library_reach, library, ^diagnostics, depth + 1)
+                }
+            }
+        }
+        .Present(inner) -> {
+            inner_ty: if types_view(type_table, type_delta, eff_ty) == {
+                .Option(v) -> v
+                .Result(v, _) -> v
+                .Int | .Float | .Bool | .String | .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Fn(_, _, _, _, _, _) | .Named(_) | .Apply(_, _) | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) | .Never -> type_none()
+            }
+            if !type_is_none(inner_ty) {
+                sema_effect_check_comptime_value_rows(type_table, type_delta, modules, registration_modules, graph_module, inner, inner_ty, span, nodes, calls, solved, library_reach, library, ^diagnostics, depth + 1)
+            }
+        }
+        .Failed(report) -> {
+            if report == .Told(inner) && types_view(type_table, type_delta, eff_ty) == .Result(_, err_ty) {
+                sema_effect_check_comptime_value_rows(type_table, type_delta, modules, registration_modules, graph_module, inner, err_ty, span, nodes, calls, solved, library_reach, library, ^diagnostics, depth + 1)
+            }
+        }
+        .Struct(ct_type_name, fields) -> {
+            if types_view(type_table, type_delta, eff_ty) == .Tuple(tuple_fields) {
+                loop i in 0..<fields.len() {
+                    if i < tuple_fields.len() {
+                        sema_effect_check_comptime_value_rows(type_table, type_delta, modules, registration_modules, graph_module, fields[i].value, tuple_fields[i].ty, span, nodes, calls, solved, library_reach, library, ^diagnostics, depth + 1)
+                    }
+                }
+                return
+            }
+            qualified_name: if types_view(type_table, type_delta, eff_ty) == {
+                .Named(name) -> "{name}"
+                .Apply(name, _) -> "{name}"
+                .Int | .Float | .Bool | .String | .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Option(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .Never | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> ""
+            }
+            leaf_name: if ct_type_name != "" { symbol_key_leaf(ct_type_name) } else { symbol_key_leaf(qualified_name) }
+            if sema_effect_find_nominal(modules, registration_modules, graph_module, calls.symbols, qualified_name, leaf_name) == .Val(nom_ref) {
+                nominal: if registration_modules.len() > 0 { registration_modules[nom_ref.module_index].nominals[nom_ref.nominal_index].copy() } else { modules[nom_ref.module_index].nominals[nom_ref.nominal_index].copy() }
+                loop field in fields {
+                    loop nom_field in nominal.fields {
+                        if nom_field.symbol.name != field.name { skip }
+                        field_ty: sema_effect_constant_field_ty(type_table, type_delta, nominal, nom_field.ty, eff_ty)
+                        sema_effect_check_comptime_value_rows(type_table, type_delta, modules, registration_modules, graph_module, field.value, field_ty, span, nodes, calls, solved, library_reach, library, ^diagnostics, depth + 1)
+                        break
+                    }
+                }
+            }
+        }
+        .Enum(ct_type_name, variant, args) -> {
+            qualified_name: if types_view(type_table, type_delta, eff_ty) == {
+                .Named(name) -> "{name}"
+                .Apply(name, _) -> "{name}"
+                .Int | .Float | .Bool | .String | .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Option(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .Never | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> ""
+            }
+            leaf_name: if ct_type_name != "" { symbol_key_leaf(ct_type_name) } else { symbol_key_leaf(qualified_name) }
+            if sema_effect_find_nominal(modules, registration_modules, graph_module, calls.symbols, qualified_name, leaf_name) == .Val(nom_ref) {
+                nominal: if registration_modules.len() > 0 { registration_modules[nom_ref.module_index].nominals[nom_ref.nominal_index].copy() } else { modules[nom_ref.module_index].nominals[nom_ref.nominal_index].copy() }
+                loop v in nominal.variants {
+                    if v.symbol.name != variant { skip }
+                    payload_ty: sema_effect_constant_field_ty(type_table, type_delta, nominal, v.payload_type, eff_ty)
+                    if {
+                        !type_is_none(payload_ty) && types_view(type_table, type_delta, payload_ty) == .Tuple(tfields) && tfields.len() == args.len() -> {
+                            loop i in 0..<args.len() {
+                                sema_effect_check_comptime_value_rows(type_table, type_delta, modules, registration_modules, graph_module, args[i].value, tfields[i].ty, span, nodes, calls, solved, library_reach, library, ^diagnostics, depth + 1)
+                            }
+                        }
+                        args.len() == 1 && !type_is_none(payload_ty) -> {
+                            sema_effect_check_comptime_value_rows(type_table, type_delta, modules, registration_modules, graph_module, args[0].value, payload_ty, span, nodes, calls, solved, library_reach, library, ^diagnostics, depth + 1)
+                        }
+                    }
                     break
                 }
             }
         }
-        if denied.len() > 0 {
-            diagnostics.push(sema_effect_callback_denied_diagnostic(denied, obligation.row, obligation.span))
-        }
+        .Int(_) | .Float(_, _) | .Bool(_) | .Char(_) | .String(_) | .BigInt(_) | .Bytes(_) | .Unit -> {}
+    }
+}
+
+sema_effect_check_callback_bounds: fn(nodes: [SemaEffectNode], node_by_key: SemaEffectNodeKeys, solved: [[String]], library_reach: SemaLibraryEffectReach, library: [SemaLibraryEffectName], node_index: Int, diagnostics: ^[Diagnostic]) {
+    rare: nodes[node_index].rare ?? return
+    loop obligation in rare.callback_bounds {
+        sema_effect_check_one_callback_bound(nodes, node_by_key, solved, library_reach, library, obligation.callee, obligation.row, obligation.span, ^diagnostics)
     }
     loop obligation in rare.lambda_bounds {
         resolved: sema_effect_resolve_callback_row(obligation.row, library) ?? skip
@@ -10377,7 +10618,7 @@ sema_effect_region_add_scoped: fn(inferred: ^[String], scoped_calls: [SemaEffect
 // selected machine when it has no heap ("" when it has one), and `entries`
 // are the keys of the functions the program starts at, from which nothing
 // may allocate (sema_effect_check_heap_free).
-sema_effects_check_modules: fn(type_delta: ^[InternerDelta], modules: ^[SemaGraphModuleResult], inputs: [SemaEffectModuleInput], prepared: ^^SemaEffectPrepared, package_denials: [String], denial_modules: [Bool], file_caps: [[SemaEffectModuleCap]], trait_caps: [U32:SemaEffectTypeCap], decls: DeclTable, symbols: ^^SymbolTable, type_table: Interner, table: ModuleTable, prep_functions: NameTable, threads: CompilerThreads, closed: Bool, organization_denials: [String]{[String]{}}, organization_source: String{""}, seal: Bool{false}, package_policies: [SemaRegistrationPackagePolicy]{[SemaRegistrationPackagePolicy]{}}, expert_modules: [Int]{[Int]{}}, main_package: String{""}, co_root_packages: [String]{[String]{}}, heap_free: String{""}, entries: [String]{[String]{}}, trace_sink: CompilerTraceSink?{None}, polymorph_depth: Int{64}, type_caps: ^^[U32:SemaEffectTypeCap]{[U32:SemaEffectTypeCap]{}}) -> SemaEffectGraphResult Err! {
+sema_effects_check_modules: fn(type_delta: ^[InternerDelta], modules: ^[SemaGraphModuleResult], inputs: [SemaEffectModuleInput], prepared: ^^SemaEffectPrepared, package_denials: [String], denial_modules: [Bool], file_caps: [[SemaEffectModuleCap]], trait_caps: [U32:SemaEffectTypeCap], decls: DeclTable, symbols: ^^SymbolTable, type_table: Interner, table: ModuleTable, prep_functions: NameTable, threads: CompilerThreads, closed: Bool, organization_denials: [String]{[String]{}}, organization_source: String{""}, seal: Bool{false}, package_policies: [SemaRegistrationPackagePolicy]{[SemaRegistrationPackagePolicy]{}}, expert_modules: [Int]{[Int]{}}, main_package: String{""}, co_root_packages: [String]{[String]{}}, heap_free: String{""}, entries: [String]{[String]{}}, trace_sink: CompilerTraceSink?{None}, polymorph_depth: Int{64}, type_caps: ^^[U32:SemaEffectTypeCap]{[U32:SemaEffectTypeCap]{}}, registration_modules: [SemaRegistrationModule]{[SemaRegistrationModule]{}}) -> SemaEffectGraphResult Err! {
     sema_effect_trace_step(trace_sink, "", "sema.effects.tables")
     owned_prepared: prepared.move()
     ^diagnostics: owned_prepared.diagnostics.move()
@@ -10526,7 +10767,9 @@ sema_effects_check_modules: fn(type_delta: ^[InternerDelta], modules: ^[SemaGrap
         sema_effect_check_callback_bounds(nodes, calls.node_by_key, solved, library_reach, inputs[nodes[node_index].module_index].library_effects, node_index, ^callback_diagnostics)
         sema_effect_publish_diagnostics(^diagnostics, inputs[nodes[node_index].module_index].source_segments, callback_diagnostics)
     }
+    sema_effect_check_module_constant_rows(type_table, type_delta, modules, registration_modules, inputs, nodes, calls, solved, library_reach, ^diagnostics)
     sema_effect_check_pass_restrictions(nodes, inputs, calls.node_by_key, solved, ^diagnostics)
+    sema_effect_check_constant_struct_cap_stores(type_table, type_delta, modules, registration_modules, inputs, nodes, calls, solved, ^diagnostics)
     ^any_storage_globals: false
     ^any_comptime_inputs: false
     ^any_bound_foreign: false

@@ -113,7 +113,7 @@ JetCLILSPChecker: struct {
             ^core_bound: false
             ^snapshotted: JetCLISnapshotted?{None}
             prep: #Task(.Group) {
-                mismatch_task: #Task jet_cli_lsp_mismatch(entry)
+                mismatch_task: #Task jet_cli_lsp_mismatch_for(entry, toolchain)
                 core_task: #Task jet_cli_lsp_core_binding(toolchain)
                 snapshotted = Val(jet_cli_prepare_snapshot(entry, entry, given, false, alone, ignore_outside_overlays: true))
                 mismatch = compiler_threads_joined(mismatch_task)
@@ -123,9 +123,9 @@ JetCLILSPChecker: struct {
                 return LSPChecked{diagnostics: [Diagnostic]{found}, modules: [JetDriverDocModule]{}, index: None, symbols: [SemSymbol]{}, toolchain_mismatch: true}
             }
             held: snapshotted ?? return LSPChecked{diagnostics: [Diagnostic]{}, modules: [JetDriverDocModule]{}, index: None, symbols: [SemSymbol]{}, diagnostics_only: true}
-            prepared: if held == {
+            prepared: if held.move() == {
                 .Refused(output) -> JetCLIPrepared.Refused{output: output}
-                .Held(snapshot) -> if core_bound { jet_cli_lsp_prepare_builtin_request(snapshot) } else { jet_cli_prepare_request(snapshot, false, None, JetDriverCompileMode.Check) }
+                .Held(snapshot) -> if core_bound { jet_cli_lsp_prepare_builtin_request(^^snapshot) } else { jet_cli_prepare_request(snapshot, false, None, JetDriverCompileMode.Check) }
             }
             if prepared == {
                 .Refused(output) -> {
@@ -303,7 +303,11 @@ jet_cli_lsp_reports: fn(entry: String, given: [JetDriverSourceDocument], slot: I
 // (CORE_DECLARATIONS_BUILT_DIGESTS), or a project that pins another
 // toolchain (trust_pin_other). It lands at the start of the document.
 jet_cli_lsp_mismatch: fn(entry: String) -[FS, Env]> Diagnostic? {
-    if jet_cli_named_toolchain(entry) == .Val(tree) {
+    jet_cli_lsp_mismatch_for(entry, jet_cli_named_toolchain(entry))
+}
+
+priv jet_cli_lsp_mismatch_for: fn(entry: String, toolchain: String?) -[FS, Env]> Diagnostic? {
+    if toolchain == .Val(tree) {
         changed: jet_cli_lsp_tree_changed(tree) ?? return None
         server: jet_cli_compiler_identity() ?? "jet {JET_VERSION}"
         built: jet_cli_identity_file(jet_cli_authority_path(tree, JET_CLI_TREE_IDENTITY))
@@ -431,7 +435,7 @@ priv jet_cli_lsp_core_assets_match: fn(toolchain: String) -[FS.Read]> Bool {
 // Builds a Check request over `snapshot` using the built-in Core rows already
 // verified to match the toolchain tree byte-for-byte, avoiding re-statting and
 // re-reading Core sources from disk.
-jet_cli_lsp_prepare_builtin_request: fn(snapshot: JetDriverAuthorizedSourceSnapshot) -> JetCLIPrepared {
+jet_cli_lsp_prepare_builtin_request: fn(snapshot: ^^JetDriverAuthorizedSourceSnapshot) -> JetCLIPrepared {
     if jet_cli_compiler_identity() == None {
         missing: jet_cli_identity_missing()
         return jet_cli_prepare_refused(missing.what, missing.fix, false)
@@ -448,7 +452,7 @@ jet_cli_lsp_prepare_builtin_request: fn(snapshot: JetDriverAuthorizedSourceSnaps
     request.organization_policy = organization.declarations.move()
     request.organization_deny = organization.deny.move()
     request.organization_source = organization.source.move()
-    JetCLIPrepared.Prepared{request: request.move(), snapshot: snapshot.copy()}
+    JetCLIPrepared.Prepared{request: request.move(), snapshot: snapshot.move()}
 }
 
 // E2239 with the registry row's prose, filled for this workspace.

@@ -1299,7 +1299,7 @@ jet_cli_repl_parse_outcome: fn(session: JetCLIReplSession, stdout: String, stder
     mark: jet_cli_repl_mark(session)
     turned: jet_cli_repl_after(stdout, "{mark}turn\n") ?? {
         if signal == .Val(number) {
-            if number == 2 || number == 9 || number == 15 { return JetCLIReplOutcome.Interrupted }
+            if number == 2 || number == 15 { return JetCLIReplOutcome.Interrupted }
         }
         return JetCLIReplOutcome.Stopped{stdout: "", report: "{stdout}{stderr}", ran: 0, fatal: true}
     }
@@ -1333,7 +1333,7 @@ jet_cli_repl_parse_outcome: fn(session: JetCLIReplSession, stdout: String, stder
     turn_err: jet_cli_repl_after(stderr, "{mark}turn\n") ?? stderr.copy()
     if code != 0 || signal != None {
         if signal == .Val(number) {
-            if number == 2 || number == 9 || number == 15 { return JetCLIReplOutcome.Interrupted }
+            if number == 2 || number == 15 { return JetCLIReplOutcome.Interrupted }
         }
         fatal: jet_cli_repl_fatal(turn_err, code, signal)
         return JetCLIReplOutcome.Stopped{stdout: user_out, report: turn_err, ran: ran, fatal: fatal}
@@ -1750,13 +1750,17 @@ jet_cli_repl_stmts: fn(session: ^JetCLIReplSession, ast_names: NameTable, tables
                 .Stopped(stdout, report, ran, fatal) -> {
                     // A fatal stop restarts the session, which never replays
                     // and names the bindings it lost; any other keeps what
-                    // the statements before the stop did.
+                    // the statements before the stop did and refreshes live
+                    // mutable bindings' displayed values.
                     ^notice: ""
                     if fatal {
                         notice = jet_cli_repl_recover_lost_bindings(^session)
                     } else {
                         kept: jet_cli_repl_kept(session, ast_names, tables, body, check_source, starts, ran)
-                        if kept != "" { session.statements.push(kept) }
+                        if kept != "" {
+                            session.statements.push(kept)
+                            jet_cli_repl_refresh_shown(^session)
+                        }
                     }
                     full: if notice == "" || report == "" || report.ends_with("\n") { "{report}{notice}" } else { "{report}\n{notice}" }
                     JetCLIReplTurnResult.Failed{stdout: stdout, stderr: "", diagnostics: [Diagnostic]{}, report: full}
@@ -1828,20 +1832,56 @@ jet_cli_repl_marked: fn(session: JetCLIReplSession, statements: String, starts: 
 
 // What the session keeps of a turn a run-time stop that isn't fatal ended
 // after `ran` of its statements finished: the leading finished statements
-// that bind no name and move no session binding, as written in `source`.
-// The rest is discarded, so no binding of the failed turn is published and
-// none of its moves stands; what the kept ones did to earlier bindings
-// stays, and later turns replay them.
+// that move no session binding, as written in `source`. When any kept
+// statement binds a local name (`.Val`), the kept slice is wrapped in a block
+// `{ ... }` so mutations performed through local bindings survive while no
+// local binding of the failed turn leaks into later turns.
 jet_cli_repl_kept: fn(session: JetCLIReplSession, ast_names: NameTable, tables: ASTTables, body: [StmtNode], source: String, starts: [Int], ran: Int) -> String {
     if body.len() != starts.len() { return "" }
     ^count: 0
+    ^saw_val: false
     loop index in 0..<ran {
-        if index >= body.len() - 1 || ast_stmt_kind(tables, body[index]) == .Val { break }
+        if index >= body.len() - 1 { break }
         if jet_cli_repl_moves(session, ast_names, tables, [StmtNode]{body[index]}).len() > 0 { break }
+        if ast_stmt_kind(tables, body[index]) == .Val { saw_val = true }
         count += 1
     }
     if count == 0 { return "" }
-    jet_cli_repl_bytes(source, 0, starts[count]).trim_end()
+    kept: jet_cli_repl_bytes(source, 0, starts[count]).trim_end().copy()
+    if saw_val { "if true {{\n{kept}\n}}" } else { kept }
+}
+
+// Replays the session's statements after a recoverable run-time stop kept
+// leading mutations, refreshing each live mutable binding's `shown` text so
+// `?name` reflects the mutated value rather than the pre-stop snapshot.
+priv jet_cli_repl_refresh_shown: fn(session: ^JetCLIReplSession) {
+    ^mutable_bindings: [JetCLIReplReport]{}
+    ^held_names: [String]{}
+    loop binding in session.bindings {
+        if !binding.mutable { skip }
+        held_names.push(binding.name.copy())
+        if binding.shown == JET_CLI_REPL_UNSHOWN { skip }
+        mutable_bindings.push(JetCLIReplReport{name: binding.name.copy(), ty: binding.ty.copy(), mutable: true})
+    }
+    if mutable_bindings.len() == 0 { return }
+    saved_effects: session.last_turn_effects
+    program: jet_cli_repl_source(session, "", "", true, true, "", mutable_bindings, held_names)
+    built: jet_cli_repl_build(^session, program, program.statements_at, false) !! {
+        session.last_turn_effects = saved_effects
+        return
+    }
+    session.last_turn_effects = saved_effects
+    if built == .Checked(binary, _) {
+        outcome: jet_cli_repl_run_child(^session, binary)
+        if outcome == .Done(_, _, values) {
+            loop value in values {
+                if value.index < 0 || value.index >= mutable_bindings.len() { skip }
+                if jet_cli_repl_binding_index(session.bindings, mutable_bindings[value.index].name) == .Val(idx) {
+                    session.bindings[idx].shown = value.shown.copy()
+                }
+            }
+        }
+    }
 }
 
 // The name the echo of `body` reads when its value is a bare name the

@@ -271,12 +271,27 @@ sema_stmt_leading_guard_variant: fn(ast_names: NameTable, tables: ASTTables, own
 // The distinct literals a guard run compares its subject with, or 0 when a
 // literal repeats: two guards that both take one literal may both run, which
 // no table states.
-sema_stmt_categorical_guard_distinct_count: fn(ast_names: NameTable, tables: ASTTables, own: ASTTables, statements: [StmtNode], start: Int, end: Int) -> Int {
+sema_stmt_categorical_guard_distinct_count: fn(ast_names: NameTable, tables: ASTTables, own: ASTTables, statements: [StmtNode], start: Int, end: Int, tail_guard: ExprNode?) -> Int {
     ^keys: [String]{}
     loop index in start..<end {
-        if ast_over_stmt_kind(tables, own, statements[index]) == .Switch && ast_over_stmt_switch(tables, own, statements[index]).arms.len() == 1 {
-            sema_stmt_collect_category_keys(ast_names, tables, own, ast_over_stmt_switch(tables, own, statements[index]).arms[0].cond, ^keys)
+        if ast_over_stmt_kind(tables, own, statements[index]) == {
+            .Switch -> {
+                switch_view: ast_over_stmt_switch(tables, own, statements[index])
+                if switch_view.arms.len() == 1 {
+                    sema_stmt_collect_category_keys(ast_names, tables, own, switch_view.arms[0].cond, ^keys)
+                }
+            }
+            .Expr -> {
+                expr: ast_over_stmt_expr(tables, own, statements[index]).expr
+                if ast_over_expr_kind(tables, own, expr) == .If {
+                    sema_stmt_collect_category_keys(ast_names, tables, own, ast_over_expr_if(tables, own, expr).cond, ^keys)
+                }
+            }
+            .Val | .Assign | .Return | .While | .For | .Break | .BreakValue | .Continue | .BreakLabel | .BreakLabelValue | .ContinueLabel | .Loop | .CountedLoop | .Unsafe | .Impure | .Reactive | .Shield | .Defer | .Switched | .Region | .Policy | .TaskGroup | .Layout | .AuthorityScope | .ComptimeIf | .ComptimeSwitch | .ComptimeBlock | .ContextBlock | .Live | .AssumeDet | .Transact | .Emit | .ScopeMember | .DeferClose -> {}
         }
+    }
+    if tail_guard == .Val(tail_expr) && ast_over_expr_kind(tables, own, tail_expr) == .If {
+        sema_stmt_collect_category_keys(ast_names, tables, own, ast_over_expr_if(tables, own, tail_expr).cond, ^keys)
     }
     if sema_stmt_keys_repeat(keys) { return 0 }
     keys.len()
@@ -336,28 +351,44 @@ sema_stmt_collect_category_keys: fn(ast_names: NameTable, tables: ASTTables, own
 // L0514: two or more adjacent guards that each compare one stable local with
 // literals (`if key == "rev" || key == "r" { … }`) are one categorical
 // dispatch; an ordered subject table states it once. Earlier guards in the run
-// have no `else`; a trailing `else` on the final guard ends the run and
-// becomes the table's `else` arm. A guard body that assigns the subject makes
-// the guards order-dependent, so it keeps the run as written. One subjectless
-// arm table that does the same is checked with the table
+// have no `else`; a trailing `else` on the final guard (including a value-tail
+// `if … else …`) ends the run and becomes the table's `else` arm only when
+// every preceding guard unconditionally exits so none can fall through into
+// that `else`. A guard body that assigns the subject makes the guards
+// order-dependent, so it keeps the run as written. One subjectless arm table
+// that does the same is checked with the table
 // (sema_stmt_lint_same_subject_table / sema_expr_lint_same_subject_table).
-sema_stmt_lint_same_subject_dispatch: fn(tables: ASTTables, statements: [StmtNode], program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) {
-    names: program.registration_graph.interner.names
+sema_stmt_lint_same_subject_dispatch: fn(type_delta: ^[InternerDelta], tables: ASTTables, statements: [StmtNode], trailing: ExprNode?, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) {
+    graph: program.registration_graph
+    names: graph.interner.names
     ^index: 0
     loop index < statements.len() {
         ^run_end: index + 1
-        if sema_stmt_categorical_guard_subject(names, tables, check.tables_own, statements[index], false) == .Val(subject) {
+        if sema_stmt_categorical_guard_subject(names, tables, check.tables_own, statements[index], false, program, environment) == .Val(subject) {
+            ^has_trailing_else: false
             loop run_end < statements.len() {
-                if sema_stmt_categorical_guard_subject(names, tables, check.tables_own, statements[run_end], true) != (Val(subject)) {
+                if sema_stmt_categorical_guard_subject(names, tables, check.tables_own, statements[run_end], true, program, environment) != (Val(subject)) {
                     break
                 }
                 has_else: sema_stmt_categorical_guard_has_else(tables, check.tables_own, statements[run_end])
                 run_end += 1
-                if has_else { break }
+                if has_else {
+                    has_trailing_else = true
+                    break
+                }
             }
-            if run_end - index >= 2 && sema_stmt_categorical_guard_distinct_count(names, tables, check.tables_own, statements, index, run_end) >= 2 && sema_stmt_guard_run_keeps_subject(names, tables, check.tables_own, statements, index, run_end, subject) && !sema_stmt_guard_run_writes_subject(tables, statements, index, run_end, subject, program, environment, check) {
+            ^tail_guard: ExprNode?{None}
+            if !has_trailing_else && run_end == statements.len() {
+                if trailing == .Val(tail_expr) && sema_stmt_categorical_if_expr_subject(names, tables, check.tables_own, tail_expr, program, environment) == (Val(subject)) {
+                    tail_guard = Val(tail_expr)
+                    has_trailing_else = true
+                }
+            }
+            guard_count: (run_end - index) + (if tail_guard != None { 1 } else { 0 })
+            prefix_end: if has_trailing_else && tail_guard == None { run_end - 1 } else { run_end }
+            if guard_count >= 2 && (!has_trailing_else || sema_stmt_guard_run_prefix_diverges(graph.interner, ^type_delta, names, tables, check.tables_own, statements, index, prefix_end)) && sema_stmt_categorical_guard_distinct_count(names, tables, check.tables_own, statements, index, run_end, tail_guard) >= 2 && sema_stmt_guard_run_keeps_subject(names, tables, check.tables_own, statements, index, run_end, tail_guard, subject) && !sema_stmt_guard_run_writes_subject(tables, statements, index, run_end, tail_guard, subject, program, environment, check) {
                 ^diagnostic: sema_lint("L0514", sema_compiler_index_stmt_span(tables, check.tables_own, statements[index]), "Adjacent categorical guards over `{subject}` can be one ordered subject table", "Exclusive guards repeat one stable subject; an ordered table keeps the categories together", "Rewrite as `if {subject} == {{ … }}` and group aliases with `|`; see `Examples/Apps/Programs/Dispatch.jet`")
-                if sema_stmt_same_subject_table_edit(tables, statements, index, run_end, subject, program, environment, check) == .Val(edit) {
+                if sema_stmt_same_subject_table_edit(tables, statements, index, run_end, tail_guard, subject, program, environment, check) == .Val(edit) {
                     diagnostic = diagnostic_with_edit_grade(diagnostic, edit, DiagnosticFixApplicability.Suggested, DiagnosticFixSafety.NeedsReview)
                 }
                 check.diagnostics.push(diagnostic)
@@ -858,7 +889,7 @@ sema_stmt_identifier_byte: fn(byte: U8) -> Bool {
 // or an empty `else` (a String or Int subject is open). Comments between the
 // guards stay: one on a guard's closing line ends its arm, and one on its own
 // line sits between the arms.
-sema_stmt_same_subject_table_edit: fn(tables: ASTTables, statements: [StmtNode], start: Int, end: Int, subject: String, program: SemaProgramTables, environment: SemaScopeEnvironment, check: SemaBodyCheck) -> TextEdit? {
+sema_stmt_same_subject_table_edit: fn(tables: ASTTables, statements: [StmtNode], start: Int, end: Int, tail_guard: ExprNode?, subject: String, program: SemaProgramTables, environment: SemaScopeEnvironment, check: SemaBodyCheck) -> TextEdit? {
     graph: program.registration_graph
     caller: sema_scope_caller_index(environment, graph) ?? return None
     raw: graph.modules[caller].source_bytes
@@ -868,6 +899,7 @@ sema_stmt_same_subject_table_edit: fn(tables: ASTTables, statements: [StmtNode],
     loop line_start > 0 && raw[line_start - 1] != (U8{10}) { line_start -= 1 }
     ^indent: ""
     loop _ in line_start..<first.start { indent = "{indent} " }
+    value_tail: tail_guard != None || (end > start && ast_over_stmt_kind(tables, check.tables_own, statements[end - 1]) == .Expr)
     ^text: "if {subject} == {{\n"
     ^else_arm: "{{}}"
     ^table_end: first.start
@@ -876,36 +908,79 @@ sema_stmt_same_subject_table_edit: fn(tables: ASTTables, statements: [StmtNode],
             .Switch -> {
                 if index > start {
                     stmt_start: sema_compiler_index_stmt_span(tables, check.tables_own, statements[index]).start
-                    if stmt_start < table_end || stmt_start > raw.len() { return None }
-                    gap: String.from_bytes(raw[table_end..<stmt_start]) !! return None
-                    ^first_piece: true
-                    loop line in gap.split("\n") {
-                        piece: line.trim()
-                        if piece.len() > 0 {
-                            text = if first_piece { "{text.trim_end()} {piece}\n" } else { "{text}{indent}    {piece}\n" }
-                        }
-                        first_piece = false
-                    }
+                    if !sema_stmt_guard_run_append_gap(raw, table_end, stmt_start, indent, ^text) { return None }
                 }
                 switch_view: ast_over_stmt_switch(tables, check.tables_own, statements[index])
                 arms: switch_view.arms
                 ^heads: [String]{}
                 if !sema_stmt_category_heads(tables, check.tables_own, arms[0].cond, raw, ^heads) { return None }
                 body: sema_stmt_guard_body_text(raw, ast_over_expr_span(tables, check.tables_own, arms[0].cond).end, indent) ?? return None
-                text = "{text}{indent}    {heads.join(" | ")} -> {body.text}\n"
+                arm_body: sema_stmt_guard_arm_body(body.text, value_tail)
+                text = "{text}{indent}    {heads.join(" | ")} -> {arm_body}\n"
                 table_end = body.end
                 if switch_view.else_body != None {
-                    if index + 1 != end { return None }
+                    if index + 1 != end || tail_guard != None { return None }
                     else_body_text: sema_stmt_guard_else_body_text(raw, body.end, indent) ?? return None
                     else_arm = else_body_text.text.copy()
                     table_end = else_body_text.end
                 }
             }
-            .Expr | .Val | .Assign | .Return | .While | .For | .Break | .BreakValue | .Continue | .BreakLabel | .BreakLabelValue | .ContinueLabel | .Loop | .CountedLoop | .Unsafe | .Impure | .Reactive | .Shield | .Defer | .Switched | .Region | .Policy | .TaskGroup | .Layout | .AuthorityScope | .ComptimeIf | .ComptimeSwitch | .ComptimeBlock | .ContextBlock | .Live | .AssumeDet | .Transact | .Emit | .ScopeMember | .DeferClose -> return None
+            .Expr -> {
+                if index + 1 != end || tail_guard != None { return None }
+                if index > start {
+                    stmt_start: sema_compiler_index_stmt_span(tables, check.tables_own, statements[index]).start
+                    if !sema_stmt_guard_run_append_gap(raw, table_end, stmt_start, indent, ^text) { return None }
+                }
+                expr: ast_over_stmt_expr(tables, check.tables_own, statements[index]).expr
+                if !sema_stmt_guard_if_expr_arm_edit(tables, check.tables_own, expr, raw, indent, ^text, ^else_arm, ^table_end) { return None }
+            }
+            .Val | .Assign | .Return | .While | .For | .Break | .BreakValue | .Continue | .BreakLabel | .BreakLabelValue | .ContinueLabel | .Loop | .CountedLoop | .Unsafe | .Impure | .Reactive | .Shield | .Defer | .Switched | .Region | .Policy | .TaskGroup | .Layout | .AuthorityScope | .ComptimeIf | .ComptimeSwitch | .ComptimeBlock | .ContextBlock | .Live | .AssumeDet | .Transact | .Emit | .ScopeMember | .DeferClose -> return None
         }
+    }
+    if tail_guard == .Val(tail_expr) {
+        tail_start: ast_over_expr_span(tables, check.tables_own, tail_expr).start
+        if !sema_stmt_guard_run_append_gap(raw, table_end, tail_start, indent, ^text) { return None }
+        if !sema_stmt_guard_if_expr_arm_edit(tables, check.tables_own, tail_expr, raw, indent, ^text, ^else_arm, ^table_end) { return None }
     }
     text = "{text}{indent}    else -> {else_arm}\n{indent}}}"
     Val(TextEdit{span: Span{start: first.start, end: table_end}, new_text: text})
+}
+
+sema_stmt_guard_run_append_gap: fn(raw: [U8], table_end: Int, next_start: Int, indent: String, text: ^String) -> Bool {
+    if next_start < table_end || next_start > raw.len() { return false }
+    gap: String.from_bytes(raw[table_end..<next_start]) !! return false
+    ^first_piece: true
+    loop line in gap.split("\n") {
+        piece: line.trim()
+        if piece.len() > 0 {
+            text = if first_piece { "{text.trim_end()} {piece}\n" } else { "{text}{indent}    {piece}\n" }
+        }
+        first_piece = false
+    }
+    true
+}
+
+// In a value-tail subject table, statement arms (such as `return 1`) stay
+// braced so the parser reads the whole table as a value expression.
+sema_stmt_guard_arm_body: fn(text: String, keep_braces: Bool) -> String {
+    if !keep_braces { return text.copy() }
+    bytes: text.bytes()
+    if bytes.len() >= 2 && bytes[0] == (U8{123}) && bytes[bytes.len() - 1] == (U8{125}) { return text.copy() }
+    "{{ {text} }}"
+}
+
+sema_stmt_guard_if_expr_arm_edit: fn(tables: ASTTables, own: ASTTables, if_expr: ExprNode, raw: [U8], indent: String, text: ^String, else_arm: ^String, table_end: ^Int) -> Bool {
+    if ast_over_expr_kind(tables, own, if_expr) != .If { return false }
+    if_view: ast_over_expr_if(tables, own, if_expr)
+    ^heads: [String]{}
+    if !sema_stmt_category_heads(tables, own, if_view.cond, raw, ^heads) { return false }
+    body: sema_stmt_guard_body_text(raw, ast_over_expr_span(tables, own, if_view.cond).end, indent) ?? return false
+    then_arm: sema_stmt_guard_arm_body(body.text, if_view.then_body.len() > 0)
+    text = "{text}{indent}    {heads.join(" | ")} -> {then_arm}\n"
+    else_body_text: sema_stmt_guard_else_body_text(raw, body.end, indent) ?? return false
+    else_arm = sema_stmt_guard_arm_body(else_body_text.text, if_view.else_body.len() > 0)
+    table_end = else_body_text.end
+    true
 }
 
 // The braced `else { … }` body following a guard's closing `}` at `from`,
@@ -935,7 +1010,7 @@ sema_stmt_guard_else_body_text: fn(raw: [U8], from: Int, indent: String) -> {tex
 
 // Whether a guard body of the run writes `subject` at any depth
 // (sema_stmt_text_writes_word): the guards' order then matters.
-sema_stmt_guard_run_writes_subject: fn(tables: ASTTables, statements: [StmtNode], start: Int, end: Int, subject: String, program: SemaProgramTables, environment: SemaScopeEnvironment, check: SemaBodyCheck) -> Bool {
+sema_stmt_guard_run_writes_subject: fn(tables: ASTTables, statements: [StmtNode], start: Int, end: Int, tail_guard: ExprNode?, subject: String, program: SemaProgramTables, environment: SemaScopeEnvironment, check: SemaBodyCheck) -> Bool {
     graph: program.registration_graph
     caller: sema_scope_caller_index(environment, graph) ?? return false
     raw: graph.modules[caller].source_bytes
@@ -952,10 +1027,26 @@ sema_stmt_guard_run_writes_subject: fn(tables: ASTTables, statements: [StmtNode]
                     }
                 }
             }
-            .Expr | .Val | .Assign | .Return | .While | .For | .Break | .BreakValue | .Continue | .BreakLabel | .BreakLabelValue | .ContinueLabel | .Loop | .CountedLoop | .Unsafe | .Impure | .Reactive | .Shield | .Defer | .Switched | .Region | .Policy | .TaskGroup | .Layout | .AuthorityScope | .ComptimeIf | .ComptimeSwitch | .ComptimeBlock | .ContextBlock | .Live | .AssumeDet | .Transact | .Emit | .ScopeMember | .DeferClose -> {}
+            .Expr -> {
+                expr: ast_over_stmt_expr(tables, check.tables_own, statements[index]).expr
+                if sema_stmt_if_expr_writes_subject(tables, check.tables_own, expr, raw, subject) { return true }
+            }
+            .Val | .Assign | .Return | .While | .For | .Break | .BreakValue | .Continue | .BreakLabel | .BreakLabelValue | .ContinueLabel | .Loop | .CountedLoop | .Unsafe | .Impure | .Reactive | .Shield | .Defer | .Switched | .Region | .Policy | .TaskGroup | .Layout | .AuthorityScope | .ComptimeIf | .ComptimeSwitch | .ComptimeBlock | .ContextBlock | .Live | .AssumeDet | .Transact | .Emit | .ScopeMember | .DeferClose -> {}
         }
     }
+    if tail_guard == .Val(tail_expr) && sema_stmt_if_expr_writes_subject(tables, check.tables_own, tail_expr, raw, subject) {
+        return true
+    }
     false
+}
+
+sema_stmt_if_expr_writes_subject: fn(tables: ASTTables, own: ASTTables, expr: ExprNode, raw: [U8], subject: String) -> Bool {
+    if ast_over_expr_kind(tables, own, expr) != .If { return false }
+    if_view: ast_over_expr_if(tables, own, expr)
+    body: sema_stmt_guard_body_text(raw, ast_over_expr_span(tables, own, if_view.cond).end, "") ?? return false
+    if sema_stmt_text_writes_word(body.text, subject) { return true }
+    else_text: sema_stmt_guard_else_body_text(raw, body.end, "") ?? return false
+    sema_stmt_text_writes_word(else_text.text, subject)
 }
 
 // Whether `text` writes the local `word`, named as a whole identifier: an
@@ -1153,8 +1244,8 @@ sema_stmt_source_skip: fn(raw: [U8], at: Int) -> Int {
 
 // The local a classic one-arm `if` compares with literals, when every disjunct
 // of its condition is `local == literal`. Only the final guard of a run may
-// carry a trailing `else` (`allow_else`).
-sema_stmt_categorical_guard_subject: fn(ast_names: NameTable, tables: ASTTables, own: ASTTables, statement: StmtNode, allow_else: Bool) -> String? {
+// carry a trailing `else` (`allow_else`), including a value-tail `if … else …`.
+sema_stmt_categorical_guard_subject: fn(ast_names: NameTable, tables: ASTTables, own: ASTTables, statement: StmtNode, allow_else: Bool, program: SemaProgramTables, environment: SemaScopeEnvironment) -> String? {
     if ast_over_stmt_kind(tables, own, statement) == {
         .Switch -> {
             switch_view: ast_over_stmt_switch(tables, own, statement)
@@ -1167,15 +1258,56 @@ sema_stmt_categorical_guard_subject: fn(ast_names: NameTable, tables: ASTTables,
             }
             sema_stmt_categorical_condition_subject(ast_names, tables, own, arms[0].cond)
         }
-        .Expr | .Val | .Assign | .Return | .While | .For | .Break | .BreakValue | .Continue | .BreakLabel | .BreakLabelValue | .ContinueLabel | .Loop | .CountedLoop | .Unsafe | .Impure | .Reactive | .Shield | .Defer | .Switched | .Region | .Policy | .TaskGroup | .Layout | .AuthorityScope | .ComptimeIf | .ComptimeSwitch | .ComptimeBlock | .ContextBlock | .Live | .AssumeDet | .Transact | .Emit | .ScopeMember | .DeferClose -> None
+        .Expr -> {
+            if !allow_else { return None }
+            expr: ast_over_stmt_expr(tables, own, statement).expr
+            sema_stmt_categorical_if_expr_subject(ast_names, tables, own, expr, program, environment)
+        }
+        .Val | .Assign | .Return | .While | .For | .Break | .BreakValue | .Continue | .BreakLabel | .BreakLabelValue | .ContinueLabel | .Loop | .CountedLoop | .Unsafe | .Impure | .Reactive | .Shield | .Defer | .Switched | .Region | .Policy | .TaskGroup | .Layout | .AuthorityScope | .ComptimeIf | .ComptimeSwitch | .ComptimeBlock | .ContextBlock | .Live | .AssumeDet | .Transact | .Emit | .ScopeMember | .DeferClose -> None
     }
 }
 
-sema_stmt_categorical_guard_has_else: fn(tables: ASTTables, own: ASTTables, statement: StmtNode) -> Bool {
-    if ast_over_stmt_kind(tables, own, statement) == .Switch {
-        return ast_over_stmt_switch(tables, own, statement).else_body != None
+// The local a classic single-arm value `if cond { … } else { … }` compares
+// with literals. Subject tables (`if x == { … }`), subjectless guard tables
+// (`if { … }`), chained `else if`, and missing-`else` error nodes return None.
+sema_stmt_categorical_if_expr_subject: fn(ast_names: NameTable, tables: ASTTables, own: ASTTables, expr: ExprNode, program: SemaProgramTables, environment: SemaScopeEnvironment) -> String? {
+    if ast_over_expr_kind(tables, own, expr) != .If { return None }
+    if_view: ast_over_expr_if(tables, own, expr)
+    if if_view.else_body.len() == 0 && ast_over_expr_kind(tables, own, if_view.else_value) == .NoElse { return None }
+    subject: sema_stmt_categorical_condition_subject(ast_names, tables, own, if_view.cond) ?? return None
+    graph: program.registration_graph
+    caller: sema_scope_caller_index(environment, graph) ?? return None
+    raw: graph.modules[caller].source_bytes
+    span: if_view.span
+    if span.start < 0 || span.start + 2 > raw.len() || span.end > raw.len() { return None }
+    if raw[span.start] != (U8{105}) || raw[span.start + 1] != (U8{102}) { return None }
+    cond_span: ast_over_expr_span(tables, own, if_view.cond)
+    if sema_expr_is_subjectless_table_head(raw, span, cond_span) { return None }
+    body: sema_stmt_guard_body_text(raw, cond_span.end, "") ?? return None
+    else_body: sema_stmt_guard_else_body_text(raw, body.end, "") ?? return None
+    if else_body.end > span.end { return None }
+    Val(subject)
+}
+
+// Whether every preceding guard in `start..<prefix_end` unconditionally exits
+// (`return`, `break`, `skip`, `panic`, …), so a trailing `else` on the final
+// guard cannot be reached after an earlier guard matches.
+sema_stmt_guard_run_prefix_diverges: fn(type_table: Interner, type_delta: ^[InternerDelta], ast_names: NameTable, tables: ASTTables, own: ASTTables, statements: [StmtNode], start: Int, prefix_end: Int) -> Bool {
+    loop index in start..<prefix_end {
+        if ast_over_stmt_kind(tables, own, statements[index]) != .Switch { return false }
+        switch_view: ast_over_stmt_switch(tables, own, statements[index])
+        if switch_view.arms.len() != 1 { return false }
+        if !sema_stmt_refutable_block_exits(type_table, ^type_delta, ast_names, tables, own, switch_view.arms[0].body) { return false }
     }
-    false
+    true
+}
+
+sema_stmt_categorical_guard_has_else: fn(tables: ASTTables, own: ASTTables, statement: StmtNode) -> Bool {
+    if ast_over_stmt_kind(tables, own, statement) == {
+        .Switch -> ast_over_stmt_switch(tables, own, statement).else_body != None
+        .Expr -> ast_over_expr_kind(tables, own, ast_over_stmt_expr(tables, own, statement).expr) == .If
+        .Val | .Assign | .Return | .While | .For | .Break | .BreakValue | .Continue | .BreakLabel | .BreakLabelValue | .ContinueLabel | .Loop | .CountedLoop | .Unsafe | .Impure | .Reactive | .Shield | .Defer | .Switched | .Region | .Policy | .TaskGroup | .Layout | .AuthorityScope | .ComptimeIf | .ComptimeSwitch | .ComptimeBlock | .ContextBlock | .Live | .AssumeDet | .Transact | .Emit | .ScopeMember | .DeferClose -> false
+    }
 }
 
 sema_stmt_categorical_condition_subject: fn(ast_names: NameTable, tables: ASTTables, own: ASTTables, condition: ExprNode) -> String? {
@@ -1216,7 +1348,7 @@ sema_stmt_is_category_literal: fn(tables: ASTTables, own: ASTTables, expr: ExprN
     }
 }
 
-sema_stmt_guard_run_keeps_subject: fn(ast_names: NameTable, tables: ASTTables, own: ASTTables, statements: [StmtNode], start: Int, end: Int, subject: String) -> Bool {
+sema_stmt_guard_run_keeps_subject: fn(ast_names: NameTable, tables: ASTTables, own: ASTTables, statements: [StmtNode], start: Int, end: Int, tail_guard: ExprNode?, subject: String) -> Bool {
     loop index in start..<end {
         if ast_over_stmt_kind(tables, own, statements[index]) == {
             .Switch -> {
@@ -1233,8 +1365,27 @@ sema_stmt_guard_run_keeps_subject: fn(ast_names: NameTable, tables: ASTTables, o
                     }
                 }
             }
-            .Expr | .Val | .Assign | .Return | .While | .For | .Break | .BreakValue | .Continue | .BreakLabel | .BreakLabelValue | .ContinueLabel | .Loop | .CountedLoop | .Unsafe | .Impure | .Reactive | .Shield | .Defer | .Switched | .Region | .Policy | .TaskGroup | .Layout | .AuthorityScope | .ComptimeIf | .ComptimeSwitch | .ComptimeBlock | .ContextBlock | .Live | .AssumeDet | .Transact | .Emit | .ScopeMember | .DeferClose -> {}
+            .Expr -> {
+                expr: ast_over_stmt_expr(tables, own, statements[index]).expr
+                if !sema_stmt_if_expr_keeps_subject(ast_names, tables, own, expr, subject) { return false }
+            }
+            .Val | .Assign | .Return | .While | .For | .Break | .BreakValue | .Continue | .BreakLabel | .BreakLabelValue | .ContinueLabel | .Loop | .CountedLoop | .Unsafe | .Impure | .Reactive | .Shield | .Defer | .Switched | .Region | .Policy | .TaskGroup | .Layout | .AuthorityScope | .ComptimeIf | .ComptimeSwitch | .ComptimeBlock | .ContextBlock | .Live | .AssumeDet | .Transact | .Emit | .ScopeMember | .DeferClose -> {}
         }
+    }
+    if tail_guard == .Val(tail_expr) && !sema_stmt_if_expr_keeps_subject(ast_names, tables, own, tail_expr, subject) {
+        return false
+    }
+    true
+}
+
+sema_stmt_if_expr_keeps_subject: fn(ast_names: NameTable, tables: ASTTables, own: ASTTables, expr: ExprNode, subject: String) -> Bool {
+    if ast_over_expr_kind(tables, own, expr) != .If { return true }
+    if_view: ast_over_expr_if(tables, own, expr)
+    loop statement in if_view.then_body {
+        if sema_stmt_assigned_local(ast_names, tables, own, statement) == (Val(subject)) { return false }
+    }
+    loop statement in if_view.else_body {
+        if sema_stmt_assigned_local(ast_names, tables, own, statement) == (Val(subject)) { return false }
     }
     true
 }

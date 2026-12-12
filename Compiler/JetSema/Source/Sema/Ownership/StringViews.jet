@@ -133,13 +133,17 @@ sema_string_view_exempt_receiver: fn(type_table: Interner, type_delta: [Interner
 }
 
 // A builtin `String` method that only reads its receiver (`len`, `is_empty`,
-// `index_of`, `split`, `lines`, `parse`, …): its runtime routine borrows the
-// text, so a view receiver is passed as the view it is, and a read receiver
-// is no owning destination.
+// `index_of`, `slice`, `split_once`, `cut_last`, `split`, `lines`, `parse`,
+// …): its runtime routine borrows the text, so a view receiver is passed as
+// the view it is, and a read receiver is no owning destination.
 sema_string_view_read_method: fn(type_table: Interner, type_delta: [InternerDelta], method: String, argument_count: Int) -> Bool {
     if method == "copy" { return false }
     row: builtin_method_row(type_table, type_delta, TYPE_ID_STRING, method, argument_count) ?? return false
-    row.access == AccessConvention.Read && row.lowering == .Builtin(_)
+    if row.access != AccessConvention.Read { return false }
+    if row.lowering == {
+        .Builtin(_) | .StringSlice | .StringRangeSlice | .StringSplitOnce | .StringCutLast -> true
+        .IntToRadix | .Show | .Predicate | .BitCount | .Arithmetic(_) | .Euclidean(_) | .Overflow(_, _) | .Atomic(_) | .CoreSource(_, _) -> false
+    }
 }
 
 sema_string_view_owner: fn(check: SemaBodyCheck, name: String) -> String {

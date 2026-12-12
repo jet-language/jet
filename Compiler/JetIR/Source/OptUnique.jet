@@ -51,17 +51,42 @@ ir_opt_hoist_unique: fn(m: IRModule, f: ^IRFunction, keys: [String], notes: ^[St
     // many bytes past that base (`disp`).
     ^root: [Int]{}
     ^disp: [Int]{}
+    ^has_offset: [Bool]{}
     loop slot in 0..<count {
         root.push(if slot < f.param_count && facts.defs[slot] == 1 { slot } else { -1 })
         disp.push(0)
+        has_offset.push(false)
     }
-    loop at in 0..<f.op.len() {
-        dst: f.dst[at]
-        if dst < f.param_count || dst >= count || facts.defs[dst] != 1 { skip }
-        op: f.op[at]
-        if op == .StackAddress { root[dst] = dst } else if (op == .Move || (op == .Offset && f.b[at] >= 0)) && f.a[at] >= 0 && root[f.a[at]] >= 0 {
-            root[dst] = root[f.a[at]]
-            disp[dst] = disp[f.a[at]] + (if op == .Offset { f.b[at] } else { 0 })
+    ^grew: true
+    loop grew {
+        grew = false
+        loop at in 0..<f.op.len() {
+            dst: f.dst[at]
+            if dst < f.param_count || dst >= count || facts.defs[dst] != 1 || root[dst] >= 0 { skip }
+            op: f.op[at]
+            if op == {
+                .StackAddress -> {
+                    root[dst] = dst
+                    grew = true
+                }
+                .Move | .Copy -> {
+                    if f.a[at] >= 0 && f.a[at] < count && root[f.a[at]] >= 0 {
+                        root[dst] = root[f.a[at]]
+                        disp[dst] = disp[f.a[at]]
+                        has_offset[dst] = has_offset[f.a[at]]
+                        grew = true
+                    }
+                }
+                .Offset -> {
+                    if f.b[at] >= 0 && f.a[at] >= 0 && f.a[at] < count && root[f.a[at]] >= 0 {
+                        root[dst] = root[f.a[at]]
+                        disp[dst] = disp[f.a[at]] + f.b[at]
+                        has_offset[dst] = true
+                        grew = true
+                    }
+                }
+                .Nop | .Const | .ConstText | .ConstBigInt | .Drop | .Close | .Add | .Sub | .Mul | .Div | .Rem | .FloorDiv | .Mod | .BitAnd | .BitOr | .BitXor | .Shl | .Shr | .Eq | .Ne | .Lt | .Le | .Gt | .Ge | .Neg | .Not | .Convert | .Call | .CallRuntime | .CallIndirect | .FunctionAddress | .DataAddress | .Load | .Store | .CopyBytes | .Block | .Loop | .If | .Else | .End | .Br | .BrIf | .Return | .Unreachable | .Sqrt | .IntBig | .StreamStore -> {}
+            }
         }
     }
     // Each instruction's innermost Loop, each Loop's enclosing one and End.
@@ -134,8 +159,16 @@ ir_opt_hoist_unique: fn(m: IRModule, f: ^IRFunction, keys: [String], notes: ^[St
                 has_poll && !ir_opt_unique_plain_list(m, f.slot_type[slot]) -> why = "making the list unique can stop"
                 else -> {
                     loop candidate >= 0 && ready < candidate {
-                        if !ir_opt_header_ready(f, facts, root, disp, header, candidate) {
+                        if has_offset[slot] && ir_opt_unique_in_if(f, candidate, at) {
+                            why = "the field header is only reached conditionally in the Loop"
+                            break
+                        }
+                        if !ir_opt_header_ready(m, f, facts, root, disp, header, candidate) {
                             why = "the list holds no buffer before the Loop"
+                            break
+                        }
+                        if ir_opt_base_escaped(m, f, facts, keys, root, disp, header %% count, candidate) {
+                            why = "the list may escape before the Loop"
                             break
                         }
                         why = ir_opt_reshares(m, f, facts, keys, root, disp, header, candidate, ends[candidate])
@@ -272,7 +305,6 @@ ir_opt_unique_stop_movable: fn(f: IRFunction, facts: OptFacts, keys: [String], a
         ir_x64_reads_into(f, k, ^reads)
         loop slot in reads {
             if slot < 0 || slot >= count { return false }
-            if slot < f.param_count { skip }
             if facts.defs[slot] != 1 { return false }
             def: facts.def_at[slot]
             if def >= candidate && !(def > if_at && def < stop_end) { return false }
@@ -340,9 +372,42 @@ ir_opt_unique_loop_local_stack: fn(f: IRFunction, facts: OptFacts, slot: Int, ca
     ir_opt_unique_loop_local(f, facts, slot, candidate, before) && f.op[facts.def_at[slot]] == .StackAddress
 }
 
+// Whether `slot` is an address rooted in a loop-local `StackAddress` within
+// `candidate ..< before` (via zero or more loop-local `Offset`, `Copy`, or
+// `Move` steps). Fails closed on outer slots, loads, and static addresses.
+ir_opt_unique_loop_fresh_stack: fn(f: IRFunction, facts: OptFacts, slot: Int, candidate: Int, before: Int) -> Bool {
+    if !ir_opt_unique_loop_local(f, facts, slot, candidate, before) { return false }
+    def: facts.def_at[slot]
+    op: f.op[def]
+    if op == {
+        .StackAddress -> true
+        .Offset | .Copy | .Move -> ir_opt_unique_loop_fresh_stack(f, facts, f.a[def], candidate, def)
+        .Nop | .Const | .ConstText | .ConstBigInt | .Drop | .Close | .Add | .Sub | .Mul | .Div | .Rem | .FloorDiv | .Mod | .BitAnd | .BitOr | .BitXor | .Shl | .Shr | .Eq | .Ne | .Lt | .Le | .Gt | .Ge | .Neg | .Not | .Convert | .Call | .CallRuntime | .CallIndirect | .FunctionAddress | .DataAddress | .Load | .Store | .CopyBytes | .Block | .Loop | .If | .Else | .End | .Br | .BrIf | .Return | .Unreachable | .Sqrt | .IntBig | .StreamStore -> false
+    }
+}
+
+// Whether `slot` is a freshly constructed loop-local value within
+// `candidate ..< before` that is not transitively derived from any outer slot,
+// load, call, or static address.
+ir_opt_unique_loop_fresh: fn(f: IRFunction, facts: OptFacts, slot: Int, candidate: Int, before: Int) -> Bool {
+    if !ir_opt_unique_loop_local(f, facts, slot, candidate, before) { return false }
+    def: facts.def_at[slot]
+    op: f.op[def]
+    if op == {
+        .StackAddress | .Const | .ConstText | .ConstBigInt -> true
+        .Copy | .Move | .Neg | .Not | .Sqrt | .IntBig -> ir_opt_unique_loop_fresh(f, facts, f.a[def], candidate, def)
+        .Offset -> ir_opt_unique_loop_fresh_stack(f, facts, f.a[def], candidate, def)
+        .Add | .Sub | .Mul | .Div | .Rem | .FloorDiv | .Mod | .BitAnd | .BitOr | .BitXor | .Shl | .Shr | .Eq | .Ne | .Lt | .Le | .Gt | .Ge -> {
+            ir_opt_unique_loop_fresh(f, facts, f.a[def], candidate, def) && ir_opt_unique_loop_fresh(f, facts, f.b[def], candidate, def)
+        }
+        .Nop | .Drop | .Close | .Convert | .Call | .CallRuntime | .CallIndirect | .FunctionAddress | .DataAddress | .Load | .Store | .CopyBytes | .Block | .Loop | .If | .Else | .End | .Br | .BrIf | .Return | .Unreachable | .StreamStore -> false
+    }
+}
+
 // Whether the live path in `start ..< end` (skipping dead-end `If`s that
-// close before `end`) can change outer ownership or runtime scope state:
-// dropping, closing or moving any slot not proved single-def loop-local;
+// close before `end`) can change outer ownership, parameter/outer slots, or
+// runtime scope state: writing to a parameter or non-loop-local slot;
+// dropping, closing or moving any slot not proved freshly loop-local;
 // calling any function or runtime route (other than a nested loop turn poll
 // whose stop edge is a dead end closing before `end`); or storing/copying
 // outside proved loop-local stack storage.
@@ -363,24 +428,18 @@ ir_opt_unique_outer_touched: fn(f: IRFunction, facts: OptFacts, keys: [String], 
             }
             return true
         }
-        if op == .Drop || op == .Close || op == .Move {
-            if !ir_opt_unique_loop_local(f, facts, f.a[k], candidate, k) {
-                return true
-            }
-        }
-        if op == .Call || op == .CallIndirect || op == .CallRuntime {
+        w: f.dst[k]
+        if w >= 0 && !ir_opt_unique_loop_local(f, facts, w, candidate, end) {
             return true
         }
-        if op == .Store || op == .StreamStore {
-            if !ir_opt_unique_loop_local_stack(f, facts, f.a[k], candidate, k) || !ir_opt_unique_loop_local(f, facts, f.c[k], candidate, k) {
-                return true
-            }
+        touched: if op == {
+            .Drop | .Close | .Move -> !ir_opt_unique_loop_fresh(f, facts, f.a[k], candidate, k)
+            .Call | .CallIndirect | .CallRuntime -> true
+            .Store | .StreamStore -> !ir_opt_unique_loop_local_stack(f, facts, f.a[k], candidate, k) || !ir_opt_unique_loop_fresh(f, facts, f.c[k], candidate, k)
+            .CopyBytes -> !ir_opt_unique_loop_local_stack(f, facts, f.a[k], candidate, k) || !ir_opt_unique_loop_local_stack(f, facts, f.b[k], candidate, k)
+            .Nop | .Const | .ConstText | .ConstBigInt | .Copy | .Add | .Sub | .Mul | .Div | .Rem | .FloorDiv | .Mod | .BitAnd | .BitOr | .BitXor | .Shl | .Shr | .Eq | .Ne | .Lt | .Le | .Gt | .Ge | .Neg | .Not | .Convert | .FunctionAddress | .DataAddress | .Load | .StackAddress | .Offset | .Block | .Loop | .If | .Else | .End | .Br | .BrIf | .Return | .Unreachable | .Sqrt | .IntBig -> false
         }
-        if op == .CopyBytes {
-            if !ir_opt_unique_loop_local_stack(f, facts, f.a[k], candidate, k) || !ir_opt_unique_loop_local_stack(f, facts, f.b[k], candidate, k) {
-                return true
-            }
-        }
+        if touched { return true }
         k += 1
     }
     false
@@ -404,11 +463,13 @@ ir_opt_unique_edges_same: fn(f: IRFunction, facts: OptFacts, a_start: Int, a_end
         if f.dst[ia] >= 0 && f.slot_type[f.dst[ia]] != f.slot_type[f.dst[ib]] { return false }
         same_imm: if op == {
             .Const | .ConstText | .ConstBigInt | .FunctionAddress | .DataAddress | .Br -> f.a[ia] == f.a[ib]
-            .Close | .Load | .Offset | .IntBig | .BrIf | .Store | .StreamStore -> f.b[ia] == f.b[ib]
+            .Close | .Offset | .IntBig | .BrIf | .Store | .StreamStore -> f.b[ia] == f.b[ib]
+            .Load -> f.b[ia] == f.b[ib] && f.c[ia] == f.c[ib]
             .StackAddress -> f.a[ia] == f.a[ib] && f.b[ia] == f.b[ib]
             .CopyBytes | .CallIndirect | .Add | .Sub | .Mul | .Div | .Rem | .FloorDiv | .Mod | .BitAnd | .BitOr | .BitXor | .Shl | .Shr -> f.c[ia] == f.c[ib]
             .Call | .CallRuntime -> f.a[ia] == f.a[ib] && f.c[ia] == f.c[ib]
-            .Block | .Loop | .Else | .End -> f.a[ia] - a_start == f.a[ib] - b_start
+            .Block | .Else | .End -> f.a[ia] - a_start == f.a[ib] - b_start
+            .Loop -> f.a[ia] - a_start == f.a[ib] - b_start && f.b[ia] == f.b[ib]
             .If -> (f.b[ia] < 0) == (f.b[ib] < 0) && (f.b[ia] < 0 || f.b[ia] - a_start == f.b[ib] - b_start) && f.c[ia] - a_start == f.c[ib] - b_start
             .Return -> (f.a[ia] < 0) == (f.a[ib] < 0)
             .Nop | .Copy | .Move | .Drop | .Eq | .Ne | .Lt | .Le | .Gt | .Ge | .Neg | .Not | .Convert | .Unreachable | .Sqrt -> true
@@ -458,14 +519,73 @@ ir_opt_unique_header: fn(f: IRFunction, keys: [String], root: [Int], disp: [Int]
     root[slot] + root.len() * disp[slot]
 }
 
+// Whether type row `row` is a sum type (Option, Result, Union, or Case) whose
+// payload offsets are only valid under a matching tag check.
+ir_opt_unique_sum_base: fn(m: IRModule, row: Int) -> Bool {
+    if row < 0 || row >= m.types.len() || m.interner.len() == 0 { return false }
+    ^tid: m.types[row].ty
+    if type_is_none(tid) { return false }
+    loop ir_module_type_view(m, tid) == .Tagged(_, inner) { tid = inner }
+    if ir_module_type_view(m, tid) == {
+        .Option(_) | .Result(_, _) | .Union(_) | .Case(_, _) -> true
+        .Tagged(_, _) | .InlineRange(_, _, _) | .Quantity(_, _) | .IntN(_, _) | .Float | .Float32 | .Bool | .Char | .Int | .String | .List(_) | .Map(_, _, _) | .Shared(_) | .Fn(_, _, _, _, _, _) | .Named(_) | .Apply(_, _) | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .Measure(_) | .Never -> false
+    }
+}
+
+// Whether instruction `at` lies inside an `If` or `Else` nested within the
+// Loop starting at `opener`.
+ir_opt_unique_in_if: fn(f: IRFunction, opener: Int, at: Int) -> Bool {
+    ^k: opener + 1
+    loop k < at {
+        if f.op[k] == .If {
+            if f.c[k] > at { return true }
+            k = f.c[k] + 1
+            skip
+        }
+        k += 1
+    }
+    false
+}
+
+// Whether `base` (or any tracked alias of it) may escape before the Loop at
+// `opener`: copied/moved/offset into a multi-def or parameter slot, stored as
+// a value into memory, handed to a non-unique Call/CallIndirect/CallRuntime,
+// or transformed by pointer arithmetic/conversion.
+ir_opt_base_escaped: fn(m: IRModule, f: IRFunction, facts: OptFacts, keys: [String], root: [Int], disp: [Int], base: Int, opener: Int) -> Bool {
+    count: root.len()
+    ^reads: [Int]{}
+    loop at in 0..<opener {
+        op: f.op[at]
+        ir_x64_reads_into(f, at, ^reads)
+        loop slot in reads {
+            if slot < 0 || slot >= count || root[slot] != base { skip }
+            safe: if op == {
+                .Load -> f.a[at] == slot
+                .Store | .StreamStore -> f.a[at] == slot && f.c[at] != slot
+                .CopyBytes | .Return | .Eq | .Ne | .Lt | .Le | .Gt | .Ge -> true
+                .Offset | .Move | .Copy -> {
+                    dst: f.dst[at]
+                    dst >= f.param_count && dst < count && facts.defs[dst] == 1 && root[dst] == base
+                }
+                .Call -> ir_opt_unique_header(f, keys, root, disp, at) >= 0
+                .CallRuntime -> ir_opt_calls_route(m, f, at, "jet_rt_alloc_value_grow")
+                .Nop | .Const | .ConstText | .ConstBigInt | .Drop | .Close | .Add | .Sub | .Mul | .Div | .Rem | .FloorDiv | .Mod | .BitAnd | .BitOr | .BitXor | .Shl | .Shr | .Neg | .Not | .Convert | .CallIndirect | .FunctionAddress | .DataAddress | .StackAddress | .Block | .Loop | .If | .Else | .End | .Br | .BrIf | .Unreachable | .Sqrt | .IntBig -> false
+            }
+            if !safe { return true }
+        }
+    }
+    false
+}
+
 // Whether the buffer of `header` is stored before the Loop at `opener`, in
 // a region around it, by a Store of it or a CopyBytes of a whole list
 // header into it (`l := other`, or of a struct holding it); a parameter's
 // header, or a field of a parameter, holds one from the start.
-ir_opt_header_ready: fn(f: IRFunction, facts: OptFacts, root: [Int], disp: [Int], header: Int, opener: Int) -> Bool {
+ir_opt_header_ready: fn(m: IRModule, f: IRFunction, facts: OptFacts, root: [Int], disp: [Int], header: Int, opener: Int) -> Bool {
     count: root.len()
     base: header %% count
     low: header /% count
+    if ir_opt_unique_sum_base(m, f.slot_type[base]) { return false }
     if base < f.param_count { return true }
     loop at in 0..<opener {
         op: f.op[at]
@@ -488,12 +608,51 @@ ir_opt_reshares: fn(m: IRModule, f: IRFunction, facts: OptFacts, keys: [String],
     count: f.slot_type.len()
     base: header %% count
     low: header /% count
-    // The slots holding the buffer pointer loaded from the header.
+    // The slots holding the buffer pointer loaded from the header, plus any
+    // single-def aliases derived from it via Offset, Add, Sub, Copy, or Move.
     ^buffer: [Int]{}
     ^reads: [Int]{}
-    loop k in (opener + 1)..<end {
-        if f.op[k] == .Load && f.a[k] >= 0 && root[f.a[k]] == base && disp[f.a[k]] + f.b[k] == low + 16 && f.dst[k] >= 0 {
-            buffer.push(f.dst[k])
+    loop k in 0..<end {
+        if f.op[k] == .Load && f.a[k] >= 0 && f.a[k] < count && root[f.a[k]] == base && disp[f.a[k]] + f.b[k] == low + 16 && f.dst[k] >= 0 {
+            if !buffer.contains(f.dst[k]) { buffer.push(f.dst[k]) }
+        }
+    }
+    ^grew: true
+    loop grew {
+        grew = false
+        loop k in 0..<end {
+            dst: f.dst[k]
+            if dst < f.param_count || dst >= count || facts.defs[dst] != 1 || buffer.contains(dst) { skip }
+            op: f.op[k]
+            derived: if op == {
+                .Offset | .Copy | .Move -> f.a[k] >= 0 && buffer.contains(f.a[k])
+                .Add | .Sub -> (f.a[k] >= 0 && buffer.contains(f.a[k])) || (f.b[k] >= 0 && buffer.contains(f.b[k]))
+                .Nop | .Const | .ConstText | .ConstBigInt | .Drop | .Close | .Mul | .Div | .Rem | .FloorDiv | .Mod | .BitAnd | .BitOr | .BitXor | .Shl | .Shr | .Eq | .Ne | .Lt | .Le | .Gt | .Ge | .Neg | .Not | .Convert | .Call | .CallRuntime | .CallIndirect | .FunctionAddress | .DataAddress | .Load | .Store | .StackAddress | .CopyBytes | .Block | .Loop | .If | .Else | .End | .Br | .BrIf | .Return | .Unreachable | .Sqrt | .IntBig | .StreamStore -> false
+            }
+            if derived {
+                buffer.push(dst)
+                grew = true
+            }
+        }
+    }
+    // Fail closed if a pre-loop buffer pointer escapes into memory or into a
+    // multi-def/untracked slot that could reach the Loop.
+    loop k in 0..<opener {
+        op: f.op[k]
+        ir_x64_reads_into(f, k, ^reads)
+        loop slot in reads {
+            if slot < 0 || slot >= count || !buffer.contains(slot) { skip }
+            if ir_opt_buffer_reader(m, f, k) { skip }
+            pre_bad: if op == {
+                .Store | .StreamStore -> f.c[k] == slot
+                .Offset | .Add | .Sub | .Copy | .Move -> {
+                    dst: f.dst[k]
+                    dst < f.param_count || dst >= count || facts.defs[dst] != 1 || !buffer.contains(dst)
+                }
+                .Convert -> true
+                .Nop | .Const | .ConstText | .ConstBigInt | .Drop | .Close | .Mul | .Div | .Rem | .FloorDiv | .Mod | .BitAnd | .BitOr | .BitXor | .Shl | .Shr | .Eq | .Ne | .Lt | .Le | .Gt | .Ge | .Neg | .Not | .Call | .CallRuntime | .CallIndirect | .FunctionAddress | .DataAddress | .Load | .StackAddress | .CopyBytes | .Block | .Loop | .If | .Else | .End | .Br | .BrIf | .Return | .Unreachable | .Sqrt | .IntBig -> false
+            }
+            if pre_bad { return "the buffer may escape before the Loop" }
         }
     }
     ^at: opener + 1
@@ -515,14 +674,20 @@ ir_opt_reshares: fn(m: IRModule, f: IRFunction, facts: OptFacts, keys: [String],
             }
             if buffer.contains(slot) {
                 if ir_opt_buffer_reader(m, f, at) { skip }
-                if op == .CallRuntime {
-                    return "the Loop hands the buffer to a runtime route that may keep it"
-                }
-                if op == .Call || op == .CallIndirect || op == .Move || op == .Copy {
-                    return "the Loop hands the buffer on by its {ir_op_name(op)}"
-                }
-                if (op == .Store || op == .StreamStore) && f.c[at] == slot {
-                    return "the Loop stores the buffer"
+                if op == {
+                    .CallRuntime -> return "the Loop hands the buffer to a runtime route that may keep it"
+                    .Call | .CallIndirect | .Move | .Copy | .Convert -> return "the Loop hands the buffer on by its {ir_op_name(op)}"
+                    .Store | .StreamStore -> {
+                        if f.c[at] == slot { return "the Loop stores the buffer" }
+                    }
+                    .Load | .CopyBytes | .Eq | .Ne | .Lt | .Le | .Gt | .Ge -> {}
+                    .Offset | .Add | .Sub -> {
+                        dst: f.dst[at]
+                        if dst < f.param_count || dst >= count || facts.defs[dst] != 1 || !buffer.contains(dst) {
+                            return "the Loop hands the buffer on by its {ir_op_name(op)}"
+                        }
+                    }
+                    .Nop | .Const | .ConstText | .ConstBigInt | .Drop | .Close | .Mul | .Div | .Rem | .FloorDiv | .Mod | .BitAnd | .BitOr | .BitXor | .Shl | .Shr | .Neg | .Not | .FunctionAddress | .DataAddress | .StackAddress | .Block | .Loop | .If | .Else | .End | .Br | .BrIf | .Return | .Unreachable | .Sqrt | .IntBig -> return "the Loop hands the buffer on by its {ir_op_name(op)}"
                 }
             }
         }
@@ -961,7 +1126,7 @@ ir_opt_entry_uniques: fn(m: IRModule, f: IRFunction, keys: [String], helper_stop
             at = if stop_end >= 0 { stop_end + 1 } else { at + 1 }
             skip
         }
-        if !ir_opt_removable(m, f, at) || (f.dst[at] >= 0 && f.dst[at] < f.param_count) { break }
+        if f.op[at] == .Load || !ir_opt_removable(m, f, at) || (f.dst[at] >= 0 && f.dst[at] < f.param_count) { break }
         at += 1
     }
 }
@@ -1397,5 +1562,384 @@ ir_opt_unique_hoist_stop_guard_test: fn(mode: Int) -> Int {
     assert_eq(ir_opt_unique_hoist_stop_guard_test(6), 0)
     assert_eq(ir_opt_unique_hoist_stop_guard_test(7), 0)
 }
+
+// Tests aliased outer Drop/Close/Move and reassigned parameter/outer writes
+// before `#unique` with a stop check:
+// 0: fresh loop-local StackAddress Drop before `#unique` (hoists: 1)
+// 1: `Offset outer, 8` then `Drop` (declines: 0)
+// 2: `Load outer, 8` then `Drop` (declines: 0)
+// 3: `Copy outer` then `Drop` (declines: 0)
+// 4: `Copy outer` then `Close` (declines: 0)
+// 5: `Copy outer` then `Move` (declines: 0)
+// 6: stop edge reads a reassigned parameter (declines: 0)
+// 7: pre-unique write to a parameter slot (declines: 0)
+// 8: pre-unique write to a multi-def outer slot (declines: 0)
+ir_opt_unique_aliased_drop_and_param_test: fn(mode: Int) -> Int {
+    ^m: ir_module_new()
+    word: ir_scalar_type_row(^m, TYPE_ID_I64)
+    flag: ir_scalar_type_row(^m, TYPE_ID_BOOL)
+    list_tid: ir_module_intern_tid(^m, Type.List{element: Type.IntN{signed: false, bits: 8}})
+    list_row: ir_intern_type(^m, "[U8]", ir_layout(IRTypeKind.Aggregate, list_tid, 24, 8, IRClass.Memory, false, 0, name_empty()))
+    ^f: ir_function_new(^m, "fill", "test:fill.jet.fill", "", "fill.jet", 1)
+    xs: ir_slot(^f, list_row, IRSlotKind.Param, ir_intern_name(^m, "xs"), 1)
+    other: ir_slot(^f, word, IRSlotKind.Param, ir_intern_name(^m, "other"), 1)
+    n: ir_slot(^f, word, IRSlotKind.Temp, -1, 1)
+    ^_: ir_emit(^f, IROp.Load, n, xs, 0, -1, 1)
+    i: ir_slot(^f, word, IRSlotKind.Temp, -1, 1)
+    ^_: ir_emit(^f, IROp.Const, i, 0, -1, -1, 1)
+    one: ir_slot(^f, word, IRSlotKind.Temp, -1, 1)
+    ^_: ir_emit(^f, IROp.Const, one, 1, -1, -1, 1)
+    outer_box: ir_slot(^f, list_row, IRSlotKind.Temp, -1, 1)
+    ^_: ir_emit(^f, IROp.StackAddress, outer_box, 24, 8, -1, 1)
+    outer_multi: ir_slot(^f, word, IRSlotKind.Temp, -1, 1)
+    ^_: ir_emit(^f, IROp.Const, outer_multi, 10, -1, -1, 1)
+    ^_: ir_emit(^f, IROp.Const, outer_multi, 20, -1, -1, 1)
+    ^_: ir_open(^f, IROp.Loop, 2)
+    done: ir_slot(^f, flag, IRSlotKind.Temp, -1, 2)
+    ^_: ir_emit(^f, IROp.Ge, done, i, n, -1, 2)
+    ^_: ir_emit(^f, IROp.BrIf, -1, done, 1, -1, 2)
+    turn_flag: ir_slot(^f, flag, IRSlotKind.Temp, -1, 2)
+    turn_args: ir_args(^f, [Int]{})
+    ^_: ir_emit(^f, IROp.Call, turn_flag, 3, turn_args, 0, 2)
+    ir_open_if(^f, turn_flag, 2)
+    if mode == 6 {
+        ^_: ir_emit(^f, IROp.Drop, -1, other, -1, -1, 2)
+    }
+    ^_: ir_emit(^f, IROp.Return, -1, -1, -1, -1, 2)
+    ir_end(^f, 2)
+    if mode == {
+        0 -> {
+            fresh: ir_slot(^f, list_row, IRSlotKind.Temp, -1, 2)
+            ^_: ir_emit(^f, IROp.StackAddress, fresh, 24, 8, -1, 2)
+            ^_: ir_emit(^f, IROp.Drop, -1, fresh, -1, -1, 2)
+        }
+        1 -> {
+            fld: ir_slot(^f, word, IRSlotKind.Temp, -1, 2)
+            ^_: ir_emit(^f, IROp.Offset, fld, outer_box, 8, -1, 2)
+            ^_: ir_emit(^f, IROp.Drop, -1, fld, -1, -1, 2)
+        }
+        2 -> {
+            loaded: ir_slot(^f, word, IRSlotKind.Temp, -1, 2)
+            ^_: ir_emit(^f, IROp.Load, loaded, outer_box, 8, -1, 2)
+            ^_: ir_emit(^f, IROp.Drop, -1, loaded, -1, -1, 2)
+        }
+        3 -> {
+            alias_drop: ir_slot(^f, list_row, IRSlotKind.Temp, -1, 2)
+            ^_: ir_emit(^f, IROp.Copy, alias_drop, outer_box, -1, -1, 2)
+            ^_: ir_emit(^f, IROp.Drop, -1, alias_drop, -1, -1, 2)
+        }
+        4 -> {
+            alias_close: ir_slot(^f, list_row, IRSlotKind.Temp, -1, 2)
+            ^_: ir_emit(^f, IROp.Copy, alias_close, outer_box, -1, -1, 2)
+            ^_: ir_emit(^f, IROp.Close, -1, alias_close, ir_intern_name(^m, "close"), -1, 2)
+        }
+        5 -> {
+            alias_move: ir_slot(^f, list_row, IRSlotKind.Temp, -1, 2)
+            ^_: ir_emit(^f, IROp.Copy, alias_move, outer_box, -1, -1, 2)
+            moved: ir_slot(^f, list_row, IRSlotKind.Temp, -1, 2)
+            ^_: ir_emit(^f, IROp.Move, moved, alias_move, -1, -1, 2)
+        }
+        7 -> ^_: ir_emit(^f, IROp.Const, other, 99, -1, -1, 2)
+        8 -> ^_: ir_emit(^f, IROp.Const, outer_multi, 99, -1, -1, 2)
+        else -> {}
+    }
+    unique_args: ir_args(^f, [Int]{xs})
+    ^_: ir_emit(^f, IROp.Call, -1, 1, unique_args, 1, 2)
+    poll_flag: ir_slot(^f, flag, IRSlotKind.Temp, -1, 2)
+    poll_args: ir_args(^f, [Int]{})
+    ^_: ir_emit(^f, IROp.Call, poll_flag, 2, poll_args, 0, 2)
+    ir_open_if(^f, poll_flag, 2)
+    if mode == 6 {
+        ^_: ir_emit(^f, IROp.Drop, -1, other, -1, -1, 2)
+    }
+    ^_: ir_emit(^f, IROp.Return, -1, -1, -1, -1, 2)
+    ir_end(^f, 2)
+    if mode == 6 {
+        ^_: ir_emit(^f, IROp.Const, other, 42, -1, -1, 2)
+    }
+    data: ir_slot(^f, word, IRSlotKind.Temp, -1, 2)
+    ^_: ir_emit(^f, IROp.Load, data, xs, 16, -1, 2)
+    ^_: ir_emit(^f, IROp.Store, -1, data, 0, one, 2)
+    ^_: ir_emit(^f, IROp.Add, i, i, one, IR_OVERFLOW_WRAP, 2)
+    ^_: ir_emit(^f, IROp.Br, -1, 0, -1, -1, 2)
+    ir_end(^f, 2)
+    ^_: ir_emit(^f, IROp.Return, -1, -1, -1, -1, 3)
+    ir_opt_compact(^f)
+    keys: [String]{"test:fill.jet.fill", "#unique<Aggregate:24:64:false:[U8]>", IR_STOP_POLL_KEY, IR_STOP_TURN_KEY}
+    ^notes: [String]{}
+    ir_opt_hoist_unique(m, ^f, keys, ^notes)
+}
+
+#Test("Unique stop hoisting declines aliased outer Drop/Close/Move and reassigned parameter or outer writes") {
+    assert_eq(ir_opt_unique_aliased_drop_and_param_test(0), 1)
+    assert_eq(ir_opt_unique_aliased_drop_and_param_test(1), 0)
+    assert_eq(ir_opt_unique_aliased_drop_and_param_test(2), 0)
+    assert_eq(ir_opt_unique_aliased_drop_and_param_test(3), 0)
+    assert_eq(ir_opt_unique_aliased_drop_and_param_test(4), 0)
+    assert_eq(ir_opt_unique_aliased_drop_and_param_test(5), 0)
+    assert_eq(ir_opt_unique_aliased_drop_and_param_test(6), 0)
+    assert_eq(ir_opt_unique_aliased_drop_and_param_test(7), 0)
+    assert_eq(ir_opt_unique_aliased_drop_and_param_test(8), 0)
+}
+
+// Tests speculative hoisting of `#unique(Offset s, 8)` out of a tag-checking
+// `If` or from a sum-type base:
+// 0: `Param` of `Option<[U8]>` inside a tag-checking `If` (declines: 0)
+// 1: `Param` of `Named("MaybeList")` inside a tag-checking `If` (declines: 0)
+// 2: `StackAddress` initialized by `CopyBytes` inside a tag-checking `If` (declines: 0)
+// 3: `Param` of `Option<[U8]>` unconditionally after `BrIf` (declines: 0)
+ir_opt_unique_conditional_offset_test: fn(mode: Int) -> Int {
+    ^m: ir_module_new()
+    word: ir_scalar_type_row(^m, TYPE_ID_I64)
+    flag: ir_scalar_type_row(^m, TYPE_ID_BOOL)
+    list_tid: ir_module_intern_tid(^m, Type.List{element: Type.IntN{signed: false, bits: 8}})
+    list_row: ir_intern_type(^m, "[U8]", ir_layout(IRTypeKind.Aggregate, list_tid, 24, 8, IRClass.Memory, false, 0, name_empty()))
+    base_type: if mode == 1 || mode == 2 { Type.Named{name: "MaybeList"} } else { Type.Option{inner: Type.List{element: Type.IntN{signed: false, bits: 8}}} }
+    base_tid: ir_module_intern_tid(^m, base_type)
+    base_row: ir_intern_type(^m, "MaybeList", ir_layout(IRTypeKind.Aggregate, base_tid, 32, 8, IRClass.Memory, false, 0, name_empty()))
+    ^f: ir_function_new(^m, "fill", "test:fill.jet.fill", "", "fill.jet", 1)
+    src: ir_slot(^f, base_row, IRSlotKind.Param, ir_intern_name(^m, "src"), 1)
+    n: ir_slot(^f, word, IRSlotKind.Param, ir_intern_name(^m, "n"), 1)
+    holder: if {
+        mode == 2 -> {
+            local: ir_slot(^f, base_row, IRSlotKind.Temp, -1, 1)
+            ^_: ir_emit(^f, IROp.StackAddress, local, 32, 8, -1, 1)
+            ^_: ir_emit(^f, IROp.CopyBytes, -1, local, src, 32, 1)
+            local
+        }
+        else -> src
+    }
+    i: ir_slot(^f, word, IRSlotKind.Temp, -1, 1)
+    ^_: ir_emit(^f, IROp.Const, i, 0, -1, -1, 1)
+    one: ir_slot(^f, word, IRSlotKind.Temp, -1, 1)
+    ^_: ir_emit(^f, IROp.Const, one, 1, -1, -1, 1)
+    ^_: ir_open(^f, IROp.Loop, 2)
+    done: ir_slot(^f, flag, IRSlotKind.Temp, -1, 2)
+    ^_: ir_emit(^f, IROp.Ge, done, i, n, -1, 2)
+    ^_: ir_emit(^f, IROp.BrIf, -1, done, 1, -1, 2)
+    tag: ir_slot(^f, word, IRSlotKind.Temp, -1, 2)
+    ^_: ir_emit(^f, IROp.Load, tag, holder, 0, -1, 2)
+    is_some: ir_slot(^f, flag, IRSlotKind.Temp, -1, 2)
+    ^_: ir_emit(^f, IROp.Eq, is_some, tag, one, -1, 2)
+    if mode != 3 { ir_open_if(^f, is_some, 2) }
+    field: ir_slot(^f, list_row, IRSlotKind.Temp, -1, 2)
+    ^_: ir_emit(^f, IROp.Offset, field, holder, 8, -1, 2)
+    unique_args: ir_args(^f, [Int]{field})
+    ^_: ir_emit(^f, IROp.Call, -1, 1, unique_args, 1, 2)
+    data: ir_slot(^f, word, IRSlotKind.Temp, -1, 2)
+    ^_: ir_emit(^f, IROp.Load, data, field, 16, -1, 2)
+    ^_: ir_emit(^f, IROp.Store, -1, data, 0, one, 2)
+    if mode != 3 { ir_end(^f, 2) }
+    ^_: ir_emit(^f, IROp.Add, i, i, one, IR_OVERFLOW_WRAP, 2)
+    ^_: ir_emit(^f, IROp.Br, -1, 0, -1, -1, 2)
+    ir_end(^f, 2)
+    ^_: ir_emit(^f, IROp.Return, -1, -1, -1, -1, 3)
+    ir_opt_compact(^f)
+    keys: [String]{"test:fill.jet.fill", "#unique<Aggregate:24:64:false:[U8]>"}
+    ^notes: [String]{}
+    ir_opt_hoist_unique(m, ^f, keys, ^notes)
+}
+
+#Test("Unique hoisting never lifts an Offset header out of an enclosing If or off a sum-type base") {
+    assert_eq(ir_opt_unique_conditional_offset_test(0), 0)
+    assert_eq(ir_opt_unique_conditional_offset_test(1), 0)
+    assert_eq(ir_opt_unique_conditional_offset_test(2), 0)
+    assert_eq(ir_opt_unique_conditional_offset_test(3), 0)
+}
+
+// Tests pre-loop base aliasing/escapes and in-loop buffer alias derivations:
+// 0: clean element indexing `Add data, eight; Store elem, 0, one` (hoists: 1)
+// 1: pre-loop `Copy canvas` passed to a Call inside the Loop (declines: 0)
+// 2: pre-loop multi-def slot taking `canvas` via `Copy` (declines: 0)
+// 3: pre-loop `Store` escaping `canvas`'s address (declines: 0)
+// 4: pre-loop `Call` escaping `canvas`'s address (declines: 0)
+// 5: pre-loop `CallRuntime` escaping `canvas`'s address (declines: 0)
+// 6: pre-loop `CallIndirect` escaping `canvas`'s address (declines: 0)
+// 7: in-loop `Offset data, 8` passed to `Call` (declines: 0)
+// 8: in-loop `Add data, eight` stored as value into memory (declines: 0)
+// 9: in-loop `Convert data` (declines: 0)
+ir_opt_unique_escape_and_buffer_test: fn(mode: Int) -> Int {
+    ^m: ir_module_new()
+    word: ir_scalar_type_row(^m, TYPE_ID_I64)
+    flag: ir_scalar_type_row(^m, TYPE_ID_BOOL)
+    canvas_tid: ir_module_intern_tid(^m, Type.Named{name: "Canvas"})
+    canvas_row: ir_intern_type(^m, "Canvas", ir_layout(IRTypeKind.Aggregate, canvas_tid, 56, 8, IRClass.Memory, false, 0, name_empty()))
+    list_tid: ir_module_intern_tid(^m, Type.Named{name: "[I64]"})
+    list_row: ir_intern_type(^m, "[I64]", ir_layout(IRTypeKind.Aggregate, list_tid, 24, 8, IRClass.Memory, false, 0, name_empty()))
+    ^f: ir_function_new(^m, "fill", "test:fill.jet.fill", "", "fill.jet", 1)
+    canvas: ir_slot(^f, canvas_row, IRSlotKind.Param, ir_intern_name(^m, "canvas"), 1)
+    fn_ptr: ir_slot(^f, word, IRSlotKind.Param, ir_intern_name(^m, "fn_ptr"), 1)
+    outside: ir_slot(^f, list_row, IRSlotKind.Temp, -1, 1)
+    ^_: ir_emit(^f, IROp.Offset, outside, canvas, 32, -1, 1)
+    n: ir_slot(^f, word, IRSlotKind.Temp, -1, 1)
+    ^_: ir_emit(^f, IROp.Load, n, outside, 0, -1, 1)
+    i: ir_slot(^f, word, IRSlotKind.Temp, -1, 1)
+    ^_: ir_emit(^f, IROp.Const, i, 0, -1, -1, 1)
+    one: ir_slot(^f, word, IRSlotKind.Temp, -1, 1)
+    ^_: ir_emit(^f, IROp.Const, one, 1, -1, -1, 1)
+    eight: ir_slot(^f, word, IRSlotKind.Temp, -1, 1)
+    ^_: ir_emit(^f, IROp.Const, eight, 8, -1, -1, 1)
+    holder: ir_slot(^f, word, IRSlotKind.Temp, -1, 1)
+    ^_: ir_emit(^f, IROp.StackAddress, holder, 8, 8, -1, 1)
+    alias: ir_slot(^f, canvas_row, IRSlotKind.Temp, -1, 1)
+    if mode == {
+        1 -> ^_: ir_emit(^f, IROp.Copy, alias, canvas, -1, -1, 1)
+        2 -> {
+            other: ir_slot(^f, canvas_row, IRSlotKind.Temp, -1, 1)
+            ^_: ir_emit(^f, IROp.StackAddress, other, 56, 8, -1, 1)
+            multi: ir_slot(^f, canvas_row, IRSlotKind.Temp, -1, 1)
+            ^_: ir_emit(^f, IROp.Copy, multi, other, -1, -1, 1)
+            ^_: ir_emit(^f, IROp.Copy, multi, canvas, -1, -1, 1)
+        }
+        3 -> ^_: ir_emit(^f, IROp.Store, -1, holder, 0, canvas, 1)
+        4 -> {
+            stash_args: ir_args(^f, [Int]{canvas})
+            ^_: ir_emit(^f, IROp.Call, -1, 2, stash_args, 1, 1)
+        }
+        5 -> {
+            rt_args: ir_args(^f, [Int]{canvas})
+            ^_: ir_emit(^f, IROp.CallRuntime, -1, ir_intern_name(^m, "jet_rt_stash_ptr"), rt_args, 1, 1)
+        }
+        6 -> {
+            ind_args: ir_args(^f, [Int]{canvas})
+            ^_: ir_emit(^f, IROp.CallIndirect, -1, fn_ptr, ind_args, 1, 1)
+        }
+        else -> {}
+    }
+    ^_: ir_open(^f, IROp.Loop, 2)
+    done: ir_slot(^f, flag, IRSlotKind.Temp, -1, 2)
+    ^_: ir_emit(^f, IROp.Ge, done, i, n, -1, 2)
+    ^_: ir_emit(^f, IROp.BrIf, -1, done, 1, -1, 2)
+    field: ir_slot(^f, list_row, IRSlotKind.Temp, -1, 2)
+    ^_: ir_emit(^f, IROp.Offset, field, canvas, 32, -1, 2)
+    unique_args: ir_args(^f, [Int]{field})
+    ^_: ir_emit(^f, IROp.Call, -1, 1, unique_args, 1, 2)
+    data: ir_slot(^f, word, IRSlotKind.Temp, -1, 2)
+    ^_: ir_emit(^f, IROp.Load, data, field, 16, -1, 2)
+    if mode == {
+        0 -> {
+            elem: ir_slot(^f, word, IRSlotKind.Temp, -1, 2)
+            ^_: ir_emit(^f, IROp.Add, elem, data, eight, IR_OVERFLOW_WRAP, 2)
+            ^_: ir_emit(^f, IROp.Store, -1, elem, 0, one, 2)
+        }
+        1 -> {
+            keep_alias_args: ir_args(^f, [Int]{alias})
+            ^_: ir_emit(^f, IROp.Call, -1, 2, keep_alias_args, 1, 2)
+        }
+        7 -> {
+            p_off: ir_slot(^f, word, IRSlotKind.Temp, -1, 2)
+            ^_: ir_emit(^f, IROp.Offset, p_off, data, 8, -1, 2)
+            keep_off_args: ir_args(^f, [Int]{p_off})
+            ^_: ir_emit(^f, IROp.Call, -1, 2, keep_off_args, 1, 2)
+        }
+        8 -> {
+            p_add: ir_slot(^f, word, IRSlotKind.Temp, -1, 2)
+            ^_: ir_emit(^f, IROp.Add, p_add, data, eight, IR_OVERFLOW_WRAP, 2)
+            ^_: ir_emit(^f, IROp.Store, -1, holder, 0, p_add, 2)
+        }
+        9 -> {
+            p_conv: ir_slot(^f, word, IRSlotKind.Temp, -1, 2)
+            ^_: ir_emit(^f, IROp.Convert, p_conv, data, -1, -1, 2)
+            ^_: ir_emit(^f, IROp.Store, -1, holder, 0, p_conv, 2)
+        }
+        else -> ^_: ir_emit(^f, IROp.Store, -1, data, 0, one, 2)
+    }
+    ^_: ir_emit(^f, IROp.Add, i, i, one, IR_OVERFLOW_WRAP, 2)
+    ^_: ir_emit(^f, IROp.Br, -1, 0, -1, -1, 2)
+    ir_end(^f, 2)
+    ^_: ir_emit(^f, IROp.Return, -1, -1, -1, -1, 3)
+    ir_opt_compact(^f)
+    keys: [String]{"test:fill.jet.fill", "#unique<Aggregate:24:64:false:[I64]>", "test:fill.jet.keep"}
+    ^notes: [String]{}
+    ir_opt_hoist_unique(m, ^f, keys, ^notes)
+}
+
+#Test("Unique hoisting tracks Copy aliases, rejects pre-loop escapes, and rejects buffer alias escapes") {
+    assert_eq(ir_opt_unique_escape_and_buffer_test(0), 1)
+    assert_eq(ir_opt_unique_escape_and_buffer_test(1), 0)
+    assert_eq(ir_opt_unique_escape_and_buffer_test(2), 0)
+    assert_eq(ir_opt_unique_escape_and_buffer_test(3), 0)
+    assert_eq(ir_opt_unique_escape_and_buffer_test(4), 0)
+    assert_eq(ir_opt_unique_escape_and_buffer_test(5), 0)
+    assert_eq(ir_opt_unique_escape_and_buffer_test(6), 0)
+    assert_eq(ir_opt_unique_escape_and_buffer_test(7), 0)
+    assert_eq(ir_opt_unique_escape_and_buffer_test(8), 0)
+    assert_eq(ir_opt_unique_escape_and_buffer_test(9), 0)
+}
+
+// main calls fill(list) twice; fill loads from `xs` at `load_offset` before
+// calling `#unique(xs)`. Caller promotion must NOT hoist `#unique(xs)` across
+// the Load. Returns [main unique calls, fill unique calls].
+ir_opt_unique_callers_load_test: fn(load_offset: Int) -> [Int] {
+    ^m: ir_module_new()
+    word: ir_scalar_type_row(^m, TYPE_ID_I64)
+    list_tid: ir_module_intern_tid(^m, Type.Named{name: "[I64]"})
+    list_row: ir_intern_type(^m, "[I64]", ir_layout(IRTypeKind.Aggregate, list_tid, 24, 8, IRClass.Memory, false, 0, name_empty()))
+    ^main: ir_function_new(^m, "main", "test:main.jet.main", "", "main.jet", 1)
+    list: ir_slot(^main, list_row, IRSlotKind.Temp, -1, 1)
+    loop _ in 0..<2 {
+        list_args: ir_args(^main, [Int]{list})
+        ^_: ir_emit(^main, IROp.Call, -1, 2, list_args, 1, 1)
+    }
+    ^_: ir_emit(^main, IROp.Return, -1, -1, -1, -1, 1)
+    ^helper: ir_function_new(^m, "#unique", "#unique<Aggregate:24:64:false:[I64]>", "", "", 1)
+    ^_: ir_slot(^helper, list_row, IRSlotKind.Param, ir_intern_name(^m, "xs"), 1)
+    ^_: ir_emit(^helper, IROp.Return, -1, -1, -1, -1, 1)
+    ^fill: ir_function_new(^m, "fill", "test:main.jet.fill", "", "main.jet", 2)
+    xs: ir_slot(^fill, list_row, IRSlotKind.Param, ir_intern_name(^m, "xs"), 2)
+    prev: ir_slot(^fill, word, IRSlotKind.Temp, -1, 2)
+    ^_: ir_emit(^fill, IROp.Load, prev, xs, load_offset, -1, 2)
+    unique_args: ir_args(^fill, [Int]{xs})
+    ^_: ir_emit(^fill, IROp.Call, -1, 1, unique_args, 1, 2)
+    ^_: ir_emit(^fill, IROp.Return, -1, -1, -1, -1, 2)
+    m.entry = 0
+    ^functions: [IRFunction]{main.move(), helper.move(), fill.move()}
+    loop id in 0..<functions.len() { ir_opt_compact(^functions[id]) }
+    keys: [String]{"test:main.jet.main", "#unique<Aggregate:24:64:false:[I64]>", "test:main.jet.fill"}
+    ^notes: [String]{}
+    ^_: ir_opt_unique_to_callers(m, ^functions, keys, ^notes, compiler_threads_single())
+    ^counts: [Int]{}
+    rows: [Int]{0, 2}
+    loop id in rows {
+        ^made: 0
+        loop at in 0..<functions[id].op.len() {
+            if functions[id].op[at] == .Call && functions[id].a[at] == 1 { made += 1 }
+        }
+        counts.push(made)
+    }
+    counts
+}
+
+#Test("Caller unique promotion does not hoist #unique across a Load from the parameter") {
+    assert_eq(ir_opt_unique_callers_load_test(8), [Int]{0, 1})
+    assert_eq(ir_opt_unique_callers_load_test(16), [Int]{0, 1})
+}
+
+#Test("Unique stop edge equivalence compares Load.c and Loop.b immediates") {
+    ^m: ir_module_new()
+    word: ir_scalar_type_row(^m, TYPE_ID_I64)
+    ^f: ir_function_new(^m, "edges", "test:edges.jet.edges", "", "edges.jet", 1)
+    ptr: ir_slot(^f, word, IRSlotKind.Param, ir_intern_name(^m, "ptr"), 1)
+    a1: ir_slot(^f, word, IRSlotKind.Temp, -1, 1)
+    a_start: ir_emit(^f, IROp.Load, a1, ptr, 0, 0, 1)
+    ^_: ir_emit(^f, IROp.Return, -1, -1, -1, -1, 1)
+    a_end: f.op.len()
+    b1: ir_slot(^f, word, IRSlotKind.Temp, -1, 1)
+    b_start: ir_emit(^f, IROp.Load, b1, ptr, 0, 1, 1)
+    ^_: ir_emit(^f, IROp.Return, -1, -1, -1, -1, 1)
+    b_end: f.op.len()
+    c_start: ir_emit(^f, IROp.Loop, -1, f.op.len() + 1, 0, -1, 1)
+    ^_: ir_emit(^f, IROp.End, -1, c_start, -1, -1, 1)
+    c_end: f.op.len()
+    d_start: ir_emit(^f, IROp.Loop, -1, f.op.len() + 1, 1, -1, 1)
+    ^_: ir_emit(^f, IROp.End, -1, d_start, -1, -1, 1)
+    d_end: f.op.len()
+    facts: ir_opt_facts(f)
+    assert(ir_opt_unique_edges_same(f, facts, a_start, a_end, a_start, a_end))
+    assert(!ir_opt_unique_edges_same(f, facts, a_start, a_end, b_start, b_end))
+    assert(ir_opt_unique_edges_same(f, facts, c_start, c_end, c_start, c_end))
+    assert(!ir_opt_unique_edges_same(f, facts, c_start, c_end, d_start, d_end))
+}
+
 
 

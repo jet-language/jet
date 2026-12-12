@@ -39,6 +39,7 @@ use jet_foundation.[
     EffectRowEntry,
     ExprField,
     ExprNode,
+    Field,
     ForKind,
     Func,
     ImplConstValue,
@@ -78,6 +79,7 @@ use jet_foundation.[
     AST_EMPTY_CALL_ARG_FLAGS,
     AccessConvention,
     CallArg,
+    CallLabel,
     ParamZone,
     StrPart,
     SwitchArm,
@@ -96,6 +98,7 @@ use jet_foundation.[
     ast_add_stmt_val,
     ast_binding,
     type_is_none,
+    type_name,
 ]
 
 // The marker's name (Prelude Markers.jet `Check`).
@@ -124,6 +127,8 @@ SemaCheckUse: struct {
     rule: SemaCheckRule,
     condition: ExprNode,
     message: ExprNode,
+    at_target: ExprNode?,
+    at_needs_sema_check: Bool,
 }
 
 // Every struct with `#Check` rules gains its `impl T.Validate` after the
@@ -135,10 +140,10 @@ sema_checks_expand: fn(type_table: Interner, type_delta: ^[InternerDelta], ast_n
     loop index in 0..<items.len() {
         if items[index] == .Struct(definition) {
             if !sema_checks_has_marker(ast_names, definition) { skip }
-            uses: sema_checks_read(ast_names, tables, definition, source, ^diagnostics) ?? skip
+            uses: sema_checks_read_in_items(ast_names, tables, definition, items, source, ^diagnostics) ?? skip
             if sema_checks_written_validate(ast_names, definition, items) == .Val(written) {
-                type_name: ast_name_text(ast_names, definition.name)
-                diagnostics.push(sema_error("E2431", written, "`{type_name}` has `#Check` rules and a written `impl {type_name}.Validate`", "`#Check` generates `{type_name}`'s `validate`, and a type has one set of checks, so decode, forms and the schema all read the same rules", "move each check into one place: a `#Check(condition, \"message\")` line on `{type_name}`, or a `FieldChecks` call in the written `validate`, and delete the other"))
+                type_name_text: ast_name_text(ast_names, definition.name)
+                diagnostics.push(sema_error("E2431", written, "`{type_name_text}` has `#Check` rules and a written `impl {type_name_text}.Validate`", "`#Check` generates `{type_name_text}`'s `validate`, and a type has one set of checks, so decode, forms and the schema all read the same rules", "move each check into one place: a `#Check(condition, \"message\")` line on `{type_name_text}`, or a `FieldChecks` call in the written `validate`, and delete the other"))
                 skip
             }
             loop each in uses { rules.push(each.rule.copy()) }
@@ -183,29 +188,34 @@ sema_checks_written_validate: fn(ast_names: NameTable, definition: StructDef, it
 // The struct's rules, the type's first and then each field's in field
 // order, or None after reporting every malformed one.
 sema_checks_read: fn(ast_names: NameTable, tables: ASTTables, definition: StructDef, source: String, diagnostics: ^[Diagnostic]) -> [SemaCheckUse]? {
+    sema_checks_read_in_items(ast_names, tables, definition, [Item]{}, source, ^diagnostics)
+}
+
+sema_checks_read_in_items: fn(ast_names: NameTable, tables: ASTTables, definition: StructDef, items: [Item], source: String, diagnostics: ^[Diagnostic]) -> [SemaCheckUse]? {
     ^uses: [SemaCheckUse]{}
     ^valid: true
     loop marker in definition.type_markers {
         if !sema_checks_is_marker(ast_names, marker) { skip }
-        if sema_checks_rule(ast_names, tables, definition, "", marker, source, ^diagnostics) == .Val(each) { uses.push(each) } else { valid = false }
+        if sema_checks_rule(ast_names, tables, definition, items, "", marker, source, ^diagnostics) == .Val(each) { uses.push(each) } else { valid = false }
     }
     loop field in definition.fields {
         loop marker in field.serde_markers {
             if !sema_checks_is_marker(ast_names, marker) { skip }
-            if sema_checks_rule(ast_names, tables, definition, ast_name_text(ast_names, field.name), marker, source, ^diagnostics) == .Val(each) { uses.push(each) } else { valid = false }
+            if sema_checks_rule(ast_names, tables, definition, items, ast_name_text(ast_names, field.name), marker, source, ^diagnostics) == .Val(each) { uses.push(each) } else { valid = false }
         }
     }
     if !valid { return None }
     Val(uses)
 }
 
-// `#Check(condition, message)` or `#Check(condition, message, at: .field)`,
-// `site` the field it is written on (`""` on the type). Arguments that don't
-// bind to the marker's signature `Check(condition: Value, message: String,
-// at: Value{none})` are the signature's problem (E0930), so they publish no
-// rule and report nothing more here.
-sema_checks_rule: fn(ast_names: NameTable, tables: ASTTables, definition: StructDef, site: String, marker: Marker, source: String, diagnostics: ^[Diagnostic]) -> SemaCheckUse? {
-    type_name: ast_name_text(ast_names, definition.name)
+// `#Check(condition, message)` or `#Check(condition, message, at: .field)`
+// (or nested `at: .a.b`), `site` the field it is written on (`""` on the
+// type). Arguments that don't bind to the marker's signature
+// `Check(condition: Value, message: String, at: Value{none})` are the
+// signature's problem (E0930), so they publish no rule and report nothing
+// more here.
+sema_checks_rule: fn(ast_names: NameTable, tables: ASTTables, definition: StructDef, items: [Item], site: String, marker: Marker, source: String, diagnostics: ^[Diagnostic]) -> SemaCheckUse? {
+    type_name_text: ast_name_text(ast_names, definition.name)
     ^slots: [ExprNode?]{None, None, None}
     ^at_span: marker.span
     loop index in 0..<marker.args.len() {
@@ -229,15 +239,17 @@ sema_checks_rule: fn(ast_names: NameTable, tables: ASTTables, definition: Struct
     condition: slots[0] ?? return None
     message: slots[1] ?? return None
     ^at: ""
+    ^at_target: ExprNode?{None}
+    ^at_needs_sema_check: false
     if slots[2] == .Val(target) {
         if site != "" {
             return sema_checks_refuse(sema_checks_malformed(at_span, "`at:` on field `{site}`'s `#Check`: a field's rule is reported at that field"), ^diagnostics)
         }
-        at = sema_checks_at_field(ast_names, tables, target) ?? return sema_checks_refuse(sema_checks_malformed(ast_expr_span(tables, target), "`at:` names one field of `{type_name}`, as `at: .field`"), ^diagnostics)
-        if !sema_checks_declares(ast_names, definition, at) {
-            fields: [loop field in definition.fields { "`{ast_name_text(ast_names, field.name)}`" }]
-            return sema_checks_refuse(sema_error("E0302", ast_expr_span(tables, target), "`{type_name}` has no field `{at}`", "`at:` names the field of `{type_name}` a failure of this check is reported at; its fields are {fields.join(", ")}", "name one of `{type_name}`'s fields, or drop `at:` to report at the field the rule reads"), ^diagnostics)
-        }
+        segments: sema_checks_at_segments(ast_names, tables, target) ?? return sema_checks_refuse(sema_checks_malformed(ast_expr_span(tables, target), "`at:` names one field of `{type_name_text}`, as `at: .field`"), ^diagnostics)
+        needs_sema: sema_checks_validate_at_path(ast_names, definition, items, segments, ast_expr_span(tables, target), ^diagnostics) ?? return None
+        at = segments.join(".")
+        at_target = Val(target)
+        at_needs_sema_check = needs_sema
     }
     roots: sema_predicate_roots(ast_names, tables, tables, condition)
     path: if {
@@ -246,8 +258,8 @@ sema_checks_rule: fn(ast_names: NameTable, tables: ASTTables, definition: Struct
         roots.len() == 1 -> roots[0].copy()
         else -> ""
     }
-    rule: SemaCheckRule{type_name: type_name, site: site.copy(), path: path, message: sema_checks_message_text(ast_names, tables, message, source), source: sema_predicate_source(ast_names, tables, tables, condition, source), span: marker.span}
-    Val(SemaCheckUse{rule: rule, condition: condition, message: message})
+    rule: SemaCheckRule{type_name: type_name_text, site: site.copy(), path: path, message: sema_checks_message_text(ast_names, tables, message, source), source: sema_predicate_source(ast_names, tables, tables, condition, source), span: marker.span}
+    Val(SemaCheckUse{rule: rule, condition: condition, message: message, at_target: at_target, at_needs_sema_check: at_needs_sema_check})
 }
 
 sema_checks_refuse: fn(diagnostic: ^^Diagnostic, diagnostics: ^[Diagnostic]) -> SemaCheckUse? {
@@ -259,19 +271,118 @@ sema_checks_malformed: fn(span: Span, problem: String) -> Diagnostic {
     sema_error("E2432", span, problem, "a `#Check` is a pure condition over its value, the message reported when it fails, and optionally the field it is reported at", "write `#Check(<condition>, \"<message>\")`, or `#Check(<condition>, \"<message>\", at: .field)` on the type")
 }
 
-// `.field` written after `at:`.
-sema_checks_at_field: fn(ast_names: NameTable, tables: ASTTables, target: ExprNode) -> String? {
+// `.field` or `.a.b.c` written after `at:`, as its ordered segments.
+sema_checks_at_segments: fn(ast_names: NameTable, tables: ASTTables, target: ExprNode) -> [String]? {
     if ast_expr_kind(tables, target) != .Field { return None }
     view: ast_expr_field(tables, target)
-    if !sema_expr_is_bare_subject(tables, tables, view.base) { return None }
-    Val(ast_name_text(ast_names, view.member))
+    member: ast_name_text(ast_names, view.member)
+    if sema_expr_is_bare_subject(tables, tables, view.base) {
+        return Val([String]{member})
+    }
+    ^prefix: sema_checks_at_segments(ast_names, tables, view.base) ?? return None
+    prefix.push(member)
+    Val(prefix)
+}
+
+// `.field` or `.a.b` written after `at:`, as its dotted path.
+sema_checks_at_field: fn(ast_names: NameTable, tables: ASTTables, target: ExprNode) -> String? {
+    segments: sema_checks_at_segments(ast_names, tables, target) ?? return None
+    Val(segments.join("."))
+}
+
+sema_checks_find_field: fn(ast_names: NameTable, definition: StructDef, name: String) -> Field? {
+    loop field in definition.fields {
+        if ast_name_text(ast_names, field.name) == name { return Val(field.copy()) }
+    }
+    None
 }
 
 sema_checks_declares: fn(ast_names: NameTable, definition: StructDef, name: String) -> Bool {
-    loop field in definition.fields {
-        if ast_name_text(ast_names, field.name) == name { return true }
+    sema_checks_find_field(ast_names, definition, name) != None
+}
+
+// Resolve a local struct declaration by name in `items`, following local
+// type aliases. Returns `1` with the struct when found, `0` when the name
+// is not declared in `items` (e.g. imported from another module), or `-1`
+// when declared as a non-struct item.
+sema_checks_find_local_struct: fn(ast_names: NameTable, items: [Item], name: String, depth: Int) -> {status: Int, def: StructDef?} {
+    if depth > 8 { return {status: 0, def: None} }
+    loop item in items {
+        if item == {
+            .Struct(nested) -> {
+                if ast_name_text(ast_names, nested.name) == name {
+                    return {status: 1, def: Val(nested.copy())}
+                }
+            }
+            .TypeAlias(alias) -> {
+                if ast_name_text(ast_names, alias.name) == name {
+                    if alias.target == .Named(target_name) {
+                        return sema_checks_find_local_struct(ast_names, items, target_name, depth + 1)
+                    }
+                    if alias.target == .Apply(target_name, _) {
+                        return sema_checks_find_local_struct(ast_names, items, target_name, depth + 1)
+                    }
+                    return {status: -1, def: None}
+                }
+            }
+            .Enum(enum_def) -> {
+                if ast_name_text(ast_names, enum_def.name) == name {
+                    return {status: -1, def: None}
+                }
+            }
+            .Distinct(distinct_def) -> {
+                if ast_name_text(ast_names, distinct_def.name) == name {
+                    return {status: -1, def: None}
+                }
+            }
+            .Func(_) | .UnitFamily(_) | .Trait(_) | .Tag(_) | .EffectDecl(_) | .Impl(_) | .Const(_) | .Test(_) | .ExternRust(_) | .Module(_) | .TemplateLoop(_) | .MarkerDecl(_) | .FactDecl(_) -> {}
+        }
     }
-    false
+    {status: 0, def: None}
+}
+
+// Validate every segment of `at: .a.b.c` against `definition` and nested
+// struct declarations in `items`. Returns `Val(false)` when every segment is
+// verified locally, `Val(true)` when a nested segment crosses into a type
+// not declared in `items` (to be verified by Sema's `KeyPath` checker in the
+// generated `validate`), or `None` after pushing `E0302`.
+sema_checks_validate_at_path: fn(ast_names: NameTable, definition: StructDef, items: [Item], segments: [String], target_span: Span, diagnostics: ^[Diagnostic]) -> Bool? {
+    root_type_name: ast_name_text(ast_names, definition.name)
+    ^current_def: definition.copy()
+    ^current_type: root_type_name.copy()
+    loop index in 0..<segments.len() {
+        segment: segments[index]
+        matched: sema_checks_find_field(ast_names, current_def, segment) ?? {
+            fields: [loop field in current_def.fields { "`{ast_name_text(ast_names, field.name)}`" }]
+            diagnostics.push(sema_error("E0302", target_span, "`{current_type}` has no field `{segment}`", "`at:` names the field of `{current_type}` a failure of this check is reported at; its fields are {fields.join(", ")}", "name one of `{current_type}`'s fields, or drop `at:` to report at the field the rule reads"))
+            return None
+        }
+        if index + 1 >= segments.len() { return Val(false) }
+        next_segment: segments[index + 1]
+        next_type_name: if matched.ty == {
+            .Named(named) -> named
+            .Apply(named, _) -> named
+            .Int | .Float | .Bool | .String | .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Option(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) | .Never -> {
+                shown: type_name(matched.ty)
+                diagnostics.push(sema_error("E0302", target_span, "`{shown}` has no field `{next_segment}`", "`at:` names a nested field path through `{current_type}.{segment}`, whose type `{shown}` has no stored struct fields", "name a stored field path on `{root_type_name}`, or drop `at:` to report at the field the rule reads"))
+                return None
+            }
+        }
+        if items.len() == 0 { return Val(false) }
+        found: sema_checks_find_local_struct(ast_names, items, next_type_name, 0)
+        if {
+            found.status == 1 && found.def == .Val(nested_def) -> {
+                current_def = nested_def
+                current_type = next_type_name.copy()
+            }
+            found.status == -1 -> {
+                diagnostics.push(sema_error("E0302", target_span, "`{next_type_name}` has no field `{next_segment}`", "`at:` names a nested field path through `{current_type}.{segment}`, whose type `{next_type_name}` is not a struct with stored fields", "name a stored field path on `{root_type_name}`, or drop `at:` to report at the field the rule reads"))
+                return None
+            }
+            else -> return Val(true)
+        }
+    }
+    Val(false)
 }
 
 // A plain string literal's text; any other message its spelling.
@@ -303,6 +414,9 @@ sema_checks_impl: fn(type_table: Interner, type_delta: ^[InternerDelta], ast_nam
     empty: ast_add_expr_list_lit(^tables, [ExprNode]{}, declared, AST_NODE_GENERATED)
     ^body: [StmtNode]{sema_checks_ast_binding(type_table, type_delta, ^ast_names, ^tables, SEMA_CHECK_FAILED, failed_type, empty, true, declared)}
     loop each in uses {
+        if each.at_needs_sema_check && each.at_target == .Val(target) {
+            body.push(sema_checks_at_keypath_verify(^ast_names, ^tables, target, each.rule.span))
+        }
         body.push(sema_checks_rule_loop(type_table, type_delta, ^ast_names, ^tables, each, each.rule.span))
     }
     // `if !jet_check_failed.is_empty() { return Err(ValidationError{fields: jet_check_failed}) }`
@@ -331,6 +445,26 @@ sema_checks_impl: fn(type_table: Interner, type_delta: ^[InternerDelta], ast_nam
     function.body = body
     validate: owned_trait_for_role(OWNED_ROLE_VALIDATE) ?? panic("the owned-trait registry names the Validate role")
     ImplDef{span: span, type_name: definition.name, type_span: definition.name_span, trait_name: name_intern(^ast_names, validate.name), trait_span: Val(span), operator_rhs: None, operator_marker: None, methods: [Func]{function}, delegation_field: name_empty(), assoc_type_impls: [NamedType]{}, constants: [ImplConstValue]{}, is_generated_serde: false, os_target: name_empty(), type_params: definition.type_params.copy()}
+}
+
+// `_: FieldChecks.over(self).check(true, at: <target>, reason: "")`: verifies
+// a nested `at:` path that crosses into an imported struct through Sema's
+// `KeyPath` resolver without changing runtime failures.
+sema_checks_at_keypath_verify: fn(ast_names: ^NameTable, tables: ^ASTTables, target: ExprNode, span: Span) -> StmtNode {
+    checks_owner: sema_checks_ast_ident(^ast_names, ^tables, "FieldChecks", span)
+    self_ref: sema_checks_ast_ident(^ast_names, ^tables, "self", span)
+    started: sema_checks_ast_method_call(^ast_names, ^tables, checks_owner, "over", [ExprNode]{self_ref}, span)
+    always_ok: ast_add_expr_bool(^tables, true, span, AST_NODE_GENERATED)
+    empty_reason: sema_checks_ast_string(^ast_names, ^tables, "", span)
+    at_label: CallLabel{name: name_intern(^ast_names, "at"), span: span}
+    reason_label: CallLabel{name: name_intern(^ast_names, "reason"), span: span}
+    call_args: [CallArg]{
+        CallArg{convention: AccessConvention.Read, expr: always_ok, span: span, flags: AST_EMPTY_CALL_ARG_FLAGS, label: None, spread: false},
+        CallArg{convention: AccessConvention.Read, expr: target, span: ast_expr_span(tables, target), flags: AST_EMPTY_CALL_ARG_FLAGS, label: Val(at_label), spread: false},
+        CallArg{convention: AccessConvention.Read, expr: empty_reason, span: span, flags: AST_EMPTY_CALL_ARG_FLAGS, label: Val(reason_label), spread: false},
+    }
+    checked: ast_add_expr_method_call(^tables, started, name_intern(^ast_names, "check"), span, [Type]{}, [Type]{}, call_args, AST_NODE_GENERATED)
+    ast_add_stmt_val(^tables, ast_binding(name_intern(^ast_names, "_"), span, false, checked, None))
 }
 
 // `loop [self.copy()] { if !(<condition>) { ^jet_check_failed.push(FieldError{…}) } }`,

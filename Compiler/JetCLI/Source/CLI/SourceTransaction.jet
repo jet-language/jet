@@ -400,6 +400,23 @@ jet_cli_fix_name: fn(stem: String) -> String {
     sanitized
 }
 
+// When a fix transaction edits an enclosing `package.jet`, return the nearest
+// enclosing directory whose `package.jet` is in `changes` so journal placement
+// can proceed while the malformed manifest on disk is being fixed.
+priv jet_cli_fix_edited_manifest_root: fn(parent: String, changes: [JetCLISourceChange]) -> String? {
+    ^best: String?{None}
+    loop change in changes {
+        if change.before == change.after { skip }
+        if jet_cli_file_name(change.path) != JET_CLI_PACKAGE_FILE { skip }
+        dir: jet_cli_parent(change.path) ?? skip
+        encloses: dir == "/" || parent == dir || parent.starts_with("{dir}/")
+        if !encloses { skip }
+        deeper: if best == .Val(current) { dir.len() > current.len() } else { true }
+        if deeper { best = Val(dir) }
+    }
+    best
+}
+
 // `semantic_ops`: the fix's renames (jet_cli_semantic_rename_ops), none when
 // it renames nothing or its checks gave no rename authority; the receipt then
 // records the exact changed byte region instead. `others`: the other files
@@ -407,15 +424,19 @@ jet_cli_fix_name: fn(stem: String) -> String {
 jet_cli_commit_fix: fn(file: String, before: [U8], staged: [U8], semantic_ops: ^^[JetCLISemOp], skipped: [JetCLIFixSkip], others: ^^[JetCLISourceChange]) -[FS, Env, Exec, Time, IO, FFI, Net]> String JetCLIReadError! {
     path: cli_files.realpath(file) !! return Err(jet_cli_read_error("could not canonicalize fix target `{file}`: {jet_cli_io_error_text(err)}"))
     parent: jet_cli_parent(path) ?? return Err(jet_cli_read_error("fix target has no parent directory"))
+    ^changes: [JetCLISourceChange]{JetCLISourceChange{path: path.copy(), before: before.copy(), after: staged.copy()}}
+    loop other in others.move() {
+        other_path: cli_files.realpath(other.path) !! return Err(jet_cli_read_error("could not canonicalize fix target `{other.path}`: {jet_cli_io_error_text(err)}"))
+        changes.push(JetCLISourceChange{path: other_path, before: other.before.move(), after: other.after.move()})
+    }
     ^cache: WorkspaceDeclarationCache.new()
     // Absence selects the standalone-file root; a failed manifest observation
-    // is distinct and must not be flattened into that fallback.
+    // is distinct and must not be flattened into that fallback unless this
+    // transaction itself is editing the enclosing `package.jet`.
     found: if jet_cli_find_package_root_checked(^cache, parent) == {
         .Val(value) -> Val(value)
         .None -> None
-        .Err(error) -> {
-            return Err(jet_cli_read_error(error.diagnostic.what))
-        }
+        .Err(error) -> Val(jet_cli_fix_edited_manifest_root(parent, changes) ?? return Err(jet_cli_read_error(error.diagnostic.what)))
     }
     ^root: found ?? parent
     if found == None {
@@ -445,11 +466,6 @@ jet_cli_commit_fix: fn(file: String, before: [U8], staged: [U8], semantic_ops: ^
     }
     ^operations: semantic_ops.move()
     if operations.len() == 0 { operations = jet_cli_fix_rewrite(before, staged) }
-    ^changes: [JetCLISourceChange]{JetCLISourceChange{path: path, before: before.copy(), after: staged.copy()}}
-    loop other in others.move() {
-        other_path: cli_files.realpath(other.path) !! return Err(jet_cli_read_error("could not canonicalize fix target `{other.path}`: {jet_cli_io_error_text(err)}"))
-        changes.push(JetCLISourceChange{path: other_path, before: other.before.move(), after: other.after.move()})
-    }
     log: jet_cli_fix_log(root, name, changes, operations, skipped)
     jet_cli_transaction_commit_locked(project, journal, changes, "{name}.log.json", log)!
 }

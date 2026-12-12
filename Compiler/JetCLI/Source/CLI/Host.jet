@@ -270,9 +270,10 @@ use {
     jet_plugin.[
         PlugVerifyBounds,
         PlugVerifyFunc,
+        PlugVerifyHelperSpec,
         jet_plugin_link,
         plug_link_component,
-        plug_verify_module,
+        plug_verify_module_helpers,
     ]
     jet_sema.[sema_no_run_diagnostic, sema_user_template_ct_value]
     jet_semindex.[SemIndex, semindex_attach_package_facts]
@@ -5482,8 +5483,8 @@ jet_cli_plan_allows_attach: fn(plan: JetCLIPlan) -> Bool {
 // pg_translate_in_child): reads raw binary .wasm Component bytes from fd 3,
 // translates and compiles every guest function, lays out a flat position-
 // independent image with entry at offset 0 and descriptor/data appended,
-// verifies every guest function with plug_verify_module before any code can
-// run, and writes the verified image to memfd fd 4 (diagnostics to fd 5).
+// verifies every guest function with plug_verify_module_helpers before any
+// code can run, and writes the verified image to memfd fd 4 (diagnostics to fd 5).
 jet_cli_plugin_translator_fail: fn(code: Int, message: String) -> Never {
     cli_files.write_bytes("/proc/self/fd/5", message.bytes()).drop("the translator error pipe may already be closed")
     cli_process.exit(code)
@@ -5528,6 +5529,32 @@ jet_cli_plugin_helper_stub: fn(symbol: String) -> [U8] {
             0x48, 0xc7, 0x07, 0x06, 0x00, 0x00, 0x00,
             0x48, 0xc7, 0xc0, 0xff, 0xff, 0xff, 0xff,
             0xc3,
+        }
+    }
+}
+
+jet_cli_plugin_helper_spec: fn(symbol: String, target: Int) -> PlugVerifyHelperSpec {
+    if symbol == {
+        "jet_plugin_host_import" -> PlugVerifyHelperSpec{
+            target: target,
+            needs_instance: true,
+            has_area: true,
+            area_reg: 2,
+            area_bytes: 24,
+        }
+        "jet_plugin_clz" | "jet_plugin_ctz" | "jet_plugin_popcnt" | "jet_plugin_f64_from_u64" | "jet_plugin_f32_from_i64" | "jet_plugin_f64_min" | "jet_plugin_f64_max" | "jet_plugin_f64_copysign" | "jet_plugin_f64_abs" | "jet_plugin_f64_neg" | "jet_plugin_f64_nearest" | "jet_std_math_ceil" | "jet_std_math_floor" | "jet_std_math_trunc" | "jet_std_math_sqrt" -> PlugVerifyHelperSpec{
+            target: target,
+            needs_instance: false,
+            has_area: false,
+            area_reg: -1,
+            area_bytes: 0,
+        }
+        else -> PlugVerifyHelperSpec{
+            target: target,
+            needs_instance: true,
+            has_area: false,
+            area_reg: -1,
+            area_bytes: 0,
         }
     }
 }
@@ -5604,12 +5631,13 @@ jet_cli_plugin_translator_main: fn() -> Never {
                     is_thunk[row] -> 6
                     else -> -1
                 },
+                inst_reg: if row == 0 { 6 } else { 7 },
             },
         )
         loop byte in func.code { image.push(byte) }
     }
     ^helper_offsets: [String:Int]{}
-    ^helper_targets: [Int]{}
+    ^helper_specs: [PlugVerifyHelperSpec]{}
     loop func in functions {
         loop reloc in func.relocs {
             if reloc.kind != X64_RELOC_RUNTIME { skip }
@@ -5618,7 +5646,7 @@ jet_cli_plugin_translator_main: fn() -> Never {
             loop image.len() % 16 != 0 { image.push(U8{0x90}) }
             at: image.len()
             helper_offsets[sym] = at
-            helper_targets.push(at)
+            helper_specs.push(jet_cli_plugin_helper_spec(sym, at))
             loop byte in jet_cli_plugin_helper_stub(sym) { image.push(byte) }
         }
     }
@@ -5666,7 +5694,7 @@ jet_cli_plugin_translator_main: fn() -> Never {
             jet_cli_plugin_put32(^image, place, disp)
         }
     }
-    if plug_verify_module(image, verify_funcs, bounds, helper_targets) == .Val(failure) {
+    if plug_verify_module_helpers(image, verify_funcs, bounds, helper_specs) == .Val(failure) {
         jet_cli_plugin_translator_fail(1, "code verification failed in `{failure.function}` at 0x{failure.offset}: {failure.reason}")
     }
     cli_files.write_bytes("/proc/self/fd/4", image) !! jet_cli_plugin_translator_fail(1, "couldn't write verified code image: {err:Debug}")

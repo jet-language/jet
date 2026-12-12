@@ -3314,9 +3314,14 @@ sema_checked_type_def: fn(type_delta: ^[InternerDelta], tables: ASTTables, own: 
                 sema_checked_validate_static_only(^type_delta, graph, nominal, value, leaf, ^diagnostics)
             }
             fields: sema_checked_struct_fields(^type_delta, tables, own, graph, module_row, value, generic_params, ^diagnostics)
+            caller_row: sema_type_module_row(graph, module_row.module_identity)
             ^range_fields: [{name: String, lo: Int, hi: Int}]{}
             loop field in fields {
-                if !field.computed && types_view(graph.interner, type_delta, field.ty) == .InlineRange(_, lo, hi) { range_fields.push({name: field.name.copy(), lo: lo, hi: hi}) }
+                if !field.computed {
+                    if sema_refinement_field_range(^type_delta, graph, field.ty, caller_row) == .Val(bounds) {
+                        range_fields.push({name: field.name.copy(), lo: bounds.lo, hi: bounds.hi})
+                    }
+                }
             }
             predicates = sema_predicate_rules(module_row.check_rules, name, range_fields)
             kind = Val(TTypeDefKind.Struct{fields: fields, methods: sema_checked_nominal_methods(graph, definition, nominal.methods)})
@@ -3351,7 +3356,11 @@ sema_checked_type_def: fn(type_delta: ^[InternerDelta], tables: ASTTables, own: 
             sema_checked_private_written_types(graph, module_row, base_id, value.base_span, ^diagnostics)
             base_id2: types_intern_syntax(graph.interner, ^type_delta, value.base)
             base: sema_checked_qualify_type_with_generics(^type_delta, graph, base_id2, module_row.module_identity, generic_params)
-            kind = Val(TTypeDefKind.Distinct{base: base, range: value.range.map(fn(item) { TIntegerRange{lo: item.lo, hi: item.hi} })})
+            range: value.range.map(fn(item) { TIntegerRange{lo: item.lo, hi: item.hi} })
+            if range == .Val(bounds) {
+                predicates = [TPredicateRule]{sema_distinct_range_predicate(bounds.lo, bounds.hi)}
+            }
+            kind = Val(TTypeDefKind.Distinct{base: base, range: range})
         }
         .TypeAlias(value) -> {
             target_id: types_intern_syntax(graph.interner, ^type_delta, value.target)

@@ -33,7 +33,15 @@ state: fn() -[Browser, DB, Env, State]> String {
 
 inside_world: fn(label: String) -[Browser, DB, Env, IO, Rand, State]> {
     print("{label} start: {state()}")
+    before_env: env.environment()
+    assert(before_env.get("JET_OWNER_KIND") == None)
+    before_vars: env.vars() !! panic("vars before set: {err:Debug}")
+    assert(!before_vars.contains("JET_OWNER_KIND"))
     env.set("JET_OWNER_KIND", label) !! panic("set JET_OWNER_KIND: {err:Debug}")
+    after_env: env.environment()
+    assert(after_env.get("JET_OWNER_KIND") == Val((label)))
+    after_vars: env.vars() !! panic("vars after set: {err:Debug}")
+    assert(after_vars.contains("JET_OWNER_KIND"))
     local.set("theme", label)
     session.set("tab", label)
     random.seed(11)
@@ -60,6 +68,29 @@ run: fn() {
     testing.world(
         fn(world) { inside_world("right") },
     )
+    #Context(env: {JET_OWNER_KIND: "context", JET_CONTEXT_ONLY: "outer"}) {
+        testing.world(
+            fn(world) {
+                isolated_env: env.environment()
+                assert(isolated_env.get("JET_OWNER_KIND") == None)
+                assert(isolated_env.get("JET_CONTEXT_ONLY") == None)
+                isolated_vars: env.vars() !! panic("vars in world under context: {err:Debug}")
+                assert(!isolated_vars.contains("JET_OWNER_KIND"))
+                assert(!isolated_vars.contains("JET_CONTEXT_ONLY"))
+                env.set("JET_OWNER_KIND", "scoped") !! panic("set scoped JET_OWNER_KIND: {err:Debug}")
+                updated_env: env.environment()
+                assert(updated_env.get("JET_OWNER_KIND") == Val("scoped"))
+                assert(updated_env.get("JET_CONTEXT_ONLY") == None)
+                updated_vars: env.vars() !! panic("vars after scoped set: {err:Debug}")
+                assert(updated_vars.contains("JET_OWNER_KIND"))
+                assert(!updated_vars.contains("JET_CONTEXT_ONLY"))
+            },
+        )
+    }
+    assert(env.environment().get("JET_OWNER_KIND") == Val("process"))
+    assert(env.environment().get("JET_CONTEXT_ONLY") == None)
+    assert((env.vars()!).contains("JET_OWNER_KIND"))
+    assert(!(env.vars()!).contains("JET_CONTEXT_ONLY"))
     next: random.int(0, 1000000)
     print("process stream kept: {next == second}")
     print("process end: {state()}")

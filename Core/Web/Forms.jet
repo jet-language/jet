@@ -1,5 +1,10 @@
 // core.web.forms — typed HTML forms and validation carriers.
 
+use {
+    core.encoding.validate.[Validate, ValidationError]
+    core.predicate.[PredicateExpr, PredicateInfo, PredicateKind, PredicateNode, PredicateOrigin]
+}
+
 priv C_MAX_FORM_BYTES: 1048576
 
 priv C_MAX_FORM_FIELDS: 256
@@ -124,6 +129,19 @@ WebFormState: struct {
 WebFormInput: struct {
     type_name: String,
     fields: [WebFormFieldSpec],
+    predicates: [PredicateInfo],
+
+    /// Returns this input with `predicates` attached as its validation rules.
+    ///
+    /// ```jet
+    /// spec: WebFormFieldSpec{name: "name", value_type: .String, required: true, default: None, label: "Name", control: .Text, group: None, wire_name: "name"}
+    /// base: input("Person", [spec]) !! panic("bad input")
+    /// form_input: base.with_predicates([PredicateInfo]{PredicateInfo.of(.Check, "name", "name", "required", ".len() > 0")})
+    /// form_input.predicates.len() // => 1
+    /// ```
+    with_predicates: fn(self, predicates: [PredicateInfo]) -> WebFormInput {
+        WebFormInput{type_name: self.type_name.copy(), fields: copy_fields(self.fields), predicates: predicates.copy()}
+    }
 }
 
 // A form for the fields of `Model`, a `#Web.Form` struct: `web.form(Model,
@@ -134,6 +152,7 @@ WebFormTyped: struct<Model> {
     form: WebForm,
     action: String,
     input: WebFormInput,
+    path_errors: [String:[String]],
 
     /// Sets `field` to `value`, as the browser would.
     ///
@@ -300,6 +319,77 @@ WebFormTyped: struct<Model> {
     /// ```
     errors: fn(self) -> WebFormErrorState { typed_errors(self) }
 
+    /// The validation errors currently recorded at `path` (including nested
+    /// dotted key paths such as `.ship_to.country`).
+    ///
+    /// ```jet
+    /// spec: WebFormFieldSpec{name: "name", value_type: .String, required: true, default: None, label: "Name", control: .Text, group: None, wire_name: "name"}
+    /// form_input: input("Person", [spec]) !! panic("bad input")
+    /// ^form: typed<WebFormFieldState>(form_input, "save") !! panic("bad form")
+    /// typed_validate(^form) !! ()
+    /// form.errors_at(.name)[0] // => required
+    /// ```
+    errors_at: fn<F>(self, path: KeyPath<Model, F>) -> [String] {
+        wanted: path.name()
+        loop entry in self.form.fields {
+            if entry.name == wanted { return entry.errors.copy() }
+        }
+        self.path_errors.get(wanted) ?? [String]{}
+    }
+
+    /// Maps each failure in `failed` onto the matching field (by its dotted
+    /// key path) or onto the form root when `FieldError.path` is empty, and
+    /// marks the form invalid when any failure is recorded.
+    ///
+    /// ```jet
+    /// spec: WebFormFieldSpec{name: "name", value_type: .String, required: true, default: None, label: "Name", control: .Text, group: None, wire_name: "name"}
+    /// form_input: input("Person", [spec]) !! panic("bad input")
+    /// ^form: typed<WebFormFieldState>(form_input, "save") !! panic("bad form")
+    /// form.apply_validation(ValidationError{fields: [FieldError]{FieldError{path: "name", reason: "taken"}, FieldError{path: "", reason: "check dates"}}})
+    /// form.errors_at(.name)[0] // => taken
+    /// form.form.form_error // => check dates
+    /// ```
+    apply_validation: fn(^self, failed: ValidationError) {
+        loop i in 0..<self.form.fields.len() {
+            self.form.fields[i].errors = [String]{}
+        }
+        self.path_errors = [String:[String]]{}
+        self.form.form_error = ""
+        if failed.fields.len() == 0 {
+            self.form.status = WebFormStatus.Dirty
+            return
+        }
+        loop failure in failed.fields {
+            record_typed_failure(^self, failure.path, failure.reason)
+        }
+        self.form.status = WebFormStatus.Invalid
+    }
+
+    /// The `PredicateInfo` rules derived from `Model` and attached to this form.
+    ///
+    /// ```jet
+    /// spec: WebFormFieldSpec{name: "name", value_type: .String, required: true, default: None, label: "Name", control: .Text, group: None, wire_name: "name"}
+    /// form_input: input("Person", [spec]) !! panic("bad input")
+    /// form: typed<WebFormFieldState>(form_input, "save") !! panic("bad form")
+    /// form.predicates().len() // => 0
+    /// ```
+    predicates: fn(self) -> [PredicateInfo] { self.input.predicates.copy() }
+
+    /// Returns this form with `predicates` attached to its input.
+    ///
+    /// ```jet
+    /// spec: WebFormFieldSpec{name: "name", value_type: .String, required: true, default: None, label: "Name", control: .Text, group: None, wire_name: "name"}
+    /// form_input: input("Person", [spec]) !! panic("bad input")
+    /// base: typed<WebFormFieldState>(form_input, "save") !! panic("bad form")
+    /// form: base.with_predicates([PredicateInfo]{PredicateInfo.of(.Check, "name", "name", "required", ".len() > 0")})
+    /// form.predicates().len() // => 1
+    /// ```
+    with_predicates: fn(self, predicates: [PredicateInfo]) -> WebFormTyped<Model> {
+        ^out: self.copy()
+        out.input = out.input.with_predicates(predicates)
+        out
+    }
+
     /// The form as accessible HTML, as `typed_html` renders it.
     ///
     /// ```jet
@@ -317,6 +407,16 @@ WebFormTyped: struct<Model> {
 WebFormActionError: struct {
     field_errors: [String:[String]],
     form_errors: [String],
+
+    /// The action errors recorded at `path` (including nested dotted key paths).
+    ///
+    /// ```jet
+    /// error: action_field_error(action_error(), "name", "taken")
+    /// error.errors_at(KeyPath<WebFormFieldState, String>{.name})[0] // => taken
+    /// ```
+    errors_at: fn<Model, F>(self, path: KeyPath<Model, F>) -> [String] {
+        self.field_errors.get(path.name()) ?? [String]{}
+    }
 
     impl Display {
         /// The fixed caller-facing sentence; the errors stay in `debug`.
@@ -564,7 +664,21 @@ input: fn(name: String, fields: [WebFormFieldSpec]) -> WebFormInput WebFormError
         names.push(entry.name.copy())
         wires.push(entry.wire_name.copy())
     }
-    Ok(WebFormInput{type_name: name.copy(), fields: copy_fields(fields)})
+    Ok(WebFormInput{type_name: name.copy(), fields: copy_fields(fields), predicates: [PredicateInfo]{}})
+}
+
+// Compiler hook used by `web.form(Model, action: …)` to attach each of
+// `Model`'s published `PredicateInfo` rules onto the derived `WebFormInput`.
+priv __input_with_rule: fn(form_input: WebFormInput, origin_name: String, site: String, path: String, message: String, source: String) -> WebFormInput {
+    origin: if origin_name == {
+        "Range" -> PredicateOrigin.Range
+        "Pre" -> PredicateOrigin.Pre
+        "Post" -> PredicateOrigin.Post
+        else -> PredicateOrigin.Check
+    }
+    ^predicates: form_input.predicates.copy()
+    predicates.push(PredicateInfo.of(origin, site, path, message, source))
+    WebFormInput{type_name: form_input.type_name.copy(), fields: copy_fields(form_input.fields), predicates: predicates}
 }
 
 /// The input with field `old_name` named `new_name`, on the wire too.
@@ -609,7 +723,7 @@ input_exclude: fn(form_input: WebFormInput, name: String) -> WebFormInput WebFor
     }
     if !found { return Err(WebFormError.Missing) }
     if !fields_valid(fields) { return Err(WebFormError.Invalid) }
-    Ok(WebFormInput{type_name: form_input.type_name.copy(), fields: fields})
+    Ok(WebFormInput{type_name: form_input.type_name.copy(), fields: fields, predicates: form_input.predicates.copy()})
 }
 
 /// The input with every field name and wire name between `prefix` and `suffix`.
@@ -624,10 +738,10 @@ input_group: fn(form_input: WebFormInput, prefix: String, suffix: String) -> Web
     if prefix.len() == 0 && suffix.len() == 0 { return Err(WebFormError.Invalid) }
     ^fields: [WebFormFieldSpec]{}
     loop item in form_input.fields {
-        fields.push(WebFormFieldSpec{name: "{prefix}{item.name}{suffix}", value_type: item.value_type, required: item.required, default: item.default.copy(), label: item.label.copy(), control: item.control, group: item.group.copy(), wire_name: "{prefix}{item.wire_name}{suffix}"})
+        fields.push(WebFormFieldSpec{name: "{prefix}{item.name}{suffix}", value_type: item.value_type.copy(), required: item.required, default: item.default.copy(), label: item.label.copy(), control: item.control.copy(), group: item.group.copy(), wire_name: "{prefix}{item.wire_name}{suffix}"})
     }
     if !fields_valid(fields) { return Err(WebFormError.Invalid) }
-    Ok(WebFormInput{type_name: form_input.type_name.copy(), fields: fields})
+    Ok(WebFormInput{type_name: form_input.type_name.copy(), fields: fields, predicates: form_input.predicates.copy()})
 }
 
 /// The input with field `name` replaced by `replacement`.
@@ -674,7 +788,7 @@ typed: fn<Model>(form_input: WebFormInput, action: String) -> WebFormTyped<Model
     }
     endpoint: if action.starts_with("/") || action.contains("://") { action.copy() } else { "/actions/{action}" }
     states: states_from_specs(form_input.fields)
-    Ok(WebFormTyped<Model>{form: WebForm{action: endpoint, method: "POST", fields: states, status: WebFormStatus.Idle, form_error: "", focused: ""}, action: action.copy(), input: form_input.copy()})
+    Ok(WebFormTyped<Model>{form: WebForm{action: endpoint, method: "POST", fields: states, status: WebFormStatus.Idle, form_error: "", focused: ""}, action: action.copy(), input: form_input.copy(), path_errors: [String:[String]]{}})
 }
 
 /// Sets field `key_path` to `value`, as the browser would.
@@ -687,7 +801,11 @@ typed: fn<Model>(form_input: WebFormInput, action: String) -> WebFormTyped<Model
 /// form.form.fields[0].value // => Ada
 /// ```
 typed_set: fn<Model, T>(form: ^WebFormTyped<Model>, key_path: KeyPath<Model, T>, value: String) WebFormError! {
-    set(^form.form, key_path.name(), value)!
+    name: key_path.name()
+    set(^form.form, name, value)!
+    form.form.form_error = ""
+    ^_: form.path_errors.remove(name)
+    Ok()
 }
 
 /// Runs `validator` on field `key_path`'s value and marks the field's result; `timing` and `delay_ms` name when a browser would run it.
@@ -712,7 +830,7 @@ typed_set_async_validator: fn<Model, T, E>(form: ^WebFormTyped<Model>, key_path:
             form.form.status = WebFormStatus.Validating
             validator(form.form.fields[i].value.copy())!
             form.form.fields[i].validating = false
-            valid: validate_field_form(^form.form, name)
+            valid: validate_typed_field_only(^form, name)
             if valid { form.form.status = WebFormStatus.Dirty } else {
                 form.form.status = WebFormStatus.Invalid
             }
@@ -784,6 +902,17 @@ action_form_error: fn(error: WebFormActionError, message: String) -> WebFormActi
     out
 }
 
+priv FormCheckedDocSample: struct {
+    ok: Bool,
+
+    impl Validate {
+        validate: fn(self) -[]> ValidationError! {
+            if self.ok { return Ok() }
+            Err(ValidationError{fields: [FieldError]{FieldError{path: "ok", reason: "must be true"}}})
+        }
+    }
+}
+
 /// A model's own checks (its `#Check` rules or written `impl T.Validate`) as
 /// a form action's result: the value, or every failure as the action's
 /// errors. Each failure is reported against its key path (`ship_to.country`
@@ -791,16 +920,7 @@ action_form_error: fn(error: WebFormActionError, message: String) -> WebFormActi
 /// rule over the whole value (path `""`) against the form.
 ///
 /// ```jet
-/// FormCheckedSample: struct {
-///     ok: Bool,
-///     impl Validate {
-///         validate: fn(self) -[]> ValidationError! {
-///             if self.ok { return Ok() }
-///             Err(ValidationError{fields: [FieldError]{FieldError{path: "ok", reason: "must be true"}}})
-///         }
-///     }
-/// }
-/// kept: action_checked(FormCheckedSample{ok: true}) !! panic("unexpected validation error")
+/// kept: action_checked(FormCheckedDocSample{ok: true}) !! panic("unexpected validation error")
 /// kept.ok // => true
 /// ```
 action_checked: fn<Model: Validate>(value: Model) -> Model WebFormActionError! {
@@ -825,7 +945,8 @@ action_validation: fn(failed: ValidationError) -> WebFormActionError {
     out
 }
 
-/// Leaves field `key_path`, which validates it.
+/// Leaves field `key_path`, which validates it against both field type and
+/// attached `PredicateInfo` rules.
 ///
 /// ```jet
 /// spec: WebFormFieldSpec{name: "name", value_type: .String, required: true, default: None, label: "Name", control: .Text, group: None, wire_name: "name"}
@@ -836,10 +957,28 @@ action_validation: fn(failed: ValidationError) -> WebFormActionError {
 /// form.form.fields[0].touched // => true
 /// ```
 typed_blur: fn<Model, T>(form: ^WebFormTyped<Model>, key_path: KeyPath<Model, T>) WebFormError! {
-    blur(^form.form, key_path.name())!
+    name: key_path.name()
+    ^found: false
+    loop entry in form.form.fields {
+        if entry.name == name {
+            found = true
+            break
+        }
+    }
+    if !found { return Err(WebFormError.Missing) }
+    valid: validate_typed_field_only(^form, name)
+    if !valid {
+        form.form.status = WebFormStatus.Invalid
+        return Err(WebFormError.Validation)
+    }
+    form.form.status = WebFormStatus.Dirty
+    form.form.focused = ""
+    Ok()
 }
 
-/// Validates every field, marking each failure on its field; any failure is `WebFormError.Validation`.
+/// Validates every field and every attached `PredicateInfo` rule, marking each
+/// failure at its dotted key path (or at the form root for multi-field rules);
+/// any failure is `WebFormError.Validation`.
 ///
 /// ```jet
 /// spec: WebFormFieldSpec{name: "name", value_type: .String, required: true, default: None, label: "Name", control: .Text, group: None, wire_name: "name"}
@@ -848,7 +987,10 @@ typed_blur: fn<Model, T>(form: ^WebFormTyped<Model>, key_path: KeyPath<Model, T>
 /// typed_validate(^form) !! ()
 /// typed_state(form) // => invalid
 /// ```
-typed_validate: fn<Model>(form: ^WebFormTyped<Model>) WebFormError! { validate(^form.form)! }
+typed_validate: fn<Model>(form: ^WebFormTyped<Model>) WebFormError! {
+    if !apply_typed_validation(^form) { return Err(WebFormError.Validation) }
+    Ok()
+}
 
 /// The form, marked as validating, with the check pending.
 ///
@@ -891,7 +1033,7 @@ typed_validate_field: fn<Model, T, E>(form: WebFormTyped<Model>, key_path: KeyPa
             out.form.status = WebFormStatus.Validating
             validator(out.form.fields[i].value.copy())!
             out.form.fields[i].validating = false
-            valid = validate_field_form(^out.form, name)
+            valid = validate_typed_field_only(^out, name)
             if valid { out.form.status = WebFormStatus.Dirty } else {
                 out.form.status = WebFormStatus.Invalid
             }
@@ -917,7 +1059,8 @@ typed_validation_render: fn<Model>(chain: WebFormValidationChain<Model>) -> Stri
     "{chain.field}:invalid"
 }
 
-/// Validates every field, then marks the form submitted and renders it.
+/// Validates every field and every attached `PredicateInfo` rule, then marks
+/// the form submitted and renders it.
 ///
 /// ```jet
 /// spec: WebFormFieldSpec{name: "name", value_type: .String, required: true, default: None, label: "Name", control: .Text, group: None, wire_name: "name"}
@@ -929,7 +1072,7 @@ typed_validation_render: fn<Model>(chain: WebFormValidationChain<Model>) -> Stri
 /// html.contains("success") // => true
 /// ```
 typed_submit: fn<Model>(form: ^WebFormTyped<Model>) -> String WebFormError! {
-    if !apply_validation(^form.form) { return Err(WebFormError.Validation) }
+    if !apply_typed_validation(^form) { return Err(WebFormError.Validation) }
     form.form.status = WebFormStatus.Submitted
     typed_html(form)
 }
@@ -944,8 +1087,8 @@ typed_submit: fn<Model>(form: ^WebFormTyped<Model>) -> String WebFormError! {
 /// typed_no_script(form) !! panic("invalid") // => name=Ada+Lovelace
 /// ```
 typed_no_script: fn<Model>(form: WebFormTyped<Model>) -> String WebFormError! {
-    ^checked: form.form.copy()
-    if !apply_validation(^checked) { return Err(WebFormError.Validation) }
+    ^checked: form.copy()
+    if !apply_typed_validation(^checked) { return Err(WebFormError.Validation) }
     encode_typed_input(form.input, decoded_from_input(form))
 }
 
@@ -1054,6 +1197,11 @@ typed_errors: fn<Model>(form: WebFormTyped<Model>) -> WebFormErrorState {
     loop entry in form.form.fields {
         if entry.errors.len() > 0 { _: names.add(entry.name.copy(), entry.errors.copy()) }
     }
+    loop (path, messages) in form.path_errors {
+        if messages.len() > 0 && names.get(path) == None {
+            _: names.add(path.copy(), messages.copy())
+        }
+    }
     ^form_errors: [String]{}
     if form.form.form_error.len() > 0 { form_errors.push(form.form.form_error.copy()) }
     WebFormErrorState{fields: names, form: form_errors}
@@ -1092,6 +1240,7 @@ typed_focus: fn<Model, T>(form: ^WebFormTyped<Model>, key_path: KeyPath<Model, T
 typed_cancel: fn<Model>(form: ^WebFormTyped<Model>) {
     form.form.status = WebFormStatus.Idle
     form.form.form_error = ""
+    form.path_errors = [String:[String]]{}
 }
 
 /// The state of field `key_path`; a field the form has no input for is `WebFormError.Missing`.
@@ -1123,7 +1272,7 @@ typed_select_field: fn<Model, T>(form: WebFormTyped<Model>, key_path: KeyPath<Mo
 /// checking.pending // => false
 /// ```
 typed_validation_wait: fn<Model>(validation: ^WebFormValidation<Model>) WebFormError! {
-    result: validate(^validation.form.form)!
+    result: typed_validate(^validation.form)!
     validation.pending = false
     result
 }
@@ -1212,6 +1361,8 @@ priv render_typed_html: fn<Model>(form: WebFormTyped<Model>) -> String {
         if invalid { out = "{out} aria-describedby=\"{id}-error\"" }
         if spec.required { out = "{out} required" }
         if form.form.focused == spec.name { out = "{out} autofocus" }
+        constraints: html_field_constraints(spec, form.input.predicates)
+        if constraints.len() > 0 { out = "{out}{constraints}" }
         if spec.control == WebFormControl.Checkbox {
             out = "{out} value=\"true\""
             if value == "true" || value == "1" { out = "{out} checked" }
@@ -1374,7 +1525,7 @@ priv states_from_specs: fn(fields: [WebFormFieldSpec]) -> [WebFormFieldState] {
     loop entry in fields {
         ^value: ""
         if entry.default != None { value = entry.default.copy() ?? "" }
-        out.push(WebFormFieldState{name: entry.name.copy(), value_type: entry.value_type, required: entry.required, value: value, touched: false, validating: false, errors: [String]{}})
+        out.push(WebFormFieldState{name: entry.name.copy(), value_type: entry.value_type.copy(), required: entry.required, value: value, touched: false, validating: false, errors: [String]{}})
     }
     out
 }
@@ -1640,3 +1791,606 @@ priv slice_text: fn(text: String, start: Int, end: Int) -> String {
         i += 1
     }
 }
+
+// ---- PredicateInfo validation & HTML constraint attributes ----------------
+
+priv FormEvalValue: enum {
+    IntVal(value: Int),
+    FloatVal(value: Float),
+    TextVal(value: String),
+    BoolVal(value: Bool),
+    AbsentVal,
+    Unknown,
+}
+
+priv record_typed_failure: fn<Model>(form: ^WebFormTyped<Model>, path: String, reason: String) {
+    if reason.len() == 0 { return }
+    if path.len() == 0 {
+        if form.form.form_error.len() == 0 {
+            form.form.form_error = reason.copy()
+        } else if !form.form.form_error.contains(reason) {
+            form.form.form_error = "{form.form.form_error}; {reason}"
+        }
+        return
+    }
+    loop i in 0..<form.form.fields.len() {
+        if form.form.fields[i].name == path {
+            if !contains_name(form.form.fields[i].errors, reason) {
+                form.form.fields[i].errors.push(reason.copy())
+            }
+            form.form.fields[i].touched = true
+            return
+        }
+    }
+    existing: form.path_errors.get(path)
+    if existing == None {
+        _: form.path_errors.add(path.copy(), [String]{reason.copy()})
+    } else {
+        ^list: existing.copy()
+        if !contains_name(list, reason) {
+            list.push(reason.copy())
+            _: form.path_errors.add(path.copy(), list)
+        }
+    }
+}
+
+priv apply_typed_validation: fn<Model>(form: ^WebFormTyped<Model>) -> Bool {
+    form.form.form_error = ""
+    form.path_errors = [String:[String]]{}
+    ^ok: apply_validation(^form.form)
+    loop rule in form.input.predicates {
+        if eval_predicate(rule.expr, rule.expr.root, form.form.fields) == .BoolVal(false) {
+            message: if rule.message.len() > 0 { rule.message.copy() } else { rule.source() }
+            record_typed_failure(^form, rule.path, message)
+            ok = false
+        }
+    }
+    form.form.status = if ok { WebFormStatus.Dirty } else { WebFormStatus.Invalid }
+    ok
+}
+
+priv validate_typed_field_only: fn<Model>(form: ^WebFormTyped<Model>, name: String) -> Bool {
+    ^_: form.path_errors.remove(name)
+    ^ok: validate_field_form(^form.form, name)
+    if !ok { return false }
+    loop rule in form.input.predicates {
+        if rule.path != name { skip }
+        if eval_predicate(rule.expr, rule.expr.root, form.form.fields) == .BoolVal(false) {
+            message: if rule.message.len() > 0 { rule.message.copy() } else { rule.source() }
+            record_typed_failure(^form, rule.path, message)
+            ok = false
+        }
+    }
+    ok
+}
+
+priv parse_int_text: fn(text: String) -> Int? {
+    raw: text.bytes()
+    if raw.len() == 0 { return None }
+    ^i: 0
+    ^neg: false
+    if raw[0] == (U8{45}) {
+        neg = true
+        i = 1
+    }
+    if i >= raw.len() { return None }
+    ^acc: 0
+    loop i < raw.len() {
+        b: raw[i]
+        if b < 48 || b > 57 { return None }
+        acc = acc * 10 + (Int{b} - 48)
+        i += 1
+    }
+    Val(if neg { -acc } else { acc })
+}
+
+priv parse_float_text: fn(text: String) -> Float? {
+    raw: text.bytes()
+    if raw.len() == 0 { return None }
+    ^i: 0
+    ^neg: false
+    if raw[0] == (U8{45}) {
+        neg = true
+        i = 1
+    }
+    if i >= raw.len() { return None }
+    ^whole: 0.0
+    ^frac: 0.0
+    ^scale: 0.1
+    ^seen_dot: false
+    ^digits: 0
+    loop i < raw.len() {
+        b: raw[i]
+        if b == (U8{46}) {
+            if seen_dot { return None }
+            seen_dot = true
+        } else if b >= 48 && b <= 57 {
+            d: Float{Int{b} - 48}
+            if !seen_dot {
+                whole = whole * 10.0 + d
+            } else {
+                frac = frac + d * scale
+                scale = scale * 0.1
+            }
+            digits += 1
+        } else {
+            return None
+        }
+        i += 1
+    }
+    if digits == 0 { return None }
+    total: whole + frac
+    Val(if neg { -total } else { total })
+}
+
+priv eval_field_value: fn(fields: [WebFormFieldState], path: String) -> FormEvalValue {
+    loop entry in fields {
+        if entry.name != path { skip }
+        if entry.errors.len() > 0 { return FormEvalValue.Unknown }
+        if entry.value_type == .String {
+            return FormEvalValue.TextVal{value: entry.value.copy()}
+        }
+        if entry.value.len() == 0 {
+            return FormEvalValue.AbsentVal
+        }
+        if entry.value_type == .Int {
+            n: parse_int_text(entry.value) ?? return FormEvalValue.Unknown
+            return FormEvalValue.IntVal{value: n}
+        }
+        if entry.value_type == .Float {
+            f: parse_float_text(entry.value) ?? return FormEvalValue.Unknown
+            return FormEvalValue.FloatVal{value: f}
+        }
+        if entry.value_type == .Bool {
+            if !is_bool(entry.value) { return FormEvalValue.Unknown }
+            return FormEvalValue.BoolVal{value: entry.value == "true" || entry.value == "1"}
+        }
+    }
+    FormEvalValue.Unknown
+}
+
+priv eval_compare_int: fn(op: String, a: Int, b: Int) -> Bool {
+    if op == {
+        "==" -> a == b
+        "!=" -> a != b
+        "<" -> a < b
+        "<=" -> a <= b
+        ">" -> a > b
+        ">=" -> a >= b
+        else -> false
+    }
+}
+
+priv eval_compare_float: fn(op: String, a: Float, b: Float) -> Bool {
+    if op == {
+        "==" -> a == b
+        "!=" -> a != b
+        "<" -> a < b
+        "<=" -> a <= b
+        ">" -> a > b
+        ">=" -> a >= b
+        else -> false
+    }
+}
+
+priv eval_compare_text: fn(op: String, a: String, b: String) -> Bool {
+    if op == "==" { return a == b }
+    if op == "!=" { return a != b }
+    ab: a.bytes()
+    bb: b.bytes()
+    limit: if ab.len() < bb.len() { ab.len() } else { bb.len() }
+    ^cmp: 0
+    loop i in 0..<limit {
+        if ab[i] < bb[i] {
+            cmp = -1
+            break
+        }
+        if ab[i] > bb[i] {
+            cmp = 1
+            break
+        }
+    }
+    if cmp == 0 {
+        if ab.len() < bb.len() { cmp = -1 } else if ab.len() > bb.len() { cmp = 1 }
+    }
+    if op == {
+        "<" -> cmp < 0
+        "<=" -> cmp <= 0
+        ">" -> cmp > 0
+        ">=" -> cmp >= 0
+        else -> false
+    }
+}
+
+priv eval_predicate: fn(expr: PredicateExpr, index: Int, fields: [WebFormFieldState]) -> FormEvalValue {
+    if index < 0 || index >= expr.nodes.len() { return FormEvalValue.Unknown }
+    node: expr.nodes[index]
+    if node.kind == {
+        .Path -> eval_field_value(fields, node.text)
+        .Int -> FormEvalValue.IntVal{value: node.int}
+        .Float -> FormEvalValue.FloatVal{value: node.float}
+        .Text -> FormEvalValue.TextVal{value: node.text.copy()}
+        .Bool -> FormEvalValue.BoolVal{value: node.int != 0}
+        .Absent -> FormEvalValue.AbsentVal
+        .Capture | .Opaque -> FormEvalValue.Unknown
+        .Not -> {
+            if eval_predicate(expr, node.left, fields) == .BoolVal(b) {
+                return FormEvalValue.BoolVal{value: !b}
+            }
+            FormEvalValue.Unknown
+        }
+        .And -> {
+            lv: eval_predicate(expr, node.left, fields)
+            if lv == .BoolVal(false) { return FormEvalValue.BoolVal{value: false} }
+            rv: eval_predicate(expr, node.right, fields)
+            if rv == .BoolVal(false) { return FormEvalValue.BoolVal{value: false} }
+            if lv == .BoolVal(true) && rv == .BoolVal(true) { return FormEvalValue.BoolVal{value: true} }
+            FormEvalValue.Unknown
+        }
+        .Or -> {
+            lv: eval_predicate(expr, node.left, fields)
+            if lv == .BoolVal(true) { return FormEvalValue.BoolVal{value: true} }
+            rv: eval_predicate(expr, node.right, fields)
+            if rv == .BoolVal(true) { return FormEvalValue.BoolVal{value: true} }
+            if lv == .BoolVal(false) && rv == .BoolVal(false) { return FormEvalValue.BoolVal{value: false} }
+            FormEvalValue.Unknown
+        }
+        .Neg -> {
+            val: eval_predicate(expr, node.left, fields)
+            if val == .IntVal(a) { return FormEvalValue.IntVal{value: -a} }
+            if val == .FloatVal(a) { return FormEvalValue.FloatVal{value: -a} }
+            FormEvalValue.Unknown
+        }
+        .Add | .Sub | .Mul -> {
+            lv: eval_predicate(expr, node.left, fields)
+            rv: eval_predicate(expr, node.right, fields)
+            if lv == .IntVal(a) && rv == .IntVal(b) {
+                if node.kind == .Add { return FormEvalValue.IntVal{value: a + b} }
+                if node.kind == .Sub { return FormEvalValue.IntVal{value: a - b} }
+                return FormEvalValue.IntVal{value: a * b}
+            }
+            ^lf: Float?{None}
+            ^rf: Float?{None}
+            if lv == .FloatVal(a) { lf = Val(a) } else if lv == .IntVal(a) { lf = Val(Float{a}) }
+            if rv == .FloatVal(b) { rf = Val(b) } else if rv == .IntVal(b) { rf = Val(Float{b}) }
+            if lf == .Val(a) && rf == .Val(b) {
+                if node.kind == .Add { return FormEvalValue.FloatVal{value: a + b} }
+                if node.kind == .Sub { return FormEvalValue.FloatVal{value: a - b} }
+                return FormEvalValue.FloatVal{value: a * b}
+            }
+            FormEvalValue.Unknown
+        }
+        .Len -> {
+            if eval_predicate(expr, node.left, fields) == .TextVal(text) {
+                return FormEvalValue.IntVal{value: text.bytes().len()}
+            }
+            FormEvalValue.Unknown
+        }
+        .StartsWith -> {
+            lv: eval_predicate(expr, node.left, fields)
+            rv: eval_predicate(expr, node.right, fields)
+            if lv == .TextVal(text) && rv == .TextVal(prefix) {
+                return FormEvalValue.BoolVal{value: text.starts_with(prefix)}
+            }
+            FormEvalValue.Unknown
+        }
+        .EndsWith -> {
+            lv: eval_predicate(expr, node.left, fields)
+            rv: eval_predicate(expr, node.right, fields)
+            if lv == .TextVal(text) && rv == .TextVal(suffix) {
+                return FormEvalValue.BoolVal{value: text.ends_with(suffix)}
+            }
+            FormEvalValue.Unknown
+        }
+        .Contains -> {
+            lv: eval_predicate(expr, node.left, fields)
+            rv: eval_predicate(expr, node.right, fields)
+            if lv == .TextVal(text) && rv == .TextVal(needle) {
+                return FormEvalValue.BoolVal{value: text.contains(needle)}
+            }
+            FormEvalValue.Unknown
+        }
+        .Compare -> {
+            lv: eval_predicate(expr, node.left, fields)
+            rv: eval_predicate(expr, node.right, fields)
+            if lv == .IntVal(a) && rv == .IntVal(b) {
+                return FormEvalValue.BoolVal{value: eval_compare_int(node.text, a, b)}
+            }
+            if lv == .TextVal(a) && rv == .TextVal(b) {
+                return FormEvalValue.BoolVal{value: eval_compare_text(node.text, a, b)}
+            }
+            if lv == .BoolVal(a) && rv == .BoolVal(b) {
+                if node.text == "==" { return FormEvalValue.BoolVal{value: a == b} }
+                if node.text == "!=" { return FormEvalValue.BoolVal{value: a != b} }
+                return FormEvalValue.Unknown
+            }
+            if lv == .AbsentVal && rv == .AbsentVal {
+                if node.text == "==" { return FormEvalValue.BoolVal{value: true} }
+                if node.text == "!=" { return FormEvalValue.BoolVal{value: false} }
+                return FormEvalValue.Unknown
+            }
+            if (lv == .AbsentVal && rv != .Unknown) || (rv == .AbsentVal && lv != .Unknown) {
+                if node.text == "==" { return FormEvalValue.BoolVal{value: false} }
+                if node.text == "!=" { return FormEvalValue.BoolVal{value: true} }
+                return FormEvalValue.Unknown
+            }
+            ^lf: Float?{None}
+            ^rf: Float?{None}
+            if lv == .FloatVal(a) { lf = Val(a) } else if lv == .IntVal(a) { lf = Val(Float{a}) }
+            if rv == .FloatVal(b) { rf = Val(b) } else if rv == .IntVal(b) { rf = Val(Float{b}) }
+            if lf == .Val(a) && rf == .Val(b) {
+                return FormEvalValue.BoolVal{value: eval_compare_float(node.text, a, b)}
+            }
+            FormEvalValue.Unknown
+        }
+    }
+}
+
+priv form_predicate_conjuncts: fn(expr: PredicateExpr, index: Int, out: ^[Int]) {
+    if index < 0 || index >= expr.nodes.len() { return }
+    node: expr.nodes[index]
+    if node.kind == .And {
+        form_predicate_conjuncts(expr, node.left, ^out)
+        form_predicate_conjuncts(expr, node.right, ^out)
+        return
+    }
+    out.push(index)
+}
+
+priv form_flip_op: fn(op: String) -> String {
+    if op == {
+        "<" -> ">"
+        ">" -> "<"
+        "<=" -> ">="
+        ">=" -> "<="
+        else -> op.copy()
+    }
+}
+
+priv form_regex_escape: fn(text: String) -> String {
+    special: "\\^$.|?*+()[]{{}}/".bytes()
+    ^out: [U8]{}
+    loop byte in text.bytes() {
+        if special.contains(byte) { out.push(U8{92}) }
+        out.push(byte)
+    }
+    String.from_bytes(out) !! ""
+}
+
+priv FormHTMLConstraints: struct {
+    has_min: Bool,
+    min_num: Float,
+    min_text: String,
+    has_max: Bool,
+    max_num: Float,
+    max_text: String,
+    has_minlength: Bool,
+    minlength: Int,
+    has_maxlength: Bool,
+    maxlength: Int,
+    patterns: [String],
+    lookaheads: [String],
+}
+
+priv html_put_min: fn(state: ^FormHTMLConstraints, num: Float, text: String) {
+    if !state.has_min || num > state.min_num {
+        state.has_min = true
+        state.min_num = num
+        state.min_text = text.copy()
+    }
+}
+
+priv html_put_max: fn(state: ^FormHTMLConstraints, num: Float, text: String) {
+    if !state.has_max || num < state.max_num {
+        state.has_max = true
+        state.max_num = num
+        state.max_text = text.copy()
+    }
+}
+
+priv html_put_minlength: fn(state: ^FormHTMLConstraints, value: Int) {
+    if value <= 0 { return }
+    if !state.has_minlength || value > state.minlength {
+        state.has_minlength = true
+        state.minlength = value
+    }
+}
+
+priv html_put_maxlength: fn(state: ^FormHTMLConstraints, value: Int) {
+    if value < 0 { return }
+    if !state.has_maxlength || value < state.maxlength {
+        state.has_maxlength = true
+        state.maxlength = value
+    }
+}
+
+priv html_collect_conjunct: fn(expr: PredicateExpr, index: Int, spec: WebFormFieldSpec, state: ^FormHTMLConstraints) {
+    node: expr.nodes[index]
+    if spec.value_type == .String && (node.kind == .StartsWith || node.kind == .EndsWith || node.kind == .Contains) {
+        base: expr.nodes[node.left]
+        needle: expr.nodes[node.right]
+        if base.kind != .Path || base.text != spec.name || needle.kind != .Text { return }
+        escaped: form_regex_escape(needle.text)
+        if node.kind == .StartsWith {
+            state.patterns.push("{escaped}.*")
+            state.lookaheads.push("(?={escaped})")
+        } else if node.kind == .EndsWith {
+            state.patterns.push(".*{escaped}")
+            state.lookaheads.push("(?=.*{escaped}$)")
+        } else {
+            state.patterns.push(".*{escaped}.*")
+            state.lookaheads.push("(?=.*{escaped})")
+        }
+        return
+    }
+    if node.kind != .Compare { return }
+    ^op: node.text.copy()
+    ^subject: expr.nodes[node.left].copy()
+    ^bound: expr.nodes[node.right].copy()
+    if bound.kind == .Path || bound.kind == .Len {
+        subject = expr.nodes[node.right].copy()
+        bound = expr.nodes[node.left].copy()
+        op = form_flip_op(op)
+    }
+    if bound.kind != .Int && bound.kind != .Float { return }
+    if (spec.value_type == .Int || spec.value_type == .Float) && subject.kind == .Path && subject.text == spec.name {
+        if bound.kind == .Int {
+            n: bound.int
+            if op == ">=" { html_put_min(^state, Float{n}, "{n}") }
+            if op == ">" && spec.value_type == .Int { html_put_min(^state, Float{n + 1}, "{n + 1}") }
+            if op == "<=" { html_put_max(^state, Float{n}, "{n}") }
+            if op == "<" && spec.value_type == .Int { html_put_max(^state, Float{n - 1}, "{n - 1}") }
+            if op == "==" {
+                html_put_min(^state, Float{n}, "{n}")
+                html_put_max(^state, Float{n}, "{n}")
+            }
+        } else {
+            f: bound.float
+            if op == ">=" { html_put_min(^state, f, "{f}") }
+            if op == "<=" { html_put_max(^state, f, "{f}") }
+            if op == "==" {
+                html_put_min(^state, f, "{f}")
+                html_put_max(^state, f, "{f}")
+            }
+        }
+        return
+    }
+    if spec.value_type == .String && subject.kind == .Len && bound.kind == .Int {
+        base: expr.nodes[subject.left]
+        if base.kind != .Path || base.text != spec.name { return }
+        bytes: bound.int
+        // Sound UTF-8 byte-to-character length bounds: n bytes hold at most n
+        // and at least ceil(n/4) code points.
+        if op == {
+            "<=" -> html_put_maxlength(^state, bytes)
+            "<" -> html_put_maxlength(^state, bytes - 1)
+            ">=" -> {
+                if bytes > 0 { html_put_minlength(^state, (bytes + 3) /% 4) }
+            }
+            ">" -> {
+                if bytes >= 0 { html_put_minlength(^state, (bytes + 4) /% 4) }
+            }
+            else -> {}
+        }
+    }
+}
+
+priv html_field_constraints: fn(spec: WebFormFieldSpec, rules: [PredicateInfo]) -> String {
+    if rules.len() == 0 { return "" }
+    ^state: FormHTMLConstraints{has_min: false, min_num: 0.0, min_text: "", has_max: false, max_num: 0.0, max_text: "", has_minlength: false, minlength: 0, has_maxlength: false, maxlength: 0, patterns: [String]{}, lookaheads: [String]{}}
+    loop rule in rules {
+        if rule.path != spec.name && rule.path != "" { skip }
+        ^conjuncts: [Int]{}
+        form_predicate_conjuncts(rule.expr, rule.expr.root, ^conjuncts)
+        loop conjunct in conjuncts {
+            html_collect_conjunct(rule.expr, conjunct, spec, ^state)
+        }
+    }
+    ^out: ""
+    if state.has_min { out = "{out} min=\"{esc(state.min_text)}\"" }
+    if state.has_max { out = "{out} max=\"{esc(state.max_text)}\"" }
+    if state.has_minlength { out = "{out} minlength=\"{state.minlength}\"" }
+    if state.has_maxlength { out = "{out} maxlength=\"{state.maxlength}\"" }
+    if state.patterns.len() == 1 {
+        out = "{out} pattern=\"{esc(state.patterns[0])}\""
+    } else if state.patterns.len() > 1 {
+        out = "{out} pattern=\"{esc("{state.lookaheads.join("")}.*")}\""
+    }
+    out
+}
+
+// ---- Predicate & KeyPath validation tests ---------------------------------
+
+priv FormTestAddress: struct {
+    country: String,
+    zip: String,
+}
+
+priv FormTestOrder: struct {
+    email: String,
+    age: Int,
+    start: Int,
+    end: Int,
+    ship_to: FormTestAddress,
+}
+
+#Test("attached PredicateInfo rules drive typed validation, blur, submit, and HTML constraint attributes") {
+    email_spec: WebFormFieldSpec{name: "email", value_type: .String, required: true, default: None, label: "Email", control: .Email, group: None, wire_name: "email"}
+    age_spec: WebFormFieldSpec{name: "age", value_type: .Int, required: true, default: None, label: "Age", control: .Number, group: None, wire_name: "age"}
+    start_spec: WebFormFieldSpec{name: "start", value_type: .Int, required: true, default: None, label: "Start", control: .Number, group: None, wire_name: "start"}
+    end_spec: WebFormFieldSpec{name: "end", value_type: .Int, required: true, default: None, label: "End", control: .Number, group: None, wire_name: "end"}
+    rules: [PredicateInfo]{
+        PredicateInfo.of(.Check, "email", "email", "valid email required", ".len() > 0 && .len() <= 64 && .contains(\"@\")"),
+        PredicateInfo.of(.Range, "", "age", "must be from 18 to 120", ".age >= 18 && .age <= 120"),
+        PredicateInfo.of(.Check, "", "", "end must follow start", ".end > .start"),
+    }
+    form_input: (input("FormTestOrder", [email_spec, age_spec, start_spec, end_spec]) !! panic("bad input")).with_predicates(rules)
+    ^form: typed<FormTestOrder>(form_input, "place_order") !! panic("bad form")
+
+    // HTML emits constraint attributes derived from PredicateInfo.
+    html: form.render()
+    assert(html.contains("min=\"18\" max=\"120\""))
+    assert(html.contains("minlength=\"1\" maxlength=\"64\""))
+    assert(html.contains("pattern=\".*@.*\""))
+
+    // Blur catches per-field predicate failures.
+    form.set(.age, "12") !! panic("set age")
+    ^blur_failed: false
+    form.blur(.age) !! {
+        blur_failed = err == WebFormError.Validation
+        ()
+    }
+    assert(blur_failed)
+    assert_eq(form.errors_at(.age).len(), 1)
+    assert_eq(form.errors_at(.age)[0], "must be from 18 to 120")
+
+    // Submit catches both field and multi-field form-root predicate failures.
+    form.set(.email, "invalid") !! panic("set email")
+    form.set(.start, "10") !! panic("set start")
+    form.set(.end, "5") !! panic("set end")
+    ^submit_failed: false
+    _: form.submit() !! {
+        submit_failed = err == WebFormError.Validation
+        ""
+    }
+    assert(submit_failed)
+    assert_eq(form.errors_at(.email)[0], "valid email required")
+    assert_eq(form.errors_at(.age)[0], "must be from 18 to 120")
+    assert_eq(form.form.form_error, "end must follow start")
+    assert_eq(form.errors().form[0], "end must follow start")
+
+    // Fixing all values allows submission to succeed.
+    form.set(.email, "ada@example.com") !! panic("set email")
+    form.set(.age, "36") !! panic("set age")
+    form.set(.end, "15") !! panic("set end")
+    submitted: form.submit() !! panic("valid form should submit")
+    assert_eq(form.state(), "submitted")
+    assert(submitted.contains("success"))
+}
+
+#Test("apply_validation maps nested dotted key paths and errors_at resolves KeyPath locations") {
+    email_spec: WebFormFieldSpec{name: "email", value_type: .String, required: true, default: None, label: "Email", control: .Email, group: None, wire_name: "email"}
+    form_input: input("FormTestOrder", [email_spec]) !! panic("bad input")
+    ^form: typed<FormTestOrder>(form_input, "place_order") !! panic("bad form")
+    failed: ValidationError{
+        fields: [FieldError]{
+            FieldError{path: "email", reason: "already registered"},
+            FieldError{path: "ship_to.country", reason: "unsupported destination"},
+            FieldError{path: "", reason: "order window closed"},
+        },
+    }
+    form.apply_validation(failed)
+    assert_eq(form.state(), "invalid")
+    assert_eq(form.errors_at(.email)[0], "already registered")
+    assert_eq(form.errors_at(.ship_to.country)[0], "unsupported destination")
+    assert_eq(form.errors_at(.ship_to.zip).len(), 0)
+    assert_eq(form.form.form_error, "order window closed")
+    err_state: form.errors()
+    assert_eq((err_state.fields.get("ship_to.country") ?? [String]{})[0], "unsupported destination")
+
+    action_err: action_validation(failed)
+    assert_eq(action_err.errors_at(KeyPath<FormTestOrder, String>{.ship_to.country})[0], "unsupported destination")
+    assert_eq(action_err.errors_at(KeyPath<FormTestOrder, String>{.email})[0], "already registered")
+    assert_eq(action_err.form_errors[0], "order window closed")
+}
+

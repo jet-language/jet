@@ -130,25 +130,31 @@ PlugVerifyBounds: struct {
 }
 
 // One function slice inside a translated code buffer.
-// `has_area` is true for guest entries and thunks receiving the export area
-// pointer (`area_reg`: 2 for rdx on guest entry, 6 for rsi on thunk).
+// `inst_reg` is the System V register carrying the guest instance pointer on
+// entry (7 for rdi on guest functions and thunks, 6 for rsi on the guest entry
+// dispatcher `guest(op, instance, area)`). `has_area` is true for guest
+// entries and thunks receiving the export area pointer (`area_reg`: 2 for rdx
+// on guest entry, 6 for rsi on thunk).
 PlugVerifyFunc: struct {
     name: String,
     offset: Int,
     size: Int,
     has_area: Bool,
     area_reg: Int,
+    inst_reg: Int{7},
 }
 
 // Typed ABI contract for one runtime helper target in a translated code image.
 // `needs_instance` requires `rdi == PV_INSTANCE` at every call site (false for
 // pure-value helpers such as `clz`/`f64_min`). `has_area` requires `area_reg`
-// to hold a verified export area, stack, or linear memory pointer.
+// to hold a verified export area, stack, or linear memory pointer covering at
+// least `area_bytes` bytes (in `1..=PLUG_VERIFY_AREA_BYTES`).
 PlugVerifyHelperSpec: struct {
     target: Int,
     needs_instance: Bool,
     has_area: Bool,
     area_reg: Int,
+    area_bytes: Int{0},
 }
 
 // Call target ABI contract checked at every direct PV_OP_CALL_REL site.
@@ -157,6 +163,7 @@ PlugCallTarget: struct {
     needs_instance: Bool,
     has_area: Bool,
     area_reg: Int,
+    area_bytes: Int,
 }
 
 PlugVerifyFailure: struct {
@@ -1264,15 +1271,23 @@ plug_verify_function: fn(code: [U8], func: PlugVerifyFunc, bounds: PlugVerifyBou
     // anchored via 64-bit `mov rbp, rsp` before frame-relative use. All six
     // System V callee-saved registers carry unique entry tokens that must be
     // restored at every `ret`.
+    if func.inst_reg < 0 || func.inst_reg >= 16 || func.inst_reg == 3 || func.inst_reg == 4 || func.inst_reg == 5 || func.inst_reg >= 12 {
+        return Val(plug_verify_fail(func.name, 0, "function has invalid instance register r{func.inst_reg}"))
+    }
+    if func.has_area {
+        if func.area_reg < 0 || func.area_reg >= 16 || func.area_reg == 3 || func.area_reg == 4 || func.area_reg == 5 || func.area_reg >= 12 || func.area_reg == func.inst_reg {
+            return Val(plug_verify_fail(func.name, 0, "function has invalid area register r{func.area_reg}"))
+        }
+    }
     entry_regs[3] = PV_SAVED_RBX
     entry_regs[4] = PV_RSP
     entry_regs[5] = PV_SAVED_RBP
-    entry_regs[7] = PV_INSTANCE
+    entry_regs[func.inst_reg] = PV_INSTANCE
     entry_regs[12] = PV_SAVED_R12
     entry_regs[13] = PV_SAVED_R13
     entry_regs[14] = PV_SAVED_R14
     entry_regs[15] = PV_SAVED_R15
-    if func.has_area && func.area_reg >= 0 && func.area_reg < 16 {
+    if func.has_area {
         entry_regs[func.area_reg] = PV_AREA
     }
     ^states: [PlugVerifyState]{}
@@ -1658,9 +1673,12 @@ plug_verify_function: fn(code: [U8], func: PlugVerifyFunc, bounds: PlugVerifyBou
                         return Val(plug_verify_fail(func.name, insn.offset - func.offset, "call without verified export area pointer in r{ct.area_reg}"))
                     }
                 } else {
+                    if ct.area_bytes <= 0 || ct.area_bytes > PLUG_VERIFY_AREA_BYTES {
+                        return Val(plug_verify_fail(func.name, insn.offset - func.offset, "call target has invalid area_bytes {ct.area_bytes}"))
+                    }
                     origin_depth: if st.rbp_anchored { st.rbp_depth } else { 0 }
                     area_ok: if area_tag == PV_STACK_PTR {
-                        st.min_frame_size >= 0 && st.stack_lo[ct.area_reg] >= origin_depth - st.min_frame_size && st.stack_hi[ct.area_reg] + 8 <= 0
+                        st.min_frame_size >= 0 && st.stack_lo[ct.area_reg] >= origin_depth - st.min_frame_size && st.stack_hi[ct.area_reg] + ct.area_bytes <= 0
                     } else {
                         area_tag == PV_AREA || area_tag == PV_MEM_BASE || area_tag == PV_MEM_PTR
                     }
@@ -1669,7 +1687,7 @@ plug_verify_function: fn(code: [U8], func: PlugVerifyFunc, bounds: PlugVerifyBou
                     }
                     if area_tag == PV_STACK_PTR {
                         plug_verify_forget_all_slots(^st.slots)
-                        span: (st.stack_hi[ct.area_reg] - st.stack_lo[ct.area_reg]) + 8
+                        span: (st.stack_hi[ct.area_reg] - st.stack_lo[ct.area_reg]) + ct.area_bytes
                         plug_verify_forget_overlapping_slots(^st.saved_slots, st.stack_lo[ct.area_reg] - origin_depth, span)
                     }
                 }
@@ -1767,19 +1785,29 @@ plug_verify_function: fn(code: [U8], func: PlugVerifyFunc, bounds: PlugVerifyBou
 plug_verify_module_helpers: fn(code: [U8], funcs: [PlugVerifyFunc], bounds: PlugVerifyBounds, helpers: [PlugVerifyHelperSpec]) -> PlugVerifyFailure? {
     ^call_targets: [Int:PlugCallTarget]{}
     loop helper in helpers {
+        if helper.has_area && (helper.area_bytes <= 0 || helper.area_bytes > PLUG_VERIFY_AREA_BYTES) {
+            return Val(plug_verify_fail("<module>", helper.target, "helper target has invalid area_bytes {helper.area_bytes}"))
+        }
         call_targets[helper.target] = PlugCallTarget{
             is_guest: false,
             needs_instance: helper.needs_instance,
             has_area: helper.has_area,
             area_reg: helper.area_reg,
+            area_bytes: helper.area_bytes,
         }
     }
+    // Only standard guest functions (instance in rdi == 7) are guest-callable;
+    // host-only entry dispatchers (e.g. row 0 with instance in rsi == 6) are
+    // never registered as direct guest call targets.
     loop func in funcs {
-        call_targets[func.offset] = PlugCallTarget{
-            is_guest: true,
-            needs_instance: true,
-            has_area: func.has_area,
-            area_reg: func.area_reg,
+        if func.inst_reg == 7 {
+            call_targets[func.offset] = PlugCallTarget{
+                is_guest: true,
+                needs_instance: true,
+                has_area: func.has_area,
+                area_reg: func.area_reg,
+                area_bytes: 0,
+            }
         }
     }
     loop func in funcs {
@@ -1795,7 +1823,7 @@ plug_verify_module_helpers: fn(code: [U8], funcs: [PlugVerifyFunc], bounds: Plug
 plug_verify_module: fn(code: [U8], funcs: [PlugVerifyFunc], bounds: PlugVerifyBounds, helper_targets: [Int]) -> PlugVerifyFailure? {
     ^helpers: [PlugVerifyHelperSpec]{}
     loop target in helper_targets {
-        helpers.push(PlugVerifyHelperSpec{target: target, needs_instance: true, has_area: false, area_reg: -1})
+        helpers.push(PlugVerifyHelperSpec{target: target, needs_instance: true, has_area: false, area_reg: -1, area_bytes: 0})
     }
     plug_verify_module_helpers(code, funcs, bounds, helpers)
 }
@@ -2541,7 +2569,7 @@ plug_verify_module: fn(code: [U8], funcs: [PlugVerifyFunc], bounds: PlugVerifyBo
         c_helper_bad_area,
         [PlugVerifyFunc]{PlugVerifyFunc{name: "bad_helper_area", offset: 0, size: 6, has_area: false, area_reg: -1}},
         bounds,
-        [PlugVerifyHelperSpec]{PlugVerifyHelperSpec{target: 7, needs_instance: true, has_area: true, area_reg: 6}},
+        [PlugVerifyHelperSpec]{PlugVerifyHelperSpec{target: 7, needs_instance: true, has_area: true, area_reg: 6, area_bytes: 8}},
     )
     assert(r_helper_bad_area != None)
     if r_helper_bad_area == .Val(f) { assert(f.reason == "call without verified area/stack/linear pointer in r6") }
@@ -2560,7 +2588,7 @@ plug_verify_module: fn(code: [U8], funcs: [PlugVerifyFunc], bounds: PlugVerifyBo
         c_helper_below_rsp,
         [PlugVerifyFunc]{PlugVerifyFunc{name: "bad_helper_below_rsp", offset: 0, size: 15, has_area: false, area_reg: -1}},
         bounds,
-        [PlugVerifyHelperSpec]{PlugVerifyHelperSpec{target: 16, needs_instance: true, has_area: true, area_reg: 6}},
+        [PlugVerifyHelperSpec]{PlugVerifyHelperSpec{target: 16, needs_instance: true, has_area: true, area_reg: 6, area_bytes: 8}},
     )
     assert(r_helper_below_rsp != None)
     if r_helper_below_rsp == .Val(f) { assert(f.reason == "call without verified area/stack/linear pointer in r6") }
@@ -2584,7 +2612,7 @@ plug_verify_module: fn(code: [U8], funcs: [PlugVerifyFunc], bounds: PlugVerifyBo
         c_helper_clobber_spill,
         [PlugVerifyFunc]{PlugVerifyFunc{name: "bad_helper_clobber_spill", offset: 0, size: 35, has_area: false, area_reg: -1}},
         bounds,
-        [PlugVerifyHelperSpec]{PlugVerifyHelperSpec{target: 36, needs_instance: true, has_area: true, area_reg: 6}},
+        [PlugVerifyHelperSpec]{PlugVerifyHelperSpec{target: 36, needs_instance: true, has_area: true, area_reg: 6, area_bytes: 8}},
     )
     assert(r_helper_clobber_spill != None)
     if r_helper_clobber_spill == .Val(f) { assert(f.reason == "memory access through unverified register r0") }
@@ -2617,7 +2645,7 @@ plug_verify_module: fn(code: [U8], funcs: [PlugVerifyFunc], bounds: PlugVerifyBo
             c_pure_helper,
             [PlugVerifyFunc]{PlugVerifyFunc{name: "ok_pure_helper", offset: 0, size: 9, has_area: false, area_reg: -1}},
             bounds,
-            [PlugVerifyHelperSpec]{PlugVerifyHelperSpec{target: 10, needs_instance: false, has_area: false, area_reg: -1}},
+            [PlugVerifyHelperSpec]{PlugVerifyHelperSpec{target: 10, needs_instance: false, has_area: false, area_reg: -1, area_bytes: 0}},
         ) == None,
     )
 
@@ -2639,7 +2667,7 @@ plug_verify_module: fn(code: [U8], funcs: [PlugVerifyFunc], bounds: PlugVerifyBo
             c_helper_stack_ptr,
             [PlugVerifyFunc]{PlugVerifyFunc{name: "ok_helper_stack_ptr", offset: 0, size: 23, has_area: false, area_reg: -1}},
             bounds,
-            [PlugVerifyHelperSpec]{PlugVerifyHelperSpec{target: 24, needs_instance: true, has_area: true, area_reg: 6}},
+            [PlugVerifyHelperSpec]{PlugVerifyHelperSpec{target: 24, needs_instance: true, has_area: true, area_reg: 6, area_bytes: 8}},
         ) == None,
     )
 
@@ -2657,9 +2685,176 @@ plug_verify_module: fn(code: [U8], funcs: [PlugVerifyFunc], bounds: PlugVerifyBo
             c_helper_linear_ptr,
             [PlugVerifyFunc]{PlugVerifyFunc{name: "ok_helper_linear_ptr", offset: 0, size: 13, has_area: false, area_reg: -1}},
             bounds,
-            [PlugVerifyHelperSpec]{PlugVerifyHelperSpec{target: 14, needs_instance: true, has_area: true, area_reg: 6}},
+            [PlugVerifyHelperSpec]{PlugVerifyHelperSpec{target: 14, needs_instance: true, has_area: true, area_reg: 6, area_bytes: 8}},
         ) == None,
     )
 }
+
+#Test("plugin code verifier accepts guest entry inst_reg=6 and rejects guest calls to row 0") {
+    bounds: PlugVerifyBounds{memories: 1, tables: 0, globals: 0, datas: 0, elems: 0}
+
+    // Row 0 (`guest(op: rdi, instance: rsi, area: rdx)`):
+    // push rbp; mov rbp, rsp; mov rdi, rsi; mov rsi, rdx; call thunk (+2); pop rbp; ret
+    // Row 1 (`thunk(instance: rdi, area: rsi)`):
+    // mov rax, [rdi + 48]; mov rcx, [rsi]; ret
+    c_entry_ok: [U8]{
+        0x55,
+        0x48, 0x89, 0xe5,
+        0x48, 0x89, 0xf7,
+        0x48, 0x89, 0xd6,
+        0xe8, 0x02, 0x00, 0x00, 0x00,
+        0x5d,
+        0xc3,
+        0x48, 0x8b, 0x47, 0x30,
+        0x48, 0x8b, 0x0e,
+        0xc3,
+    }
+    assert(
+        plug_verify_module_helpers(
+            c_entry_ok,
+            [PlugVerifyFunc]{
+                PlugVerifyFunc{name: "guest_entry", offset: 0, size: 17, has_area: true, area_reg: 2, inst_reg: 6},
+                PlugVerifyFunc{name: "export_thunk", offset: 17, size: 8, has_area: true, area_reg: 6, inst_reg: 7},
+            },
+            bounds,
+            [PlugVerifyHelperSpec]{},
+        ) == None,
+    )
+
+    // Guest function attempting to call row 0 (`guest_entry`, inst_reg == 6) directly must be rejected.
+    c_call_entry: [U8]{
+        0xc3,
+        0xe8, 0xfa, 0xff, 0xff, 0xff,
+        0xc3,
+    }
+    r_call_entry: plug_verify_module_helpers(
+        c_call_entry,
+        [PlugVerifyFunc]{
+            PlugVerifyFunc{name: "guest_entry", offset: 0, size: 1, has_area: true, area_reg: 2, inst_reg: 6},
+            PlugVerifyFunc{name: "bad_guest_caller", offset: 1, size: 6, has_area: false, area_reg: -1, inst_reg: 7},
+        },
+        bounds,
+        [PlugVerifyHelperSpec]{},
+    )
+    assert(r_call_entry != None)
+    if r_call_entry == .Val(f) { assert(f.reason == "call targets unverified address 0x0") }
+}
+
+#Test("plugin code verifier enforces helper area_bytes stack bounds and saved register invalidation") {
+    bounds: PlugVerifyBounds{memories: 1, tables: 0, globals: 0, datas: 0, elems: 0}
+
+    // 1. Passing `[rbp - 8]` to a helper with `area_bytes: 24` would reach saved rbp/rip -> rejected.
+    c_rbp8_area24: [U8]{
+        0x55,
+        0x48, 0x89, 0xe5,
+        0x48, 0x83, 0xec, 0x20,
+        0x48, 0x8d, 0x55, 0xf8,
+        0xe8, 0x07, 0x00, 0x00, 0x00,
+        0x48, 0x83, 0xc4, 0x20,
+        0x5d,
+        0xc3,
+        0x90,
+        0xc3,
+    }
+    r_rbp8_area24: plug_verify_module_helpers(
+        c_rbp8_area24,
+        [PlugVerifyFunc]{PlugVerifyFunc{name: "bad_rbp8_area24", offset: 0, size: 23, has_area: false, area_reg: -1}},
+        bounds,
+        [PlugVerifyHelperSpec]{PlugVerifyHelperSpec{target: 24, needs_instance: true, has_area: true, area_reg: 2, area_bytes: 24}},
+    )
+    assert(r_rbp8_area24 != None)
+    if r_rbp8_area24 == .Val(f) { assert(f.reason == "call without verified area/stack/linear pointer in r2") }
+
+    // 2. Passing `[rbp - 16]` to a helper with `area_bytes: 24` still reaches saved rbp (`-16 + 24 > 0`) -> rejected.
+    c_rbp16_area24: [U8]{
+        0x55,
+        0x48, 0x89, 0xe5,
+        0x48, 0x83, 0xec, 0x20,
+        0x48, 0x8d, 0x55, 0xf0,
+        0xe8, 0x07, 0x00, 0x00, 0x00,
+        0x48, 0x83, 0xc4, 0x20,
+        0x5d,
+        0xc3,
+        0x90,
+        0xc3,
+    }
+    r_rbp16_area24: plug_verify_module_helpers(
+        c_rbp16_area24,
+        [PlugVerifyFunc]{PlugVerifyFunc{name: "bad_rbp16_area24", offset: 0, size: 23, has_area: false, area_reg: -1}},
+        bounds,
+        [PlugVerifyHelperSpec]{PlugVerifyHelperSpec{target: 24, needs_instance: true, has_area: true, area_reg: 2, area_bytes: 24}},
+    )
+    assert(r_rbp16_area24 != None)
+    if r_rbp16_area24 == .Val(f) { assert(f.reason == "call without verified area/stack/linear pointer in r2") }
+
+    // 3. Saved `rbx` at `[rbp - 8]` is invalidated when `[rbp - 24]` with `area_bytes: 24`
+    //    is passed (`[-24, 0)` overlaps `[rbp - 8, rbp)`), so `pop rbx; pop rbp; ret` is rejected.
+    c_clobber_saved_rbx: [U8]{
+        0x55,
+        0x48, 0x89, 0xe5,
+        0x53,
+        0x48, 0x89, 0xf3,
+        0x48, 0x83, 0xec, 0x10,
+        0x48, 0x8d, 0x55, 0xe8,
+        0xe8, 0x08, 0x00, 0x00, 0x00,
+        0x48, 0x83, 0xc4, 0x10,
+        0x5b,
+        0x5d,
+        0xc3,
+        0x90,
+        0xc3,
+    }
+    r_clobber_saved_rbx: plug_verify_module_helpers(
+        c_clobber_saved_rbx,
+        [PlugVerifyFunc]{PlugVerifyFunc{name: "bad_clobber_saved_rbx", offset: 0, size: 28, has_area: false, area_reg: -1}},
+        bounds,
+        [PlugVerifyHelperSpec]{PlugVerifyHelperSpec{target: 29, needs_instance: true, has_area: true, area_reg: 2, area_bytes: 24}},
+    )
+    assert(r_clobber_saved_rbx != None)
+    if r_clobber_saved_rbx == .Val(f) { assert(f.reason == "ret without restoring callee-saved register r3") }
+
+    // 4. Passing disjoint `[rbp - 32]` with `area_bytes: 24` (`[-32, -8)`) preserves saved `rbx` at `[rbp - 8]`.
+    c_ok_disjoint_rbx: [U8]{
+        0x55,
+        0x48, 0x89, 0xe5,
+        0x53,
+        0x48, 0x89, 0xf3,
+        0x48, 0x83, 0xec, 0x18,
+        0x48, 0x8d, 0x55, 0xe0,
+        0xe8, 0x08, 0x00, 0x00, 0x00,
+        0x48, 0x83, 0xc4, 0x18,
+        0x5b,
+        0x5d,
+        0xc3,
+        0x90,
+        0xc3,
+    }
+    assert(
+        plug_verify_module_helpers(
+            c_ok_disjoint_rbx,
+            [PlugVerifyFunc]{PlugVerifyFunc{name: "ok_disjoint_rbx", offset: 0, size: 28, has_area: false, area_reg: -1}},
+            bounds,
+            [PlugVerifyHelperSpec]{PlugVerifyHelperSpec{target: 29, needs_instance: true, has_area: true, area_reg: 2, area_bytes: 24}},
+        ) == None,
+    )
+
+    // 5. Reject invalid `area_bytes` (<= 0 or > PLUG_VERIFY_AREA_BYTES) when `has_area == true`.
+    c_ret_only: [U8]{0xc3}
+    r_bad_area_zero: plug_verify_module_helpers(
+        c_ret_only,
+        [PlugVerifyFunc]{PlugVerifyFunc{name: "bad_area_zero", offset: 0, size: 1, has_area: false, area_reg: -1}},
+        bounds,
+        [PlugVerifyHelperSpec]{PlugVerifyHelperSpec{target: 0, needs_instance: true, has_area: true, area_reg: 2, area_bytes: 0}},
+    )
+    assert(r_bad_area_zero != None)
+    r_bad_area_huge: plug_verify_module_helpers(
+        c_ret_only,
+        [PlugVerifyFunc]{PlugVerifyFunc{name: "bad_area_huge", offset: 0, size: 1, has_area: false, area_reg: -1}},
+        bounds,
+        [PlugVerifyHelperSpec]{PlugVerifyHelperSpec{target: 0, needs_instance: true, has_area: true, area_reg: 2, area_bytes: PLUG_VERIFY_AREA_BYTES + 1}},
+    )
+    assert(r_bad_area_huge != None)
+}
+
 
 

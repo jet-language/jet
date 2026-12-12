@@ -17,6 +17,7 @@ use jet_foundation.[
     InternerDelta,
     LValue,
     Lambda,
+    ModuleID,
     NameTable,
     NamedSpan,
     PatSlot,
@@ -2080,12 +2081,12 @@ sema_expression_lambda_bound_capture_escapes: fn(type_delta: ^[InternerDelta], t
         if candidate.string_view { return Val(false) }
         if candidate.symbol.ty == None { return None }
         capture_ty: candidate.symbol.ty ?? return None
-        if sema_expression_lambda_is_view_type(program.registration_graph.interner, type_delta, types_intern_syntax(program.registration_graph.interner, ^type_delta, capture_ty), candidate.string_view) {
+        capture_ty_id: types_intern_syntax(program.registration_graph.interner, ^type_delta, capture_ty)
+        if sema_expression_lambda_type_holds_view(^type_delta, program, environment.module_identity, capture_ty_id, candidate.string_view) {
             return Val(false)
         }
         shared_capture: if capture_ty == .Shared(_) { true } else { false }
         if mutated && candidate.mutable && (!shared_capture || sema_expression_lambda_header_lists(program, check.context, lambda, candidate.symbol.name)) { skip }
-        capture_ty_id: types_intern_syntax(program.registration_graph.interner, ^type_delta, capture_ty)
         facts: sema_copy_classify(^type_delta, capture_ty_id, SemaCopyIntent.Clone, environment, program, check.context.generic_params, candidate.string_view)
         if !facts.complete { return None }
         if facts.cloneable && !writes_local { return Val(true) }
@@ -2773,6 +2774,115 @@ sema_expression_lambda_is_view_type: fn(type_table: Interner, type_delta: [Inter
         .Apply(name, _) -> return name == "View" || name == "ViewMut" || name == "ViewIter"
         .Int | .Float | .Bool | .String | .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Option(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .Named(_) | .Never | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> false
     }
+}
+
+priv sema_expression_lambda_type_holds_view: fn(type_delta: ^[InternerDelta], program: SemaProgramTables, module_identity: ModuleID, ty: TypeID, string_view: Bool) -> Bool {
+    if string_view { return true }
+    ^seen: [U32:Bool]{}
+    sema_expression_lambda_type_holds_view_inner(^type_delta, program.registration_graph, module_identity, ty, ^seen)
+}
+
+priv sema_expression_lambda_type_holds_view_inner: fn(type_delta: ^[InternerDelta], graph: SemaRegistrationGraph, module_identity: ModuleID, ty: TypeID, seen: ^[U32:Bool]) -> Bool {
+    if types_view(graph.interner, type_delta, ty) == {
+        .Apply(name, args) -> {
+            if name == "View" || name == "ViewMut" || name == "ViewIter" || name == "Pin" {
+                return true
+            }
+            loop arg in args {
+                if sema_expression_lambda_type_holds_view_inner(^type_delta, graph, module_identity, arg, ^seen) { return true }
+            }
+            if graph.mode == .Program {
+                return sema_expression_lambda_nominal_holds_view(^type_delta, graph, module_identity, ty, ^seen)
+            }
+            return false
+        }
+        .Named(_) | .Never -> {
+            if graph.mode == .Program {
+                return sema_expression_lambda_nominal_holds_view(^type_delta, graph, module_identity, ty, ^seen)
+            }
+            return false
+        }
+        .Option(inner) | .List(inner) | .Shared(inner) | .Tagged(_, inner) | .Case(_, inner) | .FixedList(inner, _) | .Quantity(inner, _) -> {
+            return sema_expression_lambda_type_holds_view_inner(^type_delta, graph, module_identity, inner, ^seen)
+        }
+        .Result(ok, err) -> {
+            if sema_expression_lambda_type_holds_view_inner(^type_delta, graph, module_identity, ok, ^seen) { return true }
+            return sema_expression_lambda_type_holds_view_inner(^type_delta, graph, module_identity, err, ^seen)
+        }
+        .Map(key, _, value) -> {
+            if sema_expression_lambda_type_holds_view_inner(^type_delta, graph, module_identity, key, ^seen) { return true }
+            return sema_expression_lambda_type_holds_view_inner(^type_delta, graph, module_identity, value, ^seen)
+        }
+        .Tuple(fields) -> {
+            loop field in fields {
+                if sema_expression_lambda_type_holds_view_inner(^type_delta, graph, module_identity, field.ty, ^seen) {
+                    return true
+                }
+            }
+        }
+        .Union(members) -> {
+            loop member in members {
+                if sema_expression_lambda_type_holds_view_inner(^type_delta, graph, module_identity, member, ^seen) {
+                    return true
+                }
+            }
+        }
+        .Fn(_, _, _, _, _, _) | .Int | .Float | .Bool | .String | .Char | .TraitObject(_) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Measure(_) -> {}
+    }
+    false
+}
+
+priv sema_expression_lambda_nominal_holds_view: fn(type_delta: ^[InternerDelta], graph: SemaRegistrationGraph, module_identity: ModuleID, named_id: TypeID, seen: ^[U32:Bool]) -> Bool {
+    nominal_row: sema_type_resolve_nominal_row(^type_delta, graph, named_id, module_identity) ?? return false
+    nominal: graph.modules[nominal_row.module_index].nominals[nominal_row.row]
+    if seen.get(nominal.symbol.id.id) != None { return false }
+    seen[nominal.symbol.id.id] = true
+    if nominal.kind == SemaRegistrationNominalKind.TypeAlias || nominal.kind == SemaRegistrationNominalKind.Distinct {
+        if nominal.source == .SourceAST(item) {
+            if item == {
+                .TypeAlias(definition) -> {
+                    target_id: types_intern_syntax(graph.interner, ^type_delta, definition.target)
+                    return sema_expression_lambda_type_holds_view_inner(^type_delta, graph, nominal.symbol.module_identity, target_id, ^seen)
+                }
+                .Distinct(definition) -> {
+                    base_id: types_intern_syntax(graph.interner, ^type_delta, definition.base)
+                    return sema_expression_lambda_type_holds_view_inner(^type_delta, graph, nominal.symbol.module_identity, base_id, ^seen)
+                }
+                .Func(_) | .Struct(_) | .Enum(_) | .UnitFamily(_) | .Trait(_) | .Tag(_) | .EffectDecl(_) | .Impl(_) | .Const(_) | .Test(_) | .ExternRust(_) | .Module(_) | .TemplateLoop(_) | .MarkerDecl(_) | .FactDecl(_) -> {}
+            }
+        }
+        return false
+    }
+    if nominal.kind == SemaRegistrationNominalKind.Struct {
+        loop field in nominal.fields {
+            if sema_expression_lambda_type_holds_view_inner(^type_delta, graph, nominal.symbol.module_identity, field.ty, ^seen) {
+                return true
+            }
+        }
+        return false
+    }
+    if nominal.kind == SemaRegistrationNominalKind.Enum {
+        loop variant in nominal.variants {
+            if variant.payload == {
+                .Unit -> {}
+                .Single(payload_ty, _) -> {
+                    payload_ty_id: types_intern_syntax(graph.interner, ^type_delta, payload_ty)
+                    if sema_expression_lambda_type_holds_view_inner(^type_delta, graph, nominal.symbol.module_identity, payload_ty_id, ^seen) {
+                        return true
+                    }
+                }
+                .Named(fields) -> {
+                    loop field in fields {
+                        ty_id: types_intern_syntax(graph.interner, ^type_delta, field.ty)
+                        if sema_expression_lambda_type_holds_view_inner(^type_delta, graph, nominal.symbol.module_identity, ty_id, ^seen) {
+                            return true
+                        }
+                    }
+                }
+            }
+        }
+    }
+    false
 }
 
 sema_expression_lambda_block_value_type: fn(statements: [TStmt], fallback: ^^TypeID) -> TypeID {
@@ -4220,6 +4330,7 @@ sema_expression_lambda_with_host_in_frame: fn(type_delta: ^[InternerDelta], tabl
                     }
                     explicit_move: sema_expression_lambda_name_contains(lambda_work.meta.moved_captures, binding.symbol.name)
                     is_view: sema_expression_lambda_is_view_type(program.registration_graph.interner, type_delta, capture_ty, binding.string_view)
+                    holds_view: is_view || sema_expression_lambda_type_holds_view(^type_delta, program, environment.module_identity, capture_ty, binding.string_view)
                     borrowed: binding.symbol.kind == SymbolKind.Parameter && binding.access != AccessConvention.Move
                     // A lambda that changes a captured name writes the owner's
                     // storage in place, so it runs only inside the borrow it is
@@ -4278,7 +4389,7 @@ sema_expression_lambda_with_host_in_frame: fn(type_delta: ^[InternerDelta], tabl
                         // The task's crossing prover refuses a view it cannot
                         // materialize (E1102, at the task's use of it): a moved
                         // or write view here, an uncopyable one below.
-                        task_body && is_view && (explicit_move || binding.mutable) -> {}
+                        task_body && holds_view && (explicit_move || binding.mutable) -> {}
                         // A capture the crossing prover refuses outright, a view
                         // or a `#Local` value (a `Fixed` handle), is refused
                         // there (E1102), not moved into the task first: a body
@@ -4305,23 +4416,26 @@ sema_expression_lambda_with_host_in_frame: fn(type_delta: ^[InternerDelta], tabl
                             check.diagnostics.push(sema_expression_lambda_write_capture_diagnostic(program.registration_graph.interner, type_delta, binding.symbol.name, capture_ty, lambda.span))
                             return None
                         }
-                        is_view -> {
-                            if explicit_move || binding.mutable {
-                                check.diagnostics.push(sema_expression_lambda_view_diagnostic(binding.symbol.name, binding.symbol.span))
-                                return None
-                            }
-                            facts: sema_copy_classify(^type_delta, capture_ty, SemaCopyIntent.Clone, environment, program, check.context.generic_params, binding.string_view)
-                            if !facts.complete {
-                                sema_check_unsupported(^check.context, "the copy of captured `{binding.symbol.name}` (`{type_name(types_syntax(program.registration_graph.interner, type_delta, capture_ty))}`) has no complete classification")
-                                return None
-                            }
-                            if facts.accepted && facts.materializes_view {
-                                sema_expression_lambda_append_name(^lambda_work.meta.materialized_captures, binding.symbol.name)
-                                sema_expression_lambda_append_name(^lambda_work.meta.cloned_captures, binding.symbol.name)
-                                lambda_context.copy_events.push(SemaCopyEvent{span: binding.symbol.span, facts: facts})
-                            } else if !task_body {
-                                check.diagnostics.push(sema_expression_lambda_view_diagnostic(binding.symbol.name, binding.symbol.span))
-                                return None
+                        holds_view -> {
+                            if !is_view || explicit_move || binding.mutable {
+                                if !task_body {
+                                    check.diagnostics.push(sema_expression_lambda_view_diagnostic(binding.symbol.name, binding.symbol.span))
+                                    return None
+                                }
+                            } else {
+                                facts: sema_copy_classify(^type_delta, capture_ty, SemaCopyIntent.Clone, environment, program, check.context.generic_params, binding.string_view)
+                                if !facts.complete {
+                                    sema_check_unsupported(^check.context, "the copy of captured `{binding.symbol.name}` (`{type_name(types_syntax(program.registration_graph.interner, type_delta, capture_ty))}`) has no complete classification")
+                                    return None
+                                }
+                                if facts.accepted && facts.materializes_view {
+                                    sema_expression_lambda_append_name(^lambda_work.meta.materialized_captures, binding.symbol.name)
+                                    sema_expression_lambda_append_name(^lambda_work.meta.cloned_captures, binding.symbol.name)
+                                    lambda_context.copy_events.push(SemaCopyEvent{span: binding.symbol.span, facts: facts})
+                                } else if !task_body {
+                                    check.diagnostics.push(sema_expression_lambda_view_diagnostic(binding.symbol.name, binding.symbol.span))
+                                    return None
+                                }
                             }
                         }
                         explicit_move -> {

@@ -3245,7 +3245,7 @@ parse_with: fn(a: ^ast.AST, r: ^SQLRecorder, sql: String) -> Int {
 #Test("a SELECT parses into one statement") {
     ^a: ast.new_ast()
     ^r: new_recorder()
-    assert(parse_with(a, r, "SELECT a, b + 1 AS c FROM t WHERE x > 2 ORDER BY a DESC LIMIT 3") == 0)
+    assert(parse_with(^a, ^r, "SELECT a, b + 1 AS c FROM t WHERE x > 2 ORDER BY a DESC LIMIT 3") == 0)
     assert(r.log == [String]{"select", "finish"})
     sel: r.sel
     assert(ast.list_len(a, a.selects[sel].elist) == 2)
@@ -3259,12 +3259,12 @@ parse_with: fn(a: ^ast.AST, r: ^SQLRecorder, sql: String) -> Int {
 #Test("syntax errors report the token") {
     ^a: ast.new_ast()
     ^r: new_recorder()
-    assert(parse_with(a, r, "SELEC 1") == 1)
+    assert(parse_with(^a, ^r, "SELEC 1") == 1)
     assert(a.ctx.errmsg == Val("near \"SELEC\": syntax error"))
     assert(a.err_offset == 0)
-    assert(parse_with(a, r, "SELECT 1 +") == 1)
+    assert(parse_with(^a, ^r, "SELECT 1 +") == 1)
     assert(a.ctx.errmsg == Val("incomplete input"))
-    assert(parse_with(a, r, "SELECT 'abc") == 1)
+    assert(parse_with(^a, ^r, "SELECT 'abc") == 1)
     assert(a.ctx.errmsg == Val("unrecognized token: \"'abc\""))
     assert(a.err_offset == 7)
 }
@@ -3272,26 +3272,26 @@ parse_with: fn(a: ^ast.AST, r: ^SQLRecorder, sql: String) -> Int {
 #Test("CREATE TABLE drives the table builder") {
     ^a: ast.new_ast()
     ^r: new_recorder()
-    assert(parse_with(a, r, "CREATE TABLE IF NOT EXISTS t(a INTEGER PRIMARY KEY DESC, b VARCHAR(10) NOT NULL DEFAULT 'x', c CHECK(c > 0), UNIQUE(b)) WITHOUT ROWID, STRICT") == 0)
+    assert(parse_with(^a, ^r, "CREATE TABLE IF NOT EXISTS t(a INTEGER PRIMARY KEY DESC, b VARCHAR(10) NOT NULL DEFAULT 'x', c CHECK(c > 0), UNIQUE(b)) WITHOUT ROWID, STRICT") == 0)
     opts: ast.TF_WITHOUT_ROWID | ast.TF_NO_VISIBLE_ROWID | ast.TF_STRICT
     dflt: ast.OE_DEFAULT
     assert(r.log == [String]{"start_table t| temp=0 view=0 virtual=0 noerr=1", "column a INTEGER", "primary_key list=-1 onerr={dflt} autoinc=0 order=1", "column b VARCHAR(10)", "not_null {dflt}", "default 'x'", "column c ", "check (c > 0", "create_index  cols=1 onerr={dflt} type=1", "end_table ) opts={opts} select=-1", "finish"})
-    assert(parse_with(a, r, "CREATE TABLE t(a) WITHOUT oid") == 1)
+    assert(parse_with(^a, ^r, "CREATE TABLE t(a) WITHOUT oid") == 1)
     assert(a.ctx.errmsg == Val("unknown table option: oid"))
 }
 
 #Test("compound selects link and VALUES rows stay one compound") {
     ^a: ast.new_ast()
     ^r: new_recorder()
-    assert(parse_with(a, r, "SELECT 1 UNION SELECT 2 ORDER BY 1") == 0)
+    assert(parse_with(^a, ^r, "SELECT 1 UNION SELECT 2 ORDER BY 1") == 0)
     s2: r.sel
     s1: a.selects[s2].prior
     assert(a.selects[s2].op == tk.TK_UNION)
     assert(a.selects[s1].next_sel == s2)
     assert(a.ctx.has_compound)
-    assert(parse_with(a, r, "SELECT 1 ORDER BY 1 UNION SELECT 2") == 1)
+    assert(parse_with(^a, ^r, "SELECT 1 ORDER BY 1 UNION SELECT 2") == 1)
     assert(a.ctx.errmsg == Val("ORDER BY clause should come after UNION not before"))
-    assert(parse_with(a, r, "VALUES (1), (2), (3)") == 0)
+    assert(parse_with(^a, ^r, "VALUES (1), (2), (3)") == 0)
     v: r.sel
     assert(a.selects[v].op == tk.TK_ALL)
     assert(a.selects[v].sel_flags & ast.SF_MULTI_VALUE != 0)
@@ -3301,7 +3301,7 @@ parse_with: fn(a: ^ast.AST, r: ^SQLRecorder, sql: String) -> Int {
 #Test("IN lists simplify as parse.y does") {
     ^a: ast.new_ast()
     ^r: new_recorder()
-    assert(parse_with(a, r, "SELECT x IN (1), x NOT IN (), x IN (1, 2), x IN (SELECT 1)") == 0)
+    assert(parse_with(^a, ^r, "SELECT x IN (1), x NOT IN (), x IN (1, 2), x IN (SELECT 1)") == 0)
     l: a.selects[r.sel].elist
     e0: ast.list_expr(a, l, 0)
     assert(a.exprs[e0].op == tk.TK_EQ)
@@ -3320,7 +3320,7 @@ parse_with: fn(a: ^ast.AST, r: ^SQLRecorder, sql: String) -> Int {
 #Test("operators, LIKE and IS NULL build the right nodes") {
     ^a: ast.new_ast()
     ^r: new_recorder()
-    assert(parse_with(a, r, "SELECT a NOT LIKE 'x%' ESCAPE '!', b IS NULL, c IS NOT d, -e, f BETWEEN 1 AND 2, CAST(g AS TEXT), h COLLATE nocase") == 0)
+    assert(parse_with(^a, ^r, "SELECT a NOT LIKE 'x%' ESCAPE '!', b IS NULL, c IS NOT d, -e, f BETWEEN 1 AND 2, CAST(g AS TEXT), h COLLATE nocase") == 0)
     l: a.selects[r.sel].elist
     e0: ast.list_expr(a, l, 0)
     assert(a.exprs[e0].op == tk.TK_NOT)
@@ -3341,7 +3341,7 @@ parse_with: fn(a: ^ast.AST, r: ^SQLRecorder, sql: String) -> Int {
 #Test("window functions take their frame") {
     ^a: ast.new_ast()
     ^r: new_recorder()
-    assert(parse_with(a, r, "SELECT sum(a) OVER (PARTITION BY b ORDER BY c ROWS BETWEEN 1 PRECEDING AND CURRENT ROW), count(*) FILTER (WHERE a > 0) OVER w FROM t WINDOW w AS (ORDER BY a)") == 0)
+    assert(parse_with(^a, ^r, "SELECT sum(a) OVER (PARTITION BY b ORDER BY c ROWS BETWEEN 1 PRECEDING AND CURRENT ROW), count(*) FILTER (WHERE a > 0) OVER w FROM t WINDOW w AS (ORDER BY a)") == 0)
     l: a.selects[r.sel].elist
     f: ast.list_expr(a, l, 0)
     assert(ast.has(a, f, ast.EP_WIN_FUNC))
@@ -3359,18 +3359,18 @@ parse_with: fn(a: ^ast.AST, r: ^SQLRecorder, sql: String) -> Int {
 #Test("triggers collect their steps") {
     ^a: ast.new_ast()
     ^r: new_recorder()
-    assert(parse_with(a, r, "CREATE TRIGGER tr AFTER INSERT ON t BEGIN UPDATE t SET a = 1; DELETE FROM t WHERE a = 2; END") == 0)
+    assert(parse_with(^a, ^r, "CREATE TRIGGER tr AFTER INSERT ON t BEGIN UPDATE t SET a = 1; DELETE FROM t WHERE a = 2; END") == 0)
     after: tk.TK_AFTER
     ins: tk.TK_INSERT
     assert(r.log == [String]{"begin_trigger tr time={after} op={ins}", "finish_trigger steps=2 tr AFTER INSERT ON t BEGIN UPDATE t SET a = 1; DELETE FROM t WHERE a = 2; END", "finish"})
-    assert(parse_with(a, r, "CREATE TRIGGER tr AFTER INSERT ON t BEGIN DELETE FROM main.t; END") == 1)
+    assert(parse_with(^a, ^r, "CREATE TRIGGER tr AFTER INSERT ON t BEGIN DELETE FROM main.t; END") == 1)
     assert(a.ctx.errmsg == Val("qualified table names are not allowed on INSERT, UPDATE, and DELETE statements within triggers"))
 }
 
 #Test("statements of every kind reach the builder") {
     ^a: ast.new_ast()
     ^r: new_recorder()
-    assert(parse_with(a, r, "BEGIN IMMEDIATE; INSERT OR REPLACE INTO t(a) VALUES (1) ON CONFLICT DO NOTHING; PRAGMA main.cache_size = -100; ALTER TABLE t ADD COLUMN d INT DEFAULT 0; COMMIT") == 0)
+    assert(parse_with(^a, ^r, "BEGIN IMMEDIATE; INSERT OR REPLACE INTO t(a) VALUES (1) ON CONFLICT DO NOTHING; PRAGMA main.cache_size = -100; ALTER TABLE t ADD COLUMN d INT DEFAULT 0; COMMIT") == 0)
     imm: tk.TK_IMMEDIATE
     rep: ast.OE_REPLACE
     com: tk.TK_COMMIT
@@ -3380,7 +3380,7 @@ parse_with: fn(a: ^ast.AST, r: ^SQLRecorder, sql: String) -> Int {
 #Test("variables number as sqlite3ExprAssignVarNumber does") {
     ^a: ast.new_ast()
     ^r: new_recorder()
-    assert(parse_with(a, r, "SELECT ?, ?5, :x, :x, ?") == 0)
+    assert(parse_with(^a, ^r, "SELECT ?, ?5, :x, :x, ?") == 0)
     l: a.selects[r.sel].elist
     assert(a.exprs[ast.list_expr(a, l, 0)].icolumn == 1)
     assert(a.exprs[ast.list_expr(a, l, 1)].icolumn == 5)
@@ -3388,7 +3388,7 @@ parse_with: fn(a: ^ast.AST, r: ^SQLRecorder, sql: String) -> Int {
     assert(a.exprs[ast.list_expr(a, l, 3)].icolumn == 6)
     assert(a.exprs[ast.list_expr(a, l, 4)].icolumn == 7)
     assert(a.ctx.nvar == 7)
-    assert(parse_with(a, r, "SELECT #1") == 1)
+    assert(parse_with(^a, ^r, "SELECT #1") == 1)
     assert(a.ctx.errmsg == Val("near \"#1\": syntax error"))
 }
 
@@ -3399,7 +3399,7 @@ parse_with: fn(a: ^ast.AST, r: ^SQLRecorder, sql: String) -> Int {
     loop _i in 0..<120 { sql = "{sql}(" }
     sql = "{sql}1"
     loop _i in 0..<120 { sql = "{sql})" }
-    assert(parse_with(a, r, sql) == 1)
+    assert(parse_with(^a, ^r, sql) == 1)
     assert(a.ctx.errmsg == Val("parser stack overflow"))
 }
 
@@ -3407,7 +3407,7 @@ parse_with: fn(a: ^ast.AST, r: ^SQLRecorder, sql: String) -> Int {
     ^a: ast.new_ast()
     ^r: new_recorder()
     a.limits[ast.LIMIT_SQL_LENGTH] = 10
-    assert(parse_with(a, r, "SELECT 1, 2, 3") == 1)
+    assert(parse_with(^a, ^r, "SELECT 1, 2, 3") == 1)
     assert(a.ctx.rc == base.TOOBIG)
     assert(a.ctx.errmsg == Val("string or blob too big"))
 }
@@ -3416,7 +3416,7 @@ parse_with: fn(a: ^ast.AST, r: ^SQLRecorder, sql: String) -> Int {
     ^a: ast.new_ast()
     ^r: new_recorder()
     // Comparison `<` binds tighter than equality `=`: `a = b < c` -> `a = (b < c)`
-    assert(parse_with(a, r, "SELECT a = b < c, 1 + 2 * 3 FROM t1 JOIN t2 ON t1.a * 2 + 1 = t2.b") == 0)
+    assert(parse_with(^a, ^r, "SELECT a = b < c, 1 + 2 * 3 FROM t1 JOIN t2 ON t1.a * 2 + 1 = t2.b") == 0)
     l: a.selects[r.sel].elist
     e0: ast.list_expr(a, l, 0)
     assert(a.exprs[e0].op == tk.TK_EQ)
@@ -3425,10 +3425,10 @@ parse_with: fn(a: ^ast.AST, r: ^SQLRecorder, sql: String) -> Int {
     assert(a.exprs[e1].op == tk.TK_PLUS)
     assert(a.exprs[a.exprs[e1].right].op == tk.TK_STAR)
     // Illegal tokens: odd-length hex blob, number+ident, missing semicolon
-    assert(parse_with(a, r, "SELECT x'abc'") == 1)
-    assert(parse_with(a, r, "SELECT 12abc") == 1)
-    assert(parse_with(a, r, "SELECT 1 SELECT 2") == 1)
-    assert(parse_with(a, r, "CREATE TABLE select (x INT)") == 1)
+    assert(parse_with(^a, ^r, "SELECT x'abc'") == 1)
+    assert(parse_with(^a, ^r, "SELECT 12abc") == 1)
+    assert(parse_with(^a, ^r, "SELECT 1 SELECT 2") == 1)
+    assert(parse_with(^a, ^r, "CREATE TABLE select (x INT)") == 1)
 }
 
 #Test("engine grammar parses the full 72-statement SQLite 3.45.0 corpus") {
@@ -3509,7 +3509,7 @@ parse_with: fn(a: ^ast.AST, r: ^SQLRecorder, sql: String) -> Int {
     loop (idx, stmt) in corpus {
         ^a: ast.new_ast()
         ^r: new_recorder()
-        rc: parse_with(a, r, stmt)
+        rc: parse_with(^a, ^r, stmt)
         assert(rc == 0, "corpus[{idx}] failed: {stmt} -> {a.ctx.errmsg}")
         assert(r.log.len() >= 2, "corpus[{idx}] produced no builder events")
     }

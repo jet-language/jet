@@ -199,10 +199,25 @@ time_optional_i64: fn(present: Bool, output: I64) -> I64 {
     I64{1}
 }
 
-// Consult task-local `#Context(env:)` first, then fall back to startup bytes
+// Consult the active deterministic World's isolated environment first; outside
+// a World, consult task-local `#Context(env:)` and fall back to startup bytes
 // (`rt_env_get_lossy`) so invalid UTF-8 TZDIR values remain observable when no
 // context override is active.
 #Export(c) jet_time_raw_zone_env: fn(name: I64, output: I64) -> I64 {
+    world: world_current()
+    if (world != I64{0}) {
+        root: world_environment(world)
+        shared_acquire(root, false)
+        entry: logical_environment_find(root, rt_text_data(name), rt_text_len(name))
+        ^value: I64{0}
+        if (entry != I64{0}) {
+            value = rt_text_lossy(rt_text_word(wrapping(entry + I64{24})), rt_text_word(wrapping(entry + I64{32})))
+        }
+        shared_release(root, false)
+        if (value == I64{0}) { return I64{0} }
+        rt_text_settle(output, value)
+        return I64{1}
+    }
     hit: context_env_lookup(rt_text_data(name), rt_text_len(name))
     if (hit == CONTEXT_ENV_UNSET) { return I64{0} }
     if (hit != I64{0}) {

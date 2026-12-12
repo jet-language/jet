@@ -15,6 +15,7 @@ use jet_foundation.[
     FnBody,
     Func,
     FunctionDefaultRef,
+    IntegerRange,
     Interner,
     InternerDelta,
     Lambda,
@@ -41,6 +42,8 @@ use jet_foundation.[
     TComptimeField,
     TComptimeValue,
     TLetTy,
+    TPredicateOrigin,
+    TPredicateRule,
     TYPE_ID_BOOL,
     TYPE_ID_FLOAT,
     TYPE_ID_INT,
@@ -2357,7 +2360,11 @@ sema_http_route_schema_type_graph: fn(type_delta: ^[InternerDelta], ty: TypeID, 
             item: sema_http_route_schema_type_graph(^type_delta, inner, graph, module_identity, ^active) ?? return None
             return Val("{{\"anyOf\":[{item},{{\"type\":\"null\"}}]}}")
         }
-        .Result(ok, _) | .Shared(ok) | .Tagged(_, ok) | .Case(_, ok) | .Quantity(ok, _) | .InlineRange(ok, _, _) -> return sema_http_route_schema_type_graph(^type_delta, ok, graph, module_identity, ^active)
+        .Result(ok, _) | .Shared(ok) | .Tagged(_, ok) | .Case(_, ok) | .Quantity(ok, _) -> return sema_http_route_schema_type_graph(^type_delta, ok, graph, module_identity, ^active)
+        .InlineRange(ok, lo, hi) -> {
+            base: sema_http_route_schema_type_graph(^type_delta, ok, graph, module_identity, ^active) ?? return None
+            return Val(sema_http_route_schema_with(base, sema_http_route_range_members(lo, hi)))
+        }
         .Map(_, _, _) -> return Val("{{\"type\":\"object\",\"properties\":{{}},\"additionalProperties\":true}}")
         .Tuple(fields) -> {
             ^properties: [String]{}
@@ -2390,6 +2397,19 @@ sema_http_route_schema_type_graph: fn(type_delta: ^[InternerDelta], ty: TypeID, 
             }
             nominal_row: sema_type_resolve_nominal_row(^type_delta, graph, ty, module_identity) ?? return None
             nominal: graph.modules[nominal_row.module_index].nominals[nominal_row.row]
+            if nominal.kind == SemaRegistrationNominalKind.Distinct {
+                loop previous in active {
+                    if previous == nominal.symbol.id.id { return None }
+                }
+                definition: sema_scope_nominal_distinct(graph, nominal_row.module_index, nominal_row.row) ?? return None
+                active.push(nominal.symbol.id.id)
+                base_ty: types_intern_syntax(graph.interner, ^type_delta, definition.base)
+                base_schema: sema_http_route_schema_type_graph(^type_delta, base_ty, graph, graph.modules[nominal_row.module_index].module_identity, ^active)
+                ^_: active.pop()
+                rendered: base_schema ?? return None
+                distinct_rules: sema_http_route_distinct_rules(^type_delta, graph, ty, module_identity, definition.range, "value")
+                return Val(sema_http_route_schema_with(rendered, sema_predicate_json_members(distinct_rules, "value")))
+            }
             if nominal.kind != SemaRegistrationNominalKind.Struct { return None }
             loop previous in active {
                 if previous == nominal.symbol.id.id { return None }
@@ -2402,13 +2422,41 @@ sema_http_route_schema_type_graph: fn(type_delta: ^[InternerDelta], ty: TypeID, 
             // `Int(lo..hi)` rules give it, and the object those of its
             // rules over the whole value.
             rules: sema_refinement_predicates_of(^type_delta, graph, ty, module_identity)
+            field_module: graph.modules[nominal_row.module_index].module_identity
             loop field in nominal.fields {
                 if field.symbol.visibility != 2 { skip }
-                field_schema: sema_http_route_schema_type_graph(^type_delta, field.ty, graph, graph.modules[nominal_row.module_index].module_identity, ^active) ?? {
+                ^field_schema_opt: String?{None}
+                ^field_rules: rules.copy()
+                if {
+                    types_view(graph.interner, type_delta, field.ty) == .InlineRange(base, _, _) -> {
+                        field_schema_opt = sema_http_route_schema_type_graph(^type_delta, base, graph, field_module, ^active)
+                    }
+                    sema_http_route_direct_distinct_range(^type_delta, field.ty, graph, field_module) == .Val(info) -> {
+                        ^cycle: false
+                        loop previous in active {
+                            if previous == info.symbol_id {
+                                cycle = true
+                                break
+                            }
+                        }
+                        if !cycle {
+                            active.push(info.symbol_id)
+                            field_schema_opt = sema_http_route_schema_type_graph(^type_delta, info.base_ty, graph, info.base_module, ^active)
+                            ^_: active.pop()
+                            loop extra in sema_http_route_distinct_rules(^type_delta, graph, field.ty, field_module, Val(info.bounds.copy()), field.symbol.name) {
+                                field_rules.push(extra)
+                            }
+                        }
+                    }
+                    else -> {
+                        field_schema_opt = sema_http_route_schema_type_graph(^type_delta, field.ty, graph, field_module, ^active)
+                    }
+                }
+                field_schema: field_schema_opt ?? {
                     failed = true
                     break
                 }
-                properties.push("{sema_http_route_json_quote(field.symbol.name)}:{sema_http_route_schema_with(field_schema, sema_predicate_json_members(rules, field.symbol.name))}")
+                properties.push("{sema_http_route_json_quote(field.symbol.name)}:{sema_http_route_schema_with(field_schema, sema_predicate_json_members(field_rules, field.symbol.name))}")
                 if !(types_view(graph.interner, type_delta, field.ty) == .Option(_)) {
                     required.push(sema_http_route_json_quote(field.symbol.name))
                 }
@@ -2420,6 +2468,59 @@ sema_http_route_schema_type_graph: fn(type_delta: ^[InternerDelta], ty: TypeID, 
         }
         .Fn(_, _, _, _, _, _) | .TraitObject(_) | .Measure(_) -> return None
     }
+}
+
+// JSON Schema members (`minimum`, `maximum`, `x-jet-checks`) for a standalone
+// inline range `Int(lo..hi)` in any type position (list element, optional,
+// tuple, union, or top-level payload), computed through `core.predicate`.
+sema_http_route_range_members: fn(lo: Int, hi: Int) -> String {
+    rule: TPredicateRule{
+        origin: TPredicateOrigin.Range,
+        site: "",
+        path: "value",
+        message: "must be from {lo} to {hi}",
+        source: ".value >= {lo} && .value <= {hi}",
+    }
+    sema_predicate_json_members([TPredicateRule]{rule}, "value")
+}
+
+// Predicate rules published by a `distinct` nominal (any `#Check` rules plus
+// its `IntegerRange`), normalized onto `target_path` so `core.predicate` emits
+// `minimum`/`maximum` and `x-jet-checks` in one merged pass.
+sema_http_route_distinct_rules: fn(type_delta: ^[InternerDelta], graph: SemaRegistrationGraph, ty: TypeID, module_identity: ModuleID, range: IntegerRange?, target_path: String) -> [TPredicateRule] {
+    ^out: [TPredicateRule]{}
+    loop rule in sema_refinement_predicates_of(^type_delta, graph, ty, module_identity) {
+        if rule.origin == .Range && range != None { skip }
+        site: if rule.path == "" && rule.site == "" { target_path.copy() } else { rule.site.copy() }
+        path: if rule.path == "" { target_path.copy() } else { rule.path.copy() }
+        out.push(TPredicateRule{origin: rule.origin, site: site, path: path, message: rule.message.copy(), source: rule.source.copy()})
+    }
+    if range == .Val(bounds) {
+        out.push(TPredicateRule{
+            origin: TPredicateOrigin.Range,
+            site: "",
+            path: target_path.copy(),
+            message: "must be from {bounds.lo} to {bounds.hi}",
+            source: ".{target_path} >= {bounds.lo} && .{target_path} <= {bounds.hi}",
+        })
+    }
+    out
+}
+
+// When `ty` directly names a `distinct Int(lo..hi)` with a range, returns its
+// symbol id, base type, declaring module, and range so a struct field merges
+// the distinct's bounds with any `#Check` on that field without duplicate keys.
+sema_http_route_direct_distinct_range: fn(type_delta: ^[InternerDelta], ty: TypeID, graph: SemaRegistrationGraph, module_identity: ModuleID) -> {symbol_id: U32, base_ty: TypeID, base_module: ModuleID, bounds: IntegerRange}? {
+    if types_view(graph.interner, type_delta, ty) == .Named(_) {
+        nominal_row: sema_type_resolve_nominal_row(^type_delta, graph, ty, module_identity) ?? return None
+        nominal: graph.modules[nominal_row.module_index].nominals[nominal_row.row]
+        if nominal.kind != SemaRegistrationNominalKind.Distinct { return None }
+        definition: sema_scope_nominal_distinct(graph, nominal_row.module_index, nominal_row.row) ?? return None
+        bounds: definition.range ?? return None
+        base_ty: types_intern_syntax(graph.interner, ^type_delta, definition.base)
+        return Val({symbol_id: nominal.symbol.id.id, base_ty: base_ty, base_module: graph.modules[nominal_row.module_index].module_identity, bounds: bounds.copy()})
+    }
+    None
 }
 
 // `schema` (a JSON object) with `members` (comma-joined, no braces) added.

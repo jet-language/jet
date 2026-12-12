@@ -14,22 +14,22 @@ use {
         sema_schema_snapshots_put,
         snapshot_from_struct,
     ]
-    jet_foundation.[Diagnostic, InternerDelta, Item]
+    jet_foundation.[Diagnostic, InternerDelta, Program]
 }
 
 schema_require: fn(ok: Bool, detail: String) {
     if !ok { panic("SchemaMigration: {detail}") }
 }
 
-// The fixture's items and the snapshot tables that read their names: the
-// parsed names replace the snapshot interner's, as a snapshot check's own
+// The fixture's parsed program and the snapshot tables that read its names:
+// the parsed names replace the snapshot interner's, as a snapshot check's own
 // program does (CheckProgram.jet).
-schema_items: fn(type_delta: ^[InternerDelta], source: String) -> {items: [Item], program: SemaProgramTables} {
+schema_items: fn(type_delta: ^[InternerDelta], source: String) -> {program_ast: Program, program: SemaProgramTables} {
     parsed: parse_source(source.bytes())
     schema_require(parsed.diagnostics.len() == 0, "fixture parses: {source}{schema_parse_detail(parsed.diagnostics)}")
     ^program: sema_program_tables_snapshot(^type_delta)
     program.registration_graph.interner.names = parsed.names.copy()
-    {items: parsed.program.items.move(), program: program}
+    {program_ast: parsed.program.move(), program: program}
 }
 
 // The first parse diagnostic of a fixture that should parse, for the report.
@@ -40,12 +40,16 @@ schema_parse_detail: fn(diagnostics: [Diagnostic]) -> String {
 
 schema_check: fn(type_delta: ^[InternerDelta], source: String, snapshots: SchemaSnapshots) -> [Diagnostic] {
     fixture: schema_items(^type_delta, source)
-    check_schema_migrations(^type_delta, fixture.items, snapshots, None, fixture.program)
+    check_schema_migrations(^type_delta, fixture.program_ast.items, snapshots, None, fixture.program, Val(fixture.program_ast.tables.copy()), source)
 }
 
 schema_baseline: fn(fields: [SnapshotField]) -> SchemaSnapshots {
+    schema_baseline_checks(fields, [String]{})
+}
+
+schema_baseline_checks: fn(fields: [SnapshotField], checks: [String]) -> SchemaSnapshots {
     ^baselines: SchemaSnapshots{}
-    sema_schema_snapshots_put(^baselines, "Account", SchemaSnapshot{schema_version: U32{1}, type_name: "Account", published_version: "1.2.3", squashed_before: None, fields: fields.copy()})
+    sema_schema_snapshots_put(^baselines, "Account", SchemaSnapshot{schema_version: U32{1}, type_name: "Account", published_version: "1.2.3", squashed_before: None, fields: fields.copy(), checks: checks.copy()})
     baselines
 }
 
@@ -104,4 +108,22 @@ schema_has: fn(diagnostics: [Diagnostic], expected: String) {
             schema_require(reread.checks == published.checks, "check lines round trip")
         }
     }
+    checked_fields: [SnapshotField]{SnapshotField{name: "name", ty: "String"}, SnapshotField{name: "verified", ty: "Bool"}}
+    unchecked_baseline: schema_baseline_checks(checked_fields, [String]{})
+    checked_baseline: schema_baseline_checks(checked_fields, [String]{"check name: .name.len() > 0"})
+    schema_require(schema_check(^td, checked_source, checked_baseline).len() == 0, "unchanged #Check stays clean")
+    added_check: schema_check(^td, checked_source, unchecked_baseline)
+    schema_require(added_check.len() == 1, "added #Check yields one E0910 diagnostic")
+    schema_has(added_check, "added check `check name: .name.len() > 0`")
+    tightened_source: "#[Codable(published), Check(.name.len() > 3, \"needs a longer name\")] Account: struct {{ name: String, verified: Bool }}"
+    tightened_check: schema_check(^td, tightened_source, checked_baseline)
+    schema_require(tightened_check.len() == 1, "tightened #Check yields one E0910 diagnostic")
+    schema_has(tightened_check, "changed check `check name: .name.len() > 0` to `check name: .name.len() > 3`")
+    record_check_fields: [SnapshotField]{SnapshotField{name: "start", ty: "Int"}, SnapshotField{name: "end", ty: "Int"}}
+    record_check_source: "#[Codable(published), Check(.end > .start, \"ordered\")] Account: struct {{ start: Int, end: Int }}"
+    record_check_added: schema_check(^td, record_check_source, schema_baseline_checks(record_check_fields, [String]{}))
+    schema_require(record_check_added.len() == 1, "added record-level #Check yields one E0910 diagnostic")
+    schema_has(record_check_added, "added check `check *: .end > .start`")
+    relaxed: schema_check(^td, current, checked_baseline)
+    schema_require(relaxed.len() == 0, "removing a #Check relaxes validation and stays clean")
 }

@@ -9,8 +9,10 @@
 // heard by the contract rule of Prelude/Rules.jet, which rejects it.
 use jet_foundation.[
     ast_over_name_is,
+    ast_over_name_text,
     ast_name_text,
     NameTable,
+    name_empty,
     AST_NODE_GENERATED,
     AccessConvention,
     ModuleID,
@@ -1194,8 +1196,37 @@ sema_contract_checked_row: fn(type_delta: [InternerDelta], ty: TypeID, program: 
 sema_contract_distinct_range: fn(type_delta: [InternerDelta], ty: TypeID, program: SemaProgramTables, environment: SemaScopeEnvironment, check: SemaBodyCheck) -> TIntegerRange? {
     row: sema_contract_checked_row(type_delta, ty, program, environment) ?? return None
     // copy: `range` is a payload of read parameter `program`, which keeps the original; the returned value owns this one
-    if program.checked_types[row].kind == .Distinct(_, range) { return range.copy() }
+    if program.checked_types[row].kind == .Distinct(_, range) {
+        if sema_refinement_self_interval(program.checked_types[row].predicates) == .Val(bounds) {
+            return Val(bounds)
+        }
+        return range.copy()
+    }
     None
+}
+
+sema_contract_is_integer_type: fn(type_delta: [InternerDelta], ty: TypeID, program: SemaProgramTables, environment: SemaScopeEnvironment) -> Bool {
+    if types_view(program.registration_graph.interner, type_delta, ty) == {
+        .Int | .IntN(_, _) | .InlineRange(_, _, _) -> true
+        .Tagged(_, inner) -> sema_contract_is_integer_type(type_delta, inner, program, environment)
+        .Named(_) -> {
+            row: sema_contract_checked_row(type_delta, ty, program, environment) ?? return false
+            if program.checked_types[row].kind == .Distinct(base, _) {
+                return sema_contract_is_integer_type(type_delta, base, program, environment)
+            }
+            false
+        }
+        .Float | .Bool | .String | .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Option(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .Never | .Apply(_, _) | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .Float32 | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> false
+    }
+}
+
+sema_contract_type_interval: fn(type_delta: [InternerDelta], ty: TypeID, program: SemaProgramTables, environment: SemaScopeEnvironment, check: SemaBodyCheck) -> TIntegerRange? {
+    if types_view(program.registration_graph.interner, type_delta, ty) == {
+        .InlineRange(_, lo, hi) -> return Val(TIntegerRange{lo: lo, hi: hi})
+        .Tagged(_, inner) -> return sema_contract_type_interval(type_delta, inner, program, environment, check)
+        .Int | .Float | .Bool | .String | .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Option(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .Named(_) | .Never | .Apply(_, _) | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .IntN(_, _) | .Float32 | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> {}
+    }
+    sema_contract_distinct_range(type_delta, ty, program, environment, check)
 }
 
 // What a read of the Int field `field` of a value of type `ty` holds: a value
@@ -1211,10 +1242,16 @@ sema_contract_field_interval: fn(type_delta: [InternerDelta], ty: TypeID, field:
 sema_contract_interval: fn(type_delta: [InternerDelta], expr: TExpr, program: SemaProgramTables, environment: SemaScopeEnvironment, check: SemaBodyCheck) -> TIntegerRange? {
     if expr.kind == {
         .IntLit(value, _) -> Val(TIntegerRange{lo: value, hi: value})
-        .Local(_) -> sema_contract_distinct_range(type_delta, expr.ty, program, environment, check)
+        .Local(_) -> sema_contract_type_interval(type_delta, expr.ty, program, environment, check)
         .MethodCall(value, method, _, _) -> if method.name == "raw" { sema_contract_interval(type_delta, value, program, environment, check) } else { None }
         .DistinctRaw(value) -> sema_contract_interval(type_delta, value, program, environment, check)
-        .Field(receiver, field) -> sema_contract_field_interval(type_delta, receiver.ty, field.name, program, environment)
+        .Field(receiver, field) -> if sema_contract_is_integer_type(type_delta, expr.ty, program, environment) {
+            if sema_contract_field_interval(type_delta, receiver.ty, field.name, program, environment) == .Val(bounds) {
+                Val(bounds)
+            } else {
+                sema_contract_type_interval(type_delta, expr.ty, program, environment, check)
+            }
+        } else { None }
         .StrLit(_) | .InlineBlock(_) | .CtLit(_) | .Call(_, _, _) | .IndirectCall(_, _, _, _) | .DistinctCtor(_) | .TraitBox(_, _) | .UnitConvert(_, _, _, _, _, _, _, _) | .MathBuiltin(_, _, _) | .PreciseBuiltin(_, _, _) | .Print(_) | .Drop(_) | .Close(_) | .Move(_) | .RequireStop(_, _, _) | .Binary(_, _, _, _, _) | .CompareChain(_, _, _) | .Unary(_, _) | .StructLit(_) | .Index(_, _, _, _, _, _) | .Slice(_, _, _, _, _) | .Range(_, _, _) | .Tuple(_) | .List(_, _) | .Map(_) | .Try(_, _, _) | .TryWithContext(_, _, _, _, _, _) | .Lambda(_) | .Borrow(_, _) | .RawAddressOf(_) | .Deref(_) | .PtrFromAddr(_, _) | .LayoutLiteral(_) | .LayoutCompare(_, _, _) | .SharedGuardValue(_) | .SharedGuardWait(_, _, _) | .HostCall(_) | .AllocNew(_, _) | .EnumLit(_, _, _) | .JSONLit(_, _, _) | .ListLit(_) | .ListSpread(_) | .MapLit(_) | .PoolSlot(_, _, _, _, _, _) | .Clone(_, _) | .ExplicitCopy(_) | .MaterializeView(_) | .StaticCall(_, _, _, _, _) | .BuiltinMethod(_, _, _) | .IfExpr(_, _, _, _, _) | .RawOf(_) | .Present(_) | .Ok(_) | .Err(_) | .OrFallback(_, _, _) | .OptField(_, _, _) | .OptMethodCall(_, _, _, _) | .PatternMatches(_, _) | .ClosureMethod(_, _, _) | .NumericMethod(_, _) | .NumericBinaryMethod(_, _, _) | .OverflowOpt(_, _, _, _, _) | .HandleMethod(_, _, _) | .CoreClosureCall(_) | .TaskGroupAll(_) | .TaskGroupRace(_) | .TaskGroupAny(_) | .SelectRecv(_, _) | .SelectAfter(_, _, _) | .FnValue(_) | .Flat(_) -> None
     }
 }
@@ -1305,6 +1342,22 @@ sema_contract_result_binding_symbol: fn(type_delta: [InternerDelta], environment
     Symbol{id: id, kind: SymbolKind.Local, name: "result", module_identity: environment.module_identity, owner: Val(result_owner), span: span, ty: Val(types_syntax(program.registration_graph.interner, type_delta, ty)), visibility: 0}
 }
 
+// A plain string literal's text; "" for a dynamic message expression.
+sema_contract_message_text: fn(ast_names: NameTable, tables: ASTTables, own: ASTTables, message: ExprNode) -> String {
+    if ast_over_expr_kind(tables, own, message) == .Str {
+        ^text: ""
+        loop part in ast_over_expr_str(tables, own, message).parts {
+            if part == .Lit(literal) {
+                if literal != name_empty() { text = "{text}{ast_over_name_text(ast_names, own, literal)}" }
+            } else {
+                return ""
+            }
+        }
+        return text
+    }
+    ""
+}
+
 sema_contract_check_function: fn(type_delta: ^[InternerDelta], tables: ASTTables, func: Func, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> SemaContractDeclaration {
     ^declared_return: func.return_type.copy()
     graph: program.registration_graph
@@ -1313,12 +1366,11 @@ sema_contract_check_function: fn(type_delta: ^[InternerDelta], tables: ASTTables
         declared_return = Val(types_syntax(program.registration_graph.interner, type_delta, sema_type_resolve_declared_with_generics(^type_delta, graph, declared_id, environment.module_identity, environment.generic_params)))
     }
     declared_return_id: if declared_return == .Val(each_type) { types_intern_syntax(program.registration_graph.interner, ^type_delta, each_type) } else { type_none() }
-    result: sema_contract_result_for_function(^type_delta, declared_return_id, func.name_span, environment, program, ^check.context, sema_scope_function_owner_key(check.scopes))
+    owner_key: sema_scope_function_owner_key(check.scopes)
+    result: sema_contract_result_for_function(^type_delta, declared_return_id, func.name_span, environment, program, ^check.context, owner_key)
     ^complete: true
     ^post: [TContract]{}
     ^pre: [TContract]{}
-    // The message is a String expression the clause reports at run time;
-    // the published rule carries only the condition.
     ^predicates: [TPredicateRule]{}
     // A parameter a condition reads is used (L0102).
     ^reads: [U32:Bool]{}
@@ -1330,15 +1382,16 @@ sema_contract_check_function: fn(type_delta: ^[InternerDelta], tables: ASTTables
         if condition == .Val(condition_value) && message == .Val(message_value) {
             site: sema_contract_site(environment.source_segments, environment.source_file, environment.source_origin, environment.module_identity, ast_over_expr_span(tables, check.tables_own, clause.cond))
             pre.push(sema_contract_make(type_delta, TContractKind.Pre, condition_value, message_value, program, environment, check, clause.span, clause.span, site))
-            predicates.push(sema_contract_predicate(program.registration_graph.interner.names, tables, check.tables_own, TPredicateOrigin.Pre, clause.cond, ""))
+            message_text: sema_contract_message_text(program.registration_graph.interner.names, tables, check.tables_own, clause.message_expr)
+            predicates.push(sema_contract_predicate(program.registration_graph.interner.names, tables, check.tables_own, TPredicateOrigin.Pre, clause.cond, message_text))
+            check.context.refinement_guards.push(SemaRefinementGuard{condition: clause.cond, within: func.span, owner: owner_key.copy()})
         }
     }
     if func.post.len() > 0 {
         ^post_scopes: sema_scope_snapshot(check.scopes)
         ^post_state: sema_ownership_state_snapshot(check.state)
-        owner: sema_scope_function_owner_key(check.scopes)
-        sema_scope_enter(^post_scopes, ^post_state, owner)
-        result_symbol: sema_contract_result_binding_symbol(type_delta, environment, program, ^check.context, owner, result.binding_ty, func.name_span)
+        sema_scope_enter(^post_scopes, ^post_state, owner_key)
+        result_symbol: sema_contract_result_binding_symbol(type_delta, environment, program, ^check.context, owner_key, result.binding_ty, func.name_span)
         result_key: sema_symbol_key(program, check.context, result_symbol.id)
         if {
             !sema_scope_declare_local(^post_scopes, result_symbol, result_key, false, AccessConvention.Read, None, false) -> {
@@ -1360,7 +1413,8 @@ sema_contract_check_function: fn(type_delta: ^[InternerDelta], tables: ASTTables
                     sema_body_check_swap_scopes(^check, ^post_scopes)
                     if message == None { complete = false }
                     if condition == .Val(condition_value) && message == .Val(message_value) {
-                        predicates.push(sema_contract_predicate(program.registration_graph.interner.names, tables, check.tables_own, TPredicateOrigin.Post, clause.cond, ""))
+                        message_text: sema_contract_message_text(program.registration_graph.interner.names, tables, check.tables_own, clause.message_expr)
+                        predicates.push(sema_contract_predicate(program.registration_graph.interner.names, tables, check.tables_own, TPredicateOrigin.Post, clause.cond, message_text))
                         // Each call decides a `#run` clause while building; the
                         // body checks none at run time.
                         if clause.required { skip }

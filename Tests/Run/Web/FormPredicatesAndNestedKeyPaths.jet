@@ -1,0 +1,96 @@
+// Runtime proof: nested `#Check(..., at: .a.b)` validates each segment and
+// reports errors at the full dotted key path, `web.form` accepts `Int(lo..hi)`
+// and `distinct Int(lo..hi)` fields with attached `PredicateInfo` rules,
+// HTML constraint attributes are emitted, and `apply_validation` / `errors_at`
+// map field and root errors by `KeyPath`.
+use {
+    forms: core.web.forms
+    json: core.encoding.json
+    web: core.web
+}
+
+Seats: distinct Int(1..8)
+
+#[Web.Form, Check(.end > .start, "end must follow start")]
+BookingForm: struct {
+    #Check(.len() > 0 && .len() <= 64 && .contains("@"), "valid email required")
+    email: String,
+    age: Int(18..120),
+    seats: Seats,
+    start: Int,
+    end: Int,
+}
+
+submit_booking: fn(input: BookingForm) -> String { "booked:{input.email}" }
+
+#Codable
+ShipAddress: struct {
+    country: String,
+    zip: String,
+}
+
+#[Codable, Check(.ship_to.country == "US", "US destination required", at: .ship_to.country)]
+ShipOrder: struct {
+    email: String,
+    ship_to: ShipAddress,
+}
+
+run: fn() {
+    // 1. Nested `at: .ship_to.country` publishes dotted path and validates on decode.
+    order_rules: ShipOrder.reflect().predicates()
+    print("nested_rule={order_rules.len()}:{order_rules[0].path}")
+
+    email_spec: forms.WebFormFieldSpec{
+        name: "email",
+        value_type: forms.WebFormValueType.String,
+        required: true,
+        default: None,
+        label: "Email",
+        control: forms.WebFormControl.Email,
+        group: None,
+        wire_name: "email",
+    }
+    order_input: forms.input("ShipOrder", [forms.WebFormFieldSpec]{email_spec}) !! panic("order input")
+    ^order_form: forms.typed<ShipOrder>(order_input, "/orders") !! panic("order form")
+    if json.decode<ShipOrder>("{{\"email\":\"ada@example.com\",\"ship_to\":{{\"country\":\"CA\",\"zip\":\"90210\"}}}}") == {
+        .Ok(_) -> panic("expected nested check failure")
+        .Err(fields) -> {
+            failed: ValidationError{fields: fields}
+            order_form.apply_validation(failed)
+            country_errs: order_form.errors_at(.ship_to.country)
+            action_err: forms.action_validation(failed)
+            action_country: action_err.errors_at(KeyPath<ShipOrder, String>{.ship_to.country})
+            print("nested_err={country_errs[0]}|{action_country[0]}")
+        }
+    }
+
+    // 2. `web.form` with `Int(lo..hi)`, `distinct Int(lo..hi)`, and `#Check`.
+    ^form: web.form(BookingForm, action: submit_booking)
+    html: form.render()
+    has_attrs: html.contains("min=\"18\" max=\"120\"") && html.contains("min=\"1\" max=\"8\"") && html.contains("minlength=\"1\" maxlength=\"64\"") && html.contains("pattern=\".*@.*\"")
+    print("attrs={has_attrs}")
+
+    form.set(.email, "not-an-email") !! panic("set email")
+    form.set(.age, "12") !! panic("set age")
+    form.set(.seats, "12") !! panic("set seats")
+    form.set(.start, "10") !! panic("set start")
+    form.set(.end, "5") !! panic("set end")
+
+    ^rejected: false
+    _: form.submit() !! {
+        rejected = err == forms.WebFormError.Validation
+        ""
+    }
+    print("rejected={rejected}")
+    print("email={form.errors_at(.email)[0]}")
+    print("age={form.errors_at(.age)[0]}")
+    print("seats={form.errors_at(.seats)[0]}")
+    print("root={form.form.form_error}")
+
+    form.set(.email, "ada@example.com") !! panic("fix email")
+    form.set(.age, "36") !! panic("fix age")
+    form.set(.seats, "4") !! panic("fix seats")
+    form.set(.end, "15") !! panic("fix end")
+    _: form.submit() !! panic("valid booking should submit")
+    print("final={form.state()}")
+}

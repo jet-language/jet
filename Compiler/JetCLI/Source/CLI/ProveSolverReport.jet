@@ -8,7 +8,7 @@
 use {
     prove_crypto: core.crypto
     jet_driver.[JetDriverCompileMode, JetDriverLoweringInputs, JetDriverSourceDocument, jet_driver_lowering_inputs, jet_driver_run_receipt_frame]
-    jet_foundation.[Diagnostic, Span, TTypeDef, diagnostic_column_at, diagnostic_from_registry, diagnostic_line_at, foundation_json_quote]
+    jet_foundation.[Diagnostic, Span, TPredicateRule, TTypeDef, diagnostic_column_at, diagnostic_from_registry, diagnostic_line_at, foundation_json_quote]
 }
 
 // One solver row: the obligation, the member path and the line and column
@@ -119,8 +119,16 @@ jet_cli_solver_row_order: fn(left: JetCLISolverRow, right: JetCLISolverRow) -> O
 // function's file is the path the compile was given, relative to `cwd`.
 jet_cli_solver_rows: fn(identity: JetCLIProveIdentity, members: [JetCLIProveMember], inputs: JetDriverLoweringInputs, cwd: String) -> [JetCLISolverRow] {
     ^names: [String:String]{}
-    loop function in inputs.functions { names[function.key] = function.name.copy() }
-    callees: JetCLISolverCallees{decls: inputs.decls.copy(), symbols: inputs.symbols.copy(), interner: inputs.interner.copy(), names: names, types: jet_cli_solver_rule_types(inputs)}
+    ^predicates: [String:[TPredicateRule]]{}
+    ^param_names: [String:[String]]{}
+    loop function in inputs.functions {
+        names[function.key] = function.name.copy()
+        if function.predicates.len() > 0 {
+            predicates[function.key] = function.predicates.copy()
+        }
+        param_names[function.key] = [loop param in function.params { param.name.copy() }]
+    }
+    callees: JetCLISolverCallees{decls: inputs.decls.copy(), symbols: inputs.symbols.copy(), interner: inputs.interner.copy(), names: names, types: jet_cli_solver_rule_types(inputs), predicates: predicates, param_names: param_names}
     ^files: [String]{}
     loop function in inputs.functions {
         if !files.contains(function.source_file) { files.push(function.source_file.copy()) }
@@ -153,8 +161,8 @@ jet_cli_solver_rows: fn(identity: JetCLIProveIdentity, members: [JetCLIProveMemb
     rows
 }
 
-// Each checked struct with published rules, by its key, and by its name
-// where no other checked struct has that name.
+// Each checked struct or distinct type with published rules, by its key, and
+// by its name where no other checked type has that name.
 jet_cli_solver_rule_types: fn(inputs: JetDriverLoweringInputs) -> [String:TTypeDef] {
     ^named: [String:Int]{}
     loop checked in inputs.modules {
@@ -163,7 +171,7 @@ jet_cli_solver_rule_types: fn(inputs: JetDriverLoweringInputs) -> [String:TTypeD
     ^types: [String:TTypeDef]{}
     loop checked in inputs.modules {
         loop definition in checked.declarations.type_defs {
-            if definition.kind == .Struct(_, _) {
+            if definition.kind == .Struct(_, _) || definition.kind == .Distinct(_, _) {
                 types[definition.key] = definition.copy()
                 if (named.get(definition.name) ?? 0) == 1 { types[definition.name] = definition.copy() }
             }

@@ -1,0 +1,33 @@
+# Editing a downstream cell preserves earlier non-descendant cells in the
+# session; a failed cell is not marked executed, drops itself and descendants
+# from cache and pending confirmation (leaving descendants stale rather than
+# awaiting_confirmation), stops downstream execution on upstream failure, and
+# clears executed cells on a fatal session restart so upstream cells replay.
+fixture: NotebookFailureStopsDownstreamAndEditPreservesUpstream.fixture
+env: NO_COLOR=1
+step: jet notebook document.jetnb --protocol
+stdin: commands.stdin
+exit: 0
+json: stdout ndjson $[0].body ~ "status=ok;" # protocol body includes timing and session metadata
+json: stdout ndjson $[0].body ~ "count=3;" # protocol body includes cell outputs alongside count
+json: stdout ndjson $[0].body ~ "text=fx=15" # protocol body includes full run transcript
+json: stdout ndjson $[1].body = "edited=mid"
+json: stdout ndjson $[2].body ~ "status=ok;" # protocol body includes timing and session metadata
+json: stdout ndjson $[2].body ~ "count=4;" # protocol body includes cell outputs alongside count
+json: stdout ndjson $[3].body = "edited=mid"
+json: stdout ndjson $[4].body ~ "status=error;" # protocol body includes full diagnostic payload
+json: stdout ndjson $[5].body ~ "\"id\":\"seed\"" # snapshot JSON contains all cell entries
+json: stdout ndjson $[5].body ~ "\"status\":\"live\"" # seed cell stays live after downstream edit/failure
+json: stdout ndjson $[5].body ~ "\"id\":\"mid\"" # snapshot JSON contains mid cell entry
+json: stdout ndjson $[5].body ~ "\"status\":\"error\"" # failed cell records error status
+json: stdout ndjson $[5].body ~ "\"id\":\"fx\"" # snapshot JSON contains downstream fx cell entry
+json: stdout ndjson $[5].body ~ "\"status\":\"stale\"" # descendant cell becomes stale rather than pending
+json: stdout ndjson $[5].body !~ "\"status\":\"awaiting_confirmation\"" # descendant must not remain awaiting_confirmation
+json: stdout ndjson $[6].body ~ "status=error;" # re-run stops on upstream failure with diagnostic payload
+json: stdout ndjson $[6].body !~ "fx=" # downstream cell must not execute after upstream error
+json: stdout ndjson $[7].body = "edited=mid"
+json: stdout ndjson $[8].body ~ "status=error;" # fatal failure body includes diagnostic metadata
+json: stdout ndjson $[9].body = "edited=mid"
+json: stdout ndjson $[10].body ~ "status=ok;" # restart protocol body includes metadata
+json: stdout ndjson $[11].body ~ "status=ok;" # replay protocol body includes metadata
+json: stdout ndjson $[11].body ~ "text=fx=30" # upstream cells replayed with updated mid value

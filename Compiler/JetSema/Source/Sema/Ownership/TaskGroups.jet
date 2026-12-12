@@ -64,6 +64,8 @@ use {
         ast_over_expr_source_span,
         ast_over_expr_span,
         ast_over_expr_tuple_lit,
+        ast_over_stmt_expr,
+        ast_over_stmt_kind,
         TYPE_ID_BOOL,
         TYPE_ID_INT,
         TYPE_ID_NEVER, TYPE_ID_UNIT,
@@ -1289,7 +1291,18 @@ sema_taskgroup_check_spawn: fn(type_delta: ^[InternerDelta], tables: ASTTables, 
         spawn_lambda_view: ast_over_expr_lambda(tables, check.tables_own, args[0].expr)
         spawn_lambda: spawn_lambda_view.lambda
         lambda_id: spawn_lambda_view.id
-        if spawn_lambda.params.len() == 0 && spawn_lambda.body == .Expr(spawned) && (ast_over_expr_kind(tables, check.tables_own, spawned) == .Call || ast_over_expr_kind(tables, check.tables_own, spawned) == .MethodCall) {
+        ^spawned_node: ExprNode?{None}
+        if spawn_lambda.params.len() == 0 {
+            if spawn_lambda.body == {
+                .Expr(expr) -> spawned_node = Val(expr)
+                .Block(stmts) -> {
+                    if stmts.len() == 1 && ast_over_stmt_kind(tables, check.tables_own, stmts[0]) == .Expr {
+                        spawned_node = Val(ast_over_stmt_expr(tables, check.tables_own, stmts[0]).expr)
+                    }
+                }
+            }
+        }
+        if spawned_node == .Val(spawned) && (ast_over_expr_kind(tables, check.tables_own, spawned) == .Call || ast_over_expr_kind(tables, check.tables_own, spawned) == .MethodCall) {
             probed: sema_expr_probe_type(^type_delta, tables, spawned, true, program, environment, ^check)
             if !type_is_none(probed) && types_view(program.registration_graph.interner, type_delta, probed) == .Result(_, err) && err != TYPE_ID_NEVER && types_view(program.registration_graph.interner, type_delta, err) != (TypeView.Named{name: "Err"}) {
                 expected_body_id: types_make(program.registration_graph.interner, ^type_delta, TypeView.Fn{params: [TypeID]{}, ret: probed, effect_bound: None, param_contract: None, call_metadata: None, return_view_provenance: None})

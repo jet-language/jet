@@ -125,9 +125,18 @@ witness: fn(key: String) -> Witness {
     }
 }
 
-fail: fn(message: String) -[IO]> Int {
-    term.eprint(message)
-    1
+WitnessExit: struct {
+    code: Int,
+    stdout: String,
+    stderr: String,
+}
+
+witness_fail: fn(message: ^^String) -> WitnessExit {
+    WitnessExit{code: 1, stdout: "", stderr: message.move()}
+}
+
+witness_blocked: fn(message: ^^String) -> WitnessExit {
+    WitnessExit{code: 2, stdout: "", stderr: message.move()}
 }
 
 // An absolute path with `.`, `..` and empty segments folded, as path.resolve gives.
@@ -141,7 +150,9 @@ resolve: fn(cwd: String, path: String) -> String {
                 loop index in 0..<parts.len() - 1 { kept.push(parts[index].copy()) }
                 parts = kept
             }
-        } else if part != "" && part != "." { parts.push(part.copy()) }
+        } else if part != "" && part != "." {
+            parts.push(part.copy())
+        }
     }
     "/{parts.join("/")}"
 }
@@ -158,7 +169,11 @@ json_text: fn(text: String) -> String {
     ^out: ""
     loop unit in text.bytes() {
         code: Int{unit}
-        if code == 34 { out = "{out}\\\"" } else if code == 92 { out = "{out}\\\\" } else {
+        if code == 34 {
+            out = "{out}\\\""
+        } else if code == 92 {
+            out = "{out}\\\\"
+        } else {
             out = "{out}{String.from_bytes_lossy([U8]{unit})}"
         }
     }
@@ -192,7 +207,13 @@ run_binary: fn(binary: String, args: [String], timeout: Duration) -[Exec, FS, IO
             Outcome{stdout: stdout, stderr: receipt.errors.bytes(), status: receipt.code, exited: true, signal: "", error: ""}
         }
         .Err(error) -> {
-            code: if error == .PermissionDenied(_) { "EACCES" } else if error == .NotFound(_) { "ENOENT" } else { "{error:Debug}" }
+            code: if error == .PermissionDenied(_) {
+                "EACCES"
+            } else if error == .NotFound(_) {
+                "ENOENT"
+            } else {
+                "{error:Debug}"
+            }
             Outcome{stdout: [U8]{}, stderr: [U8]{}, status: 0, exited: false, signal: "", error: "spawnSync {binary} {code}"}
         }
     }
@@ -214,7 +235,13 @@ hex_value: fn(text: String) -> Int {
     ^value: 0
     loop digit in text.bytes() {
         code: Int{digit}
-        value = value * 16 + (if code >= 97 { code - 87 } else if code >= 65 { code - 55 } else { code - 48 })
+        value = value * 16 + (if code >= 97 {
+            code - 87
+        } else if code >= 65 {
+            code - 55
+        } else {
+            code - 48
+        })
     }
     value
 }
@@ -288,31 +315,34 @@ char_goldens: fn(ranges: String) -> [U8] {
     goldens
 }
 
-ui_witness: fn(args: [String]) -[Exec, Env, FS, IO, Time.Wait]> Int {
-    if args.len() == 0 { return fail("{USAGE}\nWITNESS is one of: {WITNESSES}") }
+ui_witness_run: fn(args: [String]) -[Exec, Env, FS, IO, Time.Wait]> WitnessExit {
+    if args.len() == 0 { return witness_fail("{USAGE}\nWITNESS is one of: {WITNESSES}") }
     key: args[0]
     spec: witness(key)
     if spec.cases.len() == 0 {
-        return fail("unknown witness: {key}\nWITNESS is one of: {WITNESSES}")
+        return witness_fail("unknown witness: {key}\nWITNESS is one of: {WITNESSES}")
     }
     if args.len() != 3 || args.contains("") {
-        return fail("usage: jet Compiler/JetRuntime/Tests/UIWitness.jet {key} {spec.operands}")
+        return witness_fail("usage: jet Compiler/JetRuntime/Tests/UIWitness.jet {key} {spec.operands}")
     }
-    cwd: files.cwd() !! return fail("cannot read the working directory: {err:Debug}")
+    cwd: files.cwd() !! return witness_fail("cannot read the working directory: {err:Debug}")
     out: resolve(cwd, args[1])
     binary: resolve(cwd, args[2])
+    if !files.exists(binary) {
+        return witness_blocked("BLOCKED: missing build artifact `{binary}`")
+    }
     if files.create_dir_all(out) == {
         .Ok(_) -> {}
-        .Err(error) -> return fail("cannot create {out}: {error:Debug}")
+        .Err(error) -> return witness_fail("cannot create {out}: {error:Debug}")
     }
     oracle: "{out}/char-debug-goldens.bin"
     if spec.oracle {
-        ranges: files.read("{cwd}/{GOLDENS}/{PLAIN_RANGES}") !! return fail("cannot read {GOLDENS}/{PLAIN_RANGES}: {err:Debug}")
+        ranges: files.read("{cwd}/{GOLDENS}/{PLAIN_RANGES}") !! return witness_fail("cannot read {GOLDENS}/{PLAIN_RANGES}: {err:Debug}")
         goldens: char_goldens(ranges)
         if crypto.sha256(goldens.copy()).hex() != ORACLE_SHA256 {
-            return fail("char Debug goldens differ from the frozen bytes")
+            return witness_fail("char Debug goldens differ from the frozen bytes")
         }
-        if !save_bytes(oracle, goldens) { return 1 }
+        if !save_bytes(oracle, goldens) { return WitnessExit{code: 1, stdout: "", stderr: ""} }
     }
     loop item in spec.cases {
         ^run_args: item.args.copy()
@@ -321,30 +351,43 @@ ui_witness: fn(args: [String]) -[Exec, Env, FS, IO, Time.Wait]> Int {
         status: if outcome.exited { "{outcome.status}" } else { "null" }
         signal: if outcome.signal == "" { "null" } else { json_text(outcome.signal) }
         error: if outcome.error == "" { "null" } else { json_text(outcome.error) }
-        if !save_bytes("{out}/{item.name}.stdout", outcome.stdout) { return 1 }
-        if !save_bytes("{out}/{item.name}.stderr", outcome.stderr) { return 1 }
+        if !save_bytes("{out}/{item.name}.stdout", outcome.stdout) {
+            return WitnessExit{code: 1, stdout: "", stderr: ""}
+        }
+        if !save_bytes("{out}/{item.name}.stderr", outcome.stderr) {
+            return WitnessExit{code: 1, stdout: "", stderr: ""}
+        }
         if !save_bytes("{out}/{item.name}.status.json", "{{\"status\":{status},\"signal\":{signal},\"error\":{error}}}\n".bytes()) {
-            return 1
+            return WitnessExit{code: 1, stdout: "", stderr: ""}
         }
         if outcome.error != "" || outcome.signal != "" || !outcome.exited || outcome.status != item.status {
-            shown_signal: if outcome.signal == "" { "null" } else { outcome.signal }
-            return fail("{item.name}: expected exit{spec.exit_gap}{item.status}, got {status}/{shown_signal}/{outcome.error}")
+            shown_signal: if outcome.signal == "" { "null" } else { outcome.signal.move() }
+            return witness_fail("{item.name}: expected exit{spec.exit_gap}{item.status}, got {status}/{shown_signal}/{outcome.error}")
         }
         golden_path: "{cwd}/{GOLDENS}/{item.golden}"
+        if !files.exists(golden_path) {
+            return witness_blocked("BLOCKED: missing witness provider golden `{golden_path}`")
+        }
         expected: if files.read_bytes(golden_path) == {
             .Ok(value) -> value
             .Err(_) -> {
-                return fail("ENOENT: no such file or directory, open '{golden_path}'")
+                return witness_fail("ENOENT: no such file or directory, open '{golden_path}'")
             }
         }
         want_stdout: if item.status == 0 { expected.copy() } else { [U8]{} }
         want_stderr: if item.status == 0 { [U8]{} } else { expected.move() }
         if !same_bytes(outcome.stdout, want_stdout) || !same_bytes(outcome.stderr, want_stderr) {
-            return fail("{item.name}: {OUTPUT_MISMATCH}")
+            return witness_fail("{item.name}: {OUTPUT_MISMATCH}")
         }
     }
-    print(spec.done)
-    0
+    WitnessExit{code: 0, stdout: spec.done.move(), stderr: ""}
+}
+
+ui_witness: fn(args: [String]) -[Exec, Env, FS, IO, Time.Wait]> Int {
+    result: ui_witness_run(args)
+    if result.stdout != "" { print(result.stdout) }
+    if result.stderr != "" { term.eprint(result.stderr) }
+    result.code
 }
 
 run: fn() {
@@ -370,4 +413,14 @@ run: fn() {
     assert_eq(utf8(8364).len(), 3)
     assert_eq(hex_value("10FFFF"), 1114111)
     assert_eq(resolve("/a", "/x/../y"), "/y")
+}
+
+#Test("missing witness binary exits 2 with BLOCKED and never PASS") {
+    scratch: files.temp_dir("ui-witness-missing") !! panic("temp dir: {err:Debug}")
+    missing: "{scratch.path}/no_such_io_witness"
+    result: ui_witness_run([String]{"io", "{scratch.path}/out", missing})
+    assert_eq(result.code, 2)
+    assert(result.stderr.starts_with("BLOCKED: missing build artifact "))
+    assert(!result.stderr.contains("PASS"))
+    assert(!result.stdout.contains("PASS"))
 }

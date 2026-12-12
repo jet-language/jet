@@ -366,7 +366,7 @@ JET_CLI_COMMANDS: #run { [JetCLICommandSpec]{
         summary: "Create a desktop or game application bundle",
         frequency_rank: 45,
         exhaustive: false,
-        usage: Val("package --kind <desktop|game> --target <linux-appimage|macos-app|windows-msix> [--executable <path>|<source.jet>] [--output <path>] [--profile <dev|release|name>] [--phase <build,cook,stage,package,export,deploy,run>] [--backend <aot>] [--renderer <headless|ui>] [--cook-mode <fast|reproducible|scripts-only>] [--export-preset <default|store|headless>] [--deploy-to <path>] [--crash-reporter <off|on|opt-in>] [--crash-consent <not-requested|granted|denied>] [--dry-run] [--explain] [--resume|--cancel] [--clean|--scripts-only] [--run-now] [--package <id>] [--name <name>] [--bundle-version <version>] [--icon <path>] [--icon-format <png|icns|ico|svg>] [--icon-size <pixels>] [--publisher <name>] [--description <text>] [--update-channel <channel>] [--update-url <url>]"),
+        usage: Val("package --kind <desktop|game> --target <linux-appimage|macos-app|windows-msix> [--executable <path>|<source.jet>] [--output <path>] [--profile <dev|release|name>] [--phase <build,cook,stage,package,export,deploy,run>] [--backend <aot>] [--renderer <headless|ui>] [--cook <fast|reproducible|scripts-only>] [--export-preset <default|store|headless>] [--deploy-to <path>] [--crash-reporter <off|on|opt-in>] [--crash-consent <not-requested|granted|denied>] [--dry-run] [--explain] [--resume|--cancel] [--clean] [--run-now] [--package <id>] [--name <name>] [--bundle-version <version>] [--icon <path>] [--icon-format <png|icns|ico|svg>] [--icon-size <pixels>] [--publisher <name>] [--description <text>] [--update-channel <channel>] [--update-url <url>]"),
         actions: [JetCLIActionSpec]{},
     },
     {
@@ -941,6 +941,9 @@ jet_cli_flag_rows: fn() -> [JetCLIFlagSpec] {
                 if flag == "--zones" {
                     help = "{help}; with perf attach: Record the program's zones this long, as 500ms"
                 }
+                if flag == "--entry" {
+                    help = "{help}; with generate: Select a generator job source file"
+                }
                 if jet_cli_test_setting_of_flag(flag) == .Val(row) {
                     help = "{help}; with test: {jet_cli_test_setting_text(row)}"
                 }
@@ -1003,6 +1006,14 @@ jet_cli_test_setting_of_flag: fn(flag: String) -> TestSettingRow? {
     assert(JET_CLI_FLAGS.filter(fn(row) { row.long.starts_with("--optim") }).is_empty())
 }
 
+#Test("every flag spelling appears once in JET_CLI_FLAGS") {
+    ^seen: [String]{}
+    loop row in JET_CLI_FLAGS {
+        assert(!seen.contains(row.long), "duplicate flag in JET_CLI_FLAGS: {row.long}")
+        seen.push(row.long.copy())
+    }
+}
+
 // A setting's help line: what it does and its three spellings.
 jet_cli_test_setting_help: fn(setting: TestSettingRow) -> String {
     "With test: {jet_cli_test_setting_text(setting)}"
@@ -1058,8 +1069,11 @@ JET_CLI_FIXED_FLAGS: #run { [JetCLIFlagSpec]{
     {long: "--apply", help: "With self-update/generate/new: Apply the verified artifact or planned source writes", typed: "destructive"},
     {long: "--preview", help: "With new/bind --update/build --import: Preview source writes, a binding plan, or an imported build graph without applying them; with dev: render named previews once and exit"},
     {long: "--remove", help: "With new: Remove only unchanged outputs recorded by the scaffold receipt", typed: "destructive"},
-    {long: "--path", help: "With new: Route or output path, defaulting to `/<name>`", value: JetCLIFlagValue.Value, typed: "operand"},
-    {long: "--route", help: "With new: Alias for `--path`", value: JetCLIFlagValue.Value, typed: "operand"},
+    {long: "--path", help: "With new: Route or output path, defaulting to `/<name>`; with add: Local path of the dependency to add", value: JetCLIFlagValue.Value, typed: "operand"},
+    {long: "--git", help: "With add: Git repository URL of the dependency to add", value: JetCLIFlagValue.Value, typed: "operand"},
+    {long: "--tag", help: "With add: Git tag to pin for a Git dependency", value: JetCLIFlagValue.Value, typed: "operand"},
+    {long: "--branch", help: "With add: Git branch to track for a Git dependency", value: JetCLIFlagValue.Value, typed: "operand"},
+    {long: "--rev", help: "With add: Git revision to pin for a Git dependency", value: JetCLIFlagValue.Value, typed: "operand"},
     {long: "--model", help: "With new: Model name recorded beside the route source", value: JetCLIFlagValue.Value, typed: "operand"},
     {long: "--allow-unofficial", help: "With self-update: Explicitly allow a local keyless channel", typed: "authority"},
     {long: "--check", help: "With fmt/doc/split/fold/primer: Check or preview without changing files (CI gate)"},
@@ -1084,7 +1098,7 @@ JET_CLI_FIXED_FLAGS: #run { [JetCLIFlagSpec]{
     {long: "--lock-policy", help: "With db migrate/new: Choose the migration or scaffold lock policy", value: JetCLIFlagValue.Value},
     // Select workspace members: one for run/dev/debug/check/build/jobs, and each
     // one named (repeatable) for test/doc.
-    {long: "-p", help: "With run/dev/debug/check/build/test/doc/jobs: Pick a workspace member by name", value: JetCLIFlagValue.Value},
+    {long: "-p", help: "With run/dev/debug/check/build/test/doc/jobs: Pick a workspace member by name; with env: Include an ad-hoc package in the shell", value: JetCLIFlagValue.Value},
     {long: "--annotated", help: "With new: Include commented example deps"},
     {long: "--force", help: "With publish/inspect gates: Bypass pre-publish gate (with warning)", typed: "destructive"},
     // #1659 criterion 1 (round 2): these 8 flags previously lived only in
@@ -1118,7 +1132,6 @@ JET_CLI_FIXED_FLAGS: #run { [JetCLIFlagSpec]{
     {long: "--online", help: "With doctor/inspect gates: Allow network checks"},
     {long: "--fix", help: "With doctor: Apply auto-fixable problems", typed: "destructive"},
     {long: "--dry-run", help: "With fix/fmt/package/inspect codemod/generate: Preview changes without writing"},
-    {long: "--entry", help: "With build/run/check/test/dev/generate: Select a declared entry or generator job source file", value: JetCLIFlagValue.Value, typed: "operand"},
     {long: "--keep", help: "With try: Keep a clean speculative edit", typed: "destructive"},
     {long: "--edition", help: "With fix: Apply edition migration rewrites --edition <year>", value: JetCLIFlagValue.Value, typed: "operand"},
     {long: "--all", help: "With fix: Apply safety classes beyond formatting and behavior-preserving; with help: Also list every form this `jet` has not built yet, with the Tower card that owns its port"},
@@ -1132,7 +1145,7 @@ JET_CLI_FIXED_FLAGS: #run { [JetCLIFlagSpec]{
     {long: "--watch", help: "With run/dev/test/jobs/build/flash: Re-run on dependency changes; with dev: on by default, --no-watch runs once; with test: off by default, keys r=failed, a=all, o=output; with flash: rebuild and reflash on save"},
     {long: "--graph", help: "With jobs: Show the checked job dependency graph"},
     {long: "--status", help: "With jobs: Show fresh or stale status for declared jobs"},
-    {long: "--explain", help: "With jobs/package: Explain dependencies, phases, cache identity, and admission facts"},
+    {long: "--explain", help: "With jobs/package: Explain dependencies, phases, cache identity, and admission facts; with env: Show the full environment acquisition plan"},
     {long: "--canvas", help: "With dev: Open the full Canvas IDE over this dev session"},
     {long: "--app", help: "With dev: Select a checked local-app function", value: JetCLIFlagValue.Value},
     {long: "--share", help: "With dev: Select local-app sharing authority: loopback or lan", value: JetCLIFlagValue.Value},
@@ -1156,13 +1169,22 @@ JET_CLI_FIXED_FLAGS: #run { [JetCLIFlagSpec]{
     // `jet run` delegates project environment realization
     // to Jetpack unless the caller explicitly opts out.
     {long: "--prepare", help: "With run: Prepare the Jetpack project environment first, on by default"},
-    {long: "--pure", help: "With eval: Reject code with side effects"},
+    {long: "--pure", help: "With eval: Reject code with side effects; with env: Isolate the projected shell from host environment variables"},
+    {long: "--flake", help: "With env: Force foreign flake or devenv detection over declared env modules"},
+    {long: "--prep", help: "With env: Materialize the project environment without entering a shell"},
+    {long: "--trust", help: "With env/dev/import/add/update/outdated/search/info/explain/image/bridge/services: Bypass the environment trust gate for this run only", typed: "authority"},
+    {long: "--local-nix-catalog", help: "With env/dev/import/add/update/outdated/search/info/explain/image/bridge/services: Use an explicit unsigned local nixpkgs catalog for this run only", value: JetCLIFlagValue.Value, typed: "authority"},
+    {long: "--shell-on-fail", help: "With env/dev/import/add/update/outdated/search/info/explain/image/bridge/services: Open a shell in preserved scratch when a build fails"},
+    {long: "--push", help: "With image: Push the built container image to this registry reference or local layout", value: JetCLIFlagValue.Value},
+    {long: "--adapt", help: "With add: Draft an adapter declaration for the added dependency"},
+    {long: "--deps", help: "With update: Update only project dependency pins"},
+    {long: "--tools", help: "With update: Update only user tool pins"},
     {long: "--allow", help: "With run/build/jobs/repl/db/inspect gates: Allow comma-separated effect roots or leaves as --allow RIGHTS", value: JetCLIFlagValue.Repeated, typed: "authority"},
     {long: "--allow-all", help: "With run/build/inspect gates: Allow every effect, as --allow with every right, so a run names none; --deny still wins", typed: "authority"},
     {long: "-A", help: "Short form of --allow-all"},
     {long: "--deny", help: "With run/build/jobs/repl/db/inspect gates: Deny comma-separated effect roots or leaves as --deny RIGHTS", value: JetCLIFlagValue.Repeated},
-    {long: "--offline", help: "With env/build/run/dev/test/cc/c++/inspect gates: Reuse only cached signed toolchain and package data"},
-    {long: "--fixtures", help: "With env/run/dev/test/cc/c++: Use an explicit fixture bundle", value: JetCLIFlagValue.Value},
+    {long: "--offline", help: "With env/fetch/add/update/trust/image/bridge/services/config/search/split/fold/clean/explain/import/build/run/dev/test/cc/c++/inspect gates: Reuse only cached signed toolchain and package data"},
+    {long: "--fixtures", help: "With env/add/update/trust/image/bridge/services/config/search/split/fold/clean/explain/import/logs/info/outdated/run/dev/test/cc/c++: Use an explicit fixture bundle", value: JetCLIFlagValue.Value},
     {long: "--project-root", help: "With cc/c++: Scope source paths to a project directory", value: JetCLIFlagValue.Value, typed: "operand"},
     {long: "--build-root", help: "With cc/c++: Scope output paths to a build directory", value: JetCLIFlagValue.Value, typed: "operand"},
     {long: "-c", help: "With cc/c++: Compile sources without linking", typed: "operand"},
@@ -1185,7 +1207,6 @@ JET_CLI_FIXED_FLAGS: #run { [JetCLIFlagSpec]{
     {long: "--gate", help: "With build/run/dev/jobs/check/inspect gates: Allow one audited gate as --gate name=allow", value: JetCLIFlagValue.Repeated, typed: "authority"},
     {long: "--target", help: "With build/run/dev/jobs/check/doctor/inspect/package/cc/c++/flash: Select a target (triple, board.<name>, or named database target)", value: JetCLIFlagValue.Value},
     {long: "--up", help: "With db migrate/new: Checked forward SQL", value: JetCLIFlagValue.Value, typed: "operand"},
-    {long: "--sql", help: "With db migrate/new: Alias for checked forward SQL", value: JetCLIFlagValue.Value, typed: "operand"},
     {long: "--down", help: "With db migrate/new: Checked inverse SQL for rollback", value: JetCLIFlagValue.Value, typed: "operand"},
     {long: "--database", help: "With db migrate: Project-relative database path (receipt identity is redacted)", value: JetCLIFlagValue.Value},
     {long: "--risk", help: "With db migrate/new: Data-risk note shown before writes", value: JetCLIFlagValue.Value, typed: "operand"},
@@ -1222,8 +1243,7 @@ JET_CLI_FIXED_FLAGS: #run { [JetCLIFlagSpec]{
     {long: "--phase", help: "With package: Comma-separated game phases: build, cook, stage, package, export, deploy, run", value: JetCLIFlagValue.Value},
     {long: "--backend", help: "With package: Game build backend: aot", value: JetCLIFlagValue.Value},
     {long: "--renderer", help: "With package: Game renderer authority: headless or ui", value: JetCLIFlagValue.Value},
-    {long: "--cook", help: "With package: Alias for --cook-mode", value: JetCLIFlagValue.Value},
-    {long: "--cook-mode", help: "With package: Asset cooking mode: fast, reproducible, or scripts-only", value: JetCLIFlagValue.Value},
+    {long: "--cook", help: "With package: Asset cooking mode: fast, reproducible, or scripts-only", value: JetCLIFlagValue.Value},
     {long: "--export", help: "With package: Include the export phase"},
     {long: "--export-preset", help: "With package: Named export preset: default, store, or headless", value: JetCLIFlagValue.Value, of: "--export"},
     {long: "--deploy", help: "With package: Include the deploy phase"},
@@ -1233,15 +1253,13 @@ JET_CLI_FIXED_FLAGS: #run { [JetCLIFlagSpec]{
     {long: "--cancel", help: "With package: Cancel owned game staging", typed: "destructive"},
     {long: "--resume", help: "With package: Resume an owned game stage", typed: "operand"},
     {long: "--clean", help: "With package: Force-clean owned game cache/staging", typed: "destructive"},
-    {long: "--force-clean", help: "With package: Alias for --clean", typed: "destructive"},
-    {long: "--scripts-only", help: "With package: Cook only script assets"},
     {long: "--run-now", help: "With package: Explicitly opt into the run phase"},
     {long: "--run", help: "With package: Include the run phase; with inspect code: Read the captured code of the observed run ID the next word names"},
     // `--env` selects one environment module; it never names a
     // preset and has no retired-spelling alias.
-    {long: "--env", help: "With env/run/dev/test: Select one declared env.<name> module", value: JetCLIFlagValue.Value},
+    {long: "--env", help: "With env/update/image/services/run/dev/test: Select one declared env.<name> module", value: JetCLIFlagValue.Value},
     // `--preset` selects a named environment composition.
-    {long: "--preset", help: "With env/run/dev/test: Select one declared environment preset", value: JetCLIFlagValue.Value},
+    {long: "--preset", help: "With env/update/image/services/run/dev/test: Select one declared environment preset", value: JetCLIFlagValue.Value},
     {long: "--explain-partition", help: "With build --target web: Show which code becomes JavaScript or WebAssembly"},
     {long: "--no-capture", help: "With dev: Disable automatic replay capture for this session"},
     {long: "--update", help: "With import: Merge generated Jet into an existing target", typed: "destructive"},
@@ -1281,7 +1299,7 @@ JET_CLI_FIXED_FLAGS: #run { [JetCLIFlagSpec]{
     {long: "--complexity", help: "With lint: Report per-function cognitive complexity"},
     {long: "--cost", help: "With lint/explain: Show typed hidden-copy and fallback costs"},
     {long: "--max", help: "With lint --complexity: Fail when a function exceeds this score", value: JetCLIFlagValue.Value},
-    {long: "--scope", help: "With inspect: Choose a ledger or trust scope", value: JetCLIFlagValue.Value},
+    {long: "--scope", help: "With inspect/trust: Choose a ledger or trust scope", value: JetCLIFlagValue.Value},
     {long: "--core", help: "With inspect structure: Show the canonical core module export facts"},
     {long: "--schema", help: "With inspect events: Print the JSON Schema of the events jet build --json lists; with config export: Emit the JSON Schema of the config value's type"},
     {long: "--show-default", help: "With run/build/dev/test: Use and report the stock default"},
@@ -1309,7 +1327,7 @@ JET_CLI_FIXED_FLAGS: #run { [JetCLIFlagSpec]{
     {long: "--bootstrap", help: "With budget update: Create absent or stale baseline history", typed: "destructive"},
     {long: "--accept-regression", help: "With budget update: Explicitly accept a regression", typed: "destructive"},
     {long: "--reason", help: "With exceptional budget update: Checked-in reason", value: JetCLIFlagValue.Value, typed: "operand"},
-    {long: "--yes", help: "With budget update: Apply a valid non-interactive plan", typed: "destructive"},
+    {long: "--yes", help: "With budget update: Apply a valid non-interactive plan; with env/trust/image/bridge/services/config/search/split/fold/clean/add/update/explain/import/logs/info/outdated/dev: Bypass confirmation prompts", typed: "destructive"},
     {long: "-y", help: "Short form of --yes"},
     // A Compiler/Prelude source checked as the compiler embeds it (LaneCheck).
     {long: "--prelude", help: "With check: Check a Compiler/Prelude file as the compiler embeds it"},

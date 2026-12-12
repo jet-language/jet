@@ -1,0 +1,112 @@
+// Passing `opt ?? fallback` to a pass-through helper or storing it in a
+// `#FX(!Panic)` struct field must not drop `opt`: panicking or unrowed
+// option payloads are rejected while option payloads already bounded by
+// `-[!Panic]>` remain accepted.
+#FX(!Panic)
+CapHolder: struct {
+    f: fn(Int) -> Int,
+}
+
+Holder: struct {
+    f: fn(Int) -> Int,
+}
+
+Runner: trait {
+    go: fn(self, x: Int) -> Int
+}
+
+SafeRunner: struct {}
+
+impl SafeRunner.Runner {
+    go: fn(self, x: Int) -> Int { x + 1 }
+}
+
+BoomRunner: struct {}
+
+impl BoomRunner.Runner {
+    go: fn(self, x: Int) -> Int {
+        if {
+            x < 0 -> panic("boom")
+            else -> x
+        }
+    }
+}
+
+boom: fn(n: Int) -[]> Int {
+    if {
+        n < 0 -> panic("boom")
+        else -> n
+    }
+}
+
+safe: fn(n: Int) -[!Panic]> Int { n + 1 }
+
+safe2: fn(n: Int) -[!Panic]> Int { n + 2 }
+
+id_call: fn(f: fn(Int) -> Int, x: Int) -[!Panic]> Int { f(x) }
+
+call_dyn: fn(r: Runner, x: Int) -[!Panic]> Int { r.go(x) }
+
+call_holder: fn(h: Holder, x: Int) -[!Panic]> Int { h.f(x) }
+
+box_opt: fn(flag: Bool) -> Runner? {
+    if flag { Val(BoomRunner{}) } else { None }
+}
+
+holder_opt: fn(flag: Bool) -> Holder? {
+    if flag { Val(Holder{f: boom}) } else { None }
+}
+
+bad_opt_val: fn() -> Int {
+    opt: Val(boom)
+    id_call(opt ?? safe, -1)
+}
+
+bad_list_get: fn() -> Int {
+    fs: [boom]
+    id_call(fs.get(0) ?? safe, -1)
+}
+
+bad_cap_opt: fn() -> CapHolder {
+    opt: Val(boom)
+    CapHolder{f: opt ?? safe}
+}
+
+bad_cap_opt_opaque: fn(opt: (fn(Int) -[]> Int)?) -> CapHolder {
+    CapHolder{f: opt.copy() ?? safe}
+}
+
+bad_dyn_opt: fn() -> Int {
+    opt: box_opt(true)
+    call_dyn(opt ?? SafeRunner{}, -1)
+}
+
+bad_holder_opt: fn() -> Int {
+    opt: holder_opt(true)
+    call_holder(opt ?? Holder{f: safe}, -1)
+}
+
+ok_list_get: fn() -[!Panic]> Int {
+    fs: [safe, safe2]
+    id_call(fs.get(1) ?? safe, 1)
+}
+
+ok_opt_safe: fn(opt: (fn(Int) -[!Panic]> Int)?) -[!Panic]> Int {
+    id_call(opt.copy() ?? safe, 1)
+}
+
+ok_cap_opt_safe: fn(opt: (fn(Int) -[!Panic]> Int)?) -> CapHolder {
+    CapHolder{f: opt.copy() ?? safe}
+}
+
+ok_holder_safe: fn() -[!Panic]> Int {
+    opt: Val(Holder{f: safe})
+    call_holder(opt ?? Holder{f: safe}, 1)
+}
+
+run: fn() {
+    c1: bad_cap_opt()
+    c2: bad_cap_opt_opaque(Val(boom))
+    c3: ok_cap_opt_safe(Val(safe))
+    print("{c1.f(-1)} {c2.f(-1)} {c3.f(1)} {bad_opt_val()} {bad_list_get()} {bad_dyn_opt()} {bad_holder_opt()} {ok_list_get()} {ok_opt_safe(Val(safe))} {ok_holder_safe()}")
+}
