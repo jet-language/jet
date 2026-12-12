@@ -3,7 +3,7 @@
     "version": 4,
     "project": "Jet",
     "nextNum": 7089,
-    "rev": 118052,
+    "rev": 118065,
     "ui": {
       "toggled": [
         "dec-group:syntax",
@@ -53772,7 +53772,7 @@
       "parentId": null,
       "needsAcceptance": false,
       "created": "2026-11-27T21:28:08.583Z",
-      "updated": "2026-12-12T21:07:30.003Z",
+      "updated": "2026-12-12T21:35:52.371Z",
       "updatedBy": "Orchestrator",
       "criteriaLastN": 14
     },
@@ -114396,232 +114396,6 @@
       "created": "2026-12-12T19:32:39.563Z"
     },
     {
-      "id": "D-TASK-PAR-SURFACE1",
-      "cardId": "c0mvk3ul",
-      "group": "syntax",
-      "title": "Final spellings for parallel list methods and ungrouped task spawns",
-      "situation": "Jet runs parallel list work with methods like `para_map` and `para_fold`, and runs concurrent tasks with `#Task` blocks or `task` spawns. An older plan asked to switch those list methods to `xs.par()` and retire `task`, conflicting with later rules that kept both. That contradiction blocks the concurrency cleanup and leaves authors unsure which spelling is permanent. We recommend keeping `para_*` list methods and contextual `task` spawns while `#Task` owns structured concurrency blocks.",
-      "gist": "Keep `para_*` list methods and contextual `task` spawns, or switch to `xs.par()` and `#Task(.Spawn)`?",
-      "lesson": "A structured `#Task` block joins every child before exiting, while an ungrouped `task` spawn returns a handle you join later. Parallel list methods split a list into chunks and combine results in source order. Every option keeps deterministic results, safe send checks, and the three-part parallel fold contract.",
-      "explainer": "Structured concurrency keeps child tasks inside one lexical block: `#Task` (`.All`), `#Task(.Race)`, `#Task(.Any)`, and `#Task(.Group)` all finish and join before control leaves `}`. Inside a group, a bare `#Task` spawns one child of that group.\n\nOutside a group, bare `#Task { ... }` already means `.All` branches, which block and return values instead of a `Task<T>` handle. So standalone handle spawns need either contextual `task` or a new explicit mode such as `#Task(.Spawn)`.\n\nFor parallel lists, a half-migrated `xs.par()` facade beside `para_fold` would leave two vocabularies for one mechanism. So this vote compares keeping all four `para_*` methods against replacing all four with `xs.par()`.",
-      "story": "Noor cleans up a data pipeline that maps prices across cores and starts one background heartbeat task. She checks the project plan and sees `xs.par()` and no `task` keyword, then checks the language rules and sees `para_fold` and contextual `task`. She needs one settled spelling for both so her team stops rewriting the same calls.",
-      "inWild": "// Swift: structured task group vs unstructured handle-returning Task\n// https://developer.apple.com/documentation/swift/taskgroup\nlet handle = Task { await fetchReport() }\n\n// Rust Rayon: explicit parallel adapter chain\n// https://docs.rs/rayon/latest/rayon/iter/trait.ParallelIterator.html\nlet out: Vec<_> = nums.par_iter().map(|n| n * 2).filter(|n| *n > 4).collect();",
-      "detail": "Live authority checked on card `#7064` (`c0mvk3ul`), `D-PAR-FOLD1`, `D-WAIT-WITHIN1`, `Docs/Spec/syntax-decisions.md:462-518`, and `Docs/Audits/2026-12-11-effects-concurrency-cell-audit.md` (baseline `7b38e65d166`).\n\nConflict 1 (`para_*` vs `xs.par()`): `#7064 c3` requires replacing `para_*` with `xs.par()`. Later ratified `D-PAR-FOLD1=A` (`#7064 c9`, 2026-11-28) kept the `para_fold` name and its three parts (`seed_fn`, `step`, `merge`) with `E0452` and `E0104` teaching errors, noting the earlier ruling that `par` is too short to be clear (`Compiler/JetFoundation/Data/Syntax/Spellings.jet:200-216`).\n\nLive `dev` (`7b38e65d166`) ships `para_map`, `para_filter`, `para_partition`, and `para_fold` (297 hits across 112 files; 0 `.par(` hits) in `Compiler/JetSema/Source/Sema/Calls/Concurrency.jet:331-525` and `Docs/Spec/spec.md:6184-6215`. Adding an `xs.par()` facade beside `para_fold` violates I8 (two parallel vocabularies on `List`), so Option C is a full four-method cutover.\n\nToday only `para_map` accepts optional `limit: n` (`Concurrency.jet:70`). Options A and B extend `limit:` uniformly to `para_filter`, `para_partition`, and `para_fold` so worker bounds stay symmetric without introducing an adapter type. Pure adjacent `para_*` chains can fuse in `JetIR/Source/BuildParallel.jet`; effectful multi-stage chains remain two-pass to preserve observable effect order.\n\nConflict 2 (`task` keyword vs `#Task(.Spawn)`): `#7064 c4` requires retiring `task.all`, `task.race`, `task.any`, `task.group`, and the `task` keyword. All four `task.*` combinators already have 0 source callers, and `#Task` has 1,609 hits across 445 files.\n\nHowever, `Docs/Spec/syntax-decisions.md:509-518` and `Docs/Spec/spec.md:6216-6328` explicitly retain contextual `task` for ungrouped spawns (`task value`, `task { ... }`, `task ^^name { ... }`) because bare `#Task { ... }` outside a group already means `.All`. Live `dev` (`7b38e65d166`) holds 598 bare `task` spawns across 420 files (21 in `Compiler/`, 56 in `Core/`, 45 in `Examples/`, 24 in `Jetpack/`, 452 in `Tests/`) plus 42 `task.timeout` sites across 27 files.\n\nIn `Compiler/JetParser/Source/Parser/Expressions.jet:2199-2217`, `parser_task_surface_ahead` already parses `task` contextually (`task(...)`, `task[i]`, `task.field`, and operators stay ordinary identifiers), though `task` still appears in `KEYWORD_NAMES` (`Compiler/JetFoundation/Source/Syntax/Spellings.jet:76`). Under every option, `task.timeout(duration)` leaves `task.` under the separate `#Deadline` cutover (`D-WAIT-WITHIN1=B` and audit Ballot B3), so `task.` has no special selector left.\n\nExplicit `#7064` criterion reconciliation per option:\n\nUnder A: reword `#7064 c3` to keep `para_map`, `para_filter`, `para_partition`, and `para_fold` (matching `D-PAR-FOLD1=A`) with uniform `limit:` across all four, preserving `Cell`, `#Deadline`, and `core.events` obligations; reword `#7064 c4` to retire `task.all`, `task.race`, `task.any`, and `task.group` while keeping contextual `task` for ungrouped spawns (`syntax-decisions.md:509-518`), plus a nested `#Task(.All)` inside `#Task(.Group)` formatter and O0/O1/O2 golden.\n\nUnder B: reword `#7064 c3` as in A; keep `#7064 c4` verbatim by adding `#Task(.Spawn)` and retiring `task` completely from `Data/Syntax` and `KEYWORD_NAMES`, amending `syntax-decisions.md:516-518`. Because `Compiler/` holds 21 bare `task` spawns, Stage 1 `#Task(.Spawn)` parsing must land in the bootstrap compiler before migrating `Compiler/`.\n\nUnder C: keep `#7064 c3` (`xs.par()`) and `#7064 c4` (`#Task(.Spawn)` retiring `task`) verbatim, amending `D-PAR-FOLD1=A` (`#7064 c9`) solely on the `para_` prefix while keeping its three-part seed-factory signature and `E0452`/`E0104` diagnostics. Delete all four `para_*` spellings, reject non-splittable sources at `.par()`, preserve 64-item chunks and lowest-source-index cross-stage failure, and document unspecified cross-stage effect order.\n\nNote on the fourth combination (`xs.par()` while keeping contextual `task`): omitted to stay within three genuine choices because `D-PAR-FOLD1=A` already ratified `para_`. The owner may request it via comment if preferred.",
-      "options": [
-        {
-          "key": "A",
-          "name": "Keep para_* and contextual task",
-          "detail": "Keep `para_map`, `para_filter`, `para_partition`, and `para_fold` as Jet's parallel list methods, honoring `D-PAR-FOLD1=A`, and extend optional `limit:` uniformly to all four. Keep contextual `task` for ungrouped handle-returning spawns while `#Task` (`#Task`, `#Task(.All)`, `#Task(.Race)`, `#Task(.Any)`, `#Task(.Group)`, plus inner `#Task`) owns all structured concurrency. Reword `#7064 c3` and `c4` to match these settled rules.",
-          "technical": "Extend `sema_call_concurrency_check_labels` and `BuildParallel.jet` so `para_filter`, `para_partition`, and `para_fold` accept optional `limit:` beside `para_map`. Fuse pure adjacent `para_*` chains in `BuildParallel.jet`; keep effectful chains two-pass so observable effect order stays intact. Keep `parser_task_surface_ahead` strictly contextual so `task` works as an ordinary binding or field name, retire `task.timeout` under the separate `#Deadline` cutover, and add the nested `#Task(.All)` inside `#Task(.Group)` formatter and O0/O1/O2 golden.",
-          "code": "// Parallel lists: direct para_* calls with uniform limit:\nevens: nums.para_filter(fn(n) { n % 2 == 0 }, limit: 4)\ntotal: nums.para_fold(fn() { 0 }, fn(a, n) { a + n }, fn(a, b) { a + b })\n\n// Structured blocks join before exiting; contextual task returns a handle\nboth: #Task { load_a(), load_b() } !! []\nbg: task { fetch_report() }\n#Task(.Group) { child: #Task work() }"
-        },
-        {
-          "key": "B",
-          "name": "Keep para_*, add #Task(.Spawn) and retire task",
-          "detail": "Keep all four `para_*` list methods with uniform `limit:` as in A (honoring `D-PAR-FOLD1=A` and rewording `#7064 c3`). Add `#Task(.Spawn)` for ungrouped handle-returning spawns (`#Task(.Spawn) value`, `#Task(.Spawn) { ... }`, `#Task(.Spawn) ^^name { ... }`), migrate every ungrouped `task` spawn repo-wide, and retire the `task` keyword completely from the grammar and keyword catalog.",
-          "technical": "Add `MARKER_TASK_SPAWN: \"Spawn\"` to `Compiler/JetFoundation/Data/Syntax/Spellings.jet`, land Stage 1 parser support in the bootstrap compiler first (21 compiler spawns), then migrate all 598 bare `task` spawns across 420 files and delete `KW_CONC_TASK`, `KEYWORD_NAMES` `\"task\"`, and `parser_task_surface_ahead`/`parser_parse_task_surface`. Amend `Docs/Spec/syntax-decisions.md:509-518` and verify `task: 42` compiles across O0/O1/O2.",
-          "code": "// Parallel lists stay para_* with uniform limit:\nevens: nums.para_filter(fn(n) { n % 2 == 0 }, limit: 4)\ntotal: nums.para_fold(fn() { 0 }, fn(a, n) { a + n }, fn(a, b) { a + b })\n\n// Every concurrency form uses #Task; `task` is an ordinary identifier\ntask: 42\nboth: #Task { load_a(), load_b() } !! []\nbg: #Task(.Spawn) { fetch_report() }"
-        },
-        {
-          "key": "C",
-          "name": "Full cutover to xs.par() and #Task(.Spawn)",
-          "detail": "Replace all four `para_*` methods with one `xs.par(limit: n).{map, filter, partition, fold}` adapter and delete every `para_*` spelling (no duplicate facade). Keep `D-PAR-FOLD1=A`'s three-part `fold(seed_fn, step, merge)` semantics and `E0452`/`E0104` teaching errors while amending its `para_` prefix clause. Also add `#Task(.Spawn)` and retire the `task` keyword as in B.",
-          "technical": "Delete `METHOD_PARA_*` and `PARA_METHODS` from `Spellings.jet` and migrate all 297 hits across 112 files. Expose `.par(limit:)` only on splittable indexed sources (`List`, `View`, ranges) and refuse `Stream`, channels, and generators at compile time. Fuse `.map().filter()` chains per 64-item chunk over `BuildParallel.jet`, enforce lowest-source-index failure across fused stages, document unspecified cross-stage effect order, and land `#Task(.Spawn)` with Stage 1 bootstrap as in B.",
-          "code": "// Fused parallel adapter replaces all four para_* methods\nout: nums.par(limit: 4).map(fn(n) { n * 2 }).filter(fn(n) { n > 4 })\ntotal: nums.par().fold(fn() { 0 }, fn(a, n) { a + n }, fn(a, b) { a + b })\n\n// Every concurrency form uses #Task; `task` is an ordinary identifier\nboth: #Task { load_a(), load_b() } !! []\nbg: #Task(.Spawn) { fetch_report() }"
-        }
-      ],
-      "comparisons": [
-        {
-          "lang": "Swift",
-          "note": "Swift separates structured `withTaskGroup` scopes from unstructured handle-returning `Task { ... }` spawns, matching Option A's visual split. See https://developer.apple.com/documentation/swift/taskgroup.",
-          "code": "await withTaskGroup(of: Int.self) { group in\n    group.addTask { work() }\n}\nlet handle = Task { await fetchReport() }"
-        },
-        {
-          "lang": "Rust Rayon",
-          "note": "Rayon uses `.par_iter()` to fuse multi-stage chains per chunk and restricts parallel adapters to splittable indexed sources, matching Option C's adapter model. See https://docs.rs/rayon/latest/rayon/iter/trait.ParallelIterator.html.",
-          "code": "let out: Vec<_> = nums.par_iter()\n    .map(|n| n * 2)\n    .filter(|n| *n > 4)\n    .collect();"
-        }
-      ],
-      "rec": "A",
-      "recommendation": {
-        "rec": "A",
-        "why": "A follows Jet's core design rules: fewer layers, minimal friction on common calls, and clear local reasoning. Single-stage parallel calls stay direct without an adapter type, and joining `#Task` blocks stay visually distinct from handle-returning `task` spawns.",
-        "gains": [
-          "Zero new parallel adapter type to learn for common single-stage calls.",
-          "Clear visual split between structured joining `#Task` blocks and handle-returning `task` spawns.",
-          "Honors the settled `para_fold` naming and extends `limit:` uniformly across all four `para_*` methods."
-        ],
-        "losses": [
-          {
-            "loss": "Two concurrency spellings remain: `#Task` and contextual `task`.",
-            "mitigation": "Keep `task` strictly contextual so ordinary variable and field names work, and remove `task.timeout` so `task.` has no special selector."
-          },
-          {
-            "loss": "Effectful chained `para_*` calls run two passes.",
-            "mitigation": "Fuse pure adjacent `para_*` stages automatically in lowering, and use `para_fold` when an author wants one explicit pass."
-          }
-        ],
-        "whyNot": [
-          {
-            "key": "B",
-            "reason": "B lengthens every standalone handle spawn to `#Task(.Spawn)` and puts a non-joining handle spawn inside `#Task(...)` alongside four blocking structured modes."
-          },
-          {
-            "key": "C",
-            "reason": "C reopens the settled `para_fold` name and earlier rejection of short `par`, adds an adapter type for common single-stage calls, and also lengthens every standalone spawn."
-          }
-        ],
-        "tradeoff": "Keep two clear concurrency spellings and direct `para_*` calls instead of adding an adapter type and `#Task(.Spawn)`."
-      },
-      "hybrid": null,
-      "ballotMode": "full",
-      "shortAuthorizedBy": null,
-      "ballotProcessVersion": 5,
-      "reviewPasses": {
-        "adversarial": "Author model family: Gemini. Adversarial model family: PENDING-CROSS-FAMILY. Fresh agent: PENDING-REVIEWER. Pending fresh cross-family adversarial review before decision review and post."
-      },
-      "checkInstructions": "Read card `#7064` (`c0mvk3ul`), `D-PAR-FOLD1`, `D-WAIT-WITHIN1`, `Docs/Spec/syntax-decisions.md:462-518`, and `Docs/Audits/2026-12-11-effects-concurrency-cell-audit.md` (§3.4, §4.6, §4.8). Verify `Compiler/JetFoundation/Data/Syntax/Spellings.jet:130-158, 200-216`, `Compiler/JetFoundation/Source/Syntax/Spellings.jet:76`, `Compiler/JetParser/Source/Parser/Expressions.jet:2196-2235`, and `Compiler/JetSema/Source/Sema/Calls/Concurrency.jet:67-77, 331-525`.\n\nTest whether `task: 42` and `task.field` actually compile today under `parser_task_surface_ahead` and `KEYWORD_NAMES` (and flag any binding refusal as a concrete fix under A). Check whether pure-chain IR fusion in `BuildParallel.jet` requires a follow-on criterion or stays optimization work under `c3`. Attack whether `#Task(.Spawn)` is cleaner on I8 than keeping contextual `task`, and verify every word-count and character-count gate before replacing `reviewPasses.adversarial`.",
-      "surface": {
-        "gist": "Keep `para_*` list methods and contextual `task` spawns, or switch to `xs.par()` and `#Task(.Spawn)`?",
-        "lesson": "A structured `#Task` block joins every child before exiting. An ungrouped `task` spawn returns a handle you join later. Parallel list methods run one operation across workers in source order. Every option keeps deterministic results and safe send checks.",
-        "trio": {
-          "current": {
-            "note": "Jet ships `para_*` on lists, `#Task` for structured blocks, and `task` for ungrouped spawns.",
-            "code": "doubled: nums.para_map(fn(n) { n * 2 }, limit: 4)\ntotal: nums.para_fold(fn() { 0 }, fn(a, n) { a + n }, fn(a, b) { a + b })\nboth: #Task { load_a(), load_b() } !! []\nbg: task { fetch_report() }"
-          },
-          "wild": {
-            "lang": "Swift / Rust Rayon",
-            "note": "Swift separates structured groups from handle `Task`; Rust Rayon chains parallel steps after `.par_iter()`.",
-            "code": "// Swift: handle-returning Task outside task groups\nlet handle = Task { await fetchReport() }\n// Rust Rayon: chained parallel adapter\nlet out: Vec<_> = nums.par_iter().map(|n| n * 2).filter(|n| *n > 4).collect();"
-          }
-        },
-        "options": [
-          {
-            "key": "A",
-            "name": "Keep para_* and contextual task",
-            "gist": "Keep `para_*` with uniform `limit:` and contextual `task` spawns.",
-            "gains": [
-              "Single-stage parallel calls need no adapter type.",
-              "Joining `#Task` blocks stay distinct from handle spawns.",
-              "Honors the settled `para_fold` ruling and syntax law."
-            ],
-            "losses": [
-              "Two concurrency words remain: `#Task` and `task`.",
-              "Effectful chained `para_*` calls run two passes."
-            ],
-            "proposed": {
-              "code": "evens: nums.para_filter(fn(n) { n % 2 == 0 }, limit: 4)\ntotal: nums.para_fold(fn() { 0 }, fn(a, n) { a + n }, fn(a, b) { a + b })\nboth: #Task { load_a(), load_b() } !! []\nbg: task { fetch_report() }"
-            }
-          },
-          {
-            "key": "B",
-            "name": "Keep para_*, add #Task(.Spawn)",
-            "gist": "Keep `para_*` methods, add `#Task(.Spawn)`, and retire `task`.",
-            "gains": [
-              "One `#Task` prefix for every concurrency form.",
-              "Frees `task` completely as an ordinary name."
-            ],
-            "losses": [
-              "Every standalone spawn grows to `#Task(.Spawn)`.",
-              "Mixes a non-joining handle into blocking `#Task` modes."
-            ],
-            "proposed": {
-              "code": "evens: nums.para_filter(fn(n) { n % 2 == 0 }, limit: 4)\ntotal: nums.para_fold(fn() { 0 }, fn(a, n) { a + n }, fn(a, b) { a + b })\nboth: #Task { load_a(), load_b() } !! []\nbg: #Task(.Spawn) { fetch_report() }"
-            }
-          },
-          {
-            "key": "C",
-            "name": "Use xs.par() and #Task(.Spawn)",
-            "gist": "Replace all four `para_*` methods with `xs.par()`, and retire `task`.",
-            "gains": [
-              "Fuses chained `.map().filter()` stages per chunk explicitly.",
-              "One `#Task` prefix and one `.par()` entry."
-            ],
-            "losses": [
-              "Reopens `para_fold` naming and adds an adapter type.",
-              "Lengthens common parallel calls and every standalone spawn."
-            ],
-            "proposed": {
-              "code": "out: nums.par(limit: 4).map(fn(n) { n * 2 }).filter(fn(n) { n > 4 })\ntotal: nums.par().fold(fn() { 0 }, fn(a, n) { a + n }, fn(a, b) { a + b })\nboth: #Task { load_a(), load_b() } !! []\nbg: #Task(.Spawn) { fetch_report() }"
-            }
-          }
-        ],
-        "recommendation": {
-          "rec": "A",
-          "why": "A keeps common parallel calls and spawns short with no extra adapter type. It keeps joining `#Task` blocks distinct from handle `task` spawns.",
-          "gains": [
-            "No extra parallel adapter type to learn.",
-            "Structured `#Task` and handle `task` stay distinct.",
-            "Uniform `limit:` across all four `para_*` methods."
-          ],
-          "losses": [
-            {
-              "loss": "Two concurrency spellings remain: `#Task` and `task`.",
-              "mitigation": "`task` stays contextual for ordinary names, and removing `task.timeout` leaves no `task.` selector."
-            },
-            {
-              "loss": "Effectful chained `para_*` calls run two passes.",
-              "mitigation": "Pure adjacent `para_*` chains fuse in lowering, and `para_fold` handles explicit single-pass work."
-            }
-          ],
-          "whyNot": [
-            {
-              "key": "B",
-              "reason": "B lengthens every standalone spawn to `#Task(.Spawn)` and mixes a handle into blocking `#Task` modes."
-            },
-            {
-              "key": "C",
-              "reason": "C reopens the settled `para_fold` name, adds an adapter type, and lengthens every standalone spawn."
-            }
-          ],
-          "tradeoff": "Keep two clear concurrency spellings and direct `para_*` calls instead of adding an adapter type and `#Task(.Spawn)`."
-        }
-      },
-      "designAway": [
-        {
-          "loss": "Today only `para_map` accepts `limit: n`, whereas `xs.par(limit: n)` puts `limit:` on every parallel operation.",
-          "attempts": [
-            "Introduce an `xs.par(limit: n)` adapter beside `para_fold` (rejected: violates I8 by leaving two vocabularies on `List`).",
-            "Extend optional `limit:` uniformly to `para_filter`, `para_partition`, and `para_fold` in Option A."
-          ],
-          "resolution": "Uniform `limit:` removes the asymmetry with zero new adapter type."
-        },
-        {
-          "loss": "Chaining `para_map` and `para_filter` allocates an intermediate list today.",
-          "attempts": [
-            "Replace all four `para_*` methods with `xs.par()` (Option C, reopening `D-PAR-FOLD1=A` and adding an adapter type).",
-            "Fuse pure adjacent `para_*` chains in IR lowering while keeping effectful chains two-pass and `para_fold` for explicit single-pass work (Option A)."
-          ],
-          "resolution": "Pure chains get fusion without syntax churn; only effectful multi-stage chains remain two-pass to keep effect order predictable."
-        },
-        {
-          "loss": "Keeping `task` could reserve a common identifier name and leave `task.timeout` behind.",
-          "attempts": [
-            "Retire `task` via `#Task(.Spawn)` (Option B, lengthening every standalone spawn and mixing a non-joining mode into `#Task(...)`).",
-            "Keep `task` strictly contextual in the parser and remove `task.timeout` under the `#Deadline` cutover so `task` stays usable as an ordinary name (Option A)."
-          ],
-          "resolution": "Ordinary `task` identifiers stay legal; only the contextual spawn prefix remains beside `#Task`."
-        }
-      ],
-      "reports": [
-        {
-          "title": "Effects, Cell, Concurrency, core.events, and #Task Pre-Build Audit",
-          "path": "Docs/Audits/2026-12-11-effects-concurrency-cell-audit.md",
-          "note": "Verified live counts, contradictions G6 and G8, and binding cutover list for #7064."
-        },
-        {
-          "title": "Syntax Decisions — #Task marker and #7064 rulings",
-          "path": "Docs/Spec/syntax-decisions.md",
-          "note": "Ratified index and #Task / contextual task spawn contract (lines 462-518)."
-        }
-      ],
-      "draftedBy": "Orchestrator",
-      "reviewedBy": null,
-      "draft": true,
-      "status": "open",
-      "created": "2026-12-12T19:32:41.468Z"
-    },
-    {
       "id": "D-FOREIGN-BRIDGE1",
       "cardId": "c0im9zg7",
       "group": "other",
@@ -115083,6 +114857,471 @@
       "draft": false,
       "status": "open",
       "created": "2026-12-12T20:58:22.422Z"
+    },
+    {
+      "id": "D-PARA-ADAPTER1",
+      "cardId": "c0mvk3ul",
+      "group": "syntax",
+      "title": "Parallel list operations: keep para_* methods with uniform limit:, or switch to xs.para() or xs.par()",
+      "situation": "Jet runs parallel list work through four methods: `para_map`, `para_filter`, `para_partition`, and `para_fold`. An older plan asked to replace them with a chained `xs.par()` adapter. Earlier `D-PARCAPTURE1=D` chose `para` over `par` as too short, and `D-PAR-FOLD1=A` kept `para_fold` under that rule. Today only `para_map` accepts a `limit:` cap, leaving the other three uneven. This vote picks the permanent surface for parallel lists; we recommend keeping `para_*` with uniform `limit:` support.",
+      "gist": "Keep the four para_* list methods with uniform limit:, or replace them with a chained xs.para() or xs.par() adapter?",
+      "lesson": "Parallel list operations split a list into chunks, run work across CPU cores, and return results in source order. Every option keeps send-safety checks, lowest-index failure reporting, and fixed 64-item chunks for parallel fold. The choice is whether callers invoke direct methods on the list or enter a lazy adapter chain first.",
+      "explainer": "Jet runs parallel list work over indexed lists (`[T]` and `[T#N]`). Each worker closure obeys send-safety checks so shared state cannot race. Results always come back in source order, and when multiple items fail, the lowest source index wins.\n\nParallel fold splits input into fixed 64-item chunks and merges partial totals in an adjacent-pair tree. That fixed tree keeps floating-point sums and non-commutative merges identical across worker counts and on single-threaded web builds. An optional `limit:` parameter caps how many workers run at once without changing those 64-item chunk boundaries.\n\nA direct method (`nums.para_map(...)`) runs one operation right on the list. A lazy chained adapter (`nums.para().map(...).filter(...).to_list()` or `nums.par()...`) enters a `Para<T>` builder first so adjacent stages fuse per chunk before `.to_list()`, `.partition(...)`, or `.fold(...)` finishes. This ballot decides only that list surface; task spawning, `Cell`, `#Deadline`, and `core.events` are separate decisions.",
+      "story": "Noor processes a list of 10,000 order prices across CPU cores. She doubles each price with `para_map`, keeps prices above a threshold with `para_filter`, and sums them with `para_fold`.\n\nWhen she tries to cap worker threads with `limit: 4`, `para_map` accepts it while `para_filter` and `para_fold` reject it. Checking the cleanup plan, she sees `xs.par()`, while the spec and syntax rules say `para_*`. She wants one clear, permanent parallel list surface.",
+      "inWild": "// Rust Rayon: lazy parallel adapter fused before .collect()\n// https://docs.rs/rayon/latest/rayon/iter/trait.ParallelIterator.html\nlet out: Vec<_> = nums.par_iter()\n    .map(|n| n * 2).filter(|n| *n > 4).collect();\nlet sum = nums.par_iter().fold(|| 0, |a, n| a + n).reduce(|| 0, |a, b| a + b);\n\n// Java Streams: lazy parallel stream adapter fused before .toList()\n// https://docs.oracle.com/en/java/javase/21/docs/api/java.base/java/util/stream/Stream.html\nvar out = nums.parallelStream().map(n -> n * 2).filter(n -> n > 4).toList();",
+      "detail": "This ballot settles one single-mechanism conflict on card `#7064` criterion `c3`. It decides whether parallel list work keeps `para_*` methods or switches to an `xs.para()` or `xs.par()` adapter. Ungrouped `task` spawns (`#7064 c4`), `Cell`, `#Deadline`, and `core.events` stay strictly out of scope.\n\nThree live records conflict today. Ratified `D-PARCAPTURE1=D` (2026-07-20) chose `para_` over `par_` because the owner judged `par` too short (`Spellings.jet:197-199`). Later ratified `D-PAR-FOLD1=A` (`#7064 c9`, 2026-11-28) kept `para_fold` with its `para_` prefix and `E0452`/`E0104` teaching errors. Meanwhile `#7064 c3` still asks to replace `para_*` with `xs.par()`.\n\nLive `dev` (`4ed106bcf053`) registers four parallel list methods in `Compiler/JetFoundation/Data/Syntax/Spellings.jet:200-213`: `para_map`, `para_filter`, `para_partition`, and `para_fold`. Jet has no `para_each` method today. `Docs/Spec/spec.md:6497-6527` documents those four methods, with `para_partition` returning `{false_: [T], true_: [T]}` in source order. On `4ed106bcf053`, the audit scope holds 301 matching lines (345 token hits) across 112 files (297/112 in the 2026-12-11 audit) and 0 `.par(` hits.\n\nMigrating `para_map`, `para_filter`, and `para_partition` to an adapter while keeping `para_fold` splits one concept across two vocabularies. That breaks I8 (one canonical mechanism per meaning). Every option below therefore covers all four parallel operations together on the same receiver set (`[T]` and `[T#N]`, `Concurrency.jet:81`; `View` and range expansion stays orthogonal).\n\nToday only `para_map` accepts optional `limit: Int` (`Concurrency.jet:70, 338-360`; `ValueMethods.jet:67-75`; `Methods.jet:2252-2261`). The other three reject labeled arguments with `E0764` (`Concurrency.jet:75`) and extra arguments with `E0104` (`Concurrency.jet:351-359`). All three options give every parallel operation uniform `limit:` support.\n\nOne runtime trap matters under every option. `Compiler/JetIR/Source/BuildParallel.jet:582-583, 703-704` passes `-1` in the `limit` slot for `para_fold`, and `:148-151, 217-221` assume 64-item chunks via `begin >> 6`. `Compiler/JetRuntime/Source/Parallel.jet:20-36` checks `int_negative(limit)` to force fixed 64-item chunks. Passing a positive user `limit:` there would break fixed 64-item chunking and violate `D-PAR-FOLD1=A`. Lowering must separate fixed-64 chunking from worker limit before enabling `limit:` on parallel fold.\n\nRanked strictly on Jet philosophy (`Docs/Spec/philosophy.md`), Option A wins on fewer layers and local clarity. Most parallel calls are single-stage maps, filters, partitions, or folds that read cleanly right on the list. Pure adjacent `para_*` chains can fuse later in `BuildParallel.jet` without syntax churn, though fusion is not required in this cutover. Effectful two-stage chains stay two passes so observable stage order remains clear.\n\nOptions B and C trade direct single-stage calls for explicit multi-stage fusion. Matching Jet's `.lazy()` adapter (`Docs/Spec/spec.md:2420`), `.para(limit:)` or `.par(limit:)` returns a lazy `Para<T>` adapter on `[T]` and `[T#N]` (refusing non-splittable `Stream`, channels, and generators). Chained `.map(...)` and `.filter(...)` return `Para<T>` and fuse per chunk when a terminal `.to_list()`, `.partition(...)`, or `.fold(...)` runs. Every stage keeps `SemaSendCrossing.ParallelWorker` checks, lowest-source-index failure, and fixed 64-item `fold` chunks, with unspecified cross-stage effect order.\n\nEach option states its exact card and ruling reconciliation. Under A, amend `#7064 c3` to replace the `xs.par()` clause with uniform `limit:` across all four `para_*` methods. That honors `D-PARCAPTURE1=D` and `D-PAR-FOLD1=A` verbatim, keeping `ParaFold.jet` passing on O0, O1, O2, `JET_WORKERS={1,2,4}`, and web.\n\nUnder B, amend `#7064 c3` from `xs.par()` to `xs.para()` and delete all four `para_*` methods. B honors `D-PARCAPTURE1=D`'s `para` rule and amends only `D-PAR-FOLD1=A`'s `para_` prefix while keeping its three-part `fold` contract and `E0452`/`E0104` errors. Under C, keep `#7064 c3` verbatim, supersede `D-PARCAPTURE1=D`'s `para` rule, and make the same `D-PAR-FOLD1=A` prefix amendment.",
+      "options": [
+        {
+          "key": "A",
+          "name": "Keep para_* methods with uniform limit:",
+          "detail": "Keep `para_map`, `para_filter`, `para_partition`, and `para_fold` as direct methods on `[T]` and `[T#N]`, honoring `D-PARCAPTURE1=D` and `D-PAR-FOLD1=A`. Extend optional `limit: Int` uniformly from `para_map` to `para_filter`, `para_partition`, and `para_fold`, keeping fixed 64-item chunks for `para_fold`. Amend `#7064 c3` to drop the `xs.par()` adapter requirement.",
+          "technical": "Keep `PARA_METHODS` in `Spellings.jet:200-213` unchanged with no aliases. Extend `Concurrency.jet:67-77, 338-360`, `ValueMethods.jet:66-82`, `Methods.jet:2252-2261`, and `BuildParallel.jet:304, 651` so all four methods accept optional `limit: Int` on `[T]` and `[T#N]`. Decouple fixed-64 chunking from worker limit in `BuildParallel.jet:148-151, 217-221, 582-583, 703-704` and `Parallel.jet:20-36` so `para_fold(..., limit: n)` preserves `D-PAR-FOLD1=A`'s 64-item tree. Pure adjacent `para_*` chains can fuse later in `BuildParallel.jet` without syntax changes; effectful chains stay two-pass.",
+          "code": "nums: [Int]{1, 2, 3, 4}\ndoubled: nums.para_map(fn(n) { n * 2 }, limit: 4)\nbig: doubled.para_filter(fn(n) { n > 4 }, limit: 4)\nsplit: nums.para_partition(fn(n) { n % 2 == 0 }, limit: 4)\ntotal: nums.para_fold(fn() { 0 }, fn(a, n) { a + n }, fn(a, b) { a + b }, limit: 4)\nprint(\"{big} | {split.true_} | {total}\")\n// Output: [6, 8] | [2, 4] | 10"
+        },
+        {
+          "key": "B",
+          "name": "Replace para_* with lazy xs.para() adapter",
+          "detail": "Replace all four `para_*` methods on `[T]` and `[T#N]` with one lazy `xs.para()` adapter and delete every `para_*` spelling with no aliases. Callers chain `.map(...)` and `.filter(...)` on `Para<T>`, then finish with `.to_list()`, `.partition(...)`, or `.fold(seed_fn, step, merge)` with optional `.para(limit: n)`. This keeps `D-PARCAPTURE1=D`'s clear `para` spelling while fusing multi-stage pipelines per chunk.",
+          "technical": "Delete `PARA_METHODS` from `Spellings.jet:200-213`, register `.para(limit:)` returning lazy `Para<T>`, and migrate every existing `para_*` call repo-wide. Accept `[T]` and `[T#N]` in this cutover (matching Option A; `View`/range support stays orthogonal) and refuse `Stream`, channels, and generators in sema.\n\nChain `.map(...)` and `.filter(...)` lazily until terminal `.to_list()`, `.partition(...)`, or `.fold(...)`, fusing per chunk in `BuildParallel.jet` with lowest-source-index failure and unspecified cross-stage effect order. Decouple fixed 64-item `fold` chunks from `limit:` in `Parallel.jet` and keep `D-PAR-FOLD1=A`'s `E0452`/`E0104` diagnostics on `.fold(...)`.",
+          "code": "nums: [Int]{1, 2, 3, 4}\nbig: nums.para(limit: 4).map(fn(n) { n * 2 }).filter(fn(n) { n > 4 }).to_list()\nsplit: nums.para(limit: 4).partition(fn(n) { n % 2 == 0 })\ntotal: nums.para(limit: 4).fold(fn() { 0 }, fn(a, n) { a + n }, fn(a, b) { a + b })\nprint(\"{big} | {split.true_} | {total}\")\n// Output: [6, 8] | [2, 4] | 10"
+        },
+        {
+          "key": "C",
+          "name": "Replace para_* with lazy xs.par() adapter",
+          "detail": "Replace all four `para_*` methods on `[T]` and `[T#N]` with one lazy `xs.par()` adapter literally as written in `#7064 c3`, deleting every `para_*` spelling. Callers chain `.map(...)` and `.filter(...)` on `Para<T>`, then finish with `.to_list()`, `.partition(...)`, or `.fold(seed_fn, step, merge)` with optional `.par(limit: n)`. This delivers B's per-chunk fusion while explicitly superseding `D-PARCAPTURE1=D`'s preference for `para` over `par`.",
+          "technical": "Uses Option B's cutover, lazy `Para<T>` `.to_list()` contract, `[T]`/`[T#N]` scope, and non-splittable rejection under `.par(limit:)` in `Spellings.jet`. Keeps per-chunk fusion, decoupled 64-item `fold` chunks, cross-stage failure law, and `E0452`/`E0104` errors. Supersedes `D-PARCAPTURE1=D`'s `para` rule and amends `D-PAR-FOLD1=A`'s `para_` prefix while keeping `#7064 c3`'s `xs.par()` text verbatim.",
+          "code": "nums: [Int]{1, 2, 3, 4}\nbig: nums.par(limit: 4).map(fn(n) { n * 2 }).filter(fn(n) { n > 4 }).to_list()\nsplit: nums.par(limit: 4).partition(fn(n) { n % 2 == 0 })\ntotal: nums.par(limit: 4).fold(fn() { 0 }, fn(a, n) { a + n }, fn(a, b) { a + b })\nprint(\"{big} | {split.true_} | {total}\")\n// Output: [6, 8] | [2, 4] | 10"
+        }
+      ],
+      "comparisons": [
+        {
+          "lang": "Rust Rayon",
+          "note": "Rayon uses `.par_iter()` on indexed collections to fuse `.map().filter()` chains per chunk before `.collect()`, keeping non-splittable streams separate via `par_bridge()`. Matches the lazy adapter model in B and C. Source: https://docs.rs/rayon/latest/rayon/iter/trait.ParallelIterator.html.",
+          "code": "let out: Vec<_> = nums.par_iter()\n    .map(|n| n * 2)\n    .filter(|n| *n > 4)\n    .collect();"
+        },
+        {
+          "lang": "Java Streams",
+          "note": "Java enters parallel pipelines with `.parallelStream()`, ends with `.toList()`, and uses three-argument `.reduce(identity, accumulator, combiner)`. Source: https://docs.oracle.com/en/java/javase/21/docs/api/java.base/java/util/stream/Stream.html.",
+          "code": "var out = nums.parallelStream()\n    .map(n -> n * 2)\n    .filter(n -> n > 4)\n    .toList();"
+        }
+      ],
+      "rec": "A",
+      "recommendation": {
+        "rec": "A",
+        "why": "A matches Jet philosophy: fewer layers, direct single-stage calls, and clear local reasoning. It honors both settled `para` rulings and fixes the `limit:` asymmetry without adding a lazy adapter type.",
+        "gains": [
+          "Direct single-stage parallel calls need no adapter type or `.to_list()` terminal.",
+          "Honors ratified `D-PARCAPTURE1=D` (`para` over `par`) and `D-PAR-FOLD1=A` (`para_fold`).",
+          "Uniform optional `limit:` cap across all four parallel list methods."
+        ],
+        "losses": [
+          {
+            "loss": "Chained `para_*` calls run two passes with an intermediate list today.",
+            "mitigation": "Pure adjacent `para_*` chains can fuse later in `BuildParallel.jet` without syntax changes, while `para_fold` handles explicit single-pass reductions and keeps stage effect order clear."
+          },
+          {
+            "loss": "Lists keep four `para_*` method names instead of one adapter entry.",
+            "mitigation": "All four methods form one closed set sharing the `para_` prefix and one optional `limit:` parameter, with no aliases."
+          }
+        ],
+        "whyNot": [
+          {
+            "key": "B",
+            "reason": "B preserves the clear `para` spelling and fuses multi-stage chains, but adds a lazy `Para<T>` adapter and `.to_list()` terminal to every single-stage parallel call."
+          },
+          {
+            "key": "C",
+            "reason": "C adds the same lazy adapter layer as B and also reverses the owner's earlier ruling that `par` is too short to be clear."
+          }
+        ],
+        "tradeoff": "Keep direct `para_*` methods with uniform `limit:` instead of adding a lazy adapter layer."
+      },
+      "hybrid": null,
+      "ballotMode": "full",
+      "shortAuthorizedBy": null,
+      "ballotProcessVersion": 5,
+      "reviewPasses": {
+        "adversarial": "Author model family: Gemini. Adversarial model family: Fresh-context peer (jet-reviewer:214502b4). Fresh agent: jet-reviewer:214502b4. Verified all citations, live counts on dev@4ed106bcf053, lazy Para<T> .to_list() contract, receiver parity, and fixed-64 vs limit: decoupling; approved after fixing all 4 review items."
+      },
+      "checkInstructions": "Read card `#7064` criteria `c3` and `c9`, ratified `D-PAR-FOLD1=A`, and `D-PARCAPTURE1=D`. Read `Docs/Audits/2026-12-11-effects-concurrency-cell-audit.md` sections 3.4 and 4.6. Re-verify live `para_*` and `.par(` counts on `dev`.\n\nInspect `Spellings.jet:197-213`, `Concurrency.jet:67-77, 331-574`, and `Methods.jet:2252-2261`. Check `ValueMethods.jet:66-82`, `BuildParallel.jet:148-151, 217-221, 304, 582-583, 651, 703-704`, and `Parallel.jet:20-36, 115-131`. Also inspect `Docs/Spec/spec.md:2420, 6497-6527` and `Examples/Concurrency/Parallel/ParaFold.jet`.\n\nVerify that `para_fold(..., limit: n)` under A (or `.fold` under B and C) decouples fixed 64-item chunking from worker count in `Parallel.jet`. Confirm O0, O1, O2, `JET_WORKERS={1,2,4}`, and web parity.",
+      "surface": {
+        "gist": "Keep the four para_* list methods, or replace them with a lazy xs.para() or xs.par() adapter?",
+        "lesson": "Parallel list operations split work across CPU cores and return results in source order. Every option keeps send-safety checks, lowest-index errors, and fixed 64-item chunks for parallel fold. The choice is direct list methods versus a lazy adapter chain.",
+        "trio": {
+          "current": {
+            "note": "Today lists ship four para_* methods, and only para_map accepts limit:.",
+            "code": "nums: [Int]{1, 2, 3, 4}\ndoubled: nums.para_map(fn(n) { n * 2 }, limit: 4)\nbig: doubled.para_filter(fn(n) { n > 4 }) // no limit: today\ntotal: nums.para_fold(fn() { 0 }, fn(a, n) { a + n }, fn(a, b) { a + b })"
+          },
+          "wild": {
+            "lang": "Rust Rayon",
+            "note": "Rayon starts a lazy adapter with par_iter(), chains map and filter, then calls collect().",
+            "code": "let out: Vec<_> = nums.par_iter()\n    .map(|n| n * 2).filter(|n| *n > 4).collect();"
+          }
+        },
+        "options": [
+          {
+            "key": "A",
+            "name": "Keep para_* with limit:",
+            "gist": "Keep all four para_* methods and add optional limit: to each.",
+            "gains": [
+              "Direct calls with no adapter or .to_list().",
+              "Honors earlier para rulings; uniform limit: everywhere."
+            ],
+            "losses": [
+              "Chained para_* calls run two passes today.",
+              "Lists keep four parallel method names."
+            ],
+            "proposed": {
+              "code": "nums: [Int]{1, 2, 3, 4}\ndoubled: nums.para_map(fn(n) { n * 2 }, limit: 4)  // [2, 4, 6, 8]\nbig: doubled.para_filter(fn(n) { n > 4 }, limit: 4) // [6, 8]\ntotal: nums.para_fold(fn() { 0 }, fn(a, n) { a + n }, fn(a, b) { a + b }, limit: 4) // 10"
+            }
+          },
+          {
+            "key": "B",
+            "name": "Lazy xs.para() adapter",
+            "gist": "Replace para_* with a lazy xs.para(limit:) adapter ending in .to_list().",
+            "gains": [
+              "Fuses chained map and filter stages.",
+              "Keeps clear para spelling on one entry."
+            ],
+            "losses": [
+              "Adds Para<T> and .to_list() to single-stage calls.",
+              "Migrates all existing para_* call sites."
+            ],
+            "proposed": {
+              "code": "nums: [Int]{1, 2, 3, 4}\nout: nums.para(limit: 4).map(fn(n) { n * 2 }).filter(fn(n) { n > 4 }).to_list() // [6, 8]\nsplit: nums.para().partition(fn(n) { n % 2 == 0 }) // false_: [1, 3], true_: [2, 4]\ntotal: nums.para(limit: 4).fold(fn() { 0 }, fn(a, n) { a + n }, fn(a, b) { a + b }) // 10"
+            }
+          },
+          {
+            "key": "C",
+            "name": "Lazy xs.par() adapter",
+            "gist": "Replace para_* with a lazy xs.par(limit:) adapter ending in .to_list().",
+            "gains": [
+              "Fuses chained map and filter stages.",
+              "Shortest entry matching the older cleanup text."
+            ],
+            "losses": [
+              "Reverses the ruling that par is too short.",
+              "Adds Para<T>, .to_list(), and migrates calls."
+            ],
+            "proposed": {
+              "code": "nums: [Int]{1, 2, 3, 4}\nout: nums.par(limit: 4).map(fn(n) { n * 2 }).filter(fn(n) { n > 4 }).to_list() // [6, 8]\nsplit: nums.par().partition(fn(n) { n % 2 == 0 }) // false_: [1, 3], true_: [2, 4]\ntotal: nums.par(limit: 4).fold(fn() { 0 }, fn(a, n) { a + n }, fn(a, b) { a + b }) // 10"
+            }
+          }
+        ],
+        "recommendation": {
+          "rec": "A",
+          "why": "A keeps common calls direct with fewer layers and honors earlier para rulings. Uniform limit: removes the asymmetry without a lazy adapter type.",
+          "gains": [
+            "No adapter type or .to_list() for simple parallel calls.",
+            "Uniform para_ prefix and limit: across all four methods."
+          ],
+          "losses": [
+            {
+              "loss": "Chained para_* calls run two passes today.",
+              "mitigation": "Pure adjacent chains can fuse later in lowering without syntax changes, and para_fold handles single-pass work cleanly."
+            },
+            {
+              "loss": "Four para_* names remain on lists.",
+              "mitigation": "One closed para_ prefix and one limit: label keep the set small."
+            }
+          ],
+          "whyNot": [
+            {
+              "key": "B",
+              "reason": "B adds a lazy adapter and .to_list() to every single-stage call."
+            },
+            {
+              "key": "C",
+              "reason": "C adds that lazy adapter layer and reverses the ruling against par."
+            }
+          ],
+          "tradeoff": "Keep direct para_* calls with uniform limit: over a lazy adapter layer."
+        }
+      },
+      "designAway": [
+        {
+          "loss": "Today only `para_map` accepts `limit: Int`, whereas an adapter puts `limit:` on every parallel operation.",
+          "attempts": [
+            "Add an `xs.par(limit: n)` facade beside `para_fold`: rejected under I8 because it leaves two parallel list vocabularies.",
+            "Extend optional `limit: Int` uniformly to `para_filter`, `para_partition`, and `para_fold`, decoupling fixed-64 chunking from worker limit in `Parallel.jet`."
+          ],
+          "resolution": "Eliminated: all four `para_*` methods accept `limit: Int` while `para_fold` keeps its deterministic 64-item chunk tree."
+        },
+        {
+          "loss": "Chaining `para_map` and `para_filter` allocates an intermediate list today.",
+          "attempts": [
+            "Replace all four `para_*` methods with a lazy adapter (`xs.para()` in B or `xs.par()` in C): adds `Para<T>` and `.to_list()` to every single-stage call.",
+            "Leave pure adjacent `para_*` chain fusion as a future lowering optimization in `BuildParallel.jet`, keeping effectful chains two-pass and `para_fold` for explicit single-pass work."
+          ],
+          "resolution": "Mitigated: single-stage calls stay direct, pure chains can fuse later without syntax churn, and effectful two-stage chains keep predictable stage-by-stage order."
+        },
+        {
+          "loss": "Four `para_*` method names stay on lists instead of one adapter entry point.",
+          "attempts": [
+            "Expose only `para_map` and `para_fold` and drop `para_filter` and `para_partition`: rejected because filter and partition are common parallel primitives.",
+            "Keep one closed four-method family sharing the `para_` prefix and one optional `limit:` parameter with zero aliases."
+          ],
+          "resolution": "Mitigated: beginners see one predictable `para_` prefix on existing list methods with no new adapter type."
+        }
+      ],
+      "reports": [
+        {
+          "title": "Effects, Cell, Concurrency, core.events, and #Task Pre-Build Audit",
+          "path": "Docs/Audits/2026-12-11-effects-concurrency-cell-audit.md",
+          "note": "Section 3.4, section 4.6, finding G6, and Ballot B1 verifying live para_* hits and the #7064 c3 vs D-PAR-FOLD1=A contradiction."
+        },
+        {
+          "title": "Effects, Concurrency and Shared Unification Pre-Build Review",
+          "path": "Docs/Audits/2026-11-27-effects-concurrency-shared-unification-review.md",
+          "note": "Original Finding F3.2 proposing xs.par() and Rayon primary citations."
+        },
+        {
+          "title": "Rust Rayon ParallelIterator",
+          "url": "https://docs.rs/rayon/latest/rayon/iter/trait.ParallelIterator.html",
+          "note": "Primary documentation for par_iter() fusion, fold/reduce, and splittable indexed sources."
+        }
+      ],
+      "draftedBy": "Orchestrator",
+      "reviewedBy": "jet-reviewer:214502b4",
+      "draft": false,
+      "status": "open",
+      "created": "2026-12-12T21:21:57.461Z"
+    },
+    {
+      "id": "D-TASK-FREE1",
+      "cardId": "c0mvk3ul",
+      "group": "syntax",
+      "title": "Retire the task keyword and unify ungrouped task spawns",
+      "situation": "Jet uses `#Task` to run concurrent work in groups, races, and parallel blocks, while a standalone background task still uses the leftover `task` keyword. Today both `task` and `#Task` work inside a task group, and keeping `task` on the keyword list breaks ordinary names like a `task.json` asset file. Every Jet programmer hits this split when learning concurrency or naming task data, so this vote decides how to spell a single ungrouped task. We recommend retiring `task` completely and spelling ungrouped spawns as `#Task(.Spawn)` so one `#Task` marker covers every way to start concurrent work.",
+      "gist": "How should Jet spell an ungrouped background task now that `#Task` owns structured concurrency?",
+      "lesson": "Structured concurrency runs child tasks inside a block that waits for every child before returning, so work cannot leak past its scope. Sometimes a library or driver still needs one ungrouped `Task<T>` handle that outlives a helper function or runs detached until completion. Today Jet uses `#Task` for structured concurrency while keeping an older `task` keyword for ungrouped spawns and duplicate group spawns. This vote decides whether `task` retires completely and which single spelling creates an ungrouped `Task<T>` handle.",
+      "explainer": "A structured task group (`#Task(.Group)`) owns every child task started inside its braces and joins them all before the block ends. An ungrouped task is a standalone background task that returns a single-use `Task<T>` handle, which the caller must either wait on with `.join()` or release with `.detach()`.\n\nA move capture (`^^name`) hands ownership of a value into a spawned task block without copying it. A contextual keyword is a word that acts as syntax in some positions and as an ordinary identifier in others, forcing both parsers and readers to look ahead.",
+      "story": "Noor builds a project-tracker CLI in Jet. She adds an `Assets/task.json` fixture loaded through `#Dir(\"Assets\")` and hits a compile error saying `task` is a reserved keyword. In the same file, she spawns a background cleanup worker and sees older code using `task`, structured groups using `#Task`, and both forms accepted inside `#Task(.Group)`.",
+      "inWild": "// Swift: explicit Task { ... } for ungrouped tasks vs withTaskGroup for structured groups\nlet job = Task { await fetchPrice(id) }\n// https://docs.swift.org/swift-book/documentation/the-swift-programming-language/concurrency/\n\n// Rust: library call std::thread::spawn returns a JoinHandle\nlet job = std::thread::spawn(move || fetch_price(id));\n// https://doc.rust-lang.org/std/thread/fn.spawn.html\n\n// Go: reserved keyword `go` starts a fire-and-forget goroutine with no return handle\ngo fetchPrice(id)\n// https://go.dev/ref/spec#Go_statements",
+      "detail": "This ballot resolves one mechanism only: the fate of the `task` keyword and the spelling of ungrouped handle-returning spawns. Ratified `D-TASKS-SPAWN1=A` and card `#7064` criterion `c4` require retiring `task` once `#Task` covers concurrency. A later implementation commit (`f26cf3708e13`) updated `Docs/Spec/syntax-decisions.md` lines 509 to 518 to keep contextual `task` outside groups without an owner ballot amending `D-TASKS-SPAWN1=A`.\n\nToday `task` is half-retired. It is absent from `LEXER_KEYWORDS` in `Compiler/JetLexer/Data/Lexer/Keywords.jet`, so `^task: 1` parses as a variable. Yet `task` remains in `KEYWORD_NAMES` at `Compiler/JetFoundation/Source/Syntax/Spellings.jet:76`. That entry makes `AssetDirs.jet:271-273` reject any `#Dir` file or folder named `task`, and `InspectB.jet:222` still asserts `task` is a contextual keyword.\n\nThe parser still runs lookahead hooks in `Parser/Expressions.jet:2205-2241` and `Parser/Statements.jet:2783` to accept `task expr`, `task { ... }`, and `task ^^name { ... }`. Both `task` and `#Task` are accepted inside `#Task(.Group)`, duplicating child spawning in violation of I8. Real ungrouped callers include `Core/Actor/Actor.jet:113,141` (`worker: task ^^mailbox { ... }; worker.detach()`). Another is `Compiler/JetCLI/Source/CLI/CoreLibrary.jet:181-182`, which detaches a move-captured cleanup task (`task ^^checked_rest { ... }`).\n\nThe 2026-12-11 audit (commit `7b38e65d166`) counted 598 `task {` and `task ^^name` spawns across 420 files, excluding `task expr` spawns. Those hits span `Compiler` (21), `Core` (56), `Examples` (45), `Jetpack` (24), and `Tests` (452). On live `dev@4ed106bcf053`, non-test `Compiler/` alone has 34 real `task` spawns (16 `task ^^...` plus 18 `task expr`), and repo-wide `task` spawns exceed 900. Outside `#Task(.Group)`, bare `#Task { ... }` already means `.All` concurrent branches that join immediately (`Data/Syntax/Spellings.jet:134-142`). Therefore an ungrouped handle-returning spawn needs its own explicit spelling.\n\nImperative `task.timeout(duration)` is handled separately by sibling ballot `D-WAIT-CARRIER1`, which retires `task.timeout` under every option. Once `D-WAIT-CARRIER1` lands, no `task.` selector remains in `Sema/Expressions/Places.jet:889-891`. Under Option A, `#Task(.Spawn)` always creates a standalone ungrouped `Task<T>` handle even inside a group, while bare `#Task` spawns into the enclosing group.\n\nBecause non-test `Compiler/` holds 34 `task` spawns, Stage 1 compiler support for the chosen spelling must land before deleting the `task` parser path. Explicit `#Task(.All)` inside `#Task(.Group)` must stay preserved by `jet fmt` with O0/O1/O2 goldens. Options A and B fulfill `D-TASKS-SPAWN1=A` and `#7064 c4` verbatim; Option C amends both to retain contextual `task` outside groups.",
+      "options": [
+        {
+          "key": "A",
+          "name": "#Task(.Spawn) and retire task",
+          "detail": "Retire the `task` keyword completely and spell ungrouped handle-returning spawns as `#Task(.Spawn) expr`, `#Task(.Spawn) { ... }`, or `#Task(.Spawn) ^^name { ... }`. Inside `#Task(.Group)` or a `Group`-parameter function, child spawns use only bare `#Task`, while `#Task(.Spawn)` explicitly creates an independent ungrouped handle. Every form of concurrency stays behind one `#Task` marker, and `task` becomes an ordinary identifier everywhere, including `#Dir` assets.",
+          "technical": "Add `.Spawn` to the `#Task` marker registry in `Compiler/JetFoundation/Data/Syntax/Spellings.jet` and parse `#Task(.Spawn)` with optional `^^name` take-captures in `Parser/Expressions.jet`. Carry a distinct AST/sema form (or ungrouped flag) on `#Task(.Spawn)` so `TaskGroups.jet:1387-1395` keeps it standalone even inside `#Task(.Group)`, unlike bare `#Task` (`TaskForm.Spawn`).\n\nAfter Stage 1 bootstrap lands, migrate all `task` spawns repo-wide and delete `parser_task_surface_ahead`, `parser_parse_task_surface`, `id_task`, and the `Parser/Statements.jet:2783` hook. Remove `task` from `KEYWORD_NAMES` in `Syntax/Spellings.jet:76` so `AssetDirs.jet:271-273` accepts `task` assets, and update `InspectB.jet:222` and `KeywordTable.jet:21` tests. Removed `task` syntax gets only the ordinary unknown-name diagnostic under greenfield cutover.",
+          "code": "// Input\nlabel: \"flush\"\njob: #Task(.Spawn) 6 * 7\nbg: #Task(.Spawn) ^^label { print(\"bg {label}\") }\nbg.detach()\n#Task(.Group) {\n    child: #Task 10 + 5\n    task: \"free name\"\n    print(\"{job.join()!} {child.join()!} {task}\")\n}\n// Output:\n// 42 15 free name\n// (plus \"bg flush\" on detached completion)"
+        },
+        {
+          "key": "B",
+          "name": "tasks.spawn() and retire task",
+          "detail": "Retire the `task` keyword completely and provide library functions `tasks.spawn` and `tasks.spawn_with` in `core.tasks` for ungrouped handle-returning spawns. Every `#Task` form remains strictly scoped to its enclosing block, and `task` is free everywhere including `#Dir` assets. Callers of ungrouped spawns must import `core.tasks`, wrap the body in a closure, and pass moved state explicitly through `spawn_with`.",
+          "technical": "Expose `spawn: fn<T>(body: ^^fn() -> T) -> Task<T>` in `Core/Tasks/Tasks.jet` (matching `Actor.jet:111`), backed by the runtime task-spawn intrinsic. Also expose `spawn_with: fn<V, T>(value: ^^V, body: ^^fn(^^V) -> T) -> Task<T>`. Jet lambdas have no `^^name` move-capture syntax (`Parser/Expressions.jet:2065-2130`), so call sites like `CoreLibrary.jet:181` and `Actor.jet:113` must use `spawn_with` (or add closure move-capture syntax).\n\nMigrate all `task` spawns to `tasks.spawn`, `tasks.spawn_with`, or bare `#Task` inside groups. Then delete `parser_task_surface_ahead`, `parser_parse_task_surface`, `id_task`, and `Parser/Statements.jet:2783`. Remove `task` from `KEYWORD_NAMES` in `Syntax/Spellings.jet:76` so `AssetDirs.jet:271-273` accepts `task` assets, and update `InspectB.jet:222` and `KeywordTable.jet:21` tests.",
+          "code": "// Input\nuse tasks: core.tasks\nlabel: \"flush\"\njob: tasks.spawn(fn() { 6 * 7 })\nbg: tasks.spawn_with(^^label, fn(l) { print(\"bg {l}\") })\nbg.detach()\n#Task(.Group) {\n    child: #Task 10 + 5\n    task: \"free name\"\n    print(\"{job.join()!} {child.join()!} {task}\")\n}\n// Output:\n// 42 15 free name\n// (plus \"bg flush\" on detached completion)"
+        },
+        {
+          "key": "C",
+          "name": "Keep contextual task outside groups",
+          "detail": "Allow `task` as a variable, field, and `#Dir` asset name, and forbid `task` inside `#Task(.Group)` where bare `#Task` already spawns children. Keep contextual `task expr`, `task { ... }`, and `task ^^name { ... }` outside groups for ungrouped handles. This preserves terse ungrouped spawns, but keeps two concurrency surfaces and amends `D-TASKS-SPAWN1=A` and `#7064 c4`.",
+          "technical": "Keep `task` in `KEYWORD_NAMES` so `jet inspect reserved` (`InspectB.jet:175-201`) still reports it as contextual, and update `AssetDirs.jet:271-273` to check `LEXER_KEYWORD_SPELLINGS` so `#Dir` accepts `task` fields. Keep `parser_task_surface_ahead`, `parser_parse_task_surface`, `id_task`, and `Parser/Statements.jet:2783` active outside groups.\n\nReject bare `task` inside `#Task(.Group)` in the parser (`state.task_group_depth > 0`), or carry a distinct AST flag so sema rejects it in `Group`-parameter functions. Both currently lower to identical `TaskForm.Spawn` (`Parser/Expressions.jet:2195-2199`). Amend `D-TASKS-SPAWN1=A` and `#7064 c4` to ratify contextual `task` outside groups, and migrate only in-group `task` callers (`Docs/Spec/spec.md:6599-6610`) to bare `#Task`.",
+          "code": "// Input\nlabel: \"flush\"\njob: task 6 * 7\nbg: task ^^label { print(\"bg {label}\") }\nbg.detach()\n#Task(.Group) {\n    child: #Task 10 + 5\n    task: \"free name\"\n    print(\"{job.join()!} {child.join()!} {task}\")\n}\n// Output:\n// 42 15 free name\n// (plus \"bg flush\" on detached completion)"
+        }
+      ],
+      "comparisons": [
+        {
+          "lang": "Swift",
+          "note": "Swift uses `withTaskGroup` for structured groups and `Task { ... }` or `Task.detached { ... }` for ungrouped handles, keeping one `Task` family without reserving a lowercase `task` keyword. Reference: https://docs.swift.org/swift-book/documentation/the-swift-programming-language/concurrency/.",
+          "code": "let job = Task { await fetchPrice(id) }\nawait withTaskGroup(of: Int.self) { group in\n    group.addTask { await work(1) }\n}"
+        },
+        {
+          "lang": "Rust",
+          "note": "Rust has no spawn keyword and uses library calls like `std::thread::spawn` with a `move ||` closure, returning a `JoinHandle` and leaving `task` free as an identifier. Reference: https://doc.rust-lang.org/std/thread/fn.spawn.html.",
+          "code": "let job = std::thread::spawn(move || fetch_price(id));\nlet price = job.join().unwrap();"
+        },
+        {
+          "lang": "Go",
+          "note": "Go reserves the short `go` keyword to launch any call concurrently, giving low typing friction at the cost of a reserved word and no returned task handle. Reference: https://go.dev/ref/spec#Go_statements.",
+          "code": "go fetchPrice(id)"
+        }
+      ],
+      "rec": "A",
+      "recommendation": {
+        "why": "Option A honors Jet's one-mechanism rule: one `#Task` marker starts every concurrent task, `task` becomes completely free, and ungrouped spawns stay visibly explicit.",
+        "gains": [
+          "One `#Task` marker covers structured groups, combinators, and ungrouped spawns.",
+          "Frees `task` completely for variables, struct fields, and `#Dir` assets.",
+          "Preserves `^^name` move captures and fulfills `D-TASKS-SPAWN1=A` without amendments."
+        ],
+        "losses": [
+          {
+            "loss": "Ungrouped spawns take more characters than bare `task`.",
+            "mitigation": "Most concurrent code belongs in `#Task` or `#Task(.Group)`, and making ungrouped spawns slightly louder matches their extra lifetime risk."
+          },
+          {
+            "loss": "One `#Task` mode returns a handle instead of joining.",
+            "mitigation": "The `.Spawn` mode name explicitly marks handle creation, and the compiler still requires `.join()` or `.detach()` on every `Task<T>` handle."
+          }
+        ],
+        "whyNot": [
+          {
+            "key": "B",
+            "reason": "Option B splits concurrency between `#Task` syntax and `core.tasks` helpers, reintroduces `fn() { ... }` boilerplate that `D-TASKS-SPAWN1=A` rejected, and needs `spawn_with` for moved state."
+          },
+          {
+            "key": "C",
+            "reason": "Option C keeps two separate concurrency surfaces (`#Task` and `task`) and keeps contextual lookahead rules where `task` switches between syntax and identifier by context."
+          }
+        ],
+        "tradeoff": "Rare ungrouped spawns write `#Task(.Spawn)` instead of `task` in exchange for one unified concurrency marker and a completely free `task` identifier."
+      },
+      "hybrid": null,
+      "ballotMode": "full",
+      "shortAuthorizedBy": null,
+      "ballotProcessVersion": 5,
+      "reviewPasses": {
+        "adversarial": "Author model family: Gemini. Adversarial model family: Fresh-context peer (jet-reviewer:0055ad33). Fresh agent: jet-reviewer:0055ad33. Verified citations, live counts on dev@4ed106bcf053, callable signatures, and AST/InspectB/Actor details. Approved after all five fixes."
+      },
+      "checkInstructions": "Verify Option A adds `#Task(.Spawn)` with `^^name` support and an ungrouped AST/sema form so `TaskGroups.jet:1387-1395` keeps it standalone inside groups. Confirm `task` leaves `KEYWORD_NAMES` and parser lookahead, all `task` spawns migrate, `#Dir` accepts `task` assets, `jet fmt` keeps `#Task(.All)` inside `#Task(.Group)`, and O0/O1/O2 goldens pass.",
+      "surface": {
+        "gist": "How should Jet spell an ungrouped background task now that `#Task` owns structured concurrency?",
+        "lesson": "Structured concurrency runs child tasks inside a block that waits for every child before returning. Sometimes code needs one ungrouped task handle joined later or detached. This vote decides whether `task` retires and how ungrouped spawns are written.",
+        "trio": {
+          "current": {
+            "note": "Today `#Task` runs structured groups, while `task` still spawns anywhere and blocks `task` assets.",
+            "code": "// Ungrouped handle still uses `task`\njob: task fetch_price(id)\nbg: task ^^state { state.flush() }\nbg.detach()\n// Inside a group, both `task` and `#Task` work\n#Task(.Group) { a: task work(1); b: #Task work(2) }"
+          },
+          "wild": {
+            "lang": "Swift",
+            "note": "Swift pairs structured task groups with an explicit `Task { ... }` initializer for ungrouped tasks.",
+            "code": "// Ungrouped handle: explicit Task constructor\nlet job = Task { await fetchPrice(id) }\n// Structured group: children join at block end\nawait withTaskGroup(of: Int.self) { group in\n    group.addTask { await work(1) }\n}"
+          }
+        },
+        "options": [
+          {
+            "key": "A",
+            "name": "#Task(.Spawn) and retire task",
+            "gist": "Retire `task` completely and spell ungrouped spawns as `#Task(.Spawn)`.",
+            "gains": [
+              "One `#Task` marker covers structured groups, combinators, and ungrouped spawns.",
+              "Frees `task` completely for variables, fields, and directory assets.",
+              "Keeps `^^name` move captures on detached background blocks."
+            ],
+            "losses": [
+              "Ungrouped spawns take more characters than bare `task`.",
+              "Adds one handle-returning mode to `#Task`."
+            ],
+            "proposed": {
+              "code": "// Ungrouped handle: explicit #Task(.Spawn)\njob: #Task(.Spawn) fetch_price(id)\nbg: #Task(.Spawn) ^^state { state.flush() }\nbg.detach()\n// Inside a group: bare #Task only; `task` is free\n#Task(.Group) { a: #Task work(1); task: \"ok\" }"
+            }
+          },
+          {
+            "key": "B",
+            "name": "tasks.spawn() and retire task",
+            "gist": "Retire `task` completely and use `tasks.spawn` / `tasks.spawn_with` from `core.tasks`.",
+            "gains": [
+              "Frees `task` completely without adding a `#Task` mode.",
+              "Keeps every `#Task` form scoped to its enclosing block."
+            ],
+            "losses": [
+              "Splits task creation across `#Task` syntax and `core.tasks` helpers.",
+              "Requires `use tasks: core.tasks`, closures, and `spawn_with` for moved state."
+            ],
+            "proposed": {
+              "code": "use tasks: core.tasks\n// Ungrouped handle: library call (plus spawn_with for moved state)\njob: tasks.spawn(fn() { fetch_price(id) })\nbg: tasks.spawn_with(^^state, fn(s) { s.flush() })\nbg.detach()\n#Task(.Group) { a: #Task work(1); task: \"ok\" }"
+            }
+          },
+          {
+            "key": "C",
+            "name": "Keep contextual task outside groups",
+            "gist": "Allow `task` assets and forbid `task` inside groups, keeping contextual `task` outside.",
+            "gains": [
+              "Preserves short `task expr` syntax for ungrouped spawns.",
+              "Frees `task` as a field and asset name."
+            ],
+            "losses": [
+              "Keeps two separate concurrency surfaces: `#Task` and `task`.",
+              "Contextual parsing makes `task` switch meaning by what follows it."
+            ],
+            "proposed": {
+              "code": "// Ungrouped handle: contextual `task` outside groups\njob: task fetch_price(id)\nbg: task ^^state { state.flush() }\nbg.detach()\n// Inside a group: only `#Task` spawns; `task` is a name\n#Task(.Group) { a: #Task work(1); task: \"ok\" }"
+            }
+          }
+        ],
+        "recommendation": {
+          "rec": "A",
+          "why": "Option A unifies every spawn under `#Task`, frees `task` everywhere, and makes ungrouped tasks visibly distinct.",
+          "gains": [
+            "One `#Task` marker starts every concurrent task.",
+            "Frees `task` for variables, fields, and assets."
+          ],
+          "losses": [
+            {
+              "loss": "Ungrouped spawns are longer to type than bare `task`.",
+              "mitigation": "Most code uses `#Task` or `#Task(.Group)`, and visible syntax fits ungrouped tasks' extra lifetime risk."
+            },
+            {
+              "loss": "One `#Task` mode returns a handle instead of joining.",
+              "mitigation": "The `.Spawn` name signals handle creation, and the compiler requires `.join()` or `.detach()`."
+            }
+          ],
+          "whyNot": [
+            {
+              "key": "B",
+              "reason": "Option B splits concurrency between `#Task` and `core.tasks` closure helpers, bringing back `fn() { ... }` boilerplate."
+            },
+            {
+              "key": "C",
+              "reason": "Option C keeps two concurrency spellings and contextual parsing where `task` changes meaning by what follows."
+            }
+          ],
+          "tradeoff": "Rare ungrouped spawns take `#Task(.Spawn)` in exchange for one concurrency marker and a free `task` name."
+        }
+      },
+      "designAway": [
+        {
+          "loss": "Ungrouped spawns take more characters than bare `task`.",
+          "attempts": [
+            "Reuse bare `#Task expr` outside `#Task(.Group)` for ungrouped spawns. Rejected because bare `#Task { ... }` outside a group already means `.All` concurrent branches that join immediately.",
+            "Add a shorter marker like `#Spawn` or a new sigil. Rejected because it introduces a second top-level concurrency marker alongside `#Task`, violating the one-mechanism invariant (I8)."
+          ],
+          "resolution": "Accept `#Task(.Spawn)` as the explicit ungrouped form; structured `#Task` and `#Task(.Group)` stay terse for the common case."
+        },
+        {
+          "loss": "One `#Task` mode returns a handle instead of joining.",
+          "attempts": [
+            "Make every task structured and forbid ungrouped handles entirely. Rejected because real Core and CLI callers (`Core/Actor/Actor.jet:113,141`, `CoreLibrary.jet:181`) legitimately spawn detached workers or single handles.",
+            "Move ungrouped handles to library calls (`tasks.spawn` / `spawn_with`). Rejected because it splits concurrency across two surfaces and brings back `fn() { ... }` boilerplate (Option B)."
+          ],
+          "resolution": "Keep `.Spawn` inside `#Task` so the mode name signals handle creation while single-use handle checking (`E0140`) enforces `.join()` or `.detach()`."
+        }
+      ],
+      "reports": [
+        {
+          "title": "Effects and concurrency cell audit (2026-12-11)",
+          "path": "Docs/Audits/2026-12-11-effects-concurrency-cell-audit.md",
+          "note": "Measures 598 `task {` / `task ^^name` spawns across 420 files (commit 7b38e65d166) and flags the half-retired `task` keyword as a Stage 2 gate on #7064 c4."
+        },
+        {
+          "title": "Syntax decisions log (#Task section and D-TASKS-SPAWN1 index)",
+          "path": "Docs/Spec/syntax-decisions.md",
+          "note": "Records ratified D-TASKS-SPAWN1=A (retire `task`) alongside lines 509-518 added by commit f26cf3708e13 keeping contextual `task` without a ballot."
+        },
+        {
+          "title": "Swift Concurrency documentation (Task and withTaskGroup)",
+          "url": "https://docs.swift.org/swift-book/documentation/the-swift-programming-language/concurrency/",
+          "note": "Primary reference for pairing structured task groups with an explicit `Task { ... }` ungrouped constructor without reserving a lowercase keyword."
+        },
+        {
+          "title": "Rust std::thread::spawn documentation",
+          "url": "https://doc.rust-lang.org/std/thread/fn.spawn.html",
+          "note": "Primary reference for library-level closure spawning returning a join handle (Option B baseline)."
+        },
+        {
+          "title": "Go Language Specification — Go statements",
+          "url": "https://go.dev/ref/spec#Go_statements",
+          "note": "Primary reference for a dedicated spawn keyword and its syntax trade-offs."
+        }
+      ],
+      "draftedBy": "Orchestrator",
+      "reviewedBy": "jet-reviewer:0055ad33",
+      "draft": false,
+      "status": "open",
+      "created": "2026-12-12T21:22:00.200Z"
     }
   ],
   "questions": [
@@ -117241,6 +117480,98 @@
     }
   ],
   "events": [
+    {
+      "at": "2026-12-12T21:35:52.371Z",
+      "by": "Orchestrator",
+      "action": "decision.post",
+      "ref": "D-TASK-FREE1",
+      "note": "reviewed by jet-reviewer:0055ad33"
+    },
+    {
+      "at": "2026-12-12T21:35:51.081Z",
+      "by": "jet-reviewer:0055ad33",
+      "action": "decision.review",
+      "ref": "D-TASK-FREE1",
+      "note": "passed"
+    },
+    {
+      "at": "2026-12-12T21:35:48.879Z",
+      "by": "Orchestrator",
+      "action": "decision.update",
+      "ref": "D-TASK-FREE1",
+      "note": "review cleared by the edit"
+    },
+    {
+      "at": "2026-12-12T21:35:22.363Z",
+      "by": "jet-reviewer:0055ad33",
+      "action": "decision.review",
+      "ref": "D-TASK-FREE1",
+      "note": "passed"
+    },
+    {
+      "at": "2026-12-12T21:35:20.350Z",
+      "by": "Orchestrator",
+      "action": "decision.update",
+      "ref": "D-TASK-FREE1",
+      "note": ""
+    },
+    {
+      "at": "2026-12-12T21:35:18.971Z",
+      "by": "Orchestrator",
+      "action": "decision.post",
+      "ref": "D-PARA-ADAPTER1",
+      "note": "reviewed by jet-reviewer:214502b4"
+    },
+    {
+      "at": "2026-12-12T21:35:17.596Z",
+      "by": "jet-reviewer:214502b4",
+      "action": "decision.review",
+      "ref": "D-PARA-ADAPTER1",
+      "note": "passed"
+    },
+    {
+      "at": "2026-12-12T21:35:15.383Z",
+      "by": "Orchestrator",
+      "action": "decision.update",
+      "ref": "D-PARA-ADAPTER1",
+      "note": ""
+    },
+    {
+      "at": "2026-12-12T21:34:20.362Z",
+      "by": "Orchestrator",
+      "action": "decision.update",
+      "ref": "D-TASK-FREE1",
+      "note": ""
+    },
+    {
+      "at": "2026-12-12T21:34:18.367Z",
+      "by": "Orchestrator",
+      "action": "decision.update",
+      "ref": "D-PARA-ADAPTER1",
+      "note": ""
+    },
+    {
+      "at": "2026-12-12T21:22:13.096Z",
+      "by": "Orchestrator",
+      "action": "decision.delete",
+      "ref": "D-TASK-PAR-SURFACE1",
+      "note": "Final spellings for parallel list methods and ungrouped task spawns",
+      "draft": true
+    },
+    {
+      "at": "2026-12-12T21:22:00.200Z",
+      "by": "Orchestrator",
+      "action": "decision.add",
+      "ref": "D-TASK-FREE1",
+      "note": "Retire the task keyword and unify ungrouped task spawns (draft)"
+    },
+    {
+      "at": "2026-12-12T21:21:57.461Z",
+      "by": "Orchestrator",
+      "action": "decision.add",
+      "ref": "D-PARA-ADAPTER1",
+      "note": "Parallel list operations: keep para_* methods with uniform limit:, or switch to xs.para() or xs.par() (draft)"
+    },
     {
       "at": "2026-12-12T21:07:30.003Z",
       "by": "Orchestrator",
@@ -120733,713 +121064,6 @@
       "action": "card.criteria-verify",
       "ref": "c09hk13a",
       "note": "#1"
-    },
-    {
-      "at": "2026-12-12T06:34:21.670Z",
-      "by": "jet-reviewer",
-      "action": "card.update",
-      "ref": "c0yuouhx",
-      "note": "logEntry"
-    },
-    {
-      "at": "2026-12-12T06:34:19.398Z",
-      "by": "main",
-      "action": "card.update",
-      "ref": "c0ejfsdq",
-      "note": "phase"
-    },
-    {
-      "at": "2026-12-12T06:34:13.549Z",
-      "by": "jet-reviewer",
-      "action": "card.update",
-      "ref": "c0ejfsdq",
-      "note": "logEntry"
-    },
-    {
-      "at": "2026-12-12T06:34:11.248Z",
-      "by": "jet-reviewer",
-      "action": "card.criteria-verify",
-      "ref": "c0ejfsdq",
-      "note": "#28"
-    },
-    {
-      "at": "2026-12-12T06:34:09.177Z",
-      "by": "jet-reviewer",
-      "action": "card.criteria-verify",
-      "ref": "c0ejfsdq",
-      "note": "#27"
-    },
-    {
-      "at": "2026-12-12T06:34:03.735Z",
-      "by": "jet-reviewer",
-      "action": "card.criteria-verify",
-      "ref": "c0ejfsdq",
-      "note": "#26"
-    },
-    {
-      "at": "2026-12-12T06:34:01.505Z",
-      "by": "jet-reviewer",
-      "action": "card.criteria-verify",
-      "ref": "c0ejfsdq",
-      "note": "#24"
-    },
-    {
-      "at": "2026-12-12T06:33:59.762Z",
-      "by": "jet-reviewer",
-      "action": "card.criteria-verify",
-      "ref": "c0ejfsdq",
-      "note": "#23"
-    },
-    {
-      "at": "2026-12-12T06:33:57.614Z",
-      "by": "jet-reviewer",
-      "action": "card.criteria-verify",
-      "ref": "c0ejfsdq",
-      "note": "#22"
-    },
-    {
-      "at": "2026-12-12T06:33:55.465Z",
-      "by": "jet-reviewer",
-      "action": "card.criteria-verify",
-      "ref": "c0ejfsdq",
-      "note": "#20"
-    },
-    {
-      "at": "2026-12-12T06:33:53.522Z",
-      "by": "jet-reviewer",
-      "action": "card.criteria-verify",
-      "ref": "c0ejfsdq",
-      "note": "#19"
-    },
-    {
-      "at": "2026-12-12T06:33:51.560Z",
-      "by": "jet-reviewer",
-      "action": "card.criteria-verify",
-      "ref": "c0ejfsdq",
-      "note": "#18"
-    },
-    {
-      "at": "2026-12-12T06:33:49.253Z",
-      "by": "jet-reviewer",
-      "action": "card.criteria-verify",
-      "ref": "c0ejfsdq",
-      "note": "#17"
-    },
-    {
-      "at": "2026-12-12T06:33:46.984Z",
-      "by": "jet-reviewer",
-      "action": "card.criteria-verify",
-      "ref": "c0ejfsdq",
-      "note": "#12"
-    },
-    {
-      "at": "2026-12-12T06:33:44.837Z",
-      "by": "jet-reviewer",
-      "action": "card.criteria-verify",
-      "ref": "c0ejfsdq",
-      "note": "#11"
-    },
-    {
-      "at": "2026-12-12T06:33:42.524Z",
-      "by": "jet-reviewer",
-      "action": "card.criteria-verify",
-      "ref": "c0ejfsdq",
-      "note": "#10"
-    },
-    {
-      "at": "2026-12-12T06:33:40.562Z",
-      "by": "jet-reviewer",
-      "action": "card.criteria-verify",
-      "ref": "c0ejfsdq",
-      "note": "#7"
-    },
-    {
-      "at": "2026-12-12T06:33:38.520Z",
-      "by": "jet-reviewer",
-      "action": "card.criteria-verify",
-      "ref": "c0ejfsdq",
-      "note": "#4"
-    },
-    {
-      "at": "2026-12-12T06:33:35.898Z",
-      "by": "jet-reviewer",
-      "action": "card.criteria-verify",
-      "ref": "c0ejfsdq",
-      "note": "#3"
-    },
-    {
-      "at": "2026-12-12T06:33:33.441Z",
-      "by": "jet-reviewer",
-      "action": "card.criteria-verify",
-      "ref": "c0ejfsdq",
-      "note": "#2"
-    },
-    {
-      "at": "2026-12-12T06:32:17.544Z",
-      "by": "jet-reviewer",
-      "action": "card.update",
-      "ref": "c0mj3ijb",
-      "note": "logEntry"
-    },
-    {
-      "at": "2026-12-12T06:32:15.743Z",
-      "by": "jet-reviewer",
-      "action": "card.update",
-      "ref": "c0zii3oj",
-      "note": "logEntry"
-    },
-    {
-      "at": "2026-12-12T06:32:14.172Z",
-      "by": "jet-reviewer",
-      "action": "card.update",
-      "ref": "c05efrmn",
-      "note": "logEntry"
-    },
-    {
-      "at": "2026-12-12T06:32:12.655Z",
-      "by": "jet-reviewer",
-      "action": "card.update",
-      "ref": "c015yc5v",
-      "note": "logEntry"
-    },
-    {
-      "at": "2026-12-12T06:32:10.609Z",
-      "by": "jet-reviewer",
-      "action": "card.criteria-verify",
-      "ref": "c015yc5v",
-      "note": "#10"
-    },
-    {
-      "at": "2026-12-12T06:32:08.665Z",
-      "by": "jet-reviewer",
-      "action": "card.criteria-verify",
-      "ref": "c015yc5v",
-      "note": "#9"
-    },
-    {
-      "at": "2026-12-12T06:32:05.418Z",
-      "by": "jet-reviewer",
-      "action": "card.criteria-verify",
-      "ref": "c015yc5v",
-      "note": "#7"
-    },
-    {
-      "at": "2026-12-12T06:32:00.682Z",
-      "by": "jet-reviewer",
-      "action": "card.criteria-verify",
-      "ref": "c015yc5v",
-      "note": "#6"
-    },
-    {
-      "at": "2026-12-12T06:31:58.787Z",
-      "by": "jet-reviewer",
-      "action": "card.criteria-verify",
-      "ref": "c015yc5v",
-      "note": "#5"
-    },
-    {
-      "at": "2026-12-12T06:31:41.377Z",
-      "by": "jet-reviewer",
-      "action": "card.criteria-verify",
-      "ref": "c015yc5v",
-      "note": "#3"
-    },
-    {
-      "at": "2026-12-12T06:31:38.432Z",
-      "by": "jet-reviewer",
-      "action": "card.criteria-verify",
-      "ref": "c015yc5v",
-      "note": "#2"
-    },
-    {
-      "at": "2026-12-12T06:31:31.652Z",
-      "by": "jet-reviewer",
-      "action": "card.criteria-verify",
-      "ref": "c0w8kkg9",
-      "note": "#5"
-    },
-    {
-      "at": "2026-12-12T06:31:29.669Z",
-      "by": "jet-reviewer",
-      "action": "card.criteria-verify",
-      "ref": "c0w8kkg9",
-      "note": "#4"
-    },
-    {
-      "at": "2026-12-12T06:31:27.613Z",
-      "by": "jet-reviewer",
-      "action": "card.criteria-verify",
-      "ref": "c0w8kkg9",
-      "note": "#3"
-    },
-    {
-      "at": "2026-12-12T06:31:25.053Z",
-      "by": "jet-reviewer",
-      "action": "card.criteria-verify",
-      "ref": "c0w8kkg9",
-      "note": "#2"
-    },
-    {
-      "at": "2026-12-12T06:31:21.422Z",
-      "by": "jet-reviewer",
-      "action": "card.criteria-verify",
-      "ref": "c0sttk1s",
-      "note": "#12"
-    },
-    {
-      "at": "2026-12-12T06:31:17.236Z",
-      "by": "jet-reviewer",
-      "action": "card.criteria-verify",
-      "ref": "c0sttk1s",
-      "note": "#8"
-    },
-    {
-      "at": "2026-12-12T06:31:13.538Z",
-      "by": "jet-reviewer",
-      "action": "card.criteria-verify",
-      "ref": "c0sttk1s",
-      "note": "#6"
-    },
-    {
-      "at": "2026-12-12T06:31:10.823Z",
-      "by": "jet-reviewer",
-      "action": "card.criteria-verify",
-      "ref": "c0p9v5z5",
-      "note": "#7"
-    },
-    {
-      "at": "2026-12-12T06:31:07.612Z",
-      "by": "main",
-      "action": "card.update",
-      "ref": "c0pdkpef",
-      "note": "phase"
-    },
-    {
-      "at": "2026-12-12T06:31:02.400Z",
-      "by": "jet-reviewer",
-      "action": "card.update",
-      "ref": "c0pdkpef",
-      "note": "logEntry"
-    },
-    {
-      "at": "2026-12-12T06:31:00.710Z",
-      "by": "jet-reviewer",
-      "action": "card.criteria-verify",
-      "ref": "c0pdkpef",
-      "note": "#15"
-    },
-    {
-      "at": "2026-12-12T06:30:59.221Z",
-      "by": "jet-reviewer",
-      "action": "card.criteria-verify",
-      "ref": "c0pdkpef",
-      "note": "#14"
-    },
-    {
-      "at": "2026-12-12T06:30:57.612Z",
-      "by": "jet-reviewer",
-      "action": "card.criteria-verify",
-      "ref": "c0pdkpef",
-      "note": "#12"
-    },
-    {
-      "at": "2026-12-12T06:30:55.939Z",
-      "by": "jet-reviewer",
-      "action": "card.criteria-verify",
-      "ref": "c0pdkpef",
-      "note": "#9"
-    },
-    {
-      "at": "2026-12-12T06:30:54.320Z",
-      "by": "jet-reviewer",
-      "action": "card.criteria-verify",
-      "ref": "c0pdkpef",
-      "note": "#7"
-    },
-    {
-      "at": "2026-12-12T06:30:52.675Z",
-      "by": "jet-reviewer",
-      "action": "card.criteria-verify",
-      "ref": "c0pdkpef",
-      "note": "#5"
-    },
-    {
-      "at": "2026-12-12T06:30:51.146Z",
-      "by": "jet-reviewer",
-      "action": "card.criteria-verify",
-      "ref": "c0pdkpef",
-      "note": "#4"
-    },
-    {
-      "at": "2026-12-12T06:30:49.469Z",
-      "by": "jet-reviewer",
-      "action": "card.criteria-verify",
-      "ref": "c0pdkpef",
-      "note": "#3"
-    },
-    {
-      "at": "2026-12-12T06:30:48.204Z",
-      "by": "jet-reviewer",
-      "action": "card.criteria-verify",
-      "ref": "c0pdkpef",
-      "note": "#2"
-    },
-    {
-      "at": "2026-12-12T06:30:46.456Z",
-      "by": "jet-reviewer",
-      "action": "card.criteria-verify",
-      "ref": "c0pdkpef",
-      "note": "#1"
-    },
-    {
-      "at": "2026-12-12T06:30:44.506Z",
-      "by": "main",
-      "action": "card.criteria-meet",
-      "ref": "c0pdkpef",
-      "note": "#12"
-    },
-    {
-      "at": "2026-12-12T05:25:55.009Z",
-      "by": "main",
-      "action": "card.update",
-      "ref": "c0w8kkg9",
-      "note": "logEntry"
-    },
-    {
-      "at": "2026-12-12T05:25:51.820Z",
-      "by": "main",
-      "action": "card.criteria-edit",
-      "ref": "c05efrmn",
-      "note": "#22: proof: jet test Compiler --profile cases --filter Authority/panic_denial_contract"
-    },
-    {
-      "at": "2026-12-12T05:25:48.851Z",
-      "by": "main",
-      "action": "card.criteria-edit",
-      "ref": "c0sttk1s",
-      "note": "#7: proof: jet test Compiler --profile cases --filter Crypto/crypto_envelope_contract"
-    },
-    {
-      "at": "2026-12-12T05:14:48.450Z",
-      "by": "main",
-      "action": "card.update",
-      "ref": "c0r02x8n",
-      "note": "phase,logEntry"
-    },
-    {
-      "at": "2026-12-12T05:14:42.725Z",
-      "by": "jet-reviewer",
-      "action": "card.criteria-verify",
-      "ref": "c0r02x8n",
-      "note": "#20"
-    },
-    {
-      "at": "2026-12-12T05:14:41.391Z",
-      "by": "jet-reviewer",
-      "action": "card.criteria-verify",
-      "ref": "c0r02x8n",
-      "note": "#19"
-    },
-    {
-      "at": "2026-12-12T05:14:40.249Z",
-      "by": "jet-reviewer",
-      "action": "card.criteria-verify",
-      "ref": "c0r02x8n",
-      "note": "#11"
-    },
-    {
-      "at": "2026-12-12T05:14:37.047Z",
-      "by": "jet-reviewer",
-      "action": "card.criteria-verify",
-      "ref": "c0r02x8n",
-      "note": "#10"
-    },
-    {
-      "at": "2026-12-12T05:14:35.747Z",
-      "by": "jet-reviewer",
-      "action": "card.criteria-verify",
-      "ref": "c0r02x8n",
-      "note": "#9"
-    },
-    {
-      "at": "2026-12-12T05:14:33.587Z",
-      "by": "jet-reviewer",
-      "action": "card.criteria-verify",
-      "ref": "c0r02x8n",
-      "note": "#8"
-    },
-    {
-      "at": "2026-12-12T05:14:30.728Z",
-      "by": "jet-reviewer",
-      "action": "card.criteria-verify",
-      "ref": "c0r02x8n",
-      "note": "#3"
-    },
-    {
-      "at": "2026-12-12T05:14:29.167Z",
-      "by": "jet-reviewer",
-      "action": "card.criteria-verify",
-      "ref": "c0r02x8n",
-      "note": "#2"
-    },
-    {
-      "at": "2026-12-12T05:14:23.330Z",
-      "by": "jet-reviewer",
-      "action": "card.criteria-verify",
-      "ref": "c0r02x8n",
-      "note": "#1"
-    },
-    {
-      "at": "2026-12-12T05:14:21.655Z",
-      "by": "jet-reviewer",
-      "action": "card.criteria-verify",
-      "ref": "c0r02x8n",
-      "note": "#13"
-    },
-    {
-      "at": "2026-12-12T05:14:20.316Z",
-      "by": "main",
-      "action": "card.criteria-meet",
-      "ref": "c0r02x8n",
-      "note": "#13"
-    },
-    {
-      "at": "2026-12-12T05:13:15.267Z",
-      "by": "jet-reviewer",
-      "action": "card.criteria-verify",
-      "ref": "c0q4s6en",
-      "note": "#10"
-    },
-    {
-      "at": "2026-12-12T05:13:13.960Z",
-      "by": "main",
-      "action": "card.criteria-meet",
-      "ref": "c0q4s6en",
-      "note": "#10"
-    },
-    {
-      "at": "2026-12-12T05:13:12.598Z",
-      "by": "main",
-      "action": "card.update",
-      "ref": "c07bi8ml",
-      "note": "phase,logEntry"
-    },
-    {
-      "at": "2026-12-12T05:13:10.059Z",
-      "by": "jet-reviewer",
-      "action": "card.criteria-verify",
-      "ref": "c07bi8ml",
-      "note": "#5"
-    },
-    {
-      "at": "2026-12-12T05:13:08.721Z",
-      "by": "jet-reviewer",
-      "action": "card.criteria-verify",
-      "ref": "c07bi8ml",
-      "note": "#4"
-    },
-    {
-      "at": "2026-12-12T05:13:07.323Z",
-      "by": "jet-reviewer",
-      "action": "card.criteria-verify",
-      "ref": "c07bi8ml",
-      "note": "#3"
-    },
-    {
-      "at": "2026-12-12T05:13:05.467Z",
-      "by": "jet-reviewer",
-      "action": "card.criteria-verify",
-      "ref": "c07bi8ml",
-      "note": "#2"
-    },
-    {
-      "at": "2026-12-12T05:13:03.613Z",
-      "by": "jet-reviewer",
-      "action": "card.criteria-verify",
-      "ref": "c07bi8ml",
-      "note": "#1"
-    },
-    {
-      "at": "2026-12-12T05:13:01.545Z",
-      "by": "jet-reviewer",
-      "action": "card.criteria-verify",
-      "ref": "c07bi8ml",
-      "note": "#7"
-    },
-    {
-      "at": "2026-12-12T05:12:59.747Z",
-      "by": "main",
-      "action": "card.criteria-meet",
-      "ref": "c07bi8ml",
-      "note": "#7"
-    },
-    {
-      "at": "2026-12-12T05:06:24.547Z",
-      "by": "main",
-      "action": "card.over-limit",
-      "ref": "c0mj3ijb",
-      "note": "17 criteria, soft limit 6: Attach I1 safety follow-up to owning card per AGENTS.md"
-    },
-    {
-      "at": "2026-12-12T05:06:24.547Z",
-      "by": "main",
-      "action": "card.criteria-add",
-      "ref": "c0mj3ijb",
-      "note": "#22 If-expression returning View<T> preserves view provenance in"
-    },
-    {
-      "at": "2026-12-12T05:06:22.721Z",
-      "by": "main",
-      "action": "card.over-limit",
-      "ref": "c0mj3ijb",
-      "note": "16 criteria, soft limit 6: Attach I1 safety follow-up to owning card per AGENTS.md"
-    },
-    {
-      "at": "2026-12-12T05:06:22.721Z",
-      "by": "main",
-      "action": "card.criteria-add",
-      "ref": "c0mj3ijb",
-      "note": "#21 Direct-call closure capturing a View keeps the View alive un"
-    },
-    {
-      "at": "2026-12-12T05:06:21.047Z",
-      "by": "main",
-      "action": "card.update",
-      "ref": "c04lnbtj",
-      "note": "phase,logEntry"
-    },
-    {
-      "at": "2026-12-12T05:06:16.187Z",
-      "by": "jet-reviewer",
-      "action": "card.criteria-verify",
-      "ref": "c04lnbtj",
-      "note": "#14"
-    },
-    {
-      "at": "2026-12-12T05:06:14.247Z",
-      "by": "jet-reviewer",
-      "action": "card.criteria-verify",
-      "ref": "c04lnbtj",
-      "note": "#7"
-    },
-    {
-      "at": "2026-12-12T05:06:12.146Z",
-      "by": "jet-reviewer",
-      "action": "card.criteria-verify",
-      "ref": "c04lnbtj",
-      "note": "#6"
-    },
-    {
-      "at": "2026-12-12T05:06:10.278Z",
-      "by": "jet-reviewer",
-      "action": "card.criteria-verify",
-      "ref": "c04lnbtj",
-      "note": "#3"
-    },
-    {
-      "at": "2026-12-12T05:06:08.438Z",
-      "by": "jet-reviewer",
-      "action": "card.criteria-verify",
-      "ref": "c04lnbtj",
-      "note": "#4"
-    },
-    {
-      "at": "2026-12-12T05:06:06.452Z",
-      "by": "main",
-      "action": "card.criteria-meet",
-      "ref": "c04lnbtj",
-      "note": "#4"
-    },
-    {
-      "at": "2026-12-12T05:06:04.561Z",
-      "by": "jet-reviewer",
-      "action": "card.criteria-verify",
-      "ref": "c04lnbtj",
-      "note": "#1"
-    },
-    {
-      "at": "2026-12-12T05:06:02.741Z",
-      "by": "main",
-      "action": "card.criteria-meet",
-      "ref": "c04lnbtj",
-      "note": "#1"
-    },
-    {
-      "at": "2026-12-12T05:05:43.163Z",
-      "by": "jet-reviewer",
-      "action": "card.criteria-verify",
-      "ref": "c00zrgpr",
-      "note": "#8"
-    },
-    {
-      "at": "2026-12-12T05:05:41.257Z",
-      "by": "main",
-      "action": "card.criteria-meet",
-      "ref": "c00zrgpr",
-      "note": "#8"
-    },
-    {
-      "at": "2026-12-12T05:05:38.868Z",
-      "by": "main",
-      "action": "card.criteria-edit",
-      "ref": "c00zrgpr",
-      "note": "#8: proof: jet test Compiler --profile golden --filter Collections/Iterators/ForkReplay"
-    },
-    {
-      "at": "2026-12-12T05:05:36.615Z",
-      "by": "jet-reviewer",
-      "action": "card.criteria-verify",
-      "ref": "c0dbs1yh",
-      "note": "#7"
-    },
-    {
-      "at": "2026-12-12T05:05:34.846Z",
-      "by": "main",
-      "action": "card.criteria-meet",
-      "ref": "c0dbs1yh",
-      "note": "#7"
-    },
-    {
-      "at": "2026-12-12T05:05:33.040Z",
-      "by": "main",
-      "action": "card.criteria-edit",
-      "ref": "c0dbs1yh",
-      "note": "#7: proof: jet test Compiler --profile golden --filter Concurrency/Parallel/ParaMapStream"
-    },
-    {
-      "at": "2026-12-12T05:05:31.716Z",
-      "by": "main",
-      "action": "card.update",
-      "ref": "c0qecom2",
-      "note": "phase,logEntry"
-    },
-    {
-      "at": "2026-12-12T05:05:28.714Z",
-      "by": "jet-reviewer",
-      "action": "card.criteria-verify",
-      "ref": "c0qecom2",
-      "note": "#9"
-    },
-    {
-      "at": "2026-12-12T05:05:27.269Z",
-      "by": "jet-reviewer",
-      "action": "card.criteria-verify",
-      "ref": "c0qecom2",
-      "note": "#8"
-    },
-    {
-      "at": "2026-12-12T05:05:25.355Z",
-      "by": "jet-reviewer",
-      "action": "card.criteria-verify",
-      "ref": "c0qecom2",
-      "note": "#7"
-    },
-    {
-      "at": "2026-12-12T05:05:23.418Z",
-      "by": "jet-reviewer",
-      "action": "card.criteria-verify",
-      "ref": "c0qecom2",
-      "note": "#6"
     }
   ],
   "nextNum": 368,
