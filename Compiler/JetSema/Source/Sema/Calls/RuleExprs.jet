@@ -37,6 +37,7 @@ use {
         ast_over_expr_binary,
         ast_over_expr_bool,
         ast_over_expr_call,
+        ast_over_expr_compare_chain,
         ast_over_expr_field,
         ast_over_expr_float,
         ast_over_expr_ident,
@@ -171,6 +172,30 @@ sema_rule_expr_node: fn(type_delta: ^[InternerDelta], tables: ASTTables, express
         args.push(left.value.copy())
         args.push(right.value.copy())
         return sema_rule_expr_built(^type_delta, program, environment, "Binary", sema_expr_binary_name(binary.op), ty, span, scope.file, ^args)
+    }
+    if kind == .CompareChain {
+        chain: ast_over_expr_compare_chain(tables, own, expression)
+        ^operands: [TComptimeValue]{}
+        loop operand in chain.operands {
+            operands.push(sema_rule_expr_node(^type_delta, tables, operand, type_none(), ^scope, program, environment, check).value)
+        }
+        if operands.len() == 0 {
+            return sema_rule_expr_built(^type_delta, program, environment, "Other", "", TYPE_ID_BOOL, span, scope.file, ^args)
+        }
+        if operands.len() == 1 || chain.ops.len() == 0 {
+            return SemaRuleExprNode{value: operands[0].copy(), ty: TYPE_ID_BOOL}
+        }
+        ^pair_args: [TComptimeValue]{operands[0].copy(), operands[1].copy()}
+        ^acc: sema_rule_expr_value(^type_delta, program, environment, "Binary", sema_expr_binary_name(chain.ops[0]), TYPE_ID_BOOL, span, scope.file, ^pair_args)
+        ^i: 1
+        loop i < chain.ops.len() && i + 1 < operands.len() {
+            ^next_pair: [TComptimeValue]{operands[i].copy(), operands[i + 1].copy()}
+            link: sema_rule_expr_value(^type_delta, program, environment, "Binary", sema_expr_binary_name(chain.ops[i]), TYPE_ID_BOOL, span, scope.file, ^next_pair)
+            ^and_args: [TComptimeValue]{acc.copy(), link}
+            acc = sema_rule_expr_value(^type_delta, program, environment, "Binary", "&&", TYPE_ID_BOOL, span, scope.file, ^and_args)
+            i += 1
+        }
+        return SemaRuleExprNode{value: acc, ty: TYPE_ID_BOOL}
     }
     if kind == .Unary {
         unary: ast_over_expr_unary(tables, own, expression)

@@ -15,6 +15,8 @@ use {
 LSPCleanMeta: struct {
     version: Int,
     text: String,
+    doc: LSPDocument?{None},
+    overlays: [JetDriverSourceDocument]{[JetDriverSourceDocument]{}},
 }
 
 // Last clean check retained when a later edit fails to check cleanly, so
@@ -23,6 +25,8 @@ LSPCleanSnapshot: struct {
     version: Int,
     source_sha256: String,
     checked: LSPChecked,
+    doc: LSPDocument?{None},
+    overlays: [JetDriverSourceDocument]{[JetDriverSourceDocument]{}},
 }
 
 LSPServer: struct {
@@ -71,18 +75,68 @@ LSPServer: struct {
     // workspace that selects another toolchain than this server's has its
     // one diagnostic at the document's start and nothing else.
     check: fn(self, doc: LSPDocument) -> LSPChecked {
+        self.check_with_overlays(doc, self.overlays())
+    }
+
+    check_with_overlays: fn(self, doc: LSPDocument, overlays: [JetDriverSourceDocument]) -> LSPChecked {
         check_path: lsp_doc_check_path(doc)
-        ^checked: self.checker.check(check_path, self.overlays())
-        if checked.toolchain_mismatch { return checked }
-        if doc.host_doc == .Val(host_doc) {
-            checked.diagnostics = lsp_doc_map_diagnostics(host_doc, checked.diagnostics.move())
-            checked.reports = [String]{}
-            return checked
+        lsp_finalize_checked(doc, self.checker.check(check_path, overlays))
+    }
+
+    check_diagnostics: fn(self, doc: LSPDocument) -> LSPChecked {
+        self.check_diagnostics_with_overlays(doc, self.overlays())
+    }
+
+    check_diagnostics_with_overlays: fn(self, doc: LSPDocument, overlays: [JetDriverSourceDocument]) -> LSPChecked {
+        check_path: lsp_doc_check_path(doc)
+        lsp_finalize_checked(doc, self.checker.check_diagnostics(check_path, overlays))
+    }
+
+    // Hydrates a diagnostics-only published entry into a full Doc/SemIndex check
+    // on demand and caches it on `published[uri]` for subsequent requests.
+    hydrate_uri: fn(^self, uri: String) {
+        existing: self.published.get(uri) ?? return
+        if !existing.diagnostics_only { return }
+        doc: self.diagnostic_state.docs.get(uri) ?? return
+        full: self.check(doc)
+        if full.modules.len() > 0 {
+            self.diagnostic_state.checked_modules[uri] = lsp_checked_module_paths(full)
         }
-        loop placed in path_case_disk_findings([String]{doc.path.copy()}) {
-            checked.diagnostics.push(path_case_diagnostic(placed.finding))
+        self.published[uri] = full
+    }
+
+    // Hydrates every open document that is still diagnostics-only.
+    hydrate_all: fn(^self) {
+        ^uris: self.diagnostic_state.docs.keys().to_list()
+        uris.sort()
+        loop uri in uris {
+            self.hydrate_uri(uri)
         }
-        checked
+    }
+
+    // Hydrates a retained clean snapshot whose check was diagnostics-only before
+    // a later edit broke the document, so stale reasoning and callable summaries
+    // project full facts from that clean version.
+    hydrate_clean_snapshot: fn(^self, uri: String) {
+        snap: self.clean_snapshots.get(uri) ?? return
+        if !snap.checked.diagnostics_only { return }
+        clean_doc: snap.doc ?? return
+        full: self.check_with_overlays(clean_doc, snap.overlays)
+        self.clean_snapshots[uri] = LSPCleanSnapshot{
+            version: snap.version,
+            source_sha256: snap.source_sha256.copy(),
+            checked: full,
+            doc: Val(clean_doc.copy()),
+            overlays: snap.overlays.copy(),
+        }
+    }
+
+    hydrate_all_clean_snapshots: fn(^self) {
+        ^uris: self.clean_snapshots.keys().to_list()
+        uris.sort()
+        loop uri in uris {
+            self.hydrate_clean_snapshot(uri)
+        }
     }
 
     // The answer rows of `stage`'s hooks on the document `view` reads: the
@@ -115,6 +169,20 @@ LSPServer: struct {
 
 lsp_server: fn(checker: ^^LSPChecker) -> LSPServer {
     LSPServer{diagnostic_state: lsp_diagnostic_state(), checker: checker, published: [String:LSPChecked]{}, initialized: false, shutdown: false, exited: false, document_changes: false, semantic_results: [String:LSPSemanticResult]{}, semantic_serial: 0}
+}
+
+lsp_finalize_checked: fn(doc: LSPDocument, owned_checked: ^^LSPChecked) -> LSPChecked {
+    ^checked: owned_checked.move()
+    if checked.toolchain_mismatch { return checked }
+    if doc.host_doc == .Val(host_doc) {
+        checked.diagnostics = lsp_doc_map_diagnostics(host_doc, checked.diagnostics.move())
+        checked.reports = [String]{}
+        return checked
+    }
+    loop placed in path_case_disk_findings([String]{doc.path.copy()}) {
+        checked.diagnostics.push(path_case_diagnostic(placed.finding))
+    }
+    checked
 }
 
 // An inline package block is masked first, as the loader does, so its manifest

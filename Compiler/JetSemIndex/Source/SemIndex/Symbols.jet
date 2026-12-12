@@ -915,6 +915,29 @@ semindex_symbol_scoped_path: fn(ledger: NameLedger, indexed_modules: [Int:Bool],
     Val("{name}")
 }
 
+// Span key for O(1) declaration lookup by `(module_index, span)` inside
+// `semindex_build_symbols`, replacing repeated linear scans of
+// `ledger.facts.declarations`.
+SemSymbolDeclSpanKey: struct {
+    module_index: Int,
+    start: Int,
+    end: Int,
+}
+
+// Maps each unique `(module_index, span)` in `ledger.facts.declarations` to
+// its row index, or `-1` when multiple declarations share the same span.
+semindex_symbol_decl_spans: fn(ledger: NameLedger) -> [SemSymbolDeclSpanKey:Int] {
+    ^by_span: [SemSymbolDeclSpanKey:Int]{}
+    loop (index, row) in ledger.facts.declarations {
+        key: SemSymbolDeclSpanKey{module_index: row.module_index, start: row.span.start, end: row.span.end}
+        if {
+            by_span.has_key(key) -> by_span[key] = -1
+            else -> by_span[key] = index
+        }
+    }
+    by_span
+}
+
 // The display name of a declaration in `module_path` when spelling its
 // signature or owner: preserves ledger display projections (such as lifted
 // inline-module types `geo.Point` or generated instance paths), and qualifies
@@ -922,35 +945,42 @@ semindex_symbol_scoped_path: fn(ledger: NameLedger, indexed_modules: [Int:Bool],
 // competing path — never against unimported Core modules that happen to share
 // a leaf name like `parse` or `Meter`.
 semindex_symbol_display: fn(modules: [JetDriverDocModule], module_at: [String:Int], indexed_modules: [Int:Bool], module_path: String, name: String, name_ledger: NameLedger?{None}) -> String {
-    if module_at.get(module_path) == .Val(position) {
-        doc_module: modules[position]
-        ledger: name_ledger.copy() ?? return "{name}"
-        from: doc_module.name_module_index
-        return semindex_symbol_scoped_path(ledger, indexed_modules, from, name) ?? (name_ledger_display_path(ledger, from, name, Val(from)) ?? "{name}")
+    if name_ledger == .Val(ledger) {
+        return semindex_symbol_display_in(modules, module_at, indexed_modules, module_path, name, ledger)
     }
     // copy: `name` stays with the caller (`name` is a read parameter: no move out of it, E0201) and
     // the returned value owns its own.
     name.copy()
 }
 
+semindex_symbol_display_in: fn(modules: [JetDriverDocModule], module_at: [String:Int], indexed_modules: [Int:Bool], module_path: String, name: String, ledger: NameLedger) -> String {
+    if module_at.get(module_path) == .Val(position) {
+        from: modules[position].name_module_index
+        return semindex_symbol_scoped_path(ledger, indexed_modules, from, name) ?? (name_ledger_display_path(ledger, from, name, Val(from)) ?? "{name}")
+    }
+    name.copy()
+}
+
 semindex_symbol_canonical_name: fn(modules: [JetDriverDocModule], module_at: [String:Int], indexed_modules: [Int:Bool], module_path: String, name: String, owner: String?, span: Span, name_ledger: NameLedger?{None}) -> String {
     fallback: if owner == .Val(value) { "{value}.{name}" } else { name.copy() }
+    if name_ledger == .Val(ledger) {
+        decl_by_span: semindex_symbol_decl_spans(ledger)
+        return semindex_symbol_canonical_in(modules, module_at, indexed_modules, decl_by_span, module_path, name, owner, span, ledger)
+    }
+    fallback
+}
+
+semindex_symbol_canonical_in: fn(modules: [JetDriverDocModule], module_at: [String:Int], indexed_modules: [Int:Bool], decl_by_span: [SemSymbolDeclSpanKey:Int], module_path: String, name: String, owner: String?, span: Span, ledger: NameLedger) -> String {
+    fallback: if owner == .Val(value) { "{value}.{name}" } else { name.copy() }
     position: module_at.get(module_path) ?? return fallback
-    doc_module: modules[position]
-    ledger: name_ledger.copy() ?? return fallback
-    module_index: doc_module.name_module_index
+    module_index: modules[position].name_module_index
     key: if owner == .Val(value) { "{value}.{name}" } else { name.copy() }
     ^declaration: name_ledger_declaration(ledger, module_index, key)
     if declaration == .Val(row) && row.span != span { declaration = None }
     if declaration == None {
-        loop row in ledger.facts.declarations {
-            if row.module_index == module_index && row.span == span {
-                if declaration != None {
-                    declaration = None
-                    break
-                }
-                declaration = Val(row.copy())
-            }
+        span_key: SemSymbolDeclSpanKey{module_index: module_index, start: span.start, end: span.end}
+        if decl_by_span.get(span_key) == .Val(row_index) && row_index >= 0 {
+            declaration = Val(ledger.facts.declarations[row_index].copy())
         }
     }
     canonical: if declaration == .Val(row) { Val(ledger.display_paths.get({module_index: module_index, path: row.path.copy()}) ?? row.path.copy()) } else { None }
@@ -970,6 +1000,18 @@ semindex_symbol_canonical_name: fn(modules: [JetDriverDocModule], module_at: [St
     }
     if canonical == .Val(path) { return path.copy() }
     name_ledger_display_path(ledger, module_index, name, Val(module_index)) ?? (name_ledger_canonical_path(ledger, module_index, name) ?? name.copy())
+}
+
+// Canonical name of a non-declaration member (struct field or enum variant)
+// whose parent type `owner_name` may itself carry a ledger display path.
+semindex_symbol_member_canonical_in: fn(modules: [JetDriverDocModule], module_at: [String:Int], indexed_modules: [Int:Bool], module_path: String, name: String, owner_name: String, ledger: NameLedger) -> String {
+    position: module_at.get(module_path) ?? return "{owner_name}.{name}"
+    module_index: modules[position].name_module_index
+    if semindex_symbol_scoped_path(ledger, indexed_modules, module_index, owner_name) == .Val(path) {
+        return "{path}.{name}"
+    }
+    path: name_ledger_display_path(ledger, module_index, owner_name, Val(module_index)) ?? (name_ledger_canonical_path(ledger, module_index, owner_name) ?? owner_name.copy())
+    "{path}.{name}"
 }
 
 // `build_semantic_symbol_index`: the language catalog plus every definition of
@@ -994,6 +1036,7 @@ semindex_build_symbols: fn(index: SemIndex, modules: [JetDriverDocModule], name_
     loop doc_module in modules {
         if doc_module.name_module_index >= 0 { indexed_modules[doc_module.name_module_index] = true }
     }
+    decl_by_span: if name_ledger == .Val(ledger) { semindex_symbol_decl_spans(ledger) } else { [SemSymbolDeclSpanKey:Int]{} }
     markers: semindex_symbol_markers(modules)
     // A module path -> the last module of that path, whose source the docs
     // read; and each module's source bytes, read once.
@@ -1017,9 +1060,36 @@ semindex_build_symbols: fn(index: SemIndex, modules: [JetDriverDocModule], name_
                 .Module | .Function(_) | .Struct(_, _) | .Enum(_, _) | .Trait | .Tag | .Type(_) | .Const | .Local(_, _) | .Param(_) -> {}
             }
         }
-        display_name: semindex_symbol_display(modules, module_at, indexed_modules, def.module_path, def.name, name_ledger)
-        display_owner: if owner == .Val(value) { Val(semindex_symbol_display(modules, module_at, indexed_modules, def.module_path, value, name_ledger)) } else { None }
-        qualified_name: semindex_symbol_canonical_name(modules, module_at, indexed_modules, def.module_path, def.name, owner, def.def_span, name_ledger)
+        is_local_or_param: if def.kind == {
+            .Local(_, _) | .Param(_) -> true
+            .Module | .Function(_) | .Struct(_, _) | .Enum(_, _) | .Trait | .Tag | .Type(_) | .Const | .Field(_, _) | .EnumVariant(_) -> false
+        }
+        is_field_or_variant: if def.kind == {
+            .Field(_, _) | .EnumVariant(_) -> true
+            .Module | .Function(_) | .Struct(_, _) | .Enum(_, _) | .Trait | .Tag | .Type(_) | .Const | .Local(_, _) | .Param(_) -> false
+        }
+        ^display_name: def.name.copy()
+        ^display_owner: String?{None}
+        ^qualified_name: if owner == .Val(value) { "{value}.{def.name}" } else { def.name.copy() }
+        if !is_local_or_param {
+            if {
+                name_ledger == .Val(ledger) -> {
+                    if !is_field_or_variant {
+                        display_name = semindex_symbol_display_in(modules, module_at, indexed_modules, def.module_path, def.name, ledger)
+                    }
+                    if owner == .Val(value) {
+                        display_owner = Val(semindex_symbol_display_in(modules, module_at, indexed_modules, def.module_path, value, ledger))
+                    }
+                    qualified_name = if {
+                        is_field_or_variant && owner == .Val(value) -> semindex_symbol_member_canonical_in(modules, module_at, indexed_modules, def.module_path, def.name, value, ledger)
+                        else -> semindex_symbol_canonical_in(modules, module_at, indexed_modules, decl_by_span, def.module_path, def.name, owner, def.def_span, ledger)
+                    }
+                }
+                owner == .Val(value) -> {
+                    display_owner = Val(value.copy())
+                }
+            }
+        }
         shape: semindex_symbol_shape(display_name, def.kind, display_owner)
         ^signature: shape.signature.copy()
         if module_at.get(def.module_path) == .Val(position) {

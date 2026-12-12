@@ -117,7 +117,6 @@ kit_steps_setup_run: fn(step: KitStep, env: KitEnv, work: String, scratch: Strin
         time.sleep(duration)
         return kit_expect_verdict("PASS", "")
     }
-    if step.action == "resize" { return kit_expect_verdict("REFUSED", "sparse-set-len") }
     raw: if step.action == "symlink" { step.argv[2].copy() } else { step.argv[1].copy() }
     path: kit_steps_work_path(raw, env, work, scratch, built) ?? return kit_expect_verdict("REFUSED", "setup path escapes work directory")
     if step.action == "mkdir" {
@@ -136,6 +135,15 @@ kit_steps_setup_run: fn(step: KitStep, env: KitEnv, work: String, scratch: Strin
     } else if step.action == "chmod" {
         mode: kit_steps_octal(step.argv[2]) ?? return kit_expect_verdict("REFUSED", "invalid chmod mode")
         files.chmod(path, mode) !! return kit_expect_verdict("ERROR", "chmod: {err:Debug}")
+    } else if step.action == "resize" {
+        size: Int.parse(step.argv[2]) !! return kit_expect_verdict("REFUSED", "invalid resize size")
+        if size < 0 {
+            return kit_expect_verdict("REFUSED", "invalid resize size")
+        }
+        if !files.exists(path) {
+            files.write_bytes(path, [U8]{}) !! return kit_expect_verdict("ERROR", "resize create: {err:Debug}")
+        }
+        files.truncate(path, size) !! return kit_expect_verdict("ERROR", "resize: {err:Debug}")
     } else if step.action == "truncate" {
         amount: Int.parse(step.argv[2]) !! return kit_expect_verdict("REFUSED", "invalid truncate size")
         size: if amount < 0 { (files.stat(path) !! return kit_expect_verdict("ERROR", "truncate stat: {err:Debug}")).size + amount } else { amount }

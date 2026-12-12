@@ -1127,10 +1127,10 @@ SQL: struct {
         /// The statement's text, each bound value a `?`.
         ///
         /// ```jet
-        /// id: 7
-        /// query: SQL{SELECT name FROM users WHERE id = {id}}
+        /// name: "ann"
+        /// query: SQL{SELECT id FROM users WHERE name = {name}}
         /// text: "{query}"
-        /// text // => SELECT name FROM users WHERE id = ?
+        /// text // => SELECT id FROM users WHERE name = ?
         /// ```
         display: fn(self) -> String { self.text.copy() }
     }
@@ -1303,9 +1303,9 @@ SQL: struct {
     /// The values bound to the statement's `?`s, in order.
     ///
     /// ```jet
-    /// id: 7
-    /// query: SQL{SELECT title FROM notes WHERE id = {id}}
-    /// bound: query.params() == [DBValue]{DBValue.Int(7)}
+    /// title: "milk"
+    /// query: SQL{SELECT title FROM notes WHERE title = {title}}
+    /// bound: query.params() == [DBValue]{DBValue.Text("milk")}
     /// bound // => true
     /// ```
     params: fn(self) -> [DBValue] { self.values.copy() }
@@ -2672,15 +2672,20 @@ priv WhereSQL: struct {
 // placeholder of its scalar kind so `predicate.sql_where` validates the rule's
 // SQL shape while compiling. Captures in column-only slots (`x == None`,
 // `x.starts_with(.name)`) stay unbound so `sql_where` rejects them by name,
-// and captures whose known static type has no SQL scalar encoding fail here.
+// optional captures may only compare against a top-level field column using
+// `==` or `!=`, and captures whose static type is unknown (when written syntax
+// is available) or has no SQL scalar encoding fail closed here.
 priv where_sql_bind_captures: fn(expr: predicate.PredicateExpr, written: ExprInfo?) -> predicate.PredicateExpr predicate.PredicateSQLError! {
     ^names: [String]{}
     ^types: [Type]{}
-    if written == .Val(tree) {
+    has_written: if written == .Val(tree) {
         where_sql_collect_names(tree, ^names, ^types)
+        true
+    } else {
+        false
     }
     ^nodes: expr.nodes.copy()
-    if where_sql_bind_bool(expr, expr.root, names, types, ^nodes) == .Val(failure) {
+    if where_sql_bind_bool(expr, expr.root, has_written, names, types, ^nodes) == .Val(failure) {
         return Err(failure)
     }
     Ok(predicate.PredicateExpr{nodes: nodes, root: expr.root})
@@ -2698,17 +2703,41 @@ priv where_sql_collect_names: fn(node: ExprInfo, names: ^[String], types: ^[Type
     }
 }
 
-priv where_sql_bind_bool: fn(expr: predicate.PredicateExpr, index: Int, names: [String], types: [Type], nodes: ^[predicate.PredicateNode]) -> predicate.PredicateSQLError? {
+priv where_sql_capture_type: fn(name: String, names: [String], types: [Type]) -> Type? {
+    loop (index, seen) in names {
+        if seen == name { return Val(types[index].copy()) }
+    }
+    None
+}
+
+priv where_sql_type_is_option: fn(ty: Type) -> Bool {
+    if ty.kind == .Option { return true }
+    if ty.kind == .Distinct {
+        loop binding in ty.generic_bindings {
+            if binding.name == "base" { return where_sql_type_is_option(binding.type) }
+        }
+    }
+    false
+}
+
+priv where_sql_capture_is_option: fn(name: String, names: [String], types: [Type]) -> Bool {
+    if where_sql_capture_type(name, names, types) == .Val(ty) {
+        return where_sql_type_is_option(ty)
+    }
+    false
+}
+
+priv where_sql_bind_bool: fn(expr: predicate.PredicateExpr, index: Int, has_written: Bool, names: [String], types: [Type], nodes: ^[predicate.PredicateNode]) -> predicate.PredicateSQLError? {
     if index < 0 || index >= expr.nodes.len() { return None }
     node: expr.nodes[index]
     if node.kind == {
         .And | .Or -> {
-            if where_sql_bind_bool(expr, node.left, names, types, ^nodes) == .Val(failure) { return Val(failure) }
-            where_sql_bind_bool(expr, node.right, names, types, ^nodes)
+            if where_sql_bind_bool(expr, node.left, has_written, names, types, ^nodes) == .Val(failure) { return Val(failure) }
+            where_sql_bind_bool(expr, node.right, has_written, names, types, ^nodes)
         }
-        .Not -> where_sql_bind_bool(expr, node.left, names, types, ^nodes)
+        .Not -> where_sql_bind_bool(expr, node.left, has_written, names, types, ^nodes)
         .Capture -> {
-            kind: where_sql_capture_kind(node.text, true, names, types) !! return Val(err)
+            kind: where_sql_capture_kind(node.text, true, false, has_written, names, types) !! return Val(err)
             ^bound: nodes[index].copy()
             bound.kind = kind
             bound.int = 1
@@ -2719,13 +2748,30 @@ priv where_sql_bind_bool: fn(expr: predicate.PredicateExpr, index: Int, names: [
             left: expr.nodes[node.left]
             right: expr.nodes[node.right]
             if left.kind == .Absent || right.kind == .Absent { return None }
-            if where_sql_bind_operand(expr, node.left, names, types, ^nodes) == .Val(failure) { return Val(failure) }
-            where_sql_bind_operand(expr, node.right, names, types, ^nodes)
+            eq_op: node.text == "==" || node.text == "!="
+            if left.kind == .Capture && where_sql_capture_is_option(left.text, names, types) {
+                if !eq_op {
+                    return Val(predicate.PredicateSQLError{leaf: left.text.copy(), reason: "an optional capture only compares with `==` and `!=`"})
+                }
+                if right.kind != .Path {
+                    return Val(predicate.PredicateSQLError{leaf: left.text.copy(), reason: "an optional capture can only compare against a top-level field column"})
+                }
+            }
+            if right.kind == .Capture && where_sql_capture_is_option(right.text, names, types) {
+                if !eq_op {
+                    return Val(predicate.PredicateSQLError{leaf: right.text.copy(), reason: "an optional capture only compares with `==` and `!=`"})
+                }
+                if left.kind != .Path {
+                    return Val(predicate.PredicateSQLError{leaf: right.text.copy(), reason: "an optional capture can only compare against a top-level field column"})
+                }
+            }
+            if where_sql_bind_operand(expr, node.left, eq_op && right.kind == .Path, has_written, names, types, ^nodes) == .Val(failure) { return Val(failure) }
+            where_sql_bind_operand(expr, node.right, eq_op && left.kind == .Path, has_written, names, types, ^nodes)
         }
         .StartsWith | .EndsWith | .Contains -> {
             needle: expr.nodes[node.right]
             if needle.kind == .Capture {
-                kind: where_sql_capture_kind(needle.text, false, names, types) !! return Val(err)
+                kind: where_sql_capture_kind(needle.text, false, false, has_written, names, types) !! return Val(err)
                 ^bound: nodes[node.right].copy()
                 bound.kind = kind
                 bound.text = ""
@@ -2737,12 +2783,12 @@ priv where_sql_bind_bool: fn(expr: predicate.PredicateExpr, index: Int, names: [
     }
 }
 
-priv where_sql_bind_operand: fn(expr: predicate.PredicateExpr, index: Int, names: [String], types: [Type], nodes: ^[predicate.PredicateNode]) -> predicate.PredicateSQLError? {
+priv where_sql_bind_operand: fn(expr: predicate.PredicateExpr, index: Int, allow_option: Bool, has_written: Bool, names: [String], types: [Type], nodes: ^[predicate.PredicateNode]) -> predicate.PredicateSQLError? {
     if index < 0 || index >= expr.nodes.len() { return None }
     node: expr.nodes[index]
     if node.kind == {
         .Capture -> {
-            kind: where_sql_capture_kind(node.text, false, names, types) !! return Val(err)
+            kind: where_sql_capture_kind(node.text, false, allow_option, has_written, names, types) !! return Val(err)
             ^bound: nodes[index].copy()
             bound.kind = kind
             bound.text = ""
@@ -2752,58 +2798,78 @@ priv where_sql_bind_operand: fn(expr: predicate.PredicateExpr, index: Int, names
             None
         }
         .Add | .Sub | .Mul -> {
-            if where_sql_bind_operand(expr, node.left, names, types, ^nodes) == .Val(failure) { return Val(failure) }
-            where_sql_bind_operand(expr, node.right, names, types, ^nodes)
+            if where_sql_bind_operand(expr, node.left, false, has_written, names, types, ^nodes) == .Val(failure) { return Val(failure) }
+            where_sql_bind_operand(expr, node.right, false, has_written, names, types, ^nodes)
         }
-        .Neg -> where_sql_bind_operand(expr, node.left, names, types, ^nodes)
+        .Neg -> where_sql_bind_operand(expr, node.left, false, has_written, names, types, ^nodes)
         .Path | .Int | .Float | .Text | .Bool | .Absent | .Compare | .And | .Or | .Not | .Len | .StartsWith | .EndsWith | .Contains | .Opaque -> None
     }
 }
 
-priv where_sql_capture_kind: fn(name: String, as_bool: Bool, names: [String], types: [Type]) -> predicate.PredicateKind predicate.PredicateSQLError! {
-    loop (index, seen) in names {
-        if seen != name { skip }
-        ty: types[index]
+priv where_sql_capture_kind: fn(name: String, as_bool: Bool, allow_option: Bool, has_written: Bool, names: [String], types: [Type]) -> predicate.PredicateKind predicate.PredicateSQLError! {
+    if where_sql_capture_type(name, names, types) == .Val(ty) {
         if where_sql_type_non_scalar(ty) {
             return Err(predicate.PredicateSQLError{leaf: name.copy(), reason: "a captured `{ty.name}` value has no SQL scalar form"})
         }
+        if !allow_option && where_sql_type_is_option(ty) {
+            return Err(predicate.PredicateSQLError{leaf: name.copy(), reason: "an optional `{ty.name}` capture can only compare against a top-level field column using `==` or `!=`"})
+        }
         if where_sql_type_kind(ty) == .Val(kind) { return Ok(kind) }
-        break
+        return Err(predicate.PredicateSQLError{leaf: name.copy(), reason: "a captured `{ty.name}` value has no SQL scalar form"})
+    }
+    if has_written {
+        return Err(predicate.PredicateSQLError{leaf: name.copy(), reason: "captured value `{name}` has no known SQL scalar type"})
     }
     Ok(if as_bool { predicate.PredicateKind.Bool } else { predicate.PredicateKind.Text })
 }
 
+// Fail-closed allowlist of types whose `Encode` produces a SQL scalar
+// (`Dyn.Bool`, `Dyn.Int`, `Dyn.Float`, `Dyn.Text`, or `Dyn.Null` for an
+// optional scalar). Every other type — including user structs, enums,
+// collections, tuples, bytes, results, unions, functions, trait objects,
+// quantities, and distinct wrappers over non-scalars — is refused.
 priv where_sql_type_non_scalar: fn(ty: Type) -> Bool {
-    if ty.kind == {
-        .List | .FixedList | .Map | .Tuple -> true
-        .Option -> {
-            loop binding in ty.generic_bindings {
-                if where_sql_type_non_scalar(binding.type) { return true }
-            }
-            false
-        }
-        .Builtin -> ty.name == "Bytes"
-        .Struct -> ty.name == "ZonedDateTime" || ty.identity.ends_with(".ZonedDateTime")
-        .Enum | .Trait | .Distinct | .Number(_, _) | .Result | .Shared | .Function | .Range | .Quantity | .Union | .TraitObject -> false
-    }
+    where_sql_type_kind(ty) == None
+}
+
+priv where_sql_type_scalar_struct: fn(ty: Type) -> Bool {
+    ty.identity == math.Decimal.reflect().identity.identity
+        || ty.identity == time.LocalDate.reflect().identity.identity
+        || ty.identity == time.LocalTime.reflect().identity.identity
+        || ty.identity == time.DateTime.reflect().identity.identity
 }
 
 priv where_sql_type_kind: fn(ty: Type) -> predicate.PredicateKind? {
     if ty.kind == {
         .Number(_, float) -> Val(if float { predicate.PredicateKind.Float } else { predicate.PredicateKind.Int })
-        .Range -> Val(predicate.PredicateKind.Int)
+        .Range -> {
+            loop binding in ty.generic_bindings {
+                if binding.name == "base" { return where_sql_type_kind(binding.type) }
+            }
+            Val(predicate.PredicateKind.Int)
+        }
         .Builtin -> {
             if ty.name == "Bool" { return Val(predicate.PredicateKind.Bool) }
             if ty.name == "String" || ty.name == "Char" { return Val(predicate.PredicateKind.Text) }
             None
         }
         .Option -> {
+            if ty.generic_bindings.len() != 1 { return None }
+            inner: ty.generic_bindings[0].type
+            if inner.kind == .Option { return None }
+            where_sql_type_kind(inner)
+        }
+        .Distinct -> {
             loop binding in ty.generic_bindings {
-                return where_sql_type_kind(binding.type)
+                if binding.name == "base" { return where_sql_type_kind(binding.type) }
             }
             None
         }
-        .Struct | .Enum | .Trait | .Distinct | .List | .Map | .Result | .Shared | .Tuple | .Function | .FixedList | .Quantity | .Union | .TraitObject -> None
+        .Struct -> {
+            if where_sql_type_scalar_struct(ty) { return Val(predicate.PredicateKind.Text) }
+            None
+        }
+        .Enum | .Trait | .List | .FixedList | .Map | .Result | .Shared | .Tuple | .Function | .Quantity | .Union | .TraitObject -> None
     }
 }
 
@@ -6928,6 +6994,204 @@ priv driver_cache_parity_probe: fn() {
     if predicate.sql_where(bad_len, TABLE_ROW_COLUMN) == {
         .Ok(_) -> panic("len() must fail SQL check")
         .Err(failure) -> assert_eq(failure.leaf, ".name.len()")
+    }
+}
+
+priv WhereSQLUserBox: struct {
+    x: Int,
+}
+
+priv WhereSQLPayloadEnum: enum {
+    Empty,
+    Tagged(Int),
+    Named{a: Int},
+}
+
+priv WhereSQLUnitEnum: enum {
+    Alpha,
+    Beta,
+}
+
+priv WhereSQLDistinctInt: distinct Int
+priv WhereSQLDistinctBox: distinct WhereSQLUserBox
+
+priv WhereSQLAllowedSamples: struct {
+    f_bool: Bool,
+    f_int: Int,
+    f_i32: I32,
+    f_u64: U64,
+    f_float: Float,
+    f_f32: F32,
+    f_str: String,
+    f_char: Char,
+    f_opt_int: Int?,
+    f_opt_str: String?,
+    f_dist_int: WhereSQLDistinctInt,
+    f_dec: math.Decimal,
+    f_date: time.LocalDate,
+    f_time: time.LocalTime,
+    f_dt: time.DateTime,
+}
+
+priv WhereSQLRejectedSamples: struct {
+    f_struct: WhereSQLUserBox,
+    f_zoned: time.ZonedDateTime,
+    f_payload_enum: WhereSQLPayloadEnum,
+    f_unit_enum: WhereSQLUnitEnum,
+    f_list: [Int],
+    f_map: [String:Int],
+    f_tuple: {a: Int, b: String},
+    f_bytes: Bytes,
+    f_result: Int DBError!,
+    f_fn: fn(Int) -> Bool,
+    f_opt_struct: WhereSQLUserBox?,
+    f_opt_zoned: time.ZonedDateTime?,
+    f_opt_enum: WhereSQLPayloadEnum?,
+    f_dist_box: WhereSQLDistinctBox,
+}
+
+priv where_sql_test_field_type: fn(fields: [FieldInfo], name: String) -> Type {
+    loop field in fields {
+        if field.name == name { return field.type.copy() }
+    }
+    fields[0].type.copy()
+}
+
+priv where_sql_test_name_info: fn(name: String, ty: Type, span: SourceSpan) -> ExprInfo {
+    ExprInfo{kind: ExprInfoKind.Name, text: name.copy(), type: ty.copy(), span: span.copy(), args: [ExprInfo]{}}
+}
+
+priv where_sql_test_field_info: fn(name: String, ty: Type, span: SourceSpan) -> ExprInfo {
+    ExprInfo{kind: ExprInfoKind.Field, text: name.copy(), type: ty.copy(), span: span.copy(), args: [ExprInfo]{}}
+}
+
+priv where_sql_test_int_info: fn(raw: String, int_ty: Type, span: SourceSpan) -> ExprInfo {
+    ExprInfo{kind: ExprInfoKind.Int, text: raw.copy(), type: int_ty.copy(), span: span.copy(), args: [ExprInfo]{}}
+}
+
+priv where_sql_test_binary_info: fn(op: String, bool_ty: Type, left: ExprInfo, right: ExprInfo, span: SourceSpan) -> ExprInfo {
+    ExprInfo{kind: ExprInfoKind.Binary, text: op.copy(), type: bool_ty.copy(), span: span.copy(), args: [ExprInfo]{left.copy(), right.copy()}}
+}
+
+priv where_sql_fail_closed_check: fn(allowed_fields: [FieldInfo], rejected_fields: [FieldInfo], span: SourceSpan) -> String {
+    // Allowed scalars: primitives, numeric widths, Option<scalar>, scalar Distinct, and Core SQL-scalar structs.
+    loop field in allowed_fields {
+        if where_sql_type_non_scalar(field.type) { return "allowed scalar rejected: {field.name} ({field.type.name})" }
+        if where_sql_type_kind(field.type) == None { return "allowed scalar has no kind: {field.name} ({field.type.name})" }
+    }
+
+    // Rejected non-scalars: user structs, ZonedDateTime, enums (payload and unit), collections, tuples, Bytes, Result, Function, non-scalar Option/Distinct.
+    loop field in rejected_fields {
+        if !where_sql_type_non_scalar(field.type) { return "non-scalar accepted: {field.name} ({field.type.name})" }
+        if where_sql_type_kind(field.type) != None { return "non-scalar mapped to kind: {field.name} ({field.type.name})" }
+    }
+
+    bool_ty: where_sql_test_field_type(allowed_fields, "f_bool")
+    int_ty: where_sql_test_field_type(allowed_fields, "f_int")
+    opt_int_ty: where_sql_test_field_type(allowed_fields, "f_opt_int")
+    local_date_ty: where_sql_test_field_type(allowed_fields, "f_date")
+    user_box_ty: where_sql_test_field_type(rejected_fields, "f_struct")
+    zoned_ty: where_sql_test_field_type(rejected_fields, "f_zoned")
+    payload_enum_ty: where_sql_test_field_type(rejected_fields, "f_payload_enum")
+
+    // User struct capture is rejected at bind time.
+    struct_tree: where_sql_test_binary_info("==", bool_ty, where_sql_test_field_info("box", user_box_ty, span), where_sql_test_name_info("box", user_box_ty, span), span)
+    if where_sql_bind_captures(predicate.lift(".box == box", "", None), Val(struct_tree)) == {
+        .Ok(_) -> return "captured user struct must be rejected"
+        .Err(failure) -> if failure.leaf != "box" { return "user struct wrong leaf: {failure.leaf}" }
+    }
+
+    // Payload enum capture is rejected at bind time.
+    enum_tree: where_sql_test_binary_info("==", bool_ty, where_sql_test_field_info("kind", payload_enum_ty, span), where_sql_test_name_info("choice", payload_enum_ty, span), span)
+    if where_sql_bind_captures(predicate.lift(".kind == choice", "", None), Val(enum_tree)) == {
+        .Ok(_) -> return "captured payload enum must be rejected"
+        .Err(failure) -> if failure.leaf != "choice" { return "payload enum wrong leaf: {failure.leaf}" }
+    }
+
+    // CompareChain (`lo <= .when <= hi`) with non-scalar ZonedDateTime captures is rejected.
+    when_field: where_sql_test_field_info("when", zoned_ty, span)
+    bad_chain_tree: where_sql_test_binary_info(
+        "&&",
+        bool_ty,
+        where_sql_test_binary_info("<=", bool_ty, where_sql_test_name_info("lo", zoned_ty, span), when_field, span),
+        where_sql_test_binary_info("<=", bool_ty, when_field, where_sql_test_name_info("hi", zoned_ty, span), span),
+        span,
+    )
+    if where_sql_bind_captures(predicate.lift("lo <= .when <= hi", "", None), Val(bad_chain_tree)) == {
+        .Ok(_) -> return "CompareChain with ZonedDateTime captures must be rejected"
+        .Err(failure) -> if failure.leaf != "lo" { return "CompareChain ZonedDateTime wrong leaf: {failure.leaf}" }
+    }
+
+    // CompareChain with unknown/unmapped written ExprInfo (e.g. ExprInfoKind.Other with empty args) fails closed.
+    other_tree: ExprInfo{kind: ExprInfoKind.Other, text: "", type: bool_ty.copy(), span: span.copy(), args: [ExprInfo]{}}
+    if where_sql_bind_captures(predicate.lift("lo <= .when <= hi", "", None), Val(other_tree)) == {
+        .Ok(_) -> return "unknown capture type with written ExprInfo must fail closed"
+        .Err(failure) -> if failure.leaf != "lo" { return "unknown capture wrong leaf: {failure.leaf}" }
+    }
+
+    // CompareChain with SQL-scalar LocalDate captures succeeds and compiles to SQL.
+    date_field: where_sql_test_field_info("when", local_date_ty, span)
+    good_chain_tree: where_sql_test_binary_info(
+        "&&",
+        bool_ty,
+        where_sql_test_binary_info("<=", bool_ty, where_sql_test_name_info("lo", local_date_ty, span), date_field, span),
+        where_sql_test_binary_info("<=", bool_ty, date_field, where_sql_test_name_info("hi", local_date_ty, span), span),
+        span,
+    )
+    bound_chain: where_sql_bind_captures(predicate.lift("lo <= .when <= hi", "", None), Val(good_chain_tree)) !! return "LocalDate CompareChain bind failed: {err:Debug}"
+    _: predicate.sql_where(bound_chain, TABLE_ROW_COLUMN) !! return "LocalDate CompareChain sql_where failed: {err:Debug}"
+
+    // Option vs Option (`a == b && .floor < 3`) is rejected at compile time (matching runtime sql_where).
+    floor_lt_3: where_sql_test_binary_info("<", bool_ty, where_sql_test_field_info("floor", int_ty, span), where_sql_test_int_info("3", int_ty, span), span)
+    opt_pair_tree: where_sql_test_binary_info(
+        "&&",
+        bool_ty,
+        where_sql_test_binary_info("==", bool_ty, where_sql_test_name_info("a", opt_int_ty, span), where_sql_test_name_info("b", opt_int_ty, span), span),
+        floor_lt_3,
+        span,
+    )
+    if where_sql_bind_captures(predicate.lift("a == b && .floor < 3", "", None), Val(opt_pair_tree)) == {
+        .Ok(_) -> return "Option vs Option comparison must be rejected at compile time"
+        .Err(failure) -> if failure.leaf != "a" { return "Option vs Option wrong leaf: {failure.leaf}" }
+    }
+
+    // Option vs literal scalar (`a == 1 && .floor < 3`) is also rejected.
+    opt_lit_tree: where_sql_test_binary_info(
+        "&&",
+        bool_ty,
+        where_sql_test_binary_info("==", bool_ty, where_sql_test_name_info("a", opt_int_ty, span), where_sql_test_int_info("1", int_ty, span), span),
+        floor_lt_3,
+        span,
+    )
+    if where_sql_bind_captures(predicate.lift("a == 1 && .floor < 3", "", None), Val(opt_lit_tree)) == {
+        .Ok(_) -> return "Option vs literal comparison must be rejected at compile time"
+        .Err(failure) -> if failure.leaf != "a" { return "Option vs literal wrong leaf: {failure.leaf}" }
+    }
+
+    // Option compared against a top-level field column with `==` or `!=` is accepted.
+    opt_col_tree: where_sql_test_binary_info(
+        "==",
+        bool_ty,
+        where_sql_test_field_info("floor", opt_int_ty, span),
+        where_sql_test_name_info("want", opt_int_ty, span),
+        span,
+    )
+    bound_opt_col: where_sql_bind_captures(predicate.lift(".floor == want", "", None), Val(opt_col_tree)) !! return "field == Option bind failed: {err:Debug}"
+    _: predicate.sql_where(bound_opt_col, TABLE_ROW_COLUMN) !! return "field == Option sql_where failed: {err:Debug}"
+
+    "ok"
+}
+
+#Test("WhereSQL binds fail-closed scalar allowlist, compare chains, and optional captures") {
+    comptime_status: #run where_sql_fail_closed_check(WhereSQLAllowedSamples.reflect().fields, WhereSQLRejectedSamples.reflect().fields, WhereSQLUserBox.reflect().span)
+    assert_eq(comptime_status, "ok")
+
+    rt_none: predicate.sql_where(predicate.lift(".floor == want", "", [predicate.PredicateCapture]{predicate.PredicateCapture.of("want", Int?{None})}), TABLE_ROW_COLUMN) !! panic("runtime None sql_where failed: {err:Debug}")
+    assert_eq(rt_none.condition, "\"jet_row.floor\" IS NULL")
+    rt_val: predicate.sql_where(predicate.lift(".floor == want", "", [predicate.PredicateCapture]{predicate.PredicateCapture.of("want", Int?{Val(2)})}), TABLE_ROW_COLUMN) !! panic("runtime Val sql_where failed: {err:Debug}")
+    assert_eq(rt_val.condition, "\"jet_row.floor\" IS CAST(? AS INTEGER)")
+    if predicate.sql_where(predicate.lift("a == b && .floor < 3", "", [predicate.PredicateCapture]{predicate.PredicateCapture.of("a", Int?{Val(1)}), predicate.PredicateCapture.of("b", Int?{None})}), TABLE_ROW_COLUMN) == .Ok(_) {
+        panic("runtime Option vs None Option must also fail sql_where")
     }
 }
 

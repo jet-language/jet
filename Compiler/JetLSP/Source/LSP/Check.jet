@@ -45,6 +45,14 @@ LSPChecked: struct {
     marker_sources: [LSPDeclaredFile]{[LSPDeclaredFile]{}},
     interner: Interner{interner()},
     toolchain_mismatch: Bool{false},
+    // True when this check ran diagnostics-only (without Doc/SemIndex/symbols);
+    // semantic requests hydrate it on demand via `LSPChecker.check`.
+    diagnostics_only: Bool{false},
+    // True when a diagnostics-only check completed cleanly without internal errors.
+    clean_diagnostics: Bool{false},
+    // Source file paths read by a diagnostics-only check when `modules` is empty,
+    // so sibling edits mark dependent open documents dirty.
+    checked_paths: [String]{[String]{}},
 }
 
 // A Core source file `declared` rows were read from: the module it holds,
@@ -83,13 +91,18 @@ LSPChoice: struct {
 }
 
 // A compile reads sources and may run comptime code and build programs, and
-// comptime code may reach the network and inline assembly. `stage` runs a
+// comptime code may reach the network and inline assembly. `check_diagnostics`
+// runs a fast diagnostics-only check for `didOpen`/`didChange` and pull
+// diagnostics, falling back to full `check` by default. `stage` runs a
 // tool stage's `program` (JetDriver ToolStages.jet) beside `entry` with the
 // open documents overlaid: the answer rows of the call on each of `bodies`,
 // in call order. `sources` gives the saved `.jet` files below a workspace
 // folder, in path order.
 LSPChecker: trait {
     check: fn(self, entry: String, overlays: [JetDriverSourceDocument]) -[FS, Env, Exec, IO, Time, Net, FFI, Rand, State]> LSPChecked,
+    check_diagnostics: fn(self, entry: String, overlays: [JetDriverSourceDocument]) -[FS, Env, Exec, IO, Time, Net, FFI, Rand, State]> LSPChecked {
+        self.check(entry, overlays)
+    }
     stage: fn(self, entry: String, overlays: ^^[JetDriverSourceDocument], stage: String, bodies: [Span], program: ^^String) -[FS, Env, Exec, IO, Time, Net, FFI, Rand, State]> [[JetDriverToolStageItem]],
     sources: fn(self, root: String) -[FS]> [JetDriverSourceDocument],
 }

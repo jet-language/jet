@@ -1,0 +1,55 @@
+// Storing a panicking function into a `#FX(IO, !Panic)` or `#FX(!Panic)`
+// struct field (via literal construction or assignment) must be rejected,
+// while a denial-only `#FX(!Panic)` struct holding a safe function discharges
+// `Panic` cleanly without needing a dummy positive effect.
+#FX(IO, !Panic)
+SafeCapped: struct {
+    f: fn(Int) -> Int,
+}
+
+#FX(!Panic)
+PanicOnlyCapped: struct {
+    f: fn(Int) -> Int,
+}
+
+boom: fn(n: Int) -[]> Int {
+    if {
+        n < 0 -> panic("boom")
+        else -> n
+    }
+}
+
+safe: fn(n: Int) -[!Panic]> Int { n + 1 }
+
+apply_no_panic: fn(f: fn(Int) -> Int, x: Int) -[!Panic]> Int { f(x) }
+
+bad_lit: fn() -> SafeCapped { SafeCapped{f: boom} }
+
+bad_denial_only_lit: fn() -> PanicOnlyCapped { PanicOnlyCapped{f: boom} }
+
+bad_assign: fn() -> PanicOnlyCapped {
+    ^c: PanicOnlyCapped{f: safe}
+    c.f = boom
+    c
+}
+
+make_safe_capped: fn() -> SafeCapped { SafeCapped{f: safe} }
+
+make_panic_only: fn() -> PanicOnlyCapped { PanicOnlyCapped{f: safe} }
+
+run_safe_capped: fn(c: SafeCapped) -[!Panic]> Int { c.f(1) }
+
+run_panic_only: fn(c: PanicOnlyCapped) -[!Panic]> Int { c.f(1) }
+
+via_panic_only: fn() -[!Panic]> Int {
+    s: make_safe_capped()
+    c: make_panic_only()
+    run_safe_capped(s) + apply_no_panic(c.f, 1) + run_panic_only(c) + c.f(2)
+}
+
+run: fn() {
+    _a: bad_lit()
+    _b: bad_denial_only_lit()
+    _c: bad_assign()
+    print("{via_panic_only()}")
+}

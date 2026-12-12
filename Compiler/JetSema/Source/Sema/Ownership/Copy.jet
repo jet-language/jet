@@ -17,6 +17,7 @@ use jet_foundation.[
     InternalTag,
     Span,
     MarkerHook,
+    module_is_core,
     SymbolKind,
     TGenericParam,
     TagMarker,
@@ -218,6 +219,7 @@ SemaCopySccMember: struct {
     linear: Bool,
     never_copy: Bool,
     complete: Bool,
+    core_nominal: Bool,
 }
 
 // NameTable id 0 is the empty key, which no instantiation has, so each column
@@ -443,11 +445,11 @@ sema_copy_copyable_scalar: fn(type_table: Interner, type_delta: [InternerDelta],
     }
 }
 
-// The scalar rule spells `IOOperation` bare, so a program type of that name
-// meets it too, alone or inside a shape the rule reads through.
+// The scalar rule spells `IOOperation` and `Unit` bare, so a program type of
+// either name meets it too, alone or inside a shape the rule reads through.
 sema_copy_scalar_names_core: fn(type_table: Interner, type_delta: [InternerDelta], ty: TypeID) -> Bool {
     if types_view(type_table, type_delta, ty) == {
-        .Named(name) -> name == "IOOperation"
+        .Named(name) -> name == "IOOperation" || name == "Unit"
         .Tuple(fields) -> {
             loop field in fields {
                 if sema_copy_scalar_names_core(type_table, type_delta, field.ty) { return true }
@@ -460,10 +462,21 @@ sema_copy_scalar_names_core: fn(type_table: Interner, type_delta: [InternerDelta
 }
 
 // Such a name is the program's own declaration where the caller (row
-// `caller`) resolves it to a non-Core nominal (sema_type_core_row_owner), so
-// only its own facts make it plain.
+// `caller`) resolves it to a non-Core, non-compiler-owned nominal
+// (sema_type_caller_shadows_core_nominal), so only its own facts make it
+// plain, even when Core's module for that name is not loaded.
 sema_copy_program_names_core_scalar: fn(type_delta: ^[InternerDelta], ty: TypeID, graph: SemaRegistrationGraph, caller: Int) -> Bool {
-    sema_copy_scalar_names_core(graph.interner, type_delta, ty) && sema_type_core_row_owner(^type_delta, graph, "IOOperation", caller) != None
+    if types_view(graph.interner, type_delta, ty) == {
+        .Named(name) -> (name == "IOOperation" || name == "Unit") && sema_type_caller_shadows_core_nominal(^type_delta, graph, name, caller)
+        .Tuple(fields) -> {
+            loop field in fields {
+                if sema_copy_program_names_core_scalar(^type_delta, field.ty, graph, caller) { return true }
+            }
+            false
+        }
+        .Tagged(_, inner) | .Quantity(inner, _) | .InlineRange(inner, _, _) -> sema_copy_program_names_core_scalar(^type_delta, inner, graph, caller)
+        .Int | .Float | .Float32 | .Char | .Bool | .IntN(_, _) | .Measure(_) | .Never | .Apply(_, _) | .String | .List(_) | .Map(_, _, _) | .Shared(_) | .Option(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .TraitObject(_) | .FixedList(_, _) | .Union(_) | .Case(_, _) -> false
+    }
 }
 
 // The representation-only rule (sema_ownership_type_is_copy) read in the
@@ -926,15 +939,16 @@ sema_copy_nominal_facts: fn(type_delta: ^[InternerDelta],
     // when every part is; any other nominal is laid out behind a pointer.
     plain_shape: nominal.kind == SemaRegistrationNominalKind.Struct || nominal.kind == SemaRegistrationNominalKind.Distinct || sema_copy_enum_is_word(nominal)
     distinct: nominal.kind == SemaRegistrationNominalKind.Distinct
+    core_nominal: module_is_core(graph.modules[row.module_index].module_identity) || nominal.compiler_owned
     declared_types: sema_copy_nominal_declared_types(^type_delta, nominal, bindings, graph)
-    result: sema_copy_nominal_combine(^type_delta, actual, declared_types, plain_shape, distinct, resource, linear, never_copy, complete, graph, table, caller, generic_params, ^walk)
+    result: sema_copy_nominal_combine(^type_delta, actual, declared_types, plain_shape, distinct, resource, linear, never_copy, complete, core_nominal, graph, table, caller, generic_params, ^walk)
     ^_: walk.active.pop()
     if walk.table {
         ^_: walk.path_ids.pop()
         ^_: walk.path_keys.pop()
         ^_: walk.path_index.pop()
         self_loop: walk.path_self.pop() ?? false
-        member: SemaCopySccMember{key: finished_key, index: index, actual: actual, declared: declared_types.move(), plain_shape: plain_shape, distinct: distinct, resource: resource, linear: linear, never_copy: never_copy, complete: complete}
+        member: SemaCopySccMember{key: finished_key, index: index, actual: actual, declared: declared_types.move(), plain_shape: plain_shape, distinct: distinct, resource: resource, linear: linear, never_copy: never_copy, complete: complete, core_nominal: core_nominal}
         return sema_copy_scc_finish(^type_delta, member, result, self_loop, outer_tainted, outer_low, graph, table, caller, generic_params, ^walk)
     }
     walk.finished[finished_key] = Val(SemaCopyWalkRow{facts: result, tainted: walk.tainted})
@@ -958,6 +972,7 @@ sema_copy_nominal_combine: fn(type_delta: ^[InternerDelta],
     linear: Bool,
     never_copy: Bool,
     complete_parts: Bool,
+    core_nominal: Bool,
     graph: SemaRegistrationGraph,
     table: SemaCopyFactsTable,
     caller: Int,
@@ -983,7 +998,7 @@ sema_copy_nominal_combine: fn(type_delta: ^[InternerDelta],
     if resource || linear || never_copy { cloneable = false }
     structural_copy: all_copyable && !resource && !linear && !never_copy && !heap && !clock && !holds && complete
     SemaCopyTypeFacts{
-        copyable: structural_copy || (sema_copy_copyable_scalar(graph.interner, type_delta, actual) && !sema_copy_program_names_core_scalar(^type_delta, actual, graph, caller)),
+        copyable: structural_copy || (core_nominal && sema_copy_copyable_scalar(graph.interner, type_delta, actual)),
         cloneable: cloneable,
         heap: heap,
         observable_clock: clock,
@@ -1080,7 +1095,7 @@ sema_copy_scc_finish: fn(type_delta: ^[InternerDelta],
     loop changed {
         changed = false
         loop member_index in 0..<members.len() {
-            facts: sema_copy_nominal_combine(^type_delta, members[member_index].actual, members[member_index].declared, members[member_index].plain_shape, members[member_index].distinct, members[member_index].resource, members[member_index].linear, members[member_index].never_copy, members[member_index].complete, graph, table, caller, generic_params, ^walk)
+            facts: sema_copy_nominal_combine(^type_delta, members[member_index].actual, members[member_index].declared, members[member_index].plain_shape, members[member_index].distinct, members[member_index].resource, members[member_index].linear, members[member_index].never_copy, members[member_index].complete, members[member_index].core_nominal, graph, table, caller, generic_params, ^walk)
             if walk.finished[members[member_index].key] == .Val(previous) {
                 if !sema_copy_facts_same(previous.facts, facts) {
                     walk.finished[members[member_index].key] = Val(SemaCopyWalkRow{facts: facts, tainted: false})

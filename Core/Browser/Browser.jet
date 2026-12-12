@@ -5,6 +5,7 @@ use {
     core.net.ws.[WsConn, WsError]
     ws: core.net.ws
     core.encoding.[Dyn]
+    core.grammar.[Grammar]
     core.time.[Instant]
     tree: __core_encoding_stream
     json: core.encoding.json
@@ -3478,40 +3479,73 @@ priv config_from_snapshot: fn(root: String, env: [{name: [U8], value: [U8]}]) -[
     )
 }
 
+priv LockDoc: Grammar{
+        lock_doc       : first=lock_line rest+=next_lock_line* EOF ;
+        next_lock_line : EOL body=lock_line ;
+        lock_line      : lead=SPACE? body=lock_body? ;
+        lock_body      : header=HEADER # LockHeader
+                       | comment=COMMENT # LockComment
+                       | head=LOCK_HEAD tail=lock_assign? # LockEntry
+                       | '=' val=LOCK_VAL? # LockEmptyKey
+                       ;
+        lock_assign    : '=' val=LOCK_VAL? ;
+        HEADER         : '[' [^\r\n]* ;
+        COMMENT        : '#' [^\r\n]* ;
+        LOCK_HEAD      : [^ \t\r\n\[#=] [^\r\n=]* ;
+        LOCK_VAL       : [^\r\n]+ ;
+        SPACE          : [ \t]+ ;
+        EOL            : '\r'? '\n' ;
+}
+
+priv empty_browser_locked: fn() -> BrowserLocked {
+    BrowserLocked{engine: "", version: "", binary: "", protocol: "", size: 0, output_hash: "", driver: "", driver_size: 0}
+}
+
+priv apply_lock_line: fn(line: LockLine, engine: String, current: ^BrowserLocked, in_browser: ^Bool, found: ^BrowserLocked?) BrowserError! {
+    body: line.body ?? return Ok()
+    if body == {
+        .LockHeader(header) -> {
+            if in_browser && current.engine == engine { found = Val(current) }
+            in_browser = text.trim(header) == "[[browser]]"
+            current = empty_browser_locked()
+        }
+        .LockComment(_) | .LockEmptyKey(_) -> {}
+        .LockEntry(head, tail) -> {
+            if !in_browser { return Ok() }
+            raw_val: if tail == {
+                .Val(assign) -> assign.val.copy() ?? ""
+                .None -> return Ok()
+            }
+            key: text.trim(head)
+            value: strip_quotes(text.trim(raw_val))
+            if key == {
+                "engine" -> current.engine = value
+                "version" -> current.version = value
+                "binary" -> current.binary = value
+                "protocol" -> current.protocol = value
+                "size" -> {
+                    current.size = parse_i64(value) ?? return Err(BrowserError{kind: "invalid lock"})
+                }
+                "output-hash" -> current.output_hash = value
+                "driver" -> current.driver = value
+                "driver-size" -> {
+                    current.driver_size = parse_i64(value) ?? return Err(BrowserError{kind: "invalid lock"})
+                }
+                else -> {}
+            }
+        }
+    }
+    Ok()
+}
+
 priv parse_locked: fn(raw: String, engine: String) -> BrowserLocked BrowserError! {
-    ^current: BrowserLocked{engine: "", version: "", binary: "", protocol: "", size: 0, output_hash: "", driver: "", driver_size: 0}
+    parsed: LockDoc.parse(raw) !! return Err(BrowserError{kind: "invalid lock"})
+    ^current: empty_browser_locked()
     ^in_browser: false
     ^found: BrowserLocked?{None}
-    loop raw_line in parse.split(raw, "\n") {
-        line: text.trim(raw_line)
-        bytes: line.bytes()
-        if bytes.len() == 0 || bytes[0] == (U8{35}) { skip }
-        if bytes[0] == (U8{91}) {
-            if in_browser && current.engine == engine { found = Val(current) }
-            in_browser = line == "[[browser]]"
-            current = BrowserLocked{engine: "", version: "", binary: "", protocol: "", size: 0, output_hash: "", driver: "", driver_size: 0}
-            skip
-        }
-        if !in_browser { skip }
-        pair: parse.split_once(line, "=")
-        if !pair.found { skip }
-        key: text.trim(pair.head)
-        value: strip_quotes(text.trim(pair.tail))
-        if key == {
-            "engine" -> current.engine = value
-            "version" -> current.version = value
-            "binary" -> current.binary = value
-            "protocol" -> current.protocol = value
-            "size" -> {
-                current.size = parse_i64(value) ?? return Err(BrowserError{kind: "invalid lock"})
-            }
-            "output-hash" -> current.output_hash = value
-            "driver" -> current.driver = value
-            "driver-size" -> {
-                current.driver_size = parse_i64(value) ?? return Err(BrowserError{kind: "invalid lock"})
-            }
-            else -> {}
-        }
+    apply_lock_line(parsed.first, engine, ^current, ^in_browser, ^found)!
+    loop next in parsed.rest {
+        apply_lock_line(next.body, engine, ^current, ^in_browser, ^found)!
     }
     if in_browser && current.engine == engine { found = Val(current) }
     entry: found ?? return Err(BrowserError{kind: "missing lock"})

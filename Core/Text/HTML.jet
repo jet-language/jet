@@ -1283,9 +1283,12 @@ priv HTMLParser: struct {
         if b0 == 60 {
             if self.pos + 1 < self.raw.len() {
                 b1: Int{self.raw[self.pos + 1]}
-                if b1 == 33 { return Ok(html_scan_markup_decl(^self)!) }
-                if b1 == 47 { return Ok(html_scan_end_tag(^self)!) }
-                if b1 == 63 { return Ok(html_scan_bogus_comment(^self, self.pos + 1)!) }
+                if b1 == {
+                    33 -> return Ok(html_scan_markup_decl(^self)!)
+                    47 -> return Ok(html_scan_end_tag(^self)!)
+                    63 -> return Ok(html_scan_bogus_comment(^self, self.pos + 1)!)
+                    else -> {}
+                }
                 if html_is_ascii_alpha(b1) { return Ok(html_scan_start_tag(^self)!) }
             }
         }
@@ -1518,27 +1521,33 @@ priv html_scan_comment: fn(p: ^HTMLParser) -> HTMLToken HTMLError! {
     loop p.pos < p.raw.len() {
         b: Int{p.raw[p.pos]}
         if state == 0 {
-            if b == 45 {
-                p.pos += 1
-                state = 1
-                skip
-            }
-            if b == 62 {
-                p.pos += 1
-                break
+            if b == {
+                45 -> {
+                    p.pos += 1
+                    state = 1
+                    skip
+                }
+                62 -> {
+                    p.pos += 1
+                    break
+                }
+                else -> {}
             }
             state = 2
             skip
         }
         if state == 1 {
-            if b == 45 {
-                p.pos += 1
-                state = 4
-                skip
-            }
-            if b == 62 {
-                p.pos += 1
-                break
+            if b == {
+                45 -> {
+                    p.pos += 1
+                    state = 4
+                    skip
+                }
+                62 -> {
+                    p.pos += 1
+                    break
+                }
+                else -> {}
             }
             out.push(U8{45})
             state = 2
@@ -1580,22 +1589,25 @@ priv html_scan_comment: fn(p: ^HTMLParser) -> HTMLToken HTMLError! {
             skip
         }
         if state == 4 {
-            if b == 62 {
-                p.pos += 1
-                break
-            }
-            if b == 33 {
-                p.pos += 1
-                state = 5
-                skip
-            }
-            if b == 45 {
-                p.pos += 1
-                out.push(U8{45})
-                if out.len() > p.limits.max_expansion_bytes - p.expansion_bytes {
-                    return Err(p.limit_err(p.pos, "expanded content exceeds max_expansion_bytes ({p.limits.max_expansion_bytes})"))
+            if b == {
+                62 -> {
+                    p.pos += 1
+                    break
                 }
-                skip
+                33 -> {
+                    p.pos += 1
+                    state = 5
+                    skip
+                }
+                45 -> {
+                    p.pos += 1
+                    out.push(U8{45})
+                    if out.len() > p.limits.max_expansion_bytes - p.expansion_bytes {
+                        return Err(p.limit_err(p.pos, "expanded content exceeds max_expansion_bytes ({p.limits.max_expansion_bytes})"))
+                    }
+                    skip
+                }
+                else -> {}
             }
             out.push(U8{45})
             out.push(U8{45})
@@ -1606,20 +1618,23 @@ priv html_scan_comment: fn(p: ^HTMLParser) -> HTMLToken HTMLError! {
             skip
         }
         // state == 5 (EndBang)
-        if b == 62 {
-            p.pos += 1
-            break
-        }
-        if b == 45 {
-            p.pos += 1
-            out.push(U8{45})
-            out.push(U8{45})
-            out.push(U8{33})
-            state = 3
-            if out.len() > p.limits.max_expansion_bytes - p.expansion_bytes {
-                return Err(p.limit_err(p.pos, "expanded content exceeds max_expansion_bytes ({p.limits.max_expansion_bytes})"))
+        if b == {
+            62 -> {
+                p.pos += 1
+                break
             }
-            skip
+            45 -> {
+                p.pos += 1
+                out.push(U8{45})
+                out.push(U8{45})
+                out.push(U8{33})
+                state = 3
+                if out.len() > p.limits.max_expansion_bytes - p.expansion_bytes {
+                    return Err(p.limit_err(p.pos, "expanded content exceeds max_expansion_bytes ({p.limits.max_expansion_bytes})"))
+                }
+                skip
+            }
+            else -> {}
         }
         out.push(U8{45})
         out.push(U8{45})
@@ -1819,18 +1834,21 @@ priv html_scan_tag_attrs: fn(p: ^HTMLParser, tok: ^HTMLToken, track_attrs: Bool)
         html_skip_ws(^p)
         if p.pos >= p.raw.len() { return Ok(false) }
         b: Int{p.raw[p.pos]}
-        if b == 62 {
-            p.pos += 1
-            return Ok(true)
-        }
-        if b == 47 {
-            p.pos += 1
-            if p.peek_at(p.pos) == 62 {
-                tok.self_closing = true
+        if b == {
+            62 -> {
                 p.pos += 1
                 return Ok(true)
             }
-            skip
+            47 -> {
+                p.pos += 1
+                if p.peek_at(p.pos) == 62 {
+                    tok.self_closing = true
+                    p.pos += 1
+                    return Ok(true)
+                }
+                skip
+            }
+            else -> {}
         }
         // Attribute name (WHATWG before-attribute-name state: a leading `=` starts the attribute name)
         attr_start: p.pos
@@ -3513,157 +3531,160 @@ priv html_mode_in_body: fn(p: ^HTMLParser, tok: HTMLToken) HTMLError! {
 
 priv html_mode_in_body_start: fn(p: ^HTMLParser, tok: HTMLToken) HTMLError! {
     name: tok.name
-    if name == "html" {
-        if html_has_open_element(p, "template") { return }
-        if p.open_elements.len() > 0 { html_merge_attrs(^p, p.open_elements[0], tok.attrs)!; return }
-        return
-    }
-    if name == "base" || name == "basefont" || name == "bgsound" || name == "link" || name == "meta" || name == "noframes" || name == "script" || name == "style" || name == "template" || name == "title" { html_mode_in_head(^p, tok)!; return }
-    if name == "body" {
-        if p.open_elements.len() < 2 || p.nodes[p.open_elements[1]].name != "body" || html_has_open_element(p, "template") {
+    if name == {
+        "html" -> {
+            if html_has_open_element(p, "template") { return }
+            if p.open_elements.len() > 0 { html_merge_attrs(^p, p.open_elements[0], tok.attrs)!; return }
             return
         }
-        p.frameset_ok = false
-        html_merge_attrs(^p, p.open_elements[1], tok.attrs)!
-        return
-    }
-    if name == "frameset" {
-        if p.open_elements.len() < 2 || p.nodes[p.open_elements[1]].name != "body" || !p.frameset_ok {
+        "base" | "basefont" | "bgsound" | "link" | "meta" | "noframes" | "script" | "style" | "template" | "title" -> { html_mode_in_head(^p, tok)!; return }
+        "body" -> {
+            if p.open_elements.len() < 2 || p.nodes[p.open_elements[1]].name != "body" || html_has_open_element(p, "template") {
+                return
+            }
+            p.frameset_ok = false
+            html_merge_attrs(^p, p.open_elements[1], tok.attrs)!
             return
         }
-        body_id: p.open_elements[1]
-        html_detach_node(^p, body_id)
-        loop p.open_elements.len() > 1 { _: p.open_elements.pop() }
-        _: html_insert_html_element(^p, "frameset", tok.attrs)!
-        p.mode = .InFrameset
-        return
-    }
-    if name == "address" || name == "article" || name == "aside" || name == "blockquote" || name == "center" || name == "details" || name == "dialog" || name == "dir" || name == "div" || name == "dl" || name == "fieldset" || name == "figcaption" || name == "figure" || name == "footer" || name == "header" || name == "hgroup" || name == "main" || name == "menu" || name == "nav" || name == "ol" || name == "p" || name == "search" || name == "section" || name == "summary" || name == "ul" {
-        if html_in_scope_kind(p, "p", 2) { html_close_p_element(^p) }
-        _: html_insert_html_element(^p, name, tok.attrs)!
-        return
-    }
-    if name == "h1" || name == "h2" || name == "h3" || name == "h4" || name == "h5" || name == "h6" {
-        if html_in_scope_kind(p, "p", 2) { html_close_p_element(^p) }
-        cur: p.nodes[p.current_node()]
-        if cur.namespace == HTML_NS_HTML && (cur.name == "h1" || cur.name == "h2" || cur.name == "h3" || cur.name == "h4" || cur.name == "h5" || cur.name == "h6") {
-            _: p.open_elements.pop()
+        "frameset" -> {
+            if p.open_elements.len() < 2 || p.nodes[p.open_elements[1]].name != "body" || !p.frameset_ok {
+                return
+            }
+            body_id: p.open_elements[1]
+            html_detach_node(^p, body_id)
+            loop p.open_elements.len() > 1 { _: p.open_elements.pop() }
+            _: html_insert_html_element(^p, "frameset", tok.attrs)!
+            p.mode = .InFrameset
+            return
         }
-        _: html_insert_html_element(^p, name, tok.attrs)!
-        return
-    }
-    if name == "pre" || name == "listing" {
-        if html_in_scope_kind(p, "p", 2) { html_close_p_element(^p) }
-        _: html_insert_html_element(^p, name, tok.attrs)!
-        p.ignore_next_lf = true
-        p.frameset_ok = false
-        return
-    }
-    if name == "form" {
-        has_tmpl: html_has_open_element(p, "template")
-        if p.form_id >= 0 && !has_tmpl { return }
-        if html_in_scope_kind(p, "p", 2) { html_close_p_element(^p) }
-        fid: html_insert_html_element(^p, "form", tok.attrs)!
-        if !has_tmpl { p.form_id = fid }
-        return
-    }
-    if name == "li" {
-        p.frameset_ok = false
-        ^i: p.open_elements.len() - 1
-        loop i >= 0 {
-            node: p.nodes[p.open_elements[i]]
-            if node.namespace == HTML_NS_HTML && node.name == "li" {
-                html_gen_implied_end_tags(^p, "li")
-                html_pop_until_html(^p, "li")
-                break
-            }
-            if html_is_special(node.namespace, node.name) && !(node.namespace == HTML_NS_HTML && (node.name == "address" || node.name == "div" || node.name == "p")) {
-                break
-            }
-            i -= 1
+        "address" | "article" | "aside" | "blockquote" | "center" | "details" | "dialog" | "dir" | "div" | "dl" | "fieldset" | "figcaption" | "figure" | "footer" | "header" | "hgroup" | "main" | "menu" | "nav" | "ol" | "p" | "search" | "section" | "summary" | "ul" -> {
+            if html_in_scope_kind(p, "p", 2) { html_close_p_element(^p) }
+            _: html_insert_html_element(^p, name, tok.attrs)!
+            return
         }
-        if html_in_scope_kind(p, "p", 2) { html_close_p_element(^p) }
-        _: html_insert_html_element(^p, "li", tok.attrs)!
-        return
-    }
-    if name == "dd" || name == "dt" {
-        p.frameset_ok = false
-        ^i: p.open_elements.len() - 1
-        loop i >= 0 {
-            node: p.nodes[p.open_elements[i]]
-            if node.namespace == HTML_NS_HTML && (node.name == "dd" || node.name == "dt") {
-                target: node.name.copy()
-                html_gen_implied_end_tags(^p, target)
-                html_pop_until_html(^p, target)
-                break
+        "h1" | "h2" | "h3" | "h4" | "h5" | "h6" -> {
+            if html_in_scope_kind(p, "p", 2) { html_close_p_element(^p) }
+            cur: p.nodes[p.current_node()]
+            if cur.namespace == HTML_NS_HTML && (cur.name == "h1" || cur.name == "h2" || cur.name == "h3" || cur.name == "h4" || cur.name == "h5" || cur.name == "h6") {
+                _: p.open_elements.pop()
             }
-            if html_is_special(node.namespace, node.name) && !(node.namespace == HTML_NS_HTML && (node.name == "address" || node.name == "div" || node.name == "p")) {
-                break
-            }
-            i -= 1
+            _: html_insert_html_element(^p, name, tok.attrs)!
+            return
         }
-        if html_in_scope_kind(p, "p", 2) { html_close_p_element(^p) }
-        _: html_insert_html_element(^p, name, tok.attrs)!
-        return
-    }
-    if name == "plaintext" {
-        if html_in_scope_kind(p, "p", 2) { html_close_p_element(^p) }
-        _: html_insert_html_element(^p, "plaintext", tok.attrs)!
-        p.tok_mode = .Plaintext
-        return
-    }
-    if name == "button" {
-        if html_in_scope_kind(p, "button", 0) {
-            html_gen_implied_end_tags(^p, "")
-            html_pop_until_html(^p, "button")
+        "pre" | "listing" -> {
+            if html_in_scope_kind(p, "p", 2) { html_close_p_element(^p) }
+            _: html_insert_html_element(^p, name, tok.attrs)!
+            p.ignore_next_lf = true
+            p.frameset_ok = false
+            return
         }
-        html_reconstruct_active_fmt(^p)!
-        _: html_insert_html_element(^p, "button", tok.attrs)!
-        p.frameset_ok = false
-        return
-    }
-    if name == "a" {
-        // Check if active formatting list already contains `a` after last marker
-        ^prev_a_idx: -1
-        ^ai: p.active_fmt.len() - 1
-        loop ai >= 0 {
-            if p.active_fmt[ai].is_marker { break }
-            if p.active_fmt[ai].tag_name == "a" {
-                prev_a_idx = ai
-                break
-            }
-            ai -= 1
+        "form" -> {
+            has_tmpl: html_has_open_element(p, "template")
+            if p.form_id >= 0 && !has_tmpl { return }
+            if html_in_scope_kind(p, "p", 2) { html_close_p_element(^p) }
+            fid: html_insert_html_element(^p, "form", tok.attrs)!
+            if !has_tmpl { p.form_id = fid }
+            return
         }
-        if prev_a_idx >= 0 {
-            prev_a_id: p.active_fmt[prev_a_idx].node_id
-            html_adoption_agency(^p, "a")!
-            cur_fi: html_fmt_index_of(p, prev_a_id)
-            if cur_fi >= 0 {
-                ^af: p.active_fmt.copy()
-                html_fmt_remove_at(^af, cur_fi)
-                p.active_fmt = af
+        "li" -> {
+            p.frameset_ok = false
+            ^i: p.open_elements.len() - 1
+            loop i >= 0 {
+                node: p.nodes[p.open_elements[i]]
+                if node.namespace == HTML_NS_HTML && node.name == "li" {
+                    html_gen_implied_end_tags(^p, "li")
+                    html_pop_until_html(^p, "li")
+                    break
+                }
+                if html_is_special(node.namespace, node.name) && !(node.namespace == HTML_NS_HTML && (node.name == "address" || node.name == "div" || node.name == "p")) {
+                    break
+                }
+                i -= 1
             }
-            cur_si: html_stack_index_of(p, prev_a_id)
-            if cur_si >= 0 {
-                ^oe: p.open_elements.copy()
-                html_int_list_remove(^oe, cur_si)
-                p.open_elements = oe
-            }
+            if html_in_scope_kind(p, "p", 2) { html_close_p_element(^p) }
+            _: html_insert_html_element(^p, "li", tok.attrs)!
+            return
         }
-        html_reconstruct_active_fmt(^p)!
-        aid: html_insert_html_element(^p, "a", tok.attrs)!
-        html_push_active_fmt(^p, aid, "a", tok.attrs)
-        return
-    }
-    if name == "nobr" {
-        html_reconstruct_active_fmt(^p)!
-        if html_in_scope_kind(p, "nobr", 0) {
-            html_adoption_agency(^p, "nobr")!
+        "dd" | "dt" -> {
+            p.frameset_ok = false
+            ^i: p.open_elements.len() - 1
+            loop i >= 0 {
+                node: p.nodes[p.open_elements[i]]
+                if node.namespace == HTML_NS_HTML && (node.name == "dd" || node.name == "dt") {
+                    target: node.name.copy()
+                    html_gen_implied_end_tags(^p, target)
+                    html_pop_until_html(^p, target)
+                    break
+                }
+                if html_is_special(node.namespace, node.name) && !(node.namespace == HTML_NS_HTML && (node.name == "address" || node.name == "div" || node.name == "p")) {
+                    break
+                }
+                i -= 1
+            }
+            if html_in_scope_kind(p, "p", 2) { html_close_p_element(^p) }
+            _: html_insert_html_element(^p, name, tok.attrs)!
+            return
+        }
+        "plaintext" -> {
+            if html_in_scope_kind(p, "p", 2) { html_close_p_element(^p) }
+            _: html_insert_html_element(^p, "plaintext", tok.attrs)!
+            p.tok_mode = .Plaintext
+            return
+        }
+        "button" -> {
+            if html_in_scope_kind(p, "button", 0) {
+                html_gen_implied_end_tags(^p, "")
+                html_pop_until_html(^p, "button")
+            }
             html_reconstruct_active_fmt(^p)!
+            _: html_insert_html_element(^p, "button", tok.attrs)!
+            p.frameset_ok = false
+            return
         }
-        nid: html_insert_html_element(^p, "nobr", tok.attrs)!
-        html_push_active_fmt(^p, nid, "nobr", tok.attrs)
-        return
+        "a" -> {
+            // Check if active formatting list already contains `a` after last marker
+            ^prev_a_idx: -1
+            ^ai: p.active_fmt.len() - 1
+            loop ai >= 0 {
+                if p.active_fmt[ai].is_marker { break }
+                if p.active_fmt[ai].tag_name == "a" {
+                    prev_a_idx = ai
+                    break
+                }
+                ai -= 1
+            }
+            if prev_a_idx >= 0 {
+                prev_a_id: p.active_fmt[prev_a_idx].node_id
+                html_adoption_agency(^p, "a")!
+                cur_fi: html_fmt_index_of(p, prev_a_id)
+                if cur_fi >= 0 {
+                    ^af: p.active_fmt.copy()
+                    html_fmt_remove_at(^af, cur_fi)
+                    p.active_fmt = af
+                }
+                cur_si: html_stack_index_of(p, prev_a_id)
+                if cur_si >= 0 {
+                    ^oe: p.open_elements.copy()
+                    html_int_list_remove(^oe, cur_si)
+                    p.open_elements = oe
+                }
+            }
+            html_reconstruct_active_fmt(^p)!
+            aid: html_insert_html_element(^p, "a", tok.attrs)!
+            html_push_active_fmt(^p, aid, "a", tok.attrs)
+            return
+        }
+        "nobr" -> {
+            html_reconstruct_active_fmt(^p)!
+            if html_in_scope_kind(p, "nobr", 0) {
+                html_adoption_agency(^p, "nobr")!
+                html_reconstruct_active_fmt(^p)!
+            }
+            nid: html_insert_html_element(^p, "nobr", tok.attrs)!
+            html_push_active_fmt(^p, nid, "nobr", tok.attrs)
+            return
+        }
+        else -> {}
     }
     if html_is_formatting(name) {
         html_reconstruct_active_fmt(^p)!
@@ -3671,127 +3692,130 @@ priv html_mode_in_body_start: fn(p: ^HTMLParser, tok: HTMLToken) HTMLError! {
         html_push_active_fmt(^p, fid, name, tok.attrs)
         return
     }
-    if name == "applet" || name == "marquee" || name == "object" {
-        html_reconstruct_active_fmt(^p)!
-        _: html_insert_html_element(^p, name, tok.attrs)!
-        html_push_active_marker(^p)
-        p.frameset_ok = false
-        return
-    }
-    if name == "table" {
-        if p.nodes[p.doc_id].quirks != "quirks" && html_in_scope_kind(p, "p", 2) {
-            html_close_p_element(^p)
+    if name == {
+        "applet" | "marquee" | "object" -> {
+            html_reconstruct_active_fmt(^p)!
+            _: html_insert_html_element(^p, name, tok.attrs)!
+            html_push_active_marker(^p)
+            p.frameset_ok = false
+            return
         }
-        _: html_insert_html_element(^p, "table", tok.attrs)!
-        p.frameset_ok = false
-        p.mode = .InTable
-        return
-    }
-    if name == "image" {
-        html_reconstruct_active_fmt(^p)!
-        _: html_insert_html_element(^p, "img", tok.attrs)!
-        _: p.open_elements.pop()
-        p.frameset_ok = false
-        return
-    }
-    if name == "area" || name == "br" || name == "embed" || name == "img" || name == "keygen" || name == "wbr" {
-        html_reconstruct_active_fmt(^p)!
-        _: html_insert_html_element(^p, name, tok.attrs)!
-        _: p.open_elements.pop()
-        p.frameset_ok = false
-        return
-    }
-    if name == "input" {
-        html_reconstruct_active_fmt(^p)!
-        _: html_insert_html_element(^p, "input", tok.attrs)!
-        _: p.open_elements.pop()
-        ^is_hidden: false
-        loop a in tok.attrs {
-            if a.name == "type" && html_ascii_lower(a.value) == "hidden" { is_hidden = true }
+        "table" -> {
+            if p.nodes[p.doc_id].quirks != "quirks" && html_in_scope_kind(p, "p", 2) {
+                html_close_p_element(^p)
+            }
+            _: html_insert_html_element(^p, "table", tok.attrs)!
+            p.frameset_ok = false
+            p.mode = .InTable
+            return
         }
-        if !is_hidden { p.frameset_ok = false }
-        return
-    }
-    if name == "param" || name == "source" || name == "track" {
-        _: html_insert_html_element(^p, name, tok.attrs)!
-        _: p.open_elements.pop()
-        return
-    }
-    if name == "hr" {
-        if html_in_scope_kind(p, "p", 2) { html_close_p_element(^p) }
-        _: html_insert_html_element(^p, "hr", tok.attrs)!
-        _: p.open_elements.pop()
-        p.frameset_ok = false
-        return
-    }
-    if name == "textarea" {
-        _: html_insert_html_element(^p, "textarea", tok.attrs)!
-        p.ignore_next_lf = true
-        p.last_start_tag = "textarea"
-        p.tok_mode = .RCDATA
-        p.orig_mode = p.mode
-        p.frameset_ok = false
-        p.mode = .Text
-        return
-    }
-    if name == "xmp" {
-        if html_in_scope_kind(p, "p", 2) { html_close_p_element(^p) }
-        html_reconstruct_active_fmt(^p)!
-        p.frameset_ok = false
-        html_enter_raw_text(^p, tok, .RAWTEXT)!
-        return
-    }
-    if name == "iframe" {
-        p.frameset_ok = false
-        html_enter_raw_text(^p, tok, .RAWTEXT)!
-        return
-    }
-    if name == "noembed" { html_enter_raw_text(^p, tok, .RAWTEXT)!; return }
-    if name == "select" {
-        html_reconstruct_active_fmt(^p)!
-        _: html_insert_html_element(^p, "select", tok.attrs)!
-        p.frameset_ok = false
-        if p.mode == .InTable || p.mode == .InCaption || p.mode == .InTableBody || p.mode == .InRow || p.mode == .InCell {
-            p.mode = .InSelectInTable
-        } else {
-            p.mode = .InSelect
-        }
-        return
-    }
-    if name == "optgroup" || name == "option" {
-        if p.nodes[p.current_node()].namespace == HTML_NS_HTML && p.nodes[p.current_node()].name == "option" {
+        "image" -> {
+            html_reconstruct_active_fmt(^p)!
+            _: html_insert_html_element(^p, "img", tok.attrs)!
             _: p.open_elements.pop()
+            p.frameset_ok = false
+            return
         }
-        html_reconstruct_active_fmt(^p)!
-        _: html_insert_html_element(^p, name, tok.attrs)!
-        return
-    }
-    if name == "rb" || name == "rtc" {
-        if html_in_scope_kind(p, "ruby", 0) { html_gen_implied_end_tags(^p, "") }
-        _: html_insert_html_element(^p, name, tok.attrs)!
-        return
-    }
-    if name == "rp" || name == "rt" {
-        if html_in_scope_kind(p, "ruby", 0) { html_gen_implied_end_tags(^p, "rtc") }
-        _: html_insert_html_element(^p, name, tok.attrs)!
-        return
-    }
-    if name == "math" {
-        html_reconstruct_active_fmt(^p)!
-        adj: html_adjust_foreign_attrs(tok.attrs, false, true)
-        _: html_insert_element(^p, "math", HTML_NS_MATHML, adj)!
-        if tok.self_closing { _: p.open_elements.pop() }
-        return
-    }
-    if name == "svg" {
-        html_reconstruct_active_fmt(^p)!
-        adj: html_adjust_foreign_attrs(tok.attrs, true, false)
-        _: html_insert_element(^p, "svg", HTML_NS_SVG, adj)!
-        if tok.self_closing { _: p.open_elements.pop() }
-        return
-    }
-    if name == "caption" || name == "col" || name == "colgroup" || name == "frame" || name == "head" || name == "tbody" || name == "td" || name == "tfoot" || name == "th" || name == "thead" || name == "tr" {
-        return
+        "area" | "br" | "embed" | "img" | "keygen" | "wbr" -> {
+            html_reconstruct_active_fmt(^p)!
+            _: html_insert_html_element(^p, name, tok.attrs)!
+            _: p.open_elements.pop()
+            p.frameset_ok = false
+            return
+        }
+        "input" -> {
+            html_reconstruct_active_fmt(^p)!
+            _: html_insert_html_element(^p, "input", tok.attrs)!
+            _: p.open_elements.pop()
+            ^is_hidden: false
+            loop a in tok.attrs {
+                if a.name == "type" && html_ascii_lower(a.value) == "hidden" { is_hidden = true }
+            }
+            if !is_hidden { p.frameset_ok = false }
+            return
+        }
+        "param" | "source" | "track" -> {
+            _: html_insert_html_element(^p, name, tok.attrs)!
+            _: p.open_elements.pop()
+            return
+        }
+        "hr" -> {
+            if html_in_scope_kind(p, "p", 2) { html_close_p_element(^p) }
+            _: html_insert_html_element(^p, "hr", tok.attrs)!
+            _: p.open_elements.pop()
+            p.frameset_ok = false
+            return
+        }
+        "textarea" -> {
+            _: html_insert_html_element(^p, "textarea", tok.attrs)!
+            p.ignore_next_lf = true
+            p.last_start_tag = "textarea"
+            p.tok_mode = .RCDATA
+            p.orig_mode = p.mode
+            p.frameset_ok = false
+            p.mode = .Text
+            return
+        }
+        "xmp" -> {
+            if html_in_scope_kind(p, "p", 2) { html_close_p_element(^p) }
+            html_reconstruct_active_fmt(^p)!
+            p.frameset_ok = false
+            html_enter_raw_text(^p, tok, .RAWTEXT)!
+            return
+        }
+        "iframe" -> {
+            p.frameset_ok = false
+            html_enter_raw_text(^p, tok, .RAWTEXT)!
+            return
+        }
+        "noembed" -> { html_enter_raw_text(^p, tok, .RAWTEXT)!; return }
+        "select" -> {
+            html_reconstruct_active_fmt(^p)!
+            _: html_insert_html_element(^p, "select", tok.attrs)!
+            p.frameset_ok = false
+            if p.mode == .InTable || p.mode == .InCaption || p.mode == .InTableBody || p.mode == .InRow || p.mode == .InCell {
+                p.mode = .InSelectInTable
+            } else {
+                p.mode = .InSelect
+            }
+            return
+        }
+        "optgroup" | "option" -> {
+            if p.nodes[p.current_node()].namespace == HTML_NS_HTML && p.nodes[p.current_node()].name == "option" {
+                _: p.open_elements.pop()
+            }
+            html_reconstruct_active_fmt(^p)!
+            _: html_insert_html_element(^p, name, tok.attrs)!
+            return
+        }
+        "rb" | "rtc" -> {
+            if html_in_scope_kind(p, "ruby", 0) { html_gen_implied_end_tags(^p, "") }
+            _: html_insert_html_element(^p, name, tok.attrs)!
+            return
+        }
+        "rp" | "rt" -> {
+            if html_in_scope_kind(p, "ruby", 0) { html_gen_implied_end_tags(^p, "rtc") }
+            _: html_insert_html_element(^p, name, tok.attrs)!
+            return
+        }
+        "math" -> {
+            html_reconstruct_active_fmt(^p)!
+            adj: html_adjust_foreign_attrs(tok.attrs, false, true)
+            _: html_insert_element(^p, "math", HTML_NS_MATHML, adj)!
+            if tok.self_closing { _: p.open_elements.pop() }
+            return
+        }
+        "svg" -> {
+            html_reconstruct_active_fmt(^p)!
+            adj: html_adjust_foreign_attrs(tok.attrs, true, false)
+            _: html_insert_element(^p, "svg", HTML_NS_SVG, adj)!
+            if tok.self_closing { _: p.open_elements.pop() }
+            return
+        }
+        "caption" | "col" | "colgroup" | "frame" | "head" | "tbody" | "td" | "tfoot" | "th" | "thead" | "tr" -> {
+            return
+        }
+        else -> {}
     }
     html_reconstruct_active_fmt(^p)!
     _: html_insert_html_element(^p, name, tok.attrs)!
@@ -3799,88 +3823,94 @@ priv html_mode_in_body_start: fn(p: ^HTMLParser, tok: HTMLToken) HTMLError! {
 
 priv html_mode_in_body_end: fn(p: ^HTMLParser, tok: HTMLToken) HTMLError! {
     name: tok.name
-    if name == "template" { html_mode_in_head(^p, tok)!; return }
-    if name == "body" {
-        if !html_in_scope_kind(p, "body", 0) { return }
-        p.mode = .AfterBody
-        return
-    }
-    if name == "html" {
-        if !html_in_scope_kind(p, "body", 0) { return }
-        p.mode = .AfterBody
-        html_dispatch_html(^p, tok)!
-        return
-    }
-    if name == "address" || name == "article" || name == "aside" || name == "blockquote" || name == "button" || name == "center" || name == "details" || name == "dialog" || name == "dir" || name == "div" || name == "dl" || name == "fieldset" || name == "figcaption" || name == "figure" || name == "footer" || name == "header" || name == "hgroup" || name == "listing" || name == "main" || name == "menu" || name == "nav" || name == "ol" || name == "pre" || name == "search" || name == "section" || name == "summary" || name == "ul" {
-        if !html_in_scope_kind(p, name, 0) { return }
-        html_gen_implied_end_tags(^p, "")
-        html_pop_until_html(^p, name)
-        return
-    }
-    if name == "form" {
-        if !html_has_open_element(p, "template") {
-            fid: p.form_id
-            p.form_id = -1
-            if fid < 0 || !html_in_scope_kind(p, "form", 0) { return }
+    if name == {
+        "template" -> { html_mode_in_head(^p, tok)!; return }
+        "body" -> {
+            if !html_in_scope_kind(p, "body", 0) { return }
+            p.mode = .AfterBody
+            return
+        }
+        "html" -> {
+            if !html_in_scope_kind(p, "body", 0) { return }
+            p.mode = .AfterBody
+            html_dispatch_html(^p, tok)!
+            return
+        }
+        "address" | "article" | "aside" | "blockquote" | "button" | "center" | "details" | "dialog" | "dir" | "div" | "dl" | "fieldset" | "figcaption" | "figure" | "footer" | "header" | "hgroup" | "listing" | "main" | "menu" | "nav" | "ol" | "pre" | "search" | "section" | "summary" | "ul" -> {
+            if !html_in_scope_kind(p, name, 0) { return }
             html_gen_implied_end_tags(^p, "")
-            fidx: html_stack_index_of(p, fid)
-            if fidx >= 0 {
-                ^oe: p.open_elements.copy()
-                html_int_list_remove(^oe, fidx)
-                p.open_elements = oe
+            html_pop_until_html(^p, name)
+            return
+        }
+        "form" -> {
+            if !html_has_open_element(p, "template") {
+                fid: p.form_id
+                p.form_id = -1
+                if fid < 0 || !html_in_scope_kind(p, "form", 0) { return }
+                html_gen_implied_end_tags(^p, "")
+                fidx: html_stack_index_of(p, fid)
+                if fidx >= 0 {
+                    ^oe: p.open_elements.copy()
+                    html_int_list_remove(^oe, fidx)
+                    p.open_elements = oe
+                }
+                return
+            }
+            if !html_in_scope_kind(p, "form", 0) { return }
+            html_gen_implied_end_tags(^p, "")
+            html_pop_until_html(^p, "form")
+            return
+        }
+        "p" -> {
+            if !html_in_scope_kind(p, "p", 2) {
+                _: html_insert_html_element(^p, "p", [HTMLAttr]{})!
+            }
+            html_close_p_element(^p)
+            return
+        }
+        "li" -> {
+            if !html_in_scope_kind(p, "li", 1) { return }
+            html_gen_implied_end_tags(^p, "li")
+            html_pop_until_html(^p, "li")
+            return
+        }
+        "dd" | "dt" -> {
+            if !html_in_scope_kind(p, name, 0) { return }
+            html_gen_implied_end_tags(^p, name)
+            html_pop_until_html(^p, name)
+            return
+        }
+        "h1" | "h2" | "h3" | "h4" | "h5" | "h6" -> {
+            if !html_has_heading_in_scope(p) { return }
+            html_gen_implied_end_tags(^p, "")
+            loop p.open_elements.len() > 0 {
+                popped: p.open_elements.pop() ?? break
+                pn: p.nodes[popped]
+                if pn.namespace == HTML_NS_HTML && (pn.name == "h1" || pn.name == "h2" || pn.name == "h3" || pn.name == "h4" || pn.name == "h5" || pn.name == "h6") {
+                    break
+                }
             }
             return
         }
-        if !html_in_scope_kind(p, "form", 0) { return }
-        html_gen_implied_end_tags(^p, "")
-        html_pop_until_html(^p, "form")
-        return
-    }
-    if name == "p" {
-        if !html_in_scope_kind(p, "p", 2) {
-            _: html_insert_html_element(^p, "p", [HTMLAttr]{})!
-        }
-        html_close_p_element(^p)
-        return
-    }
-    if name == "li" {
-        if !html_in_scope_kind(p, "li", 1) { return }
-        html_gen_implied_end_tags(^p, "li")
-        html_pop_until_html(^p, "li")
-        return
-    }
-    if name == "dd" || name == "dt" {
-        if !html_in_scope_kind(p, name, 0) { return }
-        html_gen_implied_end_tags(^p, name)
-        html_pop_until_html(^p, name)
-        return
-    }
-    if name == "h1" || name == "h2" || name == "h3" || name == "h4" || name == "h5" || name == "h6" {
-        if !html_has_heading_in_scope(p) { return }
-        html_gen_implied_end_tags(^p, "")
-        loop p.open_elements.len() > 0 {
-            popped: p.open_elements.pop() ?? break
-            pn: p.nodes[popped]
-            if pn.namespace == HTML_NS_HTML && (pn.name == "h1" || pn.name == "h2" || pn.name == "h3" || pn.name == "h4" || pn.name == "h5" || pn.name == "h6") {
-                break
-            }
-        }
-        return
+        else -> {}
     }
     if html_is_formatting(name) { html_adoption_agency(^p, name)!; return }
-    if name == "applet" || name == "marquee" || name == "object" {
-        if !html_in_scope_kind(p, name, 0) { return }
-        html_gen_implied_end_tags(^p, "")
-        html_pop_until_html(^p, name)
-        html_clear_active_to_marker(^p)
-        return
-    }
-    if name == "br" {
-        html_reconstruct_active_fmt(^p)!
-        _: html_insert_html_element(^p, "br", [HTMLAttr]{})!
-        _: p.open_elements.pop()
-        p.frameset_ok = false
-        return
+    if name == {
+        "applet" | "marquee" | "object" -> {
+            if !html_in_scope_kind(p, name, 0) { return }
+            html_gen_implied_end_tags(^p, "")
+            html_pop_until_html(^p, name)
+            html_clear_active_to_marker(^p)
+            return
+        }
+        "br" -> {
+            html_reconstruct_active_fmt(^p)!
+            _: html_insert_html_element(^p, "br", [HTMLAttr]{})!
+            _: p.open_elements.pop()
+            p.frameset_ok = false
+            return
+        }
+        else -> {}
     }
     html_in_body_any_other_end_tag(^p, name)
 }
@@ -3928,82 +3958,88 @@ priv html_mode_in_table: fn(p: ^HTMLParser, tok: HTMLToken) HTMLError! {
         .EOF -> { html_mode_in_body(^p, tok)!; return }
         .StartTag -> {
             name: tok.name
-            if name == "caption" {
-                html_clear_stack_to_table(^p)
-                html_push_active_marker(^p)
-                _: html_insert_html_element(^p, "caption", tok.attrs)!
-                p.mode = .InCaption
-                return
-            }
-            if name == "colgroup" {
-                html_clear_stack_to_table(^p)
-                _: html_insert_html_element(^p, "colgroup", tok.attrs)!
-                p.mode = .InColumnGroup
-                return
-            }
-            if name == "col" {
-                html_clear_stack_to_table(^p)
-                _: html_insert_html_element(^p, "colgroup", [HTMLAttr]{})!
-                p.mode = .InColumnGroup
-                html_dispatch_html(^p, tok)!
-                return
-            }
-            if name == "tbody" || name == "tfoot" || name == "thead" {
-                html_clear_stack_to_table(^p)
-                _: html_insert_html_element(^p, name, tok.attrs)!
-                p.mode = .InTableBody
-                return
-            }
-            if name == "td" || name == "th" || name == "tr" {
-                html_clear_stack_to_table(^p)
-                _: html_insert_html_element(^p, "tbody", [HTMLAttr]{})!
-                p.mode = .InTableBody
-                html_dispatch_html(^p, tok)!
-                return
-            }
-            if name == "table" {
-                if !html_in_scope_kind(p, "table", 3) { return }
-                html_pop_until_html(^p, "table")
-                html_reset_insertion_mode(^p)
-                html_dispatch_html(^p, tok)!
-                return
-            }
-            if name == "style" || name == "script" || name == "template" { html_mode_in_head(^p, tok)!; return }
-            if name == "input" {
-                ^is_hidden: false
-                loop a in tok.attrs {
-                    if a.name == "type" && html_ascii_lower(a.value) == "hidden" { is_hidden = true }
+            if name == {
+                "caption" -> {
+                    html_clear_stack_to_table(^p)
+                    html_push_active_marker(^p)
+                    _: html_insert_html_element(^p, "caption", tok.attrs)!
+                    p.mode = .InCaption
+                    return
                 }
-                if is_hidden {
-                    _: html_insert_html_element(^p, "input", tok.attrs)!
+                "colgroup" -> {
+                    html_clear_stack_to_table(^p)
+                    _: html_insert_html_element(^p, "colgroup", tok.attrs)!
+                    p.mode = .InColumnGroup
+                    return
+                }
+                "col" -> {
+                    html_clear_stack_to_table(^p)
+                    _: html_insert_html_element(^p, "colgroup", [HTMLAttr]{})!
+                    p.mode = .InColumnGroup
+                    html_dispatch_html(^p, tok)!
+                    return
+                }
+                "tbody" | "tfoot" | "thead" -> {
+                    html_clear_stack_to_table(^p)
+                    _: html_insert_html_element(^p, name, tok.attrs)!
+                    p.mode = .InTableBody
+                    return
+                }
+                "td" | "th" | "tr" -> {
+                    html_clear_stack_to_table(^p)
+                    _: html_insert_html_element(^p, "tbody", [HTMLAttr]{})!
+                    p.mode = .InTableBody
+                    html_dispatch_html(^p, tok)!
+                    return
+                }
+                "table" -> {
+                    if !html_in_scope_kind(p, "table", 3) { return }
+                    html_pop_until_html(^p, "table")
+                    html_reset_insertion_mode(^p)
+                    html_dispatch_html(^p, tok)!
+                    return
+                }
+                "style" | "script" | "template" -> { html_mode_in_head(^p, tok)!; return }
+                "input" -> {
+                    ^is_hidden: false
+                    loop a in tok.attrs {
+                        if a.name == "type" && html_ascii_lower(a.value) == "hidden" { is_hidden = true }
+                    }
+                    if is_hidden {
+                        _: html_insert_html_element(^p, "input", tok.attrs)!
+                        _: p.open_elements.pop()
+                        return
+                    }
+                    html_mode_in_table_foster(^p, tok)!
+                    return
+                }
+                "form" -> {
+                    if html_has_open_element(p, "template") || p.form_id >= 0 { return }
+                    fid: html_insert_html_element(^p, "form", tok.attrs)!
+                    p.form_id = fid
                     _: p.open_elements.pop()
                     return
                 }
-                html_mode_in_table_foster(^p, tok)!
-                return
-            }
-            if name == "form" {
-                if html_has_open_element(p, "template") || p.form_id >= 0 { return }
-                fid: html_insert_html_element(^p, "form", tok.attrs)!
-                p.form_id = fid
-                _: p.open_elements.pop()
-                return
+                else -> {}
             }
             html_mode_in_table_foster(^p, tok)!
             return
         }
         .EndTag -> {
             name: tok.name
-            if name == "table" {
-                if !html_in_scope_kind(p, "table", 3) { return }
-                html_pop_until_html(^p, "table")
-                html_reset_insertion_mode(^p)
-                return
+            if name == {
+                "table" -> {
+                    if !html_in_scope_kind(p, "table", 3) { return }
+                    html_pop_until_html(^p, "table")
+                    html_reset_insertion_mode(^p)
+                    return
+                }
+                "body" | "caption" | "col" | "colgroup" | "html" | "tbody" | "td" | "tfoot" | "th" | "thead" | "tr" -> {
+                    return
+                }
+                "template" -> { html_mode_in_head(^p, tok)!; return }
+                else -> {}
             }
-            if name == "body" || name == "caption" || name == "col" || name == "colgroup" || name == "html" || name == "tbody" || name == "td" || name == "tfoot" || name == "th" || name == "thead" || name == "tr" {
-                return
-            }
-            if name == "template" { html_mode_in_head(^p, tok)!; return }
             html_mode_in_table_foster(^p, tok)!
             return
         }
@@ -4276,61 +4312,67 @@ priv html_mode_in_select: fn(p: ^HTMLParser, tok: HTMLToken) HTMLError! {
         .EOF -> { html_mode_in_body(^p, tok)!; return }
         .StartTag -> {
             name: tok.name
-            if name == "html" { html_mode_in_body(^p, tok)!; return }
-            if name == "option" {
-                if p.nodes[p.current_node()].name == "option" { _: p.open_elements.pop() }
-                _: html_insert_html_element(^p, "option", tok.attrs)!
-                return
+            if name == {
+                "html" -> { html_mode_in_body(^p, tok)!; return }
+                "option" -> {
+                    if p.nodes[p.current_node()].name == "option" { _: p.open_elements.pop() }
+                    _: html_insert_html_element(^p, "option", tok.attrs)!
+                    return
+                }
+                "optgroup" -> {
+                    if p.nodes[p.current_node()].name == "option" { _: p.open_elements.pop() }
+                    if p.nodes[p.current_node()].name == "optgroup" { _: p.open_elements.pop() }
+                    _: html_insert_html_element(^p, "optgroup", tok.attrs)!
+                    return
+                }
+                "hr" -> {
+                    if p.nodes[p.current_node()].name == "option" { _: p.open_elements.pop() }
+                    if p.nodes[p.current_node()].name == "optgroup" { _: p.open_elements.pop() }
+                    _: html_insert_html_element(^p, "hr", tok.attrs)!
+                    _: p.open_elements.pop()
+                    return
+                }
+                "select" -> {
+                    if !html_in_scope_kind(p, "select", 4) { return }
+                    html_pop_until_html(^p, "select")
+                    html_reset_insertion_mode(^p)
+                    return
+                }
+                "input" | "keygen" | "textarea" -> {
+                    if !html_in_scope_kind(p, "select", 4) { return }
+                    html_pop_until_html(^p, "select")
+                    html_reset_insertion_mode(^p)
+                    html_dispatch_html(^p, tok)!
+                    return
+                }
+                "script" | "template" -> { html_mode_in_head(^p, tok)!; return }
+                else -> {}
             }
-            if name == "optgroup" {
-                if p.nodes[p.current_node()].name == "option" { _: p.open_elements.pop() }
-                if p.nodes[p.current_node()].name == "optgroup" { _: p.open_elements.pop() }
-                _: html_insert_html_element(^p, "optgroup", tok.attrs)!
-                return
-            }
-            if name == "hr" {
-                if p.nodes[p.current_node()].name == "option" { _: p.open_elements.pop() }
-                if p.nodes[p.current_node()].name == "optgroup" { _: p.open_elements.pop() }
-                _: html_insert_html_element(^p, "hr", tok.attrs)!
-                _: p.open_elements.pop()
-                return
-            }
-            if name == "select" {
-                if !html_in_scope_kind(p, "select", 4) { return }
-                html_pop_until_html(^p, "select")
-                html_reset_insertion_mode(^p)
-                return
-            }
-            if name == "input" || name == "keygen" || name == "textarea" {
-                if !html_in_scope_kind(p, "select", 4) { return }
-                html_pop_until_html(^p, "select")
-                html_reset_insertion_mode(^p)
-                html_dispatch_html(^p, tok)!
-                return
-            }
-            if name == "script" || name == "template" { html_mode_in_head(^p, tok)!; return }
             return
         }
         .EndTag -> {
             name: tok.name
-            if name == "optgroup" {
-                if p.open_elements.len() >= 2 && p.nodes[p.current_node()].name == "option" && p.nodes[p.open_elements[p.open_elements.len() - 2]].name == "optgroup" {
-                    _: p.open_elements.pop()
+            if name == {
+                "optgroup" -> {
+                    if p.open_elements.len() >= 2 && p.nodes[p.current_node()].name == "option" && p.nodes[p.open_elements[p.open_elements.len() - 2]].name == "optgroup" {
+                        _: p.open_elements.pop()
+                    }
+                    if p.nodes[p.current_node()].name == "optgroup" { _: p.open_elements.pop() }
+                    return
                 }
-                if p.nodes[p.current_node()].name == "optgroup" { _: p.open_elements.pop() }
-                return
+                "option" -> {
+                    if p.nodes[p.current_node()].name == "option" { _: p.open_elements.pop() }
+                    return
+                }
+                "select" -> {
+                    if !html_in_scope_kind(p, "select", 4) { return }
+                    html_pop_until_html(^p, "select")
+                    html_reset_insertion_mode(^p)
+                    return
+                }
+                "template" -> { html_mode_in_head(^p, tok)!; return }
+                else -> {}
             }
-            if name == "option" {
-                if p.nodes[p.current_node()].name == "option" { _: p.open_elements.pop() }
-                return
-            }
-            if name == "select" {
-                if !html_in_scope_kind(p, "select", 4) { return }
-                html_pop_until_html(^p, "select")
-                html_reset_insertion_mode(^p)
-                return
-            }
-            if name == "template" { html_mode_in_head(^p, tok)!; return }
             return
         }
     }

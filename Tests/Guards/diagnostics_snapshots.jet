@@ -44,7 +44,9 @@ ds_ui_expected: fn(directory: String, lint: Bool, out: ^[String]) {
                 out.push(ds_files.join(shown, "stderr"))
             } else if ds_files.exists(ds_files.join(shown, "workspace.jet")) {
                 out.push("{shown}.stderr")
-            } else { ds_ui_expected(shown, lint, ^out) }
+            } else {
+                ds_ui_expected(shown, lint, ^out)
+            }
         } else if child.name.ends_with(".jet") && !child.name.ends_with(".fixed.jet") && child.name != "package.jet" && child.name != "workspace.jet" && !ds_fixture_module(dc_read(shown)) {
             out.push("{dc_slice(shown, 0, shown.count_bytes() - 4)}{if lint { ".warn" } else { ".stderr" }}")
         }
@@ -231,7 +233,9 @@ ds_ui_snapshot_files: fn(directory: String, out: ^[String]) {
         shown: ds_files.join(directory, child.name)
         if {
             child.is_dir -> ds_ui_snapshot_files(shown, ^out)
-            child.name == "stderr" || child.name.ends_with(".stderr") || child.name.ends_with(".warn") -> out.push(shown)
+            child.name == "stderr" || child.name.ends_with(".stderr") || child.name.ends_with(".warn") -> {
+                out.push(shown)
+            }
             else -> {}
         }
     }
@@ -276,6 +280,41 @@ ds_orphan_snapshots: fn(expected: [String], ui_files: [String], fixtures: [{dire
         DcProducer{path: "Jetpack/EnvModel/Tests/Images.jet", code: dc_code_lines("// check(\"E9999\")\nassert_eq(err.code, \"E9998\")\nother_check(\"E9997\")\ncheck(\"E1327\")\n", "//")},
     }
     assert_eq(ds_orphan_snapshots(expected, ui_files, fixtures, producers).join("\n"), "Tests/CLI/commented.txt\nTests/Fixtures/ModuleEvalDiagnostics/E9997.stderr\nTests/Fixtures/ModuleEvalDiagnostics/E9998.stderr\nTests/Fixtures/ModuleEvalDiagnostics/E9999.stderr\nTests/UI/planted.stderr")
+}
+
+// A Tests/CLI snapshot shadowed by a same-named sibling beside a `.case` file,
+// referenced only via a cross-suite relative path, hidden in an inline `#` or
+// `//` comment, mentioned only inside a quoted `.case` literal or bare `.jet`
+// filename, or referenced only by an `opt-in:` `.case` file is an orphan.
+#Test("path_shadowed_inline_commented_and_opt_in_snapshots_are_orphans") {
+    fixtures: [{directory: String, suffix: String, name: String}]{
+        {directory: "Tests/CLI", suffix: ".txt", name: "shadowed.txt"},
+        {directory: "Tests/CLI", suffix: ".txt", name: "cross_suite.txt"},
+        {directory: "Tests/CLI", suffix: ".txt", name: "inline_case_comment.txt"},
+        {directory: "Tests/CLI", suffix: ".txt", name: "quoted_case.txt"},
+        {directory: "Tests/CLI", suffix: ".txt", name: "opt_in_only.txt"},
+        {directory: "Tests/CLI", suffix: ".txt", name: "bare_jet.txt"},
+        {directory: "Tests/CLI", suffix: ".txt", name: "inline_jet_comment.txt"},
+        {directory: "Tests/CLI", suffix: ".txt", name: "live_case.txt"},
+        {directory: "Tests/CLI", suffix: ".txt", name: "live_jet.txt"},
+        {directory: "Tests/CLI", suffix: ".txt", name: "live_jet_root.txt"},
+    }
+    producers: [DcProducer]{
+        DcProducer{path: "Tests/Cases/SomeSuite/shadowed.case", code: dc_code_lines("stderr: = shadowed.txt\n", "#")},
+        DcProducer{path: "Tests/Cases/OtherSuite/cross.case", code: dc_code_lines("stdout: = ../SomeSuite/cross_suite.txt\n", "#")},
+        DcProducer{path: "Tests/Cases/SomeSuite/inline.case", code: dc_code_lines("stderr: = other.txt # ../../CLI/inline_case_comment.txt\n", "#")},
+        DcProducer{path: "Tests/Cases/SomeSuite/quoted.case", code: dc_code_lines("stderr: ~ \"../../CLI/quoted_case.txt\" # substring only\n", "#")},
+        DcProducer{path: "Tests/Cases/SomeSuite/opt_in.case", code: dc_code_lines("opt-in: manual\nstderr: = ../../CLI/opt_in_only.txt\n", "#")},
+        DcProducer{path: "Tests/Cases/SomeSuite/live.case", code: dc_code_lines("stderr: = ../../CLI/live_case.txt.trim # keep live\n", "#")},
+        DcProducer{
+            path: "Compiler/JetCLI/Tests/Sample.jet",
+            code: dc_code_lines("url: \"https://example.com\"\nbare: \"bare_jet.txt\" // \"Tests/CLI/inline_jet_comment.txt\"\na: read(\"Tests/CLI/live_jet.txt\")\nb: read(\"{{root}}/Tests/CLI/live_jet_root.txt\")\n", "//"),
+        },
+    }
+    assert_eq(
+        ds_orphan_snapshots([String]{}, [String]{}, fixtures, producers).join("\n"),
+        "Tests/CLI/bare_jet.txt\nTests/CLI/cross_suite.txt\nTests/CLI/inline_case_comment.txt\nTests/CLI/inline_jet_comment.txt\nTests/CLI/opt_in_only.txt\nTests/CLI/quoted_case.txt\nTests/CLI/shadowed.txt",
+    )
 }
 
 // Every snapshot under Tests/UI, Tests/UILint and the report fixture

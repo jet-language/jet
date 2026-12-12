@@ -61,6 +61,18 @@ PV_STACK_PTR: 13
 
 PV_BOUNDED32: 14
 
+PV_SAVED_RBX: 15
+
+PV_SAVED_RBP: 16
+
+PV_SAVED_R12: 17
+
+PV_SAVED_R13: 18
+
+PV_SAVED_R14: 19
+
+PV_SAVED_R15: 20
+
 // Instruction classes emitted by the independent x86-64 decoder.
 PV_OP_PLAIN: 0
 
@@ -128,6 +140,13 @@ PlugVerifyFunc: struct {
     area_reg: Int,
 }
 
+// Call target ABI contract checked at every direct PV_OP_CALL_REL site.
+PlugCallTarget: struct {
+    is_guest: Bool,
+    has_area: Bool,
+    area_reg: Int,
+}
+
 PlugVerifyFailure: struct {
     function: String,
     offset: Int,
@@ -161,12 +180,15 @@ PlugX64Insn: struct {
 }
 
 // Abstract state at one instruction offset: 16 GPRs, a map of 64-bit frame
-// slot tags keyed by signed displacement from rbp, sound [min_frame_size,
-// frame_size] depth bounds, monotonic rbp frame anchor tracking, and per-reg
-// signed [stack_lo, stack_hi] offset bounds for PV_STACK_PTR values.
+// slot tags keyed by signed displacement from rbp, a map of saved callee-saved
+// register slots keyed by signed displacement from entry rsp, sound
+// [min_frame_size, frame_size] depth bounds, monotonic rbp frame anchor
+// tracking, and per-reg signed [stack_lo, stack_hi] offset bounds for
+// PV_STACK_PTR values.
 PlugVerifyState: struct {
     regs: [Int],
     slots: [Int:Int],
+    saved_slots: [Int:Int],
     frame_size: Int,
     min_frame_size: Int,
     rbp_anchored: Bool,
@@ -292,6 +314,109 @@ plug_decode_modrm: fn(code: [U8], pos: Int, end: Int, rex_r: Int, rex_x: Int, re
     PlugModRM{next: cursor, reg: reg, rm: rm_low | (rex_b << 3), is_mem: true, base: base, index: index, scale: scale, disp: disp, error: ""}
 }
 
+// Returns true when an 8-bit register code refers to legacy AH/CH/DH/BH
+// (register codes 4..7 without any REX prefix).
+plug_is_legacy_hi8: fn(rex: Int, reg: Int) -> Bool {
+    rex == 0 && reg >= 4 && reg <= 7
+}
+
+plug_is_saved_tag: fn(tag: Int) -> Bool {
+    tag >= PV_SAVED_RBX && tag <= PV_SAVED_R15
+}
+
+// Decodes supported 0F SSE instructions by exact (prefix, op2, wide) tuple.
+// Rejects ambiguous prefix combinations, MMX forms, and invalid prefixes so
+// memory widths and GPR destinations match x86-64 hardware semantics exactly.
+plug_decode_sse: fn(start: Int, op2: Int, op66: Bool, rep_f2: Bool, rep_f3: Bool, wide: Bool, m: PlugModRM) -> PlugX64Insn {
+    pfx_count: (if op66 { 1 } else { 0 }) + (if rep_f2 { 1 } else { 0 }) + (if rep_f3 { 1 } else { 0 })
+    if pfx_count > 1 { return plug_x64_err(start, "ambiguous SSE prefix combination") }
+    pfx: if op66 { 0x66 } else if rep_f2 { 0xf2 } else if rep_f3 { 0xf3 } else { 0 }
+    if op2 == {
+        0x10 -> {
+            mw: if pfx == 0xf2 { 8 } else if pfx == 0xf3 { 4 } else { 16 }
+            kind: if m.is_mem { PV_OP_MEM_READ } else { PV_OP_PLAIN }
+            return PlugX64Insn{offset: start, length: m.next - start, kind: kind, dst: -1, src: -1, has_mem: m.is_mem, mem_base: m.base, mem_index: m.index, mem_scale: m.scale, mem_disp: m.disp, width: mw, imm: 0, alu_op: -1, wide: false, error: ""}
+        }
+        0x11 -> {
+            mw: if pfx == 0xf2 { 8 } else if pfx == 0xf3 { 4 } else { 16 }
+            kind: if m.is_mem { PV_OP_MEM_WRITE } else { PV_OP_PLAIN }
+            return PlugX64Insn{offset: start, length: m.next - start, kind: kind, dst: -1, src: -1, has_mem: m.is_mem, mem_base: m.base, mem_index: m.index, mem_scale: m.scale, mem_disp: m.disp, width: mw, imm: 0, alu_op: -1, wide: false, error: ""}
+        }
+        0x28 | 0x29 -> {
+            if pfx != 0 && pfx != 0x66 { return plug_x64_err(start, "invalid prefix for SSE opcode 0x{op2}") }
+            kind: if !m.is_mem { PV_OP_PLAIN } else if op2 == 0x29 { PV_OP_MEM_WRITE } else { PV_OP_MEM_READ }
+            return PlugX64Insn{offset: start, length: m.next - start, kind: kind, dst: -1, src: -1, has_mem: m.is_mem, mem_base: m.base, mem_index: m.index, mem_scale: m.scale, mem_disp: m.disp, width: 16, imm: 0, alu_op: -1, wide: false, error: ""}
+        }
+        0x2a -> {
+            if pfx != 0xf2 && pfx != 0xf3 { return plug_x64_err(start, "unsupported prefix for SSE opcode 0x2a") }
+            mw: if wide { 8 } else { 4 }
+            kind: if m.is_mem { PV_OP_MEM_READ } else { PV_OP_PLAIN }
+            return PlugX64Insn{offset: start, length: m.next - start, kind: kind, dst: -1, src: -1, has_mem: m.is_mem, mem_base: m.base, mem_index: m.index, mem_scale: m.scale, mem_disp: m.disp, width: mw, imm: 0, alu_op: -1, wide: false, error: ""}
+        }
+        0x2c | 0x2d -> {
+            if pfx != 0xf2 && pfx != 0xf3 { return plug_x64_err(start, "unsupported prefix for SSE opcode 0x{op2}") }
+            mw: if pfx == 0xf2 { 8 } else { 4 }
+            out_width: if m.is_mem { mw } else if wide { 8 } else { 4 }
+            kind: if m.is_mem { PV_OP_MEM_READ } else { PV_OP_PLAIN }
+            return PlugX64Insn{offset: start, length: m.next - start, kind: kind, dst: m.reg, src: -1, has_mem: m.is_mem, mem_base: m.base, mem_index: m.index, mem_scale: m.scale, mem_disp: m.disp, width: out_width, imm: 0, alu_op: -1, wide: wide, error: ""}
+        }
+        0x2e | 0x2f -> {
+            if pfx != 0 && pfx != 0x66 { return plug_x64_err(start, "invalid prefix for SSE opcode 0x{op2}") }
+            mw: if pfx == 0x66 { 8 } else { 4 }
+            kind: if m.is_mem { PV_OP_MEM_READ } else { PV_OP_PLAIN }
+            return PlugX64Insn{offset: start, length: m.next - start, kind: kind, dst: -1, src: -1, has_mem: m.is_mem, mem_base: m.base, mem_index: m.index, mem_scale: m.scale, mem_disp: m.disp, width: mw, imm: 0, alu_op: -1, wide: false, error: ""}
+        }
+        0x51 | 0x58 | 0x59 | 0x5c | 0x5d | 0x5e | 0x5f -> {
+            mw: if pfx == 0xf2 { 8 } else if pfx == 0xf3 { 4 } else { 16 }
+            kind: if m.is_mem { PV_OP_MEM_READ } else { PV_OP_PLAIN }
+            return PlugX64Insn{offset: start, length: m.next - start, kind: kind, dst: -1, src: -1, has_mem: m.is_mem, mem_base: m.base, mem_index: m.index, mem_scale: m.scale, mem_disp: m.disp, width: mw, imm: 0, alu_op: -1, wide: false, error: ""}
+        }
+        0x52 | 0x53 -> {
+            if pfx != 0 && pfx != 0xf3 { return plug_x64_err(start, "invalid prefix for SSE opcode 0x{op2}") }
+            mw: if pfx == 0xf3 { 4 } else { 16 }
+            kind: if m.is_mem { PV_OP_MEM_READ } else { PV_OP_PLAIN }
+            return PlugX64Insn{offset: start, length: m.next - start, kind: kind, dst: -1, src: -1, has_mem: m.is_mem, mem_base: m.base, mem_index: m.index, mem_scale: m.scale, mem_disp: m.disp, width: mw, imm: 0, alu_op: -1, wide: false, error: ""}
+        }
+        0x54 | 0x55 | 0x56 | 0x57 -> {
+            if pfx != 0 && pfx != 0x66 { return plug_x64_err(start, "invalid prefix for SSE opcode 0x{op2}") }
+            kind: if m.is_mem { PV_OP_MEM_READ } else { PV_OP_PLAIN }
+            return PlugX64Insn{offset: start, length: m.next - start, kind: kind, dst: -1, src: -1, has_mem: m.is_mem, mem_base: m.base, mem_index: m.index, mem_scale: m.scale, mem_disp: m.disp, width: 16, imm: 0, alu_op: -1, wide: false, error: ""}
+        }
+        0x5a -> {
+            mw: if pfx == 0x66 { 16 } else if pfx == 0xf3 { 4 } else { 8 }
+            kind: if m.is_mem { PV_OP_MEM_READ } else { PV_OP_PLAIN }
+            return PlugX64Insn{offset: start, length: m.next - start, kind: kind, dst: -1, src: -1, has_mem: m.is_mem, mem_base: m.base, mem_index: m.index, mem_scale: m.scale, mem_disp: m.disp, width: mw, imm: 0, alu_op: -1, wide: false, error: ""}
+        }
+        0x5b -> {
+            if pfx == 0xf2 { return plug_x64_err(start, "invalid prefix for SSE opcode 0x5b") }
+            kind: if m.is_mem { PV_OP_MEM_READ } else { PV_OP_PLAIN }
+            return PlugX64Insn{offset: start, length: m.next - start, kind: kind, dst: -1, src: -1, has_mem: m.is_mem, mem_base: m.base, mem_index: m.index, mem_scale: m.scale, mem_disp: m.disp, width: 16, imm: 0, alu_op: -1, wide: false, error: ""}
+        }
+        0x6e -> {
+            if pfx != 0x66 { return plug_x64_err(start, "unsupported prefix for SSE opcode 0x6e") }
+            mw: if wide { 8 } else { 4 }
+            kind: if m.is_mem { PV_OP_MEM_READ } else { PV_OP_PLAIN }
+            return PlugX64Insn{offset: start, length: m.next - start, kind: kind, dst: -1, src: -1, has_mem: m.is_mem, mem_base: m.base, mem_index: m.index, mem_scale: m.scale, mem_disp: m.disp, width: mw, imm: 0, alu_op: -1, wide: false, error: ""}
+        }
+        0x7e -> {
+            if pfx == {
+                0x66 -> {
+                    mw: if wide { 8 } else { 4 }
+                    kind: if m.is_mem { PV_OP_MEM_WRITE } else { PV_OP_PLAIN }
+                    dst_reg: if m.is_mem { -1 } else { m.rm }
+                    return PlugX64Insn{offset: start, length: m.next - start, kind: kind, dst: dst_reg, src: -1, has_mem: m.is_mem, mem_base: m.base, mem_index: m.index, mem_scale: m.scale, mem_disp: m.disp, width: mw, imm: 0, alu_op: -1, wide: wide, error: ""}
+                }
+                0xf3 -> {
+                    kind: if m.is_mem { PV_OP_MEM_READ } else { PV_OP_PLAIN }
+                    return PlugX64Insn{offset: start, length: m.next - start, kind: kind, dst: -1, src: -1, has_mem: m.is_mem, mem_base: m.base, mem_index: m.index, mem_scale: m.scale, mem_disp: m.disp, width: 8, imm: 0, alu_op: -1, wide: false, error: ""}
+                }
+                else -> return plug_x64_err(start, "unsupported prefix for SSE opcode 0x7e")
+            }
+        }
+        else -> return plug_x64_err(start, "unsupported 0F opcode 0x{op2}")
+    }
+}
+
 // Independent x86-64 decoder for guest code verification. Rejects forbidden
 // prefixes, privileged/system instructions, indirect control transfers, and
 // unrecognized opcodes.
@@ -390,6 +515,9 @@ plug_x64_decode: fn(code: [U8], start: Int, end: Int) -> PlugX64Insn {
             if op2 >= 0x90 && op2 <= 0x9f {
                 m: plug_decode_modrm(code, pos, end, rex_r, rex_x, rex_b)
                 if m.error != "" { return plug_x64_err(start, m.error) }
+                if !m.is_mem && plug_is_legacy_hi8(rex, m.rm) {
+                    return plug_x64_err(start, "forbidden legacy high-8-bit register")
+                }
                 kind: if m.is_mem { PV_OP_MEM_WRITE } else { PV_OP_PLAIN }
                 return PlugX64Insn{offset: start, length: m.next - start, kind: kind, dst: if m.is_mem { -1 } else { m.rm }, src: -1, has_mem: m.is_mem, mem_base: m.base, mem_index: m.index, mem_scale: m.scale, mem_disp: m.disp, width: 1, imm: 0, alu_op: -1, wide: false, error: ""}
             }
@@ -407,6 +535,9 @@ plug_x64_decode: fn(code: [U8], start: Int, end: Int) -> PlugX64Insn {
                     m: plug_decode_modrm(code, pos, end, rex_r, rex_x, rex_b)
                     if m.error != "" { return plug_x64_err(start, m.error) }
                     mw: if op2 == 0xb6 { 1 } else { 2 }
+                    if mw == 1 && !m.is_mem && plug_is_legacy_hi8(rex, m.rm) {
+                        return plug_x64_err(start, "forbidden legacy high-8-bit register")
+                    }
                     if !wide && op66 {
                         kind: if m.is_mem { PV_OP_MEM_READ } else { PV_OP_PLAIN }
                         return PlugX64Insn{offset: start, length: m.next - start, kind: kind, dst: m.reg, src: m.rm, has_mem: m.is_mem, mem_base: m.base, mem_index: m.index, mem_scale: m.scale, mem_disp: m.disp, width: mw, imm: 0, alu_op: -1, wide: false, error: ""}
@@ -418,20 +549,19 @@ plug_x64_decode: fn(code: [U8], start: Int, end: Int) -> PlugX64Insn {
                     m: plug_decode_modrm(code, pos, end, rex_r, rex_x, rex_b)
                     if m.error != "" { return plug_x64_err(start, m.error) }
                     mw: if op2 == 0xbe { 1 } else { 2 }
+                    if mw == 1 && !m.is_mem && plug_is_legacy_hi8(rex, m.rm) {
+                        return plug_x64_err(start, "forbidden legacy high-8-bit register")
+                    }
                     kind: if m.is_mem { PV_OP_MEM_READ } else { PV_OP_PLAIN }
                     return PlugX64Insn{offset: start, length: m.next - start, kind: kind, dst: m.reg, src: m.rm, has_mem: m.is_mem, mem_base: m.base, mem_index: m.index, mem_scale: m.scale, mem_disp: m.disp, width: mw, imm: 0, alu_op: -1, wide: wide, error: ""}
                 }
                 else -> {}
             }
-            // SSE scalar floating-point / conversions / moves (0F 10, 0F 11, 0F 28..2F, 0F 51..5F, 0F 6E, 0F 7E).
+            // SSE scalar/packed floating-point / conversions / moves.
             if op2 == 0x10 || op2 == 0x11 || op2 == 0x28 || op2 == 0x29 || op2 == 0x2a || op2 == 0x2c || op2 == 0x2d || op2 == 0x2e || op2 == 0x2f || (op2 >= 0x51 && op2 <= 0x5f) || op2 == 0x6e || op2 == 0x7e {
                 m: plug_decode_modrm(code, pos, end, rex_r, rex_x, rex_b)
                 if m.error != "" { return plug_x64_err(start, m.error) }
-                is_store: op2 == 0x11 || op2 == 0x29 || op2 == 0x7e
-                mw: if rep_f2 { 8 } else if rep_f3 { 4 } else if op66 && (op2 == 0x6e || op2 == 0x7e) { if wide { 8 } else { 4 } } else { 16 }
-                kind: if !m.is_mem { PV_OP_PLAIN } else if is_store { PV_OP_MEM_WRITE } else { PV_OP_MEM_READ }
-                dst_reg: if op2 == 0x2c || op2 == 0x2d { m.reg } else if !m.is_mem && op2 == 0x7e { m.rm } else { -1 }
-                return PlugX64Insn{offset: start, length: m.next - start, kind: kind, dst: dst_reg, src: -1, has_mem: m.is_mem, mem_base: m.base, mem_index: m.index, mem_scale: m.scale, mem_disp: m.disp, width: mw, imm: 0, alu_op: -1, wide: wide, error: ""}
+                return plug_decode_sse(start, op2, op66, rep_f2, rep_f3, wide, m)
             }
             return plug_x64_err(start, "unsupported 0F opcode 0x{op2}")
         }
@@ -514,15 +644,23 @@ plug_x64_decode: fn(code: [U8], start: Int, end: Int) -> PlugX64Insn {
             m: plug_decode_modrm(code, pos, end, rex_r, rex_x, rex_b)
             if m.error != "" { return plug_x64_err(start, m.error) }
             mw: if op == 0x88 { 1 } else { width }
+            if mw == 1 && (plug_is_legacy_hi8(rex, m.reg) || (!m.is_mem && plug_is_legacy_hi8(rex, m.rm))) {
+                return plug_x64_err(start, "forbidden legacy high-8-bit register")
+            }
+            eff_wide: if mw == 1 { false } else { wide }
             kind: if m.is_mem { PV_OP_MOV_STORE } else { PV_OP_MOV_RR }
-            return PlugX64Insn{offset: start, length: m.next - start, kind: kind, dst: if m.is_mem { -1 } else { m.rm }, src: m.reg, has_mem: m.is_mem, mem_base: m.base, mem_index: m.index, mem_scale: m.scale, mem_disp: m.disp, width: mw, imm: 0, alu_op: -1, wide: wide, error: ""}
+            return PlugX64Insn{offset: start, length: m.next - start, kind: kind, dst: if m.is_mem { -1 } else { m.rm }, src: m.reg, has_mem: m.is_mem, mem_base: m.base, mem_index: m.index, mem_scale: m.scale, mem_disp: m.disp, width: mw, imm: 0, alu_op: -1, wide: eff_wide, error: ""}
         }
         0x8a | 0x8b -> {
             m: plug_decode_modrm(code, pos, end, rex_r, rex_x, rex_b)
             if m.error != "" { return plug_x64_err(start, m.error) }
             mw: if op == 0x8a { 1 } else { width }
+            if mw == 1 && (plug_is_legacy_hi8(rex, m.reg) || (!m.is_mem && plug_is_legacy_hi8(rex, m.rm))) {
+                return plug_x64_err(start, "forbidden legacy high-8-bit register")
+            }
+            eff_wide: if mw == 1 { false } else { wide }
             kind: if m.is_mem { PV_OP_MOV_LOAD } else { PV_OP_MOV_RR }
-            return PlugX64Insn{offset: start, length: m.next - start, kind: kind, dst: m.reg, src: m.rm, has_mem: m.is_mem, mem_base: m.base, mem_index: m.index, mem_scale: m.scale, mem_disp: m.disp, width: mw, imm: 0, alu_op: -1, wide: wide, error: ""}
+            return PlugX64Insn{offset: start, length: m.next - start, kind: kind, dst: m.reg, src: m.rm, has_mem: m.is_mem, mem_base: m.base, mem_index: m.index, mem_scale: m.scale, mem_disp: m.disp, width: mw, imm: 0, alu_op: -1, wide: eff_wide, error: ""}
         }
         0x63 -> {
             m: plug_decode_modrm(code, pos, end, rex_r, rex_x, rex_b)
@@ -541,12 +679,16 @@ plug_x64_decode: fn(code: [U8], start: Int, end: Int) -> PlugX64Insn {
             m: plug_decode_modrm(code, pos, end, rex_r, rex_x, rex_b)
             if m.error != "" { return plug_x64_err(start, m.error) }
             if (m.reg & 7) != 0 { return plug_x64_err(start, "invalid C6/C7 extension") }
-            imm_bytes: if op == 0xc6 { 1 } else if op66 { 2 } else { 4 }
+            imm_bytes: if op == 0xc6 { 1 } else if !wide && op66 { 2 } else { 4 }
             if m.next + imm_bytes > end { return plug_x64_err(start, "truncated mov r/m imm") }
             imm: if imm_bytes == 1 { plug_s8(code, m.next) } else if imm_bytes == 4 { plug_s32(code, m.next) } else { plug_u8(code, m.next) | (plug_u8(code, m.next + 1) << 8) }
             mw: if op == 0xc6 { 1 } else { width }
+            if mw == 1 && !m.is_mem && plug_is_legacy_hi8(rex, m.rm) {
+                return plug_x64_err(start, "forbidden legacy high-8-bit register")
+            }
+            eff_wide: if mw == 1 { false } else { wide }
             kind: if m.is_mem { PV_OP_MEM_WRITE } else { PV_OP_MOV_IMM }
-            return PlugX64Insn{offset: start, length: m.next + imm_bytes - start, kind: kind, dst: if m.is_mem { -1 } else { m.rm }, src: -1, has_mem: m.is_mem, mem_base: m.base, mem_index: m.index, mem_scale: m.scale, mem_disp: m.disp, width: mw, imm: imm, alu_op: -1, wide: wide, error: ""}
+            return PlugX64Insn{offset: start, length: m.next + imm_bytes - start, kind: kind, dst: if m.is_mem { -1 } else { m.rm }, src: -1, has_mem: m.is_mem, mem_base: m.base, mem_index: m.index, mem_scale: m.scale, mem_disp: m.disp, width: mw, imm: imm, alu_op: -1, wide: eff_wide, error: ""}
         }
         else -> {}
     }
@@ -557,31 +699,43 @@ plug_x64_decode: fn(code: [U8], start: Int, end: Int) -> PlugX64Insn {
         m: plug_decode_modrm(code, pos, end, rex_r, rex_x, rex_b)
         if m.error != "" { return plug_x64_err(start, m.error) }
         mw: if (alu_low & 1) == 0 { 1 } else { width }
+        if mw == 1 && (plug_is_legacy_hi8(rex, m.reg) || (!m.is_mem && plug_is_legacy_hi8(rex, m.rm))) {
+            return plug_x64_err(start, "forbidden legacy high-8-bit register")
+        }
+        eff_wide: if mw == 1 { false } else { wide }
         to_reg: (alu_low & 2) != 0
         kind: if !m.is_mem { PV_OP_ALU_RR } else if to_reg || alu_group == 7 { PV_OP_ALU_RM } else { PV_OP_ALU_MR }
         dst_reg: if !m.is_mem { if to_reg { m.reg } else { m.rm } } else if to_reg { m.reg } else { -1 }
         src_reg: if !m.is_mem { if to_reg { m.rm } else { m.reg } } else { m.reg }
-        return PlugX64Insn{offset: start, length: m.next - start, kind: kind, dst: dst_reg, src: src_reg, has_mem: m.is_mem, mem_base: m.base, mem_index: m.index, mem_scale: m.scale, mem_disp: m.disp, width: mw, imm: 0, alu_op: alu_group, wide: wide, error: ""}
+        return PlugX64Insn{offset: start, length: m.next - start, kind: kind, dst: dst_reg, src: src_reg, has_mem: m.is_mem, mem_base: m.base, mem_index: m.index, mem_scale: m.scale, mem_disp: m.disp, width: mw, imm: 0, alu_op: alu_group, wide: eff_wide, error: ""}
     }
     // ALU r/m, imm (0x80/0x81/0x83) and TEST r/m, r (0x84/0x85).
     if op == {
         0x80 | 0x81 | 0x83 -> {
             m: plug_decode_modrm(code, pos, end, rex_r, rex_x, rex_b)
             if m.error != "" { return plug_x64_err(start, m.error) }
-            imm_bytes: if op == 0x80 || op == 0x83 { 1 } else if op66 { 2 } else { 4 }
+            imm_bytes: if op == 0x80 || op == 0x83 { 1 } else if !wide && op66 { 2 } else { 4 }
             if m.next + imm_bytes > end { return plug_x64_err(start, "truncated ALU immediate") }
             imm: if imm_bytes == 1 { plug_s8(code, m.next) } else if imm_bytes == 4 { plug_s32(code, m.next) } else { plug_u8(code, m.next) | (plug_u8(code, m.next + 1) << 8) }
             mw: if op == 0x80 { 1 } else { width }
+            if mw == 1 && !m.is_mem && plug_is_legacy_hi8(rex, m.rm) {
+                return plug_x64_err(start, "forbidden legacy high-8-bit register")
+            }
+            eff_wide: if mw == 1 { false } else { wide }
             sub_op: m.reg & 7
             kind: if m.is_mem { PV_OP_ALU_IMM_M } else { PV_OP_ALU_IMM_R }
-            return PlugX64Insn{offset: start, length: m.next + imm_bytes - start, kind: kind, dst: if m.is_mem { -1 } else { m.rm }, src: -1, has_mem: m.is_mem, mem_base: m.base, mem_index: m.index, mem_scale: m.scale, mem_disp: m.disp, width: mw, imm: imm, alu_op: sub_op, wide: wide, error: ""}
+            return PlugX64Insn{offset: start, length: m.next + imm_bytes - start, kind: kind, dst: if m.is_mem { -1 } else { m.rm }, src: -1, has_mem: m.is_mem, mem_base: m.base, mem_index: m.index, mem_scale: m.scale, mem_disp: m.disp, width: mw, imm: imm, alu_op: sub_op, wide: eff_wide, error: ""}
         }
         0x84 | 0x85 -> {
             m: plug_decode_modrm(code, pos, end, rex_r, rex_x, rex_b)
             if m.error != "" { return plug_x64_err(start, m.error) }
             mw: if op == 0x84 { 1 } else { width }
+            if mw == 1 && (plug_is_legacy_hi8(rex, m.reg) || (!m.is_mem && plug_is_legacy_hi8(rex, m.rm))) {
+                return plug_x64_err(start, "forbidden legacy high-8-bit register")
+            }
+            eff_wide: if mw == 1 { false } else { wide }
             kind: if m.is_mem { PV_OP_MEM_READ } else { PV_OP_NOP }
-            return PlugX64Insn{offset: start, length: m.next - start, kind: kind, dst: -1, src: -1, has_mem: m.is_mem, mem_base: m.base, mem_index: m.index, mem_scale: m.scale, mem_disp: m.disp, width: mw, imm: 0, alu_op: 7, wide: wide, error: ""}
+            return PlugX64Insn{offset: start, length: m.next - start, kind: kind, dst: -1, src: -1, has_mem: m.is_mem, mem_base: m.base, mem_index: m.index, mem_scale: m.scale, mem_disp: m.disp, width: mw, imm: 0, alu_op: 7, wide: eff_wide, error: ""}
         }
         else -> {}
     }
@@ -597,8 +751,12 @@ plug_x64_decode: fn(code: [U8], start: Int, end: Int) -> PlugX64Insn {
             end_at += 1
         }
         mw: if op == 0xc0 || op == 0xd0 || op == 0xd2 { 1 } else { width }
+        if mw == 1 && !m.is_mem && plug_is_legacy_hi8(rex, m.rm) {
+            return plug_x64_err(start, "forbidden legacy high-8-bit register")
+        }
+        eff_wide: if mw == 1 { false } else { wide }
         kind: if m.is_mem { PV_OP_MEM_WRITE } else { PV_OP_PLAIN }
-        return PlugX64Insn{offset: start, length: end_at - start, kind: kind, dst: if m.is_mem { -1 } else { m.rm }, src: -1, has_mem: m.is_mem, mem_base: m.base, mem_index: m.index, mem_scale: m.scale, mem_disp: m.disp, width: mw, imm: imm, alu_op: m.reg & 7, wide: wide, error: ""}
+        return PlugX64Insn{offset: start, length: end_at - start, kind: kind, dst: if m.is_mem { -1 } else { m.rm }, src: -1, has_mem: m.is_mem, mem_base: m.base, mem_index: m.index, mem_scale: m.scale, mem_disp: m.disp, width: mw, imm: imm, alu_op: m.reg & 7, wide: eff_wide, error: ""}
     }
     // Unary group 3 (0xF6/0xF7), Group 5 (0xFF), and IMUL imm (0x69/0x6B).
     if op == {
@@ -607,18 +765,22 @@ plug_x64_decode: fn(code: [U8], start: Int, end: Int) -> PlugX64Insn {
             if m.error != "" { return plug_x64_err(start, m.error) }
             ext: m.reg & 7
             mw: if op == 0xf6 { 1 } else { width }
+            if mw == 1 && !m.is_mem && plug_is_legacy_hi8(rex, m.rm) {
+                return plug_x64_err(start, "forbidden legacy high-8-bit register")
+            }
+            eff_wide: if mw == 1 { false } else { wide }
             ^end_at: m.next
             if ext == 0 || ext == 1 {
-                imm_bytes: if op == 0xf6 { 1 } else if op66 { 2 } else { 4 }
+                imm_bytes: if op == 0xf6 { 1 } else if !wide && op66 { 2 } else { 4 }
                 if end_at + imm_bytes > end { return plug_x64_err(start, "truncated test imm") }
                 end_at += imm_bytes
                 kind: if m.is_mem { PV_OP_MEM_READ } else { PV_OP_NOP }
-                return PlugX64Insn{offset: start, length: end_at - start, kind: kind, dst: -1, src: -1, has_mem: m.is_mem, mem_base: m.base, mem_index: m.index, mem_scale: m.scale, mem_disp: m.disp, width: mw, imm: 0, alu_op: 7, wide: wide, error: ""}
+                return PlugX64Insn{offset: start, length: end_at - start, kind: kind, dst: -1, src: -1, has_mem: m.is_mem, mem_base: m.base, mem_index: m.index, mem_scale: m.scale, mem_disp: m.disp, width: mw, imm: 0, alu_op: 7, wide: eff_wide, error: ""}
             }
             kind: if !m.is_mem { PV_OP_PLAIN } else if ext == 2 || ext == 3 { PV_OP_MEM_WRITE } else { PV_OP_MEM_READ }
             dst_reg: if ext >= 4 { 0 } else if m.is_mem { -1 } else { m.rm }
             clobber_tag: if op == 0xf7 && ext >= 4 { 99 } else { -1 }
-            return PlugX64Insn{offset: start, length: end_at - start, kind: kind, dst: dst_reg, src: -1, has_mem: m.is_mem, mem_base: m.base, mem_index: m.index, mem_scale: m.scale, mem_disp: m.disp, width: mw, imm: 0, alu_op: clobber_tag, wide: wide, error: ""}
+            return PlugX64Insn{offset: start, length: end_at - start, kind: kind, dst: dst_reg, src: -1, has_mem: m.is_mem, mem_base: m.base, mem_index: m.index, mem_scale: m.scale, mem_disp: m.disp, width: mw, imm: 0, alu_op: clobber_tag, wide: eff_wide, error: ""}
         }
         0xff -> {
             m: plug_decode_modrm(code, pos, end, rex_r, rex_x, rex_b)
@@ -641,7 +803,7 @@ plug_x64_decode: fn(code: [U8], start: Int, end: Int) -> PlugX64Insn {
         0x69 | 0x6b -> {
             m: plug_decode_modrm(code, pos, end, rex_r, rex_x, rex_b)
             if m.error != "" { return plug_x64_err(start, m.error) }
-            imm_bytes: if op == 0x6b { 1 } else if op66 { 2 } else { 4 }
+            imm_bytes: if op == 0x6b { 1 } else if !wide && op66 { 2 } else { 4 }
             if m.next + imm_bytes > end { return plug_x64_err(start, "truncated imul imm") }
             kind: if m.is_mem { PV_OP_ALU_RM } else { PV_OP_ALU_RR }
             return PlugX64Insn{offset: start, length: m.next + imm_bytes - start, kind: kind, dst: m.reg, src: m.rm, has_mem: m.is_mem, mem_base: m.base, mem_index: m.index, mem_scale: m.scale, mem_disp: m.disp, width: width, imm: 0, alu_op: -1, wide: wide, error: ""}
@@ -656,6 +818,8 @@ plug_verify_state_clone: fn(s: PlugVerifyState) -> PlugVerifyState {
     loop v in s.regs { regs.push(v) }
     ^slots: [Int:Int]{}
     loop (k, v) in s.slots { slots[k] = v }
+    ^saved_slots: [Int:Int]{}
+    loop (k, v) in s.saved_slots { saved_slots[k] = v }
     ^stack_lo: [Int]{}
     loop v in s.stack_lo { stack_lo.push(v) }
     ^stack_hi: [Int]{}
@@ -663,6 +827,7 @@ plug_verify_state_clone: fn(s: PlugVerifyState) -> PlugVerifyState {
     PlugVerifyState{
         regs: regs,
         slots: slots,
+        saved_slots: saved_slots,
         frame_size: s.frame_size,
         min_frame_size: s.min_frame_size,
         rbp_anchored: s.rbp_anchored,
@@ -672,34 +837,50 @@ plug_verify_state_clone: fn(s: PlugVerifyState) -> PlugVerifyState {
     }
 }
 
-// Conservative meet of two abstract states; returns true if `target` changed.
-plug_verify_state_merge: fn(target: ^PlugVerifyState, incoming: PlugVerifyState) -> Bool {
+// Conservative meet (with widening on repeated loop back-edge merges) of two
+// abstract states; returns true if `target` changed.
+plug_verify_state_merge: fn(target: ^PlugVerifyState, incoming: PlugVerifyState, widen: Bool) -> Bool {
     ^changed: false
+    origin_mismatch: target.rbp_anchored != incoming.rbp_anchored || target.rbp_depth != incoming.rbp_depth
     loop r in 0..<16 {
         if target.regs[r] != incoming.regs[r] && target.regs[r] != PV_UNKNOWN {
             target.regs[r] = PV_UNKNOWN
+            target.stack_lo[r] = 0
+            target.stack_hi[r] = 0
             changed = true
         } else if target.regs[r] == PV_STACK_PTR && incoming.regs[r] == PV_STACK_PTR {
-            if incoming.stack_lo[r] < target.stack_lo[r] {
-                target.stack_lo[r] = incoming.stack_lo[r]
+            if origin_mismatch {
+                target.regs[r] = PV_UNKNOWN
+                target.stack_lo[r] = 0
+                target.stack_hi[r] = 0
                 changed = true
-            }
-            if incoming.stack_hi[r] > target.stack_hi[r] {
-                target.stack_hi[r] = incoming.stack_hi[r]
+            } else if widen && (incoming.stack_lo[r] < target.stack_lo[r] || incoming.stack_hi[r] > target.stack_hi[r]) {
+                target.regs[r] = PV_UNKNOWN
+                target.stack_lo[r] = 0
+                target.stack_hi[r] = 0
                 changed = true
+            } else {
+                if incoming.stack_lo[r] < target.stack_lo[r] {
+                    target.stack_lo[r] = incoming.stack_lo[r]
+                    changed = true
+                }
+                if incoming.stack_hi[r] > target.stack_hi[r] {
+                    target.stack_hi[r] = incoming.stack_hi[r]
+                    changed = true
+                }
             }
         }
     }
-    if target.regs[5] == PV_FRAME_ANCHOR && incoming.regs[5] == PV_FRAME_ANCHOR && target.rbp_depth != incoming.rbp_depth {
+    if origin_mismatch && target.regs[5] == PV_FRAME_ANCHOR {
         target.regs[5] = PV_UNKNOWN
         changed = true
     }
     if incoming.frame_size > target.frame_size {
-        target.frame_size = incoming.frame_size
+        target.frame_size = if widen { PLUG_VERIFY_MAX_FRAME + 1 } else { incoming.frame_size }
         changed = true
     }
     if incoming.min_frame_size < target.min_frame_size {
-        target.min_frame_size = incoming.min_frame_size
+        target.min_frame_size = if widen { -1 } else { incoming.min_frame_size }
         changed = true
     }
     if incoming.rbp_anchored && !target.rbp_anchored {
@@ -714,10 +895,20 @@ plug_verify_state_merge: fn(target: ^PlugVerifyState, incoming: PlugVerifyState)
     loop (slot, tag) in target.slots {
         if tag == PV_UNKNOWN { skip }
         other: incoming.slots.get(slot) ?? PV_UNKNOWN
-        if other != tag { to_drop.push(slot) }
+        if origin_mismatch || other != tag { to_drop.push(slot) }
     }
     loop slot in to_drop {
         target.slots[slot] = PV_UNKNOWN
+        changed = true
+    }
+    ^saved_drop: [Int]{}
+    loop (slot, tag) in target.saved_slots {
+        if tag == PV_UNKNOWN { skip }
+        other: incoming.saved_slots.get(slot) ?? PV_UNKNOWN
+        if other != tag { saved_drop.push(slot) }
+    }
+    loop slot in saved_drop {
+        target.saved_slots[slot] = PV_UNKNOWN
         changed = true
     }
     changed
@@ -748,23 +939,37 @@ plug_verify_forget_all_slots: fn(slots: ^[Int:Int]) {
     loop slot in kill { slots[slot] = PV_UNKNOWN }
 }
 
-// Invalidates any spilled frame slot potentially aliased by a stack write
-// through rbp (PV_FRAME_ANCHOR), rsp (PV_RSP), or a derived PV_STACK_PTR.
+// Invalidates any spilled frame slot and saved callee-saved register slot
+// potentially aliased by a stack write through rbp (PV_FRAME_ANCHOR),
+// rsp (PV_RSP), or a derived PV_STACK_PTR.
 plug_verify_invalidate_stack_write: fn(st: ^PlugVerifyState, base_reg: Int, index_reg: Int, disp: Int, width: Int) {
     if base_reg < 0 || base_reg >= 16 { return }
     base_tag: st.regs[base_reg]
     if base_tag == PV_FRAME_ANCHOR && base_reg == 5 && index_reg < 0 {
         plug_verify_forget_overlapping_slots(^st.slots, disp, width)
+        plug_verify_forget_overlapping_slots(^st.saved_slots, disp - st.rbp_depth, width)
     } else if base_tag == PV_RSP && base_reg == 4 && index_reg < 0 {
-        if st.rbp_anchored && st.frame_size == st.min_frame_size {
-            rbp_disp: disp - (st.frame_size - st.rbp_depth)
-            plug_verify_forget_overlapping_slots(^st.slots, rbp_disp, width)
+        if st.frame_size == st.min_frame_size {
+            if st.rbp_anchored {
+                rbp_disp: disp - (st.frame_size - st.rbp_depth)
+                plug_verify_forget_overlapping_slots(^st.slots, rbp_disp, width)
+            } else {
+                plug_verify_forget_all_slots(^st.slots)
+            }
+            plug_verify_forget_overlapping_slots(^st.saved_slots, disp - st.frame_size, width)
         } else {
             plug_verify_forget_all_slots(^st.slots)
+            plug_verify_forget_all_slots(^st.saved_slots)
         }
     } else if base_tag == PV_STACK_PTR && index_reg < 0 {
         span: (st.stack_hi[base_reg] - st.stack_lo[base_reg]) + width
-        plug_verify_forget_overlapping_slots(^st.slots, st.stack_lo[base_reg] + disp, span)
+        if st.rbp_anchored {
+            plug_verify_forget_overlapping_slots(^st.slots, st.stack_lo[base_reg] + disp, span)
+        } else {
+            plug_verify_forget_all_slots(^st.slots)
+        }
+        origin_depth: if st.rbp_anchored { st.rbp_depth } else { 0 }
+        plug_verify_forget_overlapping_slots(^st.saved_slots, st.stack_lo[base_reg] - origin_depth + disp, span)
     }
 }
 
@@ -777,11 +982,16 @@ PlugMemCheck: struct {
     reason: String,
 }
 
-plug_verify_mem_access: fn(state: PlugVerifyState, bounds: PlugVerifyBounds, base_reg: Int, index_reg: Int, scale: Int, disp: Int, width: Int, is_write: Bool) -> PlugMemCheck {
-    // RIP-relative reads (descriptor blob or float constants) are read-only;
-    // writes through RIP are always forbidden.
+plug_verify_mem_access: fn(state: PlugVerifyState, bounds: PlugVerifyBounds, base_reg: Int, index_reg: Int, scale: Int, disp: Int, width: Int, is_write: Bool, rip_next: Int, code_len: Int) -> PlugMemCheck {
+    // RIP-relative reads (descriptor blob or float constants) are read-only
+    // and must remain strictly inside the verified code image `[0, code_len)`.
     if base_reg == -2 {
         if is_write { return PlugMemCheck{ok: false, loaded_tag: PV_UNKNOWN, reason: "write to RIP-relative address"} }
+        if index_reg >= 0 { return PlugMemCheck{ok: false, loaded_tag: PV_UNKNOWN, reason: "indexed RIP-relative address is forbidden"} }
+        target: rip_next + disp
+        if target < 0 || width <= 0 || target + width > code_len {
+            return PlugMemCheck{ok: false, loaded_tag: PV_UNKNOWN, reason: "RIP-relative read out of code image bounds"}
+        }
         return PlugMemCheck{ok: true, loaded_tag: PV_UNKNOWN, reason: ""}
     }
     if base_reg < 0 || base_reg >= 16 {
@@ -808,7 +1018,7 @@ plug_verify_mem_access: fn(state: PlugVerifyState, bounds: PlugVerifyBounds, bas
         }
         if width == 8 && disp < 0 {
             loaded: state.slots.get(disp) ?? PV_UNKNOWN
-            safe_loaded: if loaded == PV_RSP || loaded == PV_FRAME_ANCHOR || loaded == PV_STACK_PTR { PV_UNKNOWN } else { loaded }
+            safe_loaded: if loaded == PV_RSP || loaded == PV_FRAME_ANCHOR || loaded == PV_STACK_PTR || plug_is_saved_tag(loaded) { PV_UNKNOWN } else { loaded }
             return PlugMemCheck{ok: true, loaded_tag: safe_loaded, reason: ""}
         }
         return PlugMemCheck{ok: true, loaded_tag: PV_UNKNOWN, reason: ""}
@@ -894,7 +1104,9 @@ plug_verify_mem_access: fn(state: PlugVerifyState, bounds: PlugVerifyBounds, bas
             return PlugMemCheck{ok: false, loaded_tag: PV_UNKNOWN, reason: "table row access out of bounds at {disp}"}
         }
         field: disp % 24
-        if field == 0 && width == 8 { return PlugMemCheck{ok: true, loaded_tag: PV_TABLE_BASE, reason: ""} }
+        // Table storage is heap-backed without guard pages; all table element
+        // accesses must go through verified runtime helpers rather than direct
+        // pointer dereference of `[table_rows + 0]`.
         if field == 8 && width == 8 { return PlugMemCheck{ok: true, loaded_tag: PV_BOUNDED32, reason: ""} }
         return PlugMemCheck{ok: true, loaded_tag: PV_UNKNOWN, reason: ""}
     }
@@ -916,13 +1128,7 @@ plug_verify_mem_access: fn(state: PlugVerifyState, bounds: PlugVerifyBounds, bas
         return PlugMemCheck{ok: true, loaded_tag: PV_UNKNOWN, reason: ""}
     }
     if base_tag == PV_TABLE_BASE {
-        if index_reg >= 0 && idx_tag != PV_BOUNDED32 {
-            return PlugMemCheck{ok: false, loaded_tag: PV_UNKNOWN, reason: "table index is not bounded"}
-        }
-        if disp < 0 {
-            return PlugMemCheck{ok: false, loaded_tag: PV_UNKNOWN, reason: "negative displacement on table base"}
-        }
-        return PlugMemCheck{ok: true, loaded_tag: PV_UNKNOWN, reason: ""}
+        return PlugMemCheck{ok: false, loaded_tag: PV_UNKNOWN, reason: "direct memory access through table base is forbidden"}
     }
     if base_tag == PV_GLOBALS {
         if index_reg >= 0 || disp < 0 || disp + width > bounds.globals * 8 {
@@ -946,10 +1152,10 @@ plug_verify_mem_access: fn(state: PlugVerifyState, bounds: PlugVerifyBounds, bas
 }
 
 // Verifies one translated guest function inside `code` against `bounds` and
-// `allowed_calls` (map of absolute code-buffer offsets that direct `call`
-// instructions are permitted to target). Returns `None` when safe, or a
-// `PlugVerifyFailure` naming the function, byte offset and violation.
-plug_verify_function: fn(code: [U8], func: PlugVerifyFunc, bounds: PlugVerifyBounds, allowed_calls: [Int:Bool]) -> PlugVerifyFailure? {
+// `call_targets` (map of absolute code-buffer offsets and ABI contracts that
+// direct `call` instructions are permitted to target). Returns `None` when
+// safe, or a `PlugVerifyFailure` naming the function, byte offset and reason.
+plug_verify_function: fn(code: [U8], func: PlugVerifyFunc, bounds: PlugVerifyBounds, call_targets: [Int:PlugCallTarget]) -> PlugVerifyFailure? {
     end: func.offset + func.size
     if func.offset < 0 || func.size <= 0 || end > code.len() {
         return Val(plug_verify_fail(func.name, func.offset, "function slice outside code buffer"))
@@ -980,7 +1186,7 @@ plug_verify_function: fn(code: [U8], func: PlugVerifyFunc, bounds: PlugVerifyBou
             }
         } else if insn.kind == PV_OP_CALL_REL {
             target: insn.offset + insn.length + insn.imm
-            if allowed_calls.get(target) == None {
+            if call_targets.get(target) == None {
                 return Val(plug_verify_fail(func.name, insn.offset - func.offset, "call targets unverified address 0x{target}"))
             }
         }
@@ -994,15 +1200,24 @@ plug_verify_function: fn(code: [U8], func: PlugVerifyFunc, bounds: PlugVerifyBou
         entry_lo.push(0)
         entry_hi.push(0)
     }
-    // Only rsp starts verified; rbp must be explicitly anchored via 64-bit
-    // `mov rbp, rsp` in the function prologue before frame-relative use.
+    // Only rsp starts verified as a stack pointer; rbp must be explicitly
+    // anchored via 64-bit `mov rbp, rsp` before frame-relative use. All six
+    // System V callee-saved registers carry unique entry tokens that must be
+    // restored at every `ret`.
+    entry_regs[3] = PV_SAVED_RBX
     entry_regs[4] = PV_RSP
+    entry_regs[5] = PV_SAVED_RBP
     entry_regs[7] = PV_INSTANCE
+    entry_regs[12] = PV_SAVED_R12
+    entry_regs[13] = PV_SAVED_R13
+    entry_regs[14] = PV_SAVED_R14
+    entry_regs[15] = PV_SAVED_R15
     if func.has_area && func.area_reg >= 0 && func.area_reg < 16 {
         entry_regs[func.area_reg] = PV_AREA
     }
     ^states: [PlugVerifyState]{}
     ^reached: [Bool]{}
+    ^merge_counts: [Int]{}
     loop _ in 0..<insns.len() {
         ^blank: [Int]{}
         ^blank_lo: [Int]{}
@@ -1015,6 +1230,7 @@ plug_verify_function: fn(code: [U8], func: PlugVerifyFunc, bounds: PlugVerifyBou
         states.push(PlugVerifyState{
             regs: blank,
             slots: [Int:Int]{},
+            saved_slots: [Int:Int]{},
             frame_size: 0,
             min_frame_size: 0,
             rbp_anchored: false,
@@ -1023,10 +1239,12 @@ plug_verify_function: fn(code: [U8], func: PlugVerifyFunc, bounds: PlugVerifyBou
             stack_hi: blank_hi,
         })
         reached.push(false)
+        merge_counts.push(0)
     }
     states[0] = PlugVerifyState{
         regs: entry_regs,
         slots: [Int:Int]{},
+        saved_slots: [Int:Int]{},
         frame_size: 0,
         min_frame_size: 0,
         rbp_anchored: false,
@@ -1035,42 +1253,60 @@ plug_verify_function: fn(code: [U8], func: PlugVerifyFunc, bounds: PlugVerifyBou
         stack_hi: entry_hi,
     }
     reached[0] = true
+    code_len: code.len()
     ^worklist: [Int]{0}
     loop worklist.len() > 0 {
         idx: worklist.pop() ?? break
         insn: insns[idx]
+        rip_next: insn.offset + insn.length
         ^st: plug_verify_state_clone(states[idx])
         // Enforce memory access rules and compute transfer function.
         if insn.kind == PV_OP_MOV_LOAD {
-            mc: plug_verify_mem_access(st, bounds, insn.mem_base, insn.mem_index, insn.mem_scale, insn.mem_disp, insn.width, false)
+            mc: plug_verify_mem_access(st, bounds, insn.mem_base, insn.mem_index, insn.mem_scale, insn.mem_disp, insn.width, false, rip_next, code_len)
             if !mc.ok { return Val(plug_verify_fail(func.name, insn.offset - func.offset, mc.reason)) }
             if insn.dst >= 0 && insn.dst < 16 {
                 if insn.dst == 4 { return Val(plug_verify_fail(func.name, insn.offset - func.offset, "loading into rsp is forbidden")) }
-                if insn.dst == 5 {
+                ^reloaded_saved: PV_UNKNOWN
+                if insn.wide && insn.width == 8 && insn.mem_index < 0 {
+                    if insn.mem_base == 5 && st.regs[5] == PV_FRAME_ANCHOR && st.rbp_anchored {
+                        reloaded_saved = st.saved_slots.get(insn.mem_disp - st.rbp_depth) ?? PV_UNKNOWN
+                    } else if insn.mem_base == 4 && st.regs[4] == PV_RSP && st.frame_size == st.min_frame_size {
+                        reloaded_saved = st.saved_slots.get(insn.mem_disp - st.frame_size) ?? PV_UNKNOWN
+                    }
+                }
+                if plug_is_saved_tag(reloaded_saved) {
+                    st.regs[insn.dst] = reloaded_saved
+                } else if insn.dst == 5 {
                     // Spill reload or memory load into rbp always demotes rbp.
                     st.regs[5] = PV_UNKNOWN
                 } else if !insn.wide && insn.width == 4 {
                     // 32-bit loads zero-extend into 64 bits -> Bounded32.
                     st.regs[insn.dst] = PV_BOUNDED32
                 } else if insn.wide && insn.width == 8 {
-                    safe_tag: if mc.loaded_tag == PV_RSP || mc.loaded_tag == PV_FRAME_ANCHOR || mc.loaded_tag == PV_STACK_PTR { PV_UNKNOWN } else { mc.loaded_tag }
+                    safe_tag: if mc.loaded_tag == PV_RSP || mc.loaded_tag == PV_FRAME_ANCHOR || mc.loaded_tag == PV_STACK_PTR || plug_is_saved_tag(mc.loaded_tag) { PV_UNKNOWN } else { mc.loaded_tag }
                     st.regs[insn.dst] = safe_tag
                 } else {
                     st.regs[insn.dst] = PV_UNKNOWN
                 }
             }
         } else if insn.kind == PV_OP_MOV_STORE {
-            mc: plug_verify_mem_access(st, bounds, insn.mem_base, insn.mem_index, insn.mem_scale, insn.mem_disp, insn.width, true)
+            mc: plug_verify_mem_access(st, bounds, insn.mem_base, insn.mem_index, insn.mem_scale, insn.mem_disp, insn.width, true, rip_next, code_len)
             if !mc.ok { return Val(plug_verify_fail(func.name, insn.offset - func.offset, mc.reason)) }
             plug_verify_invalidate_stack_write(^st, insn.mem_base, insn.mem_index, insn.mem_disp, insn.width)
-            if insn.mem_base == 5 && st.regs[5] == PV_FRAME_ANCHOR && insn.mem_index < 0 && insn.wide && insn.width == 8 && insn.src >= 0 && insn.src < 16 {
+            if insn.wide && insn.width == 8 && insn.mem_index < 0 && insn.src >= 0 && insn.src < 16 {
                 src_tag: st.regs[insn.src]
-                if src_tag != PV_RSP && src_tag != PV_FRAME_ANCHOR && src_tag != PV_STACK_PTR {
-                    st.slots[insn.mem_disp] = src_tag
+                if insn.mem_base == 5 && st.regs[5] == PV_FRAME_ANCHOR && st.rbp_anchored {
+                    if plug_is_saved_tag(src_tag) {
+                        st.saved_slots[insn.mem_disp - st.rbp_depth] = src_tag
+                    } else if src_tag != PV_RSP && src_tag != PV_FRAME_ANCHOR && src_tag != PV_STACK_PTR {
+                        st.slots[insn.mem_disp] = src_tag
+                    }
+                } else if insn.mem_base == 4 && st.regs[4] == PV_RSP && st.frame_size == st.min_frame_size && plug_is_saved_tag(src_tag) {
+                    st.saved_slots[insn.mem_disp - st.frame_size] = src_tag
                 }
             }
         } else if insn.kind == PV_OP_MEM_READ {
-            mc: plug_verify_mem_access(st, bounds, insn.mem_base, insn.mem_index, insn.mem_scale, insn.mem_disp, insn.width, false)
+            mc: plug_verify_mem_access(st, bounds, insn.mem_base, insn.mem_index, insn.mem_scale, insn.mem_disp, insn.width, false, rip_next, code_len)
             if !mc.ok { return Val(plug_verify_fail(func.name, insn.offset - func.offset, mc.reason)) }
             if insn.dst >= 0 && insn.dst < 16 {
                 if insn.dst == 4 { return Val(plug_verify_fail(func.name, insn.offset - func.offset, "writing rsp from memory is forbidden")) }
@@ -1078,12 +1314,12 @@ plug_verify_function: fn(code: [U8], func: PlugVerifyFunc, bounds: PlugVerifyBou
             }
             if insn.alu_op == 99 { st.regs[2] = PV_UNKNOWN }
         } else if insn.kind == PV_OP_MEM_WRITE {
-            mc: plug_verify_mem_access(st, bounds, insn.mem_base, insn.mem_index, insn.mem_scale, insn.mem_disp, insn.width, true)
+            mc: plug_verify_mem_access(st, bounds, insn.mem_base, insn.mem_index, insn.mem_scale, insn.mem_disp, insn.width, true, rip_next, code_len)
             if !mc.ok { return Val(plug_verify_fail(func.name, insn.offset - func.offset, mc.reason)) }
             plug_verify_invalidate_stack_write(^st, insn.mem_base, insn.mem_index, insn.mem_disp, insn.width)
         } else if insn.kind == PV_OP_ZERO32 {
             if insn.has_mem {
-                mc: plug_verify_mem_access(st, bounds, insn.mem_base, insn.mem_index, insn.mem_scale, insn.mem_disp, insn.width, false)
+                mc: plug_verify_mem_access(st, bounds, insn.mem_base, insn.mem_index, insn.mem_scale, insn.mem_disp, insn.width, false, rip_next, code_len)
                 if !mc.ok { return Val(plug_verify_fail(func.name, insn.offset - func.offset, mc.reason)) }
             }
             if insn.dst >= 0 && insn.dst < 16 {
@@ -1093,7 +1329,7 @@ plug_verify_function: fn(code: [U8], func: PlugVerifyFunc, bounds: PlugVerifyBou
         } else if insn.kind == PV_OP_MOV_RR {
             if insn.dst >= 0 && insn.dst < 16 && insn.src >= 0 && insn.src < 16 {
                 if insn.dst == 4 {
-                    if !insn.wide {
+                    if !(insn.wide && insn.width == 8) {
                         return Val(plug_verify_fail(func.name, insn.offset - func.offset, "non-64-bit move into rsp is forbidden"))
                     }
                     if insn.src == 5 && st.regs[5] == PV_FRAME_ANCHOR && st.rbp_anchored {
@@ -1106,18 +1342,30 @@ plug_verify_function: fn(code: [U8], func: PlugVerifyFunc, bounds: PlugVerifyBou
                         return Val(plug_verify_fail(func.name, insn.offset - func.offset, "moving non-frame-anchor value into rsp"))
                     }
                 } else if insn.dst == 5 {
-                    if insn.wide && insn.src == 4 && st.regs[4] == PV_RSP && st.frame_size <= 8 && st.min_frame_size == st.frame_size && !st.rbp_anchored {
+                    if insn.wide && insn.width == 8 && insn.src == 4 && st.regs[4] == PV_RSP && st.frame_size <= 8 && st.min_frame_size == st.frame_size && !st.rbp_anchored {
                         st.regs[5] = PV_FRAME_ANCHOR
                         st.rbp_anchored = true
                         st.rbp_depth = st.frame_size
-                    } else if insn.wide && insn.src == 5 {
+                        // Demote any pre-anchor PV_STACK_PTR registers so their
+                        // entry-rsp offsets can never be reinterpreted relative to rbp.
+                        loop r in 0..<16 {
+                            if st.regs[r] == PV_STACK_PTR {
+                                st.regs[r] = PV_UNKNOWN
+                                st.stack_lo[r] = 0
+                                st.stack_hi[r] = 0
+                            }
+                        }
+                        plug_verify_forget_all_slots(^st.slots)
+                    } else if insn.wide && insn.width == 8 && insn.src == 5 {
                         // Self-move `mov rbp, rbp` preserves current rbp state.
+                    } else if insn.wide && insn.width == 8 && st.regs[insn.src] == PV_SAVED_RBP {
+                        st.regs[5] = PV_SAVED_RBP
                     } else {
                         // Any other write to rbp (non-wide, non-PV_RSP, or re-anchoring
                         // in a deeper/already-anchored frame) demotes rbp to PV_UNKNOWN.
                         st.regs[5] = PV_UNKNOWN
                     }
-                } else if insn.wide {
+                } else if insn.wide && insn.width == 8 {
                     src_tag: st.regs[insn.src]
                     if src_tag == PV_RSP || src_tag == PV_FRAME_ANCHOR {
                         st.regs[insn.dst] = PV_UNKNOWN
@@ -1128,7 +1376,7 @@ plug_verify_function: fn(code: [U8], func: PlugVerifyFunc, bounds: PlugVerifyBou
                             st.stack_hi[insn.dst] = st.stack_hi[insn.src]
                         }
                     }
-                } else if insn.width == 4 {
+                } else if !insn.wide && insn.width == 4 {
                     st.regs[insn.dst] = PV_BOUNDED32
                 } else {
                     // 8-bit or 16-bit moves preserve upper bits -> PV_UNKNOWN.
@@ -1141,7 +1389,7 @@ plug_verify_function: fn(code: [U8], func: PlugVerifyFunc, bounds: PlugVerifyBou
                 if insn.dst == 5 {
                     st.regs[5] = PV_UNKNOWN
                 } else {
-                    is_u32: (!insn.wide && insn.width == 4) || (insn.wide && insn.imm >= 0 && insn.imm <= 4294967295)
+                    is_u32: (!insn.wide && insn.width == 4) || (insn.wide && insn.width == 8 && insn.imm >= 0 && insn.imm <= 4294967295)
                     st.regs[insn.dst] = if is_u32 { PV_BOUNDED32 } else { PV_UNKNOWN }
                 }
             }
@@ -1150,7 +1398,7 @@ plug_verify_function: fn(code: [U8], func: PlugVerifyFunc, bounds: PlugVerifyBou
                 base_tag: if insn.mem_base >= 0 && insn.mem_base < 16 { st.regs[insn.mem_base] } else { PV_UNKNOWN }
                 idx_tag: if insn.mem_index >= 0 && insn.mem_index < 16 { st.regs[insn.mem_index] } else { -1 }
                 if insn.dst == 4 {
-                    if !(insn.wide && insn.mem_base == 5 && base_tag == PV_FRAME_ANCHOR && st.rbp_anchored && insn.mem_index < 0 && insn.mem_disp <= 0 && st.rbp_depth + (0 - insn.mem_disp) <= PLUG_VERIFY_MAX_FRAME) {
+                    if !(insn.wide && insn.width == 8 && insn.mem_base == 5 && base_tag == PV_FRAME_ANCHOR && st.rbp_anchored && insn.mem_index < 0 && insn.mem_disp <= 0 && st.rbp_depth + (0 - insn.mem_disp) <= PLUG_VERIFY_MAX_FRAME) {
                         return Val(plug_verify_fail(func.name, insn.offset - func.offset, "lea into rsp is forbidden"))
                     }
                     new_frame: st.rbp_depth + (0 - insn.mem_disp)
@@ -1161,11 +1409,11 @@ plug_verify_function: fn(code: [U8], func: PlugVerifyFunc, bounds: PlugVerifyBou
                     // Demote rbp so it can never be shifted downward via lea while
                     // keeping PV_FRAME_ANCHOR status to bypass the frame cap.
                     st.regs[5] = PV_UNKNOWN
-                } else if insn.wide && insn.mem_base == 5 && base_tag == PV_FRAME_ANCHOR && st.rbp_anchored && insn.mem_index < 0 && insn.mem_disp >= 0 - PLUG_VERIFY_MAX_FRAME && insn.mem_disp <= 0 && st.rbp_depth - insn.mem_disp <= PLUG_VERIFY_MAX_FRAME {
+                } else if insn.wide && insn.width == 8 && insn.mem_base == 5 && base_tag == PV_FRAME_ANCHOR && st.rbp_anchored && insn.mem_index < 0 && insn.mem_disp >= 0 - PLUG_VERIFY_MAX_FRAME && insn.mem_disp <= 0 && st.rbp_depth - insn.mem_disp <= PLUG_VERIFY_MAX_FRAME {
                     st.regs[insn.dst] = PV_STACK_PTR
                     st.stack_lo[insn.dst] = insn.mem_disp
                     st.stack_hi[insn.dst] = insn.mem_disp
-                } else if insn.wide && insn.mem_base == 4 && base_tag == PV_RSP && insn.mem_index < 0 && insn.mem_disp >= 0 - PLUG_VERIFY_MAX_FRAME && st.frame_size - insn.mem_disp <= PLUG_VERIFY_MAX_FRAME {
+                } else if insn.wide && insn.width == 8 && insn.mem_base == 4 && base_tag == PV_RSP && insn.mem_index < 0 && insn.mem_disp >= 0 - PLUG_VERIFY_MAX_FRAME && st.frame_size - insn.mem_disp <= PLUG_VERIFY_MAX_FRAME {
                     header_bytes: if st.rbp_anchored { st.rbp_depth } else { 0 }
                     off_hi: insn.mem_disp - (st.min_frame_size - header_bytes)
                     off_lo: insn.mem_disp - (st.frame_size - header_bytes)
@@ -1176,7 +1424,7 @@ plug_verify_function: fn(code: [U8], func: PlugVerifyFunc, bounds: PlugVerifyBou
                     } else {
                         st.regs[insn.dst] = PV_UNKNOWN
                     }
-                } else if insn.wide && base_tag == PV_MEM_BASE && (insn.mem_index < 0 || (idx_tag == PV_BOUNDED32 && insn.mem_scale == 1)) && insn.mem_disp >= 0 {
+                } else if insn.wide && insn.width == 8 && base_tag == PV_MEM_BASE && (insn.mem_index < 0 || (idx_tag == PV_BOUNDED32 && insn.mem_scale == 1)) && insn.mem_disp >= 0 {
                     st.regs[insn.dst] = PV_MEM_PTR
                 } else if !insn.wide && insn.width == 4 {
                     st.regs[insn.dst] = PV_BOUNDED32
@@ -1187,7 +1435,7 @@ plug_verify_function: fn(code: [U8], func: PlugVerifyFunc, bounds: PlugVerifyBou
         } else if insn.kind == PV_OP_ALU_IMM_R {
             if insn.alu_op != 7 && insn.dst >= 0 && insn.dst < 16 {
                 if insn.dst == 4 {
-                    if !insn.wide {
+                    if !(insn.wide && insn.width == 8) {
                         return Val(plug_verify_fail(func.name, insn.offset - func.offset, "non-64-bit stack pointer adjustment is forbidden"))
                     }
                     if insn.alu_op == 5 && insn.imm >= 0 {
@@ -1207,7 +1455,7 @@ plug_verify_function: fn(code: [U8], func: PlugVerifyFunc, bounds: PlugVerifyBou
                     }
                 } else if insn.dst == 5 {
                     st.regs[5] = PV_UNKNOWN
-                } else if insn.alu_op == 4 && insn.imm >= 0 && (insn.wide || insn.width == 4) {
+                } else if insn.alu_op == 4 && insn.imm >= 0 && ((insn.wide && insn.width == 8) || (!insn.wide && insn.width == 4)) {
                     st.regs[insn.dst] = PV_BOUNDED32
                 } else if !insn.wide && insn.width == 4 {
                     st.regs[insn.dst] = PV_BOUNDED32
@@ -1216,7 +1464,7 @@ plug_verify_function: fn(code: [U8], func: PlugVerifyFunc, bounds: PlugVerifyBou
                 }
             }
         } else if insn.kind == PV_OP_ALU_IMM_M {
-            mc: plug_verify_mem_access(st, bounds, insn.mem_base, insn.mem_index, insn.mem_scale, insn.mem_disp, insn.width, insn.alu_op != 7)
+            mc: plug_verify_mem_access(st, bounds, insn.mem_base, insn.mem_index, insn.mem_scale, insn.mem_disp, insn.width, insn.alu_op != 7, rip_next, code_len)
             if !mc.ok { return Val(plug_verify_fail(func.name, insn.offset - func.offset, mc.reason)) }
             if insn.alu_op != 7 {
                 plug_verify_invalidate_stack_write(^st, insn.mem_base, insn.mem_index, insn.mem_disp, insn.width)
@@ -1231,13 +1479,13 @@ plug_verify_function: fn(code: [U8], func: PlugVerifyFunc, bounds: PlugVerifyBou
                 } else {
                     dst_tag: st.regs[insn.dst]
                     src_tag: if insn.src >= 0 && insn.src < 16 { st.regs[insn.src] } else { PV_UNKNOWN }
-                    if insn.alu_op == 6 && insn.dst == insn.src && (insn.wide || insn.width == 4) {
+                    if insn.alu_op == 6 && insn.dst == insn.src && ((insn.wide && insn.width == 8) || (!insn.wide && insn.width == 4)) {
                         // 32/64-bit `xor r, r` zeros the full register -> Bounded32.
                         st.regs[insn.dst] = PV_BOUNDED32
-                    } else if insn.alu_op == 0 && insn.wide && ((dst_tag == PV_MEM_BASE && src_tag == PV_BOUNDED32) || (dst_tag == PV_BOUNDED32 && src_tag == PV_MEM_BASE)) {
+                    } else if insn.alu_op == 0 && insn.wide && insn.width == 8 && ((dst_tag == PV_MEM_BASE && src_tag == PV_BOUNDED32) || (dst_tag == PV_BOUNDED32 && src_tag == PV_MEM_BASE)) {
                         // `add mem_base, bounded32` stays inside the 8 GiB guard reservation.
                         st.regs[insn.dst] = PV_MEM_PTR
-                    } else if insn.alu_op == 4 && (insn.wide || insn.width == 4) && (dst_tag == PV_BOUNDED32 || src_tag == PV_BOUNDED32) {
+                    } else if insn.alu_op == 4 && ((insn.wide && insn.width == 8) || (!insn.wide && insn.width == 4)) && (dst_tag == PV_BOUNDED32 || src_tag == PV_BOUNDED32) {
                         st.regs[insn.dst] = PV_BOUNDED32
                     } else if !insn.wide && insn.width == 4 {
                         st.regs[insn.dst] = PV_BOUNDED32
@@ -1247,7 +1495,7 @@ plug_verify_function: fn(code: [U8], func: PlugVerifyFunc, bounds: PlugVerifyBou
                 }
             }
         } else if insn.kind == PV_OP_ALU_RM {
-            mc: plug_verify_mem_access(st, bounds, insn.mem_base, insn.mem_index, insn.mem_scale, insn.mem_disp, insn.width, false)
+            mc: plug_verify_mem_access(st, bounds, insn.mem_base, insn.mem_index, insn.mem_scale, insn.mem_disp, insn.width, false, rip_next, code_len)
             if !mc.ok { return Val(plug_verify_fail(func.name, insn.offset - func.offset, mc.reason)) }
             if insn.alu_op != 7 && insn.dst >= 0 && insn.dst < 16 {
                 if insn.dst == 4 { return Val(plug_verify_fail(func.name, insn.offset - func.offset, "dynamic rsp modification from memory is forbidden")) }
@@ -1258,12 +1506,12 @@ plug_verify_function: fn(code: [U8], func: PlugVerifyFunc, bounds: PlugVerifyBou
                 }
             }
         } else if insn.kind == PV_OP_ALU_MR {
-            mc: plug_verify_mem_access(st, bounds, insn.mem_base, insn.mem_index, insn.mem_scale, insn.mem_disp, insn.width, true)
+            mc: plug_verify_mem_access(st, bounds, insn.mem_base, insn.mem_index, insn.mem_scale, insn.mem_disp, insn.width, true, rip_next, code_len)
             if !mc.ok { return Val(plug_verify_fail(func.name, insn.offset - func.offset, mc.reason)) }
             plug_verify_invalidate_stack_write(^st, insn.mem_base, insn.mem_index, insn.mem_disp, insn.width)
         } else if insn.kind == PV_OP_PUSH {
             if insn.has_mem {
-                mc: plug_verify_mem_access(st, bounds, insn.mem_base, insn.mem_index, insn.mem_scale, insn.mem_disp, insn.width, false)
+                mc: plug_verify_mem_access(st, bounds, insn.mem_base, insn.mem_index, insn.mem_scale, insn.mem_disp, insn.width, false, rip_next, code_len)
                 if !mc.ok { return Val(plug_verify_fail(func.name, insn.offset - func.offset, mc.reason)) }
             }
             st.frame_size += 8
@@ -1271,10 +1519,19 @@ plug_verify_function: fn(code: [U8], func: PlugVerifyFunc, bounds: PlugVerifyBou
             if st.frame_size > PLUG_VERIFY_MAX_FRAME {
                 return Val(plug_verify_fail(func.name, insn.offset - func.offset, "guest stack frame size exceeds 64 KiB cap"))
             }
-            if st.rbp_anchored && st.frame_size == st.min_frame_size {
-                plug_verify_forget_overlapping_slots(^st.slots, st.rbp_depth - st.frame_size, 8)
+            if st.frame_size == st.min_frame_size {
+                if st.rbp_anchored {
+                    plug_verify_forget_overlapping_slots(^st.slots, st.rbp_depth - st.frame_size, 8)
+                } else {
+                    plug_verify_forget_all_slots(^st.slots)
+                }
+                plug_verify_forget_overlapping_slots(^st.saved_slots, 0 - st.frame_size, 8)
+                if !insn.has_mem && insn.dst >= 0 && insn.dst < 16 && plug_is_saved_tag(st.regs[insn.dst]) {
+                    st.saved_slots[0 - st.frame_size] = st.regs[insn.dst]
+                }
             } else {
                 plug_verify_forget_all_slots(^st.slots)
+                plug_verify_forget_all_slots(^st.saved_slots)
             }
         } else if insn.kind == PV_OP_POP {
             if insn.dst == 4 {
@@ -1283,27 +1540,58 @@ plug_verify_function: fn(code: [U8], func: PlugVerifyFunc, bounds: PlugVerifyBou
             if st.min_frame_size < 8 {
                 return Val(plug_verify_fail(func.name, insn.offset - func.offset, "pop underflows guest stack frame"))
             }
+            popped_saved: if st.frame_size == st.min_frame_size { st.saved_slots.get(0 - st.frame_size) ?? PV_UNKNOWN } else { PV_UNKNOWN }
             st.frame_size -= 8
             st.min_frame_size -= 8
             if insn.dst >= 0 && insn.dst < 16 {
-                // Demotes rbp (dst == 5) and any GP register to PV_UNKNOWN.
-                st.regs[insn.dst] = PV_UNKNOWN
+                st.regs[insn.dst] = if plug_is_saved_tag(popped_saved) { popped_saved } else { PV_UNKNOWN }
             }
         } else if insn.kind == PV_OP_LEAVE {
             if !(st.regs[5] == PV_FRAME_ANCHOR && st.rbp_anchored && st.rbp_depth >= 8) {
                 return Val(plug_verify_fail(func.name, insn.offset - func.offset, "leave without verified frame anchor is forbidden"))
             }
+            popped_saved: st.saved_slots.get(0 - st.rbp_depth) ?? PV_UNKNOWN
             st.regs[4] = PV_RSP
-            st.regs[5] = PV_UNKNOWN
+            st.regs[5] = if plug_is_saved_tag(popped_saved) { popped_saved } else { PV_UNKNOWN }
             st.frame_size = st.rbp_depth - 8
             st.min_frame_size = st.rbp_depth - 8
         } else if insn.kind == PV_OP_RET {
             if st.frame_size != 0 || st.min_frame_size != 0 {
                 return Val(plug_verify_fail(func.name, insn.offset - func.offset, "ret with unbalanced stack frame is forbidden"))
             }
+            if st.regs[3] != PV_SAVED_RBX {
+                return Val(plug_verify_fail(func.name, insn.offset - func.offset, "ret without restoring callee-saved register r3"))
+            }
+            if st.regs[5] != PV_SAVED_RBP {
+                return Val(plug_verify_fail(func.name, insn.offset - func.offset, "ret without restoring callee-saved register r5"))
+            }
+            if st.regs[12] != PV_SAVED_R12 {
+                return Val(plug_verify_fail(func.name, insn.offset - func.offset, "ret without restoring callee-saved register r12"))
+            }
+            if st.regs[13] != PV_SAVED_R13 {
+                return Val(plug_verify_fail(func.name, insn.offset - func.offset, "ret without restoring callee-saved register r13"))
+            }
+            if st.regs[14] != PV_SAVED_R14 {
+                return Val(plug_verify_fail(func.name, insn.offset - func.offset, "ret without restoring callee-saved register r14"))
+            }
+            if st.regs[15] != PV_SAVED_R15 {
+                return Val(plug_verify_fail(func.name, insn.offset - func.offset, "ret without restoring callee-saved register r15"))
+            }
         } else if insn.kind == PV_OP_CALL_REL {
+            target: rip_next + insn.imm
+            ct: call_targets.get(target) ?? return Val(plug_verify_fail(func.name, insn.offset - func.offset, "call targets unverified address 0x{target}"))
+            if st.regs[7] != PV_INSTANCE {
+                return Val(plug_verify_fail(func.name, insn.offset - func.offset, "call without verified guest instance pointer in rdi"))
+            }
+            if ct.has_area && ct.area_reg >= 0 && ct.area_reg < 16 && st.regs[ct.area_reg] != PV_AREA {
+                return Val(plug_verify_fail(func.name, insn.offset - func.offset, "call without verified export area pointer in r{ct.area_reg}"))
+            }
+            if st.frame_size + 8 > PLUG_VERIFY_MAX_FRAME {
+                return Val(plug_verify_fail(func.name, insn.offset - func.offset, "call exceeds 64 KiB guest stack frame cap"))
+            }
             // System V caller-saved registers become Unknown across calls;
-            // callee-saved (rbx, rbp, r12..r15) and rsp are preserved.
+            // callee-saved (rbx, rbp, r12..r15) and rsp are preserved because
+            // every guest function proves restoration at every `ret`.
             st.regs[0] = PV_UNKNOWN
             st.regs[1] = PV_UNKNOWN
             st.regs[2] = PV_UNKNOWN
@@ -1313,6 +1601,24 @@ plug_verify_function: fn(code: [U8], func: PlugVerifyFunc, bounds: PlugVerifyBou
             st.regs[9] = PV_UNKNOWN
             st.regs[10] = PV_UNKNOWN
             st.regs[11] = PV_UNKNOWN
+            st.stack_lo[0] = 0
+            st.stack_hi[0] = 0
+            st.stack_lo[1] = 0
+            st.stack_hi[1] = 0
+            st.stack_lo[2] = 0
+            st.stack_hi[2] = 0
+            st.stack_lo[6] = 0
+            st.stack_hi[6] = 0
+            st.stack_lo[7] = 0
+            st.stack_hi[7] = 0
+            st.stack_lo[8] = 0
+            st.stack_hi[8] = 0
+            st.stack_lo[9] = 0
+            st.stack_hi[9] = 0
+            st.stack_lo[10] = 0
+            st.stack_hi[10] = 0
+            st.stack_lo[11] = 0
+            st.stack_hi[11] = 0
         } else if insn.kind == PV_OP_PLAIN {
             if insn.dst >= 0 && insn.dst < 16 {
                 if insn.dst == 4 { return Val(plug_verify_fail(func.name, insn.offset - func.offset, "modifying rsp is forbidden")) }
@@ -1329,10 +1635,10 @@ plug_verify_function: fn(code: [U8], func: PlugVerifyFunc, bounds: PlugVerifyBou
         if insn.kind == PV_OP_RET || insn.kind == PV_OP_UD2 {
             // No fallthrough.
         } else if insn.kind == PV_OP_JMP_REL {
-            target: insn.offset + insn.length + insn.imm
+            target: rip_next + insn.imm
             if by_offset.get(target) == .Val(tidx) { succs.push(tidx) }
         } else if insn.kind == PV_OP_JCC_REL {
-            target: insn.offset + insn.length + insn.imm
+            target: rip_next + insn.imm
             if by_offset.get(target) == .Val(tidx) { succs.push(tidx) }
             if idx + 1 >= insns.len() {
                 return Val(plug_verify_fail(func.name, insn.offset - func.offset, "control flow falls off end of function"))
@@ -1351,7 +1657,12 @@ plug_verify_function: fn(code: [U8], func: PlugVerifyFunc, bounds: PlugVerifyBou
                 worklist.push(next_idx)
             } else {
                 ^target_state: plug_verify_state_clone(states[next_idx])
-                if plug_verify_state_merge(^target_state, st) {
+                widen: merge_counts[next_idx] >= 2
+                if plug_verify_state_merge(^target_state, st, widen) {
+                    merge_counts[next_idx] += 1
+                    if merge_counts[next_idx] > 64 {
+                        return Val(plug_verify_fail(func.name, insns[next_idx].offset - func.offset, "control-flow verification exceeded iteration bound"))
+                    }
                     states[next_idx] = target_state
                     worklist.push(next_idx)
                 }
@@ -1364,11 +1675,15 @@ plug_verify_function: fn(code: [U8], func: PlugVerifyFunc, bounds: PlugVerifyBou
 // Verifies every translated function in a code image. Returns `None` when the
 // whole image is proved safe, else the first `PlugVerifyFailure`.
 plug_verify_module: fn(code: [U8], funcs: [PlugVerifyFunc], bounds: PlugVerifyBounds, helper_targets: [Int]) -> PlugVerifyFailure? {
-    ^allowed: [Int:Bool]{}
-    loop func in funcs { allowed[func.offset] = true }
-    loop helper in helper_targets { allowed[helper] = true }
+    ^call_targets: [Int:PlugCallTarget]{}
+    loop helper in helper_targets {
+        call_targets[helper] = PlugCallTarget{is_guest: false, has_area: false, area_reg: -1}
+    }
     loop func in funcs {
-        if plug_verify_function(code, func, bounds, allowed) == .Val(failure) {
+        call_targets[func.offset] = PlugCallTarget{is_guest: true, has_area: func.has_area, area_reg: func.area_reg}
+    }
+    loop func in funcs {
+        if plug_verify_function(code, func, bounds, call_targets) == .Val(failure) {
             return Val(failure)
         }
     }
@@ -1724,3 +2039,218 @@ plug_verify_module: fn(code: [U8], funcs: [PlugVerifyFunc], bounds: PlugVerifyBo
     assert(r_poc10d != None)
     if r_poc10d == .Val(f) { assert(f.reason == "ret with unbalanced stack frame is forbidden") }
 }
+
+#Test("plugin code verifier rejects 0x66+REX.W desync, REX.W byte ops, SSE decoding, legacy hi8, stack origin desync, table deref, call ABI, OOB RIP read and widening loops") {
+    bounds: PlugVerifyBounds{memories: 1, tables: 1, globals: 1, datas: 0, elems: 0}
+
+    // 1. 12-byte 0x66 + REX.W imm_bytes decoder desync hiding `syscall` (0F 05):
+    //    `66 48 C7 C0 00 00 B8 00` (mov rax, 0x00b80000); `0F 05` (syscall); `90 C3`
+    c_desync_c7: [U8]{0x66, 0x48, 0xc7, 0xc0, 0x00, 0x00, 0xb8, 0x00, 0x0f, 0x05, 0x90, 0xc3}
+    r_desync_c7: plug_verify_module(c_desync_c7, [PlugVerifyFunc]{PlugVerifyFunc{name: "bad_desync_c7", offset: 0, size: c_desync_c7.len(), has_area: false, area_reg: -1}}, bounds, [Int]{})
+    assert(r_desync_c7 != None)
+    if r_desync_c7 == .Val(f) {
+        assert(f.reason == "forbidden syscall instruction")
+        assert(f.offset == 8)
+    }
+    // Same desync across 0x81, 0xF7 /0, and 0x69.
+    c_desync_81: [U8]{0x66, 0x48, 0x81, 0xc0, 0x00, 0x00, 0xb8, 0x00, 0x0f, 0x05, 0x90, 0xc3}
+    r_desync_81: plug_verify_module(c_desync_81, [PlugVerifyFunc]{PlugVerifyFunc{name: "bad_desync_81", offset: 0, size: c_desync_81.len(), has_area: false, area_reg: -1}}, bounds, [Int]{})
+    assert(r_desync_81 != None)
+    if r_desync_81 == .Val(f) { assert(f.reason == "forbidden syscall instruction") }
+    c_desync_f7: [U8]{0x66, 0x48, 0xf7, 0xc0, 0x00, 0x00, 0xb8, 0x00, 0x0f, 0x05, 0x90, 0xc3}
+    r_desync_f7: plug_verify_module(c_desync_f7, [PlugVerifyFunc]{PlugVerifyFunc{name: "bad_desync_f7", offset: 0, size: c_desync_f7.len(), has_area: false, area_reg: -1}}, bounds, [Int]{})
+    assert(r_desync_f7 != None)
+    if r_desync_f7 == .Val(f) { assert(f.reason == "forbidden syscall instruction") }
+    c_desync_69: [U8]{0x66, 0x48, 0x69, 0xc0, 0x00, 0x00, 0xb8, 0x00, 0x0f, 0x05, 0x90, 0xc3}
+    r_desync_69: plug_verify_module(c_desync_69, [PlugVerifyFunc]{PlugVerifyFunc{name: "bad_desync_69", offset: 0, size: c_desync_69.len(), has_area: false, area_reg: -1}}, bounds, [Int]{})
+    assert(r_desync_69 != None)
+    if r_desync_69 == .Val(f) { assert(f.reason == "forbidden syscall instruction") }
+
+    // 2. REX.W = 1 on byte opcodes (`48 88 F8` mov al, dil; `48 80 E2 00` and dl, 0;
+    //    `48 30 D2` xor dl, dl; `48 C6 C2 00` mov dl, 0; `48 80 EC 10` sub spl, 16).
+    c_rexw_mov8: [U8]{0x48, 0x88, 0xf8, 0x48, 0x8b, 0x40, 0x30, 0xc3}
+    r_rexw_mov8: plug_verify_module(c_rexw_mov8, [PlugVerifyFunc]{PlugVerifyFunc{name: "bad_rexw_mov8", offset: 0, size: c_rexw_mov8.len(), has_area: false, area_reg: -1}}, bounds, [Int]{})
+    assert(r_rexw_mov8 != None)
+    if r_rexw_mov8 == .Val(f) { assert(f.reason == "memory access through unverified register r0") }
+    c_rexw_and8: [U8]{0x48, 0x8b, 0x47, 0x30, 0x48, 0x8b, 0x08, 0x48, 0x80, 0xe2, 0x00, 0x8b, 0x04, 0x11, 0xc3}
+    r_rexw_and8: plug_verify_module(c_rexw_and8, [PlugVerifyFunc]{PlugVerifyFunc{name: "bad_rexw_and8", offset: 0, size: c_rexw_and8.len(), has_area: false, area_reg: -1}}, bounds, [Int]{})
+    assert(r_rexw_and8 != None)
+    if r_rexw_and8 == .Val(f) { assert(f.reason == "linear memory index is not a 32-bit zero-extended value") }
+    c_rexw_xor8: [U8]{0x48, 0x8b, 0x47, 0x30, 0x48, 0x8b, 0x08, 0x48, 0x30, 0xd2, 0x8b, 0x04, 0x11, 0xc3}
+    r_rexw_xor8: plug_verify_module(c_rexw_xor8, [PlugVerifyFunc]{PlugVerifyFunc{name: "bad_rexw_xor8", offset: 0, size: c_rexw_xor8.len(), has_area: false, area_reg: -1}}, bounds, [Int]{})
+    assert(r_rexw_xor8 != None)
+    if r_rexw_xor8 == .Val(f) { assert(f.reason == "linear memory index is not a 32-bit zero-extended value") }
+    c_rexw_imm8: [U8]{0x48, 0x8b, 0x47, 0x30, 0x48, 0x8b, 0x08, 0x48, 0xc6, 0xc2, 0x00, 0x8b, 0x04, 0x11, 0xc3}
+    r_rexw_imm8: plug_verify_module(c_rexw_imm8, [PlugVerifyFunc]{PlugVerifyFunc{name: "bad_rexw_imm8", offset: 0, size: c_rexw_imm8.len(), has_area: false, area_reg: -1}}, bounds, [Int]{})
+    assert(r_rexw_imm8 != None)
+    if r_rexw_imm8 == .Val(f) { assert(f.reason == "linear memory index is not a 32-bit zero-extended value") }
+    c_rexw_spl: [U8]{0x48, 0x80, 0xec, 0x10, 0xc3}
+    r_rexw_spl: plug_verify_module(c_rexw_spl, [PlugVerifyFunc]{PlugVerifyFunc{name: "bad_rexw_spl", offset: 0, size: c_rexw_spl.len(), has_area: false, area_reg: -1}}, bounds, [Int]{})
+    assert(r_rexw_spl != None)
+    if r_rexw_spl == .Val(f) { assert(f.reason == "non-64-bit stack pointer adjustment is forbidden") }
+
+    // 3. SSE decoding: `F3 0F 7E C2` (movq xmm0, xmm2) must never forge Bounded32 on rdx;
+    //    `F3 0F 7E [m64]` and `F3 48 0F 2A [m64]` must check full 8-byte memory width;
+    //    ambiguous SSE prefix combos must be rejected.
+    c_sse_movq_reg: [U8]{0x48, 0x8b, 0x47, 0x30, 0x48, 0x8b, 0x08, 0xf3, 0x0f, 0x7e, 0xc2, 0x8b, 0x04, 0x11, 0xc3}
+    r_sse_movq_reg: plug_verify_module(c_sse_movq_reg, [PlugVerifyFunc]{PlugVerifyFunc{name: "bad_sse_movq_reg", offset: 0, size: c_sse_movq_reg.len(), has_area: false, area_reg: -1}}, bounds, [Int]{})
+    assert(r_sse_movq_reg != None)
+    if r_sse_movq_reg == .Val(f) { assert(f.reason == "linear memory index is not a 32-bit zero-extended value") }
+    c_sse_movq_oob: [U8]{0xf3, 0x0f, 0x7e, 0x82, 0xfc, 0x01, 0x00, 0x00, 0xc3}
+    r_sse_movq_oob: plug_verify_module(c_sse_movq_oob, [PlugVerifyFunc]{PlugVerifyFunc{name: "bad_sse_movq_oob", offset: 0, size: c_sse_movq_oob.len(), has_area: true, area_reg: 2}}, bounds, [Int]{})
+    assert(r_sse_movq_oob != None)
+    if r_sse_movq_oob == .Val(f) { assert(f.reason == "guest export area access out of bounds at 508") }
+    c_sse_cvt_oob: [U8]{0xf3, 0x48, 0x0f, 0x2a, 0x82, 0xfc, 0x01, 0x00, 0x00, 0xc3}
+    r_sse_cvt_oob: plug_verify_module(c_sse_cvt_oob, [PlugVerifyFunc]{PlugVerifyFunc{name: "bad_sse_cvt_oob", offset: 0, size: c_sse_cvt_oob.len(), has_area: true, area_reg: 2}}, bounds, [Int]{})
+    assert(r_sse_cvt_oob != None)
+    if r_sse_cvt_oob == .Val(f) { assert(f.reason == "guest export area access out of bounds at 508") }
+    c_sse_ambig: [U8]{0x66, 0xf3, 0x0f, 0x7e, 0xc2, 0xc3}
+    r_sse_ambig: plug_verify_module(c_sse_ambig, [PlugVerifyFunc]{PlugVerifyFunc{name: "bad_sse_ambig", offset: 0, size: c_sse_ambig.len(), has_area: false, area_reg: -1}}, bounds, [Int]{})
+    assert(r_sse_ambig != None)
+    if r_sse_ambig == .Val(f) { assert(f.reason == "ambiguous SSE prefix combination") }
+
+    // 4. Legacy high-8-bit registers (`add dh, 1`, `mov dh, al`, `movzx eax, dh`) without REX.
+    c_hi8_add: [U8]{0x80, 0xc6, 0x01, 0x48, 0x8b, 0x02, 0xc3}
+    r_hi8_add: plug_verify_module(c_hi8_add, [PlugVerifyFunc]{PlugVerifyFunc{name: "bad_add_dh", offset: 0, size: c_hi8_add.len(), has_area: true, area_reg: 2}}, bounds, [Int]{})
+    assert(r_hi8_add != None)
+    if r_hi8_add == .Val(f) { assert(f.reason == "forbidden legacy high-8-bit register") }
+    c_hi8_mov: [U8]{0x88, 0xc6, 0xc3}
+    r_hi8_mov: plug_verify_module(c_hi8_mov, [PlugVerifyFunc]{PlugVerifyFunc{name: "bad_mov_dh", offset: 0, size: c_hi8_mov.len(), has_area: false, area_reg: -1}}, bounds, [Int]{})
+    assert(r_hi8_mov != None)
+    if r_hi8_mov == .Val(f) { assert(f.reason == "forbidden legacy high-8-bit register") }
+    c_hi8_movzx: [U8]{0x0f, 0xb6, 0xc6, 0xc3}
+    r_hi8_movzx: plug_verify_module(c_hi8_movzx, [PlugVerifyFunc]{PlugVerifyFunc{name: "bad_movzx_dh", offset: 0, size: c_hi8_movzx.len(), has_area: false, area_reg: -1}}, bounds, [Int]{})
+    assert(r_hi8_movzx != None)
+    if r_hi8_movzx == .Val(f) { assert(f.reason == "forbidden legacy high-8-bit register") }
+
+    // 5. PV_STACK_PTR coordinate-origin desync across `mov rbp, rsp`:
+    //    `push rbp; lea rax, [rsp-8]; mov rbp, rsp; sub rsp, 16; mov [rbp-8], rdi; mov [rax], rsi; mov rax, [rbp-8]; mov rax, [rax+48]; add rsp, 16; pop rbp; ret`
+    c_origin_desync: [U8]{
+        0x55,
+        0x48, 0x8d, 0x44, 0x24, 0xf8,
+        0x48, 0x89, 0xe5,
+        0x48, 0x83, 0xec, 0x10,
+        0x48, 0x89, 0x7d, 0xf8,
+        0x48, 0x89, 0x30,
+        0x48, 0x8b, 0x45, 0xf8,
+        0x48, 0x8b, 0x40, 0x30,
+        0x48, 0x83, 0xc4, 0x10,
+        0x5d,
+        0xc3,
+    }
+    r_origin_desync: plug_verify_module(c_origin_desync, [PlugVerifyFunc]{PlugVerifyFunc{name: "bad_stack_origin_desync", offset: 0, size: c_origin_desync.len(), has_area: false, area_reg: -1}}, bounds, [Int]{})
+    assert(r_origin_desync != None)
+    if r_origin_desync == .Val(f) { assert(f.reason == "memory access through unverified register r0") }
+
+    // 6. Direct memory dereference of table base (`[instance+56]` -> `[table_rows+0]` -> `[rcx + rdx*8]`).
+    c_table_deref: [U8]{
+        0x48, 0x8b, 0x47, 0x38,
+        0x48, 0x8b, 0x08,
+        0x31, 0xd2,
+        0x48, 0x8b, 0x04, 0xd1,
+        0xc3,
+    }
+    r_table_deref: plug_verify_module(c_table_deref, [PlugVerifyFunc]{PlugVerifyFunc{name: "bad_table_deref", offset: 0, size: c_table_deref.len(), has_area: false, area_reg: -1}}, bounds, [Int]{})
+    assert(r_table_deref != None)
+    if r_table_deref == .Val(f) { assert(f.reason == "memory access through unverified register r1") }
+
+    // 7. PV_OP_CALL_REL entry invariants (`mov rdi, rsi; call self`, missing area pointer)
+    //    and callee-saved register preservation (`rbx`, `rbp`, overwritten saved `rbp`).
+    c_call_bad_rdi: [U8]{0x48, 0x89, 0xf7, 0xe8, 0xf8, 0xff, 0xff, 0xff, 0xc3}
+    r_call_bad_rdi: plug_verify_module(c_call_bad_rdi, [PlugVerifyFunc]{PlugVerifyFunc{name: "bad_call_rdi", offset: 0, size: c_call_bad_rdi.len(), has_area: false, area_reg: -1}}, bounds, [Int]{})
+    assert(r_call_bad_rdi != None)
+    if r_call_bad_rdi == .Val(f) { assert(f.reason == "call without verified guest instance pointer in rdi") }
+
+    c_call_bad_area: [U8]{
+        0x48, 0x8b, 0x02, 0xc3,
+        0xe8, 0xf7, 0xff, 0xff, 0xff, 0xc3,
+    }
+    r_call_bad_area: plug_verify_module(
+        c_call_bad_area,
+        [PlugVerifyFunc]{
+            PlugVerifyFunc{name: "area_callee", offset: 0, size: 4, has_area: true, area_reg: 2},
+            PlugVerifyFunc{name: "bad_area_caller", offset: 4, size: 6, has_area: false, area_reg: -1},
+        },
+        bounds,
+        [Int]{},
+    )
+    assert(r_call_bad_area != None)
+    if r_call_bad_area == .Val(f) { assert(f.reason == "call without verified export area pointer in r2") }
+
+    c_clobber_rbx: [U8]{0x48, 0x89, 0xf3, 0xc3}
+    r_clobber_rbx: plug_verify_module(c_clobber_rbx, [PlugVerifyFunc]{PlugVerifyFunc{name: "bad_clobber_rbx", offset: 0, size: c_clobber_rbx.len(), has_area: false, area_reg: -1}}, bounds, [Int]{})
+    assert(r_clobber_rbx != None)
+    if r_clobber_rbx == .Val(f) { assert(f.reason == "ret without restoring callee-saved register r3") }
+
+    c_clobber_rbp: [U8]{0x48, 0x89, 0xf5, 0xc3}
+    r_clobber_rbp: plug_verify_module(c_clobber_rbp, [PlugVerifyFunc]{PlugVerifyFunc{name: "bad_clobber_rbp", offset: 0, size: c_clobber_rbp.len(), has_area: false, area_reg: -1}}, bounds, [Int]{})
+    assert(r_clobber_rbp != None)
+    if r_clobber_rbp == .Val(f) { assert(f.reason == "ret without restoring callee-saved register r5") }
+
+    c_corrupt_saved_rbp: [U8]{0x55, 0x48, 0x89, 0x34, 0x24, 0x5d, 0xc3}
+    r_corrupt_saved_rbp: plug_verify_module(c_corrupt_saved_rbp, [PlugVerifyFunc]{PlugVerifyFunc{name: "bad_corrupt_saved_rbp", offset: 0, size: c_corrupt_saved_rbp.len(), has_area: false, area_reg: -1}}, bounds, [Int]{})
+    assert(r_corrupt_saved_rbp != None)
+    if r_corrupt_saved_rbp == .Val(f) { assert(f.reason == "ret without restoring callee-saved register r5") }
+
+    // 8. Out-of-bounds RIP-relative reads (past end, before start, straddling end).
+    c_rip_oob_hi: [U8]{0x48, 0x8b, 0x05, 0x00, 0x10, 0x00, 0x00, 0xc3}
+    r_rip_oob_hi: plug_verify_module(c_rip_oob_hi, [PlugVerifyFunc]{PlugVerifyFunc{name: "bad_rip_hi", offset: 0, size: c_rip_oob_hi.len(), has_area: false, area_reg: -1}}, bounds, [Int]{})
+    assert(r_rip_oob_hi != None)
+    if r_rip_oob_hi == .Val(f) { assert(f.reason == "RIP-relative read out of code image bounds") }
+
+    c_rip_oob_lo: [U8]{0x48, 0x8b, 0x05, 0xf0, 0xff, 0xff, 0xff, 0xc3}
+    r_rip_oob_lo: plug_verify_module(c_rip_oob_lo, [PlugVerifyFunc]{PlugVerifyFunc{name: "bad_rip_lo", offset: 0, size: c_rip_oob_lo.len(), has_area: false, area_reg: -1}}, bounds, [Int]{})
+    assert(r_rip_oob_lo != None)
+    if r_rip_oob_lo == .Val(f) { assert(f.reason == "RIP-relative read out of code image bounds") }
+
+    c_rip_oob_straddle: [U8]{0x48, 0x8b, 0x05, 0x00, 0x00, 0x00, 0x00, 0xc3}
+    r_rip_oob_straddle: plug_verify_module(c_rip_oob_straddle, [PlugVerifyFunc]{PlugVerifyFunc{name: "bad_rip_straddle", offset: 0, size: c_rip_oob_straddle.len(), has_area: false, area_reg: -1}}, bounds, [Int]{})
+    assert(r_rip_oob_straddle != None)
+    if r_rip_oob_straddle == .Val(f) { assert(f.reason == "RIP-relative read out of code image bounds") }
+
+    // 9. Worklist widening terminates immediately on 1-byte stack decrement/increment loops.
+    c_loop_sub1: [U8]{0x48, 0x83, 0xec, 0x01, 0xeb, 0xfa}
+    r_loop_sub1: plug_verify_module(c_loop_sub1, [PlugVerifyFunc]{PlugVerifyFunc{name: "bad_loop_sub1", offset: 0, size: c_loop_sub1.len(), has_area: false, area_reg: -1}}, bounds, [Int]{})
+    assert(r_loop_sub1 != None)
+
+    c_loop_add1: [U8]{0x48, 0x81, 0xec, 0x00, 0x00, 0x01, 0x00, 0x48, 0x83, 0xc4, 0x01, 0xeb, 0xfa}
+    r_loop_add1: plug_verify_module(c_loop_add1, [PlugVerifyFunc]{PlugVerifyFunc{name: "bad_loop_add1", offset: 0, size: c_loop_add1.len(), has_area: false, area_reg: -1}}, bounds, [Int]{})
+    assert(r_loop_add1 != None)
+    if r_loop_add1 == .Val(f) { assert(f.reason == "stack pointer adjustment underflows guest frame") }
+}
+
+#Test("plugin code verifier accepts valid callee-saved guest calls, SSE scalar loads, and in-bounds RIP-relative reads") {
+    bounds: PlugVerifyBounds{memories: 1, tables: 0, globals: 0, datas: 0, elems: 0}
+    // Callee (offset 0, size 12): push rbp; mov rbp, rsp; push rbx; mov rbx, [rdi+48]; pop rbx; pop rbp; ret
+    // Caller (offset 12, size 20): push rbp; mov rbp, rsp; push rbx; mov rbx, rdi; call callee (-25); mov rax, [rbx+48]; pop rbx; pop rbp; ret
+    c_call_ok: [U8]{
+        0x55, 0x48, 0x89, 0xe5, 0x53, 0x48, 0x8b, 0x5f, 0x30, 0x5b, 0x5d, 0xc3,
+        0x55, 0x48, 0x89, 0xe5, 0x53, 0x48, 0x89, 0xfb, 0xe8, 0xe7, 0xff, 0xff, 0xff, 0x48, 0x8b, 0x43, 0x30, 0x5b, 0x5d, 0xc3,
+    }
+    assert(
+        plug_verify_module(
+            c_call_ok,
+            [PlugVerifyFunc]{
+                PlugVerifyFunc{name: "ok_callee", offset: 0, size: 12, has_area: false, area_reg: -1},
+                PlugVerifyFunc{name: "ok_caller", offset: 12, size: 20, has_area: false, area_reg: -1},
+            },
+            bounds,
+            [Int]{},
+        ) == None,
+    )
+    // In-bounds RIP-relative movsd reading an 8-byte constant appended after `ret`.
+    c_rip_ok: [U8]{
+        0xf2, 0x0f, 0x10, 0x05, 0x01, 0x00, 0x00, 0x00,
+        0xc3,
+        0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0xf0, 0x3f,
+    }
+    assert(
+        plug_verify_module(
+            c_rip_ok,
+            [PlugVerifyFunc]{PlugVerifyFunc{name: "ok_rip_const", offset: 0, size: 9, has_area: false, area_reg: -1}},
+            bounds,
+            [Int]{},
+        ) == None,
+    )
+}
+

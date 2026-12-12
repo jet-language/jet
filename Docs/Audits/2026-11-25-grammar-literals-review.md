@@ -173,9 +173,10 @@ deferrable private `Syntax/*.jet` parts registered with empty `owns` in
   `Core/Net/Syntax/URL.jet` (`URL`), `Core/Time/Syntax/RFC3339.jet`
   (`DateTime`, also driving `Core/Time/Time.jet`'s `parse_rfc3339`,
   `parse_zoned`, and `civil_parse_offset` via `parse_rfc3339_parts`, alongside
-  `CivilDate: Grammar{…}` for `civil_parse_date`), `Core/Files/Syntax/Path.jet`
-  (`Path`), and `Core/Regex/Syntax/Regex.jet` (`Regex`). The remaining
-  hand-written checked literal heads in `Core/` are:
+  `CivilDate`, `IsoWeekDate`, and `CivilTime` `Grammar{…}` rules for
+  `civil_parse_date`, `parse_iso_week_date`, and `civil_time_parts`/`parse_time`),
+  `Core/Files/Syntax/Path.jet` (`Path`), and `Core/Regex/Syntax/Regex.jet`
+  (`Regex`). The remaining hand-written checked literal heads in `Core/` are:
   - the three numeric hypercomplex `impl DSL` heads `Complex`
     (`Core/Math/Math.jet:8206-8262`), `Complex32`
     (`Core/Math/Math.jet:8520-8576`), and `Quaternion`
@@ -206,8 +207,9 @@ deferrable private `Syntax/*.jet` parts registered with empty `owns` in
   `Core/Encoding/Syntax/{Ini,JSON,CSV,TOML,XML,JSON5}.jet`,
   `Core/Log/Syntax/Filter.jet`, `Core/Crypto/Syntax/{UUID,PEM}.jet`,
   `Core/HTTP/Syntax/{Head,Route}.jet`,
-  `Core/App/Syntax/{Cron,SyncDocument}.jet`, `Core/UI/Syntax/Xkb.jet`, and
-  `Core/Service/Syntax/Record.jet`.
+  `Core/App/Syntax/{Cron,SyncDocument}.jet`, `Core/UI/Syntax/Xkb.jet`,
+  `Core/Service/Syntax/Record.jet`, and `Core/Browser/Browser.jet`
+  (`LockDoc: Grammar{…}` for `parse_locked` `.jet/lock` `[[browser]]` entries).
 
 ### Kept hand-written parsers and rationale
 
@@ -218,16 +220,21 @@ deferrable private `Syntax/*.jet` parts registered with empty `owns` in
 | `Core/States/States.jet:64-113, 263-336` (`States`) | Resilient line-oriented typestate declaration head (`Draft -> Confirmed, Canceled`, `Open: Draft \| Confirmed`) that recovers per-entry so a syntax error never hides sibling declarations, supplies exact `DSLSpan` coordinates to sema typestate checking, and directly drives canonical `States.format` and editor tokens |
 | `Core/Tasks/Protocol.jet:56-92, 450-524` (`Protocol`) | Compiler-integrated `ExpandItems` session-protocol head embedding arbitrary Jet field type annotations inside `client`/`server` steps and mapping verbatim byte spans (`copied`/`copied_from`) into generated `#Linear` typestate handles and message structs |
 | `Core/HTTP/HTTP.jet:323-356, 405-415` (`HeaderName`), `Core/HTTP/HTTP.jet:361-401, 419-427` (`HeaderValue`) | Plain string-literal heads (`impl Literal.Text` / `#run from_literal`) performing single-pass RFC 9110 token/field-value byte-class checks with exact offending-byte and 1-based offset diagnostics, where a grammar AST would add unnecessary overhead |
+| `Core/Text/HTML.jet` | WHATWG error-recovering non-CFG HTML5 tree builder (adoption agency algorithm, foster parenting, active formatting elements, and foreign-content namespace switching); checked `HTML{…}` literals run on `Core/Text/Syntax/HTML.jet` |
+| `Core/Encoding/Plist.jet` | Strict Apple XML property-list subset (`<plist>`/`<dict>`/`<array>`/`<data>`/`<date>`) with closed tag vocabulary and typed base64/date decoding |
 | `Core/Encoding/YAML.jet` | Indentation- and context-sensitive block/flow layout outside context-free grammars |
 | `Core/Encoding/Stream.jet` | Incremental resumable pull/push codec over chunked `Reader`/`Writer` streams |
 | `Core/Encoding/CSV.jet` (custom delimiter path) | Runtime-selected delimiter, quote, and header policy; default RFC 4180 comma CSV runs on `Core/Encoding/Syntax/CSV.jet` |
+| `Core/Encoding/Binary.jet` (`parse_fmt`) | Compact Python `struct`-style binary pack/unpack format descriptor (`<`/`>`/`!`, repeat counts, single-character field codes) |
+| `Core/UI/Draw.jet` (`parse_atlas`) | Permissive line-oriented texture-atlas manifest (`atlas:`/`texture:`/`region:`) that tolerates unknown or malformed lines and derives fallback texture paths from the atlas filename |
+| `Core/HTTP/HTTP.jet` (`cookies_parse`) | Permissive `Cookie` request-header `name=value` semicolon splitter that tolerates malformed segments without failing; HTTP head/route parsing runs on `Core/HTTP/Syntax/{Head,Route}.jet` |
 | `Core/Text/Parse.jet`, `Core/Math/Math.jet` (`decimal_parse`) | Primitive scalar number parsers called by grammar tree lowerers |
 | `Core/Files/Runtime/KernelPathComponents.jet` | Byte-level OS path separator and drive/UNC prefix splitting (`Path{…}` literals run on `Core/Files/Syntax/Path.jet`) |
 | `Core/Data/Data.jet` (`parse_format`) | Fixed format-name keyword lookup table, not a grammar |
-| `Core/DB/DB.jet` (`table_parse_policy_join`) | Compiler-emitted tab-delimited `__guard_plan` wire strings (`join\t…` / `table\t…` / `col\t…`), not user-written text |
-| `Core/Time/Time.jet` (`civil_parse_*_format`, `civil_codec_datetime`, `civil_tz_rule`) | Runtime `strftime` format-string interpreter, permissive `Dyn` wire codec (`2024-02-29T01:02:03.1a2Z`), and TZif binary footer POSIX rule decoder; public RFC 3339, RFC 9557, offset, and civil-date parsing run on `Core/Time/Syntax/RFC3339.jet` and `CivilDate` |
+| `Core/DB/DB.jet` (`table_parse_policy_join`, `parse_trace`) | Compiler-emitted tab-delimited `__guard_plan` wire strings (`join\t…` / `table\t…` / `col\t…`) and test-only VFS trace log helper, not user-written text |
+| `Core/Time/Time.jet` (`civil_parse_*_format`, `civil_codec_datetime`, `civil_tz_rule`) | Runtime `strftime` format-string interpreter, permissive `Dyn` wire codec (`2024-02-29T01:02:03.1a2Z`), and TZif binary footer POSIX rule decoder; public RFC 3339, RFC 9557, offset, civil-date, ISO week-date, and civil-time parsing run on `Core/Time/Syntax/RFC3339.jet` and `CivilDate` / `IsoWeekDate` / `CivilTime` |
 | `Core/Args/Args.jet` | Operates on already-split `[String]` argv lists, not raw text |
 | Binary format modules (`Core/Crypto/{ASN1,X509*,PKCS*,Jetc}`, `Core/Net/SSL/*`, `Core/Data/Parquet.jet`, `Core/Archive/*`, `Core/Encoding/{CBOR*,Binary,Eetf}`, `Core/DB/Engine/{Btree,Record}`, `Core/DB/Engine/Func.jet` JSONB binary blob renderer, `Core/Image/*`, `Core/UI/Font.jet`) | Binary wire and container layouts, not text grammars |
-| `Core/Encoding/XMLEngine.jet`, `Core/Encoding/{JSON,TOML}.jet`, `Core/Regex/Regex.jet`, `Core/HTTP/{HTTP,Server}.jet`, `Core/Service/Service.jet`, `Core/UI/Xkb.jet`, `Core/Crypto/PEM.jet` | Lossless lexical/UTF-16/C14N/entity-policy engines, constant-time secret decoding, and diagnostic fallback paths retained where exact UTF-8 byte/scalar offsets, first-seen duplicate-key coordinates, or nesting beyond `GRAMMAR_MAX_DEPTH` are required alongside their checked `Syntax/*.jet` grammars |
+| `Core/Encoding/XMLEngine.jet`, `Core/Regex/Regex.jet`, `Core/HTTP/{HTTP,Server}.jet`, `Core/Service/Service.jet`, `Core/UI/Xkb.jet`, `Core/Crypto/PEM.jet` | Lossless lexical/UTF-16/C14N/entity-policy engines, constant-time secret decoding, and diagnostic fallback paths retained where exact UTF-8 byte/scalar offsets or nesting beyond `GRAMMAR_MAX_DEPTH` are required alongside their checked `Syntax/*.jet` grammars |
 | `Core/Compiler/Compiler.jet` | Jet's own language frontend parser |
 

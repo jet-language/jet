@@ -9,8 +9,11 @@
 use {
     jet_foundation.[
         ASTTables,
+        AST_EMPTY_CALL_ARG_FLAGS,
         AST_NODE_GENERATED,
         AccessConvention,
+        Call,
+        CallArg,
         CtEnumArg,
         CtValue,
         DeriveBodyItem,
@@ -63,17 +66,21 @@ use {
         VariantPayload,
         ast_add_expr_absent,
         ast_add_expr_bool,
+        ast_add_expr_call,
         ast_add_expr_char,
         ast_add_expr_enum_lit,
         ast_add_expr_err,
         ast_add_expr_float,
+        ast_add_expr_ident,
         ast_add_expr_int,
         ast_add_expr_list_lit,
         ast_add_expr_map_lit,
+        ast_add_expr_method_call,
         ast_add_expr_present,
         ast_add_expr_str,
         ast_add_expr_struct_lit,
         ast_add_expr_typed_lit,
+        ast_add_stmt_return,
         ast_comptime_key_to_value,
         ast_copy_expr,
         ast_expr_enum_lit,
@@ -108,6 +115,7 @@ use {
         name_table_merge,
         name_table_sized,
         owned_trait_codec,
+        owned_trait_conversion,
         owned_trait_for_role,
         OWNED_ROLE_VALIDATE,
         symbol_table_key,
@@ -707,15 +715,58 @@ priv sema_lazy_distinct_header: fn(type_table: Interner, type_delta: ^[InternerD
 // ---------------------------------------------------------------------------
 // Migration helpers (bodies expanded from Core/Encoding/Codable.jet).
 
+// Whether `items` declares an `impl <to_ty>.From(<from_ty>)` (inline on the
+// target struct/enum, as a top-level `impl` block, or lowered to a failure
+// conversion function). Returns `Val(lowered_name)` for a lowered function,
+// `Val("")` for a type-level `From.from` method, or `None` when absent.
+priv sema_lazy_from_conversion_fn: fn(ast_names: NameTable, items: [Item], from_ty: String, to_ty: String) -> String? {
+    if from_ty == "" || to_ty == "" { return None }
+    lowered: sema_failure_declared_conversion_name(sema_error_conversion_leaf(from_ty), sema_error_conversion_leaf(to_ty))
+    loop item in items {
+        if item == {
+            .Func(function) -> {
+                if ast_name_text(ast_names, function.name) == lowered { return Val(lowered) }
+            }
+            .Impl(definition) -> {
+                if definition.trait_name != name_empty() && owned_trait_conversion(ast_name_text(ast_names, definition.trait_name)) && definition.operator_rhs == .Val(source) && ast_name_text(ast_names, definition.type_name) == to_ty && type_name(source) == from_ty {
+                    return Val("")
+                }
+            }
+            .Struct(definition) -> {
+                if ast_name_text(ast_names, definition.name) == to_ty {
+                    loop block in definition.trait_impls {
+                        if owned_trait_conversion(ast_name_text(ast_names, block.trait_name)) && block.operator_rhs == .Val(source) && type_name(source) == from_ty {
+                            return Val("")
+                        }
+                    }
+                }
+            }
+            .Enum(definition) -> {
+                if ast_name_text(ast_names, definition.name) == to_ty {
+                    loop block in definition.trait_impls {
+                        if owned_trait_conversion(ast_name_text(ast_names, block.trait_name)) && block.operator_rhs == .Val(source) && type_name(source) == from_ty {
+                            return Val("")
+                        }
+                    }
+                }
+            }
+            .Distinct(_) | .TypeAlias(_) | .UnitFamily(_) | .Trait(_) | .Tag(_) | .EffectDecl(_) | .Const(_) | .Test(_) | .ExternRust(_) | .Module(_) | .TemplateLoop(_) | .MarkerDecl(_) | .FactDecl(_) -> {}
+        }
+    }
+    None
+}
+
 // The migration plans of a non-generic `#Codable(published)` struct, in item
-// order. Empty (no migration chain) when a `change` has no converter: E0910
-// reports that plan.
+// order. Empty (no migration chain) when a `change` has neither an inline
+// `via` helper nor an `impl New.From(Old)` in scope: E0910 reports that plan.
 priv sema_lazy_migration_plans: fn(ast_names: NameTable, definition: StructDef, items: [Item]) -> [SemaMigrationPlan] {
     if !sema_schema_published(definition) || definition.type_params.len() > 0 { return [SemaMigrationPlan]{} }
     plans: sema_migration_plans_for(ast_names, items, ast_name_text(ast_names, definition.name))
     loop plan in plans {
         loop step in plan.steps {
-            if step.verb == "change" && step.helper == "" { return [SemaMigrationPlan]{} }
+            if step.verb == "change" && step.helper == "" && sema_lazy_from_conversion_fn(ast_names, items, step.from_type, step.to_type) == None {
+                return [SemaMigrationPlan]{}
+            }
         }
     }
     plans
@@ -723,28 +774,63 @@ priv sema_lazy_migration_plans: fn(ast_names: NameTable, definition: StructDef, 
 
 priv sema_lazy_migration_current_name: fn(ast_names: NameTable, definition: StructDef, stored: Bool) -> String {
     tname: ast_name_text(ast_names, definition.name)
-    if stored { return "jet_serde_stored_decode_current_{tname}" }
-    "jet_serde_decode_current_{tname}"
+    if stored { return "_jet_serde_stored_decode_current_{tname}" }
+    "_jet_serde_decode_current_{tname}"
 }
 
 priv sema_lazy_migration_walk_name: fn(ast_names: NameTable, definition: StructDef, stored: Bool) -> String {
     tname: ast_name_text(ast_names, definition.name)
-    if stored { return "jet_serde_stored_migrate_{tname}" }
-    "jet_serde_migrate_{tname}"
+    if stored { return "_jet_serde_stored_migrate_{tname}" }
+    "_jet_serde_migrate_{tname}"
+}
+
+priv sema_lazy_migration_from_name: fn(tname: String, plan_index: Int, step_index: Int) -> String {
+    "_jet_serde_migrate_from_{tname}_{plan_index}_{step_index}"
+}
+
+// Synthesizes private converter wrappers for `change` steps that omit `via`
+// and convert through an `impl New.From(Old)` in scope.
+priv sema_lazy_migration_from_helpers: fn(type_table: Interner, type_delta: ^[InternerDelta], ast_names: ^NameTable, tables: ^ASTTables, definition: StructDef, items: [Item], plans: [SemaMigrationPlan], span_base: Int, helpers: ^[Item]) {
+    tname: ast_name_text(ast_names, definition.name)
+    ^emitted: 0
+    loop (plan_index, plan) in plans {
+        loop (step_index, step) in plan.steps {
+            if step.verb != "change" || step.helper != "" { skip }
+            lowered_fn: sema_lazy_from_conversion_fn(ast_names, items, step.from_type, step.to_type) ?? skip
+            helper_span: Span{start: span_base + emitted, end: span_base + emitted}
+            emitted += 1
+            from_ty_id: types_intern_syntax(type_table, ^type_delta, sema_migration_type_syntax(step.from_type))
+            to_ty_id: types_intern_syntax(type_table, ^type_delta, sema_migration_type_syntax(step.to_type))
+            old_param: sema_lazy_param(type_table, type_delta, ^ast_names, "old", from_ty_id, helper_span)
+            ^converter: sema_lazy_method(type_table, type_delta, ^ast_names, sema_lazy_migration_from_name(tname, plan_index, step_index), [TypeParam]{}, [Param]{old_param}, to_ty_id, helper_span)
+            old_expr: ast_add_expr_ident(^tables, name_intern(^ast_names, "old"), helper_span, AST_NODE_GENERATED)
+            arg: CallArg{label: None, convention: AccessConvention.Read, expr: old_expr, spread: false, span: helper_span, flags: AST_EMPTY_CALL_ARG_FLAGS}
+            call_expr: if lowered_fn != "" {
+                ast_add_expr_call(^tables, Call{name: name_intern(^ast_names, lowered_fn), name_span: helper_span, type_args: [Type]{}, args: [CallArg]{arg}}, AST_NODE_GENERATED)
+            } else {
+                receiver: ast_add_expr_ident(^tables, name_intern(^ast_names, step.to_type), helper_span, AST_NODE_GENERATED)
+                ast_add_expr_method_call(^tables, receiver, name_intern(^ast_names, "from"), helper_span, [Type]{}, [Type]{}, [CallArg]{arg}, AST_NODE_GENERATED)
+            }
+            converter.body = [StmtNode]{ast_add_stmt_return(^tables, Val(call_expr), helper_span)}
+            helpers.push(Item.Func{value: converter})
+        }
+    }
 }
 
 // The free functions a migrating decode calls besides the binding's own
-// helpers: the current-shape decode and the historical-shape walk (each once
-// more for the storage codec of a struct with a `#Secret` field). Each takes
-// a distinct source span, so no two share a function memory key.
+// helpers: the current-shape decode, the historical-shape walk (each once
+// more for the storage codec of a struct with a `#Secret` field), and any
+// `From`-based `change` wrappers. Each takes a distinct zero-length synthetic
+// span and `_`-prefixed generated name so no two share a function memory key
+// and none triggers `Jet.UnusedPrivateFn`.
 priv sema_lazy_migration_helpers: fn(type_table: Interner, type_delta: ^[InternerDelta], ast_names: ^NameTable, tables: ^ASTTables, imports: ^SemaDeriveImports, providers: SemaLazyDeriveProviders, definition: StructDef, items: [Item], plans: [SemaMigrationPlan], span: Span) -> [Item] {
     ^helpers: [Item]{}
     if plans.len() == 0 { return helpers }
-    first_type_span: Span{start: plans[0].name_span.start, end: plans[0].name_span.end}
-    first_span: Span{start: plans[0].span.start, end: plans[0].span.end}
-    sema_lazy_migration_codec(type_table, ^type_delta, ^ast_names, ^tables, ^imports, providers, definition, items, plans, false, first_type_span, first_span, ^helpers, span)
+    base: plans[0].span.start
+    sema_lazy_migration_from_helpers(type_table, ^type_delta, ^ast_names, ^tables, definition, items, plans, base + 4, ^helpers)
+    sema_lazy_migration_codec(type_table, ^type_delta, ^ast_names, ^tables, ^imports, providers, definition, items, plans, false, Span{start: base, end: base}, Span{start: base + 1, end: base + 1}, ^helpers, span)
     if sema_lazy_has_secret(definition) {
-        sema_lazy_migration_codec(type_table, ^type_delta, ^ast_names, ^tables, ^imports, providers, definition, items, plans, true, sema_lazy_decode_span(first_type_span), sema_lazy_decode_span(first_span), ^helpers, span)
+        sema_lazy_migration_codec(type_table, ^type_delta, ^ast_names, ^tables, ^imports, providers, definition, items, plans, true, Span{start: base + 2, end: base + 2}, Span{start: base + 3, end: base + 3}, ^helpers, span)
     }
     helpers
 }
@@ -777,13 +863,14 @@ priv sema_lazy_migration_codec: fn(type_table: Interner, type_delta: ^[InternerD
 }
 
 priv sema_lazy_migration_walk_info: fn(type_table: Interner, type_delta: ^[InternerDelta], ast_names: NameTable, tables: ASTTables, definition: StructDef, plans: [SemaMigrationPlan], stored: Bool) -> CtValue {
+    tname: ast_name_text(ast_names, definition.name)
     style: sema_checked_rename_case(ast_names, tables, tables, definition.serde_markers)
     canonical: sema_migration_canonical_shape(ast_names, tables, definition, plans, stored)
     // Build per-plan step ops as CtValue lists.
     ^block_ops: [[CtValue]]{}
-    loop plan in plans {
+    loop (plan_index, plan) in plans {
         ^ops: [CtValue]{}
-        loop step in plan.steps {
+        loop (step_index, step) in plan.steps {
             key: sema_migration_json_key(ast_names, tables, definition, style, step.field)
             if step.verb == {
                 "rename" -> {
@@ -819,13 +906,14 @@ priv sema_lazy_migration_walk_info: fn(type_table: Interner, type_delta: ^[Inter
                 "change" -> {
                     from_ty_id: types_intern_syntax(type_table, ^type_delta, sema_migration_type_syntax(step.from_type))
                     from_text: sema_lazy_type_spelling(type_table, type_delta, from_ty_id)
+                    helper_name: if step.helper != "" { "{step.helper}" } else { sema_lazy_migration_from_name(tname, plan_index, step_index) }
                     ops.push(CtValue.Struct{
                         type_name: "MigrationOpInfo",
                         fields: [NamedCtValue]{
                             NamedCtValue{name: "kind", value: CtValue.Str{value: "change"}},
                             NamedCtValue{name: "key", value: CtValue.Str{value: key}},
                             NamedCtValue{name: "from_type", value: CtValue.Str{value: from_text}},
-                            NamedCtValue{name: "helper", value: CtValue.Str{value: "{step.helper}"}},
+                            NamedCtValue{name: "helper", value: CtValue.Str{value: helper_name}},
                         },
                     })
                 }

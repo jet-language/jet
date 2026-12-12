@@ -2337,9 +2337,16 @@ priv service_create_private: fn(path: String, bytes: [U8]) IOError! {
         }
         .Ok(_) -> {}
     }
-    result: service_files_rt.atomic_finish(handle, bytes, path, path)!
+    if service_files_rt.atomic_finish(handle, bytes, path, path) == {
+        .Err(error) -> {
+            service_files_rt.atomic_close(handle)
+            service_files_rt.remove_raw(path).drop("the reserved name is removed best-effort")
+            return Err(error)
+        }
+        .Ok(_) -> {}
+    }
     service_files_rt.atomic_close(handle)
-    result
+    Ok()
 }
 
 // Replace `path` atomically with a private (0600) file holding `bytes`:
@@ -2626,6 +2633,12 @@ priv authority_gate: fn() -> Shared<AuthorityGate> {
     core.mem.__world_shared(init_authority_gate)
 }
 
+// Waits for any in-flight in-process durable authority operation (and its file
+// locks, which are acquired inside this gate) to complete and release.
+priv authority_gate_drain: fn() {
+    _gate: authority_gate().guard_edit()
+}
+
 priv registry_index: fn(endpoints: [EndpointState], authority: String, worker: String, generation: Int) -> Int {
     loop index in 0..<endpoints.len() {
         state: endpoints[index]
@@ -2758,6 +2771,17 @@ priv feed_current: fn(endpoint: ServiceEndpoint) -> ServiceEndpoint? {
         }
     }
     None
+}
+
+// Whether any generation of `endpoint`'s worker is still started in this process.
+priv endpoint_started: fn(endpoint: ServiceEndpoint) -> Bool {
+    registry: service_registry().guard_read()
+    loop state in registry.value.endpoints {
+        if state.authority == endpoint.authority && state.tree == endpoint.tree && state.worker == endpoint.worker && state.started {
+            return true
+        }
+    }
+    false
 }
 
 priv authority_update_partitioned: fn(endpoint: ServiceEndpoint, partitioned: Bool) ServiceError! {
@@ -5909,12 +5933,15 @@ priv authority_take_pending: fn(endpoint: ServiceEndpoint, capacity: Int, skip_i
 
 // Record that a pending receipt reached the worker mailbox, separately from
 // commit: a crash after this marker and before commit stays retryable.
-priv authority_mark_delivered: fn(store: String, id: String) ServiceError! {
+priv authority_mark_delivered: fn(endpoint: ServiceEndpoint, store: String, id: String) ServiceError! {
     authority_validate_text(id, "service id", 1024, false)!
     service_runtime: ServiceRuntime{store: store.copy(), retention_ms: 0}
     authority_validate_runtime(service_runtime)!
-    operation: authority_operation_lock(service_runtime, id)!
     _gate: authority_gate().guard_edit()
+    if !endpoint_started(endpoint) {
+        return Err(ServiceError.NotStarted("service tree is not started"))
+    }
+    operation: authority_operation_lock(service_runtime, id)!
     entries: authority_entries(service_runtime, authority_read(service_runtime)!)!
     index: delivery_entry_index(entries, id) ?? return Err(ServiceError.Unknown("service id `{id}` is unknown"))
     entry: entries[index]
@@ -5944,8 +5971,8 @@ priv delivery_entry: fn(delivery: Delivery) -> DeliveryRead ServiceError! {
     authority_validate_text(delivery.id, "delivery id", 1024, false)!
     service_runtime: ServiceRuntime{store: delivery.store.copy(), retention_ms: 0}
     authority_validate_runtime(service_runtime)!
-    operation: authority_operation_lock(service_runtime, delivery.id)!
     _gate: authority_gate().guard_edit()
+    operation: authority_operation_lock(service_runtime, delivery.id)!
     ^records: authority_read(service_runtime)!
     ^entries: authority_entries(service_runtime, records)!
     if authority_cleanup_expired(service_runtime, entries, service_now())! {
@@ -6031,8 +6058,8 @@ priv delivery_cancel: fn(delivery: Delivery) -> Delivery ServiceError! {
     _: delivery_entry(delivery)!
     service_runtime: ServiceRuntime{store: delivery.store.copy(), retention_ms: 0}
     authority_validate_runtime(service_runtime)!
-    operation: authority_operation_lock(service_runtime, delivery.id)!
     _gate: authority_gate().guard_edit()
+    operation: authority_operation_lock(service_runtime, delivery.id)!
     entries: authority_entries(service_runtime, authority_read(service_runtime)!)!
     index: delivery_entry_index(entries, delivery.id) ?? return Err(ServiceError.Unknown("delivery `{delivery.id}` is unknown"))
     entry: entries[index]
@@ -6056,8 +6083,8 @@ priv runtime_send_checked: fn(service_runtime: ServiceRuntime, endpoint: Service
     _: authority_bind_store(service_runtime, endpoint)!
     authority_validate_text(key, "idempotency key", 1024, false)!
     authority_validate_text(message, "service message", 1048576, true)!
-    operation: authority_operation_lock(service_runtime, key)!
     _gate: authority_gate().guard_edit()
+    operation: authority_operation_lock(service_runtime, key)!
     ^entries: authority_entries(service_runtime, authority_read(service_runtime)!)!
     now: service_now()
     if authority_cleanup_expired(service_runtime, entries, now)! {
@@ -6107,8 +6134,8 @@ priv retry_accept: fn(service_runtime: ServiceRuntime, delivery: Delivery) -> De
     delivery_validate_runtime(service_runtime, delivery)!
     id: delivery.id
     authority_validate_text(id, "service id", 1024, false)!
-    operation: authority_operation_lock(service_runtime, id)!
     _gate: authority_gate().guard_edit()
+    operation: authority_operation_lock(service_runtime, id)!
     ^entries: authority_entries(service_runtime, authority_read(service_runtime)!)!
     now: service_now()
     if authority_cleanup_expired(service_runtime, entries, now)! {
@@ -6132,15 +6159,18 @@ priv retry_accept: fn(service_runtime: ServiceRuntime, delivery: Delivery) -> De
 priv runtime_dead_letter: fn(service_runtime: ServiceRuntime, delivery: Delivery) -> Delivery ServiceError! {
     authority_validate_runtime(service_runtime)!
     delivery_validate_runtime(service_runtime, delivery)!
-    entry: authority_dead_letter(service_runtime, delivery.id)!
+    entry: authority_dead_letter(service_runtime, delivery.id, None)!
     Ok(delivery_for_entry(service_runtime, entry, false))
 }
 
 // Dead-letters receipt `id`; answers the receipt as it was.
-priv authority_dead_letter: fn(service_runtime: ServiceRuntime, id: String) -> DeliveryEntry ServiceError! {
+priv authority_dead_letter: fn(service_runtime: ServiceRuntime, id: String, active: ServiceEndpoint?) -> DeliveryEntry ServiceError! {
     authority_validate_text(id, "service id", 1024, false)!
-    operation: authority_operation_lock(service_runtime, id)!
     _gate: authority_gate().guard_edit()
+    if active == .Val(endpoint) && !endpoint_started(endpoint) {
+        return Err(ServiceError.NotStarted("service tree is not started"))
+    }
+    operation: authority_operation_lock(service_runtime, id)!
     entries: authority_load(service_runtime)!
     index: delivery_entry_index(entries, id) ?? return Err(ServiceError.Unknown("service id `{id}` is unknown"))
     entry: entries[index]
@@ -6155,8 +6185,8 @@ priv runtime_retain: fn(service_runtime: ServiceRuntime, delivery: Delivery) -> 
     delivery_validate_runtime(service_runtime, delivery)!
     id: delivery.id
     authority_validate_text(id, "service id", 1024, false)!
-    operation: authority_operation_lock(service_runtime, id)!
     _gate: authority_gate().guard_edit()
+    operation: authority_operation_lock(service_runtime, id)!
     entries: authority_load(service_runtime)!
     index: delivery_entry_index(entries, id) ?? return Err(ServiceError.Unknown("service id `{id}` is unknown"))
     entry: entries[index]
@@ -6175,13 +6205,16 @@ priv runtime_retain: fn(service_runtime: ServiceRuntime, delivery: Delivery) -> 
 priv runtime_commit: fn(service_runtime: ServiceRuntime, delivery: Delivery) ServiceError! {
     authority_validate_runtime(service_runtime)!
     delivery_validate_runtime(service_runtime, delivery)!
-    authority_commit(service_runtime, delivery.id)!
+    authority_commit(service_runtime, delivery.id, None)!
 }
 
-priv authority_commit: fn(service_runtime: ServiceRuntime, id: String) ServiceError! {
+priv authority_commit: fn(service_runtime: ServiceRuntime, id: String, active: ServiceEndpoint?) ServiceError! {
     authority_validate_text(id, "service id", 1024, false)!
-    operation: authority_operation_lock(service_runtime, id)!
     _gate: authority_gate().guard_edit()
+    if active == .Val(endpoint) && !endpoint_started(endpoint) {
+        return Err(ServiceError.NotStarted("service tree is not started"))
+    }
+    operation: authority_operation_lock(service_runtime, id)!
     ^entries: authority_entries(service_runtime, authority_read(service_runtime)!)!
     now: service_now()
     ^target_expired: false
@@ -6680,6 +6713,7 @@ priv batched_declare: fn<Q>(service_tree: ^ServiceTree, name: String, handler: ^
     wake: service_tasks.Semaphore.new(0)
     // The timer reaches the worker through its own mailbox, which exists
     // only once the worker box does.
+    worker_id: id.copy()
     timer_inbox: Shared<WorkerBox<Job<Q, ()>>?>{None}
     step: fn(state: BatchState<Q>, envelope: WorkerEnvelope<Job<Q, ()>>) -> BatchState<Q> Err! {
         ^current: state
@@ -6690,14 +6724,14 @@ priv batched_declare: fn<Q>(service_tree: ^ServiceTree, name: String, handler: ^
                 if reply == .Val(asker) { current.replies.push(asker.copy()) }
                 if envelope.done == .Val(done) { current.dones.push(done.copy()) }
                 if receipt == .Val(entry) { current.receipts.push(entry.copy()) }  // copy: the job lends its receipt
-                if current.pending.len() >= batch { hand_over(^current, handler, policy, live_restarts)! } else if current.pending.len() == 1 {
+                if current.pending.len() >= batch { hand_over(^current, worker_id, handler, policy, live_restarts)! } else if current.pending.len() == 1 {
                     arm_flush(timer_inbox, wait, current.round)
                 }
             }
             .Flush(round) -> {
                 envelope.finish()
                 if round == current.round && current.pending.len() > 0 {
-                    hand_over(^current, handler, policy, live_restarts)!
+                    hand_over(^current, worker_id, handler, policy, live_restarts)!
                 }
             }
         }
@@ -6720,6 +6754,7 @@ priv worker_task_failed: fn(name: String) -> ServiceError {
 priv typed_declare: fn<S, Q, R>(service_tree: ^ServiceTree, name: String, handler_name: String, capacity: Int, state: ^^S, handler: ^^fn(^S, Q) -> R Err!) -> Endpoint<Q, R> ServiceError! {
     room: service_tasks.Semaphore.new(capacity)
     id: declare_worker(^service_tree, name, handler_name, capacity, room)!
+    worker_id: id.copy()
     live_restarts: worker_live_restarts_cell(service_tree, id)
     policy: service_tree.budget_policy.copy()
     starved: Shared<Bool>{false}
@@ -6731,7 +6766,7 @@ priv typed_declare: fn<S, Q, R>(service_tree: ^ServiceTree, name: String, handle
                 room_free(room, starved, wake)
                 answer: handler(^current, message)!
                 if reply == .Val(asker) { asker.answer(answer) }
-                if receipt == .Val(entry) { receipt_commit(entry) }
+                if receipt == .Val(entry) { receipt_commit(worker_id, entry) }
             }
             .Flush(_) -> {}
         }
@@ -6752,8 +6787,8 @@ priv endpoint_ensure_feeder: fn<Q: Decode, R>(endpoint: Endpoint<Q, R>) {
 
 // A handled receipt is Delivered. One whose commit fails stays handed over
 // and not Delivered: runtime.retry hands it to the worker again.
-priv receipt_commit: fn(entry: PendingEntry) {
-    authority_commit(ServiceRuntime{store: entry.store.copy(), retention_ms: 0}, entry.id).drop("an uncommitted receipt waits for runtime.retry")
+priv receipt_commit: fn(endpoint: ServiceEndpoint, entry: PendingEntry) {
+    authority_commit(ServiceRuntime{store: entry.store.copy(), retention_ms: 0}, entry.id, Val(endpoint.copy())).drop("an uncommitted receipt waits for runtime.retry")
 }
 
 // Frees a mailbox place, and wakes the feeder when it waits for one.
@@ -6833,14 +6868,19 @@ priv feed_one: fn<Q, R>(id: ServiceEndpoint, inbox: WorkerBox<Job<Q, R>>, room: 
         if taken.len() == 0 { return Ok(false) }
         entry: taken[0]
         message: decode(entry.message) !! {
-            _: authority_dead_letter(ServiceRuntime{store: entry.store.copy(), retention_ms: 0}, entry.id)!
+            _: authority_dead_letter(ServiceRuntime{store: entry.store.copy(), retention_ms: 0}, entry.id, Val(id.copy()))!
             skip
         }
         if !room_take(room, starved) {
             pending_put_back(id, entry)
             return Ok(false)
         }
-        if authority_mark_delivered(entry.store, entry.id) == {
+        if authority_mark_delivered(id, entry.store, entry.id) == {
+            .Err(.NotStarted(_)) -> {
+                pending_put_back(id, entry)
+                room.release()
+                return Ok(false)
+            }
             .Err(error) -> {
                 room.release()
                 return Err(error)
@@ -6859,7 +6899,7 @@ priv feed_one: fn<Q, R>(id: ServiceEndpoint, inbox: WorkerBox<Job<Q, R>>, room: 
 // policy (limit, window, backoff), then starts the next batch. Exhausting the
 // restart budget returns Err so the worker stops and closes its mailbox. A
 // handled batch commits its durable receipts.
-priv hand_over: fn<Q>(state: ^BatchState<Q>, handler: fn([Q]) Err!, policy: Shared<RestartBudget>, live_restarts: Shared<[Int]>) Err! {
+priv hand_over: fn<Q>(state: ^BatchState<Q>, endpoint: ServiceEndpoint, handler: fn([Q]) Err!, policy: Shared<RestartBudget>, live_restarts: Shared<[Int]>) Err! {
     ^handled: false
     ^restart_times: worker_read_live_restarts(live_restarts)
     loop {
@@ -6886,7 +6926,7 @@ priv hand_over: fn<Q>(state: ^BatchState<Q>, handler: fn([Q]) Err!, policy: Shar
         state.round += 1
         return Err("batched worker stopped after its restart budget")
     }
-    loop entry in state.receipts { receipt_commit(entry) }
+    loop entry in state.receipts { receipt_commit(endpoint, entry) }
     loop asker in state.replies { asker.answer(()) }
     loop d in state.dones { d.close() }
     state.pending.clear()
@@ -7965,6 +8005,7 @@ priv stop: fn(service_tree: ^ServiceTree) ServiceError! {
         service_tree.workflows.clear()
     }
     service_tree.started = false
+    authority_gate_drain()
     failure: first ?? return Ok()
     Err(failure)
 }

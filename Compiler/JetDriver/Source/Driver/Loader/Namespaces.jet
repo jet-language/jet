@@ -642,24 +642,43 @@ jet_driver_core_import_module: fn(ast_names: NameTable, declaration: ImportDecl)
     None
 }
 
+// Whether `declaration` is a 1-segment module import (`use c`, `use my_c: c`)
+// naming a direct dependency declared in the importing unit's package manifest.
+jet_driver_is_declared_dependency_import: fn(ast_names: NameTable, declaration: ImportDecl, packages: [JetDriverPackageInfo], root_index: Int) -> Bool {
+    if declaration.kind == .Module(name, _) {
+        name_text: ast_name_text(ast_names, name)
+        if !name_text.contains(".") {
+            package_index: jet_driver_find_package_by_root(packages, root_index) ?? return false
+            return jet_driver_find_dependency(packages[package_index], name_text) != None
+        }
+    }
+    false
+}
+
 // A file or local module import may not bind a root of `reserved` (E1002):
 // JET_DRIVER_RESERVED_ROOTS as each unit loads, then the roots of the languages the
 // loaded packages declare (jet_driver_check_package_languages). Selective imports
-// load nothing, Core paths are resolved by the Core unit lookup (E1001), and target
-// profiles are compiler-owned namespaces.
-jet_driver_check_reserved_import: fn(ast_names: NameTable, declaration: ImportDecl, reserved: [String], diagnostics: ^[Diagnostic]) -> Bool {
+// load nothing, Core paths are resolved by the Core unit lookup (E1001), target
+// profiles are compiler-owned namespaces, and a 1-segment `ImportKind.Module`
+// matching a declared package dependency resolves to that dependency package
+// rather than a local module.
+jet_driver_check_reserved_import: fn(ast_names: NameTable, declaration: ImportDecl, reserved: [String], packages: [JetDriverPackageInfo], root_index: Int, diagnostics: ^[Diagnostic]) -> Bool {
     if declaration.kind == .Unqualified(_, _, _, _, _) { return true }
     if jet_driver_core_import_module(ast_names, declaration) != None { return true }
     if declaration.kind == .Module(profile, _) {
         profile_text: ast_name_text(ast_names, profile)
         if profile_text == "board.sensor_v1" || profile_text == "board.virt_aarch64" { return true }
     }
+    declared_dependency: jet_driver_is_declared_dependency_import(ast_names, declaration, packages, root_index)
     alias: ast_name_text(ast_names, declaration.alias)
     if reserved.contains(alias) {
-        diagnostics.push(jet_driver_diagnostic("E1002", declaration.alias_span, "`{alias}` is reserved for first-party or foreign packages", "`core`, `jet`, first-party ring names, and foreign-language roots can't be used for local modules", "rename the module, or import it as `other_name: …`"))
-        return false
+        same_as_dependency: if declared_dependency && declaration.kind == .Module(name, _) { ast_name_text(ast_names, name) == alias } else { false }
+        if !same_as_dependency {
+            diagnostics.push(jet_driver_diagnostic("E1002", declaration.alias_span, "`{alias}` is reserved for first-party or foreign packages", "`core`, `jet`, first-party ring names, and foreign-language roots can't be used for local modules", "rename the module, or import it as `other_name: …`"))
+            return false
+        }
     }
-    if declaration.kind == .Module(name, span) {
+    if !declared_dependency && declaration.kind == .Module(name, span) {
         root: ast_name_text(ast_names, name).split(".").to_list()[0].copy()
         if reserved.contains(root) {
             diagnostics.push(jet_driver_diagnostic("E1002", span, "`{root}` is reserved for first-party or foreign packages", "`core`, `jet`, first-party ring names, and foreign-language roots can't be used for local modules", "choose a different module name"))
@@ -674,7 +693,7 @@ jet_driver_check_reserved_import: fn(ast_names: NameTable, declaration: ImportDe
 // JET_DRIVER_RESERVED_ROOTS does not already hold, then E1002 for each import of a
 // package's module that binds one, wherever the declaring package loaded.
 // Returns whether no import took one.
-jet_driver_check_package_languages: fn(ast_names: NameTable, modules: [JetDriverLoadedModule], source_units: [JetDriverSourceUnit], diagnostics: ^[Diagnostic]) -> Bool {
+jet_driver_check_package_languages: fn(ast_names: NameTable, modules: [JetDriverLoadedModule], source_units: [JetDriverSourceUnit], packages: [JetDriverPackageInfo], diagnostics: ^[Diagnostic]) -> Bool {
     ^languages: [String]{}
     loop loaded in modules {
         if loaded.source_unit_index < 0 || jet_driver_unit_is_embedded(source_units[loaded.source_unit_index]) {
@@ -702,7 +721,7 @@ jet_driver_check_package_languages: fn(ast_names: NameTable, modules: [JetDriver
         loop scoped in scoped_imports {
             if jet_driver_is_foreign_provider_import(ast_names, scoped.declaration) { skip }
             start: diagnostics.len()
-            if !jet_driver_check_reserved_import(ast_names, scoped.declaration, languages, ^diagnostics) {
+            if !jet_driver_check_reserved_import(ast_names, scoped.declaration, languages, packages, unit.root_index, ^diagnostics) {
                 diagnostics[start] = diagnostic_with_source_path(diagnostics[start].copy(), unit.path, 0)
                 clean = false
             }

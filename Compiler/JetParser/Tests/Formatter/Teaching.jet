@@ -1,7 +1,8 @@
-// A format changes tokens only where the spec says the edit is a fix `jet fmt`
-// performs. Each parse diagnostic a format repairs is a registry row stating
-// `fmt_applies_fix`, and the spec sentence that makes its rewrite a fmt fix is
-// quoted here, keyed by the row's code. Run from the repository root.
+// A format changes tokens only where the live diagnostics registry and spec
+// say the edit is a fix `jet fmt` performs. Each parse diagnostic a format
+// repairs is a registry row stating `fmt_applies_fix`, verified here against
+// `Compiler/Prelude/Diagnostics.jet`, `Docs/Spec/spec.md`, and live formatting.
+// Run from the repository root.
 use {
     teaching_files: core.files
     jet_foundation.[diagnostic_registry_row, diagnostic_registry_rows]
@@ -9,35 +10,79 @@ use {
 }
 
 #Test("each parse diagnostic fmt repairs has its rewrite sentence in the spec") {
-    sentences: [[String]]{
-        {"E0082", "are E0082, whose Safe edit\ninserts the parentheses precedence already implies"},
-        {"E0386", "E0386, a registered diagnostic\nwith a machine-applicable fixit, inserts the grouping the desugar already uses."},
-        {"E0992", "`if subject {{ arm -> … }}` is E0992, auto-fixed)."},
-        {"E0999", "A one-item list or adjacent bare stack is E0999 with\nthe canonical rewrite. `jet fmt` performs that rewrite and preserves order."},
+    // Each row: {code, registry meaning, Diagnostics.jet fix clause, spec.md clause (when cited by code or form)}.
+    repairs: [[String]]{
+        {
+            "E0082",
+            "`&&` and `||` are mixed without parentheses",
+            "Write `{{self.grouped}}` to keep today's meaning, or regroup the conditions the way you intended",
+            "",
+        },
+        {
+            "E0386",
+            "A bare distributed atom group is a direct operand of `&&` or `||`",
+            "Write `(atom | atom) && guard` or `(atom | atom) || guard`.",
+            "",
+        },
+        {
+            "E0992",
+            "Teaching: implicit dispatch — a multi-arm `if` needs a comparison between the subject and `{{`",
+            "Write `if subject == {{{{ value -> body }}}}`.",
+            "",
+        },
+        {
+            "E0999",
+            "Rules stacked on separate `#[…]` lines instead of one list",
+            "Combine stacked rules into one `#[A, B]` list or a lone `#A`.",
+            "`#Rule` or `#[A, B]` applies a rule on the line before a declaration.",
+        },
+        {
+            "E3631",
+            "A `States {{…}}` member with a space before its `{{`",
+            "Write `States{{{{`.",
+            "`States {{`\nwith a space is E3631, whose edit deletes the space",
+        },
     }
     spec: teaching_files.read("Docs/Spec/spec.md") !! panic("read Docs/Spec/spec.md: {err:Debug}")
-    decisions: teaching_files.read("Docs/Spec/syntax-decisions.md") !! panic("read Docs/Spec/syntax-decisions.md: {err:Debug}")
+    diagnostics: teaching_files.read("Compiler/Prelude/Diagnostics.jet") !! panic("read Compiler/Prelude/Diagnostics.jet: {err:Debug}")
     loop row in diagnostic_registry_rows() {
         if !row.fmt_applies_fix { skip }
+        assert(row.has_stage("parse"), "{row.code} states `fmt_applies_fix` outside the parse stage")
         ^quoted: false
-        loop sentence in sentences {
-            if sentence[0] != row.code { skip }
-            assert(sentence[1].contains(row.code), "the {row.code} sentence does not name its code")
-            assert(spec.contains(sentence[1]) || decisions.contains(sentence[1]), "the spec no longer says fmt performs the {row.code} rewrite:\n{sentence[1]}")
+        loop entry in repairs {
+            if entry[0] != row.code { skip }
+            assert(diagnostics.contains("code: \"{row.code}\","), "{row.code} is missing from Compiler/Prelude/Diagnostics.jet")
+            assert_eq(row.meaning, entry[1])
+            assert(diagnostics.contains(entry[2]), "Compiler/Prelude/Diagnostics.jet no longer carries the {row.code} fix clause:\n{entry[2]}")
+            if entry[3] != "" {
+                assert(spec.contains(entry[3]), "Docs/Spec/spec.md no longer carries the {row.code} rule:\n{entry[3]}")
+            }
             quoted = true
         }
-        assert(quoted, "{row.code} states `fmt_applies_fix` with no spec sentence quoted here")
+        assert(quoted, "{row.code} states `fmt_applies_fix` with no ratified entry here")
     }
-    loop sentence in sentences {
-        row: diagnostic_registry_row(sentence[0]) ?? panic("{sentence[0]} is no registry row")
-        assert(row.fmt_applies_fix, "{sentence[0]} has a sentence quoted, but its row does not state `fmt_applies_fix`")
+    loop entry in repairs {
+        row: diagnostic_registry_row(entry[0]) ?? panic("{entry[0]} is no registry row")
+        assert(row.fmt_applies_fix, "{entry[0]} has an entry here, but its row does not state `fmt_applies_fix`")
     }
+    // Live formatter verification for the precedence-parentheses (E0082) and spaced States (E3631) rewrites.
+    e0082: jet_format_source("run: fn() {{\n    x: a && b || c\n}}\n", false)
+    assert(e0082.ok)
+    assert_eq(e0082.text, "run: fn() {{ x: (a && b) || c }}\n")
+    e3631: jet_format_source("Order: struct {{\n    States {{\n        Draft -> Confirmed\n    }}\n}}\n", false)
+    assert(e3631.ok)
+    assert(e3631.text.contains("States{{"))
 }
 
-// The one marker rewrite with no parse diagnostic.
+// Empty marker parentheses are diagnosed as E0999 with a delete edit that `jet fmt` applies.
 #Test("empty marker parentheses cite the spec sentence that makes dropping them a fmt fix") {
-    text: teaching_files.read("Docs/Spec/syntax-decisions.md") !! panic("read Docs/Spec/syntax-decisions.md: {err:Debug}")
-    assert(text.contains("written; empty parentheses are an error the formatter fixes."))
+    spec: teaching_files.read("Docs/Spec/spec.md") !! panic("read Docs/Spec/spec.md: {err:Debug}")
+    items: teaching_files.read("Compiler/JetParser/Source/Parser/Items.jet") !! panic("read Compiler/JetParser/Source/Parser/Items.jet: {err:Debug}")
+    assert(spec.contains("markers use PascalCase and parenthesized arguments when needed."))
+    assert(items.contains("diagnostic_from_registry(\"E0999\", Val(parens)"))
+    assert(items.contains("\"a marker writes parentheses exactly when it passes arguments\""))
+    row: diagnostic_registry_row("E0999") ?? panic("E0999 is no registry row")
+    assert(row.fmt_applies_fix)
     assert_eq(jet_format_source("#Inline()\nf: fn() {{}}\n", false).text, "#Inline f: fn() {{}}\n")
 }
 

@@ -10,6 +10,8 @@ use {
         core_module_enum_cases,
         Diagnostic,
         Span,
+        TextEdit,
+        diagnostic_with_migration_edit,
         effect_scope_argument_valid,
         effect_scope_is_scoped,
         effect_scope_name,
@@ -209,6 +211,29 @@ jet_driver_manifest_item_span: fn(tokens: [Token], start_index: Int, next_index:
     Span{start: tokens[start_index].span.start, end: end}
 }
 
+// The Safe edit that deletes list entry `position` along with its separator.
+jet_driver_manifest_list_item_removal: fn(source: String, tokens: [Token], items: [Int], position: Int, item_next: Int, list_close: Int) -> TextEdit {
+    entry: jet_driver_manifest_item_span(tokens, items[position], item_next)
+    if position + 1 < items.len() {
+        return TextEdit{span: Span{start: entry.start, end: tokens[items[position + 1]].span.start}, new_text: ""}
+    }
+    if position > 0 {
+        prev_start: items[position - 1]
+        prev_next: jet_driver_manifest_field_value(source, tokens, prev_start).next_index
+        prev_end: jet_driver_manifest_item_span(tokens, prev_start, prev_next).end
+        return TextEdit{span: Span{start: prev_end, end: entry.end}, new_text: ""}
+    }
+    if item_next < list_close && (tokens[item_next].kind == TOKEN_COMMA || tokens[item_next].kind == TOKEN_SEMI) {
+        return TextEdit{span: Span{start: entry.start, end: tokens[item_next].span.end}, new_text: ""}
+    }
+    TextEdit{span: entry, new_text: ""}
+}
+
+jet_driver_authority_deny_only_grant: fn(source: String, tokens: [Token], items: [Int], position: Int, item_next: Int, list_close: Int, span: Span, name: String, field: String) -> Diagnostic {
+    edit: jet_driver_manifest_list_item_removal(source, tokens, items, position, item_next, list_close)
+    diagnostic_with_migration_edit(jet_driver_authority_diagnostic(span, "`{name}` is deny-only: it can't be granted, only denied, so delete it from `{field}`"), edit)
+}
+
 jet_driver_manifest_panic_grant: fn(field: String, span: Span) -> Diagnostic {
     jet_driver_diagnostic("E0751", span, "`Panic` can't be granted, only denied", "`Panic` is a deny-only effect row; no positive effect bound or authority can grant it", "drop `Panic` from `{field}`; to forbid stops, list it in `authority.deny`")
 }
@@ -245,7 +270,7 @@ jet_driver_parse_authority_effect_list: fn(source: String, tokens: [Token], tabl
             effect_vocabulary_bundle_members(name) == .Val(members) -> {
                 if {
                     field.ends_with("deny") -> names.extend(members)
-                    authority_is_deny_only(name) -> diagnostics.push(jet_driver_authority_diagnostic(span, "`{name}` is deny-only: it can't be granted, only denied, so delete it from `{field}`"))
+                    authority_is_deny_only(name) -> diagnostics.push(jet_driver_authority_deny_only_grant(source, tokens, items, position, item.next_index, list_close, span, name, field))
                     else -> names.extend(authority_expand_bundle(name))
                 }
             }
@@ -263,7 +288,7 @@ jet_driver_parse_authority_effect_list: fn(source: String, tokens: [Token], tabl
             // refused with its deletion, never turned into a denial or
             // dropped.
             !field.ends_with("deny") && !name.contains("(") && authority_is_deny_only(name) -> {
-                diagnostics.push(jet_driver_authority_diagnostic(span, "`{name}` is deny-only: it can't be granted, only denied, so delete it from `{field}`"))
+                diagnostics.push(jet_driver_authority_deny_only_grant(source, tokens, items, position, item.next_index, list_close, span, name, field))
             }
             jet_driver_authority_ffi_library(name) == .Val(ffi_library) -> {
                 diagnostics.push(jet_driver_authority_diagnostic(span, ffi_library))

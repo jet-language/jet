@@ -2444,15 +2444,17 @@ DeviceKind: enum {
 /// ```
 #Unsafe("posix mknod: the caller owns `path` and grants every process that may open it access to the device it names")
 mknod: fn(path: String, mode: Int, kind: DeviceKind, major: Int, minor: Int) -[FS, Env]> IOError! {
-    if has_nul(path) { return Err(syscall_input(.Resolve, Val(path), "path contains NUL")) }
+    if has_nul(path) {
+        return Err(IOError.InvalidInput(IOContext{operation: .Resolve, resource: Val(path.copy()), os_code: None, cause: Val("path contains NUL")}))
+    }
     if mode < 0 || mode > 4095 {
-        return Err(syscall_input(.Resolve, Val(path), "mode {mode} is outside 0o0..0o7777"))
+        return Err(IOError.InvalidInput(IOContext{operation: .Resolve, resource: Val(path.copy()), os_code: None, cause: Val("mode {mode} is outside 0o0..0o7777")}))
     }
     if major < 0 || major > 4095 {
-        return Err(syscall_input(.Resolve, Val(path), "major {major} is outside 0..4095"))
+        return Err(IOError.InvalidInput(IOContext{operation: .Resolve, resource: Val(path.copy()), os_code: None, cause: Val("major {major} is outside 0..4095")}))
     }
     if minor < 0 || minor > 1048575 {
-        return Err(syscall_input(.Resolve, Val(path), "minor {minor} is outside 0..1048575"))
+        return Err(IOError.InvalidInput(IOContext{operation: .Resolve, resource: Val(path.copy()), os_code: None, cause: Val("minor {minor} is outside 0..1048575")}))
     }
     // Linux's dev_t: minor's low 8 bits, then major's 12, then minor's top 12.
     dev: minor % 256 + major * 256 + (minor /% 256) * 1048576
@@ -3255,7 +3257,7 @@ priv has_nul: fn(value: String) -> Bool {
     assert(group > 0)
     assert_eq(getpgid(pid) !! -1, group)
     assert((getsid(0) !! -1) > 0)
-    assert_eq(value_failure(getpgid(4194305)), "{syscall_error(.Resolve, None, 3)}")
+    assert_eq(value_failure(getpgid(4194305)), "{syscall_error(.Resolve, None, 3):Debug}")
     dir: files.mkdtemp("jet-sys-slots") !! panic("no temp dir: {err:Debug}")
     files.write("{dir}/file", "x") !! panic("write: {err:Debug}")
     #Unsafe("the test owns the files under its temporary directory and its own process's settings, which it puts back") {
@@ -3268,19 +3270,19 @@ priv has_nul: fn(value: String) -> Bool {
         close_fd(fds[0])
         close_fd(fds[1])
         mkfifo("{dir}/fifo", 384) !! panic("mkfifo: {err:Debug}")
-        assert_eq(unit_failure(mkfifo("{dir}/fifo", 384)), "{syscall_error(.Resolve, Val("{dir}/fifo"), 17)}")
-        assert_eq(unit_failure(mknod("{dir}/fifo", 384, .Character, 1, 3)), "{syscall_error(.Resolve, Val("{dir}/fifo"), 17)}")
+        assert_eq(unit_failure(mkfifo("{dir}/fifo", 384)), "{syscall_error(.Resolve, Val("{dir}/fifo"), 17):Debug}")
+        assert_eq(unit_failure(mknod("{dir}/fifo", 384, .Character, 1, 3)), "{syscall_error(.Resolve, Val("{dir}/fifo"), 17):Debug}")
         kill(pid, 0) !! panic("kill: {err:Debug}")
-        assert_eq(unit_failure(kill(4194305, 0)), "{syscall_error(.Write, None, 3)}")
+        assert_eq(unit_failure(kill(4194305, 0)), "{syscall_error(.Write, None, 3):Debug}")
         reset_signal(23) !! panic("reset_signal: {err:Debug}")
-        assert_eq(unit_failure(reset_signal(9)), "{syscall_error(.Write, None, 22)}")
-        assert_eq(unit_failure(setpgid(0, -1)), "{syscall_error(.Write, None, 22)}")
+        assert_eq(unit_failure(reset_signal(9)), "{syscall_error(.Write, None, 22):Debug}")
+        assert_eq(unit_failure(setpgid(0, -1)), "{syscall_error(.Write, None, 22):Debug}")
         set_user_ids(effective: Val(users.effective)) !! panic("set_user_ids: {err:Debug}")
         set_group_ids(effective: Val(groups.effective)) !! panic("set_group_ids: {err:Debug}")
         setuid(users.real) !! panic("setuid: {err:Debug}")
         setgid(groups.real) !! panic("setgid: {err:Debug}")
         if users.effective != 0 {
-            assert_eq(unit_failure(initgroups("root", 0)), "{syscall_error(.Write, None, 1)}")
+            assert_eq(unit_failure(initgroups("root", 0)), "{syscall_error(.Write, None, 1):Debug}")
             assert(set_wall_clock(core.time.now()) == .Err(.PermissionDenied(_)))
         }
     }

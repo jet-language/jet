@@ -4208,18 +4208,23 @@ sema_type_core_row_form: fn(type_delta: ^[InternerDelta], graph: SemaRegistratio
     }
 }
 
+// Whether the caller (row `caller`, a program module) resolves bare `name`
+// to a non-Core, non-compiler-owned nominal, without requiring the Core module
+// that exports `name` to be loaded.
+sema_type_caller_shadows_core_nominal: fn(type_delta: ^[InternerDelta], graph: SemaRegistrationGraph, name: String, caller: Int) -> Bool {
+    if caller < 0 || caller >= graph.modules.len() || module_is_core(graph.modules[caller].module_identity) { return false }
+    if name.contains(".") { return false }
+    resolved: sema_type_graph_lookup_symbol_at(^type_delta, graph, caller, name) ?? return false
+    nominal: sema_type_graph_resolved_nominal_row(graph, resolved) ?? return false
+    !module_is_core(graph.modules[nominal.module_index].module_identity) && !graph.modules[nominal.module_index].nominals[nominal.row].compiler_owned
+}
+
 // The registration row of the Core module a bare Core row name `name`
 // resolves in, when the caller (row `caller`, a program module) declares or
 // imports a non-Core nominal of that name: the first loaded Core module that
 // exports it. None when the caller's own resolution already names Core's type.
 sema_type_core_row_owner: fn(type_delta: ^[InternerDelta], graph: SemaRegistrationGraph, name: String, caller: Int) -> Int? {
-    if caller < 0 || module_is_core(graph.modules[caller].module_identity) { return None }
-    if name.contains(".") || name.contains(".") { return None }
-    resolved: sema_type_graph_lookup_symbol_at(^type_delta, graph, caller, name) ?? return None
-    nominal: sema_type_graph_resolved_nominal_row(graph, resolved) ?? return None
-    if module_is_core(graph.modules[nominal.module_index].module_identity) || graph.modules[nominal.module_index].nominals[nominal.row].compiler_owned {
-        return None
-    }
+    if !sema_type_caller_shadows_core_nominal(^type_delta, graph, name, caller) { return None }
     loop module_name in core_type_modules(name) {
         owner: sema_registration_module_index_text(graph, "{MODULE_CORE_PREFIX}{module_name}") ?? skip
         return Val(owner)

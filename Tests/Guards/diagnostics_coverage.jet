@@ -120,24 +120,195 @@ dc_contains_any: fn(text: String, needles: [String]) -> Bool {
 }
 
 // A test source that compares a committed snapshot with a live run, as its
-// code lines: a whole-line comment checks nothing, so it is dropped.
+// code lines: whole-line and inline comments check nothing, so they are
+// dropped.
 DcProducer: struct {
     path: String,
     code: String,
 }
 
-// `text` without its whole-line comments (`comment` opens one).
+// `line` with any whole-line or inline comment (`#` for `.case`, `//` for
+// `.jet`) outside string literals stripped, keeping leading indentation.
+dc_strip_comment_line: fn(line: String, comment: String) -> String {
+    if line.trim().starts_with(comment) { return "" }
+    bytes: line.bytes()
+    ^quote: 0
+    ^escape: false
+    loop (i, byte) in bytes {
+        c: Int{byte}
+        if quote != 0 {
+            if escape {
+                escape = false
+            } else if c == 92 {
+                escape = true
+            } else if c == quote {
+                quote = 0
+            }
+        } else if comment == "#" {
+            if c == 34 || c == 39 {
+                quote = c
+            } else if c == 35 && i > 0 && (bytes[i - 1] == (U8{32}) || bytes[i - 1] == (U8{9})) {
+                // Cardinality operators (#=, #>, #<, #distinct=) are not comments.
+                if i + 1 < bytes.len() && (bytes[i + 1] == (U8{61}) || bytes[i + 1] == (U8{62}) || bytes[i + 1] == (U8{60}) || dc_slice(line, i, bytes.len()).starts_with("#distinct=")) {
+                    skip
+                }
+                return dc_slice(line, 0, i)
+            }
+        } else if comment == "//" {
+            if c == 34 {
+                quote = c
+            } else if c == 47 && i + 1 < bytes.len() && bytes[i + 1] == (U8{47}) {
+                return dc_slice(line, 0, i)
+            }
+        }
+    }
+    line.copy()
+}
+
+// `text` without its whole-line or inline comments (`comment` opens one).
 dc_code_lines: fn(text: String, comment: String) -> String {
     ^kept: [String]{}
     loop line in text.split("\n") {
-        if !line.trim().starts_with(comment) { kept.push(line.copy()) }
+        stripped: dc_strip_comment_line(line, comment)
+        if stripped.trim() != "" { kept.push(stripped) }
     }
     kept.join("\n")
 }
 
-// The producers under `directory`: every `.case` (the cases suite runs each)
-// and every `.jet` under a package's `Tests` directory (its package suite
-// runs each), skipping dot directories.
+// Whether a `.case` file carries an `opt-in:` header (skipped by default
+// runs, so it never counts as a live snapshot producer).
+dc_case_is_opt_in: fn(code: String) -> Bool {
+    loop line in code.split("\n") {
+        if line.trim().starts_with("opt-in:") { return true }
+    }
+    false
+}
+
+// Directory part of a `/`-separated path, or `""` when it holds no separator.
+dc_dirname: fn(path: String) -> String {
+    bytes: path.bytes()
+    ^last: -1
+    loop (i, byte) in bytes {
+        if byte == (U8{47}) { last = i }
+    }
+    if last < 0 { return "" }
+    dc_slice(path, 0, last)
+}
+
+// Normalize a `/`-separated relative path by collapsing `.` and `..`.
+dc_normalize_path: fn(path: String) -> String {
+    ^parts: [String]{}
+    loop raw in path.split("/") {
+        if raw == "" || raw == "." { skip }
+        if raw == ".." {
+            if parts.len() > 0 && parts[parts.len() - 1] != ".." {
+                _: parts.pop()
+            } else {
+                parts.push("..")
+            }
+        } else {
+            parts.push(raw.copy())
+        }
+    }
+    parts.join("/")
+}
+
+// Join `base` and `rel` with `/` and normalize `.` / `..`.
+dc_resolve_rel: fn(base: String, rel: String) -> String {
+    if base == "" { return dc_normalize_path(rel) }
+    dc_normalize_path("{base}/{rel}")
+}
+
+// Optional `fixture:` header directory of a `.case` file, or `""`.
+dc_case_fixture: fn(code: String) -> String {
+    loop line in code.split("\n") {
+        trimmed: line.trim()
+        if trimmed.starts_with("fixture:") {
+            return dc_slice(trimmed, 8, trimmed.count_bytes()).trim().copy()
+        }
+    }
+    ""
+}
+
+// Unquoted whitespace-delimited words on a `.case` line. Quoted strings
+// (such as substring patterns in `stderr: ~ "..."`) are skipped so literal
+// text cannot pose as a snapshot path.
+dc_case_unquoted_words: fn(line: String) -> [String] {
+    bytes: line.bytes()
+    ^words: [String]{}
+    ^i: 0
+    loop i < bytes.len() {
+        if bytes[i] == (U8{32}) || bytes[i] == (U8{9}) {
+            i += 1
+            skip
+        }
+        first: Int{bytes[i]}
+        start: i
+        ^quote: 0
+        ^escape: false
+        if first == 34 || first == 39 {
+            quote = first
+            i += 1
+        }
+        loop i < bytes.len() {
+            c: Int{bytes[i]}
+            if quote != 0 {
+                if escape {
+                    escape = false
+                } else if c == 92 {
+                    escape = true
+                } else if c == quote {
+                    quote = 0
+                }
+            } else if c == 32 || c == 9 {
+                break
+            } else if c == 34 || c == 39 {
+                quote = c
+            }
+            i += 1
+        }
+        if first != 34 && first != 39 { words.push(dc_slice(line, start, i)) }
+    }
+    words
+}
+
+// Whether a `.case` producer compares the repo-relative snapshot `target`
+// (`"{directory}/{name}"`). Snapshot paths in a `.case` resolve relative to
+// `dirname(producer.path)` (or its `fixture:` directory when not beside the
+// case, matching JetTestKit).
+dc_case_checks_snapshot: fn(producer: DcProducer, target: String, name: String) -> Bool {
+    if !producer.code.contains(name) || dc_case_is_opt_in(producer.code) { return false }
+    case_dir: dc_dirname(producer.path)
+    fixture: dc_case_fixture(producer.code)
+    loop line in producer.code.split("\n") {
+        if !line.contains(name) { skip }
+        loop word in dc_case_unquoted_words(line) {
+            raw: if word.ends_with(".trim") {
+                dc_slice(word, 0, word.count_bytes() - 5)
+            } else {
+                word
+            }
+            if raw != name && !raw.ends_with("/{name}") { skip }
+            beside: dc_resolve_rel(case_dir, raw)
+            if beside == target { return true }
+            if fixture != "" && !dc_files.exists(beside) {
+                if dc_resolve_rel(dc_resolve_rel(case_dir, fixture), raw) == target { return true }
+            }
+        }
+    }
+    false
+}
+
+// Whether a `.jet` test producer names the repo-relative path `target`
+// (`"{directory}/{name}"`) inside a string literal (directly or after an
+// interpolated root prefix such as `"{root}/Tests/CLI/foo.txt"`).
+dc_jet_checks_snapshot: fn(code: String, target: String) -> Bool {
+    code.contains("\"{target}\"") || code.contains("}}/{target}\"")
+}
+
+// The producers under `directory`: every default-run `.case` (excluding
+// `opt-in:` cases) and every `.jet` under a package's `Tests` directory (its
+// package suite runs each), skipping dot directories.
 dc_producer_walk: fn(directory: String, tests: Bool, out: ^[DcProducer]) {
     if !dc_files.exists(directory) {
         return
@@ -145,10 +316,19 @@ dc_producer_walk: fn(directory: String, tests: Bool, out: ^[DcProducer]) {
     loop child in (dc_files.list_dir(directory) !! panic("list {directory}: {err}")) {
         if {
             child.is_dir -> {
-                if !child.name.starts_with(".") { dc_producer_walk(child.path, tests || child.name == "Tests", ^out) }
+                if !child.name.starts_with(".") {
+                    dc_producer_walk(child.path, tests || child.name == "Tests", ^out)
+                }
             }
-            child.name.ends_with(".case") -> out.push(DcProducer{path: child.path.copy(), code: dc_code_lines(dc_read(child.path), "#")})
-            tests && child.name.ends_with(".jet") -> out.push(DcProducer{path: child.path.copy(), code: dc_code_lines(dc_read(child.path), "//")})
+            child.name.ends_with(".case") -> {
+                code: dc_code_lines(dc_read(child.path), "#")
+                if !dc_case_is_opt_in(code) {
+                    out.push(DcProducer{path: child.path.copy(), code: code})
+                }
+            }
+            tests && child.name.ends_with(".jet") -> {
+                out.push(DcProducer{path: child.path.copy(), code: dc_code_lines(dc_read(child.path), "//")})
+            }
             else -> {}
         }
     }
@@ -194,9 +374,7 @@ dc_template_checkers: fn(code: String, template: String) -> [String] {
                 current = ""
             }
         }
-        if current != "" && line.contains(template) {
-            dc_add(^helpers, current)
-        }
+        if current != "" && line.contains(template) { dc_add(^helpers, current) }
     }
     helpers
 }
@@ -216,13 +394,19 @@ dc_calls_helper: fn(code: String, helper: String, stem: String) -> Bool {
 }
 
 // Whether a live producer compares the report fixture `name` in `directory`:
-// a producer's code names the file, or a helper function in a test package
-// builds the path from the directory and an interpolated name
-// (`"{directory}/{code}.stderr"`) and a producer of its package passes the
-// fixture's `stem` to that helper (`helper("E1327", ...)`).
+// a `.case` producer resolves a snapshot path relative to its own directory to
+// `"{directory}/{name}"`, a `.jet` test names `"{directory}/{name}"`, or a
+// helper function in a test package builds the path from the directory and an
+// interpolated name (`"{directory}/{code}.stderr"`) and a producer of its
+// package passes the fixture's `stem` to that helper (`helper("E1327", ...)`).
 dc_producer_checked: fn(producers: [DcProducer], directory: String, name: String, stem: String) -> Bool {
+    target: dc_normalize_path("{directory}/{name}")
     loop producer in producers {
-        if producer.code.contains(name) { return true }
+        if producer.path.ends_with(".case") {
+            if dc_case_checks_snapshot(producer, target, name) { return true }
+        } else if producer.path.ends_with(".jet") {
+            if dc_jet_checks_snapshot(producer.code, target) { return true }
+        }
     }
     template: "{directory}/{{"
     loop producer in producers {
@@ -231,7 +415,9 @@ dc_producer_checked: fn(producers: [DcProducer], directory: String, name: String
         helpers: dc_template_checkers(producer.code, template)
         loop helper in helpers {
             loop other in producers {
-                if other.path.starts_with(package) && dc_calls_helper(other.code, helper, stem) { return true }
+                if other.path.starts_with(package) && dc_calls_helper(other.code, helper, stem) {
+                    return true
+                }
             }
         }
     }

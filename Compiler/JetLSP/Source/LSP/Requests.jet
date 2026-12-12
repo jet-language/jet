@@ -6,9 +6,61 @@ use {
     jet_foundation.[foundation_json_quote]
 }
 
+// Hydrates diagnostics-only checks on demand for semantic requests while
+// keeping lifecycle, formatting, folding, and pull-diagnostic requests fast.
+lsp_hydrate_request: fn(server: ^LSPServer, method: String, params: Dyn?) {
+    if method == {
+        "textDocument/hover"
+        | "textDocument/completion"
+        | "textDocument/signatureHelp"
+        | "textDocument/definition"
+        | "textDocument/declaration"
+        | "textDocument/typeDefinition"
+        | "textDocument/documentHighlight"
+        | "textDocument/linkedEditingRange"
+        | "textDocument/prepareRename"
+        | "textDocument/documentSymbol"
+        | "textDocument/documentLink"
+        | "textDocument/codeLens"
+        | "textDocument/semanticTokens/full"
+        | "textDocument/semanticTokens/full/delta"
+        | "textDocument/semanticTokens/range"
+        | "textDocument/inlayHint"
+        | "textDocument/prepareTypeHierarchy"
+        | "textDocument/prepareCallHierarchy" -> {
+            if lsp_params_uri(params) == .Val(uri) {
+                server.hydrate_uri(uri)
+            }
+        }
+        "completionItem/resolve" -> {
+            if lsp_text_member(lsp_param(params, "data") ?? Dyn.Null, "uri") == .Val(uri) {
+                server.hydrate_uri(uri)
+            }
+        }
+        "textDocument/references"
+        | "textDocument/rename"
+        | "textDocument/implementation"
+        | "textDocument/codeAction"
+        | "codeAction/resolve"
+        | "workspace/symbol"
+        | "typeHierarchy/supertypes"
+        | "typeHierarchy/subtypes"
+        | "callHierarchy/incomingCalls"
+        | "callHierarchy/outgoingCalls" -> {
+            server.hydrate_all()
+        }
+        "workspace/executeCommand" -> {
+            server.hydrate_all()
+            server.hydrate_all_clean_snapshots()
+        }
+        else -> {}
+    }
+}
+
 // Each known method reaches its one feature provider; an unknown method
 // answers MethodNotFound.
 lsp_handle_request: fn(server: ^LSPServer, method: String, params: Dyn?, id: Dyn) -> String {
+    lsp_hydrate_request(^server, method, params)
     if method == {
         "initialize" -> {
             capabilities: lsp_param(params, "capabilities") ?? Dyn.Null

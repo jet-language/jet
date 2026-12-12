@@ -87,20 +87,22 @@ check_schema_migrations: fn(type_delta: ^[InternerDelta], items: [Item], snapsho
             }
             old: baseline.fields
             name: sema_program_name_text(program, definition.name)
-            ^steps: [SemaMigrationStep]{}
+            ^steps: [{step: SemaMigrationStep, span: Span}]{}
             loop plan in plans {
                 if plan.record != name { skip }
-                loop step in plan.steps { steps.push(step) }
+                loop step in plan.steps { steps.push({step: step, span: plan.span.copy()}) }
             }
-            loop step in steps {
+            loop entry in steps {
+                step: entry.step
+                step_span: entry.span
                 if step.verb == {
                     "remove" -> {
                         if {
                             sema_schema_field_type(current, step.field) != None -> {
-                                diagnostics.push(sema_schema_remove_present(name, step.field, span))
+                                diagnostics.push(sema_schema_remove_present(name, step.field, step_span))
                             }
                             sema_schema_field_type(old, step.field) == None -> {
-                                diagnostics.push(sema_schema_unknown(name, step.field, "remove", span))
+                                diagnostics.push(sema_schema_unknown(name, step.field, "remove", step_span))
                             }
                         }
                     }
@@ -108,24 +110,24 @@ check_schema_migrations: fn(type_delta: ^[InternerDelta], items: [Item], snapsho
                         declared: step.to_type
                         if {
                             sema_schema_field_type(old, step.field) != None -> {
-                                diagnostics.push(sema_schema_add_old(name, step.field, span))
+                                diagnostics.push(sema_schema_add_old(name, step.field, step_span))
                             }
                             sema_schema_field_type(current, step.field) == .Val(actual) -> {
                                 if {
                                     actual != declared -> {
-                                        diagnostics.push(sema_schema_add_mismatch(name, step.field, declared, actual, span))
+                                        diagnostics.push(sema_schema_add_mismatch(name, step.field, declared, actual, step_span))
                                     }
                                     sema_schema_codec(^type_delta, definition, "Decode", environment, program) && !sema_schema_codec(^type_delta, definition, "Encode", environment, program) -> {
                                         loop added in definition.fields {
                                             ty_id: types_intern_syntax(program.registration_graph.interner, ^type_delta, added.ty)
                                             if sema_program_name_text(program, added.name) == step.field && !sema_schema_decodable(^type_delta, ty_id, environment, program) {
-                                                diagnostics.push(sema_schema_add_decode(name, step.field, actual, span))
+                                                diagnostics.push(sema_schema_add_decode(name, step.field, actual, step_span))
                                             }
                                         }
                                     }
                                 }
                             }
-                            else -> diagnostics.push(sema_schema_unknown(name, step.field, "add", span))
+                            else -> diagnostics.push(sema_schema_unknown(name, step.field, "add", step_span))
                         }
                     }
                     "change" -> {
@@ -133,10 +135,10 @@ check_schema_migrations: fn(type_delta: ^[InternerDelta], items: [Item], snapsho
                         new_type: sema_schema_field_type(current, step.field)
                         if old_type == .Val(old_ty) && new_type == .Val(new_ty) {
                             if old_ty != step.from_type || new_ty != step.to_type {
-                                diagnostics.push(sema_schema_change_mismatch(name, step.field, step.from_type, step.to_type, old_ty, new_ty, span))
+                                diagnostics.push(sema_schema_change_mismatch(name, step.field, step.from_type, step.to_type, old_ty, new_ty, step_span))
                             }
                         } else {
-                            diagnostics.push(sema_schema_unknown(name, step.field, "change", span))
+                            diagnostics.push(sema_schema_unknown(name, step.field, "change", step_span))
                         }
                     }
                     else -> {}
@@ -145,7 +147,8 @@ check_schema_migrations: fn(type_delta: ^[InternerDelta], items: [Item], snapsho
             loop field in baseline.fields {
                 if sema_schema_field_type(current, field.name) != None { skip }
                 ^bridged: false
-                loop step in steps {
+                loop entry in steps {
+                    step: entry.step
                     if step.verb == "rename" && step.field == field.name {
                         if sema_schema_field_type(current, step.to) == .Val(actual) && actual == field.ty { bridged = true }
                     }
@@ -161,9 +164,12 @@ check_schema_migrations: fn(type_delta: ^[InternerDelta], items: [Item], snapsho
                 new_ty: type_name(field.ty)
                 if old_ty == new_ty { skip }
                 ^converter: Bool?{None}
-                loop step in steps {
+                ^change_span: span
+                loop entry in steps {
+                    step: entry.step
                     if step.verb == "change" && step.field == field_name && step.from_type == old_ty && step.to_type == new_ty {
                         converter = Val(step.helper != "")
+                        change_span = entry.span
                         break
                     }
                 }
@@ -177,7 +183,7 @@ check_schema_migrations: fn(type_delta: ^[InternerDelta], items: [Item], snapsho
                                 }
                             }
                             if !has_impl {
-                                diagnostics.push(sema_schema_no_converter(name, field_name, old_ty, new_ty, span))
+                                diagnostics.push(sema_schema_no_converter(name, field_name, old_ty, new_ty, change_span))
                             }
                         }
                     }
@@ -191,7 +197,8 @@ check_schema_migrations: fn(type_delta: ^[InternerDelta], items: [Item], snapsho
                 if sema_wire_field_is_synthetic(field_name) { skip }
                 if sema_schema_field_type(old, field_name) != None { skip }
                 ^supplied: false
-                loop step in steps {
+                loop entry in steps {
+                    step: entry.step
                     if (step.verb == "rename" && step.to == field_name) || (step.verb == "add" && step.field == field_name) { supplied = true }
                 }
                 if !supplied { diagnostics.push(sema_schema_added(name, field_name, span)) }

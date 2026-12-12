@@ -3520,6 +3520,11 @@ from_iso_week: fn(year: Int, week: Int, iso_weekday: Int) -> LocalDate TimeError
     Ok(date)
 }
 
+priv IsoWeekDate: Grammar{
+        iso_week_date : sign=('+' | '-')? y+=DIGIT+ '-W' w1=DIGIT w2=DIGIT '-' d=DIGIT EOF ;
+        DIGIT         : [0-9] ;
+}
+
 /// The date in ISO 8601 week-date text `YYYY-Www-D`.
 ///
 /// ```jet
@@ -3527,14 +3532,12 @@ from_iso_week: fn(year: Int, week: Int, iso_weekday: Int) -> LocalDate TimeError
 /// parse_iso_week_date("2024-W11") == .Err(_) // => true
 /// ```
 parse_iso_week_date: fn(value: String) -> LocalDate TimeError! {
-    parts: civil_split(value, "-W") ?? return Err(TimeError{reason: "invalid ISO week date: {value}"})
-    rest: civil_split(parts.tail, "-") ?? return Err(TimeError{reason: "invalid ISO week date: {value}"})
-    if parts.head.len() == 0 || rest.head.bytes().len() != 2 || rest.tail.bytes().len() != 1 || !civil_digits(rest.head) || !civil_digits(rest.tail) {
-        return Err(TimeError{reason: "invalid ISO week date: {value}"})
-    }
-    year: civil_integer(parts.head, "ISO week year")!
-    week: civil_integer(rest.head, "ISO week")!
-    iso_weekday: civil_integer(rest.tail, "ISO weekday")!
+    parsed: IsoWeekDate.parse(value) !! return Err(TimeError{reason: "invalid ISO week date: {value}"})
+    ^year_text: parsed.sign.copy() ?? ""
+    loop digit in parsed.y { year_text = "{year_text}{digit}" }
+    year: civil_integer(year_text, "ISO week year")!
+    week: civil_integer("{parsed.w1}{parsed.w2}", "ISO week")!
+    iso_weekday: civil_integer(parsed.d, "ISO weekday")!
     date: civil_iso_week(year, week, iso_weekday) ?? return Err(TimeError{reason: "ISO week date out of range: {value}"})
     Ok(date)
 }
@@ -3546,28 +3549,34 @@ priv CivilTimeParts: struct {
     nanos: Int,
 }
 
+priv CivilTime: Grammar{
+        civil_time     : h_sign=('+' | '-')? h=NUM ':' m_sign=('+' | '-')? m=NUM ':' s_sign=('+' | '-')? s=NUM frac=civil_fraction? EOF ;
+        civil_fraction : '.' digits=NUM? ;
+        NUM            : [0-9]+ ;
+}
+
 priv civil_time_parts: fn(value: String, fractions: Bool) -> CivilTimeParts TimeError! {
-    h: civil_split(value, ":") ?? return Err(TimeError{reason: "invalid time: {value}"})
-    m: civil_split(h.tail, ":") ?? return Err(TimeError{reason: "invalid time: {value}"})
-    hour: civil_integer(h.head, "hour")!
-    minute: civil_integer(m.head, "minute")!
-    ^seconds: m.tail.copy()
+    parsed: CivilTime.parse(value) !! return Err(TimeError{reason: "invalid time: {value}"})
+    h_sign: parsed.h_sign.copy() ?? ""
+    m_sign: parsed.m_sign.copy() ?? ""
+    s_sign: parsed.s_sign.copy() ?? ""
+    hour: civil_integer("{h_sign}{parsed.h}", "hour")!
+    minute: civil_integer("{m_sign}{parsed.m}", "minute")!
+    sec_text: "{s_sign}{parsed.s}"
     ^nanos: 0
-    if fractions {
-        if civil_split(m.tail, ".") == {
-            .Val(parts) -> {
-                if parts.tail.len() == 0 || parts.tail.bytes().len() > 9 || !civil_digits(parts.tail) {
-                    return Err(TimeError{reason: "bad fractional second: {m.tail}"})
-                }
-                ^fraction: parts.tail.copy()
-                loop fraction.bytes().len() < 9 { fraction = "{fraction}0" }
-                nanos = Int.parse(fraction) !! return Err(TimeError{reason: "bad fractional second: {parts.tail}"})
-                seconds = parts.head.copy()
-            }
-            .None -> {}
+    if parsed.frac == .Val(frac) {
+        frac_digits: frac.digits.copy() ?? ""
+        if !fractions {
+            return Err(TimeError{reason: "bad second: {sec_text}.{frac_digits}"})
         }
+        if frac_digits.len() == 0 || frac_digits.bytes().len() > 9 {
+            return Err(TimeError{reason: "bad fractional second: {sec_text}.{frac_digits}"})
+        }
+        ^fraction: frac_digits.copy()
+        loop fraction.bytes().len() < 9 { fraction = "{fraction}0" }
+        nanos = Int.parse(fraction) !! return Err(TimeError{reason: "bad fractional second: {frac_digits}"})
     }
-    second: civil_integer(seconds, "second")!
+    second: civil_integer(sec_text, "second")!
     Ok(CivilTimeParts{hour: hour, minute: minute, second: second, nanos: nanos})
 }
 

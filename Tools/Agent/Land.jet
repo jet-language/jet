@@ -4194,9 +4194,10 @@ suite_run: fn(tree: String, jet_dir: String, profile: String, label: String, out
 }
 
 // The failing rows of a `jet test` run of `suite` (VERDICT<TAB>PATH<TAB>TIER
-// rows) as SUITE<TAB>PATH<TAB>TIER<TAB>VERDICT, sorted, once each; a run that
-// failed with no failing row, and no known-failing row that passed, is one
-// ERROR row.
+// rows or code-suite `jet test: profile `<suite>`, `<run>`: failed <path>
+// [<tier>]: ...` lines) as SUITE<TAB>PATH<TAB>TIER<TAB>VERDICT, sorted, once
+// each; a run that failed with no failing row, and no known-failing row that
+// passed, is one ERROR row.
 failing_rows: fn(suite: String, text: String, code: Int) -> [String] {
     probe: parse_probe_rows(suite, text, code)
     ^rows: [String]{}
@@ -4207,11 +4208,51 @@ failing_rows: fn(suite: String, text: String, code: Int) -> [String] {
         row: "{suite}\t{item.path}\t{item.tier}\t{item.verdict}"
         if !rows.contains(row) { rows.push(row) }
     }
+    loop line in text.lines() {
+        if code_suite_unexpected(suite, line) { unexpected = true }
+        row: code_suite_row(suite, line)
+        if row != "" && !rows.contains(row) { rows.push(row) }
+    }
     if rows.len() == 0 && code != 0 && !unexpected {
         rows.push("{suite}\t-\t-\tERROR rc={code} with no failing row")
     }
     rows.sort()
     rows
+}
+
+// A failing row from a `jet test --profile <suite>` code-suite summary line
+// (`jet test: profile `<suite>`, `<run>`: failed <path> [<tier>]: <detail>`)
+// as SUITE<TAB>PATH<TAB>TIER<TAB>FAIL, or "" when the line is not one.
+code_suite_row: fn(suite: String, line: String) -> String {
+    prefix: "jet test: profile `{suite}`, "
+    trimmed: line.trim()
+    if !trimmed.starts_with(prefix) { return "" }
+    split: trimmed.removeprefix(prefix).partition(": ")
+    if split.sep == "" || !split.head.starts_with("`") || !split.head.ends_with("`") { return "" }
+    if !split.tail.starts_with("failed ") { return "" }
+    rest: split.tail.removeprefix("failed ")
+    id: rest.partition(": ").head.trim()
+    if id == "" { return "" }
+    bracket: id.rpartition(" [")
+    path: if bracket.sep != "" && bracket.tail.ends_with("]") { bracket.head.trim() } else { id.copy() }
+    tier: if bracket.sep != "" && bracket.tail.ends_with("]") {
+        inner: bracket.tail.removesuffix("]").trim()
+        if inner == "" { "-" } else { inner }
+    } else {
+        "-"
+    }
+    if path == "" { return "" }
+    "{suite}\t{path}\t{tier}\tFAIL"
+}
+
+// Whether `line` is a `jet test --profile <suite>` code-suite unexpected-pass
+// summary line.
+code_suite_unexpected: fn(suite: String, line: String) -> Bool {
+    prefix: "jet test: profile `{suite}`, "
+    trimmed: line.trim()
+    if !trimmed.starts_with(prefix) { return false }
+    split: trimmed.removeprefix(prefix).partition(": ")
+    split.sep != "" && split.head.starts_with("`") && split.head.ends_with("`") && split.tail.starts_with("unexpected-pass ")
 }
 
 // The cycle's failing `rows` against the previous cycle's ($JET_RUN_ROOT/
@@ -5582,18 +5623,24 @@ int_field: fn(tree: Dyn, name: String) -> Int? {
 #Test("a cycle's failing rows: new and fixed by suite, path and tier, with their candidates") {
     text: "PASS\tTests/Cases/A/a.case\t-\t\nFAIL\tTests/Cases/A/b.case\t-\tdiff\nTIMEOUT\tExamples/C/c.jet\to1\t\nKNOWN-FAILING\tTests/Cases/A/k.case\t-\t#1\nFAIL\tTests/Cases/A/b.case\t-\tdiff\n"
     assert_eq(failing_rows("cases", text, 1), [String]{"cases\tExamples/C/c.jet\to1\tTIMEOUT", "cases\tTests/Cases/A/b.case\t-\tFAIL"})
+    core_text: "jet test: profile `core`, `core`: failed Core/Text/Text.jet [O0]: split works: FAIL\njet test: profile `core`, `core`: failed Core/Text/Text.jet [O0]: trim works: FAIL\njet test: profile `core`, `core`: failed Core/Mem/Mem.jet [O2]: `jet test Core/Mem/Mem.jet -O2` exited 1: error\njet test: profile `core`, `core`: known-failing Core/IO/IO.jet [O0]: known: FAIL\njet test: profile `core`, `core`: failed Core: couldn't run the core pool: boom\n"
+    assert_eq(failing_rows("core", core_text, 1), [String]{"core\tCore\t-\tFAIL", "core\tCore/Mem/Mem.jet\tO2\tFAIL", "core\tCore/Text/Text.jet\tO0\tFAIL"})
+    assert_eq(failing_rows("core", "jet test: profile `core`, `core`: unexpected-pass Core/Text/Text.jet [O0]: ok: pass\n", 1), [String]{})
     assert_eq(failing_rows("ui", "", 2), [String]{"ui\t-\t-\tERROR rc=2 with no failing row"})
     assert_eq(failing_rows("ui", "UNEXPECTED-PASS\tTests/UI/x\t-\t\n", 1), [String]{})
     assert_eq(row_key("cases\tTests/Cases/A/b.case\t-\tFAIL"), "cases\tTests/Cases/A/b.case\t-")
-    before: [String]{"cases\tTests/Cases/A/b.case\t-\tFAIL", "ui\tTests/UI/old\t-\tFAIL"}
-    now: [String]{"cases\tTests/Cases/A/b.case\t-\tTIMEOUT", "cases\tTests/Cases/F/fresh.case\t-\tFAIL", "proof\tjet test Tools/X.jet\t-\tFAIL rc=1"}
-    assert_eq(rows_new(now, before), [String]{"cases\tTests/Cases/F/fresh.case\t-\tFAIL", "proof\tjet test Tools/X.jet\t-\tFAIL rc=1"})
-    assert_eq(rows_new(before, now), [String]{"ui\tTests/UI/old\t-\tFAIL"})
+    assert_eq(row_key("core\tCore/Text/Text.jet\tO0\tFAIL"), "core\tCore/Text/Text.jet\tO0")
+    before: [String]{"cases\tTests/Cases/A/b.case\t-\tFAIL", "core\tCore/Text/Old.jet\tO0\tFAIL", "ui\tTests/UI/old\t-\tFAIL"}
+    now: [String]{"cases\tTests/Cases/A/b.case\t-\tTIMEOUT", "cases\tTests/Cases/F/fresh.case\t-\tFAIL", "core\tCore/Text/Text.jet\tO0\tFAIL", "proof\tjet test Tools/X.jet\t-\tFAIL rc=1"}
+    assert_eq(rows_new(now, before), [String]{"cases\tTests/Cases/F/fresh.case\t-\tFAIL", "core\tCore/Text/Text.jet\tO0\tFAIL", "proof\tjet test Tools/X.jet\t-\tFAIL rc=1"})
+    assert_eq(rows_new(before, now), [String]{"core\tCore/Text/Old.jet\tO0\tFAIL", "ui\tTests/UI/old\t-\tFAIL"})
     a: Job{lane: "A", message: "/q/a.msg", patch: "/q/a.patch", name: "1-A"}
     b: Job{lane: "B", message: "/q/b.msg", patch: "/q/b.patch", name: "2-B"}
-    landed: [Applied]{Applied{job: a, paths: [String]{"Tests/Cases/F/fresh.case"}, dropped: [String]{}}, Applied{job: b, paths: [String]{"Docs/b.md"}, dropped: [String]{}}}
+    landed: [Applied]{Applied{job: a, paths: [String]{"Tests/Cases/F/fresh.case", "Core/Text/Text.jet"}, dropped: [String]{}}, Applied{job: b, paths: [String]{"Docs/b.md"}, dropped: [String]{}}}
     proofs: [TestLine]{TestLine{line: "jet test Tools/X.jet", owners: [String]{"B b.patch"}, train: false, code: -1}}
     assert_eq(cycle_candidates("cases\tTests/Cases/F/fresh.case\t-\tFAIL", landed, proofs), [String]{"A a.patch"})
+    assert_eq(cycle_candidates("core\tCore/Text/Text.jet\tO0\tFAIL", landed, proofs), [String]{"A a.patch"})
+    assert_eq(cycle_candidates("core\tCore/Other/Other.jet\tO0\tFAIL", landed, proofs), [String]{"A a.patch", "B b.patch"})
     assert_eq(cycle_candidates("proof\tjet test Tools/X.jet\t-\tFAIL rc=1", landed, proofs), [String]{"B b.patch"})
     assert_eq(cycle_candidates("ui\tTests/UI/other\t-\tFAIL", landed, proofs), [String]{"A a.patch", "B b.patch"})
     assert(whole_run_of("jet test Compiler --profile ui --jobs 8", CYCLE_PROFILES))

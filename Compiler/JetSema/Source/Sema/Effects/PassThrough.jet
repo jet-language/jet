@@ -140,6 +140,9 @@ SemaEffectPassRestriction: struct {
     maximal: Bool{false},
     region_caps: [[String]]{[[String]]{}},
     prohibited: [String]{[String]{}},
+    as_value: Bool{false},
+    cap_owner: String{""},
+    cap_field: String{""},
     span: Span,
 }
 
@@ -554,9 +557,9 @@ sema_effect_pass_record_indirect: fn(type_table: Interner, type_delta: [Interner
     if tree.nodes[callee_idx].kind == .Field(_, field) {
         if field.owner == .Val(owner_sym) {
             if facts.type_caps.get(owner_sym.id) == .Val(found) {
-                if sema_effect_cap_ceiling(found.cap.cap) == .Val(ceiling) {
-                    loop ci in 0..<ceiling.len() {
-                        sema_effect_node_add_direct(^nodes, node_index, ceiling[ci], call_span)
+                if sema_effect_cap_bound(found.cap.cap, module_is_core(nodes[node_index].module_identity)) == .Val(cap_bound) {
+                    loop ci in 0..<cap_bound.effects.len() {
+                        sema_effect_node_add_direct(^nodes, node_index, cap_bound.effects[ci], call_span)
                     }
                     return true
                 }
@@ -623,7 +626,7 @@ sema_effect_pass_record_erased_indirect: fn(type_table: Interner, type_delta: [I
     if callee_idx >= 0 && tree.nodes[callee_idx].kind == .Field(_, field) {
         if field.owner == .Val(owner_sym) {
             if facts.type_caps.get(owner_sym.id) == .Val(found) {
-                if sema_effect_cap_ceiling(found.cap.cap) == .Val(ceiling) && !sema_effect_row_admits_state(ceiling) { return }
+                if sema_effect_cap_bound(found.cap.cap, module_is_core(nodes[node_index].module_identity)) == .Val(cap_bound) && !cap_bound.admits_state { return }
             }
         }
     }
@@ -644,7 +647,7 @@ priv sema_effect_pass_erased_label: fn(facts: SemaEffectCallIndex, tree: BodyTre
 }
 
 // Handles a `MethodCall` on a non-escaping `TraitObject` parameter whose trait
-// method has no written row and whose trait has no `#FX` cap.
+// method has no written row and whose trait has no `#FX` ceiling cap.
 sema_effect_pass_record_trait_call: fn(type_table: Interner, type_delta: [InternerDelta], nodes: ^[SemaEffectNode], facts: SemaEffectCallIndex, node_index: Int, tree: BodyTree, receiver: Int, method_name: String, trait_owner: SymbolID, call_span: Span, has_effect_bound: Bool) -> Bool {
     if has_effect_bound { return false }
     receiver_ty: checked_expr_type_id(tree.expr_types, receiver) ?? return false
@@ -668,7 +671,7 @@ sema_effect_pass_record_trait_call: fn(type_table: Interner, type_delta: [Intern
     method_row: sema_effect_method_row(facts.impls, owner_key, method_name)
     regions: sema_effect_pass_enclosing_regions(nodes[node_index], call_span)
     prohibited: sema_effect_pass_prohibited(nodes[node_index], call_span)
-    entry: SemaEffectPassThrough{param_index: resolved_param, kind: SEMA_PASS_KIND_TRAIT, trait_key: owner_key.move(), method_name: "{method_name}", method_row: method_row, span: call_span, region_caps: regions.move(), prohibited: prohibited.move()}
+    entry: SemaEffectPassThrough{param_index: resolved_param, kind: SEMA_PASS_KIND_TRAIT, trait_key: owner_key.move(), method_name: "{method_name}", method_row: method_row, owner_sym_id: Int{trait_owner.id}, span: call_span, region_caps: regions.move(), prohibited: prohibited.move()}
     sema_effect_node_rare_open(^nodes[node_index])
     if nodes[node_index].rare.in_place() == .Val(rare) {
         ^_: sema_effect_pass_merge_entry(^rare.pass_through, ^^entry)
@@ -774,6 +777,10 @@ sema_effect_resolve_pass_through: fn(type_table: Interner, type_delta: ^[Interne
         }
     }
 
+    // Enforce `#FX(…)` struct caps on `fn`-typed fields at `StructLit`
+    // construction and field assignment, even when no pass-through helpers exist.
+    sema_effect_check_struct_cap_stores(type_table, ^type_delta, modules, inputs, function_nodes, ^nodes, calls)
+
     // Identify the sparse set of nodes that have any pass-through obligation.
     ^has_pass: [loop _ in 0..<nodes.len() { false }]
     ^any_pass: false
@@ -785,8 +792,9 @@ sema_effect_resolve_pass_through: fn(type_table: Interner, type_delta: ^[Interne
     }
     if !any_pass { return }
 
-    // Pass 3: walk ONLY caller functions whose call_edges target a node with
-    // pass-through obligations, charging each concrete call site.
+    // Pass 3: walk ONLY caller functions whose call_edges or value_edges target
+    // a node with pass-through obligations, charging each concrete call site
+    // and rejecting restricted pass-through helpers taken as function values.
     loop input_index in 0..<inputs.len() {
         graph_module: inputs[input_index].module_index
         fn_count: modules[graph_module].functions.len()
@@ -800,14 +808,214 @@ sema_effect_resolve_pass_through: fn(type_table: Interner, type_delta: ^[Interne
                     break
                 }
             }
-            if !calls_pass { skip }
-            caller_slot: sema_effect_caller_slot(calls, input_index, modules[graph_module].functions[fn_index].key)
-            before_edges: nodes[caller_node].call_edges.len()
-            sema_effect_pass_charge_body(type_table, ^type_delta, ^nodes, calls, modules[graph_module].call_facts, has_pass, caller_node, caller_slot, modules[graph_module].functions[fn_index].tree)
-            if nodes[caller_node].call_edges.len() > before_edges {
-                sema_effect_node_settle_edges(^nodes[caller_node])
+            ^takes_pass_value: false
+            if nodes[caller_node].rare == .Val(crare) {
+                loop vi in 0..<crare.value_edges.len() {
+                    if sema_effect_node_index(calls.node_by_key, crare.value_edges[vi]) == .Val(target) && has_pass[target] {
+                        takes_pass_value = true
+                        break
+                    }
+                }
+            }
+            if !calls_pass && !takes_pass_value { skip }
+            if calls_pass {
+                caller_slot: sema_effect_caller_slot(calls, input_index, modules[graph_module].functions[fn_index].key)
+                before_edges: nodes[caller_node].call_edges.len()
+                sema_effect_pass_charge_body(type_table, ^type_delta, ^nodes, calls, modules[graph_module].call_facts, has_pass, caller_node, caller_slot, modules[graph_module].functions[fn_index].tree)
+                if nodes[caller_node].call_edges.len() > before_edges {
+                    sema_effect_node_settle_edges(^nodes[caller_node])
+                }
+            }
+            if takes_pass_value {
+                sema_effect_pass_check_value_uses(type_table, type_delta, ^nodes, calls, has_pass, caller_node, modules[graph_module].functions[fn_index].tree)
             }
         }
+    }
+}
+
+priv sema_effect_pass_collect_target_restrictions: fn(target_node: SemaEffectNode, calls: SemaEffectCallIndex, prohibited: ^[String], region_caps: ^[[String]]) {
+    loop di in 0..<target_node.prohibited.len() { ^_: sema_effect_set_add(^prohibited, target_node.prohibited[di]) }
+    if target_node.has_declared_row || target_node.is_pure {
+        ^_: sema_effect_pass_add_region(^region_caps, target_node.declared)
+    }
+    if target_node.type_cap == .Val(tcap) {
+        denied: sema_effect_cap_denied(tcap.cap)
+        loop di in 0..<denied.len() { ^_: sema_effect_set_add(^prohibited, denied[di]) }
+        if sema_effect_cap_ceiling(tcap.cap) == .Val(ceiling) { ^_: sema_effect_pass_add_region(^region_caps, ceiling) }
+    }
+    if target_node.trait_symbol == .Val(tsym) {
+        if calls.trait_caps.get(tsym.id) == .Val(tcap) {
+            denied: sema_effect_cap_denied(tcap.cap.cap)
+            loop di in 0..<denied.len() { ^_: sema_effect_set_add(^prohibited, denied[di]) }
+            if sema_effect_cap_ceiling(tcap.cap.cap) == .Val(ceiling) { ^_: sema_effect_pass_add_region(^region_caps, ceiling) }
+        }
+    }
+    if target_node.rare == .Val(tr) {
+        loop pi in 0..<tr.pass_through.len() {
+            loop di in 0..<tr.pass_through[pi].prohibited.len() { ^_: sema_effect_set_add(^prohibited, tr.pass_through[pi].prohibited[di]) }
+            loop ri in 0..<tr.pass_through[pi].region_caps.len() { ^_: sema_effect_pass_add_region(^region_caps, tr.pass_through[pi].region_caps[ri]) }
+        }
+        loop mi in 0..<tr.module_caps.len() {
+            denied: sema_effect_cap_denied(tr.module_caps[mi])
+            loop di in 0..<denied.len() { ^_: sema_effect_set_add(^prohibited, denied[di]) }
+            if sema_effect_cap_ceiling(tr.module_caps[mi]) == .Val(ceiling) { ^_: sema_effect_pass_add_region(^region_caps, ceiling) }
+        }
+    }
+}
+
+priv sema_effect_pass_check_value_uses: fn(type_table: Interner, type_delta: [InternerDelta], nodes: ^[SemaEffectNode], calls: SemaEffectCallIndex, has_pass: [Bool], caller_node: Int, tree: BodyTree) {
+    loop id in 0..<tree.nodes.len() {
+        ^target: -1
+        if {
+            tree.nodes[id].kind == .ConstRef(symbol) -> {
+                ty: checked_expr_type_id(tree.expr_types, tree.nodes[id].id) ?? type_none()
+                if !type_is_none(ty) && types_view(type_table, type_delta, ty) == .Fn(_, _, _, _, _, _) {
+                    if sema_effect_node_index(calls.node_by_key, symbol_key(calls.symbols, tree.symbols, symbol)) == .Val(found_target) {
+                        target = found_target
+                    }
+                }
+            }
+            tree.nodes[id].kind == .FnValue(kind) -> {
+                if kind == .NamedFn(decl_opt, _) {
+                    if decl_opt == .Val(decl) { target = sema_effect_decl_node(calls, decl) }
+                }
+            }
+        }
+        if target < 0 || !has_pass[target] { skip }
+        ^prohibited: [String]{}
+        ^region_caps: [[String]]{}
+        sema_effect_pass_collect_target_restrictions(nodes[target], calls, ^prohibited, ^region_caps)
+        if prohibited.len() == 0 && region_caps.len() == 0 { skip }
+        helper_name: "{nodes[target].name}"
+        sema_effect_node_rare_open(^nodes[caller_node])
+        if nodes[caller_node].rare.in_place() == .Val(rare) {
+            rare.pass_restrictions.push(SemaEffectPassRestriction{helper_name: helper_name.move(), maximal: true, region_caps: region_caps.move(), prohibited: prohibited.move(), as_value: true, span: tree.nodes[id].span})
+        }
+    }
+}
+
+priv sema_effect_check_struct_cap_stores: fn(type_table: Interner, type_delta: ^[InternerDelta], modules: [SemaGraphModuleResult], inputs: [SemaEffectModuleInput], function_nodes: [[Int]], nodes: ^[SemaEffectNode], calls: SemaEffectCallIndex) {
+    if calls.type_caps.len() == 0 { return }
+    loop input_index in 0..<inputs.len() {
+        graph_module: inputs[input_index].module_index
+        fn_count: modules[graph_module].functions.len()
+        loop fn_index in 0..<fn_count {
+            caller_node: function_nodes[input_index][fn_index]
+            if caller_node < 0 { skip }
+            caller_slot: sema_effect_caller_slot(calls, input_index, modules[graph_module].functions[fn_index].key)
+            tree: modules[graph_module].functions[fn_index].tree
+            loop nid in 0..<tree.nodes.len() {
+                if tree.nodes[nid].kind == .StructLit(fields) {
+                    loop fi in 0..<fields.len() {
+                        sema_effect_check_struct_cap_field_store(type_table, ^type_delta, ^nodes, calls, modules[graph_module].call_facts, caller_node, caller_slot, tree, fields[fi].field.owner, "{fields[fi].field.name}", fields[fi].field.ty, fields[fi].value)
+                    }
+                }
+            }
+            loop si in 0..<tree.stmts.len() {
+                if tree.stmts[si] == .Assign(place, _, value, _, _) {
+                    if place == .Expr(place_expr) {
+                        pidx: sema_effect_pass_node_index(tree, place_expr)
+                        if pidx >= 0 && tree.nodes[pidx].kind == .Field(_, field) {
+                            sema_effect_check_struct_cap_field_store(type_table, ^type_delta, ^nodes, calls, modules[graph_module].call_facts, caller_node, caller_slot, tree, field.owner, "{field.name}", field.ty, value)
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+priv sema_effect_check_struct_cap_field_store: fn(type_table: Interner, type_delta: ^[InternerDelta], nodes: ^[SemaEffectNode], calls: SemaEffectCallIndex, module_facts: [SemaCallSiteFact], caller_node: Int, caller_slot: SemaEffectCaller, tree: BodyTree, owner_opt: SymbolID?, field_name: String, field_ty: TypeID, val_expr: Int) {
+    owner_sym: owner_opt ?? return
+    found: calls.type_caps.get(owner_sym.id) ?? return
+    if !(types_view(type_table, type_delta, field_ty) == .Fn(_, _, _, _, _, _)) { return }
+    cap_ceiling: sema_effect_cap_ceiling(found.cap.cap)
+    cap_denied: sema_effect_cap_denied(found.cap.cap)
+    if cap_ceiling == None && cap_denied.len() == 0 { return }
+    // If the field's own written function row already strictly satisfies the
+    // struct's `#FX` cap, callback/lambda bound checks already enforce it.
+    if sema_effect_callback_row(type_table, type_delta, field_ty) == .Val(field_row) {
+        ceiling_ok: if cap_ceiling == .Val(c) { field_row.library_bound.len() == 0 && sema_effect_uncovered(field_row.bound, c).len() == 0 } else { true }
+        ^denials_ok: true
+        loop di in 0..<cap_denied.len() {
+            if !sema_effect_is_covered_by(cap_denied[di], field_row.denied) {
+                denials_ok = false
+                break
+            }
+        }
+        if ceiling_ok && denials_ok { return }
+    }
+    ^region_caps: [[String]]{}
+    if cap_ceiling == .Val(c) { ^_: sema_effect_pass_add_region(^region_caps, c) }
+    prohibited: cap_denied.move()
+    owner_leaf: symbol_key_leaf(symbol_key(calls.symbols, tree.symbols, owner_sym))
+    val_idx: sema_effect_pass_node_index(tree, val_expr)
+    val_span: if val_idx >= 0 { tree.nodes[val_idx].span } else { Span{start: 0, end: 0} }
+    sema_effect_pass_restrict_fn_value(type_table, ^type_delta, ^nodes, calls, module_facts, caller_node, caller_slot, tree, val_expr, val_span, owner_leaf, field_name, ^^region_caps, ^^prohibited)
+}
+
+priv sema_effect_pass_restrict_fn_value: fn(type_table: Interner, type_delta: ^[InternerDelta], nodes: ^[SemaEffectNode], calls: SemaEffectCallIndex, module_facts: [SemaCallSiteFact], caller_node: Int, caller_slot: SemaEffectCaller, tree: BodyTree, val_expr: Int, val_span: Span, owner_leaf: String, field_name: String, region_caps: ^^[[String]], prohibited: ^^[String]) {
+    ^branches: [Int]{}
+    if sema_effect_pass_extract_branches(tree, val_expr, ^branches, 0) {
+        loop bi in 0..<branches.len() {
+            bexpr: branches[bi]
+            bidx: sema_effect_pass_node_index(tree, bexpr)
+            bspan: if bidx >= 0 { tree.nodes[bidx].span } else { val_span }
+            bregions: sema_effect_pass_clone_regions(region_caps)
+            bprohibited: sema_effect_pass_clone_strings(prohibited)
+            sema_effect_pass_restrict_fn_value(type_table, ^type_delta, ^nodes, calls, module_facts, caller_node, caller_slot, tree, bexpr, bspan, owner_leaf, field_name, ^^bregions, ^^bprohibited)
+        }
+        return
+    }
+    if sema_effect_pass_find_lambda(tree, val_expr) == .Val(lambda_idx) {
+        if tree.nodes[lambda_idx].kind == .Lambda(lambda) {
+            walked: sema_effect_walk_isolated_lambda(type_table, ^type_delta, ^nodes, caller_node, calls, module_facts, caller_slot, tree, lambda)
+            sema_effect_node_rare_open(^nodes[caller_node])
+            if nodes[caller_node].rare.in_place() == .Val(rare) {
+                rare.pass_restrictions.push(SemaEffectPassRestriction{direct: walked.direct.move(), call_edges: walked.call_edges.move(), maximal: walked.maximal, region_caps: region_caps.move(), prohibited: prohibited.move(), cap_owner: "{owner_leaf}", cap_field: "{field_name}", span: val_span})
+            }
+        }
+        return
+    }
+    if sema_effect_pass_named_fn_key(tree, val_expr, calls) == .Val(fn_key) {
+        sema_effect_node_rare_open(^nodes[caller_node])
+        if nodes[caller_node].rare.in_place() == .Val(rare) {
+            rare.pass_restrictions.push(SemaEffectPassRestriction{target_key: fn_key.move(), region_caps: region_caps.move(), prohibited: prohibited.move(), cap_owner: "{owner_leaf}", cap_field: "{field_name}", span: val_span})
+        }
+        return
+    }
+    val_ty: checked_expr_type_id(tree.expr_types, val_expr) ?? type_none()
+    if !type_is_none(val_ty) {
+        if sema_effect_callback_row(type_table, type_delta, val_ty) == .Val(row) {
+            may_panic: !sema_ownership_signature_denies_panic(type_table, type_delta, val_ty)
+            ^direct: row.bound.move()
+            if may_panic { ^_: sema_effect_set_add(^direct, "Panic") }
+            sema_effect_node_rare_open(^nodes[caller_node])
+            if nodes[caller_node].rare.in_place() == .Val(rare) {
+                rare.pass_restrictions.push(SemaEffectPassRestriction{direct: direct.move(), region_caps: region_caps.move(), prohibited: prohibited.move(), cap_owner: "{owner_leaf}", cap_field: "{field_name}", span: val_span})
+            }
+            return
+        }
+    }
+    val_idx: sema_effect_pass_node_index(tree, val_expr)
+    if val_idx >= 0 && tree.nodes[val_idx].kind == .Field(_, field) {
+        if field.owner == .Val(src_owner) {
+            if calls.type_caps.get(src_owner.id) == .Val(src_found) {
+                if sema_effect_cap_bound(src_found.cap.cap, module_is_core(nodes[caller_node].module_identity)) == .Val(cap_bound) {
+                    ^direct: cap_bound.effects.move()
+                    if cap_bound.may_panic { ^_: sema_effect_set_add(^direct, "Panic") }
+                    sema_effect_node_rare_open(^nodes[caller_node])
+                    if nodes[caller_node].rare.in_place() == .Val(rare) {
+                        rare.pass_restrictions.push(SemaEffectPassRestriction{direct: direct.move(), region_caps: region_caps.move(), prohibited: prohibited.move(), cap_owner: "{owner_leaf}", cap_field: "{field_name}", span: val_span})
+                    }
+                    return
+                }
+            }
+        }
+    }
+    sema_effect_node_rare_open(^nodes[caller_node])
+    if nodes[caller_node].rare.in_place() == .Val(rare) {
+        rare.pass_restrictions.push(SemaEffectPassRestriction{maximal: true, region_caps: region_caps.move(), prohibited: prohibited.move(), cap_owner: "{owner_leaf}", cap_field: "{field_name}", span: val_span})
     }
 }
 
@@ -877,17 +1085,35 @@ priv sema_effect_pass_charge_site: fn(type_table: Interner, type_delta: ^[Intern
         arg_span: tree.nodes[arg_idx].span
         has_restrictions: pt_regions.len() > 0 || pt_prohibited.len() > 0
 
-        if pt_kind == SEMA_PASS_KIND_FN {
-            sema_effect_pass_charge_fn_value(type_table, ^type_delta, ^nodes, calls, module_facts, caller_node, caller_slot, tree, arg_expr, arg_span, helper_name, ^^pt_regions, ^^pt_prohibited, has_restrictions)
-        } else if pt_kind == SEMA_PASS_KIND_TRAIT {
-            sema_effect_pass_charge_trait_value(type_table, type_delta, ^nodes, calls, caller_node, tree, arg_expr, has_arg_box, arg_span, call_span, helper_name, pt_trait_key, pt_method_name, pt_method_row, ^^pt_regions, ^^pt_prohibited, has_restrictions)
-        } else if pt_kind == SEMA_PASS_KIND_FIELD {
-            sema_effect_pass_charge_struct_value(type_table, ^type_delta, ^nodes, calls, module_facts, caller_node, caller_slot, tree, arg_expr, arg_span, call_span, helper_name, pt_owner_key, pt_owner_sym_id, ^^pt_field_path, ^^pt_regions, ^^pt_prohibited, has_restrictions)
+        if {
+            pt_kind == SEMA_PASS_KIND_FN -> {
+                sema_effect_pass_charge_fn_value(type_table, ^type_delta, ^nodes, calls, module_facts, caller_node, caller_slot, tree, arg_expr, arg_span, helper_name, ^^pt_regions, ^^pt_prohibited, has_restrictions)
+            }
+            pt_kind == SEMA_PASS_KIND_TRAIT -> {
+                sema_effect_pass_charge_trait_value(type_table, type_delta, ^nodes, calls, caller_node, tree, arg_expr, has_arg_box, arg_span, call_span, helper_name, pt_trait_key, pt_owner_sym_id, pt_method_name, pt_method_row, ^^pt_regions, ^^pt_prohibited, has_restrictions)
+            }
+            pt_kind == SEMA_PASS_KIND_FIELD -> {
+                sema_effect_pass_charge_struct_value(type_table, ^type_delta, ^nodes, calls, module_facts, caller_node, caller_slot, tree, arg_expr, arg_span, call_span, helper_name, pt_owner_key, pt_owner_sym_id, ^^pt_field_path, ^^pt_regions, ^^pt_prohibited, has_restrictions)
+            }
         }
     }
 }
 
 priv sema_effect_pass_charge_fn_value: fn(type_table: Interner, type_delta: ^[InternerDelta], nodes: ^[SemaEffectNode], calls: SemaEffectCallIndex, module_facts: [SemaCallSiteFact], caller_node: Int, caller_slot: SemaEffectCaller, tree: BodyTree, arg_expr: Int, arg_span: Span, helper_name: String, pt_regions: ^^[[String]], pt_prohibited: ^^[String], has_restrictions: Bool) {
+    // 0. Branching expression (`if`, `switch`, `??`): inspect every arm for
+    // worst-case effects instead of trusting a branch-unified type.
+    ^branches: [Int]{}
+    if sema_effect_pass_extract_branches(tree, arg_expr, ^branches, 0) {
+        loop bi in 0..<branches.len() {
+            bexpr: branches[bi]
+            bidx: sema_effect_pass_node_index(tree, bexpr)
+            bspan: if bidx >= 0 { tree.nodes[bidx].span } else { arg_span }
+            bregions: sema_effect_pass_clone_regions(pt_regions)
+            bprohibited: sema_effect_pass_clone_strings(pt_prohibited)
+            sema_effect_pass_charge_fn_value(type_table, ^type_delta, ^nodes, calls, module_facts, caller_node, caller_slot, tree, bexpr, bspan, helper_name, ^^bregions, ^^bprohibited, has_restrictions)
+        }
+        return
+    }
     // 1. Written lambda: its body was already walked into `caller_node`.
     if sema_effect_pass_find_lambda(tree, arg_expr) == .Val(lambda_idx) {
         if has_restrictions {
@@ -942,14 +1168,13 @@ priv sema_effect_pass_charge_fn_value: fn(type_table: Interner, type_delta: ^[In
     if arg_idx >= 0 && tree.nodes[arg_idx].kind == .Field(_, field) {
         if field.owner == .Val(owner_sym) {
             if calls.type_caps.get(owner_sym.id) == .Val(found) {
-                if sema_effect_cap_ceiling(found.cap.cap) == .Val(ceiling) {
-                    may_panic: !sema_ownership_effects_deny_panic(Val(found.cap.cap.entries.copy()))
-                    loop ci in 0..<ceiling.len() { sema_effect_node_add_direct(^nodes, caller_node, ceiling[ci], arg_span) }
-                    if may_panic { sema_effect_node_add_edge(^nodes, caller_node, "__jet_panic__") }
-                    if sema_effect_row_admits_state(ceiling) { sema_effect_node_add_erased(^nodes, caller_node, "{symbol_key_leaf(symbol_key(calls.symbols, tree.symbols, owner_sym))}.{field.name}", arg_span) }
+                if sema_effect_cap_bound(found.cap.cap, module_is_core(nodes[caller_node].module_identity)) == .Val(cap_bound) {
+                    loop ci in 0..<cap_bound.effects.len() { sema_effect_node_add_direct(^nodes, caller_node, cap_bound.effects[ci], arg_span) }
+                    if cap_bound.may_panic { sema_effect_node_add_edge(^nodes, caller_node, "__jet_panic__") }
+                    if cap_bound.admits_state { sema_effect_node_add_erased(^nodes, caller_node, "{symbol_key_leaf(symbol_key(calls.symbols, tree.symbols, owner_sym))}.{field.name}", arg_span) }
                     if has_restrictions {
-                        ^direct: ceiling.move()
-                        if may_panic { ^_: sema_effect_set_add(^direct, "Panic") }
+                        ^direct: cap_bound.effects.move()
+                        if cap_bound.may_panic { ^_: sema_effect_set_add(^direct, "Panic") }
                         sema_effect_node_rare_open(^nodes[caller_node])
                         if nodes[caller_node].rare.in_place() == .Val(rare) {
                             rare.pass_restrictions.push(SemaEffectPassRestriction{helper_name: "{helper_name}", direct: direct.move(), region_caps: pt_regions.move(), prohibited: pt_prohibited.move(), span: arg_span})
@@ -988,7 +1213,20 @@ priv sema_effect_pass_charge_fn_value: fn(type_table: Interner, type_delta: ^[In
     }
 }
 
-priv sema_effect_pass_charge_trait_value: fn(type_table: Interner, type_delta: [InternerDelta], nodes: ^[SemaEffectNode], calls: SemaEffectCallIndex, caller_node: Int, tree: BodyTree, arg_expr: Int, has_arg_box: Bool, arg_span: Span, call_span: Span, helper_name: String, trait_key: String, method_name: String, method_row: Int, pt_regions: ^^[[String]], pt_prohibited: ^^[String], has_restrictions: Bool) {
+priv sema_effect_pass_charge_trait_value: fn(type_table: Interner, type_delta: [InternerDelta], nodes: ^[SemaEffectNode], calls: SemaEffectCallIndex, caller_node: Int, tree: BodyTree, arg_expr: Int, has_arg_box: Bool, arg_span: Span, call_span: Span, helper_name: String, trait_key: String, owner_sym_id: Int, method_name: String, method_row: Int, pt_regions: ^^[[String]], pt_prohibited: ^^[String], has_restrictions: Bool) {
+    // Inspect every arm of a branching expression (`if`, `switch`, `??`).
+    ^branches: [Int]{}
+    if sema_effect_pass_extract_branches(tree, arg_expr, ^branches, 0) {
+        loop bi in 0..<branches.len() {
+            bexpr: branches[bi]
+            bidx: sema_effect_pass_node_index(tree, bexpr)
+            bspan: if bidx >= 0 { tree.nodes[bidx].span } else { arg_span }
+            bregions: sema_effect_pass_clone_regions(pt_regions)
+            bprohibited: sema_effect_pass_clone_strings(pt_prohibited)
+            sema_effect_pass_charge_trait_value(type_table, type_delta, ^nodes, calls, caller_node, tree, bexpr, has_arg_box, bspan, call_span, helper_name, trait_key, owner_sym_id, method_name, method_row, ^^bregions, ^^bprohibited, has_restrictions)
+        }
+        return
+    }
     // Check if the caller boxed a known concrete type (via `TraitBox`,
     // `arg.box_as_trait`, or an immutable local bound to a `TraitBox`).
     concrete_ty: sema_effect_pass_boxed_type(type_table, tree, arg_expr, has_arg_box)
@@ -1018,6 +1256,25 @@ priv sema_effect_pass_charge_trait_value: fn(type_table: Interner, type_delta: [
             }
         }
     }
+    // Stored trait value with a trait `#FX` cap (including denial-only `#FX(!Panic)`):
+    if owner_sym_id >= 0 {
+        if calls.trait_caps.get(U32{owner_sym_id}) == .Val(found) {
+            if sema_effect_cap_bound(found.cap.cap, module_is_core(nodes[caller_node].module_identity)) == .Val(cap_bound) {
+                loop ci in 0..<cap_bound.effects.len() { sema_effect_node_add_direct(^nodes, caller_node, cap_bound.effects[ci], call_span) }
+                if cap_bound.may_panic { sema_effect_node_add_edge(^nodes, caller_node, "__jet_panic__") }
+                if cap_bound.admits_state { sema_effect_node_add_erased(^nodes, caller_node, "{symbol_key_leaf(trait_key)}.{method_name}", call_span) }
+                if has_restrictions {
+                    ^direct: cap_bound.effects.move()
+                    if cap_bound.may_panic { ^_: sema_effect_set_add(^direct, "Panic") }
+                    sema_effect_node_rare_open(^nodes[caller_node])
+                    if nodes[caller_node].rare.in_place() == .Val(rare) {
+                        rare.pass_restrictions.push(SemaEffectPassRestriction{helper_name: "{helper_name}", direct: direct.move(), region_caps: pt_regions.move(), prohibited: pt_prohibited.move(), span: call_span})
+                    }
+                }
+                return
+            }
+        }
+    }
     // Stored or unknown trait value with no method row and no trait `#FX` cap:
     // record an unbounded dispatch (E0743 under a ceiling).
     sema_effect_node_add_erased(^nodes, caller_node, "{symbol_key_leaf(trait_key)}.{method_name}", call_span)
@@ -1035,6 +1292,20 @@ priv sema_effect_pass_charge_trait_value: fn(type_table: Interner, type_delta: [
 }
 
 priv sema_effect_pass_charge_struct_value: fn(type_table: Interner, type_delta: ^[InternerDelta], nodes: ^[SemaEffectNode], calls: SemaEffectCallIndex, module_facts: [SemaCallSiteFact], caller_node: Int, caller_slot: SemaEffectCaller, tree: BodyTree, arg_expr: Int, arg_span: Span, call_span: Span, helper_name: String, owner_key: String, owner_sym_id: Int, field_path: ^^[String], pt_regions: ^^[[String]], pt_prohibited: ^^[String], has_restrictions: Bool) {
+    // Inspect every arm of a branching expression (`if`, `switch`, `??`).
+    ^branches: [Int]{}
+    if sema_effect_pass_extract_branches(tree, arg_expr, ^branches, 0) {
+        loop bi in 0..<branches.len() {
+            bexpr: branches[bi]
+            bidx: sema_effect_pass_node_index(tree, bexpr)
+            bspan: if bidx >= 0 { tree.nodes[bidx].span } else { arg_span }
+            bpath: sema_effect_pass_clone_strings(field_path)
+            bregions: sema_effect_pass_clone_regions(pt_regions)
+            bprohibited: sema_effect_pass_clone_strings(pt_prohibited)
+            sema_effect_pass_charge_struct_value(type_table, ^type_delta, ^nodes, calls, module_facts, caller_node, caller_slot, tree, bexpr, bspan, call_span, helper_name, owner_key, owner_sym_id, ^^bpath, ^^bregions, ^^bprohibited, has_restrictions)
+        }
+        return
+    }
     // Follow a struct literal (or immutable local bound to one) along
     // `field_path` to find the concrete callback expression.
     if sema_effect_pass_struct_field_expr(tree, arg_expr, field_path, 0) == .Val(field_expr) {
@@ -1047,14 +1318,13 @@ priv sema_effect_pass_charge_struct_value: fn(type_table: Interner, type_delta: 
     field_label: field_path.join(".")
     if owner_sym_id >= 0 {
         if calls.type_caps.get(U32{owner_sym_id}) == .Val(found) {
-            if sema_effect_cap_ceiling(found.cap.cap) == .Val(ceiling) {
-                may_panic: !sema_ownership_effects_deny_panic(Val(found.cap.cap.entries.copy()))
-                loop ci in 0..<ceiling.len() { sema_effect_node_add_direct(^nodes, caller_node, ceiling[ci], call_span) }
-                if may_panic { sema_effect_node_add_edge(^nodes, caller_node, "__jet_panic__") }
-                if sema_effect_row_admits_state(ceiling) { sema_effect_node_add_erased(^nodes, caller_node, "{leaf_owner}.{field_label}", call_span) }
+            if sema_effect_cap_bound(found.cap.cap, module_is_core(nodes[caller_node].module_identity)) == .Val(cap_bound) {
+                loop ci in 0..<cap_bound.effects.len() { sema_effect_node_add_direct(^nodes, caller_node, cap_bound.effects[ci], call_span) }
+                if cap_bound.may_panic { sema_effect_node_add_edge(^nodes, caller_node, "__jet_panic__") }
+                if cap_bound.admits_state { sema_effect_node_add_erased(^nodes, caller_node, "{leaf_owner}.{field_label}", call_span) }
                 if has_restrictions {
-                    ^direct: ceiling.move()
-                    if may_panic { ^_: sema_effect_set_add(^direct, "Panic") }
+                    ^direct: cap_bound.effects.move()
+                    if cap_bound.may_panic { ^_: sema_effect_set_add(^direct, "Panic") }
                     sema_effect_node_rare_open(^nodes[caller_node])
                     if nodes[caller_node].rare.in_place() == .Val(rare) {
                         rare.pass_restrictions.push(SemaEffectPassRestriction{helper_name: "{helper_name}", direct: direct.move(), region_caps: pt_regions.move(), prohibited: pt_prohibited.move(), span: call_span})
@@ -1081,7 +1351,197 @@ priv sema_effect_pass_charge_struct_value: fn(type_table: Interner, type_delta: 
 
 // ── Value extraction helpers (literals, boxed values, named functions) ───────
 
-priv sema_effect_pass_find_lambda: fn(tree: BodyTree, expr_id: Int) -> Int? {
+// Extracts every leaf value expression from a branching expression (`IfExpr`,
+// value-producing `InlineBlock` / switch, or `OrFallback`). Returns true when
+// `expr_id` was a branching form and `out` received its leaf expressions.
+sema_effect_pass_extract_branches: fn(tree: BodyTree, expr_id: Int, out: ^[Int], depth: Int) -> Bool {
+    if depth >= 16 { return false }
+    ^cur: expr_id
+    ^steps: 0
+    loop steps < 16 {
+        steps += 1
+        idx: sema_effect_pass_node_index(tree, cur)
+        if idx < 0 { return false }
+        if {
+            tree.nodes[idx].kind == .IfExpr(_, _, then_value, _, else_value) -> {
+                if !sema_effect_pass_extract_branches(tree, then_value, ^out, depth + 1) { out.push(then_value) }
+                if !sema_effect_pass_extract_branches(tree, else_value, ^out, depth + 1) { out.push(else_value) }
+                return true
+            }
+            tree.nodes[idx].kind == .OrFallback(base, fallback, _) -> {
+                if fallback == .Value(fb_val) {
+                    base_idx: sema_effect_pass_node_index(tree, base)
+                    if {
+                        base_idx >= 0 && tree.nodes[base_idx].kind == .Present(inner) -> {
+                            if !sema_effect_pass_extract_branches(tree, inner, ^out, depth + 1) { out.push(inner) }
+                            if !sema_effect_pass_extract_branches(tree, fb_val, ^out, depth + 1) { out.push(fb_val) }
+                            return true
+                        }
+                        base_idx >= 0 && tree.nodes[base_idx].kind == .Absent -> {
+                            if !sema_effect_pass_extract_branches(tree, fb_val, ^out, depth + 1) { out.push(fb_val) }
+                            return true
+                        }
+                        else -> {
+                            if !sema_effect_pass_extract_branches(tree, fb_val, ^out, depth + 1) { out.push(fb_val) }
+                            return true
+                        }
+                    }
+                }
+                return false
+            }
+            tree.nodes[idx].kind == .InlineBlock(stmts) -> {
+                return sema_effect_pass_extract_block_branches(tree, stmts, ^out, depth + 1)
+            }
+            tree.nodes[idx].kind == .Borrow(place, convention) -> {
+                if convention == AccessConvention.Write { return false }
+                cur = place
+            }
+            tree.nodes[idx].kind == .Move(inner) -> cur = inner
+            tree.nodes[idx].kind == .Clone(inner, _) -> cur = inner
+            tree.nodes[idx].kind == .ExplicitCopy(inner) -> cur = inner
+            tree.nodes[idx].kind == .MaterializeView(inner) -> cur = inner
+            tree.nodes[idx].kind == .Local(local) -> {
+                if local.mutable || local.symbol_id == None { return false }
+                ^next_id: Int?{None}
+                loop si in 0..<tree.stmts.len() {
+                    if tree.stmts[si] == .Let(bound, _, init, _) {
+                        if !bound.mutable && bound.symbol_id == local.symbol_id {
+                            next_id = Val(init)
+                            break
+                        }
+                    }
+                }
+                cur = next_id ?? return false
+            }
+            else -> return false
+        }
+    }
+    false
+}
+
+priv sema_effect_pass_extract_block_branches: fn(tree: BodyTree, stmts: [Int], out: ^[Int], depth: Int) -> Bool {
+    if stmts.len() == 0 || depth >= 16 { return false }
+    last_idx: stmts[stmts.len() - 1] - tree.stmt_base
+    if last_idx < 0 || last_idx >= tree.stmts.len() { return false }
+    if tree.stmts[last_idx] == .ExprStmt(val_id, _) {
+        val_node_idx: sema_effect_pass_node_index(tree, val_id)
+        if val_node_idx >= 0 && tree.nodes[val_node_idx].kind == .Local(loc) {
+            if loc.symbol_id == .Val(sym) {
+                ^declared_in_block: false
+                loop si in 0..<stmts.len() {
+                    sidx: stmts[si] - tree.stmt_base
+                    if sidx >= 0 && sidx < tree.stmts.len() && tree.stmts[sidx] == .Let(bound, _, _, _) {
+                        if bound.symbol_id == .Val(bsym) && bsym == sym {
+                            declared_in_block = true
+                            break
+                        }
+                    }
+                }
+                if declared_in_block {
+                    before: out.len()
+                    sema_effect_pass_collect_temp_values(tree, stmts, sym, ^out, depth + 1)
+                    return out.len() > before
+                }
+            }
+        }
+        if !sema_effect_pass_extract_branches(tree, val_id, ^out, depth + 1) { out.push(val_id) }
+        return true
+    }
+    before: out.len()
+    sema_effect_pass_collect_tail_stmt(tree, stmts[stmts.len() - 1], ^out, depth + 1)
+    out.len() > before
+}
+
+priv sema_effect_pass_collect_tail_stmt: fn(tree: BodyTree, stmt_id: Int, out: ^[Int], depth: Int) {
+    if depth >= 16 { return }
+    sidx: stmt_id - tree.stmt_base
+    if sidx < 0 || sidx >= tree.stmts.len() { return }
+    if {
+        tree.stmts[sidx] == .ExprStmt(val_id, _) -> {
+            if !sema_effect_pass_extract_branches(tree, val_id, ^out, depth + 1) { out.push(val_id) }
+        }
+        tree.stmts[sidx] == .If(_, then_body, else_body, _, _) -> {
+            if then_body.len() > 0 { sema_effect_pass_collect_tail_stmt(tree, then_body[then_body.len() - 1], ^out, depth + 1) }
+            if else_body == .Val(eb) && eb.len() > 0 { sema_effect_pass_collect_tail_stmt(tree, eb[eb.len() - 1], ^out, depth + 1) }
+        }
+        tree.stmts[sidx] == .Match(_, arms, _, _) -> {
+            loop ai in 0..<arms.len() {
+                if arms[ai].body.len() > 0 { sema_effect_pass_collect_tail_stmt(tree, arms[ai].body[arms[ai].body.len() - 1], ^out, depth + 1) }
+            }
+        }
+        tree.stmts[sidx] == .EnumMatch(_, arms, else_body, _, _) -> {
+            loop ai in 0..<arms.len() {
+                if arms[ai].body.len() > 0 { sema_effect_pass_collect_tail_stmt(tree, arms[ai].body[arms[ai].body.len() - 1], ^out, depth + 1) }
+            }
+            if else_body == .Val(eb) && eb.len() > 0 { sema_effect_pass_collect_tail_stmt(tree, eb[eb.len() - 1], ^out, depth + 1) }
+        }
+        tree.stmts[sidx] == .RangeSwitch(_, arms, else_body, _) -> {
+            loop ai in 0..<arms.len() {
+                if arms[ai].body.len() > 0 { sema_effect_pass_collect_tail_stmt(tree, arms[ai].body[arms[ai].body.len() - 1], ^out, depth + 1) }
+            }
+            if else_body.len() > 0 { sema_effect_pass_collect_tail_stmt(tree, else_body[else_body.len() - 1], ^out, depth + 1) }
+        }
+        tree.stmts[sidx] == .MixedSwitch(_, _, arms, else_body, _) -> {
+            loop ai in 0..<arms.len() {
+                if arms[ai].body.len() > 0 { sema_effect_pass_collect_tail_stmt(tree, arms[ai].body[arms[ai].body.len() - 1], ^out, depth + 1) }
+            }
+            if else_body == .Val(eb) && eb.len() > 0 { sema_effect_pass_collect_tail_stmt(tree, eb[eb.len() - 1], ^out, depth + 1) }
+        }
+        tree.stmts[sidx] == .Inline(body, _) -> {
+            if body.len() > 0 { sema_effect_pass_collect_tail_stmt(tree, body[body.len() - 1], ^out, depth + 1) }
+        }
+    }
+}
+
+priv sema_effect_pass_collect_temp_values: fn(tree: BodyTree, stmts: [Int], sym: SymbolID, out: ^[Int], depth: Int) {
+    if depth >= 16 { return }
+    loop si in 0..<stmts.len() {
+        sidx: stmts[si] - tree.stmt_base
+        if sidx < 0 || sidx >= tree.stmts.len() { skip }
+        if {
+            tree.stmts[sidx] == .Let(bound, _, init, _) -> {
+                if bound.symbol_id == .Val(bsym) && bsym == sym {
+                    init_idx: sema_effect_pass_node_index(tree, init)
+                    if init_idx >= 0 && !(tree.nodes[init_idx].kind == .Uninit) {
+                        if !sema_effect_pass_extract_branches(tree, init, ^out, depth + 1) { out.push(init) }
+                    }
+                }
+            }
+            tree.stmts[sidx] == .Assign(place, _, rhs, _, _) -> {
+                if place == .Expr(place_expr) {
+                    pidx: sema_effect_pass_node_index(tree, place_expr)
+                    if pidx >= 0 && tree.nodes[pidx].kind == .Local(loc) && loc.symbol_id == .Val(lsym) && lsym == sym {
+                        if !sema_effect_pass_extract_branches(tree, rhs, ^out, depth + 1) { out.push(rhs) }
+                    }
+                }
+            }
+            tree.stmts[sidx] == .If(_, then_body, else_body, _, _) -> {
+                sema_effect_pass_collect_temp_values(tree, then_body, sym, ^out, depth + 1)
+                if else_body == .Val(eb) { sema_effect_pass_collect_temp_values(tree, eb, sym, ^out, depth + 1) }
+            }
+            tree.stmts[sidx] == .Match(_, arms, _, _) -> {
+                loop ai in 0..<arms.len() { sema_effect_pass_collect_temp_values(tree, arms[ai].body, sym, ^out, depth + 1) }
+            }
+            tree.stmts[sidx] == .EnumMatch(_, arms, else_body, _, _) -> {
+                loop ai in 0..<arms.len() { sema_effect_pass_collect_temp_values(tree, arms[ai].body, sym, ^out, depth + 1) }
+                if else_body == .Val(eb) { sema_effect_pass_collect_temp_values(tree, eb, sym, ^out, depth + 1) }
+            }
+            tree.stmts[sidx] == .RangeSwitch(_, arms, else_body, _) -> {
+                loop ai in 0..<arms.len() { sema_effect_pass_collect_temp_values(tree, arms[ai].body, sym, ^out, depth + 1) }
+                sema_effect_pass_collect_temp_values(tree, else_body, sym, ^out, depth + 1)
+            }
+            tree.stmts[sidx] == .MixedSwitch(_, _, arms, else_body, _) -> {
+                loop ai in 0..<arms.len() { sema_effect_pass_collect_temp_values(tree, arms[ai].body, sym, ^out, depth + 1) }
+                if else_body == .Val(eb) { sema_effect_pass_collect_temp_values(tree, eb, sym, ^out, depth + 1) }
+            }
+            tree.stmts[sidx] == .Inline(body, _) -> {
+                sema_effect_pass_collect_temp_values(tree, body, sym, ^out, depth + 1)
+            }
+        }
+    }
+}
+
+sema_effect_pass_find_lambda: fn(tree: BodyTree, expr_id: Int) -> Int? {
     ^cur: expr_id
     ^steps: 0
     loop steps < 16 {
@@ -1117,7 +1577,7 @@ priv sema_effect_pass_find_lambda: fn(tree: BodyTree, expr_id: Int) -> Int? {
     None
 }
 
-priv sema_effect_pass_named_fn_key: fn(tree: BodyTree, expr_id: Int, calls: SemaEffectCallIndex) -> String? {
+sema_effect_pass_named_fn_key: fn(tree: BodyTree, expr_id: Int, calls: SemaEffectCallIndex) -> String? {
     ^cur: expr_id
     ^steps: 0
     loop steps < 16 {
@@ -1255,6 +1715,11 @@ sema_effect_check_pass_restrictions: fn(nodes: [SemaEffectNode], inputs: [SemaEf
                 if rare.pass_restrictions[ri].target_key != "" {
                     if sema_effect_node_index(node_by_key, rare.pass_restrictions[ri].target_key) == .Val(target) {
                         sema_effect_set_union(^inferred, solved[target])
+                        if nodes[target].rare == .Val(tr) && tr.pass_through.len() > 0 {
+                            sema_effect_set_union(^inferred, authority_grantable_roots())
+                            ^_: sema_effect_set_add(^inferred, "Panic")
+                            if !module_is_core(nodes[target].module_identity) { ^_: sema_effect_set_add(^inferred, "Unsafe") }
+                        }
                     }
                 } else {
                     sema_effect_set_union(^inferred, rare.pass_restrictions[ri].direct)
@@ -1273,16 +1738,66 @@ sema_effect_check_pass_restrictions: fn(nodes: [SemaEffectNode], inputs: [SemaEf
                         }
                     }
                 }
-                loop ci in 0..<rare.pass_restrictions[ri].region_caps.len() {
-                    over: sema_effect_uncovered(inferred, rare.pass_restrictions[ri].region_caps[ci])
-                    if over.len() > 0 {
-                        batch.push(sema_effect_scope_diagnostic("FX", over, rare.pass_restrictions[ri].region_caps[ci], rare.pass_restrictions[ri].span))
+                if {
+                    rare.pass_restrictions[ri].as_value -> {
+                        ^reported_value: false
+                        if rare.pass_restrictions[ri].prohibited.len() > 0 {
+                            denied: sema_effect_covered(inferred, rare.pass_restrictions[ri].prohibited)
+                            if denied.len() > 0 {
+                                batch.push(sema_effect_pass_value_diagnostic(rare.pass_restrictions[ri].helper_name, denied, true, rare.pass_restrictions[ri].span))
+                                reported_value = true
+                            }
+                        }
+                        if !reported_value {
+                            loop ci in 0..<rare.pass_restrictions[ri].region_caps.len() {
+                                over: sema_effect_uncovered(inferred, rare.pass_restrictions[ri].region_caps[ci])
+                                if over.len() > 0 {
+                                    batch.push(sema_effect_pass_value_diagnostic(rare.pass_restrictions[ri].helper_name, over, false, rare.pass_restrictions[ri].span))
+                                    break
+                                }
+                            }
+                        }
                     }
-                }
-                if rare.pass_restrictions[ri].prohibited.len() > 0 {
-                    denied: sema_effect_covered(inferred, rare.pass_restrictions[ri].prohibited)
-                    if denied.len() > 0 {
-                        batch.push(sema_effect_helper_denied_callback_diagnostic(rare.pass_restrictions[ri].helper_name, denied, rare.pass_restrictions[ri].prohibited, rare.pass_restrictions[ri].span))
+                    rare.pass_restrictions[ri].cap_owner != "" -> {
+                        loop ci in 0..<rare.pass_restrictions[ri].region_caps.len() {
+                            over: sema_effect_uncovered(inferred, rare.pass_restrictions[ri].region_caps[ci])
+                            if over.len() > 0 {
+                                batch.push(sema_effect_struct_cap_field_diagnostic(rare.pass_restrictions[ri].cap_owner, rare.pass_restrictions[ri].cap_field, over, false, rare.pass_restrictions[ri].region_caps[ci], rare.pass_restrictions[ri].span))
+                            }
+                        }
+                        if rare.pass_restrictions[ri].prohibited.len() > 0 {
+                            denied: sema_effect_covered(inferred, rare.pass_restrictions[ri].prohibited)
+                            if denied.len() > 0 {
+                                batch.push(sema_effect_struct_cap_field_diagnostic(rare.pass_restrictions[ri].cap_owner, rare.pass_restrictions[ri].cap_field, denied, true, [String]{}, rare.pass_restrictions[ri].span))
+                            }
+                        }
+                    }
+                    else -> {
+                        loop ci in 0..<rare.pass_restrictions[ri].region_caps.len() {
+                            over: sema_effect_uncovered(inferred, rare.pass_restrictions[ri].region_caps[ci])
+                            if over.len() > 0 {
+                                batch.push(sema_effect_scope_diagnostic("FX", over, rare.pass_restrictions[ri].region_caps[ci], rare.pass_restrictions[ri].span))
+                            }
+                        }
+                        if rare.pass_restrictions[ri].prohibited.len() > 0 {
+                            denied: sema_effect_covered(inferred, rare.pass_restrictions[ri].prohibited)
+                            if denied.len() > 0 {
+                                ^already_denied: false
+                                if rare.pass_restrictions[ri].target_key != "" {
+                                    loop cbi in 0..<rare.callback_bounds.len() {
+                                        if rare.callback_bounds[cbi].callee == rare.pass_restrictions[ri].target_key && rare.callback_bounds[cbi].span == rare.pass_restrictions[ri].span {
+                                            if sema_effect_covered(denied, rare.callback_bounds[cbi].row.denied).len() == denied.len() {
+                                                already_denied = true
+                                                break
+                                            }
+                                        }
+                                    }
+                                }
+                                if !already_denied {
+                                    batch.push(sema_effect_helper_denied_callback_diagnostic(rare.pass_restrictions[ri].helper_name, denied, rare.pass_restrictions[ri].prohibited, rare.pass_restrictions[ri].span))
+                                }
+                            }
+                        }
                     }
                 }
             }

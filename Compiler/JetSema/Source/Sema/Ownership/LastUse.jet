@@ -101,6 +101,8 @@ use jet_foundation.[
     ast_list_owned,
     Interner,
     InternerDelta,
+    SymbolID,
+    symbol_is_none,
     ast_view_owned,
 ]
 
@@ -469,27 +471,125 @@ sema_ownership_last_use_statements: fn(type_table: Interner, type_delta: ^[Inter
     false
 }
 
-// Whether some enclosing tail frame reads `name` at or after its start. The
-// last reading statement of each body is computed once per name and reused,
-// instead of rewalking every remaining statement on each query. A `return`
-// leaves every body of its function or closure (statement_return_floor), so
-// what they read after it never runs; a closure's enclosing bodies still do.
+// Whether `outer_frame` is `inner_frame` or one of its enclosing scopes.
+priv sema_ownership_scope_encloses: fn(scopes: SemaScopeTable, outer_frame: Int, inner_frame: Int) -> Bool {
+    ^cursor: inner_frame
+    loop cursor >= 0 && cursor < scopes.frames.len() {
+        if cursor == outer_frame { return true }
+        cursor = scopes.frames[cursor].parent
+    }
+    false
+}
+
+priv sema_ownership_binding_frame_for: fn(scopes: SemaScopeTable, name: String, target_id: SymbolID?) -> Int {
+    if target_id == .Val(id) && !symbol_is_none(id) {
+        if sema_scope_resolve_index(scopes, name) == .Val(idx) {
+            if scopes.bindings[idx].symbol.id == id {
+                return scopes.bindings[idx].frame
+            }
+        }
+        ^index: scopes.bindings.len()
+        loop index > 0 {
+            index -= 1
+            if scopes.bindings[index].symbol.id == id {
+                return scopes.bindings[index].frame
+            }
+        }
+        return -1
+    }
+    if sema_scope_resolve_index(scopes, name) == .Val(idx) {
+        return scopes.bindings[idx].frame
+    }
+    -1
+}
+
+// Whether `statement` is a loop whose repeating region (body, condition, step,
+// or iterated collection when already inside its body) reads `name`.
+priv sema_ownership_loop_repeating_uses: fn(type_table: Interner, type_delta: ^[InternerDelta], ast_names: NameTable, tables: ASTTables, own: ASTTables, statement: StmtNode, name: String, in_body: Bool) -> Bool {
+    if ast_over_stmt_kind(tables, own, statement) == {
+        .Loop -> return sema_ownership_last_use_statements(type_table, ^type_delta, ast_names, tables, own, ast_view_owned(ast_over_stmt_loop(tables, own, statement).body), name)
+        .While -> {
+            while_view: ast_over_stmt_while(tables, own, statement)
+            return sema_ownership_last_use_expr(type_table, ^type_delta, ast_names, tables, own, while_view.cond, name) || sema_ownership_last_use_statements(type_table, ^type_delta, ast_names, tables, own, ast_view_owned(while_view.body), name)
+        }
+        .For -> {
+            for_view: ast_over_stmt_for(tables, own, statement)
+            if in_body {
+                if for_view.kind == {
+                    .In(collection, step, _) | .InMut(collection, step, _) -> {
+                        if sema_ownership_last_use_expr(type_table, ^type_delta, ast_names, tables, own, collection, name) { return true }
+                        if step != None && sema_ownership_last_use_expr(type_table, ^type_delta, ast_names, tables, own, step, name) { return true }
+                    }
+                    .Range(_, _, _, _) -> {}
+                }
+            }
+            return sema_ownership_last_use_statements(type_table, ^type_delta, ast_names, tables, own, ast_view_owned(for_view.body), name)
+        }
+        .CountedLoop -> {
+            counted_loop_view: ast_over_stmt_counted_loop(tables, own, statement)
+            if sema_ownership_last_use_expr(type_table, ^type_delta, ast_names, tables, own, counted_loop_view.cond, name) { return true }
+            if counted_loop_view.step == .Val(step) {
+                if sema_ownership_last_use_statement(type_table, ^type_delta, ast_names, tables, own, step, name) { return true }
+            }
+            return sema_ownership_last_use_statements(type_table, ^type_delta, ast_names, tables, own, ast_view_owned(counted_loop_view.body), name)
+        }
+        .Expr | .Emit | .DeferClose | .Val | .Assign | .Return | .BreakValue | .BreakLabelValue | .Switch | .ComptimeSwitch | .Switched | .Unsafe | .Impure | .Reactive | .Shield | .Defer | .Region | .Policy | .TaskGroup | .Layout | .AuthorityScope | .Transact | .AssumeDet | .ComptimeBlock | .Live | .ComptimeIf | .ContextBlock | .ScopeMember | .Break | .Continue | .BreakLabel | .ContinueLabel -> false
+    }
+}
+
+// Whether some enclosing tail frame reads `name` at or after its start, or an
+// enclosing loop whose scope is inside `name`'s declaration reads `name` on its
+// back-edge. The last reading statement of each body is computed once per name
+// and reused, instead of rewalking every remaining statement on each query. A
+// `return` leaves every body of its function or closure (statement_return_floor),
+// so what they read after it never runs; a closure's enclosing bodies still do.
 // An open `#Defer` body runs when its block closes, on every way out of it,
 // so the binding it reads is live until then (sema_ownership_note_defer_reads).
 sema_ownership_name_live_after: fn(type_table: Interner, type_delta: ^[InternerDelta], ast_names: NameTable, tables: ASTTables, name: String, check: ^SemaBodyCheck) -> Bool {
+    sema_ownership_name_live_after_symbol(type_table, ^type_delta, ast_names, tables, name, None, ^check)
+}
+
+sema_ownership_name_live_after_symbol: fn(type_table: Interner, type_delta: ^[InternerDelta], ast_names: NameTable, tables: ASTTables, name: String, target_id: SymbolID?, check: ^SemaBodyCheck) -> Bool {
     if check.state.defer_reads.len() > 0 {
-        if sema_scope_resolve_index(check.scopes, name) == .Val(binding_index) {
-            if sema_ownership_defer_read_of(check.state, check.scopes.bindings[binding_index].symbol.id) != None { return true }
+        if {
+            target_id == .Val(id) && !symbol_is_none(id) -> {
+                if sema_ownership_defer_read_of(check.state, id) != None { return true }
+            }
+            sema_scope_resolve_index(check.scopes, name) == .Val(binding_index) -> {
+                if sema_ownership_defer_read_of(check.state, check.scopes.bindings[binding_index].symbol.id) != None { return true }
+            }
+            else -> {}
         }
     }
-    ^frame_index: check.context.lambda_statement_tails.len() - 1
+    last_frame_index: check.context.lambda_statement_tails.len() - 1
+    ^frame_index: last_frame_index
     if frame_index >= 0 && sema_ownership_tail_at_return(tables, check, frame_index) {
         frame_index = check.context.statement_return_floor - 1
     }
+    ^binding_frame_loaded: false
+    ^binding_frame: -1
     loop frame_index >= 0 {
-        body_id: check.context.lambda_statement_tails[frame_index].body_id
-        if sema_ownership_tail_last_read(type_table, ^type_delta, ast_names, tables, check.tables_own, ^check.tail_store, body_id, name) >= check.context.lambda_statement_tails[frame_index].start_index {
+        frame: check.context.lambda_statement_tails[frame_index]
+        body_id: frame.body_id
+        last_read: sema_ownership_tail_last_read(type_table, ^type_delta, ast_names, tables, check.tables_own, ^check.tail_store, body_id, name)
+        if last_read >= frame.start_index {
             return true
+        }
+        at: frame.start_index - 1
+        if at >= 0 && last_read == at && at < check.tail_store.bodies[body_id].statements.len() {
+            enclosing_stmt: check.tail_store.bodies[body_id].statements[at]
+            enclosing_kind: ast_over_stmt_kind(tables, check.tables_own, enclosing_stmt)
+            if enclosing_kind == .Loop || enclosing_kind == .While || enclosing_kind == .For || enclosing_kind == .CountedLoop {
+                if !binding_frame_loaded {
+                    binding_frame = sema_ownership_binding_frame_for(check.scopes, name, target_id)
+                    binding_frame_loaded = true
+                }
+                if binding_frame >= 0 && sema_ownership_scope_encloses(check.scopes, binding_frame, frame.scope) {
+                    if sema_ownership_loop_repeating_uses(type_table, ^type_delta, ast_names, tables, check.tables_own, enclosing_stmt, name, frame_index < last_frame_index) {
+                        return true
+                    }
+                }
+            }
         }
         frame_index -= 1
     }

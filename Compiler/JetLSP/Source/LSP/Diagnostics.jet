@@ -63,6 +63,9 @@ lsp_target_retained_elsewhere: fn(state: LSPDiagnosticState, root: String, targe
 }
 
 lsp_checked_module_paths: fn(checked: LSPChecked) -> [String] {
+    if checked.modules.is_empty() && checked.checked_paths.len() > 0 {
+        return checked.checked_paths.copy()
+    }
     paths: [loop module_ref in checked.modules { if module_ref.physical_path != "" { module_ref.physical_path.copy() } else { module_ref.path.copy() } }]
     paths
 }
@@ -277,7 +280,8 @@ lsp_flush_dirty: fn(server: ^LSPServer, input: LSPInput, stdout: ^lsp_diag_term.
 // a failed write leaves the previous publication's facts in place.
 lsp_publish_document_diagnostics: fn(server: ^LSPServer, uri: String, stdout: ^lsp_diag_term.Stdout) IOError! {
     doc: server.diagnostic_state.docs.get(uri) ?? return
-    checked: server.check(doc)
+    overlays: server.overlays()
+    checked: server.check_diagnostics_with_overlays(doc, overlays)
     ^targets: [String:Bool]{}
     groups: lsp_diagnostic_groups(server.diagnostic_state, uri, checked, ^targets)
     // Publish the opened/checked document first so its diagnostics reach the
@@ -301,7 +305,7 @@ lsp_publish_document_diagnostics: fn(server: ^LSPServer, uri: String, stdout: ^l
     server.diagnostic_state.checked_modules[uri] = lsp_checked_module_paths(checked)
     if {
         lsp_checked_is_clean(checked) -> {
-            server.clean_published_meta[uri] = LSPCleanMeta{version: doc.version, text: doc.text.copy()}
+            server.clean_published_meta[uri] = LSPCleanMeta{version: doc.version, text: doc.text.copy(), doc: Val(doc.copy()), overlays: overlays}
             ^_: server.clean_snapshots.remove(uri)
             ^_: server.clean_local_obligations.remove(uri)
             ^_: server.clean_callable_summaries.remove(uri)
@@ -313,6 +317,8 @@ lsp_publish_document_diagnostics: fn(server: ^LSPServer, uri: String, stdout: ^l
                         version: meta.version,
                         source_sha256: sha256_hex(meta.text),
                         checked: prev,
+                        doc: meta.doc.copy(),
+                        overlays: meta.overlays.copy(),
                     }
                 }
             }
@@ -321,9 +327,10 @@ lsp_publish_document_diagnostics: fn(server: ^LSPServer, uri: String, stdout: ^l
     server.published[uri] = checked
 }
 
-// Whether a checked result passed with a semantic index and zero error diagnostics.
+// Whether a checked result passed with a semantic index (or a completed
+// diagnostics-only check) and zero error diagnostics.
 lsp_checked_is_clean: fn(checked: LSPChecked) -> Bool {
-    if checked.index == None { return false }
+    if checked.index == None && !checked.clean_diagnostics { return false }
     loop diagnostic in checked.diagnostics {
         if (diagnostic_tier_word(diagnostic) ?? "") != "warning" { return false }
     }
@@ -365,14 +372,15 @@ lsp_document_group_json: fn(state: LSPDiagnosticState, target: String, checked: 
 // a client naming that id as its previous one is told it is unchanged, and
 // no earlier answer needs keeping. The report's members, without braces.
 lsp_pull_report: fn(server: LSPServer, uri: String, previous: String?) -> String {
-    view: lsp_view_of(server, uri) ?? return "\"kind\":\"full\",\"resultId\":\"{sha256_hex("[]")}\",\"items\":[]"
+    doc: server.diagnostic_state.docs.get(uri) ?? return "\"kind\":\"full\",\"resultId\":\"{sha256_hex("[]")}\",\"items\":[]"
+    checked: server.published.get(uri) ?? server.check_diagnostics(doc)
     ^indices: [Int]{}
-    loop (index, diagnostic) in view.checked.diagnostics {
+    loop (index, diagnostic) in checked.diagnostics {
         if lsp_diagnostic_lands_on_root(server.diagnostic_state, uri, diagnostic) {
             indices.push(index)
         }
     }
-    items: lsp_group_items(server.diagnostic_state, uri, view.checked, indices).items
+    items: lsp_group_items(server.diagnostic_state, uri, checked, indices).items
     result_id: sha256_hex(items)
     if previous == .Val(seen) && seen == result_id {
         return "\"kind\":\"unchanged\",\"resultId\":\"{result_id}\""

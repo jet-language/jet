@@ -174,6 +174,34 @@ files_c_len: fn(name: I64) -> I64 {
     I64{1}
 }
 
+// open (O_WRONLY|O_CLOEXEC, without O_CREAT or O_TRUNC, EINTR retried) then
+// ftruncate (EINTR retried). Failures are Write. The size is a lent exact-Int
+// carrier, read saturated (Int.jet int_saturated).
+#Export(c) jet_std_fs_truncate_raw: fn(path: I64, size_int: I64, error: I64) -> I64 {
+    size: int_saturated(size_int)
+    if (size < I64{0}) {
+        return compiler_fs_error(HOST_IO_KIND_INVALID_INPUT, HOST_IO_OP_WRITE, path, I64{0}, rt_static_text("negative size"), error)
+    }
+    if !compiler_fs_path(path, HOST_IO_OP_WRITE, error) { return I64{0} }
+    name: fd_c_fs_path(path)
+    ^fd: I64{-4}
+    // O_WRONLY | O_CLOEXEC
+    loop {
+        fd = host_sys_open(name, I64{524289}, I64{0})
+        if (fd != I64{-4}) { break }
+    }
+    fd_c_fs_path_drop(name)
+    if (fd < I64{0}) { return compiler_fs_errno(HOST_IO_OP_WRITE, path, -fd, error) }
+    ^result: I64{-4}
+    loop {
+        result = host_sys_ftruncate(fd, size)
+        if (result != I64{-4}) { break }
+    }
+    ^_: host_sys_close(fd)
+    if (result < I64{0}) { return compiler_fs_errno(HOST_IO_OP_WRITE, path, -result, error) }
+    I64{1}
+}
+
 // jet_fs_remove_entry: rmdir a non-link directory, else unlink.
 #Export(c) jet_std_fs_remove_raw: fn(path: I64, error: I64) -> I64 {
     if !compiler_fs_link_path(path, HOST_IO_OP_WRITE, error) { return I64{0} }
