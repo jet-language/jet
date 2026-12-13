@@ -524,9 +524,9 @@ reflection can feed generated code:
 build: fn(b: Build) Err! {
     loop function in b.program.functions() {
         if function.name == "wrapped" {
-            module: function.module
+            mod_name: function.module
             b.generate("reflection_values") {
-                reflected_module: fn() -> String { #{module} }
+                reflected_module: fn() -> String { #{mod_name} }
             }!
         }
     }
@@ -1471,3 +1471,322 @@ and `meta.events` watching marked functions and resolved calls are built; the
 other operations on the value are ratified contract and not yet built.
 The source examples and the two executable registries linked above are the
 evidence; this page does not turn a schema row into an implementation claim.
+
+## DSL, grammar, and marker rule contracts
+
+Detailed compile-time contracts for `DSL` types, `Grammar{…}` literals, and
+`Marker` declarations (`check`, `row`, `lower`, `#On(compiler.settled)`, and
+reflection info records), split from
+[the language specification](../spec.md#lexical-structure).
+
+### DSL types and grammar literals
+
+- A DSL type is any nominal with one `DSL` impl. Its
+  `parse: fn(raw: String) -[]> DSLParseResult<Shape, Slot>` receives the
+  literal's raw body, holes included as written, and runs before the program
+  runs. It returns `DSLParseResult{shape, holes, tokens, errors}`: `shape`
+  (`Shape?`) is what it learned, embedded as constant data; `holes` lists one
+  `DSLHoleSpec{span, slot}` per hole, the byte span of the hole's expression
+  in the body and the kind of position it sits in; `tokens` are
+  `DSLToken{span, kind, modifiers}` semantic tokens for editors; and
+  `errors` are `DSLError{span, message, why, fix, code}`. `Shape` defaults to
+  `[String]`, `Slot` to `DSLSlot` and `Hole` to `String`.
+  `DSLSpan.split_holes` splits a body into its parts and hole spans for
+  parsers that only need the text between holes. Every `DSLError` reports at
+  the byte its span starts at in the body, with the error's message, `why`
+  and `fix`, under its `code` when that names a registered diagnostic (an
+  empty `why` then reads that row's) and as E2712 otherwise; a `Grammar{…}`
+  literal reports each fault under its kind's code (E2716–E2725). Every
+  refused literal reports in one build. A type may
+  declare `grammar: fn() -[]> Grammar?` instead of `parse`; a type needs one
+  of the two. A `distinct String` type's literal is the joined text, with
+  each hole passed through `encode_hole(value, slot)`; the joined text is not
+  parsed again. Any other DSL type binds `Hole: T` and declares
+  `build: fn(shape: Shape, holes: [Hole]) -[]> Owner`, which keeps its holes
+  as values: `Owner{a {x} b}` is `Owner.build(shape,
+  [Owner.encode_hole(x, slot)])` with the shape and slot `parse` returned for
+  `a {x} b`, so `build` never parses again at run time. A literal in code
+  that runs while building (a module value, a `#run` operand) builds its holes
+  the same way, from values known while building. For a
+  type without `build` (a `distinct String`), `Owner.from(text)` runs `parse(text)` at run time
+  and returns `Owner String!`, failing with the first error's message (a
+  `parse` that itself fails stops the program at the call), and
+  `Owner.raw(text)` skips `parse` and is E0387 outside `#Unsafe`. A literal
+  adds no failure route to the function it is in: a failure of
+  `encode_hole` or `build` stops the program at the literal, as a rejected
+  run-time check does. A type that declares
+  `accepts: fn(slot: Slot, hole: Type) -[]> String?` judges each hole of
+  every literal before the program runs, given the slot the hole
+  sits in and its type's Type; a reason it gives is E2715 at the hole, and
+  a type without `accepts` accepts every hole. A `DSL` method whose
+  signature does not match the trait is E0907, and a missing required method
+  is E0906 (Examples/Text/DSL/DSLBoundHoles.jet,
+  Examples/Text/DSL/UnifiedDSL.jet).
+- A grammar literal `Name: Grammar{…}` (with `Grammar` resolved to
+  `core.grammar.Grammar`) checks its rule notation while building and expands
+  into one nominal struct or enum per parser rule, plus `NameRule` and
+  `NameToken` enums (`Name` names the start rule in PascalCase). Lowercase
+  rules are parser rules, uppercase rules are tokens (with `fragment` helpers
+  and `-> skip` rules), `'…'i` matches ASCII case-insensitively, `<assoc=right>`
+  marks right-associative left-recursive operator alternatives, and `# Case`
+  labels enum alternatives; fields bind with `name=…` and list fields with
+  `name+=…`. Each generated rule type carries `parse(text)` returning the value
+  or `GrammarError`, `parse_into(text, ^sink)` streaming events into a
+  `GrammarSink`, and `print()` / `print_into(^out)` formatting values back
+  through the grammar's checked printer plan. A grammar that declares
+  interpolation holes via `HOLE<slot=SlotName>` also generates a `NameSlot`
+  enum plus `parse_parts(parts)` and `check_parts(parts)`; `check_parts`
+  returns the `DSL` handshake's own `DSLParseResult<[String], NameSlot>`
+  (one error per resync point, each hole's slot, the parts as the shape) for
+  `DSL` impls to read. A `DSL` impl that declares `grammar()` instead of
+  `parse` is checked by that grammar: its first parser rule must take the
+  whole body, a `{expr}` hole only where the grammar has a `HOLE`.
+  Grammar analysis refuses notation errors, undefined rules, start-rule
+  mismatches, non-operator left recursion, ambiguity within three tokens,
+  empty repeats, token clashes, invalid field shapes, and unprintable token
+  pairs while building (`Examples/Text/Grammar/{Ini,Calc,LogLine,Heads}.jet`).
+  Core's `URL` (`Core/Net/Syntax/URL.jet`) and `Regex`
+  (`Core/Regex/Syntax/Regex.jet`) surfaces parse and validate directly through
+  their `Grammar{…}` definitions without hand-written parser fallbacks.
+
+### Marker declarations, call rules, and settled hooks
+
+- A marker is a struct whose fields are its arguments, with one
+  `impl Marker { … }` block in its body. `Marker` is a Core trait
+  (core.prelude) whose constants are the settings: `sites: [Site]`,
+  `repeatable: Bool{false}`, `owns_menu: Bool{false}`,
+  `inherits: Bool{false}`, `resolution: MarkerResolution{.SiteBound}`,
+  `scopes: [MarkerScope]{[]}` and `jumps: MarkerJumps{.Transparent}`. Every
+  marker's legal attachment points (`sites`), lexical reach (`scopes`),
+  inheritance (`inherits`), and combination rule (`resolution`: `.SiteBound`,
+  `.Override`, `.Merge`, or `.Tighten`) are read uniformly from its
+  declaration alone across every site, with no per-marker site exceptions; a
+  `.Method` site maps into the `.Function` scope. `#Policy(...)` accepts
+  `.Statement` as well as `.Package`, `.Module`, `.Function`, `.Method`, and
+  `.Block`: a Statement-site `#Policy(...) stmt` application is a `.Block`
+  scope covering that single statement alone (adding no extra `MarkerScope`
+  variant) and joins the same outer-to-inner `.Tighten` ladder, so an inner
+  block or statement may tighten an enclosing policy and never widen it
+  (E0355; `Examples/Metaprogramming/Attributes/PolicyScopes.jet`). The
+  `jumps` setting is the body's jump class under the composition laws' Law 8
+  (`.Sealed`: no `return`, `break`, `skip` or failure may leave it, E0519;
+  `.Unwinding`: jumps leave after the exited scopes' cleanup;
+  `.Transparent`: jumps pass through). Every non-wrap Prelude marker with a
+  `.Block` or `.Statement` site writes it, and the compiler build refuses one
+  that does not, so a new body marker can't land unclassified. A marker with
+  a `wrap` member never declares `jumps` (nor `inherits`, `resolution`, or
+  `scopes`, E0978): its jump class is derived from the wrap role because its
+  body lowers as the closure `call` passed to `wrap`, so failures (`!`/`?`)
+  pass to `wrap` while `return`, `break`, and `skip` cannot leave a wrapped
+  block (E0983). The block gives them as `name: value`
+  (`sites: [...]`, `repeatable: true`, …), checked like any trait
+  constants (E0933-E0937), and code reads them as `T.sites`
+  (Examples/Metaprogramming/Attributes/MarkerSettings.jet). The `///` doc
+  above a marker's struct is its purpose. For a marker of
+  Prelude/Markers.jet the registration row carries it, so editor hover and
+  `jet explain #Name` show it beside the marker's declaration, sites, scopes
+  and jump class, and go-to-definition opens the struct in the toolchain's
+  Markers.jet. Every marker the Prelude or Core declares has such a doc (the
+  `marker_declarations` guard). `group` and
+  `companion` are declaration syntax, not constants, and a group implements
+  no `Marker`. The template
+  is `expand: fn(self, target: Target) { … }`. A trailing list field
+  takes its items as separate arguments at the use site. A
+  `wrap: fn(self, call: fn() -> R) -> R` member makes a wrap marker: the
+  compiler lowers it into each function, method, value, value block or
+  marked block statement it marks as
+  `M{…}.wrap(fn() { body })`, written markers outermost first, and
+  `apply(M(…), f)` wraps a function value the same way (E0978-E0980, E0982,
+  E0983; [Wrap markers](metaprogramming.md#wrap-markers),
+  Examples/Basics/Functions/WrapMarkers.jet). Each application of a package
+  marker charges its role, `Meta.Note`, `Meta.Check`, `Meta.Generate` or
+  `Meta.Wrap`, to the package declaring it; the roles are deny-only, and a
+  root `authority.deny` or the package's grant line `{ deny: [...] }`
+  refuses the application (E1220).
+  The block may also hold the marker's call rule,
+  `check: fn(self, call: CompilerCall) { … }`. While the
+  compiler checks a program it runs the rule at each call of a function or
+  method that carries the marker, and at each method call on a type that
+  carries it, a call of a member the type lacks included. A
+  `web.form(Model, action: submit)` call is heard by the rules of the
+  model's markers as `form` called on the model with the action alone; Core's
+  `#Web.Form` rule rejects an action that does not take exactly the model
+  (E2474). `call` is a
+  CompilerCall: its written `name` (a CompilerName), its `args` in written
+  order and its `receiver`, each a CompilerArg with its `label`, `type` (a
+  Type; `_` when the argument's own check fails), `value`, the
+  `function` it names, its `span`, the parts it is `written` with and its
+  `expr`. `expr` is the argument's written expression as an ExprInfo tree:
+  each node has a `kind` (`.Lambda`, `.Block`, `.Let`, `.Param`, `.Name`,
+  `.Field`, `.Binary`, `.Unary`, `.Call`, `.Method`, `.Try`, a literal
+  kind, `.Template`, `.List` or `.Other`), its `text` (the name, member,
+  operator, literal or bound name), its `type` (`_` when the build does
+  not know it), its `span` and its operands in `args`.
+  `fn(u) { u.age >= 18 }` is a `.Lambda` over the `.Param` `u` and the
+  `.Binary` `>=` of the `.Field` `age` and the `.Int` `18`, typed as the
+  lambda's result; a lambda body of more than one expression is a `.Block`
+  of its statements, each binding a `.Let` over its value. A String with
+  holes is a `.Template` of its text runs (each a `.String`) and its holes'
+  expressions, and `call()!` a `.Try` of `call()`. Each call
+  in a FunctionInfo's `recorded` carries `loops`, the loops around it in
+  its function's body, outermost first, each as the Type of the collection
+  it walks (`_` for a range, counted or condition loop). An
+  argument that names a declared
+  function by its bare name, as `f.reflect()` resolves it, carries that
+  function's FunctionInfo in `function`; any other argument's is None. A type
+  name (`Checkout`) checks where a `Type` is expected and is heard as that
+  `Type` value. `value` is the Dyn the
+  argument's `encode()` returns when the build knows the argument (a
+  literal, a module constant, also one that names another constant, or a
+  struct, enum case or list literal of known parts): a Bool, an Int or
+  fixed-width integer, a Float or F32, a Char or a String, a list of these,
+  and a struct or enum whose Encode is the derived one with no codec option,
+  its fields plain values and its cases without payload or with one value.
+  A `Path{…}` literal has no Encode and is heard as the Text of its path, and
+  a `Type` as the Text of the path it names (`"main.Checkout"`).
+  Any other argument's `value` is None
+  (an optional field, a byte list, a generic type, a written codec, a
+  value only the run knows). An argument written as a String literal with
+  at least one hole carries its parts in `written`, a
+  `[CompilerWrittenPart]` in order: a `.Text{text}` for each run of text
+  and a `.Hole{name, span}` for each hole, its `name` the hole's bare name
+  or None for any other hole (`"/users/{id}"` is a Text and a Hole named
+  `id`). Any other argument's `written` is None: a literal without holes,
+  a constant, a local, a literal in parentheses. The call's `span` runs
+  from its name to its last argument.
+  `reject(finding, at: part)` ends the rule
+  with a value whose type implements `Diagnostic`, raised at `part`'s span:
+  the call, `call.name` or one argument, the call when `at:` is not written.
+  An `.Error` finding rejects the call, and the rejection replaces the
+  call's own errors; a `.Tidy` finding is a lint and a `.Report` finding
+  reports nothing, and neither rejects the call. A call the rule lets
+  through keeps its own checks. The calls one rule hears in a pass run as
+  one batch, so a rule costs one evaluation per pass plus its body per
+  call. Rules run with one meaning under `jet check`, `jet run` and
+  `jet build` at every tier. A `check`
+  whose signature differs is E0907, a second one E0105.
+  A rule that pairs calls also declares
+  `row: fn(self, call: CompilerCall) -> String? { … }` and takes the
+  earlier call as `check: fn(self, call: CompilerCall, first:
+  CompilerCall?)`. `row` names what a call adds to its table, or None for a
+  call that adds nothing the build knows. A call's table is its receiver:
+  one binding, a binding assigned from another, or one chain of calls; a
+  function's calls have one table per body. `first` is the earliest call of
+  the same table and row that always ran before this one, written earlier
+  in the call's own block or a block around it, and None when no such call
+  exists. A call one registering call makes in place of another (a marked
+  method of a mounted value, or a convention file's page under
+  `.routes(from:)`) is heard too, and its CompilerCall's `source` names the
+  file it stands for; a written call's is None.
+  `reject(finding, at: part, also: other, label: "…")` raises the finding
+  at `part` with a second span `other` labeled `label`. A `row` without a
+  three-parameter `check`, or a three-parameter `check` without `row`, is
+  E0907; a second `row` is E0105. Core's HTTP and App route tables are one
+  such rule: two routes of one table with one method and path shape are
+  E2804, reported at the later one beside the earlier.
+  A marker may also declare
+  `lower: fn(self, call: CompilerCall) -> CompilerLowering? { … }`. At each
+  direct call of a function the marker marks that its `check` lets
+  through, `lower` answers None to keep the call as written, or a
+  CompilerLowering: the `function` its own module declares and the `args`
+  of the call that replaces it, each a `.Text`, `.Int` or `.Bool` literal
+  or `.Written{expr}`, the part of the heard call an ExprInfo the rule read
+  from `CompilerArg.expr` stands for. The replacement is checked in the
+  call's place, as if written there, and runs at every tier. A
+  `lower` whose signature differs is E0907, a second one E0105; a
+  `function` the module does not declare, or a `.Written` expression that
+  is no part of the call, is E0916.
+  A function marked `#On(compiler.settled)` takes the `compiler.Round` and
+  returns `[CompilerRejection]` (E0930 otherwise). Once the program checks
+  with no errors, each such function of a loaded module (the package being
+  compiled, a dependency package or a loaded Core module) runs as
+  compile-time code on the settled round, whose `functions` hold the
+  FunctionInfo of every function and written method the program declares
+  (its name, module, span, markers, `type_params` by name, effect rows,
+  direct `callees`, each by its `identity`, a method's `main.Point.norm`,
+  and `recorded` calls); each
+  MarkerInfo names its `identity`, the module declaring the marker struct
+  and the struct's name (`app.Job` for a written `#App.Job`), and
+  each `reject(finding, at: part)` it returns is reported like a rule's,
+  at `part`. In the hook, `at:` is required and `reject` makes the
+  CompilerRejection value instead of ending the function. A hook reads the
+  program; it does not change it.
+  `expand` runs at each site its `sites` names, and `target` is the record a
+  derive reads there: a struct's or enum's TypeInfo, a field's FieldInfo, an
+  enum case's CaseInfo, a method's MethodInfo, a function's FunctionInfo, an impl's
+  TypeInfo, a code module's ModuleInfo (`name`, `identity`, `types`,
+  `functions`, its written `markers` and its `comments`), the package's
+  PackageInfo for a
+  `.Package` marker, and a `.Block`'s text
+  (Examples/Metaprogramming/Reflection/MarkerSites.jet). An `expand` body's
+  `reject(finding)` raises the finding at the marker, and
+  `reject(finding, at: part)` at the span of `part`, a reflected record of
+  the target such as one of its fields' FieldInfo. A marker on the
+  package record is a header line above `package.jet`'s first field
+  (`#Stamp("package")`); it resolves in the entry
+  module, is placed in `package.jet`, and what it generates joins the entry
+  module (Examples/Metaprogramming/Reflection/PackageMarker). fn build's
+  `b.program.packages()` holds one PackageInfo per package: its `name`,
+  `identity` and `version`, the ModuleInfo of each of its file `modules`,
+  all their `types` and `functions`, and its `settings`. Each SettingInfo
+  names a declared setting, its `type` (a Type: the type's module-qualified
+  `identity` and its printed `name`), its `default`, the value this build
+  `selected`, and its `contributions`: one ContributionInfo per writer, least
+  explicit first, with its `value`, its `source` (the SourceSpan of the
+  manifest entry that writes it; a `build: fn` or `--set` writer's names no
+  file and is empty), its
+  `kind` (ContributionKind: `Declaration`, `Profile`, `Build` or
+  `CommandLine`) and whether it is the `selected` writer. Every value is a
+  PreparedValue of the setting's type: `.Int`, `.Float`, `.Bool`, `.Char`,
+  `.String`, `.Enum` (a PreparedCase), `.List`, `.Struct` (a PreparedStruct)
+  or `.Unit`, the cases of the compile-time value algebra. The build takes
+  its settings from the built package alone, so any other package lists none
+  (Examples/Metaprogramming/Reflection/PackageSettings).
+  Comments, documentation and marker arguments stay distinct. A TypeInfo,
+  FieldInfo, MethodInfo or FunctionInfo lists its declaration's
+  `documentation`: the `///` lines written directly above it, read up past
+  its markers, its `priv` and any other comment, until a blank line
+  or other code. A ModuleInfo lists every comment written in its file as
+  `comments`. Each is a CommentInfo: its `text` without the `//`, `///` or
+  `/* */` and one space after the opening, its `span` (a SourceSpan: the
+  module's source `file` and the byte offsets `start` and `end` into its
+  text), and its `kind` (CommentKind: `Line`, `Block` or `Documentation`).
+  The lexer finds comments, so a `//` inside a string or a marker argument
+  is text
+  (Examples/Metaprogramming/Reflection/CommentsAndDocs).
+  `b.program.definitions()` lists every declaration with its DeclarationKind,
+  its dotted `path` and the `scope` that holds it. The `path` of a type,
+  function, method, trait or constant is its record's `identity`, and
+  `traits()` and `constants()` list the TraitInfo and ConstantInfo a module
+  declares, each with its `identity` and `scope`. A SettingInfo carries its
+  `identity` and, as its `scope`, its package's identity; `complete()` says
+  whether every body checked
+  (Examples/Metaprogramming/Reflection/DeclarationFacts).
+  The template's row is `Meta.Generate`, which `expand` may write as
+  `-[Meta.Generate]>`; a read-only lint writes `-[]>` and may reject or warn
+  but writes no declaration (E0775). Reading the program needs no effect,
+  and any other row entry is E0774.
+  The template holds the members it generates: on a type or impl site a
+  `name: fn(…)` written directly in `expand` is a member of the marked
+  type, with no nested `impl`, and on a function or block site it is a
+  module item. A body-level `#if` expands only its chosen branch,
+  and `#loop` writes its items once per value.
+  A package marker reads its target, adds checked items and rejects code;
+  only Jet's Prelude markers set the checking settings `scopes`,
+  `inherits`, `resolution`, `owns_menu`, `companion` and `jumps`, which in a
+  package marker are E0936.
+  A fixed named group instead is a field-less marker struct whose block sets
+  `group: #[Inline, Scalar]`; it has at least two members and no parameters,
+  and expands through the same
+  argument, site and duplicate checks as its written members. Gates, refusals,
+  unregistered markers and other named groups cannot be hidden inside it
+ .
+  Markers declared by the current module, or by another file of its package's
+  namespace, may be bare; imported markers always
+  name their local import alias in PascalCase, acronyms in caps, as in
+  `#Web.Get(...)` through `use web: core.http.server`;
+  a lowercase library part is E0087. A qualified marker that no imported
+  module declares is E1023, one declared inside a `priv module` is E0605, and
+  one whose import path reaches two declarations is E0086. Group members bind
+  in the declaring module, not in whichever module applies the group. A public
+  group cannot publish a private member.

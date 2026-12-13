@@ -8,6 +8,7 @@ use {
         Name,
         name_empty,
         AST_NODE_GENERATED,
+        EFFECT_VOCABULARY_LEAVES,
         EFFECT_VOCABULARY_ROOTS,
         AccessConvention,
         CallArg,
@@ -88,13 +89,24 @@ sema_context_non_swappable_builtin: fn(name: String) -> Bool {
     EFFECT_VOCABULARY_ROOTS.contains(root) && authority_is_deny_only(root)
 }
 
+// True when `module_index` declares a non-compiler-owned local nominal type
+// (e.g. a user `Time: struct { ... }`) named `written`, so bare service-root
+// fallback to `core.effects.<Root>` does not shadow it.
+priv sema_context_module_declares_local_type: fn(graph: SemaRegistrationGraph, module_index: Int, written: String) -> Bool {
+    if module_index < 0 || module_index >= graph.modules.len() { return false }
+    loop nominal in graph.modules[module_index].nominals {
+        if !nominal.compiler_owned && nominal.kind != SemaRegistrationNominalKind.UnitFamily && nominal.symbol.name == written { return true }
+    }
+    false
+}
+
 // Resolves `written` (e.g. `Time`, `Emit<Int>`, `mod.Time`, or `FS.Read`)
 // to an `#Effect`-marked trait visible from `check`.
 sema_context_resolve_effect_trait: fn(type_delta: ^[InternerDelta], written: String, program: SemaProgramTables, environment: SemaScopeEnvironment, check: SemaBodyCheck) -> SemaResolvedEffectTrait? {
     graph: program.registration_graph
     caller: sema_scope_caller_row(environment, graph)
     ^resolved_symbol: sema_type_graph_trait_symbol_at(^type_delta, graph, caller, written)
-    if resolved_symbol == None && EFFECT_VOCABULARY_ROOTS.contains(written) {
+    if resolved_symbol == None && EFFECT_VOCABULARY_ROOTS.contains(written) && !sema_context_module_declares_local_type(graph, caller, written) {
         if sema_call_core_module_identity(environment, program, "core.effects") == .Val(effects_identity) {
             resolved_symbol = sema_type_graph_trait_symbol_at(^type_delta, graph, sema_type_module_row(graph, effects_identity), written)
         }
@@ -308,8 +320,34 @@ sema_call_effect_trait_method: fn(type_delta: ^[InternerDelta], tables: ASTTable
         call_type_args = [TypeID]{elem_ty}
     }
     method_ref: TMethodRef{symbol: trait_method.symbol.id.copy(), name: method.copy(), mangled: false, trait_owner: Val(resolved.trait_symbol.id.copy()), operator_identity: None}
-    call_node: sema_tree_node(program.registration_graph.interner, type_delta, result_ty, TExprKind.HostCall{call: THostCall.EffectCall{effect_key: resolved.effect_key.copy(), effect_token: resolved.effect_token.copy(), trait_name: resolved.trait_name.copy(), default_provider: resolved.meta.default_provider.copy(), method: method_ref, type_args: call_type_args, args: checked_args}}, span)
+    call_effect_token: sema_effect_trait_method_token(resolved, trait_method)
+    call_node: sema_tree_node(program.registration_graph.interner, type_delta, result_ty, TExprKind.HostCall{call: THostCall.EffectCall{effect_key: resolved.effect_key.copy(), effect_token: call_effect_token, trait_name: resolved.trait_name.copy(), default_provider: resolved.meta.default_provider.copy(), method: method_ref, type_args: call_type_args, args: checked_args}}, span)
     SemaDirectSpecialCheck{handled: true, value: sema_expr_expected_owned(^type_delta, call_node, expected, environment, program, ^check.diagnostics)}
+}
+
+// Refines `resolved.effect_token` to the narrower Prelude leaf (or `+`-joined
+// leaves) declared on `trait_method` when the trait provides a Prelude root
+// (`#Effect(parent: FS)` with `read_text: fn(...) -[FS.Read]> ...` yields
+// `core.effects/FS.Read`, so uninstalled calls fold to `FS.Read` while
+// `#Context(FS: ...)` still discharges every leaf via prefix coverage).
+sema_effect_trait_method_token: fn(resolved: SemaResolvedEffectTrait, trait_method: SemaRegistrationTraitMethod) -> String {
+    if resolved.meta.leaf != "" { return resolved.effect_token.copy() }
+    parent_span: resolved.meta.parent ?? return resolved.effect_token.copy()
+    if !EFFECT_VOCABULARY_ROOTS.contains(parent_span.name) { return resolved.effect_token.copy() }
+    entries: trait_method.declaration.declared_effects ?? return resolved.effect_token.copy()
+    prefix: "{parent_span.name}."
+    ^leaves: [String]{}
+    loop entry in entries {
+        trimmed: entry.name.trim()
+        if trimmed.starts_with("!") || trimmed.starts_with("..") { skip }
+        if trimmed == parent_span.name { return resolved.effect_token.copy() }
+        if trimmed.starts_with(prefix) && EFFECT_VOCABULARY_LEAVES.contains(trimmed) {
+            leaf: trimmed.removeprefix(prefix)
+            if !leaves.contains(leaf) { leaves.push(leaf) }
+        }
+    }
+    if leaves.len() == 0 { return resolved.effect_token.copy() }
+    "{resolved.effect_token}.{leaves.join("+")}"
 }
 
 // Desugar `{CC: "clang", ...}` (inferred anonymous StructLit) in `#Context(env: ...)`

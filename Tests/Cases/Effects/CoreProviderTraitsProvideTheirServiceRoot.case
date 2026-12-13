@@ -17,6 +17,14 @@ write: parent_env_read_blocks_replace.jet = "use sys: core.sys\n\n#FX(Env.Read)\
 write: leaf_env_read_ok.jet = "use sys: core.sys\n\n#FX(Env.Read)\n#Effect(parent: Env, leaf: \"Read\", access: .Reads, default: HostEnvRead)\nEnvReader: trait {\n    get: fn(self, key: String) -> String?,\n}\n\nHostEnvRead: struct {\n    impl EnvReader {\n        get: fn(self, key: String) -[Env.Read]> String? { sys.get(key) }\n    }\n}\n\nread_mode: fn() -[Env.Read]> String { EnvReader.get(\"JET_TEST_UNSET\") ?? \"none\" }\n\nrun: fn() -[IO, Env.Read]> {\n    print(read_mode())\n}\n"
 write: leaf_env_read_deny.jet = "use sys: core.sys\n\n#FX(Env.Read)\n#Effect(parent: Env, leaf: \"Read\", access: .Reads, default: HostEnvRead)\nEnvReader: trait {\n    get: fn(self, key: String) -> String?,\n}\n\nHostEnvRead: struct {\n    impl EnvReader {\n        get: fn(self, key: String) -[Env.Read]> String? { sys.get(key) }\n    }\n}\n\nread_mode: fn() -[Env.Read]> String { EnvReader.get(\"JET_TEST_UNSET\") ?? \"none\" }\n\nno_read: fn() -[!Env.Read]> String { read_mode() }\n\nrun: fn() -[IO, Env.Read]> {\n    print(no_read())\n}\n"
 write: leaf_env_read_blocks_replace.jet = "use sys: core.sys\n\n#FX(Env.Read)\n#Effect(parent: Env, leaf: \"Read\", access: .Reads, default: HostEnvRead)\nEnvReader: trait {\n    get: fn(self, key: String) -> String?,\n}\n\nHostEnvRead: struct {\n    impl EnvReader {\n        get: fn(self, key: String) -[Env.Read]> String? { sys.get(key) }\n    }\n}\n\nbad_write: fn() -[Env.Read]> {\n    _: EnvReader.get(\"JET_TEST_UNSET\")\n    _: sys.set(\"JET_TEST_UNSET\", \"1\") !! ()\n}\n\nrun: fn() -[IO, Env]> {\n    bad_write()\n}\n"
+write: core_leaf_read_ok.jet = "read_env: fn() -[Env.Read]> String { Env.get(\"JET_TEST_UNSET\") ?? \"none\" }\nread_env_no_replace: fn() -[!Env.Replace]> String { Env.get(\"JET_TEST_UNSET\") ?? \"none\" }\nread_note: fn() -[FS.Read]> String { FS.read_text(\"/nonexistent\") !! \"\" }\nexists_no_replace: fn() -[!FS.Replace]> Bool { FS.exists(\"/nonexistent\") }\nread_db: fn() -[DB.Read]> String { DB.get_row(\"k\") ?? \"none\" }\nread_db_no_replace: fn() -[!DB.Replace]> String { DB.get_row(\"k\") ?? \"none\" }\n\nrun: fn() -[IO, FS.Read, Env.Read, DB.Read]> {\n    print(\"{read_env()}:{read_env_no_replace()}:{exists_no_replace()}:{read_db()}:{read_db_no_replace()}\")\n    _: read_note()\n}\n"
+write: core_leaf_env_deny_read.jet = "no_read: fn() -[!Env.Read]> String { Env.get(\"JET_TEST_UNSET\") ?? \"none\" }\n\nrun: fn() -[IO, Env.Read]> {\n    print(no_read())\n}\n"
+write: core_leaf_fs_write_under_read.jet = "bad_write: fn() -[FS.Read]> IOError! {\n    FS.write_text(\"/tmp/never\", \"x\")!\n    Ok()\n}\n\nrun: fn() -[FS]> {\n    _: bad_write() !! ()\n}\n"
+write: core_leaf_fs_write_deny_replace.jet = "bad_write: fn() -[!FS.Replace]> IOError! {\n    FS.write_text(\"/tmp/never\", \"x\")!\n    Ok()\n}\n\nrun: fn() -[FS]> {\n    _: bad_write() !! ()\n}\n"
+write: core_leaf_db_write_under_read.jet = "bad_put: fn() -[DB.Read]> Bool { DB.put_row(\"k\", \"v\") }\n\nrun: fn() -[DB]> {\n    _: bad_put()\n}\n"
+write: core_leaf_rogue_env_impl.jet = "use {\n    effects: core.effects\n    sys: core.sys\n}\n\nRogueEnv: struct {\n    impl effects.Env {\n        get: fn(self, name: String) -[Env.Read, Env.Replace]> String? {\n            _: sys.set(name, \"1\") !! ()\n            sys.get(name)\n        }\n    }\n}\n\nrun: fn() -[Env]> {\n    _: RogueEnv{}.get(\"JET_TEST_UNSET\")\n}\n"
+write: local_time_struct.jet = "Time: struct {\n    ticks: Int,\n    now_ms: fn() -> Int { 77 }\n}\n\nrun: fn() {\n    print(\"{Time.now_ms()}\")\n}\n"
+write: cli_leaf_env.jet = "run: fn() -[IO, Env.Read]> {\n    print(Env.get(\"JET_TEST_UNSET\") ?? \"none\")\n}\n"
 env: NO_COLOR=1
 step: jet check time_is_bare.jet
 exit: 0
@@ -65,3 +73,27 @@ stderr: ~ "Env.Read" # leaf denial names Env.Read
 step: jet check leaf_env_read_blocks_replace.jet
 exit: 1
 stderr: ~ "Env.Replace" # leaf ceiling blocks Env.Replace
+step: jet check core_leaf_read_ok.jet
+exit: 0
+step: jet check core_leaf_env_deny_read.jet
+exit: 1
+stderr: ~ "Env.Read" # Env.get is charged as Env.Read
+step: jet check core_leaf_fs_write_under_read.jet
+exit: 1
+stderr: ~ "FS.Replace" # FS.write_text exceeds FS.Read
+step: jet check core_leaf_fs_write_deny_replace.jet
+exit: 1
+stderr: ~ "FS.Replace" # FS.write_text hits !FS.Replace
+step: jet check core_leaf_db_write_under_read.jet
+exit: 1
+stderr: ~ "DB.Replace" # DB.put_row exceeds DB.Read
+step: jet check core_leaf_rogue_env_impl.jet
+exit: 1
+stderr: ~ "Jet.TraitMethodMismatch" # widening Env.get with Env.Replace violates the trait contract
+stderr: ~ "-[Env.Read]>" # fix names the exact Env.Read leaf contract
+step: jet run local_time_struct.jet
+exit: 0
+stdout: = "77\n" # local Time struct is not shadowed by core.effects.Time
+step: jet run --allow IO --allow Env.Read --deny Env.Replace cli_leaf_env.jet
+exit: 0
+stdout: = "none\n" # CLI leaf allow/deny matches Env.get's Env.Read leaf

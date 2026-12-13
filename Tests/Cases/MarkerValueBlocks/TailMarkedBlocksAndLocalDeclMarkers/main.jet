@@ -1,0 +1,79 @@
+// Tail-position marked value blocks (`#Context`, `#FX`, `#Runtime`, `#Policy`,
+// `#HTML`), tail `#Unsafe("...") expr`, local `.Declaration` markers (user and
+// Prelude `#StepLimit`), and user value tags with `[.TypeUse, .Expression]`.
+use core.mem
+
+#ContextKey tag: "default"
+
+MyDecl: struct {
+    impl Marker {
+        sites: [.Declaration],
+    }
+}
+
+#FX(!Net)
+CustomTag: struct {
+    impl Marker {
+        sites: [.TypeUse, .Expression],
+    }
+}
+
+tail_context: fn() -> String {
+    #Context(tag: "inner") { context.get(tag) }
+}
+
+tail_fx: fn() -> Int {
+    #FX(!Net) { 42 }
+}
+
+tail_runtime: fn() -> Int {
+    #Runtime(.Only) { 7 }
+}
+
+tail_ptr: fn(addr: Int) -> mem.Ptr<Int> {
+    #Unsafe("wrap live local address") mem.Ptr<Int>.from_addr(addr)
+}
+
+tail_deref: fn(addr: Int) -> Int {
+    #Unsafe("read live local cell") mem.Ptr<Int>.from_addr(addr).*
+}
+
+tail_policy_unsafe: fn(addr: Int) -> Int {
+    #Policy(checks: .Allow) {
+        #Unsafe("read live local cell under policy") mem.Ptr<Int>.from_addr(addr).*
+    }
+}
+
+tail_if_context: fn(flag: Bool) -> String {
+    if flag {
+        #Context(tag: "branch") { context.get(tag) }
+    } else {
+        "else"
+    }
+}
+
+tail_html: fn() -> String {
+    #HTML { HTML{<p>ok</p>}.text() }
+}
+
+run: fn() {
+    ctx_val: tail_context()
+    after_ctx: context.get(tag)
+    fx_val: tail_fx()
+    rt_val: tail_runtime()
+    ^cell: 99
+    addr: #Unsafe("read live local address") mem.address_of(cell)
+    ptr_val: tail_ptr(addr)
+    ptr_read: #Unsafe("deref live pointer") ptr_val.*
+    val_direct: tail_deref(addr)
+    val_policy: tail_policy_unsafe(addr)
+    branch_val: tail_if_context(true)
+    html_val: tail_html()
+
+    #MyDecl local_val: 10
+    #StepLimit(100) stepped_val: 20
+    #Track #MyDecl stacked_val: 30
+    tagged: #CustomTag "secret-free"
+
+    print("ctx={ctx_val}/{after_ctx} fx={fx_val} rt={rt_val} ptr={ptr_read} val={val_direct} pol={val_policy} branch={branch_val} html={html_val} decl={local_val}/{stepped_val}/{stacked_val} tag={tagged}")
+}

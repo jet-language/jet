@@ -122,11 +122,6 @@ use {
         type_structural_head_names,
         NAME_C,
         NAME_SELF,
-        TagDef,
-        ast_add_expr_list_lit,
-        ast_expr_enum_lit,
-        ast_expr_list_lit,
-        ast_view_owned,
         name_empty,
     ]
     jet_lexer.[
@@ -317,7 +312,7 @@ parser_parse_item_or_import: fn(state: ^JetParserState) -> ParsedItemOrImport {
             if value.fact == .Val(declaration) {
                 return ParsedItemOrImport{item: Val(Item.FactDecl{value: declaration}), handled: true}
             }
-            if parser_tag_struct_allowing_expression(^state, value) == .Val(declaration) {
+            if parser_tag_struct(^state, value) == .Val(declaration) {
                 return ParsedItemOrImport{item: Val(Item.Tag{value: declaration}), handled: true}
             }
             return ParsedItemOrImport{item: Val(Item.Struct{value: value.copy()}), handled: true, companions: parser_type_companions(value.marker, value.effect_impl)}
@@ -337,47 +332,6 @@ parser_parse_item_or_import: fn(state: ^JetParserState) -> ParsedItemOrImport {
         token.kind == TOKEN_KW_MODULE -> return ParsedItemOrImport{item: Val(parser_parse_module(^state, modifiers)), handled: true}
     }
     ParsedItemOrImport{item: None, handled: false}
-}
-
-priv parser_tag_struct_allowing_expression: fn(state: ^JetParserState, value: StructDef) -> TagDef? {
-    declaration: value.marker ?? return None
-    ^filtered: value.copy()
-    ^decl: declaration.copy()
-    loop i in 0..<decl.params.len() {
-        if parser_name_is(state, decl.params[i].name, "$sites") {
-            written: decl.params[i].value ?? break
-            if ast_expr_kind(state.ast[0], written) == .ListLit {
-                elements: ast_view_owned(ast_expr_list_lit(state.ast[0], written).elements)
-                ^has_type_use: false
-                ^has_expr: false
-                ^kept: [ExprNode]{}
-                loop element in elements {
-                    if ast_expr_kind(state.ast[0], element) == .EnumLit {
-                        variant: ast_expr_enum_lit(state.ast[0], element).variant
-                        if parser_name_is(state, variant, "TypeUse") {
-                            has_type_use = true
-                            kept.push(element)
-                            skip
-                        }
-                        if parser_name_is(state, variant, "Expression") {
-                            has_expr = true
-                            skip
-                        }
-                    }
-                    kept.push(element)
-                }
-                if has_type_use && has_expr {
-                    span: ast_expr_span(state.ast[0], written)
-                    id: parser_node_id(^state)
-                    decl.params[i].value = Val(ast_add_expr_list_lit(^state.ast[0], kept, span, id))
-                    filtered.marker = Val(decl)
-                    return parser_tag_struct(^state, filtered)
-                }
-            }
-            break
-        }
-    }
-    parser_tag_struct(^state, value)
 }
 
 // Detects `Name: error { ... }` (or `Name<T>: error { ... }`) so the parser
@@ -2698,7 +2652,7 @@ parser_apply_struct_markers: fn(state: ^JetParserState, value: ^StructDef, marke
     value.layout = parser_layout_marker_fact(^state, markers, grouped, false)
     value.layout_span = parser_layout_marker_span(state.ast[0], markers, grouped, value.layout)
     value.layout_alignment_span = if value.layout != None { parser_layout_alignment_span(state.ast[0], markers) } else { None }
-    parser_apply_struct_type_markers(state, ^value, markers)
+    parser_apply_struct_type_markers(^state, ^value, markers)
 }
 
 // A struct field name, or a record literal's: a keyword followed by `:`
@@ -2818,7 +2772,7 @@ parser_parse_enum: fn(state: ^JetParserState, modifiers: ParsedItemModifiers) ->
     markers: parser_merge_inbody_markers(^state, modifiers.markers, inside, modifiers.start_span.start, close.span.start, "enum `{interp_name_2747_0}`")
     value.cap = parser_type_fx_cap(^state, markers, parser_name_text(state, value.name), "type")
     ^_: parser_layout_marker_fact(^state, markers, modifiers.grouped_markers, true)
-    parser_apply_enum_type_markers(state, ^value, markers)
+    parser_apply_enum_type_markers(^state, ^value, markers)
     value.effect_impl = parser_finish_effect_type(^state, parser_name_text(state, value.name), value.name_span, value.effect_impl, value.variants)
     value
 }

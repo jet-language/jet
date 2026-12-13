@@ -7,7 +7,6 @@ use {
         NAME_UNINIT,
         NAME_CLOSE,
         NAME_GET,
-        NAME_MARKER_UNSAFE,
         NAME_MARKER_FX,
         AccessConvention,
         AppliedRuleApplication,
@@ -549,6 +548,7 @@ parser_parse_body_lines: fn(state: ^JetParserState, value_tail: Bool) -> ParsedB
         statement: if {
             value_tail && kind == TOKEN_KW_LOOP -> parser_parse_tail_loop(^state)
             value_tail && kind == TOKEN_KW_IF -> parser_parse_tail_if(^state)
+            value_tail && kind == TOKEN_HASH -> parser_parse_tail_marker(^state)
             else -> parser_parse_statement(^state)
         }
         statements.push(statement)
@@ -657,6 +657,44 @@ parser_parse_tail_if: fn(state: ^JetParserState) -> StmtNode {
     ast_add_stmt_expr(^state.ast[0], reparsed.expr.move())
 }
 
+// In the body of a callable with a declared result or a value block, a final
+// `#Marker` value block or expression (`#Context(...) { ... }`, `#FX(...) { ... }`,
+// `#Runtime(...) { ... }`, `#Policy(...) { ... }`, `#Unsafe("...") expr`, etc.)
+// is the body's value. Statement-only markers, local declarations, or markers
+// followed by more statements parse as ordinary statements.
+parser_parse_tail_marker: fn(state: ^JetParserState) -> StmtNode {
+    if !parser_marked_statement_ahead(^state) || parser_inbody_marker_ahead(^state) {
+        return parser_parse_statement(^state)
+    }
+    if parser_kind_at(^state, 1) == TOKEN_BANG {
+        return parser_parse_statement(^state)
+    }
+    if parser_kind_at(^state, 1) == TOKEN_IDENT {
+        word: parser_value_at(^state, 1)
+        if word == "Off" || word == "On" || word == "Allow" || word == "Defer" || word == "Reactive" || word == "Meta" || word == "Persist" {
+            return parser_parse_statement(^state)
+        }
+    }
+    if !parser_value_tail_ahead(state) && state.inbody_marker_depth != state.block_depth {
+        return parser_parse_statement(^state)
+    }
+    saved_position: state.position
+    saved_diagnostics: state.diagnostics.len()
+    saved_blocks: state.block_spans.len()
+    saved_else_arms: state.else_arms.len()
+    saved_block_policies: state.block_policy_declarations.len()
+    parsed: parser_parse_expression(^state, 1, 0)
+    at_tail: parser_at_body_close(^state)
+    if at_tail && !parser_error_since(state, saved_diagnostics) {
+        return ast_add_stmt_expr(^state.ast[0], parsed.expr.move())
+    }
+    parser_rewind(^state, saved_position, saved_diagnostics, saved_blocks, saved_else_arms)
+    loop state.block_policy_declarations.len() > saved_block_policies {
+        ^_: state.block_policy_declarations.pop()
+    }
+    parser_parse_statement(^state)
+}
+
 parser_expression_is_collecting_loop: fn(tables: ASTTables, expr: ExprNode) -> Bool {
     if ast_expr_kind(tables, expr) == .CallValue {
         call_value_view: ast_expr_call_value(tables, expr)
@@ -729,6 +767,17 @@ parser_parse_value_lines: fn(state: ^JetParserState, depth: Int, prepared_value:
                 if ast_stmt_kind(state.ast[0], line) == .Expr {
                     expr_view: ast_stmt_expr(state.ast[0], line)
                     parser_skip_semicolons(^state)
+                    tail = Val(expr_view.expr.copy())
+                    break
+                }
+                statements.push(line)
+            }
+            parser_current_kind(^state) == TOKEN_HASH && parser_value_tail_ahead(state) -> {
+                line: parser_parse_tail_marker(^state)
+                current: parser_current(^state)
+                if ast_stmt_kind(state.ast[0], line) == .Expr && (current.kind == TOKEN_RBRACE || (current.kind == TOKEN_SEMI && current.span.start == current.span.end && parser_kind_at(^state, 1) == TOKEN_RBRACE)) {
+                    expr_view: ast_stmt_expr(state.ast[0], line)
+                    if current.kind == TOKEN_SEMI { parser_bump(^state) }
                     tail = Val(expr_view.expr.copy())
                     break
                 }
@@ -3242,46 +3291,14 @@ parser_parse_marked_statement: fn(state: ^JetParserState) -> StmtNode {
     }
     marker_span: parser_cover(hash.span, end)
     marker: Marker{name: name.decoded.copy(), negated: negated, name_span: name.span.copy(), args: marker_args, arg_labels: labels, span: marker_span, ct: None}
-    // `#Track name: value` and `#Meta(…) name: value` mark the local
-    // binding they prefix, as do the
-    // reactive pins `#Local` and `#Shared`.
-    // The marker may stand on its own line above the binding.
-    if word == {
-        "Track" | "Meta" | "Local" | "Shared" -> {
-            ^offset: 0
-            loop parser_kind_at(^state, offset) == TOKEN_SEMI { offset += 1 }
-            if (parser_kind_at(^state, offset) == TOKEN_IDENT && parser_kind_at(^state, offset + 1) == TOKEN_COLON) || parser_changeable_name_ahead(^state, offset) {
-                parser_skip_semicolons(^state)
-                target_start: parser_current(^state).span.start
-                statement: parser_parse_binding_statement(^state)
-                state.statement_rules.push(AppliedRuleApplication{marker: marker.copy(), target: Val(Span{start: target_start, end: parser_previous_end(state)}), site: Val(RuleSite.Declaration)})
-                if ast_stmt_kind(state.ast[0], statement) == .Val {
-                    // The parsed binding is rebuilt to carry its marker.
-                    ^marked: ast_stmt_val(state.ast[0], statement).binding
-                    marked.markers.push(marker)
-                    return ast_add_stmt_val(^state.ast[0], marked)
-                }
-                return statement
-            }
-        }
-        // S82: an allowance attaches to one ordinary statement,
-        // not an invented block node. Its target stays for sema and gate audit.
-        "Allow" -> {
-            parser_skip_semicolons(^state)
-            target_start: parser_current(^state).span.start
-            statement: parser_parse_statement(^state)
-            state.statement_rules.push(AppliedRuleApplication{marker: marker, target: Val(Span{start: target_start, end: parser_previous_end(state)}), site: Val(RuleSite.Statement)})
-            return statement
-        }
-        else -> {}
-    }
-    // Every unsafe gate records its reason.
-    if word == "Unsafe" && args.len() == 0 {
-        parser_add_error_code(^state, "E3112", marker_span, "an `#Unsafe` block needs a reason", "every unsafe gate records why its unchecked operations preserve memory safety", "write `#Unsafe(\"why this is safe\") {{ … }}`")
-        parser_sync_stmt(^state)
-        unit_id_5: parser_node_id(^state)
-        expr_expr_5: ast_add_expr_unit(^state.ast[0], hash.span, unit_id_5)
-        return ast_add_stmt_expr(^state.ast[0], expr_expr_5)
+    // S82: an allowance attaches to one ordinary statement,
+    // not an invented block node. Its target stays for sema and gate audit.
+    if word == "Allow" {
+        parser_skip_semicolons(^state)
+        target_start: parser_current(^state).span.start
+        statement: parser_parse_statement(^state)
+        state.statement_rules.push(AppliedRuleApplication{marker: marker, target: Val(Span{start: target_start, end: parser_previous_end(state)}), site: Val(RuleSite.Statement)})
+        return statement
     }
     // A switch attribute (`#Off`, `#Off(.Release)` or `#On(.Deep)`) governs
     // a block or the one statement after it; two on one statement is E0344.
@@ -3326,10 +3343,39 @@ parser_parse_marked_statement: fn(state: ^JetParserState) -> StmtNode {
             return parser_runtime_block_stmt(^state, marker, [StmtNode]{statement}, stmt_span)
         }
     }
-    // A name the registry doesn't know, written before an ordinary statement,
-    // applies to that statement, so sema reports it from the shared applied-rule
-    // vocabulary (E0927) or as a declared marker, not as a missing block.
-    if parser_current_kind(^state) != TOKEN_LBRACE && !marker_registered(word) {
+    // Any other marker written before a local binding (`name: value` or
+    // `^name: value`, optionally across a line break) attaches at the
+    // Declaration site; sema's marker-rule check decides acceptance or E0355
+    // from the marker's declared `sites:` row.
+    ^decl_offset: 0
+    loop parser_kind_at(^state, decl_offset) == TOKEN_SEMI { decl_offset += 1 }
+    next_kind: parser_kind_at(^state, decl_offset)
+    if (next_kind == TOKEN_IDENT && parser_kind_at(^state, decl_offset + 1) == TOKEN_COLON && parser_kind_at(^state, decl_offset + 2) != TOKEN_KW_LOOP) || parser_changeable_name_ahead(^state, decl_offset) {
+        parser_skip_semicolons(^state)
+        target_start: parser_current(^state).span.start
+        statement: parser_parse_binding_statement(^state)
+        state.statement_rules.push(AppliedRuleApplication{marker: marker.copy(), target: Val(Span{start: target_start, end: parser_previous_end(state)}), site: Val(RuleSite.Declaration)})
+        if ast_stmt_kind(state.ast[0], statement) == .Val {
+            // The parsed binding is rebuilt to carry its marker.
+            ^marked: ast_stmt_val(state.ast[0], statement).binding
+            marked.markers.push(marker)
+            return ast_add_stmt_val(^state.ast[0], marked)
+        }
+        return statement
+    }
+    // Every unsafe block gate records its reason.
+    if word == "Unsafe" && args.len() == 0 && (next_kind == TOKEN_LBRACE || next_kind == TOKEN_HASH) {
+        parser_add_error_code(^state, "E3112", marker_span, "an `#Unsafe` block needs a reason", "every unsafe gate records why its unchecked operations preserve memory safety", "write `#Unsafe(\"why this is safe\") {{ … }}`")
+        parser_sync_stmt(^state)
+        unit_id_5: parser_node_id(^state)
+        expr_expr_5: ast_add_expr_unit(^state.ast[0], hash.span, unit_id_5)
+        return ast_add_stmt_expr(^state.ast[0], expr_expr_5)
+    }
+    // Any marker written before an ordinary non-brace statement attaches at
+    // the Statement site, so sema decides acceptance or E0355/E0927 from the
+    // marker's declared `sites:` row instead of expecting a block `{`.
+    if next_kind != TOKEN_LBRACE && next_kind != TOKEN_HASH && next_kind != TOKEN_RBRACE && next_kind != TOKEN_EOF {
+        parser_skip_semicolons(^state)
         target_start: parser_current(^state).span.start
         statement: parser_parse_statement(^state)
         state.statement_rules.push(AppliedRuleApplication{marker: marker, target: Val(Span{start: target_start, end: parser_previous_end(state)}), site: Val(RuleSite.Statement)})
@@ -3342,16 +3388,32 @@ parser_parse_marked_statement: fn(state: ^JetParserState) -> StmtNode {
     // wrap's `call` returns and the statement drops
     // (sema_user_wrap_lower_expressions).
     declared_block: !marker_registered(word)
-    value_tail: declared_block || (marker.name == NAME_MARKER_UNSAFE && state.callable_tail_value && state.callable_tail_depth == state.block_depth)
+    value_tail: declared_block
     if value_tail { state.callable_tail_depth = state.block_depth + 1 }
     if declared_block { state.callable_tail_value = true }
     // A block marker followed by another marker governs that marked
     // statement as its one-line body: `#A #B { … }` is `#A { #B { … } }`.
+    // When the chained statement is itself a marked local declaration
+    // (`#A #B name: value`), both markers attach at the Declaration site.
     ^body: ParsedBlock{span: hash.span.copy(), statements: [StmtNode]{}, tail: None}
     if {
-        parser_current_kind(^state) == TOKEN_HASH -> {
+        next_kind == TOKEN_HASH -> {
+            parser_skip_semicolons(^state)
             inner_start: parser_current(^state).span
             inner: parser_parse_statement(^state)
+            if ast_stmt_kind(state.ast[0], inner) == .Val {
+                ^marked: ast_stmt_val(state.ast[0], inner).binding
+                if marked.markers.len() > 0 {
+                    state.callable_tail_depth = saved_tail_depth
+                    state.callable_tail_value = saved_tail_value
+                    binding_start: if marked.sigil_span == .Val(s) { s.start } else { marked.name_span.start }
+                    state.statement_rules.push(AppliedRuleApplication{marker: marker.copy(), target: Val(Span{start: binding_start, end: parser_previous_end(state)}), site: Val(RuleSite.Declaration)})
+                    ^markers: [Marker]{marker}
+                    loop existing in marked.markers { markers.push(existing) }
+                    marked.markers = markers
+                    return ast_add_stmt_val(^state.ast[0], marked)
+                }
+            }
             body = ParsedBlock{span: Span{start: inner_start.start, end: parser_previous_end(state)}, statements: [StmtNode]{inner}, tail: None}
         }
         else -> body = parser_parse_body_block(^state, value_tail)

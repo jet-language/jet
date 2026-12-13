@@ -534,6 +534,22 @@ jet_driver_core_ready_write: fn(codec_out: ^BodyCodecOut, whole_names: ^^NameTab
         loop close in open.program.tables.call_closes {
             if close.name_start >= from && close.name_start < to { part.tables.call_closes.push(close) }
         }
+        loop fenced in open.program.fenced_statements {
+            if fenced.span.start >= from && fenced.span.start < to { part.fenced_statements.push(fenced) }
+        }
+        loop policy in open.program.policy_declarations {
+            if policy.span.start >= from && policy.span.start < to { part.policy_declarations.push(policy) }
+        }
+        loop rule in open.program.applied_rules {
+            if rule.target == .Val(target) && target.start >= from && target.start < to {
+                part.applied_rules.push(ast_copy_applied_rule(open.program.tables, open.program.tables, rule, ^part.tables))
+            }
+        }
+        loop fact in open.program.rule_facts {
+            if fact.target == .Val(target) && target.start >= from && target.start < to {
+                part.rule_facts.push(ast_copy_applied_rule(open.program.tables, open.program.tables, fact, ^part.tables))
+            }
+        }
         fragment: jet_driver_core_ready_put(^codec_out, ^write.bytes, part, row.path) !! return Err(err)
         write.held.push(fragment)
     }
@@ -1444,6 +1460,10 @@ JetDriverCoreLazyModule: struct {
     else_arms: Int,
     debug_sites: Int,
     call_closes: Int,
+    fenced_statements: Int,
+    policy_declarations: Int,
+    applied_rules: Int,
+    rule_facts: Int,
     ready: JetDriverCoreReady?,
 }
 
@@ -1776,15 +1796,33 @@ jet_driver_core_restore_whole: fn(program: ^Program, fresh: ^^Program, row: JetD
     kept_sites.reverse()
     compiler_transfer_rows<DebugTraceSite>(^sites, ^kept_sites)
     program.debug_sites = sites.move()
-    program.applied_rules = [loop rule in fresh.applied_rules.move() { ast_copy_applied_rule(fresh.tables, fresh.tables, rule, ^program.tables) }]
-    program.rule_facts = [loop fact in fresh.rule_facts.move() { ast_copy_applied_rule(fresh.tables, fresh.tables, fact, ^program.tables) }]
+    ^applied: [loop rule in fresh.applied_rules.move() { ast_copy_applied_rule(fresh.tables, fresh.tables, rule, ^program.tables) }]
+    jet_driver_core_append_held_tail<AppliedRuleApplication>(^applied, ^program.applied_rules, row.applied_rules)
+    program.applied_rules = applied.move()
+    ^facts: [loop fact in fresh.rule_facts.move() { ast_copy_applied_rule(fresh.tables, fresh.tables, fact, ^program.tables) }]
+    jet_driver_core_append_held_tail<AppliedRuleApplication>(^facts, ^program.rule_facts, row.rule_facts)
+    program.rule_facts = facts.move()
     ^closes: fresh.tables.call_closes.move()
     loop index in row.call_closes..<program.tables.call_closes.len() {
         closes.push(program.tables.call_closes[index])
     }
     program.tables.call_closes = closes.move()
-    program.fenced_statements = fresh.fenced_statements.move()
-    program.policy_declarations = fresh.policy_declarations.move()
+    ^fenced_all: fresh.fenced_statements.move()
+    jet_driver_core_append_held_tail<FencedStatement>(^fenced_all, ^program.fenced_statements, row.fenced_statements)
+    program.fenced_statements = fenced_all.move()
+    ^policies_all: fresh.policy_declarations.move()
+    jet_driver_core_append_held_tail<PolicyDeclaration>(^policies_all, ^program.policy_declarations, row.policy_declarations)
+    program.policy_declarations = policies_all.move()
+}
+
+priv jet_driver_core_append_held_tail: fn<T>(dst: ^[T], old: ^[T], own_count: Int) {
+    ^taken: compiler_take_rows<T>(^old)
+    ^kept: [T]{}
+    loop taken.len() > own_count {
+        if taken.pop() == .Val(item) { kept.push(item) }
+    }
+    kept.reverse()
+    compiler_transfer_rows<T>(^dst, ^kept)
 }
 
 // A partial restoring parse's side tables (`fresh`, of the `restored`
@@ -1835,30 +1873,33 @@ jet_driver_core_restore_regions: fn(program: ^Program, fresh: ^^Program, row: Je
     }
     program.tables.call_closes = closes.move()
 
-    own_fenced: [loop fenced in program.fenced_statements { jet_driver_core_region(ends, fenced.span.start) }]
+    own_fenced: [loop index in 0..<row.fenced_statements { jet_driver_core_region(ends, program.fenced_statements[index].span.start) }]
     fresh_fenced: [loop fenced in fresh.fenced_statements { jet_driver_core_region(ends, fenced.span.start) }]
     ^fenced_rows: [FencedStatement]{}
     loop pick in jet_driver_core_side_order(own_fenced, restored, fresh_fenced) {
         fenced_rows.push(if pick >= 0 { program.fenced_statements[pick].copy() } else { fresh.fenced_statements[-pick - 1].copy() })
     }
+    jet_driver_core_append_held_tail<FencedStatement>(^fenced_rows, ^program.fenced_statements, row.fenced_statements)
     program.fenced_statements = fenced_rows.move()
 
-    own_policies: [loop policy in program.policy_declarations { jet_driver_core_region(ends, policy.span.start) }]
+    own_policies: [loop index in 0..<row.policy_declarations { jet_driver_core_region(ends, program.policy_declarations[index].span.start) }]
     fresh_policies: [loop policy in fresh.policy_declarations { jet_driver_core_region(ends, policy.span.start) }]
     ^policies: [PolicyDeclaration]{}
     loop pick in jet_driver_core_side_order(own_policies, restored, fresh_policies) {
         policies.push(if pick >= 0 { program.policy_declarations[pick].copy() } else { fresh.policy_declarations[-pick - 1].copy() })
     }
+    jet_driver_core_append_held_tail<PolicyDeclaration>(^policies, ^program.policy_declarations, row.policy_declarations)
     program.policy_declarations = policies.move()
 
-    program.applied_rules = jet_driver_core_restore_rules(fresh.tables, ^program.tables, program.applied_rules, fresh.applied_rules.move(), ends, restored)
-    program.rule_facts = jet_driver_core_restore_rules(fresh.tables, ^program.tables, program.rule_facts, fresh.rule_facts.move(), ends, restored)
+    program.applied_rules = jet_driver_core_restore_rules(fresh.tables, ^program.tables, ^program.applied_rules, row.applied_rules, fresh.applied_rules.move(), ends, restored)
+    program.rule_facts = jet_driver_core_restore_rules(fresh.tables, ^program.tables, ^program.rule_facts, row.rule_facts, fresh.rule_facts.move(), ends, restored)
 }
 
 // jet_driver_core_side_order over rule applications, each by its
-// target's region; the restoring parse's rules with no target leave.
-jet_driver_core_restore_rules: fn(fresh_tables: ASTTables, dst_tables: ^ASTTables, own: [AppliedRuleApplication], fresh: ^^[AppliedRuleApplication], ends: [Int], restored: [Bool]) -> [AppliedRuleApplication] {
-    own_regions: [loop rule in own { if rule.target == .Val(target) { jet_driver_core_region(ends, target.start) } else { -1 } }]
+// target's region; the restoring parse's rules with no target leave, and
+// held declarations' rules stay after the module's own.
+jet_driver_core_restore_rules: fn(fresh_tables: ASTTables, dst_tables: ^ASTTables, own: ^[AppliedRuleApplication], own_count: Int, fresh: ^^[AppliedRuleApplication], ends: [Int], restored: [Bool]) -> [AppliedRuleApplication] {
+    own_regions: [loop index in 0..<own_count { if own[index].target == .Val(target) { jet_driver_core_region(ends, target.start) } else { -1 } }]
     ^fresh_rows: [AppliedRuleApplication]{}
     ^fresh_regions: [Int]{}
     loop rule in fresh.move() {
@@ -1867,8 +1908,9 @@ jet_driver_core_restore_rules: fn(fresh_tables: ASTTables, dst_tables: ^ASTTable
             fresh_rows.push(rule)
         }
     }
-    rules: [loop pick in jet_driver_core_side_order(own_regions, restored, fresh_regions) { if pick >= 0 { own[pick].copy() } else { ast_copy_applied_rule(fresh_tables, fresh_tables, fresh_rows[-pick - 1], ^dst_tables) } }]
-    rules
+    ^rules: [loop pick in jet_driver_core_side_order(own_regions, restored, fresh_regions) { if pick >= 0 { own[pick].copy() } else { ast_copy_applied_rule(fresh_tables, fresh_tables, fresh_rows[-pick - 1], ^dst_tables) } }]
+    jet_driver_core_append_held_tail<AppliedRuleApplication>(^rules, ^own, own_count)
+    rules.move()
 }
 
 // Files the end of each function and trait method of `item` whose body is

@@ -19,11 +19,12 @@ use jet_foundation.[
 ]
 
 // A value tag is a field-less struct whose `impl Marker` block has
-// `sites: [.TypeUse]`: it marks a value's type (`#CardNumber String`) and
-// declares no marker rule. Its denials are its own `#FX(!…)` row. `from`
-// names the effects or functions whose results carry it, and `timing` and
-// `protects` are cases of core.compiler.lang TagTiming and TagProtects. The
-// parser returns the tag in place of the struct; None: the struct is no tag.
+// `sites: [.TypeUse]` or `sites: [.TypeUse, .Expression]`: it marks a value's
+// type (`#CardNumber String`) or expression (`#CardNumber value`) and declares
+// no marker rule. Its denials are its own `#FX(!…)` row. `from` names the
+// effects or functions whose results carry it, and `timing` and `protects` are
+// cases of core.compiler.lang TagTiming and TagProtects. The parser returns
+// the tag in place of the struct; None: the struct is no tag.
 parser_tag_struct: fn(state: ^JetParserState, value: StructDef) -> TagDef? {
     declaration: value.marker ?? return None
     if !parser_tag_sites(^state, parser_name_text(state, value.name), declaration) { return None }
@@ -57,8 +58,9 @@ parser_tag_struct: fn(state: ^JetParserState, value: StructDef) -> TagDef? {
     Val(TagDef{is_pub: value.is_pub, is_package_pub: value.is_package_pub, name: value.name, name_span: value.name_span, deny: parser_tag_denials(^state, value), from: from, span: value.span, timing: timing, protects: protects})
 }
 
-// Whether the marker's `sites` name `.TypeUse`; another site beside it is
-// E0734, since a value tag is written only at a type use.
+// Whether the marker's `sites` name `.TypeUse`; any site other than `.TypeUse`
+// or `.Expression` is E0734, since a value tag attaches only at a type use or
+// an expression.
 parser_tag_sites: fn(state: ^JetParserState, name: String, declaration: MarkerDecl) -> Bool {
     loop setting in declaration.params {
         if !parser_name_is(state, setting.name, "$sites") { skip }
@@ -78,9 +80,9 @@ parser_tag_sites: fn(state: ^JetParserState, name: String, declaration: MarkerDe
                 enum_lit_view: ast_expr_enum_lit(state.ast[0], element)
                 // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
                 variant: enum_lit_view.variant
-                if parser_name_is(state, variant, "TypeUse") { skip }
+                if parser_name_is(state, variant, "TypeUse") || parser_name_is(state, variant, "Expression") { skip }
             }
-            parser_tag_error(^state, ast_expr_span(state.ast[0], element), "the tag `{name}` names another site beside `.TypeUse`", "a value tag is written only at a type use (`#{name} String`)", "write `sites: [.TypeUse]`, and declare a separate marker for the other sites")
+            parser_tag_error(^state, ast_expr_span(state.ast[0], element), "the tag `{name}` names another site beside `.TypeUse` and `.Expression`", "a value tag attaches only at a type use (`#{name} String`) or an expression (`#{name} value`)", "write `sites: [.TypeUse]` or `sites: [.TypeUse, .Expression]`, and declare a separate marker for the other sites")
         }
         return true
     }

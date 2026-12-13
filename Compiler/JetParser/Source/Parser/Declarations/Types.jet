@@ -9,7 +9,6 @@ use {
         IntegerRange,
         Item,
         KW_DISTINCT,
-        MARKER_CODABLE,
         Marker,
         MarkerCallArg,
         NamedSpan,
@@ -19,15 +18,11 @@ use {
         UnitFamilyMember,
         UnitRatio,
         UnitScaleProvenance,
-        owned_trait_family_derives,
         owned_trait_bundle,
         owned_trait_family,
         ast_expr_ident,
         ast_expr_kind,
-        NAME_MARKER_CODABLE,
         NAME_UNIT_FAMILY,
-        NAME_DECODE,
-        NAME_ENCODE,
     ]
     jet_lexer.[
         TOKEN_COLON,
@@ -168,21 +163,23 @@ parser_unit_family_ahead: fn(state: ^JetParserState) -> Bool {
     parser_current_kind(^state) == TOKEN_HASH && parser_kind_at(^state, 1) == TOKEN_IDENT && parser_value_at(^state, 1) == "UnitFamily" && parser_kind_at(^state, 2) == TOKEN_LPAREN
 }
 
-// The traits a distinct type's bundle markers re-expose from its base type.
-// `#Codable` codes the type as its base, in the directions its `only:` keeps.
-parser_distinct_marker_derives: fn(state: JetParserState, tables: ASTTables, markers: [Marker]) -> [NamedSpan] {
+// The traits a distinct type's bundle and family markers re-expose from its
+// base type, in the directions any `only:` filter keeps.
+parser_distinct_marker_derives: fn(state: ^JetParserState, markers: [Marker]) -> [NamedSpan] {
     ^derives: [NamedSpan]{}
     loop marker in markers {
-        if marker.name == NAME_MARKER_CODABLE {
+        marker_text: parser_name_text(state, marker.name)
+        family: owned_trait_family(marker_text)
+        if family.len() > 0 {
             if marker.negated { skip }
-            loop name in owned_trait_family(MARKER_CODABLE) {
-                if owned_trait_family_derives(tables, tables, marker, name) {
-                    derives.push(NamedSpan{name: if name == "Encode" { NAME_ENCODE } else { NAME_DECODE }, span: marker.name_span})
+            loop name in family {
+                if parser_family_derives(state, marker, name) {
+                    derives.push(NamedSpan{name: parser_intern(^state, name), span: marker.name_span})
                 }
             }
             skip
         }
-        if owned_trait_bundle(parser_name_text(state, marker.name)) {
+        if owned_trait_bundle(marker_text) {
             derives.push(NamedSpan{name: marker.name, span: marker.name_span})
         }
     }
@@ -224,7 +221,8 @@ parser_parse_distinct: fn(state: ^JetParserState, modifiers: ParsedItemModifiers
     end: if range_value == .Val(value) { value.span } else { base.span.copy() }
     parser_expect(^state, TOKEN_SEMI, "after a distinct type declaration")
     markers: modifiers.markers
-    value: DistinctDef{is_pub: modifiers.is_pub, is_package_pub: modifiers.is_package_pub, type_markers: markers.copy(), derives: parser_distinct_marker_derives(state, state.ast[0], markers), auto_derive_default: true, quantity: None, name: name.decoded.copy(), name_span: name.span.copy(), base: base.ty.copy(), base_span: base.span.copy(), range: range_value.move(), span: parser_cover(start, end)}
+    derives: parser_distinct_marker_derives(^state, markers)
+    value: DistinctDef{is_pub: modifiers.is_pub, is_package_pub: modifiers.is_package_pub, type_markers: markers.copy(), derives: derives, auto_derive_default: true, quantity: None, name: name.decoded.copy(), name_span: name.span.copy(), base: base.ty.copy(), base_span: base.span.copy(), range: range_value.move(), span: parser_cover(start, end)}
     Item.Distinct{value: value}
 }
 

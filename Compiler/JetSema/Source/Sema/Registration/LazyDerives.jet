@@ -91,7 +91,8 @@ use {
         ast_expr_str,
         ast_func,
         ast_name_text,
-        ast_remap_program,
+        ast_remap_markerdecl,
+        ast_tables_remap_names,
         ast_view_owned,
         compiler_take_rows,
         core_role_owner,
@@ -112,7 +113,6 @@ use {
         name_intern,
         name_pair_find_slot,
         name_pair_slot,
-        name_table_merge,
         name_table_sized,
         owned_trait_codec,
         owned_trait_conversion,
@@ -127,7 +127,7 @@ use {
         types_syntax,
         types_view,
     ]
-    jet_parser.[jfmt_decode_shapes, parse_source]
+    jet_parser.[jfmt_decode_shapes]
 }
 
 SEMA_LAZY_DERIVE_SOURCE_PARAM: "__Source"
@@ -150,8 +150,9 @@ SemaLazyDeriveBody: struct {
 }
 
 // Loaded lazy derive provider templates (`Encode.Derive` and `Decode.Derive`),
-// parsed once from `SEMA_CODABLE_DERIVE_SOURCE` and remapped into the
-// compilation `NameTable`.
+// loaded from the pre-parsed PreludeRows tables (`SEMA_CODABLE_DERIVE_PROVIDERS`,
+// `SEMA_CODABLE_DERIVE_TABLES`, `SEMA_CODABLE_DERIVE_WORDS`) and remapped once
+// into the compilation `NameTable` with zero compile-time source parsing.
 SemaLazyDeriveProviders: struct {
     loaded: Bool{false},
     source_tables: ASTTables,
@@ -161,25 +162,29 @@ SemaLazyDeriveProviders: struct {
     decode_shape: SemaDecodeShape{SemaDecodeShape.FieldList},
 }
 
-priv sema_lazy_derive_parse_embedded: fn(ast_names: ^NameTable, decode_shape: SemaDecodeShape) -> SemaLazyDeriveProviders {
-    parsed: parse_source(SEMA_CODABLE_DERIVE_SOURCE.bytes())
-    remap: name_table_merge(^ast_names, parsed.names, NAME_WELL_KNOWN_COUNT)
-    remapped: ast_remap_program(parsed.program.move(), NAME_WELL_KNOWN_COUNT, remap)
+priv sema_lazy_derive_load_providers: fn(ast_names: ^NameTable, decode_shape: SemaDecodeShape) -> SemaLazyDeriveProviders {
+    ^remap: [Name]{}
+    remap.try_reserve(SEMA_CODABLE_DERIVE_WORDS.len()) !! ()
+    loop word in SEMA_CODABLE_DERIVE_WORDS {
+        remap.push(name_intern(^ast_names, word))
+    }
+    ^tables: SEMA_CODABLE_DERIVE_TABLES.copy()
+    ast_tables_remap_names(^tables, NAME_WELL_KNOWN_COUNT, remap)
     ^enc: [DeriveBodyItem]{}
     ^dec: [DeriveBodyItem]{}
-    loop item in remapped.items.move() {
-        if item == .MarkerDecl(decl) && decl.is_derive {
-            if decl.body == .Val(body) {
-                dname: ast_name_text(ast_names, decl.name)
-                if dname == {
-                    "Encode" -> enc = body.copy()
-                    "Decode" -> dec = body
-                    else -> {}
-                }
+    loop decl in SEMA_CODABLE_DERIVE_PROVIDERS {
+        if !decl.is_derive { skip }
+        remapped: ast_remap_markerdecl(decl.copy(), NAME_WELL_KNOWN_COUNT, remap)
+        if remapped.body.move() == .Val(body) {
+            dname: ast_name_text(ast_names, remapped.name)
+            if dname == {
+                "Encode" -> enc = body
+                "Decode" -> dec = body
+                else -> {}
             }
         }
     }
-    SemaLazyDeriveProviders{loaded: enc.len() > 0 && dec.len() > 0, source_tables: remapped.tables.copy(), encode_body: enc.move(), decode_body: dec.move(), decode_shape: decode_shape}
+    SemaLazyDeriveProviders{loaded: enc.len() > 0 && dec.len() > 0, source_tables: tables.move(), encode_body: enc.move(), decode_body: dec.move(), decode_shape: decode_shape}
 }
 
 // ---------------------------------------------------------------------------
@@ -221,7 +226,7 @@ sema_lazy_derive_register_module: fn(type_table: Interner, type_delta: ^[Interne
                         generated.push(sema_lazy_struct_decode_header(type_table, ^type_delta, ^ast_names, tables, expanded, items, span, decode_shape))
                         plans: sema_lazy_migration_plans(ast_names, expanded, items)
                         if plans.len() > 0 {
-                            if providers == None { providers = Val(sema_lazy_derive_parse_embedded(^ast_names, decode_shape)) }
+                            if providers == None { providers = Val(sema_lazy_derive_load_providers(^ast_names, decode_shape)) }
                             if providers == .Val(embedded) {
                                 loop helper in sema_lazy_migration_helpers(type_table, ^type_delta, ^ast_names, ^tables, ^imports, embedded, expanded, items, plans, span) {
                                     generated.push(helper)
@@ -2392,10 +2397,14 @@ sema_codec_generated_body: fn(type_delta: ^[InternerDelta], tables: ^ASTTables, 
     trait_name: graph.modules[module_index].impls[row].trait_name ?? return None
     ^own_names: sema_lazy_clone_name_table(graph.interner.names)
     base_len: own_names.texts.len()
-    providers: sema_lazy_derive_parse_embedded(^own_names, graph.decode_shape)
     ^imports: SemaDeriveImports{}
     plan: sema_lazy_codec_plan(graph.interner, ^type_delta, own_names, graph.modules[module_index].program.tables, graph.modules[module_index].program.items, position, trait_name)
-    generated: sema_lazy_codec_body_from_plan(graph.interner, ^type_delta, ^own_names, ^tables, ^imports, providers, ^^plan, graph.modules[module_index].program.items, position, trait_name, graph.modules[module_index].impls[row].declaration.span) ?? return None
+    generated: (if graph.lazy_providers == .Val(cached) {
+        sema_lazy_codec_body_from_plan(graph.interner, ^type_delta, ^own_names, ^tables, ^imports, cached, ^^plan, graph.modules[module_index].program.items, position, trait_name, graph.modules[module_index].impls[row].declaration.span)
+    } else {
+        providers: sema_lazy_derive_load_providers(^own_names, graph.decode_shape)
+        sema_lazy_codec_body_from_plan(graph.interner, ^type_delta, ^own_names, ^tables, ^imports, providers, ^^plan, graph.modules[module_index].program.items, position, trait_name, graph.modules[module_index].impls[row].declaration.span)
+    }) ?? return None
     if own_names.texts.len() > base_len {
         if delta.len() == 0 { delta.push(interner_fork_delta(graph.interner)) }
         loop idx in base_len..<own_names.texts.len() { ^_: delta_name_intern(graph.interner, ^delta[0], own_names.texts[idx]) }
@@ -2428,7 +2437,7 @@ sema_codec_fill_demanded: fn(type_delta: ^[InternerDelta], graph: ^SemaRegistrat
     ^position_names: name_table_sized(64)
     ^positions: [SemaCodecItemKey:Int]{}
     ^indexed: [Int:Bool]{}
-    ^providers: SemaLazyDeriveProviders?{None}
+    ^providers: replace(^graph.lazy_providers, None)
     loop {
         wants: sema_codec_demand_take(^graph.codec_demand[0])
         if wants.len() == 0 { break }
@@ -2443,7 +2452,7 @@ sema_codec_fill_demanded: fn(type_delta: ^[InternerDelta], graph: ^SemaRegistrat
                 sema_registration_flush_delta(^graph, ^type_delta)
                 if providers == None {
                     decode_shape: graph.decode_shape
-                    providers = Val(sema_lazy_derive_parse_embedded(^graph.interner.names, decode_shape))
+                    providers = Val(sema_lazy_derive_load_providers(^graph.interner.names, decode_shape))
                 }
                 if indexed.get(module_index) == None {
                     sema_codec_index_module(graph.interner.names, graph.modules[module_index].program.items, module_index, ^position_names, ^positions)
@@ -2466,6 +2475,7 @@ sema_codec_fill_demanded: fn(type_delta: ^[InternerDelta], graph: ^SemaRegistrat
             }
         }
     }
+    graph.lazy_providers = providers.move()
     graph.codec_wave_rows = wave.move()
     modules
 }

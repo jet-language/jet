@@ -671,7 +671,7 @@ The built-module inventory is a source-facing registry, not a missing-domain led
 - `core.encoding.patchable`
 - `core.encoding.plist`
 - `core.encoding.validate`
-- `core.effects` — `#Effect` provider traits, host defaults (`default:`), and pure deterministic test fakes for `Time`, `FS`, `Rand`, `Env`, `IO`, `Log`, `Net`, `DB`, and `Exec`, swappable via `#Context(...)` with static effect discharge (see [`Examples/ErrorsAndEffects/Effects/EffectProviderTraits.jet`](../../../Examples/ErrorsAndEffects/Effects/EffectProviderTraits.jet))
+- `core.effects` — `#Effect` provider traits, host defaults (`default:`), per-operation leaf bounds on `FS`, `Env`, and `DB`, and pure deterministic test fakes for `Time`, `FS`, `Rand`, `Env`, `IO`, `Log`, `Net`, `DB`, and `Exec`, swappable via `#Context(...)` with static effect discharge (see [`Examples/ErrorsAndEffects/Effects/EffectProviderTraits.jet`](../../../Examples/ErrorsAndEffects/Effects/EffectProviderTraits.jet) and [`Examples/ErrorsAndEffects/Effects/ServiceEffectProviders.jet`](../../../Examples/ErrorsAndEffects/Effects/ServiceEffectProviders.jet))
 - `core.encoding.json`
 - `core.encoding.jsonl`
 - `core.encoding.jsonc`

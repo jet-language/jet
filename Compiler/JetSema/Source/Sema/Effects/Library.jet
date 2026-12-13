@@ -1186,13 +1186,31 @@ sema_library_effect_reach: fn(nodes: [SemaEffectNode], callers: [[Int]], inputs:
 
 // The Prelude roots or leaves an `#Effect` provider trait `token` provides
 // (`Time` for `core.effects/Time`, `Env.Read` for a trait with `parent: Env.Read`
-// or `parent: Env, leaf: "Read"`); empty for a trait that provides none.
+// or `parent: Env, leaf: "Read"`, or a method-refined leaf token such as
+// `core.effects/FS.Read` / `core.effects/DB.Read+Replace`); empty for a trait
+// that provides none.
 sema_library_effect_provided_roots: fn(reach: SemaLibraryEffectReach, token: String) -> [String] {
     ^roots: [String]{}
     if name_find(reach.trait_tokens, token) == None { return roots }
-    row: name_column_get(reach.ancestry.keys, reach.ancestry.rows, token) ?? return roots
-    loop ancestor in reach.ancestry.lists[row] {
-        if !ancestor.contains("/") { roots.push(ancestor.copy()) }  // copy: the ancestry keeps its own list.
+    if name_column_get(reach.ancestry.keys, reach.ancestry.rows, token) == .Val(row) {
+        loop ancestor in reach.ancestry.lists[row] {
+            if !ancestor.contains("/") { roots.push(ancestor.copy()) }  // copy: the ancestry keeps its own list.
+        }
+        return roots
+    }
+    if token.cut_last(".") == .Val(split) {
+        if name_column_get(reach.ancestry.keys, reach.ancestry.rows, split.before) == .Val(base_row) {
+            loop ancestor in reach.ancestry.lists[base_row] {
+                if !ancestor.contains("/") && !ancestor.contains(".") {
+                    loop leaf in split.after.split("+") {
+                        candidate: "{ancestor}.{leaf}"
+                        if EFFECT_VOCABULARY_LEAVES.contains(candidate) && !roots.contains(candidate) {
+                            roots.push(candidate)
+                        }
+                    }
+                }
+            }
+        }
     }
     roots
 }

@@ -43,14 +43,14 @@ use jet_foundation.[
     ast_expr_unary,
     ast_expr_unit_lit,
     ast_job_metadata,
-    owned_trait_family_derives,
+    marker_option_word,
+    NAME_CODABLE_ONLY,
     jet_target_layout_enum_c_tag,
     jet_layout_integer_backing_name,
     marker_registered_signature,
     owned_trait_auto_derive_marker,
     owned_trait_family,
         NAME_LAYOUT,
-        NAME_MARKER_CODABLE,
         name_empty,
         NAME_ALIGN,
         NAME_CACHE_LINE,
@@ -62,10 +62,8 @@ use jet_foundation.[
         NAME_TESTED,
         NAME_C,
         NAME_COLUMNAR,
-        NAME_DECODE,
         NAME_DEFAULT,
         NAME_DEPRECATED,
-        NAME_ENCODE,
         NAME_ERROR_MARKER,
         NAME_HASH_BUILD,
         NAME_MARKER_FX,
@@ -77,10 +75,17 @@ use jet_foundation.[
         ast_view_owned,
 ]
 
+// Whether a family marker's optional `only: .Trait` filter admits `trait_name`
+// using the parser's swept-or-unswept name table.
+parser_family_derives: fn(state: JetParserState, marker: Marker, trait_name: String) -> Bool {
+    only: marker_option_word(state.ast[0], state.ast[0], marker, NAME_CODABLE_ONLY) ?? return true
+    parser_name_text(state, only) == trait_name
+}
+
 // A struct or enum's derives and serde markers. A family marker (`#Codable`)
 // derives each of its traits, `#Codable(only: …)` the one it names; a
 // refused auto-derive (`!Debug`) derives nothing.
-parser_split_type_markers: fn(state: JetParserState, tables: ASTTables, markers: [Marker]) -> {derives: [NamedSpan], serde_markers: [Marker]} {
+parser_split_type_markers: fn(state: ^JetParserState, markers: [Marker]) -> {derives: [NamedSpan], serde_markers: [Marker]} {
     ^serde: [Marker]{}
     ^derives: [NamedSpan]{}
     loop marker in markers {
@@ -89,8 +94,8 @@ parser_split_type_markers: fn(state: JetParserState, tables: ASTTables, markers:
         family: owned_trait_family(marker_text)
         if family.len() > 0 {
             loop name in family {
-                if owned_trait_family_derives(tables, tables, marker, name) {
-                    derives.push(NamedSpan{name: if name == "Encode" { NAME_ENCODE } else { NAME_DECODE }, span: marker.name_span})
+                if parser_family_derives(state, marker, name) {
+                    derives.push(NamedSpan{name: parser_intern(^state, name), span: marker.name_span})
                 }
             }
             skip
@@ -105,8 +110,8 @@ parser_split_type_markers: fn(state: JetParserState, tables: ASTTables, markers:
     {derives: derives.move(), serde_markers: serde.move()}
 }
 
-parser_apply_struct_type_markers: fn(state: JetParserState, value: ^StructDef, markers: ^^[Marker]) {
-    {derives, serde_markers}: parser_split_type_markers(state, state.ast[0], markers)
+parser_apply_struct_type_markers: fn(state: ^JetParserState, value: ^StructDef, markers: ^^[Marker]) {
+    {derives, serde_markers}: parser_split_type_markers(^state, markers)
     value.serde_markers = serde_markers
     value.derives = derives
     value.auto_derive_default = true
@@ -114,8 +119,8 @@ parser_apply_struct_type_markers: fn(state: JetParserState, value: ^StructDef, m
     value.type_markers = markers.move()
 }
 
-parser_apply_enum_type_markers: fn(state: JetParserState, value: ^EnumDef, markers: ^^[Marker]) {
-    {derives, serde_markers}: parser_split_type_markers(state, state.ast[0], markers)
+parser_apply_enum_type_markers: fn(state: ^JetParserState, value: ^EnumDef, markers: ^^[Marker]) {
+    {derives, serde_markers}: parser_split_type_markers(^state, markers)
     value.serde_markers = serde_markers
     value.derives = derives
     value.auto_derive_default = true

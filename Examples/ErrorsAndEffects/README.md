@@ -52,6 +52,7 @@ Run a lesson from the repository root, for example `jet run Examples/ErrorsAndEf
 - [Pure](Effects/Pure.jet)
 - [ScopedEffects](Effects/ScopedEffects.jet) — An effect argument names a scope: `-[FS.Read("ScopedEffects.jet")]>` reads that one file, a folder scope covers the files below it, and a scoped denial refuses only its folder.
 - [SelfMutation](Effects/SelfMutation.jet) — Self-mutation in `^self` methods.
+- [ServiceEffectProviders](Effects/ServiceEffectProviders.jet) — Unified Core service `#Effect` provider traits (`Time`, `FS`, `Env`, `DB`): one name across effect rows, calls, and `#Context`, per-operation leaf bounds, pure fake discharge, read-only narrowing wrappers, and `default:` host fallback.
 - [Linear](Effects/Linear.jet) — Linear (must-consume) values.
 - [SmartContext](Effects/SmartContext.jet) — Smart Context — `#Context(field: value) { … }`.
 - [Taint](Effects/Taint.jet) — External values carry origin facts until a typed decode or an explicit #Scrub gate clears them.
