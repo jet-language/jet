@@ -181,8 +181,9 @@ use jet_foundation.[
     name_table,
     sha256_hex,
     symbol_is_local,
+    SymbolKeyParts,
+    symbol_key_leaf,
     symbol_key_leaf_start,
-    symbol_key_parts,
     symbol_local_keys_count,
     symbol_local_keys_text_at,
     symbol_local_row,
@@ -312,6 +313,30 @@ sema_compiler_index_module_file: fn(registration: SemaRegistrationGraph, module_
 // `fn:app.helper`, `method:app.Point.area` or `param:app.helper.x`. A text
 // that is no declaration key, such as an ambient call's name, is its own
 // identity.
+sema_registration_symbol_key_parts: fn(graph: SemaRegistrationGraph, key: String) -> SymbolKeyParts? {
+    split: key.split_once(":") ?? return None
+    bytes: split.after.bytes()
+    name_start_value: symbol_key_leaf_start(split.after)
+    name: foundation_byte_text(bytes, name_start_value, bytes.len())
+    if name_start_value == 0 {
+        return Val(SymbolKeyParts{kind: split.before.copy(), module_identity: "", owner: "", owner_name: "", name: name.copy()})
+    }
+    head_end: name_start_value - 1
+    ^at: head_end
+    loop at > 0 {
+        if at == head_end || bytes[at] == (U8{46}) {
+            module_identity: foundation_byte_text(bytes, 0, at)
+            if sema_registration_module_index_text(graph, module_identity) != None {
+                owner: if at == head_end { "" } else { foundation_byte_text(bytes, at + 1, head_end) }
+                owner_name: if owner.contains(":") { symbol_key_leaf(owner) } else { owner.copy() }
+                return Val(SymbolKeyParts{kind: split.before.copy(), module_identity: module_identity, owner: owner, owner_name: owner_name, name: name.copy()})
+            }
+        }
+        at -= 1
+    }
+    None
+}
+
 sema_compiler_identity: fn(registration: SemaRegistrationGraph, key: String) -> String {
     kind: (key.split_once(":") ?? return key.copy()).before
     rest: key.slice(kind.len() + 1, key.len())
@@ -324,7 +349,7 @@ sema_compiler_identity: fn(registration: SemaRegistrationGraph, key: String) -> 
     ^declaring: ""
     ^owner: ""
     ^declared_row: Int?{None}
-    if symbol_key_parts(key, fn(text: String) { sema_registration_module_index_text(registration, text) != None }) == .Val(parts) {
+    if sema_registration_symbol_key_parts(registration, key) == .Val(parts) {
         if sema_registration_module_index_text(registration, parts.module_identity) == .Val(row) {
             declaring = registration.modules[row].module_name.copy()
             declared_row = Val(row)
@@ -1066,7 +1091,6 @@ sema_compiler_index_item_shape: fn(item: Item) -> String {
         .Impl(_) -> 9
         .Const(_) -> 10
         .Test(_) -> 11
-        .ExternRust(_) -> 12
         .Module(_) -> 13
         .TemplateLoop(_) -> 17
         .MarkerDecl(_) -> 20
@@ -1089,7 +1113,6 @@ sema_compiler_index_item_span: fn(item: Item) -> Span {
         .Impl(value) -> value.span
         .Const(value) -> value.span
         .Test(value) -> value.span
-        .ExternRust(value) -> value.span
         .Module(value) -> value.span
         .TemplateLoop(value) -> value.span
         .MarkerDecl(value) -> value.span
@@ -1936,7 +1959,7 @@ sema_compiler_index_walk_item: fn(type_table: Interner, type_delta: ^[InternerDe
                 else -> {}
             }
         }
-        .UnitFamily(_) | .Trait(_) | .Tag(_) | .EffectDecl(_) | .ExternRust(_) | .MarkerDecl(_) | .FactDecl(_) -> {}
+        .UnitFamily(_) | .Trait(_) | .Tag(_) | .EffectDecl(_) | .MarkerDecl(_) | .FactDecl(_) -> {}
     }
     ^_: state.parents.pop()
 }

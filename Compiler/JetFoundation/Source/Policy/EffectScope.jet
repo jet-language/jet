@@ -30,7 +30,9 @@ effect_scope_split: fn(name: String) -> EffectScopeName {
     if trimmed.ends_with("\")") {
         if trimmed.copy().split_once("(\"") == .Val(parts) {
             inner: parts.after.slice(0..<parts.after.len() - 2)
-            return EffectScopeName{base: parts.before.trim(), scope: Val(inner)}
+            if !inner.contains("\"") {
+                return EffectScopeName{base: parts.before.trim(), scope: Val(inner)}
+            }
         }
     }
     EffectScopeName{base: trimmed.copy(), scope: None}
@@ -55,37 +57,50 @@ effect_scope_argument_valid: fn(scope: String) -> Bool {
     true
 }
 
-// One field of an effect value (`name: "photos"` in `Bucket{name:
-// "photos"}`): the field's name and its literal as written back, a quoted
-// text, an integer, `true` or `false`.
+// One argument of a parameterized effect (`name: "photos"` in
+// `Bucket(name: "photos", size: 2)`, or positional `""` / `"photos"` in
+// `Bucket("photos")`): the field's name (empty when positional) and its
+// literal as written back (a quoted text, an integer, `true` or `false`).
 EffectValueField: struct {
     name: String,
     value: String,
 }
 
-// Whether `name` is a value row entry, an effect type with its fields'
-// values (`Bucket{name: "photos"}`). A value names only that value of the
-// effect; the bare type (`Bucket`) names every value.
-effect_value_is_valued: fn(name: String) -> Bool {
-    name.ends_with("}}") && name.contains("{{")
+// Whether `name` carries call-form arguments `Base(...)` (or legacy brace
+// form `Base{...}`).
+effect_param_has_args: fn(name: String) -> Bool {
+    (name.ends_with(")") && name.contains("(")) || (name.ends_with("}}") && name.contains("{{"))
 }
 
-// The effect type a value row entry names (`Bucket` for `Bucket{name:
-// "photos"}`), or `name` itself when it holds no value.
-effect_value_base: fn(name: String) -> String {
-    parts: name.split_once("{{") ?? return name.copy()
-    parts.before.copy()
+// The bare effect type `name` parameterizes (`Bucket` for `Bucket("photos")`
+// or `Bucket(name: "photos", size: 2)`), or `name` itself when bare.
+effect_param_base: fn(name: String) -> String {
+    if name.ends_with(")") {
+        if name.split_once("(") == .Val(parts) { return parts.before.copy() }
+    }
+    if name.ends_with("}}") {
+        if name.split_once("{{") == .Val(parts) { return parts.before.copy() }
+    }
+    name.copy()
 }
 
-// The fields of a value row entry in written order, read back from the
-// spelling the parser gives it: `field: literal` pairs joined by `, `. A
-// text literal holds no quote or backslash (effect_value_text_valid), so a
-// `, ` inside quotes is the text's own.
-effect_value_fields: fn(name: String) -> [EffectValueField] {
+// Splits a comma-separated literal argument list (`"photos"`, `name: "a, b",
+// size: -2`) respecting quoted strings, returning positional arguments with
+// `name: ""` and named arguments with `name: "<field>"`.
+effect_param_args: fn(name: String) -> [EffectValueField] {
     ^fields: [EffectValueField]{}
-    if !effect_value_is_valued(name) { return fields }
-    parts: name.split_once("{{") ?? return fields
-    inner: parts.after.slice(0..<parts.after.len() - 1)
+    inner: if {
+        name.ends_with(")") -> {
+            parts: name.split_once("(") ?? return fields
+            parts.after.slice(0..<parts.after.len() - 1)
+        }
+        name.ends_with("}}") -> {
+            parts: name.split_once("{{") ?? return fields
+            parts.after.slice(0..<parts.after.len() - 1)
+        }
+        else -> return fields
+    }
+    if inner.trim() == "" { return fields }
     bytes: inner.bytes()
     ^quoted: false
     ^start: 0
@@ -94,12 +109,46 @@ effect_value_fields: fn(name: String) -> [EffectValueField] {
             if bytes[index] == (U8{34}) { quoted = !quoted }
             if quoted || bytes[index] != (U8{44}) { skip }
         }
-        pair: inner.slice(start..<index).trim()
+        item: inner.slice(start..<index).trim()
         start = index + 1
-        split: pair.split_once(":") ?? skip
+        if item == "" { skip }
+        positional: item.starts_with("\"") || item.starts_with("-") || item == "true" || item == "false" || (item.bytes().len() > 0 && item.bytes()[0] >= (U8{48}) && item.bytes()[0] <= (U8{57}))
+        if positional {
+            fields.push(EffectValueField{name: "", value: item.copy()})
+            skip
+        }
+        split: item.split_once(":") ?? {
+            fields.push(EffectValueField{name: "", value: item.copy()})
+            skip
+        }
         fields.push(EffectValueField{name: split.before.trim(), value: split.after.trim()})
     }
     fields
+}
+
+// Whether `name` is a value row entry that is not a single-string scope and
+// not a bounded memory denial (`Mem.Alloc(above: N)`, `Mem.Stack(above: N)`).
+// Single-string call-form values (`Bucket("photos")`) are also handled by
+// `effect_param_has_args` and `effect_param_args` in library-effect checking.
+effect_value_is_valued: fn(name: String) -> Bool {
+    if name.ends_with("}}") && name.contains("{{") { return true }
+    if !name.ends_with(")") || !name.contains("(") { return false }
+    if effect_scope_is_scoped(name) { return false }
+    base: effect_param_base(name)
+    base != "Mem.Alloc" && base != "Mem.Stack"
+}
+
+// The effect type a parameterized row entry names (`Bucket` for
+// `Bucket("photos")` or `Bucket(name: "photos", size: 2)`), or `name` itself
+// when bare.
+effect_value_base: fn(name: String) -> String {
+    effect_param_base(name)
+}
+
+// The arguments of a parameterized row entry in written order (positional
+// arguments carry an empty `name`).
+effect_value_fields: fn(name: String) -> [EffectValueField] {
+    effect_param_args(name)
 }
 
 // A text literal an effect value can hold: free of the quote and backslash
@@ -172,20 +221,35 @@ effect_scope_kind: fn(base: String) -> String {
 }
 
 // The covers rule: `bound` covers `need` when the bare names cover and, if
-// `bound` names a scope, `need` names one its law covers.
+// `bound` names an argument, `need` names one its law covers. A bare bound
+// covers every parameterized instance of itself and its leaves, and a
+// Prelude `FFI` bound (`FFI`, `FFI("<lib>")`) covers a package FFI kind
+// (`c.FFI`, `python.FFI`, `c.FFI("<lib>")`).
 effect_scope_covers: fn(bound: String, need: String) -> Bool {
-    rt_authority.covers(bound, need)
+    if rt_authority.covers(bound, need) { return true }
+    if !effect_param_has_args(bound) && effect_param_has_args(need) {
+        if rt_authority.covers(bound, effect_param_base(need)) { return true }
+    }
+    if authority_package_ffi_as_root(need) == .Val(ffi_need) {
+        return rt_authority.covers(bound, ffi_need)
+    }
+    false
 }
 
 // Whether a denial of `bound` refuses `need`: the covers rule, or `bound`
-// covers a root that `need`'s root is a kind of (`!Unsafe` refuses `FFI`
-// and `FFI`'s scoped instances). Only a denial follows a root's `parent:`: a
-// positive `Unsafe` entry holds no `FFI`.
+// covers a root that `need`'s root is a kind of (`!Unsafe` refuses `FFI`,
+// `c.FFI`, `python.FFI`, and their scoped instances). Only a denial follows
+// a root's `parent:`: a positive `Unsafe` entry holds no `FFI`.
 effect_denial_covers: fn(bound: String, need: String) -> Bool {
-    if rt_authority.covers(bound, need) { return true }
+    if effect_scope_covers(bound, need) { return true }
     if !EFFECT_VOCABULARY_HAS_KINDS { return false }
-    loop ancestor in effect_vocabulary_root_ancestors(effect_scope_base(need)) {
+    loop ancestor in effect_vocabulary_root_ancestors(effect_param_base(need)) {
         if rt_authority.covers(bound, ancestor) { return true }
+    }
+    if authority_package_ffi_as_root(need) == .Val(ffi_need) {
+        loop ancestor in effect_vocabulary_root_ancestors(effect_scope_base(ffi_need)) {
+            if rt_authority.covers(bound, ancestor) { return true }
+        }
     }
     false
 }

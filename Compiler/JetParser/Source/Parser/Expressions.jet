@@ -47,7 +47,13 @@ use {
         expr_map_slot_or,
         fact_read_kind,
         foundation_byte_text,
+        MARKER_POLICY,
+        MARKER_RUNTIME,
+        PolicyDeclaration,
+        PolicyKey,
+        PolicyScope,
         marker_registered,
+        runtime_marker_mode,
         pipe_value_is_name,
         pipe_value_name,
         PipeStep,
@@ -1575,12 +1581,15 @@ parser_parse_marker_value: fn(state: ^JetParserState, depth: Int, allow_struct_l
         unit_id_4: parser_node_id(^state)
         return ParsedExpr{expr: ast_add_expr_unit(^state.ast[0], head_span, unit_id_4), span: head_span}
     }
-    // `#M(args) { … }` is a value-giving marker block: its braces read as a
-    // callable's value body, run where they stand, and the block's last line
-    // is the marked value. A marked block is a Block-site application, as a
-    // marked block statement is (parser_parse_marked_statement), and so is
-    // each marker written before one: `#A #B { … }` marks the block twice.
-    block: applied && allow_struct_lit && parser_current_kind(^state) == TOKEN_LBRACE
+    // `#M(args) { … }` and bare `#M { … }` are value-giving marker blocks:
+    // their braces read as a callable's value body, run where they stand, and
+    // the block's last line is the marked value. For a bare marker, braces
+    // shaped like a record literal (`{ a: 1, b: 2 }`) stay the operand so
+    // value tags can mark inferred records. A marked block is a Block-site
+    // application, as a marked block statement is
+    // (parser_parse_marked_statement), and so is each marker written before
+    // one: `#A #B { … }` marks the block twice.
+    block: allow_struct_lit && parser_current_kind(^state) == TOKEN_LBRACE && (applied || !parser_brace_record_value_at(^state, 0, false))
     inner: if {
         block -> parser_parse_marker_value_block(^state, name)
         else -> parser_parse_marker_operand(^state, depth + 1, allow_struct_lit, stop_before_comparison)
@@ -1589,8 +1598,26 @@ parser_parse_marker_value: fn(state: ^JetParserState, depth: Int, allow_struct_l
     // The marked value is held in a grouping node spanned like the
     // application's target, so sema finds exactly the value a wrap marker
     // wraps, and the formatter prints the marker before it.
-    if applied {
-        site: if block || parser_marked_block_at(state, inner.span) { RuleSite.Block } else { RuleSite.Expression }
+    marked_block: block || parser_marked_block_at(state, inner.span)
+    if applied || marked_block {
+        site: if marked_block { RuleSite.Block } else { RuleSite.Expression }
+        if marked_block {
+            if name == {
+                MARKER_POLICY -> {
+                    if parser_policy_declarations_from_marker(^state, marker, PolicyScope.Block) == .Val(decls) {
+                        ^declarations: decls.move()
+                        loop index in 0..<declarations.len() { declarations[index].target = Val(span) }
+                        loop declaration in declarations { state.block_policy_declarations.push(declaration) }
+                    }
+                }
+                MARKER_RUNTIME -> {
+                    if runtime_marker_mode(state.ast[0], marker) == .Val(value) {
+                        state.block_policy_declarations.push(PolicyDeclaration{key: PolicyKey.Runtime, value: value, scope: PolicyScope.Block, span: marker.span, target: Val(span), source: MARKER_RUNTIME})
+                    }
+                }
+                else -> {}
+            }
+        }
         state.statement_rules.push(AppliedRuleApplication{marker: marker.move(), target: Val(span), site: Val(site)})
         marked_id: parser_node_id(^state)
         return ParsedExpr{expr: ast_add_expr_paren(^state.ast[0], inner.expr.move(), span, marked_id), span: span}

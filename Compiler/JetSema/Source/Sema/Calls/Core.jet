@@ -596,14 +596,36 @@ sema_call_core_module_is: fn(program: SemaProgramTables, environment: SemaScopeE
     identity == symbol_module
 }
 
+// The static constructor `owner_name` declares in `source` (its first
+// non-self method), read at compiler build time for `core.time.expiring` hints.
+sema_call_core_type_static_ctor: fn(source: String, owner_name: String) -> String {
+    ^in_owner: false
+    header: "{owner_name}: struct"
+    loop line in source.split("\n").to_list() {
+        if line == "" { skip }
+        if !line.starts_with(" ") && !line.starts_with("\t") {
+            in_owner = line.starts_with(header)
+            skip
+        }
+        if in_owner && line.starts_with("    ") && !line.starts_with("     ") {
+            if line.split_once(": fn") == .Val(parts) && !parts.after.starts_with("(self") && !parts.after.starts_with("(^self") && !parts.after.starts_with("(^^self") {
+                return parts.before.slice(4..<parts.before.len())
+            }
+        }
+    }
+    ""
+}
+
+SEMA_CORE_EXPIRING_VALUE_CTOR: #run sema_call_core_type_static_ctor(embed_file("toolchain:Core/Time/Time.jet"), "ExpiringValue")
+
 // E1004: the one report for a Core module member that does not resolve at this
 // position.
 sema_call_core_unknown_item: fn(module_name: String, member: String, span: Span) -> Diagnostic {
     if module_name == "core.time" && member == "clock" {
         return sema_error("E1004", span, "`time.clock` is not a Core member", "deterministic fresh values use a type-owned `new` constructor", "use `Clock.new(seed)`")
     }
-    if module_name == "core.time.expiring" && member == "new" {
-        return sema_error("E1004", span, "`expiring.new` is not a Core member", "fresh values use a type-owned `new` constructor", "use `ExpiringValue.new(value, ttl, clock)`")
+    if module_name == "core.time.expiring" && SEMA_CORE_EXPIRING_VALUE_CTOR != "" && member == SEMA_CORE_EXPIRING_VALUE_CTOR {
+        return sema_error("E1004", span, "`expiring.{member}` is not a Core member", "fresh values use a type-owned `{member}` constructor", "use `ExpiringValue.{member}(value, ttl, clock)`")
     }
     if module_name == "core.events" && member == "policy_async" {
         return sema_error("E1004", span, "`events.policy_async` is not a Core member", "a synchronous `Event<T>` cannot provide real queued dispatch; `AsyncEvent<T, E>` is the sole asynchronous event model", "use `events.async_result<T, E>(AsyncPolicy.{{ capacity: n, overflow: .Block }}, FailurePolicy.Collect)`")

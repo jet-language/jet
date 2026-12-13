@@ -27,8 +27,8 @@ use {
         ModuleID,
         NAME_BUILD,
         NAME_GET,
-        NAME_NEW,
         NAME_PANIC,
+        NAME_SELF,
         NAME_WELL_KNOWN_COUNT,
         Name,
         NameTable,
@@ -524,7 +524,7 @@ sema_atomic_field_inner: fn(type_table: Interner, type_delta: [InternerDelta], t
 sema_atomic_field_initializer: fn(type_delta: ^[InternerDelta], tables: ASTTables, field_ty: TypeID, value: TExpr, source: ExprNode, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> TExpr? {
     inner: sema_atomic_field_inner(program.registration_graph.interner, type_delta, field_ty)
     if type_is_none(inner) { return Val(value) }
-    row: sema_call_builtin_static_row(program.registration_graph.interner, type_delta, "Atomic", "new", "") ?? return None
+    row: sema_call_builtin_static_infallible_row("Atomic", 1) ?? return None
     argument: CallArg{convention: row.parameter_convention.copy(), expr: source, span: ast_over_expr_span(tables, check.tables_own, source), flags: AST_EMPTY_CALL_ARG_FLAGS, label: None, spread: false}
     bindings: [SemaInferenceBinding]{SemaInferenceBinding{name: row.type_params[0].copy(), ty: inner, source: "atomic field initializer"}}
     kind: sema_call_builtin_static_lowered(^type_delta, row, [TExpr]{value}, [CallArg]{argument.move()}, bindings, value.span, 0, program, ^check.context) ?? return None
@@ -3858,9 +3858,19 @@ sema_expression_conversion_for_head: fn(type_delta: ^[InternerDelta], tables: AS
 // Whether a struct or enum declaration holds a From impl in its body.
 sema_expression_item_has_conversion_block: fn(ast_names: NameTable, item: Item) -> Bool {
     if item == {
-        .Struct(definition) -> return definition.trait_impls.any(fn(block) { owned_trait_conversion(ast_name_text(ast_names, block.trait_name)) })
-        .Enum(definition) -> return definition.trait_impls.any(fn(block) { owned_trait_conversion(ast_name_text(ast_names, block.trait_name)) })
-        .Func(_) | .Distinct(_) | .TypeAlias(_) | .UnitFamily(_) | .Trait(_) | .Tag(_) | .EffectDecl(_) | .Impl(_) | .Const(_) | .Test(_) | .ExternRust(_) | .Module(_) | .TemplateLoop(_) | .MarkerDecl(_) | .FactDecl(_) -> {}
+        .Struct(definition) -> {
+            loop block in definition.trait_impls {
+                if owned_trait_conversion(ast_name_text(ast_names, block.trait_name)) { return true }
+            }
+            return false
+        }
+        .Enum(definition) -> {
+            loop block in definition.trait_impls {
+                if owned_trait_conversion(ast_name_text(ast_names, block.trait_name)) { return true }
+            }
+            return false
+        }
+        .Func(_) | .Distinct(_) | .TypeAlias(_) | .UnitFamily(_) | .Trait(_) | .Tag(_) | .EffectDecl(_) | .Impl(_) | .Const(_) | .Test(_) | .Module(_) | .TemplateLoop(_) | .MarkerDecl(_) | .FactDecl(_) -> {}
     }
     false
 }
@@ -4373,6 +4383,33 @@ sema_expression_endian_leaf: fn(type_table: Interner, type_delta: [InternerDelta
     Val(leaf)
 }
 
+// Wrap a native-scalar expression into fixed-endian carrier `leaf`
+// (`U16be`..`F64le`) by calling the 1-parameter static constructor its
+// registered Core nominal declares for its native scalar type.
+sema_expression_endian_wrap: fn(type_delta: ^[InternerDelta], tables: ASTTables, leaf: String, carrier_ty: TypeID, value_expr: ExprNode, span: Span, expected: TypeID, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> TExpr? {
+    native_ty: sema_expression_numeric_carrier_scalar(leaf)
+    if type_is_none(native_ty) { return None }
+    graph: program.registration_graph
+    owner_row: sema_type_resolve_nominal_row(^type_delta, graph, sema_expr_unwrap_tag(graph.interner, type_delta, carrier_ty), environment.module_identity) ?? return None
+    owner: graph.modules[owner_row.module_index].nominals[owner_row.row]
+    ^ctor: ""
+    loop function in owner.methods {
+        if function.declaration.params.len() != 1 { skip }
+        param: function.declaration.params[0]
+        if param.name == NAME_SELF { skip }
+        if types_intern_syntax(graph.interner, ^type_delta, param.ty) == native_ty {
+            ctor = sema_graph_name_text(graph, function.declaration.name)
+            break
+        }
+    }
+    if ctor == "" { return None }
+    call_arg: CallArg{convention: AccessConvention.Read, expr: value_expr, span: span, flags: AST_EMPTY_CALL_ARG_FLAGS, label: None, spread: false}
+    carrier_name: ast_add_expr_ident(^check.tables_own, sema_intern_name(program, ^check.context, leaf), span, AST_NODE_GENERATED)
+    ctor_name: sema_intern_name(program, ^check.context, ctor)
+    call: ast_add_expr_method_call(^check.tables_own, carrier_name, ctor_name, span, [Type]{}, [Type]{}, [CallArg]{call_arg}, AST_NODE_GENERATED)
+    sema_check_expression(^type_delta, tables, call, expected, program, environment, ^check)
+}
+
 // Construct `F16{arg}`, `BF16{arg}` or `U16be{arg}`..`F64le{arg}` by
 // converting `arg` to the carrier's native scalar type and encoding it into
 // the carrier struct.
@@ -4385,12 +4422,7 @@ sema_expression_numeric_carrier_construct: fn(type_delta: ^[InternerDelta], tabl
         return sema_expr_expected_owned(^type_delta, encoded, expected, environment, program, ^check.diagnostics)
     }
     typed_arg: ast_add_expr_typed_lit(^check.tables_own, if type_is_none(native_ty) { Type?{None} } else { Val(types_syntax(program.registration_graph.interner, type_delta, native_ty)) }, TypedLitBody.Value{value: arg}, span, AST_NODE_GENERATED)
-    call_arg: CallArg{convention: AccessConvention.Read, expr: typed_arg, span: span, flags: AST_EMPTY_CALL_ARG_FLAGS, label: None, spread: false}
-    // copy: `leaf` is a read parameter the caller keeps; the carrier name read owns this one
-    interned_name_3964_0: sema_intern_name(program, ^check.context, leaf)
-    carrier_name: ast_add_expr_ident(^check.tables_own, interned_name_3964_0, span, AST_NODE_GENERATED)
-    call: ast_add_expr_method_call(^check.tables_own, carrier_name, NAME_NEW, span, [Type]{}, [Type]{}, [CallArg]{call_arg}, AST_NODE_GENERATED)
-    sema_check_expression(^type_delta, tables, call, expected, program, environment, ^check)
+    sema_expression_endian_wrap(^type_delta, tables, leaf, result_head, typed_arg, span, expected, program, environment, ^check)
 }
 
 // A named type with no `DSL` impl reads no quoted text body.

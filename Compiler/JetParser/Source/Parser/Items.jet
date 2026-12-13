@@ -147,7 +147,6 @@ use {
         TOKEN_INT,
         TOKEN_KW_ELSE,
         TOKEN_KW_ENUM,
-        TOKEN_KW_EXTERN,
         TOKEN_KW_FN,
         TOKEN_KW_IF,
         TOKEN_KW_IMPL,
@@ -247,10 +246,6 @@ parser_parse_item_or_import: fn(state: ^JetParserState) -> ParsedItemOrImport {
             _: parser_refuse_states_member(^state, "module")
             return ParsedItemOrImport{item: None, handled: true}
         }
-        parser_item_declaration_ahead_at(^state, 0) && parser_extern_ahead(^state) -> {
-            value: parser_parse_extern_rust(^state)
-            return ParsedItemOrImport{item: Val(value), handled: true}
-        }
         parser_current_kind(^state) == TOKEN_KW_USE -> {
             return ParsedItemOrImport{item: None, imports: parser_parse_import(^state, None), handled: true}
         }
@@ -340,7 +335,6 @@ parser_parse_item_or_import: fn(state: ^JetParserState) -> ParsedItemOrImport {
         }
         token.kind == TOKEN_KW_IMPL -> return ParsedItemOrImport{item: Val(parser_parse_impl(^state, modifiers)), handled: true}
         token.kind == TOKEN_KW_MODULE -> return ParsedItemOrImport{item: Val(parser_parse_module(^state, modifiers)), handled: true}
-        token.kind == TOKEN_KW_EXTERN -> return ParsedItemOrImport{item: Val(parser_parse_extern_rust(^state)), handled: true}
     }
     ParsedItemOrImport{item: None, handled: false}
 }
@@ -1811,11 +1805,11 @@ parser_parse_effect_row_entries: fn(state: ^JetParserState, close: Int) -> [Effe
     effects
 }
 
-// An effect path `ident (.ident)*`, with an optional argument: a bounded
-// memory denial (`Mem.Alloc(above: N)`, `Mem.Stack(above: N)`), a scope
-// string naming a folder, a host or a device (`FS.Read("templates/")`,
-// `Net("api.example.com")`), or a value of the effect type
-// (`Bucket{name: "photos"}`). `Mem.Stack` is only ever bounded.
+// An effect path `ident (.ident)*`, with optional call-form arguments: a
+// bounded memory denial (`Mem.Alloc(above: N)`, `Mem.Stack(above: N)`), a
+// scope string (`FS.Read("templates/")`, `Net("api.example.com")`,
+// `c.FFI("m")`), or a value of a struct effect (`Bucket("photos")`,
+// `Bucket(name: "photos", size: 2)`). `Mem.Stack` is only ever bounded.
 parser_expect_effect_path_name: fn(state: ^JetParserState) -> NamedSpan {
     first: parser_expect_name(^state, "for an effect name")
     ^name: parser_value(state, first)
@@ -1831,50 +1825,16 @@ parser_expect_effect_path_name: fn(state: ^JetParserState) -> NamedSpan {
         end = parser_previous_end(state)
     }
     if parser_current_kind(^state) == TOKEN_LBRACE {
-        return parser_effect_value_name(^state, name, first.span.start)
-    }
-    if !parser_memory_bounded(name) && parser_current_kind(^state) == TOKEN_LPAREN {
-        parser_bump(^state)
-        token: parser_current(^state)
-        if token.kind != TOKEN_STRING || parser_interpolations(state, token) > 0 {
-            parser_add_fatal_code(^state, "E0119", token.span, "`{name}(…)` takes one plain string scope", "an effect argument names a folder, a host or a device as fixed text", "write `{name}(\"templates/\")`")
-            return NamedSpan{name: parser_intern(^state, name), span: Span{start: first.span.start, end: end}}
-        }
-        ^_: parser_take_text(^state, false)
-        scope: parser_value(state, token)
-        if !effect_scope_argument_valid(scope) {
-            parser_add_fatal_code(^state, "E0119", token.span, "`{name}(…)` needs a non-empty scope without quotes or backslashes", "a scope is a folder, a host or a device name", "write `{name}(\"templates/\")`")
-            return NamedSpan{name: parser_intern(^state, name), span: Span{start: first.span.start, end: end}}
-        }
-        close: parser_expect(^state, TOKEN_RPAREN, "`)` after the effect scope")
-        return NamedSpan{name: parser_intern(^state, effect_scope_name(name, scope)), span: Span{start: first.span.start, end: close.span.end}}
+        open: parser_current(^state)
+        parser_add_fatal_code(^state, "E0119", Span{start: first.span.start, end: open.span.end}, "`{name}{{…}}` uses brace form; effect arguments use call form", "effect scopes and effect values share one call-form argument list in parentheses", "write `{name}(…)`")
+        return NamedSpan{name: parser_intern(^state, name), span: Span{start: first.span.start, end: open.span.end}}
     }
     if name == "Mem.Stack" && parser_current_kind(^state) != TOKEN_LPAREN {
         parser_add_fatal_code(^state, "E0119", Span{start: first.span.start, end: end}, "`Mem.Stack` needs a byte ceiling", "a stack denial bounds the bytes every call path may take; it has no unbounded form", "write `Mem.Stack(above: 65536)`")
         return NamedSpan{name: parser_intern(^state, name), span: Span{start: first.span.start, end: end}}
     }
-    if parser_memory_bounded(name) && parser_current_kind(^state) == TOKEN_LPAREN {
-        parser_bump(^state)
-        label: parser_expect_name(^state, "for the memory denial argument name")
-        label_name: parser_value(state, label)
-        if label_name != "above" {
-            parser_add_fatal_code(^state, "E0119", label.span, "`{name}` does not accept the argument `{label_name}`", "the bounded memory denial has one closed argument: `above: Bytes`", "write `{name}(above: 65536)`")
-            return NamedSpan{name: parser_intern(^state, name), span: Span{start: first.span.start, end: end}}
-        }
-        parser_expect(^state, TOKEN_COLON, "`:` after `above`")
-        value: parser_bump(^state)
-        if value.kind != TOKEN_INT {
-            parser_add_fatal_code(^state, "E0119", value.span, "`{name}(above: …)` needs an integer byte ceiling", "the bounded denial is checked at compile time and accepts a positive byte count", "write `{name}(above: 65536)`")
-            return NamedSpan{name: parser_intern(^state, name), span: Span{start: first.span.start, end: end}}
-        }
-        bytes: parser_integer(state, value) ?? 0
-        if bytes <= 0 {
-            parser_add_fatal_code(^state, "E0119", value.span, "`{name}(above: …)` needs a positive byte ceiling", "zero cannot bound a usable memory region", "write a positive byte count, such as `{name}(above: 65536)`")
-            return NamedSpan{name: parser_intern(^state, name), span: Span{start: first.span.start, end: end}}
-        }
-        close: parser_expect(^state, TOKEN_RPAREN, "`)` after the memory denial argument")
-        name = "{name}(above: {bytes})"
-        end = close.span.end
+    if parser_current_kind(^state) == TOKEN_LPAREN {
+        return parser_effect_call_args(^state, name, first.span.start)
     }
     NamedSpan{name: parser_intern(^state, name), span: Span{start: first.span.start, end: end}}
 }
@@ -1884,45 +1844,111 @@ parser_memory_bounded: fn(name: String) -> Bool {
     name == "Mem.Alloc" || name == "Mem.Stack"
 }
 
-// A value of the effect type `base` in a row (`Bucket{name: "photos"}`),
-// from its `{`: each field once with a literal, spelled back as
-// `field: literal` pairs joined by `, `. The entry names only that value; the
-// bare type names every value.
-parser_effect_value_name: fn(state: ^JetParserState, base: String, start: Int) -> NamedSpan {
+// Call-form arguments of an effect entry (`FS.Read("templates/")`,
+// `Bucket("photos")`, `Bucket(name: "photos", size: 2)`,
+// `Mem.Alloc(above: 65536)`), from its `(`: positional literals and/or
+// named `field: literal` pairs joined by `, `.
+parser_effect_call_args: fn(state: ^JetParserState, base: String, start: Int) -> NamedSpan {
     open: parser_bump(^state)
-    ^fields: [String]{}
+    memory_bounded: parser_memory_bounded(base)
+    ^args: [String]{}
     ^names: [String]{}
-    loop parser_current_kind(^state) != TOKEN_RBRACE && !parser_aborting(^state) {
-        label: parser_expect_name(^state, "for a field of the effect value")
-        field: parser_value(state, label)
-        if names.contains(field) {
-            parser_add_fatal_code(^state, "E0119", label.span, "`{base}{{…}}` gives the field `{field}` twice", "an effect value gives each field of the effect type one value", "remove the second `{field}: …`")
-            return NamedSpan{name: parser_intern(^state, base), span: Span{start: start, end: label.span.end}}
+    ^seen_named: false
+    ^single_string_scope: String?{None}
+    loop parser_current_kind(^state) != TOKEN_RPAREN && !parser_aborting(^state) {
+        is_named: parser_current_kind(^state) == TOKEN_IDENT && parser_kind_at(^state, 1) == TOKEN_COLON
+        if memory_bounded {
+            label: parser_expect_name(^state, "for the memory denial argument name")
+            label_name: parser_value(state, label)
+            if label_name != "above" {
+                parser_add_fatal_code(^state, "E0119", label.span, "`{base}` does not accept the argument `{label_name}`", "the bounded memory denial has one closed argument: `above: Bytes`", "write `{base}(above: 65536)`")
+                return NamedSpan{name: parser_intern(^state, base), span: Span{start: start, end: label.span.end}}
+            }
+            if names.contains(label_name) {
+                parser_add_fatal_code(^state, "E0119", label.span, "`{base}(…)` gives the argument `{label_name}` twice", "the bounded memory denial takes `above: Bytes` once", "remove the second `above: …`")
+                return NamedSpan{name: parser_intern(^state, base), span: Span{start: start, end: label.span.end}}
+            }
+            parser_expect(^state, TOKEN_COLON, "`:` after `above`")
+            value: parser_bump(^state)
+            if value.kind != TOKEN_INT {
+                parser_add_fatal_code(^state, "E0119", value.span, "`{base}(above: …)` needs an integer byte ceiling", "the bounded denial is checked at compile time and accepts a positive byte count", "write `{base}(above: 65536)`")
+                return NamedSpan{name: parser_intern(^state, base), span: Span{start: start, end: value.span.end}}
+            }
+            bytes: parser_integer(state, value) ?? 0
+            if bytes <= 0 {
+                parser_add_fatal_code(^state, "E0119", value.span, "`{base}(above: …)` needs a positive byte ceiling", "zero cannot bound a usable memory region", "write a positive byte count, such as `{base}(above: 65536)`")
+                return NamedSpan{name: parser_intern(^state, base), span: Span{start: start, end: value.span.end}}
+            }
+            args.push("above: {bytes}")
+            names.push(label_name)
+            seen_named = true
+        } else if is_named {
+            label: parser_expect_name(^state, "for an argument of the effect")
+            field: parser_value(state, label)
+            if names.contains(field) {
+                parser_add_fatal_code(^state, "E0119", label.span, "`{base}(…)` gives the argument `{field}` twice", "a parameterized effect gives each field at most one literal value", "remove the second `{field}: …`")
+                return NamedSpan{name: parser_intern(^state, base), span: Span{start: start, end: label.span.end}}
+            }
+            parser_expect(^state, TOKEN_COLON, "`:` after the effect argument name")
+            value: parser_effect_value_literal(^state, base, field) ?? return NamedSpan{name: parser_intern(^state, base), span: Span{start: start, end: label.span.end}}
+            args.push("{field}: {value}")
+            names.push(field)
+            seen_named = true
+        } else {
+            if seen_named {
+                token: parser_current(^state)
+                parser_add_fatal_code(^state, "E0119", token.span, "positional argument cannot follow a named argument in `{base}(…)`", "positional effect arguments precede any named `field: literal` arguments", "put positional arguments first, or name every argument")
+                return NamedSpan{name: parser_intern(^state, base), span: Span{start: start, end: token.span.end}}
+            }
+            token: parser_current(^state)
+            if token.kind == TOKEN_STRING {
+                if parser_interpolations(state, token) > 0 {
+                    parser_add_fatal_code(^state, "E0119", token.span, "`{base}(…)` takes one plain string scope", "an effect argument names a folder, a host or a device as fixed text", "write `{base}(\"templates/\")`")
+                    return NamedSpan{name: parser_intern(^state, base), span: Span{start: start, end: token.span.end}}
+                }
+                ^_: parser_take_text(^state, false)
+                text: parser_value(state, token)
+                sole_scope: args.len() == 0 && parser_current_kind(^state) == TOKEN_RPAREN
+                if sole_scope {
+                    if !effect_scope_argument_valid(text) {
+                        parser_add_fatal_code(^state, "E0119", token.span, "`{base}(…)` needs a non-empty scope without quotes or backslashes", "a scope is a folder, a host or a device name", "write `{base}(\"templates/\")`")
+                        return NamedSpan{name: parser_intern(^state, base), span: Span{start: start, end: token.span.end}}
+                    }
+                    single_string_scope = Val(text)
+                } else if !effect_value_text_valid(text) {
+                    parser_add_fatal_code(^state, "E0119", token.span, "the text argument in `{base}(…)` holds a quote, a backslash or a control character", "an effect argument is spelled back into rows and reports as written, so its text is plain", "write the argument without quotes, backslashes or control characters")
+                    return NamedSpan{name: parser_intern(^state, base), span: Span{start: start, end: token.span.end}}
+                }
+                args.push("\"{text}\"")
+            } else {
+                value: parser_effect_value_literal(^state, base, "") ?? return NamedSpan{name: parser_intern(^state, base), span: Span{start: start, end: token.span.end}}
+                args.push(value)
+            }
         }
-        parser_expect(^state, TOKEN_COLON, "`:` after the effect value's field name")
-        value: parser_effect_value_literal(^state, base, field) ?? return NamedSpan{name: parser_intern(^state, base), span: Span{start: start, end: label.span.end}}
-        fields.push("{field}: {value}")
-        names.push(field)
-        if parser_current_kind(^state) == TOKEN_RBRACE { break }
-        parser_expect(^state, TOKEN_COMMA, "`,` between the effect value's fields")
+        if parser_current_kind(^state) == TOKEN_RPAREN { break }
+        parser_expect(^state, TOKEN_COMMA, "`,` between effect arguments")
     }
-    close: parser_expect(^state, TOKEN_RBRACE, "`}}` to close the effect value")
+    close: parser_expect(^state, TOKEN_RPAREN, "`)` after the effect arguments")
     span: Span{start: start, end: close.span.end}
-    if fields.len() == 0 && !parser_aborting(^state) {
-        parser_add_fatal_code(^state, "E0119", Span{start: open.span.start, end: close.span.end}, "`{base}{{}}` gives no value", "an effect value gives each field of the effect type a value; the bare type names every value", "write `{base}` for every value, or give its fields (`{base}{{name: \"photos\"}}`)")
+    if args.len() == 0 && !parser_aborting(^state) {
+        parser_add_fatal_code(^state, "E0119", Span{start: open.span.start, end: close.span.end}, "`{base}()` gives no value", "an effect argument narrows the effect; the bare name names every value", "write `{base}` for every value, or pass arguments (`{base}(\"photos\")`)")
     }
-    NamedSpan{name: parser_intern(^state, "{base}{{{fields.join(", ")}}}"), span: span}
+    if single_string_scope == .Val(scope) && args.len() == 1 {
+        return NamedSpan{name: parser_intern(^state, effect_scope_name(base, scope)), span: span}
+    }
+    NamedSpan{name: parser_intern(^state, "{base}({args.join(", ")})"), span: span}
 }
 
-// One field's literal in an effect value, spelled back: a plain quoted text,
-// an integer, `true` or `false`. None after a fatal report.
+// One literal argument in a call-form effect (`"photos"`, `-2`, `true`,
+// `false`), spelled back. None after a fatal report.
 parser_effect_value_literal: fn(state: ^JetParserState, base: String, field: String) -> String? {
     token: parser_current(^state)
     if token.kind == TOKEN_STRING && parser_interpolations(state, token) == 0 {
         ^_: parser_take_text(^state, false)
         text: parser_value(state, token)
         if !effect_value_text_valid(text) {
-            parser_add_fatal_code(^state, "E0119", token.span, "the text of `{field}` in `{base}{{…}}` holds a quote, a backslash or a control character", "an effect value is spelled back into rows and reports as written, so its text is plain", "write `{field}` without quotes, backslashes or control characters")
+            subject: if field == "" { "an argument in `{base}(…)`" } else { "the text of `{field}` in `{base}(…)`" }
+            parser_add_fatal_code(^state, "E0119", token.span, "{subject} holds a quote, a backslash or a control character", "an effect argument is spelled back into rows and reports as written, so its text is plain", "write plain text without quotes, backslashes or control characters")
             return None
         }
         return Val("\"{text}\"")
@@ -1938,7 +1964,9 @@ parser_effect_value_literal: fn(state: ^JetParserState, base: String, field: Str
         amount: parser_integer(state, number) ?? 0
         return Val(if negative { "-{amount}" } else { "{amount}" })
     }
-    parser_add_fatal_code(^state, "E0119", token.span, "`{field}` in `{base}{{…}}` needs a literal value", "an effect value is fixed when the program is checked, so each field holds a plain text, an integer, `true` or `false`", "write a literal, such as `{field}: \"photos\"`")
+    subject: if field == "" { "argument in `{base}(…)`" } else { "`{field}` in `{base}(…)`" }
+    example: if field == "" { "`{base}(\"photos\")`" } else { "`{field}: \"photos\"`" }
+    parser_add_fatal_code(^state, "E0119", token.span, "{subject} needs a literal value", "an effect argument is fixed when the program is checked, so each argument holds a plain text, an integer, `true` or `false`", "write a literal, such as {example}")
     None
 }
 
@@ -2249,7 +2277,7 @@ parser_function_body_missing: fn(state: ^JetParserState) -> Bool {
     if kind == TOKEN_HASH {
         return !(parser_kind_at(^state, 1) == TOKEN_IDENT && parser_value_at(^state, 1) == "Todo")
     }
-    kind == TOKEN_KW_FN || kind == TOKEN_KW_PRIV || kind == TOKEN_KW_STRUCT || kind == TOKEN_KW_ENUM || kind == TOKEN_KW_MODULE || kind == TOKEN_KW_IMPL || kind == TOKEN_KW_TRAIT || kind == TOKEN_KW_USE || kind == TOKEN_KW_EXTERN || kind == TOKEN_EOF || kind == TOKEN_RBRACE || kind == TOKEN_SEMI
+    kind == TOKEN_KW_FN || kind == TOKEN_KW_PRIV || kind == TOKEN_KW_STRUCT || kind == TOKEN_KW_ENUM || kind == TOKEN_KW_MODULE || kind == TOKEN_KW_IMPL || kind == TOKEN_KW_TRAIT || kind == TOKEN_KW_USE || kind == TOKEN_EOF || kind == TOKEN_RBRACE || kind == TOKEN_SEMI
 }
 
 // A unit, unit-fallible (`E!`), or `Stream<T>` generator result carries no

@@ -41,9 +41,8 @@ graph gesture. The coverage labels mean:
 - [Item::Impl] status=readonly method and implementation facts, source edits.
 - [Item::Const] status=readonly symbol facts, source edits.
 - [Item::Test] status=readonly test scope, source edits.
-- [Item::ExternRust] status=unsupported expert FFI surface, source edits only.
 - [Item::Module] status=readonly Jetpack contribution facts, source edits.
-- [Item::CModule] status=unsupported expert FFI surface, source edits only.
+- [Item::CModule] status=unsupported expert FFI surface (`#Import <lang>.<lib>: module`), source edits only.
 - [Item::CodeModule] status=readonly module facts, source edits.
 - [Item::TemplateLoop] status=readonly item-template expansion facts, source
   edits.

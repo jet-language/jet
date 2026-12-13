@@ -560,11 +560,10 @@ iter_pull_nested: fn(node: I64, output: I64) -> Bool {
 }
 
 // `by_value` 1 hands the Iter the header at `source` (left zeroed): its
-// elements move into the Iter when the header owns its buffer alone. A buffer
-// another owner shares (copy-on-write: a List clone, or an element
-// List of one) or a frozen one (cap 0 over read-only data) keeps its elements
-// for those owners; the Iter pulls clones and the header gives up its
-// reference, as by_value 0 leaves the source untouched.
+// elements move into the Iter when the header owns a heap buffer (capacity != 0)
+// or holds nothing. A frozen header (cap 0 over read-only data) keeps its
+// elements for static readers; the Iter pulls clones and the header is zeroed,
+// as by_value 0 leaves the source untouched.
 #Export(c) jet_rt_native_iter_from_list: fn(source: I64, meta: I64, by_value: I64) -> I64 {
     node: iter_new(I64{0}, meta)
     header: coll_list_new()
@@ -588,21 +587,15 @@ iter_pull_nested: fn(node: I64, output: I64) -> Bool {
     node
 }
 
-// Whether the List header at `source` may give its elements away: its owned
-// buffer has no other owner, or it holds nothing (an empty frozen header).
+// Whether the List header at `source` may give its elements away: it owns a
+// heap buffer (capacity != 0) or holds nothing (an empty frozen header).
 iter_list_sole: fn(source: I64) -> Bool {
-    if (trap_word(wrapping(source + I64{8})) == I64{0}) { return trap_word(source) == I64{0} }
-    jet_rt_block_unique(trap_word(wrapping(source + I64{16})))
+    trap_word(wrapping(source + I64{8})) > I64{0} || trap_word(source) == I64{0}
 }
 
-// The header at `source` gives up its reference to the buffer it shares: the
-// last owner drops the elements and frees it; a frozen buffer is never released.
-iter_list_release: fn(source: I64, meta: I64) {
-    if (trap_word(wrapping(source + I64{8})) != I64{0} && jet_rt_block_release(trap_word(wrapping(source + I64{16})))) {
-        coll_list_drop(source, meta, I64{0})
-    }
-    coll_zero(source, I64{24})
-}
+// A non-empty frozen header (capacity 0) owns no heap buffer to release; zero
+// the moved source header.
+iter_list_release: fn(source: I64, _meta: I64) { coll_zero(source, I64{24}) }
 
 #Export(c) jet_rt_native_iter_drop: fn(node: I64) {
     if (node == I64{0}) {

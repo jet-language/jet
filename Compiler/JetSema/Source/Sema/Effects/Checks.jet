@@ -30,6 +30,7 @@ use jet_foundation.[
     authority_grantable_roots,
     authority_is_deny_only,
     authority_package_effect,
+    authority_package_ffi_as_root,
     AccessConvention,
     AuthorityVerdict,
     BodyCallArg,
@@ -1702,9 +1703,9 @@ sema_effect_set_add: fn(set: ^[String], value: String) -> Bool {
     loop index > 0 {
         left: sema_effect_rank(set[index - 1])
         if left < right || (left == right && set[index - 1] <= set[index]) { break }
-        swap: set[index - 1]
+        held: set[index - 1]
         set[index - 1] = set[index].copy()
-        set[index] = swap.copy()
+        set[index] = held.copy()
         index -= 1
     }
     true
@@ -1764,6 +1765,7 @@ sema_effect_parse_name: fn(name: String) -> String? {
     }
     // A stack denial is only ever bounded.
     if base == "Mem.Stack" && base == name { return None }
+    if authority_package_ffi_as_root(name) != None { return Val(name) }
     root: sema_effect_root(base)
     if !EFFECT_VOCABULARY_ROOTS.contains(root) { return None }
     loop segment in base.split(".") {
@@ -2602,7 +2604,9 @@ sema_effect_lambda_extent: fn(tree: BodyTree, lambda: BodyLambda) -> Span {
             loop stmt_id in body {
                 offset: stmt_id - tree.stmt_base
                 if offset < 0 || offset >= tree.stmts.len() { skip }
-                body_each_stmt_child(tree, tree.stmts[offset], fn(^extent, child: Int) { sema_effect_widen_extent(tree, child, ^extent) })
+                ^walk_children_2607: [Int]{}
+                body_each_stmt_child(tree, tree.stmts[offset], fn(^walk_children_2607, child: Int) { walk_children_2607.push(child) })
+                loop child in walk_children_2607 { sema_effect_widen_extent(tree, child, ^extent) }
             }
         }
     }
@@ -2616,7 +2620,9 @@ sema_effect_widen_extent: fn(tree: BodyTree, node_id: Int, extent: ^Span) {
         if empty || node.span.start < extent.start { extent.start = node.span.start }
         if empty || node.span.end > extent.end { extent.end = node.span.end }
     }
-    body_each_node_kind_child(tree, node.kind, fn(^extent, child: Int) { sema_effect_widen_extent(tree, child, ^extent) })
+    ^walk_children_2621: [Int]{}
+    body_each_node_kind_child(tree, node.kind, fn(^walk_children_2621, child: Int) { walk_children_2621.push(child) })
+    loop child in walk_children_2621 { sema_effect_widen_extent(tree, child, ^extent) }
 }
 
 // E1102, failing closed: a task started outside a lexical `#Task(.Group)`
@@ -2702,7 +2708,9 @@ sema_effect_collect_combinator_spawns: fn(tree: BodyTree, node_id: Int, out: ^[I
             return
         }
     }
-    body_each_node_kind_child(tree, node.kind, fn(^out, child: Int) { sema_effect_collect_combinator_spawns(tree, child, ^out) })
+    ^walk_children_2707: [Int]{}
+    body_each_node_kind_child(tree, node.kind, fn(^walk_children_2707, child: Int) { walk_children_2707.push(child) })
+    loop child in walk_children_2707 { sema_effect_collect_combinator_spawns(tree, child, ^out) }
 }
 
 // Returns the tracked module storage leaf name rooted at `node_id` (handling
@@ -2773,7 +2781,9 @@ sema_effect_collect_direct_storage_in_expr: fn(tree: BodyTree, node_id: Int, tra
         sema_effect_collect_direct_storage_in_lambda(tree, lambda, tracked, calls, ^reads, ^writes)
         return
     }
-    body_each_node_kind_child(tree, node.kind, fn(^reads, ^writes, child: Int) { sema_effect_collect_direct_storage_in_expr(tree, child, tracked, calls, ^reads, ^writes, skip_spawns) })
+    ^walk_children_2778: [Int]{}
+    body_each_node_kind_child(tree, node.kind, fn(^walk_children_2778, child: Int) { walk_children_2778.push(child) })
+    loop child in walk_children_2778 { sema_effect_collect_direct_storage_in_expr(tree, child, tracked, calls, ^reads, ^writes, skip_spawns) }
 }
 
 sema_effect_collect_direct_storage_in_lambda: fn(tree: BodyTree, lambda: BodyLambda, tracked: NameTable, calls: SemaEffectCallIndex, reads: ^[String], writes: ^[String]) {
@@ -2802,7 +2812,9 @@ sema_effect_collect_direct_storage_in_stmt: fn(tree: BodyTree, stmt_id: Int, tra
         sema_effect_collect_direct_storage_in_expr(tree, value, tracked, calls, ^reads, ^writes, false)
         return
     }
-    body_each_stmt_child(tree, statement, fn(^reads, ^writes, child: Int) { sema_effect_collect_direct_storage_in_expr(tree, child, tracked, calls, ^reads, ^writes, false) })
+    ^walk_children_2807: [Int]{}
+    body_each_stmt_child(tree, statement, fn(^walk_children_2807, child: Int) { walk_children_2807.push(child) })
+    loop child in walk_children_2807 { sema_effect_collect_direct_storage_in_expr(tree, child, tracked, calls, ^reads, ^writes, false) }
 }
 
 // Collects every callee/function-value node reachable from `lambda` (direct
@@ -2833,7 +2845,9 @@ sema_effect_collect_targets_in_expr: fn(tree: BodyTree, node_id: Int, calls: Sem
         sema_effect_collect_lambda_targets(tree, inner, calls, ^targets)
         return
     }
-    body_each_node_kind_child(tree, node.kind, fn(^targets, child: Int) { sema_effect_collect_targets_in_expr(tree, child, calls, ^targets) })
+    ^walk_children_2838: [Int]{}
+    body_each_node_kind_child(tree, node.kind, fn(^walk_children_2838, child: Int) { walk_children_2838.push(child) })
+    loop child in walk_children_2838 { sema_effect_collect_targets_in_expr(tree, child, calls, ^targets) }
 }
 
 sema_effect_collect_lambda_targets: fn(tree: BodyTree, lambda: BodyLambda, calls: SemaEffectCallIndex, targets: ^[Int]) {
@@ -2849,7 +2863,9 @@ sema_effect_collect_lambda_targets: fn(tree: BodyTree, lambda: BodyLambda, calls
             loop stmt_id in body {
                 offset: stmt_id - tree.stmt_base
                 if offset < 0 || offset >= tree.stmts.len() { skip }
-                body_each_stmt_child(tree, tree.stmts[offset], fn(^targets, child: Int) { sema_effect_collect_targets_in_expr(tree, child, calls, ^targets) })
+                ^walk_children_2854: [Int]{}
+                body_each_stmt_child(tree, tree.stmts[offset], fn(^walk_children_2854, child: Int) { walk_children_2854.push(child) })
+                loop child in walk_children_2854 { sema_effect_collect_targets_in_expr(tree, child, calls, ^targets) }
             }
         }
     }
@@ -3015,7 +3031,9 @@ sema_effect_group_check_opener_expr: fn(tree: BodyTree, group_name: String, node
             }
         }
     }
-    body_each_node_kind_child(tree, node.kind, fn(^seen, ^visited, ^children, ^out, child: Int) { sema_effect_group_check_opener_expr(tree, group_name, child, tracked, nodes, calls, raw_words, ^seen, ^visited, ^children, in_loop, None, ^out) })
+    ^walk_children_3020: [Int]{}
+    body_each_node_kind_child(tree, node.kind, fn(^walk_children_3020, child: Int) { walk_children_3020.push(child) })
+    loop child in walk_children_3020 { sema_effect_group_check_opener_expr(tree, group_name, child, tracked, nodes, calls, raw_words, ^seen, ^visited, ^children, in_loop, None, ^out) }
 }
 
 sema_effect_group_check_stmts: fn(tree: BodyTree, group_name: String, stmts: [Int], tracked: NameTable, nodes: [SemaEffectNode], calls: SemaEffectCallIndex, raw_words: NameTable, seen: ^[Bool], visited: ^[Int], children: ^[SemaEffectGroupChild], in_loop: Bool, out: ^[Diagnostic]) {
@@ -3042,7 +3060,11 @@ sema_effect_group_check_stmts: fn(tree: BodyTree, group_name: String, stmts: [In
                 sema_effect_group_check_opener_expr(tree, group_name, value, tracked, nodes, calls, raw_words, ^seen, ^visited, ^children, in_loop, None, ^out)
             }
             .If(condition, then_body, else_body, _, _) -> {
-                body_each_if_cond_child(tree, condition, fn(^seen, ^visited, ^children, ^out, child: Int) { sema_effect_group_check_opener_expr(tree, group_name, child, tracked, nodes, calls, raw_words, ^seen, ^visited, ^children, in_loop, None, ^out) })
+                ^cond_children: [Int]{}
+                body_each_if_cond_child(tree, condition, fn(^cond_children, child: Int) { cond_children.push(child) })
+                loop child in cond_children {
+                    sema_effect_group_check_opener_expr(tree, group_name, child, tracked, nodes, calls, raw_words, ^seen, ^visited, ^children, in_loop, None, ^out)
+                }
                 sema_effect_group_check_stmts(tree, group_name, then_body, tracked, nodes, calls, raw_words, ^seen, ^visited, ^children, in_loop, ^out)
                 if else_body == .Val(else_stmts) {
                     sema_effect_group_check_stmts(tree, group_name, else_stmts, tracked, nodes, calls, raw_words, ^seen, ^visited, ^children, in_loop, ^out)
@@ -3080,7 +3102,9 @@ sema_effect_group_check_stmts: fn(tree: BodyTree, group_name: String, stmts: [In
                 sema_effect_group_check_stmts(tree, group_name, body, tracked, nodes, calls, raw_words, ^seen, ^visited, ^children, in_loop, ^out)
             }
             .Contract(_) | .RefutableBind(_, _, _, _) | .TupleDestructure(_, _, _, _, _) | .StructDestructure(_, _, _, _, _) | .ListDestructure(_, _, _, _, _, _) | .Range(_, _, _, _, _, _, _, _, _, _) | .Return(_, _) | .DeferClose(_, _, _) | .Break(_, _) | .BreakValue(_, _, _) | .Continue(_, _) | .Match(_, _, _, _) | .EnumMatch(_, _, _, _, _) | .RangeSwitch(_, _, _, _) | .MixedSwitch(_, _, _, _, _) | .Reactive(_, _) -> {
-                body_each_stmt_child(tree, statement, fn(^seen, ^visited, ^children, ^out, child: Int) { sema_effect_group_check_opener_expr(tree, group_name, child, tracked, nodes, calls, raw_words, ^seen, ^visited, ^children, in_loop, None, ^out) })
+                ^walk_children_3085: [Int]{}
+                body_each_stmt_child(tree, statement, fn(^walk_children_3085, child: Int) { walk_children_3085.push(child) })
+                loop child in walk_children_3085 { sema_effect_group_check_opener_expr(tree, group_name, child, tracked, nodes, calls, raw_words, ^seen, ^visited, ^children, in_loop, None, ^out) }
             }
         }
     }
@@ -4023,7 +4047,7 @@ sema_effect_module_cap_names: fn(items: [Item], diagnostics: ^[Diagnostic]) {
             .Trait(definition) -> {
                 if definition.cap == .Val(cap) { sema_effect_cap_entry_names(cap, ^diagnostics) }
             }
-            .Func(_) | .Distinct(_) | .TypeAlias(_) | .UnitFamily(_) | .Tag(_) | .EffectDecl(_) | .Impl(_) | .Const(_) | .Test(_) | .ExternRust(_) | .TemplateLoop(_) | .MarkerDecl(_) | .FactDecl(_) -> {}
+            .Func(_) | .Distinct(_) | .TypeAlias(_) | .UnitFamily(_) | .Tag(_) | .EffectDecl(_) | .Impl(_) | .Const(_) | .Test(_) | .TemplateLoop(_) | .MarkerDecl(_) | .FactDecl(_) -> {}
         }
     }
 }
@@ -4171,7 +4195,7 @@ sema_effect_nominal_cap: fn(nominal: SemaRegistrationNominal) -> ModuleCap? {
         if item == {
             .Struct(definition) -> return definition.cap.copy()
             .Enum(definition) -> return definition.cap.copy()
-            .Func(_) | .Distinct(_) | .TypeAlias(_) | .UnitFamily(_) | .Trait(_) | .Tag(_) | .EffectDecl(_) | .Impl(_) | .Const(_) | .Test(_) | .ExternRust(_) | .Module(_) | .TemplateLoop(_) | .MarkerDecl(_) | .FactDecl(_) -> {}
+            .Func(_) | .Distinct(_) | .TypeAlias(_) | .UnitFamily(_) | .Trait(_) | .Tag(_) | .EffectDecl(_) | .Impl(_) | .Const(_) | .Test(_) | .Module(_) | .TemplateLoop(_) | .MarkerDecl(_) | .FactDecl(_) -> {}
         }
     }
     None
@@ -4371,7 +4395,7 @@ sema_effect_node_ffi_label: fn(node: SemaEffectNode) -> String {
         }
     }
     loop effect_name in node.direct {
-        if sema_effect_root(effect_name) == "FFI" { return "{effect_name}" }
+        if sema_effect_root(effect_name) == "FFI" || authority_package_ffi_as_root(effect_name) != None { return "{effect_name}" }
     }
     ""
 }
@@ -6882,7 +6906,7 @@ priv sema_effect_nominal_check_rule: fn(type_table: Interner, type_delta: ^[Inte
                     base_id: types_intern_syntax(type_table, ^type_delta, definition.base)
                     return sema_effect_type_check_rule(type_table, ^type_delta, modules, registration_modules, nom_ref.module_index, symbols, base_id, ^seen)
                 }
-                .Func(_) | .Struct(_) | .Enum(_) | .UnitFamily(_) | .Trait(_) | .Tag(_) | .EffectDecl(_) | .Impl(_) | .Const(_) | .Test(_) | .ExternRust(_) | .Module(_) | .TemplateLoop(_) | .MarkerDecl(_) | .FactDecl(_) -> {}
+                .Func(_) | .Struct(_) | .Enum(_) | .UnitFamily(_) | .Trait(_) | .Tag(_) | .EffectDecl(_) | .Impl(_) | .Const(_) | .Test(_) | .Module(_) | .TemplateLoop(_) | .MarkerDecl(_) | .FactDecl(_) -> {}
             }
         }
         return None
@@ -6964,7 +6988,7 @@ priv sema_effect_nominal_holds_view_in: fn(type_table: Interner, type_delta: ^[I
                     base_id: types_intern_syntax(type_table, ^type_delta, definition.base)
                     return sema_effect_type_holds_view_in(type_table, ^type_delta, modules, registration_modules, nom_ref.module_index, symbols, base_id, ^seen)
                 }
-                .Func(_) | .Struct(_) | .Enum(_) | .UnitFamily(_) | .Trait(_) | .Tag(_) | .EffectDecl(_) | .Impl(_) | .Const(_) | .Test(_) | .ExternRust(_) | .Module(_) | .TemplateLoop(_) | .MarkerDecl(_) | .FactDecl(_) -> {}
+                .Func(_) | .Struct(_) | .Enum(_) | .UnitFamily(_) | .Trait(_) | .Tag(_) | .EffectDecl(_) | .Impl(_) | .Const(_) | .Test(_) | .Module(_) | .TemplateLoop(_) | .MarkerDecl(_) | .FactDecl(_) -> {}
             }
         }
         return false
@@ -7096,7 +7120,40 @@ priv sema_effect_bind_param_from_arg: fn(type_table: Interner, type_delta: [Inte
             }
             return type_none()
         }
-        .Int | .Float | .Bool | .String | .Char | .Map(_, _, _) | .Fn(_, _, _, _, _, _) | .TraitObject(_) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) | .Never -> return type_none()
+        .Map(pk, _, pv) -> {
+            if types_view(type_table, type_delta, a) == .Map(ak, _, av) {
+                found: sema_effect_bind_param_from_arg(type_table, type_delta, pk, ak, target_param)
+                if !type_is_none(found) { return found }
+                return sema_effect_bind_param_from_arg(type_table, type_delta, pv, av, target_param)
+            }
+            return type_none()
+        }
+        .Union(p_members) -> {
+            if types_view(type_table, type_delta, a) == .Union(a_members) && p_members.len() == a_members.len() {
+                loop i in 0..<p_members.len() {
+                    found: sema_effect_bind_param_from_arg(type_table, type_delta, p_members[i], a_members[i], target_param)
+                    if !type_is_none(found) { return found }
+                }
+            }
+            return type_none()
+        }
+        .Case(p_name, p_payload) -> {
+            if types_view(type_table, type_delta, a) == .Case(a_name, a_payload) && p_name == a_name {
+                return sema_effect_bind_param_from_arg(type_table, type_delta, p_payload, a_payload, target_param)
+            }
+            return type_none()
+        }
+        .Fn(p_params, p_ret, _, _, _, _) -> {
+            if types_view(type_table, type_delta, a) == .Fn(a_params, a_ret, _, _, _, _) && p_params.len() == a_params.len() {
+                loop i in 0..<p_params.len() {
+                    found: sema_effect_bind_param_from_arg(type_table, type_delta, p_params[i], a_params[i], target_param)
+                    if !type_is_none(found) { return found }
+                }
+                return sema_effect_bind_param_from_arg(type_table, type_delta, p_ret, a_ret, target_param)
+            }
+            return type_none()
+        }
+        .Int | .Float | .Bool | .String | .Char | .TraitObject(_) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Quantity(_, _) | .Measure(_) | .Never -> return type_none()
     }
 }
 
@@ -7507,17 +7564,21 @@ sema_effect_check_key_path_writes_and_trait_boxes: fn(type_table: Interner, type
                         }
                         impl_key: resolved_impl ?? skip
                         impl_idx: sema_effect_node_index(calls.node_by_key, impl_key) ?? skip
-                        if nodes[impl_idx].type_params.len() > 0 && sub_targs.len() < nodes[impl_idx].type_params.len() && sub_args.len() > 0 && fn_param_types[impl_idx].len() > 0 {
+                        ^own_params: [String]{}
+                        loop tp_name in nodes[impl_idx].type_params {
+                            if !nodes[impl_idx].owner_params.contains(tp_name) { own_params.push(tp_name.copy()) }
+                        }
+                        if own_params.len() > 0 && sub_targs.len() < own_params.len() && sub_args.len() > 0 && fn_param_types[impl_idx].len() > 0 {
                             pair_count: if sub_args.len() < fn_param_types[impl_idx].len() { sub_args.len() } else { fn_param_types[impl_idx].len() }
                             ^inferred: [TypeID]{}
-                            loop tp_pos in 0..<nodes[impl_idx].type_params.len() {
+                            loop tp_pos in 0..<own_params.len() {
                                 if tp_pos < sub_targs.len() && !type_is_none(sub_targs[tp_pos]) {
                                     inferred.push(sub_targs[tp_pos])
                                     skip
                                 }
                                 ^found: type_none()
                                 loop ai in 0..<pair_count {
-                                    matched: sema_effect_bind_param_from_arg(type_table, type_delta, fn_param_types[impl_idx][ai], sub_args[ai], nodes[impl_idx].type_params[tp_pos])
+                                    matched: sema_effect_bind_param_from_arg(type_table, type_delta, fn_param_types[impl_idx][ai], sub_args[ai], own_params[tp_pos])
                                     if !type_is_none(matched) {
                                         found = matched
                                         break
@@ -8882,6 +8943,48 @@ sema_effect_call_callee_key: fn(facts: SemaEffectCallIndex, module_facts: [SemaC
 // false when its children aren't walked. Fused into one NodeKind dispatch so
 // non-call leaf/expression nodes skip comptime-input, context, value-read, and
 // stop switches completely.
+// A public byte-capacity heap allocator in `Core/Mem/Mem.jet` (one that
+// declares a static constructor taking `capacity: Int`) and that constructor's
+// name, read at compiler build time for arena-accounting memory events.
+SemaEffectByteAllocator: struct {
+    name: String,
+    constructor: String,
+}
+
+sema_effect_byte_allocator_rows: fn(source: String) -> [SemaEffectByteAllocator] {
+    ^rows: [SemaEffectByteAllocator]{}
+    ^current: ""
+    loop line in source.split("\n").to_list() {
+        if line == "" { skip }
+        if !line.starts_with(" ") && !line.starts_with("\t") {
+            if !line.starts_with("priv ") && line.ends_with(": struct {{") {
+                current = line.slice(0..<line.len() - ": struct {{".len())
+            } else {
+                current = ""
+            }
+            skip
+        }
+        if current != "" && line.starts_with("    ") && !line.starts_with("     ") {
+            if line.split_once(": fn(capacity: Int") == .Val(parts) {
+                ctor: parts.before.slice(4..<parts.before.len())
+                if !ctor.contains(" ") {
+                    rows.push(SemaEffectByteAllocator{name: current.copy(), constructor: ctor})
+                }
+            }
+        }
+    }
+    rows
+}
+
+SEMA_EFFECT_BYTE_ALLOCATORS: #run sema_effect_byte_allocator_rows(embed_file("toolchain:Core/Mem/Mem.jet"))
+
+sema_effect_byte_allocator_ctor: fn(allocator: String) -> String? {
+    loop row in SEMA_EFFECT_BYTE_ALLOCATORS {
+        if row.name == allocator { return Val(row.constructor.copy()) }
+    }
+    None
+}
+
 sema_effect_walk_expr_enter: fn(type_table: Interner, type_delta: ^[InternerDelta], nodes: ^[SemaEffectNode], node_index: Int, tree: BodyTree, expression: Int, node: BodyNode, facts: SemaEffectCallIndex, module_facts: [SemaCallSiteFact], diagnostics: ^[Diagnostic], caller: SemaEffectCaller) -> Bool {
     if node.kind == {
         .Call(callee, type_args, args) -> {
@@ -8900,17 +9003,17 @@ sema_effect_walk_expr_enter: fn(type_table: Interner, type_delta: ^[InternerDelt
             }
             result: body_type(type_table, tree, expression)
             allocator: sema_call_memory_allocator_name(type_table, type_delta, result) ?? ""
-            if allocator == "Arena" || allocator == "Bump" {
+            if sema_effect_byte_allocator_ctor(allocator) == .Val(ctor) {
                 if sema_effect_find_fact(facts, module_facts, caller, node.span) == .Val(position) {
                     if module_facts[position].callee == .Val(callee_sym) {
                         callee_key: symbol_key(facts.symbols, tree.symbols, callee_sym)
-                        if (callee_key.starts_with("function:<corelib>/core.mem.") || callee_key.starts_with("method:<corelib>/core.mem.")) && callee_key.ends_with(".new") {
+                        if (callee_key.starts_with("function:<corelib>/core.mem.") || callee_key.starts_with("method:<corelib>/core.mem.")) && callee_key.ends_with(".{ctor}") {
                             ^bound: Int?{None}
                             if args.len() > 0 && body_node(tree, args[0].value).kind == .IntLit(bytes, _) && bytes >= 0 {
                                 bound = Val(bytes)
                             }
-                            sema_effect_push_memory_event(^nodes, node_index, node.span, "`{allocator}.new` reserves bounded arena storage", "arena", bound)
-                            sema_effect_push_memory_event(^nodes, node_index, node.span, "`{allocator}.new` allocates from arena storage", "alloc", None)
+                            sema_effect_push_memory_event(^nodes, node_index, node.span, "`{allocator}.{ctor}` reserves bounded arena storage", "arena", bound)
+                            sema_effect_push_memory_event(^nodes, node_index, node.span, "`{allocator}.{ctor}` allocates from arena storage", "alloc", None)
                         }
                     }
                 }
@@ -9014,19 +9117,19 @@ sema_effect_walk_expr_enter: fn(type_table: Interner, type_delta: ^[InternerDelt
                 sema_effect_pass_record_forwards(^nodes, facts, node_index, tree, symbol_key(facts.symbols, tree.symbols, method.symbol), args, node.span)
             }
             // `Shared{x}`: new shared storage that every handle copy retains.
-            if owner == .Prelude(_, path, _) && path == "jet_std.JetShared" && method.name == "new" {
+            if owner == .Prelude(_, path, _) && path == "jet_std.JetShared" && sema_call_builtin_static_is_prelude_ctor("jet_std.JetShared", 1, method.name) {
                 sema_effect_push_memory_event(^nodes, node_index, node.span, "`Shared{{…}}` allocates shared storage", "alloc", None)
                 sema_effect_push_memory_event(^nodes, node_index, node.span, "`Shared{{…}}` introduces reference-counted ownership", "rc", None)
             }
-            // A static of an Arena or Bump that answers one (`mem.Arena.new`)
+            // A static of a byte-capacity core.mem allocator that answers one
             // reserves arena storage; a literal capacity is the proven bound.
-            // The owner is the nominal as declared (`Arena`) and the result
-            // as its Core identity resolves it, so they meet by family.
+            // The owner is the nominal as declared and the result as its Core
+            // identity resolves it, so they meet by family.
             raw_result: body_type(type_table, tree, expression)
             result: if types_view(type_table, type_delta, raw_result) == .Result(ok, _) { ok } else { raw_result }
             allocator: sema_call_memory_allocator_name(type_table, type_delta, result) ?? ""
             owner_matches: if {
-                (allocator != "Arena" && allocator != "Bump") || type_is_none(owner_type) -> false
+                sema_effect_byte_allocator_ctor(allocator) == None || type_is_none(owner_type) -> false
                 sema_call_memory_allocator_name(type_table, type_delta, owner_type) == .Val(owner_allocator) && owner_allocator == allocator -> true
                 types_view(type_table, type_delta, owner_type) == .Named(owner_name) && owner_name == allocator -> true
                 else -> false
@@ -10234,9 +10337,9 @@ sema_effect_memory_sorted_event_indices: fn(events: [SemaMemoryEvent]) -> [Int] 
         sorted.push(event_index)
         ^index: sorted.len() - 1
         loop index > 0 && sema_effect_span_before(events[sorted[index]].span, events[sorted[index - 1]].span) {
-            swap: sorted[index - 1]
+            held: sorted[index - 1]
             sorted[index - 1] = sorted[index]
-            sorted[index] = swap
+            sorted[index] = held
             index -= 1
         }
     }
@@ -10249,9 +10352,9 @@ sema_effect_memory_sorted_call_indices: fn(calls: [SemaMemoryCall]) -> [Int] {
         sorted.push(call_index)
         ^index: sorted.len() - 1
         loop index > 0 && sema_effect_span_before(calls[sorted[index]].span, calls[sorted[index - 1]].span) {
-            swap: sorted[index - 1]
+            held: sorted[index - 1]
             sorted[index - 1] = sorted[index]
-            sorted[index] = swap
+            sorted[index] = held
             index -= 1
         }
     }

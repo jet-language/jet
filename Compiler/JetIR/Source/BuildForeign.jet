@@ -1,7 +1,7 @@
 // Calls of checked foreign functions: a direct C function is called by its
 // checked symbol, which the program's C closure defines (an `#FFI(c)` body's
-// `jet_inline_jet_ffi_<name>` wrapper) or a C link unit provides; an
-// `extern rust` function through the slot descriptor its helper crate
+// `jet_inline_jet_ffi_<name>` wrapper) or a C link unit provides; a
+// `#Import rust` function through the slot descriptor its helper crate
 // exports (jet_ffi_<name>_cabi); an `#FFI(asm)` function is a leaf whose code
 // is its assembled template.
 use {
@@ -885,7 +885,7 @@ ir_foreign_list_result: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, row: Int, 
     storage
 }
 
-// A call of the `extern rust` function `foreign` through the slot descriptor
+// A call of the `#Import rust` function `foreign` through the slot descriptor
 // its helper crate exports (RustForeignSource.jet
 // jet_driver_rust_foreign_trampoline): `jet_ffi_<name>_cabi(args, argc, out)`
 // over 24-byte slots {value, ptr, len}. A read scalar crosses in `value` (an
@@ -905,7 +905,7 @@ ir_rust_foreign_call: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, foreign: Sem
         if !ir_unit_type(m, p, ty) {
             result_row = ir_value_type(^m, p, ty) ?? return ir_type_fail(m, p, ^b, span, ty)
             if !ir_rust_slot_crosses(m, p, result_row) {
-                return ir_fail_slot(^b, span, "extern rust result {ir_type_name(m, p, ty)} has no native slot descriptor")
+                return ir_fail_slot(^b, span, "Rust foreign result {ir_type_name(m, p, ty)} has no native slot descriptor")
             }
         }
     }
@@ -919,15 +919,15 @@ ir_rust_foreign_call: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, foreign: Sem
     loop (index, arg) in args {
         param: foreign.params[index]
         if param.convention != AccessConvention.Read || param.variadic || arg.mut_borrow || arg.spread {
-            return ir_fail_slot(^b, span, "extern rust parameter {param.name} has no native slot descriptor: only read Strings and scalars cross")
+            return ir_fail_slot(^b, span, "Rust foreign parameter {param.name} has no native slot descriptor: only read Strings and scalars cross")
         }
         row: ir_value_type(^m, p, param.ty) ?? return ir_type_fail(m, p, ^b, span, param.ty)
         if !ir_rust_slot_crosses(m, p, row) {
-            return ir_fail_slot(^b, span, "extern rust parameter {param.name} has no native slot descriptor: only read Strings and scalars cross")
+            return ir_fail_slot(^b, span, "Rust foreign parameter {param.name} has no native slot descriptor: only read Strings and scalars cross")
         }
         value: ir_value_as(^m, p, ^b, arg.value, row, span)
         if ir_failed(b) { return -1 }
-        if value < 0 { return ir_fail_slot(^b, span, "Unit extern rust argument") }
+        if value < 0 { return ir_fail_slot(^b, span, "Unit Rust foreign argument") }
         values.push(value)
         base: index * 24
         loop offset in ([Int]{0, 8, 16}) {
@@ -939,7 +939,7 @@ ir_rust_foreign_call: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, foreign: Sem
                 ir_emit(^b.f, IROp.Store, -1, slots, base, wide, b.line)
             }
             .Aggregate -> {
-                if !ir_text_row(m, row) { return ir_fail_slot(^b, span, "extern rust parameter {param.name} has no native slot descriptor: only read Strings and scalars cross") }
+                if !ir_text_row(m, row) { return ir_fail_slot(^b, span, "Rust foreign parameter {param.name} has no native slot descriptor: only read Strings and scalars cross") }
                 data: ir_runtime(^m, ^b, "jet_rt_string_data", [Int]{value}, pointer_row)
                 length: ir_runtime(^m, ^b, "jet_rt_string_byte_len", [Int]{value}, word_row)
                 ir_emit(^b.f, IROp.Store, -1, slots, base + 8, data, b.line)

@@ -6,7 +6,7 @@
 // conflict, while guards and fallback paths call jet_rt_native_cell_*
 // (JetRuntime Shared.jet). Element descriptors and helpers are
 // BuildRuntimeMeta.jet's.
-use jet_foundation.[AccessConvention, BodyLambda, BodyTree, Span, TFailureCarrier, TYPE_ID_BOOL, TYPE_ID_I64, TYPE_ID_INT, TypeID, TypeIDTupleField, TypeView, body_each_expr_child, body_each_stmt_child, body_node_index, body_type, symbol_none, type_is_none]
+use jet_foundation.[AccessConvention, BodyLambda, BodyTree, Span, SymbolID, TFailureCarrier, TYPE_ID_BOOL, TYPE_ID_I64, TYPE_ID_INT, TypeID, TypeIDTupleField, TypeView, body_each_expr_child, body_each_stmt_child, body_node_index, body_type, symbol_none, type_is_none]
 
 // `Shared.new(value)` (and a local `Cell.new(value)`, the same native cell,
 // which only the Cell entries reach): the cell
@@ -356,10 +356,17 @@ ir_cell_row_may_drop_cell: fn(m: ^IRModule, p: IRProgram, row: Int, depth: Int) 
     true
 }
 
+IRCellMovedCapture: struct {
+    name: String,
+    slot: Int,
+    symbol: SymbolID,
+}
+
 // Walks expressions inside a confined Cell callback to determine whether it
-// can be lowered inline without closure boxing or C-ABI `coll_call3`, and
-// whether it may execute calls that require an inline owner pin.
-ir_cell_inline_scan_exprs: fn(tree: BodyTree, work: ^[Int], may_call: ^Bool) -> Bool {
+// can be lowered inline without closure boxing or C-ABI `coll_call3`, whether
+// it may execute calls that require an inline owner pin, and whether it
+// contains explicit moves.
+priv ir_cell_inline_scan_exprs: fn(tree: BodyTree, work: ^[Int], may_call: ^Bool, has_move: ^Bool) -> Bool {
     loop work.len() > 0 {
         id: work.pop() ?? break
         if id == -1 || id <= IR_FIRST_NODE_ID { skip }
@@ -368,10 +375,13 @@ ir_cell_inline_scan_exprs: fn(tree: BodyTree, work: ^[Int], may_call: ^Bool) -> 
         node: tree.nodes[idx]
         if node.kind == {
             .Try(_, _, _) | .TryWithContext(_, _, _, _, _, _) | .Lambda(_) | .InlineBlock(_) | .Never(_, _) | .RequireStop(_, _, _) -> return false
-            .Call(_, _, _) | .IndirectCall(_, _, _, _) | .MethodCall(_, _, _, _) | .StaticCall(_, _, _, _, _) | .BuiltinMethod(_, _, _) | .HostCall(_) | .ClosureMethod(_, _, _) | .HandleMethod(_, _, _) | .CoreClosureCall(_) | .Drop(_) | .Close(_) | .TaskGroupAll(_) | .TaskGroupRace(_) | .TaskGroupAny(_) | .SelectStart | .SelectRecv(_, _) | .SelectAfter(_, _, _) | .SelectWait(_, _) | .DecodeUnder(_, _) | .Print(_) | .AllocNew(_, _) -> {
+            .Call(_, _, _) | .IndirectCall(_, _, _, _) | .MethodCall(_, _, _, _) | .OptMethodCall(_, _, _, _) | .StaticCall(_, _, _, _, _) | .BuiltinMethod(_, _, _) | .HostCall(_) | .ClosureMethod(_, _, _) | .HandleMethod(_, _, _) | .CoreClosureCall(_) | .Drop(_) | .Close(_) | .TaskGroupAll(_) | .TaskGroupRace(_) | .TaskGroupAny(_) | .SelectStart | .SelectRecv(_, _) | .SelectAfter(_, _, _) | .SelectWait(_, _) | .DecodeUnder(_, _) | .Print(_) | .AllocNew(_, _) -> {
                 may_call = true
             }
-            .IntLit(_, _) | .FloatLit(_) | .BoolLit(_) | .CharLit(_) | .StrLit(_) | .Local(_) | .Unit | .Uninit | .CtLit(_) | .ConstRef(_) | .TraitConst(_, _, _) | .NumberParam(_) | .CopyPhase(_, _, _, _) | .GlobalShared(_, _) | .DistinctCtor(_) | .DistinctConvert(_, _, _, _, _) | .TraitBox(_, _) | .UnitConvert(_, _, _, _, _, _, _, _) | .MathBuiltin(_, _, _) | .PreciseBuiltin(_, _, _) | .Move(_) | .Binary(_, _, _, _, _) | .CompareChain(_, _, _) | .Unary(_, _) | .StructLit(_) | .Field(_, _) | .Index(_, _, _, _, _, _) | .Slice(_, _, _, _, _) | .Range(_, _, _) | .Tuple(_) | .List(_, _) | .Map(_) | .EnumCtor(_, _, _) | .Borrow(_, _) | .RawAddressOf(_) | .Deref(_) | .PtrFromAddr(_, _) | .LayoutLiteral(_) | .LayoutCompare(_, _, _) | .SharedGuardValue(_) | .SharedGuardMap(_, _, _) | .SharedGuardSplit(_, _, _, _) | .SharedGuardWait(_, _, _) | .ConditionNotify(_, _) | .EnumLit(_, _, _) | .JSONLit(_, _, _) | .ListLit(_) | .ListSpread(_) | .MapLit(_) | .PoolSlot(_, _, _, _, _, _) | .Clone(_, _) | .ExplicitCopy(_) | .MaterializeView(_) | .IfExpr(_, _, _, _, _) | .RawOf(_) | .InvariantViolation(_, _) | .DistinctRaw(_) | .Present(_) | .Absent | .Ok(_) | .Err(_) | .OrFallback(_, _, _) | .OptField(_, _, _) | .OptMethodCall(_, _, _, _) | .PatternMatches(_, _) | .OptionLift2(_, _, _) | .NumericMethod(_, _) | .NumericBinaryMethod(_, _, _) | .OverflowOpt(_, _, _, _, _) | .FnValue(_) | .TypeTest(_, _) | .TypePath(_) -> {}
+            .Move(_) -> {
+                has_move = true
+            }
+            .IntLit(_, _) | .FloatLit(_) | .BoolLit(_) | .CharLit(_) | .StrLit(_) | .Local(_) | .Unit | .Uninit | .CtLit(_) | .ConstRef(_) | .TraitConst(_, _, _) | .NumberParam(_) | .CopyPhase(_, _, _, _) | .GlobalShared(_, _) | .DistinctCtor(_) | .DistinctConvert(_, _, _, _, _) | .TraitBox(_, _) | .UnitConvert(_, _, _, _, _, _, _, _) | .MathBuiltin(_, _, _) | .PreciseBuiltin(_, _, _) | .Binary(_, _, _, _, _) | .CompareChain(_, _, _) | .Unary(_, _) | .StructLit(_) | .Field(_, _) | .Index(_, _, _, _, _, _) | .Slice(_, _, _, _, _) | .Range(_, _, _) | .Tuple(_) | .List(_, _) | .Map(_) | .EnumCtor(_, _, _) | .Borrow(_, _) | .RawAddressOf(_) | .Deref(_) | .PtrFromAddr(_, _) | .LayoutLiteral(_) | .LayoutCompare(_, _, _) | .SharedGuardValue(_) | .SharedGuardMap(_, _, _) | .SharedGuardSplit(_, _, _, _) | .SharedGuardWait(_, _, _) | .ConditionNotify(_, _) | .EnumLit(_, _, _) | .JSONLit(_, _, _) | .ListLit(_) | .ListSpread(_) | .MapLit(_) | .PoolSlot(_, _, _, _, _, _) | .Clone(_, _) | .ExplicitCopy(_) | .MaterializeView(_) | .IfExpr(_, _, _, _, _) | .RawOf(_) | .InvariantViolation(_, _) | .DistinctRaw(_) | .Present(_) | .Absent | .Ok(_) | .Err(_) | .OrFallback(_, _, _) | .OptField(_, _, _) | .PatternMatches(_, _) | .OptionLift2(_, _, _) | .NumericMethod(_, _) | .NumericBinaryMethod(_, _, _) | .OverflowOpt(_, _, _, _, _) | .FnValue(_) | .TypeTest(_, _) | .TypePath(_) -> {}
         }
         body_each_expr_child(tree, node, fn(^work, child: Int) { work.push(child) })
     }
@@ -386,7 +396,7 @@ ir_cell_inline_check: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, executable: 
     if executable.failure_carrier != .Infallible || executable.uses_stack_sentry {
         return IRCellInlinePlan{eligible: false, may_call: false}
     }
-    if executable.materialized_captures.len() > 0 || executable.frozen_captures.len() > 0 {
+    if executable.capture_facts.escapes || executable.materialized_captures.len() > 0 {
         return IRCellInlinePlan{eligible: false, may_call: false}
     }
     if m.types[inner_row].kind == .Unit {
@@ -394,6 +404,7 @@ ir_cell_inline_check: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, executable: 
     }
     ^work: [Int]{}
     ^may_call: false
+    ^has_move: false
     if executable.executable == {
         .Expr(expr_id) -> { work.push(expr_id) }
         .Block(stmts) -> {
@@ -408,8 +419,63 @@ ir_cell_inline_check: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, executable: 
             }
         }
     }
-    if !ir_cell_inline_scan_exprs(ir_builder_body(p, b.row)[0].tree, ^work, ^may_call) {
+    if !ir_cell_inline_scan_exprs(ir_builder_body(p, b.row)[0].tree, ^work, ^may_call, ^has_move) {
         return IRCellInlinePlan{eligible: false, may_call: false}
+    }
+    param_name: executable.source_params[0]
+    loop capture in executable.captures {
+        if capture.source != capture.local.name || capture.source == param_name {
+            return IRCellInlinePlan{eligible: false, may_call: false}
+        }
+        binding: ir_lookup_local(b, capture.local) ?? {
+            cap_ty: ir_fact(^m, p, ^b, capture.ty, span)
+            if ir_failed(b) || !ir_unit_type(m, p, cap_ty) {
+                return IRCellInlinePlan{eligible: false, may_call: false}
+            }
+            skip
+        }
+        moved: executable.capture_facts.moved.contains(capture.source) || executable.capture_facts.moved.contains(capture.local.name)
+        is_mut: executable.capture_facts.mutable.contains(capture.source) || executable.capture_facts.mutable.contains(capture.local.name)
+        if moved {
+            if is_mut || binding.write || binding.live >= 0 || binding.carrier >= 0 {
+                return IRCellInlinePlan{eligible: false, may_call: false}
+            }
+            if binding.indirect >= 0 && binding.owned {
+                return IRCellInlinePlan{eligible: false, may_call: false}
+            }
+            closes: binding.indirect < 0 && ir_closes(b, binding.slot)
+            if closes && !binding.owned && ir_has_drop(m, b, binding.slot) {
+                return IRCellInlinePlan{eligible: false, may_call: false}
+            }
+            if (binding.owned || closes) && !may_call {
+                cap_row: b.f.slot_type[binding.slot]
+                if {
+                    ir_close_glue(^m, p, ^b, cap_row, false, span) >= 0 -> may_call = true
+                    !ir_failed(b) && ir_cell_row_may_drop_cell(^m, p, cap_row, 0) -> may_call = true
+                    else -> {}
+                }
+            }
+            skip
+        }
+        if has_move && (binding.write || binding.carrier >= 0 || (binding.indirect >= 0 && binding.owned)) {
+            return IRCellInlinePlan{eligible: false, may_call: false}
+        }
+        if is_mut {
+            if binding.live >= 0 {
+                return IRCellInlinePlan{eligible: false, may_call: false}
+            }
+            if !binding.owned && binding.indirect < 0 && !binding.write && ir_has_drop(m, b, binding.slot) {
+                return IRCellInlinePlan{eligible: false, may_call: false}
+            }
+            if !may_call {
+                cap_row: if binding.indirect >= 0 { binding.indirect } else { b.f.slot_type[binding.slot] }
+                if {
+                    ir_close_glue(^m, p, ^b, cap_row, false, span) >= 0 -> may_call = true
+                    !ir_failed(b) && ir_cell_row_may_drop_cell(^m, p, cap_row, 0) -> may_call = true
+                    else -> {}
+                }
+            }
+        }
     }
     if edit && !may_call {
         if ir_close_glue(^m, p, ^b, inner_row, false, span) >= 0 {
@@ -569,6 +635,25 @@ ir_cell_access_inline: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, result_ty: 
         }
     }
 
+    ^moved_captures: [IRCellMovedCapture]{}
+    loop capture in executable.captures {
+        if !executable.capture_facts.moved.contains(capture.source) && !executable.capture_facts.moved.contains(capture.local.name) {
+            skip
+        }
+        binding: ir_lookup_local(b, capture.local) ?? skip
+        if binding.indirect >= 0 { skip }
+        if !binding.owned && !ir_closes(b, binding.slot) { skip }
+        captured: ir_read_binding(m, ^b, binding)
+        if captured < 0 || ir_kind_of(m, b, captured) == .Unit { skip }
+        held: ir_new_slot(^b, b.f.slot_type[captured], IRSlotKind.Local, ir_intern_name(^m, capture.local.name))
+        moving: b.moving
+        b.moving = captured
+        ir_store(^m, p, ^b, held, captured)
+        b.moving = moving
+        cap_symbol: if capture.local.symbol_id == .Val(sym) { sym } else { symbol_none() }
+        moved_captures.push(IRCellMovedCapture{name: capture.local.name.copy(), slot: held, symbol: cap_symbol})
+    }
+
     stop_wrap: m.stop_points && !b.stopping
     ^done: -1
     ^did_stop: -1
@@ -583,6 +668,10 @@ ir_cell_access_inline: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, result_ty: 
 
     guards_mark: b.statement_guards.len()
     ir_scope_open(^b)
+    loop moved_cap in moved_captures {
+        b.bindings.push(IRBinding{name: moved_cap.name.copy(), slot: moved_cap.slot, owned: ir_has_drop(m, b, moved_cap.slot), symbol: moved_cap.symbol})
+        ir_close_arm(^m, p, ^b, moved_cap.slot, false, span)
+    }
     param_name: executable.source_params[0].copy()
     param_symbol: if executable.source_param_symbols.len() > 0 { executable.source_param_symbols[0] } else { symbol_none() }
     param_write: if executable.host_param_conventions == .Val(convs) { convs.len() > 0 && convs[0] == .Write } else { false }

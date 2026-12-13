@@ -79,7 +79,6 @@ use {
         dwarf_cfa_same_value,
         dwarf_cfa_remember_state,
         dwarf_cfa_restore_state,
-        x64_alu_mi,
         x64_alu_ri,
         x64_alu_rr,
         x64_assemble_template,
@@ -1742,36 +1741,26 @@ ir_x64_block_unique: fn(e: ^IRX64Emitter, m: IRModule, f: IRFunction, al: IRX64A
 }
 
 // A Call of a `#unique<T>` helper (BuildOwn.jet ir_unique_helper) with the
-// helper's own tests inline: a counted buffer whose count word is exactly 1
-// (one owner, not immortal, no zero-at-free mark) is written in place on the
-// hot path after one compare; a header with no positive capacity takes a
-// slow path that writes in place too for a write window (capacity below 0)
-// or an empty frozen header (capacity and length 0); every other header,
-// a marked sole owner among them, calls the helper there. The helper is a
-// selected body, so a stop point right after the Call reads edx as its stop
-// (ir_x64_stop_point): each path that writes in place without the call
-// leaves edx 0. False when the call is not of that shape.
+// helper's own tests inline: any heap-owned buffer (capacity > 0) is uniquely
+// owned (no COW sharing) and is written in place on the hot path after one
+// capacity test; a header with non-positive capacity takes a slow path that
+// writes in place too for a write window (capacity < 0) or an empty frozen
+// header (capacity and length 0), and only calls the helper to materialize a
+// non-empty frozen header. The helper is a selected body, so a stop point
+// right after the Call reads edx as its stop (ir_x64_stop_point): each path
+// that writes in place without the call leaves edx 0. False when the call is
+// not of that shape.
 ir_x64_unique_call: fn(e: ^IRX64Emitter, m: IRModule, f: IRFunction, al: IRX64Allocation, at: Int) -> Bool {
     if f.c[at] != 1 || f.dst[at] >= 0 || !m.names.texts[Int{m.functions[f.a[at]].key.id}].starts_with("#unique<") {
         return false
     }
     header: f.args[f.b[at]]
     if header < 0 || ir_x64_slot_class(m, f, header) != .General { return false }
-    ^sites: [Int]{}
     reg: ir_x64_use(^e, m, f, al, header, X64_RAX)
     x64_load(^e.code, X64_RCX, reg, 8)
     x64_test_rr(^e.code, X64_RCX, X64_RCX)
     unbuffered: x64_jcc_rel32(^e.code, X64Cond.LE)
-    x64_load(^e.code, X64_RCX, reg, 16)
-    // A count word of exactly 1 is one owner, not immortal and unmarked; a
-    // marked one (bit 62) takes the helper, whose own test passes it.
-    x64_alu_mi(^e.code, X64Alu.Cmp, X64_RCX, -24, 1)
-    sites.push(x64_jcc_rel32(^e.code, X64Cond.NE))
     ir_x64_no_stop(^e)
-    ^shared: ir_x64_cold(IRX64ColdKind.Unique, sites)
-    shared.resume = e.code.bytes.len()
-    shared.left = at
-    e.colds.push(shared)
     ^rare: ir_x64_cold(IRX64ColdKind.Unique, [Int]{unbuffered})
     rare.resume = e.code.bytes.len()
     rare.left = at
@@ -4790,12 +4779,19 @@ ir_x64_pads: fn(e: ^IRX64Emitter, m: IRModule, f: IRFunction, al: IRX64Allocatio
         e.pad_label.try_reserve(f.op.len()) !! ()
         loop _ in 0..<f.op.len() { e.pad_label.push(-1) }
     }
-    // Keys by hash (ir_x64_key_hash) -> head row in `entries`, chained via `next`.
+    // Keys by hash (ir_x64_key_hash) -> head row in `entry_*`, chained via `next`.
     ^seen: [Int:Int]{}
-    ^entries: Rows<IRX64PadEntry>{}
-    // The laid-out tails of cleanup edges, stored columnarly and chained via `next`.
+    ^entry_keys: [[Int]]{}
+    ^entry_labels: [Int]{}
+    ^entry_nexts: [Int]{}
+    // The laid-out tails of cleanup edges, stored as parallel columns and chained via `next`.
     ^tail_seen: [Int:Int]{}
-    ^pad_tails: Rows<IRX64PadTail>{}
+    ^tail_keys: [[Int]]{}
+    ^tail_labels: [Int]{}
+    ^tail_tokens: [Int]{}
+    ^tail_pads: [Int]{}
+    ^tail_froms: [Int]{}
+    ^tail_nexts: [Int]{}
     loop (nth, pad) in e.pads {
         ^label: exit
         bare: pad.end == pad.at + 2 && f.op[pad.at + 1] == .Return && f.a[pad.at + 1] < 0
@@ -4804,9 +4800,6 @@ ir_x64_pads: fn(e: ^IRX64Emitter, m: IRModule, f: IRFunction, al: IRX64Allocatio
             hash: ir_x64_key_hash(key)
             head: seen.get(hash) ?? -1
             label = -1
-            entry_keys: entries.key
-            entry_labels: entries.label
-            entry_nexts: entries.next
             ^probe: head
             loop probe >= 0 {
                 if ir_x64_same_key(entry_keys[probe], key) {
@@ -4824,12 +4817,6 @@ ir_x64_pads: fn(e: ^IRX64Emitter, m: IRModule, f: IRFunction, al: IRX64Allocatio
                 ^share_label: -1
                 ^share_token: -1
                 if token >= 0 {
-                    tail_keys: pad_tails.key
-                    tail_labels: pad_tails.label
-                    tail_tokens: pad_tails.token
-                    tail_pads: pad_tails.pad
-                    tail_froms: pad_tails.from
-                    tail_nexts: pad_tails.next
                     loop from in first..<(pad.end - 1) {
                         if share < 0 && ir_x64_tail_entry(e, f, al, pad, from, first, token) {
                             tail: ir_x64_pad_key(f, al, pad, from, token)
@@ -4848,8 +4835,11 @@ ir_x64_pads: fn(e: ^IRX64Emitter, m: IRModule, f: IRFunction, al: IRX64Allocatio
                 }
                 if share == first { label = share_label } else {
                     label = e.code.bytes.len()
-                    added: entries.add(IRX64PadEntry{key: key.move(), label: label, next: head})
-                    seen[hash] = added.index()
+                    added_idx: entry_keys.len()
+                    entry_keys.push(^^key)
+                    entry_labels.push(label)
+                    entry_nexts.push(head)
+                    seen[hash] = added_idx
                     e.open = pad.open.copy()
                     e.heads = pad.heads.copy()
                     e.open.push(pad.at)
@@ -4891,8 +4881,14 @@ ir_x64_pads: fn(e: ^IRX64Emitter, m: IRModule, f: IRFunction, al: IRX64Allocatio
                                 tail: ir_x64_pad_key(f, al, pad, from, token)
                                 tail_hash: ir_x64_key_hash(tail)
                                 prev: tail_seen.get(tail_hash) ?? -1
-                                row: pad_tails.add(IRX64PadTail{key: tail.move(), label: offsets[from - pad.at - 1], token: token, pad: nth, from: from, next: prev})
-                                tail_seen[tail_hash] = row.index()
+                                row_idx: tail_keys.len()
+                                tail_keys.push(^^tail)
+                                tail_labels.push(offsets[from - pad.at - 1])
+                                tail_tokens.push(token)
+                                tail_pads.push(nth)
+                                tail_froms.push(from)
+                                tail_nexts.push(prev)
+                                tail_seen[tail_hash] = row_idx
                             }
                         }
                     }

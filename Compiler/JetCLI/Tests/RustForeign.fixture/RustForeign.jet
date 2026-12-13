@@ -9,13 +9,13 @@ use {
 }
 
 cli_rust_foreign_test_plan: fn(name: String) -> JetDriverRustForeignPlan {
-    parsed: parse_source("extern rust \"base64@0.22\" {{\n    {name}: fn(s: String) -> String = \"base64::encode\"\n}}\n".bytes())
-    assert(parsed.diagnostics.len() == 0, "the extern rust block parses: {parsed.diagnostics:Debug}")
+    parsed: parse_source("#Import rust.base64: module {{\n    {name}: fn(s: String) -> String = \"base64::encode\"\n}}\n".bytes())
+    assert(parsed.diagnostics.len() == 0, "the #Import rust module parses: {parsed.diagnostics:Debug}")
     ^entries: [JetDriverRustForeignEntry]{}
     loop item in parsed.program.items {
-        if item == .ExternRust(block) {
-            loop declaration in block.functions {
-                entries.push(JetDriverRustForeignEntry{module_identity: module_none(), crate_spec: ast_name_text(parsed.names, block.crate_spec), declaration: jet_driver_rust_foreign_function(parsed.names, declaration)})
+        if item == .Module(block) && block.foreign == .Val(foreign) {
+            loop declaration in foreign.functions {
+                entries.push(JetDriverRustForeignEntry{module_identity: module_none(), crate_spec: "base64@0.22", declaration: jet_driver_rust_foreign_function(parsed.names, declaration)})
             }
         }
     }
@@ -39,12 +39,12 @@ cli_rust_foreign_test_detail: fn(plan: JetDriverRustForeignPlan) {
     assert(!detail.contains("Updating crates.io") && !detail.contains("Compiling base64"))
     signature: jet_cli_rust_foreign_cargo_error(plan, stderr, cache, true)
     assert_eq(signature.code, "E0705")
-    assert_eq(signature.what, "the Rust item doesn't match the Jet signature at `encode` in `extern rust \"base64@0.22\"`")
+    assert_eq(signature.what, "the Rust item doesn't match the Jet signature at `encode` in `#Import rust` (`base64@0.22`)")
     assert(signature.why.contains("must name a safe Rust function"))
-    assert_eq(signature.why, "the `= \"rust::path\"` on an `extern rust` line must name a safe Rust function whose parameters and return type match what you wrote")
+    assert_eq(signature.why, "the `= \"rust::path\"` on a `#Import rust` line must name a safe Rust function whose parameters and return type match what you wrote")
     signature_detail: signature.detail ?? panic("Cargo signature detail must be retained")
     assert_eq(signature_detail, "  Cargo said:\n{expected}")
-    assert_eq(signature.fix, "check the path and types on `encode` in `extern rust \"base64@0.22\"`, or pick a different Rust function")
+    assert_eq(signature.fix, "check the path and types on `encode` in `#Import rust` (`base64@0.22`), or pick a different Rust function")
     // Metadata errors cannot be relabeled as a checked-signature mismatch.
     metadata: jet_cli_rust_foreign_cargo_error(plan, stderr, cache, false)
     assert_eq(metadata.code, "E0704")

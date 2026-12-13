@@ -1,11 +1,11 @@
-// This rule stage S5 string views. `x: s.trim()`,
-// `x: s.after(sep)` and `x: s.before(sep)` on a local or parameter
-// `String` bind a zero-copy window into `s`. `String` stays one type,
-// so the view-ness lives on the binding (SemaScopeBinding.string_view) and on
-// its read view fact over `s`; the let lowers through TLetTy.StrView and the
-// borrowed TrimView/AfterView/BeforeView operations. A bare read of the view
-// at an owning destination is a copy site, refused with E0120 like any other:
-// its copy is written `.copy()`.
+// Zero-copy string views: `x: s.trim()`, `x: s.trim_start()`, `x: s.trim_end()`,
+// `x: s.after(sep)`, `x: s.before(sep)` and `x: s.byte_slice(range)` on a local
+// or parameter `String` bind a zero-copy window into `s`. `String` stays one
+// type, so the view-ness lives on the binding (SemaScopeBinding.string_view)
+// and on its read view fact over `s`; the let lowers through TLetTy.StrView
+// and the borrowed frame-view operations. A bare read of the view at an owning
+// destination is a copy site, refused with E0120 like any other (or E2305 when
+// it would outlive a local owner): its copy is written `.copy()`.
 use jet_foundation.[
     ast_over_name_is,
     ast_over_name_text,
@@ -38,8 +38,8 @@ use jet_foundation.[
     ast_view_owned,
 ]
 
-// The owner places of a `trim`/`after`/`before`/`slice` call on a plain local
-// or parameter `String` name; empty for any other initializer.
+// The owner places of a `trim`/`after`/`before`/`byte_slice`/`slice` call on a
+// plain local or parameter `String` name; empty for any other initializer.
 sema_string_view_call_sources: fn(type_table: Interner, type_delta: [InternerDelta], ast_names: NameTable, tables: ASTTables, own: ASTTables, init: ExprNode, scopes: SemaScopeTable, state: SemaOwnershipState) -> [SemaOwnershipPlace] {
     none: [SemaOwnershipPlace]{}
     if ast_over_expr_kind(tables, own, init) == {
@@ -48,7 +48,7 @@ sema_string_view_call_sources: fn(type_table: Interner, type_delta: [InternerDel
             receiver: method_call_view.receiver
             method: method_call_view.method
             args: method_call_view.args
-            arity_ok: ((ast_over_name_is(ast_names, own, method, "trim") || ast_over_name_is(ast_names, own, method, "trim_start") || ast_over_name_text(ast_names, own, method) == "trim_end") && args.len() == 0) || ((method == Name{id: U32{229}} || ast_over_name_text(ast_names, own, method) == "before") && args.len() == 1) || (ast_over_name_text(ast_names, own, method) == "slice" && (args.len() == 1 || args.len() == 2))
+            arity_ok: ((ast_over_name_is(ast_names, own, method, "trim") || ast_over_name_is(ast_names, own, method, "trim_start") || ast_over_name_text(ast_names, own, method) == "trim_end") && args.len() == 0) || ((method == Name{id: U32{229}} || ast_over_name_text(ast_names, own, method) == "before" || ast_over_name_text(ast_names, own, method) == "byte_slice") && args.len() == 1) || (ast_over_name_text(ast_names, own, method) == "slice" && (args.len() == 1 || args.len() == 2))
             if !arity_ok { return none }
             if ast_over_expr_kind(tables, own, receiver) == {
                 .Ident -> {
@@ -75,8 +75,8 @@ sema_string_view_is_slice_call: fn(ast_names: NameTable, tables: ASTTables, own:
 
 // The borrowed sibling of the owned String operation, typed with the internal
 // string-view type (type_string_view, which no source spells) so the place
-// keeps its borrowed text shape. A `slice` keeps its operation: only its type
-// becomes the view.
+// keeps its borrowed text shape. `trim_start`, `trim_end`, `byte_slice` and
+// `slice` keep their operation: only their type becomes the view.
 sema_string_view_lower_init: fn(type_table: Interner, type_delta: ^[InternerDelta], init: TExpr) -> TExpr? {
     view_type: type_string_view()
     if init.kind == {
@@ -87,7 +87,11 @@ sema_string_view_lower_init: fn(type_table: Interner, type_delta: ^[InternerDelt
                 .TrimEnd -> TBuiltinOp.TrimEnd
                 .After -> TBuiltinOp.AfterView
                 .Before -> TBuiltinOp.BeforeView
-                .AtomicMethod(_) | .LenString | .LenList | .IsEmpty | .Push | .ListTryNew | .ListTryWithCapacity | .TryPush | .TryReserve | .TryInsertMap | .TryStringPush | .StringEdit(_) | .Pop | .PriorityQueuePop | .InsertMap | .AddNewMap | .MapUpdate | .MapMerge | .MapMergeWith | .InsertList | .RemoveMap | .RemoveList(_, _) | .CountList | .Counts | .ExtendList | .ConcatList | .GetMap | .GetList | .First | .Last | .Contains | .IndexOf | .Reverse | .SwapList | .SwapMap | .ListFill | .Sort | .SortDesc | .OrderingThen | .OrderingReverse | .JoinSep | .Sum(_, _) | .Product(_) | .Min(_) | .Max(_) | .Flatten | .Intersperse | .Unzip | .Clear | .Chars | .Bytes(_) | .StringFromBytes | .StringFromBytesLossy | .StringWithCapacity | .PadStart | .PadEnd | .StringIndexOf | .StringCount | .StringIsAlphabetic | .StringIsNumeric | .StringIsWhitespace | .StringIsASCII | .StringToTitle | .StringMethod(_) | .StringSplitOnce | .StringCutLast | .Split | .Lines | .ParseInt | .ParseFloat | .IntToRadix | .IntFromRadix | .StartsWith | .EndsWith | .Replace | .ToUpper | .ToLower | .ToASCIILower | .ToASCIIUpper | .Repeat | .TrimView | .AfterView | .BeforeView | .Keys | .Values | .ContainsKey | .ToString | .Take | .Skip | .IterToList | .IterCollect | .ListLazy | .StepBy | .Dedup | .Chunks | .Windows | .IterRepeat | .IterCycle | .IterDropLast | .IterNext | .IterIsSorted | .IterLastIndexOf | .IterAverage(_) | .IterCompare | .IterSplit | .ListSlice | .ListEqual | .ListBinarySearch | .ListUnion | .ListIntersection | .ListDifference | .ListRandom | .ListMinMax | .MapEqual | .MapFirst | .MapToList | .MapTopN | .MapMin | .MapMax | .MapIntersection | .MapSliceKeys | .MapFromKeys | .MapContainsValue | .MapPopFirst | .ListReplace | .Indexed | .Indexes | .Zip(_, _, _, _, _, _) | .OptionZip(_) | .SetFrom | .SetInsert | .SetUpdate | .SetDifferenceUpdate | .SetIntersectionUpdate | .SetSymmetricDifferenceUpdate | .SetRemove | .SetToList | .SetUnion | .SetIntersection | .SetDifference | .SetSymmetricDifference | .SetIsSubset | .SetIsSuperset | .SetIsDisjoint | .SetEqual | .SetCapacity | .SetFirst | .SetValues | .SetPop | .SetReplace | .SetSort | .SortedSetFrom | .SortedSetInsert | .SortedSetRemove | .SortedSetToList | .SortedSetUnion | .SortedSetIntersection | .SortedSetDifference | .SortedSetSymmetricDifference | .SortedSetIsSubset | .SortedSetIsSuperset | .SortedSetIsDisjoint | .PriorityQueueFrom | .PriorityQueuePeek | .PriorityQueueToSortedList | .PriorityQueueRemove(_, _) | .KeyOrdered(_, _) | .LRUPut | .LRUAddNew | .LRUGet | .LRURemove | .LRUCapacity | .LRUKeys | .BitSetAdd | .BitSetRemove | .BitSetCount | .BitSetToList | .ByteBufferFrom | .ByteBufferWrite(_) | .ByteBufferToBytes | .ByteBufferMethod(_) | .ByteBufferWithCapacity | .BagAdd | .BagRemove | .BagHas | .BagCount | .DequePushFront | .DequePushBack | .DequePopFront | .DequePopBack | .DequePeekFront | .DequePeekBack | .DequeCapacity | .DequeContains | .DequeGet | .DequeDelete | .DequeToList | .DequeJoin | .DequeReverse | .DequeSplit | .DequeFrom | .TryCollect | .ViewNew(_) | .SplitWrite | .GetDisjointWrite | .ListFillRepeat | .RangeRev | .FixedFilled -> {
+                .StringMethod(symbol) -> {
+                    if symbol != "jet_string_byte_slice_into" { return None }
+                    TBuiltinOp.StringMethod{symbol: symbol.copy()}
+                }
+                .AtomicMethod(_) | .LenString | .LenList | .IsEmpty | .Push | .ListTryNew | .ListTryWithCapacity | .TryPush | .TryReserve | .TryInsertMap | .TryStringPush | .StringEdit(_) | .Pop | .PriorityQueuePop | .InsertMap | .AddNewMap | .MapUpdate | .MapMerge | .MapMergeWith | .InsertList | .RemoveMap | .RemoveList(_, _) | .CountList | .Counts | .ExtendList | .ConcatList | .GetMap | .GetList | .First | .Last | .Contains | .IndexOf | .Reverse | .SwapList | .SwapMap | .ListFill | .Sort | .SortDesc | .OrderingThen | .OrderingReverse | .JoinSep | .Sum(_, _) | .Product(_) | .Min(_) | .Max(_) | .Flatten | .Intersperse | .Unzip | .Clear | .Chars | .Bytes(_) | .StringFromBytes | .StringFromBytesLossy | .StringWithCapacity | .PadStart | .PadEnd | .StringIndexOf | .StringCount | .StringIsAlphabetic | .StringIsNumeric | .StringIsWhitespace | .StringIsASCII | .StringToTitle | .StringSplitOnce | .StringCutLast | .Split | .Lines | .ParseInt | .ParseFloat | .IntToRadix | .IntFromRadix | .StartsWith | .EndsWith | .Replace | .ToUpper | .ToLower | .ToASCIILower | .ToASCIIUpper | .Repeat | .TrimView | .AfterView | .BeforeView | .Keys | .Values | .ContainsKey | .ToString | .Take | .Skip | .IterToList | .IterCollect | .ListLazy | .StepBy | .Dedup | .Chunks | .Windows | .IterRepeat | .IterCycle | .IterDropLast | .IterNext | .IterIsSorted | .IterLastIndexOf | .IterAverage(_) | .IterCompare | .IterSplit | .ListSlice | .ListEqual | .ListBinarySearch | .ListUnion | .ListIntersection | .ListDifference | .ListRandom | .ListMinMax | .MapEqual | .MapFirst | .MapToList | .MapTopN | .MapMin | .MapMax | .MapIntersection | .MapSliceKeys | .MapFromKeys | .MapContainsValue | .MapPopFirst | .ListReplace | .Indexed | .Indexes | .Zip(_, _, _, _, _, _) | .OptionZip(_) | .SetFrom | .SetInsert | .SetUpdate | .SetDifferenceUpdate | .SetIntersectionUpdate | .SetSymmetricDifferenceUpdate | .SetRemove | .SetToList | .SetUnion | .SetIntersection | .SetDifference | .SetSymmetricDifference | .SetIsSubset | .SetIsSuperset | .SetIsDisjoint | .SetEqual | .SetCapacity | .SetFirst | .SetValues | .SetPop | .SetReplace | .SetSort | .SortedSetFrom | .SortedSetInsert | .SortedSetRemove | .SortedSetToList | .SortedSetUnion | .SortedSetIntersection | .SortedSetDifference | .SortedSetSymmetricDifference | .SortedSetIsSubset | .SortedSetIsSuperset | .SortedSetIsDisjoint | .PriorityQueueFrom | .PriorityQueuePeek | .PriorityQueueToSortedList | .PriorityQueueRemove(_, _) | .KeyOrdered(_, _) | .LRUPut | .LRUAddNew | .LRUGet | .LRURemove | .LRUCapacity | .LRUKeys | .BitSetAdd | .BitSetRemove | .BitSetCount | .BitSetToList | .ByteBufferFrom | .ByteBufferWrite(_) | .ByteBufferToBytes | .ByteBufferMethod(_) | .ByteBufferWithCapacity | .BagAdd | .BagRemove | .BagHas | .BagCount | .DequePushFront | .DequePushBack | .DequePopFront | .DequePopBack | .DequePeekFront | .DequePeekBack | .DequeCapacity | .DequeContains | .DequeGet | .DequeDelete | .DequeToList | .DequeJoin | .DequeReverse | .DequeSplit | .DequeFrom | .TryCollect | .ViewNew(_) | .SplitWrite | .GetDisjointWrite | .ListFillRepeat | .RangeRev | .FixedFilled -> {
                     return None
                 }
             }
@@ -234,6 +238,19 @@ sema_string_view_copy_spelling: fn(ast_names: NameTable, tables: ASTTables, own:
     "`.copy()` after the call"
 }
 
+// When a bare view read is refused as an outliving slice (E2305), drop the
+// generic E0120 that sema_string_view_check_read already emitted at the same
+// span so the site reports one diagnostic.
+sema_string_view_drop_read_e0120: fn(span: Span, check: ^SemaBodyCheck) {
+    ^index: check.diagnostics.len()
+    loop index > 0 {
+        index -= 1
+        if check.diagnostics[index].code == "E0120" && check.diagnostics[index].span == (Val(span)) {
+            ^_: check.diagnostics.remove(index, .Slot)
+        }
+    }
+}
+
 // A String slice handed back (a `return`, a value tail, or an arm handed
 // back whole) borrows its owner. One whose owner is a local this function
 // makes would outlive that owner, which goes when the function returns:
@@ -246,6 +263,7 @@ sema_string_view_report_escape: fn(ast_names: NameTable, tables: ASTTables, valu
     span: sema_shared_access_written_span(tables, check.tables_own, value)
     slice: sema_string_view_slice_spelling(ast_names, tables, check.tables_own, value)
     copy_spelling: sema_string_view_copy_spelling(ast_names, tables, check.tables_own, value)
+    sema_string_view_drop_read_e0120(span, ^check)
     diagnostic: sema_error("E2305", span, "{slice} is a slice of `{owner}`, which this function owns", "`{owner}` is made here and freed when the function returns, so a slice of it handed back would outlive the bytes it borrows", "return an owned copy with {copy_spelling}, or take the text as a parameter so the caller keeps owning it")
     check.diagnostics.push(diagnostic_with_source_derived_suggestion(diagnostic, Span{start: span.end, end: span.end}, ".copy()"))
     true
@@ -290,6 +308,7 @@ sema_string_view_report_store_escape: fn(ast_names: NameTable, tables: ASTTables
     owner: sema_string_view_symbol_name(root, check.scopes)
     span: sema_shared_access_written_span(tables, check.tables_own, value)
     slice: sema_string_view_slice_spelling(ast_names, tables, check.tables_own, value)
+    sema_string_view_drop_read_e0120(span, ^check)
     why: if carrier_local { "`{owner}` is declared in an inner block and freed when that block ends, while `{carrier}` is still readable after it, so the stored slice would outlive the bytes it borrows" } else { "`{owner}` is made here and freed when the function returns, while the caller keeps `{carrier}`, so the stored slice would outlive the bytes it borrows" }
     diagnostic: sema_error("E2305", span, "`{carrier}` cannot keep {slice}, a slice of `{owner}`, which ends before it", why, "store an owned copy with `.copy()`, or keep the slice where `{owner}` lives")
     check.diagnostics.push(diagnostic_with_source_derived_suggestion(diagnostic, Span{start: span.end, end: span.end}, ".copy()"))

@@ -357,7 +357,7 @@ sema_check_registration_module_program: fn(type_delta: ^[InternerDelta], tables:
         if count_work { items_scanned += 1 }
         if graph.modules[module_index_value].program.items[item_index] == {
             .Func(_) | .Struct(_) | .Enum(_) | .Distinct(_) | .TypeAlias(_) | .Trait(_) | .Tag(_) | .Const(_) | .UnitFamily(_) | .Impl(_) | .EffectDecl(_) -> {}
-            .ExternRust(_) | .MarkerDecl(_) -> {}
+            .MarkerDecl(_) -> {}
             // A #Test name is a label string, not an item name: it shares
             // no namespace with functions or types (#6288), only with the
             // module's other test names.
@@ -509,20 +509,19 @@ sema_check_module_tests: fn(graph: SemaRegistrationGraph, module_index_value: In
 // A test that reaches an unusable declaration (sema_checked_unusable_bodies)
 // is not checked. Outside `jet test` a test is checked only, never lowered.
 sema_check_registration_module_test: fn(type_delta: ^[InternerDelta], tables: ASTTables, environment: SemaScopeEnvironment, program: SemaProgramTables, module_index_value: Int, item_index: Int, scopes: SemaScopeTable, host_hooks: SemaHostServices, module_result: ^SemaGraphModuleResult) {
-    graph: program.registration_graph
-    if graph.modules[module_index_value].program.items[item_index] == .Test(test) {
-        if sema_span_overlaps_any(test.span, graph.modules[module_index_value].load_error_spans) { return }
-        if sema_check_module_tests(graph, module_index_value) && test.name != name_empty() && !sema_check_unusable_body(graph, sema_check_test_key(module_text(graph.module_table, graph.modules[module_index_value].module_identity), test.span)) {
-            loop diagnostic in sema_property_param_diagnostics(^type_delta, graph, module_index_value, test) {
+    if program.registration_graph.modules[module_index_value].program.items[item_index] == .Test(test) {
+        if sema_span_overlaps_any(test.span, program.registration_graph.modules[module_index_value].load_error_spans) { return }
+        if sema_check_module_tests(program.registration_graph, module_index_value) && test.name != name_empty() && !sema_check_unusable_body(program.registration_graph, sema_check_test_key(module_text(program.registration_graph.module_table, program.registration_graph.modules[module_index_value].module_identity), test.span)) {
+            loop diagnostic in sema_property_param_diagnostics(^type_delta, program.registration_graph, module_index_value, test) {
                 module_result.diagnostics.push(diagnostic)
             }
             ^checked_test: sema_check_test_function(tables, test, environment, program, scopes, host_hooks)
             loop diagnostic in checked_test.diagnostics {
                 module_result.diagnostics.push(diagnostic)
             }
-            if !graph.test_mode {
+            if !program.registration_graph.test_mode {
                 if checked_test.function == .Val(function) {
-                    sema_liveness_member_body_uses(graph.interner, function, ^module_result.test_member_uses, checked_test.type_delta)
+                    sema_liveness_member_body_uses(program.registration_graph.interner, function, ^module_result.test_member_uses, checked_test.type_delta)
                 }
                 return
             }
@@ -562,10 +561,10 @@ sema_check_registration_module_test: fn(type_delta: ^[InternerDelta], tables: AS
             if checked_test.function == .Val(function) {
                 module_result.injected_function_keys.push(function.key.copy())
                 module_result.functions.push(function)
-                ^fact: checked_test_artifact_fact(program.registration_graph.interner, ^type_delta, program.registration_graph.interner.names, tables, environment.module_identity, module_text(graph.module_table, environment.module_identity), test, graph.modules[module_index_value].source)
+                ^fact: checked_test_artifact_fact(program.registration_graph.interner, ^type_delta, program.registration_graph.interner.names, tables, environment.module_identity, module_text(program.registration_graph.module_table, environment.module_identity), test, program.registration_graph.modules[module_index_value].source)
                 // The fact outlives the borrowed graph, so it owns its copy of the fault.
-                if sema_trait_law_fault(graph.law_faults, fact.key) == .Val(row) {
-                    fact.compiler_fault = Val(graph.law_faults[row].fault.copy())
+                if sema_trait_law_fault(program.registration_graph.law_faults, fact.key) == .Val(row) {
+                    fact.compiler_fault = Val(program.registration_graph.law_faults[row].fault.copy())
                 }
                 module_result.tests.push(fact)
             }
@@ -950,10 +949,9 @@ sema_check_item_kind_label: fn(ast_names: NameTable, item: Item) -> String {
         .Impl(_) -> "impl"
         .Const(_) -> "const"
         .Test(_) -> "test"
-        .ExternRust(_) -> "extern rust"
         .Module(value) -> {
             if {
-                value.foreign != None -> "c module"
+                value.foreign == .Val(foreign) -> "{ast_name_text(ast_names, foreign.language)} module"
                 ast_module_is_template(value) -> "generic module"
                 ast_module_is_instance(value) -> "module alias"
                 else -> "{ast_name_text(ast_names, value.name)}: module"
@@ -1009,7 +1007,7 @@ priv sema_state_collect_module_targets: fn(items: [Item], state_struct_names: ^[
                     sema_state_name_push_unique(^referenced_owners, typed.owner)
                 }
             }
-            .Distinct(_) | .TypeAlias(_) | .UnitFamily(_) | .Trait(_) | .Tag(_) | .EffectDecl(_) | .Const(_) | .Test(_) | .ExternRust(_) | .Module(_) | .TemplateLoop(_) | .MarkerDecl(_) | .FactDecl(_) -> {}
+            .Distinct(_) | .TypeAlias(_) | .UnitFamily(_) | .Trait(_) | .Tag(_) | .EffectDecl(_) | .Const(_) | .Test(_) | .Module(_) | .TemplateLoop(_) | .MarkerDecl(_) | .FactDecl(_) -> {}
         }
     }
 }
@@ -1028,6 +1026,6 @@ priv sema_state_bundle_item_relevant: fn(item: Item, state_struct_names: [Name],
             }
             false
         }
-        .Distinct(_) | .TypeAlias(_) | .UnitFamily(_) | .Trait(_) | .Tag(_) | .EffectDecl(_) | .Const(_) | .Test(_) | .ExternRust(_) | .Module(_) | .TemplateLoop(_) | .MarkerDecl(_) | .FactDecl(_) -> false
+        .Distinct(_) | .TypeAlias(_) | .UnitFamily(_) | .Trait(_) | .Tag(_) | .EffectDecl(_) | .Const(_) | .Test(_) | .Module(_) | .TemplateLoop(_) | .MarkerDecl(_) | .FactDecl(_) -> false
     }
 }

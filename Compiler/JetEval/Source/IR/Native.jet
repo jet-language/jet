@@ -1541,12 +1541,14 @@ jet_eval_native_refused: fn(s: ^JetEvalIRState, number: Int, first: Int) {
         jet_eval_ir_unsupported(^s, class)
         return
     }
-    // The runtime's process abort (JetRuntime Alloc.jet alloc_abort) resets
-    // SIGABRT's handler: the served code hit a defect, not a host effect.
-    if number == 13 && first == 6 {
+    // The runtime's process abort (JetRuntime Alloc.jet alloc_abort: SIGABRT=6)
+    // and fault handler (JetRuntime Fault.jet fault_raise: SIGILL=4, SIGBUS=7,
+    // SIGFPE=8, SIGSEGV=11) reset the signal handler: the served code hit a
+    // defect, not a host effect.
+    if number == 13 && (first == 4 || first == 6 || first == 7 || first == 8 || first == 11) {
         report: String.from_bytes_lossy(s.child.stderr).trim()
         s.child.stderr = [U8]{}
-        jet_eval_ir_problem(^s, if report == "" { "the comptime child aborted" } else { "the comptime child aborted: {report}" })
+        jet_eval_ir_problem(^s, if report == "" { "the comptime child aborted (signal {first})" } else { "the comptime child aborted (signal {first}): {report}" })
         return
     }
     what: s.effect_call.copy() ?? class
@@ -1732,7 +1734,7 @@ jet_eval_ir_store_data: fn(s: ^JetEvalIRState, types: IRModule, layouts: IRProgr
         .Bytes(bytes) -> {
             ^data: 0
             if bytes.len() > 0 {
-                data = jet_eval_native_alloc(^s, bytes.len(), 1) ?? return None
+                data = jet_eval_native_alloc(^s, bytes.len(), 8) ?? return None
                 if !jet_eval_native_put(^s, data, bytes) { return None }
             }
             return jet_eval_ir_list_header(^s, data, bytes.len(), target)

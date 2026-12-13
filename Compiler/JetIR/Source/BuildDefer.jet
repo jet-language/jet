@@ -797,8 +797,9 @@ ir_defer_close_unguard: fn(m: ^IRModule, b: ^IRBuilder, frame: Int) {
 // untaken Law C handover slots, and `#Undo` rollback records owned by `scope_idx`.
 ir_defer_drain_scope: fn(m: ^IRModule, b: ^IRBuilder, scope_idx: Int, outcome_ok: Int, dyn_ok: Int) {
     if scope_idx < 0 || scope_idx >= b.scope_meta.len() { return }
-    held: b.program
     meta: b.scope_meta[scope_idx]
+    if meta.bounded_buf < 0 && meta.unbounded_head < 0 && meta.undo_head < 0 && meta.owned_handovers.len() == 0 { return }
+    held: b.program
     word_row: ir_word_row(^m)
     ptr_row: ir_pointer_row(^m)
     zero: ir_word_const(^m, ^b, 0)
@@ -993,6 +994,7 @@ ir_defer_close_and_drop_slot: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, slot
 // never ran on this path (ir_defer_end_handovers ends the others).
 ir_defer_end_untaken_once: fn(m: ^IRModule, b: ^IRBuilder, scope_idx: Int) {
     if scope_idx < 0 || scope_idx >= b.scope_meta.len() { return }
+    if b.scope_meta[scope_idx].owned_handovers.len() == 0 { return }
     held: b.program
     if held == .Val(program) {
         owned: b.scope_meta[scope_idx].owned_handovers
@@ -1051,8 +1053,10 @@ ir_scope_close_outcome: fn(m: ^IRModule, b: ^IRBuilder, outcome_ok: Int) {
     ir_scope_sync_meta(^b)
     scope_idx: b.scopes.len() - 1
     if scope_idx < 0 { return }
-    held: b.program
-    if held == .Val(p) { ir_defer_handover_outgoing(^m, p, ^b, scope_idx) }
+    if b.handovers.len() > 0 {
+        held: b.program
+        if held == .Val(p) { ir_defer_handover_outgoing(^m, p, ^b, scope_idx) }
+    }
     mark: b.scopes[scope_idx]
     // Run any outer `Once` defers anchored at statements inside this scope, plus
     // bounded/unbounded stacks, then bindings in `[mark..)` in reverse order.
@@ -1125,8 +1129,10 @@ ir_unwind_scopes_to: fn(m: ^IRModule, b: ^IRBuilder, mark: Int, stop_scope: Int,
         meta_kind: b.scope_meta[si].kind
         tx_index: b.scope_meta[si].tx_index
         // Hand over any inner locals declared in this scope before dropping it.
-        held: b.program
-        if held == .Val(p) { ir_defer_handover_outgoing(^m, p, ^b, si) }
+        if b.handovers.len() > 0 {
+            held: b.program
+            if held == .Val(p) { ir_defer_handover_outgoing(^m, p, ^b, si) }
+        }
         // Step 3: If this scope is a `#Transact`, restore snapshots & rollback
         // Stm BEFORE running this transaction's cleanup (`outcome = .Err`).
         if meta_kind == .Transact && tx_index >= 0 && tx_index < b.transactions.len() {

@@ -48,7 +48,7 @@ jet_cli_complexity_items: fn(ast_names: NameTable, tables: ASTTables, items: [It
             .Module(code_module) -> {
                 if code_module.body == .Val(body) { jet_cli_complexity_items(ast_names, tables, body, ^reports) }
             }
-            .Distinct(_) | .TypeAlias(_) | .UnitFamily(_) | .Trait(_) | .Tag(_) | .EffectDecl(_) | .Const(_) | .Test(_) | .ExternRust(_) | .TemplateLoop(_) | .MarkerDecl(_) | .FactDecl(_) -> {}
+            .Distinct(_) | .TypeAlias(_) | .UnitFamily(_) | .Trait(_) | .Tag(_) | .EffectDecl(_) | .Const(_) | .Test(_) | .TemplateLoop(_) | .MarkerDecl(_) | .FactDecl(_) -> {}
         }
     }
 }
@@ -97,22 +97,28 @@ JetCLIComplexityVisitor: struct {
 // A control node's span covers its head only (`if`, `loop`): its nesting
 // scope runs to the end of the furthest expression under it, at least `end`.
 jet_cli_complexity_extent: fn(tables: ASTTables, expression: ExprNode, end: Int) -> Int {
+    ^exprs: [ExprNode]{}
+    ast_visit_expr(tables, tables, expression, fn(^exprs, inner: ExprNode) { exprs.push(inner) })
     ^ends: [Int]{end}
-    ast_visit_expr(tables, tables, expression, fn(^ends, inner: ExprNode) { ends.push(ast_expr_span(tables, inner).end) })
+    loop inner in exprs { ends.push(ast_expr_span(tables, inner).end) }
     jet_cli_complexity_furthest(ends)
 }
 
 jet_cli_complexity_body_extent: fn(tables: ASTTables, body: [StmtNode], end: Int) -> Int {
+    ^exprs: [ExprNode]{}
+    ast_visit_body(tables, tables, body, fn(^exprs, inner: ExprNode) { exprs.push(inner) }, true)
     ^ends: [Int]{end}
-    ast_visit_body(tables, tables, body, fn(^ends, inner: ExprNode) { ends.push(ast_expr_span(tables, inner).end) }, true)
+    loop inner in exprs { ends.push(ast_expr_span(tables, inner).end) }
     jet_cli_complexity_furthest(ends)
 }
 
 jet_cli_complexity_body_view_extent: fn(tables: ASTTables, body: View<StmtNode>, end: Int) -> Int {
-    ^ends: [Int]{end}
+    ^exprs: [ExprNode]{}
     loop statement in body {
-        ast_visit_statement(tables, tables, statement, fn(^ends, inner: ExprNode) { ends.push(ast_expr_span(tables, inner).end) }, true)
+        ast_visit_statement(tables, tables, statement, fn(^exprs, inner: ExprNode) { exprs.push(inner) }, true)
     }
+    ^ends: [Int]{end}
+    loop inner in exprs { ends.push(ast_expr_span(tables, inner).end) }
     jet_cli_complexity_furthest(ends)
 }
 
@@ -128,7 +134,9 @@ jet_cli_complexity_function: fn(ast_names: NameTable, tables: ASTTables, functio
     ^visitor: JetCLIComplexityVisitor{function_name: function.name, controls: [Span]{}, nesting: [Span]{}, mixed: 0, recursive: false}
     loop statement in function.body {
         jet_cli_complexity_statement(tables, statement, ^visitor.controls, ^visitor.nesting)
-        ast_visit_statement(tables, tables, statement, fn(^visitor, expression: ExprNode) { visitor.visit(tables, expression) }, false)
+        ^visit_exprs_137: [ExprNode]{}
+        ast_visit_statement(tables, tables, statement, fn(^visit_exprs_137, expression: ExprNode) { visit_exprs_137.push(expression) }, false)
+        loop expression in visit_exprs_137 { visitor.visit(tables, expression) }
     }
     ^score: visitor.mixed + if visitor.recursive { 1 } else { 0 }
     loop inner in visitor.controls {

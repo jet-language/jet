@@ -31,7 +31,6 @@
 // is the run's table, which names a `ConstRef`'s constant and an enum
 // constructor's variant.
 use jet_foundation.[
-    NAME_NEW,
     BodyEnumPayload,
     BodyIfCond,
     BodyMapEntry,
@@ -89,12 +88,12 @@ sema_comptime_fold: fn(interner: Interner, tree: BodyTree, expression: Int, valu
 }
 
 // The payload node of a module `Shared{X}` holder: `expression` is the
-// `Shared.new` static (`jet_std.JetShared`) over its one argument. The build
+// `jet_std.JetShared` static constructor over its one argument. The build
 // folds the payload; the program allocates the cell on its first read
 // (JetIR ir_shared_holder_read).
 sema_comptime_shared_payload: fn(tree: BodyTree, expression: Int) -> Int? {
     if tree.nodes[body_node_index(tree, expression)].kind == .StaticCall(owner, _, method, _, args) {
-        if owner == .Prelude(rooted, path, _) && rooted && path == "jet_std.JetShared" && method.name == "new" && args.len() == 1 {
+        if owner == .Prelude(rooted, path, _) && rooted && path == "jet_std.JetShared" && sema_call_builtin_static_is_prelude_ctor("jet_std.JetShared", 1, method.name) && args.len() == 1 {
             return Val(args[0].value)
         }
     }
@@ -135,14 +134,15 @@ sema_comptime_module_point: fn(type_delta: ^[InternerDelta], program: SemaProgra
     None
 }
 
-// Whether callable `row` is core.events's `new`. Core's own module events
-// (app.LIFECYCLE) keep `event.new<T>()` until the compiler that builds
-// Core knows the point constructors, so as a module binding's whole value
-// it still declares an event point.
+// Whether callable `row` is core.events's nullary generic event constructor.
+// Core's own module events (app.LIFECYCLE) keep that constructor until the
+// compiler that builds Core knows the point constructors, so as a module
+// binding's whole value it still declares an event point.
 sema_comptime_event_new: fn(graph: SemaRegistrationGraph, row: SemaRegistrationCallableRow) -[]> Bool {
     if row == .Function(declaring, index) {
         module_row: graph.modules[declaring]
-        return module_is_core(module_row.module_identity) && module_row.module_name == "core.events" && module_row.functions[index].declaration.name == NAME_NEW
+        decl: module_row.functions[index].declaration
+        return module_is_core(module_row.module_identity) && module_row.module_name == "core.events" && decl.params.len() == 0 && decl.type_params.len() == 1
     }
     false
 }

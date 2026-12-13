@@ -1512,6 +1512,7 @@ IR_CORE_INTRINSICS: [IRCoreIntrinsicRow]{
     IRCoreIntrinsicRow{role: "InlineF32FromBits", intrinsic: IRRuntimeIntrinsicKind.F32FromBits},
     IRCoreIntrinsicRow{role: "InlineTypeSize", intrinsic: IRRuntimeIntrinsicKind.TypeSize},
     IRCoreIntrinsicRow{role: "InlineTypeAlign", intrinsic: IRRuntimeIntrinsicKind.TypeAlign},
+    IRCoreIntrinsicRow{role: "InlineHashKey", intrinsic: IRRuntimeIntrinsicKind.HashKey},
     IRCoreIntrinsicRow{role: "InlineListCapacity", intrinsic: IRRuntimeIntrinsicKind.ListCapacity},
     IRCoreIntrinsicRow{role: "InlineListReserveExact", intrinsic: IRRuntimeIntrinsicKind.ListReserveExact},
     IRCoreIntrinsicRow{role: "InlineListAppend", intrinsic: IRRuntimeIntrinsicKind.ListAppend},
@@ -1587,7 +1588,7 @@ ir_core_intrinsic_shaped: fn(table: Interner, function: FnBody, intrinsic: IRRun
         .FloatFma -> ir_float_op_signature(table, function, 3)
         .F32Bits -> ir_f32_bits_signature(table, function, true)
         .F32FromBits -> ir_f32_bits_signature(table, function, false)
-        .TypeSize | .TypeAlign | .ListCapacity | .ListReserveExact | .ListAppend | .ListCopy | .VolatileRead | .VolatileWrite | .StreamStore | .PtrOffset | .PtrByteOffset | .PtrWriteUninit | .PtrReadMove | .PtrDropInPlace | .MemCopy | .MemFill -> function.generic_params.len() == 1
+        .TypeSize | .TypeAlign | .HashKey | .ListCapacity | .ListReserveExact | .ListAppend | .ListCopy | .VolatileRead | .VolatileWrite | .StreamStore | .PtrOffset | .PtrByteOffset | .PtrWriteUninit | .PtrReadMove | .PtrDropInPlace | .MemCopy | .MemFill -> function.generic_params.len() == 1
         .ViewFromRaw -> function.generic_params.len() == 2
         .AllocRaw | .FreeRaw -> function.generic_params.len() == 0
         .RegionReserve | .ContextRoom -> ir_intrinsic_signature(function, 1)
@@ -3193,10 +3194,13 @@ ir_body_stmt: fn(p: IRProgram, b: IRBuilder, index: Int) -> StmtKind {
 // IR_FIRST_NODE_ID as it pushes both rows.
 ir_made_node_index: fn(id: Int) -> Int { IR_FIRST_NODE_ID - id }
 
-// Span of node `id` without cloning its NodeKind payload.
+// Span of node `id` without cloning its NodeKind payload or BodyTree.
 ir_body_node_span: fn(p: IRProgram, b: IRBuilder, id: Int) -> Span {
     if id <= IR_FIRST_NODE_ID { return b.made.nodes[ir_made_node_index(id)].span }
-    tree: ir_builder_body(p, b.row)[0].tree.copy()
+    ir_tree_node_span(ir_builder_body(p, b.row)[0].tree, id)
+}
+
+priv ir_tree_node_span: fn(tree: BodyTree, id: Int) -> Span {
     tree.nodes[body_node_index(tree, id)].span
 }
 
@@ -3210,13 +3214,19 @@ ir_body_stmt_span: fn(p: IRProgram, b: IRBuilder, index: Int) -> Span {
 
 ir_body_node_is_local: fn(p: IRProgram, b: IRBuilder, id: Int) -> Bool {
     if id <= IR_FIRST_NODE_ID { return b.made.nodes[ir_made_node_index(id)].kind == .Local(_) }
-    tree: ir_builder_body(p, b.row)[0].tree.copy()
+    ir_tree_node_is_local(ir_builder_body(p, b.row)[0].tree, id)
+}
+
+priv ir_tree_node_is_local: fn(tree: BodyTree, id: Int) -> Bool {
     tree.nodes[body_node_index(tree, id)].kind == .Local(_)
 }
 
 ir_body_node_is_int_lit: fn(p: IRProgram, b: IRBuilder, id: Int) -> Bool {
     if id <= IR_FIRST_NODE_ID { return b.made.nodes[ir_made_node_index(id)].kind == .IntLit(_, _) }
-    tree: ir_builder_body(p, b.row)[0].tree.copy()
+    ir_tree_node_is_int_lit(ir_builder_body(p, b.row)[0].tree, id)
+}
+
+priv ir_tree_node_is_int_lit: fn(tree: BodyTree, id: Int) -> Bool {
     tree.nodes[body_node_index(tree, id)].kind == .IntLit(_, _)
 }
 
@@ -3225,20 +3235,29 @@ ir_body_node_int_lit: fn(p: IRProgram, b: IRBuilder, id: Int) -> Int? {
         if b.made.nodes[ir_made_node_index(id)].kind == .IntLit(value, _) { return Val(value) }
         return None
     }
-    tree: ir_builder_body(p, b.row)[0].tree.copy()
+    ir_tree_node_int_lit(ir_builder_body(p, b.row)[0].tree, id)
+}
+
+priv ir_tree_node_int_lit: fn(tree: BodyTree, id: Int) -> Int? {
     if tree.nodes[body_node_index(tree, id)].kind == .IntLit(value, _) { return Val(value) }
     None
 }
 
 ir_body_node_is_uninit: fn(p: IRProgram, b: IRBuilder, id: Int) -> Bool {
     if id <= IR_FIRST_NODE_ID { return b.made.nodes[ir_made_node_index(id)].kind == .Uninit }
-    tree: ir_builder_body(p, b.row)[0].tree.copy()
+    ir_tree_node_is_uninit(ir_builder_body(p, b.row)[0].tree, id)
+}
+
+priv ir_tree_node_is_uninit: fn(tree: BodyTree, id: Int) -> Bool {
     tree.nodes[body_node_index(tree, id)].kind == .Uninit
 }
 
 ir_body_node_is_move: fn(p: IRProgram, b: IRBuilder, id: Int) -> Bool {
     if id <= IR_FIRST_NODE_ID { return b.made.nodes[ir_made_node_index(id)].kind == .Move(_) }
-    tree: ir_builder_body(p, b.row)[0].tree.copy()
+    ir_tree_node_is_move(ir_builder_body(p, b.row)[0].tree, id)
+}
+
+priv ir_tree_node_is_move: fn(tree: BodyTree, id: Int) -> Bool {
     tree.nodes[body_node_index(tree, id)].kind == .Move(_)
 }
 
@@ -3246,7 +3265,10 @@ ir_body_node_is_slice: fn(p: IRProgram, b: IRBuilder, id: Int) -> Bool {
     if id <= IR_FIRST_NODE_ID {
         return b.made.nodes[ir_made_node_index(id)].kind == .Slice(_, _, _, _, _)
     }
-    tree: ir_builder_body(p, b.row)[0].tree.copy()
+    ir_tree_node_is_slice(ir_builder_body(p, b.row)[0].tree, id)
+}
+
+priv ir_tree_node_is_slice: fn(tree: BodyTree, id: Int) -> Bool {
     tree.nodes[body_node_index(tree, id)].kind == .Slice(_, _, _, _, _)
 }
 
@@ -3255,7 +3277,10 @@ ir_body_node_borrow_inner: fn(p: IRProgram, b: IRBuilder, id: Int) -> Int? {
         if b.made.nodes[ir_made_node_index(id)].kind == .Borrow(inner, _) { return Val(inner) }
         return None
     }
-    tree: ir_builder_body(p, b.row)[0].tree.copy()
+    ir_tree_node_borrow_inner(ir_builder_body(p, b.row)[0].tree, id)
+}
+
+priv ir_tree_node_borrow_inner: fn(tree: BodyTree, id: Int) -> Int? {
     if tree.nodes[body_node_index(tree, id)].kind == .Borrow(inner, _) { return Val(inner) }
     None
 }
@@ -3267,7 +3292,10 @@ ir_body_node_write_borrow_inner: fn(p: IRProgram, b: IRBuilder, id: Int) -> Int?
         }
         return None
     }
-    tree: ir_builder_body(p, b.row)[0].tree.copy()
+    ir_tree_node_write_borrow_inner(ir_builder_body(p, b.row)[0].tree, id)
+}
+
+priv ir_tree_node_write_borrow_inner: fn(tree: BodyTree, id: Int) -> Int? {
     if tree.nodes[body_node_index(tree, id)].kind == .Borrow(inner, access) && access == .Write {
         return Val(inner)
     }
@@ -3281,7 +3309,10 @@ ir_body_node_or_fallback_operand: fn(p: IRProgram, b: IRBuilder, id: Int) -> Int
         }
         return None
     }
-    tree: ir_builder_body(p, b.row)[0].tree.copy()
+    ir_tree_node_or_fallback_operand(ir_builder_body(p, b.row)[0].tree, id)
+}
+
+priv ir_tree_node_or_fallback_operand: fn(tree: BodyTree, id: Int) -> Int? {
     if tree.nodes[body_node_index(tree, id)].kind == .OrFallback(operand, _, _) {
         return Val(operand)
     }
@@ -3293,7 +3324,10 @@ ir_body_node_is_split_call: fn(p: IRProgram, b: IRBuilder, id: Int) -> Bool {
         idx: ir_made_node_index(id)
         return b.made.nodes[idx].kind == .HandleMethod(_, _, _)
     }
-    tree: ir_builder_body(p, b.row)[0].tree.copy()
+    ir_tree_node_is_split_call(ir_builder_body(p, b.row)[0].tree, id)
+}
+
+priv ir_tree_node_is_split_call: fn(tree: BodyTree, id: Int) -> Bool {
     idx: body_node_index(tree, id)
     tree.nodes[idx].kind == .HandleMethod(_, _, _)
 }
@@ -3305,7 +3339,10 @@ ir_body_node_is_no_else: fn(p: IRProgram, b: IRBuilder, id: Int) -> Bool {
         }
         return false
     }
-    tree: ir_builder_body(p, b.row)[0].tree.copy()
+    ir_tree_node_is_no_else(ir_builder_body(p, b.row)[0].tree, id)
+}
+
+priv ir_tree_node_is_no_else: fn(tree: BodyTree, id: Int) -> Bool {
     if tree.nodes[body_node_index(tree, id)].kind == .Never(reason, _) {
         return reason == "no else arm"
     }
@@ -3359,7 +3396,10 @@ ir_expr_is_pure_atom: fn(p: IRProgram, b: IRBuilder, id: Int) -> Bool {
     if id <= IR_FIRST_NODE_ID {
         return ir_expr_is_pure_atom_in(p, b, b.made.nodes[ir_made_node_index(id)])
     }
-    tree: ir_builder_body(p, b.row)[0].tree.copy()
+    ir_expr_is_pure_atom_tree(p, b, ir_builder_body(p, b.row)[0].tree, id)
+}
+
+priv ir_expr_is_pure_atom_tree: fn(p: IRProgram, b: IRBuilder, tree: BodyTree, id: Int) -> Bool {
     ir_expr_is_pure_atom_in(p, b, tree.nodes[body_node_index(tree, id)])
 }
 
@@ -3383,7 +3423,10 @@ ir_expr_is_pure_tag_test: fn(p: IRProgram, b: IRBuilder, id: Int) -> Bool {
     if id <= IR_FIRST_NODE_ID {
         return ir_expr_is_pure_tag_test_in(p, b, b.made.nodes[ir_made_node_index(id)])
     }
-    tree: ir_builder_body(p, b.row)[0].tree.copy()
+    ir_expr_is_pure_tag_test_tree(p, b, ir_builder_body(p, b.row)[0].tree, id)
+}
+
+priv ir_expr_is_pure_tag_test_tree: fn(p: IRProgram, b: IRBuilder, tree: BodyTree, id: Int) -> Bool {
     ir_expr_is_pure_tag_test_in(p, b, tree.nodes[body_node_index(tree, id)])
 }
 
@@ -3410,9 +3453,8 @@ ir_ty: fn(m: ^IRModule, p: IRProgram, b: IRBuilder, value: Int) -> TypeID {
 // Fast TypeID lookup of node `value` without constructing a Type on the non-generic path.
 ir_ty_id: fn(m: ^IRModule, p: IRProgram, b: IRBuilder, value: Int) -> TypeID {
     if value <= IR_FIRST_NODE_ID { return b.made.expr_types[ir_made_node_index(value)].ty }
-    tree: ir_builder_body(p, b.row)[0].tree.copy()
-    if b.instance.names.len() == 0 { return body_type_id(tree, value) }
-    substitute_type: sema_inference_substitute_type(p.interner, ^m.type_delta, body_type(p.interner, tree, value), b.instance.names, b.instance.args)
+    if b.instance.names.len() == 0 { return body_type_id(ir_builder_body(p, b.row)[0].tree, value) }
+    substitute_type: sema_inference_substitute_type(p.interner, ^m.type_delta, body_type(p.interner, ir_builder_body(p, b.row)[0].tree, value), b.instance.names, b.instance.args)
     ir_intern_tid(^m, p, ir_tid_syntax(m, p, substitute_type))
 }
 
@@ -4178,6 +4220,7 @@ ir_owned_binding: fn(b: IRBuilder, slot: Int) -> Bool {
 }
 
 ir_owned_binding_index: fn(b: IRBuilder, slot: Int) -> Int {
+    if ir_lent(b, slot) { return -1 }
     ^index: b.bindings.len() - 1
     loop index >= 0 {
         binding: b.bindings[index]

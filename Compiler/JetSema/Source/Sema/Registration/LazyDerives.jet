@@ -266,7 +266,7 @@ sema_lazy_derive_register_module: fn(type_table: Interner, type_delta: ^[Interne
                     generated.push(sema_lazy_distinct_header(type_table, ^type_delta, ^ast_names, definition, trait_name, span, decode_shape))
                 }
             }
-            .Func(_) | .TypeAlias(_) | .UnitFamily(_) | .Trait(_) | .Tag(_) | .EffectDecl(_) | .Impl(_) | .Const(_) | .Test(_) | .ExternRust(_) | .Module(_) | .TemplateLoop(_) | .MarkerDecl(_) | .FactDecl(_) -> {}
+            .Func(_) | .TypeAlias(_) | .UnitFamily(_) | .Trait(_) | .Tag(_) | .EffectDecl(_) | .Impl(_) | .Const(_) | .Test(_) | .Module(_) | .TemplateLoop(_) | .MarkerDecl(_) | .FactDecl(_) -> {}
         }
     }
     loop item in generated.move() { items.push(item) }
@@ -361,7 +361,7 @@ priv sema_lazy_nominal_codable: fn(ast_names: NameTable, items: [Item], facts: S
         .Distinct(definition) -> {
             if sema_derive_has_name(ast_names, definition.derives, trait_name) { return true }
         }
-        .Func(_) | .TypeAlias(_) | .UnitFamily(_) | .Trait(_) | .Tag(_) | .EffectDecl(_) | .Impl(_) | .Const(_) | .Test(_) | .ExternRust(_) | .Module(_) | .TemplateLoop(_) | .MarkerDecl(_) | .FactDecl(_) -> {}
+        .Func(_) | .TypeAlias(_) | .UnitFamily(_) | .Trait(_) | .Tag(_) | .EffectDecl(_) | .Impl(_) | .Const(_) | .Test(_) | .Module(_) | .TemplateLoop(_) | .MarkerDecl(_) | .FactDecl(_) -> {}
     }
     (name != "" && name_find(auto, name) != None) || sema_lazy_impl_flags(facts, name, trait_name) != 0
 }
@@ -380,7 +380,7 @@ priv sema_lazy_wire_params: fn(type_table: Interner, type_delta: ^[InternerDelta
                     return sema_lazy_param_flags(type_table, type_delta, ast_names, definition.type_params, sema_lazy_enum_wire(type_table, ^type_delta, definition))
                 }
             }
-            .Func(_) | .Distinct(_) | .TypeAlias(_) | .UnitFamily(_) | .Trait(_) | .Tag(_) | .EffectDecl(_) | .Impl(_) | .Const(_) | .Test(_) | .ExternRust(_) | .Module(_) | .TemplateLoop(_) | .MarkerDecl(_) | .FactDecl(_) -> {}
+            .Func(_) | .Distinct(_) | .TypeAlias(_) | .UnitFamily(_) | .Trait(_) | .Tag(_) | .EffectDecl(_) | .Impl(_) | .Const(_) | .Test(_) | .Module(_) | .TemplateLoop(_) | .MarkerDecl(_) | .FactDecl(_) -> {}
         }
         position += 1
     }
@@ -750,7 +750,7 @@ priv sema_lazy_from_conversion_fn: fn(ast_names: NameTable, items: [Item], from_
                     }
                 }
             }
-            .Distinct(_) | .TypeAlias(_) | .UnitFamily(_) | .Trait(_) | .Tag(_) | .EffectDecl(_) | .Const(_) | .Test(_) | .ExternRust(_) | .Module(_) | .TemplateLoop(_) | .MarkerDecl(_) | .FactDecl(_) -> {}
+            .Distinct(_) | .TypeAlias(_) | .UnitFamily(_) | .Trait(_) | .Tag(_) | .EffectDecl(_) | .Const(_) | .Test(_) | .Module(_) | .TemplateLoop(_) | .MarkerDecl(_) | .FactDecl(_) -> {}
         }
     }
     None
@@ -1208,7 +1208,7 @@ priv sema_lazy_codec_plan: fn(type_table: Interner, type_delta: ^[InternerDelta]
         .Struct(definition) -> SemaLazyCodecPlan.Struct{plan: sema_lazy_struct_plan(type_table, ^type_delta, ast_names, source_tables, definition, items, encode)}
         .Enum(definition) -> SemaLazyCodecPlan.Enum{plan: sema_lazy_enum_plan(type_table, ^type_delta, ast_names, source_tables, definition, encode)}
         .Distinct(_) -> SemaLazyCodecPlan.Distinct
-        .Func(_) | .TypeAlias(_) | .UnitFamily(_) | .Trait(_) | .Tag(_) | .EffectDecl(_) | .Impl(_) | .Const(_) | .Test(_) | .ExternRust(_) | .Module(_) | .TemplateLoop(_) | .MarkerDecl(_) | .FactDecl(_) -> SemaLazyCodecPlan.Empty
+        .Func(_) | .TypeAlias(_) | .UnitFamily(_) | .Trait(_) | .Tag(_) | .EffectDecl(_) | .Impl(_) | .Const(_) | .Test(_) | .Module(_) | .TemplateLoop(_) | .MarkerDecl(_) | .FactDecl(_) -> SemaLazyCodecPlan.Empty
     }
 }
 
@@ -1829,7 +1829,7 @@ priv sema_lazy_codec_body_from_plan: fn(type_table: Interner, type_delta: ^[Inte
             result.wire = [TypeID]{base_id}
             return Val(result.move())
         }
-        .Func(_) | .TypeAlias(_) | .UnitFamily(_) | .Trait(_) | .Tag(_) | .EffectDecl(_) | .Impl(_) | .Const(_) | .Test(_) | .ExternRust(_) | .Module(_) | .TemplateLoop(_) | .MarkerDecl(_) | .FactDecl(_) -> {}
+        .Func(_) | .TypeAlias(_) | .UnitFamily(_) | .Trait(_) | .Tag(_) | .EffectDecl(_) | .Impl(_) | .Const(_) | .Test(_) | .Module(_) | .TemplateLoop(_) | .MarkerDecl(_) | .FactDecl(_) -> {}
     }
     None
 }
@@ -2224,11 +2224,51 @@ sema_codec_index_methods: fn(graph: ^SemaRegistrationGraph) {
     graph.codec_method_rows = rows.move()
 }
 
+SemaThreadDemand: struct {
+    codec_tx: Sender<SemaCodecWant>,
+    codec_rx: Receiver<SemaCodecWant>,
+    derive_tx: Sender<String>,
+    derive_rx: Receiver<String>,
+}
+
+#ContextKey sema_thread_demand: SemaThreadDemand?{None}
+
+sema_thread_demand_new: fn() -> SemaThreadDemand {
+    { sender: codec_tx, receiver: codec_rx }: channel<SemaCodecWant>()
+    { sender: derive_tx, receiver: derive_rx }: channel<String>()
+    SemaThreadDemand{codec_tx: codec_tx, codec_rx: codec_rx, derive_tx: derive_tx, derive_rx: derive_rx}
+}
+
+sema_codec_demand_tx: fn(graph: SemaRegistrationGraph) -> Sender<SemaCodecWant> {
+    if context.get(sema_thread_demand) == .Val(d) { return d.codec_tx.copy() }
+    graph.codec_demand[0].tx.copy()
+}
+
+sema_codec_demand_rx: fn(graph: SemaRegistrationGraph) -> Receiver<SemaCodecWant> {
+    if context.get(sema_thread_demand) == .Val(d) { return d.codec_rx.copy() }
+    graph.codec_demand[0].rx.copy()
+}
+
+sema_derive_demand_tx: fn(graph: SemaRegistrationGraph) -> Sender<String> {
+    if context.get(sema_thread_demand) == .Val(d) { return d.derive_tx.copy() }
+    graph.derive_demand[0].tx.copy()
+}
+
+sema_derive_demand_rx: fn(graph: SemaRegistrationGraph) -> Receiver<String> {
+    if context.get(sema_thread_demand) == .Val(d) { return d.derive_rx.copy() }
+    graph.derive_demand[0].rx.copy()
+}
+
 sema_codec_demand_type: fn(graph: SemaRegistrationGraph, type_delta: [InternerDelta], trait_name: String, ty: TypeID) {
     if graph.codec_method_rows.len() == 0 { return }
     ^names: [String]{}
     sema_codec_type_names(graph.interner, type_delta, ty, ^names)
-    if names.len() > 0 { sema_codec_demand_add(graph.codec_demand[0], trait_name, names) }
+    if names.len() > 0 {
+        tx: sema_codec_demand_tx(graph)
+        loop type_name_value in names {
+            if tx.try_send(SemaCodecWant{trait_name: "{trait_name}", type_name: "{type_name_value}"}) == .Err(_) {}
+        }
+    }
 }
 
 sema_codec_type_names: fn(type_table: Interner, type_delta: [InternerDelta], ty: TypeID, names: ^[String]) {
@@ -2313,7 +2353,7 @@ sema_codec_demand_call: fn(type_delta: [InternerDelta], program: SemaProgramTabl
     if callee == .Val(id) {
         if graph.codec_method_rows.get(id.id) == .Val(found) {
             trait_name: graph.modules[found.module_index].impls[found.row].trait_name ?? return
-            if graph.codec_demand[0].tx.try_send(SemaCodecWant{trait_name: "{trait_name}", type_name: "{graph.modules[found.module_index].impls[found.row].target_type_name}"}) == .Err(_) {}
+            if sema_codec_demand_tx(graph).try_send(SemaCodecWant{trait_name: "{trait_name}", type_name: "{graph.modules[found.module_index].impls[found.row].target_type_name}"}) == .Err(_) {}
             return
         }
     }
@@ -2454,7 +2494,7 @@ sema_codec_index_module: fn(ast_names: NameTable, items: [Item], module_index: I
                 trait_name: (if implementation.trait_name != name_empty() { ast_name_text(ast_names, implementation.trait_name) } else { skip })
                 pair = name_pair_slot(^names, ast_name_text(ast_names, implementation.type_name), trait_name)
             }
-            .Func(_) | .TypeAlias(_) | .UnitFamily(_) | .Trait(_) | .Tag(_) | .EffectDecl(_) | .Const(_) | .Test(_) | .ExternRust(_) | .Module(_) | .TemplateLoop(_) | .MarkerDecl(_) | .FactDecl(_) -> { skip }
+            .Func(_) | .TypeAlias(_) | .UnitFamily(_) | .Trait(_) | .Tag(_) | .EffectDecl(_) | .Const(_) | .Test(_) | .Module(_) | .TemplateLoop(_) | .MarkerDecl(_) | .FactDecl(_) -> { skip }
         }
         key: SemaCodecItemKey{module_index: module_index, pair: pair}
         if positions.get(key) == None { positions[key] = position }
@@ -2542,16 +2582,18 @@ SemaDemandCapture: struct {
 }
 
 sema_demand_capture_open: fn(graph: SemaRegistrationGraph) -> SemaDemandCapture {
+    codec_rx: sema_codec_demand_rx(graph)
+    derive_rx: sema_derive_demand_rx(graph)
     ^codecs: [SemaCodecWant]{}
     loop {
-        if graph.codec_demand[0].rx.try_receive() == {
+        if codec_rx.try_receive() == {
             .Val(want) -> { codecs.push(want) }
             .None -> { break }
         }
     }
     ^derived: [String]{}
     loop {
-        if graph.derive_demand[0].rx.try_receive() == {
+        if derive_rx.try_receive() == {
             .Val(key) -> { derived.push(key) }
             .None -> { break }
         }
@@ -2560,43 +2602,53 @@ sema_demand_capture_open: fn(graph: SemaRegistrationGraph) -> SemaDemandCapture 
 }
 
 sema_demand_capture_close: fn(graph: SemaRegistrationGraph, prior: ^^SemaDemandCapture) -> SemaDemandCapture {
+    codec_rx: sema_codec_demand_rx(graph)
+    codec_tx: sema_codec_demand_tx(graph)
+    derive_rx: sema_derive_demand_rx(graph)
+    derive_tx: sema_derive_demand_tx(graph)
     ^captured_codecs: [SemaCodecWant]{}
     loop {
-        if graph.codec_demand[0].rx.try_receive() == {
+        if codec_rx.try_receive() == {
             .Val(want) -> { captured_codecs.push(want) }
             .None -> { break }
         }
     }
     ^captured_derived: [String]{}
     loop {
-        if graph.derive_demand[0].rx.try_receive() == {
+        if derive_rx.try_receive() == {
             .Val(key) -> { captured_derived.push(key) }
             .None -> { break }
         }
     }
     held: prior.move()
     loop want in held.codecs {
-        if graph.codec_demand[0].tx.try_send(SemaCodecWant{trait_name: "{want.trait_name}", type_name: "{want.type_name}"}) == .Err(_) {}
+        if codec_tx.try_send(SemaCodecWant{trait_name: "{want.trait_name}", type_name: "{want.type_name}"}) == .Err(_) {}
     }
     loop want in captured_codecs {
-        if graph.codec_demand[0].tx.try_send(SemaCodecWant{trait_name: "{want.trait_name}", type_name: "{want.type_name}"}) == .Err(_) {}
+        if codec_tx.try_send(SemaCodecWant{trait_name: "{want.trait_name}", type_name: "{want.type_name}"}) == .Err(_) {}
     }
     loop key in held.derived {
-        if graph.derive_demand[0].tx.try_send("{key}") == .Err(_) {}
+        if derive_tx.try_send("{key}") == .Err(_) {}
     }
     loop key in captured_derived {
-        if graph.derive_demand[0].tx.try_send("{key}") == .Err(_) {}
+        if derive_tx.try_send("{key}") == .Err(_) {}
     }
     SemaDemandCapture{codecs: captured_codecs.move(), derived: captured_derived.move()}
 }
 
 sema_demand_capture_replay: fn(graph: SemaRegistrationGraph, codecs: [SemaCodecWant], derived: [String]) {
     if codecs.len() > 0 {
+        codec_tx: sema_codec_demand_tx(graph)
         loop want in codecs {
-            if graph.codec_demand[0].tx.try_send(SemaCodecWant{trait_name: "{want.trait_name}", type_name: "{want.type_name}"}) == .Err(_) {}
+            if codec_tx.try_send(SemaCodecWant{trait_name: "{want.trait_name}", type_name: "{want.type_name}"}) == .Err(_) {}
         }
     }
-    if derived.len() > 0 { sema_derive_demand_add(graph.derive_demand[0], derived) }
+    if derived.len() > 0 {
+        derive_tx: sema_derive_demand_tx(graph)
+        loop key in derived {
+            if derive_tx.try_send("{key}") == .Err(_) {}
+        }
+    }
 }
 
 sema_demand_drain: fn(graph: SemaRegistrationGraph) -> SemaDemandCapture {
@@ -2606,11 +2658,12 @@ sema_demand_drain: fn(graph: SemaRegistrationGraph) -> SemaDemandCapture {
 }
 
 sema_codec_demand_drain: fn(graph: SemaRegistrationGraph) -> [SemaCodecWant] {
+    codec_rx: sema_codec_demand_rx(graph)
     ^names: name_table_sized(16)
     ^present: [Int:Bool]{}
     ^order: [SemaCodecWant]{}
     loop {
-        if graph.codec_demand[0].rx.try_receive() == {
+        if codec_rx.try_receive() == {
             .Val(want) -> {
                 slot: name_pair_slot(^names, want.trait_name, want.type_name)
                 if !(present.get(slot) ?? false) {
@@ -2625,9 +2678,10 @@ sema_codec_demand_drain: fn(graph: SemaRegistrationGraph) -> [SemaCodecWant] {
 }
 
 sema_derive_demand_drain: fn(graph: SemaRegistrationGraph) -> [String] {
+    derive_rx: sema_derive_demand_rx(graph)
     ^table: name_table_sized(16)
     loop {
-        if graph.derive_demand[0].rx.try_receive() == {
+        if derive_rx.try_receive() == {
             .Val(key) -> { ^_: name_intern(^table, key) }
             .None -> { break }
         }
@@ -2643,18 +2697,21 @@ sema_derive_demand_call: fn(program: SemaProgramTables, callee: SymbolID?) {
     if graph.derive_method_rows.len() == 0 { return }
     id: callee.copy() ?? return
     if graph.derive_method_rows.get(id.id) == None { return }
-    sema_derive_demand_add(graph.derive_demand[0], [String]{symbol_table_key(graph.symbols, id)})
+    if sema_derive_demand_tx(graph).try_send(symbol_table_key(graph.symbols, id)) == .Err(_) {}
 }
 
 sema_derive_demand_type: fn(graph: SemaRegistrationGraph, type_delta: [InternerDelta], ty: TypeID) {
     if graph.derive_type_methods.keys.len() <= 1 { return }
     ^names: [String]{}
     sema_codec_type_names(graph.interner, type_delta, ty, ^names)
+    derive_tx: sema_derive_demand_tx(graph)
     loop name in names {
         leaf: name_find(graph.derive_type_methods.leaves, name) ?? skip
         keys: graph.derive_type_methods.keys[name_index(leaf)]
         if keys.len() == 0 { skip }
-        sema_derive_demand_add(graph.derive_demand[0], keys)
+        loop key in keys {
+            if derive_tx.try_send("{key}") == .Err(_) {}
+        }
     }
 }
 

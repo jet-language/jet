@@ -9,6 +9,7 @@
 // collapsing the helper to Maximal, while the helper's own enclosing `#FX`
 // regions and `-[!E]>` denials remain enforced at every call site.
 use jet_foundation.[
+    AST_NODE_GENERATED,
     AccessConvention,
     BodyCallArg,
     BodyLambda,
@@ -381,17 +382,21 @@ priv sema_effect_pass_escape_expr: fn(tree: BodyTree, expr_id: Int, candidates: 
         }
         return
     }
-    body_each_expr_child(tree, tree.nodes[idx], fn(^escaped, child: Int) {
+    ^walk_children_385: [Int]{}
+    body_each_expr_child(tree, tree.nodes[idx], fn(^walk_children_385, child: Int) { walk_children_385.push(child) })
+    loop child in walk_children_385 {
         sema_effect_pass_escape_expr(tree, child, candidates, alias_syms, alias_cand, ^escaped)
-    })
+    }
 }
 
 priv sema_effect_pass_escape_stmt: fn(tree: BodyTree, stmt_id: Int, candidates: [SemaEffectPassParam], alias_syms: [SymbolID], alias_cand: [Int], escaped: ^[Bool]) {
     stmt_idx: stmt_id - tree.stmt_base
     if stmt_idx < 0 || stmt_idx >= tree.stmts.len() { return }
-    body_each_stmt_child(tree, tree.stmts[stmt_idx], fn(^escaped, child: Int) {
+    ^walk_children_393: [Int]{}
+    body_each_stmt_child(tree, tree.stmts[stmt_idx], fn(^walk_children_393, child: Int) { walk_children_393.push(child) })
+    loop child in walk_children_393 {
         sema_effect_pass_escape_expr(tree, child, candidates, alias_syms, alias_cand, ^escaped)
-    })
+    }
 }
 
 // ── Resolving expressions against candidate parameters ───────────────────────
@@ -854,11 +859,14 @@ sema_effect_resolve_pass_through: fn(type_table: Interner, type_delta: ^[Interne
 priv sema_effect_pass_charge_lambda_bounds: fn(type_table: Interner, type_delta: ^[InternerDelta], nodes: ^[SemaEffectNode], calls: SemaEffectCallIndex, module_facts: [SemaCallSiteFact], has_pass: [Bool], caller_node: Int, caller_slot: SemaEffectCaller, tree: BodyTree) {
     bound_count: if nodes[caller_node].rare == .Val(crare) { crare.lambda_bounds.len() } else { 0 }
     loop li in 0..<bound_count {
-        ^lambda_node_id: -1
+        // Compiler-generated lambdas (such as `app.live` / `app.subscribe`
+        // thunks) carry negative BodyNode ids (`<= TEXPR_FIRST_LOCAL_ID`),
+        // whereas `AST_NODE_GENERATED` (-1) is the sentinel for an absent node.
+        ^lambda_node_id: AST_NODE_GENERATED
         ^hits_pass: false
         if nodes[caller_node].rare == .Val(crare) {
             lambda_node_id = crare.lambda_bounds[li].lambda_node_id
-            if lambda_node_id >= 0 {
+            if lambda_node_id != AST_NODE_GENERATED {
                 loop ei in 0..<crare.lambda_bounds[li].call_edges.len() {
                     if sema_effect_node_index(calls.node_by_key, crare.lambda_bounds[li].call_edges[ei]) == .Val(target) && has_pass[target] {
                         hits_pass = true
@@ -867,7 +875,7 @@ priv sema_effect_pass_charge_lambda_bounds: fn(type_table: Interner, type_delta:
                 }
             }
         }
-        if lambda_node_id < 0 { skip }
+        if lambda_node_id == AST_NODE_GENERATED { skip }
         if !hits_pass {
             if nodes[caller_node].rare.in_place() == .Val(crare) {
                 crare.lambda_bounds[li].pass_charged = true

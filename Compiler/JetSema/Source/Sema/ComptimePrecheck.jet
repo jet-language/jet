@@ -1346,13 +1346,17 @@ SemaComptimeWalk: struct {
 // environment, program tables, available constants, values and memory plan
 // as the walk opened, and the host services lent to the threads. Each module
 // task holds its own copy.
-SemaComptimeWalkInputs: struct {
+priv SemaComptimeWalkInputsData: struct {
     environment: SemaScopeEnvironment,
     program: SemaProgramTables,
     available: SemaComptimeAvailableConstants,
     values: [SemaComptimeItemValue],
     memory_plan: SemaFunctionMemoryPlan,
     services: SemaHostServices,
+}
+
+SemaComptimeWalkInputs: struct {
+    shared: Shared<SemaComptimeWalkInputsData>,
 }
 
 // A module task the driver starts (sema_comptime_walk_start): its scope row,
@@ -1424,9 +1428,12 @@ sema_comptime_walk_open: fn(program: SemaProgramTables, host_hooks: SemaRegistra
 
 // The inputs of a walk's threads (SemaComptimeWalkInputs): the run's
 // environment, program tables, available constants, values and memory plan,
-// and the pure host services of `host_hooks`, the run's own.
+// and the pure host services of `host_hooks`, the run's own, wrapped in
+// Shared so every spawned task shares them without deep copying.
 sema_comptime_walk_inputs: fn(environment: SemaScopeEnvironment, program: SemaProgramTables, available: SemaComptimeAvailableConstants, values: [SemaComptimeItemValue], memory_plan: SemaFunctionMemoryPlan, host_hooks: SemaRegistrationHostHooks) -> SemaComptimeWalkInputs {
-    SemaComptimeWalkInputs{environment: environment.copy(), program: program.copy(), available: available.copy(), values: values.copy(), memory_plan: memory_plan.copy(), services: sema_host_services(host_hooks)}
+    ^walk_program: program.copy()
+    walk_program.registration_graph.counting = false
+    SemaComptimeWalkInputs{shared: Shared{SemaComptimeWalkInputsData{environment: environment.copy(), program: walk_program.move(), available: available.copy(), values: values.copy(), memory_plan: memory_plan.copy(), services: sema_host_services(host_hooks)}}}
 }
 
 // The source bytes of the function registered under `function_key`, a
@@ -1492,18 +1499,6 @@ sema_comptime_function_thread_scopes: fn(type_table: Interner, type_delta: ^[Int
     }
 }
 
-// A walk thread's program tables: the run's, sharing every
-// table, whose graph records the demand of the thread's checks in rows of
-// its own, so a check's capture holds only its own demand, and counts no
-// lookups (every lookup would take the shared counters' permit and serialize
-// the threads, as in sema_comptime_precheck_items).
-sema_comptime_function_thread_program: fn(program: SemaProgramTables) -> SemaProgramTables {
-    ^thread_program: program
-    thread_program.registration_graph.codec_demand = [SemaCodecDemand]{sema_codec_demand_new()}
-    thread_program.registration_graph.derive_demand = [SemaDeriveDemand]{sema_derive_demand_new()}
-    thread_program.registration_graph.counting = false
-    thread_program
-}
 
 // Starts the module tasks the walk's queued jobs need in the driver's
 // `group`, as threads are free. A module waiting for its first task starts
@@ -1552,16 +1547,23 @@ sema_comptime_walk_module: fn(inputs: SemaComptimeWalkInputs, slot: Int, module_
 }
 
 // Enters the task's copy of the run's environment in its module and prepares
-// the module's comptime scope (sema_comptime_enter_module) on a walk
-// thread's program tables (sema_comptime_function_thread_program), so the
-// scope counts no lookups and its demand stays out of the run's, then
-// checks the module's jobs on `fanout` threads that read the scope in
-// place (sema_comptime_walk_threads). A module that cannot be entered answers
-// each job with no check, so the driver queues none of its functions again.
+// the module's comptime scope (sema_comptime_enter_module) under a fresh
+// per-thread demand context (sema_thread_demand, sema_thread_no_counting), so
+// the scope counts no lookups and its demand stays out of the run's without
+// copying SemaProgramTables, then checks the module's jobs on `fanout` threads
+// that read the scope in place (sema_comptime_walk_threads). A module that
+// cannot be entered answers each job with no check, so the driver queues none
+// of its functions again.
 sema_comptime_walk_module_run: fn(inputs: SemaComptimeWalkInputs, slot: Int, module_identity: ModuleID, version: Int, fanout: Int, claims: Receiver<SemaComptimeFunctionJob>, answers: Sender<SemaComptimeWalkAnswer>) Err! {
-    prepared: sema_comptime_enter_module(inputs.environment, sema_comptime_function_thread_program(inputs.program), module_identity, version, false, 0, false)
-    if prepared.slot.move() == .Val(scope) {
-        sema_comptime_walk_threads(inputs, scope, slot, claims, answers, 1, fanout)!
+    ^entered_slot: SemaComptimeModuleScope?{None}
+    #Context(sema_thread_demand: Val(sema_thread_demand_new())) {
+        guard: inputs.shared.guard_read()
+        prepared: sema_comptime_enter_module(guard.value.environment, guard.value.program, module_identity, version, false, 0, false)
+        entered_slot = prepared.slot.move()
+    }
+    if entered_slot.move() == .Val(scope) {
+        shared_scope: Shared{scope}
+        sema_comptime_walk_threads(inputs, shared_scope, slot, claims, answers, 1, fanout)!
     } else {
         loop {
             job: claims.receive() !! break
@@ -1572,7 +1574,7 @@ sema_comptime_walk_module_run: fn(inputs: SemaComptimeWalkInputs, slot: Int, mod
 
 // Runs a module's threads `from` through `workers`, the last on the calling
 // thread, each under watch (sema_comptime_walk_watched).
-sema_comptime_walk_threads: fn(inputs: SemaComptimeWalkInputs, scope: SemaComptimeModuleScope, slot: Int, claims: Receiver<SemaComptimeFunctionJob>, answers: Sender<SemaComptimeWalkAnswer>, from: Int, workers: Int) Err! {
+sema_comptime_walk_threads: fn(inputs: SemaComptimeWalkInputs, scope: Shared<SemaComptimeModuleScope>, slot: Int, claims: Receiver<SemaComptimeFunctionJob>, answers: Sender<SemaComptimeWalkAnswer>, from: Int, workers: Int) Err! {
     if from >= workers {
         sema_comptime_walk_watched(inputs, scope, slot, claims, answers)!
         return
@@ -1587,7 +1589,7 @@ sema_comptime_walk_threads: fn(inputs: SemaComptimeWalkInputs, scope: SemaCompti
 // One thread of a module task, watched: its checks run on a task of their own
 // (sema_comptime_walk_checks), so a failure that stops them reaches the driver
 // as an answer, and the driver does not wait for their job forever.
-sema_comptime_walk_watched: fn(inputs: SemaComptimeWalkInputs, scope: SemaComptimeModuleScope, slot: Int, claims: Receiver<SemaComptimeFunctionJob>, answers: Sender<SemaComptimeWalkAnswer>) Err! {
+sema_comptime_walk_watched: fn(inputs: SemaComptimeWalkInputs, scope: Shared<SemaComptimeModuleScope>, slot: Int, claims: Receiver<SemaComptimeFunctionJob>, answers: Sender<SemaComptimeWalkAnswer>) Err! {
     sema_comptime_walk_watch: #Task(.Group) {
         checks: #Task sema_comptime_walk_checks(inputs, scope, slot, claims, answers)!
         // A refused answer means the driver is gone, with no one left to tell.
@@ -1595,25 +1597,39 @@ sema_comptime_walk_watched: fn(inputs: SemaComptimeWalkInputs, scope: SemaCompti
     }
 }
 
+priv sema_comptime_walk_thread_init: fn(inputs: SemaComptimeWalkInputs, scope: Shared<SemaComptimeModuleScope>) -> {environment: SemaScopeEnvironment, scopes: SemaComptimeScopes} {
+    inputs_guard: inputs.shared.guard_read()
+    scope_guard: scope.guard_read()
+    ^environment: inputs_guard.value.environment.copy()
+    environment.module_scope = Val(scope_guard.value.table.copy())
+    ^type_delta: [InternerDelta]{}
+    scopes: sema_comptime_function_thread_scopes(inputs_guard.value.program.registration_graph.interner, ^type_delta, scope_guard.value, inputs_guard.value.services)
+    {environment: environment.move(), scopes: scopes.move()}
+}
+
+priv sema_comptime_walk_check_one: fn(inputs: SemaComptimeWalkInputs, environment: ^SemaScopeEnvironment, comptime_scopes: ^SemaComptimeScopes, job: SemaComptimeFunctionJob) -> SemaComptimeFunctionResult? {
+    inputs_guard: inputs.shared.guard_read()
+    sema_comptime_function_precheck_one(^environment, inputs_guard.value.program, ^comptime_scopes, inputs_guard.value.available, inputs_guard.value.memory_plan, inputs_guard.value.values, job)
+}
+
 // Checks each job it takes from `claims` and answers it, until the driver
-// closes the module's channel, in its own environment and program tables
-// (each shares the run's rows until a check writes it), on its light copy of
+// closes the module's channel, in its own environment and per-thread demand
+// context (sema_thread_demand, sema_thread_no_counting), on its light copy of
 // the module's prepared scope (sema_comptime_function_thread_scopes) with
 // the host services lent to the walk's threads. The light rows keep their
 // types in the prepared scope, which a check reads in place through the
 // environment's `module_scope` (sema_scope_binding_type), as an item
 // precheck's module environment holds it.
-sema_comptime_walk_checks: fn(inputs: SemaComptimeWalkInputs, scope: SemaComptimeModuleScope, slot: Int, claims: Receiver<SemaComptimeFunctionJob>, answers: Sender<SemaComptimeWalkAnswer>) Err! {
-    // copy: each thread checks in an environment of its own.
-    ^environment: inputs.environment.copy()
-    environment.module_scope = Val(scope.table.copy())
-    program: sema_comptime_function_thread_program(inputs.program)
-    ^type_delta: [InternerDelta]{}
-    ^comptime_scopes: sema_comptime_function_thread_scopes(program.registration_graph.interner, ^type_delta, scope, inputs.services)
-    loop {
-        job: claims.receive() !! break
-        check: sema_comptime_function_precheck_one(^environment, program, ^comptime_scopes, inputs.available, inputs.memory_plan, inputs.values, job)
-        sema_comptime_walk_answer(answers, SemaComptimeWalkAnswer{slot: slot, job: job, check: check, entered: true, failure: None})!
+sema_comptime_walk_checks: fn(inputs: SemaComptimeWalkInputs, scope: Shared<SemaComptimeModuleScope>, slot: Int, claims: Receiver<SemaComptimeFunctionJob>, answers: Sender<SemaComptimeWalkAnswer>) Err! {
+    #Context(sema_thread_demand: Val(sema_thread_demand_new())) {
+        init: sema_comptime_walk_thread_init(inputs, scope)
+        ^environment: init.environment.move()
+        ^comptime_scopes: init.scopes.move()
+        loop {
+            job: claims.receive() !! break
+            check: sema_comptime_walk_check_one(inputs, ^environment, ^comptime_scopes, job)
+            sema_comptime_walk_answer(answers, SemaComptimeWalkAnswer{slot: slot, job: job, check: check, entered: true, failure: None})!
+        }
     }
 }
 

@@ -569,7 +569,7 @@ semindex_type_head: fn(ast_names: NameTable, item: Item) -> SemTypeHead? {
         .Tag(value) -> Val(SemTypeHead{name: ast_name_text(ast_names, value.name), kind: "tag", span: value.name_span})
         .Distinct(value) -> Val(SemTypeHead{name: ast_name_text(ast_names, value.name), kind: "type", span: value.name_span})
         .TypeAlias(value) -> Val(SemTypeHead{name: ast_name_text(ast_names, value.name), kind: "type", span: value.name_span})
-        .Func(_) | .UnitFamily(_) | .EffectDecl(_) | .Impl(_) | .Const(_) | .Test(_) | .ExternRust(_) | .Module(_) | .TemplateLoop(_) | .MarkerDecl(_) | .FactDecl(_) -> None
+        .Func(_) | .UnitFamily(_) | .EffectDecl(_) | .Impl(_) | .Const(_) | .Test(_) | .Module(_) | .TemplateLoop(_) | .MarkerDecl(_) | .FactDecl(_) -> None
     }
 }
 
@@ -889,7 +889,6 @@ semindex_item_head: fn(item: Item) -> {name: String, span: Span} {
         .Impl(x) -> {name: "Impl", span: x.span}
         .Const(x) -> {name: "Const", span: x.span}
         .Test(x) -> {name: "Test", span: x.span}
-        .ExternRust(x) -> {name: "ExternRust", span: x.span}
         .Module(x) -> {name: "Module", span: x.span}
         .TemplateLoop(x) -> {name: "TemplateLoop", span: x.span}
     }
@@ -1358,36 +1357,37 @@ semindex_item: fn(item: Item, db: ^SemDB, ctx: ^SemWalk, modules: [JetDriverDocM
                 semindex_slot_leave(^ctx, saved)
             }
         }
-        .ExternRust(block) -> {
-            loop function in block.functions {
-                fname: ast_name_text(ctx.ast_names, function.name)
-                db.defs.push(
-                    semindex_def(
-                        ctx,
-                        semindex_identity("fn", ctx.scope_identity, fname),
-                        ast_name_text(ctx.ast_names, function.name),
-                        semindex_display(ctx, None, fname),
-                        function.name_span,
-                        SemKind.Function{
-                            callable: SemCallable{
-                                params: semindex_params(ctx.ast_names, ctx.tables, function.params, ctx.source, false),
-                                signature_facts_available: true,
-                                return_type: function.return_type.copy(),
-                                failure_contract: None,
-                                failure_unavailable: Val(SemUnavailable{required_stage: "Typed", reason: "extern Jet boundary has no checked failure contract"}),
-                                foreign_boundary: true,
-                                effects: None,
-                                generic_parameters: None,
-                                generic_unavailable: Val(SemUnavailable{required_stage: "Typed", reason: "extern declarations expose no generic parameter facts"}),
-                            },
-                        },
-                    ),
-                )
-            }
-        }
         .Module(m) -> {
             if {
-                m.foreign != None -> {}
+                m.foreign == .Val(foreign) -> {
+                    if ast_name_text(ctx.ast_names, foreign.language) == "rust" {
+                        loop function in foreign.functions {
+                            fname: ast_name_text(ctx.ast_names, function.name)
+                            db.defs.push(
+                                semindex_def(
+                                    ctx,
+                                    semindex_identity("fn", ctx.scope_identity, fname),
+                                    ast_name_text(ctx.ast_names, function.name),
+                                    semindex_display(ctx, None, fname),
+                                    function.name_span,
+                                    SemKind.Function{
+                                        callable: SemCallable{
+                                            params: semindex_params(ctx.ast_names, ctx.tables, function.params, ctx.source, false),
+                                            signature_facts_available: true,
+                                            return_type: function.return_type.copy(),
+                                            failure_contract: None,
+                                            failure_unavailable: Val(SemUnavailable{required_stage: "Typed", reason: "extern Jet boundary has no checked failure contract"}),
+                                            foreign_boundary: true,
+                                            effects: None,
+                                            generic_parameters: None,
+                                            generic_unavailable: Val(SemUnavailable{required_stage: "Typed", reason: "extern declarations expose no generic parameter facts"}),
+                                        },
+                                    },
+                                ),
+                            )
+                        }
+                    }
+                }
                 ast_module_is_code(m) -> {
                     mname: ast_name_text(ctx.ast_names, m.name)
                     identity: if m.instance_identity == .Val(instance) { "instance:{instance.fingerprint}" } else { semindex_module_identity(ctx.scope_identity, mname) }
@@ -3368,7 +3368,7 @@ semindex_written_declarations: fn(items: [Item]) -> [SemDeclarationAt] {
                 output.push(SemDeclarationAt{span: value.span, kind: "enum"})
                 semindex_nominal_methods(value.methods, value.trait_impls, ^output)
             }
-            .EffectDecl(_) | .MarkerDecl(_) | .FactDecl(_) | .Distinct(_) | .TypeAlias(_) | .Trait(_) | .Tag(_) | .Const(_) | .Test(_) | .ExternRust(_) | .Module(_) | .TemplateLoop(_) -> {
+            .EffectDecl(_) | .MarkerDecl(_) | .FactDecl(_) | .Distinct(_) | .TypeAlias(_) | .Trait(_) | .Tag(_) | .Const(_) | .Test(_) | .Module(_) | .TemplateLoop(_) -> {
                 output.push(SemDeclarationAt{span: semindex_item_head(item).span, kind: ""})
             }
         }
@@ -3496,7 +3496,7 @@ semindex_exported: fn(ast_names: NameTable, item: Item) -> String? {
         .Tag(value) -> {
             if value.is_pub { name = Val(ast_name_text(ast_names, value.name)) }
         }
-        .Distinct(_) | .TypeAlias(_) | .UnitFamily(_) | .EffectDecl(_) | .Impl(_) | .Const(_) | .Test(_) | .ExternRust(_) | .Module(_) | .TemplateLoop(_) | .MarkerDecl(_) | .FactDecl(_) -> {}
+        .Distinct(_) | .TypeAlias(_) | .UnitFamily(_) | .EffectDecl(_) | .Impl(_) | .Const(_) | .Test(_) | .Module(_) | .TemplateLoop(_) | .MarkerDecl(_) | .FactDecl(_) -> {}
     }
     name
 }
@@ -3682,7 +3682,7 @@ semindex_collect_trait_contracts: fn(ast_names: NameTable, items: [Item], owner:
                     semindex_collect_trait_contracts(ast_names, body, owner, members, by_kind, ^contracts)
                 }
             }
-            .Func(_) | .Distinct(_) | .TypeAlias(_) | .UnitFamily(_) | .Trait(_) | .Tag(_) | .EffectDecl(_) | .Const(_) | .Test(_) | .ExternRust(_) | .TemplateLoop(_) | .MarkerDecl(_) | .FactDecl(_) -> {}
+            .Func(_) | .Distinct(_) | .TypeAlias(_) | .UnitFamily(_) | .Trait(_) | .Tag(_) | .EffectDecl(_) | .Const(_) | .Test(_) | .TemplateLoop(_) | .MarkerDecl(_) | .FactDecl(_) -> {}
         }
     }
 }
@@ -3695,7 +3695,7 @@ semindex_find_declaration: fn(items: [Item], span: Span) -> Item? {
             .Struct(value) -> { declaration = Val(value.name_span) }
             .Enum(value) -> { declaration = Val(value.name_span) }
             .Trait(value) -> declaration = Val(value.name_span)
-            .Func(_) | .TypeAlias(_) | .UnitFamily(_) | .Tag(_) | .EffectDecl(_) | .Impl(_) | .Const(_) | .Test(_) | .ExternRust(_) | .Module(_) | .TemplateLoop(_) | .MarkerDecl(_) | .FactDecl(_) -> {}
+            .Func(_) | .TypeAlias(_) | .UnitFamily(_) | .Tag(_) | .EffectDecl(_) | .Impl(_) | .Const(_) | .Test(_) | .Module(_) | .TemplateLoop(_) | .MarkerDecl(_) | .FactDecl(_) -> {}
         }
         if declaration == .Val(found) {
             if found.start == span.start && found.end == span.end { return Val(item.copy()) }
@@ -3709,7 +3709,7 @@ semindex_find_declaration: fn(items: [Item], span: Span) -> Item? {
                     else -> {}
                 }
             }
-            .Func(_) | .Struct(_) | .Enum(_) | .Distinct(_) | .TypeAlias(_) | .UnitFamily(_) | .Trait(_) | .Tag(_) | .EffectDecl(_) | .Impl(_) | .Const(_) | .Test(_) | .ExternRust(_) | .TemplateLoop(_) | .MarkerDecl(_) | .FactDecl(_) -> {}
+            .Func(_) | .Struct(_) | .Enum(_) | .Distinct(_) | .TypeAlias(_) | .UnitFamily(_) | .Trait(_) | .Tag(_) | .EffectDecl(_) | .Impl(_) | .Const(_) | .Test(_) | .TemplateLoop(_) | .MarkerDecl(_) | .FactDecl(_) -> {}
         }
         if nested_items == .Val(body) {
             if semindex_find_declaration(body, span) == .Val(nested) { return Val(nested) }
@@ -3762,7 +3762,7 @@ semindex_convert_defs: fn(defs: ^^[SemDef], members: [SemMember], view_provenanc
                         associated: [loop entry in trait_def.assoc_types { SemAssociatedType{name: ast_name_text(doc_module.ast_names, entry.name), ty: None} }]
                         contracts.push(SemTraitContract{trait_name: ast_name_text(doc_module.ast_names, trait_def.name), associated_types: associated, methods: semindex_member_signatures(members, by_kind, tname, "trait_requirement", tname)})
                     }
-                    .Func(_) | .TypeAlias(_) | .UnitFamily(_) | .Tag(_) | .EffectDecl(_) | .Impl(_) | .Const(_) | .Test(_) | .ExternRust(_) | .Module(_) | .TemplateLoop(_) | .MarkerDecl(_) | .FactDecl(_) -> {}
+                    .Func(_) | .TypeAlias(_) | .UnitFamily(_) | .Tag(_) | .EffectDecl(_) | .Impl(_) | .Const(_) | .Test(_) | .Module(_) | .TemplateLoop(_) | .MarkerDecl(_) | .FactDecl(_) -> {}
                 }
             }
         }

@@ -68,7 +68,11 @@ ir_fix_expr: fn(m: IRModule, p: IRProgram, b: ^IRBuilder, expression: Int, slot:
     if slot < 0 || expression <= IR_FIRST_NODE_ID {
         return
     }
-    function: ir_builder_body(p, b.row)[0].copy()
+    row: b.row.copy()
+    ir_fix_expr_in(m, p, ^b, ir_builder_body(p, row)[0], expression, slot)
+}
+
+priv ir_fix_expr_in: fn(m: IRModule, p: IRProgram, b: ^IRBuilder, function: FnBody, expression: Int, slot: Int) {
     if function.fixed_tags.len() == 0 || b.instance.names.len() > 0 {
         return
     }
@@ -248,20 +252,22 @@ ir_masked_assign: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, place: BodyPlace
 // in every loop of the function (its body may run again after one), every
 // assignment also keeps its old value where `live` is false. Every return
 // of the function gives the chosen value where `live` is false.
-ir_masked_exits: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, function: FnBody) {
-    // The body the builder reads (ir_body_stmt, ir_masked_branch): an early
-    // return is the last statement of a masked `if`'s arm.
-    tree: ir_builder_body(p, b.row)[0].tree.copy()
-    ^found: false
+priv ir_tree_has_masked_return: fn(p: IRProgram, b: IRBuilder, tree: BodyTree) -> Bool {
     loop statement in tree.stmts {
         if statement == .If(_, then_body, _, _, span) {
             if then_body.len() > 0 && ir_masked_branch(p, b, span) {
                 last: body_stmt(tree, then_body[then_body.len() - 1])
-                if last == .Return(_, _) { found = true }
+                if last == .Return(_, _) { return true }
             }
         }
     }
-    if !found {
+    false
+}
+
+ir_masked_exits: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, function: FnBody) {
+    // The body the builder reads (ir_body_stmt, ir_masked_branch): an early
+    // return is the last statement of a masked `if`'s arm.
+    if !ir_tree_has_masked_return(p, b, ir_builder_body(p, b.row)[0].tree) {
         return
     }
     bool_row: ir_type_row(^m, TYPE_ID_BOOL) ?? 0

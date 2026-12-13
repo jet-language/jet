@@ -51,12 +51,14 @@ use jet_foundation.[
     ast_over_expr_kind,
     ast_over_expr_list_lit,
     ast_over_expr_map_lit,
+    ast_over_expr_member_spread,
     ast_over_expr_method_call,
     ast_over_expr_ok,
     ast_over_expr_opt_field,
     ast_over_expr_opt_method_call,
     ast_over_expr_or_fallback,
     ast_over_expr_paren,
+    ast_over_expr_pipe,
     ast_over_expr_place,
     ast_over_expr_present,
     ast_over_expr_source_span,
@@ -358,14 +360,44 @@ sema_stmt_call_return_views_for_expr: fn(ast_names: NameTable, tables: ASTTables
             // A call through a callable local publishes at its whole span.
             return sema_stmt_call_return_views_at(sema_expr_local_call_span(tables, own, call), context)
         }
-        .MethodCall -> return sema_stmt_call_return_views_at(ast_over_expr_method_call(tables, own, expr).method_span, context)
+        .MethodCall -> {
+            method_view: ast_over_expr_method_call(tables, own, expr)
+            direct: sema_stmt_call_return_views_at(method_view.method_span, context)
+            if direct.len() > 0 { return direct }
+            args: ast_view_owned(method_view.args)
+            if method_view.method == NAME_MOVE && args.len() == 0 && method_view.type_args.len() == 0 {
+                return sema_stmt_call_return_views_for_expr(ast_names, tables, own, method_view.receiver, scopes, context)
+            }
+            variant_name: sema_check_name_text(ast_names, context, method_view.method)
+            if args.len() > 0 && sema_stmt_is_enum_ctor(ast_names, tables, own, method_view.receiver, variant_name, scopes) {
+                ^result: [SemaCallReturnViewFact]{}
+                loop (arg_index, arg) in args {
+                    member: if arg.label == .Val(lbl) { sema_check_name_text(ast_names, context, lbl.name) } else { "{arg_index}" }
+                    loop fact in sema_stmt_call_return_views_for_expr(ast_names, tables, own, arg.expr, scopes, context) {
+                        ^slot: [String]{variant_name.copy(), member.copy()}
+                        loop part in fact.slot { slot.push(part) }
+                        arg_span: if fact.span == None { Val(ast_over_expr_source_span(tables, own, arg.expr)) } else { fact.span.copy() }
+                        result.push(SemaCallReturnViewFact{slot: slot, access: fact.access.copy(), places: fact.places.copy(), sources: fact.sources.copy(), temporaries: fact.temporaries.copy(), span: arg_span})
+                    }
+                }
+                return result
+            }
+            return [SemaCallReturnViewFact]{}
+        }
         .OptMethodCall -> return sema_stmt_call_return_views_at(ast_over_expr_opt_method_call(tables, own, expr).method_span, context)
         .CallValue -> return sema_stmt_call_return_views_at(ast_over_expr_call_value(tables, own, expr).span, context)
+        .Unary -> return sema_stmt_call_return_views_at(ast_over_expr_span(tables, own, expr), context)
+        .Binary -> return sema_stmt_call_return_views_at(ast_over_expr_span(tables, own, expr), context)
         .Paren -> return sema_stmt_call_return_views_for_expr(ast_names, tables, own, ast_over_expr_paren(tables, own, expr).value, scopes, context)
         .Place -> return sema_stmt_call_return_views_for_expr(ast_names, tables, own, ast_over_expr_place(tables, own, expr).value, scopes, context)
         .Tainted -> return sema_stmt_call_return_views_for_expr(ast_names, tables, own, ast_over_expr_tainted(tables, own, expr).value, scopes, context)
         .Try -> return sema_stmt_success_rail_facts(sema_stmt_call_return_views_for_expr(ast_names, tables, own, ast_over_expr_try(tables, own, expr).value, scopes, context))
         .Present -> return sema_stmt_call_return_views_for_expr(ast_names, tables, own, ast_over_expr_present(tables, own, expr).value, scopes, context)
+        .Pipe -> {
+            pipe_view: ast_over_expr_pipe(tables, own, expr)
+            target: if pipe_view.steps.len() > 0 { pipe_view.steps[pipe_view.steps.len() - 1].value } else { pipe_view.head }
+            return sema_stmt_call_return_views_for_expr(ast_names, tables, own, target, scopes, context)
+        }
         .OrFallback -> {
             or_view: ast_over_expr_or_fallback(tables, own, expr)
             ^result: sema_stmt_success_rail_facts(sema_stmt_call_return_views_for_expr(ast_names, tables, own, or_view.value, scopes, context))
@@ -401,11 +433,98 @@ sema_stmt_call_return_views_for_expr: fn(ast_names: NameTable, tables: ASTTables
         // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
         .StructLit -> return sema_stmt_call_return_views_for_fields(ast_names, tables, own, ast_view_owned(ast_over_expr_struct_lit(tables, own, expr).fields), scopes, context)
         .TypedLit -> {
-            body: ast_over_expr_typed_lit(tables, own, expr).body
+            typed_lit: ast_over_expr_typed_lit(tables, own, expr)
+            body: typed_lit.body
             if body == .Fields(fields) {
                 return sema_stmt_call_return_views_for_fields(ast_names, tables, own, fields, scopes, context)
             }
-            return [SemaCallReturnViewFact]{}
+            ^result: [SemaCallReturnViewFact]{}
+            if body == .Elements(items) {
+                loop item in items {
+                    sema_stmt_call_return_views_for_element(ast_names, tables, own, item, scopes, context, ^result)
+                }
+                return result
+            }
+            if body == .Entries(entries) {
+                loop entry in entries {
+                    sema_stmt_call_return_views_for_element(ast_names, tables, own, entry.key, scopes, context, ^result)
+                    sema_stmt_call_return_views_for_element(ast_names, tables, own, entry.value, scopes, context, ^result)
+                }
+                return result
+            }
+            if body == .Value(inner) {
+                if typed_lit.head == .Val(head_ty) {
+                    if !sema_stmt_syntax_type_may_hold_view(head_ty) { return result }
+                    if head_ty == .List(_) || head_ty == .FixedList(_, _) {
+                        sema_stmt_call_return_views_for_element(ast_names, tables, own, inner, scopes, context, ^result)
+                        return result
+                    }
+                    return sema_stmt_call_return_views_for_expr(ast_names, tables, own, inner, scopes, context)
+                }
+                return sema_stmt_call_return_views_for_expr(ast_names, tables, own, inner, scopes, context)
+            }
+            return result
+        }
+        .ListLit -> {
+            ^result: [SemaCallReturnViewFact]{}
+            elements: ast_view_owned(ast_over_expr_list_lit(tables, own, expr).elements)
+            loop item in elements {
+                sema_stmt_call_return_views_for_element(ast_names, tables, own, item, scopes, context, ^result)
+            }
+            return result
+        }
+        .MapLit -> {
+            ^result: [SemaCallReturnViewFact]{}
+            entries: ast_view_owned(ast_over_expr_map_lit(tables, own, expr).entries)
+            loop entry in entries {
+                sema_stmt_call_return_views_for_element(ast_names, tables, own, entry.key, scopes, context, ^result)
+                sema_stmt_call_return_views_for_element(ast_names, tables, own, entry.value, scopes, context, ^result)
+            }
+            return result
+        }
+        .TupleLit -> {
+            ^result: [SemaCallReturnViewFact]{}
+            fields: ast_view_owned(ast_over_expr_tuple_lit(tables, own, expr).fields)
+            loop (index, field) in fields {
+                field_text: sema_check_name_text(ast_names, context, field.name)
+                member: if field_text != "" { field_text } else { "{index}" }
+                loop fact in sema_stmt_call_return_views_for_expr(ast_names, tables, own, field.value, scopes, context) {
+                    ^slot: [String]{member.copy()}
+                    loop part in fact.slot { slot.push(part) }
+                    span: if fact.span == None { Val(ast_over_expr_source_span(tables, own, field.value)) } else { fact.span.copy() }
+                    result.push(SemaCallReturnViewFact{slot: slot, access: fact.access.copy(), places: fact.places.copy(), sources: fact.sources.copy(), temporaries: fact.temporaries.copy(), span: span})
+                }
+            }
+            return result
+        }
+        .EnumLit -> {
+            enum_lit: ast_over_expr_enum_lit(tables, own, expr)
+            variant_name: sema_check_name_text(ast_names, context, enum_lit.variant)
+            args: ast_view_owned(enum_lit.args)
+            ^result: [SemaCallReturnViewFact]{}
+            loop (arg_index, arg) in args {
+                if arg == {
+                    .Positional(inner) -> {
+                        member: "{arg_index}"
+                        loop fact in sema_stmt_call_return_views_for_expr(ast_names, tables, own, inner, scopes, context) {
+                            ^slot: [String]{variant_name.copy(), member.copy()}
+                            loop part in fact.slot { slot.push(part) }
+                            arg_span: if fact.span == None { Val(ast_over_expr_source_span(tables, own, inner)) } else { fact.span.copy() }
+                            result.push(SemaCallReturnViewFact{slot: slot, access: fact.access.copy(), places: fact.places.copy(), sources: fact.sources.copy(), temporaries: fact.temporaries.copy(), span: arg_span})
+                        }
+                    }
+                    .Named(field_name, inner) -> {
+                        member: sema_check_name_text(ast_names, context, field_name)
+                        loop fact in sema_stmt_call_return_views_for_expr(ast_names, tables, own, inner, scopes, context) {
+                            ^slot: [String]{variant_name.copy(), member.copy()}
+                            loop part in fact.slot { slot.push(part) }
+                            arg_span: if fact.span == None { Val(ast_over_expr_source_span(tables, own, inner)) } else { fact.span.copy() }
+                            result.push(SemaCallReturnViewFact{slot: slot, access: fact.access.copy(), places: fact.places.copy(), sources: fact.sources.copy(), temporaries: fact.temporaries.copy(), span: arg_span})
+                        }
+                    }
+                }
+            }
+            return result
         }
         .Field -> {
             field_view: ast_over_expr_field(tables, own, expr)
@@ -415,7 +534,23 @@ sema_stmt_call_return_views_for_expr: fn(ast_names: NameTable, tables: ASTTables
             opt_field_view: ast_over_expr_opt_field(tables, own, expr)
             return sema_stmt_call_return_views_of_member(ast_names, tables, own, opt_field_view.base, sema_check_name_text(ast_names, context, opt_field_view.member), scopes, context)
         }
-        .Str | .StrMatchLit | .BinMatchLit | .Int | .Float | .Bool | .Unit | .Char | .ListLit | .MemberSpread | .Spread | .MapLit | .Index | .Slice | .Range | .Ident | .Unary | .Binary | .CompareChain | .UnitLit | .Deref | .RawOf | .Copy | .EnumLit | .Absent | .Todo | .NoElse | .PatternTest | .Ok | .Err | .TupleLit | .Lambda | .PtrFromAddr | .ComptimeName | .Pipe | .TypeValue -> [SemaCallReturnViewFact]{}
+        .Index -> {
+            index_view: ast_over_expr_index(tables, own, expr)
+            if ast_over_expr_kind(tables, own, index_view.index) == .Range { return [SemaCallReturnViewFact]{} }
+            ^result: [SemaCallReturnViewFact]{}
+            loop fact in sema_stmt_call_return_views_for_expr(ast_names, tables, own, index_view.base, scopes, context) {
+                if fact.slot.len() == 0 || fact.slot[0] != "[]" { skip }
+                ^slot: [String]{}
+                loop part_index in 1..<fact.slot.len() {
+                    slot.push(fact.slot[part_index].copy())
+                }
+                result.push(SemaCallReturnViewFact{slot: slot, access: fact.access.copy(), places: fact.places.copy(), sources: fact.sources.copy(), temporaries: fact.temporaries.copy(), span: fact.span.copy()})
+            }
+            return result
+        }
+        .Spread -> return sema_stmt_call_return_views_for_expr(ast_names, tables, own, ast_over_expr_spread(tables, own, expr).value, scopes, context)
+        .MemberSpread -> return sema_stmt_call_return_views_for_expr(ast_names, tables, own, ast_over_expr_member_spread(tables, own, expr).base, scopes, context)
+        .Str | .StrMatchLit | .BinMatchLit | .Int | .Float | .Bool | .Unit | .Char | .Slice | .Range | .Ident | .CompareChain | .UnitLit | .Deref | .RawOf | .Copy | .Absent | .Todo | .NoElse | .PatternTest | .Ok | .Err | .Lambda | .PtrFromAddr | .ComptimeName | .TypeValue -> [SemaCallReturnViewFact]{}
     }
 }
 
@@ -455,6 +590,24 @@ sema_stmt_call_return_views_for_fields: fn(ast_names: NameTable, tables: ASTTabl
     result
 }
 
+// An element (or map key or value) of a collection literal fills the
+// collection's element slot `[]`; a spread brings the spread collection's
+// element slots unchanged.
+sema_stmt_call_return_views_for_element: fn(ast_names: NameTable, tables: ASTTables, own: ASTTables, item: ExprNode, scopes: SemaScopeTable, context: SemaCheckContext, result: ^[SemaCallReturnViewFact]) {
+    if ast_over_expr_kind(tables, own, item) == .Spread {
+        loop fact in sema_stmt_call_return_views_for_expr(ast_names, tables, own, ast_over_expr_spread(tables, own, item).value, scopes, context) {
+            result.push(fact)
+        }
+        return
+    }
+    loop fact in sema_stmt_call_return_views_for_expr(ast_names, tables, own, item, scopes, context) {
+        ^slot: [String]{"[]"}
+        loop part in fact.slot { slot.push(part) }
+        span: if fact.span == None { Val(ast_over_expr_source_span(tables, own, item)) } else { fact.span.copy() }
+        result.push(SemaCallReturnViewFact{slot: slot, access: fact.access.copy(), places: fact.places.copy(), sources: fact.sources.copy(), temporaries: fact.temporaries.copy(), span: span})
+    }
+}
+
 sema_stmt_local_view_facts_for_expr: fn(type_delta: [InternerDelta], type_table: Interner, ast_names: NameTable, tables: ASTTables, own: ^ASTTables, expr: ExprNode, scopes: SemaScopeTable, state: ^SemaOwnershipState, context: ^SemaCheckContext) -> [SemaCallReturnViewFact] {
     sema_stmt_local_view_facts_inner(type_delta, type_table, ast_names, tables, ^own, expr, scopes, ^state, ^context, false, true, false)
 }
@@ -466,15 +619,53 @@ sema_stmt_local_view_facts_for_store: fn(type_delta: [InternerDelta], type_table
     sema_stmt_local_view_facts_inner(type_delta, type_table, ast_names, tables, ^own, expr, scopes, ^state, ^context, false, allow_aggregate, true)
 }
 
+// A binding declared inside a rolled-back sub-expression scope (such as a
+// pipe step's hidden `<>` binding) is no longer in `scopes`, but its active
+// view facts and local provenance remain in `state` and `context`.
+priv sema_stmt_rolled_back_view_facts: fn(name: String, state: SemaOwnershipState, context: SemaCheckContext) -> [SemaCallReturnViewFact] {
+    ^carrier_id_opt: SymbolID?{None}
+    ^decl_index: state.declarations.len() - 1
+    loop decl_index >= 0 {
+        if state.declarations[decl_index].name == name {
+            carrier_id_opt = Val(state.declarations[decl_index].id)
+            break
+        }
+        decl_index -= 1
+    }
+    carrier_id: carrier_id_opt ?? return [SemaCallReturnViewFact]{}
+    ^result: [SemaCallReturnViewFact]{}
+    loop fact in state.views {
+        if fact.carrier_id != carrier_id || !fact.active { skip }
+        ^slot: [String]{}
+        loop part in fact.output_path {
+            slot.push(if part.starts_with(".") { part.slice(1, part.len()) } else { part.copy() })
+        }
+        ^sources: [ViewSourcePath]{}
+        loop local_fact in context.local_view_provenance {
+            if local_fact.carrier_id == carrier_id && sema_stmt_view_slot_equal(local_fact.output_path, slot) {
+                loop source in local_fact.sources { sources.push(source.copy()) }
+            }
+        }
+        result.push(SemaCallReturnViewFact{slot: slot.move(), access: fact.access, places: [SemaOwnershipPlace]{fact.source.copy()}, sources: sources})
+    }
+    if result.len() == 0 {
+        loop local_fact in context.local_view_provenance {
+            if local_fact.carrier_id != carrier_id { skip }
+            result.push(SemaCallReturnViewFact{slot: local_fact.output_path.copy(), access: local_fact.access, places: [SemaOwnershipPlace]{}, sources: local_fact.sources.copy()})
+        }
+    }
+    result
+}
+
 // `elements` reads the elements of a list, map or tuple literal; without it
 // such a literal keeps no views.
 sema_stmt_local_view_facts_inner: fn(type_delta: [InternerDelta], type_table: Interner, ast_names: NameTable, tables: ASTTables, own: ^ASTTables, expr: ExprNode, scopes: SemaScopeTable, state: ^SemaOwnershipState, context: ^SemaCheckContext, aggregate: Bool, allow_aggregate: Bool, elements: Bool) -> [SemaCallReturnViewFact] {
     // `Ok(x)` stores its payload as `Val(x)` does: its views stay in the
-    // same slot. `Err(x)` stores an error value on the failure rail, which
-    // holds views only through a literal or carrier written in it.
+    // same slot. `Err(x)` stores an error value on the failure rail.
     if allow_aggregate && (ast_over_expr_kind(tables, own, expr) == .Call || ast_over_expr_kind(tables, own, expr) == .Err) {
         if sema_stmt_result_carrier(ast_names, tables, own, expr, scopes, context) == .Val(carrier) {
-            payload_facts: sema_stmt_local_view_facts_inner(type_delta, type_table, ast_names, tables, ^own, carrier.value, scopes, ^state, ^context, aggregate || !carrier.failure, true, elements)
+            use_aggregate: aggregate || !carrier.failure || sema_string_view_call_sources(type_table, type_delta, ast_names, tables, own, carrier.value, scopes, state).len() == 0
+            payload_facts: sema_stmt_local_view_facts_inner(type_delta, type_table, ast_names, tables, ^own, carrier.value, scopes, ^state, ^context, use_aggregate, true, elements)
             if carrier.failure { return sema_stmt_failure_rail_facts(payload_facts) }
             return payload_facts
         }
@@ -482,7 +673,8 @@ sema_stmt_local_view_facts_inner: fn(type_delta: [InternerDelta], type_table: In
     if ast_over_expr_kind(tables, own, expr) == {
         .Ident -> {
             name: ast_over_expr_ident(tables, own, expr).name
-            index: sema_scope_resolve_index(scopes, sema_check_name_text(ast_names, context, name)) ?? return [SemaCallReturnViewFact]{}
+            name_text: sema_check_name_text(ast_names, context, name)
+            index: sema_scope_resolve_index(scopes, name_text) ?? return sema_stmt_rolled_back_view_facts(name_text, state, context)
             symbol: scopes.bindings[index].symbol
             ^result: [SemaCallReturnViewFact]{}
             // Each projected field is spanned at the name it projects.
@@ -494,10 +686,7 @@ sema_stmt_local_view_facts_inner: fn(type_delta: [InternerDelta], type_table: In
                 loop part in local_fact.output_path {
                     ^member: part.copy()
                     if part.starts_with(".") { member = part.slice(1, part.len()) }
-                    // The failure rail is no field: the error value stands
-                    // in the carrier itself.
-                    if member == SEMA_VIEW_FAILURE_SLOT { skip }
-                    if part.starts_with("[") || part == "*" {
+                    if member == SEMA_VIEW_FAILURE_SLOT || part.starts_with("[") || part == "*" {
                         projectable = false
                         break
                     }
@@ -508,10 +697,10 @@ sema_stmt_local_view_facts_inner: fn(type_delta: [InternerDelta], type_table: In
                 if projectable {
                     places = sema_ownership_places_from_expr_in_state(ast_names, tables, own, projected_expr, scopes, state)
                 }
-                // An element (`[]`) or deref (`*`) slot is no field to project:
-                // a value stored from the local keeps the owners the local
-                // holds at that slot (`views = inner`, `inner[0]`, `...inner`).
-                if !projectable && elements {
+                // A failure-rail (`!`), element (`[]`), or deref (`*`) slot is
+                // no field to project: look up the owners the local holds at
+                // that slot directly in `state.views`.
+                if !projectable && (elements || sema_stmt_failure_slot(local_fact.output_path)) {
                     owner_path: sema_stmt_view_owner_path(local_fact.output_path)
                     loop view in state.views {
                         if view.active && view.carrier_id == symbol.id && sema_stmt_view_slot_equal(view.output_path, owner_path) {
@@ -603,6 +792,11 @@ sema_stmt_local_view_facts_inner: fn(type_delta: [InternerDelta], type_table: In
         .Try -> return sema_stmt_success_rail_facts(sema_stmt_local_view_facts_inner(type_delta, type_table, ast_names, tables, ^own, ast_over_expr_try(tables, own, expr).value, scopes, ^state, ^context, aggregate, allow_aggregate, elements))
         .Present -> return sema_stmt_local_view_facts_inner(type_delta, type_table, ast_names, tables, ^own, ast_over_expr_present(tables, own, expr).value, scopes, ^state, ^context, aggregate || allow_aggregate, allow_aggregate, elements)
         .Ok -> return sema_stmt_local_view_facts_inner(type_delta, type_table, ast_names, tables, ^own, ast_over_expr_ok(tables, own, expr).value, scopes, ^state, ^context, aggregate || allow_aggregate, allow_aggregate, elements)
+        .Pipe -> {
+            step_count: ast_over_expr_pipe(tables, own, expr).steps.len()
+            target: if step_count > 0 { ast_over_expr_pipe(tables, own, expr).steps[step_count - 1].value } else { ast_over_expr_pipe(tables, own, expr).head }
+            return sema_stmt_local_view_facts_inner(type_delta, type_table, ast_names, tables, ^own, target, scopes, ^state, ^context, aggregate, allow_aggregate, elements)
+        }
         .Place -> {
             value: ast_over_expr_place(tables, own, expr).value
             access: ast_over_expr_place(tables, own, expr).access
@@ -627,11 +821,24 @@ sema_stmt_local_view_facts_inner: fn(type_delta: [InternerDelta], type_table: In
             if sema_stmt_val_payload(tables, own, expr) == .Val(payload) {
                 return sema_stmt_local_view_facts_inner(type_delta, type_table, ast_names, tables, ^own, payload, scopes, ^state, ^context, true, true, elements)
             }
+            typed_head: ast_over_expr_typed_lit(tables, own, expr).head
             body: ast_over_expr_typed_lit(tables, own, expr).body
             if body == .Fields(fields) {
                 return sema_stmt_local_view_facts_fields(type_delta, type_table, ast_names, tables, ^own, fields, true, scopes, ^state, ^context, elements)
             }
             ^result: [SemaCallReturnViewFact]{}
+            if body == .Value(inner) {
+                if typed_head == .Val(head_ty) {
+                    if !sema_stmt_syntax_type_may_hold_view(head_ty) { return result }
+                    if head_ty == .List(_) || head_ty == .FixedList(_, _) {
+                        if !elements { return result }
+                        sema_stmt_local_view_facts_element(type_delta, type_table, ast_names, tables, ^own, inner, scopes, ^state, ^context, ^result)
+                        return result
+                    }
+                    return sema_stmt_local_view_facts_inner(type_delta, type_table, ast_names, tables, ^own, inner, scopes, ^state, ^context, true, true, elements)
+                }
+                return sema_stmt_local_view_facts_inner(type_delta, type_table, ast_names, tables, ^own, inner, scopes, ^state, ^context, true, true, elements)
+            }
             if !elements { return result }
             if body == .Elements(items) {
                 loop item in items {
@@ -821,7 +1028,11 @@ sema_stmt_local_view_facts_inner: fn(type_delta: [InternerDelta], type_table: In
             }
             return result
         }
-        .Str | .StrMatchLit | .BinMatchLit | .Int | .Float | .Bool | .Unit | .Char | .MemberSpread | .Spread | .Range | .Call | .Unary | .Binary | .CompareChain | .UnitLit | .Deref | .RawOf | .Copy | .OptMethodCall | .Absent | .Todo | .NoElse | .PatternTest | .Err | .Lambda | .CallValue | .PtrFromAddr | .ComptimeName | .Pipe | .TypeValue -> [SemaCallReturnViewFact]{}
+        .MemberSpread -> {
+            base: ast_over_expr_member_spread(tables, own, expr).base
+            return sema_stmt_local_view_facts_inner(type_delta, type_table, ast_names, tables, ^own, base, scopes, ^state, ^context, true, true, elements)
+        }
+        .Str | .StrMatchLit | .BinMatchLit | .Int | .Float | .Bool | .Unit | .Char | .Spread | .Range | .Call | .Unary | .Binary | .CompareChain | .UnitLit | .Deref | .RawOf | .Copy | .OptMethodCall | .Absent | .Todo | .NoElse | .PatternTest | .Err | .Lambda | .CallValue | .PtrFromAddr | .ComptimeName | .TypeValue -> [SemaCallReturnViewFact]{}
     }
 }
 
@@ -831,7 +1042,8 @@ sema_stmt_local_view_facts_inner: fn(type_delta: [InternerDelta], type_table: In
 // it spreads unchanged.
 sema_stmt_local_view_facts_element: fn(type_delta: [InternerDelta], type_table: Interner, ast_names: NameTable, tables: ASTTables, own: ^ASTTables, item: ExprNode, scopes: SemaScopeTable, state: ^SemaOwnershipState, context: ^SemaCheckContext, result: ^[SemaCallReturnViewFact]) {
     if ast_over_expr_kind(tables, own, item) == .Spread {
-        loop fact in sema_stmt_local_view_facts_inner(type_delta, type_table, ast_names, tables, ^own, ast_over_expr_spread(tables, own, item).value, scopes, ^state, ^context, true, true, true) {
+        spread_value: ast_over_expr_spread(tables, own, item).value
+        loop fact in sema_stmt_local_view_facts_inner(type_delta, type_table, ast_names, tables, ^own, spread_value, scopes, ^state, ^context, true, true, true) {
             result.push(fact)
         }
         return
@@ -846,13 +1058,18 @@ sema_stmt_local_view_facts_element: fn(type_delta: [InternerDelta], type_table: 
 
 priv sema_stmt_is_enum_ctor: fn(ast_names: NameTable, tables: ASTTables, own: ASTTables, receiver: ExprNode, method: String, scopes: SemaScopeTable) -> Bool {
     if !sema_checked_module_uppercase(method) { return false }
-    if ast_over_expr_kind(tables, own, receiver) == .Ident {
+    kind: ast_over_expr_kind(tables, own, receiver)
+    if kind == .Ident {
         ident_view: ast_over_expr_ident(tables, own, receiver)
         name: ident_view.name
         if sema_scope_resolve(scopes, ast_over_name_text(ast_names, own, name)) == .Val(symbol) {
             return symbol.kind == SymbolKind.Type
         }
         return sema_checked_module_uppercase(ast_over_name_text(ast_names, own, name))
+    }
+    if kind == .Field {
+        field_view: ast_over_expr_field(tables, own, receiver)
+        return sema_checked_module_uppercase(ast_over_name_text(ast_names, own, field_view.member))
     }
     false
 }
@@ -963,16 +1180,14 @@ sema_stmt_report_temporary_view_sources: fn(fact: SemaCallReturnViewFact, diagno
     fact.temporaries.len() > 0
 }
 
-// Whether `expr` stores a record literal (or a view held by one) that may
-// carry views: the literal itself, a projection of it, or a carrier written
-// around it (the compiler's own `Ok(..)` and `Err(..)`, `Val(..)` and
-// `T?{..}`), which stores it as its payload.
-sema_stmt_has_struct_view_source: fn(ast_names: NameTable, tables: ASTTables, own: ASTTables, expr: ExprNode, scopes: SemaScopeTable, context: SemaCheckContext) -> Bool {
+// Whether `expr` stores a record literal (or a projection/carrier of one)
+// whose local views conflict with existing live views at a binding boundary.
+priv sema_stmt_has_record_view_source: fn(ast_names: NameTable, tables: ASTTables, own: ASTTables, expr: ExprNode, scopes: SemaScopeTable, context: SemaCheckContext) -> Bool {
     if sema_stmt_result_carrier(ast_names, tables, own, expr, scopes, context) == .Val(carrier) {
-        return sema_stmt_has_struct_view_source(ast_names, tables, own, carrier.value, scopes, context)
+        return sema_stmt_has_record_view_source(ast_names, tables, own, carrier.value, scopes, context)
     }
     if sema_stmt_val_payload(tables, own, expr) == .Val(payload) {
-        return sema_stmt_has_struct_view_source(ast_names, tables, own, payload, scopes, context)
+        return sema_stmt_has_record_view_source(ast_names, tables, own, payload, scopes, context)
     }
     if ast_over_expr_kind(tables, own, expr) == {
         .StructLit -> true
@@ -984,11 +1199,122 @@ sema_stmt_has_struct_view_source: fn(ast_names: NameTable, tables: ASTTables, ow
         .Field -> {
             field_view: ast_over_expr_field(tables, own, expr)
             base: field_view.base
+            sema_stmt_has_record_view_source(ast_names, tables, own, base, scopes, context)
+        }
+        .OptField -> {
+            opt_field_view: ast_over_expr_opt_field(tables, own, expr)
+            base: opt_field_view.base
+            sema_stmt_has_record_view_source(ast_names, tables, own, base, scopes, context)
+        }
+        .Paren -> {
+            paren_view: ast_over_expr_paren(tables, own, expr)
+            value: paren_view.value
+            sema_stmt_has_record_view_source(ast_names, tables, own, value, scopes, context)
+        }
+        .Place -> {
+            place_view: ast_over_expr_place(tables, own, expr)
+            value: place_view.value
+            sema_stmt_has_record_view_source(ast_names, tables, own, value, scopes, context)
+        }
+        .Tainted -> {
+            tainted_view: ast_over_expr_tainted(tables, own, expr)
+            value: tainted_view.value
+            sema_stmt_has_record_view_source(ast_names, tables, own, value, scopes, context)
+        }
+        .Try -> {
+            try_view: ast_over_expr_try(tables, own, expr)
+            value: try_view.value
+            sema_stmt_has_record_view_source(ast_names, tables, own, value, scopes, context)
+        }
+        .Present -> {
+            present_view: ast_over_expr_present(tables, own, expr)
+            value: present_view.value
+            sema_stmt_has_record_view_source(ast_names, tables, own, value, scopes, context)
+        }
+        .If -> {
+            if_view: ast_over_expr_if(tables, own, expr)
+            sema_stmt_has_record_view_source(ast_names, tables, own, if_view.then_value, scopes, context) || sema_stmt_has_record_view_source(ast_names, tables, own, if_view.else_value, scopes, context)
+        }
+        .OrFallback -> {
+            or_view: ast_over_expr_or_fallback(tables, own, expr)
+            if sema_stmt_has_record_view_source(ast_names, tables, own, or_view.value, scopes, context) { return true }
+            if or_view.fallback == {
+                .Value(inner) -> sema_stmt_has_record_view_source(ast_names, tables, own, inner, scopes, context)
+                .Block(_, tail, _) -> if tail == .Val(inner) { sema_stmt_has_record_view_source(ast_names, tables, own, inner, scopes, context) } else { false }
+                .Return(_, _) | .Panic(_, _) | .Break(_) | .Continue(_) | .BreakLabel(_, _) | .ContinueLabel(_, _) -> false
+            }
+        }
+        .Str | .StrMatchLit | .BinMatchLit | .Int | .Float | .Bool | .Unit | .Char | .ListLit | .MemberSpread | .Spread | .MapLit | .Index | .Slice | .Range | .Ident | .Call | .Unary | .Binary | .CompareChain | .UnitLit | .Deref | .RawOf | .Copy | .MethodCall | .OptMethodCall | .EnumLit | .Ok | .Err | .Absent | .Todo | .NoElse | .PatternTest | .TupleLit | .Lambda | .CallValue | .PtrFromAddr | .ComptimeName | .Pipe | .TypeValue -> false
+    }
+}
+
+// Whether `expr` constructs or forwards a composite/container/pipe value that
+// can mix call-returned views and local views: a record, enum, list, map,
+// tuple, pipe, projection of one, or carrier (`Ok`, `Err`, `Val`, `T?{..}`)
+// written around it.
+sema_stmt_has_struct_view_source: fn(ast_names: NameTable, tables: ASTTables, own: ASTTables, expr: ExprNode, scopes: SemaScopeTable, context: SemaCheckContext) -> Bool {
+    if sema_stmt_result_carrier(ast_names, tables, own, expr, scopes, context) == .Val(carrier) {
+        return sema_stmt_has_struct_view_source(ast_names, tables, own, carrier.value, scopes, context)
+    }
+    if sema_stmt_val_payload(tables, own, expr) == .Val(payload) {
+        return sema_stmt_has_struct_view_source(ast_names, tables, own, payload, scopes, context)
+    }
+    if ast_over_expr_kind(tables, own, expr) == {
+        .StructLit | .ListLit | .MapLit | .TupleLit -> true
+        .EnumLit -> ast_over_expr_enum_lit(tables, own, expr).args.len() > 0
+        .TypedLit -> {
+            typed_lit_view: ast_over_expr_typed_lit(tables, own, expr)
+            body: typed_lit_view.body
+            if body == {
+                .Fields(_) | .Elements(_) | .Entries(_) -> true
+                .Value(inner) -> {
+                    if typed_lit_view.head == .Val(head_ty) {
+                        if !sema_stmt_syntax_type_may_hold_view(head_ty) { return false }
+                        if head_ty == .List(_) || head_ty == .FixedList(_, _) { return true }
+                        return sema_stmt_has_struct_view_source(ast_names, tables, own, inner, scopes, context)
+                    }
+                    sema_stmt_has_struct_view_source(ast_names, tables, own, inner, scopes, context)
+                }
+                .ByteText(_) | .Empty -> false
+            }
+        }
+        .MethodCall -> {
+            method_view: ast_over_expr_method_call(tables, own, expr)
+            if method_view.method == NAME_MOVE && method_view.args.len() == 0 && method_view.type_args.len() == 0 {
+                return sema_stmt_has_struct_view_source(ast_names, tables, own, method_view.receiver, scopes, context)
+            }
+            method_view.args.len() > 0 && sema_stmt_is_enum_ctor(ast_names, tables, own, method_view.receiver, sema_check_name_text(ast_names, context, method_view.method), scopes)
+        }
+        .Pipe -> {
+            pipe_view: ast_over_expr_pipe(tables, own, expr)
+            if pipe_view.steps.len() == 0 {
+                return sema_stmt_has_struct_view_source(ast_names, tables, own, pipe_view.head, scopes, context)
+            }
+            true
+        }
+        .Field -> {
+            field_view: ast_over_expr_field(tables, own, expr)
+            base: field_view.base
             sema_stmt_has_struct_view_source(ast_names, tables, own, base, scopes, context)
         }
         .OptField -> {
             opt_field_view: ast_over_expr_opt_field(tables, own, expr)
             base: opt_field_view.base
+            sema_stmt_has_struct_view_source(ast_names, tables, own, base, scopes, context)
+        }
+        .Index -> {
+            index_view: ast_over_expr_index(tables, own, expr)
+            base: index_view.base
+            sema_stmt_has_struct_view_source(ast_names, tables, own, base, scopes, context)
+        }
+        .Spread -> {
+            spread_view: ast_over_expr_spread(tables, own, expr)
+            value: spread_view.value
+            sema_stmt_has_struct_view_source(ast_names, tables, own, value, scopes, context)
+        }
+        .MemberSpread -> {
+            member_spread_view: ast_over_expr_member_spread(tables, own, expr)
+            base: member_spread_view.base
             sema_stmt_has_struct_view_source(ast_names, tables, own, base, scopes, context)
         }
         .Paren -> {
@@ -1031,7 +1357,7 @@ sema_stmt_has_struct_view_source: fn(ast_names: NameTable, tables: ASTTables, ow
         }
         // A `Call` that is no carrier is a call; a shadowing user `Ok`/`Err`
         // function returns its own value.
-        .Str | .StrMatchLit | .BinMatchLit | .Int | .Float | .Bool | .Unit | .Char | .ListLit | .MemberSpread | .Spread | .MapLit | .Index | .Slice | .Range | .Ident | .Call | .Unary | .Binary | .CompareChain | .UnitLit | .Deref | .RawOf | .Copy | .MethodCall | .OptMethodCall | .EnumLit | .Ok | .Err | .Absent | .Todo | .NoElse | .PatternTest | .TupleLit | .Lambda | .CallValue | .PtrFromAddr | .ComptimeName | .Pipe | .TypeValue -> false
+        .Str | .StrMatchLit | .BinMatchLit | .Int | .Float | .Bool | .Unit | .Char | .Slice | .Range | .Ident | .Call | .Unary | .Binary | .CompareChain | .UnitLit | .Deref | .RawOf | .Copy | .OptMethodCall | .Ok | .Err | .Absent | .Todo | .NoElse | .PatternTest | .Lambda | .CallValue | .PtrFromAddr | .ComptimeName | .TypeValue -> false
     }
 }
 
@@ -1064,9 +1390,15 @@ sema_stmt_copy_operand: fn(tables: ASTTables, own: ASTTables, expr: ExprNode) ->
 // owners whatever the success rail holds.
 sema_stmt_record_return_views: fn(type_delta: ^[InternerDelta], type_table: Interner, ast_names: NameTable, tables: ASTTables, own: ^ASTTables, expr: ExprNode, ty: TypeID, may_hold_view: Bool, scopes: SemaScopeTable, state: ^SemaOwnershipState, context: ^SemaCheckContext, diagnostics: ^[Diagnostic]) -> Bool {
     ^call_facts: sema_stmt_call_return_views_for_expr(ast_names, tables, own, expr, scopes, context)
+    copied: sema_stmt_copy_operand(tables, own, expr)
+    if may_hold_view && copied == .Val(copied_expr) {
+        loop fact in sema_stmt_call_return_views_for_expr(ast_names, tables, own, copied_expr, scopes, context) {
+            call_facts.push(fact)
+        }
+    }
     expr_kind: ast_over_expr_kind(tables, own, expr)
-    if may_hold_view && (sema_stmt_has_struct_view_source(ast_names, tables, own, expr, scopes, context) || expr_kind == .If || expr_kind == .OrFallback) {
-        loop fact in sema_stmt_local_view_facts_for_store(type_delta, type_table, ast_names, tables, ^own, expr, scopes, ^state, ^context, may_hold_view) {
+    if may_hold_view && (sema_stmt_has_struct_view_source(ast_names, tables, own, expr, scopes, context) || copied != None || expr_kind == .If || expr_kind == .OrFallback) {
+        loop fact in sema_stmt_local_view_facts_for_store(type_delta, type_table, ast_names, tables, ^own, copied ?? expr, scopes, ^state, ^context, may_hold_view) {
             call_facts.push(fact)
         }
     }
@@ -1308,13 +1640,19 @@ sema_stmt_record_binding_views: fn(type_delta: ^[InternerDelta], type_table: Int
     // read: `held.copy()` of a borrowed `[U8]` or `[String]` is new storage,
     // not a window into the owner `held` borrows.
     copied: sema_stmt_copy_operand(tables, own, binding.init)
+    if may_hold_view && copied == .Val(copied_expr) {
+        loop fact in sema_stmt_call_return_views_for_expr(ast_names, tables, own, copied_expr, scopes, context) {
+            call_facts.push(fact)
+        }
+    }
     init_kind: ast_over_expr_kind(tables, own, binding.init)
-    if may_hold_view && (sema_stmt_has_struct_view_source(ast_names, tables, own, binding.init, scopes, context) || copied != None || init_kind == .If || init_kind == .OrFallback) {
+    check_conflicts: sema_stmt_has_record_view_source(ast_names, tables, own, binding.init, scopes, context) || copied != None || init_kind == .If || init_kind == .OrFallback
+    if may_hold_view && (check_conflicts || sema_stmt_has_struct_view_source(ast_names, tables, own, binding.init, scopes, context)) {
         // A struct that stores a view is a new carrier of its places: it
         // conflicts with another live view of them as a window would. A
         // carrier whose open is rejected holds no loan.
         loop fact in sema_stmt_local_view_facts_for_store(type_delta, type_table, ast_names, tables, ^own, copied ?? binding.init, scopes, ^state, ^context, may_hold_view) {
-            if fact.places.len() > 0 && !sema_ownership_check_binding_view_conflicts(ast_names, tables, own, state, sema_check_name_text(ast_names, context, binding.name), binding.name_span, binding.init, fact.places, fact.access, scopes, ^diagnostics) {
+            if check_conflicts && fact.places.len() > 0 && !sema_ownership_check_binding_view_conflicts(ast_names, tables, own, state, sema_check_name_text(ast_names, context, binding.name), binding.name_span, binding.init, fact.places, fact.access, scopes, ^diagnostics) {
                 return true
             }
             call_facts.push(fact)
@@ -1446,6 +1784,11 @@ sema_stmt_view_value_places: fn(ast_names: NameTable, tables: ASTTables, own: AS
 sema_stmt_assignment_view_facts: fn(type_delta: ^[InternerDelta], type_table: Interner, ast_names: NameTable, tables: ASTTables, own: ^ASTTables, value: ExprNode, value_ty: TypeID, may_hold_view: Bool, scopes: SemaScopeTable, state: ^SemaOwnershipState, context: ^SemaCheckContext) -> [SemaCallReturnViewFact] {
     ^facts: sema_stmt_call_return_views_for_expr(ast_names, tables, own, value, scopes, context)
     copied: sema_stmt_copy_operand(tables, own, value)
+    if may_hold_view && copied == .Val(copied_expr) {
+        loop fact in sema_stmt_call_return_views_for_expr(ast_names, tables, own, copied_expr, scopes, context) {
+            facts.push(fact)
+        }
+    }
     value_kind: ast_over_expr_kind(tables, own, value)
     if may_hold_view && (facts.len() == 0 || sema_stmt_has_struct_view_source(ast_names, tables, own, value, scopes, context) || copied != None || value_kind == .If || value_kind == .OrFallback) {
         loop fact in sema_stmt_local_view_facts_for_store(type_delta, type_table, ast_names, tables, ^own, copied ?? value, scopes, ^state, ^context, may_hold_view) {
@@ -1461,6 +1804,11 @@ sema_stmt_assignment_view_facts: fn(type_delta: ^[InternerDelta], type_table: In
 sema_stmt_stored_value_view_facts: fn(type_delta: [InternerDelta], type_table: Interner, ast_names: NameTable, tables: ASTTables, own: ^ASTTables, value: ExprNode, value_ty: TypeID, scopes: SemaScopeTable, state: ^SemaOwnershipState, context: ^SemaCheckContext) -> [SemaCallReturnViewFact] {
     ^facts: sema_stmt_call_return_views_for_expr(ast_names, tables, own, value, scopes, context)
     copied: sema_stmt_copy_operand(tables, own, value)
+    if copied == .Val(copied_expr) {
+        loop fact in sema_stmt_call_return_views_for_expr(ast_names, tables, own, copied_expr, scopes, context) {
+            facts.push(fact)
+        }
+    }
     loop fact in sema_stmt_local_view_facts_inner(type_delta, type_table, ast_names, tables, ^own, copied ?? value, scopes, ^state, ^context, true, true, true) {
         facts.push(fact)
     }
@@ -1751,6 +2099,36 @@ sema_stmt_syntax_type_is_view: fn(ty: Type) -> Bool {
         .Apply(name, _) -> name == "View" || name == "ViewMut" || name == "ViewIter"
         .Option(inner) -> sema_stmt_syntax_type_is_view(inner)
         .Int | .Float | .Bool | .String | .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .Named(_) | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) | .Never -> false
+    }
+}
+
+// Whether a written syntax type can hold a view. Plain scalars, `String`, and
+// collections of them hold none, so `[U8]{v}` and `[String]{v}` convert into
+// owned storage rather than carrying a view.
+priv sema_stmt_syntax_type_may_hold_view: fn(ty: Type) -> Bool {
+    if ty == {
+        .Int | .Float | .Float32 | .Bool | .String | .Char | .IntN(_, _) | .InlineRange(_, _, _) | .Quantity(_, _) | .Measure(_) | .Never -> false
+        .List(elem) -> sema_stmt_syntax_type_may_hold_view(elem)
+        .FixedList(elem, _) -> sema_stmt_syntax_type_may_hold_view(elem)
+        .Option(inner) -> sema_stmt_syntax_type_may_hold_view(inner)
+        .Shared(inner) -> sema_stmt_syntax_type_may_hold_view(inner)
+        .Tagged(_, inner) -> sema_stmt_syntax_type_may_hold_view(inner)
+        .Map(key, _, value) -> sema_stmt_syntax_type_may_hold_view(key) || sema_stmt_syntax_type_may_hold_view(value)
+        .Result(ok, err) -> sema_stmt_syntax_type_may_hold_view(ok) || sema_stmt_syntax_type_may_hold_view(err)
+        .Case(_, payload) -> sema_stmt_syntax_type_may_hold_view(payload)
+        .Tuple(fields) -> {
+            loop field in fields {
+                if sema_stmt_syntax_type_may_hold_view(field.ty) { return true }
+            }
+            false
+        }
+        .Union(members) -> {
+            loop member in members {
+                if sema_stmt_syntax_type_may_hold_view(member) { return true }
+            }
+            false
+        }
+        .Named(_) | .Apply(_, _) | .TraitObject(_) | .Fn(_, _, _, _, _, _) -> true
     }
 }
 

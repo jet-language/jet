@@ -181,12 +181,17 @@ ir_cell_params: fn(m: ^IRModule, b: ^IRBuilder) {
 // raw address `*x` or `mem.address_of(x)` is taken. None when no node
 // `body` can reach is a closure or a raw address (most functions).
 ir_mutable_captures: fn(p: IRProgram, b: IRBuilder, body: [Int]) -> [String] {
+    ir_mutable_captures_in(p, b, ir_builder_body(p, b.row)[0].tree, body)
+}
+
+priv ir_mutable_captures_in: fn(p: IRProgram, b: IRBuilder, tree: BodyTree, body: [Int]) -> [String] {
     ^names: [String]{}
-    tree: ir_builder_body(p, b.row)[0].tree.copy()
     if !ir_nodes_have_cells(b.made.nodes) && !ir_nodes_have_cells(tree.nodes) { return names }
     loop statement in body {
         kind: ir_body_stmt(p, b, statement)
-        body_each_stmt_child(tree, kind, fn(^names, expression: Int) { ir_collect_mutable_captures(p, b, expression, ^names) })
+        ^walk_children_189: [Int]{}
+        body_each_stmt_child(tree, kind, fn(^walk_children_189, child: Int) { walk_children_189.push(child) })
+        loop expression in walk_children_189 { ir_collect_mutable_captures(p, b, expression, ^names) }
     }
     names
 }
@@ -210,7 +215,9 @@ ir_collect_mutable_captures: fn(p: IRProgram, b: IRBuilder, expression: Int, nam
             }
         }
     }
-    body_each_expr_child(ir_builder_body(p, b.row)[0].tree, node, fn(^names, child: Int) { ir_collect_mutable_captures(p, b, child, ^names) })
+    ^walk_children_213: [Int]{}
+    body_each_expr_child(ir_builder_body(p, b.row)[0].tree, node, fn(^walk_children_213, child: Int) { walk_children_213.push(child) })
+    loop child in walk_children_213 { ir_collect_mutable_captures(p, b, child, ^names) }
 }
 
 ir_nodes_have_cells: fn(nodes: [BodyNode]) -> Bool {
@@ -230,9 +237,8 @@ ir_nodes_have_cells: fn(nodes: [BodyNode]) -> Bool {
 // write borrow.
 ir_window_cells: fn(m: ^IRModule, p: IRProgram, b: IRBuilder, captured: [String]) -> [String] {
     ^names: captured
-    tree: ir_builder_body(p, b.row)[0].tree.copy()
-    ir_window_cells_in(^m, p, b, tree.nodes, ^names)
-    ir_window_cells_named(^m, p, b, tree.stmts, ^names)
+    ir_window_cells_in(^m, p, b, ir_builder_body(p, b.row)[0].tree.nodes, ^names)
+    ir_window_cells_named(^m, p, b, ir_builder_body(p, b.row)[0].tree.stmts, ^names)
     ir_window_cells_in(^m, p, b, b.made.nodes, ^names)
     ir_window_cells_named(^m, p, b, b.made.stmts, ^names)
     names
@@ -492,8 +498,8 @@ ir_stmt_body: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, statement: Int) {
         ir_stmt_body_in(^m, p, ^b, statement, stmt)
         return
     }
-    tree: ir_builder_body(p, b.row)[0].tree.copy()
-    ir_stmt_body_in(^m, p, ^b, statement, tree.stmts[statement])
+    row: b.row.copy()
+    ir_stmt_body_in(^m, p, ^b, statement, ir_builder_body(p, row)[0].tree.stmts[statement])
 }
 
 ir_stmt_body_in: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, statement: Int, stmt: StmtKind) {
@@ -1128,10 +1134,11 @@ ir_refutable_bind: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, pattern: BodyPa
 // nothing changes, moves or drops while the binding lives, is built as frame
 // views of the root's bytes (JetRuntime Text.jet rt_text_view_into) in storage
 // of this frame: no allocation and no copy. The binding owns nothing, so its
-// end drops nothing; every use that hands a piece on copies it (ir_own), and
-// the clone of a frame view is a slice of its root, which shares a long
-// text's bytes (JetRuntime Text.jet jet_rt_string_clone_into). False, having built
-// nothing, for another piece (a slice), which binds an owned copy.
+// end drops nothing (except a broken-scalar `byte_slice` cut whose lossy
+// fallback allocated an owned String, which drops at scope end while staying a
+// no-op for inline bytes and views); every use that hands a piece on copies it
+// (ir_own). False, having built nothing, for another piece (a slice), which
+// binds an owned copy.
 ir_text_piece: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, local: TLocal, init: Int, span: Span) -> Bool {
     if ir_masking(b) { return false }
     node: ir_body_node(p, b, init).kind
@@ -1139,18 +1146,45 @@ ir_text_piece: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, local: TLocal, init
         return ir_text_pair(^m, p, ^b, local, init, value, fallback, ambient, span)
     }
     if node == .BuiltinMethod(receiver, operation, args) {
-        if ir_text_chain_maker(operation, args.len()) == "" || !ir_text_piece_types(^m, p, b, receiver, args) { return false }
-        view: ir_text_piece_view(^m, p, ^b, receiver, operation, args)
+        if ir_text_chain_maker(operation, args.len()) == "" || !ir_text_chain_types(^m, p, b, receiver, operation, args) { return false }
+        view: ir_text_piece_view(^m, p, ^b, receiver, operation, args, span)
         if ir_failed(b) { return true }
+        if b.fresh[view] {
+            b.fresh[view] = false
+            b.lent[view] = true
+            symbol: if local.symbol_id == .Val(id) { id } else { symbol_none() }
+            b.bindings.push(IRBinding{name: local.name.copy(), slot: view, owned: true, symbol: symbol})
+            return true
+        }
         ir_text_piece_bind(^b, local, view)
         return true
     }
     false
 }
 
-// The frame-view maker (JetRuntime Text.jet) of a piece of a text: `trim`,
-// `trim_start`, `trim_end` with no argument, `after` or `before` with one, in
-// the owned or the view form (both name the same bytes); "" for any other.
+ir_text_is_byte_slice: fn(operation: TBuiltinOp) -> Bool {
+    if operation == .StringMethod(symbol) { return symbol == "jet_string_byte_slice_into" }
+    false
+}
+
+// Whether a chained or bound piece's receiver and argument types match its
+// frame-view maker: Strings for trim/after/before, and a String receiver with
+// an aggregate Range for byte_slice.
+ir_text_chain_types: fn(m: ^IRModule, p: IRProgram, b: IRBuilder, receiver: Int, operation: TBuiltinOp, args: [Int]) -> Bool {
+    if ir_text_is_byte_slice(operation) {
+        if args.len() != 1 { return false }
+        text_row: ir_node_row(^m, p, b, receiver) ?? return false
+        if !ir_text_row(m, text_row) { return false }
+        range_row: ir_node_row(^m, p, b, args[0]) ?? return false
+        return m.types[range_row].kind == .Aggregate
+    }
+    ir_text_piece_types(^m, p, b, receiver, args)
+}
+
+// The frame-view maker (JetRuntime Text.jet / TextRoutes.jet) of a piece of a
+// text: `trim`, `trim_start`, `trim_end` with no argument, `after`, `before`,
+// or `byte_slice` with one, in the owned or the view form (both name the same
+// bytes); "" for any other.
 ir_text_chain_maker: fn(operation: TBuiltinOp, arg_count: Int) -> String {
     if arg_count == {
         0 -> {
@@ -1161,17 +1195,66 @@ ir_text_chain_maker: fn(operation: TBuiltinOp, arg_count: Int) -> String {
         1 -> {
             if operation == .After || operation == .AfterView { return "jet_rt_text_after_frame_into" }
             if operation == .Before || operation == .BeforeView { return "jet_rt_text_before_frame_into" }
+            if ir_text_is_byte_slice(operation) { return "jet_rt_text_byte_slice_frame_into" }
         }
         else -> {}
     }
     ""
 }
 
+// `receiver.byte_slice(range_expr)` as a zero-copy frame view when cuts fall
+// on UTF-8 scalar boundaries, unpacking the Range aggregate without heap
+// boxing. Marked fresh so a broken-scalar >23B lossy fallback is dropped at
+// scope end (a no-op drop for inline bytes and zero-copy views).
+ir_text_byte_slice_view: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, receiver: Int, range_expr: Int, span: Span) -> Int {
+    text: ir_text_chain_subject(^m, p, ^b, receiver)
+    if ir_failed(b) { return -1 }
+    if b.fresh[text] {
+        b.fresh[text] = false
+        b.bindings.push(IRBinding{name: "", slot: text, owned: true})
+    }
+    range_val: ir_expr(^m, p, ^b, range_expr)
+    if ir_failed(b) || range_val < 0 { return -1 }
+    range_guarded: m.stop_points && !b.stopping && b.fresh[range_val] && ir_has_drop(m, b, range_val)
+    if range_guarded { ir_hold_statement_guard(^b, range_val, -1, true) }
+    start_member: ir_member_of(^m, p, b, range_val, "start") ?? {
+        if range_guarded { _: b.statement_guards.pop() }
+        return ir_fail_slot(^b, span, "byte_slice range without start")
+    }
+    end_member: ir_member_of(^m, p, b, range_val, "end") ?? {
+        if range_guarded { _: b.statement_guards.pop() }
+        return ir_fail_slot(^b, span, "byte_slice range without end")
+    }
+    exclusive_member: ir_member_of(^m, p, b, range_val, "exclusive") ?? {
+        if range_guarded { _: b.statement_guards.pop() }
+        return ir_fail_slot(^b, span, "byte_slice range without exclusive")
+    }
+    start_val: ir_member_value(^m, ^b, range_val, start_member)
+    end_val: ir_member_value(^m, ^b, range_val, end_member)
+    exclusive_val: ir_member_value(^m, ^b, range_val, exclusive_member)
+    start_word: ir_native_index(^m, p, ^b, start_val, span)
+    if ir_failed(b) {
+        if range_guarded { _: b.statement_guards.pop() }
+        return -1
+    }
+    end_word: ir_native_index(^m, p, ^b, end_val, span)
+    if range_guarded { _: b.statement_guards.pop() }
+    if ir_failed(b) { return -1 }
+    ir_release(m, ^b, range_val)
+    view: ir_fresh_temp(m, ^b, ir_string_row(^m))
+    ir_emit(^b.f, IROp.StackAddress, view, 24, 8, -1, b.line)
+    _: ir_runtime(^m, ^b, "jet_rt_text_byte_slice_frame_into", [Int]{view, text, start_word, end_word, exclusive_val}, -1)
+    view
+}
+
 // The piece `operation` of `receiver` (ir_text_chain_maker names one) as a
 // frame view (owner 0, JetRuntime Text.jet rt_text_view_into): a String
 // value in a cell of this frame, which owns nothing. -1 when the build
 // failed.
-ir_text_piece_view: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, receiver: Int, operation: TBuiltinOp, args: [Int]) -> Int {
+ir_text_piece_view: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, receiver: Int, operation: TBuiltinOp, args: [Int], span: Span) -> Int {
+    if ir_text_is_byte_slice(operation) {
+        return ir_text_byte_slice_view(^m, p, ^b, receiver, args[0], span)
+    }
     inputs: ir_text_piece_inputs(^m, p, ^b, receiver, args)
     if ir_failed(b) { return -1 }
     view: ir_temp(m, ^b, ir_string_row(^m))
@@ -1192,9 +1275,10 @@ ir_text_piece_view: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, receiver: Int,
 // and never pins an intermediate. Any other receiver is its value (ir_expr).
 ir_text_chain_subject: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, node: Int) -> Int {
     if ir_masking(b) { return ir_expr(^m, p, ^b, node) }
-    if ir_body_node(p, b, node).kind == .BuiltinMethod(receiver, operation, args) {
-        if ir_text_chain_maker(operation, args.len()) != "" && ir_text_piece_types(^m, p, b, receiver, args) {
-            return ir_text_piece_view(^m, p, ^b, receiver, operation, args)
+    body_node: ir_body_node(p, b, node)
+    if body_node.kind == .BuiltinMethod(receiver, operation, args) {
+        if ir_text_chain_maker(operation, args.len()) != "" && ir_text_chain_types(^m, p, b, receiver, operation, args) {
+            return ir_text_piece_view(^m, p, ^b, receiver, operation, args, body_node.span)
         }
     }
     ir_expr(^m, p, ^b, node)
@@ -2492,7 +2576,11 @@ ir_expr_slot: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, expression: Int) -> 
         node: ir_body_node(p, b, expression)
         return ir_expr_slot_in(^m, p, ^b, expression, node)
     }
-    tree: ir_builder_body(p, b.row)[0].tree.copy()
+    row: b.row.copy()
+    ir_expr_slot_tree(^m, p, ^b, ir_builder_body(p, row)[0].tree, expression)
+}
+
+priv ir_expr_slot_tree: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, tree: BodyTree, expression: Int) -> Int {
     ir_expr_slot_in(^m, p, ^b, expression, tree.nodes[body_node_index(tree, expression)])
 }
 
@@ -5147,7 +5235,9 @@ ir_note_slot_mention: fn(p: IRProgram, b: IRBuilder, expression: Int, slot: Int,
             }
         }
     }
-    body_each_expr_child(ir_builder_body(p, b.row)[0].tree, node, fn(^found, child: Int) { ir_note_slot_mention(p, b, child, slot, ^found) })
+    ^walk_children_5228: [Int]{}
+    body_each_expr_child(ir_builder_body(p, b.row)[0].tree, node, fn(^walk_children_5228, child: Int) { walk_children_5228.push(child) })
+    loop child in walk_children_5228 { ir_note_slot_mention(p, b, child, slot, ^found) }
 }
 
 // Whether the statements `body`, or anything inside them, read the binder
@@ -5156,7 +5246,9 @@ ir_stmts_name: fn(p: IRProgram, b: IRBuilder, body: [Int], id: SymbolID) -> Bool
     ^found: false
     loop statement in body {
         kind: ir_body_stmt(p, b, statement)
-        body_each_stmt_child(ir_builder_body(p, b.row)[0].tree, kind, fn(^found, child: Int) { ir_note_binder_mention(p, b, child, id, ^found) })
+        ^walk_children_5237: [Int]{}
+        body_each_stmt_child(ir_builder_body(p, b.row)[0].tree, kind, fn(^walk_children_5237, child: Int) { walk_children_5237.push(child) })
+        loop child in walk_children_5237 { ir_note_binder_mention(p, b, child, id, ^found) }
         if found { return true }
     }
     false
@@ -5173,7 +5265,9 @@ ir_note_binder_mention: fn(p: IRProgram, b: IRBuilder, expression: Int, id: Symb
             return
         }
     }
-    body_each_expr_child(ir_builder_body(p, b.row)[0].tree, node, fn(^found, child: Int) { ir_note_binder_mention(p, b, child, id, ^found) })
+    ^walk_children_5254: [Int]{}
+    body_each_expr_child(ir_builder_body(p, b.row)[0].tree, node, fn(^walk_children_5254, child: Int) { walk_children_5254.push(child) })
+    loop child in walk_children_5254 { ir_note_binder_mention(p, b, child, id, ^found) }
 }
 
 // `print(value)`: its shown text to stdout with a line end
@@ -5761,7 +5855,10 @@ ir_place_needs_address: fn(m: ^IRModule, p: IRProgram, b: IRBuilder, place: Int)
         node: ir_body_node(p, b, place)
         return ir_place_needs_address_in(^m, p, b, node)
     }
-    tree: ir_builder_body(p, b.row)[0].tree.copy()
+    ir_place_needs_address_tree(^m, p, b, ir_builder_body(p, b.row)[0].tree, place)
+}
+
+priv ir_place_needs_address_tree: fn(m: ^IRModule, p: IRProgram, b: IRBuilder, tree: BodyTree, place: Int) -> Bool {
     ir_place_needs_address_in(^m, p, b, tree.nodes[body_node_index(tree, place)])
 }
 
@@ -5805,7 +5902,11 @@ ir_place_address: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, place: Int, back
         node: ir_body_node(p, b, place)
         return ir_place_address_in(^m, p, ^b, place, node, ^backs, span)
     }
-    tree: ir_builder_body(p, b.row)[0].tree.copy()
+    row: b.row.copy()
+    ir_place_address_tree(^m, p, ^b, ir_builder_body(p, row)[0].tree, place, ^backs, span)
+}
+
+priv ir_place_address_tree: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, tree: BodyTree, place: Int, backs: ^[IRWriteBack], span: Span) -> Int {
     ir_place_address_in(^m, p, ^b, place, tree.nodes[body_node_index(tree, place)], ^backs, span)
 }
 

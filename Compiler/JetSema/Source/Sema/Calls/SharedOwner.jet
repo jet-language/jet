@@ -20,6 +20,7 @@ use jet_foundation.[
     TypeTupleField,
     slots_parts,
     SlotsParts,
+    symbol_key_leaf,
     type_identity_equal,
     type_name,
     ASTTables,
@@ -259,11 +260,31 @@ sema_call_try_cell_method: fn(type_delta: ^[InternerDelta], tables: ASTTables, r
 // the store, so like `slots[id] = v` they need a writable binding (a
 // changeable binding or a `^` parameter); the call site needs no `^` mark.
 // Each lowers to the plain `JetSlots<T>` method.
+// The compiler-owned generational handle type of `Slots<T>`: a plain index and
+// generation that never touches `T`, kept in this single owner beside
+// `sema_call_pool_method` until `Slots` and its handle move into Core source.
+sema_slots_id_name: fn() -> String { "ID" }
+
+sema_slots_id_type: fn(type_table: Interner, type_delta: ^[InternerDelta], element_id: TypeID) -> TypeID {
+    types_make(type_table, ^type_delta, TypeView.Apply{name: sema_slots_id_name(), args: [TypeID]{element_id}})
+}
+
+sema_is_slots_id_type: fn(type_table: Interner, type_delta: [InternerDelta], ty: TypeID) -> Bool {
+    if types_view(type_table, type_delta, ty) == .Apply(name, args) {
+        return name == sema_slots_id_name() && args.len() == 1
+    }
+    false
+}
+
+sema_is_slots_id_leaf: fn(name: String) -> Bool {
+    symbol_key_leaf(name) == sema_slots_id_name()
+}
+
 sema_call_pool_method: fn(type_delta: ^[InternerDelta], tables: ASTTables, receiver: ExprNode, receiver_value: TExpr, store: SlotsParts, method: String, args: [CallArg], span: Span, expected: TypeID, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> SemaMethodSpecialCheck {
     failed: SemaMethodSpecialCheck{handled: true, value: None}
     element: store.element
     element_id: types_intern_syntax(program.registration_graph.interner, ^type_delta, element)
-    id_type: types_make(program.registration_graph.interner, ^type_delta, TypeView.Apply{name: "ID", args: [TypeID]{element_id}})
+    id_type: sema_slots_id_type(program.registration_graph.interner, ^type_delta, element_id)
     nullary: method == "ids" || method == "len" || method == "capacity"
     wanted: if nullary { 0 } else { 1 }
     if args.len() != wanted {

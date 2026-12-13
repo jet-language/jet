@@ -476,23 +476,63 @@ sema_check_prepare_method_body: fn(type_delta: ^[InternerDelta], tables: ASTTabl
 // packets carry their checks' demand (sema_check_body_demand_apart) checks
 // on a program whose graph records it in rows of the thread's own
 // (sema_comptime_function_thread_program).
-sema_check_body_part: fn(environment: SemaScopeEnvironment, program: SemaProgramTables, memory_plan: SemaFunctionMemoryPlan, pass: SemaBodyPass, trace_sink: CompilerTraceSink?) -> SemaBodyPart {
+priv SemaBodyProgramShared: struct {
+    program: SemaProgramTables,
+    memory_plan: SemaFunctionMemoryPlan,
+}
+
+priv SemaStreamSharedInputs: struct {
+    prep_environment: SemaScopeEnvironment,
+    program_shared: Shared<SemaBodyProgramShared>,
+    args: SemaStreamFinishArgs,
+}
+
+priv sema_body_part_init: fn(shared_prog: Shared<SemaBodyProgramShared>, type_delta: ^[InternerDelta], light: SemaScopeTable) -> {part: SemaBodyPart, apart: Bool} {
+    prog_guard: shared_prog.guard_read()
+    part: SemaBodyPart{scopes: sema_scope_light_copy(prog_guard.value.program.registration_graph.interner, ^type_delta, light), bodies: [SemaClaimedBody]{}}
+    apart: sema_check_body_demand_apart(prog_guard.value.program)
+    {part: part.move(), apart: apart}
+}
+
+sema_check_body_part: fn(shared_env: Shared<SemaScopeEnvironment>, shared_prog: Shared<SemaBodyProgramShared>, pass: SemaBodyPass, trace_sink: CompilerTraceSink?) -> SemaBodyPart {
     ^type_delta: [InternerDelta]{}
-    ^part: SemaBodyPart{scopes: sema_scope_light_copy(program.registration_graph.interner, ^type_delta, pass.light), bodies: [SemaClaimedBody]{}}
-    if sema_check_body_demand_apart(program) {
-        thread_program: sema_comptime_function_thread_program(program)
-        sema_check_body_part_claims(^type_delta, environment, thread_program, memory_plan, ^part, pass, trace_sink)
+    init: sema_body_part_init(shared_prog, ^type_delta, pass.light)
+    ^part: init.part.move()
+    if init.apart {
+        #Context(sema_thread_demand: Val(sema_thread_demand_new())) {
+            sema_check_body_part_claims(^type_delta, shared_env, shared_prog, ^part, pass, trace_sink)
+        }
         return part
     }
-    sema_check_body_part_claims(^type_delta, environment, program, memory_plan, ^part, pass, trace_sink)
+    sema_check_body_part_claims(^type_delta, shared_env, shared_prog, ^part, pass, trace_sink)
     part
 }
 
-sema_check_body_part_claims: fn(type_delta: ^[InternerDelta], environment: SemaScopeEnvironment, program: SemaProgramTables, memory_plan: SemaFunctionMemoryPlan, part: ^SemaBodyPart, pass: SemaBodyPass, trace_sink: CompilerTraceSink?) {
+sema_check_body_part_claims: fn(type_delta: ^[InternerDelta], shared_env: Shared<SemaScopeEnvironment>, shared_prog: Shared<SemaBodyProgramShared>, part: ^SemaBodyPart, pass: SemaBodyPass, trace_sink: CompilerTraceSink?) {
     loop {
         claim: sema_check_body_claim(pass.plan, pass.queue, trace_sink)
         if claim.position < 0 { break }
-        sema_check_body_claim_checked(^type_delta, environment, program, memory_plan, ^part, claim, pass.module_index, pass.services)
+        sema_check_body_claim_checked_shared(^type_delta, shared_env, shared_prog, ^part, claim, pass.module_index, pass.services)
+    }
+}
+
+priv sema_check_body_claim_stop_fallback: fn(type_delta: ^[InternerDelta], shared_env: Shared<SemaScopeEnvironment>, shared_prog: Shared<SemaBodyProgramShared>, claim: SemaBodyClaim, module_index_value: Int, err: TaskFailure) -> SemaBodyPart {
+    env_guard: shared_env.guard_read()
+    prog_guard: shared_prog.guard_read()
+    if !prog_guard.value.program.registration_graph.keep_going { compiler_threads_failed(err) }
+    SemaBodyPart{scopes: sema_check_body_scope_copy(prog_guard.value.program.registration_graph.interner, ^type_delta, env_guard.value), bodies: [SemaClaimedBody]{sema_keep_going_stop_packet(prog_guard.value.program.registration_graph, module_index_value, claim, compiler_threads_failure_text(err))}}
+}
+
+priv sema_check_body_claim_checked_shared: fn(type_delta: ^[InternerDelta], shared_env: Shared<SemaScopeEnvironment>, shared_prog: Shared<SemaBodyProgramShared>, part: ^SemaBodyPart, claim: SemaBodyClaim, module_index_value: Int, services: SemaHostServices) {
+    item: SemaBodyPart{scopes: part.scopes.copy(), bodies: [SemaClaimedBody]{}}
+    sema_body_item_guard: #Task(.Group) {
+        worker: #Task sema_check_body_item(shared_env, shared_prog, ^^item, claim, module_index_value, services)
+        ^checked: compiler_threads_try_join(worker) !! sema_check_body_claim_stop_fallback(^type_delta, shared_env, shared_prog, claim, module_index_value, err)
+        part.scopes = checked.scopes.move()
+        loop {
+            body: checked.bodies.pop() ?? break
+            part.bodies.push(body)
+        }
     }
 }
 
@@ -506,25 +546,17 @@ sema_check_body_part_claims: fn(type_delta: ^[InternerDelta], environment: SemaS
 // one the stopped task held, and the thread claims on; otherwise the stop
 // ends the compile as an internal error (compiler_threads_failed).
 sema_check_body_claim_checked: fn(type_delta: ^[InternerDelta], environment: SemaScopeEnvironment, program: SemaProgramTables, memory_plan: SemaFunctionMemoryPlan, part: ^SemaBodyPart, claim: SemaBodyClaim, module_index_value: Int, services: SemaHostServices) {
-    item: SemaBodyPart{scopes: part.scopes.copy(), bodies: [SemaClaimedBody]{}}
-    sema_body_item_guard: #Task(.Group) {
-        worker: #Task sema_check_body_item(environment, program, memory_plan, ^^item, claim, module_index_value, services)
-        ^checked: compiler_threads_try_join(worker) !! {
-            if !program.registration_graph.keep_going { compiler_threads_failed(err) }
-            SemaBodyPart{scopes: sema_check_body_scope_copy(program.registration_graph.interner, ^type_delta, environment), bodies: [SemaClaimedBody]{sema_keep_going_stop_packet(program.registration_graph, module_index_value, claim, compiler_threads_failure_text(err))}}
-        }
-        part.scopes = checked.scopes.move()
-        loop {
-            body: checked.bodies.pop() ?? break
-            part.bodies.push(body)
-        }
-    }
+    shared_env: Shared{environment.copy()}
+    shared_prog: Shared{SemaBodyProgramShared{program: program.copy(), memory_plan: memory_plan.copy()}}
+    sema_check_body_claim_checked_shared(^type_delta, shared_env, shared_prog, ^part, claim, module_index_value, services)
 }
 
-sema_check_body_item: fn(environment: SemaScopeEnvironment, program: SemaProgramTables, memory_plan: SemaFunctionMemoryPlan, item: ^^SemaBodyPart, claim: SemaBodyClaim, module_index_value: Int, services: SemaHostServices) -> SemaBodyPart {
+sema_check_body_item: fn(shared_env: Shared<SemaScopeEnvironment>, shared_prog: Shared<SemaBodyProgramShared>, item: ^^SemaBodyPart, claim: SemaBodyClaim, module_index_value: Int, services: SemaHostServices) -> SemaBodyPart {
     ^type_delta: [InternerDelta]{}
     ^part: item.move()
-    ^_: sema_check_body_claimed(^type_delta, program.registration_graph.modules[environment.module_row].program.tables, environment, program, memory_plan, ^part, claim, module_index_value, services)
+    env_guard: shared_env.guard_read()
+    prog_guard: shared_prog.guard_read()
+    ^_: sema_check_body_claimed(^type_delta, prog_guard.value.program.registration_graph.modules[env_guard.value.module_row].program.tables, env_guard.value, prog_guard.value.program, prog_guard.value.memory_plan, ^part, claim, module_index_value, services)
     part
 }
 
@@ -662,16 +694,49 @@ sema_check_body_stream_threads: fn(tokens: SemaStreamTokens, notes: Sender<SemaS
     held + sema_check_body_stream_take(tokens, wanted - held)
 }
 
+priv sema_check_stream_demand_apart: fn(shared: Shared<SemaStreamSharedInputs>) -> Bool {
+    stream_guard: shared.guard_read()
+    prog_guard: stream_guard.value.program_shared.guard_read()
+    sema_check_body_demand_apart(prog_guard.value.program)
+}
+
+priv sema_check_stream_module_prep_shared: fn(type_delta: ^[InternerDelta], shared: Shared<SemaStreamSharedInputs>, module_index_value: Int, tops: Int, view_jobs: [Int]?, kind: SemaWaveKind) -> {prep: SemaStreamModulePrep, services: SemaHostServices, program_shared: Shared<SemaBodyProgramShared>} {
+    stream_guard: shared.guard_read()
+    prog_shared: stream_guard.value.program_shared.copy()
+    prog_guard: prog_shared.guard_read()
+    prep: sema_check_stream_module_prep(^type_delta, stream_guard.value.prep_environment, prog_guard.value.program, stream_guard.value.args.services, prog_guard.value.memory_plan, module_index_value, tops, view_jobs, stream_guard.value.args.comptime_functions, stream_guard.value.args.comptime_rows, kind)
+    {prep: prep.move(), services: stream_guard.value.args.services.copy(), program_shared: prog_shared}
+}
+
+priv sema_check_stream_module_finish_shared: fn(type_delta: ^[InternerDelta], shared: Shared<SemaStreamSharedInputs>, entered: ^[SemaScopeEnvironment], bodies: ^^SemaPreparedBodies, module_index_value: Int, note: ^SemaStreamNote) {
+    stream_guard: shared.guard_read()
+    prog_guard: stream_guard.value.program_shared.guard_read()
+    ^finish_env: if entered.len() > 0 { compiler_threads_taken(^entered) } else { stream_guard.value.prep_environment.copy() }
+    ^taken_bodies: bodies.move()
+    taken_bodies.started = replace(^note.started, None)
+    apart: sema_check_body_demand_apart(prog_guard.value.program)
+    if apart { ^_: sema_demand_drain(prog_guard.value.program.registration_graph) }
+    worker_hooks: SemaRegistrationHostHooks{unit_conversion: stream_guard.value.args.services.unit_conversion}
+    ^worker_cache: SemaCoreBodiesCache{}
+    checked: sema_check_registration_module_lent(^type_delta, ^finish_env, prog_guard.value.program, worker_hooks, ^worker_cache, prog_guard.value.memory_plan, module_index_value, stream_guard.value.args.values, stream_guard.value.args.comptime_functions, stream_guard.value.args.comptime_rows, stream_guard.value.args.pending_obligations, ^^taken_bodies, "", None)
+    if apart {
+        ^demand: sema_demand_drain(prog_guard.value.program.registration_graph)
+        note.finish_codec_demand = compiler_take_rows<SemaCodecWant>(^demand.codecs)
+        note.finish_derive_demand = compiler_take_rows<String>(^demand.derived)
+    }
+    note.finished = Val(checked.move())
+}
+
 // The task of body stream module `work` (sema_check_body_stream_admit). Its
 // check runs on a task of its own (sema_check_stream_module_run), so a stop
 // inside it reaches the lead as the module's failed note and the lead does
 // not wait for the module forever. It gives its own thread back last.
-sema_check_stream_module: fn(environment: SemaScopeEnvironment, program: SemaProgramTables, memory_plan: SemaFunctionMemoryPlan, args: SemaStreamFinishArgs, kind: SemaWaveKind, tokens: SemaStreamTokens, notes: ^^Sender<SemaStreamNote>, work: ^^SemaStreamModuleWork) {
+sema_check_stream_module: fn(shared: Shared<SemaStreamSharedInputs>, kind: SemaWaveKind, tokens: SemaStreamTokens, notes: ^^Sender<SemaStreamNote>, work: ^^SemaStreamModuleWork) {
     taken: work.move()
     slot: taken.slot
     ^note: SemaStreamNote{slot: slot, done: true}
     sema_stream_module_guard: #Task(.Group) {
-        run: #Task sema_check_stream_module_run(environment, program, memory_plan, args, kind, tokens, notes, ^^taken)
+        run: #Task sema_check_stream_module_run(shared, kind, tokens, notes, ^^taken)
         note = compiler_threads_try_join(run) !! SemaStreamNote{slot: slot, done: true, failure: Val(err)}
     }
     ^_: tokens.free.add(1)
@@ -682,13 +747,16 @@ sema_check_stream_module: fn(environment: SemaScopeEnvironment, program: SemaPro
 // checks record their demand apart (sema_check_body_demand_apart), whose
 // graph records it in rows of the task's own
 // (sema_comptime_function_thread_program).
-sema_check_stream_module_run: fn(environment: SemaScopeEnvironment, program: SemaProgramTables, memory_plan: SemaFunctionMemoryPlan, args: SemaStreamFinishArgs, kind: SemaWaveKind, tokens: SemaStreamTokens, notes: Sender<SemaStreamNote>, work: ^^SemaStreamModuleWork) -> SemaStreamNote {
+sema_check_stream_module_run: fn(shared: Shared<SemaStreamSharedInputs>, kind: SemaWaveKind, tokens: SemaStreamTokens, notes: Sender<SemaStreamNote>, work: ^^SemaStreamModuleWork) -> SemaStreamNote {
     ^type_delta: [InternerDelta]{}
-    if sema_check_body_demand_apart(program) {
-        own_program: sema_comptime_function_thread_program(program)
-        return sema_check_stream_module_on(^type_delta, environment, own_program, memory_plan, args, kind, tokens, notes, ^^work)
+    if sema_check_stream_demand_apart(shared) {
+        ^result: SemaStreamNote{slot: -1, done: true}
+        #Context(sema_thread_demand: Val(sema_thread_demand_new())) {
+            result = sema_check_stream_module_on(^type_delta, shared, kind, tokens, notes, ^^work)
+        }
+        return result
     }
-    sema_check_stream_module_on(^type_delta, environment, program, memory_plan, args, kind, tokens, notes, ^^work)
+    sema_check_stream_module_on(^type_delta, shared, kind, tokens, notes, ^^work)
 }
 
 // Body stream module `work` on its task: its preparation in its own copy of
@@ -696,7 +764,7 @@ sema_check_stream_module_run: fn(environment: SemaScopeEnvironment, program: Sem
 // (sema_check_stream_module_bodies), then, when the task can finish it, its
 // module check. Each reaches the host services lent to the stream
 // (SemaStreamFinishArgs.services).
-sema_check_stream_module_on: fn(type_delta: ^[InternerDelta], environment: SemaScopeEnvironment, program: SemaProgramTables, memory_plan: SemaFunctionMemoryPlan, args: SemaStreamFinishArgs, kind: SemaWaveKind, tokens: SemaStreamTokens, notes: Sender<SemaStreamNote>, work: ^^SemaStreamModuleWork) -> SemaStreamNote {
+sema_check_stream_module_on: fn(type_delta: ^[InternerDelta], shared: Shared<SemaStreamSharedInputs>, kind: SemaWaveKind, tokens: SemaStreamTokens, notes: Sender<SemaStreamNote>, work: ^^SemaStreamModuleWork) -> SemaStreamNote {
     ^taken: work.move()
     slot: taken.slot
     module_index_value: taken.module_index
@@ -704,30 +772,21 @@ sema_check_stream_module_on: fn(type_delta: ^[InternerDelta], environment: SemaS
     finish: kind == SemaWaveKind.Modules && taken.can_finish
     ^note: SemaStreamNote{slot: slot, done: true, module_index: module_index_value, started: taken.started.move()}
     taken.started = None
-    ^prep: sema_check_stream_module_prep(^type_delta, environment, program, args.services, memory_plan, module_index_value, taken.tops, taken.view_jobs, args.comptime_functions, args.comptime_rows, kind)
+    prepped: sema_check_stream_module_prep_shared(^type_delta, shared, module_index_value, taken.tops, taken.view_jobs, kind)
+    ^prep: prepped.prep.move()
     ^entered: compiler_take_rows<SemaScopeEnvironment>(^prep.environments)
-    ^bodies: sema_check_stream_module_bodies(^type_delta, ^entered, program, memory_plan, args.services, tokens, notes, prep, taken, fanout, ^note)
+    bodies: sema_check_stream_module_bodies(^type_delta, ^entered, prepped.program_shared, prepped.services, tokens, notes, prep, taken, fanout, ^note)
     if !finish {
         note.bodies = Val(bodies.move())
         return note
     }
-    // copy: a module the stream checks no body of is checked in a copy of the preparations' environment.
-    ^finish_env: if entered.len() > 0 { compiler_threads_taken(^entered) } else { environment.copy() }
-    bodies.started = note.started.move()
-    note.started = None
-    graph: program.registration_graph
-    apart: sema_check_body_demand_apart(program)
-    if apart { ^_: sema_demand_drain(graph) }
-    worker_hooks: SemaRegistrationHostHooks{unit_conversion: args.services.unit_conversion}
-    ^worker_cache: SemaCoreBodiesCache{}
-    checked: sema_check_registration_module_lent(^type_delta, ^finish_env, program, worker_hooks, ^worker_cache, memory_plan, module_index_value, args.values, args.comptime_functions, args.comptime_rows, args.pending_obligations, bodies, "", None)
-    if apart {
-        ^demand: sema_demand_drain(graph)
-        note.finish_codec_demand = compiler_take_rows<SemaCodecWant>(^demand.codecs)
-        note.finish_derive_demand = compiler_take_rows<String>(^demand.derived)
-    }
-    note.finished = Val(checked.move())
+    sema_check_stream_module_finish_shared(^type_delta, shared, ^entered, ^^bodies, module_index_value, ^note)
     note
+}
+
+priv sema_check_body_scope_copy_shared: fn(shared_prog: Shared<SemaBodyProgramShared>, type_delta: ^[InternerDelta], environment: SemaScopeEnvironment) -> SemaScopeTable {
+    prog_guard: shared_prog.guard_read()
+    sema_check_body_scope_copy(prog_guard.value.program.registration_graph.interner, ^type_delta, environment)
 }
 
 // The bodies of prepared stream module `work`, checked in `entered`, its
@@ -738,7 +797,7 @@ sema_check_stream_module_on: fn(type_delta: ^[InternerDelta], environment: SemaS
 // (sema_check_body_stream_threads). Each thread beyond the calling one
 // gives itself back when it ends. `note` gets what the preparation counted
 // and demanded.
-sema_check_stream_module_bodies: fn(type_delta: ^[InternerDelta], entered: ^[SemaScopeEnvironment], program: SemaProgramTables, memory_plan: SemaFunctionMemoryPlan, services: SemaHostServices, tokens: SemaStreamTokens, notes: Sender<SemaStreamNote>, prep: ^^SemaStreamModulePrep, work: ^^SemaStreamModuleWork, held: Int, note: ^SemaStreamNote) -> SemaPreparedBodies {
+sema_check_stream_module_bodies: fn(type_delta: ^[InternerDelta], entered: ^[SemaScopeEnvironment], shared_prog: Shared<SemaBodyProgramShared>, services: SemaHostServices, tokens: SemaStreamTokens, notes: Sender<SemaStreamNote>, prep: ^^SemaStreamModulePrep, work: ^^SemaStreamModuleWork, held: Int, note: ^SemaStreamNote) -> SemaPreparedBodies {
     ^made: prep.move()
     taken: work.move()
     note.prepared = entered.len() > 0
@@ -759,15 +818,19 @@ sema_check_stream_module_bodies: fn(type_delta: ^[InternerDelta], entered: ^[Sem
     if entered.len() == 0 {
         return bodies.move()
     }
-    pass: SemaBodyPass{plan: SemaBodyPlan{jobs: jobs.move(), order: order.move()}, queue: SemaBodyQueue{next: 0}, module_index: taken.module_index, light: sema_check_body_scope_copy(program.registration_graph.interner, ^type_delta, entered[0]), services: services}
+    pass: SemaBodyPass{plan: SemaBodyPlan{jobs: jobs.move(), order: order.move()}, queue: SemaBodyQueue{next: 0}, module_index: taken.module_index, light: sema_check_body_scope_copy_shared(shared_prog, ^type_delta, entered[0]), services: services}
     ^placed: [SemaParallelBody?]{}
     ^placed_deltas: [InternerDelta?]{}
     loop _ in 0..<pass.plan.jobs.len() {
         placed.push(None)
         placed_deltas.push(None)
     }
-    sema_check_stream_body_parts(^type_delta, entered[0], program, memory_plan, pass, 0, workers, tokens, notes, taken.slot, ^placed, ^placed_deltas)
-    bodies.scopes.push(sema_check_body_scope_back(^entered[0]))
+    env_owned: compiler_threads_taken(^entered)
+    shared_env: Shared{env_owned}
+    sema_check_stream_body_parts(^type_delta, shared_env, shared_prog, pass, 0, workers, tokens, notes, taken.slot, ^placed, ^placed_deltas)
+    ^env_back_guard: shared_env.guard_edit()
+    bodies.scopes.push(sema_check_body_scope_back(^env_back_guard.value))
+    entered.push(env_back_guard.value.copy())
     sema_check_body_stream_place(^bodies, ^placed, ^placed_deltas, taken.tops)
     bodies.move()
 }
@@ -797,17 +860,17 @@ sema_check_body_stream_place: fn(bodies: ^SemaPreparedBodies, placed: ^[SemaPara
 // last on this thread and each other one as a task that gives its thread
 // back when it ends (sema_check_stream_body_worker), and places the bodies
 // each thread returned.
-sema_check_stream_body_parts: fn(type_delta: ^[InternerDelta], environment: SemaScopeEnvironment, program: SemaProgramTables, memory_plan: SemaFunctionMemoryPlan, pass: SemaBodyPass, from: Int, workers: Int, tokens: SemaStreamTokens, notes: Sender<SemaStreamNote>, slot: Int, placed: ^[SemaParallelBody?], placed_deltas: ^[InternerDelta?]) {
+sema_check_stream_body_parts: fn(type_delta: ^[InternerDelta], shared_env: Shared<SemaScopeEnvironment>, shared_prog: Shared<SemaBodyProgramShared>, pass: SemaBodyPass, from: Int, workers: Int, tokens: SemaStreamTokens, notes: Sender<SemaStreamNote>, slot: Int, placed: ^[SemaParallelBody?], placed_deltas: ^[InternerDelta?]) {
     if from >= workers - 1 {
         ^checked: 0
-        part: sema_check_stream_body_part(^type_delta, environment, program, memory_plan, pass, notes, slot, ^checked)
+        part: sema_check_stream_body_part(^type_delta, shared_env, shared_prog, pass, notes, slot, ^checked)
         if checked > 0 { sema_check_body_stream_tell(notes, SemaStreamNote{slot: slot, checked: checked}) !! () }
         sema_check_body_part_place(part, ^placed, ^placed_deltas)
         return
     }
     sema_threads: #Task(.Group) {
-        head: #Task sema_check_stream_body_worker(environment, program, memory_plan, pass, tokens, notes, slot)
-        sema_check_stream_body_parts(^type_delta, environment, program, memory_plan, pass, from + 1, workers, tokens, notes, slot, ^placed, ^placed_deltas)
+        head: #Task sema_check_stream_body_worker(shared_env, shared_prog, pass, tokens, notes, slot)
+        sema_check_stream_body_parts(^type_delta, shared_env, shared_prog, pass, from + 1, workers, tokens, notes, slot, ^placed, ^placed_deltas)
         sema_check_body_part_place(compiler_threads_joined(head), ^placed, ^placed_deltas)
     }
 }
@@ -815,10 +878,10 @@ sema_check_stream_body_parts: fn(type_delta: ^[InternerDelta], environment: Sema
 // A stream module's thread besides its task's own: once the module's jobs
 // are all claimed it gives its thread back, so the lead can start the next
 // module at once.
-sema_check_stream_body_worker: fn(environment: SemaScopeEnvironment, program: SemaProgramTables, memory_plan: SemaFunctionMemoryPlan, pass: SemaBodyPass, tokens: SemaStreamTokens, notes: Sender<SemaStreamNote>, slot: Int) -> SemaBodyPart {
+sema_check_stream_body_worker: fn(shared_env: Shared<SemaScopeEnvironment>, shared_prog: Shared<SemaBodyProgramShared>, pass: SemaBodyPass, tokens: SemaStreamTokens, notes: Sender<SemaStreamNote>, slot: Int) -> SemaBodyPart {
     ^type_delta: [InternerDelta]{}
     ^checked: 0
-    part: sema_check_stream_body_part(^type_delta, environment, program, memory_plan, pass, notes, slot, ^checked)
+    part: sema_check_stream_body_part(^type_delta, shared_env, shared_prog, pass, notes, slot, ^checked)
     ^_: tokens.free.add(1)
     sema_check_body_stream_tell(notes, SemaStreamNote{slot: slot, checked: checked}) !! ()
     part
@@ -828,22 +891,24 @@ sema_check_stream_body_worker: fn(environment: SemaScopeEnvironment, program: Se
 // (sema_check_body_part), and tells the lead each
 // SEMA_CHECK_PROGRESS_STRIDE claims it checked, for the stream's
 // `sema.bodies` progress; `checked` keeps the rest.
-sema_check_stream_body_part: fn(type_delta: ^[InternerDelta], environment: SemaScopeEnvironment, program: SemaProgramTables, memory_plan: SemaFunctionMemoryPlan, pass: SemaBodyPass, notes: Sender<SemaStreamNote>, slot: Int, checked: ^Int) -> SemaBodyPart {
-    ^part: SemaBodyPart{scopes: sema_scope_light_copy(program.registration_graph.interner, ^type_delta, pass.light), bodies: [SemaClaimedBody]{}}
-    if sema_check_body_demand_apart(program) {
-        thread_program: sema_comptime_function_thread_program(program)
-        sema_check_stream_part_claims(^type_delta, environment, thread_program, memory_plan, ^part, pass, notes, slot, ^checked)
+sema_check_stream_body_part: fn(type_delta: ^[InternerDelta], shared_env: Shared<SemaScopeEnvironment>, shared_prog: Shared<SemaBodyProgramShared>, pass: SemaBodyPass, notes: Sender<SemaStreamNote>, slot: Int, checked: ^Int) -> SemaBodyPart {
+    init: sema_body_part_init(shared_prog, ^type_delta, pass.light)
+    ^part: init.part.move()
+    if init.apart {
+        #Context(sema_thread_demand: Val(sema_thread_demand_new())) {
+            sema_check_stream_part_claims(^type_delta, shared_env, shared_prog, ^part, pass, notes, slot, ^checked)
+        }
         return part
     }
-    sema_check_stream_part_claims(^type_delta, environment, program, memory_plan, ^part, pass, notes, slot, ^checked)
+    sema_check_stream_part_claims(^type_delta, shared_env, shared_prog, ^part, pass, notes, slot, ^checked)
     part
 }
 
-sema_check_stream_part_claims: fn(type_delta: ^[InternerDelta], environment: SemaScopeEnvironment, program: SemaProgramTables, memory_plan: SemaFunctionMemoryPlan, part: ^SemaBodyPart, pass: SemaBodyPass, notes: Sender<SemaStreamNote>, slot: Int, checked: ^Int) {
+sema_check_stream_part_claims: fn(type_delta: ^[InternerDelta], shared_env: Shared<SemaScopeEnvironment>, shared_prog: Shared<SemaBodyProgramShared>, part: ^SemaBodyPart, pass: SemaBodyPass, notes: Sender<SemaStreamNote>, slot: Int, checked: ^Int) {
     loop {
         claim: sema_check_body_claim(pass.plan, pass.queue, None)
         if claim.position < 0 { break }
-        sema_check_body_claim_checked(^type_delta, environment, program, memory_plan, ^part, claim, pass.module_index, pass.services)
+        sema_check_body_claim_checked_shared(^type_delta, shared_env, shared_prog, ^part, claim, pass.module_index, pass.services)
         checked += 1
         if checked == SEMA_CHECK_PROGRESS_STRIDE {
             sema_check_body_stream_tell(notes, SemaStreamNote{slot: slot, checked: checked}) !! ()
@@ -1058,13 +1123,15 @@ sema_check_bodies_parallel: fn(type_delta: ^[InternerDelta], environment: ^SemaS
     job_count: jobs.len()
     pass: SemaBodyPass{plan: SemaBodyPlan{jobs: jobs, order: compiler_threads_heaviest_first(weights)}, queue: SemaBodyQueue{next: 0}, module_index: module_index_value, light: sema_scope_light_copy(program.registration_graph.interner, ^type_delta, scopes), services: host_hooks}
     environment.module_scope = Val(scopes.move())
+    shared_env: Shared{environment.copy()}
+    shared_prog: Shared{SemaBodyProgramShared{program: program.copy(), memory_plan: memory_plan.copy()}}
     ^placed: [SemaParallelBody?]{}
     ^placed_deltas: [InternerDelta?]{}
     loop _ in 0..<job_count {
         placed.push(None)
         placed_deltas.push(None)
     }
-    sema_check_body_parts(^type_delta, environment, program, memory_plan, pass, 0, workers, trace_sink, ^placed, ^placed_deltas)!
+    sema_check_body_parts(^type_delta, shared_env, shared_prog, pass, 0, workers, trace_sink, ^placed, ^placed_deltas)!
     prepared.scopes.push(sema_check_body_scope_back(^environment))
     loop placed.len() > 0 {
         taken: placed.pop() ?? break
@@ -1100,14 +1167,14 @@ sema_check_body_part_place: fn(part: ^^SemaBodyPart, placed: ^[SemaParallelBody?
 // each other one as a task, and places the bodies each thread returned.
 // The last thread reports the pass's progress to `trace_sink`. Neither the
 // tables nor the pass is written or moved before the group joins.
-sema_check_body_parts: fn(type_delta: ^[InternerDelta], environment: SemaScopeEnvironment, program: SemaProgramTables, memory_plan: SemaFunctionMemoryPlan, pass: SemaBodyPass, from: Int, workers: Int, trace_sink: CompilerTraceSink?, placed: ^[SemaParallelBody?], placed_deltas: ^[InternerDelta?]) Err! {
+sema_check_body_parts: fn(type_delta: ^[InternerDelta], shared_env: Shared<SemaScopeEnvironment>, shared_prog: Shared<SemaBodyProgramShared>, pass: SemaBodyPass, from: Int, workers: Int, trace_sink: CompilerTraceSink?, placed: ^[SemaParallelBody?], placed_deltas: ^[InternerDelta?]) Err! {
     if from >= workers - 1 {
-        sema_check_body_part_place(sema_check_body_part(environment, program, memory_plan, pass, trace_sink), ^placed, ^placed_deltas)
+        sema_check_body_part_place(sema_check_body_part(shared_env, shared_prog, pass, trace_sink), ^placed, ^placed_deltas)
         return
     }
     sema_threads: #Task(.Group) {
-        head: #Task sema_check_body_part(environment, program, memory_plan, pass, None)
-        sema_check_body_parts(^type_delta, environment, program, memory_plan, pass, from + 1, workers, trace_sink, ^placed, ^placed_deltas)!
+        head: #Task sema_check_body_part(shared_env, shared_prog, pass, None)
+        sema_check_body_parts(^type_delta, shared_env, shared_prog, pass, from + 1, workers, trace_sink, ^placed, ^placed_deltas)!
         sema_check_body_part_place(compiler_threads_joined(head), ^placed, ^placed_deltas)
     }
 }
@@ -1386,12 +1453,14 @@ sema_check_body_stream_admit: fn(stream: ^SemaBodyStream, tokens: SemaStreamToke
 sema_check_body_stream_lead: fn(type_delta: ^[InternerDelta], environment: ^SemaScopeEnvironment, prep_environment: SemaScopeEnvironment, program: SemaProgramTables, memory_plan: SemaFunctionMemoryPlan, host_hooks: SemaRegistrationHostHooks, core_cache: ^SemaCoreBodiesCache, args: SemaStreamFinishArgs, kind: SemaWaveKind, tokens: SemaStreamTokens, stream: ^SemaBodyStream, phase: String, trace_sink: CompilerTraceSink?, modules: ^[SemaGraphModuleResult], checked_functions: ^Int) {
     { sender: notes, receiver: arrivals }: channel<SemaStreamNote>()
     ^stream_jobs: 0
+    shared_prog: Shared{SemaBodyProgramShared{program: program.copy(), memory_plan: memory_plan.copy()}}
+    shared_stream: Shared{SemaStreamSharedInputs{prep_environment: prep_environment.copy(), program_shared: shared_prog, args: args.copy()}}
     sema_body_stream_group: #Task(.Group) {
         loop stream.lead < stream.rows.len() {
             loop {
                 work: sema_check_body_stream_admit(^stream, tokens) ?? break
                 // copy: each module task holds its own end of the note channel the lead reads.
-                #Task sema_check_stream_module(prep_environment, program, memory_plan, args, kind, tokens, notes.copy(), ^^work)
+                #Task sema_check_stream_module(shared_stream, kind, tokens, notes.copy(), ^^work)
             }
             if !stream.parallel_finish {
                 held: stream.arrived.remove(stream.lead)

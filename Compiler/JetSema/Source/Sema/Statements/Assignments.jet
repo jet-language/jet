@@ -389,13 +389,15 @@ sema_stmt_transaction_collect_roots: fn(ast_names: NameTable, tables: ASTTables,
 sema_stmt_transaction_written_roots: fn(ast_names: NameTable, tables: ASTTables, own: ASTTables, statements: [StmtNode], written: [Int:Bool], scopes: SemaScopeTable, roots: ^[SemaTransactionRoot]) {
     if written.len() == 0 { return }
     loop statement in statements {
-        ast_visit_statement(tables, own, statement, fn(^roots, expression: ExprNode) {
-            if ast_over_expr_kind(tables, own, expression) != .Ident { return }
+        ^visit_exprs_392: [ExprNode]{}
+        ast_visit_statement(tables, own, statement, fn(^visit_exprs_392, expression: ExprNode) { visit_exprs_392.push(expression) }, true)
+        loop expression in visit_exprs_392 {
+            if ast_over_expr_kind(tables, own, expression) != .Ident { skip }
             ident_view: ast_over_expr_ident(tables, own, expression)
             name: ast_over_name_text(ast_names, own, ident_view.name)
-            index: sema_scope_resolve_index(scopes, name) ?? return
+            index: sema_scope_resolve_index(scopes, name) ?? skip
             if written.get(scopes.bindings[index].symbol.span.start) != None { sema_stmt_transaction_add_root(name, ident_view.span, ^roots) }
-        }, true)
+        }
     }
 }
 
@@ -707,17 +709,21 @@ sema_stmt_row_touches_shared: fn(type_delta: [InternerDelta], program: SemaProgr
         .IntLit(_, _) | .FloatLit(_) | .BoolLit(_) | .CharLit(_) | .StrLit(_) | .Local(_) | .Unit | .Uninit | .CtLit(_) | .ConstRef(_) | .TraitConst(_, _, _) | .GlobalShared(_, _) | .Call(_, _, _) | .IndirectCall(_, _, _, _) | .MethodCall(_, _, _, _) | .DistinctCtor(_) | .DistinctConvert(_, _, _, _, _) | .TraitBox(_, _) | .UnitConvert(_, _, _, _, _, _, _, _) | .MathBuiltin(_, _, _) | .PreciseBuiltin(_, _, _) | .Print(_) | .Drop(_) | .Close(_) | .Move(_) | .RequireStop(_, _, _) | .Binary(_, _, _, _, _) | .CompareChain(_, _, _) | .Unary(_, _) | .StructLit(_) | .Field(_, _) | .Index(_, _, _, _, _, _) | .Slice(_, _, _, _, _) | .Range(_, _, _) | .Tuple(_) | .List(_, _) | .Map(_) | .EnumCtor(_, _, _) | .Try(_, _, _) | .TryWithContext(_, _, _, _, _, _) | .Borrow(_, _) | .RawAddressOf(_) | .Deref(_) | .PtrFromAddr(_, _) | .LayoutLiteral(_) | .LayoutCompare(_, _, _) | .SharedGuardValue(_) | .SharedGuardMap(_, _, _) | .SharedGuardSplit(_, _, _, _) | .ConditionNotify(_, _) | .AllocNew(_, _) | .EnumLit(_, _, _) | .JSONLit(_, _, _) | .ListLit(_) | .ListSpread(_) | .MapLit(_) | .PoolSlot(_, _, _, _, _, _) | .Clone(_, _) | .ExplicitCopy(_) | .MaterializeView(_) | .StaticCall(_, _, _, _, _) | .DecodeUnder(_, _) | .BuiltinMethod(_, _, _) | .RawOf(_) | .InvariantViolation(_, _) | .DistinctRaw(_) | .Present(_) | .Absent | .Ok(_) | .Err(_) | .OrFallback(_, _, _) | .OptField(_, _, _) | .OptMethodCall(_, _, _, _) | .PatternMatches(_, _) | .OptionLift2(_, _, _) | .ClosureMethod(_, _, _) | .NumericMethod(_, _) | .NumericBinaryMethod(_, _, _) | .OverflowOpt(_, _, _, _, _) | .HandleMethod(_, _, _) | .TaskGroupAll(_) | .TaskGroupRace(_) | .TaskGroupAny(_) | .SelectStart | .SelectRecv(_, _) | .SelectAfter(_, _, _) | .SelectWait(_, _) | .Never(_, _) | .TypeTest(_, _) | .TypePath(_) | .NumberParam(_) | .CopyPhase(_, _, _, _) -> {}
     }
     ^found: false
-    body_each_node_kind_child(tree, tree.nodes[index - tree.node_base].kind, fn(^found, child: Int) {
+    ^walk_children_710: [Int]{}
+    body_each_node_kind_child(tree, tree.nodes[index - tree.node_base].kind, fn(^walk_children_710, child: Int) { walk_children_710.push(child) })
+    loop child in walk_children_710 {
         if !found && sema_stmt_row_touches_shared(type_delta, program, environment, check, child) { found = true }
-    })
+    }
     found
 }
 
 sema_stmt_row_pattern_touches_shared: fn(type_delta: [InternerDelta], program: SemaProgramTables, environment: SemaScopeEnvironment, check: SemaBodyCheck, pattern: BodyPattern) -> Bool {
     ^found: false
-    body_each_pattern_child(check.context.arena.tree, pattern, fn(^found, child: Int) {
+    ^walk_children_718: [Int]{}
+    body_each_pattern_child(check.context.arena.tree, pattern, fn(^walk_children_718, child: Int) { walk_children_718.push(child) })
+    loop child in walk_children_718 {
         if !found && sema_stmt_row_touches_shared(type_delta, program, environment, check, child) { found = true }
-    })
+    }
     found
 }
 
@@ -839,9 +845,11 @@ sema_stmt_row_statement_touches_shared: fn(type_delta: [InternerDelta], program:
         .Contract(_) | .Let(_, _, _, _) | .TupleDestructure(_, _, _, _, _) | .StructDestructure(_, _, _, _, _) | .ListDestructure(_, _, _, _, _, _) | .Assign(_, _, _, _, _) | .ExprStmt(_, _) | .Return(_, _) | .TaskGroup(_, _, _, _) | .DeferClose(_, _, _) | .Break(_, _) | .BreakValue(_, _, _) | .Continue(_, _) -> {}
     }
     ^found: false
-    body_each_stmt_child(tree, tree.stmts[item - tree.stmt_base], fn(^found, child: Int) {
+    ^walk_children_842: [Int]{}
+    body_each_stmt_child(tree, tree.stmts[item - tree.stmt_base], fn(^walk_children_842, child: Int) { walk_children_842.push(child) })
+    loop child in walk_children_842 {
         if !found && sema_stmt_row_touches_shared(type_delta, program, environment, check, child) { found = true }
-    })
+    }
     found
 }
 

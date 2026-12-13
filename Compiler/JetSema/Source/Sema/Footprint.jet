@@ -188,7 +188,9 @@ sema_footprint_has_receiver: fn(method: Func) -> Bool {
 sema_footprint_body_uses: fn(type_table: Interner, type_delta: ^[InternerDelta], ast_names: NameTable, tables: ASTTables, method: Func, known: [String]) -> SemaFootprintUses {
     ^uses: SemaFootprintUses{known: known.copy(), fields: [Int]{}, spans: [Span]{}, calls: [NamedSpan]{}, whole: None, settled: [Int:Bool]{}}
     loop statement in method.body {
-        ast_visit_statement(tables, tables, statement, fn(^uses, expression: ExprNode) { uses.visit(ast_names, tables, expression) }, true)
+        ^visit_exprs_191: [ExprNode]{}
+        ast_visit_statement(tables, tables, statement, fn(^visit_exprs_191, expression: ExprNode) { visit_exprs_191.push(expression) }, true)
+        loop expression in visit_exprs_191 { uses.visit(ast_names, tables, expression) }
     }
     uses
 }
@@ -251,7 +253,7 @@ sema_footprint_solve_module: fn(type_table: Interner, type_delta: ^[InternerDelt
                     break
                 }
             }
-            .Func(_) | .Enum(_) | .Distinct(_) | .TypeAlias(_) | .UnitFamily(_) | .Trait(_) | .Tag(_) | .EffectDecl(_) | .Const(_) | .Test(_) | .ExternRust(_) | .Module(_) | .TemplateLoop(_) | .MarkerDecl(_) | .FactDecl(_) -> {}
+            .Func(_) | .Enum(_) | .Distinct(_) | .TypeAlias(_) | .UnitFamily(_) | .Trait(_) | .Tag(_) | .EffectDecl(_) | .Const(_) | .Test(_) | .Module(_) | .TemplateLoop(_) | .MarkerDecl(_) | .FactDecl(_) -> {}
         }
     }
     if !has_methods {
@@ -288,7 +290,7 @@ sema_footprint_solve_module: fn(type_table: Interner, type_delta: ^[InternerDelt
                     sema_footprint_add_owner(^owners, ast_name_text(ast_names, definition.type_name), ^^methods)
                 }
             }
-            .Func(_) | .Enum(_) | .Distinct(_) | .TypeAlias(_) | .UnitFamily(_) | .Trait(_) | .Tag(_) | .EffectDecl(_) | .Const(_) | .Test(_) | .ExternRust(_) | .Module(_) | .TemplateLoop(_) | .MarkerDecl(_) | .FactDecl(_) -> {}
+            .Func(_) | .Enum(_) | .Distinct(_) | .TypeAlias(_) | .UnitFamily(_) | .Trait(_) | .Tag(_) | .EffectDecl(_) | .Const(_) | .Test(_) | .Module(_) | .TemplateLoop(_) | .MarkerDecl(_) | .FactDecl(_) -> {}
         }
     }
     owners.sort_by(fn(left: SemaFootprintOwner, right: SemaFootprintOwner) { left.name <=> right.name })
@@ -375,20 +377,59 @@ sema_footprint_add_owner: fn(owners: ^[SemaFootprintOwner], name: String, method
     owners.push(SemaFootprintOwner{name: name.copy(), methods: methods.move()})
 }
 
-priv sema_footprint_visit_method: fn(items: [Item], at: SemaFootprintMethodRef, visit: fn(Func)) {
-    if items[at.item_index] == {
-        .Struct(definition) -> {
-            if at.block_index < 0 {
-                visit(definition.methods[at.method_index])
-            } else {
-                visit(definition.trait_impls[at.block_index].methods[at.method_index])
+priv sema_footprint_record_method_uses: fn(type_table: Interner, type_delta: ^[InternerDelta], ast_names: NameTable, tables: ASTTables, known: [String], method: Func, uses: ^[SemaFootprintUses?], solved: ^[SemaFootprint?]) {
+    if !sema_footprint_has_receiver(method) {
+        uses.push(None)
+        solved.push(None)
+        return
+    }
+    body: sema_footprint_body_uses(type_table, ^type_delta, ast_names, tables, method, known)
+    solved.push(Val(SemaFootprint{fields: body.fields.copy(), spans: body.spans.copy(), whole: body.whole.copy()}))
+    uses.push(Val(body))
+}
+
+priv sema_footprint_finish_method: fn(ast_names: NameTable, owner: SemaFootprintOwner, known: [String], footprint: SemaFootprint, method: Func, diagnostics: ^[Diagnostic], footprints: ^[SemaSolvedMethodFootprint]) {
+    ^effective: [String]?{None}
+    if footprint.whole == None {
+        footprint_names: [loop field_index in footprint.fields { known[field_index].copy() }]
+        effective = Val(sema_footprint_sorted_unique(footprint_names))
+    }
+    if method.params[0].declared_footprint == .Val(declared) {
+        stated_names: ([loop entry in declared { ast_name_text(ast_names, entry.name) }])
+        shown: if stated_names.len() == 1 { "self.{stated_names[0]}" } else { "self.[{stated_names.join(", ")}]" }
+        ^named_fields: true
+        loop entry in declared {
+            if !known.contains(ast_name_text(ast_names, entry.name)) {
+                named_fields = false
+                diagnostics.push(sema_error("E0231", entry.span, "`self.{ast_name_text(ast_names, entry.name)}` in the receiver of `{ast_name_text(ast_names, method.name)}` names no field of `{owner.name}`", "a stated footprint lists the stored fields the method may read or change", "name fields of `{owner.name}` only, or remove `.{ast_name_text(ast_names, entry.name)}` from the receiver"))
             }
         }
-        .Impl(definition) -> {
-            visit(definition.methods[at.method_index])
+        if named_fields {
+            effective = Val(sema_footprint_sorted_unique(stated_names))
+            ^outside: {what: "", span: Span{start: 0, end: 0}}
+            ^found: false
+            if footprint.whole == .Val(whole_span) {
+                outside = {what: "all of `self`", span: whole_span}
+                found = true
+            } else {
+                // The first field outside the stated set, in field-name order.
+                ^order: ([loop position_in in 0..<footprint.fields.len() { position_in }])
+                order.sort_by(fn(at: Int) { known[footprint.fields[at]] })
+                loop at in order {
+                    field_name: known[footprint.fields[at]]
+                    if !stated_names.contains(field_name) {
+                        outside = {what: "`self.{field_name}`", span: footprint.spans[at]}
+                        found = true
+                        break
+                    }
+                }
+            }
+            if found {
+                diagnostics.push(sema_error("E0231", outside.span, "`{ast_name_text(ast_names, method.name)}` uses {outside.what} outside its stated footprint `{shown}`", "callers and the published API see the stated footprint, so the body must stay inside it", "add the field to the receiver's footprint, or change `{ast_name_text(ast_names, method.name)}` to stay inside `{shown}`"))
+            }
         }
-        .Func(_) | .Enum(_) | .Distinct(_) | .TypeAlias(_) | .UnitFamily(_) | .Trait(_) | .Tag(_) | .EffectDecl(_) | .Const(_) | .Test(_) | .ExternRust(_) | .Module(_) | .TemplateLoop(_) | .MarkerDecl(_) | .FactDecl(_) -> {}
     }
+    footprints.push(SemaSolvedMethodFootprint{owner: owner.name.copy(), method: ast_name_text(ast_names, method.name), span: method.span, fields: effective})
 }
 
 sema_footprint_sorted_unique: fn(names: [String]) -> [String] {
@@ -424,22 +465,25 @@ sema_footprint_solve_owner: fn(type_table: Interner, type_delta: ^[InternerDelta
                     name_column_set(^index_names, ^index, ast_name_text(ast_names, method.name), if sema_footprint_has_receiver(method) { position } else { -1 })
                 }
             }
-            .Func(_) | .Enum(_) | .Distinct(_) | .TypeAlias(_) | .UnitFamily(_) | .Trait(_) | .Tag(_) | .EffectDecl(_) | .Const(_) | .Test(_) | .ExternRust(_) | .Module(_) | .TemplateLoop(_) | .MarkerDecl(_) | .FactDecl(_) -> {}
+            .Func(_) | .Enum(_) | .Distinct(_) | .TypeAlias(_) | .UnitFamily(_) | .Trait(_) | .Tag(_) | .EffectDecl(_) | .Const(_) | .Test(_) | .Module(_) | .TemplateLoop(_) | .MarkerDecl(_) | .FactDecl(_) -> {}
         }
     }
     ^uses: [SemaFootprintUses?]{}
     ^solved: [SemaFootprint?]{}
     loop method_ref in owner.methods {
-        sema_footprint_visit_method(items, method_ref, fn(^type_delta, ^solved, ^uses, method: Func) {
-            if !sema_footprint_has_receiver(method) {
-                uses.push(None)
-                solved.push(None)
-                return
+        if items[method_ref.item_index] == {
+            .Struct(definition) -> {
+                if method_ref.block_index < 0 {
+                    sema_footprint_record_method_uses(type_table, ^type_delta, ast_names, tables, known, definition.methods[method_ref.method_index], ^uses, ^solved)
+                } else {
+                    sema_footprint_record_method_uses(type_table, ^type_delta, ast_names, tables, known, definition.trait_impls[method_ref.block_index].methods[method_ref.method_index], ^uses, ^solved)
+                }
             }
-            body: sema_footprint_body_uses(type_table, ^type_delta, ast_names, tables, method, known)
-            solved.push(Val(SemaFootprint{fields: body.fields.copy(), spans: body.spans.copy(), whole: body.whole.copy()}))
-            uses.push(Val(body))
-        })
+            .Impl(definition) -> {
+                sema_footprint_record_method_uses(type_table, ^type_delta, ast_names, tables, known, definition.methods[method_ref.method_index], ^uses, ^solved)
+            }
+            .Func(_) | .Enum(_) | .Distinct(_) | .TypeAlias(_) | .UnitFamily(_) | .Trait(_) | .Tag(_) | .EffectDecl(_) | .Const(_) | .Test(_) | .Module(_) | .TemplateLoop(_) | .MarkerDecl(_) | .FactDecl(_) -> {}
+        }
     }
     ^changed: true
     loop changed {
@@ -481,49 +525,19 @@ sema_footprint_solve_owner: fn(type_table: Interner, type_delta: ^[InternerDelta
     }
     loop (position, method_ref) in owner.methods {
         footprint: solved[position] ?? skip
-        sema_footprint_visit_method(items, method_ref, fn(^diagnostics, ^footprints, method: Func) {
-            ^effective: [String]?{None}
-            if footprint.whole == None {
-                footprint_names: [loop field_index in footprint.fields { known[field_index].copy() }]
-                effective = Val(sema_footprint_sorted_unique(footprint_names))
-            }
-            if method.params[0].declared_footprint == .Val(declared) {
-                stated_names: ([loop entry in declared { ast_name_text(ast_names, entry.name) }])
-                shown: if stated_names.len() == 1 { "self.{stated_names[0]}" } else { "self.[{stated_names.join(", ")}]" }
-                ^named_fields: true
-                loop entry in declared {
-                    if !known.contains(ast_name_text(ast_names, entry.name)) {
-                        named_fields = false
-                        diagnostics.push(sema_error("E0231", entry.span, "`self.{ast_name_text(ast_names, entry.name)}` in the receiver of `{ast_name_text(ast_names, method.name)}` names no field of `{owner.name}`", "a stated footprint lists the stored fields the method may read or change", "name fields of `{owner.name}` only, or remove `.{ast_name_text(ast_names, entry.name)}` from the receiver"))
-                    }
-                }
-                if named_fields {
-                    effective = Val(sema_footprint_sorted_unique(stated_names))
-                    ^outside: {what: "", span: Span{start: 0, end: 0}}
-                    ^found: false
-                    if footprint.whole == .Val(whole_span) {
-                        outside = {what: "all of `self`", span: whole_span}
-                        found = true
-                    } else {
-                        // The first field outside the stated set, in field-name order.
-                        ^order: ([loop position_in in 0..<footprint.fields.len() { position_in }])
-                        order.sort_by(fn(at: Int) { known[footprint.fields[at]] })
-                        loop at in order {
-                            field_name: known[footprint.fields[at]]
-                            if !stated_names.contains(field_name) {
-                                outside = {what: "`self.{field_name}`", span: footprint.spans[at]}
-                                found = true
-                                break
-                            }
-                        }
-                    }
-                    if found {
-                        diagnostics.push(sema_error("E0231", outside.span, "`{ast_name_text(ast_names, method.name)}` uses {outside.what} outside its stated footprint `{shown}`", "callers and the published API see the stated footprint, so the body must stay inside it", "add the field to the receiver's footprint, or change `{ast_name_text(ast_names, method.name)}` to stay inside `{shown}`"))
-                    }
+        if items[method_ref.item_index] == {
+            .Struct(definition) -> {
+                if method_ref.block_index < 0 {
+                    sema_footprint_finish_method(ast_names, owner, known, footprint, definition.methods[method_ref.method_index], ^diagnostics, ^footprints)
+                } else {
+                    sema_footprint_finish_method(ast_names, owner, known, footprint, definition.trait_impls[method_ref.block_index].methods[method_ref.method_index], ^diagnostics, ^footprints)
                 }
             }
-            footprints.push(SemaSolvedMethodFootprint{owner: owner.name.copy(), method: ast_name_text(ast_names, method.name), span: method.span, fields: effective})
-        })
+            .Impl(definition) -> {
+                sema_footprint_finish_method(ast_names, owner, known, footprint, definition.methods[method_ref.method_index], ^diagnostics, ^footprints)
+            }
+            .Func(_) | .Enum(_) | .Distinct(_) | .TypeAlias(_) | .UnitFamily(_) | .Trait(_) | .Tag(_) | .EffectDecl(_) | .Const(_) | .Test(_) | .Module(_) | .TemplateLoop(_) | .MarkerDecl(_) | .FactDecl(_) -> {}
+        }
     }
 }
 

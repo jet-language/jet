@@ -1,4 +1,4 @@
-use jet_foundation.[FnBody, module_is_core, TUnsafeGate, Type, TYPE_ID_BOOL, TYPE_ID_U8, TypeID, TypeView]
+use jet_foundation.[FnBody, module_is_core, TUnsafeGate, Type, TYPE_ID_BOOL, TYPE_ID_INT, TYPE_ID_U8, TypeID, TypeView]
 
 // ---------------------------------------------------------------------------
 // The memory sentry (JetRuntime Sentry.jet) under a program or test image
@@ -107,9 +107,9 @@ ir_sentry_frame: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder) {
     if !p.sentries {
         return
     }
-    nodes: ir_builder_body(p, b.row)[0].tree.nodes.copy()
-    b.sentry_lending = ir_sentry_hardened(p) && ir_nodes_deref(nodes)
-    if !ir_nodes_take_raw_addresses(nodes) && !ir_stmts_install_allocator(ir_builder_body(p, b.row)[0].tree.stmts) && !b.sentry_lending {
+    row: b.row.copy()
+    b.sentry_lending = ir_sentry_hardened(p) && ir_nodes_deref(ir_builder_body(p, row)[0].tree.nodes)
+    if !ir_nodes_take_raw_addresses(ir_builder_body(p, row)[0].tree.nodes) && !ir_stmts_install_allocator(ir_builder_body(p, row)[0].tree.stmts) && !b.sentry_lending {
         return
     }
     word_row: ir_word_row(^m)
@@ -357,6 +357,62 @@ ir_core_ptr_move: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, operation: IRRun
         if drops { ir_emit(^b.f, IROp.Drop, -1, old, -1, -1, b.line) }
     }
     -1
+}
+
+// The 31-bit hash tag of `key` for Core's table kernel (Core/Mem/Mem.jet):
+// a String's runtime hash (jet_string_hash); a word key's bits (zero-extended
+// from its width) or an exact Int's inline word, times the 64-bit golden
+// ratio, the high half folded into the low; 0 for any other key (including a
+// big Int). Equal keys always hash equal.
+ir_core_hash_key: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, args: [Int], type_args: [TypeID], span: Span) -> Int {
+    if type_args.len() != 1 || args.len() != 1 {
+        return ir_fail_slot(^b, span, "core.mem hash key without its checked key type and argument")
+    }
+    key_row: ir_value_type(^m, p, type_args[0]) ?? return ir_type_fail(m, p, ^b, span, type_args[0])
+    result_row: ir_value_type(^m, p, TYPE_ID_INT) ?? return ir_type_fail(m, p, ^b, span, TYPE_ID_INT)
+    key: ir_expr(^m, p, ^b, args[0])
+    if ir_failed(b) { return -1 }
+    if key < 0 { return ir_int_constant(p, ^m, ^b, result_row, 0) }
+    kind: ir_order_kind(m, p, key_row)
+    if kind != "string" && kind != "int" && kind != "word" && kind != "uword" {
+        ir_release(m, ^b, key)
+        return ir_int_constant(p, ^m, ^b, result_row, 0)
+    }
+    word_row: ir_word_row(^m)
+    low_bits: ir_word_const(^m, ^b, 2147483647)
+    ^tag: -1
+    if kind == "string" {
+        hash: ir_runtime(^m, ^b, "jet_string_hash", [Int]{key}, word_row)
+        tag = ir_word_op(p, ^m, ^b, IROp.BitAnd, hash, low_bits)
+    } else {
+        pointer_row: ir_pointer_row(^m)
+        cell: ir_temp(m, ^b, pointer_row)
+        ir_emit(^b.f, IROp.StackAddress, cell, 8, 8, -1, b.line)
+        zero: ir_word_const(^m, ^b, 0)
+        ir_emit(^b.f, IROp.Store, -1, cell, 0, zero, b.line)
+        ir_emit(^b.f, IROp.Store, -1, cell, 0, key, b.line)
+        bits: ir_load_word(p, ^m, ^b, cell, 0)
+        ^word: bits
+        if kind == "int" {
+            fits: ir_int_word_inline(p, ^m, ^b, bits)
+            word = ir_temp(m, ^b, word_row)
+            ir_emit(^b.f, IROp.Copy, word, zero, -1, -1, b.line)
+            ir_open_if(^b.f, fits, b.line)
+            ir_emit(^b.f, IROp.Copy, word, bits, -1, -1, b.line)
+            ir_end(^b.f, b.line)
+        }
+        golden: ir_word_const(^m, ^b, -7046029254386353131)
+        mixed: ir_word_op(p, ^m, ^b, IROp.Mul, word, golden)
+        thirty_two: ir_word_const(^m, ^b, 32)
+        high: ir_word_op(p, ^m, ^b, IROp.Shr, mixed, thirty_two)
+        folded: ir_word_op(p, ^m, ^b, IROp.BitXor, mixed, high)
+        tag = ir_word_op(p, ^m, ^b, IROp.BitAnd, folded, low_bits)
+    }
+    ir_release(m, ^b, key)
+    if m.types[result_row].kind == .Int {
+        return ir_runtime(^m, ^b, "jet_int_owned_from_i64", [Int]{tag}, result_row)
+    }
+    tag
 }
 
 // `core.mem.copy<T>(to, from, count)` / `core.mem.fill<T>(to, value,

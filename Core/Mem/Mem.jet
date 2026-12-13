@@ -447,6 +447,8 @@ priv __view_from_raw: fn<T, O>(owner: O, pointer: *T, count: Int) -> View<T> fro
 
 #Builtin.Role(.InlineTypeAlign) priv __type_align: fn<T>() -> Int { __type_align<T>() }
 
+#Builtin.Role(.InlineHashKey) priv __hash_key: fn<K>(key: K) -> Int { __hash_key<K>(key) }
+
 #Builtin.Role(.InlineListCapacity) priv __list_capacity: fn<T>(values: [T]) -> Int {
     __list_capacity<T>(values)
 }
@@ -679,6 +681,11 @@ Region: struct {
     }
 }
 
+// The package-private table storage module (Table.jet) inside Core's memory
+// kernel: encapsulates `RawTableBuf` and key hashing behind a safe, zero-raw-
+// pointer boundary for Core collections.
+priv(package) table: module
+
 // The one heap block a Core table keeps its storage in: the table's header
 // `H` first, then `capacity` slots of `E` at E's List stride, then
 // `trailer_bytes` bytes (a hash index; zero for none), each part at its
@@ -752,6 +759,24 @@ priv RawTableBuf: struct<H, E> {
     // Ends the value in slot `index`, which then holds none.
     #Unsafe("slot `index` holds a value")
     drop_at: fn(^self, index: Int) { __ptr_drop_in_place<E>(self.slot(index)) }
+
+    // Replaces the live header with `value`, ending the old header first.
+    #Unsafe("the header holds a live value")
+    set_header: fn(^self, value: H) {
+        __ptr_drop_in_place<H>(self.block.cast<H>())
+        __ptr_write_uninit<H>(self.block.cast<H>(), value)
+    }
+
+    // Writes one 64-bit word into trailer word `at` (byte offset `at * 8`).
+    #Unsafe("`at` lies in `0..<trailer_bytes / 8`")
+    set_trailer_u64: fn(^self, at: Int, value: U64) {
+        words: self.trailer_bytes /% 8
+        if at < 0 || at >= words {
+            panic("mem.RawTableBuf.set_trailer_u64: word {at} is outside a trailer of {words}")
+        }
+        slot: __ptr_offset<U64>(__ptr_byte_offset<U8>(self.block, self.trailer).cast<U64>(), at)
+        __ptr_write_uninit<U64>(slot, value)
+    }
 
     impl Close {
         close: fn(^^self) {

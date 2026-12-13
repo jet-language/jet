@@ -32,7 +32,7 @@ platform cache miss is E1251. Under `--offline` or CI, an unlocked channel is
 E1250. `jet self toolchain` reports the selected pin and lock facts, while
 `jet self update` updates a signed toolchain installation. `jet init` writes a
 pin for the running channel when creating a package. This compiler pin is
-separate from the native build toolchain used to compile an `extern rust`
+separate from the native build toolchain used to compile a `#Import rust`
 bridge crate.
 
 Source references may carry `#latest`, `#main`, or a major-series selector such

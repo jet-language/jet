@@ -1284,7 +1284,7 @@ sema_comptime_add_module_item_sources: fn(type_delta: ^[InternerDelta], sources:
                 sema_comptime_add_marker_source(^sources, graph, source_module.module_identity, owner_key, marker, type_none())
             }
         }
-        .TypeAlias(_) | .UnitFamily(_) | .Trait(_) | .Tag(_) | .EffectDecl(_) | .Test(_) | .ExternRust(_) | .Module(_) | .TemplateLoop(_) | .MarkerDecl(_) | .FactDecl(_) -> {}
+        .TypeAlias(_) | .UnitFamily(_) | .Trait(_) | .Tag(_) | .EffectDecl(_) | .Test(_) | .Module(_) | .TemplateLoop(_) | .MarkerDecl(_) | .FactDecl(_) -> {}
     }
 }
 
@@ -1815,7 +1815,13 @@ sema_comptime_item_owner: fn(owner_key: String) -> Bool { owner_key.ends_with("#
 // rows, jet_driver_comptime_batch_add `needs_rows`); `waiting` is the part
 // `available` lacks.
 sema_check_comptime_item_in: fn(tables: ASTTables, environment: SemaScopeEnvironment, program: SemaProgramTables, comptime_scopes: ^SemaComptimeScopes, available: SemaComptimeAvailableConstants, source: SemaComptimeItemSource) -> SemaComptimeItemCheck {
-    resolved_graph: program.registration_graph
+    if source.tables.len() > 0 {
+        return sema_check_comptime_item_with_tables(source.tables[0], environment, program, ^comptime_scopes, available, source)
+    }
+    sema_check_comptime_item_with_tables(tables, environment, program, ^comptime_scopes, available, source)
+}
+
+sema_check_comptime_item_with_tables: fn(active_tables: ASTTables, environment: SemaScopeEnvironment, program: SemaProgramTables, comptime_scopes: ^SemaComptimeScopes, available: SemaComptimeAvailableConstants, source: SemaComptimeItemSource) -> SemaComptimeItemCheck {
     sema_comptime_scopes_prepare(^comptime_scopes, environment, program, sema_comptime_available_version(available))
     at: comptime_scopes.current
     ^diagnostics: comptime_scopes.slots[at].diagnostics.copy()
@@ -1830,8 +1836,7 @@ sema_check_comptime_item_in: fn(tables: ASTTables, environment: SemaScopeEnviron
     // The build edge carries the implicit `Err!` rail of `run: fn()`
     // so a fallible call here propagates to the build.
     ^type_delta: [InternerDelta]{}
-    comptime_scopes.slots[at].table.failure_carrier = Val(sema_failure_carrier(resolved_graph.interner, ^type_delta, type_none()))
-    active_tables: if source.tables.len() > 0 { source.tables[0].copy() } else { tables.copy() }
+    comptime_scopes.slots[at].table.failure_carrier = Val(sema_failure_carrier(program.registration_graph.interner, ^type_delta, type_none()))
     ^check: sema_body_check_init(active_tables)
     sema_body_check_set_program_marks(^check, program)
     check.context.host_hooks = comptime_scopes.host_hooks
@@ -1846,7 +1851,7 @@ sema_check_comptime_item_in: fn(tables: ASTTables, environment: SemaScopeEnviron
         ^_: sema_scope_enter(^comptime_scopes.slots[at].table, ^check.state, sema_comptime_item_owner_key(source.key))
     }
     if source.prepared.len() > 0 {
-        sema_comptime_declare_prepared_locals(type_delta, source, source.module_identity, module_text(resolved_graph.module_table, source.module_identity), program, ^check.context, ^comptime_scopes.slots[at].table, ^check.state)
+        sema_comptime_declare_prepared_locals(type_delta, source, source.module_identity, module_text(program.registration_graph.module_table, source.module_identity), program, ^check.context, ^comptime_scopes.slots[at].table, ^check.state)
     }
     // The prepared locals stand for bindings visible where the site was
     // captured, but its expression may be written elsewhere (a contract
@@ -1883,7 +1888,7 @@ sema_check_comptime_item_in: fn(tables: ASTTables, environment: SemaScopeEnviron
             }
         }
     }
-    ^dependencies: sema_comptime_dependencies_from_references(resolved_graph, check.context.name_references, [SemaComptimeItemValue]{})
+    ^dependencies: sema_comptime_dependencies_from_references(program.registration_graph, check.context.name_references, [SemaComptimeItemValue]{})
     loop dependency in source.dependencies {
         ^already: false
         loop existing in dependencies {
@@ -1917,8 +1922,8 @@ sema_check_comptime_item_in: fn(tables: ASTTables, environment: SemaScopeEnviron
         if expression.ty != required { checked_expected = type_none() }
     }
     published: sema_publish_expression(expression, program, ^check.context)
-    ^reachable: sema_comptime_reachable_function_keys(resolved_graph, check.context.call_facts)
-    sema_comptime_drop_close_keys(resolved_graph, ^type_delta, published.tree, source.module_identity, ^reachable)
+    ^reachable: sema_comptime_reachable_function_keys(program.registration_graph, check.context.call_facts)
+    sema_comptime_drop_close_keys(program.registration_graph, ^type_delta, published.tree, source.module_identity, ^reachable)
     request: SemaComptimeItemRequest{
         module_identity: source.module_identity,
         key: "{source.key}",
@@ -2030,7 +2035,7 @@ sema_effect_body_block_traits: fn(type_delta: ^[InternerDelta], graph: SemaRegis
         own: if item == {
             .Struct(definition) -> definition.methods.len()
             .Enum(definition) -> definition.methods.len()
-            .Func(_) | .Distinct(_) | .TypeAlias(_) | .UnitFamily(_) | .Trait(_) | .Tag(_) | .EffectDecl(_) | .Impl(_) | .Const(_) | .Test(_) | .ExternRust(_) | .Module(_) | .TemplateLoop(_) | .MarkerDecl(_) | .FactDecl(_) -> {
+            .Func(_) | .Distinct(_) | .TypeAlias(_) | .UnitFamily(_) | .Trait(_) | .Tag(_) | .EffectDecl(_) | .Impl(_) | .Const(_) | .Test(_) | .Module(_) | .TemplateLoop(_) | .MarkerDecl(_) | .FactDecl(_) -> {
                 return rows
             }
         }

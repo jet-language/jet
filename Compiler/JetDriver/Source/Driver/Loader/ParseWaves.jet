@@ -71,13 +71,13 @@ jet_driver_lex_claimed: fn(claims: Receiver<JetDriverLexStageJob>, names: NameTa
 
 // Runs claiming parse threads `from..<workers`, one task each, sweeping and
 // parsing each merged unit and placing the parsed result into `placed`.
-jet_driver_parse_claimers: fn(claims: Receiver<JetDriverParseStageJob>, from: Int, workers: Int, placed: ^[JetDriverParsedUnit?]) Err! {
+jet_driver_parse_claimers: fn(claims: Receiver<JetDriverParseStageJob>, names: NameTable, from: Int, workers: Int, placed: ^[JetDriverParsedUnit?]) Err! {
     if from >= workers {
         return
     }
     parse_threads: #Task(.Group) {
-        head: #Task jet_driver_parse_claimed(claims)!
-        jet_driver_parse_claimers(claims, from + 1, workers, ^placed)!
+        head: #Task jet_driver_parse_claimed(claims, names)!
+        jet_driver_parse_claimers(claims, names, from + 1, workers, ^placed)!
         ^claimed: compiler_threads_joined(head)
         loop claimed.len() > 0 {
             done: claimed.pop() ?? break
@@ -89,11 +89,11 @@ jet_driver_parse_claimers: fn(claims: Receiver<JetDriverParseStageJob>, from: In
 
 // One thread: sweeps and parses each merged unit it claims until the channel
 // closes.
-jet_driver_parse_claimed: fn(claims: Receiver<JetDriverParseStageJob>) -> [JetDriverParseClaimed] Err! {
+jet_driver_parse_claimed: fn(claims: Receiver<JetDriverParseStageJob>, names: NameTable) -> [JetDriverParseClaimed] Err! {
     ^claimed: [JetDriverParseClaimed]{}
     loop {
         next: claims.receive() !! break
-        parsed: jet_driver_finish_lexed(next.unit.move(), compiler_threads_single())!
+        parsed: jet_driver_finish_lexed_with_names(next.unit.move(), compiler_threads_single(), names, true)!
         claimed.push(JetDriverParseClaimed{position: next.position, unit: parsed.move()})
     }
     claimed
@@ -151,8 +151,8 @@ jet_driver_parse_wave: fn(request: JetDriverCompileRequest, source_units: [JetDr
             loop jobs.len() > 0 {
                 job: jobs.pop() ?? break
                 ^lexed: jet_driver_lex_unit(^^job, request.compiler_threads, names, do_resolve: true)!
-                jet_driver_merge_lexed(^names, ^lexed)
-                ^done_unit: jet_driver_finish_lexed(^^lexed, request.compiler_threads)!
+                jet_driver_merge_lexed(^names, ^lexed, store_prelude: false)
+                ^done_unit: jet_driver_finish_lexed_with_names(^^lexed, request.compiler_threads, names, true)!
                 done_unit.parsed = ast_merge_late_names_with_items(^names, done_unit.parsed.move(), ^done_unit.dropped)
                 results.push(^^done_unit)
             }
@@ -182,7 +182,7 @@ jet_driver_parse_wave: fn(request: JetDriverCompileRequest, source_units: [JetDr
             ^merged_slots: [Int:JetDriverLexedUnit]{}
             loop position in 0..<count {
                 ^unit: lex_placed.remove(position) ?? skip
-                jet_driver_merge_lexed(^names, ^unit)
+                jet_driver_merge_lexed(^names, ^unit, store_prelude: false)
                 merged_slots[position] = unit.move()
             }
             // Step 3 & 4: parallel token sweep + parse, claimed heaviest first.
@@ -194,7 +194,7 @@ jet_driver_parse_wave: fn(request: JetDriverCompileRequest, source_units: [JetDr
             parse_tx.close()
             ^placed: [JetDriverParsedUnit?]{}
             loop _ in 0..<count { placed.push(None) }
-            jet_driver_parse_claimers(parse_rx, 0, workers, ^placed)!
+            jet_driver_parse_claimers(parse_rx, names, 0, workers, ^placed)!
             // Merge any parser-minted late spellings in deterministic `pending` order `0..<count`.
             ^ordered: [JetDriverParsedUnit]{}
             placed.reverse()

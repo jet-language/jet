@@ -14,11 +14,13 @@ use jet_foundation.[
     Lambda,
     LambdaBody,
     LambdaParam,
-    NAME_NEW,
     NameTable,
     NamedSpan,
+    SemaCollectionKind,
     Span,
     StmtNode,
+    sema_collection_kind,
+    sema_collection_same_kind,
     SwitchArm,
     TBuiltinOp,
     TLetTy,
@@ -435,13 +437,11 @@ sema_loop_value_typed_head: fn(type_table: Interner, type_delta: [InternerDelta]
                 }
             }
         }
-        .Apply(name, args) -> {
-            if name == "Set" && args.len() == 1 && body == .Value(value) {
+        .Apply(_, _) -> {
+            if sema_collection_kind(type_table, type_delta, result_head) == .Val(.Set(_)) && body == .Value(value) {
                 loop_body = sema_loop_value_collecting_body(tables, check.tables_own, value)
                 if loop_body != None {
-                    set_owner: ast_add_expr_ident(^check.tables_own, sema_check_intern_name(ast_names, ^check.context, "Set"), span, AST_NODE_GENERATED)
-                    // copy: `ast_add_expr_method_call` stores its own `args`; `args` is bound from a borrowed value.
-                    empty = Val(ast_add_expr_method_call(^check.tables_own, set_owner, NAME_NEW, span, [loop each_type in args.copy() { types_syntax(type_table, type_delta, each_type) }], [Type]{}, [CallArg]{}, AST_NODE_GENERATED))
+                    empty = Val(ast_add_expr_typed_lit(^check.tables_own, Val(types_syntax(type_table, type_delta, result_head)), TypedLitBody.Empty, span, AST_NODE_GENERATED))
                 }
             }
         }
@@ -797,12 +797,21 @@ sema_loop_value_head_items_else: fn(ast_names: NameTable, tables: ASTTables, els
     }
 }
 
+priv sema_set_typed_literal_is_bare_set: fn(type_table: Interner, type_delta: [InternerDelta], resolved: TypeID) -> Bool {
+    if types_view(type_table, type_delta, resolved) == .Named(name) {
+        ^scratch: type_delta.copy()
+        probe: types_make(type_table, ^scratch, TypeView.Apply{name: name, args: [TypeID]{TYPE_ID_INT}})
+        return sema_collection_kind(type_table, scratch, probe) == .Val(.Set(_))
+    }
+    false
+}
+
 priv sema_set_typed_literal_expected_element: fn(type_delta: ^[InternerDelta], expected: TypeID, program: SemaProgramTables, environment: SemaScopeEnvironment, check: SemaBodyCheck) -> TypeID {
     target: TypeID{id: expected.id}
     if type_is_none(target) { return type_none() }
     resolved: sema_expr_expected_type(^type_delta, sema_expr_unwrap_tag(program.registration_graph.interner, type_delta, target), environment, program)
-    if types_view(program.registration_graph.interner, type_delta, resolved) == .Apply(name, args) && name == "Set" && args.len() == 1 {
-        return args[0]
+    if sema_collection_kind(program.registration_graph.interner, type_delta, resolved) == .Val(.Set(element)) {
+        return element
     }
     type_none()
 }
@@ -811,10 +820,10 @@ priv sema_set_typed_literal_element_type: fn(type_delta: ^[InternerDelta], head:
     if !type_is_none(head) {
         written: TypeID{id: head.id}
         resolved: sema_expr_expected_type(^type_delta, sema_expr_unwrap_tag(program.registration_graph.interner, type_delta, written), environment, program)
-        if types_view(program.registration_graph.interner, type_delta, resolved) == .Apply(name, args) && name == "Set" && args.len() == 1 {
-            return args[0]
+        if sema_collection_kind(program.registration_graph.interner, type_delta, resolved) == .Val(.Set(element)) {
+            return element
         }
-        if types_view(program.registration_graph.interner, type_delta, resolved) == .Named(name) && name == "Set" {
+        if sema_set_typed_literal_is_bare_set(program.registration_graph.interner, type_delta, resolved) {
             return sema_set_typed_literal_expected_element(^type_delta, expected, program, environment, check)
         }
         return type_none()
@@ -826,8 +835,8 @@ priv sema_set_typed_literal_is_set_head: fn(type_delta: ^[InternerDelta], head: 
     if !type_is_none(head) {
         written: TypeID{id: head.id}
         resolved: sema_expr_expected_type(^type_delta, sema_expr_unwrap_tag(program.registration_graph.interner, type_delta, written), environment, program)
-        if types_view(program.registration_graph.interner, type_delta, resolved) == .Apply(name, args) && name == "Set" && args.len() == 1 { return true }
-        if types_view(program.registration_graph.interner, type_delta, resolved) == .Named(name) && name == "Set" { return true }
+        if sema_collection_kind(program.registration_graph.interner, type_delta, resolved) == .Val(.Set(_)) { return true }
+        if sema_set_typed_literal_is_bare_set(program.registration_graph.interner, type_delta, resolved) { return true }
         return false
     }
     !type_is_none(sema_set_typed_literal_expected_element(^type_delta, expected, program, environment, check))
@@ -854,17 +863,16 @@ sema_set_typed_literal_matches: fn(type_delta: ^[InternerDelta], tables: ASTTabl
     }
 }
 
-// Checks `Set<T>{}` -> `Set<T>.new()` and `Set<T>{a, b}` / `Set{a, b}` ->
-// `TBuiltinOp.SetFrom` over the checked element list with full hashability checking.
+// Checks `Set<T>{}` through the builtin HashSet constructor row and
+// `Set<T>{a, b}` / `Set{a, b}` through `TBuiltinOp.SetFrom` over the checked
+// element list with full hashability checking.
 sema_check_set_typed_literal: fn(type_delta: ^[InternerDelta], tables: ASTTables, head: TypeID, body: TypedLitBody, span: Span, expected: TypeID, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> TExpr? {
     element_ty: sema_set_typed_literal_element_type(^type_delta, head, expected, program, environment, check)
     if body == .Empty {
         elem: element_ty
         if type_is_none(elem) { return None }
-        interned_name_844_0: sema_intern_name(program, ^check.context, "Set")
-        set_owner: ast_add_expr_ident(^check.tables_own, interned_name_844_0, span, AST_NODE_GENERATED)
-        new_expr: ast_add_expr_method_call(^check.tables_own, set_owner, NAME_NEW, span, [Type]{types_syntax(program.registration_graph.interner, type_delta, elem)}, [Type]{}, [CallArg]{}, AST_NODE_GENERATED)
-        checked_empty: sema_check_expression(^type_delta, tables, new_expr, expected, program, environment, ^check) ?? return None
+        row: sema_call_builtin_static_prelude_row("std.collections.HashSet", 0) ?? return None
+        checked_empty: sema_call_try_builtin_static(^type_delta, tables, row.owner, row.module_name, row.method, [TypeID]{elem}, [TypeID]{}, [CallArg]{}, span, expected, program, environment, ^check).value ?? return None
         return sema_expr_expected_owned(^type_delta, checked_empty, expected, environment, program, ^check.diagnostics)
     }
     list_expected: if !type_is_none(element_ty) {
@@ -902,7 +910,7 @@ sema_check_set_typed_literal: fn(type_delta: ^[InternerDelta], tables: ASTTables
             check.diagnostics.push(sema_error("E0506", span, "`Set<{element_name}>` is not valid — `{element_name}` is not hashable", "Set elements must implement Hash and Eq; use Int, Bool, String, Char, or a named type", "change the element type to a hashable type, or use a `[{element_name}]` list instead"))
         }
     }
-    set_ty: types_make(program.registration_graph.interner, ^type_delta, TypeView.Apply{name: "Set", args: [TypeID]{final_elem}})
+    set_ty: sema_collection_same_kind(program.registration_graph.interner, ^type_delta, SemaCollectionKind.Set{element: final_elem}, final_elem)
     built: sema_tree_node(program.registration_graph.interner, type_delta, set_ty, TExprKind.BuiltinMethod{receiver: checked_list, operation: TBuiltinOp.SetFrom, args: [TExpr]{}}, span)
     sema_expr_expected_owned(^type_delta, built, expected, environment, program, ^check.diagnostics)
 }

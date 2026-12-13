@@ -77,8 +77,13 @@ use jet_foundation.[
 SemaPlaceBorrowCensus: struct {
     keys: [U32:Bool],
     names: NameTable,
-    // A payload take (`p.move()`) moves out of a subject this walk does not name:
-    // nothing in the body borrows.
+    // Roots of subjects matched by a pattern (`Match`, `EnumMatch`,
+    // `MixedSwitch`, `IfLet`, `PatternMatches`): a payload take (`p.move()`)
+    // can only move out of one of these subjects, never out of an unmatched
+    // variable or read parameter.
+    pattern_subjects: [U32:Bool],
+    pattern_subject_names: NameTable,
+    // Whether the body contains a payload take (`p.move()` of a match payload).
     any: Bool,
 }
 
@@ -87,32 +92,37 @@ SemaPlaceBorrowCensus: struct {
 // single variable.
 SemaPlaceBorrowRoots: struct {
     roots: [U32:Bool],
+    param_roots: [U32:Bool],
     seen: [U32:Bool],
     blocked: [U32:Bool],
 }
 
 // Marks the place-borrowing Lets of a checked function `body`. `receiver`
-// is the symbol id of an explicit read `self` (none when absent); `arena`
+// is the symbol id of an explicit read `self` (none when absent); `context.arena.tree`
 // holds the rows of the body's flat nodes (sema_node).
-sema_place_borrow_function: fn(type_delta: [InternerDelta], body: ^[TStmt], params: [TParameter], receiver: SymbolID, program: SemaProgramTables, context: SemaCheckContext) {
+sema_place_borrow_function: fn(type_delta: [InternerDelta], body: ^[TStmt], params: [TParameter], receiver: SymbolID, program: SemaProgramTables, context: ^SemaCheckContext) {
     if body.len() == 0 {
         return
     }
-    arena: context.arena.tree
-    ^census: SemaPlaceBorrowCensus{keys: [U32:Bool]{}, names: name_table_sized(4), any: false}
-    sema_place_borrow_census_list(body, arena, ^census)
-    ^table: SemaPlaceBorrowRoots{roots: [U32:Bool]{}, seen: [U32:Bool]{}, blocked: [U32:Bool]{}}
+    ^census: SemaPlaceBorrowCensus{keys: [U32:Bool]{}, names: name_table_sized(4), pattern_subjects: [U32:Bool]{}, pattern_subject_names: name_table_sized(4), any: false}
+    sema_place_borrow_census_list(body, context.arena.tree, ^census)
+    ^table: SemaPlaceBorrowRoots{roots: [U32:Bool]{}, param_roots: [U32:Bool]{}, seen: [U32:Bool]{}, blocked: [U32:Bool]{}}
     loop param in params {
         if param.local.mutable { skip }
         if param.convention != AccessConvention.Read { skip }
-        if param.local.symbol_id == .Val(id) { ^_: table.roots.add(id.id, true) }
+        if param.local.symbol_id == .Val(id) {
+            ^_: table.roots.add(id.id, true)
+            ^_: table.param_roots.add(id.id, true)
+        }
     }
-    if !symbol_is_none(receiver) { ^_: table.roots.add(receiver.id, true) }
-    sema_place_borrow_statements(type_delta, ^body, census, program, context, ^table)
+    if !symbol_is_none(receiver) {
+        ^_: table.roots.add(receiver.id, true)
+        ^_: table.param_roots.add(receiver.id, true)
+    }
+    sema_place_borrow_statements(type_delta, ^body, census, program, ^context, ^table)
 }
 
-sema_place_borrow_statements: fn(type_delta: [InternerDelta], body: ^[TStmt], census: SemaPlaceBorrowCensus, program: SemaProgramTables, context: SemaCheckContext, table: ^SemaPlaceBorrowRoots) {
-    arena: context.arena.tree
+sema_place_borrow_statements: fn(type_delta: [InternerDelta], body: ^[TStmt], census: SemaPlaceBorrowCensus, program: SemaProgramTables, context: ^SemaCheckContext, table: ^SemaPlaceBorrowRoots) {
     loop index in 0..<body.len() {
         ^borrow: false
         if body[index] == .Let(local, let_ty, init, _) {
@@ -131,7 +141,7 @@ sema_place_borrow_statements: fn(type_delta: [InternerDelta], body: ^[TStmt], ce
                     } else {
                         root: if {
                             !symbol_is_none(piece.key) -> piece
-                            sema_place_borrow_place(type_delta, init, false, program, context) -> sema_place_borrow_root(init, arena)
+                            sema_place_borrow_place(type_delta, init, false, program, context) -> sema_place_borrow_root(init, context.arena.tree)
                             else -> sema_place_borrow_payload_root(type_delta, init, program, context)
                         }
                         if sema_place_borrow_lends(root, census, table) {
@@ -143,13 +153,13 @@ sema_place_borrow_statements: fn(type_delta: [InternerDelta], body: ^[TStmt], ce
                 // a window (`r: place.in_place()`) aliases storage another variable
                 // may still change. A piece's bytes stay put while its root
                 // does.
-                if !sema_place_borrow_is_window(init, arena) { ^_: table.roots.add(key.id, true) }
+                if !sema_place_borrow_is_window(init, context.arena.tree) { ^_: table.roots.add(key.id, true) }
             }
         }
         if borrow {
             if body[index].in_place() == .Let(local, _, _, _) { local.place_borrow = true }
         }
-        sema_place_borrow_nested(type_delta, ^body[index], census, program, context, ^table)
+        sema_place_borrow_nested(type_delta, ^body[index], census, program, ^context, ^table)
     }
 }
 
@@ -375,7 +385,13 @@ sema_place_borrow_row_root: fn(tree: BodyTree, index: Int) -> SemaPlaceBorrowRoo
 }
 
 sema_place_borrow_consumed: fn(census: SemaPlaceBorrowCensus, key: SymbolID, name: String) -> Bool {
-    census.any || census.keys.get(key.id) != None || (name != "" && name_find(census.names, name) != None)
+    if census.keys.get(key.id) != None || (name != "" && name_find(census.names, name) != None) {
+        return true
+    }
+    if census.any {
+        return census.pattern_subjects.get(key.id) != None || (name != "" && name_find(census.pattern_subject_names, name) != None)
+    }
+    false
 }
 
 sema_place_borrow_note_local: fn(census: ^SemaPlaceBorrowCensus, local: TLocal) {
@@ -393,6 +409,16 @@ sema_place_borrow_note_root: fn(census: ^SemaPlaceBorrowCensus, root: SemaPlaceB
         return
     }
     if root.name != "" { ^_: name_intern(^census.names, root.name) }
+}
+
+// The variable at the root of a pattern-matched subject, which a payload take
+// (`p.move()`) in the same function may move out of.
+sema_place_borrow_note_pattern_subject: fn(census: ^SemaPlaceBorrowCensus, root: SemaPlaceBorrowRoot) {
+    if !symbol_is_none(root.key) {
+        ^_: census.pattern_subjects.add(root.key.id, true)
+        return
+    }
+    if root.name != "" { ^_: name_intern(^census.pattern_subject_names, root.name) }
 }
 
 sema_place_borrow_census_list: fn(body: [TStmt], arena: BodyTree, census: ^SemaPlaceBorrowCensus) {
@@ -461,6 +487,7 @@ sema_place_borrow_census_stmt: fn(statement: TStmt, arena: BodyTree, census: ^Se
             return sema_place_borrow_census_list(body, arena, ^census)
         }
         .Match(subject, arms, _, _) -> {
+            sema_place_borrow_note_pattern_subject(^census, sema_place_borrow_root(subject, arena))
             sema_place_borrow_census_expr(subject, arena, ^census)
             loop arm in arms {
                 sema_place_borrow_census_pattern(arm.pattern, arena, ^census)
@@ -469,6 +496,7 @@ sema_place_borrow_census_stmt: fn(statement: TStmt, arena: BodyTree, census: ^Se
             return
         }
         .EnumMatch(subject, arms, else_body, _, _) -> {
+            sema_place_borrow_note_pattern_subject(^census, sema_place_borrow_root(subject, arena))
             sema_place_borrow_census_expr(subject, arena, ^census)
             loop arm in arms {
                 sema_place_borrow_census_pattern(arm.pattern, arena, ^census)
@@ -482,6 +510,7 @@ sema_place_borrow_census_stmt: fn(statement: TStmt, arena: BodyTree, census: ^Se
             return sema_place_borrow_census_list(else_body, arena, ^census)
         }
         .MixedSwitch(subject, _, arms, else_body, _) -> {
+            sema_place_borrow_note_pattern_subject(^census, sema_place_borrow_root(subject, arena))
             sema_place_borrow_census_expr(subject, arena, ^census)
             loop arm in arms {
                 sema_place_borrow_census_expr(arm.condition, arena, ^census)
@@ -494,7 +523,9 @@ sema_place_borrow_census_stmt: fn(statement: TStmt, arena: BodyTree, census: ^Se
         .ContractScope(_, body, _, _, _) | .Range(_, _, _, _, _, _, _, _, body, _) | .TaskGroup(_, _, body, _) | .Layout(_, _, body, _) | .ContextBlock(_, body, _) | .ScopeMember(_, body, _) -> sema_place_borrow_census_list(body, arena, ^census)
         .Contract(_) | .Let(_, _, _, _) | .ExprStmt(_, _) | .Return(_, _) | .DeferClose(_, _, _) | .Break(_, _) | .BreakValue(_, _, _) | .Continue(_, _) -> {}
     }
-    tree_each_stmt_child(statement, fn(^census, child: TExpr) { sema_place_borrow_census_expr(child, arena, ^census) })
+    ^walk_children_497: [TExpr]{}
+    tree_each_stmt_child(statement, fn(^walk_children_497, child: TExpr) { walk_children_497.push(child.copy()) })
+    loop child in walk_children_497 { sema_place_borrow_census_expr(child, arena, ^census) }
 }
 
 sema_place_borrow_census_cond: fn(condition: TIfCond, arena: BodyTree, census: ^SemaPlaceBorrowCensus) {
@@ -505,6 +536,7 @@ sema_place_borrow_census_cond: fn(condition: TIfCond, arena: BodyTree, census: ^
             sema_place_borrow_census_cond(right, arena, ^census)
         }
         .IfLet(pattern, subject) -> {
+            sema_place_borrow_note_pattern_subject(^census, sema_place_borrow_root(subject, arena))
             sema_place_borrow_census_pattern(pattern, arena, ^census)
             sema_place_borrow_census_expr(subject, arena, ^census)
         }
@@ -512,7 +544,9 @@ sema_place_borrow_census_cond: fn(condition: TIfCond, arena: BodyTree, census: ^
 }
 
 sema_place_borrow_census_pattern: fn(pattern: TPattern, arena: BodyTree, census: ^SemaPlaceBorrowCensus) {
-    tree_each_pattern_child(pattern, fn(^census, child: TExpr) { sema_place_borrow_census_expr(child, arena, ^census) })
+    ^walk_children_515: [TExpr]{}
+    tree_each_pattern_child(pattern, fn(^walk_children_515, child: TExpr) { walk_children_515.push(child.copy()) })
+    loop child in walk_children_515 { sema_place_borrow_census_expr(child, arena, ^census) }
 }
 
 sema_place_borrow_census_expr: fn(value: TExpr, arena: BodyTree, census: ^SemaPlaceBorrowCensus) {
@@ -531,6 +565,9 @@ sema_place_borrow_census_expr: fn(value: TExpr, arena: BodyTree, census: ^SemaPl
                 sema_place_borrow_note_root(^census, sema_place_borrow_root(place, arena))
             }
         }
+        .PatternMatches(subject, _) -> {
+            sema_place_borrow_note_pattern_subject(^census, sema_place_borrow_root(subject, arena))
+        }
         .Lambda(lambda) -> return sema_place_borrow_census_lambda(lambda, arena, ^census)
         // Any other closure carrier: a name it reads is captured.
         .SharedGuardWait(_, _, _) | .CoreClosureCall(_) | .FnValue(_) -> return sema_place_borrow_census_names(value, arena, ^census)
@@ -543,9 +580,11 @@ sema_place_borrow_census_expr: fn(value: TExpr, arena: BodyTree, census: ^SemaPl
             return sema_place_borrow_census_expr(else_value, arena, ^census)
         }
         .Binary(_, _, _, lhs, rhs) -> return sema_place_borrow_census_binary(lhs, rhs, arena, ^census)
-        .IntLit(_, _) | .StrLit(_) | .Local(_) | .CtLit(_) | .Call(_, _, _) | .IndirectCall(_, _, _, _) | .MethodCall(_, _, _, _) | .DistinctCtor(_) | .TraitBox(_, _) | .UnitConvert(_, _, _, _, _, _, _, _) | .MathBuiltin(_, _, _) | .PreciseBuiltin(_, _, _) | .Print(_) | .RequireStop(_, _, _) | .CompareChain(_, _, _) | .Unary(_, _) | .StructLit(_) | .Field(_, _) | .Index(_, _, _, _, _, _) | .Slice(_, _, _, _, _) | .Range(_, _, _) | .Tuple(_) | .List(_, _) | .Map(_) | .Try(_, _, _) | .TryWithContext(_, _, _, _, _, _) | .RawAddressOf(_) | .Deref(_) | .PtrFromAddr(_, _) | .LayoutLiteral(_) | .LayoutCompare(_, _, _) | .SharedGuardValue(_) | .HostCall(_) | .AllocNew(_, _) | .EnumLit(_, _, _) | .JSONLit(_, _, _) | .ListLit(_) | .ListSpread(_) | .MapLit(_) | .PoolSlot(_, _, _, _, _, _) | .Clone(_, _) | .ExplicitCopy(_) | .MaterializeView(_) | .StaticCall(_, _, _, _, _) | .BuiltinMethod(_, _, _) | .RawOf(_) | .DistinctRaw(_) | .Present(_) | .Ok(_) | .Err(_) | .OrFallback(_, _, _) | .OptField(_, _, _) | .OptMethodCall(_, _, _, _) | .PatternMatches(_, _) | .ClosureMethod(_, _, _) | .NumericMethod(_, _) | .NumericBinaryMethod(_, _, _) | .OverflowOpt(_, _, _, _, _) | .HandleMethod(_, _, _) | .TaskGroupAll(_) | .TaskGroupRace(_) | .TaskGroupAny(_) | .SelectRecv(_, _) | .SelectAfter(_, _, _) -> {}
+        .IntLit(_, _) | .StrLit(_) | .Local(_) | .CtLit(_) | .Call(_, _, _) | .IndirectCall(_, _, _, _) | .MethodCall(_, _, _, _) | .DistinctCtor(_) | .TraitBox(_, _) | .UnitConvert(_, _, _, _, _, _, _, _) | .MathBuiltin(_, _, _) | .PreciseBuiltin(_, _, _) | .Print(_) | .RequireStop(_, _, _) | .CompareChain(_, _, _) | .Unary(_, _) | .StructLit(_) | .Field(_, _) | .Index(_, _, _, _, _, _) | .Slice(_, _, _, _, _) | .Range(_, _, _) | .Tuple(_) | .List(_, _) | .Map(_) | .Try(_, _, _) | .TryWithContext(_, _, _, _, _, _) | .RawAddressOf(_) | .Deref(_) | .PtrFromAddr(_, _) | .LayoutLiteral(_) | .LayoutCompare(_, _, _) | .SharedGuardValue(_) | .HostCall(_) | .AllocNew(_, _) | .EnumLit(_, _, _) | .JSONLit(_, _, _) | .ListLit(_) | .ListSpread(_) | .MapLit(_) | .PoolSlot(_, _, _, _, _, _) | .Clone(_, _) | .ExplicitCopy(_) | .MaterializeView(_) | .StaticCall(_, _, _, _, _) | .BuiltinMethod(_, _, _) | .RawOf(_) | .DistinctRaw(_) | .Present(_) | .Ok(_) | .Err(_) | .OrFallback(_, _, _) | .OptField(_, _, _) | .OptMethodCall(_, _, _, _) | .ClosureMethod(_, _, _) | .NumericMethod(_, _) | .NumericBinaryMethod(_, _, _) | .OverflowOpt(_, _, _, _, _) | .HandleMethod(_, _, _) | .TaskGroupAll(_) | .TaskGroupRace(_) | .TaskGroupAny(_) | .SelectRecv(_, _) | .SelectAfter(_, _, _) -> {}
     }
-    tree_each_expr_child(value, fn(^census, child: TExpr) { sema_place_borrow_census_expr(child, arena, ^census) })
+    ^walk_children_548: [TExpr]{}
+    tree_each_expr_child(value, fn(^walk_children_548, child: TExpr) { walk_children_548.push(child.copy()) })
+    loop child in walk_children_548 { sema_place_borrow_census_expr(child, arena, ^census) }
 }
 
 // A Binary node's operands, in tree_each_expr_child's order. A left-leaning
@@ -574,7 +613,9 @@ sema_place_borrow_census_lambda: fn(lambda: TLambda, arena: BodyTree, census: ^S
         if capture.source != "" { ^_: name_intern(^census.names, capture.source) }
         if capture.local.name != "" { ^_: name_intern(^census.names, capture.local.name) }
     }
-    tree_each_lambda_child(lambda, fn(^census, child: TExpr) { sema_place_borrow_census_names(child, arena, ^census) })
+    ^walk_children_616: [TExpr]{}
+    tree_each_lambda_child(lambda, fn(^walk_children_616, child: TExpr) { walk_children_616.push(child.copy()) })
+    loop child in walk_children_616 { sema_place_borrow_census_names(child, arena, ^census) }
 }
 
 sema_place_borrow_census_names: fn(value: TExpr, arena: BodyTree, census: ^SemaPlaceBorrowCensus) {
@@ -591,7 +632,9 @@ sema_place_borrow_census_names: fn(value: TExpr, arena: BodyTree, census: ^SemaP
         }
         .IntLit(_, _) | .StrLit(_) | .InlineBlock(_) | .CtLit(_) | .Call(_, _, _) | .IndirectCall(_, _, _, _) | .MethodCall(_, _, _, _) | .DistinctCtor(_) | .TraitBox(_, _) | .UnitConvert(_, _, _, _, _, _, _, _) | .MathBuiltin(_, _, _) | .PreciseBuiltin(_, _, _) | .Print(_) | .Drop(_) | .Close(_) | .Move(_) | .RequireStop(_, _, _) | .Binary(_, _, _, _, _) | .CompareChain(_, _, _) | .Unary(_, _) | .StructLit(_) | .Field(_, _) | .Index(_, _, _, _, _, _) | .Slice(_, _, _, _, _) | .Range(_, _, _) | .Tuple(_) | .List(_, _) | .Map(_) | .Try(_, _, _) | .TryWithContext(_, _, _, _, _, _) | .Borrow(_, _) | .RawAddressOf(_) | .Deref(_) | .PtrFromAddr(_, _) | .LayoutLiteral(_) | .LayoutCompare(_, _, _) | .SharedGuardValue(_) | .SharedGuardWait(_, _, _) | .HostCall(_) | .AllocNew(_, _) | .EnumLit(_, _, _) | .JSONLit(_, _, _) | .ListLit(_) | .ListSpread(_) | .MapLit(_) | .PoolSlot(_, _, _, _, _, _) | .Clone(_, _) | .ExplicitCopy(_) | .MaterializeView(_) | .StaticCall(_, _, _, _, _) | .BuiltinMethod(_, _, _) | .IfExpr(_, _, _, _, _) | .RawOf(_) | .DistinctRaw(_) | .Present(_) | .Ok(_) | .Err(_) | .OrFallback(_, _, _) | .OptField(_, _, _) | .OptMethodCall(_, _, _, _) | .PatternMatches(_, _) | .ClosureMethod(_, _, _) | .NumericMethod(_, _) | .NumericBinaryMethod(_, _, _) | .OverflowOpt(_, _, _, _, _) | .HandleMethod(_, _, _) | .CoreClosureCall(_) | .TaskGroupAll(_) | .TaskGroupRace(_) | .TaskGroupAny(_) | .SelectRecv(_, _) | .SelectAfter(_, _, _) | .FnValue(_) -> {}
     }
-    tree_each_expr_child(value, fn(^census, child: TExpr) { sema_place_borrow_census_names(child, arena, ^census) })
+    ^walk_children_633: [TExpr]{}
+    tree_each_expr_child(value, fn(^walk_children_633, child: TExpr) { walk_children_633.push(child.copy()) })
+    loop child in walk_children_633 { sema_place_borrow_census_names(child, arena, ^census) }
 }
 
 // The census rows of a flat node: sema_place_borrow_census_list,
@@ -662,6 +705,7 @@ sema_place_borrow_census_row_stmt: fn(tree: BodyTree, item: Int, census: ^SemaPl
             return sema_place_borrow_census_row_list(tree, body, ^census)
         }
         .Match(subject, arms, _, _) -> {
+            sema_place_borrow_note_pattern_subject(^census, sema_place_borrow_row_root(tree, subject))
             sema_place_borrow_census_row(tree, subject, ^census)
             loop arm in arms {
                 sema_place_borrow_census_row_pattern(tree, arm.pattern, ^census)
@@ -670,6 +714,7 @@ sema_place_borrow_census_row_stmt: fn(tree: BodyTree, item: Int, census: ^SemaPl
             return
         }
         .EnumMatch(subject, arms, else_body, _, _) -> {
+            sema_place_borrow_note_pattern_subject(^census, sema_place_borrow_row_root(tree, subject))
             sema_place_borrow_census_row(tree, subject, ^census)
             loop arm in arms {
                 sema_place_borrow_census_row_pattern(tree, arm.pattern, ^census)
@@ -683,6 +728,7 @@ sema_place_borrow_census_row_stmt: fn(tree: BodyTree, item: Int, census: ^SemaPl
             return sema_place_borrow_census_row_list(tree, else_body, ^census)
         }
         .MixedSwitch(subject, _, arms, else_body, _) -> {
+            sema_place_borrow_note_pattern_subject(^census, sema_place_borrow_row_root(tree, subject))
             sema_place_borrow_census_row(tree, subject, ^census)
             loop arm in arms {
                 sema_place_borrow_census_row(tree, arm.condition, ^census)
@@ -693,7 +739,9 @@ sema_place_borrow_census_row_stmt: fn(tree: BodyTree, item: Int, census: ^SemaPl
         .ContractScope(_, body, _, _, _) | .Range(_, _, _, _, _, _, _, _, body, _) | .TaskGroup(_, _, body, _) | .Layout(_, _, body, _) | .ContextBlock(_, body, _) | .ScopeMember(_, body, _) -> sema_place_borrow_census_row_list(tree, body, ^census)
         .Contract(_) | .Let(_, _, _, _) | .ExprStmt(_, _) | .Return(_, _) | .DeferClose(_, _, _) | .Break(_, _) | .BreakValue(_, _, _) | .Continue(_, _) -> {}
     }
-    body_each_stmt_child(tree, tree.stmts[item - tree.stmt_base], fn(^census, child: Int) { sema_place_borrow_census_row(tree, child, ^census) })
+    ^walk_children_696: [Int]{}
+    body_each_stmt_child(tree, tree.stmts[item - tree.stmt_base], fn(^walk_children_696, child: Int) { walk_children_696.push(child) })
+    loop child in walk_children_696 { sema_place_borrow_census_row(tree, child, ^census) }
 }
 
 sema_place_borrow_census_row_cond: fn(tree: BodyTree, condition: BodyIfCond, census: ^SemaPlaceBorrowCensus) {
@@ -704,6 +752,7 @@ sema_place_borrow_census_row_cond: fn(tree: BodyTree, condition: BodyIfCond, cen
             sema_place_borrow_census_row_cond(tree, right, ^census)
         }
         .IfLet(pattern, subject) -> {
+            sema_place_borrow_note_pattern_subject(^census, sema_place_borrow_row_root(tree, subject))
             sema_place_borrow_census_row_pattern(tree, pattern, ^census)
             sema_place_borrow_census_row(tree, subject, ^census)
         }
@@ -711,7 +760,9 @@ sema_place_borrow_census_row_cond: fn(tree: BodyTree, condition: BodyIfCond, cen
 }
 
 sema_place_borrow_census_row_pattern: fn(tree: BodyTree, pattern: BodyPattern, census: ^SemaPlaceBorrowCensus) {
-    body_each_pattern_child(tree, pattern, fn(^census, child: Int) { sema_place_borrow_census_row(tree, child, ^census) })
+    ^walk_children_714: [Int]{}
+    body_each_pattern_child(tree, pattern, fn(^walk_children_714, child: Int) { walk_children_714.push(child) })
+    loop child in walk_children_714 { sema_place_borrow_census_row(tree, child, ^census) }
 }
 
 sema_place_borrow_census_row: fn(tree: BodyTree, index: Int, census: ^SemaPlaceBorrowCensus) {
@@ -729,6 +780,9 @@ sema_place_borrow_census_row: fn(tree: BodyTree, index: Int, census: ^SemaPlaceB
                 sema_place_borrow_note_root(^census, sema_place_borrow_row_root(tree, place))
             }
         }
+        .PatternMatches(subject, _) -> {
+            sema_place_borrow_note_pattern_subject(^census, sema_place_borrow_row_root(tree, subject))
+        }
         .Lambda(lambda) -> return sema_place_borrow_census_row_lambda(tree, lambda, ^census)
         // Any other closure carrier: a name it reads is captured.
         .SharedGuardWait(_, _, _) | .CoreClosureCall(_) | .FnValue(_) -> return sema_place_borrow_census_row_names(tree, index, ^census)
@@ -740,9 +794,11 @@ sema_place_borrow_census_row: fn(tree: BodyTree, index: Int, census: ^SemaPlaceB
             sema_place_borrow_census_row_list(tree, else_body, ^census)
             return sema_place_borrow_census_row(tree, else_value, ^census)
         }
-        .IntLit(_, _) | .FloatLit(_) | .BoolLit(_) | .CharLit(_) | .StrLit(_) | .Local(_) | .Unit | .Uninit | .CtLit(_) | .ConstRef(_) | .TraitConst(_, _, _) | .GlobalShared(_, _) | .Call(_, _, _) | .IndirectCall(_, _, _, _) | .MethodCall(_, _, _, _) | .DistinctCtor(_) | .DistinctConvert(_, _, _, _, _) | .TraitBox(_, _) | .UnitConvert(_, _, _, _, _, _, _, _) | .MathBuiltin(_, _, _) | .PreciseBuiltin(_, _, _) | .Print(_) | .RequireStop(_, _, _) | .Binary(_, _, _, _, _) | .CompareChain(_, _, _) | .Unary(_, _) | .StructLit(_) | .Field(_, _) | .Index(_, _, _, _, _, _) | .Slice(_, _, _, _, _) | .Range(_, _, _) | .Tuple(_) | .List(_, _) | .Map(_) | .EnumCtor(_, _, _) | .Try(_, _, _) | .TryWithContext(_, _, _, _, _, _) | .RawAddressOf(_) | .Deref(_) | .PtrFromAddr(_, _) | .LayoutLiteral(_) | .LayoutCompare(_, _, _) | .SharedGuardValue(_) | .SharedGuardMap(_, _, _) | .SharedGuardSplit(_, _, _, _) | .ConditionNotify(_, _) | .HostCall(_) | .AllocNew(_, _) | .EnumLit(_, _, _) | .JSONLit(_, _, _) | .ListLit(_) | .ListSpread(_) | .MapLit(_) | .PoolSlot(_, _, _, _, _, _) | .Clone(_, _) | .ExplicitCopy(_) | .MaterializeView(_) | .StaticCall(_, _, _, _, _) | .DecodeUnder(_, _) | .BuiltinMethod(_, _, _) | .RawOf(_) | .InvariantViolation(_, _) | .DistinctRaw(_) | .Present(_) | .Absent | .Ok(_) | .Err(_) | .OrFallback(_, _, _) | .OptField(_, _, _) | .OptMethodCall(_, _, _, _) | .PatternMatches(_, _) | .OptionLift2(_, _, _) | .ClosureMethod(_, _, _) | .NumericMethod(_, _) | .NumericBinaryMethod(_, _, _) | .OverflowOpt(_, _, _, _, _) | .HandleMethod(_, _, _) | .TaskGroupAll(_) | .TaskGroupRace(_) | .TaskGroupAny(_) | .SelectStart | .SelectRecv(_, _) | .SelectAfter(_, _, _) | .SelectWait(_, _) | .Never(_, _) | .TypeTest(_, _) | .TypePath(_) | .NumberParam(_) | .CopyPhase(_, _, _, _) -> {}
+        .IntLit(_, _) | .FloatLit(_) | .BoolLit(_) | .CharLit(_) | .StrLit(_) | .Local(_) | .Unit | .Uninit | .CtLit(_) | .ConstRef(_) | .TraitConst(_, _, _) | .GlobalShared(_, _) | .Call(_, _, _) | .IndirectCall(_, _, _, _) | .MethodCall(_, _, _, _) | .DistinctCtor(_) | .DistinctConvert(_, _, _, _, _) | .TraitBox(_, _) | .UnitConvert(_, _, _, _, _, _, _, _) | .MathBuiltin(_, _, _) | .PreciseBuiltin(_, _, _) | .Print(_) | .RequireStop(_, _, _) | .Binary(_, _, _, _, _) | .CompareChain(_, _, _) | .Unary(_, _) | .StructLit(_) | .Field(_, _) | .Index(_, _, _, _, _, _) | .Slice(_, _, _, _, _) | .Range(_, _, _) | .Tuple(_) | .List(_, _) | .Map(_) | .EnumCtor(_, _, _) | .Try(_, _, _) | .TryWithContext(_, _, _, _, _, _) | .RawAddressOf(_) | .Deref(_) | .PtrFromAddr(_, _) | .LayoutLiteral(_) | .LayoutCompare(_, _, _) | .SharedGuardValue(_) | .SharedGuardMap(_, _, _) | .SharedGuardSplit(_, _, _, _) | .ConditionNotify(_, _) | .HostCall(_) | .AllocNew(_, _) | .EnumLit(_, _, _) | .JSONLit(_, _, _) | .ListLit(_) | .ListSpread(_) | .MapLit(_) | .PoolSlot(_, _, _, _, _, _) | .Clone(_, _) | .ExplicitCopy(_) | .MaterializeView(_) | .StaticCall(_, _, _, _, _) | .DecodeUnder(_, _) | .BuiltinMethod(_, _, _) | .RawOf(_) | .InvariantViolation(_, _) | .DistinctRaw(_) | .Present(_) | .Absent | .Ok(_) | .Err(_) | .OrFallback(_, _, _) | .OptField(_, _, _) | .OptMethodCall(_, _, _, _) | .OptionLift2(_, _, _) | .ClosureMethod(_, _, _) | .NumericMethod(_, _) | .NumericBinaryMethod(_, _, _) | .OverflowOpt(_, _, _, _, _) | .HandleMethod(_, _, _) | .TaskGroupAll(_) | .TaskGroupRace(_) | .TaskGroupAny(_) | .SelectStart | .SelectRecv(_, _) | .SelectAfter(_, _, _) | .SelectWait(_, _) | .Never(_, _) | .TypeTest(_, _) | .TypePath(_) | .NumberParam(_) | .CopyPhase(_, _, _, _) -> {}
     }
-    body_each_node_kind_child(tree, tree.nodes[index - tree.node_base].kind, fn(^census, child: Int) { sema_place_borrow_census_row(tree, child, ^census) })
+    ^walk_children_745: [Int]{}
+    body_each_node_kind_child(tree, tree.nodes[index - tree.node_base].kind, fn(^walk_children_745, child: Int) { walk_children_745.push(child) })
+    loop child in walk_children_745 { sema_place_borrow_census_row(tree, child, ^census) }
 }
 
 // A closure captures what it names.
@@ -751,7 +807,9 @@ sema_place_borrow_census_row_lambda: fn(tree: BodyTree, lambda: BodyLambda, cens
         if capture.source != "" { ^_: name_intern(^census.names, capture.source) }
         if capture.local.name != "" { ^_: name_intern(^census.names, capture.local.name) }
     }
-    body_each_lambda_child(tree, lambda, fn(^census, child: Int) { sema_place_borrow_census_row_names(tree, child, ^census) })
+    ^walk_children_806: [Int]{}
+    body_each_lambda_child(tree, lambda, fn(^walk_children_806, child: Int) { walk_children_806.push(child) })
+    loop child in walk_children_806 { sema_place_borrow_census_row_names(tree, child, ^census) }
 }
 
 sema_place_borrow_census_row_names: fn(tree: BodyTree, index: Int, census: ^SemaPlaceBorrowCensus) {
@@ -767,82 +825,363 @@ sema_place_borrow_census_row_names: fn(tree: BodyTree, index: Int, census: ^Sema
         }
         .IntLit(_, _) | .FloatLit(_) | .BoolLit(_) | .CharLit(_) | .StrLit(_) | .Unit | .InlineBlock(_) | .Uninit | .CtLit(_) | .ConstRef(_) | .TraitConst(_, _, _) | .GlobalShared(_, _) | .Call(_, _, _) | .IndirectCall(_, _, _, _) | .MethodCall(_, _, _, _) | .DistinctCtor(_) | .DistinctConvert(_, _, _, _, _) | .TraitBox(_, _) | .UnitConvert(_, _, _, _, _, _, _, _) | .MathBuiltin(_, _, _) | .PreciseBuiltin(_, _, _) | .Print(_) | .Drop(_) | .Close(_) | .Move(_) | .RequireStop(_, _, _) | .Binary(_, _, _, _, _) | .CompareChain(_, _, _) | .Unary(_, _) | .StructLit(_) | .Field(_, _) | .Index(_, _, _, _, _, _) | .Slice(_, _, _, _, _) | .Range(_, _, _) | .Tuple(_) | .List(_, _) | .Map(_) | .EnumCtor(_, _, _) | .Try(_, _, _) | .TryWithContext(_, _, _, _, _, _) | .Borrow(_, _) | .RawAddressOf(_) | .Deref(_) | .PtrFromAddr(_, _) | .LayoutLiteral(_) | .LayoutCompare(_, _, _) | .SharedGuardValue(_) | .SharedGuardMap(_, _, _) | .SharedGuardSplit(_, _, _, _) | .SharedGuardWait(_, _, _) | .ConditionNotify(_, _) | .HostCall(_) | .AllocNew(_, _) | .EnumLit(_, _, _) | .JSONLit(_, _, _) | .ListLit(_) | .ListSpread(_) | .MapLit(_) | .PoolSlot(_, _, _, _, _, _) | .Clone(_, _) | .ExplicitCopy(_) | .MaterializeView(_) | .StaticCall(_, _, _, _, _) | .DecodeUnder(_, _) | .BuiltinMethod(_, _, _) | .IfExpr(_, _, _, _, _) | .RawOf(_) | .InvariantViolation(_, _) | .DistinctRaw(_) | .Present(_) | .Absent | .Ok(_) | .Err(_) | .OrFallback(_, _, _) | .OptField(_, _, _) | .OptMethodCall(_, _, _, _) | .PatternMatches(_, _) | .OptionLift2(_, _, _) | .ClosureMethod(_, _, _) | .NumericMethod(_, _) | .NumericBinaryMethod(_, _, _) | .OverflowOpt(_, _, _, _, _) | .HandleMethod(_, _, _) | .CoreClosureCall(_) | .TaskGroupAll(_) | .TaskGroupRace(_) | .TaskGroupAny(_) | .SelectStart | .SelectRecv(_, _) | .SelectAfter(_, _, _) | .SelectWait(_, _) | .FnValue(_) | .Never(_, _) | .TypeTest(_, _) | .TypePath(_) | .NumberParam(_) | .CopyPhase(_, _, _, _) -> {}
     }
-    body_each_node_kind_child(tree, tree.nodes[index - tree.node_base].kind, fn(^census, child: Int) { sema_place_borrow_census_row_names(tree, child, ^census) })
+    ^walk_children_770: [Int]{}
+    body_each_node_kind_child(tree, tree.nodes[index - tree.node_base].kind, fn(^walk_children_770, child: Int) { walk_children_770.push(child) })
+    loop child in walk_children_770 { sema_place_borrow_census_row_names(tree, child, ^census) }
 }
 
-// The statement bodies of `statement` that hold Lets of their own block.
-sema_place_borrow_nested: fn(type_delta: [InternerDelta], statement: ^TStmt, census: SemaPlaceBorrowCensus, program: SemaProgramTables, context: SemaCheckContext, table: ^SemaPlaceBorrowRoots) {
+// The statement bodies of `statement` that hold Lets of their own block,
+// plus valued `IfExpr`/`InlineBlock` bodies inside its expressions.
+sema_place_borrow_nested: fn(type_delta: [InternerDelta], statement: ^TStmt, census: SemaPlaceBorrowCensus, program: SemaProgramTables, context: ^SemaCheckContext, table: ^SemaPlaceBorrowRoots) {
     if statement.in_place() == {
         // One arm per statement kind: an alternative pattern binds read-only.
         .ContractScope(_, body, _, _, _) -> {
-            sema_place_borrow_statements(type_delta, ^body, census, program, context, ^table)
+            sema_place_borrow_statements(type_delta, ^body, census, program, ^context, ^table)
         }
         .ForRange(_, _, _, _, _, _, body, _, _) -> {
-            sema_place_borrow_statements(type_delta, ^body, census, program, context, ^table)
+            sema_place_borrow_statements(type_delta, ^body, census, program, ^context, ^table)
         }
         .Range(_, _, _, _, _, _, _, _, body, _) -> {
-            sema_place_borrow_statements(type_delta, ^body, census, program, context, ^table)
+            sema_place_borrow_statements(type_delta, ^body, census, program, ^context, ^table)
         }
         .CountedLoop(_, _, _, _, _, body, _) -> {
-            sema_place_borrow_statements(type_delta, ^body, census, program, context, ^table)
+            sema_place_borrow_statements(type_delta, ^body, census, program, ^context, ^table)
         }
-        .Loop(_, body, _) -> { sema_place_borrow_statements(type_delta, ^body, census, program, context, ^table) }
+        .Loop(_, body, _) -> { sema_place_borrow_statements(type_delta, ^body, census, program, ^context, ^table) }
         .While(_, _, body, _) -> {
-            sema_place_borrow_statements(type_delta, ^body, census, program, context, ^table)
+            sema_place_borrow_statements(type_delta, ^body, census, program, ^context, ^table)
         }
         .ForIn(_, variable, _, _, collection, step, _, _, _, _, body, _) -> {
             if step == None && sema_place_borrow_text_walk(type_delta, collection, census, program, context, table) {
                 variable.place_borrow = true
             }
             sema_place_borrow_loop_root(variable, census, ^table)
-            sema_place_borrow_statements(type_delta, ^body, census, program, context, ^table)
+            sema_place_borrow_statements(type_delta, ^body, census, program, ^context, ^table)
         }
-        .Inline(body, _) -> { sema_place_borrow_statements(type_delta, ^body, census, program, context, ^table) }
+        .Inline(body, _) -> { sema_place_borrow_statements(type_delta, ^body, census, program, ^context, ^table) }
         .DebugOnly(body, _) -> {
-            sema_place_borrow_statements(type_delta, ^body, census, program, context, ^table)
+            sema_place_borrow_statements(type_delta, ^body, census, program, ^context, ^table)
         }
         .DeepCheck(body, _) -> {
-            sema_place_borrow_statements(type_delta, ^body, census, program, context, ^table)
+            sema_place_borrow_statements(type_delta, ^body, census, program, ^context, ^table)
         }
-        .Unsafe(_, body) -> { sema_place_borrow_statements(type_delta, ^body, census, program, context, ^table) }
+        .Unsafe(_, body) -> { sema_place_borrow_statements(type_delta, ^body, census, program, ^context, ^table) }
         .UnsafeBlock(_, body, _) -> {
-            sema_place_borrow_statements(type_delta, ^body, census, program, context, ^table)
+            sema_place_borrow_statements(type_delta, ^body, census, program, ^context, ^table)
         }
-        .Impure(body, _) -> { sema_place_borrow_statements(type_delta, ^body, census, program, context, ^table) }
+        .Impure(body, _) -> { sema_place_borrow_statements(type_delta, ^body, census, program, ^context, ^table) }
         .If(_, then_body, else_body, _, _) -> {
-            sema_place_borrow_statements(type_delta, ^then_body, census, program, context, ^table)
+            sema_place_borrow_statements(type_delta, ^then_body, census, program, ^context, ^table)
             if else_body.in_place() == .Val(statements) {
-                sema_place_borrow_statements(type_delta, ^statements, census, program, context, ^table)
+                sema_place_borrow_statements(type_delta, ^statements, census, program, ^context, ^table)
             }
         }
         .Match(_, arms, _, _) -> {
             loop arm_index in 0..<arms.len() {
-                sema_place_borrow_statements(type_delta, ^arms[arm_index].body, census, program, context, ^table)
+                sema_place_borrow_statements(type_delta, ^arms[arm_index].body, census, program, ^context, ^table)
             }
         }
         .EnumMatch(_, arms, else_body, _, _) -> {
             loop arm_index in 0..<arms.len() {
-                sema_place_borrow_statements(type_delta, ^arms[arm_index].body, census, program, context, ^table)
+                sema_place_borrow_statements(type_delta, ^arms[arm_index].body, census, program, ^context, ^table)
             }
             if else_body.in_place() == .Val(statements) {
-                sema_place_borrow_statements(type_delta, ^statements, census, program, context, ^table)
+                sema_place_borrow_statements(type_delta, ^statements, census, program, ^context, ^table)
             }
         }
         .RangeSwitch(_, arms, else_body, _) -> {
             loop arm_index in 0..<arms.len() {
-                sema_place_borrow_statements(type_delta, ^arms[arm_index].body, census, program, context, ^table)
+                sema_place_borrow_statements(type_delta, ^arms[arm_index].body, census, program, ^context, ^table)
             }
-            sema_place_borrow_statements(type_delta, ^else_body, census, program, context, ^table)
+            sema_place_borrow_statements(type_delta, ^else_body, census, program, ^context, ^table)
         }
         .MixedSwitch(_, _, arms, else_body, _) -> {
             loop arm_index in 0..<arms.len() {
-                sema_place_borrow_statements(type_delta, ^arms[arm_index].body, census, program, context, ^table)
+                sema_place_borrow_statements(type_delta, ^arms[arm_index].body, census, program, ^context, ^table)
             }
             if else_body.in_place() == .Val(statements) {
-                sema_place_borrow_statements(type_delta, ^statements, census, program, context, ^table)
+                sema_place_borrow_statements(type_delta, ^statements, census, program, ^context, ^table)
             }
         }
-        .Contract(_) | .Let(_, _, _, _) | .RefutableBind(_, _, _, _) | .TupleDestructure(_, _, _, _, _) | .StructDestructure(_, _, _, _, _) | .ListDestructure(_, _, _, _, _, _) | .Assign(_, _, _, _, _) | .ExprStmt(_, _) | .Return(_, _) | .TaskGroup(_, _, _, _) | .DeferClose(_, _, _) | .Break(_, _) | .BreakValue(_, _, _) | .Continue(_, _) | .Reactive(_, _) | .Region(_, _) | .Layout(_, _, _, _) | .ContextBlock(_, _, _) | .Live(_, _) | .Shield(_, _) | .Defer(_, _, _) | .ScopeMember(_, _, _) | .Transact(_, _, _, _) -> {}
+        .Let(_, _, init, _) -> {
+            sema_place_borrow_walk_expr(type_delta, ^init, census, program, ^context, ^table)
+        }
+        .ExprStmt(value, _) -> {
+            sema_place_borrow_walk_expr(type_delta, ^value, census, program, ^context, ^table)
+        }
+        .Return(value, _) -> {
+            if value.in_place() == .Val(returned) {
+                sema_place_borrow_walk_expr(type_delta, ^returned, census, program, ^context, ^table)
+            }
+        }
+        .Assign(_, _, value, _, _) -> {
+            sema_place_borrow_walk_expr(type_delta, ^value, census, program, ^context, ^table)
+        }
+        .RefutableBind(_, init, fallback, _) -> {
+            sema_place_borrow_walk_expr(type_delta, ^init, census, program, ^context, ^table)
+            sema_place_borrow_statements(type_delta, ^fallback, census, program, ^context, ^table)
+        }
+        .Contract(_) | .TupleDestructure(_, _, _, _, _) | .StructDestructure(_, _, _, _, _) | .ListDestructure(_, _, _, _, _, _) | .TaskGroup(_, _, _, _) | .DeferClose(_, _, _) | .Break(_, _) | .BreakValue(_, _, _) | .Continue(_, _) | .Reactive(_, _) | .Region(_, _) | .Layout(_, _, _, _) | .ContextBlock(_, _, _) | .Live(_, _) | .Shield(_, _) | .Defer(_, _, _) | .ScopeMember(_, _, _) | .Transact(_, _, _, _) -> {}
+    }
+}
+
+sema_place_borrow_walk_expr: fn(type_delta: [InternerDelta], value: ^TExpr, census: SemaPlaceBorrowCensus, program: SemaProgramTables, context: ^SemaCheckContext, table: ^SemaPlaceBorrowRoots) {
+    if value.kind.in_place() == {
+        .Flat(index) -> {
+            sema_place_borrow_walk_row(type_delta, index, census, program, ^context, ^table)
+        }
+        .InlineBlock(body) -> {
+            sema_place_borrow_statements(type_delta, ^body, census, program, ^context, ^table)
+        }
+        .IfExpr(_, then_body, then_value, else_body, else_value) -> {
+            sema_place_borrow_statements(type_delta, ^then_body, census, program, ^context, ^table)
+            sema_place_borrow_walk_expr(type_delta, ^then_value, census, program, ^context, ^table)
+            sema_place_borrow_statements(type_delta, ^else_body, census, program, ^context, ^table)
+            sema_place_borrow_walk_expr(type_delta, ^else_value, census, program, ^context, ^table)
+        }
+        .OrFallback(primary, fallback, _) -> {
+            sema_place_borrow_walk_expr(type_delta, ^primary, census, program, ^context, ^table)
+            if fallback.in_place() == {
+                .Value(inner) -> sema_place_borrow_walk_expr(type_delta, ^inner, census, program, ^context, ^table)
+                .Return(returned) -> {
+                    if returned.in_place() == .Val(inner) {
+                        sema_place_borrow_walk_expr(type_delta, ^inner, census, program, ^context, ^table)
+                    }
+                }
+                .Panic(message, _) -> sema_place_borrow_walk_expr(type_delta, ^message, census, program, ^context, ^table)
+                .Break | .Continue | .BreakLabel(_) | .ContinueLabel(_) -> {}
+            }
+        }
+        .Present(inner) -> sema_place_borrow_walk_expr(type_delta, ^inner, census, program, ^context, ^table)
+        .Ok(inner) -> sema_place_borrow_walk_expr(type_delta, ^inner, census, program, ^context, ^table)
+        .Err(inner) -> sema_place_borrow_walk_expr(type_delta, ^inner, census, program, ^context, ^table)
+        .Try(inner, _, _) -> sema_place_borrow_walk_expr(type_delta, ^inner, census, program, ^context, ^table)
+        .TryWithContext(inner, note, _, _, _, _) -> {
+            sema_place_borrow_walk_expr(type_delta, ^inner, census, program, ^context, ^table)
+            if note.in_place() == .Val(note_expr) {
+                sema_place_borrow_walk_expr(type_delta, ^note_expr, census, program, ^context, ^table)
+            }
+        }
+        .Binary(_, _, _, lhs, rhs) -> {
+            sema_place_borrow_walk_expr(type_delta, ^lhs, census, program, ^context, ^table)
+            sema_place_borrow_walk_expr(type_delta, ^rhs, census, program, ^context, ^table)
+        }
+        .Unary(_, operand) -> sema_place_borrow_walk_expr(type_delta, ^operand, census, program, ^context, ^table)
+        .Field(receiver, _) -> sema_place_borrow_walk_expr(type_delta, ^receiver, census, program, ^context, ^table)
+        .OptField(base, _, _) -> sema_place_borrow_walk_expr(type_delta, ^base, census, program, ^context, ^table)
+        .OptMethodCall(base, _, call, _) -> {
+            sema_place_borrow_walk_expr(type_delta, ^base, census, program, ^context, ^table)
+            sema_place_borrow_walk_expr(type_delta, ^call, census, program, ^context, ^table)
+        }
+        .Index(base, index, _, _, _, _) -> {
+            sema_place_borrow_walk_expr(type_delta, ^base, census, program, ^context, ^table)
+            sema_place_borrow_walk_expr(type_delta, ^index, census, program, ^context, ^table)
+        }
+        .Slice(base, start, end, range, _) -> {
+            sema_place_borrow_walk_expr(type_delta, ^base, census, program, ^context, ^table)
+            sema_place_borrow_walk_expr(type_delta, ^start, census, program, ^context, ^table)
+            sema_place_borrow_walk_expr(type_delta, ^end, census, program, ^context, ^table)
+            if range.in_place() == .Val(r) { sema_place_borrow_walk_expr(type_delta, ^r, census, program, ^context, ^table) }
+        }
+        .Range(start, end, _) -> {
+            sema_place_borrow_walk_expr(type_delta, ^start, census, program, ^context, ^table)
+            sema_place_borrow_walk_expr(type_delta, ^end, census, program, ^context, ^table)
+        }
+        .Call(_, _, args) -> {
+            loop i in 0..<args.len() { sema_place_borrow_walk_expr(type_delta, ^args[i].value, census, program, ^context, ^table) }
+        }
+        .IndirectCall(callee, _, args, _) -> {
+            sema_place_borrow_walk_expr(type_delta, ^callee, census, program, ^context, ^table)
+            loop i in 0..<args.len() { sema_place_borrow_walk_expr(type_delta, ^args[i].value, census, program, ^context, ^table) }
+        }
+        .MethodCall(receiver, _, _, args) -> {
+            sema_place_borrow_walk_expr(type_delta, ^receiver, census, program, ^context, ^table)
+            loop i in 0..<args.len() { sema_place_borrow_walk_expr(type_delta, ^args[i].value, census, program, ^context, ^table) }
+        }
+        .StaticCall(_, _, _, _, args) -> {
+            loop i in 0..<args.len() { sema_place_borrow_walk_expr(type_delta, ^args[i].value, census, program, ^context, ^table) }
+        }
+        .AllocNew(_, args) -> {
+            loop i in 0..<args.len() { sema_place_borrow_walk_expr(type_delta, ^args[i].value, census, program, ^context, ^table) }
+        }
+        .BuiltinMethod(receiver, _, args) -> {
+            sema_place_borrow_walk_expr(type_delta, ^receiver, census, program, ^context, ^table)
+            loop i in 0..<args.len() { sema_place_borrow_walk_expr(type_delta, ^args[i], census, program, ^context, ^table) }
+        }
+        .HandleMethod(receiver, _, args) -> {
+            sema_place_borrow_walk_expr(type_delta, ^receiver, census, program, ^context, ^table)
+            loop i in 0..<args.len() { sema_place_borrow_walk_expr(type_delta, ^args[i], census, program, ^context, ^table) }
+        }
+        .ClosureMethod(receiver, _, args) -> {
+            sema_place_borrow_walk_expr(type_delta, ^receiver, census, program, ^context, ^table)
+            loop i in 0..<args.len() { sema_place_borrow_walk_expr(type_delta, ^args[i], census, program, ^context, ^table) }
+        }
+        .MathBuiltin(_, _, args) -> {
+            loop i in 0..<args.len() { sema_place_borrow_walk_expr(type_delta, ^args[i], census, program, ^context, ^table) }
+        }
+        .PreciseBuiltin(_, _, args) -> {
+            loop i in 0..<args.len() { sema_place_borrow_walk_expr(type_delta, ^args[i], census, program, ^context, ^table) }
+        }
+        .StructLit(fields) -> {
+            loop i in 0..<fields.len() { sema_place_borrow_walk_expr(type_delta, ^fields[i].value, census, program, ^context, ^table) }
+        }
+        .Tuple(items) -> {
+            loop i in 0..<items.len() { sema_place_borrow_walk_expr(type_delta, ^items[i], census, program, ^context, ^table) }
+        }
+        .List(items, _) -> {
+            loop i in 0..<items.len() { sema_place_borrow_walk_expr(type_delta, ^items[i], census, program, ^context, ^table) }
+        }
+        .ListLit(items) -> {
+            loop i in 0..<items.len() { sema_place_borrow_walk_expr(type_delta, ^items[i], census, program, ^context, ^table) }
+        }
+        .EnumLit(_, _, payload) -> {
+            if payload.in_place() == {
+                .Unit -> {}
+                .Positional(args) -> {
+                    loop i in 0..<args.len() { sema_place_borrow_walk_expr(type_delta, ^args[i].value, census, program, ^context, ^table) }
+                }
+                .Named(fields) -> {
+                    loop i in 0..<fields.len() { sema_place_borrow_walk_expr(type_delta, ^fields[i].value.value, census, program, ^context, ^table) }
+                }
+            }
+        }
+        .Borrow(place, _) -> sema_place_borrow_walk_expr(type_delta, ^place, census, program, ^context, ^table)
+        .Deref(inner) -> sema_place_borrow_walk_expr(type_delta, ^inner, census, program, ^context, ^table)
+        .Clone(inner, _) -> sema_place_borrow_walk_expr(type_delta, ^inner, census, program, ^context, ^table)
+        .ExplicitCopy(inner) -> sema_place_borrow_walk_expr(type_delta, ^inner, census, program, ^context, ^table)
+        .MaterializeView(inner) -> sema_place_borrow_walk_expr(type_delta, ^inner, census, program, ^context, ^table)
+        .DistinctCtor(inner) -> sema_place_borrow_walk_expr(type_delta, ^inner, census, program, ^context, ^table)
+        .TraitBox(inner, _) -> sema_place_borrow_walk_expr(type_delta, ^inner, census, program, ^context, ^table)
+        .RawOf(inner) -> sema_place_borrow_walk_expr(type_delta, ^inner, census, program, ^context, ^table)
+        .DistinctRaw(inner) -> sema_place_borrow_walk_expr(type_delta, ^inner, census, program, ^context, ^table)
+        .Print(inner) -> sema_place_borrow_walk_expr(type_delta, ^inner, census, program, ^context, ^table)
+        .CompareChain(operands, _, _) -> {
+            loop i in 0..<operands.len() { sema_place_borrow_walk_expr(type_delta, ^operands[i], census, program, ^context, ^table) }
+        }
+        .NumericMethod(receiver, _) -> sema_place_borrow_walk_expr(type_delta, ^receiver, census, program, ^context, ^table)
+        .NumericBinaryMethod(receiver, _, argument) -> {
+            sema_place_borrow_walk_expr(type_delta, ^receiver, census, program, ^context, ^table)
+            sema_place_borrow_walk_expr(type_delta, ^argument, census, program, ^context, ^table)
+        }
+        .OverflowOpt(_, _, _, lhs, rhs) -> {
+            sema_place_borrow_walk_expr(type_delta, ^lhs, census, program, ^context, ^table)
+            sema_place_borrow_walk_expr(type_delta, ^rhs, census, program, ^context, ^table)
+        }
+        .Lambda(_) | .SharedGuardWait(_, _, _) | .CoreClosureCall(_) | .FnValue(_) | .IntLit(_, _) | .StrLit(_) | .Local(_) | .CtLit(_) | .UnitConvert(_, _, _, _, _, _, _, _) | .Drop(_) | .Close(_) | .Move(_) | .RequireStop(_, _, _) | .Map(_) | .RawAddressOf(_) | .PtrFromAddr(_, _) | .LayoutLiteral(_) | .LayoutCompare(_, _, _) | .SharedGuardValue(_) | .HostCall(_) | .JSONLit(_, _, _) | .ListSpread(_) | .MapLit(_) | .PoolSlot(_, _, _, _, _, _) | .PatternMatches(_, _) | .TaskGroupAll(_) | .TaskGroupRace(_) | .TaskGroupAny(_) | .SelectRecv(_, _) | .SelectAfter(_, _, _) -> {}
+    }
+}
+
+priv sema_place_borrow_row_let_check: fn(type_delta: [InternerDelta], stmt_row: Int, census: SemaPlaceBorrowCensus, program: SemaProgramTables, context: SemaCheckContext, table: ^SemaPlaceBorrowRoots) -> Bool {
+    if context.arena.tree.stmts[stmt_row] == .Let(local, let_ty, init, _) {
+        key: local.symbol_id.copy() ?? symbol_none()
+        if !symbol_is_none(key) {
+            if table.seen.get(key.id) != None { ^_: table.blocked.add(key.id, true) }
+            ^_: table.seen.add(key.id, true)
+        }
+        piece: sema_place_borrow_row_piece_root(type_delta, program, context, init, let_ty)
+        ^borrow: false
+        if !symbol_is_none(key) && sema_place_borrow_plain_local(local, let_ty, piece) {
+            if !sema_place_borrow_consumed(census, key, local.name) {
+                if let_ty == .StrView {
+                    borrow = true
+                } else {
+                    root: if {
+                        !symbol_is_none(piece.key) -> piece
+                        sema_place_borrow_row_place(type_delta, program, context, init, false) -> sema_place_borrow_row_root(context.arena.tree, init)
+                        else -> sema_place_borrow_row_payload_root(type_delta, program, context, init)
+                    }
+                    if sema_place_borrow_lends(root, census, table) {
+                        borrow = true
+                    }
+                }
+            }
+            if !(context.arena.tree.nodes[init - context.arena.tree.node_base].kind == .Borrow(_, _)) {
+                ^_: table.roots.add(key.id, true)
+            }
+        }
+        return borrow
+    }
+    false
+}
+
+priv sema_place_borrow_row_statements: fn(type_delta: [InternerDelta], items: [Int], census: SemaPlaceBorrowCensus, program: SemaProgramTables, context: ^SemaCheckContext, table: ^SemaPlaceBorrowRoots) {
+    loop item in items {
+        stmt_row: item - context.arena.tree.stmt_base
+        if sema_place_borrow_row_let_check(type_delta, stmt_row, census, program, context, ^table) {
+            if context.arena.tree.stmts[stmt_row].in_place() == .Let(local, _, _, _) {
+                local.place_borrow = true
+            }
+        }
+        ^sub_stmts: [[Int]]{}
+        ^sub_exprs: [Int]{}
+        if context.arena.tree.stmts[stmt_row] == {
+            .ContractScope(_, body, _, _, _) | .ForRange(_, _, _, _, _, _, body, _, _) | .Range(_, _, _, _, _, _, _, _, body, _) | .CountedLoop(_, _, _, _, _, body, _) | .Loop(_, body, _) | .While(_, _, body, _) | .Inline(body, _) | .DebugOnly(body, _) | .DeepCheck(body, _) | .Unsafe(_, body) | .UnsafeBlock(_, body, _) | .Impure(body, _) -> {
+                sub_stmts.push(body.copy())
+            }
+            .ForIn(_, variable, _, _, _, _, _, _, _, _, body, _) -> {
+                sema_place_borrow_loop_root(variable, census, ^table)
+                sub_stmts.push(body.copy())
+            }
+            .If(_, then_body, else_body, _, _) -> {
+                sub_stmts.push(then_body.copy())
+                if else_body == .Val(statements) { sub_stmts.push(statements.copy()) }
+            }
+            .Match(_, arms, _, _) -> {
+                loop arm in arms { sub_stmts.push(arm.body.copy()) }
+            }
+            .EnumMatch(_, arms, else_body, _, _) -> {
+                loop arm in arms { sub_stmts.push(arm.body.copy()) }
+                if else_body == .Val(statements) { sub_stmts.push(statements.copy()) }
+            }
+            .RangeSwitch(_, arms, else_body, _) -> {
+                loop arm in arms { sub_stmts.push(arm.body.copy()) }
+                sub_stmts.push(else_body.copy())
+            }
+            .MixedSwitch(_, _, arms, else_body, _) -> {
+                loop arm in arms { sub_stmts.push(arm.body.copy()) }
+                if else_body == .Val(statements) { sub_stmts.push(statements.copy()) }
+            }
+            .Let(_, _, init, _) -> sub_exprs.push(init)
+            .ExprStmt(value, _) -> sub_exprs.push(value)
+            .Return(value, _) -> {
+                if value == .Val(returned) { sub_exprs.push(returned) }
+            }
+            .Assign(_, _, value, _, _) -> sub_exprs.push(value)
+            .Contract(_) | .RefutableBind(_, _, _, _) | .TupleDestructure(_, _, _, _, _) | .StructDestructure(_, _, _, _, _) | .ListDestructure(_, _, _, _, _, _) | .TaskGroup(_, _, _, _) | .DeferClose(_, _, _) | .Break(_, _) | .BreakValue(_, _, _) | .Continue(_, _) | .Reactive(_, _) | .Region(_, _) | .Layout(_, _, _, _) | .ContextBlock(_, _, _) | .Live(_, _) | .Shield(_, _) | .Defer(_, _, _) | .ScopeMember(_, _, _) | .Transact(_, _, _, _) -> {}
+        }
+        loop body_list in sub_stmts {
+            sema_place_borrow_row_statements(type_delta, body_list, census, program, ^context, ^table)
+        }
+        loop expr_id in sub_exprs {
+            sema_place_borrow_walk_row(type_delta, expr_id, census, program, ^context, ^table)
+        }
+    }
+}
+
+priv sema_place_borrow_walk_row: fn(type_delta: [InternerDelta], index: Int, census: SemaPlaceBorrowCensus, program: SemaProgramTables, context: ^SemaCheckContext, table: ^SemaPlaceBorrowRoots) {
+    node_row: index - context.arena.tree.node_base
+    if context.arena.tree.nodes[node_row].kind == {
+        .Lambda(_) | .SharedGuardWait(_, _, _) | .CoreClosureCall(_) | .FnValue(_) -> return
+        .InlineBlock(body) -> {
+            copied: body.copy()
+            sema_place_borrow_row_statements(type_delta, copied, census, program, ^context, ^table)
+            return
+        }
+        .IfExpr(_, then_body, then_value, else_body, else_value) -> {
+            then_copied: then_body.copy()
+            else_copied: else_body.copy()
+            sema_place_borrow_row_statements(type_delta, then_copied, census, program, ^context, ^table)
+            sema_place_borrow_walk_row(type_delta, then_value, census, program, ^context, ^table)
+            sema_place_borrow_row_statements(type_delta, else_copied, census, program, ^context, ^table)
+            sema_place_borrow_walk_row(type_delta, else_value, census, program, ^context, ^table)
+            return
+        }
+        .IntLit(_, _) | .FloatLit(_) | .BoolLit(_) | .CharLit(_) | .StrLit(_) | .Local(_) | .Unit | .Uninit | .CtLit(_) | .ConstRef(_) | .TraitConst(_, _, _) | .GlobalShared(_, _) | .Call(_, _, _) | .IndirectCall(_, _, _, _) | .MethodCall(_, _, _, _) | .DistinctCtor(_) | .DistinctConvert(_, _, _, _, _) | .TraitBox(_, _) | .UnitConvert(_, _, _, _, _, _, _, _) | .MathBuiltin(_, _, _) | .PreciseBuiltin(_, _, _) | .Print(_) | .Drop(_) | .Close(_) | .Move(_) | .RequireStop(_, _, _) | .Binary(_, _, _, _, _) | .CompareChain(_, _, _) | .Unary(_, _) | .StructLit(_) | .Field(_, _) | .Index(_, _, _, _, _, _) | .Slice(_, _, _, _, _) | .Range(_, _, _) | .Tuple(_) | .List(_, _) | .Map(_) | .EnumCtor(_, _, _) | .Try(_, _, _) | .TryWithContext(_, _, _, _, _, _) | .Borrow(_, _) | .RawAddressOf(_) | .Deref(_) | .PtrFromAddr(_, _) | .LayoutLiteral(_) | .LayoutCompare(_, _, _) | .SharedGuardValue(_) | .SharedGuardMap(_, _, _) | .SharedGuardSplit(_, _, _, _) | .ConditionNotify(_, _) | .HostCall(_) | .AllocNew(_, _) | .EnumLit(_, _, _) | .JSONLit(_, _, _) | .ListLit(_) | .ListSpread(_) | .MapLit(_) | .PoolSlot(_, _, _, _, _, _) | .Clone(_, _) | .ExplicitCopy(_) | .MaterializeView(_) | .StaticCall(_, _, _, _, _) | .DecodeUnder(_, _) | .BuiltinMethod(_, _, _) | .RawOf(_) | .InvariantViolation(_, _) | .DistinctRaw(_) | .Present(_) | .Absent | .Ok(_) | .Err(_) | .OrFallback(_, _, _) | .OptField(_, _, _) | .OptMethodCall(_, _, _, _) | .PatternMatches(_, _) | .OptionLift2(_, _, _) | .ClosureMethod(_, _, _) | .NumericMethod(_, _) | .NumericBinaryMethod(_, _, _) | .OverflowOpt(_, _, _, _, _) | .HandleMethod(_, _, _) | .TaskGroupAll(_) | .TaskGroupRace(_) | .TaskGroupAny(_) | .SelectStart | .SelectRecv(_, _) | .SelectAfter(_, _, _) | .SelectWait(_, _) | .Never(_, _) | .TypeTest(_, _) | .TypePath(_) | .NumberParam(_) | .CopyPhase(_, _, _, _) -> {}
+    }
+    ^walk_children_expr: [Int]{}
+    body_each_node_kind_child(context.arena.tree, context.arena.tree.nodes[node_row].kind, fn(^walk_children_expr, child: Int) { walk_children_expr.push(child) })
+    loop child in walk_children_expr {
+        sema_place_borrow_walk_row(type_delta, child, census, program, ^context, ^table)
     }
 }
 
@@ -910,7 +1249,15 @@ sema_place_borrow_row_walk_input: fn(type_delta: [InternerDelta], index: Int, ce
 }
 
 // Whether `root` names a variable a borrow may read from: a root (see the
-// header), declared once, that nothing consumes.
+// header), declared once, that nothing consumes. An immutable Read parameter
+// cannot be moved out of by a payload take (`sema_ownership_move_pattern_payload`),
+// so `census.any` never blocks it.
 sema_place_borrow_lends: fn(root: SemaPlaceBorrowRoot, census: SemaPlaceBorrowCensus, table: SemaPlaceBorrowRoots) -> Bool {
-    !symbol_is_none(root.key) && table.roots.get(root.key.id) != None && table.blocked.get(root.key.id) == None && !sema_place_borrow_consumed(census, root.key, root.name)
+    if symbol_is_none(root.key) || table.roots.get(root.key.id) == None || table.blocked.get(root.key.id) != None {
+        return false
+    }
+    if table.param_roots.get(root.key.id) != None {
+        return census.keys.get(root.key.id) == None && (root.name == "" || name_find(census.names, root.name) == None)
+    }
+    !sema_place_borrow_consumed(census, root.key, root.name)
 }

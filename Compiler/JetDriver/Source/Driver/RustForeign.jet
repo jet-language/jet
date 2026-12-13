@@ -1,7 +1,7 @@
 // User Rust helpers retain the hosted bridge's ordered identity record and
 // cache layout. Native static-musl artifacts occupy an explicit separate mode.
 use {
-    jet_foundation.[ast_module_is_code, ast_name_text, Type, ExternFn, Item, Field, AccessConvention, ModuleID, Name, NameTable, ast_comptime_generated_path, dimension_identity, measure_expression, measure_signed_value, name_column, name_column_get, name_column_set, name_column_set_first, name_column_table, name_text, type_internal_tag_name, sha256_bytes, sha256_hex_bytes, type_written_head]
+    jet_foundation.[ast_module_is_code, ast_name_text, Type, ExternFn, Item, Field, AccessConvention, ModuleID, Name, NameTable, ast_comptime_generated_path, dimension_identity, measure_expression, measure_signed_value, name_column, name_column_get, name_column_set, name_column_set_first, name_column_table, name_empty, name_text, type_internal_tag_name, sha256_bytes, sha256_hex_bytes, type_written_head]
     jet_sema.[SemaRegistrationGraph, SemaRegistrationForeignOwner]
 }
 
@@ -274,11 +274,6 @@ jet_driver_rust_foreign_function: fn(ast_names: NameTable, declaration: ExternFn
 jet_driver_rust_foreign_collect_items: fn(ast_names: NameTable, items: [Item], owner: String, module_identity: ModuleID, entries: ^[JetDriverRustForeignEntry], records: ^JetDriverRustForeignRecordIndex) {
     loop item in items {
         if item == {
-            .ExternRust(block) -> {
-                loop declaration in block.functions {
-                    entries.push(JetDriverRustForeignEntry{module_identity: module_identity, crate_spec: ast_name_text(ast_names, block.crate_spec), declaration: jet_driver_rust_foreign_function(ast_names, declaration)})
-                }
-            }
             .Struct(definition) -> {
                 is_c: if definition.layout == {
                     .Val(.C) | .Val(.CAligned(_, _)) -> true
@@ -308,7 +303,12 @@ jet_driver_rust_foreign_collect_items: fn(ast_names: NameTable, items: [Item], o
                 jet_driver_rust_foreign_alias_add(^records, key, def_name, definition.target)
             }
             .Module(module_block) -> {
-                if ast_module_is_code(module_block) && module_block.body == .Val(body) {
+                if module_block.foreign == .Val(foreign) && ast_name_text(ast_names, foreign.language) == "rust" {
+                    spec: if foreign.crate_spec != name_empty() { ast_name_text(ast_names, foreign.crate_spec) } else { ast_name_text(ast_names, module_block.name) }
+                    loop declaration in foreign.functions {
+                        entries.push(JetDriverRustForeignEntry{module_identity: module_identity, crate_spec: spec.copy(), declaration: jet_driver_rust_foreign_function(ast_names, declaration)})
+                    }
+                } else if ast_module_is_code(module_block) && module_block.body == .Val(body) {
                     mod_name: ast_name_text(ast_names, module_block.name)
                     nested: if owner == "" { mod_name } else { "{owner}::{mod_name}" }
                     jet_driver_rust_foreign_collect_items(ast_names, body, nested, module_identity, ^entries, ^records)
@@ -372,7 +372,7 @@ jet_driver_rust_foreign_record_type: fn(ty: Type, records: JetDriverRustForeignR
     }
 }
 
-// Whether any module declares an `extern rust` foreign function; without one
+// Whether any module declares a `#Import rust` foreign function; without one
 // the graph's Rust foreign facts are empty (jet_driver_rust_foreign_facts).
 jet_driver_rust_foreign_present: fn(graph: SemaRegistrationGraph) -> Bool {
     loop module_row in graph.modules {

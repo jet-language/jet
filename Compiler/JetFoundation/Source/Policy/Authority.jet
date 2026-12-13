@@ -47,30 +47,50 @@ AUTHORITY_META_ROLE_RUNGS: [String]{"Meta.Note", "Meta.Check", "Meta.Generate", 
 // allocating and stopping with a panic.
 AUTHORITY_AMBIENT_BUNDLE: "Ambient"
 
-// The roots of the `Ambient` bundle's members: `Panic`, and through
-// `Mem.Alloc` the whole `Mem` root.
-AUTHORITY_AMBIENT_ROOTS: #run authority_bundle_roots(AUTHORITY_AMBIENT_BUNDLE)
+// The deny-only roots declared directly rather than derived from the
+// `Ambient` bundle: `Mem` (`Mem.Alloc`, `Mem.Rc`, `Mem.Stack`), `Panic`,
+// and `Unsafe`. Each root is verified against the canonical effect
+// vocabulary while the compiler builds.
+AUTHORITY_DENY_ONLY_ROOTS: #run authority_verified_deny_only_roots([String]{"Mem", AUTHORITY_PANIC_ROOT, AUTHORITY_UNSAFE_ROOT})
 
-// The distinct roots of the members of the bundle named `bundle`; a toolchain
-// without that bundle stops the build.
-authority_bundle_roots: fn(bundle: String) -> [String] {
-    members: effect_vocabulary_bundle_members(bundle) ?? build_time_refused("{EFFECT_VOCABULARY_MACHINE_PATH} declares no `{bundle}` bundle")
-    ^roots: [String]{}
-    loop member in members {
-        root: authority_root(member)
-        if !roots.contains(root) { roots.push(root) }
+// Verifies that each declared deny-only root exists in the canonical effect
+// vocabulary; a toolchain missing one stops the build.
+authority_verified_deny_only_roots: fn(roots: [String]) -> [String] {
+    loop root in roots {
+        if !EFFECT_VOCABULARY_ROOTS.contains(root) {
+            build_time_refused("{EFFECT_VOCABULARY_MACHINE_PATH} declares no deny-only root `{root}`")
+        }
     }
-    roots
+    roots.copy()
 }
 
-// jet_foundation.Authority.is_deny_only: the `Ambient` bundle and the roots
-// of its members (`Panic`, `Mem`), the `Time.Wait` leaf, `Unsafe` (reaching
-// `#Unsafe` code) and the marker-role `Meta` rungs may be refused but never
-// have to be granted, so the application policy never asks for them or
-// writes them into `allow:`.
-authority_is_deny_only: fn(right: String) -> Bool {
+// Whether a single non-bundle right (root, leaf, or bounded form) is
+// deny-only: one of the declared deny-only roots (`Mem`, `Panic`, `Unsafe`),
+// `Time.Wait`, or a marker-role `Meta` rung.
+authority_is_deny_only_entry: fn(right: String) -> Bool {
     root: authority_root(right)
-    right == AUTHORITY_AMBIENT_BUNDLE || AUTHORITY_AMBIENT_ROOTS.contains(root) || root == AUTHORITY_UNSAFE_ROOT || right == AUTHORITY_TIME_WAIT_LEAF || AUTHORITY_META_ROLE_RUNGS.contains(right)
+    AUTHORITY_DENY_ONLY_ROOTS.contains(root) || right == AUTHORITY_TIME_WAIT_LEAF || AUTHORITY_META_ROLE_RUNGS.contains(right)
+}
+
+// Whether `name` names a bundle whose members are all deny-only (`Ambient`),
+// so the bundle itself is deny-only without deriving any root's status from
+// the bundle's members.
+authority_bundle_is_deny_only: fn(name: String) -> Bool {
+    members: effect_vocabulary_bundle_members(name) ?? return false
+    if members.len() == 0 { return false }
+    loop member in members {
+        if !authority_is_deny_only_entry(member) { return false }
+    }
+    true
+}
+
+// jet_foundation.Authority.is_deny_only: the declared deny-only roots
+// (`Mem`, `Panic`, `Unsafe`), the `Time.Wait` leaf, the marker-role `Meta`
+// rungs, and any bundle whose members are all deny-only (`Ambient`) may be
+// refused but never have to be granted, so the application policy never asks
+// for them or writes them into `allow:`.
+authority_is_deny_only: fn(right: String) -> Bool {
+    authority_is_deny_only_entry(right) || authority_bundle_is_deny_only(right)
 }
 
 // The entries one written row, cap or policy entry stands for. A bundle

@@ -413,7 +413,7 @@ jet_driver_lex_core_text: fn(text: String, text_bytes: ^^[U8], module_name: Stri
 
 // Step 2 (deterministic serial, in `pending` order): merges one lexed unit's
 // new spellings into `compilation_names`, completing `unit.resolve[0].remap`.
-jet_driver_merge_lexed: fn(compilation_names: ^NameTable, unit: ^JetDriverLexedUnit) {
+jet_driver_merge_lexed: fn(compilation_names: ^NameTable, unit: ^JetDriverLexedUnit, store_prelude: Bool{true}) {
     if unit.kind == JET_DRIVER_LEXED_CORE_HEADS {
         if unit.rows == .Val(rows) {
             unit.core_names = [loop spelling in rows.strings { name_intern(^compilation_names, spelling) }]
@@ -428,7 +428,7 @@ jet_driver_merge_lexed: fn(compilation_names: ^NameTable, unit: ^JetDriverLexedU
     if unit.lazy && unit.rows == .Val(rows) && rows.strings.len() > 0 {
         unit.core_names = [loop spelling in rows.strings { name_intern(^compilation_names, spelling) }]
     }
-    if unit.kind == JET_DRIVER_LEXED_PRELUDE || (unit.kind == JET_DRIVER_LEXED_CORE && !unit.lazy) {
+    if store_prelude && (unit.kind == JET_DRIVER_LEXED_PRELUDE || (unit.kind == JET_DRIVER_LEXED_CORE && !unit.lazy)) {
         unit.prelude_names = Val(compilation_names.copy())
     }
 }
@@ -436,6 +436,11 @@ jet_driver_merge_lexed: fn(compilation_names: ^NameTable, unit: ^JetDriverLexedU
 // Steps 3 and 4 (parallel): sweeps the unit's token/literal `Name` ids through
 // `resolve.remap` and parses the unit.
 jet_driver_finish_lexed: fn(input: ^^JetDriverLexedUnit, threads: CompilerThreads) -> JetDriverParsedUnit Err! {
+    empty_names: name_table()
+    jet_driver_finish_lexed_with_names(^^input, threads, empty_names, false)!
+}
+
+jet_driver_finish_lexed_with_names: fn(input: ^^JetDriverLexedUnit, threads: CompilerThreads, compilation_names: NameTable, has_names: Bool) -> JetDriverParsedUnit Err! {
     ^unit: input.move()
     if unit.kind == JET_DRIVER_LEXED_READY {
         return unit.ready.move() ?? JetDriverParsedUnit{parsed: ParseResult{program: ast_program(), diagnostics: [Diagnostic]{}}, demand: jet_driver_empty_core_identifier_demand()}
@@ -467,11 +472,11 @@ jet_driver_finish_lexed: fn(input: ^^JetDriverLexedUnit, threads: CompilerThread
     unit.text = ""
     unit.module_name = ""
     unit.owned_members = [String]{}
-    jet_driver_finish_core_lexed(^^unit, ^^lexed, text, module_name, owned_members, threads, is_prelude: is_prelude)!
+    jet_driver_finish_core_lexed(^^unit, ^^lexed, text, module_name, owned_members, threads, compilation_names, has_names, is_prelude: is_prelude)!
 }
 
 // Steps 3-4 for a Core/Prelude unit once its tokens have been swept.
-jet_driver_finish_core_lexed: fn(unit_in: ^^JetDriverLexedUnit, lexed: ^^Lexed, text: String, module_name: String, owned_members: [String], threads: CompilerThreads, is_prelude: Bool{false}) -> JetDriverParsedUnit Err! {
+jet_driver_finish_core_lexed: fn(unit_in: ^^JetDriverLexedUnit, lexed: ^^Lexed, text: String, module_name: String, owned_members: [String], threads: CompilerThreads, compilation_names: NameTable, has_names: Bool, is_prelude: Bool{false}) -> JetDriverParsedUnit Err! {
     unit: unit_in.move()
     ^parsed: parse_lexed_with_source_threads(^^lexed, unit.source, unit.line_starts, unit.runs, threads)!
     ^held: unit.held.move() ?? JetDriverReachHeld{declarations: [JetDriverReachDeclaration]{}, dropped: [Span]{}}
@@ -516,7 +521,7 @@ jet_driver_finish_core_lexed: fn(unit_in: ^^JetDriverLexedUnit, lexed: ^^Lexed, 
                     left_out = true
                 }
             }
-            .Struct(_) | .Enum(_) | .Distinct(_) | .TypeAlias(_) | .UnitFamily(_) | .Trait(_) | .Tag(_) | .EffectDecl(_) | .Impl(_) | .Const(_) | .ExternRust(_) | .Module(_) | .TemplateLoop(_) | .MarkerDecl(_) | .FactDecl(_) -> {}
+            .Struct(_) | .Enum(_) | .Distinct(_) | .TypeAlias(_) | .UnitFamily(_) | .Trait(_) | .Tag(_) | .EffectDecl(_) | .Impl(_) | .Const(_) | .Module(_) | .TemplateLoop(_) | .MarkerDecl(_) | .FactDecl(_) -> {}
         }
         if {
             !left_out -> kept.push(item)
@@ -529,10 +534,10 @@ jet_driver_finish_core_lexed: fn(unit_in: ^^JetDriverLexedUnit, lexed: ^^Lexed, 
     if !unit.no_hold && next_held < held.declarations.len() && !jet_driver_has_errors(parsed.diagnostics) {
         ^fallback_names: name_table_compilation()
         ^relexed: jet_driver_lex_core_text(text, text.bytes(), module_name, owned_members, jet_driver_core_interface_none(), threads, fallback_names, do_resolve: true, runtime: unit.runtime, entry: unit.entry, lazy: false, keep_dropped: unit.keep_dropped, no_hold: true, is_prelude: is_prelude)!
-        jet_driver_merge_lexed(^fallback_names, ^relexed)
+        jet_driver_merge_lexed(^fallback_names, ^relexed, store_prelude: false)
         ^relexed_tokens: relexed.lexed.pop() ?? return JetDriverParsedUnit{parsed: ParseResult{program: ast_program(), diagnostics: [Diagnostic]{}}, demand: jet_driver_empty_core_identifier_demand()}
         if relexed.resolve.pop() == .Val(resolved) { lexed_sweep_names(^relexed_tokens, resolved.remap) }
-        ^fb_unit: jet_driver_finish_core_lexed(^^relexed, ^^relexed_tokens, text, module_name, owned_members, threads, is_prelude: is_prelude)!
+        ^fb_unit: jet_driver_finish_core_lexed(^^relexed, ^^relexed_tokens, text, module_name, owned_members, threads, fallback_names, true, is_prelude: is_prelude)!
         fb_unit.parsed = ast_merge_late_names_with_items(^fallback_names, fb_unit.parsed.move(), ^fb_unit.dropped)
         fb_unit.parsed.late_name_base = NAME_WELL_KNOWN_COUNT
         fb_unit.parsed.late_names = name_table_slice_texts(fallback_names, NAME_WELL_KNOWN_COUNT)
@@ -544,25 +549,41 @@ jet_driver_finish_core_lexed: fn(unit_in: ^^JetDriverLexedUnit, lexed: ^^Lexed, 
     ^words: rows.words.move()
     ^local_core_names: unit.prelude_names.move()
     if (!unit.lazy || is_prelude) && parsed.late_names.len() > 0 {
-        if local_core_names.move() == .Val(cn) {
-            ^merged_core: cn
-            core_names_base: merged_core.texts.len()
-            parsed.program.items = kept.move()
-            parsed = ast_merge_late_names_with_items(^merged_core, ^^parsed, ^dropped)
-            kept = parsed.program.items.move()
-            if merged_core.texts.len() > core_names_base {
-                parsed.late_name_base = core_names_base
-                parsed.late_names = name_table_slice_texts(merged_core, core_names_base)
+        if {
+            local_core_names.move() == .Val(cn) -> {
+                ^merged_core: cn
+                core_names_base: merged_core.texts.len()
+                parsed.program.items = kept.move()
+                parsed = ast_merge_late_names_with_items(^merged_core, ^^parsed, ^dropped)
+                kept = parsed.program.items.move()
+                if merged_core.texts.len() > core_names_base {
+                    parsed.late_name_base = core_names_base
+                    parsed.late_names = name_table_slice_texts(merged_core, core_names_base)
+                }
+                local_core_names = Val(merged_core.move())
             }
-            local_core_names = Val(merged_core.move())
-        } else {
-            local_core_names = None
+            has_names -> {
+                ^merged_core: compilation_names.copy()
+                core_names_base: merged_core.texts.len()
+                parsed.program.items = kept.move()
+                parsed = ast_merge_late_names_with_items(^merged_core, ^^parsed, ^dropped)
+                kept = parsed.program.items.move()
+                if merged_core.texts.len() > core_names_base {
+                    parsed.late_name_base = core_names_base
+                    parsed.late_names = name_table_slice_texts(merged_core, core_names_base)
+                }
+                local_core_names = Val(merged_core.move())
+            }
+            else -> local_core_names = None
         }
     }
     if {
         !unit.lazy -> {
-            word_names: if local_core_names == .Val(cn) { cn } else { parsed.names.copy() }
-            words = jet_driver_unit_words(word_names, parsed.program.tables, ^^spellings, kept, held.declarations, quiet, !unit.entry, unit.part_members, routes)
+            if {
+                local_core_names == .Val(cn) -> words = jet_driver_unit_words(cn, parsed.program.tables, ^^spellings, kept, held.declarations, quiet, !unit.entry, unit.part_members, routes)
+                has_names -> words = jet_driver_unit_words(compilation_names, parsed.program.tables, ^^spellings, kept, held.declarations, quiet, !unit.entry, unit.part_members, routes)
+                else -> words = jet_driver_unit_words(parsed.names, parsed.program.tables, ^^spellings, kept, held.declarations, quiet, !unit.entry, unit.part_members, routes)
+            }
         }
         !jet_driver_core_interface_same_held(words.held, held.declarations) -> {
             ^fallback_names: name_table_compilation()
@@ -591,8 +612,14 @@ jet_driver_finish_core_lexed: fn(unit_in: ^^JetDriverLexedUnit, lexed: ^^Lexed, 
         mentions = rows.mentions.move()
     }
     if is_prelude {
-        prelude_names: local_core_names.move() ?? name_table_compilation()
-        parsed.program.items = jet_driver_prelude_checked_items(prelude_names, parsed.program.tables, compiler_take_rows<Item>(^parsed.program.items), "", text, ^diagnostics)
+        if {
+            local_core_names == .Val(cn) -> parsed.program.items = jet_driver_prelude_checked_items(cn, parsed.program.tables, compiler_take_rows<Item>(^parsed.program.items), "", text, ^diagnostics)
+            has_names -> parsed.program.items = jet_driver_prelude_checked_items(compilation_names, parsed.program.tables, compiler_take_rows<Item>(^parsed.program.items), "", text, ^diagnostics)
+            else -> {
+                fallback_prelude: name_table_compilation()
+                parsed.program.items = jet_driver_prelude_checked_items(fallback_prelude, parsed.program.tables, compiler_take_rows<Item>(^parsed.program.items), "", text, ^diagnostics)
+            }
+        }
     }
     JetDriverParsedUnit{parsed: ParseResult{program: parsed.program.move(), diagnostics: diagnostics.move(), late_name_base: parsed.late_name_base, late_names: parsed.late_names.move()}, demand: demand.move(), lines: unit.lines, tokens: unit.tokens, line_starts: unit.line_starts.move(), words: Val(words.move()), lazy: bodies.move(), item_ends: item_ends, holds: held.declarations.len() > 0 || held.dropped.len() > 0, from_heads: unit.lazy, ready_regions: ready_regions.move(), ready_held: ready_held.move(), mentions: mentions.move(), dropped: dropped.move(), dropped_at: dropped_at.move()}
 }
@@ -604,12 +631,12 @@ jet_driver_parse_core_source: fn(text: String, module_name: String, owned_member
     if lexed.kind == JET_DRIVER_LEXED_READY {
         return lexed.ready.move() ?? JetDriverParsedUnit{parsed: ParseResult{program: ast_program(), diagnostics: [Diagnostic]{}}, demand: jet_driver_empty_core_identifier_demand()}
     }
-    jet_driver_merge_lexed(^compilation_names, ^lexed)
+    jet_driver_merge_lexed(^compilation_names, ^lexed, store_prelude: false)
     ^lexed_tokens: lexed.lexed.pop() ?? return JetDriverParsedUnit{parsed: ParseResult{program: ast_program(), diagnostics: [Diagnostic]{}}, demand: jet_driver_empty_core_identifier_demand()}
     if lexed.resolve.pop() == .Val(resolved) {
         lexed_sweep_names(^lexed_tokens, resolved.remap)
     }
-    ^done: jet_driver_finish_core_lexed(^^lexed, ^^lexed_tokens, text, module_name, owned_members, threads, is_prelude: false)!
+    ^done: jet_driver_finish_core_lexed(^^lexed, ^^lexed_tokens, text, module_name, owned_members, threads, compilation_names, true, is_prelude: false)!
     done.parsed = ast_merge_late_names_with_items(^compilation_names, done.parsed.move(), ^done.dropped)
     done.move()
 }
@@ -678,7 +705,7 @@ jet_driver_prelude_checked_items: fn(ast_names: NameTable, tables: ASTTables, it
                     skip
                 }
             }
-            .Const(_) | .Func(_) | .Distinct(_) | .TypeAlias(_) | .UnitFamily(_) | .Tag(_) | .Test(_) | .ExternRust(_) | .TemplateLoop(_) | .FactDecl(_) -> {}
+            .Const(_) | .Func(_) | .Distinct(_) | .TypeAlias(_) | .UnitFamily(_) | .Tag(_) | .Test(_) | .TemplateLoop(_) | .FactDecl(_) -> {}
         }
         kept.push(item)
     }

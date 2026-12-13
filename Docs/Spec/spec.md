@@ -4375,7 +4375,7 @@ The schema route `db.migrate` requires `DB.Schema`
 ([Tests/UI/db_schema_authority_required.jet](../../Tests/UI/db_schema_authority_required.jet),
 [Tests/Cases/SQL/schema_authority_routes.case](../../Tests/Cases/SQL/schema_authority_routes.case)).
 
-A call to an opaque `extern rust` or C function contributes the maximal effect
+A call to an opaque `#Import rust` or C function contributes the maximal effect
 set because the checker cannot inspect its body. This keeps inference sound
 without attempting to read foreign code. Deterministic constructors such as a
 seeded `Clock` or `RNG` carry no ambient effect; reading ambient time or
@@ -5070,8 +5070,9 @@ boundary. See
 
 Every deliberate gate uses the same organization → package → module →
 function → block tightening ladder. The policy keys and the scopes each accepts
-are the rows of `POLICY_RULES` in
-[`Policy.jet`](../../Compiler/JetFoundation/Source/Policy/Policy.jet). `unsafe`,
+are returned by `policy_rules()` in
+[`Policy.jet`](../../Compiler/JetFoundation/Source/Policy/Policy.jet) (derived
+from `registration_marker_rules()`). `unsafe`,
 `impure`, and `nondeterministic` have their own modes; every other key accepts
 `.GateOnly` (the default) or
 `.Forbid`. An organization's `.Forbid` cannot be widened by a package
@@ -6962,14 +6963,19 @@ and [`Examples/LowLevel/InlineAsm.jet`](../../Examples/LowLevel/InlineAsm.jet).
 
 ### Rust declarations
 
-The existing direct declaration surface is
-`extern rust "crate@version" { ... }`. Each entry has a normal Jet signature
-and `= "rust::path"`; `extern rust "std"` needs no extra dependency. A
-non-`core` crate requires an exact version pin (E0701). By-value boundary types
-include scalars, `String`, `Char`, lists/maps/options/results built from allowed
-types, and structs or enums whose fields obey the same rule.
-Write and ownership access parameters use the `^` and `^^` conventions; a raw
-foreign call that carries one requires an audited `#Unsafe` boundary (E0702).
+Rust functions are declared inside a foreign module,
+`#Import rust.<crate>: module { ... }`, and called through a module alias
+(`use <alias>: rust.<crate>`). Each entry has a normal Jet signature and
+`= "rust::path"`. A non-`std` / non-`core` crate pins its exact version in the
+package manifest (`deps: { <crate>: rust@"<crate>@<version>" }`, or in an
+inline `package:` block for single-file programs); a missing or unpinned
+version is E0701, while `#Import rust.std: module` needs no extra dependency.
+Every call into `#Import rust.<crate>: module` records `FFI("<crate>")`,
+matching the library-scoped grant model used for C modules. By-value boundary
+types include scalars, `String`, `Char`, lists/maps/options/results built from
+allowed types, and structs or enums whose fields obey the same rule. Write and
+ownership access parameters use the `^` and `^^` conventions; a raw foreign
+call that carries one requires an audited `#Unsafe` boundary (E0702).
 
 A returned resource closes through an `impl Close` on its handle type, whose
 `close: fn(^^self)` consumes the handle, so `close(handle)` owns one
@@ -6983,8 +6989,8 @@ fetch/build failure is E0704, and an invalid foreign path or signature is E0705.
 A panic at the foreign boundary becomes the shared runtime report. The worked
 surface is [`Examples/Interop/FFI/FFI.jet`](../../Examples/Interop/FFI/FFI.jet);
 Rust FFI integration assertions live in [`Tests/Cases/FFIRust/`](../../Tests/Cases/FFIRust/).
-The descriptor table also records the namespaced `rust.*` and `swift.*`
-bridge roots; this direct block is the Rust declaration surface described here.
+The descriptor table records the namespaced `c.*`, `rust.*`, and `swift.*`
+bridge roots under `#Import <lang>.<lib>: module`.
 
 ### C ABI
 

@@ -21,10 +21,11 @@
 // `-[audit.Audit]>` function that reaches another kind of `Log` it doesn't
 // name, and whose row doesn't name `Log` itself, is E0759.
 //
-// A struct effect with fields has values: `-[Bucket{name: "photos"}]>` names
-// only that value, and the bare `-[Bucket]>` names every value. A function
-// whose row names values of an effect, and not the bare effect, may reach
-// only those values (E0740); every field gets a literal of its type (E0119).
+// A struct effect with fields has values in call form: `-[Bucket("photos")]>`
+// or `-[Bucket(name: "photos", size: 2)]>` names only that value, and the bare
+// `-[Bucket]>` names every value. A function whose row names values of an
+// effect, and not the bare effect, may reach only those values (E0740); every
+// field gets a literal of its type (E0119).
 use jet_foundation.[
     ast_name_text,
     NAME_SELF,
@@ -48,14 +49,14 @@ use jet_foundation.[
     authority_is_deny_only,
     diagnostic_with_rights,
     effect_access_parse,
+    effect_param_args,
+    effect_param_base,
+    effect_param_has_args,
     effect_scope_argument_valid,
     effect_scope_base,
     effect_scope_is_scoped,
     effect_scope_name,
     effect_scope_split,
-    effect_value_base,
-    effect_value_fields,
-    effect_value_is_valued,
     effect_vocabulary_access,
     name_column,
     name_column_get,
@@ -325,7 +326,7 @@ sema_library_effect_declared: fn(ast_names: NameTable, items: [Item], name: Stri
             .EffectDecl(declaration) -> {
                 if declaration.name == name { declared = true }
             }
-            .Func(_) | .Distinct(_) | .TypeAlias(_) | .UnitFamily(_) | .Tag(_) | .Impl(_) | .Const(_) | .Test(_) | .ExternRust(_) | .Module(_) | .TemplateLoop(_) | .MarkerDecl(_) | .FactDecl(_) -> {}
+            .Func(_) | .Distinct(_) | .TypeAlias(_) | .UnitFamily(_) | .Tag(_) | .Impl(_) | .Const(_) | .Test(_) | .Module(_) | .TemplateLoop(_) | .MarkerDecl(_) | .FactDecl(_) -> {}
         }
     }
     typed && declared
@@ -429,15 +430,15 @@ sema_library_effect_collect: fn(type_delta: ^[InternerDelta], tables: ASTTables,
                     }
                 }
             }
-            .Func(_) | .Distinct(_) | .TypeAlias(_) | .UnitFamily(_) | .Tag(_) | .EffectDecl(_) | .Impl(_) | .Const(_) | .Test(_) | .ExternRust(_) | .Module(_) | .TemplateLoop(_) | .MarkerDecl(_) | .FactDecl(_) -> {}
+            .Func(_) | .Distinct(_) | .TypeAlias(_) | .UnitFamily(_) | .Tag(_) | .EffectDecl(_) | .Impl(_) | .Const(_) | .Test(_) | .Module(_) | .TemplateLoop(_) | .MarkerDecl(_) | .FactDecl(_) -> {}
         }
     }
 }
 
 // The resolved EffectAccess of a library effect token (`pkg/Name`, `pkg/Name.Case`,
-// or valued `pkg/Name{...}`), or None when `name` matches no library effect.
+// or parameterized `pkg/Name(...)`), or None when `name` matches no library effect.
 sema_library_effect_access: fn(effects: [SemaLibraryEffect], name: String) -> EffectAccess? {
-    base: effect_scope_base(effect_value_base(name))
+    base: effect_param_base(name)
     loop declared in effects {
         token: if declared.canonical_token != "" { declared.canonical_token.copy() } else { "{declared.package_identity}/{declared.name}" }
         if base == token || base == declared.name { return Val(declared.access) }
@@ -709,20 +710,58 @@ sema_library_effect_is_ffi: fn(name: SemaLibraryEffectName) -> Bool {
     false
 }
 
+// Built-in C foreign kind (`c.FFI` and `c.FFI("<lib>")`) when no imported `c`
+// package declares one of its own. `c.FFI` is a kind of `FFI` under `Unsafe`,
+// irreversible and replacing, so `!Unsafe`, `!FFI`, and `!c.FFI` all refuse it.
+sema_library_effect_builtin_c_ffi: fn(written: String) -> SemaLibraryEffectName? {
+    if written == "c.FFI" {
+        return Val(SemaLibraryEffectName{
+            written: "c.FFI",
+            kernel: [String]{"FFI"},
+            token: "c/FFI",
+            ancestors: [String]{"FFI", "Unsafe"},
+            fields: [SemaLibraryEffectField]{},
+            access: EffectAccess.Replaces,
+            irreversible: true,
+            is_trait: true,
+            swappable: false,
+            has_write_receiver: false,
+        })
+    }
+    scoped: effect_scope_split(written)
+    if scoped.base == "c.FFI" {
+        if scoped.scope == .Val(scope) && effect_scope_argument_valid(scope) {
+            return Val(SemaLibraryEffectName{
+                written: effect_scope_name("c.FFI", scope),
+                kernel: [String]{effect_scope_name("FFI", scope)},
+                token: effect_scope_name("c/FFI", scope),
+                ancestors: [String]{effect_scope_name("FFI", scope), "Unsafe"},
+                fields: [SemaLibraryEffectField]{},
+                access: EffectAccess.Replaces,
+                irreversible: true,
+                is_trait: true,
+                swappable: false,
+                has_write_receiver: false,
+            })
+        }
+    }
+    None
+}
+
 // The library effect a written name stands for, or None when `written`
 // names no library effect this module sees or a value/scope it can't hold
 // (sema_library_effect_value_problem). A library-scoped FFI kind
-// (`python.FFI("ops")`) resolves through its bare effect and preserves its
-// library scope on `written`, `token`, `kernel`, and `ancestors`. A value's
-// token gives its fields in declaration order, so two spellings of one value
-// name one effect.
+// (`python.FFI("ops")`, `c.FFI("m")`) resolves through its bare effect and
+// preserves its library scope on `written`, `token`, `kernel`, and
+// `ancestors`. A call-form value's token canonicalizes its arguments in
+// declaration order, so positional and named spellings of one value name
+// one effect.
 sema_library_effect_find: fn(view: [SemaLibraryEffectName], written: String) -> SemaLibraryEffectName? {
     loop name in view {
         if name.written == written { return Val(name.copy()) }
     }
     scoped: effect_scope_split(written)
-    if scoped.scope == .Val(scope) {
-        if !effect_scope_argument_valid(scope) { return None }
+    if scoped.scope == .Val(scope) && effect_scope_argument_valid(scope) {
         loop name in view {
             if name.written != scoped.base || !sema_library_effect_is_ffi(name) { skip }
             ^found: name.copy()
@@ -732,42 +771,72 @@ sema_library_effect_find: fn(view: [SemaLibraryEffectName], written: String) -> 
             found.ancestors = [loop entry in name.ancestors { if entry == "FFI" || entry.contains("/") { effect_scope_name(entry, scope) } else { "{entry}" } }]
             return Val(found)
         }
-        return None
     }
-    base: effect_value_base(written)
-    if base == written { return None }
-    loop name in view {
-        if name.written != base { skip }
-        if sema_library_effect_value(name.fields, written) == .Val(value) {
-            ^found: name.copy()
-            found.written = "{written}"
-            found.token = "{name.token}{value}"
-            return Val(found)
+    base: effect_param_base(written)
+    if base != written {
+        loop name in view {
+            if name.written != base { skip }
+            if name.fields.len() == 0 { return None }
+            if sema_library_effect_value(name.fields, written) == .Val(value) {
+                ^found: name.copy()
+                found.written = "{written}"
+                found.token = "{name.token}{value}"
+                return Val(found)
+            }
+            return None
         }
-        return None
     }
-    None
+    sema_library_effect_builtin_c_ffi(written)
 }
 
-// The fields of the value `written` in declaration order, `{a: 1, b: 2}`,
-// or None when it leaves a field out, names one the effect lacks, or gives
-// one a literal of another type.
-sema_library_effect_value: fn(fields: [SemaLibraryEffectField], written: String) -> String? {
-    given: effect_value_fields(written)
+// Binds call-form arguments `given` (positional prefix followed by optional
+// named arguments) to `fields` in declaration order, returning one literal per
+// field, or None on arity/name/duplicate mismatch.
+sema_library_effect_bind_args: fn(fields: [SemaLibraryEffectField], given: [EffectValueField]) -> [String]? {
     if given.len() != fields.len() { return None }
-    ^pairs: [String]{}
-    loop field in fields {
-        literal: loop entry in given {
-            if entry.name == field.name {
-                break entry.value.copy()
-            }
+    ^bound: [loop _ in fields { "" }]
+    ^filled: [loop _ in fields { false }]
+    ^positional_index: 0
+    loop entry in given {
+        if entry.name == "" {
+            if positional_index >= fields.len() || filled[positional_index] { return None }
+            bound[positional_index] = entry.value.copy()
+            filled[positional_index] = true
+            positional_index += 1
+            skip
+        }
+        target: loop (idx, candidate) in fields {
+            if candidate.name == entry.name { break idx }
         } ?? return None
+        if filled[target] { return None }
+        bound[target] = entry.value.copy()
+        filled[target] = true
+    }
+    loop has_value in filled {
+        if !has_value { return None }
+    }
+    Val(bound)
+}
+
+// The canonical call-form suffix of the value `written` in declaration order:
+// `("photos")` for a single-field effect and `(a: 1, b: 2)` for several, or
+// None when it leaves a field out, names one the effect lacks, or gives one a
+// literal of another type.
+sema_library_effect_value: fn(fields: [SemaLibraryEffectField], written: String) -> String? {
+    given: effect_param_args(written)
+    bound: sema_library_effect_bind_args(fields, given) ?? return None
+    ^pairs: [String]{}
+    loop (idx, field) in fields {
+        literal: bound[idx]
         if sema_library_effect_literal_kind(literal) != sema_library_effect_field_kind(field.ty) {
             return None
         }
+        if fields.len() == 1 {
+            return Val("({literal})")
+        }
         pairs.push("{field.name}: {literal}")
     }
-    Val("{{{pairs.join(", ")}}}")
+    Val("({pairs.join(", ")})")
 }
 
 // The literal a field of type `ty` holds in an effect value, worded for a
@@ -788,14 +857,15 @@ sema_library_effect_literal_kind: fn(literal: String) -> String {
     "an integer"
 }
 
-// E0119 for a value row entry `written` at `span` that names an effect this
-// module sees but no value of it: a Prelude effect, an effect without
-// fields, a field left out or unknown, or a literal of another type. None
-// when `written` holds no value, or names no effect at all (the caller's
+// E0119 for a parameterized row entry `written` at `span` that names an
+// effect this module sees but no valid value of it: a Prelude effect, an
+// effect without fields, a field left out or unknown, a duplicate field, or a
+// literal of another type. None when `written` holds no arguments, names a
+// valid scoped FFI kind, or names no effect at all (the caller's
 // unknown-effect report).
 sema_library_effect_value_problem: fn(type_table: Interner, type_delta: [InternerDelta], view: [SemaLibraryEffectName], written: String, span: Span) -> Diagnostic? {
-    if !effect_value_is_valued(written) { return None }
-    base: effect_value_base(written)
+    if !effect_param_has_args(written) { return None }
+    base: effect_param_base(written)
     if sema_effect_parse_name(base) != None {
         return Val(sema_error("E0119", span, "the Prelude effect `{base}` has no values", "a value names one value of a package's struct effect with fields; a Prelude effect is written bare or with a scope", "write `{base}`"))
     }
@@ -804,38 +874,48 @@ sema_library_effect_value_problem: fn(type_table: Interner, type_delta: [Interne
             break name.copy()
         }
     } ?? return None
+    scoped: effect_scope_split(written)
+    if sema_library_effect_is_ffi(declared) && scoped.scope != None {
+        return None
+    }
     if declared.fields.len() == 0 {
         return Val(sema_error("E0119", span, "`{base}` has no fields, so `{written}` names no value of it", "a value gives each field of a struct effect a literal; `{base}` declares none", "write `{base}`, or one of its cases if it is an enum"))
     }
-    given: effect_value_fields(written)
+    given: effect_param_args(written)
+    ^filled: [loop _ in declared.fields { false }]
+    ^positional_index: 0
     loop entry in given {
-        field: loop candidate in declared.fields {
-            if candidate.name == entry.name {
-                break candidate
+        field_index: if entry.name == "" {
+            if positional_index >= declared.fields.len() {
+                return Val(sema_error("E0119", span, "`{base}` takes {declared.fields.len()} arguments, but `{written}` gives {given.len()}", "a value gives each field `{base}` declares once", "give the fields of `{base}`: {sema_library_effect_field_list(type_table, type_delta, declared.fields)}"))
             }
-        } ?? return Val(sema_error("E0119", span, "`{base}` has no field `{entry.name}`", "a value gives the fields `{base}` declares", "give the fields of `{base}`: {sema_library_effect_field_list(type_table, type_delta, declared.fields)}"))
+            idx: positional_index
+            positional_index += 1
+            idx
+        } else {
+            loop (idx, candidate) in declared.fields {
+                if candidate.name == entry.name { break idx }
+            } ?? return Val(sema_error("E0119", span, "`{base}` has no field `{entry.name}`", "a value gives the fields `{base}` declares", "give the fields of `{base}`: {sema_library_effect_field_list(type_table, type_delta, declared.fields)}"))
+        }
+        field: declared.fields[field_index]
+        if filled[field_index] {
+            return Val(sema_error("E0119", span, "`{written}` gives the field `{field.name}` twice", "a value names one value of `{base}`, giving each field once", "remove the duplicate argument for `{field.name}`"))
+        }
+        filled[field_index] = true
         wanted: sema_library_effect_field_kind(field.ty)
         if wanted == "" {
             return Val(sema_error("E0119", span, "the field `{field.name}` of `{base}` is a `{type_name(types_syntax(type_table, type_delta, field.ty))}`, which no effect value holds", "an effect value is fixed when the program is checked, so its fields are `String`, `Int` or `Bool` literals", "make `{field.name}` a `String`, `Int` or `Bool`, or name every value with `{base}`"))
         }
         if sema_library_effect_literal_kind(entry.value) != wanted {
-            return Val(sema_error("E0119", span, "`{entry.name}` in `{written}` needs {wanted} literal", "the field `{field.name}` of `{base}` is a `{type_name(types_syntax(type_table, type_delta, field.ty))}`", "write {wanted} literal for `{entry.name}`"))
+            return Val(sema_error("E0119", span, "`{field.name}` in `{written}` needs {wanted} literal", "the field `{field.name}` of `{base}` is a `{type_name(types_syntax(type_table, type_delta, field.ty))}`", "write {wanted} literal for `{field.name}`"))
         }
     }
-    loop field in declared.fields {
-        if !sema_library_effect_value_gives(given, field.name) {
+    loop (idx, field) in declared.fields {
+        if !filled[idx] {
             return Val(sema_error("E0119", span, "`{written}` leaves out the field `{field.name}`", "a value names one value of `{base}`, so it gives every field", "add `{field.name}: …`, or write `{base}` for every value"))
         }
     }
     None
-}
-
-// Whether a value's `given` fields name the field `name`.
-sema_library_effect_value_gives: fn(given: [EffectValueField], name: String) -> Bool {
-    loop entry in given {
-        if entry.name == name { return true }
-    }
-    false
 }
 
 // The fields of a struct effect as `name: Type`, for a fix.
@@ -938,7 +1018,7 @@ sema_library_effect_check_lists: fn(ast_names: NameTable, items: [Item], diagnos
             .Trait(definition) -> {
                 sema_library_effect_check_list(ast_names, items, ast_name_text(ast_names, definition.name), definition.cap, ^diagnostics)
             }
-            .Func(_) | .Distinct(_) | .TypeAlias(_) | .UnitFamily(_) | .Tag(_) | .EffectDecl(_) | .Impl(_) | .Const(_) | .Test(_) | .ExternRust(_) | .Module(_) | .TemplateLoop(_) | .MarkerDecl(_) | .FactDecl(_) -> {}
+            .Func(_) | .Distinct(_) | .TypeAlias(_) | .UnitFamily(_) | .Tag(_) | .EffectDecl(_) | .Impl(_) | .Const(_) | .Test(_) | .Module(_) | .TemplateLoop(_) | .MarkerDecl(_) | .FactDecl(_) -> {}
         }
     }
 }
@@ -1198,8 +1278,7 @@ sema_library_effect_check_denials: fn(node: SemaEffectNode, reached: [String], s
             hit: if {
                 token.starts_with("{denied.token}.") || token.starts_with("{denied.token}{{") || token.starts_with("{denied.token}(") -> "{denied.written}{token.slice(denied.token.len(), token.len())}"
                 denied.token.starts_with("{token}.") -> denied.written.slice(0, denied.written.len() - (denied.token.len() - token.len()))
-                denied.token.starts_with("{token}{{") -> effect_value_base(denied.written)
-                denied.token.starts_with("{token}(") -> effect_scope_base(denied.written)
+                denied.token.starts_with("{token}{{") || denied.token.starts_with("{token}(") -> effect_param_base(denied.written)
                 else -> skip
             }
             diagnostics.push(sema_library_effect_denial_diagnostic(node.name, denial.span, hit, denied.written))
@@ -1239,7 +1318,7 @@ sema_library_effect_check_kinds: fn(node: SemaEffectNode, reach: SemaLibraryEffe
         sema_effect_set_add(^named, row.token)
         sema_effect_set_add(^named, effect_scope_base(row.token))
         // A value's other values are sema_library_effect_check_values's.
-        sema_effect_set_add(^own, effect_scope_base(effect_value_base(row.token)))
+        sema_effect_set_add(^own, effect_param_base(row.token))
         loop ancestor in row.ancestors {
             base_ancestor: effect_scope_base(ancestor)
             sema_effect_set_add(^own, base_ancestor)
@@ -1250,7 +1329,7 @@ sema_library_effect_check_kinds: fn(node: SemaEffectNode, reach: SemaLibraryEffe
         return
     }
     loop token in reached {
-        base_token: effect_scope_base(effect_value_base(token))
+        base_token: effect_param_base(token)
         if !token.contains("/") || own.contains(base_token) { skip }
         ancestry_row: name_column_get(reach.ancestry.keys, reach.ancestry.rows, token) ?? skip
         ancestors: reach.ancestry.lists[ancestry_row]
@@ -1272,7 +1351,7 @@ sema_library_effect_check_kinds: fn(node: SemaEffectNode, reach: SemaLibraryEffe
         // A package declares one effect per name, so a kind named like one of
         // the row's kinds is another package's.
         clash: loop written in kinds {
-            base_written: effect_scope_base(written)
+            base_written: effect_param_base(written)
             if base_written == leaf || base_written.ends_with(".{leaf}") {
                 break true
             }
@@ -1295,13 +1374,13 @@ sema_library_effect_check_values: fn(node: SemaEffectNode, reached: [String], di
     }
     loop token in reached {
         if !token.contains("/") { skip }
-        base: effect_value_base(token)
+        base: effect_param_base(token)
         written_base: sema_library_effect_value_written(rare.library_rows, base) ?? skip
         if sema_library_effect_row_names(rare.library_rows, base) || sema_library_effect_row_names(rare.library_rows, token) {
             skip
         }
         hit: "{written_base}{token.slice(base.len(), token.len())}"
-        shown: sema_effect_show([loop row in rare.library_rows if effect_value_is_valued(row.token) { row.written.copy() }])
+        shown: sema_effect_show([loop row in rare.library_rows if sema_library_effect_row_is_value(row) { row.written.copy() }])
         reach: if hit == written_base { "every value of `{written_base}`" } else { "another value of `{written_base}`" }
         span: node.row_span.copy() ?? node.name_span
         diagnostic: sema_error("E0740", span, "`{node.name}` uses the effect `{hit}`, which its signature doesn't allow", "the signature names `{shown}`, and a value of an effect covers only itself, so it doesn't cover {reach}", "add `{hit}` to `{node.name}`'s row, write `{written_base}` to allow every value, or stop calling the function that uses `{hit}`")
@@ -1310,21 +1389,27 @@ sema_library_effect_check_values: fn(node: SemaEffectNode, reached: [String], di
     }
 }
 
-// Whether one of `rows` names a value of an effect (`Bucket{name:
-// "photos"}`).
+// Whether `row` names a value of a struct effect (`Bucket("photos")`,
+// `Bucket(name: "photos", size: 2)`), as opposed to a bare effect or a
+// library-scoped FFI kind (`python.FFI("ops")`).
+sema_library_effect_row_is_value: fn(row: SemaLibraryEffectName) -> Bool {
+    row.fields.len() > 0 && effect_param_has_args(row.token)
+}
+
+// Whether one of `rows` names a value of a struct effect (`Bucket("photos")`).
 sema_library_effect_has_value: fn(rows: [SemaLibraryEffectName]) -> Bool {
     loop row in rows {
-        if effect_value_is_valued(row.token) { return true }
+        if sema_library_effect_row_is_value(row) { return true }
     }
     false
 }
 
 // The written type of the first value among `rows` whose effect's token is
-// `base` (`Bucket` for `Bucket{name: "photos"}`), or None.
+// `base` (`Bucket` for `Bucket("photos")`), or None.
 sema_library_effect_value_written: fn(rows: [SemaLibraryEffectName], base: String) -> String? {
     loop row in rows {
-        if effect_value_is_valued(row.token) && effect_value_base(row.token) == base {
-            return Val(effect_value_base(row.written))
+        if sema_library_effect_row_is_value(row) && effect_param_base(row.token) == base {
+            return Val(effect_param_base(row.written))
         }
     }
     None

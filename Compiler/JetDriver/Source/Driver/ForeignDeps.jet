@@ -3,7 +3,7 @@
 use {
     core.collections.[Rows]
     jet_lexer.[lex_config, token_decoded, TOKEN_STRING, TOKEN_RAW_STRING]
-    jet_foundation.[AccessConvention, Diagnostic, NameTable, SourceFile, Interner, Type, type_is_none, type_syntax, name_column, name_column_get, name_column_set, name_column_table, name_find, name_intern, name_table_sized, stable_id]
+    jet_foundation.[AccessConvention, Diagnostic, NameTable, SourceFile, Span, Interner, Type, type_is_none, type_syntax, name_column, name_column_get, name_column_set, name_column_table, name_find, name_intern, name_table_sized, stable_id]
     jet_sema.[SemaGraphModuleResult]
 }
 
@@ -27,6 +27,33 @@ jet_driver_c_dependencies: fn(snapshot: JetDriverAuthorizedSourceSnapshot) -> [J
                 target = token_decoded(lexed.tables, tokens[0])
             }
             declarations.push(JetDriverCDependency{library: dependency.name.copy(), root: snapshot.roots[index].canonical_path.copy(), target: target})
+        }
+    }
+    declarations
+}
+
+JetDriverRustDependency: struct {
+    library: String,
+    root_index: Int,
+    spec: String,
+    span: Span?,
+    source_path: String,
+}
+
+jet_driver_rust_dependencies: fn(snapshot: JetDriverAuthorizedSourceSnapshot) -> [JetDriverRustDependency] {
+    ^declarations: [JetDriverRustDependency]{}
+    ^diagnostics: [Diagnostic]{}
+    loop index in 0..<snapshot.roots.len() {
+        package: jet_driver_parse_package_root(snapshot, index, ^diagnostics)
+        loop dependency in package.dependencies {
+            if !dependency.source.starts_with("rust@") { skip }
+            ^target: dependency.source.removeprefix("rust@").trim()
+            lexed: lex_config(target.bytes())
+            tokens: lexed.tokens
+            if tokens.len() > 0 && (tokens[0].kind == TOKEN_STRING || tokens[0].kind == TOKEN_RAW_STRING) {
+                target = token_decoded(lexed.tables, tokens[0])
+            }
+            declarations.push(JetDriverRustDependency{library: dependency.name.copy(), root_index: index, spec: target, span: dependency.span.copy(), source_path: dependency.source_path.copy()})
         }
     }
     declarations
@@ -247,6 +274,7 @@ jet_driver_foreign_link_facts: fn(modules: [SemaGraphModuleResult], source_files
     ^entries: Rows<JetDriverForeignEntry>{}
     loop (module_index, semantic_module) in modules {
         loop provider in semantic_module.foreign_providers {
+            if provider.language == "rust" { skip }
             jet_driver_foreign_push_unique(^facts.libraries, provider.library)
             loop library in provider.direct_links { jet_driver_foreign_push_unique(^direct, library) }
             loop library in provider.transitive_links {

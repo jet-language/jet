@@ -53,10 +53,9 @@
   "return"
 ] @keyword.control
 
-; keyword.declaration: Context Impure Reactive Scrub Test Todo Transact Unsafe as distinct enum extern fn impl module priv rust struct trait use
+; keyword.declaration: Context Impure Reactive Scrub Test Todo Transact Unsafe as distinct enum fn impl module priv rust struct trait use
 [
   "enum"
-  "extern"
   "fn"
   "impl"
   "module"

@@ -4,7 +4,7 @@ use {
     cli_files: core.files
     jet_driver.[JetDriverBuildQueryScope, JetDriverCompileMode, JetDriverSourceDocument, JetDriverStage, JetDriverVerbOutput, jet_driver_entry_package_has_build, jet_driver_present_diagnostics, jet_driver_query_build_plan, jet_driver_report_problems, JET_DRIVER_EXIT_OK, JET_DRIVER_EXIT_USER_ERROR]
     jet_foundation.[ASTTables, Diagnostic, DiagnosticFixApplicability, Func, Item, SourceFile, Span, TextEdit, DIAGNOSTIC_ERROR, diagnostic_headline, sha256_hex]
-    jet_lexer.[Token, TOKEN_BLOCK_COMMENT, TOKEN_LINE_COMMENT]
+    jet_lexer.[Token, TOKEN_BLOCK_COMMENT, TOKEN_COLON, TOKEN_DOT, TOKEN_IDENT, TOKEN_KW_FN, TOKEN_LBRACE, TOKEN_LBRACKET, TOKEN_LINE_COMMENT, TOKEN_LPAREN, TOKEN_QUESTION_DOT, TOKEN_RAW_STRING, TOKEN_RBRACE, TOKEN_RBRACKET, TOKEN_STRING, lex_generated, token_decoded]
     jet_parser.[ParserTailReach, ParserValueTail, jet_format_unified_diff, parse_generated_source, parser_final_return_edit, parser_marker_placement_edits, parser_return_type_has_value, parser_value_tails]
     jet_semindex.[SemDefinitionFact]
 }
@@ -173,8 +173,14 @@ jet_cli_fix_collect: fn(file: String, source: String, files: [JetCLIFixFile], te
         }
     }
     offset: errors.len() - failed.len()
-    repairs: if unparseable { [JetCLIFix]{} } else { jet_cli_fixes_from_diagnostics(jet_cli_fix_fresh(^^failed, jet_cli_fix_new_errors(errors, fresh_against), offset)) }
+    ^repairs: if unparseable { [JetCLIFix]{} } else { jet_cli_fixes_from_diagnostics(jet_cli_fix_fresh(^^failed, jet_cli_fix_new_errors(errors, fresh_against), offset)) }
     ^fixes: if unparseable { [JetCLIFix]{} } else { jet_cli_fixes_from_diagnostics(^^diagnostics) }
+    if rules.len() == 0 {
+        loop rust_fix in jet_cli_fix_extern_rust_fixes(source) {
+            repairs.push(rust_fix.copy())
+            fixes.push(rust_fix)
+        }
+    }
     if !unparseable && !parse_failed && rules.len() == 0 {
         loop tail_fix in jet_cli_fix_final_return_fixes(source) {
             fixes.push(tail_fix)
@@ -227,7 +233,7 @@ priv jet_cli_fix_final_return_items: fn(tables: ASTTables, raw: [U8], items: [It
             .Module(decl) -> {
                 if decl.body == .Val(body) { jet_cli_fix_final_return_items(tables, raw, body, ^fixes) }
             }
-            .Distinct(_) | .TypeAlias(_) | .UnitFamily(_) | .Trait(_) | .Tag(_) | .EffectDecl(_) | .Const(_) | .Test(_) | .ExternRust(_) | .TemplateLoop(_) | .MarkerDecl(_) | .FactDecl(_) -> {}
+            .Distinct(_) | .TypeAlias(_) | .UnitFamily(_) | .Trait(_) | .Tag(_) | .EffectDecl(_) | .Const(_) | .Test(_) | .TemplateLoop(_) | .MarkerDecl(_) | .FactDecl(_) -> {}
         }
     }
 }
@@ -247,6 +253,189 @@ priv jet_cli_fix_final_return_func: fn(tables: ASTTables, raw: [U8], function: F
             }
         }
     }
+}
+
+priv jet_cli_fix_next_code: fn(tokens: [Token], from: Int) -> Int {
+    ^at: from
+    loop at < tokens.len() && !jet_cli_fix_meaningful(tokens[at]) { at += 1 }
+    at
+}
+
+priv jet_cli_fix_prev_code: fn(tokens: [Token], before: Int) -> Int {
+    ^at: before - 1
+    loop at >= 0 && !jet_cli_fix_meaningful(tokens[at]) { at -= 1 }
+    at
+}
+
+// Rewrites legacy `extern rust "<crate>" { ... }` blocks into
+// `use <alias>: rust.<lib>` + `#Import rust.<lib>: module { ... }`, qualifying
+// bare calls and adding inline `package:` `deps:` / `FFI("<lib>")` rows when
+// an inline `package: { ... }` header is present.
+priv jet_cli_fix_extern_rust_fixes: fn(source: String) -> [JetCLIFix] {
+    if !source.contains("extern") { return [JetCLIFix]{} }
+    lexed: lex_generated(source.bytes())
+    tokens: lexed.tokens
+    tables: lexed.tables
+    // Locate an optional leading inline `package: { ... }` header.
+    ^pkg_open: -1
+    ^pkg_close: -1
+    first: jet_cli_fix_next_code(tokens, 0)
+    if first < tokens.len() && tokens[first].kind == TOKEN_IDENT && token_decoded(tables, tokens[first]) == "package" {
+        colon: jet_cli_fix_next_code(tokens, first + 1)
+        brace: jet_cli_fix_next_code(tokens, colon + 1)
+        if colon < tokens.len() && tokens[colon].kind == TOKEN_COLON && brace < tokens.len() && tokens[brace].kind == TOKEN_LBRACE {
+            pkg_open = brace
+            ^depth: 0
+            ^cursor: brace
+            loop cursor < tokens.len() {
+                if tokens[cursor].kind == TOKEN_LBRACE { depth += 1 }
+                if tokens[cursor].kind == TOKEN_RBRACE {
+                    depth -= 1
+                    if depth == 0 {
+                        pkg_close = cursor
+                        break
+                    }
+                }
+                cursor += 1
+            }
+        }
+    }
+    ^fixes: [JetCLIFix]{}
+    ^depth: 0
+    ^index: 0
+    loop index < tokens.len() {
+        kind: tokens[index].kind
+        if kind == TOKEN_LBRACE {
+            depth += 1
+            index += 1
+            skip
+        }
+        if kind == TOKEN_RBRACE {
+            if depth > 0 { depth -= 1 }
+            index += 1
+            skip
+        }
+        if depth != 0 || kind != TOKEN_IDENT || token_decoded(tables, tokens[index]) != "extern" {
+            index += 1
+            skip
+        }
+        rust_idx: jet_cli_fix_next_code(tokens, index + 1)
+        if rust_idx >= tokens.len() || tokens[rust_idx].kind != TOKEN_IDENT || token_decoded(tables, tokens[rust_idx]) != "rust" {
+            index += 1
+            skip
+        }
+        spec_idx: jet_cli_fix_next_code(tokens, rust_idx + 1)
+        if spec_idx >= tokens.len() || (tokens[spec_idx].kind != TOKEN_STRING && tokens[spec_idx].kind != TOKEN_RAW_STRING) {
+            index += 1
+            skip
+        }
+        open_idx: jet_cli_fix_next_code(tokens, spec_idx + 1)
+        if open_idx >= tokens.len() || tokens[open_idx].kind != TOKEN_LBRACE {
+            index += 1
+            skip
+        }
+        ^block_depth: 0
+        ^close_idx: -1
+        ^cursor: open_idx
+        loop cursor < tokens.len() {
+            if tokens[cursor].kind == TOKEN_LBRACE { block_depth += 1 }
+            if tokens[cursor].kind == TOKEN_RBRACE {
+                block_depth -= 1
+                if block_depth == 0 {
+                    close_idx = cursor
+                    break
+                }
+            }
+            cursor += 1
+        }
+        if close_idx < 0 {
+            index += 1
+            skip
+        }
+        spec: token_decoded(tables, tokens[spec_idx])
+        crate_raw: spec.split("@").to_list()[0].copy()
+        lib: crate_raw.replace("-", "_")
+        alias: if lib == "std" { "rstd" } else { lib.copy() }
+        // Collect declared function names inside the block.
+        ^fn_names: [String]{}
+        ^scan: open_idx + 1
+        loop scan < close_idx {
+            if tokens[scan].kind == TOKEN_IDENT {
+                colon_idx: jet_cli_fix_next_code(tokens, scan + 1)
+                fn_idx: jet_cli_fix_next_code(tokens, colon_idx + 1)
+                if colon_idx < close_idx && fn_idx < close_idx && tokens[colon_idx].kind == TOKEN_COLON && tokens[fn_idx].kind == TOKEN_KW_FN {
+                    name: token_decoded(tables, tokens[scan])
+                    if !fn_names.contains(name) { fn_names.push(name) }
+                }
+            }
+            scan += 1
+        }
+        ^edits: [TextEdit]{
+            TextEdit{span: Span{start: tokens[index].span.start, end: tokens[spec_idx].span.end}, new_text: "use {alias}: rust.{lib}\n\n#Import rust.{lib}: module"},
+        }
+        // Qualify direct calls outside the block.
+        if fn_names.len() > 0 {
+            ^call_idx: 0
+            loop call_idx < tokens.len() {
+                if call_idx >= index && call_idx <= close_idx {
+                    call_idx += 1
+                    skip
+                }
+                if tokens[call_idx].kind == TOKEN_IDENT {
+                    next_idx: jet_cli_fix_next_code(tokens, call_idx + 1)
+                    if next_idx < tokens.len() && tokens[next_idx].kind == TOKEN_LPAREN {
+                        prev_idx: jet_cli_fix_prev_code(tokens, call_idx)
+                        qualified: prev_idx >= 0 && (tokens[prev_idx].kind == TOKEN_DOT || tokens[prev_idx].kind == TOKEN_QUESTION_DOT || tokens[prev_idx].kind == TOKEN_COLON || tokens[prev_idx].kind == TOKEN_KW_FN)
+                        if !qualified && fn_names.contains(token_decoded(tables, tokens[call_idx])) {
+                            pos: tokens[call_idx].span.start
+                            edits.push(TextEdit{span: Span{start: pos, end: pos}, new_text: "{alias}."})
+                        }
+                    }
+                }
+                call_idx += 1
+            }
+        }
+        // Add inline `package:` `deps:` entry and `FFI("<lib>")` grant if present.
+        if pkg_open >= 0 && pkg_close > pkg_open {
+            ^has_deps: false
+            ^has_ffi_grant: false
+            ^allow_close: -1
+            ^pkg_scan: pkg_open + 1
+            loop pkg_scan < pkg_close {
+                if tokens[pkg_scan].kind == TOKEN_IDENT {
+                    word: token_decoded(tables, tokens[pkg_scan])
+                    if word == "deps" { has_deps = true }
+                    if word == "FFI" { has_ffi_grant = true }
+                    if word == "allow" {
+                        ac: jet_cli_fix_next_code(tokens, pkg_scan + 1)
+                        ab: jet_cli_fix_next_code(tokens, ac + 1)
+                        if ac < pkg_close && ab < pkg_close && tokens[ac].kind == TOKEN_COLON && tokens[ab].kind == TOKEN_LBRACKET {
+                            ^bk: ab + 1
+                            loop bk < pkg_close {
+                                if tokens[bk].kind == TOKEN_RBRACKET {
+                                    allow_close = bk
+                                    break
+                                }
+                                bk += 1
+                            }
+                        }
+                    }
+                }
+                pkg_scan += 1
+            }
+            if !has_ffi_grant && allow_close > 0 {
+                pos: tokens[allow_close].span.start
+                edits.push(TextEdit{span: Span{start: pos, end: pos}, new_text: ", FFI(\"{lib}\")"})
+            }
+            if spec != "std" && !has_deps {
+                pos: tokens[pkg_close].span.start
+                edits.push(TextEdit{span: Span{start: pos, end: pos}, new_text: "    deps: {{ {lib}: rust@\"{spec}\" }}\n"})
+            }
+        }
+        fixes.push(JetCLIFix{title: "Migrate `extern rust` to `#Import rust.{lib}: module`", edit: edits[0].copy(), edits: edits, applicability: DiagnosticFixApplicability.Safe, safety: DiagnosticFixSafety.BehaviorPreserving})
+        index = close_idx + 1
+    }
+    fixes
 }
 
 // The diagnostics of `failed` whose errors are new: by `fresh`, which marks
