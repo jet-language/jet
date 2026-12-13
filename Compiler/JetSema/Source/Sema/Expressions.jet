@@ -15,14 +15,7 @@ use {
         METHOD_FREEZE,
         AST_NODE_GENERATED,
         AST_TAG_DIR_REFUSED,
-        MARKER_DEADLINE,
         MARKER_DIR,
-        MARKER_POLICY,
-        MARKER_RUNTIME,
-        PolicyDeclaration,
-        PolicyKey,
-        PolicyScope,
-        policy_widens,
         AccessConvention,
         BindName,
         BodyNode,
@@ -830,335 +823,29 @@ priv sema_expr_check_tainted_tag: fn(tag_value: Name, tag_text: String, span: Sp
     sema_taint_validate_tag(tag_text, program, environment, ^check, span)
 }
 
-priv sema_expr_check_deadline_value_block: fn(type_delta: ^[InternerDelta], tables: ASTTables, lambda: Lambda, span: Span, expected: TypeID, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> TExpr? {
-    signature_valid: sema_marker_rules_check_context_fact(^type_delta, tables, span, program, environment, ^check)
-    ^complete: signature_valid
-    ^guards: [TContextGuard]{}
-    graph: program.registration_graph
-    row: sema_scope_caller_row(environment, graph)
-    if row >= 0 {
-        loop index in 0..<graph.modules[row].program.rule_facts.len() {
-            if !sema_marker_is_hook(graph.modules[row].program.rule_facts[index].marker, MarkerHook.Deadline) || graph.modules[row].program.rule_facts[index].target != (Val(span)) {
-                skip
-            }
-            marker: sema_marker_rules_fact_marker(tables, program, row, index, ^check)
-            loop arg in marker.args {
-                if arg == .Expr(limit_expr) {
-                    checked_limit: sema_check_expression(^type_delta, tables, limit_expr, type_none(), program, environment, ^check) ?? {
-                        complete = false
-                        break
-                    }
-                    if signature_valid {
-                        guards.push(sema_stmt_deadline_guard(graph.interner, type_delta, checked_limit, ast_over_expr_span(tables, check.tables_own, limit_expr)))
-                    }
-                    break
-                }
-            }
-            break
-        }
-    }
-    statements: if lambda.body == {
-        .Block(body) -> body.copy()
-        .Expr(inner) -> [StmtNode]{ast_add_stmt_expr(^check.tables_own, inner)}
-    }
-    ^body_stmts: [StmtNode]{}
-    ^tail: ExprNode?{None}
-    loop i in 0..<statements.len() {
-        if i == statements.len() - 1 && ast_over_stmt_kind(tables, check.tables_own, statements[i]) == .Expr {
-            tail = Val(ast_over_stmt_expr(tables, check.tables_own, statements[i]).expr)
-        } else {
-            body_stmts.push(statements[i])
-        }
-    }
-    block_mark: sema_scope_mark(^check.scopes)
-    sema_scope_enter(^check.scopes, ^check.state, "deadline@{span.start}")
-    return_type: check.scopes.return_type
-    loop_depth: check.scopes.loop_depth
-    checked_block: sema_check_statements_before(^type_delta, tables, body_stmts, tail, return_type, program, environment, ^check, loop_depth)
-    if !checked_block.complete {
-        sema_scope_leave(^check.scopes, ^check.state)
-        return None
-    }
-    ^tail_value: TExpr?{None}
-    if tail == .Val(tail_node) {
-        tail_value = sema_check_expression(^type_delta, tables, tail_node, expected, program, environment, ^check)
-        if tail_value == None {
-            sema_scope_leave(^check.scopes, ^check.state)
-            return None
-        }
-    }
-    sema_linear_leave_scope(^check)
-    sema_scope_rollback(^check.scopes, block_mark)
-    if !complete { return None }
-    if tail_value == .Val(checked_tail) {
-        if checked_tail.ty != TYPE_ID_UNIT && checked_tail.ty != TYPE_ID_NEVER {
-            ^out_local: checked_generated_local("__jet_deadline_out_{span.start}", span, checked_tail.ty)
-            out_local.mutable = true
-            let_stmt: TStmt.Let{
-                local: out_local.copy(),
-                let_ty: TLetTy.Annotated{ty: checked_tail.ty, wrapper: TLetWrapper.Plain},
-                init: sema_node(graph.interner, ^check.context, checked_tail.ty, NodeKind.Uninit, span),
-                span: span,
-            }
-            ^ctx_body: checked_block.value.copy()
-            ctx_body.push(TStmt.Assign{place: TPlace.Local{local: out_local.copy()}, op: None, value: checked_tail.copy(), line: 0, span: checked_tail.span})
-            ctx_stmt: TStmt.ContextBlock{guards: guards, body: ctx_body, span: span}
-            out_expr: sema_tree_node(graph.interner, type_delta, checked_tail.ty, TExprKind.Local{local: out_local}, span)
-            inline_block: sema_tree_node(graph.interner, type_delta, checked_tail.ty, TExprKind.InlineBlock{body: [TStmt]{let_stmt, ctx_stmt, TStmt.ExprStmt{value: out_expr, span: span}}}, span)
-            return sema_expr_expected_owned(^type_delta, inline_block, expected, environment, program, ^check.diagnostics)
-        } else {
-            ^ctx_body: checked_block.value.copy()
-            ctx_body.push(TStmt.ExprStmt{value: checked_tail.copy(), span: checked_tail.span})
-            ctx_stmt: TStmt.ContextBlock{guards: guards, body: ctx_body, span: span}
-            inline_block: sema_tree_node(graph.interner, type_delta, checked_tail.ty, TExprKind.InlineBlock{body: [TStmt]{ctx_stmt}}, span)
-            return sema_expr_expected_owned(^type_delta, inline_block, expected, environment, program, ^check.diagnostics)
-        }
-    } else {
-        result_ty: if !sema_stmt_tree_block_can_fall_through(checked_block.value) { TYPE_ID_NEVER } else { TYPE_ID_UNIT }
-        ctx_stmt: TStmt.ContextBlock{guards: guards, body: checked_block.value.copy(), span: span}
-        inline_block: sema_tree_node(graph.interner, type_delta, result_ty, TExprKind.InlineBlock{body: [TStmt]{ctx_stmt}}, span)
-        return sema_expr_expected_owned(^type_delta, inline_block, expected, environment, program, ^check.diagnostics)
-    }
-}
-
-// Whether `expr` is a grouped inline value block (`#Deadline`, `#Policy`, or
-// `#Runtime`) whose body checks directly inside the enclosing callable so its
-// failures propagate without an extra `!` at an enclosing failing wrap.
+// Whether `expr` is a grouped inline value block (any Prelude block marker)
+// whose body checks directly inside the enclosing callable so its failures
+// propagate without an extra `!` at an enclosing failing wrap.
 sema_expr_is_inline_value_block: fn(tables: ASTTables, expr: ExprNode) -> Bool {
     if ast_over_expr_kind(tables, tables, expr) != .Paren { return false }
     inner: ast_over_expr_paren(tables, tables, expr).value
+    if ast_over_expr_kind(tables, tables, inner) == .Paren {
+        return sema_expr_is_inline_value_block(tables, inner)
+    }
     if ast_over_expr_kind(tables, tables, inner) != .CallValue { return false }
     call_val: ast_over_expr_call_value(tables, tables, inner)
     if call_val.args.len() != 0 || ast_over_expr_kind(tables, tables, call_val.callee) != .Lambda { return false }
     lambda: ast_over_expr_lambda(tables, tables, call_val.callee).lambda
     if lambda.params.len() != 0 { return false }
     if lambda.meta.value_block == .Val(marker_name) {
-        return marker_name == MARKER_DEADLINE || marker_name == MARKER_POLICY || marker_name == MARKER_RUNTIME
+        return sema_marker_is_inline_block_name(marker_name)
     }
     false
-}
-
-priv sema_expr_block_policy_declarations: fn(span: Span, program: SemaProgramTables, environment: SemaScopeEnvironment) -> [PolicyDeclaration] {
-    ^declarations: [PolicyDeclaration]{}
-    graph: program.registration_graph
-    row: sema_scope_caller_row(environment, graph)
-    if row >= 0 {
-        loop declaration in graph.modules[row].program.policy_declarations {
-            if declaration.scope == PolicyScope.Block && declaration.target == (Val(span)) {
-                declarations.push(declaration.copy())
-            }
-        }
-    }
-    declarations
-}
-
-priv sema_expr_has_deadline_fact: fn(span: Span, program: SemaProgramTables, environment: SemaScopeEnvironment) -> Bool {
-    graph: program.registration_graph
-    row: sema_scope_caller_row(environment, graph)
-    if row < 0 { return false }
-    loop index in 0..<graph.modules[row].program.rule_facts.len() {
-        if sema_marker_is_hook(graph.modules[row].program.rule_facts[index].marker, MarkerHook.Deadline) && graph.modules[row].program.rule_facts[index].target == (Val(span)) {
-            return true
-        }
-    }
-    false
-}
-
-priv sema_expr_check_deadline_expr: fn(type_delta: ^[InternerDelta], tables: ASTTables, value: ExprNode, span: Span, expected: TypeID, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> TExpr? {
-    carrier_root: check.context.failure_carrier_root
-    signature_valid: sema_marker_rules_check_context_fact(^type_delta, tables, span, program, environment, ^check)
-    ^complete: signature_valid
-    ^guards: [TContextGuard]{}
-    graph: program.registration_graph
-    row: sema_scope_caller_row(environment, graph)
-    if row >= 0 {
-        loop index in 0..<graph.modules[row].program.rule_facts.len() {
-            if !sema_marker_is_hook(graph.modules[row].program.rule_facts[index].marker, MarkerHook.Deadline) || graph.modules[row].program.rule_facts[index].target != (Val(span)) {
-                skip
-            }
-            marker: sema_marker_rules_fact_marker(tables, program, row, index, ^check)
-            loop arg in marker.args {
-                if arg == .Expr(limit_expr) {
-                    checked_limit: sema_check_expression(^type_delta, tables, limit_expr, type_none(), program, environment, ^check) ?? {
-                        complete = false
-                        break
-                    }
-                    if signature_valid {
-                        guards.push(sema_stmt_deadline_guard(graph.interner, type_delta, checked_limit, ast_over_expr_span(tables, check.tables_own, limit_expr)))
-                    }
-                    break
-                }
-            }
-            break
-        }
-    }
-    check.context.failure_carrier_root = carrier_root
-    checked: sema_check_expression(^type_delta, tables, value, expected, program, environment, ^check) ?? return None
-    if !complete { return None }
-    if checked.ty != TYPE_ID_UNIT && checked.ty != TYPE_ID_NEVER {
-        ^out_local: checked_generated_local("__jet_deadline_out_{span.start}", span, checked.ty)
-        out_local.mutable = true
-        let_stmt: TStmt.Let{
-            local: out_local.copy(),
-            let_ty: TLetTy.Annotated{ty: checked.ty, wrapper: TLetWrapper.Plain},
-            init: sema_node(graph.interner, ^check.context, checked.ty, NodeKind.Uninit, span),
-            span: span,
-        }
-        ctx_stmt: TStmt.ContextBlock{
-            guards: guards,
-            body: [TStmt]{TStmt.Assign{place: TPlace.Local{local: out_local.copy()}, op: None, value: checked.copy(), line: 0, span: checked.span}},
-            span: span,
-        }
-        out_expr: sema_tree_node(graph.interner, type_delta, checked.ty, TExprKind.Local{local: out_local}, span)
-        inline_block: sema_tree_node(graph.interner, type_delta, checked.ty, TExprKind.InlineBlock{body: [TStmt]{let_stmt, ctx_stmt, TStmt.ExprStmt{value: out_expr, span: span}}}, span)
-        return sema_expr_expected_owned(^type_delta, inline_block, expected, environment, program, ^check.diagnostics)
-    }
-    ctx_stmt: TStmt.ContextBlock{guards: guards, body: [TStmt]{TStmt.ExprStmt{value: checked.copy(), span: checked.span}}, span: span}
-    inline_block: sema_tree_node(graph.interner, type_delta, checked.ty, TExprKind.InlineBlock{body: [TStmt]{ctx_stmt}}, span)
-    sema_expr_expected_owned(^type_delta, inline_block, expected, environment, program, ^check.diagnostics)
-}
-
-priv sema_expr_check_policy_value_block: fn(type_delta: ^[InternerDelta], tables: ASTTables, lambda: Lambda, span: Span, expected: TypeID, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> TExpr? {
-    sema_marker_rules_check_statement_facts(^type_delta, tables, span, program, environment, ^check)
-    declarations: sema_expr_block_policy_declarations(span, program, environment)
-    ^complete: true
-    previous_unit_policy: sema_scope_push_unit_policy(^check.scopes, declarations)
-    outer_runtime: check.context.runtime_policy
-    if sema_policy_runtime_mode(declarations) == .Val(mode) {
-        if {
-            outer_runtime == .Val(outer_mode) && policy_widens(PolicyKey.Runtime, outer_mode, mode) -> {
-                ^runtime_span: span
-                loop declaration in declarations {
-                    if declaration.key == PolicyKey.Runtime {
-                        runtime_span = declaration.span
-                        break
-                    }
-                }
-                check.diagnostics.push(sema_error("E0355", runtime_span, "invalid effective `runtime` policy", "package, module, function, and block declarations share one ladder; inner declarations may not conflict with or widen an outer safety constraint", "remove the conflict or tighten the inner declaration"))
-            }
-            !sema_runtime_policy_only(outer_runtime) -> {
-                check.context.runtime_policy = Val(mode)
-            }
-            else -> {}
-        }
-    }
-    if check.scopes.comptime_execution_depth > 0 && sema_runtime_policy_only(sema_policy_runtime_mode(declarations)) {
-        check.diagnostics.push(sema_runtime_only_build_time_diagnostic("Compile-time code runs this block", span))
-        complete = false
-    }
-    statements: if lambda.body == {
-        .Block(body) -> body.copy()
-        .Expr(inner) -> [StmtNode]{ast_add_stmt_expr(^check.tables_own, inner)}
-    }
-    ^body_stmts: [StmtNode]{}
-    ^tail: ExprNode?{None}
-    loop i in 0..<statements.len() {
-        if {
-            i == statements.len() - 1 && ast_over_stmt_kind(tables, check.tables_own, statements[i]) == .Expr -> {
-                tail = Val(ast_over_stmt_expr(tables, check.tables_own, statements[i]).expr)
-            }
-            else -> {
-                body_stmts.push(statements[i])
-            }
-        }
-    }
-    block_mark: sema_scope_mark(^check.scopes)
-    sema_scope_enter(^check.scopes, ^check.state, "policy@{span.start}")
-    return_type: check.scopes.return_type
-    loop_depth: check.scopes.loop_depth
-    checked_block: sema_check_statements_before(^type_delta, tables, body_stmts, tail, return_type, program, environment, ^check, loop_depth)
-    if !checked_block.complete {
-        sema_scope_leave(^check.scopes, ^check.state)
-        check.context.runtime_policy = outer_runtime.copy()
-        sema_scope_pop_unit_policy(^check.scopes, previous_unit_policy)
-        return None
-    }
-    ^tail_value: TExpr?{None}
-    if tail == .Val(tail_node) {
-        tail_value = sema_check_expression(^type_delta, tables, tail_node, expected, program, environment, ^check)
-        if tail_value == None {
-            sema_scope_leave(^check.scopes, ^check.state)
-            check.context.runtime_policy = outer_runtime.copy()
-            sema_scope_pop_unit_policy(^check.scopes, previous_unit_policy)
-            return None
-        }
-    }
-    sema_linear_leave_scope(^check)
-    sema_scope_rollback(^check.scopes, block_mark)
-    check.context.runtime_policy = outer_runtime.copy()
-    sema_scope_pop_unit_policy(^check.scopes, previous_unit_policy)
-    if !complete { return None }
-    graph: program.registration_graph
-    if tail_value == .Val(checked_tail) {
-        ^body: checked_block.value.copy()
-        body.push(TStmt.ExprStmt{value: checked_tail.copy(), span: checked_tail.span})
-        inline_block: sema_tree_node(graph.interner, type_delta, checked_tail.ty, TExprKind.InlineBlock{body: body}, span)
-        return sema_expr_expected_owned(^type_delta, inline_block, expected, environment, program, ^check.diagnostics)
-    }
-    result_ty: if !sema_stmt_tree_block_can_fall_through(checked_block.value) { TYPE_ID_NEVER } else { TYPE_ID_UNIT }
-    inline_block: sema_tree_node(graph.interner, type_delta, result_ty, TExprKind.InlineBlock{body: checked_block.value.copy()}, span)
-    sema_expr_expected_owned(^type_delta, inline_block, expected, environment, program, ^check.diagnostics)
-}
-
-priv sema_expr_check_policy_expr: fn(type_delta: ^[InternerDelta], tables: ASTTables, value: ExprNode, declarations: [PolicyDeclaration], span: Span, expected: TypeID, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> TExpr? {
-    carrier_root: check.context.failure_carrier_root
-    sema_marker_rules_check_statement_facts(^type_delta, tables, span, program, environment, ^check)
-    ^complete: true
-    previous_unit_policy: sema_scope_push_unit_policy(^check.scopes, declarations)
-    outer_runtime: check.context.runtime_policy
-    if sema_policy_runtime_mode(declarations) == .Val(mode) {
-        if {
-            outer_runtime == .Val(outer_mode) && policy_widens(PolicyKey.Runtime, outer_mode, mode) -> {
-                ^runtime_span: span
-                loop declaration in declarations {
-                    if declaration.key == PolicyKey.Runtime {
-                        runtime_span = declaration.span
-                        break
-                    }
-                }
-                check.diagnostics.push(sema_error("E0355", runtime_span, "invalid effective `runtime` policy", "package, module, function, and block declarations share one ladder; inner declarations may not conflict with or widen an outer safety constraint", "remove the conflict or tighten the inner declaration"))
-            }
-            !sema_runtime_policy_only(outer_runtime) -> {
-                check.context.runtime_policy = Val(mode)
-            }
-            else -> {}
-        }
-    }
-    if check.scopes.comptime_execution_depth > 0 && sema_runtime_policy_only(sema_policy_runtime_mode(declarations)) {
-        check.diagnostics.push(sema_runtime_only_build_time_diagnostic("Compile-time code runs this block", span))
-        complete = false
-    }
-    check.context.failure_carrier_root = carrier_root
-    result: sema_check_expression(^type_delta, tables, value, expected, program, environment, ^check)
-    check.context.runtime_policy = outer_runtime.copy()
-    sema_scope_pop_unit_policy(^check.scopes, previous_unit_policy)
-    if !complete { return None }
-    checked: result ?? return None
-    Val(TExpr{ty: checked.ty.copy(), kind: checked.kind.copy(), span: span})
 }
 
 sema_expr_check_paren: fn(type_delta: ^[InternerDelta], tables: ASTTables, value: ExprNode, span: Span, expected: TypeID, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> TExpr? {
-    if ast_over_expr_kind(tables, check.tables_own, value) == .CallValue {
-        call_val: ast_over_expr_call_value(tables, check.tables_own, value)
-        if call_val.args.len() == 0 && ast_over_expr_kind(tables, check.tables_own, call_val.callee) == .Lambda {
-            lambda: ast_over_expr_lambda(tables, check.tables_own, call_val.callee).lambda
-            if lambda.meta.value_block == .Val(marker_name) && lambda.params.len() == 0 {
-                if marker_name == MARKER_DEADLINE {
-                    return sema_expr_check_deadline_value_block(^type_delta, tables, lambda, span, expected, program, environment, ^check)
-                }
-                if marker_name == MARKER_POLICY || marker_name == MARKER_RUNTIME {
-                    return sema_expr_check_policy_value_block(^type_delta, tables, lambda, span, expected, program, environment, ^check)
-                }
-            }
-        }
-    }
-    if sema_expr_has_deadline_fact(span, program, environment) {
-        return sema_expr_check_deadline_expr(^type_delta, tables, value, span, expected, program, environment, ^check)
-    }
-    policy_declarations: sema_expr_block_policy_declarations(span, program, environment)
-    if policy_declarations.len() > 0 {
-        return sema_expr_check_policy_expr(^type_delta, tables, value, policy_declarations, span, expected, program, environment, ^check)
-    }
+    marked: sema_expr_check_marked_paren(^type_delta, tables, value, span, expected, program, environment, ^check)
+    if marked.handled { return marked.value.move() }
     // The parser gives each arm of a hole table its header twice wrapped in
     // parentheses that span the written header; a call written there runs
     // once per arm (E0442).

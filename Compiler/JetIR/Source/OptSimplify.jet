@@ -948,8 +948,8 @@ ir_opt_short_blocks: fn(rows: ^OptRows, count: Int, c1: Int, line: Int) {
 
 ir_opt_propagate: fn(m: IRModule, f: ^IRFunction, facts: OptFacts, report: ^IROptReport) -> Int {
     count: f.slot_type.len()
-    ^replace: [Int]{}
-    loop _ in 0..<count { replace.push(-1) }
+    ^slot_map: [Int]{}
+    loop _ in 0..<count { slot_map.push(-1) }
     ^killed: [Bool]{}
     loop _ in 0..<f.op.len() { killed.push(false) }
     ^any: false
@@ -966,7 +966,7 @@ ir_opt_propagate: fn(m: IRModule, f: ^IRFunction, facts: OptFacts, report: ^IROp
             if y >= f.param_count && ir_opt_reaching_def(f, facts, y, at) < 0 { skip }
             if y < f.param_count && facts.defs[y] != 1 { skip }
         }
-        replace[x] = y
+        slot_map[x] = y
         killed[at] = true
         any = true
     }
@@ -976,24 +976,24 @@ ir_opt_propagate: fn(m: IRModule, f: ^IRFunction, facts: OptFacts, report: ^IROp
     loop at in 0..<f.op.len() {
         ir_x64_reads_into(f, at, ^reads)
         loop slot in reads {
-            if slot < 0 || replace[slot] < 0 { skip }
+            if slot < 0 || slot_map[slot] < 0 { skip }
             if ir_opt_reaching_def(f, facts, slot, at) < 0 {
                 killed[facts.def_at[slot]] = false
-                replace[slot] = -1
+                slot_map[slot] = -1
             }
         }
     }
     // A source that is itself replaced resolves to its own source (chains).
     loop slot in 0..<count {
-        ^target: replace[slot]
+        ^target: slot_map[slot]
         ^steps: 0
-        loop target >= 0 && replace[target] >= 0 && steps < count {
-            target = replace[target]
+        loop target >= 0 && slot_map[target] >= 0 && steps < count {
+            target = slot_map[target]
             steps += 1
         }
-        if target >= 0 { replace[slot] = target }
+        if target >= 0 { slot_map[slot] = target }
     }
-    ir_opt_propagate_binds(^f, facts, replace)
+    ir_opt_propagate_binds(^f, facts, slot_map)
     ^changed: 0
     loop at in 0..<f.op.len() {
         if killed[at] {
@@ -1001,7 +1001,7 @@ ir_opt_propagate: fn(m: IRModule, f: ^IRFunction, facts: OptFacts, report: ^IROp
             changed += 1
             skip
         }
-        ir_opt_rename_reads(^f, at, replace)
+        ir_opt_rename_reads(^f, at, slot_map)
     }
     report.copies_coalesced += changed
     changed
@@ -1022,26 +1022,26 @@ ir_opt_propagate_adjacent: fn(m: IRModule, f: IRFunction, facts: OptFacts, at: I
 // (IRFunction.binds), and a bind into a replaced slot follows it, when that
 // source is written once (a parameter: never), so it holds the value
 // wherever the debugger reads it; otherwise the bind goes.
-ir_opt_propagate_binds: fn(f: ^IRFunction, facts: OptFacts, replace: [Int]) {
+ir_opt_propagate_binds: fn(f: ^IRFunction, facts: OptFacts, slot_map: [Int]) {
     ^kept: [Int]{}
     ^pair: 0
     loop pair + 1 < f.binds.len() {
         named: f.binds[pair]
         held: f.binds[pair + 1]
         pair += 2
-        moved: ir_opt_renamed(replace, held)
+        moved: ir_opt_renamed(slot_map, held)
         if moved != held && facts.defs[moved] != 1 { skip }
         kept.push(named)
         kept.push(moved)
     }
-    loop (slot, source) in replace {
+    loop (slot, source) in slot_map {
         if source < 0 || f.slot_name[slot] < 0 || facts.defs[source] != 1 { skip }
         kept.push(slot)
         kept.push(source)
     }
     f.binds = kept
     // A scattered address a replaced slot held is its source's now.
-    loop k in 0..<f.scattered.len() { f.scattered[k] = ir_opt_renamed(replace, f.scattered[k]) }
+    loop k in 0..<f.scattered.len() { f.scattered[k] = ir_opt_renamed(slot_map, f.scattered[k]) }
 }
 
 // Renames `from` to `to` among the slots IRFunction.binds locates named
@@ -1055,35 +1055,35 @@ ir_opt_rebind: fn(f: ^IRFunction, from: Int, to: Int) {
     }
 }
 
-// Rewrites the slots instruction `at` reads through `replace` (-1: kept).
-ir_opt_rename_reads: fn(f: ^IRFunction, at: Int, replace: [Int]) {
+// Rewrites the slots instruction `at` reads through `slot_map` (-1: kept).
+ir_opt_rename_reads: fn(f: ^IRFunction, at: Int, slot_map: [Int]) {
     op: f.op[at]
     if op == {
         .Copy | .Move | .Drop | .Close | .Neg | .Not | .Sqrt | .IntBig | .Convert | .Load | .Offset | .If | .BrIf -> {
-            f.a[at] = ir_opt_renamed(replace, f.a[at])
+            f.a[at] = ir_opt_renamed(slot_map, f.a[at])
         }
         .Add | .Sub | .Mul | .Div | .Rem | .FloorDiv | .Mod | .BitAnd | .BitOr | .BitXor | .Shl | .Shr | .Eq | .Ne | .Lt | .Le | .Gt | .Ge | .CopyBytes -> {
-            f.a[at] = ir_opt_renamed(replace, f.a[at])
-            f.b[at] = ir_opt_renamed(replace, f.b[at])
+            f.a[at] = ir_opt_renamed(slot_map, f.a[at])
+            f.b[at] = ir_opt_renamed(slot_map, f.b[at])
         }
         .Store | .StreamStore -> {
-            f.a[at] = ir_opt_renamed(replace, f.a[at])
-            f.c[at] = ir_opt_renamed(replace, f.c[at])
+            f.a[at] = ir_opt_renamed(slot_map, f.a[at])
+            f.c[at] = ir_opt_renamed(slot_map, f.c[at])
         }
-        .Return -> f.a[at] = ir_opt_renamed(replace, f.a[at])
+        .Return -> f.a[at] = ir_opt_renamed(slot_map, f.a[at])
         .Call | .CallRuntime | .CallIndirect -> {
-            if op == .CallIndirect { f.a[at] = ir_opt_renamed(replace, f.a[at]) }
+            if op == .CallIndirect { f.a[at] = ir_opt_renamed(slot_map, f.a[at]) }
             loop index in f.b[at]..<(f.b[at] + f.c[at]) {
-                f.args[index] = ir_opt_renamed(replace, f.args[index])
+                f.args[index] = ir_opt_renamed(slot_map, f.args[index])
             }
         }
         .Nop | .Const | .ConstText | .ConstBigInt | .FunctionAddress | .DataAddress | .StackAddress | .Block | .Loop | .Else | .End | .Br | .Unreachable -> {}
     }
 }
 
-ir_opt_renamed: fn(replace: [Int], slot: Int) -> Int {
-    if slot < 0 || slot >= replace.len() || replace[slot] < 0 { return slot }
-    replace[slot]
+ir_opt_renamed: fn(slot_map: [Int], slot: Int) -> Int {
+    if slot < 0 || slot >= slot_map.len() || slot_map[slot] < 0 { return slot }
+    slot_map[slot]
 }
 
 // ---------------------------------------------------------------------------

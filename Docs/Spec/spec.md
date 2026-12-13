@@ -1638,7 +1638,7 @@ nonexistent, deleted, computed, nested, non-selector, or duplicate entry in
 [`EveryField.jet`](../../Examples/Types/EveryField.jet).
 
 A value tag is a field-less struct whose `impl Marker` block names
-`sites: [.TypeUse]`; it declares an erased dataflow fact and its policy. Its
+`sites: [.TypeUse, .Expression]`; it declares an erased dataflow fact and its policy. Its
 denials are its own `#FX(!…)` row, which is required, names at least one
 destination and holds no ceiling entry (E0734):
 
@@ -1646,7 +1646,7 @@ destination and holds no ceiling entry (E0734):
 #FX(!Net)
 Audited: struct {
     impl Marker {
-        sites: [.TypeUse],
+        sites: [.TypeUse, .Expression],
         from: [Net]
     }
 }

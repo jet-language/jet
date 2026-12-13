@@ -17,6 +17,7 @@ use jet_foundation.[
     InternerDelta,
     NameTable,
     NodeKind,
+    RUNTIME_GAME_HANDLE_CTORS,
     Span,
     SymbolKind,
     TYPE_ID_BOOL,
@@ -35,6 +36,7 @@ use jet_foundation.[
     ast_over_name_text,
     derivation_record_reference,
     interner,
+    runtime_game_handle_ctor_index,
     type_name,
     type_none,
     type_syntax,
@@ -118,18 +120,14 @@ sema_game_replay_path_problem: fn(path: String) -> String? {
 }
 
 // Whether `method` is the constructor of the compiler-owned `core.game.Scene`
-// handle, shared with BudgetSpecs so scene constructor checks have one owner.
+// handle, shared with BudgetSpecs through Foundation's handle registry.
 sema_game_is_scene_constructor: fn(method: String) -> Bool {
-    method == "new"
+    runtime_game_handle_ctor_index("Scene", method) != None
 }
 
 sema_game_static_call: fn(type_delta: ^[InternerDelta], tables: ASTTables, target: SemaGameCoreStaticTarget, method: String, args: [CallArg], span: Span, expected: TypeID, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> SemaMethodSpecialCheck {
-    if target.type_name != "Scene" && target.type_name != "Replay" && target.type_name != "Backend" {
-        return SemaMethodSpecialCheck{handled: false, value: None}
-    }
-    valid_method: (target.type_name == "Scene" && sema_game_is_scene_constructor(method)) || (target.type_name == "Replay" && method == "record") || (target.type_name == "Backend" && method == "headless")
-    if !valid_method { return SemaMethodSpecialCheck{handled: false, value: None} }
-    expected_arity: if target.type_name == "Backend" { 0 } else { 1 }
+    ctor_index: runtime_game_handle_ctor_index(target.type_name, method) ?? return SemaMethodSpecialCheck{handled: false, value: None}
+    expected_arity: RUNTIME_GAME_HANDLE_CTORS[ctor_index].arity
     if args.len() != expected_arity {
         check.diagnostics.push(sema_call_arity_diagnostic("core.game.{target.type_name}.{method}", expected_arity, args.len(), false, span))
         if expected_arity == 1 { sema_game_check_first_string_discard_rest(^type_delta, tables, args, program, environment, ^check) } else {

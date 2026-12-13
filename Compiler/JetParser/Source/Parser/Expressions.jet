@@ -49,6 +49,7 @@ use {
         foundation_byte_text,
         MARKER_POLICY,
         MARKER_RUNTIME,
+        MARKER_UNSAFE,
         PolicyDeclaration,
         PolicyKey,
         PolicyScope,
@@ -1317,24 +1318,6 @@ parser_parse_prefix: fn(state: ^JetParserState, depth: Int, allow_struct_lit: Bo
     if kind == TOKEN_KW_IF || kind == TOKEN_KW_LOOP {
         return parser_parse_expression_form(^state, depth + 1)
     }
-    // This rule a=A: `.new(...)` leaves only the static receiver implicit; sema
-    // fills the empty receiver name from the expected type.
-    if kind == TOKEN_DOT && parser_kind_at(^state, 1) == TOKEN_IDENT && parser_token_decoded_is_id(parser_lookahead(^state, 1), state.words.id_new) {
-        parser_bump(^state)
-        method: parser_bump(^state)
-        if parser_current_kind(^state) != TOKEN_LPAREN {
-            parser_expect(^state, TOKEN_LPAREN, "`(` after `.new`")
-        }
-        args: if parser_current_kind(^state) == TOKEN_LPAREN { parser_parse_call_args(^state, depth + 1, false) } else { [CallArg]{} }
-        span: parser_cover(token.span, parser_lookahead(^state, -1).span)
-        ident_id: parser_node_id(^state)
-        ident_node: ast_add_expr_ident(^state.ast[0], name_empty(), token.span, ident_id)
-        method_call_id: parser_node_id(^state)
-        return ParsedExpr{
-            expr: ast_add_expr_method_call(^state.ast[0], ident_node, NAME_NEW, method.span, [Type]{}, [Type]{}, args, method_call_id),
-            span: span,
-        }
-    }
     // A lower-case `.member` is the implicit-receiver
     // member shorthand; the postfix loop reads the rest of `.member.m(x)`.
     if kind == TOKEN_DOT && parser_kind_at(^state, 1) == TOKEN_IDENT {
@@ -1599,8 +1582,13 @@ parser_parse_marker_value: fn(state: ^JetParserState, depth: Int, allow_struct_l
     // application's target, so sema finds exactly the value a wrap marker
     // wraps, and the formatter prints the marker before it.
     marked_block: block || parser_marked_block_at(state, inner.span)
-    if applied || marked_block {
+    if applied || marked_block || name == MARKER_UNSAFE {
         site: if marked_block { RuleSite.Block } else { RuleSite.Expression }
+        if name == MARKER_UNSAFE {
+            if parser_unsafe_obligation_policy(^state, marker, PolicyScope.Block, span) == .Val(declaration) {
+                state.block_policy_declarations.push(declaration)
+            }
+        }
         if marked_block {
             if name == {
                 MARKER_POLICY -> {

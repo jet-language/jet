@@ -60,7 +60,7 @@ const PREC = {
 
 // Anonymous lowercase keywords that may still name a member after `.`.
 const MEMBER_KEYWORDS = [
-  "break", "else", "if", "in", "loop", "return", "enum", "extern",
+  "break", "else", "if", "in", "loop", "return", "enum",
   "fn", "impl", "module", "struct", "trait", "use", "self",
 ];
 
@@ -423,7 +423,7 @@ module.exports = grammar({
     _keyword_word: ($) =>
       choice(
         "if", "else", "in", "loop", "break", "return",
-        "extern", "use",
+        "use",
         // `module.id`: a declaration word used as a value.
         prec(-1, alias("module", $.identifier)),
       ),

@@ -860,30 +860,48 @@ sema_stmt_rows_touch_shared: fn(type_delta: [InternerDelta], program: SemaProgra
     false
 }
 
+SemaTransactionBlockResult: struct {
+    snapshots: [TTransactionSnapshot],
+    stm: TLocal?,
+    inside_transaction: Bool,
+    stmts: [TStmt],
+    tail: TExpr?,
+    complete: Bool,
+}
+
 sema_stmt_check_transaction: fn(type_delta: ^[InternerDelta], tables: ASTTables, body: [StmtNode], implicit: Bool, span: Span, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> TStmt? {
+    checked: sema_stmt_check_transaction_core(^type_delta, tables, body, None, true, type_none(), implicit, span, program, environment, ^check, false)
+    if !checked.complete { return None }
+    if checked.inside_transaction { return Val(TStmt.Region{body: checked.stmts.move(), span: span}) }
+    Val(TStmt.Transact{snapshots: checked.snapshots.move(), stm: checked.stm.move(), body: checked.stmts.move(), span: span})
+}
+
+sema_stmt_check_transaction_core: fn(type_delta: ^[InternerDelta], tables: ASTTables, body: [StmtNode], tail: ExprNode?, is_value_block: Bool, expected: TypeID, implicit: Bool, span: Span, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck, carrier_root: Bool) -> SemaTransactionBlockResult {
+    failed_result: SemaTransactionBlockResult{snapshots: [TTransactionSnapshot]{}, stm: None, inside_transaction: false, stmts: [TStmt]{}, tail: None, complete: false}
     ast_names: program.registration_graph.interner.names
+    ^all_stmts: body.copy()
+    if tail == .Val(tail_node) { all_stmts.push(ast_add_stmt_expr(^check.tables_own, tail_node)) }
     ^roots: [SemaTransactionRoot]{}
-    sema_stmt_transaction_collect_roots(ast_names, tables, check.tables_own, body, ^roots)
+    sema_stmt_transaction_collect_roots(ast_names, tables, check.tables_own, all_stmts, ^roots)
     ^snapshots: [TTransactionSnapshot]{}
     sema_stmt_transaction_snapshots(^type_delta, roots, 0, program, environment, ^check, ^snapshots)
     assigned: roots.len()
     return_type: check.scopes.return_type
     loop_depth: check.scopes.loop_depth
     inside_transaction: implicit && check.scopes.transaction_depth > 0
-    sema_scope_enter(^check.scopes, ^check.state, "transact@{span.start}")
     previous_transaction_depth: check.scopes.transaction_depth
     previous_transaction_wall_depth: check.scopes.transaction_wall_depth
     tx_entry_pushed: !inside_transaction
     check.scopes.transaction_depth += 1
     if !implicit { check.scopes.transaction_wall_depth += 1 }
     if tx_entry_pushed {
-        check.context.defers.transacts.push(check.state.scope_depth)
+        check.context.defers.transacts.push(check.state.scope_depth + (if is_value_block { 1 } else { 0 }))
     }
     // The block's own write marks, kept apart from the body's (the function
     // still sees them all for E0514/E0518).
     ^written: [Int:Bool]{}
     sema_stmt_transaction_swap_written(^check.state, ^written)
-    nested: sema_check_statements(^type_delta, tables, body, return_type, program, environment, ^check, loop_depth)
+    nested: sema_marked_check_body_or_value(^type_delta, tables, body, tail, is_value_block, expected, "transact@{span.start}", return_type, program, environment, ^check, loop_depth, carrier_root)
     sema_stmt_transaction_swap_written(^check.state, ^written)
     loop (start, _) in written { check.state.mutated_starts[start] = true }
     if tx_entry_pushed && check.context.defers.transacts.len() > 0 {
@@ -891,16 +909,18 @@ sema_stmt_check_transaction: fn(type_delta: ^[InternerDelta], tables: ASTTables,
     }
     check.scopes.transaction_depth = previous_transaction_depth
     check.scopes.transaction_wall_depth = previous_transaction_wall_depth
-    sema_linear_leave_scope(^check)
-    if !nested.complete { return None }
-    if inside_transaction { return Val(TStmt.Region{body: nested.value.copy(), span: span}) }
-    sema_stmt_transaction_written_roots(ast_names, tables, check.tables_own, body, written, check.scopes, ^roots)
+    if !nested.complete { return failed_result }
+    if inside_transaction {
+        return SemaTransactionBlockResult{snapshots: [TTransactionSnapshot]{}, stm: None, inside_transaction: true, stmts: nested.stmts.move(), tail: nested.tail.move(), complete: true}
+    }
+    sema_stmt_transaction_written_roots(ast_names, tables, check.tables_own, all_stmts, written, check.scopes, ^roots)
     sema_stmt_transaction_snapshots(^type_delta, roots, assigned, program, environment, ^check, ^snapshots)
     ^stm: TLocal?{None}
-    if sema_stmt_tree_statements_touch_shared(type_delta, nested.value, program, environment, check) {
+    tail_touches_shared: if nested.tail == .Val(checked_tail) { sema_stmt_tree_expr_touches_shared(type_delta, checked_tail, program, environment, check) } else { false }
+    if sema_stmt_tree_statements_touch_shared(type_delta, nested.stmts, program, environment, check) || tail_touches_shared {
         stm = Val(sema_stmt_transaction_stm_local(program.registration_graph.interner, ^type_delta, span))
     }
-    Val(TStmt.Transact{snapshots: snapshots, stm: stm, body: nested.value.copy(), span: span})
+    SemaTransactionBlockResult{snapshots: snapshots, stm: stm, inside_transaction: false, stmts: nested.stmts.move(), tail: nested.tail.move(), complete: true}
 }
 
 sema_stmt_defer_close_resource: fn(ast_names: NameTable, tables: ASTTables, own: ASTTables, close: ExprNode, scopes: SemaScopeTable) -> SymbolID? {

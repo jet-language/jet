@@ -1723,21 +1723,14 @@ ir_x64_fma: fn(e: ^IRX64Emitter, m: IRModule, f: IRFunction, al: IRX64Allocation
     true
 }
 
-// jet_rt_block_unique(block) inline (Refcount.jet): the count word 24
-// bytes before the payload is not immortal (negative) and its owner bits are
-// 1, whatever the zero-at-free mark (bit 62). The Bool is fused into a
-// following branch like a comparison's.
+// jet_rt_block_unique(block) inline (Refcount.jet): a heap block carries a
+// non-zero word 8 bytes before the payload; a read-only static box carries 0
+// there. The Bool is fused into a following branch like a comparison's.
 ir_x64_block_unique: fn(e: ^IRX64Emitter, m: IRModule, f: IRFunction, al: IRX64Allocation, at: Int, block: Int) {
     ir_x64_load(^e, m, f, al, block, X64_RAX)
-    x64_load(^e.code, X64_RCX, X64_RAX, -24)
+    x64_load(^e.code, X64_RCX, X64_RAX, -8)
     x64_test_rr(^e.code, X64_RCX, X64_RCX)
-    // A negative count leaves ZF clear: false.
-    immortal: x64_jcc_rel32(^e.code, X64Cond.S)
-    // Shifting the mark out leaves four times the owner count.
-    x64_shift_ri(^e.code, X64Shift.Shl, X64_RCX, 2)
-    x64_alu_ri(^e.code, X64Alu.Cmp, X64_RCX, 4)
-    ir_x64_land(^e, immortal)
-    ir_x64_compare_result(^e, m, f, al, at, X64Cond.E)
+    ir_x64_compare_result(^e, m, f, al, at, X64Cond.NE)
 }
 
 // A Call of a `#unique<T>` helper (BuildOwn.jet ir_unique_helper) with the
@@ -1769,20 +1762,9 @@ ir_x64_unique_call: fn(e: ^IRX64Emitter, m: IRModule, f: IRFunction, al: IRX64Al
     true
 }
 
-// jet_rt_block_retain(block) inline (Refcount.jet): one `lock inc` of the
-// count word 24 bytes before the payload (a plain inc in a single-thread
-// program, IRModule.single_thread), none for an immortal (negative) count.
-// A count that passes the largest value stops as the routine does.
-ir_x64_block_retain: fn(e: ^IRX64Emitter, m: IRModule, f: IRFunction, al: IRX64Allocation, block: Int) {
-    reg: ir_x64_use(^e, m, f, al, block, X64_RAX)
-    x64_load(^e.code, X64_RCX, reg, -24)
-    x64_test_rr(^e.code, X64_RCX, X64_RCX)
-    immortal: x64_jcc_rel32(^e.code, X64Cond.S)
-    x64_count_step(^e.code, reg, -24, true, !m.single_thread)
-    overflow: x64_jcc_rel32(^e.code, X64Cond.O)
-    ir_x64_land(^e, immortal)
-    ir_x64_overflow_trap(^e, overflow)
-}
+// jet_rt_block_retain(block) inline (Refcount.jet): ordinary heap blocks carry
+// no reference count, so retain is a no-op.
+ir_x64_block_retain: fn(_e: ^IRX64Emitter, _m: IRModule, _f: IRFunction, _al: IRX64Allocation, _block: Int) {}
 
 // A 64-bit atomic of jet_rt_atomic_i64_*, jet_rt_atomic_u64_* or a 64-bit
 // atomic word's jet_rt_atomic_word64_* (JetRuntime Atomic.jet) inline
@@ -2300,45 +2282,26 @@ ir_x64_zone_bound: fn(e: ^IRX64Emitter, m: IRModule, at: Int) -> Int {
     -1
 }
 
-// jet_rt_block_release(block) inline: true when the caller's reference was
-// the last one and the process is not ending. A count of 1 is the caller's
-// alone (no other owner can retain it meanwhile), so it is last without a
-// write; an immortal count is false; a count carrying the zero-at-free mark
-// (bit 62, Refcount.jet RC_ZERO_MARK) takes the routine in a slow path,
-// which masks the mark off and reads the flag itself; any other takes one
-// `lock dec` (a plain dec in a single-thread program), last when it reaches
-// zero. A last reference is false once the process is ending (the flag's
-// word is nonzero, as jet_rt_rc_release reads it), so no drop walk runs at
-// exit; a shared count still steps down then, but no owner frees. The Bool
-// is fused into a following branch like jet_rt_block_unique's.
+// jet_rt_block_release(block) inline (Refcount.jet): true when `block` is a
+// heap block (non-zero word 8 bytes before the payload) and the process is
+// not ending (main_process_ending == 0). Static boxes carry 0 at block - 8
+// and are never freed. The Bool is fused into a following branch like
+// jet_rt_block_unique's.
 ir_x64_block_release: fn(e: ^IRX64Emitter, m: IRModule, f: IRFunction, al: IRX64Allocation, at: Int, block: Int) {
     reg: ir_x64_use(^e, m, f, al, block, X64_RAX)
-    x64_load(^e.code, X64_RCX, reg, -24)
-    x64_alu_ri(^e.code, X64Alu.Cmp, X64_RCX, 1)
-    last: x64_jcc_rel32(^e.code, X64Cond.E)
+    x64_load(^e.code, X64_RCX, reg, -8)
     x64_test_rr(^e.code, X64_RCX, X64_RCX)
-    // A negative count leaves ZF clear: false.
-    immortal: x64_jcc_rel32(^e.code, X64Cond.S)
-    // The sign bit is clear here, so the shift leaves bit 62 alone.
-    x64_shift_ri(^e.code, X64Shift.Shr, X64_RCX, 62)
-    marked: x64_jcc_rel32(^e.code, X64Cond.NE)
-    x64_count_step(^e.code, reg, -24, false, !m.single_thread)
-    // Above zero leaves ZF clear: false.
-    shared: x64_jcc_rel32(^e.code, X64Cond.NE)
-    ir_x64_land(^e, last)
-    // ZF set (true) when the flag's word is zero.
+    static_box: x64_jcc_rel32(^e.code, X64Cond.E)
+    // Heap block: ZF set (true) when the process-ending flag word is zero.
     flag: x64_load_rip(^e.code, X64_RCX)
     e.relocs.push(x64_reloc_runtime_data(flag, IR_X64_PROCESS_ENDING_SYMBOL))
     x64_test_rr(^e.code, X64_RCX, X64_RCX)
-    ir_x64_land(^e, immortal)
-    ir_x64_land(^e, shared)
-    fused: ir_x64_fusable(e, f, al, at)
+    done: x64_jmp_rel32(^e.code)
+    ir_x64_land(^e, static_box)
+    // Static box: rcx is 0, so comparing with 1 leaves ZF clear (false).
+    x64_alu_ri(^e.code, X64Alu.Cmp, X64_RCX, 1)
+    ir_x64_land(^e, done)
     ir_x64_compare_result(^e, m, f, al, at, X64Cond.E)
-    ^slow: ir_x64_cold(IRX64ColdKind.Release, [Int]{marked})
-    slow.resume = e.code.bytes.len()
-    slow.left = block
-    slow.dst = if fused { -1 } else { f.dst[at] }
-    e.colds.push(slow)
 }
 
 // The Drop of the String value (Runtime Text.jet, layout A) whose address

@@ -2166,49 +2166,35 @@ patch_call_runtime: fn(p: ^IRPatchEmitter, fast: IRX64FastModule, m: IRModule, f
     leaf: f.c[at] == 1 && dst >= 0
     if leaf && tag == O0_RTTAG_BLOCK_UNIQUE {
         patch_load_slot(^p, 0, f.args[f.b[at]])
-        patch_ensure(^p, 28)
+        patch_ensure(^p, 16)
         p.rax_slot = -1
-        p.pos = o0_st_block_unique(^p.code, p.pos)
+        p.pos = o0_st_load_rax_rax_8(^p.code, p.pos, -8)
+        p.pos = o0_st_test_rax_rax(^p.code, p.pos)
+        p.pos = o0_st_setcc_rax(^p.code, p.pos, 5)
         patch_store_slot(^p, dst, 0)
         p.fused_slot = dst
-        p.fused_cc = 4
+        p.fused_cc = 5
         return
     }
     if f.c[at] == 1 && dst < 0 && tag == O0_RTTAG_BLOCK_RETAIN {
-        patch_load_slot(^p, 0, f.args[f.b[at]])
-        patch_ensure(^p, 24)
-        b: p.pos
-        p.pos = if m.single_thread { o0_st_block_retain_st(^p.code, b) } else { o0_st_block_retain_mt(^p.code, b) }
-        p.rax_slot = -1
-        s_start: p.cold_sites.len()
-        p.cold_sites.push(b + (if m.single_thread { 15 } else { 16 }))
-        ^ovf: patch_cold_new(IRX64ColdKind.Route, s_start, 1)
-        ovf.resume = p.pos
-        ovf.sym_id = O0_RT_PANIC_OVERFLOW
-        ovf.at = at
-        p.colds.push(ovf)
         return
     }
     if leaf && tag == O0_RTTAG_BLOCK_RELEASE {
         block: f.args[f.b[at]]
         patch_load_slot(^p, 0, block)
-        patch_ensure(^p, 64)
-        b: p.pos
+        patch_ensure(^p, 36)
         p.rax_slot = -1
-        p.pos = if m.single_thread { o0_st_block_release_st(^p.code, b) } else { o0_st_block_release_mt(^p.code, b) }
-        marked_at: b + 29
-        flag_at: b + (if m.single_thread { 46 } else { 47 })
+        p.pos = o0_st_load_rax_rax_8(^p.code, p.pos, -8)
+        p.pos = o0_st_test_rax_rax(^p.code, p.pos)
+        is_static: patch_jcc(^p, 4)
+        flag_at: p.pos + 3
+        p.pos = o0_st_load_rip_rcx(^p.code, p.pos)
         patch_reloc_rt_data_id(^p, fast, flag_at, O0_RT_PROCESS_ENDING)
+        p.pos = o0_st_test_rcx_rcx(^p.code, p.pos)
+        p.pos = o0_st_setcc_rax(^p.code, p.pos, 4)
+        patch_rel32(^p.code, is_static, p.pos)
         patch_store_slot(^p, dst, 0)
         p.rax_slot = -1
-        s_start: p.cold_sites.len()
-        p.cold_sites.push(marked_at)
-        ^cold: patch_cold_new(IRX64ColdKind.Release, s_start, 1)
-        cold.resume = p.pos
-        cold.left = block
-        cold.dst = dst
-        cold.at = at
-        p.colds.push(cold)
         return
     }
     if leaf && (tag == O0_RTTAG_INT_TO_I64 || tag == O0_RTTAG_INT_CLONE) {
@@ -2589,20 +2575,14 @@ patch_emit_op: fn(p: ^IRPatchEmitter, fast: IRX64FastModule, m: IRModule, f: IRF
                 header: f.args[f.b[at]]
                 if header >= 0 && fast.type_class[f.slot_type[header]] == O0_CLS_GENERAL {
                     patch_load_slot(^p, 0, header)
-                    patch_ensure(^p, 36)
-                    b: p.pos
-                    p.pos = o0_st_unique_body(^p.code, b)
+                    patch_ensure(^p, 20)
                     p.rax_slot = -1
-                    s1: p.cold_sites.len()
-                    p.cold_sites.push(b + 24)
-                    ^shared: patch_cold_new(IRX64ColdKind.Unique, s1, 1)
-                    shared.resume = p.pos
-                    shared.left = at
-                    shared.right = -1
-                    shared.at = at
-                    p.colds.push(shared)
+                    p.pos = o0_st_load_rax_rax_8(^p.code, p.pos, 8)
+                    p.pos = o0_st_test_rax_rax(^p.code, p.pos)
+                    unbuffered: patch_jcc(^p, 14)
+                    p.pos = o0_st_zero_rdx(^p.code, p.pos)
                     s2: p.cold_sites.len()
-                    p.cold_sites.push(b + 9)
+                    p.cold_sites.push(unbuffered)
                     ^rare: patch_cold_new(IRX64ColdKind.Unique, s2, 1)
                     rare.resume = p.pos
                     rare.left = at

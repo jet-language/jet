@@ -29,12 +29,9 @@
 // blocks is first taken. Returned blocks go on the intrusive free list.
 // A live block stores [slab][block-start] immediately before its aligned payload.
 // Large/over-aligned mappings instead store [mapping-base][mapping-length].
-// A block allocated with align >= 8 also carries one reference-count word
-// before those two (payload-24, #5041 P2), set to 1 here: every List/Map/
-// Set/Queue buffer and every Option/Result/enum box is such a block, so any
-// owner can share it (Refcount.jet jet_rt_block_retain/release/unique) no
-// matter which runtime route or lowering site allocated it. Byte buffers
-// (align < 8, text data) keep the two-word header and have no count.
+// Every ordinary block uses this two-word (16-byte) header with no reference-count
+// word: ordinary values are uniquely owned, and a non-zero word at payload - 8
+// distinguishes any allocated block from a read-only static box (zero header).
 // Only slabs with a block to give (free or still to carve) are linked. An
 // attached thread allocates and frees small blocks through its own cache
 // first (TCB @320, Thread.jet):
@@ -160,12 +157,12 @@ alloc_layout_valid: fn(size: I64, align: I64) -> Bool {
 // consumes a byte belonging to a neighboring block. The power-of-two class
 // is chosen by at most four comparisons: this runs on every allocation and
 // every free. Small blocks start 32-aligned (slab offsets are multiples of
-// the class), so an align-8 payload at block+24 needs no slack.
+// the class), so an align <= 16 payload at block+16 needs no slack.
 alloc_class: fn(size: I64, align: I64, limit: I64) -> I64 {
     effective: if (size == I64{0}) { I64{1} } else { size }
     if (effective > limit || align > I64{4096}) { return I64{0} }
-    slack: if (align == I64{8}) { I64{0} } else { wrapping(align - I64{1}) }
-    needed: wrapping(effective + alloc_header(align) + slack)
+    slack: if (align <= I64{16}) { I64{0} } else { wrapping(align - I64{1}) }
+    needed: wrapping(effective + I64{16} + slack)
     if (needed <= I64{256}) {
         if (needed <= I64{64}) { return if (needed <= I64{32}) { I64{32} } else { I64{64} } }
         return if (needed <= I64{128}) { I64{128} } else { I64{256} }
@@ -194,30 +191,8 @@ alloc_row: fn(needed: I64) -> I64 {
     high | low & wrapping(high - I64{1}) >> I64{63}
 }
 
-// Metadata bytes before a payload: [count][slab][block-start] for align >= 8,
-// [slab][block-start] below that.
-alloc_header: fn(align: I64) -> I64 { if (align >= I64{8}) { I64{24} } else { I64{16} } }
-
-// A fresh block's first owner: the count word of an align >= 8 payload.
-priv alloc_count_init: fn(pointer: I64, align: I64) {
-    if (align < I64{8} || pointer == I64{0}) {
-        return
-    }
-    #Unsafe("pointer is a fresh payload whose align >= 8 block reserved the word 24 bytes before it") {
-        os_store_i64(wrapping(pointer - I64{24}), I64{1})
-    }
-}
-
-// A block whose count word carries the zero-at-free mark (Refcount.jet
-// RC_ZERO_MARK) is wiped before the allocator may hand its bytes out again.
-alloc_zero_marked: fn(pointer: I64, size: I64) {
-    #Unsafe("pointer is an align >= 8 payload being freed with its allocated size; its block reserved the count word 24 bytes before it") {
-        if (os_load_i64(wrapping(pointer - I64{24})) & RC_ZERO_MARK == I64{0}) {
-            return
-        }
-    }
-    rt_wipe_bytes(pointer, size)
-}
+// Metadata bytes before a payload: [slab][block-start] for every alignment.
+alloc_header: fn(_align: I64) -> I64 { I64{16} }
 
 // The class's available-slab head word in an arena: classes 32..4096 are
 // words 8..64 of the arena row; their retained-empty cells follow 64 bytes on.
@@ -1856,9 +1831,7 @@ priv alloc_try_validated: fn(size: I64, align: I64) -> I64 {
         // A 0 limit is set only once a heap is installed in the code words
         // (alloc_check_start, or a debugger around an evaluation).
         if (alloc_class_limit == I64{0}) { return coll_call2(alloc_check_take_code, size, align) }
-        pointer: alloc_large(size, align)
-        alloc_count_init(pointer, align)
-        return pointer
+        return alloc_large(size, align)
     }
     row: alloc_cache_row(slot)
     ^pointer: I64{0}
@@ -1870,7 +1843,6 @@ priv alloc_try_validated: fn(size: I64, align: I64) -> I64 {
         }
         if (block != I64{0}) { pointer = alloc_cache_pop(row, block, align) }
     }
-    alloc_count_init(pointer, align)
     pointer
 }
 
@@ -2082,14 +2054,13 @@ alloc_try: fn(size: I64, align: I64) -> I64 {
 // block's. young is the block's young ranges (jet_rt_alloc_young), 0 until
 // its first.
 //
-// A served block is [count 0][0 at 8][block at 16] then the payload at
-// block + 24, as an align-8 heap block lays out its count word and
-// block-start, and lies in one registered region, whose record then names
-// the carrier; a block outside every region goes back and counts as a
-// refusal. Nothing in it tells it from a heap block: drop (jet_rt_free and
-// the entries that fall back to it) and growth (alloc_grow_try,
-// alloc_grow_large) look its address up in the page map, a miss being the
-// heap, and pushes, reads and walks do not change.
+// A served block is [0 at 0][block at 8] then the payload at block + 16, as an
+// ordinary heap block lays out its two-word header, and lies in one registered
+// region, whose record then names the carrier; a block outside every region
+// goes back and counts as a refusal. Nothing in it tells it from a heap block:
+// drop (jet_rt_free and the entries that fall back to it) and growth
+// (alloc_grow_try, alloc_grow_large) look its address up in the page map, a
+// miss being the heap, and pushes, reads and walks do not change.
 //
 // A value that leaves the block moves first: a store into older data, a
 // return or break out of the block, a send, a task hand-off, a closure's
@@ -2126,7 +2097,7 @@ ALLOC_USER_TAKE: I64{0}
 
 ALLOC_USER_GIVE: I64{1}
 
-ALLOC_USER_HEADER: I64{24}
+ALLOC_USER_HEADER: I64{16}
 
 ALLOC_USER_CARRIER_BYTES: I64{64}
 
@@ -2260,9 +2231,8 @@ alloc_arena_take: fn(carrier: I64, size: I64, align: I64) -> I64 {
         return alloc_try_reserved(size, align)
     }
     sync_store(wrapping(record + I64{24}), wrapping(cursor + bytes))
-    sync_store(cursor, I64{1})
-    sync_store(wrapping(cursor + I64{8}), I64{0})
-    sync_store(wrapping(cursor + I64{16}), cursor)
+    sync_store(cursor, I64{0})
+    sync_store(wrapping(cursor + I64{8}), cursor)
     wrapping(cursor + ALLOC_USER_HEADER)
 }
 
@@ -2511,9 +2481,8 @@ alloc_user_take: fn(carrier: I64, size: I64, align: I64) -> I64 {
         return I64{0}
     }
     alloc_user_bind(record, carrier)
-    sync_store(block, I64{1})
-    sync_store(wrapping(block + I64{8}), I64{0})
-    sync_store(wrapping(block + I64{16}), block)
+    sync_store(block, I64{0})
+    sync_store(wrapping(block + I64{8}), block)
     wrapping(block + ALLOC_USER_HEADER)
 }
 
@@ -2633,10 +2602,9 @@ alloc_grow_bytes: fn(old: I64, size: I64) -> I64 {
 // holding 64 blocks) takes the full path, unchanged.
 #Export(c) priv jet_rt_alloc: fn(size: I64, align: I64) -> I64 {
     if (size >= I64{0} && size < alloc_class_limit && align > I64{0} && align <= I64{8} && align & wrapping(align - I64{1}) == I64{0}) {
-        header: if (align == I64{8}) { I64{24} } else { I64{16} }
-        index: alloc_row(wrapping(wrapping((if (size == I64{0}) { I64{1} } else { size }) + header) + (if (align == I64{8}) { I64{0} } else { wrapping(align - I64{1}) })))
+        index: alloc_row(wrapping((if (size == I64{0}) { I64{1} } else { size }) + I64{16}))
         if (index < I64{8}) {
-            #Unsafe("GS:0 is the attached thread's TCB or, unattached, the readable zero word (thread_base); the aligned mode word is read atomically on x86, as alloc_reserve reads it; row is this thread's private cache row (TCB @320 + 16 per class, alloc_cache_row) and block its cached head, whose two cached words are read before the payload header overwrites them; an align <= 8 payload at block + header is aligned because blocks start 32-aligned") {
+            #Unsafe("GS:0 is the attached thread's TCB or, unattached, the readable zero word (thread_base); the aligned mode word is read atomically on x86, as alloc_reserve reads it; row is this thread's private cache row (TCB @320 + 16 per class, alloc_cache_row) and block its cached head, whose two cached words are read before the payload header overwrites them; an align <= 8 payload at block + 16 is aligned because blocks start 32-aligned") {
                 base: os_tls_base_i64()
                 if (base != I64{0} && os_load_i64(wrapping(alloc_root + I64{144})) == I64{0}) {
                     row: wrapping(base + wrapping(I64{320} + (index << I64{4})))
@@ -2644,14 +2612,9 @@ alloc_grow_bytes: fn(old: I64, size: I64) -> I64 {
                     if (block != I64{0}) {
                         os_store_i64(row, os_load_i64(block))
                         os_store_i64(wrapping(row + I64{8}), wrapping(os_load_i64(wrapping(row + I64{8})) - I64{1}))
-                        if (align == I64{8}) {
-                            os_store_i64(wrapping(block + I64{16}), block)
-                            os_store_i64(block, I64{1})
-                        } else {
-                            os_store_i64(block, os_load_i64(wrapping(block + I64{8})))
-                            os_store_i64(wrapping(block + I64{8}), block)
-                        }
-                        return wrapping(block + header)
+                        os_store_i64(block, os_load_i64(wrapping(block + I64{8})))
+                        os_store_i64(wrapping(block + I64{8}), block)
+                        return wrapping(block + I64{16})
                     }
                 }
             }
@@ -2708,10 +2671,9 @@ alloc_need: fn(size: I64, align: I64) -> I64 {
 // aborts.
 #Export(c) priv jet_rt_alloc_try: fn(size: I64, align: I64) -> I64 {
     if (fault_check_code == I64{0} && size >= I64{0} && size < alloc_class_limit && align > I64{0} && align <= I64{8} && align & wrapping(align - I64{1}) == I64{0}) {
-        header: if (align == I64{8}) { I64{24} } else { I64{16} }
-        index: alloc_row(wrapping(wrapping((if (size == I64{0}) { I64{1} } else { size }) + header) + (if (align == I64{8}) { I64{0} } else { wrapping(align - I64{1}) })))
+        index: alloc_row(wrapping((if (size == I64{0}) { I64{1} } else { size }) + I64{16}))
         if (index < I64{8}) {
-            #Unsafe("as in jet_rt_alloc: GS:0 is the attached thread's TCB or the readable zero word; the aligned mode word is read atomically on x86; row is this thread's private cache row and block its cached head, whose two cached words are read before the payload header overwrites them; an align <= 8 payload at block + header is aligned because blocks start 32-aligned") {
+            #Unsafe("as in jet_rt_alloc: GS:0 is the attached thread's TCB or the readable zero word; the aligned mode word is read atomically on x86; row is this thread's private cache row and block its cached head, whose two cached words are read before the payload header overwrites them; an align <= 8 payload at block + 16 is aligned because blocks start 32-aligned") {
                 base: os_tls_base_i64()
                 if (base != I64{0} && os_load_i64(wrapping(alloc_root + I64{144})) == I64{0}) {
                     row: wrapping(base + wrapping(I64{320} + (index << I64{4})))
@@ -2719,14 +2681,9 @@ alloc_need: fn(size: I64, align: I64) -> I64 {
                     if (block != I64{0}) {
                         os_store_i64(row, os_load_i64(block))
                         os_store_i64(wrapping(row + I64{8}), wrapping(os_load_i64(wrapping(row + I64{8})) - I64{1}))
-                        if (align == I64{8}) {
-                            os_store_i64(wrapping(block + I64{16}), block)
-                            os_store_i64(block, I64{1})
-                        } else {
-                            os_store_i64(block, os_load_i64(wrapping(block + I64{8})))
-                            os_store_i64(wrapping(block + I64{8}), block)
-                        }
-                        return wrapping(block + header)
+                        os_store_i64(block, os_load_i64(wrapping(block + I64{8})))
+                        os_store_i64(wrapping(block + I64{8}), block)
+                        return wrapping(block + I64{16})
                     }
                 }
             }
@@ -2740,12 +2697,12 @@ alloc_need: fn(size: I64, align: I64) -> I64 {
     if (pointer == I64{0}) {
         return
     }
-    if (size >= I64{0} && size < alloc_class_limit && align > I64{0} && align <= I64{8} && align & wrapping(align - I64{1}) == I64{0} && alloc_unmarked(pointer, align)) {
-        // An ending process leaves its heap to the kernel (#5478, Main.jet).
+    if (size >= I64{0} && size < alloc_class_limit && align > I64{0} && align <= I64{8} && align & wrapping(align - I64{1}) == I64{0}) {
+        // An ending process leaves its heap to the kernel (Main.jet).
         if (main_process_ending != I64{0}) {
             return
         }
-        index: alloc_row(wrapping((if (size == I64{0}) { I64{1} } else { size }) + (if (align == I64{8}) { I64{24} } else { wrapping(I64{15} + align) })))
+        index: alloc_row(wrapping((if (size == I64{0}) { I64{1} } else { size }) + I64{16}))
         if (index < I64{8}) {
             #Unsafe("GS:0 is the attached thread's TCB or, unattached, the readable zero word (thread_base); the tracked count and the page-map root are aligned words read atomically, as alloc_untrack and alloc_page_region read them; row is this thread's private cache row; the lowering frees exactly once with the allocation's original layout, so the payload header is read before the block's cached words overwrite it") {
                 base: os_tls_base_i64()
@@ -2768,24 +2725,14 @@ alloc_need: fn(size: I64, align: I64) -> I64 {
     alloc_give(pointer, size, align)
 }
 
-// False for an align-8 payload whose count word carries the zero-at-free
-// mark, which only alloc_give's wipe may free (alloc_zero_marked).
-priv alloc_unmarked: fn(pointer: I64, align: I64) -> Bool {
-    if (align < I64{8}) { return true }
-    #Unsafe("pointer is an align-8 payload being freed; its block reserved the count word 24 bytes before it") {
-        return os_load_i64(wrapping(pointer - I64{24})) & RC_ZERO_MARK == I64{0}
-    }
-}
-
 // jet_rt_free beyond its fast path, a call of its own so the fast path
 // stays a leaf.
 alloc_give: fn(pointer: I64, size: I64, align: I64) {
-    if (align >= I64{8}) { alloc_zero_marked(pointer, size) }
     if !alloc_layout_valid(size, align) {
         rt_trap_invalid_box_layout()
         return
     }
-    // An ending process leaves its heap to the kernel (#5478, Main.jet).
+    // An ending process leaves its heap to the kernel (Main.jet).
     if (main_process_ending != I64{0}) {
         return
     }
@@ -2798,21 +2745,20 @@ alloc_give: fn(pointer: I64, size: I64, align: I64) {
     alloc_free_validated(pointer, size, align)
 }
 
-// The align-8 entries (#5925): jet_rt_alloc_8(size) is jet_rt_alloc(size, 8)
-// and jet_rt_free_8(pointer, size) is jet_rt_free(pointer, size, 8). A code
+// The align-8 entries: jet_rt_alloc_8(size) is jet_rt_alloc(size, 8) and
+// jet_rt_free_8(pointer, size) is jet_rt_free(pointer, size, 8). A code
 // generator calls them for a constant align 8 (JetIR X64Select
 // ir_x64_alloc_entry), the align every box, record and word buffer has.
 // With the align known, the fast path needs no layout validation but the
-// size's range and no header choice, and the entry has a small frame. The
-// class row is alloc_row's for size + 24 bytes. Everything else takes the
-// general entry.
+// size's range and the class row is alloc_row's for size + 16 bytes.
+// Everything else takes the general entry.
 #Export(c) priv jet_rt_alloc_8: fn(size: I64) -> I64 {
     if (size >= I64{0}) {
         if (size < alloc_class_limit) {
-            index: alloc_row(wrapping(size + I64{24}))
+            index: alloc_row(wrapping(size + I64{16}))
             if (index < I64{8}) {
                 offset: wrapping(I64{320} + (index << I64{4}))
-                #Unsafe("GS:0 is the attached thread's TCB or, unattached, the readable zero word (thread_base); the aligned mode word is read atomically on x86, as alloc_reserve reads it; row is this thread's private cache row of the size's class and block its cached head, whose next word is read before the count overwrites it; the block's second word is its slab word, the payload header's; the payload at block + 24 is 8-aligned because blocks start 32-aligned") {
+                #Unsafe("GS:0 is the attached thread's TCB or, unattached, the readable zero word (thread_base); the aligned mode word is read atomically on x86, as alloc_reserve reads it; row is this thread's private cache row of the size's class and block its cached head, whose two cached words are read before the payload header overwrites them; the payload at block + 16 is 8-aligned because blocks start 32-aligned") {
                     base: os_tls_base_i64()
                     if (base != I64{0}) {
                         if (os_load_i64(wrapping(alloc_root + I64{144})) == I64{0}) {
@@ -2821,9 +2767,9 @@ alloc_give: fn(pointer: I64, size: I64, align: I64) {
                             if (block != I64{0}) {
                                 os_store_i64(row, os_load_i64(block))
                                 os_store_i64(wrapping(row + I64{8}), wrapping(os_load_i64(wrapping(row + I64{8})) - I64{1}))
-                                os_store_i64(wrapping(block + I64{16}), block)
-                                os_store_i64(block, I64{1})
-                                return wrapping(block + I64{24})
+                                os_store_i64(block, os_load_i64(wrapping(block + I64{8})))
+                                os_store_i64(wrapping(block + I64{8}), block)
+                                return wrapping(block + I64{16})
                             }
                         }
                     }
@@ -2838,28 +2784,23 @@ alloc_give: fn(pointer: I64, size: I64, align: I64) {
     if (pointer != I64{0}) {
         if (size >= I64{0}) {
             if (size < alloc_class_limit) {
-                // An ending process leaves unmarked heap blocks to the kernel; marked secrets still wipe via jet_rt_free.
                 if (main_process_ending != I64{0}) {
-                    #Unsafe("pointer is an active 8-byte-aligned allocation whose count word sits at pointer - 24") {
-                        if (os_load_i64(wrapping(pointer - I64{24})) & RC_ZERO_MARK == I64{0}) {
-                            return
-                        }
-                    }
-                    jet_rt_free(pointer, size, I64{8})
                     return
                 }
-                index: alloc_row(wrapping(size + I64{24}))
+                index: alloc_row(wrapping(size + I64{16}))
                 if (index < I64{8}) {
                     offset: wrapping(I64{320} + (index << I64{4}))
-                    #Unsafe("GS:0 is the attached thread's TCB or, unattached, the readable zero word (thread_base); the tracked count and the page-map root are aligned words read atomically, as alloc_untrack and alloc_page_region read them; row is this thread's private cache row of the size's class; the lowering frees exactly once with the allocation's original layout, so the payload header is read before the block's next word overwrites it; the block's second word stays its slab word; a count word with the zero-at-free mark takes the general entry, which wipes the payload") {
+                    #Unsafe("GS:0 is the attached thread's TCB or, unattached, the readable zero word (thread_base); the tracked count and the page-map root are aligned words read atomically, as alloc_untrack and alloc_page_region read them; row is this thread's private cache row of the size's class; the lowering frees exactly once with the allocation's original layout, so both payload header words are read before the block's cached words overwrite them") {
                         base: os_tls_base_i64()
-                        if (base != I64{0} && os_load_i64(wrapping(pointer - I64{24})) & RC_ZERO_MARK == I64{0}) {
+                        if (base != I64{0}) {
                             if (os_load_i64(wrapping(alloc_root + I64{200})) == I64{0} && (os_load_i64(wrapping(alloc_root + ALLOC_PAGE_MAP)) == I64{0} || alloc_page_region(pointer) == I64{0})) {
                                 row: wrapping(base + offset)
                                 count: os_load_i64(wrapping(row + I64{8}))
                                 if (count < I64{64}) {
                                     block: os_load_i64(wrapping(pointer - I64{8}))
+                                    slab: os_load_i64(wrapping(pointer - I64{16}))
                                     os_store_i64(block, os_load_i64(row))
+                                    os_store_i64(wrapping(block + I64{8}), slab)
                                     os_store_i64(row, block)
                                     os_store_i64(wrapping(row + I64{8}), wrapping(count + I64{1}))
                                     return
@@ -2884,10 +2825,9 @@ alloc_give: fn(pointer: I64, size: I64, align: I64) {
 // asks the record for it.
 #Export(c) priv jet_rt_alloc_value: fn(size: I64, align: I64) -> I64 {
     if (size >= I64{0} && size < alloc_class_limit && align > I64{0} && align <= I64{8} && align & wrapping(align - I64{1}) == I64{0}) {
-        header: if (align == I64{8}) { I64{24} } else { I64{16} }
-        index: alloc_row(wrapping(wrapping((if (size == I64{0}) { I64{1} } else { size }) + header) + (if (align == I64{8}) { I64{0} } else { wrapping(align - I64{1}) })))
+        index: alloc_row(wrapping((if (size == I64{0}) { I64{1} } else { size }) + I64{16}))
         if (index < I64{8}) {
-            #Unsafe("GS:0 is the attached thread's TCB or, unattached, the readable zero word (thread_base); the aligned mode word is read atomically on x86, as alloc_reserve reads it; row is this thread's private cache row (TCB @320 + 16 per class, alloc_cache_row) and block its cached head, whose two cached words are read before the payload header overwrites them; an align <= 8 payload at block + header is aligned because blocks start 32-aligned") {
+            #Unsafe("GS:0 is the attached thread's TCB or, unattached, the readable zero word (thread_base); the aligned mode word is read atomically on x86, as alloc_reserve reads it; row is this thread's private cache row (TCB @320 + 16 per class, alloc_cache_row) and block its cached head, whose two cached words are read before the payload header overwrites them; an align <= 8 payload at block + 16 is aligned because blocks start 32-aligned") {
                 base: os_tls_base_i64()
                 if (base != I64{0} && os_load_i64(wrapping(alloc_root + I64{144})) == I64{0}) {
                     row: wrapping(base + wrapping(I64{320} + (index << I64{4})))
@@ -2895,14 +2835,9 @@ alloc_give: fn(pointer: I64, size: I64, align: I64) {
                     if (block != I64{0}) {
                         os_store_i64(row, os_load_i64(block))
                         os_store_i64(wrapping(row + I64{8}), wrapping(os_load_i64(wrapping(row + I64{8})) - I64{1}))
-                        if (align == I64{8}) {
-                            os_store_i64(wrapping(block + I64{16}), block)
-                            os_store_i64(block, I64{1})
-                        } else {
-                            os_store_i64(block, os_load_i64(wrapping(block + I64{8})))
-                            os_store_i64(wrapping(block + I64{8}), block)
-                        }
-                        return wrapping(block + header)
+                        os_store_i64(block, os_load_i64(wrapping(block + I64{8})))
+                        os_store_i64(wrapping(block + I64{8}), block)
+                        return wrapping(block + I64{16})
                     }
                 }
             }
@@ -2929,10 +2864,10 @@ alloc_value_need: fn(size: I64, align: I64) -> I64 {
 #Export(c) priv jet_rt_alloc_value_8: fn(size: I64) -> I64 {
     if (size >= I64{0}) {
         if (size < alloc_class_limit) {
-            index: alloc_row(wrapping(size + I64{24}))
+            index: alloc_row(wrapping(size + I64{16}))
             if (index < I64{8}) {
                 offset: wrapping(I64{320} + (index << I64{4}))
-                #Unsafe("GS:0 is the attached thread's TCB or, unattached, the readable zero word (thread_base); the aligned mode word is read atomically on x86, as alloc_reserve reads it; row is this thread's private cache row of the size's class and block its cached head, whose next word is read before the count overwrites it; the block's second word is its slab word, the payload header's; the payload at block + 24 is 8-aligned because blocks start 32-aligned") {
+                #Unsafe("GS:0 is the attached thread's TCB or, unattached, the readable zero word (thread_base); the aligned mode word is read atomically on x86, as alloc_reserve reads it; row is this thread's private cache row of the size's class and block its cached head, whose two cached words are read before the payload header overwrites them; the payload at block + 16 is 8-aligned because blocks start 32-aligned") {
                     base: os_tls_base_i64()
                     if (base != I64{0}) {
                         if (os_load_i64(wrapping(alloc_root + I64{144})) == I64{0}) {
@@ -2941,9 +2876,9 @@ alloc_value_need: fn(size: I64, align: I64) -> I64 {
                             if (block != I64{0}) {
                                 os_store_i64(row, os_load_i64(block))
                                 os_store_i64(wrapping(row + I64{8}), wrapping(os_load_i64(wrapping(row + I64{8})) - I64{1}))
-                                os_store_i64(wrapping(block + I64{16}), block)
-                                os_store_i64(block, I64{1})
-                                return wrapping(block + I64{24})
+                                os_store_i64(block, os_load_i64(wrapping(block + I64{8})))
+                                os_store_i64(wrapping(block + I64{8}), block)
+                                return wrapping(block + I64{16})
                             }
                         }
                     }
@@ -3092,7 +3027,7 @@ priv alloc_arena_give: fn(pointer: I64) {
 // is 200 bytes rounded up to align:
 //   p-8     canary: ALLOC_CHECK_LIVE ^ p while live, ALLOC_CHECK_FREED ^ p freed
 //   p-16    q
-//   p-24    the reference count (Refcount.jet reads payload-24), 1 for align >= 8
+//   p-24    unused (0; ordinary heap blocks carry no reference-count word)
 //   p-32    size, p-40 align
 //   p-120.. ten return addresses of the allocating chain (ascending to p-48)
 //   p-200.. ten return addresses of the freeing chain (ascending to p-128);
@@ -3267,7 +3202,7 @@ alloc_check_notify: fn(observer: I64, pointer: I64, size: I64, align: I64) {
     #Unsafe("block is this caller's fresh heap block of prefix + size + 8 bytes; every word written lies in block .. pointer + size + 8") {
         os_store_i64(wrapping(pointer - I64{8}), pointer ~ ALLOC_CHECK_LIVE)
         os_store_i64(wrapping(pointer - I64{16}), block)
-        os_store_i64(wrapping(pointer - I64{24}), if (align >= I64{8}) { I64{1} } else { I64{0} })
+        os_store_i64(wrapping(pointer - I64{24}), I64{0})
         os_store_i64(wrapping(pointer - I64{32}), size)
         os_store_i64(wrapping(pointer - I64{40}), align)
         ^at: I64{128}

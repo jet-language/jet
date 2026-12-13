@@ -21,8 +21,11 @@ use jet_foundation.[
     EFFECT_VOCABULARY_ROWS,
     EffectAccess,
     JET_FRAME_ALLOWANCE,
+    AppliedRuleApplication,
     MARKER_MEMO,
     MARKER_REPEATABLE,
+    MARKER_TRANSACT,
+    RuleSite,
     authority_covers_any,
     authority_expert,
     authority_expert_answer,
@@ -1018,6 +1021,36 @@ sema_effect_body_facts: fn(ast_names: NameTable, tables: ASTTables, body: [StmtN
     ^facts: SemaEffectBodyFacts{fx_regions: sema_authority_fx_regions(ast_names, tables, body)}
     sema_effect_collect_statement_spans(tables, body, ^facts)
     facts
+}
+
+sema_effect_body_facts_in_program: fn(ast_names: NameTable, tables: ASTTables, body: [StmtNode], rule_facts: [AppliedRuleApplication], func_span: Span) -> SemaEffectBodyFacts {
+    ^facts: SemaEffectBodyFacts{fx_regions: sema_authority_fx_regions_in_program(ast_names, tables, body, rule_facts, func_span)}
+    sema_effect_collect_statement_spans(tables, body, ^facts)
+    sema_effect_collect_rule_spans(ast_names, rule_facts, func_span, ^facts)
+    facts
+}
+
+priv sema_effect_collect_rule_spans: fn(ast_names: NameTable, rule_facts: [AppliedRuleApplication], func_span: Span, facts: ^SemaEffectBodyFacts) {
+    loop fact in rule_facts {
+        if fact.site != (Val(RuleSite.Block)) { skip }
+        target: fact.target ?? skip
+        if target.start < func_span.start || target.end > func_span.end { skip }
+        name: ast_name_text(ast_names, fact.marker.name)
+        if name == "Nondeterministic" {
+            if !facts.assume_det_spans.contains(target) {
+                facts.assume_det_spans.push(target)
+            }
+        } else if name == MARKER_TRANSACT {
+            ^covered: false
+            loop existing in facts.transact_spans {
+                if sema_effect_span_contains(existing, target) {
+                    covered = true
+                    break
+                }
+            }
+            if !covered { facts.transact_spans.push(target) }
+        }
+    }
 }
 
 // The effect source of `func`, keyed `key`, its body facts `facts`: what its

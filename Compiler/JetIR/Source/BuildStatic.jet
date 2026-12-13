@@ -24,9 +24,10 @@ use {
     jet_sema.[sema_type_def_instance_type]
 }
 
-// Bytes before a box's payload: the allocator's block header, whose first
-// word is the count (Refcount.jet jet_rt_block_retain).
-IR_STATIC_BOX_HEADER: 24
+// Bytes before a box's payload: a 16-byte zero header matching the allocator's
+// 16-byte header width (word at payload - 8 is zero for static boxes, non-zero
+// for heap blocks).
+IR_STATIC_BOX_HEADER: 16
 
 // The count word of a static exact-Int node (ir_static_big_int): retains and
 // releases (JetRuntime Int.jet jet_rt_int_clone, jet_rt_int_drop) move it but
@@ -90,12 +91,10 @@ ir_static_new: fn(s: ^IRStaticBuild, size: Int) -> Int {
     s.bytes.len() - 1
 }
 
-// A box of `size` payload bytes (ir_box_alloc's rounding): the immortal
-// (negative) count word Refcount.jet leaves untouched, then the payload.
+// A box of `size` payload bytes (ir_box_alloc's rounding): the 16-byte zero
+// header distinguishes static boxes from heap blocks, then the payload.
 ir_static_box: fn(s: ^IRStaticBuild, size: Int) -> Int {
-    object: ir_static_new(^s, IR_STATIC_BOX_HEADER + ir_align8(size))
-    ir_static_put(^s, object, 0, IRStaticWord{word: -9223372036854775807 - 1}, 8)
-    object
+    ir_static_new(^s, IR_STATIC_BOX_HEADER + ir_align8(size))
 }
 
 ir_static_box_word: fn(object: Int) -> IRStaticWord {

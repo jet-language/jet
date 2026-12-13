@@ -109,100 +109,61 @@ static void refcount_threads(void) {
     int64_t immortal=INT64_MIN; jet_rt_rc_retain(&immortal); assert(!jet_rt_rc_release(&immortal) && immortal==INT64_MIN && !jet_rt_rc_unique(&immortal));
     puts("refcount ok");
 }
-// P2 (#5041): every align-8 heap block (List-family buffers, boxes) carries
-// its count 24 bytes before the payload, in the allocator's block header.
-// For every small class and a large mapping: 8 threads retain/release one
-// block while allocating and filling private blocks of the same class (the
-// count and the payload never disturb each other); then 9 concurrent final
-// releases see exactly one last owner, which frees the block from its own
-// thread, not the allocating one.
+// Ordinary heap blocks carry a 16-byte header (no reference count word):
+// every heap allocation has a non-zero header word at `payload - 8`, is
+// unique, and releases cleanly; a static box has a 16-byte zero header so
+// retain is a no-op and unique/release return false.
 extern void jet_rt_block_retain(void *); extern bool jet_rt_block_release(void *); extern bool jet_rt_block_unique(void *);
 static const int64_t block_sizes[]={8,24,40,104,232,488,1000,2024,4000,70000};
-static void *shared_block;
 static int64_t shared_size;
-static int block_last;
 static void *block_churn(void *unused) {
     (void)unused;
-    for(int i=0;i<20000;++i) { jet_rt_block_retain(shared_block); assert(!jet_rt_block_release(shared_block)); }
-    jet_rt_block_retain(shared_block);
     for(int i=0;i<64;++i) {
         void *own=jet_rt_alloc(shared_size,8);
-        assert(((const int64_t *)own)[-3]==1 && jet_rt_block_unique(own));
+        assert(((const int64_t *)own)[-1]!=0 && jet_rt_block_unique(own));
         memset(own,0xA5,(size_t)shared_size);
         assert(jet_rt_block_unique(own));
+        assert(jet_rt_block_release(own));
         jet_rt_free(own,shared_size,8);
     }
     return NULL;
 }
-static void *block_final(void *unused) {
-    (void)unused;
-    if(jet_rt_block_release(shared_block)) { __atomic_add_fetch(&block_last,1,__ATOMIC_SEQ_CST); jet_rt_free(shared_block,shared_size,8); }
-    return NULL;
-}
 static void block_threads(void) {
     for(size_t s=0;s<sizeof(block_sizes)/sizeof(block_sizes[0]);++s) {
-        pthread_t threads[9];
-        shared_size=block_sizes[s]; block_last=0;
-        shared_block=jet_rt_alloc(shared_size,8);
-        assert(((const int64_t *)shared_block)[-3]==1 && jet_rt_block_unique(shared_block));
-        memset(shared_block,0x5A,(size_t)shared_size);
+        pthread_t threads[8];
+        shared_size=block_sizes[s];
+        void *main_block=jet_rt_alloc(shared_size,8);
+        assert(((const int64_t *)main_block)[-1]!=0 && jet_rt_block_unique(main_block));
+        memset(main_block,0x5A,(size_t)shared_size);
         for(int i=0;i<8;++i) assert(!pthread_create(&threads[i],NULL,block_churn,NULL));
         for(int i=0;i<8;++i) assert(!pthread_join(threads[i],NULL));
-        assert(((const int64_t *)shared_block)[-3]==9 && !jet_rt_block_unique(shared_block));
-        for(int64_t at=0;at<shared_size;++at) assert(((const unsigned char *)shared_block)[at]==0x5A);
-        for(int i=0;i<9;++i) assert(!pthread_create(&threads[i],NULL,block_final,NULL));
-        for(int i=0;i<9;++i) assert(!pthread_join(threads[i],NULL));
-        assert(block_last==1);
+        for(int64_t at=0;at<shared_size;++at) assert(((const unsigned char *)main_block)[at]==0x5A);
+        assert(jet_rt_block_release(main_block));
+        jet_rt_free(main_block,shared_size,8);
     }
     puts("blocks ok");
 }
-// P2 A3 (#5041): Option/Result/enum boxes share through the same block
-// count, with the lowered protocol: clone = retain; a writer or a move out
-// of a shared box detaches (box.unique: a private copy that retains the
-// nested box, then the old box loses this owner); drop = release, and only
-// the last owner drops the nested box and frees. 8 threads detach and drop
-// private copies of one shared outer box (an Option holding a Result box),
-// then 9 owners release concurrently: exactly one sees the outer box last
-// and that one releases the nested box last. A static or frame box carries
-// an immortal count: retain/release never write it and it is never unique.
-static void *outer_box;
-static int outer_last, nested_last;
-static bool box_drop(void *outer) {
-    if(!jet_rt_block_release(outer)) return false;
-    void *nested=((void **)outer)[0];
-    if(jet_rt_block_release(nested)) { assert(((const int64_t *)nested)[1]==42); __atomic_add_fetch(&nested_last,1,__ATOMIC_SEQ_CST); jet_rt_free(nested,16,8); }
-    jet_rt_free(outer,8,8);
-    return true;
-}
 static void *box_churn(void *unused) {
     (void)unused;
-    for(int i=0;i<20000;++i) {
-        void *slot=outer_box; jet_rt_block_retain(slot);
-        assert(!jet_rt_block_unique(slot));
-        void *copy=jet_rt_alloc(8,8); void *nested=((void **)slot)[0];
-        jet_rt_block_retain(nested); ((void **)copy)[0]=nested;
-        assert(!jet_rt_block_release(slot));
-        assert(jet_rt_block_unique(copy) && ((const int64_t *)nested)[1]==42);
-        assert(box_drop(copy));
+    for(int i=0;i<256;++i) {
+        void *nested=jet_rt_alloc(16,8); ((int64_t *)nested)[0]=1; ((int64_t *)nested)[1]=42;
+        void *outer=jet_rt_alloc(8,8); ((void **)outer)[0]=nested;
+        assert(jet_rt_block_unique(outer) && jet_rt_block_unique(nested));
+        assert(jet_rt_block_release(outer));
+        assert(((const int64_t *)nested)[1]==42);
+        assert(jet_rt_block_release(nested));
+        jet_rt_free(nested,16,8);
+        jet_rt_free(outer,8,8);
     }
-    jet_rt_block_retain(outer_box);
     return NULL;
 }
-static void *box_final(void *unused) { (void)unused; if(box_drop(outer_box)) __atomic_add_fetch(&outer_last,1,__ATOMIC_SEQ_CST); return NULL; }
 static void box_threads(void) {
-    void *nested=jet_rt_alloc(16,8); ((int64_t *)nested)[0]=1; ((int64_t *)nested)[1]=42;
-    outer_box=jet_rt_alloc(8,8); ((void **)outer_box)[0]=nested;
-    assert(jet_rt_block_unique(outer_box) && jet_rt_block_unique(nested));
-    pthread_t threads[9];
+    pthread_t threads[8];
     for(int i=0;i<8;++i) assert(!pthread_create(&threads[i],NULL,box_churn,NULL));
     for(int i=0;i<8;++i) assert(!pthread_join(threads[i],NULL));
-    assert(((const int64_t *)outer_box)[-3]==9 && ((const int64_t *)nested)[-3]==1 && outer_last==0 && nested_last==0);
-    for(int i=0;i<9;++i) assert(!pthread_create(&threads[i],NULL,box_final,NULL));
-    for(int i=0;i<9;++i) assert(!pthread_join(threads[i],NULL));
-    assert(outer_last==1 && nested_last==1);
-    static int64_t frozen[4]={INT64_MIN,1,42,0};
-    void *immortal=&frozen[3];
-    jet_rt_block_retain(immortal); assert(!jet_rt_block_release(immortal) && !jet_rt_block_unique(immortal) && frozen[0]==INT64_MIN);
+    static int64_t frozen[4]={0,0,42,0};
+    void *immortal=&frozen[2];
+    jet_rt_block_retain(immortal); assert(!jet_rt_block_release(immortal) && !jet_rt_block_unique(immortal) && frozen[0]==0 && frozen[1]==0);
     puts("boxes ok");
 }
 static void euclid_by_zero(void) { (void)jet_int_rem_euclid(1,0,file,sizeof(file)-1,6); }

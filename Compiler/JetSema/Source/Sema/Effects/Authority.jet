@@ -14,6 +14,7 @@ use jet_foundation.[
     Name,
     NameTable,
     ASTTables,
+    AppliedRuleApplication,
     BodyEffectScopeRegion,
     Call,
     CallArg,
@@ -21,12 +22,28 @@ use jet_foundation.[
     ForKind,
     Func,
     Item,
+    MARKER_FX,
     MARKER_ON,
+    Marker,
     NamedSpan,
+    RuleSite,
     Span,
+    UnOp,
+    authority_expand_bundle,
+    effect_scope_argument_valid,
     effect_scope_descriptor,
+    effect_scope_name,
     ExprNode,
     StmtNode,
+    ast_over_expr_call,
+    ast_over_expr_field,
+    ast_over_expr_ident,
+    ast_over_expr_kind,
+    ast_over_expr_method_call,
+    ast_over_expr_span,
+    ast_over_expr_str,
+    ast_over_expr_unary,
+    ast_over_name_text,
     ast_expr_binary,
     ast_expr_call,
     ast_expr_call_value,
@@ -1502,6 +1519,129 @@ sema_authority_region_caps_valid: fn(ast_names: NameTable, caps: [NamedSpan]) ->
     true
 }
 
+priv sema_authority_marker_effect_path: fn(ast_names: NameTable, tables: ASTTables, own: ASTTables, expr: ExprNode) -> String? {
+    if ast_over_expr_kind(tables, own, expr) == {
+        .Ident -> Val(ast_over_name_text(ast_names, own, ast_over_expr_ident(tables, own, expr).name))
+        .Field -> {
+            field_view: ast_over_expr_field(tables, own, expr)
+            prefix: sema_authority_marker_effect_path(ast_names, tables, own, field_view.base) ?? return None
+            Val("{prefix}.{ast_over_name_text(ast_names, own, field_view.member)}")
+        }
+        .Str | .StrMatchLit | .BinMatchLit | .Int | .Float | .Bool | .Unit | .Char | .ListLit | .MemberSpread | .Spread | .MapLit | .Index | .Slice | .Range | .Call | .Unary | .Binary | .CompareChain | .UnitLit | .Deref | .RawOf | .Copy | .Place | .OptField | .MethodCall | .OptMethodCall | .StructLit | .TypedLit | .EnumLit | .Tainted | .Present | .Absent | .Todo | .NoElse | .PatternTest | .Ok | .Err | .Try | .OrFallback | .If | .TupleLit | .Lambda | .CallValue | .PtrFromAddr | .ComptimeName | .Paren | .Pipe | .TypeValue -> None
+    }
+}
+
+priv sema_authority_marker_scoped_entry: fn(ast_names: NameTable, tables: ASTTables, own: ASTTables, base: String, args: [CallArg]) -> String? {
+    if args.len() != 1 || args[0].label != None || args[0].spread { return None }
+    if ast_over_expr_kind(tables, own, args[0].expr) != .Str { return None }
+    str_view: ast_over_expr_str(tables, own, args[0].expr)
+    ^scope: ""
+    loop part in str_view.parts {
+        if part == {
+            .Lit(text) -> scope = "{scope}{ast_over_name_text(ast_names, own, text)}"
+            .Interp(_, _) | .Byte(_) -> return None
+        }
+    }
+    if !effect_scope_argument_valid(scope) { return None }
+    Val(effect_scope_name(base, scope))
+}
+
+priv sema_authority_marker_effect_entry: fn(ast_names: NameTable, tables: ASTTables, own: ASTTables, expr: ExprNode) -> String? {
+    if sema_authority_marker_effect_path(ast_names, tables, own, expr) == .Val(path) {
+        name: if path.starts_with("Effect.") { path.slice(7, path.len()) } else { path }
+        if name == "Mem.Stack" { return None }
+        return Val(name)
+    }
+    if ast_over_expr_kind(tables, own, expr) == .Call {
+        call: ast_over_expr_call(tables, own, expr).call
+        if call.type_args.len() == 0 {
+            return sema_authority_marker_scoped_entry(ast_names, tables, own, ast_over_name_text(ast_names, own, call.name), call.args)
+        }
+    }
+    if ast_over_expr_kind(tables, own, expr) == .MethodCall {
+        method_view: ast_over_expr_method_call(tables, own, expr)
+        if method_view.owner_type_args.len() == 0 && method_view.type_args.len() == 0 {
+            if sema_authority_marker_effect_path(ast_names, tables, own, method_view.receiver) == .Val(path) {
+                raw: "{path}.{ast_over_name_text(ast_names, own, method_view.method)}"
+                base: if raw.starts_with("Effect.") { raw.slice(7, raw.len()) } else { raw }
+                return sema_authority_marker_scoped_entry(ast_names, tables, own, base, ast_view_owned(method_view.args))
+            }
+        }
+    }
+    None
+}
+
+priv sema_authority_marker_cap_entries: fn(ast_names: NameTable, tables: ASTTables, own: ASTTables, marker: Marker) -> [{text: String, span: Span}]? {
+    ^out: [{text: String, span: Span}]{}
+    loop arg in marker.args {
+        if arg == .Expr(raw_expr) {
+            denied: ast_over_expr_kind(tables, own, raw_expr) == .Unary && ast_over_expr_unary(tables, own, raw_expr).op == UnOp.Not
+            prefix: if denied { "!" } else { "" }
+            entry_expr: if denied { ast_over_expr_unary(tables, own, raw_expr).operand } else { raw_expr }
+            name: sema_authority_marker_effect_entry(ast_names, tables, own, entry_expr) ?? return None
+            cap_span: ast_over_expr_span(tables, own, raw_expr)
+            loop expanded in authority_expand_bundle("{prefix}{name}") {
+                out.push({text: expanded, span: cap_span})
+            }
+        } else {
+            return None
+        }
+    }
+    Val(out)
+}
+
+sema_authority_marker_named_caps: fn(ast_names: NameTable, tables: ASTTables, own: ASTTables, context: ^SemaCheckContext, marker: Marker) -> [NamedSpan] {
+    entries: sema_authority_marker_cap_entries(ast_names, tables, own, marker) ?? return [NamedSpan]{}
+    ^caps: [NamedSpan]{}
+    loop entry in entries {
+        if entry.text.starts_with("!Mem.") { skip }
+        caps.push(NamedSpan{name: sema_check_intern_name(ast_names, ^context, entry.text), span: entry.span})
+    }
+    caps
+}
+
+priv sema_authority_region_from_marker: fn(ast_names: NameTable, tables: ASTTables, marker: Marker, target: Span) -> SemaEffectFxRegion? {
+    entries: sema_authority_marker_cap_entries(ast_names, tables, tables, marker) ?? return None
+    ^caps: [String]{}
+    ^denied: [String]{}
+    ^bounded: entries.len() == 0
+    loop entry in entries {
+        if entry.text.starts_with("!Mem.") { return None }
+        is_denied: entry.text.starts_with("!")
+        raw_name: if is_denied { entry.text.slice(1, entry.text.len()) } else { entry.text.copy() }
+        effect_name: sema_effect_parse_name(raw_name) ?? return None
+        if !is_denied && sema_effect_root(effect_name) == "Panic" { return None }
+        if is_denied {
+            ^_: sema_effect_set_add(^denied, effect_name)
+        } else {
+            bounded = true
+            ^_: sema_effect_set_add(^caps, effect_name)
+        }
+    }
+    caps_span: if marker.span.end > marker.name_span.end { Span{start: marker.name_span.end, end: marker.span.end} } else { marker.span }
+    Val(SemaEffectFxRegion{caps: caps, denied: denied, bounded: bounded, caps_span: caps_span, span: target})
+}
+
+sema_authority_collect_rule_fx_regions: fn(ast_names: NameTable, tables: ASTTables, rule_facts: [AppliedRuleApplication], func_span: Span, regions: ^[SemaEffectFxRegion]) {
+    loop fact in rule_facts {
+        if fact.site != (Val(RuleSite.Block)) { skip }
+        if ast_name_text(ast_names, fact.marker.name) != MARKER_FX { skip }
+        target: fact.target ?? skip
+        if target.start < func_span.start || target.end > func_span.end { skip }
+        ^already: false
+        loop existing in regions {
+            if existing.span.start == target.start && existing.span.end == target.end {
+                already = true
+                break
+            }
+        }
+        if already { skip }
+        if sema_authority_region_from_marker(ast_names, tables, fact.marker, target) == .Val(region) {
+            regions.push(region)
+        }
+    }
+}
+
 // Every `#FX(…)` region of one body with a valid cap list, and every
 // `#On(.Deep)` body as a `deep` region. The effect pass checks each lowered
 // region (the statement with the same span) against its caps (E0712), and a
@@ -1513,13 +1653,23 @@ sema_authority_fx_regions: fn(ast_names: NameTable, tables: ASTTables, statement
     regions
 }
 
+sema_authority_fx_regions_in_program: fn(ast_names: NameTable, tables: ASTTables, statements: [StmtNode], rule_facts: [AppliedRuleApplication], func_span: Span) -> [SemaEffectFxRegion] {
+    ^regions: sema_authority_fx_regions(ast_names, tables, statements)
+    sema_authority_collect_rule_fx_regions(ast_names, tables, rule_facts, func_span, ^regions)
+    regions
+}
+
 // The run-time frames of the `#FX(…)` regions of one body whose caps scope
 // FS or Net (FnBody.effect_scope_regions), each keyed by its region's span
 // and named after `function_name`; a region whose caps scope neither has
 // none, and its caps are checked only at compile time.
 sema_authority_scope_regions: fn(ast_names: NameTable, tables: ASTTables, statements: [StmtNode], function_name: String) -> [BodyEffectScopeRegion] {
+    sema_authority_scope_regions_in_program(ast_names, tables, statements, [AppliedRuleApplication]{}, Span{start: 0, end: 0}, function_name)
+}
+
+sema_authority_scope_regions_in_program: fn(ast_names: NameTable, tables: ASTTables, statements: [StmtNode], rule_facts: [AppliedRuleApplication], func_span: Span, function_name: String) -> [BodyEffectScopeRegion] {
     ^frames: [BodyEffectScopeRegion]{}
-    loop region in sema_authority_fx_regions(ast_names, tables, statements) {
+    loop region in sema_authority_fx_regions_in_program(ast_names, tables, statements, rule_facts, func_span) {
         if region.deep || !region.bounded { skip }
         descriptor: effect_scope_descriptor("#FX block in {function_name}", "", false, Val(region.caps))
         if descriptor != "" {

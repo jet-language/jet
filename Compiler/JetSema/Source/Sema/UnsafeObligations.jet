@@ -1,5 +1,5 @@
 // Read-only unsafe inspection over module rows.
-use jet_foundation.[ast_module_is_code, Diagnostic, MARKER_UNSAFE, Span, Call, CallArg, Field, Func, ImplDef, Item, Program, Type, GateSet, PolicyDeclaration, EffectivePolicy, PolicyKey, PolicyScope, PolicyValue, policy_resolve_with_gates, policy_default_gate_value, policy_gate_allows, policy_gate_forbidding, policy_scope_name, policy_value_display, type_nominal_heads_equal, ASTTables, ExprNode, StmtNode, ast_expr_binary, ast_expr_call, ast_expr_call_value, ast_expr_compare_chain, ast_expr_copy, ast_expr_deref, ast_expr_enum_lit, ast_expr_err, ast_expr_field, ast_expr_ident, ast_expr_if, ast_expr_index, ast_expr_int, ast_expr_kind, ast_expr_list_lit, ast_expr_map_lit, ast_expr_method_call, ast_expr_ok, ast_expr_opt_field, ast_expr_or_fallback, ast_expr_paren, ast_expr_pattern_test, ast_expr_pipe, ast_expr_place, ast_expr_present, ast_expr_ptr_from_addr, ast_expr_range, ast_expr_raw_of, ast_expr_slice, ast_expr_spread, ast_expr_str, ast_expr_struct_lit, ast_expr_tainted, ast_expr_try, ast_expr_tuple_lit, ast_expr_typed_lit, ast_expr_unary, ast_stmt_assign, ast_stmt_assume_det, ast_stmt_authority_scope, ast_stmt_comptime_block, ast_stmt_comptime_if, ast_stmt_comptime_switch, ast_stmt_context_block, ast_stmt_counted_loop, ast_stmt_defer, ast_stmt_defer_close, ast_stmt_expr, ast_stmt_for, ast_stmt_impure, ast_stmt_kind, ast_stmt_layout, ast_stmt_live, ast_stmt_loop, ast_stmt_policy, ast_stmt_reactive, ast_stmt_region, ast_stmt_return, ast_stmt_scope_member, ast_stmt_shield, ast_stmt_switch, ast_stmt_switched, ast_stmt_task_group, ast_stmt_transact, ast_stmt_unsafe, ast_stmt_val, ast_stmt_while, ast_stmt_emit, ast_over_expr_call, ast_over_expr_kind, ast_over_stmt_expr, ast_over_stmt_kind, ast_lvalue, TypeID, Interner, InternerDelta, types_intern_syntax, types_view, NAME_SELF, NAME_UNSAFE_ASSERT_CALL, NameTable, ast_name_is, ast_name_text, name_empty, ast_view_owned]
+use jet_foundation.[ast_module_is_code, Diagnostic, MARKER_UNSAFE, RuleSite, Span, Call, CallArg, Field, Func, ImplDef, Item, Program, Type, GateSet, PolicyDeclaration, EffectivePolicy, PolicyKey, PolicyScope, PolicyValue, policy_resolve_with_gates, policy_default_gate_value, policy_gate_allows, policy_gate_forbidding, policy_scope_name, policy_value_display, type_nominal_heads_equal, ASTTables, ExprNode, StmtNode, ast_expr_binary, ast_expr_call, ast_expr_call_value, ast_expr_compare_chain, ast_expr_copy, ast_expr_deref, ast_expr_enum_lit, ast_expr_err, ast_expr_field, ast_expr_ident, ast_expr_if, ast_expr_index, ast_expr_int, ast_expr_kind, ast_expr_list_lit, ast_expr_map_lit, ast_expr_method_call, ast_expr_ok, ast_expr_opt_field, ast_expr_or_fallback, ast_expr_paren, ast_expr_pattern_test, ast_expr_pipe, ast_expr_place, ast_expr_present, ast_expr_ptr_from_addr, ast_expr_range, ast_expr_raw_of, ast_expr_slice, ast_expr_spread, ast_expr_str, ast_expr_struct_lit, ast_expr_tainted, ast_expr_try, ast_expr_tuple_lit, ast_expr_typed_lit, ast_expr_unary, ast_stmt_assign, ast_stmt_assume_det, ast_stmt_authority_scope, ast_stmt_comptime_block, ast_stmt_comptime_if, ast_stmt_comptime_switch, ast_stmt_context_block, ast_stmt_counted_loop, ast_stmt_defer, ast_stmt_defer_close, ast_stmt_expr, ast_stmt_for, ast_stmt_impure, ast_stmt_kind, ast_stmt_layout, ast_stmt_live, ast_stmt_loop, ast_stmt_policy, ast_stmt_reactive, ast_stmt_region, ast_stmt_return, ast_stmt_scope_member, ast_stmt_shield, ast_stmt_switch, ast_stmt_switched, ast_stmt_task_group, ast_stmt_transact, ast_stmt_unsafe, ast_stmt_val, ast_stmt_while, ast_stmt_emit, ast_over_expr_call, ast_over_expr_kind, ast_over_stmt_expr, ast_over_stmt_kind, ast_lvalue, TypeID, Interner, InternerDelta, types_intern_syntax, types_view, NAME_SELF, NAME_UNSAFE_ASSERT_CALL, NameTable, ast_name_is, ast_name_text, name_empty, ast_view_owned]
 
 SemaGateModule: struct {
     source: String,
@@ -838,7 +838,10 @@ sema_unsafe_visit_item: fn(type_table: Interner, type_delta: ^[InternerDelta], a
                 sema_unsafe_visit_function(type_table, ^type_delta, ast_names, function, source, declarations, program, gates, ^result)
             }
         }
-        .Test(test) -> { sema_unsafe_plain_body(type_table, ^type_delta, ast_names, program.tables, test.body, source, declarations, gates, ^result) }
+        .Test(test) -> {
+            sema_unsafe_plain_body(type_table, ^type_delta, ast_names, program.tables, test.body, source, declarations, gates, ^result)
+            sema_unsafe_visit_rule_gates(type_table, ^type_delta, ast_names, program, test.span, source, declarations, gates, ^result)
+        }
         .Module(row) -> {
             if ast_module_is_code(row) && row.body == .Val(items) {
                 loop child in items {
@@ -853,6 +856,7 @@ sema_unsafe_visit_item: fn(type_table: Interner, type_delta: ^[InternerDelta], a
 sema_unsafe_visit_function: fn(type_table: Interner, type_delta: ^[InternerDelta], ast_names: NameTable, function: Func, source: String, declarations: [PolicyDeclaration], program: Program, gates: GateSet, result: ^UnsafeInspection) {
     if !function.is_unsafe {
         sema_unsafe_plain_body(type_table, ^type_delta, ast_names, program.tables, function.body, source, declarations, gates, ^result)
+        sema_unsafe_visit_rule_gates(type_table, ^type_delta, ast_names, program, function.span, source, declarations, gates, ^result)
         return
     }
     ^source_has_reason: false
@@ -862,6 +866,26 @@ sema_unsafe_visit_function: fn(type_table: Interner, type_delta: ^[InternerDelta
         }
     }
     sema_unsafe_visit_gate(type_table, ^type_delta, ast_names, program.tables, function.span, function.unsafe_span ?? function.span, true, (if function.unsafe_reason != name_empty() { Val(ast_name_text(ast_names, function.unsafe_reason)) } else { None }), source_has_reason, function.body, source, declarations, gates, ^result)
+    sema_unsafe_visit_rule_gates(type_table, ^type_delta, ast_names, program, function.span, source, declarations, gates, ^result)
+}
+
+priv sema_unsafe_visit_rule_gates: fn(type_table: Interner, type_delta: ^[InternerDelta], ast_names: NameTable, program: Program, scope_span: Span, source: String, declarations: [PolicyDeclaration], gates: GateSet, result: ^UnsafeInspection) {
+    loop application in program.rule_facts {
+        if application.site != (Val(RuleSite.Block)) && application.site != (Val(RuleSite.Expression)) { skip }
+        if ast_name_text(ast_names, application.marker.name) != MARKER_UNSAFE { skip }
+        target: application.target ?? skip
+        if target.start < scope_span.start || target.end > scope_span.end { skip }
+        ^already: false
+        loop existing in result.gates {
+            if existing.span.start == target.start && existing.span.end == target.end {
+                already = true
+                break
+            }
+        }
+        if already { skip }
+        unsafe_arg: sema_marked_unsafe_reason(ast_names, program.tables, program.tables, application.marker)
+        sema_unsafe_visit_gate(type_table, ^type_delta, ast_names, program.tables, target, target, false, unsafe_arg.reason, unsafe_arg.has_reason_expr, [StmtNode]{}, source, declarations, gates, ^result)
+    }
 }
 
 // A body outside any `#Unsafe`: its nested gates, then each obligation

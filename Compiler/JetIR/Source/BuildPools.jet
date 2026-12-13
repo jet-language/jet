@@ -943,33 +943,21 @@ ir_pool_entries: fn(m: IRModule, b: ^IRBuilder, shape: IRPoolShape, pool: Int) -
 }
 
 // The entries List of the store at `pool`, made the store's own before a
-// write. Entries another holder keeps (a counted buffer with another owner,
-// or a frozen constant's filled one) mean the store was copied: it drops its
-// lineage first, so its next add mints one no other copy carries. A store
-// with one lineage is never copied, so its entries are always its own.
+// write. A frozen constant's filled entries drop their lineage first so the
+// next add mints one no other copy carries. Heap-owned buffers are uniquely
+// owned (a copied pool already cleared its lineage on copy).
 ir_pool_own_entries: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, shape: IRPoolShape, pool: Int) -> Int {
     entries: ir_pool_entries(m, ^b, shape, pool)
     if shape.single { return entries }
-    bool_row: ir_type_row(^m, TYPE_ID_BOOL) ?? 0
-    shared: ir_temp(m, ^b, bool_row)
-    ir_emit(^b.f, IROp.Const, shared, 0, -1, -1, b.line)
     length: ir_load_word(p, ^m, ^b, entries, 0)
     capacity: ir_load_word(p, ^m, ^b, entries, 8)
     zero: ir_word_const(^m, ^b, 0)
-    counted: ir_bool_op(p, ^m, ^b, IROp.Lt, zero, capacity)
-    ir_open_if(^b.f, counted, b.line)
-    data: ir_load_word(p, ^m, ^b, entries, 16)
-    sole: ir_runtime(^m, ^b, "jet_rt_block_unique", [Int]{data}, bool_row)
-    ir_emit(^b.f, IROp.Not, shared, sole, -1, -1, b.line)
-    ir_else(^b.f, b.line)
     frozen: ir_bool_op(p, ^m, ^b, IROp.Eq, capacity, zero)
     ir_open_if(^b.f, frozen, b.line)
     filled: ir_bool_op(p, ^m, ^b, IROp.Lt, zero, length)
-    ir_emit(^b.f, IROp.Copy, shared, filled, -1, -1, b.line)
-    ir_end(^b.f, b.line)
-    ir_end(^b.f, b.line)
-    ir_open_if(^b.f, shared, b.line)
+    ir_open_if(^b.f, filled, b.line)
     ir_emit(^b.f, IROp.Store, -1, pool, shape.lineage, zero, b.line)
+    ir_end(^b.f, b.line)
     ir_end(^b.f, b.line)
     ir_make_unique(^m, p, ^b, entries)
     entries

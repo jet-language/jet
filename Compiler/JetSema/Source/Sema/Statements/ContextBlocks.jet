@@ -353,7 +353,22 @@ sema_stmt_context_dir_path: fn(type_table: Interner, type_delta: [InternerDelta]
 // (the marker binding, E0930). Then the body is an ordinary nested block.
 // Lowering installs the guards around the body (IR BuildScopes.jet
 // ir_context_block).
+SemaContextBlockResult: struct {
+    guards: [TContextGuard],
+    stmts: [TStmt],
+    tail: TExpr?,
+    complete: Bool,
+}
+
 sema_stmt_check_context_block: fn(type_delta: ^[InternerDelta], tables: ASTTables, fields: [ContextField], body: [StmtNode], span: Span, return_type: TypeID, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck, loop_depth: Int, output: ^[TStmt]) -> Bool {
+    checked: sema_stmt_check_context_block_core(^type_delta, tables, fields, body, None, true, type_none(), span, return_type, program, environment, ^check, loop_depth, false)
+    if !checked.complete { return false }
+    output.push(TStmt.ContextBlock{guards: checked.guards.move(), body: checked.stmts.move(), span: span})
+    true
+}
+
+sema_stmt_check_context_block_core: fn(type_delta: ^[InternerDelta], tables: ASTTables, fields: [ContextField], body: [StmtNode], tail: ExprNode?, is_value_block: Bool, expected: TypeID, span: Span, return_type: TypeID, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck, loop_depth: Int, carrier_root: Bool) -> SemaContextBlockResult {
+    failed_result: SemaContextBlockResult{guards: [TContextGuard]{}, stmts: [TStmt]{}, tail: None, complete: false}
     // The block's `#Context` or `#Deadline` application binds first; fields
     // that do not bind (E0930) get no E0762 of their own.
     signature_valid: sema_marker_rules_check_context_fact(^type_delta, tables, span, program, environment, ^check)
@@ -526,7 +541,7 @@ sema_stmt_check_context_block: fn(type_delta: ^[InternerDelta], tables: ASTTable
     no_alloc_block: fields.len() == 1 && (fields[0].name == NAME_DEADLINE || fields[0].name == NAME_FRAME)
     check.scopes.context_allocation = if names_allocator || previous_allocation == 2 { 2 } else if no_alloc_block { previous_allocation } else { 1 }
     if names_allocator { check.context.defers.regions.push(check.state.scope_depth + 1) }
-    nested: sema_stmt_check_block(^type_delta, tables, body, return_type, program, environment, ^check, "context@{span.start}", loop_depth)
+    nested: sema_marked_check_body_or_value(^type_delta, tables, body, tail, is_value_block, expected, "context@{span.start}", return_type, program, environment, ^check, loop_depth, carrier_root)
     if names_allocator && check.context.defers.regions.len() > 0 { ^_: check.context.defers.regions.pop() }
     loop check.state.context_borrows.len() > open_borrows {
         ^_: check.state.context_borrows.pop()
@@ -535,10 +550,8 @@ sema_stmt_check_context_block: fn(type_delta: ^[InternerDelta], tables: ASTTable
         ^_: check.state.block_allocators.pop()
     }
     check.scopes.context_allocation = previous_allocation
-    if !nested.complete { return false }
-    if !complete { return false }
-    output.push(TStmt.ContextBlock{guards: guards, body: nested.value.copy(), span: span})
-    true
+    if !nested.complete || !complete { return failed_result }
+    SemaContextBlockResult{guards: guards, stmts: nested.stmts.move(), tail: nested.tail.move(), complete: true}
 }
 
 // Whether the allocator guard `value` is `context.scratch` (any root that

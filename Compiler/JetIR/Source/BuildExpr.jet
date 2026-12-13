@@ -5172,26 +5172,19 @@ ir_clear_member: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, base: Int, member
 }
 
 // Empties the List header at `header` (element type row `element`) in place
-// of assigning it a new empty List, once its old value closed: a sole owner of
-// a counted buffer ends its elements as the List's drop would (its move-only
+// of assigning it a new empty List, once its old value closed: an owned buffer
+// (capacity > 0) ends its elements as the List's drop would (its move-only
 // handles, which the close ended, it leaves alone: ir_glue_drops) and keeps
-// the buffer, capacity and all, at length 0; any other header (a shared or
-// frozen buffer, a write window) ends as an assignment ends it and becomes
+// the buffer, capacity and all, at length 0; any other header (a frozen
+// buffer, a write window) ends as an assignment ends it and becomes
 // the empty List.
 ir_list_clear_in_place: fn(p: IRProgram, m: ^IRModule, b: ^IRBuilder, header: Int, element: Int) {
-    bool_row: ir_type_row(^m, TYPE_ID_BOOL) ?? 0
     zero: ir_word_const(^m, ^b, 0)
     capacity: ir_load_word(p, ^m, ^b, header, 8)
     counted: ir_bool_op(p, ^m, ^b, IROp.Lt, zero, capacity)
     ir_open_if(^b.f, counted, b.line)
-    data: ir_load_word(p, ^m, ^b, header, 16)
-    sole: ir_runtime(^m, ^b, "jet_rt_block_unique", [Int]{data}, bool_row)
-    ir_open_if(^b.f, sole, b.line)
     if ir_glue_drops(m, element) { ir_list_drop_items(p, ^m, ^b, header, element) }
     ir_emit(^b.f, IROp.Store, -1, header, 0, zero, b.line)
-    ir_else(^b.f, b.line)
-    ir_list_replace_empty(m, ^b, header, zero)
-    ir_end(^b.f, b.line)
     ir_else(^b.f, b.line)
     ir_list_replace_empty(m, ^b, header, zero)
     ir_end(^b.f, b.line)

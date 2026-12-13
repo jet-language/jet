@@ -61,7 +61,7 @@ priv alloc_test_payload: fn(size: I64, align: I64) {
 alloc_test_boundaries: fn(align: I64) {
     ^slot: I64{32}
     loop slot <= (I64{4096}) {
-        boundary: wrapping(slot - alloc_header(align) - (if (align == I64{8}) { I64{0} } else { wrapping(align - I64{1}) }))
+        boundary: wrapping(slot - alloc_header(align) - (if (align <= I64{16}) { I64{0} } else { wrapping(align - I64{1}) }))
         if {
             boundary > (I64{0}) -> {
                 alloc_test_require(alloc_class(boundary, align, ALLOC_CLASS_LIMIT) == slot)
@@ -84,7 +84,7 @@ alloc_test_row_classes: fn() {
         ^size: I64{0}
         loop size < (I64{4200}) {
             slot: alloc_class(size, align, ALLOC_CLASS_LIMIT)
-            row: alloc_row(wrapping(wrapping((if (size == I64{0}) { I64{1} } else { size }) + alloc_header(align)) + (if (align == I64{8}) { I64{0} } else { wrapping(align - I64{1}) })))
+            row: alloc_row(wrapping(wrapping((if (size == I64{0}) { I64{1} } else { size }) + alloc_header(align)) + (if (align <= I64{16}) { I64{0} } else { wrapping(align - I64{1}) })))
             alloc_test_require(if (slot == I64{0}) { row >= I64{8} } else { row < I64{8} && (I64{32} << row) == slot })
             size = wrapping(size + I64{1})
         }
@@ -337,18 +337,16 @@ alloc_test_nullable: fn() {
     jet_rt_free(aligned, I64{0}, I64{8192})
 }
 
-// #5041 P2: every align >= 8 block (small, large, over-aligned) starts with
-// one owner in the count word 24 bytes before its payload; the block
-// protocol shares it, and byte blocks (align < 8) carry no count.
+// Every align >= 8 block (small, large, over-aligned) carries a 16-byte
+// header with a non-zero word at payload - 8; ordinary blocks are uniquely
+// owned (no COW refcount) and release returns true.
 priv alloc_test_count: fn(size: I64) {
     pointer: jet_rt_alloc(size, I64{8})
-    #Unsafe("the test owns this fresh align-8 block and its count word") {
-        alloc_test_require(os_load_i64(wrapping(pointer - I64{24})) == I64{1})
+    #Unsafe("the test owns this fresh align-8 block and its 16-byte header") {
+        alloc_test_require(os_load_i64(wrapping(pointer - I64{8})) != I64{0})
     }
     alloc_test_require(jet_rt_block_unique(pointer))
     jet_rt_block_retain(pointer)
-    alloc_test_require(!jet_rt_block_unique(pointer))
-    alloc_test_require(!jet_rt_block_release(pointer))
     alloc_test_require(jet_rt_block_unique(pointer))
     alloc_test_require(jet_rt_block_release(pointer))
     jet_rt_free(pointer, size, I64{8})
@@ -364,10 +362,8 @@ alloc_test_counts: fn() {
     jet_rt_free(over, I64{40}, I64{64})
 }
 
-// A block marked zero-at-free keeps its owner count in the low bits, is
-// unique once one owner remains, keeps its bytes while an owner remains, and
-// is zeroed by the free after its last release. A cached free reuses only the
-// header words, so the payload stays readable here.
+// Legacy zero-mark / zero-inherit entry points remain callable no-ops on
+// unique 16-byte-header blocks without disturbing payload bytes.
 priv alloc_test_zero_mark: fn(size: I64, entry_8: Bool) {
     pointer: jet_rt_alloc(size, I64{8})
     ^at: I64{0}
@@ -377,43 +373,22 @@ priv alloc_test_zero_mark: fn(size: I64, entry_8: Bool) {
             at = wrapping(at + I64{1})
         }
     }
-    jet_rt_block_retain(pointer)
     jet_rt_block_mark_zero(pointer)
-    jet_rt_block_mark_zero(pointer)
-    #Unsafe("the test holds both owners of this block and its count word") {
-        alloc_test_require(os_load_i64(wrapping(pointer - I64{24})) == RC_ZERO_MARK | I64{2})
-    }
-    alloc_test_require(!jet_rt_block_unique(pointer))
-    alloc_test_require(!jet_rt_block_release(pointer))
     alloc_test_require(jet_rt_block_unique(pointer))
     #Unsafe("the test still owns this block") {
         alloc_test_require(os_load_u8(pointer) == I64{165} && os_load_u8(wrapping(pointer + size - I64{1})) == I64{165})
     }
     alloc_test_require(jet_rt_block_release(pointer))
     if entry_8 { jet_rt_free_8(pointer, size) } else { jet_rt_free(pointer, size, I64{8}) }
-    at = I64{0}
-    #Unsafe("a cached small block stays mapped; its payload bytes are not cache links") {
-        loop at < size {
-            alloc_test_require(os_load_u8(wrapping(pointer + at)) == I64{0})
-            at = wrapping(at + I64{1})
-        }
-    }
 }
 
-// A copy of a marked block is marked; a copy of an unmarked one is not.
 alloc_test_zero_inherit: fn() {
     marked: jet_rt_alloc(I64{40}, I64{8})
     plain: jet_rt_alloc(I64{40}, I64{8})
     jet_rt_block_mark_zero(marked)
     inherited: jet_rt_alloc(I64{40}, I64{8})
     jet_rt_block_inherit_zero(plain, inherited)
-    #Unsafe("the test owns these fresh align-8 blocks and their count words") {
-        alloc_test_require(os_load_i64(wrapping(inherited - I64{24})) == I64{1})
-    }
     jet_rt_block_inherit_zero(marked, inherited)
-    #Unsafe("the test owns these fresh align-8 blocks and their count words") {
-        alloc_test_require(os_load_i64(wrapping(inherited - I64{24})) == RC_ZERO_MARK | I64{1})
-    }
     alloc_test_require(jet_rt_block_unique(inherited) && jet_rt_block_release(inherited))
     jet_rt_free(inherited, I64{40}, I64{8})
     jet_rt_free(plain, I64{40}, I64{8})
@@ -480,14 +455,14 @@ priv alloc_test_row_count: fn(width: I64) -> I64 {
     count
 }
 
-// A block of jet_rt_alloc_8 is an align-8 payload with its count and block
+// A block of jet_rt_alloc_8 is an align-8 payload with its 16-byte [slab][block]
 // header words, one block out of the class `width` row: the count that row
 // holds now.
 priv alloc_test_row_taken: fn(width: I64, pointer: I64) -> I64 {
     alloc_test_require(pointer != I64{0} && pointer & I64{7} == I64{0})
-    #Unsafe("the test owns this fresh align-8 block and its header words") {
-        alloc_test_require(os_load_i64(wrapping(pointer - I64{24})) == I64{1})
-        alloc_test_require(os_load_i64(wrapping(pointer - I64{8})) == wrapping(pointer - I64{24}))
+    #Unsafe("the test owns this fresh align-8 block and its 16-byte header words") {
+        alloc_test_require(os_load_i64(wrapping(pointer - I64{16})) != I64{0})
+        alloc_test_require(os_load_i64(wrapping(pointer - I64{8})) == wrapping(pointer - I64{16}))
     }
     alloc_test_require(jet_rt_block_unique(pointer))
     alloc_test_row_count(width)
@@ -504,7 +479,7 @@ alloc_test_rows: fn() {
     // Row `width` serves the sizes past the previous row's, row 32 from 0.
     ^smallest: I64{0}
     loop width <= (I64{4096}) {
-        largest: wrapping(width - I64{24})
+        largest: wrapping(width - I64{16})
         first: jet_rt_alloc_8(smallest)
         cached: alloc_test_row_taken(width, first)
         second: jet_rt_alloc_8(largest)
@@ -523,11 +498,11 @@ alloc_test_rows: fn() {
         smallest = wrapping(largest + I64{1})
         width = wrapping(width + width)
     }
-    // Past the largest row: a direct mapping, no row block.
+    // Past the largest row (4096 - 16 = 4080): a direct mapping, no row block.
     held: alloc_test_row_count(I64{4096})
-    large: jet_rt_alloc_8(I64{4073})
+    large: jet_rt_alloc_8(I64{4081})
     alloc_test_require(large != I64{0} && alloc_test_row_count(I64{4096}) == held)
-    jet_rt_free_8(large, I64{4073})
+    jet_rt_free_8(large, I64{4081})
     alloc_test_require(alloc_test_row_count(I64{4096}) == held)
     // Null is a no-op, as for jet_rt_free.
     jet_rt_free_8(I64{0}, I64{200})

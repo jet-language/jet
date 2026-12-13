@@ -1793,28 +1793,11 @@ sema_stmt_check_scoped_statement: fn(type_delta: ^[InternerDelta], tables: ASTTa
             audit_expr: ast_over_stmt_unsafe(tables, check.tables_own, statement).audit_expr
             body: ast_view_owned(ast_over_stmt_unsafe(tables, check.tables_own, statement).body)
             span: ast_over_stmt_unsafe(tables, check.tables_own, statement).span
+            reason: if audit != name_empty() { Val(sema_name_text(program, check.context, audit)) } else { None }
+            checked: sema_stmt_check_unsafe_core(^type_delta, tables, reason, audit_expr != None, body, None, true, type_none(), span, return_type, program, environment, ^check, loop_depth, false)
             if {
-                !sema_effect_check_unsafe_region((if audit != name_empty() { Val(sema_name_text(program, check.context, audit)) } else { None }), audit_expr != None, span, ^check.diagnostics) -> {
-                    complete = false
-                }
-                else -> {
-                    previous_unsafe_depth: check.context.unsafe_depth
-                    check.context.unsafe_depth += 1
-                    nested: sema_stmt_check_block(^type_delta, tables, body, return_type, program, environment, ^check, "unsafe@{span.start}", loop_depth)
-                    check.context.unsafe_depth = previous_unsafe_depth
-                    source_file: sema_source_file_at(environment.source_segments, environment.source_file, environment.source_origin, span)
-                    source_line: sema_source_line_at(environment.source_segments, span)
-                    if {
-                        !nested.complete || source_file == "" || source_line == None -> {
-                            complete = false
-                        }
-                        else -> {
-                            line: source_line ?? 0
-                            gate: TUnsafeGate{file: source_file, line: line, reason: sema_name_text(program, check.context, audit), enabled: true, fenced: false}
-                            output.push(TStmt.UnsafeBlock{gate: gate, body: nested.value.copy(), span: span})
-                        }
-                    }
-                }
+                !checked.complete -> complete = false
+                else -> output.push(TStmt.UnsafeBlock{gate: checked.gate.move(), body: checked.stmts.move(), span: span})
             }
         }
         .Impure -> {
@@ -1823,13 +1806,10 @@ sema_stmt_check_scoped_statement: fn(type_delta: ^[InternerDelta], tables: ASTTa
             body: ast_view_owned(ast_over_stmt_impure(tables, check.tables_own, statement).body)
             span: ast_over_stmt_impure(tables, check.tables_own, statement).span
             // A checked String argument that is not a literal (`#Impure(reason)`) is a reason.
-            if reason == name_empty() && reason_expr == None {
-                check.diagnostics.push(sema_lint("L3102", span, "this `#Impure` block has no reason", "every comptime effect gate records why ambient I/O is needed", "add the reason: `#Impure(\"reading build config\") {{ … }}`"))
-            }
-            nested: sema_stmt_check_block(^type_delta, tables, body, return_type, program, environment, ^check, "impure@{span.start}", loop_depth)
+            checked: sema_stmt_check_impure_core(^type_delta, tables, reason != name_empty() || reason_expr != None, body, None, true, type_none(), span, return_type, program, environment, ^check, loop_depth, false)
             if {
-                !nested.complete -> { complete = false }
-                else -> { output.push(TStmt.Impure{body: nested.value.copy(), span: span}) }
+                !checked.complete -> { complete = false }
+                else -> { output.push(TStmt.Impure{body: checked.stmts.move(), span: span}) }
             }
         }
         .Reactive -> {
@@ -1845,10 +1825,10 @@ sema_stmt_check_scoped_statement: fn(type_delta: ^[InternerDelta], tables: ASTTa
         .Shield -> {
             body: ast_view_owned(ast_over_stmt_shield(tables, check.tables_own, statement).body)
             span: ast_over_stmt_shield(tables, check.tables_own, statement).span
-            nested: sema_stmt_check_block(^type_delta, tables, body, return_type, program, environment, ^check, "shield@{span.start}", loop_depth)
+            checked: sema_stmt_check_shield_core(^type_delta, tables, body, None, true, type_none(), span, return_type, program, environment, ^check, loop_depth, false)
             if {
-                !nested.complete -> { complete = false }
-                else -> { output.push(TStmt.Shield{body: nested.value.copy(), span: span}) }
+                !checked.complete -> { complete = false }
+                else -> { output.push(TStmt.Shield{body: checked.stmts.move(), span: span}) }
             }
         }
         // A deferred body runs as its block ends: an exit or a propagated
@@ -1860,21 +1840,17 @@ sema_stmt_check_scoped_statement: fn(type_delta: ^[InternerDelta], tables: ASTTa
             checked: sema_stmt_check_defer(^type_delta, tables, statement, return_type, program, environment, ^check, loop_depth)
             if checked == {
                 .Val(value) -> { output.push(value) }
-                .None -> { complete = false }
+                .None -> complete = false
             }
         }
         // A lexical block; a no-OS target has no terminal.
         .Live -> {
             body: ast_view_owned(ast_over_stmt_live(tables, check.tables_own, statement).body)
             span: ast_over_stmt_live(tables, check.tables_own, statement).span
-            if sema_scope_environment_no_os(program, environment, check) {
-                complete = false
-                check.diagnostics.push(sema_error("E3301", span, "`#Live {{ … }}` is not available on a no-OS target.", "No-OS targets have no OS; only `core`-level APIs are available.", "Terminal I/O requires an OS terminal device. Select a hosted target or declare an IO.Write provider."))
-            }
-            nested: sema_stmt_check_block(^type_delta, tables, body, return_type, program, environment, ^check, "live@{span.start}", loop_depth)
+            checked: sema_stmt_check_live_core(^type_delta, tables, body, None, true, type_none(), span, return_type, program, environment, ^check, loop_depth, false)
             if {
-                !nested.complete -> complete = false
-                else -> output.push(TStmt.Live{body: nested.value.copy(), span: span})
+                !checked.complete -> complete = false
+                else -> output.push(TStmt.Live{body: checked.stmts.move(), span: span})
             }
         }
         // The audited `#Nondeterministic("reason")` body is a lexical block
@@ -1882,21 +1858,19 @@ sema_stmt_check_scoped_statement: fn(type_delta: ^[InternerDelta], tables: ASTTa
         .AssumeDet -> {
             body: ast_view_owned(ast_over_stmt_assume_det(tables, check.tables_own, statement).body)
             span: ast_over_stmt_assume_det(tables, check.tables_own, statement).span
-            nested: sema_stmt_check_block(^type_delta, tables, body, return_type, program, environment, ^check, "nondeterministic@{span.start}", loop_depth)
+            checked: sema_stmt_check_assume_det_core(^type_delta, tables, body, None, true, type_none(), span, return_type, program, environment, ^check, loop_depth, false)
             if {
-                !nested.complete -> complete = false
-                else -> output.push(TStmt.Region{body: nested.value.copy(), span: span})
+                !checked.complete -> complete = false
+                else -> output.push(TStmt.Region{body: checked.stmts.move(), span: span})
             }
         }
         .Region -> {
             body: ast_view_owned(ast_over_stmt_region(tables, check.tables_own, statement).body)
             span: ast_over_stmt_region(tables, check.tables_own, statement).span
-            check.context.defers.regions.push(check.state.scope_depth + 1)
-            nested: sema_stmt_check_block(^type_delta, tables, body, return_type, program, environment, ^check, "region@{span.start}", loop_depth)
-            if check.context.defers.regions.len() > 0 { ^_: check.context.defers.regions.pop() }
+            checked: sema_stmt_check_region_core(^type_delta, tables, body, None, true, type_none(), span, return_type, program, environment, ^check, loop_depth, false)
             if {
-                !nested.complete -> { complete = false }
-                else -> { output.push(TStmt.Region{body: nested.value.copy(), span: span}) }
+                !checked.complete -> { complete = false }
+                else -> { output.push(TStmt.Region{body: checked.stmts.move(), span: span}) }
             }
         }
         .ScopeMember -> {
@@ -1984,29 +1958,10 @@ sema_stmt_check_scoped_statement: fn(type_delta: ^[InternerDelta], tables: ASTTa
                 // written inside `#Unsafe`, also records its span, so IR
                 // drops the block's list bounds checks on O1 and O2.
                 else -> {
-                    unchecked: sema_name_text(program, check.context, marker.name) == MARKER_UNCHECKED
-                    dropped: if unchecked { sema_switch_condition(program.registration_graph.interner.names, tables, check.tables_own, marker) } else { "" }
-                    if unchecked && check.context.unsafe_depth == 0 {
-                        check.diagnostics.push(sema_unchecked_outside_unsafe(marker.span))
-                    }
-                    // A missing argument is the marker registry's report.
-                    if unchecked && dropped != "" && dropped != "bounds" {
-                        check.diagnostics.push(sema_unchecked_unknown_check(dropped, marker.span))
-                    }
-                    sealed_mark: sema_scope_mark(^check.scopes)
-                    if registration_marker_seals(sema_name_text(program, check.context, marker.name)) {
-                        check.scopes.sealed_body = Val(SemaSealedFrame{construct: "#{sema_name_text(program, check.context, marker.name)}", loop_depth: check.scopes.loop_depth, labels: check.scopes.loop_labels.len()})
-                    }
-                    nested: sema_stmt_check_block(^type_delta, tables, body, return_type, program, environment, ^check, "switched@{span.start}", loop_depth)
-                    sema_scope_rollback(^check.scopes, sealed_mark)
+                    checked: sema_stmt_check_unchecked_core(^type_delta, tables, marker, body, None, true, type_none(), span, return_type, program, environment, ^check, loop_depth, false)
                     if {
-                        !nested.complete -> complete = false
-                        else -> {
-                            if unchecked && check.context.unsafe_depth > 0 && dropped == "bounds" {
-                                check.context.unchecked_bounds.push(span)
-                            }
-                            output.push(TStmt.Region{body: nested.value.copy(), span: span})
-                        }
+                        !checked.complete -> complete = false
+                        else -> output.push(TStmt.Region{body: checked.stmts.move(), span: span})
                     }
                 }
             }
@@ -2025,41 +1980,11 @@ sema_stmt_check_scoped_statement: fn(type_delta: ^[InternerDelta], tables: ASTTa
             declarations: ast_view_owned(ast_over_stmt_policy(tables, check.tables_own, statement).declarations)
             body: ast_view_owned(ast_over_stmt_policy(tables, check.tables_own, statement).body)
             span: ast_over_stmt_policy(tables, check.tables_own, statement).span
-            previous_unit_policy: sema_scope_push_unit_policy(^check.scopes, declarations)
-            // `#Runtime(mode) { … }` is the run-time policy over the block,
-            // read as `context.runtime_policy`. Widening an outer `.Only` with
-            // an inner `.NoEager` is refused with E0355 while keeping `.Only`
-            // active for the body.
-            outer_runtime: check.context.runtime_policy
-            if sema_policy_runtime_mode(declarations) == .Val(mode) {
-                if {
-                    outer_runtime == .Val(outer_mode) && policy_widens(PolicyKey.Runtime, outer_mode, mode) -> {
-                        ^runtime_span: span
-                        loop declaration in declarations {
-                            if declaration.key == PolicyKey.Runtime {
-                                runtime_span = declaration.span
-                                break
-                            }
-                        }
-                        check.diagnostics.push(sema_error("E0355", runtime_span, "invalid effective `runtime` policy", "package, module, function, and block declarations share one ladder; inner declarations may not conflict with or widen an outer safety constraint", "remove the conflict or tighten the inner declaration"))
-                    }
-                    !sema_runtime_policy_only(outer_runtime) -> {
-                        check.context.runtime_policy = Val(mode)
-                    }
-                    else -> {}
-                }
-            }
-            if check.scopes.comptime_execution_depth > 0 && sema_runtime_policy_only(sema_policy_runtime_mode(declarations)) {
-                check.diagnostics.push(sema_runtime_only_build_time_diagnostic("Compile-time code runs this block", span))
-                complete = false
-            }
-            nested: sema_stmt_check_block(^type_delta, tables, body, return_type, program, environment, ^check, "policy@{span.start}", loop_depth)
-            check.context.runtime_policy = outer_runtime.copy()
-            sema_scope_pop_unit_policy(^check.scopes, previous_unit_policy)
+            checked: sema_stmt_check_policy_core(^type_delta, tables, declarations, body, None, true, type_none(), span, return_type, program, environment, ^check, loop_depth, false)
             // A policy only changes how its body is checked, so the checked
             // body joins the enclosing statements.
-            if nested.complete {
-                loop checked_statement in nested.value { output.push(checked_statement) }
+            if checked.complete {
+                loop checked_statement in checked.stmts { output.push(checked_statement) }
             } else {
                 complete = false
             }
@@ -2072,50 +1997,10 @@ sema_stmt_check_scoped_statement: fn(type_delta: ^[InternerDelta], tables: ASTTa
             // The body is a lexical block; a named head binds the scoped
             // `Authority` handle. The cap subset check (E0712) runs over the
             // lowered region in the effect pass.
-            sema_scope_enter(^check.scopes, ^check.state, "fx@{span.start}")
-            ^region_body: [TStmt]{}
-            if binding == .Val(handle) {
-                owner: sema_scope_local_owner_key(check.scopes)
-                local_module: sema_scope_environment_module_text(environment, program)
-                key: symbol_key_text(SymbolKind.Local, local_module, owner, sema_name_text(program, check.context, handle.name))
-                id: sema_symbol_id_of(program, ^check.context, key)
-                symbol: Symbol{id: id, kind: SymbolKind.Local, name: sema_name_text(program, check.context, handle.name), module_identity: environment.module_identity, owner: Val(owner), span: handle.span.copy(), ty: Val(types_syntax(program.registration_graph.interner, type_delta, types_make(program.registration_graph.interner, ^type_delta, TypeView.Named{name: "Authority"}))), visibility: 0}
-                if {
-                    sema_scope_declare_local(^check.scopes, symbol, key, false, AccessConvention.Read, None, false) -> {
-                        sema_ownership_declare_binding(^check.state, symbol, false)
-                        // A scope head's handle names the scope; holding it
-                        // is its use.
-                        check.state.used_ids[id.id] = true
-                        sema_call_authority_note_scope_head(program, environment, ^check, sema_name_text(program, check.context, handle.name), caps, handle.span)
-                        // A used handle is an ordinary runtime
-                        // `Authority` built from the resolved cap list; a
-                        // `!` entry denies and grants the handle nothing.
-                        if sema_ownership_last_use_statements(program.registration_graph.interner, ^type_delta, program.registration_graph.interner.names, tables, check.tables_own, body, sema_name_text(program, check.context, handle.name)) {
-                            rights: ([loop cap in caps if !sema_name_text(program, check.context, cap.name).starts_with("!") { TComptimeValue.String{value: sema_name_text(program, check.context, cap.name)} }])
-                            rights_value: sema_tree_node(program.registration_graph.interner, type_delta, types_make(program.registration_graph.interner, ^type_delta, TypeView.List{element: TYPE_ID_STRING}), TExprKind.CtLit{value: TComptimeValue.List{values: rights}}, handle.span)
-                            reference: TMethodRef{symbol: sema_symbol_id(program, ^check.context, SymbolKind.Function, "", "JetAuthority", "from_rights"), name: "from_rights", mangled: false, trait_owner: None, operator_identity: None}
-                            // Building the handle is effect-free; record the known-pure site so
-                            // the effect pass does not treat it as an unknown call.
-                            ^_: sema_effect_record_intrinsic_effects(program, environment, ^check, "Authority.from_rights", handle.span, [EffectRowEntry]{})
-                            rights_arg: TCallArg{value: rights_value, template_items: [SymbolID]{}, borrow: false, mut_borrow: false, fn_coerce: None, widen_to_vec: false, widen_to_union: type_none(), box_as_trait: type_none(), label: None, spread: false}
-                            init: sema_tree_node(program.registration_graph.interner, type_delta, types_make(program.registration_graph.interner, ^type_delta, TypeView.Named{name: "Authority"}), TExprKind.StaticCall{owner: TStaticOwner.Prelude{rooted: true, path: "JetAuthority", generics: [TPreludeArg]{}}, owner_type: type_none(), method: reference, type_args: [TypeID]{}, args: [TCallArg]{rights_arg}}, handle.span)
-                            region_body.push(TStmt.Let{local: checked_symbol_local(sema_name_text(program, check.context, handle.name), handle.span, symbol.id, types_make(program.registration_graph.interner, ^type_delta, TypeView.Named{name: "Authority"})), let_ty: TLetTy.Annotated{ty: types_make(program.registration_graph.interner, ^type_delta, TypeView.Named{name: "Authority"}), wrapper: TLetWrapper.Plain}, init: init, span: handle.span.copy()})
-                        }
-                    }
-                    else -> {
-                        check.diagnostics.push(sema_already_defined(sema_name_text(program, check.context, handle.name), handle.span))
-                        complete = false
-                    }
-                }
-            }
-            nested: sema_check_statements(^type_delta, tables, body, return_type, program, environment, ^check, loop_depth)
-            sema_linear_leave_scope(^check)
+            checked: sema_stmt_check_authority_scope_core(^type_delta, tables, caps, binding, body, None, true, type_none(), span, return_type, program, environment, ^check, loop_depth, false)
             if {
-                !nested.complete -> { complete = false }
-                else -> {
-                    loop checked_statement in nested.value { region_body.push(checked_statement) }
-                    output.push(TStmt.Region{body: region_body, span: span})
-                }
+                !checked.complete -> { complete = false }
+                else -> { output.push(TStmt.Region{body: checked.stmts.move(), span: span}) }
             }
         }
         .TaskGroup -> {
