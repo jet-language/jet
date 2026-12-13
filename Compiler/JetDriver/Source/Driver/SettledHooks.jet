@@ -23,6 +23,7 @@ use {
         ast_stmt_expr,
         ast_stmt_kind,
         compiler_take_rows,
+        module_is_core,
         stage_hook_settled,
         type_none,
         types_view,
@@ -45,7 +46,7 @@ use {
         sema_fact_declared_value,
         sema_graph_trail_undo,
     ]
-    jet_eval.[jet_eval_compiler_services_functions]
+    jet_eval.[jet_eval_compiler_services_functions, jet_eval_compiler_services_types]
 }
 
 // The local a hook's item calls the hook with: the round.
@@ -54,15 +55,25 @@ JET_DRIVER_SETTLED_ROUND_LOCAL: "__jet_settled_round"
 // The key prefix of a hook's item; its value is the hook's answer.
 JET_DRIVER_SETTLED_KEY: "settled."
 
-// The settled round's `functions`: the FunctionInfo of each function and
-// written method the checked program declares
+// The settled round's `functions`: the FunctionInfo of each function, written
+// method and `#Test` the checked program declares
 // (jet_eval_compiler_services_functions), each Type of a type
 // `registration` has no row for read as none. The round is a constant of
 // the hook's program, so each record keeps only the fields its Core record
 // rows declare (sema_fact_declared_value).
 jet_driver_settled_functions: fn(registration: SemaRegistrationGraph, graph: SemaGraphResult) -> TComptimeValue {
     ^reflected: [InternerDelta]{}
-    ^listed: TComptimeValue.List{values: jet_eval_compiler_services_functions(registration, graph, ^reflected, methods: true, root_only: true)}
+    ^listed: TComptimeValue.List{values: jet_eval_compiler_services_functions(registration, graph, ^reflected, methods: true, root_only: true, tests: true)}
+    sema_comptime_reflection_drop_types(^listed, ^reflected)
+    sema_fact_declared_value(listed)
+}
+
+// The settled round's `types`: the TypeInfo of each struct, enum and distinct
+// type the checked program declares (jet_eval_compiler_services_types), keeping
+// only the fields its Core record rows declare (sema_fact_declared_value).
+jet_driver_settled_types: fn(registration: SemaRegistrationGraph) -> TComptimeValue {
+    ^reflected: [InternerDelta]{}
+    ^listed: TComptimeValue.List{values: jet_eval_compiler_services_types(registration, ^reflected, root_only: true)}
     sema_comptime_reflection_drop_types(^listed, ^reflected)
     sema_fact_declared_value(listed)
 }
@@ -109,6 +120,34 @@ jet_driver_settled_hooks_declared: fn(registration: SemaRegistrationGraph) -> [J
     hooks
 }
 
+// Whether `hook`'s own declaring module already reported an error or failed to
+// check completely: such a hook is skipped when earlier phases reported errors
+// so broken hooks never cascade while clean library hooks still audit `round`.
+jet_driver_settled_hook_module_has_error: fn(hook: JetDriverSettledHook, checked: SemaGraphResult, diagnostics: [Diagnostic]) -> Bool {
+    loop diagnostic in diagnostics {
+        if diagnostic.severity != DIAGNOSTIC_ERROR { skip }
+        if {
+            diagnostic.source_path == .Val(path) -> {
+                if path == hook.file { return true }
+            }
+            !module_is_core(hook.module_identity) -> return true
+        }
+    }
+    loop graph_module in checked.modules {
+        if graph_module.module_identity == hook.module_identity && !graph_module.complete { return true }
+    }
+    false
+}
+
+jet_driver_settled_runnable_hooks: fn(hooks: ^^[JetDriverSettledHook], checked: SemaGraphResult, diagnostics: [Diagnostic]) -> [JetDriverSettledHook] {
+    ^runnable: [JetDriverSettledHook]{}
+    loop hook in hooks.move() {
+        if jet_driver_settled_hook_module_has_error(hook, checked, diagnostics) { skip }
+        runnable.push(hook)
+    }
+    runnable
+}
+
 // The key of `hook`'s item: JET_DRIVER_SETTLED_KEY, its file and its name.
 jet_driver_settled_key: fn(hook: JetDriverSettledHook) -> String {
     "{JET_DRIVER_SETTLED_KEY}{hook.file}.{hook.name}"
@@ -141,10 +180,12 @@ JetDriverSettledRun: struct {
 }
 
 // Runs each `#On(compiler.settled)` hook `registration` declares on the
-// settled round of `checked`, when the check left no error in
-// `diagnostics`, and adds each finding a hook answers to `diagnostics`, at
-// the part of the round its `reject` names. The run's values and functions
-// join `values` and `functions`; the hooks' own answers do not.
+// settled round of `checked` and adds each finding a hook answers to
+// `diagnostics`, at the part of the round its `reject` names. When earlier
+// phases reported errors, only hooks whose own declaring module checked
+// cleanly run, and hook-execution cascades do not mask the prior errors.
+// The run's values and functions join `values` and `functions`; the hooks'
+// own answers do not.
 jet_driver_settled_hooks: fn(
     graph: ^^SemaRegistrationGraph,
     checked: ^SemaGraphResult,
@@ -155,15 +196,19 @@ jet_driver_settled_hooks: fn(
     core_cache: ^SemaCoreBodiesCache,
 ) -> JetDriverSettledRun Err! {
     ^registration: graph.move()
-    if jet_driver_has_errors(diagnostics) { return JetDriverSettledRun{registration: registration.move(), internal_problem: None} }
-    hooks: jet_driver_settled_hooks_declared(registration)
+    if !registration.complete { return JetDriverSettledRun{registration: registration.move(), internal_problem: None} }
+    had_prior_errors: jet_driver_has_errors(diagnostics)
+    ^hooks: jet_driver_settled_hooks_declared(registration)
+    if had_prior_errors {
+        hooks = jet_driver_settled_runnable_hooks(^^hooks, checked, diagnostics)
+    }
     if hooks.len() == 0 { return JetDriverSettledRun{registration: registration.move(), internal_problem: None} }
     // One round for every hook: each hook's item takes its own copy.
     round: jet_driver_settled_round(checked, registration)
     ^sources: [SemaComptimeItemSource]{}
     loop hook in hooks {
         call: jet_driver_settled_call(^registration, hook.name) ?? {
-            return JetDriverSettledRun{registration: registration.move(), internal_problem: Val("the call of the settled hook `{hook.name}` did not parse")}
+            return JetDriverSettledRun{registration: registration.move(), internal_problem: if had_prior_errors { None } else { Val("the call of the settled hook `{hook.name}` did not parse") }}
         }
         sources.push(SemaComptimeItemSource{
             module_identity: hook.module_identity.copy(),
@@ -199,9 +244,11 @@ jet_driver_settled_hooks: fn(
         ^core_cache,
     )!
     checked.modules = run.declared.move()
-    ^framed: [Diagnostic]{}
-    loop diagnostic in run_diagnostics.move() { framed.push(jet_driver_settled_framed(diagnostic, hooks)) }
-    jet_driver_comptime_diagnostics_add(^diagnostics, framed)
+    if !had_prior_errors {
+        ^framed: [Diagnostic]{}
+        loop diagnostic in run_diagnostics.move() { framed.push(jet_driver_settled_framed(diagnostic, hooks)) }
+        jet_driver_comptime_diagnostics_add(^diagnostics, framed)
+    }
     finished_registration: run.graph.move()
     run.graph = None
     partial_registration: run.partial_graph.move()
@@ -253,6 +300,9 @@ jet_driver_settled_hooks: fn(
             }
             malformed = Val("the settled hook item `{value.key}` answered {finding:Debug}, not a CompilerRejection")
         }
+    }
+    if had_prior_errors {
+        return JetDriverSettledRun{registration: returned, internal_problem: None}
     }
     if malformed != None {
         return JetDriverSettledRun{registration: returned.move(), internal_problem: malformed.move()}

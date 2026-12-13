@@ -199,8 +199,8 @@ sema_call_rules_of_callee: fn(type_delta: ^[InternerDelta], graph: SemaRegistrat
     if row == {
         .Function(module_index, index) -> sema_call_rules(^type_delta, graph, graph.modules[module_index].functions[index].declaration.markers, graph.modules[module_index].module_identity, lowers: true)
         .Foreign(_, _) -> [SemaCallRule]{}
-        .NominalMethod(module_index, owner, index) -> sema_call_rules(^type_delta, graph, graph.modules[module_index].nominals[owner].methods[index].declaration.markers, graph.modules[module_index].module_identity)
-        .ImplMethod(module_index, owner, index) -> sema_call_rules(^type_delta, graph, graph.modules[module_index].impls[owner].methods[index].declaration.markers, graph.modules[module_index].module_identity)
+        .NominalMethod(module_index, owner, index) -> sema_call_rules(^type_delta, graph, graph.modules[module_index].nominals[owner].methods[index].declaration.markers, graph.modules[module_index].module_identity, lowers: true)
+        .ImplMethod(module_index, owner, index) -> sema_call_rules(^type_delta, graph, graph.modules[module_index].impls[owner].methods[index].declaration.markers, graph.modules[module_index].module_identity, lowers: true)
     }
 }
 
@@ -297,7 +297,7 @@ sema_call_rules_hear: fn(type_delta: ^[InternerDelta], tables: ASTTables,
         if sema_comptime_body_source_row(check.context, environment.module_identity, site_owner, rules[index].span, name_span) != None {
             skip
         }
-        ^call: sema_rule_call_value(^type_delta, tables, graph, callee, name, name_span, span, args, bound, type_args, receiver_type, receiver_known, receiver_span, source, keys, owner, program, environment, ^check)
+        ^call: sema_rule_call_value(^type_delta, tables, graph, callee, name, name_span, span, args, bound, type_args, receiver_type, receiver_known, receiver_span, source, keys, owner, program, environment, ^check, receiver_expr: receiver)
         call.words[SEMA_CALL_RULE_PAIRED_WORD] = if rules[index].paired { 1 } else { 0 }
         sema_call_rule_stage(^type_delta, program, environment, ^check, owner, site_owner, rules[index], call, name_span)
     }
@@ -588,6 +588,7 @@ sema_rule_call_value: fn(type_delta: ^[InternerDelta], environment_tables: ASTTa
     program: SemaProgramTables,
     environment: SemaScopeEnvironment,
     check: ^SemaBodyCheck,
+    receiver_expr: ExprNode?{None},
 ) -> SemaCallRuleHeard {
     file: sema_source_file_at(environment.source_segments, environment.source_file, environment.source_origin, span)
     caller: sema_rule_identity(graph, owner, ^check.context.rule_identities)
@@ -619,7 +620,8 @@ sema_rule_call_value: fn(type_delta: ^[InternerDelta], environment_tables: ASTTa
         !type_is_none(receiver_type) -> {
             ty: TypeID{id: receiver_type.id}
             heard.words[SEMA_CALL_RULE_HAS_RECEIVER_WORD] = 1
-            sema_rule_call_arg(^heard, None, ty, receiver_known, None, None, None, receiver_span, graph, ^type_delta, environment)
+            recv_info: if receiver_expr == .Val(written) { Val(sema_rule_expr_info(^type_delta, environment_tables, written, ty, file, program, environment, check)) } else { TComptimeValue?{None} }
+            sema_rule_call_arg(^heard, None, ty, receiver_known, None, None, recv_info, receiver_span, graph, ^type_delta, environment)
         }
         else -> heard.words.extend([Int]{0, 0, 0, 0, 0, 0, 0, 0})
     }

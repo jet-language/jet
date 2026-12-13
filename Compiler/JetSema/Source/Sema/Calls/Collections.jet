@@ -399,6 +399,40 @@ sema_call_collections_literal_remove_mode: fn(ast_names: NameTable, tables: ASTT
     }
 }
 
+// `pq.remove(target, selector)`: routes the two-argument RemoveBy forms on
+// `PriorityQueue<T>` to `core.collections` helpers so `PriorityQueue` stays
+// pure generic Core code with zero IR lowering.
+sema_call_collections_priority_queue_remove: fn(type_delta: ^[InternerDelta], tables: ASTTables, receiver: ExprNode, receiver_value: TExpr, args: ^[CallArg], span: Span, expected: TypeID, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> SemaMethodSpecialCheck {
+    unhandled: SemaMethodSpecialCheck{handled: false, value: None}
+    type_table: program.registration_graph.interner
+    unwrapped: sema_expr_unwrap_tag(type_table, type_delta, receiver_value.ty)
+    element: if types_view(type_table, type_delta, unwrapped) == .Apply(name, type_args) {
+        if (name == "PriorityQueue" || name.ends_with(".PriorityQueue")) && type_args.len() == 1 {
+            type_args[0]
+        } else { return unhandled }
+    } else { return unhandled }
+    rejected: SemaMethodSpecialCheck{handled: true, value: None}
+    identity: sema_call_core_module_identity(environment, program, CORE_COLLECTION_METHOD_MODULE) ?? return rejected
+    literal_mode: sema_call_collections_literal_remove_mode(type_table.names, tables, check.tables_own, "remove", args)
+    member: if literal_mode == {
+        .Val(.Slot) -> "priority_queue_remove_slot"
+        .Val(.Value) -> "priority_queue_remove_val"
+        .Val(.Dynamic) | .None -> "priority_queue_remove_by"
+    }
+    type_args: if literal_mode == .Val(.Slot) || literal_mode == .Val(.Value) { [TypeID]{element} } else { [TypeID]{} }
+    target: sema_call_core_source_target(^type_delta, environment, program, identity, member, type_args, span, true, ^check.diagnostics) ?? return rejected
+    second: args.pop() ?? return rejected
+    first: args.pop() ?? return rejected
+    ^call_args: [CallArg]{CallArg{convention: AccessConvention.Write, expr: receiver, span: ast_over_expr_span(tables, check.tables_own, receiver), flags: AST_EMPTY_CALL_ARG_FLAGS, label: None, spread: false}, first}
+    if literal_mode == None || literal_mode == .Val(.Dynamic) {
+        call_args.push(second)
+    }
+    check.scopes.ownership_call_depth += 1
+    value: sema_call_core_check_source_owned(^type_delta, tables, target, "priority_queue.remove", type_args, call_args, span, expected, program, environment, ^check)
+    check.scopes.ownership_call_depth -= 1
+    SemaMethodSpecialCheck{handled: true, value: value}
+}
+
 sema_call_try_builtin_collections: fn(type_delta: ^[InternerDelta], tables: ASTTables, receiver: ExprNode, receiver_value: TExpr, method: String, args: [CallArg], span: Span, expected: TypeID, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> SemaMethodSpecialCheck {
     if args.len() == 0 && (method == "len" || method == "is_empty") {
         unwrapped_fast: sema_expr_unwrap_tag(program.registration_graph.interner, type_delta, receiver_value.ty)
@@ -430,6 +464,10 @@ sema_call_try_builtin_collections: fn(type_delta: ^[InternerDelta], tables: ASTT
         if core_collection_method_member(core_receiver, method) == .Val(member) {
             return sema_call_collections_core_method(^type_delta, tables, receiver, receiver_value, core_receiver, method, member, args, span, expected, program, environment, ^check)
         }
+    }
+    if method == "remove" && updated_args.len() == 2 {
+        pq_remove: sema_call_collections_priority_queue_remove(^type_delta, tables, receiver, receiver_value, ^updated_args, span, expected, program, environment, ^check)
+        if pq_remove.handled { return pq_remove }
     }
     // E0964: length-changing methods are forbidden on a fixed-size `[T#N]`.
     if types_view(program.registration_graph.interner, type_delta, sema_expr_unwrap_tag(program.registration_graph.interner, type_delta, receiver_value.ty)) == .FixedList(_, _) && (method == "push" || method == "pop" || method == "insert" || method == "remove" || method == "clear" || method == "retain" || method == "drain" || method == "extract_if" || method == "splice") {

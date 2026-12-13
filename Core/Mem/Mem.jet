@@ -478,7 +478,7 @@ priv __ptr_byte_offset: fn<T>(pointer: *T, bytes: Int) -> *T {
 // stands; after either the bytes hold no value until a write fills them.
 // Reserved `__` names, never public.
 #[Builtin.Role(.InlinePtrWriteUninit), Unsafe("`pointer` names live, aligned, writable storage for a `T` that holds no value to drop")]
-priv __ptr_write_uninit: fn<T>(pointer: *T, value: T) { __ptr_write_uninit<T>(pointer, value) }
+priv __ptr_write_uninit: fn<T>(pointer: *T, value: ^^T) { __ptr_write_uninit<T>(pointer, ^^value) }
 
 #[Builtin.Role(.InlinePtrReadMove), Unsafe("`pointer` names a live, aligned `T` that holds a value, and nothing reads that value again until a write fills the storage")]
 priv __ptr_read_move: fn<T>(pointer: *T) -> T { __ptr_read_move<T>(pointer) }
@@ -681,11 +681,6 @@ Region: struct {
     }
 }
 
-// The package-private table storage module (Table.jet) inside Core's memory
-// kernel: encapsulates `RawTableBuf` and key hashing behind a safe, zero-raw-
-// pointer boundary for Core collections.
-priv(package) table: module
-
 // The one heap block a Core table keeps its storage in: the table's header
 // `H` first, then `capacity` slots of `E` at E's List stride, then
 // `trailer_bytes` bytes (a hash index; zero for none), each part at its
@@ -704,7 +699,7 @@ priv RawTableBuf: struct<H, E> {
     // A buffer holding `header`, with room for `capacity` Es and
     // `trailer_bytes` bytes after them, or None when a count is negative,
     // the size overflows, or the heap refuses.
-    new: fn(header: H, capacity: Int, trailer_bytes: Int) -> RawTableBuf<H, E>? {
+    new: fn(header: ^^H, capacity: Int, trailer_bytes: Int) -> RawTableBuf<H, E>? {
         if capacity < 0 || trailer_bytes < 0 { return None }
         header_align: __type_align<H>()
         slot_align: __type_align<E>()
@@ -718,7 +713,7 @@ priv RawTableBuf: struct<H, E> {
         widest: if header_align > slot_align { header_align } else { slot_align }
         #Unsafe("the block is fresh and this buffer alone holds it, so its header slot holds no value to drop; the close releases it once") {
             if alloc_raw(if size > 0 { size } else { 1 }, if widest > 8 { widest } else { 8 }) == .Val(block) {
-                __ptr_write_uninit<H>(block.cast<H>(), header)
+                __ptr_write_uninit<H>(block.cast<H>(), ^^header)
                 return Val(RawTableBuf<H, E>{block: block, capacity: capacity, slots: slots, trailer: trailer, trailer_bytes: trailer_bytes})
             }
         }
@@ -750,7 +745,7 @@ priv RawTableBuf: struct<H, E> {
 
     // Fills slot `index` with `value`.
     #Unsafe("slot `index` holds no value")
-    put: fn(^self, index: Int, value: E) { __ptr_write_uninit<E>(self.slot(index), value) }
+    put: fn(^self, index: Int, value: ^^E) { __ptr_write_uninit<E>(self.slot(index), ^^value) }
 
     // Moves the value out of slot `index`, which then holds none.
     #Unsafe("slot `index` holds a value")
@@ -762,9 +757,9 @@ priv RawTableBuf: struct<H, E> {
 
     // Replaces the live header with `value`, ending the old header first.
     #Unsafe("the header holds a live value")
-    set_header: fn(^self, value: H) {
+    set_header: fn(^self, value: ^^H) {
         __ptr_drop_in_place<H>(self.block.cast<H>())
-        __ptr_write_uninit<H>(self.block.cast<H>(), value)
+        __ptr_write_uninit<H>(self.block.cast<H>(), ^^value)
     }
 
     // Writes one 64-bit word into trailer word `at` (byte offset `at * 8`).
@@ -775,7 +770,7 @@ priv RawTableBuf: struct<H, E> {
             panic("mem.RawTableBuf.set_trailer_u64: word {at} is outside a trailer of {words}")
         }
         slot: __ptr_offset<U64>(__ptr_byte_offset<U8>(self.block, self.trailer).cast<U64>(), at)
-        __ptr_write_uninit<U64>(slot, value)
+        __ptr_write_uninit<U64>(slot, ^^value)
     }
 
     impl Close {
@@ -908,4 +903,256 @@ replace: fn<T>(target: ^T, value: ^^T) -[!Panic]> T {
     held: target.move()
     target = value.move()
     held.move()
+}
+
+priv MemTestPair: struct {
+    tag: U8,
+    value: Int,
+}
+
+priv MemTestByteOnly: struct {
+    a: U8,
+    b: U8,
+}
+
+priv MemTestEntry: struct {
+    key: String,
+    value: Int,
+}
+
+priv MemTestCloser: struct {
+    id: Int,
+    counter_addr: Int,
+
+    impl Close {
+        close: fn(^^self) {
+            #Unsafe("the test counter local outlives every MemTestCloser pointing to it") {
+                p: from_addr<Int>(self.counter_addr)
+                volatile_write(p, volatile_read(p) + 1)
+            }
+        }
+    }
+}
+
+priv MemTestOwnedCloser: struct {
+    label: String,
+    counter_addr: Int,
+
+    impl Close {
+        close: fn(^^self) {
+            #Unsafe("the test counter local outlives every MemTestOwnedCloser pointing to it") {
+                p: from_addr<Int>(self.counter_addr)
+                volatile_write(p, volatile_read(p) + 1)
+            }
+        }
+    }
+}
+
+#Test("__type_align and __hash_key return valid alignments and deterministic 31-bit hashes") {
+    assert_eq(__type_align<U8>(), 1)
+    assert_eq(__type_align<U32>(), 4)
+    assert_eq(__type_align<Int>(), 8)
+    assert_eq(__type_align<String>(), 8)
+    assert_eq(__type_align<Unit>(), 1)
+    assert_eq(__type_align<MemTestByteOnly>(), 8)
+    assert_eq(__type_align<MemTestPair>(), 8)
+    assert(__type_size<MemTestPair>() % __type_align<MemTestPair>() == 0)
+
+    h_int_a: __hash_key<Int>(42)
+    h_int_b: __hash_key<Int>(40 + 2)
+    h_int_c: __hash_key<Int>(99)
+    assert_eq(h_int_a, h_int_b)
+    assert(h_int_a >= 0 && h_int_a <= 2147483647)
+    assert(h_int_c >= 0 && h_int_c <= 2147483647)
+    assert(h_int_a != h_int_c)
+
+    prefix: "jet-table"
+    suffix: "key"
+    s1: "jet-table-key"
+    s2: "{prefix}-{suffix}"
+    s3: "jet-other-key"
+    h_str_a: __hash_key<String>(s1)
+    h_str_b: __hash_key<String>(s2)
+    h_str_c: __hash_key<String>(s3)
+    assert_eq(h_str_a, h_str_b)
+    assert(h_str_a >= 0 && h_str_a <= 2147483647)
+    assert(h_str_a != h_str_c)
+
+    pair_a: MemTestPair{tag: U8{1}, value: 7}
+    pair_b: MemTestPair{tag: U8{1}, value: 7}
+    assert_eq(__hash_key<MemTestPair>(pair_a), __hash_key<MemTestPair>(pair_b))
+}
+
+#Test("__ptr_write_uninit, __ptr_read_move, and __ptr_drop_in_place move scalars, strings, lists, and Close values cleanly") {
+    closes: 0
+    counter: mem.address_of(closes)
+    owned_closes: 0
+    owned_counter: mem.address_of(owned_closes)
+    tag_a: "hello"
+    tag_b: "drop"
+    tag_c: "owned"
+    #Unsafe("each raw slot is freshly allocated at the type's size and alignment, initialized once before read or drop, and freed once") {
+        // Scalar Int
+        int_raw: alloc_raw(__type_size<Int>(), __type_align<Int>()) ?? panic("alloc Int")
+        int_ptr: int_raw.cast<Int>()
+        __ptr_write_uninit<Int>(int_ptr, 123456)
+        assert_eq(__ptr_read_move<Int>(int_ptr), 123456)
+        free_raw(int_raw)
+
+        // Heap String: read_move and drop_in_place
+        str_raw: alloc_raw(__type_size<String>(), __type_align<String>()) ?? panic("alloc String")
+        str_ptr: str_raw.cast<String>()
+        s_in: "{tag_a}-raw-move"
+        __ptr_write_uninit<String>(str_ptr, ^^s_in)
+        s_out: __ptr_read_move<String>(str_ptr)
+        assert_eq(s_out, "hello-raw-move")
+        s_drop: "{tag_b}-in-place"
+        __ptr_write_uninit<String>(str_ptr, ^^s_drop)
+        __ptr_drop_in_place<String>(str_ptr)
+        free_raw(str_raw)
+
+        // Owned [Int] list: read_move and drop_in_place
+        list_raw: alloc_raw(__type_size<[Int]>(), __type_align<[Int]>()) ?? panic("alloc [Int]")
+        list_ptr: list_raw.cast<[Int]>()
+        xs_in: [Int]{10, 20, 30}
+        __ptr_write_uninit<[Int]>(list_ptr, ^^xs_in)
+        xs_out: __ptr_read_move<[Int]>(list_ptr)
+        assert_eq(xs_out.len(), 3)
+        assert_eq(xs_out[1], 20)
+        xs_drop: [Int]{4, 5}
+        __ptr_write_uninit<[Int]>(list_ptr, ^^xs_drop)
+        __ptr_drop_in_place<[Int]>(list_ptr)
+        free_raw(list_raw)
+
+        // Plain Close struct (no heap drop): exact close count, zero double-close
+        c_raw: alloc_raw(__type_size<MemTestCloser>(), __type_align<MemTestCloser>()) ?? panic("alloc MemTestCloser")
+        c_ptr: c_raw.cast<MemTestCloser>()
+        c_cnt: from_addr<Int>(counter)
+        c1: MemTestCloser{id: 1, counter_addr: counter}
+        __ptr_write_uninit<MemTestCloser>(c_ptr, ^^c1)
+        assert_eq(volatile_read(c_cnt), 0)
+        if true {
+            taken: __ptr_read_move<MemTestCloser>(c_ptr)
+            assert_eq(taken.id, 1)
+            assert_eq(volatile_read(c_cnt), 0)
+        }
+        assert_eq(volatile_read(c_cnt), 1)
+        c2: MemTestCloser{id: 2, counter_addr: counter}
+        __ptr_write_uninit<MemTestCloser>(c_ptr, ^^c2)
+        assert_eq(volatile_read(c_cnt), 1)
+        __ptr_drop_in_place<MemTestCloser>(c_ptr)
+        assert_eq(volatile_read(c_cnt), 2)
+        free_raw(c_raw)
+
+        // Close struct with owned String field (both Close and Drop): zero clone, exact close count
+        oc_raw: alloc_raw(__type_size<MemTestOwnedCloser>(), __type_align<MemTestOwnedCloser>()) ?? panic("alloc MemTestOwnedCloser")
+        oc_ptr: oc_raw.cast<MemTestOwnedCloser>()
+        oc_cnt: from_addr<Int>(owned_counter)
+        oc1: MemTestOwnedCloser{label: "one-{tag_c}", counter_addr: owned_counter}
+        __ptr_write_uninit<MemTestOwnedCloser>(oc_ptr, ^^oc1)
+        assert_eq(volatile_read(oc_cnt), 0)
+        if true {
+            taken: __ptr_read_move<MemTestOwnedCloser>(oc_ptr)
+            assert_eq(taken.label, "one-owned")
+            assert_eq(volatile_read(oc_cnt), 0)
+        }
+        assert_eq(volatile_read(oc_cnt), 1)
+        oc2: MemTestOwnedCloser{label: "two-{tag_c}", counter_addr: owned_counter}
+        __ptr_write_uninit<MemTestOwnedCloser>(oc_ptr, ^^oc2)
+        assert_eq(volatile_read(oc_cnt), 1)
+        __ptr_drop_in_place<MemTestOwnedCloser>(oc_ptr)
+        assert_eq(volatile_read(oc_cnt), 2)
+        free_raw(oc_raw)
+        assert_eq(volatile_read(c_cnt), 2)
+        assert_eq(volatile_read(oc_cnt), 2)
+    }
+}
+
+#Test("RawTableBuf manages scalars, strings, aggregates, and trailer words") {
+    assert(RawTableBuf<Int, Int>.new(0, -1, 0) == None)
+    assert(RawTableBuf<Int, Int>.new(0, 0, -1) == None)
+
+    ^scalar_buf: RawTableBuf<Int, U64>.new(7, 3, 16) ?? panic("scalar RawTableBuf")
+    assert_eq(scalar_buf.capacity(), 3)
+    assert_eq(scalar_buf.trailer_bytes(), 16)
+    #Unsafe("each slot is written once before reading or taking, and trailer words lie within 16 bytes") {
+        assert_eq(scalar_buf.header().*, 7)
+        scalar_buf.set_header(99)
+        assert_eq(scalar_buf.header().*, 99)
+        scalar_buf.put(0, U64{101})
+        scalar_buf.put(2, U64{303})
+        assert_eq(scalar_buf.slot(0).*, U64{101})
+        assert_eq(scalar_buf.take(0), U64{101})
+        scalar_buf.drop_at(2)
+        scalar_buf.set_trailer_u64(0, U64{11})
+        scalar_buf.set_trailer_u64(1, U64{22})
+        t: scalar_buf.trailer().cast<U64>()
+        assert_eq(t.*, U64{11})
+        assert_eq(__ptr_offset<U64>(t, 1).*, U64{22})
+    }
+
+    hdr_tag: "hdr"
+    key_tag: "k"
+    h_init: "{hdr_tag}-v1"
+    ^entry_buf: RawTableBuf<String, MemTestEntry>.new(^^h_init, 2, 8) ?? panic("entry RawTableBuf")
+    #Unsafe("slots 0 and 1 are filled once and drained before close") {
+        assert_eq(entry_buf.header().*, "hdr-v1")
+        h_next: "{hdr_tag}-v2"
+        entry_buf.set_header(^^h_next)
+        assert_eq(entry_buf.header().*, "hdr-v2")
+        e0: MemTestEntry{key: "{key_tag}-0", value: 10}
+        e1: MemTestEntry{key: "{key_tag}-1", value: 20}
+        entry_buf.put(0, ^^e0)
+        entry_buf.put(1, ^^e1)
+        got0: entry_buf.take(0)
+        assert_eq(got0.key, "k-0")
+        assert_eq(got0.value, 10)
+        entry_buf.drop_at(1)
+        entry_buf.set_trailer_u64(0, U64{777})
+        assert_eq(entry_buf.trailer().cast<U64>().*, U64{777})
+    }
+}
+
+#Test("RawTableBuf moves Close headers and slots with exact close counts and zero double-close") {
+    header_closes: 0
+    h_addr: mem.address_of(header_closes)
+    slot_closes: 0
+    s_addr: mem.address_of(slot_closes)
+    h_tag: "h"
+
+    #Unsafe("the local counters outlive the test buffer, and each slot is filled once and drained before close") {
+        h_cnt: from_addr<Int>(h_addr)
+        s_cnt: from_addr<Int>(s_addr)
+        if true {
+            h1: MemTestOwnedCloser{label: "{h_tag}-1", counter_addr: h_addr}
+            ^buf: RawTableBuf<MemTestOwnedCloser, MemTestCloser>.new(^^h1, 2, 8) ?? panic("close RawTableBuf")
+            assert_eq(volatile_read(h_cnt), 0)
+            assert_eq(volatile_read(s_cnt), 0)
+            assert_eq(buf.header().*.label, "h-1")
+            e0: MemTestCloser{id: 10, counter_addr: s_addr}
+            e1: MemTestCloser{id: 20, counter_addr: s_addr}
+            buf.put(0, ^^e0)
+            buf.put(1, ^^e1)
+            assert_eq(volatile_read(s_cnt), 0)
+            if true {
+                taken: buf.take(0)
+                assert_eq(taken.id, 10)
+                assert_eq(volatile_read(s_cnt), 0)
+            }
+            assert_eq(volatile_read(s_cnt), 1)
+            buf.drop_at(1)
+            assert_eq(volatile_read(s_cnt), 2)
+            h2: MemTestOwnedCloser{label: "{h_tag}-2", counter_addr: h_addr}
+            buf.set_header(^^h2)
+            assert_eq(volatile_read(h_cnt), 1)
+            assert_eq(buf.header().*.label, "h-2")
+        }
+        assert_eq(volatile_read(h_cnt), 2)
+        assert_eq(volatile_read(s_cnt), 2)
+
+        // Refused allocation still closes the moved-in header exactly once.
+        h_fail: MemTestOwnedCloser{label: "{h_tag}-fail", counter_addr: h_addr}
+        assert(RawTableBuf<MemTestOwnedCloser, MemTestCloser>.new(^^h_fail, -1, 0) == None)
+        assert_eq(volatile_read(h_cnt), 3)
+    }
 }

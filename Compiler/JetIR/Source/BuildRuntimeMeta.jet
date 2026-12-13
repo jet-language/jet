@@ -555,3 +555,41 @@ ir_lazy_meta_trait: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, meta: Int, ty:
     callback: ir_lazy_address(^m, ^b, id)
     _: ir_emit(^b.f, IROp.Store, -1, meta, offset, callback, b.line)
 }
+
+// The address of a value the runtime reads by address: an aggregate is its
+// own, any other value is written into frame storage.
+ir_lazy_value_slot: fn(m: ^IRModule, b: ^IRBuilder, value: Int) -> Int {
+    if value >= 0 && ir_kind_of(m, b, value) == .Aggregate { return value }
+    size: if value >= 0 { m.types[b.f.slot_type[value]].size } else { 0 }
+    pointer_row: ir_pointer_row(^m)
+    slot: ir_temp(m, ^b, pointer_row)
+    ir_emit(^b.f, IROp.StackAddress, slot, ir_align8(size), 8, -1, b.line)
+    if value >= 0 { ir_emit(^b.f, IROp.Store, -1, slot, 0, value, b.line) }
+    slot
+}
+
+// The `by_value` flag for an owned operand: 1 for a fresh value the runtime
+// takes over (no longer the frame's to drop), 0 for one it copies.
+ir_lazy_moved: fn(p: IRProgram, m: ^IRModule, b: ^IRBuilder, value: Int) -> Int {
+    fresh: value >= 0 && b.fresh[value]
+    flag: ir_word_const(^m, ^b, if fresh { 1 } else { 0 })
+    if fresh { b.fresh[value] = false }
+    flag
+}
+
+// Whether the type of `row` is a List whose items have no clone glue (a
+// handle without a clone, a single-use value, an Iter, or a value holding
+// one): such a List is uniquely owned by construction.
+ir_list_items_lack_clone: fn(m: ^IRModule, p: IRProgram, row: Int) -> Bool {
+    if ir_type_view(m, p, ir_untag(m, p, ir_row_ty(m, p, row))) == {
+        .List(inner) -> !ir_lazy_type_can_clone(^m, p, inner)
+        .Int | .Float | .Bool | .String | .Char | .Map(_, _, _) | .Shared(_) | .Option(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .Named(_) | .Never | .Apply(_, _) | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> false
+    }
+}
+
+// Whether the type of `row` has no clone glue: a handle without a clone, a
+// single-use value, an Iter, or a List, struct or tuple holding one.
+ir_row_lacks_clone: fn(m: ^IRModule, p: IRProgram, row: Int) -> Bool {
+    ty: ir_untag(m, p, ir_row_ty(m, p, row))
+    !ir_lazy_type_can_clone(^m, p, ty)
+}

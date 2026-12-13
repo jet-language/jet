@@ -228,6 +228,449 @@ priv collection_sort_by_key: fn<T, K: Comparable, E>(rows: ^[T], key: ^^fn(T) ->
     collection_sort_apply_order<T>(^rows, order)
 }
 
+// Stable bottom-up merge sort order under a strict weak `before(left, right)`
+// predicate; equal elements keep their input order.
+priv pq_sort_order: fn<T>(values: View<T>, before: fn(T, T) -[]> Bool) -> [Int] {
+    count: values.len()
+    ^order: [Int]{}
+    loop index in 0..<count { order.push(index) }
+    if count < 2 { return order.move() }
+    ^spare: [Int]{}
+    loop _index in 0..<count { spare.push(0) }
+    ^width: 1
+    ^order_active: true
+    loop width < count {
+        ^start: 0
+        loop start < count {
+            ^left_count: width
+            if left_count > count - start { left_count = count - start }
+            middle: start + left_count
+            ^right_count: width
+            if right_count > count - middle { right_count = count - middle }
+            finish: middle + right_count
+            ^left: start
+            ^right: middle
+            ^target: start
+            loop left < middle && right < finish {
+                left_position: if order_active { order[left] } else { spare[left] }
+                right_position: if order_active { order[right] } else { spare[right] }
+                if before(values[right_position], values[left_position]) {
+                    if order_active { spare[target] = right_position } else {
+                        order[target] = right_position
+                    }
+                    right += 1
+                } else {
+                    if order_active { spare[target] = left_position } else {
+                        order[target] = left_position
+                    }
+                    left += 1
+                }
+                target += 1
+            }
+            loop left < middle {
+                position: if order_active { order[left] } else { spare[left] }
+                if order_active { spare[target] = position } else { order[target] = position }
+                left += 1
+                target += 1
+            }
+            loop right < finish {
+                position: if order_active { order[right] } else { spare[right] }
+                if order_active { spare[target] = position } else { order[target] = position }
+                right += 1
+                target += 1
+            }
+            start = finish
+        }
+        order_active = !order_active
+        if width >= count - width { width = count } else { width += width }
+    }
+    if order_active { order.move() } else { spare.move() }
+}
+
+priv pq_stable_sort: fn<T>(rows: ^[T], before: fn(T, T) -[]> Bool) {
+    if rows.len() < 2 { return }
+    window: collection_sort_view<T>(rows)
+    order: pq_sort_order<T>(window, before)
+    collection_sort_apply_order<T>(^rows, order)
+}
+
+/// A double-ended queue supporting push and pop at both ends.
+Queue: struct<T> {
+    priv items: [T],
+
+    /// An empty queue.
+    new: fn() -> Queue<T> { Queue<T>{items: [T]{}} }
+
+    /// A queue holding the elements of `items`, front to back.
+    init: fn(items: [T]) -> Queue<T> { Queue<T>{items: items.copy()} }
+
+    /// Inserts `value` at the front of the queue.
+    push_front: fn(^self, value: ^^T) { self.items.insert(0, value) }
+
+    /// Appends `value` at the back of the queue.
+    push_back: fn(^self, value: ^^T) { self.items.push(value) }
+
+    /// Removes and returns the front element, or `None` when empty.
+    pop_front: fn(^self) -> T? {
+        if self.items.len() == 0 { return None }
+        self.items.remove(0, .Slot)
+    }
+
+    /// Removes and returns the back element, or `None` when empty.
+    pop_back: fn(^self) -> T? { self.items.pop() }
+
+    /// Returns a copy of the front element without removing it, or `None` when empty.
+    peek_front: fn(self) -> T? { self.items.first() }
+
+    /// Returns a copy of the back element without removing it, or `None` when empty.
+    peek_back: fn(self) -> T? { self.items.last() }
+
+    /// Returns a copy of the element at `index`, or `None` when out of bounds.
+    get: fn(self, index: Int) -> T? { self.items.get(index) }
+
+    /// How many elements the queue holds.
+    len: fn(self) -> Int { self.items.len() }
+
+    /// Storage capacity of the queue (at least `len()`).
+    capacity: fn(self) -> Int { self.items.len() }
+
+    /// Whether the queue holds no elements.
+    is_empty: fn(self) -> Bool { self.items.is_empty() }
+
+    /// Whether `value` is in the queue.
+    contains: fn(self, value: T) -> Bool { self.items.contains(value) }
+
+    /// Removes the first occurrence of `value`, if present.
+    delete: fn(^self, value: T) { _: self.items.remove(value, .Val) }
+
+    /// Returns a list of the queue's elements from front to back.
+    to_list: fn(self) -> [T] { self.items.copy() }
+
+    /// Joins each element's display form with `sep`.
+    join: fn(self, sep: String) -> String { self.items.join(sep) }
+
+    /// Reverses the queue's elements in place.
+    reverse: fn(^self) { self.items.reverse() }
+
+    /// Moves elements from `at` onward into a new queue, clamping `at` to `0..=len()`.
+    split: fn(^self, at: Int) -> Queue<T> {
+        count: self.items.len()
+        cut: if at <= 0 { 0 } else if at >= count { count } else { at }
+        ^tail: [T]{}
+        ^n: count - cut
+        loop n > 0 {
+            item: self.items.pop() ?? break
+            tail.push(item)
+            n -= 1
+        }
+        tail.reverse()
+        Queue<T>{items: tail}
+    }
+
+    /// Removes every element from the queue.
+    clear: fn(^self) { self.items.clear() }
+}
+
+impl Queue<T: Display>.Display {
+    display: fn(self) -> String { "{self.items}" }
+}
+
+impl Queue<T: Debug>.Debug {
+    debug: fn(self) -> String { "{self.items:Debug}" }
+}
+
+/// A bounded least-recently-used (LRU) key-value cache.
+Cache: struct<K: Equatable, V> {
+    priv limit: Int,
+    priv entries: [{key: K, value: V}],
+
+    /// An empty cache holding at most `capacity` entries (clamped to `0` when negative).
+    new: fn(capacity: Int) -> Cache<K, V> {
+        cap: if capacity < 0 { 0 } else { capacity }
+        Cache<K, V>{limit: cap, entries: [{key: K, value: V}]{}}
+    }
+
+    /// How many entries the cache holds.
+    len: fn(self) -> Int { self.entries.len() }
+
+    /// Maximum number of entries the cache can hold.
+    capacity: fn(self) -> Int { self.limit }
+
+    /// Whether the cache holds no entries.
+    is_empty: fn(self) -> Bool { self.entries.is_empty() }
+
+    /// Removes every entry from the cache.
+    clear: fn(^self) { self.entries.clear() }
+
+    /// Whether `key` is present without updating recency order.
+    has_key: fn(self, key: K) -> Bool {
+        loop i in 0..<self.entries.len() {
+            if self.entries[i].key == key { return true }
+        }
+        false
+    }
+
+    /// Keys in most-recently-used-first order.
+    keys: fn(self) -> [K] {
+        ^out: [K]{}
+        ^i: self.entries.len()
+        loop i > 0 {
+            i -= 1
+            out.push(self.entries[i].key.copy())
+        }
+        out
+    }
+
+    /// Returns a copy of `key`'s value and marks `key` most recently used, or `None` if absent.
+    get: fn(^self, key: K) -> V? {
+        ^found: -1
+        loop i in 0..<self.entries.len() {
+            if self.entries[i].key == key {
+                found = i
+                break
+            }
+        }
+        if found < 0 { return None }
+        entry: self.entries.remove(found, .Slot) ?? return None
+        out: entry.value.copy()
+        self.entries.push(entry)
+        Val(out)
+    }
+
+    /// Removes `key` and returns its value, or `None` if absent.
+    remove: fn(^self, key: K) -> V? {
+        ^found: -1
+        loop i in 0..<self.entries.len() {
+            if self.entries[i].key == key {
+                found = i
+                break
+            }
+        }
+        if found < 0 { return None }
+        entry: self.entries.remove(found, .Slot) ?? return None
+        Val(entry.value)
+    }
+
+    /// Inserts or replaces `key`, marking it most recently used and evicting the least recently used entry at capacity.
+    add: fn(^self, key: ^^K, value: ^^V) -> V? {
+        ^found: -1
+        loop i in 0..<self.entries.len() {
+            if self.entries[i].key == key {
+                found = i
+                break
+            }
+        }
+        if found >= 0 {
+            entry: self.entries.remove(found, .Slot) ?? return None
+            old: entry.value
+            self.entries.push({key: entry.key, value: value})
+            Val(old)
+        } else {
+            if self.limit <= 0 { return None }
+            if self.entries.len() >= self.limit {
+                _: self.entries.remove(0, .Slot)
+            }
+            self.entries.push({key: key, value: value})
+            None
+        }
+    }
+
+    /// Inserts `key` only when absent, evicting the least recently used entry at capacity; returns whether inserted.
+    add_new: fn(^self, key: ^^K, value: ^^V) -> Bool {
+        loop i in 0..<self.entries.len() {
+            if self.entries[i].key == key { return false }
+        }
+        if self.limit <= 0 { return false }
+        if self.entries.len() >= self.limit {
+            _: self.entries.remove(0, .Slot)
+        }
+        self.entries.push({key: key, value: value})
+        true
+    }
+}
+
+impl Cache<K: [Equatable, Display], V: Display>.Display {
+    display: fn(self) -> String {
+        "(capacity,entries) {{ capacity: {self.limit}, entries: {self.entries} }}"
+    }
+}
+
+impl Cache<K: [Equatable, Debug], V: Debug>.Debug {
+    debug: fn(self) -> String {
+        "(capacity,entries) {{ capacity: {self.limit}, entries: {self.entries:Debug} }}"
+    }
+}
+
+/// A priority queue popping the lowest-priority element first (or by key order).
+PriorityQueue: struct<T> {
+    priv items: [T],
+    priv before: fn(T, T) -[]> Bool,
+    priv keyed: Bool,
+
+    /// An empty priority queue popping the element with the smallest key first; equal keys pop in insertion order.
+    by: fn<K: Comparable>(key: fn(T) -[]> K) -> PriorityQueue<T> {
+        PriorityQueue<T>{items: [T]{}, before: fn(a: T, b: T) -[]> Bool { (key(a) <=> key(b)) == Ordering.Less }, keyed: true}
+    }
+
+    /// An empty priority queue popping the element with the largest key first; equal keys pop in insertion order.
+    by_desc: fn<K: Comparable>(key: fn(T) -[]> K) -> PriorityQueue<T> {
+        PriorityQueue<T>{items: [T]{}, before: fn(a: T, b: T) -[]> Bool { (key(b) <=> key(a)) == Ordering.Less }, keyed: true}
+    }
+
+    /// A priority queue initialized from `items`, popping the smallest key first with equal keys in input order.
+    from_by: fn<K: Comparable>(items: [T], key: fn(T) -[]> K) -> PriorityQueue<T> {
+        cmp: fn(a: T, b: T) -[]> Bool { (key(a) <=> key(b)) == Ordering.Less }
+        ^out: items.copy()
+        pq_stable_sort<T>(^out, cmp)
+        PriorityQueue<T>{items: out, before: cmp, keyed: true}
+    }
+
+    /// A priority queue initialized from `items`, popping the largest key first with equal keys in input order.
+    from_by_desc: fn<K: Comparable>(items: [T], key: fn(T) -[]> K) -> PriorityQueue<T> {
+        cmp: fn(a: T, b: T) -[]> Bool { (key(b) <=> key(a)) == Ordering.Less }
+        ^out: items.copy()
+        pq_stable_sort<T>(^out, cmp)
+        PriorityQueue<T>{items: out, before: cmp, keyed: true}
+    }
+
+    priv heapify: fn(^self) {
+        n: self.items.len()
+        if n < 2 { return }
+        ^i: n /% 2
+        loop {
+            self.sift_down(i, n)
+            if i == 0 { break }
+            i -= 1
+        }
+    }
+
+    priv sift_down: fn(^self, start: Int, end: Int) {
+        ^i: start
+        loop {
+            left: i * 2 + 1
+            if left >= end { break }
+            ^best: i
+            if (self.before)(self.items[left], self.items[best]) { best = left }
+            right: left + 1
+            if right < end && (self.before)(self.items[right], self.items[best]) { best = right }
+            if best == i { break }
+            self.items.swap(i, best)
+            i = best
+        }
+    }
+
+    /// How many elements the priority queue holds.
+    len: fn(self) -> Int { self.items.len() }
+
+    /// Whether the priority queue holds no elements.
+    is_empty: fn(self) -> Bool { self.items.is_empty() }
+
+    /// Removes every element from the priority queue.
+    clear: fn(^self) { self.items.clear() }
+
+    /// Returns a copy of the next element to pop without removing it, or `None` when empty.
+    peek: fn(self) -> T? { self.items.first() }
+
+    /// Inserts `value` into the priority queue.
+    push: fn(^self, value: ^^T) {
+        if self.keyed {
+            ^at: 0
+            count: self.items.len()
+            loop at < count {
+                if (self.before)(value, self.items[at]) { break }
+                at += 1
+            }
+            self.items.insert(at, value)
+            return
+        }
+        self.items.push(value)
+        ^i: self.items.len() - 1
+        loop i > 0 {
+            parent: (i - 1) /% 2
+            if !(self.before)(self.items[i], self.items[parent]) { break }
+            self.items.swap(i, parent)
+            i = parent
+        }
+    }
+
+    /// Removes and returns the next element in pop order, or `None` when empty.
+    pop: fn(^self) -> T? {
+        count: self.items.len()
+        if count == 0 { return None }
+        if self.keyed || count == 1 {
+            return self.items.remove(0, .Slot)
+        }
+        self.items.swap(0, count - 1)
+        out: self.items.pop()
+        rem: self.items.len()
+        self.sift_down(0, rem)
+        out
+    }
+
+    /// Returns a list of all elements in canonical pop order.
+    to_sorted_list: fn(self) -> [T] {
+        if self.keyed || self.items.len() < 2 { return self.items.copy() }
+        ^work: PriorityQueue<T>{items: self.items.copy(), before: self.before.copy(), keyed: false}
+        ^out: [T]{}
+        loop {
+            item: work.pop() ?? break
+            out.push(item)
+        }
+        out
+    }
+
+    /// Removes and returns the first element matching `value` in canonical pop order, or `None` if absent.
+    remove: fn(^self, value: T) -> T? {
+        if !self.keyed && self.items.len() > 1 {
+            pq_stable_sort<T>(^self.items, self.before)
+        }
+        self.items.remove(value, .Val)
+    }
+}
+
+impl PriorityQueue<T: Comparable> {
+    /// An empty priority queue ordered by `T`'s native order (lowest first).
+    new: fn() -> PriorityQueue<T> {
+        PriorityQueue<T>{items: [T]{}, before: fn(a: T, b: T) -[]> Bool { (a <=> b) == Ordering.Less }, keyed: false}
+    }
+
+    /// A priority queue initialized from `items` in native order (lowest first).
+    from: fn(items: [T]) -> PriorityQueue<T> {
+        ^pq: PriorityQueue<T>{items: items.copy(), before: fn(a: T, b: T) -[]> Bool { (a <=> b) == Ordering.Less }, keyed: false}
+        pq.heapify()
+        pq
+    }
+}
+
+impl PriorityQueue<T: Display>.Display {
+    display: fn(self) -> String { "{self.to_sorted_list()}" }
+}
+
+impl PriorityQueue<T: Debug>.Debug {
+    debug: fn(self) -> String { "{self.to_sorted_list():Debug}" }
+}
+
+// Removes the first element matching `value` in canonical pop order.
+priv priority_queue_remove_val: fn<T>(pq: ^PriorityQueue<T>, value: T) -> T? {
+    pq.remove(value)
+}
+
+// Removes the element at canonical slot `index` (lowest-first pop order).
+priv priority_queue_remove_slot: fn<T>(pq: ^PriorityQueue<T>, index: Int) -> T? {
+    if !pq.keyed && pq.items.len() > 1 {
+        pq_stable_sort<T>(^pq.items, pq.before)
+    }
+    pq.items.remove(index, .Slot)
+}
+
+// Dynamic RemoveBy selector for `PriorityQueue<Int>.remove(target, by)`.
+priv priority_queue_remove_by: fn(pq: ^PriorityQueue<Int>, target: Int, by: RemoveBy) -> Int? {
+    if !pq.keyed && pq.items.len() > 1 {
+        pq_stable_sort<Int>(^pq.items, pq.before)
+    }
+    pq.items.remove(target, by)
+}
+
 priv counter_entries: fn(c: Counter) -> Int {
     ^n: c.keys.len()
     if c.counts.len() < n { n = c.counts.len() }

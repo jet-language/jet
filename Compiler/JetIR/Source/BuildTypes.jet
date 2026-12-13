@@ -562,21 +562,13 @@ ir_value_type_laid: fn(m: ^IRModule, p: IRProgram, ty: TypeID, tid: TypeID, layi
         }
         return Val(ir_mark_counted(^m, interned))
     }
-    // A Queue is its List (the elements front to back), a Tally the ordered
-    // Map from each element to its count and a Cache its capacity with its
-    // entries (ir_cache_carrier); each shares its carrier's row.
-    element2: ir_queue_element(m, p, ty)
-    if !type_is_none(element2) {
-        list_id: ir_type_make(^m, p, TypeView.List{element: element2})
-        return ir_value_type_in(^m, p, list_id, laying)
-    }
+    // A Tally is the ordered Map from each element to its count, sharing its
+    // carrier's row.
     element3: ir_tally_element(m, p, ty)
     if !type_is_none(element3) {
         map_id: ir_type_make(^m, p, TypeView.Map{key: element3, key_span: None, value: TYPE_ID_INT})
         return ir_value_type_in(^m, p, map_id, laying)
     }
-    carrier: ir_cache_carrier(^m, p, ty)
-    if !type_is_none(carrier) { return ir_value_type_in(^m, p, carrier, laying) }
     if ir_type_view(m, p, ty) == .Map(_, _, _) { return ir_map_row(^m, p, ty, laying) }
     // A counted closure box pointer (BuildCoreClosures.jet ir_closure_row).
     if ir_type_view(m, p, ty) == .Fn(_, _, _, _, _, _) { return Val(ir_closure_row(^m, p, ty)) }
@@ -669,17 +661,6 @@ ir_value_type_laid: fn(m: ^IRModule, p: IRProgram, ty: TypeID, tid: TypeID, layi
         if ir_order_kind(m, p, key) == "" { return None }
         size: if ir_rank_type(m, p, ty) { 32 } else { 24 }
         interned: ir_intern_type(^m, type_carrier_identity(ir_tid_syntax(m, p, ty)), ir_layout(IRTypeKind.Aggregate, tid, size, 8, IRClass.Pointer, false, 64, name_empty()))
-        return Val(ir_mark_counted(^m, interned))
-    }
-    pq_elem: ir_priority_queue_element(m, p, ty)
-    if !type_is_none(pq_elem) {
-        element: pq_elem
-        // The List header over the queue (len at 0, cap at 8, element data
-        // at 16) and its order word at 24: 0 for the element's native order
-        // (a binary min-heap), else the key constructor's `before` function
-        // value (pop order, BuildPriorityQueues.jet).
-        _: ir_value_type_in(^m, p, element, laying) ?? return None
-        interned: ir_intern_type(^m, type_carrier_identity(ir_tid_syntax(m, p, ty)), ir_layout(IRTypeKind.Aggregate, tid, 32, 8, IRClass.Pointer, false, 64, name_empty()))
         return Val(ir_mark_counted(^m, interned))
     }
     if !type_is_none(ir_task_element(m, p, ty)) { return Val(ir_task_row(^m, p, ty)) }
@@ -2752,17 +2733,6 @@ ir_render_push: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, builder: Int, slot
     if !type_is_none(list_element) {
         element: list_element
         ir_render_list(^m, p, ^b, builder, slot, element, mode, span)
-        return
-    }
-    element2: ir_priority_queue_element(m, p, ty)
-    if !type_is_none(element2) {
-        // A sorted snapshot renders as its List.
-        elem_row: ir_value_type(^m, p, element2) ?? return ir_fail(^b, span, "display of {ir_type_name(m, p, ty)}")
-        snapshot: ir_priority_queue_sorted(^m, p, ^b, slot, elem_row, span)
-        if snapshot < 0 {
-            return
-        }
-        ir_render_list(^m, p, ^b, builder, snapshot, element2, mode, span)
         return
     }
     if !type_is_none(ir_set_element(m, p, ty)) && !ir_rank_type(m, p, ty) {
@@ -5798,17 +5768,6 @@ ir_set_element: fn(m: IRModule, p: IRProgram, ty: TypeID) -> TypeID {
     type_none()
 }
 
-// The element of a `Queue<T>`.
-ir_queue_element: fn(m: IRModule, p: IRProgram, ty: TypeID) -> TypeID {
-    if ir_type_view(m, p, ir_untag(m, p, ty)) == .Apply(name, args) {
-        if name == "Queue" && args.len() == 1 {
-            ^items: args
-            return items.pop() ?? type_none()
-        }
-    }
-    type_none()
-}
-
 // The element of a `Tally<T>`.
 ir_tally_element: fn(m: IRModule, p: IRProgram, ty: TypeID) -> TypeID {
     if ir_type_view(m, p, ir_untag(m, p, ty)) == .Apply(name, args) {
@@ -5820,33 +5779,11 @@ ir_tally_element: fn(m: IRModule, p: IRProgram, ty: TypeID) -> TypeID {
     type_none()
 }
 
-// The (key, value) entry of a `Cache<K, V>`.
-ir_cache_entry: fn(m: ^IRModule, p: IRProgram, ty: TypeID) -> TypeID {
-    if ir_type_view(m, p, ir_untag(m, p, ty)) == .Apply(name, args) {
-        if name == "Cache" && args.len() == 2 {
-            ^items: args
-            value_ty: items.pop() ?? return type_none()
-            key_ty: items.pop() ?? return type_none()
-            return ir_type_make(^m, p, TypeView.Tuple{fields: [TypeIDTupleField]{TypeIDTupleField{name: "key", ty: key_ty}, TypeIDTupleField{name: "value", ty: value_ty}}})
-        }
-    }
-    type_none()
-}
-
-// The carrier of a `Cache<K, V>`: its capacity as a native word and its
-// entries, least recently used first.
-ir_cache_carrier: fn(m: ^IRModule, p: IRProgram, ty: TypeID) -> TypeID {
-    entry: ir_cache_entry(^m, p, ty)
-    if type_is_none(entry) { return type_none() }
-    list_id: ir_type_make(^m, p, TypeView.List{element: entry})
-    ir_type_make(^m, p, TypeView.Tuple{fields: [TypeIDTupleField]{TypeIDTupleField{name: "capacity", ty: TYPE_ID_I64}, TypeIDTupleField{name: "entries", ty: list_id}}})
-}
-
 // Whether `ty` is a native carrier the builder lays out itself (a Set, Rank,
-// PriorityQueue, Queue, Tally, Cache, Iter, Task, channel endpoint, Event
-// or Shared handle), not as its declared fields.
+// Tally, Iter, Task, channel endpoint, Event or Shared handle), not as its
+// declared fields.
 ir_native_carrier: fn(m: ^IRModule, p: IRProgram, ty: TypeID) -> Bool {
-    !type_is_none(ir_set_element(m, p, ty)) || !type_is_none(ir_priority_queue_element(m, p, ty)) || !type_is_none(ir_queue_element(m, p, ty)) || !type_is_none(ir_tally_element(m, p, ty)) || !type_is_none(ir_cache_carrier(^m, p, ty)) || !type_is_none(ir_iter_element(m, p, ty)) || !type_is_none(ir_task_element(m, p, ty)) || !type_is_none(ir_channel_element(m, p, ty, "Sender")) || !type_is_none(ir_channel_element(m, p, ty, "Receiver")) || ir_event_type(m, p, ty) || ir_type_view(m, p, ir_untag(m, p, ty)) == .Shared(_)
+    !type_is_none(ir_set_element(m, p, ty)) || !type_is_none(ir_tally_element(m, p, ty)) || !type_is_none(ir_iter_element(m, p, ty)) || !type_is_none(ir_task_element(m, p, ty)) || !type_is_none(ir_channel_element(m, p, ty, "Sender")) || !type_is_none(ir_channel_element(m, p, ty, "Receiver")) || ir_event_type(m, p, ty) || ir_type_view(m, p, ir_untag(m, p, ty)) == .Shared(_)
 }
 
 // The 64-byte descriptor rows of a text pattern's parts, one per part

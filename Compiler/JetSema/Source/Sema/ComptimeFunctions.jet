@@ -421,6 +421,8 @@ SemaComptimeFunctionSource: struct {
     // is in its own delta over the module's tables (ast_tables_over), handed
     // to the check as initial `SemaBodyCheck.tables_own`.
     tables_own: ASTTables?,
+    impl_owner: Int{-1},
+    impl_method: Int{-1},
 }
 
 sema_comptime_method_kind: fn(function: Func, owner_type: TypeID, trait_symbol: Symbol?) -> TFuncKind {
@@ -506,7 +508,7 @@ sema_comptime_indexed_function_source: fn(type_delta: ^[InternerDelta], graph: S
                 }
             }
             // copy: the result owns its `graph.modules[declaring].impls[owner].methods[index].symbol`; the caller keeps `graph`.
-            return Val(SemaComptimeFunctionSource{declaration: declaration, symbol: graph.modules[declaring].impls[owner].methods[index].symbol.copy(), kind: sema_comptime_method_kind(graph.modules[declaring].impls[owner].methods[index].declaration, graph.modules[declaring].impls[owner].target_type, graph.modules[declaring].impls[owner].trait_symbol), raw_protocol_return: graph.modules[declaring].impls[owner].methods[index].raw_protocol_return, base_module_index: declaring, tables_own: tables_own})
+            return Val(SemaComptimeFunctionSource{declaration: declaration, symbol: graph.modules[declaring].impls[owner].methods[index].symbol.copy(), kind: sema_comptime_method_kind(graph.modules[declaring].impls[owner].methods[index].declaration, graph.modules[declaring].impls[owner].target_type, graph.modules[declaring].impls[owner].trait_symbol), raw_protocol_return: graph.modules[declaring].impls[owner].methods[index].raw_protocol_return, base_module_index: declaring, tables_own: tables_own, impl_owner: owner, impl_method: index})
         }
         .Foreign(_, _) -> return None
     }
@@ -630,7 +632,11 @@ sema_check_comptime_function_with_hooks: fn(graph: SemaRegistrationGraph, enviro
         normalized_owner_type: sema_comptime_normalize_owner(^type_delta, environment, program, owner, module_identity)
         if type_is_none(normalized_owner_type) { return unresolved }
         owner_generics: sema_comptime_owner_generic_params(^type_delta, environment, program, normalized_owner_type, module_identity, ^diagnostics)
-        environment.generic_params = owner_generics.params.copy()
+        ^comptime_generic_params: owner_generics.params.copy()
+        if source.impl_owner >= 0 && source.impl_method >= 0 {
+            sema_check_impl_conditions_params(^type_delta, graph, module_identity, graph.modules[source.base_module_index].impls[source.impl_owner].methods[source.impl_method].impl_conditions, ^comptime_generic_params, ^diagnostics)
+        }
+        environment.generic_params = comptime_generic_params.move()
         if !owner_generics.complete { owner_generic_complete = false }
         function_kind = if source.kind == {
             .Method(convention, _) -> TFuncKind.Method{self_convention: convention, owner_type: normalized_owner_type}

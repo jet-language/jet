@@ -28,13 +28,12 @@
 //   reads (`context.<field>`, `context.get(key)`). Reading the context is
 //   no effect, so the function's effect row never shows it.
 // - Live reads: each `Query.filter` in the program's own code, and whether
-//   the compiler wrote its predicate as SQL over a table's field columns
-//   (the condition core.predicate's `sql_where` writes for it, which JetSema
-//   DataFilterSQL.jet passes to the Core function that fills the
-//   `QueryFilter` role). A table reads only the rows the condition holds
-//   for, and a live query over it re-runs only for a write that changes such
-//   a row; any other predicate reads the whole table, and its live query
-//   re-runs for every write to it.
+//   core.data lowered its predicate to SQL over a table's field columns
+//   (the condition core.predicate's `sql_where` writes for it, passed to
+//   core.data's filter lowering targets). A table reads only the rows the
+//   condition holds for, and a live query over it re-runs only for a write
+//   that changes such a row; any other predicate reads the whole table, and
+//   its live query re-runs for every write to it.
 // - Layout: in a program with a `run: fn`, the index width each `ID<T>`
 //   takes and its cause: the widest `Slots<T, N>` limit the program names
 //   for T (8, 16 or 32 bits), or 64 bits for an unbounded `Slots<T>` or a
@@ -202,34 +201,32 @@ jet_cli_context_key_name: fn(key: String) -> String { "`{symbol_key_leaf(key)}`"
 // The live read choices of the program's own `functions`, at the function's
 // line: each filter, with the SQL condition its table reads by, or why it
 // reads the whole table. A filter is a call of the Core function that fills
-// the `QueryFilter` role, whose declaration `decls` names by its function key.
+// the `QueryFilter` role or a `Query.__filter_sql_<n>` lowering target,
+// whose SQL condition literal is its condition argument.
 jet_cli_live_read_choices: fn(functions: [FnBody], decls: DeclTable, symbols: SymbolTable, out: ^[JetCLIChoice]) {
     ^filters: [String]{}
     loop function in functions {
-        if function.role == "QueryFilter" && module_is_core(function.module_identity) {
+        if module_is_core(function.module_identity) && function.role == "QueryFilter" {
             filters.push("{function.key}")
         }
-    }
-    if filters.len() == 0 {
-        return
     }
     loop function in functions {
         if function.synthetic || module_is_core(function.module_identity) { skip }
         loop node in function.tree.nodes {
-            if node.kind == .Call(callee, _, args) && args.len() == 4 && filters.contains(decl_table_key(decls, symbols, callee)) {
-                ^condition: ""
-                if body_node(function.tree, args[1].value).kind == .StrLit(parts) {
-                    loop part in parts {
-                        if part == .Literal(text) { condition = "{condition}{text}" }
-                    }
-                }
-                ^text: "filter reads by SQL `{condition}`: a table reads only the rows it holds for, and a live query over it re-runs only for a write that changes one"
-                if condition == "" {
-                    text = "filter reads the whole table: its predicate is not comparisons of a `#Codable` row's `Int`, `String` or `Bool` fields with values joined by `&&` and `||`, so a live query over it re-runs for every write to the table"
-                }
-                choice: jet_cli_function_choice("live reads", function, text)
-                if !jet_cli_choice_seen(out, choice) { out.push(choice) }
+            ^condition_node: -1
+            if node.kind == .Call(callee, _, args) && args.len() >= 3 && filters.contains(decl_table_key(decls, symbols, callee)) {
+                condition_node = args[1].value
+            } else if node.kind == .MethodCall(_, method, _, args) && method.name.starts_with("__filter_sql_") && args.len() >= 2 {
+                condition_node = args[0].value
             }
+            if condition_node < 0 { skip }
+            condition: jet_cli_str_literal(function, condition_node)
+            ^text: "filter reads by SQL `{condition}`: a table reads only the rows it holds for, and a live query over it re-runs only for a write that changes one"
+            if condition == "" {
+                text = "filter reads the whole table: its predicate is not comparisons of a `#Codable` row's `Int`, `String` or `Bool` fields with values joined by `&&` and `||`, so a live query over it re-runs for every write to the table"
+            }
+            choice: jet_cli_function_choice("live reads", function, text)
+            if !jet_cli_choice_seen(out, choice) { out.push(choice) }
         }
     }
 }

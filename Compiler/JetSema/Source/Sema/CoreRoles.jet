@@ -1,8 +1,8 @@
 // The roles Core declarations fill. `#Builtin.Role(.AbsF32)`, jet_builtins'
-// Role marker, makes the function, method or trait it marks the one that
-// fills role `AbsF32`. Lowering then finds that declaration through its role
-// (FnBody.role and JetIR ir_core_role_row), never through its name.
-use jet_foundation.[CORE_BUILTINS_MODULE, Diagnostic, Marker, ModuleID, Span, Symbol, ast_expr_enum_lit, ast_expr_kind, module_is_core, owned_trait_for_role]
+// Role marker, makes the function, method, trait, struct or enum it marks the
+// one that fills role `AbsF32`. Lowering then finds that declaration through
+// its role (FnBody.role and JetIR ir_core_role_row), never through its name.
+use jet_foundation.[CORE_BUILTINS_MODULE, Diagnostic, Marker, ModuleID, Span, Symbol, SymbolID, ast_expr_enum_lit, ast_expr_kind, module_is_core, owned_trait_for_role]
 
 // The jet_builtins marker that gives a Core function its role.
 SEMA_CORE_ROLE_MARKER: "Role"
@@ -184,10 +184,62 @@ sema_core_role_case: fn(graph: SemaRegistrationGraph, kind: SemaCoreRoleKind, ro
     None
 }
 
-// Each role is filled at most once: a Core function, method or trait that
-// fills a role an earlier one, or a compiler-owned trait (OWNED_TRAITS
-// `role`, the `#Builtin.Role(.X)` of Compiler/Prelude/Traits.jet), already
-// fills is E1014, at its name. Gives the roles the owned traits and the
+// The role that `nominal` of Core module `module_identity` fills (a trait,
+// struct or enum marked `#Builtin.Role(.X)`), or "" when it fills none.
+sema_core_nominal_role: fn(graph: SemaRegistrationGraph, module_identity: ModuleID, nominal: SemaRegistrationNominal) -> String {
+    if !module_is_core(module_identity) { return "" }
+    if nominal.source == .SourceAST(item) {
+        if item == .Trait(definition) {
+            if definition.markers.len() == 0 { return "" }
+            return sema_core_role(definition.markers, graph, module_identity)
+        } else if item == .Struct(definition) {
+            if definition.type_markers.len() == 0 { return "" }
+            return sema_core_role(definition.type_markers, graph, module_identity)
+        } else if item == .Enum(definition) {
+            if definition.type_markers.len() == 0 { return "" }
+            return sema_core_role(definition.type_markers, graph, module_identity)
+        }
+    }
+    ""
+}
+
+// The role that the Core nominal at `row` fills, or "" when it fills none.
+sema_core_nominal_row_role: fn(graph: SemaRegistrationGraph, row: SemaRegistrationRowRef) -> String {
+    module_row: graph.modules[row.module_index]
+    sema_core_nominal_role(graph, module_row.module_identity, module_row.nominals[row.row])
+}
+
+// The Core nominal (trait, struct or enum) that fills `role`, or None when
+// no loaded Core nominal fills it.
+sema_core_role_nominal: fn(graph: SemaRegistrationGraph, role: String) -> SemaRegistrationRowRef? {
+    if role == "" { return None }
+    loop (module_index, module_row) in graph.modules {
+        if !module_is_core(module_row.module_identity) { skip }
+        loop (row, nominal) in module_row.nominals {
+            if sema_core_nominal_role(graph, module_row.module_identity, nominal) == role {
+                return Val(SemaRegistrationRowRef{module_index: module_index, row: row})
+            }
+        }
+    }
+    None
+}
+
+// The symbol id of the Core nominal that fills `role`, or None when none does.
+sema_core_role_nominal_symbol: fn(graph: SemaRegistrationGraph, role: String) -> SymbolID? {
+    row: sema_core_role_nominal(graph, role) ?? return None
+    Val(graph.modules[row.module_index].nominals[row.row].symbol.id)
+}
+
+// The declared name of the Core nominal that fills `role`, or "" when none does.
+sema_core_role_nominal_name: fn(graph: SemaRegistrationGraph, role: String) -> String {
+    row: sema_core_role_nominal(graph, role) ?? return ""
+    "{graph.modules[row.module_index].nominals[row.row].symbol.name}"
+}
+
+// Each role is filled at most once: a Core function, method, trait, struct or
+// enum that fills a role an earlier one, or a compiler-owned trait
+// (OWNED_TRAITS `role`, the `#Builtin.Role(.X)` of Compiler/Prelude/Traits.jet),
+// already fills is E1014, at its name. Gives the roles the owned traits and the
 // loaded Core declarations fill, for sema_core_roles_check_filled.
 sema_core_roles_check: fn(graph: ^SemaRegistrationGraph) -> SemaCoreRoleFill {
     kind: sema_core_role_kind(graph) ?? return SemaCoreRoleFill{kind: None, fillers: [String]{}}
@@ -213,9 +265,25 @@ sema_core_roles_check: fn(graph: ^SemaRegistrationGraph) -> SemaCoreRoleFill {
             }
             if nominal.source == .SourceAST(item) {
                 if item == .Trait(definition) {
-                    role: sema_core_role(definition.markers, graph, module_row.module_identity)
-                    if role != "" {
-                        sema_core_role_record(graph, kind, role, sema_graph_name_text(graph, definition.name), definition.name_span, module_index, ^fillers, ^problems)
+                    if definition.markers.len() > 0 {
+                        role: sema_core_role(definition.markers, graph, module_row.module_identity)
+                        if role != "" {
+                            sema_core_role_record(graph, kind, role, sema_graph_name_text(graph, definition.name), definition.name_span, module_index, ^fillers, ^problems)
+                        }
+                    }
+                } else if item == .Struct(definition) {
+                    if definition.type_markers.len() > 0 {
+                        role: sema_core_role(definition.type_markers, graph, module_row.module_identity)
+                        if role != "" {
+                            sema_core_role_record(graph, kind, role, sema_graph_name_text(graph, definition.name), definition.name_span, module_index, ^fillers, ^problems)
+                        }
+                    }
+                } else if item == .Enum(definition) {
+                    if definition.type_markers.len() > 0 {
+                        role: sema_core_role(definition.type_markers, graph, module_row.module_identity)
+                        if role != "" {
+                            sema_core_role_record(graph, kind, role, sema_graph_name_text(graph, definition.name), definition.name_span, module_index, ^fillers, ^problems)
+                        }
                     }
                 }
             }

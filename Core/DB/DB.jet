@@ -2692,6 +2692,9 @@ priv where_sql_bind_captures: fn(expr: predicate.PredicateExpr, written: ExprInf
 }
 
 priv where_sql_collect_names: fn(node: ExprInfo, names: ^[String], types: ^[Type]) {
+    if node.kind == .Other && (node.text == "type_shape" || node.text == "callee_body" || node.text == "fn_body") {
+        return
+    }
     if node.kind == .Name && node.text != "" && node.type.name != "" && node.type.name != "_" {
         if !names.contains(node.text) {
             names.push(node.text.copy())
@@ -2914,6 +2917,7 @@ Table: struct<K: [Encode, Decode, Comparable], T: [Encode, Decode]> {
     /// }
     /// refused // => true
     /// ```
+    #DBPolicySQL
     guard: fn(self, check: ^^fn(T, Op, Who, Store) -[DB.Read, State]> Bool DBError!) -> Table<K, T> {
         Table<K, T>{state: self.state.copy(), name: self.name.copy(), key_of: self.key_of.copy(), search_of: self.search_of.copy(), policy: Val(check.move()), policy_join: None}
     }
@@ -8336,3 +8340,965 @@ priv assert_refused: fn(v: CrashRefusalVerdict, expected_substr: String, label: 
     )
     files.remove_all(work_dir) !! ()
 }
+
+// =========================================================================
+// Row-policy SQL semi-join lowering (`#DBPolicySQL` -> `Table.__guard_plan`)
+// =========================================================================
+//
+// Compiles a `Table.guard(policy)` row policy's `Op.Read` path into SQL
+// key-lookup semi-joins (`core.db.Table.__guard_plan`). A policy whose reads
+// on `Op.Read` are key lookups (`store.table("name", ...).get(key)`) over
+// the row's `#Codable` scalar fields and/or the caller's account compiles into
+// `EXISTS (SELECT 1 FROM "<name>" AS __jp<i> WHERE ...)` so queries enforce
+// the policy in one SQL statement. Any other policy gets a `per_row\t<reason>`
+// plan, runs per row memoized per key in the transaction (`DBState.looked`),
+// and is named by `jet inspect choices`.
+priv POLICY_SYM_UNKNOWN: 0
+priv POLICY_SYM_ROW: 1
+priv POLICY_SYM_ROW_FIELD: 2
+priv POLICY_SYM_OP_READ: 3
+priv POLICY_SYM_WHO: 4
+priv POLICY_SYM_CALLER: 5
+priv POLICY_SYM_STORE: 6
+priv POLICY_SYM_TABLE: 7
+priv POLICY_SYM_LOOKUP: 8
+priv POLICY_SYM_LOOKUP_EXISTS: 9
+priv POLICY_SYM_FOUND_ROW: 10
+priv POLICY_SYM_FOUND_FIELD: 11
+priv POLICY_SYM_BOOL: 12
+priv POLICY_SYM_INT: 13
+priv POLICY_SYM_STR: 14
+priv POLICY_SYM_OK: 15
+priv POLICY_SYM_ERR: 16
+priv POLICY_SYM_NONE: 17
+priv POLICY_SYM_VAL: 18
+priv POLICY_SYM_AND: 19
+priv POLICY_SYM_OP_OTHER: 20
+
+priv DBPolicySym: struct {
+    kind: Int,
+    text: String,
+    flag: Bool,
+    lookup_index: Int,
+    inner_kind: Int,
+    inner_text: String,
+    inner_flag: Bool,
+    inner_lookup: Int,
+    left_lookup: Int,
+    right_lookup: Int,
+}
+
+priv DBPolicyBinding: struct {
+    name: String,
+    value: DBPolicySym,
+}
+
+priv DBPolicyJoinCol: struct {
+    join_col: String,
+    source_kind: String,
+    source_value: String,
+}
+
+priv DBPolicyLookup: struct {
+    table: String,
+    columns: [DBPolicyJoinCol],
+}
+
+priv DBPolicyEvalState: struct {
+    row_fields: [String],
+    lookups: [DBPolicyLookup],
+    requires_account: Bool,
+    failed_reason: String,
+}
+
+priv DBPolicyBlockResult: struct {
+    returned: Bool,
+    value: DBPolicySym,
+}
+
+priv DBPolicyPlan: struct {
+    policy_name: String,
+    join_spec: String,
+}
+
+priv DBPolicyArm: struct {
+    cond: ExprInfo,
+    body: [ExprInfo],
+}
+
+priv db_policy_sym_plain: fn(kind: Int) -> DBPolicySym {
+    DBPolicySym{kind: kind, text: "", flag: false, lookup_index: -1, inner_kind: POLICY_SYM_UNKNOWN, inner_text: "", inner_flag: false, inner_lookup: -1, left_lookup: -1, right_lookup: -1}
+}
+
+priv db_policy_sym_text: fn(kind: Int, text: String) -> DBPolicySym {
+    DBPolicySym{kind: kind, text: "{text}", flag: false, lookup_index: -1, inner_kind: POLICY_SYM_UNKNOWN, inner_text: "", inner_flag: false, inner_lookup: -1, left_lookup: -1, right_lookup: -1}
+}
+
+priv db_policy_sym_bool: fn(flag: Bool) -> DBPolicySym {
+    DBPolicySym{kind: POLICY_SYM_BOOL, text: "", flag: flag, lookup_index: -1, inner_kind: POLICY_SYM_UNKNOWN, inner_text: "", inner_flag: false, inner_lookup: -1, left_lookup: -1, right_lookup: -1}
+}
+
+priv db_policy_sym_lookup: fn(kind: Int, index: Int) -> DBPolicySym {
+    DBPolicySym{kind: kind, text: "", flag: false, lookup_index: index, inner_kind: POLICY_SYM_UNKNOWN, inner_text: "", inner_flag: false, inner_lookup: -1, left_lookup: -1, right_lookup: -1}
+}
+
+priv db_policy_sym_wrap: fn(kind: Int, inner: DBPolicySym) -> DBPolicySym {
+    DBPolicySym{kind: kind, text: "", flag: false, lookup_index: -1, inner_kind: inner.kind, inner_text: "{inner.text}", inner_flag: inner.flag, inner_lookup: inner.lookup_index, left_lookup: inner.left_lookup, right_lookup: inner.right_lookup}
+}
+
+priv db_policy_sym_unwrap: fn(value: DBPolicySym) -> DBPolicySym {
+    DBPolicySym{kind: value.inner_kind, text: "{value.inner_text}", flag: value.inner_flag, lookup_index: value.inner_lookup, inner_kind: POLICY_SYM_UNKNOWN, inner_text: "", inner_flag: false, inner_lookup: -1, left_lookup: value.left_lookup, right_lookup: value.right_lookup}
+}
+
+priv db_policy_sym_and: fn(left: Int, right: Int) -> DBPolicySym {
+    DBPolicySym{kind: POLICY_SYM_AND, text: "", flag: false, lookup_index: -1, inner_kind: POLICY_SYM_UNKNOWN, inner_text: "", inner_flag: false, inner_lookup: -1, left_lookup: left, right_lookup: right}
+}
+
+priv db_policy_env_get: fn(env: [DBPolicyBinding], name: String) -> DBPolicySym {
+    ^at: env.len() - 1
+    loop at >= 0 {
+        if env[at].name == name { return env[at].value.copy() }
+        at -= 1
+    }
+    db_policy_sym_plain(POLICY_SYM_UNKNOWN)
+}
+
+priv db_policy_env_set: fn(env: ^[DBPolicyBinding], name: String, value: DBPolicySym) {
+    ^at: env.len() - 1
+    loop at >= 0 {
+        if env[at].name == name {
+            env[at].value = value.copy()
+            return
+        }
+        at -= 1
+    }
+    env.push(DBPolicyBinding{name: "{name}", value: value.copy()})
+}
+
+priv db_policy_clone_env: fn(env: [DBPolicyBinding]) -> [DBPolicyBinding] {
+    ^out: [DBPolicyBinding]{}
+    loop b in env {
+        out.push(DBPolicyBinding{name: b.name.copy(), value: b.value.copy()})
+    }
+    out
+}
+
+priv db_policy_fail: fn(state: ^DBPolicyEvalState, reason: String) {
+    if state.failed_reason == "" { state.failed_reason = "{reason}" }
+}
+
+priv db_policy_find_child: fn(node: ExprInfo, tag: String) -> ExprInfo? {
+    loop child in node.args {
+        if child.kind == .Other && child.text == tag { return Val(child.copy()) }
+    }
+    None
+}
+
+priv db_policy_row_fields_from_shape: fn(param: ExprInfo) -> [String] {
+    ^out: [String]{}
+    shape: db_policy_find_child(param, "type_shape") ?? return out
+    ^has_codable: false
+    ^has_encode: false
+    ^has_decode: false
+    ^migrated: false
+    loop entry in shape.args {
+        if entry.kind == .Other {
+            if entry.text == "derive:Codable" { has_codable = true }
+            if entry.text == "derive:Encode" { has_encode = true }
+            if entry.text == "derive:Decode" { has_decode = true }
+            if entry.text == "migrated" { migrated = true }
+        }
+    }
+    if !(has_codable || (has_encode && has_decode)) || migrated { return out }
+    loop entry in shape.args {
+        if entry.kind != .Other || !entry.text.starts_with("field_shape:") { skip }
+        field_name: entry.text.slice(12, entry.text.len())
+        ^wire_key: field_name.copy()
+        ^skipped: false
+        ^computed: false
+        loop meta in entry.args {
+            if meta.kind == .String { wire_key = meta.text.copy() }
+            if meta.kind == .Other && meta.text == "skip" { skipped = true }
+            if meta.kind == .Other && meta.text == "computed" { computed = true }
+        }
+        if skipped || computed || wire_key != field_name { skip }
+        is_int: entry.type.name == "Int" && entry.type.kind == .Number(true, false)
+        is_str: entry.type.name == "String" && entry.type.kind == .Builtin
+        is_bool: entry.type.name == "Bool" && entry.type.kind == .Builtin
+        if is_int || is_str || is_bool { out.push(field_name) }
+    }
+    out
+}
+
+priv db_policy_key_struct_ok: fn(struct_node: ExprInfo) -> Bool {
+    shape: db_policy_find_child(struct_node, "type_shape") ?? return false
+    ^has_codable: false
+    ^has_encode: false
+    ^has_decode: false
+    loop entry in shape.args {
+        if entry.kind == .Other {
+            if entry.text == "derive:Codable" { has_codable = true }
+            if entry.text == "derive:Encode" { has_encode = true }
+            if entry.text == "derive:Decode" { has_decode = true }
+        }
+    }
+    if !(has_codable || (has_encode && has_decode)) { return false }
+    loop entry in shape.args {
+        if entry.kind != .Other || !entry.text.starts_with("field_shape:") { skip }
+        field_name: entry.text.slice(12, entry.text.len())
+        ^wire_key: field_name.copy()
+        ^skipped: false
+        ^computed: false
+        loop meta in entry.args {
+            if meta.kind == .String { wire_key = meta.text.copy() }
+            if meta.kind == .Other && meta.text == "skip" { skipped = true }
+            if meta.kind == .Other && meta.text == "computed" { computed = true }
+        }
+        if skipped || computed { skip }
+        if wire_key != field_name { return false }
+    }
+    true
+}
+
+priv db_policy_col_from_sym: fn(join_col: String, sym: DBPolicySym) -> DBPolicyJoinCol? {
+    if sym.kind == POLICY_SYM_ROW_FIELD {
+        return Val(DBPolicyJoinCol{join_col: "{join_col}", source_kind: "field", source_value: "{sym.text}"})
+    }
+    if sym.kind == POLICY_SYM_CALLER {
+        return Val(DBPolicyJoinCol{join_col: "{join_col}", source_kind: "caller", source_value: ""})
+    }
+    if sym.kind == POLICY_SYM_INT {
+        return Val(DBPolicyJoinCol{join_col: "{join_col}", source_kind: "int", source_value: "{sym.text}"})
+    }
+    if sym.kind == POLICY_SYM_BOOL {
+        return Val(DBPolicyJoinCol{join_col: "{join_col}", source_kind: "bool", source_value: if sym.flag { "true" } else { "false" }})
+    }
+    if sym.kind == POLICY_SYM_STR {
+        return Val(DBPolicyJoinCol{join_col: "{join_col}", source_kind: "text", source_value: "{sym.text}"})
+    }
+    None
+}
+
+priv db_policy_is_op_variant: fn(expr: ExprInfo, variant: String) -> Bool {
+    if expr.kind == .Other && expr.text == ("enum:{variant}") && expr.args.len() == 0 { return true }
+    if expr.kind == .Field && expr.text == variant && expr.args.len() >= 1 {
+        base: expr.args[0]
+        if (base.kind == .Name || base.kind == .Param) && base.text == "Op" { return true }
+        if base.kind == .Field && base.text == "Op" { return true }
+    }
+    false
+}
+
+priv db_policy_eval_key_lookup: fn(table_name: String, key_expr: ExprInfo, env: ^[DBPolicyBinding], state: ^DBPolicyEvalState, depth: Int) -> DBPolicySym {
+    ^columns: [DBPolicyJoinCol]{}
+    if key_expr.kind == .Other && key_expr.text.starts_with("struct:") {
+        record_name: key_expr.text.slice(7, key_expr.text.len())
+        if !db_policy_key_struct_ok(key_expr) {
+            db_policy_fail(^state, "key struct `{record_name}` is not a derived `#Codable` record")
+            return db_policy_sym_plain(POLICY_SYM_UNKNOWN)
+        }
+        loop child in key_expr.args {
+            if child.kind != .Other || !child.text.starts_with("field:") || child.args.len() != 1 { skip }
+            field_name: child.text.slice(6, child.text.len())
+            val: db_policy_eval_expr(child.args[0], ^env, ^state, depth)
+            col: db_policy_col_from_sym(field_name, val) ?? {
+                db_policy_fail(^state, "key lookup on `{table_name}` uses a non-column key expression")
+                return db_policy_sym_plain(POLICY_SYM_UNKNOWN)
+            }
+            columns.push(col)
+        }
+    } else {
+        val: db_policy_eval_expr(key_expr, ^env, ^state, depth)
+        col: db_policy_col_from_sym("key", val) ?? {
+            db_policy_fail(^state, "key lookup on `{table_name}` uses a non-column key expression")
+            return db_policy_sym_plain(POLICY_SYM_UNKNOWN)
+        }
+        columns.push(col)
+    }
+    if columns.len() == 0 {
+        db_policy_fail(^state, "key lookup on `{table_name}` has no key columns")
+        return db_policy_sym_plain(POLICY_SYM_UNKNOWN)
+    }
+    idx: state.lookups.len()
+    state.lookups.push(DBPolicyLookup{table: "{table_name}", columns: columns})
+    db_policy_sym_lookup(POLICY_SYM_LOOKUP, idx)
+}
+
+priv db_policy_eval_binary: fn(op: String, left_expr: ExprInfo, right_expr: ExprInfo, env: ^[DBPolicyBinding], state: ^DBPolicyEvalState, depth: Int) -> DBPolicySym {
+    left: db_policy_eval_expr(left_expr, ^env, ^state, depth)
+    right: db_policy_eval_expr(right_expr, ^env, ^state, depth)
+    if op == "==" || op == "!=" {
+        is_eq: op == "=="
+        if left.kind == POLICY_SYM_OP_READ && right.kind == POLICY_SYM_OP_READ {
+            return db_policy_sym_bool(is_eq)
+        }
+        if left.kind == POLICY_SYM_OP_READ && right.kind == POLICY_SYM_OP_OTHER {
+            return db_policy_sym_bool(!is_eq)
+        }
+        if right.kind == POLICY_SYM_OP_READ && left.kind == POLICY_SYM_OP_OTHER {
+            return db_policy_sym_bool(!is_eq)
+        }
+        if left.kind == POLICY_SYM_LOOKUP && right.kind == POLICY_SYM_NONE && !is_eq {
+            return db_policy_sym_lookup(POLICY_SYM_LOOKUP_EXISTS, left.lookup_index)
+        }
+        if right.kind == POLICY_SYM_LOOKUP && left.kind == POLICY_SYM_NONE && !is_eq {
+            return db_policy_sym_lookup(POLICY_SYM_LOOKUP_EXISTS, right.lookup_index)
+        }
+        if left.kind == POLICY_SYM_VAL && left.inner_kind == POLICY_SYM_CALLER && right.kind == POLICY_SYM_NONE && !is_eq {
+            state.requires_account = true
+            return db_policy_sym_bool(true)
+        }
+        if right.kind == POLICY_SYM_VAL && right.inner_kind == POLICY_SYM_CALLER && left.kind == POLICY_SYM_NONE && !is_eq {
+            state.requires_account = true
+            return db_policy_sym_bool(true)
+        }
+        if left.kind == POLICY_SYM_BOOL && right.kind == POLICY_SYM_BOOL {
+            return db_policy_sym_bool(if is_eq { left.flag == right.flag } else { left.flag != right.flag })
+        }
+        return db_policy_sym_plain(POLICY_SYM_UNKNOWN)
+    }
+    if op == "&&" {
+        if (left.kind == POLICY_SYM_BOOL && !left.flag) || (right.kind == POLICY_SYM_BOOL && !right.flag) {
+            return db_policy_sym_bool(false)
+        }
+        if left.kind == POLICY_SYM_BOOL && left.flag { return right }
+        if right.kind == POLICY_SYM_BOOL && right.flag { return left }
+        if left.kind == POLICY_SYM_LOOKUP_EXISTS && right.kind == POLICY_SYM_LOOKUP_EXISTS {
+            return db_policy_sym_and(left.lookup_index, right.lookup_index)
+        }
+        return db_policy_sym_plain(POLICY_SYM_UNKNOWN)
+    }
+    if op == "||" {
+        if (left.kind == POLICY_SYM_BOOL && left.flag) || (right.kind == POLICY_SYM_BOOL && right.flag) {
+            return db_policy_sym_bool(true)
+        }
+        if left.kind == POLICY_SYM_BOOL && !left.flag { return right }
+        if right.kind == POLICY_SYM_BOOL && !right.flag { return left }
+        if left.kind == POLICY_SYM_FOUND_FIELD && right.kind == POLICY_SYM_LOOKUP_EXISTS && left.lookup_index == right.lookup_index {
+            return right
+        }
+        if right.kind == POLICY_SYM_FOUND_FIELD && left.kind == POLICY_SYM_LOOKUP_EXISTS && left.lookup_index == right.lookup_index {
+            return left
+        }
+        return db_policy_sym_plain(POLICY_SYM_UNKNOWN)
+    }
+    db_policy_sym_plain(POLICY_SYM_UNKNOWN)
+}
+
+priv db_policy_success: fn(value: DBPolicySym) -> DBPolicySym {
+    if value.kind == POLICY_SYM_OK || value.kind == POLICY_SYM_ERR || value.kind == POLICY_SYM_UNKNOWN { return value.copy() }
+    db_policy_sym_wrap(POLICY_SYM_OK, value)
+}
+
+priv db_policy_block_stmts: fn(node: ExprInfo) -> [ExprInfo] {
+    if node.kind == .Block { return node.args.copy() }
+    [ExprInfo]{node.copy()}
+}
+
+priv db_policy_eval_callee_lambda: fn(callee_lambda: ExprInfo, call_args: [ExprInfo], caller_env: ^[DBPolicyBinding], state: ^DBPolicyEvalState, depth: Int, callee_name: String) -> DBPolicySym {
+    if callee_lambda.kind != .Lambda || callee_lambda.args.len() < 1 {
+        return db_policy_sym_plain(POLICY_SYM_UNKNOWN)
+    }
+    param_count: callee_lambda.args.len() - 1
+    if param_count != call_args.len() {
+        db_policy_fail(^state, "calls `{callee_name}()` with mismatched arity")
+        return db_policy_sym_plain(POLICY_SYM_UNKNOWN)
+    }
+    ^inner_env: [DBPolicyBinding]{}
+    loop i in 0..<param_count {
+        val: db_policy_eval_expr(call_args[i], ^caller_env, ^state, depth)
+        inner_env.push(DBPolicyBinding{name: callee_lambda.args[i].text.copy(), value: val})
+    }
+    body_node: callee_lambda.args[param_count]
+    result: db_policy_eval_stmts(db_policy_block_stmts(body_node), ^inner_env, ^state, depth)
+    if body_node.type.kind == .Result { return db_policy_success(result.value) }
+    result.value.copy()
+}
+
+priv db_policy_pattern_has_variant: fn(pattern: ExprInfo, name: String) -> Bool {
+    if pattern.kind == .Other && pattern.text == ("pat_variant:{name}") { return true }
+    if pattern.kind == .Other && pattern.text == "pat_or" {
+        loop alt in pattern.args {
+            if db_policy_pattern_has_variant(alt, name) { return true }
+        }
+    }
+    false
+}
+
+priv db_policy_pattern_account_binding: fn(pattern: ExprInfo) -> String? {
+    if pattern.kind == .Other && pattern.text == "pat_variant:Account" && pattern.args.len() == 1 {
+        slot: pattern.args[0]
+        if slot.kind == .Other && slot.text.starts_with("pat_bind:") {
+            return Val(slot.text.slice(9, slot.text.len()))
+        }
+        if slot.kind == .Other && slot.text == "pat_wildcard" { return Val("_") }
+    }
+    None
+}
+
+priv db_policy_pat_first_bind: fn(pattern: ExprInfo) -> String {
+    if pattern.args.len() == 1 {
+        slot: pattern.args[0]
+        if slot.kind == .Other && slot.text.starts_with("pat_bind:") {
+            return slot.text.slice(9, slot.text.len())
+        }
+    }
+    "_"
+}
+
+priv db_policy_eval_who_switch: fn(arms: [DBPolicyArm], else_body: [ExprInfo]?, env: ^[DBPolicyBinding], state: ^DBPolicyEvalState, depth: Int) -> DBPolicyBlockResult {
+    ^account_arm: -1
+    ^account_name: ""
+    ^anon_arm: -1
+    loop i in 0..<arms.len() {
+        cond: arms[i].cond
+        if cond.kind == .Other && cond.text == "pattern_test" && cond.args.len() == 2 {
+            pat: cond.args[1]
+            if db_policy_pattern_account_binding(pat) == .Val(bind_name) {
+                account_arm = i
+                account_name = bind_name
+            }
+            if db_policy_pattern_has_variant(pat, "Anonymous") { anon_arm = i }
+        }
+    }
+    if account_arm < 0 {
+        db_policy_fail(^state, "branches on `who` without an `.Account` arm")
+        return DBPolicyBlockResult{returned: false, value: db_policy_sym_plain(POLICY_SYM_UNKNOWN)}
+    }
+    ^anon_ok: false
+    if anon_arm >= 0 {
+        ^anon_env: db_policy_clone_env(env)
+        anon_res: db_policy_eval_stmts(arms[anon_arm].body, ^anon_env, ^state, depth)
+        if anon_res.value.kind == POLICY_SYM_NONE || (anon_res.value.kind == POLICY_SYM_OK && anon_res.value.inner_kind == POLICY_SYM_BOOL && !anon_res.value.inner_flag) {
+            anon_ok = true
+        }
+    } else if else_body == .Val(body) {
+        ^anon_env: db_policy_clone_env(env)
+        anon_res: db_policy_eval_stmts(body, ^anon_env, ^state, depth)
+        if anon_res.value.kind == POLICY_SYM_NONE || (anon_res.value.kind == POLICY_SYM_OK && anon_res.value.inner_kind == POLICY_SYM_BOOL && !anon_res.value.inner_flag) {
+            anon_ok = true
+        }
+    }
+    if !anon_ok {
+        db_policy_fail(^state, "anonymous caller branch is not a simple denial")
+        return DBPolicyBlockResult{returned: false, value: db_policy_sym_plain(POLICY_SYM_UNKNOWN)}
+    }
+    state.requires_account = true
+    if account_name != "" && account_name != "_" {
+        db_policy_env_set(^env, account_name, db_policy_sym_plain(POLICY_SYM_CALLER))
+    }
+    db_policy_eval_stmts(arms[account_arm].body, ^env, ^state, depth)
+}
+
+priv db_policy_eval_lookup_switch: fn(lookup_index: Int, arms: [DBPolicyArm], env: ^[DBPolicyBinding], state: ^DBPolicyEvalState, depth: Int) -> DBPolicyBlockResult {
+    ^ok_arm: -1
+    ^ok_bind: ""
+    ^val_arm: -1
+    ^val_bind: ""
+    ^none_arm: -1
+    ^err_arm: -1
+    loop i in 0..<arms.len() {
+        cond: arms[i].cond
+        if cond.kind == .Other && cond.text == "pattern_test" && cond.args.len() == 2 {
+            pat: cond.args[1]
+            if pat.kind == .Other {
+                if pat.text.starts_with("pat_ok:") {
+                    ok_arm = i
+                    ok_bind = pat.text.slice(7, pat.text.len())
+                } else if pat.text.starts_with("pat_present:") {
+                    val_arm = i
+                    val_bind = pat.text.slice(12, pat.text.len())
+                } else if pat.text == "pat_absent" {
+                    none_arm = i
+                } else if pat.text.starts_with("pat_err:") {
+                    err_arm = i
+                } else if pat.text == "pat_variant:Ok" {
+                    ok_arm = i
+                    ok_bind = db_policy_pat_first_bind(pat)
+                } else if pat.text == "pat_variant:Val" {
+                    val_arm = i
+                    val_bind = db_policy_pat_first_bind(pat)
+                } else if pat.text == "pat_variant:None" {
+                    none_arm = i
+                } else if pat.text == "pat_variant:Err" {
+                    err_arm = i
+                }
+            }
+        }
+    }
+    if ok_arm >= 0 && err_arm >= 0 {
+        if ok_bind != "" && ok_bind != "_" {
+            db_policy_env_set(^env, ok_bind, db_policy_sym_lookup(POLICY_SYM_LOOKUP, lookup_index))
+        }
+        return db_policy_eval_stmts(arms[ok_arm].body, ^env, ^state, depth)
+    }
+    if val_arm >= 0 && none_arm >= 0 {
+        ^val_env: db_policy_clone_env(env)
+        if val_bind != "" && val_bind != "_" {
+            db_policy_env_set(^val_env, val_bind, db_policy_sym_lookup(POLICY_SYM_FOUND_ROW, lookup_index))
+        }
+        val_res: db_policy_eval_stmts(arms[val_arm].body, ^val_env, ^state, depth)
+        ^none_env: db_policy_clone_env(env)
+        none_res: db_policy_eval_stmts(arms[none_arm].body, ^none_env, ^state, depth)
+        val_is_true: val_res.value.kind == POLICY_SYM_OK && val_res.value.inner_kind == POLICY_SYM_BOOL && val_res.value.inner_flag
+        none_is_false: none_res.value.kind == POLICY_SYM_OK && none_res.value.inner_kind == POLICY_SYM_BOOL && !none_res.value.inner_flag
+        if val_is_true && none_is_false {
+            return DBPolicyBlockResult{returned: val_res.returned && none_res.returned, value: db_policy_sym_wrap(POLICY_SYM_OK, db_policy_sym_lookup(POLICY_SYM_LOOKUP_EXISTS, lookup_index))}
+        }
+        if !val_res.returned && !none_res.returned {
+            loop i in 0..<env.len() {
+                before: env[i].value
+                after_val: db_policy_env_get(val_env, env[i].name)
+                after_none: db_policy_env_get(none_env, env[i].name)
+                if before.kind == POLICY_SYM_BOOL && !before.flag && after_none.kind == POLICY_SYM_BOOL && !after_none.flag {
+                    if after_val.kind == POLICY_SYM_BOOL && after_val.flag {
+                        env[i].value = db_policy_sym_lookup(POLICY_SYM_LOOKUP_EXISTS, lookup_index)
+                    } else if after_val.kind == POLICY_SYM_FOUND_FIELD && after_val.lookup_index == lookup_index {
+                        env[i].value = after_val
+                    }
+                }
+            }
+            return DBPolicyBlockResult{returned: false, value: db_policy_sym_plain(POLICY_SYM_UNKNOWN)}
+        }
+    }
+    db_policy_fail(^state, "key lookup branch inspects row contents beyond presence")
+    DBPolicyBlockResult{returned: false, value: db_policy_sym_plain(POLICY_SYM_UNKNOWN)}
+}
+
+priv db_policy_eval_if_match: fn(root: ExprInfo, subject: ExprInfo, env: ^[DBPolicyBinding], state: ^DBPolicyEvalState, depth: Int) -> DBPolicySym {
+    subj: db_policy_eval_expr(subject, ^env, ^state, depth)
+    ^arms: [DBPolicyArm]{}
+    ^else_body: [ExprInfo]?{None}
+    ^cursor: root.copy()
+    loop {
+        if cursor.kind == .Other && cursor.text == "if" && cursor.args.len() == 3 {
+            cond: cursor.args[0]
+            then_branch: cursor.args[1]
+            else_branch: cursor.args[2]
+            if cond.kind == .Other && cond.text == "pattern_test" {
+                arms.push(DBPolicyArm{cond: cond.copy(), body: db_policy_block_stmts(then_branch)})
+                if else_branch.kind == .Other && else_branch.text == "if" {
+                    cursor = else_branch.copy()
+                    skip
+                }
+                if else_branch.kind == .Other && else_branch.text == "no_else" { break }
+                else_body = Val(db_policy_block_stmts(else_branch))
+                break
+            }
+        }
+        break
+    }
+    if subj.kind == POLICY_SYM_WHO {
+        return db_policy_eval_who_switch(arms, else_body, ^env, ^state, depth).value
+    }
+    if subj.kind == POLICY_SYM_LOOKUP {
+        return db_policy_eval_lookup_switch(subj.lookup_index, arms, ^env, ^state, depth).value
+    }
+    db_policy_fail(^state, "branches on values outside key lookups")
+    db_policy_sym_plain(POLICY_SYM_UNKNOWN)
+}
+
+priv db_policy_eval_expr: fn(expr: ExprInfo, env: ^[DBPolicyBinding], state: ^DBPolicyEvalState, depth: Int) -> DBPolicySym {
+    if expr.kind == .Name || expr.kind == .Param {
+        return db_policy_env_get(env, expr.text)
+    }
+    if expr.kind == .Bool { return db_policy_sym_bool(expr.text == "true") }
+    if expr.kind == .Int { return db_policy_sym_text(POLICY_SYM_INT, expr.text) }
+    if expr.kind == .String {
+        if expr.text.contains("\t") || expr.text.contains("\n") { return db_policy_sym_plain(POLICY_SYM_UNKNOWN) }
+        return db_policy_sym_text(POLICY_SYM_STR, expr.text)
+    }
+    if expr.kind == .Other {
+        if expr.text == "absent" { return db_policy_sym_plain(POLICY_SYM_NONE) }
+        if expr.text == "present" && expr.args.len() == 1 {
+            return db_policy_sym_wrap(POLICY_SYM_VAL, db_policy_eval_expr(expr.args[0], ^env, ^state, depth))
+        }
+        if expr.text == "ok" && expr.args.len() == 1 {
+            return db_policy_sym_wrap(POLICY_SYM_OK, db_policy_eval_expr(expr.args[0], ^env, ^state, depth))
+        }
+        if expr.text == "err" { return db_policy_sym_plain(POLICY_SYM_ERR) }
+        if expr.text == "enum:None" && expr.args.len() == 0 { return db_policy_sym_plain(POLICY_SYM_NONE) }
+        if expr.text == "enum:Val" && expr.args.len() == 1 {
+            return db_policy_sym_wrap(POLICY_SYM_VAL, db_policy_eval_expr(expr.args[0], ^env, ^state, depth))
+        }
+        if expr.text == "enum:Read" && expr.args.len() == 0 { return db_policy_sym_plain(POLICY_SYM_OP_READ) }
+        if (expr.text == "enum:Insert" || expr.text == "enum:Update" || expr.text == "enum:Delete") && expr.args.len() == 0 {
+            return db_policy_sym_plain(POLICY_SYM_OP_OTHER)
+        }
+        if expr.text == "or_fallback_return" && expr.args.len() >= 1 {
+            val: db_policy_eval_expr(expr.args[0], ^env, ^state, depth)
+            if val.kind == POLICY_SYM_VAL && val.inner_kind == POLICY_SYM_CALLER && expr.args.len() == 2 {
+                fb: db_policy_eval_expr(expr.args[1], ^env, ^state, depth)
+                if fb.kind == POLICY_SYM_OK && fb.inner_kind == POLICY_SYM_BOOL && !fb.inner_flag {
+                    state.requires_account = true
+                    return db_policy_sym_plain(POLICY_SYM_CALLER)
+                }
+            }
+            if val.kind == POLICY_SYM_LOOKUP && expr.args.len() == 2 {
+                ret_node: expr.args[1]
+                if (ret_node.kind == .Other && ret_node.text == "err") || (ret_node.kind == .Call && ret_node.text == "Err") {
+                    return val
+                }
+            }
+            return db_policy_sym_plain(POLICY_SYM_UNKNOWN)
+        }
+        if expr.text == "if" && expr.args.len() == 3 {
+            cond: expr.args[0]
+            then_branch: expr.args[1]
+            else_branch: expr.args[2]
+            if cond.kind == .Other && cond.text == "pattern_test" && cond.args.len() == 2 {
+                return db_policy_eval_if_match(expr, cond.args[0], ^env, ^state, depth)
+            }
+            cond_val: db_policy_eval_expr(cond, ^env, ^state, depth)
+            if cond_val.kind == POLICY_SYM_BOOL {
+                if cond_val.flag {
+                    return db_policy_eval_stmts(db_policy_block_stmts(then_branch), ^env, ^state, depth).value
+                }
+                if else_branch.kind == .Other && else_branch.text == "no_else" {
+                    return db_policy_sym_plain(POLICY_SYM_UNKNOWN)
+                }
+                return db_policy_eval_stmts(db_policy_block_stmts(else_branch), ^env, ^state, depth).value
+            }
+            return db_policy_sym_plain(POLICY_SYM_UNKNOWN)
+        }
+    }
+    if db_policy_is_op_variant(expr, "Read") { return db_policy_sym_plain(POLICY_SYM_OP_READ) }
+    if db_policy_is_op_variant(expr, "Insert") || db_policy_is_op_variant(expr, "Update") || db_policy_is_op_variant(expr, "Delete") {
+        return db_policy_sym_plain(POLICY_SYM_OP_OTHER)
+    }
+    if expr.kind == .Field && expr.args.len() >= 1 {
+        owner: db_policy_eval_expr(expr.args[0], ^env, ^state, depth)
+        if owner.kind == POLICY_SYM_ROW {
+            if state.row_fields.contains(expr.text) {
+                return db_policy_sym_text(POLICY_SYM_ROW_FIELD, expr.text)
+            }
+            db_policy_fail(^state, "row field `{expr.text}` has no SQL field column")
+            return db_policy_sym_plain(POLICY_SYM_UNKNOWN)
+        }
+        if owner.kind == POLICY_SYM_FOUND_ROW {
+            return db_policy_sym_lookup(POLICY_SYM_FOUND_FIELD, owner.lookup_index)
+        }
+        return db_policy_sym_plain(POLICY_SYM_UNKNOWN)
+    }
+    if expr.kind == .Unary && expr.text == "!" && expr.args.len() == 1 {
+        val: db_policy_eval_expr(expr.args[0], ^env, ^state, depth)
+        if val.kind == POLICY_SYM_BOOL { return db_policy_sym_bool(!val.flag) }
+        return db_policy_sym_plain(POLICY_SYM_UNKNOWN)
+    }
+    if expr.kind == .Binary && expr.args.len() == 2 {
+        return db_policy_eval_binary(expr.text, expr.args[0], expr.args[1], ^env, ^state, depth)
+    }
+    if expr.kind == .Try && expr.args.len() == 1 {
+        val: db_policy_eval_expr(expr.args[0], ^env, ^state, depth)
+        if val.kind == POLICY_SYM_LOOKUP { return val }
+        if val.kind == POLICY_SYM_OK { return db_policy_sym_unwrap(val) }
+        return db_policy_sym_plain(POLICY_SYM_UNKNOWN)
+    }
+    if expr.kind == .Method && expr.args.len() >= 1 {
+        ^arg_end: expr.args.len()
+        ^callee_body: ExprInfo?{None}
+        if expr.args[arg_end - 1].kind == .Other && expr.args[arg_end - 1].text == "callee_body" && expr.args[arg_end - 1].args.len() == 1 {
+            callee_body = Val(expr.args[arg_end - 1].args[0].copy())
+            arg_end -= 1
+        }
+        call_arg_count: arg_end - 1
+        recv: db_policy_eval_expr(expr.args[0], ^env, ^state, depth)
+        if recv.kind == POLICY_SYM_CALLER && expr.text == "raw" && call_arg_count == 0 {
+            return db_policy_sym_plain(POLICY_SYM_CALLER)
+        }
+        if (expr.text == "copy" || expr.text == "move") && call_arg_count == 0 { return recv }
+        if recv.kind == POLICY_SYM_STORE && expr.text == "table" && call_arg_count >= 1 {
+            name_node: expr.args[1]
+            if name_node.kind == .String && !name_node.text.contains("\t") && !name_node.text.contains("\n") {
+                return db_policy_sym_text(POLICY_SYM_TABLE, name_node.text)
+            }
+            db_policy_fail(^state, "table name is not a string literal")
+            return db_policy_sym_plain(POLICY_SYM_UNKNOWN)
+        }
+        if recv.kind == POLICY_SYM_TABLE {
+            if expr.text == "get" && call_arg_count == 1 {
+                return db_policy_eval_key_lookup(recv.text, expr.args[1], ^env, ^state, depth)
+            }
+            db_policy_fail(^state, "reads `{recv.text}` with `{expr.text}()` instead of a key lookup")
+            return db_policy_sym_plain(POLICY_SYM_UNKNOWN)
+        }
+        if depth < 4 && callee_body == .Val(fn_lambda) {
+            ^passed: [ExprInfo]{}
+            loop i in 1..<arg_end { passed.push(expr.args[i].copy()) }
+            return db_policy_eval_callee_lambda(fn_lambda, passed, ^env, ^state, depth + 1, expr.text)
+        }
+        db_policy_fail(^state, "calls `.{expr.text}()` outside key lookups")
+        return db_policy_sym_plain(POLICY_SYM_UNKNOWN)
+    }
+    if expr.kind == .Call {
+        ^arg_end: expr.args.len()
+        ^callee_body: ExprInfo?{None}
+        if arg_end > 0 && expr.args[arg_end - 1].kind == .Other && expr.args[arg_end - 1].text == "callee_body" && expr.args[arg_end - 1].args.len() == 1 {
+            callee_body = Val(expr.args[arg_end - 1].args[0].copy())
+            arg_end -= 1
+        }
+        if expr.text == "Ok" && arg_end == 1 {
+            return db_policy_sym_wrap(POLICY_SYM_OK, db_policy_eval_expr(expr.args[0], ^env, ^state, depth))
+        }
+        if expr.text == "Err" && arg_end == 1 { return db_policy_sym_plain(POLICY_SYM_ERR) }
+        if expr.text == "Val" && arg_end == 1 {
+            return db_policy_sym_wrap(POLICY_SYM_VAL, db_policy_eval_expr(expr.args[0], ^env, ^state, depth))
+        }
+        if depth < 4 && callee_body == .Val(fn_lambda) {
+            ^passed: [ExprInfo]{}
+            loop i in 0..<arg_end { passed.push(expr.args[i].copy()) }
+            return db_policy_eval_callee_lambda(fn_lambda, passed, ^env, ^state, depth + 1, expr.text)
+        }
+        db_policy_fail(^state, "calls `{expr.text}()` outside key lookups")
+        return db_policy_sym_plain(POLICY_SYM_UNKNOWN)
+    }
+    db_policy_sym_plain(POLICY_SYM_UNKNOWN)
+}
+
+priv db_policy_eval_stmts: fn(stmts: [ExprInfo], env: ^[DBPolicyBinding], state: ^DBPolicyEvalState, depth: Int) -> DBPolicyBlockResult {
+    ^last: db_policy_sym_plain(POLICY_SYM_UNKNOWN)
+    loop stmt in stmts {
+        if stmt.kind == .Let && stmt.args.len() == 1 {
+            val: db_policy_eval_expr(stmt.args[0], ^env, ^state, depth)
+            db_policy_env_set(^env, stmt.text, val)
+            last = val
+            skip
+        }
+        if stmt.kind == .Other && stmt.text == "assign" && stmt.args.len() == 2 {
+            val: db_policy_eval_expr(stmt.args[1], ^env, ^state, depth)
+            db_policy_env_set(^env, stmt.args[0].text, val)
+            last = val
+            skip
+        }
+        if stmt.kind == .Other && stmt.text == "assign_other" {
+            db_policy_fail(^state, "assigns outside local flags")
+            return DBPolicyBlockResult{returned: false, value: db_policy_sym_plain(POLICY_SYM_UNKNOWN)}
+        }
+        if stmt.kind == .Other && stmt.text == "return" {
+            val: if stmt.args.len() == 1 { db_policy_eval_expr(stmt.args[0], ^env, ^state, depth) } else { db_policy_sym_plain(POLICY_SYM_UNKNOWN) }
+            return DBPolicyBlockResult{returned: true, value: val}
+        }
+        if stmt.kind == .Other && stmt.text == "loop" {
+            db_policy_fail(^state, "uses a loop")
+            return DBPolicyBlockResult{returned: false, value: db_policy_sym_plain(POLICY_SYM_UNKNOWN)}
+        }
+        if stmt.kind == .Other && stmt.text == "switch" && stmt.args.len() >= 1 {
+            subj: db_policy_eval_expr(stmt.args[0], ^env, ^state, depth)
+            ^arms: [DBPolicyArm]{}
+            ^else_body: [ExprInfo]?{None}
+            loop i in 1..<stmt.args.len() {
+                part: stmt.args[i]
+                if part.kind == .Other && part.text == "arm" && part.args.len() == 2 {
+                    arms.push(DBPolicyArm{cond: part.args[0].copy(), body: db_policy_block_stmts(part.args[1])})
+                } else if part.kind == .Other && part.text == "else" && part.args.len() == 1 {
+                    else_body = Val(db_policy_block_stmts(part.args[0]))
+                }
+            }
+            if subj.kind == POLICY_SYM_WHO {
+                res: db_policy_eval_who_switch(arms, else_body, ^env, ^state, depth)
+                if res.returned { return res }
+                last = res.value.copy()
+                skip
+            }
+            if subj.kind == POLICY_SYM_LOOKUP {
+                res: db_policy_eval_lookup_switch(subj.lookup_index, arms, ^env, ^state, depth)
+                if res.returned { return res }
+                last = res.value.copy()
+                skip
+            }
+            if subj.kind == POLICY_SYM_BOOL && subj.flag {
+                ^matched: false
+                loop arm in arms {
+                    cond_val: db_policy_eval_expr(arm.cond, ^env, ^state, depth)
+                    if cond_val.kind == POLICY_SYM_BOOL {
+                        if cond_val.flag {
+                            res: db_policy_eval_stmts(arm.body, ^env, ^state, depth)
+                            if res.returned { return res }
+                            last = res.value.copy()
+                            matched = true
+                            break
+                        }
+                        skip
+                    }
+                    db_policy_fail(^state, "branch condition depends on runtime values outside key lookups")
+                    return DBPolicyBlockResult{returned: false, value: db_policy_sym_plain(POLICY_SYM_UNKNOWN)}
+                }
+                if !matched && else_body == .Val(body) {
+                    res: db_policy_eval_stmts(body, ^env, ^state, depth)
+                    if res.returned { return res }
+                    last = res.value.copy()
+                }
+                skip
+            }
+            db_policy_fail(^state, "branches on values outside key lookups")
+            return DBPolicyBlockResult{returned: false, value: db_policy_sym_plain(POLICY_SYM_UNKNOWN)}
+        }
+        if stmt.kind == .Other && stmt.text == "" {
+            db_policy_fail(^state, "uses control flow outside key lookups")
+            return DBPolicyBlockResult{returned: false, value: db_policy_sym_plain(POLICY_SYM_UNKNOWN)}
+        }
+        last = db_policy_eval_expr(stmt, ^env, ^state, depth)
+    }
+    DBPolicyBlockResult{returned: false, value: last}
+}
+
+priv db_policy_collect_used_lookups: fn(sym: DBPolicySym, out: ^[Int]) -> Bool {
+    if sym.kind == POLICY_SYM_LOOKUP_EXISTS {
+        if !out.contains(sym.lookup_index) { out.push(sym.lookup_index) }
+        return true
+    }
+    if sym.kind == POLICY_SYM_AND {
+        if !out.contains(sym.left_lookup) { out.push(sym.left_lookup) }
+        if !out.contains(sym.right_lookup) { out.push(sym.right_lookup) }
+        return true
+    }
+    if sym.kind == POLICY_SYM_BOOL && sym.flag { return true }
+    false
+}
+
+priv db_policy_encode_join: fn(requires_account: Bool, lookups: [DBPolicyLookup], used: [Int]) -> String {
+    ^lines: [String]{"join\t{if requires_account { "1" } else { "0" }}"}
+    loop idx in used {
+        lookup: lookups[idx]
+        lines.push("table\t{lookup.table}")
+        loop col in lookup.columns {
+            lines.push("col\t{col.join_col}\t{col.source_kind}\t{col.source_value}")
+        }
+    }
+    lines.join("\n")
+}
+
+priv db_policy_plan: fn(policy_expr: ExprInfo) -> DBPolicyPlan {
+    ^policy_name: "<lambda>"
+    ^fn_lambda: ExprInfo?{None}
+    if policy_expr.kind == .Name {
+        policy_name = policy_expr.text.copy()
+        body_holder: db_policy_find_child(policy_expr, "fn_body") ?? return DBPolicyPlan{policy_name: policy_name.copy(), join_spec: "per_row\tpolicy function `{policy_name}` is not visible as source"}
+        if body_holder.args.len() == 1 { fn_lambda = Val(body_holder.args[0].copy()) }
+    } else if policy_expr.kind == .Field && policy_expr.args.len() >= 1 && policy_expr.args[0].kind == .Name {
+        policy_name = "{policy_expr.args[0].text}.{policy_expr.text}"
+        body_holder: db_policy_find_child(policy_expr, "fn_body") ?? return DBPolicyPlan{policy_name: policy_name.copy(), join_spec: "per_row\tpolicy function `{policy_name}` is not visible as source"}
+        if body_holder.args.len() == 1 { fn_lambda = Val(body_holder.args[0].copy()) }
+    } else if policy_expr.kind == .Lambda {
+        fn_lambda = Val(policy_expr.copy())
+    } else {
+        return DBPolicyPlan{policy_name: "<value>", join_spec: "per_row\tpolicy is a dynamic function value"}
+    }
+    lambda: fn_lambda ?? return DBPolicyPlan{policy_name: policy_name.copy(), join_spec: "per_row\tpolicy function `{policy_name}` is not visible as source"}
+    if lambda.kind != .Lambda || lambda.args.len() != 5 {
+        return DBPolicyPlan{policy_name: policy_name, join_spec: "per_row\tpolicy does not take (row, op, who, store)"}
+    }
+    row_fields: db_policy_row_fields_from_shape(lambda.args[0])
+    if row_fields.len() == 0 {
+        return DBPolicyPlan{policy_name: policy_name, join_spec: "per_row\trow type has no SQL field columns"}
+    }
+    ^env: [DBPolicyBinding]{
+        DBPolicyBinding{name: lambda.args[0].text.copy(), value: db_policy_sym_plain(POLICY_SYM_ROW)},
+        DBPolicyBinding{name: lambda.args[1].text.copy(), value: db_policy_sym_plain(POLICY_SYM_OP_READ)},
+        DBPolicyBinding{name: lambda.args[2].text.copy(), value: db_policy_sym_plain(POLICY_SYM_WHO)},
+        DBPolicyBinding{name: lambda.args[3].text.copy(), value: db_policy_sym_plain(POLICY_SYM_STORE)},
+    }
+    ^state: DBPolicyEvalState{row_fields: row_fields, lookups: [DBPolicyLookup]{}, requires_account: false, failed_reason: ""}
+    result: db_policy_eval_stmts(db_policy_block_stmts(lambda.args[4]), ^env, ^state, 0)
+    outcome: db_policy_success(result.value)
+    if state.failed_reason != "" {
+        return DBPolicyPlan{policy_name: policy_name, join_spec: "per_row\t{state.failed_reason}"}
+    }
+    if outcome.kind != POLICY_SYM_OK {
+        return DBPolicyPlan{policy_name: policy_name, join_spec: "per_row\tpolicy read path does not reduce to key lookups"}
+    }
+    inner: db_policy_sym_unwrap(outcome)
+    ^used: [Int]{}
+    if !db_policy_collect_used_lookups(inner, ^used) {
+        return DBPolicyPlan{policy_name: policy_name, join_spec: "per_row\tpolicy read result depends on data beyond key presence"}
+    }
+    if used.len() == 0 && !state.requires_account {
+        return DBPolicyPlan{policy_name: policy_name, join_spec: "per_row\tpolicy has no key lookups"}
+    }
+    DBPolicyPlan{policy_name: policy_name, join_spec: db_policy_encode_join(state.requires_account, state.lookups, used)}
+}
+
+priv DBPolicySQL: struct {
+    impl Marker {
+        sites: [.Method],
+
+        lower: fn(self, call: CompilerCall) -> CompilerLowering? {
+            if call.args.len() != 1 { return None }
+            if call.module == "core.db" || call.module.starts_with("<corelib>/") { return None }
+            if call.args[0].type.kind != .Function { return None }
+            policy_expr: call.args[0].expr ?? return None
+            plan: db_policy_plan(policy_expr)
+            Val(CompilerLowering{
+                function: "__guard_plan",
+                args: [CompilerLoweredArg]{
+                    .Text{value: plan.policy_name.copy()},
+                    .Text{value: plan.join_spec.copy()},
+                    .Written{expr: policy_expr.copy()},
+                },
+            })
+        }
+    }
+}
+
+priv db_policy_test_node: fn(kind: ExprInfoKind, text: String, ty: Type, span: SourceSpan, args: [ExprInfo]) -> ExprInfo {
+    ExprInfo{kind: kind, text: text.copy(), type: ty.copy(), span: span.copy(), args: args.copy()}
+}
+
+#Test("DBPolicySQL compiles key-lookup policy to join spec and reports per-row reasons") {
+    span: WhereSQLUserBox.reflect().span
+    int_ty: Int.reflect().identity
+    str_ty: String.reflect().identity
+    row_shape: db_policy_test_node(.Other, "type_shape", int_ty, span, [ExprInfo]{
+        db_policy_test_node(.Other, "derive:Codable", int_ty, span, [ExprInfo]{}),
+        db_policy_test_node(.Other, "field_shape:project", int_ty, span, [ExprInfo]{db_policy_test_node(.String, "project", str_ty, span, [ExprInfo]{})}),
+    })
+    key_shape: db_policy_test_node(.Other, "type_shape", int_ty, span, [ExprInfo]{
+        db_policy_test_node(.Other, "derive:Codable", int_ty, span, [ExprInfo]{}),
+        db_policy_test_node(.Other, "field_shape:project", int_ty, span, [ExprInfo]{db_policy_test_node(.String, "project", str_ty, span, [ExprInfo]{})}),
+        db_policy_test_node(.Other, "field_shape:account", str_ty, span, [ExprInfo]{db_policy_test_node(.String, "account", str_ty, span, [ExprInfo]{})}),
+    })
+    // Build a policy lambda:
+    // fn(row, _op, who, store) {
+    //   if who == { .Account(acct) -> store.table("members").get(MemberKey{project: row.project, account: acct})! != None, .Anonymous -> Ok(false) }
+    // }
+    p_row: db_policy_test_node(.Param, "row", int_ty, span, [ExprInfo]{row_shape})
+    p_op: db_policy_test_node(.Param, "_op", int_ty, span, [ExprInfo]{})
+    p_who: db_policy_test_node(.Param, "who", int_ty, span, [ExprInfo]{})
+    p_store: db_policy_test_node(.Param, "store", int_ty, span, [ExprInfo]{})
+    key_lit: db_policy_test_node(.Other, "struct:MemberKey", int_ty, span, [ExprInfo]{
+        db_policy_test_node(.Other, "field:project", int_ty, span, [ExprInfo]{db_policy_test_node(.Field, "project", int_ty, span, [ExprInfo]{db_policy_test_node(.Param, "row", int_ty, span, [ExprInfo]{})})}),
+        db_policy_test_node(.Other, "field:account", str_ty, span, [ExprInfo]{db_policy_test_node(.Name, "acct", str_ty, span, [ExprInfo]{})}),
+        key_shape,
+    })
+    tbl_call: db_policy_test_node(.Method, "table", int_ty, span, [ExprInfo]{db_policy_test_node(.Param, "store", int_ty, span, [ExprInfo]{}), db_policy_test_node(.String, "members", str_ty, span, [ExprInfo]{})})
+    get_call: db_policy_test_node(.Try, "", int_ty, span, [ExprInfo]{db_policy_test_node(.Method, "get", int_ty, span, [ExprInfo]{tbl_call, key_lit})})
+    exists_check: db_policy_test_node(.Other, "ok", int_ty, span, [ExprInfo]{db_policy_test_node(.Binary, "!=", int_ty, span, [ExprInfo]{get_call, db_policy_test_node(.Other, "absent", int_ty, span, [ExprInfo]{})})})
+    acct_pat: db_policy_test_node(.Other, "pat_variant:Account", int_ty, span, [ExprInfo]{db_policy_test_node(.Other, "pat_bind:acct", int_ty, span, [ExprInfo]{})})
+    anon_pat: db_policy_test_node(.Other, "pat_variant:Anonymous", int_ty, span, [ExprInfo]{})
+    who_if: db_policy_test_node(.Other, "if", int_ty, span, [ExprInfo]{
+        db_policy_test_node(.Other, "pattern_test", int_ty, span, [ExprInfo]{db_policy_test_node(.Param, "who", int_ty, span, [ExprInfo]{}), acct_pat}),
+        db_policy_test_node(.Block, "", int_ty, span, [ExprInfo]{exists_check}),
+        db_policy_test_node(.Other, "if", int_ty, span, [ExprInfo]{
+            db_policy_test_node(.Other, "pattern_test", int_ty, span, [ExprInfo]{db_policy_test_node(.Param, "who", int_ty, span, [ExprInfo]{}), anon_pat}),
+            db_policy_test_node(.Block, "", int_ty, span, [ExprInfo]{db_policy_test_node(.Other, "ok", int_ty, span, [ExprInfo]{db_policy_test_node(.Bool, "false", int_ty, span, [ExprInfo]{})})}),
+            db_policy_test_node(.Other, "no_else", int_ty, span, [ExprInfo]{}),
+        }),
+    })
+    lam: db_policy_test_node(.Lambda, "", int_ty, span, [ExprInfo]{p_row.copy(), p_op.copy(), p_who.copy(), p_store.copy(), db_policy_test_node(.Block, "", int_ty, span, [ExprInfo]{who_if})})
+    named: db_policy_test_node(.Name, "task_policy", int_ty, span, [ExprInfo]{db_policy_test_node(.Other, "fn_body", int_ty, span, [ExprInfo]{lam})})
+    plan: db_policy_plan(named)
+    assert_eq(plan.policy_name, "task_policy")
+    assert_eq(plan.join_spec, "join\t1\ntable\tmembers\ncol\tproject\tfield\tproject\ncol\taccount\tcaller\t")
+
+    // Loop policy falls back to per_row with reason.
+    loop_lam: db_policy_test_node(.Lambda, "", int_ty, span, [ExprInfo]{p_row, p_op, p_who, p_store, db_policy_test_node(.Block, "", int_ty, span, [ExprInfo]{db_policy_test_node(.Other, "loop", int_ty, span, [ExprInfo]{})})})
+    loop_plan: db_policy_plan(loop_lam)
+    assert_eq(loop_plan.policy_name, "<lambda>")
+    assert_eq(loop_plan.join_spec, "per_row\tuses a loop")
+
+    // Dynamic function value falls back cleanly.
+    dyn_plan: db_policy_plan(db_policy_test_node(.Call, "choose_policy", int_ty, span, [ExprInfo]{}))
+    assert_eq(dyn_plan.policy_name, "<value>")
+    assert_eq(dyn_plan.join_spec, "per_row\tpolicy is a dynamic function value")
+}
+

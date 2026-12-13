@@ -18,7 +18,7 @@
 //
 // A Set of a small fieldless enum has no header: it is stored as bits
 // (ir_bit_set_def, at the end of this file).
-use jet_foundation.[Span, Type, jet_layout_one_bit_shift, type_carrier_identity, TYPE_ID_BOOL, TYPE_ID_INT, TYPE_ID_UNIT, TypeID, TypeView, interner, type_is_none, type_view]
+use jet_foundation.[Span, Type, jet_layout_one_bit_shift, type_carrier_identity, TYPE_ID_BOOL, TYPE_ID_INT, TYPE_ID_UNIT, TypeID, TypeView, interner, type_is_none, type_or, type_view]
 
 // The entry layout of the Set type row `set_row`: the key at offset 0 of a
 // key-sized entry; None when its keys have no order the builder knows.
@@ -39,6 +39,116 @@ ir_rank_type: fn(m: IRModule, p: IRProgram, ty: TypeID) -> Bool {
         if name == "Rank" && args.len() == 1 { return true }
     }
     false
+}
+
+// Whether the counted header row `row` carries an order word at 24 (a Rank's).
+ir_ordered_header: fn(m: IRModule, p: IRProgram, row: Int) -> Bool {
+    ir_rank_type(m, p, ir_row_ty(m, p, row))
+}
+
+// The order word of the Rank header `heap` and whether it is a key order.
+ir_heap_order: fn(p: IRProgram, m: ^IRModule, a: ^IRBuilder, heap: Int) -> {order: Int, keyed: Int} {
+    pointer_row: ir_pointer_row(^m)
+    order: ir_load_at(m, ^a, heap, 24, pointer_row)
+    none: ir_word_const(^m, ^a, 0)
+    {order: order, keyed: ir_bool_op(p, ^m, ^a, IROp.Ne, order, none)}
+}
+
+// `Rank.by(key)` / `by_desc(key)` (`from`: the `from_by(xs, key)` forms,
+// `subject` the source List and `operands[1]` the key): an empty header, or
+// the source's elements inserted in order under the key order of `key`
+// (ir_key_order), later duplicates dropped.
+ir_key_ordered: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, ty: TypeID, descending: Bool, from: Bool, subject: Int, operands: [Int], span: Span) -> Int {
+    header_row: ir_value_type(^m, p, ty) ?? return ir_type_fail(m, p, ^b, span, ty)
+    if from && (operands.len() != 2 || operands[1] < 0) {
+        return ir_fail_slot(^b, span, "from_by without a key")
+    }
+    key: if from { operands[1] } else { subject }
+    if !ir_rank_type(m, p, ty) {
+        return ir_fail_slot(^b, span, "key-ordered construction of {ir_type_name(m, p, ty)}")
+    }
+    shape: ir_set_shape(^m, p, header_row) ?? return ir_fail_slot(^b, span, "key-ordered construction of {ir_type_name(m, p, ty)}")
+    rank_order: ir_key_order(^m, p, ^b, key, shape.key.ty, descending, span)
+    if ir_failed(b) { return -1 }
+    if from { return ir_set_from(^m, p, ^b, ty, subject, rank_order, span) }
+    rank: ir_list_empty(^m, p, ^b, header_row)
+    ir_emit(^b.f, IROp.Store, -1, rank, 24, rank_order, b.line)
+    rank
+}
+
+// The `before(left, right)` function value of the key function in `key`:
+// a box owning the key as its one capture, whose code (key_order.before)
+// calls it on both elements and compares the keys natively, reversed for
+// `descending`. The box is fresh; the header that stores it owns it.
+ir_key_order: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, key: Int, elem_row: Int, descending: Bool, span: Span) -> Int {
+    closure_ty: ir_row_ty(m, p, b.f.slot_type[key])
+    ret: ir_closure_result(m, p, closure_ty)
+    if type_is_none(ret) { return ir_fail_slot(^b, span, "key function {ir_type_name(m, p, closure_ty)} without a result") }
+    key_ty: type_or(ir_never_carrier_success(m, p, ret), ret)
+    key_row: ir_value_type(^m, p, key_ty) ?? return ir_type_fail(m, p, ^b, span, key_ty)
+    if ir_sort_kind(m, p, key_row) == "" {
+        return ir_fail_slot(^b, span, "key {ir_type_name(m, p, key_ty)} has no native order")
+    }
+    helper: ir_key_order_helper(^m, p, closure_ty, elem_row, key_row, descending)
+    elem_ty: ir_row_ty(m, p, elem_row)
+    before_ty: ir_type_make(^m, p, TypeView.Fn{params: [TypeID]{elem_ty, elem_ty}, ret: TYPE_ID_BOOL, effect_bound: None, param_contract: None, call_metadata: None, return_view_provenance: None})
+    row: ir_closure_row(^m, p, before_ty)
+    held: ir_own(^m, p, ^b, key)
+    captures: [IRCaptureSlot]{IRCaptureSlot{name: "key", offset: IR_FN_CAPTURES, row: b.f.slot_type[held], by_ref: false}}
+    boxed: ir_closure_box(^m, p, ^b, row, IR_FN_CAPTURES + 8, captures)
+    ir_store_at(^m, p, ^b, boxed, IR_FN_CAPTURES, held)
+    b.fresh[held] = false
+    pointer_row: ir_pointer_row(^m)
+    code: ir_temp(m, ^b, pointer_row)
+    ir_emit(^b.f, IROp.FunctionAddress, code, helper, -1, -1, b.line)
+    ir_emit(^b.f, IROp.Store, -1, boxed, 8, code, b.line)
+    b.fresh[boxed] = false
+    boxed
+}
+
+// key_order.before(boxed, left, right): whether `left`'s key orders before
+// `right`'s (after it when `descending`), the key function the box captures.
+// One per key function type and direction.
+ir_key_order_helper: fn(m: ^IRModule, p: IRProgram, closure_ty: TypeID, elem_row: Int, key_row: Int, descending: Bool) -> Int {
+    key: "key_order.before<{type_carrier_identity(ir_tid_syntax(m, p, closure_ty))}|{if descending { "desc" } else { "asc" }}>"
+    if ir_keyed_function(m, key) == .Val(known) { return known }
+    id: ir_reserve_slot(^m, key)
+    ^a: ir_builder_new(ir_hashed_function(^m, "key_order.before", key, "jet_ir_key_order_before_", "", 0))
+    pointer_row: ir_pointer_row(^m)
+    bool_row: ir_type_row(^m, TYPE_ID_BOOL) ?? 0
+    boxed: ir_new_slot(^a, pointer_row, IRSlotKind.Param, ir_intern_name(^m, "boxed"))
+    left: ir_new_slot(^a, elem_row, IRSlotKind.Param, ir_intern_name(^m, "left"))
+    right: ir_new_slot(^a, elem_row, IRSlotKind.Param, ir_intern_name(^m, "right"))
+    a.f.result = bool_row
+    span: Span{start: 0, end: 0}
+    function_row: ir_closure_row(^m, p, closure_ty)
+    function: ir_load_at(m, ^a, boxed, IR_FN_CAPTURES, function_row)
+    left_key: ir_call_callback(^m, p, ^a, function, closure_ty, [Int]{left}, key_row, span)
+    right_key: ir_call_callback(^m, p, ^a, function, closure_ty, [Int]{right}, key_row, span)
+    float: m.types[key_row].kind == .Float
+    kind: if float { "word" } else { ir_order_kind(m, p, key_row) }
+    left_word: if float { ir_key_order_float(^m, p, ^a, left_key) } else { left_key }
+    right_word: if float { ir_key_order_float(^m, p, ^a, right_key) } else { right_key }
+    order: if descending { ir_order_compare(^m, p, ^a, kind, right_word, left_word) } else { ir_order_compare(^m, p, ^a, kind, left_word, right_word) }
+    before: ir_temp(m, ^a, bool_row)
+    ir_emit(^a.f, IROp.Copy, before, order.less, -1, -1, a.line)
+    if m.types[key_row].drop.id != U32{0} {
+        ir_emit(^a.f, IROp.Drop, -1, left_key, -1, -1, a.line)
+        ir_emit(^a.f, IROp.Drop, -1, right_key, -1, -1, a.line)
+    }
+    a.fresh[left_key] = false
+    a.fresh[right_key] = false
+    ir_emit(^a.f, IROp.Return, -1, before, -1, -1, a.line)
+    ir_resolve_deferred(^m, p, ^a)
+    m.functions[id] = a.f.move()
+    id
+}
+
+// The total-order word of the Float key in `value` (ir_float_total_key).
+ir_key_order_float: fn(m: ^IRModule, p: IRProgram, a: ^IRBuilder, value: Int) -> Int {
+    spill: ir_out_slot(p, ^m, ^a, 1)
+    ir_store_at(^m, p, ^a, spill, 0, value)
+    ir_float_total_key(p, ^m, ^a, spill)
 }
 
 // set.find of an unhashed Rank under a key order (its order word set),

@@ -118,6 +118,7 @@ use {
         ast_expr_tuple_lit,
         ast_expr_typed_lit,
         ast_expr_unary,
+        ast_expr_unit_lit,
         ast_lvalue,
         ast_name_text,
         ast_stmt_assign,
@@ -822,10 +823,79 @@ sema_comptime_reflection_marker_argument_value: fn(ast_names: NameTable, tables:
     }
 }
 
+// Rendered source text of a marker argument expression when module source bytes
+// do not cover its span (for example, an inherited package header marker).
+sema_comptime_reflection_marker_arg_expr_text: fn(ast_names: NameTable, tables: ASTTables, expression: ExprNode) -> String {
+    if ast_expr_kind(tables, expression) == {
+        .Str -> {
+            str_view: ast_expr_str(tables, expression)
+            parts: ast_view_owned(str_view.parts)
+            ^text: ""
+            loop part in parts {
+                if part == .Lit(lit) { text = "{text}{ast_name_text(ast_names, lit)}" }
+            }
+            return "\"{text}\""
+        }
+        .Int -> return "{ast_expr_int(tables, expression).value}"
+        .Float -> return "{ast_expr_float(tables, expression).value}"
+        .Bool -> return if ast_expr_bool(tables, expression).value { "true" } else { "false" }
+        .Char -> return "'{ast_name_text(ast_names, ast_expr_char(tables, expression).value)}'"
+        .Ident -> return ast_name_text(ast_names, ast_expr_ident(tables, expression).name)
+        .UnitLit -> {
+            unit_view: ast_expr_unit_lit(tables, expression)
+            return "{ast_name_text(ast_names, unit_view.raw)}{ast_name_text(ast_names, unit_view.suffix)}"
+        }
+        .EnumLit -> {
+            enum_view: ast_expr_enum_lit(tables, expression)
+            variant: ast_name_text(ast_names, enum_view.variant)
+            if enum_view.leading_dot { return ".{variant}" }
+            type_text: ast_name_text(ast_names, enum_view.type_name)
+            return if type_text != "" { "{type_text}.{variant}" } else { variant }
+        }
+        .Field -> {
+            field_view: ast_expr_field(tables, expression)
+            base_text: sema_comptime_reflection_marker_arg_expr_text(ast_names, tables, field_view.base)
+            member_text: ast_name_text(ast_names, field_view.member)
+            return if base_text != "" { "{base_text}.{member_text}" } else { member_text }
+        }
+        .Unary -> {
+            unary_view: ast_expr_unary(tables, expression)
+            prefix: if unary_view.op == {
+                .Neg -> "-"
+                .Not -> "!"
+                .Complement -> "~"
+            }
+            return "{prefix}{sema_comptime_reflection_marker_arg_expr_text(ast_names, tables, unary_view.operand)}"
+        }
+        .ListLit -> {
+            list_view: ast_expr_list_lit(tables, expression)
+            elements: ast_view_owned(list_view.elements)
+            rendered: [loop elem in elements { sema_comptime_reflection_marker_arg_expr_text(ast_names, tables, elem) }]
+            return "[{rendered.join(", ")}]"
+        }
+        .StrMatchLit | .BinMatchLit | .Unit | .MemberSpread | .Spread | .MapLit | .Index | .Slice | .Range | .Call | .Binary | .CompareChain | .Deref | .RawOf | .Copy | .Place | .OptField | .MethodCall | .OptMethodCall | .StructLit | .TypedLit | .Tainted | .Present | .Absent | .Todo | .NoElse | .PatternTest | .Ok | .Err | .Try | .OrFallback | .If | .TupleLit | .Lambda | .CallValue | .PtrFromAddr | .ComptimeName | .Paren | .Pipe | .TypeValue -> return ""
+    }
+}
+
+sema_comptime_reflection_marker_arg_text: fn(ast_names: NameTable, tables: ASTTables, graph: SemaRegistrationGraph, caller: Int, argument: MarkerCallArg, arg_span: Span, use_source: Bool) -> String {
+    if use_source && caller >= 0 && caller < graph.modules.len() {
+        if sema_stmt_source_text(graph.modules[caller].source_bytes, arg_span) == .Val(raw) {
+            return "{raw.trim()}"
+        }
+    }
+    if argument == {
+        .EffectRow(effects, _) -> {
+            names: [loop effect_row in effects { "{effect_row.name}" }]
+            return "[{names.join(", ")}]"
+        }
+        .Expr(expression) -> return sema_comptime_reflection_marker_arg_expr_text(ast_names, tables, expression)
+    }
+}
+
 // A written marker as its MarkerInfo. Each argument's `type` is the Type of
 // the type its rule parameter is written with, named from module row
 // `caller`, where the marker is written.
-sema_comptime_reflection_marker_info: fn(tables: ASTTables, graph: SemaRegistrationGraph, types: ^[InternerDelta], caller: Int, marker: Marker, registry: SemaScopeMembersMarkerRegistry) -> TComptimeValue {
+sema_comptime_reflection_marker_info: fn(tables: ASTTables, graph: SemaRegistrationGraph, types: ^[InternerDelta], caller: Int, marker: Marker, registry: SemaScopeMembersMarkerRegistry, use_source: Bool{true}) -> TComptimeValue {
     rule: sema_comptime_reflection_marker_rule(graph.interner, ^types, graph.interner.names, registry, sema_graph_name_text(graph, marker.name))
     ^args: [TComptimeValue]{}
     loop (source_index, argument) in marker.args {
@@ -848,6 +918,7 @@ sema_comptime_reflection_marker_info: fn(tables: ASTTables, graph: SemaRegistrat
             .Expr(expr) -> ast_expr_span(tables, expr)
             .EffectRow(_, effect_span) -> effect_span
         }
+        arg_text: sema_comptime_reflection_marker_arg_text(graph.interner.names, tables, graph, caller, argument, arg_span, use_source)
         args.push(
             sema_comptime_reflection_struct(
                 "MarkerArgInfo",
@@ -857,6 +928,7 @@ sema_comptime_reflection_marker_info: fn(tables: ASTTables, graph: SemaRegistrat
                     SemaComptimeReflectionField{name: "type", value: arg_tid_val},
                     SemaComptimeReflectionField{name: "value", value: sema_comptime_reflection_marker_argument_value(graph.interner.names, tables, argument, source_type, registry)},
                     SemaComptimeReflectionField{name: "span", value: sema_comptime_reflection_span(arg_span, "")},
+                    SemaComptimeReflectionField{name: "value_text", value: TComptimeValue.String{value: arg_text}},
                 },
             ),
         )
@@ -1635,7 +1707,7 @@ sema_comptime_reflection_package_function_markers: fn(graph: SemaRegistrationGra
                 if name == sema_graph_name_text(graph, marker.name) { allowed = true }
             }
             if allowed {
-                inherited.push(sema_comptime_reflection_marker_info(graph.build_facts.package_marker_tables[marker_index], graph, ^types, caller, marker, known))
+                inherited.push(sema_comptime_reflection_marker_info(graph.build_facts.package_marker_tables[marker_index], graph, ^types, caller, marker, known, use_source: false))
             }
         }
     }
@@ -2759,6 +2831,12 @@ sema_comptime_reflection_function_info: fn(registration: SemaRegistrationGraph, 
             SemaComptimeReflectionField{name: "repeatable", value: TComptimeValue.Bool{value: sema_comptime_reflection_func_repeatable(registration.interner.names, function, None, written_library)}},
             SemaComptimeReflectionField{name: "callees", value: TComptimeValue.List{values: [TComptimeValue]{}}},
             SemaComptimeReflectionField{name: "type_params", value: TComptimeValue.List{values: [loop param in function.type_params { TComptimeValue.String{value: sema_graph_name_text(registration, param.name)} }]}},
+            SemaComptimeReflectionField{name: "is_test", value: TComptimeValue.Bool{value: false}},
+            SemaComptimeReflectionField{name: "web_bucket", value: TComptimeValue.String{value: ""}},
+            SemaComptimeReflectionField{name: "web_partition_active", value: TComptimeValue.Bool{value: false}},
+            SemaComptimeReflectionField{name: "direct_effects", value: TComptimeValue.List{values: [TComptimeValue]{}}},
+            SemaComptimeReflectionField{name: "has_safe_compute_panic", value: TComptimeValue.Bool{value: false}},
+            SemaComptimeReflectionField{name: "has_unsafe_panic", value: TComptimeValue.Bool{value: false}},
         },
     )
     sema_comptime_reflection_located(registration.interner, ^types, info, registered_module.source_segments, sema_comptime_reflection_module_of(registered_module), sema_comptime_reflection_doc_source(registered_module.source, registered_module.source_file))

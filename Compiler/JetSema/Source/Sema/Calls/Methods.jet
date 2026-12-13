@@ -1265,18 +1265,42 @@ sema_call_method_checked_from_value: fn(type_delta: ^[InternerDelta], tables: AS
     }
     if sema_call_rules_wait_for_binding(tables, check.tables_own, args) {
         from: check.context.comptime_body_sources.len()
+        fork: sema_ownership_fork(^check.state)
         ^held: [Diagnostic]{}
         sema_body_check_swap_diagnostics(^check, ^held)
         checked: sema_call_method_checked_visible(^type_delta, tables, program, environment, ^check, receiver, receiver_value, candidate, args, defaults, expected, span, ^bound, binds_for_rules: true)
         sema_body_check_swap_diagnostics(^check, ^held)
         rule_known: sema_rule_known(^type_delta, tables, receiver_value, program, environment, check)
         hearing: sema_call_rules_hear(^type_delta, tables, rules, Val(candidate.method.symbol), candidate.method.name, span, args, bound, candidate.type_args, Val(receiver), receiver_value.ty, rule_known, receiver_value.span, None, "", check.scopes.current, program, environment, ^check)
+        if !hearing.rejected && !hearing.staged && !sema_has_error_since(held, 0) {
+            if hearing.lowering == .Val(lowering) {
+                sema_ownership_fork_rollback(^check.state, fork)
+                sema_ownership_fork_close(^check.state, fork)
+                return sema_rule_lowered_method_call(^type_delta, tables, program, environment, ^check, rules[hearing.lowered_by], lowering, receiver, receiver_value, args, span, expected)
+            }
+        }
+        sema_ownership_fork_close(^check.state, fork)
         return sema_call_rules_after_binding(hearing, from, held, checked, ^check)
     }
     rule_known2: sema_rule_known(^type_delta, tables, receiver_value, program, environment, check)
     hearing: sema_call_rules_hear(^type_delta, tables, rules, Val(candidate.method.symbol), candidate.method.name, span, args, bound, candidate.type_args, Val(receiver), receiver_value.ty, rule_known2, receiver_value.span, None, "", check.scopes.current, program, environment, ^check)
     if hearing.rejected { return None }
     if !hearing.staged {
+        if hearing.lowering == .Val(lowering) {
+            fork: sema_ownership_fork(^check.state)
+            ^held: [Diagnostic]{}
+            sema_body_check_swap_diagnostics(^check, ^held)
+            checked: sema_call_method_checked_visible(^type_delta, tables, program, environment, ^check, receiver, receiver_value, candidate, args, defaults, expected, span, ^bound)
+            sema_body_check_swap_diagnostics(^check, ^held)
+            if !sema_has_error_since(held, 0) {
+                sema_ownership_fork_rollback(^check.state, fork)
+                sema_ownership_fork_close(^check.state, fork)
+                return sema_rule_lowered_method_call(^type_delta, tables, program, environment, ^check, rules[hearing.lowered_by], lowering, receiver, receiver_value, args, span, expected)
+            }
+            sema_ownership_fork_close(^check.state, fork)
+            check.diagnostics.extend(^^held)
+            return checked
+        }
         return sema_call_method_checked_visible(^type_delta, tables, program, environment, ^check, receiver, receiver_value, candidate, args, defaults, expected, span, ^bound)
     }
     ^held: [Diagnostic]{}
