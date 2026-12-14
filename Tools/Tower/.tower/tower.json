@@ -3,7 +3,7 @@
     "version": 4,
     "project": "Jet",
     "nextNum": 7089,
-    "rev": 118189,
+    "rev": 118197,
     "ui": {
       "toggled": [
         "dec-group:syntax",
@@ -43587,7 +43587,7 @@
       "parentId": null,
       "needsAcceptance": false,
       "created": "2026-11-15T04:40:52.537Z",
-      "updated": "2026-12-14T16:36:55.374Z",
+      "updated": "2026-12-14T16:41:11.503Z",
       "updatedBy": "antigravity",
       "criteriaLastN": 19
     },
@@ -115218,6 +115218,363 @@
       "outcome": "A",
       "comment": "Unified scope-end cleanup across normal return, error unwind, exit, debug/release, and web; cancel & drain child tasks (1s stuck warning, lock wait as wait point); fix repeated-entry embedded-host leak.",
       "ratifiedAt": "2026-12-14"
+    },
+    {
+      "id": "D-SANDBOX-CONFINEMENT1",
+      "cardId": "c05nw9a0",
+      "group": "safety",
+      "title": "Plugins get only permissions their lender holds, and held folders refuse shortcut links unless host code opts in",
+      "situation": "A plugin is code a Jet program loads into a sandbox, a walled-off space where the plugin can touch only what the host lends it. Today any code can create a permission bundle out of thin air and lend it to a plugin, even one the code itself was never granted. So a helper library could lend a plugin read access to folders its own program may not read. Both options limit lending to permissions the code already holds. The vote decides whether a held folder always refuses shortcut links, or refuses them by default while trusted host code may opt in to links that stay inside. We recommend lending only what you hold, refusing links by default, and offering that inside-only opt-in.",
+      "gist": "Should code lend a plugin only permissions it holds, with held folders refusing shortcut links unless trusted code opts in?",
+      "lesson": "A permission bundle says what a plugin may touch, such as one folder. Today any code can create one out of thin air. A shortcut, or symbolic link, is a file that points somewhere else. Inside a held folder Jet refuses to follow one, as already decided. Whatever wins, code lends only permissions it holds, and run-time-path plugins still need permission to start programs.",
+      "explainer": "",
+      "story": "Ana's photo app loads a filter plugin and lends it read access to her photos folder. A helper library she added also loads a plugin and quietly lends it read access to her keys folder, which her app never declared. Today that compiles and runs. With the change, the library fails to compile, and the error names the permission it would need.",
+      "inWild": "new Worker(url, { type: \"module\", deno: { permissions: { read: [\"./docs\"] } } });\n// Deno: a worker can only narrow its parent's permissions. Source: https://docs.deno.com/runtime/reference/web_platform_apis/\nroot, err := os.OpenRoot(\"docs\") // Go 1.24\nf, err := root.Open(\"a.txt\") // follows links only while they stay inside docs. Source: https://go.dev/blog/osroot",
+      "detail": "This ballot merges the confinement part of two catalog ballots on card #6930: D-SANDBOX-TARGET1 part B1 and D-SANDBOX-ROWS1 parts B4 and B6. The plugin file format is a separate ballot, D-SANDBOX-ARTIFACT1.\n\nTwo owner calls. 9a is the lending rule, which the owner approved in review and both options carry. 9b is the folder rule. The owner chose A: no-follow by default, plus an explicit opt-in for trusted callers that need in-folder links. B, strict no-follow with no opt-in, is the alternative. A's scope, an opt-in only on handles the host creates and never on a plugin's own root, is the review's concrete reading of that choice.\n\nIt keeps D-PLUGIN-ENGINE1=A: plugin.load keeps its Exec row, because run-time-path plugins are translated in a child started from the program's own binary. Its web refusal stands. Option B keeps D-CORE-FILEDIR1=A (\"each part is opened without following links\") and D-CORE-PLUGINPATH1=A (no-follow resource root). Option A amends both for opted-in handles only.\n\nDropped after owner review: keeping free grants, which 9a rejects, and following in-folder links by default, as Go's os.Root does.\n\nWhat the earlier draft got wrong and this version drops. It removed Exec from plugin.load, which contradicts D-PLUGIN-ENGINE1=A. It followed links beneath the root by default, which reverses two ratified decisions without asking. It also claimed an existing #Context substitution for FileScope, but the spec covers only #Effect handlers (spec.md:5891-5894).\n\nCharging FS.Read(\"<root>\") from a run-time Authority value would be value-dependent row typing, a new rule. This ballot does not propose it. Per-root rows belong to the owner-deferred sandbox API ballot for #6697 (D-SANDBOX-API1, not yet filed).\n\nResearch. Deno workers can only narrow their parent's permissions (Deno web platform API reference). Go 1.24's os.Root follows symlinks that do not escape the root (https://go.dev/blog/osroot). Linux openat2 offers RESOLVE_BENEATH and RESOLVE_NO_SYMLINKS for the no-follow walk; RESOLVE_BENEATH alone follows links but refuses any that leave the folder.\n\nSources: the 2026-12-14 sandbox guests review (staged, not yet under Docs/Audits) and the G4 ballot review. Each alternative is a whole bundle, so the owner ratifies one key.",
+      "options": [
+        {
+          "key": "A",
+          "name": "Lend only what you hold; links refused unless opted in",
+          "detail": "Creating a permission bundle needs the permissions it names. Authority.from_rights(R) and workspace() require the caller to hold R. When R is written out literally, the compiler checks it. When R is computed at run time, the runtime checks it against the program's granted permissions, the way dynamic folder roots are already checked. authority.with(right) already keeps only held rights.\n\nThis is a new compile-time rule on two built-in functions and a change to their public permission rows, approved here. It is small. The error names the missing permission and how to add it.\n\nHandles keep their rows: scope() stays FS, and FileScope methods stay FS.Read. The handle still confines at run time: it reaches only beneath its root and follows no link unless its creator opted in. So a signature says \"reads files\", not \"reads docs/\". Exact per-folder rows wait for the later sandbox API decision.\n\nplugin.load keeps its Exec row. The lent rights were already charged where the bundle was created, so no FS.Read is added to load.\n\nFolder rule. Every held handle shares one walker: Directory, FileScope, the plugin resource root and guest imports. By default it never follows links. The code that creates a handle may opt in with links: .InsideRoot, a new case of the LinkPolicy that open and stat already take. Then a link is followed only when its target stays beneath the folder. Links that leave the folder, and hard links, stay refused.\n\nA plugin cannot opt in for itself: its resource root and guest imports stay strict. Ratifying A approves the setting spelled links: .InsideRoot. It amends D-CORE-FILEDIR1=A (\"each part is opened without following links\") and D-CORE-PLUGINPATH1=A for opted-in handles only. It stays one walker with one mode flag, not a second walker.\n\nOn Linux the default walk uses openat2 with RESOLVE_BENEATH and RESOLVE_NO_SYMLINKS, and the opted-in walk uses RESOLVE_BENEATH alone, so the kernel keeps every link inside. Elsewhere the walker goes part by part with O_NOFOLLOW and resolves opted-in links itself from held folders. That fallback needs its own escape tests. Plain path calls keep the documented follow-then-check rule. A guard asserts exactly these two rules, each with one implementation.",
+          "technical": "Today Authority.from_rights and workspace are effect-free builtin rows (BuiltinStatics.jet:130-131). authority.with keeps only held rights (spec.md:4141). Row-mediated path calls follow links and then check (spec.md:4187-4197). FileScope never follows a link (Files.jet:471-475), and its methods are FS.Read (Files.jet:486-496,1224). plugin.load is -[Exec]> (Plugin.jet:46). LinkPolicy has the cases Follow and Refuse today (Files.jet:350-352); A adds InsideRoot.\n\nCleanups folded in: delete pg_leaf_right and JET_PLUGIN_NEEDS, so the held-handle file policies collapse onto the one walker. As a follow-up on the same card, the string list in from_rights becomes typed rows.\n\nEdge cases. A symlinked root is refused by open_directory per D-CORE-FILEDIR1=A (\"the last part must be a real directory\"); the opt-in covers links beneath the root, never the root itself. Hard links stay refused (links != 1) in both modes. A link chain is followed only while every hop stays beneath the root; a dangling or looping link fails with an ordinary IOError. A dynamic root is checked at run time.",
+          "code": "read_docs: fn() -[FS.Read(\"docs/\")]> String IOError! {\n    grant: Authority.from_rights([\"FS.Read(\\\"docs/\\\")\"])\n    held: files.scope(grant, links: .InsideRoot)   // trusted opt-in\n    held.read(\"latest/a.txt\")!\n}\n// docs/latest -> docs/v2 is followed (stays inside);\n// a link to ../secrets is refused; without links:, both fail.\n// Drop FS.Read(\"docs/\") from the row: creating the grant\n// is a compile error naming the missing permission."
+        },
+        {
+          "key": "B",
+          "name": "Lend only what you hold; links always refused",
+          "detail": "The same lending rule as A. Every held handle refuses shortcut links, with no opt-in. This keeps D-CORE-FILEDIR1=A and D-CORE-PLUGINPATH1=A unchanged and adds no public setting.\n\nOn Linux the walker uses openat2 with RESOLVE_BENEATH and RESOLVE_NO_SYMLINKS where available. Elsewhere it falls back to a per-part O_NOFOLLOW walk, so the rule does not depend on the kernel floor. A project that keeps links inside a folder must name the real file instead.",
+          "code": "read_docs: fn() -[FS.Read(\"docs/\")]> String IOError! {\n    held: files.scope(Authority.from_rights([\"FS.Read(\\\"docs/\\\")\"]))\n    held.read(\"a.txt\")!   // inside docs/; shortcut links refused\n}\n// proposed: drop FS.Read(\"docs/\") from the row and creating\n// the grant is a compile error naming the missing permission"
+        }
+      ],
+      "comparisons": [
+        {
+          "lang": "Deno",
+          "note": "A worker inherits its parent's permissions by default and may be given fewer, never more. Source: https://docs.deno.com/runtime/reference/web_platform_apis/.",
+          "code": "new Worker(import.meta.resolve(\"./plugin.js\"), {\n  type: \"module\",\n  deno: { permissions: { read: [\"./docs\"], net: false } },\n});\n// a worker can only narrow its parent's permissions"
+        },
+        {
+          "lang": "Go",
+          "note": "Go 1.24 added os.Root. It permits symlinks that do not escape the root, with no opt-out. Option A offers the same walk, but only when the host opts in. Source: https://go.dev/blog/osroot.",
+          "code": "root, err := os.OpenRoot(\"docs\")\nf, err := root.Open(\"latest/a.txt\") // in-root links are followed"
+        }
+      ],
+      "rec": "A",
+      "recommendation": {
+        "why": "Lending only what you hold closes the hole where permissions appear from nothing. Refusing links stays the default, and trusted host code can opt in to links that stay inside.",
+        "gains": [
+          "Permissions can only shrink as they pass to plugins.",
+          "Projects with in-folder links work without weakening the default."
+        ],
+        "losses": [
+          {
+            "loss": "Code that creates a grant must declare the permission it lends.",
+            "mitigation": "The compiler error names the missing permission and the line to add."
+          },
+          {
+            "loss": "A signature says \"reads files\", not which folder.",
+            "mitigation": "The held folder still refuses every read outside it while running; per-folder signatures come later."
+          },
+          {
+            "loss": "The opted-in link walk is harder to prove safe.",
+            "mitigation": "Linux uses the kernel's beneath-only lookup; other systems ship only with dedicated escape tests."
+          }
+        ],
+        "whyNot": [
+          {
+            "key": "B",
+            "reason": "B keeps one strict rule but breaks trusted projects that rely on in-folder links, with no way to opt in."
+          }
+        ],
+        "tradeoff": "More to declare when lending, plus one opt-in to prove, for permissions that never grow and links refused by default."
+      },
+      "hybrid": null,
+      "ballotMode": "full",
+      "shortAuthorizedBy": null,
+      "ballotProcessVersion": 5,
+      "reviewPasses": {
+        "adversarial": "Author model family: Claude Opus. Adversarial model family: Claude Opus. Fresh agent: opus-sync-g4-final-2. Synced A to the owner's final 9b choice: no-follow by default plus an explicit links: .InsideRoot opt-in for trusted host code, with strict no-follow moved to B. Checked LinkPolicy (Files.jet:350-352) and scope (Files.jet:1224) against the review worktree."
+      },
+      "checkInstructions": null,
+      "surface": {
+        "gist": "Should code lend a plugin only permissions it holds, with held folders refusing shortcut links unless trusted code opts in?",
+        "lesson": "A permission bundle says what a plugin may touch, such as one folder. Today any code can create one out of thin air. A shortcut, or symbolic link, is a file that points somewhere else. Inside a held folder Jet refuses to follow one, as already decided. Whatever wins, code lends only permissions it holds, and run-time-path plugins still need permission to start programs.",
+        "trio": {
+          "current": {
+            "note": "Today a function with no permissions can create a read grant and hand it to a plugin.",
+            "code": "grant: fn() -[]> Authority {\n    Authority.from_rights([\"FS.Read(\\\"secrets/\\\")\"])\n}\n// accepted today: a function with no permissions\n// creates a read grant for secrets/ and can lend it"
+          },
+          "wild": {
+            "lang": "Deno",
+            "note": "A Deno worker gets a narrowed copy of its parent's permissions, never more. See https://docs.deno.com/runtime/reference/web_platform_apis/.",
+            "code": "new Worker(import.meta.resolve(\"./plugin.js\"), {\n  type: \"module\",\n  deno: { permissions: { read: [\"./docs\"], net: false } },\n});\n// a worker can only narrow its parent's permissions"
+          }
+        },
+        "options": [
+          {
+            "key": "A",
+            "name": "Lend only what you hold; links refused unless opted in",
+            "gist": "Creating a grant needs the permissions it names; held folders refuse links unless host code opts in to inside links.",
+            "gains": [
+              "A library cannot lend access its program lacks.",
+              "Refusing links stays the safe default.",
+              "Trusted hosts can keep in-folder links working."
+            ],
+            "losses": [
+              "Amends both earlier folder decisions for opted-in handles.",
+              "Adds a public setting and a link walk harder to prove."
+            ],
+            "proposed": {
+              "code": "read_docs: fn() -[FS.Read(\"docs/\")]> String IOError! {\n    grant: Authority.from_rights([\"FS.Read(\\\"docs/\\\")\"])\n    held: files.scope(grant, links: .InsideRoot)   // trusted opt-in\n    held.read(\"latest/a.txt\")!\n}\n// docs/latest -> docs/v2 is followed (stays inside);\n// a link to ../secrets is refused; without links:, both fail.\n// Drop FS.Read(\"docs/\") from the row: creating the grant\n// is a compile error naming the missing permission."
+            }
+          },
+          {
+            "key": "B",
+            "name": "Lend only what you hold; links always refused",
+            "gist": "The same lending rule; held folders never follow shortcut links, with no opt-in.",
+            "gains": [
+              "Keeps both earlier folder decisions unchanged.",
+              "One folder rule, with no setting to learn."
+            ],
+            "losses": [
+              "In-folder shortcut links fail; code names the real file instead."
+            ],
+            "proposed": {
+              "code": "read_docs: fn() -[FS.Read(\"docs/\")]> String IOError! {\n    held: files.scope(Authority.from_rights([\"FS.Read(\\\"docs/\\\")\"]))\n    held.read(\"a.txt\")!   // inside docs/; shortcut links refused\n}\n// proposed: drop FS.Read(\"docs/\") from the row and creating\n// the grant is a compile error naming the missing permission"
+            }
+          }
+        ],
+        "recommendation": {
+          "rec": "A",
+          "why": "Lending only what you hold closes the hole where permissions appear from nothing. Refusing links stays the default, and trusted host code can opt in to links that stay inside.",
+          "gains": [
+            "Permissions can only shrink as they pass to plugins.",
+            "Projects with in-folder links work without weakening the default."
+          ],
+          "losses": [
+            {
+              "loss": "Code that creates a grant must declare the permission it lends.",
+              "mitigation": "The compiler error names the missing permission and the line to add."
+            },
+            {
+              "loss": "A signature says \"reads files\", not which folder.",
+              "mitigation": "The held folder still refuses every read outside it while running; per-folder signatures come later."
+            },
+            {
+              "loss": "The opted-in link walk is harder to prove safe.",
+              "mitigation": "Linux uses the kernel's beneath-only lookup; other systems ship only with dedicated escape tests."
+            }
+          ],
+          "whyNot": [
+            {
+              "key": "B",
+              "reason": "B keeps one strict rule but breaks trusted projects that rely on in-folder links, with no way to opt in."
+            }
+          ],
+          "tradeoff": "More to declare when lending, plus one opt-in to prove, for permissions that never grow and links refused by default."
+        }
+      },
+      "draftedBy": "antigravity",
+      "reviewedBy": "opus-sync-g4-final-2",
+      "draft": false,
+      "status": "ratified",
+      "created": "2026-12-14T16:40:58.823Z",
+      "outcome": "A",
+      "comment": "Authority is held, never minted; keep no-follow symlinks as the safe default and allow explicit opt-in (links: .InsideRoot) on host-created handles for trusted callers; plugin.load keeps Exec.",
+      "ratifiedAt": "2026-12-14"
+    },
+    {
+      "id": "D-SANDBOX-ARTIFACT1",
+      "cardId": "c05nw9a0",
+      "group": "architecture",
+      "title": "Plugin files: Jet portable code built in the later milestone, named .jetm, with Raw denials reaching foreign calls",
+      "situation": "A plugin file is the built form of sandboxed code that a Jet program loads and runs. Today the build produces no plugin file, and a plugin loaded from a fixed path skips the safety checker. One plugin error code also carries about ten different meanings. In review the owner chose Jet's own portable code for plugin files, moved the format work to the later milestone, and added jet build --target sandbox. Two calls remain: the plugin file name, and whether denying raw code also denies foreign calls. We recommend the short name .jetm, and linking foreign calls to raw code on denial only, so denying Raw also denies them unless a package allows them explicitly.",
+      "gist": "With plugin files set as checked Jet portable code built later, which file name and foreign-call rule should they use?",
+      "lesson": "A plugin file holds code a host program loads into a sandbox, and the host checks it before running it. Raw code is Jet's unchecked low-level code, and foreign calls reach C and other languages. Today a package that denies raw code also denies foreign calls. Whatever wins, plugins use Jet's portable code, the format work moves to the later milestone, and the web refuses plugins.",
+      "explainer": "",
+      "story": "Lee builds a calculator plugin for a spreadsheet app. Today the build produces no plugin file, and a plugin loaded from a fixed path runs without the code checker. Lee wants one file name and a clear \"rebuild the plugin\" error when the app moves to a new plugin format. Lee's app also denies raw code and expects that to keep C libraries out too.",
+      "inWild": "#![forbid(unsafe_code)] // Rust: a foreign call needs unsafe, so this also refuses foreign calls\n// Source: https://doc.rust-lang.org/reference/items/external-blocks.html\ndeno run --allow-read calc.ts // Deno: foreign calls need their own --allow-ffi flag\n// Source: https://docs.deno.com/runtime/fundamentals/security/",
+      "detail": "This ballot merges the plugin-file parts of three catalog ballots: D-SANDBOX-TARGET1 parts B2 and B3, D-SANDBOX-ROWS1 parts B5 and B7, and D-PLUGIN-ARTIFACT-ID1. It touches cards #6930 and #3102. Confinement and the folder rule are a separate ballot, D-SANDBOX-CONFINEMENT1.\n\nSix owner calls, bundled. In review the owner chose four, and every option carries those answers. 10a: plugin files hold Jet's portable code, keeping D-PORTABLE1=A and D-SANDBOX-GUEST1=A. 10b: the plugin-file work moves to the later G5 milestone. 10c: plugins also build from jet build --target sandbox. 10f: the wording fixes below are approved.\n\nThe options differ only on the last two calls, which the owner has now settled. 10d is the file name: the owner chose .jetm, a shorter form of .jetmod. 10e is whether denying Raw also denies FFI: the owner chose to link them on deny only. A carries both answers; B changes only 10d, back to .jetplugin; C changes only 10e, to FFI as its own root. The .jetguest name was dropped after owner review.\n\nEvery option keeps D-CORE-PLUGINLIMITS1=A (fixed 16 MiB wire cap; no Limits.wire_bytes field), D-PLUGIN-ENGINE1=A's web refusal, D-ARTIFACT-EXT1=A (.jet<kind> names) and D-PLUGIN-VERSION1=A.\n\nWording fixes under 10f, reworded by the owner after ratification. #6930 c11 names Tests/Run/Foundations/Capabilities while c17 bans the word \"Capabilities\"; amend c11 to Foundations/Authority. #6930 c6: split E1257 into one code per meaning and drop E1258 and E1259. #6930 c4: keep the browser-ISA allowance unchanged. #3102 c7 (the catalog called it c6): write ^^ (SIGIL_MOVE), not &&. #6930 c16: \"root\" means \"grantable at the top level\" under A and B only.\n\nCutover list. The TARGET_SANDBOX registry doc (JetpackConfig.jet:613-630) still describes a Component Model module; rewrite it when the format lands. Register BUILD_TARGET_SANDBOX in Compiler/JetFoundation/Data/Syntax/CoreSurface.jet beside BUILD_TARGET_WEB. The draft's plan to edit Jetpack/Foundation/Source/SyntaxRegistry.jet is dropped, because Tools/Agent/JetpackSyntax.jet generates that file.\n\nDropped after owner review: standard WebAssembly inside plugin files (superseded D-PORTABLE1=A for plugins), thawing only the format section now, and building plugins from the manifest alone. Dropped earlier: a Limits.wire_bytes field, a silent core-Wasm artifact, and web guests.\n\nResearch. PNaCl paired a portable IR with a verifier and was abandoned for WebAssembly (general knowledge, not verified here). The JVM verifies class files before running them. Rust treats every foreign call as unsafe, so forbidding unsafe code refuses them. Deno grants foreign calls through their own flag and warns that granting it is effectively full access.\n\nSources: the 2026-12-14 sandbox guests review (staged, not yet under Docs/Audits) and the G4 ballot review.",
+      "options": [
+        {
+          "key": "A",
+          "name": "Chosen plan, named .jetm, Raw denial reaches foreign calls",
+          "detail": "Format (10a, chosen). A plugin file holds the versioned portable encoding of Jet's shared intermediate code plus a Jet descriptor. The descriptor carries the typed interface, the plugin's needs, source and toolchain identity, and the plugin format version. The host checker verifies the file, and the host compiles it locally. External WebAssembly components loaded by run-time path keep their translate-in-a-child path.\n\nThe strongest objection: Jet must build its own checker, and PNaCl's portable-code-plus-checker design was abandoned for WebAssembly. The answer: that cost was already accepted for Jet's whole sandbox, so plugins add no second format.\n\nWhere the work lives (10b, chosen). The open plugin-file criteria on #6930 (c7, c8, c10, c11, c13 and c14) split onto a new card that moves to the later G5 milestone, beside the frozen format card. c12 is verified and stays. Until then, fixed-path plugins stay WebAssembly components.\n\nBuild (10c, chosen). Plugins build from the targets: [sandbox] manifest setting and also from jet build --target sandbox, a new registered spelling beside --target web. Both name the one sandbox target and run the same build step, so one mechanism makes the file. The flag lands with the plugin file.\n\nName (10d, chosen). Plugin files end in .jetm, a short form of .jetmod. It fits the .jet<kind> naming rule from D-ARTIFACT-EXT1=A, and no other Jet file uses it.\n\nRaw and foreign calls (10e, chosen). FFI is linked to Raw on deny only. A deny: [Raw] row also denies foreign calls, unless the same authority record allows FFI explicitly. A direct deny: [FFI] always wins, and an outer policy's Raw denial still reaches FFI. On allow the two stay independent: allowing FFI needs no Raw grant and grants no raw code.\n\nReading \"unless explicitly granted\" as an allow in the same record is the review's concrete scope; a different scope needs a revised A. Criterion c16 is reworded so \"root\" means \"grantable at the top level\".\n\nWording fixes (10f, chosen). The listed criterion fixes are approved, as set out in the ballot detail.",
+          "technical": "Under every option: the web refuses plugins at build. Lifting that needs its own ballot proving the browser engine's stack depth, traps and frames match the native 1,000-call depth and PluginFrame offsets.\n\nEvery guest is checked. Literal-path guests are checked at build, as D-PLUGIN-ENGINE1=A already says. The build must still wire Link.jet to the checker, which today makes no verify call. That wiring checks today's WebAssembly guests, so it does not wait for the plugin file.\n\nRun-time-path guests are checked at load. Verify.jet is x86-64 only, so aarch64 and other native hosts get a registered check-time refusal until their checker lands. That is a criterion, not a choice.\n\nIdentity is checked at one site: D-PLUGIN-VERSION1=A's structural interface check, with the format version compared there too. A version mismatch gets its own registered code, because its fix (\"rebuild the plugin\") differs. The toolchain is recorded, not gated. The ratified plugin.Limits (fuel, memory, tables, timeout) is unchanged.\n\nFFI today declares parent: Unsafe (Prelude/Effects.jet:83-91), while D-AUTHORITY-ROOTS1=A lists FFI among the thirteen roots. D-UNSAFE-SCOPE1=A renames Unsafe to Raw; that rename is ratified but not yet built. Under A, FFI keeps Raw as its parent for denial only, and c16's word root is read as grantable at the top level.\n\nToday authority_answer checks every denial before any allow (Compiler/JetFoundation/Source/Policy/Authority.jet:243-247), so deny: [Unsafe] beside allow: [FFI] still refuses FFI. A adds one exception there: an explicit FFI allow lifts only the denial its own record inherits through the parent link. A direct FFI denial, and a Raw denial from an outer policy, still refuse it. Each case gets a run test.",
+          "code": "// manifest, or: jet build --target sandbox\ncalc: { targets: [sandbox] }\n// later milestone: jet build -> build/calc.jetm\n\ncalc: plugin.load(\"guests/calc.jetm\", policy)\n// checked before it runs; a stale file: \"rebuild the plugin\"\n\nauthority: { deny: [Raw] }\n// foreign calls are refused too: denying Raw reaches FFI\n\nauthority: { allow: [FFI], deny: [Raw] }\n// explicit grant: foreign calls allowed, raw code still denied"
+        },
+        {
+          "key": "B",
+          "name": "Chosen plan, named .jetplugin",
+          "detail": "The same answers as A for 10a, 10b, 10c, 10e and 10f. Plugin files end in .jetplugin instead of .jetm.\n\nThat matches plugin.load word for word, at the cost of a longer name. Both names fit the .jet<kind> rule from D-ARTIFACT-EXT1=A, so a host writes plugin.load(\"guests/calc.jetplugin\", policy) under B.",
+          "code": "// manifest, or: jet build --target sandbox\ncalc: { targets: [sandbox] }\n// later milestone: jet build -> build/calc.jetplugin\n\ncalc: plugin.load(\"guests/calc.jetplugin\", policy)\n// same check, errors and Raw rule as A; only the name differs"
+        },
+        {
+          "key": "C",
+          "name": "Chosen plan, foreign calls as their own root",
+          "detail": "The same answers as A for 10a, 10b, 10c, 10d and 10f. FFI becomes a root with no parent, matching D-AUTHORITY-ROOTS1=A's table as written, so c16 keeps its plain meaning.\n\nDenying Raw no longer denies foreign calls, so a package that wants neither must write deny: [Raw, FFI]. A can also allow foreign calls under a Raw denial, but only through an explicit grant; C needs no grant because the denial never reaches FFI. Deno keeps foreign calls as their own permission, and warns that granting it is effectively full access.",
+          "code": "authority: { deny: [Raw] }\n// under C, foreign calls are still allowed here\n\nauthority: { deny: [Raw, FFI] }\n// both must be written to refuse both"
+        }
+      ],
+      "comparisons": [
+        {
+          "lang": "Rust",
+          "note": "A function declared in an extern block is unsafe to call, so forbidding unsafe code also refuses foreign calls, the deny half of option A. Source: https://doc.rust-lang.org/reference/items/external-blocks.html.",
+          "code": "#![forbid(unsafe_code)]\nunsafe extern \"C\" { fn abs(x: i32) -> i32; }\n// let n = unsafe { abs(-3) }; // refused: unsafe code is forbidden"
+        },
+        {
+          "lang": "Deno",
+          "note": "Foreign calls need their own --allow-ffi flag, the same shape as option C. Deno warns that granting it is effectively full access. Source: https://docs.deno.com/runtime/fundamentals/security/.",
+          "code": "deno run --allow-read calc.ts             # no foreign calls\ndeno run --allow-read --allow-ffi calc.ts # native libraries allowed"
+        },
+        {
+          "lang": "WebAssembly",
+          "note": "Engines validate each module before running it, as Jet's host checks each plugin file. Source: https://webassembly.github.io/spec/core/valid/index.html.",
+          "code": "// Wasmtime (Rust): Module::new validates the bytes before use\nlet module = Module::new(&engine, &bytes)?; // invalid code is refused"
+        }
+      ],
+      "rec": "A",
+      "recommendation": {
+        "why": "It builds the chosen plan. The short .jetm name fits the .jet<kind> family, and a Raw denial still blocks foreign calls unless FFI is allowed on purpose.",
+        "gains": [
+          "One Raw denial blocks both raw code and foreign calls."
+        ],
+        "losses": [
+          {
+            "loss": "Plugin files wait for the later milestone.",
+            "mitigation": "Fixed-path plugins stay WebAssembly until then, and checking them at build needs no new format."
+          },
+          {
+            "loss": "Jet maintains its own code checker.",
+            "mitigation": "That cost was already accepted for sandboxed apps, and plugins share the same checker."
+          },
+          {
+            "loss": "An explicit grant can reopen foreign calls under a Raw denial.",
+            "mitigation": "Only the record that denies Raw can grant FFI, and a direct FFI denial always wins."
+          }
+        ],
+        "whyNot": [
+          {
+            "key": "B",
+            "reason": "B's .jetplugin is longer, and plugin.load already says what the file is."
+          },
+          {
+            "key": "C",
+            "reason": "C lets a package that denies Raw still make foreign calls unless it also denies them."
+          }
+        ],
+        "tradeoff": "Plugin files arrive later and one word is reworded, for one checked format, a short name, and one Raw denial that covers both."
+      },
+      "hybrid": null,
+      "ballotMode": "full",
+      "shortAuthorizedBy": null,
+      "ballotProcessVersion": 5,
+      "reviewPasses": {
+        "adversarial": "Author model family: Claude Opus. Adversarial model family: Claude Opus. Fresh agent: opus-sync-g4-final-2. Synced A to the owner's final picks, the .jetm name and FFI linked to Raw on deny only, with .jetplugin moved to B and FFI as its own root kept as C. Checked that no Jet file already uses .jetm and that authority_answer lets a denial beat an allow today, so A states that exception as new work."
+      },
+      "checkInstructions": null,
+      "surface": {
+        "gist": "With plugin files set as checked Jet portable code built later, which file name and foreign-call rule should they use?",
+        "lesson": "A plugin file holds code a host program loads into a sandbox, and the host checks it before running it. Raw code is Jet's unchecked low-level code, and foreign calls reach C and other languages. Today a package that denies raw code also denies foreign calls. Whatever wins, plugins use Jet's portable code, the format work moves to the later milestone, and the web refuses plugins.",
+        "trio": {
+          "current": {
+            "note": "Today no plugin file is built, and denying raw code also refuses foreign calls.",
+            "code": "// package manifest\ncalc: { targets: [sandbox] }\n// jet build: no plugin file is produced yet\n\n// a host package that denies raw code\nauthority: { deny: [Unsafe] }   // Unsafe is renamed Raw, not yet built\n// foreign calls are refused too: FFI's parent is Unsafe"
+          },
+          "wild": {
+            "lang": "Rust",
+            "note": "Calling a foreign function in Rust needs an unsafe block, so forbidding unsafe code also refuses foreign calls. See https://doc.rust-lang.org/reference/items/external-blocks.html.",
+            "code": "#![forbid(unsafe_code)]\nunsafe extern \"C\" { fn abs(x: i32) -> i32; }\nfn main() {\n    let n = unsafe { abs(-3) }; // refused: unsafe code is forbidden\n}"
+          }
+        },
+        "options": [
+          {
+            "key": "A",
+            "name": "Chosen plan, named .jetm, Raw denial reaches foreign calls",
+            "gist": "Plugin files end in .jetm, and denying Raw also denies foreign calls unless FFI is explicitly allowed.",
+            "gains": [
+              "A short name in the .jet<kind> file family.",
+              "One Raw denial also blocks foreign calls.",
+              "A package can still allow foreign calls on purpose."
+            ],
+            "losses": [
+              "The short name does not spell out plugin.",
+              "One requirement rewords the word root."
+            ],
+            "proposed": {
+              "code": "// manifest, or: jet build --target sandbox\ncalc: { targets: [sandbox] }\n// later milestone: jet build -> build/calc.jetm\n\ncalc: plugin.load(\"guests/calc.jetm\", policy)\n// checked before it runs; a stale file: \"rebuild the plugin\"\n\nauthority: { deny: [Raw] }\n// foreign calls are refused too: denying Raw reaches FFI\n\nauthority: { allow: [FFI], deny: [Raw] }\n// explicit grant: foreign calls allowed, raw code still denied"
+            }
+          },
+          {
+            "key": "B",
+            "name": "Chosen plan, named .jetplugin",
+            "gist": "As A, but plugin files end in .jetplugin, the longer name that matches plugin.load.",
+            "gains": [
+              "The file name matches plugin.load."
+            ],
+            "losses": [
+              "A longer file name than .jetm."
+            ],
+            "proposed": {
+              "code": "// manifest, or: jet build --target sandbox\ncalc: { targets: [sandbox] }\n// later milestone: jet build -> build/calc.jetplugin\n\ncalc: plugin.load(\"guests/calc.jetplugin\", policy)\n// same check, errors and Raw rule as A; only the name differs"
+            }
+          },
+          {
+            "key": "C",
+            "name": "Chosen plan, foreign calls as their own root",
+            "gist": "As A, but denying Raw never reaches foreign calls.",
+            "gains": [
+              "No hidden link between Raw and foreign calls."
+            ],
+            "losses": [
+              "Denying Raw alone no longer blocks foreign calls.",
+              "Careful packages must write both denials."
+            ],
+            "proposed": {
+              "code": "authority: { deny: [Raw] }\n// under C, foreign calls are still allowed here\n\nauthority: { deny: [Raw, FFI] }\n// both must be written to refuse both"
+            }
+          }
+        ],
+        "recommendation": {
+          "rec": "A",
+          "why": "It builds the chosen plan. The short .jetm name fits the .jet<kind> family, and a Raw denial still blocks foreign calls unless FFI is allowed on purpose.",
+          "gains": [
+            "One Raw denial blocks both raw code and foreign calls."
+          ],
+          "losses": [
+            {
+              "loss": "Plugin files wait for the later milestone.",
+              "mitigation": "Fixed-path plugins stay WebAssembly until then, and checking them at build needs no new format."
+            },
+            {
+              "loss": "Jet maintains its own code checker.",
+              "mitigation": "That cost was already accepted for sandboxed apps, and plugins share the same checker."
+            },
+            {
+              "loss": "An explicit grant can reopen foreign calls under a Raw denial.",
+              "mitigation": "Only the record that denies Raw can grant FFI, and a direct FFI denial always wins."
+            }
+          ],
+          "whyNot": [
+            {
+              "key": "B",
+              "reason": "B's .jetplugin is longer, and plugin.load already says what the file is."
+            },
+            {
+              "key": "C",
+              "reason": "C lets a package that denies Raw still make foreign calls unless it also denies them."
+            }
+          ],
+          "tradeoff": "Plugin files arrive later and one word is reworded, for one checked format, a short name, and one Raw denial that covers both."
+        }
+      },
+      "draftedBy": "antigravity",
+      "reviewedBy": "opus-sync-g4-final-2",
+      "draft": false,
+      "status": "ratified",
+      "created": "2026-12-14T16:41:06.213Z",
+      "outcome": "A",
+      "comment": "Jet portable code inside .jetm plugin artifacts; move frozen plugin-format items to later milestone; support both targets: [sandbox] and jet build --target sandbox; deny: [Raw] also blocks FFI unless explicitly granted (allow stays independent); 16 MiB wire cap stays fixed; web plugin refusal stays.",
+      "ratifiedAt": "2026-12-14"
     }
   ],
   "questions": [
@@ -117363,6 +117720,62 @@
     }
   ],
   "events": [
+    {
+      "at": "2026-12-14T16:41:11.504Z",
+      "by": "antigravity",
+      "action": "decision.ratify",
+      "ref": "D-SANDBOX-ARTIFACT1",
+      "note": "A (by antigravity, quoting owner: \"10) a jet portable, b move plugin format to later milestone, c i guess sandbox is fine, d maybe jetm as a shorter version of jetmod?, e linked on deny, f sure\")"
+    },
+    {
+      "at": "2026-12-14T16:41:09.744Z",
+      "by": "antigravity",
+      "action": "decision.post",
+      "ref": "D-SANDBOX-ARTIFACT1",
+      "note": "reviewed by opus-sync-g4-final-2"
+    },
+    {
+      "at": "2026-12-14T16:41:08.166Z",
+      "by": "opus-sync-g4-final-2",
+      "action": "decision.review",
+      "ref": "D-SANDBOX-ARTIFACT1",
+      "note": "passed"
+    },
+    {
+      "at": "2026-12-14T16:41:06.213Z",
+      "by": "antigravity",
+      "action": "decision.add",
+      "ref": "D-SANDBOX-ARTIFACT1",
+      "note": "Plugin files: Jet portable code built in the later milestone, named .jetm, with Raw denials reaching foreign calls (draft)"
+    },
+    {
+      "at": "2026-12-14T16:41:04.153Z",
+      "by": "antigravity",
+      "action": "decision.ratify",
+      "ref": "D-SANDBOX-CONFINEMENT1",
+      "note": "A (by antigravity, quoting owner: \"9a) yes; 9b) I like your best of both worlds approach\")"
+    },
+    {
+      "at": "2026-12-14T16:41:02.199Z",
+      "by": "antigravity",
+      "action": "decision.post",
+      "ref": "D-SANDBOX-CONFINEMENT1",
+      "note": "reviewed by opus-sync-g4-final-2"
+    },
+    {
+      "at": "2026-12-14T16:41:00.824Z",
+      "by": "opus-sync-g4-final-2",
+      "action": "decision.review",
+      "ref": "D-SANDBOX-CONFINEMENT1",
+      "note": "passed"
+    },
+    {
+      "at": "2026-12-14T16:40:58.823Z",
+      "by": "antigravity",
+      "action": "decision.add",
+      "ref": "D-SANDBOX-CONFINEMENT1",
+      "note": "Plugins get only permissions their lender holds, and held folders refuse shortcut links unless host code opts in (draft)"
+    },
     {
       "at": "2026-12-14T16:37:46.008Z",
       "by": "antigravity",
