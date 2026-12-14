@@ -60057,6 +60057,403 @@
       "completedAt": "2026-12-11T14:43:32.891Z",
       "questions": [],
       "retiredAt": "2026-12-14T15:36:26.423Z"
+    },
+    {
+      "id": "c0zy9mhn",
+      "num": 6548,
+      "title": "Function-value copy: does f.copy() of an escaping closure share its captured state, give an independent copy, or get refused?",
+      "body": "Question (owner/ballot): spec.md:889-905 (\"Captures and escaping lambdas\") says an escaping lambda owns its captures. Copy values are copied at closure creation, clonable values are cloned, and owned non-clonable values move. It never says what a *function value* does when it is copied (`alias: counter.copy()`) or bound twice.\n\nWitness: tests/cases/run_regressions/shared_and_closure_owner_topology_is_preserved.case, fixture tests/fixtures/shared_owner_topology.jet:82-87.\n  counter: make_counter(live)   // returns `(value: Int) -> { bucket.values.push(value) ... }` over a `:=` Bucket it owns\n  alias: counter.copy()\n  print(counter(1)); print(alias(2)); print(counter(3))\nThe ORACLE-LITERAL output (run_regressions.rs:174, never re-bless) is 102 / 202 / 302. bucket.values.len() grows 1, 2, 3 across counter and alias, so the alias **shares** the one captured environment, as a refcounted closure would.\n\nToday: sema refuses with E0211 \"`fn(Int) -> Int` can't be copied\" (360e470044).\n\nAlternatives:\n- A: A function value is a cheap handle. `.copy()` (and implicit copy) shares the captured environment, as `Shared<T>` handles do (spec.md:1426-1431). Matches the oracle 102/202/302. Needs closure env refcounting in IR/runtime and a spec sentence.\n- B: `.copy()` deep-clones the captured environment, so each copy has its own state. Requires every capture to be clonable, or E0211. The oracle would become 102/102/202 (re-blessing an ORACLE-LITERAL needs owner sign-off).\n- C: Function values that own mutable captured state are not copyable (today's E0211). The spec gains that sentence, and the case's alias line is removed with owner sign-off (oracle lines 11-12 change).\n\nAcceptance: spec.md \"Captures and escaping lambdas\" states the chosen rule. The fixture then runs on every tier with the decided output, and shared_and_closure_owner_topology_is_preserved passes (or is rewritten per C with a cited spec line).\n\nRelated fixture repairs already staged by CardClose-1 (CC-66 follow-up, not yet landed because this blocks the run):\n- bare-block scopes become helper fns (S6-R, syntax-decisions.md:3949)\n- `fn(Int) Int` becomes `fn(Int) -> Int` (spec.md:857)\n- `String!` becomes `Err!` (E2417)\n- untyped-lambda `return x` becomes the tail value\n- SharedSnapshot `.value` becomes `.value()` (Main ruling, SharedOwner.jet:429)\n- `!= .None` now type-checks (CC-66 sema fix, D-FLOWTYPE1)",
+      "kind": "task",
+      "track": "epoch",
+      "epoch": "G4",
+      "milestoneId": null,
+      "phase": "done",
+      "priority": "P2",
+      "plan": null,
+      "checkSteps": null,
+      "probe": null,
+      "visualMedia": [],
+      "blockedBy": [],
+      "assignee": null,
+      "log": [
+        {
+          "at": "2026-12-11",
+          "by": "Main",
+          "text": "Closed #6548 [G4] on dev@7b835d075c8 after fresh-context adversarial closeout PASS (c5386c1e)."
+        },
+        {
+          "at": "2026-11-18",
+          "by": "Main",
+          "text": "D-FNVAL-COPY1 reposted as r6 on 2026-11-18, the owner-ordered rework with every downside engineered away or stated with its cost. The adversarial review (BallotReview2, GPT family; Docs/Audits/ballot-redesign-r5-review-2026-11-18.md, submitted as Main-audit-ballot-redesign-r3-r5) verdict is that it holds within stated limits. Its build work first proves every LIMIT row in the review's FNVAL-COPY1 table and closes the PREREQ rows (#3645 c14-c16, #6048 c9, #6923 c11) before support is claimed."
+        },
+        {
+          "at": "2026-11-18",
+          "by": "Main",
+          "text": "Owner 2026-11-18: D-FNVAL-COPY1's recommended option is insufficient. It is being redesigned so its downsides are engineered away, then re-reviewed and reposted."
+        },
+        {
+          "at": "2026-11-15",
+          "by": "TowerKeeper-2",
+          "text": "Owner-wait sweep 2026-11-15 (TowerKeeper-2, for Main): c1 reworded; the owner-only choices are on Main's ballot list (2026-11-15) ($JET_SCRATCH_ROOT/lanes/TowerKeeper-2/ballots-needed.tsv); no question for the owner stays on this card."
+        },
+        {
+          "at": "2026-11-06",
+          "by": "Main",
+          "text": "Deconfliction 2026-11-06: reworded to match D-CALLSITE-MARK2=A and D-MOVE-SIGIL1=A (no call-site marks; `&&` marks a take)."
+        }
+      ],
+      "criteria": [
+        {
+          "n": 1,
+          "text": "spec.md 'Captures and escaping lambdas' states the ruled rule for copying a function value, and Tests/Cases/RunRegressions/shared_and_closure_owner_topology_is_preserved passes on every tier with the ruled output (or is rewritten per the ruling, citing the spec line). The question in this card's body is on Main's ballot list (2026-11-15).",
+          "status": "met",
+          "metBy": "Main",
+          "verifiedBy": null,
+          "evidence": "dev@df246ee2b1c (jet@a0.0.47#96290d9a): spec.md:2380-2392 states capture-wise copy rule; RunRegressions/shared_and_closure_owner_topology_is_preserved PASS (O0/O1/O2), a_copied_function_value_copies_each_capture_under_its_own_law PASS (O0/O1/O2), Examples/Basics/Functions/ClosureCaptureModes PASS (O0/O1/O2), Tests/known-failing.tsv clean",
+          "at": "2026-12-07T10:53:05.535Z",
+          "proof": {
+            "profile": "cases",
+            "filter": "RunRegressions/shared_and_closure_owner_topology_is_preserved"
+          }
+        },
+        {
+          "n": 2,
+          "text": "D-UNIQUE-FN1=A (ratified 2026-12-07): extend #!Copy to function types replacing draft Unique<fn> across parser, sema, IR, interfaces, spec.md, and tests (all three callable capabilities: fn / #!Copy fn / #Once fn, transitive generic checks, and no-copy capture inference).",
+          "status": "met",
+          "metBy": "Main",
+          "verifiedBy": null,
+          "evidence": "dev@7b835d075c8 (Batch-2e jet@a0.0.47-dev): fresh-context jet-reviewer c5386c1e VERDICT PASS — D-UNIQUE-FN1=A #!Copy fn(...) complete across Types/TypeIDs, Parser/Formatter (alias lookahead + MarkerHook.Copy), Sema TypeRelations/Diagnostics/Lambdas/Copy/CopySites/Control/Literals (all borrowed duplication vectors refused across lists/maps/tuples/Val/Ok/Err/bindings/returns), Closures/NonCopyFunctionType 3/3 PASS (O0/O1/O2), UI non_copy_fn_* 4/4 PASS, redundant_no_copy_once_fn 1/1 PASS, lent_union_handle_cannot_outlive_the_call 1/1 PASS, shared_and_closure_owner_topology_is_preserved & a_copied_function_value_copies PASS, 0 Unique<fn matches.",
+          "at": "2026-12-11T15:53:49.148Z"
+        }
+      ],
+      "refs": [],
+      "tags": [],
+      "parentId": null,
+      "needsAcceptance": false,
+      "created": "2026-11-01T21:21:35.427Z",
+      "updated": "2026-12-11T15:53:52.040Z",
+      "updatedBy": "Main",
+      "criteriaLastN": 2,
+      "completedAt": "2026-12-11T15:53:52.040Z",
+      "questions": [],
+      "retiredAt": "2026-12-14T16:25:57.944Z"
+    },
+    {
+      "id": "c028lxdd",
+      "num": 6700,
+      "title": "Core math completeness: correctly rounded results (CORE-MATH grade) and all of C23 math.h",
+      "body": "Owner 2026-11-08: \"it needs to be portable and accurate. we want people to use jet for EVERYTHING including mathematics, simulations\". G1Lead audit (musl 1.2.5 worst cases reproduced against MPFR 4.2.2): under 1 ulp: exp .51, exp2 .51, pow .52, log .52, log2 .55, cbrt .67, log10 .81, sin/cos .83, atan .86, log1p .90, expm1 .91, acos .93, asin .98; over 1 ulp: tan 1.01, erf 1.02, cosh 1.03, hypot 1.03, atan2 1.55, atanh 1.80, sinh 1.87, asinh 1.91, tanh 2.22, acosh 2.24, erfc 3.72, exp10 4.14, tgamma 15.9, lgamma 4.4e15 near its zeros, Bessel j0/j1/y0/y1 1e14-1e15 near zeros. Plan: port CORE-MATH (MIT) binary64 and binary32 per function family into Jet, worst gaps first (lgamma, tgamma, erfc, tanh, acosh, exp10, atan2, then the rest), each replacing its musl port in one cutover; Bessel needs its own accurate design (no correctly rounded binary64 implementation exists). Estimate about 150 agent-hours serial.",
+      "kind": "feature",
+      "track": "epoch",
+      "epoch": "G3",
+      "milestoneId": null,
+      "phase": "done",
+      "priority": "P2",
+      "plan": null,
+      "checkSteps": "per function: a committed MPFR-generated corpus (CORE-MATH .wc hard cases plus random inputs) shows 0 mismatches against correctly rounded bits on O0, O1, O2 and web; jet test never calls MPFR; the census marks each function CR",
+      "probe": null,
+      "visualMedia": [],
+      "blockedBy": [],
+      "assignee": null,
+      "log": [
+        {
+          "at": "2026-12-11",
+          "by": "Main",
+          "text": "Closed #6700 [G3] on dev@7b835d075c8 after fresh-context adversarial closeout PASS (3e748d8e)."
+        },
+        {
+          "at": "2026-11-24",
+          "by": "Orchestrator",
+          "text": "Burn-down ranking (2026-11-24, by remaining workload; G2Regressions read the open criteria against dev 8a8ea0ee0b): weeks. Correctly rounded f32 and f64 against MPFR, and every C23 math.h function."
+        },
+        {
+          "at": "2026-11-15",
+          "by": "TowerKeeper-1",
+          "text": "Cleaned 2026-11-15: c5 split into the binary64 MPFR corpus, the C23 name census and the musl divergence list."
+        },
+        {
+          "at": "2026-11-13",
+          "by": "Main",
+          "text": "c5 progress: dev ea1caf0d11 (G3Core-6700-c5-musllist). Every corpus row where musl 1.2.5 differs lists musl's result word: 36,676 binary64 rows and 13,854 binary32 rows. Both core_math_correctly_rounded cases PASS 1 on seed-b14."
+        },
+        {
+          "at": "2026-11-13",
+          "by": "Main",
+          "text": "c1 status (G1Lead-3, 2026-11-12): F32 exhaustive scan done for 26 of 36 fns, 0 misrounded (rsqrt(-0) convention aside); sinpi 189/256 chunks clean then OOM-killed at 4G and 10G with 16 parallel pipes; not run: rest of sinpi, cospi tanpi asinpi acospi atanpi exp2m1 exp10m1 log2p1 log10p1. Harness and commands: $JET_SCRATCH_ROOT/lanes/G1Lead-3/HANDOFF-6700.md. Next: find the sinpi memory hold on one chunk, then rerun with -P 4 in the heavy-job slot."
+        },
+        {
+          "at": "2026-11-09",
+          "by": "Main",
+          "text": "G1Lead-22b2 landed on dev cb6e8c33f6: math.fma is IEEE fused on every tier, hardware FMA3 behind a CPUID probe (c3 progress)."
+        },
+        {
+          "at": "2026-11-09",
+          "by": "Main",
+          "text": "Criteria added from the card body and the slices so far. Landed in b6d: correctly rounded sinpi/cospi/tanpi (d8db0efaec), rsqrt/exp10 and the MPFR-CR harness (f0c28ff1e6). Slices 9-15 are in batch b7. G1Lead-2 owns this card."
+        }
+      ],
+      "criteria": [
+        {
+          "n": 1,
+          "text": "binary32: every Core F32 elementary function (exp/log/pow/trig/hyperbolic/inverse, erf/erfc, tgamma/lgamma, cbrt, hypot, the pi variants) is correctly rounded to nearest, proven by an exhaustive scan of all 2^32 inputs against MPFR (f32scan receipts). Proof: the committed f32scan receipts with zero misrounded inputs per function.",
+          "status": "met",
+          "metBy": "Orchestrator",
+          "verifiedBy": null,
+          "evidence": "Moved to #7088 c1",
+          "at": "2026-12-04T21:15:08.570Z",
+          "closure": "duplicate",
+          "movedTo": {
+            "card": 7088,
+            "n": 1
+          }
+        },
+        {
+          "n": 2,
+          "text": "binary64: the same functions in F64 are correctly rounded, proven against MPFR on the CORE-MATH worst-case corpus plus at least 10^8 random inputs per function, with 0 misrounded results.",
+          "status": "met",
+          "metBy": "Main",
+          "verifiedBy": null,
+          "evidence": "dev bcc9c4b023 (CORE-MATH ports, train 1; Core/Math fn bodies identical on 6cea1699f9 except Int abs and Decimal decode, neither scanned): MPFR 4.2.2 scan, $JET_SCRATCH_ROOT/lanes/G1Lead-3/f32mpfr ./run64.sh over 40 F64 fns (exp..atan2pi), CORE-MATH src/binary64/<fn>.wc corpus + 10^8 seeded random inputs each -> 0 misrounded finite results. Only diffs are conventions, not roundings: rsqrt(-0) = -inf (IEEE 754-2019, CORE-MATH agree; MPFR +inf) and sNaN operands to pow/hypot give qNaN (IEEE; MPFR has no sNaN). Receipt results64/SUMMARY; handoff HANDOFF-6700.md.",
+          "at": "2026-11-13T02:28:30.455Z"
+        },
+        {
+          "n": 3,
+          "text": "The musl ports they replace are deleted from Core and the runtime (one mechanism), and goldens show the same bits at O0, O1, O2 and on web.",
+          "status": "met",
+          "metBy": "Main",
+          "verifiedBy": null,
+          "evidence": "Landed 910b99d9cd and bcc9c4b023 on dev (train 1). On dev 0f193199cc the four deleted runtime files are absent, no libm_<elementary> fn remains in Compiler/JetRuntime/Source or Core, and from-musl text names only the exact Libm.jet primitives and the exact Core ports, so the CORE-MATH ports are the one implementation (comptime_module_calls_match_runtime PASS 37). Train-1 compiler: cases core_math_numeric/ PASS 17 FAIL 0 (core_math_correctly_rounded_functions_match_mpfr_on_every_tier, its f32 twin and core_math_matches_musl_bit_for_bit_on_every_tier compare O0, O1, O2 and jet build --target web under node against one .out); goldens Examples/Math/MathAudit, Powers, MoreMath PASS at O0, O1, O2.",
+          "at": "2026-11-09T22:42:56.036Z"
+        },
+        {
+          "n": 5,
+          "text": "Every binary64 core.math function is correctly rounded, matching MPFR bits on a committed corpus with the CORE-MATH hard cases, the musl libc-test vectors and special values, on O0, O1, O2 and web, with no host libm and no fused operations.",
+          "status": "met",
+          "metBy": "Main",
+          "verifiedBy": null,
+          "evidence": "dev@7b835d075c8 (Batch-2e jet@a0.0.47-dev): fresh-context jet-reviewer 3e748d8e VERDICT PASS — certified ball-arithmetic Bessel jn/yn replacing all musl code/tables, bit-exact MPFR 4.2.2 including J(6500,6500.0) & Y(-1,+inf), Core/Math 460/460 PASS, Math/f64_mpfr_corpus PASS (59 binary64 fns incl. 1108 jn + 1052 yn rows across O0/O1/O2/web), CoreMathNumeric Bessel PASS (O0/O1/O2/web).",
+          "at": "2026-12-11T15:53:43.648Z",
+          "proof": {
+            "profile": "cases",
+            "filter": "Math/f64_mpfr_corpus"
+          }
+        },
+        {
+          "n": 8,
+          "text": "(was #6417) One libm meaning on every tier: web Wasm must not use host Math for Core float functions (merged from #4732 c4)",
+          "status": "met",
+          "metBy": "Main",
+          "verifiedBy": null,
+          "evidence": "dev 6cea1699f9: git grep -nE 'Math\\.(sin|cos|tan|exp|log|pow|sqrt|atan2|hypot)' -- Compiler/JetWasm Compiler/JetWeb Compiler/JetRuntime -> no match",
+          "at": "2026-11-13T02:23:51.064Z"
+        },
+        {
+          "n": 9,
+          "text": "D-F32-RECORDS1=A is built (ratified 2026-11-13). math.rem_quo, math.remainder and math.fmod given two F32 arguments return an F32 (rem_quo's quotient stays an Int), computed in Float and rounded once, which gives the exact F32 result; Float arguments keep their Float results, and no public name is added. The sema rule lives with the other F32 math rules (sema_call_try_core_math_f32). Proof: a golden over edge inputs (signed zeros, subnormals, huge quotients) comparing with the C library's remainderf, fmodf and remquof on O0, O1 and O2.",
+          "status": "met",
+          "metBy": "Main",
+          "verifiedBy": null,
+          "evidence": "18cd07d573 (on dev): math.rem_quo, math.remainder and math.fmod given two F32 arguments return an F32 through sema_call_try_core_math_f32 (computed in Float on the exactly widened operands and rounded once). rem_quo gives (rem: F32, quo: Int) through the internal Core __rem_quo_f32, and no public name is added. On the gate-p55 jet (dev 9623399213): `jet test Compiler --profile cases --filter core_math_f32_exact_and_bit_functions_match_c23_on_every_tier` rc 0, 1/0 (the fmod, remainder and rem_quo corpora cover signed zeros, subnormals, infinities, NaN payloads, halfway and past-2^31 quotients against glibc 2.42 and musl remquof, at O0, O1, O2 and web); `--filter core_math_matches_musl_bit_for_bit_on_every_tier` rc 0, 1/0 (Float arguments keep Float results).",
+          "at": "2026-11-14T06:24:30.898Z"
+        },
+        {
+          "n": 10,
+          "text": "core.math's elementary functions accept F32 and return F32 at the same width: the Float-only source facade (Core/Math/Math.jet, e.g. `sin: fn(n: Float)`) gains the F32 forms the old sema accepted, with no widening.",
+          "status": "met",
+          "metBy": "Orchestrator",
+          "verifiedBy": null,
+          "evidence": "dev 694cd9b0ef: exposed all 30 F32 math entrypoints in Core/Math/Math.jet without widening; Core/Math 51/51 PASS, Examples/Math/F32SameWidth 3/3 (o0/o1/o2) golden PASS, Tests/Guards 217/217 PASS.",
+          "at": "2026-11-22T12:59:26.125Z",
+          "proof": {
+            "profile": "cases",
+            "filter": "CoreLib/math_f32_same_width"
+          }
+        },
+        {
+          "n": 11,
+          "text": "Every C23 math.h function (float and double forms, frexp, ldexp, modf, remquo, nextafter, erf, tgamma, lgamma, rsqrt, exp10m1, exp2m1, log2p1, log10p1, the pi-trig family, pown, powr, rootn, compoundn and the rest) exists in core.math. Proof: a census #Test in Core/Math lists the C23 names and fails on any missing one (`jet test Core/Math`).",
+          "status": "met",
+          "metBy": "Orchestrator",
+          "verifiedBy": null,
+          "evidence": "dev 4e3d16597e4 (Batch 67 s1 c20ba4e60a22b3d7): 210-function ISO C23 §7.12 math.h census #Test added to Core/Math/Math.jet; jet test Core/Math 45/45 + 11/11 PASS.",
+          "at": "2026-11-26T09:14:15.698Z"
+        },
+        {
+          "n": 12,
+          "text": "The inputs where musl 1.2.5 differs from the correctly rounded result are listed in Docs, with documented musl bugs named (such as acosh of large negative inputs returning a number instead of NaN). Proof: `git ls-files Docs | grep -i musl` names the list and each entry cites its input and both results.",
+          "status": "met",
+          "metBy": "Orchestrator",
+          "verifiedBy": null,
+          "evidence": "dev 694cd9b0ef: added Docs/Spec/Reference/musl-math-differences.md documenting musl 1.2.5 vs correctly rounded MPFR/Jet binary64 (28 fns) and binary32 (26 fns) divergences with exact hex inputs and both results (including acosh large-negative finite bug); Tests/Guards 217/217 PASS.",
+          "at": "2026-11-22T12:59:27.032Z"
+        }
+      ],
+      "refs": [
+        "#6688"
+      ],
+      "tags": [
+        "math",
+        "accuracy"
+      ],
+      "parentId": null,
+      "needsAcceptance": false,
+      "created": "2026-11-08T19:41:56.680Z",
+      "updated": "2026-12-11T15:53:47.777Z",
+      "updatedBy": "Main",
+      "criteriaLastN": 12,
+      "completedAt": "2026-12-11T15:53:47.777Z",
+      "questions": [],
+      "retiredAt": "2026-12-14T16:25:57.944Z"
+    },
+    {
+      "id": "c0vwlomv",
+      "num": 6706,
+      "title": "Safe read-only file maps expose bytes another process can change, and fault with SIGBUS when the file shrinks",
+      "body": "Found by the D-MAP-WRITE1 adversarial review (Docs/audits/2026-11-08-D-MAP-WRITE1-review.md). files.map gives safe code a borrowed byte view of a MAP_PRIVATE read-only mapping. Private mapping is not a snapshot: an external write changed an already borrowed byte from 3 to 9 (probe Current.jet). An external truncate makes the next access of a borrowed byte die with Fault [SIGBUS] and exit 135 (probes Shrink.jet and CFreeLead's MapShrink.jet); the shared flock is advisory and does not prevent it. Safe Jet must not observe a borrowed value changing under it, and an I/O failure in safe code must surface as a typed error or a registered, explained fault, never a raw signal death. This holds whatever D-MAP-WRITE1 decides.",
+      "kind": "bug",
+      "track": "epoch",
+      "epoch": "G4",
+      "milestoneId": null,
+      "phase": "done",
+      "priority": "P1",
+      "plan": "Decide the I1 contract for read-only maps: copy-on-read, or a view the runtime keeps stable (e.g. MAP_PRIVATE plus a seal or lease where the kernel offers one), or an Unsafe-only borrowed view with a safe copying API. Then make the truncation case a typed IOError or a registered fault with what/why/fix text and a UI snapshot, with one meaning on every tier. A choice that changes public API or behavior goes to an owner ballot first.",
+      "checkSteps": null,
+      "probe": null,
+      "visualMedia": [],
+      "blockedBy": [],
+      "assignee": null,
+      "log": [
+        {
+          "at": "2026-12-11",
+          "by": "Main",
+          "text": "Closed #6706 [G4] on dev@7b835d075c8 per ratified D-COW-CLONE-SPLIT1=A (macOS/Windows row moved linked to #525) after fresh-context closeout PASS (18a2fba2 + f354f1f5)."
+        },
+        {
+          "at": "2026-12-04",
+          "by": "verify-6706-b4",
+          "text": "c4 re-verification on dev 9de45919882 (commit 816e533878d): ALL R5 blockers (views.push, h.vs.push, [View<U8>]{w}) + 20 adversarial shapes PASS! One remaining unified gap: view facts of an inner local collection (inner: [View<U8>]{w}) must propagate through whole-local assign/move, index inner[0], spread ...inner, and loop element bindings (loop line in m.lines()), plus stop E0514 cascade & re-bless mapped_file_view_escape.stderr."
+        },
+        {
+          "at": "2026-12-04",
+          "by": "agent",
+          "text": "Fresh R5 adversarial verifier on dev 53d536d60e3 (dev-unified/jet): FAIL on 2 remaining nested-block escape paths. n2_ifblock, n3_loop, match arm, field/index assign, and h1/h2/h3 are all now refused with E2305 and all suites pass (view 126/126, mapped_file 5/5, copy_ratchet 4/4), but (1) mutating container calls (views.push(w), h.vs.push(w)) and (2) collection literals (.ListLit/.MapLit/.TupleLit in Views.jet) into outer locals still check clean and SIGSEGV on O0/O1/O2. Fixing both in Views.jet/method calls for next batch."
+        },
+        {
+          "at": "2026-12-03",
+          "by": "agent",
+          "text": "Fresh R4 adversarial verifier on dev c12155b2311 (dev-unified/jet): FAIL on nested-block owner drop. Round-3 holes (h1_arm, h2_recov, h3_field) are now refused with E0212 and suites pass (copy_ratchet 4/4, mapped_file_view_escape 1/1, view 126/126, OSNative/mapped_file 5/5), but storing a view into an outer local when the owner lives in an inner if/loop block (n2_ifblock, n3_loop) checks clean and SIGSEGVs on O0/O1/O2. Folding target_depth < owner_depth E2305 check into Batch 2."
+        },
+        {
+          "at": "2026-12-03",
+          "by": "Orchestrator",
+          "text": "Adversarial verification (abfa54ee) on dev 6e05c41da67 (d568e326585 + 6e05c41da67): zero-copy IR (0 alloc_value_grow/mem_move on len/is_empty/window/window_len/index/view-slice), Shared{mapped.move()} fix, #Unsafe files.map_raw, and all 13 live test/guard commands PASS. #4 FAIL on 2 newly uncovered defects: (1) CRITICAL I1 safe-code SIGSEGV: nested View<U8>? Missing! (Ok(Val(w))) from local MappedFile/SharedGuard/[U8] bypasses Jet.ViewOutlivesOwner return-escape check in Sema; (2) ir_handle_field_lent in BuildExpr.jet (ir_list_index/ir_slice/ir_view_new) evaluates lent.base before index/bounds without a statement guard, leaking MappedFile if index/bounds exits early via !. #5 FAIL: host-blocked on clone-capable FS proof (host mounts ext4/tmpfs/vfat only) and Windows/macOS paths not implemented in CompilerMapped.jet."
+        },
+        {
+          "at": "2026-12-03",
+          "by": "Orchestrator",
+          "text": "Adversarial verification (c72d370c) on dev bebf480340d failed #4 and scoped #5 gaps: (1) MappedFile.len()/window()/window_len()/lines() unconditionally clone the full mapped file via ir_handle_field (BuildTypes.jet:1330) + ir_slice (BuildExpr.jet:8892,8909) and leak the heap clone on view return; fix via ir_handle_field_lent in JetIR. (2) #Unsafe files.map_raw for shared live bytes is missing. (3) Proof cases need clone-capable + non-clone FS and explicit kind() output for each path. Queuing full fix."
+        },
+        {
+          "at": "2026-11-24",
+          "by": "Orchestrator",
+          "text": "Burn-down ranking (2026-11-24, by remaining workload; G2Regressions read the open criteria against dev 8a8ea0ee0b): 3d. D-MMAP-STABLE1 clone/lease/copy maps. Cases are missing, and testing needs a clone-capable FS."
+        },
+        {
+          "at": "2026-11-15",
+          "by": "Main",
+          "text": "Finding for c5 (PrecompiledCore-4 measurement, 2026-11-15): on dev 8a24784b9b, core.files Map of a 461 MB file took 192-265 ms and 454-903 MB RSS to read 21.6 MiB of records, because mapped.bytes copies the whole mapped file. c5's zero-copy views must remove that copy; core.bodies uses positioned reads (read_at, 24 ms, +2.1 MB RSS) meanwhile."
+        },
+        {
+          "at": "2026-11-13",
+          "by": "Main",
+          "text": "c5 split (G10Safe-1, 2026-11-13): Linux lease, copy and tmpfs paths are built and proved on ext4 and tmpfs. Still open: the clone path needs a btrfs or XFS host (none on the dev machine), the Windows deny-write and APFS/ReFS clone paths, and the #Unsafe raw map (S3)."
+        }
+      ],
+      "criteria": [
+        {
+          "n": 1,
+          "text": "A safe borrowed view of a mapped file never observes a byte change made by another process after the borrow, on every applicable tier.",
+          "status": "met",
+          "metBy": "Main",
+          "verifiedBy": "jet-verify",
+          "evidence": "Verified on jet@a0.0.47#0ef18fc62328ac82c96e9da28490c669cb7bac95fd19444de80e81474e3a440c (dev@85b260101d7): Tests/Cases/OSNative/a_mapped_file_keeps_its_bytes_when_another_process_writes_the_file.case PASS plus btrfs/xfs/erofs/squashfs/raw cases PASS (12+1 Linux mapped-file cases green).",
+          "at": "2026-12-07T12:14:46.155Z",
+          "proof": {
+            "profile": "cases",
+            "filter": "Files/map_view_stable_against_external_write"
+          }
+        },
+        {
+          "n": 2,
+          "text": "Another process truncates and rewrites a mapped file during safe access, and the program keeps reading the bytes it mapped (including past the new end) with no SIGBUS or other fault and no change visible through the map, on every applicable tier (D-MMAP-STABLE1=A).",
+          "status": "met",
+          "metBy": "Main",
+          "verifiedBy": "jet-verify",
+          "evidence": "Verified on jet@a0.0.47#0ef18fc62328ac82c96e9da28490c669cb7bac95fd19444de80e81474e3a440c (dev@85b260101d7): Tests/Cases/OSNative/a_mapped_view_survives_external_overwrite_truncate_and_all_kinds.case PASS plus btrfs/xfs/erofs/squashfs cases PASS with no SIGBUS on external truncate/rewrite.",
+          "at": "2026-12-07T12:14:47.148Z",
+          "proof": {
+            "profile": "cases",
+            "filter": "Files/map_survives_external_truncate"
+          }
+        },
+        {
+          "n": 4,
+          "text": "(was #2790 c1) Implementation-only closure: mapped files use the existing read-only view ownership mechanism, return checked view-shaped types through nested Option/Result/Shared carriers, root every borrowed result in the receiver mapping, and route O0, O1, O2 and web where applicable behavior through the same mmap Prelude kernels [precut audit: no dev test, golden, case or snapshot proves this today] (was #4620 c11)",
+          "status": "verified",
+          "metBy": "Main",
+          "verifiedBy": "orchestrator",
+          "evidence": "Stage-3 zero-token delta PASS on dev 920887e69c1 (jet sha256 5a1980a3): ui --filter view 127/127 PASS, golden --filter FilesMapViews 3/3 PASS (O0/O1/O2), ui --filter mapped_file_view_escape 1/1 PASS.",
+          "at": "2026-12-04T15:12:25.603Z"
+        },
+        {
+          "n": 5,
+          "text": "D-MMAP-STABLE1=A is built on Linux (ratified 2026-11-13). files.map gives zero-copy views that another process cannot change: it maps a private FICLONE clone where the file system can clone (btrfs, xfs); otherwise it holds the file with a Linux read lease and copies only when a writer arrives; otherwise it copies into an unnamed temp file. Only file systems that cannot be written at all (squashfs, erofs) map directly. mapped.kind() reports Clone, Held or Copy, and an #Unsafe raw map remains for shared live bytes. Proof: c1 and c2's cases on btrfs, on xfs and on a file system that cannot clone, plus a case printing kind() for each path, including a squashfs or erofs image.",
+          "status": "met",
+          "metBy": "Main",
+          "verifiedBy": null,
+          "evidence": "dev@7b835d075c8 (Batch-2e jet@a0.0.47-dev): fresh-context jet-reviewers 18a2fba2 (12/12 Linux OSNative btrfs/xfs/squashfs/erofs/non-clone + files_map_raw PASS, 0 skips, 0 mount leftovers) and f354f1f5 (c4 recheck VERDICT PASS: mapped_file_zero_copy_views_and_nested_carriers 1/1 PASS, mapped_file_view_escape 1/1 PASS, FilesMapViews 3/3 PASS, mapped_window_outlives_its_map 1/1 PASS).",
+          "at": "2026-12-11T15:53:58.591Z"
+        },
+        {
+          "n": 6,
+          "text": "D-MMAP-STABLE1=A is built on macOS and Windows (moved from #6706 c5). files.map gives zero-copy views that another process cannot change: it maps a private clone where the file system can (APFS clonefile, ReFS block clone); otherwise on Windows it holds the file with deny-write sharing and copies only when a writer arrives; otherwise it copies into an unnamed temp file. mapped.kind() reports Clone, Held or Copy, and an #Unsafe raw map remains for shared live bytes. Proof: #6706's c1 and c2 cases run natively on macOS (an APFS and a non-clone volume) and on Windows (a ReFS and an NTFS volume), plus a case printing kind() for each path.",
+          "status": "met",
+          "metBy": "Main",
+          "verifiedBy": null,
+          "evidence": "Moved to #525 c72",
+          "at": "2026-12-11T15:53:57.224Z",
+          "closure": "duplicate",
+          "movedTo": {
+            "card": 525,
+            "n": 72
+          }
+        }
+      ],
+      "refs": [],
+      "tags": [],
+      "parentId": null,
+      "needsAcceptance": false,
+      "created": "2026-11-08T21:18:50.483Z",
+      "updated": "2026-12-11T15:54:01.291Z",
+      "updatedBy": "Main",
+      "criteriaLastN": 6,
+      "completedAt": "2026-12-11T15:54:01.291Z",
+      "questions": [
+        {
+          "id": "q3huikf3",
+          "cardId": "c0vwlomv",
+          "decisionId": "D-MMAP-STABLE1",
+          "by": "owner",
+          "kind": "question",
+          "text": "are the downsides for a engineered away? any chance we can engineer away the others or is this essentially a theoretically perfect solution",
+          "status": "answered",
+          "answer": "Not as posted, but most of its downsides can be engineered away, and the reworked A does that. Before holding the file, Jet now asks the file system for a free private clone and maps that. On btrfs a probe cloned 1 GiB in 0.10 ms, and the mapping kept its old bytes after the original was overwritten and truncated. On btrfs, xfs, macOS APFS and Windows ReFS this means zero copy, no writer ever waits, no deadline and no reserved signal. Copies now go to an unnamed temp file, so files larger than memory still map. What cannot be removed is on file systems without block sharing, such as ext4, tmpfs and NTFS: there the first writer waits once while Jet copies, or the copy happens at map time. One cost holds everywhere and is now named: a clone or copy holds disk space, so a rewritten original frees nothing until the map is dropped. Those are limits of the file systems themselves, so A is as close to perfect as they allow.",
+          "created": "2026-11-13T11:11:57.394Z",
+          "answeredAt": "2026-11-13",
+          "answeredBy": "Main"
+        }
+      ],
+      "retiredAt": "2026-12-14T16:25:57.945Z"
     }
   ]
 }
