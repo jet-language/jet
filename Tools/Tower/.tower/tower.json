@@ -3,7 +3,7 @@
     "version": 4,
     "project": "Jet",
     "nextNum": 7089,
-    "rev": 118263,
+    "rev": 118267,
     "ui": {
       "toggled": [
         "dec-group:syntax",
@@ -21042,7 +21042,7 @@
       "parentId": null,
       "needsAcceptance": false,
       "created": "2026-10-28T18:25:50.855Z",
-      "updated": "2026-12-14T17:04:04.194Z",
+      "updated": "2026-12-14T17:06:57.404Z",
       "updatedBy": "antigravity",
       "criteriaLastN": 14
     },
@@ -117932,6 +117932,157 @@
       "outcome": "A",
       "comment": "Move #6905 board-flashing card to G8 (blocked by ARM64 codegen #4136) while ready stack-budget groundwork lands now.",
       "ratifiedAt": "2026-12-14"
+    },
+    {
+      "id": "D-REPLAY-BUNDLE1",
+      "cardId": "c0fvnyiq",
+      "group": "tooling",
+      "title": "Saved failure files instead of seed numbers for replaying failed tests",
+      "situation": "When a test fails, Jet prints a number and a command that replays the failure. Today a task order failure prints a `jet test FILE \"name\" --seed` command. A property failure prints a separate `JET_PROP_SEED` hint, and a fault injection failure prints no replay at all. A developer must copy the right number into the right form, or lose the failure. The vote decides whether Jet saves each failure as a small file that later runs replay first. This changes the ratified test reruns ruling, whose beginner path is the printed seed command, and adds the `.jetcase` extension. We recommend saved failure files, with committed files never removed automatically.",
+      "gist": "Should a failed test save a small file that later test runs replay first, replacing printed seed numbers?",
+      "lesson": "A failing test depends on its inputs, the order its tasks ran in, and any failures injected into it. Jet can save all three in one small text file. Later runs replay saved files first, so nobody copies a seed. Committing the file keeps the failure as a permanent regression test.",
+      "explainer": "",
+      "story": "Kim's parser test fails once on her laptop. Today she must find the seed in the scrollback and type the right command. Under A, the failure file waits in `.jet/failures`, her next `jet test` replays it, and she moves it into `testdata/fuzz` to keep it.",
+      "inWild": "go test -fuzz=FuzzFoo\nFailing input written to testdata/fuzz/FuzzFoo/a878c3134fe0...\nA plain go test then runs it by default as a regression test.\nSource: https://go.dev/doc/security/fuzz/",
+      "detail": "Amends D-TEST-SCHEDULES1=A, its replay line and its beginner path, and adds `.jetcase` to the closed list in D-ARTIFACT-EXT1=A. Cards: #6060 c5, c11 (the planted parser crash) and c14, and #6557 c6. Saved files are indexed in the D-RECORD1=B record folder. The corpus header becomes `jet test choices v2`, and the v1 reader is deleted.\n\nCutover: `Tests/Cases/TestSchedules/seed_replays_order.case` and the five `Tests/Cases/TestingTiers/` files using `JET_PROP_SEED`. Also `environment.md`, `TestSettings.jet`, the seed setter at `Core/Testing/Testing.jet:804-806`, `JET_TEST_RERUN_SEED` and the `jet test fuzz v1` reader. Closed card #6012 is not reopened.",
+      "options": [
+        {
+          "key": "A",
+          "name": "Saved failure files",
+          "detail": "A failing test saves a small text file holding its exact inputs, task order and injected faults in `.jet/failures/<test>/`. The folder name comes from the test name, as in the example; the exact rule for spaces and other characters is settled in the build. Every later `jet test` replays saved failures first. To keep one, move it into `testdata/fuzz/<test>/` and commit it. A local failure that now passes is reported fixed and removed, but committed files are never removed automatically.\n\nA file from an older compiler still replays, marked as run against changed sources; only a malformed file is refused. The `--seed` replay command and the `JET_PROP_SEED` hint retire, while the `seed` setting stays as the base seed for fresh runs. The extension `.jetcase` joins Jet's closed list of file extensions.",
+          "code": "$ jet test race.jet\ntwo bumps keep both increments: FAIL\nsaved .jet/failures/two-bumps-keep-both-increments/1.jetcase\n$ jet test race.jet    # saved failures replay first\ntwo bumps keep both increments: FAIL (saved failure 1)\n$ mv .jet/failures/two-bumps-keep-both-increments/1.jetcase \\\n    testdata/fuzz/two-bumps-keep-both-increments/"
+        },
+        {
+          "key": "B",
+          "name": "Keep seed replay, as ratified",
+          "detail": "Keep the ratified `--seed` task order replay and the separate property test seed. Orders past the seed limit cannot be addressed, and fault runs still print no replay.",
+          "code": "$ jet test race.jet\nreplay: jet test race.jet \"two bumps keep both increments\" --seed 4127\n$ jet test parser.jet\n... replay with JET_PROP_SEED=424242"
+        }
+      ],
+      "comparisons": [
+        {
+          "lang": "Go fuzzing",
+          "note": "Go saves failing inputs under testdata/fuzz and replays them on every plain test run. Source: https://go.dev/doc/security/fuzz/",
+          "code": "$ go test -fuzz=FuzzFoo\n    Failing input written to testdata/fuzz/FuzzFoo/a878c313...\n$ go test   # replays testdata/fuzz inputs"
+        },
+        {
+          "lang": "proptest",
+          "note": "proptest saves failing cases in a regressions file, replays them before new cases, and recommends committing it. Source: https://proptest-rs.github.io/proptest/proptest/failure-persistence.html",
+          "code": "proptest-regressions/parser.txt\n# committed; replayed before new cases"
+        }
+      ],
+      "rec": "A",
+      "recommendation": {
+        "why": "One saved file replays every kind of failure, including fault runs that print nothing today. Nobody copies numbers, and committing the file turns a failure into a permanent regression test.",
+        "gains": [
+          "Every failure kind replays the same way.",
+          "Fault injection failures become replayable."
+        ],
+        "losses": [
+          {
+            "loss": "Seed replay commands stop working.",
+            "mitigation": "The next plain test run replays the saved file, so no command needs copying."
+          },
+          {
+            "loss": "A new extension joins the closed list.",
+            "mitigation": "This vote ratifies `.jetcase` by name, so the list stays closed and explicit."
+          }
+        ],
+        "whyNot": [
+          {
+            "key": "B",
+            "reason": "B keeps three replay styles and leaves fault failures without replay."
+          }
+        ],
+        "tradeoff": "One file location to learn; scripts using seed replay must change."
+      },
+      "hybrid": null,
+      "ballotMode": "full",
+      "shortAuthorizedBy": null,
+      "ballotProcessVersion": 5,
+      "reviewPasses": {
+        "adversarial": "Author model family: Claude. Adversarial model family: Claude. Fresh agent: opus-rev-g2-ballot-jsons-a. The seed and property replay messages, the five cutover cases and the seed replay case were checked against the source. The options, both amended rulings and the rule that committed files stay all match the sheet."
+      },
+      "checkInstructions": null,
+      "surface": {
+        "gist": "Should a failed test save a small file that later test runs replay first, replacing printed seed numbers?",
+        "lesson": "A failing test depends on its inputs, the order its tasks ran in, and any failures injected into it. Jet can save all three in one small text file. Later runs replay saved files first, so nobody copies a seed. Committing the file keeps the failure as a permanent regression test.",
+        "trio": {
+          "current": {
+            "note": "Each failure kind prints its own replay hint, and fault runs print none.",
+            "code": "$ jet test race.jet\ntwo bumps keep both increments: FAIL\norder number (seed): 4127\nreplay: jet test race.jet \"two bumps keep both increments\" --seed 4127\n$ jet test parser.jet\nproperty failed on case 11 of 1000 (seed 424242; replay with JET_PROP_SEED=424242)"
+          },
+          "wild": {
+            "lang": "Go",
+            "note": "Go writes a failing fuzz input to a file, and plain test runs replay it.",
+            "code": "$ go test -fuzz=FuzzFoo\n    Failing input written to testdata/fuzz/FuzzFoo/a878c313...\n$ go test   # replays testdata/fuzz inputs"
+          }
+        },
+        "options": [
+          {
+            "key": "A",
+            "name": "Saved failure files",
+            "gist": "Failures save a file that later runs replay first.",
+            "gains": [
+              "Every failure kind replays the same way.",
+              "Fault injection failures become replayable."
+            ],
+            "losses": [
+              "Seed replay commands retire."
+            ],
+            "proposed": {
+              "code": "$ jet test race.jet\ntwo bumps keep both increments: FAIL\nsaved .jet/failures/two-bumps-keep-both-increments/1.jetcase\n$ jet test race.jet    # saved failures replay first\ntwo bumps keep both increments: FAIL (saved failure 1)\n$ mv .jet/failures/two-bumps-keep-both-increments/1.jetcase \\\n    testdata/fuzz/two-bumps-keep-both-increments/"
+            }
+          },
+          {
+            "key": "B",
+            "name": "Keep seed replay, as ratified",
+            "gist": "Keep printed seed commands for each failure kind.",
+            "gains": [
+              "No new file type or folder."
+            ],
+            "losses": [
+              "Fault failures still cannot be replayed."
+            ],
+            "proposed": {
+              "code": "$ jet test race.jet\nreplay: jet test race.jet \"two bumps keep both increments\" --seed 4127\n$ jet test parser.jet\n... replay with JET_PROP_SEED=424242"
+            }
+          }
+        ],
+        "recommendation": {
+          "rec": "A",
+          "why": "One saved file replays every kind of failure, including fault runs that print nothing today. Nobody copies numbers, and committing the file turns a failure into a permanent regression test.",
+          "gains": [
+            "Every failure kind replays the same way.",
+            "Fault injection failures become replayable."
+          ],
+          "losses": [
+            {
+              "loss": "Seed replay commands stop working.",
+              "mitigation": "The next plain test run replays the saved file, so no command needs copying."
+            },
+            {
+              "loss": "A new extension joins the closed list.",
+              "mitigation": "This vote ratifies `.jetcase` by name, so the list stays closed and explicit."
+            }
+          ],
+          "whyNot": [
+            {
+              "key": "B",
+              "reason": "B keeps three replay styles and leaves fault failures without replay."
+            }
+          ],
+          "tradeoff": "One file location to learn; scripts using seed replay must change."
+        }
+      },
+      "draftedBy": "antigravity",
+      "reviewedBy": "opus-rev-g2-ballot-jsons-a",
+      "draft": false,
+      "status": "ratified",
+      "created": "2026-12-14T17:06:52.285Z",
+      "outcome": "A",
+      "comment": "Save failing test runs as small .jetcase files under .jet/failures/<test>/, replay saved failures first, commit under testdata/fuzz/<test>/ (never auto-removed), retire --seed replay and JET_PROP_SEED. Greenfield until 1.0 so extension can still be renamed cleanly later if a better word emerges.",
+      "ratifiedAt": "2026-12-14"
     }
   ],
   "questions": [
@@ -120077,6 +120228,34 @@
     }
   ],
   "events": [
+    {
+      "at": "2026-12-14T17:06:57.404Z",
+      "by": "antigravity",
+      "action": "decision.ratify",
+      "ref": "D-REPLAY-BUNDLE1",
+      "note": "A (by antigravity, quoting owner: \"4a) need better extension but probably fine otherwise; jetcase i guess but those all suck\")"
+    },
+    {
+      "at": "2026-12-14T17:06:55.524Z",
+      "by": "antigravity",
+      "action": "decision.post",
+      "ref": "D-REPLAY-BUNDLE1",
+      "note": "reviewed by opus-rev-g2-ballot-jsons-a"
+    },
+    {
+      "at": "2026-12-14T17:06:54.217Z",
+      "by": "opus-rev-g2-ballot-jsons-a",
+      "action": "decision.review",
+      "ref": "D-REPLAY-BUNDLE1",
+      "note": "passed"
+    },
+    {
+      "at": "2026-12-14T17:06:52.285Z",
+      "by": "antigravity",
+      "action": "decision.add",
+      "ref": "D-REPLAY-BUNDLE1",
+      "note": "Saved failure files instead of seed numbers for replaying failed tests (draft)"
+    },
     {
       "at": "2026-12-14T17:04:50.474Z",
       "by": "antigravity",
