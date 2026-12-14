@@ -8,15 +8,11 @@ Item: enum {
     TypeAlias(value: TypeAliasDef),
     UnitFamily(value: UnitFamilyDef),
     Trait(value: TraitDef),
-    Tag(value: TagDef),
-    EffectDecl(value: EffectDecl),
     Impl(value: ImplDef),
     Const(value: ConstDef),
     Test(value: TestDef),
     Module(value: ModuleDef),
-    TemplateLoop(value: ItemTemplateLoop),
-    MarkerDecl(value: MarkerDecl),
-    FactDecl(value: FactDecl),
+    Comptime(value: ComptimeItem),
 }
 
 Program: struct {
@@ -241,7 +237,8 @@ import_walk_bindings: fn(names: NameTable, declaration: ImportDecl) -> [ImportBi
                 local_span: if index < declaration.local_spans.len() { declaration.local_spans[index] } else { item_span ?? module_alias_span }
                 original_text: ast_name_text(names, item.original)
                 alias_text: if item.alias == name_empty() { None } else { Val(ast_name_text(names, item.alias)) }
-                bindings.push(ImportBinding{module_alias: module_alias_text.copy(), original: Val(original_text.copy()), local: member_import_local(original_text, alias_text), alias: alias_text, module_alias_span: module_alias_span, item_span: item_span, local_span: local_span, items_span: Val(items_span), import_span: declaration.span, is_pub: declaration.is_pub, is_package_pub: declaration.is_package_pub})
+                local_text: member_import_local(original_text, alias_text)
+                bindings.push(ImportBinding{module_alias: module_alias_text.copy(), original: Val(original_text), local: local_text, alias: alias_text, module_alias_span: module_alias_span, item_span: item_span, local_span: local_span, items_span: Val(items_span), import_span: declaration.span, is_pub: declaration.is_pub, is_package_pub: declaration.is_package_pub})
             }
         }
         .File(_, _) -> {}
@@ -643,6 +640,7 @@ TagDef: struct {
     // when the body leaves them out (.Free, .Secrecy).
     timing: NamedSpan?{None},
     protects: NamedSpan?{None},
+    allows_expression: Bool{false},
 }
 
 // One entry of a `States{ }` member's list: `From -> To, Other` names the
@@ -681,17 +679,19 @@ StateDecl: struct {
 DeriveBodyItem: enum {
     Item(value: Item),
     Stmt(value: StmtNode),
-    Loop(var: Name, var_span: Span, source: ExprNode, body: [DeriveBodyItem], span: Span),
     If(cond: ExprNode, cond_span: Span, then_body: [DeriveBodyItem], else_body: [DeriveBodyItem]?, span: Span),
 }
 
-// `#if cond { … } else { … }`: the template expands only the
-// chosen branch's items.
+// How an item-level `#run` block was written: a plain `#run { … }` block or a
+// `#loop var in source { … }` declaration loop desugared in the parser.
+ComptimeOrigin: enum {
+    RunBlock,
+    TemplateLoop(var: Name, var_span: Span, source: ExprNode),
+}
 
-ItemTemplateLoop: struct {
-    var: Name,
-    var_span: Span,
-    source: ExprNode,
+// An item-level compile-time block (`#run` or desugared `#loop`).
+ComptimeItem: struct {
+    origin: ComptimeOrigin,
     body: [DeriveBodyItem],
     span: Span,
 }
@@ -1037,7 +1037,7 @@ app_entry_run_fn: fn(items: [Item]) -> Func? {
                     if app_entry_run_fn(body) == .Val(function) { return Val(function) }
                 }
             }
-            .Struct(_) | .Enum(_) | .Distinct(_) | .TypeAlias(_) | .UnitFamily(_) | .Trait(_) | .Tag(_) | .EffectDecl(_) | .Impl(_) | .Const(_) | .Test(_) | .TemplateLoop(_) | .MarkerDecl(_) | .FactDecl(_) -> {}
+            .Struct(_) | .Enum(_) | .Distinct(_) | .TypeAlias(_) | .UnitFamily(_) | .Trait(_) | .Impl(_) | .Const(_) | .Test(_) | .Comptime(_) -> {}
         }
     }
     None
@@ -1077,8 +1077,10 @@ StructDef: struct {
     marker_span: Span?{None},
     marker_expand_span: Span?{None},
     effect_impl: EffectImpl?{None},
+    // A value tag's `impl Marker { sites: [.TypeUse], … }` metadata.
+    tag: TagDef?{None},
     // A fact plane's `impl Fact { … }` block: the plane the field-less struct
-    // declares. The parser returns the plane in place of the struct.
+    // declares.
     fact: FactDecl?{None},
     // The type's `#FX(…)` cap; the marker stays in `type_markers`.
     cap: ModuleCap?{None},
@@ -1364,6 +1366,9 @@ ImplDef: struct {
     // `impl Pair<T: Priced>.Summary`: the type's parameters with the bounds
     // under which the impl applies. Empty for an impl that always applies.
     type_params: [TypeParam]{[TypeParam]{}},
+    // `impl Trait.Derive { expand: fn(target: Target) { … } }`: the derive
+    // provider attached to this impl block; None for ordinary impl blocks.
+    derive: MarkerDecl?{None},
     // Hygienic defining module and site-local names for generated impls.
     definition_module: String{""},
     site_names: [String]{[String]{}},
@@ -1666,4 +1671,85 @@ ast_const: fn(name: Name, name_span: Span, span: Span, value: ExprNode) -> Const
 ast_generated_fragment_function_key: fn(key: String, synthetic: Bool) -> Bool {
     if !synthetic { return false }
     symbol_key_names(key, "merge") || symbol_key_names(key, "to_int") || symbol_key_names(key, "from_int")
+}
+
+// Whether a struct declares an ordinary data type rather than a value tag or
+// a compiler fact plane.
+ast_struct_is_data: fn(definition: StructDef) -> Bool {
+    definition.tag == None && definition.fact == None && definition.name != name_empty()
+}
+
+// Wraps canonical Prelude effect declarations in an unnamed struct carrier so
+// registration sees the effect vocabulary without introducing a type name.
+ast_canonical_effect_item: fn(decls: [EffectDecl]) -> Item {
+    empty_span: Span{start: 0, end: 0}
+    Item.Struct{
+        value: StructDef{
+            span: empty_span,
+            is_pub: false,
+            is_package_pub: false,
+            name: name_empty(),
+            name_span: empty_span,
+            type_params: [TypeParam]{},
+            fields: [Field]{},
+            state: None,
+            methods: [Func]{},
+            cli_bindings: [CLICommandBinding]{},
+            trait_impls: [TraitImplBlock]{},
+            derives: [NamedSpan]{},
+            auto_derive_default: false,
+            is_published_schema: false,
+            published_schema_span: None,
+            is_linear: false,
+            linear_span: None,
+            is_must_use: false,
+            must_use_span: None,
+            layout: None,
+            layout_span: None,
+            layout_alignment_span: None,
+            serde_markers: [Marker]{},
+            type_markers: [Marker]{},
+            effect_impl: Val(EffectImpl{span: empty_span, irreversible: None, method_span: None, decls: decls.copy()}),
+        },
+    }
+}
+
+#Test("Item has exactly 12 collapsed top-level variants") {
+    empty_span: Span{start: 0, end: 0}
+    zero_expr: ExprNode{id: U32{0}}
+    items: [Item]{
+        Item.Func{value: ast_func(name_empty(), empty_span, empty_span)},
+        Item.Struct{value: ast_struct(name_empty(), empty_span, empty_span)},
+        Item.Enum{value: ast_enum(name_empty(), empty_span, empty_span)},
+        Item.Distinct{value: DistinctDef{is_pub: false, is_package_pub: false, type_markers: [Marker]{}, derives: [NamedSpan]{}, auto_derive_default: false, quantity: None, name: name_empty(), name_span: empty_span, base: Type.Int, base_span: empty_span, range: None, span: empty_span}},
+        Item.TypeAlias{value: TypeAliasDef{is_pub: false, is_package_pub: false, name: name_empty(), name_span: empty_span, type_params: [TypeParam]{}, target: Type.Int, target_span: empty_span, span: empty_span}},
+        Item.UnitFamily{value: UnitFamilyDef{is_pub: false, is_package_pub: false, family: name_empty(), family_span: empty_span, dimension: None, resolved_dimension: None, resolved_owner: None, base: None, members: [UnitFamilyMember]{}, span: empty_span}},
+        Item.Trait{value: TraitDef{span: empty_span, is_pub: false, is_package_pub: false, name: name_empty(), name_span: empty_span, supertraits: [String]{}, assoc_types: [NamedSpan]{}, constants: [TraitConstDecl]{}, methods: [TraitMethodSig]{}}},
+        Item.Impl{value: ImplDef{span: empty_span, type_name: name_empty(), type_span: empty_span, trait_name: name_empty(), trait_span: None, operator_rhs: None, operator_marker: None, methods: [Func]{}, delegation_field: name_empty(), assoc_type_impls: [NamedType]{}, constants: [ImplConstValue]{}, is_generated_serde: false, os_target: name_empty()}},
+        Item.Const{value: ast_const(name_empty(), empty_span, empty_span, zero_expr)},
+        Item.Test{value: TestDef{span: empty_span, name: name_empty(), name_expr: None, faults_expr: None, faults: [String]{}, expected_fail_expr: None, expected_fail: false, marker_name_span: empty_span, name_prefix: name_empty(), name_span: empty_span, params: [Param]{}, fn_keyword_span: None, body: [StmtNode]{}}},
+        Item.Module{value: ModuleDef{name: name_empty(), name_span: empty_span, span: empty_span}},
+        Item.Comptime{value: ComptimeItem{origin: ComptimeOrigin.RunBlock, body: [DeriveBodyItem]{}, span: empty_span}},
+    }
+    assert_eq(items.len(), 12)
+    ^seen: [Int]{}
+    loop item in items {
+        ordinal: if item == {
+            .Func(_) -> 0
+            .Struct(_) -> 1
+            .Enum(_) -> 2
+            .Distinct(_) -> 3
+            .TypeAlias(_) -> 4
+            .UnitFamily(_) -> 5
+            .Trait(_) -> 6
+            .Impl(_) -> 7
+            .Const(_) -> 8
+            .Test(_) -> 9
+            .Module(_) -> 10
+            .Comptime(_) -> 11
+        }
+        seen.push(ordinal)
+    }
+    assert_eq(seen.len(), 12)
+    loop i in 0..<12 { assert_eq(seen[i], i) }
 }

@@ -60,8 +60,12 @@ collect_declarations: fn(index: SemIndex, doc: JetDriverDocModule, items: [Item]
                     collect_declarations(index, doc, body, if owner == "" { mname } else { "{owner}.{mname}" }, m.span, ^sink)
                 }
             }
-            .TemplateLoop(template) -> sink.diagnostics.push(unsupported_form_json("TemplateLoop", "item template loop", template.span))
-            .Func(_) | .Distinct(_) | .TypeAlias(_) | .UnitFamily(_) | .Tag(_) | .EffectDecl(_) | .Impl(_) | .Const(_) | .MarkerDecl(_) | .FactDecl(_) -> {}
+            .Comptime(template) -> {
+                if template.origin == .TemplateLoop(_, _, _) {
+                    sink.diagnostics.push(unsupported_form_json("TemplateLoop", "item template loop", template.span))
+                }
+            }
+            .Func(_) | .Distinct(_) | .TypeAlias(_) | .UnitFamily(_) | .Impl(_) | .Const(_) -> {}
         }
     }
     loop hit in expanded_loops {
@@ -76,7 +80,7 @@ recovered_template_loops: fn(doc: JetDriverDocModule, items: [Item], owner: Stri
     if !doc.source.contains("#loop ") { return hits }
     ^present: [String]{}
     loop item in items {
-        if item == .TemplateLoop(template) {
+        if item == .Comptime(template) && template.origin == .TemplateLoop(_, _, _) {
             present.push("{template.span.start}:{template.span.end}")
         }
     }
@@ -88,11 +92,11 @@ recovered_template_loops: fn(doc: JetDriverDocModule, items: [Item], owner: Stri
 collect_raw_template_loops: fn(ast_names: NameTable, items: [Item], current: String, target: String, present: [String], hits: ^[TemplateLoopHit]) {
     loop item in items {
         if item == {
-            .TemplateLoop(template) -> {
-                if current == target {
+            .Comptime(template) -> {
+                if template.origin == .TemplateLoop(var, _, _) && current == target {
                     key: "{template.span.start}:{template.span.end}"
                     if !present.contains(key) {
-                        hits.push(TemplateLoopHit{var_name: ast_name_text(ast_names, template.var), span: template.span})
+                        hits.push(TemplateLoopHit{var_name: ast_name_text(ast_names, var), span: template.span})
                     }
                 }
             }
@@ -103,7 +107,7 @@ collect_raw_template_loops: fn(ast_names: NameTable, items: [Item], current: Str
                     collect_raw_template_loops(ast_names, body, next_owner, target, present, ^hits)
                 }
             }
-            .Func(_) | .Struct(_) | .Enum(_) | .Distinct(_) | .TypeAlias(_) | .UnitFamily(_) | .Trait(_) | .Tag(_) | .EffectDecl(_) | .Impl(_) | .Const(_) | .Test(_) | .MarkerDecl(_) | .FactDecl(_) -> {}
+            .Func(_) | .Struct(_) | .Enum(_) | .Distinct(_) | .TypeAlias(_) | .UnitFamily(_) | .Trait(_) | .Impl(_) | .Const(_) | .Test(_) -> {}
         }
     }
 }
@@ -205,7 +209,7 @@ trait_view_json: fn(doc: JetDriverDocModule, items: [Item], t: TraitDef) -> Stri
                     implementer(^parts, doc, name, ast_name_text(doc.ast_names, i.type_name), i.span)
                 }
             }
-            .Func(_) | .Distinct(_) | .TypeAlias(_) | .UnitFamily(_) | .Trait(_) | .Tag(_) | .EffectDecl(_) | .Const(_) | .Test(_) | .Module(_) | .TemplateLoop(_) | .MarkerDecl(_) | .FactDecl(_) -> {}
+            .Func(_) | .Distinct(_) | .TypeAlias(_) | .UnitFamily(_) | .Trait(_) | .Const(_) | .Test(_) | .Module(_) | .Comptime(_) -> {}
         }
     }
     view_json(parts, "trait", "trait {name}", t.span)
@@ -241,7 +245,7 @@ type_decl_node: fn(parts: ^ViewParts, doc: JetDriverDocModule, items: [Item], na
                     }
                 }
             }
-            .Func(_) | .Distinct(_) | .TypeAlias(_) | .UnitFamily(_) | .Trait(_) | .Tag(_) | .EffectDecl(_) | .Const(_) | .Test(_) | .Module(_) | .TemplateLoop(_) | .MarkerDecl(_) | .FactDecl(_) -> {}
+            .Func(_) | .Distinct(_) | .TypeAlias(_) | .UnitFamily(_) | .Trait(_) | .Const(_) | .Test(_) | .Module(_) | .Comptime(_) -> {}
         }
     }
     parts.nodes.push(view_node_json(parts.decl, "type_decl", title, name_span, 40, 40, [String]{"create_trait_impl", "source_jump"}, "{{\"form\":{json_str(form)},\"declaration_span\":{span_json(span)},\"pin_type\":{json_str(name)},\"docs\":{json_str(doc_comment_before(doc.source, name_span.start))},\"trait_methods\":[{methods.join(",")}]}}"))
@@ -332,29 +336,43 @@ item_descriptor: fn(item: Item) -> String {
         .Struct(_) | .Enum(_) | .Trait(_) -> "type_decl"
         .Impl(_) -> "trait_impl"
         .Module(_) -> "module_decl"
-        .TemplateLoop(_) -> "unsupported"
-        .Func(_) | .Distinct(_) | .TypeAlias(_) | .UnitFamily(_) | .Tag(_) | .EffectDecl(_) | .Const(_) | .Test(_) | .MarkerDecl(_) | .FactDecl(_) -> "declaration"
+        .Comptime(_) -> "unsupported"
+        .Func(_) | .Distinct(_) | .TypeAlias(_) | .UnitFamily(_) | .Const(_) | .Test(_) -> "declaration"
     }
 }
 
 item_title: fn(ast_names: NameTable, item: Item) -> String {
     if item == {
         .Func(f) -> "fn {ast_name_text(ast_names, f.name)}"
-        .Struct(s) -> "struct {ast_name_text(ast_names, s.name)}"
+        .Struct(s) -> {
+            if {
+                s.tag != None -> "tag {ast_name_text(ast_names, s.name)}"
+                s.fact != None -> "fact {ast_name_text(ast_names, s.name)}"
+                else -> "struct {ast_name_text(ast_names, s.name)}"
+            }
+        }
         .Enum(e) -> "enum {ast_name_text(ast_names, e.name)}"
         .Distinct(d) -> "distinct {ast_name_text(ast_names, d.name)}"
         .TypeAlias(a) -> "type {ast_name_text(ast_names, a.name)}"
         .UnitFamily(u) -> "units {ast_name_text(ast_names, u.family)}"
         .Trait(t) -> "trait {ast_name_text(ast_names, t.name)}"
-        .Tag(t) -> "tag {ast_name_text(ast_names, t.name)}"
-        .EffectDecl(e) -> "effect {e.name}"
-        .Impl(i) -> "impl {ast_name_text(ast_names, i.trait_name)} for {ast_name_text(ast_names, i.type_name)}"
+        .Impl(i) -> {
+            if i.derive == .Val(m) {
+                "marker {ast_name_text(ast_names, m.name)}"
+            } else {
+                "impl {ast_name_text(ast_names, i.trait_name)} for {ast_name_text(ast_names, i.type_name)}"
+            }
+        }
         .Const(c) -> "const {ast_name_text(ast_names, c.name)}"
         .Test(t) -> "#Test({ast_name_text(ast_names, t.name)})"
         .Module(m) -> "module {ast_name_text(ast_names, m.name)}"
-        .TemplateLoop(l) -> "template loop {ast_name_text(ast_names, l.var)}"
-        .MarkerDecl(m) -> "marker {ast_name_text(ast_names, m.name)}"
-        .FactDecl(f) -> "fact {ast_name_text(ast_names, f.name)}"
+        .Comptime(c) -> {
+            if c.origin == .TemplateLoop(var, _, _) {
+                "template loop {ast_name_text(ast_names, var)}"
+            } else {
+                "comptime"
+            }
+        }
     }
 }
 
@@ -367,15 +385,11 @@ item_span: fn(item: Item) -> Span {
         .TypeAlias(a) -> a.span
         .UnitFamily(u) -> u.span
         .Trait(t) -> t.span
-        .Tag(t) -> t.span
-        .EffectDecl(e) -> e.span
         .Impl(i) -> i.span
         .Const(c) -> c.span
         .Test(t) -> t.span
         .Module(m) -> m.span
-        .TemplateLoop(l) -> l.span
-        .MarkerDecl(m) -> m.span
-        .FactDecl(f) -> f.span
+        .Comptime(c) -> c.span
     }
 }
 

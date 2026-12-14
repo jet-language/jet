@@ -31,31 +31,17 @@ use {
         ast_expr_span,
         ast_module_is_code,
         ast_name_text,
-        ast_stmt_assume_det,
         ast_stmt_authority_scope,
         ast_stmt_comptime_block,
         ast_stmt_comptime_if,
         ast_stmt_comptime_switch,
-        ast_stmt_context_block,
-        ast_stmt_counted_loop,
         ast_stmt_defer,
-        ast_stmt_for,
-        ast_stmt_impure,
         ast_stmt_kind,
-        ast_stmt_layout,
-        ast_stmt_live,
         ast_stmt_loop,
-        ast_stmt_policy,
-        ast_stmt_reactive,
-        ast_stmt_region,
+        ast_stmt_marked,
         ast_stmt_scope_member,
-        ast_stmt_shield,
         ast_stmt_switch,
-        ast_stmt_switched,
         ast_stmt_task_group,
-        ast_stmt_transact,
-        ast_stmt_unsafe,
-        ast_stmt_while,
         ast_view_owned,
         ast_visit_body,
         derivation_record_json,
@@ -813,20 +799,19 @@ collect_task_stmt_blocks: fn(ast_names: NameTable, tables: ASTTables, body: [Stm
                 out.push(CanvasTaskFact{kind: "structured_task_scope", source: "#Task(.Group)", span: view.span})
                 collect_task_stmt_blocks(ast_names, tables, ast_view_owned(view.body), ^out)
             }
-            .ContextBlock -> {
-                view: ast_stmt_context_block(tables, stmt)
-                loop field in ast_view_owned(view.fields) {
-                    if ast_name_text(ast_names, field.name) == "deadline" {
-                        out.push(CanvasTaskFact{kind: "deadline_context", source: "#Deadline", span: view.span})
-                        break
+            .Loop -> collect_task_stmt_blocks(ast_names, tables, ast_view_owned(ast_stmt_loop(tables, stmt).body), ^out)
+            .Marked -> {
+                view: ast_stmt_marked(tables, stmt)
+                if view.kind == .ContextBlock(fields) {
+                    loop field in fields {
+                        if ast_name_text(ast_names, field.name) == "deadline" {
+                            out.push(CanvasTaskFact{kind: "deadline_context", source: "#Deadline", span: view.span})
+                            break
+                        }
                     }
                 }
                 collect_task_stmt_blocks(ast_names, tables, ast_view_owned(view.body), ^out)
             }
-            .While -> collect_task_stmt_blocks(ast_names, tables, ast_view_owned(ast_stmt_while(tables, stmt).body), ^out)
-            .For -> collect_task_stmt_blocks(ast_names, tables, ast_view_owned(ast_stmt_for(tables, stmt).body), ^out)
-            .Loop -> collect_task_stmt_blocks(ast_names, tables, ast_view_owned(ast_stmt_loop(tables, stmt).body), ^out)
-            .CountedLoop -> collect_task_stmt_blocks(ast_names, tables, ast_view_owned(ast_stmt_counted_loop(tables, stmt).body), ^out)
             .Switch -> {
                 view: ast_stmt_switch(tables, stmt)
                 loop arm in ast_view_owned(view.arms) {
@@ -836,15 +821,7 @@ collect_task_stmt_blocks: fn(ast_names: NameTable, tables: ASTTables, body: [Stm
                     collect_task_stmt_blocks(ast_names, tables, ast_view_owned(else_stmts), ^out)
                 }
             }
-            .Switched -> collect_task_stmt_blocks(ast_names, tables, ast_view_owned(ast_stmt_switched(tables, stmt).body), ^out)
-            .Unsafe -> collect_task_stmt_blocks(ast_names, tables, ast_view_owned(ast_stmt_unsafe(tables, stmt).body), ^out)
-            .Impure -> collect_task_stmt_blocks(ast_names, tables, ast_view_owned(ast_stmt_impure(tables, stmt).body), ^out)
-            .Reactive -> collect_task_stmt_blocks(ast_names, tables, ast_view_owned(ast_stmt_reactive(tables, stmt).body), ^out)
-            .Shield -> collect_task_stmt_blocks(ast_names, tables, ast_view_owned(ast_stmt_shield(tables, stmt).body), ^out)
             .Defer -> collect_task_stmt_blocks(ast_names, tables, ast_view_owned(ast_stmt_defer(tables, stmt).body), ^out)
-            .Region -> collect_task_stmt_blocks(ast_names, tables, ast_view_owned(ast_stmt_region(tables, stmt).body), ^out)
-            .Policy -> collect_task_stmt_blocks(ast_names, tables, ast_view_owned(ast_stmt_policy(tables, stmt).body), ^out)
-            .Layout -> collect_task_stmt_blocks(ast_names, tables, ast_view_owned(ast_stmt_layout(tables, stmt).body), ^out)
             .AuthorityScope -> collect_task_stmt_blocks(ast_names, tables, ast_view_owned(ast_stmt_authority_scope(tables, stmt).body), ^out)
             .ComptimeIf -> {
                 view: ast_stmt_comptime_if(tables, stmt)
@@ -863,11 +840,8 @@ collect_task_stmt_blocks: fn(ast_names: NameTable, tables: ASTTables, body: [Stm
                 }
             }
             .ComptimeBlock -> collect_task_stmt_blocks(ast_names, tables, ast_view_owned(ast_stmt_comptime_block(tables, stmt).body), ^out)
-            .Live -> collect_task_stmt_blocks(ast_names, tables, ast_view_owned(ast_stmt_live(tables, stmt).body), ^out)
-            .AssumeDet -> collect_task_stmt_blocks(ast_names, tables, ast_view_owned(ast_stmt_assume_det(tables, stmt).body), ^out)
-            .Transact -> collect_task_stmt_blocks(ast_names, tables, ast_view_owned(ast_stmt_transact(tables, stmt).body), ^out)
             .ScopeMember -> collect_task_stmt_blocks(ast_names, tables, ast_view_owned(ast_stmt_scope_member(tables, stmt).body), ^out)
-            .Expr | .Val | .Assign | .Return | .Break | .BreakValue | .Continue | .BreakLabel | .BreakLabelValue | .ContinueLabel | .Emit | .DeferClose -> {}
+            .Expr | .Val | .Assign | .Return | .Jump | .Emit | .DeferClose -> {}
         }
     }
 }

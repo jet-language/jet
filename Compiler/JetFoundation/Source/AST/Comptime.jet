@@ -656,15 +656,9 @@ ast_comptime_walk_stmt: fn(tables: ASTTables, own: ASTTables, statement: StmtNod
             value: yield_view.value
             ast_comptime_walk_expr(tables, own, value, calls, ^sites)
         }
-        .BreakValue -> {
-            break_value_view: ast_over_stmt_break_value(tables, own, statement)
-            value: break_value_view.value
-            ast_comptime_walk_expr(tables, own, value, calls, ^sites)
-        }
-        .BreakLabelValue -> {
-            break_label_value_view: ast_over_stmt_break_label_value(tables, own, statement)
-            value: break_label_value_view.value
-            ast_comptime_walk_expr(tables, own, value, calls, ^sites)
+        .Jump -> {
+            jump_view: ast_over_stmt_jump(tables, own, statement)
+            if jump_view.value == .Val(value) { ast_comptime_walk_expr(tables, own, value, calls, ^sites) }
         }
         .Val -> {
             val_view: ast_over_stmt_val(tables, own, statement)
@@ -690,26 +684,30 @@ ast_comptime_walk_stmt: fn(tables: ASTTables, own: ASTTables, statement: StmtNod
             returned: return_view.value
             if returned == .Val(value) { ast_comptime_walk_expr(tables, own, value, calls, ^sites) }
         }
-        .While -> {
-            while_view: ast_over_stmt_while(tables, own, statement)
-            cond: while_view.cond
-            body: while_view.body
-            ast_comptime_walk_expr(tables, own, cond, calls, ^sites)
-            ast_comptime_walk_stmts(tables, own, body.copy(), calls, ^sites)
-        }
-        .For -> {
-            for_view: ast_over_stmt_for(tables, own, statement)
-            kind: for_view.kind
-            body: for_view.body
-            if kind == {
-                .Range(start, end, step, _) -> {
-                    ast_comptime_walk_expr(tables, own, start, calls, ^sites)
-                    ast_comptime_walk_expr(tables, own, end, calls, ^sites)
-                    if step == .Val(value) { ast_comptime_walk_expr(tables, own, value, calls, ^sites) }
+        .Loop -> {
+            loop_view: ast_over_stmt_loop(tables, own, statement)
+            head: loop_view.head
+            body: loop_view.body
+            if head == {
+                .Forever -> {}
+                .While(cond) -> ast_comptime_walk_expr(tables, own, cond, calls, ^sites)
+                .For(_, _, _, kind, _) -> {
+                    if kind == {
+                        .Range(start, end, step, _) -> {
+                            ast_comptime_walk_expr(tables, own, start, calls, ^sites)
+                            ast_comptime_walk_expr(tables, own, end, calls, ^sites)
+                            if step == .Val(value) { ast_comptime_walk_expr(tables, own, value, calls, ^sites) }
+                        }
+                        .In(collection, step, _) | .InMut(collection, step, _) -> {
+                            ast_comptime_walk_expr(tables, own, collection, calls, ^sites)
+                            if step == .Val(value) { ast_comptime_walk_expr(tables, own, value, calls, ^sites) }
+                        }
+                    }
                 }
-                .In(collection, step, _) | .InMut(collection, step, _) -> {
-                    ast_comptime_walk_expr(tables, own, collection, calls, ^sites)
-                    if step == .Val(value) { ast_comptime_walk_expr(tables, own, value, calls, ^sites) }
+                .Counted(init, cond, step) -> {
+                    ast_comptime_walk_expr(tables, own, init.init, calls, ^sites)
+                    ast_comptime_walk_expr(tables, own, cond, calls, ^sites)
+                    if step == .Val(value) { ast_comptime_walk_stmt(tables, own, value, calls, ^sites) }
                 }
             }
             ast_comptime_walk_stmts(tables, own, body.copy(), calls, ^sites)
@@ -738,23 +736,28 @@ ast_comptime_walk_stmt: fn(tables: ASTTables, own: ASTTables, statement: StmtNod
             }
             if else_body == .Val(body) { ast_comptime_walk_stmts(tables, own, body.copy(), calls, ^sites) }
         }
-        .CountedLoop -> {
-            counted_loop_view: ast_over_stmt_counted_loop(tables, own, statement)
-            init: counted_loop_view.init
-            cond: counted_loop_view.cond
-            step: counted_loop_view.step
-            body: counted_loop_view.body
-            ast_comptime_walk_expr(tables, own, init.init, calls, ^sites)
-            ast_comptime_walk_expr(tables, own, cond, calls, ^sites)
-            if step == .Val(value) { ast_comptime_walk_stmt(tables, own, value, calls, ^sites) }
-            ast_comptime_walk_stmts(tables, own, body.copy(), calls, ^sites)
-        }
-        .Unsafe -> {
-            unsafe_view: ast_over_stmt_unsafe(tables, own, statement)
-            audit: unsafe_view.audit_expr
-            body: unsafe_view.body
-            if audit == .Val(value) { ast_comptime_walk_expr(tables, own, value, calls, ^sites) }
-            ast_comptime_walk_stmts(tables, own, body.copy(), calls, ^sites)
+        .Marked -> {
+            marked_view: ast_over_stmt_marked(tables, own, statement)
+            kind: marked_view.kind
+            body: marked_view.body
+            if kind == {
+                .Unsafe(_, audit) -> {
+                    if audit == .Val(value) { ast_comptime_walk_expr(tables, own, value, calls, ^sites) }
+                    ast_comptime_walk_stmts(tables, own, body.copy(), calls, ^sites)
+                }
+                .ContextBlock(fields) -> {
+                    loop field in fields { ast_comptime_walk_expr(tables, own, field.value, calls, ^sites) }
+                    ast_comptime_walk_stmts(tables, own, body.copy(), calls, ^sites)
+                }
+                .Switched(marker) -> {
+                    if marker.name != NAME_OFF { ast_comptime_walk_stmts(tables, own, body.copy(), calls, ^sites) }
+                }
+                .Reactive | .Shield | .Region(_, _) | .Policy(_) | .Layout(_, _) | .Live | .Transact(_) -> {
+                    ast_comptime_walk_stmts(tables, own, body.copy(), calls, ^sites)
+                }
+                // `#Impure` and `#AssumeDet` bodies are suppressed under PLAIN.
+                .Impure(_, _) | .AssumeDet(_, _) -> {}
+            }
         }
         .ComptimeIf -> {
             comptime_if_view: ast_over_stmt_comptime_if(tables, own, statement)
@@ -764,13 +767,6 @@ ast_comptime_walk_stmt: fn(tables: ASTTables, own: ASTTables, statement: StmtNod
             ast_comptime_walk_expr(tables, own, cond, calls, ^sites)
             ast_comptime_walk_stmts(tables, own, then_body.copy(), calls, ^sites)
             if else_body == .Val(body) { ast_comptime_walk_stmts(tables, own, body.copy(), calls, ^sites) }
-        }
-        .ContextBlock -> {
-            context_block_view: ast_over_stmt_context_block(tables, own, statement)
-            fields: context_block_view.fields
-            body: context_block_view.body
-            loop field in fields { ast_comptime_walk_expr(tables, own, field.value, calls, ^sites) }
-            ast_comptime_walk_stmts(tables, own, body.copy(), calls, ^sites)
         }
         .ScopeMember -> {
             scope_member_view: ast_over_stmt_scope_member(tables, own, statement)
@@ -784,40 +780,9 @@ ast_comptime_walk_stmt: fn(tables: ASTTables, own: ASTTables, statement: StmtNod
             body: comptime_block_view.body
             ast_comptime_walk_stmts(tables, own, body.copy(), calls, ^sites)
         }
-        .Switched -> {
-            switched_view: ast_over_stmt_switched(tables, own, statement)
-            marker: switched_view.marker
-            body: switched_view.body
-            if marker.name != NAME_OFF { ast_comptime_walk_stmts(tables, own, body.copy(), calls, ^sites) }
-        }
-        .Loop -> {
-            loop_view: ast_over_stmt_loop(tables, own, statement)
-            body: loop_view.body
-            ast_comptime_walk_stmts(tables, own, body.copy(), calls, ^sites)
-        }
-        .Reactive -> {
-            reactive_view: ast_over_stmt_reactive(tables, own, statement)
-            body: reactive_view.body
-            ast_comptime_walk_stmts(tables, own, body.copy(), calls, ^sites)
-        }
-        .Shield -> {
-            shield_view: ast_over_stmt_shield(tables, own, statement)
-            body: shield_view.body
-            ast_comptime_walk_stmts(tables, own, body.copy(), calls, ^sites)
-        }
         .Defer -> {
             defer_view: ast_over_stmt_defer(tables, own, statement)
             body: defer_view.body
-            ast_comptime_walk_stmts(tables, own, body.copy(), calls, ^sites)
-        }
-        .Region -> {
-            region_view: ast_over_stmt_region(tables, own, statement)
-            body: region_view.body
-            ast_comptime_walk_stmts(tables, own, body.copy(), calls, ^sites)
-        }
-        .Policy -> {
-            policy_view: ast_over_stmt_policy(tables, own, statement)
-            body: policy_view.body
             ast_comptime_walk_stmts(tables, own, body.copy(), calls, ^sites)
         }
         .TaskGroup -> {
@@ -825,28 +790,11 @@ ast_comptime_walk_stmt: fn(tables: ASTTables, own: ASTTables, statement: StmtNod
             body: task_group_view.body
             ast_comptime_walk_stmts(tables, own, body.copy(), calls, ^sites)
         }
-        .Layout -> {
-            layout_view: ast_over_stmt_layout(tables, own, statement)
-            body: layout_view.body
-            ast_comptime_walk_stmts(tables, own, body.copy(), calls, ^sites)
-        }
         .AuthorityScope -> {
             authority_scope_view: ast_over_stmt_authority_scope(tables, own, statement)
             body: authority_scope_view.body
             ast_comptime_walk_stmts(tables, own, body.copy(), calls, ^sites)
         }
-        .Live -> {
-            live_view: ast_over_stmt_live(tables, own, statement)
-            body: live_view.body
-            ast_comptime_walk_stmts(tables, own, body.copy(), calls, ^sites)
-        }
-        .Transact -> {
-            transact_view: ast_over_stmt_transact(tables, own, statement)
-            body: transact_view.body
-            ast_comptime_walk_stmts(tables, own, body.copy(), calls, ^sites)
-        }
-        // `#Impure` and `#AssumeDet` bodies are suppressed under PLAIN.
-        .Break | .Continue | .BreakLabel | .ContinueLabel | .Impure | .AssumeDet -> {}
     }
 }
 

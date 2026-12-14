@@ -9,7 +9,7 @@ use effect_name_files: core.files
 // the compiler, Core, Jetpack or the agent tools; each of its members must
 // be a declared root or leaf. Test sources are scanned too: a test that
 // means a stray name writes it inside a larger string, not as a list member.
-EFFECT_NAME_SOURCES: [String]{"Compiler/Prelude/Effects.jet", "Core/Effects/Effects.jet", "Core/Compiler/Meta.jet"}
+EFFECT_NAME_SOURCES: [String]{"Core/Effects/Providers.jet", "Compiler/Prelude/Effects.jet", "Core/Compiler/Meta.jet"}
 
 EFFECT_NAME_ROOTS: [String]{"Compiler", "Core", "Jetpack", "Tools/Agent"}
 
@@ -27,19 +27,53 @@ EffectNameList: struct {
     members: [String],
 }
 
+// Extracts `key: value` from a single-line `#Effect(...)` marker argument list.
+effect_name_marker_arg: fn(args: String, key: String) -> String? {
+    prefix: "{key}:"
+    loop part in args.split(",") {
+        trimmed: part.trim()
+        if trimmed.starts_with(prefix) {
+            return Val(trimmed.removeprefix(prefix).trim().copy())
+        }
+    }
+    None
+}
+
 // The roots and leaves (`Root.Case`) the effect source `text` declares: each
-// top-level `Name: struct {` or `Name: enum {`, and each case line of an enum
-// before its first blank line or `impl`.
-effect_name_declared: fn(text: String, out: ^[String]) {
+// top-level `Name: struct {` or `Name: enum {` (with its enum cases), and each
+// `#Effect(...)`-marked trait or leaf sub-trait in Core/Effects/Providers.jet.
+effect_name_declared: fn(text: String, out: ^[String], providers_only: Bool) {
     ^family: ""
+    ^pending_effect: String?{None}
     loop line in text.lines() {
+        trimmed: line.trim()
+        if trimmed == "" || trimmed.starts_with("//") { skip }
+        if !line.starts_with(" ") && trimmed.starts_with("#Effect(") && trimmed.ends_with(")") {
+            pending_effect = Val(trimmed.removeprefix("#Effect(").removesuffix(")").trim().copy())
+            skip
+        }
+        if !line.starts_with(" ") && trimmed.starts_with("#FX(") { skip }
+        if providers_only {
+            if pending_effect == .Val(effect_args) && !line.starts_with(" ") && (line.ends_with(": trait {{") || line.ends_with(": trait {{}}")) {
+                head: line.removesuffix(" {{}}").removesuffix(" {{").removesuffix(": trait")
+                if effect_name_marker_arg(effect_args, "leaf") == .Val(raw_leaf) {
+                    leaf: raw_leaf.removeprefix("\"").removesuffix("\"")
+                    parent: effect_name_marker_arg(effect_args, "parent") ?? ""
+                    if parent != "" && leaf != "" { out.push("{parent}.{leaf}") }
+                } else {
+                    out.push(head.copy())
+                }
+            }
+            pending_effect = None
+            skip
+        }
+        pending_effect = None
         if family != "" {
-            word: line.trim()
-            if word.copy() == "" || word.starts_with("impl ") || line == "}}" {
+            if trimmed == "" || trimmed.starts_with("impl ") || line == "}}" {
                 family = ""
                 skip
             }
-            if !word.starts_with("//") { out.push("{family}.{word.removesuffix(",")}") }
+            if !trimmed.starts_with("//") { out.push("{family}.{trimmed.removesuffix(",")}") }
             skip
         }
         if line.starts_with(" ") || !line.ends_with(" {{") { skip }
@@ -57,7 +91,7 @@ effect_name_vocabulary: fn() -> [String] {
     ^names: [String]{}
     loop path in EFFECT_NAME_SOURCES {
         text: effect_name_files.read(path) !! panic("read the effect source {path}: {err}")
-        effect_name_declared(text, ^names)
+        effect_name_declared(text, ^names, path == "Core/Effects/Providers.jet")
     }
     names
 }
@@ -197,8 +231,11 @@ effect_name_strays: fn(lists: [EffectNameList], vocabulary: [String], not_effect
 
 #Test("the effect name scanner reads declarations and finds a stray in a list") {
     ^declared: [String]{}
-    effect_name_declared("Net: struct {{\n    impl Effect {{}}\n}}\n\nFS: enum {{\n    Read,\n    Add,\n    Replace,\n\n    impl Effect {{}}\n}}\n", ^declared)
+    effect_name_declared("Net: struct {{\n    impl Effect {{}}\n}}\n\nFS: enum {{\n    Read,\n    Add,\n    Replace,\n\n    impl Effect {{}}\n}}\n", ^declared, false)
     assert_eq(declared, [String]{"Net", "FS", "FS.Read", "FS.Add", "FS.Replace"})
+    ^provider_declared: [String]{}
+    effect_name_declared("#FX(FS)\n#Effect(parent: FS, access: .Replaces, action: \"files\", default: HostFS)\nFS: trait {{\n}}\n#FX(FS.Read)\n#Effect(parent: FS, leaf: \"Read\", access: .Reads, action: \"reads\")\nFSRead: trait {{}}\n", ^provider_declared, true)
+    assert_eq(provider_declared, [String]{"FS", "FS.Read"})
     ^lists: [EffectNameList]{}
     effect_name_lists_in("a.jet", "x: [\"Net\", \"FS.Read\", \"Disk\"]\ny: [String]{{\n    \"Net\",\n    \"FS\",\n}}\nz: [\"Net\", \"name\"]\nw: [\"Net\", \"Disk\"]\nv: [\"Net\", \"FS\", \"URL\", \"SQL\"]\n", declared, ^lists)
     assert_eq(lists.len(), 2)
@@ -222,13 +259,32 @@ EffectListRow: struct {
     covers: String,
 }
 
-// The roots the effect source `text` declares, in order: each top-level
-// `Name: struct {` or `Name: enum {` whose body names no `parent:` (a kind of
-// another effect is no root) and no `members:` (a bundle is no effect).
-effect_name_roots: fn(text: String, out: ^[String]) -[]> {
+// The roots the effect source `text` declares, in order: each `#Effect(...)`
+// root trait (without `leaf:`) when `providers_only` is true, else each
+// top-level `Name: struct {` or `Name: enum {` whose body names no `parent:`
+// (a kind of another effect is no root) and no `members:` (a bundle is no effect).
+effect_name_roots: fn(text: String, out: ^[String], providers_only: Bool) -[]> {
     ^name: ""
     ^kind: false
+    ^pending_effect: String?{None}
     loop line in text.lines() {
+        if providers_only {
+            trimmed: line.trim()
+            if trimmed == "" || trimmed.starts_with("//") { skip }
+            if !line.starts_with(" ") && trimmed.starts_with("#Effect(") && trimmed.ends_with(")") {
+                pending_effect = Val(trimmed.removeprefix("#Effect(").removesuffix(")").trim().copy())
+                skip
+            }
+            if !line.starts_with(" ") && trimmed.starts_with("#FX(") { skip }
+            if pending_effect == .Val(effect_args) && !line.starts_with(" ") && (line.ends_with(": trait {{") || line.ends_with(": trait {{}}")) {
+                if effect_name_marker_arg(effect_args, "leaf") == .None {
+                    head: line.removesuffix(" {{}}").removesuffix(" {{").removesuffix(": trait")
+                    out.push(head.copy())
+                }
+            }
+            pending_effect = None
+            skip
+        }
         if name == "" {
             if line.starts_with(" ") { skip }
             if line.ends_with(": struct {{") { name = line.removesuffix(": struct {{") }
@@ -319,7 +375,7 @@ effect_list_homes: fn(path: String, out: ^[String]) -[FS.Read]> {
     ^roots: [String]{}
     loop path in EFFECT_NAME_SOURCES {
         text: effect_name_files.read(path) !! panic("read the effect source {path}: {err}")
-        effect_name_roots(text, ^roots)
+        effect_name_roots(text, ^roots, path.ends_with("/Providers.jet"))
     }
     assert(roots.contains("Net") && roots.contains("Secret") && roots.contains("Meta") && !roots.contains("MetaCode"), "the effect sources declare no Net, Secret or Meta root, or MetaCode reads as a root; the root scanner is broken")
     ^homes: [String]{}
@@ -332,14 +388,15 @@ effect_list_homes: fn(path: String, out: ^[String]) -[FS.Read]> {
 
 #Test("the effect list scanner reads roots and rows and finds each gap") {
     ^roots: [String]{}
-    effect_name_roots("Net: struct {{\n    impl Effect {{}}\n}}\n\nFS: enum {{\n    Read,\n\n    impl Effect {{}}\n}}\n\nAudit: struct {{\n    impl Effect {{\n        parent: Net,\n    }}\n}}\n\nBoth: struct {{\n    impl Effect {{\n        members: [Net, FS],\n    }}\n}}\n", ^roots)
+    effect_name_roots("#Effect(parent: Net, default: HostNetwork)\nNet: trait {{\n}}\n\n#Effect(parent: Net, leaf: \"Read\")\nNetRead: trait {{}}\n\nHostNetwork: struct {{\n}}\n", ^roots, true)
+    effect_name_roots("FS: enum {{\n    Read,\n\n    impl Effect {{}}\n}}\n\nAudit: struct {{\n    impl Effect {{\n        parent: Net,\n    }}\n}}\n\nBoth: struct {{\n    impl Effect {{\n        members: [Net, FS],\n    }}\n}}\n", ^roots, false)
     assert_eq(roots, [String]{"Net", "FS"})
     rows: effect_list_rows("x\n{EFFECT_LIST_HEADER}\n| --- | --- |\n| `FS` | files |\n| `Net` | |\n| `Disk` | disks |\n| plain | row |\n\n| `IO` | after |\n")
     assert_eq(rows.len(), 4)
     assert_eq(effect_list_problems(roots, rows), [String]{"`Net` says nothing about what it covers", "`Disk` is no root an effect source declares", "a row names no root: | plain | row |"})
-    assert_eq(effect_list_problems(roots, [EffectListRow{root: "FS", covers: "files"}, EffectListRow{root: "Net", covers: "sockets"}]), [String]{"the rows run FS, Net; the sources declare Net, FS"})
-    assert_eq(effect_list_problems(roots, [EffectListRow{root: "Net", covers: "sockets"}]), [String]{"`FS` has no row"})
-    assert_eq(effect_list_problems(roots, [EffectListRow{root: "Net", covers: "sockets"}, EffectListRow{root: "FS", covers: "files"}]), [String]{})
+    assert_eq(effect_list_problems(roots, [EffectListRow]{{root: "FS", covers: "files"}, {root: "Net", covers: "sockets"}}), [String]{"the rows run FS, Net; the sources declare Net, FS"})
+    assert_eq(effect_list_problems(roots, [EffectListRow]{EffectListRow{root: "Net", covers: "sockets"}}), [String]{"`FS` has no row"})
+    assert_eq(effect_list_problems(roots, [EffectListRow]{{root: "Net", covers: "sockets"}, {root: "FS", covers: "files"}}), [String]{})
 }
 
 #Test("authority_effect_action reads from EffectVocabulary with no shadow prose switch") {

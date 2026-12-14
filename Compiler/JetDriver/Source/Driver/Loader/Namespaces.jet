@@ -53,7 +53,11 @@ jet_driver_namespace_item_names: fn(ast_names: NameTable, items: [Item], from: I
         if index < from { skip }
         if item == {
             .Func(value) -> { names.push({name: ast_name_text(ast_names, value.name), span: value.name_span}) }
-            .Struct(value) -> { names.push({name: ast_name_text(ast_names, value.name), span: value.name_span}) }
+            .Struct(value) -> {
+                if value.fact == None {
+                    names.push({name: ast_name_text(ast_names, value.name), span: value.name_span})
+                }
+            }
             .Enum(value) -> { names.push({name: ast_name_text(ast_names, value.name), span: value.name_span}) }
             .Distinct(value) -> { names.push({name: ast_name_text(ast_names, value.name), span: value.name_span}) }
             .TypeAlias(value) -> { names.push({name: ast_name_text(ast_names, value.name), span: value.name_span}) }
@@ -61,9 +65,8 @@ jet_driver_namespace_item_names: fn(ast_names: NameTable, items: [Item], from: I
                 loop member in sema_registration_unit_family_type_names(ast_names, value) { names.push(member) }
             }
             .Trait(value) -> { names.push({name: ast_name_text(ast_names, value.name), span: value.name_span}) }
-            .Tag(value) -> { names.push({name: ast_name_text(ast_names, value.name), span: value.name_span}) }
             .Const(value) -> { names.push({name: ast_name_text(ast_names, value.name), span: value.name_span}) }
-            .EffectDecl(_) | .Impl(_) | .Test(_) | .Module(_) | .TemplateLoop(_) | .MarkerDecl(_) | .FactDecl(_) -> {}
+            .Impl(_) | .Test(_) | .Module(_) | .Comptime(_) -> {}
         }
     }
     names
@@ -79,8 +82,10 @@ jet_driver_program_adds_unnamed: fn(program: Program) -> Bool {
     }
     loop item in program.items {
         if item == {
-            .Func(_) | .Struct(_) | .Enum(_) | .Distinct(_) | .TypeAlias(_) | .UnitFamily(_) | .Trait(_) | .Tag(_) | .Const(_) | .Test(_) -> {}
-            .EffectDecl(_) | .Impl(_) | .Module(_) | .TemplateLoop(_) | .MarkerDecl(_) | .FactDecl(_) -> return true
+            .Struct(value) -> if value.fact != None || value.marker != None || value.effect_impl != None { return true }
+            .Enum(value) -> if value.effect_impl != None { return true }
+            .Func(_) | .Distinct(_) | .TypeAlias(_) | .UnitFamily(_) | .Trait(_) | .Const(_) | .Test(_) -> {}
+            .Impl(_) | .Module(_) | .Comptime(_) -> return true
         }
     }
     false
@@ -232,6 +237,9 @@ jet_driver_default_regions: fn(ast_names: NameTable, items: [Item], template: Bo
                 loop method in definition.methods {
                     jet_driver_func_default_regions(ast_names, method, template, module_index, ^regions)
                 }
+                if definition.marker == .Val(marker) && marker.body == .Val(body) {
+                    jet_driver_template_default_regions(ast_names, body, module_index, ^regions)
+                }
             }
             .Enum(definition) -> {
                 loop method in definition.methods {
@@ -241,6 +249,9 @@ jet_driver_default_regions: fn(ast_names: NameTable, items: [Item], template: Bo
             .Impl(definition) -> {
                 loop method in definition.methods {
                     jet_driver_func_default_regions(ast_names, method, template || definition.trait_name != name_empty(), module_index, ^regions)
+                }
+                if definition.derive == .Val(marker) && marker.body == .Val(body) {
+                    jet_driver_template_default_regions(ast_names, body, module_index, ^regions)
                 }
             }
             .Trait(definition) -> {
@@ -266,15 +277,10 @@ jet_driver_default_regions: fn(ast_names: NameTable, items: [Item], template: Bo
                     else -> {}
                 }
             }
-            .TemplateLoop(definition) -> {
+            .Comptime(definition) -> {
                 jet_driver_template_default_regions(ast_names, definition.body, module_index, ^regions)
             }
-            .MarkerDecl(definition) -> {
-                if definition.body == .Val(body) {
-                    jet_driver_template_default_regions(ast_names, body, module_index, ^regions)
-                }
-            }
-            .Distinct(_) | .TypeAlias(_) | .UnitFamily(_) | .Tag(_) | .EffectDecl(_) | .Const(_) | .Test(_) | .FactDecl(_) -> {}
+            .Distinct(_) | .TypeAlias(_) | .UnitFamily(_) | .Const(_) | .Test(_) -> {}
         }
     }
 }
@@ -283,9 +289,6 @@ jet_driver_template_default_regions: fn(ast_names: NameTable, body: [DeriveBodyI
     loop entry in body {
         if entry == {
             .Item(item) -> { jet_driver_default_regions(ast_names, [Item]{item.copy()}, true, module_index, ^regions) }
-            .Loop(_, _, _, nested, _) -> {
-                jet_driver_template_default_regions(ast_names, nested, module_index, ^regions)
-            }
             .If(_, _, then_body, else_body, _) -> {
                 jet_driver_template_default_regions(ast_names, then_body, module_index, ^regions)
                 if else_body == .Val(branch) {

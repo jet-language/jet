@@ -356,10 +356,22 @@ sema_check_registration_module_program: fn(type_delta: ^[InternerDelta], tables:
     loop item_index < graph.modules[module_index_value].program.items.len() {
         if count_work { items_scanned += 1 }
         if graph.modules[module_index_value].program.items[item_index] == {
-            .Func(_) | .Struct(_) | .Enum(_) | .Distinct(_) | .TypeAlias(_) | .Trait(_) | .Tag(_) | .Const(_) | .UnitFamily(_) | .Impl(_) | .EffectDecl(_) -> {}
-            .MarkerDecl(_) -> {}
+            .Func(_) | .Enum(_) | .Distinct(_) | .TypeAlias(_) | .Trait(_) | .Const(_) | .UnitFamily(_) | .Impl(_) -> {}
+            // A `fact` declaration has no checked body: its rows are
+            // compile-time-only and lowering erases them. One fact identity
+            // names one declaration in the loaded bundle.
+            .Struct(struct_def) -> {
+                if struct_def.fact == .Val(definition) {
+                    identity: sema_fact_identity(program.registration_graph.interner.names, tables, definition)
+                    if sema_fact_first_declaration(tables, graph, module_index_value, item_index, identity) == .Val(first) {
+                        ^diagnostic: sema_error("E0105", definition.name_span, "fact `{identity}` is declared twice (spans {first.span.start}..{first.span.end} and {definition.name_span.start}..{definition.name_span.end})", "one fact name must resolve to one declaration in the loaded bundle", "rename or remove one of the fact declarations")
+                        diagnostic.detail = Val("first declaration `{first.name}`: module {first.module_index}, span {first.span.start}..{first.span.end}\nsecond declaration `{ast_name_text(program.registration_graph.interner.names, definition.name)}`: module {module_index_value}, span {definition.name_span.start}..{definition.name_span.end}")
+                        module_result.diagnostics.push(diagnostic)
+                    }
+                }
+            }
             // A #Test name is a label string, not an item name: it shares
-            // no namespace with functions or types (#6288), only with the
+            // no namespace with functions or types, only with the
             // module's other test names.
             .Test(test) -> {
                 if test.name != name_empty() {
@@ -388,18 +400,7 @@ sema_check_registration_module_program: fn(type_delta: ^[InternerDelta], tables:
                     else -> {}
                 }
             }
-            // A `fact` declaration has no checked body: its rows are
-            // compile-time-only and lowering erases them. One fact identity
-            // names one declaration in the loaded bundle.
-            .FactDecl(definition) -> {
-                identity: sema_fact_identity(program.registration_graph.interner.names, tables, definition)
-                if sema_fact_first_declaration(tables, graph, module_index_value, item_index, identity) == .Val(first) {
-                    ^diagnostic: sema_error("E0105", definition.name_span, "fact `{identity}` is declared twice (spans {first.span.start}..{first.span.end} and {definition.name_span.start}..{definition.name_span.end})", "one fact name must resolve to one declaration in the loaded bundle", "rename or remove one of the fact declarations")
-                    diagnostic.detail = Val("first declaration `{first.name}`: module {first.module_index}, span {first.span.start}..{first.span.end}\nsecond declaration `{ast_name_text(program.registration_graph.interner.names, definition.name)}`: module {module_index_value}, span {definition.name_span.start}..{definition.name_span.end}")
-                    module_result.diagnostics.push(diagnostic)
-                }
-            }
-            .TemplateLoop(_) -> {
+            .Comptime(_) -> {
                 module_result.complete = false
                 label: sema_check_item_kind_label(program.registration_graph.interner.names, graph.modules[module_index_value].program.items[item_index])
                 module_result.incomplete_reasons.push("unsupported top-level item kind `{label}` (item {item_index})")
@@ -445,7 +446,7 @@ sema_fact_first_declaration: fn(tables: ASTTables, graph: SemaRegistrationGraph,
         end: if earlier_module == module_index_value { item_index } else { graph.modules[earlier_module].program.items.len() }
         earlier_tables: graph.modules[earlier_module].program.tables
         loop earlier_item in 0..<end {
-            if graph.modules[earlier_module].program.items[earlier_item] == .FactDecl(other) && sema_fact_identity(graph.interner.names, earlier_tables, other) == identity {
+            if graph.modules[earlier_module].program.items[earlier_item] == .Struct(other_struct) && other_struct.fact == .Val(other) && sema_fact_identity(graph.interner.names, earlier_tables, other) == identity {
                 return Val(SemaFactFirstDeclaration{module_index: earlier_module, span: other.name_span, name: sema_graph_name_text(graph, other.name.copy())})
             }
         }
@@ -938,15 +939,19 @@ sema_check_unsupported_program_forms: fn(ast_names: NameTable, program: Program)
 sema_check_item_kind_label: fn(ast_names: NameTable, item: Item) -> String {
     if item == {
         .Func(_) -> "fn"
-        .Struct(_) -> "struct"
+        .Struct(definition) -> {
+            if {
+                definition.tag != None -> "tag"
+                definition.fact != None -> "fact"
+                else -> "struct"
+            }
+        }
         .Enum(_) -> "enum"
         .Distinct(_) -> "distinct"
         .TypeAlias(_) -> "type alias"
         .UnitFamily(_) -> "unit family"
         .Trait(_) -> "trait"
-        .Tag(_) -> "tag"
-        .EffectDecl(_) -> "effect"
-        .Impl(_) -> "impl"
+        .Impl(definition) -> if definition.derive != None { "marker" } else { "impl" }
         .Const(_) -> "const"
         .Test(_) -> "test"
         .Module(value) -> {
@@ -957,9 +962,7 @@ sema_check_item_kind_label: fn(ast_names: NameTable, item: Item) -> String {
                 else -> "{ast_name_text(ast_names, value.name)}: module"
             }
         }
-        .TemplateLoop(_) -> "template loop"
-        .MarkerDecl(_) -> "marker"
-        .FactDecl(_) -> "fact"
+        .Comptime(value) -> if value.origin == .RunBlock { "comptime block" } else { "template loop" }
     }
 }
 
@@ -1007,7 +1010,7 @@ priv sema_state_collect_module_targets: fn(items: [Item], state_struct_names: ^[
                     sema_state_name_push_unique(^referenced_owners, typed.owner)
                 }
             }
-            .Distinct(_) | .TypeAlias(_) | .UnitFamily(_) | .Trait(_) | .Tag(_) | .EffectDecl(_) | .Const(_) | .Test(_) | .Module(_) | .TemplateLoop(_) | .MarkerDecl(_) | .FactDecl(_) -> {}
+            .Distinct(_) | .TypeAlias(_) | .UnitFamily(_) | .Trait(_) | .Const(_) | .Test(_) | .Module(_) | .Comptime(_) -> {}
         }
     }
 }
@@ -1018,7 +1021,7 @@ priv sema_state_bundle_item_relevant: fn(item: Item, state_struct_names: [Name],
     if item == {
         .Struct(definition) -> (state_struct_names.len() > 0 && sema_state_name_in(state_struct_names, definition.name)) || (definition.state != None && sema_state_name_in(referenced_owners, definition.name))
         .Enum(definition) -> definition.state != None && sema_state_name_in(referenced_owners, definition.name)
-        .Impl(implementation) -> state_struct_names.len() > 0 && sema_state_name_in(state_struct_names, implementation.type_name)
+        .Impl(implementation) -> implementation.derive == None && state_struct_names.len() > 0 && sema_state_name_in(state_struct_names, implementation.type_name)
         .Func(function) -> {
             if state_struct_names.len() == 0 || function.state_types.len() == 0 { return false }
             loop typed in function.state_types {
@@ -1026,6 +1029,6 @@ priv sema_state_bundle_item_relevant: fn(item: Item, state_struct_names: [Name],
             }
             false
         }
-        .Distinct(_) | .TypeAlias(_) | .UnitFamily(_) | .Trait(_) | .Tag(_) | .EffectDecl(_) | .Const(_) | .Test(_) | .Module(_) | .TemplateLoop(_) | .MarkerDecl(_) | .FactDecl(_) -> false
+        .Distinct(_) | .TypeAlias(_) | .UnitFamily(_) | .Trait(_) | .Const(_) | .Test(_) | .Module(_) | .Comptime(_) -> false
     }
 }

@@ -2,7 +2,7 @@
 // Role marker, makes the function, method, trait, struct or enum it marks the
 // one that fills role `AbsF32`. Lowering then finds that declaration through
 // its role (FnBody.role and JetIR ir_core_role_row), never through its name.
-use jet_foundation.[CORE_BUILTINS_MODULE, Diagnostic, Marker, ModuleID, Span, Symbol, SymbolID, ast_expr_enum_lit, ast_expr_kind, module_is_core, owned_trait_for_role]
+use jet_foundation.[CORE_BUILTINS_MODULE, Diagnostic, InternerDelta, Marker, ModuleID, Span, Symbol, SymbolID, TypeID, TypeView, ast_expr_enum_lit, ast_expr_kind, module_is_core, owned_trait_for_role, types_make]
 
 // The jet_builtins marker that gives a Core function its role.
 SEMA_CORE_ROLE_MARKER: "Role"
@@ -234,6 +234,34 @@ sema_core_role_nominal_symbol: fn(graph: SemaRegistrationGraph, role: String) ->
 sema_core_role_nominal_name: fn(graph: SemaRegistrationGraph, role: String) -> String {
     row: sema_core_role_nominal(graph, role) ?? return ""
     "{graph.modules[row.module_index].nominals[row.row].symbol.name}"
+}
+
+// The role of the generational handle type paired with `Slots<T>`.
+SEMA_CORE_ROLE_SLOTS_ID: "SlotsID"
+
+// The canonical checked spelling of the Core nominal that fills `role`, or ""
+// when no loaded Core nominal fills it.
+sema_core_role_nominal_spelling: fn(graph: SemaRegistrationGraph, role: String) -> String {
+    row: sema_core_role_nominal(graph, role) ?? return ""
+    if graph.modules[row.module_index].nominals[row.row].compiler_owned {
+        return "{graph.modules[row.module_index].nominals[row.row].symbol.name}"
+    }
+    sema_registration_nominal_spelling(graph, row)
+}
+
+// The applied type of the Core nominal that fills `role` with type arguments
+// `args`, or None when no loaded Core nominal fills it.
+sema_core_role_apply_type: fn(type_delta: ^[InternerDelta], graph: SemaRegistrationGraph, role: String, args: ^^[TypeID]) -> TypeID? {
+    spelling: sema_core_role_nominal_spelling(graph, role)
+    if spelling == "" { return None }
+    Val(types_make(graph.interner, ^type_delta, TypeView.Apply{name: spelling, args: args}))
+}
+
+// Whether `ty` names the Core nominal that fills `role`, resolved from module
+// row `caller`.
+sema_core_type_has_role: fn(type_delta: ^[InternerDelta], graph: SemaRegistrationGraph, ty: TypeID, role: String, caller: Int) -> Bool {
+    row: sema_type_resolve_nominal_row_at(^type_delta, graph, ty, caller) ?? return false
+    sema_core_nominal_row_role(graph, row) == role
 }
 
 // Each role is filled at most once: a Core function, method, trait, struct or

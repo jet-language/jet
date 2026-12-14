@@ -28,32 +28,18 @@ use jet_foundation.[
     symbol_key_leaf,
     StmtNode,
     ASTTables,
-    ast_stmt_assume_det,
     ast_stmt_authority_scope,
     ast_stmt_comptime_block,
     ast_stmt_comptime_if,
     ast_stmt_comptime_switch,
-    ast_stmt_context_block,
-    ast_stmt_counted_loop,
     ast_stmt_defer,
-    ast_stmt_for,
-    ast_stmt_impure,
     ast_stmt_kind,
-    ast_stmt_layout,
-    ast_stmt_live,
     ast_stmt_loop,
-    ast_stmt_policy,
-    ast_stmt_reactive,
-    ast_stmt_region,
+    ast_stmt_marked,
     ast_stmt_scope_member,
-    ast_stmt_shield,
     ast_stmt_switch,
-    ast_stmt_switched,
     ast_stmt_task_group,
-    ast_stmt_transact,
-    ast_stmt_unsafe,
     ast_stmt_val,
-    ast_stmt_while,
     TypeID,
     Interner,
     InternerDelta,
@@ -102,11 +88,20 @@ sema_effect_leaf_add: fn(leaves: ^[SemaEffectLeaf], name: String) {
 sema_effect_leaf_collect: fn(leaves: ^[SemaEffectLeaf], items: [Item]) {
     loop item in items {
         if item == {
-            .EffectDecl(declaration) -> { sema_effect_leaf_add(^leaves, declaration.name) }
+            .Struct(definition) -> {
+                if definition.effect_impl == .Val(declared) {
+                    loop declaration in declared.decls { sema_effect_leaf_add(^leaves, declaration.name) }
+                }
+            }
+            .Enum(definition) -> {
+                if definition.effect_impl == .Val(declared) {
+                    loop declaration in declared.decls { sema_effect_leaf_add(^leaves, declaration.name) }
+                }
+            }
             .Module(code_module) -> {
                 if code_module.body == .Val(body) { sema_effect_leaf_collect(^leaves, body) }
             }
-            .Func(_) | .Struct(_) | .Enum(_) | .Distinct(_) | .TypeAlias(_) | .UnitFamily(_) | .Trait(_) | .Tag(_) | .Impl(_) | .Const(_) | .Test(_) | .TemplateLoop(_) | .MarkerDecl(_) | .FactDecl(_) -> {}
+            .Func(_) | .Distinct(_) | .TypeAlias(_) | .UnitFamily(_) | .Trait(_) | .Impl(_) | .Const(_) | .Test(_) | .Comptime(_) -> {}
         }
     }
 }
@@ -208,54 +203,19 @@ sema_effect_leaf_check_statements: fn(type_table: Interner, type_delta: ^[Intern
                 binding: val_view.binding.move()
                 if binding.ty == .Val(ty) { sema_effect_leaf_check_type(type_table, type_delta, leaves, types_intern_syntax(type_table, ^type_delta, ty), ^diagnostics) }
             }
-            .CountedLoop -> {
-                counted_loop_view: ast_stmt_counted_loop(tables, statement)
-                init: counted_loop_view.init
-                // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-                body: ast_view_owned(counted_loop_view.body)
-                if init.ty == .Val(ty) { sema_effect_leaf_check_type(type_table, type_delta, leaves, types_intern_syntax(type_table, ^type_delta, ty), ^diagnostics) }
-                sema_effect_leaf_check_statements(type_table, ^type_delta, ast_names, tables, leaves, body, ^diagnostics)
-            }
-            .While -> {
-                while_view: ast_stmt_while(tables, statement)
-                // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-                body: ast_view_owned(while_view.body)
-                sema_effect_leaf_check_statements(type_table, ^type_delta, ast_names, tables, leaves, body, ^diagnostics)
-            }
-            .For -> {
-                for_view: ast_stmt_for(tables, statement)
-                // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-                body: ast_view_owned(for_view.body)
-                sema_effect_leaf_check_statements(type_table, ^type_delta, ast_names, tables, leaves, body, ^diagnostics)
-            }
             .Loop -> {
                 loop_view: ast_stmt_loop(tables, statement)
+                if loop_view.head == .Counted(init, _, _) {
+                    if init.ty == .Val(ty) { sema_effect_leaf_check_type(type_table, type_delta, leaves, types_intern_syntax(type_table, ^type_delta, ty), ^diagnostics) }
+                }
                 // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
                 body: ast_view_owned(loop_view.body)
                 sema_effect_leaf_check_statements(type_table, ^type_delta, ast_names, tables, leaves, body, ^diagnostics)
             }
-            .Unsafe -> {
-                unsafe_view: ast_stmt_unsafe(tables, statement)
+            .Marked -> {
+                marked_view: ast_stmt_marked(tables, statement)
                 // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-                body: ast_view_owned(unsafe_view.body)
-                sema_effect_leaf_check_statements(type_table, ^type_delta, ast_names, tables, leaves, body, ^diagnostics)
-            }
-            .Impure -> {
-                impure_view: ast_stmt_impure(tables, statement)
-                // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-                body: ast_view_owned(impure_view.body)
-                sema_effect_leaf_check_statements(type_table, ^type_delta, ast_names, tables, leaves, body, ^diagnostics)
-            }
-            .Reactive -> {
-                reactive_view: ast_stmt_reactive(tables, statement)
-                // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-                body: ast_view_owned(reactive_view.body)
-                sema_effect_leaf_check_statements(type_table, ^type_delta, ast_names, tables, leaves, body, ^diagnostics)
-            }
-            .Shield -> {
-                shield_view: ast_stmt_shield(tables, statement)
-                // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-                body: ast_view_owned(shield_view.body)
+                body: ast_view_owned(marked_view.body)
                 sema_effect_leaf_check_statements(type_table, ^type_delta, ast_names, tables, leaves, body, ^diagnostics)
             }
             .Defer -> {
@@ -264,64 +224,16 @@ sema_effect_leaf_check_statements: fn(type_table: Interner, type_delta: ^[Intern
                 body: ast_view_owned(defer_view.body)
                 sema_effect_leaf_check_statements(type_table, ^type_delta, ast_names, tables, leaves, body, ^diagnostics)
             }
-            .Switched -> {
-                switched_view: ast_stmt_switched(tables, statement)
-                // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-                body: ast_view_owned(switched_view.body)
-                sema_effect_leaf_check_statements(type_table, ^type_delta, ast_names, tables, leaves, body, ^diagnostics)
-            }
-            .Region -> {
-                region_view: ast_stmt_region(tables, statement)
-                // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-                body: ast_view_owned(region_view.body)
-                sema_effect_leaf_check_statements(type_table, ^type_delta, ast_names, tables, leaves, body, ^diagnostics)
-            }
-            .Policy -> {
-                policy_view: ast_stmt_policy(tables, statement)
-                // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-                body: ast_view_owned(policy_view.body)
-                sema_effect_leaf_check_statements(type_table, ^type_delta, ast_names, tables, leaves, body, ^diagnostics)
-            }
             .TaskGroup -> {
                 task_group_view: ast_stmt_task_group(tables, statement)
                 // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
                 body: ast_view_owned(task_group_view.body)
                 sema_effect_leaf_check_statements(type_table, ^type_delta, ast_names, tables, leaves, body, ^diagnostics)
             }
-            .Layout -> {
-                layout_view: ast_stmt_layout(tables, statement)
-                // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-                body: ast_view_owned(layout_view.body)
-                sema_effect_leaf_check_statements(type_table, ^type_delta, ast_names, tables, leaves, body, ^diagnostics)
-            }
             .ComptimeBlock -> {
                 comptime_block_view: ast_stmt_comptime_block(tables, statement)
                 // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
                 body: ast_view_owned(comptime_block_view.body)
-                sema_effect_leaf_check_statements(type_table, ^type_delta, ast_names, tables, leaves, body, ^diagnostics)
-            }
-            .ContextBlock -> {
-                context_block_view: ast_stmt_context_block(tables, statement)
-                // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-                body: ast_view_owned(context_block_view.body)
-                sema_effect_leaf_check_statements(type_table, ^type_delta, ast_names, tables, leaves, body, ^diagnostics)
-            }
-            .Live -> {
-                live_view: ast_stmt_live(tables, statement)
-                // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-                body: ast_view_owned(live_view.body)
-                sema_effect_leaf_check_statements(type_table, ^type_delta, ast_names, tables, leaves, body, ^diagnostics)
-            }
-            .AssumeDet -> {
-                assume_det_view: ast_stmt_assume_det(tables, statement)
-                // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-                body: ast_view_owned(assume_det_view.body)
-                sema_effect_leaf_check_statements(type_table, ^type_delta, ast_names, tables, leaves, body, ^diagnostics)
-            }
-            .Transact -> {
-                transact_view: ast_stmt_transact(tables, statement)
-                // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-                body: ast_view_owned(transact_view.body)
                 sema_effect_leaf_check_statements(type_table, ^type_delta, ast_names, tables, leaves, body, ^diagnostics)
             }
             .ScopeMember -> {
@@ -373,7 +285,7 @@ sema_effect_leaf_check_statements: fn(type_table: Interner, type_delta: ^[Intern
                     sema_effect_leaf_check_statements(type_table, ^type_delta, ast_names, tables, leaves, body.copy(), ^diagnostics)
                 }
             }
-            .Expr | .Assign | .Return | .Break | .BreakValue | .Continue | .BreakLabel | .BreakLabelValue | .ContinueLabel | .Emit | .DeferClose -> {}
+            .Expr | .Assign | .Return | .Jump | .Emit | .DeferClose -> {}
         }
     }
 }
@@ -411,8 +323,6 @@ sema_effect_leaf_check_cap_entries: fn(leaves: [SemaEffectLeaf], written: Module
 sema_effect_leaf_check_items: fn(type_table: Interner, type_delta: ^[InternerDelta], ast_names: NameTable, tables: ASTTables, leaves: [SemaEffectLeaf], items: [Item], diagnostics: ^[Diagnostic]) {
     loop item in items {
         if item == {
-            // A library effect's own name and its cases (Library.jet).
-            .EffectDecl(_) -> {}
             .Func(function) -> { sema_effect_leaf_check_function(type_table, ^type_delta, ast_names, tables, leaves, function, ^diagnostics) }
             .Struct(definition) -> {
                 sema_effect_leaf_check_cap(leaves, definition.cap, ^diagnostics)
@@ -495,7 +405,7 @@ sema_effect_leaf_check_items: fn(type_table: Interner, type_delta: ^[InternerDel
                     else -> {}
                 }
             }
-            .Distinct(_) | .TypeAlias(_) | .UnitFamily(_) | .Tag(_) | .Const(_) | .TemplateLoop(_) | .MarkerDecl(_) | .FactDecl(_) -> {}
+            .Distinct(_) | .TypeAlias(_) | .UnitFamily(_) | .Const(_) | .Comptime(_) -> {}
         }
     }
 }
@@ -602,7 +512,7 @@ sema_effect_trait_bounds: fn(ast_names: NameTable, items: [Item]) -> [SemaEffect
                     }
                 }
             }
-            .Func(_) | .Struct(_) | .Enum(_) | .Distinct(_) | .TypeAlias(_) | .UnitFamily(_) | .Tag(_) | .EffectDecl(_) | .Impl(_) | .Const(_) | .Test(_) | .Module(_) | .TemplateLoop(_) | .MarkerDecl(_) | .FactDecl(_) -> {}
+            .Func(_) | .Struct(_) | .Enum(_) | .Distinct(_) | .TypeAlias(_) | .UnitFamily(_) | .Impl(_) | .Const(_) | .Test(_) | .Module(_) | .Comptime(_) -> {}
         }
     }
     bounds
@@ -633,7 +543,7 @@ sema_effect_trait_implementers: fn(ast_names: NameTable, items: [Item]) -> [Sema
                     rows.push(SemaEffectTraitImplementer{trait_name: ast_name_text(ast_names, block.trait_name), owner: symbol_key_leaf(ast_name_text(ast_names, definition.name))})
                 }
             }
-            .Func(_) | .Distinct(_) | .TypeAlias(_) | .UnitFamily(_) | .Trait(_) | .Tag(_) | .EffectDecl(_) | .Const(_) | .Test(_) | .Module(_) | .TemplateLoop(_) | .MarkerDecl(_) | .FactDecl(_) -> {}
+            .Func(_) | .Distinct(_) | .TypeAlias(_) | .UnitFamily(_) | .Trait(_) | .Const(_) | .Test(_) | .Module(_) | .Comptime(_) -> {}
         }
     }
     rows
@@ -680,7 +590,7 @@ sema_effect_row_fix_targets: fn(ast_names: NameTable, items: [Item]) -> [SemaEff
                     }
                 }
             }
-            .Func(_) | .Enum(_) | .Distinct(_) | .TypeAlias(_) | .UnitFamily(_) | .Tag(_) | .EffectDecl(_) | .Impl(_) | .Const(_) | .Test(_) | .Module(_) | .TemplateLoop(_) | .MarkerDecl(_) | .FactDecl(_) -> {}
+            .Func(_) | .Enum(_) | .Distinct(_) | .TypeAlias(_) | .UnitFamily(_) | .Impl(_) | .Const(_) | .Test(_) | .Module(_) | .Comptime(_) -> {}
         }
     }
     targets
@@ -704,7 +614,7 @@ sema_effect_public_types: fn(ast_names: NameTable, items: [Item]) -> [String] {
                     if !out.contains(leaf) { out.push(^^leaf) }
                 }
             }
-            .Func(_) | .Distinct(_) | .TypeAlias(_) | .UnitFamily(_) | .Trait(_) | .Tag(_) | .EffectDecl(_) | .Impl(_) | .Const(_) | .Test(_) | .Module(_) | .TemplateLoop(_) | .MarkerDecl(_) | .FactDecl(_) -> {}
+            .Func(_) | .Distinct(_) | .TypeAlias(_) | .UnitFamily(_) | .Trait(_) | .Impl(_) | .Const(_) | .Test(_) | .Module(_) | .Comptime(_) -> {}
         }
     }
     out

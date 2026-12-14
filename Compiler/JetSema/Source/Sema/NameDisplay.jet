@@ -53,9 +53,6 @@ sema_name_display_item: fn(ast_names: NameTable, facts: ^NameFacts, module_index
                 sema_name_display_add(^facts, module_index, module_alias, "{internal}.{ast_name_text(ast_names, method.name)}", "{display}.{ast_name_text(ast_names, method.name)}")
             }
         }
-        .Tag(definition) -> {
-            sema_name_display_add(^facts, module_index, module_alias, sema_name_scoped(internal_prefix, ast_name_text(ast_names, definition.name)), "{display_prefix}.{sema_name_strip_prefix(ast_name_text(ast_names, definition.name), type_prefix)}")
-        }
         .Const(definition) -> {
             sema_name_display_add(^facts, module_index, module_alias, sema_name_scoped(internal_prefix, ast_name_text(ast_names, definition.name)), "{display_prefix}.{sema_name_strip_prefix(ast_name_text(ast_names, definition.name), value_prefix)}")
         }
@@ -80,17 +77,16 @@ sema_name_display_item: fn(ast_names: NameTable, facts: ^NameFacts, module_index
                 }
             }
         }
-        .Distinct(_) | .TypeAlias(_) | .UnitFamily(_) | .EffectDecl(_) | .Test(_) | .TemplateLoop(_) | .MarkerDecl(_) | .FactDecl(_) -> {}
+        .Distinct(_) | .TypeAlias(_) | .UnitFamily(_) | .Test(_) | .Comptime(_) -> {}
     }
 }
 
 sema_name_display_selected: fn(ast_names: NameTable, item: Item, type_prefix: String, value_prefix: String?) -> Bool {
     if item == {
-        .Struct(definition) -> ast_name_text(ast_names, definition.name).starts_with(type_prefix)
+        .Struct(definition) -> definition.fact == None && ast_name_text(ast_names, definition.name).starts_with(type_prefix)
         .Enum(definition) -> ast_name_text(ast_names, definition.name).starts_with(type_prefix)
         .Trait(definition) -> ast_name_text(ast_names, definition.name).starts_with(type_prefix)
-        .Tag(definition) -> ast_name_text(ast_names, definition.name).starts_with(type_prefix)
-        .Impl(implementation) -> ast_name_text(ast_names, implementation.type_name).starts_with(type_prefix)
+        .Impl(implementation) -> implementation.derive == None && ast_name_text(ast_names, implementation.type_name).starts_with(type_prefix)
         .Const(definition) -> if value_prefix == .Val(prefix) { ast_name_text(ast_names, definition.name).starts_with(prefix) } else { false }
         .Module(child) -> {
             if {
@@ -98,7 +94,7 @@ sema_name_display_selected: fn(ast_names: NameTable, item: Item, type_prefix: St
                 else -> false
             }
         }
-        .Func(_) | .Distinct(_) | .TypeAlias(_) | .UnitFamily(_) | .EffectDecl(_) | .Test(_) | .TemplateLoop(_) | .MarkerDecl(_) | .FactDecl(_) -> false
+        .Func(_) | .Distinct(_) | .TypeAlias(_) | .UnitFamily(_) | .Test(_) | .Comptime(_) -> false
     }
 }
 
@@ -174,13 +170,15 @@ sema_name_lifted_type_paths: fn(ast_names: NameTable, items: [Item], scope: Stri
     loop item in items {
         ^name: ""
         if item == {
-            .Struct(definition) -> { name = ast_name_text(ast_names, definition.name) }
+            .Struct(definition) -> {
+                if definition.fact != None { skip }
+                name = ast_name_text(ast_names, definition.name)
+            }
             .Enum(definition) -> { name = ast_name_text(ast_names, definition.name) }
             .Trait(definition) -> { name = ast_name_text(ast_names, definition.name) }
-            .Tag(definition) -> { name = ast_name_text(ast_names, definition.name) }
             .Distinct(definition) -> { name = ast_name_text(ast_names, definition.name) }
             .TypeAlias(definition) -> name = ast_name_text(ast_names, definition.name)
-            .Func(_) | .UnitFamily(_) | .EffectDecl(_) | .Impl(_) | .Const(_) | .Test(_) | .Module(_) | .TemplateLoop(_) | .MarkerDecl(_) | .FactDecl(_) -> {
+            .Func(_) | .UnitFamily(_) | .Impl(_) | .Const(_) | .Test(_) | .Module(_) | .Comptime(_) -> {
                 skip
             }
         }

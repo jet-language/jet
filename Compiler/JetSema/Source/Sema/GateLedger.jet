@@ -1,6 +1,6 @@
 // One compile-time read model for source and policy gates.
 use {
-    jet_foundation.[ast_module_is_code, ast_module_is_template, ASTTables, CallArg, DeriveBodyItem, ExprNode, Func, GateDiagnostic, GateEntry, GateKind, GateLedger, GateOperation, GateSet, Interner, InternerDelta, Item, MARKER_ALLOW, MARKER_SCRUB, MARKER_UNCHECKED, Marker, NameLedger, PolicyKey, PolicyValue, Program, RuleSite, Span, StateDecl, StmtNode, StructureFact, TYPE_ID_STRING, ast_expr_call, ast_expr_field, ast_expr_ident, ast_expr_kind, ast_expr_method_call, ast_expr_raw_of, ast_expr_source_start, ast_expr_str, ast_name_is, ast_name_text, ast_stmt_assume_det, ast_stmt_authority_scope, ast_stmt_impure, ast_stmt_kind, ast_stmt_switched, ast_stmt_unsafe, ast_stmt_val, ast_visit_expr, ast_visit_statement, gate_kind_policy_key, gate_ledger_push, gate_ledger_sort, gate_source_entry, name_empty, policy_gate_forbidding, policy_key_name, ast_view_owned]
+    jet_foundation.[ast_module_is_code, ast_module_is_template, ASTTables, CallArg, DeriveBodyItem, ExprNode, Func, GateDiagnostic, GateEntry, GateKind, GateLedger, GateOperation, GateSet, Interner, InternerDelta, Item, MARKER_ALLOW, MARKER_SCRUB, MARKER_UNCHECKED, Marker, NameLedger, PolicyKey, PolicyValue, Program, RuleSite, Span, StateDecl, StmtNode, StructureFact, TYPE_ID_STRING, ast_expr_call, ast_expr_field, ast_expr_ident, ast_expr_kind, ast_expr_method_call, ast_expr_raw_of, ast_expr_source_start, ast_expr_str, ast_name_is, ast_name_text, ast_stmt_authority_scope, ast_stmt_kind, ast_stmt_marked, ast_stmt_val, ast_visit_expr, ast_visit_statement, gate_kind_policy_key, gate_ledger_push, gate_ledger_sort, gate_source_entry, name_empty, policy_gate_forbidding, policy_key_name, ast_view_owned]
     jet_foundation.[Diagnostic, Name, NameTable, Type, StrPart, ast_program, name_count, name_find, name_intern, name_table_sized, name_text]
     jet_lexer.[Token]
     jet_parser.[jfmt_fmt_expr, jfmt_new, jfmt_out_text]
@@ -166,7 +166,7 @@ sema_gate_dsl_string_items: fn(ast_names: NameTable, items: [Item], candidates: 
                     sema_gate_dsl_string_items(ast_names, body, ^candidates, ^implementations)
                 }
             }
-            .Func(_) | .Enum(_) | .TypeAlias(_) | .UnitFamily(_) | .Trait(_) | .Tag(_) | .EffectDecl(_) | .Const(_) | .Test(_) | .TemplateLoop(_) | .MarkerDecl(_) | .FactDecl(_) -> {}
+            .Func(_) | .Enum(_) | .TypeAlias(_) | .UnitFamily(_) | .Trait(_) | .Const(_) | .Test(_) | .Comptime(_) -> {}
         }
     }
 }
@@ -196,6 +196,9 @@ sema_gate_items: fn(type_table: Interner, type_delta: ^[InternerDelta], ast_name
                         sema_gate_expression(type_table, ^type_delta, ast_names, source, tables, expression, ^ledger, context)
                     }
                 }
+                if definition.marker == .Val(marker) && marker.body == .Val(body) {
+                    sema_gate_template(type_table, ^type_delta, ast_names, source, tables, body, ^ledger, context)
+                }
             }
             .Enum(definition) -> {
                 if definition.state == .Val(state) { sema_gate_state_moves(ast_names, source, state, ^ledger) }
@@ -211,6 +214,9 @@ sema_gate_items: fn(type_table: Interner, type_delta: ^[InternerDelta], ast_name
             .Impl(implementation) -> {
                 loop function in implementation.methods {
                     sema_gate_function(type_table, ^type_delta, ast_names, source, tables, function, ^ledger, context)
+                }
+                if implementation.derive == .Val(marker) && marker.body == .Val(body) {
+                    sema_gate_template(type_table, ^type_delta, ast_names, source, tables, body, ^ledger, context)
                 }
             }
             .Test(test) -> { sema_gate_statements(type_table, ^type_delta, ast_names, source, tables, test.body, ^ledger, context) }
@@ -235,12 +241,13 @@ sema_gate_items: fn(type_table: Interner, type_delta: ^[InternerDelta], ast_name
                     else -> {}
                 }
             }
-            .MarkerDecl(marker) -> {
-                if marker.body == .Val(body) {
-                    sema_gate_template(type_table, ^type_delta, ast_names, source, tables, body, ^ledger, context)
+            .Comptime(comptime_item) -> {
+                if comptime_item.origin == .TemplateLoop(_, _, expression) {
+                    sema_gate_expression(type_table, ^type_delta, ast_names, source, tables, expression, ^ledger, context)
                 }
+                sema_gate_template(type_table, ^type_delta, ast_names, source, tables, comptime_item.body, ^ledger, context)
             }
-            .Distinct(_) | .TypeAlias(_) | .UnitFamily(_) | .Trait(_) | .Tag(_) | .EffectDecl(_) | .TemplateLoop(_) | .FactDecl(_) -> {}
+            .Distinct(_) | .TypeAlias(_) | .UnitFamily(_) | .Trait(_) -> {}
         }
     }
 }
@@ -252,10 +259,6 @@ sema_gate_template: fn(type_table: Interner, type_delta: ^[InternerDelta], ast_n
                 sema_gate_statements(type_table, ^type_delta, ast_names, source, tables, [statement], ^ledger, context)
             }
             .Item(item) -> { sema_gate_items(type_table, ^type_delta, ast_names, source, tables, [item.copy()], ^ledger, context) }
-            .Loop(_, _, expression, nested, _) -> {
-                sema_gate_expression(type_table, ^type_delta, ast_names, source, tables, expression, ^ledger, context)
-                sema_gate_template(type_table, ^type_delta, ast_names, source, tables, nested, ^ledger, context)
-            }
             .If(expression, _, then_body, else_body, _) -> {
                 sema_gate_expression(type_table, ^type_delta, ast_names, source, tables, expression, ^ledger, context)
                 sema_gate_template(type_table, ^type_delta, ast_names, source, tables, then_body, ^ledger, context)
@@ -544,13 +547,6 @@ sema_gate_statement_gates: fn(ast_names: NameTable, tables: ASTTables, source: S
                 binding: val_view.binding.move()
                 sema_gate_structure_name(source, ast_name_text(ast_names, binding.name), binding.name_span, ^ledger)
             }
-            .Impure -> {
-                impure_view: ast_stmt_impure(tables, statement)
-                // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-                reason: impure_view.reason
-                span: impure_view.span
-                gate_ledger_push(^ledger, gate_source_entry(GateKind.Impure, "security", "block", source, span, "#Impure", (if reason != name_empty() { Val(ast_name_text(ast_names, reason)) } else { None }), "ambient comptime effect gate", if reason != name_empty() { "recorded" } else { "missing" }))
-            }
             .AuthorityScope -> {
                 authority_scope_view: ast_stmt_authority_scope(tables, statement)
                 // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
@@ -559,27 +555,32 @@ sema_gate_statement_gates: fn(ast_names: NameTable, tables: ASTTables, source: S
                 effects: [loop cap in caps { cap.name.copy() }]
                 gate_ledger_push(^ledger, gate_source_entry(GateKind.DependencyGrant, "security", "block", source, span, "#FX", None, "effects: {effects.join(",")}", "recorded"))
             }
-            .AssumeDet -> {
-                assume_det_view: ast_stmt_assume_det(tables, statement)
-                // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-                reason: assume_det_view.reason
-                span: assume_det_view.span
-                gate_ledger_push(^ledger, gate_source_entry(GateKind.Nondeterministic, "security", "block", source, span, "assume_deterministic", Val(ast_name_text(ast_names, reason)), "determinism escape", "recorded"))
-            }
-            // `#Unchecked(bounds)` drops the bounds checks of its block on O1
-            // and O2: the `check_removal` gate a policy can forbid (E3415).
-            .Switched -> {
-                switched_view: ast_stmt_switched(tables, statement)
-                if ast_name_text(ast_names, switched_view.marker.name) == MARKER_UNCHECKED {
-                    gate_ledger_push(^ledger, gate_source_entry(GateKind.CheckRemoval, "security", "block", source, switched_view.span, "#Unchecked", None, "drops list bounds checks on O1 and O2", "recorded"))
+            .Marked -> {
+                marked_view: ast_stmt_marked(tables, statement)
+                span: marked_view.span
+                if marked_view.kind == {
+                    .Impure(reason, _) -> {
+                        gate_ledger_push(^ledger, gate_source_entry(GateKind.Impure, "security", "block", source, span, "#Impure", (if reason != name_empty() { Val(ast_name_text(ast_names, reason)) } else { None }), "ambient comptime effect gate", if reason != name_empty() { "recorded" } else { "missing" }))
+                    }
+                    .AssumeDet(reason, _) -> {
+                        gate_ledger_push(^ledger, gate_source_entry(GateKind.Nondeterministic, "security", "block", source, span, "assume_deterministic", Val(ast_name_text(ast_names, reason)), "determinism escape", "recorded"))
+                    }
+                    // `#Unchecked(bounds)` drops the bounds checks of its block on O1
+                    // and O2: the `check_removal` gate a policy can forbid (E3415).
+                    .Switched(marker) -> {
+                        if ast_name_text(ast_names, marker.name) == MARKER_UNCHECKED {
+                            gate_ledger_push(^ledger, gate_source_entry(GateKind.CheckRemoval, "security", "block", source, span, "#Unchecked", None, "drops list bounds checks on O1 and O2", "recorded"))
+                        }
+                    }
+                    .Unsafe(_, _) | .Reactive | .Shield | .Region(_, _) | .Policy(_) | .Layout(_, _) | .ContextBlock(_) | .Live | .Transact(_) -> {}
                 }
             }
-            .Expr | .Assign | .Return | .While | .For | .Switch | .Break | .BreakValue | .Continue | .BreakLabel | .BreakLabelValue | .ContinueLabel | .Loop | .CountedLoop | .Unsafe | .Reactive | .Shield | .Defer | .Region | .Policy | .TaskGroup | .Layout | .ComptimeIf | .ComptimeSwitch | .ComptimeBlock | .ContextBlock | .Live | .Transact | .Emit | .ScopeMember | .DeferClose -> {}
+            .Expr | .Assign | .Return | .Switch | .Jump | .Loop | .Defer | .TaskGroup | .ComptimeIf | .ComptimeSwitch | .ComptimeBlock | .Emit | .ScopeMember | .DeferClose -> {}
         }
-        if ast_stmt_kind(tables, statement) == .Unsafe {
-            unsafe_view: ast_stmt_unsafe(tables, statement)
+        if ast_stmt_kind(tables, statement) == .Marked && ast_stmt_marked(tables, statement).kind == .Unsafe(_, _) {
+            marked_view: ast_stmt_marked(tables, statement)
             // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-            nested: ast_view_owned(unsafe_view.body)
+            nested: ast_view_owned(marked_view.body)
             sema_gate_statement_gates(ast_names, tables, source, nested, ^ledger)
         } else {
             loop nested in sema_unsafe_nested_bodies(tables, statement) {

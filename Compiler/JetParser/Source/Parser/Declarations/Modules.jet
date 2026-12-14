@@ -289,7 +289,6 @@ parser_parse_code_module_after_name: fn(state: ^JetParserState, modifiers: Parse
         declaration: parser_parse_item_or_import(^state)
         loop import in declaration.imports { imports.push(import) }
         if declaration.item == .Val(value) { body.push(value) }
-        loop companion in declaration.companions { body.push(companion) }
         if !declaration.handled { parser_report_module_member(^state) }
         parser_recover_aborted_item(^state, before)
         if state.position == before {
@@ -420,13 +419,9 @@ parser_module_body_caps: fn(body: ^^[Item], cap: ModuleCap) -> [Item] {
             .Distinct(v) -> capped.push(Item.Distinct{value: v})
             .TypeAlias(v) -> capped.push(Item.TypeAlias{value: v})
             .UnitFamily(v) -> capped.push(Item.UnitFamily{value: v})
-            .Tag(v) -> capped.push(Item.Tag{value: v})
-            .EffectDecl(v) -> capped.push(Item.EffectDecl{value: v})
             .Const(v) -> capped.push(Item.Const{value: v})
             .Test(v) -> capped.push(Item.Test{value: v})
-            .TemplateLoop(v) -> capped.push(Item.TemplateLoop{value: v})
-            .MarkerDecl(v) -> capped.push(Item.MarkerDecl{value: v})
-            .FactDecl(v) -> capped.push(Item.FactDecl{value: v})
+            .Comptime(v) -> capped.push(Item.Comptime{value: v})
         }
     }
     capped
@@ -474,9 +469,17 @@ parser_module_body_visibility: fn(body: ^^[Item], is_pub: Bool, is_package_pub: 
             }
             .Struct(definition) -> {
                 ^updated: definition
-                updated.is_package_pub = parser_narrowed_package(updated.is_pub, updated.is_package_pub, is_package_pub)
-                updated.is_pub = is_pub
-                parser_methods_visibility(^updated.methods, is_pub, is_package_pub)
+                if updated.fact == None {
+                    updated.is_package_pub = parser_narrowed_package(updated.is_pub, updated.is_package_pub, is_package_pub)
+                    updated.is_pub = is_pub
+                    if updated.tag == .Val(t) {
+                        ^updated_tag: t
+                        updated_tag.is_package_pub = updated.is_package_pub
+                        updated_tag.is_pub = updated.is_pub
+                        updated.tag = Val(updated_tag)
+                    }
+                    parser_methods_visibility(^updated.methods, is_pub, is_package_pub)
+                }
                 narrowed.push(Item.Struct{value: updated})
             }
             .Enum(definition) -> {
@@ -515,23 +518,14 @@ parser_module_body_visibility: fn(body: ^^[Item], is_pub: Bool, is_package_pub: 
                 updated.is_pub = is_pub
                 narrowed.push(Item.Trait{value: updated})
             }
-            .Tag(definition) -> {
-                ^updated: definition
-                updated.is_package_pub = parser_narrowed_package(updated.is_pub, updated.is_package_pub, is_package_pub)
-                updated.is_pub = is_pub
-                narrowed.push(Item.Tag{value: updated})
-            }
             .Const(definition) -> {
                 ^updated: definition
                 updated.is_package_pub = parser_narrowed_package(updated.is_pub, updated.is_package_pub, is_package_pub)
                 updated.is_pub = is_pub
                 narrowed.push(Item.Const{value: updated})
             }
-            .EffectDecl(v) -> narrowed.push(Item.EffectDecl{value: v})
             .Test(v) -> narrowed.push(Item.Test{value: v})
-            .TemplateLoop(v) -> narrowed.push(Item.TemplateLoop{value: v})
-            .MarkerDecl(v) -> narrowed.push(Item.MarkerDecl{value: v})
-            .FactDecl(v) -> narrowed.push(Item.FactDecl{value: v})
+            .Comptime(v) -> narrowed.push(Item.Comptime{value: v})
         }
     }
     narrowed
@@ -640,7 +634,6 @@ parser_parse_generic_module_after_name: fn(state: ^JetParserState, modifiers: Pa
         declaration: parser_parse_item_or_import(^state)
         loop import in declaration.imports { imports.push(import) }
         if declaration.item == .Val(value) { body.push(value) }
-        loop companion in declaration.companions { body.push(companion) }
         if !declaration.handled { parser_report_module_member(^state) }
         parser_recover_aborted_item(^state, before)
         if state.position == before { parser_bump(^state) }

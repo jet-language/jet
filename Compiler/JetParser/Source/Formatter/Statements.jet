@@ -47,41 +47,22 @@ use {
         ast_over_expr_tuple_lit,
         ast_over_pattern_kind,
         ast_over_stmt_assign,
-        ast_over_stmt_assume_det,
         ast_over_stmt_authority_scope,
-        ast_over_stmt_break,
-        ast_over_stmt_break_label,
-        ast_over_stmt_break_label_value,
-        ast_over_stmt_break_value,
         ast_over_stmt_comptime_block,
         ast_over_stmt_comptime_if,
         ast_over_stmt_comptime_switch,
-        ast_over_stmt_context_block,
-        ast_over_stmt_continue,
-        ast_over_stmt_continue_label,
-        ast_over_stmt_counted_loop,
         ast_over_stmt_defer,
         ast_over_stmt_defer_close,
         ast_over_stmt_expr,
-        ast_over_stmt_for,
-        ast_over_stmt_impure,
+        ast_over_stmt_jump,
         ast_over_stmt_kind,
-        ast_over_stmt_layout,
-        ast_over_stmt_live,
         ast_over_stmt_loop,
-        ast_over_stmt_policy,
-        ast_over_stmt_reactive,
-        ast_over_stmt_region,
+        ast_over_stmt_marked,
         ast_over_stmt_return,
         ast_over_stmt_scope_member,
-        ast_over_stmt_shield,
         ast_over_stmt_switch,
-        ast_over_stmt_switched,
         ast_over_stmt_task_group,
-        ast_over_stmt_transact,
-        ast_over_stmt_unsafe,
         ast_over_stmt_val,
-        ast_over_stmt_while,
         ast_over_stmt_emit,
         ast_over_lvalue,
         ast_list_owned,
@@ -161,35 +142,16 @@ jfmt_stmt_span: fn(tables: ASTTables, own: ASTTables, stmt: StmtNode) -> Span {
         .Val -> ast_over_stmt_val(tables, own, stmt).binding.name_span
         .Assign -> ast_over_expr_span(tables, own, ast_over_stmt_assign(tables, own, stmt).place)
         .Return -> ast_over_stmt_return(tables, own, stmt).span
-        .Break -> ast_over_stmt_break(tables, own, stmt).span
-        .BreakValue -> ast_over_stmt_break_value(tables, own, stmt).span
-        .Continue -> ast_over_stmt_continue(tables, own, stmt).span
-        .BreakLabel -> ast_over_stmt_break_label(tables, own, stmt).span
-        .BreakLabelValue -> ast_over_stmt_break_label_value(tables, own, stmt).span
-        .ContinueLabel -> ast_over_stmt_continue_label(tables, own, stmt).span
-        .While -> ast_over_stmt_while(tables, own, stmt).span
-        .For -> ast_over_stmt_for(tables, own, stmt).span
         .Switch -> ast_over_stmt_switch(tables, own, stmt).span
+        .Jump -> ast_over_stmt_jump(tables, own, stmt).span
         .Loop -> ast_over_stmt_loop(tables, own, stmt).span
-        .CountedLoop -> ast_over_stmt_counted_loop(tables, own, stmt).span
-        .Unsafe -> ast_over_stmt_unsafe(tables, own, stmt).span
-        .Impure -> ast_over_stmt_impure(tables, own, stmt).span
-        .Reactive -> ast_over_stmt_reactive(tables, own, stmt).span
-        .Shield -> ast_over_stmt_shield(tables, own, stmt).span
+        .Marked -> ast_over_stmt_marked(tables, own, stmt).span
         .Defer -> ast_over_stmt_defer(tables, own, stmt).span
-        .Switched -> ast_over_stmt_switched(tables, own, stmt).span
-        .Region -> ast_over_stmt_region(tables, own, stmt).span
-        .Policy -> ast_over_stmt_policy(tables, own, stmt).span
         .TaskGroup -> ast_over_stmt_task_group(tables, own, stmt).span
-        .Layout -> ast_over_stmt_layout(tables, own, stmt).span
         .AuthorityScope -> ast_over_stmt_authority_scope(tables, own, stmt).span
         .ComptimeIf -> ast_over_stmt_comptime_if(tables, own, stmt).span
         .ComptimeSwitch -> ast_over_stmt_comptime_switch(tables, own, stmt).span
         .ComptimeBlock -> ast_over_stmt_comptime_block(tables, own, stmt).span
-        .ContextBlock -> ast_over_stmt_context_block(tables, own, stmt).span
-        .Live -> ast_over_stmt_live(tables, own, stmt).span
-        .AssumeDet -> ast_over_stmt_assume_det(tables, own, stmt).span
-        .Transact -> ast_over_stmt_transact(tables, own, stmt).span
         .ScopeMember -> ast_over_stmt_scope_member(tables, own, stmt).span
         .Emit -> ast_over_stmt_emit(tables, own, stmt).span
     }
@@ -273,61 +235,80 @@ jfmt_fmt_policy_entry: fn(f: ^JetFmt, declaration: PolicyDeclaration) {
 // block-construct node.
 jfmt_block_marker: fn(f: JetFmt, tables: ASTTables, own: ASTTables, stmt: StmtNode, policies: [PolicyDeclaration]) -> JetFmtBlockMarker? {
     if ast_over_stmt_kind(tables, own, stmt) == {
-        .Unsafe -> {
-            unsafe_view: ast_over_stmt_unsafe(tables, own, stmt)
-            audit: unsafe_view.audit
-            audit_expr: unsafe_view.audit_expr
-            span: unsafe_view.span
-            ^args: [JetFmtMarkerArgument]{}
-            if {
-                audit_expr == .Val(value) -> {
-                    args.push(JetFmtMarkerArgument.Expr{label: None, borrowed: false, value: value})
+        .Marked -> {
+            marked_view: ast_over_stmt_marked(tables, own, stmt)
+            span: marked_view.span
+            if marked_view.kind == {
+                .Unsafe(audit, audit_expr) -> {
+                    ^args: [JetFmtMarkerArgument]{}
+                    if {
+                        audit_expr == .Val(value) -> {
+                            args.push(JetFmtMarkerArgument.Expr{label: None, borrowed: false, value: value})
+                        }
+                        audit != name_empty() -> { args.push(JetFmtMarkerArgument.Text{value: jfmt_name(f, audit)}) }
+                    }
+                    loop declaration in policies {
+                        if declaration.key != PolicyKey.Unsafe { skip }
+                        target: declaration.target ?? skip
+                        if target != span { skip }
+                        tracked: if declaration.value == {
+                            .Track | .Skip -> true
+                            .Enabled | .Limit(_) | .Forbid | .Default | .GateOnly | .Obligations | .Relaxed | .PerSite | .Allow | .NoEager | .Only -> false
+                        }
+                        if !tracked { skip }
+                        // The tracked mode prints as a bare name after its label.
+                        args.push(JetFmtMarkerArgument.Idents{label: Val("obligations"), values: [String]{jfmt_policy_value_display(declaration.value)}})
+                        break
+                    }
+                    Val(JetFmtBlockMarker{name: "Unsafe", negated: false, args: args})
                 }
-                audit != name_empty() -> { args.push(JetFmtMarkerArgument.Text{value: jfmt_name(f, audit)}) }
-            }
-            loop declaration in policies {
-                if declaration.key != PolicyKey.Unsafe { skip }
-                target: declaration.target ?? skip
-                if target != span { skip }
-                tracked: if declaration.value == {
-                    .Track | .Skip -> true
-                    .Enabled | .Limit(_) | .Forbid | .Default | .GateOnly | .Obligations | .Relaxed | .PerSite | .Allow | .NoEager | .Only -> false
+                .Impure(reason, reason_expr) -> {
+                    ^args: [JetFmtMarkerArgument]{}
+                    if {
+                        reason_expr == .Val(value) -> {
+                            args.push(JetFmtMarkerArgument.Expr{label: None, borrowed: false, value: value})
+                        }
+                        reason != name_empty() -> { args.push(JetFmtMarkerArgument.Text{value: jfmt_name(f, reason)}) }
+                    }
+                    Val(JetFmtBlockMarker{name: "Impure", negated: false, args: args})
                 }
-                if !tracked { skip }
-                // The tracked mode prints as a bare name after its label.
-                args.push(JetFmtMarkerArgument.Idents{label: Val("obligations"), values: [String]{jfmt_policy_value_display(declaration.value)}})
-                break
-            }
-            Val(JetFmtBlockMarker{name: "Unsafe", negated: false, args: args})
-        }
-        .Impure -> {
-            impure_view: ast_over_stmt_impure(tables, own, stmt)
-            reason: impure_view.reason
-            reason_expr: impure_view.reason_expr
-            ^args: [JetFmtMarkerArgument]{}
-            if {
-                reason_expr == .Val(value) -> {
-                    args.push(JetFmtMarkerArgument.Expr{label: None, borrowed: false, value: value})
+                .Reactive -> Val(JetFmtBlockMarker{name: "Reactive", negated: false, args: [JetFmtMarkerArgument]{}})
+                .Shield -> Val(JetFmtBlockMarker{name: "Shield", negated: false, args: [JetFmtMarkerArgument]{}})
+                .Region(name, _) -> {
+                    Val(JetFmtBlockMarker{name: "Region", negated: false, args: [JetFmtMarkerArgument]{JetFmtMarkerArgument.Ident{value: jfmt_name(f, name)}}})
                 }
-                reason != name_empty() -> { args.push(JetFmtMarkerArgument.Text{value: jfmt_name(f, reason)}) }
+                .Policy(declarations) -> {
+                    // `#Runtime(.NoEager) { … }` keeps its spelling.
+                    if declarations.len() == 1 && declarations[0].source == MARKER_RUNTIME {
+                        return Val(JetFmtBlockMarker{name: MARKER_RUNTIME, negated: false, args: [JetFmtMarkerArgument]{JetFmtMarkerArgument.Ident{value: jfmt_policy_value_display(declarations[0].value)}}})
+                    }
+                    Val(JetFmtBlockMarker{name: "Policy", negated: false, args: [JetFmtMarkerArgument]{JetFmtMarkerArgument.Policy{declarations: declarations.copy()}}})
+                }
+                // A context block whose one field is `deadline` is `#Deadline(limit)`,
+                // and whose one field is `frame` is `#Frame(text)`
+                // (Parser Statements.jet parser_context_fields).
+                .ContextBlock(fields) -> {
+                    deadline: fields.len() == 1 && fields[0].name == NAME_DEADLINE
+                    frame: fields.len() == 1 && fields[0].name == NAME_FRAME
+                    positional: deadline || frame
+                    ^args: [JetFmtMarkerArgument]{}
+                    loop field in fields {
+                        args.push(JetFmtMarkerArgument.Expr{label: if positional { None } else { Val(jfmt_name(f, field.name)) }, borrowed: field.borrowed, value: field.value})
+                    }
+                    marker_name: if {
+                        deadline -> "Deadline"
+                        frame -> "Frame"
+                        else -> "Context"
+                    }
+                    Val(JetFmtBlockMarker{name: marker_name, negated: false, args: args})
+                }
+                .Live -> Val(JetFmtBlockMarker{name: "Live", negated: false, args: [JetFmtMarkerArgument]{}})
+                .AssumeDet(_, reason_expr) -> {
+                    Val(JetFmtBlockMarker{name: "Nondeterministic", negated: false, args: [JetFmtMarkerArgument]{JetFmtMarkerArgument.Expr{label: None, borrowed: false, value: reason_expr.copy()}}})
+                }
+                .Transact(_) -> Val(JetFmtBlockMarker{name: "Transact", negated: false, args: [JetFmtMarkerArgument]{}})
+                .Switched(_) | .Layout(_, _) -> None
             }
-            Val(JetFmtBlockMarker{name: "Impure", negated: false, args: args})
-        }
-        .Reactive -> Val(JetFmtBlockMarker{name: "Reactive", negated: false, args: [JetFmtMarkerArgument]{}})
-        .Shield -> Val(JetFmtBlockMarker{name: "Shield", negated: false, args: [JetFmtMarkerArgument]{}})
-        .Region -> {
-            region_view: ast_over_stmt_region(tables, own, stmt)
-            name: region_view.name
-            Val(JetFmtBlockMarker{name: "Region", negated: false, args: [JetFmtMarkerArgument]{JetFmtMarkerArgument.Ident{value: jfmt_name(f, name)}}})
-        }
-        .Policy -> {
-            policy_view: ast_over_stmt_policy(tables, own, stmt)
-            declarations: policy_view.declarations
-            // `#Runtime(.NoEager) { … }` keeps its spelling.
-            if declarations.len() == 1 && declarations[0].source == MARKER_RUNTIME {
-                return Val(JetFmtBlockMarker{name: MARKER_RUNTIME, negated: false, args: [JetFmtMarkerArgument]{JetFmtMarkerArgument.Ident{value: jfmt_policy_value_display(declarations[0].value)}}})
-            }
-            Val(JetFmtBlockMarker{name: "Policy", negated: false, args: [JetFmtMarkerArgument]{JetFmtMarkerArgument.Policy{declarations: declarations.copy()}}})
         }
         .AuthorityScope -> {
             authority_scope_view: ast_over_stmt_authority_scope(tables, own, stmt)
@@ -338,36 +319,7 @@ jfmt_block_marker: fn(f: JetFmt, tables: ASTTables, own: ASTTables, stmt: StmtNo
             label: if binding == .Val(named) { Val(named.name) } else { None }
             Val(JetFmtBlockMarker{name: "FX", negated: false, args: [JetFmtMarkerArgument]{JetFmtMarkerArgument.Idents{label: if label == .Val(lbl) { Val(jfmt_name(f, lbl)) } else { None }, values: values}}})
         }
-        // A context block whose one field is `deadline` is `#Deadline(limit)`,
-        // and whose one field is `frame` is `#Frame(text)`
-        // (Parser Statements.jet parser_context_fields).
-        .ContextBlock -> {
-            context_block_view: ast_over_stmt_context_block(tables, own, stmt)
-            fields: context_block_view.fields
-            deadline: fields.len() == 1 && fields[0].name == NAME_DEADLINE
-            frame: fields.len() == 1 && fields[0].name == NAME_FRAME
-            positional: deadline || frame
-            ^args: [JetFmtMarkerArgument]{}
-            loop field in fields {
-                args.push(JetFmtMarkerArgument.Expr{label: if positional { None } else { Val(jfmt_name(f, field.name)) }, borrowed: field.borrowed, value: field.value})
-            }
-            marker_name: if {
-                deadline -> "Deadline"
-                frame -> "Frame"
-                else -> "Context"
-            }
-            Val(JetFmtBlockMarker{name: marker_name, negated: false, args: args})
-        }
-        .Live -> Val(JetFmtBlockMarker{name: "Live", negated: false, args: [JetFmtMarkerArgument]{}})
-        .AssumeDet -> {
-            assume_det_view: ast_over_stmt_assume_det(tables, own, stmt)
-            reason_expr: assume_det_view.reason_expr.copy()
-            Val(JetFmtBlockMarker{name: "Nondeterministic", negated: false, args: [JetFmtMarkerArgument]{JetFmtMarkerArgument.Expr{label: None, borrowed: false, value: reason_expr}}})
-        }
-        .Transact -> {
-            Val(JetFmtBlockMarker{name: "Transact", negated: false, args: [JetFmtMarkerArgument]{}})
-        }
-        .Expr | .Val | .Assign | .Return | .While | .For | .Switch | .Break | .BreakValue | .Continue | .BreakLabel | .BreakLabelValue | .ContinueLabel | .Loop | .CountedLoop | .Switched | .TaskGroup | .Layout | .ComptimeIf | .ComptimeSwitch | .ComptimeBlock | .Emit | .ScopeMember | .DeferClose | .Defer -> None
+        .Expr | .Val | .Assign | .Return | .Switch | .Jump | .Loop | .TaskGroup | .ComptimeIf | .ComptimeSwitch | .ComptimeBlock | .Emit | .ScopeMember | .DeferClose | .Defer -> None
     }
 }
 
@@ -966,7 +918,7 @@ jfmt_fmt_statement_rules: fn(tables: ASTTables, own: ASTTables, f: ^JetFmt, stmt
             ast_over_expr_source_start(tables, own, expr)
         }
         .Assign -> jfmt_stmt_gap_next(tables, own, stmt)
-        .Val | .Return | .While | .For | .Switch | .Break | .BreakValue | .Continue | .BreakLabel | .BreakLabelValue | .ContinueLabel | .Loop | .CountedLoop | .Unsafe | .Impure | .Reactive | .Shield | .Defer | .Switched | .Region | .Policy | .TaskGroup | .Layout | .AuthorityScope | .ComptimeIf | .ComptimeSwitch | .ComptimeBlock | .ContextBlock | .Live | .AssumeDet | .Transact | .Emit | .ScopeMember | .DeferClose -> jfmt_stmt_start(tables, own, stmt)
+        .Val | .Return | .Switch | .Jump | .Loop | .Marked | .Defer | .TaskGroup | .AuthorityScope | .ComptimeIf | .ComptimeSwitch | .ComptimeBlock | .Emit | .ScopeMember | .DeferClose -> jfmt_stmt_start(tables, own, stmt)
     }
     jfmt_fmt_rules_before(tables, own, ^f, RuleSite.Statement, start)
 }
@@ -986,21 +938,23 @@ jfmt_comptime_else_chain: fn(tables: ASTTables, own: ASTTables, f: JetFmt, body:
             }
             index >= 3 && f.src_bytes[index - 3] == 101 && f.src_bytes[index - 2] == 108 && f.src_bytes[index - 1] == 115 && f.src_bytes[index] == 101
         }
-        .Expr | .Val | .Assign | .Return | .While | .For | .Switch | .Break | .BreakValue | .Continue | .BreakLabel | .BreakLabelValue | .ContinueLabel | .Loop | .CountedLoop | .Unsafe | .Impure | .Reactive | .Shield | .Defer | .Switched | .Region | .Policy | .TaskGroup | .Layout | .AuthorityScope | .ComptimeSwitch | .ComptimeBlock | .ContextBlock | .Live | .AssumeDet | .Transact | .Emit | .ScopeMember | .DeferClose -> false
+        .Expr | .Val | .Assign | .Return | .Switch | .Jump | .Loop | .Marked | .Defer | .TaskGroup | .AuthorityScope | .ComptimeSwitch | .ComptimeBlock | .Emit | .ScopeMember | .DeferClose -> false
     }
 }
 
 jfmt_fmt_stmt: fn(tables: ASTTables, own: ASTTables, f: ^JetFmt, stmt: StmtNode) {
-    if ast_over_stmt_kind(tables, own, stmt) == {
-        .Switched -> {
-            switched_head: ast_over_stmt_switched(tables, own, stmt)
-            jfmt_fmt_rules_before_skip_span(tables, own, ^f, RuleSite.Statement, switched_head.span.start, switched_head.marker.span)
+    ^handled_rules: false
+    if ast_over_stmt_kind(tables, own, stmt) == .Marked {
+        marked_head: ast_over_stmt_marked(tables, own, stmt)
+        if marked_head.kind == .Switched(marker) {
+            jfmt_fmt_rules_before_skip_span(tables, own, ^f, RuleSite.Statement, marked_head.span.start, marker.span)
+            handled_rules = true
         }
-        .Expr | .Val | .Assign | .Return | .While | .For | .Switch | .Break | .BreakValue | .Continue | .BreakLabel | .BreakLabelValue | .ContinueLabel | .Loop | .CountedLoop | .Unsafe | .Impure | .Reactive | .Shield | .Defer | .Region | .Policy | .TaskGroup | .Layout | .AuthorityScope | .ComptimeIf | .ComptimeSwitch | .ComptimeBlock | .ContextBlock | .Live | .AssumeDet | .Transact | .Emit | .ScopeMember | .DeferClose -> {
-            jfmt_fmt_statement_rules(tables, own, ^f, stmt)
-            if jfmt_block_marker(f, tables, own, stmt, f.policy_declarations) == .Val(marker) {
-                jfmt_fmt_block_marker(tables, own, ^f, marker, jfmt_stmt_span(tables, own, stmt).start)
-            }
+    }
+    if !handled_rules {
+        jfmt_fmt_statement_rules(tables, own, ^f, stmt)
+        if jfmt_block_marker(f, tables, own, stmt, f.policy_declarations) == .Val(marker) {
+            jfmt_fmt_block_marker(tables, own, ^f, marker, jfmt_stmt_span(tables, own, stmt).start)
         }
     }
     if ast_over_stmt_kind(tables, own, stmt) == {
@@ -1095,27 +1049,6 @@ jfmt_fmt_stmt: fn(tables: ASTTables, own: ASTTables, f: ^JetFmt, stmt: StmtNode)
             yield_view: ast_over_stmt_emit(tables, own, stmt)
             jfmt_fmt_expr(tables, own, ^f, yield_view.value, JFMT_PREC_OR_FALLBACK)
         }
-        .While -> {
-            while_view: ast_over_stmt_while(tables, own, stmt)
-            cond: while_view.cond
-            body: while_view.body
-            label: while_view.label
-            jfmt_fmt_loop_label(^f, label)
-            jfmt_write(^f, "loop ")
-            jfmt_fmt_cond(tables, own, ^f, cond)
-            jfmt_fmt_control_body_after_header(tables, own, ^f, body.copy(), ast_over_expr_span(tables, own, cond).end)
-        }
-        .For -> {
-            for_view: ast_over_stmt_for(tables, own, stmt)
-            var: for_view.var
-            var_span: for_view.var_span
-            var2: for_view.var2
-            kind: for_view.kind
-            body: for_view.body
-            span: for_view.span
-            label: for_view.label
-            jfmt_fmt_for_stmt(tables, own, ^f, var, var_span, var2, kind, body.copy(), span, label)
-        }
         // Multi-arm dispatch renders as
         // `if subject OP { head -> body }` (the `Stmt.Switch` IR is shared
         // with the retired `when`). The comparison marker enters dispatch;
@@ -1150,109 +1083,117 @@ jfmt_fmt_stmt: fn(tables: ASTTables, own: ASTTables, f: ^JetFmt, stmt: StmtNode)
                 }
             }
         }
-        .Break -> { jfmt_write(^f, "break") }
-        .BreakValue -> {
-            break_value_view: ast_over_stmt_break_value(tables, own, stmt)
-            value: break_value_view.value
-            jfmt_write(^f, "break ")
-            jfmt_fmt_expr(tables, own, ^f, value, JFMT_PREC_OR_FALLBACK)
-        }
-        .Continue -> { jfmt_write(^f, "skip") }
-        .BreakLabel -> {
-            break_label_view: ast_over_stmt_break_label(tables, own, stmt)
-            name: break_label_view.name
-            if jfmt_is_generated_label(jfmt_name(f, name)) { jfmt_write(^f, "break") } else {
-                jfmt_write(^f, "break({jfmt_name(f, name)})")
-            }
-        }
-        .BreakLabelValue -> {
-            break_label_value_view: ast_over_stmt_break_label_value(tables, own, stmt)
-            name: break_label_value_view.name
-            value: break_label_value_view.value
-            if {
-                jfmt_is_generated_label(jfmt_name(f, name)) -> {
-                    jfmt_write(^f, "break ")
-                    jfmt_fmt_expr(tables, own, ^f, value, JFMT_PREC_OR_FALLBACK)
+        .Jump -> {
+            jump_view: ast_over_stmt_jump(tables, own, stmt)
+            if jump_view.kind == .Continue {
+                if jump_view.label == .Val(lbl) {
+                    name: lbl.name
+                    if jfmt_is_generated_label(jfmt_name(f, name)) { jfmt_write(^f, "skip") } else {
+                        jfmt_write(^f, "skip({jfmt_name(f, name)})")
+                    }
+                } else {
+                    jfmt_write(^f, "skip")
                 }
-                else -> {
-                    jfmt_write(^f, "break({jfmt_name(f, name)}, ")
-                    jfmt_fmt_expr(tables, own, ^f, value, JFMT_PREC_OR_FALLBACK)
-                    jfmt_write(^f, ")")
+            } else {
+                if {
+                    jump_view.label == .Val(lbl) && jump_view.value == .Val(value) -> {
+                        name: lbl.name
+                        if {
+                            jfmt_is_generated_label(jfmt_name(f, name)) -> {
+                                jfmt_write(^f, "break ")
+                                jfmt_fmt_expr(tables, own, ^f, value, JFMT_PREC_OR_FALLBACK)
+                            }
+                            else -> {
+                                jfmt_write(^f, "break({jfmt_name(f, name)}, ")
+                                jfmt_fmt_expr(tables, own, ^f, value, JFMT_PREC_OR_FALLBACK)
+                                jfmt_write(^f, ")")
+                            }
+                        }
+                    }
+                    jump_view.label == .Val(lbl) -> {
+                        name: lbl.name
+                        if jfmt_is_generated_label(jfmt_name(f, name)) { jfmt_write(^f, "break") } else {
+                            jfmt_write(^f, "break({jfmt_name(f, name)})")
+                        }
+                    }
+                    jump_view.value == .Val(value) -> {
+                        jfmt_write(^f, "break ")
+                        jfmt_fmt_expr(tables, own, ^f, value, JFMT_PREC_OR_FALLBACK)
+                    }
+                    else -> jfmt_write(^f, "break")
                 }
             }
-        }
-        .ContinueLabel -> {
-            continue_label_view: ast_over_stmt_continue_label(tables, own, stmt)
-            name: continue_label_view.name
-            if jfmt_is_generated_label(jfmt_name(f, name)) { jfmt_write(^f, "skip") } else {
-                jfmt_write(^f, "skip({jfmt_name(f, name)})")
-            }
-        }
-        // `loop ^name: value, condition [, afterthought]`.
-        .CountedLoop -> {
-            counted_loop_view: ast_over_stmt_counted_loop(tables, own, stmt)
-            init: counted_loop_view.init
-            cond: counted_loop_view.cond
-            step: counted_loop_view.step
-            body: counted_loop_view.body
-            label: counted_loop_view.label
-            jfmt_fmt_loop_label(^f, label)
-            jfmt_write(^f, "loop ")
-            step_width: if step == .Val(step_stmt) { jfmt_saturating_sub(jfmt_stmt_end(tables, own, step_stmt), jfmt_stmt_start(tables, own, step_stmt)) + 2 } else { 0 }
-            header_width: jfmt_saturating_sub(ast_over_expr_span(tables, own, init.init).end, init.name_span.start) + jfmt_saturating_sub(ast_over_expr_span(tables, own, cond).end, ast_over_expr_span(tables, own, cond).start) + step_width + 5
-            wrap: f.col + header_width > JFMT_MAX_WIDTH
-            jfmt_fmt_binding(tables, own, ^f, init)
-            jfmt_loop_clause_separator(^f, ast_over_expr_span(tables, own, cond).start, wrap)
-            jfmt_fmt_cond(tables, own, ^f, cond)
-            if step == .Val(step_stmt) {
-                jfmt_loop_clause_separator(^f, jfmt_stmt_span(tables, own, step_stmt).start, wrap)
-                jfmt_fmt_stmt(tables, own, ^f, step_stmt)
-            }
-            if wrap && step == None { jfmt_write(^f, ",") }
-            header_end: if step == .Val(step_stmt) { jfmt_stmt_span(tables, own, step_stmt).end } else { ast_over_expr_span(tables, own, cond).end }
-            jfmt_fmt_control_body_after_header(tables, own, ^f, body.copy(), header_end)
         }
         .Loop -> {
             loop_view: ast_over_stmt_loop(tables, own, stmt)
-            inner: loop_view.body
+            body: loop_view.body
             span: loop_view.span
             label: loop_view.label
-            jfmt_fmt_loop_label(^f, label)
-            jfmt_write(^f, "loop")
-            jfmt_fmt_control_body_after_header(tables, own, ^f, inner.copy(), span.start)
+            if loop_view.head == {
+                .Forever -> {
+                    jfmt_fmt_loop_label(^f, label)
+                    jfmt_write(^f, "loop")
+                    jfmt_fmt_control_body_after_header(tables, own, ^f, body.copy(), span.start)
+                }
+                .While(cond) -> {
+                    jfmt_fmt_loop_label(^f, label)
+                    jfmt_write(^f, "loop ")
+                    jfmt_fmt_cond(tables, own, ^f, cond)
+                    jfmt_fmt_control_body_after_header(tables, own, ^f, body.copy(), ast_over_expr_span(tables, own, cond).end)
+                }
+                .For(var, var_span, var2, kind, _) -> {
+                    jfmt_fmt_for_stmt(tables, own, ^f, var, var_span, var2, kind, body.copy(), span, label)
+                }
+                .Counted(init, cond, step) -> {
+                    // `loop ^name: value, condition [, afterthought]`.
+                    jfmt_fmt_loop_label(^f, label)
+                    jfmt_write(^f, "loop ")
+                    step_width: if step == .Val(step_stmt) { jfmt_saturating_sub(jfmt_stmt_end(tables, own, step_stmt), jfmt_stmt_start(tables, own, step_stmt)) + 2 } else { 0 }
+                    header_width: jfmt_saturating_sub(ast_over_expr_span(tables, own, init.init).end, init.name_span.start) + jfmt_saturating_sub(ast_over_expr_span(tables, own, cond).end, ast_over_expr_span(tables, own, cond).start) + step_width + 5
+                    wrap: f.col + header_width > JFMT_MAX_WIDTH
+                    jfmt_fmt_binding(tables, own, ^f, init)
+                    jfmt_loop_clause_separator(^f, ast_over_expr_span(tables, own, cond).start, wrap)
+                    jfmt_fmt_cond(tables, own, ^f, cond)
+                    if step == .Val(step_stmt) {
+                        jfmt_loop_clause_separator(^f, jfmt_stmt_span(tables, own, step_stmt).start, wrap)
+                        jfmt_fmt_stmt(tables, own, ^f, step_stmt)
+                    }
+                    if wrap && step == None { jfmt_write(^f, ",") }
+                    header_end: if step == .Val(step_stmt) { jfmt_stmt_span(tables, own, step_stmt).end } else { ast_over_expr_span(tables, own, cond).end }
+                    jfmt_fmt_control_body_after_header(tables, own, ^f, body.copy(), header_end)
+                }
+            }
         }
-        .Unsafe -> {
-            unsafe_view: ast_over_stmt_unsafe(tables, own, stmt)
-            body: unsafe_view.body
-            span: unsafe_view.span
-            jfmt_fmt_block_body(tables, own, ^f, body.copy(), span.end)
-        }
-        // `#Impure("reason") { … }` round-trips verbatim.
-        .Impure -> {
-            impure_view: ast_over_stmt_impure(tables, own, stmt)
-            body: impure_view.body
-            span: impure_view.span
-            jfmt_fmt_block_body(tables, own, ^f, body.copy(), span.end)
-        }
-        .Switched -> {
-            switched_view: ast_over_stmt_switched(tables, own, stmt)
-            marker: switched_view.marker
-            body: switched_view.body
-            jfmt_fmt_statement_switch_attr(tables, own, ^f, marker, body.copy())
-        }
-        // `#Reactive { … }` round-trips verbatim.
-        .Reactive -> {
-            reactive_view: ast_over_stmt_reactive(tables, own, stmt)
-            body: reactive_view.body
-            span: reactive_view.span
-            jfmt_fmt_block_body(tables, own, ^f, body.copy(), span.end)
-        }
-        // `#Shield { … }` round-trips verbatim.
-        .Shield -> {
-            shield_view: ast_over_stmt_shield(tables, own, stmt)
-            body: shield_view.body
-            span: shield_view.span
-            jfmt_fmt_block_body(tables, own, ^f, body.copy(), span.end)
+        .Marked -> {
+            marked_view: ast_over_stmt_marked(tables, own, stmt)
+            body: marked_view.body
+            span: marked_view.span
+            if marked_view.kind == {
+                .Switched(marker) -> {
+                    jfmt_fmt_statement_switch_attr(tables, own, ^f, marker, body.copy())
+                }
+                // `name: Layout{ … }` — typed-literal element
+                // body (comma-separated Constraints). Re-sugar `h`/`v` calls back
+                // to `box.anchor` / `self.anchor`.
+                .Layout(name, _) -> {
+                    jfmt_write(^f, "{jfmt_name(f, name)}: Layout{{")
+                    source: jfmt_source_list_span_after(f, span.start, JFMT_DELIM_BRACE)
+                    multiline: if source == .Val(list) { jfmt_source_span_multiline(f, list.span) } else { false }
+                    if !multiline && body.len() > 0 { jfmt_write(^f, " ") }
+                    comma_multiline: jfmt_comma_begin(^f, body.len(), source)
+                    loop index in 0..<body.len() {
+                        item_span: jfmt_stmt_span(tables, own, body[index])
+                        jfmt_comma_before(^f, index, comma_multiline, item_span.start)
+                        jfmt_fmt_layout_stmt(tables, own, ^f, jfmt_name(f, name), body[index])
+                        jfmt_comma_after(^f, comma_multiline, item_span.end)
+                    }
+                    jfmt_comma_end(^f, comma_multiline, source)
+                    if multiline && body.len() > 0 { jfmt_write(^f, "}}") } else { jfmt_end_block(^f) }
+                }
+                .Unsafe(_, _) | .Impure(_, _) | .Reactive | .Shield | .Region(_, _) | .Policy(_) | .ContextBlock(_) | .Live | .AssumeDet(_, _) | .Transact(_) -> {
+                    jfmt_fmt_block_body(tables, own, ^f, body.copy(), span.end)
+                }
+            }
         }
         // `#Defer(when, scope: s) { … }`, with only the arguments written.
         .Defer -> {
@@ -1278,19 +1219,6 @@ jfmt_fmt_stmt: fn(tables: ASTTables, own: ASTTables, f: ^JetFmt, stmt: StmtNode)
             jfmt_write(^f, " {{")
             jfmt_fmt_block_body(tables, own, ^f, body.copy(), span.end)
         }
-        // `#Region(r) { … }`.
-        .Region -> {
-            region_view: ast_over_stmt_region(tables, own, stmt)
-            body: region_view.body
-            span: region_view.span
-            jfmt_fmt_block_body(tables, own, ^f, body.copy(), span.end)
-        }
-        .Policy -> {
-            policy_view: ast_over_stmt_policy(tables, own, stmt)
-            body: policy_view.body
-            span: policy_view.span
-            jfmt_fmt_block_body(tables, own, ^f, body.copy(), span.end)
-        }
         // `#Task(.Group, limit: n, stack: bytes) { … }`, or bound,
         // `g: #Task(.Group) { … }`; either argument may be left out.
         .TaskGroup -> {
@@ -1314,28 +1242,6 @@ jfmt_fmt_stmt: fn(tables: ASTTables, own: ASTTables, f: ^JetFmt, stmt: StmtNode)
             jfmt_fmt_block_stmts(tables, own, ^f, body.copy())
             f.indent -= 1
             jfmt_end_block(^f)
-        }
-        // `name: Layout{ … }` — typed-literal element
-        // body (comma-separated Constraints). Re-sugar `h`/`v` calls back
-        // to `box.anchor` / `self.anchor`.
-        .Layout -> {
-            layout_view: ast_over_stmt_layout(tables, own, stmt)
-            name: layout_view.name
-            body: layout_view.body
-            span: layout_view.span
-            jfmt_write(^f, "{jfmt_name(f, name)}: Layout{{")
-            source: jfmt_source_list_span_after(f, span.start, JFMT_DELIM_BRACE)
-            multiline: if source == .Val(list) { jfmt_source_span_multiline(f, list.span) } else { false }
-            if !multiline && body.len() > 0 { jfmt_write(^f, " ") }
-            comma_multiline: jfmt_comma_begin(^f, body.len(), source)
-            loop index in 0..<body.len() {
-                item_span: jfmt_stmt_span(tables, own, body[index])
-                jfmt_comma_before(^f, index, comma_multiline, item_span.start)
-                jfmt_fmt_layout_stmt(tables, own, ^f, jfmt_name(f, name), body[index])
-                jfmt_comma_after(^f, comma_multiline, item_span.end)
-            }
-            jfmt_comma_end(^f, comma_multiline, source)
-            if multiline && body.len() > 0 { jfmt_write(^f, "}}") } else { jfmt_end_block(^f) }
         }
         // `#FX(Net, DB) { … }` effect-restriction region.
         .AuthorityScope -> {
@@ -1407,34 +1313,6 @@ jfmt_fmt_stmt: fn(tables: ASTTables, own: ASTTables, f: ^JetFmt, stmt: StmtNode)
             jfmt_write(^f, "#if ")
             jfmt_fmt_dispatch(tables, own, ^f, subject, arms.copy(), ast_list_owned(else_body), span)
         }
-        // `#Context(field: value, …) { … }`.
-        .ContextBlock -> {
-            context_block_view: ast_over_stmt_context_block(tables, own, stmt)
-            body: context_block_view.body
-            span: context_block_view.span
-            jfmt_fmt_block_body(tables, own, ^f, body.copy(), span.end)
-        }
-        // `#Live { … }`.
-        .Live -> {
-            live_view: ast_over_stmt_live(tables, own, stmt)
-            body: live_view.body
-            span: live_view.span
-            jfmt_fmt_block_body(tables, own, ^f, body.copy(), span.end)
-        }
-        // `#Nondeterministic("reason") { … }`.
-        .AssumeDet -> {
-            assume_det_view: ast_over_stmt_assume_det(tables, own, stmt)
-            body: assume_det_view.body
-            span: assume_det_view.span
-            jfmt_fmt_block_body(tables, own, ^f, body.copy(), span.end)
-        }
-        // – `#Transact { … }`.
-        .Transact -> {
-            transact_view: ast_over_stmt_transact(tables, own, stmt)
-            body: transact_view.body
-            span: transact_view.span
-            jfmt_fmt_block_body(tables, own, ^f, body.copy(), span.end)
-        }
         // A scope-member statement `.name { … }` /
         // `.name(args) { … }`, or a declared `#Name { … }` block.
         .ScopeMember -> {
@@ -1492,22 +1370,20 @@ jfmt_fmt_for_stmt: fn(tables: ASTTables, own: ASTTables, f: ^JetFmt, var: Name, 
 // written over several lines keeps one line per statement, and one written
 // on one line keeps its braces.
 jfmt_fmt_template_loop_stmt: fn(tables: ASTTables, own: ASTTables, f: ^JetFmt, stmt: StmtNode) {
-    if ast_over_stmt_kind(tables, own, stmt) == .For {
-        for_view: ast_over_stmt_for(tables, own, stmt)
-        var: for_view.var
-        var_span: for_view.var_span
-        var2: for_view.var2
-        kind: for_view.kind
-        body: for_view.body
-        span: for_view.span
-        label: for_view.label
-        header_end: jfmt_fmt_for_head(tables, own, ^f, var, var_span, var2, kind, body.copy(), span, label)
-        statements: if ast_loop_destructures(f.names, tables, own, var, body.copy()) { body[1..<body.len()].copy() } else { body.copy() }
-        if jfmt_source_span_multiline(f, Span{start: header_end, end: span.end}) {
-            jfmt_write(^f, " {{")
-            jfmt_fmt_body_expanded(tables, own, ^f, statements)
-        } else { jfmt_fmt_control_body_after_header(tables, own, ^f, statements, header_end) }
-        return
+    if ast_over_stmt_kind(tables, own, stmt) == .Loop {
+        loop_view: ast_over_stmt_loop(tables, own, stmt)
+        if loop_view.head == .For(var, var_span, var2, kind, _) {
+            body: loop_view.body
+            span: loop_view.span
+            label: loop_view.label
+            header_end: jfmt_fmt_for_head(tables, own, ^f, var, var_span, var2, kind, body.copy(), span, label)
+            statements: if ast_loop_destructures(f.names, tables, own, var, body.copy()) { body[1..<body.len()].copy() } else { body.copy() }
+            if jfmt_source_span_multiline(f, Span{start: header_end, end: span.end}) {
+                jfmt_write(^f, " {{")
+                jfmt_fmt_body_expanded(tables, own, ^f, statements)
+            } else { jfmt_fmt_control_body_after_header(tables, own, ^f, statements, header_end) }
+            return
+        }
     }
     jfmt_fmt_stmt(tables, own, ^f, stmt)
 }
@@ -2123,7 +1999,7 @@ jfmt_fmt_arm_body: fn(tables: ASTTables, own: ASTTables, f: ^JetFmt, body: [Stmt
     // dispatch unreadable when the next arm starts with a leading dot.
     first_is_return: if ast_over_stmt_kind(tables, own, body[0]) == {
         .Return -> true
-        .Expr | .Val | .Assign | .While | .For | .Switch | .Break | .BreakValue | .Continue | .BreakLabel | .BreakLabelValue | .ContinueLabel | .Loop | .CountedLoop | .Unsafe | .Impure | .Reactive | .Shield | .Defer | .Switched | .Region | .Policy | .TaskGroup | .Layout | .AuthorityScope | .ComptimeIf | .ComptimeSwitch | .ComptimeBlock | .ContextBlock | .Live | .AssumeDet | .Transact | .Emit | .ScopeMember | .DeferClose -> false
+        .Expr | .Val | .Assign | .Switch | .Jump | .Loop | .Marked | .Defer | .TaskGroup | .AuthorityScope | .ComptimeIf | .ComptimeSwitch | .ComptimeBlock | .Emit | .ScopeMember | .DeferClose -> false
     }
     force: force_braces && !first_is_return
     if was_braceless && force {
@@ -2183,11 +2059,12 @@ jfmt_arm_body_is_written_exit: fn(tables: ASTTables, own: ASTTables, f: JetFmt, 
 }
 
 jfmt_stmt_is_direct_exit: fn(tables: ASTTables, own: ASTTables, statement: StmtNode) -> Bool {
-    if ast_over_stmt_kind(tables, own, statement) == .Return { return true }
-    if ast_over_stmt_kind(tables, own, statement) == .Break { return true }
-    if ast_over_stmt_kind(tables, own, statement) == .BreakValue { return true }
-    if ast_over_stmt_kind(tables, own, statement) == .BreakLabel { return true }
-    ast_over_stmt_kind(tables, own, statement) == .BreakLabelValue
+    kind: ast_over_stmt_kind(tables, own, statement)
+    if kind == .Return { return true }
+    if kind == .Jump {
+        return ast_over_stmt_jump(tables, own, statement).kind == .Break
+    }
+    false
 }
 
 // An `if`, `else` or `loop` body always sits in braces; one simple statement
@@ -2687,7 +2564,7 @@ jfmt_single_str_lit: fn(names: NameTable, tables: ASTTables, own: ASTTables, e: 
 jfmt_fmt_layout_stmt: fn(tables: ASTTables, own: ASTTables, f: ^JetFmt, layout_name: String, stmt: StmtNode) {
     resugars: if ast_over_stmt_kind(tables, own, stmt) == {
         .Expr | .DeferClose | .Val -> true
-        .Assign | .Return | .While | .For | .Switch | .Break | .BreakValue | .Continue | .BreakLabel | .BreakLabelValue | .ContinueLabel | .Loop | .CountedLoop | .Unsafe | .Impure | .Reactive | .Shield | .Defer | .Switched | .Region | .Policy | .TaskGroup | .Layout | .AuthorityScope | .ComptimeIf | .ComptimeSwitch | .ComptimeBlock | .ContextBlock | .Live | .AssumeDet | .Transact | .Emit | .ScopeMember -> false
+        .Assign | .Return | .Switch | .Jump | .Loop | .Marked | .Defer | .TaskGroup | .AuthorityScope | .ComptimeIf | .ComptimeSwitch | .ComptimeBlock | .Emit | .ScopeMember -> false
     }
     if !resugars {
         jfmt_fmt_stmt(tables, own, ^f, stmt)

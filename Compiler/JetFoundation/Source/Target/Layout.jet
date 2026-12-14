@@ -722,7 +722,7 @@ jet_target_layout_native_type: fn(type_table: Interner, type_delta: ^[InternerDe
         .Named(name) -> jet_target_layout_native_named(type_table, ^type_delta, engine, name, owner_qualified_name, ^query)
         .Apply(name, args) -> {
             if (name == "Ptr" && args.len() == 1) || jet_target_layout_bit_set(type_table, type_delta, engine, name, args, owner_qualified_name) { return Val(jet_target_layout_scalar(8)) }
-            if name == "ID" && args.len() == 1 {
+            if (name == "ID" || name == "core.collections.ID" || name.ends_with(".core.collections.ID") || name.ends_with("/core.collections.ID") || name.ends_with(":core.collections.ID")) && args.len() == 1 {
                 query.stores = true
                 return Val(ByteLayout{size: 16, alignment: 8, stride: 16})
             }
@@ -777,7 +777,7 @@ jet_target_layout_native_named: fn(type_table: Interner, type_delta: ^[InternerD
 jet_target_layout_native_item: fn(type_table: Interner, type_delta: ^[InternerDelta], engine: TargetLayoutEngine, item: Item, identity: String, query: ^JetTargetLayoutQuery) -> ByteLayout? {
     if item == {
         .Struct(definition) -> {
-            if definition.type_params.len() > 0 { return None }
+            if !ast_struct_is_data(definition) || definition.type_params.len() > 0 { return None }
             jet_target_layout_native_struct_facts(type_table, ^type_delta, engine, definition, identity, ^query).bytes
         }
         .Enum(_) -> Val(jet_target_layout_scalar(8))
@@ -797,7 +797,7 @@ jet_target_layout_native_item: fn(type_table: Interner, type_delta: ^[InternerDe
             jet_target_layout_set_active(^query, identity, false)
             bytes
         }
-        .Func(_) | .UnitFamily(_) | .Trait(_) | .Tag(_) | .EffectDecl(_) | .Impl(_) | .Const(_) | .Test(_) | .Module(_) | .TemplateLoop(_) | .MarkerDecl(_) | .FactDecl(_) -> None
+        .Func(_) | .UnitFamily(_) | .Trait(_) | .Impl(_) | .Const(_) | .Test(_) | .Module(_) | .Comptime(_) -> None
     }
 }
 
@@ -1125,7 +1125,7 @@ jet_target_layout_named_item: fn(type_table: Interner, type_delta: ^[InternerDel
     }
     cycle_hits: query.cycle_hits
     result: if item == {
-        .Struct(definition) -> jet_target_layout_struct_facts_inner_named(type_table, ^type_delta, engine, definition, identity, identity, ^query).bytes
+        .Struct(definition) -> if ast_struct_is_data(definition) { jet_target_layout_struct_facts_inner_named(type_table, ^type_delta, engine, definition, identity, identity, ^query).bytes } else { None }
         .Enum(definition) -> jet_target_layout_enum_facts_inner_named(type_table, ^type_delta, engine, definition, identity, identity, ^query).bytes
         .Distinct(definition) -> {
             if !jet_target_layout_enter(^query, identity) { return None }
@@ -1141,7 +1141,7 @@ jet_target_layout_named_item: fn(type_table: Interner, type_delta: ^[InternerDel
             jet_target_layout_set_active(^query, identity, false)
             bytes
         }
-        .Func(_) | .UnitFamily(_) | .Trait(_) | .Tag(_) | .EffectDecl(_) | .Impl(_) | .Const(_) | .Test(_) | .Module(_) | .TemplateLoop(_) | .MarkerDecl(_) | .FactDecl(_) -> None
+        .Func(_) | .UnitFamily(_) | .Trait(_) | .Impl(_) | .Const(_) | .Test(_) | .Module(_) | .Comptime(_) -> None
     }
     if cycle_hits == query.cycle_hits && name_column_get(query.completed_keys, query.completed_positions, key) == None {
         name_column_set(^query.completed_keys, ^query.completed_positions, key, query.completed.len())
@@ -1204,11 +1204,11 @@ jet_target_layout_numeric_type: fn(name: String) -> TypeID {
 
 jet_target_layout_item_name: fn(names: NameTable, item: Item) -> String {
     if item == {
-        .Struct(definition) -> ast_name_text(names, definition.name)
+        .Struct(definition) -> if ast_struct_is_data(definition) { ast_name_text(names, definition.name) } else { "" }
         .Enum(definition) -> ast_name_text(names, definition.name)
         .Distinct(definition) -> ast_name_text(names, definition.name)
         .TypeAlias(definition) -> ast_name_text(names, definition.name)
-        .Func(_) | .UnitFamily(_) | .Trait(_) | .Tag(_) | .EffectDecl(_) | .Impl(_) | .Const(_) | .Test(_) | .Module(_) | .TemplateLoop(_) | .MarkerDecl(_) | .FactDecl(_) -> ""
+        .Func(_) | .UnitFamily(_) | .Trait(_) | .Impl(_) | .Const(_) | .Test(_) | .Module(_) | .Comptime(_) -> ""
     }
 }
 

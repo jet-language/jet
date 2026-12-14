@@ -57,21 +57,13 @@ use jet_foundation.[
     ast_stmt_defer,
     ast_stmt_defer_close,
     ast_stmt_expr,
-    ast_stmt_impure,
     ast_stmt_kind,
     ast_stmt_scope_member,
-    ast_stmt_layout,
     ast_stmt_loop,
-    ast_stmt_policy,
-    ast_stmt_reactive,
-    ast_stmt_region,
+    ast_stmt_marked,
     ast_stmt_return,
-    ast_stmt_shield,
-    ast_stmt_switched,
     ast_stmt_task_group,
-    ast_stmt_unsafe,
     ast_stmt_val,
-    ast_stmt_while,
     Interner,
     InternerDelta,
     interner,
@@ -303,7 +295,7 @@ sema_budget_attachment_catalog: fn(ast_names: NameTable, tables: ASTTables, item
                     }
                 }
             }
-            .Struct(_) | .Enum(_) | .Distinct(_) | .TypeAlias(_) | .UnitFamily(_) | .Trait(_) | .Tag(_) | .EffectDecl(_) | .Impl(_) | .Const(_) | .TemplateLoop(_) | .MarkerDecl(_) | .FactDecl(_) -> {}
+            .Struct(_) | .Enum(_) | .Distinct(_) | .TypeAlias(_) | .UnitFamily(_) | .Trait(_) | .Impl(_) | .Const(_) | .Comptime(_) -> {}
         }
     }
     catalog
@@ -337,66 +329,35 @@ sema_budget_scene_attachments: fn(ast_names: NameTable, tables: ASTTables, stmts
                 value: assign_view.value
                 sema_budget_scene_expr(ast_names, tables, value, ^scenes)
             }
-            .While -> {
-                while_view: ast_stmt_while(tables, stmt)
-                cond: while_view.cond
-                // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-                body: ast_view_owned(while_view.body)
-                sema_budget_scene_expr(ast_names, tables, cond, ^scenes)
-                sema_budget_scene_attachments(ast_names, tables, body, ^scenes)
-            }
             .Loop -> {
                 loop_view: ast_stmt_loop(tables, stmt)
-                // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-                body: ast_view_owned(loop_view.body)
-                sema_budget_scene_attachments(ast_names, tables, body, ^scenes)
+                if loop_view.head == {
+                    .While(cond) -> {
+                        sema_budget_scene_expr(ast_names, tables, cond, ^scenes)
+                        // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
+                        sema_budget_scene_attachments(ast_names, tables, ast_view_owned(loop_view.body), ^scenes)
+                    }
+                    .Forever -> {
+                        // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
+                        sema_budget_scene_attachments(ast_names, tables, ast_view_owned(loop_view.body), ^scenes)
+                    }
+                    .For(_, _, _, _, _) | .Counted(_, _, _) -> {}
+                }
             }
-            .Unsafe -> {
-                unsafe_view: ast_stmt_unsafe(tables, stmt)
-                // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-                body: ast_view_owned(unsafe_view.body)
-                sema_budget_scene_attachments(ast_names, tables, body, ^scenes)
-            }
-            .Impure -> {
-                impure_view: ast_stmt_impure(tables, stmt)
-                // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-                body: ast_view_owned(impure_view.body)
-                sema_budget_scene_attachments(ast_names, tables, body, ^scenes)
-            }
-            .Reactive -> {
-                reactive_view: ast_stmt_reactive(tables, stmt)
-                // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-                body: ast_view_owned(reactive_view.body)
-                sema_budget_scene_attachments(ast_names, tables, body, ^scenes)
-            }
-            .Shield -> {
-                shield_view: ast_stmt_shield(tables, stmt)
-                // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-                body: ast_view_owned(shield_view.body)
-                sema_budget_scene_attachments(ast_names, tables, body, ^scenes)
+            .Marked -> {
+                marked_view: ast_stmt_marked(tables, stmt)
+                if marked_view.kind == {
+                    .Unsafe(_, _) | .Impure(_, _) | .Reactive | .Shield | .Switched(_) | .Region(_, _) | .Policy(_) | .Layout(_, _) -> {
+                        // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
+                        sema_budget_scene_attachments(ast_names, tables, ast_view_owned(marked_view.body), ^scenes)
+                    }
+                    .ContextBlock(_) | .Live | .AssumeDet(_, _) | .Transact(_) -> {}
+                }
             }
             .Defer -> {
                 defer_view: ast_stmt_defer(tables, stmt)
                 // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
                 body: ast_view_owned(defer_view.body)
-                sema_budget_scene_attachments(ast_names, tables, body, ^scenes)
-            }
-            .Switched -> {
-                switched_view: ast_stmt_switched(tables, stmt)
-                // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-                body: ast_view_owned(switched_view.body)
-                sema_budget_scene_attachments(ast_names, tables, body, ^scenes)
-            }
-            .Region -> {
-                region_view: ast_stmt_region(tables, stmt)
-                // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-                body: ast_view_owned(region_view.body)
-                sema_budget_scene_attachments(ast_names, tables, body, ^scenes)
-            }
-            .Policy -> {
-                policy_view: ast_stmt_policy(tables, stmt)
-                // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-                body: ast_view_owned(policy_view.body)
                 sema_budget_scene_attachments(ast_names, tables, body, ^scenes)
             }
             .TaskGroup -> {
@@ -405,19 +366,13 @@ sema_budget_scene_attachments: fn(ast_names: NameTable, tables: ASTTables, stmts
                 body: ast_view_owned(task_group_view.body)
                 sema_budget_scene_attachments(ast_names, tables, body, ^scenes)
             }
-            .Layout -> {
-                layout_view: ast_stmt_layout(tables, stmt)
-                // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-                body: ast_view_owned(layout_view.body)
-                sema_budget_scene_attachments(ast_names, tables, body, ^scenes)
-            }
             .AuthorityScope -> {
                 authority_scope_view: ast_stmt_authority_scope(tables, stmt)
                 // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
                 body: ast_view_owned(authority_scope_view.body)
                 sema_budget_scene_attachments(ast_names, tables, body, ^scenes)
             }
-            .For | .Switch | .Break | .BreakValue | .Continue | .BreakLabel | .BreakLabelValue | .ContinueLabel | .CountedLoop | .ComptimeIf | .ComptimeSwitch | .ComptimeBlock | .ContextBlock | .Live | .AssumeDet | .Transact | .Emit | .ScopeMember -> {}
+            .Switch | .Jump | .ComptimeIf | .ComptimeSwitch | .ComptimeBlock | .Emit | .ScopeMember -> {}
         }
     }
 }

@@ -204,6 +204,7 @@ sema_lazy_derive_register_module: fn(type_table: Interner, type_delta: ^[Interne
         if items[index] == {
             .Struct(definition) -> {
                 tname: ast_name_text(ast_names, definition.name)
+                if tname == "" || definition.tag != None || definition.fact != None { skip }
                 encode_impls: sema_lazy_impl_flags(facts, tname, "Encode")
                 decode_impls: sema_lazy_impl_flags(facts, tname, "Decode")
                 encode: !sema_lazy_written(encode_impls) && (sema_derive_has_name(ast_names, definition.derives, "Encode") || name_find(auto_encode, tname) != None)
@@ -271,7 +272,7 @@ sema_lazy_derive_register_module: fn(type_table: Interner, type_delta: ^[Interne
                     generated.push(sema_lazy_distinct_header(type_table, ^type_delta, ^ast_names, definition, trait_name, span, decode_shape))
                 }
             }
-            .Func(_) | .TypeAlias(_) | .UnitFamily(_) | .Trait(_) | .Tag(_) | .EffectDecl(_) | .Impl(_) | .Const(_) | .Test(_) | .Module(_) | .TemplateLoop(_) | .MarkerDecl(_) | .FactDecl(_) -> {}
+            .Func(_) | .TypeAlias(_) | .UnitFamily(_) | .Trait(_) | .Impl(_) | .Const(_) | .Test(_) | .Module(_) | .Comptime(_) -> {}
         }
     }
     loop item in generated.move() { items.push(item) }
@@ -366,7 +367,7 @@ priv sema_lazy_nominal_codable: fn(ast_names: NameTable, items: [Item], facts: S
         .Distinct(definition) -> {
             if sema_derive_has_name(ast_names, definition.derives, trait_name) { return true }
         }
-        .Func(_) | .TypeAlias(_) | .UnitFamily(_) | .Trait(_) | .Tag(_) | .EffectDecl(_) | .Impl(_) | .Const(_) | .Test(_) | .Module(_) | .TemplateLoop(_) | .MarkerDecl(_) | .FactDecl(_) -> {}
+        .Func(_) | .TypeAlias(_) | .UnitFamily(_) | .Trait(_) | .Impl(_) | .Const(_) | .Test(_) | .Module(_) | .Comptime(_) -> {}
     }
     (name != "" && name_find(auto, name) != None) || sema_lazy_impl_flags(facts, name, trait_name) != 0
 }
@@ -385,7 +386,7 @@ priv sema_lazy_wire_params: fn(type_table: Interner, type_delta: ^[InternerDelta
                     return sema_lazy_param_flags(type_table, type_delta, ast_names, definition.type_params, sema_lazy_enum_wire(type_table, ^type_delta, definition))
                 }
             }
-            .Func(_) | .Distinct(_) | .TypeAlias(_) | .UnitFamily(_) | .Trait(_) | .Tag(_) | .EffectDecl(_) | .Impl(_) | .Const(_) | .Test(_) | .Module(_) | .TemplateLoop(_) | .MarkerDecl(_) | .FactDecl(_) -> {}
+            .Func(_) | .Distinct(_) | .TypeAlias(_) | .UnitFamily(_) | .Trait(_) | .Impl(_) | .Const(_) | .Test(_) | .Module(_) | .Comptime(_) -> {}
         }
         position += 1
     }
@@ -755,7 +756,7 @@ priv sema_lazy_from_conversion_fn: fn(ast_names: NameTable, items: [Item], from_
                     }
                 }
             }
-            .Distinct(_) | .TypeAlias(_) | .UnitFamily(_) | .Trait(_) | .Tag(_) | .EffectDecl(_) | .Const(_) | .Test(_) | .Module(_) | .TemplateLoop(_) | .MarkerDecl(_) | .FactDecl(_) -> {}
+            .Distinct(_) | .TypeAlias(_) | .UnitFamily(_) | .Trait(_) | .Const(_) | .Test(_) | .Module(_) | .Comptime(_) -> {}
         }
     }
     None
@@ -1213,7 +1214,7 @@ priv sema_lazy_codec_plan: fn(type_table: Interner, type_delta: ^[InternerDelta]
         .Struct(definition) -> SemaLazyCodecPlan.Struct{plan: sema_lazy_struct_plan(type_table, ^type_delta, ast_names, source_tables, definition, items, encode)}
         .Enum(definition) -> SemaLazyCodecPlan.Enum{plan: sema_lazy_enum_plan(type_table, ^type_delta, ast_names, source_tables, definition, encode)}
         .Distinct(_) -> SemaLazyCodecPlan.Distinct
-        .Func(_) | .TypeAlias(_) | .UnitFamily(_) | .Trait(_) | .Tag(_) | .EffectDecl(_) | .Impl(_) | .Const(_) | .Test(_) | .Module(_) | .TemplateLoop(_) | .MarkerDecl(_) | .FactDecl(_) -> SemaLazyCodecPlan.Empty
+        .Func(_) | .TypeAlias(_) | .UnitFamily(_) | .Trait(_) | .Impl(_) | .Const(_) | .Test(_) | .Module(_) | .Comptime(_) -> SemaLazyCodecPlan.Empty
     }
 }
 
@@ -1834,7 +1835,7 @@ priv sema_lazy_codec_body_from_plan: fn(type_table: Interner, type_delta: ^[Inte
             result.wire = [TypeID]{base_id}
             return Val(result.move())
         }
-        .Func(_) | .TypeAlias(_) | .UnitFamily(_) | .Trait(_) | .Tag(_) | .EffectDecl(_) | .Impl(_) | .Const(_) | .Test(_) | .Module(_) | .TemplateLoop(_) | .MarkerDecl(_) | .FactDecl(_) -> {}
+        .Func(_) | .TypeAlias(_) | .UnitFamily(_) | .Trait(_) | .Impl(_) | .Const(_) | .Test(_) | .Module(_) | .Comptime(_) -> {}
     }
     None
 }
@@ -2504,7 +2505,7 @@ sema_codec_index_module: fn(ast_names: NameTable, items: [Item], module_index: I
                 trait_name: (if implementation.trait_name != name_empty() { ast_name_text(ast_names, implementation.trait_name) } else { skip })
                 pair = name_pair_slot(^names, ast_name_text(ast_names, implementation.type_name), trait_name)
             }
-            .Func(_) | .TypeAlias(_) | .UnitFamily(_) | .Trait(_) | .Tag(_) | .EffectDecl(_) | .Const(_) | .Test(_) | .Module(_) | .TemplateLoop(_) | .MarkerDecl(_) | .FactDecl(_) -> { skip }
+            .Func(_) | .TypeAlias(_) | .UnitFamily(_) | .Trait(_) | .Const(_) | .Test(_) | .Module(_) | .Comptime(_) -> { skip }
         }
         key: SemaCodecItemKey{module_index: module_index, pair: pair}
         if positions.get(key) == None { positions[key] = position }

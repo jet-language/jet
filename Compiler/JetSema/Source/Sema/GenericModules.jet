@@ -204,7 +204,7 @@ sema_genmod_declares_modules: fn(items: [Item]) -> Bool {
     loop item in items {
         if item == {
             .Module(declared) -> if ast_module_is_template(declared) || ast_module_is_instance(declared) { return true }
-            .Func(_) | .Struct(_) | .Enum(_) | .Distinct(_) | .TypeAlias(_) | .UnitFamily(_) | .Trait(_) | .Tag(_) | .EffectDecl(_) | .Impl(_) | .Const(_) | .Test(_) | .TemplateLoop(_) | .MarkerDecl(_) | .FactDecl(_) -> {}
+            .Func(_) | .Struct(_) | .Enum(_) | .Distinct(_) | .TypeAlias(_) | .UnitFamily(_) | .Trait(_) | .Impl(_) | .Const(_) | .Test(_) | .Comptime(_) -> {}
         }
     }
     false
@@ -1220,10 +1220,10 @@ sema_genmod_definition_items: fn(src: ASTTables, items: [Item], dst: ^ASTTables)
     ^kept: [Item]{}
     loop item in items {
         if item == {
-            .Func(_) | .Struct(_) | .Enum(_) | .Trait(_) | .Tag(_) | .Impl(_) | .Test(_) | .Const(_) -> {
+            .Func(_) | .Struct(_) | .Enum(_) | .Trait(_) | .Impl(_) | .Test(_) | .Const(_) -> {
                 kept.push(ast_copy_item(src, src, item, ^dst))
             }
-            .Distinct(_) | .TypeAlias(_) | .UnitFamily(_) | .EffectDecl(_) | .Module(_) | .TemplateLoop(_) | .MarkerDecl(_) | .FactDecl(_) -> {}
+            .Distinct(_) | .TypeAlias(_) | .UnitFamily(_) | .Module(_) | .Comptime(_) -> {}
         }
     }
     kept
@@ -1269,7 +1269,7 @@ priv sema_genmod_resolve_test_name_item: fn(ast_names: ^NameTable, tables: ^ASTT
                 }
             }
         }
-        .Func(_) | .Struct(_) | .Enum(_) | .Distinct(_) | .TypeAlias(_) | .UnitFamily(_) | .Trait(_) | .Tag(_) | .EffectDecl(_) | .Impl(_) | .Const(_) | .TemplateLoop(_) | .MarkerDecl(_) | .FactDecl(_) -> {}
+        .Func(_) | .Struct(_) | .Enum(_) | .Distinct(_) | .TypeAlias(_) | .UnitFamily(_) | .Trait(_) | .Impl(_) | .Const(_) | .Comptime(_) -> {}
     }
 }
 
@@ -1291,7 +1291,7 @@ sema_genmod_has_expression_tests: fn(items: [Item]) -> Bool {
                     if sema_genmod_has_expression_tests(body) { return true }
                 }
             }
-            .Func(_) | .Struct(_) | .Enum(_) | .Distinct(_) | .TypeAlias(_) | .UnitFamily(_) | .Trait(_) | .Tag(_) | .EffectDecl(_) | .Impl(_) | .Const(_) | .TemplateLoop(_) | .MarkerDecl(_) | .FactDecl(_) -> {}
+            .Func(_) | .Struct(_) | .Enum(_) | .Distinct(_) | .TypeAlias(_) | .UnitFamily(_) | .Trait(_) | .Impl(_) | .Const(_) | .Comptime(_) -> {}
         }
     }
     false
@@ -1399,7 +1399,7 @@ sema_genmod_expand_items: fn(ast_names: ^NameTable, tables: ^ASTTables, items: ^
                 .Struct(definition) -> { names.push(ast_name_text(ast_names, definition.name)) }
                 .Enum(definition) -> { names.push(ast_name_text(ast_names, definition.name)) }
                 .Trait(definition) -> names.push(ast_name_text(ast_names, definition.name))
-                .Func(_) | .Distinct(_) | .TypeAlias(_) | .UnitFamily(_) | .Tag(_) | .EffectDecl(_) | .Impl(_) | .Const(_) | .Test(_) | .Module(_) | .TemplateLoop(_) | .MarkerDecl(_) | .FactDecl(_) -> {}
+                .Func(_) | .Distinct(_) | .TypeAlias(_) | .UnitFamily(_) | .Impl(_) | .Const(_) | .Test(_) | .Module(_) | .Comptime(_) -> {}
             }
             declarations.push(declaration)
         }
@@ -1523,7 +1523,7 @@ sema_genmod_project_types: fn(rewrite: ^SemaInlineRewrite, alias: String, canoni
 sema_genmod_project_item: fn(ast_names: ^NameTable, tables: ^ASTTables, item: Item, projections: SemaInlineAliases, projected_names: [String], projection: SemaInlineRewrite) -> Item? {
     if item == {
         .Func(_) | .Struct(_) | .Enum(_) | .Trait(_) | .Impl(_) | .Test(_) -> {}
-        .Distinct(_) | .TypeAlias(_) | .UnitFamily(_) | .Tag(_) | .EffectDecl(_) | .Const(_) | .Module(_) | .TemplateLoop(_) | .MarkerDecl(_) | .FactDecl(_) -> return None
+        .Distinct(_) | .TypeAlias(_) | .UnitFamily(_) | .Const(_) | .Module(_) | .Comptime(_) -> return None
     }
     ^updated: item
     loop name in projected_names {
@@ -1551,7 +1551,7 @@ sema_genmod_rewrite_item: fn(ast_names: ^NameTable, tables: ^ASTTables, rewrite:
             sema_inline_restore_locals(^rewrite, saved)
             Val(Item.Test{value: updated})
         }
-        .Distinct(_) | .TypeAlias(_) | .UnitFamily(_) | .Tag(_) | .EffectDecl(_) | .Const(_) | .Module(_) | .TemplateLoop(_) | .MarkerDecl(_) | .FactDecl(_) -> None
+        .Distinct(_) | .TypeAlias(_) | .UnitFamily(_) | .Const(_) | .Module(_) | .Comptime(_) -> None
     }
 }
 
@@ -1638,11 +1638,10 @@ sema_genmod_bind: fn(ast_names: ^NameTable, tables: ^ASTTables, alias: ModuleDef
 
 sema_genmod_nominal_name: fn(ast_names: NameTable, item: Item) -> String {
     if item == {
-        .Struct(definition) -> ast_name_text(ast_names, definition.name)
+        .Struct(definition) -> if definition.fact == None { ast_name_text(ast_names, definition.name) } else { "" }
         .Enum(definition) -> ast_name_text(ast_names, definition.name)
         .Trait(definition) -> ast_name_text(ast_names, definition.name)
-        .Tag(definition) -> ast_name_text(ast_names, definition.name)
-        .Func(_) | .Distinct(_) | .TypeAlias(_) | .UnitFamily(_) | .EffectDecl(_) | .Impl(_) | .Const(_) | .Test(_) | .Module(_) | .TemplateLoop(_) | .MarkerDecl(_) | .FactDecl(_) -> ""
+        .Func(_) | .Distinct(_) | .TypeAlias(_) | .UnitFamily(_) | .Impl(_) | .Const(_) | .Test(_) | .Module(_) | .Comptime(_) -> ""
     }
 }
 
@@ -1688,7 +1687,7 @@ sema_genmod_expand_alias: fn(ast_names: ^NameTable, tables: ^ASTTables, alias: M
                     sema_inline_type_put(^rewrite.types, ast_name_text(ast_names, nested.name), Type.Named{name: sema_genmod_value_name(ast_name_text(ast_names, alias.name), ast_name_text(ast_names, nested.name))})
                 }
             }
-            .Func(_) | .Struct(_) | .Enum(_) | .Distinct(_) | .TypeAlias(_) | .UnitFamily(_) | .Trait(_) | .Tag(_) | .EffectDecl(_) | .Impl(_) | .Const(_) | .Test(_) | .TemplateLoop(_) | .MarkerDecl(_) | .FactDecl(_) -> {}
+            .Func(_) | .Struct(_) | .Enum(_) | .Distinct(_) | .TypeAlias(_) | .UnitFamily(_) | .Trait(_) | .Impl(_) | .Const(_) | .Test(_) | .Comptime(_) -> {}
         }
     }
     rewrite.values = source.source_values.copy()
@@ -1798,7 +1797,7 @@ sema_genmod_expand_alias: fn(ast_names: ^NameTable, tables: ^ASTTables, alias: M
                     else -> sema_genmod_push_declaration(^ast_names, ^tables, ^rewrite, item, ast_name_text(ast_names, alias.name), ^declarations)
                 }
             }
-            .Func(_) | .Struct(_) | .Enum(_) | .Distinct(_) | .TypeAlias(_) | .UnitFamily(_) | .Trait(_) | .Tag(_) | .EffectDecl(_) | .Impl(_) | .Const(_) | .TemplateLoop(_) | .MarkerDecl(_) | .FactDecl(_) -> {
+            .Func(_) | .Struct(_) | .Enum(_) | .Distinct(_) | .TypeAlias(_) | .UnitFamily(_) | .Trait(_) | .Impl(_) | .Const(_) | .Comptime(_) -> {
                 sema_genmod_push_declaration(^ast_names, ^tables, ^rewrite, item, ast_name_text(ast_names, alias.name), ^declarations)
             }
         }
@@ -1890,7 +1889,7 @@ priv sema_genmod_rewrite_body_item: fn(ast_names: ^NameTable, tables: ^ASTTables
             }
             return
         }
-        .Func(_) | .Struct(_) | .Enum(_) | .Distinct(_) | .TypeAlias(_) | .UnitFamily(_) | .Trait(_) | .Tag(_) | .EffectDecl(_) | .Impl(_) | .Test(_) | .TemplateLoop(_) | .MarkerDecl(_) | .FactDecl(_) -> {}
+        .Func(_) | .Struct(_) | .Enum(_) | .Distinct(_) | .TypeAlias(_) | .UnitFamily(_) | .Trait(_) | .Impl(_) | .Test(_) | .Comptime(_) -> {}
     }
     if sema_genmod_rewrite_item(^ast_names, ^tables, ^rewrite, item) == .Val(rewritten) {
         item = rewritten
@@ -1933,6 +1932,7 @@ sema_genmod_rewrite_arg: fn(ast_names: ^NameTable, tables: ^ASTTables, rewrite: 
 sema_genmod_push_declaration: fn(ast_names: ^NameTable, tables: ^ASTTables, rewrite: ^SemaInlineRewrite, item: Item, alias: String, declarations: ^[Item]) {
     if item == {
         .Struct(definition) -> {
+            if definition.fact != None { return }
             declarations.push(Item.Struct{value: sema_inline_rewrite_struct(^ast_names, ^tables, ^rewrite, definition, alias)})
         }
         .Enum(definition) -> {
@@ -1941,16 +1941,11 @@ sema_genmod_push_declaration: fn(ast_names: ^NameTable, tables: ^ASTTables, rewr
         .Trait(definition) -> {
             declarations.push(Item.Trait{value: sema_inline_rewrite_trait(^ast_names, ^tables, ^rewrite, definition)})
         }
-        .Tag(definition) -> {
-            ^mapped: definition.copy()
-            interned_name_1739_0: name_intern(^ast_names, sema_inline_mapped_name(rewrite, ast_name_text(ast_names, definition.name)))
-            mapped.name = interned_name_1739_0
-            declarations.push(Item.Tag{value: mapped})
-        }
         .Impl(definition) -> {
+            if definition.derive != None { return }
             declarations.push(Item.Impl{value: sema_inline_rewrite_impl(^ast_names, ^tables, ^rewrite, definition)})
         }
-        .Func(_) | .Distinct(_) | .TypeAlias(_) | .UnitFamily(_) | .EffectDecl(_) | .Const(_) | .Test(_) | .Module(_) | .TemplateLoop(_) | .MarkerDecl(_) | .FactDecl(_) -> {}
+        .Func(_) | .Distinct(_) | .TypeAlias(_) | .UnitFamily(_) | .Const(_) | .Test(_) | .Module(_) | .Comptime(_) -> {}
     }
 }
 
@@ -1967,6 +1962,7 @@ sema_genmod_specialize_nested: fn(ast_names: ^NameTable, tables: ^ASTTables, rew
                 mapped.push(Item.Func{value: sema_inline_rewrite_func(^ast_names, ^tables, ^rewrite, function)})
             }
             .Struct(definition) -> {
+                if definition.fact != None { skip }
                 mapped.push(Item.Struct{value: sema_inline_rewrite_struct(^ast_names, ^tables, ^rewrite, definition, "")})
             }
             .Enum(definition) -> {
@@ -1998,19 +1994,14 @@ sema_genmod_specialize_nested: fn(ast_names: ^NameTable, tables: ^ASTTables, rew
             .Trait(definition) -> {
                 mapped.push(Item.Trait{value: sema_inline_rewrite_trait(^ast_names, ^tables, ^rewrite, definition)})
             }
-            .Tag(definition) -> {
-                ^updated: definition.copy()
-                interned_name_1797_0: name_intern(^ast_names, sema_inline_mapped_name(rewrite, ast_name_text(ast_names, definition.name)))
-                updated.name = interned_name_1797_0
-                mapped.push(Item.Tag{value: updated})
-            }
             .Impl(definition) -> {
+                if definition.derive != None { skip }
                 mapped.push(Item.Impl{value: sema_inline_rewrite_impl(^ast_names, ^tables, ^rewrite, definition)})
             }
             .Test(definition) -> {
                 mapped.push(Item.Test{value: sema_genmod_specialize_test(^ast_names, ^tables, ^rewrite, definition, module_name)})
             }
-            .Distinct(_) | .TypeAlias(_) | .UnitFamily(_) | .EffectDecl(_) | .TemplateLoop(_) | .MarkerDecl(_) | .FactDecl(_) -> {}
+            .Distinct(_) | .TypeAlias(_) | .UnitFamily(_) | .Comptime(_) -> {}
         }
     }
     values: sema_genmod_folded_consts(^ast_names, ^tables, mapped, rewrite.values, enums)

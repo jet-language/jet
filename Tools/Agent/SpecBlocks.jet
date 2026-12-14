@@ -31,11 +31,10 @@ TOOL: "/Tools/Agent/SpecBlocks.jet"
 
 DEFAULT_SPEC: "Docs/Spec/spec.md"
 
-// Reference pages split out of the spec that carry ```jet blocks; each is
-// checked by default and must keep at least one block.
-SPLIT_PAGES: [String]{"Docs/Spec/Reference/packages-and-builds.md"}
+// Reference directory auto-discovered for markdown files carrying ```jet blocks.
+DEFAULT_REFERENCE_DIR: "Docs/Spec/Reference"
 
-DEFAULT_MAX_IGNORE: 2
+DEFAULT_MAX_IGNORE: 3
 
 PARSE_CONCURRENCY: 8
 
@@ -380,6 +379,44 @@ priv parse_nonneg_int: fn(text: String) -> Int? {
     Val(value)
 }
 
+priv discover_md_paths: fn(directory: String) -[FS]> [String] {
+    entries: files.list_dir(directory) !! return [String]{}
+    ^paths: [String]{}
+    loop entry in entries { paths.push(entry.path.copy()) }
+    paths.sort()
+    ^result: [String]{}
+    loop path in paths {
+        if files.is_dir(path) {
+            nested: discover_md_paths(path)
+            loop item in nested { result.push(item) }
+        } else if path.ends_with(".md") && !path.ends_with("/.md") && path != ".md" {
+            result.push(path)
+        }
+    }
+    result
+}
+
+priv has_jet_fence: fn(text: String) -> Bool {
+    loop fence in scan_fences(text) {
+        if classify_info(fence.info) != "other" { return true }
+    }
+    false
+}
+
+priv discover_default_docs: fn(root: String) -[FS]> [String] {
+    spec_path: if root == "" { DEFAULT_SPEC } else { "{root}/{DEFAULT_SPEC}" }
+    ref_dir: if root == "" { DEFAULT_REFERENCE_DIR } else { "{root}/{DEFAULT_REFERENCE_DIR}" }
+    ^discovered: [String]{spec_path}
+    ^refs: [String]{}
+    loop path in discover_md_paths(ref_dir) {
+        text: files.read(path) !! skip
+        if has_jet_fence(text) { refs.push(path.copy()) }
+    }
+    refs.sort()
+    loop path in refs { discovered.push(path.copy()) }
+    discovered
+}
+
 run: fn() {
     args: process.args()
     ^max_ignore: DEFAULT_MAX_IGNORE
@@ -418,8 +455,7 @@ run: fn() {
     }
     if paths.len() == 0 {
         root: repo_root()
-        paths.push(if root == "" { DEFAULT_SPEC } else { "{root}/{DEFAULT_SPEC}" })
-        loop page in SPLIT_PAGES { paths.push(if root == "" { page.copy() } else { "{root}/{page}" }) }
+        paths = discover_default_docs(root)
     }
     jet: resolve_jet()
     summary: check_files(jet, paths, max_ignore)

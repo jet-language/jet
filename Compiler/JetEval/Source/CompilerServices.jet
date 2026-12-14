@@ -553,7 +553,11 @@ jet_eval_compiler_services_syntax_node: fn(names: NameTable, item: Item) -> TCom
             span = value.name_span
         }
         .Struct(value) -> {
-            kind = "struct"
+            kind = if {
+                value.tag != None -> "tag"
+                value.fact != None -> "fact"
+                else -> "struct"
+            }
             name = Val(ast_name_text(names, value.name))
             span = value.name_span
         }
@@ -582,20 +586,16 @@ jet_eval_compiler_services_syntax_node: fn(names: NameTable, item: Item) -> TCom
             name = Val(ast_name_text(names, value.name))
             span = value.name_span
         }
-        .Tag(value) -> {
-            kind = "tag"
-            name = Val(ast_name_text(names, value.name))
-            span = value.name_span
-        }
-        .EffectDecl(value) -> {
-            kind = "effect"
-            name = Val(value.name.copy())
-            span = value.name_span
-        }
         .Impl(value) -> {
-            kind = "impl"
-            name = Val(ast_name_text(names, value.type_name))
-            span = value.type_span
+            if value.derive == .Val(marker) {
+                kind = "marker"
+                name = Val(ast_name_text(names, marker.name))
+                span = marker.name_span
+            } else {
+                kind = "impl"
+                name = Val(ast_name_text(names, value.type_name))
+                span = value.type_span
+            }
         }
         .Const(value) -> {
             kind = "const"
@@ -637,19 +637,9 @@ jet_eval_compiler_services_syntax_node: fn(names: NameTable, item: Item) -> TCom
                 else -> {}
             }
         }
-        .TemplateLoop(value) -> {
-            kind = "template_loop"
+        .Comptime(value) -> {
+            kind = if value.origin == .TemplateLoop(_, _, _) { "template_loop" } else { "comptime" }
             span = value.span
-        }
-        .MarkerDecl(value) -> {
-            kind = "marker"
-            name = Val(ast_name_text(names, value.name))
-            span = value.name_span
-        }
-        .FactDecl(value) -> {
-            kind = "fact"
-            name = Val(ast_name_text(names, value.name))
-            span = value.name_span
         }
     }
     TComptimeValue.Struct{
@@ -1184,7 +1174,7 @@ jet_eval_compiler_services_program_info: fn(registration: SemaRegistrationGraph,
                     functions.push(value.copy())
                     module_functions.push(value)
                 }
-                .TypeAlias(_) | .UnitFamily(_) | .Trait(_) | .Tag(_) | .EffectDecl(_) | .Impl(_) | .Const(_) | .Test(_) | .Module(_) | .TemplateLoop(_) | .MarkerDecl(_) | .FactDecl(_) -> {}
+                .TypeAlias(_) | .UnitFamily(_) | .Trait(_) | .Impl(_) | .Const(_) | .Test(_) | .Module(_) | .Comptime(_) -> {}
             }
             if name == .Val(type_name_value) {
                 value: sema_comptime_reflection_type_info(registration, ^reflected, module_row.module_identity, type_name_value, catalog, [TypeID]{}) ?? return .Missing{fact: "type `{module_row.module_name}.{type_name_value}` has no TypeInfo"}

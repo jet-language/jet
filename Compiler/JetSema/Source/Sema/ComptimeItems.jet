@@ -25,6 +25,7 @@ use jet_foundation.[
     delta_has_rows,
     core_path_parts,
     module_index,
+    module_is_core,
     module_none,
     module_text,
     Func,
@@ -41,6 +42,7 @@ use jet_foundation.[
     Symbol,
     SymbolID,
     SymbolKind,
+    TGenericParam,
     TTypeDef,
     Type,
     compiler_threads_admit,
@@ -1055,9 +1057,13 @@ sema_comptime_add_source: fn(sources: ^SemaComptimeSourceList, graph: SemaRegist
     ^_: sema_comptime_key_set_add(^sources.keys, module_identity, key)
 }
 
-sema_comptime_add_marker_source: fn(sources: ^SemaComptimeSourceList, graph: SemaRegistrationGraph, module_identity: ModuleID, owner_key: String, marker: Marker, expected_type: TypeID) {
+sema_comptime_add_marker_source: fn(type_delta: ^[InternerDelta], sources: ^SemaComptimeSourceList, graph: SemaRegistrationGraph, module_identity: ModuleID, owner_key: String, marker: Marker, expected_type: TypeID) {
     // A type's `#FX(…)` is its effect cap, read by the parser, not a value.
+    // A Core `#Builtin.Role(.X)` is a compiler role tag read from the AST.
     if marker.ct != None || marker.args.len() == 0 || sema_graph_name_text(graph, marker.name) == MARKER_FX {
+        return
+    }
+    if module_is_core(module_identity) && sema_core_builtin_marker(marker, graph, module_identity, SEMA_CORE_ROLE_MARKER) {
         return
     }
     module_index_value: sema_registration_module_index(graph, module_identity) ?? return
@@ -1071,6 +1077,7 @@ sema_comptime_add_marker_source: fn(sources: ^SemaComptimeSourceList, graph: Sem
     if resolved_marker.status != "found" && graph.marker_catalog == .Val(catalog) {
         if sema_marker_rules_builtin_index(graph.interner.names, catalog, marker) == None && !sema_marker_rules_marker_is_known(graph.interner.names, catalog, marker) { return }
     }
+    ^resolved_expected: expected_type
     if resolved_marker.status == "found" && resolved_marker.declaration == .Val(decl) {
         tables: graph.modules[module_index_value].program.tables
         ^bound_param: -1
@@ -1102,6 +1109,11 @@ sema_comptime_add_marker_source: fn(sources: ^SemaComptimeSourceList, graph: Sem
                 if graph.marker_catalog == .Val(registry) && sema_marker_rules_menu_index(registry.argument_menus, menu_ty) != None {
                     return
                 }
+                if type_is_none(resolved_expected) {
+                    decl_caller: sema_registration_module_index(graph, resolved_marker.declaring_module_identity) ?? -1
+                    param_id: types_intern_syntax(graph.interner, ^type_delta, param_ty)
+                    resolved_expected = sema_type_resolve_declared_recursive(^type_delta, graph, param_id, decl_caller, [TGenericParam]{})
+                }
             }
         }
     }
@@ -1109,7 +1121,7 @@ sema_comptime_add_marker_source: fn(sources: ^SemaComptimeSourceList, graph: Sem
         .Expr(expression) -> {
             destination_key: "{owner_key}.marker.{sema_graph_name_text(graph, marker.name)}.{marker.name_span.start}"
             key: "{module_text(graph.module_table, module_identity)}.{destination_key}"
-            sema_comptime_add_source(^sources, graph, module_identity, key, destination_key, sema_graph_name_text(graph, marker.name), SemaComptimeItemKind.MarkerArgument, expression, expected_type)
+            sema_comptime_add_source(^sources, graph, module_identity, key, destination_key, sema_graph_name_text(graph, marker.name), SemaComptimeItemKind.MarkerArgument, expression, resolved_expected)
         }
         .EffectRow(_, _) -> {}
     }
@@ -1173,10 +1185,10 @@ sema_comptime_add_module_item_sources: fn(type_delta: ^[InternerDelta], sources:
             nominal: source_module.nominals[position]
             nominal_key: symbol_table_key(graph.symbols, nominal.symbol.id)
             loop marker in definition.serde_markers {
-                sema_comptime_add_marker_source(^sources, graph, source_module.module_identity, nominal_key, marker, type_none())
+                sema_comptime_add_marker_source(^type_delta, ^sources, graph, source_module.module_identity, nominal_key, marker, type_none())
             }
             loop marker in definition.type_markers {
-                sema_comptime_add_marker_source(^sources, graph, source_module.module_identity, nominal_key, marker, type_none())
+                sema_comptime_add_marker_source(^type_delta, ^sources, graph, source_module.module_identity, nominal_key, marker, type_none())
             }
             loop field in definition.fields {
                 ^field_symbol: Symbol?{None}
@@ -1207,7 +1219,7 @@ sema_comptime_add_module_item_sources: fn(type_delta: ^[InternerDelta], sources:
                     // A field marker's argument has its rule's own parameter
                     // type, never the field's.
                     loop marker in field.serde_markers {
-                        sema_comptime_add_marker_source(^sources, graph, source_module.module_identity, symbol_table_key(graph.symbols, symbol.id), marker, type_none())
+                        sema_comptime_add_marker_source(^type_delta, ^sources, graph, source_module.module_identity, symbol_table_key(graph.symbols, symbol.id), marker, type_none())
                     }
                 }
             }
@@ -1229,10 +1241,10 @@ sema_comptime_add_module_item_sources: fn(type_delta: ^[InternerDelta], sources:
             nominal: source_module.nominals[position]
             nominal_key: symbol_table_key(graph.symbols, nominal.symbol.id)
             loop marker in definition.serde_markers {
-                sema_comptime_add_marker_source(^sources, graph, source_module.module_identity, nominal_key, marker, type_none())
+                sema_comptime_add_marker_source(^type_delta, ^sources, graph, source_module.module_identity, nominal_key, marker, type_none())
             }
             loop marker in definition.type_markers {
-                sema_comptime_add_marker_source(^sources, graph, source_module.module_identity, nominal_key, marker, type_none())
+                sema_comptime_add_marker_source(^type_delta, ^sources, graph, source_module.module_identity, nominal_key, marker, type_none())
             }
             loop variant in definition.variants {
                 if variant.discriminant == None && variant.discriminant_expr == .Val(expression) {
@@ -1250,7 +1262,7 @@ sema_comptime_add_module_item_sources: fn(type_delta: ^[InternerDelta], sources:
                     }
                 }
                 loop marker in variant.serde_markers {
-                    sema_comptime_add_marker_source(^sources, graph, source_module.module_identity, "{nominal_key}.{sema_graph_name_text(graph, variant.name)}", marker, type_none())
+                    sema_comptime_add_marker_source(^type_delta, ^sources, graph, source_module.module_identity, "{nominal_key}.{sema_graph_name_text(graph, variant.name)}", marker, type_none())
                 }
             }
             loop function in definition.methods {
@@ -1281,10 +1293,10 @@ sema_comptime_add_module_item_sources: fn(type_delta: ^[InternerDelta], sources:
         .Distinct(definition) -> {
             owner_key: symbol_key_text(SymbolKind.Type, module_text(graph.module_table, source_module.module_identity), "", sema_graph_name_text(graph, definition.name))
             loop marker in definition.type_markers {
-                sema_comptime_add_marker_source(^sources, graph, source_module.module_identity, owner_key, marker, type_none())
+                sema_comptime_add_marker_source(^type_delta, ^sources, graph, source_module.module_identity, owner_key, marker, type_none())
             }
         }
-        .TypeAlias(_) | .UnitFamily(_) | .Trait(_) | .Tag(_) | .EffectDecl(_) | .Test(_) | .Module(_) | .TemplateLoop(_) | .MarkerDecl(_) | .FactDecl(_) -> {}
+        .TypeAlias(_) | .UnitFamily(_) | .Trait(_) | .Test(_) | .Module(_) | .Comptime(_) -> {}
     }
 }
 
@@ -2035,7 +2047,7 @@ sema_effect_body_block_traits: fn(type_delta: ^[InternerDelta], graph: SemaRegis
         own: if item == {
             .Struct(definition) -> definition.methods.len()
             .Enum(definition) -> definition.methods.len()
-            .Func(_) | .Distinct(_) | .TypeAlias(_) | .UnitFamily(_) | .Trait(_) | .Tag(_) | .EffectDecl(_) | .Impl(_) | .Const(_) | .Test(_) | .Module(_) | .TemplateLoop(_) | .MarkerDecl(_) | .FactDecl(_) -> {
+            .Func(_) | .Distinct(_) | .TypeAlias(_) | .UnitFamily(_) | .Trait(_) | .Impl(_) | .Const(_) | .Test(_) | .Module(_) | .Comptime(_) -> {
                 return rows
             }
         }

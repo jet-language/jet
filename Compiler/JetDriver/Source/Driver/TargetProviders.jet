@@ -7,7 +7,7 @@
 // per-call table dispatch.
 use {
     jet_lexer.[lex_generated, lexed_sweep_names]
-    jet_foundation.[ast_add_stmt_context_block, ast_copy_context_field, ast_copy_item, ast_merge_late_names, ast_stmt_context_block, ast_stmt_kind, name_table_merge_resolved, name_table_resolve, NameTable, ast_name_text, ASTTables, ContextField, ExprField, ExprNode, Item, Program, StmtNode, StructDef, ast_expr_kind, ast_expr_str, ast_expr_struct_lit, ast_expr_typed_lit, ast_view_owned]
+    jet_foundation.[MarkedKind, ast_add_stmt_marked, ast_copy_context_field, ast_copy_item, ast_merge_late_names, ast_stmt_marked, ast_stmt_kind, name_table_merge_resolved, name_table_resolve, NameTable, ast_name_text, ASTTables, ContextField, ExprField, ExprNode, Item, Program, StmtNode, StructDef, ast_expr_kind, ast_expr_str, ast_expr_struct_lit, ast_expr_typed_lit, ast_view_owned]
     jet_parser.[parse_lexed_with_source, parser_line_starts, parse_generated_source]
     jet_pkg_model.[PackageParseError, pkg_parse_target_profiles, pkg_record_body, pkg_retired_record_head_spans]
 }
@@ -254,10 +254,12 @@ jet_driver_bind_effect_context_providers: fn(ast_names: ^NameTable, program: ^Pr
     if parsed.diagnostics.len() > 0 { return false }
     ^fields: [ContextField]{}
     loop item in parsed.program.items {
-        if item == .Func(probe) && probe.body.len() == 1 && ast_stmt_kind(parsed.program.tables, probe.body[0]) == .ContextBlock {
-            view: ast_stmt_context_block(parsed.program.tables, probe.body[0])
-            loop field in view.fields {
-                fields.push(ast_copy_context_field(parsed.program.tables, parsed.program.tables, field, ^program.tables))
+        if item == .Func(probe) && probe.body.len() == 1 && ast_stmt_kind(parsed.program.tables, probe.body[0]) == .Marked {
+            view: ast_stmt_marked(parsed.program.tables, probe.body[0])
+            if view.kind == .ContextBlock(parsed_fields) {
+                loop field in parsed_fields {
+                    fields.push(ast_copy_context_field(parsed.program.tables, parsed.program.tables, field, ^program.tables))
+                }
             }
         }
     }
@@ -268,7 +270,7 @@ jet_driver_bind_effect_context_providers: fn(ast_names: ^NameTable, program: ^Pr
     if program.items[entry_item] == .Func(original) {
         ^wrapped: original.copy()
         orig_body: wrapped.body.copy()
-        wrapped.body = [StmtNode]{ast_add_stmt_context_block(^program.tables, ^^fields, ^^orig_body, wrapped.span)}
+        wrapped.body = [StmtNode]{ast_add_stmt_marked(^program.tables, None, MarkedKind.ContextBlock{fields: fields.move()}, ^^orig_body, wrapped.span)}
         program.items[entry_item] = Item.Func{value: wrapped.move()}
         return true
     }

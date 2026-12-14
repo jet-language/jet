@@ -66,6 +66,8 @@ use {
         Item,
         Lambda,
         LambdaBody,
+        LoopHead,
+        MarkedKind,
         Marker,
         MarkerCallArg,
         Measure,
@@ -157,36 +159,21 @@ use {
         ast_add_pattern_struct,
         ast_add_pattern_variant,
         ast_add_stmt_assign,
-        ast_add_stmt_assume_det,
         ast_add_stmt_authority_scope,
-        ast_add_stmt_break_label_value,
-        ast_add_stmt_break_value,
         ast_add_stmt_comptime_block,
         ast_add_stmt_comptime_if,
         ast_add_stmt_comptime_switch,
-        ast_add_stmt_context_block,
-        ast_add_stmt_counted_loop,
         ast_add_stmt_defer,
         ast_add_stmt_defer_close,
         ast_add_stmt_expr,
-        ast_add_stmt_for,
-        ast_add_stmt_impure,
-        ast_add_stmt_layout,
-        ast_add_stmt_live,
+        ast_add_stmt_jump,
         ast_add_stmt_loop,
-        ast_add_stmt_policy,
-        ast_add_stmt_reactive,
-        ast_add_stmt_region,
+        ast_add_stmt_marked,
         ast_add_stmt_return,
         ast_add_stmt_scope_member,
-        ast_add_stmt_shield,
         ast_add_stmt_switch,
-        ast_add_stmt_switched,
         ast_add_stmt_task_group,
-        ast_add_stmt_transact,
-        ast_add_stmt_unsafe,
         ast_add_stmt_val,
-        ast_add_stmt_while,
         ast_add_stmt_emit,
         ast_comptime_generated_path,
         ast_comptime_generated_path_source,
@@ -253,37 +240,22 @@ use {
         ast_pattern_variant,
         ast_program,
         ast_stmt_assign,
-        ast_stmt_assume_det,
         ast_stmt_authority_scope,
-        ast_stmt_break_label_value,
-        ast_stmt_break_value,
         ast_stmt_comptime_block,
         ast_stmt_comptime_if,
         ast_stmt_comptime_switch,
-        ast_stmt_context_block,
-        ast_stmt_counted_loop,
         ast_stmt_defer,
         ast_stmt_defer_close,
         ast_stmt_expr,
-        ast_stmt_for,
-        ast_stmt_impure,
+        ast_stmt_jump,
         ast_stmt_kind,
-        ast_stmt_layout,
-        ast_stmt_live,
         ast_stmt_loop,
-        ast_stmt_policy,
-        ast_stmt_reactive,
-        ast_stmt_region,
+        ast_stmt_marked,
         ast_stmt_return,
         ast_stmt_scope_member,
-        ast_stmt_shield,
         ast_stmt_switch,
-        ast_stmt_switched,
         ast_stmt_task_group,
-        ast_stmt_transact,
-        ast_stmt_unsafe,
         ast_stmt_val,
-        ast_stmt_while,
         ast_stmt_emit,
         ast_struct,
         ast_tables,
@@ -637,7 +609,8 @@ sema_inline_module_lowered: fn(definition: ModuleDef) -> Bool {
             if !sema_inline_module_lowered(child) { return false }
             skip
         }
-        if item == .MarkerDecl(_) { skip }
+        if item == .Struct(struct_def) && struct_def.marker != None { skip }
+        if item == .Impl(impl_def) && impl_def.derive != None { skip }
         return false
     }
     true
@@ -1403,7 +1376,7 @@ sema_inline_surface_members: fn(ast_names: NameTable, surface: ^SemaInlineModule
                     sema_inline_private_put(^surface.private_members, ast_name_text(ast_names, constant.name), constant.name_span)
                 }
             }
-            .Struct(_) | .Enum(_) | .Distinct(_) | .TypeAlias(_) | .UnitFamily(_) | .Trait(_) | .Tag(_) | .EffectDecl(_) | .Impl(_) | .Test(_) | .Module(_) | .TemplateLoop(_) | .MarkerDecl(_) | .FactDecl(_) -> {}
+            .Struct(_) | .Enum(_) | .Distinct(_) | .TypeAlias(_) | .UnitFamily(_) | .Trait(_) | .Impl(_) | .Test(_) | .Module(_) | .Comptime(_) -> {}
         }
     }
 }
@@ -2289,39 +2262,6 @@ sema_inline_rewrite_stmt: fn(ast_names: ^NameTable, tables: ^ASTTables, rewrite:
             return_value: sema_inline_rewrite_optional_expr(^ast_names, ^tables, ^rewrite, value)
             ast_add_stmt_return(^tables, return_value, span)
         }
-        .While -> {
-            cond: ast_stmt_while(tables, stmt).cond
-            body: ast_view_owned(ast_stmt_while(tables, stmt).body)
-            span: ast_stmt_while(tables, stmt).span
-            arrow_body: ast_stmt_while(tables, stmt).arrow_body
-            label: ast_stmt_while(tables, stmt).label
-            while_cond: sema_inline_rewrite_expr(^ast_names, ^tables, ^rewrite, cond)
-            while_body: sema_inline_rewrite_stmts(^ast_names, ^tables, ^rewrite, body)
-            ast_add_stmt_while(^tables, while_cond, while_body, span, arrow_body, label)
-        }
-        .For -> {
-            var: ast_stmt_for(tables, stmt).var
-            var_span: ast_stmt_for(tables, stmt).var_span
-            var2: ast_stmt_for(tables, stmt).var2
-            kind: ast_stmt_for(tables, stmt).kind
-            body: ast_view_owned(ast_stmt_for(tables, stmt).body)
-            span: ast_stmt_for(tables, stmt).span
-            arrow_body: ast_stmt_for(tables, stmt).arrow_body
-            label: ast_stmt_for(tables, stmt).label
-            auto_vectorization: ast_stmt_for(tables, stmt).auto_vectorization
-            mapped_kind: if kind == {
-                .Range(start, end, step, exclusive) -> ForKind.Range{start: sema_inline_rewrite_expr(^ast_names, ^tables, ^rewrite, start), end: sema_inline_rewrite_expr(^ast_names, ^tables, ^rewrite, end), step: sema_inline_rewrite_optional_expr(^ast_names, ^tables, ^rewrite, step), exclusive: exclusive}
-                .In(collection, step, failure_mark) -> ForKind.In{collection: sema_inline_rewrite_expr(^ast_names, ^tables, ^rewrite, collection), step: sema_inline_rewrite_optional_expr(^ast_names, ^tables, ^rewrite, step), failure_mark: failure_mark}
-                .InMut(collection, step, failure_mark) -> ForKind.InMut{collection: sema_inline_rewrite_expr(^ast_names, ^tables, ^rewrite, collection), step: sema_inline_rewrite_optional_expr(^ast_names, ^tables, ^rewrite, step), failure_mark: failure_mark}
-            }
-            saved: rewrite.locals.len()
-            // copy: the locals list keeps the loop name the rebuilt loop also stores.
-            rewrite.locals.push(ast_name_text(ast_names, var.copy()))
-            if var2 == .Val(second) { rewrite.locals.push(ast_name_text(ast_names, second.name)) }
-            mapped_body: sema_inline_rewrite_stmts(^ast_names, ^tables, ^rewrite, body)
-            sema_inline_restore_locals(^rewrite, saved)
-            ast_add_stmt_for(^tables, var, var_span, var2, mapped_kind, mapped_body, span, arrow_body, label, auto_vectorization)
-        }
         .Switch -> {
             subject: ast_stmt_switch(tables, stmt).subject
             arms: ast_view_owned(ast_stmt_switch(tables, stmt).arms)
@@ -2342,100 +2282,76 @@ sema_inline_rewrite_stmt: fn(ast_names: ^NameTable, tables: ^ASTTables, rewrite:
             comptime_switch_else_body: sema_inline_rewrite_optional_body(^ast_names, ^tables, ^rewrite, else_body)
             ast_add_stmt_comptime_switch(^tables, comptime_switch_subject, comptime_switch_arms, comptime_switch_else_body, span)
         }
-        .BreakValue -> {
-            break_value_view: ast_stmt_break_value(tables, stmt)
-            value: break_value_view.value
-            span: break_value_view.span
-            break_value_value: sema_inline_rewrite_expr(^ast_names, ^tables, ^rewrite, value)
-            ast_add_stmt_break_value(^tables, break_value_value, span)
-        }
-        .BreakLabelValue -> {
-            break_label_value_view: ast_stmt_break_label_value(tables, stmt)
-            name: break_label_value_view.name
-            name_span: break_label_value_view.name_span
-            value: break_label_value_view.value
-            span: break_label_value_view.span
-            break_label_value_value: sema_inline_rewrite_expr(^ast_names, ^tables, ^rewrite, value)
-            ast_add_stmt_break_label_value(^tables, name, name_span, break_label_value_value, span)
+        .Jump -> {
+            jump_view: ast_stmt_jump(tables, stmt)
+            if jump_view.value == .Val(value) {
+                kind: jump_view.kind
+                label: jump_view.label
+                span: jump_view.span
+                mapped_value: sema_inline_rewrite_expr(^ast_names, ^tables, ^rewrite, value)
+                ast_add_stmt_jump(^tables, kind, label, Val(mapped_value), span)
+            } else {
+                stmt
+            }
         }
         .Loop -> {
-            body: ast_view_owned(ast_stmt_loop(tables, stmt).body)
-            span: ast_stmt_loop(tables, stmt).span
-            arrow_body: ast_stmt_loop(tables, stmt).arrow_body
-            label: ast_stmt_loop(tables, stmt).label
-            loop_body: sema_inline_rewrite_stmts(^ast_names, ^tables, ^rewrite, body)
-            ast_add_stmt_loop(^tables, loop_body, span, arrow_body, label)
+            loop_view: ast_stmt_loop(tables, stmt)
+            head: loop_view.head.copy()
+            body: ast_view_owned(loop_view.body)
+            span: loop_view.span
+            arrow_body: loop_view.arrow_body
+            label: loop_view.label
+            if head == {
+                .Forever -> {
+                    loop_body: sema_inline_rewrite_stmts(^ast_names, ^tables, ^rewrite, body)
+                    ast_add_stmt_loop(^tables, LoopHead.Forever, loop_body, span, arrow_body, label)
+                }
+                .While(cond) -> {
+                    while_cond: sema_inline_rewrite_expr(^ast_names, ^tables, ^rewrite, cond)
+                    while_body: sema_inline_rewrite_stmts(^ast_names, ^tables, ^rewrite, body)
+                    ast_add_stmt_loop(^tables, LoopHead.While{cond: while_cond}, while_body, span, arrow_body, label)
+                }
+                .For(var, var_span, var2, kind, auto_vectorization) -> {
+                    mapped_kind: if kind == {
+                        .Range(start, end, step, exclusive) -> ForKind.Range{start: sema_inline_rewrite_expr(^ast_names, ^tables, ^rewrite, start), end: sema_inline_rewrite_expr(^ast_names, ^tables, ^rewrite, end), step: sema_inline_rewrite_optional_expr(^ast_names, ^tables, ^rewrite, step), exclusive: exclusive}
+                        .In(collection, step, failure_mark) -> ForKind.In{collection: sema_inline_rewrite_expr(^ast_names, ^tables, ^rewrite, collection), step: sema_inline_rewrite_optional_expr(^ast_names, ^tables, ^rewrite, step), failure_mark: failure_mark}
+                        .InMut(collection, step, failure_mark) -> ForKind.InMut{collection: sema_inline_rewrite_expr(^ast_names, ^tables, ^rewrite, collection), step: sema_inline_rewrite_optional_expr(^ast_names, ^tables, ^rewrite, step), failure_mark: failure_mark}
+                    }
+                    saved: rewrite.locals.len()
+                    rewrite.locals.push(ast_name_text(ast_names, var))
+                    if var2 == .Val(second) { rewrite.locals.push(ast_name_text(ast_names, second.name)) }
+                    mapped_body: sema_inline_rewrite_stmts(^ast_names, ^tables, ^rewrite, body)
+                    sema_inline_restore_locals(^rewrite, saved)
+                    ast_add_stmt_loop(^tables, LoopHead.For{var: var, var_span: var_span, var2: var2, kind: mapped_kind, auto_vectorization: auto_vectorization}, mapped_body, span, arrow_body, label)
+                }
+                .Counted(init, cond, step) -> {
+                    saved: rewrite.locals.len()
+                    mapped_init: sema_inline_rewrite_binding(^ast_names, ^tables, ^rewrite, init)
+                    sema_inline_declare_binding(ast_names, ^rewrite, init)
+                    mapped_cond: sema_inline_rewrite_expr(^ast_names, ^tables, ^rewrite, cond)
+                    ^mapped_step: StmtNode?{None}
+                    if step == .Val(value) { mapped_step = Val(sema_inline_rewrite_stmt(^ast_names, ^tables, ^rewrite, value)) }
+                    mapped_body: sema_inline_rewrite_stmts(^ast_names, ^tables, ^rewrite, body)
+                    sema_inline_restore_locals(^rewrite, saved)
+                    ast_add_stmt_loop(^tables, LoopHead.Counted{init: mapped_init, cond: mapped_cond, step: mapped_step}, mapped_body, span, arrow_body, label)
+                }
+            }
         }
-        .CountedLoop -> {
-            init: ast_stmt_counted_loop(tables, stmt).init
-            cond: ast_stmt_counted_loop(tables, stmt).cond
-            step: ast_stmt_counted_loop(tables, stmt).step
-            body: ast_view_owned(ast_stmt_counted_loop(tables, stmt).body)
-            span: ast_stmt_counted_loop(tables, stmt).span
-            arrow_body: ast_stmt_counted_loop(tables, stmt).arrow_body
-            label: ast_stmt_counted_loop(tables, stmt).label
-            saved: rewrite.locals.len()
-            mapped_init: sema_inline_rewrite_binding(^ast_names, ^tables, ^rewrite, init)
-            sema_inline_declare_binding(ast_names, ^rewrite, init)
-            mapped_cond: sema_inline_rewrite_expr(^ast_names, ^tables, ^rewrite, cond)
-            ^mapped_step: StmtNode?{None}
-            if step == .Val(value) { mapped_step = Val(sema_inline_rewrite_stmt(^ast_names, ^tables, ^rewrite, value)) }
+        .Marked -> {
+            marked_view: ast_stmt_marked(tables, stmt)
+            marker: marked_view.marker.copy()
+            kind: marked_view.kind.copy()
+            body: ast_view_owned(marked_view.body)
+            span: marked_view.span
+            mapped_kind: if kind == {
+                .Unsafe(audit, audit_expr) -> MarkedKind.Unsafe{audit: audit, audit_expr: sema_inline_rewrite_optional_expr(^ast_names, ^tables, ^rewrite, audit_expr)}
+                .Impure(reason, reason_expr) -> MarkedKind.Impure{reason: reason, reason_expr: sema_inline_rewrite_optional_expr(^ast_names, ^tables, ^rewrite, reason_expr)}
+                .ContextBlock(fields) -> MarkedKind.ContextBlock{fields: [loop field in fields { ContextField{name: field.name, value: sema_inline_rewrite_expr(^ast_names, ^tables, ^rewrite, field.value), span: field.span} }]}
+                .AssumeDet(reason, reason_expr) -> MarkedKind.AssumeDet{reason: reason, reason_expr: sema_inline_rewrite_expr(^ast_names, ^tables, ^rewrite, reason_expr)}
+                .Reactive | .Shield | .Switched(_) | .Region(_, _) | .Policy(_) | .Layout(_, _) | .Live | .Transact(_) -> kind.copy()
+            }
             mapped_body: sema_inline_rewrite_stmts(^ast_names, ^tables, ^rewrite, body)
-            sema_inline_restore_locals(^rewrite, saved)
-            ast_add_stmt_counted_loop(^tables, mapped_init, mapped_cond, mapped_step, mapped_body, span, arrow_body, label)
-        }
-        .Unsafe -> {
-            audit: ast_stmt_unsafe(tables, stmt).audit
-            audit_expr: ast_stmt_unsafe(tables, stmt).audit_expr
-            body: ast_view_owned(ast_stmt_unsafe(tables, stmt).body)
-            span: ast_stmt_unsafe(tables, stmt).span
-            unsafe_audit_expr: sema_inline_rewrite_optional_expr(^ast_names, ^tables, ^rewrite, audit_expr)
-            unsafe_body: sema_inline_rewrite_stmts(^ast_names, ^tables, ^rewrite, body)
-            ast_add_stmt_unsafe(^tables, audit, unsafe_audit_expr, unsafe_body, span)
-        }
-        .Impure -> {
-            reason: ast_stmt_impure(tables, stmt).reason
-            reason_expr: ast_stmt_impure(tables, stmt).reason_expr
-            body: ast_view_owned(ast_stmt_impure(tables, stmt).body)
-            span: ast_stmt_impure(tables, stmt).span
-            impure_reason_expr: sema_inline_rewrite_optional_expr(^ast_names, ^tables, ^rewrite, reason_expr)
-            impure_body: sema_inline_rewrite_stmts(^ast_names, ^tables, ^rewrite, body)
-            ast_add_stmt_impure(^tables, reason, impure_reason_expr, impure_body, span)
-        }
-        .Reactive -> {
-            body: ast_view_owned(ast_stmt_reactive(tables, stmt).body)
-            span: ast_stmt_reactive(tables, stmt).span
-            reactive_body: sema_inline_rewrite_stmts(^ast_names, ^tables, ^rewrite, body)
-            ast_add_stmt_reactive(^tables, reactive_body, span)
-        }
-        .Shield -> {
-            body: ast_view_owned(ast_stmt_shield(tables, stmt).body)
-            span: ast_stmt_shield(tables, stmt).span
-            shield_body: sema_inline_rewrite_stmts(^ast_names, ^tables, ^rewrite, body)
-            ast_add_stmt_shield(^tables, shield_body, span)
-        }
-        .Switched -> {
-            marker: ast_stmt_switched(tables, stmt).marker
-            body: ast_view_owned(ast_stmt_switched(tables, stmt).body)
-            span: ast_stmt_switched(tables, stmt).span
-            switched_body: sema_inline_rewrite_stmts(^ast_names, ^tables, ^rewrite, body)
-            ast_add_stmt_switched(^tables, marker, switched_body, span)
-        }
-        .Region -> {
-            name: ast_stmt_region(tables, stmt).name
-            name_span: ast_stmt_region(tables, stmt).name_span
-            body: ast_view_owned(ast_stmt_region(tables, stmt).body)
-            span: ast_stmt_region(tables, stmt).span
-            region_body: sema_inline_rewrite_stmts(^ast_names, ^tables, ^rewrite, body)
-            ast_add_stmt_region(^tables, name, name_span, region_body, span)
-        }
-        .Policy -> {
-            // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-            declarations: ast_view_owned(ast_stmt_policy(tables, stmt).declarations)
-            body: ast_view_owned(ast_stmt_policy(tables, stmt).body)
-            span: ast_stmt_policy(tables, stmt).span
-            policy_body: sema_inline_rewrite_stmts(^ast_names, ^tables, ^rewrite, body)
-            ast_add_stmt_policy(^tables, declarations, policy_body, span)
+            ast_add_stmt_marked(^tables, marker, mapped_kind, mapped_body, span)
         }
         .TaskGroup -> {
             name: ast_stmt_task_group(tables, stmt).name
@@ -2446,14 +2362,6 @@ sema_inline_rewrite_stmt: fn(ast_names: ^NameTable, tables: ^ASTTables, rewrite:
             task_group_args: TaskGroupArgs{limit: sema_inline_rewrite_optional_expr(^ast_names, ^tables, ^rewrite, args.limit), stack: sema_inline_rewrite_optional_expr(^ast_names, ^tables, ^rewrite, args.stack)}
             task_group_body: sema_inline_rewrite_stmts(^ast_names, ^tables, ^rewrite, body)
             ast_add_stmt_task_group(^tables, name, name_span, task_group_args, task_group_body, span)
-        }
-        .Layout -> {
-            name: ast_stmt_layout(tables, stmt).name
-            name_span: ast_stmt_layout(tables, stmt).name_span
-            body: ast_view_owned(ast_stmt_layout(tables, stmt).body)
-            span: ast_stmt_layout(tables, stmt).span
-            layout_body: sema_inline_rewrite_stmts(^ast_names, ^tables, ^rewrite, body)
-            ast_add_stmt_layout(^tables, name, name_span, layout_body, span)
         }
         .AuthorityScope -> {
             // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
@@ -2483,36 +2391,6 @@ sema_inline_rewrite_stmt: fn(ast_names: ^NameTable, tables: ^ASTTables, rewrite:
             span: ast_stmt_comptime_block(tables, stmt).span
             comptime_block_body: sema_inline_rewrite_stmts(^ast_names, ^tables, ^rewrite, body)
             ast_add_stmt_comptime_block(^tables, comptime_block_body, is_template_loop, span)
-        }
-        .ContextBlock -> {
-            fields: ast_view_owned(ast_stmt_context_block(tables, stmt).fields)
-            body: ast_view_owned(ast_stmt_context_block(tables, stmt).body)
-            span: ast_stmt_context_block(tables, stmt).span
-            mapped: [loop field in fields { ContextField{name: field.name.copy(), value: sema_inline_rewrite_expr(^ast_names, ^tables, ^rewrite, field.value), span: field.span.copy()} }]
-            context_block_body: sema_inline_rewrite_stmts(^ast_names, ^tables, ^rewrite, body)
-            ast_add_stmt_context_block(^tables, mapped, context_block_body, span)
-        }
-        .Live -> {
-            body: ast_view_owned(ast_stmt_live(tables, stmt).body)
-            span: ast_stmt_live(tables, stmt).span
-            live_body: sema_inline_rewrite_stmts(^ast_names, ^tables, ^rewrite, body)
-            ast_add_stmt_live(^tables, live_body, span)
-        }
-        .AssumeDet -> {
-            reason: ast_stmt_assume_det(tables, stmt).reason
-            reason_expr: ast_stmt_assume_det(tables, stmt).reason_expr
-            body: ast_view_owned(ast_stmt_assume_det(tables, stmt).body)
-            span: ast_stmt_assume_det(tables, stmt).span
-            assume_det_reason_expr: sema_inline_rewrite_expr(^ast_names, ^tables, ^rewrite, reason_expr)
-            assume_det_body: sema_inline_rewrite_stmts(^ast_names, ^tables, ^rewrite, body)
-            ast_add_stmt_assume_det(^tables, reason, assume_det_reason_expr, assume_det_body, span)
-        }
-        .Transact -> {
-            body: ast_view_owned(ast_stmt_transact(tables, stmt).body)
-            implicit: ast_stmt_transact(tables, stmt).implicit
-            span: ast_stmt_transact(tables, stmt).span
-            transact_body: sema_inline_rewrite_stmts(^ast_names, ^tables, ^rewrite, body)
-            ast_add_stmt_transact(^tables, transact_body, implicit, span)
         }
         .Emit -> {
             yield_view: ast_stmt_emit(tables, stmt)
@@ -2553,10 +2431,6 @@ sema_inline_rewrite_stmt: fn(ast_names: ^NameTable, tables: ^ASTTables, rewrite:
             defer_body: sema_inline_rewrite_stmts(^ast_names, ^tables, ^rewrite, body)
             ast_add_stmt_defer(^tables, w, ws, sc, sic, scs, defer_body, span)
         }
-        // copy: the rewrite walks the module program by borrowed payload views (Jet has no
-        // consuming match), so an unchanged statement kind is copied into the rebuilt program,
-        // while the caller's program keeps the original.
-        .Break | .Continue | .BreakLabel | .ContinueLabel -> stmt.copy()
     }
 }
 
@@ -2668,6 +2542,13 @@ sema_inline_rewrite_impl_constants: fn(ast_names: ^NameTable, tables: ^ASTTables
 // Struct specialization with the module alias.
 sema_inline_rewrite_struct: fn(ast_names: ^NameTable, tables: ^ASTTables, rewrite: ^SemaInlineRewrite, definition: StructDef, alias: String) -> StructDef {
     ^updated: definition
+    if updated.tag == .Val(t) {
+        ^mapped_tag: t
+        mapped_tag.name = name_intern(^ast_names, sema_inline_mapped_name(rewrite, ast_name_text(ast_names, definition.name)))
+        updated.name = mapped_tag.name
+        updated.tag = Val(mapped_tag)
+        return updated
+    }
     interned_name_2639_0: name_intern(^ast_names, sema_inline_type_name(alias, ast_name_text(ast_names, definition.name)))
     if alias != "" { updated.name = interned_name_2639_0 }
     sema_inline_rewrite_type_params(rewrite, ^updated.type_params)
@@ -2764,13 +2645,15 @@ sema_inline_hoist_module: fn(ast_names: ^NameTable, tables: ^ASTTables, code_mod
     loop inner in body {
         ^name: ""
         if inner == {
-            .Struct(definition) -> { name = ast_name_text(ast_names, definition.name) }
+            .Struct(definition) -> {
+                if definition.fact != None { skip }
+                name = ast_name_text(ast_names, definition.name)
+            }
             .Enum(definition) -> { name = ast_name_text(ast_names, definition.name) }
             .Trait(definition) -> { name = ast_name_text(ast_names, definition.name) }
-            .Tag(definition) -> { name = ast_name_text(ast_names, definition.name) }
             .Distinct(definition) -> { name = ast_name_text(ast_names, definition.name) }
             .TypeAlias(definition) -> name = ast_name_text(ast_names, definition.name)
-            .Func(_) | .UnitFamily(_) | .EffectDecl(_) | .Impl(_) | .Const(_) | .Test(_) | .Module(_) | .TemplateLoop(_) | .MarkerDecl(_) | .FactDecl(_) -> {
+            .Func(_) | .UnitFamily(_) | .Impl(_) | .Const(_) | .Test(_) | .Module(_) | .Comptime(_) -> {
                 skip
             }
         }
@@ -2812,10 +2695,55 @@ sema_inline_hoist_module: fn(ast_names: ^NameTable, tables: ^ASTTables, code_mod
                     else -> kept.push(Item.Module{value: child})
                 }
             }
-            .Struct(_) | .Enum(_) | .Trait(_) | .Tag(_) | .Impl(_) | .Distinct(_) | .TypeAlias(_) -> {
+            .Struct(definition) -> {
+                if definition.fact != None {
+                    kept.push(Item.Struct{value: definition})
+                } else {
+                    ^struct_def: definition
+                    if struct_def.marker != None {
+                        kept.push(Item.Struct{value: StructDef{
+                            name: struct_def.name,
+                            name_span: struct_def.name_span,
+                            type_params: [TypeParam]{},
+                            fields: [Field]{},
+                            state: None,
+                            methods: [Func]{},
+                            cli_bindings: [CLICommandBinding]{},
+                            trait_impls: [TraitImplBlock]{},
+                            derives: [NamedSpan]{},
+                            is_pub: struct_def.is_pub,
+                            is_package_pub: struct_def.is_package_pub,
+                            is_published_schema: false,
+                            published_schema_span: None,
+                            is_linear: false,
+                            linear_span: None,
+                            is_must_use: false,
+                            must_use_span: None,
+                            layout: None,
+                            layout_span: None,
+                            layout_alignment_span: None,
+                            serde_markers: [Marker]{},
+                            type_markers: [Marker]{},
+                            marker: struct_def.marker.move(),
+                            auto_derive_default: false,
+                            span: struct_def.span,
+                        }})
+                        struct_def.marker = None
+                    }
+                    lifted.push(Item.Struct{value: struct_def})
+                }
+            }
+            .Impl(definition) -> {
+                if definition.derive != None {
+                    kept.push(Item.Impl{value: definition})
+                } else {
+                    lifted.push(Item.Impl{value: definition})
+                }
+            }
+            .Enum(_) | .Trait(_) | .Distinct(_) | .TypeAlias(_) -> {
                 lifted.push(inner)
             }
-            .Func(_) | .UnitFamily(_) | .EffectDecl(_) | .Const(_) | .Test(_) | .TemplateLoop(_) | .MarkerDecl(_) | .FactDecl(_) -> {
+            .Func(_) | .UnitFamily(_) | .Const(_) | .Test(_) | .Comptime(_) -> {
                 kept.push(inner)
             }
         }
@@ -2842,7 +2770,7 @@ sema_inline_hoist_module: fn(ast_names: ^NameTable, tables: ^ASTTables, code_mod
                 sema_inline_rewrite_const(^ast_names, ^tables, ^visible, ^mapped)
                 kept_rewritten.push(Item.Const{value: mapped})
             }
-            .Struct(_) | .Enum(_) | .Distinct(_) | .TypeAlias(_) | .UnitFamily(_) | .Trait(_) | .Tag(_) | .EffectDecl(_) | .Impl(_) | .Test(_) | .Module(_) | .TemplateLoop(_) | .MarkerDecl(_) | .FactDecl(_) -> {
+            .Struct(_) | .Enum(_) | .Distinct(_) | .TypeAlias(_) | .UnitFamily(_) | .Trait(_) | .Impl(_) | .Test(_) | .Module(_) | .Comptime(_) -> {
                 kept_rewritten.push(inner)
             }
         }
@@ -2859,12 +2787,6 @@ sema_inline_hoist_module: fn(ast_names: ^NameTable, tables: ^ASTTables, code_mod
             }
             .Trait(definition) -> {
                 hoist.declarations.push(Item.Trait{value: sema_inline_rewrite_trait(^ast_names, ^tables, ^visible, definition)})
-            }
-            .Tag(definition) -> {
-                ^mapped: definition.copy()
-                interned_name_2831_0: name_intern(^ast_names, sema_inline_mapped_name(visible, ast_name_text(ast_names, definition.name)))
-                mapped.name = interned_name_2831_0
-                hoist.declarations.push(Item.Tag{value: mapped})
             }
             .Impl(definition) -> {
                 hoist.declarations.push(Item.Impl{value: sema_inline_rewrite_impl(^ast_names, ^tables, ^visible, definition)})
@@ -2886,7 +2808,7 @@ sema_inline_hoist_module: fn(ast_names: ^NameTable, tables: ^ASTTables, code_mod
                 }
                 hoist.declarations.push(Item.TypeAlias{value: mapped})
             }
-            .Func(_) | .UnitFamily(_) | .EffectDecl(_) | .Const(_) | .Test(_) | .Module(_) | .TemplateLoop(_) | .MarkerDecl(_) | .FactDecl(_) -> {}
+            .Func(_) | .UnitFamily(_) | .Const(_) | .Test(_) | .Module(_) | .Comptime(_) -> {}
         }
     }
     updated.body = Val(kept_rewritten)
@@ -2913,15 +2835,12 @@ sema_inline_hoist_module: fn(ast_names: ^NameTable, tables: ^ASTTables, code_mod
 sema_inline_private_type_span: fn(item: Item) -> Span? {
     if item == {
         .Struct(definition) -> {
-            if !definition.is_pub && !definition.is_package_pub { return Val(definition.name_span) }
+            if definition.fact == None && !definition.is_pub && !definition.is_package_pub { return Val(definition.name_span) }
         }
         .Enum(definition) -> {
             if !definition.is_pub && !definition.is_package_pub { return Val(definition.name_span) }
         }
         .Trait(definition) -> {
-            if !definition.is_pub && !definition.is_package_pub { return Val(definition.name_span) }
-        }
-        .Tag(definition) -> {
             if !definition.is_pub && !definition.is_package_pub { return Val(definition.name_span) }
         }
         .Distinct(definition) -> {
@@ -2930,7 +2849,7 @@ sema_inline_private_type_span: fn(item: Item) -> Span? {
         .TypeAlias(definition) -> {
             if !definition.is_pub && !definition.is_package_pub { return Val(definition.name_span) }
         }
-        .Func(_) | .UnitFamily(_) | .EffectDecl(_) | .Impl(_) | .Const(_) | .Test(_) | .Module(_) | .TemplateLoop(_) | .MarkerDecl(_) | .FactDecl(_) -> {}
+        .Func(_) | .UnitFamily(_) | .Impl(_) | .Const(_) | .Test(_) | .Module(_) | .Comptime(_) -> {}
     }
     None
 }
@@ -3021,7 +2940,7 @@ sema_inline_rewrite_exported: fn(ast_names: ^NameTable, tables: ^ASTTables, item
                 updated.base = sema_inline_rewrite_type(rewrite, updated.base)
                 mapped.push(Item.Distinct{value: updated})
             }
-            .UnitFamily(_) | .Trait(_) | .Tag(_) | .EffectDecl(_) | .TemplateLoop(_) | .MarkerDecl(_) | .FactDecl(_) -> {
+            .UnitFamily(_) | .Trait(_) | .Comptime(_) -> {
                 mapped.push(item)
             }
         }
@@ -3522,7 +3441,7 @@ sema_inline_lift_nested: fn(ast_names: ^NameTable, tables: ^ASTTables, body: [It
                     .Const(constant) -> {
                         lifted.push(sema_inline_lift_constant(^ast_names, ^tables, ^rewrite, constant, path))
                     }
-                    .Struct(_) | .Enum(_) | .Distinct(_) | .TypeAlias(_) | .UnitFamily(_) | .Trait(_) | .Tag(_) | .EffectDecl(_) | .Impl(_) | .Test(_) | .Module(_) | .TemplateLoop(_) | .MarkerDecl(_) | .FactDecl(_) -> {}
+                    .Struct(_) | .Enum(_) | .Distinct(_) | .TypeAlias(_) | .UnitFamily(_) | .Trait(_) | .Impl(_) | .Test(_) | .Module(_) | .Comptime(_) -> {}
                 }
             }
             loop diagnostic in rewrite.diagnostics { diagnostics.push(diagnostic) }
@@ -3547,7 +3466,7 @@ sema_inline_strip_members: fn(body: [Item]) -> [Item] {
                 }
                 kept.push(Item.Module{value: updated})
             }
-            .Struct(_) | .Enum(_) | .Distinct(_) | .TypeAlias(_) | .UnitFamily(_) | .Trait(_) | .Tag(_) | .EffectDecl(_) | .Impl(_) | .TemplateLoop(_) | .MarkerDecl(_) | .FactDecl(_) -> {
+            .Struct(_) | .Enum(_) | .Distinct(_) | .TypeAlias(_) | .UnitFamily(_) | .Trait(_) | .Impl(_) | .Comptime(_) -> {
                 kept.push(item.copy())
             }
         }
@@ -3624,7 +3543,7 @@ sema_inline_rewrite_item: fn(ast_names: ^NameTable, tables: ^ASTTables, rewrite:
         // copy: the rewrite walks the module program by borrowed payload views (Jet has no
         // consuming match), so an unchanged item kind is copied into the rebuilt program, while the
         // caller's program keeps the original.
-        .Distinct(_) | .TypeAlias(_) | .UnitFamily(_) | .Trait(_) | .Tag(_) | .EffectDecl(_) | .Const(_) | .Module(_) | .TemplateLoop(_) | .MarkerDecl(_) | .FactDecl(_) -> item.copy()
+        .Distinct(_) | .TypeAlias(_) | .UnitFamily(_) | .Trait(_) | .Const(_) | .Module(_) | .Comptime(_) -> item.copy()
     }
 }
 
@@ -3741,7 +3660,7 @@ sema_inline_modules_lower: fn(ast_names: ^NameTable, program: ^Program, diagnost
                         .Const(constant) -> {
                             lifted.push(sema_inline_lift_constant(^ast_names, ^program.tables, ^siblings, constant, ast_name_text(ast_names, definition.name)))
                         }
-                        .Struct(_) | .Enum(_) | .Distinct(_) | .TypeAlias(_) | .UnitFamily(_) | .Trait(_) | .Tag(_) | .EffectDecl(_) | .Impl(_) | .Test(_) | .Module(_) | .TemplateLoop(_) | .MarkerDecl(_) | .FactDecl(_) -> {}
+                        .Struct(_) | .Enum(_) | .Distinct(_) | .TypeAlias(_) | .UnitFamily(_) | .Trait(_) | .Impl(_) | .Test(_) | .Module(_) | .Comptime(_) -> {}
                     }
                 }
                 loop diagnostic in siblings.diagnostics { diagnostics.push(diagnostic) }
@@ -3828,7 +3747,7 @@ sema_inline_modules_any_body: fn(items: [Item]) -> Bool {
                     private_type = !definition.is_pub && !definition.is_package_pub
                 }
             }
-            .Enum(_) | .Distinct(_) | .TypeAlias(_) | .UnitFamily(_) | .Trait(_) | .Tag(_) | .EffectDecl(_) | .Impl(_) | .Const(_) | .Test(_) | .Module(_) | .TemplateLoop(_) | .MarkerDecl(_) | .FactDecl(_) -> {}
+            .Enum(_) | .Distinct(_) | .TypeAlias(_) | .UnitFamily(_) | .Trait(_) | .Impl(_) | .Const(_) | .Test(_) | .Module(_) | .Comptime(_) -> {}
         }
     }
     assert(resolved && private_type && private_function)

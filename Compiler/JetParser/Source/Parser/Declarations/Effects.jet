@@ -12,7 +12,6 @@ use {
         Func,
         ImplDef,
         Item,
-        MarkerDecl,
         NamedSpan,
         Span,
         Variant,
@@ -59,17 +58,6 @@ use {
         token_name_text,
         token_intern_name,
     ]
-}
-
-// What a struct or enum declares beside itself: its marker, then its effect
-// names.
-parser_type_companions: fn(marker: MarkerDecl?, effect_impl: EffectImpl?) -> [Item] {
-    ^items: [Item]{}
-    if marker == .Val(declaration) { items.push(Item.MarkerDecl{value: declaration.copy()}) }
-    if effect_impl == .Val(declared) {
-        loop declaration in declared.decls { items.push(Item.EffectDecl{value: declaration.copy()}) }
-    }
-    items
 }
 
 // `impl Effect { … }` in a struct or enum body: empty, the method
@@ -362,12 +350,10 @@ parser_effect_vocabulary_has: fn(name: String) -> Bool {
 parser_attach_effect_impls: fn(tok_tables: ^TokenTables, tables: ASTTables, items: ^[Item], reports: ^[Diagnostic]) {
     ^pending: [Int]{}
     loop (index, item) in items {
-        if item == .Impl(definition) && parser_effect_impl_joins(items, definition) {
+        if item == .Impl(definition) && definition.derive == None && parser_effect_impl_joins(items, definition) {
             pending.push(index)
         }
     }
-    ^joined: [Int]{}
-    ^groups: [[Item]]{}
     loop index in 0..<items.len() {
         ^replaced: Item?{None}
         if items[index] == .Struct(definition) {
@@ -375,7 +361,6 @@ parser_attach_effect_impls: fn(tok_tables: ^TokenTables, tables: ASTTables, item
             if attached != None {
                 ^updated: definition.copy()
                 updated.effect_impl = attached
-                groups.push(parser_type_companions(None, updated.effect_impl))
                 replaced = Val(Item.Struct{value: updated})
             }
         }
@@ -384,7 +369,6 @@ parser_attach_effect_impls: fn(tok_tables: ^TokenTables, tables: ASTTables, item
             if attached != None {
                 ^updated: definition.copy()
                 updated.effect_impl = attached
-                groups.push(parser_type_companions(None, updated.effect_impl))
                 replaced = Val(Item.Enum{value: updated})
             }
         }
@@ -396,7 +380,6 @@ parser_attach_effect_impls: fn(tok_tables: ^TokenTables, tables: ASTTables, item
             replaced = Val(Item.Module{value: updated})
         }
         item: replaced ?? skip
-        if item == .Struct(_) || item == .Enum(_) { joined.push(index) }
         items[index] = item
     }
     // From the end, so the indexes still to visit stay put.
@@ -405,14 +388,6 @@ parser_attach_effect_impls: fn(tok_tables: ^TokenTables, tables: ASTTables, item
         index -= 1
         if pending.contains(index) {
             ^_: items.remove(index, .Slot)
-            skip
-        }
-        if joined.len() == 0 || joined[joined.len() - 1] != index { skip }
-        ^_: joined.pop()
-        ^group: groups.pop() ?? [Item]{}
-        loop {
-            companion: group.pop() ?? break
-            items.insert(index + 1, companion)
         }
     }
 }

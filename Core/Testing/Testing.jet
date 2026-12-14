@@ -12,6 +12,7 @@ package: {
 use {
     builtin: jet_builtins
     core: core
+    effects: core.effects
     files: core.files
     sys: core.sys
     random: core.math.random
@@ -349,29 +350,6 @@ priv testing_corpus_walk: fn(directory: String, prefix: String, suffix: String, 
         entries.push(CorpusEntry{id: id, path: child.path.copy()})
     }
 }
-
-/// The test-facing spelling of the deterministic Prelude `Clock` built by `Clock.new`.
-/// Use `core.effects.SteppingClock` / `core.effects.FixedClock` / `core.effects.WorldClock`
-/// to install a deterministic `#Effect` provider in `#Context(Time: ...)`.
-///
-/// ```jet
-/// ^clock: fake_clock(1000)
-/// clock.now() // => 1000
-/// clock.tick(500) // => 1500
-/// ```
-fake_clock: fn(unix_ms: Int) -> Clock { Clock.new(unix_ms) }
-
-/// A caller-owned deterministic RNG seeded by the ordinary source constructor.
-/// Pair with `core.effects.SeededRandom.new(seed)` in `#Context(Rand: ...)`.
-///
-/// ```jet
-/// ^rng: fake_rng(7)
-/// ^again: fake_rng(7)
-/// roll: rng.int(1, 6)
-/// roll >= 1 && roll <= 6 // => true
-/// again.int(1, 6) == roll // => true
-/// ```
-fake_rng: fn(seed: Int) -> random.RNG { random.rng(seed) }
 
 /// Deterministic fake data uses the same source SplitMix64 stream as RNG.
 ///
@@ -1961,6 +1939,36 @@ DeterministicWorld: struct {
     /// true // => true
     /// ```
     history: fn(self) -> String { world_rt.world_history(self) }
+}
+
+/// Adapter installing a `DeterministicWorld` as a
+/// `#Context(Time: testing.WorldClock{world: w})` provider without TLS hooks.
+WorldClock: struct {
+    world: DeterministicWorld,
+
+    impl effects.Time {
+        /// Current deterministic world timestamp in milliseconds.
+        ///
+        /// ```jet
+        /// world(fn(w: DeterministicWorld) {
+        ///     clock: WorldClock{world: w}
+        ///     assert(clock.now_ms() >= 0)
+        /// })
+        /// true // => true
+        /// ```
+        now_ms: fn(self) -> Int { self.world.now() }
+
+        /// Current deterministic world monotonic timestamp in nanoseconds.
+        ///
+        /// ```jet
+        /// world(fn(w: DeterministicWorld) {
+        ///     clock: WorldClock{world: w}
+        ///     assert(clock.monotonic_ns() >= 0)
+        /// })
+        /// true // => true
+        /// ```
+        monotonic_ns: fn(self) -> Int { self.world.now() * 1000000 }
+    }
 }
 
 /// Runs `body` once in a fresh deterministic world; returns when the world's

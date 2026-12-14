@@ -12,6 +12,7 @@ use jet_foundation.[
     DerivationMethod,
     DerivationRecord,
     DeriveBodyItem,
+    EffectImpl,
     ExprField,
     ExprNode,
     ExprPair,
@@ -96,74 +97,40 @@ use jet_foundation.[
     ast_name_text,
     ast_over_expr_span,
     ast_over_stmt_assign,
-    ast_over_stmt_assume_det,
     ast_over_stmt_authority_scope,
-    ast_over_stmt_break,
-    ast_over_stmt_break_label,
-    ast_over_stmt_break_label_value,
-    ast_over_stmt_break_value,
     ast_over_stmt_comptime_block,
     ast_over_stmt_comptime_if,
     ast_over_stmt_comptime_switch,
-    ast_over_stmt_context_block,
-    ast_over_stmt_continue,
-    ast_over_stmt_continue_label,
-    ast_over_stmt_counted_loop,
     ast_over_stmt_defer,
     ast_over_stmt_defer_close,
     ast_over_stmt_expr,
-    ast_over_stmt_for,
-    ast_over_stmt_impure,
+    ast_over_stmt_jump,
     ast_over_stmt_kind,
-    ast_over_stmt_layout,
-    ast_over_stmt_live,
     ast_over_stmt_loop,
-    ast_over_stmt_policy,
-    ast_over_stmt_reactive,
-    ast_over_stmt_region,
+    ast_over_stmt_marked,
     ast_over_stmt_return,
     ast_over_stmt_scope_member,
-    ast_over_stmt_shield,
     ast_over_stmt_switch,
-    ast_over_stmt_switched,
     ast_over_stmt_task_group,
-    ast_over_stmt_transact,
-    ast_over_stmt_unsafe,
     ast_over_stmt_val,
-    ast_over_stmt_while,
     ast_over_stmt_emit,
     ast_stmt_assign,
-    ast_stmt_assume_det,
     ast_stmt_authority_scope,
-    ast_stmt_break_label_value,
-    ast_stmt_break_value,
     ast_stmt_comptime_block,
     ast_stmt_comptime_if,
     ast_stmt_comptime_switch,
-    ast_stmt_context_block,
-    ast_stmt_counted_loop,
     ast_stmt_defer,
     ast_stmt_defer_close,
     ast_stmt_expr,
-    ast_stmt_for,
-    ast_stmt_impure,
+    ast_stmt_jump,
     ast_stmt_kind,
-    ast_stmt_layout,
-    ast_stmt_live,
     ast_stmt_loop,
-    ast_stmt_policy,
-    ast_stmt_reactive,
-    ast_stmt_region,
+    ast_stmt_marked,
     ast_stmt_return,
     ast_stmt_scope_member,
-    ast_stmt_shield,
     ast_stmt_switch,
-    ast_stmt_switched,
     ast_stmt_task_group,
-    ast_stmt_transact,
-    ast_stmt_unsafe,
     ast_stmt_val,
-    ast_stmt_while,
     ast_stmt_emit,
     authority_grantable_roots,
     derivation_identity,
@@ -972,9 +939,16 @@ sema_compiler_index_fact_registry: fn(registration: SemaRegistrationGraph) -> TC
         ^members: [String]{}
         loop registration_module_index in 0..<registration.modules.len() {
             loop item_index in 0..<registration.modules[registration_module_index].program.items.len() {
-                if registration.modules[registration_module_index].program.items[item_index] == .EffectDecl(declaration) {
-                    parts: declaration.name.split(".").to_list()
-                    if parts.len() == 2 && parts[0] == root { members.push(parts[1].copy()) }
+                if registration.modules[registration_module_index].program.items[item_index] == .Struct(definition) && definition.effect_impl == .Val(declared) {
+                    loop declaration in declared.decls {
+                        parts: declaration.name.split(".").to_list()
+                        if parts.len() == 2 && parts[0] == root { members.push(parts[1].copy()) }
+                    }
+                } else if registration.modules[registration_module_index].program.items[item_index] == .Enum(definition) && definition.effect_impl == .Val(declared) {
+                    loop declaration in declared.decls {
+                        parts: declaration.name.split(".").to_list()
+                        if parts.len() == 2 && parts[0] == root { members.push(parts[1].copy()) }
+                    }
                 }
             }
         }
@@ -1021,7 +995,7 @@ sema_compiler_index_fact_registry: fn(registration: SemaRegistrationGraph) -> TC
     }
     loop registration_module_index in 0..<registration.modules.len() {
         loop item_index in 0..<registration.modules[registration_module_index].program.items.len() {
-            if registration.modules[registration_module_index].program.items[item_index] == .Tag(tag_value) {
+            if registration.modules[registration_module_index].program.items[item_index] == .Struct(definition) && definition.tag == .Val(tag_value) {
                 ^deny: [String]{}
                 ^from: [String]{}
                 loop entry in tag_value.deny { deny.push(sema_graph_name_text(registration, entry.name)) }
@@ -1086,15 +1060,11 @@ sema_compiler_index_item_shape: fn(item: Item) -> String {
         .TypeAlias(_) -> 4
         .UnitFamily(_) -> 5
         .Trait(_) -> 6
-        .Tag(_) -> 7
-        .EffectDecl(_) -> 8
-        .Impl(_) -> 9
-        .Const(_) -> 10
-        .Test(_) -> 11
-        .Module(_) -> 13
-        .TemplateLoop(_) -> 17
-        .MarkerDecl(_) -> 20
-        .FactDecl(_) -> 21
+        .Impl(_) -> 7
+        .Const(_) -> 8
+        .Test(_) -> 9
+        .Module(_) -> 10
+        .Comptime(_) -> 11
     }
     "Discriminant({index})"
 }
@@ -1108,15 +1078,11 @@ sema_compiler_index_item_span: fn(item: Item) -> Span {
         .TypeAlias(value) -> value.span
         .UnitFamily(value) -> value.span
         .Trait(value) -> value.span
-        .Tag(value) -> value.span
-        .EffectDecl(value) -> value.span
         .Impl(value) -> value.span
         .Const(value) -> value.span
         .Test(value) -> value.span
         .Module(value) -> value.span
-        .TemplateLoop(value) -> value.span
-        .MarkerDecl(value) -> value.span
-        .FactDecl(value) -> value.span
+        .Comptime(value) -> value.span
     }
 }
 
@@ -1207,37 +1173,19 @@ sema_compiler_index_stmt_shape: fn(tables: ASTTables, statement: StmtNode) -> St
         .Val -> 1
         .Assign -> 2
         .Return -> 3
-        .While -> 4
-        .For -> 5
-        .Switch -> 6
-        .Break -> 7
-        .BreakValue -> 8
-        .Continue -> 9
-        .BreakLabel -> 10
-        .BreakLabelValue -> 11
-        .ContinueLabel -> 12
-        .Loop -> 13
-        .CountedLoop -> 14
-        .Unsafe -> 15
-        .Impure -> 16
-        .Reactive -> 17
-        .Shield | .Defer -> 18
-        .Switched -> 19
-        .Region -> 20
-        .Policy -> 21
-        .TaskGroup -> 22
-        .Layout -> 23
-        .AuthorityScope -> 24
-        .ComptimeIf -> 25
-        .ComptimeSwitch -> 26
-        .ComptimeBlock -> 27
-        .ContextBlock -> 28
-        .Live -> 29
-        .AssumeDet -> 30
-        .Transact -> 31
-        .Emit -> 32
-        .ScopeMember -> 33
-        .DeferClose -> 34
+        .Switch -> 4
+        .Jump -> 5
+        .Loop -> 6
+        .Marked -> 7
+        .Defer -> 8
+        .TaskGroup -> 9
+        .AuthorityScope -> 10
+        .ComptimeIf -> 11
+        .ComptimeSwitch -> 12
+        .ComptimeBlock -> 13
+        .Emit -> 14
+        .ScopeMember -> 15
+        .DeferClose -> 16
     }
     "Discriminant({index})"
 }
@@ -1254,35 +1202,16 @@ sema_compiler_index_stmt_span: fn(tables: ASTTables, own: ASTTables, statement: 
             Span{start: ast_over_expr_span(tables, own, v.place).start, end: ast_over_expr_span(tables, own, v.value).end}
         }
         .Return -> ast_over_stmt_return(tables, own, statement).span
-        .While -> ast_over_stmt_while(tables, own, statement).span
-        .For -> ast_over_stmt_for(tables, own, statement).span
         .Switch -> ast_over_stmt_switch(tables, own, statement).span
-        .Break -> ast_over_stmt_break(tables, own, statement).span
-        .BreakValue -> ast_over_stmt_break_value(tables, own, statement).span
-        .Continue -> ast_over_stmt_continue(tables, own, statement).span
-        .BreakLabel -> ast_over_stmt_break_label(tables, own, statement).span
-        .BreakLabelValue -> ast_over_stmt_break_label_value(tables, own, statement).span
-        .ContinueLabel -> ast_over_stmt_continue_label(tables, own, statement).span
+        .Jump -> ast_over_stmt_jump(tables, own, statement).span
         .Loop -> ast_over_stmt_loop(tables, own, statement).span
-        .CountedLoop -> ast_over_stmt_counted_loop(tables, own, statement).span
-        .Unsafe -> ast_over_stmt_unsafe(tables, own, statement).span
-        .Impure -> ast_over_stmt_impure(tables, own, statement).span
-        .Reactive -> ast_over_stmt_reactive(tables, own, statement).span
-        .Shield -> ast_over_stmt_shield(tables, own, statement).span
+        .Marked -> ast_over_stmt_marked(tables, own, statement).span
         .Defer -> ast_over_stmt_defer(tables, own, statement).span
-        .Switched -> ast_over_stmt_switched(tables, own, statement).span
-        .Region -> ast_over_stmt_region(tables, own, statement).span
-        .Policy -> ast_over_stmt_policy(tables, own, statement).span
         .TaskGroup -> ast_over_stmt_task_group(tables, own, statement).span
-        .Layout -> ast_over_stmt_layout(tables, own, statement).span
         .AuthorityScope -> ast_over_stmt_authority_scope(tables, own, statement).span
         .ComptimeIf -> ast_over_stmt_comptime_if(tables, own, statement).span
         .ComptimeSwitch -> ast_over_stmt_comptime_switch(tables, own, statement).span
         .ComptimeBlock -> ast_over_stmt_comptime_block(tables, own, statement).span
-        .ContextBlock -> ast_over_stmt_context_block(tables, own, statement).span
-        .Live -> ast_over_stmt_live(tables, own, statement).span
-        .AssumeDet -> ast_over_stmt_assume_det(tables, own, statement).span
-        .Transact -> ast_over_stmt_transact(tables, own, statement).span
         .Emit -> ast_over_stmt_emit(tables, own, statement).span
         .ScopeMember -> ast_over_stmt_scope_member(tables, own, statement).span
         .DeferClose -> ast_over_stmt_defer_close(tables, own, statement).span
@@ -1692,21 +1621,51 @@ sema_compiler_index_walk_stmt: fn(type_table: Interner, type_delta: ^[InternerDe
             value: ast_stmt_return(tables, statement).value
             if value == .Val(expr) { sema_compiler_index_walk_expr_slot(type_table, ^type_delta, ^state, tables, "value", expr) }
         }
-        .BreakValue -> { sema_compiler_index_walk_expr_slot(type_table, ^type_delta, ^state, tables, "value", ast_stmt_break_value(tables, statement).value) }
-        .BreakLabelValue -> {
-            sema_compiler_index_walk_expr_slot(type_table, ^type_delta, ^state, tables, "value", ast_stmt_break_label_value(tables, statement).value)
+        .Jump -> {
+            if ast_stmt_jump(tables, statement).value == .Val(expr) {
+                sema_compiler_index_walk_expr_slot(type_table, ^type_delta, ^state, tables, "value", expr)
+            }
         }
-        .While -> {
-            while_view: ast_stmt_while(tables, statement)
-            sema_compiler_index_walk_expr_slot(type_table, ^type_delta, ^state, tables, "condition", while_view.cond)
+        .Loop -> {
+            loop_view: ast_stmt_loop(tables, statement)
+            if loop_view.head == {
+                .Forever -> {}
+                .While(cond) -> {
+                    sema_compiler_index_walk_expr_slot(type_table, ^type_delta, ^state, tables, "condition", cond)
+                }
+                .For(_, _, _, kind, _) -> {
+                    sema_compiler_index_walk_for_kind(type_table, ^type_delta, ^state, tables, kind)
+                }
+                .Counted(init, cond, step) -> {
+                    sema_compiler_index_walk_expr_slot(type_table, ^type_delta, ^state, tables, "init", init.init)
+                    sema_compiler_index_walk_expr_slot(type_table, ^type_delta, ^state, tables, "condition", cond)
+                    if step == .Val(step_statement) {
+                        old_slot: state.slot
+                        old_list: state.slot_is_list
+                        state.slot = "afterthought"
+                        state.slot_is_list = false
+                        sema_compiler_index_walk_stmt(type_table, ^type_delta, ^state, tables, step_statement)
+                        state.slot = old_slot.copy()
+                        state.slot_is_list = old_list
+                    }
+                }
+            }
             // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-            sema_compiler_index_walk_stmt_slot(type_table, ^type_delta, ^state, tables, "body", ast_view_owned(while_view.body))
+            sema_compiler_index_walk_stmt_slot(type_table, ^type_delta, ^state, tables, "body", ast_view_owned(loop_view.body))
         }
-        .For -> {
-            for_view: ast_stmt_for(tables, statement)
-            sema_compiler_index_walk_for_kind(type_table, ^type_delta, ^state, tables, for_view.kind)
+        .Marked -> {
+            marked_view: ast_stmt_marked(tables, statement)
+            if marked_view.kind == .ContextBlock(fields) {
+                old_slot: state.slot
+                old_list: state.slot_is_list
+                state.slot = "fields"
+                state.slot_is_list = true
+                loop field in fields { sema_compiler_index_walk_expr(type_table, ^type_delta, ^state, tables, field.value) }
+                state.slot = old_slot.copy()
+                state.slot_is_list = old_list
+            }
             // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-            sema_compiler_index_walk_stmt_slot(type_table, ^type_delta, ^state, tables, "body", ast_view_owned(for_view.body))
+            sema_compiler_index_walk_stmt_slot(type_table, ^type_delta, ^state, tables, "body", ast_view_owned(marked_view.body))
         }
         .Switch -> {
             switch_view: ast_stmt_switch(tables, statement)
@@ -1727,55 +1686,15 @@ sema_compiler_index_walk_stmt: fn(type_table: Interner, type_delta: ^[InternerDe
             }
         }
         // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-        .Loop -> { sema_compiler_index_walk_stmt_slot(type_table, ^type_delta, ^state, tables, "body", ast_view_owned(ast_stmt_loop(tables, statement).body)) }
-        // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-        .Reactive -> { sema_compiler_index_walk_stmt_slot(type_table, ^type_delta, ^state, tables, "body", ast_view_owned(ast_stmt_reactive(tables, statement).body)) }
-        // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-        .Shield -> { sema_compiler_index_walk_stmt_slot(type_table, ^type_delta, ^state, tables, "body", ast_view_owned(ast_stmt_shield(tables, statement).body)) }
-        // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
         .Defer -> { sema_compiler_index_walk_stmt_slot(type_table, ^type_delta, ^state, tables, "body", ast_view_owned(ast_stmt_defer(tables, statement).body)) }
-        // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-        .Switched -> { sema_compiler_index_walk_stmt_slot(type_table, ^type_delta, ^state, tables, "body", ast_view_owned(ast_stmt_switched(tables, statement).body)) }
-        // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-        .Region -> { sema_compiler_index_walk_stmt_slot(type_table, ^type_delta, ^state, tables, "body", ast_view_owned(ast_stmt_region(tables, statement).body)) }
-        // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-        .Policy -> { sema_compiler_index_walk_stmt_slot(type_table, ^type_delta, ^state, tables, "body", ast_view_owned(ast_stmt_policy(tables, statement).body)) }
-        // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-        .Layout -> { sema_compiler_index_walk_stmt_slot(type_table, ^type_delta, ^state, tables, "body", ast_view_owned(ast_stmt_layout(tables, statement).body)) }
         // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
         .AuthorityScope -> { sema_compiler_index_walk_stmt_slot(type_table, ^type_delta, ^state, tables, "body", ast_view_owned(ast_stmt_authority_scope(tables, statement).body)) }
         // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
         .ComptimeBlock -> { sema_compiler_index_walk_stmt_slot(type_table, ^type_delta, ^state, tables, "body", ast_view_owned(ast_stmt_comptime_block(tables, statement).body)) }
         // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-        .Live -> { sema_compiler_index_walk_stmt_slot(type_table, ^type_delta, ^state, tables, "body", ast_view_owned(ast_stmt_live(tables, statement).body)) }
-        // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-        .Transact -> { sema_compiler_index_walk_stmt_slot(type_table, ^type_delta, ^state, tables, "body", ast_view_owned(ast_stmt_transact(tables, statement).body)) }
-        // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-        .Unsafe -> { sema_compiler_index_walk_stmt_slot(type_table, ^type_delta, ^state, tables, "body", ast_view_owned(ast_stmt_unsafe(tables, statement).body)) }
-        // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-        .Impure -> { sema_compiler_index_walk_stmt_slot(type_table, ^type_delta, ^state, tables, "body", ast_view_owned(ast_stmt_impure(tables, statement).body)) }
-        // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
         .TaskGroup -> { sema_compiler_index_walk_stmt_slot(type_table, ^type_delta, ^state, tables, "body", ast_view_owned(ast_stmt_task_group(tables, statement).body)) }
         // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-        .AssumeDet -> { sema_compiler_index_walk_stmt_slot(type_table, ^type_delta, ^state, tables, "body", ast_view_owned(ast_stmt_assume_det(tables, statement).body)) }
-        // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
         .ScopeMember -> { sema_compiler_index_walk_stmt_slot(type_table, ^type_delta, ^state, tables, "body", ast_view_owned(ast_stmt_scope_member(tables, statement).body)) }
-        .CountedLoop -> {
-            counted: ast_stmt_counted_loop(tables, statement)
-            sema_compiler_index_walk_expr_slot(type_table, ^type_delta, ^state, tables, "init", counted.init.init)
-            sema_compiler_index_walk_expr_slot(type_table, ^type_delta, ^state, tables, "condition", counted.cond)
-            if counted.step == .Val(step_statement) {
-                old_slot: state.slot
-                old_list: state.slot_is_list
-                state.slot = "afterthought"
-                state.slot_is_list = false
-                sema_compiler_index_walk_stmt(type_table, ^type_delta, ^state, tables, step_statement)
-                state.slot = old_slot.copy()
-                state.slot_is_list = old_list
-            }
-            // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-            sema_compiler_index_walk_stmt_slot(type_table, ^type_delta, ^state, tables, "body", counted.body.copy())
-        }
         .ComptimeIf -> {
             comptime_if: ast_stmt_comptime_if(tables, statement)
             sema_compiler_index_walk_expr_slot(type_table, ^type_delta, ^state, tables, "condition", comptime_if.cond)
@@ -1785,19 +1704,6 @@ sema_compiler_index_walk_stmt: fn(type_table: Interner, type_delta: ^[InternerDe
                 sema_compiler_index_walk_stmt_slot(type_table, ^type_delta, ^state, tables, "else_body", body.copy())
             }
         }
-        .ContextBlock -> {
-            context_block: ast_stmt_context_block(tables, statement)
-            old_slot: state.slot
-            old_list: state.slot_is_list
-            state.slot = "fields"
-            state.slot_is_list = true
-            loop field in context_block.fields { sema_compiler_index_walk_expr(type_table, ^type_delta, ^state, tables, field.value) }
-            state.slot = old_slot.copy()
-            state.slot_is_list = old_list
-            // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-            sema_compiler_index_walk_stmt_slot(type_table, ^type_delta, ^state, tables, "body", context_block.body.copy())
-        }
-        .Break | .Continue | .BreakLabel | .ContinueLabel -> {}
     }
     ^_: state.parents.pop()
 }
@@ -1841,10 +1747,6 @@ sema_compiler_index_walk_derive_body: fn(type_table: Interner, type_delta: ^[Int
         if body_item == {
             .Item(item) -> { sema_compiler_index_walk_item(type_table, ^type_delta, ast_names, ^state, tables, item) }
             .Stmt(statement) -> { sema_compiler_index_walk_stmt(type_table, ^type_delta, ^state, tables, statement) }
-            .Loop(_, _, source, nested, _) -> {
-                sema_compiler_index_walk_expr(type_table, ^type_delta, ^state, tables, source)
-                sema_compiler_index_walk_derive_body(type_table, ^type_delta, ast_names, ^state, tables, nested)
-            }
             .If(cond, _, then_body, else_body, _) -> {
                 sema_compiler_index_walk_expr(type_table, ^type_delta, ^state, tables, cond)
                 sema_compiler_index_walk_derive_body(type_table, ^type_delta, ast_names, ^state, tables, then_body)
@@ -1934,8 +1836,10 @@ sema_compiler_index_walk_item: fn(type_table: Interner, type_delta: ^[InternerDe
             sema_compiler_index_walk_expr_slot(type_table, ^type_delta, ^state, tables, "value", definition.value)
         }
         .Test(definition) -> { sema_compiler_index_walk_stmt_slot(type_table, ^type_delta, ^state, tables, "body", definition.body) }
-        .TemplateLoop(definition) -> {
-            sema_compiler_index_walk_expr_slot(type_table, ^type_delta, ^state, tables, "source", definition.source)
+        .Comptime(definition) -> {
+            if definition.origin == .TemplateLoop(_, _, source) {
+                sema_compiler_index_walk_expr_slot(type_table, ^type_delta, ^state, tables, "source", source)
+            }
             old_slot: state.slot
             old_list: state.slot_is_list
             state.slot = "body"
@@ -1959,7 +1863,7 @@ sema_compiler_index_walk_item: fn(type_table: Interner, type_delta: ^[InternerDe
                 else -> {}
             }
         }
-        .UnitFamily(_) | .Trait(_) | .Tag(_) | .EffectDecl(_) | .MarkerDecl(_) | .FactDecl(_) -> {}
+        .UnitFamily(_) | .Trait(_) -> {}
     }
     ^_: state.parents.pop()
 }

@@ -213,29 +213,15 @@ use jet_foundation.[
     ast_expr_try,
     ast_expr_tuple_lit,
     ast_expr_unary,
-    ast_stmt_assume_det,
     ast_stmt_authority_scope,
     ast_stmt_comptime_if,
-    ast_stmt_context_block,
-    ast_stmt_counted_loop,
     ast_stmt_defer,
-    ast_stmt_for,
-    ast_stmt_impure,
     ast_stmt_kind,
-    ast_stmt_layout,
-    ast_stmt_live,
     ast_stmt_loop,
-    ast_stmt_policy,
-    ast_stmt_reactive,
-    ast_stmt_region,
+    ast_stmt_marked,
     ast_stmt_scope_member,
-    ast_stmt_shield,
     ast_stmt_switch,
-    ast_stmt_switched,
     ast_stmt_task_group,
-    ast_stmt_transact,
-    ast_stmt_unsafe,
-    ast_stmt_while,
     TYPE_ID_INT,
     InternerDelta,
     type_is_none,
@@ -1271,80 +1257,35 @@ priv sema_effect_for_body_span: fn(tables: ASTTables, kind: ForKind, loop_span: 
 sema_effect_collect_statement_spans: fn(tables: ASTTables, statements: [StmtNode], facts: ^SemaEffectBodyFacts) {
     loop statement in statements {
         if ast_stmt_kind(tables, statement) == {
-            .While -> {
-                while_view: ast_stmt_while(tables, statement)
-                // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-                body: ast_view_owned(while_view.body)
-                span: while_view.span
-                facts.loop_spans.push(SemaEffectLoopSpan{span: span, iterations: None})
-                sema_effect_collect_statement_spans(tables, body, ^facts)
-            }
-            .For -> {
-                for_view: ast_stmt_for(tables, statement)
-                // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-                body: ast_view_owned(for_view.body)
-                span: for_view.span
-                body_span: sema_effect_for_body_span(tables, for_view.kind, span)
-                iterations: sema_effect_for_iterations(tables, for_view.kind)
-                facts.loop_spans.push(SemaEffectLoopSpan{span: body_span, iterations: iterations})
-                sema_effect_collect_statement_spans(tables, body, ^facts)
-            }
             .Loop -> {
                 loop_view: ast_stmt_loop(tables, statement)
                 // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
                 body: ast_view_owned(loop_view.body)
                 span: loop_view.span
-                facts.loop_spans.push(SemaEffectLoopSpan{span: span, iterations: None})
+                if loop_view.head == .For(_, _, _, kind, _) {
+                    body_span: sema_effect_for_body_span(tables, kind, span)
+                    iterations: sema_effect_for_iterations(tables, kind)
+                    facts.loop_spans.push(SemaEffectLoopSpan{span: body_span, iterations: iterations})
+                } else {
+                    facts.loop_spans.push(SemaEffectLoopSpan{span: span, iterations: None})
+                }
                 sema_effect_collect_statement_spans(tables, body, ^facts)
             }
-            .CountedLoop -> {
-                counted_loop_view: ast_stmt_counted_loop(tables, statement)
+            .Marked -> {
+                marked_view: ast_stmt_marked(tables, statement)
                 // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-                body: ast_view_owned(counted_loop_view.body)
-                span: counted_loop_view.span
-                facts.loop_spans.push(SemaEffectLoopSpan{span: span, iterations: None})
-                sema_effect_collect_statement_spans(tables, body, ^facts)
-            }
-            .AssumeDet -> {
-                assume_det_view: ast_stmt_assume_det(tables, statement)
-                // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-                body: ast_view_owned(assume_det_view.body)
-                span: assume_det_view.span
-                facts.assume_det_spans.push(span)
-                sema_effect_collect_statement_spans(tables, body, ^facts)
-            }
-            .Transact -> {
-                transact_view: ast_stmt_transact(tables, statement)
-                // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-                body: ast_view_owned(transact_view.body)
-                implicit: transact_view.implicit
-                span: transact_view.span
-                nested: if facts.transact_spans.last() == .Val(outer) { sema_effect_span_contains(outer, span) } else { false }
-                if !implicit && !nested { facts.transact_spans.push(span) }
-                sema_effect_collect_statement_spans(tables, body, ^facts)
-            }
-            .Unsafe -> {
-                unsafe_view: ast_stmt_unsafe(tables, statement)
-                // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-                body: ast_view_owned(unsafe_view.body)
-                sema_effect_collect_statement_spans(tables, body, ^facts)
-            }
-            .Impure -> {
-                impure_view: ast_stmt_impure(tables, statement)
-                // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-                body: ast_view_owned(impure_view.body)
-                sema_effect_collect_statement_spans(tables, body, ^facts)
-            }
-            .Reactive -> {
-                reactive_view: ast_stmt_reactive(tables, statement)
-                // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-                body: ast_view_owned(reactive_view.body)
-                sema_effect_collect_statement_spans(tables, body, ^facts)
-            }
-            .Shield -> {
-                shield_view: ast_stmt_shield(tables, statement)
-                // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-                body: ast_view_owned(shield_view.body)
+                body: ast_view_owned(marked_view.body)
+                span: marked_view.span
+                if marked_view.kind == {
+                    .AssumeDet(_, _) -> {
+                        facts.assume_det_spans.push(span)
+                    }
+                    .Transact(implicit) -> {
+                        nested: if facts.transact_spans.last() == .Val(outer) { sema_effect_span_contains(outer, span) } else { false }
+                        if !implicit && !nested { facts.transact_spans.push(span) }
+                    }
+                    .Unsafe(_, _) | .Impure(_, _) | .Reactive | .Shield | .Switched(_) | .Region(_, _) | .Policy(_) | .Layout(_, _) | .ContextBlock(_) | .Live -> {}
+                }
                 sema_effect_collect_statement_spans(tables, body, ^facts)
             }
             .Defer -> {
@@ -1353,52 +1294,16 @@ sema_effect_collect_statement_spans: fn(tables: ASTTables, statements: [StmtNode
                 body: ast_view_owned(defer_view.body)
                 sema_effect_collect_statement_spans(tables, body, ^facts)
             }
-            .Switched -> {
-                switched_view: ast_stmt_switched(tables, statement)
-                // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-                body: ast_view_owned(switched_view.body)
-                sema_effect_collect_statement_spans(tables, body, ^facts)
-            }
-            .Region -> {
-                region_view: ast_stmt_region(tables, statement)
-                // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-                body: ast_view_owned(region_view.body)
-                sema_effect_collect_statement_spans(tables, body, ^facts)
-            }
-            .Policy -> {
-                policy_view: ast_stmt_policy(tables, statement)
-                // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-                body: ast_view_owned(policy_view.body)
-                sema_effect_collect_statement_spans(tables, body, ^facts)
-            }
             .TaskGroup -> {
                 task_group_view: ast_stmt_task_group(tables, statement)
                 // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
                 body: ast_view_owned(task_group_view.body)
                 sema_effect_collect_statement_spans(tables, body, ^facts)
             }
-            .Layout -> {
-                layout_view: ast_stmt_layout(tables, statement)
-                // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-                body: ast_view_owned(layout_view.body)
-                sema_effect_collect_statement_spans(tables, body, ^facts)
-            }
             .AuthorityScope -> {
                 authority_scope_view: ast_stmt_authority_scope(tables, statement)
                 // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
                 body: ast_view_owned(authority_scope_view.body)
-                sema_effect_collect_statement_spans(tables, body, ^facts)
-            }
-            .ContextBlock -> {
-                context_block_view: ast_stmt_context_block(tables, statement)
-                // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-                body: ast_view_owned(context_block_view.body)
-                sema_effect_collect_statement_spans(tables, body, ^facts)
-            }
-            .Live -> {
-                live_view: ast_stmt_live(tables, statement)
-                // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-                body: ast_view_owned(live_view.body)
                 sema_effect_collect_statement_spans(tables, body, ^facts)
             }
             .ScopeMember -> {
@@ -1423,7 +1328,7 @@ sema_effect_collect_statement_spans: fn(tables: ASTTables, statements: [StmtNode
                 sema_effect_collect_statement_spans(tables, then_body, ^facts)
                 if else_body == .Val(body) { sema_effect_collect_statement_spans(tables, body.copy(), ^facts) }
             }
-            .Expr | .Val | .Assign | .Return | .Break | .BreakValue | .Continue | .BreakLabel | .BreakLabelValue | .ContinueLabel | .ComptimeSwitch | .ComptimeBlock | .Emit | .DeferClose -> {}
+            .Expr | .Val | .Assign | .Return | .Jump | .ComptimeSwitch | .ComptimeBlock | .Emit | .DeferClose -> {}
         }
     }
 }
@@ -1457,7 +1362,18 @@ sema_effect_nondeterministic_core: fn(node: SemaEffectNode, expression: BodyNode
     loop entry in row {
         if entry.name.starts_with("!") { skip }
         root: sema_effect_root(entry.name)
-        if root == "Time" || root == "Rand" { return Val(api) }
+        if root == "Time" || root == "Rand" {
+            discharged: if node.rare == .Val(rare) {
+                provider: "core.effects/{root}"
+                loop active in rare.active_discharges {
+                    if active == provider || sema_effect_covers(active, provider) {
+                        break true
+                    }
+                } ?? false
+            } else { false }
+            if discharged { skip }
+            return Val(api)
+        }
     }
     None
 }
@@ -1892,9 +1808,17 @@ sema_effect_declarations_irreversible_fact: fn(declarations: [Item], effect_name
     root: sema_effect_root(base)
     ^root_fact: Bool?{None}
     loop item in declarations {
-        if item == .EffectDecl(declaration) {
-            if declaration.name == base { return Val(declaration.irreversible) }
-            if declaration.name == root { root_fact = Val(declaration.irreversible) }
+        if item == .Struct(definition) && definition.effect_impl == .Val(declared) {
+            loop declaration in declared.decls {
+                if declaration.name == base { return Val(declaration.irreversible) }
+                if declaration.name == root { root_fact = Val(declaration.irreversible) }
+            }
+        }
+        if item == .Enum(definition) && definition.effect_impl == .Val(declared) {
+            loop declaration in declared.decls {
+                if declaration.name == base { return Val(declaration.irreversible) }
+                if declaration.name == root { root_fact = Val(declaration.irreversible) }
+            }
         }
     }
     root_fact
@@ -4080,7 +4004,7 @@ sema_effect_module_cap_names: fn(items: [Item], diagnostics: ^[Diagnostic]) {
             .Trait(definition) -> {
                 if definition.cap == .Val(cap) { sema_effect_cap_entry_names(cap, ^diagnostics) }
             }
-            .Func(_) | .Distinct(_) | .TypeAlias(_) | .UnitFamily(_) | .Tag(_) | .EffectDecl(_) | .Impl(_) | .Const(_) | .Test(_) | .TemplateLoop(_) | .MarkerDecl(_) | .FactDecl(_) -> {}
+            .Func(_) | .Distinct(_) | .TypeAlias(_) | .UnitFamily(_) | .Impl(_) | .Const(_) | .Test(_) | .Comptime(_) -> {}
         }
     }
 }
@@ -4228,7 +4152,7 @@ sema_effect_nominal_cap: fn(nominal: SemaRegistrationNominal) -> ModuleCap? {
         if item == {
             .Struct(definition) -> return definition.cap.copy()
             .Enum(definition) -> return definition.cap.copy()
-            .Func(_) | .Distinct(_) | .TypeAlias(_) | .UnitFamily(_) | .Trait(_) | .Tag(_) | .EffectDecl(_) | .Impl(_) | .Const(_) | .Test(_) | .Module(_) | .TemplateLoop(_) | .MarkerDecl(_) | .FactDecl(_) -> {}
+            .Func(_) | .Distinct(_) | .TypeAlias(_) | .UnitFamily(_) | .Trait(_) | .Impl(_) | .Const(_) | .Test(_) | .Module(_) | .Comptime(_) -> {}
         }
     }
     None
@@ -6939,7 +6863,7 @@ priv sema_effect_nominal_check_rule: fn(type_table: Interner, type_delta: ^[Inte
                     base_id: types_intern_syntax(type_table, ^type_delta, definition.base)
                     return sema_effect_type_check_rule(type_table, ^type_delta, modules, registration_modules, nom_ref.module_index, symbols, base_id, ^seen)
                 }
-                .Func(_) | .Struct(_) | .Enum(_) | .UnitFamily(_) | .Trait(_) | .Tag(_) | .EffectDecl(_) | .Impl(_) | .Const(_) | .Test(_) | .Module(_) | .TemplateLoop(_) | .MarkerDecl(_) | .FactDecl(_) -> {}
+                .Func(_) | .Struct(_) | .Enum(_) | .UnitFamily(_) | .Trait(_) | .Impl(_) | .Const(_) | .Test(_) | .Module(_) | .Comptime(_) -> {}
             }
         }
         return None
@@ -7021,7 +6945,7 @@ priv sema_effect_nominal_holds_view_in: fn(type_table: Interner, type_delta: ^[I
                     base_id: types_intern_syntax(type_table, ^type_delta, definition.base)
                     return sema_effect_type_holds_view_in(type_table, ^type_delta, modules, registration_modules, nom_ref.module_index, symbols, base_id, ^seen)
                 }
-                .Func(_) | .Struct(_) | .Enum(_) | .UnitFamily(_) | .Trait(_) | .Tag(_) | .EffectDecl(_) | .Impl(_) | .Const(_) | .Test(_) | .Module(_) | .TemplateLoop(_) | .MarkerDecl(_) | .FactDecl(_) -> {}
+                .Func(_) | .Struct(_) | .Enum(_) | .UnitFamily(_) | .Trait(_) | .Impl(_) | .Const(_) | .Test(_) | .Module(_) | .Comptime(_) -> {}
             }
         }
         return false
@@ -9874,7 +9798,7 @@ sema_effect_seal_plain: fn(node: SemaEffectNode) -> Bool {
         if rare.context_reads.len() > 0 || rare.context_keys.len() > 0 || rare.comptime_inputs.len() > 0 {
             return false
         }
-        if rare.library_rows.len() > 0 || rare.library_denials.len() > 0 || rare.hook_lambdas.len() > 0 {
+        if rare.library_rows.len() > 0 || rare.library_denials.len() > 0 || rare.hook_lambdas.len() > 0 || rare.direct_library.len() > 0 || rare.discharged_calls.len() > 0 {
             return false
         }
     }
@@ -12205,7 +12129,7 @@ sema_effects_check_modules: fn(type_delta: ^[InternerDelta], modules: ^[SemaGrap
     callers: sema_effect_callers(nodes, table)
     reaches: sema_effect_solve_reaches(nodes, callers, inputs, threads)!
     ^solved: sema_effect_solve(nodes, callers)
-    sema_library_effect_fold_providers(^solved, reaches.library)
+    sema_library_effect_fold_providers(^solved, nodes, callers, reaches.library)
     loop module_index in 0..<inputs.len() {
         ^facts: sema_effect_shared_facts(modules[inputs[module_index].module_index].call_facts)
         if facts.len() == 0 { skip }

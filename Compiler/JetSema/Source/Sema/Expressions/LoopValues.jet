@@ -11,9 +11,11 @@ use jet_foundation.[
     IndexKind,
     Interner,
     InternerDelta,
+    JumpKind,
     Lambda,
     LambdaBody,
     LambdaParam,
+    LoopHead,
     NameTable,
     NamedSpan,
     SemaCollectionKind,
@@ -39,33 +41,19 @@ use jet_foundation.[
     ast_add_expr_method_call,
     ast_add_expr_typed_lit,
     ast_add_stmt_assign,
-    ast_add_stmt_assume_det,
     ast_add_stmt_authority_scope,
-    ast_add_stmt_break_value,
     ast_add_stmt_comptime_block,
     ast_add_stmt_comptime_if,
     ast_add_stmt_comptime_switch,
-    ast_add_stmt_context_block,
-    ast_add_stmt_counted_loop,
     ast_add_stmt_defer,
     ast_add_stmt_expr,
-    ast_add_stmt_for,
-    ast_add_stmt_impure,
-    ast_add_stmt_layout,
-    ast_add_stmt_live,
+    ast_add_stmt_jump,
     ast_add_stmt_loop,
-    ast_add_stmt_policy,
-    ast_add_stmt_reactive,
-    ast_add_stmt_region,
+    ast_add_stmt_marked,
     ast_add_stmt_scope_member,
-    ast_add_stmt_shield,
     ast_add_stmt_switch,
-    ast_add_stmt_switched,
     ast_add_stmt_task_group,
-    ast_add_stmt_transact,
-    ast_add_stmt_unsafe,
     ast_add_stmt_val,
-    ast_add_stmt_while,
     ast_binding,
     ast_empty_lambda_meta,
     ast_list_owned,
@@ -73,31 +61,17 @@ use jet_foundation.[
     ast_over_expr_kind,
     ast_over_expr_lambda,
     ast_over_expr_span,
-    ast_over_stmt_assume_det,
     ast_over_stmt_authority_scope,
     ast_over_stmt_comptime_block,
     ast_over_stmt_comptime_if,
     ast_over_stmt_comptime_switch,
-    ast_over_stmt_context_block,
-    ast_over_stmt_counted_loop,
     ast_over_stmt_defer,
-    ast_over_stmt_for,
-    ast_over_stmt_impure,
     ast_over_stmt_kind,
-    ast_over_stmt_layout,
-    ast_over_stmt_live,
     ast_over_stmt_loop,
-    ast_over_stmt_policy,
-    ast_over_stmt_reactive,
-    ast_over_stmt_region,
+    ast_over_stmt_marked,
     ast_over_stmt_scope_member,
-    ast_over_stmt_shield,
     ast_over_stmt_switch,
-    ast_over_stmt_switched,
     ast_over_stmt_task_group,
-    ast_over_stmt_transact,
-    ast_over_stmt_unsafe,
-    ast_over_stmt_while,
     ast_over_stmt_emit,
     checked_generated_local,
     interner,
@@ -132,7 +106,7 @@ sema_loop_value_check_result_exit: fn(type_delta: [InternerDelta], program: Sema
     sema_loop_value_set_result_type(^check.context, frame_index, common)
     if type_identity_equal(types_syntax(program.registration_graph.interner, type_delta, common), types_syntax(program.registration_graph.interner, type_delta, value.ty)) { return Val(value) }
     if sema_expr_numeric_value_widening(program.registration_graph.interner, type_delta, value, common) == (Val(true)) {
-        line: sema_source_line_at(environment.source_segments, value.span) ?? 0
+        line: sema_shared_source_line_at(environment.source_segments, value.span) ?? 0
         return sema_expr_numeric_literal_conversion(program.registration_graph.interner, type_delta, value, common, value.span, line, ^check.diagnostics)
     }
     Val(value)
@@ -168,7 +142,7 @@ sema_loop_value_check_collecting_item: fn(type_delta: ^[InternerDelta], tables: 
     sema_loop_value_set_collecting_type(program.registration_graph.interner, ^check.context, common)
     if type_identity_equal(types_syntax(program.registration_graph.interner, type_delta, common), types_syntax(program.registration_graph.interner, type_delta, checked.ty)) { return Val(checked) }
     if sema_expr_numeric_value_widening(program.registration_graph.interner, type_delta, checked, common) == (Val(true)) {
-        line: sema_source_line_at(environment.source_segments, checked.span) ?? 0
+        line: sema_shared_source_line_at(environment.source_segments, checked.span) ?? 0
         return sema_expr_numeric_literal_conversion(program.registration_graph.interner, type_delta, checked, common, checked.span, line, ^check.diagnostics)
     }
     Val(checked)
@@ -187,7 +161,7 @@ sema_loop_value_collect_push: fn(type_table: Interner, type_delta: ^[InternerDel
 sema_loop_value_collect_widen: fn(type_delta: [InternerDelta], value: TExpr, item_type: TypeID, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> TExpr? {
     if type_identity_equal(types_syntax(program.registration_graph.interner, type_delta, value.ty), types_syntax(program.registration_graph.interner, type_delta, item_type)) { return Val(value) }
     if sema_expr_numeric_value_widening(program.registration_graph.interner, type_delta, value, item_type) != (Val(true)) { return None }
-    line: sema_source_line_at(environment.source_segments, value.span) ?? 0
+    line: sema_shared_source_line_at(environment.source_segments, value.span) ?? 0
     sema_expr_numeric_literal_conversion(program.registration_graph.interner, type_delta, value, item_type, value.span, line, ^check.diagnostics)
 }
 
@@ -315,7 +289,7 @@ priv sema_loop_value_widen_result_break_statement: fn(type_delta: [InternerDelta
                     check.diagnostics.push(sema_error("E0076", value.span, "this loop breaks with `{type_name(types_syntax(program.registration_graph.interner, type_delta, value.ty))}`, but another exit uses `{type_name(types_syntax(program.registration_graph.interner, type_delta, result_type))}`", "an ordinary loop used as a value has one result type", "make every break payload use the same type"))
                     return false
                 }
-                line: sema_source_line_at(environment.source_segments, value.span) ?? 0
+                line: sema_shared_source_line_at(environment.source_segments, value.span) ?? 0
                 widened: sema_expr_numeric_literal_conversion(program.registration_graph.interner, type_delta, value, result_type, value.span, line, ^check.diagnostics) ?? return false
                 value = widened
             }
@@ -455,10 +429,10 @@ sema_loop_value_typed_head: fn(type_table: Interner, type_delta: [InternerDelta]
     head_binding: ast_add_stmt_val(^check.tables_own, ast_binding(sema_check_intern_name(ast_names, ^check.context, head_name), span, true, empty ?? return None, Val(span)))
     ^statements: [StmtNode]{head_binding}
     loop statement in filled { statements.push(statement) }
-    statements.push(ast_add_stmt_break_value(^check.tables_own, head, span))
+    statements.push(ast_add_stmt_jump(^check.tables_own, JumpKind.Break, None, Val(head), span))
     ^meta: ast_empty_lambda_meta()
     meta.result_loop = true
-    value_loop: ast_add_stmt_loop(^check.tables_own, statements, span, false, None)
+    value_loop: ast_add_stmt_loop(^check.tables_own, LoopHead.Forever, statements, span, false, None)
     lambda: Lambda{take_names: [NamedSpan]{}, params: [LambdaParam]{}, effects: None, body: LambdaBody.Block{body: [StmtNode]{value_loop}}, span: span, meta: meta}
     callee: ast_add_expr_lambda(^check.tables_own, lambda, AST_NODE_GENERATED)
     Val(ast_add_expr_call_value(^check.tables_own, callee, [CallArg]{}, span, AST_NODE_GENERATED))
@@ -500,66 +474,26 @@ sema_loop_value_head_items: fn(ast_names: NameTable, tables: ASTTables, statemen
                 item_span: ast_over_expr_span(tables, check.tables_own, item)
                 if entry_value == {
                     .Val(value) -> {
-                        // copy: the place holds its own `head`; the caller keeps `head`.
-                        place: ast_add_expr_index(^check.tables_own, head.copy(), item, item_span, IndexKind.Unknown, AST_NODE_GENERATED)
-                        // copy: `ast_add_stmt_assign` stores its own `value`; `value` is bound from a borrowed value.
-                        ast_add_stmt_assign(^check.tables_own, place, None, item_span, value.copy())
+                        place: ast_add_expr_index(^check.tables_own, head, item, item_span, IndexKind.Unknown, AST_NODE_GENERATED)
+                        ast_add_stmt_assign(^check.tables_own, place, None, item_span, value)
                     }
                     .None -> {
                         argument: CallArg{convention: AccessConvention.Read, expr: item, span: item_span, flags: AST_EMPTY_CALL_ARG_FLAGS, label: None, spread: false}
-                        // copy: `ast_add_expr_method_call` stores its own `head`; the caller keeps `head`.
-                        add_call: ast_add_expr_method_call(^check.tables_own, head.copy(), sema_check_intern_name(ast_names, ^check.context, "add"), item_span, [Type]{}, [Type]{}, [CallArg]{argument}, AST_NODE_GENERATED)
+                        add_call: ast_add_expr_method_call(^check.tables_own, head, sema_check_intern_name(ast_names, ^check.context, "add"), item_span, [Type]{}, [Type]{}, [CallArg]{argument}, AST_NODE_GENERATED)
                         ast_add_stmt_expr(^check.tables_own, add_call)
                     }
                 }
             }
-            .While -> {
-                while_view: ast_over_stmt_while(tables, check.tables_own, statement)
-                cond: while_view.cond
-                // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-                body: ast_view_owned(while_view.body)
-                span: while_view.span
-                arrow_body: while_view.arrow_body
-                label: while_view.label
-                while_body: sema_loop_value_head_items_in(ast_names, tables, body, head, entry_value, ^check)
-                ast_add_stmt_while(^check.tables_own, cond, while_body, span, arrow_body, label)
-            }
-            .For -> {
-                for_view: ast_over_stmt_for(tables, check.tables_own, statement)
-                var: for_view.var
-                var_span: for_view.var_span
-                var2: for_view.var2
-                kind: ast_over_stmt_for(tables, check.tables_own, statement).kind
-                body: ast_view_owned(for_view.body)
-                span: for_view.span
-                arrow_body: for_view.arrow_body
-                label: for_view.label
-                auto_vectorization: ast_over_stmt_for(tables, check.tables_own, statement).auto_vectorization
-                for_body: sema_loop_value_head_items_in(ast_names, tables, body, head, entry_value, ^check)
-                ast_add_stmt_for(^check.tables_own, var, var_span, var2, kind, for_body, span, arrow_body, label, auto_vectorization)
-            }
             .Loop -> {
                 loop_view: ast_over_stmt_loop(tables, check.tables_own, statement)
+                loop_head: loop_view.head.copy()
                 // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
                 body: ast_view_owned(loop_view.body)
                 span: loop_view.span
                 arrow_body: loop_view.arrow_body
                 label: loop_view.label
                 loop_body: sema_loop_value_head_items_in(ast_names, tables, body, head, entry_value, ^check)
-                ast_add_stmt_loop(^check.tables_own, loop_body, span, arrow_body, label)
-            }
-            .CountedLoop -> {
-                counted_loop_view: ast_over_stmt_counted_loop(tables, check.tables_own, statement)
-                init: ast_over_stmt_counted_loop(tables, check.tables_own, statement).init
-                cond: counted_loop_view.cond
-                step: counted_loop_view.step
-                // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-                body: ast_view_owned(counted_loop_view.body)
-                span: counted_loop_view.span
-                arrow_body: counted_loop_view.arrow_body
-                label: counted_loop_view.label
-                counted_body: sema_loop_value_head_items_in(ast_names, tables, body, head, entry_value, ^check)
-                ast_add_stmt_counted_loop(^check.tables_own, init, cond, step, counted_body, span, arrow_body, label)
+                ast_add_stmt_loop(^check.tables_own, loop_head, loop_body, span, arrow_body, label)
             }
             .Switch -> {
                 switch_view: ast_over_stmt_switch(tables, check.tables_own, statement)
@@ -596,41 +530,15 @@ sema_loop_value_head_items: fn(ast_names: NameTable, tables: ASTTables, statemen
                 if_else: sema_loop_value_head_items_else(ast_names, tables, ast_list_owned(else_body), head, entry_value, ^check)
                 ast_add_stmt_comptime_if(^check.tables_own, cond, cond_span, if_then, if_else, span, selected_then)
             }
-            .Unsafe -> {
-                unsafe_view: ast_over_stmt_unsafe(tables, check.tables_own, statement)
-                audit: unsafe_view.audit
-                audit_expr: unsafe_view.audit_expr
+            .Marked -> {
+                marked_view: ast_over_stmt_marked(tables, check.tables_own, statement)
+                marker: marked_view.marker.copy()
+                kind: marked_view.kind.copy()
                 // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-                body: ast_view_owned(unsafe_view.body)
-                span: unsafe_view.span
-                unsafe_body: sema_loop_value_head_items_in(ast_names, tables, body, head, entry_value, ^check)
-                ast_add_stmt_unsafe(^check.tables_own, audit, audit_expr, unsafe_body, span)
-            }
-            .Impure -> {
-                impure_view: ast_over_stmt_impure(tables, check.tables_own, statement)
-                reason: impure_view.reason
-                reason_expr: impure_view.reason_expr
-                // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-                body: ast_view_owned(impure_view.body)
-                span: impure_view.span
-                impure_body: sema_loop_value_head_items_in(ast_names, tables, body, head, entry_value, ^check)
-                ast_add_stmt_impure(^check.tables_own, reason, reason_expr, impure_body, span)
-            }
-            .Reactive -> {
-                reactive_view: ast_over_stmt_reactive(tables, check.tables_own, statement)
-                // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-                body: ast_view_owned(reactive_view.body)
-                span: reactive_view.span
-                reactive_body: sema_loop_value_head_items_in(ast_names, tables, body, head, entry_value, ^check)
-                ast_add_stmt_reactive(^check.tables_own, reactive_body, span)
-            }
-            .Shield -> {
-                shield_view: ast_over_stmt_shield(tables, check.tables_own, statement)
-                // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-                body: ast_view_owned(shield_view.body)
-                span: shield_view.span
-                shield_body: sema_loop_value_head_items_in(ast_names, tables, body, head, entry_value, ^check)
-                ast_add_stmt_shield(^check.tables_own, shield_body, span)
+                body: ast_view_owned(marked_view.body)
+                span: marked_view.span
+                marked_body: sema_loop_value_head_items_in(ast_names, tables, body, head, entry_value, ^check)
+                ast_add_stmt_marked(^check.tables_own, marker, kind, marked_body, span)
             }
             .Defer -> {
                 defer_view: ast_over_stmt_defer(tables, check.tables_own, statement)
@@ -645,35 +553,6 @@ sema_loop_value_head_items: fn(ast_names: NameTable, tables: ASTTables, statemen
                 defer_body: sema_loop_value_head_items_in(ast_names, tables, body, head, entry_value, ^check)
                 ast_add_stmt_defer(^check.tables_own, w, ws, sc, sic, scs, defer_body, span)
             }
-            .Switched -> {
-                switched_view: ast_over_stmt_switched(tables, check.tables_own, statement)
-                marker: ast_over_stmt_switched(tables, check.tables_own, statement).marker
-                // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-                body: ast_view_owned(switched_view.body)
-                span: switched_view.span
-                switched_body: sema_loop_value_head_items_in(ast_names, tables, body, head, entry_value, ^check)
-                ast_add_stmt_switched(^check.tables_own, marker, switched_body, span)
-            }
-            .Region -> {
-                region_view: ast_over_stmt_region(tables, check.tables_own, statement)
-                name: region_view.name
-                name_span: region_view.name_span
-                // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-                body: ast_view_owned(region_view.body)
-                span: region_view.span
-                region_body: sema_loop_value_head_items_in(ast_names, tables, body, head, entry_value, ^check)
-                ast_add_stmt_region(^check.tables_own, name, name_span, region_body, span)
-            }
-            .Policy -> {
-                policy_view: ast_over_stmt_policy(tables, check.tables_own, statement)
-                // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-                declarations: ast_view_owned(policy_view.declarations)
-                // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-                body: ast_view_owned(policy_view.body)
-                span: policy_view.span
-                policy_body: sema_loop_value_head_items_in(ast_names, tables, body, head, entry_value, ^check)
-                ast_add_stmt_policy(^check.tables_own, declarations, policy_body, span)
-            }
             .TaskGroup -> {
                 task_group_view: ast_over_stmt_task_group(tables, check.tables_own, statement)
                 name: task_group_view.name
@@ -684,16 +563,6 @@ sema_loop_value_head_items: fn(ast_names: NameTable, tables: ASTTables, statemen
                 span: task_group_view.span
                 task_group_body: sema_loop_value_head_items_in(ast_names, tables, body, head, entry_value, ^check)
                 ast_add_stmt_task_group(^check.tables_own, name, name_span, args, task_group_body, span)
-            }
-            .Layout -> {
-                layout_view: ast_over_stmt_layout(tables, check.tables_own, statement)
-                name: layout_view.name
-                name_span: layout_view.name_span
-                // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-                body: ast_view_owned(layout_view.body)
-                span: layout_view.span
-                layout_body: sema_loop_value_head_items_in(ast_names, tables, body, head, entry_value, ^check)
-                ast_add_stmt_layout(^check.tables_own, name, name_span, layout_body, span)
             }
             .AuthorityScope -> {
                 authority_scope_view: ast_over_stmt_authority_scope(tables, check.tables_own, statement)
@@ -716,43 +585,6 @@ sema_loop_value_head_items: fn(ast_names: NameTable, tables: ASTTables, statemen
                 comptime_block_body: sema_loop_value_head_items_in(ast_names, tables, body, head, entry_value, ^check)
                 ast_add_stmt_comptime_block(^check.tables_own, comptime_block_body, is_template_loop, span)
             }
-            .ContextBlock -> {
-                context_block_view: ast_over_stmt_context_block(tables, check.tables_own, statement)
-                // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-                fields: ast_view_owned(context_block_view.fields)
-                // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-                body: ast_view_owned(context_block_view.body)
-                span: context_block_view.span
-                context_block_body: sema_loop_value_head_items_in(ast_names, tables, body, head, entry_value, ^check)
-                ast_add_stmt_context_block(^check.tables_own, fields, context_block_body, span)
-            }
-            .Live -> {
-                live_view: ast_over_stmt_live(tables, check.tables_own, statement)
-                // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-                body: ast_view_owned(live_view.body)
-                span: live_view.span
-                live_body: sema_loop_value_head_items_in(ast_names, tables, body, head, entry_value, ^check)
-                ast_add_stmt_live(^check.tables_own, live_body, span)
-            }
-            .AssumeDet -> {
-                assume_det_view: ast_over_stmt_assume_det(tables, check.tables_own, statement)
-                reason: assume_det_view.reason
-                reason_expr: assume_det_view.reason_expr
-                // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-                body: ast_view_owned(assume_det_view.body)
-                span: assume_det_view.span
-                assume_det_body: sema_loop_value_head_items_in(ast_names, tables, body, head, entry_value, ^check)
-                ast_add_stmt_assume_det(^check.tables_own, reason, reason_expr, assume_det_body, span)
-            }
-            .Transact -> {
-                transact_view: ast_over_stmt_transact(tables, check.tables_own, statement)
-                // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-                body: ast_view_owned(transact_view.body)
-                implicit: transact_view.implicit
-                span: transact_view.span
-                transact_body: sema_loop_value_head_items_in(ast_names, tables, body, head, entry_value, ^check)
-                ast_add_stmt_transact(^check.tables_own, transact_body, implicit, span)
-            }
             .ScopeMember -> {
                 scope_member_view: ast_over_stmt_scope_member(tables, check.tables_own, statement)
                 name: scope_member_view.name
@@ -768,7 +600,7 @@ sema_loop_value_head_items: fn(ast_names: NameTable, tables: ASTTables, statemen
                 scope_member_body: sema_loop_value_head_items_in(ast_names, tables, body, head, entry_value, ^check)
                 ast_add_stmt_scope_member(^check.tables_own, name, name_span, args, args_span, scope_member_body, dsl, dot_span, span)
             }
-            .Expr | .Val | .Assign | .Return | .Break | .BreakValue | .Continue | .BreakLabel | .BreakLabelValue | .ContinueLabel | .DeferClose -> statement
+            .Expr | .Val | .Assign | .Return | .Jump | .DeferClose -> statement
         }
         statements.push(rebuilt)
     }

@@ -9,19 +9,19 @@ use {
     effects: core.effects
     core.effects.[
         FixedClock,
+        HostFS,
         MemoryDatabase,
         MemoryEnvironment,
-        MemoryFS,
     ]
 }
 
-// A forwarding wrapper that delegates reads to an inner `FS` provider while
-// refusing writes — installing it narrows `FS` to `FS.Read` (`-[!FS.Replace]>`).
+// A forwarding wrapper that delegates reads to `HostFS` while refusing
+// writes — installing it genuinely narrows `FS` to `FS.Read` (`-[FS.Read, !FS.Replace]>`).
 ReadOnlyFS: struct {
-    inner: MemoryFS,
+    inner: HostFS,
 
     impl effects.FS {
-        read_text: fn(self, path: String) -> String IOError! {
+        read_text: fn(self, path: String) -[FS.Read]> String IOError! {
             Ok(self.inner.read_text(path)!)
         }
 
@@ -29,7 +29,7 @@ ReadOnlyFS: struct {
             Err(IOError.PermissionDenied(IOContext{operation: .Write, resource: Val(path.copy()), os_code: None, cause: Val("read-only wrapper")}))
         }
 
-        exists: fn(self, path: String) -> Bool {
+        exists: fn(self, path: String) -[FS.Read]> Bool {
             self.inner.exists(path)
         }
     }
@@ -65,11 +65,11 @@ read_banner: fn(path: String) -[Time, FS.Read, Env.Read]> String {
     "{mode}@{ts}:{body}"
 }
 
-read_db_tag: fn(key: String) -[DB.Read]> String {
+read_db_tag: fn(key: String) -[DB.Read, State]> String {
     DB.get_row(key) ?? "none"
 }
 
-write_and_read: fn(path: String, text: String) -[FS]> String {
+write_and_read: fn(path: String, text: String) -[FS, State.Replace]> String {
     FS.write_text(path, text) !! {
         return "denied:{FS.read_text(path) !! "missing"}"
     }
@@ -105,13 +105,13 @@ run_with_db_fake: fn() -[!DB]> String {
     tag
 }
 
-// Narrowing wrapper: installing `ReadOnlyFS` discharges `FS.Replace` even
-// though `write_and_read` invokes `FS.write_text`.
-run_read_only: fn() -[!FS.Replace]> String {
-    backing: MemoryFS.new().with_file("/banner.txt", "sealed")
+// Narrowing wrapper: installing `ReadOnlyFS{inner: HostFS{}}` keeps real host
+// reads (`FS.Read`) while discharging `FS.Replace` even though `write_and_read`
+// invokes `FS.write_text`.
+run_read_only: fn() -[FS.Read, !FS.Replace]> String {
     ^result: ""
-    #Context(FS: ReadOnlyFS{inner: backing}) {
-        result = write_and_read("/banner.txt", "blocked")
+    #Context(FS: ReadOnlyFS{inner: HostFS{}}) {
+        result = write_and_read("/nonexistent-jet-readonly-probe", "blocked")
     }
     result
 }
@@ -121,7 +121,7 @@ host_clock_positive: fn() -[Time]> Bool {
     Time.now_ms() > 0
 }
 
-run: fn() -[IO, Time, State.Replace]> {
+run: fn() -[IO, Time, FS.Read, State.Replace]> {
     print("{run_with_fakes()} | db={run_with_db_fake()}")
     print("readonly={run_read_only()}")
     print("ambient={host_clock_positive()}")

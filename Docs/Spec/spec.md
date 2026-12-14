@@ -3789,14 +3789,16 @@ covers that language only, and `FFI("<lib>")` or `python.FFI("<lib>")` narrows
 a grant to one library.
 
 The compiler builds in the **machine effects**: `Net`, `FS`, `IO`, `Time`,
-`Rand`, `Env`, `State`, `Context`, `Exec`, `GPU`, `FFI`, `Browser`, `Panic`,
+`Rand`, `Env`, `Exec`, `State`, `Context`, `GPU`, `FFI`, `Browser`, `Panic`,
 `Mem`, and `Unsafe`
-([Compiler/Prelude/Effects.jet](../../Compiler/Prelude/Effects.jet)). `DB`,
-`Log`, and `Secret` are Core's **service effects**, declared in
-[Core/Effects/Effects.jet](../../Core/Effects/Effects.jet) with `#FX(…)` above
-each one naming the machine effects it relies on: `DB` (with its cases
-`DB.Read`, `DB.Add`, `DB.Replace`, and `DB.Schema`) on `Net` and `FS`, `Log` on `IO`, `FS`, and `Net`,
-and `Secret` on `Env`, `FS`, and `Net`. A row that names
+([Core/Effects/Providers.jet](../../Core/Effects/Providers.jet) for the swappable
+service traits and [Compiler/Prelude/Effects.jet](../../Compiler/Prelude/Effects.jet)
+for the non-service machine effects). `DB`, `Log`, and `Secret` are Core's
+**service effects**, also declared as `#Effect` traits in
+[Core/Effects/Providers.jet](../../Core/Effects/Providers.jet) with `#FX(…)`
+naming the machine effects each relies on: `DB` (with its leaves `DB.Read`,
+`DB.Add`, `DB.Replace`, and `DB.Schema`) on `Net` and `FS`, `Log` on `IO`,
+`FS`, and `Net`, and `Secret` on `Env`, `FS`, and `Net`. A row that names
 a service effect may also do what its list names, so a `-[DB]>` function may
 read a file; a body that reaches anything else is E0740. A service effect is
 a bare name everywhere. Denials keep checking what a body really reaches, so
@@ -4030,8 +4032,9 @@ to be granted. `FFI` is grantable, so a package that allows `FFI` and denies
 nothing may call foreign code, while one that denies `Unsafe` may not.
 
 The effect list below is the one list of effect roots: one row per root that
-the three effect sources declare (the machine effects, Core's service effects
-in Core/Effects/Effects.jet, and the metaprogramming effects in
+the three effect sources declare (the unified service traits in
+Core/Effects/Providers.jet, the non-service machine effects in
+Compiler/Prelude/Effects.jet, and the metaprogramming effects in
 Core/Compiler/Meta.jet), in their canonical order, saying what the root
 covers. The roots keep their short words: `FS`, `Rand`, `Env` and `Exec`
 beside `Time` and `Browser`. Core operations record
@@ -4045,17 +4048,17 @@ these roots, and keep a more precise leaf when the operation supplies one.
 | `Time` | ambient clock, zone, sleep, and timer operations; `Time.Wait` is the deny-only wait |
 | `Rand` | ambient random operations |
 | `Env` | `core.sys` environment operations: `Env.Read` reads, `Env.Replace` sets and unsets |
+| `Exec` | argv, process, command, pipeline, and process watchers; `Exec.Args` and `Exec.Exit` |
+| `DB` | database operations; queries refine to `DB.Read`, inserts to `DB.Add`, updates and deletes to `DB.Replace`, and migrations (`db.migrate`) to `DB.Schema` |
+| `Log` | `core.log` operations |
+| `Secret` | decrypted repository-secret reads |
 | `State` | reading (`State.Read`) or changing (`State.Replace`) module state; needs no grant |
 | `Context` | reading the task context in source (`Context.Read`); needs no grant |
-| `Exec` | argv, process, command, pipeline, and process watchers; `Exec.Args` and `Exec.Exit` |
 | `GPU` | graphics and game operations |
 | `Browser` | browser or DOM provider operations |
 | `Panic` | deny-only: code that can stop with a panic |
 | `Mem` | deny-only: allocation, reference counting, and stack use (`Mem.Alloc`, `Mem.Rc`, `Mem.Stack`) |
 | `Unsafe` | deny-only: reaching `#Unsafe` code or foreign code outside Core; its kind `FFI` marks a call through a foreign-language boundary and stays grantable, with one package kind per language (`c.FFI`) |
-| `DB` | database operations; queries refine to `DB.Read`, inserts to `DB.Add`, updates and deletes to `DB.Replace`, and migrations (`db.migrate`) to `DB.Schema` |
-| `Log` | `core.log` operations |
-| `Secret` | decrypted repository-secret reads |
 | `Meta` | compiler operations of library code running inside the compiler: the deny-only marker roles `Meta.Note`, `Meta.Check`, `Meta.Generate` and `Meta.Wrap`, and the expert `Meta.Rewrite`, `Meta.Code` family and `Meta.Host` |
 
 Database operations refine `DB` to `DB.Read`, `DB.Add`, `DB.Replace`, and

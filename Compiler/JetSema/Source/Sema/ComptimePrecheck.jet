@@ -964,7 +964,7 @@ sema_comptime_precheck_enter_one: fn(environment: SemaScopeEnvironment, program:
 // prepared facts beside an empty table.
 sema_comptime_precheck_scope_to_environment: fn(slot: ^^SemaComptimeModuleScope, environment: ^SemaScopeEnvironment, module_identity: ModuleID) -> SemaComptimeModuleScope {
     held: slot.move()
-    environment.module_scope = Val(held.table.move())
+    environment.module_scope = Val(Shared{held.table.move()})
     SemaComptimeModuleScope{module_identity: held.module_identity.copy(), table: sema_scope_init(module_identity), applied: held.applied, diagnostics: held.diagnostics.move(), constants: held.constants.move(), version: held.version}
 }
 
@@ -1166,11 +1166,12 @@ sema_comptime_precheck_enter: fn(environment: ^SemaScopeEnvironment, program: Se
 // check's sema_comptime_scopes_prepare keeps it as it is.
 sema_comptime_precheck_thread_scopes: fn(type_table: Interner, type_delta: ^[InternerDelta], environment: SemaScopeEnvironment, source: SemaComptimeModuleScope, services: SemaHostServices) -> SemaComptimeScopes {
     if environment.module_scope == .Val(table) {
+        guard: table.guard_read()
         return SemaComptimeScopes{
             slots: [SemaComptimeModuleScope]{
                 SemaComptimeModuleScope{
                     module_identity: source.module_identity,
-                    table: sema_scope_light_copy(type_table, ^type_delta, table),
+                    table: sema_scope_light_copy(type_table, ^type_delta, guard.value),
                     applied: source.applied,
                     diagnostics: source.diagnostics.copy(),
                     constants: source.constants.copy(),
@@ -1601,7 +1602,7 @@ priv sema_comptime_walk_thread_init: fn(inputs: SemaComptimeWalkInputs, scope: S
     inputs_guard: inputs.shared.guard_read()
     scope_guard: scope.guard_read()
     ^environment: inputs_guard.value.environment.copy()
-    environment.module_scope = Val(scope_guard.value.table.copy())
+    environment.module_scope = Val(Shared{scope_guard.value.table.copy()})
     ^type_delta: [InternerDelta]{}
     scopes: sema_comptime_function_thread_scopes(inputs_guard.value.program.registration_graph.interner, ^type_delta, scope_guard.value, inputs_guard.value.services)
     {environment: environment.move(), scopes: scopes.move()}

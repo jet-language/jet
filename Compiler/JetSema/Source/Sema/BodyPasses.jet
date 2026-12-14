@@ -12,6 +12,7 @@ use jet_foundation.[
     InternerDelta,
     module_index,
     module_is_none,
+    module_none,
     module_text,
     Func,
     name_find,
@@ -524,7 +525,7 @@ priv sema_check_body_claim_stop_fallback: fn(type_delta: ^[InternerDelta], share
 }
 
 priv sema_check_body_claim_checked_shared: fn(type_delta: ^[InternerDelta], shared_env: Shared<SemaScopeEnvironment>, shared_prog: Shared<SemaBodyProgramShared>, part: ^SemaBodyPart, claim: SemaBodyClaim, module_index_value: Int, services: SemaHostServices) {
-    item: SemaBodyPart{scopes: part.scopes.copy(), bodies: [SemaClaimedBody]{}}
+    item: SemaBodyPart{scopes: replace(^part.scopes, sema_scope_init(module_none())), bodies: [SemaClaimedBody]{}}
     sema_body_item_guard: #Task(.Group) {
         worker: #Task sema_check_body_item(shared_env, shared_prog, ^^item, claim, module_index_value, services)
         ^checked: compiler_threads_try_join(worker) !! sema_check_body_claim_stop_fallback(^type_delta, shared_env, shared_prog, claim, module_index_value, err)
@@ -921,7 +922,10 @@ sema_check_stream_part_claims: fn(type_delta: ^[InternerDelta], shared_env: Shar
 // pass's (sema_check_body_part) or a stream module's, read in place through
 // the read parameter.
 sema_check_body_scope_copy: fn(type_table: Interner, type_delta: ^[InternerDelta], environment: SemaScopeEnvironment) -> SemaScopeTable {
-    if environment.module_scope == .Val(source) { return sema_scope_light_copy(type_table, ^type_delta, source) }
+    if environment.module_scope == .Val(source) {
+        guard: source.guard_read()
+        return sema_scope_light_copy(type_table, ^type_delta, guard.value)
+    }
     panic("the environment holds no module scope to copy")
 }
 
@@ -1122,7 +1126,7 @@ sema_check_bodies_parallel: fn(type_delta: ^[InternerDelta], environment: ^SemaS
     ^prepared: SemaPreparedBodies{scopes: [SemaScopeTable]{}, bodies: [SemaParallelBody]{}}
     job_count: jobs.len()
     pass: SemaBodyPass{plan: SemaBodyPlan{jobs: jobs, order: compiler_threads_heaviest_first(weights)}, queue: SemaBodyQueue{next: 0}, module_index: module_index_value, light: sema_scope_light_copy(program.registration_graph.interner, ^type_delta, scopes), services: host_hooks}
-    environment.module_scope = Val(scopes.move())
+    environment.module_scope = Val(Shared{scopes.move()})
     shared_env: Shared{environment.copy()}
     shared_prog: Shared{SemaBodyProgramShared{program: program.copy(), memory_plan: memory_plan.copy()}}
     ^placed: [SemaParallelBody?]{}
@@ -1147,9 +1151,12 @@ sema_check_bodies_parallel: fn(type_delta: ^[InternerDelta], environment: ^SemaS
 // threads back out (sema_check_bodies_parallel,
 // sema_check_stream_module_bodies).
 sema_check_body_scope_back: fn(environment: ^SemaScopeEnvironment) -> SemaScopeTable {
-    restored: environment.module_scope
-    environment.module_scope = None
-    restored.copy() ?? panic("the pass environment gave back no module scope")
+    restored: replace(^environment.module_scope, None)
+    if restored == .Val(shared_scope) {
+        ^guard: shared_scope.guard_edit()
+        return replace(^guard.value, sema_scope_init(module_none()))
+    }
+    panic("the pass environment gave back no module scope")
 }
 
 // Moves a thread's bodies into `placed`, each at its job position.
@@ -1637,7 +1644,7 @@ sema_check_stream_module_prep: fn(type_delta: ^[InternerDelta], environment: Sem
     scopes: sema_check_module_summary_scopes(^type_delta, ^entered, program, host_hooks, memory_plan, module_index_value, comptime_functions, comptime_rows, view_jobs, "", None, ^summary_checked)
     ^weights: [Int]{}
     method_jobs: sema_check_registered_parallel_method_jobs(entered, program, module_index_value, memory_plan, all_method_jobs, comptime_rows, ^weights)
-    entered.module_scope = Val(scopes.move())
+    entered.module_scope = Val(Shared{scopes.move()})
     held.push(entered)
     ^prep: SemaStreamModulePrep{environments: held.move(), method_jobs: method_jobs.move(), weights: weights.move(), summary_checked: summary_checked}
     if apart {

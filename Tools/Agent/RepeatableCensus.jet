@@ -2,7 +2,7 @@
 // Core mutating-boundary repeatability review census.
 //
 // Reads the canonical effect access classes and irreversibility facts directly
-// from Compiler/Prelude/Effects.jet and Core/Effects/Effects.jet, walks every
+// from Compiler/Prelude/Effects.jet and Core/Effects/Providers.jet, walks every
 // public Core source module listed in Compiler/Prelude/Core.rows, and reports
 // every exported function or method whose declared effect row mutates kept
 // state (EffectAccess.Adds or EffectAccess.Replaces) together with its
@@ -19,7 +19,7 @@ use {
 
 PRELUDE_EFFECTS_PATH: "Compiler/Prelude/Effects.jet"
 
-CORE_EFFECTS_PATH: "Core/Effects/Effects.jet"
+CORE_EFFECTS_PATH: "Core/Effects/Providers.jet"
 
 CORE_ROWS_PATH: "Compiler/Prelude/Core.rows"
 
@@ -397,12 +397,62 @@ parse_effect_vocabulary: fn(source: String, path: String) -> [EffectFact] Repeat
     Ok(facts)
 }
 
+parse_provider_effect_arg: fn(args: String, key: String) -> String? {
+    prefix: "{key}:"
+    loop part in args.split(",") {
+        trimmed: part.trim()
+        if trimmed.starts_with(prefix) {
+            return Val(trimmed.removeprefix(prefix).trim().copy())
+        }
+    }
+    None
+}
+
+parse_provider_effect_vocabulary: fn(source: String, path: String) -> [EffectFact] RepeatableCensusError! {
+    ^facts: [EffectFact]{}
+    ^pending_effect: String?{None}
+    loop raw_line in source.split("\n") {
+        trimmed: strip_line_comment(raw_line).trim().copy()
+        if trimmed == "" { skip }
+        if !raw_line.starts_with(" ") && !raw_line.starts_with("\t") && trimmed.starts_with("#Effect(") && trimmed.ends_with(")") {
+            pending_effect = Val(trimmed.removeprefix("#Effect(").removesuffix(")").trim().copy())
+            skip
+        }
+        if !raw_line.starts_with(" ") && !raw_line.starts_with("\t") && trimmed.starts_with("#FX(") { skip }
+        if !raw_line.starts_with(" ") && !raw_line.starts_with("\t") && pending_effect == .Val(effect_args) && (trimmed.ends_with(": trait {{") || trimmed.ends_with(": trait {{}}")) {
+            head: trimmed.removesuffix(" {{}}").removesuffix(" {{").removesuffix(": trait").trim().copy()
+            raw_access: parse_provider_effect_arg(effect_args, "access") ?? ".Reads"
+            access: if {
+                raw_access.ends_with("Replaces") -> "Replaces"
+                raw_access.ends_with("Adds") -> "Adds"
+                else -> "Reads"
+            }
+            irrev: (parse_provider_effect_arg(effect_args, "irreversible") ?? "false") == "true"
+            if parse_provider_effect_arg(effect_args, "leaf") == {
+                .Val(raw_leaf) -> {
+                    leaf: raw_leaf.removeprefix("\"").removesuffix("\"").copy()
+                    parent: parse_provider_effect_arg(effect_args, "parent") ?? ""
+                    if parent != "" && leaf != "" {
+                        facts.push(EffectFact{name: "{parent}.{leaf}", access: access, irreversible: irrev})
+                    }
+                }
+                .None -> facts.push(EffectFact{name: head, access: access, irreversible: irrev})
+            }
+        }
+        pending_effect = None
+    }
+    if facts.len() == 0 {
+        return Err(census_fail("{path} declared no #Effect trait vocabulary entries"))
+    }
+    Ok(facts)
+}
+
 load_vocabulary: fn() -[FS.Read]> [EffectFact] RepeatableCensusError! {
     prelude_text: files.read(PRELUDE_EFFECTS_PATH) !! return Err(census_fail("cannot read {PRELUDE_EFFECTS_PATH}: {err:Debug}"))
     core_text: files.read(CORE_EFFECTS_PATH) !! return Err(census_fail("cannot read {CORE_EFFECTS_PATH}: {err:Debug}"))
-    ^facts: parse_effect_vocabulary(prelude_text, PRELUDE_EFFECTS_PATH)!
-    core_facts: parse_effect_vocabulary(core_text, CORE_EFFECTS_PATH)!
-    loop fact in core_facts { facts.push(fact) }
+    ^facts: parse_provider_effect_vocabulary(core_text, CORE_EFFECTS_PATH)!
+    prelude_facts: parse_effect_vocabulary(prelude_text, PRELUDE_EFFECTS_PATH)!
+    loop fact in prelude_facts { facts.push(fact) }
     Ok(facts)
 }
 

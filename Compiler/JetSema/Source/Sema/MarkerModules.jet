@@ -3,7 +3,7 @@
 // spelling of its import alias and module path (`use core.http.server as
 // server` gives `#Server.Get`); a lowercase library part is E0087.
 use {
-    jet_foundation.[AST_NODE_GENERATED, ast_module_is_code, ASTTables, AppliedRuleApplication, CORE_FORMAT_NAMES, CompilerThreads, Diagnostic, EFFECT_VOCABULARY_ROOTS, EnumLitArg, ExprNode, Func, Item, MARKER_SOURCE, Marker, MarkerDecl, MarkerDeclParam, ModuleID, NAME_DOLLAR_SITES, Program, RuleSite, Span, TAppliedRuleArgumentMenu, TagDef, TextEdit, ast_add_expr_enum_lit, ast_add_expr_list_lit, ast_expr_kind, ast_program, compiler_threads_admit, compiler_threads_joined, compiler_threads_partition, core_bare_marker_module, diagnostic_with_edit, diagnostic_with_source_path, foundation_core_argument_menus, module_is_core, module_none, name_empty, name_find, owned_trait, registration_marker_rule, registration_marker_rules, sema_casing_marker_qualifier, InternerDelta, interner, NAME_DEFAULT, NAME_MARKER_UNSAFE, NameTable, NAME_MARKER_IMPURE, ast_name_text, Name, NAME_MARKER_FX]
+    jet_foundation.[AST_NODE_GENERATED, ast_module_is_code, ASTTables, AppliedRuleApplication, CORE_FORMAT_NAMES, CompilerThreads, Diagnostic, EFFECT_VOCABULARY_ROOTS, EffectImpl, EnumLitArg, ExprNode, Func, Item, MARKER_SOURCE, Marker, MarkerDecl, MarkerDeclParam, ModuleID, NAME_DOLLAR_SITES, Program, RuleSite, Span, TAppliedRuleArgumentMenu, TagDef, TextEdit, ast_add_expr_enum_lit, ast_add_expr_list_lit, ast_expr_kind, ast_program, compiler_threads_admit, compiler_threads_joined, compiler_threads_partition, core_bare_marker_module, diagnostic_with_edit, diagnostic_with_source_path, foundation_core_argument_menus, module_is_core, module_none, name_empty, name_find, owned_trait, registration_marker_rule, registration_marker_rules, sema_casing_marker_qualifier, InternerDelta, interner, NAME_DEFAULT, NAME_MARKER_UNSAFE, NameTable, NAME_MARKER_IMPURE, ast_name_text, Name, NAME_MARKER_FX]
     jet_parser.[parse_generated_source]
 }
 
@@ -115,7 +115,8 @@ sema_marker_module_case_error: fn(name: String, span: Span) -> Diagnostic? {
 sema_marker_module_rows: fn(items: [Item]) -> [Int] {
     ^rows: [Int]{}
     loop index in 0..<items.len() {
-        if items[index] == .MarkerDecl(_) { rows.push(index) }
+        if items[index] == .Struct(declared) && declared.marker != None { rows.push(index) }
+        if items[index] == .Impl(declared) && declared.derive != None { rows.push(index) }
         if items[index] == .Module(declared) && ast_module_is_code(declared) { rows.push(index) }
     }
     rows
@@ -133,14 +134,25 @@ sema_marker_module_items: fn(ast_names: NameTable, items: [Item], listed: [Int]?
         ^index: at
         if listed == .Val(indexes) { index = indexes[at] }
         if items[index] == {
-            .MarkerDecl(declaration) -> {
-                // The derive of a compiler-owned trait (Core's `Encode.Derive`)
-                // is a provider the derive passes expand, not a marker rule; a
-                // program's own derive (`impl Describe.Derive`) is `#Describe`.
-                if declaration.is_derive && owned_trait(ast_name_text(ast_names, declaration.name)) != None { skip }
-                if position + 1 == segments.len() && ast_name_text(ast_names, declaration.name) == segments[position] {
-                    if rows.candidate != None { rows.ambiguous = true } else {
-                        rows.candidate = Val(SemaMarkerModuleCandidate{declaration: declaration.copy(), exported: exported && declaration.is_pub})
+            .Struct(definition) -> {
+                if definition.marker == .Val(declaration) {
+                    if position + 1 == segments.len() && ast_name_text(ast_names, declaration.name) == segments[position] {
+                        if rows.candidate != None { rows.ambiguous = true } else {
+                            rows.candidate = Val(SemaMarkerModuleCandidate{declaration: declaration.copy(), exported: exported && declaration.is_pub})
+                        }
+                    }
+                }
+            }
+            .Impl(definition) -> {
+                if definition.derive == .Val(declaration) {
+                    // The derive of a compiler-owned trait (Core's `Encode.Derive`)
+                    // is a provider the derive passes expand, not a marker rule; a
+                    // program's own derive (`impl Describe.Derive`) is `#Describe`.
+                    if declaration.is_derive && owned_trait(ast_name_text(ast_names, declaration.name)) != None { skip }
+                    if position + 1 == segments.len() && ast_name_text(ast_names, declaration.name) == segments[position] {
+                        if rows.candidate != None { rows.ambiguous = true } else {
+                            rows.candidate = Val(SemaMarkerModuleCandidate{declaration: declaration.copy(), exported: exported && declaration.is_pub})
+                        }
                     }
                 }
             }
@@ -151,7 +163,7 @@ sema_marker_module_items: fn(ast_names: NameTable, items: [Item], listed: [Int]?
                     }
                 }
             }
-            .Func(_) | .Struct(_) | .Enum(_) | .Distinct(_) | .TypeAlias(_) | .UnitFamily(_) | .Trait(_) | .Tag(_) | .EffectDecl(_) | .Impl(_) | .Const(_) | .Test(_) | .TemplateLoop(_) | .FactDecl(_) -> {}
+            .Func(_) | .Enum(_) | .Distinct(_) | .TypeAlias(_) | .UnitFamily(_) | .Trait(_) | .Const(_) | .Test(_) | .Comptime(_) -> {}
         }
     }
 }
@@ -176,41 +188,31 @@ sema_marker_module_resolve_in: fn(ast_names: NameTable, items: [Item], listed: [
     if target.require_export && !candidate.exported {
         return SemaMarkerModuleResolution{status: "private", declaring_module_identity: target.module_identity, declaration: None}
     }
-    SemaMarkerModuleResolution{status: "found", declaring_module_identity: target.module_identity, declaration: Val(candidate.declaration.copy()), exported: candidate.exported}
+    SemaMarkerModuleResolution{status: "found", declaring_module_identity: target.module_identity, declaration: Val(candidate.declaration.move()), exported: candidate.exported}
 }
 
 sema_marker_module_resolve: fn(graph: SemaRegistrationGraph, module_identity: ModuleID, name: String) -> SemaMarkerModuleResolution {
     target: sema_marker_module_target(graph.interner.names, graph.edges, module_identity, name)
     if target.status != "found" {
-        return SemaMarkerModuleResolution{status: target.status.copy(), declaring_module_identity: target.module_identity.copy(), declaration: None}
+        return SemaMarkerModuleResolution{status: target.status.copy(), declaring_module_identity: target.module_identity, declaration: None}
     }
-    module_index: sema_registration_module_index(graph, target.module_identity) ?? return SemaMarkerModuleResolution{status: "unknown", declaring_module_identity: target.module_identity.copy(), declaration: None}
+    module_index: sema_registration_module_index(graph, target.module_identity) ?? return SemaMarkerModuleResolution{status: "unknown", declaring_module_identity: target.module_identity, declaration: None}
     sema_marker_module_resolve_items(graph.interner.names, graph.modules[module_index].program.items, target)
 }
 
 sema_marker_module_declaration_by_span: fn(items: [Item], span: Span) -> MarkerDecl? {
-    loop item in items {
-        if item == {
-            .MarkerDecl(declaration) -> {
-                if declaration.name_span.start == span.start && declaration.name_span.end == span.end {
-                    return Val(declaration.copy())
-                }
-            }
-            .Module(code_module) -> {
-                if ast_module_is_code(code_module) && code_module.body == .Val(body) {
-                    declaration: sema_marker_module_declaration_by_span(body, span)
-                    if declaration != None { return declaration }
-                }
-            }
-            .Func(_) | .Struct(_) | .Enum(_) | .Distinct(_) | .TypeAlias(_) | .UnitFamily(_) | .Trait(_) | .Tag(_) | .EffectDecl(_) | .Impl(_) | .Const(_) | .Test(_) | .TemplateLoop(_) | .FactDecl(_) -> {}
-        }
+    if sema_marker_module_candidate_by_span(items, span, true) == .Val(candidate) {
+        return Val(candidate.declaration.move())
     }
     None
 }
 
 sema_marker_module_candidate_by_span: fn(items: [Item], span: Span, exported: Bool) -> SemaMarkerModuleCandidate? {
     loop item in items {
-        if item == .MarkerDecl(declaration) && declaration.name_span.start == span.start && declaration.name_span.end == span.end {
+        if item == .Struct(definition) && definition.marker == .Val(declaration) && declaration.name_span.start == span.start && declaration.name_span.end == span.end {
+            return Val(SemaMarkerModuleCandidate{declaration: declaration.copy(), exported: exported && declaration.is_pub})
+        }
+        if item == .Impl(definition) && definition.derive == .Val(declaration) && declaration.name_span.start == span.start && declaration.name_span.end == span.end {
             return Val(SemaMarkerModuleCandidate{declaration: declaration.copy(), exported: exported && declaration.is_pub})
         }
         if item == .Module(code_module) && ast_module_is_code(code_module) && code_module.body == .Val(body) {
@@ -315,11 +317,21 @@ sema_marker_module_declarations: fn(ast_names: NameTable, items: [Item], prefix:
     ^declarations: [{name: String, declaration: MarkerDecl}]{}
     loop item in items {
         if item == {
-            .MarkerDecl(declaration) -> {
-                if exported_only && (!declaration.is_pub || declaration.is_derive) { skip }
-                decl_name: ast_name_text(ast_names, declaration.name)
-                full_name: if prefix != "" { "{prefix}.{decl_name}" } else { decl_name }
-                declarations.push({name: full_name, declaration: declaration.copy()})
+            .Struct(definition) -> {
+                if definition.marker == .Val(declaration) {
+                    if exported_only && (!declaration.is_pub || declaration.is_derive) { skip }
+                    decl_name: ast_name_text(ast_names, declaration.name)
+                    full_name: if prefix != "" { "{prefix}.{decl_name}" } else { decl_name }
+                    declarations.push({name: full_name, declaration: declaration.copy()})
+                }
+            }
+            .Impl(definition) -> {
+                if definition.derive == .Val(declaration) {
+                    if exported_only && (!declaration.is_pub || declaration.is_derive) { skip }
+                    decl_name: ast_name_text(ast_names, declaration.name)
+                    full_name: if prefix != "" { "{prefix}.{decl_name}" } else { decl_name }
+                    declarations.push({name: full_name, declaration: declaration.copy()})
+                }
             }
             .Module(code_module) -> {
                 if ast_module_is_code(code_module) {
@@ -333,7 +345,7 @@ sema_marker_module_declarations: fn(ast_names: NameTable, items: [Item], prefix:
                     }
                 }
             }
-            .Func(_) | .Struct(_) | .Enum(_) | .Distinct(_) | .TypeAlias(_) | .UnitFamily(_) | .Trait(_) | .Tag(_) | .EffectDecl(_) | .Impl(_) | .Const(_) | .Test(_) | .TemplateLoop(_) | .FactDecl(_) -> {}
+            .Func(_) | .Enum(_) | .Distinct(_) | .TypeAlias(_) | .UnitFamily(_) | .Trait(_) | .Const(_) | .Test(_) | .Comptime(_) -> {}
         }
     }
     declarations
@@ -483,7 +495,7 @@ sema_marker_module_bind_items: fn(ast_names: NameTable, items: ^[Item], bindings
                     items[index] = Item.Module{value: row}
                 }
             }
-            .Tag(_) | .EffectDecl(_) | .TemplateLoop(_) | .MarkerDecl(_) | .FactDecl(_) -> {}
+            .Comptime(_) -> {}
         }
     }
 }
@@ -629,7 +641,7 @@ sema_marker_module_check_groups: fn(graph: SemaRegistrationGraph, module_identit
             prefix: if scope == "" { sema_graph_name_text(graph, code_module.name) } else { "{scope}.{sema_graph_name_text(graph, code_module.name)}" }
             sema_marker_module_check_groups(graph, module_identity, body, prefix, exported && code_module.is_pub, catalog, ^diagnostics)
         }
-        if item == .MarkerDecl(declaration) {
+        if item == .Struct(definition) && definition.marker == .Val(declaration) {
             members: declaration.group ?? skip
             loop member in members {
                 if sema_marker_module_case_error(sema_graph_name_text(graph, member.name), member.span) == .Val(error) {
@@ -674,11 +686,24 @@ sema_marker_module_effect_roots_are_canonical: fn(graph: SemaRegistrationGraph) 
     effect_index: sema_registration_module_index(graph, graph.canonical_effect_module_identity) ?? return false
     ^seen: 0
     loop item_index in 0..<graph.modules[effect_index].program.items.len() {
-        if graph.modules[effect_index].program.items[item_index] == .EffectDecl(declaration) && !declaration.name.contains(".") {
-            if seen >= EFFECT_VOCABULARY_ROOTS.len() || declaration.name != EFFECT_VOCABULARY_ROOTS[seen] {
-                return false
+        if graph.modules[effect_index].program.items[item_index] == .Struct(definition) && definition.effect_impl == .Val(declared) {
+            loop declaration in declared.decls {
+                if !declaration.name.contains(".") {
+                    if seen >= EFFECT_VOCABULARY_ROOTS.len() || declaration.name != EFFECT_VOCABULARY_ROOTS[seen] {
+                        return false
+                    }
+                    seen += 1
+                }
             }
-            seen += 1
+        } else if graph.modules[effect_index].program.items[item_index] == .Enum(definition) && definition.effect_impl == .Val(declared) {
+            loop declaration in declared.decls {
+                if !declaration.name.contains(".") {
+                    if seen >= EFFECT_VOCABULARY_ROOTS.len() || declaration.name != EFFECT_VOCABULARY_ROOTS[seen] {
+                        return false
+                    }
+                    seen += 1
+                }
+            }
         }
     }
     seen == EFFECT_VOCABULARY_ROOTS.len()
@@ -691,8 +716,18 @@ sema_marker_module_argument_menus: fn(graph: SemaRegistrationGraph) -> [TApplied
     effect_index: sema_registration_module_index(graph, graph.canonical_effect_module_identity) ?? return None
     ^effect_roots: [String]{}
     loop item_index in 0..<graph.modules[effect_index].program.items.len() {
-        if graph.modules[effect_index].program.items[item_index] == .EffectDecl(declaration) && !declaration.name.contains(".") {
-            effect_roots.push(declaration.name.copy())
+        if graph.modules[effect_index].program.items[item_index] == .Struct(definition) && definition.effect_impl == .Val(declared) {
+            loop declaration in declared.decls {
+                if !declaration.name.contains(".") {
+                    effect_roots.push(declaration.name.copy())
+                }
+            }
+        } else if graph.modules[effect_index].program.items[item_index] == .Enum(definition) && definition.effect_impl == .Val(declared) {
+            loop declaration in declared.decls {
+                if !declaration.name.contains(".") {
+                    effect_roots.push(declaration.name.copy())
+                }
+            }
         }
     }
     foundation_core_argument_menus(effect_roots)
@@ -1005,7 +1040,11 @@ sema_marker_module_check_trait_collisions: fn(ast_names: NameTable, tables: ASTT
             if sema_effect_trait_meta(ast_names, tables, definition) == .Val(meta) && sema_library_effect_names_its_root(meta.parent, ast_name_text(ast_names, definition.name)) { skip }
             diagnostics.push(sema_error("E0106", definition.name_span, "the trait name `{ast_name_text(ast_names, definition.name)}` is the marker `#{ast_name_text(ast_names, definition.name)}`", "a marker and a trait never share a name, so `#{ast_name_text(ast_names, definition.name)}` always means the one marker", "choose a trait name that no marker has"))
         }
-        if item == .MarkerDecl(declaration) {
+        if item == .Struct(definition) && definition.marker == .Val(declaration) {
+            if owned_trait(ast_name_text(ast_names, declaration.name)) == None { skip }
+            diagnostics.push(sema_error("E0106", declaration.name_span, "the marker name `{ast_name_text(ast_names, declaration.name)}` is the built-in trait `{ast_name_text(ast_names, declaration.name)}`", "a marker and a trait never share a name, so `{ast_name_text(ast_names, declaration.name)}` always means the one trait", "choose a marker name that no trait has"))
+        }
+        if item == .Impl(definition) && definition.derive == .Val(declaration) {
             if owned_trait(ast_name_text(ast_names, declaration.name)) == None { skip }
             diagnostics.push(sema_error("E0106", declaration.name_span, "the marker name `{ast_name_text(ast_names, declaration.name)}` is the built-in trait `{ast_name_text(ast_names, declaration.name)}`", "a marker and a trait never share a name, so `{ast_name_text(ast_names, declaration.name)}` always means the one trait", "choose a marker name that no trait has"))
         }
@@ -1040,18 +1079,17 @@ sema_marker_module_prelude_program: fn() -> Program SemaPreludeTextError! {
     }
     type_use_name: name_find(parsed.names, "TypeUse") ?? name_empty()
     expr_name: name_find(parsed.names, "Expression") ?? name_empty()
-    ^with_tag_decls: [Item]{}
-    loop item in parsed.program.items {
-        with_tag_decls.push(item.copy())
-        if item == .Tag(tag) {
-            type_use_node: ast_add_expr_enum_lit(^parsed.program.tables, name_empty(), type_use_name, Val(tag.span), [EnumLitArg]{}, true, tag.span, AST_NODE_GENERATED)
-            expr_node: ast_add_expr_enum_lit(^parsed.program.tables, name_empty(), expr_name, Val(tag.span), [EnumLitArg]{}, true, tag.span, AST_NODE_GENERATED)
-            sites_node: ast_add_expr_list_lit(^parsed.program.tables, [ExprNode]{type_use_node, expr_node}, tag.span, AST_NODE_GENERATED)
-            sites_param: MarkerDeclParam{name: NAME_DOLLAR_SITES, name_span: tag.name_span, ty: None, value: Val(sites_node), variadic: false}
-            with_tag_decls.push(Item.MarkerDecl{value: MarkerDecl{name: tag.name, name_span: tag.name_span, is_pub: tag.is_pub, is_package_pub: tag.is_package_pub, params: [MarkerDeclParam]{sites_param}, body: None, span: tag.span}})
+    loop index in 0..<parsed.program.items.len() {
+        if parsed.program.items[index].in_place() == .Struct(definition) {
+            if definition.tag == .Val(tag) {
+                type_use_node: ast_add_expr_enum_lit(^parsed.program.tables, name_empty(), type_use_name, Val(tag.span), [EnumLitArg]{}, true, tag.span, AST_NODE_GENERATED)
+                expr_node: ast_add_expr_enum_lit(^parsed.program.tables, name_empty(), expr_name, Val(tag.span), [EnumLitArg]{}, true, tag.span, AST_NODE_GENERATED)
+                sites_node: ast_add_expr_list_lit(^parsed.program.tables, [ExprNode]{type_use_node, expr_node}, tag.span, AST_NODE_GENERATED)
+                sites_param: MarkerDeclParam{name: NAME_DOLLAR_SITES, name_span: tag.name_span, ty: None, value: Val(sites_node), variadic: false}
+                definition.marker = Val(MarkerDecl{name: tag.name, name_span: tag.name_span, is_pub: tag.is_pub, is_package_pub: tag.is_package_pub, params: [MarkerDeclParam]{sites_param}, body: None, span: tag.span})
+            }
         }
     }
-    parsed.program.items = with_tag_decls
     Ok(parsed.program.move())
 }
 
@@ -1060,7 +1098,7 @@ sema_marker_module_prelude_program: fn() -> Program SemaPreludeTextError! {
 sema_marker_module_prelude_rows: fn(items: ^^[Item]) -> [MarkerDecl] {
     ^declarations: [MarkerDecl]{}
     loop item in items.move() {
-        if item == .MarkerDecl(declaration) { declarations.push(declaration) }
+        if item == .Struct(definition) && definition.marker == .Val(declaration) { declarations.push(declaration) } else if item == .Impl(definition) && definition.derive == .Val(declaration) { declarations.push(declaration) }
     }
     declarations
 }
@@ -1077,7 +1115,7 @@ sema_marker_module_prelude_tags: fn() -> [TagDef] SemaPreludeTextError! {
     }
     ^tags: [TagDef]{}
     loop item in parsed.program.items {
-        if item == .Tag(declaration) { tags.push(declaration) }
+        if item == .Struct(definition) && definition.tag == .Val(declaration) { tags.push(declaration) }
     }
     Ok(tags)
 }

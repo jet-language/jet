@@ -184,10 +184,6 @@ ParsedItemOrImport: struct {
     // One import for a `use` line, one per row for a `use { … }` block.
     imports: [ImportDecl]{[ImportDecl]{}},
     handled: Bool,
-    // What a struct or enum declares beside itself, each an item of its own:
-    // the marker of `impl Marker { … }` and the effect names of
-    // `impl Effect { … }`.
-    companions: [Item]{[Item]{}},
 }
 
 ParsedItemModifiers: struct {
@@ -261,7 +257,7 @@ parser_parse_item_or_import: fn(state: ^JetParserState) -> ParsedItemOrImport {
         }
         parser_template_loop_ahead(^state) -> {
             value: parser_parse_template_loop(^state)
-            return ParsedItemOrImport{item: Val(Item.TemplateLoop{value: value}), handled: true}
+            return ParsedItemOrImport{item: Val(Item.Comptime{value: value}), handled: true}
         }
         parser_error_decl_ahead(^state) -> {
             parser_report_error_decl(^state)
@@ -306,27 +302,34 @@ parser_parse_item_or_import: fn(state: ^JetParserState) -> ParsedItemOrImport {
             return ParsedItemOrImport{item: Val(Item.Func{value: parsed.value.copy()}), handled: true}
         }
         token.kind == TOKEN_KW_STRUCT -> {
-            value: parser_parse_struct(^state, modifiers)
+            ^value: parser_parse_struct(^state, modifiers)
             // A fact plane's struct declares the plane alone, and a value
             // tag's struct the tag alone.
-            if value.fact == .Val(declaration) {
-                return ParsedItemOrImport{item: Val(Item.FactDecl{value: declaration}), handled: true}
+            if value.fact != None {
+                value.auto_derive_default = false
+                return ParsedItemOrImport{item: Val(Item.Struct{value: value}), handled: true}
             }
             if parser_tag_struct(^state, value) == .Val(declaration) {
-                return ParsedItemOrImport{item: Val(Item.Tag{value: declaration}), handled: true}
+                value.tag = Val(declaration)
+                value.marker = None
+                value.trait_impls = [TraitImplBlock]{}
+                value.cap = None
+                value.type_markers = [Marker]{}
+                value.auto_derive_default = false
+                return ParsedItemOrImport{item: Val(Item.Struct{value: value}), handled: true}
             }
-            return ParsedItemOrImport{item: Val(Item.Struct{value: value.copy()}), handled: true, companions: parser_type_companions(value.marker, value.effect_impl)}
+            return ParsedItemOrImport{item: Val(Item.Struct{value: value}), handled: true}
         }
         token.kind == TOKEN_KW_ENUM -> {
             value: parser_parse_enum(^state, modifiers)
-            return ParsedItemOrImport{item: Val(Item.Enum{value: value.copy()}), handled: true, companions: parser_type_companions(None, value.effect_impl)}
+            return ParsedItemOrImport{item: Val(Item.Enum{value: value}), handled: true}
         }
         token.kind == TOKEN_KW_TRAIT -> {
             value: parser_parse_trait(^state, modifiers)
             return ParsedItemOrImport{item: Val(Item.Trait{value: value}), handled: true}
         }
         parser_derive_impl_ahead(^state) -> {
-            return ParsedItemOrImport{item: Val(Item.MarkerDecl{value: parser_parse_derive_impl(^state, modifiers)}), handled: true}
+            return ParsedItemOrImport{item: Val(Item.Impl{value: parser_parse_derive_impl(^state, modifiers)}), handled: true}
         }
         token.kind == TOKEN_KW_IMPL -> return ParsedItemOrImport{item: Val(parser_parse_impl(^state, modifiers)), handled: true}
         token.kind == TOKEN_KW_MODULE -> return ParsedItemOrImport{item: Val(parser_parse_module(^state, modifiers)), handled: true}

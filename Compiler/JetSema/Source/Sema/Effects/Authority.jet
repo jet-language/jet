@@ -85,36 +85,21 @@ use jet_foundation.[
     ast_expr_typed_lit,
     ast_expr_unary,
     ast_stmt_assign,
-    ast_stmt_assume_det,
     ast_stmt_authority_scope,
-    ast_stmt_break_label_value,
-    ast_stmt_break_value,
     ast_stmt_comptime_if,
     ast_stmt_comptime_switch,
-    ast_stmt_context_block,
-    ast_stmt_counted_loop,
     ast_stmt_defer,
     ast_stmt_defer_close,
     ast_stmt_expr,
-    ast_stmt_for,
-    ast_stmt_impure,
+    ast_stmt_jump,
     ast_stmt_kind,
-    ast_stmt_layout,
-    ast_stmt_live,
     ast_stmt_loop,
-    ast_stmt_policy,
-    ast_stmt_reactive,
-    ast_stmt_region,
+    ast_stmt_marked,
     ast_stmt_return,
     ast_stmt_scope_member,
-    ast_stmt_shield,
     ast_stmt_switch,
-    ast_stmt_switched,
     ast_stmt_task_group,
-    ast_stmt_transact,
-    ast_stmt_unsafe,
     ast_stmt_val,
-    ast_stmt_while,
     ast_stmt_emit,
     Interner,
     InternerDelta,
@@ -621,15 +606,10 @@ sema_authority_stmt_escape: fn(graph: SemaRegistrationGraph, module_index: Int, 
             value: defer_close_view.close
             sema_authority_expr_escape(graph, module_index, type_table, ^type_delta, ast_names, tables, value, handle)
         }
-        .BreakValue -> {
-            break_value_view: ast_stmt_break_value(tables, statement)
-            value: break_value_view.value
-            sema_authority_expr_escape(graph, module_index, type_table, ^type_delta, ast_names, tables, value, handle)
-        }
-        .BreakLabelValue -> {
-            break_label_value_view: ast_stmt_break_label_value(tables, statement)
-            value: break_label_value_view.value
-            sema_authority_expr_escape(graph, module_index, type_table, ^type_delta, ast_names, tables, value, handle)
+        .Jump -> {
+            jump_view: ast_stmt_jump(tables, statement)
+            if jump_view.value == .Val(value) { return sema_authority_expr_escape(graph, module_index, type_table, ^type_delta, ast_names, tables, value, handle) }
+            None
         }
         .Val -> {
             val_view: ast_stmt_val(tables, statement)
@@ -647,21 +627,32 @@ sema_authority_stmt_escape: fn(graph: SemaRegistrationGraph, module_index: Int, 
             if value == .Val(returned) { return sema_authority_expr_escape(graph, module_index, type_table, ^type_delta, ast_names, tables, returned, handle) }
             None
         }
-        .While -> {
-            while_view: ast_stmt_while(tables, statement)
-            condition: while_view.cond
-            body: while_view.body
-            found: sema_authority_expr_escape(graph, module_index, type_table, ^type_delta, ast_names, tables, condition, handle)
-            if found != None { return found }
-            sema_authority_block_escape(graph, module_index, type_table, ^type_delta, ast_names, tables, body.copy(), handle)
-        }
-        .For -> {
-            for_view: ast_stmt_for(tables, statement)
-            kind: for_view.kind
-            body: for_view.body
-            header: sema_authority_for_header_escape(graph, module_index, type_table, ^type_delta, ast_names, tables, kind, handle)
-            if header != None { return header }
-            sema_authority_block_escape(graph, module_index, type_table, ^type_delta, ast_names, tables, body.copy(), handle)
+        .Loop -> {
+            loop_view: ast_stmt_loop(tables, statement)
+            body: loop_view.body
+            if loop_view.head == {
+                .Forever -> sema_authority_block_escape(graph, module_index, type_table, ^type_delta, ast_names, tables, body.copy(), handle)
+                .While(condition) -> {
+                    found: sema_authority_expr_escape(graph, module_index, type_table, ^type_delta, ast_names, tables, condition, handle)
+                    if found != None { return found }
+                    sema_authority_block_escape(graph, module_index, type_table, ^type_delta, ast_names, tables, body.copy(), handle)
+                }
+                .For(_, _, _, kind, _) -> {
+                    header: sema_authority_for_header_escape(graph, module_index, type_table, ^type_delta, ast_names, tables, kind, handle)
+                    if header != None { return header }
+                    sema_authority_block_escape(graph, module_index, type_table, ^type_delta, ast_names, tables, body.copy(), handle)
+                }
+                .Counted(init, condition, step) -> {
+                    found: sema_authority_exprs_escape(graph, module_index, type_table, ^type_delta, ast_names, tables, [ExprNode]{init.init, condition}, handle)
+                    if found != None { return found }
+                    in_body: sema_authority_block_escape(graph, module_index, type_table, ^type_delta, ast_names, tables, body.copy(), handle)
+                    if in_body != None { return in_body }
+                    if step == .Val(step_statement) {
+                        return sema_authority_stmt_escape(graph, module_index, type_table, ^type_delta, ast_names, tables, step_statement, handle)
+                    }
+                    None
+                }
+            }
         }
         .Switch -> {
             switch_view: ast_stmt_switch(tables, statement)
@@ -695,65 +686,26 @@ sema_authority_stmt_escape: fn(graph: SemaRegistrationGraph, module_index: Int, 
             if else_body == .Val(body) { return sema_authority_block_escape(graph, module_index, type_table, ^type_delta, ast_names, tables, body.copy(), handle) }
             None
         }
-        .CountedLoop -> {
-            counted_loop_view: ast_stmt_counted_loop(tables, statement)
-            init: counted_loop_view.init
-            condition: counted_loop_view.cond
-            step: counted_loop_view.step
-            body: counted_loop_view.body
-            found: sema_authority_exprs_escape(graph, module_index, type_table, ^type_delta, ast_names, tables, [ExprNode]{init.init, condition}, handle)
-            if found != None { return found }
-            in_body: sema_authority_block_escape(graph, module_index, type_table, ^type_delta, ast_names, tables, body.copy(), handle)
-            if in_body != None { return in_body }
-            if step == .Val(step_statement) {
-                return sema_authority_stmt_escape(graph, module_index, type_table, ^type_delta, ast_names, tables, step_statement, handle)
+        .Marked -> {
+            marked_view: ast_stmt_marked(tables, statement)
+            body: marked_view.body
+            if marked_view.kind == {
+                .Switched(marker) -> {
+                    if sema_authority_switched_erased(ast_name_text(ast_names, marker.name)) { None } else { sema_authority_block_escape(graph, module_index, type_table, ^type_delta, ast_names, tables, body.copy(), handle) }
+                }
+                .ContextBlock(fields) -> {
+                    found: sema_authority_exprs_escape(graph, module_index, type_table, ^type_delta, ast_names, tables, ([loop field in fields { field.value }]), handle)
+                    if found != None { return found }
+                    sema_authority_block_escape(graph, module_index, type_table, ^type_delta, ast_names, tables, body.copy(), handle)
+                }
+                .Unsafe(_, _) | .Impure(_, _) | .Reactive | .Shield | .Region(_, _) | .Policy(_) | .Layout(_, _) | .Transact(_) | .AssumeDet(_, _) | .Live -> {
+                    sema_authority_block_escape(graph, module_index, type_table, ^type_delta, ast_names, tables, body.copy(), handle)
+                }
             }
-            None
-        }
-        .Switched -> {
-            switched_view: ast_stmt_switched(tables, statement)
-            marker: switched_view.marker
-            body: switched_view.body
-            if sema_authority_switched_erased(ast_name_text(ast_names, marker.name)) { None } else { sema_authority_block_escape(graph, module_index, type_table, ^type_delta, ast_names, tables, body.copy(), handle) }
-        }
-        .Loop -> {
-            loop_view: ast_stmt_loop(tables, statement)
-            body: loop_view.body
-            sema_authority_block_escape(graph, module_index, type_table, ^type_delta, ast_names, tables, body.copy(), handle)
-        }
-        .Unsafe -> {
-            unsafe_view: ast_stmt_unsafe(tables, statement)
-            body: unsafe_view.body
-            sema_authority_block_escape(graph, module_index, type_table, ^type_delta, ast_names, tables, body.copy(), handle)
-        }
-        .Impure -> {
-            impure_view: ast_stmt_impure(tables, statement)
-            body: impure_view.body
-            sema_authority_block_escape(graph, module_index, type_table, ^type_delta, ast_names, tables, body.copy(), handle)
-        }
-        .Reactive -> {
-            reactive_view: ast_stmt_reactive(tables, statement)
-            body: reactive_view.body
-            sema_authority_block_escape(graph, module_index, type_table, ^type_delta, ast_names, tables, body.copy(), handle)
-        }
-        .Shield -> {
-            shield_view: ast_stmt_shield(tables, statement)
-            body: shield_view.body
-            sema_authority_block_escape(graph, module_index, type_table, ^type_delta, ast_names, tables, body.copy(), handle)
         }
         .Defer -> {
             defer_view: ast_stmt_defer(tables, statement)
             body: defer_view.body
-            sema_authority_block_escape(graph, module_index, type_table, ^type_delta, ast_names, tables, body.copy(), handle)
-        }
-        .Region -> {
-            region_view: ast_stmt_region(tables, statement)
-            body: region_view.body
-            sema_authority_block_escape(graph, module_index, type_table, ^type_delta, ast_names, tables, body.copy(), handle)
-        }
-        .Policy -> {
-            policy_view: ast_stmt_policy(tables, statement)
-            body: policy_view.body
             sema_authority_block_escape(graph, module_index, type_table, ^type_delta, ast_names, tables, body.copy(), handle)
         }
         .TaskGroup -> {
@@ -761,34 +713,14 @@ sema_authority_stmt_escape: fn(graph: SemaRegistrationGraph, module_index: Int, 
             body: task_group_view.body
             sema_authority_block_escape(graph, module_index, type_table, ^type_delta, ast_names, tables, body.copy(), handle)
         }
-        .Layout -> {
-            layout_view: ast_stmt_layout(tables, statement)
-            body: layout_view.body
-            sema_authority_block_escape(graph, module_index, type_table, ^type_delta, ast_names, tables, body.copy(), handle)
-        }
         .AuthorityScope -> {
             authority_scope_view: ast_stmt_authority_scope(tables, statement)
             body: authority_scope_view.body
             sema_authority_block_escape(graph, module_index, type_table, ^type_delta, ast_names, tables, body.copy(), handle)
         }
-        .Transact -> {
-            transact_view: ast_stmt_transact(tables, statement)
-            body: transact_view.body
-            sema_authority_block_escape(graph, module_index, type_table, ^type_delta, ast_names, tables, body.copy(), handle)
-        }
-        .AssumeDet -> {
-            assume_det_view: ast_stmt_assume_det(tables, statement)
-            body: assume_det_view.body
-            sema_authority_block_escape(graph, module_index, type_table, ^type_delta, ast_names, tables, body.copy(), handle)
-        }
         .ScopeMember -> {
             scope_member_view: ast_stmt_scope_member(tables, statement)
             body: scope_member_view.body
-            sema_authority_block_escape(graph, module_index, type_table, ^type_delta, ast_names, tables, body.copy(), handle)
-        }
-        .Live -> {
-            live_view: ast_stmt_live(tables, statement)
-            body: live_view.body
             sema_authority_block_escape(graph, module_index, type_table, ^type_delta, ast_names, tables, body.copy(), handle)
         }
         .ComptimeIf -> {
@@ -803,15 +735,7 @@ sema_authority_stmt_escape: fn(graph: SemaRegistrationGraph, module_index: Int, 
             if else_body == .Val(body) { return sema_authority_block_escape(graph, module_index, type_table, ^type_delta, ast_names, tables, body.copy(), handle) }
             None
         }
-        .ContextBlock -> {
-            context_block_view: ast_stmt_context_block(tables, statement)
-            fields: context_block_view.fields
-            body: context_block_view.body
-            found: sema_authority_exprs_escape(graph, module_index, type_table, ^type_delta, ast_names, tables, ([loop field in fields { field.value }]), handle)
-            if found != None { return found }
-            sema_authority_block_escape(graph, module_index, type_table, ^type_delta, ast_names, tables, body.copy(), handle)
-        }
-        .Break | .Continue | .BreakLabel | .ContinueLabel | .ComptimeBlock -> None
+        .ComptimeBlock -> None
     }
 }
 
@@ -1275,15 +1199,10 @@ sema_authority_derived_stmt: fn(graph: SemaRegistrationGraph, module_index: Int,
             value: defer_close_view.close
             sema_authority_value_escape(graph, module_index, type_table, ^type_delta, ast_names, tables, value, handle, aliases)
         }
-        .BreakValue -> {
-            break_value_view: ast_stmt_break_value(tables, statement)
-            value: break_value_view.value
-            sema_authority_value_escape(graph, module_index, type_table, ^type_delta, ast_names, tables, value, handle, aliases)
-        }
-        .BreakLabelValue -> {
-            break_label_value_view: ast_stmt_break_label_value(tables, statement)
-            value: break_label_value_view.value
-            sema_authority_value_escape(graph, module_index, type_table, ^type_delta, ast_names, tables, value, handle, aliases)
+        .Jump -> {
+            jump_view: ast_stmt_jump(tables, statement)
+            if jump_view.value == .Val(value) { return sema_authority_value_escape(graph, module_index, type_table, ^type_delta, ast_names, tables, value, handle, aliases) }
+            None
         }
         .Return -> {
             return_view: ast_stmt_return(tables, statement)
@@ -1293,21 +1212,35 @@ sema_authority_derived_stmt: fn(graph: SemaRegistrationGraph, module_index: Int,
             }
             None
         }
-        .While -> {
-            while_view: ast_stmt_while(tables, statement)
-            condition: while_view.cond
-            body: while_view.body
-            found: sema_authority_call_argument_escape(graph, module_index, type_table, ^type_delta, ast_names, tables, condition, handle, aliases)
-            if found != None { return found }
-            sema_authority_derived_block(graph, module_index, type_table, ^type_delta, ast_names, tables, body.copy(), handle, aliases)
-        }
-        .For -> {
-            for_view: ast_stmt_for(tables, statement)
-            kind: for_view.kind
-            body: for_view.body
-            header: sema_authority_derived_for_header_escape(graph, module_index, type_table, ^type_delta, ast_names, tables, kind, handle, aliases)
-            if header != None { return header }
-            sema_authority_derived_block(graph, module_index, type_table, ^type_delta, ast_names, tables, body.copy(), handle, aliases)
+        .Loop -> {
+            loop_view: ast_stmt_loop(tables, statement)
+            body: loop_view.body
+            if loop_view.head == {
+                .Forever -> sema_authority_derived_block(graph, module_index, type_table, ^type_delta, ast_names, tables, body.copy(), handle, aliases)
+                .While(condition) -> {
+                    found: sema_authority_call_argument_escape(graph, module_index, type_table, ^type_delta, ast_names, tables, condition, handle, aliases)
+                    if found != None { return found }
+                    sema_authority_derived_block(graph, module_index, type_table, ^type_delta, ast_names, tables, body.copy(), handle, aliases)
+                }
+                .For(_, _, _, kind, _) -> {
+                    header: sema_authority_derived_for_header_escape(graph, module_index, type_table, ^type_delta, ast_names, tables, kind, handle, aliases)
+                    if header != None { return header }
+                    sema_authority_derived_block(graph, module_index, type_table, ^type_delta, ast_names, tables, body.copy(), handle, aliases)
+                }
+                .Counted(init, condition, step) -> {
+                    ^scoped: aliases
+                    found: sema_authority_derived_binding(graph, module_index, type_table, ^type_delta, ast_names, tables, init.init, ast_name_text(ast_names, init.name), handle, ^scoped)
+                    if found != None { return found }
+                    in_cond: sema_authority_call_argument_escape(graph, module_index, type_table, ^type_delta, ast_names, tables, condition, handle, scoped)
+                    if in_cond != None { return in_cond }
+                    in_body: sema_authority_derived_block(graph, module_index, type_table, ^type_delta, ast_names, tables, body.copy(), handle, scoped)
+                    if in_body != None { return in_body }
+                    if step == .Val(step_statement) {
+                        return sema_authority_derived_stmt(graph, module_index, type_table, ^type_delta, ast_names, tables, step_statement, handle, ^scoped)
+                    }
+                    None
+                }
+            }
         }
         .Switch -> {
             switch_view: ast_stmt_switch(tables, statement)
@@ -1341,68 +1274,26 @@ sema_authority_derived_stmt: fn(graph: SemaRegistrationGraph, module_index: Int,
             if else_body == .Val(body) { return sema_authority_derived_block(graph, module_index, type_table, ^type_delta, ast_names, tables, body.copy(), handle, aliases) }
             None
         }
-        .CountedLoop -> {
-            counted_loop_view: ast_stmt_counted_loop(tables, statement)
-            init: counted_loop_view.init
-            condition: counted_loop_view.cond
-            step: counted_loop_view.step
-            body: counted_loop_view.body
-            ^scoped: aliases
-            found: sema_authority_derived_binding(graph, module_index, type_table, ^type_delta, ast_names, tables, init.init, ast_name_text(ast_names, init.name), handle, ^scoped)
-            if found != None { return found }
-            in_cond: sema_authority_call_argument_escape(graph, module_index, type_table, ^type_delta, ast_names, tables, condition, handle, scoped)
-            if in_cond != None { return in_cond }
-            in_body: sema_authority_derived_block(graph, module_index, type_table, ^type_delta, ast_names, tables, body.copy(), handle, scoped)
-            if in_body != None { return in_body }
-            if step == .Val(step_statement) {
-                return sema_authority_derived_stmt(graph, module_index, type_table, ^type_delta, ast_names, tables, step_statement, handle, ^scoped)
+        .Marked -> {
+            marked_view: ast_stmt_marked(tables, statement)
+            body: marked_view.body
+            if marked_view.kind == {
+                .Switched(marker) -> {
+                    if sema_authority_switched_erased(ast_name_text(ast_names, marker.name)) { None } else { sema_authority_derived_block(graph, module_index, type_table, ^type_delta, ast_names, tables, body.copy(), handle, aliases) }
+                }
+                .ContextBlock(fields) -> {
+                    found: sema_authority_values_escape(graph, module_index, type_table, ^type_delta, ast_names, tables, ([loop field in fields { field.value }]), handle, aliases)
+                    if found != None { return found }
+                    sema_authority_derived_block(graph, module_index, type_table, ^type_delta, ast_names, tables, body.copy(), handle, aliases)
+                }
+                .Unsafe(_, _) | .Impure(_, _) | .Reactive | .Shield | .Region(_, _) | .Policy(_) | .Live | .Transact(_) | .Layout(_, _) | .AssumeDet(_, _) -> {
+                    sema_authority_derived_block(graph, module_index, type_table, ^type_delta, ast_names, tables, body.copy(), handle, aliases)
+                }
             }
-            None
-        }
-        .Switched -> {
-            switched_view: ast_stmt_switched(tables, statement)
-            marker: switched_view.marker
-            body: switched_view.body
-            if sema_authority_switched_erased(ast_name_text(ast_names, marker.name)) { None } else { sema_authority_derived_block(graph, module_index, type_table, ^type_delta, ast_names, tables, body.copy(), handle, aliases) }
-        }
-        .Loop -> {
-            loop_view: ast_stmt_loop(tables, statement)
-            body: loop_view.body
-            sema_authority_derived_block(graph, module_index, type_table, ^type_delta, ast_names, tables, body.copy(), handle, aliases)
-        }
-        .Unsafe -> {
-            unsafe_view: ast_stmt_unsafe(tables, statement)
-            body: unsafe_view.body
-            sema_authority_derived_block(graph, module_index, type_table, ^type_delta, ast_names, tables, body.copy(), handle, aliases)
-        }
-        .Impure -> {
-            impure_view: ast_stmt_impure(tables, statement)
-            body: impure_view.body
-            sema_authority_derived_block(graph, module_index, type_table, ^type_delta, ast_names, tables, body.copy(), handle, aliases)
-        }
-        .Reactive -> {
-            reactive_view: ast_stmt_reactive(tables, statement)
-            body: reactive_view.body
-            sema_authority_derived_block(graph, module_index, type_table, ^type_delta, ast_names, tables, body.copy(), handle, aliases)
-        }
-        .Shield -> {
-            shield_view: ast_stmt_shield(tables, statement)
-            body: shield_view.body
-            sema_authority_derived_block(graph, module_index, type_table, ^type_delta, ast_names, tables, body.copy(), handle, aliases)
         }
         .Defer -> {
             defer_view: ast_stmt_defer(tables, statement)
             body: defer_view.body
-            sema_authority_derived_block(graph, module_index, type_table, ^type_delta, ast_names, tables, body.copy(), handle, aliases)
-        }
-        .Region -> {
-            region_view: ast_stmt_region(tables, statement)
-            body: region_view.body
-            sema_authority_derived_block(graph, module_index, type_table, ^type_delta, ast_names, tables, body.copy(), handle, aliases)
-        }
-        .Policy -> {
-            policy_view: ast_stmt_policy(tables, statement)
-            body: policy_view.body
             sema_authority_derived_block(graph, module_index, type_table, ^type_delta, ast_names, tables, body.copy(), handle, aliases)
         }
         .AuthorityScope -> {
@@ -1410,29 +1301,9 @@ sema_authority_derived_stmt: fn(graph: SemaRegistrationGraph, module_index: Int,
             body: authority_scope_view.body
             sema_authority_derived_block(graph, module_index, type_table, ^type_delta, ast_names, tables, body.copy(), handle, aliases)
         }
-        .Live -> {
-            live_view: ast_stmt_live(tables, statement)
-            body: live_view.body
-            sema_authority_derived_block(graph, module_index, type_table, ^type_delta, ast_names, tables, body.copy(), handle, aliases)
-        }
-        .Transact -> {
-            transact_view: ast_stmt_transact(tables, statement)
-            body: transact_view.body
-            sema_authority_derived_block(graph, module_index, type_table, ^type_delta, ast_names, tables, body.copy(), handle, aliases)
-        }
         .TaskGroup -> {
             task_group_view: ast_stmt_task_group(tables, statement)
             body: task_group_view.body
-            sema_authority_derived_block(graph, module_index, type_table, ^type_delta, ast_names, tables, body.copy(), handle, aliases)
-        }
-        .Layout -> {
-            layout_view: ast_stmt_layout(tables, statement)
-            body: layout_view.body
-            sema_authority_derived_block(graph, module_index, type_table, ^type_delta, ast_names, tables, body.copy(), handle, aliases)
-        }
-        .AssumeDet -> {
-            assume_det_view: ast_stmt_assume_det(tables, statement)
-            body: assume_det_view.body
             sema_authority_derived_block(graph, module_index, type_table, ^type_delta, ast_names, tables, body.copy(), handle, aliases)
         }
         .ScopeMember -> {
@@ -1452,15 +1323,7 @@ sema_authority_derived_stmt: fn(graph: SemaRegistrationGraph, module_index: Int,
             if else_body == .Val(body) { return sema_authority_derived_block(graph, module_index, type_table, ^type_delta, ast_names, tables, body.copy(), handle, aliases) }
             None
         }
-        .ContextBlock -> {
-            context_block_view: ast_stmt_context_block(tables, statement)
-            fields: context_block_view.fields
-            body: context_block_view.body
-            found: sema_authority_values_escape(graph, module_index, type_table, ^type_delta, ast_names, tables, ([loop field in fields { field.value }]), handle, aliases)
-            if found != None { return found }
-            sema_authority_derived_block(graph, module_index, type_table, ^type_delta, ast_names, tables, body.copy(), handle, aliases)
-        }
-        .Break | .Continue | .BreakLabel | .ContinueLabel | .ComptimeBlock -> None
+        .ComptimeBlock -> None
     }
 }
 
@@ -1695,65 +1558,26 @@ sema_authority_collect_fx_regions: fn(ast_names: NameTable, tables: ASTTables, s
                 }
                 sema_authority_collect_fx_regions(ast_names, tables, body, ^regions)
             }
-            .Switched -> {
-                switched_view: ast_stmt_switched(tables, statement)
-                marker: switched_view.marker
+            .Marked -> {
+                marked_view: ast_stmt_marked(tables, statement)
                 // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-                body: ast_view_owned(switched_view.body)
-                span: switched_view.span
-                if ast_name_text(ast_names, marker.name) == MARKER_ON && sema_switch_condition(ast_names, tables, tables, marker) == "Deep" {
-                    regions.push(SemaEffectFxRegion{caps: [String]{}, caps_span: marker.span, span: span, deep: true})
-                }
-                if !sema_authority_switched_erased(ast_name_text(ast_names, marker.name)) {
+                body: ast_view_owned(marked_view.body)
+                span: marked_view.span
+                if marked_view.kind == .Switched(marker) {
+                    if ast_name_text(ast_names, marker.name) == MARKER_ON && sema_switch_condition(ast_names, tables, tables, marker) == "Deep" {
+                        regions.push(SemaEffectFxRegion{caps: [String]{}, caps_span: marker.span, span: span, deep: true})
+                    }
+                    if !sema_authority_switched_erased(ast_name_text(ast_names, marker.name)) {
+                        sema_authority_collect_fx_regions(ast_names, tables, body, ^regions)
+                    }
+                } else {
                     sema_authority_collect_fx_regions(ast_names, tables, body, ^regions)
                 }
-            }
-            .While -> {
-                while_view: ast_stmt_while(tables, statement)
-                // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-                body: ast_view_owned(while_view.body)
-                sema_authority_collect_fx_regions(ast_names, tables, body, ^regions)
-            }
-            .For -> {
-                for_view: ast_stmt_for(tables, statement)
-                // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-                body: ast_view_owned(for_view.body)
-                sema_authority_collect_fx_regions(ast_names, tables, body, ^regions)
             }
             .Loop -> {
                 loop_view: ast_stmt_loop(tables, statement)
                 // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
                 body: ast_view_owned(loop_view.body)
-                sema_authority_collect_fx_regions(ast_names, tables, body, ^regions)
-            }
-            .CountedLoop -> {
-                counted_loop_view: ast_stmt_counted_loop(tables, statement)
-                // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-                body: ast_view_owned(counted_loop_view.body)
-                sema_authority_collect_fx_regions(ast_names, tables, body, ^regions)
-            }
-            .Unsafe -> {
-                unsafe_view: ast_stmt_unsafe(tables, statement)
-                // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-                body: ast_view_owned(unsafe_view.body)
-                sema_authority_collect_fx_regions(ast_names, tables, body, ^regions)
-            }
-            .Impure -> {
-                impure_view: ast_stmt_impure(tables, statement)
-                // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-                body: ast_view_owned(impure_view.body)
-                sema_authority_collect_fx_regions(ast_names, tables, body, ^regions)
-            }
-            .Reactive -> {
-                reactive_view: ast_stmt_reactive(tables, statement)
-                // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-                body: ast_view_owned(reactive_view.body)
-                sema_authority_collect_fx_regions(ast_names, tables, body, ^regions)
-            }
-            .Shield -> {
-                shield_view: ast_stmt_shield(tables, statement)
-                // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-                body: ast_view_owned(shield_view.body)
                 sema_authority_collect_fx_regions(ast_names, tables, body, ^regions)
             }
             .Defer -> {
@@ -1762,52 +1586,10 @@ sema_authority_collect_fx_regions: fn(ast_names: NameTable, tables: ASTTables, s
                 body: ast_view_owned(defer_view.body)
                 sema_authority_collect_fx_regions(ast_names, tables, body, ^regions)
             }
-            .Region -> {
-                region_view: ast_stmt_region(tables, statement)
-                // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-                body: ast_view_owned(region_view.body)
-                sema_authority_collect_fx_regions(ast_names, tables, body, ^regions)
-            }
-            .Policy -> {
-                policy_view: ast_stmt_policy(tables, statement)
-                // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-                body: ast_view_owned(policy_view.body)
-                sema_authority_collect_fx_regions(ast_names, tables, body, ^regions)
-            }
             .TaskGroup -> {
                 task_group_view: ast_stmt_task_group(tables, statement)
                 // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
                 body: ast_view_owned(task_group_view.body)
-                sema_authority_collect_fx_regions(ast_names, tables, body, ^regions)
-            }
-            .Layout -> {
-                layout_view: ast_stmt_layout(tables, statement)
-                // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-                body: ast_view_owned(layout_view.body)
-                sema_authority_collect_fx_regions(ast_names, tables, body, ^regions)
-            }
-            .ContextBlock -> {
-                context_block_view: ast_stmt_context_block(tables, statement)
-                // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-                body: ast_view_owned(context_block_view.body)
-                sema_authority_collect_fx_regions(ast_names, tables, body, ^regions)
-            }
-            .Live -> {
-                live_view: ast_stmt_live(tables, statement)
-                // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-                body: ast_view_owned(live_view.body)
-                sema_authority_collect_fx_regions(ast_names, tables, body, ^regions)
-            }
-            .AssumeDet -> {
-                assume_det_view: ast_stmt_assume_det(tables, statement)
-                // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-                body: ast_view_owned(assume_det_view.body)
-                sema_authority_collect_fx_regions(ast_names, tables, body, ^regions)
-            }
-            .Transact -> {
-                transact_view: ast_stmt_transact(tables, statement)
-                // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-                body: ast_view_owned(transact_view.body)
                 sema_authority_collect_fx_regions(ast_names, tables, body, ^regions)
             }
             .ScopeMember -> {
@@ -1832,7 +1614,7 @@ sema_authority_collect_fx_regions: fn(ast_names: NameTable, tables: ASTTables, s
                 sema_authority_collect_fx_regions(ast_names, tables, then_body, ^regions)
                 if else_body == .Val(body) { sema_authority_collect_fx_regions(ast_names, tables, body.copy(), ^regions) }
             }
-            .Expr | .Val | .Assign | .Return | .Break | .BreakValue | .Continue | .BreakLabel | .BreakLabelValue | .ContinueLabel | .ComptimeSwitch | .ComptimeBlock | .Emit | .DeferClose -> {}
+            .Expr | .Val | .Assign | .Return | .Jump | .ComptimeSwitch | .ComptimeBlock | .Emit | .DeferClose -> {}
         }
     }
 }
@@ -1877,52 +1659,16 @@ sema_authority_check_statements: fn(graph: SemaRegistrationGraph, module_index: 
                     else -> sema_authority_check_statements(graph, module_index, type_table, ^type_delta, ast_names, tables, body, outer, ^diagnostics)
                 }
             }
-            .While -> {
-                while_view: ast_stmt_while(tables, statement)
-                // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-                body: ast_view_owned(while_view.body)
-                sema_authority_check_statements(graph, module_index, type_table, ^type_delta, ast_names, tables, body, outer, ^diagnostics)
-            }
-            .For -> {
-                for_view: ast_stmt_for(tables, statement)
-                // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-                body: ast_view_owned(for_view.body)
-                sema_authority_check_statements(graph, module_index, type_table, ^type_delta, ast_names, tables, body, outer, ^diagnostics)
-            }
             .Loop -> {
                 loop_view: ast_stmt_loop(tables, statement)
                 // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
                 body: ast_view_owned(loop_view.body)
                 sema_authority_check_statements(graph, module_index, type_table, ^type_delta, ast_names, tables, body, outer, ^diagnostics)
             }
-            .CountedLoop -> {
-                counted_loop_view: ast_stmt_counted_loop(tables, statement)
+            .Marked -> {
+                marked_view: ast_stmt_marked(tables, statement)
                 // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-                body: ast_view_owned(counted_loop_view.body)
-                sema_authority_check_statements(graph, module_index, type_table, ^type_delta, ast_names, tables, body, outer, ^diagnostics)
-            }
-            .Unsafe -> {
-                unsafe_view: ast_stmt_unsafe(tables, statement)
-                // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-                body: ast_view_owned(unsafe_view.body)
-                sema_authority_check_statements(graph, module_index, type_table, ^type_delta, ast_names, tables, body, outer, ^diagnostics)
-            }
-            .Impure -> {
-                impure_view: ast_stmt_impure(tables, statement)
-                // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-                body: ast_view_owned(impure_view.body)
-                sema_authority_check_statements(graph, module_index, type_table, ^type_delta, ast_names, tables, body, outer, ^diagnostics)
-            }
-            .Reactive -> {
-                reactive_view: ast_stmt_reactive(tables, statement)
-                // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-                body: ast_view_owned(reactive_view.body)
-                sema_authority_check_statements(graph, module_index, type_table, ^type_delta, ast_names, tables, body, outer, ^diagnostics)
-            }
-            .Shield -> {
-                shield_view: ast_stmt_shield(tables, statement)
-                // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-                body: ast_view_owned(shield_view.body)
+                body: ast_view_owned(marked_view.body)
                 sema_authority_check_statements(graph, module_index, type_table, ^type_delta, ast_names, tables, body, outer, ^diagnostics)
             }
             .Defer -> {
@@ -1931,58 +1677,10 @@ sema_authority_check_statements: fn(graph: SemaRegistrationGraph, module_index: 
                 body: ast_view_owned(defer_view.body)
                 sema_authority_check_statements(graph, module_index, type_table, ^type_delta, ast_names, tables, body, outer, ^diagnostics)
             }
-            .Switched -> {
-                switched_view: ast_stmt_switched(tables, statement)
-                // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-                body: ast_view_owned(switched_view.body)
-                sema_authority_check_statements(graph, module_index, type_table, ^type_delta, ast_names, tables, body, outer, ^diagnostics)
-            }
-            .Region -> {
-                region_view: ast_stmt_region(tables, statement)
-                // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-                body: ast_view_owned(region_view.body)
-                sema_authority_check_statements(graph, module_index, type_table, ^type_delta, ast_names, tables, body, outer, ^diagnostics)
-            }
-            .Policy -> {
-                policy_view: ast_stmt_policy(tables, statement)
-                // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-                body: ast_view_owned(policy_view.body)
-                sema_authority_check_statements(graph, module_index, type_table, ^type_delta, ast_names, tables, body, outer, ^diagnostics)
-            }
             .TaskGroup -> {
                 task_group_view: ast_stmt_task_group(tables, statement)
                 // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
                 body: ast_view_owned(task_group_view.body)
-                sema_authority_check_statements(graph, module_index, type_table, ^type_delta, ast_names, tables, body, outer, ^diagnostics)
-            }
-            .Layout -> {
-                layout_view: ast_stmt_layout(tables, statement)
-                // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-                body: ast_view_owned(layout_view.body)
-                sema_authority_check_statements(graph, module_index, type_table, ^type_delta, ast_names, tables, body, outer, ^diagnostics)
-            }
-            .ContextBlock -> {
-                context_block_view: ast_stmt_context_block(tables, statement)
-                // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-                body: ast_view_owned(context_block_view.body)
-                sema_authority_check_statements(graph, module_index, type_table, ^type_delta, ast_names, tables, body, outer, ^diagnostics)
-            }
-            .Live -> {
-                live_view: ast_stmt_live(tables, statement)
-                // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-                body: ast_view_owned(live_view.body)
-                sema_authority_check_statements(graph, module_index, type_table, ^type_delta, ast_names, tables, body, outer, ^diagnostics)
-            }
-            .AssumeDet -> {
-                assume_det_view: ast_stmt_assume_det(tables, statement)
-                // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-                body: ast_view_owned(assume_det_view.body)
-                sema_authority_check_statements(graph, module_index, type_table, ^type_delta, ast_names, tables, body, outer, ^diagnostics)
-            }
-            .Transact -> {
-                transact_view: ast_stmt_transact(tables, statement)
-                // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-                body: ast_view_owned(transact_view.body)
                 sema_authority_check_statements(graph, module_index, type_table, ^type_delta, ast_names, tables, body, outer, ^diagnostics)
             }
             .ScopeMember -> {
@@ -2011,7 +1709,7 @@ sema_authority_check_statements: fn(graph: SemaRegistrationGraph, module_index: 
                     sema_authority_check_statements(graph, module_index, type_table, ^type_delta, ast_names, tables, body.copy(), outer, ^diagnostics)
                 }
             }
-            .Expr | .Val | .Assign | .Return | .Break | .BreakValue | .Continue | .BreakLabel | .BreakLabelValue | .ContinueLabel | .ComptimeSwitch | .ComptimeBlock | .Emit | .DeferClose -> {}
+            .Expr | .Val | .Assign | .Return | .Jump | .ComptimeSwitch | .ComptimeBlock | .Emit | .DeferClose -> {}
         }
     }
 }
@@ -2043,7 +1741,7 @@ sema_authority_check_items: fn(graph: SemaRegistrationGraph, module_index: Int, 
             .Module(code_module) -> {
                 if code_module.body == .Val(body) { sema_authority_check_items(graph, module_index, type_table, ^type_delta, ast_names, tables, body, ^diagnostics) }
             }
-            .Distinct(_) | .TypeAlias(_) | .UnitFamily(_) | .Trait(_) | .Tag(_) | .EffectDecl(_) | .Const(_) | .TemplateLoop(_) | .MarkerDecl(_) | .FactDecl(_) -> {}
+            .Distinct(_) | .TypeAlias(_) | .UnitFamily(_) | .Trait(_) | .Const(_) | .Comptime(_) -> {}
         }
     }
 }

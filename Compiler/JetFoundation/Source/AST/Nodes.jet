@@ -104,9 +104,7 @@ ASTTables: struct {
     list_tuple_field: [TupleField]{[TupleField]{}},
     list_pipe_step: [PipeStep]{[PipeStep]{}},
     list_switch_arm: [SwitchArm]{[SwitchArm]{}},
-    list_policy_decl: [PolicyDeclaration]{[PolicyDeclaration]{}},
     list_named_span: [NamedSpan]{[NamedSpan]{}},
-    list_context_field: [ContextField]{[ContextField]{}},
     list_pat_slot: [PatSlot]{[PatSlot]{}},
     list_struct_pat_field: [StructPatField]{[StructPatField]{}},
     list_map_pat_entry: [MapPatEntry]{[MapPatEntry]{}},
@@ -120,8 +118,8 @@ ASTTables: struct {
     lambdas: [Lambda]{[Lambda]{}},
     ct_values: [CtValue]{[CtValue]{}},
     bindings: [Binding]{[Binding]{}},
-    for_kinds: [ForKind]{[ForKind]{}},
-    auto_vec_facts: [AutoVectorizationFacts]{[AutoVectorizationFacts]{}},
+    loop_heads: [LoopHead]{[LoopHead]{}},
+    marked_kinds: [MarkedKind]{[MarkedKind]{}},
     markers: [Marker]{[Marker]{}},
     task_group_args: [TaskGroupArgs]{[TaskGroupArgs]{}},
     pattern_type_heads: [PatternTypeHead]{[PatternTypeHead]{}},
@@ -178,9 +176,7 @@ ast_tables_transfer: fn(to: ^ASTTables, from: ^ASTTables) {
     compiler_transfer_rows<TupleField>(^to.list_tuple_field, ^from.list_tuple_field)
     compiler_transfer_rows<PipeStep>(^to.list_pipe_step, ^from.list_pipe_step)
     compiler_transfer_rows<SwitchArm>(^to.list_switch_arm, ^from.list_switch_arm)
-    compiler_transfer_rows<PolicyDeclaration>(^to.list_policy_decl, ^from.list_policy_decl)
     compiler_transfer_rows<NamedSpan>(^to.list_named_span, ^from.list_named_span)
-    compiler_transfer_rows<ContextField>(^to.list_context_field, ^from.list_context_field)
     compiler_transfer_rows<PatSlot>(^to.list_pat_slot, ^from.list_pat_slot)
     compiler_transfer_rows<StructPatField>(^to.list_struct_pat_field, ^from.list_struct_pat_field)
     compiler_transfer_rows<MapPatEntry>(^to.list_map_pat_entry, ^from.list_map_pat_entry)
@@ -192,8 +188,8 @@ ast_tables_transfer: fn(to: ^ASTTables, from: ^ASTTables) {
     compiler_transfer_rows<Lambda>(^to.lambdas, ^from.lambdas)
     compiler_transfer_rows<CtValue>(^to.ct_values, ^from.ct_values)
     compiler_transfer_rows<Binding>(^to.bindings, ^from.bindings)
-    compiler_transfer_rows<ForKind>(^to.for_kinds, ^from.for_kinds)
-    compiler_transfer_rows<AutoVectorizationFacts>(^to.auto_vec_facts, ^from.auto_vec_facts)
+    compiler_transfer_rows<LoopHead>(^to.loop_heads, ^from.loop_heads)
+    compiler_transfer_rows<MarkedKind>(^to.marked_kinds, ^from.marked_kinds)
     compiler_transfer_rows<Marker>(^to.markers, ^from.markers)
     compiler_transfer_rows<TaskGroupArgs>(^to.task_group_args, ^from.task_group_args)
     compiler_transfer_rows<PatternTypeHead>(^to.pattern_type_heads, ^from.pattern_type_heads)
@@ -274,38 +270,19 @@ ASTStmtKind: enum {
     Val = 1,
     Assign = 2,
     Return = 3,
-    While = 4,
-    For = 5,
-    Switch = 6,
-    Break = 7,
-    BreakValue = 8,
-    Continue = 9,
-    BreakLabel = 10,
-    BreakLabelValue = 11,
-    ContinueLabel = 12,
-    Loop = 13,
-    CountedLoop = 14,
-    Unsafe = 15,
-    Impure = 16,
-    Reactive = 17,
-    Shield = 18,
-    Switched = 19,
-    Region = 20,
-    Policy = 21,
-    TaskGroup = 22,
-    Layout = 23,
-    AuthorityScope = 24,
-    ComptimeIf = 25,
-    ComptimeSwitch = 26,
-    ComptimeBlock = 27,
-    ContextBlock = 28,
-    Live = 29,
-    AssumeDet = 30,
-    Transact = 31,
-    Emit = 32,
-    ScopeMember = 33,
-    DeferClose = 34,
-    Defer = 35,
+    Switch = 4,
+    Jump = 5,
+    Loop = 6,
+    Marked = 7,
+    TaskGroup = 8,
+    AuthorityScope = 9,
+    ComptimeIf = 10,
+    ComptimeSwitch = 11,
+    ComptimeBlock = 12,
+    Emit = 13,
+    ScopeMember = 14,
+    DeferClose = 15,
+    Defer = 16,
 }
 
 #[Specified, Layout(U8)]
@@ -814,30 +791,41 @@ ast_push_binding: fn(t: ^ASTTables, v: ^^Binding) -> U32 {
     idx
 }
 
-ast_push_for_kind: fn(t: ^ASTTables, v: ^^ForKind) -> U32 {
-    idx: U32{t.for_kinds.len()}
-    t.for_kinds.push(v)
+ast_enc_jump_kind: fn(v: JumpKind) -> U32 {
+    if v == {
+        .Break -> U32{0}
+        .Continue -> U32{1}
+    }
+}
+
+ast_dec_jump_kind: fn(w: U32) -> JumpKind {
+    if w == U32{0} { JumpKind.Break } else { JumpKind.Continue }
+}
+
+ast_push_loop_head: fn(t: ^ASTTables, v: ^^LoopHead) -> U32 {
+    idx: U32{t.loop_heads.len()}
+    t.loop_heads.push(v)
     idx
 }
 
-ast_push_opt_auto_vec_facts: fn(t: ^ASTTables, v: ^^AutoVectorizationFacts?) -> U32 {
+ast_push_marked_kind: fn(t: ^ASTTables, v: ^^MarkedKind) -> U32 {
+    idx: U32{t.marked_kinds.len()}
+    t.marked_kinds.push(v)
+    idx
+}
+
+ast_push_opt_marker: fn(t: ^ASTTables, v: ^^Marker?) -> U32 {
     if v == .Val(item) {
-        idx: U32{t.auto_vec_facts.len()}
-        t.auto_vec_facts.push(item)
+        idx: U32{t.markers.len()}
+        t.markers.push(item)
         idx + U32{1}
     } else {
         U32{0}
     }
 }
 
-ast_dec_opt_auto_vec_facts: fn(t: ASTTables, w: U32) -> AutoVectorizationFacts? {
-    ast_dec_opt_pool<AutoVectorizationFacts>(t.auto_vec_facts, w)
-}
-
-ast_push_marker: fn(t: ^ASTTables, v: ^^Marker) -> U32 {
-    idx: U32{t.markers.len()}
-    t.markers.push(v)
-    idx
+ast_dec_opt_marker: fn(t: ASTTables, w: U32) -> Marker? {
+    ast_dec_opt_pool<Marker>(t.markers, w)
 }
 
 ast_push_task_group_args: fn(t: ^ASTTables, v: TaskGroupArgs) -> U32 {
@@ -1001,24 +989,10 @@ ast_push_list_switch_arm: fn(t: ^ASTTables, items: ^^[SwitchArm]) -> NodeRange {
     NodeRange{start: start, len: len}
 }
 
-ast_push_list_policy_decl: fn(t: ^ASTTables, items: ^^[PolicyDeclaration]) -> NodeRange {
-    start: U32{t.list_policy_decl.len()}
-    len: U32{items.len()}
-    t.list_policy_decl.extend(items)
-    NodeRange{start: start, len: len}
-}
-
 ast_push_list_named_span: fn(t: ^ASTTables, items: ^^[NamedSpan]) -> NodeRange {
     start: U32{t.list_named_span.len()}
     len: U32{items.len()}
     t.list_named_span.extend(items)
-    NodeRange{start: start, len: len}
-}
-
-ast_push_list_context_field: fn(t: ^ASTTables, items: ^^[ContextField]) -> NodeRange {
-    start: U32{t.list_context_field.len()}
-    len: U32{items.len()}
-    t.list_context_field.extend(items)
     NodeRange{start: start, len: len}
 }
 

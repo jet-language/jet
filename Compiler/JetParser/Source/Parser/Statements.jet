@@ -22,11 +22,14 @@ use {
         ExprNode,
         ForKind,
         INTERNAL_TABLE_SUBJECT,
+        JumpKind,
+        LoopHead,
         MARKER_FX,
         MARKER_OFF,
         MARKER_ON,
         MARKER_TRANSACT,
         MARKER_UNSAFE,
+        MarkedKind,
         Marker,
         MarkerCallArg,
         NamedSpan,
@@ -58,37 +61,20 @@ use {
         ast_add_expr_unit,
         ast_add_pattern_range,
         ast_add_stmt_assign,
-        ast_add_stmt_assume_det,
-        ast_add_stmt_break,
-        ast_add_stmt_break_label,
-        ast_add_stmt_break_label_value,
-        ast_add_stmt_break_value,
         ast_add_stmt_comptime_block,
         ast_add_stmt_comptime_if,
         ast_add_stmt_comptime_switch,
-        ast_add_stmt_context_block,
-        ast_add_stmt_continue,
-        ast_add_stmt_continue_label,
-        ast_add_stmt_counted_loop,
         ast_add_stmt_defer,
         ast_add_stmt_defer_close,
         ast_add_stmt_expr,
-        ast_add_stmt_impure,
-        ast_add_stmt_layout,
-        ast_add_stmt_live,
+        ast_add_stmt_jump,
         ast_add_stmt_loop,
-        ast_add_stmt_reactive,
-        ast_add_stmt_region,
+        ast_add_stmt_marked,
         ast_add_stmt_return,
         ast_add_stmt_scope_member,
-        ast_add_stmt_shield,
         ast_add_stmt_switch,
-        ast_add_stmt_switched,
         ast_add_stmt_task_group,
-        ast_add_stmt_transact,
-        ast_add_stmt_unsafe,
         ast_add_stmt_val,
-        ast_add_stmt_while,
         ast_binding,
         ast_expr_binary,
         ast_expr_bool,
@@ -112,20 +98,18 @@ use {
         ast_list_owned,
         ast_over_expr_bool,
         ast_over_expr_kind,
-        ast_stmt_break_label,
-        ast_stmt_break_label_value,
-        ast_stmt_counted_loop,
         ast_stmt_expr,
-        ast_stmt_for,
+        ast_stmt_jump,
         ast_stmt_kind,
         ast_stmt_loop,
         ast_stmt_switch,
         ast_stmt_val,
-        ast_stmt_while,
         diagnostic_from_registry,
         diagnostic_with_edit,
         marker_registered,
+        MARKER_REACTIVE,
         pattern_binding_names,
+        registration_marker_rule,
         NAME_JET_ERROR,
         NAME_SELF,
         name_empty,
@@ -349,13 +333,7 @@ parser_switch_definitely_exits_value_block: fn(tables: ASTTables, subject: ExprN
 
 parser_statement_definitely_exits_value_block: fn(tables: ASTTables, stmt: StmtNode) -> Bool {
     if ast_stmt_kind(tables, stmt) == {
-        .Return -> true
-        .Break -> true
-        .BreakValue -> true
-        .Continue -> true
-        .BreakLabel -> true
-        .BreakLabelValue -> true
-        .ContinueLabel -> true
+        .Return | .Jump -> true
         .Expr -> {
             expr_view: ast_stmt_expr(tables, stmt)
             expr: expr_view.expr
@@ -372,21 +350,14 @@ parser_statement_definitely_exits_value_block: fn(tables: ASTTables, stmt: StmtN
         .Loop -> {
             loop_view: ast_stmt_loop(tables, stmt)
             body: loop_view.body
-            !parser_loop_body_can_break(tables, body.copy())
+            if loop_view.head == {
+                .Forever -> !parser_loop_body_can_break(tables, body.copy())
+                .While(cond) -> parser_expression_is_true(tables, cond) && !parser_loop_body_can_break(tables, body.copy())
+                .Counted(_, cond, _) -> parser_expression_is_true(tables, cond) && !parser_loop_body_can_break(tables, body.copy())
+                .For(_, _, _, _, _) -> false
+            }
         }
-        .While -> {
-            while_view: ast_stmt_while(tables, stmt)
-            cond: while_view.cond
-            body: while_view.body
-            parser_expression_is_true(tables, cond) && !parser_loop_body_can_break(tables, body.copy())
-        }
-        .CountedLoop -> {
-            counted_loop_view: ast_stmt_counted_loop(tables, stmt)
-            cond: counted_loop_view.cond
-            body: counted_loop_view.body
-            parser_expression_is_true(tables, cond) && !parser_loop_body_can_break(tables, body.copy())
-        }
-        .Val | .Assign | .For | .Unsafe | .Impure | .Reactive | .Shield | .Defer | .Switched | .Region | .Policy | .TaskGroup | .Layout | .AuthorityScope | .ComptimeIf | .ComptimeSwitch | .ComptimeBlock | .ContextBlock | .Live | .AssumeDet | .Transact | .Emit | .ScopeMember | .DeferClose -> false
+        .Val | .Assign | .Marked | .Defer | .TaskGroup | .AuthorityScope | .ComptimeIf | .ComptimeSwitch | .ComptimeBlock | .Emit | .ScopeMember | .DeferClose -> false
     }
 }
 
@@ -404,27 +375,21 @@ parser_loop_body_can_break: fn(tables: ASTTables, statements: [StmtNode]) -> Boo
 parser_loop_body_can_break_inner: fn(tables: ASTTables, statements: [StmtNode], nested_labels: [Name], allow_unlabeled: Bool) -> Bool {
     loop stmt in statements {
         can_break: if ast_stmt_kind(tables, stmt) == {
-            .Break -> allow_unlabeled
-            .BreakValue -> allow_unlabeled
-            .BreakLabel -> {
-                break_label_view: ast_stmt_break_label(tables, stmt)
-                name: break_label_view.name.copy()
-                nested: loop nested_label in nested_labels {
-                    if nested_label == name {
-                        break true
-                    }
-                } ?? false
-                !nested
-            }
-            .BreakLabelValue -> {
-                break_label_value_view: ast_stmt_break_label_value(tables, stmt)
-                name: break_label_value_view.name.copy()
-                nested: loop nested_label in nested_labels {
-                    if nested_label == name {
-                        break true
-                    }
-                } ?? false
-                !nested
+            .Jump -> {
+                jump_view: ast_stmt_jump(tables, stmt)
+                if jump_view.kind == .Continue {
+                    false
+                } else if jump_view.label == .Val(lbl) {
+                    name: lbl.name.copy()
+                    nested: loop nested_label in nested_labels {
+                        if nested_label == name {
+                            break true
+                        }
+                    } ?? false
+                    !nested
+                } else {
+                    allow_unlabeled
+                }
             }
             .Switch -> {
                 switch_view: ast_stmt_switch(tables, stmt)
@@ -450,31 +415,7 @@ parser_loop_body_can_break_inner: fn(tables: ASTTables, statements: [StmtNode], 
                 label: loop_view.label
                 parser_loop_body_can_break_inner(tables, body, parser_loop_labels_with_current(nested_labels, label), false)
             }
-            .While -> {
-                while_view: ast_stmt_while(tables, stmt)
-                // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-                body: ast_view_owned(while_view.body)
-                // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-                label: while_view.label
-                parser_loop_body_can_break_inner(tables, body, parser_loop_labels_with_current(nested_labels, label), false)
-            }
-            .For -> {
-                for_view: ast_stmt_for(tables, stmt)
-                // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-                body: ast_view_owned(for_view.body)
-                // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-                label: for_view.label
-                parser_loop_body_can_break_inner(tables, body, parser_loop_labels_with_current(nested_labels, label), false)
-            }
-            .CountedLoop -> {
-                counted_loop_view: ast_stmt_counted_loop(tables, stmt)
-                // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-                body: ast_view_owned(counted_loop_view.body)
-                // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-                label: counted_loop_view.label
-                parser_loop_body_can_break_inner(tables, body, parser_loop_labels_with_current(nested_labels, label), false)
-            }
-            .Expr | .Val | .Assign | .Return | .Continue | .ContinueLabel | .Unsafe | .Impure | .Reactive | .Shield | .Defer | .Switched | .Region | .Policy | .TaskGroup | .Layout | .AuthorityScope | .ComptimeIf | .ComptimeSwitch | .ComptimeBlock | .ContextBlock | .Live | .AssumeDet | .Transact | .Emit | .ScopeMember | .DeferClose -> false
+            .Expr | .Val | .Assign | .Return | .Marked | .Defer | .TaskGroup | .AuthorityScope | .ComptimeIf | .ComptimeSwitch | .ComptimeBlock | .Emit | .ScopeMember | .DeferClose -> false
         }
         if can_break { return true }
         if parser_statement_definitely_exits_value_block(tables, stmt) { return false }
@@ -657,6 +598,27 @@ parser_parse_tail_if: fn(state: ^JetParserState) -> StmtNode {
     ast_add_stmt_expr(^state.ast[0], reparsed.expr.move())
 }
 
+// Whether a marker at callable/value-block tail may parse as a value expression
+// or value block. Unregistered (user/Core) markers may; registered Prelude
+// markers must declare `.Expression`, or `.Block` with non-sealed jumps
+// (excluding `#Reactive`, which registers an effect scope rather than yielding
+// a value).
+priv parser_marker_can_produce_value: fn(name: String) -> Bool {
+    rule: registration_marker_rule(name) ?? return true
+    if rule.sites.contains("Expression") { return true }
+    rule.sites.contains("Block") && rule.jumps != "Sealed" && name != MARKER_REACTIVE
+}
+
+// Whether a non-brace marker at the start of a bare expression statement may
+// parse via `parser_parse_expression` (`RuleSite.Expression` / value tag).
+// Unregistered (user/Core) markers may (e.g. `#Retry(...) step()!`); registered
+// Prelude markers only when their registry sites include `.Expression` and not
+// `.Statement` (e.g. `#Unsafe("...") touch(addr)`).
+priv parser_marker_may_attach_expression: fn(name: String) -> Bool {
+    rule: registration_marker_rule(name) ?? return true
+    rule.sites.contains("Expression") && !rule.sites.contains("Statement")
+}
+
 // In the body of a callable with a declared result or a value block, a final
 // `#Marker` value block or expression (`#Context(...) { ... }`, `#FX(...) { ... }`,
 // `#Runtime(...) { ... }`, `#Policy(...) { ... }`, `#Unsafe("...") expr`, etc.)
@@ -671,7 +633,7 @@ parser_parse_tail_marker: fn(state: ^JetParserState) -> StmtNode {
     }
     if parser_kind_at(^state, 1) == TOKEN_IDENT {
         word: parser_value_at(^state, 1)
-        if word == "Off" || word == "On" || word == "Allow" || word == "Defer" || word == "Reactive" || word == "Meta" || word == "Persist" {
+        if !parser_marker_can_produce_value(word) {
             return parser_parse_statement(^state)
         }
     }
@@ -683,6 +645,7 @@ parser_parse_tail_marker: fn(state: ^JetParserState) -> StmtNode {
     saved_blocks: state.block_spans.len()
     saved_else_arms: state.else_arms.len()
     saved_block_policies: state.block_policy_declarations.len()
+    saved_rules: state.statement_rules.len()
     parsed: parser_parse_expression(^state, 1, 0)
     at_tail: parser_at_body_close(^state)
     if at_tail && !parser_error_since(state, saved_diagnostics) {
@@ -691,6 +654,9 @@ parser_parse_tail_marker: fn(state: ^JetParserState) -> StmtNode {
     parser_rewind(^state, saved_position, saved_diagnostics, saved_blocks, saved_else_arms)
     loop state.block_policy_declarations.len() > saved_block_policies {
         ^_: state.block_policy_declarations.pop()
+    }
+    loop state.statement_rules.len() > saved_rules {
+        ^_: state.statement_rules.pop()
     }
     parser_parse_statement(^state)
 }
@@ -1048,10 +1014,10 @@ parser_parse_skip_statement: fn(state: ^JetParserState) -> StmtNode {
         parser_finish_statement(^state)
         continue_label_name: parser_value(state, name)
         interned_name_1050_0: parser_intern(^state, continue_label_name)
-        return ast_add_stmt_continue_label(^state.ast[0], interned_name_1050_0, start.span)
+        return ast_add_stmt_jump(^state.ast[0], JumpKind.Continue, Val(NamedSpan{name: interned_name_1050_0, span: name.span}), None, start.span)
     }
     parser_finish_statement(^state)
-    ast_add_stmt_continue(^state.ast[0], start.span)
+    ast_add_stmt_jump(^state.ast[0], JumpKind.Continue, None, None, start.span)
 }
 
 // The statement `if`.
@@ -1909,7 +1875,7 @@ parser_parse_loop_after_keyword: fn(state: ^JetParserState, start: Span, label: 
         parser_refuse_sourceless_loop_mark(^state, failure_mark)
         body: parser_parse_loop_effect_body(^state)
         // copy: `ast_add_stmt_loop` stores its own `label`; the caller keeps it.
-        return ast_add_stmt_loop(^state.ast[0], body.statements.move(), parser_cover(start, body.span), false, label.copy())
+        return ast_add_stmt_loop(^state.ast[0], LoopHead.Forever, body.statements.move(), parser_cover(start, body.span), false, label.copy())
     }
     if parser_changeable_name_ahead(^state, 0) {
         parser_refuse_sourceless_loop_mark(^state, failure_mark)
@@ -1924,8 +1890,8 @@ parser_parse_loop_after_keyword: fn(state: ^JetParserState, start: Span, label: 
         }
         condition: parser_parse_expression_no_struct_lit(^state, 1)
         body: parser_parse_loop_effect_body(^state)
-        // copy: `ast_add_stmt_counted_loop` stores its own `label`; the caller keeps it.
-        return ast_add_stmt_counted_loop(^state.ast[0], init, condition.expr.move(), None, body.statements.move(), parser_cover(start, body.span), false, label.copy())
+        // copy: `ast_add_stmt_loop` stores its own `label`; the caller keeps it.
+        return ast_add_stmt_loop(^state.ast[0], LoopHead.Counted{init: init, cond: condition.expr.move(), step: None}, body.statements.move(), parser_cover(start, body.span), false, label.copy())
     }
     mutable_iter_head: first_kind == TOKEN_CARET && second_kind == TOKEN_IDENT && parser_kind_at(^state, 2) == TOKEN_KW_IN
     if (first_kind == TOKEN_IDENT && (second_kind == TOKEN_SEMI || second_kind == TOKEN_COMMA || second_kind == TOKEN_KW_IN)) || mutable_iter_head || first_kind == TOKEN_LPAREN || pattern_head {
@@ -1973,8 +1939,8 @@ parser_parse_loop_after_keyword: fn(state: ^JetParserState, start: Span, label: 
     parser_refuse_sourceless_loop_mark(^state, failure_mark)
     condition: parser_parse_expression_no_struct_lit(^state, 1)
     body: parser_parse_loop_effect_body(^state)
-    // copy: `ast_add_stmt_while` stores its own `label`; the caller keeps it.
-    ast_add_stmt_while(^state.ast[0], condition.expr.move(), body.statements.move(), parser_cover(start, body.span), false, label.copy())
+    // copy: `ast_add_stmt_loop` stores its own `label`; the caller keeps it.
+    ast_add_stmt_loop(^state.ast[0], LoopHead.While{cond: condition.expr.move()}, body.statements.move(), parser_cover(start, body.span), false, label.copy())
 }
 
 // The failure mark of a loop header: a `!` touching the `loop` keyword
@@ -2113,21 +2079,21 @@ parser_parse_break_statement: fn(state: ^JetParserState) -> StmtNode {
             parser_finish_statement(^state)
             break_label_value_name: parser_value(state, name)
             interned_name_2112_0: parser_intern(^state, break_label_value_name)
-            return ast_add_stmt_break_label_value(^state.ast[0], interned_name_2112_0, name.span, value.expr.move(), parser_cover(start.span, close.span))
+            return ast_add_stmt_jump(^state.ast[0], JumpKind.Break, Val(NamedSpan{name: interned_name_2112_0, span: name.span}), Val(value.expr.move()), parser_cover(start.span, close.span))
         }
         parser_expect(^state, TOKEN_RPAREN, "`)` after loop label")
         parser_finish_statement(^state)
         break_label_name: parser_value(state, name)
         interned_name_2117_0: parser_intern(^state, break_label_name)
-        return ast_add_stmt_break_label(^state.ast[0], interned_name_2117_0, start.span)
+        return ast_add_stmt_jump(^state.ast[0], JumpKind.Break, Val(NamedSpan{name: interned_name_2117_0, span: name.span}), None, start.span)
     }
     if !parser_at_statement_end(^state) {
         value: parser_parse_expression(^state, 1, 0)
         parser_finish_statement(^state)
-        return ast_add_stmt_break_value(^state.ast[0], value.expr.move(), parser_cover(start.span, value.span))
+        return ast_add_stmt_jump(^state.ast[0], JumpKind.Break, None, Val(value.expr.move()), parser_cover(start.span, value.span))
     }
     parser_finish_statement(^state)
-    ast_add_stmt_break(^state.ast[0], start.span)
+    ast_add_stmt_jump(^state.ast[0], JumpKind.Break, None, None, start.span)
 }
 
 // The prep token (`#run`, or the `#` of `#if` and `#loop`) leads a
@@ -2498,7 +2464,7 @@ parser_parse_binding_statement: fn(state: ^JetParserState) -> StmtNode {
         }
         parser_finish_statement(^state)
         interned_name_2495_0: parser_intern(^state, binding_name)
-        return ast_add_stmt_layout(^state.ast[0], interned_name_2495_0, name.span, body, parser_cover(name.span, value.span))
+        return ast_add_stmt_marked(^state.ast[0], None, MarkedKind.Layout{name: interned_name_2495_0, name_span: name.span}, body, parser_cover(name.span, value.span))
     }
     ^binding: ast_binding(name.decoded, name.span, mutable && !window, value.expr, Val(sigil.span))
     // `^name: Type{ uninit }` — `uninit` only as the
@@ -3232,6 +3198,12 @@ parser_parse_marked_statement: fn(state: ^JetParserState) -> StmtNode {
     // `#[A, B] stmt` is `#A #B stmt`: each marker governs the marked
     // statement after it.
     parser_flatten_marker_list(^state)
+    expr_start_pos: state.position
+    expr_start_diags: state.diagnostics.len()
+    expr_start_blocks: state.block_spans.len()
+    expr_start_else_arms: state.else_arms.len()
+    expr_start_block_policies: state.block_policy_declarations.len()
+    expr_start_rules: state.statement_rules.len()
     hash: parser_bump(^state)
     ^negated: false
     if parser_current_kind(^state) == TOKEN_BANG {
@@ -3316,7 +3288,7 @@ parser_parse_marked_statement: fn(state: ^JetParserState) -> StmtNode {
             switched_span: Span{start: hash.span.start, end: parser_previous_end(state)}
             // copy: the application row and the Switched statement each keep the marker.
             state.statement_rules.push(AppliedRuleApplication{marker: marker.copy(), target: Val(switched_span), site: Val(RuleSite.Statement)})
-            return ast_add_stmt_switched(^state.ast[0], marker, [StmtNode]{statement}, switched_span)
+            return ast_add_stmt_marked(^state.ast[0], None, MarkedKind.Switched{marker: marker}, [StmtNode]{statement}, switched_span)
         }
     }
     // `#Policy(...) stmt` and `#Runtime(...) stmt` govern one non-brace
@@ -3371,10 +3343,37 @@ parser_parse_marked_statement: fn(state: ^JetParserState) -> StmtNode {
         expr_expr_5: ast_add_expr_unit(^state.ast[0], hash.span, unit_id_5)
         return ast_add_stmt_expr(^state.ast[0], expr_expr_5)
     }
-    // Any marker written before an ordinary non-brace statement attaches at
-    // the Statement site, so sema decides acceptance or E0355/E0927 from the
-    // marker's declared `sites:` row instead of expecting a block `{`.
+    // Non-brace markers that may attach at `.Expression` (registered
+    // `.Expression`-only markers like `#Unsafe("...") expr` and unregistered
+    // user/Core markers like `#Retry(...) step()!`) parse as expression
+    // statements when followed on the same line by a bare expression. All
+    // other non-brace statement markers attach at `RuleSite.Statement`.
     if next_kind != TOKEN_LBRACE && next_kind != TOKEN_HASH && next_kind != TOKEN_RBRACE && next_kind != TOKEN_EOF {
+        if !negated && decl_offset == 0 && state.diagnostics.len() == expr_start_diags && parser_marker_may_attach_expression(word) {
+            after_marker_pos: state.position
+            after_marker_blocks: state.block_spans.len()
+            after_marker_else_arms: state.else_arms.len()
+            after_marker_block_policies: state.block_policy_declarations.len()
+            parser_rewind(^state, expr_start_pos, expr_start_diags, expr_start_blocks, expr_start_else_arms)
+            loop state.block_policy_declarations.len() > expr_start_block_policies {
+                ^_: state.block_policy_declarations.pop()
+            }
+            loop state.statement_rules.len() > expr_start_rules {
+                ^_: state.statement_rules.pop()
+            }
+            parsed_expr: parser_parse_expression(^state, 1, 0)
+            next_after_expr: parser_current_kind(^state)
+            if state.position > after_marker_pos && !parser_error_since(state, expr_start_diags) && (next_after_expr == TOKEN_SEMI || next_after_expr == TOKEN_RBRACE || next_after_expr == TOKEN_EOF) {
+                return ast_add_stmt_expr(^state.ast[0], parsed_expr.expr.move())
+            }
+            parser_rewind(^state, after_marker_pos, expr_start_diags, after_marker_blocks, after_marker_else_arms)
+            loop state.block_policy_declarations.len() > after_marker_block_policies {
+                ^_: state.block_policy_declarations.pop()
+            }
+            loop state.statement_rules.len() > expr_start_rules {
+                ^_: state.statement_rules.pop()
+            }
+        }
         parser_skip_semicolons(^state)
         target_start: parser_current(^state).span.start
         statement: parser_parse_statement(^state)
@@ -3442,7 +3441,7 @@ parser_parse_marked_statement: fn(state: ^JetParserState) -> StmtNode {
             if parser_unsafe_obligation_policy(^state, marker, PolicyScope.Block, span) == .Val(declaration) {
                 state.block_policy_declarations.push(declaration)
             }
-            ast_add_stmt_unsafe(^state.ast[0], reason, audit_expr, body.statements.move(), span)
+            ast_add_stmt_marked(^state.ast[0], None, MarkedKind.Unsafe{audit: reason, audit_expr: audit_expr}, body.statements.move(), span)
         }
         "Impure" -> {
             ^reason: name_empty()
@@ -3451,10 +3450,10 @@ parser_parse_marked_statement: fn(state: ^JetParserState) -> StmtNode {
                 reason_expr = Val(args[0].expr)
                 reason = parser_expr_literal_string(state.ast[0], args[0].expr)
             }
-            ast_add_stmt_impure(^state.ast[0], reason, reason_expr, body.statements.move(), span)
+            ast_add_stmt_marked(^state.ast[0], None, MarkedKind.Impure{reason: reason, reason_expr: reason_expr}, body.statements.move(), span)
         }
-        "Reactive" -> ast_add_stmt_reactive(^state.ast[0], body.statements.move(), span)
-        "Shield" -> ast_add_stmt_shield(^state.ast[0], body.statements.move(), span)
+        "Reactive" -> ast_add_stmt_marked(^state.ast[0], None, MarkedKind.Reactive, body.statements.move(), span)
+        "Shield" -> ast_add_stmt_marked(^state.ast[0], None, MarkedKind.Shield, body.statements.move(), span)
         "Defer" -> {
             ^when_name: name_empty()
             ^when_span: Span?{None}
@@ -3497,7 +3496,7 @@ parser_parse_marked_statement: fn(state: ^JetParserState) -> StmtNode {
         }
         // `#Unchecked(bounds) { … }` keeps its marker, so the checker reads
         // which check its body drops.
-        "Off" | "On" | "Unchecked" -> ast_add_stmt_switched(^state.ast[0], marker, body.statements.move(), span)
+        "Off" | "On" | "Unchecked" -> ast_add_stmt_marked(^state.ast[0], None, MarkedKind.Switched{marker: marker}, body.statements.move(), span)
         // A marker the block forms refuse reads as a unit statement, built only then.
         "FX" -> {
             scoped: parser_authority_scope_stmt(^state, marker, args, body.statements, span)
@@ -3534,26 +3533,26 @@ parser_parse_marked_statement: fn(state: ^JetParserState) -> StmtNode {
                     region_span = value_span
                 }
             }
-            ast_add_stmt_region(^state.ast[0], region_name, region_span, body.statements.move(), span)
+            ast_add_stmt_marked(^state.ast[0], None, MarkedKind.Region{name: region_name, name_span: region_span}, body.statements.move(), span)
         }
-        "Transact" -> ast_add_stmt_transact(^state.ast[0], body.statements.move(), false, span)
+        "Transact" -> ast_add_stmt_marked(^state.ast[0], None, MarkedKind.Transact{implicit: false}, body.statements.move(), span)
         // Context, live and nondeterministic statements.
         // A `#Deadline(limit)` block is the context block whose one field is
         // `deadline`; `#Context` binds no `deadline` label (the marker
         // binding, E0930) and no `#ContextKey` takes it.
         "Context" -> {
             context_fields: parser_context_fields(^state, marker, args, [String]{"allocator", "logger"}, None)
-            ast_add_stmt_context_block(^state.ast[0], context_fields, body.statements.move(), span)
+            ast_add_stmt_marked(^state.ast[0], None, MarkedKind.ContextBlock{fields: context_fields}, body.statements.move(), span)
         }
         "Deadline" -> {
             deadline_fields: parser_context_fields(^state, marker, args, [String]{"limit"}, Val("deadline"))
-            ast_add_stmt_context_block(^state.ast[0], deadline_fields, body.statements.move(), span)
+            ast_add_stmt_marked(^state.ast[0], None, MarkedKind.ContextBlock{fields: deadline_fields}, body.statements.move(), span)
         }
         "Frame" -> {
             frame_fields: parser_context_fields(^state, marker, args, [String]{"text"}, Val("frame"))
-            ast_add_stmt_context_block(^state.ast[0], frame_fields, body.statements.move(), span)
+            ast_add_stmt_marked(^state.ast[0], None, MarkedKind.ContextBlock{fields: frame_fields}, body.statements.move(), span)
         }
-        "Live" -> ast_add_stmt_live(^state.ast[0], body.statements.move(), span)
+        "Live" -> ast_add_stmt_marked(^state.ast[0], None, MarkedKind.Live, body.statements.move(), span)
         "Nondeterministic" -> {
             if args.len() != 1 { parser_marker_shape_error(^state, marker) }
             reason_expr: if {
@@ -3564,7 +3563,7 @@ parser_parse_marked_statement: fn(state: ^JetParserState) -> StmtNode {
                 }
             }
             reason: parser_expr_literal_string(state.ast[0], reason_expr)
-            ast_add_stmt_assume_det(^state.ast[0], reason, reason_expr, body.statements.move(), span)
+            ast_add_stmt_marked(^state.ast[0], None, MarkedKind.AssumeDet{reason: reason, reason_expr: reason_expr}, body.statements.move(), span)
         }
         // Any other name is a declared checked text block; it keeps its
         // arguments.

@@ -47,13 +47,10 @@ use {
         name_table_compilation,
         ast_add_expr_if,
         ast_add_expr_unit,
-        ast_add_stmt_counted_loop,
         ast_add_stmt_expr,
-        ast_add_stmt_for,
         ast_add_stmt_loop,
         ast_add_stmt_return,
         ast_add_stmt_switch,
-        ast_add_stmt_while,
         ast_comptime_debug_escape,
         ast_comptime_float_text,
         ast_expr_binary,
@@ -84,51 +81,29 @@ use {
         ast_over_expr_unary,
         ast_over_lvalue,
         ast_over_stmt_assign,
-        ast_over_stmt_assume_det,
         ast_over_stmt_authority_scope,
-        ast_over_stmt_break,
-        ast_over_stmt_break_label,
-        ast_over_stmt_break_label_value,
-        ast_over_stmt_break_value,
         ast_over_stmt_comptime_block,
         ast_over_stmt_comptime_if,
         ast_over_stmt_comptime_switch,
-        ast_over_stmt_context_block,
-        ast_over_stmt_continue,
-        ast_over_stmt_continue_label,
-        ast_over_stmt_counted_loop,
         ast_over_stmt_defer,
         ast_over_stmt_defer_close,
         ast_over_stmt_expr,
-        ast_over_stmt_for,
-        ast_over_stmt_impure,
+        ast_over_stmt_jump,
         ast_over_stmt_kind,
-        ast_over_stmt_layout,
-        ast_over_stmt_live,
         ast_over_stmt_loop,
-        ast_over_stmt_policy,
-        ast_over_stmt_reactive,
-        ast_over_stmt_region,
+        ast_over_stmt_marked,
         ast_over_stmt_return,
         ast_over_stmt_scope_member,
-        ast_over_stmt_shield,
         ast_over_stmt_switch,
-        ast_over_stmt_switched,
         ast_over_stmt_task_group,
-        ast_over_stmt_transact,
-        ast_over_stmt_unsafe,
         ast_over_stmt_val,
-        ast_over_stmt_while,
         ast_over_stmt_emit,
-        ast_stmt_counted_loop,
         ast_stmt_expr,
-        ast_stmt_for,
         ast_stmt_kind,
         ast_stmt_loop,
         ast_stmt_return,
         ast_stmt_switch,
         ast_stmt_val,
-        ast_stmt_while,
         classify_identifier,
         diagnostic_registry_row,
         foundation_byte_text,
@@ -565,11 +540,8 @@ jfmt_is_simple_stmt: fn(tables: ASTTables, own: ASTTables, stmt: StmtNode) -> Bo
             jfmt_is_simple_expr(tables, own, binding.init)
         }
         .Assign -> true
-        .Break -> true
-        .Continue -> true
-        .BreakLabel -> true
-        .ContinueLabel -> true
-        .While | .For | .Switch | .BreakValue | .BreakLabelValue | .Loop | .CountedLoop | .Unsafe | .Impure | .Reactive | .Shield | .Defer | .Switched | .Region | .Policy | .TaskGroup | .Layout | .AuthorityScope | .ComptimeIf | .ComptimeSwitch | .ComptimeBlock | .ContextBlock | .Live | .AssumeDet | .Transact | .Emit | .ScopeMember | .DeferClose -> false
+        .Jump -> ast_over_stmt_jump(tables, own, stmt).value == None
+        .Switch | .Loop | .Marked | .Defer | .TaskGroup | .AuthorityScope | .ComptimeIf | .ComptimeSwitch | .ComptimeBlock | .Emit | .ScopeMember | .DeferClose -> false
     }
 }
 
@@ -595,11 +567,7 @@ jfmt_stmt_start: fn(tables: ASTTables, own: ASTTables, stmt: StmtNode) -> Int {
             expr: expr_view.expr
             ast_over_expr_span(tables, own, expr).start
         }
-        .DeferClose -> {
-            defer_close_view: ast_over_stmt_defer_close(tables, own, stmt)
-            span: defer_close_view.span
-            span.start
-        }
+        .DeferClose -> ast_over_stmt_defer_close(tables, own, stmt).span.start
         // A changeable name's statement starts at the `^` touching its name.
         .Val -> {
             val_view: ast_over_stmt_val(tables, own, stmt)
@@ -615,166 +583,19 @@ jfmt_stmt_start: fn(tables: ASTTables, own: ASTTables, stmt: StmtNode) -> Int {
                 .Field(base, _, _) -> ast_over_expr_span(tables, own, base).start
             }
         }
-        .Return -> {
-            return_view: ast_over_stmt_return(tables, own, stmt)
-            span: return_view.span
-            span.start
-        }
-        .Emit -> {
-            yield_view: ast_over_stmt_emit(tables, own, stmt)
-            span: yield_view.span
-            span.start
-        }
-        .While -> {
-            while_view: ast_over_stmt_while(tables, own, stmt)
-            span: while_view.span
-            span.start
-        }
-        .For -> {
-            for_view: ast_over_stmt_for(tables, own, stmt)
-            span: for_view.span
-            span.start
-        }
-        .Switch -> {
-            switch_view: ast_over_stmt_switch(tables, own, stmt)
-            span: switch_view.span
-            span.start
-        }
-        .Break -> {
-            break_view: ast_over_stmt_break(tables, own, stmt)
-            span: break_view.span
-            span.start
-        }
-        .Continue -> {
-            continue_view: ast_over_stmt_continue(tables, own, stmt)
-            span: continue_view.span
-            span.start
-        }
-        .BreakLabel -> {
-            break_label_view: ast_over_stmt_break_label(tables, own, stmt)
-            span: break_label_view.span
-            span.start
-        }
-        .ContinueLabel -> {
-            continue_label_view: ast_over_stmt_continue_label(tables, own, stmt)
-            span: continue_label_view.span
-            span.start
-        }
-        .BreakValue -> {
-            break_value_view: ast_over_stmt_break_value(tables, own, stmt)
-            span: break_value_view.span
-            span.start
-        }
-        .BreakLabelValue -> {
-            break_label_value_view: ast_over_stmt_break_label_value(tables, own, stmt)
-            span: break_label_value_view.span
-            span.start
-        }
-        .Loop -> {
-            loop_view: ast_over_stmt_loop(tables, own, stmt)
-            span: loop_view.span
-            span.start
-        }
-        .CountedLoop -> {
-            counted_loop_view: ast_over_stmt_counted_loop(tables, own, stmt)
-            span: counted_loop_view.span
-            span.start
-        }
-        .Unsafe -> {
-            unsafe_view: ast_over_stmt_unsafe(tables, own, stmt)
-            span: unsafe_view.span
-            span.start
-        }
-        .Impure -> {
-            impure_view: ast_over_stmt_impure(tables, own, stmt)
-            span: impure_view.span
-            span.start
-        }
-        .Reactive -> {
-            reactive_view: ast_over_stmt_reactive(tables, own, stmt)
-            span: reactive_view.span
-            span.start
-        }
-        .Shield -> {
-            shield_view: ast_over_stmt_shield(tables, own, stmt)
-            span: shield_view.span
-            span.start
-        }
-        .Defer -> {
-            defer_view: ast_over_stmt_defer(tables, own, stmt)
-            span: defer_view.span
-            span.start
-        }
-        .Switched -> {
-            switched_view: ast_over_stmt_switched(tables, own, stmt)
-            span: switched_view.span
-            span.start
-        }
-        .Region -> {
-            region_view: ast_over_stmt_region(tables, own, stmt)
-            span: region_view.span
-            span.start
-        }
-        .Policy -> {
-            policy_view: ast_over_stmt_policy(tables, own, stmt)
-            span: policy_view.span
-            span.start
-        }
-        .TaskGroup -> {
-            task_group_view: ast_over_stmt_task_group(tables, own, stmt)
-            span: task_group_view.span
-            span.start
-        }
-        .Layout -> {
-            layout_view: ast_over_stmt_layout(tables, own, stmt)
-            span: layout_view.span
-            span.start
-        }
-        .AuthorityScope -> {
-            authority_scope_view: ast_over_stmt_authority_scope(tables, own, stmt)
-            span: authority_scope_view.span
-            span.start
-        }
-        .ComptimeBlock -> {
-            comptime_block_view: ast_over_stmt_comptime_block(tables, own, stmt)
-            span: comptime_block_view.span
-            span.start
-        }
-        .ComptimeIf -> {
-            comptime_if_view: ast_over_stmt_comptime_if(tables, own, stmt)
-            span: comptime_if_view.span
-            span.start
-        }
-        .ComptimeSwitch -> {
-            comptime_switch_view: ast_over_stmt_comptime_switch(tables, own, stmt)
-            span: comptime_switch_view.span
-            span.start
-        }
-        .ContextBlock -> {
-            context_block_view: ast_over_stmt_context_block(tables, own, stmt)
-            span: context_block_view.span
-            span.start
-        }
-        .Live -> {
-            live_view: ast_over_stmt_live(tables, own, stmt)
-            span: live_view.span
-            span.start
-        }
-        .ScopeMember -> {
-            scope_member_view: ast_over_stmt_scope_member(tables, own, stmt)
-            span: scope_member_view.span
-            span.start
-        }
-        .AssumeDet -> {
-            assume_det_view: ast_over_stmt_assume_det(tables, own, stmt)
-            span: assume_det_view.span
-            span.start
-        }
-        .Transact -> {
-            transact_view: ast_over_stmt_transact(tables, own, stmt)
-            span: transact_view.span
-            span.start
-        }
+        .Return -> ast_over_stmt_return(tables, own, stmt).span.start
+        .Emit -> ast_over_stmt_emit(tables, own, stmt).span.start
+        .Switch -> ast_over_stmt_switch(tables, own, stmt).span.start
+        .Jump -> ast_over_stmt_jump(tables, own, stmt).span.start
+        .Loop -> ast_over_stmt_loop(tables, own, stmt).span.start
+        .Marked -> ast_over_stmt_marked(tables, own, stmt).span.start
+        .Defer -> ast_over_stmt_defer(tables, own, stmt).span.start
+        .TaskGroup -> ast_over_stmt_task_group(tables, own, stmt).span.start
+        .AuthorityScope -> ast_over_stmt_authority_scope(tables, own, stmt).span.start
+        .ComptimeBlock -> ast_over_stmt_comptime_block(tables, own, stmt).span.start
+        .ComptimeIf -> ast_over_stmt_comptime_if(tables, own, stmt).span.start
+        .ComptimeSwitch -> ast_over_stmt_comptime_switch(tables, own, stmt).span.start
+        .ScopeMember -> ast_over_stmt_scope_member(tables, own, stmt).span.start
     }
 }
 
@@ -785,26 +606,10 @@ jfmt_body_end: fn(tables: ASTTables, own: ASTTables, body: [StmtNode], fallback:
 
 jfmt_stmt_end: fn(tables: ASTTables, own: ASTTables, stmt: StmtNode) -> Int {
     if ast_over_stmt_kind(tables, own, stmt) == {
-        .Expr -> {
-            expr_view: ast_over_stmt_expr(tables, own, stmt)
-            expr: expr_view.expr
-            ast_over_expr_span(tables, own, expr).end
-        }
-        .DeferClose -> {
-            defer_close_view: ast_over_stmt_defer_close(tables, own, stmt)
-            span: defer_close_view.span
-            span.end
-        }
-        .Val -> {
-            val_view: ast_over_stmt_val(tables, own, stmt)
-            binding: val_view.binding
-            ast_over_expr_span(tables, own, binding.init).end
-        }
-        .Assign -> {
-            assign_view: ast_over_stmt_assign(tables, own, stmt)
-            value: assign_view.value
-            ast_over_expr_span(tables, own, value).end
-        }
+        .Expr -> ast_over_expr_span(tables, own, ast_over_stmt_expr(tables, own, stmt).expr).end
+        .DeferClose -> ast_over_stmt_defer_close(tables, own, stmt).span.end
+        .Val -> ast_over_expr_span(tables, own, ast_over_stmt_val(tables, own, stmt).binding.init).end
+        .Assign -> ast_over_expr_span(tables, own, ast_over_stmt_assign(tables, own, stmt).value).end
         .Return -> {
             return_view: ast_over_stmt_return(tables, own, stmt)
             value: return_view.value
@@ -812,21 +617,7 @@ jfmt_stmt_end: fn(tables: ASTTables, own: ASTTables, stmt: StmtNode) -> Int {
             if value == .Val(inner) { return ast_over_expr_span(tables, own, inner).end }
             span.end
         }
-        .Emit -> {
-            yield_view: ast_over_stmt_emit(tables, own, stmt)
-            value: yield_view.value
-            ast_over_expr_span(tables, own, value).end
-        }
-        .While -> {
-            while_view: ast_over_stmt_while(tables, own, stmt)
-            body: while_view.body
-            jfmt_body_end(tables, own, body.copy(), 0)
-        }
-        .For -> {
-            for_view: ast_over_stmt_for(tables, own, stmt)
-            body: for_view.body
-            jfmt_body_end(tables, own, body.copy(), 0)
-        }
+        .Emit -> ast_over_expr_span(tables, own, ast_over_stmt_emit(tables, own, stmt).value).end
         .Switch -> {
             switch_view: ast_over_stmt_switch(tables, own, stmt)
             arms: switch_view.arms
@@ -838,119 +629,35 @@ jfmt_stmt_end: fn(tables: ASTTables, own: ASTTables, stmt: StmtNode) -> Int {
             last: arms[arms.len() - 1]
             jfmt_body_end(tables, own, last.body, last.span.end)
         }
-        .Break -> {
-            break_view: ast_over_stmt_break(tables, own, stmt)
-            span: break_view.span
-            span.end
-        }
-        .Continue -> {
-            continue_view: ast_over_stmt_continue(tables, own, stmt)
-            span: continue_view.span
-            span.end
-        }
-        .BreakLabel -> {
-            break_label_view: ast_over_stmt_break_label(tables, own, stmt)
-            span: break_label_view.span
-            span.end
-        }
-        .ContinueLabel -> {
-            continue_label_view: ast_over_stmt_continue_label(tables, own, stmt)
-            span: continue_label_view.span
-            span.end
-        }
-        .BreakValue -> {
-            break_value_view: ast_over_stmt_break_value(tables, own, stmt)
-            value: break_value_view.value
-            ast_over_expr_span(tables, own, value).end
-        }
-        .BreakLabelValue -> {
-            break_label_value_view: ast_over_stmt_break_label_value(tables, own, stmt)
-            value: break_label_value_view.value
-            ast_over_expr_span(tables, own, value).end
-        }
-        .CountedLoop -> {
-            counted_loop_view: ast_over_stmt_counted_loop(tables, own, stmt)
-            body: counted_loop_view.body
-            span: counted_loop_view.span
-            jfmt_body_end(tables, own, body.copy(), span.end)
+        .Jump -> {
+            jump_view: ast_over_stmt_jump(tables, own, stmt)
+            if jump_view.value == .Val(value) { return ast_over_expr_span(tables, own, value).end }
+            jump_view.span.end
         }
         .Loop -> {
             loop_view: ast_over_stmt_loop(tables, own, stmt)
-            body: loop_view.body
-            span: loop_view.span
-            jfmt_body_end(tables, own, body.copy(), span.end)
+            fallback: if loop_view.head == .Forever || loop_view.head == .Counted(_, _, _) { loop_view.span.end } else { 0 }
+            jfmt_body_end(tables, own, loop_view.body.copy(), fallback)
         }
-        .Unsafe -> {
-            unsafe_view: ast_over_stmt_unsafe(tables, own, stmt)
-            body: unsafe_view.body
-            span: unsafe_view.span
-            jfmt_body_end(tables, own, body.copy(), span.end)
-        }
-        .Impure -> {
-            impure_view: ast_over_stmt_impure(tables, own, stmt)
-            body: impure_view.body
-            span: impure_view.span
-            jfmt_body_end(tables, own, body.copy(), span.end)
-        }
-        .Reactive -> {
-            reactive_view: ast_over_stmt_reactive(tables, own, stmt)
-            body: reactive_view.body
-            span: reactive_view.span
-            jfmt_body_end(tables, own, body.copy(), span.end)
-        }
-        .Shield -> {
-            shield_view: ast_over_stmt_shield(tables, own, stmt)
-            body: shield_view.body
-            span: shield_view.span
-            jfmt_body_end(tables, own, body.copy(), span.end)
+        .Marked -> {
+            marked_view: ast_over_stmt_marked(tables, own, stmt)
+            jfmt_body_end(tables, own, marked_view.body.copy(), marked_view.span.end)
         }
         .Defer -> {
             defer_view: ast_over_stmt_defer(tables, own, stmt)
-            body: defer_view.body
-            span: defer_view.span
-            jfmt_body_end(tables, own, body.copy(), span.end)
-        }
-        .Switched -> {
-            switched_view: ast_over_stmt_switched(tables, own, stmt)
-            body: switched_view.body
-            span: switched_view.span
-            jfmt_body_end(tables, own, body.copy(), span.end)
-        }
-        .Region -> {
-            region_view: ast_over_stmt_region(tables, own, stmt)
-            body: region_view.body
-            span: region_view.span
-            jfmt_body_end(tables, own, body.copy(), span.end)
-        }
-        .Policy -> {
-            policy_view: ast_over_stmt_policy(tables, own, stmt)
-            body: policy_view.body
-            span: policy_view.span
-            jfmt_body_end(tables, own, body.copy(), span.end)
+            jfmt_body_end(tables, own, defer_view.body.copy(), defer_view.span.end)
         }
         .TaskGroup -> {
             task_group_view: ast_over_stmt_task_group(tables, own, stmt)
-            body: task_group_view.body
-            span: task_group_view.span
-            jfmt_body_end(tables, own, body.copy(), span.end)
-        }
-        .Layout -> {
-            layout_view: ast_over_stmt_layout(tables, own, stmt)
-            body: layout_view.body
-            span: layout_view.span
-            jfmt_body_end(tables, own, body.copy(), span.end)
+            jfmt_body_end(tables, own, task_group_view.body.copy(), task_group_view.span.end)
         }
         .AuthorityScope -> {
             authority_scope_view: ast_over_stmt_authority_scope(tables, own, stmt)
-            body: authority_scope_view.body
-            span: authority_scope_view.span
-            jfmt_body_end(tables, own, body.copy(), span.end)
+            jfmt_body_end(tables, own, authority_scope_view.body.copy(), authority_scope_view.span.end)
         }
         .ComptimeBlock -> {
             comptime_block_view: ast_over_stmt_comptime_block(tables, own, stmt)
-            body: comptime_block_view.body
-            span: comptime_block_view.span
-            jfmt_body_end(tables, own, body.copy(), span.end)
+            jfmt_body_end(tables, own, comptime_block_view.body.copy(), comptime_block_view.span.end)
         }
         .ComptimeIf -> {
             comptime_if_view: ast_over_stmt_comptime_if(tables, own, stmt)
@@ -962,40 +669,10 @@ jfmt_stmt_end: fn(tables: ASTTables, own: ASTTables, stmt: StmtNode) -> Int {
             }
             jfmt_body_end(tables, own, then_body.copy(), span.end)
         }
-        .ComptimeSwitch -> {
-            comptime_switch_view: ast_over_stmt_comptime_switch(tables, own, stmt)
-            span: comptime_switch_view.span
-            span.end
-        }
-        .ContextBlock -> {
-            context_block_view: ast_over_stmt_context_block(tables, own, stmt)
-            body: context_block_view.body
-            span: context_block_view.span
-            jfmt_body_end(tables, own, body.copy(), span.end)
-        }
-        .Live -> {
-            live_view: ast_over_stmt_live(tables, own, stmt)
-            body: live_view.body
-            span: live_view.span
-            jfmt_body_end(tables, own, body.copy(), span.end)
-        }
+        .ComptimeSwitch -> ast_over_stmt_comptime_switch(tables, own, stmt).span.end
         .ScopeMember -> {
             scope_member_view: ast_over_stmt_scope_member(tables, own, stmt)
-            body: scope_member_view.body
-            span: scope_member_view.span
-            jfmt_body_end(tables, own, body.copy(), span.end)
-        }
-        .AssumeDet -> {
-            assume_det_view: ast_over_stmt_assume_det(tables, own, stmt)
-            body: assume_det_view.body
-            span: assume_det_view.span
-            jfmt_body_end(tables, own, body.copy(), span.end)
-        }
-        .Transact -> {
-            transact_view: ast_over_stmt_transact(tables, own, stmt)
-            body: transact_view.body
-            span: transact_view.span
-            jfmt_body_end(tables, own, body.copy(), span.end)
+            jfmt_body_end(tables, own, scope_member_view.body.copy(), scope_member_view.span.end)
         }
     }
 }
@@ -1024,9 +701,9 @@ jfmt_item_span_start: fn(f: JetFmt, item: Item) -> Int {
         // A declaration starts at its name (`area: fn`, `Point: struct`): the
         // kind word follows the name.
         .Func(function) -> function.name_span.start
-        .Struct(definition) -> definition.name_span.start
+        .Struct(definition) -> if definition.tag != None || definition.fact != None { definition.span.start } else { definition.name_span.start }
         .Enum(definition) -> definition.name_span.start
-        .Impl(definition) -> jfmt_keyword_before(f, definition.type_span.start, "impl")
+        .Impl(definition) -> if definition.derive != None { definition.span.start } else { jfmt_keyword_before(f, definition.type_span.start, "impl") }
         .Const(constant) -> {
             if constant.is_persist {
                 return jfmt_rfind_or(f, constant.name_span.start, "#Persist", constant.name_span.start)
@@ -1042,17 +719,13 @@ jfmt_item_span_start: fn(f: JetFmt, item: Item) -> Int {
         }
         .Test(test) -> jfmt_rfind_or(f, test.name_span.start, "#Test", test.name_span.start)
         .Trait(definition) -> definition.name_span.start
-        .Tag(definition) -> definition.span.start
-        .EffectDecl(declaration) -> declaration.span.start
-        .MarkerDecl(declaration) -> declaration.span.start
-        .FactDecl(declaration) -> declaration.span.start
         // A config or code module starts at its name; a C, template, or
         // instance module at its declaration.
         .Module(decl) -> if decl.foreign != None || ast_module_is_template(decl) || ast_module_is_instance(decl) { decl.span.start } else { decl.name_span.start }
         .Distinct(definition) -> definition.span.start
         .TypeAlias(definition) -> definition.span.start
         .UnitFamily(definition) -> definition.span.start
-        .TemplateLoop(looped) -> looped.span.start
+        .Comptime(comptime_item) -> comptime_item.span.start
     }
 }
 
@@ -1066,6 +739,8 @@ jfmt_item_span_end: fn(tables: ASTTables, own: ASTTables, item: Item) -> Int {
     if item == {
         .Func(function) -> jfmt_body_end(tables, own, function.body, function.name_span.end)
         .Struct(definition) -> {
+            if definition.tag == .Val(t) { return t.span.end }
+            if definition.fact == .Val(d) { return d.span.end }
             if jfmt_methods_end(tables, own, definition.methods) == .Val(end) { return end }
             ^end: definition.name_span.end
             if definition.fields.len() > 0 {
@@ -1084,7 +759,7 @@ jfmt_item_span_end: fn(tables: ASTTables, own: ASTTables, item: Item) -> Int {
             }
             definition.name_span.end
         }
-        .Impl(definition) -> jfmt_methods_end(tables, own, definition.methods) ?? definition.type_span.end
+        .Impl(definition) -> if definition.derive == .Val(d) { d.span.end } else { jfmt_methods_end(tables, own, definition.methods) ?? definition.type_span.end }
         .Const(constant) -> ast_over_expr_span(tables, own, constant.value).end
         .Test(test) -> jfmt_body_end(tables, own, test.body, test.name_span.end)
         .Trait(definition) -> {
@@ -1093,16 +768,12 @@ jfmt_item_span_end: fn(tables: ASTTables, own: ASTTables, item: Item) -> Int {
             }
             definition.name_span.end
         }
-        .Tag(definition) -> definition.span.end
-        .EffectDecl(declaration) -> declaration.span.end
-        .MarkerDecl(declaration) -> declaration.span.end
-        .FactDecl(declaration) -> declaration.span.end
         .Module(decl) -> decl.span.end
         .Distinct(definition) -> definition.span.end
         .TypeAlias(definition) -> definition.span.end
         .UnitFamily(definition) -> definition.span.end
         // Body_span.end is after the closing `}`.
-        .TemplateLoop(looped) -> looped.span.end
+        .Comptime(comptime_item) -> comptime_item.span.end
     }
 }
 
@@ -1578,7 +1249,7 @@ jfmt_span_has_comment: fn(f: JetFmt, open: Int, close: Int) -> Bool {
 jfmt_statement_source_end: fn(tables: ASTTables, own: ASTTables, f: JetFmt, stmt: StmtNode) -> Int {
     scanned: if ast_over_stmt_kind(tables, own, stmt) == {
         .Expr | .DeferClose | .Val | .Assign | .Return | .Emit -> true
-        .While | .For | .Switch | .Break | .BreakValue | .Continue | .BreakLabel | .BreakLabelValue | .ContinueLabel | .Loop | .CountedLoop | .Unsafe | .Impure | .Reactive | .Shield | .Defer | .Switched | .Region | .Policy | .TaskGroup | .Layout | .AuthorityScope | .ComptimeIf | .ComptimeSwitch | .ComptimeBlock | .ContextBlock | .Live | .AssumeDet | .Transact | .ScopeMember -> false
+        .Switch | .Jump | .Loop | .Marked | .Defer | .TaskGroup | .AuthorityScope | .ComptimeIf | .ComptimeSwitch | .ComptimeBlock | .ScopeMember -> false
     }
     if !scanned { return jfmt_stmt_end(tables, own, stmt) }
     start: jfmt_stmt_start(tables, own, stmt)
@@ -2215,8 +1886,8 @@ jfmt_stmt_strips_optional: fn(tables: ASTTables, stmt: StmtNode) -> Bool {
             value: return_view.value
             value != None
         }
-        .Expr | .While | .For | .Loop | .CountedLoop | .Switch -> true
-        .Val | .Assign | .Break | .BreakValue | .Continue | .BreakLabel | .BreakLabelValue | .ContinueLabel | .Unsafe | .Impure | .Reactive | .Shield | .Defer | .Switched | .Region | .Policy | .TaskGroup | .Layout | .AuthorityScope | .ComptimeIf | .ComptimeSwitch | .ComptimeBlock | .ContextBlock | .Live | .AssumeDet | .Transact | .Emit | .ScopeMember | .DeferClose -> false
+        .Expr | .Loop | .Switch -> true
+        .Val | .Assign | .Jump | .Marked | .Defer | .TaskGroup | .AuthorityScope | .ComptimeIf | .ComptimeSwitch | .ComptimeBlock | .Emit | .ScopeMember | .DeferClose -> false
     }
 }
 
@@ -2270,53 +1941,16 @@ jfmt_strip_optional_returns_in_body: fn(tables: ^ASTTables, body: ^^[StmtNode]) 
                 expr_expr: jfmt_strip_optional_returns_in_if(^tables, expr)
                 out.push(ast_add_stmt_expr(^tables, expr_expr))
             }
-            .While -> {
-                while_view: ast_stmt_while(tables, stmt)
-                cond: while_view.cond.copy()
-                // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-                inner: ast_view_owned(while_view.body)
-                span: while_view.span
-                arrow_body: while_view.arrow_body
-                label: while_view.label
-                while_body: jfmt_strip_optional_returns_in_body(^tables, inner)
-                out.push(ast_add_stmt_while(^tables, cond, while_body, span, arrow_body, label))
-            }
-            .For -> {
-                for_view: ast_stmt_for(tables, stmt)
-                var: for_view.var
-                var_span: for_view.var_span
-                var2: for_view.var2
-                kind: ast_stmt_for(tables, stmt).kind
-                inner: ast_view_owned(for_view.body)
-                span: for_view.span
-                arrow_body: for_view.arrow_body
-                label: for_view.label
-                facts: ast_stmt_for(tables, stmt).auto_vectorization
-                for_body: jfmt_strip_optional_returns_in_body(^tables, inner)
-                out.push(ast_add_stmt_for(^tables, var, var_span, var2, kind, for_body, span, arrow_body, label, facts))
-            }
             .Loop -> {
                 loop_view: ast_stmt_loop(tables, stmt)
+                head: loop_view.head.copy()
                 // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
                 inner: ast_view_owned(loop_view.body)
                 span: loop_view.span
                 arrow_body: loop_view.arrow_body
                 label: loop_view.label
                 loop_body: jfmt_strip_optional_returns_in_body(^tables, inner)
-                out.push(ast_add_stmt_loop(^tables, loop_body, span, arrow_body, label))
-            }
-            .CountedLoop -> {
-                counted_loop_view: ast_stmt_counted_loop(tables, stmt)
-                init: ast_stmt_counted_loop(tables, stmt).init
-                cond: counted_loop_view.cond.copy()
-                step: counted_loop_view.step
-                // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-                inner: ast_view_owned(counted_loop_view.body)
-                span: counted_loop_view.span
-                arrow_body: counted_loop_view.arrow_body
-                label: counted_loop_view.label
-                counted_loop_body: jfmt_strip_optional_returns_in_body(^tables, inner)
-                out.push(ast_add_stmt_counted_loop(^tables, init, cond, step, counted_loop_body, span, arrow_body, label))
+                out.push(ast_add_stmt_loop(^tables, head, loop_body, span, arrow_body, label))
             }
             .Switch -> {
                 switch_view: ast_stmt_switch(tables, stmt)
@@ -2332,7 +1966,7 @@ jfmt_strip_optional_returns_in_body: fn(tables: ^ASTTables, body: ^^[StmtNode]) 
                 }
                 out.push(ast_add_stmt_switch(^tables, subject, stripped_arms, stripped_else, span))
             }
-            .Val | .Assign | .Break | .BreakValue | .Continue | .BreakLabel | .BreakLabelValue | .ContinueLabel | .Unsafe | .Impure | .Reactive | .Shield | .Defer | .Switched | .Region | .Policy | .TaskGroup | .Layout | .AuthorityScope | .ComptimeIf | .ComptimeSwitch | .ComptimeBlock | .ContextBlock | .Live | .AssumeDet | .Transact | .Emit | .ScopeMember | .DeferClose -> {}
+            .Val | .Assign | .Jump | .Marked | .Defer | .TaskGroup | .AuthorityScope | .ComptimeIf | .ComptimeSwitch | .ComptimeBlock | .Emit | .ScopeMember | .DeferClose -> {}
         }
     }
     out
@@ -2392,7 +2026,7 @@ jfmt_item_strips_optional: fn(item: Item) -> Bool {
         .Func(_) | .Struct(_) | .Enum(_) | .Impl(_) -> true
         // A code module or template has a body of items to strip.
         .Module(m) -> m.body != None
-        .Distinct(_) | .TypeAlias(_) | .UnitFamily(_) | .Trait(_) | .Tag(_) | .EffectDecl(_) | .Const(_) | .Test(_) | .TemplateLoop(_) | .MarkerDecl(_) | .FactDecl(_) -> false
+        .Distinct(_) | .TypeAlias(_) | .UnitFamily(_) | .Trait(_) | .Const(_) | .Test(_) | .Comptime(_) -> false
     }
 }
 
@@ -2451,7 +2085,7 @@ jfmt_strip_redundant_optional_returns: fn(tables: ^ASTTables, items: ^^[Item]) -
                 }
                 out.push(Item.Module{value: updated})
             }
-            .Distinct(_) | .TypeAlias(_) | .UnitFamily(_) | .Trait(_) | .Tag(_) | .EffectDecl(_) | .Const(_) | .Test(_) | .TemplateLoop(_) | .MarkerDecl(_) | .FactDecl(_) -> {}
+            .Distinct(_) | .TypeAlias(_) | .UnitFamily(_) | .Trait(_) | .Const(_) | .Test(_) | .Comptime(_) -> {}
         }
     }
     out
@@ -2531,7 +2165,7 @@ jfmt_body_rewrites: fn(tables: ASTTables, f: JetFmt, items: [Item], rewrite: Jfm
             .Module(decl) -> {
                 if decl.body == .Val(body) { jfmt_body_rewrites(tables, f, body, rewrite, ^edits) }
             }
-            .Distinct(_) | .TypeAlias(_) | .UnitFamily(_) | .Trait(_) | .Tag(_) | .EffectDecl(_) | .Const(_) | .Test(_) | .TemplateLoop(_) | .MarkerDecl(_) | .FactDecl(_) -> {}
+            .Distinct(_) | .TypeAlias(_) | .UnitFamily(_) | .Trait(_) | .Const(_) | .Test(_) | .Comptime(_) -> {}
         }
     }
 }
@@ -2915,7 +2549,7 @@ jfmt_first_evaluated: fn(tables: ASTTables, own: ASTTables, statement: StmtNode)
             if arms.len() == 0 { return None }
             jfmt_first_evaluated_in_header(tables, own, arms[0].cond)
         }
-        .Assign | .While | .For | .Break | .BreakValue | .Continue | .BreakLabel | .BreakLabelValue | .ContinueLabel | .Loop | .CountedLoop | .Unsafe | .Impure | .Reactive | .Shield | .Defer | .Switched | .Region | .Policy | .TaskGroup | .Layout | .AuthorityScope | .ComptimeIf | .ComptimeSwitch | .ComptimeBlock | .ContextBlock | .Live | .AssumeDet | .Transact | .Emit | .ScopeMember | .DeferClose -> None
+        .Assign | .Jump | .Loop | .Marked | .Defer | .TaskGroup | .AuthorityScope | .ComptimeIf | .ComptimeSwitch | .ComptimeBlock | .Emit | .ScopeMember | .DeferClose -> None
     }
 }
 
@@ -3469,11 +3103,6 @@ jfmt_format_program_with: fn(tables: ASTTables, f: ^JetFmt, prog: Program) -> St
             stmt_start < 0 -> false
             item_start < 0 -> true
             else -> stmt_start < item_start
-        }
-        // A marker or an effect name prints inside the type that declares it.
-        if !emit_stmt && jfmt_item_prints_inside_type(prog.items, item_i) {
-            item_i += 1
-            skip
         }
         if !first {
             if {

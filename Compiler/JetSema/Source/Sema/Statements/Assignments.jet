@@ -57,9 +57,10 @@ use jet_foundation.[
     ast_add_expr_place,
     ast_add_pattern_present,
     ast_add_stmt_assign,
+    MarkedKind,
     ast_add_stmt_expr,
+    ast_add_stmt_marked,
     ast_add_stmt_return,
-    ast_add_stmt_transact,
     ast_empty_lambda_meta,
     ast_over_expr_binary,
     ast_over_expr_call,
@@ -80,35 +81,16 @@ use jet_foundation.[
     ast_over_lvalue,
     ast_over_name_text,
     ast_over_stmt_assign,
-    ast_over_stmt_assume_det,
     ast_over_stmt_authority_scope,
-    ast_over_stmt_break,
-    ast_over_stmt_break_label,
-    ast_over_stmt_break_label_value,
-    ast_over_stmt_break_value,
     ast_over_stmt_comptime_if,
-    ast_over_stmt_context_block,
-    ast_over_stmt_continue,
-    ast_over_stmt_continue_label,
-    ast_over_stmt_counted_loop,
     ast_over_stmt_defer,
-    ast_over_stmt_for,
-    ast_over_stmt_impure,
+    ast_over_stmt_jump,
     ast_over_stmt_kind,
-    ast_over_stmt_layout,
-    ast_over_stmt_live,
     ast_over_stmt_loop,
-    ast_over_stmt_policy,
-    ast_over_stmt_reactive,
-    ast_over_stmt_region,
+    ast_over_stmt_marked,
     ast_over_stmt_return,
-    ast_over_stmt_shield,
     ast_over_stmt_switch,
-    ast_over_stmt_switched,
     ast_over_stmt_task_group,
-    ast_over_stmt_transact,
-    ast_over_stmt_unsafe,
-    ast_over_stmt_while,
     ast_visit_statement,
     body_each_if_cond_child,
     body_each_node_kind_child,
@@ -191,7 +173,7 @@ sema_stmt_numeric_slot_self_typed: fn(type_delta: ^[InternerDelta], tables: ASTT
 // into the slot, else the ordinary expected-type check.
 sema_stmt_numeric_slot_value: fn(type_delta: ^[InternerDelta], value: TExpr, required: TypeID, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> TExpr? {
     if sema_expr_is_numeric(program.registration_graph.interner, type_delta, value.ty) && sema_stmt_compound_widens(program.registration_graph.interner, type_delta, value, required) {
-        line: sema_source_line_at(environment.source_segments, value.span) ?? 0
+        line: sema_shared_source_line_at(environment.source_segments, value.span) ?? 0
         return sema_expr_numeric_literal_conversion(program.registration_graph.interner, type_delta, value, required, value.span, line, ^check.diagnostics)
     }
     sema_expr_expected(^type_delta, value, required, environment, program, ^check.diagnostics)
@@ -249,58 +231,30 @@ sema_stmt_transaction_collect_roots: fn(ast_names: NameTable, tables: ASTTables,
                 target: ast_over_lvalue(tables, own, assign_view.place)
                 if sema_stmt_transaction_lvalue_root(ast_names, tables, own, target) == .Val(root) { sema_stmt_transaction_add_root(root, ast_over_expr_span(tables, own, assign_view.place), ^roots) }
             }
-            .While -> {
-                while_view: ast_over_stmt_while(tables, own, statement)
-                // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-                body: ast_view_owned(while_view.body)
-                sema_stmt_transaction_collect_roots(ast_names, tables, own, body, ^roots)
-            }
             .Loop -> {
                 loop_view: ast_over_stmt_loop(tables, own, statement)
                 // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
                 body: ast_view_owned(loop_view.body)
                 sema_stmt_transaction_collect_roots(ast_names, tables, own, body, ^roots)
             }
-            .Unsafe -> {
-                unsafe_view: ast_over_stmt_unsafe(tables, own, statement)
+            .Marked -> {
+                marked_view: ast_over_stmt_marked(tables, own, statement)
                 // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-                body: ast_view_owned(unsafe_view.body)
-                sema_stmt_transaction_collect_roots(ast_names, tables, own, body, ^roots)
-            }
-            .Impure -> {
-                impure_view: ast_over_stmt_impure(tables, own, statement)
-                // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-                body: ast_view_owned(impure_view.body)
-                sema_stmt_transaction_collect_roots(ast_names, tables, own, body, ^roots)
-            }
-            .Reactive -> {
-                reactive_view: ast_over_stmt_reactive(tables, own, statement)
-                // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-                body: ast_view_owned(reactive_view.body)
-                sema_stmt_transaction_collect_roots(ast_names, tables, own, body, ^roots)
-            }
-            .Shield -> {
-                shield_view: ast_over_stmt_shield(tables, own, statement)
-                // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-                body: ast_view_owned(shield_view.body)
-                sema_stmt_transaction_collect_roots(ast_names, tables, own, body, ^roots)
+                body: ast_view_owned(marked_view.body)
+                if marked_view.kind == {
+                    .Switched(marker) -> {
+                        if ast_over_name_text(ast_names, own, marker.name) != MARKER_OFF { sema_stmt_transaction_collect_roots(ast_names, tables, own, body, ^roots) }
+                    }
+                    .Transact(_) -> {}
+                    .Unsafe(_, _) | .Impure(_, _) | .Reactive | .Shield | .Region(_, _) | .Policy(_) | .Layout(_, _) | .ContextBlock(_) | .Live | .AssumeDet(_, _) -> {
+                        sema_stmt_transaction_collect_roots(ast_names, tables, own, body, ^roots)
+                    }
+                }
             }
             .Defer -> {
                 defer_view: ast_over_stmt_defer(tables, own, statement)
                 // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
                 body: ast_view_owned(defer_view.body)
-                sema_stmt_transaction_collect_roots(ast_names, tables, own, body, ^roots)
-            }
-            .Region -> {
-                region_view: ast_over_stmt_region(tables, own, statement)
-                // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-                body: ast_view_owned(region_view.body)
-                sema_stmt_transaction_collect_roots(ast_names, tables, own, body, ^roots)
-            }
-            .Policy -> {
-                policy_view: ast_over_stmt_policy(tables, own, statement)
-                // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-                body: ast_view_owned(policy_view.body)
                 sema_stmt_transaction_collect_roots(ast_names, tables, own, body, ^roots)
             }
             .TaskGroup -> {
@@ -309,53 +263,10 @@ sema_stmt_transaction_collect_roots: fn(ast_names: NameTable, tables: ASTTables,
                 body: ast_view_owned(task_group_view.body)
                 sema_stmt_transaction_collect_roots(ast_names, tables, own, body, ^roots)
             }
-            .Layout -> {
-                layout_view: ast_over_stmt_layout(tables, own, statement)
-                // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-                body: ast_view_owned(layout_view.body)
-                sema_stmt_transaction_collect_roots(ast_names, tables, own, body, ^roots)
-            }
             .AuthorityScope -> {
                 authority_scope_view: ast_over_stmt_authority_scope(tables, own, statement)
                 // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
                 body: ast_view_owned(authority_scope_view.body)
-                sema_stmt_transaction_collect_roots(ast_names, tables, own, body, ^roots)
-            }
-            .ContextBlock -> {
-                context_block_view: ast_over_stmt_context_block(tables, own, statement)
-                // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-                body: ast_view_owned(context_block_view.body)
-                sema_stmt_transaction_collect_roots(ast_names, tables, own, body, ^roots)
-            }
-            .Live -> {
-                live_view: ast_over_stmt_live(tables, own, statement)
-                // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-                body: ast_view_owned(live_view.body)
-                sema_stmt_transaction_collect_roots(ast_names, tables, own, body, ^roots)
-            }
-            .AssumeDet -> {
-                assume_det_view: ast_over_stmt_assume_det(tables, own, statement)
-                // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-                body: ast_view_owned(assume_det_view.body)
-                sema_stmt_transaction_collect_roots(ast_names, tables, own, body, ^roots)
-            }
-            .Switched -> {
-                switched_view: ast_over_stmt_switched(tables, own, statement)
-                marker: switched_view.marker
-                // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-                body: ast_view_owned(switched_view.body)
-                if ast_over_name_text(ast_names, own, marker.name) != MARKER_OFF { sema_stmt_transaction_collect_roots(ast_names, tables, own, body, ^roots) }
-            }
-            .For -> {
-                for_view: ast_over_stmt_for(tables, own, statement)
-                // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-                body: ast_view_owned(for_view.body)
-                sema_stmt_transaction_collect_roots(ast_names, tables, own, body, ^roots)
-            }
-            .CountedLoop -> {
-                counted_loop_view: ast_over_stmt_counted_loop(tables, own, statement)
-                // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-                body: ast_view_owned(counted_loop_view.body)
                 sema_stmt_transaction_collect_roots(ast_names, tables, own, body, ^roots)
             }
             .Switch -> {
@@ -375,8 +286,7 @@ sema_stmt_transaction_collect_roots: fn(ast_names: NameTable, tables: ASTTables,
                 if else_body != None { sema_stmt_transaction_collect_roots(ast_names, tables, own, else_body.copy(), ^roots) }
             }
             .ComptimeBlock | .ComptimeSwitch -> {}
-            .Transact -> {}
-            .Expr | .Val | .Return | .Break | .BreakValue | .Continue | .BreakLabel | .BreakLabelValue | .ContinueLabel | .Emit | .ScopeMember | .DeferClose -> {}
+            .Expr | .Val | .Return | .Jump | .Emit | .ScopeMember | .DeferClose -> {}
         }
     }
 }
@@ -729,9 +639,11 @@ sema_stmt_row_pattern_touches_shared: fn(type_delta: [InternerDelta], program: S
 
 sema_stmt_row_condition_touches_shared: fn(type_delta: [InternerDelta], program: SemaProgramTables, environment: SemaScopeEnvironment, check: SemaBodyCheck, condition: BodyIfCond) -> Bool {
     ^found: false
-    body_each_if_cond_child(check.context.arena.tree, condition, fn(^found, child: Int) {
+    ^walk_children_642: [Int]{}
+    body_each_if_cond_child(check.context.arena.tree, condition, fn(^walk_children_642, child: Int) { walk_children_642.push(child) })
+    loop child in walk_children_642 {
         if !found && sema_stmt_row_touches_shared(type_delta, program, environment, check, child) { found = true }
-    })
+    }
     found
 }
 
@@ -993,38 +905,11 @@ sema_stmt_body_exit: fn(ast_names: NameTable, tables: ASTTables, statement: Stmt
         span: return_view.span
         return sema_body_exit_leaves(check.context, check.scopes, "return", None, span, ^check.diagnostics)
     }
-    if ast_over_stmt_kind(tables, check.tables_own, statement) == .Break {
-        break_view: ast_over_stmt_break(tables, check.tables_own, statement)
-        span: break_view.span
-        return sema_body_exit_leaves(check.context, check.scopes, "break", None, span, ^check.diagnostics)
-    }
-    if ast_over_stmt_kind(tables, check.tables_own, statement) == .BreakValue {
-        break_value_view: ast_over_stmt_break_value(tables, check.tables_own, statement)
-        span: break_value_view.span
-        return sema_body_exit_leaves(check.context, check.scopes, "break", None, span, ^check.diagnostics)
-    }
-    if ast_over_stmt_kind(tables, check.tables_own, statement) == .Continue {
-        continue_view: ast_over_stmt_continue(tables, check.tables_own, statement)
-        span: continue_view.span
-        return sema_body_exit_leaves(check.context, check.scopes, "skip", None, span, ^check.diagnostics)
-    }
-    if ast_over_stmt_kind(tables, check.tables_own, statement) == .BreakLabel {
-        break_label_view: ast_over_stmt_break_label(tables, check.tables_own, statement)
-        name: break_label_view.name
-        span: break_label_view.span
-        return sema_body_exit_leaves(check.context, check.scopes, "break", Val(sema_check_name_text(ast_names, check.context, name)), span, ^check.diagnostics)
-    }
-    if ast_over_stmt_kind(tables, check.tables_own, statement) == .BreakLabelValue {
-        break_label_value_view: ast_over_stmt_break_label_value(tables, check.tables_own, statement)
-        name: break_label_value_view.name
-        span: break_label_value_view.span
-        return sema_body_exit_leaves(check.context, check.scopes, "break", Val(sema_check_name_text(ast_names, check.context, name)), span, ^check.diagnostics)
-    }
-    if ast_over_stmt_kind(tables, check.tables_own, statement) == .ContinueLabel {
-        continue_label_view: ast_over_stmt_continue_label(tables, check.tables_own, statement)
-        name: continue_label_view.name
-        span: continue_label_view.span
-        return sema_body_exit_leaves(check.context, check.scopes, "skip", Val(sema_check_name_text(ast_names, check.context, name)), span, ^check.diagnostics)
+    if ast_over_stmt_kind(tables, check.tables_own, statement) == .Jump {
+        jump_view: ast_over_stmt_jump(tables, check.tables_own, statement)
+        word: if jump_view.kind == .Break { "break" } else { "skip" }
+        label: if jump_view.label == .Val(ns) { Val(sema_check_name_text(ast_names, check.context, ns.name)) } else { None }
+        return sema_body_exit_leaves(check.context, check.scopes, word, label, jump_view.span, ^check.diagnostics)
     }
     false
 }
@@ -1172,49 +1057,8 @@ sema_expect_fail_code: fn(ast_names: NameTable, tables: ASTTables, own: ASTTable
 
 sema_stmt_check_scope_member: fn(type_delta: ^[InternerDelta], tables: ASTTables, name: String, args: [ExprNode], args_span: Span?, body: [StmtNode], dsl: Bool, span: Span, return_type: TypeID, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck, loop_depth: Int) -> TStmt? {
     if dsl {
-        type_header: sema_marker_rules_type_header(program, name)
-        ^dsl_args_valid: args.len() == 0
-        if name != "HTML" && args.len() == 1 {
-            if ast_over_expr_kind(tables, check.tables_own, args[0]) == {
-                .Ident -> dsl_args_valid = true
-                .Str | .StrMatchLit | .BinMatchLit | .Int | .Float | .Bool | .Unit | .Char | .ListLit | .MemberSpread | .Spread | .MapLit | .Index | .Slice | .Range | .Call | .Unary | .Binary | .CompareChain | .UnitLit | .Deref | .RawOf | .Copy | .Place | .Field | .OptField | .MethodCall | .OptMethodCall | .StructLit | .TypedLit | .EnumLit | .Tainted | .Present | .Absent | .Todo | .NoElse | .PatternTest | .Ok | .Err | .Try | .OrFallback | .If | .TupleLit | .Lambda | .CallValue | .PtrFromAddr | .ComptimeName | .Paren | .Pipe | .TypeValue -> {}
-            }
-        }
-        if !dsl_args_valid {
-            header_span: args_span.copy() ?? span
-            // The marker rules check the header against the block's registered
-            // signature first (E0930); a header they already rejected is not
-            // reported a second time.
-            ^registry_reported: false
-            loop diagnostic in check.diagnostics {
-                if diagnostic.code == "E0930" && diagnostic.span == .Val(reported) && reported.start >= span.start && reported.end <= header_span.end {
-                    registry_reported = true
-                }
-            }
-            expected: if {
-                type_header -> "`#{name} {{ … }}` or `#{name}(Row) {{ … }}`"
-                name == "HTML" -> "`#HTML {{ … }}`"
-                else -> "the declared checked text-block header"
-            }
-            if !registry_reported {
-                check.diagnostics.push(sema_error("E0617", header_span, "`#{name}` has an invalid DSL header", "a checked text block keeps its Jet boundary; only its declared header shape is legal", "write {expected}"))
-            }
-        }
-        // A header the block's declared rule types as `Type` (`#SQL(Row)`) is
-        // a declared type position: a name that resolves to no type is E0119
-        // at the header.
-        graph: program.registration_graph
-        if dsl_args_valid && type_header && args.len() == 1 && ast_over_expr_kind(tables, check.tables_own, args[0]) == .Ident {
-            row_view: ast_over_expr_ident(tables, check.tables_own, args[0])
-            row_name: row_view.name
-            row_span: row_view.span
-            generic_names: [loop parameter in environment.generic_params { parameter.name.copy() }]
-            caller: sema_scope_caller_row(environment, graph)
-            if sema_type_written_name_unknown(^type_delta, graph, caller, sema_name_text(program, check.context, row_name), generic_names) {
-                check.diagnostics.push(sema_unknown_type_name(sema_name_text(program, check.context, row_name), row_span, sema_type_declared_names(graph, caller), sema_source_word_span(graph, caller, row_span, sema_name_text(program, check.context, row_name))))
-                dsl_args_valid = false
-            }
-        }
+        first_arg: if args.len() == 1 { Val(args[0]) } else { ExprNode?{None} }
+        dsl_args_valid: sema_marked_check_dsl_header(^type_delta, tables, name, args.len(), first_arg, args_span ?? span, span, program, environment, ^check)
         nested: sema_stmt_check_block(^type_delta, tables, body, return_type, program, environment, ^check, "scope-dsl@{span.start}", loop_depth)
         if !dsl_args_valid || !nested.complete { return None }
         return Val(TStmt.Region{body: nested.value.copy(), span: span})
@@ -1355,12 +1199,16 @@ sema_stmt_check_scope_member: fn(type_delta: ^[InternerDelta], tables: ASTTables
 
 sema_stmt_check_shared_transaction: fn(type_delta: ^[InternerDelta], tables: ASTTables, transaction: StmtNode, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> TStmt? {
     if ast_over_stmt_kind(tables, check.tables_own, transaction) == {
-        .Transact -> {
-            body: ast_view_owned(ast_over_stmt_transact(tables, check.tables_own, transaction).body)
-            span: ast_over_stmt_transact(tables, check.tables_own, transaction).span
-            sema_stmt_check_transaction(^type_delta, tables, body, true, span, program, environment, ^check)
+        .Marked -> {
+            marked_view: ast_over_stmt_marked(tables, check.tables_own, transaction)
+            if marked_view.kind == .Transact(_) {
+                body: ast_view_owned(marked_view.body)
+                span: marked_view.span
+                return sema_stmt_check_transaction(^type_delta, tables, body, true, span, program, environment, ^check)
+            }
+            None
         }
-        .Expr | .Val | .Assign | .Return | .While | .For | .Switch | .Break | .BreakValue | .Continue | .BreakLabel | .BreakLabelValue | .ContinueLabel | .Loop | .CountedLoop | .Unsafe | .Impure | .Reactive | .Shield | .Defer | .Switched | .Region | .Policy | .TaskGroup | .Layout | .AuthorityScope | .ComptimeIf | .ComptimeSwitch | .ComptimeBlock | .ContextBlock | .Live | .AssumeDet | .Emit | .ScopeMember | .DeferClose -> None
+        .Expr | .Val | .Assign | .Return | .Switch | .Jump | .Loop | .Defer | .TaskGroup | .AuthorityScope | .ComptimeIf | .ComptimeSwitch | .ComptimeBlock | .Emit | .ScopeMember | .DeferClose -> None
     }
 }
 
@@ -1371,7 +1219,7 @@ sema_stmt_check_shared_transaction: fn(type_delta: ^[InternerDelta], tables: AST
 sema_stmt_check_shared_bound: fn(type_delta: ^[InternerDelta], tables: ASTTables, bound: SemaSharedBound, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> TStmt? {
     if bound.reads {
         // copy: `bound` is a read parameter the caller keeps; the transaction owns its statements
-        transaction: ast_add_stmt_transact(^check.tables_own, bound.body.copy(), true, bound.span)
+        transaction: ast_add_stmt_marked(^check.tables_own, None, MarkedKind.Transact{implicit: true}, bound.body.copy(), bound.span)
         return sema_stmt_check_shared_transaction(^type_delta, tables, transaction, program, environment, ^check)
     }
     return_type: check.scopes.return_type
@@ -1829,7 +1677,7 @@ sema_stmt_check_place_assignment: fn(type_delta: ^[InternerDelta], tables: ASTTa
     }
     ^checked: checked_value
     if op != None && sema_stmt_compound_widens(program.registration_graph.interner, type_delta, checked, place.ty) {
-        widen_line: sema_source_line_at(environment.source_segments, checked.span) ?? 0
+        widen_line: sema_shared_source_line_at(environment.source_segments, checked.span) ?? 0
         checked = sema_expr_numeric_literal_conversion(program.registration_graph.interner, type_delta, checked, place.ty, checked.span, widen_line, ^check.diagnostics) ?? return sema_stmt_assign_exit(^check, exit_diagnostics, exit_reasons, "place_assignment exit 9")
     }
     if plain_self_typed {
@@ -1897,7 +1745,7 @@ sema_stmt_check_place_assignment: fn(type_delta: ^[InternerDelta], tables: ASTTa
         }
         .IntLit(_, _) | .StrLit(_) | .Local(_) | .InlineBlock(_) | .CtLit(_) | .Call(_, _, _) | .IndirectCall(_, _, _, _) | .MethodCall(_, _, _, _) | .DistinctCtor(_) | .TraitBox(_, _) | .UnitConvert(_, _, _, _, _, _, _, _) | .MathBuiltin(_, _, _) | .PreciseBuiltin(_, _, _) | .Print(_) | .Drop(_) | .Close(_) | .Move(_) | .RequireStop(_, _, _) | .Binary(_, _, _, _, _) | .CompareChain(_, _, _) | .Unary(_, _) | .StructLit(_) | .Field(_, _) | .Slice(_, _, _, _, _) | .Range(_, _, _) | .Tuple(_) | .List(_, _) | .Map(_) | .Try(_, _, _) | .TryWithContext(_, _, _, _, _, _) | .Lambda(_) | .Borrow(_, _) | .RawAddressOf(_) | .Deref(_) | .PtrFromAddr(_, _) | .LayoutLiteral(_) | .LayoutCompare(_, _, _) | .SharedGuardValue(_) | .SharedGuardWait(_, _, _) | .HostCall(_) | .AllocNew(_, _) | .EnumLit(_, _, _) | .JSONLit(_, _, _) | .ListLit(_) | .ListSpread(_) | .MapLit(_) | .PoolSlot(_, _, _, _, _, _) | .Clone(_, _) | .ExplicitCopy(_) | .MaterializeView(_) | .StaticCall(_, _, _, _, _) | .BuiltinMethod(_, _, _) | .IfExpr(_, _, _, _, _) | .RawOf(_) | .DistinctRaw(_) | .Present(_) | .Ok(_) | .Err(_) | .OrFallback(_, _, _) | .OptField(_, _, _) | .OptMethodCall(_, _, _, _) | .PatternMatches(_, _) | .ClosureMethod(_, _, _) | .NumericMethod(_, _) | .NumericBinaryMethod(_, _, _) | .OverflowOpt(_, _, _, _, _) | .HandleMethod(_, _, _) | .CoreClosureCall(_) | .TaskGroupAll(_) | .TaskGroupRace(_) | .TaskGroupAny(_) | .SelectRecv(_, _) | .SelectAfter(_, _, _) | .FnValue(_) | .Flat(_) -> {}
     }
-    line: sema_source_line_at(environment.source_segments, place.span) ?? {
+    line: sema_shared_source_line_at(environment.source_segments, place.span) ?? {
         sema_check_unsupported(^check.context, "the assignment place span {place.span.start}..{place.span.end} has no source line in this module")
         return sema_stmt_assign_exit(^check, exit_diagnostics, exit_reasons, "place_assignment exit 17")
     }

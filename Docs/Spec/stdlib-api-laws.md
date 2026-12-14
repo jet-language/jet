@@ -455,7 +455,7 @@ existing option.
 | `http.server.cors_policy(origins)` | No CORS header exists until a policy is installed; unsafe origin/credential combinations are rejected. | `methods`, `headers`, `credentials`, and `max_age`. |
 | `encoding.*.reader` / `encoding.*.writer` | Use bounded codec limits; JSON writing is non-canonical unless requested. | A `limits` value and JSON `canonical` choice. |
 | `list.map` / `list.filter` | Eager plain collection. | `.lazy` for a deferred view. |
-| `time.now` | Current Unix time from the ambient standard clock. | Inject a `Clock`, including `core.testing.fake_clock(unix_ms)`, for deterministic code. |
+| `time.now` | Current Unix time from the ambient standard clock. | Install `#Context(Time: FixedClock{at_ms: ...})` or `SteppingClock.new(unix_ms)` from `core.effects` for deterministic code. |
 | `crypto` | Typed safe values and fail-closed defaults. | `core.crypto.expert` inside the audited raw-byte boundary. |
 
 ## Competitive Core API gate (D-STDRUBRIC1=A, card #1398)

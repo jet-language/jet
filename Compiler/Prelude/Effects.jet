@@ -1,22 +1,22 @@
-// The machine effects are written here.
+// Non-service machine effects and bundles are written here; the swappable
+// service effects (`Net`, `FS`, `IO`, `Time`, `Rand`, `Env`, `Exec`, `DB`,
+// `Log`, `Secret`) are each declared once as an `#Effect` trait in
+// Core/Effects/Providers.jet.
 //
 // This is ordinary Jet source. Each type implements `Effect`: a struct is an
 // effect root with no members, and an enum is a closed family whose cases are
-// its leaves (`FS.Read`). These are what the machine does; Core declares the
-// services built on them (DB, Log, Secret) in Core/Effects/Effects.jet, each
-// with a `#FX(…)` line naming the machine effects it may use, and the Prelude
-// exports both. Effect parsing, marker arguments (`#FX(Net, FS)`), fact
-// registration, manifest and `--allow`/`--deny` validation, diagnostics, and
-// reflection all read the two lists (Foundation's
-// Registry/EffectVocabulary.jet reads them while the compiler builds), so an effect
-// exists exactly when it is written in one of them. The order here, then
-// Core's, is the canonical order of a written effect row.
+// its leaves (`State.Read`). Effect parsing, marker arguments (`#FX(Net, FS)`),
+// fact registration, manifest and `--allow`/`--deny` validation, diagnostics,
+// and reflection all read Core/Effects/Providers.jet, this file, and
+// Core/Compiler/Meta.jet (Foundation's Registry/EffectVocabulary.jet reads
+// them while the compiler builds), so an effect exists exactly when it is
+// written in one of them.
 // `irreversible: fn(self) -> Bool` says which effects a `#Transact` rollback
 // can't take back; a family is irreversible when any of its cases is.
 // `access: fn(self) -> EffectAccess` says what an effect does to kept data:
 // a `Read` leaf only reads it, an `Add` leaf adds to it without touching what
 // is there, and a `Replace` leaf may change or remove it. A bare family
-// (`FS`) names every leaf, so it is as strong as its strongest one.
+// (`State`) names every leaf, so it is as strong as its strongest one.
 // `Panic`, `Mem`, `Time.Wait` and `Unsafe` are deny-only: a policy may refuse
 // them but never has to grant them. `State` and `Context` need no grant
 // either, but a row or ceiling names them like any effect: reading or
@@ -26,34 +26,6 @@
 // `FFI` is a kind of `Unsafe`, so `!Unsafe` refuses foreign calls too, while
 // `FFI` itself stays grantable. A struct whose `impl Effect` holds only
 // `members:` is a bundle, a name for those effects and no effect itself.
-
-Net: enum {
-    Read,
-    Add,
-    Replace,
-
-    action: fn(self) -> String { if self == .Read { "reads from the network" } else if self == .Add { "sends new data over the network" } else { "changes data over the network" } }
-    root_action: fn() -> String { "uses the network" }
-
-    impl Effect {
-        irreversible: fn(self) -> Bool { self == .Add || self == .Replace }
-        access: fn(self) -> EffectAccess { if self == .Read { .Reads } else if self == .Add { .Adds } else { .Replaces } }
-    }
-}
-
-FS: enum {
-    Read,
-    Add,
-    Replace,
-
-    action: fn(self) -> String { if self == .Read { "reads files" } else if self == .Add { "adds files" } else { "changes or removes files" } }
-    root_action: fn() -> String { "reads and writes files" }
-
-    impl Effect {
-        irreversible: fn(self) -> Bool { self == .Add || self == .Replace }
-        access: fn(self) -> EffectAccess { if self == .Read { .Reads } else if self == .Add { .Adds } else { .Replaces } }
-    }
-}
 
 // Confined compile-time includes (`embed_file`, `embed_bytes`, `find`), a
 // child of `FS.Read`: `deny: [FS]` and `deny: [FS.Read]` still refuse them,
@@ -68,47 +40,6 @@ FSInclude: enum {
         parent: FS.Read,
         irreversible: fn(self) -> Bool { false }
         access: fn(self) -> EffectAccess { .Reads }
-    }
-}
-
-IO: struct {
-    action: fn(self) -> String { "prints text or reads input" }
-
-    impl Effect {
-        access: fn(self) -> EffectAccess { .Reads }
-    }
-}
-
-Time: enum {
-    Wait,
-
-    action: fn(self) -> String { "waits" }
-    root_action: fn() -> String { "reads the clock" }
-
-    impl Effect {
-        access: fn(self) -> EffectAccess { .Reads }
-    }
-}
-
-Rand: enum {
-    Draw,
-
-    action: fn(self) -> String { "draws random numbers" }
-
-    impl Effect {
-        access: fn(self) -> EffectAccess { .Reads }
-    }
-}
-
-Env: enum {
-    Read,
-    Replace,
-
-    action: fn(self) -> String { if self == .Read { "reads environment variables" } else { "changes environment variables" } }
-    root_action: fn() -> String { "reads and changes environment variables" }
-
-    impl Effect {
-        access: fn(self) -> EffectAccess { if self == .Read { .Reads } else { .Replaces } }
     }
 }
 
@@ -138,19 +69,6 @@ Context: enum {
 
     impl Effect {
         access: fn(self) -> EffectAccess { .Reads }
-    }
-}
-
-Exec: enum {
-    Exit,
-    Args,
-
-    action: fn(self) -> String { if self == .Exit { "ends its own process" } else { "reads its arguments" } }
-    root_action: fn() -> String { "starts other programs" }
-
-    impl Effect {
-        irreversible: fn(self) -> Bool { self == .Exit }
-        access: fn(self) -> EffectAccess { if self == .Exit { .Replaces } else { .Reads } }
     }
 }
 

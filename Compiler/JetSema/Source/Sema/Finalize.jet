@@ -61,7 +61,7 @@ use jet_foundation.[
     StmtNode,
     ASTTables,
     ast_stmt_kind,
-    ast_stmt_live,
+    ast_stmt_marked,
     type_is_none,
     types_view,
     ast_tables_remap_names,
@@ -537,19 +537,20 @@ sema_finalize_pass_modules: fn(type_delta: ^[InternerDelta], pass: ^SemaCheckPas
 // pass graph moves back out of its program tables.
 sema_finalize_pass_close: fn(pass: ^^SemaCheckPass, phase: String, trace_sink: CompilerTraceSink?, carried: ^[SemaPassFacts]) -> SemaRegistrationGraph {
     closed: pass.move()
-    ^environment_out: closed.environment.move()
+    environment_out: closed.environment.move()
     ^program_out: closed.program.move()
     memory_plan_out: closed.memory_plan.move()
     sema_comptime_body_work_flush(environment_out.comptime_body_publication, trace_sink, phase)
+    ^window_guard: environment_out.fixed_length_write_params.guard_edit()
+    carried_windows: replace(^window_guard.value, [SemaWindowParam]{})
     carried.push(
         SemaPassFacts{
             memory_plan: memory_plan_out.move(),
-            fixed_length_write_params: environment_out.fixed_length_write_params.move(),
+            fixed_length_write_params: carried_windows.move(),
             boxed_edges: program_out.boxed_edges.move(),
             copy_facts: program_out.copy_facts.move(),
         },
     )
-    environment_out.fixed_length_write_params = [SemaWindowParam]{}
     program_out.boxed_edges = [U32:[String]]{}
     program_out.copy_facts = sema_copy_facts_table_empty()
     // No worker survives here: every one joined before the pass closed.
@@ -1956,8 +1957,11 @@ sema_finalize_side_claimed: fn(graph: SemaRegistrationGraph, modules: [SemaGraph
 // sema_unsafe_nested_bodies does.
 sema_check_pure_live_blocks: fn(tables: ASTTables, name: String, body: [StmtNode], diagnostics: ^[Diagnostic]) {
     loop statement in body {
-        if ast_stmt_kind(tables, statement) == .Live {
-            diagnostics.push(sema_pure_root_diagnostic(name, "#Live {{ … }}", [String]{}, ast_stmt_live(tables, statement).span))
+        if ast_stmt_kind(tables, statement) == .Marked {
+            marked_view: ast_stmt_marked(tables, statement)
+            if marked_view.kind == .Live {
+                diagnostics.push(sema_pure_root_diagnostic(name, "#Live {{ … }}", [String]{}, marked_view.span))
+            }
         }
         loop nested in sema_unsafe_nested_bodies(tables, statement) {
             sema_check_pure_live_blocks(tables, name, nested, ^diagnostics)

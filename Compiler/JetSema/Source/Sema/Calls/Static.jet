@@ -280,7 +280,7 @@ sema_call_static_local_generic_method_exists: fn(symbol: Symbol, method: String,
                     }
                 }
             }
-            .Func(_) | .Distinct(_) | .TypeAlias(_) | .UnitFamily(_) | .Trait(_) | .Tag(_) | .EffectDecl(_) | .Impl(_) | .Const(_) | .Test(_) | .Module(_) | .TemplateLoop(_) | .MarkerDecl(_) | .FactDecl(_) -> {}
+            .Func(_) | .Distinct(_) | .TypeAlias(_) | .UnitFamily(_) | .Trait(_) | .Impl(_) | .Const(_) | .Test(_) | .Module(_) | .Comptime(_) -> {}
         }
     }
     false
@@ -605,7 +605,8 @@ sema_call_static_local_target: fn(type_delta: ^[InternerDelta], tables: ASTTable
     module_name: sema_scope_environment_module_text(environment, program)
     method_key: symbol_key_text(SymbolKind.Function, module_name, owner_name, sema_name_text(program, check.context, function.name))
     method_id: sema_symbol_id_of(program, ^check.context, method_key)
-    signature: sema_function_symbol_type(program.registration_graph.interner, ^type_delta, program.registration_graph.interner.names, tables, check.tables_own, function, false, method_key, environment.source_file, environment.source_origin, environment.source_segments)
+    seg_guard: environment.source_segments.guard_read()
+    signature: sema_function_symbol_type(program.registration_graph.interner, ^type_delta, program.registration_graph.interner.names, tables, check.tables_own, function, false, method_key, environment.source_file, environment.source_origin, seg_guard.value)
     visibility: if function.is_pub { 2 } else if function.is_package_pub { 1 } else { 0 }
     method_symbol: Symbol{id: method_id, kind: SymbolKind.Function, name: sema_name_text(program, check.context, function.name), module_identity: environment.module_identity, owner: Val(sema_symbol_key(program, check.context, owner_symbol.id)), span: function.name_span, ty: Val(types_syntax(program.registration_graph.interner, type_delta, signature)), visibility: visibility}
     fn_bound_module: sema_definition_module_id(program.registration_graph, function.definition_module, environment.module_identity)
@@ -647,7 +648,7 @@ sema_call_static_local_targets: fn(type_delta: ^[InternerDelta], tables: ASTTabl
                     }
                 }
             }
-            .Func(_) | .Distinct(_) | .TypeAlias(_) | .UnitFamily(_) | .Trait(_) | .Tag(_) | .EffectDecl(_) | .Impl(_) | .Const(_) | .Test(_) | .Module(_) | .TemplateLoop(_) | .MarkerDecl(_) | .FactDecl(_) -> {}
+            .Func(_) | .Distinct(_) | .TypeAlias(_) | .UnitFamily(_) | .Trait(_) | .Impl(_) | .Const(_) | .Test(_) | .Module(_) | .Comptime(_) -> {}
         }
     }
     targets
@@ -668,7 +669,7 @@ sema_call_static_local_defaults: fn(tables: ASTTables, target: SemaStaticMethodT
         if expression_span.start != reference.span.start || expression_span.end != reference.span.end {
             return None
         }
-        source_file: sema_source_file_at(environment.source_segments, reference.source_file, environment.source_origin, expression_span)
+        source_file: sema_shared_source_file_at(environment.source_segments, reference.source_file, environment.source_origin, expression_span)
         if source_file != reference.source_file { return None }
         defaults.push(SemaCallDefaultValue{reference: reference.copy(), expression: expression, run: function.params[parameter_index].default_run})
     }
@@ -911,7 +912,7 @@ sema_call_builtin_static_coerce: fn(type_delta: ^[InternerDelta], value: TExpr, 
     }
     if sema_call_builtin_static_accepts(^type_delta, required, value.ty, program, environment, check) { return Val(value) }
     if sema_expr_numeric_value_widening(program.registration_graph.interner, type_delta, value, required) == (.Val(true)) {
-        line: sema_source_line_at(environment.source_segments, value.span) ?? 0
+        line: sema_shared_source_line_at(environment.source_segments, value.span) ?? 0
         return sema_expr_numeric_literal_conversion(program.registration_graph.interner, type_delta, value, required, value.span, line, ^check.diagnostics)
     }
     check.diagnostics.push(sema_type_mismatch(^type_delta, required, value.ty, span, program))
@@ -1240,7 +1241,7 @@ sema_call_try_builtin_static: fn(type_delta: ^[InternerDelta], tables: ASTTables
             return SemaMethodSpecialCheck{handled: true, value: None}
         }
     }
-    kind: sema_call_builtin_static_lowered(^type_delta, row, values, ownership_args, bindings, span, sema_source_line_at(environment.source_segments, span) ?? 0, program, ^check.context) ?? {
+    kind: sema_call_builtin_static_lowered(^type_delta, row, values, ownership_args, bindings, span, sema_shared_source_line_at(environment.source_segments, span) ?? 0, program, ^check.context) ?? {
         check.diagnostics.push(sema_error("E0104", span, "static method call `{callee}` could not be lowered", "the built-in static row has no checked-tree construction", "use a registered built-in static method"))
         return SemaMethodSpecialCheck{handled: true, value: None}
     }
@@ -2481,7 +2482,7 @@ sema_call_try_distinct_conversion: fn(type_delta: ^[InternerDelta], tables: ASTT
         constructed: sema_tree_node(program.registration_graph.interner, type_delta, success, TExprKind.DistinctCtor{argument: argument}, span)
         return SemaMethodSpecialCheck{handled: true, value: sema_expression_call_expected(^type_delta, constructed, expected, program, environment, ^check)}
     }
-    operation: sema_call_distinct_numeric_operation(row, sema_source_line_at(environment.source_segments, span) ?? 0) ?? return sema_call_distinct_conversion_failed()
+    operation: sema_call_distinct_numeric_operation(row, sema_shared_source_line_at(environment.source_segments, span) ?? 0) ?? return sema_call_distinct_conversion_failed()
     // An integer literal that fits the base is known at compile time, so a
     // range type checks it here.
     ^literal_in_range: false

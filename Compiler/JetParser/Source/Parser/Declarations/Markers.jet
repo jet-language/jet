@@ -8,14 +8,16 @@ use {
         ast_module_is_code,
         AccessConvention,
         CallLabel,
+        ComptimeItem,
+        ComptimeOrigin,
         DeriveBodyItem,
         EffectRowEntry,
         EnumLitArg,
         FactDecl,
         Func,
         ImplConstValue,
+        ImplDef,
         Item,
-        ItemTemplateLoop,
         MARKER_COPY,
         Marker,
         MarkerCallArg,
@@ -426,11 +428,11 @@ parser_derive_impl_ahead: fn(state: ^JetParserState) -> Bool {
 // for the marked type (`name: target.name` then `impl #{name}.Trait { … }`).
 // The block holds that one method and nothing else; the derive is as visible
 // as its trait (parser_join_derive_visibility).
-parser_parse_derive_impl: fn(state: ^JetParserState, modifiers: ParsedItemModifiers) -> MarkerDecl {
+parser_parse_derive_impl: fn(state: ^JetParserState, modifiers: ParsedItemModifiers) -> ImplDef {
     start: parser_bump(^state)
     name_token: parser_bump(^state)
     parser_bump(^state)
-    parser_bump(^state)
+    derive_token: parser_bump(^state)
     name: parser_value(state, name_token)
     if !modifiers.is_pub || modifiers.markers.len() > 0 {
         parser_add_error(^state, parser_cover(modifiers.start_span, start.span), "`impl {name}.Derive` is written with markers or `priv`", "a derive is as visible as the trait `{name}`, and its template is all it declares", "remove what is written before `impl`")
@@ -457,15 +459,31 @@ parser_parse_derive_impl: fn(state: ^JetParserState, modifiers: ParsedItemModifi
     if declaration.body == None && !parser_aborting(^state) {
         parser_add_error_code(^state, "E0907", parser_cover(start.span, close.span), "`impl {name}.Derive` has no `expand: fn(target: Target)`", "a derive is its template: the compiler expands it for each type marked `#{name}`", "write `expand: fn(target: Target) {{ … }}` whose template writes the type's `{name}` impl")
     }
-    declaration.span = parser_cover(start.span, close.span)
-    declaration
+    full_span: parser_cover(start.span, close.span)
+    declaration.span = full_span
+    ImplDef{
+        span: full_span,
+        type_name: declaration.name,
+        type_span: name_token.span,
+        trait_name: derive_token.decoded,
+        trait_span: Val(derive_token.span),
+        operator_rhs: None,
+        operator_marker: None,
+        methods: [Func]{},
+        delegation_field: name_empty(),
+        assoc_type_impls: [NamedType]{},
+        constants: [ImplConstValue]{},
+        is_generated_serde: false,
+        os_target: name_empty(),
+        derive: Val(declaration),
+    }
 }
 
 // Whether `items`, or an inline module body among them, hold an
 // `impl Trait.Derive` block.
 parser_derives_written: fn(items: [Item]) -> Bool {
     loop item in items {
-        if item == .MarkerDecl(declaration) && declaration.is_derive { return true }
+        if item == .Impl(definition) && definition.derive != None { return true }
         if item == .Module(definition) && ast_module_is_code(definition) && definition.body == .Val(inner) && parser_derives_written(inner) {
             return true
         }
@@ -478,24 +496,26 @@ parser_derives_written: fn(items: [Item]) -> Bool {
 // declared elsewhere stays private to its module.
 parser_join_derive_visibility: fn(items: ^[Item]) {
     loop index in 0..<items.len() {
-        if items[index] == .MarkerDecl(declaration) && declaration.is_derive {
-            ^updated: declaration.copy()
+        ^replacement: Item?{None}
+        if items[index] == .Impl(definition) && definition.derive == .Val(declaration) {
+            ^updated_decl: declaration.copy()
             loop other in items {
-                if other == .Trait(definition) && definition.name == declaration.name {
-                    updated.is_pub = definition.is_pub
-                    updated.is_package_pub = definition.is_package_pub
+                if other == .Trait(trait_def) && trait_def.name == declaration.name {
+                    updated_decl.is_pub = trait_def.is_pub
+                    updated_decl.is_package_pub = trait_def.is_package_pub
                 }
             }
-            items[index] = Item.MarkerDecl{value: updated}
-            skip
-        }
-        if items[index] == .Module(definition) && ast_module_is_code(definition) && definition.body == .Val(inner) {
+            ^updated: definition.copy()
+            updated.derive = Val(updated_decl)
+            replacement = Val(Item.Impl{value: updated})
+        } else if items[index] == .Module(definition) && ast_module_is_code(definition) && definition.body == .Val(inner) {
             ^body: inner.copy()
             parser_join_derive_visibility(^body)
             ^updated: definition.copy()
             updated.body = Val(body)
-            items[index] = Item.Module{value: updated}
+            replacement = Val(Item.Module{value: updated})
         }
+        if replacement == .Val(item) { items[index] = item }
     }
 }
 
@@ -622,9 +642,15 @@ parser_marker_body_item: fn(state: ^JetParserState, modifiers: ParsedItemModifie
             Item.Func{value: parsed.value.copy()}
         }
         TOKEN_KW_STRUCT -> {
-            value: parser_parse_struct(^state, modifiers)
+            ^value: parser_parse_struct(^state, modifiers)
             if parser_tag_struct(^state, value) == .Val(declaration) {
-                return Item.Tag{value: declaration}
+                value.tag = Val(declaration)
+                value.marker = None
+                value.trait_impls = [TraitImplBlock]{}
+                value.cap = None
+                value.type_markers = [Marker]{}
+                value.auto_derive_default = false
+                return Item.Struct{value: value}
             }
             Item.Struct{value: value}
         }
@@ -649,7 +675,7 @@ parser_template_loop_ahead: fn(state: ^JetParserState) -> Bool {
     parser_prep_verb_ahead(^state, 0, TOKEN_KW_LOOP)
 }
 
-parser_parse_template_loop: fn(state: ^JetParserState) -> ItemTemplateLoop {
+parser_parse_template_loop: fn(state: ^JetParserState) -> ComptimeItem {
     start: parser_bump(^state)
     parser_expect(^state, TOKEN_KW_LOOP, "after `#` in a declaration loop")
     variable: parser_expect_name(^state, "for a declaration loop binding")
@@ -659,12 +685,15 @@ parser_parse_template_loop: fn(state: ^JetParserState) -> ItemTemplateLoop {
     source: parser_parse_expression_no_struct_lit(^state, 0)
     body: parser_marker_body(^state)
     end: parser_lookahead(^state, -1).span
-    ItemTemplateLoop{var: variable.decoded.copy(), var_span: variable.span.copy(), source: source.expr.copy(), body: body.move(), span: parser_cover(start.span, end)}
+    ComptimeItem{
+        origin: ComptimeOrigin.TemplateLoop{var: variable.decoded.copy(), var_span: variable.span.copy(), source: source.expr.copy()},
+        body: body.move(),
+        span: parser_cover(start.span, end),
+    }
 }
 
 parser_marker_template_loop: fn(state: ^JetParserState) -> DeriveBodyItem {
-    parsed: parser_parse_template_loop(^state)
-    DeriveBodyItem.Loop{var: parsed.var.copy(), var_span: parsed.var_span.copy(), source: parsed.source.copy(), body: parsed.body.copy(), span: parsed.span.copy()}
+    DeriveBodyItem.Item{value: Item.Comptime{value: parser_parse_template_loop(^state)}}
 }
 
 // `#if cond { … } else #if … else { … }` in a template body.

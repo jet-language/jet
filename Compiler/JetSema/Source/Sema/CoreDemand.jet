@@ -123,28 +123,17 @@ use jet_foundation.[
     ast_expr_unary,
     ast_stmt_assign,
     ast_stmt_authority_scope,
-    ast_stmt_break_label_value,
-    ast_stmt_break_value,
-    ast_stmt_counted_loop,
     ast_stmt_defer,
     ast_stmt_defer_close,
     ast_stmt_expr,
-    ast_stmt_for,
+    ast_stmt_jump,
     ast_stmt_kind,
-    ast_stmt_layout,
-    ast_stmt_live,
     ast_stmt_loop,
-    ast_stmt_policy,
-    ast_stmt_reactive,
-    ast_stmt_region,
+    ast_stmt_marked,
     ast_stmt_return,
-    ast_stmt_shield,
     ast_stmt_switch,
     ast_stmt_task_group,
-    ast_stmt_transact,
-    ast_stmt_unsafe,
     ast_stmt_val,
-    ast_stmt_while,
     ast_stmt_emit,
     ast_lvalue,
     Interner,
@@ -1489,8 +1478,10 @@ sema_core_demand_calls_stmt: fn(type_table: Interner, type_delta: ^[InternerDelt
         .Expr -> { sema_core_demand_calls_expr(type_table, ^type_delta, ast_names, tables, ast_stmt_expr(tables, statement).expr, ^calls) }
         .DeferClose -> { sema_core_demand_calls_expr(type_table, ^type_delta, ast_names, tables, ast_stmt_defer_close(tables, statement).close, ^calls) }
         .Emit -> { sema_core_demand_calls_expr(type_table, ^type_delta, ast_names, tables, ast_stmt_emit(tables, statement).value, ^calls) }
-        .BreakValue -> { sema_core_demand_calls_expr(type_table, ^type_delta, ast_names, tables, ast_stmt_break_value(tables, statement).value, ^calls) }
-        .BreakLabelValue -> { sema_core_demand_calls_expr(type_table, ^type_delta, ast_names, tables, ast_stmt_break_label_value(tables, statement).value, ^calls) }
+        .Jump -> {
+            jump_view: ast_stmt_jump(tables, statement)
+            if jump_view.value == .Val(value) { sema_core_demand_calls_expr(type_table, ^type_delta, ast_names, tables, value, ^calls) }
+        }
         .Val -> {
             binding: ast_stmt_val(tables, statement).binding
             calls.locals.push(NamedSpan{name: binding.name.copy(), span: binding.name_span.copy()})
@@ -1512,31 +1503,39 @@ sema_core_demand_calls_stmt: fn(type_table: Interner, type_delta: ^[InternerDelt
             returned: ast_stmt_return(tables, statement).value
             if returned == .Val(value) { sema_core_demand_calls_expr(type_table, ^type_delta, ast_names, tables, value, ^calls) }
         }
-        .While -> {
-            while_view: ast_stmt_while(tables, statement)
-            sema_core_demand_calls_expr(type_table, ^type_delta, ast_names, tables, while_view.cond, ^calls)
-            // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-            sema_core_demand_calls_stmts(type_table, ^type_delta, ast_names, tables, ast_view_owned(while_view.body), ^calls)
-        }
-        .For -> {
-            for_view: ast_stmt_for(tables, statement)
-            calls.locals.push(NamedSpan{name: for_view.var.copy(), span: for_view.var_span.copy()})
-            if for_view.var2 == .Val(other) {
-                calls.locals.push(NamedSpan{name: other.name.copy(), span: other.span.copy()})
-            }
-            if for_view.kind == {
-                .Range(start, end, step, _) -> {
-                    sema_core_demand_calls_expr(type_table, ^type_delta, ast_names, tables, start, ^calls)
-                    sema_core_demand_calls_expr(type_table, ^type_delta, ast_names, tables, end, ^calls)
-                    if step == .Val(value) { sema_core_demand_calls_expr(type_table, ^type_delta, ast_names, tables, value, ^calls) }
+        .Loop -> {
+            loop_view: ast_stmt_loop(tables, statement)
+            if loop_view.head == {
+                .Forever -> {}
+                .While(cond) -> {
+                    sema_core_demand_calls_expr(type_table, ^type_delta, ast_names, tables, cond, ^calls)
                 }
-                .In(collection, step, _) | .InMut(collection, step, _) -> {
-                    sema_core_demand_calls_expr(type_table, ^type_delta, ast_names, tables, collection, ^calls)
-                    if step == .Val(value) { sema_core_demand_calls_expr(type_table, ^type_delta, ast_names, tables, value, ^calls) }
+                .For(var, var_span, var2, kind, _) -> {
+                    calls.locals.push(NamedSpan{name: var.copy(), span: var_span.copy()})
+                    if var2 == .Val(other) {
+                        calls.locals.push(NamedSpan{name: other.name.copy(), span: other.span.copy()})
+                    }
+                    if kind == {
+                        .Range(start, end, step, _) -> {
+                            sema_core_demand_calls_expr(type_table, ^type_delta, ast_names, tables, start, ^calls)
+                            sema_core_demand_calls_expr(type_table, ^type_delta, ast_names, tables, end, ^calls)
+                            if step == .Val(value) { sema_core_demand_calls_expr(type_table, ^type_delta, ast_names, tables, value, ^calls) }
+                        }
+                        .In(collection, step, _) | .InMut(collection, step, _) -> {
+                            sema_core_demand_calls_expr(type_table, ^type_delta, ast_names, tables, collection, ^calls)
+                            if step == .Val(value) { sema_core_demand_calls_expr(type_table, ^type_delta, ast_names, tables, value, ^calls) }
+                        }
+                    }
+                }
+                .Counted(init, cond, step) -> {
+                    calls.locals.push(NamedSpan{name: init.name.copy(), span: init.name_span.copy()})
+                    sema_core_demand_calls_expr(type_table, ^type_delta, ast_names, tables, init.init, ^calls)
+                    sema_core_demand_calls_expr(type_table, ^type_delta, ast_names, tables, cond, ^calls)
+                    if step == .Val(value) { sema_core_demand_calls_stmt(type_table, ^type_delta, ast_names, tables, value, ^calls) }
                 }
             }
             // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-            sema_core_demand_calls_stmts(type_table, ^type_delta, ast_names, tables, ast_view_owned(for_view.body), ^calls)
+            sema_core_demand_calls_stmts(type_table, ^type_delta, ast_names, tables, ast_view_owned(loop_view.body), ^calls)
         }
         .Switch -> {
             switch_view: ast_stmt_switch(tables, statement)
@@ -1544,44 +1543,28 @@ sema_core_demand_calls_stmt: fn(type_table: Interner, type_delta: ^[InternerDelt
             loop arm in switch_view.arms { sema_core_demand_calls_stmts(type_table, ^type_delta, ast_names, tables, arm.body, ^calls) }
             if switch_view.else_body == .Val(body) { sema_core_demand_calls_stmts(type_table, ^type_delta, ast_names, tables, body.copy(), ^calls) }
         }
-        .CountedLoop -> {
-            counted: ast_stmt_counted_loop(tables, statement)
-            calls.locals.push(NamedSpan{name: counted.init.name.copy(), span: counted.init.name_span.copy()})
-            sema_core_demand_calls_expr(type_table, ^type_delta, ast_names, tables, counted.init.init, ^calls)
-            sema_core_demand_calls_expr(type_table, ^type_delta, ast_names, tables, counted.cond, ^calls)
-            if counted.step == .Val(value) { sema_core_demand_calls_stmt(type_table, ^type_delta, ast_names, tables, value, ^calls) }
-            // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-            sema_core_demand_calls_stmts(type_table, ^type_delta, ast_names, tables, counted.body.copy(), ^calls)
+        .Marked -> {
+            marked_view: ast_stmt_marked(tables, statement)
+            if marked_view.kind == {
+                .Unsafe(_, audit_expr) -> {
+                    if audit_expr == .Val(value) { sema_core_demand_calls_expr(type_table, ^type_delta, ast_names, tables, value, ^calls) }
+                    // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
+                    sema_core_demand_calls_stmts(type_table, ^type_delta, ast_names, tables, ast_view_owned(marked_view.body), ^calls)
+                }
+                .Reactive | .Shield | .Region(_, _) | .Policy(_) | .Layout(_, _) | .Live | .Transact(_) -> {
+                    // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
+                    sema_core_demand_calls_stmts(type_table, ^type_delta, ast_names, tables, ast_view_owned(marked_view.body), ^calls)
+                }
+                .Impure(_, _) | .AssumeDet(_, _) | .Switched(_) | .ContextBlock(_) -> {}
+            }
         }
-        .Unsafe -> {
-            unsafe_view: ast_stmt_unsafe(tables, statement)
-            if unsafe_view.audit_expr == .Val(value) { sema_core_demand_calls_expr(type_table, ^type_delta, ast_names, tables, value, ^calls) }
-            // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-            sema_core_demand_calls_stmts(type_table, ^type_delta, ast_names, tables, ast_view_owned(unsafe_view.body), ^calls)
-        }
-        // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-        .Loop -> { sema_core_demand_calls_stmts(type_table, ^type_delta, ast_names, tables, ast_view_owned(ast_stmt_loop(tables, statement).body), ^calls) }
-        // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-        .Reactive -> { sema_core_demand_calls_stmts(type_table, ^type_delta, ast_names, tables, ast_view_owned(ast_stmt_reactive(tables, statement).body), ^calls) }
-        // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-        .Shield -> { sema_core_demand_calls_stmts(type_table, ^type_delta, ast_names, tables, ast_view_owned(ast_stmt_shield(tables, statement).body), ^calls) }
         // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
         .Defer -> { sema_core_demand_calls_stmts(type_table, ^type_delta, ast_names, tables, ast_view_owned(ast_stmt_defer(tables, statement).body), ^calls) }
         // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-        .Region -> { sema_core_demand_calls_stmts(type_table, ^type_delta, ast_names, tables, ast_view_owned(ast_stmt_region(tables, statement).body), ^calls) }
-        // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-        .Policy -> { sema_core_demand_calls_stmts(type_table, ^type_delta, ast_names, tables, ast_view_owned(ast_stmt_policy(tables, statement).body), ^calls) }
-        // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
         .TaskGroup -> { sema_core_demand_calls_stmts(type_table, ^type_delta, ast_names, tables, ast_view_owned(ast_stmt_task_group(tables, statement).body), ^calls) }
         // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-        .Layout -> { sema_core_demand_calls_stmts(type_table, ^type_delta, ast_names, tables, ast_view_owned(ast_stmt_layout(tables, statement).body), ^calls) }
-        // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
         .AuthorityScope -> { sema_core_demand_calls_stmts(type_table, ^type_delta, ast_names, tables, ast_view_owned(ast_stmt_authority_scope(tables, statement).body), ^calls) }
-        // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-        .Live -> { sema_core_demand_calls_stmts(type_table, ^type_delta, ast_names, tables, ast_view_owned(ast_stmt_live(tables, statement).body), ^calls) }
-        // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-        .Transact -> { sema_core_demand_calls_stmts(type_table, ^type_delta, ast_names, tables, ast_view_owned(ast_stmt_transact(tables, statement).body), ^calls) }
-        .ComptimeIf | .ComptimeSwitch | .ComptimeBlock | .Impure | .AssumeDet | .Switched | .ContextBlock | .ScopeMember | .Break | .Continue | .BreakLabel | .ContinueLabel -> {}
+        .ComptimeIf | .ComptimeSwitch | .ComptimeBlock | .ScopeMember -> {}
     }
 }
 

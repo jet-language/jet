@@ -9,7 +9,7 @@
 use {
     textparse: core.text.parse
     core.encoding.[Dyn]
-    jet_foundation.[ast_module_is_code, NameTable, ast_name_text, name_empty, ASTTables, AccessConvention, Binding, ExprNode, Func, Item, ParamZone, Span, StmtNode, SwitchArm, TOOL_STAGE_LSP_COMPLETION, Type, ast_expr_enum_lit, ast_expr_kind, ast_expr_struct_lit, ast_expr_typed_lit, ast_stmt_assume_det, ast_stmt_authority_scope, ast_stmt_comptime_block, ast_stmt_comptime_if, ast_stmt_comptime_switch, ast_stmt_context_block, ast_stmt_counted_loop, ast_stmt_defer, ast_stmt_for, ast_stmt_impure, ast_stmt_kind, ast_stmt_layout, ast_stmt_live, ast_stmt_loop, ast_stmt_policy, ast_stmt_reactive, ast_stmt_region, ast_stmt_scope_member, ast_stmt_shield, ast_stmt_switch, ast_stmt_switched, ast_stmt_task_group, ast_stmt_transact, ast_stmt_unsafe, ast_stmt_val, ast_stmt_while, foundation_byte_text, foundation_json_quote, jet_error_json_encode_value, type_name]
+    jet_foundation.[ast_module_is_code, NameTable, ast_name_text, name_empty, ASTTables, AccessConvention, Binding, ExprNode, Func, Item, ParamZone, Span, StmtNode, SwitchArm, TOOL_STAGE_LSP_COMPLETION, Type, ast_expr_enum_lit, ast_expr_kind, ast_expr_struct_lit, ast_expr_typed_lit, ast_stmt_authority_scope, ast_stmt_comptime_block, ast_stmt_comptime_if, ast_stmt_comptime_switch, ast_stmt_defer, ast_stmt_kind, ast_stmt_loop, ast_stmt_marked, ast_stmt_scope_member, ast_stmt_switch, ast_stmt_task_group, ast_stmt_val, foundation_byte_text, foundation_json_quote, jet_error_json_encode_value, type_name]
     jet_lexer.[Lexed, Token, TOKEN_CARET, TOKEN_COLON, TOKEN_COMMA, TOKEN_DOT, TOKEN_IDENT, TOKEN_LBRACE, TOKEN_LPAREN, TOKEN_RBRACE, TOKEN_RPAREN, token_text]
     jet_semindex.[SemDef, SemIndex, SemKind, SemSymbol, SemSymbolKind, semindex_symbol_imported_module]
     jet_sema.[SEMA_METHOD_IDIOMS, SemaMethodIdiom]
@@ -288,52 +288,27 @@ lsp_stmt_find_local_owner: fn(ast_names: NameTable, tables: ASTTables, stmts: [S
                 binding: ast_stmt_val(tables, stmt).binding
                 if binding.name_span.start == span.start && binding.name_span.end == span.end { lsp_binding_owner(ast_names, tables, binding) } else { None }
             }
+            .Loop -> {
+                loop_view: ast_stmt_loop(tables, stmt)
+                if loop_view.head == .Counted(init, _, _) && init.name_span.start == span.start && init.name_span.end == span.end {
+                    lsp_binding_owner(ast_names, tables, init)
+                } else {
+                    // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
+                    lsp_stmt_find_local_owner(ast_names, tables, loop_view.body.copy(), span)
+                }
+            }
             // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-            .While -> lsp_stmt_find_local_owner(ast_names, tables, ast_stmt_while(tables, stmt).body.copy(), span)
-            // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-            .For -> lsp_stmt_find_local_owner(ast_names, tables, ast_stmt_for(tables, stmt).body.copy(), span)
-            // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-            .Loop -> lsp_stmt_find_local_owner(ast_names, tables, ast_stmt_loop(tables, stmt).body.copy(), span)
-            // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-            .Unsafe -> lsp_stmt_find_local_owner(ast_names, tables, ast_stmt_unsafe(tables, stmt).body.copy(), span)
-            // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-            .Impure -> lsp_stmt_find_local_owner(ast_names, tables, ast_stmt_impure(tables, stmt).body.copy(), span)
-            // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-            .Reactive -> lsp_stmt_find_local_owner(ast_names, tables, ast_stmt_reactive(tables, stmt).body.copy(), span)
-            // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-            .Shield -> lsp_stmt_find_local_owner(ast_names, tables, ast_stmt_shield(tables, stmt).body.copy(), span)
-            // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-            .Switched -> lsp_stmt_find_local_owner(ast_names, tables, ast_stmt_switched(tables, stmt).body.copy(), span)
-            // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-            .Region -> lsp_stmt_find_local_owner(ast_names, tables, ast_stmt_region(tables, stmt).body.copy(), span)
-            // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-            .Policy -> lsp_stmt_find_local_owner(ast_names, tables, ast_stmt_policy(tables, stmt).body.copy(), span)
+            .Marked -> lsp_stmt_find_local_owner(ast_names, tables, ast_stmt_marked(tables, stmt).body.copy(), span)
             // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
             .TaskGroup -> lsp_stmt_find_local_owner(ast_names, tables, ast_stmt_task_group(tables, stmt).body.copy(), span)
-            // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-            .Layout -> lsp_stmt_find_local_owner(ast_names, tables, ast_stmt_layout(tables, stmt).body.copy(), span)
             // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
             .AuthorityScope -> lsp_stmt_find_local_owner(ast_names, tables, ast_stmt_authority_scope(tables, stmt).body.copy(), span)
             // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
             .ComptimeBlock -> lsp_stmt_find_local_owner(ast_names, tables, ast_stmt_comptime_block(tables, stmt).body.copy(), span)
             // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-            .ContextBlock -> lsp_stmt_find_local_owner(ast_names, tables, ast_stmt_context_block(tables, stmt).body.copy(), span)
-            // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-            .Live -> lsp_stmt_find_local_owner(ast_names, tables, ast_stmt_live(tables, stmt).body.copy(), span)
-            // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-            .AssumeDet -> lsp_stmt_find_local_owner(ast_names, tables, ast_stmt_assume_det(tables, stmt).body.copy(), span)
-            // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-            .Transact -> lsp_stmt_find_local_owner(ast_names, tables, ast_stmt_transact(tables, stmt).body.copy(), span)
-            // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
             .ScopeMember -> lsp_stmt_find_local_owner(ast_names, tables, ast_stmt_scope_member(tables, stmt).body.copy(), span)
             // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
             .Defer -> lsp_stmt_find_local_owner(ast_names, tables, ast_stmt_defer(tables, stmt).body.copy(), span)
-            .CountedLoop -> {
-                counted_view: ast_stmt_counted_loop(tables, stmt)
-                init: counted_view.init
-                // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-                if init.name_span.start == span.start && init.name_span.end == span.end { lsp_binding_owner(ast_names, tables, init) } else { lsp_stmt_find_local_owner(ast_names, tables, counted_view.body.copy(), span) }
-            }
             .Switch -> {
                 switch_view: ast_stmt_switch(tables, stmt)
                 lsp_switch_find_local_owner(ast_names, tables, switch_view.arms, switch_view.else_body, span)
@@ -352,7 +327,7 @@ lsp_stmt_find_local_owner: fn(ast_names: NameTable, tables: ASTTables, stmts: [S
                     else -> None
                 }
             }
-            .Expr | .Assign | .Return | .Break | .BreakValue | .Continue | .BreakLabel | .BreakLabelValue | .ContinueLabel | .Emit | .DeferClose -> None
+            .Expr | .Assign | .Return | .Jump | .Emit | .DeferClose -> None
         }
         if found != None { return found }
     }
@@ -390,7 +365,7 @@ lsp_items_find_local_owner: fn(ast_names: NameTable, tables: ASTTables, items: [
                     else -> None
                 }
             }
-            .Distinct(_) | .TypeAlias(_) | .UnitFamily(_) | .Trait(_) | .Tag(_) | .EffectDecl(_) | .Const(_) | .TemplateLoop(_) | .MarkerDecl(_) | .FactDecl(_) -> None
+            .Distinct(_) | .TypeAlias(_) | .UnitFamily(_) | .Trait(_) | .Const(_) | .Comptime(_) -> None
         }
         if found != None { return found }
     }

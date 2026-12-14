@@ -36,31 +36,18 @@ use {
         ast_over_expr_paren,
         ast_over_expr_try,
         ast_over_stmt_assign,
-        ast_over_stmt_assume_det,
         ast_over_stmt_authority_scope,
         ast_over_stmt_comptime_block,
-        ast_over_stmt_context_block,
         ast_over_stmt_defer,
         ast_over_stmt_expr,
-        ast_over_stmt_for,
-        ast_over_stmt_impure,
         ast_over_stmt_kind,
-        ast_over_stmt_layout,
-        ast_over_stmt_live,
         ast_over_stmt_loop,
-        ast_over_stmt_policy,
-        ast_over_stmt_reactive,
-        ast_over_stmt_region,
+        ast_over_stmt_marked,
         ast_over_stmt_return,
         ast_over_stmt_scope_member,
-        ast_over_stmt_shield,
         ast_over_stmt_switch,
-        ast_over_stmt_switched,
         ast_over_stmt_task_group,
-        ast_over_stmt_transact,
-        ast_over_stmt_unsafe,
         ast_over_stmt_val,
-        ast_over_stmt_while,
         ast_over_lvalue,
         TYPE_ID_STRING,
         TypeID,
@@ -358,42 +345,15 @@ sema_recorded_returned_statements: fn(ast_names: NameTable, tables: ASTTables, o
                 loop arm in arms { sema_recorded_returned_statements(ast_names, tables, own, arm.body, aliases, ^returned, tail: last) }
                 if else_body == .Val(body) { sema_recorded_returned_statements(ast_names, tables, own, body.copy(), aliases, ^returned, tail: last) }
             }
-            // A block whose last line is its value.
-            .Unsafe -> {
-                unsafe_view: ast_over_stmt_unsafe(tables, own, statement)
+            .Marked -> {
+                marked_view: ast_over_stmt_marked(tables, own, statement)
                 // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-                body: ast_view_owned(unsafe_view.body)
-                sema_recorded_returned_statements(ast_names, tables, own, body, aliases, ^returned, tail: last)
-            }
-            .Impure -> {
-                impure_view: ast_over_stmt_impure(tables, own, statement)
-                // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-                body: ast_view_owned(impure_view.body)
-                sema_recorded_returned_statements(ast_names, tables, own, body, aliases, ^returned, tail: last)
-            }
-            .Shield -> {
-                shield_view: ast_over_stmt_shield(tables, own, statement)
-                // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-                body: ast_view_owned(shield_view.body)
-                sema_recorded_returned_statements(ast_names, tables, own, body, aliases, ^returned, tail: last)
-            }
-            .Region -> {
-                region_view: ast_over_stmt_region(tables, own, statement)
-                // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-                body: ast_view_owned(region_view.body)
-                sema_recorded_returned_statements(ast_names, tables, own, body, aliases, ^returned, tail: last)
-            }
-            .Policy -> {
-                policy_view: ast_over_stmt_policy(tables, own, statement)
-                // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-                body: ast_view_owned(policy_view.body)
-                sema_recorded_returned_statements(ast_names, tables, own, body, aliases, ^returned, tail: last)
-            }
-            .Layout -> {
-                layout_view: ast_over_stmt_layout(tables, own, statement)
-                // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-                body: ast_view_owned(layout_view.body)
-                sema_recorded_returned_statements(ast_names, tables, own, body, aliases, ^returned, tail: last)
+                body: ast_view_owned(marked_view.body)
+                marked_tail: if marked_view.kind == {
+                    .Unsafe(_, _) | .Impure(_, _) | .Shield | .Region(_, _) | .Policy(_) | .Layout(_, _) | .ContextBlock(_) | .AssumeDet(_, _) -> last
+                    .Reactive | .Switched(_) | .Live | .Transact(_) -> false
+                }
+                sema_recorded_returned_statements(ast_names, tables, own, body, aliases, ^returned, tail: marked_tail)
             }
             .AuthorityScope -> {
                 authority_scope_view: ast_over_stmt_authority_scope(tables, own, statement)
@@ -401,52 +361,18 @@ sema_recorded_returned_statements: fn(ast_names: NameTable, tables: ASTTables, o
                 body: ast_view_owned(authority_scope_view.body)
                 sema_recorded_returned_statements(ast_names, tables, own, body, aliases, ^returned, tail: last)
             }
-            .ContextBlock -> {
-                context_block_view: ast_over_stmt_context_block(tables, own, statement)
-                // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-                body: ast_view_owned(context_block_view.body)
-                sema_recorded_returned_statements(ast_names, tables, own, body, aliases, ^returned, tail: last)
-            }
-            .AssumeDet -> {
-                assume_det_view: ast_over_stmt_assume_det(tables, own, statement)
-                // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-                body: ast_view_owned(assume_det_view.body)
-                sema_recorded_returned_statements(ast_names, tables, own, body, aliases, ^returned, tail: last)
-            }
-            .While -> {
-                while_view: ast_over_stmt_while(tables, own, statement)
-                // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-                body: ast_view_owned(while_view.body)
-                sema_recorded_returned_statements(ast_names, tables, own, body, aliases, ^returned)
-            }
-            .For -> {
-                for_view: ast_over_stmt_for(tables, own, statement)
-                // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-                body: ast_view_owned(for_view.body)
-                sema_recorded_returned_statements(ast_names, tables, own, body, aliases, ^returned)
-            }
             .Loop -> {
                 loop_view: ast_over_stmt_loop(tables, own, statement)
-                // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-                body: ast_view_owned(loop_view.body)
-                sema_recorded_returned_statements(ast_names, tables, own, body, aliases, ^returned)
-            }
-            .Reactive -> {
-                reactive_view: ast_over_stmt_reactive(tables, own, statement)
-                // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-                body: ast_view_owned(reactive_view.body)
-                sema_recorded_returned_statements(ast_names, tables, own, body, aliases, ^returned)
+                if loop_view.head == .Counted(_, _, _) {} else {
+                    // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
+                    body: ast_view_owned(loop_view.body)
+                    sema_recorded_returned_statements(ast_names, tables, own, body, aliases, ^returned)
+                }
             }
             .Defer -> {
                 defer_view: ast_over_stmt_defer(tables, own, statement)
                 // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
                 body: ast_view_owned(defer_view.body)
-                sema_recorded_returned_statements(ast_names, tables, own, body, aliases, ^returned)
-            }
-            .Switched -> {
-                switched_view: ast_over_stmt_switched(tables, own, statement)
-                // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-                body: ast_view_owned(switched_view.body)
                 sema_recorded_returned_statements(ast_names, tables, own, body, aliases, ^returned)
             }
             .TaskGroup -> {
@@ -461,25 +387,13 @@ sema_recorded_returned_statements: fn(ast_names: NameTable, tables: ASTTables, o
                 body: ast_view_owned(comptime_block_view.body)
                 sema_recorded_returned_statements(ast_names, tables, own, body, aliases, ^returned)
             }
-            .Live -> {
-                live_view: ast_over_stmt_live(tables, own, statement)
-                // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-                body: ast_view_owned(live_view.body)
-                sema_recorded_returned_statements(ast_names, tables, own, body, aliases, ^returned)
-            }
-            .Transact -> {
-                transact_view: ast_over_stmt_transact(tables, own, statement)
-                // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-                body: ast_view_owned(transact_view.body)
-                sema_recorded_returned_statements(ast_names, tables, own, body, aliases, ^returned)
-            }
             .ScopeMember -> {
                 scope_member_view: ast_over_stmt_scope_member(tables, own, statement)
                 // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
                 body: ast_view_owned(scope_member_view.body)
                 sema_recorded_returned_statements(ast_names, tables, own, body, aliases, ^returned)
             }
-            .Break | .BreakValue | .Continue | .BreakLabel | .BreakLabelValue | .ContinueLabel | .CountedLoop | .ComptimeIf | .ComptimeSwitch | .Emit | .DeferClose -> {}
+            .Jump | .ComptimeIf | .ComptimeSwitch | .Emit | .DeferClose -> {}
         }
     }
 }

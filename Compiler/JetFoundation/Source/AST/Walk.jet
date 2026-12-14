@@ -438,26 +438,30 @@ ast_visit_statement: fn(tables: ASTTables, own: ASTTables, statement: StmtNode, 
             value: return_view.value
             if value == .Val(value) { ast_visit_expr(tables, own, value, visitor) }
         }
-        .While -> {
-            while_view: ast_over_stmt_while(tables, own, statement)
-            condition: while_view.cond
-            body: while_view.body
-            ast_visit_expr(tables, own, condition, visitor)
-            ast_visit_body(tables, own, body.copy(), visitor, nested_expression)
-        }
-        .For -> {
-            for_view: ast_over_stmt_for(tables, own, statement)
-            kind: for_view.kind
-            body: for_view.body
-            if kind == {
-                .Range(start, end, step, _) -> {
-                    ast_visit_expr(tables, own, start, visitor)
-                    ast_visit_expr(tables, own, end, visitor)
-                    if step == .Val(value) { ast_visit_expr(tables, own, value, visitor) }
+        .Loop -> {
+            loop_view: ast_over_stmt_loop(tables, own, statement)
+            head: loop_view.head
+            body: loop_view.body
+            if head == {
+                .Forever -> {}
+                .While(condition) -> ast_visit_expr(tables, own, condition, visitor)
+                .For(_, _, _, kind, _) -> {
+                    if kind == {
+                        .Range(start, end, step, _) -> {
+                            ast_visit_expr(tables, own, start, visitor)
+                            ast_visit_expr(tables, own, end, visitor)
+                            if step == .Val(value) { ast_visit_expr(tables, own, value, visitor) }
+                        }
+                        .In(collection, step, _) | .InMut(collection, step, _) -> {
+                            ast_visit_expr(tables, own, collection, visitor)
+                            if step == .Val(value) { ast_visit_expr(tables, own, value, visitor) }
+                        }
+                    }
                 }
-                .In(collection, step, _) | .InMut(collection, step, _) -> {
-                    ast_visit_expr(tables, own, collection, visitor)
-                    if step == .Val(value) { ast_visit_expr(tables, own, value, visitor) }
+                .Counted(init, condition, step) -> {
+                    ast_visit_expr(tables, own, init.init, visitor)
+                    ast_visit_expr(tables, own, condition, visitor)
+                    if step == .Val(value) { ast_visit_statement(tables, own, value, visitor, nested_expression) }
                 }
             }
             ast_visit_body(tables, own, body.copy(), visitor, nested_expression)
@@ -480,54 +484,18 @@ ast_visit_statement: fn(tables: ASTTables, own: ASTTables, statement: StmtNode, 
             ast_visit_switch_arms(tables, own, arms.copy(), visitor, nested_expression)
             if else_body == .Val(body) { ast_visit_body(tables, own, body.copy(), visitor, nested_expression) }
         }
-        .BreakValue -> {
-            break_value_view: ast_over_stmt_break_value(tables, own, statement)
-            value: break_value_view.value
-            ast_visit_expr(tables, own, value, visitor)
+        .Jump -> {
+            jump_view: ast_over_stmt_jump(tables, own, statement)
+            if jump_view.value == .Val(value) { ast_visit_expr(tables, own, value, visitor) }
         }
         .Emit -> {
             yield_view: ast_over_stmt_emit(tables, own, statement)
             value: yield_view.value
             ast_visit_expr(tables, own, value, visitor)
         }
-        .BreakLabelValue -> {
-            break_label_value_view: ast_over_stmt_break_label_value(tables, own, statement)
-            value: break_label_value_view.value
-            ast_visit_expr(tables, own, value, visitor)
-        }
-        .Loop -> {
-            loop_view: ast_over_stmt_loop(tables, own, statement)
-            body: loop_view.body
-            ast_visit_body(tables, own, body.copy(), visitor, nested_expression)
-        }
-        .Reactive -> {
-            reactive_view: ast_over_stmt_reactive(tables, own, statement)
-            body: reactive_view.body
-            ast_visit_body(tables, own, body.copy(), visitor, nested_expression)
-        }
-        .Shield -> {
-            shield_view: ast_over_stmt_shield(tables, own, statement)
-            body: shield_view.body
-            ast_visit_body(tables, own, body.copy(), visitor, nested_expression)
-        }
         .Defer -> {
             defer_view: ast_over_stmt_defer(tables, own, statement)
             body: defer_view.body
-            ast_visit_body(tables, own, body.copy(), visitor, nested_expression)
-        }
-        .Switched -> {
-            switched_view: ast_over_stmt_switched(tables, own, statement)
-            body: switched_view.body
-            ast_visit_body(tables, own, body.copy(), visitor, nested_expression)
-        }
-        .Region -> {
-            region_view: ast_over_stmt_region(tables, own, statement)
-            body: region_view.body
-            ast_visit_body(tables, own, body.copy(), visitor, nested_expression)
-        }
-        .Policy -> {
-            policy_view: ast_over_stmt_policy(tables, own, statement)
-            body: policy_view.body
             ast_visit_body(tables, own, body.copy(), visitor, nested_expression)
         }
         .AuthorityScope -> {
@@ -540,44 +508,20 @@ ast_visit_statement: fn(tables: ASTTables, own: ASTTables, statement: StmtNode, 
             body: comptime_block_view.body
             ast_visit_body(tables, own, body.copy(), visitor, nested_expression)
         }
-        .Live -> {
-            live_view: ast_over_stmt_live(tables, own, statement)
-            body: live_view.body
-            ast_visit_body(tables, own, body.copy(), visitor, nested_expression)
-        }
-        .Transact -> {
-            transact_view: ast_over_stmt_transact(tables, own, statement)
-            body: transact_view.body
-            ast_visit_body(tables, own, body.copy(), visitor, nested_expression)
-        }
-        .Layout -> {
-            layout_view: ast_over_stmt_layout(tables, own, statement)
-            body: layout_view.body
-            ast_visit_body(tables, own, body.copy(), visitor, nested_expression)
-        }
-        .Unsafe -> {
-            unsafe_view: ast_over_stmt_unsafe(tables, own, statement)
-            reason: unsafe_view.audit_expr
-            body: unsafe_view.body
-            if reason == .Val(value) { ast_visit_expr(tables, own, value, visitor) }
-            ast_visit_body(tables, own, body.copy(), visitor, nested_expression)
-        }
-        .Impure -> {
-            impure_view: ast_over_stmt_impure(tables, own, statement)
-            reason: impure_view.reason_expr
-            body: impure_view.body
-            if reason == .Val(value) { ast_visit_expr(tables, own, value, visitor) }
-            ast_visit_body(tables, own, body.copy(), visitor, nested_expression)
-        }
-        .CountedLoop -> {
-            counted_loop_view: ast_over_stmt_counted_loop(tables, own, statement)
-            init: counted_loop_view.init
-            condition: counted_loop_view.cond
-            step: counted_loop_view.step
-            body: counted_loop_view.body
-            ast_visit_expr(tables, own, init.init, visitor)
-            ast_visit_expr(tables, own, condition, visitor)
-            if step == .Val(value) { ast_visit_statement(tables, own, value, visitor, nested_expression) }
+        .Marked -> {
+            marked_view: ast_over_stmt_marked(tables, own, statement)
+            kind: marked_view.kind
+            body: marked_view.body
+            if kind == {
+                .Unsafe(_, reason) | .Impure(_, reason) -> {
+                    if reason == .Val(value) { ast_visit_expr(tables, own, value, visitor) }
+                }
+                .ContextBlock(fields) -> {
+                    loop field in fields { ast_visit_expr(tables, own, field.value, visitor) }
+                }
+                .AssumeDet(_, reason) -> ast_visit_expr(tables, own, reason, visitor)
+                .Reactive | .Shield | .Switched(_) | .Region(_, _) | .Policy(_) | .Layout(_, _) | .Live | .Transact(_) -> {}
+            }
             ast_visit_body(tables, own, body.copy(), visitor, nested_expression)
         }
         .TaskGroup -> {
@@ -586,20 +530,6 @@ ast_visit_statement: fn(tables: ASTTables, own: ASTTables, statement: StmtNode, 
             body: task_group_view.body
             if args.limit == .Val(value) { ast_visit_expr(tables, own, value, visitor) }
             if args.stack == .Val(value) { ast_visit_expr(tables, own, value, visitor) }
-            ast_visit_body(tables, own, body.copy(), visitor, nested_expression)
-        }
-        .ContextBlock -> {
-            context_block_view: ast_over_stmt_context_block(tables, own, statement)
-            fields: context_block_view.fields
-            body: context_block_view.body
-            loop field in fields { ast_visit_expr(tables, own, field.value, visitor) }
-            ast_visit_body(tables, own, body.copy(), visitor, nested_expression)
-        }
-        .AssumeDet -> {
-            assume_det_view: ast_over_stmt_assume_det(tables, own, statement)
-            reason: assume_det_view.reason_expr
-            body: assume_det_view.body
-            ast_visit_expr(tables, own, reason, visitor)
             ast_visit_body(tables, own, body.copy(), visitor, nested_expression)
         }
         .ComptimeIf -> {
@@ -618,6 +548,5 @@ ast_visit_statement: fn(tables: ASTTables, own: ASTTables, statement: StmtNode, 
             loop argument in args { ast_visit_expr(tables, own, argument, visitor) }
             ast_visit_body(tables, own, body.copy(), visitor, nested_expression)
         }
-        .Break | .Continue | .BreakLabel | .ContinueLabel -> {}
     }
 }

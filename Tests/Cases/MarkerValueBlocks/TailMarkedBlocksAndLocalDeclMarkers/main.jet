@@ -52,6 +52,42 @@ tail_if_context: fn(flag: Bool) -> String {
     }
 }
 
+#Error
+StepError: enum {
+    Busy,
+
+    impl Display {
+        display: fn(self) -> String { "busy" }
+    }
+
+    impl Debug {
+        debug: fn(self) -> String { "busy" }
+    }
+
+    impl Transient {
+        transient: fn(self) -[]> Bool { true }
+    }
+}
+
+#Repeatable("demo retry counter advances deterministically")
+retry_step: fn(calls: Shared<Int>) StepError! {
+    ^guard: calls.guard_edit()
+    guard.value += 1
+    if guard.value < 2 { return Err(StepError.Busy) }
+    Ok()
+}
+
+nontail_retry: fn(calls: Shared<Int>) -[Time.Wait, Context.Read, State.Replace]> Int StepError! {
+    #Retry(attempts: 2, backoff: 1ms) retry_step(calls)! !! ()
+    Ok(calls.guard_read().value)
+}
+
+#Unsafe("writes to caller-supplied live local cell")
+touch_cell: fn(addr: Int) {
+    ptr: mem.Ptr<Int>.from_addr(addr)
+    mem.volatile_write(ptr, mem.volatile_read(ptr) + 1)
+}
+
 tail_html: fn() -> String {
     #HTML { HTML{<p>ok</p>}.text() }
 }
@@ -67,6 +103,10 @@ run: fn() {
     ptr_read: #Unsafe("deref live pointer") ptr_val.*
     val_direct: tail_deref(addr)
     val_policy: tail_policy_unsafe(addr)
+    #Unsafe("call unsafe helper before print") touch_cell(addr)
+    touched: cell
+    retry_calls: Shared{0}
+    retry_val: nontail_retry(retry_calls) !! 0
     branch_val: tail_if_context(true)
     html_val: tail_html()
 
@@ -75,5 +115,5 @@ run: fn() {
     #Track #MyDecl stacked_val: 30
     tagged: #CustomTag "secret-free"
 
-    print("ctx={ctx_val}/{after_ctx} fx={fx_val} rt={rt_val} ptr={ptr_read} val={val_direct} pol={val_policy} branch={branch_val} html={html_val} decl={local_val}/{stepped_val}/{stacked_val} tag={tagged}")
+    print("ctx={ctx_val}/{after_ctx} fx={fx_val} rt={rt_val} ptr={ptr_read} val={val_direct} pol={val_policy} touch={touched} retry={retry_val} branch={branch_val} html={html_val} decl={local_val}/{stepped_val}/{stacked_val} tag={tagged}")
 }

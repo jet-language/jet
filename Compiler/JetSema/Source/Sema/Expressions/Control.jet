@@ -25,6 +25,7 @@ use jet_foundation.[
     ExprField,
     Func,
     INTERNAL_TABLE_SUBJECT,
+    JumpKind,
     Lambda,
     LambdaBody,
     NamedSpan,
@@ -86,9 +87,6 @@ use jet_foundation.[
     ast_add_expr_unit,
     ast_add_pattern_present,
     ast_add_pattern_variant,
-    ast_add_stmt_break_label,
-    ast_add_stmt_continue,
-    ast_add_stmt_continue_label,
     ast_add_expr_binary,
     ast_add_expr_call,
     ast_add_expr_call_value,
@@ -96,13 +94,10 @@ use jet_foundation.[
     ast_add_expr_lambda,
     ast_add_expr_paren,
     ast_add_expr_place,
-    ast_add_stmt_break_label_value,
-    ast_add_stmt_counted_loop,
     ast_add_stmt_expr,
-    ast_add_stmt_for,
+    ast_add_stmt_jump,
     ast_add_stmt_loop,
     ast_add_stmt_return,
-    ast_add_stmt_while,
     ast_over_expr_binary,
     ast_over_expr_call,
     ast_over_expr_call_value,
@@ -130,11 +125,8 @@ use jet_foundation.[
     ast_over_pattern_present,
     ast_over_pattern_struct,
     ast_over_pattern_variant,
-    ast_over_stmt_counted_loop,
-    ast_over_stmt_for,
     ast_over_stmt_kind,
     ast_over_stmt_loop,
-    ast_over_stmt_while,
     TYPE_ID_BOOL,
     TYPE_ID_FLOAT,
     TYPE_ID_INT,
@@ -169,7 +161,8 @@ sema_expression_panic_location: fn(environment: SemaScopeEnvironment, program: S
     ^file: environment.source_file.copy()
     ^line: 0
     ^column: 0
-    loop segment in environment.source_segments {
+    seg_guard: environment.source_segments.guard_read()
+    loop segment in seg_guard.value {
         if span.start >= segment.generated.start && span.start < segment.generated.end {
             file = segment.source_file.copy()
             local: span.start - segment.generated.start
@@ -222,7 +215,8 @@ sema_site_location_expr: fn(type_name_value: ^^String, environment: SemaScopeEnv
     function: ast_add_expr_str(^check.tables_own, [StrPart]{StrPart.Lit{text: interned_name_183_0}}, span, AST_NODE_GENERATED)
     interned_name_184_0: sema_intern_name(program, ^check.context, module_path)
     module_name: ast_add_expr_str(^check.tables_own, [StrPart]{StrPart.Lit{text: interned_name_184_0}}, span, AST_NODE_GENERATED)
-    interned_hash: sema_site_source_hash_name(program, ^check.context, environment.source_segments, span)
+    seg_guard: environment.source_segments.guard_read()
+    interned_hash: sema_site_source_hash_name(program, ^check.context, seg_guard.value, span)
     source_hash_expr: ast_add_expr_str(^check.tables_own, [StrPart]{StrPart.Lit{text: interned_hash}}, span, AST_NODE_GENERATED)
     interned_ml_191_0: sema_intern_name(program, ^check.context, "column")
     fields: [ExprField]{
@@ -1988,22 +1982,7 @@ sema_control_value_loop_root_label: fn(tables: ASTTables, own: ASTTables, lambda
                     label: loop_view.label
                     return label.copy()
                 }
-                .While -> {
-                    while_view: ast_over_stmt_while(tables, own, statements[0])
-                    label: while_view.label
-                    return label.copy()
-                }
-                .For -> {
-                    for_view: ast_over_stmt_for(tables, own, statements[0])
-                    label: for_view.label
-                    return label.copy()
-                }
-                .CountedLoop -> {
-                    counted_loop_view: ast_over_stmt_counted_loop(tables, own, statements[0])
-                    label: counted_loop_view.label
-                    return label.copy()
-                }
-                .Expr | .Val | .Assign | .Return | .Switch | .Break | .BreakValue | .Continue | .BreakLabel | .BreakLabelValue | .ContinueLabel | .Unsafe | .Impure | .Reactive | .Shield | .Defer | .Switched | .Region | .Policy | .TaskGroup | .Layout | .AuthorityScope | .ComptimeIf | .ComptimeSwitch | .ComptimeBlock | .ContextBlock | .Live | .AssumeDet | .Transact | .Emit | .ScopeMember | .DeferClose -> return None
+                .Expr | .Val | .Assign | .Return | .Switch | .Jump | .Marked | .Defer | .TaskGroup | .AuthorityScope | .ComptimeIf | .ComptimeSwitch | .ComptimeBlock | .Emit | .ScopeMember | .DeferClose -> return None
             }
         }
         .Expr(_) -> return None
@@ -2018,7 +1997,7 @@ sema_control_value_loop_fallback_stmt: fn(ast_names: NameTable, tables: ASTTable
                 return None
             }
             value_span: ast_over_expr_span(tables, check.tables_own, value)
-            return Val(ast_add_stmt_break_label_value(^check.tables_own, root.name.move(), root.span, value, value_span))
+            return Val(ast_add_stmt_jump(^check.tables_own, JumpKind.Break, Val(root), Val(value), value_span))
         }
         .Return(value, span) -> return Val(ast_add_stmt_return(^check.tables_own, value, span))
         .Panic(name_span, args) -> {
@@ -2035,7 +2014,7 @@ sema_control_value_loop_fallback_stmt: fn(ast_names: NameTable, tables: ASTTable
                 check.diagnostics.push(sema_stmt_unknown_loop_label(check.scopes, sema_check_name_text(ast_names, check.context, name), span))
                 return None
             }
-            return Val(ast_add_stmt_break_label(^check.tables_own, name, span))
+            return Val(ast_add_stmt_jump(^check.tables_own, JumpKind.Break, Val(NamedSpan{name: name, span: span}), None, span))
         }
         .ContinueLabel(name, span) -> {
             if check.scopes.loop_depth <= 0 {
@@ -2046,7 +2025,7 @@ sema_control_value_loop_fallback_stmt: fn(ast_names: NameTable, tables: ASTTable
                 check.diagnostics.push(sema_stmt_unknown_loop_label(check.scopes, sema_check_name_text(ast_names, check.context, name), span))
                 return None
             }
-            return Val(ast_add_stmt_continue_label(^check.tables_own, name, span))
+            return Val(ast_add_stmt_jump(^check.tables_own, JumpKind.Continue, Val(NamedSpan{name: name, span: span}), None, span))
         }
         .Break(span) | .Continue(span) -> {
             route: if fallback == .Break(_) { "break" } else { "skip" }
@@ -2066,6 +2045,7 @@ sema_control_value_loop_append_route: fn(tables: ASTTables, statements: ^[StmtNo
     if ast_over_stmt_kind(tables, check.tables_own, root) == {
         .Loop -> {
             loop_view: ast_over_stmt_loop(tables, check.tables_own, root)
+            head: loop_view.head.copy()
             // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
             body: ast_view_owned(loop_view.body)
             span: loop_view.span
@@ -2073,53 +2053,10 @@ sema_control_value_loop_append_route: fn(tables: ASTTables, statements: ^[StmtNo
             label: loop_view.label
             ^updated_body: body.copy()
             updated_body.push(route)
-            statements[0] = ast_add_stmt_loop(^check.tables_own, updated_body, span, arrow_body, label)
+            statements[0] = ast_add_stmt_loop(^check.tables_own, head, updated_body, span, arrow_body, label)
             true
         }
-        .While -> {
-            while_view: ast_over_stmt_while(tables, check.tables_own, root)
-            condition: while_view.cond
-            // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-            body: ast_view_owned(while_view.body)
-            span: while_view.span
-            arrow_body: while_view.arrow_body
-            label: while_view.label
-            ^updated_body: body.copy()
-            updated_body.push(route)
-            statements[0] = ast_add_stmt_while(^check.tables_own, condition, updated_body, span, arrow_body, label)
-            true
-        }
-        .For -> {
-            for_view: ast_over_stmt_for(tables, check.tables_own, root)
-            variable: for_view.var
-            variable_span: for_view.var_span
-            variable_two: for_view.var2
-            kind: ast_over_stmt_for(tables, check.tables_own, root).kind
-            ^updated_body: ast_view_owned(for_view.body)
-            span: for_view.span
-            arrow_body: for_view.arrow_body
-            label: for_view.label
-            vectorization: ast_over_stmt_for(tables, check.tables_own, root).auto_vectorization
-            updated_body.push(route)
-            statements[0] = ast_add_stmt_for(^check.tables_own, variable, variable_span, variable_two, kind, updated_body, span, arrow_body, label, vectorization)
-            true
-        }
-        .CountedLoop -> {
-            counted_loop_view: ast_over_stmt_counted_loop(tables, check.tables_own, root)
-            init: ast_over_stmt_counted_loop(tables, check.tables_own, root).init
-            condition: counted_loop_view.cond
-            step: counted_loop_view.step
-            // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-            body: ast_view_owned(counted_loop_view.body)
-            span: counted_loop_view.span
-            arrow_body: counted_loop_view.arrow_body
-            label: counted_loop_view.label
-            ^updated_body: body.copy()
-            updated_body.push(route)
-            statements[0] = ast_add_stmt_counted_loop(^check.tables_own, init, condition, step, updated_body, span, arrow_body, label)
-            true
-        }
-        .Expr | .Val | .Assign | .Return | .Switch | .Break | .BreakValue | .Continue | .BreakLabel | .BreakLabelValue | .ContinueLabel | .Unsafe | .Impure | .Reactive | .Shield | .Defer | .Switched | .Region | .Policy | .TaskGroup | .Layout | .AuthorityScope | .ComptimeIf | .ComptimeSwitch | .ComptimeBlock | .ContextBlock | .Live | .AssumeDet | .Transact | .Emit | .ScopeMember | .DeferClose -> false
+        .Expr | .Val | .Assign | .Return | .Switch | .Jump | .Marked | .Defer | .TaskGroup | .AuthorityScope | .ComptimeIf | .ComptimeSwitch | .ComptimeBlock | .Emit | .ScopeMember | .DeferClose -> false
     }
 }
 
@@ -4040,7 +3977,7 @@ sema_expression_condition_binding_names: fn(ast_names: NameTable, tables: ASTTab
 
 priv sema_expression_if_append_continue: fn(body: [StmtNode], span: Span, check: ^SemaBodyCheck) -> [StmtNode] {
     ^out: body.copy()
-    out.push(ast_add_stmt_continue(^check.tables_own, span))
+    out.push(ast_add_stmt_jump(^check.tables_own, JumpKind.Continue, None, None, span))
     out
 }
 
@@ -4366,7 +4303,7 @@ sema_expression_if_arms: fn(type_delta: ^[InternerDelta], tables: ASTTables, con
                         }
                         return None
                     }
-                    line: sema_source_line_at(environment.source_segments, span) ?? 0
+                    line: sema_shared_source_line_at(environment.source_segments, span) ?? 0
                     joined_then = sema_expr_numeric_literal_conversion(program.registration_graph.interner, type_delta, then_checked, numeric, then_checked.span, line, ^check.diagnostics) ?? return None
                     joined_else = sema_expr_numeric_literal_conversion(program.registration_graph.interner, type_delta, else_checked, numeric, else_checked.span, line, ^check.diagnostics) ?? return None
                     numeric
@@ -4567,7 +4504,7 @@ sema_expression_compare_chain: fn(type_delta: ^[InternerDelta], tables: ASTTable
         value: sema_check_expression(^type_delta, tables, operand, type_none(), program, environment, ^check) ?? return None
         value
     }]
-    line: sema_source_line_at(environment.source_segments, span) ?? return None
+    line: sema_shared_source_line_at(environment.source_segments, span) ?? return None
     loop (index, op) in ops {
         if op == BinOp.And || op == BinOp.Or || op == BinOp.Compare {
             check.diagnostics.push(sema_error("E0109", ast_over_expr_span(tables, check.tables_own, operands[index + 1]), "this operator cannot join a comparison chain", "a chain combines ordered or equality comparisons", "use a separate boolean expression"))

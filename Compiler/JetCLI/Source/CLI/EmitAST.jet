@@ -105,39 +105,22 @@ use {
         ast_pattern_struct,
         ast_pattern_variant,
         ast_stmt_assign,
-        ast_stmt_assume_det,
         ast_stmt_authority_scope,
-        ast_stmt_break_label,
-        ast_stmt_break_label_value,
-        ast_stmt_break_value,
         ast_stmt_comptime_block,
         ast_stmt_comptime_if,
         ast_stmt_comptime_switch,
-        ast_stmt_context_block,
-        ast_stmt_continue_label,
-        ast_stmt_counted_loop,
         ast_stmt_defer,
         ast_stmt_defer_close,
         ast_stmt_expr,
-        ast_stmt_for,
-        ast_stmt_impure,
+        ast_stmt_jump,
         ast_stmt_kind,
-        ast_stmt_layout,
-        ast_stmt_live,
         ast_stmt_loop,
-        ast_stmt_policy,
-        ast_stmt_reactive,
-        ast_stmt_region,
+        ast_stmt_marked,
         ast_stmt_return,
         ast_stmt_scope_member,
-        ast_stmt_shield,
         ast_stmt_switch,
-        ast_stmt_switched,
         ast_stmt_task_group,
-        ast_stmt_transact,
-        ast_stmt_unsafe,
         ast_stmt_val,
-        ast_stmt_while,
         ast_stmt_emit,
         ast_lvalue,
         ast_list_owned,
@@ -181,7 +164,7 @@ jet_cli_emit_ast_find_functions: fn(ast_names: NameTable, tables: ASTTables, ite
                 loop inner in body { jet_cli_emit_ast_find_functions(ast_names, tables, inner, name, ^found) }
             }
         }
-        .Distinct(_) | .TypeAlias(_) | .UnitFamily(_) | .Trait(_) | .Tag(_) | .EffectDecl(_) | .Const(_) | .Test(_) | .TemplateLoop(_) | .MarkerDecl(_) | .FactDecl(_) -> {}
+        .Distinct(_) | .TypeAlias(_) | .UnitFamily(_) | .Trait(_) | .Const(_) | .Test(_) | .Comptime(_) -> {}
     }
 }
 
@@ -276,19 +259,28 @@ jet_cli_emit_ast_item: fn(ast_names: NameTable, tables: ASTTables, item: Item) -
     if item == {
         .Func(value) -> jet_cli_emit_ast_func(ast_names, tables, value)
         .Struct(value) -> {
-            ^children: [JetCLIEmitNode]{}
-            loop field in value.fields {
-                ^inner: [JetCLIEmitNode]{}
-                if field.computed == .Val(computed) {
-                    inner.push(jet_cli_emit_node("computed", "computed", [JetCLIEmitNode]{jet_cli_emit_ast_expr(ast_names, tables, computed)}))
+            if {
+                value.tag == .Val(tag) -> {
+                    denials: [loop entry in tag.deny { "!{ast_name_text(ast_names, entry.name)}" }]
+                    jet_cli_emit_leaf("tag", "#FX({denials.join(", ")}) {ast_name_text(ast_names, tag.name)}: struct")
                 }
-                if field.default == .Val(default) {
-                    inner.push(jet_cli_emit_node("default", "default", [JetCLIEmitNode]{jet_cli_emit_ast_expr(ast_names, tables, default)}))
+                value.fact != None -> jet_cli_emit_leaf("fact", ast_name_text(ast_names, value.name))
+                else -> {
+                    ^children: [JetCLIEmitNode]{}
+                    loop field in value.fields {
+                        ^inner: [JetCLIEmitNode]{}
+                        if field.computed == .Val(computed) {
+                            inner.push(jet_cli_emit_node("computed", "computed", [JetCLIEmitNode]{jet_cli_emit_ast_expr(ast_names, tables, computed)}))
+                        }
+                        if field.default == .Val(default) {
+                            inner.push(jet_cli_emit_node("default", "default", [JetCLIEmitNode]{jet_cli_emit_ast_expr(ast_names, tables, default)}))
+                        }
+                        children.push(jet_cli_emit_node("field", "field {ast_name_text(ast_names, field.name)}: {type_name(field.ty)}", inner))
+                    }
+                    jet_cli_emit_ast_methods(ast_names, tables, value.methods, ^children)
+                    jet_cli_emit_node("struct", "{ast_name_text(ast_names, value.name)}{jet_cli_emit_ast_type_params(ast_names, value.type_params)}: struct", children)
                 }
-                children.push(jet_cli_emit_node("field", "field {ast_name_text(ast_names, field.name)}: {type_name(field.ty)}", inner))
             }
-            jet_cli_emit_ast_methods(ast_names, tables, value.methods, ^children)
-            jet_cli_emit_node("struct", "{ast_name_text(ast_names, value.name)}{jet_cli_emit_ast_type_params(ast_names, value.type_params)}: struct", children)
         }
         .Enum(value) -> {
             ^children: [JetCLIEmitNode]{}
@@ -326,18 +318,16 @@ jet_cli_emit_ast_item: fn(ast_names: NameTable, tables: ASTTables, item: Item) -
             supertraits: if value.supertraits.len() == 0 { "" } else { ": {value.supertraits.join(" + ")}" }
             jet_cli_emit_node("trait", "{ast_name_text(ast_names, value.name)}: trait{supertraits}", children)
         }
-        .Tag(value) -> {
-            denials: [loop entry in value.deny { "!{ast_name_text(ast_names, entry.name)}" }]
-            jet_cli_emit_leaf("tag", "#FX({denials.join(", ")}) {ast_name_text(ast_names, value.name)}: struct")
-        }
-        // An effect name a struct or enum declares in its `impl Effect` block.
-        .EffectDecl(value) -> jet_cli_emit_leaf("effect", value.name)
         .Impl(value) -> {
-            ^children: [JetCLIEmitNode]{}
-            jet_cli_emit_ast_methods(ast_names, tables, value.methods, ^children)
-            type_text: ast_name_text(ast_names, value.type_name)
-            head: if value.trait_name != name_empty() { "impl {ast_name_text(ast_names, value.trait_name)} for {type_text}" } else { "impl {type_text}" }
-            jet_cli_emit_node("impl", head, children)
+            if value.derive == .Val(marker) {
+                jet_cli_emit_leaf("marker", ast_name_text(ast_names, marker.name))
+            } else {
+                ^children: [JetCLIEmitNode]{}
+                jet_cli_emit_ast_methods(ast_names, tables, value.methods, ^children)
+                type_text: ast_name_text(ast_names, value.type_name)
+                head: if value.trait_name != name_empty() { "impl {ast_name_text(ast_names, value.trait_name)} for {type_text}" } else { "impl {type_text}" }
+                jet_cli_emit_node("impl", head, children)
+            }
         }
         .Const(value) -> {
             typed: if value.ty == .Val(ty) { ": {type_name(ty)}" } else { "" }
@@ -362,9 +352,13 @@ jet_cli_emit_ast_item: fn(ast_names: NameTable, tables: ASTTables, item: Item) -
                 else -> jet_cli_emit_ast_items(ast_names, tables, "code-module", "{ast_name_text(ast_names, value.name)}: module", value.body ?? [Item]{})
             }
         }
-        .TemplateLoop(value) -> jet_cli_emit_node("template-loop", "#loop {ast_name_text(ast_names, value.var)}", [JetCLIEmitNode]{jet_cli_emit_ast_expr(ast_names, tables, value.source)})
-        .MarkerDecl(value) -> jet_cli_emit_leaf("marker", ast_name_text(ast_names, value.name))
-        .FactDecl(value) -> jet_cli_emit_leaf("fact", ast_name_text(ast_names, value.name))
+        .Comptime(value) -> {
+            if value.origin == .TemplateLoop(var, _, source) {
+                jet_cli_emit_node("template-loop", "#loop {ast_name_text(ast_names, var)}", [JetCLIEmitNode]{jet_cli_emit_ast_expr(ast_names, tables, source)})
+            } else {
+                jet_cli_emit_leaf("comptime", "#run")
+            }
+        }
     }
 }
 
@@ -451,40 +445,48 @@ jet_cli_emit_ast_stmt: fn(ast_names: NameTable, tables: ASTTables, statement: St
             value: return_view.value
             jet_cli_emit_ast_optional(ast_names, tables, "return", "return", value)
         }
-        .While -> {
-            while_view: ast_stmt_while(tables, statement)
-            cond: while_view.cond
-            body: while_view.body
-            label: while_view.label
-            jet_cli_emit_node("while", "while{jet_cli_emit_ast_label(ast_names, label)}", [JetCLIEmitNode]{jet_cli_emit_ast_expr(ast_names, tables, cond), jet_cli_emit_ast_body(ast_names, tables, "body", "do", body.copy())})
-        }
-        .For -> {
-            for_view: ast_stmt_for(tables, statement)
-            var: for_view.var
-            var2: for_view.var2
-            kind: for_view.kind
-            body: for_view.body
-            label: for_view.label
-            var_text: ast_name_text(ast_names, var)
-            names: if var2 == .Val(second) { "{var_text}, {ast_name_text(ast_names, second.name)}" } else { var_text }
-            ^children: [JetCLIEmitNode]{}
-            if kind == {
-                .Range(start, end, step, exclusive) -> {
-                    ^range_children: [JetCLIEmitNode]{jet_cli_emit_ast_expr(ast_names, tables, start), jet_cli_emit_ast_expr(ast_names, tables, end)}
-                    if step == .Val(value) {
-                        range_children.push(jet_cli_emit_node("step", "step", [JetCLIEmitNode]{jet_cli_emit_ast_expr(ast_names, tables, value)}))
-                    }
-                    children.push(jet_cli_emit_node("range", if exclusive { "range ..<" } else { "range .." }, range_children))
+        .Loop -> {
+            loop_view: ast_stmt_loop(tables, statement)
+            label: loop_view.label
+            body: loop_view.body
+            if loop_view.head == {
+                .While(cond) -> {
+                    jet_cli_emit_node("while", "while{jet_cli_emit_ast_label(ast_names, label)}", [JetCLIEmitNode]{jet_cli_emit_ast_expr(ast_names, tables, cond), jet_cli_emit_ast_body(ast_names, tables, "body", "do", body.copy())})
                 }
-                .In(collection, step, _) | .InMut(collection, step, _) -> {
-                    children.push(jet_cli_emit_ast_expr(ast_names, tables, collection))
-                    if step == .Val(value) {
-                        children.push(jet_cli_emit_node("step", "step", [JetCLIEmitNode]{jet_cli_emit_ast_expr(ast_names, tables, value)}))
+                .For(var, _, var2, kind, _) -> {
+                    var_text: ast_name_text(ast_names, var)
+                    names: if var2 == .Val(second) { "{var_text}, {ast_name_text(ast_names, second.name)}" } else { var_text }
+                    ^children: [JetCLIEmitNode]{}
+                    if kind == {
+                        .Range(start, end, step, exclusive) -> {
+                            ^range_children: [JetCLIEmitNode]{jet_cli_emit_ast_expr(ast_names, tables, start), jet_cli_emit_ast_expr(ast_names, tables, end)}
+                            if step == .Val(value) {
+                                range_children.push(jet_cli_emit_node("step", "step", [JetCLIEmitNode]{jet_cli_emit_ast_expr(ast_names, tables, value)}))
+                            }
+                            children.push(jet_cli_emit_node("range", if exclusive { "range ..<" } else { "range .." }, range_children))
+                        }
+                        .In(collection, step, _) | .InMut(collection, step, _) -> {
+                            children.push(jet_cli_emit_ast_expr(ast_names, tables, collection))
+                            if step == .Val(value) {
+                                children.push(jet_cli_emit_node("step", "step", [JetCLIEmitNode]{jet_cli_emit_ast_expr(ast_names, tables, value)}))
+                            }
+                        }
                     }
+                    children.push(jet_cli_emit_ast_body(ast_names, tables, "body", "do", body.copy()))
+                    jet_cli_emit_node("for", "for{jet_cli_emit_ast_label(ast_names, label)} {names} in", children)
+                }
+                .Forever -> {
+                    jet_cli_emit_ast_body(ast_names, tables, "loop", "loop{jet_cli_emit_ast_label(ast_names, label)}", body.copy())
+                }
+                .Counted(init, cond, step) -> {
+                    ^children: [JetCLIEmitNode]{jet_cli_emit_ast_binding(ast_names, tables, init), jet_cli_emit_ast_expr(ast_names, tables, cond)}
+                    if step == .Val(value) {
+                        children.push(jet_cli_emit_node("step", "step", [JetCLIEmitNode]{jet_cli_emit_ast_stmt(ast_names, tables, value)}))
+                    }
+                    children.push(jet_cli_emit_ast_body(ast_names, tables, "body", "do", body.copy()))
+                    jet_cli_emit_node("loop", "loop{jet_cli_emit_ast_label(ast_names, label)} counted", children)
                 }
             }
-            children.push(jet_cli_emit_ast_body(ast_names, tables, "body", "do", body.copy()))
-            jet_cli_emit_node("for", "for{jet_cli_emit_ast_label(ast_names, label)} {names} in", children)
         }
         .Switch -> {
             switch_view: ast_stmt_switch(tables, statement)
@@ -495,90 +497,50 @@ jet_cli_emit_ast_stmt: fn(ast_names: NameTable, tables: ASTTables, statement: St
             jet_cli_emit_ast_arms(ast_names, tables, arms.copy(), ast_list_owned(else_body), ^children)
             jet_cli_emit_node("switch", "switch", children)
         }
-        .Break -> jet_cli_emit_leaf("break", "break")
-        .BreakValue -> {
-            break_value_view: ast_stmt_break_value(tables, statement)
-            value: break_value_view.value
-            jet_cli_emit_node("break", "break", [JetCLIEmitNode]{jet_cli_emit_ast_expr(ast_names, tables, value)})
-        }
-        .Continue -> jet_cli_emit_leaf("continue", "skip")
-        .BreakLabel -> {
-            break_label_view: ast_stmt_break_label(tables, statement)
-            name: break_label_view.name
-            jet_cli_emit_leaf("break", "break {ast_name_text(ast_names, name)}")
-        }
-        .BreakLabelValue -> {
-            break_label_value_view: ast_stmt_break_label_value(tables, statement)
-            name: break_label_value_view.name
-            value: break_label_value_view.value
-            jet_cli_emit_node("break", "break {ast_name_text(ast_names, name)}", [JetCLIEmitNode]{jet_cli_emit_ast_expr(ast_names, tables, value)})
-        }
-        .ContinueLabel -> {
-            continue_label_view: ast_stmt_continue_label(tables, statement)
-            name: continue_label_view.name
-            jet_cli_emit_leaf("continue", "skip {ast_name_text(ast_names, name)}")
-        }
-        .Loop -> {
-            loop_view: ast_stmt_loop(tables, statement)
-            body: loop_view.body
-            label: loop_view.label
-            jet_cli_emit_ast_body(ast_names, tables, "loop", "loop{jet_cli_emit_ast_label(ast_names, label)}", body.copy())
-        }
-        .CountedLoop -> {
-            counted_loop_view: ast_stmt_counted_loop(tables, statement)
-            init: counted_loop_view.init
-            cond: counted_loop_view.cond
-            step: counted_loop_view.step
-            body: counted_loop_view.body
-            label: counted_loop_view.label
-            ^children: [JetCLIEmitNode]{jet_cli_emit_ast_binding(ast_names, tables, init), jet_cli_emit_ast_expr(ast_names, tables, cond)}
-            if step == .Val(value) {
-                children.push(jet_cli_emit_node("step", "step", [JetCLIEmitNode]{jet_cli_emit_ast_stmt(ast_names, tables, value)}))
+        .Jump -> {
+            jump_view: ast_stmt_jump(tables, statement)
+            if jump_view.kind == .Break {
+                head: if jump_view.label == .Val(lbl) { "break {ast_name_text(ast_names, lbl.name)}" } else { "break" }
+                if jump_view.value == .Val(value) {
+                    jet_cli_emit_node("break", head, [JetCLIEmitNode]{jet_cli_emit_ast_expr(ast_names, tables, value)})
+                } else {
+                    jet_cli_emit_leaf("break", head)
+                }
+            } else {
+                head: if jump_view.label == .Val(lbl) { "skip {ast_name_text(ast_names, lbl.name)}" } else { "skip" }
+                jet_cli_emit_leaf("continue", head)
             }
-            children.push(jet_cli_emit_ast_body(ast_names, tables, "body", "do", body.copy()))
-            jet_cli_emit_node("loop", "loop{jet_cli_emit_ast_label(ast_names, label)} counted", children)
         }
-        .Unsafe -> {
-            unsafe_view: ast_stmt_unsafe(tables, statement)
-            audit: unsafe_view.audit
-            body: unsafe_view.body
-            audit_text: if audit != name_empty() { ast_name_text(ast_names, audit) } else { "" }
-            jet_cli_emit_ast_body(ast_names, tables, "unsafe", "unsafe {jet_cli_debug_quote(audit_text)}", body.copy())
-        }
-        .Impure -> {
-            impure_view: ast_stmt_impure(tables, statement)
-            reason: impure_view.reason
-            body: impure_view.body
-            reason_text: if reason != name_empty() { ast_name_text(ast_names, reason) } else { "" }
-            jet_cli_emit_ast_body(ast_names, tables, "impure", "impure {jet_cli_debug_quote(reason_text)}", body.copy())
-        }
-        .Reactive -> {
-            reactive_view: ast_stmt_reactive(tables, statement)
-            body: reactive_view.body
-            jet_cli_emit_ast_body(ast_names, tables, "reactive", "reactive", body.copy())
-        }
-        .Shield -> {
-            shield_view: ast_stmt_shield(tables, statement)
-            body: shield_view.body
-            jet_cli_emit_ast_body(ast_names, tables, "shield", "shield", body.copy())
-        }
-        .Switched -> {
-            switched_view: ast_stmt_switched(tables, statement)
-            marker: switched_view.marker
-            body: switched_view.body
-            jet_cli_emit_ast_body(ast_names, tables, "switched", "switched #{ast_name_text(ast_names, marker.name)}", body.copy())
-        }
-        .Region -> {
-            region_view: ast_stmt_region(tables, statement)
-            name: region_view.name
-            body: region_view.body
-            jet_cli_emit_ast_body(ast_names, tables, "region", "region {ast_name_text(ast_names, name)}", body.copy())
-        }
-        .Policy -> {
-            policy_view: ast_stmt_policy(tables, statement)
-            declarations: policy_view.declarations
-            body: policy_view.body
-            jet_cli_emit_ast_body(ast_names, tables, "policy", "policy ({declarations.len()} declarations)", body.copy())
+        .Marked -> {
+            marked_view: ast_stmt_marked(tables, statement)
+            body: marked_view.body
+            if marked_view.kind == {
+                .Unsafe(audit, _) -> {
+                    audit_text: if audit != name_empty() { ast_name_text(ast_names, audit) } else { "" }
+                    jet_cli_emit_ast_body(ast_names, tables, "unsafe", "unsafe {jet_cli_debug_quote(audit_text)}", body.copy())
+                }
+                .Impure(reason, _) -> {
+                    reason_text: if reason != name_empty() { ast_name_text(ast_names, reason) } else { "" }
+                    jet_cli_emit_ast_body(ast_names, tables, "impure", "impure {jet_cli_debug_quote(reason_text)}", body.copy())
+                }
+                .Reactive -> jet_cli_emit_ast_body(ast_names, tables, "reactive", "reactive", body.copy())
+                .Shield -> jet_cli_emit_ast_body(ast_names, tables, "shield", "shield", body.copy())
+                .Switched(marker) -> jet_cli_emit_ast_body(ast_names, tables, "switched", "switched #{ast_name_text(ast_names, marker.name)}", body.copy())
+                .Region(name, _) -> jet_cli_emit_ast_body(ast_names, tables, "region", "region {ast_name_text(ast_names, name)}", body.copy())
+                .Policy(declarations) -> jet_cli_emit_ast_body(ast_names, tables, "policy", "policy ({declarations.len()} declarations)", body.copy())
+                .Layout(name, _) -> jet_cli_emit_ast_body(ast_names, tables, "layout", "layout {ast_name_text(ast_names, name)}", body.copy())
+                .ContextBlock(fields) -> {
+                    ^children: [JetCLIEmitNode]{}
+                    loop field in fields {
+                        children.push(jet_cli_emit_node("context-field", "{ast_name_text(ast_names, field.name)}:", [JetCLIEmitNode]{jet_cli_emit_ast_expr(ast_names, tables, field.value)}))
+                    }
+                    loop inner in body { children.push(jet_cli_emit_ast_stmt(ast_names, tables, inner)) }
+                    jet_cli_emit_node("context", "context", children)
+                }
+                .Live -> jet_cli_emit_ast_body(ast_names, tables, "live", "live", body.copy())
+                .AssumeDet(reason, _) -> jet_cli_emit_ast_body(ast_names, tables, "assume-deterministic", "assume deterministic {jet_cli_debug_quote(ast_name_text(ast_names, reason))}", body.copy())
+                .Transact(_) -> jet_cli_emit_ast_body(ast_names, tables, "transact", "transact", body.copy())
+            }
         }
         .TaskGroup -> {
             task_group_view: ast_stmt_task_group(tables, statement)
@@ -594,12 +556,6 @@ jet_cli_emit_ast_stmt: fn(ast_names: NameTable, tables: ASTTables, statement: St
             }
             loop inner in body { children.push(jet_cli_emit_ast_stmt(ast_names, tables, inner)) }
             jet_cli_emit_node("task-group", "task group {ast_name_text(ast_names, name)}", children)
-        }
-        .Layout -> {
-            layout_view: ast_stmt_layout(tables, statement)
-            name: layout_view.name
-            body: layout_view.body
-            jet_cli_emit_ast_body(ast_names, tables, "layout", "layout {ast_name_text(ast_names, name)}", body.copy())
         }
         .AuthorityScope -> {
             authority_scope_view: ast_stmt_authority_scope(tables, statement)
@@ -634,33 +590,6 @@ jet_cli_emit_ast_stmt: fn(ast_names: NameTable, tables: ASTTables, statement: St
             comptime_block_view: ast_stmt_comptime_block(tables, statement)
             body: comptime_block_view.body
             jet_cli_emit_ast_body(ast_names, tables, "comptime-block", "#run", body.copy())
-        }
-        .ContextBlock -> {
-            context_block_view: ast_stmt_context_block(tables, statement)
-            fields: context_block_view.fields
-            body: context_block_view.body
-            ^children: [JetCLIEmitNode]{}
-            loop field in fields {
-                children.push(jet_cli_emit_node("context-field", "{ast_name_text(ast_names, field.name)}:", [JetCLIEmitNode]{jet_cli_emit_ast_expr(ast_names, tables, field.value)}))
-            }
-            loop inner in body { children.push(jet_cli_emit_ast_stmt(ast_names, tables, inner)) }
-            jet_cli_emit_node("context", "context", children)
-        }
-        .Live -> {
-            live_view: ast_stmt_live(tables, statement)
-            body: live_view.body
-            jet_cli_emit_ast_body(ast_names, tables, "live", "live", body.copy())
-        }
-        .AssumeDet -> {
-            assume_det_view: ast_stmt_assume_det(tables, statement)
-            reason: assume_det_view.reason
-            body: assume_det_view.body
-            jet_cli_emit_ast_body(ast_names, tables, "assume-deterministic", "assume deterministic {jet_cli_debug_quote(ast_name_text(ast_names, reason))}", body.copy())
-        }
-        .Transact -> {
-            transact_view: ast_stmt_transact(tables, statement)
-            body: transact_view.body
-            jet_cli_emit_ast_body(ast_names, tables, "transact", "transact", body.copy())
         }
         .Emit -> {
             yield_view: ast_stmt_emit(tables, statement)

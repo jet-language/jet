@@ -5,7 +5,8 @@ use {
 
 marker_test_find: fn(parsed: ParseResult) -> MarkerDecl {
     loop item in parsed.program.items {
-        if item == .MarkerDecl(value) { return value.copy() }
+        if item == .Struct(value) && value.marker == .Val(declaration) { return declaration.copy() }
+        if item == .Impl(value) && value.derive == .Val(declaration) { return declaration.copy() }
     }
     panic("expected marker declaration")
 }
@@ -107,7 +108,8 @@ run: fn() {}
     )
     program: parsed.program
     names: parsed.names
-    program.items[0] == .Tag(audited) ?? panic("a type-use marker struct is a value tag")
+    program.items[0] == .Struct(audited_struct) ?? panic("a type-use marker struct is a struct carrying a value tag")
+    audited: audited_struct.tag ?? panic("a type-use marker struct carries a value tag")
     assert_eq(ast_name_text(names, audited.name), "Audited")
     ^denied: [String]{}
     loop entry in audited.deny { denied.push(ast_name_text(names, entry.name)) }
@@ -118,7 +120,7 @@ run: fn() {}
     timing: audited.timing ?? panic("the tag writes its timing")
     assert_eq(ast_name_text(names, timing.name), "Fixed")
     loop item in program.items {
-        if item == .Struct(_) { panic("a value tag declares no struct type") }
+        if item == .Struct(definition) && definition.tag == None { panic("a value tag declares no data struct type") }
     }
     nothing: parser_test_errors(
         `Risk: struct {
@@ -156,7 +158,8 @@ run: fn() {}
 `,
     )
     program: parsed.program
-    program.items[0] == .FactDecl(decl) ?? panic("fact plane")
+    program.items[0] == .Struct(fact_struct) ?? panic("fact plane struct")
+    decl: fact_struct.fact ?? panic("fact plane")
     assert_eq(ast_name_text(parsed.names, decl.name), "Exactness")
     ^names: [String]{}
     loop param in decl.params {
@@ -165,7 +168,7 @@ run: fn() {}
     }
     assert_eq(names, [String]{"holds", "safe", "gates"})
     loop item in program.items {
-        if item == .Struct(_) { panic("a fact plane declares no struct type") }
+        if item == .Struct(definition) && definition.fact == None { panic("a fact plane declares no data struct type") }
     }
 }
 
@@ -903,9 +906,9 @@ Pixel: struct {
 }
 `
     false_diag: parser_test_diagnostic(parser_test_errors(false_source), "E0900")
-    false_edit: false_diag.edit ?? panic("E0900 offers the #!Name replacement edit")
+    false_edit: false_diag.edit.move() ?? panic("E0900 offers the #!Name replacement edit")
     assert_eq(
-        inbody_test_apply(false_source, [TextEdit]{false_edit.copy()}),
+        inbody_test_apply(false_source, [TextEdit]{false_edit}),
         `Pixel: struct {
     r: Int,
     #!Debug
@@ -935,13 +938,24 @@ impl Ledger.Effect {
     ^names: [String]{}
     loop item in program.items {
         if item == {
-            .Struct(definition) -> { names.push("struct {ast_name_text(parsed.names, definition.name)}") }
-            .Enum(definition) -> { names.push("enum {ast_name_text(parsed.names, definition.name)}") }
-            .EffectDecl(declaration) -> {
-                names.push("effect {declaration.name} {declaration.irreversible}")
+            .Struct(definition) -> {
+                names.push("struct {ast_name_text(parsed.names, definition.name)}")
+                if definition.effect_impl == .Val(effect_impl) {
+                    loop declaration in effect_impl.decls {
+                        names.push("effect {declaration.name} {declaration.irreversible}")
+                    }
+                }
+            }
+            .Enum(definition) -> {
+                names.push("enum {ast_name_text(parsed.names, definition.name)}")
+                if definition.effect_impl == .Val(effect_impl) {
+                    loop declaration in effect_impl.decls {
+                        names.push("effect {declaration.name} {declaration.irreversible}")
+                    }
+                }
             }
             .Impl(definition) -> names.push("impl {ast_name_text(parsed.names, definition.type_name)}")
-            .Func(_) | .Distinct(_) | .TypeAlias(_) | .UnitFamily(_) | .Trait(_) | .Tag(_) | .Const(_) | .Test(_) | .Module(_) | .TemplateLoop(_) | .MarkerDecl(_) | .FactDecl(_) -> {
+            .Func(_) | .Distinct(_) | .TypeAlias(_) | .UnitFamily(_) | .Trait(_) | .Const(_) | .Test(_) | .Module(_) | .Comptime(_) -> {
                 names.push("other")
             }
         }
@@ -1013,8 +1027,14 @@ Archive: struct {
     program: parser_test_program(source)
     ^classes: [String]{}
     loop item in program.items {
-        if item == .EffectDecl(declaration) {
-            classes.push("{declaration.name}:{effect_access_name(declaration.access)}")
+        if item == .Struct(definition) && definition.effect_impl == .Val(effect_impl) {
+            loop declaration in effect_impl.decls {
+                classes.push("{declaration.name}:{effect_access_name(declaration.access)}")
+            }
+        } else if item == .Enum(definition) && definition.effect_impl == .Val(effect_impl) {
+            loop declaration in effect_impl.decls {
+                classes.push("{declaration.name}:{effect_access_name(declaration.access)}")
+            }
         }
     }
     assert_eq(
@@ -1045,6 +1065,7 @@ Archive: struct {
 #Test("an_effect_value_row_entry_reads_into_the_row") {
     source: `put: fn() -[Bucket(name: "photos", size: -2, open: true), !Bucket(name: "logs")]> {}
 `
+
     effects: parser_test_function(parser_test_parsed(source), "put").declared_effects ?? panic("the written row")
     assert_eq(([loop entry in effects { entry.name.copy() }]), [String]{`Bucket(name: "photos", size: -2, open: true)`, `!Bucket(name: "logs")`})
     assert_eq(source.slice(effects[0].span.start..<effects[0].span.end), `Bucket(name: "photos", size: -2, open: true)`)
@@ -1075,7 +1096,8 @@ impl Summary.Derive {
 `
     parsed: parser_test_parsed(source)
     program: parsed.program
-    program.items[1] == .MarkerDecl(declaration) ?? panic("the derive is a marker declaration")
+    program.items[1] == .Impl(derive_impl) ?? panic("the derive is an impl carrying a derive declaration")
+    declaration: derive_impl.derive ?? panic("the derive impl carries a marker declaration")
     assert(declaration.is_derive)
     assert_eq(ast_name_text(parsed.names, declaration.name), "Summary")
     assert(declaration.is_pub, "the derive is as visible as its trait")
@@ -1090,7 +1112,8 @@ impl Summary.Derive {
 }
 `,
     )
-    hidden.items[0] == .MarkerDecl(elsewhere) ?? panic("a derive of a trait declared elsewhere")
+    hidden.items[0] == .Impl(elsewhere_impl) ?? panic("a derive of a trait declared elsewhere")
+    elsewhere: elsewhere_impl.derive ?? panic("a derive of a trait declared elsewhere carries a marker declaration")
     assert(!elsewhere.is_pub, "a derive of a trait declared elsewhere stays in its module")
 }
 

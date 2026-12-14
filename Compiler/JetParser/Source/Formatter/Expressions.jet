@@ -113,12 +113,8 @@ use {
         ast_over_pattern_str_match,
         ast_over_pattern_struct,
         ast_over_pattern_variant,
-        ast_over_stmt_break_label,
-        ast_over_stmt_break_label_value,
-        ast_over_stmt_continue_label,
-        ast_over_stmt_counted_loop,
         ast_over_stmt_expr,
-        ast_over_stmt_for,
+        ast_over_stmt_jump,
         ast_over_stmt_kind,
         ast_over_stmt_loop,
         ast_over_stmt_return,
@@ -2492,22 +2488,24 @@ jfmt_fmt_expr_node: fn(tables: ASTTables, own: ASTTables, f: ^JetFmt, expr: Expr
                         if stmts.len() == 1 {
                             if ast_over_stmt_kind(tables, own, stmts[0]) == .Loop {
                                 loop_view: ast_over_stmt_loop(tables, own, stmts[0])
-                                body: loop_view.body
-                                if {
-                                    lambda.meta.requires_exhaustion_route -> {
-                                        jfmt_fmt_value_loop(tables, own, ^f, body.copy(), lambda.meta.exhaustion_route_attached)
+                                if loop_view.head == .Forever {
+                                    body: loop_view.body
+                                    if {
+                                        lambda.meta.requires_exhaustion_route -> {
+                                            jfmt_fmt_value_loop(tables, own, ^f, body.copy(), lambda.meta.exhaustion_route_attached)
+                                        }
+                                        else -> {
+                                            jfmt_write(^f, "loop {{")
+                                            jfmt_newline(^f)
+                                            f.indent += 1
+                                            jfmt_fmt_block_stmts(tables, own, ^f, body.copy())
+                                            f.indent -= 1
+                                            jfmt_newline(^f)
+                                            jfmt_write(^f, "}}")
+                                        }
                                     }
-                                    else -> {
-                                        jfmt_write(^f, "loop {{")
-                                        jfmt_newline(^f)
-                                        f.indent += 1
-                                        jfmt_fmt_block_stmts(tables, own, ^f, body.copy())
-                                        f.indent -= 1
-                                        jfmt_newline(^f)
-                                        jfmt_write(^f, "}}")
-                                    }
+                                    return
                                 }
-                                return
                             }
                         }
                     }
@@ -2755,44 +2753,37 @@ jfmt_fmt_value_loop: fn(tables: ASTTables, own: ASTTables, f: ^JetFmt, body: [St
         return
     }
     controller: body[0]
-    if ast_over_stmt_kind(tables, own, controller) == {
-        .For -> {
-            for_view: ast_over_stmt_for(tables, own, controller)
-            var: for_view.var
-            var2: for_view.var2
-            kind: for_view.kind
+    if ast_over_stmt_kind(tables, own, controller) != .Loop { return }
+    loop_view: ast_over_stmt_loop(tables, own, controller)
+    if loop_view.head == {
+        .For(var, _, var2, kind, _) -> {
             // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-            inner: ast_view_owned(for_view.body)
-            span: for_view.span
+            inner: ast_view_owned(loop_view.body)
+            span: loop_view.span
             jfmt_write(^f, jfmt_loop_word(kind))
             jfmt_fmt_for_header(tables, own, ^f, var, var2, kind, inner)
             ^current: if ast_loop_destructures(f.names, tables, own, var, inner) { inner[1..<inner.len()] } else { inner }
             loop current.len() == 1 {
                 ^nested: false
-                if ast_over_stmt_kind(tables, own, current[0]) == .For {
-                    for_view_2: ast_over_stmt_for(tables, own, current[0])
-                    next_var: for_view_2.var
-                    next_var2: for_view_2.var2
-                    next_kind: for_view_2.kind
-                    next_body: for_view_2.body
-                    jfmt_write(^f, ", ")
-                    jfmt_fmt_for_header(tables, own, ^f, next_var, next_var2, next_kind, next_body.copy())
-                    // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-                    current = if ast_loop_destructures(f.names, tables, own, next_var, next_body.copy()) { next_body[1..<next_body.len()].copy() } else { next_body.copy() }
-                    nested = true
+                if ast_over_stmt_kind(tables, own, current[0]) == .Loop {
+                    loop_view_2: ast_over_stmt_loop(tables, own, current[0])
+                    if loop_view_2.head == .For(next_var, _, next_var2, next_kind, _) {
+                        next_body: loop_view_2.body
+                        jfmt_write(^f, ", ")
+                        jfmt_fmt_for_header(tables, own, ^f, next_var, next_var2, next_kind, next_body.copy())
+                        // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
+                        current = if ast_loop_destructures(f.names, tables, own, next_var, next_body.copy()) { next_body[1..<next_body.len()].copy() } else { next_body.copy() }
+                        nested = true
+                    }
                 }
                 if !nested { break }
             }
             jfmt_fmt_value_loop_body(tables, own, ^f, current, span)
         }
-        .CountedLoop -> {
-            counted_loop_view: ast_over_stmt_counted_loop(tables, own, controller)
-            init: counted_loop_view.init
-            cond: counted_loop_view.cond.copy()
-            step: counted_loop_view.step
+        .Counted(init, cond, step) -> {
             // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-            inner: ast_view_owned(counted_loop_view.body)
-            span: counted_loop_view.span
+            inner: ast_view_owned(loop_view.body)
+            span: loop_view.span
             jfmt_write(^f, "loop ")
             jfmt_fmt_binding(tables, own, ^f, init)
             jfmt_write(^f, ", ")
@@ -2803,16 +2794,28 @@ jfmt_fmt_value_loop: fn(tables: ASTTables, own: ASTTables, f: ^JetFmt, body: [St
             }
             jfmt_fmt_value_loop_body(tables, own, ^f, inner, span)
         }
-        .Expr | .Val | .Assign | .Return | .While | .Switch | .Break | .BreakValue | .Continue | .BreakLabel | .BreakLabelValue | .ContinueLabel | .Loop | .Unsafe | .Impure | .Reactive | .Shield | .Defer | .Switched | .Region | .Policy | .TaskGroup | .Layout | .AuthorityScope | .ComptimeIf | .ComptimeSwitch | .ComptimeBlock | .ContextBlock | .Live | .AssumeDet | .Transact | .Emit | .ScopeMember | .DeferClose -> return
+        .Forever | .While(_) -> return
     }
     if route_attached && body.len() > 1 {
         route: body[body.len() - 1]
         jfmt_write(^f, " ?? ")
         if ast_over_stmt_kind(tables, own, route) == {
-            .BreakLabelValue -> {
-                break_label_value_view: ast_over_stmt_break_label_value(tables, own, route)
-                value: break_label_value_view.value.copy()
-                jfmt_fmt_expr(tables, own, ^f, value, JFMT_PREC_OR_FALLBACK)
+            .Jump -> {
+                jump_view: ast_over_stmt_jump(tables, own, route)
+                if {
+                    jump_view.kind == .Break && jump_view.label != None && jump_view.value == .Val(value) -> {
+                        jfmt_fmt_expr(tables, own, ^f, value, JFMT_PREC_OR_FALLBACK)
+                    }
+                    jump_view.kind == .Break && jump_view.label == .Val(lbl) -> {
+                        name: lbl.name.copy()
+                        jfmt_write(^f, if jfmt_is_generated_label(jfmt_name(f, name)) { "break" } else { "break({jfmt_name(f, name)})" })
+                    }
+                    jump_view.kind == .Continue && jump_view.label == .Val(lbl) -> {
+                        name: lbl.name.copy()
+                        jfmt_write(^f, if jfmt_is_generated_label(jfmt_name(f, name)) { "skip" } else { "skip({jfmt_name(f, name)})" })
+                    }
+                    else -> {}
+                }
             }
             .Return -> {
                 return_view: ast_over_stmt_return(tables, own, route)
@@ -2828,17 +2831,7 @@ jfmt_fmt_value_loop: fn(tables: ASTTables, own: ASTTables, f: ^JetFmt, body: [St
                 value: expr_view.expr.copy()
                 jfmt_fmt_expr(tables, own, ^f, value, JFMT_PREC_OR_FALLBACK)
             }
-            .BreakLabel -> {
-                break_label_view: ast_over_stmt_break_label(tables, own, route)
-                name: break_label_view.name.copy()
-                jfmt_write(^f, if jfmt_is_generated_label(jfmt_name(f, name)) { "break" } else { "break({jfmt_name(f, name)})" })
-            }
-            .ContinueLabel -> {
-                continue_label_view: ast_over_stmt_continue_label(tables, own, route)
-                name: continue_label_view.name.copy()
-                jfmt_write(^f, if jfmt_is_generated_label(jfmt_name(f, name)) { "skip" } else { "skip({jfmt_name(f, name)})" })
-            }
-            .Val | .Assign | .While | .For | .Switch | .Break | .BreakValue | .Continue | .Loop | .CountedLoop | .Unsafe | .Impure | .Reactive | .Shield | .Defer | .Switched | .Region | .Policy | .TaskGroup | .Layout | .AuthorityScope | .ComptimeIf | .ComptimeSwitch | .ComptimeBlock | .ContextBlock | .Live | .AssumeDet | .Transact | .Emit | .ScopeMember | .DeferClose -> {}
+            .Val | .Assign | .Switch | .Loop | .Marked | .Defer | .TaskGroup | .AuthorityScope | .ComptimeIf | .ComptimeSwitch | .ComptimeBlock | .Emit | .ScopeMember | .DeferClose -> {}
         }
     }
 }
@@ -2944,23 +2937,25 @@ jfmt_fmt_collecting_loop: fn(tables: ASTTables, own: ASTTables, f: ^JetFmt, lamb
     }
     ^current: stmts[0]
     // The first clause carries the loop's failure mark.
-    if ast_over_stmt_kind(tables, own, current) == .For { jfmt_write(^f, jfmt_loop_word(ast_over_stmt_for(tables, own, current).kind)) } else { jfmt_write(^f, "loop ") }
+    if ast_over_stmt_kind(tables, own, current) == .Loop && ast_over_stmt_loop(tables, own, current).head == .For(_, _, _, first_kind, _) {
+        jfmt_write(^f, jfmt_loop_word(first_kind))
+    } else {
+        jfmt_write(^f, "loop ")
+    }
     ^first_clause: true
     loop {
-        if ast_over_stmt_kind(tables, own, current) == {
-            .For -> {
-                for_view: ast_over_stmt_for(tables, own, current)
-                var: for_view.var
-                var2: for_view.var2
-                kind: for_view.kind
+        if ast_over_stmt_kind(tables, own, current) != .Loop { break }
+        loop_view: ast_over_stmt_loop(tables, own, current)
+        if loop_view.head == {
+            .For(var, _, var2, kind, _) -> {
                 // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-                body: ast_view_owned(for_view.body)
+                body: ast_view_owned(loop_view.body)
                 if !first_clause { jfmt_write(^f, ", ") }
                 first_clause = false
                 jfmt_fmt_for_header(tables, own, ^f, var, var2, kind, body)
                 statements: if ast_loop_destructures(f.names, tables, own, var, body) { body[1..<body.len()] } else { body }
                 if statements.len() == 1 {
-                    if ast_over_stmt_kind(tables, own, statements[0]) == .For {
+                    if ast_over_stmt_kind(tables, own, statements[0]) == .Loop && ast_over_stmt_loop(tables, own, statements[0]).head == .For(_, _, _, _, _) {
                         current = statements[0]
                         skip
                     }
@@ -2968,13 +2963,9 @@ jfmt_fmt_collecting_loop: fn(tables: ASTTables, own: ASTTables, f: ^JetFmt, lamb
                 jfmt_fmt_collecting_body(tables, own, ^f, statements, entry_value)
                 break
             }
-            .CountedLoop -> {
-                counted_loop_view: ast_over_stmt_counted_loop(tables, own, current)
-                init: counted_loop_view.init
-                cond: counted_loop_view.cond.copy()
-                step: counted_loop_view.step
+            .Counted(init, cond, step) -> {
                 // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-                body: ast_view_owned(counted_loop_view.body)
+                body: ast_view_owned(loop_view.body)
                 jfmt_fmt_binding(tables, own, ^f, init)
                 jfmt_write(^f, ", ")
                 jfmt_fmt_expr(tables, own, ^f, cond, JFMT_PREC_OR_FALLBACK)
@@ -2985,7 +2976,7 @@ jfmt_fmt_collecting_loop: fn(tables: ASTTables, own: ASTTables, f: ^JetFmt, lamb
                 jfmt_fmt_collecting_body(tables, own, ^f, body, entry_value)
                 break
             }
-            .Expr | .Val | .Assign | .Return | .While | .Switch | .Break | .BreakValue | .Continue | .BreakLabel | .BreakLabelValue | .ContinueLabel | .Loop | .Unsafe | .Impure | .Reactive | .Shield | .Defer | .Switched | .Region | .Policy | .TaskGroup | .Layout | .AuthorityScope | .ComptimeIf | .ComptimeSwitch | .ComptimeBlock | .ContextBlock | .Live | .AssumeDet | .Transact | .Emit | .ScopeMember | .DeferClose -> break
+            .Forever | .While(_) -> break
         }
     }
 }

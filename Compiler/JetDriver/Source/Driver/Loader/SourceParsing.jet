@@ -521,7 +521,7 @@ jet_driver_finish_core_lexed: fn(unit_in: ^^JetDriverLexedUnit, lexed: ^^Lexed, 
                     left_out = true
                 }
             }
-            .Struct(_) | .Enum(_) | .Distinct(_) | .TypeAlias(_) | .UnitFamily(_) | .Trait(_) | .Tag(_) | .EffectDecl(_) | .Impl(_) | .Const(_) | .Module(_) | .TemplateLoop(_) | .MarkerDecl(_) | .FactDecl(_) -> {}
+            .Struct(_) | .Enum(_) | .Distinct(_) | .TypeAlias(_) | .UnitFamily(_) | .Trait(_) | .Impl(_) | .Const(_) | .Module(_) | .Comptime(_) -> {}
         }
         if {
             !left_out -> kept.push(item)
@@ -665,20 +665,25 @@ jet_driver_prelude_checked_items: fn(ast_names: NameTable, tables: ASTTables, it
     loop pending.len() > 0 {
         item: pending.pop() ?? break
         if item == {
-            .MarkerDecl(declaration) -> {
-                ^td: [InternerDelta]{}
-                if sema_marker_rules_applied_row(interner(), ^td, ast_names, tables, declaration, text) == .Val(_) { skip }
-                diagnostics.push(jet_driver_diagnostic("E0003", declaration.name_span, "marker `#{ast_name_text(ast_names, declaration.name)}` builds no marker rule", "the compiler embeds each Prelude marker declaration as a marker rule row and drops one whose `impl Marker` settings it cannot read", "write the declaration's sites, scopes and settings in the spelling the other Prelude markers use"))
-                skip
-            }
-            .EffectDecl(_) -> { skip }
             .Struct(definition) -> {
-                if definition.marker == .Val(_) || definition.effect_impl == .Val(_) || definition.trait_impls.any(fn(block) { ast_name_text(ast_names, block.trait_name) == "Diagnostic" }) {
+                if definition.marker == .Val(declaration) {
+                    ^td: [InternerDelta]{}
+                    if sema_marker_rules_applied_row(interner(), ^td, ast_names, tables, declaration, text) == .Val(_) { skip }
+                    diagnostics.push(jet_driver_diagnostic("E0003", declaration.name_span, "marker `#{ast_name_text(ast_names, declaration.name)}` builds no marker rule", "the compiler embeds each Prelude marker declaration as a marker rule row and drops one whose `impl Marker` settings it cannot read", "write the declaration's sites, scopes and settings in the spelling the other Prelude markers use"))
+                    skip
+                }
+                if definition.effect_impl == .Val(_) || definition.trait_impls.any(fn(block) { ast_name_text(ast_names, block.trait_name) == "Diagnostic" }) {
                     skip
                 }
                 if prefix == "" && ast_name_text(ast_names, definition.name) == "Err" { skip }
             }
             .Impl(definition) -> {
+                if definition.derive == .Val(declaration) {
+                    ^td: [InternerDelta]{}
+                    if sema_marker_rules_applied_row(interner(), ^td, ast_names, tables, declaration, text) == .Val(_) { skip }
+                    diagnostics.push(jet_driver_diagnostic("E0003", declaration.name_span, "marker `#{ast_name_text(ast_names, declaration.name)}` builds no marker rule", "the compiler embeds each Prelude marker declaration as a marker rule row and drops one whose `impl Marker` settings it cannot read", "write the declaration's sites, scopes and settings in the spelling the other Prelude markers use"))
+                    skip
+                }
                 if prefix == "" && ast_name_text(ast_names, definition.type_name) == "Err" && ast_name_text(ast_names, definition.trait_name) == "From" {
                     from_ty: if definition.operator_rhs == .Val(written) { type_name(written) } else { "" }
                     if sema_core_error_family_member(from_ty) {
@@ -705,7 +710,7 @@ jet_driver_prelude_checked_items: fn(ast_names: NameTable, tables: ASTTables, it
                     skip
                 }
             }
-            .Const(_) | .Func(_) | .Distinct(_) | .TypeAlias(_) | .UnitFamily(_) | .Tag(_) | .Test(_) | .TemplateLoop(_) | .FactDecl(_) -> {}
+            .Const(_) | .Func(_) | .Distinct(_) | .TypeAlias(_) | .UnitFamily(_) | .Test(_) | .Comptime(_) -> {}
         }
         kept.push(item)
     }

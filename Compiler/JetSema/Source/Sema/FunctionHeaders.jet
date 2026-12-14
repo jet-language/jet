@@ -78,16 +78,13 @@ use jet_foundation.[
     ast_expr_typed_lit,
     ast_expr_unary,
     ast_stmt_assign,
-    ast_stmt_counted_loop,
     ast_stmt_defer_close,
     ast_stmt_expr,
-    ast_stmt_for,
     ast_stmt_kind,
     ast_stmt_loop,
     ast_stmt_return,
     ast_stmt_switch,
     ast_stmt_val,
-    ast_stmt_while,
     ast_over_expr_ident,
     ast_over_expr_kind,
     ast_lvalue,
@@ -554,37 +551,43 @@ sema_function_header_variadic_statement: fn(type_table: Interner, type_delta: ^[
             }
             sema_function_header_variadic_expr(type_table, ^type_delta, ast_names, tables, value, name, ^uses)
         }
-        .While -> {
-            while_view: ast_stmt_while(tables, statement)
-            cond: while_view.cond
-            body: while_view.body
-            sema_function_header_variadic_expr(type_table, ^type_delta, ast_names, tables, cond, name, ^uses)
-            sema_function_header_variadic_body(type_table, ^type_delta, ast_names, tables, body.copy(), name, ^loops, ^uses)
-        }
-        .For -> {
-            for_view: ast_stmt_for(tables, statement)
-            second: for_view.var2
-            kind: for_view.kind
-            body: for_view.body
-            span: for_view.span
-            label: for_view.label
-            direct: if top_level && second == None && label == None && kind == .In(direct_collection, direct_step, _) && direct_step == None && ast_expr_kind(tables, direct_collection) == .Ident && ast_name_text(ast_names, ast_expr_ident(tables, direct_collection).name) == name { true } else { false }
-            if direct { loops += 1 } else {
-                if kind == {
-                    .Range(start, end, step, _) -> {
-                        sema_function_header_variadic_expr(type_table, ^type_delta, ast_names, tables, start, name, ^uses)
-                        sema_function_header_variadic_expr(type_table, ^type_delta, ast_names, tables, end, name, ^uses)
-                        if step == .Val(step_value) {
-                            sema_function_header_variadic_expr(type_table, ^type_delta, ast_names, tables, step_value, name, ^uses)
+        .Loop -> {
+            loop_view: ast_stmt_loop(tables, statement)
+            body: loop_view.body
+            span: loop_view.span
+            label: loop_view.label
+            if loop_view.head == {
+                .Forever -> {}
+                .While(cond) -> {
+                    sema_function_header_variadic_expr(type_table, ^type_delta, ast_names, tables, cond, name, ^uses)
+                }
+                .For(_, _, second, kind, _) -> {
+                    direct: if top_level && second == None && label == None && kind == .In(direct_collection, direct_step, _) && direct_step == None && ast_expr_kind(tables, direct_collection) == .Ident && ast_name_text(ast_names, ast_expr_ident(tables, direct_collection).name) == name { true } else { false }
+                    if direct { loops += 1 } else {
+                        if kind == {
+                            .Range(start, end, step, _) -> {
+                                sema_function_header_variadic_expr(type_table, ^type_delta, ast_names, tables, start, name, ^uses)
+                                sema_function_header_variadic_expr(type_table, ^type_delta, ast_names, tables, end, name, ^uses)
+                                if step == .Val(step_value) {
+                                    sema_function_header_variadic_expr(type_table, ^type_delta, ast_names, tables, step_value, name, ^uses)
+                                }
+                            }
+                            .In(collection, step, _) | .InMut(collection, step, _) -> {
+                                if ast_expr_kind(tables, collection) == .Ident && ast_name_text(ast_names, ast_expr_ident(tables, collection).name) == name {
+                                    uses.push(span.copy())
+                                } else { sema_function_header_variadic_expr(type_table, ^type_delta, ast_names, tables, collection, name, ^uses) }
+                                if step == .Val(step_value) {
+                                    sema_function_header_variadic_expr(type_table, ^type_delta, ast_names, tables, step_value, name, ^uses)
+                                }
+                            }
                         }
                     }
-                    .In(collection, step, _) | .InMut(collection, step, _) -> {
-                        if ast_expr_kind(tables, collection) == .Ident && ast_name_text(ast_names, ast_expr_ident(tables, collection).name) == name {
-                            uses.push(span.copy())
-                        } else { sema_function_header_variadic_expr(type_table, ^type_delta, ast_names, tables, collection, name, ^uses) }
-                        if step == .Val(step_value) {
-                            sema_function_header_variadic_expr(type_table, ^type_delta, ast_names, tables, step_value, name, ^uses)
-                        }
+                }
+                .Counted(init, cond, step) -> {
+                    sema_function_header_variadic_expr(type_table, ^type_delta, ast_names, tables, init.init, name, ^uses)
+                    sema_function_header_variadic_expr(type_table, ^type_delta, ast_names, tables, cond, name, ^uses)
+                    if step == .Val(inner) {
+                        sema_function_header_variadic_statement(type_table, ^type_delta, ast_names, tables, inner, name, false, ^loops, ^uses)
                     }
                 }
             }
@@ -604,27 +607,9 @@ sema_function_header_variadic_statement: fn(type_table: Interner, type_delta: ^[
                 sema_function_header_variadic_body(type_table, ^type_delta, ast_names, tables, body.copy(), name, ^loops, ^uses)
             }
         }
-        .Loop -> {
-            loop_view: ast_stmt_loop(tables, statement)
-            body: loop_view.body
-            sema_function_header_variadic_body(type_table, ^type_delta, ast_names, tables, body.copy(), name, ^loops, ^uses)
-        }
-        .CountedLoop -> {
-            counted_loop_view: ast_stmt_counted_loop(tables, statement)
-            init: counted_loop_view.init
-            cond: counted_loop_view.cond
-            step: counted_loop_view.step
-            body: counted_loop_view.body
-            sema_function_header_variadic_expr(type_table, ^type_delta, ast_names, tables, init.init, name, ^uses)
-            sema_function_header_variadic_expr(type_table, ^type_delta, ast_names, tables, cond, name, ^uses)
-            if step == .Val(inner) {
-                sema_function_header_variadic_statement(type_table, ^type_delta, ast_names, tables, inner, name, false, ^loops, ^uses)
-            }
-            sema_function_header_variadic_body(type_table, ^type_delta, ast_names, tables, body.copy(), name, ^loops, ^uses)
-        }
         // Scope wrappers (`#Unsafe { }`, regions, groups, …) stay out of the v1
         // scan.
-        .Break | .BreakValue | .Continue | .BreakLabel | .BreakLabelValue | .ContinueLabel | .Unsafe | .Impure | .Reactive | .Shield | .Defer | .Switched | .Region | .Policy | .TaskGroup | .Layout | .AuthorityScope | .ComptimeIf | .ComptimeSwitch | .ComptimeBlock | .ContextBlock | .Live | .AssumeDet | .Transact | .Emit | .ScopeMember -> {}
+        .Jump | .Marked | .Defer | .TaskGroup | .AuthorityScope | .ComptimeIf | .ComptimeSwitch | .ComptimeBlock | .Emit | .ScopeMember -> {}
     }
 }
 

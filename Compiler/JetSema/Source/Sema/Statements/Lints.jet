@@ -48,31 +48,18 @@ use {
         ast_over_expr_str,
         ast_over_expr_try,
         ast_over_stmt_assign,
-        ast_over_stmt_assume_det,
         ast_over_stmt_authority_scope,
         ast_over_stmt_comptime_block,
-        ast_over_stmt_context_block,
-        ast_over_stmt_counted_loop,
         ast_over_stmt_defer,
         ast_over_stmt_expr,
-        ast_over_stmt_for,
-        ast_over_stmt_impure,
+        ast_over_stmt_jump,
         ast_over_stmt_kind,
-        ast_over_stmt_layout,
-        ast_over_stmt_live,
         ast_over_stmt_loop,
-        ast_over_stmt_policy,
-        ast_over_stmt_reactive,
-        ast_over_stmt_region,
+        ast_over_stmt_marked,
         ast_over_stmt_return,
         ast_over_stmt_scope_member,
-        ast_over_stmt_shield,
         ast_over_stmt_switch,
-        ast_over_stmt_switched,
-        ast_over_stmt_transact,
-        ast_over_stmt_unsafe,
         ast_over_stmt_val,
-        ast_over_stmt_while,
         ast_over_lvalue,
         TYPE_ID_BOOL,
         TYPE_ID_FLOAT,
@@ -409,24 +396,9 @@ sema_stmt_empty_start_use_in: fn(type_table: Interner, type_delta: ^[InternerDel
     ty: sema_stmt_empty_start_success(type_table, type_delta, return_type)
             sema_stmt_empty_start_whole(type_table, ^type_delta, ty, kind, ast_over_expr_span(tables, own, returned), "returns `{name}` as the function's `{type_name(types_syntax(type_table, type_delta, ty))}`")
         }
-        .While -> {
-            while_view: ast_over_stmt_while(tables, own, statement)
-            body: while_view.body
-            sema_stmt_empty_start_use(type_table, ^type_delta, ast_names, tables, own, body.copy(), 0, name, kind, return_type, None, scopes)
-        }
-        .For -> {
-            for_view: ast_over_stmt_for(tables, own, statement)
-            body: for_view.body
-            sema_stmt_empty_start_use(type_table, ^type_delta, ast_names, tables, own, body.copy(), 0, name, kind, return_type, None, scopes)
-        }
         .Loop -> {
             loop_view: ast_over_stmt_loop(tables, own, statement)
             body: loop_view.body
-            sema_stmt_empty_start_use(type_table, ^type_delta, ast_names, tables, own, body.copy(), 0, name, kind, return_type, None, scopes)
-        }
-        .CountedLoop -> {
-            counted_loop_view: ast_over_stmt_counted_loop(tables, own, statement)
-            body: counted_loop_view.body
             sema_stmt_empty_start_use(type_table, ^type_delta, ast_names, tables, own, body.copy(), 0, name, kind, return_type, None, scopes)
         }
         .Switch -> {
@@ -442,7 +414,7 @@ sema_stmt_empty_start_use_in: fn(type_table: Interner, type_delta: ^[InternerDel
             }
             None
         }
-        .Break | .BreakValue | .Continue | .BreakLabel | .BreakLabelValue | .ContinueLabel | .Unsafe | .Impure | .Reactive | .Shield | .Defer | .Switched | .Region | .Policy | .TaskGroup | .Layout | .AuthorityScope | .ComptimeIf | .ComptimeSwitch | .ComptimeBlock | .ContextBlock | .Live | .AssumeDet | .Transact | .Emit | .ScopeMember | .DeferClose -> None
+        .Jump | .Marked | .Defer | .TaskGroup | .AuthorityScope | .ComptimeIf | .ComptimeSwitch | .ComptimeBlock | .Emit | .ScopeMember | .DeferClose -> None
     }
 }
 
@@ -569,7 +541,7 @@ sema_stmt_empty_start_report: fn(type_table: Interner, type_delta: ^[InternerDel
         "none" -> what = "bare `None` needs a known optional type here"
         else -> {}
     }
-    use_text: if sema_source_line_at(environment.source_segments, found.span) == .Val(line) { "line {line}" } else { "a later line" }
+    use_text: if sema_shared_source_line_at(environment.source_segments, found.span) == .Val(line) { "line {line}" } else { "a later line" }
     diagnostic: sema_error(code, site, what, "{use_text} {found.what}, so `{ast_over_name_text(ast_names, own, binding.name)}` is `{type_name(types_syntax(type_table, type_delta, found.ty))}`", "write `{written}`; `jet fix` writes it")
     labeled: diagnostic_with_label(diagnostic, found.span, "this use makes `{ast_over_name_text(ast_names, own, binding.name)}` {sema_stmt_empty_start_a(type_table, type_delta, found.ty)}")
     rewritten: diagnostic_with_edit_grade(labeled, TextEdit{span: site, new_text: written}, DiagnosticFixApplicability.Safe, DiagnosticFixSafety.BehaviorPreserving)
@@ -721,8 +693,11 @@ sema_stmt_is_directory_filter: fn(ast_names: NameTable, tables: ASTTables, own: 
         }
         if arms[0].body.len() != 1 { return false }
         if ast_over_stmt_kind(tables, own, arms[0].body[0]) == {
-            .Continue -> {}
-            .Expr | .Val | .Assign | .Return | .While | .For | .Switch | .Break | .BreakValue | .BreakLabel | .BreakLabelValue | .ContinueLabel | .Loop | .CountedLoop | .Unsafe | .Impure | .Reactive | .Shield | .Defer | .Switched | .Region | .Policy | .TaskGroup | .Layout | .AuthorityScope | .ComptimeIf | .ComptimeSwitch | .ComptimeBlock | .ContextBlock | .Live | .AssumeDet | .Transact | .Emit | .ScopeMember | .DeferClose -> return false
+            .Jump -> {
+                jump_view: ast_over_stmt_jump(tables, own, arms[0].body[0])
+                if jump_view.kind != .Continue || jump_view.label != None { return false }
+            }
+            .Expr | .Val | .Assign | .Return | .Switch | .Loop | .Marked | .Defer | .TaskGroup | .AuthorityScope | .ComptimeIf | .ComptimeSwitch | .ComptimeBlock | .Emit | .ScopeMember | .DeferClose -> return false
         }
         unwrapped: sema_expr_without_parens(tables, own, arms[0].cond)
         if ast_over_expr_kind(tables, own, unwrapped) == .Field {
@@ -737,133 +712,40 @@ sema_stmt_is_directory_filter: fn(ast_names: NameTable, tables: ASTTables, own: 
 // block.
 sema_stmt_has_structural_control_flow: fn(tables: ASTTables, own: ASTTables, statement: StmtNode) -> Bool {
     if ast_over_stmt_kind(tables, own, statement) == {
-        .Return | .Break | .BreakValue | .Continue | .BreakLabel | .BreakLabelValue | .ContinueLabel | .Emit -> true
-        .While | .For | .Loop | .CountedLoop -> true
+        .Return | .Jump | .Emit -> true
+        .Loop -> true
         .Switch | .ComptimeSwitch | .ComptimeIf | .TaskGroup -> true
-        .Unsafe -> {
-            unsafe_view: ast_over_stmt_unsafe(tables, own, statement)
-            body: unsafe_view.body
-            loop nested in body {
-                if sema_stmt_has_structural_control_flow(tables, own, nested) { return true }
-            }
-            false
-        }
-        .Impure -> {
-            impure_view: ast_over_stmt_impure(tables, own, statement)
-            body: impure_view.body
-            loop nested in body {
-                if sema_stmt_has_structural_control_flow(tables, own, nested) { return true }
-            }
-            false
-        }
-        .Reactive -> {
-            reactive_view: ast_over_stmt_reactive(tables, own, statement)
-            body: reactive_view.body
-            loop nested in body {
-                if sema_stmt_has_structural_control_flow(tables, own, nested) { return true }
-            }
-            false
-        }
-        .Shield -> {
-            shield_view: ast_over_stmt_shield(tables, own, statement)
-            body: shield_view.body
-            loop nested in body {
+        .Marked -> {
+            marked_view: ast_over_stmt_marked(tables, own, statement)
+            loop nested in marked_view.body {
                 if sema_stmt_has_structural_control_flow(tables, own, nested) { return true }
             }
             false
         }
         .Defer -> {
             defer_view: ast_over_stmt_defer(tables, own, statement)
-            body: defer_view.body
-            loop nested in body {
-                if sema_stmt_has_structural_control_flow(tables, own, nested) { return true }
-            }
-            false
-        }
-        .Switched -> {
-            switched_view: ast_over_stmt_switched(tables, own, statement)
-            body: switched_view.body
-            loop nested in body {
-                if sema_stmt_has_structural_control_flow(tables, own, nested) { return true }
-            }
-            false
-        }
-        .Region -> {
-            region_view: ast_over_stmt_region(tables, own, statement)
-            body: region_view.body
-            loop nested in body {
-                if sema_stmt_has_structural_control_flow(tables, own, nested) { return true }
-            }
-            false
-        }
-        .Policy -> {
-            policy_view: ast_over_stmt_policy(tables, own, statement)
-            body: policy_view.body
-            loop nested in body {
+            loop nested in defer_view.body {
                 if sema_stmt_has_structural_control_flow(tables, own, nested) { return true }
             }
             false
         }
         .ComptimeBlock -> {
             comptime_block_view: ast_over_stmt_comptime_block(tables, own, statement)
-            body: comptime_block_view.body
-            loop nested in body {
-                if sema_stmt_has_structural_control_flow(tables, own, nested) { return true }
-            }
-            false
-        }
-        .ContextBlock -> {
-            context_block_view: ast_over_stmt_context_block(tables, own, statement)
-            body: context_block_view.body
-            loop nested in body {
+            loop nested in comptime_block_view.body {
                 if sema_stmt_has_structural_control_flow(tables, own, nested) { return true }
             }
             false
         }
         .AuthorityScope -> {
             authority_scope_view: ast_over_stmt_authority_scope(tables, own, statement)
-            body: authority_scope_view.body
-            loop nested in body {
-                if sema_stmt_has_structural_control_flow(tables, own, nested) { return true }
-            }
-            false
-        }
-        .Live -> {
-            live_view: ast_over_stmt_live(tables, own, statement)
-            body: live_view.body
-            loop nested in body {
-                if sema_stmt_has_structural_control_flow(tables, own, nested) { return true }
-            }
-            false
-        }
-        .AssumeDet -> {
-            assume_det_view: ast_over_stmt_assume_det(tables, own, statement)
-            body: assume_det_view.body
-            loop nested in body {
-                if sema_stmt_has_structural_control_flow(tables, own, nested) { return true }
-            }
-            false
-        }
-        .Transact -> {
-            transact_view: ast_over_stmt_transact(tables, own, statement)
-            body: transact_view.body
-            loop nested in body {
+            loop nested in authority_scope_view.body {
                 if sema_stmt_has_structural_control_flow(tables, own, nested) { return true }
             }
             false
         }
         .ScopeMember -> {
             scope_member_view: ast_over_stmt_scope_member(tables, own, statement)
-            body: scope_member_view.body
-            loop nested in body {
-                if sema_stmt_has_structural_control_flow(tables, own, nested) { return true }
-            }
-            false
-        }
-        .Layout -> {
-            layout_view: ast_over_stmt_layout(tables, own, statement)
-            body: layout_view.body
-            loop nested in body {
+            loop nested in scope_member_view.body {
                 if sema_stmt_has_structural_control_flow(tables, own, nested) { return true }
             }
             false

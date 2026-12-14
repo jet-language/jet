@@ -1,29 +1,352 @@
-// Core `#Effect` provider traits, host default providers, and deterministic
-// in-memory test fakes for Jet's core services.
+// Core `#Effect` service traits, leaf sub-traits, host default providers, and
+// deterministic in-memory test fakes for Jet's core services.
 //
-// Each service is declared once as an `#Effect` trait with `self` receivers
-// (safe to inherit across spawned tasks), a `#FX(...)` machine ceiling, a
-// zero-field host default provider (`default: HostType`) used when no
-// `#Context` override is active, and a pure (`-[]>`) test fake so tests can
+// Each service is declared ONCE here as an `#Effect` trait with `self`
+// receivers (safe to inherit across spawned tasks), a `#FX(...)` machine
+// ceiling, a zero-field host default provider (`default: HostType`) used when
+// no `#Context` override is active, and a pure (`-[]>`) test fake so tests can
 // swap any service via `#Context(Time: FixedClock{...}, ...)` and discharge
-// its effects statically. Each trait shares the canonical name of the service
-// root it provides (`parent:`): a row naming the root (`-[Time]>`) covers the
-// trait, denying the root (`-[!Time]>`) denies it, and an uninstalled call is
-// charged as the root.
+// its effects statically. Effect vocabulary registration, effect rows,
+// manifests, `--allow`/`--deny`, and `#Context` all read this single
+// declaration per service.
 use {
-    ef_db: core.db
-    ef_files: core.files
-    ef_log: core.log
-    ef_net: core.net
-    ef_process: core.process
-    ef_random: core.crypto.random
-    ef_sys: core.sys
-    ef_testing: core.testing
-    ef_time: core.time
+    rt_crypto: jet.runtime.crypto
+    rt_files: jet.runtime.files
+    rt_log: jet.runtime.log
+    rt_net: jet.runtime.net
+    rt_process: jet.runtime.process
+    rt_sys: jet.runtime.sys
+    rt_time: jet.runtime.time
+}
+
+priv hex_digit: fn(n: Int) -> String {
+    if n == {
+        0 -> "0"
+        1 -> "1"
+        2 -> "2"
+        3 -> "3"
+        4 -> "4"
+        5 -> "5"
+        6 -> "6"
+        7 -> "7"
+        8 -> "8"
+        9 -> "9"
+        10 -> "a"
+        11 -> "b"
+        12 -> "c"
+        13 -> "d"
+        14 -> "e"
+        else -> "f"
+    }
+}
+
+priv format_resolved_addr: fn(octets: [U8], port: Int) -> String {
+    if octets.len() == 4 {
+        return "{Int{octets[0]}}.{Int{octets[1]}}.{Int{octets[2]}}.{Int{octets[3]}}:{port}"
+    }
+    if octets.len() == 16 {
+        ^out: "["
+        ^group: 0
+        loop group < 8 {
+            if group > 0 { out = "{out}:" }
+            hi: Int{octets[group * 2]}
+            lo: Int{octets[group * 2 + 1]}
+            word: hi * 256 + lo
+            out = "{out}{hex_digit((word /% 4096) %% 16)}{hex_digit((word /% 256) %% 16)}{hex_digit((word /% 16) %% 16)}{hex_digit(word %% 16)}"
+            group += 1
+        }
+        return "{out}]:{port}"
+    }
+    ""
 }
 
 // ---------------------------------------------------------------------------
-// Time
+// Net (machine service)
+// ---------------------------------------------------------------------------
+
+#FX(Net, Time.Wait)
+#Effect(parent: Net, access: .Replaces, irreversible: true, action: "uses the network", default: HostNetwork)
+Net: trait {
+    resolve: fn(self, host: String, port: Int) -> [String]
+}
+
+#FX(Net.Read)
+#Effect(parent: Net, leaf: "Read", access: .Reads, action: "reads from the network")
+NetRead: trait {}
+
+#FX(Net.Add)
+#Effect(parent: Net, leaf: "Add", access: .Adds, irreversible: true, action: "sends new data over the network")
+NetAdd: trait {}
+
+#FX(Net.Replace)
+#Effect(parent: Net, leaf: "Replace", access: .Replaces, irreversible: true, action: "changes data over the network")
+NetReplace: trait {}
+
+// Host resolver backed by `jet.runtime.net`.
+HostNetwork: struct {
+    impl Net {
+        /// The addresses `host` resolves to at `port`; none when it fails.
+        ///
+        /// ```jet
+        /// addrs: HostNetwork{}.resolve("127.0.0.1", 80)
+        /// addrs.len() // => 1
+        /// addrs[0] // => 127.0.0.1:80
+        /// ```
+        resolve: fn(self, host: String, port: Int) -[Net, Time.Wait]> [String] {
+            if port < 0 || port > 65535 { return [String]{} }
+            if rt_net.build_resolve(host, port) == .Ok(addrs) {
+                ^out: [String]{}
+                loop octets in addrs {
+                    text: format_resolved_addr(octets, port)
+                    if text != "" { out.push(text) }
+                }
+                return out
+            }
+            [String]{}
+        }
+    }
+}
+
+// Pure host-map stub network for deterministic tests.
+StubNetwork: struct {
+    hosts: [String:[String]],
+
+    impl Net {
+        /// The mapped addresses of `host`; none for an unknown host or a negative port.
+        ///
+        /// ```jet
+        /// ^hosts: [String:[String]]{}
+        /// hosts["db.internal"] = [String]{"10.0.0.5:5432"}
+        /// network: StubNetwork{hosts: hosts}
+        /// network.resolve("db.internal", 5432)[0] // => 10.0.0.5:5432
+        /// network.resolve("other", 80).len() // => 0
+        /// ```
+        resolve: fn(self, host: String, port: Int) -> [String] {
+            if port < 0 { return [String]{} }
+            if self.hosts.get(host) == .Val(addrs) { addrs.copy() } else { [String]{} }
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// FS (machine service)
+// ---------------------------------------------------------------------------
+
+#FX(FS, State.Replace)
+#Effect(parent: FS, access: .Replaces, irreversible: true, action: "reads and writes files", default: HostFS)
+FS: trait {
+    read_text: fn(self, path: String) -[FS.Read]> String IOError!,
+    write_text: fn(self, path: String, content: String) -[FS.Replace, State.Replace]> IOError!,
+    exists: fn(self, path: String) -[FS.Read]> Bool,
+}
+
+#FX(FS.Read)
+#Effect(parent: FS, leaf: "Read", access: .Reads, action: "reads files")
+FSRead: trait {}
+
+#FX(FS.Add)
+#Effect(parent: FS, leaf: "Add", access: .Adds, irreversible: true, action: "adds files")
+FSAdd: trait {}
+
+#FX(FS.Replace)
+#Effect(parent: FS, leaf: "Replace", access: .Replaces, irreversible: true, action: "changes or removes files")
+FSReplace: trait {}
+
+// Host filesystem backed by `jet.runtime.files`.
+HostFS: struct {
+    impl FS {
+        /// The file at `path` as text.
+        ///
+        /// ```jet
+        /// dir: core.testing.temp_dir("hostfs-read")
+        /// path: "{dir}/note.txt"
+        /// HostFS{}.write_text(path, "hi") !! panic("{err}")
+        /// HostFS{}.read_text(path) !! "" // => hi
+        /// ```
+        read_text: fn(self, path: String) -[FS.Read]> String IOError! {
+            if rt_files.fault_should_fail("FS.Read") {
+                return Err(IOError.Other(IOContext{operation: .Read, resource: Val(path.copy()), os_code: None, cause: Val("fault injected: FS.Read")}))
+            }
+            rt_files.read_text_os(path)!
+        }
+
+        /// Writes `content` to `path`, replacing the file.
+        ///
+        /// ```jet
+        /// dir: core.testing.temp_dir("hostfs-write")
+        /// path: "{dir}/note.txt"
+        /// HostFS{}.write_text(path, "hi") !! panic("{err}")
+        /// HostFS{}.exists(path) // => true
+        /// ```
+        write_text: fn(self, path: String, content: String) -[FS.Replace]> IOError! {
+            if rt_files.writer_refusal(path) == .Val(error) { return Err(error) }
+            if rt_files.fault_should_fail("FS.Replace") {
+                return Err(IOError.Other(IOContext{operation: .Write, resource: Val(path.copy()), os_code: None, cause: Val("fault injected: FS.Replace")}))
+            }
+            rt_files.write_bytes_os(path, content.bytes())!
+        }
+
+        /// Whether anything exists at `path`.
+        ///
+        /// ```jet
+        /// dir: core.testing.temp_dir("hostfs-exists")
+        /// HostFS{}.exists(dir) // => true
+        /// path: "{dir}/missing.txt"
+        /// HostFS{}.exists(path) // => false
+        /// ```
+        exists: fn(self, path: String) -[FS.Read]> Bool {
+            if rt_files.fault_should_fail("FS.Read") { return false }
+            row: rt_files.stat_at(-1, path, true) !! return false
+            row[0] >= 0
+        }
+    }
+}
+
+// Pure in-memory filesystem for deterministic tests (`-[FS]> -> -[]>`).
+MemoryFS: struct {
+    entries: Shared<[String:String]>,
+
+    /// An empty in-memory filesystem.
+    ///
+    /// ```jet
+    /// MemoryFS.new().snapshot().len() // => 0
+    /// ```
+    new: fn() -> MemoryFS {
+        MemoryFS{entries: Shared{[String:String]{}}}
+    }
+
+    /// Adds the file `path` and returns the filesystem; copies share the files.
+    ///
+    /// ```jet
+    /// fs: MemoryFS.new().with_file("a.txt", "hi")
+    /// fs.exists("a.txt") // => true
+    /// ```
+    with_file: fn(self, path: String, content: String) -> MemoryFS {
+        ^guard: self.entries.guard_edit()
+        guard.value[path.copy()] = content.copy()
+        MemoryFS{entries: self.entries.copy()}
+    }
+
+    /// A copy of every path and its text.
+    ///
+    /// ```jet
+    /// fs: MemoryFS.new().with_file("a.txt", "hi").with_file("b.txt", "yo")
+    /// fs.snapshot().len() // => 2
+    /// ```
+    snapshot: fn(self) -> [String:String] {
+        guard: self.entries.guard_read()
+        guard.value.copy()
+    }
+
+    impl FS {
+        /// The text at `path`, or `NotFound`.
+        ///
+        /// ```jet
+        /// fs: MemoryFS.new().with_file("a.txt", "hi")
+        /// fs.read_text("a.txt") !! "" // => hi
+        /// fs.read_text("b.txt") == .Err(_) // => true
+        /// ```
+        read_text: fn(self, path: String) -> String IOError! {
+            guard: self.entries.guard_read()
+            if guard.value.get(path) == .Val(text) { return Ok(text.copy()) }
+            Err(IOError.NotFound(IOContext{operation: .Read, resource: Val(path.copy()), os_code: None, cause: Val("missing from MemoryFS")}))
+        }
+
+        /// Stores `content` at `path`.
+        ///
+        /// ```jet
+        /// fs: MemoryFS.new()
+        /// fs.write_text("b.txt", "yo") !! panic("{err}")
+        /// fs.read_text("b.txt") !! "" // => yo
+        /// ```
+        write_text: fn(self, path: String, content: String) IOError! {
+            ^guard: self.entries.guard_edit()
+            guard.value[path.copy()] = content.copy()
+            Ok()
+        }
+
+        /// Whether `path` holds a file.
+        ///
+        /// ```jet
+        /// fs: MemoryFS.new().with_file("a.txt", "hi")
+        /// fs.exists("a.txt") // => true
+        /// fs.exists("b.txt") // => false
+        /// ```
+        exists: fn(self, path: String) -> Bool {
+            guard: self.entries.guard_read()
+            guard.value.has_key(path)
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// IO (machine service)
+// ---------------------------------------------------------------------------
+
+#FX(IO, State.Replace)
+#Effect(parent: IO, access: .Reads, action: "prints text or reads input", default: HostConsole)
+IO: trait {
+    write_line: fn(self, line: String)
+}
+
+// Host standard-output console backed by `print`.
+HostConsole: struct {
+    impl IO {
+        /// Prints `line` to standard output.
+        ///
+        /// ```jet
+        /// HostConsole{}.write_line("hello")
+        /// ```
+        write_line: fn(self, line: String) -[IO]> {
+            print(line)
+        }
+    }
+}
+
+// Pure line-capturing console for deterministic tests.
+BufferConsole: struct {
+    lines: Shared<[String]>,
+
+    /// A console with no captured lines.
+    ///
+    /// ```jet
+    /// BufferConsole.new().output().len() // => 0
+    /// ```
+    new: fn() -> BufferConsole {
+        BufferConsole{lines: Shared{[String]{}}}
+    }
+
+    /// The lines written so far, in order.
+    ///
+    /// ```jet
+    /// console: BufferConsole.new()
+    /// console.write_line("one")
+    /// console.write_line("two")
+    /// console.output().len() // => 2
+    /// console.output()[1] // => two
+    /// ```
+    output: fn(self) -> [String] {
+        guard: self.lines.guard_read()
+        guard.value.copy()
+    }
+
+    impl IO {
+        /// Captures `line`.
+        ///
+        /// ```jet
+        /// console: BufferConsole.new()
+        /// console.write_line("hello")
+        /// console.output()[0] // => hello
+        /// ```
+        write_line: fn(self, line: String) {
+            ^guard: self.lines.guard_edit()
+            guard.value.push(line.copy())
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Time (machine service)
 // ---------------------------------------------------------------------------
 
 #FX(Time, State.Replace)
@@ -33,7 +356,11 @@ Time: trait {
     monotonic_ns: fn(self) -> Int,
 }
 
-// Host wall and monotonic clock backed by `core.time`.
+#FX(Time.Wait)
+#Effect(parent: Time, leaf: "Wait", access: .Reads, action: "waits")
+TimeWait: trait {}
+
+// Host wall and monotonic clock backed by `jet.runtime.time`.
 SystemClock: struct {
     impl Time {
         /// Wall-clock Unix milliseconds from the host.
@@ -41,7 +368,13 @@ SystemClock: struct {
         /// ```jet
         /// SystemClock{}.now_ms() > 0 // => true
         /// ```
-        now_ms: fn(self) -[Time]> Int { ef_time.now().to_unix_ms() }
+        now_ms: fn(self) -[Time]> Int {
+            if rt_time.world_wall_ms() == .Val(millis) { return millis }
+            if rt_time.wall_override_ms() == .Val(millis) { return millis }
+            sample: rt_time.wall_sample()
+            if sample.pre_epoch { return 0 }
+            sample.epoch_seconds * 1000 + sample.fraction_ns /% 1000000
+        }
 
         /// The host monotonic clock in nanoseconds; it never runs backward.
         ///
@@ -49,7 +382,12 @@ SystemClock: struct {
         /// first: SystemClock{}.monotonic_ns()
         /// SystemClock{}.monotonic_ns() >= first // => true
         /// ```
-        monotonic_ns: fn(self) -[Time]> Int { ef_time.instant().start_ns }
+        monotonic_ns: fn(self) -[Time]> Int {
+            if rt_time.controlled_monotonic_ns() == .Val(value) { return value }
+            if rt_time.world_monotonic_ns() == .Val(value) { return value }
+            ns: rt_time.host_monotonic_ns()
+            if ns > 9223372036854775807 { 9223372036854775807 } else if ns < -9223372036854775808 { -9223372036854775808 } else { ns }
+        }
     }
 }
 
@@ -76,9 +414,9 @@ FixedClock: struct {
     }
 }
 
-// Pure manually-advanced clock backed by `Shared<Int>`. Mirrors
-// `testing.fake_clock`'s stepping surface (`now`, `set`, `tick`, `advance`)
-// while implementing `#Effect Time` for `#Context(Time: ...)` discharge.
+// Pure manually-advanced clock backed by `Shared<Int>`. Exposes the stepping
+// surface (`now`, `set`, `tick`, `advance`) while implementing `#Effect Time`
+// for `#Context(Time: ...)` discharge.
 SteppingClock: struct {
     current_ms: Shared<Int>,
 
@@ -236,168 +574,8 @@ ReplayClock: struct {
     }
 }
 
-// Adapter installing a `core.testing.DeterministicWorld` as a
-// `#Context(Time: WorldClock{world: w})` provider without TLS hooks.
-WorldClock: struct {
-    world: ef_testing.DeterministicWorld,
-
-    impl Time {
-        /// Current deterministic world timestamp in milliseconds.
-        ///
-        /// ```jet
-        /// ef_testing.world(fn(w: ef_testing.DeterministicWorld) {
-        ///     clock: WorldClock{world: w}
-        ///     assert(clock.now_ms() >= 0)
-        /// })
-        /// true // => true
-        /// ```
-        now_ms: fn(self) -> Int { self.world.now() }
-
-        /// Current deterministic world monotonic timestamp in nanoseconds.
-        ///
-        /// ```jet
-        /// ef_testing.world(fn(w: ef_testing.DeterministicWorld) {
-        ///     clock: WorldClock{world: w}
-        ///     assert(clock.monotonic_ns() >= 0)
-        /// })
-        /// true // => true
-        /// ```
-        monotonic_ns: fn(self) -> Int { self.world.now() * 1000000 }
-    }
-}
-
 // ---------------------------------------------------------------------------
-// FS
-// ---------------------------------------------------------------------------
-
-#FX(FS, State.Replace)
-#Effect(parent: FS, access: .Replaces, irreversible: true, action: "reads and writes files", default: HostFS)
-FS: trait {
-    read_text: fn(self, path: String) -[FS.Read]> String IOError!,
-    write_text: fn(self, path: String, content: String) -[FS.Replace, State.Replace]> IOError!,
-    exists: fn(self, path: String) -[FS.Read]> Bool,
-}
-
-// Host filesystem backed by `core.files`.
-HostFS: struct {
-    impl FS {
-        /// The file at `path` as text.
-        ///
-        /// ```jet
-        /// dir: ef_testing.temp_dir("hostfs-read")
-        /// path: "{dir}/note.txt"
-        /// HostFS{}.write_text(path, "hi") !! panic("{err}")
-        /// HostFS{}.read_text(path) !! "" // => hi
-        /// ```
-        read_text: fn(self, path: String) -[FS.Read]> String IOError! {
-            ef_files.read(path)!
-        }
-
-        /// Writes `content` to `path`, replacing the file.
-        ///
-        /// ```jet
-        /// dir: ef_testing.temp_dir("hostfs-write")
-        /// path: "{dir}/note.txt"
-        /// HostFS{}.write_text(path, "hi") !! panic("{err}")
-        /// HostFS{}.exists(path) // => true
-        /// ```
-        write_text: fn(self, path: String, content: String) -[FS.Replace]> IOError! {
-            ef_files.write(path, content)!
-        }
-
-        /// Whether anything exists at `path`.
-        ///
-        /// ```jet
-        /// dir: ef_testing.temp_dir("hostfs-exists")
-        /// HostFS{}.exists(dir) // => true
-        /// path: "{dir}/missing.txt"
-        /// HostFS{}.exists(path) // => false
-        /// ```
-        exists: fn(self, path: String) -[FS.Read]> Bool {
-            ef_files.exists(path)
-        }
-    }
-}
-
-// Pure in-memory filesystem for deterministic tests (`-[FS]> -> -[]>`).
-MemoryFS: struct {
-    entries: Shared<[String:String]>,
-
-    /// An empty in-memory filesystem.
-    ///
-    /// ```jet
-    /// MemoryFS.new().snapshot().len() // => 0
-    /// ```
-    new: fn() -> MemoryFS {
-        MemoryFS{entries: Shared{[String:String]{}}}
-    }
-
-    /// Adds the file `path` and returns the filesystem; copies share the files.
-    ///
-    /// ```jet
-    /// fs: MemoryFS.new().with_file("a.txt", "hi")
-    /// fs.exists("a.txt") // => true
-    /// ```
-    with_file: fn(self, path: String, content: String) -> MemoryFS {
-        ^guard: self.entries.guard_edit()
-        guard.value[path.copy()] = content.copy()
-        MemoryFS{entries: self.entries.copy()}
-    }
-
-    /// A copy of every path and its text.
-    ///
-    /// ```jet
-    /// fs: MemoryFS.new().with_file("a.txt", "hi").with_file("b.txt", "yo")
-    /// fs.snapshot().len() // => 2
-    /// ```
-    snapshot: fn(self) -> [String:String] {
-        guard: self.entries.guard_read()
-        guard.value.copy()
-    }
-
-    impl FS {
-        /// The text at `path`, or `NotFound`.
-        ///
-        /// ```jet
-        /// fs: MemoryFS.new().with_file("a.txt", "hi")
-        /// fs.read_text("a.txt") !! "" // => hi
-        /// fs.read_text("b.txt") == .Err(_) // => true
-        /// ```
-        read_text: fn(self, path: String) -> String IOError! {
-            guard: self.entries.guard_read()
-            if guard.value.get(path) == .Val(text) { return Ok(text.copy()) }
-            Err(IOError.NotFound(IOContext{operation: .Read, resource: Val(path.copy()), os_code: None, cause: Val("missing from MemoryFS")}))
-        }
-
-        /// Stores `content` at `path`.
-        ///
-        /// ```jet
-        /// fs: MemoryFS.new()
-        /// fs.write_text("b.txt", "yo") !! panic("{err}")
-        /// fs.read_text("b.txt") !! "" // => yo
-        /// ```
-        write_text: fn(self, path: String, content: String) IOError! {
-            ^guard: self.entries.guard_edit()
-            guard.value[path.copy()] = content.copy()
-            Ok()
-        }
-
-        /// Whether `path` holds a file.
-        ///
-        /// ```jet
-        /// fs: MemoryFS.new().with_file("a.txt", "hi")
-        /// fs.exists("a.txt") // => true
-        /// fs.exists("b.txt") // => false
-        /// ```
-        exists: fn(self, path: String) -> Bool {
-            guard: self.entries.guard_read()
-            guard.value.has_key(path)
-        }
-    }
-}
-
-// ---------------------------------------------------------------------------
-// Rand
+// Rand (machine service)
 // ---------------------------------------------------------------------------
 
 #FX(Rand, State.Replace)
@@ -406,7 +584,11 @@ Rand: trait {
     next_int: fn(self, bound: Int) -> Int
 }
 
-// Host entropy provider backed by `core.crypto.random`.
+#FX(Rand.Draw)
+#Effect(parent: Rand, leaf: "Draw", access: .Reads, action: "draws random numbers")
+RandDraw: trait {}
+
+// Host entropy provider backed by `jet.runtime.crypto`.
 SystemRandom: struct {
     impl Rand {
         /// A host-random value in `0..<bound`; 0 when `bound` is at most 1.
@@ -418,7 +600,21 @@ SystemRandom: struct {
         next_int: fn(self, bound: Int) -[Rand]> Int {
             if bound <= 1 { return 0 }
             // A failed entropy source must not read as a "random" 0.
-            ef_random.randbelow(bound) !! panic("core.effects.SystemRandom.next_int: the system random source failed: {err:Debug}")
+            limit: 18446744073709551616 - (18446744073709551616 %% bound)
+            ^attempts: 0
+            loop {
+                if attempts >= 128 {
+                    panic("core.effects.SystemRandom.next_int: the system random source failed")
+                }
+                attempts += 1
+                raw: rt_crypto.os_entropy(8) ?? panic("core.effects.SystemRandom.next_int: the system random source failed")
+                if raw.len() != 8 {
+                    panic("core.effects.SystemRandom.next_int: the system random source returned a short fill")
+                }
+                ^word: 0
+                loop byte in raw { word = word * 256 + (Int{byte}) }
+                if word < limit { return word %% bound }
+            }
         }
     }
 }
@@ -457,16 +653,24 @@ SeededRandom: struct {
 }
 
 // ---------------------------------------------------------------------------
-// Env
+// Env (machine service)
 // ---------------------------------------------------------------------------
 
 #FX(Env)
-#Effect(parent: Env, access: .Reads, action: "reads environment variables", default: HostEnvironment)
+#Effect(parent: Env, access: .Replaces, action: "reads and changes environment variables", default: HostEnvironment)
 Env: trait {
     get: fn(self, name: String) -[Env.Read]> String?
 }
 
-// Host environment provider backed by `core.sys`.
+#FX(Env.Read)
+#Effect(parent: Env, leaf: "Read", access: .Reads, action: "reads environment variables")
+EnvRead: trait {}
+
+#FX(Env.Replace)
+#Effect(parent: Env, leaf: "Replace", access: .Replaces, action: "changes environment variables")
+EnvReplace: trait {}
+
+// Host environment provider backed by `jet.runtime.sys`.
 HostEnvironment: struct {
     impl Env {
         /// The host variable `name`, if set.
@@ -475,7 +679,8 @@ HostEnvironment: struct {
         /// HostEnvironment{}.get("JET_DOC_EXAMPLE_UNSET") ?? "unset" // => unset
         /// ```
         get: fn(self, name: String) -[Env.Read]> String? {
-            ef_sys.get(name)
+            raw: rt_sys.env_value(name) ?? return None
+            Val(String.from_bytes(raw) !! return None)
         }
     }
 }
@@ -501,192 +706,112 @@ MemoryEnvironment: struct {
 }
 
 // ---------------------------------------------------------------------------
-// IO
+// Exec (machine service)
 // ---------------------------------------------------------------------------
 
-#FX(IO, State.Replace)
-#Effect(parent: IO, access: .Reads, action: "prints text or reads input", default: HostConsole)
-IO: trait {
-    write_line: fn(self, line: String)
+#FX(Exec, Time.Wait, State.Replace)
+#Effect(parent: Exec, access: .Replaces, irreversible: true, action: "starts other programs", default: HostProcessRunner)
+Exec: trait {
+    run_status: fn(self, argv: [String]) -> Int IOError!
 }
 
-// Host standard-output console backed by `print`.
-HostConsole: struct {
-    impl IO {
-        /// Prints `line` to standard output.
+#FX(Exec.Exit)
+#Effect(parent: Exec, leaf: "Exit", access: .Replaces, irreversible: true, action: "ends its own process")
+ExecExit: trait {}
+
+#FX(Exec.Args)
+#Effect(parent: Exec, leaf: "Args", access: .Reads, action: "reads its arguments")
+ExecArgs: trait {}
+
+// Host child-process runner backed by `jet.runtime.process`.
+HostProcessRunner: struct {
+    impl Exec {
+        /// Runs `argv` and returns its exit code.
         ///
         /// ```jet
-        /// HostConsole{}.write_line("hello")
+        /// HostProcessRunner{}.run_status([String]{"true"}) !! -1 // => 0
         /// ```
-        write_line: fn(self, line: String) -[IO]> {
-            print(line)
+        run_status: fn(self, argv: [String]) -[Exec, Time.Wait]> Int IOError! {
+            terminal: TerminalPolicy{size: TerminalSize{cols: 0, rows: 0}, mode: .Cooked}
+            spec: rt_process.spec_fields(
+                argv,
+                false,
+                "",
+                false,
+                [String]{},
+                [String]{},
+                [String]{},
+                false,
+                .Capture,
+                .Capture,
+                .Capture,
+                false,
+                0,
+                false,
+                0,
+                false,
+                0,
+                false,
+                0,
+                false,
+                0,
+                false,
+                false,
+                terminal,
+                false,
+                "",
+            )
+            receipt: rt_process.spec_run(spec)!
+            Ok(receipt.code)
         }
     }
 }
 
-// Pure line-capturing console for deterministic tests.
-BufferConsole: struct {
-    lines: Shared<[String]>,
+// Pure command-recording process runner for deterministic tests.
+StubProcessRunner: struct {
+    exit_code: Int{0},
+    commands: Shared<[String]>,
 
-    /// A console with no captured lines.
+    /// A runner that records each command and answers `exit_code`.
     ///
     /// ```jet
-    /// BufferConsole.new().output().len() // => 0
+    /// runner: StubProcessRunner.new(exit_code: 3)
+    /// runner.run_status([String]{"make"}) !! -1 // => 3
     /// ```
-    new: fn() -> BufferConsole {
-        BufferConsole{lines: Shared{[String]{}}}
+    new: fn(exit_code: Int{0}) -> StubProcessRunner {
+        StubProcessRunner{exit_code: exit_code, commands: Shared{[String]{}}}
     }
 
-    /// The lines written so far, in order.
+    /// Each recorded command, space-joined, in order.
     ///
     /// ```jet
-    /// console: BufferConsole.new()
-    /// console.write_line("one")
-    /// console.write_line("two")
-    /// console.output().len() // => 2
-    /// console.output()[1] // => two
+    /// runner: StubProcessRunner.new()
+    /// _: runner.run_status([String]{"git", "status"}) !! -1
+    /// runner.ran()[0] // => git status
     /// ```
-    output: fn(self) -> [String] {
-        guard: self.lines.guard_read()
+    ran: fn(self) -> [String] {
+        guard: self.commands.guard_read()
         guard.value.copy()
     }
 
-    impl IO {
-        /// Captures `line`.
+    impl Exec {
+        /// Records `argv` and answers `exit_code`.
         ///
         /// ```jet
-        /// console: BufferConsole.new()
-        /// console.write_line("hello")
-        /// console.output()[0] // => hello
+        /// runner: StubProcessRunner.new()
+        /// runner.run_status([String]{"ls"}) !! -1 // => 0
+        /// runner.ran().len() // => 1
         /// ```
-        write_line: fn(self, line: String) {
-            ^guard: self.lines.guard_edit()
-            guard.value.push(line.copy())
+        run_status: fn(self, argv: [String]) -> Int IOError! {
+            ^guard: self.commands.guard_edit()
+            guard.value.push(argv.join(" "))
+            Ok(self.exit_code)
         }
     }
 }
 
 // ---------------------------------------------------------------------------
-// Log
-// ---------------------------------------------------------------------------
-
-#FX(Log, State.Replace)
-#Effect(parent: Log, access: .Reads, action: "writes logs", default: HostLogger)
-Log: trait {
-    log: fn(self, level: String, message: String)
-}
-
-// Host structured logger backed by `core.log`.
-HostLogger: struct {
-    impl Log {
-        /// Logs `message` at `level`: `debug`, `warn` and `error` by name, anything else as info.
-        ///
-        /// ```jet
-        /// HostLogger{}.log("info", "started")
-        /// ```
-        log: fn(self, level: String, message: String) -[Log]> {
-            if level == {
-                "debug" -> ef_log.debug(message)
-                "warn" -> ef_log.warn(message)
-                "error" -> ef_log.error(message)
-                else -> ef_log.info(message)
-            }
-        }
-    }
-}
-
-// Pure record-capturing logger for deterministic tests.
-BufferLogger: struct {
-    records: Shared<[String]>,
-
-    /// A logger with no captured records.
-    ///
-    /// ```jet
-    /// BufferLogger.new().entries().len() // => 0
-    /// ```
-    new: fn() -> BufferLogger {
-        BufferLogger{records: Shared{[String]{}}}
-    }
-
-    /// The records so far as `[level] message`, in order.
-    ///
-    /// ```jet
-    /// logger: BufferLogger.new()
-    /// logger.log("warn", "disk low")
-    /// logger.entries()[0] // => [warn] disk low
-    /// ```
-    entries: fn(self) -> [String] {
-        guard: self.records.guard_read()
-        guard.value.copy()
-    }
-
-    impl Log {
-        /// Captures `[level] message`.
-        ///
-        /// ```jet
-        /// logger: BufferLogger.new()
-        /// logger.log("info", "started")
-        /// logger.entries().len() // => 1
-        /// ```
-        log: fn(self, level: String, message: String) {
-            ^guard: self.records.guard_edit()
-            guard.value.push("[{level}] {message}")
-        }
-    }
-}
-
-// ---------------------------------------------------------------------------
-// Net
-// ---------------------------------------------------------------------------
-
-#FX(Net, Time.Wait)
-#Effect(parent: Net, access: .Replaces, irreversible: true, action: "uses the network", default: HostNetwork)
-Net: trait {
-    resolve: fn(self, host: String, port: Int) -> [String]
-}
-
-// Host resolver backed by `core.net`.
-HostNetwork: struct {
-    impl Net {
-        /// The addresses `host` resolves to at `port`; none when it fails.
-        ///
-        /// ```jet
-        /// addrs: HostNetwork{}.resolve("127.0.0.1", 80)
-        /// addrs.len() // => 1
-        /// addrs[0] // => 127.0.0.1:80
-        /// ```
-        resolve: fn(self, host: String, port: Int) -[Net, Time.Wait]> [String] {
-            if ef_net.socket_addrs(host, port) == .Ok(addrs) {
-                return [loop addr in addrs { addr.display() }]
-            }
-            [String]{}
-        }
-    }
-}
-
-// Pure host-map stub network for deterministic tests.
-StubNetwork: struct {
-    hosts: [String:[String]],
-
-    impl Net {
-        /// The mapped addresses of `host`; none for an unknown host or a negative port.
-        ///
-        /// ```jet
-        /// ^hosts: [String:[String]]{}
-        /// hosts["db.internal"] = [String]{"10.0.0.5:5432"}
-        /// network: StubNetwork{hosts: hosts}
-        /// network.resolve("db.internal", 5432)[0] // => 10.0.0.5:5432
-        /// network.resolve("other", 80).len() // => 0
-        /// ```
-        resolve: fn(self, host: String, port: Int) -> [String] {
-            if port < 0 { return [String]{} }
-            if self.hosts.get(host) == .Val(addrs) { addrs.copy() } else { [String]{} }
-        }
-    }
-}
-
-// ---------------------------------------------------------------------------
-// DB
+// DB (Core service; kernel: Net, FS)
 // ---------------------------------------------------------------------------
 
 #FX(DB, State)
@@ -696,21 +821,36 @@ DB: trait {
     put_row: fn(self, key: String, value: String) -[DB.Read, DB.Replace, State]> Bool,
 }
 
-// Host database provider opening an on-disk or memory store via `core.db`.
+#FX(Net, FS)
+#Effect(parent: DB, leaf: "Read", access: .Reads, action: "reads a database")
+DBRead: trait {}
+
+#FX(Net, FS)
+#Effect(parent: DB, leaf: "Add", access: .Adds, action: "adds database rows")
+DBAdd: trait {}
+
+#FX(Net, FS)
+#Effect(parent: DB, leaf: "Replace", access: .Replaces, action: "replaces database rows")
+DBReplace: trait {}
+
+#FX(Net, FS)
+#Effect(parent: DB, leaf: "Schema", access: .Replaces, action: "changes a database schema")
+DBSchema: trait {}
+
+// Default host database provider placeholder.
 HostDatabase: struct {
     impl DB {
-        /// Opens a memory store; no row is ever found.
+        /// Answers `None` for any key on the default unbound host handle.
         ///
         /// ```jet
         /// HostDatabase{}.get_row("user:1") ?? "absent" // => absent
         /// ```
         get_row: fn(self, key: String) -[DB.Read, State]> String? {
             if key == "" { return None }
-            _: ef_db.open_memory()
             None
         }
 
-        /// Opens a memory store; false only for an empty key and value.
+        /// False only for an empty key and value.
         ///
         /// ```jet
         /// HostDatabase{}.put_row("user:1", "ada") // => true
@@ -718,7 +858,6 @@ HostDatabase: struct {
         /// ```
         put_row: fn(self, key: String, value: String) -[DB.Read, DB.Replace, State]> Bool {
             if key == "" && value == "" { return false }
-            _: ef_db.open_memory()
             true
         }
     }
@@ -778,69 +917,117 @@ MemoryDatabase: struct {
 }
 
 // ---------------------------------------------------------------------------
-// Exec
+// Log (Core service; kernel: IO, FS, Net, State.Replace)
 // ---------------------------------------------------------------------------
 
-#FX(Exec, Time.Wait, State.Replace)
-#Effect(parent: Exec, access: .Replaces, irreversible: true, action: "starts other programs", default: HostProcessRunner)
-Exec: trait {
-    run_status: fn(self, argv: [String]) -> Int IOError!
+#FX(Log, IO, FS, Net, State.Replace)
+#Effect(parent: Log, access: .Reads, action: "writes logs", default: HostLogger)
+Log: trait {
+    log: fn(self, level: String, message: String)
 }
 
-// Host child-process runner backed by `core.process`.
-HostProcessRunner: struct {
-    impl Exec {
-        /// Runs `argv` and returns its exit code.
+// Host structured logger backed by `jet.runtime.log`.
+HostLogger: struct {
+    impl Log {
+        /// Logs `message` at `level`: `debug`, `warn` and `error` by name, anything else as info.
         ///
         /// ```jet
-        /// HostProcessRunner{}.run_status([String]{"true"}) !! -1 // => 0
+        /// HostLogger{}.log("info", "started")
         /// ```
-        run_status: fn(self, argv: [String]) -[Exec, Time.Wait]> Int IOError! {
-            receipt: ef_process.cmd(argv).run()!
-            Ok(receipt.code)
+        log: fn(self, level: String, message: String) -[Log, IO]> {
+            if rt_log.disabled_load() { return }
+            tag: if level == {
+                "debug" -> "debug"
+                "warn" -> "warn"
+                "error" -> "error"
+                else -> "info"
+            }
+            print("[{tag}] {message}")
         }
     }
 }
 
-// Pure command-recording process runner for deterministic tests.
-StubProcessRunner: struct {
-    exit_code: Int{0},
-    commands: Shared<[String]>,
+// Pure record-capturing logger for deterministic tests.
+BufferLogger: struct {
+    records: Shared<[String]>,
 
-    /// A runner that records each command and answers `exit_code`.
+    /// A logger with no captured records.
     ///
     /// ```jet
-    /// runner: StubProcessRunner.new(exit_code: 3)
-    /// runner.run_status([String]{"make"}) !! -1 // => 3
+    /// BufferLogger.new().entries().len() // => 0
     /// ```
-    new: fn(exit_code: Int{0}) -> StubProcessRunner {
-        StubProcessRunner{exit_code: exit_code, commands: Shared{[String]{}}}
+    new: fn() -> BufferLogger {
+        BufferLogger{records: Shared{[String]{}}}
     }
 
-    /// Each recorded command, space-joined, in order.
+    /// The records so far as `[level] message`, in order.
     ///
     /// ```jet
-    /// runner: StubProcessRunner.new()
-    /// _: runner.run_status([String]{"git", "status"}) !! -1
-    /// runner.ran()[0] // => git status
+    /// logger: BufferLogger.new()
+    /// logger.log("warn", "disk low")
+    /// logger.entries()[0] // => [warn] disk low
     /// ```
-    ran: fn(self) -> [String] {
-        guard: self.commands.guard_read()
+    entries: fn(self) -> [String] {
+        guard: self.records.guard_read()
         guard.value.copy()
     }
 
-    impl Exec {
-        /// Records `argv` and answers `exit_code`.
+    impl Log {
+        /// Captures `[level] message`.
         ///
         /// ```jet
-        /// runner: StubProcessRunner.new()
-        /// runner.run_status([String]{"ls"}) !! -1 // => 0
-        /// runner.ran().len() // => 1
+        /// logger: BufferLogger.new()
+        /// logger.log("info", "started")
+        /// logger.entries().len() // => 1
         /// ```
-        run_status: fn(self, argv: [String]) -> Int IOError! {
-            ^guard: self.commands.guard_edit()
-            guard.value.push(argv.join(" "))
-            Ok(self.exit_code)
+        log: fn(self, level: String, message: String) {
+            ^guard: self.records.guard_edit()
+            guard.value.push("[{level}] {message}")
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Secret (Core service; kernel: Env, FS, Net)
+// ---------------------------------------------------------------------------
+
+#FX(Secret, Env, FS, Net)
+#Effect(parent: Secret, access: .Reads, action: "reads secrets", default: HostSecret)
+Secret: trait {
+    read: fn(self, name: String) -> String?
+}
+
+// Host secret provider reading environment-backed secrets via `jet.runtime.sys`.
+HostSecret: struct {
+    impl Secret {
+        /// The host secret `name`, if set.
+        ///
+        /// ```jet
+        /// HostSecret{}.read("JET_DOC_EXAMPLE_UNSET_SECRET") ?? "absent" // => absent
+        /// ```
+        read: fn(self, name: String) -[Secret]> String? {
+            raw: rt_sys.env_value(name) ?? return None
+            Val(String.from_bytes(raw) !! return None)
+        }
+    }
+}
+
+// Pure in-memory secret store for deterministic tests.
+MemorySecret: struct {
+    secrets: [String:String],
+
+    impl Secret {
+        /// The stored secret for `name`, if any.
+        ///
+        /// ```jet
+        /// ^secrets: [String:String]{}
+        /// secrets["API_KEY"] = "token-1"
+        /// store: MemorySecret{secrets: secrets}
+        /// store.read("API_KEY") ?? "" // => token-1
+        /// store.read("OTHER") ?? "absent" // => absent
+        /// ```
+        read: fn(self, name: String) -> String? {
+            if self.secrets.get(name) == .Val(val) { Val(val.copy()) } else { None }
         }
     }
 }

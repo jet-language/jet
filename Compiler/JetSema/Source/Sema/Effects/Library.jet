@@ -310,26 +310,29 @@ sema_effect_trait_meta: fn(ast_names: NameTable, tables: ASTTables, definition: 
 // marked `#Effect`, and is no Prelude effect.
 sema_library_effect_declared: fn(ast_names: NameTable, items: [Item], name: String) -> Bool {
     if EFFECT_VOCABULARY_ROOTS.contains(name) { return false }
-    ^typed: false
-    ^declared: false
     loop item in items {
         if item == {
             .Struct(definition) -> {
-                if ast_name_text(ast_names, definition.name) == name { typed = true }
+                if ast_name_text(ast_names, definition.name) == name && definition.effect_impl == .Val(declared) {
+                    loop declaration in declared.decls {
+                        if declaration.name == name { return true }
+                    }
+                }
             }
             .Enum(definition) -> {
-                if ast_name_text(ast_names, definition.name) == name { typed = true }
+                if ast_name_text(ast_names, definition.name) == name && definition.effect_impl == .Val(declared) {
+                    loop declaration in declared.decls {
+                        if declaration.name == name { return true }
+                    }
+                }
             }
             .Trait(definition) -> {
                 if ast_name_text(ast_names, definition.name) == name && sema_effect_trait_marker(ast_names, definition) != None { return true }
             }
-            .EffectDecl(declaration) -> {
-                if declaration.name == name { declared = true }
-            }
-            .Func(_) | .Distinct(_) | .TypeAlias(_) | .UnitFamily(_) | .Tag(_) | .Impl(_) | .Const(_) | .Test(_) | .Module(_) | .TemplateLoop(_) | .MarkerDecl(_) | .FactDecl(_) -> {}
+            .Func(_) | .Distinct(_) | .TypeAlias(_) | .UnitFamily(_) | .Impl(_) | .Const(_) | .Test(_) | .Module(_) | .Comptime(_) -> {}
         }
     }
-    typed && declared
+    false
 }
 
 // The kernel effects a library effect's `#FX(…)` lists; a `!` entry or a
@@ -347,8 +350,15 @@ sema_library_effect_kernel_list: fn(cap: ModuleCap?) -> [String] {
 
 sema_library_effect_declared_access: fn(items: [Item], name: String) -> EffectAccess {
     loop item in items {
-        if item == .EffectDecl(declaration) && declaration.name == name {
-            return declaration.access
+        if item == .Struct(definition) && definition.effect_impl == .Val(declared) {
+            loop declaration in declared.decls {
+                if declaration.name == name { return declaration.access }
+            }
+        }
+        if item == .Enum(definition) && definition.effect_impl == .Val(declared) {
+            loop declaration in declared.decls {
+                if declaration.name == name { return declaration.access }
+            }
         }
     }
     EffectAccess.Reads
@@ -358,8 +368,15 @@ sema_library_effect_declared_access: fn(items: [Item], name: String) -> EffectAc
 // `items` declares itself irreversible (`irreversible: fn(self) -> Bool { true }`).
 sema_library_effect_declared_irreversible: fn(items: [Item], name: String) -> Bool {
     loop item in items {
-        if item == .EffectDecl(declaration) && declaration.name == name {
-            return declaration.irreversible
+        if item == .Struct(definition) && definition.effect_impl == .Val(declared) {
+            loop declaration in declared.decls {
+                if declaration.name == name { return declaration.irreversible }
+            }
+        }
+        if item == .Enum(definition) && definition.effect_impl == .Val(declared) {
+            loop declaration in declared.decls {
+                if declaration.name == name { return declaration.irreversible }
+            }
         }
     }
     false
@@ -430,7 +447,7 @@ sema_library_effect_collect: fn(type_delta: ^[InternerDelta], tables: ASTTables,
                     }
                 }
             }
-            .Func(_) | .Distinct(_) | .TypeAlias(_) | .UnitFamily(_) | .Tag(_) | .EffectDecl(_) | .Impl(_) | .Const(_) | .Test(_) | .Module(_) | .TemplateLoop(_) | .MarkerDecl(_) | .FactDecl(_) -> {}
+            .Func(_) | .Distinct(_) | .TypeAlias(_) | .UnitFamily(_) | .Impl(_) | .Const(_) | .Test(_) | .Module(_) | .Comptime(_) -> {}
         }
     }
 }
@@ -1018,7 +1035,7 @@ sema_library_effect_check_lists: fn(ast_names: NameTable, items: [Item], diagnos
             .Trait(definition) -> {
                 sema_library_effect_check_list(ast_names, items, ast_name_text(ast_names, definition.name), definition.cap, ^diagnostics)
             }
-            .Func(_) | .Distinct(_) | .TypeAlias(_) | .UnitFamily(_) | .Tag(_) | .EffectDecl(_) | .Impl(_) | .Const(_) | .Test(_) | .Module(_) | .TemplateLoop(_) | .MarkerDecl(_) | .FactDecl(_) -> {}
+            .Func(_) | .Distinct(_) | .TypeAlias(_) | .UnitFamily(_) | .Impl(_) | .Const(_) | .Test(_) | .Module(_) | .Comptime(_) -> {}
         }
     }
 }
@@ -1186,19 +1203,33 @@ sema_library_effect_reach: fn(nodes: [SemaEffectNode], callers: [[Int]], inputs:
 
 // The Prelude roots or leaves an `#Effect` provider trait `token` provides
 // (`Time` for `core.effects/Time`, `Env.Read` for a trait with `parent: Env.Read`
-// or `parent: Env, leaf: "Read"`, or a method-refined leaf token such as
-// `core.effects/FS.Read` / `core.effects/DB.Read+Replace`); empty for a trait
-// that provides none.
+// or `parent: Env, leaf: "Read"`, or a method-refined token such as
+// `core.effects/FS.Read`, `core.effects/FS.Replace|State.Replace`,
+// `core.effects/DB.Read+Replace|State`, or `core.effects/Time.*|State.Replace`);
+// empty for a trait that provides none.
 sema_library_effect_provided_roots: fn(reach: SemaLibraryEffectReach, token: String) -> [String] {
     ^roots: [String]{}
     if name_find(reach.trait_tokens, token) == None { return roots }
-    if name_column_get(reach.ancestry.keys, reach.ancestry.rows, token) == .Val(row) {
-        loop ancestor in reach.ancestry.lists[row] {
-            if !ancestor.contains("/") { roots.push(ancestor.copy()) }  // copy: the ancestry keeps its own list.
+    ^base_token: token
+    ^extras: [String]{}
+    if token.contains("|") {
+        ^first: true
+        loop part in token.split("|") {
+            if first {
+                base_token = part
+                first = false
+            } else if part != "" && !extras.contains(part) {
+                extras.push(part)
+            }
         }
-        return roots
     }
-    if token.cut_last(".") == .Val(split) {
+    is_star: base_token.ends_with(".*")
+    owner_token: if is_star { base_token.removesuffix(".*") } else { "{base_token}" }
+    if name_column_get(reach.ancestry.keys, reach.ancestry.rows, owner_token) == .Val(row) {
+        loop ancestor in reach.ancestry.lists[row] {
+            if !ancestor.contains("/") && !roots.contains(ancestor) { roots.push(ancestor.copy()) }  // copy: the ancestry keeps its own list.
+        }
+    } else if !is_star && base_token.cut_last(".") == .Val(split) {
         if name_column_get(reach.ancestry.keys, reach.ancestry.rows, split.before) == .Val(base_row) {
             loop ancestor in reach.ancestry.lists[base_row] {
                 if !ancestor.contains("/") && !ancestor.contains(".") {
@@ -1212,21 +1243,96 @@ sema_library_effect_provided_roots: fn(reach: SemaLibraryEffectReach, token: Str
             }
         }
     }
+    loop extra in extras {
+        if !roots.contains(extra) { roots.push(extra) }
+    }
     roots
+}
+
+SemaProviderFoldItem: struct {
+    node: Int,
+    token: String,
+    effect: String,
+}
+
+priv sema_provider_fold_record: fn(solved: ^[[String]], seen: ^[[String]], pending: ^[SemaProviderFoldItem], node: Int, token: String, effect: String) {
+    if node < 0 || node >= solved.len() { return }
+    ^_: sema_effect_set_add(^solved[node], effect)
+    key: "{token}\t{effect}"
+    if !seen[node].contains(key) {
+        seen[node].push(key)
+        pending.push(SemaProviderFoldItem{node: node, token: "{token}", effect: "{effect}"})
+    }
 }
 
 // Charge each provider trait a node still reaches, after `#Context`
 // discharge, as the Prelude service root or leaf it provides: an uninstalled
 // `Time.now_ms()` (the default provider reads the host clock) uses `Time`
 // for rows, denials, notices and authority, and a `#Context(Time: …)`
-// install, which discharges the token, discharges the root with it.
-sema_library_effect_fold_providers: fn(solved: ^[[String]], reach: SemaLibraryEffectReach) {
+// install, which discharges the token, discharges the root with it. When a
+// caller invokes a Core scope publisher routed through an `#Effect` provider
+// (such as `core.files.read("/cfg.txt")`), keep its constant-argument scoped
+// effect (`FS.Read("/cfg.txt")`) across callers instead of widening to bare
+// `FS.Read`.
+sema_library_effect_fold_providers: fn(solved: ^[[String]], nodes: [SemaEffectNode], callers: [[Int]], reach: SemaLibraryEffectReach) {
     if reach.trait_tokens.texts.len() == 0 { return }
-    loop (index, tokens) in reach.reached {
+    any_scoped: loop node in nodes {
+        if node.rare == .Val(rare) && rare.scoped_calls.len() > 0 { break true }
+    } ?? false
+    if !any_scoped {
+        loop (index, tokens) in reach.reached {
+            if index >= solved.len() { break }
+            loop token in tokens {
+                loop root in sema_library_effect_provided_roots(reach, token) {
+                    sema_effect_set_add(^solved[index], root)
+                }
+            }
+        }
+        return
+    }
+    ^seen: ([loop _ in nodes { [String]{} }])
+    ^pending: [SemaProviderFoldItem]{}
+    loop (index, node) in nodes {
         if index >= solved.len() { break }
-        loop token in tokens {
-            loop root in sema_library_effect_provided_roots(reach, token) {
-                sema_effect_set_add(^solved[index], root)
+        rare: node.rare ?? skip
+        loop row in rare.library_rows {
+            if !row.is_trait { skip }
+            loop root in sema_library_effect_provided_roots(reach, row.token) {
+                sema_provider_fold_record(^solved, ^seen, ^pending, index, row.token, root)
+            }
+        }
+        loop call in rare.callback_library_calls {
+            if !call.is_trait { skip }
+            loop root in sema_library_effect_provided_roots(reach, call.token) {
+                sema_provider_fold_record(^solved, ^seen, ^pending, index, call.token, root)
+            }
+        }
+        loop direct in rare.direct_library {
+            loop root in sema_library_effect_provided_roots(reach, direct.name) {
+                sema_provider_fold_record(^solved, ^seen, ^pending, index, direct.name, root)
+            }
+        }
+    }
+    ^cursor: 0
+    loop cursor < pending.len() {
+        item: pending[cursor]
+        cursor += 1
+        callee_key: nodes[item.node].key
+        callee_type_params: nodes[item.node].type_params
+        loop caller in callers[item.node] {
+            if sema_effect_edge_discharges(nodes[caller], callee_key, callee_type_params, item.token, reach.ancestry) { skip }
+            if nodes[caller].rare == .Val(rare) && rare.scoped_calls.len() > 0 {
+                ^renamed: false
+                loop call in rare.scoped_calls {
+                    if call.callee != callee_key || call.published != item.effect { skip }
+                    renamed = true
+                    sema_provider_fold_record(^solved, ^seen, ^pending, caller, item.token, call.scoped)
+                }
+                if !renamed || rare.bare_scope_callees.contains(callee_key) {
+                    sema_provider_fold_record(^solved, ^seen, ^pending, caller, item.token, item.effect)
+                }
+            } else {
+                sema_provider_fold_record(^solved, ^seen, ^pending, caller, item.token, item.effect)
             }
         }
     }

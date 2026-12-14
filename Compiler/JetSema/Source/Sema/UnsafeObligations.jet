@@ -1,5 +1,5 @@
 // Read-only unsafe inspection over module rows.
-use jet_foundation.[ast_module_is_code, Diagnostic, MARKER_UNSAFE, RuleSite, Span, Call, CallArg, Field, Func, ImplDef, Item, Program, Type, GateSet, PolicyDeclaration, EffectivePolicy, PolicyKey, PolicyScope, PolicyValue, policy_resolve_with_gates, policy_default_gate_value, policy_gate_allows, policy_gate_forbidding, policy_scope_name, policy_value_display, type_nominal_heads_equal, ASTTables, ExprNode, StmtNode, ast_expr_binary, ast_expr_call, ast_expr_call_value, ast_expr_compare_chain, ast_expr_copy, ast_expr_deref, ast_expr_enum_lit, ast_expr_err, ast_expr_field, ast_expr_ident, ast_expr_if, ast_expr_index, ast_expr_int, ast_expr_kind, ast_expr_list_lit, ast_expr_map_lit, ast_expr_method_call, ast_expr_ok, ast_expr_opt_field, ast_expr_or_fallback, ast_expr_paren, ast_expr_pattern_test, ast_expr_pipe, ast_expr_place, ast_expr_present, ast_expr_ptr_from_addr, ast_expr_range, ast_expr_raw_of, ast_expr_slice, ast_expr_spread, ast_expr_str, ast_expr_struct_lit, ast_expr_tainted, ast_expr_try, ast_expr_tuple_lit, ast_expr_typed_lit, ast_expr_unary, ast_stmt_assign, ast_stmt_assume_det, ast_stmt_authority_scope, ast_stmt_comptime_block, ast_stmt_comptime_if, ast_stmt_comptime_switch, ast_stmt_context_block, ast_stmt_counted_loop, ast_stmt_defer, ast_stmt_defer_close, ast_stmt_expr, ast_stmt_for, ast_stmt_impure, ast_stmt_kind, ast_stmt_layout, ast_stmt_live, ast_stmt_loop, ast_stmt_policy, ast_stmt_reactive, ast_stmt_region, ast_stmt_return, ast_stmt_scope_member, ast_stmt_shield, ast_stmt_switch, ast_stmt_switched, ast_stmt_task_group, ast_stmt_transact, ast_stmt_unsafe, ast_stmt_val, ast_stmt_while, ast_stmt_emit, ast_over_expr_call, ast_over_expr_kind, ast_over_stmt_expr, ast_over_stmt_kind, ast_lvalue, TypeID, Interner, InternerDelta, types_intern_syntax, types_view, NAME_SELF, NAME_UNSAFE_ASSERT_CALL, NameTable, ast_name_is, ast_name_text, name_empty, ast_view_owned]
+use jet_foundation.[ast_module_is_code, Diagnostic, MARKER_UNSAFE, RuleSite, Span, Call, CallArg, Field, Func, ImplDef, Item, Program, Type, GateSet, PolicyDeclaration, EffectivePolicy, PolicyKey, PolicyScope, PolicyValue, policy_resolve_with_gates, policy_default_gate_value, policy_gate_allows, policy_gate_forbidding, policy_scope_name, policy_value_display, type_nominal_heads_equal, ASTTables, ExprNode, StmtNode, ast_expr_binary, ast_expr_call, ast_expr_call_value, ast_expr_compare_chain, ast_expr_copy, ast_expr_deref, ast_expr_enum_lit, ast_expr_err, ast_expr_field, ast_expr_ident, ast_expr_if, ast_expr_index, ast_expr_int, ast_expr_kind, ast_expr_list_lit, ast_expr_map_lit, ast_expr_method_call, ast_expr_ok, ast_expr_opt_field, ast_expr_or_fallback, ast_expr_paren, ast_expr_pattern_test, ast_expr_pipe, ast_expr_place, ast_expr_present, ast_expr_ptr_from_addr, ast_expr_range, ast_expr_raw_of, ast_expr_slice, ast_expr_spread, ast_expr_str, ast_expr_struct_lit, ast_expr_tainted, ast_expr_try, ast_expr_tuple_lit, ast_expr_typed_lit, ast_expr_unary, ast_stmt_assign, ast_stmt_authority_scope, ast_stmt_comptime_block, ast_stmt_comptime_if, ast_stmt_comptime_switch, ast_stmt_defer, ast_stmt_defer_close, ast_stmt_expr, ast_stmt_kind, ast_stmt_loop, ast_stmt_marked, ast_stmt_return, ast_stmt_scope_member, ast_stmt_switch, ast_stmt_task_group, ast_stmt_val, ast_stmt_emit, ast_over_expr_call, ast_over_expr_kind, ast_over_stmt_expr, ast_over_stmt_kind, ast_lvalue, TypeID, Interner, InternerDelta, types_intern_syntax, types_view, NAME_SELF, NAME_UNSAFE_ASSERT_CALL, NameTable, ast_name_is, ast_name_text, name_empty, ast_view_owned]
 
 SemaGateModule: struct {
     source: String,
@@ -441,7 +441,7 @@ sema_unsafe_kernel_item: fn(type_table: Interner, type_delta: ^[InternerDelta], 
                 loop child in items { sema_unsafe_kernel_item(type_table, ^type_delta, ast_names, child, program, source, ^result) }
             }
         }
-        .Test(_) | .Distinct(_) | .TypeAlias(_) | .UnitFamily(_) | .Trait(_) | .Tag(_) | .EffectDecl(_) | .Const(_) | .TemplateLoop(_) | .MarkerDecl(_) | .FactDecl(_) -> {}
+        .Test(_) | .Distinct(_) | .TypeAlias(_) | .UnitFamily(_) | .Trait(_) | .Const(_) | .Comptime(_) -> {}
     }
 }
 
@@ -533,11 +533,13 @@ sema_unsafe_address_locals: fn(type_table: Interner, type_delta: ^[InternerDelta
                 sema_unsafe_address_local(type_table, ^type_delta, ast_names, tables, ast_name_text(ast_names, name), av.value, ^names, ^origins)
             }
         }
-        if ast_stmt_kind(tables, statement) == .Unsafe {
-            unsafe_view: ast_stmt_unsafe(tables, statement)
-            // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-            nested: ast_view_owned(unsafe_view.body)
-            sema_unsafe_address_locals(type_table, ^type_delta, ast_names, tables, nested, ^names, ^origins)
+        if ast_stmt_kind(tables, statement) == .Marked {
+            marked_view: ast_stmt_marked(tables, statement)
+            if marked_view.kind == .Unsafe(_, _) {
+                // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
+                nested: ast_view_owned(marked_view.body)
+                sema_unsafe_address_locals(type_table, ^type_delta, ast_names, tables, nested, ^names, ^origins)
+            }
         }
         loop nested in sema_unsafe_nested_bodies(tables, statement) {
             sema_unsafe_address_locals(type_table, ^type_delta, ast_names, tables, nested, ^names, ^origins)
@@ -779,7 +781,7 @@ sema_unsafe_expert_item: fn(tables: ASTTables, item: Item) -> {name: String, spa
                 }
             }
         }
-        .Distinct(_) | .TypeAlias(_) | .UnitFamily(_) | .Trait(_) | .Tag(_) | .EffectDecl(_) | .Const(_) | .TemplateLoop(_) | .MarkerDecl(_) | .FactDecl(_) -> {}
+        .Distinct(_) | .TypeAlias(_) | .UnitFamily(_) | .Trait(_) | .Const(_) | .Comptime(_) -> {}
     }
     None
 }
@@ -787,19 +789,25 @@ sema_unsafe_expert_item: fn(tables: ASTTables, item: Item) -> {name: String, spa
 sema_unsafe_expert_body: fn(tables: ASTTables, body: [StmtNode]) -> {name: String, span: Span}? {
     loop statement in body {
         if ast_stmt_kind(tables, statement) == {
-            .Impure -> return Val({name: "#Impure", span: ast_stmt_impure(tables, statement).span})
-            .Shield -> return Val({name: "#Shield", span: ast_stmt_shield(tables, statement).span})
-            .Region -> return Val({name: "#Region", span: ast_stmt_region(tables, statement).span})
             .AuthorityScope -> return Val({name: "#FX", span: ast_stmt_authority_scope(tables, statement).span})
-            .ContextBlock -> return Val({name: "#Context", span: ast_stmt_context_block(tables, statement).span})
-            .Transact -> return Val({name: "#Transact", span: ast_stmt_transact(tables, statement).span})
-            .Live -> return Val({name: "#Live", span: ast_stmt_live(tables, statement).span})
-            .AssumeDet -> return Val({name: "assume_deterministic", span: ast_stmt_assume_det(tables, statement).span})
+            .Marked -> {
+                marked_view: ast_stmt_marked(tables, statement)
+                if marked_view.kind == {
+                    .Impure(_, _) -> return Val({name: "#Impure", span: marked_view.span})
+                    .Shield -> return Val({name: "#Shield", span: marked_view.span})
+                    .Region(_, _) -> return Val({name: "#Region", span: marked_view.span})
+                    .ContextBlock(_) -> return Val({name: "#Context", span: marked_view.span})
+                    .Transact(_) -> return Val({name: "#Transact", span: marked_view.span})
+                    .Live -> return Val({name: "#Live", span: marked_view.span})
+                    .AssumeDet(_, _) -> return Val({name: "assume_deterministic", span: marked_view.span})
+                    .Unsafe(_, _) | .Reactive | .Switched(_) | .Policy(_) | .Layout(_, _) -> {}
+                }
+            }
             .Val -> {
                 binding: ast_stmt_val(tables, statement).binding
                 if binding.uninit { return Val({name: "uninit", span: binding.name_span.copy()}) }
             }
-            .Expr | .Assign | .Return | .While | .For | .Switch | .Break | .BreakValue | .Continue | .BreakLabel | .BreakLabelValue | .ContinueLabel | .Loop | .CountedLoop | .Unsafe | .Reactive | .Switched | .Policy | .TaskGroup | .Layout | .ComptimeIf | .ComptimeSwitch | .ComptimeBlock | .Emit | .ScopeMember | .DeferClose | .Defer -> {}
+            .Expr | .Assign | .Return | .Switch | .Jump | .Loop | .TaskGroup | .ComptimeIf | .ComptimeSwitch | .ComptimeBlock | .Emit | .ScopeMember | .DeferClose | .Defer -> {}
         }
         loop nested in sema_unsafe_nested_bodies(tables, statement) {
             if sema_unsafe_expert_body(tables, nested) == .Val(found) { return Val(found) }
@@ -849,7 +857,7 @@ sema_unsafe_visit_item: fn(type_table: Interner, type_delta: ^[InternerDelta], a
                 }
             }
         }
-        .Distinct(_) | .TypeAlias(_) | .UnitFamily(_) | .Trait(_) | .Tag(_) | .EffectDecl(_) | .Const(_) | .TemplateLoop(_) | .MarkerDecl(_) | .FactDecl(_) -> {}
+        .Distinct(_) | .TypeAlias(_) | .UnitFamily(_) | .Trait(_) | .Const(_) | .Comptime(_) -> {}
     }
 }
 
@@ -901,15 +909,15 @@ sema_unsafe_plain_body: fn(type_table: Interner, type_delta: ^[InternerDelta], a
 
 sema_unsafe_plain_walk: fn(type_table: Interner, type_delta: ^[InternerDelta], ast_names: NameTable, tables: ASTTables, body: [StmtNode], source: String, declarations: [PolicyDeclaration], gates: GateSet, result: ^UnsafeInspection, outside: ^[Span]) {
     loop statement in body {
-        if ast_stmt_kind(tables, statement) == .Unsafe {
-            unsafe_view: ast_stmt_unsafe(tables, statement)
-            audit: unsafe_view.audit
-            audit_expr: unsafe_view.audit_expr
-            // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-            nested: ast_view_owned(unsafe_view.body)
-            span: unsafe_view.span
-            sema_unsafe_visit_gate(type_table, ^type_delta, ast_names, tables, span, span, false, (if audit != name_empty() { Val(ast_name_text(ast_names, audit)) } else { None }), audit_expr != None, nested, source, declarations, gates, ^result)
-            skip
+        if ast_stmt_kind(tables, statement) == .Marked {
+            marked_view: ast_stmt_marked(tables, statement)
+            if marked_view.kind == .Unsafe(audit, audit_expr) {
+                // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
+                nested: ast_view_owned(marked_view.body)
+                span: marked_view.span
+                sema_unsafe_visit_gate(type_table, ^type_delta, ast_names, tables, span, span, false, (if audit != name_empty() { Val(ast_name_text(ast_names, audit)) } else { None }), audit_expr != None, nested, source, declarations, gates, ^result)
+                skip
+            }
         }
         if sema_unsafe_assertion_span(tables, tables, statement) == .Val(span) { outside.push(span) }
         loop nested in sema_unsafe_nested_bodies(tables, statement) {
@@ -920,14 +928,14 @@ sema_unsafe_plain_walk: fn(type_table: Interner, type_delta: ^[InternerDelta], a
 
 sema_unsafe_nested_gates: fn(type_table: Interner, type_delta: ^[InternerDelta], ast_names: NameTable, tables: ASTTables, body: [StmtNode], source: String, declarations: [PolicyDeclaration], gates: GateSet, result: ^UnsafeInspection) {
     loop statement in body {
-        if ast_stmt_kind(tables, statement) == .Unsafe {
-            unsafe_view: ast_stmt_unsafe(tables, statement)
-            audit: unsafe_view.audit
-            audit_expr: unsafe_view.audit_expr
-            // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-            nested: ast_view_owned(unsafe_view.body)
-            span: unsafe_view.span
-            sema_unsafe_visit_gate(type_table, ^type_delta, ast_names, tables, span, span, false, (if audit != name_empty() { Val(ast_name_text(ast_names, audit)) } else { None }), audit_expr != None, nested, source, declarations, gates, ^result)
+        if ast_stmt_kind(tables, statement) == .Marked && ast_stmt_marked(tables, statement).kind == .Unsafe(_, _) {
+            marked_view: ast_stmt_marked(tables, statement)
+            if marked_view.kind == .Unsafe(audit, audit_expr) {
+                // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
+                nested: ast_view_owned(marked_view.body)
+                span: marked_view.span
+                sema_unsafe_visit_gate(type_table, ^type_delta, ast_names, tables, span, span, false, (if audit != name_empty() { Val(ast_name_text(ast_names, audit)) } else { None }), audit_expr != None, nested, source, declarations, gates, ^result)
+            }
         } else {
             loop nested in sema_unsafe_nested_bodies(tables, statement) {
                 sema_unsafe_nested_gates(type_table, ^type_delta, ast_names, tables, nested, source, declarations, gates, ^result)
@@ -1068,7 +1076,7 @@ sema_unsafe_scan_sequence: fn(type_table: Interner, type_delta: ^[InternerDelta]
         }
         sema_unsafe_discharge(pending, [String]{}, track, ^gate, source, ^diagnostics)
         pending = []
-        if ast_stmt_kind(tables, statement) == .Unsafe { skip }
+        if ast_stmt_kind(tables, statement) == .Marked && ast_stmt_marked(tables, statement).kind == .Unsafe(_, _) { skip }
         sema_unsafe_shallow_operations(type_table, ^type_delta, ast_names, tables, statement, ^pending)
         loop nested in sema_unsafe_nested_bodies(tables, statement) {
             sema_unsafe_scan_sequence(type_table, ^type_delta, ast_names, tables, nested, track, ^gate, source, ^diagnostics)
@@ -1122,40 +1130,46 @@ sema_unsafe_shallow_operations: fn(type_table: Interner, type_delta: ^[InternerD
             }
             sema_unsafe_expr_operations(type_table, ^type_delta, ast_names, tables, assign_view.value, ^out)
         }
-        .While -> sema_unsafe_expr_operations(type_table, ^type_delta, ast_names, tables, ast_stmt_while(tables, statement).cond, ^out)
         .ComptimeIf -> sema_unsafe_expr_operations(type_table, ^type_delta, ast_names, tables, ast_stmt_comptime_if(tables, statement).cond, ^out)
-        .CountedLoop -> {
-            counted_loop_view: ast_stmt_counted_loop(tables, statement)
-            sema_unsafe_expr_operations(type_table, ^type_delta, ast_names, tables, counted_loop_view.init.init, ^out)
-            sema_unsafe_expr_operations(type_table, ^type_delta, ast_names, tables, counted_loop_view.cond, ^out)
-            if counted_loop_view.step == .Val(value) { sema_unsafe_shallow_operations(type_table, ^type_delta, ast_names, tables, value, ^out) }
-        }
-        .For -> {
-            for_view: ast_stmt_for(tables, statement)
-            if for_view.kind == {
-                .Range(start, end, step, _) -> {
-                    sema_unsafe_expr_operations(type_table, ^type_delta, ast_names, tables, start, ^out)
-                    sema_unsafe_expr_operations(type_table, ^type_delta, ast_names, tables, end, ^out)
-                    if step == .Val(value) { sema_unsafe_expr_operations(type_table, ^type_delta, ast_names, tables, value, ^out) }
+        .Loop -> {
+            loop_view: ast_stmt_loop(tables, statement)
+            if loop_view.head == {
+                .Forever -> {}
+                .While(cond) -> sema_unsafe_expr_operations(type_table, ^type_delta, ast_names, tables, cond, ^out)
+                .Counted(init, cond, step) -> {
+                    sema_unsafe_expr_operations(type_table, ^type_delta, ast_names, tables, init.init, ^out)
+                    sema_unsafe_expr_operations(type_table, ^type_delta, ast_names, tables, cond, ^out)
+                    if step == .Val(value) { sema_unsafe_shallow_operations(type_table, ^type_delta, ast_names, tables, value, ^out) }
                 }
-                .In(collection, step, _) | .InMut(collection, step, _) -> {
-                    sema_unsafe_expr_operations(type_table, ^type_delta, ast_names, tables, collection, ^out)
-                    if step == .Val(value) { sema_unsafe_expr_operations(type_table, ^type_delta, ast_names, tables, value, ^out) }
+                .For(_, _, _, kind, _) -> {
+                    if kind == {
+                        .Range(start, end, step, _) -> {
+                            sema_unsafe_expr_operations(type_table, ^type_delta, ast_names, tables, start, ^out)
+                            sema_unsafe_expr_operations(type_table, ^type_delta, ast_names, tables, end, ^out)
+                            if step == .Val(value) { sema_unsafe_expr_operations(type_table, ^type_delta, ast_names, tables, value, ^out) }
+                        }
+                        .In(collection, step, _) | .InMut(collection, step, _) -> {
+                            sema_unsafe_expr_operations(type_table, ^type_delta, ast_names, tables, collection, ^out)
+                            if step == .Val(value) { sema_unsafe_expr_operations(type_table, ^type_delta, ast_names, tables, value, ^out) }
+                        }
+                    }
                 }
             }
         }
         .Switch -> sema_unsafe_expr_operations(type_table, ^type_delta, ast_names, tables, ast_stmt_switch(tables, statement).subject, ^out)
         .ComptimeSwitch -> sema_unsafe_expr_operations(type_table, ^type_delta, ast_names, tables, ast_stmt_comptime_switch(tables, statement).subject, ^out)
-        .ContextBlock -> {
-            context_block_view: ast_stmt_context_block(tables, statement)
-            loop field in context_block_view.fields { sema_unsafe_expr_operations(type_table, ^type_delta, ast_names, tables, field.value, ^out) }
+        .Marked -> {
+            marked_view: ast_stmt_marked(tables, statement)
+            if marked_view.kind == .ContextBlock(fields) {
+                loop field in fields { sema_unsafe_expr_operations(type_table, ^type_delta, ast_names, tables, field.value, ^out) }
+            }
         }
         .ScopeMember -> {
             scope_member_view: ast_stmt_scope_member(tables, statement)
             loop argument in scope_member_view.args { sema_unsafe_expr_operations(type_table, ^type_delta, ast_names, tables, argument, ^out) }
         }
         .Emit -> sema_unsafe_expr_operations(type_table, ^type_delta, ast_names, tables, ast_stmt_emit(tables, statement).value, ^out)
-        .Break | .BreakValue | .Continue | .BreakLabel | .BreakLabelValue | .ContinueLabel | .Loop | .Unsafe | .Impure | .Reactive | .Shield | .Defer | .Switched | .Region | .Policy | .TaskGroup | .Layout | .AuthorityScope | .ComptimeBlock | .Live | .AssumeDet | .Transact -> {}
+        .Jump | .Defer | .TaskGroup | .AuthorityScope | .ComptimeBlock -> {}
     }
 }
 
@@ -1334,41 +1348,19 @@ sema_unsafe_expr_operations: fn(type_table: Interner, type_delta: ^[InternerDelt
 sema_unsafe_nested_bodies: fn(tables: ASTTables, statement: StmtNode) -> [[StmtNode]] {
     if ast_stmt_kind(tables, statement) == {
         // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-        .While -> [ast_view_owned(ast_stmt_while(tables, statement).body)]
-        // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-        .For -> [ast_view_owned(ast_stmt_for(tables, statement).body)]
-        // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
         .Loop -> [ast_view_owned(ast_stmt_loop(tables, statement).body)]
-        // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-        .CountedLoop -> [ast_view_owned(ast_stmt_counted_loop(tables, statement).body)]
-        // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-        .Impure -> [ast_view_owned(ast_stmt_impure(tables, statement).body)]
-        // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-        .Reactive -> [ast_view_owned(ast_stmt_reactive(tables, statement).body)]
-        // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-        .Shield -> [ast_view_owned(ast_stmt_shield(tables, statement).body)]
+        .Marked -> {
+            marked_view: ast_stmt_marked(tables, statement)
+            if marked_view.kind == .Unsafe(_, _) { return [] }
+            // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
+            [ast_view_owned(marked_view.body)]
+        }
         // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
         .Defer -> [ast_view_owned(ast_stmt_defer(tables, statement).body)]
         // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-        .Switched -> [ast_view_owned(ast_stmt_switched(tables, statement).body)]
-        // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-        .Region -> [ast_view_owned(ast_stmt_region(tables, statement).body)]
-        // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-        .Policy -> [ast_view_owned(ast_stmt_policy(tables, statement).body)]
-        // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
         .TaskGroup -> [ast_view_owned(ast_stmt_task_group(tables, statement).body)]
         // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-        .Layout -> [ast_view_owned(ast_stmt_layout(tables, statement).body)]
-        // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
         .AuthorityScope -> [ast_view_owned(ast_stmt_authority_scope(tables, statement).body)]
-        // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-        .Transact -> [ast_view_owned(ast_stmt_transact(tables, statement).body)]
-        // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-        .ContextBlock -> [ast_view_owned(ast_stmt_context_block(tables, statement).body)]
-        // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-        .Live -> [ast_view_owned(ast_stmt_live(tables, statement).body)]
-        // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-        .AssumeDet -> [ast_view_owned(ast_stmt_assume_det(tables, statement).body)]
         // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
         .ComptimeBlock -> [ast_view_owned(ast_stmt_comptime_block(tables, statement).body)]
         // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
@@ -1397,6 +1389,6 @@ sema_unsafe_nested_bodies: fn(tables: ASTTables, statement: StmtNode) -> [[StmtN
             if comptime_if_view.else_body == .Val(body) { out.push(body.copy()) }
             out
         }
-        .Expr | .Val | .Assign | .Return | .Break | .BreakValue | .Continue | .BreakLabel | .BreakLabelValue | .ContinueLabel | .Unsafe | .Emit | .DeferClose -> []
+        .Expr | .Val | .Assign | .Return | .Jump | .Emit | .DeferClose -> []
     }
 }

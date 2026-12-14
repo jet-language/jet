@@ -889,12 +889,7 @@ SemaScopeEnvironment: struct {
     site_names: [String]{[String]{}},
     source_file: String,
     source_origin: SemaSourceOrigin,
-    source_segments: [SemaSourceSegment],
-    checked_types: [TTypeDef]{[TTypeDef]{}},
-    checked_type_names: NameTable{NameTable{bytes: [U8]{}, ends: [Int]{0}, texts: [String]{""}, hashes: [Int]{0}, slots: [Int]{0, 0}, mask: 1}},
-    checked_type_name_rows: [[Int]]{[[Int]]{}},
-    boxed_edges: [U32:[String]]{[U32:[String]]{}},
-    copy_facts: SemaCopyFactsTable{SemaCopyFactsTable{rows: [[SemaCopyTypeFacts?]]{}, close: [[{known: Bool, value: Bool}]]{}}},
+    source_segments: Shared<[SemaSourceSegment]>,
     declarations: [SemaScopeDeclaration],
     generic_params: [TGenericParam],
     // One publication survives comptime retargets. The selected view may be empty
@@ -903,12 +898,12 @@ SemaScopeEnvironment: struct {
     comptime_body_publication: SemaComptimeBodyValues{SemaComptimeBodyValues{}},
     comptime_body_values: SemaComptimeBodyValues,
     // E0641: the module's dispatch-table `else` arms, from the parser.
-    else_arms: [ElseArmSpan]{[ElseArmSpan]{}},
+    else_arms: Shared<[ElseArmSpan]>,
     // The module's proven length-preserving list write
-    // parameters, copied into each function's ownership state.
-    fixed_length_write_params: [SemaWindowParam]{[SemaWindowParam]{}},
+    // parameters, shared into each function's ownership state.
+    fixed_length_write_params: Shared<[SemaWindowParam]>,
     // The module's `debug(…)` call texts, from the parser.
-    debug_sites: [DebugTraceSite]{[DebugTraceSite]{}},
+    debug_sites: Shared<[DebugTraceSite]>,
     // The enclosing named callable being checked; panic and propagation
     // locations name it.
     function_name: String{""},
@@ -916,7 +911,7 @@ SemaScopeEnvironment: struct {
     // the pass. Each body thread checks against its own light copy of it
     // (sema_scope_light_copy) and reads the function types that copy leaves
     // out from here (sema_scope_binding_type). None outside such a pass.
-    module_scope: SemaScopeTable?{None},
+    module_scope: Shared<SemaScopeTable>?{None},
     // The checks run while the program builds: a compile-time run's item
     // and function checks (sema_scope_environment_enter_comptime_module).
     while_building: Bool{false},
@@ -1845,14 +1840,13 @@ sema_scope_environment_init: fn(module_identity: ModuleID, package_identity: Str
         module_name: module_name.copy(),
         source_file: source_file.copy(),
         source_origin: source_origin,
-        source_segments: source_segments.copy(),
-        checked_types: [TTypeDef]{},
-        checked_type_names: name_table_sized(2),
-        checked_type_name_rows: [[Int]]{},
-        boxed_edges: [U32:[String]]{},
+        source_segments: Shared{source_segments.copy()},
         declarations: declarations.copy(),
         generic_params: [TGenericParam]{},
         comptime_body_values: SemaComptimeBodyValues{},
+        else_arms: Shared{[ElseArmSpan]{}},
+        fixed_length_write_params: Shared{[SemaWindowParam]{}},
+        debug_sites: Shared{[DebugTraceSite]{}},
     }
 }
 
@@ -1930,12 +1924,12 @@ sema_scope_environment_enter_module: fn(environment: ^SemaScopeEnvironment, prog
     environment.declared_module = graph.modules[module_index].declared_module.copy()
     environment.source_file = graph.modules[module_index].source_file.copy()
     environment.source_origin = graph.modules[module_index].source_origin
-    environment.source_segments = graph.modules[module_index].source_segments.copy()
+    environment.source_segments = Shared{graph.modules[module_index].source_segments.copy()}
     environment.declarations = [SemaScopeDeclaration]{}
     environment.generic_params = [TGenericParam]{}
     environment.comptime_body_values = comptime_body_values.move()
-    environment.else_arms = graph.modules[module_index].program.else_arms.copy()
-    environment.debug_sites = graph.modules[module_index].program.debug_sites.copy()
+    environment.else_arms = Shared{graph.modules[module_index].program.else_arms.copy()}
+    environment.debug_sites = Shared{graph.modules[module_index].program.debug_sites.copy()}
     environment.while_building = false
     environment.function_name = ""
 }
@@ -1955,12 +1949,12 @@ sema_scope_environment_enter_comptime_module: fn(environment: ^SemaScopeEnvironm
     environment.declared_module = graph.modules[module_index].declared_module.copy()
     environment.source_file = graph.modules[module_index].source_file.copy()
     environment.source_origin = graph.modules[module_index].source_origin
-    environment.source_segments = graph.modules[module_index].source_segments.copy()
+    environment.source_segments = Shared{graph.modules[module_index].source_segments.copy()}
     environment.declarations = [SemaScopeDeclaration]{}
     environment.generic_params = [TGenericParam]{}
     environment.comptime_body_values = comptime_body_values.move()
-    environment.else_arms = [ElseArmSpan]{}
-    environment.debug_sites = graph.modules[module_index].program.debug_sites.copy()
+    environment.else_arms = Shared{[ElseArmSpan]{}}
+    environment.debug_sites = Shared{graph.modules[module_index].program.debug_sites.copy()}
     environment.while_building = true
     environment.function_name = ""
     true
@@ -3709,7 +3703,10 @@ sema_scope_binding_is_light: fn(table: SemaScopeTable, index: Int) -> Bool {
 sema_scope_binding_type: fn(type_table: Interner, type_delta: ^[InternerDelta], environment: SemaScopeEnvironment, table: SemaScopeTable, index: Int) -> TypeID {
     if sema_scope_binding_is_light(table, index) {
         // The module scope is read in place; only the row's type leaves it.
-        if environment.module_scope == .Val(source) { return if source.bindings[index].symbol.ty == .Val(each_type) { types_intern_syntax(type_table, ^type_delta, each_type) } else { type_none() } }
+        if environment.module_scope == .Val(source) {
+            guard: source.guard_read()
+            return if guard.value.bindings[index].symbol.ty == .Val(each_type) { types_intern_syntax(type_table, ^type_delta, each_type) } else { type_none() }
+        }
         panic("a body thread read a module function type outside its parallel pass")
     }
     if table.bindings[index].symbol.ty == .Val(each_type) { types_intern_syntax(type_table, ^type_delta, each_type) } else { type_none() }
@@ -3719,7 +3716,10 @@ sema_scope_binding_type: fn(type_table: Interner, type_delta: ^[InternerDelta], 
 sema_scope_binding_symbol: fn(environment: SemaScopeEnvironment, table: SemaScopeTable, index: Int) -> Symbol {
     if sema_scope_binding_is_light(table, index) {
         // The module scope is read in place; only the row's symbol leaves it.
-        if environment.module_scope == .Val(source) { return source.bindings[index].symbol.copy() }
+        if environment.module_scope == .Val(source) {
+            guard: source.guard_read()
+            return guard.value.bindings[index].symbol.copy()
+        }
         panic("a body thread read a module function symbol outside its parallel pass")
     }
     table.bindings[index].symbol.copy()
@@ -4131,7 +4131,7 @@ sema_scope_item_kind: fn(item: Item) -> SemaScopeDeclarationKind {
         .Struct(_) -> SemaScopeDeclarationKind.Struct
         .Enum(_) -> SemaScopeDeclarationKind.Enum
         .Distinct(_) -> SemaScopeDeclarationKind.Distinct
-        .TypeAlias(_) | .UnitFamily(_) | .Trait(_) | .Tag(_) | .EffectDecl(_) | .Impl(_) | .Const(_) | .Test(_) | .Module(_) | .TemplateLoop(_) | .MarkerDecl(_) | .FactDecl(_) -> SemaScopeDeclarationKind.Other
+        .TypeAlias(_) | .UnitFamily(_) | .Trait(_) | .Impl(_) | .Const(_) | .Test(_) | .Module(_) | .Comptime(_) -> SemaScopeDeclarationKind.Other
     }
 }
 

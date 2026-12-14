@@ -326,28 +326,50 @@ sema_call_effect_trait_method: fn(type_delta: ^[InternerDelta], tables: ASTTable
 }
 
 // Refines `resolved.effect_token` to the narrower Prelude leaf (or `+`-joined
-// leaves) declared on `trait_method` when the trait provides a Prelude root
-// (`#Effect(parent: FS)` with `read_text: fn(...) -[FS.Read]> ...` yields
-// `core.effects/FS.Read`, so uninstalled calls fold to `FS.Read` while
-// `#Context(FS: ...)` still discharges every leaf via prefix coverage).
+// leaves) and any non-parent declared effects (encoded after `|`, e.g.
+// `core.effects/FS.Replace|State.Replace` or `core.effects/DB.Read|State`)
+// declared on `trait_method`. Uninstalled calls fold every encoded effect into
+// the caller's solved row, while `#Context(FS: ...)` discharges the full
+// token via prefix coverage and replaces it with the installed handler's row.
 sema_effect_trait_method_token: fn(resolved: SemaResolvedEffectTrait, trait_method: SemaRegistrationTraitMethod) -> String {
-    if resolved.meta.leaf != "" { return resolved.effect_token.copy() }
     parent_span: resolved.meta.parent ?? return resolved.effect_token.copy()
-    if !EFFECT_VOCABULARY_ROOTS.contains(parent_span.name) { return resolved.effect_token.copy() }
+    parent_root: sema_effect_root(parent_span.name)
+    if !EFFECT_VOCABULARY_ROOTS.contains(parent_root) { return resolved.effect_token.copy() }
     entries: trait_method.declaration.declared_effects ?? return resolved.effect_token.copy()
+    if resolved.meta.leaf != "" || parent_span.name.contains(".") {
+        self_leaf: if resolved.meta.leaf != "" { "{parent_span.name}.{resolved.meta.leaf}" } else { "{parent_span.name}" }
+        ^extras: [String]{}
+        loop entry in entries {
+            trimmed: entry.name.trim()
+            if trimmed == "" || trimmed.starts_with("!") || trimmed.starts_with("..") { skip }
+            if trimmed == parent_span.name || trimmed == self_leaf { skip }
+            if !extras.contains(trimmed) { extras.push(trimmed) }
+        }
+        if extras.len() == 0 { return resolved.effect_token.copy() }
+        return "{resolved.effect_token}.*|{extras.join("|")}"
+    }
     prefix: "{parent_span.name}."
+    ^saw_parent_root: false
     ^leaves: [String]{}
+    ^extras: [String]{}
     loop entry in entries {
         trimmed: entry.name.trim()
-        if trimmed.starts_with("!") || trimmed.starts_with("..") { skip }
-        if trimmed == parent_span.name { return resolved.effect_token.copy() }
-        if trimmed.starts_with(prefix) && EFFECT_VOCABULARY_LEAVES.contains(trimmed) {
+        if trimmed == "" || trimmed.starts_with("!") || trimmed.starts_with("..") { skip }
+        if trimmed == parent_span.name {
+            saw_parent_root = true
+        } else if trimmed.starts_with(prefix) && EFFECT_VOCABULARY_LEAVES.contains(trimmed) {
             leaf: trimmed.removeprefix(prefix)
             if !leaves.contains(leaf) { leaves.push(leaf) }
+        } else {
+            if !extras.contains(trimmed) { extras.push(trimmed) }
         }
     }
-    if leaves.len() == 0 { return resolved.effect_token.copy() }
-    "{resolved.effect_token}.{leaves.join("+")}"
+    if saw_parent_root || leaves.len() == 0 {
+        if extras.len() == 0 { return resolved.effect_token.copy() }
+        return "{resolved.effect_token}.*|{extras.join("|")}"
+    }
+    if extras.len() == 0 { return "{resolved.effect_token}.{leaves.join("+")}" }
+    "{resolved.effect_token}.{leaves.join("+")}|{extras.join("|")}"
 }
 
 // Desugar `{CC: "clang", ...}` (inferred anonymous StructLit) in `#Context(env: ...)`

@@ -74,18 +74,14 @@ use jet_foundation.[
     ast_over_expr_unary,
     ast_over_stmt_assign,
     ast_over_stmt_comptime_switch,
-    ast_over_stmt_counted_loop,
     ast_over_stmt_defer_close,
     ast_over_stmt_expr,
-    ast_over_stmt_for,
     ast_over_stmt_kind,
     ast_over_stmt_loop,
-    ast_over_stmt_region,
+    ast_over_stmt_marked,
     ast_over_stmt_return,
     ast_over_stmt_switch,
-    ast_over_stmt_unsafe,
     ast_over_stmt_val,
-    ast_over_stmt_while,
     ast_over_lvalue,
     TYPE_ID_CHAR,
     TYPE_ID_INT,
@@ -1499,62 +1495,49 @@ sema_stmt_index_root_with_stmt: fn(type_table: Interner, type_delta: ^[InternerD
             }
             sema_stmt_index_root_with_expr(type_table, ^type_delta, ast_names, tables, own, value, root, index_var)
         }
-        .While -> {
-            while_view: ast_over_stmt_while(tables, own, statement)
-            cond: while_view.cond
-            body: while_view.body
-            sema_stmt_index_root_with_expr(type_table, ^type_delta, ast_names, tables, own, cond, root, index_var) || sema_stmt_index_root_with_stmts(type_table, ^type_delta, ast_names, tables, own, body.copy(), root, index_var)
-        }
-        .For -> {
-            for_view: ast_over_stmt_for(tables, own, statement)
-            kind: for_view.kind
-            body: for_view.body
-            if kind == {
-                .Range(start, end, step, _) -> {
-                    if sema_stmt_index_root_with_expr(type_table, ^type_delta, ast_names, tables, own, start, root, index_var) || sema_stmt_index_root_with_expr(type_table, ^type_delta, ast_names, tables, own, end, root, index_var) {
-                        return true
-                    }
-                    if step == .Val(stride) {
-                        if sema_stmt_index_root_with_expr(type_table, ^type_delta, ast_names, tables, own, stride, root, index_var) { return true }
-                    }
-                }
-                .In(collection, step, _) | .InMut(collection, step, _) -> {
-                    if sema_stmt_index_root_with_expr(type_table, ^type_delta, ast_names, tables, own, collection, root, index_var) { return true }
-                    if step == .Val(stride) {
-                        if sema_stmt_index_root_with_expr(type_table, ^type_delta, ast_names, tables, own, stride, root, index_var) { return true }
-                    }
-                }
-            }
-            sema_stmt_index_root_with_stmts(type_table, ^type_delta, ast_names, tables, own, body.copy(), root, index_var)
-        }
         .Loop -> {
             loop_view: ast_over_stmt_loop(tables, own, statement)
             body: loop_view.body
-            sema_stmt_index_root_with_stmts(type_table, ^type_delta, ast_names, tables, own, body.copy(), root, index_var)
-        }
-        .Unsafe -> {
-            unsafe_view: ast_over_stmt_unsafe(tables, own, statement)
-            body: unsafe_view.body
-            sema_stmt_index_root_with_stmts(type_table, ^type_delta, ast_names, tables, own, body.copy(), root, index_var)
-        }
-        .Region -> {
-            region_view: ast_over_stmt_region(tables, own, statement)
-            body: region_view.body
-            sema_stmt_index_root_with_stmts(type_table, ^type_delta, ast_names, tables, own, body.copy(), root, index_var)
-        }
-        .CountedLoop -> {
-            counted_loop_view: ast_over_stmt_counted_loop(tables, own, statement)
-            init: counted_loop_view.init
-            cond: counted_loop_view.cond
-            step: counted_loop_view.step
-            body: counted_loop_view.body
-            if sema_stmt_index_root_with_expr(type_table, ^type_delta, ast_names, tables, own, init.init, root, index_var) || sema_stmt_index_root_with_expr(type_table, ^type_delta, ast_names, tables, own, cond, root, index_var) {
-                return true
+            if loop_view.head == {
+                .Forever -> {}
+                .While(cond) -> {
+                    if sema_stmt_index_root_with_expr(type_table, ^type_delta, ast_names, tables, own, cond, root, index_var) { return true }
+                }
+                .For(_, _, _, kind, _) -> {
+                    if kind == {
+                        .Range(start, end, step, _) -> {
+                            if sema_stmt_index_root_with_expr(type_table, ^type_delta, ast_names, tables, own, start, root, index_var) || sema_stmt_index_root_with_expr(type_table, ^type_delta, ast_names, tables, own, end, root, index_var) {
+                                return true
+                            }
+                            if step == .Val(stride) {
+                                if sema_stmt_index_root_with_expr(type_table, ^type_delta, ast_names, tables, own, stride, root, index_var) { return true }
+                            }
+                        }
+                        .In(collection, step, _) | .InMut(collection, step, _) -> {
+                            if sema_stmt_index_root_with_expr(type_table, ^type_delta, ast_names, tables, own, collection, root, index_var) { return true }
+                            if step == .Val(stride) {
+                                if sema_stmt_index_root_with_expr(type_table, ^type_delta, ast_names, tables, own, stride, root, index_var) { return true }
+                            }
+                        }
+                    }
+                }
+                .Counted(init, cond, step) -> {
+                    if sema_stmt_index_root_with_expr(type_table, ^type_delta, ast_names, tables, own, init.init, root, index_var) || sema_stmt_index_root_with_expr(type_table, ^type_delta, ast_names, tables, own, cond, root, index_var) {
+                        return true
+                    }
+                    if step == .Val(step_statement) {
+                        if sema_stmt_index_root_with_stmt(type_table, ^type_delta, ast_names, tables, own, step_statement, root, index_var) { return true }
+                    }
+                }
             }
-            if step == .Val(step_statement) {
-                if sema_stmt_index_root_with_stmt(type_table, ^type_delta, ast_names, tables, own, step_statement, root, index_var) { return true }
-            }
             sema_stmt_index_root_with_stmts(type_table, ^type_delta, ast_names, tables, own, body.copy(), root, index_var)
+        }
+        .Marked -> {
+            marked_view: ast_over_stmt_marked(tables, own, statement)
+            if marked_view.kind == .Unsafe(_, _) || marked_view.kind == .Region(_, _) {
+                return sema_stmt_index_root_with_stmts(type_table, ^type_delta, ast_names, tables, own, marked_view.body.copy(), root, index_var)
+            }
+            false
         }
         .Switch -> {
             switch_view: ast_over_stmt_switch(tables, own, statement)
@@ -1588,7 +1571,7 @@ sema_stmt_index_root_with_stmt: fn(type_table: Interner, type_delta: ^[InternerD
             }
             false
         }
-        .Break | .BreakValue | .Continue | .BreakLabel | .BreakLabelValue | .ContinueLabel | .Impure | .Reactive | .Shield | .Defer | .Switched | .Policy | .TaskGroup | .Layout | .AuthorityScope | .ComptimeIf | .ComptimeBlock | .ContextBlock | .Live | .AssumeDet | .Transact | .Emit | .ScopeMember -> false
+        .Jump | .Defer | .TaskGroup | .AuthorityScope | .ComptimeIf | .ComptimeBlock | .Emit | .ScopeMember -> false
     }
 }
 

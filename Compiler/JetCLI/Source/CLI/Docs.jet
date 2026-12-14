@@ -394,22 +394,37 @@ jet_cli_doc_collect_items: fn(items: [Item], unit: JetCLIDocUnit, parent: String
                 jet_cli_doc_add_function(^output, unit, function, parent, inherited_public)
             }
             .Struct(definition) -> {
-                public: definition.is_pub || inherited_public
-                struct_item: output.len()
-                def_name: ast_name_text(unit.ast_names, definition.name)
-                jet_cli_doc_add_item(^output, unit, "struct", ast_name_text(unit.ast_names, definition.name), parent, public, definition.is_package_pub, definition.span, definition.name_span, jet_cli_doc_marker_names(unit.ast_names, definition.type_markers))
-                if definition.state == .Val(state) {
-                    output[struct_item].signature = "{output[struct_item].signature} {{ States{{ {jet_cli_doc_collapse_whitespace(state.raw)} }} }}"
-                }
-                owner: jet_cli_doc_qualified(parent, def_name)
-                loop field in definition.fields {
-                    jet_cli_doc_add_item(^output, unit, "field", ast_name_text(unit.ast_names, field.name), owner, field.is_pub, field.is_package_pub, field.name_span, field.name_span, jet_cli_doc_marker_names(unit.ast_names, field.serde_markers))
-                }
-                loop method in definition.methods {
-                    jet_cli_doc_add_function(^output, unit, method, owner, public)
-                }
-                loop block in definition.trait_impls {
-                    jet_cli_doc_add_nested_impl(^output, ^impls, unit, ast_name_text(unit.ast_names, block.trait_name), ast_name_text(unit.ast_names, definition.name), block.methods, public, definition.span)
+                if {
+                    definition.fact != None -> {
+                        jet_cli_doc_add_item(^output, unit, "fact", ast_name_text(unit.ast_names, definition.name), parent, true, false, definition.span, definition.name_span, no_markers)
+                    }
+                    definition.tag != None -> {
+                        jet_cli_doc_add_item(^output, unit, "tag", ast_name_text(unit.ast_names, definition.name), parent, definition.is_pub || inherited_public, definition.is_package_pub, definition.span, definition.name_span, no_markers)
+                    }
+                    else -> {
+                        public: definition.is_pub || inherited_public
+                        struct_item: output.len()
+                        def_name: ast_name_text(unit.ast_names, definition.name)
+                        jet_cli_doc_add_item(^output, unit, "struct", ast_name_text(unit.ast_names, definition.name), parent, public, definition.is_package_pub, definition.span, definition.name_span, jet_cli_doc_marker_names(unit.ast_names, definition.type_markers))
+                        if definition.state == .Val(state) {
+                            output[struct_item].signature = "{output[struct_item].signature} {{ States{{ {jet_cli_doc_collapse_whitespace(state.raw)} }} }}"
+                        }
+                        owner: jet_cli_doc_qualified(parent, def_name)
+                        loop field in definition.fields {
+                            jet_cli_doc_add_item(^output, unit, "field", ast_name_text(unit.ast_names, field.name), owner, field.is_pub, field.is_package_pub, field.name_span, field.name_span, jet_cli_doc_marker_names(unit.ast_names, field.serde_markers))
+                        }
+                        loop method in definition.methods {
+                            jet_cli_doc_add_function(^output, unit, method, owner, public)
+                        }
+                        loop block in definition.trait_impls {
+                            jet_cli_doc_add_nested_impl(^output, ^impls, unit, ast_name_text(unit.ast_names, block.trait_name), ast_name_text(unit.ast_names, definition.name), block.methods, public, definition.span)
+                        }
+                        if definition.effect_impl == .Val(effect_impl) {
+                            loop decl in effect_impl.decls {
+                                jet_cli_doc_add_item(^output, unit, "effect", decl.name, parent, false, false, decl.span, decl.name_span, no_markers)
+                            }
+                        }
+                    }
                 }
             }
             .Enum(definition) -> {
@@ -425,6 +440,11 @@ jet_cli_doc_collect_items: fn(items: [Item], unit: JetCLIDocUnit, parent: String
                 }
                 loop block in definition.trait_impls {
                     jet_cli_doc_add_nested_impl(^output, ^impls, unit, ast_name_text(unit.ast_names, block.trait_name), ast_name_text(unit.ast_names, definition.name), block.methods, public, definition.span)
+                }
+                if definition.effect_impl == .Val(effect_impl) {
+                    loop decl in effect_impl.decls {
+                        jet_cli_doc_add_item(^output, unit, "effect", decl.name, parent, false, false, decl.span, decl.name_span, no_markers)
+                    }
                 }
             }
             .Distinct(definition) -> {
@@ -445,13 +465,8 @@ jet_cli_doc_collect_items: fn(items: [Item], unit: JetCLIDocUnit, parent: String
                     jet_cli_doc_add_item(^output, unit, "function", ast_name_text(unit.ast_names, method.name), owner, public, false, method.span, method.name_span, no_markers)
                 }
             }
-            .Tag(definition) -> {
-                jet_cli_doc_add_item(^output, unit, "tag", ast_name_text(unit.ast_names, definition.name), parent, definition.is_pub || inherited_public, definition.is_package_pub, definition.span, definition.name_span, no_markers)
-            }
-            .EffectDecl(definition) -> {
-                jet_cli_doc_add_item(^output, unit, "effect", definition.name, parent, false, false, definition.span, definition.name_span, no_markers)
-            }
             .Impl(definition) -> {
+                if definition.derive != None { skip }
                 type_text: ast_name_text(unit.ast_names, definition.type_name)
                 type_parts: type_text.split(".").to_list()
                 endpoint: type_parts[type_parts.len() - 1]
@@ -499,15 +514,10 @@ jet_cli_doc_collect_items: fn(items: [Item], unit: JetCLIDocUnit, parent: String
                     else -> {}
                 }
             }
-            .FactDecl(definition) -> {
-                jet_cli_doc_add_item(^output, unit, "fact", ast_name_text(unit.ast_names, definition.name), parent, true, false, definition.span, definition.name_span, no_markers)
-            }
             .Const(definition) -> {
                 jet_cli_doc_add_item(^output, unit, "const", ast_name_text(unit.ast_names, definition.name), parent, false, false, definition.span, definition.name_span, no_markers)
             }
-            // A marker's docs are its struct's, so its companion declaration
-            // adds none.
-            .Test(_) | .TemplateLoop(_) | .MarkerDecl(_) -> {}
+            .Test(_) | .Comptime(_) -> {}
         }
     }
 }

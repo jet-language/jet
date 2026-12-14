@@ -216,41 +216,6 @@ Generated from `Core/` by `Tools/Agent/CoreSourceRows.jet` (never hand-edited):
 | `Tally<T>` | `len()` | borrows | Measure | 0 | current |
 | `Tally<T>` | `is_empty()` | borrows | Measure | true | current |
 | `Tally<T>` | `clear()` | exclusive, in place | Mutate | Unit | current |
-| `Cache<K,V>` | `add(key, value)` | exclusive, in place | Mutate | None | current |
-| `Cache<K,V>` | `add_new(key, value)` | exclusive, in place | Mutate | true | current |
-| `Cache<K,V>` | `get(key)` | exclusive, in place | Lookup | None | current |
-| `Cache<K,V>` | `remove(key)` | exclusive, in place | Mutate | None | current |
-| `Cache<K,V>` | `has_key(key)` | borrows | Measure | false | current |
-| `Cache<K,V>` | `len()` | borrows | Measure | 0 | current |
-| `Cache<K,V>` | `capacity()` | borrows | Measure | the constructed capacity | current |
-| `Cache<K,V>` | `is_empty()` | borrows | Measure | true | current |
-| `Cache<K,V>` | `keys()` | borrows | Build | empty list | current |
-| `Cache<K,V>` | `clear()` | exclusive, in place | Mutate | Unit | current |
-| `Queue<T>` | `push_front(item)` | exclusive, in place | Mutate | Unit | current |
-| `Queue<T>` | `push_back(item)` | exclusive, in place | Mutate | Unit | current |
-| `Queue<T>` | `delete(item)` | exclusive, in place | Mutate | Unit | current |
-| `Queue<T>` | `get(Int)` | borrows | Lookup | None | current |
-| `Queue<T>` | `split(Int)` | exclusive, in place | Mutate | empty Queue | current |
-| `Queue<T>` | `join(String)` | borrows | Build | empty string | current |
-| `Queue<T>` | `contains(item)` | borrows | Measure | false | current |
-| `Queue<T>` | `len()` | borrows | Measure | 0 | current |
-| `Queue<T>` | `capacity()` | borrows | Measure | 0 or more | current |
-| `Queue<T>` | `is_empty()` | borrows | Measure | true | current |
-| `Queue<T>` | `peek_front()` | borrows | Lookup | None | current |
-| `Queue<T>` | `peek_back()` | borrows | Lookup | None | current |
-| `Queue<T>` | `to_list()` | borrows | Build | empty list | current |
-| `Queue<T>` | `pop_front()` | exclusive, in place | Mutate | None | current |
-| `Queue<T>` | `pop_back()` | exclusive, in place | Mutate | None | current |
-| `Queue<T>` | `reverse()` | exclusive, in place | Mutate | Unit | current |
-| `Queue<T>` | `clear()` | exclusive, in place | Mutate | Unit | current |
-| `PriorityQueue<T>` | `remove(item, [RemoveBy])` | exclusive, in place | Mutate | None | current |
-| `PriorityQueue<T>` | `push(item)` | exclusive, in place | Mutate | Unit | current |
-| `PriorityQueue<T>` | `len()` | borrows | Measure | 0 | current |
-| `PriorityQueue<T>` | `is_empty()` | borrows | Measure | true | current |
-| `PriorityQueue<T>` | `pop()` | exclusive, in place | Mutate | None | current |
-| `PriorityQueue<T>` | `peek()` | borrows | Lookup | None | current |
-| `PriorityQueue<T>` | `to_sorted_list()` | borrows | Reorder | empty list | current |
-| `PriorityQueue<T>` | `clear()` | exclusive, in place | Mutate | Unit | current |
 | `[K:V]` | `add(key, value)` | exclusive, in place | Mutate | None | current |
 | `[K:V]` | `try_insert(key, value)` | exclusive, in place | TryMutate | Ok(None) | current |
 | `[K:V]` | `add_new(key, value)` | exclusive, in place | Mutate | true | current |
@@ -3675,8 +3640,6 @@ skip: fn(reason: String)
 temp_dir: fn(prefix: String) -[FS]> String
 corpus: fn(glob: String) -[FS]> [String]
 corpus_entries: fn(root: String, suffix: String) -[FS]> [CorpusEntry]
-fake_clock: fn(unix_ms: Int) -> Clock
-fake_rng: fn(seed: Int) -> random.RNG
 fake_data: fn(seed: Int) -> Fake
 test_suite: fn() -> Test
 histories: fn<T>(seed: Int, cases: Int, strategy: HistoryStrategy<T>?{None}, model: ^^fn([T]) -> Dyn Err!, actual: ^^fn([T]) -> Dyn Err!, observe: ^^fn(Dyn) -> Dyn Err!, __command_type: String{""}, __source: String{""}, __tool: String{""}, __target: String{""}, __unsupported: String{""}, __variants: [String], __make: [fn(Int, [Int], [Bool], [String]) -[]> T]) -> TestComparison Err!

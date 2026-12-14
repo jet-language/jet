@@ -1,7 +1,7 @@
 // Compiler-AST policy guards are isolated from the filesystem/manifest package.
 // This package requires compiler packages with their Tests/ trees excluded.
 use {
-    jet_foundation.[Program, Type, Func, StructDef, Binding, BinOp, UnOp, AccessConvention, OrFallback, OutputKind, Marker, Span, CallArg, TaskForm, task_form_of, DIAGNOSTIC_ERROR, ASTTables, ExprNode, StmtNode, PatternNode, NameTable, ast_name_text, import_alias, ast_view_owned, ast_expr_binary, ast_expr_call, ast_expr_call_value, ast_expr_compare_chain, ast_expr_copy, ast_expr_deref, ast_expr_enum_lit, ast_expr_err, ast_expr_field, ast_expr_if, ast_expr_index, ast_expr_kind, ast_expr_lambda, ast_expr_list_lit, ast_expr_map_lit, ast_expr_member_spread, ast_expr_method_call, ast_expr_ok, ast_expr_opt_field, ast_expr_opt_method_call, ast_expr_or_fallback, ast_expr_paren, ast_expr_pattern_test, ast_expr_place, ast_expr_present, ast_expr_ptr_from_addr, ast_expr_range, ast_expr_raw_of, ast_expr_slice, ast_expr_span, ast_expr_spread, ast_expr_str, ast_expr_struct_lit, ast_expr_tainted, ast_expr_try, ast_expr_tuple_lit, ast_expr_typed_lit, ast_expr_unary, ast_pattern_kind, ast_pattern_or, ast_pattern_struct, ast_stmt_assign, ast_stmt_assume_det, ast_stmt_authority_scope, ast_stmt_break_label_value, ast_stmt_break_value, ast_stmt_comptime_block, ast_stmt_comptime_if, ast_stmt_comptime_switch, ast_stmt_context_block, ast_stmt_counted_loop, ast_stmt_defer, ast_stmt_defer_close, ast_stmt_expr, ast_stmt_for, ast_stmt_impure, ast_stmt_kind, ast_stmt_layout, ast_stmt_live, ast_stmt_loop, ast_stmt_policy, ast_stmt_reactive, ast_stmt_region, ast_stmt_return, ast_stmt_scope_member, ast_stmt_shield, ast_stmt_switch, ast_stmt_switched, ast_stmt_task_group, ast_stmt_transact, ast_stmt_unsafe, ast_stmt_val, ast_stmt_while, ast_stmt_emit, ast_expr_ident, ast_expr_float, ast_expr_int, ast_lvalue]
+    jet_foundation.[Program, Type, Func, StructDef, Binding, BinOp, UnOp, AccessConvention, OrFallback, OutputKind, Marker, Span, CallArg, TaskForm, task_form_of, DIAGNOSTIC_ERROR, ASTTables, ExprNode, StmtNode, PatternNode, NameTable, ast_name_text, import_alias, ast_view_owned, ast_expr_binary, ast_expr_call, ast_expr_call_value, ast_expr_compare_chain, ast_expr_copy, ast_expr_deref, ast_expr_enum_lit, ast_expr_err, ast_expr_field, ast_expr_if, ast_expr_index, ast_expr_kind, ast_expr_lambda, ast_expr_list_lit, ast_expr_map_lit, ast_expr_member_spread, ast_expr_method_call, ast_expr_ok, ast_expr_opt_field, ast_expr_opt_method_call, ast_expr_or_fallback, ast_expr_paren, ast_expr_pattern_test, ast_expr_place, ast_expr_present, ast_expr_ptr_from_addr, ast_expr_range, ast_expr_raw_of, ast_expr_slice, ast_expr_span, ast_expr_spread, ast_expr_str, ast_expr_struct_lit, ast_expr_tainted, ast_expr_try, ast_expr_tuple_lit, ast_expr_typed_lit, ast_expr_unary, ast_pattern_kind, ast_pattern_or, ast_pattern_struct, ast_stmt_assign, ast_stmt_authority_scope, ast_stmt_comptime_block, ast_stmt_comptime_if, ast_stmt_comptime_switch, ast_stmt_defer, ast_stmt_defer_close, ast_stmt_expr, ast_stmt_jump, ast_stmt_kind, ast_stmt_loop, ast_stmt_marked, ast_stmt_return, ast_stmt_scope_member, ast_stmt_switch, ast_stmt_task_group, ast_stmt_val, ast_stmt_emit, ast_expr_ident, ast_expr_float, ast_expr_int, ast_lvalue]
     jet_foundation.[CORE_MODULE_EXPORTS, CORE_SOURCE_OWNED_ROWS]
     jet_parser.[parse_source, jfmt_stmt_span, jet_format_redundant_grouping]
     jet_lexer.[lex, Token, TOKEN_IDENT, TOKEN_LINE_COMMENT, TOKEN_BLOCK_COMMENT, TOKEN_LBRACE, TOKEN_RBRACE]
@@ -122,19 +122,14 @@ policy_walk: fn(tables: ASTTables, stack: ^[PolicyWalkNode], visited: ^[ExprNode
                         value: defer_close_view.close
                         stack.push(PolicyWalkNode.Expression{value: value})
                     }
-                    .BreakValue -> {
-                        break_value_view: ast_stmt_break_value(tables, statement)
-                        value: break_value_view.value
-                        stack.push(PolicyWalkNode.Expression{value: value})
+                    .Jump -> {
+                        if ast_stmt_jump(tables, statement).value == .Val(value) {
+                            stack.push(PolicyWalkNode.Expression{value: value})
+                        }
                     }
                     .Emit -> {
                         yield_view: ast_stmt_emit(tables, statement)
                         value: yield_view.value
-                        stack.push(PolicyWalkNode.Expression{value: value})
-                    }
-                    .BreakLabelValue -> {
-                        break_label_value_view: ast_stmt_break_label_value(tables, statement)
-                        value: break_label_value_view.value
                         stack.push(PolicyWalkNode.Expression{value: value})
                     }
                     .Val -> {
@@ -169,32 +164,63 @@ policy_walk: fn(tables: ASTTables, stack: ^[PolicyWalkNode], visited: ^[ExprNode
                             stack.push(PolicyWalkNode.Expression{value: inner})
                         }
                     }
-                    .While -> {
-                        while_view: ast_stmt_while(tables, statement)
-                        condition: while_view.cond
-                        body: while_view.body
-                        policy_push_body(^stack, ast_view_owned(body))
-                        stack.push(PolicyWalkNode.Expression{value: condition})
+                    .Loop -> {
+                        loop_view: ast_stmt_loop(tables, statement)
+                        policy_push_body(^stack, ast_view_owned(loop_view.body))
+                        if loop_view.head == {
+                            .Forever -> {}
+                            .While(condition) -> {
+                                stack.push(PolicyWalkNode.Expression{value: condition})
+                            }
+                            .For(_, _, _, kind, _) -> {
+                                if kind == {
+                                    .Range(start, end, step, _) -> {
+                                        if step == .Val(value) {
+                                            stack.push(PolicyWalkNode.Expression{value: value})
+                                        }
+                                        stack.push(PolicyWalkNode.Expression{value: end})
+                                        stack.push(PolicyWalkNode.Expression{value: start})
+                                    }
+                                    .In(collection, step, _) | .InMut(collection, step, _) -> {
+                                        if step == .Val(value) {
+                                            stack.push(PolicyWalkNode.Expression{value: value})
+                                        }
+                                        stack.push(PolicyWalkNode.Expression{value: collection})
+                                    }
+                                }
+                            }
+                            .Counted(init, condition, step) -> {
+                                if step == .Val(value) { stack.push(PolicyWalkNode.Statement{value: value}) }
+                                stack.push(PolicyWalkNode.Expression{value: condition})
+                                stack.push(PolicyWalkNode.Expression{value: init.init})
+                            }
+                        }
                     }
-                    .For -> {
-                        for_view: ast_stmt_for(tables, statement)
-                        kind: for_view.kind
-                        body: for_view.body
-                        policy_push_body(^stack, ast_view_owned(body))
-                        if kind == {
-                            .Range(start, end, step, _) -> {
-                                if step == .Val(value) {
+                    .Marked -> {
+                        marked_view: ast_stmt_marked(tables, statement)
+                        policy_push_body(^stack, ast_view_owned(marked_view.body))
+                        if marked_view.kind == {
+                            .Unsafe(_, reason) -> {
+                                if reason == .Val(value) {
                                     stack.push(PolicyWalkNode.Expression{value: value})
                                 }
-                                stack.push(PolicyWalkNode.Expression{value: end})
-                                stack.push(PolicyWalkNode.Expression{value: start})
                             }
-                            .In(collection, step, _) | .InMut(collection, step, _) -> {
-                                if step == .Val(value) {
+                            .Impure(_, reason) -> {
+                                if reason == .Val(value) {
                                     stack.push(PolicyWalkNode.Expression{value: value})
                                 }
-                                stack.push(PolicyWalkNode.Expression{value: collection})
                             }
+                            .ContextBlock(fields) -> {
+                                ^index: fields.len()
+                                loop index > 0 {
+                                    index -= 1
+                                    stack.push(PolicyWalkNode.Expression{value: fields[index].value})
+                                }
+                            }
+                            .AssumeDet(_, reason) -> {
+                                stack.push(PolicyWalkNode.Expression{value: reason})
+                            }
+                            .Reactive | .Shield | .Switched(_) | .Region(_, _) | .Policy(_) | .Layout(_, _) | .Live | .Transact(_) -> {}
                         }
                     }
                     .Switch -> {
@@ -225,39 +251,9 @@ policy_walk: fn(tables: ASTTables, stack: ^[PolicyWalkNode], visited: ^[ExprNode
                         }
                         stack.push(PolicyWalkNode.Expression{value: subject})
                     }
-                    .Loop -> {
-                        loop_view: ast_stmt_loop(tables, statement)
-                        body: loop_view.body
-                        policy_push_body(^stack, ast_view_owned(body))
-                    }
-                    .Reactive -> {
-                        reactive_view: ast_stmt_reactive(tables, statement)
-                        body: reactive_view.body
-                        policy_push_body(^stack, ast_view_owned(body))
-                    }
-                    .Shield -> {
-                        shield_view: ast_stmt_shield(tables, statement)
-                        body: shield_view.body
-                        policy_push_body(^stack, ast_view_owned(body))
-                    }
                     .Defer -> {
                         defer_view: ast_stmt_defer(tables, statement)
                         body: defer_view.body
-                        policy_push_body(^stack, ast_view_owned(body))
-                    }
-                    .Switched -> {
-                        switched_view: ast_stmt_switched(tables, statement)
-                        body: switched_view.body
-                        policy_push_body(^stack, ast_view_owned(body))
-                    }
-                    .Region -> {
-                        region_view: ast_stmt_region(tables, statement)
-                        body: region_view.body
-                        policy_push_body(^stack, ast_view_owned(body))
-                    }
-                    .Policy -> {
-                        policy_view: ast_stmt_policy(tables, statement)
-                        body: policy_view.body
                         policy_push_body(^stack, ast_view_owned(body))
                     }
                     .AuthorityScope -> {
@@ -270,50 +266,6 @@ policy_walk: fn(tables: ASTTables, stack: ^[PolicyWalkNode], visited: ^[ExprNode
                         body: comptime_block_view.body
                         policy_push_body(^stack, ast_view_owned(body))
                     }
-                    .Live -> {
-                        live_view: ast_stmt_live(tables, statement)
-                        body: live_view.body
-                        policy_push_body(^stack, ast_view_owned(body))
-                    }
-                    .Transact -> {
-                        transact_view: ast_stmt_transact(tables, statement)
-                        body: transact_view.body
-                        policy_push_body(^stack, ast_view_owned(body))
-                    }
-                    .Layout -> {
-                        layout_view: ast_stmt_layout(tables, statement)
-                        body: layout_view.body
-                        policy_push_body(^stack, ast_view_owned(body))
-                    }
-                    .Unsafe -> {
-                        unsafe_view: ast_stmt_unsafe(tables, statement)
-                        reason: unsafe_view.audit_expr
-                        body: unsafe_view.body
-                        policy_push_body(^stack, ast_view_owned(body))
-                        if reason == .Val(value) {
-                            stack.push(PolicyWalkNode.Expression{value: value})
-                        }
-                    }
-                    .Impure -> {
-                        impure_view: ast_stmt_impure(tables, statement)
-                        reason: impure_view.reason_expr
-                        body: impure_view.body
-                        policy_push_body(^stack, ast_view_owned(body))
-                        if reason == .Val(value) {
-                            stack.push(PolicyWalkNode.Expression{value: value})
-                        }
-                    }
-                    .CountedLoop -> {
-                        counted_loop_view: ast_stmt_counted_loop(tables, statement)
-                        init: counted_loop_view.init
-                        condition: counted_loop_view.cond
-                        step: counted_loop_view.step
-                        body: counted_loop_view.body
-                        policy_push_body(^stack, ast_view_owned(body))
-                        if step == .Val(value) { stack.push(PolicyWalkNode.Statement{value: value}) }
-                        stack.push(PolicyWalkNode.Expression{value: condition})
-                        stack.push(PolicyWalkNode.Expression{value: init.init})
-                    }
                     .TaskGroup -> {
                         task_group_view: ast_stmt_task_group(tables, statement)
                         args: task_group_view.args
@@ -325,24 +277,6 @@ policy_walk: fn(tables: ASTTables, stack: ^[PolicyWalkNode], visited: ^[ExprNode
                         if args.stack == .Val(size) {
                             stack.push(PolicyWalkNode.Expression{value: size})
                         }
-                    }
-                    .ContextBlock -> {
-                        context_block_view: ast_stmt_context_block(tables, statement)
-                        fields: context_block_view.fields
-                        body: context_block_view.body
-                        policy_push_body(^stack, ast_view_owned(body))
-                        ^index: fields.len()
-                        loop index > 0 {
-                            index -= 1
-                            stack.push(PolicyWalkNode.Expression{value: fields[index].value})
-                        }
-                    }
-                    .AssumeDet -> {
-                        assume_det_view: ast_stmt_assume_det(tables, statement)
-                        reason: assume_det_view.reason_expr
-                        body: assume_det_view.body
-                        policy_push_body(^stack, ast_view_owned(body))
-                        stack.push(PolicyWalkNode.Expression{value: reason})
                     }
                     .ComptimeIf -> {
                         comptime_if_view: ast_stmt_comptime_if(tables, statement)
@@ -364,7 +298,6 @@ policy_walk: fn(tables: ASTTables, stack: ^[PolicyWalkNode], visited: ^[ExprNode
                             stack.push(PolicyWalkNode.Expression{value: args[index]})
                         }
                     }
-                    .Break | .Continue | .BreakLabel | .ContinueLabel -> {}
                 }
             }
             .Expression(expression) -> {
@@ -723,7 +656,7 @@ policy_program_expressions: fn(program: Program) -> [ExprNode] {
                     }
                 }
             }
-            .Enum(_) | .Distinct(_) | .TypeAlias(_) | .UnitFamily(_) | .Trait(_) | .Tag(_) | .EffectDecl(_) | .Impl(_) | .Const(_) | .Test(_) | .Module(_) | .TemplateLoop(_) | .MarkerDecl(_) | .FactDecl(_) -> {}
+            .Enum(_) | .Distinct(_) | .TypeAlias(_) | .UnitFamily(_) | .Trait(_) | .Impl(_) | .Const(_) | .Test(_) | .Module(_) | .Comptime(_) -> {}
         }
     }
     visited
@@ -1467,7 +1400,7 @@ policy_is_task_statement: fn(tables: ASTTables, statement: StmtNode, only_all: B
             binding: val_view.binding
             policy_is_task_expression(tables, binding.init, only_all)
         }
-        .Assign | .Return | .While | .For | .Switch | .Break | .BreakValue | .Continue | .BreakLabel | .BreakLabelValue | .ContinueLabel | .Loop | .CountedLoop | .Unsafe | .Impure | .Reactive | .Shield | .Defer | .Switched | .Region | .Policy | .TaskGroup | .Layout | .AuthorityScope | .ComptimeIf | .ComptimeSwitch | .ComptimeBlock | .ContextBlock | .Live | .AssumeDet | .Transact | .Emit | .ScopeMember | .DeferClose -> false
+        .Assign | .Return | .Switch | .Jump | .Loop | .Marked | .Defer | .TaskGroup | .AuthorityScope | .ComptimeIf | .ComptimeSwitch | .ComptimeBlock | .Emit | .ScopeMember | .DeferClose -> false
     }
 }
 
@@ -1492,7 +1425,7 @@ policy_constant_bool_body: fn(tables: ASTTables, body: [StmtNode]) -> Bool {
                 if ast_expr_kind(tables, policy_without_parens(tables, expression)) == .Bool { return true }
             }
         }
-        .Val | .Assign | .While | .For | .Switch | .Break | .BreakValue | .Continue | .BreakLabel | .BreakLabelValue | .ContinueLabel | .Loop | .CountedLoop | .Unsafe | .Impure | .Reactive | .Shield | .Defer | .Switched | .Region | .Policy | .TaskGroup | .Layout | .AuthorityScope | .ComptimeIf | .ComptimeSwitch | .ComptimeBlock | .ContextBlock | .Live | .AssumeDet | .Transact | .Emit | .ScopeMember | .DeferClose -> {}
+        .Val | .Assign | .Switch | .Jump | .Loop | .Marked | .Defer | .TaskGroup | .AuthorityScope | .ComptimeIf | .ComptimeSwitch | .ComptimeBlock | .Emit | .ScopeMember | .DeferClose -> {}
     }
     false
 }
@@ -1724,13 +1657,14 @@ policy_body_directory_filter: fn(tables: ASTTables, names: NameTable, body: [Stm
 }
 
 policy_statement_walk_filter: fn(tables: ASTTables, names: NameTable, statement: StmtNode, aliases: [String:String]) -> Span? {
-    if ast_stmt_kind(tables, statement) == .For {
-        for_view: ast_stmt_for(tables, statement)
-        kind: for_view.kind
-        nested: for_view.body
-        if kind == .In(collection, _, _) {
-            if policy_is_file_walk(tables, names, collection, aliases) && policy_body_directory_filter(tables, names, ast_view_owned(nested)) {
-                return Val(ast_expr_span(tables, collection))
+    if ast_stmt_kind(tables, statement) == .Loop {
+        loop_view: ast_stmt_loop(tables, statement)
+        if loop_view.head == .For(_, _, _, kind, _) {
+            nested: loop_view.body
+            if kind == .In(collection, _, _) {
+                if policy_is_file_walk(tables, names, collection, aliases) && policy_body_directory_filter(tables, names, ast_view_owned(nested)) {
+                    return Val(ast_expr_span(tables, collection))
+                }
             }
         }
     }
@@ -1742,13 +1676,14 @@ policy_body_walk_filter: fn(tables: ASTTables, names: NameTable, body: [StmtNode
         if ast_stmt_kind(tables, body[index]) == .Val {
             val_view: ast_stmt_val(tables, body[index])
             binding: val_view.binding
-            if index + 1 < body.len() && ast_stmt_kind(tables, body[index + 1]) == .For {
-                for_view: ast_stmt_for(tables, body[index + 1])
-                kind: for_view.kind
-                nested: for_view.body
-                if kind == .In(collection, _, _) {
-                    if policy_ident_is(tables, names, collection, ast_name_text(names, binding.name)) && policy_is_file_walk(tables, names, binding.init, aliases) && policy_body_directory_filter(tables, names, ast_view_owned(nested)) {
-                        return Val(ast_expr_span(tables, binding.init))
+            if index + 1 < body.len() && ast_stmt_kind(tables, body[index + 1]) == .Loop {
+                loop_view: ast_stmt_loop(tables, body[index + 1])
+                if loop_view.head == .For(_, _, _, kind, _) {
+                    nested: loop_view.body
+                    if kind == .In(collection, _, _) {
+                        if policy_ident_is(tables, names, collection, ast_name_text(names, binding.name)) && policy_is_file_walk(tables, names, binding.init, aliases) && policy_body_directory_filter(tables, names, ast_view_owned(nested)) {
+                            return Val(ast_expr_span(tables, binding.init))
+                        }
                     }
                 }
             }
@@ -1773,74 +1708,25 @@ policy_collect_statement: fn(tables: ASTTables, names: NameTable, statement: Stm
             facts.task_groups.push(PolicySpanFact{span: span, matches: combinators == 1 && !has_all})
             pending.push(PolicyPendingBody.Body{body: nested.copy()})
         }
-        .CountedLoop -> {
-            counted_loop_view: ast_stmt_counted_loop(tables, statement)
-            init: counted_loop_view.init
-            step: counted_loop_view.step
-            nested: counted_loop_view.body
-            span: counted_loop_view.span
-            facts.counted_loops.push(PolicySpanFact{span: span, matches: policy_indexes_sequence(tables, names, init, ast_view_owned(nested))})
-            pending.push(PolicyPendingBody.Body{body: nested.copy()})
-            if step == .Val(child) { pending.push(PolicyPendingBody.Single{statement: child}) }
-        }
-        .While -> {
-            while_view: ast_stmt_while(tables, statement)
-            nested: while_view.body
-            pending.push(PolicyPendingBody.Body{body: nested.copy()})
-        }
-        .For -> {
-            for_view: ast_stmt_for(tables, statement)
-            nested: for_view.body
-            pending.push(PolicyPendingBody.Body{body: nested.copy()})
-        }
         .Loop -> {
             loop_view: ast_stmt_loop(tables, statement)
             nested: loop_view.body
-            pending.push(PolicyPendingBody.Body{body: nested.copy()})
+            if loop_view.head == .Counted(init, _, step) {
+                facts.counted_loops.push(PolicySpanFact{span: loop_view.span, matches: policy_indexes_sequence(tables, names, init, ast_view_owned(nested))})
+                pending.push(PolicyPendingBody.Body{body: nested.copy()})
+                if step == .Val(child) { pending.push(PolicyPendingBody.Single{statement: child}) }
+            } else {
+                pending.push(PolicyPendingBody.Body{body: nested.copy()})
+            }
         }
-        .Unsafe -> {
-            unsafe_view: ast_stmt_unsafe(tables, statement)
-            nested: unsafe_view.body
-            pending.push(PolicyPendingBody.Body{body: nested.copy()})
-        }
-        .Impure -> {
-            impure_view: ast_stmt_impure(tables, statement)
-            nested: impure_view.body
-            pending.push(PolicyPendingBody.Body{body: nested.copy()})
-        }
-        .Reactive -> {
-            reactive_view: ast_stmt_reactive(tables, statement)
-            nested: reactive_view.body
-            pending.push(PolicyPendingBody.Body{body: nested.copy()})
-        }
-        .Shield -> {
-            shield_view: ast_stmt_shield(tables, statement)
-            nested: shield_view.body
+        .Marked -> {
+            marked_view: ast_stmt_marked(tables, statement)
+            nested: marked_view.body
             pending.push(PolicyPendingBody.Body{body: nested.copy()})
         }
         .Defer -> {
             defer_view: ast_stmt_defer(tables, statement)
             nested: defer_view.body
-            pending.push(PolicyPendingBody.Body{body: nested.copy()})
-        }
-        .Switched -> {
-            switched_view: ast_stmt_switched(tables, statement)
-            nested: switched_view.body
-            pending.push(PolicyPendingBody.Body{body: nested.copy()})
-        }
-        .Region -> {
-            region_view: ast_stmt_region(tables, statement)
-            nested: region_view.body
-            pending.push(PolicyPendingBody.Body{body: nested.copy()})
-        }
-        .Policy -> {
-            policy_view: ast_stmt_policy(tables, statement)
-            nested: policy_view.body
-            pending.push(PolicyPendingBody.Body{body: nested.copy()})
-        }
-        .Layout -> {
-            layout_view: ast_stmt_layout(tables, statement)
-            nested: layout_view.body
             pending.push(PolicyPendingBody.Body{body: nested.copy()})
         }
         .AuthorityScope -> {
@@ -1851,26 +1737,6 @@ policy_collect_statement: fn(tables: ASTTables, names: NameTable, statement: Stm
         .ComptimeBlock -> {
             comptime_block_view: ast_stmt_comptime_block(tables, statement)
             nested: comptime_block_view.body
-            pending.push(PolicyPendingBody.Body{body: nested.copy()})
-        }
-        .ContextBlock -> {
-            context_block_view: ast_stmt_context_block(tables, statement)
-            nested: context_block_view.body
-            pending.push(PolicyPendingBody.Body{body: nested.copy()})
-        }
-        .Live -> {
-            live_view: ast_stmt_live(tables, statement)
-            nested: live_view.body
-            pending.push(PolicyPendingBody.Body{body: nested.copy()})
-        }
-        .AssumeDet -> {
-            assume_det_view: ast_stmt_assume_det(tables, statement)
-            nested: assume_det_view.body
-            pending.push(PolicyPendingBody.Body{body: nested.copy()})
-        }
-        .Transact -> {
-            transact_view: ast_stmt_transact(tables, statement)
-            nested: transact_view.body
             pending.push(PolicyPendingBody.Body{body: nested.copy()})
         }
         .ScopeMember -> {
@@ -1907,7 +1773,7 @@ policy_collect_statement: fn(tables: ASTTables, names: NameTable, statement: Stm
             if else_body == .Val(other) { pending.push(PolicyPendingBody.Body{body: other.copy()}) }
             pending.push(PolicyPendingBody.Body{body: then_body.copy()})
         }
-        .Expr | .Val | .Assign | .Return | .Break | .BreakValue | .Continue | .BreakLabel | .BreakLabelValue | .ContinueLabel | .Emit | .DeferClose -> {}
+        .Expr | .Val | .Assign | .Return | .Jump | .Emit | .DeferClose -> {}
     }
 }
 
@@ -1930,13 +1796,14 @@ policy_collect_body_facts: fn(tables: ASTTables, names: NameTable, root: [StmtNo
                             binding: val_view.binding
                             init_bare: policy_without_parens(tables, binding.init)
                             if ast_expr_kind(tables, init_bare) == .Int && ast_expr_int(tables, init_bare).value == 0 {
-                                if ast_stmt_kind(tables, body[index + 1]) == .For {
-                                    for_view: ast_stmt_for(tables, body[index + 1])
-                                    kind: for_view.kind
-                                    nested: for_view.body
-                                    span: for_view.span
-                                    if kind == .In(_, _, _) && policy_manual_counter_body(tables, names, ast_name_text(names, binding.name), ast_view_owned(nested)) {
-                                        facts.manual_counter_loops.push(span)
+                                if ast_stmt_kind(tables, body[index + 1]) == .Loop {
+                                    loop_view: ast_stmt_loop(tables, body[index + 1])
+                                    if loop_view.head == .For(_, _, _, kind, _) {
+                                        nested: loop_view.body
+                                        span: loop_view.span
+                                        if kind == .In(_, _, _) && policy_manual_counter_body(tables, names, ast_name_text(names, binding.name), ast_view_owned(nested)) {
+                                            facts.manual_counter_loops.push(span)
+                                        }
                                     }
                                 }
                             }
@@ -1967,7 +1834,7 @@ policy_statement_facts: fn(program: Program, names: NameTable, aliases: [String:
                     policy_collect_body_facts(program.tables, names, method.body, aliases, ^facts)
                 }
             }
-            .Enum(_) | .Distinct(_) | .TypeAlias(_) | .UnitFamily(_) | .Trait(_) | .Tag(_) | .EffectDecl(_) | .Impl(_) | .Const(_) | .Test(_) | .Module(_) | .TemplateLoop(_) | .MarkerDecl(_) | .FactDecl(_) -> {}
+            .Enum(_) | .Distinct(_) | .TypeAlias(_) | .UnitFamily(_) | .Trait(_) | .Impl(_) | .Const(_) | .Test(_) | .Module(_) | .Comptime(_) -> {}
         }
     }
     facts
@@ -2043,7 +1910,7 @@ policy_has_anchored_regex_capture: fn(program: Program, names: NameTable, aliase
                     if policy_body_anchored_regex_capture(program.tables, names, method.body, aliases) { return true }
                 }
             }
-            .Enum(_) | .Distinct(_) | .TypeAlias(_) | .UnitFamily(_) | .Trait(_) | .Tag(_) | .EffectDecl(_) | .Impl(_) | .Const(_) | .Test(_) | .Module(_) | .TemplateLoop(_) | .MarkerDecl(_) | .FactDecl(_) -> {}
+            .Enum(_) | .Distinct(_) | .TypeAlias(_) | .UnitFamily(_) | .Trait(_) | .Impl(_) | .Const(_) | .Test(_) | .Module(_) | .Comptime(_) -> {}
         }
     }
     false

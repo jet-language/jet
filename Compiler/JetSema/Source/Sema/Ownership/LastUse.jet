@@ -65,37 +65,22 @@ use jet_foundation.[
     ast_over_pattern_struct,
     ast_over_pattern_variant,
     ast_over_stmt_assign,
-    ast_over_stmt_assume_det,
     ast_over_stmt_authority_scope,
-    ast_over_stmt_break_label_value,
-    ast_over_stmt_break_value,
     ast_over_stmt_comptime_block,
     ast_over_stmt_comptime_if,
     ast_over_stmt_comptime_switch,
-    ast_over_stmt_context_block,
-    ast_over_stmt_counted_loop,
     ast_over_stmt_defer,
     ast_over_stmt_defer_close,
     ast_over_stmt_expr,
-    ast_over_stmt_for,
-    ast_over_stmt_impure,
+    ast_over_stmt_jump,
     ast_over_stmt_kind,
-    ast_over_stmt_layout,
-    ast_over_stmt_live,
     ast_over_stmt_loop,
-    ast_over_stmt_policy,
-    ast_over_stmt_reactive,
-    ast_over_stmt_region,
+    ast_over_stmt_marked,
     ast_over_stmt_return,
     ast_over_stmt_scope_member,
-    ast_over_stmt_shield,
     ast_over_stmt_switch,
-    ast_over_stmt_switched,
     ast_over_stmt_task_group,
-    ast_over_stmt_transact,
-    ast_over_stmt_unsafe,
     ast_over_stmt_val,
-    ast_over_stmt_while,
     ast_over_stmt_emit,
     ast_over_lvalue,
     ast_list_owned,
@@ -343,33 +328,45 @@ sema_ownership_last_use_statement: fn(type_table: Interner, type_delta: ^[Intern
         .Return -> {
             if ast_over_stmt_return(tables, own, statement).value == .Val(value) { return sema_ownership_last_use_expr(type_table, ^type_delta, ast_names, tables, own, value, name) }
         }
-        .BreakValue -> return sema_ownership_last_use_expr(type_table, ^type_delta, ast_names, tables, own, ast_over_stmt_break_value(tables, own, statement).value, name)
-        .BreakLabelValue -> return sema_ownership_last_use_expr(type_table, ^type_delta, ast_names, tables, own, ast_over_stmt_break_label_value(tables, own, statement).value, name)
-        .While -> {
-            while_view: ast_over_stmt_while(tables, own, statement)
-            // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-            return sema_ownership_last_use_expr(type_table, ^type_delta, ast_names, tables, own, while_view.cond, name) || sema_ownership_last_use_statements(type_table, ^type_delta, ast_names, tables, own, ast_view_owned(while_view.body), name)
+        .Jump -> {
+            if ast_over_stmt_jump(tables, own, statement).value == .Val(value) { return sema_ownership_last_use_expr(type_table, ^type_delta, ast_names, tables, own, value, name) }
         }
-        .For -> {
-            for_view: ast_over_stmt_for(tables, own, statement)
-            if for_view.kind == {
-                .Range(start, end, step, _) -> {
-                    if sema_ownership_last_use_expr(type_table, ^type_delta, ast_names, tables, own, start, name) || sema_ownership_last_use_expr(type_table, ^type_delta, ast_names, tables, own, end, name) {
-                        return true
-                    }
-                    if step != None {
-                        if sema_ownership_last_use_expr(type_table, ^type_delta, ast_names, tables, own, step, name) { return true }
+        .Loop -> {
+            loop_view: ast_over_stmt_loop(tables, own, statement)
+            if loop_view.head == {
+                .Forever -> {}
+                .While(cond) -> {
+                    if sema_ownership_last_use_expr(type_table, ^type_delta, ast_names, tables, own, cond, name) { return true }
+                }
+                .For(_, _, _, kind, _) -> {
+                    if kind == {
+                        .Range(start, end, step, _) -> {
+                            if sema_ownership_last_use_expr(type_table, ^type_delta, ast_names, tables, own, start, name) || sema_ownership_last_use_expr(type_table, ^type_delta, ast_names, tables, own, end, name) {
+                                return true
+                            }
+                            if step != None {
+                                if sema_ownership_last_use_expr(type_table, ^type_delta, ast_names, tables, own, step, name) { return true }
+                            }
+                        }
+                        .In(collection, step, _) | .InMut(collection, step, _) -> {
+                            if sema_ownership_last_use_expr(type_table, ^type_delta, ast_names, tables, own, collection, name) { return true }
+                            if step != None {
+                                if sema_ownership_last_use_expr(type_table, ^type_delta, ast_names, tables, own, step, name) { return true }
+                            }
+                        }
                     }
                 }
-                .In(collection, step, _) | .InMut(collection, step, _) -> {
-                    if sema_ownership_last_use_expr(type_table, ^type_delta, ast_names, tables, own, collection, name) { return true }
-                    if step != None {
-                        if sema_ownership_last_use_expr(type_table, ^type_delta, ast_names, tables, own, step, name) { return true }
+                .Counted(init, cond, step) -> {
+                    if sema_ownership_last_use_expr(type_table, ^type_delta, ast_names, tables, own, init.init, name) || sema_ownership_last_use_expr(type_table, ^type_delta, ast_names, tables, own, cond, name) {
+                        return true
+                    }
+                    if step == .Val(step_stmt) {
+                        if sema_ownership_last_use_statement(type_table, ^type_delta, ast_names, tables, own, step_stmt, name) { return true }
                     }
                 }
             }
             // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-            return sema_ownership_last_use_statements(type_table, ^type_delta, ast_names, tables, own, ast_view_owned(for_view.body), name)
+            return sema_ownership_last_use_statements(type_table, ^type_delta, ast_names, tables, own, ast_view_owned(loop_view.body), name)
         }
         .Switch -> {
             switch_view: ast_over_stmt_switch(tables, own, statement)
@@ -381,53 +378,30 @@ sema_ownership_last_use_statement: fn(type_table: Interner, type_delta: ^[Intern
             // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
             return sema_ownership_last_use_switch(type_table, ^type_delta, ast_names, tables, own, comptime_switch_view.subject, ast_view_owned(comptime_switch_view.arms), ast_list_owned(comptime_switch_view.else_body), name)
         }
-        .CountedLoop -> {
-            counted_loop_view: ast_over_stmt_counted_loop(tables, own, statement)
-            if sema_ownership_last_use_expr(type_table, ^type_delta, ast_names, tables, own, counted_loop_view.init.init, name) || sema_ownership_last_use_expr(type_table, ^type_delta, ast_names, tables, own, counted_loop_view.cond, name) {
-                return true
-            }
-            if counted_loop_view.step == .Val(step) {
-                if sema_ownership_last_use_statement(type_table, ^type_delta, ast_names, tables, own, step, name) { return true }
+        .Marked -> {
+            marked_view: ast_over_stmt_marked(tables, own, statement)
+            if marked_view.kind == {
+                .Switched(marker) -> {
+                    if ast_over_name_text(ast_names, own, marker.name) == MARKER_OFF { return false }
+                }
+                .ContextBlock(fields) -> {
+                    loop field_index in 0..<fields.len() {
+                        if sema_ownership_last_use_expr(type_table, ^type_delta, ast_names, tables, own, fields[field_index].value, name) { return true }
+                    }
+                }
+                .Unsafe(_, _) | .Impure(_, _) | .Reactive | .Shield | .Region(_, _) | .Policy(_) | .Layout(_, _) | .Transact(_) | .AssumeDet(_, _) | .Live -> {}
             }
             // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-            return sema_ownership_last_use_statements(type_table, ^type_delta, ast_names, tables, own, ast_view_owned(counted_loop_view.body), name)
+            return sema_ownership_last_use_statements(type_table, ^type_delta, ast_names, tables, own, ast_view_owned(marked_view.body), name)
         }
-        .Switched -> {
-            switched_view: ast_over_stmt_switched(tables, own, statement)
-            if ast_over_name_text(ast_names, own, switched_view.marker.name) == MARKER_OFF { return false }
-            // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-            return sema_ownership_last_use_statements(type_table, ^type_delta, ast_names, tables, own, ast_view_owned(switched_view.body), name)
-        }
-        // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-        .Loop -> return sema_ownership_last_use_statements(type_table, ^type_delta, ast_names, tables, own, ast_view_owned(ast_over_stmt_loop(tables, own, statement).body), name)
-        // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-        .Unsafe -> return sema_ownership_last_use_statements(type_table, ^type_delta, ast_names, tables, own, ast_view_owned(ast_over_stmt_unsafe(tables, own, statement).body), name)
-        // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-        .Impure -> return sema_ownership_last_use_statements(type_table, ^type_delta, ast_names, tables, own, ast_view_owned(ast_over_stmt_impure(tables, own, statement).body), name)
-        // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-        .Reactive -> return sema_ownership_last_use_statements(type_table, ^type_delta, ast_names, tables, own, ast_view_owned(ast_over_stmt_reactive(tables, own, statement).body), name)
-        // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-        .Shield -> return sema_ownership_last_use_statements(type_table, ^type_delta, ast_names, tables, own, ast_view_owned(ast_over_stmt_shield(tables, own, statement).body), name)
         // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
         .Defer -> return sema_ownership_last_use_statements(type_table, ^type_delta, ast_names, tables, own, ast_view_owned(ast_over_stmt_defer(tables, own, statement).body), name)
         // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-        .Region -> return sema_ownership_last_use_statements(type_table, ^type_delta, ast_names, tables, own, ast_view_owned(ast_over_stmt_region(tables, own, statement).body), name)
-        // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-        .Policy -> return sema_ownership_last_use_statements(type_table, ^type_delta, ast_names, tables, own, ast_view_owned(ast_over_stmt_policy(tables, own, statement).body), name)
-        // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
         .TaskGroup -> return sema_ownership_last_use_statements(type_table, ^type_delta, ast_names, tables, own, ast_view_owned(ast_over_stmt_task_group(tables, own, statement).body), name)
-        // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-        .Layout -> return sema_ownership_last_use_statements(type_table, ^type_delta, ast_names, tables, own, ast_view_owned(ast_over_stmt_layout(tables, own, statement).body), name)
         // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
         .AuthorityScope -> return sema_ownership_last_use_statements(type_table, ^type_delta, ast_names, tables, own, ast_view_owned(ast_over_stmt_authority_scope(tables, own, statement).body), name)
         // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-        .Transact -> return sema_ownership_last_use_statements(type_table, ^type_delta, ast_names, tables, own, ast_view_owned(ast_over_stmt_transact(tables, own, statement).body), name)
-        // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-        .AssumeDet -> return sema_ownership_last_use_statements(type_table, ^type_delta, ast_names, tables, own, ast_view_owned(ast_over_stmt_assume_det(tables, own, statement).body), name)
-        // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
         .ComptimeBlock -> return sema_ownership_last_use_statements(type_table, ^type_delta, ast_names, tables, own, ast_view_owned(ast_over_stmt_comptime_block(tables, own, statement).body), name)
-        // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-        .Live -> return sema_ownership_last_use_statements(type_table, ^type_delta, ast_names, tables, own, ast_view_owned(ast_over_stmt_live(tables, own, statement).body), name)
         .ComptimeIf -> {
             comptime_if_view: ast_over_stmt_comptime_if(tables, own, statement)
             // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
@@ -436,17 +410,8 @@ sema_ownership_last_use_statement: fn(type_table: Interner, type_delta: ^[Intern
             }
             if comptime_if_view.else_body == .Val(else_body) { return sema_ownership_last_use_statements(type_table, ^type_delta, ast_names, tables, own, else_body.copy(), name) }
         }
-        .ContextBlock -> {
-            context_block_view: ast_over_stmt_context_block(tables, own, statement)
-            loop field_index in 0..<context_block_view.fields.len() {
-                if sema_ownership_last_use_expr(type_table, ^type_delta, ast_names, tables, own, context_block_view.fields[field_index].value, name) { return true }
-            }
-            // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-            return sema_ownership_last_use_statements(type_table, ^type_delta, ast_names, tables, own, ast_view_owned(context_block_view.body), name)
-        }
         // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
         .ScopeMember -> return sema_ownership_last_use_statements(type_table, ^type_delta, ast_names, tables, own, ast_view_owned(ast_over_stmt_scope_member(tables, own, statement).body), name)
-        .Break | .Continue | .BreakLabel | .ContinueLabel -> {}
     }
     false
 }
@@ -506,35 +471,34 @@ priv sema_ownership_binding_frame_for: fn(scopes: SemaScopeTable, name: String, 
 // Whether `statement` is a loop whose repeating region (body, condition, step,
 // or iterated collection when already inside its body) reads `name`.
 priv sema_ownership_loop_repeating_uses: fn(type_table: Interner, type_delta: ^[InternerDelta], ast_names: NameTable, tables: ASTTables, own: ASTTables, statement: StmtNode, name: String, in_body: Bool) -> Bool {
-    if ast_over_stmt_kind(tables, own, statement) == {
-        .Loop -> return sema_ownership_last_use_statements(type_table, ^type_delta, ast_names, tables, own, ast_view_owned(ast_over_stmt_loop(tables, own, statement).body), name)
-        .While -> {
-            while_view: ast_over_stmt_while(tables, own, statement)
-            return sema_ownership_last_use_expr(type_table, ^type_delta, ast_names, tables, own, while_view.cond, name) || sema_ownership_last_use_statements(type_table, ^type_delta, ast_names, tables, own, ast_view_owned(while_view.body), name)
-        }
-        .For -> {
-            for_view: ast_over_stmt_for(tables, own, statement)
-            if in_body {
-                if for_view.kind == {
-                    .In(collection, step, _) | .InMut(collection, step, _) -> {
-                        if sema_ownership_last_use_expr(type_table, ^type_delta, ast_names, tables, own, collection, name) { return true }
-                        if step != None && sema_ownership_last_use_expr(type_table, ^type_delta, ast_names, tables, own, step, name) { return true }
+    if ast_over_stmt_kind(tables, own, statement) == .Loop {
+        loop_view: ast_over_stmt_loop(tables, own, statement)
+        if loop_view.head == {
+            .Forever -> {}
+            .While(cond) -> {
+                if sema_ownership_last_use_expr(type_table, ^type_delta, ast_names, tables, own, cond, name) { return true }
+            }
+            .For(_, _, _, kind, _) -> {
+                if in_body {
+                    if kind == {
+                        .In(collection, step, _) | .InMut(collection, step, _) -> {
+                            if sema_ownership_last_use_expr(type_table, ^type_delta, ast_names, tables, own, collection, name) { return true }
+                            if step != None && sema_ownership_last_use_expr(type_table, ^type_delta, ast_names, tables, own, step, name) { return true }
+                        }
+                        .Range(_, _, _, _) -> {}
                     }
-                    .Range(_, _, _, _) -> {}
                 }
             }
-            return sema_ownership_last_use_statements(type_table, ^type_delta, ast_names, tables, own, ast_view_owned(for_view.body), name)
-        }
-        .CountedLoop -> {
-            counted_loop_view: ast_over_stmt_counted_loop(tables, own, statement)
-            if sema_ownership_last_use_expr(type_table, ^type_delta, ast_names, tables, own, counted_loop_view.cond, name) { return true }
-            if counted_loop_view.step == .Val(step) {
-                if sema_ownership_last_use_statement(type_table, ^type_delta, ast_names, tables, own, step, name) { return true }
+            .Counted(_, cond, step) -> {
+                if sema_ownership_last_use_expr(type_table, ^type_delta, ast_names, tables, own, cond, name) { return true }
+                if step == .Val(step_stmt) {
+                    if sema_ownership_last_use_statement(type_table, ^type_delta, ast_names, tables, own, step_stmt, name) { return true }
+                }
             }
-            return sema_ownership_last_use_statements(type_table, ^type_delta, ast_names, tables, own, ast_view_owned(counted_loop_view.body), name)
         }
-        .Expr | .Emit | .DeferClose | .Val | .Assign | .Return | .BreakValue | .BreakLabelValue | .Switch | .ComptimeSwitch | .Switched | .Unsafe | .Impure | .Reactive | .Shield | .Defer | .Region | .Policy | .TaskGroup | .Layout | .AuthorityScope | .Transact | .AssumeDet | .ComptimeBlock | .Live | .ComptimeIf | .ContextBlock | .ScopeMember | .Break | .Continue | .BreakLabel | .ContinueLabel -> false
+        return sema_ownership_last_use_statements(type_table, ^type_delta, ast_names, tables, own, ast_view_owned(loop_view.body), name)
     }
+    false
 }
 
 // Whether some enclosing tail frame reads `name` at or after its start, or an
@@ -579,7 +543,7 @@ sema_ownership_name_live_after_symbol: fn(type_table: Interner, type_delta: ^[In
         if at >= 0 && last_read == at && at < check.tail_store.bodies[body_id].statements.len() {
             enclosing_stmt: check.tail_store.bodies[body_id].statements[at]
             enclosing_kind: ast_over_stmt_kind(tables, check.tables_own, enclosing_stmt)
-            if enclosing_kind == .Loop || enclosing_kind == .While || enclosing_kind == .For || enclosing_kind == .CountedLoop {
+            if enclosing_kind == .Loop {
                 if !binding_frame_loaded {
                     binding_frame = sema_ownership_binding_frame_for(check.scopes, name, target_id)
                     binding_frame_loaded = true

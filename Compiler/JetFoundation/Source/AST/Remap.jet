@@ -36,7 +36,6 @@ ast_tables_remap_names: fn(tables: ^ASTTables, base: Int, remap: [Name]) {
     ast_remap_pool(^tables.list_pipe_step, base, remap, ast_remap_pipestep)
     ast_remap_pool(^tables.list_switch_arm, base, remap, ast_remap_switcharm)
     ast_remap_pool(^tables.list_named_span, base, remap, ast_remap_namedspan)
-    ast_remap_pool(^tables.list_context_field, base, remap, ast_remap_contextfield)
     ast_remap_pool(^tables.list_pat_slot, base, remap, ast_remap_patslot)
     ast_remap_pool(^tables.list_struct_pat_field, base, remap, ast_remap_structpatfield)
     ast_remap_pool(^tables.list_map_pat_entry, base, remap, ast_remap_mappatentry)
@@ -45,7 +44,8 @@ ast_tables_remap_names: fn(tables: ^ASTTables, base: Int, remap: [Name]) {
     ast_remap_pool(^tables.or_fallbacks, base, remap, ast_remap_orfallback)
     ast_remap_pool(^tables.lambdas, base, remap, ast_remap_lambda)
     ast_remap_pool(^tables.bindings, base, remap, ast_remap_binding)
-    ast_remap_pool(^tables.for_kinds, base, remap, ast_remap_forkind)
+    ast_remap_pool(^tables.loop_heads, base, remap, ast_remap_loophead)
+    ast_remap_pool(^tables.marked_kinds, base, remap, ast_remap_markedkind)
     ast_remap_pool(^tables.markers, base, remap, ast_remap_marker)
     ast_remap_pool(^tables.task_group_args, base, remap, ast_remap_taskgroupargs)
     ast_remap_pool(^tables.pattern_type_heads, base, remap, ast_remap_patterntypehead)
@@ -358,13 +358,6 @@ ast_remap_derivebodyitem: fn(owned: ^^DeriveBodyItem, base: Int, remap: [Name]) 
         .Stmt(f0) -> {
             DeriveBodyItem.Stmt{value: ast_remap_stmt(f0, base, remap)}
         }
-        .Loop(f0, f1, f2, f3, f4) -> {
-            ^xs_47: [DeriveBodyItem]{}
-            loop el_48 in f3 {
-                xs_47.push(ast_remap_derivebodyitem(el_48, base, remap))
-            }
-            DeriveBodyItem.Loop{var: ast_remap_name(f0, base, remap), var_span: f1, source: ast_remap_expr(f2, base, remap), body: xs_47.move(), span: f4}
-        }
         .If(f0, f1, f2, f3, f4) -> {
             ^xs_49: [DeriveBodyItem]{}
             loop el_50 in f2 {
@@ -656,6 +649,60 @@ ast_remap_forkind: fn(owned: ^^ForKind, base: Int, remap: [Name]) -> ForKind {
     }
 }
 
+ast_remap_loophead: fn(owned: ^^LoopHead, base: Int, remap: [Name]) -> LoopHead {
+    value: owned.move()
+    if value == {
+        .Forever -> LoopHead.Forever
+        .While(cond) -> LoopHead.While{cond: ast_remap_expr(cond, base, remap)}
+        .For(var, var_span, var2, kind, auto_vectorization) -> {
+            remapped_var2: if var2 == .Val(ns) { Val(ast_remap_namedspan(ns, base, remap)) } else { None }
+            LoopHead.For{
+                var: ast_remap_name(var, base, remap),
+                var_span: var_span,
+                var2: remapped_var2,
+                kind: ast_remap_forkind(kind, base, remap),
+                auto_vectorization: auto_vectorization,
+            }
+        }
+        .Counted(init, cond, step) -> {
+            remapped_step: if step == .Val(s) { Val(ast_remap_stmt(s, base, remap)) } else { None }
+            LoopHead.Counted{
+                init: ast_remap_binding(init, base, remap),
+                cond: ast_remap_expr(cond, base, remap),
+                step: remapped_step,
+            }
+        }
+    }
+}
+
+ast_remap_markedkind: fn(owned: ^^MarkedKind, base: Int, remap: [Name]) -> MarkedKind {
+    value: owned.move()
+    if value == {
+        .Unsafe(audit, audit_expr) -> {
+            remapped_expr: if audit_expr == .Val(e) { Val(ast_remap_expr(e, base, remap)) } else { None }
+            MarkedKind.Unsafe{audit: ast_remap_name(audit, base, remap), audit_expr: remapped_expr}
+        }
+        .Impure(reason, reason_expr) -> {
+            remapped_expr: if reason_expr == .Val(e) { Val(ast_remap_expr(e, base, remap)) } else { None }
+            MarkedKind.Impure{reason: ast_remap_name(reason, base, remap), reason_expr: remapped_expr}
+        }
+        .Reactive -> MarkedKind.Reactive
+        .Shield -> MarkedKind.Shield
+        .Switched(marker) -> MarkedKind.Switched{marker: ast_remap_marker(marker, base, remap)}
+        .Region(name, name_span) -> MarkedKind.Region{name: ast_remap_name(name, base, remap), name_span: name_span}
+        .Policy(declarations) -> MarkedKind.Policy{declarations: declarations}
+        .Layout(name, name_span) -> MarkedKind.Layout{name: ast_remap_name(name, base, remap), name_span: name_span}
+        .ContextBlock(fields) -> {
+            ^out_fields: [ContextField]{}
+            loop field in fields { out_fields.push(ast_remap_contextfield(field, base, remap)) }
+            MarkedKind.ContextBlock{fields: out_fields.move()}
+        }
+        .Live -> MarkedKind.Live
+        .AssumeDet(reason, reason_expr) -> MarkedKind.AssumeDet{reason: ast_remap_name(reason, base, remap), reason_expr: ast_remap_expr(reason_expr, base, remap)}
+        .Transact(implicit) -> MarkedKind.Transact{implicit: implicit}
+    }
+}
+
 ast_remap_func: fn(owned: ^^Func, base: Int, remap: [Name]) -> Func {
     ^value: owned.move()
     value.name = ast_remap_name(value.name, base, remap)
@@ -818,6 +865,10 @@ ast_remap_impldef: fn(owned: ^^ImplDef, base: Int, remap: [Name]) -> ImplDef {
         xs_215.push(ast_remap_typeparam(el_216, base, remap))
     }
     value.type_params = xs_215.move()
+    res_derive: if value.derive.move() == .Val(opt_derive) {
+        Val(ast_remap_markerdecl(opt_derive, base, remap))
+    } else { None }
+    value.derive = res_derive
     value.move()
 }
 
@@ -895,9 +946,6 @@ ast_remap_item: fn(owned: ^^Item, base: Int, remap: [Name]) -> Item {
         .Trait(f0) -> {
             Item.Trait{value: ast_remap_traitdef(f0, base, remap)}
         }
-        .Tag(f0) -> {
-            Item.Tag{value: ast_remap_tagdef(f0, base, remap)}
-        }
         .Impl(f0) -> {
             Item.Impl{value: ast_remap_impldef(f0, base, remap)}
         }
@@ -910,23 +958,25 @@ ast_remap_item: fn(owned: ^^Item, base: Int, remap: [Name]) -> Item {
         .Module(f0) -> {
             Item.Module{value: ast_remap_moduledef(f0, base, remap)}
         }
-        .TemplateLoop(f0) -> {
-            Item.TemplateLoop{value: ast_remap_itemtemplateloop(f0, base, remap)}
+        .Comptime(f0) -> {
+            Item.Comptime{value: ast_remap_comptimeitem(f0, base, remap)}
         }
-        .MarkerDecl(f0) -> {
-            Item.MarkerDecl{value: ast_remap_markerdecl(f0, base, remap)}
-        }
-        .FactDecl(f0) -> {
-            Item.FactDecl{value: ast_remap_factdecl(f0, base, remap)}
-        }
-        .EffectDecl(_) -> value
     }
 }
 
-ast_remap_itemtemplateloop: fn(owned: ^^ItemTemplateLoop, base: Int, remap: [Name]) -> ItemTemplateLoop {
+ast_remap_comptimeorigin: fn(owned: ^^ComptimeOrigin, base: Int, remap: [Name]) -> ComptimeOrigin {
+    value: owned.move()
+    if value == {
+        .RunBlock -> ComptimeOrigin.RunBlock
+        .TemplateLoop(f0, f1, f2) -> {
+            ComptimeOrigin.TemplateLoop{var: ast_remap_name(f0, base, remap), var_span: f1, source: ast_remap_expr(f2, base, remap)}
+        }
+    }
+}
+
+ast_remap_comptimeitem: fn(owned: ^^ComptimeItem, base: Int, remap: [Name]) -> ComptimeItem {
     ^value: owned.move()
-    value.var = ast_remap_name(value.var, base, remap)
-    value.source = ast_remap_expr(value.source, base, remap)
+    value.origin = ast_remap_comptimeorigin(value.origin.move(), base, remap)
     ^xs_221: [DeriveBodyItem]{}
     loop el_222 in value.body.move() {
         xs_221.push(ast_remap_derivebodyitem(el_222, base, remap))
@@ -1583,6 +1633,10 @@ ast_remap_structdef: fn(owned: ^^StructDef, base: Int, remap: [Name]) -> StructD
         Val(ast_remap_effectimpl(opt_461, base, remap))
     } else { None }
     value.effect_impl = res_462
+    res_tag: if value.tag.move() == .Val(opt_tag) {
+        Val(ast_remap_tagdef(opt_tag, base, remap))
+    } else { None }
+    value.tag = res_tag
     res_464: if value.fact.move() == .Val(opt_463) {
         Val(ast_remap_factdecl(opt_463, base, remap))
     } else { None }

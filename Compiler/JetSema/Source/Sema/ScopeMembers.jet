@@ -33,26 +33,14 @@ use jet_foundation.[
     ast_expr_method_call,
     ast_expr_paren,
     ast_expr_str,
-    ast_stmt_assume_det,
     ast_stmt_authority_scope,
     ast_stmt_comptime_block,
-    ast_stmt_context_block,
-    ast_stmt_counted_loop,
-    ast_stmt_for,
-    ast_stmt_impure,
     ast_stmt_kind,
-    ast_stmt_layout,
-    ast_stmt_live,
     ast_stmt_loop,
-    ast_stmt_policy,
-    ast_stmt_reactive,
-    ast_stmt_region,
+    ast_stmt_marked,
     ast_stmt_scope_member,
     ast_stmt_switch,
     ast_stmt_task_group,
-    ast_stmt_transact,
-    ast_stmt_unsafe,
-    ast_stmt_while,
     TypeID,
     Interner,
     InternerDelta,
@@ -229,7 +217,7 @@ sema_scope_members_registry_add_program: fn(type_table: Interner, type_delta: ^[
         if !sema_scope_members_registry_add_declaration(type_table, ^type_delta, ast_names, ^registry, program.tables, declaration.declaration) { return false }
     }
     loop item in program.items {
-        if item == .Tag(tag) {
+        if item == .Struct(definition) && definition.tag == .Val(tag) {
             tag_name: ast_name_text(ast_names, tag.name)
             registry.marker_rules.push(
                 SemaScopeMembersMarkerRule{
@@ -426,7 +414,7 @@ sema_scope_members_check: fn(type_table: Interner, type_delta: ^[InternerDelta],
                     }
                 }
             }
-            .Distinct(_) | .TypeAlias(_) | .UnitFamily(_) | .Trait(_) | .Tag(_) | .EffectDecl(_) | .Const(_) | .Module(_) | .TemplateLoop(_) | .MarkerDecl(_) | .FactDecl(_) -> {}
+            .Distinct(_) | .TypeAlias(_) | .UnitFamily(_) | .Trait(_) | .Const(_) | .Module(_) | .Comptime(_) -> {}
         }
     }
     diagnostics
@@ -564,59 +552,24 @@ sema_scope_members_walk_children: fn(ast_names: NameTable, tables: ASTTables, st
             loop arm in arms { sema_scope_members_walk(ast_names, tables, arm.body, nested, ^diagnostics) }
             if else_body == .Val(body) { sema_scope_members_walk(ast_names, tables, body.copy(), nested, ^diagnostics) }
         }
-        .While -> {
-            while_view: ast_stmt_while(tables, statement)
-            body: while_view.body
-            sema_scope_members_walk(ast_names, tables, body.copy(), nested, ^diagnostics)
-        }
-        .For -> {
-            for_view: ast_stmt_for(tables, statement)
-            body: for_view.body
-            sema_scope_members_walk(ast_names, tables, body.copy(), nested, ^diagnostics)
-        }
         .Loop -> {
             loop_view: ast_stmt_loop(tables, statement)
             body: loop_view.body
             sema_scope_members_walk(ast_names, tables, body.copy(), nested, ^diagnostics)
         }
-        .CountedLoop -> {
-            counted_loop_view: ast_stmt_counted_loop(tables, statement)
-            body: counted_loop_view.body
-            sema_scope_members_walk(ast_names, tables, body.copy(), nested, ^diagnostics)
-        }
-        .Unsafe -> {
-            unsafe_view: ast_stmt_unsafe(tables, statement)
-            body: unsafe_view.body
-            sema_scope_members_walk(ast_names, tables, body.copy(), nested, ^diagnostics)
-        }
-        .Impure -> {
-            impure_view: ast_stmt_impure(tables, statement)
-            body: impure_view.body
-            sema_scope_members_walk(ast_names, tables, body.copy(), nested, ^diagnostics)
-        }
-        .Reactive -> {
-            reactive_view: ast_stmt_reactive(tables, statement)
-            body: reactive_view.body
-            sema_scope_members_walk(ast_names, tables, body.copy(), nested, ^diagnostics)
-        }
-        .Region -> {
-            region_view: ast_stmt_region(tables, statement)
-            body: region_view.body
-            sema_scope_members_walk(ast_names, tables, body.copy(), nested, ^diagnostics)
-        }
-        .Policy -> {
-            policy_view: ast_stmt_policy(tables, statement)
-            body: policy_view.body
-            sema_scope_members_walk(ast_names, tables, body.copy(), nested, ^diagnostics)
+        .Marked -> {
+            marked_view: ast_stmt_marked(tables, statement)
+            if marked_view.kind == {
+                .Shield | .Switched(_) -> {}
+                .Unsafe(_, _) | .Impure(_, _) | .Reactive | .Region(_, _) | .Policy(_) | .Layout(_, _) | .ContextBlock(_) | .Live | .AssumeDet(_, _) | .Transact(_) -> {
+                    body: marked_view.body
+                    sema_scope_members_walk(ast_names, tables, body.copy(), nested, ^diagnostics)
+                }
+            }
         }
         .TaskGroup -> {
             task_group_view: ast_stmt_task_group(tables, statement)
             body: task_group_view.body
-            sema_scope_members_walk(ast_names, tables, body.copy(), nested, ^diagnostics)
-        }
-        .Layout -> {
-            layout_view: ast_stmt_layout(tables, statement)
-            body: layout_view.body
             sema_scope_members_walk(ast_names, tables, body.copy(), nested, ^diagnostics)
         }
         .AuthorityScope -> {
@@ -629,31 +582,11 @@ sema_scope_members_walk_children: fn(ast_names: NameTable, tables: ASTTables, st
             body: comptime_block_view.body
             sema_scope_members_walk(ast_names, tables, body.copy(), nested, ^diagnostics)
         }
-        .ContextBlock -> {
-            context_block_view: ast_stmt_context_block(tables, statement)
-            body: context_block_view.body
-            sema_scope_members_walk(ast_names, tables, body.copy(), nested, ^diagnostics)
-        }
-        .Live -> {
-            live_view: ast_stmt_live(tables, statement)
-            body: live_view.body
-            sema_scope_members_walk(ast_names, tables, body.copy(), nested, ^diagnostics)
-        }
-        .AssumeDet -> {
-            assume_det_view: ast_stmt_assume_det(tables, statement)
-            body: assume_det_view.body
-            sema_scope_members_walk(ast_names, tables, body.copy(), nested, ^diagnostics)
-        }
-        .Transact -> {
-            transact_view: ast_stmt_transact(tables, statement)
-            body: transact_view.body
-            sema_scope_members_walk(ast_names, tables, body.copy(), nested, ^diagnostics)
-        }
         .ScopeMember -> {
             scope_member_view: ast_stmt_scope_member(tables, statement)
             body: scope_member_view.body
             sema_scope_members_walk(ast_names, tables, body.copy(), nested, ^diagnostics)
         }
-        .Expr | .Val | .Assign | .Return | .Break | .BreakValue | .Continue | .BreakLabel | .BreakLabelValue | .ContinueLabel | .Shield | .Defer | .Switched | .ComptimeIf | .ComptimeSwitch | .Emit | .DeferClose -> {}
+        .Expr | .Val | .Assign | .Return | .Jump | .Defer | .ComptimeIf | .ComptimeSwitch | .Emit | .DeferClose -> {}
     }
 }

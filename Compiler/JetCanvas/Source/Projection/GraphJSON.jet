@@ -27,33 +27,19 @@ use {
         ast_expr_or_fallback,
         ast_expr_try,
         ast_stmt_assign,
-        ast_stmt_assume_det,
         ast_stmt_authority_scope,
         ast_stmt_comptime_block,
         ast_stmt_comptime_if,
         ast_stmt_comptime_switch,
-        ast_stmt_context_block,
-        ast_stmt_counted_loop,
         ast_stmt_defer,
         ast_stmt_expr,
-        ast_stmt_for,
-        ast_stmt_impure,
         ast_stmt_kind,
-        ast_stmt_layout,
-        ast_stmt_live,
         ast_stmt_loop,
-        ast_stmt_policy,
-        ast_stmt_reactive,
-        ast_stmt_region,
+        ast_stmt_marked,
         ast_stmt_scope_member,
-        ast_stmt_shield,
         ast_stmt_switch,
-        ast_stmt_switched,
         ast_stmt_task_group,
-        ast_stmt_transact,
-        ast_stmt_unsafe,
         ast_stmt_val,
-        ast_stmt_while,
         ast_lvalue,
         ast_list_owned,
         ast_view_owned,
@@ -393,69 +379,19 @@ execution_stmt: fn(g: ^GraphBuilder, src: String, stmt: StmtNode) -> ExecutionFl
             else_body: ast_list_owned(ast_stmt_comptime_if(g.tables, stmt).else_body)
             execution_arms(^g, src, stmt, [[StmtNode]]{then_body}, else_body)
         }
-        .While -> {
-            body: ast_view_owned(ast_stmt_while(g.tables, stmt).body)
-            execution_loop(^g, src, stmt, body)
-        }
-        .For -> {
-            body: ast_view_owned(ast_stmt_for(g.tables, stmt).body)
-            execution_loop(^g, src, stmt, body)
-        }
         .Loop -> {
             body: ast_view_owned(ast_stmt_loop(g.tables, stmt).body)
             execution_loop(^g, src, stmt, body)
         }
-        .CountedLoop -> {
-            body: ast_view_owned(ast_stmt_counted_loop(g.tables, stmt).body)
-            execution_loop(^g, src, stmt, body)
-        }
-        .Switched -> {
-            marker: ast_stmt_switched(g.tables, stmt).marker
-            body: ast_view_owned(ast_stmt_switched(g.tables, stmt).body)
-            if switched_off(ast_name_text(g.ast_names, marker.name)) { empty_flow() } else { execution_block(^g, src, body) }
-        }
-        .Unsafe -> {
-            body: ast_view_owned(ast_stmt_unsafe(g.tables, stmt).body)
-            execution_block(^g, src, body)
-        }
-        .Impure -> {
-            body: ast_view_owned(ast_stmt_impure(g.tables, stmt).body)
-            execution_block(^g, src, body)
-        }
-        .AssumeDet -> {
-            body: ast_view_owned(ast_stmt_assume_det(g.tables, stmt).body)
-            execution_block(^g, src, body)
-        }
-        .Reactive -> {
-            body: ast_view_owned(ast_stmt_reactive(g.tables, stmt).body)
-            execution_block(^g, src, body)
-        }
-        .Shield -> {
-            body: ast_view_owned(ast_stmt_shield(g.tables, stmt).body)
-            execution_block(^g, src, body)
+        .Marked -> {
+            body: ast_view_owned(ast_stmt_marked(g.tables, stmt).body)
+            is_switched_off: if ast_stmt_marked(g.tables, stmt).kind == .Switched(marker) {
+                switched_off(ast_name_text(g.ast_names, marker.name))
+            } else { false }
+            if is_switched_off { empty_flow() } else { execution_block(^g, src, body) }
         }
         .Defer -> {
             body: ast_view_owned(ast_stmt_defer(g.tables, stmt).body)
-            execution_block(^g, src, body)
-        }
-        .Live -> {
-            body: ast_view_owned(ast_stmt_live(g.tables, stmt).body)
-            execution_block(^g, src, body)
-        }
-        .Region -> {
-            body: ast_view_owned(ast_stmt_region(g.tables, stmt).body)
-            execution_block(^g, src, body)
-        }
-        .Layout -> {
-            body: ast_view_owned(ast_stmt_layout(g.tables, stmt).body)
-            execution_block(^g, src, body)
-        }
-        .Policy -> {
-            body: ast_view_owned(ast_stmt_policy(g.tables, stmt).body)
-            execution_block(^g, src, body)
-        }
-        .ContextBlock -> {
-            body: ast_view_owned(ast_stmt_context_block(g.tables, stmt).body)
             execution_block(^g, src, body)
         }
         .TaskGroup -> {
@@ -470,15 +406,11 @@ execution_stmt: fn(g: ^GraphBuilder, src: String, stmt: StmtNode) -> ExecutionFl
             body: ast_view_owned(ast_stmt_comptime_block(g.tables, stmt).body)
             execution_block(^g, src, body)
         }
-        .Transact -> {
-            body: ast_view_owned(ast_stmt_transact(g.tables, stmt).body)
-            execution_block(^g, src, body)
-        }
         .ScopeMember -> {
             body: ast_view_owned(ast_stmt_scope_member(g.tables, stmt).body)
             execution_block(^g, src, body)
         }
-        .Expr | .Val | .Assign | .Return | .Break | .BreakValue | .Continue | .BreakLabel | .BreakLabelValue | .ContinueLabel | .Emit | .DeferClose -> {
+        .Expr | .Val | .Assign | .Return | .Jump | .Emit | .DeferClose -> {
             node: direct_execution_node(g, stmt) ?? return empty_flow()
             ^exits: [ExecutionEndpoint]{}
             if !stmt_is_terminal(g.tables, stmt) && exec_output(g, node.id, "then") == .Val(pin) {
@@ -491,8 +423,8 @@ execution_stmt: fn(g: ^GraphBuilder, src: String, stmt: StmtNode) -> ExecutionFl
 
 stmt_is_terminal: fn(tables: ASTTables, stmt: StmtNode) -> Bool {
     if ast_stmt_kind(tables, stmt) == {
-        .Return | .Break | .BreakValue | .BreakLabel | .BreakLabelValue | .Continue | .ContinueLabel -> true
-        .Expr | .Val | .Assign | .While | .For | .Switch | .Loop | .CountedLoop | .Unsafe | .Impure | .Reactive | .Shield | .Defer | .Switched | .Region | .Policy | .TaskGroup | .Layout | .AuthorityScope | .ComptimeIf | .ComptimeSwitch | .ComptimeBlock | .ContextBlock | .Live | .AssumeDet | .Transact | .Emit | .ScopeMember | .DeferClose -> false
+        .Return | .Jump -> true
+        .Expr | .Val | .Assign | .Switch | .Loop | .Marked | .Defer | .TaskGroup | .AuthorityScope | .ComptimeIf | .ComptimeSwitch | .ComptimeBlock | .Emit | .ScopeMember | .DeferClose -> false
     }
 }
 
@@ -536,7 +468,7 @@ stmt_execution_anchor: fn(tables: ASTTables, stmt: StmtNode) -> Span {
             expr: expr_view.expr
             expr_execution_anchor(tables, expr)
         }
-        .Return | .While | .For | .Switch | .Break | .BreakValue | .Continue | .BreakLabel | .BreakLabelValue | .ContinueLabel | .Loop | .CountedLoop | .Unsafe | .Impure | .Reactive | .Shield | .Defer | .Switched | .Region | .Policy | .TaskGroup | .Layout | .AuthorityScope | .ComptimeIf | .ComptimeSwitch | .ComptimeBlock | .ContextBlock | .Live | .AssumeDet | .Transact | .Emit | .ScopeMember | .DeferClose -> jfmt_stmt_span(tables, tables, stmt)
+        .Return | .Switch | .Jump | .Loop | .Marked | .Defer | .TaskGroup | .AuthorityScope | .ComptimeIf | .ComptimeSwitch | .ComptimeBlock | .Emit | .ScopeMember | .DeferClose -> jfmt_stmt_span(tables, tables, stmt)
     }
 }
 

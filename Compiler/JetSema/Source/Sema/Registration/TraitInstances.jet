@@ -13,6 +13,7 @@ use {
     jet_foundation.[
         ASTTables,
         AccessConvention,
+        ast_list_owned,
         CallLabel,
         Diagnostic,
         ExprNode,
@@ -70,36 +71,21 @@ use {
         ast_name_is,
         ast_name_text,
         ast_stmt_assign,
-        ast_stmt_assume_det,
         ast_stmt_authority_scope,
-        ast_stmt_break_label_value,
-        ast_stmt_break_value,
         ast_stmt_comptime_block,
         ast_stmt_comptime_if,
         ast_stmt_comptime_switch,
-        ast_stmt_context_block,
-        ast_stmt_counted_loop,
         ast_stmt_defer,
         ast_stmt_expr,
-        ast_stmt_for,
-        ast_stmt_impure,
+        ast_stmt_jump,
         ast_stmt_kind,
-        ast_stmt_layout,
-        ast_stmt_live,
         ast_stmt_loop,
-        ast_stmt_policy,
-        ast_stmt_reactive,
-        ast_stmt_region,
+        ast_stmt_marked,
         ast_stmt_return,
         ast_stmt_scope_member,
-        ast_stmt_shield,
         ast_stmt_switch,
-        ast_stmt_switched,
         ast_stmt_task_group,
-        ast_stmt_transact,
-        ast_stmt_unsafe,
         ast_stmt_val,
-        ast_stmt_while,
         ast_stmt_emit,
         name_count,
         name_empty,
@@ -258,7 +244,7 @@ sema_trait_instances_rewrite_items: fn(type_table: Interner, type_delta: ^[Inter
             .Enum(definition) -> {
                 sema_trait_instances_owner(^owners, ^owner_items, ast_name_text(ast_names, definition.name), index)
             }
-            .Func(_) | .Distinct(_) | .TypeAlias(_) | .UnitFamily(_) | .Tag(_) | .EffectDecl(_) | .Impl(_) | .Const(_) | .Test(_) | .Module(_) | .TemplateLoop(_) | .MarkerDecl(_) | .FactDecl(_) -> {}
+            .Func(_) | .Distinct(_) | .TypeAlias(_) | .UnitFamily(_) | .Impl(_) | .Const(_) | .Test(_) | .Module(_) | .Comptime(_) -> {}
         }
     }
     ^prelude_emit_id: 0
@@ -303,6 +289,7 @@ sema_trait_instances_rewrite_items: fn(type_table: Interner, type_delta: ^[Inter
                 }
             }
             .Impl(definition) -> {
+                if definition.derive != None { skip }
                 ^scope: sema_trait_instances_owner_params(ast_names, items, owners, owner_items, ast_name_text(ast_names, definition.type_name))
                 scope.extend(sema_trait_instances_param_names(ast_names, definition.type_params))
                 sema_trait_instances_params(type_table, ^type_delta, ^ast_names, ^tables, ^instances, definition.type_params, scope, ^diagnostics)
@@ -317,7 +304,7 @@ sema_trait_instances_rewrite_items: fn(type_table: Interner, type_delta: ^[Inter
             .Test(test_def) -> {
                 sema_trait_instances_stmts(type_table, ^type_delta, ^ast_names, ^tables, ^instances, test_def.body, [String]{}, ^diagnostics)
             }
-            .Distinct(_) | .TypeAlias(_) | .UnitFamily(_) | .Tag(_) | .EffectDecl(_) | .Const(_) | .Module(_) | .TemplateLoop(_) | .MarkerDecl(_) | .FactDecl(_) -> {}
+            .Distinct(_) | .TypeAlias(_) | .UnitFamily(_) | .Const(_) | .Module(_) | .Comptime(_) -> {}
         }
     }
     if !has_local_template && instances.made.len() == 0 { return items }
@@ -384,15 +371,16 @@ sema_trait_instances_function: fn(type_table: Interner, type_delta: ^[InternerDe
 sema_trait_instances_stmts: fn(type_table: Interner, type_delta: ^[InternerDelta], ast_names: ^NameTable, tables: ^ASTTables, instances: ^SemaTraitInstances, stmts: [StmtNode], scope: [String], diagnostics: ^[Diagnostic]) {
     loop stmt in stmts {
         if ast_stmt_kind(tables, stmt) == {
-            .ContextBlock -> {
-                context_block_view: ast_stmt_context_block(tables, stmt)
+            .Marked -> {
+                marked_view: ast_stmt_marked(tables, stmt)
+                kind: marked_view.kind.copy()
                 // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-                fields: ast_view_owned(context_block_view.fields)
-                // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-                body: ast_view_owned(context_block_view.body)
-                loop field in fields {
-                    if ast_name_text(ast_names, field.name).contains("<") { sema_trait_instances_note(type_table, ^type_delta, ^ast_names, ^tables, ^instances, ast_name_text(ast_names, field.name), field.span, scope, ^diagnostics) }
-                    sema_trait_instances_expr(type_table, ^type_delta, ^ast_names, ^tables, ^instances, field.value, scope, ^diagnostics)
+                body: ast_view_owned(marked_view.body)
+                if kind == .ContextBlock(fields) {
+                    loop field in fields {
+                        if ast_name_text(ast_names, field.name).contains("<") { sema_trait_instances_note(type_table, ^type_delta, ^ast_names, ^tables, ^instances, ast_name_text(ast_names, field.name), field.span, scope, ^diagnostics) }
+                        sema_trait_instances_expr(type_table, ^type_delta, ^ast_names, ^tables, ^instances, field.value, scope, ^diagnostics)
+                    }
                 }
                 sema_trait_instances_stmts(type_table, ^type_delta, ^ast_names, ^tables, ^instances, body, scope, ^diagnostics)
             }
@@ -416,18 +404,20 @@ sema_trait_instances_stmts: fn(type_table: Interner, type_delta: ^[InternerDelta
                 value: return_view.value
                 if value == .Val(expr) { sema_trait_instances_expr(type_table, ^type_delta, ^ast_names, ^tables, ^instances, expr, scope, ^diagnostics) }
             }
-            .While -> {
-                while_view: ast_stmt_while(tables, stmt)
-                cond: while_view.cond
+            .Loop -> {
+                loop_view: ast_stmt_loop(tables, stmt)
+                head: loop_view.head.copy()
                 // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-                body: ast_view_owned(while_view.body)
-                sema_trait_instances_expr(type_table, ^type_delta, ^ast_names, ^tables, ^instances, cond, scope, ^diagnostics)
-                sema_trait_instances_stmts(type_table, ^type_delta, ^ast_names, ^tables, ^instances, body, scope, ^diagnostics)
-            }
-            .For -> {
-                for_view: ast_stmt_for(tables, stmt)
-                // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-                body: ast_view_owned(for_view.body)
+                body: ast_view_owned(loop_view.body)
+                if head == {
+                    .Forever | .For(_, _, _, _, _) -> {}
+                    .While(cond) -> sema_trait_instances_expr(type_table, ^type_delta, ^ast_names, ^tables, ^instances, cond, scope, ^diagnostics)
+                    .Counted(init, cond, step) -> {
+                        sema_trait_instances_expr(type_table, ^type_delta, ^ast_names, ^tables, ^instances, init.init, scope, ^diagnostics)
+                        sema_trait_instances_expr(type_table, ^type_delta, ^ast_names, ^tables, ^instances, cond, scope, ^diagnostics)
+                        if step == .Val(s) { sema_trait_instances_stmts(type_table, ^type_delta, ^ast_names, ^tables, ^instances, [StmtNode]{s}, scope, ^diagnostics) }
+                    }
+                }
                 sema_trait_instances_stmts(type_table, ^type_delta, ^ast_names, ^tables, ^instances, body, scope, ^diagnostics)
             }
             .Switch -> {
@@ -435,43 +425,13 @@ sema_trait_instances_stmts: fn(type_table: Interner, type_delta: ^[InternerDelta
                 subject: switch_view.subject
                 // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
                 arms: ast_view_owned(switch_view.arms)
-                else_body: switch_view.else_body
+                else_body: ast_list_owned(switch_view.else_body)
                 sema_trait_instances_expr(type_table, ^type_delta, ^ast_names, ^tables, ^instances, subject, scope, ^diagnostics)
                 loop arm in arms {
                     sema_trait_instances_expr(type_table, ^type_delta, ^ast_names, ^tables, ^instances, arm.cond, scope, ^diagnostics)
                     sema_trait_instances_stmts(type_table, ^type_delta, ^ast_names, ^tables, ^instances, arm.body, scope, ^diagnostics)
                 }
-                if else_body == .Val(eb) { sema_trait_instances_stmts(type_table, ^type_delta, ^ast_names, ^tables, ^instances, eb.copy(), scope, ^diagnostics) }
-            }
-            .Loop -> {
-                loop_view: ast_stmt_loop(tables, stmt)
-                // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-                body: ast_view_owned(loop_view.body)
-                sema_trait_instances_stmts(type_table, ^type_delta, ^ast_names, ^tables, ^instances, body, scope, ^diagnostics)
-            }
-            .Unsafe -> {
-                unsafe_view: ast_stmt_unsafe(tables, stmt)
-                // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-                body: ast_view_owned(unsafe_view.body)
-                sema_trait_instances_stmts(type_table, ^type_delta, ^ast_names, ^tables, ^instances, body, scope, ^diagnostics)
-            }
-            .Impure -> {
-                impure_view: ast_stmt_impure(tables, stmt)
-                // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-                body: ast_view_owned(impure_view.body)
-                sema_trait_instances_stmts(type_table, ^type_delta, ^ast_names, ^tables, ^instances, body, scope, ^diagnostics)
-            }
-            .Reactive -> {
-                reactive_view: ast_stmt_reactive(tables, stmt)
-                // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-                body: ast_view_owned(reactive_view.body)
-                sema_trait_instances_stmts(type_table, ^type_delta, ^ast_names, ^tables, ^instances, body, scope, ^diagnostics)
-            }
-            .Shield -> {
-                shield_view: ast_stmt_shield(tables, stmt)
-                // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-                body: ast_view_owned(shield_view.body)
-                sema_trait_instances_stmts(type_table, ^type_delta, ^ast_names, ^tables, ^instances, body, scope, ^diagnostics)
+                if else_body == .Val(eb) { sema_trait_instances_stmts(type_table, ^type_delta, ^ast_names, ^tables, ^instances, eb, scope, ^diagnostics) }
             }
             .Defer -> {
                 defer_view: ast_stmt_defer(tables, stmt)
@@ -479,34 +439,10 @@ sema_trait_instances_stmts: fn(type_table: Interner, type_delta: ^[InternerDelta
                 body: ast_view_owned(defer_view.body)
                 sema_trait_instances_stmts(type_table, ^type_delta, ^ast_names, ^tables, ^instances, body, scope, ^diagnostics)
             }
-            .Switched -> {
-                switched_view: ast_stmt_switched(tables, stmt)
-                // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-                body: ast_view_owned(switched_view.body)
-                sema_trait_instances_stmts(type_table, ^type_delta, ^ast_names, ^tables, ^instances, body, scope, ^diagnostics)
-            }
-            .Region -> {
-                region_view: ast_stmt_region(tables, stmt)
-                // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-                body: ast_view_owned(region_view.body)
-                sema_trait_instances_stmts(type_table, ^type_delta, ^ast_names, ^tables, ^instances, body, scope, ^diagnostics)
-            }
-            .Policy -> {
-                policy_view: ast_stmt_policy(tables, stmt)
-                // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-                body: ast_view_owned(policy_view.body)
-                sema_trait_instances_stmts(type_table, ^type_delta, ^ast_names, ^tables, ^instances, body, scope, ^diagnostics)
-            }
             .TaskGroup -> {
                 task_group_view: ast_stmt_task_group(tables, stmt)
                 // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
                 body: ast_view_owned(task_group_view.body)
-                sema_trait_instances_stmts(type_table, ^type_delta, ^ast_names, ^tables, ^instances, body, scope, ^diagnostics)
-            }
-            .Layout -> {
-                layout_view: ast_stmt_layout(tables, stmt)
-                // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-                body: ast_view_owned(layout_view.body)
                 sema_trait_instances_stmts(type_table, ^type_delta, ^ast_names, ^tables, ^instances, body, scope, ^diagnostics)
             }
             .AuthorityScope -> {
@@ -521,40 +457,10 @@ sema_trait_instances_stmts: fn(type_table: Interner, type_delta: ^[InternerDelta
                 body: ast_view_owned(comptime_block_view.body)
                 sema_trait_instances_stmts(type_table, ^type_delta, ^ast_names, ^tables, ^instances, body, scope, ^diagnostics)
             }
-            .Live -> {
-                live_view: ast_stmt_live(tables, stmt)
-                // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-                body: ast_view_owned(live_view.body)
-                sema_trait_instances_stmts(type_table, ^type_delta, ^ast_names, ^tables, ^instances, body, scope, ^diagnostics)
-            }
-            .AssumeDet -> {
-                assume_det_view: ast_stmt_assume_det(tables, stmt)
-                // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-                body: ast_view_owned(assume_det_view.body)
-                sema_trait_instances_stmts(type_table, ^type_delta, ^ast_names, ^tables, ^instances, body, scope, ^diagnostics)
-            }
-            .Transact -> {
-                transact_view: ast_stmt_transact(tables, stmt)
-                // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-                body: ast_view_owned(transact_view.body)
-                sema_trait_instances_stmts(type_table, ^type_delta, ^ast_names, ^tables, ^instances, body, scope, ^diagnostics)
-            }
             .ScopeMember -> {
                 scope_member_view: ast_stmt_scope_member(tables, stmt)
                 // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
                 body: ast_view_owned(scope_member_view.body)
-                sema_trait_instances_stmts(type_table, ^type_delta, ^ast_names, ^tables, ^instances, body, scope, ^diagnostics)
-            }
-            .CountedLoop -> {
-                counted_loop_view: ast_stmt_counted_loop(tables, stmt)
-                init: counted_loop_view.init
-                cond: counted_loop_view.cond
-                step: counted_loop_view.step
-                // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-                body: ast_view_owned(counted_loop_view.body)
-                sema_trait_instances_expr(type_table, ^type_delta, ^ast_names, ^tables, ^instances, init.init, scope, ^diagnostics)
-                sema_trait_instances_expr(type_table, ^type_delta, ^ast_names, ^tables, ^instances, cond, scope, ^diagnostics)
-                if step == .Val(s) { sema_trait_instances_stmts(type_table, ^type_delta, ^ast_names, ^tables, ^instances, [StmtNode]{s}, scope, ^diagnostics) }
                 sema_trait_instances_stmts(type_table, ^type_delta, ^ast_names, ^tables, ^instances, body, scope, ^diagnostics)
             }
             .ComptimeIf -> {
@@ -562,37 +468,33 @@ sema_trait_instances_stmts: fn(type_table: Interner, type_delta: ^[InternerDelta
                 cond: comptime_if_view.cond
                 // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
                 then_body: ast_view_owned(comptime_if_view.then_body)
-                else_body: comptime_if_view.else_body
+                else_body: ast_list_owned(comptime_if_view.else_body)
                 sema_trait_instances_expr(type_table, ^type_delta, ^ast_names, ^tables, ^instances, cond, scope, ^diagnostics)
                 sema_trait_instances_stmts(type_table, ^type_delta, ^ast_names, ^tables, ^instances, then_body, scope, ^diagnostics)
-                if else_body == .Val(eb) { sema_trait_instances_stmts(type_table, ^type_delta, ^ast_names, ^tables, ^instances, eb.copy(), scope, ^diagnostics) }
+                if else_body == .Val(eb) { sema_trait_instances_stmts(type_table, ^type_delta, ^ast_names, ^tables, ^instances, eb, scope, ^diagnostics) }
             }
             .ComptimeSwitch -> {
                 comptime_switch_view: ast_stmt_comptime_switch(tables, stmt)
                 subject: comptime_switch_view.subject
                 // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
                 arms: ast_view_owned(comptime_switch_view.arms)
-                else_body: comptime_switch_view.else_body
+                else_body: ast_list_owned(comptime_switch_view.else_body)
                 sema_trait_instances_expr(type_table, ^type_delta, ^ast_names, ^tables, ^instances, subject, scope, ^diagnostics)
                 loop arm in arms { sema_trait_instances_stmts(type_table, ^type_delta, ^ast_names, ^tables, ^instances, arm.body, scope, ^diagnostics) }
-                if else_body == .Val(eb) { sema_trait_instances_stmts(type_table, ^type_delta, ^ast_names, ^tables, ^instances, eb.copy(), scope, ^diagnostics) }
+                if else_body == .Val(eb) { sema_trait_instances_stmts(type_table, ^type_delta, ^ast_names, ^tables, ^instances, eb, scope, ^diagnostics) }
             }
-            .BreakValue -> {
-                break_value_view: ast_stmt_break_value(tables, stmt)
-                value: break_value_view.value
-                sema_trait_instances_expr(type_table, ^type_delta, ^ast_names, ^tables, ^instances, value, scope, ^diagnostics)
-            }
-            .BreakLabelValue -> {
-                break_label_value_view: ast_stmt_break_label_value(tables, stmt)
-                value: break_label_value_view.value
-                sema_trait_instances_expr(type_table, ^type_delta, ^ast_names, ^tables, ^instances, value, scope, ^diagnostics)
+            .Jump -> {
+                jump_view: ast_stmt_jump(tables, stmt)
+                if jump_view.value == .Val(value) {
+                    sema_trait_instances_expr(type_table, ^type_delta, ^ast_names, ^tables, ^instances, value, scope, ^diagnostics)
+                }
             }
             .Emit -> {
                 yield_view: ast_stmt_emit(tables, stmt)
                 value: yield_view.value
                 sema_trait_instances_expr(type_table, ^type_delta, ^ast_names, ^tables, ^instances, value, scope, ^diagnostics)
             }
-            .Break | .Continue | .BreakLabel | .ContinueLabel | .DeferClose -> {}
+            .DeferClose -> {}
         }
     }
 }

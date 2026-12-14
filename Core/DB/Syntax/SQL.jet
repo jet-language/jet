@@ -795,9 +795,11 @@ priv sql_spot_of_flat: fn(part_starts: [Int], part_lens: [Int], flat: Int) -> SQ
 SQLCheckedParts: struct {
     slots: [Int],
     facts: SQLStatementFacts,
+    missing_where_part: Int{0},
+    missing_where_offset: Int{0},
 }
 
-sql_check_parts: fn(parts: [String]) -> SQLCheckedParts SQLSyntaxError! {
+sql_check_parts_raw: fn(parts: [String]) -> SQLCheckedParts SQLSyntaxError! {
     if parts.len() == 0 {
         return Err(SQLSyntaxError{reason: "SQL literal cannot be empty", part: 0, offset: 0})
     }
@@ -837,16 +839,12 @@ sql_check_parts: fn(parts: [String]) -> SQLCheckedParts SQLSyntaxError! {
         return Err(SQLSyntaxError{reason: "\"{sink.bad_word}\" is a reserved SQL word here; quote it as \"{sink.bad_word}\"", part: spot.part, offset: spot.offset})
     }
 
-    // A literal is exactly one statement, never transaction control, and an
-    // UPDATE or DELETE in it carries its own WHERE.
+    // A literal is exactly one statement and never transaction control.
     facts: sql_statement_facts(flat) !! {
         spot: sql_spot_of_flat(part_starts, part_lens, err.offset)
         return Err(SQLSyntaxError{reason: err.reason.copy(), part: spot.part, offset: spot.offset, why: err.why.copy(), fix: err.fix.copy()})
     }
-    if facts.missing_where != "" {
-        spot: sql_spot_of_flat(part_starts, part_lens, facts.offset)
-        return Err(SQLSyntaxError{reason: sql_missing_where_reason(facts.missing_where), part: spot.part, offset: spot.offset, why: SQL_MISSING_WHERE_WHY, fix: SQL_MISSING_WHERE_FIX})
-    }
+    missing_spot: if facts.missing_where != "" { sql_spot_of_flat(part_starts, part_lens, facts.offset) } else { SQLSpot{part: 0, offset: 0} }
 
     ^out: [Int]{}
     loop i in 0..<checked.holes.len() {
@@ -856,7 +854,15 @@ sql_check_parts: fn(parts: [String]) -> SQLCheckedParts SQLSyntaxError! {
         }
         if checked.holes[i].slot == .Name { out.push(SQL_SLOT_NAME) } else { out.push(SQL_SLOT_OPERAND) }
     }
-    Ok(SQLCheckedParts{slots: out, facts: facts})
+    Ok(SQLCheckedParts{slots: out, facts: facts, missing_where_part: missing_spot.part, missing_where_offset: missing_spot.offset})
+}
+
+sql_check_parts: fn(parts: [String]) -> SQLCheckedParts SQLSyntaxError! {
+    checked: sql_check_parts_raw(parts)!
+    if checked.facts.missing_where != "" {
+        return Err(SQLSyntaxError{reason: sql_missing_where_reason(checked.facts.missing_where), part: checked.missing_where_part, offset: checked.missing_where_offset, why: SQL_MISSING_WHERE_WHY, fix: SQL_MISSING_WHERE_FIX})
+    }
+    Ok(checked)
 }
 
 sql_parse_ok: fn(text: String) -> Bool {

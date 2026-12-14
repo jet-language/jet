@@ -739,6 +739,38 @@ priv sql_rewritten: fn(sql: SQL, text: String, values: [DBValue]) -> SQL {
     }
 }
 
+// `sql` with explicit all-rows purge intent set, every other fact kept.
+priv sql_with_all_rows_intent: fn(sql: SQL) -> SQL {
+    SQL{
+        class: sql.class,
+        dialect_id: sql.dialect_id.copy(),
+        text: sql.text.copy(),
+        values: sql.values.copy(),
+        effect_bits: sql.effect_bits,
+        rows: sql.rows,
+        provider_identity: sql.provider_identity.copy(),
+        schema_identity: sql.schema_identity.copy(),
+        audit: sql.audit.copy(),
+        intent_all_rows: true,
+    }
+}
+
+priv sql_make_dynamic: fn(text: String, omit_where: Bool, at: SourceLocation) -> SQL {
+    checked: sql_text_facts(text)
+    SQL{
+        class: SQLClass.Dynamic,
+        dialect_id: SQL_DIALECT_ID,
+        text: text.copy(),
+        values: [DBValue]{},
+        effect_bits: if checked == .Val(facts) { facts.effect_bits } else { 0 },
+        rows: if checked == .Val(facts) { facts.rows } else { false },
+        provider_identity: SQL_PROVIDER_IDENTITY,
+        schema_identity: SQL_SCHEMA_IDENTITY,
+        audit: Val(SQLAudit{site: "{at.file}:{at.line}:{at.column}", reason: "", package_digest: ""}),
+        intent_all_rows: omit_where,
+    }
+}
+
 // The statement internal to core.db that `text` spells (the migration
 // ledger, its reads): checked like any other, and `Dynamic` with a
 // core.db audit when the checker refuses it, so its run reports why.
@@ -1268,19 +1300,7 @@ SQL: struct {
     /// }
     /// ```
     raw: fn(text: String, omit_where: Bool{false}, *, at: SourceLocation{#caller}) -> SQL {
-        checked: sql_text_facts(text)
-        SQL{
-            class: SQLClass.Dynamic,
-            dialect_id: SQL_DIALECT_ID,
-            text: text.copy(),
-            values: [DBValue]{},
-            effect_bits: if checked == .Val(facts) { facts.effect_bits } else { 0 },
-            rows: if checked == .Val(facts) { facts.rows } else { false },
-            provider_identity: SQL_PROVIDER_IDENTITY,
-            schema_identity: SQL_SCHEMA_IDENTITY,
-            audit: Val(SQLAudit{site: "{at.file}:{at.line}:{at.column}", reason: "", package_digest: ""}),
-            intent_all_rows: omit_where,
-        }
+        sql_make_dynamic(text, omit_where, at)
     }
 
     /// The checked identifier `text`, as `SQLName.new` gives it.
@@ -1317,6 +1337,32 @@ SQL: struct {
     /// query.statement_class() // => Query
     /// ```
     statement_class: fn(self) -> SQLClass { self.class }
+
+    /// Views this statement as a typed `SQLQuery`; fails when its class is not `Query`.
+    as_query: fn(self) -> SQLQuery DBError! { SQLQuery.from_sql(self)! }
+
+    /// Views this statement as a typed `SQLMutation`; fails when its class is not `Mutation`.
+    as_mutation: fn(self) -> SQLMutation DBError! { SQLMutation.from_sql(self)! }
+
+    /// Views this statement as a typed `SQLSchema`; fails when its class is not `Schema`.
+    as_schema: fn(self) -> SQLSchema DBError! { SQLSchema.from_sql(self)! }
+
+    /// Views this statement as a typed `SQLDynamic`; fails when its class is not `Dynamic`.
+    as_dynamic: fn(self) -> SQLDynamic DBError! { SQLDynamic.from_sql(self)! }
+
+    /// Grants explicit all-rows purge intent for a mutation statement with a non-empty audit reason.
+    allow_purge: fn(self, reason: String) -> SQLMutation DBError! {
+        trimmed: reason.trim()
+        if trimmed.bytes().len() == 0 {
+            return Err(db_error("`allow_purge` requires a non-empty reason"))
+        }
+        facts: sql_syntax.sql_statement_facts(self.text) !! return Err(db_error("`allow_purge` text does not check: {err.reason}"))
+        actual: sql_class_from_code(facts.class)
+        if actual != .Mutation {
+            return Err(db_error("`allow_purge` applies only to a Mutation statement, not `{actual}`"))
+        }
+        Ok(SQLMutation{sql: sql_with_all_rows_intent(self), reason: Val(trimmed.copy())})
+    }
 
     impl DSL {
         Hole: SQLHole,
@@ -1383,20 +1429,7 @@ SQL: struct {
         /// quoted != None // => true
         /// ```
         accepts: fn(slot: SQLSlot, hole: Type) -[]> String? {
-            if slot == {
-                .InString -> Val("a hole cannot sit inside a SQL string literal; drop the quotes and write `{{value}}` so it binds as a parameter")
-                .Name -> {
-                    if hole.identity == SQLName.reflect().identity.identity { return None }
-                    Val("a SQL identifier slot expects `SQLName`, not `{hole.name}`; construct one with `SQLName.new(...)`")
-                }
-                .Operand -> {
-                    kind: hole.kind
-                    if (kind == .List && hole.name != "[U8]") || kind == .FixedList || kind == .Map {
-                        return Val("a SQL value hole binds one scalar or `[U8]` blob, not `{hole.name}`")
-                    }
-                    None
-                }
-            }
+            sql_dsl_accepts(slot, hole)
         }
 
         /// A SQLName splices as a double-quoted identifier; a DBValue binds as-is;
@@ -1408,15 +1441,7 @@ SQL: struct {
         /// hole == SQLHole.Value(DBValue.Int(42)) // => true
         /// ```
         encode_hole: fn<T: Display>(value: T, _slot: SQLSlot) -[]> SQLHole {
-            if T == {
-                SQLName -> SQLHole.Name(value.copy())
-                DBValue -> SQLHole.Value(value.copy())
-                Int -> SQLHole.Value(DBValue.Int(value))
-                Float -> SQLHole.Value(DBValue.Float(value))
-                Bool -> SQLHole.Value(DBValue.Bool(value))
-                [U8] -> SQLHole.Value(DBValue.Blob(value.copy()))
-                else -> SQLHole.Value(DBValue.Text("{value}"))
-            }
+            sql_dsl_encode_hole<T>(value)
         }
 
         /// The statement a checked literal's plan makes with its holes
@@ -1441,6 +1466,471 @@ SQLShape: struct {
     priv class: SQLClass,
     priv rows: Bool,
     priv effect_bits: Int,
+}
+
+priv sql_dsl_accepts: fn(slot: SQLSlot, hole: Type) -[]> String? {
+    if slot == {
+        .InString -> Val("a hole cannot sit inside a SQL string literal; drop the quotes and write `{{value}}` so it binds as a parameter")
+        .Name -> {
+            if hole.identity == SQLName.reflect().identity.identity { return None }
+            Val("a SQL identifier slot expects `SQLName`, not `{hole.name}`; construct one with `SQLName.new(...)`")
+        }
+        .Operand -> {
+            kind: hole.kind
+            if (kind == .List && hole.name != "[U8]") || kind == .FixedList || kind == .Map {
+                return Val("a SQL value hole binds one scalar or `[U8]` blob, not `{hole.name}`")
+            }
+            None
+        }
+    }
+}
+
+priv sql_dsl_encode_hole: fn<T: Display>(value: T) -[]> SQLHole {
+    if T == {
+        SQLName -> SQLHole.Name(value.copy())
+        DBValue -> SQLHole.Value(value.copy())
+        Int -> SQLHole.Value(DBValue.Int(value))
+        Float -> SQLHole.Value(DBValue.Float(value))
+        Bool -> SQLHole.Value(DBValue.Bool(value))
+        [U8] -> SQLHole.Value(DBValue.Blob(value.copy()))
+        else -> SQLHole.Value(DBValue.Text("{value}"))
+    }
+}
+
+priv sql_dsl_error_result: fn(raw: String, offset: Int, tokens: [DSLToken], message: String, why: String, fix: String) -[]> DSLParseResult<SQLShape, SQLSlot> {
+    raw_len: raw.count_bytes()
+    clamped: if offset < 0 { 0 } else { if offset > raw_len { raw_len } else { offset } }
+    end_off: if clamped < raw_len { clamped + 1 } else { clamped }
+    DSLParseResult{
+        shape: SQLShape?{None},
+        holes: [DSLHoleSpec<SQLSlot>]{},
+        tokens: tokens.copy(),
+        errors: [DSLError]{DSLError{span: DSLSpan{start: clamped, end: end_off}, message: message.copy(), why: why.copy(), fix: fix.copy()}},
+    }
+}
+
+priv sql_dsl_parse_class: fn(raw: String, expected_class: SQLClass, require_unfiltered: Bool, type_label: String) -[]> DSLParseResult<SQLShape, SQLSlot> {
+    split: DSLSpan.split_holes(raw, false, false, false, true)
+    tokens: sql_dsl_tokens(raw, split.hole_spans)
+    checked: sql_syntax.sql_check_parts_raw(split.parts) !! {
+        off: DSLSpan.part_offset(split, err.part, err.offset)
+        why: if err.why != "" { err.why.copy() } else { err.reason.copy() }
+        fix: if err.fix != "" { err.fix.copy() } else { "fix the SQL syntax inside `{type_label}{{...}}`" }
+        return sql_dsl_error_result(raw, off, tokens, err.reason.copy(), why, fix)
+    }
+    facts: checked.facts
+    actual: sql_class_from_code(facts.class)
+    if actual != expected_class {
+        return sql_dsl_error_result(
+            raw,
+            0,
+            tokens,
+            "`{type_label}` expects a `{expected_class}` statement, not `{actual}`",
+            "each SQL class type checks its statement class at compile time so queries, mutations, and schema changes cannot be mixed",
+            "use `SQLQuery{{...}}` for queries, `SQLMutation{{...}}` for filtered mutations, `SQLUnfilteredMutation{{...}}` for unfiltered DELETE/UPDATE, or `SQLSchema{{...}}` for schema statements",
+        )
+    }
+    if expected_class == .Mutation && !require_unfiltered && facts.missing_where != "" {
+        off: DSLSpan.part_offset(split, checked.missing_where_part, checked.missing_where_offset)
+        return sql_dsl_error_result(
+            raw,
+            off,
+            tokens,
+            sql_syntax.sql_missing_where_reason(facts.missing_where),
+            "a `SQLMutation{{...}}` `UPDATE` or `DELETE` changes only rows picked by its `WHERE` clause",
+            "add a `WHERE` clause, or use `SQLUnfilteredMutation{{...}}.allow_purge(\"reason\")` to change every row on purpose",
+        )
+    }
+    if require_unfiltered && facts.missing_where == "" {
+        return sql_dsl_error_result(
+            raw,
+            0,
+            tokens,
+            "`SQLUnfilteredMutation` expects an unfiltered `UPDATE` or `DELETE` without `WHERE`",
+            "filtered mutations and `INSERT` statements do not purge every row and belong in `SQLMutation`",
+            "use `SQLMutation{{...}}` for this statement",
+        )
+    }
+    codes: checked.slots
+    ^holes: [DSLHoleSpec<SQLSlot>]{}
+    loop (idx, hspan) in split.hole_spans {
+        slot: if idx < codes.len() { sql_slot_from_code(codes[idx]) } else { SQLSlot.Operand }
+        holes.push(DSLHoleSpec{span: hspan, slot: slot})
+    }
+    shape: SQLShape{parts: split.parts.copy(), class: actual, rows: facts.rows, effect_bits: facts.effect_bits}
+    DSLParseResult{shape: Val(shape), holes: holes, tokens: tokens, errors: [DSLError]{}}
+}
+
+/// A compile-time-checked read-only SQL query (`SELECT`, `VALUES`, reading
+/// `PRAGMA`, or `EXPLAIN`).
+SQLQuery: struct {
+    priv sql: SQL,
+
+    impl Display {
+        /// The query's SQL text with `?` placeholders.
+        display: fn(self) -> String { self.sql.text.copy() }
+    }
+
+    impl Equatable {
+        /// Whether both queries carry the same SQL text, bindings, and facts.
+        equal: fn(self, rhs: SQLQuery) -> Bool { self.sql == rhs.sql }
+    }
+
+    impl Encode {
+        /// Encodes this query as its version1 SQL record.
+        encode: fn(self) -> Dyn { self.sql.encode() }
+    }
+
+    impl Decode {
+        /// Decodes and re-verifies a `Query`-class SQL statement.
+        decode: fn(tree: Dyn) -> SQLQuery [FieldError]! {
+            decoded: SQL.decode(tree)!
+            if decoded.class != .Query {
+                return Err([FieldError{path: "class", reason: "expected a `Query` statement for `SQLQuery`, got `{decoded.class}`"}])
+            }
+            Ok(SQLQuery{sql: decoded})
+        }
+    }
+
+    /// Narrows a checked `SQL` value to `SQLQuery`; fails when its class is not `Query`.
+    from_sql: fn(sql: SQL) -> SQLQuery DBError! {
+        if sql.class != .Query {
+            return Err(db_error("`SQLQuery` expects a Query statement, not `{sql.class}`"))
+        }
+        Ok(SQLQuery{sql: sql.copy()})
+    }
+
+    /// Returns the underlying checked `SQL` value.
+    as_sql: fn(self) -> SQL { self.sql.copy() }
+
+    /// The statement's text, each bound value a `?`.
+    template: fn(self) -> String { self.sql.template() }
+
+    /// The values bound to the statement's `?` placeholders, in order.
+    params: fn(self) -> [DBValue] { self.sql.params() }
+
+    /// Always `SQLClass.Query`.
+    statement_class: fn(self) -> SQLClass { SQLClass.Query }
+
+    impl DSL {
+        Hole: SQLHole,
+        Slot: SQLSlot,
+        Shape: SQLShape,
+
+        scan_end: fn(source: String, start: Int) -[]> Int? { sql_dsl_scan_end(source, start) }
+
+        parse: fn(raw: String) -[]> DSLParseResult<SQLShape, SQLSlot> {
+            sql_dsl_parse_class(raw, SQLClass.Query, false, "SQLQuery")
+        }
+
+        accepts: fn(slot: SQLSlot, hole: Type) -[]> String? { sql_dsl_accepts(slot, hole) }
+
+        encode_hole: fn<T: Display>(value: T, _slot: SQLSlot) -[]> SQLHole { sql_dsl_encode_hole<T>(value) }
+
+        build: fn(shape: SQLShape, holes: [SQLHole]) -[]> SQLQuery {
+            SQLQuery{sql: __sql_build(shape, holes)}
+        }
+    }
+}
+
+/// A compile-time-checked row mutation (`INSERT`, `REPLACE`, `UPDATE ... WHERE`,
+/// `DELETE ... WHERE`, or an unfiltered mutation explicitly authorized via
+/// `SQLUnfilteredMutation.allow_purge("reason")`).
+SQLMutation: struct {
+    priv sql: SQL,
+    priv reason: String?,
+
+    impl Display {
+        /// The mutation's SQL text with `?` placeholders.
+        display: fn(self) -> String { self.sql.text.copy() }
+    }
+
+    impl Equatable {
+        /// Whether both mutations carry the same SQL text, bindings, facts, and purge reason.
+        equal: fn(self, rhs: SQLMutation) -> Bool { self.sql == rhs.sql && self.reason == rhs.reason }
+    }
+
+    impl Encode {
+        /// Encodes this mutation as its version1 SQL record.
+        encode: fn(self) -> Dyn { self.sql.encode() }
+    }
+
+    impl Decode {
+        /// Decodes and re-verifies a `Mutation`-class SQL statement.
+        decode: fn(tree: Dyn) -> SQLMutation [FieldError]! {
+            decoded: SQL.decode(tree)!
+            if decoded.class != .Mutation {
+                return Err([FieldError{path: "class", reason: "expected a `Mutation` statement for `SQLMutation`, got `{decoded.class}`"}])
+            }
+            Ok(SQLMutation{sql: decoded, reason: None})
+        }
+    }
+
+    /// Narrows a checked `SQL` value to `SQLMutation`; fails when its class is not `Mutation`.
+    from_sql: fn(sql: SQL) -> SQLMutation DBError! {
+        if sql.class != .Mutation {
+            return Err(db_error("`SQLMutation` expects a Mutation statement, not `{sql.class}`"))
+        }
+        Ok(SQLMutation{sql: sql.copy(), reason: None})
+    }
+
+    /// Returns the underlying checked `SQL` value.
+    as_sql: fn(self) -> SQL { self.sql.copy() }
+
+    /// The statement's text, each bound value a `?`.
+    template: fn(self) -> String { self.sql.template() }
+
+    /// The values bound to the statement's `?` placeholders, in order.
+    params: fn(self) -> [DBValue] { self.sql.params() }
+
+    /// Always `SQLClass.Mutation`.
+    statement_class: fn(self) -> SQLClass { SQLClass.Mutation }
+
+    /// The audit reason provided to `allow_purge`, or `None` for a filtered mutation.
+    purge_reason: fn(self) -> String? { self.reason.copy() }
+
+    impl DSL {
+        Hole: SQLHole,
+        Slot: SQLSlot,
+        Shape: SQLShape,
+
+        scan_end: fn(source: String, start: Int) -[]> Int? { sql_dsl_scan_end(source, start) }
+
+        parse: fn(raw: String) -[]> DSLParseResult<SQLShape, SQLSlot> {
+            sql_dsl_parse_class(raw, SQLClass.Mutation, false, "SQLMutation")
+        }
+
+        accepts: fn(slot: SQLSlot, hole: Type) -[]> String? { sql_dsl_accepts(slot, hole) }
+
+        encode_hole: fn<T: Display>(value: T, _slot: SQLSlot) -[]> SQLHole { sql_dsl_encode_hole<T>(value) }
+
+        build: fn(shape: SQLShape, holes: [SQLHole]) -[]> SQLMutation {
+            SQLMutation{sql: __sql_build(shape, holes), reason: None}
+        }
+    }
+}
+
+/// An unfiltered `UPDATE` or `DELETE` statement with no `WHERE` clause.
+/// Cannot be executed directly; call `.allow_purge("reason")` with a non-empty
+/// audit reason to convert it into an executable `SQLMutation`.
+SQLUnfilteredMutation: struct {
+    priv sql: SQL,
+
+    impl Display {
+        /// The unfiltered statement's SQL text with `?` placeholders.
+        display: fn(self) -> String { self.sql.text.copy() }
+    }
+
+    impl Equatable {
+        /// Whether both unfiltered mutations carry the same SQL text, bindings, and facts.
+        equal: fn(self, rhs: SQLUnfilteredMutation) -> Bool { self.sql == rhs.sql }
+    }
+
+    /// Authorizes changing every row in the target table with a non-empty
+    /// audit `reason`, producing an executable `SQLMutation`.
+    allow_purge: fn(self, reason: String) -> SQLMutation DBError! {
+        trimmed: reason.trim()
+        if trimmed.bytes().len() == 0 {
+            return Err(db_error("`allow_purge` requires a non-empty reason"))
+        }
+        Ok(SQLMutation{sql: sql_with_all_rows_intent(self.sql), reason: Val(trimmed.copy())})
+    }
+
+    /// The statement's text, each bound value a `?`.
+    template: fn(self) -> String { self.sql.template() }
+
+    /// The values bound to the statement's `?` placeholders, in order.
+    params: fn(self) -> [DBValue] { self.sql.params() }
+
+    /// Always `SQLClass.Mutation`.
+    statement_class: fn(self) -> SQLClass { SQLClass.Mutation }
+
+    impl DSL {
+        Hole: SQLHole,
+        Slot: SQLSlot,
+        Shape: SQLShape,
+
+        scan_end: fn(source: String, start: Int) -[]> Int? { sql_dsl_scan_end(source, start) }
+
+        parse: fn(raw: String) -[]> DSLParseResult<SQLShape, SQLSlot> {
+            sql_dsl_parse_class(raw, SQLClass.Mutation, true, "SQLUnfilteredMutation")
+        }
+
+        accepts: fn(slot: SQLSlot, hole: Type) -[]> String? { sql_dsl_accepts(slot, hole) }
+
+        encode_hole: fn<T: Display>(value: T, _slot: SQLSlot) -[]> SQLHole { sql_dsl_encode_hole<T>(value) }
+
+        build: fn(shape: SQLShape, holes: [SQLHole]) -[]> SQLUnfilteredMutation {
+            SQLUnfilteredMutation{sql: __sql_build(shape, holes)}
+        }
+    }
+}
+
+/// A compile-time-checked DDL / schema statement (`CREATE`, `ALTER`, `DROP`,
+/// `VACUUM`, `REINDEX`, `ANALYZE`, `ATTACH`, `DETACH`, or a setting `PRAGMA`).
+SQLSchema: struct {
+    priv sql: SQL,
+
+    impl Display {
+        /// The schema statement's SQL text with `?` placeholders.
+        display: fn(self) -> String { self.sql.text.copy() }
+    }
+
+    impl Equatable {
+        /// Whether both schema statements carry the same SQL text, bindings, and facts.
+        equal: fn(self, rhs: SQLSchema) -> Bool { self.sql == rhs.sql }
+    }
+
+    impl Encode {
+        /// Encodes this schema statement as its version1 SQL record.
+        encode: fn(self) -> Dyn { self.sql.encode() }
+    }
+
+    impl Decode {
+        /// Decodes and re-verifies a `Schema`-class SQL statement.
+        decode: fn(tree: Dyn) -> SQLSchema [FieldError]! {
+            decoded: SQL.decode(tree)!
+            if decoded.class != .Schema {
+                return Err([FieldError{path: "class", reason: "expected a `Schema` statement for `SQLSchema`, got `{decoded.class}`"}])
+            }
+            Ok(SQLSchema{sql: decoded})
+        }
+    }
+
+    /// Narrows a checked `SQL` value to `SQLSchema`; fails when its class is not `Schema`.
+    from_sql: fn(sql: SQL) -> SQLSchema DBError! {
+        if sql.class != .Schema {
+            return Err(db_error("`SQLSchema` expects a Schema statement, not `{sql.class}`"))
+        }
+        Ok(SQLSchema{sql: sql.copy()})
+    }
+
+    /// Returns the underlying checked `SQL` value.
+    as_sql: fn(self) -> SQL { self.sql.copy() }
+
+    /// The statement's text, each bound value a `?`.
+    template: fn(self) -> String { self.sql.template() }
+
+    /// The values bound to the statement's `?` placeholders, in order.
+    params: fn(self) -> [DBValue] { self.sql.params() }
+
+    /// Always `SQLClass.Schema`.
+    statement_class: fn(self) -> SQLClass { SQLClass.Schema }
+
+    impl DSL {
+        Hole: SQLHole,
+        Slot: SQLSlot,
+        Shape: SQLShape,
+
+        scan_end: fn(source: String, start: Int) -[]> Int? { sql_dsl_scan_end(source, start) }
+
+        parse: fn(raw: String) -[]> DSLParseResult<SQLShape, SQLSlot> {
+            sql_dsl_parse_class(raw, SQLClass.Schema, false, "SQLSchema")
+        }
+
+        accepts: fn(slot: SQLSlot, hole: Type) -[]> String? { sql_dsl_accepts(slot, hole) }
+
+        encode_hole: fn<T: Display>(value: T, _slot: SQLSlot) -[]> SQLHole { sql_dsl_encode_hole<T>(value) }
+
+        build: fn(shape: SQLShape, holes: [SQLHole]) -[]> SQLSchema {
+            SQLSchema{sql: __sql_build(shape, holes)}
+        }
+    }
+}
+
+/// A runtime-assembled SQL statement constructed through the audited
+/// `SQLDynamic.raw(...)` escape inside `#Unsafe("reason") { ... }`.
+SQLDynamic: struct {
+    priv sql: SQL,
+
+    impl Display {
+        /// The dynamic statement's SQL text.
+        display: fn(self) -> String { self.sql.text.copy() }
+    }
+
+    impl Equatable {
+        /// Whether both dynamic statements carry the same SQL text and audit facts.
+        equal: fn(self, rhs: SQLDynamic) -> Bool { self.sql == rhs.sql }
+    }
+
+    impl Encode {
+        /// Encodes this dynamic statement as its version1 SQL record.
+        encode: fn(self) -> Dyn { self.sql.encode() }
+    }
+
+    impl Decode {
+        /// Decodes and re-verifies a `Dynamic`-class SQL statement with its audit.
+        decode: fn(tree: Dyn) -> SQLDynamic [FieldError]! {
+            decoded: SQL.decode(tree)!
+            if decoded.class != .Dynamic {
+                return Err([FieldError{path: "class", reason: "expected a `Dynamic` statement for `SQLDynamic`, got `{decoded.class}`"}])
+            }
+            Ok(SQLDynamic{sql: decoded})
+        }
+    }
+
+    /// Audited escape for runtime-constructed SQL text, allowed only inside
+    /// `#Unsafe("reason") { ... }`.
+    raw: fn(text: String, omit_where: Bool{false}, *, at: SourceLocation{#caller}) -> SQLDynamic {
+        SQLDynamic{sql: sql_make_dynamic(text, omit_where, at)}
+    }
+
+    /// Narrows a `SQL` value to `SQLDynamic`; fails when its class is not `Dynamic`.
+    from_sql: fn(sql: SQL) -> SQLDynamic DBError! {
+        if sql.class != .Dynamic {
+            return Err(db_error("`SQLDynamic` expects a Dynamic statement, not `{sql.class}`"))
+        }
+        Ok(SQLDynamic{sql: sql.copy()})
+    }
+
+    /// Grants explicit all-rows purge intent for a dynamic `UPDATE`/`DELETE` with a non-empty reason.
+    allow_purge: fn(self, reason: String) -> SQLDynamic DBError! {
+        trimmed: reason.trim()
+        if trimmed.bytes().len() == 0 {
+            return Err(db_error("`allow_purge` requires a non-empty reason"))
+        }
+        Ok(SQLDynamic{sql: sql_with_all_rows_intent(self.sql)})
+    }
+
+    /// Returns the underlying checked `SQL` value.
+    as_sql: fn(self) -> SQL { self.sql.copy() }
+
+    /// The statement's text.
+    template: fn(self) -> String { self.sql.template() }
+
+    /// The values bound to the statement's `?` placeholders, in order.
+    params: fn(self) -> [DBValue] { self.sql.params() }
+
+    /// Always `SQLClass.Dynamic`.
+    statement_class: fn(self) -> SQLClass { SQLClass.Dynamic }
+
+    impl DSL {
+        Hole: SQLHole,
+        Slot: SQLSlot,
+        Shape: SQLShape,
+
+        scan_end: fn(source: String, start: Int) -[]> Int? { sql_dsl_scan_end(source, start) }
+
+        parse: fn(raw: String) -[]> DSLParseResult<SQLShape, SQLSlot> {
+            tokens: sql_dsl_tokens(raw, [DSLSpan]{})
+            sql_dsl_error_result(
+                raw,
+                0,
+                tokens,
+                "`SQLDynamic` is for runtime-built SQL; use `SQLDynamic.raw(...)` inside `#Unsafe`",
+                "static SQL literals are checked at compile time by `SQLQuery`, `SQLMutation`, `SQLUnfilteredMutation`, or `SQLSchema`",
+                "replace `SQLDynamic{{...}}` with `SQLQuery{{...}}`, `SQLMutation{{...}}`, `SQLUnfilteredMutation{{...}}`, or `SQLSchema{{...}}`, or call `SQLDynamic.raw(text)` inside `#Unsafe(\"reason\")`",
+            )
+        }
+
+        accepts: fn(slot: SQLSlot, hole: Type) -[]> String? { sql_dsl_accepts(slot, hole) }
+
+        encode_hole: fn<T: Display>(value: T, _slot: SQLSlot) -[]> SQLHole { sql_dsl_encode_hole<T>(value) }
+
+        build: fn(shape: SQLShape, holes: [SQLHole]) -[]> SQLDynamic {
+            SQLDynamic{sql: __sql_build(shape, holes)}
+        }
+    }
 }
 
 priv sql_dsl_scan_end: fn(source: String, start: Int) -[]> Int? {
@@ -2386,6 +2876,32 @@ Store: struct {
         begin: fn(self) -[DB, State]> DBTransaction DBError! { db_begin(self.state, false)! }
     }
 
+    /// Runs a typed `SQLQuery` and returns every row.
+    query_typed: fn(self, sql: SQLQuery) -[DB.Read, State]> [[String:DBValue]] DBError! {
+        scope_query(self.all_rows(), sql.as_sql(), false)!
+    }
+
+    /// Runs a typed `SQLQuery` and returns the first row, or `None`.
+    query_one_typed: fn(self, sql: SQLQuery) -[DB.Read, State]> [String:DBValue]? DBError! {
+        scope_query_one(self.all_rows(), sql.as_sql())!
+    }
+
+    /// Runs a typed `SQLMutation` (including an unfiltered mutation converted
+    /// via `.allow_purge("reason")`) and answers how many rows it changed.
+    execute_mutation: fn(self, sql: SQLMutation) -[DB.Replace, State]> Int DBError! {
+        scope_execute(self.all_rows(), sql.as_sql(), false)!
+    }
+
+    /// Runs an audited `SQLDynamic` reading query and returns its rows.
+    query_dynamic: fn(self, sql: SQLDynamic) -[DB.Read, State]> [[String:DBValue]] DBError! {
+        scope_query(self.all_rows(), sql.as_sql(), false)!
+    }
+
+    /// Runs an audited `SQLDynamic` write statement and answers how many rows it changed.
+    execute_dynamic: fn(self, sql: SQLDynamic) -[DB.Replace, State]> Int DBError! {
+        scope_execute(self.all_rows(), sql.as_sql(), false)!
+    }
+
     // One line: where the database lives and whether it is still open.
     impl Display {
         /// ```jet
@@ -2498,6 +3014,31 @@ DBScope: struct {
         /// rows.len() // => 1
         /// ```
         begin: fn(self) -[DB, State]> DBTransaction DBError! { db_begin(self.state, false)! }
+    }
+
+    /// Runs a typed `SQLQuery` under this scope's policy and returns its rows.
+    query_typed: fn(self, sql: SQLQuery) -[DB.Read, State]> [[String:DBValue]] DBError! {
+        scope_query(self, sql.as_sql(), false)!
+    }
+
+    /// Runs a typed `SQLQuery` under this scope's policy and returns the first row, or `None`.
+    query_one_typed: fn(self, sql: SQLQuery) -[DB.Read, State]> [String:DBValue]? DBError! {
+        scope_query_one(self, sql.as_sql())!
+    }
+
+    /// Runs a typed `SQLMutation` under this scope's policy and answers how many rows it changed.
+    execute_mutation: fn(self, sql: SQLMutation) -[DB.Replace, State]> Int DBError! {
+        scope_execute(self, sql.as_sql(), false)!
+    }
+
+    /// Runs an audited `SQLDynamic` reading query under this scope's policy.
+    query_dynamic: fn(self, sql: SQLDynamic) -[DB.Read, State]> [[String:DBValue]] DBError! {
+        scope_query(self, sql.as_sql(), false)!
+    }
+
+    /// Runs an audited `SQLDynamic` write statement under this scope's policy.
+    execute_dynamic: fn(self, sql: SQLDynamic) -[DB.Replace, State]> Int DBError! {
+        scope_execute(self, sql.as_sql(), false)!
     }
 }
 
@@ -5683,6 +6224,14 @@ migrate: fn(scope: DBScope, name: String, steps: [SQL]) -[DB.Read, DB.Add, DB.Re
     }
     tx.commit_schema() !! return Err(db_error(if applied < 0 { "could not commit idempotent migration read" } else { "could not commit migration `{name}`" }))
     Ok(if applied < 0 { 0 } else { applied })
+}
+
+/// Applies typed `SQLSchema` migration steps under `name`, with the same
+/// transactional ledger and idempotence guarantees as `migrate`.
+migrate_schema: fn(scope: DBScope, name: String, steps: [SQLSchema]) -[DB.Read, DB.Add, DB.Replace, DB.Schema, Time.Wait, State]> Int DBError! {
+    ^raw_steps: [SQL]{}
+    loop step in steps { raw_steps.push(step.as_sql()) }
+    migrate(scope, name, raw_steps)!
 }
 
 // FNV-1a 64 identities, byte-compatible with the existing migration ledgers.
@@ -9301,4 +9850,40 @@ priv db_policy_test_node: fn(kind: ExprInfoKind, text: String, ty: Type, span: S
     assert_eq(dyn_plan.policy_name, "<value>")
     assert_eq(dyn_plan.join_spec, "per_row\tpolicy is a dynamic function value")
 }
+
+#Test("class-typed SQL DSL parsers enforce statement classes and allow_purge requires a non-empty reason") {
+    assert_eq(SQLQuery.parse("SELECT 1").errors.len(), 0)
+    assert(SQLQuery.parse("DELETE FROM logs WHERE id = 1").errors.len() > 0)
+    assert(SQLQuery.parse("CREATE TABLE logs (id INTEGER)").errors.len() > 0)
+
+    assert_eq(SQLMutation.parse("INSERT INTO logs (id) VALUES (1)").errors.len(), 0)
+    assert_eq(SQLMutation.parse("DELETE FROM logs WHERE id = 1").errors.len(), 0)
+    assert(SQLMutation.parse("DELETE FROM logs").errors.len() > 0)
+    assert(SQLMutation.parse("SELECT 1").errors.len() > 0)
+
+    assert_eq(SQLUnfilteredMutation.parse("DELETE FROM logs").errors.len(), 0)
+    assert_eq(SQLUnfilteredMutation.parse("UPDATE logs SET body = 'x'").errors.len(), 0)
+    assert(SQLUnfilteredMutation.parse("DELETE FROM logs WHERE id = 1").errors.len() > 0)
+    assert(SQLUnfilteredMutation.parse("SELECT 1").errors.len() > 0)
+
+    assert_eq(SQLSchema.parse("CREATE TABLE logs (id INTEGER PRIMARY KEY, body TEXT)").errors.len(), 0)
+    assert(SQLSchema.parse("SELECT 1").errors.len() > 0)
+
+    assert(SQLDynamic.parse("SELECT 1").errors.len() > 0)
+
+    unfiltered: SQLUnfilteredMutation{sql: sql_checked("DELETE FROM logs", [DBValue]{}, SQLClass.Mutation, false, sql_syntax.SQL_EFFECT_WRITE)}
+    assert(unfiltered.allow_purge("") == .Err(_))
+    assert(unfiltered.allow_purge("   ") == .Err(_))
+    authorized: unfiltered.allow_purge("retention")
+    assert(authorized == .Ok(_))
+    if authorized == .Ok(mutation) {
+        assert_eq(mutation.statement_class(), SQLClass.Mutation)
+        assert_eq(mutation.purge_reason(), Val("retention"))
+        assert_eq(mutation.template(), "DELETE FROM logs")
+        assert(mutation.as_sql().intent_all_rows)
+        roundtrip: SQLMutation.decode(mutation.encode())
+        assert(roundtrip == .Ok(_))
+    }
+}
+
 

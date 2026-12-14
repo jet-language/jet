@@ -52,12 +52,11 @@ use {
         ast_over_expr_try,
         ast_over_stmt_expr,
         ast_over_stmt_kind,
+        ast_over_stmt_marked,
         ast_over_stmt_switch,
-        ast_over_stmt_unsafe,
         ast_stmt_expr,
         ast_stmt_kind,
         ast_stmt_switch,
-        ast_stmt_unsafe,
         ast_view_owned,
         body_tree_new,
         checked_symbol_local,
@@ -107,7 +106,7 @@ sema_item_symbol: fn(type_table: Interner, type_delta: ^[InternerDelta], ast_nam
             if func.is_pub { visibility = 2 }
             Val(Symbol{id: id, kind: SymbolKind.Function, name: ast_name_text(ast_names, func.name), module_identity: module_identity, owner: None, span: func.name_span, ty: Val(types_syntax(type_table, type_delta, ty)), visibility: visibility})
         }
-        .Struct(value) -> Val(sema_named_type_symbol(type_table, ^type_delta, module_identity, module_name, ast_name_text(ast_names, value.name), value.name_span, value.is_pub, value.is_package_pub))
+        .Struct(value) -> if value.fact == None { Val(sema_named_type_symbol(type_table, ^type_delta, module_identity, module_name, ast_name_text(ast_names, value.name), value.name_span, value.is_pub, value.is_package_pub)) } else { None }
         .Enum(value) -> Val(sema_named_type_symbol(type_table, ^type_delta, module_identity, module_name, ast_name_text(ast_names, value.name), value.name_span, value.is_pub, value.is_package_pub))
         .Distinct(value) -> Val(sema_named_type_symbol(type_table, ^type_delta, module_identity, module_name, ast_name_text(ast_names, value.name), value.name_span, value.is_pub, value.is_package_pub))
         .TypeAlias(value) -> Val(sema_named_type_symbol(type_table, ^type_delta, module_identity, module_name, ast_name_text(ast_names, value.name), value.name_span, value.is_pub, value.is_package_pub))
@@ -118,13 +117,12 @@ sema_item_symbol: fn(type_table: Interner, type_delta: ^[InternerDelta], ast_nam
             if value.is_pub { visibility = 2 }
             Val(Symbol{id: id, kind: SymbolKind.Trait, name: ast_name_text(ast_names, value.name), module_identity: module_identity, owner: None, span: value.name_span, ty: None, visibility: visibility})
         }
-        .Tag(value) -> Val(sema_named_type_symbol(type_table, ^type_delta, module_identity, module_name, ast_name_text(ast_names, value.name), value.name_span, value.is_pub, value.is_package_pub))
         .Const(value) -> {
             id: symbol_none()
             Val(Symbol{id: id, kind: SymbolKind.Constant, name: ast_name_text(ast_names, value.name), module_identity: module_identity, owner: None, span: value.name_span, ty: value.ty.copy(), visibility: 0})
         }
         .UnitFamily(value) -> Val(sema_named_type_symbol(type_table, ^type_delta, module_identity, module_name, ast_name_text(ast_names, value.family), value.family_span, value.is_pub, value.is_package_pub))
-        .EffectDecl(_) | .Impl(_) | .Test(_) | .Module(_) | .TemplateLoop(_) | .MarkerDecl(_) | .FactDecl(_) -> None
+        .Impl(_) | .Test(_) | .Module(_) | .Comptime(_) -> None
     }
 }
 
@@ -148,7 +146,7 @@ sema_register_item: fn(type_table: Interner, type_delta: ^[InternerDelta], ast_n
                 ^_: symbol_mint(^symbols, SymbolKind.Function, module_name, ast_name_text(ast_names, value.type_name), ast_name_text(ast_names, method.name))
             }
         }
-        .Func(_) | .Distinct(_) | .TypeAlias(_) | .UnitFamily(_) | .Trait(_) | .Tag(_) | .EffectDecl(_) | .Const(_) | .Test(_) | .Module(_) | .TemplateLoop(_) | .MarkerDecl(_) | .FactDecl(_) -> {}
+        .Func(_) | .Distinct(_) | .TypeAlias(_) | .UnitFamily(_) | .Trait(_) | .Const(_) | .Test(_) | .Module(_) | .Comptime(_) -> {}
     }
     ^symbol: sema_item_symbol(type_table, ^type_delta, ast_names, tables, item, module_none(), module_name, source_file, source_origin, source_segments) ?? return false
     key: symbol_key_text(symbol.kind, module_name, "", symbol.name)
@@ -683,7 +681,7 @@ sema_function_is_consuming_close_body: fn(func: Func, module_identity: ModuleID,
                     }
                 }
             }
-            .Func(_) | .Distinct(_) | .TypeAlias(_) | .UnitFamily(_) | .Trait(_) | .Tag(_) | .EffectDecl(_) | .Const(_) | .Test(_) | .Module(_) | .TemplateLoop(_) | .MarkerDecl(_) | .FactDecl(_) -> {}
+            .Func(_) | .Distinct(_) | .TypeAlias(_) | .UnitFamily(_) | .Trait(_) | .Const(_) | .Test(_) | .Module(_) | .Comptime(_) -> {}
         }
     }
     false
@@ -1146,9 +1144,12 @@ sema_function_check_pass: fn(caller_delta: [InternerDelta], name_delta: ^[Intern
         }
         // A last-line `#Unsafe { … }` region checks its body as the value
         // block, so the region's own last line is the value.
-        if returns_value && func.body.len() > 0 && ast_over_stmt_kind(tables, check.tables_own, func.body[func.body.len() - 1]) == .Unsafe {
-            unsafe_body: ast_view_owned(ast_over_stmt_unsafe(tables, check.tables_own, func.body[func.body.len() - 1]).body)
-            check.context.value_tail_span = sema_stmt_value_tail_marker(tables, check.tables_own, unsafe_body)
+        if returns_value && func.body.len() > 0 && ast_over_stmt_kind(tables, check.tables_own, func.body[func.body.len() - 1]) == .Marked {
+            marked_view: ast_over_stmt_marked(tables, check.tables_own, func.body[func.body.len() - 1])
+            if marked_view.kind == .Unsafe(_, _) {
+                unsafe_body: ast_view_owned(marked_view.body)
+                check.context.value_tail_span = sema_stmt_value_tail_marker(tables, check.tables_own, unsafe_body)
+            }
         }
         // A fallback-free arm table followed by a default return needs no `else`
         // arm; imported Core bodies and generated functions have no user source
@@ -1243,7 +1244,7 @@ sema_function_check_pass: fn(caller_delta: [InternerDelta], name_delta: ^[Intern
     if stand_in == None { sema_linear_leave_scope(^check) } else {
         sema_scope_leave(^check.scopes, ^check.state)
     }
-    source_line: sema_source_line_at(updated.source_segments, func.name_span)
+    source_line: sema_shared_source_line_at(updated.source_segments, func.name_span)
     if source_line == None {
         complete = false
         sema_check_unsupported(^check.context, "no source segment covers the declaration of `{sema_name_text(program, check.context, func.name)}` at offset {func.name_span.start}")
@@ -1270,7 +1271,7 @@ sema_function_check_pass: fn(caller_delta: [InternerDelta], name_delta: ^[Intern
         sema_function_pass_hand_delta(^scopes, ^type_delta)
         return sema_function_result(None, owner_key, check.context.move())
     }
-    source_file: sema_source_file_at(updated.source_segments, fallback_source_file, updated.source_origin, func.span)
+    source_file: sema_shared_source_file_at(updated.source_segments, fallback_source_file, updated.source_origin, func.span)
     ^visibility: NameVisibility.Private
     if func.is_pub { visibility = NameVisibility.Public }
     ^effects: TEffectFacts{direct: [String]{}, solved: [String]{}, call_edges: [String]{}, maximal: false, direct_spans: [TEffectSpan]{}, module_writes: check.context.module_writes.move(), module_reads: check.context.module_reads.move()}
@@ -1281,8 +1282,8 @@ sema_function_check_pass: fn(caller_delta: [InternerDelta], name_delta: ^[Intern
     if func.is_unsafe && unsafe_gate_valid && func.unsafe_reason != name_empty() {
         reason: sema_name_text(program, check.context, func.unsafe_reason)
         unsafe_span: func.unsafe_span.copy() ?? func.span
-        line: sema_source_line_at(updated.source_segments, unsafe_span) ?? source_line_value
-        unsafe_gate = Val(TUnsafeGate{file: sema_source_file_at(updated.source_segments, fallback_source_file, updated.source_origin, unsafe_span), line: line, reason: reason, enabled: true, fenced: false})
+        line: sema_shared_source_line_at(updated.source_segments, unsafe_span) ?? source_line_value
+        unsafe_gate = Val(TUnsafeGate{file: sema_shared_source_file_at(updated.source_segments, fallback_source_file, updated.source_origin, unsafe_span), line: line, reason: reason, enabled: true, fenced: false})
     }
     sema_place_borrow_function(type_delta, ^body, params, place_borrow_receiver, program, ^check.context)
     sema_sync_own_names(^check)

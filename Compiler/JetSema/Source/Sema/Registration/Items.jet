@@ -235,10 +235,11 @@ SemaRegistrationNominalKind: enum {
 }
 
 // SemaRegistrationNominalKind picks from Item: each nominal kind is the item
-// that declares it, or `ForeignHandle`, a handle a foreign binding declares.
-// While the compiler builds, SEMA_REGISTRATION_NOMINAL_KIND_COUNT stops the
-// build naming any other case Item lacks.
-SEMA_REGISTRATION_NOMINAL_KIND_COUNT: #run effect_vocabulary_view_count("Sema/Registration/Items.jet", embed_file("Items.jet"), "SemaRegistrationNominalKind", "AST/Items.jet", embed_file("toolchain:Compiler/JetFoundation/Source/AST/Items.jet"), "Item", [String]{"ForeignHandle"})!
+// that declares it, `Tag` (a struct carrying `tag`), or `ForeignHandle`, a
+// handle a foreign binding declares. While the compiler builds,
+// SEMA_REGISTRATION_NOMINAL_KIND_COUNT stops the build naming any other case
+// Item lacks.
+SEMA_REGISTRATION_NOMINAL_KIND_COUNT: #run effect_vocabulary_view_count("Sema/Registration/Items.jet", embed_file("Items.jet"), "SemaRegistrationNominalKind", "AST/Items.jet", embed_file("toolchain:Compiler/JetFoundation/Source/AST/Items.jet"), "Item", [String]{"Tag", "ForeignHandle"})!
 
 SemaRegistrationForeignHandleFacts: struct {
     library: String,
@@ -402,7 +403,7 @@ sema_registration_unit_facts: fn(graph: SemaRegistrationGraph) -> [SemaRegistrat
         loop item_index in 0..<graph.modules[module_row_index].program.items.len() {
             if graph.modules[module_row_index].program.items[item_index] == {
                 .UnitFamily(definition) -> sema_registration_unit_family_facts(graph.interner.names, definition, ^facts)
-                .Func(_) | .Struct(_) | .Enum(_) | .Distinct(_) | .TypeAlias(_) | .Trait(_) | .Tag(_) | .EffectDecl(_) | .Impl(_) | .Const(_) | .Test(_) | .Module(_) | .TemplateLoop(_) | .MarkerDecl(_) | .FactDecl(_) -> {}
+                .Func(_) | .Struct(_) | .Enum(_) | .Distinct(_) | .TypeAlias(_) | .Trait(_) | .Impl(_) | .Const(_) | .Test(_) | .Module(_) | .Comptime(_) -> {}
             }
         }
     }
@@ -2026,6 +2027,7 @@ sema_registration_impl_header: fn(definition: ImplDef) -> ImplDef {
         os_target: definition.os_target,
         markers: definition.markers.copy(),
         type_params: definition.type_params.copy(),
+        derive: definition.derive.copy(),
     }
 }
 
@@ -2063,6 +2065,7 @@ sema_registration_struct_header: fn(definition: StructDef) -> StructDef {
         marker_expand_span: definition.marker_expand_span.copy(),
         effect_impl: definition.effect_impl.copy(),
         fact: definition.fact.copy(),
+        tag: definition.tag.copy(),
         cap: definition.cap.copy(),
         inline_module: definition.inline_module.copy(),
     }
@@ -2148,7 +2151,7 @@ sema_registration_function_body: fn(module_row: SemaRegistrationModule, function
                     }
                 }
             }
-            .Distinct(_) | .TypeAlias(_) | .UnitFamily(_) | .Trait(_) | .Tag(_) | .EffectDecl(_) | .Const(_) | .Test(_) | .Module(_) | .TemplateLoop(_) | .MarkerDecl(_) | .FactDecl(_) -> {}
+            .Distinct(_) | .TypeAlias(_) | .UnitFamily(_) | .Trait(_) | .Const(_) | .Test(_) | .Module(_) | .Comptime(_) -> {}
         }
     }
     if function.method_index < 0 {
@@ -2600,7 +2603,7 @@ sema_registration_index_canonical_nominals: fn(graph: ^SemaRegistrationGraph) {
                                 ordinary = true
                             }
                         }
-                        .Func(_) | .Distinct(_) | .TypeAlias(_) | .UnitFamily(_) | .Trait(_) | .Tag(_) | .EffectDecl(_) | .Impl(_) | .Const(_) | .Test(_) | .Module(_) | .TemplateLoop(_) | .MarkerDecl(_) | .FactDecl(_) -> {}
+                        .Func(_) | .Distinct(_) | .TypeAlias(_) | .UnitFamily(_) | .Trait(_) | .Impl(_) | .Const(_) | .Test(_) | .Module(_) | .Comptime(_) -> {}
                     }
                 }
             }
@@ -3058,7 +3061,7 @@ sema_registration_item_has_trait_block: fn(ast_names: NameTable, item: Item, tra
             }
             return false
         }
-        .Func(_) | .Distinct(_) | .TypeAlias(_) | .UnitFamily(_) | .Trait(_) | .Tag(_) | .EffectDecl(_) | .Impl(_) | .Const(_) | .Test(_) | .Module(_) | .TemplateLoop(_) | .MarkerDecl(_) | .FactDecl(_) -> {}
+        .Func(_) | .Distinct(_) | .TypeAlias(_) | .UnitFamily(_) | .Trait(_) | .Impl(_) | .Const(_) | .Test(_) | .Module(_) | .Comptime(_) -> {}
     }
     false
 }
@@ -3068,7 +3071,7 @@ sema_registration_item_trait_blocks: fn(item: Item) -> [TraitImplBlock] {
     if item == {
         .Struct(definition) -> return definition.trait_impls.copy()
         .Enum(definition) -> return definition.trait_impls.copy()
-        .Func(_) | .Distinct(_) | .TypeAlias(_) | .UnitFamily(_) | .Trait(_) | .Tag(_) | .EffectDecl(_) | .Impl(_) | .Const(_) | .Test(_) | .Module(_) | .TemplateLoop(_) | .MarkerDecl(_) | .FactDecl(_) -> {}
+        .Func(_) | .Distinct(_) | .TypeAlias(_) | .UnitFamily(_) | .Trait(_) | .Impl(_) | .Const(_) | .Test(_) | .Module(_) | .Comptime(_) -> {}
     }
     [TraitImplBlock]{}
 }
@@ -3078,6 +3081,13 @@ sema_registration_item_trait_blocks: fn(item: Item) -> [TraitImplBlock] {
 sema_registration_nominal: fn(type_table: Interner, type_delta: ^[InternerDelta], ast_names: NameTable, tables: ASTTables, item: Item, module_id: ModuleID, module_identity: String, module_name: String, symbols: ^SymbolTable, fallback_source_file: String, fallback_source_origin: SemaSourceOrigin, source_segments: [SemaSourceSegment], diagnostics: ^[Diagnostic], item_index: Int{-1}) -> SemaRegistrationNominal? {
     if item == {
         .Struct(definition) -> {
+            if definition.fact != None { return None }
+            if definition.tag == .Val(tag_def) {
+                def_name: ast_name_text(ast_names, tag_def.name)
+                ty: types_make(type_table, ^type_delta, TypeView.Named{name: def_name.copy()})
+                symbol: sema_registration_named_symbol(type_table, type_delta, module_id, module_identity, ^symbols, def_name, tag_def.name_span, SymbolKind.Type, ty, tag_def.is_pub, tag_def.is_package_pub)
+                return Val(SemaRegistrationNominal{symbol: symbol, kind: SemaRegistrationNominalKind.Tag, source: SemaRegistrationNominalSource.SourceAST{value: item.copy()}, ty: ty, identity_key: sema_registration_identity_key(type_table, type_delta, module_identity, ty), generic_params: [SemaRegistrationGenericParam]{}, fields: [SemaRegistrationField]{}, variants: [SemaRegistrationVariant]{}, methods: [SemaRegistrationFunction]{}, trait_methods: [SemaRegistrationTraitMethod]{}, compiler_owned: false, generated_provenance: None})
+            }
             ty: sema_registration_nominal_type(type_table, ^type_delta, ast_names, ast_name_text(ast_names, definition.name), definition.type_params)
             symbol: sema_registration_named_symbol(type_table, type_delta, module_id, module_identity, ^symbols, ast_name_text(ast_names, definition.name), definition.name_span, SymbolKind.Type, ty, definition.is_pub, definition.is_package_pub)
             key: symbol_table_key(symbols, symbol.id)
@@ -3141,19 +3151,13 @@ sema_registration_nominal: fn(type_table: Interner, type_delta: ^[InternerDelta]
             trait_methods: [loop method in definition.methods { sema_registration_trait_method(type_table, ^type_delta, ast_names, tables, method, module_identity, module_name, symbol, ^symbols, fallback_source_file, fallback_source_origin, source_segments) }]
             Val(SemaRegistrationNominal{symbol: symbol, kind: SemaRegistrationNominalKind.Trait, source: SemaRegistrationNominalSource.SourceAST{value: item.copy()}, ty: ty, identity_key: sema_registration_identity_key(type_table, type_delta, module_identity, ty), generic_params: [SemaRegistrationGenericParam]{}, fields: [SemaRegistrationField]{}, variants: [SemaRegistrationVariant]{}, methods: [SemaRegistrationFunction]{}, trait_methods: trait_methods, compiler_owned: false, generated_provenance: None})
         }
-        .Tag(definition) -> {
-            def_name: ast_name_text(ast_names, definition.name)
-            ty: types_make(type_table, ^type_delta, TypeView.Named{name: def_name.copy()})
-            symbol: sema_registration_named_symbol(type_table, type_delta, module_id, module_identity, ^symbols, def_name, definition.name_span, SymbolKind.Type, ty, definition.is_pub, definition.is_package_pub)
-            Val(SemaRegistrationNominal{symbol: symbol, kind: SemaRegistrationNominalKind.Tag, source: SemaRegistrationNominalSource.SourceAST{value: item.copy()}, ty: ty, identity_key: sema_registration_identity_key(type_table, type_delta, module_identity, ty), generic_params: [SemaRegistrationGenericParam]{}, fields: [SemaRegistrationField]{}, variants: [SemaRegistrationVariant]{}, methods: [SemaRegistrationFunction]{}, trait_methods: [SemaRegistrationTraitMethod]{}, compiler_owned: false, generated_provenance: None})
-        }
         .UnitFamily(definition) -> {
             fam_name: ast_name_text(ast_names, definition.family)
             ty: types_make(type_table, ^type_delta, TypeView.Named{name: fam_name.copy()})
             symbol: sema_registration_named_symbol(type_table, type_delta, module_id, module_identity, ^symbols, fam_name, definition.family_span, SymbolKind.Type, ty, definition.is_pub, definition.is_package_pub)
             Val(SemaRegistrationNominal{symbol: symbol, kind: SemaRegistrationNominalKind.UnitFamily, source: SemaRegistrationNominalSource.SourceAST{value: item.copy()}, ty: ty, identity_key: sema_registration_identity_key(type_table, type_delta, module_identity, ty), generic_params: [SemaRegistrationGenericParam]{}, fields: [SemaRegistrationField]{}, variants: [SemaRegistrationVariant]{}, methods: [SemaRegistrationFunction]{}, trait_methods: [SemaRegistrationTraitMethod]{}, compiler_owned: false, generated_provenance: None})
         }
-        .Func(_) | .EffectDecl(_) | .Impl(_) | .Const(_) | .Test(_) | .Module(_) | .TemplateLoop(_) | .MarkerDecl(_) | .FactDecl(_) -> None
+        .Func(_) | .Impl(_) | .Const(_) | .Test(_) | .Module(_) | .Comptime(_) -> None
     }
 }
 
@@ -3430,12 +3434,11 @@ sema_registration_nominal_source_item: fn(source: SemaRegistrationNominalSource)
 sema_registration_root_name: fn(ast_names: NameTable, item: Item) -> String {
     if item == {
         .Func(value) -> ast_name_text(ast_names, value.name)
-        .Struct(value) -> ast_name_text(ast_names, value.name)
+        .Struct(value) -> if value.fact != None { "" } else { ast_name_text(ast_names, value.name) }
         .Enum(value) -> ast_name_text(ast_names, value.name)
         .Distinct(value) -> ast_name_text(ast_names, value.name)
         .TypeAlias(value) -> ast_name_text(ast_names, value.name)
         .Trait(value) -> ast_name_text(ast_names, value.name)
-        .Tag(value) -> ast_name_text(ast_names, value.name)
         .UnitFamily(value) -> ast_name_text(ast_names, value.family)
         .Const(value) -> ast_name_text(ast_names, value.name)
         .Module(value) -> {
@@ -3444,19 +3447,18 @@ sema_registration_root_name: fn(ast_names: NameTable, item: Item) -> String {
                 else -> ast_name_text(ast_names, value.name)
             }
         }
-        .EffectDecl(_) | .Impl(_) | .Test(_) | .TemplateLoop(_) | .MarkerDecl(_) | .FactDecl(_) -> ""
+        .Impl(_) | .Test(_) | .Comptime(_) -> ""
     }
 }
 
 sema_registration_root_span: fn(item: Item) -> Span {
     if item == {
         .Func(value) -> value.name_span
-        .Struct(value) -> value.name_span
+        .Struct(value) -> if value.fact != None { Span{start: 0, end: 0} } else { value.name_span }
         .Enum(value) -> value.name_span
         .Distinct(value) -> value.name_span
         .TypeAlias(value) -> value.name_span
         .Trait(value) -> value.name_span
-        .Tag(value) -> value.name_span
         .UnitFamily(value) -> value.family_span
         .Const(value) -> value.name_span
         .Module(value) -> {
@@ -3465,7 +3467,7 @@ sema_registration_root_span: fn(item: Item) -> Span {
                 else -> value.name_span
             }
         }
-        .EffectDecl(_) | .Impl(_) | .Test(_) | .TemplateLoop(_) | .MarkerDecl(_) | .FactDecl(_) -> Span{start: 0, end: 0}
+        .Impl(_) | .Test(_) | .Comptime(_) -> Span{start: 0, end: 0}
     }
 }
 
@@ -3473,12 +3475,14 @@ sema_registration_root_symbol: fn(type_table: Interner, type_delta: ^[InternerDe
     if item == {
         // sema_registration_add_root registers a function through sema_registration_function.
         .Func(_) -> None
-        .Struct(value) -> Val(sema_registration_named_symbol(type_table, type_delta, module_id, module_identity, ^symbols, ast_name_text(ast_names, value.name), value.name_span, SymbolKind.Type, sema_registration_nominal_type(type_table, ^type_delta, ast_names, ast_name_text(ast_names, value.name), value.type_params), value.is_pub, value.is_package_pub))
+        .Struct(value) -> {
+            if value.fact != None { return None }
+            Val(sema_registration_named_symbol(type_table, type_delta, module_id, module_identity, ^symbols, ast_name_text(ast_names, value.name), value.name_span, SymbolKind.Type, sema_registration_nominal_type(type_table, ^type_delta, ast_names, ast_name_text(ast_names, value.name), value.type_params), value.is_pub, value.is_package_pub))
+        }
         .Enum(value) -> Val(sema_registration_named_symbol(type_table, type_delta, module_id, module_identity, ^symbols, ast_name_text(ast_names, value.name), value.name_span, SymbolKind.Type, sema_registration_nominal_type(type_table, ^type_delta, ast_names, ast_name_text(ast_names, value.name), value.type_params), value.is_pub, value.is_package_pub))
         .Distinct(value) -> Val(sema_registration_named_symbol(type_table, type_delta, module_id, module_identity, ^symbols, ast_name_text(ast_names, value.name), value.name_span, SymbolKind.Type, types_make(type_table, ^type_delta, TypeView.Named{name: ast_name_text(ast_names, value.name)}), value.is_pub, value.is_package_pub))
         .TypeAlias(value) -> Val(sema_registration_named_symbol(type_table, type_delta, module_id, module_identity, ^symbols, ast_name_text(ast_names, value.name), value.name_span, SymbolKind.Type, sema_registration_nominal_type(type_table, ^type_delta, ast_names, ast_name_text(ast_names, value.name), value.type_params), value.is_pub, value.is_package_pub))
         .Trait(value) -> Val(sema_registration_trait_symbol(module_id, module_identity, module_name, ^symbols, ast_name_text(ast_names, value.name), value.name_span, sema_registration_item_visibility(module_id, ast_name_text(ast_names, value.name), value.is_pub, value.is_package_pub)))
-        .Tag(value) -> Val(sema_registration_named_symbol(type_table, type_delta, module_id, module_identity, ^symbols, ast_name_text(ast_names, value.name), value.name_span, SymbolKind.Type, types_make(type_table, ^type_delta, TypeView.Named{name: ast_name_text(ast_names, value.name)}), value.is_pub, value.is_package_pub))
         .UnitFamily(value) -> Val(sema_registration_named_symbol(type_table, type_delta, module_id, module_identity, ^symbols, ast_name_text(ast_names, value.family), value.family_span, SymbolKind.Type, types_make(type_table, ^type_delta, TypeView.Named{name: ast_name_text(ast_names, value.family)}), value.is_pub, value.is_package_pub))
         .Const(value) -> Val(sema_registration_named_symbol(type_table, type_delta, module_id, module_identity, ^symbols, ast_name_text(ast_names, value.name), value.name_span, SymbolKind.Constant, if value.ty == .Val(each_type) { types_intern_syntax(type_table, ^type_delta, each_type) } else { type_none() }, value.is_pub, value.is_package_pub))
         .Module(value) -> {
@@ -3488,7 +3492,7 @@ sema_registration_root_symbol: fn(type_table: Interner, type_delta: ^[InternerDe
                 else -> Val(sema_registration_named_symbol(type_table, type_delta, module_id, module_identity, ^symbols, ast_name_text(ast_names, value.name), value.name_span, SymbolKind.Module, type_none(), value.is_pub, value.is_package_pub))
             }
         }
-        .EffectDecl(_) | .Impl(_) | .Test(_) | .TemplateLoop(_) | .MarkerDecl(_) | .FactDecl(_) -> None
+        .Impl(_) | .Test(_) | .Comptime(_) -> None
     }
 }
 
@@ -3665,7 +3669,7 @@ sema_registration_add_root: fn(type_table: Interner, type_delta: ^[InternerDelta
                 else -> {}
             }
         }
-        .Func(_) | .Struct(_) | .Enum(_) | .Distinct(_) | .TypeAlias(_) | .UnitFamily(_) | .Trait(_) | .Tag(_) | .EffectDecl(_) | .Impl(_) | .Const(_) | .Test(_) | .TemplateLoop(_) | .MarkerDecl(_) | .FactDecl(_) -> {}
+        .Func(_) | .Struct(_) | .Enum(_) | .Distinct(_) | .TypeAlias(_) | .UnitFamily(_) | .Trait(_) | .Impl(_) | .Const(_) | .Test(_) | .Comptime(_) -> {}
     }
     name: sema_registration_root_name(ast_names, item)
     if name == "" { return true }
@@ -3678,10 +3682,10 @@ sema_registration_add_root: fn(type_table: Interner, type_delta: ^[InternerDelta
     if !sema_registration_value_type_rules(type_table, ^type_delta, ast_names, module_row, item, ^diagnostics) { return false }
     function: if item == {
         .Func(value) -> Val(sema_registration_function(type_table, ^type_delta, ast_names, module_row.program.tables, value, false, module_row.module_identity, module_text_value, None, ^symbols, source_file, source_origin, source_segments, ^diagnostics, item_index < 0, item_index))
-        .Struct(_) | .Enum(_) | .Distinct(_) | .TypeAlias(_) | .UnitFamily(_) | .Trait(_) | .Tag(_) | .EffectDecl(_) | .Impl(_) | .Const(_) | .Test(_) | .Module(_) | .TemplateLoop(_) | .MarkerDecl(_) | .FactDecl(_) -> None
+        .Struct(_) | .Enum(_) | .Distinct(_) | .TypeAlias(_) | .UnitFamily(_) | .Trait(_) | .Impl(_) | .Const(_) | .Test(_) | .Module(_) | .Comptime(_) -> None
     }
     symbol: if function == {
-        Val(value) -> Symbol{id: value.symbol.id.copy(), kind: value.symbol.kind.copy(), name: value.symbol.name.copy(), module_identity: value.symbol.module_identity.copy(), owner: value.symbol.owner.copy(), span: value.symbol.span.copy(), ty: Val(types_syntax(type_table, type_delta, value.signature)), visibility: value.symbol.visibility}
+        Val(value) -> Symbol{id: value.symbol.id, kind: value.symbol.kind, name: value.symbol.name.copy(), module_identity: value.symbol.module_identity, owner: value.symbol.owner.copy(), span: value.symbol.span, ty: Val(types_syntax(type_table, type_delta, value.signature)), visibility: value.symbol.visibility}
         None -> sema_registration_root_symbol(type_table, ^type_delta, ast_names, item, module_row.module_identity, module_text_value, module_row.module_name, ^symbols, source_file, source_origin, source_segments, diagnostics) ?? return false
     }
     nominal: sema_registration_nominal(type_table, ^type_delta, ast_names, module_row.program.tables, item, module_row.module_identity, module_text_value, module_row.module_name, ^symbols, source_file, source_origin, source_segments, ^diagnostics, item_index)
@@ -3710,13 +3714,14 @@ sema_registration_add_root: fn(type_table: Interner, type_delta: ^[InternerDelta
         // registers as its own distinct declaration, so `Usd.from_float(...)`
         // and `CelsiusPoint` resolve. The standard core.units families every
         // module sees keep their one canonical owner.
-        .Func(_) | .Struct(_) | .Enum(_) | .Distinct(_) | .TypeAlias(_) | .UnitFamily(_) | .Trait(_) | .Tag(_) | .EffectDecl(_) | .Impl(_) | .Test(_) | .Module(_) | .TemplateLoop(_) | .MarkerDecl(_) | .FactDecl(_) -> {}
+        .Func(_) | .Struct(_) | .Enum(_) | .Distinct(_) | .TypeAlias(_) | .UnitFamily(_) | .Trait(_) | .Impl(_) | .Test(_) | .Module(_) | .Comptime(_) -> {}
     }
     true
 }
 
 sema_registration_push_declaration: fn(ast_names: NameTable, module_row: ^SemaRegistrationModule, item: Item) {
     if item == .Impl(definition) {
+        if definition.derive != None { return }
         if definition.trait_name != name_empty() {
             sema_type_metadata_declare_impl(^module_row.declared_trait_impls, ast_name_text(ast_names, definition.type_name), ast_name_text(ast_names, definition.trait_name))
         }
@@ -3755,7 +3760,7 @@ sema_registration_declared_item: fn(item: Item) -> Item {
                 reruns_expr: source.reruns_expr.copy(),
             },
         }
-        .Distinct(_) | .TypeAlias(_) | .UnitFamily(_) | .Trait(_) | .Tag(_) | .EffectDecl(_) | .Const(_) | .Module(_) | .TemplateLoop(_) | .MarkerDecl(_) | .FactDecl(_) -> {}
+        .Distinct(_) | .TypeAlias(_) | .UnitFamily(_) | .Trait(_) | .Const(_) | .Module(_) | .Comptime(_) -> {}
     }
     // copy: the declaration registry owns its row; the program keeps its own item.
     item.copy()
@@ -3767,11 +3772,11 @@ sema_registration_declared_item: fn(item: Item) -> Item {
 // declaration of the name stands.
 sema_registration_reserved_type_rule: fn(module_text_value: String, item: Item, name: String, diagnostics: ^[Diagnostic]) -> Bool {
     kind: if item == {
-        .Struct(_) -> "struct"
+        .Struct(definition) -> if definition.fact == None && definition.tag == None { "struct" } else { "" }
         .Enum(_) -> "enum"
         .Distinct(_) -> "distinct type"
         .TypeAlias(_) -> "type alias"
-        .Func(_) | .UnitFamily(_) | .Trait(_) | .Tag(_) | .EffectDecl(_) | .Impl(_) | .Const(_) | .Test(_) | .Module(_) | .TemplateLoop(_) | .MarkerDecl(_) | .FactDecl(_) -> ""
+        .Func(_) | .UnitFamily(_) | .Trait(_) | .Impl(_) | .Const(_) | .Test(_) | .Module(_) | .Comptime(_) -> ""
     }
     if kind == "" || !sema_reserved_type_name(name) { return true }
     // `item` is the loaded declaration; canonical identity supplies the exact
@@ -3818,7 +3823,7 @@ sema_registration_value_type_rules: fn(type_table: Interner, type_delta: ^[Inter
                 return false
             }
         }
-        .Func(_) | .Struct(_) | .Enum(_) | .UnitFamily(_) | .Trait(_) | .Tag(_) | .EffectDecl(_) | .Impl(_) | .Const(_) | .Test(_) | .Module(_) | .TemplateLoop(_) | .MarkerDecl(_) | .FactDecl(_) -> {}
+        .Func(_) | .Struct(_) | .Enum(_) | .UnitFamily(_) | .Trait(_) | .Impl(_) | .Const(_) | .Test(_) | .Module(_) | .Comptime(_) -> {}
     }
     true
 }
@@ -4032,6 +4037,7 @@ sema_registration_impl_conditions_valid: fn(ast_names: NameTable, definition: Im
 sema_registration_add_impl: fn(type_table: Interner, type_delta: ^[InternerDelta], ast_names: NameTable, module_row: ^SemaRegistrationModule, module_text_value: String, symbols: ^SymbolTable, item: Item, items: [Item], rows: SemaRegistrationImplRows, diagnostics: ^[Diagnostic], item_index: Int{-1}) {
     if item == {
         .Impl(definition) -> {
+            if definition.derive != None { return }
             row: sema_registration_impl(type_table, ^type_delta, ast_names, module_row, module_text_value, ^symbols, definition, module_row, rows, rows, ^diagnostics, item_index)
             // In a package, the type may be declared by a
             // sibling member; sema_registration_attach_namespace_impls owns
@@ -4058,7 +4064,7 @@ sema_registration_add_impl: fn(type_table: Interner, type_delta: ^[InternerDelta
             }
             module_row.impls.push(^^row)
         }
-        .Func(_) | .Struct(_) | .Enum(_) | .Distinct(_) | .TypeAlias(_) | .UnitFamily(_) | .Trait(_) | .Tag(_) | .EffectDecl(_) | .Const(_) | .Test(_) | .Module(_) | .TemplateLoop(_) | .MarkerDecl(_) | .FactDecl(_) -> {}
+        .Func(_) | .Struct(_) | .Enum(_) | .Distinct(_) | .TypeAlias(_) | .UnitFamily(_) | .Trait(_) | .Const(_) | .Test(_) | .Module(_) | .Comptime(_) -> {}
     }
 }
 
@@ -4263,7 +4269,7 @@ sema_registration_declared_type_name: fn(ast_names: NameTable, item: Item) -> St
         .Enum(declared) -> ast_name_text(ast_names, declared.name)
         .Distinct(declared) -> ast_name_text(ast_names, declared.name)
         .TypeAlias(declared) -> ast_name_text(ast_names, declared.name)
-        .Func(_) | .UnitFamily(_) | .Trait(_) | .Tag(_) | .EffectDecl(_) | .Impl(_) | .Const(_) | .Test(_) | .Module(_) | .TemplateLoop(_) | .MarkerDecl(_) | .FactDecl(_) -> ""
+        .Func(_) | .UnitFamily(_) | .Trait(_) | .Impl(_) | .Const(_) | .Test(_) | .Module(_) | .Comptime(_) -> ""
     }
 }
 
@@ -4345,7 +4351,7 @@ sema_registration_item_has_foreign_name: fn(ast_names: NameTable, item: Item, na
                 }
             }
         }
-        .Func(_) | .Struct(_) | .Enum(_) | .Distinct(_) | .TypeAlias(_) | .UnitFamily(_) | .Trait(_) | .Tag(_) | .EffectDecl(_) | .Impl(_) | .Const(_) | .Test(_) | .TemplateLoop(_) | .MarkerDecl(_) | .FactDecl(_) -> {}
+        .Func(_) | .Struct(_) | .Enum(_) | .Distinct(_) | .TypeAlias(_) | .UnitFamily(_) | .Trait(_) | .Impl(_) | .Const(_) | .Test(_) | .Comptime(_) -> {}
     }
     false
 }
@@ -4654,7 +4660,7 @@ sema_registration_expand_fallible_aliases: fn(type_table: Interner, type_delta: 
                 }
                 if changed { replacement = Val(Item.Struct{value: updated}) }
             }
-            .Enum(_) | .Distinct(_) | .TypeAlias(_) | .UnitFamily(_) | .Trait(_) | .Tag(_) | .EffectDecl(_) | .Const(_) | .Test(_) | .Module(_) | .TemplateLoop(_) | .MarkerDecl(_) | .FactDecl(_) -> {}
+            .Enum(_) | .Distinct(_) | .TypeAlias(_) | .UnitFamily(_) | .Trait(_) | .Const(_) | .Test(_) | .Module(_) | .Comptime(_) -> {}
         }
         if replacement == .Val(item) { items[index] = item }
     }
@@ -4749,7 +4755,7 @@ sema_registration_expand_impl_self: fn(type_table: Interner, type_delta: ^[Inter
                     has_self = true
                 }
             }
-            .Func(_) | .Distinct(_) | .TypeAlias(_) | .UnitFamily(_) | .Trait(_) | .Tag(_) | .EffectDecl(_) | .Const(_) | .Test(_) | .Module(_) | .TemplateLoop(_) | .MarkerDecl(_) | .FactDecl(_) -> {}
+            .Func(_) | .Distinct(_) | .TypeAlias(_) | .UnitFamily(_) | .Trait(_) | .Const(_) | .Test(_) | .Module(_) | .Comptime(_) -> {}
         }
     }
     if !has_self {
@@ -4794,7 +4800,7 @@ sema_registration_expand_impl_self: fn(type_table: Interner, type_delta: ^[Inter
                 }
                 if changed { replacement = Val(Item.Enum{value: updated}) }
             }
-            .Func(_) | .Distinct(_) | .TypeAlias(_) | .UnitFamily(_) | .Trait(_) | .Tag(_) | .EffectDecl(_) | .Const(_) | .Test(_) | .Module(_) | .TemplateLoop(_) | .MarkerDecl(_) | .FactDecl(_) -> {}
+            .Func(_) | .Distinct(_) | .TypeAlias(_) | .UnitFamily(_) | .Trait(_) | .Const(_) | .Test(_) | .Module(_) | .Comptime(_) -> {}
         }
         if replacement == .Val(item) { items[index] = item }
     }
@@ -5185,7 +5191,7 @@ sema_registration_deprecated_visibility: fn(ast_names: NameTable, items: [Item],
                     sema_registration_deprecated_visibility(ast_names, body, ^diagnostics)
                 }
             }
-            .TypeAlias(_) | .UnitFamily(_) | .Trait(_) | .Tag(_) | .EffectDecl(_) | .Const(_) | .Test(_) | .TemplateLoop(_) | .MarkerDecl(_) | .FactDecl(_) -> {}
+            .TypeAlias(_) | .UnitFamily(_) | .Trait(_) | .Const(_) | .Test(_) | .Comptime(_) -> {}
         }
     }
 }
@@ -5238,7 +5244,7 @@ sema_registration_open_enum_markers: fn(ast_names: NameTable, items: [Item], in_
                     sema_registration_open_enum_markers(ast_names, body, in_public_module && code_module.is_pub && !code_module.is_package_pub, ^diagnostics)
                 }
             }
-            .Func(_) | .Impl(_) | .TypeAlias(_) | .UnitFamily(_) | .Trait(_) | .Tag(_) | .EffectDecl(_) | .Const(_) | .Test(_) | .TemplateLoop(_) | .MarkerDecl(_) | .FactDecl(_) -> {}
+            .Func(_) | .Impl(_) | .TypeAlias(_) | .UnitFamily(_) | .Trait(_) | .Const(_) | .Test(_) | .Comptime(_) -> {}
         }
     }
 }
@@ -5253,7 +5259,9 @@ sema_registration_dunder_visibility: fn(ast_names: NameTable, items: [Item], dia
                 sema_registration_dunder_report(ast_name_text(ast_names, value.name), value.name_span, value.is_pub && !value.compiler_generated, ^diagnostics)
             }
             .Struct(value) -> {
-                sema_registration_dunder_report(ast_name_text(ast_names, value.name), value.name_span, value.is_pub, ^diagnostics)
+                if value.fact == None {
+                    sema_registration_dunder_report(ast_name_text(ast_names, value.name), value.name_span, value.is_pub, ^diagnostics)
+                }
             }
             .Enum(value) -> {
                 sema_registration_dunder_report(ast_name_text(ast_names, value.name), value.name_span, value.is_pub, ^diagnostics)
@@ -5265,9 +5273,6 @@ sema_registration_dunder_visibility: fn(ast_names: NameTable, items: [Item], dia
                 sema_registration_dunder_report(ast_name_text(ast_names, value.name), value.name_span, value.is_pub, ^diagnostics)
             }
             .Trait(value) -> {
-                sema_registration_dunder_report(ast_name_text(ast_names, value.name), value.name_span, value.is_pub, ^diagnostics)
-            }
-            .Tag(value) -> {
                 sema_registration_dunder_report(ast_name_text(ast_names, value.name), value.name_span, value.is_pub, ^diagnostics)
             }
             .UnitFamily(value) -> {
@@ -5293,10 +5298,12 @@ sema_registration_dunder_visibility: fn(ast_names: NameTable, items: [Item], dia
                     else -> {}
                 }
             }
-            .MarkerDecl(value) -> {
-                sema_registration_dunder_report(ast_name_text(ast_names, value.name), value.name_span, value.is_pub, ^diagnostics)
+            .Impl(value) -> {
+                if value.derive == .Val(declaration) {
+                    sema_registration_dunder_report(ast_name_text(ast_names, declaration.name), declaration.name_span, declaration.is_pub, ^diagnostics)
+                }
             }
-            .EffectDecl(_) | .Impl(_) | .Test(_) | .TemplateLoop(_) | .FactDecl(_) -> {}
+            .Test(_) | .Comptime(_) -> {}
         }
     }
 }
@@ -6496,8 +6503,13 @@ sema_registration_prepare_graph_with_hooks: fn(inputs: ^^[SemaRegistrationModule
             ^effect_declaration_count: 0
             loop item in graph.modules[effect_module_index].program.items {
                 if item == {
-                    .EffectDecl(_) -> effect_declaration_count += 1
-                    .Func(_) | .Struct(_) | .Enum(_) | .Distinct(_) | .TypeAlias(_) | .UnitFamily(_) | .Trait(_) | .Tag(_) | .Impl(_) | .Const(_) | .Test(_) | .Module(_) | .TemplateLoop(_) | .MarkerDecl(_) | .FactDecl(_) -> {}
+                    .Struct(definition) -> {
+                        if definition.effect_impl == .Val(effect_impl) { effect_declaration_count += effect_impl.decls.len() }
+                    }
+                    .Enum(definition) -> {
+                        if definition.effect_impl == .Val(effect_impl) { effect_declaration_count += effect_impl.decls.len() }
+                    }
+                    .Func(_) | .Distinct(_) | .TypeAlias(_) | .UnitFamily(_) | .Trait(_) | .Impl(_) | .Const(_) | .Test(_) | .Module(_) | .Comptime(_) -> {}
                 }
             }
             if effect_declaration_count == 0 {
@@ -7070,7 +7082,7 @@ sema_registration_seed_interner: fn(graph: ^SemaRegistrationGraph) {
 sema_registration_item_is_expanded_template: fn(item: Item) -> Bool {
     if item == {
         .Module(declared) -> ast_module_is_template(declared) || ast_module_is_instance(declared)
-        .Func(_) | .Struct(_) | .Enum(_) | .Distinct(_) | .TypeAlias(_) | .UnitFamily(_) | .Trait(_) | .Tag(_) | .EffectDecl(_) | .Impl(_) | .Const(_) | .Test(_) | .TemplateLoop(_) | .MarkerDecl(_) | .FactDecl(_) -> false
+        .Func(_) | .Struct(_) | .Enum(_) | .Distinct(_) | .TypeAlias(_) | .UnitFamily(_) | .Trait(_) | .Impl(_) | .Const(_) | .Test(_) | .Comptime(_) -> false
     }
 }
 

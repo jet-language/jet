@@ -717,7 +717,7 @@ sema_check_expression_cold: fn(type_delta: ^[InternerDelta], tables: ASTTables, 
         .Todo -> {
             todo_view: ast_over_expr_todo(tables, check.tables_own, expr)
             span: todo_view.span
-            sema_expression_todo(type_delta, program.registration_graph.interner, expected, span, sema_source_line_at(environment.source_segments, span) ?? 0, sema_todo_candidates(^type_delta, expected, program, environment, check), ^check.context)
+            sema_expression_todo(type_delta, program.registration_graph.interner, expected, span, sema_shared_source_line_at(environment.source_segments, span) ?? 0, sema_todo_candidates(^type_delta, expected, program, environment, check), ^check.context)
         }
         .NoElse -> {
             no_else_view: ast_over_expr_no_else(tables, check.tables_own, expr)
@@ -796,9 +796,15 @@ sema_check_expression_cold: fn(type_delta: ^[InternerDelta], tables: ASTTables, 
 }
 
 priv sema_expr_check_tainted_tag: fn(tag_value: Name, tag_text: String, span: Span, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> Bool {
+    sema_expr_check_tainted_tag_at(tag_value, tag_text, span, program, environment, ^check, false)
+}
+
+sema_expr_check_tainted_tag_at: fn(tag_value: Name, tag_text: String, span: Span, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck, allow_statement: Bool) -> Bool {
     if program.registration_graph.mode != .Snapshot {
-        if sema_taint_tag_exists_in_graph(tag_text, environment.module_identity, program.registration_graph) {
-            return true
+        if sema_taint_tag_allows_expression_in_graph(tag_text, environment.module_identity, program.registration_graph) == .Val(allows_expr) {
+            if allows_expr { return true }
+            check.diagnostics.push(sema_error("E0355", span, "`#{tag_text}` cannot attach at the Expression site", "the declaration allows `#{tag_text}` only at: `TypeUse`", "add `.Expression` to `sites:` on `{tag_text}` (`sites: [.TypeUse, .Expression]`), or move `#{tag_text}` to a type use"))
+            return false
         }
         marker: Marker{name: tag_value, negated: false, name_span: span, args: [MarkerCallArg]{}, arg_labels: [CallLabel?]{}, span: span, ct: None}
         resolved: sema_marker_module_resolve_application(program.registration_graph, environment.module_identity, marker)
@@ -806,7 +812,7 @@ priv sema_expr_check_tainted_tag: fn(tag_value: Name, tag_text: String, span: Sp
             if declaration.group != None { return true }
             if sema_registration_module_index(program.registration_graph, resolved.declaring_module_identity) == .Val(declaring_index) {
                 if sema_scope_members_declared_sites(program.registration_graph.interner.names, program.registration_graph.modules[declaring_index].program.tables, declaration) == .Val(sites) {
-                    if sites.contains("Expression") { return true }
+                    if sites.contains("Expression") || (allow_statement && sites.contains("Statement")) { return true }
                     legal: [loop s in sites { "`{s}`" }]
                     allowed: if legal.len() == 0 { "no active attachment sites" } else { legal.join(", ") }
                     check.diagnostics.push(sema_error("E0355", span, "`#{tag_text}` cannot attach at the Expression site", "the declaration allows `#{tag_text}` only at: {allowed}", "move `#{tag_text}` to one of its declared sites"))

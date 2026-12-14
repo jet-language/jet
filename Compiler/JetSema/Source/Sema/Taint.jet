@@ -91,37 +91,22 @@ use jet_foundation.[
     ast_expr_typed_lit,
     ast_expr_unary,
     ast_stmt_assign,
-    ast_stmt_assume_det,
     ast_stmt_authority_scope,
-    ast_stmt_break_label_value,
-    ast_stmt_break_value,
     ast_stmt_comptime_block,
     ast_stmt_comptime_if,
     ast_stmt_comptime_switch,
-    ast_stmt_context_block,
-    ast_stmt_counted_loop,
     ast_stmt_defer,
     ast_stmt_defer_close,
     ast_stmt_expr,
-    ast_stmt_for,
-    ast_stmt_impure,
+    ast_stmt_jump,
     ast_stmt_kind,
-    ast_stmt_layout,
-    ast_stmt_live,
     ast_stmt_loop,
-    ast_stmt_policy,
-    ast_stmt_reactive,
-    ast_stmt_region,
+    ast_stmt_marked,
     ast_stmt_return,
     ast_stmt_scope_member,
-    ast_stmt_shield,
     ast_stmt_switch,
-    ast_stmt_switched,
     ast_stmt_task_group,
-    ast_stmt_transact,
-    ast_stmt_unsafe,
     ast_stmt_val,
-    ast_stmt_while,
     ast_stmt_emit,
     ast_lvalue,
     ast_list_owned,
@@ -162,6 +147,8 @@ SemaTaintTagFact: struct {
     // `protects: .Integrity` (TagProtects): the tag guards what may flow in,
     // not where its value may flow.
     integrity: Bool{false},
+    // Whether the tag's `sites:` row includes `.Expression`.
+    allows_expression: Bool{false},
 }
 
 SemaTaintTagList: struct {
@@ -616,11 +603,11 @@ sema_taint_add_builtin_tags: fn(ast_names: NameTable, catalog: ^SemaTaintCatalog
         }
     }
     origin_rows: [SemaTaintTagFact]{
-        {name: SEMA_TAINT_ORIGIN_NET, module_identity: module_none(), deny: [String]{"SQL.raw", "HTML.raw", "Sh.raw"}, from: [String]{"Net"}, span: Span{start: 0, end: 0}, visibility: 2},
-        {name: SEMA_TAINT_ORIGIN_FS, module_identity: module_none(), deny: [String]{"SQL.raw", "HTML.raw", "Sh.raw"}, from: [String]{"FS"}, span: Span{start: 0, end: 0}, visibility: 2},
-        {name: SEMA_TAINT_ORIGIN_ENV, module_identity: module_none(), deny: [String]{"SQL.raw", "HTML.raw", "Sh.raw"}, from: [String]{"Env"}, span: Span{start: 0, end: 0}, visibility: 2},
-        {name: SEMA_TAINT_ORIGIN_PROCESS, module_identity: module_none(), deny: [String]{"SQL.raw", "HTML.raw", "Sh.raw"}, from: [String]{"Exec"}, span: Span{start: 0, end: 0}, visibility: 2},
-        {name: SEMA_TAINT_ORIGIN_FFI, module_identity: module_none(), deny: [String]{"SQL.raw", "HTML.raw", "Sh.raw"}, from: [String]{"FFI"}, span: Span{start: 0, end: 0}, visibility: 2},
+        {name: SEMA_TAINT_ORIGIN_NET, module_identity: module_none(), deny: [String]{"SQL.raw", "HTML.raw", "Sh.raw"}, from: [String]{"Net"}, span: Span{start: 0, end: 0}, visibility: 2, allows_expression: true},
+        {name: SEMA_TAINT_ORIGIN_FS, module_identity: module_none(), deny: [String]{"SQL.raw", "HTML.raw", "Sh.raw"}, from: [String]{"FS"}, span: Span{start: 0, end: 0}, visibility: 2, allows_expression: true},
+        {name: SEMA_TAINT_ORIGIN_ENV, module_identity: module_none(), deny: [String]{"SQL.raw", "HTML.raw", "Sh.raw"}, from: [String]{"Env"}, span: Span{start: 0, end: 0}, visibility: 2, allows_expression: true},
+        {name: SEMA_TAINT_ORIGIN_PROCESS, module_identity: module_none(), deny: [String]{"SQL.raw", "HTML.raw", "Sh.raw"}, from: [String]{"Exec"}, span: Span{start: 0, end: 0}, visibility: 2, allows_expression: true},
+        {name: SEMA_TAINT_ORIGIN_FFI, module_identity: module_none(), deny: [String]{"SQL.raw", "HTML.raw", "Sh.raw"}, from: [String]{"FFI"}, span: Span{start: 0, end: 0}, visibility: 2, allows_expression: true},
     }
     loop row in origin_rows { catalog.tags.push(row) }
 }
@@ -770,7 +757,7 @@ sema_taint_tag_fact: fn(ast_names: NameTable, module_identity: ModuleID, tag_def
     loop item in tag_def.from { from.push(ast_name_text(ast_names, item.name)) }
     fixed: sema_taint_case_is(ast_names, tag_def.timing, "Fixed")
     integrity: sema_taint_case_is(ast_names, tag_def.protects, "Integrity")
-    SemaTaintTagFact{name: ast_name_text(ast_names, tag_def.name), module_identity: module_identity, deny: deny, from: from, span: tag_def.name_span, visibility: if tag_def.is_pub { 2 } else if tag_def.is_package_pub { 1 } else { 0 }, fixed: fixed, integrity: integrity}
+    SemaTaintTagFact{name: ast_name_text(ast_names, tag_def.name), module_identity: module_identity, deny: deny, from: from, span: tag_def.name_span, visibility: if tag_def.is_pub { 2 } else if tag_def.is_package_pub { 1 } else { 0 }, fixed: fixed, integrity: integrity, allows_expression: tag_def.allows_expression}
 }
 
 sema_taint_add_tag_declaration: fn(ast_names: NameTable, catalog: ^SemaTaintCatalog, module_identity: ModuleID, tag_def: TagDef, diagnostics: ^[Diagnostic]) {
@@ -791,7 +778,7 @@ sema_taint_collect_tag_declarations: fn(catalog: ^SemaTaintCatalog, graph: SemaR
     loop module_row_index in 0..<graph.modules.len() {
         ^module_diagnostics: [Diagnostic]{}
         loop item_index in 0..<graph.modules[module_row_index].program.items.len() {
-            if graph.modules[module_row_index].program.items[item_index] == .Tag(tag_value) {
+            if graph.modules[module_row_index].program.items[item_index] == .Struct(definition) && definition.tag == .Val(tag_value) {
                 sema_taint_add_tag_declaration(graph.interner.names, ^catalog, graph.modules[module_row_index].module_identity, tag_value, ^module_diagnostics)
             }
         }
@@ -817,7 +804,7 @@ sema_taint_add_source_path: fn(catalog: ^SemaTaintCatalog, module_alias: String,
 sema_taint_names_sources: fn(graph: SemaRegistrationGraph) -> Bool {
     loop module_row_index in 0..<graph.modules.len() {
         loop item_index in 0..<graph.modules[module_row_index].program.items.len() {
-            if graph.modules[module_row_index].program.items[item_index] == .Tag(tag_value) {
+            if graph.modules[module_row_index].program.items[item_index] == .Struct(definition) && definition.tag == .Val(tag_value) {
                 if tag_value.from.len() > 0 { return true }
             }
         }
@@ -853,7 +840,7 @@ sema_taint_collect_known_sources: fn(catalog: ^SemaTaintCatalog, graph: SemaRegi
                         sema_taint_add_source_path(^catalog, alias, sema_graph_name_text(graph, definition.type_name), sema_graph_name_text(graph, method.name))
                     }
                 }
-                .Module(_) | .Distinct(_) | .TypeAlias(_) | .UnitFamily(_) | .Trait(_) | .Tag(_) | .EffectDecl(_) | .Const(_) | .Test(_) | .TemplateLoop(_) | .MarkerDecl(_) | .FactDecl(_) -> {}
+                .Module(_) | .Distinct(_) | .TypeAlias(_) | .UnitFamily(_) | .Trait(_) | .Const(_) | .Test(_) | .Comptime(_) -> {}
             }
         }
     }
@@ -947,7 +934,7 @@ sema_taint_collect_items: fn(type_delta: ^[InternerDelta], catalog: ^SemaTaintCa
                         }
                     }
                 }
-                .Distinct(_) | .TypeAlias(_) | .UnitFamily(_) | .Trait(_) | .Tag(_) | .EffectDecl(_) | .Const(_) | .Test(_) | .TemplateLoop(_) | .MarkerDecl(_) | .FactDecl(_) -> {}
+                .Distinct(_) | .TypeAlias(_) | .UnitFamily(_) | .Trait(_) | .Const(_) | .Test(_) | .Comptime(_) -> {}
             }
         }
     }
@@ -1161,14 +1148,24 @@ sema_taint_validate_tag: fn(tag_value: String, program: SemaProgramTables, envir
     false
 }
 
-sema_taint_tag_exists_in_graph: fn(tag_value: String, module_identity: ModuleID, graph: SemaRegistrationGraph) -> Bool {
-    if sema_taint_builtin_tag(graph.interner.names, tag_value) != None || tag_value == SEMA_TAINT_ORIGIN_NET || tag_value == SEMA_TAINT_ORIGIN_FS || tag_value == SEMA_TAINT_ORIGIN_ENV || tag_value == SEMA_TAINT_ORIGIN_PROCESS || tag_value == SEMA_TAINT_ORIGIN_FFI {
-        return true
+// None: not a tag in the graph; Val(true): tag allowing `.Expression`;
+// Val(false): tag declared only for `.TypeUse`.
+sema_taint_tag_allows_expression_in_graph: fn(tag_value: String, module_identity: ModuleID, graph: SemaRegistrationGraph) -> Bool? {
+    if sema_taint_builtin_tag(graph.interner.names, tag_value) == .Val(builtin) {
+        return Val(builtin.allows_expression)
+    }
+    if tag_value == SEMA_TAINT_ORIGIN_NET || tag_value == SEMA_TAINT_ORIGIN_FS || tag_value == SEMA_TAINT_ORIGIN_ENV || tag_value == SEMA_TAINT_ORIGIN_PROCESS || tag_value == SEMA_TAINT_ORIGIN_FFI {
+        return Val(true)
     }
     ^catalog: sema_taint_catalog_init(graph.interner.names)
     ^temporary: [Diagnostic]{}
     sema_taint_collect_tag_declarations(^catalog, graph, ^temporary)
-    sema_taint_find_tag(catalog, graph, module_identity, tag_value) != None
+    found: sema_taint_find_tag(catalog, graph, module_identity, tag_value) ?? return None
+    Val(found.allows_expression)
+}
+
+sema_taint_tag_exists_in_graph: fn(tag_value: String, module_identity: ModuleID, graph: SemaRegistrationGraph) -> Bool {
+    sema_taint_tag_allows_expression_in_graph(tag_value, module_identity, graph) != None
 }
 
 sema_taint_catalog_has_tag: fn(catalog: SemaTaintCatalog, name: String) -> Bool {
@@ -2117,7 +2114,7 @@ sema_taint_total_stmt: fn(type_table: Interner, type_delta: ^[InternerDelta], as
             if ast_expr_kind(tables, value) == .If { return sema_taint_total_expr(type_table, ^type_delta, ast_names, tables, state, value) }
             false
         }
-        .Return | .While | .For | .Break | .BreakValue | .Continue | .BreakLabel | .BreakLabelValue | .ContinueLabel | .Loop | .CountedLoop | .Unsafe | .Impure | .Reactive | .Shield | .Defer | .Switched | .Region | .Policy | .TaskGroup | .Layout | .AuthorityScope | .ComptimeIf | .ComptimeSwitch | .ComptimeBlock | .ContextBlock | .Live | .AssumeDet | .Transact | .Emit | .ScopeMember | .DeferClose -> false
+        .Return | .Loop | .Jump | .Marked | .Defer | .TaskGroup | .AuthorityScope | .ComptimeIf | .ComptimeSwitch | .ComptimeBlock | .Emit | .ScopeMember | .DeferClose -> false
     }
 }
 
@@ -2355,27 +2352,12 @@ sema_taint_stmt_reach: fn(tables: ASTTables, statement: StmtNode) -> Span? {
             span: switch_view.span
             Val(span)
         }
-        .For -> {
-            for_view: ast_stmt_for(tables, statement)
-            span: for_view.span
-            Val(span)
-        }
-        .While -> {
-            while_view: ast_stmt_while(tables, statement)
-            span: while_view.span
-            Val(span)
-        }
         .Loop -> {
             loop_view: ast_stmt_loop(tables, statement)
             span: loop_view.span
             Val(span)
         }
-        .CountedLoop -> {
-            counted_loop_view: ast_stmt_counted_loop(tables, statement)
-            span: counted_loop_view.span
-            Val(span)
-        }
-        .Expr | .Val | .Assign | .Return | .Break | .BreakValue | .Continue | .BreakLabel | .BreakLabelValue | .ContinueLabel | .Unsafe | .Impure | .Reactive | .Shield | .Defer | .Switched | .Region | .Policy | .TaskGroup | .Layout | .AuthorityScope | .ComptimeIf | .ComptimeSwitch | .ComptimeBlock | .ContextBlock | .Live | .AssumeDet | .Transact | .Emit | .ScopeMember | .DeferClose -> None
+        .Expr | .Val | .Assign | .Return | .Jump | .Marked | .Defer | .TaskGroup | .AuthorityScope | .ComptimeIf | .ComptimeSwitch | .ComptimeBlock | .Emit | .ScopeMember | .DeferClose -> None
     }
 }
 
@@ -2487,37 +2469,36 @@ sema_taint_tail_stmt: fn(type_table: Interner, type_delta: ^[InternerDelta], ast
             if else_body == .Val(body) { return sema_taint_tail_block(type_table, ^type_delta, ast_names, tables, ^state, body.copy()) }
             true
         }
-        .For -> {
-            for_view: ast_stmt_for(tables, statement)
-            counter: for_view.var
-            var2: for_view.var2
-            kind: for_view.kind
-            body: for_view.body
-            if var2 == .Val(_) { return false }
-            if sema_taint_tail_named(state, ast_name_text(ast_names, counter)) { return false }
-            if kind == .Range(start, end, step, exclusive) {
-                if step == .Val(_) { return false }
-                if !sema_taint_total_expr(type_table, ^type_delta, ast_names, tables, state, start) || !sema_taint_total_expr(type_table, ^type_delta, ast_names, tables, state, end) {
-                    return false
-                }
-                ^bound: ""
-                if exclusive {
-                    if ast_expr_kind(tables, start) == .Int {
-                        int_view: ast_expr_int(tables, start)
-                        first: int_view.value
-                        if first == 0 { bound = sema_taint_length_of(ast_names, tables, end) ?? "" }
+        .Loop -> {
+            loop_view: ast_stmt_loop(tables, statement)
+            if loop_view.head == .For(counter, _, var2, kind, _) {
+                body: loop_view.body
+                if var2 == .Val(_) { return false }
+                if sema_taint_tail_named(state, ast_name_text(ast_names, counter)) { return false }
+                if kind == .Range(start, end, step, exclusive) {
+                    if step == .Val(_) { return false }
+                    if !sema_taint_total_expr(type_table, ^type_delta, ast_names, tables, state, start) || !sema_taint_total_expr(type_table, ^type_delta, ast_names, tables, state, end) {
+                        return false
                     }
+                    ^bound: ""
+                    if exclusive {
+                        if ast_expr_kind(tables, start) == .Int {
+                            int_view: ast_expr_int(tables, start)
+                            first: int_view.value
+                            if first == 0 { bound = sema_taint_length_of(ast_names, tables, end) ?? "" }
+                        }
+                    }
+                    held: state.tail_loops.len()
+                    state.tail_loops.push(ast_name_text(ast_names, counter.copy()))
+                    state.tail_loops.push(^^bound)
+                    total: sema_taint_tail_block(type_table, ^type_delta, ast_names, tables, ^state, body.copy())
+                    loop state.tail_loops.len() > held { ^_: state.tail_loops.pop() }
+                    return total
                 }
-                held: state.tail_loops.len()
-                state.tail_loops.push(ast_name_text(ast_names, counter.copy()))
-                state.tail_loops.push(^^bound)
-                total: sema_taint_tail_block(type_table, ^type_delta, ast_names, tables, ^state, body.copy())
-                loop state.tail_loops.len() > held { ^_: state.tail_loops.pop() }
-                return total
             }
             false
         }
-        .While | .Break | .BreakValue | .Continue | .BreakLabel | .BreakLabelValue | .ContinueLabel | .Loop | .CountedLoop | .Unsafe | .Impure | .Reactive | .Shield | .Defer | .Switched | .Region | .Policy | .TaskGroup | .Layout | .AuthorityScope | .ComptimeIf | .ComptimeSwitch | .ComptimeBlock | .ContextBlock | .Live | .AssumeDet | .Transact | .Emit | .ScopeMember | .DeferClose -> false
+        .Jump | .Marked | .Defer | .TaskGroup | .AuthorityScope | .ComptimeIf | .ComptimeSwitch | .ComptimeBlock | .Emit | .ScopeMember | .DeferClose -> false
     }
 }
 
@@ -2787,7 +2768,7 @@ sema_taint_body_of: fn(graph: SemaRegistrationGraph, module_identity: ModuleID, 
                     if sema_graph_name_text(graph, method.name) == name { return Val(method.copy()) }
                 }
             }
-            .Test(_) | .Distinct(_) | .TypeAlias(_) | .UnitFamily(_) | .Trait(_) | .Tag(_) | .EffectDecl(_) | .Const(_) | .Module(_) | .TemplateLoop(_) | .MarkerDecl(_) | .FactDecl(_) -> {}
+            .Test(_) | .Distinct(_) | .TypeAlias(_) | .UnitFamily(_) | .Trait(_) | .Const(_) | .Module(_) | .Comptime(_) -> {}
         }
     }
     None
@@ -3581,13 +3562,13 @@ sema_taint_check_stmt: fn(type_delta: ^[InternerDelta], tables: ASTTables, graph
             defer_close_view: ast_stmt_defer_close(tables, statement)
             sema_taint_check_expr(^type_delta, tables, graph, ^state, defer_close_view.close)
         }
-        .BreakValue -> {
-            break_value_view: ast_stmt_break_value(tables, statement)
-            sema_taint_check_expr(^type_delta, tables, graph, ^state, break_value_view.value)
-        }
-        .BreakLabelValue -> {
-            break_label_value_view: ast_stmt_break_label_value(tables, statement)
-            sema_taint_check_expr(^type_delta, tables, graph, ^state, break_label_value_view.value)
+        .Jump -> {
+            jump_view: ast_stmt_jump(tables, statement)
+            if jump_view.value == .Val(value) {
+                sema_taint_check_expr(^type_delta, tables, graph, ^state, value)
+            } else {
+                sema_flow_leave_loop(^state.frames[state.top].flow)
+            }
         }
         .Val -> {
             val_view: ast_stmt_val(tables, statement)
@@ -3657,50 +3638,62 @@ sema_taint_check_stmt: fn(type_delta: ^[InternerDelta], tables: ASTTables, graph
             if value == .Val(expression) { sema_taint_check_expr(^type_delta, tables, graph, ^state, expression) }
             sema_flow_end(^state.frames[state.top].flow)
         }
-        .While -> {
-            while_view: ast_stmt_while(tables, statement)
-            cond: while_view.cond
-            body: while_view.body
-            sema_taint_check_steer(graph.interner, ^type_delta, graph.interner.names, tables, ^state, cond, "a loop condition")
-            sema_taint_check_expr(^type_delta, tables, graph, ^state, cond)
-            sema_taint_check_loop_body(^type_delta, tables, graph, ^state, body.copy())
-        }
-        .For -> {
-            for_view: ast_stmt_for(tables, statement)
-            var: for_view.var
-            var2: for_view.var2
-            kind: for_view.kind
-            body: for_view.body
-            ^collection_tags: [String]{}
-            if kind == {
-                .Range(start, end, step, _) -> {
-                    sema_taint_check_steer(graph.interner, ^type_delta, graph.interner.names, tables, ^state, start, "a loop bound")
-                    sema_taint_check_steer(graph.interner, ^type_delta, graph.interner.names, tables, ^state, end, "a loop bound")
-                    sema_taint_check_expr(^type_delta, tables, graph, ^state, start)
-                    sema_taint_check_expr(^type_delta, tables, graph, ^state, end)
-                    if step == {
-                        .Val(value) -> {
-                            sema_taint_check_steer(graph.interner, ^type_delta, graph.interner.names, tables, ^state, value, "a loop step")
-                            sema_taint_check_expr(^type_delta, tables, graph, ^state, value)
+        .Loop -> {
+            loop_view: ast_stmt_loop(tables, statement)
+            body: loop_view.body
+            if loop_view.head == {
+                .Forever -> {
+                    // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
+                    sema_taint_check_loop_body(^type_delta, tables, graph, ^state, ast_view_owned(body))
+                }
+                .While(cond) -> {
+                    sema_taint_check_steer(graph.interner, ^type_delta, graph.interner.names, tables, ^state, cond, "a loop condition")
+                    sema_taint_check_expr(^type_delta, tables, graph, ^state, cond)
+                    sema_taint_check_loop_body(^type_delta, tables, graph, ^state, body.copy())
+                }
+                .For(var, _, var2, kind, _) -> {
+                    ^collection_tags: [String]{}
+                    if kind == {
+                        .Range(start, end, step, _) -> {
+                            sema_taint_check_steer(graph.interner, ^type_delta, graph.interner.names, tables, ^state, start, "a loop bound")
+                            sema_taint_check_steer(graph.interner, ^type_delta, graph.interner.names, tables, ^state, end, "a loop bound")
+                            sema_taint_check_expr(^type_delta, tables, graph, ^state, start)
+                            sema_taint_check_expr(^type_delta, tables, graph, ^state, end)
+                            if step == {
+                                .Val(value) -> {
+                                    sema_taint_check_steer(graph.interner, ^type_delta, graph.interner.names, tables, ^state, value, "a loop step")
+                                    sema_taint_check_expr(^type_delta, tables, graph, ^state, value)
+                                }
+                                .None -> {}
+                            }
                         }
+                        .In(collection, step, _) | .InMut(collection, step, _) -> {
+                            sema_taint_check_expr(^type_delta, tables, graph, ^state, collection)
+                            collection_tags = sema_taint_tags_of(graph.interner, ^type_delta, graph.interner.names, tables, ^state, collection)
+                            if step == {
+                                .Val(value) -> { sema_taint_check_expr(^type_delta, tables, graph, ^state, value) }
+                                .None -> {}
+                            }
+                        }
+                    }
+                    sema_taint_bind(^state, sema_graph_name_text(graph, var), collection_tags, None)
+                    if var2 == {
+                        .Val(second) -> { sema_taint_bind(^state, sema_graph_name_text(graph, second.name), collection_tags, None) }
                         .None -> {}
                     }
+                    sema_taint_check_loop_body(^type_delta, tables, graph, ^state, body.copy())
                 }
-                .In(collection, step, _) | .InMut(collection, step, _) -> {
-                    sema_taint_check_expr(^type_delta, tables, graph, ^state, collection)
-                    collection_tags = sema_taint_tags_of(graph.interner, ^type_delta, graph.interner.names, tables, ^state, collection)
-                    if step == {
-                        .Val(value) -> { sema_taint_check_expr(^type_delta, tables, graph, ^state, value) }
-                        .None -> {}
-                    }
+                .Counted(init, cond, step) -> {
+                    sema_taint_check_expr(^type_delta, tables, graph, ^state, init.init)
+                    sema_taint_check_steer(graph.interner, ^type_delta, graph.interner.names, tables, ^state, cond, "a loop condition")
+                    sema_taint_check_expr(^type_delta, tables, graph, ^state, cond)
+                    entered: sema_flow_loop_enter(^state.frames[state.top].flow)
+                    sema_taint_check_block(^type_delta, tables, graph, ^state, body.copy())
+                    if step == .Val(item) { sema_taint_check_stmt(^type_delta, tables, graph, ^state, item) }
+                    ^splits: [SemaFlowSplit]{}
+                    sema_flow_loop_leave(^state.frames[state.top].flow, entered, ^splits)
                 }
             }
-            sema_taint_bind(^state, sema_graph_name_text(graph, var), collection_tags, None)
-            if var2 == {
-                .Val(second) -> { sema_taint_bind(^state, sema_graph_name_text(graph, second.name), collection_tags, None) }
-                .None -> {}
-            }
-            sema_taint_check_loop_body(^type_delta, tables, graph, ^state, body.copy())
         }
         .Switch -> {
             switch_view: ast_stmt_switch(tables, statement)
@@ -3712,45 +3705,25 @@ sema_taint_check_stmt: fn(type_delta: ^[InternerDelta], tables: ASTTables, graph
             // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
             sema_taint_check_switch(^type_delta, tables, graph, ^state, comptime_switch_view.subject, ast_view_owned(comptime_switch_view.arms), ast_list_owned(comptime_switch_view.else_body), comptime_switch_view.span)
         }
-        .CountedLoop -> {
-            counted_loop_view: ast_stmt_counted_loop(tables, statement)
-            init: counted_loop_view.init
-            cond: counted_loop_view.cond
-            step: counted_loop_view.step
-            body: counted_loop_view.body
-            sema_taint_check_expr(^type_delta, tables, graph, ^state, init.init)
-            sema_taint_check_steer(graph.interner, ^type_delta, graph.interner.names, tables, ^state, cond, "a loop condition")
-            sema_taint_check_expr(^type_delta, tables, graph, ^state, cond)
-            entered: sema_flow_loop_enter(^state.frames[state.top].flow)
-            sema_taint_check_block(^type_delta, tables, graph, ^state, body.copy())
-            if step == .Val(item) { sema_taint_check_stmt(^type_delta, tables, graph, ^state, item) }
-            ^splits: [SemaFlowSplit]{}
-            sema_flow_loop_leave(^state.frames[state.top].flow, entered, ^splits)
-        }
-        .Loop -> {
-            loop_view: ast_stmt_loop(tables, statement)
+        .Marked -> {
+            marked_view: ast_stmt_marked(tables, statement)
+            if marked_view.kind == {
+                .Unsafe(_, audit_expr) -> {
+                    if audit_expr == .Val(value) { sema_taint_check_expr(^type_delta, tables, graph, ^state, value) }
+                }
+                .Impure(_, reason_expr) -> {
+                    if reason_expr == .Val(value) { sema_taint_check_expr(^type_delta, tables, graph, ^state, value) }
+                }
+                .AssumeDet(_, reason_expr) -> {
+                    sema_taint_check_expr(^type_delta, tables, graph, ^state, reason_expr)
+                }
+                .ContextBlock(fields) -> {
+                    loop field in fields { sema_taint_check_expr(^type_delta, tables, graph, ^state, field.value) }
+                }
+                .Policy(_) | .Reactive | .Shield | .Switched(_) | .Region(_, _) | .Layout(_, _) | .Transact(_) | .Live -> {}
+            }
             // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-            sema_taint_check_loop_body(^type_delta, tables, graph, ^state, ast_view_owned(loop_view.body))
-        }
-        .Unsafe -> {
-            unsafe_view: ast_stmt_unsafe(tables, statement)
-            audit_expr: unsafe_view.audit_expr
-            body: unsafe_view.body
-            if audit_expr == {
-                .Val(value) -> { sema_taint_check_expr(^type_delta, tables, graph, ^state, value) }
-                .None -> {}
-            }
-            sema_taint_check_block(^type_delta, tables, graph, ^state, body.copy())
-        }
-        .Impure -> {
-            impure_view: ast_stmt_impure(tables, statement)
-            reason_expr: impure_view.reason_expr
-            body: impure_view.body
-            if reason_expr == {
-                .Val(value) -> { sema_taint_check_expr(^type_delta, tables, graph, ^state, value) }
-                .None -> {}
-            }
-            sema_taint_check_block(^type_delta, tables, graph, ^state, body.copy())
+            sema_taint_check_block(^type_delta, tables, graph, ^state, ast_view_owned(marked_view.body))
         }
         .TaskGroup -> {
             task_group_view: ast_stmt_task_group(tables, statement)
@@ -3763,13 +3736,6 @@ sema_taint_check_stmt: fn(type_delta: ^[InternerDelta], tables: ASTTables, graph
             }
             sema_taint_check_block(^type_delta, tables, graph, ^state, body.copy())
         }
-        .AssumeDet -> {
-            assume_det_view: ast_stmt_assume_det(tables, statement)
-            reason_expr: assume_det_view.reason_expr
-            body: assume_det_view.body
-            sema_taint_check_expr(^type_delta, tables, graph, ^state, reason_expr)
-            sema_taint_check_block(^type_delta, tables, graph, ^state, body.copy())
-        }
         .ScopeMember -> {
             scope_member_view: ast_stmt_scope_member(tables, statement)
             args: scope_member_view.args
@@ -3777,55 +3743,15 @@ sema_taint_check_stmt: fn(type_delta: ^[InternerDelta], tables: ASTTables, graph
             loop argument in args { sema_taint_check_expr(^type_delta, tables, graph, ^state, argument) }
             sema_taint_check_block(^type_delta, tables, graph, ^state, body.copy())
         }
-        .Policy -> {
-            policy_view: ast_stmt_policy(tables, statement)
-            body: policy_view.body
-            sema_taint_check_block(^type_delta, tables, graph, ^state, body.copy())
-        }
-        .Reactive -> {
-            reactive_view: ast_stmt_reactive(tables, statement)
-            // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-            sema_taint_check_block(^type_delta, tables, graph, ^state, ast_view_owned(reactive_view.body))
-        }
-        .Shield -> {
-            shield_view: ast_stmt_shield(tables, statement)
-            // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-            sema_taint_check_block(^type_delta, tables, graph, ^state, ast_view_owned(shield_view.body))
-        }
         .Defer -> {
             defer_view: ast_stmt_defer(tables, statement)
             // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
             sema_taint_check_block(^type_delta, tables, graph, ^state, ast_view_owned(defer_view.body))
         }
-        .Switched -> {
-            switched_view: ast_stmt_switched(tables, statement)
-            // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-            sema_taint_check_block(^type_delta, tables, graph, ^state, ast_view_owned(switched_view.body))
-        }
-        .Region -> {
-            region_view: ast_stmt_region(tables, statement)
-            // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-            sema_taint_check_block(^type_delta, tables, graph, ^state, ast_view_owned(region_view.body))
-        }
-        .Layout -> {
-            layout_view: ast_stmt_layout(tables, statement)
-            // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-            sema_taint_check_block(^type_delta, tables, graph, ^state, ast_view_owned(layout_view.body))
-        }
         .AuthorityScope -> {
             authority_scope_view: ast_stmt_authority_scope(tables, statement)
             // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
             sema_taint_check_block(^type_delta, tables, graph, ^state, ast_view_owned(authority_scope_view.body))
-        }
-        .Transact -> {
-            transact_view: ast_stmt_transact(tables, statement)
-            // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-            sema_taint_check_block(^type_delta, tables, graph, ^state, ast_view_owned(transact_view.body))
-        }
-        .Live -> {
-            live_view: ast_stmt_live(tables, statement)
-            // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-            sema_taint_check_block(^type_delta, tables, graph, ^state, ast_view_owned(live_view.body))
         }
         .ComptimeIf -> {
             comptime_if_view: ast_stmt_comptime_if(tables, statement)
@@ -3844,16 +3770,6 @@ sema_taint_check_stmt: fn(type_delta: ^[InternerDelta], tables: ASTTables, graph
             comptime_block_view: ast_stmt_comptime_block(tables, statement)
             // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
             sema_taint_check_block(^type_delta, tables, graph, ^state, ast_view_owned(comptime_block_view.body))
-        }
-        .ContextBlock -> {
-            context_block_view: ast_stmt_context_block(tables, statement)
-            fields: context_block_view.fields
-            body: context_block_view.body
-            loop field in fields { sema_taint_check_expr(^type_delta, tables, graph, ^state, field.value) }
-            sema_taint_check_block(^type_delta, tables, graph, ^state, body.copy())
-        }
-        .Break | .Continue | .BreakLabel | .ContinueLabel -> {
-            sema_flow_leave_loop(^state.frames[state.top].flow)
         }
     }
 }
@@ -4103,7 +4019,7 @@ sema_taint_check_module: fn(type_delta: ^[InternerDelta], graph: SemaRegistratio
                 }
             }
             .Test(test) -> { sema_taint_check_body(^type_delta, graph.modules[module_index].program.tables, graph, ^state, module_index, test.body, ^found) }
-            .Distinct(_) | .TypeAlias(_) | .UnitFamily(_) | .Trait(_) | .Tag(_) | .EffectDecl(_) | .Const(_) | .Module(_) | .TemplateLoop(_) | .MarkerDecl(_) | .FactDecl(_) -> {}
+            .Distinct(_) | .TypeAlias(_) | .UnitFamily(_) | .Trait(_) | .Const(_) | .Module(_) | .Comptime(_) -> {}
         }
     }
 }

@@ -122,41 +122,22 @@ use {
         ast_pattern_present,
         ast_pattern_variant,
         ast_stmt_assign,
-        ast_stmt_assume_det,
         ast_stmt_authority_scope,
-        ast_stmt_break,
-        ast_stmt_break_label,
-        ast_stmt_break_label_value,
-        ast_stmt_break_value,
         ast_stmt_comptime_block,
         ast_stmt_comptime_if,
         ast_stmt_comptime_switch,
-        ast_stmt_context_block,
-        ast_stmt_continue,
-        ast_stmt_continue_label,
-        ast_stmt_counted_loop,
         ast_stmt_defer,
         ast_stmt_defer_close,
         ast_stmt_expr,
-        ast_stmt_for,
-        ast_stmt_impure,
+        ast_stmt_jump,
         ast_stmt_kind,
-        ast_stmt_layout,
-        ast_stmt_live,
         ast_stmt_loop,
-        ast_stmt_policy,
-        ast_stmt_reactive,
-        ast_stmt_region,
+        ast_stmt_marked,
         ast_stmt_return,
         ast_stmt_scope_member,
-        ast_stmt_shield,
         ast_stmt_switch,
-        ast_stmt_switched,
         ast_stmt_task_group,
-        ast_stmt_transact,
-        ast_stmt_unsafe,
         ast_stmt_val,
-        ast_stmt_while,
         ast_stmt_emit,
         ast_lvalue,
         ast_list_owned,
@@ -563,13 +544,18 @@ SemTypeHead: struct {
 
 semindex_type_head: fn(ast_names: NameTable, item: Item) -> SemTypeHead? {
     if item == {
-        .Struct(value) -> Val(SemTypeHead{name: ast_name_text(ast_names, value.name), kind: "struct", span: value.name_span})
+        .Struct(value) -> {
+            if {
+                value.fact != None -> None
+                value.tag != None -> Val(SemTypeHead{name: ast_name_text(ast_names, value.name), kind: "tag", span: value.name_span})
+                else -> Val(SemTypeHead{name: ast_name_text(ast_names, value.name), kind: "struct", span: value.name_span})
+            }
+        }
         .Enum(value) -> Val(SemTypeHead{name: ast_name_text(ast_names, value.name), kind: "enum", span: value.name_span})
         .Trait(value) -> Val(SemTypeHead{name: ast_name_text(ast_names, value.name), kind: "trait", span: value.name_span})
-        .Tag(value) -> Val(SemTypeHead{name: ast_name_text(ast_names, value.name), kind: "tag", span: value.name_span})
         .Distinct(value) -> Val(SemTypeHead{name: ast_name_text(ast_names, value.name), kind: "type", span: value.name_span})
         .TypeAlias(value) -> Val(SemTypeHead{name: ast_name_text(ast_names, value.name), kind: "type", span: value.name_span})
-        .Func(_) | .UnitFamily(_) | .EffectDecl(_) | .Impl(_) | .Const(_) | .Test(_) | .Module(_) | .TemplateLoop(_) | .MarkerDecl(_) | .FactDecl(_) -> None
+        .Func(_) | .UnitFamily(_) | .Impl(_) | .Const(_) | .Test(_) | .Module(_) | .Comptime(_) -> None
     }
 }
 
@@ -875,22 +861,28 @@ semindex_local_type_key: fn(name: String, span: Span) -> String {
 
 semindex_item_head: fn(item: Item) -> {name: String, span: Span} {
     if item == {
-        .EffectDecl(x) -> {name: "EffectDecl", span: x.span}
-        .MarkerDecl(x) -> {name: "MarkerDecl", span: x.span}
-        .FactDecl(x) -> {name: "FactDecl", span: x.span}
         .Func(x) -> {name: "Func", span: x.span}
-        .Struct(x) -> {name: "Struct", span: x.span}
+        .Struct(x) -> {
+            if {
+                x.tag != None -> {name: "Tag", span: x.span}
+                x.fact != None -> {name: "FactDecl", span: x.span}
+                else -> {name: "Struct", span: x.span}
+            }
+        }
         .Enum(x) -> {name: "Enum", span: x.span}
         .Distinct(x) -> {name: "Distinct", span: x.span}
         .TypeAlias(x) -> {name: "TypeAlias", span: x.span}
         .UnitFamily(x) -> {name: "UnitFamily", span: x.span}
         .Trait(x) -> {name: "Trait", span: x.span}
-        .Tag(x) -> {name: "Tag", span: x.span}
-        .Impl(x) -> {name: "Impl", span: x.span}
+        .Impl(x) -> {
+            if x.derive != None { {name: "MarkerDecl", span: x.span} } else { {name: "Impl", span: x.span} }
+        }
         .Const(x) -> {name: "Const", span: x.span}
         .Test(x) -> {name: "Test", span: x.span}
         .Module(x) -> {name: "Module", span: x.span}
-        .TemplateLoop(x) -> {name: "TemplateLoop", span: x.span}
+        .Comptime(x) -> {
+            if x.origin == .TemplateLoop(_, _, _) { {name: "TemplateLoop", span: x.span} } else { {name: "Comptime", span: x.span} }
+        }
     }
 }
 
@@ -926,105 +918,56 @@ semindex_stmt_head: fn(tables: ASTTables, stmt: StmtNode) -> {name: String, span
             span: return_view.span
             {name: "Return", span: span}
         }
-        .While -> {
-            while_view: ast_stmt_while(tables, stmt)
-            span: while_view.span
-            {name: "While", span: span}
-        }
-        .For -> {
-            for_view: ast_stmt_for(tables, stmt)
-            span: for_view.span
-            {name: "For", span: span}
-        }
         .Switch -> {
             switch_view: ast_stmt_switch(tables, stmt)
             span: switch_view.span
             {name: "Switch", span: span}
         }
-        .Break -> {
-            break_view: ast_stmt_break(tables, stmt)
-            span: break_view.span
-            {name: "Break", span: span}
-        }
-        .BreakValue -> {
-            break_value_view: ast_stmt_break_value(tables, stmt)
-            span: break_value_view.span
-            {name: "BreakValue", span: span}
-        }
-        .Continue -> {
-            continue_view: ast_stmt_continue(tables, stmt)
-            span: continue_view.span
-            {name: "Continue", span: span}
-        }
-        .BreakLabel -> {
-            break_label_view: ast_stmt_break_label(tables, stmt)
-            span: break_label_view.span
-            {name: "BreakLabel", span: span}
-        }
-        .BreakLabelValue -> {
-            break_label_value_view: ast_stmt_break_label_value(tables, stmt)
-            span: break_label_value_view.span
-            {name: "BreakLabelValue", span: span}
-        }
-        .ContinueLabel -> {
-            continue_label_view: ast_stmt_continue_label(tables, stmt)
-            span: continue_label_view.span
-            {name: "ContinueLabel", span: span}
+        .Jump -> {
+            jump_view: ast_stmt_jump(tables, stmt)
+            name: if jump_view.kind == .Break {
+                if jump_view.label != None {
+                    if jump_view.value != None { "BreakLabelValue" } else { "BreakLabel" }
+                } else {
+                    if jump_view.value != None { "BreakValue" } else { "Break" }
+                }
+            } else {
+                if jump_view.label != None { "ContinueLabel" } else { "Continue" }
+            }
+            {name: name, span: jump_view.span}
         }
         .Loop -> {
             loop_view: ast_stmt_loop(tables, stmt)
-            span: loop_view.span
-            {name: "Loop", span: span}
+            name: if loop_view.head == {
+                .Forever -> "Loop"
+                .While(_) -> "While"
+                .For(_, _, _, _, _) -> "For"
+                .Counted(_, _, _) -> "CountedLoop"
+            }
+            {name: name, span: loop_view.span}
         }
-        .CountedLoop -> {
-            counted_loop_view: ast_stmt_counted_loop(tables, stmt)
-            span: counted_loop_view.span
-            {name: "CountedLoop", span: span}
-        }
-        .Unsafe -> {
-            unsafe_view: ast_stmt_unsafe(tables, stmt)
-            span: unsafe_view.span
-            {name: "Unsafe", span: span}
-        }
-        .Impure -> {
-            impure_view: ast_stmt_impure(tables, stmt)
-            span: impure_view.span
-            {name: "Impure", span: span}
-        }
-        .Reactive -> {
-            reactive_view: ast_stmt_reactive(tables, stmt)
-            span: reactive_view.span
-            {name: "Reactive", span: span}
-        }
-        .Shield -> {
-            shield_view: ast_stmt_shield(tables, stmt)
-            span: shield_view.span
-            {name: "Shield", span: span}
-        }
-        .Switched -> {
-            switched_view: ast_stmt_switched(tables, stmt)
-            span: switched_view.span
-            {name: "Switched", span: span}
-        }
-        .Region -> {
-            region_view: ast_stmt_region(tables, stmt)
-            span: region_view.span
-            {name: "Region", span: span}
-        }
-        .Policy -> {
-            policy_view: ast_stmt_policy(tables, stmt)
-            span: policy_view.span
-            {name: "Policy", span: span}
+        .Marked -> {
+            marked_view: ast_stmt_marked(tables, stmt)
+            name: if marked_view.kind == {
+                .Unsafe(_, _) -> "Unsafe"
+                .Impure(_, _) -> "Impure"
+                .Reactive -> "Reactive"
+                .Shield -> "Shield"
+                .Switched(_) -> "Switched"
+                .Region(_, _) -> "Region"
+                .Policy(_) -> "Policy"
+                .Layout(_, _) -> "Layout"
+                .ContextBlock(_) -> "ContextBlock"
+                .Live -> "Live"
+                .AssumeDet(_, _) -> "AssumeDet"
+                .Transact(_) -> "Transact"
+            }
+            {name: name, span: marked_view.span}
         }
         .TaskGroup -> {
             task_group_view: ast_stmt_task_group(tables, stmt)
             span: task_group_view.span
             {name: "TaskGroup", span: span}
-        }
-        .Layout -> {
-            layout_view: ast_stmt_layout(tables, stmt)
-            span: layout_view.span
-            {name: "Layout", span: span}
         }
         .AuthorityScope -> {
             authority_scope_view: ast_stmt_authority_scope(tables, stmt)
@@ -1045,26 +988,6 @@ semindex_stmt_head: fn(tables: ASTTables, stmt: StmtNode) -> {name: String, span
             comptime_block_view: ast_stmt_comptime_block(tables, stmt)
             span: comptime_block_view.span
             {name: "ComptimeBlock", span: span}
-        }
-        .ContextBlock -> {
-            context_block_view: ast_stmt_context_block(tables, stmt)
-            span: context_block_view.span
-            {name: "ContextBlock", span: span}
-        }
-        .Live -> {
-            live_view: ast_stmt_live(tables, stmt)
-            span: live_view.span
-            {name: "Live", span: span}
-        }
-        .AssumeDet -> {
-            assume_det_view: ast_stmt_assume_det(tables, stmt)
-            span: assume_det_view.span
-            {name: "AssumeDet", span: span}
-        }
-        .Transact -> {
-            transact_view: ast_stmt_transact(tables, stmt)
-            span: transact_view.span
-            {name: "Transact", span: span}
         }
         .Emit -> {
             yield_view: ast_stmt_emit(tables, stmt)
@@ -1202,7 +1125,6 @@ semindex_derive_body: fn(body: [DeriveBodyItem], db: ^SemDB, ctx: ^SemWalk, modu
         if body_item == {
             .Item(item) -> { semindex_item(item, ^db, ^ctx, modules) }
             .Stmt(stmt) -> { semindex_stmt(stmt, ^db, ^ctx, modules) }
-            .Loop(_, _, source, _, _) -> { semindex_expr(source, ^db, ^ctx, modules) }
             .If(cond, _, then_body, else_body, _) -> {
                 semindex_expr(cond, ^db, ^ctx, modules)
                 semindex_derive_body(then_body, ^db, ^ctx, modules)
@@ -1217,13 +1139,6 @@ semindex_item: fn(item: Item, db: ^SemDB, ctx: ^SemWalk, modules: [JetDriverDocM
     structural_id: semindex_record_node(^db, ctx, "item", head.name, head.span)
     semindex_push_parent(^ctx, structural_id)
     if item == {
-        .EffectDecl(_) -> {}
-        .MarkerDecl(value) -> {
-            db.defs.push(semindex_type_def(ctx, ast_name_text(ctx.ast_names, value.name), value.name_span, [String]{}, "rule"))
-        }
-        .FactDecl(value) -> {
-            db.defs.push(semindex_type_def(ctx, ast_name_text(ctx.ast_names, value.name), value.name_span, [String]{}, "fact"))
-        }
         .Func(f) -> {
             fname: ast_name_text(ctx.ast_names, f.name)
             semindex_func_type_nodes(f, ^db, ^ctx)
@@ -1240,45 +1155,58 @@ semindex_item: fn(item: Item, db: ^SemDB, ctx: ^SemWalk, modules: [JetDriverDocM
         }
         .Struct(s) -> {
             sname: ast_name_text(ctx.ast_names, s.name)
-            saved: semindex_slot_enter(^db, ^ctx, "field_types", "list")
-            loop field in s.fields {
-                ^_: semindex_record_node(^db, ctx, "type", "type", field.ty_span)
-            }
-            semindex_slot_leave(^ctx, saved)
-            semindex_allow_markers(s.serde_markers, sname, ^db, ctx)
-            loop field in s.fields {
-                semindex_allow_markers(field.serde_markers, ast_name_text(ctx.ast_names, field.name), ^db, ctx)
-            }
-            if ctx.bodies {
-                loop field in s.fields {
-                    if field.computed == .Val(computed) {
-                        computed_saved: semindex_slot_enter(^db, ^ctx, "computed_fields", "list")
-                        semindex_expr(computed, ^db, ^ctx, modules)
-                        semindex_slot_leave(^ctx, computed_saved)
+            if {
+                s.fact != None -> {
+                    db.defs.push(semindex_type_def(ctx, sname, s.name_span, [String]{}, "fact"))
+                }
+                s.tag != None -> {
+                    db.defs.push(semindex_def(ctx, semindex_type_identity(ctx.scope_identity, sname), ast_name_text(ctx.ast_names, s.name), semindex_display(ctx, None, sname), s.name_span, SemKind.Tag))
+                }
+                else -> {
+                    saved: semindex_slot_enter(^db, ^ctx, "field_types", "list")
+                    loop field in s.fields {
+                        ^_: semindex_record_node(^db, ctx, "type", "type", field.ty_span)
                     }
+                    semindex_slot_leave(^ctx, saved)
+                    semindex_allow_markers(s.serde_markers, sname, ^db, ctx)
+                    loop field in s.fields {
+                        semindex_allow_markers(field.serde_markers, ast_name_text(ctx.ast_names, field.name), ^db, ctx)
+                    }
+                    if ctx.bodies {
+                        loop field in s.fields {
+                            if field.computed == .Val(computed) {
+                                computed_saved: semindex_slot_enter(^db, ^ctx, "computed_fields", "list")
+                                semindex_expr(computed, ^db, ^ctx, modules)
+                                semindex_slot_leave(^ctx, computed_saved)
+                            }
+                        }
+                    }
+                    fields: [loop field in s.fields { SemField{name: ast_name_text(ctx.ast_names, field.name), ty: field.ty.copy()} }]
+                    db.defs.push(semindex_def(ctx, semindex_type_identity(ctx.scope_identity, sname), ast_name_text(ctx.ast_names, s.name), semindex_display(ctx, None, sname), s.name_span, SemKind.Struct{fields: fields, derives: semindex_derive_names(ctx.ast_names, s.derives)}))
+                    if s.marker == .Val(marker) {
+                        db.defs.push(semindex_type_def(ctx, ast_name_text(ctx.ast_names, marker.name), marker.name_span, [String]{}, "rule"))
+                    }
+                    if s.state == .Val(state) {
+                        loop entry in state.states {
+                            ename: ast_name_text(ctx.ast_names, entry.name)
+                            identity: semindex_identity("state", ctx.scope_identity, "{sname}.State.{ename}")
+                            parent: "{sname}.State"
+                            db.defs.push(semindex_def(ctx, identity, ast_name_text(ctx.ast_names, entry.name), semindex_display(ctx, Val(parent), ename), entry.span, SemKind.EnumVariant{parent: "{sname}.State"}))
+                            db.members.push(semindex_member(ctx, parent, ename, identity, "variant", "type_body", "", "{sname}.State.{ename}", entry.span))
+                        }
+                    }
+                    loop field in s.fields {
+                        fname: ast_name_text(ctx.ast_names, field.name)
+                        identity: semindex_member_identity(ctx.scope_identity, sname, "field", fname)
+                        db.defs.push(semindex_def(ctx, identity, ast_name_text(ctx.ast_names, field.name), semindex_display(ctx, Val(sname), fname), field.name_span, SemKind.Field{ty: field.ty.copy(), parent: ast_name_text(ctx.ast_names, s.name)}))
+                        db.members.push(semindex_member(ctx, sname, fname, identity, "field", "type_body", "", "{fname}: {type_name(field.ty)}", field.name_span))
+                    }
+                    loop method in s.methods {
+                        semindex_method(sname, method, "type_body", "", true, ^db, ^ctx, modules)
+                    }
+                    semindex_trait_blocks(sname, s.trait_impls, ^db, ^ctx, modules)
                 }
             }
-            fields: [loop field in s.fields { SemField{name: ast_name_text(ctx.ast_names, field.name), ty: field.ty.copy()} }]
-            db.defs.push(semindex_def(ctx, semindex_type_identity(ctx.scope_identity, sname), ast_name_text(ctx.ast_names, s.name), semindex_display(ctx, None, sname), s.name_span, SemKind.Struct{fields: fields, derives: semindex_derive_names(ctx.ast_names, s.derives)}))
-            if s.state == .Val(state) {
-                loop entry in state.states {
-                    ename: ast_name_text(ctx.ast_names, entry.name)
-                    identity: semindex_identity("state", ctx.scope_identity, "{sname}.State.{ename}")
-                    parent: "{sname}.State"
-                    db.defs.push(semindex_def(ctx, identity, ast_name_text(ctx.ast_names, entry.name), semindex_display(ctx, Val(parent), ename), entry.span, SemKind.EnumVariant{parent: "{sname}.State"}))
-                    db.members.push(semindex_member(ctx, parent, ename, identity, "variant", "type_body", "", "{sname}.State.{ename}", entry.span))
-                }
-            }
-            loop field in s.fields {
-                fname: ast_name_text(ctx.ast_names, field.name)
-                identity: semindex_member_identity(ctx.scope_identity, sname, "field", fname)
-                db.defs.push(semindex_def(ctx, identity, ast_name_text(ctx.ast_names, field.name), semindex_display(ctx, Val(sname), fname), field.name_span, SemKind.Field{ty: field.ty.copy(), parent: ast_name_text(ctx.ast_names, s.name)}))
-                db.members.push(semindex_member(ctx, sname, fname, identity, "field", "type_body", "", "{fname}: {type_name(field.ty)}", field.name_span))
-            }
-            loop method in s.methods {
-                semindex_method(sname, method, "type_body", "", true, ^db, ^ctx, modules)
-            }
-            semindex_trait_blocks(sname, s.trait_impls, ^db, ^ctx, modules)
         }
         .Enum(e) -> {
             ename: ast_name_text(ctx.ast_names, e.name)
@@ -1321,24 +1249,24 @@ semindex_item: fn(item: Item, db: ^SemDB, ctx: ^SemWalk, modules: [JetDriverDocM
                 db.members.push(semindex_member(ctx, tname, sname, identity, "method", "trait_requirement", tname, semindex_fn_signature(sname, callable, None), sig.name_span))
             }
         }
-        .Tag(t) -> {
-            tname: ast_name_text(ctx.ast_names, t.name)
-            db.defs.push(semindex_def(ctx, semindex_type_identity(ctx.scope_identity, tname), ast_name_text(ctx.ast_names, t.name), semindex_display(ctx, None, tname), t.name_span, SemKind.Tag))
-        }
         .Impl(i) -> {
-            itype: ast_name_text(ctx.ast_names, i.type_name)
-            type_head: semindex_declaration_ref(itype, i.type_span, db, ctx, modules)
-            db.refs.push(type_head)
-            itrait: ast_name_text(ctx.ast_names, i.trait_name)
-            if i.trait_name != name_empty() {
-                if i.trait_span == .Val(trait_span) {
-                    trait_head: semindex_declaration_ref(itrait, trait_span, db, ctx, modules)
-                    db.refs.push(trait_head)
+            if i.derive == .Val(marker) {
+                db.defs.push(semindex_type_def(ctx, ast_name_text(ctx.ast_names, marker.name), marker.name_span, [String]{}, "rule"))
+            } else {
+                itype: ast_name_text(ctx.ast_names, i.type_name)
+                type_head: semindex_declaration_ref(itype, i.type_span, db, ctx, modules)
+                db.refs.push(type_head)
+                itrait: ast_name_text(ctx.ast_names, i.trait_name)
+                if i.trait_name != name_empty() {
+                    if i.trait_span == .Val(trait_span) {
+                        trait_head: semindex_declaration_ref(itrait, trait_span, db, ctx, modules)
+                        db.refs.push(trait_head)
+                    }
                 }
-            }
-            origin: if i.trait_name != name_empty() { "trait_impl" } else { "inherent_impl" }
-            loop method in i.methods {
-                semindex_method(itype, method, origin, itrait, true, ^db, ^ctx, modules)
+                origin: if i.trait_name != name_empty() { "trait_impl" } else { "inherent_impl" }
+                loop method in i.methods {
+                    semindex_method(itype, method, origin, itrait, true, ^db, ^ctx, modules)
+                }
             }
         }
         .Const(c) -> {
@@ -1427,10 +1355,12 @@ semindex_item: fn(item: Item, db: ^SemDB, ctx: ^SemWalk, modules: [JetDriverDocM
                 db.defs.push(semindex_def(ctx, semindex_identity("unit", ctx.scope_identity, mname), ast_name_text(ctx.ast_names, member.name), semindex_display(ctx, None, mname), member.name_span, SemKind.Const))
             }
         }
-        .TemplateLoop(value) -> {
-            source_saved: semindex_slot_enter(^db, ^ctx, "source", "scalar")
-            semindex_expr(value.source, ^db, ^ctx, modules)
-            semindex_slot_leave(^ctx, source_saved)
+        .Comptime(value) -> {
+            if value.origin == .TemplateLoop(_, _, source) {
+                source_saved: semindex_slot_enter(^db, ^ctx, "source", "scalar")
+                semindex_expr(source, ^db, ^ctx, modules)
+                semindex_slot_leave(^ctx, source_saved)
+            }
             saved: semindex_slot_enter(^db, ^ctx, "body", "list")
             semindex_derive_body(value.body, ^db, ^ctx, modules)
             semindex_slot_leave(^ctx, saved)
@@ -1552,49 +1482,71 @@ semindex_stmt: fn(stmt: StmtNode, db: ^SemDB, ctx: ^SemWalk, modules: [JetDriver
             value: return_view.value
             if value == .Val(expr) { semindex_scalar("value", expr, ^db, ^ctx, modules) }
         }
-        .BreakValue -> {
-            break_value_view: ast_stmt_break_value(ctx.tables, stmt)
-            value: break_value_view.value
-            semindex_scalar("value", value, ^db, ^ctx, modules)
+        .Jump -> {
+            jump_label: ast_stmt_jump(ctx.tables, stmt).label
+            jump_value: ast_stmt_jump(ctx.tables, stmt).value
+            jump_span: ast_stmt_jump(ctx.tables, stmt).span
+            if jump_label == .Val(lbl) {
+                label_span: if jump_value != None { lbl.span } else { jump_span }
+                semindex_label_ref(ast_name_text(ctx.ast_names, lbl.name), label_span, ^db, ctx)
+            }
+            if jump_value == .Val(value) {
+                semindex_scalar("value", value, ^db, ^ctx, modules)
+            }
         }
-        .BreakLabelValue -> {
-            break_label_value_view: ast_stmt_break_label_value(ctx.tables, stmt)
-            name: break_label_value_view.name
-            name_span: break_label_value_view.name_span
-            value: break_label_value_view.value
-            semindex_label_ref(ast_name_text(ctx.ast_names, name), name_span, ^db, ctx)
-            semindex_scalar("value", value, ^db, ^ctx, modules)
-        }
-        .While -> {
-            cond: ast_stmt_while(ctx.tables, stmt).cond
-            body: ast_view_owned(ast_stmt_while(ctx.tables, stmt).body)
-            label: ast_stmt_while(ctx.tables, stmt).label
+        .Loop -> {
+            loop_head: ast_stmt_loop(ctx.tables, stmt).head.copy()
+            body: ast_view_owned(ast_stmt_loop(ctx.tables, stmt).body)
+            label: ast_stmt_loop(ctx.tables, stmt).label
             semindex_label_def(label, ^db, ctx)
-            semindex_scalar("condition", cond, ^db, ^ctx, modules)
+            if loop_head == {
+                .Forever -> {}
+                .While(cond) -> {
+                    semindex_scalar("condition", cond, ^db, ^ctx, modules)
+                }
+                .For(var, var_span, var2, kind, _) -> {
+                    semindex_local_def(ast_name_text(ctx.ast_names, var), var_span, "local", false, None, ^db, ctx)
+                    if var2 == .Val(second) {
+                        semindex_local_def(ast_name_text(ctx.ast_names, second.name), second.span, "local", false, None, ^db, ctx)
+                    }
+                    if kind == {
+                        .Range(start, end, step, _) -> {
+                            semindex_scalar("range_start", start, ^db, ^ctx, modules)
+                            semindex_scalar("range_end", end, ^db, ^ctx, modules)
+                            if step == .Val(value) { semindex_scalar("range_step", value, ^db, ^ctx, modules) }
+                        }
+                        .In(collection, step, _) | .InMut(collection, step, _) -> {
+                            semindex_scalar("source", collection, ^db, ^ctx, modules)
+                            if step == .Val(value) { semindex_scalar("stride", value, ^db, ^ctx, modules) }
+                        }
+                    }
+                }
+                .Counted(init, cond, step) -> {
+                    semindex_local_def(ast_name_text(ctx.ast_names, init.name), init.name_span, "local", true, None, ^db, ctx)
+                    semindex_scalar("init", init.init, ^db, ^ctx, modules)
+                    semindex_scalar("condition", cond, ^db, ^ctx, modules)
+                    if step == .Val(afterthought) {
+                        saved: semindex_slot_enter(^db, ^ctx, "afterthought", "scalar")
+                        semindex_stmt(afterthought, ^db, ^ctx, modules)
+                        semindex_slot_leave(^ctx, saved)
+                    }
+                }
+            }
             semindex_body("body", body, ^db, ^ctx, modules)
         }
-        .For -> {
-            var: ast_stmt_for(ctx.tables, stmt).var
-            var_span: ast_stmt_for(ctx.tables, stmt).var_span
-            var2: ast_stmt_for(ctx.tables, stmt).var2
-            kind: ast_stmt_for(ctx.tables, stmt).kind
-            body: ast_view_owned(ast_stmt_for(ctx.tables, stmt).body)
-            label: ast_stmt_for(ctx.tables, stmt).label
-            semindex_label_def(label, ^db, ctx)
-            semindex_local_def(ast_name_text(ctx.ast_names, var), var_span, "local", false, None, ^db, ctx)
-            if var2 == .Val(second) {
-                semindex_local_def(ast_name_text(ctx.ast_names, second.name), second.span, "local", false, None, ^db, ctx)
-            }
-            if kind == {
-                .Range(start, end, step, _) -> {
-                    semindex_scalar("range_start", start, ^db, ^ctx, modules)
-                    semindex_scalar("range_end", end, ^db, ^ctx, modules)
-                    if step == .Val(value) { semindex_scalar("range_step", value, ^db, ^ctx, modules) }
+        .Marked -> {
+            marked_kind: ast_stmt_marked(ctx.tables, stmt).kind.copy()
+            body: ast_view_owned(ast_stmt_marked(ctx.tables, stmt).body)
+            span: ast_stmt_marked(ctx.tables, stmt).span
+            if marked_kind == {
+                .Unsafe(audit, _) -> {
+                    db.bypasses.push(SemBypass{kind: "unsafe_region", site: semindex_active_scope(ctx), detail: ast_name_text(ctx.ast_names, audit), module_path: ctx.module_path.copy(), span: span})
                 }
-                .In(collection, step, _) | .InMut(collection, step, _) -> {
-                    semindex_scalar("source", collection, ^db, ^ctx, modules)
-                    if step == .Val(value) { semindex_scalar("stride", value, ^db, ^ctx, modules) }
+                .ContextBlock(fields) -> {
+                    values: [loop field in fields { field.value }]
+                    semindex_list("fields", values, ^db, ^ctx, modules)
                 }
+                .Impure(_, _) | .Reactive | .Shield | .Switched(_) | .Region(_, _) | .Policy(_) | .Layout(_, _) | .Live | .AssumeDet(_, _) | .Transact(_) -> {}
             }
             semindex_body("body", body, ^db, ^ctx, modules)
         }
@@ -1614,96 +1566,17 @@ semindex_stmt: fn(stmt: StmtNode, db: ^SemDB, ctx: ^SemWalk, modules: [JetDriver
             semindex_arms(arms, ^db, ^ctx, modules)
             if else_body == .Val(body) { semindex_body("else_body", body, ^db, ^ctx, modules) }
         }
-        .CountedLoop -> {
-            init: ast_stmt_counted_loop(ctx.tables, stmt).init
-            cond: ast_stmt_counted_loop(ctx.tables, stmt).cond
-            step: ast_stmt_counted_loop(ctx.tables, stmt).step
-            body: ast_view_owned(ast_stmt_counted_loop(ctx.tables, stmt).body)
-            label: ast_stmt_counted_loop(ctx.tables, stmt).label
-            semindex_label_def(label, ^db, ctx)
-            semindex_local_def(ast_name_text(ctx.ast_names, init.name), init.name_span, "local", true, None, ^db, ctx)
-            semindex_scalar("init", init.init, ^db, ^ctx, modules)
-            semindex_scalar("condition", cond, ^db, ^ctx, modules)
-            if step == .Val(afterthought) {
-                saved: semindex_slot_enter(^db, ^ctx, "afterthought", "scalar")
-                semindex_stmt(afterthought, ^db, ^ctx, modules)
-                semindex_slot_leave(^ctx, saved)
-            }
-            semindex_body("body", body, ^db, ^ctx, modules)
-        }
-        .Unsafe -> {
-            audit: ast_stmt_unsafe(ctx.tables, stmt).audit
-            body: ast_view_owned(ast_stmt_unsafe(ctx.tables, stmt).body)
-            span: ast_stmt_unsafe(ctx.tables, stmt).span
-            db.bypasses.push(SemBypass{kind: "unsafe_region", site: semindex_active_scope(ctx), detail: ast_name_text(ctx.ast_names, audit), module_path: ctx.module_path.copy(), span: span})
-            semindex_body("body", body, ^db, ^ctx, modules)
-        }
-        .Loop -> {
-            body: ast_view_owned(ast_stmt_loop(ctx.tables, stmt).body)
-            label: ast_stmt_loop(ctx.tables, stmt).label
-            semindex_label_def(label, ^db, ctx)
-            semindex_body("body", body, ^db, ^ctx, modules)
-        }
-        .Impure -> {
-            body: ast_view_owned(ast_stmt_impure(ctx.tables, stmt).body)
-            semindex_body("body", body, ^db, ^ctx, modules)
-        }
-        .Reactive -> {
-            body: ast_view_owned(ast_stmt_reactive(ctx.tables, stmt).body)
-            semindex_body("body", body, ^db, ^ctx, modules)
-        }
-        .Shield -> {
-            body: ast_view_owned(ast_stmt_shield(ctx.tables, stmt).body)
-            semindex_body("body", body, ^db, ^ctx, modules)
-        }
         .Defer -> {
             body: ast_view_owned(ast_stmt_defer(ctx.tables, stmt).body)
-            semindex_body("body", body, ^db, ^ctx, modules)
-        }
-        .Switched -> {
-            body: ast_view_owned(ast_stmt_switched(ctx.tables, stmt).body)
-            semindex_body("body", body, ^db, ^ctx, modules)
-        }
-        .Region -> {
-            body: ast_view_owned(ast_stmt_region(ctx.tables, stmt).body)
-            semindex_body("body", body, ^db, ^ctx, modules)
-        }
-        .Policy -> {
-            body: ast_view_owned(ast_stmt_policy(ctx.tables, stmt).body)
             semindex_body("body", body, ^db, ^ctx, modules)
         }
         .TaskGroup -> {
             body: ast_view_owned(ast_stmt_task_group(ctx.tables, stmt).body)
             semindex_body("body", body, ^db, ^ctx, modules)
         }
-        .Layout -> {
-            body: ast_view_owned(ast_stmt_layout(ctx.tables, stmt).body)
-            semindex_body("body", body, ^db, ^ctx, modules)
-        }
         .AuthorityScope -> {
             body: ast_view_owned(ast_stmt_authority_scope(ctx.tables, stmt).body)
             semindex_body("body", body, ^db, ^ctx, modules)
-        }
-        .Transact -> {
-            body: ast_view_owned(ast_stmt_transact(ctx.tables, stmt).body)
-            semindex_body("body", body, ^db, ^ctx, modules)
-        }
-        .AssumeDet -> {
-            body: ast_view_owned(ast_stmt_assume_det(ctx.tables, stmt).body)
-            semindex_body("body", body, ^db, ^ctx, modules)
-        }
-        .Break | .Continue -> {}
-        .BreakLabel -> {
-            break_label_view: ast_stmt_break_label(ctx.tables, stmt)
-            name: break_label_view.name
-            span: break_label_view.span
-            semindex_label_ref(ast_name_text(ctx.ast_names, name), span, ^db, ctx)
-        }
-        .ContinueLabel -> {
-            continue_label_view: ast_stmt_continue_label(ctx.tables, stmt)
-            name: continue_label_view.name
-            span: continue_label_view.span
-            semindex_label_ref(ast_name_text(ctx.ast_names, name), span, ^db, ctx)
         }
         .ComptimeBlock -> {
             body: ast_view_owned(ast_stmt_comptime_block(ctx.tables, stmt).body)
@@ -1716,17 +1589,6 @@ semindex_stmt: fn(stmt: StmtNode, db: ^SemDB, ctx: ^SemWalk, modules: [JetDriver
             semindex_scalar("condition", cond, ^db, ^ctx, modules)
             semindex_body("then_body", then_body, ^db, ^ctx, modules)
             if else_body == .Val(body) { semindex_body("else_body", body, ^db, ^ctx, modules) }
-        }
-        .ContextBlock -> {
-            fields: ast_view_owned(ast_stmt_context_block(ctx.tables, stmt).fields)
-            body: ast_view_owned(ast_stmt_context_block(ctx.tables, stmt).body)
-            values: [loop field in fields { field.value.copy() }]
-            semindex_list("fields", values, ^db, ^ctx, modules)
-            semindex_body("body", body, ^db, ^ctx, modules)
-        }
-        .Live -> {
-            body: ast_view_owned(ast_stmt_live(ctx.tables, stmt).body)
-            semindex_body("body", body, ^db, ^ctx, modules)
         }
         .ScopeMember -> {
             body: ast_view_owned(ast_stmt_scope_member(ctx.tables, stmt).body)
@@ -1805,7 +1667,7 @@ semindex_block_body: fn(slot: String, stmts: [StmtNode], db: ^SemDB, ctx: ^SemWa
             }
             .Expr -> {
                 expr_view: ast_stmt_expr(ctx.tables, stmt)
-                expr: expr_view.expr.copy()
+                expr: expr_view.expr
                 semindex_expr(expr, ^db, ^ctx, modules)
             }
             .DeferClose -> {
@@ -1813,7 +1675,7 @@ semindex_block_body: fn(slot: String, stmts: [StmtNode], db: ^SemDB, ctx: ^SemWa
                 expr: defer_close_view.close.copy()
                 semindex_expr(expr, ^db, ^ctx, modules)
             }
-            .Assign | .Return | .While | .For | .Switch | .Break | .BreakValue | .Continue | .BreakLabel | .BreakLabelValue | .ContinueLabel | .Loop | .CountedLoop | .Unsafe | .Impure | .Reactive | .Shield | .Defer | .Switched | .Region | .Policy | .TaskGroup | .Layout | .AuthorityScope | .ComptimeIf | .ComptimeSwitch | .ComptimeBlock | .ContextBlock | .Live | .AssumeDet | .Transact | .Emit | .ScopeMember -> {}
+            .Assign | .Return | .Switch | .Jump | .Loop | .Marked | .Defer | .TaskGroup | .AuthorityScope | .ComptimeIf | .ComptimeSwitch | .ComptimeBlock | .Emit | .ScopeMember -> {}
         }
     }
     semindex_slot_leave(^ctx, saved)
@@ -3368,7 +3230,7 @@ semindex_written_declarations: fn(items: [Item]) -> [SemDeclarationAt] {
                 output.push(SemDeclarationAt{span: value.span, kind: "enum"})
                 semindex_nominal_methods(value.methods, value.trait_impls, ^output)
             }
-            .EffectDecl(_) | .MarkerDecl(_) | .FactDecl(_) | .Distinct(_) | .TypeAlias(_) | .Trait(_) | .Tag(_) | .Const(_) | .Test(_) | .Module(_) | .TemplateLoop(_) -> {
+            .Distinct(_) | .TypeAlias(_) | .Trait(_) | .Const(_) | .Test(_) | .Module(_) | .Comptime(_) -> {
                 output.push(SemDeclarationAt{span: semindex_item_head(item).span, kind: ""})
             }
         }
@@ -3485,7 +3347,7 @@ semindex_exported: fn(ast_names: NameTable, item: Item) -> String? {
             if value.is_pub { name = Val(ast_name_text(ast_names, value.name)) }
         }
         .Struct(value) -> {
-            if value.is_pub { name = Val(ast_name_text(ast_names, value.name)) }
+            if value.fact == None && value.is_pub { name = Val(ast_name_text(ast_names, value.name)) }
         }
         .Enum(value) -> {
             if value.is_pub { name = Val(ast_name_text(ast_names, value.name)) }
@@ -3493,10 +3355,7 @@ semindex_exported: fn(ast_names: NameTable, item: Item) -> String? {
         .Trait(value) -> {
             if value.is_pub { name = Val(ast_name_text(ast_names, value.name)) }
         }
-        .Tag(value) -> {
-            if value.is_pub { name = Val(ast_name_text(ast_names, value.name)) }
-        }
-        .Distinct(_) | .TypeAlias(_) | .UnitFamily(_) | .EffectDecl(_) | .Impl(_) | .Const(_) | .Test(_) | .Module(_) | .TemplateLoop(_) | .MarkerDecl(_) | .FactDecl(_) -> {}
+        .Distinct(_) | .TypeAlias(_) | .UnitFamily(_) | .Impl(_) | .Const(_) | .Test(_) | .Module(_) | .Comptime(_) -> {}
     }
     name
 }
@@ -3682,7 +3541,7 @@ semindex_collect_trait_contracts: fn(ast_names: NameTable, items: [Item], owner:
                     semindex_collect_trait_contracts(ast_names, body, owner, members, by_kind, ^contracts)
                 }
             }
-            .Func(_) | .Distinct(_) | .TypeAlias(_) | .UnitFamily(_) | .Trait(_) | .Tag(_) | .EffectDecl(_) | .Const(_) | .Test(_) | .TemplateLoop(_) | .MarkerDecl(_) | .FactDecl(_) -> {}
+            .Func(_) | .Distinct(_) | .TypeAlias(_) | .UnitFamily(_) | .Trait(_) | .Const(_) | .Test(_) | .Comptime(_) -> {}
         }
     }
 }
@@ -3695,7 +3554,7 @@ semindex_find_declaration: fn(items: [Item], span: Span) -> Item? {
             .Struct(value) -> { declaration = Val(value.name_span) }
             .Enum(value) -> { declaration = Val(value.name_span) }
             .Trait(value) -> declaration = Val(value.name_span)
-            .Func(_) | .TypeAlias(_) | .UnitFamily(_) | .Tag(_) | .EffectDecl(_) | .Impl(_) | .Const(_) | .Test(_) | .Module(_) | .TemplateLoop(_) | .MarkerDecl(_) | .FactDecl(_) -> {}
+            .Func(_) | .TypeAlias(_) | .UnitFamily(_) | .Impl(_) | .Const(_) | .Test(_) | .Module(_) | .Comptime(_) -> {}
         }
         if declaration == .Val(found) {
             if found.start == span.start && found.end == span.end { return Val(item.copy()) }
@@ -3709,7 +3568,7 @@ semindex_find_declaration: fn(items: [Item], span: Span) -> Item? {
                     else -> {}
                 }
             }
-            .Func(_) | .Struct(_) | .Enum(_) | .Distinct(_) | .TypeAlias(_) | .UnitFamily(_) | .Trait(_) | .Tag(_) | .EffectDecl(_) | .Impl(_) | .Const(_) | .Test(_) | .TemplateLoop(_) | .MarkerDecl(_) | .FactDecl(_) -> {}
+            .Func(_) | .Struct(_) | .Enum(_) | .Distinct(_) | .TypeAlias(_) | .UnitFamily(_) | .Trait(_) | .Impl(_) | .Const(_) | .Test(_) | .Comptime(_) -> {}
         }
         if nested_items == .Val(body) {
             if semindex_find_declaration(body, span) == .Val(nested) { return Val(nested) }
@@ -3762,7 +3621,7 @@ semindex_convert_defs: fn(defs: ^^[SemDef], members: [SemMember], view_provenanc
                         associated: [loop entry in trait_def.assoc_types { SemAssociatedType{name: ast_name_text(doc_module.ast_names, entry.name), ty: None} }]
                         contracts.push(SemTraitContract{trait_name: ast_name_text(doc_module.ast_names, trait_def.name), associated_types: associated, methods: semindex_member_signatures(members, by_kind, tname, "trait_requirement", tname)})
                     }
-                    .Func(_) | .TypeAlias(_) | .UnitFamily(_) | .Tag(_) | .EffectDecl(_) | .Impl(_) | .Const(_) | .Test(_) | .Module(_) | .TemplateLoop(_) | .MarkerDecl(_) | .FactDecl(_) -> {}
+                    .Func(_) | .TypeAlias(_) | .UnitFamily(_) | .Impl(_) | .Const(_) | .Test(_) | .Module(_) | .Comptime(_) -> {}
                 }
             }
         }

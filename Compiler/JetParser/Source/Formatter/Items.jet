@@ -15,6 +15,7 @@ use {
         ModuleDef,
         CModuleKind,
         COMMENT_PREFIX,
+        ComptimeItem,
         ConstDef,
         ContribValue,
         DeriveBodyItem,
@@ -33,7 +34,6 @@ use {
         ImplDef,
         ImportDecl,
         Item,
-        ItemTemplateLoop,
         MARKER_INLINE,
         MARKER_META,
         MARKER_STATIC,
@@ -514,7 +514,7 @@ jfmt_decode_named_shapes_inner: fn(names: NameTable, tables: ASTTables, own: AST
                     }
                 }
             }
-            .Func(_) | .Trait(_) | .Tag(_) | .EffectDecl(_) | .Impl(_) | .Const(_) | .Test(_) | .TemplateLoop(_) | .MarkerDecl(_) | .FactDecl(_) -> {}
+            .Func(_) | .Trait(_) | .Impl(_) | .Const(_) | .Test(_) | .Comptime(_) -> {}
         }
     }
     None
@@ -682,9 +682,19 @@ jfmt_write_verbatim_marker_lines: fn(tables: ASTTables, own: ASTTables, f: ^JetF
 jfmt_fmt_item: fn(tables: ASTTables, own: ASTTables, f: ^JetFmt, item: Item) {
     if item == {
         .Func(value) -> { jfmt_fmt_func(tables, own, ^f, value, value.name == NAME_RUN) }
-        .Struct(value) -> { jfmt_fmt_struct(tables, own, ^f, value) }
+        .Struct(value) -> {
+            if {
+                value.fact == .Val(declaration) -> jfmt_fmt_fact_decl(tables, own, ^f, declaration)
+                value.tag == .Val(t) -> jfmt_write_verbatim(^f, t.span.start, t.span.end, true)
+                else -> jfmt_fmt_struct(tables, own, ^f, value)
+            }
+        }
         .Enum(value) -> { jfmt_fmt_enum(tables, own, ^f, value) }
         .Impl(i) -> {
+            if i.derive == .Val(declaration) {
+                jfmt_fmt_derive_impl(tables, own, ^f, declaration)
+                return
+            }
             // External-method sugar (`Type.method: fn(…) -[]>`) is normalized
             // to an ImplDef by the parser. Its AST deliberately no longer
             // carries enough ordering information to reconstruct markers
@@ -706,17 +716,6 @@ jfmt_fmt_item: fn(tables: ASTTables, own: ASTTables, f: ^JetFmt, item: Item) {
         .Const(value) -> { jfmt_fmt_const(tables, own, ^f, value) }
         .Test(value) -> { jfmt_fmt_test(tables, own, ^f, value) }
         .Trait(value) -> { jfmt_fmt_trait(tables, own, ^f, value) }
-        // Tag declarations are emitted verbatim (non-destructive).
-        .Tag(t) -> { jfmt_write_verbatim(^f, t.span.start, t.span.end, true) }
-        // A marker or an effect name prints inside the struct or enum that
-        // declares it (jfmt_fmt_marker_impl, jfmt_fmt_effect_impl); a derive
-        // is its own `impl Trait.Derive` block (jfmt_fmt_derive_impl).
-        .EffectDecl(_) -> {}
-        .MarkerDecl(declaration) -> {
-            if declaration.is_derive { jfmt_fmt_derive_impl(tables, own, ^f, declaration) }
-        }
-        // A fact plane prints as its field-less struct (jfmt_fmt_fact_decl).
-        .FactDecl(declaration) -> { jfmt_fmt_fact_decl(tables, own, ^f, declaration) }
         // A namespace contribution module keeps its source-level
         // contribution shape; a C FFI module formats its Jet signatures and
         // leaves the foreign symbol strings untouched; an inline code module
@@ -745,10 +744,8 @@ jfmt_fmt_item: fn(tables: ASTTables, own: ASTTables, f: ^JetFmt, item: Item) {
         .TypeAlias(a) -> { jfmt_fmt_type_alias(tables, own, ^f, a) }
         // Unit-family declarations are emitted verbatim.
         .UnitFamily(uf) -> { jfmt_write_verbatim(^f, uf.span.start, uf.span.end, false) }
-        // Error conversion declarations are emitted verbatim.
-        // Root declaration loops use the same typed body
-        // formatter as marker templates.
-        .TemplateLoop(loop_item) -> { jfmt_fmt_item_template_loop(tables, own, ^f, loop_item) }
+        // Item-level comptime blocks (including `#loop` desugared into `#run`).
+        .Comptime(comptime_item) -> { jfmt_fmt_comptime_item(tables, own, ^f, comptime_item) }
     }
 }
 
@@ -795,17 +792,22 @@ jfmt_fmt_fact_decl: fn(tables: ASTTables, own: ASTTables, f: ^JetFmt, declaratio
     jfmt_end_block(^f)
 }
 
-jfmt_fmt_item_template_loop: fn(tables: ASTTables, own: ASTTables, f: ^JetFmt, loop_item: ItemTemplateLoop) {
-    jfmt_write(^f, "#loop ")
-    jfmt_write(^f, jfmt_name(f, loop_item.var))
-    jfmt_write(^f, " in ")
-    jfmt_fmt_expr(tables, own, ^f, loop_item.source, JFMT_PREC_OR_FALLBACK)
-    jfmt_write(^f, " {{")
+jfmt_fmt_comptime_item: fn(tables: ASTTables, own: ASTTables, f: ^JetFmt, comptime_item: ComptimeItem) {
+    if comptime_item.origin == {
+        .RunBlock -> { jfmt_write(^f, "#run {{") }
+        .TemplateLoop(var, _, source) -> {
+            jfmt_write(^f, "#loop ")
+            jfmt_write(^f, jfmt_name(f, var))
+            jfmt_write(^f, " in ")
+            jfmt_fmt_expr(tables, own, ^f, source, JFMT_PREC_OR_FALLBACK)
+            jfmt_write(^f, " {{")
+        }
+    }
     jfmt_newline(^f)
     f.indent += 1
-    jfmt_fmt_derive_body_items(tables, own, ^f, loop_item.body)
+    jfmt_fmt_derive_body_items(tables, own, ^f, comptime_item.body)
     f.indent -= 1
-    jfmt_emit_leading(^f, loop_item.span.end)
+    jfmt_emit_leading(^f, comptime_item.span.end)
     jfmt_end_template_block(^f)
 }
 
@@ -829,18 +831,6 @@ jfmt_fmt_derive_body_items: fn(tables: ASTTables, own: ASTTables, f: ^JetFmt, bo
         if body_item == {
             .Item(item) -> { jfmt_fmt_item(tables, own, ^f, item) }
             .Stmt(stmt) -> { jfmt_fmt_stmt(tables, own, ^f, stmt) }
-            .Loop(var, _, source, inner, _) -> {
-                jfmt_write(^f, "#loop ")
-                jfmt_write(^f, jfmt_name(f, var))
-                jfmt_write(^f, " in ")
-                jfmt_fmt_expr(tables, own, ^f, source, JFMT_PREC_OR_FALLBACK)
-                jfmt_write(^f, " {{")
-                jfmt_newline(^f)
-                f.indent += 1
-                jfmt_fmt_derive_body_items(tables, own, ^f, inner)
-                f.indent -= 1
-                jfmt_end_template_block(^f)
-            }
             .If(cond, _, then_body, else_body, _) -> {
                 jfmt_fmt_derive_body_if(tables, own, ^f, cond, then_body, else_body)
             }
@@ -887,7 +877,7 @@ jfmt_derive_body_item_start: fn(tables: ASTTables, own: ASTTables, f: JetFmt, bo
     if body_item == {
         .Item(item) -> jfmt_item_span_start(f, item)
         .Stmt(stmt) -> jfmt_stmt_span(tables, own, stmt).start
-        .Loop(_, _, _, _, span) | .If(_, _, _, _, span) -> span.start
+        .If(_, _, _, _, span) -> span.start
     }
 }
 
@@ -895,7 +885,7 @@ jfmt_derive_body_item_end: fn(tables: ASTTables, own: ASTTables, f: JetFmt, body
     if body_item == {
         .Item(item) -> jfmt_item_span_end(tables, own, item)
         .Stmt(stmt) -> jfmt_statement_source_end(tables, own, f, stmt)
-        .Loop(_, _, _, _, span) | .If(_, _, _, _, span) -> span.end
+        .If(_, _, _, _, span) -> span.end
     }
 }
 
@@ -909,8 +899,6 @@ jfmt_fmt_module_body: fn(tables: ASTTables, own: ASTTables, f: ^JetFmt, imports:
     }
     jfmt_push_marker_members(^entries, markers)
     loop index in 0..<items.len() {
-        // A marker or an effect name prints inside the type that declares it.
-        if jfmt_item_prints_inside_type(items, index) { skip }
         entries.push(JetFmtMember{kind: JFMT_MEMBER_ITEM, index: index, start: jfmt_item_span_start(f, items[index])})
     }
     sorted: jfmt_sort_members(entries)
@@ -2430,13 +2418,6 @@ jfmt_fmt_effect_impl: fn(tables: ASTTables, own: ASTTables, f: ^JetFmt, declared
     f.effect_method_depth -= 1
     f.indent -= 1
     jfmt_end_block(^f)
-}
-
-// A marker, or an effect name a struct or enum declares, prints inside that
-// type; a derive prints where it is written.
-jfmt_item_prints_inside_type: fn(items: [Item], index: Int) -> Bool {
-    if items[index] == .MarkerDecl(declaration) { return !declaration.is_derive }
-    items[index] == .EffectDecl(_)
 }
 
 // Emit a source-ordered type-body member list. `preceded` says whether the

@@ -389,7 +389,7 @@ sema_call_authority_narrowed: fn(base: SemaAuthorityRights, method: String, requ
 
 // "from `Authority.workspace()` on line 3": where a value's rights came from.
 sema_call_authority_origin: fn(source: String, span: Span, environment: SemaScopeEnvironment) -> String {
-    line: sema_source_line_at(environment.source_segments, span) ?? return "from {source}"
+    line: sema_shared_source_line_at(environment.source_segments, span) ?? return "from {source}"
     "from {source} on line {line}"
 }
 
@@ -616,7 +616,7 @@ sema_call_try_type_param_hook_method: fn(type_delta: ^[InternerDelta], tables: A
         check.diagnostics.push(sema_error("E0112", ast_over_expr_span(tables, check.tables_own, args[0].expr), "`{method}` wants {sema_type_show(program.registration_graph.interner, type_delta, receiver_value.ty)}, but this is {sema_type_show(program.registration_graph.interner, type_delta, argument.ty)}", "every argument must match its parameter's type", sema_type_fix_hint(program.registration_graph.interner, type_delta, receiver_value.ty, argument.ty)))
         return rejected
     }
-    line: sema_source_line_at(environment.source_segments, span) ?? 0
+    line: sema_shared_source_line_at(environment.source_segments, span) ?? 0
     ordering: method == "compare"
     op: if ordering { BinOp.Compare } else { BinOp.Eq }
     result_ty: if ordering { types_make(program.registration_graph.interner, ^type_delta, TypeView.Named{name: "Ordering"}) } else { TYPE_ID_BOOL }
@@ -724,21 +724,22 @@ sema_call_append_local_methods: fn(type_delta: ^[InternerDelta], tables: ASTTabl
 sema_call_local_method_candidates: fn(type_delta: ^[InternerDelta], tables: ASTTables, own: ASTTables, environment: SemaScopeEnvironment, program: SemaProgramTables, method: String, owner_type_args: [TypeID], type_args: [TypeID]) -> [SemaCallMethodCandidate] {
     module_name: sema_scope_environment_module_text(environment, program)
     ^candidates: [SemaCallMethodCandidate]{}
+    seg_guard: environment.source_segments.guard_read()
     loop declaration_index in 0..<environment.declarations.len() {
         if environment.declarations[declaration_index].item == {
             .Struct(value) -> {
                 owner_type: sema_call_method_owner_type(program.registration_graph.interner, ^type_delta, ast_over_name_text(program.registration_graph.interner.names, own, value.name), owner_type_args)
-                sema_call_append_local_methods(^type_delta, tables, own, ^candidates, value.methods, module_name, ast_over_name_text(program.registration_graph.interner.names, own, value.name), owner_type, None, type_args, environment.source_file, environment.source_origin, environment.source_segments, program)
+                sema_call_append_local_methods(^type_delta, tables, own, ^candidates, value.methods, module_name, ast_over_name_text(program.registration_graph.interner.names, own, value.name), owner_type, None, type_args, environment.source_file, environment.source_origin, seg_guard.value, program)
             }
             .Enum(value) -> {
                 owner_type: sema_call_method_owner_type(program.registration_graph.interner, ^type_delta, ast_over_name_text(program.registration_graph.interner.names, own, value.name), owner_type_args)
-                sema_call_append_local_methods(^type_delta, tables, own, ^candidates, value.methods, module_name, ast_over_name_text(program.registration_graph.interner.names, own, value.name), owner_type, None, type_args, environment.source_file, environment.source_origin, environment.source_segments, program)
+                sema_call_append_local_methods(^type_delta, tables, own, ^candidates, value.methods, module_name, ast_over_name_text(program.registration_graph.interner.names, own, value.name), owner_type, None, type_args, environment.source_file, environment.source_origin, seg_guard.value, program)
             }
             .Impl(value) -> {
                 owner_type: sema_call_method_owner_type(program.registration_graph.interner, ^type_delta, ast_over_name_text(program.registration_graph.interner.names, own, value.type_name), owner_type_args)
-                sema_call_append_local_methods(^type_delta, tables, own, ^candidates, value.methods, module_name, ast_over_name_text(program.registration_graph.interner.names, own, value.type_name), owner_type, (if value.trait_name != name_empty() { Val(ast_over_name_text(program.registration_graph.interner.names, own, value.trait_name)) } else { None }), type_args, environment.source_file, environment.source_origin, environment.source_segments, program)
+                sema_call_append_local_methods(^type_delta, tables, own, ^candidates, value.methods, module_name, ast_over_name_text(program.registration_graph.interner.names, own, value.type_name), owner_type, (if value.trait_name != name_empty() { Val(ast_over_name_text(program.registration_graph.interner.names, own, value.trait_name)) } else { None }), type_args, environment.source_file, environment.source_origin, seg_guard.value, program)
             }
-            .Func(_) | .Distinct(_) | .TypeAlias(_) | .UnitFamily(_) | .Trait(_) | .Tag(_) | .EffectDecl(_) | .Const(_) | .Test(_) | .Module(_) | .TemplateLoop(_) | .MarkerDecl(_) | .FactDecl(_) -> {}
+            .Func(_) | .Distinct(_) | .TypeAlias(_) | .UnitFamily(_) | .Trait(_) | .Const(_) | .Test(_) | .Module(_) | .Comptime(_) -> {}
         }
     }
     filtered: [loop candidate in candidates if candidate.method.name == method { candidate }]
@@ -773,7 +774,7 @@ sema_call_method_function_for_symbol: fn(target: SymbolID, program: SemaProgramT
                     }
                 }
             }
-            .Func(_) | .Distinct(_) | .TypeAlias(_) | .UnitFamily(_) | .Trait(_) | .Tag(_) | .EffectDecl(_) | .Const(_) | .Test(_) | .Module(_) | .TemplateLoop(_) | .MarkerDecl(_) | .FactDecl(_) -> {}
+            .Func(_) | .Distinct(_) | .TypeAlias(_) | .UnitFamily(_) | .Trait(_) | .Const(_) | .Test(_) | .Module(_) | .Comptime(_) -> {}
         }
     }
     None
@@ -801,7 +802,7 @@ sema_call_local_method_defaults: fn(tables: ASTTables, candidate: SemaCallMethod
         if expression_span.start != reference.span.start || expression_span.end != reference.span.end {
             return None
         }
-        source_file: sema_source_file_at(environment.source_segments, reference.source_file, environment.source_origin, expression_span)
+        source_file: sema_shared_source_file_at(environment.source_segments, reference.source_file, environment.source_origin, expression_span)
         if source_file != reference.source_file { return None }
         defaults.push(SemaCallDefaultValue{reference: reference.copy(), expression: expression, run: func.params[parameter_index].default_run})
     }
@@ -2431,7 +2432,7 @@ sema_call_local_method_names: fn(ast_names: NameTable, environment: SemaScopeEnv
                     sema_call_push_instance_method_names(ast_names, ^names, value.methods)
                 }
             }
-            .Func(_) | .Distinct(_) | .TypeAlias(_) | .UnitFamily(_) | .Trait(_) | .Tag(_) | .EffectDecl(_) | .Const(_) | .Test(_) | .Module(_) | .TemplateLoop(_) | .MarkerDecl(_) | .FactDecl(_) -> {}
+            .Func(_) | .Distinct(_) | .TypeAlias(_) | .UnitFamily(_) | .Trait(_) | .Const(_) | .Test(_) | .Module(_) | .Comptime(_) -> {}
         }
     }
     names
@@ -2481,7 +2482,7 @@ sema_call_item_method_owner: fn(ast_names: NameTable, item: Item, name: String, 
                 sema_call_push_method_owner(^owners, ast_name_text(ast_names, value.type_name))
             }
         }
-        .Func(_) | .Distinct(_) | .TypeAlias(_) | .UnitFamily(_) | .Trait(_) | .Tag(_) | .EffectDecl(_) | .Const(_) | .Test(_) | .Module(_) | .TemplateLoop(_) | .MarkerDecl(_) | .FactDecl(_) -> {}
+        .Func(_) | .Distinct(_) | .TypeAlias(_) | .UnitFamily(_) | .Trait(_) | .Const(_) | .Test(_) | .Module(_) | .Comptime(_) -> {}
     }
 }
 

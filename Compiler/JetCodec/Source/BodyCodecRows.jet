@@ -26,14 +26,12 @@ use {
         ASTPatternKind,
         ASTStmtKind,
         ASTTables,
-        AutoVectorizationFacts,
         BinMatchPart,
         BinOp,
         Binding,
         Call,
         CallArg,
         CallClose,
-        ContextField,
         CtValue,
         DeclID,
         DeclRow,
@@ -42,11 +40,12 @@ use {
         ExprMember,
         ExprNode,
         ExprPair,
-        ForKind,
         IndexKind,
         Lambda,
         ListPatRest,
+        LoopHead,
         MapPatEntry,
+        MarkedKind,
         Marker,
         ModuleID,
         NAME_WELL_KNOWN_COUNT,
@@ -59,7 +58,6 @@ use {
         PatternNode,
         PatternTypeHead,
         PipeStep,
-        PolicyDeclaration,
         ast_name_text,
         name_empty,
         name_table_compilation,
@@ -895,12 +893,8 @@ body_codec_put_asttables: fn(out: ^BodyCodecOut, t: ASTTables) {
     loop v in t.list_pipe_step { body_codec_put_pipestep(^out, v) }
     body_codec_put_count(^out, t.list_switch_arm.len())
     loop v in t.list_switch_arm { body_codec_put_switcharm(^out, v) }
-    body_codec_put_count(^out, t.list_policy_decl.len())
-    loop v in t.list_policy_decl { body_codec_put_policydeclaration(^out, v) }
     body_codec_put_count(^out, t.list_named_span.len())
     loop v in t.list_named_span { body_codec_put_namedspan(^out, v) }
-    body_codec_put_count(^out, t.list_context_field.len())
-    loop v in t.list_context_field { body_codec_put_contextfield(^out, v) }
     body_codec_put_count(^out, t.list_pat_slot.len())
     loop v in t.list_pat_slot { body_codec_put_patslot(^out, v) }
     body_codec_put_count(^out, t.list_struct_pat_field.len())
@@ -924,10 +918,10 @@ body_codec_put_asttables: fn(out: ^BodyCodecOut, t: ASTTables) {
     loop v in t.ct_values { body_codec_put_ctvalue(^out, v) }
     body_codec_put_count(^out, t.bindings.len())
     loop v in t.bindings { body_codec_put_binding(^out, v) }
-    body_codec_put_count(^out, t.for_kinds.len())
-    loop v in t.for_kinds { body_codec_put_forkind(^out, v) }
-    body_codec_put_count(^out, t.auto_vec_facts.len())
-    loop v in t.auto_vec_facts { body_codec_put_autovectorizationfacts(^out, v) }
+    body_codec_put_count(^out, t.loop_heads.len())
+    loop v in t.loop_heads { body_codec_put_loophead(^out, v) }
+    body_codec_put_count(^out, t.marked_kinds.len())
+    loop v in t.marked_kinds { body_codec_put_markedkind(^out, v) }
     body_codec_put_count(^out, t.markers.len())
     loop v in t.markers { body_codec_put_marker(^out, v) }
     body_codec_put_count(^out, t.task_group_args.len())
@@ -1074,15 +1068,9 @@ body_codec_get_asttables: fn(bytes: [U8], input: ^BodyCodecIn) -> ASTTables {
     c_lsa: body_codec_get_count(bytes, ^input, 1)
     ^list_switch_arm: [SwitchArm]{}
     loop _ in 0..<c_lsa { list_switch_arm.push(body_codec_get_switcharm(bytes, ^input)) }
-    c_lpd: body_codec_get_count(bytes, ^input, 1)
-    ^list_policy_decl: [PolicyDeclaration]{}
-    loop _ in 0..<c_lpd { list_policy_decl.push(body_codec_get_policydeclaration(bytes, ^input)) }
     c_lns: body_codec_get_count(bytes, ^input, 1)
     ^list_named_span: [NamedSpan]{}
     loop _ in 0..<c_lns { list_named_span.push(body_codec_get_namedspan(bytes, ^input)) }
-    c_lcf: body_codec_get_count(bytes, ^input, 1)
-    ^list_context_field: [ContextField]{}
-    loop _ in 0..<c_lcf { list_context_field.push(body_codec_get_contextfield(bytes, ^input)) }
     c_lpsl: body_codec_get_count(bytes, ^input, 1)
     ^list_pat_slot: [PatSlot]{}
     loop _ in 0..<c_lpsl { list_pat_slot.push(body_codec_get_patslot(bytes, ^input)) }
@@ -1117,12 +1105,12 @@ body_codec_get_asttables: fn(bytes: [U8], input: ^BodyCodecIn) -> ASTTables {
     c_bi: body_codec_get_count(bytes, ^input, 1)
     ^bindings: [Binding]{}
     loop _ in 0..<c_bi { bindings.push(body_codec_get_binding(bytes, ^input)) }
-    c_fk: body_codec_get_count(bytes, ^input, 1)
-    ^for_kinds: [ForKind]{}
-    loop _ in 0..<c_fk { for_kinds.push(body_codec_get_forkind(bytes, ^input)) }
-    c_avf: body_codec_get_count(bytes, ^input, 1)
-    ^auto_vec_facts: [AutoVectorizationFacts]{}
-    loop _ in 0..<c_avf { auto_vec_facts.push(body_codec_get_autovectorizationfacts(bytes, ^input)) }
+    c_lh: body_codec_get_count(bytes, ^input, 1)
+    ^loop_heads: [LoopHead]{}
+    loop _ in 0..<c_lh { loop_heads.push(body_codec_get_loophead(bytes, ^input)) }
+    c_mkk: body_codec_get_count(bytes, ^input, 1)
+    ^marked_kinds: [MarkedKind]{}
+    loop _ in 0..<c_mkk { marked_kinds.push(body_codec_get_markedkind(bytes, ^input)) }
     c_mk: body_codec_get_count(bytes, ^input, 1)
     ^markers: [Marker]{}
     loop _ in 0..<c_mk { markers.push(body_codec_get_marker(bytes, ^input)) }
@@ -1181,9 +1169,7 @@ body_codec_get_asttables: fn(bytes: [U8], input: ^BodyCodecIn) -> ASTTables {
         list_tuple_field: list_tuple_field,
         list_pipe_step: list_pipe_step,
         list_switch_arm: list_switch_arm,
-        list_policy_decl: list_policy_decl,
         list_named_span: list_named_span,
-        list_context_field: list_context_field,
         list_pat_slot: list_pat_slot,
         list_struct_pat_field: list_struct_pat_field,
         list_map_pat_entry: list_map_pat_entry,
@@ -1195,8 +1181,8 @@ body_codec_get_asttables: fn(bytes: [U8], input: ^BodyCodecIn) -> ASTTables {
         lambdas: lambdas,
         ct_values: ct_values,
         bindings: bindings,
-        for_kinds: for_kinds,
-        auto_vec_facts: auto_vec_facts,
+        loop_heads: loop_heads,
+        marked_kinds: marked_kinds,
         markers: markers,
         task_group_args: task_group_args,
         pattern_type_heads: pattern_type_heads,

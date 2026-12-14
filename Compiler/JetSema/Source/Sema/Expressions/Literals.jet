@@ -142,7 +142,7 @@ sema_expression_unit_literal_time_fact: fn(suffix: String, graph: SemaRegistrati
                         }
                     }
                 }
-                .Func(_) | .Struct(_) | .Enum(_) | .Distinct(_) | .TypeAlias(_) | .Trait(_) | .Tag(_) | .EffectDecl(_) | .Impl(_) | .Const(_) | .Test(_) | .Module(_) | .TemplateLoop(_) | .MarkerDecl(_) | .FactDecl(_) -> {}
+                .Func(_) | .Struct(_) | .Enum(_) | .Distinct(_) | .TypeAlias(_) | .Trait(_) | .Impl(_) | .Const(_) | .Test(_) | .Module(_) | .Comptime(_) -> {}
             }
         }
     }
@@ -227,12 +227,12 @@ sema_expression_unit_literal: fn(type_delta: ^[InternerDelta], raw: String, int_
                         is_float = true
                         factor: approx(unit.scale.numerator) / approx(unit.scale.denominator)
                         factor_value: sema_node(program.registration_graph.interner, ^check.context, TYPE_ID_FLOAT, NodeKind.FloatLit{value: factor}, span)
-                        line: sema_source_line_at(environment.source_segments, span) ?? 0
+                        line: sema_shared_source_line_at(environment.source_segments, span) ?? 0
                         unit_value = sema_tree_node(program.registration_graph.interner, type_delta, TYPE_ID_FLOAT, TExprKind.Binary{op: BinOp.Mul, overflow: false, line: line, lhs: unit_value, rhs: factor_value}, span)
                     }
                     unit.scale.numerator != 1 -> {
                         factor_value: if is_float { sema_node(program.registration_graph.interner, ^check.context, TYPE_ID_FLOAT, NodeKind.FloatLit{value: approx(unit.scale.numerator)}, span) } else { sema_expr_unbounded_integer_literal(unit.scale.numerator, span) }
-                        line: sema_source_line_at(environment.source_segments, span) ?? 0
+                        line: sema_shared_source_line_at(environment.source_segments, span) ?? 0
                         result_ty: if is_float { TYPE_ID_FLOAT } else { TYPE_ID_INT }
                         unit_value = sema_tree_node(program.registration_graph.interner, type_delta, result_ty, TExprKind.Binary{op: BinOp.Mul, overflow: false, line: line, lhs: unit_value, rhs: factor_value}, span)
                     }
@@ -641,7 +641,7 @@ sema_expression_list_elements: fn(type_delta: ^[InternerDelta], tables: ASTTable
                     can_widen: sema_expr_numeric_widening_to(program.registration_graph.interner, type_delta, types_intern_syntax(program.registration_graph.interner, ^type_delta, item_type), types_intern_syntax(program.registration_graph.interner, ^type_delta, inferred_element)) != None
                     if {
                         can_widen -> {
-                            line: sema_source_line_at(environment.source_segments, ast_over_expr_span(tables, check.tables_own, elements[part_index])) ?? 0
+                            line: sema_shared_source_line_at(environment.source_segments, ast_over_expr_span(tables, check.tables_own, elements[part_index])) ?? 0
                             inferred_element_id2: types_intern_syntax(program.registration_graph.interner, ^type_delta, inferred_element)
                             converted: sema_expr_numeric_literal_conversion(program.registration_graph.interner, type_delta, value, inferred_element_id2, ast_over_expr_span(tables, check.tables_own, elements[part_index]), line, ^check.diagnostics) ?? return None
                             checked_parts[part_index] = Val(TListSpreadPart.Element{value: converted})
@@ -1286,7 +1286,7 @@ sema_expression_index_inner: fn(type_delta: ^[InternerDelta], tables: ASTTables,
         .Map(key, _, _) -> Val(key)
         .Apply(name, args) -> if (name == "View" || name == "ViewMut") && args.len() == 1 { Val(TYPE_ID_INT) } else if slots_parts(types_syntax(program.registration_graph.interner, type_delta, base_ty)) == .Val(store) {
             elem_id: types_intern_syntax(program.registration_graph.interner, ^type_delta, store.element)
-            Val(sema_slots_id_type(program.registration_graph.interner, ^type_delta, elem_id))
+            sema_core_role_apply_type(^type_delta, program.registration_graph, SEMA_CORE_ROLE_SLOTS_ID, [TypeID]{elem_id})
         } else { None }
         .Named(_) | .Never -> if sema_call_math_lane_name(program.registration_graph.interner, type_delta, base_ty) != None { Val(TYPE_ID_INT) } else { None }
         .Int | .Float | .Bool | .String | .Char | .Shared(_) | .Option(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .TraitObject(_) | .Tuple(_) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> None
@@ -1347,7 +1347,7 @@ sema_expression_index_inner: fn(type_delta: ^[InternerDelta], tables: ASTTables,
     // A fixed-width position is the Int it names; one outside the list fails
     // the bounds check like any other position.
     if index_expected == (Val(TYPE_ID_INT)) && types_view(program.registration_graph.interner, type_delta, sema_expr_unwrap_tag(program.registration_graph.interner, type_delta, checked_index.ty)) == .IntN(_, _) {
-        line: sema_source_line_at(environment.source_segments, checked_index.span) ?? 0
+        line: sema_shared_source_line_at(environment.source_segments, checked_index.span) ?? 0
         checked_index = sema_expr_numeric_conversion(program.registration_graph.interner, type_delta, checked_index, TYPE_ID_INT, checked_index.span, line) ?? return None
     }
     if ast_kind == IndexKind.Get {
@@ -1492,7 +1492,10 @@ sema_expression_index_inner: fn(type_delta: ^[InternerDelta], tables: ASTTables,
             // panics at run time.
             if slots_parts(types_syntax(program.registration_graph.interner, type_delta, base_ty)) == .Val(store) {
                 element_id: types_intern_syntax(program.registration_graph.interner, ^type_delta, store.element)
-                id_type: sema_slots_id_type(program.registration_graph.interner, ^type_delta, element_id)
+                id_type: sema_core_role_apply_type(^type_delta, program.registration_graph, SEMA_CORE_ROLE_SLOTS_ID, [TypeID]{element_id}) ?? {
+                    check.diagnostics.push(sema_missing_core_role(SEMA_CORE_ROLE_SLOTS_ID, span))
+                    return None
+                }
                 if checked_index.ty != id_type {
                     check.diagnostics.push(sema_error("E0112", ast_over_expr_span(tables, check.tables_own, index), "`Slots` indexes need a matching `ID<T>`, not {sema_type_show(program.registration_graph.interner, type_delta, checked_index.ty)}", "a slot is only reached through the `ID<T>` its own `.add()` returned", "index with the `ID<T>` handle from `.add(...)`"))
                     return None
@@ -1557,7 +1560,10 @@ sema_expression_get_place: fn(type_delta: ^[InternerDelta], base_ty: TypeID, che
         }
         if slots_parts(types_syntax(program.registration_graph.interner, type_delta, base_ty)) == .Val(store) {
             element_id: types_intern_syntax(program.registration_graph.interner, ^type_delta, store.element)
-            id_type: sema_slots_id_type(program.registration_graph.interner, ^type_delta, element_id)
+            id_type: sema_core_role_apply_type(^type_delta, program.registration_graph, SEMA_CORE_ROLE_SLOTS_ID, [TypeID]{element_id}) ?? {
+                check.diagnostics.push(sema_missing_core_role(SEMA_CORE_ROLE_SLOTS_ID, span))
+                return None
+            }
             if !type_identity_equal(types_syntax(program.registration_graph.interner, type_delta, checked_index.ty), types_syntax(program.registration_graph.interner, type_delta, id_type)) {
                 check.diagnostics.push(sema_error("E0112", index_span, "`Slots` indexes need a matching `ID<T>`, not {sema_type_show(program.registration_graph.interner, type_delta, checked_index.ty)}", "a slot is only reached through the `ID<T>` its own `.add()` returned", "index with the `ID<T>` handle from `.add(...)`"))
                 return None
@@ -1705,7 +1711,7 @@ sema_expression_rows_index: fn(type_delta: ^[InternerDelta], tables: ASTTables, 
         if type_identity_equal(handled, types_syntax(program.registration_graph.interner, type_delta, element)) {
             rows: sema_expression_field_checked(^type_delta, tables, check.tables_own, table, "__rows", span, type_none(), environment, program, ^check.scopes, ^check.context, ^check.diagnostics) ?? return None
             slot: sema_expression_field_checked(^type_delta, tables, check.tables_own, row, "__slot", row_span, type_none(), environment, program, ^check.scopes, ^check.context, ^check.diagnostics) ?? return None
-            position: sema_expr_numeric_conversion(program.registration_graph.interner, type_delta, slot, TYPE_ID_INT, row_span, sema_source_line_at(environment.source_segments, row_span) ?? 0) ?? return None
+            position: sema_expr_numeric_conversion(program.registration_graph.interner, type_delta, slot, TYPE_ID_INT, row_span, sema_shared_source_line_at(environment.source_segments, row_span) ?? 0) ?? return None
             kind: sema_expression_index_kind(program.registration_graph.interner, type_delta, IndexKind.List, rows.ty)
             value: sema_tree_node(program.registration_graph.interner, type_delta, element, TExprKind.Index{base: rows, index: position, kind: kind, access: AccessConvention.Read, checked_call: None, location: sema_expression_panic_location(environment, program, check.scopes, span)}, span)
             return sema_expr_expected(^type_delta, value, expected, environment, program, ^check.diagnostics)
@@ -1861,15 +1867,26 @@ sema_expression_displayable: fn(type_delta: ^[InternerDelta], ty: TypeID, enviro
         .Apply(name, args) -> {
             // A string view shows its text, as the String it borrows from.
             if sema_stmt_string_view_type(program.registration_graph.interner, type_delta, ty) { return true }
-            // A pool's `ID<T>` shows its index and generation, never `T`.
-            if sema_call_reflection_pool_id(program.registration_graph.interner, type_delta, ty) { return true }
             // The owner's own rule is the reflection gate's, applied to the
-            // bare owner; every argument is then shown in turn.
+            // bare owner; every stored type argument is then shown in turn.
             apply_id: types_make(program.registration_graph.interner, ^type_delta, TypeView.Apply{name: name.copy(), args: [TypeID]{}})
             if !sema_call_reflection_is_displayable(^type_delta, apply_id, environment, program) && !sema_expression_interpolation_derived(^type_delta, ty, environment, program) {
                 return false
             }
             if sema_call_reflection_leaf_name(name) == "KeyRef" { return true }
+            graph: program.registration_graph
+            caller: sema_scope_caller_row(environment, graph)
+            if sema_type_resolve_nominal_row_at(^type_delta, graph, ty, caller) == .Val(nominal_row) {
+                nominal: graph.modules[nominal_row.module_index].nominals[nominal_row.row]
+                if nominal.source == .SourceAST(item) && (item == .Struct(_) || item == .Enum(_)) && nominal.generic_params.len() == args.len() {
+                    loop (index, parameter) in nominal.generic_params {
+                        if sema_comparability_stored_parameter(graph.interner, ^type_delta, item, parameter.name) && !sema_expression_displayable(^type_delta, args[index], environment, program) {
+                            return false
+                        }
+                    }
+                    return true
+                }
+            }
             loop argument in args {
                 if !sema_expression_displayable(^type_delta, argument, environment, program) { return false }
             }

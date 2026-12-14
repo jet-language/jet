@@ -23,12 +23,10 @@ use {
 
 EFFECTS_PATH: "Compiler/Prelude/Effects.jet"
 
-// Core's service effects: each type, in the form of EFFECTS_PATH, has a
-// `#FX(…)` line above it naming the machine effects of EFFECTS_PATH that a
-// row naming it may use. The Prelude exports them with the machine effects,
-// so the canonical effect source is the texts joined. META_EFFECTS_PATH, in
-// Core's compiler package, holds the metaprogramming effects in the same form.
-CORE_EFFECTS_PATH: "Core/Effects/Effects.jet"
+// Core's unified `#Effect` service traits: machine service roots (Net, FS, IO,
+// Time, Rand, Env, Exec) and Core service roots (DB, Log, Secret) live here.
+// META_EFFECTS_PATH holds the metaprogramming effects in the same form.
+CORE_EFFECTS_PATH: "Core/Effects/Providers.jet"
 
 META_EFFECTS_PATH: "Core/Compiler/Meta.jet"
 
@@ -315,6 +313,11 @@ replace_operation_section: fn(doc: String, section: String) -> String CoreRowsEr
 // become the `kernel` of its rows; an empty `#FX()` lists none, so a row
 // naming the type admits no machine effect.
 effect_rows: fn(source: String, path: String, machine: [EffectRow]?) -> [EffectRow] CoreRowsError! {
+    rows: effect_rows_seeded(source, path, machine, [EffectRow]{})!
+    Ok(rows)
+}
+
+effect_rows_seeded: fn(source: String, path: String, machine: [EffectRow]?, seed_rows: [EffectRow]) -> [EffectRow] CoreRowsError! {
     ^rows: [EffectRow]{}
     lines: source.split("\n").to_list()
     ^type_name: ""
@@ -396,12 +399,17 @@ effect_rows: fn(source: String, path: String, machine: [EffectRow]?) -> [EffectR
             }
             if line.starts_with("parent: ") && parent == None && family && cases.len() > 0 && body == None && expert_body == None {
                 written: byte_tail(line, "parent: ".len()).removesuffix(",").trim()
-                declared: loop row in rows {
+                declared_here: loop row in rows {
                     if row.name == written {
                         break true
                     }
                 } ?? false
-                if written.split(".").to_list().len() != 2 || !declared {
+                declared_seed: loop row in seed_rows {
+                    if row.name == written {
+                        break true
+                    }
+                } ?? false
+                if written.split(".").to_list().len() != 2 || (!declared_here && !declared_seed) {
                     return Err(rows_fail("{place}: `parent: {written}` names no `Root.Case` effect declared above it"))
                 }
                 parent = Val(written)
@@ -548,15 +556,164 @@ effect_names: fn(rows: [EffectRow], leaf: Bool) -> [String] {
     out
 }
 
+// Splits comma-separated `#Effect(...)` arguments while ignoring commas in quotes.
+provider_split_args: fn(text: String) -> [String] {
+    bytes: text.bytes()
+    ^parts: [String]{}
+    ^start: 0
+    ^in_quotes: false
+    ^escaped: false
+    loop idx in 0..<bytes.len() {
+        b: bytes[idx]
+        if escaped {
+            escaped = false
+            skip
+        }
+        if b == (U8{92}) && in_quotes {
+            escaped = true
+            skip
+        }
+        if b == (U8{34}) {
+            in_quotes = !in_quotes
+            skip
+        }
+        if b == (U8{44}) && !in_quotes {
+            piece: byte_slice(text, start, idx).trim().copy()
+            if piece != "" { parts.push(piece) }
+            start = idx + 1
+        }
+    }
+    tail: byte_slice(text, start, bytes.len()).trim().copy()
+    if tail != "" { parts.push(tail) }
+    parts
+}
+
+provider_fx_entries: fn(line: String) -> [String] {
+    inner: line.removeprefix("#FX(").removesuffix(")").trim()
+    if inner == "" { return [String]{} }
+    ^out: [String]{}
+    loop part in inner.split(",") {
+        entry: part.trim().copy()
+        if entry != "" && !out.contains(entry) { out.push(entry) }
+    }
+    out
+}
+
+provider_is_core_kernel_entry: fn(root_name: String, entry: String) -> Bool {
+    if entry == root_name || entry == "Time.Wait" || entry == "State" || entry == "State.Read" || entry == "State.Replace" {
+        return false
+    }
+    true
+}
+
+ProviderEffectGroup: struct {
+    name: String,
+    is_core: Bool,
+    kernel: [String],
+    rows: [EffectRow],
+}
+
+provider_effect_rows: fn(source: String, path: String) -> {machine: [EffectRow], core: [EffectRow]} CoreRowsError! {
+    lines: source.split("\n").to_list()
+    ^groups: [ProviderEffectGroup]{}
+    ^pending_fx: [String]?{None}
+    ^pending_effect: String?{None}
+    loop index in 0..<lines.len() {
+        raw: lines[index]
+        line: if raw.find("//") == .Val(comment) { byte_slice(raw, 0, comment).trim().copy() } else { raw.trim().copy() }
+        if line == "" { skip }
+        place: "{path}:{index + 1}"
+        if !raw.starts_with(" ") && !raw.starts_with("\t") && line.starts_with("#FX(") && line.ends_with(")") {
+            pending_fx = Val(provider_fx_entries(line))
+            skip
+        }
+        if !raw.starts_with(" ") && !raw.starts_with("\t") && line.starts_with("#Effect(") && line.ends_with(")") {
+            pending_effect = Val(line.removeprefix("#Effect(").removesuffix(")").trim().copy())
+            skip
+        }
+        if !raw.starts_with(" ") && !raw.starts_with("\t") && pending_effect == .Val(effect_args) && (line.ends_with(": trait {{") || line.ends_with(": trait {{}}")) {
+            trait_name: line.removesuffix(" {{}}").removesuffix(" {{").removesuffix(": trait").trim().copy()
+            ^parent_name: ""
+            ^leaf_name: ""
+            ^irreversible: false
+            loop arg in provider_split_args(effect_args) {
+                colon: arg.find(":") ?? return Err(rows_fail("{place}: malformed `#Effect` argument `{arg}`"))
+                key: byte_slice(arg, 0, colon).trim().copy()
+                val: byte_tail(arg, colon + 1).trim().copy()
+                if key == {
+                    "parent" -> parent_name = val
+                    "leaf" -> leaf_name = val.removeprefix("\"").removesuffix("\"").copy()
+                    "irreversible" -> irreversible = val == "true"
+                    else -> {}
+                }
+            }
+            fx_list: pending_fx ?? [String]{}
+            if leaf_name == "" {
+                ^is_core: false
+                loop entry in fx_list {
+                    if provider_is_core_kernel_entry(trait_name, entry) {
+                        is_core = true
+                        break
+                    }
+                }
+                ^kernel: [String]{}
+                if is_core {
+                    loop entry in fx_list {
+                        if entry != trait_name { kernel.push(entry.copy()) }
+                    }
+                }
+                groups.push(ProviderEffectGroup{name: trait_name.copy(), is_core: is_core, kernel: kernel, rows: [EffectRow]{EffectRow{name: trait_name, irreversible: irreversible}}})
+            } else {
+                ^group_at: -1
+                loop (gi, existing) in groups {
+                    if existing.name == parent_name {
+                        group_at = gi
+                        break
+                    }
+                }
+                if group_at < 0 { return Err(rows_fail("{place}: leaf `#Effect` trait `{trait_name}` names unknown parent `{parent_name}`")) }
+                if fx_list.len() > 0 {
+                    ^leaf_kernel: [String]{}
+                    loop entry in fx_list {
+                        if entry != parent_name && !entry.starts_with("{parent_name}.") { leaf_kernel.push(entry.copy()) }
+                    }
+                    if leaf_kernel.len() > 0 {
+                        groups[group_at].is_core = true
+                        groups[group_at].kernel = leaf_kernel
+                    }
+                }
+                groups[group_at].rows.push(EffectRow{name: "{parent_name}.{leaf_name}", irreversible: irreversible})
+            }
+            pending_fx = None
+            pending_effect = None
+            skip
+        }
+        pending_fx = None
+        pending_effect = None
+    }
+    ^machine: [EffectRow]{}
+    ^core: [EffectRow]{}
+    loop group in groups {
+        if group.is_core {
+            loop row in group.rows {
+                core.push(EffectRow{name: row.name.copy(), irreversible: row.irreversible, kernel: group.kernel.copy()})
+            }
+        } else {
+            loop row in group.rows { machine.push(row) }
+        }
+    }
+    Ok({machine: machine, core: core})
+}
+
 // Lang.jet's generated block: the `Effect` enum of `roots`, from
 // LANG_BLOCK_BEGIN through LANG_BLOCK_END.
 render_lang_block: fn(roots: [String]) -> String {
     ^lines: [String]{
         LANG_BLOCK_BEGIN,
         "/// Effect roots that may appear in an `effect_name` row: the machine roots",
-        "/// of {EFFECTS_PATH}, then Core's service effects of",
-        "/// {CORE_EFFECTS_PATH}, then the metaprogramming effects of",
-        "/// {META_EFFECTS_PATH}.",
+        "/// of {CORE_EFFECTS_PATH} and {EFFECTS_PATH}, then Core's",
+        "/// service effects of {CORE_EFFECTS_PATH}, then the metaprogramming",
+        "/// effects of {META_EFFECTS_PATH}.",
         "Effect: enum {{",
     }
     loop name in roots { lines.push("    {name},") }
@@ -586,11 +743,12 @@ read_core_source_views: fn() -[FS]> CoreSourceViews CoreRowsError! {
     core_effects: read_source(CORE_EFFECTS_PATH) !! return Err(err)
     meta_effects: read_source(META_EFFECTS_PATH) !! return Err(err)
     lang: read_source(LANG_PATH) !! return Err(err)
-    machine: effect_rows(effects, EFFECTS_PATH, None) !! return Err(err)
+    providers: provider_effect_rows(core_effects, CORE_EFFECTS_PATH) !! return Err(err)
+    prelude_machine: effect_rows_seeded(effects, EFFECTS_PATH, None, providers.machine) !! return Err(err)
+    ^machine: providers.machine.copy()
+    loop row in prelude_machine { machine.push(row) }
     ^declared: machine.copy()
-    loop row in effect_rows(core_effects, CORE_EFFECTS_PATH, Val(machine)) !! return Err(err) {
-        declared.push(row)
-    }
+    loop row in providers.core { declared.push(row) }
     loop row in effect_rows(meta_effects, META_EFFECTS_PATH, Val(machine)) !! return Err(err) {
         loop seen in declared {
             if seen.name == row.name {

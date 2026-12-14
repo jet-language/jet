@@ -89,28 +89,19 @@ use {
         ast_pattern_variant,
         ast_stmt_assign,
         ast_stmt_authority_scope,
-        ast_stmt_break_label_value,
-        ast_stmt_break_value,
         ast_stmt_comptime_block,
         ast_stmt_comptime_if,
         ast_stmt_comptime_switch,
-        ast_stmt_counted_loop,
         ast_stmt_defer,
         ast_stmt_defer_close,
         ast_stmt_expr,
-        ast_stmt_for,
+        ast_stmt_jump,
         ast_stmt_kind,
-        ast_stmt_layout,
         ast_stmt_loop,
-        ast_stmt_policy,
-        ast_stmt_region,
+        ast_stmt_marked,
         ast_stmt_return,
-        ast_stmt_shield,
         ast_stmt_switch,
-        ast_stmt_switched,
-        ast_stmt_transact,
         ast_stmt_val,
-        ast_stmt_while,
         ast_stmt_emit,
         ast_lvalue,
         NameTable,
@@ -2962,7 +2953,7 @@ jet_cli_replay_local_names: fn(ast_names: NameTable, items: [Item], names: ^[Str
             .Module(unit) -> {
                 if ast_module_is_code(unit) && unit.body == .Val(body) { jet_cli_replay_local_names(ast_names, body, ^names) }
             }
-            .Struct(_) | .Enum(_) | .Distinct(_) | .TypeAlias(_) | .UnitFamily(_) | .Trait(_) | .Tag(_) | .EffectDecl(_) | .Impl(_) | .Const(_) | .Test(_) | .TemplateLoop(_) | .MarkerDecl(_) | .FactDecl(_) -> {}
+            .Struct(_) | .Enum(_) | .Distinct(_) | .TypeAlias(_) | .UnitFamily(_) | .Trait(_) | .Impl(_) | .Const(_) | .Test(_) | .Comptime(_) -> {}
         }
     }
 }
@@ -2992,7 +2983,7 @@ jet_cli_replay_items: fn(ast_names: NameTable, tables: ASTTables, items: [Item],
                     jet_cli_replay_items(ast_names, tables, body, aliases, locals, ^sites)
                 }
             }
-            .Distinct(_) | .TypeAlias(_) | .UnitFamily(_) | .Trait(_) | .Tag(_) | .EffectDecl(_) | .Const(_) | .TemplateLoop(_) | .MarkerDecl(_) | .FactDecl(_) -> {}
+            .Distinct(_) | .TypeAlias(_) | .UnitFamily(_) | .Trait(_) | .Const(_) | .Comptime(_) -> {}
         }
     }
 }
@@ -3044,29 +3035,35 @@ jet_cli_replay_stmt: fn(ast_names: NameTable, tables: ASTTables, statement: Stmt
                 jet_cli_replay_expr(ast_names, tables, returned, aliases, locals, ^sites)
             }
         }
-        .While -> {
-            while_view: ast_stmt_while(tables, statement)
-            cond: while_view.cond
-            body: while_view.body
-            jet_cli_replay_expr(ast_names, tables, cond, aliases, locals, ^sites)
-            jet_cli_replay_block(ast_names, tables, body.copy(), aliases, locals, ^sites)
-        }
-        .For -> {
-            for_view: ast_stmt_for(tables, statement)
-            kind: for_view.kind
-            body: for_view.body
-            if kind == {
-                .Range(start, end, step, _) -> {
-                    jet_cli_replay_expr(ast_names, tables, start, aliases, locals, ^sites)
-                    jet_cli_replay_expr(ast_names, tables, end, aliases, locals, ^sites)
-                    if step == .Val(by) { jet_cli_replay_expr(ast_names, tables, by, aliases, locals, ^sites) }
+        .Loop -> {
+            loop_view: ast_stmt_loop(tables, statement)
+            if loop_view.head == {
+                .Forever -> {}
+                .While(cond) -> {
+                    jet_cli_replay_expr(ast_names, tables, cond, aliases, locals, ^sites)
                 }
-                .In(collection, step, _) | .InMut(collection, step, _) -> {
-                    jet_cli_replay_expr(ast_names, tables, collection, aliases, locals, ^sites)
-                    if step == .Val(by) { jet_cli_replay_expr(ast_names, tables, by, aliases, locals, ^sites) }
+                .For(_, _, _, kind, _) -> {
+                    if kind == {
+                        .Range(start, end, step, _) -> {
+                            jet_cli_replay_expr(ast_names, tables, start, aliases, locals, ^sites)
+                            jet_cli_replay_expr(ast_names, tables, end, aliases, locals, ^sites)
+                            if step == .Val(by) { jet_cli_replay_expr(ast_names, tables, by, aliases, locals, ^sites) }
+                        }
+                        .In(collection, step, _) | .InMut(collection, step, _) -> {
+                            jet_cli_replay_expr(ast_names, tables, collection, aliases, locals, ^sites)
+                            if step == .Val(by) { jet_cli_replay_expr(ast_names, tables, by, aliases, locals, ^sites) }
+                        }
+                    }
+                }
+                .Counted(init, cond, step) -> {
+                    jet_cli_replay_expr(ast_names, tables, init.init, aliases, locals, ^sites)
+                    jet_cli_replay_expr(ast_names, tables, cond, aliases, locals, ^sites)
+                    if step == .Val(next_step) {
+                        jet_cli_replay_stmt(ast_names, tables, next_step, aliases, locals, ^sites)
+                    }
                 }
             }
-            jet_cli_replay_block(ast_names, tables, body.copy(), aliases, locals, ^sites)
+            jet_cli_replay_block(ast_names, tables, loop_view.body.copy(), aliases, locals, ^sites)
         }
         .Switch -> {
             switch_view: ast_stmt_switch(tables, statement)
@@ -3082,72 +3079,31 @@ jet_cli_replay_stmt: fn(ast_names: NameTable, tables: ASTTables, statement: Stmt
                 jet_cli_replay_block(ast_names, tables, otherwise.copy(), aliases, locals, ^sites)
             }
         }
-        .Break -> {}
-        .BreakValue -> {
-            break_value_view: ast_stmt_break_value(tables, statement)
-            value: break_value_view.value
-            jet_cli_replay_expr(ast_names, tables, value, aliases, locals, ^sites)
-        }
-        .Continue -> {}
-        .BreakLabel -> {}
-        .BreakLabelValue -> {
-            break_label_value_view: ast_stmt_break_label_value(tables, statement)
-            value: break_label_value_view.value
-            jet_cli_replay_expr(ast_names, tables, value, aliases, locals, ^sites)
-        }
-        .ContinueLabel -> {}
-        .Loop -> {
-            loop_view: ast_stmt_loop(tables, statement)
-            body: loop_view.body
-            jet_cli_replay_block(ast_names, tables, body.copy(), aliases, locals, ^sites)
-        }
-        .CountedLoop -> {
-            counted_loop_view: ast_stmt_counted_loop(tables, statement)
-            init: counted_loop_view.init
-            cond: counted_loop_view.cond
-            step: counted_loop_view.step
-            body: counted_loop_view.body
-            jet_cli_replay_expr(ast_names, tables, init.init, aliases, locals, ^sites)
-            jet_cli_replay_expr(ast_names, tables, cond, aliases, locals, ^sites)
-            if step == .Val(next_step) {
-                jet_cli_replay_stmt(ast_names, tables, next_step, aliases, locals, ^sites)
+        .Jump -> {
+            if ast_stmt_jump(tables, statement).value == .Val(value) {
+                jet_cli_replay_expr(ast_names, tables, value, aliases, locals, ^sites)
             }
-            jet_cli_replay_block(ast_names, tables, body.copy(), aliases, locals, ^sites)
         }
-        .Unsafe -> { jet_cli_replay_boundary("#Unsafe raw boundary", ^sites) }
-        .Impure -> { jet_cli_replay_boundary("comptime impure boundary", ^sites) }
-        .Reactive -> jet_cli_replay_boundary("task/concurrency boundary", ^sites)
-        .Shield -> {
-            shield_view: ast_stmt_shield(tables, statement)
-            body: shield_view.body
-            jet_cli_replay_block(ast_names, tables, body.copy(), aliases, locals, ^sites)
+        .Marked -> {
+            marked_view: ast_stmt_marked(tables, statement)
+            if marked_view.kind == {
+                .Unsafe(_, _) -> { jet_cli_replay_boundary("#Unsafe raw boundary", ^sites) }
+                .Impure(_, _) -> { jet_cli_replay_boundary("comptime impure boundary", ^sites) }
+                .Reactive -> jet_cli_replay_boundary("task/concurrency boundary", ^sites)
+                .ContextBlock(_) -> { jet_cli_replay_boundary("context block boundary", ^sites) }
+                .Live -> { jet_cli_replay_boundary("live terminal boundary", ^sites) }
+                .AssumeDet(_, _) -> { jet_cli_replay_boundary("assume-deterministic boundary", ^sites) }
+                .Shield | .Switched(_) | .Region(_, _) | .Policy(_) | .Layout(_, _) | .Transact(_) -> {
+                    jet_cli_replay_block(ast_names, tables, marked_view.body.copy(), aliases, locals, ^sites)
+                }
+            }
         }
         .Defer -> {
             defer_view: ast_stmt_defer(tables, statement)
             body: defer_view.body
             jet_cli_replay_block(ast_names, tables, body.copy(), aliases, locals, ^sites)
         }
-        .Switched -> {
-            switched_view: ast_stmt_switched(tables, statement)
-            body: switched_view.body
-            jet_cli_replay_block(ast_names, tables, body.copy(), aliases, locals, ^sites)
-        }
-        .Region -> {
-            region_view: ast_stmt_region(tables, statement)
-            body: region_view.body
-            jet_cli_replay_block(ast_names, tables, body.copy(), aliases, locals, ^sites)
-        }
-        .Policy -> {
-            policy_view: ast_stmt_policy(tables, statement)
-            body: policy_view.body
-            jet_cli_replay_block(ast_names, tables, body.copy(), aliases, locals, ^sites)
-        }
         .TaskGroup -> { jet_cli_replay_boundary("task/concurrency boundary", ^sites) }
-        .Layout -> {
-            layout_view: ast_stmt_layout(tables, statement)
-            body: layout_view.body
-            jet_cli_replay_block(ast_names, tables, body.copy(), aliases, locals, ^sites)
-        }
         .AuthorityScope -> {
             authority_scope_view: ast_stmt_authority_scope(tables, statement)
             body: authority_scope_view.body
@@ -3181,16 +3137,6 @@ jet_cli_replay_stmt: fn(ast_names: NameTable, tables: ASTTables, statement: Stmt
         .ComptimeBlock -> {
             comptime_block_view: ast_stmt_comptime_block(tables, statement)
             body: comptime_block_view.body
-            jet_cli_replay_block(ast_names, tables, body.copy(), aliases, locals, ^sites)
-        }
-        .ContextBlock -> { jet_cli_replay_boundary("context block boundary", ^sites) }
-        .Live -> { jet_cli_replay_boundary("live terminal boundary", ^sites) }
-        .AssumeDet -> {
-            jet_cli_replay_boundary("assume-deterministic boundary", ^sites)
-        }
-        .Transact -> {
-            transact_view: ast_stmt_transact(tables, statement)
-            body: transact_view.body
             jet_cli_replay_block(ast_names, tables, body.copy(), aliases, locals, ^sites)
         }
         .Emit -> {

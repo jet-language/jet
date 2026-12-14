@@ -73,37 +73,22 @@ use jet_foundation.[
     ast_expr_typed_lit,
     ast_expr_unary,
     ast_stmt_assign,
-    ast_stmt_assume_det,
     ast_stmt_authority_scope,
-    ast_stmt_break_label_value,
-    ast_stmt_break_value,
     ast_stmt_comptime_block,
     ast_stmt_comptime_if,
     ast_stmt_comptime_switch,
-    ast_stmt_context_block,
-    ast_stmt_counted_loop,
     ast_stmt_defer,
     ast_stmt_defer_close,
     ast_stmt_expr,
-    ast_stmt_for,
-    ast_stmt_impure,
+    ast_stmt_jump,
     ast_stmt_kind,
-    ast_stmt_layout,
-    ast_stmt_live,
     ast_stmt_loop,
-    ast_stmt_policy,
-    ast_stmt_reactive,
-    ast_stmt_region,
+    ast_stmt_marked,
     ast_stmt_return,
     ast_stmt_scope_member,
-    ast_stmt_shield,
     ast_stmt_switch,
-    ast_stmt_switched,
     ast_stmt_task_group,
-    ast_stmt_transact,
-    ast_stmt_unsafe,
     ast_stmt_val,
-    ast_stmt_while,
     ast_stmt_emit,
     ast_lvalue,
     Interner,
@@ -194,7 +179,7 @@ sema_window_collect_rows: fn(ast_names: NameTable, items: [Item], rows: ^[SemaWi
             .Module(definition) -> {
                 if ast_module_is_code(definition) && definition.body == .Val(body) { sema_window_collect_rows(ast_names, body, ^rows) }
             }
-            .Struct(_) | .Enum(_) | .Distinct(_) | .TypeAlias(_) | .UnitFamily(_) | .Trait(_) | .Tag(_) | .EffectDecl(_) | .Impl(_) | .Const(_) | .Test(_) | .TemplateLoop(_) | .MarkerDecl(_) | .FactDecl(_) -> {}
+            .Struct(_) | .Enum(_) | .Distinct(_) | .TypeAlias(_) | .UnitFamily(_) | .Trait(_) | .Impl(_) | .Const(_) | .Test(_) | .Comptime(_) -> {}
         }
     }
 }
@@ -210,7 +195,7 @@ sema_window_collect_candidates: fn(type_table: Interner, type_delta: ^[InternerD
                     sema_window_collect_candidates(type_table, ^type_delta, ast_names, tables, body, rows, positions, ^candidates)
                 }
             }
-            .Struct(_) | .Enum(_) | .Distinct(_) | .TypeAlias(_) | .UnitFamily(_) | .Trait(_) | .Tag(_) | .EffectDecl(_) | .Impl(_) | .Const(_) | .Test(_) | .TemplateLoop(_) | .MarkerDecl(_) | .FactDecl(_) -> {}
+            .Struct(_) | .Enum(_) | .Distinct(_) | .TypeAlias(_) | .UnitFamily(_) | .Trait(_) | .Impl(_) | .Const(_) | .Test(_) | .Comptime(_) -> {}
         }
     }
 }
@@ -454,10 +439,9 @@ sema_window_scan_statement: fn(type_table: Interner, type_delta: ^[InternerDelta
             expr: expr_view.expr
             sema_window_scan_expr(type_table, ^type_delta, ast_names, tables, expr, param, ^scan)
         }
-        .BreakValue -> {
-            break_value_view: ast_stmt_break_value(tables, statement)
-            expr: break_value_view.value
-            sema_window_scan_expr(type_table, ^type_delta, ast_names, tables, expr, param, ^scan)
+        .Jump -> {
+            jump_view: ast_stmt_jump(tables, statement)
+            sema_window_scan_optional(type_table, ^type_delta, ast_names, tables, jump_view.value, param, ^scan)
         }
         .Emit -> {
             yield_view: ast_stmt_emit(tables, statement)
@@ -495,31 +479,29 @@ sema_window_scan_statement: fn(type_table: Interner, type_delta: ^[InternerDelta
             value: return_view.value
             sema_window_scan_optional(type_table, ^type_delta, ast_names, tables, value, param, ^scan)
         }
-        .BreakLabelValue -> {
-            break_label_value_view: ast_stmt_break_label_value(tables, statement)
-            value: break_label_value_view.value
-            sema_window_scan_expr(type_table, ^type_delta, ast_names, tables, value, param, ^scan)
-        }
-        .While -> {
-            while_view: ast_stmt_while(tables, statement)
-            cond: while_view.cond
-            body: while_view.body
-            sema_window_scan_expr(type_table, ^type_delta, ast_names, tables, cond, param, ^scan)
-            sema_window_scan_body(type_table, ^type_delta, ast_names, tables, body.copy(), param, ^scan)
-        }
-        .For -> {
-            for_view: ast_stmt_for(tables, statement)
-            kind: for_view.kind
-            body: for_view.body
-            if kind == {
-                .Range(start, end, step, _) -> {
-                    sema_window_scan_expr(type_table, ^type_delta, ast_names, tables, start, param, ^scan)
-                    sema_window_scan_expr(type_table, ^type_delta, ast_names, tables, end, param, ^scan)
-                    sema_window_scan_optional(type_table, ^type_delta, ast_names, tables, step, param, ^scan)
+        .Loop -> {
+            loop_view: ast_stmt_loop(tables, statement)
+            body: loop_view.body
+            if loop_view.head == {
+                .Forever -> {}
+                .While(cond) -> sema_window_scan_expr(type_table, ^type_delta, ast_names, tables, cond, param, ^scan)
+                .For(_, _, _, kind, _) -> {
+                    if kind == {
+                        .Range(start, end, step, _) -> {
+                            sema_window_scan_expr(type_table, ^type_delta, ast_names, tables, start, param, ^scan)
+                            sema_window_scan_expr(type_table, ^type_delta, ast_names, tables, end, param, ^scan)
+                            sema_window_scan_optional(type_table, ^type_delta, ast_names, tables, step, param, ^scan)
+                        }
+                        .In(collection, step, _) | .InMut(collection, step, _) -> {
+                            sema_window_scan_expr(type_table, ^type_delta, ast_names, tables, collection, param, ^scan)
+                            sema_window_scan_optional(type_table, ^type_delta, ast_names, tables, step, param, ^scan)
+                        }
+                    }
                 }
-                .In(collection, step, _) | .InMut(collection, step, _) -> {
-                    sema_window_scan_expr(type_table, ^type_delta, ast_names, tables, collection, param, ^scan)
-                    sema_window_scan_optional(type_table, ^type_delta, ast_names, tables, step, param, ^scan)
+                .Counted(init, cond, step) -> {
+                    sema_window_scan_expr(type_table, ^type_delta, ast_names, tables, init.init, param, ^scan)
+                    sema_window_scan_expr(type_table, ^type_delta, ast_names, tables, cond, param, ^scan)
+                    if step == .Val(inner) { sema_window_scan_statement(type_table, ^type_delta, ast_names, tables, inner, param, ^scan) }
                 }
             }
             sema_window_scan_body(type_table, ^type_delta, ast_names, tables, body.copy(), param, ^scan)
@@ -548,19 +530,15 @@ sema_window_scan_statement: fn(type_table: Interner, type_delta: ^[InternerDelta
             }
             if else_body == .Val(body) { sema_window_scan_body(type_table, ^type_delta, ast_names, tables, body.copy(), param, ^scan) }
         }
-        .Loop -> {
-            loop_view: ast_stmt_loop(tables, statement)
-            body: loop_view.body
-            sema_window_scan_body(type_table, ^type_delta, ast_names, tables, body.copy(), param, ^scan)
-        }
-        .Reactive -> {
-            reactive_view: ast_stmt_reactive(tables, statement)
-            body: reactive_view.body
-            sema_window_scan_body(type_table, ^type_delta, ast_names, tables, body.copy(), param, ^scan)
-        }
-        .Shield -> {
-            shield_view: ast_stmt_shield(tables, statement)
-            body: shield_view.body
+        .Marked -> {
+            marked_view: ast_stmt_marked(tables, statement)
+            body: marked_view.body
+            if marked_view.kind == {
+                .Unsafe(_, audit) -> sema_window_scan_optional(type_table, ^type_delta, ast_names, tables, audit, param, ^scan)
+                .Impure(_, audit) -> sema_window_scan_optional(type_table, ^type_delta, ast_names, tables, audit, param, ^scan)
+                .AssumeDet(_, reason) -> sema_window_scan_expr(type_table, ^type_delta, ast_names, tables, reason, param, ^scan)
+                .Reactive | .Shield | .Live | .Switched(_) | .Policy(_) | .ContextBlock(_) | .Region(_, _) | .Layout(_, _) | .Transact(_) -> {}
+            }
             sema_window_scan_body(type_table, ^type_delta, ast_names, tables, body.copy(), param, ^scan)
         }
         .Defer -> {
@@ -568,74 +546,14 @@ sema_window_scan_statement: fn(type_table: Interner, type_delta: ^[InternerDelta
             body: defer_view.body
             sema_window_scan_body(type_table, ^type_delta, ast_names, tables, body.copy(), param, ^scan)
         }
-        .Live -> {
-            live_view: ast_stmt_live(tables, statement)
-            body: live_view.body
-            sema_window_scan_body(type_table, ^type_delta, ast_names, tables, body.copy(), param, ^scan)
-        }
-        .Switched -> {
-            switched_view: ast_stmt_switched(tables, statement)
-            body: switched_view.body
-            sema_window_scan_body(type_table, ^type_delta, ast_names, tables, body.copy(), param, ^scan)
-        }
-        .Policy -> {
-            policy_view: ast_stmt_policy(tables, statement)
-            body: policy_view.body
-            sema_window_scan_body(type_table, ^type_delta, ast_names, tables, body.copy(), param, ^scan)
-        }
-        .ContextBlock -> {
-            context_block_view: ast_stmt_context_block(tables, statement)
-            body: context_block_view.body
-            sema_window_scan_body(type_table, ^type_delta, ast_names, tables, body.copy(), param, ^scan)
-        }
-        .Region -> {
-            region_view: ast_stmt_region(tables, statement)
-            body: region_view.body
-            sema_window_scan_body(type_table, ^type_delta, ast_names, tables, body.copy(), param, ^scan)
-        }
-        .Layout -> {
-            layout_view: ast_stmt_layout(tables, statement)
-            body: layout_view.body
-            sema_window_scan_body(type_table, ^type_delta, ast_names, tables, body.copy(), param, ^scan)
-        }
         .ComptimeBlock -> {
             comptime_block_view: ast_stmt_comptime_block(tables, statement)
             body: comptime_block_view.body
             sema_window_scan_body(type_table, ^type_delta, ast_names, tables, body.copy(), param, ^scan)
         }
-        .Transact -> {
-            transact_view: ast_stmt_transact(tables, statement)
-            body: transact_view.body
-            sema_window_scan_body(type_table, ^type_delta, ast_names, tables, body.copy(), param, ^scan)
-        }
         .AuthorityScope -> {
             authority_scope_view: ast_stmt_authority_scope(tables, statement)
             body: authority_scope_view.body
-            sema_window_scan_body(type_table, ^type_delta, ast_names, tables, body.copy(), param, ^scan)
-        }
-        .CountedLoop -> {
-            counted_loop_view: ast_stmt_counted_loop(tables, statement)
-            init: counted_loop_view.init
-            cond: counted_loop_view.cond
-            step: counted_loop_view.step
-            body: counted_loop_view.body
-            sema_window_scan_expr(type_table, ^type_delta, ast_names, tables, init.init, param, ^scan)
-            sema_window_scan_expr(type_table, ^type_delta, ast_names, tables, cond, param, ^scan)
-            if step == .Val(inner) { sema_window_scan_statement(type_table, ^type_delta, ast_names, tables, inner, param, ^scan) }
-            sema_window_scan_body(type_table, ^type_delta, ast_names, tables, body.copy(), param, ^scan)
-        }
-        .Unsafe -> {
-            unsafe_view: ast_stmt_unsafe(tables, statement)
-            audit: unsafe_view.audit_expr
-            body: unsafe_view.body
-            sema_window_scan_optional(type_table, ^type_delta, ast_names, tables, audit, param, ^scan)
-            sema_window_scan_body(type_table, ^type_delta, ast_names, tables, body.copy(), param, ^scan)
-        }
-        .Impure -> {
-            impure_view: ast_stmt_impure(tables, statement)
-            audit: impure_view.reason_expr
-            body: impure_view.body
-            sema_window_scan_optional(type_table, ^type_delta, ast_names, tables, audit, param, ^scan)
             sema_window_scan_body(type_table, ^type_delta, ast_names, tables, body.copy(), param, ^scan)
         }
         .TaskGroup -> {
@@ -644,13 +562,6 @@ sema_window_scan_statement: fn(type_table: Interner, type_delta: ^[InternerDelta
             body: task_group_view.body
             sema_window_scan_optional(type_table, ^type_delta, ast_names, tables, args.limit, param, ^scan)
             sema_window_scan_optional(type_table, ^type_delta, ast_names, tables, args.stack, param, ^scan)
-            sema_window_scan_body(type_table, ^type_delta, ast_names, tables, body.copy(), param, ^scan)
-        }
-        .AssumeDet -> {
-            assume_det_view: ast_stmt_assume_det(tables, statement)
-            reason: assume_det_view.reason_expr
-            body: assume_det_view.body
-            sema_window_scan_expr(type_table, ^type_delta, ast_names, tables, reason, param, ^scan)
             sema_window_scan_body(type_table, ^type_delta, ast_names, tables, body.copy(), param, ^scan)
         }
         .ComptimeIf -> {
@@ -669,7 +580,6 @@ sema_window_scan_statement: fn(type_table: Interner, type_delta: ^[InternerDelta
             loop arg in args { sema_window_scan_expr(type_table, ^type_delta, ast_names, tables, arg, param, ^scan) }
             sema_window_scan_body(type_table, ^type_delta, ast_names, tables, body.copy(), param, ^scan)
         }
-        .Break | .Continue | .BreakLabel | .ContinueLabel -> {}
     }
 }
 
