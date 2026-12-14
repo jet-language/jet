@@ -3,7 +3,7 @@
     "version": 4,
     "project": "Jet",
     "nextNum": 7089,
-    "rev": 118275,
+    "rev": 118300,
     "ui": {
       "toggled": [
         "dec-group:syntax",
@@ -10413,7 +10413,7 @@
       "priority": "P1",
       "plan": "## Goal\nImplement the six ratified core.process decisions the Jetpack port (#3590) needs: binary pipes, process replacement, terminal handoff and groups, kept-open handles, scoped signal receivers, and start identity. Prove each on AOT and default `jet run` (I9). The port may not work around a missing Core API.\n\n## Current state\n- `Core/process/process.jet` (349 lines) has only line streams. `stdin_text` (:51-57) writes text, and `on_signal` (:100) registers a policy only. There is no exec, keep_open, `signals()` receiver or identity.\n- Process handles are compiler-known: `Compiler/JetSema/Source/Sema/Calls/ProcessHandles.jet:292-456` (ProcessChild fields `stdin`/`stdout`/`stderr`/`terminal` at :431-437, and ProcessStdin write/close at :410-412). The registry has `ProcessStdin.close` at `Compiler/JetFoundation/Source/Registry/CoreCallRows.jet:1601`.\n- The host is `crates/jet-codegen/src/Prelude/CoreLib/Top/Process.rs`, which already defaults to a Unix process group and Windows Job containment (per the 2026-09-28 log, around :328-347 and :493-513), plus `ProcessSpec.rs`.\n- #3591 is done. All six decisions are ratified A: D-CORE-PROCBYTES1, PROCREPLACE1, PROCGROUP1, PROCIDENT1, PROCINHERIT1 and PROCSIGNAL1. `IOError.Unsupported` comes from D-CORE-FILEERROR1=A (card #3593), which is not yet in `Core/io/io.jet`.\n\n## Changes (Jet compiler first; one sub-slice per decision, landing together)\n1. PROCBYTES1: `ProcessStdin.write(bytes) -> Int IOError!`, `write_all(bytes)`, `write_text(text)` (renamed from `write(text)`; migrate `stdin_text` and callers). `ProcessStdoutStream`/`ProcessStderrStream` get `read(limit) -> [U8]`, where `[]` means EOF, and `chunks(size: Int{65536})`. A limit below 1 gives `IOError.InvalidInput` before any read. Sema rows go in `ProcessHandles.jet`, registry rows in CoreCallRows, and host code in `Process.rs`.\n2. PROCREPLACE1: `ProcessSpec.replace_process() -[Exec, Time.Wait]> Never IOError!`. It refuses Capture/Stream/terminal/detached/timeout/output_limit/under before execve. On Unix it flushes Jet stdio before execve. On Windows it uses a Job Object stand-in.\n3. PROCGROUP1: automatic terminal handoff (setpgid/tcsetpgrp with SIGTTOU blocked, reclaim after wait, refuse a second owner with InvalidInput). On Windows, CREATE_NEW_PROCESS_GROUP for non-console children.\n4. PROCINHERIT1: `ProcessSpec.keep_open(handle: &&KeepOpen, at: Int?{None})`, where KeepOpen is a core.files handle. Numbers below 3 or duplicates are refused. CLOEXEC is cleared only in the child. On Windows it uses PROC_THREAD_ATTRIBUTE_HANDLE_LIST, and `at` gives Unsupported.\n5. PROCSIGNAL1: `process.signals(kinds) -[Exec]> Receiver<ProcessSignal>` with a nested newest-wins scope, restore on drop, and one pending value per kind.\n6. PROCIDENT1: `ProcessIdentity { pid, start, containment }`, `ProcessChild.identity()`, `process.identity(pid)`, `process.find(saved)` and `RunningProcess` terminate/kill/interrupt. Start tokens: Linux stat starttime, macOS proc_pidinfo, Windows GetProcessTimes. Other targets give `IOError.Unsupported`.\n7. Update `Docs/spec` core.process and the Jetpack mapping receipts.\n\n## Proof\n- Add goldens `Examples/features/io/process_bytes.jet` (binary round-trip through `cat`, chunks, invalid limit), `process_keep_open.jet`, `process_signals.jet` (self-SIGINT through `sys.kill`, nested restore) and `process_identity.jet` (identity equality, `find` after exit returns None). For each, `jet test Compiler --profile golden io/process_` passes, and `jet run` diffs empty.\n- `tests/process_replace.rs::replace_process_execs_and_refuses_capture` passes via `Tools/agent/jet-env cargo test --test process_replace`.\n- The terminal handoff is checked in `tests/help_pty.rs` style under a PTY: `Tools/agent/jet-env cargo test --test process_replace -- terminal_handoff`.\n\n## Batch\nbatch-core-files: the core.process surface plus its sema, registry and host rows, retested with the io/process goldens.\n\n## Dependencies\n#3593 (core.files handles and `IOError.Unsupported` from D-CORE-FILEERROR1) is needed for items 4 and 6. Items 1, 2, 3 and 5 can land first.",
       "checkSteps": null,
-      "probe": null,
+      "probe": "git grep -n 'environment' Core/Process/",
       "visualMedia": [],
       "blockedBy": [
         "c0iiv9ft"
@@ -10695,8 +10695,8 @@
       "parentId": "c03pc5la",
       "needsAcceptance": false,
       "created": "2026-09-28T00:06:25.012Z",
-      "updated": "2026-12-12T19:01:33.590Z",
-      "updatedBy": "jet-reviewer",
+      "updated": "2026-12-14T17:42:50.585Z",
+      "updatedBy": "antigravity",
       "criteriaLastN": 21
     },
     {
@@ -24743,7 +24743,7 @@
       "priority": "P2",
       "plan": null,
       "checkSteps": null,
-      "probe": null,
+      "probe": "git grep -n 'JET_APP_PORT' Core/",
       "visualMedia": [],
       "blockedBy": [],
       "assignee": null,
@@ -25014,8 +25014,8 @@
       "parentId": "c0snkbac",
       "needsAcceptance": false,
       "created": "2026-10-31T14:10:58.248Z",
-      "updated": "2026-11-24T02:27:19.936Z",
-      "updatedBy": "Orchestrator",
+      "updated": "2026-12-14T17:43:00.833Z",
+      "updatedBy": "antigravity",
       "criteriaLastN": 20
     },
     {
@@ -26909,7 +26909,7 @@
       "priority": "P2",
       "plan": null,
       "checkSteps": null,
-      "probe": null,
+      "probe": "git grep -n 'dma' Core/",
       "visualMedia": [],
       "blockedBy": [],
       "assignee": null,
@@ -27050,8 +27050,8 @@
       "parentId": "c085f598",
       "needsAcceptance": false,
       "created": "2026-11-01T01:14:49.683Z",
-      "updated": "2026-12-14T01:50:41.817Z",
-      "updatedBy": "LindenAudit",
+      "updated": "2026-12-14T17:42:35.552Z",
+      "updatedBy": "antigravity",
       "criteriaLastN": 10
     },
     {
@@ -27291,7 +27291,7 @@
       "priority": "P2",
       "plan": null,
       "checkSteps": null,
-      "probe": null,
+      "probe": "git grep -n 'RestartPolicy' Core/",
       "visualMedia": [],
       "blockedBy": [],
       "assignee": null,
@@ -27398,8 +27398,8 @@
       "parentId": "c085f598",
       "needsAcceptance": false,
       "created": "2026-11-01T01:15:06.066Z",
-      "updated": "2026-11-22T02:10:23.716Z",
-      "updatedBy": "owner",
+      "updated": "2026-12-14T17:42:53.141Z",
+      "updatedBy": "antigravity",
       "criteriaLastN": 8
     },
     {
@@ -36787,7 +36787,7 @@
       "priority": "P2",
       "plan": null,
       "checkSteps": null,
-      "probe": null,
+      "probe": "git grep -n 'get_disjoint' Core/",
       "visualMedia": [],
       "blockedBy": [],
       "assignee": null,
@@ -36951,7 +36951,7 @@
       "parentId": null,
       "needsAcceptance": false,
       "created": "2026-11-15T03:03:06.731Z",
-      "updated": "2026-12-14T12:18:01.237Z",
+      "updated": "2026-12-14T17:42:30.259Z",
       "updatedBy": "antigravity",
       "criteriaLastN": 15
     },
@@ -36968,7 +36968,7 @@
       "priority": "P3",
       "plan": null,
       "checkSteps": null,
-      "probe": null,
+      "probe": "git grep -n 'quoted_printable' Core/",
       "visualMedia": [],
       "blockedBy": [],
       "assignee": null,
@@ -37018,8 +37018,8 @@
       "parentId": null,
       "needsAcceptance": false,
       "created": "2026-11-15T03:03:09.559Z",
-      "updated": "2026-12-12T11:35:32.170Z",
-      "updatedBy": "jet-reviewer",
+      "updated": "2026-12-14T17:42:43.230Z",
+      "updatedBy": "antigravity",
       "criteriaLastN": 3
     },
     {
@@ -37138,7 +37138,7 @@
       "priority": "P1",
       "plan": null,
       "checkSteps": null,
-      "probe": null,
+      "probe": "git grep -n 'stringify' Core/Encoding/JSON.jet",
       "visualMedia": [],
       "blockedBy": [],
       "assignee": null,
@@ -37474,8 +37474,8 @@
       "parentId": null,
       "needsAcceptance": false,
       "created": "2026-11-15T03:03:12.288Z",
-      "updated": "2026-12-12T14:36:13.448Z",
-      "updatedBy": "jet-reviewer",
+      "updated": "2026-12-14T17:42:38.133Z",
+      "updatedBy": "antigravity",
       "criteriaLastN": 32
     },
     {
@@ -37491,7 +37491,7 @@
       "priority": "P1",
       "plan": null,
       "checkSteps": null,
-      "probe": null,
+      "probe": "git grep -n 'TLS' Core/Net/TLS/",
       "visualMedia": [],
       "blockedBy": [],
       "assignee": null,
@@ -37778,8 +37778,8 @@
       "parentId": null,
       "needsAcceptance": false,
       "created": "2026-11-15T03:03:13.176Z",
-      "updated": "2026-12-12T06:34:19.398Z",
-      "updatedBy": "main",
+      "updated": "2026-12-14T17:42:48.178Z",
+      "updatedBy": "antigravity",
       "criteriaLastN": 28,
       "completedAt": "2026-12-12T06:34:19.398Z"
     },
@@ -39068,7 +39068,7 @@
       "priority": "P2",
       "plan": null,
       "checkSteps": null,
-      "probe": null,
+      "probe": "git grep -n 'TextDiff' Core/",
       "visualMedia": [],
       "blockedBy": [],
       "assignee": null,
@@ -39291,8 +39291,8 @@
       "parentId": null,
       "needsAcceptance": false,
       "created": "2026-11-15T03:25:54.433Z",
-      "updated": "2026-12-12T18:04:14.521Z",
-      "updatedBy": "jet-reviewer",
+      "updated": "2026-12-14T17:42:40.709Z",
+      "updatedBy": "antigravity",
       "criteriaLastN": 20
     },
     {
@@ -51121,7 +51121,7 @@
       "parentId": null,
       "needsAcceptance": false,
       "created": "2026-11-25T17:38:35.028Z",
-      "updated": "2026-12-14T17:42:22.216Z",
+      "updated": "2026-12-14T17:43:21.589Z",
       "updatedBy": "antigravity"
     },
     {
@@ -51795,7 +51795,7 @@
       "priority": "P2",
       "plan": null,
       "checkSteps": null,
-      "probe": null,
+      "probe": "git grep -n 'across_runs' Compiler/",
       "visualMedia": [],
       "blockedBy": [],
       "assignee": null,
@@ -51843,8 +51843,8 @@
       "parentId": null,
       "needsAcceptance": false,
       "created": "2026-11-25T17:39:14.857Z",
-      "updated": "2026-11-25T17:39:14.857Z",
-      "updatedBy": "Pip"
+      "updated": "2026-12-14T17:42:45.768Z",
+      "updatedBy": "antigravity"
     },
     {
       "id": "c0jadvdk",
@@ -51859,7 +51859,7 @@
       "priority": "P2",
       "plan": null,
       "checkSteps": null,
-      "probe": null,
+      "probe": "git grep -n 'Tensor' Core/Compute/",
       "visualMedia": [],
       "blockedBy": [],
       "assignee": null,
@@ -51907,8 +51907,8 @@
       "parentId": null,
       "needsAcceptance": false,
       "created": "2026-11-25T17:39:17.711Z",
-      "updated": "2026-11-25T17:39:17.711Z",
-      "updatedBy": "Pip"
+      "updated": "2026-12-14T17:42:55.700Z",
+      "updatedBy": "antigravity"
     },
     {
       "id": "c0m16kro",
@@ -51977,7 +51977,7 @@
       "parentId": null,
       "needsAcceptance": false,
       "created": "2026-11-25T17:39:20.054Z",
-      "updated": "2026-12-14T17:42:19.645Z",
+      "updated": "2026-12-14T17:43:07.144Z",
       "updatedBy": "antigravity"
     },
     {
@@ -51993,7 +51993,7 @@
       "priority": "P2",
       "plan": null,
       "checkSteps": null,
-      "probe": null,
+      "probe": "git grep -n 'Undo' Compiler/Prelude/Markers.jet",
       "visualMedia": [],
       "blockedBy": [],
       "assignee": null,
@@ -52041,8 +52041,8 @@
       "parentId": null,
       "needsAcceptance": false,
       "created": "2026-11-25T17:39:22.974Z",
-      "updated": "2026-11-25T17:39:22.974Z",
-      "updatedBy": "Pip"
+      "updated": "2026-12-14T17:42:58.312Z",
+      "updatedBy": "antigravity"
     },
     {
       "id": "c0l8zuvs",
@@ -52112,7 +52112,7 @@
       "priority": "P2",
       "plan": null,
       "checkSteps": null,
-      "probe": null,
+      "probe": "git grep -n 'Layout' Compiler/Prelude/Markers.jet",
       "visualMedia": [],
       "blockedBy": [],
       "assignee": null,
@@ -52160,8 +52160,8 @@
       "parentId": null,
       "needsAcceptance": false,
       "created": "2026-11-25T17:39:31.253Z",
-      "updated": "2026-11-25T23:46:57.069Z",
-      "updatedBy": "Orchestrator"
+      "updated": "2026-12-14T17:42:32.829Z",
+      "updatedBy": "antigravity"
     },
     {
       "id": "c0on1be8",
@@ -118272,6 +118272,544 @@
       "outcome": "A",
       "comment": "Add Core Lineage<T> carrier with 3 private Core-only compiler queries (single, add_only, index_bits) and 2 Slots-keyed layout facts; delete BuildPools compiler magic while preserving Pool goldens byte-for-byte.",
       "ratifiedAt": "2026-12-14"
+    },
+    {
+      "id": "D-ASSET-HANDLE1",
+      "cardId": "c0m16kro",
+      "group": "stdlib",
+      "title": "What a file in an asset folder becomes: an Asset handle anchored at the package",
+      "situation": "An asset folder turns each file into a name the compiler checks, but today that name holds only a path string. Reading the string looks it up from whatever folder the program was started in, so a game started from another folder cannot find its own images. Web builds also rename shipped files, so the string can name a file that does not exist there. This vote decides what each file in an asset folder becomes, and we recommend a typed handle that always finds the shipped file.",
+      "gist": "Should each file in an asset folder be an `Asset` handle that always finds the shipped file, instead of a path string?",
+      "lesson": "A handle is a small value that remembers which shipped file it means. Reading through it finds the file where the package put it, on every target, whatever folder the program started in.",
+      "explainer": "",
+      "story": "Theo ships a small game, and it runs fine from his project folder. A player starts it from the desktop, and every sprite fails to load. Each sprite name was a path looked up from the starting folder.",
+      "inWild": "Image(.hero)\n// Swift asset symbols since Xcode 15 resolve in the app bundle: https://developer.apple.com/documentation/xcode/managing-assets-with-asset-catalogs\nlet hero: Handle<Image> = asset_server.load(\"hero.png\");\n// Bevy resolves every handle against one asset root: https://docs.rs/bevy_asset",
+      "detail": "Under A each file in an asset folder becomes an `Asset` handle. It is the same type as the build plan's existing `Asset` record, a file this build ships, so one fact has one type. The build plan then lists exactly the files that asset folders name.\n\nA handle's `.path` is the package-relative name, such as \"Assets/Hero.png\", on every target. Web builds give shipped files hashed URLs, but those stay internal: asset APIs and `.read()` use them, and `.path` never shows them. `embed_bytes` and the other embed calls accept a path or a handle. A native build finds its assets in a bundle folder beside the binary. Moving the binary alone makes `.read()` fail with a clear file error.\n\nHidden folders never ship, including `.well-known/`. A website that must serve `.well-known/` needs another route; that gap gets its own card and is not decided here.\n\nPrior art. Android packages every resource and guarantees it exists at run time. Swift's generated resource values resolve against the bundle. Bevy loads every asset through one root. Each peer that checks names also anchors them. Embedding every file as bytes, as Go and Rust macros do, was rejected: it bloats binaries and removes lazy loading.\n\nEarlier rulings. A keeps the owner's 2026-11-25 approval of asset folders and changes what each file becomes. It amends only the argument of the 2026-07-06 game-asset ruling: the scene's image and sound loaders take an asset handle instead of a path string. Their typed image and sound handles are unchanged. Deleting the UI library's single-file call is settled by the sibling spelling ballot.\n\nRefs: card #7025 B-ASSET, B1, B4; catalog #48; D-GAME-ASSET1=A (argument amended); D-SCRIPT-SCRIPTDIR1 (location fact); Core/Compiler/Compiler.jet:405-410 (the build plan's `Asset`).",
+      "options": [
+        {
+          "key": "A",
+          "name": "An Asset handle",
+          "detail": "Each file in an asset folder is an `Asset` handle, merged with the build plan's `Asset` record. It reads the shipped file wherever the package put it, and `.path` is the package-relative name on every target.",
+          "technical": "Extends `core.compiler.Asset` (Core/Compiler/Compiler.jet:405-410) into the handle type. `#Dir` leaves become `Asset` values; embed calls take a path or a handle; the game loader takes the handle. Native builds ship a bundle folder; the web tier resolves hashed URLs internally. Codes touched: an E0302 note, E0458 narrowed, E0957 kept.",
+          "code": "assets: #Dir(\"Assets\")\nhero: assets.hero.read()!\nplayer: scene.assets.image(assets.player)!\nlogo: #run embed_bytes(assets.logo)"
+        },
+        {
+          "key": "B",
+          "name": "A handle with a new name",
+          "detail": "Folder fields become handles under a new type name, and the build plan's `Asset` record stays as it is. The same shipped file is then described by two types.",
+          "technical": "Adds a new Core handle type beside `core.compiler.Asset`. The build plan and the handle must be kept in step by hand or by a conversion.",
+          "code": "hero: assets.hero.read()!   // an AssetFile\n// the build plan lists the same file as a separate Asset record"
+        },
+        {
+          "key": "C",
+          "name": "Keep path strings",
+          "detail": "Folder fields stay path strings, and the spec gains a warning that reads resolve from the starting folder. Web builds must map strings to hashed names at every use.",
+          "technical": "Keeps spec.md:909-927 as written and adds a caveat. The game loader keeps its string argument.",
+          "code": "bytes: files.read_bytes(assets.hero)!   // fails from another folder"
+        }
+      ],
+      "comparisons": [
+        {
+          "lang": "Swift",
+          "note": "Generated typed resource values resolve against the app bundle. Source: https://developer.apple.com/documentation/xcode/managing-assets-with-asset-catalogs.",
+          "code": "Image(.hero)"
+        },
+        {
+          "lang": "Android",
+          "note": "The packaged app guarantees each named resource exists at run time. Source: https://developer.android.com/guide/topics/resources/providing-resources.",
+          "code": "imageView.setImageResource(R.drawable.hero)"
+        },
+        {
+          "lang": "Bevy",
+          "note": "Typed handles load through one asset root that every asset call shares. Source: https://docs.rs/bevy_asset.",
+          "code": "let hero: Handle<Image> = asset_server.load(\"hero.png\");"
+        }
+      ],
+      "rec": "A",
+      "recommendation": {
+        "why": "Every system that checks asset names also guarantees the named file exists where the program runs, through one typed handle. A string gives a checked name with an unchecked meaning. One name keeps one type per fact.",
+        "gains": [
+          "Every asset read works from any starting folder."
+        ],
+        "losses": [
+          {
+            "loss": "Moving a native program alone breaks its asset reads.",
+            "mitigation": "The read fails with a clear file error, and single-file tools embed their assets at build time."
+          }
+        ],
+        "whyNot": [
+          {
+            "key": "B",
+            "reason": "A second type for the same shipped file splits one fact in two."
+          },
+          {
+            "key": "C",
+            "reason": "It keeps the bug: one program reads different files from different folders."
+          }
+        ],
+        "tradeoff": "Native programs ship a folder beside them, and every asset read becomes reliable."
+      },
+      "hybrid": null,
+      "ballotMode": "full",
+      "shortAuthorizedBy": null,
+      "ballotProcessVersion": 5,
+      "reviewPasses": {
+        "adversarial": "Author model family: Claude Opus. Adversarial model family: Claude Opus. Fresh agent: opus-rev-g3-ballot-jsons-ab. PASS: matches sheet items 11 and 11b, names the game-asset amendment, and states the native and web costs. No blocking finding."
+      },
+      "checkInstructions": null,
+      "surface": {
+        "gist": "Should each file in an asset folder be an `Asset` handle that always finds the shipped file, instead of a path string?",
+        "lesson": "Today a folder field holds a path string, resolved from the starting folder. So a program can work from one folder and fail from another. A handle remembers its shipped file and finds it where the package put it.",
+        "trio": {
+          "current": {
+            "note": "A field is a string; reading it depends on the starting folder.",
+            "code": "assets: #Dir(\"Assets\")\nprint(assets.hero)                    // Assets/Hero.png\nbytes: files.read_bytes(assets.hero)!  // looked up from the current folder"
+          },
+          "wild": {
+            "lang": "Swift",
+            "note": "Xcode generates a typed value per image that resolves inside the app bundle, never the working folder.",
+            "code": "Image(.hero)   // ImageResource.hero, generated by Xcode 15"
+          }
+        },
+        "options": [
+          {
+            "key": "A",
+            "name": "An Asset handle",
+            "gist": "Each file is an `Asset` that reads from where the package shipped it.",
+            "gains": [
+              "Works the same from any starting folder.",
+              "One handle type for UI, games, embedding and the build plan."
+            ],
+            "losses": [
+              "A native program needs its asset folder beside it."
+            ],
+            "proposed": {
+              "code": "assets: #Dir(\"Assets\")\nhero: assets.hero.read()!       // finds the shipped file\nplayer: scene.assets.image(assets.player)!\nprint(assets.hero.path)         // Assets/Hero.png on every target"
+            }
+          },
+          {
+            "key": "B",
+            "name": "A handle with a new name",
+            "gist": "The same handle, renamed; the build plan keeps its own record.",
+            "gains": [
+              "The build plan's existing record stays untouched."
+            ],
+            "losses": [
+              "Two types describe one fact: a file this build ships."
+            ],
+            "proposed": {
+              "code": "hero: assets.hero.read()!   // an AssetFile\n// the build plan lists the same file as a separate Asset record"
+            }
+          },
+          {
+            "key": "C",
+            "name": "Keep path strings",
+            "gist": "Fields stay strings; docs warn that reads depend on the starting folder.",
+            "gains": [
+              "No new type and nothing to migrate."
+            ],
+            "losses": [
+              "Starting from another folder breaks file reads.",
+              "Web builds rename shipped files."
+            ],
+            "proposed": {
+              "code": "bytes: files.read_bytes(assets.hero)!   // fails from another folder"
+            }
+          }
+        ],
+        "recommendation": {
+          "rec": "A",
+          "why": "Every system that checks asset names also guarantees the file exists where the program runs, through one typed handle. A string gives a checked name an unchecked meaning; one type per fact.",
+          "gains": [
+            "Every asset read works from any starting folder."
+          ],
+          "losses": [
+            {
+              "loss": "Moving a native program alone breaks its asset reads.",
+              "mitigation": "Reads fail with a clear file error; single-file tools embed assets at build time."
+            }
+          ],
+          "whyNot": [
+            {
+              "key": "B",
+              "reason": "A second type for one shipped file splits one fact in two."
+            },
+            {
+              "key": "C",
+              "reason": "It keeps the bug: reads depend on the starting folder."
+            }
+          ],
+          "tradeoff": "Native programs ship a folder beside them; every asset read becomes reliable."
+        }
+      },
+      "draftedBy": "antigravity",
+      "reviewedBy": "opus-rev-g3-ballot-jsons-ab",
+      "draft": false,
+      "status": "ratified",
+      "created": "2026-12-14T17:43:02.081Z",
+      "outcome": "A",
+      "comment": "Dir files become package-anchored Asset handles merged with build-plan Asset.",
+      "ratifiedAt": "2026-12-14"
+    },
+    {
+      "id": "D-BOUNDARY-JOBS1",
+      "cardId": "c0xdphrk",
+      "group": "api",
+      "title": "One schedule spelling for jobs: #Job(every:) with cron lines, on functions and service methods",
+      "situation": "A scheduled job is code that runs on its own at set times, such as a nightly report. Jet has two ways to write a schedule today, and they catch up on missed runs differently. The job marker's schedule is checked when you compile but nothing runs it yet, while the cron marker on service methods really runs. This vote picks one schedule spelling; we recommend the job marker, accepting cron lines and service methods.",
+      "gist": "Should every schedule be written one way, as #Job(every: …), replacing the separate cron marker on service methods?",
+      "lesson": "A schedule says when code runs by itself: every five minutes, daily at 03:00, or on a cron line such as \"0 8 * * *\". Jet has two schedule markers with different catch-up rules. Under every option, Jet still owes the scheduler for #Job(every: …) that an earlier ruling promised. Retry settings for queued follow-up work stay on that work's method.",
+      "explainer": "",
+      "story": "Marco runs a shop app. He wants a cleanup every five minutes and a digest email to staff at 08:00 UTC from his Shop service. Today the first needs one marker and the second another, and only the second actually runs. He wants one spelling that always runs and never silently drops out of his release build.",
+      "inWild": "# Kubernetes runs scheduled work from one cron line, in a named time zone.\n# https://kubernetes.io/docs/concepts/workloads/controllers/cron-jobs/\nkind: CronJob\nspec:\n  schedule: \"0 8 * * *\"\n  timeZone: \"Etc/UTC\"\n  startingDeadlineSeconds: 300",
+      "detail": "Today. #Job(every: …) takes a duration or a daily UTC \"HH:MM\" and sits only on functions (Compiler/Prelude/Markers.jet:252-274). Only its compile-time check exists. #App.Every(cron: …) sits on service methods and has a working scheduler while an app serves (Core/App/App.jet:321-339). Its doc promises UTC, running the latest missed minute at start-up, and once per due minute across servers that share a store.\n\nOption A, one schedule law. Every schedule is a grid of UTC slots. A duration is a grid anchored at the UTC epoch, \"HH:MM\" is one slot a day, and a cron line is its own grid. Where runs are recorded in a shared store, the latest missed slot runs once at start-up and each slot runs once across servers. Without a shared store, once per slot means once per process, and missed slots are not caught up. jet dev runs due slots while you develop.\n\nUnder A, #Job gains the method site, and #App.Every is deleted with its callers migrated. The scheduler for #Job(every: …) is built by extending today's cron scheduler. A scheduled job must name its scope. A bare #Job(every: …) is a compile error that asks for .Internal or .Ship, while an explicit .Dev stays legal. Migrated service schedules become .Internal. A scheduled job whose parameters are not all defaulted is a compile error, because no command line exists at a slot.\n\nTwo markers named Job. Under A, #Job can sit on a service method beside #App.Job, which marks queued follow-up work. That strains the one-mechanism rule. The compile error for either marker in the wrong place must name the other, and the docs teach them as runs on a schedule or by name versus runs after a request. Option B avoids the overlap by keeping #Job on functions only.\n\nRetries. #App.Job(retries:, at_least_once:) stays on the job method under every option, which keeps the per-method repeatability checks (E0780 and #Repeatable). An earlier draft moved retries onto the enqueue call without a migration, which would break those checks. The enqueue call keeps its existing compiler check that its target is a storable job method.\n\nRulings. A extends D-JOB-EVERY1=A (2026-10-01), which allowed only durations and daily times, on functions only. A makes an exception to D-JOB-SUBCMD1=C (2026-08-05) for scheduled jobs only. A keeps D-SCHEDULE1=A (schedule lives in code) and retires #App.Every. Jobs run by name as jet <name>, per D-JET-VERBS1=A. Argument decoding follows D-JOB-ARGV1=A.\n\nResearch. Kubernetes CronJob and systemd timers both take one schedule grammar per job and a time zone. Kubernetes bounds catch-up with startingDeadlineSeconds and documents that a controller may run a slot twice or miss it. Sidekiq keeps retry counts on the job class, as Jet keeps them on the job method.",
+      "options": [
+        {
+          "key": "A",
+          "name": "One schedule marker",
+          "detail": "#Job(every: …) takes a duration, a daily \"HH:MM\" or a five-field cron line, all checked at compile time. It sits on functions and service methods. A scheduled job names its scope, so it never silently drops out of a release build. #App.Every is retired, and #App.Job keeps its retry settings.",
+          "technical": "Markers.jet: Job.sites widens to [.Function, .Method], and every: accepts a cron string. The scheduler reads one slot law for all three schedule forms. The marker-site check then accepts #Job on a method.",
+          "code": "#Job(.Internal, every: 5min) prune_sessions: fn() { … }\nShop: struct {\n    #Job(.Internal, every: \"0 8 * * *\") daily_digest: fn(self) { … }\n    #App.Job(retries: 3) send_receipt: fn(self, id: Int) { … }\n}"
+        },
+        {
+          "key": "B",
+          "name": "Schedules on functions only",
+          "detail": "Like A, #Job(every: …) is the one schedule spelling, cron lines included, and #App.Every is retired. #Job stays on functions only, so a service's schedule is a plain function that calls the running service.",
+          "code": "#Job(.Internal, every: \"0 8 * * *\") daily_digest: fn() { shop().send_digest() }\nShop: struct {\n    send_digest: fn(self) { … }\n}"
+        },
+        {
+          "key": "C",
+          "name": "Keep both markers",
+          "detail": "#Job(every: …) keeps durations and daily times on functions. #App.Every(cron: …) stays on service methods. The two keep their different catch-up rules.",
+          "code": "#Job(.Internal, every: 5min) prune_sessions: fn() { … }\nShop: struct {\n    #App.Every(cron: \"0 8 * * *\") daily_digest: fn(self) { … }\n}"
+        }
+      ],
+      "comparisons": [
+        {
+          "lang": "Kubernetes",
+          "note": "One cron grammar per job, with a bounded catch-up window: https://kubernetes.io/docs/concepts/workloads/controllers/cron-jobs/.",
+          "code": "schedule: \"0 8 * * *\"\nstartingDeadlineSeconds: 300"
+        },
+        {
+          "lang": "Sidekiq",
+          "note": "Retry counts live on the job class, not on each enqueue: https://github.com/sidekiq/sidekiq/wiki/Error-Handling.",
+          "code": "class SendReceipt\n  include Sidekiq::Job\n  sidekiq_options retry: 3\nend"
+        }
+      ],
+      "rec": "A",
+      "recommendation": {
+        "why": "A gives every schedule one spelling and one catch-up rule, on the function or method it drives. It keeps the approved schedule-in-code ruling and folds the cron marker into it.",
+        "gains": [
+          "One schedule rule to learn and test."
+        ],
+        "losses": [
+          {
+            "loss": "Two markers named Job can sit on service methods.",
+            "mitigation": "Each marker's misplacement error names the other, and the docs teach schedule-or-name versus after-a-request."
+          }
+        ],
+        "whyNot": [
+          {
+            "key": "B",
+            "reason": "B needs a plain function that reaches the running service, an extra hop for every service schedule."
+          },
+          {
+            "key": "C",
+            "reason": "C keeps two schedule spellings with two catch-up rules for one meaning."
+          }
+        ],
+        "tradeoff": "One schedule spelling, at the cost of a second Job-named marker on methods, kept apart by clear errors."
+      },
+      "hybrid": null,
+      "ballotMode": "full",
+      "shortAuthorizedBy": null,
+      "ballotProcessVersion": 5,
+      "reviewPasses": {
+        "adversarial": "Author model family: Claude Opus. Adversarial model family: Claude Opus. Fresh agent: opus-rev-g3-ballot-jsons-cd. Verified the marker, schedule and example claims against the tree. Option B leaves open how a plain function reaches a running service, so B may read weaker than intended."
+      },
+      "checkInstructions": null,
+      "surface": {
+        "gist": "Should every schedule be written one way, as #Job(every: …), replacing the separate cron marker on service methods?",
+        "lesson": "A schedule says when code runs by itself: every five minutes, daily at 03:00, or on a cron line. Jet has two schedule markers with different catch-up rules. Under every option, Jet still owes a scheduler for #Job(every: …). Retry settings for queued work stay where they are.",
+        "trio": {
+          "current": {
+            "note": "Two schedule markers; only the service cron marker actually runs today.",
+            "code": "#Job(.Dev, every: 5min) prune_sessions: fn() { … }   // checked, never run\nShop: struct {\n    #App.Every(cron: \"0 8 * * *\") daily_digest: fn(self) { … }\n}"
+          },
+          "wild": {
+            "lang": "Kubernetes",
+            "note": "One cron grammar per job, in UTC: https://kubernetes.io/docs/concepts/workloads/controllers/cron-jobs/.",
+            "code": "kind: CronJob\nspec:\n  schedule: \"0 8 * * *\"\n  timeZone: \"Etc/UTC\""
+          }
+        },
+        "options": [
+          {
+            "key": "A",
+            "name": "One schedule marker",
+            "gist": "#Job(every: …) takes durations, daily times and cron lines, on functions and service methods.",
+            "gains": [
+              "One spelling and one catch-up rule.",
+              "A scheduled job names its scope, so release builds keep it."
+            ],
+            "losses": [
+              "Two Job-named markers can share a service."
+            ],
+            "proposed": {
+              "code": "#Job(.Internal, every: 5min) prune_sessions: fn() { … }\nShop: struct {\n    #Job(.Internal, every: \"0 8 * * *\") daily_digest: fn(self) { … }\n    #App.Job(retries: 3) send_receipt: fn(self, id: Int) { … }\n}"
+            }
+          },
+          {
+            "key": "B",
+            "name": "Schedules on functions only",
+            "gist": "The same single spelling, but only on functions; a service schedule calls the service.",
+            "gains": [
+              "Only one Job-named marker on methods."
+            ],
+            "losses": [
+              "Each service schedule needs an extra function."
+            ],
+            "proposed": {
+              "code": "#Job(.Internal, every: \"0 8 * * *\") daily_digest: fn() { shop().send_digest() }"
+            }
+          },
+          {
+            "key": "C",
+            "name": "Keep both markers",
+            "gist": "Keep the job schedule and the service cron marker side by side.",
+            "gains": [
+              "No migration of service schedules."
+            ],
+            "losses": [
+              "Two spellings with different catch-up rules."
+            ],
+            "proposed": {
+              "code": "#Job(.Internal, every: 5min) prune_sessions: fn() { … }\nShop: struct {\n    #App.Every(cron: \"0 8 * * *\") daily_digest: fn(self) { … }\n}"
+            }
+          }
+        ],
+        "recommendation": {
+          "rec": "A",
+          "why": "A gives every schedule one spelling and one catch-up rule, right on the code it drives. It keeps the approved schedule-in-code ruling.",
+          "gains": [
+            "One schedule rule to learn and test."
+          ],
+          "losses": [
+            {
+              "loss": "Two markers named Job can sit on service methods.",
+              "mitigation": "Each marker's misplacement error names the other, and the docs teach schedule-or-name versus after-a-request."
+            }
+          ],
+          "whyNot": [
+            {
+              "key": "B",
+              "reason": "B adds an extra function for every service schedule."
+            },
+            {
+              "key": "C",
+              "reason": "C keeps two spellings and two catch-up rules for one meaning."
+            }
+          ],
+          "tradeoff": "One schedule spelling, with clear errors keeping two Job-named markers apart."
+        }
+      },
+      "draftedBy": "antigravity",
+      "reviewedBy": "opus-rev-g3-ballot-jsons-cd",
+      "draft": false,
+      "status": "ratified",
+      "created": "2026-12-14T17:43:09.163Z",
+      "outcome": "A",
+      "comment": "Unify on #Job(every:) with duration/daily/cron on functions and service methods; delete #App.Every.",
+      "ratifiedAt": "2026-12-14"
+    },
+    {
+      "id": "D-BOUNDARY-TRAIT1",
+      "cardId": "c0xdphrk",
+      "group": "api",
+      "title": "One function signature drives every entry point, with one failure table in Core",
+      "situation": "Today a Jet function served as a web route, a command-line job or a C export gets separate glue code for each, and the copies disagree. A route whose typed input fails to decode answers a bare 400 with no list of bad fields, and nothing says which status or exit code each error becomes. This vote decides whether one checked signature drives every entry point, with one fixed failure table in Core. We recommend that design, keeping today's exit codes and safe defaults.",
+      "gist": "Should one function signature drive every entry point, with Core owning one fixed table for failures and unknown fields?",
+      "lesson": "An entry point is how outside callers reach your code: a web route, an AI-agent tool, a command-line job, a C export or a contract test. Each one reads input, writes a result and reports failures. Today each entry point builds that glue on its own. Whichever option wins, registration stays explicit: you name each route or tool in one line.",
+      "explainer": "",
+      "story": "Priya writes one function that looks up an order. She serves it as a web route, offers it to an AI agent as a tool, and runs it from a nightly script. When a caller sends a bad order number, she wants the same field error, the same status and the same safe message everywhere, without writing three adapters.",
+      "inWild": "# FastAPI derives validation, the API description and 422 field errors from one signature.\n# https://fastapi.tiangolo.com/tutorial/body/\n@app.post(\"/orders\")\ndef create_order(order: Order) -> Receipt: ...\n# Google maps one closed set of error codes onto HTTP statuses.\n# https://cloud.google.com/apis/design/errors#handling_errors\n# NOT_FOUND -> 404, PERMISSION_DENIED -> 403, UNAUTHENTICATED -> 401, RESOURCE_EXHAUSTED -> 429",
+      "detail": "This ballot bundles six linked questions into whole options, so the owner ratifies one key. Option A answers each the recommended way. One: every function item can be handed to any entry point. Two: each error type names one of eight failure kinds per case. Three: jobs keep today's exit codes. Four: unreadable input answers 400 and broken field rules answer 422. Five: the input type's own unknown-field setting decides. Six: an unclassified case counts as internal.\n\nOption B keeps the shared contract but takes the strict answer on questions three to six. Option C keeps today's separate glue. If the owner wants another mix, the drafter adds it as a new option before ratification.\n\nResearch. FastAPI reads one Python signature for validation, the OpenAPI description and 422 field errors, and is widely used because the copies cannot drift. Google's API design guide maps one closed set of canonical codes onto HTTP statuses for every service. Smithy models an operation once and generates every client and server from it. The common mistake these designs avoid is each transport inventing its own error mapping.\n\nThe eight kinds follow Google's set, trimmed to what an app can act on: invalid input, not signed in, not allowed, not found, conflict, too many requests, unavailable and internal. Google maps a deadline to 504, while this design counts a timeout as unavailable (503), because Jet's timeout error is one value.\n\nWhat qualifies. Every input and the result must be serializable. The function must not be generic, must not take its arguments by write or by ownership, and must not carry the raw unsafe effect. Anything else is refused at the registration line with a new registered error code and its UI snapshot.\n\nCompiler work is real under A and B. Core cannot see a function's parameters, effects or doc comment alone, so the build adds that one compiler capability. C exports use fixed-layout structs, so the unknown-field rule does not apply to them. Per-parameter help comes from field doc comments on the input struct, which already work.\n\nRulings. Route registration follows D-ROUTE-ONE1 and agent tools follow D-MCP-SURFACE1. The example spells the app value as web.app(); the final name follows the pending D-WEB-BATTERY-HOME1 ballot. Timeouts follow D-WAIT-CARRIER1. The 401 versus 403 split follows the app's existing #App.SignedIn marker: not signed in is 401, signed in but refused is 403. A changes no ruling.\n\nOption B amends two rulings by name. Per-kind exit codes amend D-FAIL-EXIT1=A (errors report and exit 1) and the exit-code registry. Refusing unknown fields by location bends D-CODABLE-OPTIONS1=A, where refusing is opt-in per type.\n\nAcceptance terms under A. Card #7005 c3 is reworded by the owner: contract tests consume a function's contract instead of implementing it, and each entry point registers through one explicit line. The agent-tool part of that reword is D-BOUNDARY-TOOL1. Proposed Core paths are Core/Boundary/Boundary.jet, Shape.jet, Leaf.jet and Failure.jet.",
+      "options": [
+        {
+          "key": "A",
+          "name": "One contract, safe defaults",
+          "detail": "Every function item can be handed to a route, an agent tool, a job, a C export or a contract test, and each reads the same checked signature. Each error type names one of eight kinds per case, and one fixed Core table turns a kind into a web status or tool result. Jobs keep today's exit codes. Unreadable input answers 400, and broken field rules answer 422 with the field list. The input type decides about unknown fields everywhere. An unclassified case is internal: 500, exit 1, details hidden.",
+          "technical": "A Core derive gives every function item a Boundary value: name, input shape, decode, call, encode and failure projection. The one failure value is BoundaryFailure with kind, public text, hidden detail and fields. Web statuses are 400 or 422, 401, 403, 404, 409, 429, 503 and 500. Exit codes stay 2 for usage, 78 for configuration and 1 for every other returned failure, with 70 for a crash and 101 for a compiler bug.",
+          "code": "#Error\nOrderError: enum {\n    Missing(id: Int),\n    impl Failing {   // proposed: each case names its kind once\n        kind: fn(self) -> FailureKind { .NotFound }\n    }\n}\nweb.app().post(\"/orders\", lookup_order)\nmcp.server(\"shop\").tool(\"lookup_order\", lookup_order)\n// broken JSON -> 400; {\"id\": \"x\"} -> 422 with the field list\n// Missing -> 404 on the web, an error result for the agent, exit 1 from a job"
+        },
+        {
+          "key": "B",
+          "name": "One contract, strict edges",
+          "detail": "The same shared contract as A, with four stricter rules. Each failure kind gets its own exit code from the conventional Unix list, never 70. Every bad body answers 422, even when it cannot be parsed. Web bodies, tool arguments and job flags always refuse unknown fields, whatever the type says. Every error case must name its kind, or the program does not compile.",
+          "technical": "Exit codes would come from the sysexits list, for example 65 for invalid data, 66 for not found, 69 for unavailable and 77 for not allowed. The exit-code registry and the generated release policy change with them.",
+          "code": "#Error\nOrderError: enum {\n    Missing(id: Int),\n    Closed(id: Int),\n    impl Failing {\n        kind: fn(self) -> FailureKind {\n            if self == {\n                .Missing(_) -> .NotFound\n                .Closed(_) -> .Conflict\n            }\n        }\n    }\n}\n// a case with no kind does not compile; a job exits 66 for not found"
+        },
+        {
+          "key": "C",
+          "name": "Glue per entry point",
+          "detail": "Each entry point keeps its own generator and its own failure mapping. The known bugs are fixed one at a time: field errors on routes, query parameters in the API description, and the repeated job schema.",
+          "code": "web.app().post(\"/orders\", lookup_order)        // route glue maps failures\n#Job(.Ship) lookup_order_job: fn(id: Int) { … }  // job glue maps exits\n// each app decides which status each error becomes"
+        }
+      ],
+      "comparisons": [
+        {
+          "lang": "FastAPI",
+          "note": "One signature drives validation, the API description and field errors: https://fastapi.tiangolo.com/tutorial/body/.",
+          "code": "@app.post(\"/orders\")\ndef create_order(order: Order) -> Receipt: ..."
+        },
+        {
+          "lang": "Google APIs",
+          "note": "One closed set of error codes maps onto HTTP statuses for every service: https://cloud.google.com/apis/design/errors#handling_errors.",
+          "code": "INVALID_ARGUMENT  -> 400\nUNAUTHENTICATED   -> 401\nPERMISSION_DENIED -> 403\nNOT_FOUND         -> 404\nRESOURCE_EXHAUSTED -> 429\nUNAVAILABLE       -> 503"
+        },
+        {
+          "lang": "BSD sysexits",
+          "note": "Option B's exit codes come from this conventional list: https://man.freebsd.org/cgi/man.cgi?query=sysexits.",
+          "code": "EX_USAGE 64, EX_DATAERR 65, EX_NOINPUT 66, EX_UNAVAILABLE 69, EX_SOFTWARE 70, EX_NOPERM 77, EX_CONFIG 78"
+        }
+      ],
+      "rec": "A",
+      "recommendation": {
+        "why": "A keeps one source of truth for input, results and failures. It keeps every published promise: exit codes, the 400 for unreadable input, and each type's unknown-field setting.",
+        "gains": [
+          "One fix reaches every entry point.",
+          "Field errors always reach the caller."
+        ],
+        "losses": [
+          {
+            "loss": "A script cannot tell failure kinds apart by exit code.",
+            "mitigation": "The printed error always names the kind, so a script can read it from the message."
+          },
+          {
+            "loss": "A type that refuses unknown fields also refuses tracker query parameters.",
+            "mitigation": "Keep types used for web queries on the default, which ignores unknown fields."
+          }
+        ],
+        "whyNot": [
+          {
+            "key": "B",
+            "reason": "B breaks the published exit-code promise and adds ceremony to every error type for little gain."
+          },
+          {
+            "key": "C",
+            "reason": "C keeps copies that already disagree, so every fix must land several times."
+          }
+        ],
+        "tradeoff": "One shared contract with safe defaults, at the cost of coarse exit codes for scripts."
+      },
+      "hybrid": null,
+      "ballotMode": "full",
+      "shortAuthorizedBy": null,
+      "ballotProcessVersion": 5,
+      "reviewPasses": {
+        "adversarial": "Author model family: Claude Opus. Adversarial model family: Claude Opus. Fresh agent: opus-rev-g3-ballot-jsons-cd. Checked the exit-code, marker and #App.SignedIn claims against the tree and found no errors. The six bundled questions are disclosed, with a path for adding another mix."
+      },
+      "checkInstructions": null,
+      "surface": {
+        "gist": "Should one signature drive every entry point, with one fixed Core table for failures and unknown fields?",
+        "lesson": "Entry points are how callers reach your code: web routes, agent tools, jobs, C exports and tests. Each builds its own glue for input, results and failures today. Every option keeps one explicit registration line each.",
+        "trio": {
+          "current": {
+            "note": "Undecodable typed route input gets a bare 400, no field errors.",
+            "code": "#Error\nOrderError: enum { Missing(id: Int) }\nlookup_order: fn(input: GetOrder) -[DB]> Order OrderError! { … }\n// POST /orders {\"id\": \"x\"}  -> 400 Bad Request, no field list\n// the API description calls every input a query parameter"
+          },
+          "wild": {
+            "lang": "FastAPI",
+            "note": "FastAPI reads one signature for validation, docs and field errors: https://fastapi.tiangolo.com/tutorial/body/.",
+            "code": "@app.post(\"/orders\")\ndef create_order(order: Order) -> Receipt: ...\n# a bad field answers 422 with its location, e.g. [\"body\", \"id\"]"
+          }
+        },
+        "options": [
+          {
+            "key": "A",
+            "name": "One contract, safe defaults",
+            "gist": "All entry points read the signature; one Core failure table; exit codes unchanged.",
+            "gains": [
+              "Callers always get field errors.",
+              "Apps write no status or exit-code table.",
+              "Unclassified errors stay hidden."
+            ],
+            "losses": [
+              "Scripts cannot tell not found from denied by exit code."
+            ],
+            "proposed": {
+              "code": "OrderError: enum {\n    Missing(id: Int),\n    impl Failing { kind: fn(self) -> FailureKind { .NotFound } }  // proposed\n}\nweb.app().post(\"/orders\", lookup_order)   // broken JSON -> 400; {\"id\": \"x\"} -> 422 with the field list\nmcp.server(\"shop\").tool(\"lookup_order\", lookup_order)"
+            }
+          },
+          {
+            "key": "B",
+            "name": "One contract, strict edges",
+            "gist": "A with stricter rules everywhere.",
+            "gains": [
+              "Scripts get one exit code per failure kind.",
+              "Body typos are refused even where extras are allowed."
+            ],
+            "losses": [
+              "Breaks the published exit-code promise.",
+              "Every error case must declare a kind.",
+              "One type decodes differently by entry point."
+            ],
+            "proposed": {
+              "code": "OrderError: enum {\n    Missing(id: Int),\n    Closed(id: Int),   // no kind: compile error\n}\n// a job that fails with Missing exits 66\n// POST /orders {broken  -> 422"
+            }
+          },
+          {
+            "key": "C",
+            "name": "Glue per entry point",
+            "gist": "Separate generators per entry point; known bugs fixed one by one.",
+            "gains": [
+              "Needs no new compiler support."
+            ],
+            "losses": [
+              "The copies keep disagreeing.",
+              "Each app writes its own error-to-status table."
+            ],
+            "proposed": {
+              "code": "web.app().post(\"/orders\", lookup_order)        // route glue\n#Job(.Ship) lookup_order_job: fn(id: Int) { … }  // job glue\n// each app decides which status each error becomes"
+            }
+          }
+        ],
+        "recommendation": {
+          "rec": "A",
+          "why": "A gives input, results and failures one source of truth. It keeps every published promise: exit codes, the 400 for bad input, and per-type unknown-field settings.",
+          "gains": [
+            "One fix reaches every entry point."
+          ],
+          "losses": [
+            {
+              "loss": "Exit codes do not separate failure kinds.",
+              "mitigation": "The printed error names the kind for scripts to read."
+            },
+            {
+              "loss": "Types that refuse unknown fields also refuse tracker query parameters.",
+              "mitigation": "Web query types keep the default: ignore unknown fields."
+            }
+          ],
+          "whyNot": [
+            {
+              "key": "B",
+              "reason": "B breaks the exit-code promise and forces a kind on every error."
+            },
+            {
+              "key": "C",
+              "reason": "C keeps disagreeing copies, so each fix lands several times."
+            }
+          ],
+          "tradeoff": "Safe shared defaults, but coarse exit codes for scripts."
+        }
+      },
+      "draftedBy": "antigravity",
+      "reviewedBy": "opus-rev-g3-ballot-jsons-cd",
+      "draft": false,
+      "status": "ratified",
+      "created": "2026-12-14T17:43:16.432Z",
+      "outcome": "A",
+      "comment": "One checked Boundary function contract across routes/jobs/tools/C-exports/tests + one Core error-kind table.",
+      "ratifiedAt": "2026-12-14"
     }
   ],
   "questions": [
@@ -120417,6 +120955,181 @@
     }
   ],
   "events": [
+    {
+      "at": "2026-12-14T17:43:21.589Z",
+      "by": "antigravity",
+      "action": "decision.ratify",
+      "ref": "D-BOUNDARY-TRAIT1",
+      "note": "A (by antigravity, quoting owner: \"good with all g3 recommendations except the locales thing, that is a separate package for now.\")"
+    },
+    {
+      "at": "2026-12-14T17:43:19.739Z",
+      "by": "antigravity",
+      "action": "decision.post",
+      "ref": "D-BOUNDARY-TRAIT1",
+      "note": "reviewed by opus-rev-g3-ballot-jsons-cd"
+    },
+    {
+      "at": "2026-12-14T17:43:18.446Z",
+      "by": "opus-rev-g3-ballot-jsons-cd",
+      "action": "decision.review",
+      "ref": "D-BOUNDARY-TRAIT1",
+      "note": "passed"
+    },
+    {
+      "at": "2026-12-14T17:43:16.432Z",
+      "by": "antigravity",
+      "action": "decision.add",
+      "ref": "D-BOUNDARY-TRAIT1",
+      "note": "One function signature drives every entry point, with one failure table in Core (draft)"
+    },
+    {
+      "at": "2026-12-14T17:43:14.413Z",
+      "by": "antigravity",
+      "action": "decision.ratify",
+      "ref": "D-BOUNDARY-JOBS1",
+      "note": "A (by antigravity, quoting owner: \"good with all g3 recommendations except the locales thing, that is a separate package for now.\")"
+    },
+    {
+      "at": "2026-12-14T17:43:12.532Z",
+      "by": "antigravity",
+      "action": "decision.post",
+      "ref": "D-BOUNDARY-JOBS1",
+      "note": "reviewed by opus-rev-g3-ballot-jsons-cd"
+    },
+    {
+      "at": "2026-12-14T17:43:11.184Z",
+      "by": "opus-rev-g3-ballot-jsons-cd",
+      "action": "decision.review",
+      "ref": "D-BOUNDARY-JOBS1",
+      "note": "passed"
+    },
+    {
+      "at": "2026-12-14T17:43:09.163Z",
+      "by": "antigravity",
+      "action": "decision.add",
+      "ref": "D-BOUNDARY-JOBS1",
+      "note": "One schedule spelling for jobs: #Job(every:) with cron lines, on functions and service methods (draft)"
+    },
+    {
+      "at": "2026-12-14T17:43:07.144Z",
+      "by": "antigravity",
+      "action": "decision.ratify",
+      "ref": "D-ASSET-HANDLE1",
+      "note": "A (by antigravity, quoting owner: \"good with all g3 recommendations except the locales thing, that is a separate package for now.\")"
+    },
+    {
+      "at": "2026-12-14T17:43:05.262Z",
+      "by": "antigravity",
+      "action": "decision.post",
+      "ref": "D-ASSET-HANDLE1",
+      "note": "reviewed by opus-rev-g3-ballot-jsons-ab"
+    },
+    {
+      "at": "2026-12-14T17:43:04.026Z",
+      "by": "opus-rev-g3-ballot-jsons-ab",
+      "action": "decision.review",
+      "ref": "D-ASSET-HANDLE1",
+      "note": "passed"
+    },
+    {
+      "at": "2026-12-14T17:43:02.081Z",
+      "by": "antigravity",
+      "action": "decision.add",
+      "ref": "D-ASSET-HANDLE1",
+      "note": "What a file in an asset folder becomes: an Asset handle anchored at the package (draft)"
+    },
+    {
+      "at": "2026-12-14T17:43:00.833Z",
+      "by": "antigravity",
+      "action": "card.update",
+      "ref": "c0y7zq8s",
+      "note": "probe"
+    },
+    {
+      "at": "2026-12-14T17:42:58.312Z",
+      "by": "antigravity",
+      "action": "card.update",
+      "ref": "c0ybu1ut",
+      "note": "probe"
+    },
+    {
+      "at": "2026-12-14T17:42:55.701Z",
+      "by": "antigravity",
+      "action": "card.update",
+      "ref": "c0jadvdk",
+      "note": "probe"
+    },
+    {
+      "at": "2026-12-14T17:42:53.141Z",
+      "by": "antigravity",
+      "action": "card.update",
+      "ref": "c0s9rdnu",
+      "note": "probe"
+    },
+    {
+      "at": "2026-12-14T17:42:50.585Z",
+      "by": "antigravity",
+      "action": "card.update",
+      "ref": "c0ufrhm0",
+      "note": "probe"
+    },
+    {
+      "at": "2026-12-14T17:42:48.179Z",
+      "by": "antigravity",
+      "action": "card.update",
+      "ref": "c0ejfsdq",
+      "note": "probe"
+    },
+    {
+      "at": "2026-12-14T17:42:45.769Z",
+      "by": "antigravity",
+      "action": "card.update",
+      "ref": "c082nifn",
+      "note": "probe"
+    },
+    {
+      "at": "2026-12-14T17:42:43.230Z",
+      "by": "antigravity",
+      "action": "card.update",
+      "ref": "c0qpy1t3",
+      "note": "probe"
+    },
+    {
+      "at": "2026-12-14T17:42:40.709Z",
+      "by": "antigravity",
+      "action": "card.update",
+      "ref": "c0r8ohhq",
+      "note": "probe"
+    },
+    {
+      "at": "2026-12-14T17:42:38.133Z",
+      "by": "antigravity",
+      "action": "card.update",
+      "ref": "c0zutf08",
+      "note": "probe"
+    },
+    {
+      "at": "2026-12-14T17:42:35.552Z",
+      "by": "antigravity",
+      "action": "card.update",
+      "ref": "c09brw5t",
+      "note": "probe"
+    },
+    {
+      "at": "2026-12-14T17:42:32.829Z",
+      "by": "antigravity",
+      "action": "card.update",
+      "ref": "c0r8fk73",
+      "note": "probe"
+    },
+    {
+      "at": "2026-12-14T17:42:30.259Z",
+      "by": "antigravity",
+      "action": "card.update",
+      "ref": "c0fyhb2p",
+      "note": "probe"
+    },
     {
       "at": "2026-12-14T17:42:27.076Z",
       "by": "antigravity",
