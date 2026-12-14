@@ -3,7 +3,7 @@
     "version": 4,
     "project": "Jet",
     "nextNum": 7089,
-    "rev": 118175,
+    "rev": 118189,
     "ui": {
       "toggled": [
         "dec-group:syntax",
@@ -28396,7 +28396,7 @@
       "parentId": null,
       "needsAcceptance": false,
       "created": "2026-11-05T13:14:14.496Z",
-      "updated": "2026-12-14T16:36:52.916Z",
+      "updated": "2026-12-14T16:37:46.008Z",
       "updatedBy": "antigravity",
       "criteriaLastN": 13
     },
@@ -31475,8 +31475,8 @@
       "parentId": null,
       "needsAcceptance": false,
       "created": "2026-11-08T20:10:18.606Z",
-      "updated": "2026-12-14T16:37:20.591Z",
-      "updatedBy": "opus-rev-g4-ballot-jsons-a",
+      "updated": "2026-12-14T16:37:38.800Z",
+      "updatedBy": "antigravity",
       "criteriaLastN": 10
     },
     {
@@ -114675,9 +114675,549 @@
       },
       "draftedBy": "antigravity",
       "reviewedBy": "opus-rev-g4-ballot-jsons-a",
-      "draft": true,
-      "status": "open",
-      "created": "2026-12-14T16:37:18.529Z"
+      "draft": false,
+      "status": "ratified",
+      "created": "2026-12-14T16:37:18.529Z",
+      "outcome": "A",
+      "comment": "Prove low-level OS leaf bodies where written and translation-validate emitted bytes against syscall table; stale proof fails build.",
+      "ratifiedAt": "2026-12-14"
+    },
+    {
+      "id": "D-LINUX-MIN-KERNEL1",
+      "cardId": "c0wz8yaf",
+      "group": "architecture",
+      "title": "The oldest Linux kernel Jet supports",
+      "situation": "Jet programs ask the Linux kernel for services through system calls, and newer kernels offer calls that older ones lack. Today each missing call is handled by scattered hand-written checks, and nothing proves every newer call has a fallback. This vote picks the oldest kernel Jet supports, which sets both where Jet runs and how many fallbacks it carries. We recommend Linux 5.14, the kernel of Red Hat Enterprise Linux 9, with every newer call carrying a declared fallback or a clear refusal.",
+      "gist": "What is the oldest Linux kernel Jet should promise to run on?",
+      "lesson": "The kernel is the core of Linux. Newer kernels add system calls and options that older ones lack. Below the chosen minimum, a missing required call stops a program at start with a clear error. Above it, each newer call needs a declared fallback. Whichever version wins, a table records when each call arrived, and tests fake each failure.",
+      "explainer": "",
+      "story": "Sam ships a Jet service to customers who run Red Hat Enterprise Linux 9 and Ubuntu 22.04. He needs to know before release that every newer kernel feature Jet touches has a tested fallback, and that an unsupported machine fails with a clear message.",
+      "inWild": "/* glibc, sysdeps/unix/sysv/linux/faccessat.c */\nint ret = INLINE_SYSCALL_CALL (faccessat2, fd, file, mode, flag);\n#if __ASSUME_FACCESSAT2\n  return ret;\n#else\n  if (ret == 0 || errno != ENOSYS)\n    return ret;\n  /* ... older faccessat fallback ... */\n#endif",
+      "detail": "Today ENOSYS handling is hand-scattered I64{-38} checks, for example Compiler/JetRuntime/Source/FilesPathOps.jet:151, FilesStreams.jet:339,357, HostHeldDirectory.jet:430 and VaultLinux.jet. Nothing proves that each newer row has a fallback. A floor alone cannot remove fallbacks either, because container filters may refuse newer syscalls even on new kernels; Docker's default profile is general knowledge, not checked here.\n\nThe proposed syscall table gets two since columns: one per syscall number and one per flag value, so a flag added after its syscall gets its own row. Every row above the floor declares a fallback row, the errnos that mean unavailable (ENOSYS, plus EPERM or EINVAL where a filter or old kernel answers that), or a registered refusal.\n\nThe table drives the rest. Fault-injection cases for #6703 c7 are generated from those columns, and a guard refuses a raw -38 comparison outside table-declared fallbacks. The floor also sets which rows #6703 c3's fd model must cover.\n\nKernel versions below come from kernel release history, not checked in the tree. pidfd_open (434) arrived in 5.3, and openat2 (437) with RESOLVE_BENEATH and RESOLVE_NO_SYMLINKS in 5.6. Then came faccessat2 (439) in 5.8, close_range (436) in 5.9, the seccomp constant-action cache in 5.11, and landlock_restrict_self (446) in 5.13.\n\nFive flag rows sit above 5.14. MADV_COLLAPSE (6.1) drives D-CACHE-CONTROL2=A's background huge-page folding, which is not built yet. Below 6.1 it is skipped and the memory report says folding is unavailable.\n\nThe other four are in use today, each with an undeclared fallback. MFD_NOEXEC_SEAL (6.3) seals plugin code memfds, and PluginHost.jet:1974-1988 falls back to MFD_CLOEXEC with MFD_ALLOW_SEALING. MFD_NOEXEC_SEAL and MFD_EXEC (6.3) also mark image memfds, and Compiler/JetBackend/Source/Image/Loader.jet:278-286 falls back to MFD_CLOEXEC on EINVAL. MADV_GUARD_INSTALL (6.13) marks fiber stack guards, and Fiber.jet:569-572 falls back to a PROT_NONE page.\n\nLANDLOCK_ACCESS_FS_TRUNCATE (Landlock ABI 3, 6.2) lets the loader's file confinement refuse truncation. Loader.jet:1880-1885 leaves it out below ABI 3, so truncation stays unconfined there.\n\nFlag values passed at run time were swept too. seccomp passes only SECCOMP_FILTER_FLAG_TSYNC (3.17), and close_range, pidfd_open and getrandom pass 0. openat2 passes RESOLVE_BENEATH | RESOLVE_NO_SYMLINKS (5.6), and statx passes AT_EMPTY_PATH or AT_SYMLINK_NOFOLLOW. map.advise passes the caller's advice through and treats MADV_COLD (5.4) as done on EINVAL (CompilerMapped.jet:844). That is one more row under 4.18 only. The table build should still sweep flag constants mechanically.\n\nDistribution kernels: RHEL 8 ships 4.18, RHEL 9 ships 5.14, Ubuntu 22.04 ships 5.15, and Debian 12 ships 6.1. Below openat2, path walks use the per-part O_NOFOLLOW method D-CORE-FILEDIR1=A already specifies.\n\nEdge cases: WSL1 is not a kernel version, so a missing required row is a registered start-up refusal there too. Landlock can be off at boot on any kernel, so it keeps an unavailable path even at 5.14. The default syscall filter ballot relies on the 5.11 action cache, which 5.14 guarantees.",
+      "options": [
+        {
+          "key": "A",
+          "name": "Linux 5.14",
+          "detail": "The floor is 5.14, the RHEL 9 kernel. Every syscall number Jet uses today exists there, and the seccomp action cache is present. Five flag rows still need declared fallbacks: MADV_COLLAPSE, the Landlock truncate right, MFD_NOEXEC_SEAL, MFD_EXEC and MADV_GUARD_INSTALL. The four in use already have working fallbacks, and MADV_COLLAPSE is not built yet. This makes every fallback declared and tested.",
+          "technical": "since columns per syscall and per flag. Rows above 5.14: MADV_COLLAPSE (6.1, skip and report), LANDLOCK_ACCESS_FS_TRUNCATE (6.2, confine without it) and MFD_NOEXEC_SEAL (6.3, MFD_CLOEXEC | MFD_ALLOW_SEALING). Also MFD_EXEC (6.3, MFD_CLOEXEC) and MADV_GUARD_INSTALL (6.13, PROT_NONE guard page).",
+          "code": "// row                  since   at minimum 5.14\n// MADV_COLLAPSE        6.1     skip; memory report says unavailable\n// Landlock truncate    6.2     confine without the truncate right\n// MFD_NOEXEC_SEAL      6.3     fall back to MFD_CLOEXEC | MFD_ALLOW_SEALING\n// MFD_EXEC             6.3     fall back to MFD_CLOEXEC\n// MADV_GUARD_INSTALL   6.13    fall back to a PROT_NONE guard page"
+        },
+        {
+          "key": "B",
+          "name": "Linux 4.18",
+          "detail": "The floor is 4.18, the RHEL 8 kernel. Every row from pidfd_open upward needs a fallback: pidfd_open, openat2, faccessat2, close_range, the seccomp action cache and landlock. So do MADV_COLD (5.4), MADV_POPULATE_WRITE (5.14) and the five flag rows above 5.14. Each fallback needs its own fault-injection test.",
+          "technical": "Six syscall-level fallback rows plus seven flag rows (MADV_COLD, MADV_POPULATE_WRITE and the five above 5.14), each with generated fault injection.",
+          "code": "// extra rows at minimum 4.18\n// pidfd_open 5.3, MADV_COLD 5.4, openat2 5.6,\n// faccessat2 5.8, close_range 5.9, seccomp cache 5.11,\n// landlock 5.13, MADV_POPULATE_WRITE 5.14"
+        },
+        {
+          "key": "C",
+          "name": "Linux 6.1",
+          "detail": "The floor is 6.1, the Debian 12 kernel. Only the Landlock truncate right, MFD_NOEXEC_SEAL, MFD_EXEC and MADV_GUARD_INSTALL need fallbacks, but RHEL 9 and Ubuntu 22.04 are no longer supported.",
+          "technical": "Four flag fallback rows: LANDLOCK_ACCESS_FS_TRUNCATE (6.2), MFD_NOEXEC_SEAL and MFD_EXEC (6.3), MADV_GUARD_INSTALL (6.13).",
+          "code": "// row                  since   at minimum 6.1\n// Landlock truncate    6.2     confine without the truncate right\n// MFD_NOEXEC_SEAL      6.3     fall back to MFD_CLOEXEC | MFD_ALLOW_SEALING\n// MFD_EXEC             6.3     fall back to MFD_CLOEXEC\n// MADV_GUARD_INSTALL   6.13    fall back to a PROT_NONE guard page"
+        }
+      ],
+      "comparisons": [
+        {
+          "lang": "Rust",
+          "note": "Rust 1.64 raised its minimum Linux kernel to 3.2 so the standard library could rely on newer syscalls without keeping and testing old fallbacks. Source: https://blog.rust-lang.org/2022/08/01/Increasing-glibc-kernel-requirements.html",
+          "code": "# Rust 1.64+: kernel >= 3.2, glibc >= 2.17"
+        },
+        {
+          "lang": "glibc",
+          "note": "glibc compiles out a fallback when its configured minimum kernel guarantees the call, and keeps an ENOSYS fallback otherwise. Source: glibc sysdeps/unix/sysv/linux/faccessat.c.",
+          "code": "#if __ASSUME_FACCESSAT2\n  return ret;\n#else\n  if (ret == 0 || errno != ENOSYS) return ret;"
+        }
+      ],
+      "rec": "A",
+      "recommendation": {
+        "why": "5.14 covers today's enterprise and cloud Linux, and every call Jet uses today exists there. Only five newer flags fall back, and the four in use already have working fallbacks.",
+        "gains": [
+          "Fewer fallback paths, each one declared and tested.",
+          "Reaches the long-term distributions most servers run."
+        ],
+        "losses": [
+          {
+            "loss": "Jet does not support RHEL 8 or older kernels.",
+            "mitigation": "A missing required call stops the program at start with a registered error, never partway through a run."
+          }
+        ],
+        "whyNot": [
+          {
+            "key": "B",
+            "reason": "Eight extra fallback paths, each needing failure tests, buy one older distribution."
+          },
+          {
+            "key": "C",
+            "reason": "It saves one fallback but drops RHEL 9 and Ubuntu 22.04."
+          }
+        ],
+        "tradeoff": "RHEL 8 users get a clear refusal; everyone on 5.14 or newer gets fewer, tested fallbacks."
+      },
+      "hybrid": null,
+      "ballotMode": "full",
+      "shortAuthorizedBy": null,
+      "ballotProcessVersion": 5,
+      "reviewPasses": {
+        "adversarial": "Author model family: Claude Opus. Adversarial model family: Claude Opus. Fresh agent: opus-rev-g4-ballot-jsons-a. The review found newer flags in use that were missing: MFD_EXEC, MADV_GUARD_INSTALL, a second MFD_NOEXEC_SEAL site, and MADV_POPULATE_WRITE under 4.18. A later run-time flag sweep added the Landlock truncate right and MADV_COLD, so 5.14 has five flag rows and 6.1 has four."
+      },
+      "checkInstructions": null,
+      "surface": {
+        "gist": "What is the oldest Linux kernel Jet should promise to run on?",
+        "lesson": "The kernel is the core of Linux. Newer kernels add system calls and options that older ones lack. Below the chosen minimum, a missing required call stops a program at start with a clear error. Above it, each newer call needs a declared fallback. Whichever version wins, a table records when each call arrived, and tests fake each failure.",
+        "trio": {
+          "current": {
+            "note": "Each fallback is a hand-written check for error 38, which means the call does not exist.",
+            "code": "// Compiler/JetRuntime/Source/FilesPathOps.jet (today)\n^result: host_sys_faccessat2(I64{-100}, name, mode, I64{512})\nif (result == I64{-38}) { result = host_sys_faccessat(I64{-100}, name, mode) }"
+          },
+          "wild": {
+            "lang": "glibc",
+            "note": "glibc drops a fallback when its minimum kernel has the call, and keeps it otherwise. Source: glibc sysdeps/unix/sysv/linux/faccessat.c.",
+            "code": "int ret = INLINE_SYSCALL_CALL (faccessat2, fd, file, mode, flag);\n#if __ASSUME_FACCESSAT2\n  return ret;              /* minimum kernel has it: no fallback */\n#else\n  if (ret == 0 || errno != ENOSYS)\n    return ret;            /* otherwise fall back to faccessat */\n  ...\n#endif"
+          }
+        },
+        "options": [
+          {
+            "key": "A",
+            "name": "Linux 5.14",
+            "gist": "Support RHEL 9, Ubuntu 22.04 and newer; five newer flags fall back quietly.",
+            "gains": [
+              "Every system call Jet uses today exists there.",
+              "Covers RHEL 9, Ubuntu 22.04, Debian 12 and newer.",
+              "Only five newer flags need a declared fallback."
+            ],
+            "losses": [
+              "Drops RHEL 8, which Red Hat still supports."
+            ],
+            "proposed": {
+              "code": "// Proposed table rows (not built yet)\n// call or flag         since   at minimum 5.14\n// faccessat2           5.8     always present\n// landlock             5.13    always present (may be off at boot)\n// MADV_COLLAPSE        6.1     skip; memory report says unavailable\n// Landlock truncate    6.2     confine without the truncate right\n// MFD_NOEXEC_SEAL      6.3     fall back to a sealable memfd\n// MFD_EXEC             6.3     fall back to a plain memfd\n// MADV_GUARD_INSTALL   6.13    fall back to a no-access guard page"
+            }
+          },
+          {
+            "key": "B",
+            "name": "Linux 4.18",
+            "gist": "Also reach RHEL 8; eight more calls and flags each need a fallback path.",
+            "gains": [
+              "Also runs on RHEL 8."
+            ],
+            "losses": [
+              "Eight more fallback paths, each needing failure tests.",
+              "More code paths that real machines rarely run."
+            ],
+            "proposed": {
+              "code": "// Extra rows at minimum 4.18 (not built yet)\n// pidfd_open 5.3, MADV_COLD 5.4, openat2 5.6,\n// faccessat2 5.8, close_range 5.9, seccomp cache 5.11,\n// landlock 5.13, MADV_POPULATE_WRITE 5.14\n// each: declared fallback, plus a fault-injection test"
+            }
+          },
+          {
+            "key": "C",
+            "name": "Linux 6.1",
+            "gist": "Fewest fallbacks; drops RHEL 9 and Ubuntu 22.04.",
+            "gains": [
+              "Fewest fallbacks: only four newer flags need one."
+            ],
+            "losses": [
+              "Drops RHEL 9 and Ubuntu 22.04, both widely deployed."
+            ],
+            "proposed": {
+              "code": "// Rows at minimum 6.1 (not built yet)\n// MADV_COLLAPSE        6.1     always present\n// Landlock truncate    6.2     confine without the truncate right\n// MFD_NOEXEC_SEAL      6.3     fall back to a sealable memfd\n// MFD_EXEC             6.3     fall back to a plain memfd\n// MADV_GUARD_INSTALL   6.13    fall back to a no-access guard page"
+            }
+          }
+        ],
+        "recommendation": {
+          "rec": "A",
+          "why": "5.14 covers today's enterprise and cloud Linux, and every call Jet uses today exists there. Only five newer flags fall back, and the four in use already have working fallbacks.",
+          "gains": [
+            "Fewer fallback paths, each one declared and tested.",
+            "Reaches the long-term distributions most servers run."
+          ],
+          "losses": [
+            {
+              "loss": "Jet does not support RHEL 8 or older kernels.",
+              "mitigation": "A missing required call stops the program at start with a registered error, never partway through a run."
+            }
+          ],
+          "whyNot": [
+            {
+              "key": "B",
+              "reason": "Eight extra fallback paths, each needing failure tests, buy one older distribution."
+            },
+            {
+              "key": "C",
+              "reason": "It saves one fallback but drops RHEL 9 and Ubuntu 22.04."
+            }
+          ],
+          "tradeoff": "RHEL 8 users get a clear refusal; everyone on 5.14 or newer gets fewer, tested fallbacks."
+        }
+      },
+      "draftedBy": "antigravity",
+      "reviewedBy": "opus-rev-g4-ballot-jsons-a",
+      "draft": false,
+      "status": "ratified",
+      "created": "2026-12-14T16:37:26.514Z",
+      "outcome": "A",
+      "comment": "Minimum supported Linux kernel floor is 5.14 (RHEL 9+ / Ubuntu 22.04+); syscall and flag-level table columns drive fallbacks and fault injection.",
+      "ratifiedAt": "2026-12-14"
+    },
+    {
+      "id": "D-SECCOMP-DEFAULT1",
+      "cardId": "c0wz8yaf",
+      "group": "safety",
+      "title": "Lock each Linux program to the system calls its permissions need, by default",
+      "situation": "A system call is how a program asks the operating system to do something, such as open a file or a network connection. Today a Jet program on Linux may make any system call, even ones its declared permissions never need. So a bug in low-level code could let an attacker reach far past what the program says it does. Linux can lock a running program to a fixed list of calls, which limits that damage for every user. The vote decides whether Jet turns the lock on by default for programs that neither start other programs nor call foreign code. We recommend yes, with a test that proves the list and a speed test that must still beat every peer language.",
+      "gist": "Should Jet lock each Linux program to the system calls its declared permissions need, by default?",
+      "lesson": "A system call is a request to the operating system, such as opening a file. Linux can lock a running program to a fixed list of calls and refuse the rest. Jet already knows each program's permissions, so it can build that list itself. Today no user program is locked. Whatever wins, programs that start other programs or call foreign code stay unlocked.",
+      "explainer": "",
+      "story": "Priya ships a command-line tool that reads CSV files and declares only file reading and printing. A crafted file triggers a bug in low-level runtime code, and the attacker's payload tries to open a network connection. With the lock, Linux refuses that call, and the tool stops with a report naming the refused call. Without it, the payload reaches the network.",
+      "inWild": "if (pledge(\"stdio rpath\", NULL) == -1) err(1, \"pledge\");\n# OpenBSD: a later forbidden call kills the process. Source: https://man.openbsd.org/pledge.2\nSystemCallFilter=@system-service\n# systemd: the service may make only the listed call groups. Source: https://www.freedesktop.org/software/systemd/man/latest/systemd.exec.html",
+      "detail": "This ballot covers the separate system-call filter item on card #6703. It carries no criterion of its own. It must not pre-empt the owner-deferred sandbox API ballot for #6697 (D-SANDBOX-API1, not yet filed): a later user sandbox can only narrow the list this ballot sets.\n\nIt is consistent with D-PLUGIN-ENGINE1=A. That decision keeps Exec on plugin.load, so a plugin host holds Exec and the default filter excludes it. The translator child keeps its own, narrower ratified filter: pipe, memfd and memory calls only.\n\nFile it after D-LINUX-MIN-KERNEL1. Filtering by system-call number only lets the kernel's constant-action cache apply, which arrived in Linux 5.11 (general knowledge, not verified here). The kernel floor therefore decides whether that cache is always present.\n\nWhy the earlier draft failed review: it trusted the permission-to-call mapping, so a mapping bug became a SIGSYS kill in production. It also left the per-call cost to an acceptance test that could fail the peer floor. This version proves the mapping with a guard, reports a refused call instead of killing silently, and ships the filter off if the speed cell fails.\n\nResearch. OpenBSD pledge (https://man.openbsd.org/pledge.2) is called by most OpenBSD base programs, and a violation kills the process with an uncatchable SIGABRT. That shows the value of a default lock and the cost of an unproven list. systemd's SystemCallFilter is opt-in: whoever writes each service's unit file must add it. Chromium's renderer sandbox and Docker's default profile apply seccomp allowlists by default (general knowledge, not verified here).\n\nUnverified here and covered by acceptance cases: the constant-action cache's kernel version, and how jet debug attaches from outside under a filter.\n\nSources: the 2026-12-14 runtime OS edge review (staged, not yet under Docs/Audits) and the G4 ballot review. Each alternative is a whole bundle, so the owner ratifies one key.",
+      "options": [
+        {
+          "key": "A",
+          "name": "Locked by default, proven and speed-tested",
+          "detail": "On Linux, a program whose permissions include neither starting other programs nor calling foreign code installs a system-call filter at start. The filter allows the runtime's own calls (memory, threads, signals and clock fallbacks) plus the calls each declared permission needs. Any other call stops the program with a registered defect report, never a silent kill.\n\nA new test proves the list. For every Core function, it traces each system call the function can reach and checks that the call is on the list built from that function's declared permissions. A mapping mistake therefore fails the test suite, not a user's run.\n\nThe default turns on only after a speed cell passes the peer floor on two programs that make many system calls. If that cell fails, the filter ships off by default and the result is recorded. There is no partial default.\n\nThe profiler keeps working. The filter is installed after profiling starts, and when profiling is armed its calls join the list. An acceptance case checks that the debugger still attaches from outside. Programs that may start programs or call foreign code are never filtered, because a filter passes to child programs and foreign code's calls are unknown. On the web the filter does not apply, and the docs say so.",
+          "technical": "The checked effect row is the process's ceiling. The filter is the runtime's own list plus the system-call rows mapped from the row's leaves. It first checks the architecture and refuses 32-bit and x32 entry points, whose call numbers differ. It then matches on the system-call number only, so the constant-action cache applies; arguments are not filtered, so an allowed call such as mprotect stays allowed with any flags.\n\nA refused call uses a trap action whose handler prints the registered report. The install point is after jet_rt_observe_runtime_start_from_env. Under JET_PERF_SAMPLES or JET_PERF_LENSES, jet perf samples in-process (PerfSamples.jet). It arms perf events or CPU-clock timers, takes SIGPROF and writes its sample file with calls such as os_mkdir_i64. Those calls join the list only when profiling is armed.\n\nThe runtime sets no-new-privileges first, which changes nothing for a program that cannot start programs. It installs with the thread-sync flag, as comptime serving does, so runtime threads already running are covered too.\n\nThe proof guard is new and large. It does not extend Runtime/declared_rows_match (Tools/Agent/RuntimeEffectRows.jet), which compares interface rows with Core call records and does no system-call reachability.\n\nThe row is the switch: the filter is on when the row holds neither FFI nor Exec. Today seccomp exists only in comptime serving (ComptimeServe.jet:99-135).",
+          "code": "// Before: the file reader may make any system call\n// After (proposed): the same package, unchanged source\npackage: { name: \"report\", authority: { allow: [FS.Read, IO] } }\n// starts locked to the calls FS.Read and IO need, plus the runtime's\n// a stray network call stops with a named defect report"
+        },
+        {
+          "key": "B",
+          "name": "Opt-in lock",
+          "detail": "The same filter and the same proof test, but a program gets the filter only when its package manifest turns it on. Nothing changes for programs that do not ask.\n\nThe switch would be new manifest syntax, so its spelling needs its own vote. Experience with opt-in hardening, such as systemd's SystemCallFilter, is that most programs never enable it.",
+          "code": "// Before: no lock\n// After (proposed): locked only when the package asks\npackage: {\n    name: \"report\"\n    authority: { allow: [FS.Read, IO] }\n    lock_system_calls: true   // hypothetical spelling; needs its own vote\n}"
+        },
+        {
+          "key": "C",
+          "name": "No lock",
+          "detail": "No filter for user programs. Safety rests on memory safety and the compiler's permission checks. Bugs in low-level runtime code or in the compiler stay outside any operating-system limit. The comptime server keeps its own filter.",
+          "code": "// Before and after: unchanged\npackage: { name: \"report\", authority: { allow: [FS.Read, IO] } }\n// no lock; only the compiler's permission checks apply"
+        }
+      ],
+      "comparisons": [
+        {
+          "lang": "OpenBSD pledge",
+          "note": "Programs promise the call groups they need. A forbidden call kills the process at once, which users see as a crash. Jet keeps the lock but proves the list in testing. Source: https://man.openbsd.org/pledge.2.",
+          "code": "/* stdio and read-only files only; https://man.openbsd.org/pledge.2 */\nif (pledge(\"stdio rpath\", NULL) == -1)\n    err(1, \"pledge\");\n/* a later socket() call kills the process at once */"
+        },
+        {
+          "lang": "systemd",
+          "note": "An administrator can restrict a service to named call groups. It is opt-in per service, so most programs run without it. Source: https://www.freedesktop.org/software/systemd/man/latest/systemd.exec.html.",
+          "code": "[Service]\nSystemCallFilter=@system-service"
+        }
+      ],
+      "rec": "A",
+      "recommendation": {
+        "why": "Jet already knows what each program may do, so the lock needs no setup. A new test catches list mistakes before release, and a speed test keeps Jet ahead of peers.",
+        "gains": [
+          "A hard limit on what a broken program can do."
+        ],
+        "losses": [
+          {
+            "loss": "Every system call pays a small kernel check.",
+            "mitigation": "It turns on only if a two-program speed test beats every peer; otherwise it ships off."
+          },
+          {
+            "loss": "The profiler and debugger need extra calls.",
+            "mitigation": "Profiler calls join the list when profiling is on, and a test proves the debugger still attaches."
+          }
+        ],
+        "whyNot": [
+          {
+            "key": "B",
+            "reason": "An opt-in lock protects only the few programs whose authors remember to ask."
+          },
+          {
+            "key": "C",
+            "reason": "Without a lock, one memory bug in low-level code can make any system call."
+          }
+        ],
+        "tradeoff": "A small, measured cost per system call buys a hard limit on what a broken program can do."
+      },
+      "hybrid": null,
+      "ballotMode": "full",
+      "shortAuthorizedBy": null,
+      "ballotProcessVersion": 5,
+      "reviewPasses": {
+        "adversarial": "Author model family: Claude Opus. Adversarial model family: Claude Opus. Fresh agent: opus-rev-g4-ballot-jsons-b. Option A matches the owner's benchmark-gated default, and the ComptimeServe, PerfSamples and RuntimeEffectRows citations hold on dev. Added the missing architecture check, thread-sync install and no-new-privileges step, and named that number-only matching leaves call arguments unfiltered."
+      },
+      "checkInstructions": null,
+      "surface": {
+        "gist": "Should Jet lock each Linux program to the system calls its declared permissions need, by default?",
+        "lesson": "A system call is a request to the operating system, such as opening a file. Linux can lock a running program to a fixed list of calls and refuse the rest. Jet already knows each program's permissions, so it can build that list itself. Today no user program is locked. Whatever wins, programs that start other programs or call foreign code stay unlocked.",
+        "trio": {
+          "current": {
+            "note": "Today a program that only reads files can still make any system call, such as opening a network socket.",
+            "code": "package: { name: \"report\", authority: { allow: [FS.Read, IO] } }\nuse files: core.files\n\nrun: fn() {\n    print(files.read(\"data.csv\") !! \"\")\n}\n// Linux today: no lock, so this program may still open a socket"
+          },
+          "wild": {
+            "lang": "OpenBSD pledge",
+            "note": "OpenBSD programs list the call groups they need, and a forbidden call kills the process. See https://man.openbsd.org/pledge.2.",
+            "code": "/* stdio and read-only files only; https://man.openbsd.org/pledge.2 */\nif (pledge(\"stdio rpath\", NULL) == -1)\n    err(1, \"pledge\");\n/* a later socket() call kills the process at once */"
+          }
+        },
+        "options": [
+          {
+            "key": "A",
+            "name": "Locked by default, proven and speed-tested",
+            "gist": "Programs that neither start programs nor call foreign code lock themselves at start; a test proves the list.",
+            "gains": [
+              "A memory bug cannot reach calls the program never needs.",
+              "No setting to learn; existing permissions build the list.",
+              "A wrong list fails a test, not a user's run."
+            ],
+            "losses": [
+              "Each system call pays a small kernel check."
+            ],
+            "proposed": {
+              "code": "// Before: the file reader may make any system call\n// After (proposed): the same package, unchanged source\npackage: { name: \"report\", authority: { allow: [FS.Read, IO] } }\n// starts locked to the calls FS.Read and IO need, plus the runtime's\n// a stray network call stops with a named defect report"
+            }
+          },
+          {
+            "key": "B",
+            "name": "Opt-in lock",
+            "gist": "The same lock and proof test, but only for packages that turn it on.",
+            "gains": [
+              "No cost for programs that never ask."
+            ],
+            "losses": [
+              "Few programs ever turn on a safety switch.",
+              "Adds a new manifest setting to learn."
+            ],
+            "proposed": {
+              "code": "// Before: no lock\n// After (proposed): locked only when the package asks\npackage: {\n    name: \"report\"\n    authority: { allow: [FS.Read, IO] }\n    lock_system_calls: true   // hypothetical spelling; needs its own vote\n}"
+            }
+          },
+          {
+            "key": "C",
+            "name": "No lock",
+            "gist": "Keep today: rely only on the compiler's permission checks.",
+            "gains": [
+              "No new work and no speed risk."
+            ],
+            "losses": [
+              "A memory bug in low-level code can reach any system call."
+            ],
+            "proposed": {
+              "code": "// Before and after: unchanged\npackage: { name: \"report\", authority: { allow: [FS.Read, IO] } }\n// no lock; only the compiler's permission checks apply"
+            }
+          }
+        ],
+        "recommendation": {
+          "rec": "A",
+          "why": "Jet already knows what each program may do, so the lock needs no setup. A new test catches list mistakes before release, and a speed test keeps Jet ahead of peers.",
+          "gains": [
+            "A hard limit on what a broken program can do."
+          ],
+          "losses": [
+            {
+              "loss": "Every system call pays a small kernel check.",
+              "mitigation": "It turns on only if a two-program speed test beats every peer; otherwise it ships off."
+            },
+            {
+              "loss": "The profiler and debugger need extra calls.",
+              "mitigation": "Profiler calls join the list when profiling is on, and a test proves the debugger still attaches."
+            }
+          ],
+          "whyNot": [
+            {
+              "key": "B",
+              "reason": "An opt-in lock protects only the few programs whose authors remember to ask."
+            },
+            {
+              "key": "C",
+              "reason": "Without a lock, one memory bug in low-level code can make any system call."
+            }
+          ],
+          "tradeoff": "A small, measured cost per system call buys a hard limit on what a broken program can do."
+        }
+      },
+      "draftedBy": "antigravity",
+      "reviewedBy": "opus-rev-g4-ballot-jsons-b",
+      "draft": false,
+      "status": "ratified",
+      "created": "2026-12-14T16:37:33.562Z",
+      "outcome": "A",
+      "comment": "Auto-install permission-derived Linux seccomp syscall filter by default for non-Exec/non-FFI programs, gated on zero peer-floor regression.",
+      "ratifiedAt": "2026-12-14"
+    },
+    {
+      "id": "D-LEAK-FREEDOM1",
+      "cardId": "c0q4s6en",
+      "group": "memory",
+      "title": "Cleanup means the same thing on every exit path, in every build and on the web",
+      "situation": "Cleanup is the work Jet does when a function ends: closing files, flushing buffered writes, freeing memory and stopping background jobs the function started. Today that work depends on how the function ends. If a function fails while a job it started is still running, the job can keep using memory that was just freed. A normal build can also skip a final flush that a leak-checking build runs, so one program loses log lines in one build only. The vote decides whether cleanup always does the same thing on every exit path, in every build and on the web. We recommend yes, with a one-second warning when a stuck job delays it.",
+      "gist": "Should cleanup do the same thing whether a function ends normally, fails, or the program exits, in every build?",
+      "lesson": "Cleanup is what runs when a function ends: files close, buffers flush, memory is freed and background jobs it started stop. Jet promises safe code never leaks. Today a failing function can leave its job running on freed memory. A normal build can also skip a flush that a leak-checking build runs. Whatever wins, a plain exit stays fast.",
+      "explainer": "",
+      "story": "Sam writes a service that starts a background upload and then checks the disk. When the disk check fails, the function returns its error while the upload still reads the function's buffer. Today that buffer can be freed under the running upload. Sam also sees log lines vanish in normal builds that appear when leak checks are on.",
+      "inWild": "async with trio.open_nursery() as nursery:\n    nursery.start_soon(upload_logs)\n    raise ValueError(\"bad input\")  # Trio cancels upload_logs, waits, then raises\n# Source: https://trio.readthedocs.io/en/stable/reference-core.html\n# Tokio, by contrast: dropping a JoinHandle detaches the task. Source: https://docs.rs/tokio/latest/tokio/task/struct.JoinHandle.html",
+      "detail": "This ballot merges three catalog ballots on card #6567: D-LEAK-TASK-UNWIND1, D-LEAK-WEB-WITNESS1 and D-LEAK-ENTRY-DROPS1. They asked one question path by path, and two of them left a split behaviour in place. Attach the ratified outcome to the open rows that name each leg (c1, c2, c3 and c7); read the card's criteria first.\n\nIt keeps four ratified decisions. D-EXIT-TASKS1=A cancels tasks at program end with a one-second cap. D-GROUP-CANCEL1=A sends a cancel on to the group's children. D-TASK-FREE1=A keeps fire-and-forget explicit with .detach(). D-CANCELMODEL1=C stops a cancelled task at its next wait point and unwinds it.\n\nAcceptance terms. First, one golden where a user Drop prints from inside a list at entry return, with identical output with and without --checked-alloc on O0, O1, O2 and web. Second, a host case that runs two entries in one process and checks that the live count returns to its baseline after each. Third, an unwind case with a never-waiting child that shows the one-second report.\n\nEdge cases. A child blocked in a foreign call drains when that call returns. A nested unwind drains the inner groups first. exit() from deep frames follows D-EXIT-TASKS1=A. A signal at exit takes the stop path, with the same drops.\n\nA child waiting on a lock its unwinding parent holds is not covered by D-CANCELMODEL1=C. Its wait points are channel, sleep, join, select and I/O, and lock waits in Compiler/JetRuntime/Source/Sync.jet do not check cancellation today. A must make a lock wait a wait point, or that child hangs until Ctrl-C; this is a fourth acceptance case.\n\nReading I1. I1 says every value safe Jet allocates is freed. A still leaves plain memory unfreed at real process exit, and the operating system reclaims it with the process. This ballot reads I1 as \"no memory outlives the program that owns it\", which a program's own output cannot show. A strict reading would walk every value at exit, so the vote also confirms this reading.\n\nResearch. Trio nurseries cancel and await children when the owning block fails (verified in the Trio reference). Swift task groups and Kotlin's coroutineScope do the same (general knowledge, not verified here). Tokio's JoinHandle detaches on drop, which is safe in Rust only because spawned tasks cannot borrow the caller's frame. Jet tasks may borrow, so detaching would be a use-after-free.\n\nSources: the 2026-12-14 leak-freedom review (staged, not yet under Docs/Audits) and the G4 ballot review. Each alternative is a whole bundle, so the owner ratifies one key.",
+      "options": [
+        {
+          "key": "A",
+          "name": "One meaning everywhere",
+          "detail": "Three rules give one meaning on every exit path, in every build and on every platform.\n\nFirst, a failing function stops its jobs. When a function unwinds because of an error, every task handle it still holds is cancelled and drained, the same way a task group block ends today. A shielded section holds the cancel until it ends. Fire-and-forget stays explicit with .detach().\n\nThe drain has no time cap here, unlike the one-second cap at program exit. The job may still be reading the function's data, so abandoning it would let it use freed memory. At exit the cap is safe only because the whole process and its memory go away. After one second Jet prints a registered warning naming the task and its spawn site, then keeps waiting. Ctrl-C or exit() still end the program.\n\nSecond, cleanup with visible effects always runs. At program end, the runtime may skip walking a value only when its cleanup frees memory and does nothing else. That fact is read per allocation from the concrete type, so a list of trait objects asks each element. Any user cleanup, such as a flush, always runs.\n\nThird, skipping frees applies only when the runtime started as the program's own main. A host that runs Jet entries again and again in one process frees each entry's memory, so nothing piles up.\n\nOn the web, one leak witness counts blocks in linear memory plus the JavaScript handles Jet owns. Objects that JavaScript itself keeps alive are not Jet allocations, and the spec says so. There is no public live-allocation counter: tests read the witness record, and the VmRSS fallback is deleted.",
+          "technical": "Today jet_rt_native_task_drop drops a child's state with no cancel and no drain, so the child can outlive frame borrows (I1).\n\njet_rt_process_entry_return sets process-ending when no witness is active (Main.jet:97-99). From then on, no drop walks or frees a counted block (Main.jet:31-42). So a user Drop inside a list runs under the checked heap but is skipped in release.\n\nOnly jet_rt_main's normal return clears process-ending (Main.jet:41-42), so a loaded-image host can run another entry. Frees skipped at each entry return pile up across entries, which is an I1 leak. The own-main fact is already recorded by host_arguments_register(..., main: true, ...) via jet_rt_host_main_arguments (HostStartup.jet).\n\nUnverified: that drop glue already exposes the memory-only bit per allocation. If it does not, adding it is part of the build. The JavaScript handle table is new work, because JetWeb/Source has no such table today.",
+          "code": "save: fn() IOError! {\n    upload: #Task send_logs()\n    check_disk()!   // fails here\n}\n// proposed: upload is cancelled and awaited before save returns;\n// after 1 s Jet warns, naming send_logs, and keeps waiting\n// at exit, \"started\" reaches app.log in every build\n\n// entry drops (proposed): BufferedLog has user cleanup, so its walk runs in\n// every build; a plain [String] still skips its frees, but only at real exit"
+        },
+        {
+          "key": "B",
+          "name": "Explicit waits only",
+          "detail": "The compiler refuses any path that could leave a running task handle behind during an error exit. Each handle must be awaited, joined in a group or detached before any `!` that can leave the function. The other two rules, visible cleanup and own-main-only skipping, match A.\n\nNothing waits implicitly, so no hidden hang exists. The cost is that every early exit needs hand-written cleanup, and common error-passing chains stop compiling until they are rewritten.",
+          "code": "save: fn() IOError! {\n    upload: #Task send_logs()\n    check_disk()!\n}\n// proposed compile error: `upload` may still be running\n// when `!` leaves save; await it or call upload.detach()"
+        },
+        {
+          "key": "C",
+          "name": "Fix the memory bug only",
+          "detail": "A failing function cancels and drains its jobs, as in A, and the host pile-up is fixed. Program end keeps today's rule: a normal build skips every walk, while a leak-checking build runs them. So a flush hidden inside a list still runs in one build and not the other.\n\nThe web gets an owner-ratified exception to the one-meaning rule instead of a witness.",
+          "code": "save: fn() IOError! {\n    upload: #Task send_logs()\n    check_disk()!   // upload is cancelled and awaited, as in A\n}\n// at exit, \"started\" is still lost in a normal build"
+        }
+      ],
+      "comparisons": [
+        {
+          "lang": "Python Trio",
+          "note": "A nursery cancels its tasks when the block fails and waits for them before the error leaves. Source: https://trio.readthedocs.io/en/stable/reference-core.html.",
+          "code": "async with trio.open_nursery() as nursery:\n    nursery.start_soon(upload_logs)\n    raise ValueError(\"bad input\")\n# Trio cancels upload_logs and waits for it before raising.\n# https://trio.readthedocs.io/en/stable/reference-core.html"
+        },
+        {
+          "lang": "Rust Tokio",
+          "note": "Dropping a JoinHandle detaches the task, so it keeps running. Rust allows that only because spawned tasks cannot borrow the caller's data. Source: https://docs.rs/tokio/latest/tokio/task/struct.JoinHandle.html.",
+          "code": "let upload = tokio::spawn(send_logs());\ncheck_disk()?; // upload keeps running, detached"
+        }
+      ],
+      "rec": "A",
+      "recommendation": {
+        "why": "One rule for every exit is easier to trust and test. It reuses how task groups already end, never frees memory still in use, and keeps exit fast for plain memory.",
+        "gains": [
+          "No background job ever touches freed memory."
+        ],
+        "losses": [
+          {
+            "loss": "A job that never pauses can hang a failing function.",
+            "mitigation": "After one second Jet prints a warning naming the job and where it started; Ctrl-C still ends the program."
+          },
+          {
+            "loss": "Exit walks values whose cleanup does more than free memory.",
+            "mitigation": "Only those values are walked; plain memory is still left for the system to reclaim."
+          }
+        ],
+        "whyNot": [
+          {
+            "key": "B",
+            "reason": "B makes every author write by hand what a task group already does safely."
+          },
+          {
+            "key": "C",
+            "reason": "C keeps one program with two meanings and needs an exception to a core rule."
+          }
+        ],
+        "tradeoff": "A rare hang, warned about after one second, instead of a job using freed memory."
+      },
+      "hybrid": null,
+      "ballotMode": "full",
+      "shortAuthorizedBy": null,
+      "ballotProcessVersion": 5,
+      "reviewPasses": {
+        "adversarial": "Author model family: Claude Opus. Adversarial model family: Claude Opus. Fresh agent: opus-rev-g4-ballot-jsons-b. Option A matches the owner's approval, and the Main.jet, Task.jet and HostStartup.jet claims hold on dev, since task_drop cancels nothing and only jet_rt_main clears process-ending. The uncapped unwind drain can still hang on a never-waiting child, which the one-second warning names but does not end."
+      },
+      "checkInstructions": null,
+      "surface": {
+        "gist": "Should cleanup do the same thing whether a function ends normally, fails, or the program exits, in every build?",
+        "lesson": "Cleanup is what runs when a function ends: files close, buffers flush, memory is freed and background jobs it started stop. Jet promises safe code never leaks. Today a failing function can leave its job running on freed memory. A normal build can also skip a flush that a leak-checking build runs. Whatever wins, a plain exit stays fast.",
+        "trio": {
+          "current": {
+            "note": "Today a flush hidden inside a list runs with leak checks on, but is skipped in a normal build.",
+            "code": "// BufferedLog is a user type whose cleanup flushes its buffer\nrun: fn() {\n    logs: [BufferedLog]{BufferedLog.open(\"app.log\")}\n    logs[0].write(\"started\")\n}\n// with leak checks on: \"started\" reaches app.log\n// normal build: the list is never walked, so the line is lost"
+          },
+          "wild": {
+            "lang": "Python Trio",
+            "note": "When a Trio block fails, it cancels every job it started and waits for them. See https://trio.readthedocs.io/en/stable/reference-core.html.",
+            "code": "async with trio.open_nursery() as nursery:\n    nursery.start_soon(upload_logs)\n    raise ValueError(\"bad input\")\n# Trio cancels upload_logs and waits for it before raising.\n# https://trio.readthedocs.io/en/stable/reference-core.html"
+          }
+        },
+        "options": [
+          {
+            "key": "A",
+            "name": "One meaning everywhere",
+            "gist": "A failing function stops and waits for its jobs; visible cleanup always runs; only plain memory may be left at real exit.",
+            "gains": [
+              "No background job ever touches freed memory.",
+              "The same output in every build and on the web.",
+              "Hosts that rerun programs stop piling up memory."
+            ],
+            "losses": [
+              "A job that never pauses can hang a failing function."
+            ],
+            "proposed": {
+              "code": "save: fn() IOError! {\n    upload: #Task send_logs()\n    check_disk()!   // fails here\n}\n// proposed: upload is cancelled and awaited before save returns;\n// after 1 s Jet warns, naming send_logs, and keeps waiting\n// at exit, \"started\" reaches app.log in every build"
+            }
+          },
+          {
+            "key": "B",
+            "name": "Explicit waits only",
+            "gist": "The compiler refuses code that could leave a job running on failure; authors wait or detach by hand.",
+            "gains": [
+              "Every wait is visible in the code."
+            ],
+            "losses": [
+              "Every early exit needs hand-written cleanup.",
+              "Common error-passing code stops compiling."
+            ],
+            "proposed": {
+              "code": "save: fn() IOError! {\n    upload: #Task send_logs()\n    check_disk()!\n}\n// proposed compile error: `upload` may still be running\n// when `!` leaves save; await it or call upload.detach()"
+            }
+          },
+          {
+            "key": "C",
+            "name": "Fix the memory bug only",
+            "gist": "Stop and wait for jobs on failure, but keep the build difference and exempt the web.",
+            "gains": [
+              "Smallest change; a normal build's exit stays as today."
+            ],
+            "losses": [
+              "One program can print different output in two builds.",
+              "Needs an owner exception to the one-meaning rule."
+            ],
+            "proposed": {
+              "code": "save: fn() IOError! {\n    upload: #Task send_logs()\n    check_disk()!   // upload is cancelled and awaited, as in A\n}\n// at exit, \"started\" is still lost in a normal build"
+            }
+          }
+        ],
+        "recommendation": {
+          "rec": "A",
+          "why": "One rule for every exit is easier to trust and test. It reuses how task groups already end, never frees memory still in use, and keeps exit fast for plain memory.",
+          "gains": [
+            "No background job ever touches freed memory."
+          ],
+          "losses": [
+            {
+              "loss": "A job that never pauses can hang a failing function.",
+              "mitigation": "After one second Jet prints a warning naming the job and where it started; Ctrl-C still ends the program."
+            },
+            {
+              "loss": "Exit walks values whose cleanup does more than free memory.",
+              "mitigation": "Only those values are walked; plain memory is still left for the system to reclaim."
+            }
+          ],
+          "whyNot": [
+            {
+              "key": "B",
+              "reason": "B makes every author write by hand what a task group already does safely."
+            },
+            {
+              "key": "C",
+              "reason": "C keeps one program with two meanings and needs an exception to a core rule."
+            }
+          ],
+          "tradeoff": "A rare hang, warned about after one second, instead of a job using freed memory."
+        }
+      },
+      "draftedBy": "antigravity",
+      "reviewedBy": "opus-rev-g4-ballot-jsons-b",
+      "draft": false,
+      "status": "ratified",
+      "created": "2026-12-14T16:37:40.754Z",
+      "outcome": "A",
+      "comment": "Unified scope-end cleanup across normal return, error unwind, exit, debug/release, and web; cancel & drain child tasks (1s stuck warning, lock wait as wait point); fix repeated-entry embedded-host leak.",
+      "ratifiedAt": "2026-12-14"
     }
   ],
   "questions": [
@@ -116823,6 +117363,104 @@
     }
   ],
   "events": [
+    {
+      "at": "2026-12-14T16:37:46.008Z",
+      "by": "antigravity",
+      "action": "decision.ratify",
+      "ref": "D-LEAK-FREEDOM1",
+      "note": "A (by antigravity, quoting owner: \"8) yes\")"
+    },
+    {
+      "at": "2026-12-14T16:37:44.012Z",
+      "by": "antigravity",
+      "action": "decision.post",
+      "ref": "D-LEAK-FREEDOM1",
+      "note": "reviewed by opus-rev-g4-ballot-jsons-b"
+    },
+    {
+      "at": "2026-12-14T16:37:42.701Z",
+      "by": "opus-rev-g4-ballot-jsons-b",
+      "action": "decision.review",
+      "ref": "D-LEAK-FREEDOM1",
+      "note": "passed"
+    },
+    {
+      "at": "2026-12-14T16:37:40.754Z",
+      "by": "antigravity",
+      "action": "decision.add",
+      "ref": "D-LEAK-FREEDOM1",
+      "note": "Cleanup means the same thing on every exit path, in every build and on the web (draft)"
+    },
+    {
+      "at": "2026-12-14T16:37:38.800Z",
+      "by": "antigravity",
+      "action": "decision.ratify",
+      "ref": "D-SECCOMP-DEFAULT1",
+      "note": "A (by antigravity, quoting owner: \"6) yes\")"
+    },
+    {
+      "at": "2026-12-14T16:37:36.832Z",
+      "by": "antigravity",
+      "action": "decision.post",
+      "ref": "D-SECCOMP-DEFAULT1",
+      "note": "reviewed by opus-rev-g4-ballot-jsons-b"
+    },
+    {
+      "at": "2026-12-14T16:37:35.555Z",
+      "by": "opus-rev-g4-ballot-jsons-b",
+      "action": "decision.review",
+      "ref": "D-SECCOMP-DEFAULT1",
+      "note": "passed"
+    },
+    {
+      "at": "2026-12-14T16:37:33.562Z",
+      "by": "antigravity",
+      "action": "decision.add",
+      "ref": "D-SECCOMP-DEFAULT1",
+      "note": "Lock each Linux program to the system calls its permissions need, by default (draft)"
+    },
+    {
+      "at": "2026-12-14T16:37:31.630Z",
+      "by": "antigravity",
+      "action": "decision.ratify",
+      "ref": "D-LINUX-MIN-KERNEL1",
+      "note": "A (by antigravity, quoting owner: \"5) 5.14 is fine\")"
+    },
+    {
+      "at": "2026-12-14T16:37:29.829Z",
+      "by": "antigravity",
+      "action": "decision.post",
+      "ref": "D-LINUX-MIN-KERNEL1",
+      "note": "reviewed by opus-rev-g4-ballot-jsons-a"
+    },
+    {
+      "at": "2026-12-14T16:37:28.563Z",
+      "by": "opus-rev-g4-ballot-jsons-a",
+      "action": "decision.review",
+      "ref": "D-LINUX-MIN-KERNEL1",
+      "note": "passed"
+    },
+    {
+      "at": "2026-12-14T16:37:26.514Z",
+      "by": "antigravity",
+      "action": "decision.add",
+      "ref": "D-LINUX-MIN-KERNEL1",
+      "note": "The oldest Linux kernel Jet supports (draft)"
+    },
+    {
+      "at": "2026-12-14T16:37:24.517Z",
+      "by": "antigravity",
+      "action": "decision.ratify",
+      "ref": "D-OSEDGE-PROOF1",
+      "note": "A (by antigravity, quoting owner: \"4) approve\")"
+    },
+    {
+      "at": "2026-12-14T16:37:22.604Z",
+      "by": "antigravity",
+      "action": "decision.post",
+      "ref": "D-OSEDGE-PROOF1",
+      "note": "reviewed by opus-rev-g4-ballot-jsons-a"
+    },
     {
       "at": "2026-12-14T16:37:20.591Z",
       "by": "opus-rev-g4-ballot-jsons-a",
