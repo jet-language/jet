@@ -3,7 +3,7 @@
     "version": 4,
     "project": "Jet",
     "nextNum": 7089,
-    "rev": 118150,
+    "rev": 118157,
     "ui": {
       "toggled": [
         "dec-group:syntax",
@@ -51364,7 +51364,7 @@
       "parentId": null,
       "needsAcceptance": false,
       "created": "2026-11-25T17:38:39.163Z",
-      "updated": "2026-12-14T15:36:46.761Z",
+      "updated": "2026-12-14T16:26:11.207Z",
       "updatedBy": "antigravity",
       "criteriaLastN": 7
     },
@@ -54513,7 +54513,7 @@
       "parentId": null,
       "needsAcceptance": false,
       "created": "2026-12-01T20:31:25.610Z",
-      "updated": "2026-12-14T16:25:57.810Z",
+      "updated": "2026-12-14T16:26:04.142Z",
       "updatedBy": "antigravity",
       "criteriaLastN": 7
     },
@@ -113828,10 +113828,156 @@
         }
       },
       "draftedBy": "antigravity",
-      "reviewedBy": null,
-      "draft": true,
-      "status": "open",
-      "created": "2026-12-14T16:25:57.810Z"
+      "reviewedBy": "opus-rev-g1-ballot-jsons",
+      "draft": false,
+      "status": "ratified",
+      "created": "2026-12-14T16:25:57.810Z",
+      "outcome": "A",
+      "comment": "Move Sender<T>/Receiver<T> methods to ordinary Core impl blocks over the existing native/web runtime channel engine (same seam as Condition), deleting BuildChannels.",
+      "ratifiedAt": "2026-12-14"
+    },
+    {
+      "id": "D-FIELDPATH-COERCE1",
+      "cardId": "c0trylxd",
+      "group": "language",
+      "title": "Passing a stored key path where a field address is expected",
+      "situation": "A key path is a typed name for a field, such as a user's city, and Jet already lets a stored key path stand in for a function that reads that field. This ballot also proposes that form and validation checks such as has_error_at take a field address instead, because an address can also hold list positions like the third step's title. That part changes an earlier ruling, which kept key paths on those checks. After it, a stored key path no longer fits those checks unless something converts it. We recommend converting it automatically, with no data lost, exactly as Jet already converts a key path into a function.",
+      "gist": "When a stored key path is passed where a field address is expected, should Jet convert it automatically?",
+      "lesson": "A key path, written KeyPath<User, String>, names one field and its value type. A field address, written FieldPath<User>, names a place in a value for error messages and may include list positions. Every key path is also a valid address. Jet already converts a key path into a reading function where one is expected.",
+      "explainer": "",
+      "story": "Omar builds a sign-up form. He keeps the key path for the city field in one variable, sorts users by it, and wants to highlight the city box when validation fails. He expects the same variable to work in both places.",
+      "inWild": "// Swift accepts a typed key path where a root-only key path is expected.\n// https://developer.apple.com/documentation/swift/partialkeypath\nlet city: KeyPath<User, String> = \\User.address.city\nlet place: PartialKeyPath<User> = city   // automatic, drops only the value type",
+      "detail": "Research summary. Swift's KeyPath<Root, Value> converts automatically to PartialKeyPath<Root>, which drops only the value type; this is the closest match to a field address. Kotlin property references are functions, so User::name works where a (User) -> String is expected, which matches the conversion Jet already ruled. Neither language asks for a written call to widen a path.\n\nThis ballot amends D-KEYPATH-CONTRACT1=A for five APIs: errors_at, has_error_at, with_error_at, FieldChecks.check(at:) and FieldError.is_at. That ruling names FieldPath<T> for index-step sites, but its technical text keeps errors_at and has_error_at on key paths and states is_at(path: KeyPath<T, V>). Here all five take FieldPath<T>, because an error address can hold index steps. Overloading each API for both types was considered and dropped, because it writes two signatures for one meaning (I8).\n\nBoth options assume this amendment, so ratifying A or B also ratifies it. If the owner wants the five APIs to keep key paths, neither option applies, and this ballot should be withdrawn rather than ratified.\n\nThe five APIs deliver the typed FieldPath<T> error locations of #7008 c7, which the owner moved there from #7006 c3, and the form and validation part of #7008 c4. Work on #7008 c7 waits for this ballot.\n\nWhat stays fixed whichever option wins: literal selectors such as .address.city already type-check where a FieldPath is expected, and index steps such as .steps[i].title are only for addresses. A literal selector that names no field of the root keeps its existing unknown-field error.",
+      "options": [
+        {
+          "key": "A",
+          "name": "Automatic, lossless conversion",
+          "detail": "Where a FieldPath<T> is expected, such as a parameter, binding, field or return type, a KeyPath<T, V> value is accepted and converted to its address. The conversion is lossless: a static key path has no index steps, so its address is exactly its field chain. It follows the same expected-type rule as the ratified KeyPath<T, V> to fn(T) -> V conversion under D-KEYPATH-CONTRACT1=A, and it applies only when the roots match.\n\nA stored KeyPath<Order, V> passed where a FieldPath<User> is expected is a type mismatch, not an unknown field. It gets a new registered diagnostic, E0190 KeyPathRootMismatch, with what, why and fix text and a UI snapshot. No diagnostic has ever used E0190, so no code is reused for a new meaning (I4). The fix text names the expected root and suggests a key path rooted there.\n\nAcceptance terms, part one. First, key_path_widens_to_field_path.case passes on O0, O1, O2 and web. Second, a cross-root stored key path is refused with E0190 on every tier, with its UI snapshot and a diagnostics coverage row. Third, the conversion shares one checker branch with the function conversion, with no FieldPath-only path.\n\nAcceptance terms, part two. Fourth, the spec states the rule next to the function conversion. Fifth, a generic-root call such as f(order, .lines[0].sku) infers T on every tier. Sixth, the five amended APIs take FieldPath<T>, and the #7008 c7 evidence names this ruling.",
+          "technical": "The address is the key path's rendered field chain, built by the one renderer that FieldError.path and decode errors share, so the conversion costs only a constant. Edge cases to cover: a composed then() path converts to its joined text. A key path to a list-typed field keeps no index. Nested optional fields keep their address. parse_patch paths and routing that pass key paths onward are unaffected.",
+          "code": "city: KeyPath<User, String>{.address.city}\nusers.sort_by(city)          // ruled: key path -> fn(User) -> String\nerr.has_error_at(city)       // A: key path -> FieldPath<User>, automatic\n\ntotal: KeyPath<Order, Int>{.total}\nerr.has_error_at(total)      // E0190: expected a path rooted at User"
+        },
+        {
+          "key": "B",
+          "name": "Written conversion method",
+          "detail": "Add a public method KeyPath<T, V>.as_field_path() -> FieldPath<T>, and accept only a selector or a FieldPath<T> where an address is expected. Every conversion is visible.\n\nBut it adds a public name for a conversion that can never fail or lose data. The same key path then converts to a function automatically but to an address only when written. Each form and validation call that holds a stored key path must spell the call. A stored key path passed without the call gets the existing value type mismatch error.",
+          "code": "city: KeyPath<User, String>{.address.city}\nusers.sort_by(city)                      // automatic\nerr.has_error_at(city.as_field_path())   // B: written conversion\nerr.has_error_at(city)                   // error: expected FieldPath<User>"
+        }
+      ],
+      "comparisons": [
+        {
+          "lang": "Swift",
+          "note": "A typed Swift key path converts automatically to a root-only key path: https://developer.apple.com/documentation/swift/partialkeypath.",
+          "code": "let place: PartialKeyPath<User> = \\User.address.city"
+        },
+        {
+          "lang": "Kotlin",
+          "note": "A Kotlin property reference works where a function is expected: https://kotlinlang.org/docs/reflection.html#property-references.",
+          "code": "users.sortedBy(User::name)"
+        }
+      ],
+      "rec": "A",
+      "recommendation": {
+        "why": "Option A applies the conversion rule Jet already has once more. Nothing is lost, since every key path is a valid address, and there is no new name.",
+        "gains": [
+          "Form checks read the same way as sorting code."
+        ],
+        "losses": [
+          {
+            "loss": "One more automatic conversion out of a key path.",
+            "mitigation": "It only drops the value type and follows the same rule as the function conversion."
+          }
+        ],
+        "whyNot": [
+          {
+            "key": "B",
+            "reason": "B adds a public name for a conversion that can never fail or lose data."
+          }
+        ],
+        "tradeoff": "One more lossless automatic conversion buys one consistent rule for key paths."
+      },
+      "hybrid": null,
+      "ballotMode": "full",
+      "shortAuthorizedBy": null,
+      "ballotProcessVersion": 5,
+      "reviewPasses": {
+        "adversarial": "Author model family: Claude. Adversarial model family: Claude. Fresh agent: opus-rev-g1-ballot-jsons-v2. All four earlier findings are fixed: it cites #7008 c4 and c7, states the five-API amendment, and refuses a cross-root path with a new unused code, E0190, plus a snapshot. Lane plans still map cross-root cases to E0302 and E0108, so align them before building."
+      },
+      "checkInstructions": null,
+      "surface": {
+        "gist": "When a stored key path is passed where a field address is expected, should Jet convert it automatically?",
+        "lesson": "A key path, written KeyPath<User, String>, names one field and its value type. A field address, written FieldPath<User>, names a place for error messages and may include list positions. Every key path is also a valid address. Jet already converts a key path into a reading function where one is expected.",
+        "trio": {
+          "current": {
+            "note": "Today a validation error's checks accept a key path of any root.",
+            "code": "city: KeyPath<User, String>{.address.city}\nusers.sort_by(city)      // ruled: works as a function\nerr.has_error_at(city)   // any root accepted today"
+          },
+          "wild": {
+            "lang": "Swift",
+            "note": "Swift widens a typed key path automatically. See https://developer.apple.com/documentation/swift/partialkeypath.",
+            "code": "let city: KeyPath<User, String> = \\User.address.city\nlet place: PartialKeyPath<User> = city   // automatic"
+          }
+        },
+        "options": [
+          {
+            "key": "A",
+            "name": "Automatic, lossless conversion",
+            "gist": "Accept a key path wherever a field address with the same root is expected.",
+            "gains": [
+              "Same rule as the existing function conversion.",
+              "No new name to learn."
+            ],
+            "losses": [
+              "One more automatic conversion out of a key path."
+            ],
+            "proposed": {
+              "code": "city: KeyPath<User, String>{.address.city}\nusers.sort_by(city)      // already automatic\nerr.has_error_at(city)   // A: automatic, same rule"
+            }
+          },
+          {
+            "key": "B",
+            "name": "Written conversion method",
+            "gist": "Require a call to .as_field_path() wherever an address is expected.",
+            "gains": [
+              "Every conversion is visible in the code."
+            ],
+            "losses": [
+              "Adds a new public method name.",
+              "One key path converts two ways: one automatic, one written."
+            ],
+            "proposed": {
+              "code": "city: KeyPath<User, String>{.address.city}\nusers.sort_by(city)                      // automatic\nerr.has_error_at(city.as_field_path())   // B: written"
+            }
+          }
+        ],
+        "recommendation": {
+          "rec": "A",
+          "why": "Option A applies the conversion rule Jet already has once more. Nothing is lost, since every key path is a valid address, and there is no new name.",
+          "gains": [
+            "Form checks read the same way as sorting code."
+          ],
+          "losses": [
+            {
+              "loss": "One more automatic conversion out of a key path.",
+              "mitigation": "It only drops the value type and follows the same rule as the function conversion."
+            }
+          ],
+          "whyNot": [
+            {
+              "key": "B",
+              "reason": "B adds a public name for a conversion that can never fail or lose data."
+            }
+          ],
+          "tradeoff": "One more lossless automatic conversion buys one consistent rule for key paths."
+        }
+      },
+      "draftedBy": "antigravity",
+      "reviewedBy": "opus-rev-g1-ballot-jsons-v2",
+      "draft": false,
+      "status": "ratified",
+      "created": "2026-12-14T16:26:06.089Z",
+      "outcome": "A",
+      "comment": "Automatic lossless coercion KeyPath<T, V> -> FieldPath<T> matching KeyPath -> fn(T) -> V; dedicated diagnostic code E0190 for cross-root mismatches.",
+      "ratifiedAt": "2026-12-14"
     }
   ],
   "questions": [
@@ -115977,6 +116123,55 @@
     }
   ],
   "events": [
+    {
+      "at": "2026-12-14T16:26:11.207Z",
+      "by": "antigravity",
+      "action": "decision.ratify",
+      "ref": "D-FIELDPATH-COERCE1",
+      "note": "A (by antigravity, quoting owner: \"5a) I guess coercion is fine\")"
+    },
+    {
+      "at": "2026-12-14T16:26:09.392Z",
+      "by": "antigravity",
+      "action": "decision.post",
+      "ref": "D-FIELDPATH-COERCE1",
+      "note": "reviewed by opus-rev-g1-ballot-jsons-v2"
+    },
+    {
+      "at": "2026-12-14T16:26:08.095Z",
+      "by": "opus-rev-g1-ballot-jsons-v2",
+      "action": "decision.review",
+      "ref": "D-FIELDPATH-COERCE1",
+      "note": "passed"
+    },
+    {
+      "at": "2026-12-14T16:26:06.089Z",
+      "by": "antigravity",
+      "action": "decision.add",
+      "ref": "D-FIELDPATH-COERCE1",
+      "note": "Passing a stored key path where a field address is expected (draft)"
+    },
+    {
+      "at": "2026-12-14T16:26:04.142Z",
+      "by": "antigravity",
+      "action": "decision.ratify",
+      "ref": "D-CHANNEL-METHODS1",
+      "note": "A (by antigravity, quoting owner: \"2) Yes\")"
+    },
+    {
+      "at": "2026-12-14T16:26:02.344Z",
+      "by": "antigravity",
+      "action": "decision.post",
+      "ref": "D-CHANNEL-METHODS1",
+      "note": "reviewed by opus-rev-g1-ballot-jsons"
+    },
+    {
+      "at": "2026-12-14T16:26:01.069Z",
+      "by": "opus-rev-g1-ballot-jsons",
+      "action": "decision.review",
+      "ref": "D-CHANNEL-METHODS1",
+      "note": "passed"
+    },
     {
       "at": "2026-12-14T16:25:57.810Z",
       "by": "antigravity",
