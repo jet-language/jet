@@ -3,7 +3,7 @@
     "version": 4,
     "project": "Jet",
     "nextNum": 7089,
-    "rev": 118157,
+    "rev": 118175,
     "ui": {
       "toggled": [
         "dec-group:syntax",
@@ -28221,7 +28221,7 @@
       "priority": "P0",
       "plan": "1. An ownership verifier pass after IR lowering. 2. A leak gate in the golden and cases suites, plus the compiler itself, using the checked allocator. 3. Fix every leak the two find, by lowering family. 4. An audit of every construct that could leak in safe code (shared values and cycles, tasks parked at exit, channels, globals, closures) with a structural rule for each, or an owner ballot where the rule is a language choice. 5. I1 in AGENTS.md states leak freedom.",
       "checkSteps": null,
-      "probe": null,
+      "probe": "git grep -n 'sync_sole' Compiler/JetRuntime/Source/Thread.jet",
       "visualMedia": [],
       "blockedBy": [],
       "assignee": null,
@@ -28396,8 +28396,8 @@
       "parentId": null,
       "needsAcceptance": false,
       "created": "2026-11-05T13:14:14.496Z",
-      "updated": "2026-12-12T16:45:58.211Z",
-      "updatedBy": "jet-reviewer",
+      "updated": "2026-12-14T16:36:52.916Z",
+      "updatedBy": "antigravity",
       "criteriaLastN": 13
     },
     {
@@ -31323,7 +31323,7 @@
       "priority": "P2",
       "plan": null,
       "checkSteps": "each item has a case or gate that fails when broken",
-      "probe": null,
+      "probe": "git grep -n 'os_seccomp' Compiler/JetBackend/Source/OS/Linux.jet",
       "visualMedia": [],
       "blockedBy": [],
       "assignee": null,
@@ -31475,8 +31475,8 @@
       "parentId": null,
       "needsAcceptance": false,
       "created": "2026-11-08T20:10:18.606Z",
-      "updated": "2026-11-22T02:10:23.718Z",
-      "updatedBy": "owner",
+      "updated": "2026-12-14T16:37:20.591Z",
+      "updatedBy": "opus-rev-g4-ballot-jsons-a",
       "criteriaLastN": 10
     },
     {
@@ -43366,7 +43366,7 @@
       "priority": "P1",
       "plan": null,
       "checkSteps": null,
-      "probe": null,
+      "probe": "git grep -n 'plugin.load' Core/Plugin/Plugin.jet",
       "visualMedia": [],
       "blockedBy": [],
       "assignee": null,
@@ -43587,8 +43587,8 @@
       "parentId": null,
       "needsAcceptance": false,
       "created": "2026-11-15T04:40:52.537Z",
-      "updated": "2026-12-12T15:43:50.522Z",
-      "updatedBy": "jet-reviewer",
+      "updated": "2026-12-14T16:36:55.374Z",
+      "updatedBy": "antigravity",
       "criteriaLastN": 19
     },
     {
@@ -48730,7 +48730,7 @@
       "priority": "P1",
       "plan": null,
       "checkSteps": null,
-      "probe": null,
+      "probe": "jet run Examples/Crypto/ExpertProjection.jet",
       "visualMedia": [],
       "blockedBy": [],
       "assignee": null,
@@ -48873,8 +48873,8 @@
       "parentId": null,
       "needsAcceptance": false,
       "created": "2026-11-15T11:29:21.054Z",
-      "updated": "2026-11-23T09:16:06.300Z",
-      "updatedBy": "Orchestrator",
+      "updated": "2026-12-14T16:37:16.447Z",
+      "updatedBy": "antigravity",
       "criteriaLastN": 12
     },
     {
@@ -113978,6 +113978,706 @@
       "outcome": "A",
       "comment": "Automatic lossless coercion KeyPath<T, V> -> FieldPath<T> matching KeyPath -> fn(T) -> V; dedicated diagnostic code E0190 for cross-root mismatches.",
       "ratifiedAt": "2026-12-14"
+    },
+    {
+      "id": "D-CRYPTO-EXPERT-GATE1",
+      "cardId": "c07py9jv",
+      "group": "api",
+      "title": "Who may pull raw encryption keys out of Jet",
+      "situation": "Jet's safe encryption calls keep keys sealed, but an expert module can hand back raw key bytes. Today any code, even a library deep in the dependency tree, may call it inside a trust-me block, and gets back a plain list that nobody wipes. This vote decides which permission guards raw key access and what it is called. We recommend a permission only the app itself can grant, named Secret.Expert, with exported keys kept in self-wiping memory.",
+      "gist": "Should raw encryption-key bytes leave Jet only when the app itself grants a permission, and what is it called?",
+      "lesson": "An expert crypto call can hand back a raw key as plain bytes. Whoever holds those bytes can copy, log or send the key. Jet's safe crypto calls never do this. Today the only guard is a trust-me block that any library may write. Whichever option wins, Jet still owes the browser and server-response blocks already approved for secrets.",
+      "explainer": "",
+      "story": "Priya maintains a backup tool that stores a signing seed in a hardware vault. She wants that one export to be visible in her app's package file. She also wants proof that no logging library she pulls in can copy a key, and that the seed is wiped once the backup finishes.",
+      "inWild": "// Web Crypto: a key created with extractable = false can never be exported.\nconst key = await crypto.subtle.generateKey(\n  { name: \"AES-GCM\", length: 256 }, false, [\"encrypt\", \"decrypt\"]);\nawait crypto.subtle.exportKey(\"raw\", key); // rejects with InvalidAccessError\n// https://developer.mozilla.org/en-US/docs/Web/API/SubtleCrypto/exportKey\n\n// Rust secrecy crate: secrets are wiped on drop and read only through expose_secret().\n// https://docs.rs/secrecy/latest/secrecy/",
+      "detail": "Today the compiler gate is a special case. E0510 (Compiler/JetSema/Source/Sema/Calls/Core.jet:252-269) refuses three kinds of call outside #Unsafe. They are any core.crypto.expert call, core.files.sealed.migrate_v1, and a non-safe core.crypto.vault member. The misuse check also skips callers inside #Unsafe (the unsafe_depth branch, Calls/Checking.jet:1693).\n\nFour export functions return a plain [U8] copy \"which the caller now has to wipe\" (Core/Crypto/Expert.jet:416-461). They are secret_bytes, shared_secret_bytes, signing_key_bytes and x25519_secret_bytes. #Credential denies DB, Exec, Net and Log (Compiler/Prelude/Markers.jet:997-1005) but has no wipe and no Browser or Response sink.\n\nOption A reuses the expert-effect rule that already ships. No package holds an expert effect until the main package names it (JetFoundation/Source/Policy/Authority.jet:249-251). Allowing the parent root does not grant the expert leaves under it (:289-297). A dependency gets one only through authority.grants, and deny wins as E0777. Meta.Code and Meta.Host are the precedent (Core/Compiler/Meta.jet:45,66).\n\nThe leaf covers exactly today's E0510 set, so no call loses its gate. That set is every public expert function, argon2id and ed25519_verify_strict included, plus migrate_v1 and raw vault key import. A proposed guard asserts the leaf set is a superset of today's E0510 set.\n\nSafe crypto is not affected. Each public expert function becomes a thin door over a private Core function with the same body and no leaf. Core's safe code (Crypto.jet:43, Jetc.jet:7, Files/Sealed.jet:229) calls the private function. The pattern already exists one level down: Expert.jet:61-65 and Crypto.jet:1836 call the private constant-time package __core_crypto_ct, which E0510 does not gate. Other Crypto.jet calls into it still sit in #Unsafe regions that no rule requires (Crypto.jet:1732,1830-1845).\n\nThe four export functions return the existing crypto.Secret holder, whose guarded buffer is wiped on drop or close (Crypto.jet:344-402). Bytes leave it only as a borrowed #Credential view through one leaf-carrying call, proposed name expert.reveal. #Credential gains the Browser and Response sinks that D-SECRETEDGE1=A gave #Secret; until they are built, export is a registered build refusal on web.\n\nRulings: this amends only D-CRYPTO-API1's gate sentence and the four export return types. It keeps and extends D-SECRETEDGE1=A, and keeps D-AUTHORITY-ROOTS1=A because both names sit under the existing Secret root, so no new root is added. It assumes the ratified, not yet built, D-UNSAFE-SCOPE1=A rename of #Unsafe to #Raw.\n\nCleanups in the same build delete E0510's module gate and the unsafe_depth branch. They also delete the crypto #Unsafe regions the gate required; the build recounts them, since the itemized source list sums to 50. The vault double gate goes too (Core/Crypto/Vault.jet:412-413), and Examples/Crypto/ExpertProjection.jet migrates in the same change.\n\nEdge cases: core.auth and Jetpack signing use the private path when they hold typed keys and carry the leaf when they really export bytes. #Scrub(Secret) is constant-time taint and unrelated. A tag on a return type is unverified today and is the first acceptance case.",
+      "options": [
+        {
+          "key": "A",
+          "name": "App-granted Secret.Expert",
+          "detail": "Raw key access needs the Secret.Expert permission, which only the main app can grant; a dependency gets it only through an explicit grant. The four export calls return a self-wiping holder, and the bytes leave it only as a borrowed view that cannot reach a database, subprocess, network, log, browser or server response.\n\nSafe crypto calls use a private internal path, so their callers need nothing new.",
+          "technical": "Expert leaf Secret.Expert under the ratified Secret root, declared in Core/Effects/Providers.jet:994-996. Main-package-only grant via Policy/Authority.jet:249-251. Public expert doors over private same-body functions. Export returns crypto.Secret; expert.reveal returns a borrowed #Credential view. #Credential gains Browser and Response sinks.",
+          "code": "// the app's package.jet\nauthority: { allow: [Secret.Expert] }\n\nbackup: fn(key: crypto.SigningKey) -[Secret.Expert, FS.Replace]> IOError! {\n    seed: expert.signing_key_bytes(key)   // crypto.Secret, wiped on drop\n    files.write_bytes(\"vault/seed.bin\", expert.reveal(seed))!\n}"
+        },
+        {
+          "key": "B",
+          "name": "App-granted Secret.Expose",
+          "detail": "The same mechanism as A under the name Secret.Expose. It reads well for key export, but the same permission also guards caller-chosen nonce encryption, where the risk is reusing a one-time number rather than exposing a key.",
+          "technical": "Identical to A except the leaf is spelled Secret.Expose.",
+          "code": "// the app's package.jet\nauthority: { allow: [Secret.Expose] }\n\nbackup: fn(key: crypto.SigningKey) -[Secret.Expose, FS.Replace]> IOError! {\n    seed: expert.signing_key_bytes(key)\n    files.write_bytes(\"vault/seed.bin\", expert.reveal(seed))!\n}"
+        },
+        {
+          "key": "C",
+          "name": "Keep the trust-me block",
+          "detail": "Keep D-CRYPTO-API1's gate as written: expert crypto runs only inside a trust-me block, which becomes #Raw after the planned rename. Any package may still write that block, exported keys stay plain lists, and a disclosure hazard is filed as a memory-safety duty.",
+          "technical": "E0510 module gate and the unsafe_depth misuse branch stay; Expert.jet return types stay [U8].",
+          "code": "#Raw(\"expert cryptography is an explicit opt-in\") {\n    seed: expert.signing_key_bytes(signer)   // plain [U8]\n}"
+        }
+      ],
+      "comparisons": [
+        {
+          "lang": "Web Crypto",
+          "note": "A key is exportable only if its creator set extractable to true; otherwise exportKey rejects with InvalidAccessError. Source: https://developer.mozilla.org/en-US/docs/Web/API/SubtleCrypto/exportKey",
+          "code": "const key = await crypto.subtle.generateKey(\n  { name: \"AES-GCM\", length: 256 }, false, [\"encrypt\", \"decrypt\"]);\nawait crypto.subtle.exportKey(\"raw\", key); // throws"
+        },
+        {
+          "lang": "Rust secrecy",
+          "note": "SecretBox wipes its value on drop and gives access only through the ExposeSecret trait, so every read is explicit and easy to audit. Source: https://docs.rs/secrecy/latest/secrecy/",
+          "code": "let key: SecretBox<[u8; 32]> = SecretBox::new(Box::new(bytes));\nlet view: &[u8; 32] = key.expose_secret(); // the only way in"
+        }
+      ],
+      "rec": "A",
+      "recommendation": {
+        "why": "Only the app can grant it, so libraries cannot copy keys out. Safe crypto calls need nothing new. Exported keys wipe themselves, and the name covers both key export and nonce misuse.",
+        "gains": [
+          "Libraries need an explicit grant from the app to export keys.",
+          "Every exported key is wiped and kept out of logs and networks."
+        ],
+        "losses": [
+          {
+            "loss": "Four expert export calls return a holder, not plain bytes.",
+            "mitigation": "One call, expert.reveal, lends the bytes, and the compiler error for old code names that call."
+          },
+          {
+            "loss": "Key export is refused on web until browser blocks exist.",
+            "mitigation": "Native builds work at once, and the web refusal is a registered error naming the missing block."
+          }
+        ],
+        "whyNot": [
+          {
+            "key": "B",
+            "reason": "Same safety, but the name misdescribes the nonce calls it also guards."
+          },
+          {
+            "key": "C",
+            "reason": "Any library could still export keys silently, into plain bytes nobody wipes."
+          }
+        ],
+        "tradeoff": "Expert code gains one explicit permission and one reveal call; safe crypto code is unchanged."
+      },
+      "hybrid": null,
+      "ballotMode": "full",
+      "shortAuthorizedBy": null,
+      "ballotProcessVersion": 5,
+      "reviewPasses": {
+        "adversarial": "Author model family: Claude Opus. Adversarial model family: Claude Opus. Fresh agent: opus-rev-g4-ballot-jsons-a. The review found the gated-call list excluded argon2id and ed25519_verify_strict, contradicting its own no-call-loses-its-gate guard, and examples spelled a non-canonical Unit return. Both are fixed, and every cited source line was rechecked on dev."
+      },
+      "checkInstructions": null,
+      "surface": {
+        "gist": "Should raw encryption-key bytes leave Jet only when the app itself grants a permission, and what is it called?",
+        "lesson": "An expert crypto call can hand back a raw key as plain bytes. Whoever holds those bytes can copy, log or send the key. Jet's safe crypto calls never do this. Today the only guard is a trust-me block that any library may write. Whichever option wins, Jet still owes the browser and server-response blocks already approved for secrets.",
+        "trio": {
+          "current": {
+            "note": "Any package may export a key inside a trust-me block, and the bytes come back unwiped.",
+            "code": "// Examples/Crypto/ExpertProjection.jet (excerpt, today)\n#Unsafe(\"expert cryptography is an explicit opt-in\") {\n    seed: expert.signing_key_bytes(signer)   // plain [U8], never wiped\n    raw_signature: expert.ed25519_sign(seed, message) !! return\n}"
+          },
+          "wild": {
+            "lang": "Web Crypto",
+            "note": "Browsers refuse to export a key unless its creator marked it extractable. Source: https://developer.mozilla.org/en-US/docs/Web/API/SubtleCrypto/exportKey",
+            "code": "// extractable = false, so exportKey() rejects with InvalidAccessError\nconst key = await crypto.subtle.generateKey(\n  { name: \"AES-GCM\", length: 256 }, false, [\"encrypt\", \"decrypt\"]);\nawait crypto.subtle.exportKey(\"raw\", key); // throws"
+          }
+        },
+        "options": [
+          {
+            "key": "A",
+            "name": "App-granted Secret.Expert",
+            "gist": "Only the app grants raw-key access, named Secret.Expert; exported keys stay in self-wiping memory.",
+            "gains": [
+              "A library can never quietly copy keys out.",
+              "Exported keys wipe themselves and stay out of logs and networks.",
+              "The name also fits nonce misuse, not only key exposure."
+            ],
+            "losses": [
+              "Four expert export calls return a holder instead of plain bytes."
+            ],
+            "proposed": {
+              "code": "// Before\n#Unsafe(\"expert cryptography is an explicit opt-in\") {\n    seed: expert.signing_key_bytes(signer)\n}\n// After (proposed; not run). The app's package.jet says:\n//   authority: { allow: [Secret.Expert] }\nbackup: fn(key: crypto.SigningKey) -[Secret.Expert, FS.Replace]> IOError! {\n    seed: expert.signing_key_bytes(key)   // crypto.Secret, wiped on drop\n    files.write_bytes(\"vault/seed.bin\", expert.reveal(seed))!\n}"
+            }
+          },
+          {
+            "key": "B",
+            "name": "App-granted Secret.Expose",
+            "gist": "The same app-only rule and self-wiping keys, named Secret.Expose.",
+            "gains": [
+              "The name reads plainly as code that exposes secret bytes."
+            ],
+            "losses": [
+              "The name mislabels nonce calls, whose risk is reuse, not exposure.",
+              "Four expert export calls return a holder instead of plain bytes."
+            ],
+            "proposed": {
+              "code": "// After (proposed; not run). The app's package.jet says:\n//   authority: { allow: [Secret.Expose] }\nbackup: fn(key: crypto.SigningKey) -[Secret.Expose, FS.Replace]> IOError! {\n    seed: expert.signing_key_bytes(key)   // crypto.Secret, wiped on drop\n    files.write_bytes(\"vault/seed.bin\", expert.reveal(seed))!\n}"
+            }
+          },
+          {
+            "key": "C",
+            "name": "Keep the trust-me block",
+            "gist": "Expert crypto stays behind a trust-me block, renamed with the planned Raw spelling.",
+            "gains": [
+              "No API change; existing expert code keeps working."
+            ],
+            "losses": [
+              "Any library can still export keys without the app knowing.",
+              "Treats a key leak as a memory-safety risk, which it is not.",
+              "Exported keys stay in plain lists nobody wipes."
+            ],
+            "proposed": {
+              "code": "// After (proposed; the planned rename only)\n#Raw(\"expert cryptography is an explicit opt-in\") {\n    seed: expert.signing_key_bytes(signer)   // still plain [U8]\n}"
+            }
+          }
+        ],
+        "recommendation": {
+          "rec": "A",
+          "why": "Only the app can grant it, so libraries cannot copy keys out. Safe crypto calls need nothing new. Exported keys wipe themselves, and the name covers both key export and nonce misuse.",
+          "gains": [
+            "Libraries need an explicit grant from the app to export keys.",
+            "Every exported key is wiped and kept out of logs and networks."
+          ],
+          "losses": [
+            {
+              "loss": "Four expert export calls return a holder, not plain bytes.",
+              "mitigation": "One call, expert.reveal, lends the bytes, and the compiler error for old code names that call."
+            },
+            {
+              "loss": "Key export is refused on web until browser blocks exist.",
+              "mitigation": "Native builds work at once, and the web refusal is a registered error naming the missing block."
+            }
+          ],
+          "whyNot": [
+            {
+              "key": "B",
+              "reason": "Same safety, but the name misdescribes the nonce calls it also guards."
+            },
+            {
+              "key": "C",
+              "reason": "Any library could still export keys silently, into plain bytes nobody wipes."
+            }
+          ],
+          "tradeoff": "Expert code gains one explicit permission and one reveal call; safe crypto code is unchanged."
+        }
+      },
+      "draftedBy": "antigravity",
+      "reviewedBy": "opus-rev-g4-ballot-jsons-a",
+      "draft": false,
+      "status": "ratified",
+      "created": "2026-12-14T16:36:56.673Z",
+      "outcome": "A",
+      "comment": "Gate raw crypto key export & expert algorithms under expert effect leaf Secret.Expert with self-wiping secret holders; safe crypto uses private internal path.",
+      "ratifiedAt": "2026-12-14"
+    },
+    {
+      "id": "D-STARTUP-STATE1",
+      "cardId": "c07py9jv",
+      "group": "design",
+      "title": "Replacing the runtime's start-up promises with one real check",
+      "situation": "Jet's runtime sets up dozens of shared values while a program starts, before any second thread exists. Forty-six of those writes each carry a hand-written promise that no other thread is running, and nothing checks them. This vote decides what replaces the promises, including at a restart inside a copied busy server, and how the compiler learns which functions are start-up code. We recommend one real check at start and restart, a compiler rule, and a visible marker word on start-up functions.",
+      "gist": "How should Jet prove start-up values are written before other threads exist, instead of trusting 46 written promises?",
+      "lesson": "A thread is a second line of work running at the same time. Start-up values are safe to write freely only while one thread exists. Today each such write carries a written promise that nothing checks. Whichever option wins, Jet still needs a restart check that works inside a copied server process, and the old promises get deleted.",
+      "explainer": "",
+      "story": "Tomas maintains Jet's runtime and adds a new start-up table for the network poller. Today he copies the same promise text again and hopes it is true. He wants the compiler to tell him when a start-up write can run after a thread starts.",
+      "inWild": "// Go: package initialization runs in a single goroutine before main.\nvar table map[string]int\nfunc init() { table = loadTable() }\nfunc main() { serve(table) }\n// https://go.dev/ref/spec#Package_initialization",
+      "detail": "Today 46 start-up #Unsafe regions carry the reason \"runtime-init runs before any other thread exists\", spread over 40 files in Compiler/JetRuntime/Source. Tools/Agent/UnsafeRatchet.jet:272 classifies them by a regex over that reason text. The start-up roots are // runtime-init: comment lines that Tools/Agent/RuntimeGenerators.jet:1123-1243 parses into .init_array hooks, so they are not language facts.\n\nThe run-time check asks whether this process has another thread now. A word records the pid of the process that last started or attached a second thread (thread start and jet_rt_thread_attach, Compiler/JetRuntime/Source/Thread.jet:194-229). The check passes when that word is 0 or names a different pid, since fork copies only the calling thread.\n\nThat is the pattern sync_sole_clearer already uses for a fork child (Compiler/JetRuntime/Source/Sync.jet:370-375). Reusing the sole-thread flag would be wrong: sync_sole_drained only goes from 0 to 1 and is copied across fork. jet_rt_host_restart (HostStartup.jet:85-89) runs in a forked child of a shared-Core server, so that flag would fault a child that is really single-threaded.\n\nThe check runs once at the head of the generated start-up sequence and once at the head of jet_rt_host_restart. A failure is a new registered runtime fault with what, why and fix text and a snapshot.\n\nThe compiler proof requires every write to a start-up word to be reachable only from a start-up root, before any thread spawn or signal arming. This is the phase-rule cost the earlier draft listed; it is the price of deleting the promises, not an extra.\n\nThe options differ in how the compiler learns the roots. Option A adds a registered marker on start-up functions; I7 requires its spelling to be ratified on its own syntax ballot. The generator then reads the marker instead of the comment. Option B makes the generator's lifecycle list a build input to checking, with no new syntax.\n\nCleanups in the same batch: words published from signal handlers (PerfSamples) become atomics, shared-state regions become Shared cells or kernel lock cells, and E3219's fix text names the new rule. sema_effect_raw_storage_words (Effects/Checks.jet:2334-2363) is deleted together with the D-UNSAFE-SCOPE1 build.\n\nEdge cases: restart from a server that has started threads passes by the pid rule, and is the first acceptance case. User packages get no start-up phase; their process state uses #Persist or Shared per D-CORE-GLOBAL-STATE1=A. An embedding host thread must attach before calling Jet, under D-FFI-VOUCH1; that every embedding path records foreign threads is unverified and is the second acceptance case.\n\nThis ballot blocks the exemption work on #7086. #6976 c3 asks for one audited once-only primitive with a start-up-state count of 1; the single run-time check is that one audited site.",
+      "options": [
+        {
+          "key": "A",
+          "name": "Marked start-up functions",
+          "detail": "Runtime start-up functions carry a registered marker. The compiler proves every write to a start-up value happens only on a path from a marked function, before any thread starts. One run-time check at start and at restart confirms no other thread exists in this process. The marker is refused outside runtime packages, and its spelling comes back as its own syntax ballot.",
+          "technical": "New Data/Syntax marker row (spelling pending). Sema reachability rule over start-up roots. RuntimeGenerators reads the marker instead of the // runtime-init: comment. Pid-keyed thread word set at thread start and jet_rt_thread_attach.",
+          "code": "// marked as start-up code (spelling pending approval)\n#Export(c) jet_rt_time_host_init: fn() {\n    time_host_root = root   // proven to run before any thread starts\n}"
+        },
+        {
+          "key": "B",
+          "name": "Read the generated start-up list",
+          "detail": "The same run-time check and compiler proof as A, but with no marker. The compiler reads the start-up list that the runtime generator already writes, and treats each listed function as start-up code. There is no new syntax, but checking now depends on a generated file that a reader of the function cannot see.",
+          "technical": "The generator's lifecycle list becomes an input to sema for runtime packages.",
+          "code": "// no marker: listed in the generated start-up list\n#Export(c) jet_rt_time_host_init: fn() {\n    time_host_root = root\n}"
+        },
+        {
+          "key": "C",
+          "name": "Set-once cells",
+          "detail": "Each start-up value becomes a cell that may be set once, and every read checks that it was set. This needs no start-up rule in the compiler. Every read pays a check, including hot runtime paths, and jet_rt_host_restart legitimately sets values a second time, so it would need a special case.",
+          "technical": "A once-cell type with an atomic state word per value.",
+          "code": "// each value is a set-once cell:\n// a second set fails; every read checks the cell was set"
+        }
+      ],
+      "comparisons": [
+        {
+          "lang": "Go",
+          "note": "Package initialization runs in a single goroutine, sequentially, before main, so init writes need no lock. Source: https://go.dev/ref/spec#Package_initialization",
+          "code": "func init() { table = loadTable() }"
+        },
+        {
+          "lang": "Rust",
+          "note": "std::sync::OnceLock sets a value once and checks its state on every get, which is option C's cost. Source: https://doc.rust-lang.org/std/sync/struct.OnceLock.html",
+          "code": "static TABLE: OnceLock<Table> = OnceLock::new();\nlet t = TABLE.get_or_init(load_table);"
+        }
+      ],
+      "rec": "A",
+      "recommendation": {
+        "why": "One real check replaces 46 promises. The marker shows start-up code where it is written, not in a hidden generated file.",
+        "gains": [
+          "Start-up writes are proven by the compiler and checked once when running.",
+          "User code gains nothing new to learn."
+        ],
+        "losses": [
+          {
+            "loss": "Adds one runtime-only marker word that needs a spelling vote.",
+            "mitigation": "The compiler refuses the marker outside runtime packages with a registered error, so user code never sees it."
+          }
+        ],
+        "whyNot": [
+          {
+            "key": "B",
+            "reason": "It avoids new syntax but makes checking depend on a hidden generated file."
+          },
+          {
+            "key": "C",
+            "reason": "Every read pays a check, and the restart path that sets values again breaks."
+          }
+        ],
+        "tradeoff": "One small runtime-only word in exchange for deleting 46 unchecked promises."
+      },
+      "hybrid": null,
+      "ballotMode": "full",
+      "shortAuthorizedBy": null,
+      "ballotProcessVersion": 5,
+      "reviewPasses": {
+        "adversarial": "Author model family: Claude Opus. Adversarial model family: Claude Opus. Fresh agent: opus-rev-g4-ballot-jsons-a. The review found the recommendation credited A with the restart check that B also gets, and a draft question number leaked into the detail. The fix credits A only with its visible marker and removes the number."
+      },
+      "checkInstructions": null,
+      "surface": {
+        "gist": "How should Jet prove start-up values are written before other threads exist, instead of trusting 46 written promises?",
+        "lesson": "A thread is a second line of work running at the same time. Start-up values are safe to write freely only while one thread exists. Today each such write carries a written promise that nothing checks. Whichever option wins, Jet still needs a restart check that works inside a copied server process, and the old promises get deleted.",
+        "trio": {
+          "current": {
+            "note": "Each start-up write carries its own unchecked promise, and a script finds them by matching the promise text.",
+            "code": "// Compiler/JetRuntime/Source/HostTime.jet (excerpt, today)\n// runtime-init: 4 when time_host_root\n#Export(c) jet_rt_time_host_init: fn() {\n    root: jet_rt_alloc(I64{56}, I64{8})\n    #Unsafe(\"runtime-init runs before any other thread exists\") { time_host_root = root }\n}"
+          },
+          "wild": {
+            "lang": "Go",
+            "note": "Go runs every init function in one goroutine before main, so init code writes package values without locks. Source: https://go.dev/ref/spec#Package_initialization",
+            "code": "var table map[string]int\n\n// The language runs init before main, on one goroutine.\nfunc init() { table = loadTable() } // plain write, no lock\n\nfunc main() { serve(table) }"
+          }
+        },
+        "options": [
+          {
+            "key": "A",
+            "name": "Marked start-up functions",
+            "gist": "A visible marker on runtime start-up functions; the compiler proves their writes come first.",
+            "gains": [
+              "46 unchecked promises become one checked rule.",
+              "Start-up code is marked where it is written.",
+              "No hidden generated file decides what counts as start-up code."
+            ],
+            "losses": [
+              "Adds one runtime-only marker word, whose spelling needs your approval."
+            ],
+            "proposed": {
+              "code": "// Before\n#Export(c) jet_rt_time_host_init: fn() {\n    #Unsafe(\"runtime-init runs before any other thread exists\") { time_host_root = root }\n}\n// After (proposed; not run). The function carries the start-up\n// marker, whose spelling comes to you separately.\n#Export(c) jet_rt_time_host_init: fn() {\n    time_host_root = root   // compiler proves: start-up path only\n}"
+            }
+          },
+          {
+            "key": "B",
+            "name": "Read the generated start-up list",
+            "gist": "No new word; the compiler reads the start-up list the runtime build already makes.",
+            "gains": [
+              "No new syntax to approve."
+            ],
+            "losses": [
+              "Checking depends on a generated file nobody sees in the code.",
+              "Start-up code looks like ordinary code where it is written."
+            ],
+            "proposed": {
+              "code": "// After (proposed; not run). No marker: the compiler reads the\n// generated start-up list to learn this is start-up code.\n#Export(c) jet_rt_time_host_init: fn() {\n    time_host_root = root\n}"
+            }
+          },
+          {
+            "key": "C",
+            "name": "Set-once cells",
+            "gist": "Each start-up value becomes a cell that may be set once and checks every read.",
+            "gains": [
+              "No start-up rule in the compiler."
+            ],
+            "losses": [
+              "Every read pays a check, including the busiest paths.",
+              "Breaks the restart path, which must register values again."
+            ],
+            "proposed": {
+              "code": "// After (proposed; not run). Each value is a set-once cell:\n// a second set fails, and every read checks the cell was set.\n// The restart path, which sets values again, needs a special case."
+            }
+          }
+        ],
+        "recommendation": {
+          "rec": "A",
+          "why": "One real check replaces 46 promises. The marker shows start-up code where it is written, not in a hidden generated file.",
+          "gains": [
+            "Start-up writes are proven by the compiler and checked once when running.",
+            "User code gains nothing new to learn."
+          ],
+          "losses": [
+            {
+              "loss": "Adds one runtime-only marker word that needs a spelling vote.",
+              "mitigation": "The compiler refuses the marker outside runtime packages with a registered error, so user code never sees it."
+            }
+          ],
+          "whyNot": [
+            {
+              "key": "B",
+              "reason": "It avoids new syntax but makes checking depend on a hidden generated file."
+            },
+            {
+              "key": "C",
+              "reason": "Every read pays a check, and the restart path that sets values again breaks."
+            }
+          ],
+          "tradeoff": "One small runtime-only word in exchange for deleting 46 unchecked promises."
+        }
+      },
+      "draftedBy": "antigravity",
+      "reviewedBy": "opus-rev-g4-ballot-jsons-a",
+      "draft": false,
+      "status": "ratified",
+      "created": "2026-12-14T16:37:04.026Z",
+      "outcome": "A",
+      "comment": "Replace 46 single-thread runtime promises with runtime sole-thread check (safe across forked restart) + sema start-up write rule + visible startup marker (spelling to owner before landing).",
+      "ratifiedAt": "2026-12-14"
+    },
+    {
+      "id": "D-RAW-INVENTORY-UNIT1",
+      "cardId": "c07py9jv",
+      "group": "architecture",
+      "title": "What Jet's count of risky runtime code measures",
+      "situation": "Jet keeps a count of the trust-me blocks in its runtime, and that count may only go down. It misses real risk: 154 low-level functions look safe but take raw machine words, such as memory addresses and file numbers, from any caller. This vote decides what the count measures and how the migration may move it. We recommend counting both written promises and raw address crossings, typing the safe functions, and letting no step raise either count.",
+      "gist": "Should Jet's risk count track raw addresses crossing into safe-looking functions, not only marked trust-me blocks?",
+      "lesson": "A raw address is a bare number that points into memory. A function that takes one but looks safe lets any caller corrupt memory without a warning. Today the count sees only marked blocks, so it can read zero while that risk remains. Whichever option wins, Jet keeps a count that may never rise.",
+      "explainer": "",
+      "story": "Amara reviews a runtime change and sees the trust-me count unchanged at zero outside the kernel files. She cannot tell that a new caller passes an unchecked address into a safe-looking read wrapper. She wants the count to show that crossing.",
+      "inWild": "// Rust I/O safety (stable since 1.63): safe code takes typed handles.\nfn read_raw(fd: RawFd, buf: &mut [u8]) -> isize                 // before\nfn read_into(fd: BorrowedFd<'_>, buf: &mut [u8]) -> io::Result<usize> // after\n// https://doc.rust-lang.org/std/os/fd/struct.BorrowedFd.html",
+      "detail": "This ballot merges two drafts that asked one question: D-RAW-INVENTORY-UNIT1 (the per-row split and count unit for #6976 c2) and D-RAW-CONTRACT-HELPERS1 (how the raw-contract helpers outside the kernel are audited). D-RAW-CONTRACT-HELPERS1 is not filed separately.\n\nToday Compiler/JetBackend/Source/OS/Linux.jet has 172 functions with a safe signature. 154 of them take raw I64 parameters such as addresses and fds, for example os_read_i64 at :249. os_seccomp_reissue_i64 (:1259) has its region, but it is a safe signature that takes a dynamic syscall number, so any caller gets a universal syscall.\n\nOption A adds a type guard: no safe pub or cross-package signature takes an address, an untyped fd or a dynamic syscall number. Multiplexers (ioctl, fcntl, prctl) get one typed facade per operation. Address-taking rows such as mmap, and process-integrity rows such as PR_SET_PTRACER, are written -[Raw]>.\n\nThe proposed source of truth is one syscall table, Compiler/JetBackend/Source/OS/LinuxSyscalls.jet, with SysUse classes Typed, Operations, Raw and Traced. Neither the file nor the enum exists yet; both come from the 2026-12-14 shrink-unsafe review (staged, not yet under Docs/Audits).\n\nCount 1 is the number of #Raw promises and foreign-ABI vouches, per class, taken from compiler facts. Count 2 is call edges into raw-contract helpers outside the kernel files.\n\nCounted as text matches in Compiler/JetRuntime/Source on dev, it is 7,666 today. That is 6,002 rt_text_word, _store, _byte and _put calls outside the nine runtime kernel files, plus 715 host_sys_* calls outside HostSyscalls.jet. It adds 949 direct os_*_i64 calls. Broader patterns find more, so the table fixes the method before the first comparison. Both counts compare against the merge-base.\n\nEach batch runs in this order: add the typed facade with one promise, move callers to it, then flip the old wrapper to -[Raw]> once only the facade calls it. Flipping first would push one promise out to every caller and raise count 1. A batch that would raise either count is split.\n\nIf A wins, the owner rewords two criteria. c2 becomes: \"One typed wrapper per syscall row and per safe operation. Address-taking and process-integrity rows are -[Raw]> and settle at the first caller able to state the fact.\"\n\nThe c5 step rule becomes: \"With each landed step, neither count rises and at least one falls.\"\n\nRulings: A follows D-UNSAFE-SCOPE1=A, where raw duty travels in -[Raw]> signatures. B keeps c2 literal and would need D-UNSAFE-SCOPE1 amended. Typed layout views for the rt_text_* helpers are the documented direction for count 2, not a blocker.\n\nEdge cases: web-tier helpers use the same guard with their own table, and comptime reaches the same runtime pack, so the same counts apply.",
+      "options": [
+        {
+          "key": "A",
+          "name": "Typed functions and two counts",
+          "detail": "No safe cross-package function takes a raw address, an untyped file number or a dynamic syscall number. Jet counts written promises and raw crossings separately. Each migration step adds a typed function first, moves callers, then marks the old wrapper raw in its signature, so neither count rises. The owner rewords #6976 c2 and c5 to match.",
+          "technical": "Type guard over pub and cross-package signatures. Count 1: #Raw promises and foreign-ABI vouches per class, from compiler facts. Count 2: call edges into raw-contract helpers outside kernel files. Both compared against the merge-base.",
+          "code": "read_into: fn(file: ^HeldFd, out: ^[U8]) -> Int IOError! {\n    #Raw(\"`out` is live and `out.len()` bytes long\") os_read(file.raw, out.addr, out.len())\n}\nos_read: fn(fd: I64, buffer: I64, count: I64) -[Raw]> I64 { … }"
+        },
+        {
+          "key": "B",
+          "name": "Keep counting marked blocks",
+          "detail": "Keep #6976 c2 as written: each syscall wrapper holds the only marked block, and the count measures only marked blocks. Raw-contract helpers are audited as one package unit with a count. Little changes, but safe-looking functions keep accepting raw addresses, and D-UNSAFE-SCOPE1 would need amending.",
+          "technical": "Lexical count of #Raw regions; package-level audit unit for helpers.",
+          "code": "os_read_i64: fn(fd: I64, buffer: I64, count: I64) -> I64 {\n    #Raw(\"read(2) writes into the caller's live buffer\") { … }\n}"
+        },
+        {
+          "key": "C",
+          "name": "Mark every raw call site",
+          "detail": "Every call into a raw-contract helper writes its own trust-me block. Every crossing becomes visible at once, but over 7,000 call sites change in one sweep, and the flood of blocks hides the few that carry real risk.",
+          "technical": "Raw rows on each of the 7,666 counted call edges.",
+          "code": "n: #Raw(\"buf is live for len bytes\") os_read(fd, buf, len)"
+        }
+      ],
+      "comparisons": [
+        {
+          "lang": "Rust",
+          "note": "Rust's I/O safety moved safe APIs from RawFd to BorrowedFd and OwnedFd; building one from a raw number is unsafe. Source: https://doc.rust-lang.org/std/os/fd/struct.BorrowedFd.html",
+          "code": "let fd: BorrowedFd<'_> = unsafe { BorrowedFd::borrow_raw(raw) };"
+        }
+      ],
+      "rec": "A",
+      "recommendation": {
+        "why": "It measures real risk, keeps the approved rule that raw duty is written in signatures, and moves in steps where neither count ever rises.",
+        "gains": [
+          "A zero count finally means no hidden raw addresses."
+        ],
+        "losses": [
+          {
+            "loss": "Up to 154 functions and their callers change over several steps.",
+            "mitigation": "Each step adds the typed function first, then moves callers, so no count ever rises."
+          }
+        ],
+        "whyNot": [
+          {
+            "key": "B",
+            "reason": "The count could read zero while safe-looking functions still take raw addresses."
+          },
+          {
+            "key": "C",
+            "reason": "Thousands of new blocks bury the few that matter and churn every caller at once."
+          }
+        ],
+        "tradeoff": "Several migration steps, each checked so neither count rises."
+      },
+      "hybrid": null,
+      "ballotMode": "short",
+      "shortAuthorizedBy": null,
+      "ballotProcessVersion": 5,
+      "reviewPasses": null,
+      "checkInstructions": null,
+      "surface": {
+        "gist": "Should Jet's risk count track raw addresses crossing into safe-looking functions, not only marked trust-me blocks?",
+        "lesson": "A raw address is a bare number that points into memory. A function that takes one but looks safe lets any caller corrupt memory without a warning. Today the count sees only marked blocks, so it can read zero while that risk remains. Whichever option wins, Jet keeps a count that may never rise.",
+        "trio": {
+          "current": {
+            "note": "This wrapper looks safe but accepts any number as a memory address; the block count already treats it as done.",
+            "code": "// Compiler/JetBackend/Source/OS/Linux.jet (today)\nos_read_i64: fn(fd: I64, buffer: I64, count: I64) -> I64 {\n    #Unsafe(\"read(2) writes at most `count` bytes into the caller's live buffer at `buffer`\") {\n        os_syscall_i64(I64{0}, fd, buffer, count, I64{0}, I64{0}, I64{0})\n    }\n}"
+          },
+          "wild": {
+            "lang": "Rust",
+            "note": "Since Rust 1.63, safe code passes typed, borrowed file handles; making one from a bare number is unsafe. Source: https://doc.rust-lang.org/std/os/fd/struct.BorrowedFd.html",
+            "code": "// Before: any i32 passes as a file\nfn read_raw(fd: RawFd, buf: &mut [u8]) -> isize\n// After: safe code takes a typed, borrowed handle\nfn read_into(fd: BorrowedFd<'_>, buf: &mut [u8]) -> io::Result<usize>"
+          }
+        },
+        "options": [
+          {
+            "key": "A",
+            "name": "Typed functions and two counts",
+            "gist": "Safe functions never take raw addresses; count written promises and raw crossings; neither may rise.",
+            "gains": [
+              "The count reflects real memory risk, not just markers.",
+              "Each landed step keeps both counts flat or falling.",
+              "Raw duty shows in signatures, so callers cannot miss it."
+            ],
+            "losses": [
+              "Up to 154 functions change shape over several steps."
+            ],
+            "proposed": {
+              "code": "// Before: safe signature, raw address inside\nos_read_i64: fn(fd: I64, buffer: I64, count: I64) -> I64 { #Unsafe(\"…\") { … } }\n// After (proposed; not run): a typed function first\nread_into: fn(file: ^HeldFd, out: ^[U8]) -> Int IOError! {\n    #Raw(\"`out` is live and `out.len()` bytes long\") os_read(file.raw, out.addr, out.len())\n}\n// then the old wrapper states its duty in its signature\nos_read: fn(fd: I64, buffer: I64, count: I64) -[Raw]> I64 { … }"
+            }
+          },
+          {
+            "key": "B",
+            "name": "Keep counting marked blocks",
+            "gist": "Keep one marked block per wrapper and count only marked blocks.",
+            "gains": [
+              "No signature changes and little migration work."
+            ],
+            "losses": [
+              "The count can read zero while raw addresses still flow freely.",
+              "Reverses the approved rule that raw duty lives in signatures."
+            ],
+            "proposed": {
+              "code": "// Unchanged: the wrapper keeps its one block, callers stay unmarked\nos_read_i64: fn(fd: I64, buffer: I64, count: I64) -> I64 {\n    #Raw(\"read(2) writes into the caller's live buffer\") { … }\n}"
+            }
+          },
+          {
+            "key": "C",
+            "name": "Mark every raw call site",
+            "gist": "Every caller of a raw helper writes its own trust-me block.",
+            "gains": [
+              "Every raw crossing is visible where it happens."
+            ],
+            "losses": [
+              "Over 7,000 call sites gain blocks in one sweep.",
+              "The noise hides the few blocks that matter."
+            ],
+            "proposed": {
+              "code": "// After (proposed; not run): each caller writes a block\nn: #Raw(\"buf is live for len bytes\") os_read(fd, buf, len)"
+            }
+          }
+        ],
+        "recommendation": {
+          "rec": "A",
+          "why": "It measures real risk, keeps the approved rule that raw duty is written in signatures, and moves in steps where neither count ever rises.",
+          "gains": [
+            "A zero count finally means no hidden raw addresses."
+          ],
+          "losses": [
+            {
+              "loss": "Up to 154 functions and their callers change over several steps.",
+              "mitigation": "Each step adds the typed function first, then moves callers, so no count ever rises."
+            }
+          ],
+          "whyNot": [
+            {
+              "key": "B",
+              "reason": "The count could read zero while safe-looking functions still take raw addresses."
+            },
+            {
+              "key": "C",
+              "reason": "Thousands of new blocks bury the few that matter and churn every caller at once."
+            }
+          ],
+          "tradeoff": "Several migration steps, each checked so neither count rises."
+        }
+      },
+      "draftedBy": "antigravity",
+      "reviewedBy": "opus-rev-g4-ballot-jsons-a",
+      "draft": false,
+      "status": "ratified",
+      "created": "2026-12-14T16:37:11.304Z",
+      "outcome": "A",
+      "comment": "Count real cross-package raw-address/untyped-fd boundaries and ratchet both scrubs and raw-contract call edges monotonically.",
+      "ratifiedAt": "2026-12-14"
+    },
+    {
+      "id": "D-OSEDGE-PROOF1",
+      "cardId": "c0wz8yaf",
+      "group": "process",
+      "title": "How the system-call proof requirement is worded",
+      "situation": "Jet's runtime talks to the Linux kernel through small system-call functions, and a requirement says each one must be proven correct. Read literally, its wording needs a second proof engine that reads the compiler's internal form. This vote approves clearer wording: prove each function where it is written, check the compiled machine code separately, and fail the build on a stale proof. We recommend approving that wording; nothing else changes.",
+      "gist": "Should the proof rule say: prove each system-call function where written, then check its machine code against the table?",
+      "lesson": "A system call asks the kernel to do work, like reading a file. A proof shows the code making that call is correct. A separate build check can then confirm the compiled machine code still matches. Whichever wording wins, the system-call table and its byte check are still to be built.",
+      "explainer": "",
+      "story": "Lena adds a new system-call function for closing a range of files. She wants one proof she can read next to her code, and a build that stops her if the compiled call ever drifts from the table.",
+      "inWild": "# seL4: prove the source, then validate the compiled binary against it.\n# 1. Isabelle/HOL proves the C source meets its specification.\n# 2. Translation validation proves the gcc binary matches the C.\n# Sewell, Myreen, Klein: Translation Validation for a Verified OS Kernel (PLDI 2013)",
+      "detail": "This is a wording ballot for #6703 c6, merged from an earlier two-part draft that asked where proofs run and when they re-run. Running both proof front ends is A plus B's front end, so it carries B's cost and is not offered separately.\n\nToday c6 asks for a proof of each leaf's JetIR and says a leaf without a passing proof record fails the build. Read literally, that needs a JetIR obligation front end beside the typed one, which is two mechanisms for one meaning (I8). The earlier draft cited I3; that was wrong, because I3 governs user-facing language checks, and checking bytes after codegen is internal build integrity.\n\nOption A proves each leaf's typed body. The proposed check syscall_table_matches (Compiler/JetRuntime/Tests/SyscallTableMatches.jet) does not exist yet. The 2026-12-14 runtime OS edge review proposes it (staged, not yet under Docs/Audits), and as proposed it checks the asm leaves: the rax number and the r10 mapping. This ballot adds a check that each wrapper passes its arguments in the table's order; without it, argument reordering would go unseen.\n\nProof records are keyed by body hash and solver identity, so a solver upgrade invalidates every record. The pack build fails on a stale or missing record, and the guard re-proves. Running the solver in every build (option C) slows the 30M LOC/s compile target and makes deep proofs mandatory, against D-WD12=B, where deeper solvers are opt-in lenses.\n\nThe proposed c6 text under A keeps today's terms: a checker of Jet's own, no external solver, and proof against each leaf's contract. It reads: \"Jet's own symbolic checker, with no external solver, proves each leaf's typed body against its contract. A build check confirms each leaf's syscall number and register mapping, and each wrapper's argument order, against the syscall table. A stale or missing proof record fails the pack build, and the guard re-proves.\"\n\nAn earlier draft of that text dropped those three terms. A vote for A confirms the full text above, terms included.\n\nThe residual gap under A is instructions other than the call itself. #6703 c2 already requires the syscall number and argument registers of every leaf at O0, O1 and O2 to match a committed table. Leaves are a few instructions each.\n\nEdge cases: an IR optimization that reorders arguments is caught by the argument-order check. A stale hash after a leaf edit fails the pack build, and the guard catches it.",
+      "options": [
+        {
+          "key": "A",
+          "name": "Prove the source, check the bytes",
+          "detail": "Jet's own checker, with no outside solver, proves each system-call function against its contract at the typed level, where it is written. A fast build check compares each function's call number, register mapping and argument order with the syscall table. A stale or missing proof record fails the pack build, and a separate guard re-runs the proofs.",
+          "technical": "Typed-body obligations through the existing front end. Translation validation by the proposed syscall_table_matches, extended to wrapper argument order. Proof records keyed by (body hash, solver identity); hash freshness in the pack build, solver re-run in the guard.",
+          "code": "// c6 (proposed): \"Jet's own symbolic checker, with no external solver,\n// proves each leaf's typed body against its contract. A build check\n// confirms each leaf's syscall number and register mapping, and each\n// wrapper's argument order, against the syscall table. A stale or missing\n// proof record fails the pack build, and the guard re-proves.\""
+        },
+        {
+          "key": "B",
+          "name": "Keep the literal wording",
+          "detail": "Keep c6 as written. Proofs read each function's compiler intermediate form, so Jet needs a second proof front end beside the typed one. The two front ends can disagree about the same function, and both must be maintained.",
+          "technical": "A JetIR obligation front end to the same solver; hash freshness in the pack build.",
+          "code": "// c6 unchanged: \"...proves each runtime syscall leaf's JetIR against its\n// contract, and a leaf without a passing proof record fails the build.\""
+        },
+        {
+          "key": "C",
+          "name": "Full proof in every build",
+          "detail": "Prove typed bodies as in A, but re-run every proof in every toolchain build instead of checking record freshness. It is the strongest gate, but it slows every build and makes deep proofs mandatory.",
+          "technical": "Solver invocation in every toolchain build.",
+          "code": "// c6 (alternative): \"Jet's own symbolic checker, with no external\n// solver, proves each leaf's typed body against its contract, and every\n// toolchain build re-runs every leaf proof.\""
+        }
+      ],
+      "comparisons": [
+        {
+          "lang": "seL4",
+          "note": "seL4 proves its C source and then validates the compiled binary against it, instead of proving the binary directly. Source: Sewell, Myreen and Klein, PLDI 2013.",
+          "code": "# proof on source; translation validation on the binary"
+        }
+      ],
+      "rec": "A",
+      "recommendation": {
+        "why": "It keeps one proof engine, keeps builds fast, and still fails the build on any stale proof. The byte check catches what a source proof alone misses.",
+        "gains": [
+          "A stale or missing proof still fails the build.",
+          "No second proof engine to keep in step."
+        ],
+        "losses": [
+          {
+            "loss": "The byte check covers call numbers and arguments, not every instruction.",
+            "mitigation": "Each function is a few instructions, and the card already requires checking every call at all three optimization levels."
+          }
+        ],
+        "whyNot": [
+          {
+            "key": "B",
+            "reason": "A second proof front end duplicates the typed one and can disagree with it."
+          },
+          {
+            "key": "C",
+            "reason": "Running every proof in every build slows all builds and makes deep proofs mandatory."
+          }
+        ],
+        "tradeoff": "Full proofs run in a separate check, not every build; the build still fails on a stale proof."
+      },
+      "hybrid": null,
+      "ballotMode": "full",
+      "shortAuthorizedBy": null,
+      "ballotProcessVersion": 5,
+      "reviewPasses": {
+        "adversarial": "Author model family: Claude Opus. Adversarial model family: Claude Opus. Fresh agent: opus-rev-g4-ballot-jsons-a. The review found the proposed wording silently dropped today's Jet-only, no-external-solver and against-contract terms, and the summary overstated the literal wording's build cost. The fix restores those terms and corrects the summary."
+      },
+      "checkInstructions": null,
+      "surface": {
+        "gist": "Should the proof rule say: prove each system-call function where written, then check its machine code against the table?",
+        "lesson": "A system call asks the kernel to do work, like reading a file. A proof shows the code making that call is correct. A separate build check can then confirm the compiled machine code still matches. Whichever wording wins, the system-call table and its byte check are still to be built.",
+        "trio": {
+          "current": {
+            "note": "The requirement asks for proofs over an internal compiler form and a failing build; no proof records exist yet.",
+            "code": "// The requirement today, verbatim:\n// \"A symbolic checker written in Jet, with no external solver, proves each\n//  runtime syscall leaf's JetIR against its contract, and a leaf without a\n//  passing proof record fails the build.\""
+          },
+          "wild": {
+            "lang": "seL4",
+            "note": "seL4 proves its C source, then a separate checker shows the compiled binary matches that source. Source: Sewell, Myreen and Klein, Translation Validation for a Verified OS Kernel, PLDI 2013.",
+            "code": "# seL4 assurance in two steps (summary)\n# 1. Isabelle/HOL proves the C source meets its specification.\n# 2. Translation validation proves the compiled binary matches the C."
+          }
+        },
+        "options": [
+          {
+            "key": "A",
+            "name": "Prove the source, check the bytes",
+            "gist": "Prove each function's typed body; a fast build check compares machine code to the table.",
+            "gains": [
+              "One proof engine, shared with the rest of Jet.",
+              "Builds stay fast; full proofs run in a separate check.",
+              "Catches compiled code that reorders a call's arguments."
+            ],
+            "losses": [
+              "The byte check covers call numbers and arguments, not every instruction."
+            ],
+            "proposed": {
+              "code": "// New requirement text (proposed):\n// \"Jet's own symbolic checker, with no external solver, proves each\n//  leaf's typed body against its contract. A build check confirms each\n//  leaf's syscall number and register mapping, and each wrapper's\n//  argument order, against the syscall table. A stale or missing proof\n//  record fails the pack build, and the guard re-proves.\""
+            }
+          },
+          {
+            "key": "B",
+            "name": "Keep the literal wording",
+            "gist": "Prove each function over the internal compiler form, exactly as written today.",
+            "gains": [
+              "The requirement text stays as written."
+            ],
+            "losses": [
+              "Needs a second proof front end beside the typed one.",
+              "Two front ends can disagree about the same function."
+            ],
+            "proposed": {
+              "code": "// Requirement text unchanged:\n// \"...proves each runtime syscall leaf's JetIR against its contract,\n//  and a leaf without a passing proof record fails the build.\"\n// Adds a second proof front end that reads compiler output."
+            }
+          },
+          {
+            "key": "C",
+            "name": "Full proof in every build",
+            "gist": "Prove the typed body and re-run the full proof in every build.",
+            "gains": [
+              "Strongest gate: every build re-proves every function."
+            ],
+            "losses": [
+              "Slows every build, against the compile-speed goal.",
+              "Makes deep proofs mandatory, against the approved opt-in design."
+            ],
+            "proposed": {
+              "code": "// Requirement text (alternative):\n// \"Jet's own symbolic checker, with no external solver, proves each\n//  leaf's typed body against its contract, and every toolchain build\n//  re-runs every leaf proof.\""
+            }
+          }
+        ],
+        "recommendation": {
+          "rec": "A",
+          "why": "It keeps one proof engine, keeps builds fast, and still fails the build on any stale proof. The byte check catches what a source proof alone misses.",
+          "gains": [
+            "A stale or missing proof still fails the build.",
+            "No second proof engine to keep in step."
+          ],
+          "losses": [
+            {
+              "loss": "The byte check covers call numbers and arguments, not every instruction.",
+              "mitigation": "Each function is a few instructions, and the card already requires checking every call at all three optimization levels."
+            }
+          ],
+          "whyNot": [
+            {
+              "key": "B",
+              "reason": "A second proof front end duplicates the typed one and can disagree with it."
+            },
+            {
+              "key": "C",
+              "reason": "Running every proof in every build slows all builds and makes deep proofs mandatory."
+            }
+          ],
+          "tradeoff": "Full proofs run in a separate check, not every build; the build still fails on a stale proof."
+        }
+      },
+      "draftedBy": "antigravity",
+      "reviewedBy": "opus-rev-g4-ballot-jsons-a",
+      "draft": true,
+      "status": "open",
+      "created": "2026-12-14T16:37:18.529Z"
     }
   ],
   "questions": [
@@ -116123,6 +116823,132 @@
     }
   ],
   "events": [
+    {
+      "at": "2026-12-14T16:37:20.591Z",
+      "by": "opus-rev-g4-ballot-jsons-a",
+      "action": "decision.review",
+      "ref": "D-OSEDGE-PROOF1",
+      "note": "passed"
+    },
+    {
+      "at": "2026-12-14T16:37:18.529Z",
+      "by": "antigravity",
+      "action": "decision.add",
+      "ref": "D-OSEDGE-PROOF1",
+      "note": "How the system-call proof requirement is worded (draft)"
+    },
+    {
+      "at": "2026-12-14T16:37:16.447Z",
+      "by": "antigravity",
+      "action": "decision.ratify",
+      "ref": "D-RAW-INVENTORY-UNIT1",
+      "note": "A (by antigravity, quoting owner: \"3) yes\")"
+    },
+    {
+      "at": "2026-12-14T16:37:14.581Z",
+      "by": "antigravity",
+      "action": "decision.post",
+      "ref": "D-RAW-INVENTORY-UNIT1",
+      "note": "reviewed by opus-rev-g4-ballot-jsons-a"
+    },
+    {
+      "at": "2026-12-14T16:37:13.300Z",
+      "by": "opus-rev-g4-ballot-jsons-a",
+      "action": "decision.review",
+      "ref": "D-RAW-INVENTORY-UNIT1",
+      "note": "passed"
+    },
+    {
+      "at": "2026-12-14T16:37:11.304Z",
+      "by": "antigravity",
+      "action": "decision.add",
+      "ref": "D-RAW-INVENTORY-UNIT1",
+      "note": "What Jet's count of risky runtime code measures (draft)"
+    },
+    {
+      "at": "2026-12-14T16:37:09.279Z",
+      "by": "antigravity",
+      "action": "decision.ratify",
+      "ref": "D-STARTUP-STATE1",
+      "note": "A (by antigravity, quoting owner: \"2) a yes, b a\")"
+    },
+    {
+      "at": "2026-12-14T16:37:07.231Z",
+      "by": "antigravity",
+      "action": "decision.post",
+      "ref": "D-STARTUP-STATE1",
+      "note": "reviewed by opus-rev-g4-ballot-jsons-a"
+    },
+    {
+      "at": "2026-12-14T16:37:06.002Z",
+      "by": "opus-rev-g4-ballot-jsons-a",
+      "action": "decision.review",
+      "ref": "D-STARTUP-STATE1",
+      "note": "passed"
+    },
+    {
+      "at": "2026-12-14T16:37:04.026Z",
+      "by": "antigravity",
+      "action": "decision.add",
+      "ref": "D-STARTUP-STATE1",
+      "note": "Replacing the runtime's start-up promises with one real check (draft)"
+    },
+    {
+      "at": "2026-12-14T16:37:01.933Z",
+      "by": "antigravity",
+      "action": "decision.ratify",
+      "ref": "D-CRYPTO-EXPERT-GATE1",
+      "note": "A (by antigravity, quoting owner: \"1) a yes, b secret.expert\")"
+    },
+    {
+      "at": "2026-12-14T16:37:00.018Z",
+      "by": "antigravity",
+      "action": "decision.post",
+      "ref": "D-CRYPTO-EXPERT-GATE1",
+      "note": "reviewed by opus-rev-g4-ballot-jsons-a"
+    },
+    {
+      "at": "2026-12-14T16:36:58.727Z",
+      "by": "opus-rev-g4-ballot-jsons-a",
+      "action": "decision.review",
+      "ref": "D-CRYPTO-EXPERT-GATE1",
+      "note": "passed"
+    },
+    {
+      "at": "2026-12-14T16:36:56.673Z",
+      "by": "antigravity",
+      "action": "decision.add",
+      "ref": "D-CRYPTO-EXPERT-GATE1",
+      "note": "Who may pull raw encryption keys out of Jet (draft)"
+    },
+    {
+      "at": "2026-12-14T16:36:55.375Z",
+      "by": "antigravity",
+      "action": "card.update",
+      "ref": "c05nw9a0",
+      "note": "probe"
+    },
+    {
+      "at": "2026-12-14T16:36:52.916Z",
+      "by": "antigravity",
+      "action": "card.update",
+      "ref": "c0q4s6en",
+      "note": "probe"
+    },
+    {
+      "at": "2026-12-14T16:36:50.449Z",
+      "by": "antigravity",
+      "action": "card.update",
+      "ref": "c0wz8yaf",
+      "note": "probe"
+    },
+    {
+      "at": "2026-12-14T16:36:47.900Z",
+      "by": "antigravity",
+      "action": "card.update",
+      "ref": "c07py9jv",
+      "note": "probe"
+    },
     {
       "at": "2026-12-14T16:26:11.207Z",
       "by": "antigravity",
