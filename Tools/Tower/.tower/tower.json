@@ -3,7 +3,7 @@
     "version": 4,
     "project": "Jet",
     "nextNum": 7089,
-    "rev": 118267,
+    "rev": 118271,
     "ui": {
       "toggled": [
         "dec-group:syntax",
@@ -54560,7 +54560,7 @@
       "parentId": null,
       "needsAcceptance": false,
       "created": "2026-12-01T20:31:25.610Z",
-      "updated": "2026-12-14T16:26:04.142Z",
+      "updated": "2026-12-14T17:41:11.399Z",
       "updatedBy": "antigravity",
       "criteriaLastN": 7
     },
@@ -118083,6 +118083,195 @@
       "outcome": "A",
       "comment": "Save failing test runs as small .jetcase files under .jet/failures/<test>/, replay saved failures first, commit under testdata/fuzz/<test>/ (never auto-removed), retire --seed replay and JET_PROP_SEED. Greenfield until 1.0 so extension can still be renamed cleanly later if a better word emerges.",
       "ratifiedAt": "2026-12-14"
+    },
+    {
+      "id": "D-SLOTS-LINEAGE1",
+      "cardId": "c0s1y48e",
+      "group": "language",
+      "title": "How a copied Slots store gets its own identity once Slots is plain library code",
+      "situation": "A Slots store keeps values and hands out ID tickets, and a ticket must never open a value in another store, even a copy made with .copy(). A copied store needs a new identity, while a copied ticket must keep the stamp it was given. Today only the compiler does this, through private hooks that work for Slots alone. So a hand-written store cannot get the same safety, and Slots cannot become plain library code as planned. We recommend one new public built-in type that resets itself when its store is copied, while each ticket keeps a plain number.",
+      "gist": "How should a copied store of ID tickets get its own identity once Slots is plain library code?",
+      "lesson": "A Slots store keeps values and returns ID tickets for them. Each store carries a hidden identity, so a ticket shown to the wrong store reads as missing. Copying a store with .copy() must give the copy a new identity, but copying a ticket must keep its stamp. Today the compiler does both with private hooks for Slots alone. Option C changes nothing. Option A keeps program behavior and printed IDs but shrinks some tickets. Option B changes how a store is copied.",
+      "explainer": "",
+      "story": "Priya writes a game inventory that hands out item tickets. She copies the inventory for a second save slot. A ticket made in the new slot must never open an item in the old one, and her store should get that safety the same way Slots does.",
+      "inWild": "// Rust: a type may write its own clone, so a store can take a fresh id on copy.\n// https://doc.rust-lang.org/std/clone/trait.Clone.html\nimpl<T: Clone> Clone for Store<T> {\n    fn clone(&self) -> Self {\n        Store { id: next_store_id(), items: self.items.clone() }\n    }\n}",
+      "detail": "Research summary. Rust lets each type write its own Clone, so a store can mint a new id on copy, but every author must remember to do it. Rust's slotmap keys carry an index and a version but not their map, so a key used on a copied map is not detected.\n\nD-POOL-CROSS-ID1=A already rules that every store and every copy mints its own lineage, so an ID from another lineage reads as missing. It also rules that tag bytes are carried only when an element type can have several lineages. The open question is only which public mechanism performs those steps once Slots leaves the compiler.\n\nTwo kinds of value need opposite copy rules. The store's identity must reset when the store is copied. A handle's stamp must keep its value when the handle is copied. Option A gives the reset to one carrier type on the store, and stores each handle's stamp as a plain U64 number, which already copies by value.\n\nWhat stays fixed whichever option wins: IDs made before a copy read in both stores. IDs made after a copy read only where they were made. The PoolCopies golden output does not change.",
+      "options": [
+        {
+          "key": "A",
+          "name": "One public built-in type that resets on copy",
+          "detail": "Add one public built-in type, Lineage<T>, to the closed list of types only the compiler can type. A store holds it as a field, and it resets to unminted whenever that store is copied. Minting is ordinary library code: value() takes the next number from an atomic counter on first use. Each entry and each handle the store makes holds a plain U64 stamp, set to store.lineage.value() and never changed afterwards.\n\nStore identity and handle stamps need opposite copy rules, and A gives them different mechanisms. The carrier resets when its store is copied. A stamp is a plain number, so a copied handle keeps it with no rule. Removing an entry never changes a stamp. It empties the slot, and slots are never reused, so every store marks a removed entry the way a one-lineage store does today.\n\nA handle is live when its index is inside the store, its stamp equals the entry's stamp, and the slot still holds a value. Slots then becomes generic library code, and any library store gets the same copy safety and the same compact stamps.\n\nThis is not one rule. Option A adds two compiler rules and keeps one name-keyed fold plus two Slots-keyed layout facts. The first rule is the copy reset. The second is a whole-program analysis that finds stamp fields by where their values come from, then sizes them. The fold covers three private queries on Lineage<T>, single(), add_only() and index_bits(), which only core.collections can call. index_bits() gives T's program-wide Slots index width, so library add() can refuse with Spent.\n\nTwo layout facts also read Slots by name. Add-only holds when no reachable code calls Slots<T>.remove, and index width reads the N of Slots<T, N>. User-store indexes stay 64-bit. The technical section states all of these.\n\nName choice before ratifying: the owner may spell the one carrier Stamp instead of Lineage. That changes only the spelling, not the count: there is still one carrier, and handle stamps stay plain U64 values. The ratify comment records the chosen name, and every criterion and example uses only that name.\n\nThis amends D-ROLE-FACTS1=A, which pins 22 kernel carriers in Tests/Guards/kernel_types.jet. The list grows from 22 to 23 by adding exactly this one name; no other carrier changes. It is an amendment, not a replacement, so the ballot carries no supersedes link. Copy authority stays as D-VERDICT-7061-2 rules it: a deep copy is always a written .copy() call, so the reset happens only where the programmer asked for a copy.\n\nOwner questions the spec files on this ballot, with the answer A assumes. OQ-L1, one carrier or two: one carrier, Lineage<T>, with handle stamps as plain numbers and no role marker. The spec's two-carrier design adds a value-copied Stamp<T> with bumped() and matches(). It needs 24 kernel names but no analysis of plain numbers, and keeps today's 64-bit generation layout. An owner who prefers it should reject A and say so, and it gets its own ballot.\n\nOQ-L2, stores inside #run values: A keeps today's rule. Each compile-time constant store gets one run-time lineage, minted by its first use and shared by every use. Its baked stamps take that value when the constant is materialized, and the analysis finds those stamps. A compile-time ID constant gets stamp 0, which value() never returns, so it reads as missing in every store. This stays a compiler rule on materialization.\n\nOQ-L3, minting and width: the spec's route (a). value() is ordinary Core code, one atomic add on a program-wide counter, and the one-lineage case folds it to a constant as part of layout. Values run from 1 to 2^32-1. Past that the program stops with today's stop text, and a value is never wrapped or reused.\n\nOQ-L4, counting lineages through constructors: the spec's attribution rule. A function is constructor-transparent for Lineage<T> when every Lineage<T> it makes flows only into its return value, and it neither loops over nor stores that value elsewhere. Each Lineage<T>.new() site, including a field default, is attributed through such frames to the first caller that is not transparent.\n\nA site in a module global's initializer, or in the program entry outside a loop, counts once. A site in a loop, or in a function that may run more than once, counts as several. A reached copy of a value holding Lineage<T> and any compile-time Lineage<T> or ID also make several. Only one site that counts once gives T one lineage. This is a compiler rule; it names no Core function or type, so it decides a user store the same way.\n\nOQ-L5, carrier shape: Lineage<T>, parameterized by element type, so each per-element fact reads T rather than the type that holds the carrier.\n\nAcceptance terms, part one. First, the kernel allow-list guard holds 23 names, none of them a second stamp type, and D-ROLE-FACTS1 records the amendment. Second, Compiler/JetIR/Source/BuildPools.jet and the Slots structural match in BuildOwn.jet are deleted. A search for InlineSlots or SlotsID in Core and Compiler finds nothing, and the only name-keyed facts left are single(), add_only(), index_bits() and the two Slots-keyed layout facts. Third, PoolCopies and the other Pool goldens, printed IDs included, are byte-identical on O0, O1, O2 and web.\n\nAcceptance terms, part two. Fourth, the PoolLayout cases are byte-identical, including ID<Spell> and ID<Hero> in the one-lineage case, except Layout lines whose stamp was a 64-bit generation. Each such line now names a 32-bit lineage tag with ID and entry sizes no larger, and its re-bless cites this ruling. Fifth, a new example builds a user-defined ticket-checked store over Lineage<T>, with goldens on every tier. It shows that a copied handle keeps its stamp and a removed handle reads as missing.\n\nAcceptance terms, part three. Sixth, a single-lineage ID stays tagless, shown by an AsmParity or size cell; the second program is that user store, whose stamps are laid out at 0 bytes. Seventh, a several-lineage stamp takes 4 bytes in Slots and in the user store, and the user store's index stays 64 bits, shown by their Layout lines. Eighth, the #run rule, the counting rule and the 2^32-1 stop each have a case on every tier.",
+          "technical": "Copy rule, new. A Lineage<T> field resets to unminted on every copy: .copy() and the copy code of any struct, enum payload, list element or fixed array that holds it. It sits in the shared copy code beside the existing Atomic copy rule, so every tier runs it. A move keeps the minted value. A handle's stamp is a plain U64, so it copies by value and needs no rule.\n\nLayout analysis, also new. A U64 field is a stamp of T when every reachable write stores Lineage<T>.value() or another stamp of T. This rule names no Core type, so it sizes user-store stamps too. Index fields keep today's rule, keyed by name on Slots<T, N>. With the two Slots-keyed layout facts below, this analysis replaces the seven role markers. A primitive field's size then depends on where its values come from, which is the cost of having no second carrier.\n\nWidths. If T has one lineage, value() folds to a constant, so stamps of T take 0 bytes and their compares drop. Otherwise a stamp of T takes 4 bytes, since value() never passes 2^32-1. A Slots index keeps today's width: the narrowest that numbers the largest N over Slots<T, N> instances, or 64 bits if one is unbounded. The compiler reads N by name from Slots' second argument.\n\nThe Spent refusal keeps a narrowed index in range. Library add() refuses once the next position reaches 1 << index_bits(), T's program-wide width. So a small store beside a large one goes Spent at the shared width, as today. A user store's index stays 64 bits.\n\nLayout against today. ID<Spell>, one lineage with removals, stays the index alone in 8 bytes, and a removed slot keeps no value. One-lineage add-only IDs and several-lineage add-only IDs keep today's layout. Only stores of several lineages that remove entries change. Today their stamp is a 64-bit generation word: the lineage tag plus a removal count. Under A it is the 32-bit tag, plus the empty-slot check.\n\nBehavior does not change, because slots are never reused: the removal count only ever moved from 0 to 1 as the slot emptied. Those IDs and entries never grow, and a type holding such an ID may reflect a smaller size. Their Layout lines change wording, including the two pinned rows of the reflected-layout case, whose byte sizes stay the same.\n\nPrivate queries. Core's ID printing and the Slots live check read the one-lineage and add-only facts through single() and add_only() on Lineage<T>. Slots add() reads T's index width through index_bits() on Lineage<T>. Only core.collections can call these three, and the compiler folds them by name.\n\nadd_only() holds when no reachable code calls Slots<T>.remove, keyed on that Core method's name. That fact and the N of Slots<T, N>, which index_bits() reports, are the two Slots-keyed layout facts. Nothing beyond the three queries and these two facts is keyed by name. User stores cannot call them, so they keep a live check that an add-only Slots drops.\n\nPrinting keeps today's text. A removing store's ID prints its tag shifted into today's generation form. That is exact, because an ID's removal count was always 0: IDs come only from add and from live entries. Lineage<T> is not Equatable, Hashable or printable; only value() is observable.\n\nEdge cases. An empty store's copy mints on its first add. A store nested in a copied struct, enum payload or list element resets too. An ID copied by value keeps its stamp and still reads in its own store. A ticket from the copy used on the original reads as missing. A compile-time constant store keeps one lineage shared by every use, so the PoolCopies golden holds.\n\nInvariants: I1 holds because foreign, removed and stale IDs read as missing. I7 adds no syntax. I8 replaces seven private hooks with one public type, one general stamp analysis, one name-keyed fold of three private queries and two Slots-keyed layout facts. I9 shares the copy code and the analysis on every tier.",
+          "code": "// Slots, now plain library code (sketch)\nSlots: struct<T> {\n    priv lineage: Lineage<T>,   // resets to unminted when the store is copied\n    priv live: Int,\n    priv entries: [SlotEntry<T>],\n}\nSlotEntry: struct<T> {\n    priv stamp: U64,            // the lineage that added it; never changed\n    priv value: T?,             // emptied by remove; slots are never reused\n}\nID: struct<T> {\n    priv index: Int,\n    priv stamp: U64,            // plain number: a copied ID keeps it\n}\n\n// add() stamps each new entry and ID from the store's carrier\nstamp: self.lineage.value()\n\n^twin: town.copy()              // twin's lineage starts unminted\ncid: twin.add(Person{name: \"Cid\", hp: 6})\nprint(\"{town.has(cid)}\")        // false"
+        },
+        {
+          "key": "B",
+          "name": "Stores refuse copying and offer fork()",
+          "detail": "Slots refuses copying with the registered #!Copy marker and offers an explicit fork() method, ordinary library code that mints a new lineage. No compiler rule is needed. But #!Copy spreads: any struct holding a Slots can no longer be copied. Each use of a compile-time constant store, such as STARTER.copy() in PoolCopies, needs another spelling, so that golden changes meaning. It also changes the ruled wording from copy to fork, and each library store must repeat the pattern by hand.",
+          "code": "// Before\n^twin: town.copy()\n\n// After\n#!Copy\nSlots: struct<T> { ... }\n^twin: town.fork()           // town.copy() is now an error"
+        },
+        {
+          "key": "C",
+          "name": "Keep the private compiler hooks",
+          "detail": "Keep the seven private #Builtin.Role hooks: SlotsID on ID, plus InlineSlotsMintLineage and its five siblings. Also keep the Slots structural match in BuildOwn.jet. It is the smallest change. But Slots keeps a compiler privilege that no library can use. That runs against D-ROLE-FACTS1's direction to retire Core-only magic, fails the plain-Core wording of #7078 c3, and keeps two mechanisms for one meaning (I8).",
+          "code": "// Unchanged: the compiler special-cases Slots\n^twin: town.copy()"
+        }
+      ],
+      "comparisons": [
+        {
+          "lang": "Rust",
+          "note": "Each Rust type may write its own Clone, so a store can take a fresh id, but each author must remember to: https://doc.rust-lang.org/std/clone/trait.Clone.html.",
+          "code": "impl<T: Clone> Clone for Store<T> {\n    fn clone(&self) -> Self {\n        Store { id: next_store_id(), items: self.items.clone() }\n    }\n}"
+        },
+        {
+          "lang": "Rust slotmap",
+          "note": "Slotmap keys carry an index and a version but not their map, so a key used on a cloned map is not detected: https://docs.rs/slotmap.",
+          "code": "let mut a = SlotMap::new();\nlet k = a.insert(\"x\");\nlet b = a.clone(); // b accepts k, and new keys in a and b can match"
+        }
+      ],
+      "rec": "A",
+      "recommendation": {
+        "why": "Option A gives every store the copy safety Slots has today. It keeps .copy() code, behavior and printed IDs unchanged and lets Slots become plain library code.",
+        "gains": [
+          "Seven private hooks shrink to one public type, three private queries and two Slots-keyed layout facts.",
+          "Library authors get copy-safe tickets and compact stamps with one field."
+        ],
+        "losses": [
+          {
+            "loss": "The closed list of built-in types grows from 22 to 23.",
+            "mitigation": "Handles keep plain numbers, so one type is enough, and a guard test pins the list."
+          },
+          {
+            "loss": "A new compiler analysis sizes plain number fields by where their values come from.",
+            "mitigation": "Its stamp rule names no Core type, so user stores get the same compact stamps; their indexes stay 64-bit, and the layout cases pin the result."
+          },
+          {
+            "loss": "Stores that remove entries swap a 64-bit generation for a 32-bit tag, changing their Layout lines.",
+            "mitigation": "Slots are never reused, so behavior and printed IDs stay the same, and no ID grows."
+          }
+        ],
+        "whyNot": [
+          {
+            "key": "B",
+            "reason": "B breaks copying for any struct holding a store."
+          },
+          {
+            "key": "C",
+            "reason": "C keeps a privilege no library can use."
+          }
+        ],
+        "tradeoff": "One more built-in type and one new analysis buy copy-safe tickets for every store."
+      },
+      "hybrid": null,
+      "ballotMode": "full",
+      "shortAuthorizedBy": null,
+      "ballotProcessVersion": 5,
+      "reviewPasses": {
+        "adversarial": "Author model family: Claude. Adversarial model family: Claude. Fresh agent: opus-rev-slots-ballot-v6. PASS: the v6 edit only splits the Widths and Private queries paragraphs of option A's technical text, with sentence breaks and two pronoun swaps that lose no claim. Every count of three private queries and two Slots-keyed facts still agrees, and the plain-language gate and all other gates are clean."
+      },
+      "checkInstructions": null,
+      "surface": {
+        "gist": "How should a copied store of tickets get its own identity once Slots is library code?",
+        "lesson": "A Slots store returns ID tickets; a ticket shown to the wrong store reads as missing. A copied store needs a new identity, while a copied ticket keeps its stamp. Today only the compiler does this.",
+        "trio": {
+          "current": {
+            "note": "Today only the compiler gives a copied Slots a new identity.",
+            "code": "^town: Slots<Person>.new()\n^twin: town.copy()\ncid: twin.add(Person{name: \"Cid\", hp: 6})\nprint(\"{town.has(cid)}\")   // false"
+          },
+          "wild": {
+            "lang": "Rust",
+            "note": "Rust's Clone lets a store take a fresh id: https://doc.rust-lang.org/std/clone/.",
+            "code": "impl<T: Clone> Clone for Store<T> {\n    fn clone(&self) -> Self {\n        Store { id: next_store_id(), items: self.items.clone() }\n    }\n}"
+          }
+        },
+        "options": [
+          {
+            "key": "A",
+            "name": "One public built-in type that resets on copy",
+            "gist": "A Lineage field resets on store copy; tickets keep plain numbers.",
+            "gains": [
+              "Any library store gets copy-safe tickets, not just Slots.",
+              ".copy() code and printed IDs stay the same."
+            ],
+            "losses": [
+              "One more built-in type.",
+              "A new analysis sizes number fields by their source."
+            ],
+            "proposed": {
+              "code": "Inventory: struct<T> {\n    priv lineage: Lineage<T>,   // resets when copied\n    priv items: [T],\n}\nHandle: struct<T> { priv index: Int, priv stamp: U64 }\n^twin: inv.copy()               // twin's lineage starts fresh"
+            }
+          },
+          {
+            "key": "B",
+            "name": "Stores refuse copying and offer fork()",
+            "gist": "Mark Slots never copied and add fork().",
+            "gains": [
+              "No new built-in type and no compiler rule."
+            ],
+            "losses": [
+              "A struct holding a Slots can no longer be copied.",
+              "Every town.copy() call must change to town.fork()."
+            ],
+            "proposed": {
+              "code": "#!Copy\nSlots: struct<T> { ... }\n^twin: town.fork()   // town.copy() is now an error"
+            }
+          },
+          {
+            "key": "C",
+            "name": "Keep the private compiler hooks",
+            "gist": "Keep the rule in the compiler, for Slots only.",
+            "gains": [
+              "Smallest change."
+            ],
+            "losses": [
+              "A hand-written store cannot get copy-safe tickets."
+            ],
+            "proposed": {
+              "code": "// Unchanged: the compiler treats Slots specially\n^twin: town.copy()"
+            }
+          }
+        ],
+        "recommendation": {
+          "rec": "A",
+          "why": "A gives every store Slots' copy safety, keeps .copy() unchanged, and makes Slots library code.",
+          "gains": [
+            "Seven hooks become one public type, three private queries and two Slots-keyed layout facts."
+          ],
+          "losses": [
+            {
+              "loss": "Built-in types grow from 22 to 23.",
+              "mitigation": "A guard test pins the list."
+            },
+            {
+              "loss": "A new analysis sizes plain numbers by their source.",
+              "mitigation": "Stamps of user stores shrink too; their indexes stay 64-bit."
+            },
+            {
+              "loss": "Tickets of removing stores change layout.",
+              "mitigation": "They never grow; behavior and printed IDs stay, as slots are never reused."
+            }
+          ],
+          "whyNot": [
+            {
+              "key": "B",
+              "reason": "B breaks copying for any struct holding a store."
+            },
+            {
+              "key": "C",
+              "reason": "C keeps a privilege no library can use."
+            }
+          ],
+          "tradeoff": "One built-in type and one analysis buy copy-safe tickets for every store."
+        }
+      },
+      "draftedBy": "antigravity",
+      "reviewedBy": "opus-rev-slots-ballot-v6",
+      "draft": false,
+      "status": "ratified",
+      "created": "2026-12-14T17:41:06.082Z",
+      "outcome": "A",
+      "comment": "Add Core Lineage<T> carrier with 3 private Core-only compiler queries (single, add_only, index_bits) and 2 Slots-keyed layout facts; delete BuildPools compiler magic while preserving Pool goldens byte-for-byte.",
+      "ratifiedAt": "2026-12-14"
     }
   ],
   "questions": [
@@ -120228,6 +120417,34 @@
     }
   ],
   "events": [
+    {
+      "at": "2026-12-14T17:41:11.399Z",
+      "by": "antigravity",
+      "action": "decision.ratify",
+      "ref": "D-SLOTS-LINEAGE1",
+      "note": "A (by antigravity, quoting owner: \"1) Yes obviously i want to minimize/reduce compiler magic. You can add lineage\")"
+    },
+    {
+      "at": "2026-12-14T17:41:09.583Z",
+      "by": "antigravity",
+      "action": "decision.post",
+      "ref": "D-SLOTS-LINEAGE1",
+      "note": "reviewed by opus-rev-slots-ballot-v6"
+    },
+    {
+      "at": "2026-12-14T17:41:08.274Z",
+      "by": "opus-rev-slots-ballot-v6",
+      "action": "decision.review",
+      "ref": "D-SLOTS-LINEAGE1",
+      "note": "passed"
+    },
+    {
+      "at": "2026-12-14T17:41:06.082Z",
+      "by": "antigravity",
+      "action": "decision.add",
+      "ref": "D-SLOTS-LINEAGE1",
+      "note": "How a copied Slots store gets its own identity once Slots is plain library code (draft)"
+    },
     {
       "at": "2026-12-14T17:06:57.404Z",
       "by": "antigravity",
