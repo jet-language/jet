@@ -3,7 +3,7 @@
     "version": 4,
     "project": "Jet",
     "nextNum": 7089,
-    "rev": 118197,
+    "rev": 118200,
     "ui": {
       "toggled": [
         "dec-group:syntax",
@@ -53762,7 +53762,7 @@
       "parentId": null,
       "needsAcceptance": false,
       "created": "2026-11-27T21:28:10.503Z",
-      "updated": "2026-12-14T15:36:54.446Z",
+      "updated": "2026-12-14T16:55:52.610Z",
       "updatedBy": "antigravity",
       "criteriaLastN": 6
     },
@@ -115575,6 +115575,164 @@
       "outcome": "A",
       "comment": "Jet portable code inside .jetm plugin artifacts; move frozen plugin-format items to later milestone; support both targets: [sandbox] and jet build --target sandbox; deny: [Raw] also blocks FFI unless explicitly granted (allow stays independent); 16 MiB wire cap stays fixed; web plugin refusal stays.",
       "ratifiedAt": "2026-12-14"
+    },
+    {
+      "id": "D-FFI-BRIDGE-SCOPE1",
+      "cardId": "c0im9zg7",
+      "group": "ffi",
+      "title": "No built-in language support: every language bridge is an optional library",
+      "situation": "Jet programs can call code written in other languages, such as a C library or a Python script. Today the compiler itself knows two dozen language names, has a Rust keyword and reads C headers directly, so each language is a special case inside the compiler and its commands. That grows the compiler, hides foreign calls behind built-in rules, and makes every language fix wait for a compiler release. We recommend no built-in language at all: every language, C and Rust included, comes from an optional library listed with the package's other dependencies.",
+      "gist": "Should any language keep built-in compiler support, or should every language bridge be an optional library?",
+      "lesson": "A bridge lets Jet code call another language. Jet already decided that bridges are ordinary library packages with checked links. Today the compiler still has its own built-in support for many languages and reads C headers itself. The vote decides whether that built-in support goes away completely. The compiler keeps only the plain native call that every bridge builds on.",
+      "explainer": "",
+      "story": "Lena runs a Jet service that calls a Python model and a C compression library. She needs a newer Python feature, but today that support lives inside the compiler, so she must wait for the next compiler release.",
+      "inWild": "# Rust: the compiler knows no Python and reads no C headers.\n# PyO3 and bindgen are ordinary crates: https://pyo3.rs and https://rust-lang.github.io/rust-bindgen/\n[dependencies]\npyo3 = \"0.22\"\n\n[build-dependencies]\nbindgen = \"0.70\"",
+      "detail": "Research summary. Rust keeps only the native calling convention in its compiler; Python support comes from the PyO3 crate and C header reading from the bindgen crate, both listed in Cargo.toml. Zig takes the other path and builds C header import into the compiler with @cImport, which ties header support to compiler releases. Jet already ruled that bridges are ordinary library packages. This ballot settles that no language keeps a built-in path beside them.\n\nRulings this ballot changes. It supersedes D-FFI-CINPUT1=A, where use reads C headers and C source with the pinned Clang. It also supersedes D-FFI-RUSTIMPORT1=A, the #Import module rust.<crate> form. The supersedes link names both, so Tower marks them superseded when this ballot is ratified.\n\nIt amends three rulings in part. D-FFI-BINDER1=A loses its promise that use \"raylib.h\" as rl and use c.[z] keep their meaning. D-FFI-ONE1=A loses its line that a C library comes in through its header, and it loses inline C++. Its inline C and assembly bodies become open questions below. D-FFI-EFFECT-NAME1=B loses its first-party C and assembly modules and the builtin c.FFI effect.\n\nIt also amends D-FOREIGN-BRIDGE1=A in part: rust@ dependencies and any compiler stage that runs cargo or builds bridge-generated native source are gone. D-FFI-FIRSTPARTY1=B stands unchanged, since it already made every language reader an external package.\n\nWhat stays fixed whichever option wins: the minimal C ABI of #Import c.<lib>: module and #Export(c), checked foreign declarations, linking through package.jet deps, and the safety boundary.",
+      "options": [
+        {
+          "key": "A",
+          "name": "Every language through an optional library",
+          "detail": "No language gets compiler magic or a special designation: not C, Python, Rust or any other. Every language bridge is an optional, idiomatic external library that a package lists under deps in package.jet. Bridges stay ordinary packages under D-FOREIGN-BRIDGE1=A: the ForeignBridge trait, package.jet deps provenance and shared #Raw scrubbing, with no trust seals. No second link channel exists beside deps, so ForeignLinkRequest is deleted.\n\nThe compiler keeps only the minimal C ABI: #Import c.<lib>: module declarations and #Export(c) functions, which every bridge emits or calls. The c in those forms is the syntax constant C_MODULE_ROOT, not a language row. Any C rule beyond that floor needs the owner first.\n\nDeleted: all 24 impl Language structs in the Core Prelude and the Language trait itself. Their roots are py, js, go, java, cs, lua, tcl, ruby, perl, php, r, swift, dart, fortran, cobol, ada, pascal, pwsh, octave, asm, cpp, com, c and rust. Also deleted: the header import use x: \"x.h\", the #Bindgen modules and their caches, and both jet inspect bind and the top-level jet bind for headers and language names.\n\nRust loses its designation too. The rust keyword, #Import rust, rust@ dependencies, the compiler cargo stage and the Rust-only diagnostics E0701 and E0703 to E0705 are retired. Inline FFI(cpp) bodies are deleted, because C++ is another language. The builtin c.FFI effect goes, and a C call records FFI(\"<lib>\"). A removed form gets only the ordinary unknown-name diagnostic.\n\nThe foreign-call audit lives only in the general commands: jet inspect gates and jet inspect rights show which code may make foreign calls, under which effects. jet inspect dossier ffi was never built. Option A deletes its unbuilt golden case, that case's fixture and its known-failing row. The data binders behind jet inspect bind for json, csv, sql, xml and proto are not language bridges and stay.\n\nOpen owner questions, not decided by this ballot. Inline FFI(c) bodies and FFI(asm) inline assembly go beyond the minimal C ABI, so each needs the owner. jet import <lang> is a per-language source translator inside the compiler, and removing a command is an owner choice. jet inspect audit foreign lists FFI effects beside its loader audit, which may be a second FFI audit.\n\nTwo more open owner questions. The CLI's Library bindings list names c, python and swift. The core.files.data bridges name py and r. Both designate languages, and changing either changes public behavior.\n\nAcceptance terms, part one. First, a search of Compiler, Core, Examples, Tests and Docs/Spec finds no impl Language, no Language trait, no header import, no #Bindgen and no FFI(cpp). The same search finds no KW_RUST, #Import rust or rust@, and no jet inspect bind or jet bind for a header or language. Second, no ForeignLinkRequest or other link channel exists beside package.jet deps.\n\nAcceptance terms, part two. Third, the C, Python and Rust bridge libraries pass their examples on O0, O1 and O2 through package.jet deps alone. The Rust example first runs the bridge's build program from its own build.jet or jet run, then lists the archive it writes as a c@ dependency. Fourth, jet inspect gates and jet inspect rights show the foreign-call effects of those examples. Fifth, examples for languages with no bridge library are removed, and the c3 evidence names this ruling.",
+          "technical": "The compiler keeps only the native call floor every bridge needs: target layout, the C calling convention, checked #Import c.<lib>: module declarations, #Export(c), callbacks and the safety boundary. It gains no header reading, binder or new rule, and no row names a language. The Rust bridge reaches Rust through extern \"C\" trampolines with plain C names, so the compiler needs no Rust mangler. No compiler stage runs cargo. The bridge ships its build program as an ordinary library function with the Exec, FS and Env effects.\n\nThe Rust user's workflow changes. Today every compile runs a hidden cargo build. Under A the user calls the bridge's build program from their own build.jet or jet run. It writes a static archive, which package.jet lists as a c@\"<dir>\" dependency. The Python bridge's default is a supervised python3 worker over core.process, so its wrappers' effect row also names Exec.\n\nEdge cases. Browser JavaScript through core.browser is not a foreign bridge and is unaffected. Goldens that call deleted binders move to a bridge library or are removed with their examples. The planned rename of ForeignBoundary names must not collide with the Prelude ForeignBridge trait. Until the owner answers the open questions, inline FFI(c), FFI(asm), jet import, jet inspect audit foreign, the Library bindings list and the core.files.data bridges stay as they are.",
+          "code": "// package.jet: each bridge is an optional library\ndeps: {\n    pybridge: \"0.1.0\",\n    cbridge: \"0.1.0\",\n}\n\n// run.jet (sketch: each library picks its own spelling)\nuse pybridge\nOps: pybridge.Module{ file: \"ops.py\" }\nrun: fn() { print(Ops.add(2, 3) !! 0) }\n\n// Audit foreign calls with the general commands:\n// jet inspect gates\n// jet inspect rights"
+        },
+        {
+          "key": "B",
+          "name": "Keep built-in language support",
+          "detail": "Keep the 24 built-in language stubs, header imports, #Bindgen, jet inspect bind and jet bind for languages, the Rust keyword and #Import rust, and inline FFI(cpp). Nothing migrates. But two dozen languages stay compiler special cases. C keeps two routes, the built-in header reader and the bridge library that D-FOREIGN-BRIDGE1 rules, which fails I8. Every language fix waits on a compiler release, and #7066 c3 stays unmet. The planned jet inspect dossier ffi stays unbuilt under either option.",
+          "code": "// Unchanged: the compiler knows each language\nuse libc: \"Include/c.h\"\nuse ops: py.ops\n\nrun: fn() { print(libc.abs(-7)) }"
+        }
+      ],
+      "comparisons": [
+        {
+          "lang": "Rust",
+          "note": "Rust keeps only the native calling convention in the compiler; PyO3 and bindgen are crates: https://pyo3.rs.",
+          "code": "[dependencies]\npyo3 = \"0.22\"\n\n[build-dependencies]\nbindgen = \"0.70\""
+        },
+        {
+          "lang": "Zig",
+          "note": "Zig builds C header import into the compiler: https://ziglang.org/documentation/master/#cImport.",
+          "code": "const c = @cImport({ @cInclude(\"stdio.h\"); });"
+        }
+      ],
+      "rec": "A",
+      "recommendation": {
+        "why": "Option A makes every language an ordinary library. The compiler stays small, each language grows on its own schedule, and foreign calls are audited like other code.",
+        "gains": [
+          "One way to reach any language."
+        ],
+        "losses": [
+          {
+            "loss": "Examples for languages with no library yet are removed.",
+            "mitigation": "C, Python and Rust libraries land first; another language returns when someone ships its library."
+          },
+          {
+            "loss": "Programs using header imports or built-in names must migrate.",
+            "mitigation": "Each moved example shows the one deps line and use line to write instead."
+          },
+          {
+            "loss": "Rust users run the bridge's build step themselves.",
+            "mitigation": "The Rust bridge ships the build program, and its golden shows the one command and the deps line."
+          }
+        ],
+        "whyNot": [
+          {
+            "key": "B",
+            "reason": "B keeps two dozen special cases in the compiler and two ways to reach C."
+          }
+        ],
+        "tradeoff": "A one-time move to libraries buys a smaller compiler and one way to reach every language."
+      },
+      "hybrid": null,
+      "ballotMode": "full",
+      "shortAuthorizedBy": null,
+      "ballotProcessVersion": 5,
+      "reviewPasses": {
+        "adversarial": "Author model family: Claude. Adversarial model family: Claude. Fresh agent: opus-rev-g1-ballot-jsons-v3. All three REVIEW-V2 findings are fixed: the Rust build-step loss is stated in both loss lists, term 3 and technical, and the ONE1 amendment now deletes only inline C++. Checked against cutover plan S5, B2 and B4, and ballotGaps reports 0 gaps."
+      },
+      "checkInstructions": null,
+      "surface": {
+        "gist": "Should any language keep built-in compiler support, or should every language bridge be an optional library?",
+        "lesson": "A bridge lets Jet code call another language, and Jet already made bridges ordinary library packages. Yet the compiler still knows many languages and reads C headers itself. The vote decides whether that built-in support goes. The compiler keeps only the plain native call.",
+        "trio": {
+          "current": {
+            "note": "Today the compiler reads C headers and knows Python by name.",
+            "code": "use libc: \"Include/c.h\"   // the compiler reads the header\nuse ops: py.ops           // the compiler knows \"py\"\nprint(libc.abs(-7))"
+          },
+          "wild": {
+            "lang": "Rust",
+            "note": "Rust's compiler knows no Python or C headers; these are crates. See https://pyo3.rs.",
+            "code": "[dependencies]\npyo3 = \"0.22\"\n[build-dependencies]\nbindgen = \"0.70\""
+          }
+        },
+        "options": [
+          {
+            "key": "A",
+            "name": "Every language through an optional library",
+            "gist": "Remove built-in support for every language, C and Rust included.",
+            "gains": [
+              "The compiler holds no rules for any language.",
+              "Language libraries ship fixes without a compiler release."
+            ],
+            "losses": [
+              "Examples for languages with no library yet go away.",
+              "Header imports and built-in language names must migrate.",
+              "Rust users run the bridge's build step themselves."
+            ],
+            "proposed": {
+              "code": "// package.jet\ndeps: { pybridge: \"0.1.0\" }\n// run.jet (sketch: the library picks its spelling)\nuse pybridge\nOps: pybridge.Module{ file: \"ops.py\" }\n// audit: jet inspect gates, jet inspect rights"
+            }
+          },
+          {
+            "key": "B",
+            "name": "Keep built-in language support",
+            "gist": "Keep the compiler's language names, Rust keyword and header reading.",
+            "gains": [
+              "No migration; every current example keeps working."
+            ],
+            "losses": [
+              "Two dozen languages stay compiler special cases.",
+              "C keeps two routes: built-in headers and a library."
+            ],
+            "proposed": {
+              "code": "// Unchanged\nuse libc: \"Include/c.h\"\nuse ops: py.ops"
+            }
+          }
+        ],
+        "recommendation": {
+          "rec": "A",
+          "why": "Every language becomes an ordinary library, so the compiler stays small and each language ships on its own schedule.",
+          "gains": [
+            "One way to reach any language."
+          ],
+          "losses": [
+            {
+              "loss": "Examples for languages with no library yet are removed.",
+              "mitigation": "C, Python and Rust libraries land first; others return with their own library."
+            },
+            {
+              "loss": "Programs using header imports or built-in names must migrate.",
+              "mitigation": "Each moved example shows the deps and use lines to write."
+            },
+            {
+              "loss": "Rust users run the bridge's build step themselves.",
+              "mitigation": "The bridge ships that build program; its golden shows the one command and deps line."
+            }
+          ],
+          "whyNot": [
+            {
+              "key": "B",
+              "reason": "B keeps two dozen special cases in the compiler and two ways to reach C."
+            }
+          ],
+          "tradeoff": "A one-time move buys a smaller compiler and one way to reach every language."
+        }
+      },
+      "draftedBy": "antigravity",
+      "reviewedBy": "opus-rev-g1-ballot-jsons-v3",
+      "draft": false,
+      "status": "open",
+      "created": "2026-12-14T16:55:48.992Z"
     }
   ],
   "questions": [
@@ -117720,6 +117878,27 @@
     }
   ],
   "events": [
+    {
+      "at": "2026-12-14T16:55:52.610Z",
+      "by": "antigravity",
+      "action": "decision.post",
+      "ref": "D-FFI-BRIDGE-SCOPE1",
+      "note": "reviewed by opus-rev-g1-ballot-jsons-v3"
+    },
+    {
+      "at": "2026-12-14T16:55:51.241Z",
+      "by": "opus-rev-g1-ballot-jsons-v3",
+      "action": "decision.review",
+      "ref": "D-FFI-BRIDGE-SCOPE1",
+      "note": "passed"
+    },
+    {
+      "at": "2026-12-14T16:55:48.992Z",
+      "by": "antigravity",
+      "action": "decision.add",
+      "ref": "D-FFI-BRIDGE-SCOPE1",
+      "note": "No built-in language support: every language bridge is an optional library (draft)"
+    },
     {
       "at": "2026-12-14T16:41:11.504Z",
       "by": "antigravity",
