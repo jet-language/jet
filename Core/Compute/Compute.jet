@@ -195,7 +195,7 @@ from_list: fn(values: [Float]) -> Tensor ComputeError! {
 /// device(row) // => CPU
 /// vec(-1, 0.0) == .Err(.Shape) // => true
 /// ```
-priv __shape_cast: fn<T>(value: T) -> T { value }
+priv __shape_cast: fn<T>(value: ^^T) -> T { value }
 
 priv __vec_impl: fn(length: Int, value: Float) -> Tensor ComputeError! {
     if length < 0 { return Err(ComputeError.Shape) }
@@ -280,7 +280,8 @@ priv ComputeShapeAlias: struct {
 
 #ComputeShapeAlias
 vec: fn(length: Int, value: Float) -> Tensor ComputeError! {
-    __vec_impl(length, value)
+    tensor: __vec_impl(length, value)!
+    Ok(tensor)
 }
 
 /// A `rows` by `cols` matrix filled with `value`, requested on the CPU.
@@ -292,7 +293,8 @@ vec: fn(length: Int, value: Float) -> Tensor ComputeError! {
 /// ```
 #ComputeShapeAlias
 matrix: fn(rows: Int, cols: Int, value: Float) -> Tensor ComputeError! {
-    __matrix_impl(rows, cols, value)
+    tensor: __matrix_impl(rows, cols, value)!
+    Ok(tensor)
 }
 
 /// The extent of each axis.
@@ -2028,18 +2030,22 @@ priv quoted: fn(names: [String]) -> String {
 
 /// Differentiates a pure Tensor function with respect to its parameters,
 /// returning either a gradient record directly or a curried gradient function.
-#Recorded #AutodiffTapeLower gradient: fn() {}
+#[Recorded, AutodiffTapeLower]
+gradient: fn() {}
 
 /// Forward-mode Jacobian-vector product transform over a pure Tensor function.
-#Recorded #AutodiffTapeLower jvp: fn() {}
+#[Recorded, AutodiffTapeLower]
+jvp: fn() {}
 
 /// Evaluates a pure Tensor function and its gradients together, directly or as
 /// a curried transform.
-#Recorded #AutodiffTapeLower value_and_gradient: fn() {}
+#[Recorded, AutodiffTapeLower]
+value_and_gradient: fn() {}
 
 /// Reverse-mode vector-Jacobian product returning a `VJPRun` with `.value`,
 /// `.pull(seed)` and `.grads`, directly or as a curried transform.
-#Recorded #AutodiffTapeLower vjp: fn() {}
+#[Recorded, AutodiffTapeLower]
+vjp: fn() {}
 
 priv ADNode: struct {
     op: String,
@@ -3482,7 +3488,7 @@ priv compute_autodiff_forward_lines: fn(method: String, sources: [String], selec
     }]
     call_expr: "__ad_fn({call_args.join(", ")})"
     if fallible {
-        lines.push("{prefix}out: {call_expr} !! __ad_stop("compute.{method}: the differentiated function failed")")
+        lines.push("{prefix}out: {call_expr} !! __ad_stop(\"compute.{method}: the differentiated function failed\")")
     } else {
         lines.push("{prefix}out: {call_expr}")
     }
@@ -3534,10 +3540,8 @@ priv compute_autodiff_body_lines: fn(spec: AutodiffCallSpec, sources: [String]) 
         pull_lines.push(compute_record_literal(pull_entries))
         grad_ty_entries: [loop idx in spec.selected { "{spec.param_names[idx]}: Tensor" }]
         grad_ty: compute_record_type(grad_ty_entries)
-        pull_fn: "fn(__ad_seed: Tensor) {{
-{pull_lines.join("
-")}
-}}"
+        pull_body: pull_lines.join("\n")
+        pull_fn: "fn(__ad_seed: Tensor) {{\n{pull_body}\n}}"
         lines.push("VJPRun<{grad_ty}>{{value: __ad_primal, pull: {pull_fn}, grads: {compute_record_literal(grad_entries)}}}")
     } else {
         lines.push(compute_record_literal(grad_entries))
@@ -3712,8 +3716,7 @@ priv AutodiffTapeLower: struct {
                     }
                     sources.push(p_name)
                 }
-                tail: compute_raw_code(compute_autodiff_body_lines(spec, sources).join("
-"))
+                tail: compute_raw_code(compute_autodiff_body_lines(spec, sources).join("\n"))
                 return Val(#code {
                     #{binds}
                     #{tail}
@@ -3735,11 +3738,8 @@ priv AutodiffTapeLower: struct {
                     lambda_params.push("{spec.param_names[idx]}: {spec.param_types[idx]}")
                 }
             }
-            body_text: compute_autodiff_body_lines(spec, sources).join("
-")
-            tail: compute_raw_code("fn({lambda_params.join(", ")}) {{
-{body_text}
-}}")
+            body_text: compute_autodiff_body_lines(spec, sources).join("\n")
+            tail: compute_raw_code("fn({lambda_params.join(", ")}) {{\n{body_text}\n}}")
             Val(#code {
                 #{binds}
                 #{tail}
@@ -3898,7 +3898,7 @@ priv compute_test_expr: fn(kind: ExprInfoKind, text: String, ty: Type, span: Sou
             span: span.copy(),
             kernel_span: span.copy(),
             unsafe_span: None,
-            body: body,
+            body: body.copy(),
         }
     }
 
@@ -3936,7 +3936,7 @@ priv compute_test_expr: fn(kind: ExprInfoKind, text: String, ty: Type, span: Sou
     assert_eq(rec_fail[0].obligation, "recursion-free helper calls")
 
     // Helper body failure keeps the helper's offending expression span.
-    helper_bad_span: SourceSpan{file: "helper.jet", start: 40, end: 73}
+    helper_bad_span: Tensor.reflect().span
     helper_body: compute_test_expr(.Block, "", int_ty, span, [ExprInfo]{
         compute_test_expr(.Other, "other", int_ty, helper_bad_span, [ExprInfo]{}),
     })
@@ -3952,8 +3952,8 @@ priv compute_test_expr: fn(kind: ExprInfoKind, text: String, ty: Type, span: Sou
     helper_body_fail: compute_kernel_validate_nodes(helper_body_nodes, reflected_safe)
     assert_eq(helper_body_fail.len(), 1)
     assert_eq(helper_body_fail[0].obligation, "race-free straight-line body")
-    assert_eq(helper_body_fail[0].span.start, 40)
-    assert_eq(helper_body_fail[0].span.end, 73)
+    assert_eq(helper_body_fail[0].span.start, helper_bad_span.start)
+    assert_eq(helper_body_fail[0].span.end, helper_bad_span.end)
 
     // ExprInfo body prover accepts pure arithmetic & audited compute call, refuses allocations/captures/control flow.
     locals: [String]{"x"}
