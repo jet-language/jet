@@ -106,6 +106,7 @@ use {
         ast_copy_markers,
         ast_copy_opt_ct_value,
         ast_copy_opt_meta_attr,
+        ast_copy_binding,
         ast_copy_pattern,
         ast_copy_stmt,
         ast_expr_binary,
@@ -1273,8 +1274,8 @@ sema_rule_lowered_copy_call_args: fn(src: ASTTables, raw_args: ^^[CallArg], dst:
     out
 }
 
-sema_rule_lowered_copy_or_fallback: fn(src: ASTTables, raw: ^^OrFallback, dst: ^ASTTables, splice_name: Name, handles: [ExprNode]) -> OrFallback {
-    if raw.move() == {
+sema_rule_lowered_copy_or_fallback: fn(src: ASTTables, raw: OrFallback, dst: ^ASTTables, splice_name: Name, handles: [ExprNode]) -> OrFallback {
+    if raw == {
         .Value(inner) -> OrFallback.Value{value: sema_rule_lowered_copy_expr(src, inner, ^dst, splice_name, handles)}
         .Block(body, tail, fb_span) -> OrFallback.Block{
             body: [loop st in body { sema_rule_lowered_copy_stmt(src, st, ^dst, splice_name, handles) }],
@@ -1296,34 +1297,19 @@ sema_rule_lowered_copy_or_fallback: fn(src: ASTTables, raw: ^^OrFallback, dst: ^
     }
 }
 
-sema_rule_lowered_copy_binding: fn(src: ASTTables, raw: ^^Binding, dst: ^ASTTables, splice_name: Name, handles: [ExprNode]) -> Binding {
-    ^binding: raw
-    if binding.markers.len() > 0 {
-        binding.markers = ast_copy_markers(src, src, binding.markers, ^dst)
-    }
-    if binding.meta != None {
-        binding.meta = ast_copy_opt_meta_attr(src, src, binding.meta, ^dst)
-    }
-    raw_pat: binding.pattern.move()
-    binding.pattern = if raw_pat.move() == .Val(bp) {
-        Val(if bp.move() == {
-            .Refutable(pat, fallback, names, pspan) -> BindPattern.Refutable{
+sema_rule_lowered_copy_binding: fn(src: ASTTables, raw: Binding, dst: ^ASTTables, splice_name: Name, handles: [ExprNode]) -> Binding {
+    ^binding: ast_copy_binding(src, src, raw, ^dst)
+    if raw.pattern == .Val(bp) {
+        if bp == .Refutable(pat, fallback, names, pspan) {
+            binding.pattern = Val(BindPattern.Refutable{
                 pattern: ast_copy_pattern(src, pat, ^dst),
                 fallback: sema_rule_lowered_copy_or_fallback(src, fallback, ^dst, splice_name, handles),
-                names: names,
+                names: ast_view_owned(names),
                 span: pspan,
-            }
-            .Struct(type_name, type_span, fields, rest, pspan) -> BindPattern.Struct{type_name: type_name, type_span: type_span, fields: fields, rest: rest, span: pspan}
-            .List(elems, pspan) -> BindPattern.List{elems: elems, span: pspan}
-            .Tuple(elems, pspan) -> BindPattern.Tuple{elems: elems, span: pspan}
-        })
-    } else {
-        None
+            })
+        }
     }
-    binding.init = sema_rule_lowered_copy_expr(src, binding.init, ^dst, splice_name, handles)
-    if binding.ct != None {
-        binding.ct = ast_copy_opt_ct_value(src, src, binding.ct, ^dst)
-    }
+    binding.init = sema_rule_lowered_copy_expr(src, raw.init, ^dst, splice_name, handles)
     binding
 }
 
@@ -1471,7 +1457,7 @@ sema_rule_lowered_copy_expr: fn(src: ASTTables, expr: ExprNode, dst: ^ASTTables,
             val: sema_rule_lowered_copy_expr(src, view.value, ^dst, splice_name, handles)
             is_option: view.is_option
             span: view.span
-            fb: sema_rule_lowered_copy_or_fallback(src, view.fallback.move(), ^dst, splice_name, handles)
+            fb: sema_rule_lowered_copy_or_fallback(src, view.fallback, ^dst, splice_name, handles)
             return ast_add_expr_or_fallback(^dst, val, fb, is_option, span, AST_NODE_GENERATED)
         }
         .If -> {
