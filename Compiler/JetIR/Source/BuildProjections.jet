@@ -9,6 +9,7 @@
 use {
     jet_foundation.[
         BinOp,
+        BodyCallArg,
         FnBody,
         Interner,
         NameTable,
@@ -226,7 +227,8 @@ ir_resolve_projections_for_params: fn(m: ^IRModule, p: IRProgram, params: [TGene
         if parameter.bounds.len() == 0 && parameter.constraints.len() == 0 { skip }
         idx: ir_proj_list_find(names, parameter.name) ?? skip
         bound_traits: [loop bound in parameter.bounds { ir_short_name(ir_symbol_key(p, bound)) }]
-        ir_proj_bind_all_for_owner(^m, p, parameter.name, args[idx], bound_traits, ^names, ^args, depth + 1)
+        owner_ty: args[idx]
+        ir_proj_bind_all_for_owner(^m, p, parameter.name, owner_ty, bound_traits, ^names, ^args, depth + 1)
     }
     // Collect projected bounds and dotted equality paths from constraints.
     ^proj_targets: [String]{}
@@ -237,11 +239,11 @@ ir_resolve_projections_for_params: fn(m: ^IRModule, p: IRProgram, params: [TGene
             parsed: foundation_parse_type_constraint(text) ?? skip
             if parsed == {
                 .ProjectionBound(target, bound) -> {
+                    if target.contains(".") && !ir_proj_list_has(dotted_paths, target) {
+                        dotted_paths.push("{target}")
+                    }
                     proj_targets.push(target)
                     proj_bounds.push(ir_short_name(bound))
-                    if target.contains(".") && !ir_proj_list_has(dotted_paths, target) {
-                        dotted_paths.push(target)
-                    }
                 }
                 .Equality(lhs, rhs) -> {
                     if lhs.contains(".") && !ir_proj_list_has(dotted_paths, lhs) {
@@ -264,7 +266,8 @@ ir_resolve_projections_for_params: fn(m: ^IRModule, p: IRProgram, params: [TGene
             target: proj_targets[index]
             bound: proj_bounds[index]
             if ir_proj_list_find(names, target) == .Val(tidx) {
-                ir_proj_bind_all_for_owner(^m, p, target, args[tidx], [String]{"{bound}"}, ^names, ^args, depth + 1)
+                owner_ty: args[tidx]
+                ir_proj_bind_all_for_owner(^m, p, target, owner_ty, [String]{"{bound}"}, ^names, ^args, depth + 1)
             }
         }
         loop path in dotted_paths {
@@ -501,7 +504,7 @@ ir_proj_substitute: fn(m: ^IRModule, p: IRProgram, ty: TypeID, names: [String], 
 // `Div.div`, `Equatable.equal`, `Comparable.compare`) when a generic bound
 // like `S.Item: Add` instantiates to a built-in scalar/text type that has no
 // registered user `impl` function row.
-ir_scalar_trait_operator_call: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, receiver: Int, method: TMethodRef, args: [Int], span: Span) -> Int? {
+ir_scalar_trait_operator_call: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, receiver: Int, method: TMethodRef, args: [BodyCallArg], span: Span) -> Int? {
     if args.len() != 1 { return None }
     owner: method.trait_owner ?? return None
     trait_short: ir_short_name(ir_symbol_key(p, owner))
@@ -515,8 +518,9 @@ ir_scalar_trait_operator_call: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, rec
         else -> None
     }
     if bin_op == None && !is_compare { return None }
+    arg_node: args[0].value
     lhs_ty: ir_ty(^m, p, b, receiver)
-    rhs_ty: ir_ty(^m, p, b, args[0])
+    rhs_ty: ir_ty(^m, p, b, arg_node)
     lhs_view: ir_type_view(m, p, ir_untag(m, p, lhs_ty))
     is_builtin: if lhs_view == {
         .Int | .Float | .Float32 | .IntN(_, _) -> true
@@ -525,10 +529,10 @@ ir_scalar_trait_operator_call: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, rec
     }
     if !is_builtin { return None }
     left: ir_expr(^m, p, ^b, receiver)
-    right: ir_expr(^m, p, ^b, args[0])
+    right: ir_expr(^m, p, ^b, arg_node)
     if ir_failed(b) || left < 0 || right < 0 { return Val(-1) }
     if bin_op == .Val(op) {
-        ir_division_zero_check(^m, p, ^b, op, b.line, left, right, args[0])
+        ir_division_zero_check(^m, p, ^b, op, b.line, left, right, arg_node)
         result: ir_binary(^m, p, ^b, op, true, b.line, lhs_ty, left, right, rhs_ty, span)
         ir_release(m, ^b, left)
         ir_release(m, ^b, right)

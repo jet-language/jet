@@ -109,15 +109,14 @@ sema_call_value_checked_from_type: fn(type_delta: ^[InternerDelta], tables: ASTT
         return None
     }
     ^checked_args: args
-    binding: sema_call_bind_args(program.registration_graph.interner, type_delta, program.registration_graph.interner.names, ^check.context, tables, check.tables_own, shown_callee, params, ^checked_args, span, ^check.diagnostics) ?? return None
+    ^resolved_binding: sema_call_bind_args(program.registration_graph.interner, type_delta, program.registration_graph.interner.names, ^check.context, tables, check.tables_own, shown_callee, params, ^checked_args, span, ^check.diagnostics) ?? return None
     ^resolved_defaults: defaults
-    ^resolved_binding: binding.copy()
-    if binding.default_refs.len() > 0 {
+    if resolved_binding.default_refs.len() > 0 {
         if resolved_defaults.len() == 0 {
             if {
                 // Snapshot: a lone program's defaults are its own declarations' (sema_call_local_value_defaults).
                 program.registration_graph.mode == .Snapshot -> {
-                    local_defaults: sema_call_local_value_defaults(tables, callee, binding, program, environment, ^check) ?? {
+                    local_defaults: sema_call_local_value_defaults(tables, callee, resolved_binding, program, environment, ^check) ?? {
                         check.diagnostics.push(sema_error("E0906", span, "a default argument for this function value could not be resolved", "callable defaults retain their owning declaration and source identity", "resolve the owning declaration before calling this value"))
                         return None
                     }
@@ -125,7 +124,7 @@ sema_call_value_checked_from_type: fn(type_delta: ^[InternerDelta], tables: ASTT
                 }
                 else -> {
                     graph: program.registration_graph
-                    registered_defaults: sema_call_registration_defaults(graph, binding, ^check.tables_own) ?? {
+                    registered_defaults: sema_call_registration_defaults(graph, resolved_binding, ^check.tables_own) ?? {
                         check.diagnostics.push(sema_error("E0906", span, "a default argument for this function value could not be resolved", "registered callable defaults retain their graph identity and source location", "make every bound default available to Registration before checking this call"))
                         return None
                     }
@@ -133,7 +132,7 @@ sema_call_value_checked_from_type: fn(type_delta: ^[InternerDelta], tables: ASTT
                 }
             }
         }
-        resolved: sema_call_materialize_defaults(program.registration_graph.interner, type_delta, program.registration_graph.interner.names, ^check.context, params, binding, ^checked_args, resolved_defaults, span, ^check.diagnostics) ?? return None
+        resolved: sema_call_materialize_defaults(program.registration_graph.interner, type_delta, program.registration_graph.interner.names, ^check.context, params, resolved_binding, ^checked_args, resolved_defaults, span, ^check.diagnostics) ?? return None
         resolved_binding = resolved
     }
     // A call reads the lambda's captures: not after one moved.
@@ -152,7 +151,7 @@ sema_call_value_checked_from_type: fn(type_delta: ^[InternerDelta], tables: ASTT
         sema_ownership_check_callee_closure_writes(program.registration_graph.interner, ^type_delta, program.registration_graph.interner.names, tables, ^check, unwrapped_callee, sema_name_text(program, check.context, callee_name), callee_span)
     }
     known_before_args: check.diagnostics.len()
-    {^lowered, ^pins}: sema_call_check_bound_arguments_owned(^type_delta, tables, program, environment, ^check, shown_callee, params, None, false, resolved_binding, ^checked_args, span) ?? return None
+    {^lowered, ^pins}: sema_call_check_bound_arguments_owned(^type_delta, tables, program, environment, ^check, shown_callee, params, SemaRegistrationCallableABI?{None}, false, resolved_binding, ^checked_args, span) ?? return None
     // A closure that writes a `^`-captured place borrows it exclusively for
     // the call: no explicit argument may retain an overlapping access.
     if !sema_call_value_check_closure_write_arg_aliases(^type_delta, tables, program, environment, ^check, callee, callee_value, params, checked_args, known_before_args) {

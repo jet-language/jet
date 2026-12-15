@@ -518,7 +518,7 @@ ir_lineage_facts: fn(p: IRProgram, pins: ^^[IRPoolMark]) -> IRPoolFacts {
         facts.facts[row].bounded = false
         facts.facts[row].lineage = "compile-time code read its layout"
         _: name_intern(^facts.removed, pin.key)
-        facts.facts[row].pin = pin.cause
+        facts.facts[row].pin = pin.cause.copy()
     }
     facts
 }
@@ -562,7 +562,7 @@ ir_lineage_refuted: fn(facts: IRPoolFacts, marks: ^^[IRPoolMark], m: IRModule, e
     loop mark in marks.move() {
         row: name_column_get(facts.keys, facts.rows, mark.key) ?? skip
         if facts.facts[row].lineage != "" { skip }
-        ^cause: mark.cause
+        ^cause: mark.cause.copy()
         if cause == "" {
             stores[row] = stores[row] + 1
             if stores[row] > 1 { cause = "more than one store of it is made" } else if reentered { cause = "the program entry that makes its store may run again" }
@@ -572,7 +572,7 @@ ir_lineage_refuted: fn(facts: IRPoolFacts, marks: ^^[IRPoolMark], m: IRModule, e
         loop earlier in refuted {
             if earlier.key == mark.key { known = true }
         }
-        if !known { refuted.push(IRPoolMark{key: mark.key, cause: cause}) }
+        if !known { refuted.push(IRPoolMark{key: mark.key.copy(), cause: cause}) }
     }
     refuted
 }
@@ -591,7 +591,7 @@ ir_lineage_candidates: fn(facts: IRPoolFacts) -> Bool {
 ir_lineage_refute: fn(facts: ^IRPoolFacts, refuted: ^^[IRPoolMark]) {
     loop mark in refuted.move() {
         row: name_column_get(facts.keys, facts.rows, mark.key) ?? skip
-        facts.facts[row].lineage = mark.cause
+        facts.facts[row].lineage = mark.cause.copy()
     }
 }
 
@@ -601,7 +601,8 @@ ir_lineage_refute: fn(facts: ^IRPoolFacts, refuted: ^^[IRPoolMark]) {
 // The row of carrier type `ty`: 8 bytes, or 0 when its element type has one
 // lineage. Every copy runs its fixup (`ir_copy_needs`), which resets the word.
 ir_lineage_row: fn(m: ^IRModule, p: IRProgram, ty: TypeID) -> Int {
-    tid: ir_intern_tid(^m, p, ir_tid_syntax(m, p, ty))
+    syntax: ir_tid_syntax(m, p, ty)
+    tid: ir_intern_tid(^m, p, syntax)
     single: ir_lineage_single(m, p, ir_lineage_element(m, p, ty))
     size: if single { 0 } else { 8 }
     key: if single { "lineage:single:{type_carrier_identity(ir_tid_syntax(m, p, ty))}" } else { type_carrier_identity(ir_tid_syntax(m, p, ty)) }
@@ -619,7 +620,8 @@ ir_lineage_new: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, result: TypeID, sp
         zero: ir_word_const(^m, ^b, 0)
         ir_emit(^b.f, IROp.Store, -1, storage, 0, zero, b.line)
     }
-    ir_lineage_mark_site(^m, p, ^b, ir_lineage_element(m, p, result))
+    element: ir_lineage_element(m, p, result)
+    ir_lineage_mark_site(^m, p, ^b, element)
     storage
 }
 
@@ -690,7 +692,8 @@ ir_lineage_mint: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder) -> Int {
     zero: ir_word_const(^m, ^b, 0)
     spent: ir_bool_op(p, ^m, ^b, IROp.Eq, minted, zero)
     ir_open_if(^b.f, spent, b.line)
-    ir_lineage_stop(^m, p, ^b, IR_LINEAGE_SPENT, ir_line_report(m, p, b))
+    report: ir_line_report(m, p, b)
+    ir_lineage_stop(^m, p, ^b, IR_LINEAGE_SPENT, report)
     ir_end(^b.f, b.line)
     if p.comptime_values {
         high_bit: ir_word_const(^m, ^b, IR_LINEAGE_COMPTIME_BIT)
@@ -799,7 +802,7 @@ ir_lineage_tree_has_loop: fn(tree: BodyTree) -> Bool {
     loop stmt in tree.stmts {
         if stmt == {
             .CountedLoop(_, _, _, _, _, _, _) | .ForRange(_, _, _, _, _, _, _, _, _) | .Range(_, _, _, _, _, _, _, _, _, _) | .Loop(_, _, _) | .While(_, _, _, _) | .ForIn(_, _, _, _, _, _, _, _, _, _, _, _) -> return true
-            .Contract(_) | .ContractScope(_, _, _, _, _) | .Let(_, _, _, _) | .RefutableBind(_, _, _, _) | .TupleDestructure(_, _, _, _) | .StructDestructure(_, _, _, _) | .ListDestructure(_, _, _, _, _, _) | .Assign(_, _, _, _, _) | .ExprStmt(_, _) | .Return(_, _) | .TaskGroup(_, _, _, _) | .DeferClose(_, _, _) | .If(_, _, _, _, _) | .Break(_, _) | .BreakValue(_, _, _) | .Continue(_, _) | .Match(_, _, _, _) | .EnumMatch(_, _, _, _, _) | .RangeSwitch(_, _, _, _) | .Inline(_, _) | .DebugOnly(_, _) | .DeepCheck(_, _) | .MixedSwitch(_, _, _, _, _) | .Unsafe(_, _) | .UnsafeBlock(_, _, _) | .Impure(_, _) | .Reactive(_, _) | .Region(_, _) | .Layout(_, _, _, _) | .ContextBlock(_, _, _) | .Live(_, _) | .Shield(_, _) | .Defer(_, _, _) | .ScopeMember(_, _, _) | .Transact(_, _, _, _) -> {}
+            .Contract(_) | .ContractScope(_, _, _, _, _) | .Let(_, _, _, _) | .RefutableBind(_, _, _, _) | .TupleDestructure(_, _, _, _, _) | .StructDestructure(_, _, _, _, _) | .ListDestructure(_, _, _, _, _, _) | .Assign(_, _, _, _, _) | .ExprStmt(_, _) | .Return(_, _) | .TaskGroup(_, _, _, _) | .DeferClose(_, _, _) | .If(_, _, _, _, _) | .Break(_, _) | .BreakValue(_, _, _) | .Continue(_, _) | .Match(_, _, _, _) | .EnumMatch(_, _, _, _, _) | .RangeSwitch(_, _, _, _) | .Inline(_, _) | .DebugOnly(_, _) | .DeepCheck(_, _) | .MixedSwitch(_, _, _, _, _) | .Unsafe(_, _) | .UnsafeBlock(_, _, _) | .Impure(_, _) | .Reactive(_, _) | .Region(_, _) | .Layout(_, _, _, _) | .ContextBlock(_, _, _) | .Live(_, _) | .Shield(_, _) | .Defer(_, _, _) | .ScopeMember(_, _, _) | .Transact(_, _, _, _) -> {}
         }
     }
     false
@@ -888,7 +891,7 @@ ir_lineage_transparent: fn(p: IRProgram) -> [Bool] {
             loop node in function.tree.nodes {
                 kind: node.kind
                 if kind == .StaticCall(owner, _, method, _, _) {
-                    is_prim: owner == .Prelude(_, path, _) && method.name == "new" && ir_lineage_new_path(path)
+                    is_prim: if owner == .Prelude(_, path, _) { method.name == "new" && ir_lineage_new_path(path) } else { false }
                     is_trans: owner == .User(_) && ir_lineage_marked(p, marks, ir_symbol_key(p, method.symbol))
                     if is_prim || is_trans {
                         sites += 1
@@ -923,8 +926,7 @@ ir_lineage_transparent: fn(p: IRProgram) -> [Bool] {
                     || kind == .ClosureMethod(_, _, _)
                     || kind == .IfExpr(_, _, _, _, _)
                     || kind == .Clone(_, _)
-                    || kind == .ExplicitCopy(_)
-                {
+                    || kind == .ExplicitCopy(_) {
                     disqualified = true
                 }
             }
@@ -1235,7 +1237,7 @@ ir_lineage_layout_row: fn(m: IRModule, p: IRProgram, shape: IRSlotsShape, elemen
     index: ir_type_name(m, p, ir_lineage_index_type(width.bits))
     cause: if width.bounded { "its widest store is `{store}`" } else { "a store of it is unbounded, `{store}`" }
     open: if width.open { ", a store of a type parameter that may hold it" } else { "" }
-    lineage_cause: if width.fact_row >= 0 { p.pools.facts[width.fact_row].lineage } else { "the build has no program entry" }
+    lineage_cause: if width.fact_row >= 0 { p.pools.facts[width.fact_row].lineage.copy() } else { "the build has no program entry" }
     lineage: if width.single { "one lineage (one store of it, made once in the program entry and never copied)" } else { "several lineages ({lineage_cause})" }
     addonly: "add-only (no `remove` takes from a store of it)"
     removed: if p.pools.remove_open { "a `remove` from a store of a type parameter may take from one of it" } else { "a `remove` takes from a store of it" }
@@ -1270,11 +1272,15 @@ ir_lineage_reflect_row: fn(m: ^IRModule, p: IRProgram, fields: [TComptimeField])
         ty_id: ir_intern_tid(^m, p, ty)
         ir_lineage_held_in(p, ty_id, ^seen, ^held)
         loop element in held {
-            m.pool_pins.push(IRPoolMark{key: ir_trait_identity(m, p, ir_intern_tid(^m, p, ir_tid_syntax(m, p, element))), cause: ir_lineage_reflect_cause(fields)})
+            elem_syntax: ir_tid_syntax(m, p, element)
+            elem_id: ir_intern_tid(^m, p, elem_syntax)
+            mark_key: ir_trait_identity(m, p, elem_id)
+            m.pool_pins.push(IRPoolMark{key: mark_key, cause: ir_lineage_reflect_cause(fields)})
         }
         return None
     }
-    ir_value_type(^m, p, ir_intern_tid(^m, p, ty))
+    ty_id: ir_intern_tid(^m, p, ty)
+    ir_value_type(^m, p, ty_id)
 }
 
 ir_lineage_reflect_stores: fn(value: TComptimeValue) -> Bool {
@@ -1331,11 +1337,14 @@ ir_lineage_reflect_comptime_layout: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder
         if type_is_none(field_ty) { return ir_fail_slot(^b, span, "LayoutInfo field {field.name}") }
         ^value: -1
         if field.name == "size" {
-            value = ir_comptime(^m, p, ^b, field_ty, ir_lineage_reflect_int(m.types[reflect_row].size), span)
+            size_val: ir_lineage_reflect_int(m.types[reflect_row].size)
+            value = ir_comptime(^m, p, ^b, field_ty, size_val, span)
         } else if field.name == "alignment" {
-            value = ir_comptime(^m, p, ^b, field_ty, ir_lineage_reflect_int(m.types[reflect_row].align), span)
+            align_val: ir_lineage_reflect_int(m.types[reflect_row].align)
+            value = ir_comptime(^m, p, ^b, field_ty, align_val, span)
         } else if field.name == "stride" {
-            value = ir_comptime(^m, p, ^b, field_ty, ir_lineage_reflect_int(ir_list_stride(m, reflect_row)), span)
+            stride_val: ir_lineage_reflect_int(ir_list_stride(m, reflect_row))
+            value = ir_comptime(^m, p, ^b, field_ty, stride_val, span)
         } else if field.name == "fields" && field.value == .List(records) {
             value = ir_lineage_reflect_comptime_list(^m, p, ^b, field_ty, records, reflect_row, true, span)
         } else {
@@ -1426,11 +1435,14 @@ ir_lineage_reflect_static_layout: fn(m: ^IRModule, p: IRProgram, s: ^IRStaticBui
         if type_is_none(field_ty) { return false }
         field_row: ir_value_type(^m, p, field_ty) ?? return false
         if field.name == "size" {
-            if !ir_static_member(^m, p, ^s, object, offset, member, field_ty, field_row, ir_lineage_reflect_int(m.types[reflect_row].size)) { return false }
+            size_val: ir_lineage_reflect_int(m.types[reflect_row].size)
+            if !ir_static_member(^m, p, ^s, object, offset, member, field_ty, field_row, size_val) { return false }
         } else if field.name == "alignment" {
-            if !ir_static_member(^m, p, ^s, object, offset, member, field_ty, field_row, ir_lineage_reflect_int(m.types[reflect_row].align)) { return false }
+            align_val: ir_lineage_reflect_int(m.types[reflect_row].align)
+            if !ir_static_member(^m, p, ^s, object, offset, member, field_ty, field_row, align_val) { return false }
         } else if field.name == "stride" {
-            if !ir_static_member(^m, p, ^s, object, offset, member, field_ty, field_row, ir_lineage_reflect_int(ir_list_stride(m, reflect_row))) { return false }
+            stride_val: ir_lineage_reflect_int(ir_list_stride(m, reflect_row))
+            if !ir_static_member(^m, p, ^s, object, offset, member, field_ty, field_row, stride_val) { return false }
         } else if field.name == "fields" && field.value == .List(records) {
             if !ir_lineage_reflect_static_list(^m, p, ^s, object, offset + member.offset, field_ty, records, reflect_row, true) { return false }
         } else {
@@ -1876,7 +1888,8 @@ ir_slots_slot_address: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, pool_node: 
         slot_index: ir_slots_id_index(p, ^m, ^b, shape, id)
         slot_node: ir_slots_slot_node_id(p, b, pool_node, id_node)
         if writes {
-            field_word: ir_word_const(^m, ^b, ir_slots_parent_field_key(p, b, slot_node))
+            field_key: ir_slots_parent_field_key(p, b, slot_node)
+            field_word: ir_word_const(^m, ^b, field_key)
             _: ir_runtime(^m, ^b, "jet_reactive_notify_key", [Int]{src.key, slot_index, field_word}, -1)
         } else {
             field_keys: ir_slots_parent_field_keys(p, b, slot_node)
@@ -1912,7 +1925,8 @@ ir_slots_value_address: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, shape: IRS
             at: b.get_hits[hit_idx].at
             getter_node: b.get_hits[hit_idx].node
             slot_index: ir_slots_id_index(p, ^m, ^b, shape, at)
-            field_word: ir_word_const(^m, ^b, ir_slots_parent_field_key(p, b, getter_node))
+            field_key: ir_slots_parent_field_key(p, b, getter_node)
+            field_word: ir_word_const(^m, ^b, field_key)
             _: ir_runtime(^m, ^b, "jet_reactive_notify_key", [Int]{pool, slot_index, field_word}, -1)
         }
     }
@@ -1958,13 +1972,14 @@ ir_slots_comptime: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, ty: TypeID, val
 ir_slots_comptime_items: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, shape: IRSlotsShape, ty: TypeID, inner: TypeID, pool: Int, items: [TComptimeValue], full_value: TComptimeValue, span: Span) -> Int {
     if items.len() == 0 { return pool }
     entries: ir_slots_entries(m, ^b, shape, pool)
-    lineage: ir_lineage_constant(^m, p, ^b, "{ir_type_name(m, p, ty)}:{ir_static_literal_key(full_value)}")
+    lineage_key: "{ir_type_name(m, p, ty)}:{ir_static_literal_key(full_value)}"
+    lineage: ir_lineage_constant(^m, p, ^b, lineage_key)
     opt_inner: ir_type_make(^m, p, TypeView.Option{inner: inner})
     live_word: ir_word_const(^m, ^b, 0)
     one: ir_word_const(^m, ^b, 1)
     loop item in items {
         slot: if item == .Struct(_, fields) {
-            ir_comptime_field(fields, "__value") ?? ir_comptime_field(fields, "value")
+            if ir_comptime_field(fields, "__value") == .Val(found_val) { Val(found_val) } else { ir_comptime_field(fields, "value") }
         } else { None }
         held: slot ?? return ir_fail_slot(^b, span, "Slots constant entry of {ir_type_name(m, p, ty)} without its value")
         current: ir_comptime(^m, p, ^b, opt_inner, held, span)
@@ -1995,7 +2010,13 @@ ir_slots_id_comptime: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, ty: TypeID, 
         return ir_fail_slot(^b, span, "a compile-time ID of {ir_type_name(m, p, ty)}, laid out with one lineage")
     }
     fields: if value == .Struct(_, fields) { fields } else { return ir_fail_slot(^b, span, "ID constant of {ir_type_name(m, p, ty)}") }
-    written: ir_comptime_field(fields, "__index") ?? ir_comptime_field(fields, "index") ?? return ir_fail_slot(^b, span, "ID constant of {ir_type_name(m, p, ty)} without its index")
+    written: if ir_comptime_field(fields, "__index") == .Val(found_val) {
+        found_val
+    } else if ir_comptime_field(fields, "index") == .Val(found_val) {
+        found_val
+    } else {
+        return ir_fail_slot(^b, span, "ID constant of {ir_type_name(m, p, ty)} without its index")
+    }
     index: if written == .Int(number) { number } else { return ir_fail_slot(^b, span, "ID constant of {ir_type_name(m, p, ty)} without a whole-number index") }
     id: ir_slots_record(m, ^b, shape.id)
     at: ir_word_const(^m, ^b, index)

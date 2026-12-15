@@ -3,7 +3,6 @@
 // checking over each candidate loop's checked body.
 use jet_foundation.[
     BodyTree,
-    Diagnostic,
     FnBody,
     Interner,
     InternerDelta,
@@ -24,16 +23,15 @@ sema_effect_check_wait_under_lock: fn(type_table: Interner, type_delta: [Interne
             }
         }
         if !has_candidate { skip }
-        ^existing: modules[module_index].diagnostics.move()
-        modules[module_index].diagnostics = [Diagnostic]{}
-        ^kept: [Diagnostic]{}
-        loop diagnostic in existing {
-            if diagnostic.code == "L0207" && sema_wait_under_lock_module_suppressed(type_table, type_delta, modules[module_index].functions, diagnostic.span, calls, solved) {
-                skip
+        ^index: modules[module_index].diagnostics.len()
+        loop index > 0 {
+            index -= 1
+            if modules[module_index].diagnostics[index].code != "L0207" { skip }
+            diag_span: modules[module_index].diagnostics[index].span ?? skip
+            if sema_wait_under_lock_module_suppressed(type_table, type_delta, modules[module_index].functions, diag_span, calls, solved) {
+                ^_: modules[module_index].diagnostics.remove(index, .Slot)
             }
-            kept.push(diagnostic)
         }
-        modules[module_index].diagnostics = kept
     }
 }
 
@@ -117,7 +115,7 @@ priv sema_wait_under_lock_node_waits: fn(type_table: Interner, type_delta: [Inte
         return true
     }
     if kind == .HandleMethod(_, op, _) {
-        return op == .TaskJoin || op == .ChannelReceive || op == .SenderSend || op == .RealtimeNextDeadline
+        return op == .TaskJoin || op == .RealtimeNextDeadline
     }
     if kind == .HostCall(call) {
         if call == .YieldSend(_) { return true }

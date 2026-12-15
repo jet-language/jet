@@ -30,7 +30,7 @@ use {
 /// recv(rx) // => 7
 /// ```
 #Builtin.Role(.InlineTimerAfter) after: fn<T>(delay: time.Duration, value: ^^T) -[Time.Wait]> Receiver<T> {
-    ^slot: #Unsafe("the slot is this call's frame storage and never leaves this call") { mem.FrameSlot<T>.over(mem.__frame_slot<T>()) }
+    ^slot: #Unsafe("the slot is this call's frame storage and never leaves this call") { mem.frame_slot_over<T>(mem.__frame_slot<T>()) }
     slot.put(^^value)
     if mem.__type_ledgered<T>() { tasks_rt.sender_leak() }
     #Unsafe("the next call hands the slot to `after_value`, which takes its value on every path") { slot.handed() }
@@ -122,7 +122,7 @@ impl Sender {
     /// pair.receiver.try_receive() == Val(7) // => true
     /// ```
     send: fn(self, value: ^^T) -[Time.Wait]> SendError<T>! {
-        ^slot: #Unsafe("the slot is this call's frame storage and never leaves this call") { mem.FrameSlot<T>.over(mem.__frame_slot<T>()) }
+        ^slot: #Unsafe("the slot is this call's frame storage and never leaves this call") { mem.frame_slot_over<T>(mem.__frame_slot<T>()) }
         slot.put(^^value)
         if mem.__type_ledgered<T>() { tasks_rt.sender_leak() }
         raw: #Unsafe("self remains live for the duration of this send call") { mem.__handle_raw<Sender<T>>(self) }
@@ -141,7 +141,7 @@ impl Sender {
     /// pair.sender.try_send(2) == .Err(.Full(2)) // => true
     /// ```
     try_send: fn(self, value: ^^T) SendRefused<T>! {
-        ^slot: #Unsafe("the slot is this call's frame storage and never leaves this call") { mem.FrameSlot<T>.over(mem.__frame_slot<T>()) }
+        ^slot: #Unsafe("the slot is this call's frame storage and never leaves this call") { mem.frame_slot_over<T>(mem.__frame_slot<T>()) }
         slot.put(^^value)
         if mem.__type_ledgered<T>() { tasks_rt.sender_leak() }
         raw: #Unsafe("self remains live for the duration of this try_send call") { mem.__handle_raw<Sender<T>>(self) }
@@ -175,7 +175,7 @@ impl Receiver {
     /// pair.receiver.receive() == .Ok(5) // => true
     /// ```
     receive: fn(self) -[Time.Wait]> T Closed! {
-        ^slot: #Unsafe("the slot is this call's frame storage and never leaves this call") { mem.FrameSlot<T>.over(mem.__frame_slot<T>()) }
+        ^slot: #Unsafe("the slot is this call's frame storage and never leaves this call") { mem.frame_slot_over<T>(mem.__frame_slot<T>()) }
         raw: #Unsafe("self remains live for the duration of this receive call") { mem.__handle_raw<Receiver<T>>(self) }
         _: tasks_rt.receiver_receive_into(raw, slot.at(), slot.fill_word())
         if slot.full() { return Ok(slot.take()) }
@@ -189,7 +189,7 @@ impl Receiver {
     /// pair.receiver.try_receive() == None // => true
     /// ```
     try_receive: fn(self) -> T? {
-        ^slot: #Unsafe("the slot is this call's frame storage and never leaves this call") { mem.FrameSlot<T>.over(mem.__frame_slot<T>()) }
+        ^slot: #Unsafe("the slot is this call's frame storage and never leaves this call") { mem.frame_slot_over<T>(mem.__frame_slot<T>()) }
         raw: #Unsafe("self remains live for the duration of this try_receive call") { mem.__handle_raw<Receiver<T>>(self) }
         _: tasks_rt.receiver_try_receive_into(raw, slot.at(), slot.fill_word())
         if slot.full() { return Val(slot.take()) }
@@ -307,7 +307,7 @@ priv ReceiverIter: struct<T> {
 
 #Test("a String payload crosses by move and comes back whole on refusal") {
     pair: bounded_pair<String>(1)
-    _: pair.sender.send("first")
+    pair.sender.send("first") !! panic("refused an empty channel")
     assert(pair.sender.try_send("second") == .Err(.Full("second")))
     assert_eq(pair.receiver.receive() !! panic("closed early"), "first")
 }
@@ -2014,7 +2014,7 @@ priv test_unit_stream: fn(count: Int, counts: Shared<TestPoolCounts>) -> Stream<
         close(unit)
     }
     assert_eq(ordered, [Int]{11, 22, 33, 44, 55, 66})
-    snap: counts.guard_read().value
+    snap: counts.guard_read().value.copy()
     assert_eq(snap.inits, 6)
     assert_eq(snap.clones, 6)
     assert_eq(snap.drops, 12)
@@ -2058,7 +2058,7 @@ priv test_unit_stream: fn(count: Int, counts: Shared<TestPoolCounts>) -> Stream<
     assert_eq(active.guard_read().value, 0)
     assert_eq(committed.guard_read().value, 1)
     assert(started.guard_read().value >= 2)
-    csnap: cancel_counts.guard_read().value
+    csnap: cancel_counts.guard_read().value.copy()
     assert_eq(csnap.drops, csnap.inits + csnap.clones)
 }
 

@@ -38,12 +38,15 @@ ir_map_args: fn(m: IRModule, p: IRProgram, ty: TypeID) -> [TypeID]? {
 // The type definition row of Core's `Map<K, V>` struct, or None when
 // `core.collections.map` is absent from the program.
 ir_map_struct_def: fn(p: IRProgram) -> Int? {
-    ir_type_def(p, "{MODULE_CORE_PREFIX}core.collections.map.Map") ?? ir_type_def(p, "core.collections.map.Map") ?? ir_type_def(p, "Map")
+    if ir_type_def(p, "{MODULE_CORE_PREFIX}core.collections.map.Map") == .Val(row) { return Val(row) }
+    if ir_type_def(p, "core.collections.map.Map") == .Val(row) { return Val(row) }
+    ir_type_def(p, "Map")
 }
 
 // The type definition row of Core's `HashMapEntry<K, V>` struct, or None.
 ir_map_entry_def: fn(p: IRProgram) -> Int? {
-    ir_type_def(p, "{MODULE_CORE_PREFIX}core.collections.map.HashMapEntry") ?? ir_type_def(p, "core.collections.map.HashMapEntry")
+    if ir_type_def(p, "{MODULE_CORE_PREFIX}core.collections.map.HashMapEntry") == .Val(row) { return Val(row) }
+    ir_type_def(p, "core.collections.map.HashMapEntry")
 }
 
 // The call of the Core function filling Map role `role` at the map type
@@ -208,7 +211,12 @@ ir_map_index_read: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, base: Int, inde
     ty: ir_row_ty(m, p, b.f.slot_type[map])
     key: ir_map_key(^m, p, ^b, ty, key_node, span)
     if key < 0 { return -1 }
-    value: if started { ir_map_or_start(^m, p, ^b, ty, ir_map_find(^m, p, ^b, map, key, span), start, span) } else { ir_map_index(^m, p, ^b, map, key, span) }
+    value: if started {
+        found: ir_map_find(^m, p, ^b, map, key, span)
+        ir_map_or_start(^m, p, ^b, ty, found, start, span)
+    } else {
+        ir_map_index(^m, p, ^b, map, key, span)
+    }
     ir_release(m, ^b, key)
     if ir_failed(b) { return -1 }
     ir_end_read_base(^m, p, ^b, map, value, span)
@@ -238,7 +246,12 @@ ir_map_index_assign: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, base: Int, in
     key: ir_map_key(^m, p, ^b, base_ty, key_node, span)
     if key < 0 { return }
     if op == .Val(binary) {
-        current: if started { ir_map_or_start(^m, p, ^b, base_ty, ir_map_find(^m, p, ^b, map, key, span), start, span) } else { ir_map_index(^m, p, ^b, map, key, span) }
+        current: if started {
+            found: ir_map_find(^m, p, ^b, map, key, span)
+            ir_map_or_start(^m, p, ^b, base_ty, found, start, span)
+        } else {
+            ir_map_index(^m, p, ^b, map, key, span)
+        }
         if ir_failed(b) { return }
         site: b.line
         value_type: ir_ty(^m, p, b, value)
@@ -273,7 +286,12 @@ ir_map_place_address: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, base: Int, i
     }
     key: ir_map_key(^m, p, ^b, base_ty, key_node, span)
     if key < 0 { return -1 }
-    current: if started { ir_map_or_start(^m, p, ^b, base_ty, ir_map_find(^m, p, ^b, map, key, span), start, span) } else { ir_map_index(^m, p, ^b, map, key, span) }
+    current: if started {
+        found: ir_map_find(^m, p, ^b, map, key, span)
+        ir_map_or_start(^m, p, ^b, base_ty, found, start, span)
+    } else {
+        ir_map_index(^m, p, ^b, map, key, span)
+    }
     if ir_failed(b) { return -1 }
     // The write-back owns the key and the value from here.
     b.fresh[current] = false
@@ -281,7 +299,8 @@ ir_map_place_address: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, base: Int, i
     ^cell: current
     if ir_kind_of(m, b, current) != .Aggregate {
         size: m.types[b.f.slot_type[current]].size
-        cell = ir_temp(m, ^b, ir_pointer_row(^m))
+        ptr_row: ir_pointer_row(^m)
+        cell = ir_temp(m, ^b, ptr_row)
         ir_emit(^b.f, IROp.StackAddress, cell, if size < 8 { 8 } else { size }, 8, -1, b.line)
         ir_emit(^b.f, IROp.Store, -1, cell, 0, current, b.line)
     }
