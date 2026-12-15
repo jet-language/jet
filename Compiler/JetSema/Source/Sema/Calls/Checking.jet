@@ -2837,15 +2837,15 @@ sema_marker_leaf: fn(name: String) -> String {
 }
 
 // Whether `marker`, written in module `module_identity`, is the marker `name`
-// that the module `module` declares.
-sema_marker_is: fn(marker: Marker, graph: SemaRegistrationGraph, module_identity: ModuleID, module: String, name: String) -> Bool {
+// that the module `module_name` declares.
+sema_marker_is: fn(marker: Marker, graph: SemaRegistrationGraph, module_identity: ModuleID, module_name: String, name: String) -> Bool {
     if marker.negated { return false }
     if sema_marker_leaf(sema_graph_name_text(graph, marker.name)) != name { return false }
     resolved: sema_marker_module_resolve_application(graph, module_identity, marker)
     if resolved.status != "found" { return false }
     declaration: resolved.declaration ?? return false
     module_index: sema_registration_module_index(graph, resolved.declaring_module_identity) ?? return false
-    graph.modules[module_index].module_name == module && sema_graph_name_text(graph, declaration.name) == name
+    graph.modules[module_index].module_name == module_name && sema_graph_name_text(graph, declaration.name) == name
 }
 
 // The index in `marker.args` of the written argument labeled `label`, else
@@ -2903,4 +2903,31 @@ sema_core_module_row: fn(environment: SemaScopeEnvironment, graph: SemaRegistrat
         if entry.module_identity == environment.module_identity { return index }
     }
     -1
+}
+
+sema_call_compute_literal_int: fn(tables: ASTTables, own: ASTTables, expression: ExprNode) -> Int? {
+    return if ast_over_expr_kind(tables, own, expression) == {
+        .Int -> {
+            int_view: ast_over_expr_int(tables, own, expression)
+            value: int_view.value
+            Val(value)
+        }
+        .Paren -> {
+            paren_view: ast_over_expr_paren(tables, own, expression)
+            inner: paren_view.value
+            sema_call_compute_literal_int(tables, own, inner)
+        }
+        .Unary -> {
+            unary_view: ast_over_expr_unary(tables, own, expression)
+            operator: unary_view.op
+            operand: unary_view.operand
+            if operator == UnOp.Neg {
+                inner: sema_call_compute_literal_int(tables, own, operand) ?? return None
+                if inner == -9223372036854775807 - 1 { return None }
+                return Val(-inner)
+            }
+            return None
+        }
+        .Str | .StrMatchLit | .BinMatchLit | .Float | .Bool | .Unit | .Char | .ListLit | .MemberSpread | .Spread | .MapLit | .Index | .Slice | .Range | .Ident | .Call | .Binary | .CompareChain | .UnitLit | .Deref | .RawOf | .Copy | .Place | .Field | .OptField | .MethodCall | .OptMethodCall | .StructLit | .TypedLit | .EnumLit | .Tainted | .Present | .Absent | .Todo | .NoElse | .PatternTest | .Ok | .Err | .Try | .OrFallback | .If | .TupleLit | .Lambda | .CallValue | .PtrFromAddr | .ComptimeName | .Pipe | .TypeValue -> None
+    }
 }

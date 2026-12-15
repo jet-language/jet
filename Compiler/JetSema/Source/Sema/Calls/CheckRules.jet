@@ -16,6 +16,7 @@ use {
         ast_over_name_text,
         ast_name_text,
         name_empty,
+        symbol_table_key,
         AST_NODE_GENERATED,
         BodyEnumPayload,
         Binding,
@@ -856,7 +857,8 @@ sema_rule_forwarded_method: fn(type_delta: ^[InternerDelta], tables: ASTTables, 
     binding: sema_scope_resolve_index(check.scopes, receiver_name) ?? return None
     held: sema_scope_binding_type(program.registration_graph.interner, ^type_delta, environment, check.scopes, binding)
     if type_is_none(held) { return None }
-    row: sema_type_resolve_nominal_row(^type_delta, graph, sema_call_resolved_type(^type_delta, held, environment, program), environment.module_identity) ?? return None
+    resolved_held: sema_call_resolved_type(^type_delta, held, environment, program)
+    row: sema_type_resolve_nominal_row(^type_delta, graph, resolved_held, environment.module_identity) ?? return None
     method_name: sema_name_text(program, check.context, method)
     method_mod: graph.modules[row.module_index]
     loop registered_method in method_mod.nominals[row.row].methods {
@@ -871,26 +873,43 @@ sema_rule_forwarded_method: fn(type_delta: ^[InternerDelta], tables: ASTTables, 
         }
         if !names_match { skip }
         mounted_identity: "{method_mod.module_name}.{method_mod.nominals[row.row].symbol.name}.{registered_method.symbol.name}"
-        ^mounted_info: sema_comptime_reflection_function_info(graph, ^type_delta, row.module_index, registered_method.declaration, "{method_mod.module_name}", mounted_identity, "{method_mod.package_identity}", method_mod, [TComptimeValue]{}, [SemaInferenceBinding]{})
-        if mounted_info.in_place() == .Struct(_, fields) {
-            loop idx in 0..<fields.len() {
-                if fields[idx].name == "signature" {
-                    if fields[idx].value.in_place() == .Struct(_, sfields) {
-                        loop sidx in 0..<sfields.len() {
-                            if sfields[sidx].name == "params" {
-                                if sfields[sidx].value.in_place() == .List(params) && params.len() > 0 {
-                                    params.reverse()
-                                    ^_: params.pop()
-                                    params.reverse()
-                                }
+        mounted_raw: sema_comptime_reflection_function_info(graph, ^type_delta, row.module_index, registered_method.declaration, "{method_mod.module_name}", mounted_identity, "{method_mod.package_identity}", method_mod, [TComptimeValue]{}, [SemaInferenceBinding]{})
+        mounted_info: if mounted_raw == .Struct(mt_name, mt_fields) {
+            ^rebuilt_fields: [TComptimeField]{}
+            loop field in mt_fields {
+                if field.name == "signature" {
+                    rebuilt_sig: if field.value == .Struct(sig_name, sig_fields) {
+                        ^rebuilt_sfields: [TComptimeField]{}
+                        loop sfield in sig_fields {
+                            if sfield.name == "params" {
+                                rebuilt_params: if sfield.value == .List(raw_params) {
+                                    ^trimmed: [TComptimeValue]{}
+                                    ^skip_first: true
+                                    loop param_val in raw_params {
+                                        if skip_first {
+                                            skip_first = false
+                                            skip
+                                        }
+                                        trimmed.push(param_val)
+                                    }
+                                    TComptimeValue.List{values: trimmed}
+                                } else { sfield.value }
+                                rebuilt_sfields.push(TComptimeField{name: sfield.name, value: rebuilt_params})
+                            } else {
+                                rebuilt_sfields.push(sfield)
                             }
                         }
-                    }
+                        TComptimeValue.Struct{type_name: sig_name, fields: rebuilt_sfields}
+                    } else { field.value }
+                    rebuilt_fields.push(TComptimeField{name: field.name, value: rebuilt_sig})
+                } else {
+                    rebuilt_fields.push(field)
                 }
             }
-        }
+            TComptimeValue.Struct{type_name: mt_name, fields: rebuilt_fields}
+        } else { mounted_raw }
         source_key: symbol_table_key(graph.symbols, registered_method.symbol.id)
-        return Val(SemaRuleFunction{info: sema_fact_declared_value(mounted_info.move()), source: SemaRuleFunctionSource{key: "{source_key}", within: None, returned: [Int]{}}})
+        return Val(SemaRuleFunction{info: sema_fact_declared_value(mounted_info), source: SemaRuleFunctionSource{key: "{source_key}", within: None, returned: [Int]{}}})
     }
     None
 }
