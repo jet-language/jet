@@ -116,6 +116,30 @@ AppError: enum {
             }
         }
     }
+
+    impl Encode {
+        /// Encodes this error by variant name.
+        encode: fn(self) -> Dyn {
+            if self == {
+                .Invalid -> Dyn.Text("Invalid")
+                .Unsupported -> Dyn.Text("Unsupported")
+            }
+        }
+    }
+
+    impl Decode {
+        /// Decodes an error from its variant name.
+        decode: fn(tree: Dyn) -> AppError [FieldError]! {
+            if tree == .Text(name) {
+                if name == {
+                    "Invalid" -> return Ok(AppError.Invalid)
+                    "Unsupported" -> return Ok(AppError.Unsupported)
+                    else -> {}
+                }
+            }
+            Err([FieldError]{FieldError{path: "", reason: "expected AppError"}})
+        }
+    }
 }
 
 #Test("AppError is never transient") {
@@ -1717,11 +1741,11 @@ priv app_install_live_hooks: fn() {
     reactive.live_hooks.install(
         caller_tag: fn() -[State]> String { acting_tag(acting_now(tasks.current_task())) },
         on_read: fn(id: Int) -[State]> { resume_note(id) },
-        on_wake: fn(ids: [Int]) -[State, Net, Time]> { app_window_wake(ids) },
+        on_wake: fn(ids: [Int]) -[State]> { app_window_wake(ids) },
         on_run_begin: fn(caller: String) -[State]> {
             acting_begin_raw(tasks.current_task(), acting_from_tag(caller))
         },
-        on_run_end: fn(id: Int, caller: String, asked: [String]) -[State, Net, Time]> {
+        on_run_end: fn(id: Int, caller: String, asked: [String]) -[State]> {
             acting_end(tasks.current_task())
             live_presence_settle(id, acting_from_tag(caller), asked)
         },
@@ -9124,7 +9148,10 @@ priv AppEnqueueRule: struct {
                 reject(EnqueueNotOneJobCall{found: "arguments follow its closure, but its one call gives them"})
             }
             first_arg: call.args[0]
-            if first_arg.label != None || (first_arg.expr == .Val(node) && app_enqueue_has_spread(node)) {
+            if first_arg.label != None {
+                reject(EnqueueNotOneJobCall{found: "its closure is not passed on its own"})
+            }
+            if first_arg.expr == .Val(node) && app_enqueue_has_spread(node) {
                 reject(EnqueueNotOneJobCall{found: "its closure is not passed on its own"})
             }
             lambda: first_arg.expr.copy() ?? {
@@ -11604,8 +11631,8 @@ priv app_rule_build_mount_answer: fn(method: MethodInfo) -> Code {
     mname: method.name.copy()
     has_err: method.error_type != None
     err_is_never: if method.error_type == .Val(et) { et.name == "Never" } else { false }
-    ret_is_unit: if method.signature.return_type == .Val(rt) { rt.name == "Unit" } else { true }
-    ret_ty_name: if method.signature.return_type == .Val(rt) { rt.name.copy() } else { "Unit" }
+    ret_is_unit: if method.signature.return_type == .Val(ret_ty) { ret_ty.name == "Unit" } else { true }
+    ret_ty_name: if method.signature.return_type == .Val(ret_ty) { ret_ty.name.copy() } else { "Unit" }
     err_ty_name: if method.error_type == .Val(et) { et.name.copy() } else { "Never" }
     ^decoded_refs: [Code]{}
     ^decodes: [Code]{}
@@ -11824,7 +11851,7 @@ priv RemoteClientRule: struct {
                     binds.push(#code { #{aname}: #{aexpr} })
                     #code { __ident(#{aname}) }
                 }
-                arg_refs.push(aref)
+                arg_refs.push(aref.copy())
                 encoded_items.push(#code { __remote_arg(#{aref}) })
             }
             encoded_code: if encoded_items.len() == 0 {
@@ -11839,8 +11866,8 @@ priv RemoteClientRule: struct {
             }
             has_err: decl.error_type != None
             err_is_never: if decl.error_type == .Val(et) { et.name == "Never" } else { false }
-            ret_is_unit: decl.signature.return_type == None || (decl.signature.return_type == .Val(rt) && rt.name == "Unit")
-            ok_ty: if decl.signature.return_type == .Val(rt) { rt.name.copy() } else { "Unit" }
+            ret_is_unit: if decl.signature.return_type == .Val(ret_ty) { ret_ty.name == "Unit" } else { true }
+            ok_ty: if decl.signature.return_type == .Val(ret_ty) { ret_ty.name.copy() } else { "Unit" }
             direct_code: if has_err && err_is_never && !ret_is_unit {
                 #code { fn(__s) -> #{ok_ty} { #{direct_body} } }
             } else {
@@ -11868,7 +11895,7 @@ priv RemoteClientRule: struct {
                 #code { __remote_call_value(#{recv_ref}, #{method_name}, #{encoded_code}, #{direct_code}) }
             }
             if binds.len() == 0 { return Val(call_code) }
-            ^stmt_block: binds[0]
+            ^stmt_block: binds[0].copy()
             loop idx in 1..<binds.len() {
                 next_stmt: binds[idx]
                 stmt_block = #code {
@@ -12362,11 +12389,11 @@ priv app_rule_lower_graph_screen: fn(call: CompilerCall, recv_expr: ExprInfo) ->
     gate_code: if signed_opt == .Val(gexpr) { #code { #{gexpr} } } else { #code { false } }
     made_code: app_rule_build_state_made(found)
     view_call: #code { (#{view_expr})(#{view_args}) }
-    is_node: if fn_info.signature.return_type == .Val(rt) { app_rule_is_node_type(rt) } else { false }
+    is_node: if fn_info.signature.return_type == .Val(ret_ty) { app_rule_is_node_type(ret_ty) } else { false }
     shown_code: if is_node {
         view_call
-    } else if fn_info.signature.return_type == .Val(rt) {
-        rname: rt.name.copy()
+    } else if fn_info.signature.return_type == .Val(ret_ty) {
+        rname: ret_ty.name.copy()
         #code { __g.__view_node<#{rname}>(#{view_call}) }
     } else {
         #code { __g.__view_node<Unit>(#{view_call}) }

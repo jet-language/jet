@@ -11,6 +11,7 @@ package: {
 
 use {
     rt: jet.runtime.reactive
+    event_rt: jet.runtime.event
     time_rt: jet.runtime.time
     live_json: core.encoding.json
     core.encoding.[Decode, Encode]
@@ -1161,24 +1162,60 @@ Live: struct<T, E> {
 // cyclic dependency from `core.reactive` back to `app`.
 priv live_default_caller: fn() -[State]> String { "" }
 priv live_default_on_read: fn(_id: Int) -[State]> {}
-priv live_default_on_wake: fn(_ids: [Int]) -[State, Net, Time]> {}
 priv live_default_on_run_begin: fn(_caller: String) -[State]> {}
-priv live_default_on_run_end: fn(_id: Int, _caller: String, _asked: [String]) -[State, Net, Time]> {}
+
+priv LiveHookThunkOwner: struct {
+    handle: Int,
+
+    impl Close {
+        close: fn(^^self) {
+            if self.handle != 0 {
+                event_rt.thunk_drop(self.handle)
+            }
+        }
+    }
+}
+
+priv live_hook_mailbox_push: fn<T>(box: Shared<[T]>, value: ^^T) {
+    ^g: box.guard_edit()
+    g.value.push(value)
+}
+
+priv live_hook_mailbox_pop: fn<T>(box: Shared<[T]>) -> T? {
+    ^g: box.guard_edit()
+    g.value.pop()
+}
+
+priv LiveWakeThunk: struct {
+    inbox: Shared<[[Int]]>,
+    owner: Shared<LiveHookThunkOwner>,
+}
+
+priv LiveRunEndArgs: struct {
+    id: Int,
+    caller: String,
+    asked: [String],
+}
+
+priv LiveRunEndThunk: struct {
+    inbox: Shared<[LiveRunEndArgs]>,
+    owner: Shared<LiveHookThunkOwner>,
+}
 
 priv LiveHooks: struct {
     caller_tag: fn() -[State]> String,
     on_read: fn(Int) -[State]>,
-    on_wake: fn([Int]) -[State, Net, Time]>,
+    on_wake: LiveWakeThunk?,
     on_run_begin: fn(String) -[State]>,
-    on_run_end: fn(Int, String, [String]) -[State, Net, Time]>,
+    on_run_end: LiveRunEndThunk?,
 }
 
 priv LIVE_HOOKS: Shared{LiveHooks{
     caller_tag: live_default_caller,
     on_read: live_default_on_read,
-    on_wake: live_default_on_wake,
+    on_wake: None,
     on_run_begin: live_default_on_run_begin,
-    on_run_end: live_default_on_run_end,
+    on_run_end: None,
 }}
 
 priv live_hook_caller_tag: fn() -[State]> String {
@@ -1191,9 +1228,18 @@ priv live_hook_on_read: fn(id: Int) -[State]> {
     held.value.on_read(id)
 }
 
-priv live_hook_on_wake: fn(ids: [Int]) -[State, Net, Time]> {
-    held: LIVE_HOOKS.guard_read()
-    held.value.on_wake(ids)
+priv live_hook_on_wake: fn(ids: [Int]) -[State]> {
+    thunk_opt: {
+        held: LIVE_HOOKS.guard_read()
+        held.value.on_wake.copy()
+    }
+    thunk: thunk_opt ?? return
+    live_hook_mailbox_push<[Int]>(thunk.inbox, ids.copy())
+    handle: {
+        owner: thunk.owner.guard_read()
+        owner.value.handle
+    }
+    event_rt.thunk_call(handle)
 }
 
 priv live_hook_on_run_begin: fn(caller: String) -[State]> {
@@ -1201,26 +1247,61 @@ priv live_hook_on_run_begin: fn(caller: String) -[State]> {
     held.value.on_run_begin(caller)
 }
 
-priv live_hook_on_run_end: fn(id: Int, caller: String, asked: [String]) -[State, Net, Time]> {
-    held: LIVE_HOOKS.guard_read()
-    held.value.on_run_end(id, caller, asked)
+priv live_hook_on_run_end: fn(id: Int, caller: String, asked: [String]) -[State]> {
+    thunk_opt: {
+        held: LIVE_HOOKS.guard_read()
+        held.value.on_run_end.copy()
+    }
+    thunk: thunk_opt ?? return
+    live_hook_mailbox_push<LiveRunEndArgs>(thunk.inbox, LiveRunEndArgs{id: id, caller: caller.copy(), asked: asked.copy()})
+    handle: {
+        owner: thunk.owner.guard_read()
+        owner.value.handle
+    }
+    event_rt.thunk_call(handle)
 }
 
 priv(package) live_hooks: module {
     install: fn(
         caller_tag: ^^fn() -[State]> String,
         on_read: ^^fn(Int) -[State]>,
-        on_wake: ^^fn([Int]) -[State, Net, Time]>,
+        on_wake: ^^fn([Int]) -[State]>,
         on_run_begin: ^^fn(String) -[State]>,
-        on_run_end: ^^fn(Int, String, [String]) -[State, Net, Time]>,
+        on_run_end: ^^fn(Int, String, [String]) -[State]>,
     ) {
+        wake_inbox: Shared{[[Int]]{}}
+        wake_call_inbox: wake_inbox.copy()
+        wake_fn: on_wake.move()
+        wake_handle: event_rt.thunk_new(fn() {
+            if live_hook_mailbox_pop<[Int]>(wake_call_inbox) == .Val(ids) {
+                wake_fn(ids)
+            }
+        })
+        wake_thunk: LiveWakeThunk{
+            inbox: wake_inbox,
+            owner: Shared{LiveHookThunkOwner{handle: wake_handle}},
+        }
+
+        run_end_inbox: Shared{[LiveRunEndArgs]{}}
+        run_end_call_inbox: run_end_inbox.copy()
+        run_end_fn: on_run_end.move()
+        run_end_handle: event_rt.thunk_new(fn() {
+            if live_hook_mailbox_pop<LiveRunEndArgs>(run_end_call_inbox) == .Val(args) {
+                run_end_fn(args.id, args.caller, args.asked)
+            }
+        })
+        run_end_thunk: LiveRunEndThunk{
+            inbox: run_end_inbox,
+            owner: Shared{LiveHookThunkOwner{handle: run_end_handle}},
+        }
+
         ^held: LIVE_HOOKS.guard_edit()
         held.value = LiveHooks{
             caller_tag: caller_tag.move(),
             on_read: on_read.move(),
-            on_wake: on_wake.move(),
+            on_wake: Val(wake_thunk),
             on_run_begin: on_run_begin.move(),
-            on_run_end: on_run_end.move(),
+            on_run_end: Val(run_end_thunk),
         }
     }
 }
@@ -2216,7 +2297,7 @@ priv LiveCallRule: struct {
                         why_text: "the arguments after the source are checked as one call to it",
                         fix_text: "pass each argument of the source call",
                     })
-                    return
+                    return Ok(None)
                 }
                 if arg.label == .Val(label) {
                     if member == "subscribe" && label == "every" && !has_every {
@@ -2233,14 +2314,14 @@ priv LiveCallRule: struct {
                             why_text: "each parameter of `{callee}` receives one argument",
                             fix_text: "remove the second `{label}:` argument",
                         })
-                        return
+                        return Ok(None)
                     }
                     reject(LiveCallUnknownLabel{
                         what_text: "`{callee}` has no parameter `{label}`",
                         why_text: live_shape_help(member),
                         fix_text: "remove the `{label}:` argument",
                     })
-                    return
+                    return Ok(None)
                 }
                 positional.push(arg.copy())
             }
@@ -2250,7 +2331,7 @@ priv LiveCallRule: struct {
                     why_text: live_shape_help(member),
                     fix_text: "pass the source function first, then its arguments",
                 })
-                return
+                return Ok(None)
             }
             if member == "push" && !has_value {
                 reject(LiveCallShapeError{
@@ -2258,56 +2339,56 @@ priv LiveCallRule: struct {
                     why_text: live_shape_help(member),
                     fix_text: "add `value: ...` after the source's arguments",
                 })
-                return
+                return Ok(None)
             }
 
             first_arg: positional[0]
             if member == "live" && first_arg.expr == .Val(first_expr) && first_expr.kind == .Lambda {
                 if positional.len() > 1 {
                     reject(LiveNotOneRemoteCall{found: "arguments follow it, but its one call gives them"})
-                    return
+                    return Ok(None)
                 }
                 if live_lambda_has_params(first_expr) {
                     reject(LiveNotOneRemoteCall{found: "it takes parameters"})
-                    return
+                    return Ok(None)
                 }
                 body: live_lambda_body_expr(first_expr) ?? {
                     reject(LiveNotOneRemoteCall{found: "its body is not one call"})
-                    return
+                    return Ok(None)
                 }
                 inner: live_unwrap_try(body)
                 if inner.kind == .Method {
                     if live_has_type_args_marker(inner) {
                         reject(LiveNotOneRemoteCall{found: "its call has type arguments"})
-                        return
+                        return Ok(None)
                     }
                     if inner.args.len() == 0 {
                         reject(LiveNotOneRemoteCall{found: "its body is not a method call on an `app.Remote`"})
-                        return
+                        return Ok(None)
                     }
                     receiver: inner.args[0]
                     if receiver.kind != .Name || receiver.text == "" {
                         reject(LiveNotOneRemoteCall{found: "the receiver of `{inner.text}` is not a name that holds an `app.Remote`"})
-                        return
+                        return Ok(None)
                     }
                     if !live_is_remote_type(receiver.type) {
                         reject(LiveNotOneRemoteCall{found: "`{receiver.text}` is a `{receiver.type.name}`, not an `app.Remote`"})
-                        return
+                        return Ok(None)
                     }
-                    target: inner.target ?? {
+                    target: inner.target.copy() ?? {
                         reject(LiveNotOneRemoteCall{found: "`{inner.text}` is not an `#App.SignedIn` or `#App.Public` method"})
-                        return
+                        return Ok(None)
                     }
                     if !target.has_marker("App.SignedIn") && !target.has_marker("App.Public") {
                         reject(LiveNotOneRemoteCall{found: "`{target.name}` is not an `#App.SignedIn` or `#App.Public` method"})
-                        return
+                        return Ok(None)
                     }
                     ^method_args: [ExprInfo]{}
                     loop idx in 1..<inner.args.len() {
                         child: inner.args[idx]
                         if child.kind == .Other && child.text == "spread" {
                             reject(LiveNotOneRemoteCall{found: "an argument of `{inner.text}` is spread"})
-                            return
+                            return Ok(None)
                         }
                         if live_is_metadata_expr(child) { skip }
                         method_args.push(child.copy())
@@ -2315,7 +2396,7 @@ priv LiveCallRule: struct {
                     if target.function_info() == .Val(info) {
                         if !live_function_is_fallible(info) {
                             reject(LiveNotOneRemoteCall{found: "`{target.name}` can't fail, so its binding has no error of its own to carry"})
-                            return
+                            return Ok(None)
                         }
                         expected_arity: if info.signature.params.len() > 0 && info.signature.params[0].name == "self" {
                             info.signature.params.len() - 1
@@ -2328,7 +2409,7 @@ priv LiveCallRule: struct {
                                 why_text: live_shape_help("live"),
                                 fix_text: "pass all {expected_arity} arguments",
                             })
-                            return
+                            return Ok(None)
                         }
                         param_offset: if info.signature.params.len() > 0 && info.signature.params[0].name == "self" { 1 } else { 0 }
                         loop idx in 0..<expected_arity {
@@ -2337,7 +2418,7 @@ priv LiveCallRule: struct {
                             missing: live_missing_codec(param.type, Val(arg_node), true)
                             if missing != "" {
                                 reject(LiveNotOneRemoteCall{found: "parameter `{param.name}` of `{target.name}` has the type `{param.type.name}`, which isn't `{missing}`"})
-                                return
+                                return Ok(None)
                             }
                             ^captures: [ExprInfo]{}
                             live_collect_captures(arg_node, receiver.text, ^captures)
@@ -2345,7 +2426,7 @@ priv LiveCallRule: struct {
                                 cap_missing: live_missing_codec(cap.type, Val(cap), false)
                                 if cap_missing != "" {
                                     reject(LiveNotOneRemoteCall{found: "captured value `{cap.text}` has the type `{cap.type.name}`, which isn't `{cap_missing}`"})
-                                    return
+                                    return Ok(None)
                                 }
                             }
                         }
@@ -2354,11 +2435,11 @@ priv LiveCallRule: struct {
                             missing: live_missing_codec(arg_node.type, Val(arg_node), true)
                             if missing != "" {
                                 reject(LiveNotOneRemoteCall{found: "argument of `{inner.text}` has the type `{arg_node.type.name}`, which isn't `{missing}`"})
-                                return
+                                return Ok(None)
                             }
                         }
                     }
-                    return
+                    return Ok(None)
                 }
                 if inner.kind == .Call {
                     loop child in inner.args {
@@ -2366,7 +2447,7 @@ priv LiveCallRule: struct {
                         missing: live_missing_codec(child.type, Val(child), false)
                         if missing != "" {
                             reject(LiveNotOneRemoteCall{found: "captured argument `{child.text}` of `{inner.text}` has the type `{child.type.name}`, which isn't `{missing}`"})
-                            return
+                            return Ok(None)
                         }
                         ^captures: [ExprInfo]{}
                         live_collect_captures(child, "", ^captures)
@@ -2374,7 +2455,7 @@ priv LiveCallRule: struct {
                             cap_missing: live_missing_codec(cap.type, Val(cap), false)
                             if cap_missing != "" {
                                 reject(LiveNotOneRemoteCall{found: "captured value `{cap.text}` has the type `{cap.type.name}`, which isn't `{cap_missing}`"})
-                                return
+                                return Ok(None)
                             }
                         }
                     }
@@ -2386,18 +2467,18 @@ priv LiveCallRule: struct {
                                     why_text: "a live binding's state is loaded or failed with the source's own error",
                                     fix_text: "declare `{info.name}` with the error it reports: `-> T E!`",
                                 })
-                                return
+                                return Ok(None)
                             }
                         }
                     }
-                    return
+                    return Ok(None)
                 }
                 reject(LiveNotOneRemoteCall{found: "its body is not a method call on an `app.Remote`"})
-                return
+                return Ok(None)
             }
 
             // Named source path.
-            info: first_arg.function ?? {
+            info: first_arg.function.copy() ?? {
                 what: if first_arg.expr == .Val(node) && node.kind == .Name {
                     "`{node.text}` is a value, not a named function"
                 } else {
@@ -2408,7 +2489,7 @@ priv LiveCallRule: struct {
                     why_text: "a live binding re-runs its source by name, and the source's module path names it on the wire",
                     fix_text: "declare the source as a top-level `fn` and pass its name",
                 })
-                return
+                return Ok(None)
             }
             loop param in info.signature.params {
                 if param.access != .Read {
@@ -2417,7 +2498,7 @@ priv LiveCallRule: struct {
                         why_text: "a live binding keeps its arguments and re-runs its source with them",
                         fix_text: "make every parameter of `{info.name}` a read parameter",
                     })
-                    return
+                    return Ok(None)
                 }
             }
             if !live_function_is_fallible(info) {
@@ -2426,16 +2507,16 @@ priv LiveCallRule: struct {
                     why_text: "a live binding's state is loaded or failed with the source's own error",
                     fix_text: "declare `{info.name}` with the error it reports: `-> T E!`",
                 })
-                return
+                return Ok(None)
             }
             if member == "live" {
-                declared: info.signature.effects.declared ?? {
+                declared: info.signature.effects.declared.copy() ?? {
                     reject(LiveSourceEffects{
                         what_text: "`{info.name}` declares no effects, so a live query can't prove it only reads",
                         why_text: "`live` re-runs its query whenever the data it read changes, so the query may only read the database",
                         fix_text: "declare it `{info.name}: fn(...) -[DB.Read, State]> ...`, or use `subscribe` for a source that also fetches over `Net` or waits on `Time`",
                     })
-                    return
+                    return Ok(None)
                 }
                 loop row in declared {
                     if row != "DB.Read" && live_effect_root(row) != "State" {
@@ -2444,7 +2525,7 @@ priv LiveCallRule: struct {
                             why_text: "`live` re-runs its query whenever the data it read changes, so the query may only read the database",
                             fix_text: "keep the query to `-[DB.Read, State]>`, or use `subscribe` for a source that also fetches over `Net` or waits on `Time`",
                         })
-                        return
+                        return Ok(None)
                     }
                 }
             }
@@ -2465,7 +2546,7 @@ priv LiveCallRule: struct {
                                 why_text: "a binding re-runs its source wherever its state is read, on a server or in a browser, so a source may only use the effects every such target provides",
                                 fix_text: "keep `{info.name}` to `-[{shown}]>`, and do the `{row}` work outside the source",
                             })
-                            return
+                            return Ok(None)
                         }
                     }
                 }
@@ -2478,7 +2559,7 @@ priv LiveCallRule: struct {
                     why_text: live_shape_help(member),
                     fix_text: "pass all {info.signature.params.len()} arguments of `{info.name}`",
                 })
-                return
+                return Ok(None)
             }
             if !whole_source {
                 loop idx in 0..<supplied {
@@ -2487,7 +2568,7 @@ priv LiveCallRule: struct {
                     missing: live_missing_codec(param.type, arg.expr, false)
                     if missing != "" {
                         reject(LiveNotOneRemoteCall{found: "argument `{param.name}` of `{info.name}` has type `{param.type.name}`, which isn't `{missing}`"})
-                        return
+                        return Ok(None)
                     }
                 }
             }

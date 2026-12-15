@@ -75,6 +75,35 @@ DBValue: enum {
         display: fn(self) -> String { render_value(self) }
     }
 
+    impl Encode {
+        /// Encodes this database value as a dynamic value tree.
+        encode: fn(self) -> Dyn {
+            if self == {
+                .Null -> Dyn.Null
+                .Int(v) -> Dyn.Int(v)
+                .Float(v) -> Dyn.Float(v)
+                .Text(v) -> Dyn.Text(v.copy())
+                .Bool(v) -> Dyn.Bool(v)
+                .Blob(v) -> Dyn.Bytes(v.copy())
+            }
+        }
+    }
+
+    impl Decode {
+        /// Decodes a database value from a dynamic value tree.
+        decode: fn(tree: Dyn) -> DBValue [FieldError]! {
+            if tree == {
+                .Null -> Ok(DBValue.Null)
+                .Int(v) -> Ok(DBValue.Int(v))
+                .Float(v) -> Ok(DBValue.Float(v))
+                .Text(v) -> Ok(DBValue.Text(v.copy()))
+                .Bool(v) -> Ok(DBValue.Bool(v))
+                .Bytes(v) -> Ok(DBValue.Blob(v.copy()))
+                else -> Err([FieldError]{FieldError{path: "", reason: "expected DBValue"}})
+            }
+        }
+    }
+
     /// Whether the value is SQL `NULL`.
     ///
     /// ```jet
@@ -335,6 +364,48 @@ DBError: enum {
             if self == {
                 .Failed(_) | .Exists | .Denied | .Busy(_) | .Locked(_) | .SnapshotConflict(_) -> false
             }
+        }
+    }
+
+    impl Encode {
+        /// Encodes this database error as a dynamic value tree.
+        encode: fn(self) -> Dyn {
+            if self == {
+                .Failed(msg) -> Dyn.Object([ {key: String, value: Dyn} ]{ {key: "kind", value: Dyn.Text("Failed")}, {key: "message", value: Dyn.Text(msg.copy())} })
+                .Exists -> Dyn.Object([ {key: String, value: Dyn} ]{ {key: "kind", value: Dyn.Text("Exists")} })
+                .Denied -> Dyn.Object([ {key: String, value: Dyn} ]{ {key: "kind", value: Dyn.Text("Denied")} })
+                .Busy(msg) -> Dyn.Object([ {key: String, value: Dyn} ]{ {key: "kind", value: Dyn.Text("Busy")}, {key: "message", value: Dyn.Text(msg.copy())} })
+                .Locked(msg) -> Dyn.Object([ {key: String, value: Dyn} ]{ {key: "kind", value: Dyn.Text("Locked")}, {key: "message", value: Dyn.Text(msg.copy())} })
+                .SnapshotConflict(msg) -> Dyn.Object([ {key: String, value: Dyn} ]{ {key: "kind", value: Dyn.Text("SnapshotConflict")}, {key: "message", value: Dyn.Text(msg.copy())} })
+            }
+        }
+    }
+
+    impl Decode {
+        /// Decodes a database error from a dynamic value tree.
+        decode: fn(tree: Dyn) -> DBError [FieldError]! {
+            if tree == .Object(entries) {
+                ^kind: ""
+                ^msg: ""
+                loop entry in entries {
+                    if entry.key == "kind" {
+                        if entry.value == .Text(k) { kind = k.copy() }
+                    }
+                    if entry.key == "message" {
+                        if entry.value == .Text(m) { msg = m.copy() }
+                    }
+                }
+                if kind == {
+                    "Failed" -> return Ok(DBError.Failed(msg))
+                    "Exists" -> return Ok(DBError.Exists)
+                    "Denied" -> return Ok(DBError.Denied)
+                    "Busy" -> return Ok(DBError.Busy(msg))
+                    "Locked" -> return Ok(DBError.Locked(msg))
+                    "SnapshotConflict" -> return Ok(DBError.SnapshotConflict(msg))
+                    else -> {}
+                }
+            }
+            Err([FieldError]{FieldError{path: "", reason: "expected DBError"}})
         }
     }
 }
@@ -5166,6 +5237,34 @@ priv db_kept_written: fn(held: ^DBState) {
 priv CallCount: struct {
     id: Int,
     count: Int,
+
+    impl Encode {
+        encode: fn(self) -> Dyn {
+            Dyn.Object([ {key: String, value: Dyn} ]{
+                {key: "id", value: Dyn.Int(self.id)},
+                {key: "count", value: Dyn.Int(self.count)},
+            })
+        }
+    }
+
+    impl Decode {
+        decode: fn(tree: Dyn) -> CallCount [FieldError]! {
+            if tree == .Object(entries) {
+                ^id: 0
+                ^count: 0
+                loop entry in entries {
+                    if entry.key == "id" {
+                        if entry.value == .Int(v) { id = v }
+                    }
+                    if entry.key == "count" {
+                        if entry.value == .Int(v) { count = v }
+                    }
+                }
+                return Ok(CallCount{id: id, count: count})
+            }
+            Err([FieldError]{FieldError{path: "", reason: "expected CallCount"}})
+        }
+    }
 }
 
 // The table of the test below, and its row 1's count.
@@ -5829,18 +5928,102 @@ priv live_test_team: fn(chores: Table<Int, LiveTestChore>, team: String, narrowe
 priv LookTestTask: struct {
     id: Int,
     project: Int,
+
+    impl Encode {
+        encode: fn(self) -> Dyn {
+            Dyn.Object([ {key: String, value: Dyn} ]{
+                {key: "id", value: Dyn.Int(self.id)},
+                {key: "project", value: Dyn.Int(self.project)},
+            })
+        }
+    }
+
+    impl Decode {
+        decode: fn(tree: Dyn) -> LookTestTask [FieldError]! {
+            if tree == .Object(entries) {
+                ^id: 0
+                ^project: 0
+                loop entry in entries {
+                    if entry.key == "id" {
+                        if entry.value == .Int(v) { id = v }
+                    }
+                    if entry.key == "project" {
+                        if entry.value == .Int(v) { project = v }
+                    }
+                }
+                return Ok(LookTestTask{id: id, project: project})
+            }
+            Err([FieldError]{FieldError{path: "", reason: "expected LookTestTask"}})
+        }
+    }
 }
 
 #[Codable, Comparable]
 priv LookTestKey: struct {
     project: Int,
     account: String,
+
+    impl Encode {
+        encode: fn(self) -> Dyn {
+            Dyn.Object([ {key: String, value: Dyn} ]{
+                {key: "project", value: Dyn.Int(self.project)},
+                {key: "account", value: Dyn.Text(self.account.copy())},
+            })
+        }
+    }
+
+    impl Decode {
+        decode: fn(tree: Dyn) -> LookTestKey [FieldError]! {
+            if tree == .Object(entries) {
+                ^project: 0
+                ^account: ""
+                loop entry in entries {
+                    if entry.key == "project" {
+                        if entry.value == .Int(v) { project = v }
+                    }
+                    if entry.key == "account" {
+                        if entry.value == .Text(v) { account = v.copy() }
+                    }
+                }
+                return Ok(LookTestKey{project: project, account: account})
+            }
+            Err([FieldError]{FieldError{path: "", reason: "expected LookTestKey"}})
+        }
+    }
 }
 
 #Codable
 priv LookTestMember: struct {
     project: Int,
     account: String,
+
+    impl Encode {
+        encode: fn(self) -> Dyn {
+            Dyn.Object([ {key: String, value: Dyn} ]{
+                {key: "project", value: Dyn.Int(self.project)},
+                {key: "account", value: Dyn.Text(self.account.copy())},
+            })
+        }
+    }
+
+    impl Decode {
+        decode: fn(tree: Dyn) -> LookTestMember [FieldError]! {
+            if tree == .Object(entries) {
+                ^project: 0
+                ^account: ""
+                loop entry in entries {
+                    if entry.key == "project" {
+                        if entry.value == .Int(v) { project = v }
+                    }
+                    if entry.key == "account" {
+                        if entry.value == .Text(v) { account = v.copy() }
+                    }
+                }
+                return Ok(LookTestMember{project: project, account: account})
+            }
+            Err([FieldError]{FieldError{path: "", reason: "expected LookTestMember"}})
+        }
+    }
 }
 
 priv look_test_members: fn(store: Store) -> Table<LookTestKey, LookTestMember> {
@@ -5865,7 +6048,7 @@ priv look_test_policy: fn(row: LookTestTask, _op: Op, who: Who, store: Store) -[
 priv look_test_read: fn(store: Store, tasks: Table<Int, LookTestTask>) -[DB.Read, FS.Read, State]> {rows: Int, statements: Int} {
     before: store.statements()
     held: tasks.again()
-    rows: app.as_caller(auth.AccountID.from_string("mia"), fn() { look_test_count(held)! }) !! panic("the tasks read: {err:Debug}")
+    rows: app.as_caller<Int, DBError>(auth.AccountID.from_string("mia"), fn() { look_test_count(held)! }) !! panic("the tasks read: {err:Debug}")
     {rows: rows, statements: store.statements() - before}
 }
 
@@ -5913,7 +6096,7 @@ priv look_test_many: fn(store: Store, tasks: Table<Int, LookTestTask>, keys: [In
     before: store.statements()
     held: tasks.again()
     wanted: keys.copy()
-    rows: app.as_caller(auth.AccountID.from_string("mia"), fn() { held.get_many(wanted)! }) !! panic("the tasks read: {err:Debug}")
+    rows: app.as_caller<[LookTestTask], DBError>(auth.AccountID.from_string("mia"), fn() { held.get_many(wanted)! }) !! panic("the tasks read: {err:Debug}")
     ^ids: [Int]{}
     loop row in rows { ids.push(row.id) }
     {ids: ids, statements: store.statements() - before}
