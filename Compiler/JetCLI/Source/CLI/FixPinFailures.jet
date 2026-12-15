@@ -9,7 +9,7 @@
 // written.
 use {
     jet_driver.[JetDriverCompileMode, JetDriverDocModule, JetDriverVerbOutput, jet_driver_apply_edits, JET_DRIVER_EXIT_USER_ERROR]
-    jet_foundation.[Interner, InternerDelta, interner, type_syntax, EnumDef, Func, Span, TextEdit, TFailureCarrier, Type, VariantPayload, ast_program, type_unqualified_nominals, NameTable, ast_name_text, name_empty, name_table_compilation]
+    jet_foundation.[Interner, InternerDelta, interner, type_syntax, EnumDef, Func, Span, TextEdit, TFailureCarrier, Type, VariantPayload, ast_program, type_unqualified_nominals, NameTable, ast_name_text, module_table, name_empty, name_table_compilation]
     jet_lexer.[lex, Token, TOKEN_BANG]
     jet_parser.[jfmt_fmt_error_contract, jfmt_fmt_type, jfmt_new, jfmt_out_text, parse_source]
     jet_sema.[sema_failure_inference_candidate]
@@ -92,18 +92,18 @@ jet_cli_pin_apply: fn(before: String, facts: JetCLIPinFacts, type_table: Interne
     loop item in parsed.program.items {
         if item == {
             .Func(function) -> {
-                jet_cli_pin_function(type_table, function, ast_name_text(parsed.names, function.name), function.span.end, tokens, facts, ^declared, ^edits, ^tails)
+                jet_cli_pin_function(type_table, parsed.names, function, ast_name_text(parsed.names, function.name), function.span.end, tokens, facts, ^declared, ^edits, ^tails)
             }
             .Struct(value) -> {
                 owner_name: ast_name_text(parsed.names, value.name)
                 loop method in value.methods {
-                    jet_cli_pin_function(type_table, method, "{owner_name}.{ast_name_text(parsed.names, method.name)}", value.span.end, tokens, facts, ^declared, ^edits, ^tails)
+                    jet_cli_pin_function(type_table, parsed.names, method, "{owner_name}.{ast_name_text(parsed.names, method.name)}", value.span.end, tokens, facts, ^declared, ^edits, ^tails)
                 }
             }
             .Enum(value) -> {
                 owner_name: ast_name_text(parsed.names, value.name)
                 loop method in value.methods {
-                    jet_cli_pin_function(type_table, method, "{owner_name}.{ast_name_text(parsed.names, method.name)}", value.span.end, tokens, facts, ^declared, ^edits, ^tails)
+                    jet_cli_pin_function(type_table, parsed.names, method, "{owner_name}.{ast_name_text(parsed.names, method.name)}", value.span.end, tokens, facts, ^declared, ^edits, ^tails)
                 }
             }
             .Impl(block) -> {
@@ -111,7 +111,7 @@ jet_cli_pin_apply: fn(before: String, facts: JetCLIPinFacts, type_table: Interne
                 if block.trait_name != name_empty() { skip }
                 owner_name: ast_name_text(parsed.names, block.type_name)
                 loop method in block.methods {
-                    jet_cli_pin_function(type_table, method, "{owner_name}.{ast_name_text(parsed.names, method.name)}", block.span.end, tokens, facts, ^declared, ^edits, ^tails)
+                    jet_cli_pin_function(type_table, parsed.names, method, "{owner_name}.{ast_name_text(parsed.names, method.name)}", block.span.end, tokens, facts, ^declared, ^edits, ^tails)
                 }
             }
             .Distinct(_) | .TypeAlias(_) | .UnitFamily(_) | .Trait(_) | .Const(_) | .Test(_) | .Module(_) | .Comptime(_) -> {}
@@ -125,10 +125,12 @@ jet_cli_pin_apply: fn(before: String, facts: JetCLIPinFacts, type_table: Interne
 }
 
 // Pin `function`, named `local` among the checked functions, whose
-// top-level declaration ends at `end`.
-jet_cli_pin_function: fn(type_table: Interner, function: Func, local: String, end: Int, tokens: [Token], facts: JetCLIPinFacts, declared: ^[String:Bool], edits: ^[TextEdit], tails: ^[TextEdit]) {
+// top-level declaration ends at `end`. `names` is the parse's name table.
+jet_cli_pin_function: fn(type_table: Interner, names: NameTable, function: Func, local: String, end: Int, tokens: [Token], facts: JetCLIPinFacts, declared: ^[String:Bool], edits: ^[TextEdit], tails: ^[TextEdit]) {
     ^td: [InternerDelta]{}
-    if !sema_failure_inference_candidate(type_table, ^td, function) {
+    // A parsed function's markers are unbound, so an empty module table
+    // reads them by their written names.
+    if !sema_failure_inference_candidate(type_table, names, module_table(), ^td, function) {
         return
     }
     carrier: facts.carriers.get(local) ?? return

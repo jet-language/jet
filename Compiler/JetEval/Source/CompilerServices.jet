@@ -3,6 +3,9 @@
 // offsets. Missing preparation is not treated as unmodified-source success.
 use {
     jet_foundation.[
+        MARKER_JOB,
+        MARKER_KERNEL,
+        ast_func_marker,
         ast_module_is_code,
         ast_module_is_template,
         ast_module_is_instance,
@@ -16,6 +19,7 @@ use {
         Interner,
         InternerDelta,
         NameTable,
+        ModuleTable,
         ParseResult,
         Span,
         TComptimeField,
@@ -717,18 +721,18 @@ jet_eval_compiler_services_parse: fn(input: JetCompilerServicesSourceInput) -> J
     Val(JetCompilerServicesParseFacts{source: input.source.copy(), compiler_source: lex_facts.compiler_source.copy(), lexed: lex_facts.lexed.copy(), parsed: parsed, value: value})
 }
 
-priv jet_eval_compiler_services_module_has_kernel: fn(registration_module: SemaRegistrationModule) -> Bool {
+priv jet_eval_compiler_services_module_has_kernel: fn(names: NameTable, modules: ModuleTable, registration_module: SemaRegistrationModule) -> Bool {
     loop registered in registration_module.functions {
-        if registered.declaration.kernel != None { return true }
+        if ast_func_marker(names, modules, registered.declaration, MARKER_KERNEL) != None { return true }
     }
     loop nominal in registration_module.nominals {
         loop method in nominal.methods {
-            if method.declaration.kernel != None { return true }
+            if ast_func_marker(names, modules, method.declaration, MARKER_KERNEL) != None { return true }
         }
     }
     loop implementation in registration_module.impls {
         loop method in implementation.methods {
-            if method.declaration.kernel != None { return true }
+            if ast_func_marker(names, modules, method.declaration, MARKER_KERNEL) != None { return true }
         }
     }
     false
@@ -866,7 +870,7 @@ priv jet_eval_compiler_services_body_stmt_node: fn(registration: SemaRegistratio
 priv jet_eval_compiler_services_function_body: fn(registration: SemaRegistrationGraph, types: ^[InternerDelta], module_index: Int, function: Func, is_test: Bool, identity: String?) -> TComptimeValue {
     expr_info_ty: types_make(registration.interner, ^types, TypeView.Named{name: "ExprInfo"})
     registration_module: registration.modules[module_index]
-    if is_test || identity != None || !jet_eval_compiler_services_module_has_kernel(registration_module) {
+    if is_test || identity != None || !jet_eval_compiler_services_module_has_kernel(registration.interner.names, registration.module_table, registration_module) {
         return TComptimeValue.Failed{report: TComptimeReport.Clean{ty: expr_info_ty}}
     }
     compute_aliases: [loop row in sema_core_registration_imports(registration.interner.names, registration_module, registration.module_table) if row.module_name == "core.compute" && row.item == None { "{row.alias}" }]
@@ -1113,7 +1117,7 @@ jet_eval_compiler_services_functions: fn(registration: SemaRegistrationGraph, gr
         ^registry: SemaScopeMembersMarkerRegistry?{None}
         loop item in registration_module.program.items {
             if item == .Func(function) {
-                if ast_name_text(registration.interner.names, function.name) == "build" && !function.is_job { skip }
+                if ast_name_text(registration.interner.names, function.name) == "build" && ast_func_marker(registration.interner.names, registration.module_table, function, MARKER_JOB) == None { skip }
                 function_key: jet_eval_compiler_services_function_key(registration, function, registration_module)
                 // A failed check leaves the registration incomplete, with no
                 // marker registry; like the failed-check FunctionInfo

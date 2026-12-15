@@ -1,17 +1,38 @@
 // Controlled metadata-kernel inputs only: none of these rows is checked/run
 // evidence, and this fixture does not activate a Driver/CLI registry producer.
-use jet_foundation.[JobRegistry, JobScope, JobFact, Func, Param, Type, ExprNode, Item, NameTable, Span, StrPart, Marker, MarkerCallArg, EveryArg, EveryMarker, ast_add_expr_float, ast_add_expr_ident, ast_add_expr_int, ast_add_expr_paren, ast_add_expr_str, ast_func, ast_program, ast_job_metadata, ast_tables, name_empty, name_intern, name_table]
+use jet_foundation.[JobRegistry, JobScope, JobFact, Func, Param, Type, ExprNode, Item, NameTable, ModuleTable, ASTTables, EnumLitArg, Span, StrPart, Marker, MarkerCallArg, ast_add_expr_enum_lit, ast_add_expr_float, ast_add_expr_ident, ast_add_expr_int, ast_add_expr_paren, ast_add_expr_str, ast_func, ast_program, ast_tables, module_table, name_empty, name_intern, name_table]
 
-registry_function: fn(names: ^NameTable, name: String, scope: JobScope, after: [String], parallel: Int) -> Func {
+// A function carrying a written, unbound `#Job(.<scope>)` marker, the form
+// the parser leaves before sema binds it.
+registry_function: fn(names: ^NameTable, tables: ^ASTTables, name: String, scope: JobScope) -> Func {
     span: Span{start: 0, end: 0}
     ^function: ast_func(name_intern(^names, name), span, span)
-    function.is_job = true
-    ^metadata: ast_job_metadata()
-    metadata.scope = scope
-    metadata.after = after.copy()
-    metadata.parallel = Val(parallel)
-    function.job_metadata = Val(metadata)
+    word: if scope == {
+        .Dev -> "Dev"
+        .Ship -> "Ship"
+        .Internal -> "Internal"
+    }
+    ^no_args: [EnumLitArg]{}
+    scope_expr: ast_add_expr_enum_lit(^tables, name_empty(), name_intern(^names, word), Val(span), ^^no_args, true, span, 0)
+    function.markers = [Marker]{Marker{name: name_intern(^names, "Job"), negated: false, name_span: span, args: [MarkerCallArg]{MarkerCallArg.Expr{value: scope_expr}}, arg_labels: [jet_foundation.CallLabel?]{None}, span: span, ct: None}}
     function
+}
+
+// The graph fields a controlled graph exercises. `#Job`'s `after:` and
+// `parallel:` are Core's to map (Core/Jobs/Jobs.jet), so the graph tests set
+// them on the projected facts directly.
+RegistryGraphRow: struct {
+    after: [String],
+    parallel: Int,
+}
+
+registry_build: fn(names: NameTable, modules: ModuleTable, tables: ASTTables, functions: [Func], rows: [RegistryGraphRow]) -> JobRegistry {
+    ^registry: JobRegistry.from_items(names, modules, tables, registry_items(functions))
+    loop index in 0..<rows.len() {
+        registry.jobs[index].after = rows[index].after.copy()
+        registry.jobs[index].parallel = rows[index].parallel
+    }
+    registry
 }
 
 registry_items: fn(functions: [Func]) -> [Item] {
@@ -46,84 +67,108 @@ registry_optional: fn(value: String?, expected: String) -> Bool {
 #Test("job_registry") {
     ^names: name_table()
     ^tables: ast_tables()
-    registry: JobRegistry.from_items(
+    modules: module_table()
+    registry: registry_build(
         names,
+        modules,
         tables,
-        registry_items(
-            [Func]{
-                registry_function(^names, "root", .Dev, [String]{"left", "right"}, 1),
-                registry_function(^names, "right", .Ship, [String]{"leaf"}, 2),
-                registry_function(^names, "leaf", .Internal, [String]{}, 1),
-                registry_function(^names, "left", .Dev, [String]{"leaf"}, 1),
-            },
-        ),
+        [Func]{
+            registry_function(^names, ^tables, "root", .Dev),
+            registry_function(^names, ^tables, "right", .Ship),
+            registry_function(^names, ^tables, "leaf", .Internal),
+            registry_function(^names, ^tables, "left", .Dev),
+        },
+        [RegistryGraphRow]{
+            {after: [String]{"left", "right"}, parallel: 1},
+            {after: [String]{"leaf"}, parallel: 2},
+            {after: [String]{}, parallel: 1},
+            {after: [String]{"leaf"}, parallel: 1},
+        },
     )
+    assert(registry.jobs().len() == 4 && registry.jobs()[1].scope == .Ship && registry.jobs()[2].scope == .Internal)
     assert(registry_names(registry.dependency_closure("root") !! panic(err.message)) == "leaf -> left -> right -> root")
     assert(registry_names(registry.visible_jobs()) == "root -> right -> left")
     assert(registry.completion_words().join(" ") == "root right left")
     registry.validate_graph() !! panic(err.message)
     assert(registry_error(registry, "absent") == "job graph references unknown job `absent`")
 
-    duplicate: JobRegistry.from_items(
+    duplicate: registry_build(
         names,
+        modules,
         tables,
-        registry_items(
-            [Func]{
-                registry_function(^names, "shared", .Internal, [String]{}, 1),
-                registry_function(^names, "shared", .Dev, [String]{}, 1),
-                registry_function(^names, "later", .Ship, [String]{}, 1),
-            },
-        ),
+        [Func]{
+            registry_function(^names, ^tables, "shared", .Internal),
+            registry_function(^names, ^tables, "shared", .Dev),
+            registry_function(^names, ^tables, "later", .Ship),
+        },
+        [RegistryGraphRow]{},
     )
     assert((duplicate.find("shared") ?? panic("find"))[0].scope == .Internal)
     assert((duplicate.find_visible("shared") ?? panic("find_visible"))[0].scope == .Dev)
     assert(duplicate.completion_words().join(" ") == "shared later")
     assert(registry_error(duplicate, "shared") == "job `shared` has an ambiguous declaration")
 
-    cycle: JobRegistry.from_items(
+    cycle: registry_build(
         names,
+        modules,
         tables,
-        registry_items(
-            [Func]{
-                registry_function(^names, "root", .Dev, [String]{"a"}, 1),
-                registry_function(^names, "a", .Dev, [String]{"b"}, 1),
-                registry_function(^names, "b", .Internal, [String]{"a"}, 1),
-            },
-        ),
+        [Func]{
+            registry_function(^names, ^tables, "root", .Dev),
+            registry_function(^names, ^tables, "a", .Dev),
+            registry_function(^names, ^tables, "b", .Internal),
+        },
+        [RegistryGraphRow]{
+            {after: [String]{"a"}, parallel: 1},
+            {after: [String]{"b"}, parallel: 1},
+            {after: [String]{"a"}, parallel: 1},
+        },
     )
     assert(registry_error(cycle, "root") == "job graph contains a cycle: a -> b -> a")
-    invalid: JobRegistry.from_items(
+    invalid: registry_build(
         names,
+        modules,
         tables,
-        registry_items(
-            [Func]{
-                registry_function(^names, "z", .Dev, [String]{}, 0),
-                registry_function(^names, "a", .Dev, [String]{"missing"}, 1),
-            },
-        ),
+        [Func]{
+            registry_function(^names, ^tables, "z", .Dev),
+            registry_function(^names, ^tables, "a", .Dev),
+        },
+        [RegistryGraphRow]{
+            {after: [String]{}, parallel: 0},
+            {after: [String]{"missing"}, parallel: 1},
+        },
     )
     assert(registry_error(invalid, "z") == "job `z` declares a zero parallel bound")
     assert(registry_validation_error(invalid) == "job graph references unknown job `missing`")
 
     ^entry: ast_program()
-    entry.items = registry_items([Func]{registry_function(^names, "entry", .Dev, [String]{"helper"}, 1)})
+    entry.items = registry_items([Func]{registry_function(^names, ^tables, "entry", .Dev)})
     ^helper: ast_program()
-    helper.items = registry_items([Func]{registry_function(^names, "helper", .Dev, [String]{}, 1)})
+    helper.items = registry_items([Func]{registry_function(^names, ^tables, "helper", .Dev)})
+    // Each program's expression tables carry its `#Job` scope arguments.
+    entry.tables = tables.copy()
+    helper.tables = tables.copy()
     programs: [jet_foundation.Program]{entry, helper}
-    selected: JobRegistry.for_entry(names, programs, 0)
+    ^selected: JobRegistry.for_entry(names, modules, programs, 0)
     assert(selected.completion_words().join(" ") == "entry")
+    selected.jobs[0].after = [String]{"helper"}
     assert(registry_error(selected, "entry") == "job graph references unknown job `helper`")
-    out_of_range: JobRegistry.for_entry(names, programs, 2)
+    out_of_range: JobRegistry.for_entry(names, modules, programs, 2)
     assert(out_of_range.jobs().len() == 0)
 
+    // An unbound qualified marker (`#App.Job`, interned whole) is not the Core
+    // `#Job`, so its function lists no job.
     span: Span{start: 0, end: 0}
+    ^qualified: ast_func(name_intern(^names, "qualified"), span, span)
+    qualified.markers = [Marker]{Marker{name: name_intern(^names, "App.Job"), negated: false, name_span: span, args: [MarkerCallArg]{}, arg_labels: [jet_foundation.CallLabel?]{}, span: span, ct: None}}
+    assert(JobRegistry.from_items(names, modules, tables, registry_items([Func]{qualified})).jobs().len() == 0)
+
     later: ast_add_expr_ident(^tables, name_intern(^names, "later"), span, 0)
     seven: ast_add_expr_int(^tables, 7, span, None, name_empty(), 0)
     wrapped: ast_add_expr_paren(^tables, seven, span, 0)
     narrow: ast_add_expr_float(^tables, 0.1, span, true, name_empty(), 0)
     wide: ast_add_expr_float(^tables, 1.0, span, false, name_empty(), 0)
     doc: ast_add_expr_str(^tables, [StrPart]{StrPart.Lit{text: name_intern(^names, "first doc")}}, span, 0)
-    ^function: registry_function(^names, "args", .Dev, [String]{}, 1)
+    ^function: registry_function(^names, ^tables, "args", .Dev)
     function.params = [Param]{
         registry_param(^names, "self", .Int, None, false),
         registry_param(^names, "required", .String, None, false),
@@ -135,19 +180,12 @@ registry_optional: fn(value: String?, expected: String) -> Bool {
         registry_param(^names, "narrow", .Float32, Val(narrow), false),
         registry_param(^names, "wide", .Float, Val(wide), false),
     }
-    function.markers = [Marker]{Marker{name: name_intern(^names, "Doc"), negated: false, name_span: span, args: [MarkerCallArg]{MarkerCallArg.Expr{value: doc}}, arg_labels: [jet_foundation.CallLabel?]{None}, span: span, ct: None}}
-    function.every = Val(EveryMarker{arg: EveryArg.Duration{int: None, float: Val(1.0), suffix: name_intern(^names, "s"), suffix_span: span}, span: span, resolved: None})
-    argument_registry: JobRegistry.from_items(names, tables, registry_items([Func]{function.copy()}))
+    function.markers.push(Marker{name: name_intern(^names, "Doc"), negated: false, name_span: span, args: [MarkerCallArg]{MarkerCallArg.Expr{value: doc}}, arg_labels: [jet_foundation.CallLabel?]{None}, span: span, ct: None})
+    argument_registry: JobRegistry.from_items(names, modules, tables, registry_items([Func]{function}))
     facts: argument_registry.jobs()
     args: facts[0].arguments
     assert(args.len() == 8 && args[0].required && !args[1].required && !args[2].required && !args[3].required)
     assert(!args[4].required && args[4].default == None)
     assert(registry_optional(args[5].default, "7") && registry_optional(args[6].default, "0.1") && registry_optional(args[7].default, "1.0"))
-    assert(registry_optional(facts[0].doc, "first doc") && registry_optional(facts[0].schedule, "1s"))
-    function.every = Val(EveryMarker{arg: EveryArg.Duration{int: None, float: Val(0.0000001), suffix: name_intern(^names, "s"), suffix_span: span}, span: span, resolved: None})
-    tiny: JobRegistry.from_items(names, tables, registry_items([Func]{function.copy()}))
-    assert(registry_optional(tiny.jobs()[0].schedule, "0.0000001s"))
-    function.every = Val(EveryMarker{arg: EveryArg.WallClock{text: name_intern(^names, "08:30"), text_span: span}, span: span, resolved: None})
-    daily: JobRegistry.from_items(names, tables, registry_items([Func]{function}))
-    assert(registry_optional(daily.jobs()[0].schedule, "day 08:30"))
+    assert(registry_optional(facts[0].doc, "first doc") && facts[0].schedule == None)
 }

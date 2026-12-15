@@ -25,6 +25,7 @@ use {
     core: core
     builtin: jet_builtins
     compiler: core.compiler
+    core.compiler.lang.[KernelMode]
     core.compute.[VJPRun]
     autodiff.[ad_backward, ad_backward_seeded, ad_binary, ad_depth, ad_fill, ad_record, ad_tape, ad_unary]
     math: core.math
@@ -35,6 +36,17 @@ use {
 // Marks audited read-only, effect-free Core compute operations admissible
 // inside a `#Kernel(.parallel)` body.
 priv KernelSafe: struct {
+    impl Marker {
+        sites: [.Function],
+    }
+}
+
+/// `#Kernel(.parallel) name: fn …` asks for a checked worker-boundary proof
+/// that the function can run as a parallel kernel; the mode is a closed
+/// argument.
+Kernel: struct {
+    mode: KernelMode,
+
     impl Marker {
         sites: [.Function],
     }
@@ -183,9 +195,92 @@ from_list: fn(values: [Float]) -> Tensor ComputeError! {
 /// device(row) // => CPU
 /// vec(-1, 0.0) == .Err(.Shape) // => true
 /// ```
-vec: fn(length: Int, value: Float) -> Tensor ComputeError! {
+priv __shape_cast: fn<T>(value: T) -> T { value }
+
+priv __vec_impl: fn(length: Int, value: Float) -> Tensor ComputeError! {
     if length < 0 { return Err(ComputeError.Shape) }
     filled([Int]{length}, value, "CPU")!
+}
+
+priv __matrix_impl: fn(rows: Int, cols: Int, value: Float) -> Tensor ComputeError! {
+    if rows < 0 || cols < 0 { return Err(ComputeError.Shape) }
+    filled([Int]{rows, cols}, value, "CPU")!
+}
+
+priv compute_call_leaf: fn(name: String) -> String {
+    parts: name.split(".").to_list()
+    if parts.len() == 0 { return "{name}" }
+    "{parts[parts.len() - 1]}"
+}
+
+// Extracts a non-negative base-10 integer literal spelling from `expr`,
+// returning its normalized digits (without `_` separators) or None when
+// `expr` is not a non-negative integer literal fitting in `Int`.
+priv compute_literal_nonneg_int: fn(expr: ExprInfo) -> String? {
+    if expr.kind != .Int { return None }
+    bytes: expr.text.bytes()
+    if bytes.len() == 0 { return None }
+    ^digits: ""
+    ^value: 0
+    loop b in bytes {
+        code: Int{b}
+        if code == 95 { skip }
+        if code < 48 || code > 57 { return None }
+        digit: code - 48
+        if value > 922337203685477580 || (value == 922337203685477580 && digit > 7) {
+            return None
+        }
+        value = value * 10 + digit
+        digits = "{digits}{digit}"
+    }
+    if digits == "" { return None }
+    Val(digits)
+}
+
+// Lowers literal-extent `compute.vec(N, v)` / `compute.matrix(R, C, v)` calls
+// to their shape-typed `Vec<N>` / `Matrix<R, C>` Tensor aliases via `#code`.
+// Non-literal extents, wrong arities, labels, and explicit type arguments
+// return `None` so standard Jet call checking runs against `vec` / `matrix`.
+priv ComputeShapeAlias: struct {
+    impl Marker {
+        sites: [.Function],
+
+        lower: fn(self, call: CompilerCall) -> Code? {
+            if call.type_args.len() != 0 { return None }
+            loop arg in call.args {
+                if arg.label != None { return None }
+            }
+            leaf: compute_call_leaf(call.name.text)
+            if leaf == "vec" {
+                if call.args.len() != 2 { return None }
+                len_expr: call.args[0].expr ?? return None
+                val_expr: call.args[1].expr ?? return None
+                n_text: compute_literal_nonneg_int(len_expr) ?? return None
+                shape_ty: "Vec<{n_text}> ComputeError!"
+                return Val(#code {
+                    __shape_cast<#{shape_ty}>(__vec_impl(#{len_expr}, #{val_expr}))
+                })
+            }
+            if leaf == "matrix" {
+                if call.args.len() != 3 { return None }
+                rows_expr: call.args[0].expr ?? return None
+                cols_expr: call.args[1].expr ?? return None
+                val_expr: call.args[2].expr ?? return None
+                r_text: compute_literal_nonneg_int(rows_expr) ?? return None
+                c_text: compute_literal_nonneg_int(cols_expr) ?? return None
+                shape_ty: "Matrix<{r_text}, {c_text}> ComputeError!"
+                return Val(#code {
+                    __shape_cast<#{shape_ty}>(__matrix_impl(#{rows_expr}, #{cols_expr}, #{val_expr}))
+                })
+            }
+            None
+        }
+    }
+}
+
+#ComputeShapeAlias
+vec: fn(length: Int, value: Float) -> Tensor ComputeError! {
+    __vec_impl(length, value)
 }
 
 /// A `rows` by `cols` matrix filled with `value`, requested on the CPU.
@@ -195,9 +290,9 @@ vec: fn(length: Int, value: Float) -> Tensor ComputeError! {
 /// shape(grid) // => [2, 3]
 /// sum(grid) !! 0.0 // => 12.0
 /// ```
+#ComputeShapeAlias
 matrix: fn(rows: Int, cols: Int, value: Float) -> Tensor ComputeError! {
-    if rows < 0 || cols < 0 { return Err(ComputeError.Shape) }
-    filled([Int]{rows, cols}, value, "CPU")!
+    __matrix_impl(rows, cols, value)
 }
 
 /// The extent of each axis.
@@ -248,7 +343,7 @@ to_list: fn(tensor: Tensor) -> [Float] { tensor.data.copy() }
 // `data` through the flat range returned here, so the list window keeps the
 // checked range, its bounds check and the caller's source location. A slab
 // of a rank-0 or rank-1 tensor is one element, so its range is unchanged.
-#Builtin.Role(.TensorWindow) priv __window: fn(tensor: Tensor, range: Range) -> Range {
+#Builtin.Role(.StorageWindow) priv __window: fn(tensor: Tensor, range: Range) -> Range {
     if tensor.shape.len() <= 1 { return range.copy() }
     slab: window_slab(tensor.shape)
     end: if range.contains(range.end) { range.end + 1 } else { range.end }
@@ -260,7 +355,7 @@ to_list: fn(tensor: Tensor) -> [Float] { tensor.data.copy() }
 
 // `tensor[range].copy()`: the window `values` (the `data` slabs `range`
 // selected) as an independent Tensor on the owner's device and profile.
-#Builtin.Role(.TensorWindowCopy) priv __window_copy: fn(tensor: Tensor, range: Range, values: [Float]) -> Tensor {
+#Builtin.Role(.StorageWindowCopy) priv __window_copy: fn(tensor: Tensor, range: Range, values: [Float]) -> Tensor {
     ^dims: tensor.shape.copy()
     if dims.len() > 0 {
         slab: window_slab(dims)
@@ -1919,18 +2014,33 @@ priv quoted: fn(names: [String]) -> String {
     "[{parts.join(", ")}]"
 }
 
-// Reverse-mode autodiff (core-library.md `core.compute` transforms). The
-// compiler expands `compute.gradient`, `value_and_gradient`, `vjp` and `jvp`
-// into a callable that enters the process tape (__ad_enter), makes each
-// differentiated argument a tracked leaf (__ad_leaf), calls `f`, reads each
-// result back (__ad_gradient, __ad_pull, __ad_tangent, __ad_value) and leaves
-// the tape (__ad_exit).
+// Reverse-mode and forward-mode autodiff transforms (`core.compute`).
+// `AutodiffTapeLower` validates and lowers calls to `gradient`,
+// `value_and_gradient`, `vjp` and `jvp` into `#code` over the process tape
+// helpers (`__ad_enter`, `__ad_leaf`, `__ad_gradient`, `__ad_pull`,
+// `__ad_tangent`, `__ad_value`, `__ad_exit`).
 // While a transform is open, an operation that reads a tracked tensor records
 // its inputs as one node and tags its result with that node. The backward
 // rules are written with the same operations, so a gradient computed inside
 // an outer transform is recorded in turn and a gradient of a gradient
 // differentiates it again. The outermost transform clears the tape as it
 // returns, and what it returns is untracked.
+
+/// Differentiates a pure Tensor function with respect to its parameters,
+/// returning either a gradient record directly or a curried gradient function.
+#Recorded #AutodiffTapeLower gradient: fn() {}
+
+/// Forward-mode Jacobian-vector product transform over a pure Tensor function.
+#Recorded #AutodiffTapeLower jvp: fn() {}
+
+/// Evaluates a pure Tensor function and its gradients together, directly or as
+/// a curried transform.
+#Recorded #AutodiffTapeLower value_and_gradient: fn() {}
+
+/// Reverse-mode vector-Jacobian product returning a `VJPRun` with `.value`,
+/// `.pull(seed)` and `.grads`, directly or as a curried transform.
+#Recorded #AutodiffTapeLower vjp: fn() {}
+
 priv ADNode: struct {
     op: String,
     inputs: [Tensor],
@@ -1942,12 +2052,14 @@ priv ADTape: struct {
     nodes: [ADNode],
 }
 
-#Builtin.Role(.TapeEnter) priv __ad_enter: fn() {
+priv __ad_stop: fn(message: String) -> Never { math.__numeric_stop(message) }
+
+priv __ad_enter: fn() {
     ^tape: ad_tape().guard_edit()
     tape.value.depth += 1
 }
 
-#Builtin.Role(.TapeExit) priv __ad_exit: fn() {
+priv __ad_exit: fn() {
     ^tape: ad_tape().guard_edit()
     tape.value.depth -= 1
     if tape.value.depth <= 0 {
@@ -1959,7 +2071,7 @@ priv ADTape: struct {
 // `tensor` as a differentiation leaf: a copy with a fresh node. A tensor an
 // outer transform tracks enters as an identity of its node, so the outer
 // transform differentiates through the inner one.
-#Builtin.Role(.TapeLeaf) priv __ad_leaf: fn(tensor: Tensor) -> Tensor {
+priv __ad_leaf: fn(tensor: Tensor) -> Tensor {
     ^leaf: tensor.copy()
     ^tape: ad_tape().guard_edit()
     if tensor.node >= 0 {
@@ -1971,7 +2083,7 @@ priv ADTape: struct {
 
 // The transform's value `out`, untracked once the outermost transform
 // returns it.
-#Builtin.Role(.TapeValue) priv __ad_value: fn(out: Tensor) -> Tensor {
+priv __ad_value: fn(out: Tensor) -> Tensor {
     ^value: out.copy()
     if ad_depth() <= 1 { value.node = -1 }
     value
@@ -1979,7 +2091,7 @@ priv ADTape: struct {
 
 // The gradient of the sum of `out`'s elements with respect to `leaf`: zeros
 // of `leaf`'s shape when `out` does not depend on it.
-#Builtin.Role(.TapeGradient) priv __ad_gradient: fn(out: Tensor, leaf: Tensor) -> Tensor {
+priv __ad_gradient: fn(out: Tensor, leaf: Tensor) -> Tensor {
     ^gradient: ad_backward(out, leaf) !! panic("compute.gradient: a derivative rule failed")
     if ad_depth() <= 1 { gradient.node = -1 }
     gradient
@@ -1987,7 +2099,7 @@ priv ADTape: struct {
 
 // The pullback of `out` to `leaf` under `seed`, the adjoint `out` receives:
 // the `pull` of a `compute.vjp` run. `seed` has `out`'s shape.
-#Builtin.Role(.TapePull) priv __ad_pull: fn(out: Tensor, leaf: Tensor, seed: Tensor) -> Tensor {
+priv __ad_pull: fn(out: Tensor, leaf: Tensor, seed: Tensor) -> Tensor {
     if seed.shape != out.shape {
         panic("compute.vjp: the seed has shape {seed.shape} but the value has shape {out.shape}")
     }
@@ -2000,7 +2112,7 @@ priv ADTape: struct {
 // `compute.jvp` transform returns. The pullback of `out` under a tracked seed
 // `u` is linear in `u`, so differentiating each leaf's pullback·tangent with
 // respect to `u` gives that leaf's share of J·t.
-#Builtin.Role(.TapeTangent) priv __ad_tangent: fn(out: Tensor, leaves: [Tensor], tangents: [Tensor]) -> Tensor {
+priv __ad_tangent: fn(out: Tensor, leaves: [Tensor], tangents: [Tensor]) -> Tensor {
     seed: __ad_leaf(like(out, out.shape.copy(), ad_fill(out.data.len(), 1.0)))
     ^tangent: like(out, out.shape.copy(), ad_fill(out.data.len(), 0.0))
     loop (index, leaf) in leaves {
@@ -3007,7 +3119,7 @@ priv compute_project_autodiff_nodes: fn(functions: [FunctionInfo]) -> [AutodiffF
         recorded: [loop (call_idx, call) in function.recorded {
             AutodiffRecordedCall{
                 callee: call.callee.copy(),
-                method: call.name.text.copy(),
+                method: compute_call_leaf(call.name.text),
                 target: compute_recorded_call_target(call),
                 call_index: call_idx,
             }
@@ -3086,6 +3198,115 @@ priv AutodiffShapeError: struct {
     }
 }
 
+priv AutodiffArityError: struct {
+    what_text: String,
+    why_text: String,
+    fix_text: String,
+
+    impl Diagnostic {
+        code: "E0104",
+
+        what: fn(self) -> String { self.what_text.copy() }
+
+        why: fn(self) -> String { self.why_text.copy() }
+
+        fix: fn(self) -> String { self.fix_text.copy() }
+    }
+}
+
+priv compute_is_tensor_type: fn(ty: Type) -> Bool {
+    ty.name == "Tensor" ||
+    ty.name.ends_with(".Tensor") ||
+    ty.name.starts_with("Vec<") ||
+    ty.name.starts_with("Matrix<") ||
+    ty.identity.ends_with(".Tensor") ||
+    ty.identity.ends_with(".Vec") ||
+    ty.identity.ends_with(".Matrix")
+}
+
+priv compute_param_type_spelling: fn(ty: Type) -> String {
+    if ty.name.starts_with("Vec<") || ty.name.starts_with("Matrix<") {
+        return ty.name.copy()
+    }
+    "Tensor"
+}
+
+priv compute_result_ok_type: fn(ty: Type) -> Type? {
+    if ty.kind != .Result { return None }
+    loop binding in ty.generic_bindings {
+        if binding.name == "ok" { return Val(binding.type.copy()) }
+    }
+    if ty.generic_bindings.len() > 0 { return Val(ty.generic_bindings[0].type.copy()) }
+    None
+}
+
+// Output record fields when `ty` is a Tensor-tuple (for second-order
+// `compute.gradient(d_loss)`), empty list for scalar Tensor output, or None
+// when `ty` is not differentiable.
+priv compute_gradient_output_fields: fn(ty: Type) -> [String]? {
+    if compute_is_tensor_type(ty) { return Val([String]{}) }
+    if ty.kind == .Tuple {
+        ^fields: [String]{}
+        loop binding in ty.generic_bindings {
+            if !compute_is_tensor_type(binding.type) || binding.name == "" { return None }
+            fields.push(binding.name.copy())
+        }
+        return Val(fields)
+    }
+    None
+}
+
+priv compute_callable_param_names: fn(arg: CompilerArg, sig: CallableSignature) -> [String]? {
+    expected: sig.params.len()
+    if arg.expr == .Val(expr) && expr.kind == .Lambda {
+        ^names: [String]{}
+        loop child in expr.args {
+            if child.kind == .Param {
+                if child.text == "" || child.text == "_" { break }
+                names.push(child.text.copy())
+            }
+        }
+        if names.len() == expected { return Val(names) }
+    }
+    if arg.function == .Val(fn_info) && fn_info.signature.params.len() == expected {
+        ^names: [String]{}
+        loop p in fn_info.signature.params {
+            if p.name == "" || p.name == "_" { break }
+            names.push(p.name.copy())
+        }
+        if names.len() == expected { return Val(names) }
+    }
+    ^names: [String]{}
+    loop p in sig.params {
+        if p.name == "" || p.name == "_" { return None }
+        names.push(p.name.copy())
+    }
+    if names.len() == expected { return Val(names) }
+    None
+}
+
+priv compute_effect_row_impure: fn(declared: [String]) -> Bool {
+    loop effect in declared {
+        if compute_effect_root(effect) != "GPU" { return true }
+    }
+    false
+}
+
+priv compute_record_literal: fn(entries: [String]) -> String {
+    if entries.len() == 0 { return "()" }
+    if entries.len() == 1 { return "{{{entries[0]},}}" }
+    "{{{entries.join(", ")}}}"
+}
+
+priv compute_record_type: fn(entries: [String]) -> String {
+    if entries.len() == 0 { return "Unit" }
+    "{{{entries.join(", ")}}}"
+}
+
+priv compute_raw_code: fn(text: String) -> Code {
+    #code { __ident(#{text}) }
+}
+
 priv ComputeTapePlan: struct {
     method: String,
     direct: Bool,
@@ -3093,15 +3314,15 @@ priv ComputeTapePlan: struct {
     selected: [Int],
 }
 
+// The parameter names a `wrt:` list selects. Each item is a String literal
+// without holes; a name or any other expression is refused (E0112), so a
+// parameter name is never read as a value.
 priv compute_extract_wrt_names: fn(expr: ExprInfo) -> [String]? {
     if expr.kind != .List { return None }
     ^names: [String]{}
     loop item in expr.args {
-        if item.kind == .Name || item.kind == .Param {
-            names.push(item.text.copy())
-        } else {
-            return None
-        }
+        if item.kind != .String { return None }
+        names.push(item.text.copy())
     }
     Val(names)
 }
@@ -3180,79 +3401,349 @@ priv __ad_eval_jvp_1: fn(f: fn(Tensor) -> Tensor, x: Tensor, tangent: Tensor) ->
     ADJvpPair{value: primal, tangent: jvp_out}
 }
 
+priv AutodiffCallSpec: struct {
+    method: String,
+    direct: Bool,
+    value_indexes: [Int],
+    param_names: [String],
+    param_types: [String],
+    selected: [Int],
+    output_fields: [String],
+    fallible: Bool,
+}
+
+priv compute_autodiff_spec: fn(call: CompilerCall) -> AutodiffCallSpec? {
+    method: compute_call_leaf(call.name.text)
+    if !compute_is_autodiff_transform(method) { return None }
+    if call.args.len() == 0 { return None }
+    ^value_indexes: [Int]{}
+    ^wrt_index: Int?{None}
+    loop i in 1..<call.args.len() {
+        if call.args[i].label == Val("wrt") {
+            wrt_index = Val(i)
+        } else {
+            value_indexes.push(i)
+        }
+    }
+    direct: value_indexes.len() > 0
+    if method == "jvp" && direct { return None }
+    ^wrt_names: [String]?{None}
+    if wrt_index == .Val(wi) {
+        if method != "gradient" && method != "value_and_gradient" { return None }
+        expr: call.args[wi].expr ?? return None
+        parsed: compute_extract_wrt_names(expr) ?? return None
+        wrt_names = Val(parsed)
+    }
+    if call.args[0].type.kind != .Function { return None }
+    sig: call.args[0].type.signature ?? return None
+    if sig.effects.declared == .Val(declared) && compute_effect_row_impure(declared) { return None }
+    raw_ret: sig.return_type ?? return None
+    fallible: raw_ret.kind == .Result
+    output_ty: if fallible { compute_result_ok_type(raw_ret) ?? return None } else { raw_ret.copy() }
+    output_fields: if method == "gradient" {
+        compute_gradient_output_fields(output_ty) ?? return None
+    } else if compute_is_tensor_type(output_ty) {
+        [String]{}
+    } else {
+        return None
+    }
+    ^param_types: [String]{}
+    loop p in sig.params {
+        if !compute_is_tensor_type(p.type) { return None }
+        param_types.push(compute_param_type_spelling(p.type))
+    }
+    param_names: compute_callable_param_names(call.args[0], sig) ?? return None
+    if direct {
+        if value_indexes.len() != sig.params.len() { return None }
+        loop idx in value_indexes {
+            if !compute_is_tensor_type(call.args[idx].type) { return None }
+        }
+    }
+    selected: compute_select_wrt_indices(param_names, wrt_names) ?? return None
+    Val(AutodiffCallSpec{
+        method: method,
+        direct: direct,
+        value_indexes: value_indexes,
+        param_names: param_names,
+        param_types: param_types,
+        selected: selected,
+        output_fields: output_fields,
+        fallible: fallible,
+    })
+}
+
+priv compute_autodiff_forward_lines: fn(method: String, sources: [String], selected: [Int], prefix: String, fallible: Bool) -> [String] {
+    ^lines: [String]{"__ad_enter()"}
+    loop idx in selected {
+        lines.push("{prefix}l{idx}: __ad_leaf({sources[idx]})")
+    }
+    call_args: [loop idx in 0..<sources.len() {
+        if selected.contains(idx) { "{prefix}l{idx}" } else { sources[idx].copy() }
+    }]
+    call_expr: "__ad_fn({call_args.join(", ")})"
+    if fallible {
+        lines.push("{prefix}out: {call_expr} !! __ad_stop("compute.{method}: the differentiated function failed")")
+    } else {
+        lines.push("{prefix}out: {call_expr}")
+    }
+    lines
+}
+
+priv compute_autodiff_body_lines: fn(spec: AutodiffCallSpec, sources: [String]) -> [String] {
+    ^lines: compute_autodiff_forward_lines(spec.method, sources, spec.selected, "__ad_", spec.fallible)
+    ^grad_entries: [String]{}
+    if spec.method != "jvp" {
+        loop idx in spec.selected {
+            if spec.output_fields.len() == 0 {
+                lines.push("__ad_g{idx}: __ad_gradient(__ad_out, __ad_l{idx})")
+            } else {
+                parts: [loop field in spec.output_fields { "{field}: __ad_gradient(__ad_out.{field}, __ad_l{idx})" }]
+                lines.push("__ad_g{idx}: {compute_record_literal(parts)}")
+            }
+            grad_entries.push("{spec.param_names[idx]}: __ad_g{idx}")
+        }
+    }
+    if spec.method == "jvp" {
+        leaf_copies: [loop idx in 0..<sources.len() { "__ad_l{idx}.copy()" }]
+        tangent_copies: [loop idx in 0..<sources.len() { "__ad_t{idx}.copy()" }]
+        lines.push("__ad_jvp: __ad_tangent(__ad_out, [Tensor]{{{leaf_copies.join(", ")}}}, [Tensor]{{{tangent_copies.join(", ")}}})")
+    }
+    if spec.method != "gradient" {
+        lines.push("__ad_primal: __ad_value(__ad_out)")
+    }
+    if spec.method == "vjp" {
+        loop idx in 0..<sources.len() {
+            lines.push("__ad_k{idx}: {sources[idx]}.copy()")
+        }
+    }
+    lines.push("__ad_exit()")
+    if spec.method == "value_and_gradient" {
+        lines.push("{{value: __ad_primal, gradients: {compute_record_literal(grad_entries)}}}")
+    } else if spec.method == "jvp" {
+        lines.push("{{value: __ad_primal, tangent: __ad_jvp}}")
+    } else if spec.method == "vjp" {
+        every: [loop idx in 0..<sources.len() { idx }]
+        pull_sources: [loop idx in 0..<sources.len() { "__ad_k{idx}" }]
+        ^pull_lines: compute_autodiff_forward_lines("vjp", pull_sources, every, "__ad_pull_", spec.fallible)
+        ^pull_entries: [String]{}
+        loop idx in every {
+            pull_lines.push("__ad_pull_g{idx}: __ad_pull(__ad_pull_out, __ad_pull_l{idx}, __ad_seed)")
+            pull_entries.push("{spec.param_names[idx]}: __ad_pull_g{idx}")
+        }
+        pull_lines.push("__ad_exit()")
+        pull_lines.push(compute_record_literal(pull_entries))
+        grad_ty_entries: [loop idx in spec.selected { "{spec.param_names[idx]}: Tensor" }]
+        grad_ty: compute_record_type(grad_ty_entries)
+        pull_fn: "fn(__ad_seed: Tensor) {{
+{pull_lines.join("
+")}
+}}"
+        lines.push("VJPRun<{grad_ty}>{{value: __ad_primal, pull: {pull_fn}, grads: {compute_record_literal(grad_entries)}}}")
+    } else {
+        lines.push(compute_record_literal(grad_entries))
+    }
+    lines
+}
+
 priv AutodiffTapeLower: struct {
     impl Marker {
         sites: [.Function],
 
         check: fn(self, call: CompilerCall) {
+            method: compute_call_leaf(call.name.text)
             if call.args.len() == 0 {
-                reject(AutodiffShapeError{
-                    what_text: "`compute.{call.name.text}` expects at least 1 argument, got 0",
-                    why_text: "autodiff transforms differentiate a function over Tensor arguments",
-                    fix_text: "pass a pure Tensor function to `compute.{call.name.text}`",
+                reject(AutodiffArityError{
+                    what_text: "`{method}` expects 1 argument, got 0",
+                    why_text: "this Core operation has a fixed argument shape",
+                    fix_text: "pass exactly 1 argument",
                 }, at: call.name)
-            } else if call.name.text == "jvp" && call.args.len() > 1 {
+                return
+            }
+            ^value_indexes: [Int]{}
+            ^wrt_index: Int?{None}
+            loop i in 1..<call.args.len() {
+                if call.args[i].label == Val("wrt") {
+                    wrt_index = Val(i)
+                } else {
+                    value_indexes.push(i)
+                }
+            }
+            direct: value_indexes.len() > 0
+            if method == "jvp" && direct {
                 reject(AutodiffShapeError{
                     what_text: "`compute.jvp` is a function transform, not a direct call",
                     why_text: "the ratified JVP surface returns a callable that accepts primal and tangent values",
                     fix_text: "bind `d_f: compute.jvp(f)`, then call `d_f(primal..., tangent...)`",
                 }, at: call.name)
-            } else if call.args[0].type.kind != .Function {
+                return
+            }
+            ^wrt_names: [String]?{None}
+            if wrt_index == .Val(wi) {
+                if method != "gradient" && method != "value_and_gradient" {
+                    reject(AutodiffShapeError{
+                        what_text: "`wrt:` is not supported by `compute.{method}`",
+                        why_text: "`wrt:` selects named gradients on `compute.gradient` and `compute.value_and_gradient`",
+                        fix_text: "remove `wrt:` and provide the full VJP or JVP inputs",
+                    }, at: call.name)
+                } else if call.args[wi].expr == .Val(expr) {
+                    parsed: compute_extract_wrt_names(expr)
+                    if parsed == None {
+                        reject(AutodiffShapeError{
+                            what_text: "`wrt:` for `compute.{method}` must list parameter names as strings",
+                            why_text: "the differentiation target is selected by the function parameter's name, written as a string so it is never read as a value",
+                            fix_text: "write `wrt: [\"parameter\"]`",
+                        }, at: call.args[wi])
+                    } else {
+                        wrt_names = parsed
+                    }
+                }
+            }
+            if call.args[0].type.kind != .Function {
                 reject(AutodiffShapeError{
-                    what_text: "`compute.{call.name.text}` expects a function value",
+                    what_text: "`compute.{method}` expects a function value",
                     why_text: "autodiff transforms differentiate a function over Tensor arguments",
                     fix_text: "bind a Tensor function before passing it to the transform",
-                }, at: call.args[0])
+                }, at: call.name)
+                return
+            }
+            sig: call.args[0].type.signature ?? {
+                reject(AutodiffShapeError{
+                    what_text: "`compute.{method}` expects a function value",
+                    why_text: "autodiff transforms differentiate a function over Tensor arguments",
+                    fix_text: "bind a Tensor function before passing it to the transform",
+                }, at: call.name)
+                return
+            }
+            if sig.effects.declared == .Val(declared) && compute_effect_row_impure(declared) {
+                reject(AutodiffShapeError{
+                    what_text: "`compute.{method}` needs a pure Tensor function",
+                    why_text: "autodiff records only pure Tensor operations and cannot carry an effectful callable",
+                    fix_text: "remove the effect row from the differentiated function or differentiate a pure Tensor function",
+                }, at: call.name)
+            }
+            output_ok: if sig.return_type == .Val(raw_ret) {
+                out_ty: if raw_ret.kind == .Result { compute_result_ok_type(raw_ret) } else { Val(raw_ret.copy()) }
+                if out_ty == .Val(resolved) {
+                    if method == "gradient" {
+                        compute_gradient_output_fields(resolved) != None
+                    } else {
+                        compute_is_tensor_type(resolved)
+                    }
+                } else {
+                    false
+                }
             } else {
-                loop i in 1..<call.args.len() {
-                    arg: call.args[i]
-                    if arg.label == Val("wrt") {
-                        if call.name.text != "gradient" && call.name.text != "value_and_gradient" {
-                            reject(AutodiffShapeError{
-                                what_text: "`wrt:` is not supported by `compute.{call.name.text}`",
-                                why_text: "`wrt:` selects named gradients on `compute.gradient` and `compute.value_and_gradient`",
-                                fix_text: "remove `wrt:` and provide the full VJP or JVP inputs",
-                            }, at: arg)
-                            break
-                        }
-                        if arg.expr == .Val(expr) && compute_extract_wrt_names(expr) == None {
-                            reject(AutodiffShapeError{
-                                what_text: "`wrt:` for `compute.{call.name.text}` must list parameter names",
-                                why_text: "the differentiation target is selected by the function parameter name",
-                                fix_text: "write `wrt: [parameter]`",
-                            }, at: arg)
-                            break
-                        }
+                false
+            }
+            if !output_ok {
+                reject(AutodiffShapeError{
+                    what_text: "`compute.{method}` needs a function returning `Tensor`",
+                    why_text: "the reverse and forward transforms have one Tensor output and keep Tensor storage law",
+                    fix_text: "return a Tensor from the differentiated function",
+                }, at: call.name)
+            }
+            ^invalid_param: false
+            loop p in sig.params {
+                if !compute_is_tensor_type(p.type) { invalid_param = true }
+            }
+            if invalid_param {
+                reject(AutodiffShapeError{
+                    what_text: "`compute.{method}` needs Tensor function arguments",
+                    why_text: "autodiff records only pure Tensor operations",
+                    fix_text: "use a function whose parameters are all `Tensor`",
+                }, at: call.name)
+            }
+            param_names: compute_callable_param_names(call.args[0], sig) ?? {
+                reject(AutodiffShapeError{
+                    what_text: "`compute.{method}` needs named Tensor parameters",
+                    why_text: "named gradient fields come from the differentiated function signature",
+                    fix_text: "pass a named Tensor function or lambda",
+                }, at: call.name)
+                return
+            }
+            if direct {
+                expected_values: sig.params.len()
+                expected_args: expected_values + 1
+                if value_indexes.len() != expected_values {
+                    suffix: if expected_args == 1 { "" } else { "s" }
+                    reject(AutodiffArityError{
+                        what_text: "`{method}` expects {expected_args} argument{suffix}, got {call.args.len()}",
+                        why_text: "this Core operation has a fixed argument shape",
+                        fix_text: "pass exactly {expected_args} argument{suffix}",
+                    }, at: call.name)
+                }
+                loop idx in value_indexes {
+                    if !compute_is_tensor_type(call.args[idx].type) {
+                        reject(AutodiffShapeError{
+                            what_text: "this autodiff argument should be `Tensor`",
+                            why_text: "autodiff transforms record Tensor values, not scalar policy arguments",
+                            fix_text: "pass a Tensor value",
+                        }, at: call.args[idx])
+                    }
+                }
+            }
+            if wrt_names == .Val(requested) {
+                loop target_name in requested {
+                    if !param_names.contains(target_name) {
+                        reject(AutodiffShapeError{
+                            what_text: "`wrt` names no parameter `{target_name}`; parameters are [{param_names.join(", ")}]",
+                            why_text: "a differentiation target must name one function parameter",
+                            fix_text: "use a parameter name from the differentiated function",
+                        }, at: call.name)
                     }
                 }
             }
         }
 
-        lower: fn(self, call: CompilerCall) -> CompilerLowering? {
-            if call.args.len() != 2 { return None }
-            if call.args[1].label != None { return None }
-            if call.args[0].type.kind != .Function { return None }
+        lower: fn(self, call: CompilerCall) -> Code? {
+            spec: compute_autodiff_spec(call) ?? return None
             fn_expr: call.args[0].expr ?? return None
-            x_expr: call.args[1].expr ?? return None
-            if call.name.text == "gradient" {
-                return Val(CompilerLowering{
-                    function: "__ad_eval_gradient_1",
-                    args: [CompilerLoweredArg]{
-                        .Written{expr: fn_expr.copy()},
-                        .Written{expr: x_expr.copy()},
-                    },
+            ^binds: #code {
+                __ad_fn: #{fn_expr}
+            }
+            if spec.direct {
+                ^sources: [String]{}
+                loop pos in 0..<spec.value_indexes.len() {
+                    val_expr: call.args[spec.value_indexes[pos]].expr ?? return None
+                    p_name: "__ad_p{pos}"
+                    binds = #code {
+                        #{binds}
+                        #{p_name}: #{val_expr}
+                    }
+                    sources.push(p_name)
+                }
+                tail: compute_raw_code(compute_autodiff_body_lines(spec, sources).join("
+"))
+                return Val(#code {
+                    #{binds}
+                    #{tail}
                 })
             }
-            if call.name.text == "value_and_gradient" {
-                return Val(CompilerLowering{
-                    function: "__ad_eval_value_and_gradient_1",
-                    args: [CompilerLoweredArg]{
-                        .Written{expr: fn_expr.copy()},
-                        .Written{expr: x_expr.copy()},
-                    },
-                })
+            ^sources: [String]{}
+            ^lambda_params: [String]{}
+            if spec.method == "jvp" {
+                loop idx in 0..<spec.param_names.len() {
+                    sources.push("__ad_p{idx}")
+                    lambda_params.push("__ad_p{idx}: {spec.param_types[idx]}")
+                }
+                loop idx in 0..<spec.param_names.len() {
+                    lambda_params.push("__ad_t{idx}: {spec.param_types[idx]}")
+                }
+            } else {
+                loop idx in 0..<spec.param_names.len() {
+                    sources.push(spec.param_names[idx].copy())
+                    lambda_params.push("{spec.param_names[idx]}: {spec.param_types[idx]}")
+                }
             }
-            None
+            body_text: compute_autodiff_body_lines(spec, sources).join("
+")
+            tail: compute_raw_code("fn({lambda_params.join(", ")}) {{
+{body_text}
+}}")
+            Val(#code {
+                #{binds}
+                #{tail}
+            })
         }
     }
 }
@@ -3492,9 +3983,13 @@ priv compute_test_expr: fn(kind: ExprInfoKind, text: String, ty: Type, span: Sou
     int_ty: Int.reflect().identity
     span: ComputeError.reflect().span
     wrt_list: compute_test_expr(.List, "", int_ty, span, [ExprInfo]{
-        compute_test_expr(.Name, "x", int_ty, span, [ExprInfo]{}),
+        compute_test_expr(.String, "x", int_ty, span, [ExprInfo]{}),
     })
     assert_eq(compute_extract_wrt_names(wrt_list) ?? [String]{}, [String]{"x"})
+    name_list: compute_test_expr(.List, "", int_ty, span, [ExprInfo]{
+        compute_test_expr(.Name, "x", int_ty, span, [ExprInfo]{}),
+    })
+    assert(compute_extract_wrt_names(name_list) == None)
     plan: compute_tape_plan_build("gradient", [String]{"w", "x"}, true, Val(wrt_list)) ?? panic("expected valid plan")
     assert_eq(plan.selected, [Int]{1})
     assert(compute_tape_plan_build("jvp", [String]{"x"}, true, None) == None)
@@ -3516,4 +4011,25 @@ priv compute_test_expr: fn(kind: ExprInfoKind, text: String, ty: Type, span: Sou
     jv: __ad_eval_jvp_1(square, input, tangent)
     assert_eq(to_list(jv.value), [Float]{9.0, 16.0})
     assert_eq(to_list(jv.tangent), [Float]{3.0, -16.0})
+
+    // Record literal and type helpers keep 1-field trailing commas and leaf normalization.
+    assert_eq(compute_call_leaf("core.compute.gradient"), "gradient")
+    assert_eq(compute_call_leaf("compute.vjp"), "vjp")
+    assert_eq(compute_call_leaf("jvp"), "jvp")
+    assert_eq(compute_record_literal([String]{"w: __ad_g0"}), "{{w: __ad_g0,}}")
+    assert_eq(compute_record_literal([String]{"w: __ad_g0", "x: __ad_g1"}), "{{w: __ad_g0, x: __ad_g1}}")
+    assert_eq(compute_record_type([String]{"w: Tensor"}), "{{w: Tensor}}")
+}
+
+#Test("ComputeShapeAlias literal extent parser accepts non-negative decimal literals and rejects negatives or names") {
+    int_ty: Int.reflect().identity
+    span: ComputeError.reflect().span
+    assert_eq(compute_literal_nonneg_int(compute_test_expr(.Int, "0", int_ty, span, [ExprInfo]{})), Val("0"))
+    assert_eq(compute_literal_nonneg_int(compute_test_expr(.Int, "3", int_ty, span, [ExprInfo]{})), Val("3"))
+    assert_eq(compute_literal_nonneg_int(compute_test_expr(.Int, "1_024", int_ty, span, [ExprInfo]{})), Val("1024"))
+    assert_eq(compute_literal_nonneg_int(compute_test_expr(.Int, "9223372036854775807", int_ty, span, [ExprInfo]{})), Val("9223372036854775807"))
+    assert_eq(compute_literal_nonneg_int(compute_test_expr(.Int, "9223372036854775808", int_ty, span, [ExprInfo]{})), None)
+    neg: compute_test_expr(.Unary, "-", int_ty, span, [ExprInfo]{compute_test_expr(.Int, "1", int_ty, span, [ExprInfo]{})})
+    assert_eq(compute_literal_nonneg_int(neg), None)
+    assert_eq(compute_literal_nonneg_int(compute_test_expr(.Name, "n", int_ty, span, [ExprInfo]{})), None)
 }

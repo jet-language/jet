@@ -2,7 +2,7 @@
 // Role marker, makes the function, method, trait, struct or enum it marks the
 // one that fills role `AbsF32`. Lowering then finds that declaration through
 // its role (FnBody.role and JetIR ir_core_role_row), never through its name.
-use jet_foundation.[CORE_BUILTINS_MODULE, Diagnostic, InternerDelta, Marker, ModuleID, Span, Symbol, SymbolID, TypeID, TypeView, ast_expr_enum_lit, ast_expr_kind, module_is_core, owned_trait_for_role, types_make]
+use jet_foundation.[CORE_BUILTINS_MODULE, Diagnostic, InternerDelta, Marker, ModuleID, Span, Symbol, SymbolID, TypeID, TypeView, ast_expr_enum_lit, ast_expr_kind, core_record_leaf, core_record_literal_fields, module_is_core, owned_trait_for_role, type_identity_equal, types_intern_syntax, types_make, types_syntax, types_view]
 
 // The jet_builtins marker that gives a Core function its role.
 SEMA_CORE_ROLE_MARKER: "Role"
@@ -72,6 +72,94 @@ SEMA_CORE_ROLE_TEXT_INPUT_CHANGE: "TextInputChange"
 // The role of core.encoding's body that publishes `receipt.attach(value)`'s
 // encoded section (Calls/Receipts.jet).
 SEMA_CORE_ROLE_RECEIPT_ATTACH: "ReceiptAttach"
+
+// The roles a Core module fills to give one of its types bracket range windows
+// (`owner[range]`) over a backing list field and `.copy()` back to the owner.
+SEMA_CORE_ROLE_STORAGE_WINDOW: "StorageWindow"
+SEMA_CORE_ROLE_STORAGE_WINDOW_COPY: "StorageWindowCopy"
+
+// One Core type's storage-window provider, discovered from its registered
+// `#Builtin.Role(.StorageWindow)` and `#Builtin.Role(.StorageWindowCopy)`
+// functions and its backing list field of matching type.
+SemaStorageWindowProvider: struct {
+    module_name: String,
+    owner_name: String,
+    owner_ty: TypeID,
+    field_name: String,
+    data_ty: TypeID,
+    window_fn: String,
+    copy_fn: String,
+}
+
+// Resolves a domain-neutral storage-window provider whose `#Builtin.Role(.StorageWindow)`
+// owner parameter accepts `target_ty`, paired with `#Builtin.Role(.StorageWindowCopy)`
+// in the same Core module. Returns None when no loaded Core module provides
+// bracket range windows for `target_ty`.
+sema_core_storage_window_provider: fn(type_delta: ^[InternerDelta], target_ty: TypeID, program: SemaProgramTables, environment: SemaScopeEnvironment, check: SemaBodyCheck) -> SemaStorageWindowProvider? {
+    graph: program.registration_graph
+    unwrapped: sema_expr_unwrap_tag(graph.interner, type_delta, target_ty)
+    is_nominal: if types_view(graph.interner, type_delta, unwrapped) == {
+        .Named(_) | .Apply(_, _) -> true
+        .Int | .Float | .Bool | .String | .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Option(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .Never | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> false
+    }
+    if !is_nominal { return None }
+    loop module_row in graph.modules {
+        if !module_is_core(module_row.module_identity) { skip }
+        ^window_idx: Int?{None}
+        ^copy_idx: Int?{None}
+        loop (fn_idx, function) in module_row.functions {
+            if function.declaration.markers.len() == 0 { skip }
+            role: sema_core_role(function.declaration.markers, graph, module_row.module_identity)
+            if role == SEMA_CORE_ROLE_STORAGE_WINDOW { window_idx = Val(fn_idx) }
+            if role == SEMA_CORE_ROLE_STORAGE_WINDOW_COPY { copy_idx = Val(fn_idx) }
+        }
+        w_idx: window_idx ?? skip
+        c_idx: copy_idx ?? skip
+        w_params: if types_view(graph.interner, type_delta, module_row.functions[w_idx].signature) == .Fn(ps, _, _, _, _, _) { ps } else { [TypeID]{} }
+        c_params: if types_view(graph.interner, type_delta, module_row.functions[c_idx].signature) == .Fn(ps, _, _, _, _, _) { ps } else { [TypeID]{} }
+        if w_params.len() != 2 || c_params.len() != 3 { skip }
+        owner_ty: sema_type_resolve_declared(^type_delta, graph, w_params[0], module_row.module_identity)
+        if sema_call_type_assignable(^type_delta, owner_ty, target_ty, program, environment, check) != Val(true) { skip }
+        data_ty: sema_type_resolve_declared(^type_delta, graph, c_params[2], module_row.module_identity)
+        owner_name: if types_view(graph.interner, type_delta, owner_ty) == .Named(n) { core_record_leaf(n) } else { "" }
+        if owner_name == "" { skip }
+        field_name: sema_core_storage_window_field(^type_delta, graph, module_row, owner_name, data_ty) ?? skip
+        return Val(SemaStorageWindowProvider{
+            module_name: "{module_row.module_name}",
+            owner_name: owner_name,
+            owner_ty: owner_ty,
+            field_name: field_name,
+            data_ty: data_ty,
+            window_fn: sema_graph_name_text(graph, module_row.functions[w_idx].declaration.name),
+            copy_fn: sema_graph_name_text(graph, module_row.functions[c_idx].declaration.name),
+        })
+    }
+    None
+}
+
+// Finds the backing list field on `owner_name` whose type matches `data_ty`.
+priv sema_core_storage_window_field: fn(type_delta: ^[InternerDelta], graph: SemaRegistrationGraph, module_row: SemaRegistrationModule, owner_name: String, data_ty: TypeID) -> String? {
+    if core_record_literal_fields(owner_name) == .Val(fields) {
+        loop field in fields {
+            field_ty: types_intern_syntax(graph.interner, ^type_delta, field.ty)
+            if type_identity_equal(types_syntax(graph.interner, type_delta, field_ty), types_syntax(graph.interner, type_delta, data_ty)) {
+                return Val("{field.name}")
+            }
+        }
+    }
+    loop nominal in module_row.nominals {
+        if nominal.symbol.name != owner_name { skip }
+        if nominal.source == .SourceAST(.Struct(definition)) {
+            loop field in definition.fields {
+                field_ty: sema_type_resolve_declared(^type_delta, graph, types_intern_syntax(graph.interner, ^type_delta, field.ty), module_row.module_identity)
+                if type_identity_equal(types_syntax(graph.interner, type_delta, field_ty), types_syntax(graph.interner, type_delta, data_ty)) {
+                    return Val(sema_graph_name_text(graph, field.name))
+                }
+            }
+        }
+    }
+    None
+}
 
 // The Core function that fills `role`, for a check that calls it. None when
 // no loaded Core function fills it.

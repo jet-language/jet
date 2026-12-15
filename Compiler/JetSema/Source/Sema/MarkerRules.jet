@@ -593,15 +593,23 @@ sema_marker_rules_catalog_rule_index: fn(rules: [TAppliedRule], name: String) ->
 }
 
 // A checked text block whose declared rule takes a type as its first header
-// argument (`#SQL(Row) {{ … }}`, `row: Type` in the Prelude declaration): the
-// header names a declared type position.
-sema_marker_rules_type_header: fn(program: SemaProgramTables, name: String) -[]> Bool {
+// argument (`#SQL(Row) {{ … }}`, `row: Type` in its declaration): the header
+// names a declared type position. A name the Prelude catalog has no rule for
+// reads the declaration it resolves to in the caller's module, so a user's own
+// or imported marker of that name wins over a Core one spelled bare.
+sema_marker_rules_type_header: fn(type_delta: ^[InternerDelta], program: SemaProgramTables, environment: SemaScopeEnvironment, name: String) -> Bool {
     graph: program.registration_graph
     if graph.marker_catalog == .Val(registry) {
-        index: sema_marker_rules_catalog_rule_index(registry.applied_rules, name) ?? return false
-        if registry.applied_rules[index].signature.params.len() > 0 {
-            return registry.applied_rules[index].signature.params[0].source_type == "Type"
+        if sema_marker_rules_catalog_rule_index(registry.applied_rules, name) == .Val(index) {
+            if registry.applied_rules[index].signature.params.len() > 0 {
+                return registry.applied_rules[index].signature.params[0].source_type == "Type"
+            }
+            return false
         }
+    }
+    resolved: sema_marker_module_resolve_scoped(graph, environment.module_identity, name, "")
+    if resolved.declaration == .Val(declaration) {
+        return sema_scope_members_first_parameter_is_type(graph.interner, ^type_delta, graph.interner.names, declaration)
     }
     false
 }

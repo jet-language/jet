@@ -8,8 +8,6 @@ use jet_foundation.[
     CallLabel,
     EnumDef,
     ExprNode,
-    Func,
-    JobScope,
     MARKER_CHECK,
     MARKER_CODABLE,
     MARKER_OPEN,
@@ -30,7 +28,6 @@ use jet_foundation.[
     ast_expr_kind,
     ast_expr_span,
     ast_expr_unary,
-    ast_job_metadata,
     marker_option_word,
     NAME_CODABLE_ONLY,
     jet_target_layout_enum_c_tag,
@@ -45,7 +42,6 @@ use jet_foundation.[
         NAME_CPU,
         NAME_EXPERIMENTAL,
         NAME_HARDENED,
-        NAME_MARKER_JOB,
         NAME_MARKER_OPEN,
         NAME_TESTED,
         NAME_C,
@@ -592,35 +588,4 @@ parser_meta_attr_from_marker: fn(state: ^JetParserState, marker: Marker) -> Meta
         }
     }
     Val(MetaAttr{fields: fields, span: marker.span})
-}
-
-// Minimal compatibility projection for callers still reading `Func.{is_job,
-// job_span, job_metadata}` until the AST field removal pass. Full `#Job`
-// metadata and schedule validation lives in `Core/Jobs/Jobs.jet`.
-parser_project_function_job_markers: fn(state: ^JetParserState, function: ^Func, markers: [Marker]) -> Bool {
-    loop marker in markers {
-        if marker.name != NAME_MARKER_JOB { skip }
-        function.is_job = true
-        function.job_span = Val(marker.span)
-        ^metadata: ast_job_metadata()
-        loop (index, arg) in marker.args {
-            labeled: if index < marker.arg_labels.len() && marker.arg_labels[index] == .Val(label) { parser_name_text(state, label.name) } else { "" }
-            if (labeled == "" && index == 0) || labeled == "scope" {
-                if arg == .Expr(expr) && ast_expr_kind(state.ast[0], expr) == .EnumLit {
-                    view: ast_expr_enum_lit(state.ast[0], expr)
-                    if view.args.len() == 0 {
-                        word: parser_name_text(state, view.variant)
-                        if word == {
-                            "Dev" -> metadata.scope = JobScope.Dev
-                            "Ship" -> metadata.scope = JobScope.Ship
-                            "Internal" -> metadata.scope = JobScope.Internal
-                            else -> {}
-                        }
-                    }
-                }
-            }
-        }
-        function.job_metadata = Val(metadata)
-    }
-    true
 }

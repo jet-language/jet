@@ -2513,10 +2513,13 @@ sema_expression_lambda_append_name: fn(names: ^[String], name: String) {
 }
 
 // The call metadata a lambda's own type carries when no slot gives it one:
-// each parameter's mark, with no names, defaults, or variadic tail.
-sema_expression_lambda_call_metadata: fn(conventions: [AccessConvention]) -> FunctionCallMetadata {
+// each parameter's written name (with `_` omitted) and access mark, with no
+// defaults or variadic tail.
+sema_expression_lambda_call_metadata: fn(conventions: [AccessConvention], names: [String]{[String]{}}) -> FunctionCallMetadata {
     FunctionCallMetadata{
-        names: [loop _ in conventions { "" }],
+        names: [loop idx in 0..<conventions.len() {
+            if idx < names.len() && names[idx] != "" && names[idx] != "_" { "{names[idx]}" } else { "" }
+        }],
         defaults: [loop _ in conventions { FunctionDefaultRef?{None} }],
         variadic: [loop _ in conventions { false }],
         conventions: conventions.copy(),
@@ -4260,6 +4263,14 @@ sema_expression_lambda_with_host_in_frame: fn(type_delta: ^[InternerDelta], tabl
             break true
         }
     } ?? false
+    // Written parameter names stay on the lambda's call metadata so reflection
+    // and transforms over a lambda value see its written names without changing
+    // function type identity (Types.jet ignores `call_metadata.names`).
+    named: loop name in param_names {
+        if name != "" && name != "_" {
+            break true
+        }
+    } ?? false
     // A lambda that owns a captured value with no copy has no copy itself
     // (`#!Copy fn`): its `.copy()` is refused (E0211), and a task that
     // captures it takes it, so a later use is E0121.
@@ -4267,11 +4278,11 @@ sema_expression_lambda_with_host_in_frame: fn(type_delta: ^[InternerDelta], tabl
     ^lambda_metadata: expected_metadata
     if {
         unique -> {
-            ^row: replace(^lambda_metadata, None) ?? sema_expression_lambda_call_metadata(param_conventions)
+            ^row: replace(^lambda_metadata, None) ?? sema_expression_lambda_call_metadata(param_conventions, param_names)
             if !row.once { row.unique = true }
             lambda_metadata = Val(row)
         }
-        lambda_metadata == None && marked -> lambda_metadata = Val(sema_expression_lambda_call_metadata(param_conventions))
+        lambda_metadata == None && (marked || named) -> lambda_metadata = Val(sema_expression_lambda_call_metadata(param_conventions, param_names))
     }
     ret_slot_id: if ret_slot == .Val(each_type) { types_intern_syntax(program.registration_graph.interner, ^type_delta, each_type) } else { type_none() }
     param_types_id: [loop each_type in param_types { types_intern_syntax(program.registration_graph.interner, ^type_delta, each_type) }]

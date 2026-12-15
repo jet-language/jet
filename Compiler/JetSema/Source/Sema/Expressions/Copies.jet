@@ -128,15 +128,13 @@ sema_expr_check_copy_typed: fn(type_delta: ^[InternerDelta], checked: TExpr, spa
     if sema_copy_memory_operation(program.registration_graph.interner, type_delta, facts) != None && effect_name == None {
         context.copy_events.push(SemaCopyEvent{span: span, facts: facts})
     }
-    ^result_kind: TExprKind.ExplicitCopy{value: checked.copy()}
-    if facts.lowering == {
-        .Clone -> {
-            result_kind = TExprKind.Clone{value: checked.copy(), fact: CopyFact.Explicit}
-        }
-        .MaterializeView -> { result_kind = TExprKind.MaterializeView{value: checked.copy()} }
-        .ExplicitCopy -> {}
+    owned: checked.copy()
+    result_kind: if facts.lowering == {
+        .Clone -> TExprKind.Clone{value: owned, fact: CopyFact.Explicit}
+        .MaterializeView -> TExprKind.MaterializeView{value: owned}
+        .ExplicitCopy -> TExprKind.ExplicitCopy{value: owned}
     }
-    sema_expr_expected_owned(^type_delta, sema_tree_node(program.registration_graph.interner, type_delta, facts.target, ^^result_kind, span), expected, environment, program, ^diagnostics)
+    sema_expr_expected_owned(^type_delta, sema_tree_node(program.registration_graph.interner, type_delta, facts.target, result_kind, span), expected, environment, program, ^diagnostics)
 }
 
 sema_expr_check_copy: fn(type_delta: ^[InternerDelta], tables: ASTTables, value: ExprNode, span: Span, expected: TypeID, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> TExpr? {
@@ -187,9 +185,31 @@ sema_expr_check_copy: fn(type_delta: ^[InternerDelta], tables: ASTTables, value:
         unreached: sema_expr_copy_fork_unreached(program.registration_graph.interner.names, span, ^check)
         return sema_check_expression(^type_delta, tables, unreached, expected, program, environment, ^check)
     }
-    window_copy: sema_call_compute_window_copy(^type_delta, checked, span, expected, program, environment, ^check)
-    if window_copy.handled { return window_copy.value.copy() }
+    window_copy: sema_expr_storage_window_copy(^type_delta, checked, span, expected, program, environment, ^check)
+    if window_copy.handled { return window_copy.value }
     sema_expr_check_copy_typed(^type_delta, checked, span, expected, environment, program, ^check.context, ^check.diagnostics, sema_expr_copy_string_view(program.registration_graph.interner.names, tables, check.tables_own, value, ^check.scopes))
+}
+
+priv SemaStorageWindowCopyCheck: struct {
+    handled: Bool,
+    value: TExpr?,
+}
+
+// `owner[range].copy()` for any Core type filling `#Builtin.Role(.StorageWindow)`
+// and `#Builtin.Role(.StorageWindowCopy)`: materializes an independent owner
+// through the module's copy helper instead of copying the backing list.
+priv sema_expr_storage_window_copy: fn(type_delta: ^[InternerDelta], value: TExpr, span: Span, expected: TypeID, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> SemaStorageWindowCopyCheck {
+    if value.kind == .Slice(backing, _, _, window, _) {
+        if backing.kind == .Field(owner, field) && window == .Val(flat) {
+            if flat.kind == .Call(_, _, window_args) && window_args.len() == 2 {
+                if sema_core_storage_window_provider(^type_delta, owner.ty, program, environment, check) == .Val(provider) && field.name == provider.field_name {
+                    copied: sema_call_core_source(^type_delta, provider.module_name, provider.copy_fn, [TExpr]{owner.copy(), window_args[1].value.copy(), value}, provider.owner_ty, true, span, program, environment, ^check) ?? return SemaStorageWindowCopyCheck{handled: true, value: None}
+                    return SemaStorageWindowCopyCheck{handled: true, value: sema_expr_expected_owned(^type_delta, copied, expected, environment, program, ^check.diagnostics)}
+                }
+            }
+        }
+    }
+    SemaStorageWindowCopyCheck{handled: false, value: None}
 }
 
 // Copying a value that holds an observable Clock reads ambient time (E3403

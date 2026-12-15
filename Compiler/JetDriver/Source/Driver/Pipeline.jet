@@ -411,6 +411,10 @@ use {
         name_table_sized,
         name_text,
         ast_job_metadata,
+        ast_func_job_metadata,
+        ast_func_marker,
+        MARKER_JOB,
+        MARKER_KERNEL,
         ast_canonical_effect_item,
         ast_program,
         EffectModuleSource,
@@ -1643,7 +1647,7 @@ jet_driver_collect_command_record: fn(type_delta: ^[InternerDelta], graph: SemaR
     ^jobs: [JobFact]{}
     loop module_row in graph.modules {
         if module_row.module_identity != graph.entry_module_identity { skip }
-        jobs = JobRegistry.from_items(graph.interner.names, module_row.program.tables, module_row.declarations).jobs
+        jobs = JobRegistry.from_items(graph.interner.names, graph.module_table, module_row.program.tables, module_row.declarations).jobs
         ^param_ty: type_none()
         loop item in module_row.program.items {
             if item == .Func(function) && ast_name_text(graph.interner.names, function.name) == "run" && function.params.len() == 1 {
@@ -6394,8 +6398,8 @@ jet_driver_job_rows: fn(graph: SemaRegistrationGraph, entry_module_identity: Mod
         loop row in registration_module.functions {
             // An inline module's job (a generated `__jet_` path name) is not the entry's (JobRegistry.from_items).
             row_name: ast_name_text(graph.interner.names, row.declaration.name)
-            if !row.declaration.is_job || row_name.starts_with("__jet_") { skip }
-            metadata: row.declaration.job_metadata.copy() ?? ast_job_metadata()
+            if ast_func_marker(graph.interner.names, graph.module_table, row.declaration, MARKER_JOB) == None || row_name.starts_with("__jet_") { skip }
+            metadata: ast_func_job_metadata(graph.interner.names, graph.module_table, registration_module.program.tables, row.declaration) ?? ast_job_metadata()
             selectable: metadata.scope != .Internal && row.declaration.params.len() == 0
             rows.push(JetDriverJobRow{key: symbol_table_key(graph.symbols, row.symbol.id), name: row_name, shipped: metadata.scope == .Ship, selectable: selectable})
         }
@@ -6522,7 +6526,7 @@ jet_driver_entry_root_keys: fn(graph: SemaRegistrationGraph, modules: [ModuleID]
         if !listed.has_key(registration_module.module_identity.id) { skip }
         loop row in registration_module.functions {
             declaration: row.declaration
-            if declaration.compiler_generated || ast_name_text(graph.interner.names, declaration.name).starts_with("__jet_") || declaration.is_job || declaration.every != None || declaration.web_marker != None || declaration.markers.len() > 0 {
+            if declaration.compiler_generated || ast_name_text(graph.interner.names, declaration.name).starts_with("__jet_") || declaration.web_marker != None || declaration.markers.len() > 0 {
                 ^_: name_intern(^roots, symbol_table_key(graph.symbols, row.symbol.id))
             }
         }
@@ -9690,7 +9694,7 @@ jet_driver_held_eval_check: fn(held: ^JetDriverHeldEval, path: String, functions
     parsed.program = jet_driver_remap_parsed_program(^mut_interner.names, parsed.names.move(), parsed.program.move())
     if parsed.program.items[0] == .Func(func) {
         ^td: [InternerDelta]{}
-        candidate: sema_failure_inference_candidate(mut_interner, ^td, func)
+        candidate: sema_failure_inference_candidate(mut_interner, mut_interner.names, held.probe.program.registration_graph.module_table, ^td, func)
         going: jet_driver_held_eval_lend(^held.probe.program, ^^symbols, ^^mut_interner, ^^types)
         // The module scope reads the symbol table, so the probe enters the
         // module while the table is lent.
@@ -11071,14 +11075,14 @@ jet_driver_settled_hooks_idle: fn(registration: SemaRegistrationGraph, checked: 
             jet_driver_settled_seed_core_module(imp.target_module_identity, ^reachable, ^queue)
         }
         loop registered in reg_module.functions {
-            if registered.declaration.is_job || registered.declaration.kernel != None { return false }
+            if ast_func_marker(names, registration.module_table, registered.declaration, MARKER_JOB) != None || ast_func_marker(names, registration.module_table, registered.declaration, MARKER_KERNEL) != None { return false }
             loop marker in registered.declaration.markers {
                 jet_driver_settled_seed_marker_module(registration, names, marker.name, ^reachable, ^queue)
             }
         }
         loop nominal in reg_module.nominals {
             loop method in nominal.methods {
-                if method.declaration.is_job || method.declaration.kernel != None { return false }
+                if ast_func_marker(names, registration.module_table, method.declaration, MARKER_JOB) != None || ast_func_marker(names, registration.module_table, method.declaration, MARKER_KERNEL) != None { return false }
                 loop marker in method.declaration.markers {
                     jet_driver_settled_seed_marker_module(registration, names, marker.name, ^reachable, ^queue)
                 }
@@ -11086,7 +11090,7 @@ jet_driver_settled_hooks_idle: fn(registration: SemaRegistrationGraph, checked: 
         }
         loop implementation in reg_module.impls {
             loop method in implementation.methods {
-                if method.declaration.is_job || method.declaration.kernel != None { return false }
+                if ast_func_marker(names, registration.module_table, method.declaration, MARKER_JOB) != None || ast_func_marker(names, registration.module_table, method.declaration, MARKER_KERNEL) != None { return false }
                 loop marker in method.declaration.markers {
                     jet_driver_settled_seed_marker_module(registration, names, marker.name, ^reachable, ^queue)
                 }

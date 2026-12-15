@@ -23,6 +23,7 @@ use jet_foundation.[
     MARKER_HTML,
     MARKER_POLICY,
     MARKER_RUNTIME,
+    MARKER_SQL,
     MARKER_TRANSACT,
     MARKER_UNCHECKED,
     MARKER_UNSAFE,
@@ -533,11 +534,24 @@ priv sema_marked_block_policy_declarations: fn(span: Span, program: SemaProgramT
     declarations
 }
 
-// Unified expression-position dispatcher for ALL Prelude block markers,
-// `#Unsafe("reason") expr` and `#Deadline(limit) expr`. Called from
-// `sema_expr_check_paren`. `#Deadline(limit) expr` takes the inline-block
-// dispatch below as one wrapped value (`is_value_block = false`), the path a
-// stacked `#A #B { … }` outer marker takes.
+// Whether the block marker `marker`, written `marker_name`, is Core's checked
+// text block (`#HTML`, `#SQL`): the written name resolves, in the caller's
+// module, to the declaration its Intrinsics `bare_markers` row gives it. A
+// user's own or imported marker of the same name is an ordinary library
+// marker and gets no text-block header checks.
+priv sema_marked_dsl_block_is_core: fn(marker_name: String, marker: Marker, program: SemaProgramTables, environment: SemaScopeEnvironment) -> Bool {
+    if marker_name != MARKER_HTML && marker_name != MARKER_SQL { return false }
+    graph: program.registration_graph
+    core: sema_marker_module_core_bare(graph, marker_name) ?? return false
+    resolved: sema_marker_module_resolve_application(graph, environment.module_identity, marker)
+    resolved.status == "found" && resolved.declaring_module_identity == core.declaring_module_identity
+}
+
+// Unified expression-position dispatcher for ALL Prelude block markers, Core's
+// checked text blocks, `#Unsafe("reason") expr` and `#Deadline(limit) expr`.
+// Called from `sema_expr_check_paren`. `#Deadline(limit) expr` takes the
+// inline-block dispatch below as one wrapped value (`is_value_block = false`),
+// the path a stacked `#A #B { … }` outer marker takes.
 sema_expr_check_marked_paren: fn(type_delta: ^[InternerDelta], tables: ASTTables, value: ExprNode, span: Span, expected: TypeID, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> SemaDirectSpecialCheck {
     unhandled: SemaDirectSpecialCheck{handled: false, value: None}
     found: sema_marked_find_paren_rule(span, program, environment) ?? return unhandled
@@ -566,7 +580,8 @@ sema_expr_check_marked_paren: fn(type_delta: ^[InternerDelta], tables: ASTTables
         }
     }
 
-    if !sema_marker_is_inline_block_name(marker_name) { return unhandled }
+    dsl_block: sema_marked_dsl_block_is_core(marker_name, marker, program, environment)
+    if !dsl_block && !sema_marker_is_inline_block_name(marker_name) { return unhandled }
 
     // Unpack a direct value block `CallValue(Lambda{params: [], value_block})`
     // into `(body_stmts, tail)` with `is_value_block = true`; stacked outer
@@ -714,7 +729,7 @@ sema_expr_check_marked_paren: fn(type_delta: ^[InternerDelta], tables: ASTTables
             wrapped: sema_marked_wrap_value_expr(^type_delta, checked.stmts, checked.tail, SemaMarkedWrapKind.Region, span, expected, program, environment, ^check)
             SemaDirectSpecialCheck{handled: true, value: wrapped}
         }
-        MARKER_HTML | "SQL" -> {
+        MARKER_HTML | MARKER_SQL -> {
             sema_marker_rules_check_statement_facts(^type_delta, tables, span, program, environment, ^check)
             first_arg: if marker.args.len() == 1 && marker.args[0] == .Expr(arg_expr) { Val(arg_expr) } else { ExprNode?{None} }
             dsl_args_valid: sema_marked_check_dsl_header(^type_delta, tables, marker_name, marker.args.len(), first_arg, marker.span, span, program, environment, ^check)
@@ -734,7 +749,7 @@ sema_marked_check_dsl_header: fn(type_delta: ^[InternerDelta], tables: ASTTables
     if registration_marker_rule(name) == .Val(rule) && !rule.sites.contains("Block") {
         return true
     }
-    type_header: sema_marker_rules_type_header(program, name)
+    type_header: sema_marker_rules_type_header(^type_delta, program, environment, name)
     ^dsl_args_valid: arg_count == 0
     ^row_expr: ExprNode?{None}
     if name != MARKER_HTML && arg_count == 1 {

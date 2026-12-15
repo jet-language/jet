@@ -19,9 +19,11 @@ use {
     process: core.process
     core.encoding.[Dyn]
     jet_foundation.[
+        ASTTables,
         DIAGNOSTIC_ERROR,
         EnumDef,
         Item,
+        MarkerDecl,
         NAME_WELL_KNOWN_COUNT,
         NameTable,
         StructDef,
@@ -29,16 +31,14 @@ use {
         ast_name_text,
         compiler_take_rows,
         foundation_size_alias,
+        name_table_slice_texts,
         sema_casing_snake_words,
     ]
-    jet_parser.[jfmt_escape_str_lit, parse_source]
+    jet_parser.[jfmt_escape_str_lit, parse_generated_source, parse_source]
     jet_sema.[
         SemaPreludeTextError,
         sema_call_rule_batch_read,
         sema_call_rule_batch_read_tables,
-        sema_lazy_derive_providers,
-        sema_lazy_derive_tables,
-        sema_lazy_derive_words,
         sema_derive_builtin_provider_tables,
         sema_derive_builtin_providers,
         sema_marker_module_prelude_program,
@@ -55,6 +55,10 @@ use {
 TARGET: "Compiler/JetSema/Source/Sema/PreludeRows.jet"
 
 SHAPES_ROOT: "Compiler/JetFoundation/Source"
+
+// The tree scanned for the one source that declares the lazy derive
+// providers (`impl Trait.Derive { lazy: true, ... }`).
+LAZY_DERIVE_ROOT: "Core"
 
 WRITE_COMMAND: "jet Compiler/Toolchain/PreludeRows/Main.jet --write"
 
@@ -175,6 +179,67 @@ read_shapes: fn(out: ^RowsOut) -[FS]> PreludeRowsError! {
     }
     loop item in schema_parsed.program.items.move() { add_item(schema_parsed.names, ^out, ^^item) }
     Ok()
+}
+
+// The one Core source that declares lazy derive providers, as
+// SEMA_LAZY_DERIVE_PROVIDERS, SEMA_LAZY_DERIVE_TABLES and
+// SEMA_LAZY_DERIVE_WORDS carry it: the lazy derive markers that carry an
+// `expand` template, the AST tables their bodies index, and the interned
+// spellings past `NAME_WELL_KNOWN_COUNT` both reference, in id order
+// (`id - NAME_WELL_KNOWN_COUNT`).
+LazyDeriveSource: struct {
+    providers: [MarkerDecl],
+    tables: ASTTables,
+    words: [String],
+}
+
+// Whether `relative`, a path under LAZY_DERIVE_ROOT, is library source: a
+// `.jet` file outside a test tree and outside a build cache.
+lazy_derive_candidate: fn(relative: String) -> Bool {
+    rooted: "/{relative}"
+    relative.ends_with(".jet") && !rooted.contains("/Tests/") && !rooted.contains("/.jet/")
+}
+
+// Scans LAZY_DERIVE_ROOT for the source that declares lazy derive providers.
+// Exactly one may: SemaLazyDeriveProviders (LazyDerives.jet) indexes one
+// source's tables, so a second source is a loud stop, never a merge.
+read_lazy_derive_source: fn() -[FS]> LazyDeriveSource PreludeRowsError! {
+    entries: files.walk_files(LAZY_DERIVE_ROOT).list() !! return Err(rows_fail("cannot list {LAZY_DERIVE_ROOT}: {err:Debug}"))
+    ^relatives: [String]{}
+    loop entry in entries.move() {
+        if lazy_derive_candidate(entry.relative) { relatives.push(entry.relative.move()) }
+    }
+    relatives.sort()
+    ^paths: [String]{}
+    ^found: LazyDeriveSource?{None}
+    loop relative in relatives {
+        path: files.join(LAZY_DERIVE_ROOT, relative)
+        text: files.read(path) !! return Err(rows_fail("cannot read {path}: {err:Debug}"))
+        if !text.contains("lazy: true") { skip }
+        ^parsed: parse_generated_source(text.bytes())
+        loop diagnostic in parsed.diagnostics {
+            if diagnostic.severity == DIAGNOSTIC_ERROR {
+                return Err(rows_fail("{path} does not parse: {diagnostic.what}"))
+            }
+        }
+        ^providers: [MarkerDecl]{}
+        loop item in parsed.program.items {
+            if item == .Impl(definition) && definition.derive == .Val(provider) && provider.is_derive && provider.lazy && provider.body != None {
+                providers.push(provider)
+            }
+        }
+        if providers.len() == 0 { skip }
+        paths.push(path.move())
+        if paths.len() == 1 {
+            words: if parsed.names.texts.len() <= NAME_WELL_KNOWN_COUNT { [String]{} } else { name_table_slice_texts(parsed.names, NAME_WELL_KNOWN_COUNT) }
+            found = Val(LazyDeriveSource{providers: providers, tables: parsed.program.tables.move(), words: words})
+        }
+    }
+    if paths.len() > 1 {
+        return Err(rows_fail("lazy derive providers in {paths.join(", ")}: SemaLazyDeriveProviders indexes one source's tables; give it per-source tables first"))
+    }
+    source: found.move() ?? return Err(rows_fail("no Core file declares a lazy derive provider"))
+    Ok(source)
 }
 
 add_item: fn(names: NameTable, out: ^RowsOut, item: ^^Item) {
@@ -792,14 +857,11 @@ named_type: fn(name: String) -> Type { Type.Named{name: name.copy()} }
 
 list_type: fn(name: String) -> Type { Type.List{element: named_type(name)} }
 
-rows_constants: fn() -> [RowsConstant] PreludeRowsError! {
+rows_constants: fn(lazy: LazyDeriveSource) -> [RowsConstant] PreludeRowsError! {
     marker_program: sema_marker_module_prelude_program() !! return Err(rows_text_fail(err))
     tags: sema_marker_module_prelude_tags() !! return Err(rows_text_fail(err))
     providers: sema_derive_builtin_providers() !! return Err(rows_text_fail(err))
     provider_tables: sema_derive_builtin_provider_tables() !! return Err(rows_text_fail(err))
-    lazy_providers: sema_lazy_derive_providers() !! return Err(rows_text_fail(err))
-    lazy_tables: sema_lazy_derive_tables() !! return Err(rows_text_fail(err))
-    lazy_words: sema_lazy_derive_words() !! return Err(rows_text_fail(err))
     errors: sema_registration_original_error_program() !! return Err(rows_text_fail(err))
     rules: sema_registration_rule_program() !! return Err(rows_text_fail(err))
     catalog: sema_units_catalog_read() !! return Err(rows_text_fail(err))
@@ -818,9 +880,9 @@ rows_constants: fn() -> [RowsConstant] PreludeRowsError! {
             RowsConstant{name: "SEMA_PRELUDE_DERIVE_PROVIDERS", ty: list_type("MarkerDecl"), value: providers.encode()},
             RowsConstant{name: "SEMA_PRELUDE_DERIVE_TABLES", ty: named_type(TABLES_TYPE), value: provider_tables.encode()},
             RowsConstant{name: "SEMA_PRELUDE_DERIVE_WORDS", ty: Type.List{element: Type.String}, value: sema_registration_derive_words().encode()},
-            RowsConstant{name: "SEMA_LAZY_DERIVE_PROVIDERS", ty: list_type("MarkerDecl"), value: lazy_providers.encode(), extra_names: lazy_words.len()},
-            RowsConstant{name: "SEMA_LAZY_DERIVE_TABLES", ty: named_type(TABLES_TYPE), value: lazy_tables.encode(), extra_names: lazy_words.len()},
-            RowsConstant{name: "SEMA_LAZY_DERIVE_WORDS", ty: Type.List{element: Type.String}, value: lazy_words.encode()},
+            RowsConstant{name: "SEMA_LAZY_DERIVE_PROVIDERS", ty: list_type("MarkerDecl"), value: lazy.providers.encode(), extra_names: lazy.words.len()},
+            RowsConstant{name: "SEMA_LAZY_DERIVE_TABLES", ty: named_type(TABLES_TYPE), value: lazy.tables.encode(), extra_names: lazy.words.len()},
+            RowsConstant{name: "SEMA_LAZY_DERIVE_WORDS", ty: Type.List{element: Type.String}, value: lazy.words.encode()},
             RowsConstant{name: "SEMA_PRELUDE_ERROR_PROGRAM", ty: named_type("Program"), value: errors.encode()},
             RowsConstant{name: "SEMA_PRELUDE_RULE_PROGRAM", ty: named_type("Program"), value: rules.encode()},
             RowsConstant{name: "SEMA_UNITS_CATALOG", ty: list_type("UnitFamilyDef"), value: catalog.encode()},
@@ -840,8 +902,9 @@ HEADER: "// The parsed rows of the Prelude texts the compiler carries and of the
 render_rows: fn() -[FS]> String PreludeRowsError! {
     ^out: RowsOut{shapes: [RowShape]{}, index: [String:Int]{}, nodes: [String]{}, height: 0, extras: [String]{}, name_limit: NAME_WELL_KNOWN_COUNT}
     read_shapes(^out) !! return Err(err)
+    lazy: read_lazy_derive_source() !! return Err(err)
     ^blocks: [String]{}
-    constants: rows_constants() !! return Err(err)
+    constants: rows_constants(lazy) !! return Err(err)
     loop constant in constants {
         out.name_limit = NAME_WELL_KNOWN_COUNT + constant.extra_names
         text: literal(^out, constant.ty, constant.value, true, constant.name, constant.name) !! return Err(err)

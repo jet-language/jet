@@ -7,8 +7,11 @@ use jet_foundation.[
     DIAGNOSTIC_ERROR,
     Diagnostic,
     module_index,
+    MARKER_JOB,
+    ModuleTable,
     Func,
     NameTable,
+    ast_func_marker,
     name_find,
     name_index,
     name_intern,
@@ -38,10 +41,11 @@ use jet_foundation.[
 ]
 
 // A function whose failure contract sema infers: its body writes `Err!`
-// (`-> T Err!`), and nothing else owns its return protocol.
-sema_failure_inference_candidate: fn(type_table: Interner, type_delta: ^[InternerDelta], func: Func) -> Bool {
+// (`-> T Err!`), and nothing else owns its return protocol (a `#Job`'s
+// return is the job runner's). `names` is the table `func`'s names are in.
+sema_failure_inference_candidate: fn(type_table: Interner, names: NameTable, modules: ModuleTable, type_delta: ^[InternerDelta], func: Func) -> Bool {
     if !sema_failure_contract_is_default(type_table, type_delta, if func.return_type == .Val(each_type) { types_intern_syntax(type_table, ^type_delta, each_type) } else { type_none() }) { return false }
-    !func.compiler_generated && !func.is_comptime && !func.is_job && func.every == None && func.inline_foreign == None && func.pre.len() == 0 && func.post.len() == 0 && func.web_marker == None
+    !func.compiler_generated && !func.is_comptime && ast_func_marker(names, modules, func, MARKER_JOB) == None && func.inline_foreign == None && func.pre.len() == 0 && func.post.len() == 0 && func.web_marker == None
 }
 
 // After every body is checked, a greatest fixpoint over the bundle's
@@ -161,14 +165,14 @@ sema_failure_row_in_module: fn(graph: SemaRegistrationGraph, row: SemaRegistrati
 // method's return is its trait's, so it keeps the route it declares.
 sema_failure_row_candidate: fn(type_delta: ^[InternerDelta], graph: SemaRegistrationGraph, row: SemaRegistrationCallableRow) -> Bool {
     if row == {
-        .Function(mod_idx, index) -> return sema_failure_inference_candidate(graph.interner, ^type_delta, graph.modules[mod_idx].functions[index].declaration)
+        .Function(mod_idx, index) -> return sema_failure_inference_candidate(graph.interner, graph.interner.names, graph.module_table, ^type_delta, graph.modules[mod_idx].functions[index].declaration)
         .NominalMethod(mod_idx, owner, index) -> {
-            if !sema_failure_inference_candidate(graph.interner, ^type_delta, graph.modules[mod_idx].nominals[owner].methods[index].declaration) {
+            if !sema_failure_inference_candidate(graph.interner, graph.interner.names, graph.module_table, ^type_delta, graph.modules[mod_idx].nominals[owner].methods[index].declaration) {
                 return false
             }
         }
         .ImplMethod(mod_idx, owner, index) -> {
-            if !sema_failure_inference_candidate(graph.interner, ^type_delta, graph.modules[mod_idx].impls[owner].methods[index].declaration) {
+            if !sema_failure_inference_candidate(graph.interner, graph.interner.names, graph.module_table, ^type_delta, graph.modules[mod_idx].impls[owner].methods[index].declaration) {
                 return false
             }
         }

@@ -1,8 +1,3 @@
-use {
-    jet_foundation.[ASTTables, DIAGNOSTIC_ERROR, Diagnostic, MarkerDecl, NAME_WELL_KNOWN_COUNT, ParseResult, name_table_slice_texts]
-    jet_parser.[parse_generated_source]
-}
-
 // The built-in derive providers: Prelude markers whose typed `expand` bodies
 // JetSema expands for each selected capability (Registration/Derives.jet),
 // parsed ahead of time into JetSema's PreludeRows.jet. The text is
@@ -18,58 +13,3 @@ SEMA_PRELUDE_DERIVE_SOURCE: #run embed_file("toolchain:Compiler/Prelude/Derives.
 SEMA_PRELUDE_ERROR_SOURCE_PATH: "jet:canonical-prelude/Prelude/Errors.jet"
 
 SEMA_PRELUDE_ERROR_SOURCE: #run embed_file("toolchain:Compiler/Prelude/Errors.jet")
-
-// Core lazy derive providers (`impl Trait.Derive { lazy: true, ... }`),
-// expanded on demand when a compilation reaches a type's trait requirement
-// without loading the declaring Core module explicitly, parsed ahead of time
-// into JetSema's PreludeRows.jet.
-SEMA_LAZY_DERIVE_SOURCE_PATH: "jet:core/Encoding/Codable.jet"
-
-SEMA_LAZY_DERIVE_SOURCE: #run embed_file("toolchain:Core/Encoding/Codable.jet")
-
-// The parsed Core lazy derive text. SEMA_LAZY_DERIVE_PROVIDERS,
-// SEMA_LAZY_DERIVE_TABLES, and SEMA_LAZY_DERIVE_WORDS (PreludeRows.jet)
-// are what the readers below return, written by Compiler/Toolchain/PreludeRows,
-// so neither a compile nor the compiler's build parses the lazy derive sources.
-sema_lazy_derive_parse: fn() -> ParseResult SemaPreludeTextError! {
-    parsed: parse_generated_source(SEMA_LAZY_DERIVE_SOURCE.bytes())
-    ^errors: [Diagnostic]{}
-    loop diag in parsed.diagnostics {
-        if diag.severity == DIAGNOSTIC_ERROR { errors.push(diag.copy()) }
-    }
-    if errors.len() != 0 {
-        return Err(sema_prelude_text_error("Core/Encoding/Codable.jet", SEMA_LAZY_DERIVE_SOURCE, errors))
-    }
-    Ok(parsed)
-}
-
-// The Core lazy derive markers (`impl Trait.Derive { lazy: true, ... }`) that
-// carry an `expand` template. Non-well-known `Name` ids index into
-// `SEMA_LAZY_DERIVE_WORDS` past `NAME_WELL_KNOWN_COUNT`.
-sema_lazy_derive_providers: fn() -> [MarkerDecl] SemaPreludeTextError! {
-    parsed: sema_lazy_derive_parse() !! return Err(err)
-    ^providers: [MarkerDecl]{}
-    loop item in parsed.program.items {
-        if item == .Impl(definition) && definition.derive == .Val(provider) && provider.is_derive && provider.lazy && provider.body != None {
-            providers.push(provider)
-        }
-    }
-    Ok(providers)
-}
-
-// The AST tables the Core lazy derive markers' template bodies index.
-// Non-well-known `Name` ids index into `SEMA_LAZY_DERIVE_WORDS` past
-// `NAME_WELL_KNOWN_COUNT`.
-sema_lazy_derive_tables: fn() -> ASTTables SemaPreludeTextError! {
-    parsed: sema_lazy_derive_parse() !! return Err(err)
-    Ok(parsed.program.tables.copy())
-}
-
-// The interned spellings past `NAME_WELL_KNOWN_COUNT` referenced by
-// `SEMA_LAZY_DERIVE_PROVIDERS` and `SEMA_LAZY_DERIVE_TABLES`, in id
-// order (`id - NAME_WELL_KNOWN_COUNT`).
-sema_lazy_derive_words: fn() -> [String] SemaPreludeTextError! {
-    parsed: sema_lazy_derive_parse() !! return Err(err)
-    if parsed.names.texts.len() <= NAME_WELL_KNOWN_COUNT { return Ok([String]{}) }
-    Ok(name_table_slice_texts(parsed.names, NAME_WELL_KNOWN_COUNT))
-}

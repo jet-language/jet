@@ -20,6 +20,8 @@ use jet_foundation.[
     InternerDelta,
     Item,
     LValue,
+    MARKER_JOB,
+    MARKER_KERNEL,
     MARKER_SCALAR,
     Marker,
     ModuleID,
@@ -82,6 +84,7 @@ use jet_foundation.[
     ast_expr_typed_lit,
     ast_expr_unary,
     ast_expr_unit_lit,
+    ast_func_marker,
     ast_lvalue,
     ast_name_is,
     ast_name_text,
@@ -488,46 +491,48 @@ sema_core_generated_scope_import_markers: fn(ast_names: NameTable, declarations:
     }
 }
 
-sema_core_generated_direct_item_roots: fn(items: [Item], used: ^[String], spans: ^[SemaCoreUsageSpan]) {
+// The Core modules a function's `#Job` (core.args.spec, core.jobs) or
+// `#Kernel` (core.compute) marker roots, over `items` and their methods.
+sema_core_generated_direct_item_roots: fn(ast_names: NameTable, modules: ModuleTable, items: [Item], used: ^[String], spans: ^[SemaCoreUsageSpan]) {
     loop item in items {
         if item == {
             .Func(function) -> {
-                if function.is_job {
+                if ast_func_marker(ast_names, modules, function, MARKER_JOB) != None {
                     sema_core_note_usage(^used, ^spans, "core.args.spec", None)
                     sema_core_note_usage(^used, ^spans, "core.jobs", None)
                 }
-                if function.kernel != None {
+                if ast_func_marker(ast_names, modules, function, MARKER_KERNEL) != None {
                     sema_core_note_usage(^used, ^spans, "core.compute", None)
                 }
             }
             .Struct(definition) -> {
                 loop method in definition.methods {
-                    if method.kernel != None { sema_core_note_usage(^used, ^spans, "core.compute", None) }
+                    if ast_func_marker(ast_names, modules, method, MARKER_KERNEL) != None { sema_core_note_usage(^used, ^spans, "core.compute", None) }
                 }
                 loop block in definition.trait_impls {
                     loop method in block.methods {
-                        if method.kernel != None { sema_core_note_usage(^used, ^spans, "core.compute", None) }
+                        if ast_func_marker(ast_names, modules, method, MARKER_KERNEL) != None { sema_core_note_usage(^used, ^spans, "core.compute", None) }
                     }
                 }
             }
             .Enum(definition) -> {
                 loop method in definition.methods {
-                    if method.kernel != None { sema_core_note_usage(^used, ^spans, "core.compute", None) }
+                    if ast_func_marker(ast_names, modules, method, MARKER_KERNEL) != None { sema_core_note_usage(^used, ^spans, "core.compute", None) }
                 }
                 loop block in definition.trait_impls {
                     loop method in block.methods {
-                        if method.kernel != None { sema_core_note_usage(^used, ^spans, "core.compute", None) }
+                        if ast_func_marker(ast_names, modules, method, MARKER_KERNEL) != None { sema_core_note_usage(^used, ^spans, "core.compute", None) }
                     }
                 }
             }
             .Impl(definition) -> {
                 loop method in definition.methods {
-                    if method.kernel != None { sema_core_note_usage(^used, ^spans, "core.compute", None) }
+                    if ast_func_marker(ast_names, modules, method, MARKER_KERNEL) != None { sema_core_note_usage(^used, ^spans, "core.compute", None) }
                 }
             }
             .Module(code_module) -> {
                 if code_module.body == .Val(body) {
-                    sema_core_generated_direct_item_roots(body, ^used, ^spans)
+                    sema_core_generated_direct_item_roots(ast_names, modules, body, ^used, ^spans)
                 }
             }
             .Distinct(_) | .TypeAlias(_) | .UnitFamily(_) | .Trait(_) | .Const(_) | .Test(_) | .Comptime(_) -> {}
@@ -2026,12 +2031,12 @@ sema_core_collected_append: fn(collected: ^SemaCoreCollected, part: SemaCoreColl
 // The module's Core usage from `items`, what its item ranges noted in item
 // order (joined by the caller), between the usages noted before any item
 // (`__exact_int__`, the generated roots) and its script body's.
-sema_core_module_usage_assemble: fn(type_table: Interner, type_delta: ^[InternerDelta], ast_names: NameTable, tables: ASTTables, registration_module: SemaRegistrationModule, context: SemaCoreModuleContext, exact_int_reachable: Bool, items: SemaCoreCollected) -> SemaCoreModuleUsageResult {
+sema_core_module_usage_assemble: fn(type_table: Interner, type_delta: ^[InternerDelta], ast_names: NameTable, modules: ModuleTable, tables: ASTTables, registration_module: SemaRegistrationModule, context: SemaCoreModuleContext, exact_int_reachable: Bool, items: SemaCoreCollected) -> SemaCoreModuleUsageResult {
     ^collected: sema_core_collected_empty()
     if exact_int_reachable {
         sema_core_note_usage(^collected.used, ^collected.spans, "core.math.__exact_int__", None)
     }
-    sema_core_generated_direct_item_roots(registration_module.program.items, ^collected.used, ^collected.spans)
+    sema_core_generated_direct_item_roots(ast_names, modules, registration_module.program.items, ^collected.used, ^collected.spans)
     sema_core_collected_append(^collected, items)
     sema_core_collect_stmts(type_table, ^type_delta, ast_names, registration_module.program.script_body, tables, context.imports, context.registered, ^collected.used, ^collected.spans, ^collected.callbacks)
     expanded: sema_expand_core_reachable_closure(collected.used)

@@ -2,6 +2,8 @@
 // parameters and owner type, and the passes that check its body.
 use {
     jet_foundation.[
+        MARKER_KERNEL,
+        ast_func_marker,
         ASTTables,
         AST_NODE_GENERATED,
         AccessConvention,
@@ -828,7 +830,7 @@ sema_function_check_pass: fn(caller_delta: [InternerDelta], name_delta: ^[Intern
     // The union solve reads this body's inferred route as
     // sema_failure_union_infer does: a top-level `Err!` candidate.
     // Snapshot: a lone program's check infers no failure union.
-    if function_kind == .TopLevel && sema_failure_inference_candidate(program.registration_graph.interner, ^type_delta, func) && program.registration_graph.mode == .Program {
+    if function_kind == .TopLevel && sema_failure_inference_candidate(program.registration_graph.interner, program.registration_graph.interner.names, program.registration_graph.module_table, ^type_delta, func) && program.registration_graph.mode == .Program {
         check.context.failure_union_inferable = true
     }
     check.context.runtime_policy = sema_function_runtime_policy(program.registration_graph.interner.names, tables, func.markers)
@@ -1111,19 +1113,21 @@ sema_function_check_pass: fn(caller_delta: [InternerDelta], name_delta: ^[Intern
         }
     }
     // Worker-boundary sendability check for `#Kernel(.parallel)` parameters
-    // and declared return value (E1102); declaration, effect, and body
-    // obligations are validated by core.compute's settled hook.
-    if func.kernel == .Val(kernel) {
+    // and declared return value (E1102), read from the written `#Kernel`
+    // marker bound to core.compute's declaration; declaration, effect, and
+    // body obligations are validated by core.compute's settled hook.
+    if ast_func_marker(program.registration_graph.interner.names, program.registration_graph.module_table, func, MARKER_KERNEL) == .Val(kernel_index) {
+        kernel_span: func.markers[kernel_index].span
         ^kernel_sendable: true
         loop param in params {
             problem: sema_ownership_crossing_problem(type_delta, param.ty, SemaSendCrossing.Kernel, true, updated, program, check.scopes, check.context) ?? skip
-            check.diagnostics.push(sema_ownership_crossing_diagnostic(program.registration_graph.interner, type_delta, param.name, param.ty, problem, SemaSendCrossing.Kernel, kernel.span))
+            check.diagnostics.push(sema_ownership_crossing_diagnostic(program.registration_graph.interner, type_delta, param.name, param.ty, problem, SemaSendCrossing.Kernel, kernel_span))
             kernel_sendable = false
             break
         }
         if kernel_sendable && func.return_type != None {
             if sema_ownership_crossing_problem(type_delta, effective_return, SemaSendCrossing.Kernel, true, updated, program, check.scopes, check.context) == .Val(problem) {
-                check.diagnostics.push(sema_ownership_crossing_diagnostic(program.registration_graph.interner, type_delta, "kernel result", effective_return, problem, SemaSendCrossing.Kernel, kernel.span))
+                check.diagnostics.push(sema_ownership_crossing_diagnostic(program.registration_graph.interner, type_delta, "kernel result", effective_return, problem, SemaSendCrossing.Kernel, kernel_span))
                 kernel_sendable = false
             }
         }

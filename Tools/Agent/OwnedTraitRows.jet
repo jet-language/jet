@@ -569,6 +569,7 @@ render_row: fn(source: TraitSource, traits: [TraitSource], dsl_declared: Bool) -
         }
     }
     ^contract: ""
+    ^codec_reads_self: false
     if kind == {
         "operator role" -> {
             method: sole_method(source, context, kind) !! return Err(err)
@@ -585,6 +586,7 @@ render_row: fn(source: TraitSource, traits: [TraitSource], dsl_declared: Bool) -
         "codec" -> {
             method: sole_method(source, context, kind) !! return Err(err)
             contract = "OwnedContract.Codec{{verb: \"{method.name}\"}}"
+            codec_reads_self = method.receiver != ""
         }
         "conversion" -> {
             method: sole_method(source, context, kind) !! return Err(err)
@@ -650,6 +652,7 @@ render_row: fn(source: TraitSource, traits: [TraitSource], dsl_declared: Bool) -
         fields.push("declared_in: \"{module_name}\"")
     }
     if source.role != "" { fields.push("role: \"{source.role}\"") }
+    if codec_reads_self { fields.push("codec_reads_self: true") }
     // A row stays on one line unless its contract spans lines; then, as
     // `jet fmt` writes it, each field has a line of its own.
     if !contract.contains("\n") { return Ok("    OwnedTrait{{{fields.join(", ")}}},") }
@@ -991,6 +994,29 @@ HOME_SOURCE: "// A value read back.\nDecode: trait {{\n    decode: fn(tree: Dyn)
     encode: home_trait(encode_block, "Encoding.jet") !! panic(err.message)
     assert_eq(encode.methods[0].returns, "Dyn")
     assert_eq(encode.methods[0].error, "Never")
+}
+
+#Test("a codec whose method takes `self` reads a value; the static codec builds one") {
+    encode_home: read_traits("Encode: trait {{\n    encode: fn(self) -> Dyn,\n}}\n") !! {
+        assert(false, err.message)
+        return
+    }
+    encode: render_rows(HOMED_TRAIT.replace("Decode", "Encode"), true, encode_home) !! {
+        assert(false, "the encode codec did not render: {err.message}")
+        return
+    }
+    assert(encode.contains("contract: OwnedContract.Codec{{verb: \"encode\"}},"))
+    assert(encode.contains("through_elements: false, declared_in: \"core.encoding\", codec_reads_self: true}},"))
+    decode_home: read_traits(trait_block(HOME_SOURCE, "Decode")) !! {
+        assert(false, err.message)
+        return
+    }
+    decode: render_rows(HOMED_TRAIT, true, decode_home) !! {
+        assert(false, "the decode codec did not render: {err.message}")
+        return
+    }
+    assert(decode.contains("contract: OwnedContract.Codec{{verb: \"decode\"}},"))
+    assert(!decode.contains("codec_reads_self"))
 }
 
 #Test("a requirement with no failure contract renders as `Never!`") {

@@ -804,12 +804,6 @@ KernelProof: struct {
     control_flow: Bool,
 }
 
-KernelMarker: struct {
-    mode: KernelMode,
-    span: Span,
-    proof: KernelProof?,
-}
-
 JobMetadata: struct {
     scope: JobScope,
     after: [String],
@@ -875,18 +869,6 @@ ContractClause: struct {
     required: Bool{false},
 }
 
-EveryArg: enum {
-    Duration(int: Int?, float: Float?, suffix: Name, suffix_span: Span),
-    WallClock(text: Name, text_span: Span),
-    Expression(value: ExprNode),
-}
-
-EveryMarker: struct {
-    arg: EveryArg,
-    span: Span,
-    resolved: EverySchedule?,
-}
-
 // A parameter or result typed by states: `Order.Draft`, the set
 // `Order.Draft | Order.Confirmed`, or a group `Order.Open`. `states` holds
 // the state names, groups expanded, in list order.
@@ -896,21 +878,6 @@ StateTypeUse: struct {
     owner: Name,
     states: [String],
     span: Span,
-}
-
-EverySchedule: enum {
-    Duration(nanos: Int),
-    WallClockTime(hour: Int, minute: Int),
-}
-
-EveryScheduleError: enum {
-    UnknownDurationUnit,
-    NonPositiveDuration,
-    DurationOutOfRange,
-    BadWallClockFormat,
-    HourOutOfRange,
-    MinuteOutOfRange,
-    DynamicValue,
 }
 
 Param: struct {
@@ -963,15 +930,10 @@ Func: struct {
     declared_effects: [EffectRowEntry]?,
     is_reactive: Bool,
     reactive_upgrades: [String],
-    is_job: Bool,
-    job_span: Span?,
-    job_metadata: JobMetadata?,
-    every: EveryMarker?,
     is_must_use: Bool,
     must_use_span: Span?,
     maturity: MaturityTag?,
     maturity_span: Span?,
-    kernel: KernelMarker?,
     is_inline: Bool,
     is_inline_always: Bool,
     inline_span: Span?,
@@ -1564,15 +1526,10 @@ ast_func: fn(name: Name, name_span: Span, span: Span) -> Func {
         declared_effects: None,
         is_reactive: false,
         reactive_upgrades: [String]{},
-        is_job: false,
-        job_span: None,
-        job_metadata: None,
-        every: None,
         is_must_use: false,
         must_use_span: None,
         maturity: None,
         maturity_span: None,
-        kernel: None,
         is_inline: false,
         is_inline_always: false,
         inline_span: None,
@@ -1591,6 +1548,60 @@ ast_func: fn(name: Name, name_span: Span, span: Span) -> Func {
 /// empty. `#Job(...)` starts from the same row before binding its arguments.
 ast_job_metadata: fn() -> JobMetadata {
     JobMetadata{scope: JobScope.Dev, after: [String]{}, packages: [String]{}, cwd: None, inputs: [String]{}, outputs: [String]{}, skip: None, cache: JobCachePolicy.Uncached, parallel: None, limits: [StringMapEntry]{}}
+}
+
+// The index in `func.markers` of the first non-negated marker whose
+// declaration is the Core marker `name` (MARKER_JOB in core.jobs,
+// MARKER_KERNEL in core.compute, the modules core_bare_marker_module(name)
+// gives); callers read `func.markers[index]`. Once sema has bound the marker
+// (declaration_module set), any spelling of that declaration matches and a
+// same-named marker from another module never does. An unbound marker (a
+// reader that runs before binding) matches only the bare written name.
+//
+// The bound test compares the module's identity text, not its module name
+// (sema_marker_module_core_bare reads the graph's module rows, which a
+// ModuleTable cannot reach): an embedded Core unit's identity is
+// `<corelib>/` followed by its module name (jet_driver_core_source_owner_key),
+// so the two agree. It also checks the written leaf as text, so a marker
+// imported under another name would not match.
+ast_func_marker: fn(names: NameTable, modules: ModuleTable, func: Func, name: String) -> Int? {
+    loop (index, marker) in func.markers {
+        if marker.negated { skip }
+        if marker.declaration_module == .Val(id) {
+            core_mod: core_bare_marker_module(name) ?? skip
+            if !module_is_core(id) || module_text(modules, id) != "{MODULE_CORE_PREFIX}{core_mod}" { skip }
+            if ast_name_text(names, marker.name).rpartition(".").tail != name { skip }
+            return Val(index)
+        }
+        if ast_name_text(names, marker.name) == name { return Val(index) }
+    }
+    None
+}
+
+// `#Job`'s metadata as its arguments write it: `scope:` (or the first
+// positional argument) as `.Dev`/`.Ship`/`.Internal`; every other field as
+// ast_job_metadata() leaves it. None when `func` carries no `#Job`.
+ast_func_job_metadata: fn(names: NameTable, modules: ModuleTable, tables: ASTTables, func: Func) -> JobMetadata? {
+    marker_index: ast_func_marker(names, modules, func, MARKER_JOB) ?? return None
+    ^metadata: ast_job_metadata()
+    loop (index, arg) in func.markers[marker_index].args {
+        labeled: if index < func.markers[marker_index].arg_labels.len() && func.markers[marker_index].arg_labels[index] == .Val(label) { ast_name_text(names, label.name) } else { "" }
+        if (labeled == "" && index == 0) || labeled == "scope" {
+            if arg == .Expr(expr) && ast_expr_kind(tables, expr) == .EnumLit {
+                view: ast_expr_enum_lit(tables, expr)
+                if view.args.len() == 0 {
+                    word: ast_name_text(names, view.variant)
+                    if word == {
+                        "Dev" -> metadata.scope = JobScope.Dev
+                        "Ship" -> metadata.scope = JobScope.Ship
+                        "Internal" -> metadata.scope = JobScope.Internal
+                        else -> {}
+                    }
+                }
+            }
+        }
+    }
+    Val(metadata)
 }
 
 ast_struct: fn(name: Name, name_span: Span, span: Span) -> StructDef {
