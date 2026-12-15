@@ -34,13 +34,6 @@ RENDER_DECL(Buffer,jet_byte_buffer)
 extern Path *jet_rt_handle_clone_jet_path(Path *);
 extern void jet_rt_handle_drop_jet_path(Path *);
 RENDER_DECL(Path,jet_path)
-extern Sequence *jet_rt_native_bits_new(void);
-extern Sequence *jet_rt_handle_clone_jet_bit_set(Sequence *);
-extern void jet_rt_handle_drop_jet_bit_set(Sequence *);
-extern bool jet_bitset_add(Sequence *,int64_t);
-extern void jet_bitset_remove(Sequence *,int64_t);
-extern int64_t jet_int_owned_from_i64(int64_t);
-RENDER_DECL(Sequence,jet_bit_set)
 #define ENUM_DECL(N) \
 extern int64_t *jet_rt_handle_clone_##N(int64_t *); \
 extern void jet_rt_handle_drop_##N(int64_t *); \
@@ -65,7 +58,6 @@ static void freed(unsigned before) { assert(intercepted>before);for(size_t i=0;i
 static void watch_sequence(Sequence *s,int64_t stride) { watch(s,24,8);if(s->capacity) watch(s->data,s->capacity*stride,8); }
 // A rendering is a String value the caller owns.
 static void expect(JetString v,const void *bytes,size_t n) { assert(jet_string_len(&v)==(int64_t)n);assert(memcmp(jet_string_data(&v),bytes,n)==0);jet_rt_string_drop((Text *)(void *)&v); }
-static void expect_s(JetString v,const char *s) { expect(v,s,strlen(s)); }
 static unsigned byte_at(Sequence *s,int64_t at) {
     if(BYTE_HANDLE_U8_STRIDE==1) return s->data[at];
     uint64_t word;memcpy(&word,s->data+at*BYTE_HANDLE_U8_STRIDE,sizeof word);return (unsigned)(word&255);
@@ -129,24 +121,9 @@ static void enum_cases(int64_t variants,int64_t *(*clone)(int64_t *),void (*drop
     }
     drop(NULL);
 }
-static void bitset_cases(void) {
-    Sequence *a=jet_rt_native_bits_new();expect_s(jet_rt_handle_show_jet_bit_set(a),"[]");expect_s(jet_rt_handle_debug_jet_bit_set(a),"[]");expect_s(jet_rt_handle_display_jet_bit_set(a),"[]");
-    Sequence *empty=jet_rt_handle_clone_jet_bit_set(a);assert(empty!=a && empty->length==0);
-    watch_sequence(empty,8);unsigned empty_before=intercepted;jet_rt_handle_drop_jet_bit_set(empty);freed(empty_before);
-    assert(!jet_bitset_add(a,jet_int_owned_from_i64(-1)));
-    assert(jet_bitset_add(a,jet_int_owned_from_i64(INT64_MAX)));
-    assert(jet_bitset_add(a,jet_int_owned_from_i64(2)));
-    assert(jet_bitset_add(a,jet_int_owned_from_i64(0)));
-    assert(!jet_bitset_add(a,jet_int_owned_from_i64(2)));
-    Sequence *b=jet_rt_handle_clone_jet_bit_set(a);assert(a!=b && a->data!=b->data && b->length==3);
-    expect_s(jet_rt_handle_show_jet_bit_set(a),"[0, 2, 9223372036854775807]");expect_s(jet_rt_handle_debug_jet_bit_set(a),"[0, 2, 9223372036854775807]");expect_s(jet_rt_handle_display_jet_bit_set(a),"[0, 2, 9223372036854775807]");
-    jet_bitset_remove(a,jet_int_owned_from_i64(2));expect_s(jet_rt_handle_show_jet_bit_set(a),"[0, 9223372036854775807]");expect_s(jet_rt_handle_show_jet_bit_set(b),"[0, 2, 9223372036854775807]");
-    watch_sequence(a,8);watch_sequence(b,8);unsigned before=intercepted;jet_rt_handle_drop_jet_bit_set(a);jet_rt_handle_drop_jet_bit_set(b);freed(before);
-    jet_rt_handle_drop_jet_bit_set(NULL);
-}
 int main(void) {
     assert(jet_rt_alloc_check_observe(0, (int64_t)(uintptr_t)observe_free) == 1);
-    jet_rt_alloc_init();buffer_cases();path_cases();bitset_cases();
+    jet_rt_alloc_init();buffer_cases();path_cases();
     enum_cases(4,jet_rt_handle_clone_jet_failure_policy,jet_rt_handle_drop_jet_failure_policy,jet_rt_handle_eq_jet_failure_policy);
     enum_cases(7,jet_rt_handle_clone_jet_dispatch_state,jet_rt_handle_drop_jet_dispatch_state,jet_rt_handle_eq_jet_dispatch_state);
     enum_cases(1,jet_rt_handle_clone_jet_event_config_error,jet_rt_handle_drop_jet_event_config_error,jet_rt_handle_eq_jet_event_config_error);

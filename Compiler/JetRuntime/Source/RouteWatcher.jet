@@ -1,14 +1,15 @@
 // WatchHandle/WatchSet and their shared (Rc) state. The devtools readiness
 // publication has no native sink registry; a process without devtools sinks
-// publishes to none. WatchState80: refs0 target8 (0 files, 1 process, 2 port)
+// publishes to none. WatchState96: refs0 target8 (0 files, 1 process, 2 port)
 // String text16 (root or host) number40 (pid or port) snapshot48
-// seenReady56 active64 event72 (the handle's own Event<WatchEvent> core,
-// JetEvent.new). Snapshot: a native header [length0 capacity8 data16] of
+// seenReady56 active64 env72 invoke80 release88 (optional pure-Jet drop
+// cleanup registered by core.watcher to retire the handle's Event<WatchEvent>
+// bus). Snapshot: a native header [length0 capacity8 data16] of
 // Row48 (String path0, modified ms24, len32, isDir40), sorted by path bytes.
 // WatchSet32: refs0 and a native handle List header @8 [length, capacity,
 // data]. A poll answers its events as String values, three per event: the
 // WatchKind name, the path, the detail. Core composes the WatchEvent values.
-WATCH_STATE_BYTES: I64{80}
+WATCH_STATE_BYTES: I64{96}
 
 WATCH_STATE_TEXT: I64{16}
 
@@ -20,7 +21,11 @@ WATCH_STATE_SEEN: I64{56}
 
 WATCH_STATE_ACTIVE: I64{64}
 
-WATCH_STATE_EVENT: I64{72}
+WATCH_STATE_ENV: I64{72}
+
+WATCH_STATE_INVOKE: I64{80}
+
+WATCH_STATE_RELEASE: I64{88}
 
 WATCH_ROW_BYTES: I64{48}
 
@@ -41,7 +46,6 @@ watch_state_new: fn(target: I64, text: I64, number: I64, snapshot: I64, ready: I
     sync_store(wrapping(state + WATCH_STATE_SNAPSHOT), snapshot)
     sync_store(wrapping(state + WATCH_STATE_SEEN), ready)
     sync_store(wrapping(state + WATCH_STATE_ACTIVE), I64{1})
-    sync_store(wrapping(state + WATCH_STATE_EVENT), event_core_new(I64{0}, rt_static_text("Event")))
     state
 }
 
@@ -73,9 +77,18 @@ watch_snapshot_drop: fn(snapshot: I64) {
     if (sync_add(value, I64{-1}) != I64{1}) {
         return
     }
+    invoke: sync_load(wrapping(value + WATCH_STATE_INVOKE))
+    if (invoke != I64{0}) {
+        env: sync_load(wrapping(value + WATCH_STATE_ENV))
+        release: sync_load(wrapping(value + WATCH_STATE_RELEASE))
+        sync_store(wrapping(value + WATCH_STATE_ENV), I64{0})
+        sync_store(wrapping(value + WATCH_STATE_INVOKE), I64{0})
+        sync_store(wrapping(value + WATCH_STATE_RELEASE), I64{0})
+        ^_: coll_call2(invoke, env, I64{0})
+        event_release_closure(env, release)
+    }
     jet_rt_string_drop(wrapping(value + WATCH_STATE_TEXT))
     watch_snapshot_drop(sync_load(wrapping(value + WATCH_STATE_SNAPSHOT)))
-    jet_rt_handle_drop_jet_event(sync_load(wrapping(value + WATCH_STATE_EVENT)))
     jet_rt_free(value, WATCH_STATE_BYTES, I64{8})
 }
 
@@ -516,8 +529,18 @@ watch_poll_port: fn(state: I64, events: I64) {
     jet_int_owned_from_i64(sync_load(wrapping(state + WATCH_STATE_NUMBER)))
 }
 
-#Export(c) jet_watcher_event: fn(state: I64) -> I64 {
-    jet_rt_handle_clone_jet_event(sync_load(wrapping(state + WATCH_STATE_EVENT)))
+#Export(c) jet_watcher_id: fn(state: I64) -> I64 {
+    jet_int_owned_from_i64(state)
+}
+
+#Export(c) jet_watcher_on_drop: fn(state: I64, env: I64, invoke: I64, release: I64) {
+    if (sync_load(wrapping(state + WATCH_STATE_INVOKE)) != I64{0}) {
+        event_release_closure(env, release)
+        return
+    }
+    sync_store(wrapping(state + WATCH_STATE_ENV), env)
+    sync_store(wrapping(state + WATCH_STATE_RELEASE), release)
+    sync_store(wrapping(state + WATCH_STATE_INVOKE), invoke)
 }
 
 // WatchSet.add keeps its own count of the handle.

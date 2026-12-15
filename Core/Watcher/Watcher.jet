@@ -11,6 +11,7 @@ package: {
 
 use {
     core: core
+    core_events: core.events
     core.events.[Event, EventScope, Subscription]
     rt: jet.runtime.watcher
 }
@@ -234,10 +235,33 @@ priv watch_kind_named: fn(name: String) -> WatchKind {
     }
 }
 
+priv WATCH_BUSES: Shared{[Int:Event<WatchEvent>]{}}
+
+priv watch_bus_remove: fn(id: Int) {
+    ^guard: WATCH_BUSES.guard_edit()
+    _: guard.value.remove(id)
+}
+
+priv watch_bus_find: fn(handle: WatchHandle) -> Event<WatchEvent>? {
+    id: rt.id(handle)
+    guard: WATCH_BUSES.guard_read()
+    guard.value.get(id)
+}
+
+priv watch_bus_get_or_create: fn(handle: WatchHandle) -> Event<WatchEvent> {
+    id: rt.id(handle)
+    ^guard: WATCH_BUSES.guard_edit()
+    if guard.value.get(id) == .Val(existing) { return existing }
+    bus: core_events.new<WatchEvent>()
+    guard.value[id] = bus.copy()
+    rt.on_drop(handle, fn() { watch_bus_remove(id) })
+    bus
+}
+
 // WatchHandle: a shared watch whose poll diffs its target and hands each event
-// to the handle's own Event<WatchEvent>. The runtime answers three texts per
-// event (kind, path, detail); the domain, pid and port come from the handle's
-// target.
+// to the handle's own pure-Jet Event<WatchEvent>. The runtime answers three
+// texts per event (kind, path, detail); the domain, pid and port come from the
+// handle's target.
 impl WatchHandle {
     /// The changes since the last poll, each also emitted to the handle's subscribers.
     ///
@@ -253,13 +277,13 @@ impl WatchHandle {
         number: rt.number(self)
         pid: if target_kind == 1 { number } else { 0 }
         port_number: if target_kind == 2 { number } else { 0 }
-        bus: rt.event(self)
+        maybe_bus: watch_bus_find(self)
         ^out: [WatchEvent]{}
         ^at: 0
         loop at + 2 < texts.len() {
             ev: WatchEvent{domain: watch_domain_of(target_kind), kind: watch_kind_named(texts[at]), path: texts[at + 1].copy(), detail: texts[at + 2].copy(), pid: pid, port: port_number}
             out.push(ev.copy())
-            ^_: bus.emit(ev)
+            if maybe_bus == .Val(bus) { ^_: bus.emit(ev) }
             at += 3
         }
         out
@@ -285,7 +309,7 @@ impl WatchHandle {
     /// app.active_count() // => 1
     /// ```
     on: fn(self, scope: EventScope, handler: fn(WatchEvent)) -> Subscription {
-        rt.event(self).on(scope, handler)
+        watch_bus_get_or_create(self).on(scope, handler)
     }
 
     /// Calls `handler` with the next event a poll reports, once.
@@ -298,7 +322,7 @@ impl WatchHandle {
     /// app.active_count() // => 1
     /// ```
     once: fn(self, scope: EventScope, handler: fn(WatchEvent)) -> Subscription {
-        rt.event(self).once(scope, handler)
+        watch_bus_get_or_create(self).once(scope, handler)
     }
 
     /// Stops the watch; later polls report nothing.

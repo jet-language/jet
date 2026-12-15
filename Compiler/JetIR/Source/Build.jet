@@ -1545,9 +1545,6 @@ IR_CORE_INTRINSICS: [IRCoreIntrinsicRow]{
     IRCoreIntrinsicRow{role: "InlineChannelNew", intrinsic: IRRuntimeIntrinsicKind.ChannelNew},
     IRCoreIntrinsicRow{role: "InlineChannelBounded", intrinsic: IRRuntimeIntrinsicKind.ChannelBounded},
     IRCoreIntrinsicRow{role: "InlineTimerAfter", intrinsic: IRRuntimeIntrinsicKind.TimerAfter},
-    IRCoreIntrinsicRow{role: "InlineEventWithPolicy", intrinsic: IRRuntimeIntrinsicKind.EventWithPolicy},
-    IRCoreIntrinsicRow{role: "InlineHookNew", intrinsic: IRRuntimeIntrinsicKind.HookNew},
-    IRCoreIntrinsicRow{role: "InlineDecisionHookNew", intrinsic: IRRuntimeIntrinsicKind.DecisionHookNew},
     IRCoreIntrinsicRow{role: "InlineAsyncEventNew", intrinsic: IRRuntimeIntrinsicKind.AsyncEventNew},
     IRCoreIntrinsicRow{role: "InlineIterProgress", intrinsic: IRRuntimeIntrinsicKind.IterProgress},
     IRCoreIntrinsicRow{role: "InlinePluginLoad", intrinsic: IRRuntimeIntrinsicKind.PluginLoad},
@@ -1584,8 +1581,7 @@ ir_core_intrinsics: fn(table: Interner, functions: [FnBody]) -> IRIntrinsics {
 // raw heap pair is not, a region's reserve reads its size and its release
 // the address and size, and a context block's take reads its size and
 // align, its give and room the address. A channel or timer constructor is
-// generic over its element, an Event's over its payload, and a Hook's,
-// DecisionHook's or AsyncEvent's over its payload and result or failure
+// generic over its element, an AsyncEvent's over its payload and failure
 // type, and a described progress source over its items' element; each reads
 // the arguments its lowering does. A plugin load reads its artifact,
 // authority and limits, and a vault's current key, generic over the key
@@ -1605,9 +1601,8 @@ ir_core_intrinsic_shaped: fn(table: Interner, function: FnBody, intrinsic: IRRun
         .RegionReserve | .ContextRoom -> ir_intrinsic_signature(function, 1)
         .RegionRelease | .ContextTake | .ContextGive | .Mapped | .Unmapping -> ir_intrinsic_signature(function, 2)
         .ChannelNew -> ir_intrinsic_generic_shape(function, 1, 0)
-        .ChannelBounded | .EventWithPolicy -> ir_intrinsic_generic_shape(function, 1, 1)
+        .ChannelBounded -> ir_intrinsic_generic_shape(function, 1, 1)
         .TimerAfter -> ir_intrinsic_generic_shape(function, 1, 2)
-        .HookNew | .DecisionHookNew -> ir_intrinsic_generic_shape(function, 2, 1)
         .AsyncEventNew -> ir_intrinsic_generic_shape(function, 2, 2)
         .IterProgress -> ir_intrinsic_generic_shape(function, 1, 3)
         .PluginLoad -> ir_intrinsic_generic_shape(function, 0, 3)
@@ -1824,8 +1819,8 @@ ir_quiet_points: fn(p: IRProgram) -[]> [Int:Bool] {
     loop function in p.functions {
         ^receivers: [Int:Bool]{}
         loop node in function.tree.nodes {
-            if node.kind == .HandleMethod(receiver, operation, _) {
-                if operation == .EventMethod(route) && (route == "jet_std.JetHook.run" || route == "jet_std.JetDecisionHook.run") {
+            if node.kind == .MethodCall(receiver, method, _, _) {
+                if method.name == "run" && ir_point_type(p, body_type_id(function.tree, receiver)) {
                     receivers[receiver] = true
                 }
             }
@@ -3935,7 +3930,7 @@ ir_move_write_param: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, place: Int, s
 // (`h.item` where `h: ^Holder`, or nested `h.a.b`).
 ir_write_param_member: fn(m: ^IRModule, p: IRProgram, b: IRBuilder, receiver: Int, name: String) -> IRMember? {
     ty: ir_ty(^m, p, b, receiver)
-    if ir_reactive_type(m, p, ty) || ir_default_err(m, p, ty) || !type_is_none(ir_pin_target(m, p, ty)) {
+    if ir_default_err(m, p, ty) || !type_is_none(ir_pin_target(m, p, ty)) {
         return None
     }
     row: ir_value_type(^m, p, ty) ?? return None
@@ -4150,7 +4145,7 @@ ir_move_receiver: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, receiver: Int, s
 // owns it on every path here, or an inline member of one. None for any other.
 ir_owned_member: fn(m: ^IRModule, p: IRProgram, b: IRBuilder, receiver: Int, name: String) -> IRMember? {
     ty: ir_ty(^m, p, b, receiver)
-    if ir_reactive_type(m, p, ty) || ir_default_err(m, p, ty) || !type_is_none(ir_pin_target(m, p, ty)) {
+    if ir_default_err(m, p, ty) || !type_is_none(ir_pin_target(m, p, ty)) {
         return None
     }
     row: ir_value_type(^m, p, ty) ?? return None
@@ -4219,9 +4214,6 @@ ir_zero_drops: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, base: Int, offset: 
         zero: ir_word_const(^m, ^b, 0)
         ir_emit(^b.f, IROp.Store, -1, base, offset, zero, b.line)
         ir_emit(^b.f, IROp.Store, -1, base, offset + 8, zero, b.line)
-        if ir_ordered_header(m, p, row) {
-            ir_emit(^b.f, IROp.Store, -1, base, offset + 24, zero, b.line)
-        }
         return
     }
     members: ir_inline_members(^m, p, row) ?? return
@@ -6587,17 +6579,14 @@ ir_int_word_inline: fn(p: IRProgram, m: ^IRModule, b: ^IRBuilder, bits: Int) -> 
     ir_bool_op(p, ^m, ^b, IROp.Eq, top, sign)
 }
 
-// An empty List of type row `row` in fresh frame storage (a Rank's header
-// with its native order word).
+// An empty List of type row `row` in fresh frame storage.
 ir_list_empty: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, row: Int) -> Int {
-    ordered: ir_ordered_header(m, p, row)
     storage: ir_fresh_temp(m, ^b, row)
-    ir_emit(^b.f, IROp.StackAddress, storage, if ordered { 32 } else { 24 }, 8, -1, b.line)
+    ir_emit(^b.f, IROp.StackAddress, storage, 24, 8, -1, b.line)
     zero: ir_word_const(^m, ^b, 0)
     ir_emit(^b.f, IROp.Store, -1, storage, 0, zero, b.line)
     ir_emit(^b.f, IROp.Store, -1, storage, 8, zero, b.line)
     ir_emit(^b.f, IROp.Store, -1, storage, 16, zero, b.line)
-    if ordered { ir_emit(^b.f, IROp.Store, -1, storage, 24, zero, b.line) }
     storage
 }
 

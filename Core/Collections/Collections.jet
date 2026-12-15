@@ -742,6 +742,76 @@ priv priority_queue_remove_by: fn(pq: ^PriorityQueue<Int>, target: Int, by: Remo
     pq.items.remove(target, by)
 }
 
+/// A sparse set of nonnegative integer bit positions, stored sorted and unique.
+Bits: struct {
+    priv items: [Int],
+
+    /// An empty bit set.
+    new: fn() -> Bits { Bits{items: [Int]{}} }
+
+    priv bound: fn(self, value: Int) -> Int {
+        ^low: 0
+        ^high: self.items.len()
+        loop low < high {
+            mid: low + (high - low) /% 2
+            if self.items[mid] < value { low = mid + 1 } else { high = mid }
+        }
+        low
+    }
+
+    /// Sets bit `value`; returns `false` when `value < 0` or already set.
+    add: fn(^self, value: Int) -> Bool {
+        if value < 0 { return false }
+        at: self.bound(value)
+        if at < self.items.len() && self.items[at] == value { return false }
+        self.items.insert(at, value)
+        true
+    }
+
+    /// Clears bit `value` when set.
+    remove: fn(^self, value: Int) {
+        if value < 0 { return }
+        at: self.bound(value)
+        if at < self.items.len() && self.items[at] == value {
+            _: self.items.remove(at, .Slot)
+        }
+    }
+
+    /// Whether bit `value` is set.
+    has: fn(self, value: Int) -> Bool {
+        if value < 0 { return false }
+        at: self.bound(value)
+        at < self.items.len() && self.items[at] == value
+    }
+
+    /// Number of set bits.
+    count: fn(self) -> Int { self.items.len() }
+
+    /// One past the highest set bit, or `0` when empty.
+    len: fn(self) -> Int {
+        n: self.items.len()
+        if n == 0 { return 0 }
+        self.items[n - 1] + 1
+    }
+
+    /// Whether no bits are set.
+    is_empty: fn(self) -> Bool { self.items.is_empty() }
+
+    /// Clears every set bit.
+    clear: fn(^self) { self.items.clear() }
+
+    /// Returns the set bit positions in ascending order.
+    to_list: fn(self) -> [Int] { self.items.copy() }
+
+    impl Display {
+        display: fn(self) -> String { "{self.items}" }
+    }
+
+    impl Debug {
+        debug: fn(self) -> String { "{self.items:Debug}" }
+    }
+}
+
 priv counter_entries: fn(c: Counter) -> Int {
     ^n: c.keys.len()
     if c.counts.len() < n { n = c.counts.len() }
@@ -2541,4 +2611,42 @@ priv view_largest_by: fn<T, K: Comparable, E>(items: [T], count: Int, key: fn(T)
     assert_eq(slice_clamped(items, 4, 2), [Int]{})
     assert_eq(slice_clamped(items, 7, 9), [Int]{})
     assert_eq(slice_clamped("ab".bytes(), 0, 60), "ab".bytes())
+}
+
+#Test("Bits tracks sorted unique nonnegative positions with exact display and copy semantics") {
+    ^bits: Bits.new()
+    assert(bits.is_empty())
+    assert_eq(bits.count(), 0)
+    assert_eq(bits.len(), 0)
+    assert_eq(bits.to_list(), [Int]{})
+    assert_eq("{bits}", "[]")
+    assert_eq("{bits:Debug}", "[]")
+
+    assert(!bits.add(-1))
+    assert(!bits.has(-1))
+    assert(bits.add(100))
+    assert(bits.add(0))
+    assert(bits.add(4))
+    assert(!bits.add(4))
+    assert_eq(bits.count(), 3)
+    assert_eq(bits.len(), 101)
+    assert(bits.has(0) && bits.has(4) && bits.has(100) && !bits.has(3))
+    assert_eq(bits.to_list(), [Int]{0, 4, 100})
+    assert_eq("{bits}", "[0, 4, 100]")
+    assert_eq("{bits:Debug}", "[0, 4, 100]")
+
+    cloned: bits.copy()
+    bits.remove(100)
+    bits.remove(3)
+    bits.remove(-1)
+    assert_eq(bits.len(), 5)
+    assert_eq(bits.count(), 2)
+    assert(cloned.has(100))
+    assert_eq(cloned.count(), 3)
+
+    bits.clear()
+    assert(bits.is_empty())
+    assert_eq(bits.len(), 0)
+    assert_eq(bits.count(), 0)
+    assert_eq(bits.to_list(), [Int]{})
 }

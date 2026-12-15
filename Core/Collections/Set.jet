@@ -365,3 +365,524 @@ clone_set: fn(s: StringSet) -> StringSet {
     assert(issubset(inter, b))
     assert(isdisjoint(diff, b))
 }
+
+// Moves `slots[idx]` out in O(1) without copying `T`, leaving `None` at `idx`.
+priv take_slot: fn<T>(slots: ^[T?], idx: Int) -> T? {
+    n: slots.len()
+    slots.push(None)
+    slots.swap(idx, n)
+    slots.pop() ?? None
+}
+
+// ===========================================================================
+// Pure-Jet ambient `Rank<T>` and `Tally<T>` collections
+// ===========================================================================
+
+/// An ordered unique set backed by an array-indexed AVL tree with intrusive
+/// equal-key chains so `Rank.by` / `Rank.by_desc` preserve insertion order for
+/// equal keys while keeping `O(log n)` lookup, insert, and removal.
+Rank: struct<T> {
+    priv vals: [T?],
+    priv left: [Int],
+    priv right: [Int],
+    priv height: [Int],
+    priv next_eq: [Int],
+    priv root: Int,
+    priv count: Int,
+    priv free_slots: [Int],
+    priv before: fn(T, T) -[]> Bool,
+    priv same: fn(T, T) -[]> Bool,
+    priv keyed: Bool,
+
+    priv empty_with: fn(before: fn(T, T) -[]> Bool, same: fn(T, T) -[]> Bool, keyed: Bool) -> Rank<T> {
+        Rank<T>{
+            vals: [T?]{},
+            left: [Int]{},
+            right: [Int]{},
+            height: [Int]{},
+            next_eq: [Int]{},
+            root: -1,
+            count: 0,
+            free_slots: [Int]{},
+            before: before.copy(),
+            same: same.copy(),
+            keyed: keyed,
+        }
+    }
+
+    priv alloc_node: fn(^self, item: ^^T) -> Int {
+        if self.free_slots.len() > 0 {
+            idx: self.free_slots.pop() ?? -1
+            if idx >= 0 {
+                self.vals[idx] = Val(item)
+                self.left[idx] = -1
+                self.right[idx] = -1
+                self.height[idx] = 1
+                self.next_eq[idx] = -1
+                return idx
+            }
+        }
+        idx: self.vals.len()
+        self.vals.push(Val(item))
+        self.left.push(-1)
+        self.right.push(-1)
+        self.height.push(1)
+        self.next_eq.push(-1)
+        idx
+    }
+
+    priv node_height: fn(self, idx: Int) -> Int {
+        if idx < 0 { 0 } else { self.height[idx] }
+    }
+
+    priv refresh_height: fn(^self, idx: Int) {
+        lh: self.node_height(self.left[idx])
+        rh: self.node_height(self.right[idx])
+        self.height[idx] = (if lh > rh { lh } else { rh }) + 1
+    }
+
+    priv balance_factor: fn(self, idx: Int) -> Int {
+        self.node_height(self.left[idx]) - self.node_height(self.right[idx])
+    }
+
+    priv rotate_right: fn(^self, y: Int) -> Int {
+        x: self.left[y]
+        t2: self.right[x]
+        self.right[x] = y
+        self.left[y] = t2
+        self.refresh_height(y)
+        self.refresh_height(x)
+        x
+    }
+
+    priv rotate_left: fn(^self, x: Int) -> Int {
+        y: self.right[x]
+        t2: self.left[y]
+        self.left[y] = x
+        self.right[x] = t2
+        self.refresh_height(x)
+        self.refresh_height(y)
+        y
+    }
+
+    priv rebalance: fn(^self, idx: Int) -> Int {
+        self.refresh_height(idx)
+        bf: self.balance_factor(idx)
+        if bf > 1 {
+            if self.balance_factor(self.left[idx]) < 0 {
+                self.left[idx] = self.rotate_left(self.left[idx])
+            }
+            return self.rotate_right(idx)
+        }
+        if bf < -1 {
+            if self.balance_factor(self.right[idx]) > 0 {
+                self.right[idx] = self.rotate_right(self.right[idx])
+            }
+            return self.rotate_left(idx)
+        }
+        idx
+    }
+
+    priv insert_node: fn(^self, node: Int, item: ^^T, inserted: ^Bool) -> Int {
+        if node < 0 {
+            inserted = true
+            return self.alloc_node(item)
+        }
+        ^dir: 0
+        ^present: false
+        if self.vals[node] == .Val(val) {
+            present = true
+            if (self.before)(item, val) { dir = -1 } else if (self.before)(val, item) { dir = 1 }
+        }
+        if !present { return node }
+        if dir < 0 {
+            self.left[node] = self.insert_node(self.left[node], item, ^inserted)
+            return self.rebalance(node)
+        }
+        if dir > 0 {
+            self.right[node] = self.insert_node(self.right[node], item, ^inserted)
+            return self.rebalance(node)
+        }
+        if !self.keyed {
+            inserted = false
+            return node
+        }
+        ^cur: node
+        loop {
+            if self.vals[cur] == .Val(cv) {
+                if (self.same)(cv, item) {
+                    inserted = false
+                    return node
+                }
+            }
+            nxt: self.next_eq[cur]
+            if nxt < 0 {
+                added: self.alloc_node(item)
+                self.next_eq[cur] = added
+                inserted = true
+                return node
+            }
+            cur = nxt
+        }
+        node
+    }
+
+    priv detach_min: fn(^self, node: Int, out_min: ^Int) -> Int {
+        if self.left[node] < 0 {
+            out_min = node
+            return self.right[node]
+        }
+        self.left[node] = self.detach_min(self.left[node], ^out_min)
+        self.rebalance(node)
+    }
+
+    priv remove_node: fn(^self, node: Int, target: T, removed: ^Int) -> Int {
+        if node < 0 { return -1 }
+        ^dir: 0
+        ^present: false
+        ^head_same: true
+        if self.vals[node] == .Val(val) {
+            present = true
+            if (self.before)(target, val) {
+                dir = -1
+            } else if (self.before)(val, target) {
+                dir = 1
+            } else if self.keyed {
+                head_same = (self.same)(val, target)
+            }
+        }
+        if !present { return node }
+        if dir < 0 {
+            self.left[node] = self.remove_node(self.left[node], target, ^removed)
+            return self.rebalance(node)
+        }
+        if dir > 0 {
+            self.right[node] = self.remove_node(self.right[node], target, ^removed)
+            return self.rebalance(node)
+        }
+        if self.keyed {
+            if !head_same {
+                ^prev: node
+                ^cur: self.next_eq[node]
+                loop cur >= 0 {
+                    ^matched: false
+                    if self.vals[cur] == .Val(cv) {
+                        matched = (self.same)(cv, target)
+                    }
+                    if matched {
+                        self.next_eq[prev] = self.next_eq[cur]
+                        self.next_eq[cur] = -1
+                        removed = cur
+                        return node
+                    }
+                    prev = cur
+                    cur = self.next_eq[cur]
+                }
+                return node
+            }
+            nxt: self.next_eq[node]
+            if nxt >= 0 {
+                self.left[nxt] = self.left[node]
+                self.right[nxt] = self.right[node]
+                self.height[nxt] = self.height[node]
+                self.left[node] = -1
+                self.right[node] = -1
+                self.next_eq[node] = -1
+                removed = node
+                return nxt
+            }
+        }
+        removed = node
+        l: self.left[node]
+        r: self.right[node]
+        self.left[node] = -1
+        self.right[node] = -1
+        if l < 0 { return r }
+        if r < 0 { return l }
+        ^succ: -1
+        new_r: self.detach_min(r, ^succ)
+        self.left[succ] = l
+        self.right[succ] = new_r
+        self.rebalance(succ)
+    }
+
+    /// How many elements the set holds.
+    len: fn(self) -> Int { self.count }
+
+    /// Whether the set holds no elements.
+    is_empty: fn(self) -> Bool { self.count == 0 }
+
+    /// Removes every element from the set.
+    clear: fn(^self) {
+        self.vals.clear()
+        self.left.clear()
+        self.right.clear()
+        self.height.clear()
+        self.next_eq.clear()
+        self.free_slots.clear()
+        self.root = -1
+        self.count = 0
+    }
+
+    /// Inserts `item`, returning `true` when it was not already present.
+    add: fn(^self, item: ^^T) -> Bool {
+        ^inserted: false
+        self.root = self.insert_node(self.root, item, ^inserted)
+        if inserted { self.count += 1 }
+        inserted
+    }
+
+    /// Removes and returns `item` if present, or `None`.
+    take: fn(^self, item: T) -> T? {
+        ^removed: -1
+        self.root = self.remove_node(self.root, item, ^removed)
+        if removed < 0 { return None }
+        self.count -= 1
+        out: take_slot<T>(^self.vals, removed)
+        self.free_slots.push(removed)
+        out
+    }
+
+    /// Removes `item` when present.
+    remove: fn(^self, item: T) {
+        _: self.take(item)
+    }
+
+    /// Whether `item` is held by this set.
+    has: fn(self, item: T) -> Bool {
+        ^cur: self.root
+        loop cur >= 0 {
+            ^dir: 0
+            ^present: false
+            if self.vals[cur] == .Val(val) {
+                present = true
+                if (self.before)(item, val) { dir = -1 } else if (self.before)(val, item) { dir = 1 }
+            }
+            if !present { return false }
+            if dir < 0 {
+                cur = self.left[cur]
+            } else if dir > 0 {
+                cur = self.right[cur]
+            } else {
+                if !self.keyed { return true }
+                ^eq_node: cur
+                loop eq_node >= 0 {
+                    if self.vals[eq_node] == .Val(cv) {
+                        if (self.same)(cv, item) { return true }
+                    }
+                    eq_node = self.next_eq[eq_node]
+                }
+                return false
+            }
+        }
+        false
+    }
+
+    /// Returns a copy of the first element in order, or `None` when empty.
+    first: fn(self) -> T? {
+        if self.root < 0 { return None }
+        ^cur: self.root
+        loop self.left[cur] >= 0 { cur = self.left[cur] }
+        if self.vals[cur] == .Val(v) { Val(v.copy()) } else { None }
+    }
+
+    /// Returns a copy of the last element in order, or `None` when empty.
+    last: fn(self) -> T? {
+        if self.root < 0 { return None }
+        ^cur: self.root
+        loop self.right[cur] >= 0 { cur = self.right[cur] }
+        loop self.next_eq[cur] >= 0 { cur = self.next_eq[cur] }
+        if self.vals[cur] == .Val(v) { Val(v.copy()) } else { None }
+    }
+
+    /// Returns a list of all elements in canonical order.
+    to_list: fn(self) -> [T] {
+        ^out: [T]{}
+        if self.root < 0 { return out }
+        ^stack: [Int]{}
+        ^cur: self.root
+        loop cur >= 0 || stack.len() > 0 {
+            loop cur >= 0 {
+                stack.push(cur)
+                cur = self.left[cur]
+            }
+            node: stack.pop() ?? break
+            ^eq_node: node
+            loop eq_node >= 0 {
+                if self.vals[eq_node] == .Val(v) {
+                    out.push(v.copy())
+                }
+                eq_node = self.next_eq[eq_node]
+            }
+            cur = self.right[node]
+        }
+        out
+    }
+
+    /// Elements in either set, keeping the receiver's order.
+    union: fn(self, other: Rank<T>) -> Rank<T> {
+        ^out: self.copy()
+        loop item in other.to_list() {
+            _: out.add(item)
+        }
+        out
+    }
+
+    /// Elements held by both sets, keeping the receiver's order.
+    intersection: fn(self, other: Rank<T>) -> Rank<T> {
+        ^out: Rank<T>.empty_with(self.before, self.same, self.keyed)
+        loop item in self.to_list() {
+            if other.has(item) { _: out.add(item) }
+        }
+        out
+    }
+
+    /// Elements held by the receiver and absent from `other`, keeping the receiver's order.
+    difference: fn(self, other: Rank<T>) -> Rank<T> {
+        ^out: Rank<T>.empty_with(self.before, self.same, self.keyed)
+        loop item in self.to_list() {
+            if !other.has(item) { _: out.add(item) }
+        }
+        out
+    }
+
+    /// Elements held by exactly one of the two sets, keeping the receiver's order.
+    symmetric_difference: fn(self, other: Rank<T>) -> Rank<T> {
+        ^out: self.difference(other)
+        loop item in other.to_list() {
+            if !self.has(item) { _: out.add(item) }
+        }
+        out
+    }
+
+    /// Whether every element of this set is held by `other`.
+    is_subset: fn(self, other: Rank<T>) -> Bool {
+        if self.count > other.count { return false }
+        loop item in self.to_list() {
+            if !other.has(item) { return false }
+        }
+        true
+    }
+
+    /// Whether this set holds every element of `other`.
+    is_superset: fn(self, other: Rank<T>) -> Bool { other.is_subset(self) }
+
+    /// Whether the two sets share no elements.
+    is_disjoint: fn(self, other: Rank<T>) -> Bool {
+        loop item in self.to_list() {
+            if other.has(item) { return false }
+        }
+        true
+    }
+}
+
+impl Rank<T: Comparable> {
+    /// An empty set ordered by `T`'s ascending natural order.
+    new: fn() -> Rank<T> {
+        Rank<T>.empty_with(
+            fn(a: T, b: T) -[]> Bool { (a <=> b) == Ordering.Less },
+            fn(a: T, b: T) -[]> Bool { (a <=> b) == Ordering.Equal },
+            false,
+        )
+    }
+
+    /// A set initialized from `items` in ascending natural order.
+    from: fn(items: [T]) -> Rank<T> {
+        ^out: Rank<T>.new()
+        loop item in items { _: out.add(item.copy()) }
+        out
+    }
+}
+
+impl Rank<T: Equatable> {
+    /// An empty set ordered by ascending `key(item)`; equal keys keep insertion order.
+    by: fn<K: Comparable>(key: fn(T) -[]> K) -> Rank<T> {
+        Rank<T>.empty_with(
+            fn(a: T, b: T) -[]> Bool { (key(a) <=> key(b)) == Ordering.Less },
+            fn(a: T, b: T) -[]> Bool { a == b },
+            true,
+        )
+    }
+
+    /// An empty set ordered by descending `key(item)`; equal keys keep insertion order.
+    by_desc: fn<K: Comparable>(key: fn(T) -[]> K) -> Rank<T> {
+        Rank<T>.empty_with(
+            fn(a: T, b: T) -[]> Bool { (key(b) <=> key(a)) == Ordering.Less },
+            fn(a: T, b: T) -[]> Bool { a == b },
+            true,
+        )
+    }
+
+    /// A set initialized from `items` ordered by ascending `key(item)`.
+    from_by: fn<K: Comparable>(items: [T], key: fn(T) -[]> K) -> Rank<T> {
+        ^out: Rank<T>.by<K>(key)
+        loop item in items { _: out.add(item.copy()) }
+        out
+    }
+
+    /// A set initialized from `items` ordered by descending `key(item)`.
+    from_by_desc: fn<K: Comparable>(items: [T], key: fn(T) -[]> K) -> Rank<T> {
+        ^out: Rank<T>.by_desc<K>(key)
+        loop item in items { _: out.add(item.copy()) }
+        out
+    }
+}
+
+impl Rank<T: Display>.Display {
+    display: fn(self) -> String { "{self.to_list()}" }
+}
+
+impl Rank<T: Debug>.Debug {
+    debug: fn(self) -> String { "{self.to_list():Debug}" }
+}
+
+/// A frequency bag counting occurrences of each distinct element.
+Tally: struct<T> {
+    priv counts: [T: Int],
+
+    /// An empty frequency bag.
+    new: fn() -> Tally<T> {
+        Tally<T>{counts: [T: Int]{}}
+    }
+
+    /// Increments the count of `item` by one.
+    add: fn(^self, item: T) -> Bool {
+        prev: self.counts.get(item) ?? 0
+        self.counts[item.copy()] = prev + 1
+        true
+    }
+
+    /// Decrements the count of `item` by one, removing it at zero.
+    remove: fn(^self, item: T) {
+        if self.counts.get(item) == .Val(n) {
+            if n <= 1 {
+                _: self.counts.remove(item)
+            } else {
+                self.counts[item.copy()] = n - 1
+            }
+        }
+    }
+
+    /// Whether `item` has a positive count.
+    has: fn(self, item: T) -> Bool { self.counts.has_key(item) }
+
+    /// How many times `item` has been tallied (`0` when absent).
+    count: fn(self, item: T) -> Int { self.counts.get(item) ?? 0 }
+
+    /// Whether any distinct tallied element satisfies `pred`.
+    any: fn(self, pred: fn(T) -> Bool) -> Bool {
+        loop (k, _v) in self.counts {
+            if pred(k) { return true }
+        }
+        false
+    }
+
+    /// How many distinct elements have positive counts.
+    len: fn(self) -> Int { self.counts.len() }
+
+    /// Whether no elements are tallied.
+    is_empty: fn(self) -> Bool { self.counts.is_empty() }
+
+    /// Removes every tallied element.
+    clear: fn(^self) { self.counts.clear() }
+}

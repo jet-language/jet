@@ -1,4 +1,11 @@
-// The IR builder's Maps: a Map is a List of its (key, value) entry tuples,
+// Compiler IR lowering for `Map<K, V>` carriers.
+//
+// `Tally<T>` is a pure-Jet struct in `Core/Collections/Set.jet` (exposed via
+// `bare_names core.collections.set`). Below: the shared counted-buffer sizing
+// helper (`ir_buffer_bytes`, called by `BuildOwn.jet`), followed by `Map<K, V>`
+// carrier lowering, hash-index helpers, literal/slot/take fusion, and rendering.
+//
+// Layout summary: a Map is a List of its (key, value) entry tuples,
 // the same 24-byte header (len, cap, data); iteration, display and every
 // ordered read see the entries in BTreeMap order. Its operations are helper
 // functions built once per Map type (map.find, map.set, map.add, map.get,
@@ -23,6 +30,25 @@
 // has no trailer: its entries are all in order, found by binary search, as
 // every Map of other keys is.
 use jet_foundation.[Span, Type, BinOp, BodyMapEntry, BodyOrFallback, StmtKind, TypeTupleField, TPanicLoc, TPanicLocal, body_each_expr_child, body_each_stmt_child, name_column_set, name_column_value, name_empty, symbol_none, type_carrier_identity, TYPE_ID_BOOL, TYPE_ID_INT, TYPE_ID_U8, TypeID, TypeView, TypeIDTupleField, type_is_none, type_none]
+
+// Shared counted-buffer sizing helper (`BuildOwn.jet` caller).
+
+// The bytes a hashed Map's counted buffer `data` of `capacity` entries
+// takes (its mask read from its trailer); `capacity` itself for any other
+// row's buffer of entries of `stride` bytes.
+ir_buffer_bytes: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, row: Int, data: Int, capacity: Int, stride: Int) -> Int {
+    if ir_keyed_shape(^m, p, row) == .Val(shape) {
+        if ir_map_hashed(shape) {
+            trailer: ir_map_trailer(p, ^m, ^b, shape, data, capacity)
+            mask: ir_load_word(p, ^m, ^b, trailer, 8)
+            return ir_map_block_bytes(p, ^m, ^b, shape, capacity, mask)
+        }
+    }
+    width: ir_word_const(^m, ^b, stride)
+    ir_word_op(p, ^m, ^b, IROp.Mul, capacity, width)
+}
+
+// `Map<K, V>` IR lowering and hash-index helpers.
 
 // The entry tuple `(key: K, value: V)` of a Map type, None for any other.
 ir_map_entry_type: fn(m: ^IRModule, p: IRProgram, ty: TypeID) -> TypeID {
@@ -87,21 +113,21 @@ ir_map_hashed: fn(shape: IRMapShape) -> Bool {
     hashing && shape.stride %% 8 == 0
 }
 
-// Whether the type row `row` is a Map, Set or Rank row with a hash index
+// Whether the type row `row` is a Map or Set row with a hash index
 // (ir_map_hashed).
 ir_map_row_hashed: fn(m: ^IRModule, p: IRProgram, row: Int) -> Bool {
     shape: ir_keyed_shape(^m, p, row) ?? return false
     ir_map_hashed(shape)
 }
 
-// The entry layout of the Map row `row`, or of the Set or Rank row `row`
+// The entry layout of the Map row `row`, or of the Set row `row`
 // (ir_set_shape: the key alone); None for any other row.
 ir_keyed_shape: fn(m: ^IRModule, p: IRProgram, row: Int) -> IRMapShape? {
     if !type_is_none(ir_map_entry_type(^m, p, ir_row_ty(m, p, row))) { return ir_map_shape(^m, p, row) }
     ir_set_shape(^m, p, row)
 }
 
-// The id of Map helper `name` of the Map, Set or Rank type row `map_row`,
+// The id of Map helper `name` of the Map or Set type row `map_row`,
 // built on first use; None for a row with no Map shape.
 ir_map_helper: fn(m: ^IRModule, p: IRProgram, map_row: Int, name: String) -> Int? {
     key: "{name}<{type_carrier_identity(ir_tid_syntax(m, p, ir_row_ty(m, p, map_row)))}>"
@@ -266,21 +292,6 @@ ir_map_block_bytes: fn(p: IRProgram, m: ^IRModule, a: ^IRBuilder, shape: IRMapSh
     ir_word_op(p, ^m, ^a, IROp.Add, entries, trailer)
 }
 
-// The bytes a hashed Map's counted buffer `data` of `capacity` entries
-// takes (its mask read from its trailer); `capacity` itself for any other
-// row's buffer of entries of `stride` bytes.
-ir_buffer_bytes: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, row: Int, data: Int, capacity: Int, stride: Int) -> Int {
-    if ir_keyed_shape(^m, p, row) == .Val(shape) {
-        if ir_map_hashed(shape) {
-            trailer: ir_map_trailer(p, ^m, ^b, shape, data, capacity)
-            mask: ir_load_word(p, ^m, ^b, trailer, 8)
-            return ir_map_block_bytes(p, ^m, ^b, shape, capacity, mask)
-        }
-    }
-    width: ir_word_const(^m, ^b, stride)
-    ir_word_op(p, ^m, ^b, IROp.Mul, capacity, width)
-}
-
 // map.find of a hashed Map: the entry's index, -1 when the key is absent. A
 // frozen buffer is searched; a counted one probes its index from the tag's
 // home slot to the first empty one.
@@ -353,42 +364,6 @@ ir_map_slot_insert: fn(p: IRProgram, m: ^IRModule, a: ^IRBuilder, trailer: Int, 
     entry: ir_word_op(p, ^m, ^a, IROp.BitOr, high, numbered)
     free_at: ir_map_slot_address(p, ^m, ^a, trailer, at)
     _: ir_emit(^a.f, IROp.Store, -1, free_at, 0, entry, a.line)
-}
-
-// Takes entry `position` (hashed under tag `hash`) out of the index of the
-// trailer at `trailer` as the entries after it shift down one place: its
-// slot empties (ir_map_slot_unlink), every later position drops by one, and
-// so does the sorted count when the entry was in order.
-ir_map_slot_remove: fn(p: IRProgram, m: ^IRModule, a: ^IRBuilder, trailer: Int, hash: Int, position: Int) {
-    ir_map_slot_unlink(p, ^m, ^a, trailer, hash, position)
-    one: ir_word_const(^m, ^a, 1)
-    low_half: ir_word_const(^m, ^a, 4294967295)
-    numbered: ir_word_op(p, ^m, ^a, IROp.Add, position, one)
-    mask: ir_load_word(p, ^m, ^a, trailer, 8)
-    // Positions after the removed entry move down one.
-    every: ir_word_const(^m, ^a, 0)
-    renumbered: ir_open(^a.f, IROp.Block, a.line)
-    _: ir_open(^a.f, IROp.Loop, a.line)
-    within: ir_bool_op(p, ^m, ^a, IROp.Le, every, mask)
-    ir_exit_unless(m, ^a, within, renumbered)
-    each_at: ir_map_slot_address(p, ^m, ^a, trailer, every)
-    each: ir_load_word(p, ^m, ^a, each_at, 0)
-    each_number: ir_word_op(p, ^m, ^a, IROp.BitAnd, each, low_half)
-    later: ir_bool_op(p, ^m, ^a, IROp.Gt, each_number, numbered)
-    ir_open_if(^a.f, later, a.line)
-    lowered: ir_word_op(p, ^m, ^a, IROp.Sub, each, one)
-    ir_emit(^a.f, IROp.Store, -1, each_at, 0, lowered, a.line)
-    ir_end(^a.f, a.line)
-    ir_emit(^a.f, IROp.Add, every, every, one, IR_OVERFLOW_WRAP, a.line)
-    ir_emit(^a.f, IROp.Br, -1, 0, -1, -1, a.line)
-    ir_end(^a.f, a.line)
-    ir_end(^a.f, a.line)
-    sorted: ir_load_word(p, ^m, ^a, trailer, 0)
-    ordered: ir_bool_op(p, ^m, ^a, IROp.Lt, position, sorted)
-    ir_open_if(^a.f, ordered, a.line)
-    fewer: ir_word_op(p, ^m, ^a, IROp.Sub, sorted, one)
-    ir_emit(^a.f, IROp.Store, -1, trailer, 0, fewer, a.line)
-    ir_end(^a.f, a.line)
 }
 
 // Empties the slot of entry `position` (hashed under tag `hash`) in the
@@ -480,15 +455,14 @@ ir_map_slot_renumber: fn(p: IRProgram, m: ^IRModule, a: ^IRBuilder, trailer: Int
 // ir_map_slot_renumber), so a removal shifts no entries and walks no slots
 // but the probe runs it touches; when the gap was in order the sorted count
 // drops to `index`, the moved entry and those after the gap joining the
-// tail an ordered read merges. Any other buffer, and a Rank (`keeps`, whose
-// entries stay in its key order), shifts the later entries down one place,
-// a counted hashed one renumbering its index (ir_map_slot_remove).
-ir_map_close_gap: fn(p: IRProgram, m: ^IRModule, a: ^IRBuilder, shape: IRMapShape, map: Int, data: Int, entry: Int, index: Int, hash: Int, keeps: Bool) {
+// tail an ordered read merges. Any other buffer shifts the later entries down
+// one place.
+ir_map_close_gap: fn(p: IRProgram, m: ^IRModule, a: ^IRBuilder, shape: IRMapShape, map: Int, data: Int, entry: Int, index: Int, hash: Int) {
     zero: ir_word_const(^m, ^a, 0)
     one: ir_word_const(^m, ^a, 1)
     length: ir_load_word(p, ^m, ^a, map, 0)
     last: ir_word_op(p, ^m, ^a, IROp.Sub, length, one)
-    swaps: hash >= 0 && !keeps
+    swaps: hash >= 0
     if swaps {
         capacity: ir_load_word(p, ^m, ^a, map, 8)
         counted: ir_bool_op(p, ^m, ^a, IROp.Gt, capacity, zero)
@@ -518,14 +492,6 @@ ir_map_close_gap: fn(p: IRProgram, m: ^IRModule, a: ^IRBuilder, shape: IRMapShap
     bytes: ir_word_op(p, ^m, ^a, IROp.Mul, moved, width)
     _: ir_runtime(^m, ^a, "jet_rt_mem_move", [Int]{entry, from, bytes}, -1)
     ir_emit(^a.f, IROp.Store, -1, map, 0, last, a.line)
-    if hash >= 0 && keeps {
-        capacity: ir_load_word(p, ^m, ^a, map, 8)
-        counted: ir_bool_op(p, ^m, ^a, IROp.Gt, capacity, zero)
-        ir_open_if(^a.f, counted, a.line)
-        trailer: ir_map_trailer(p, ^m, ^a, shape, data, capacity)
-        ir_map_slot_remove(p, ^m, ^a, trailer, hash, index)
-        ir_end(^a.f, a.line)
-    }
     if swaps { ir_end(^a.f, a.line) }
 }
 
@@ -992,7 +958,7 @@ ir_map_take_body: fn(m: ^IRModule, p: IRProgram, a: ^IRBuilder, shape: IRMapShap
         removed_key: ir_load_at(m, ^a, entry, shape.key.offset, shape.key.ty)
         ir_emit(^a.f, IROp.Drop, -1, removed_key, -1, -1, a.line)
     }
-    ir_map_close_gap(p, ^m, ^a, shape, map, data, entry, index, hash, false)
+    ir_map_close_gap(p, ^m, ^a, shape, map, data, entry, index, hash)
     _: ir_emit(^a.f, IROp.Return, -1, boxed, -1, -1, a.line)
 }
 

@@ -15,23 +15,480 @@ use {
     rt: jet.runtime.event
 }
 
+// ---- Observation codes shared with jet.runtime.event -----------------------
+
+priv EVENT_SOURCE_NONE: 0
+priv EVENT_SOURCE_EVENT: 1
+priv EVENT_SOURCE_DECISION_HOOK: 2
+
+priv EVENT_LIFE_DISPATCH_STARTED: 1
+priv EVENT_LIFE_HANDLER_STARTED: 2
+priv EVENT_LIFE_HANDLER_DELIVERED: 3
+priv EVENT_LIFE_HANDLER_CONTINUE: 4
+priv EVENT_LIFE_HANDLER_TRANSFORM: 5
+priv EVENT_LIFE_HANDLER_CANCEL: 6
+priv EVENT_LIFE_HANDLER_FAIL: 7
+priv EVENT_LIFE_TERMINAL: 8
+
+priv EVENT_FAILURE_NONE: 0
+priv EVENT_FAILURE_HANDLER: 1
+
+priv EVENT_TERMINAL_NONE: 0
+priv EVENT_TERMINAL_DELIVERED: 1
+priv EVENT_TERMINAL_CONTINUE: 2
+priv EVENT_TERMINAL_CANCEL: 3
+priv EVENT_TERMINAL_FAIL: 4
+
+// ---- Pure-Jet synchronous Event<T> -----------------------------------------
+
+priv EventHandler: enum<T> {
+    Live(fn(T)),
+    Cleared,
+}
+
+priv EventSlot: struct<T> {
+    id: Int,
+    priority: Int,
+    once: Bool,
+    sub: Subscription,
+    handler: Shared<EventHandler<T>>,
+}
+
+priv EventSnapshotItem: struct<T> {
+    priority: Int,
+    once: Bool,
+    sub: Subscription,
+    handler: fn(T),
+}
+
+priv EventState: struct<T> {
+    next_id: Int,
+    observe_id: Int,
+    policy_mode: Int,
+    listeners: [EventSlot<T>],
+
+    impl Close {
+        close: fn(^^self) {
+            loop slot in self.listeners {
+                ^g: slot.handler.guard_edit()
+                g.value = EventHandler<T>.Cleared
+            }
+        }
+    }
+}
+
 /// A synchronous typed event bus whose handlers run in priority, then registration, order.
 #[!Equatable, !Comparable, !Codable]
 Event: struct<T> {
-    priv handle: Int,
+    priv core: Shared<EventState<T>>,
+
+    on: fn(self, scope: EventScope, handler: fn(T)) -> Subscription {
+        event_listen<T>(self.core, scope, 0, false, handler)
+    }
+
+    once: fn(self, scope: EventScope, handler: fn(T)) -> Subscription {
+        event_listen<T>(self.core, scope, 0, true, handler)
+    }
+
+    on_priority: fn(self, scope: EventScope, priority: Int, handler: fn(T)) -> Subscription {
+        event_listen<T>(self.core, scope, priority, false, handler)
+    }
+
+    emit: fn(self, payload: T) -> EventTrace {
+        held: self.core.copy()
+        obs_id: held.guard_read().value.observe_id
+        dispatch: if obs_id != 0 { rt.observe_id(EVENT_SOURCE_EVENT) } else { 0 }
+        if obs_id != 0 {
+            rt.observe_dispatch(EVENT_SOURCE_EVENT, obs_id, dispatch, EVENT_LIFE_DISPATCH_STARTED, EVENT_FAILURE_NONE, EVENT_TERMINAL_NONE)
+        }
+        snapshot: event_snapshot<T>(held)
+        ^delivered: 0
+        loop item in snapshot {
+            if rt.sub_take_turn(item.sub, item.once) {
+                if obs_id != 0 {
+                    rt.observe_handler(item.sub, dispatch, EVENT_LIFE_HANDLER_STARTED, EVENT_FAILURE_NONE)
+                }
+                call_fn: item.handler
+                call_fn(payload.copy())
+                delivered += 1
+                if obs_id != 0 {
+                    rt.observe_handler(item.sub, dispatch, EVENT_LIFE_HANDLER_DELIVERED, EVENT_FAILURE_NONE)
+                }
+            }
+        }
+        event_prune<T>(held)
+        if obs_id != 0 {
+            rt.observe_dispatch(EVENT_SOURCE_EVENT, obs_id, dispatch, EVENT_LIFE_TERMINAL, EVENT_FAILURE_NONE, EVENT_TERMINAL_DELIVERED)
+        }
+        rt.trace_new(delivered, 0, 0)
+    }
+
+    listener_count: fn(self) -> Int {
+        guard: self.core.guard_read()
+        ^count: 0
+        loop slot in guard.value.listeners {
+            if slot.sub.is_active() { count += 1 }
+        }
+        count
+    }
+
+    trace: fn(self) -> String {
+        "listeners={self.listener_count()} queued=0 dropped=0"
+    }
+}
+
+priv event_listen: fn<T>(core: Shared<EventState<T>>, scope: EventScope, priority: Int, once: Bool, handler: fn(T)) -> Subscription {
+    obs_id: core.guard_read().value.observe_id
+    cell: Shared{EventHandler<T>.Live(handler.copy())}
+    cleanup_cell: cell.copy()
+    sub: rt.sub_track(scope, EVENT_SOURCE_EVENT, obs_id, priority, fn() {
+        ^guard: cleanup_cell.guard_edit()
+        guard.value = EventHandler<T>.Cleared
+    })
+    if !sub.is_active() { return sub }
+    ^guard: core.guard_edit()
+    id: guard.value.next_id
+    guard.value.next_id = id + 1
+    guard.value.listeners.push(EventSlot<T>{id: id, priority: priority, once: once, sub: sub.copy(), handler: cell})
+    sub
+}
+
+priv event_insert_snapshot: fn<T>(rows: ^[EventSnapshotItem<T>], item: ^^EventSnapshotItem<T>) {
+    rows.push(item)
+    ^pos: rows.len() - 1
+    loop pos > 0 && rows[pos - 1].priority < rows[pos].priority {
+        rows.swap(pos - 1, pos)
+        pos -= 1
+    }
+}
+
+priv event_snapshot: fn<T>(core: Shared<EventState<T>>) -> [EventSnapshotItem<T>] {
+    guard: core.guard_read()
+    ^rows: [EventSnapshotItem<T>]{}
+    loop slot in guard.value.listeners {
+        if !slot.sub.is_active() { skip }
+        h_guard: slot.handler.guard_read()
+        if h_guard.value == .Live(func) {
+            event_insert_snapshot<T>(^rows, EventSnapshotItem<T>{priority: slot.priority, once: slot.once, sub: slot.sub.copy(), handler: func.copy()})
+        }
+    }
+    rows
+}
+
+priv event_prune: fn<T>(core: Shared<EventState<T>>) {
+    ^guard: core.guard_edit()
+    ^kept: [EventSlot<T>]{}
+    loop slot in guard.value.listeners {
+        if slot.sub.is_active() { kept.push(slot.copy()) }
+    }
+    guard.value.listeners = kept
+}
+
+// ---- Pure-Jet synchronous Hook<T, R> ---------------------------------------
+
+priv HookHandler: enum<T, R> {
+    Live(fn(T) -> R),
+    Cleared,
+}
+
+priv HookSlot: struct<T, R> {
+    id: Int,
+    priority: Int,
+    once: Bool,
+    sub: Subscription,
+    handler: Shared<HookHandler<T, R>>,
+}
+
+priv HookSnapshotItem: struct<T, R> {
+    priority: Int,
+    once: Bool,
+    sub: Subscription,
+    handler: fn(T) -> R,
+}
+
+priv HookSnapshot: struct<T, R> {
+    fallback: R,
+    rows: [HookSnapshotItem<T, R>],
+}
+
+priv HookState: struct<T, R> {
+    next_id: Int,
+    fallback: R,
+    listeners: [HookSlot<T, R>],
+
+    impl Close {
+        close: fn(^^self) {
+            loop slot in self.listeners {
+                ^g: slot.handler.guard_edit()
+                g.value = HookHandler<T, R>.Cleared
+            }
+        }
+    }
 }
 
 /// A typed hook whose handlers each return `R`, falling back when nothing handles it.
 #[!Equatable, !Comparable, !Codable]
 Hook: struct<T, R> {
-    priv handle: Int,
+    priv core: Shared<HookState<T, R>>,
+
+    on: fn(self, scope: EventScope, handler: fn(T) -> R) -> Subscription {
+        hook_listen<T, R>(self.core, scope, 0, false, handler)
+    }
+
+    once: fn(self, scope: EventScope, handler: fn(T) -> R) -> Subscription {
+        hook_listen<T, R>(self.core, scope, 0, true, handler)
+    }
+
+    on_priority: fn(self, scope: EventScope, priority: Int, handler: fn(T) -> R) -> Subscription {
+        hook_listen<T, R>(self.core, scope, priority, false, handler)
+    }
+
+    run: fn(self, payload: T, call_fallback: ^^R) -> R {
+        held: self.core.copy()
+        snap: hook_snapshot<T, R>(held)
+        if snap.rows.len() == 0 { return call_fallback }
+        ^result: snap.fallback
+        loop item in snap.rows {
+            if rt.sub_take_turn(item.sub, item.once) {
+                call_fn: item.handler
+                result = call_fn(payload.copy())
+            }
+        }
+        hook_prune<T, R>(held)
+        result
+    }
+
+    listener_count: fn(self) -> Int {
+        guard: self.core.guard_read()
+        ^count: 0
+        loop slot in guard.value.listeners {
+            if slot.sub.is_active() { count += 1 }
+        }
+        count
+    }
+
+    trace: fn(self) -> String {
+        "hook listeners={self.listener_count()}"
+    }
+}
+
+priv hook_listen: fn<T, R>(core: Shared<HookState<T, R>>, scope: EventScope, priority: Int, once: Bool, handler: fn(T) -> R) -> Subscription {
+    cell: Shared{HookHandler<T, R>.Live(handler.copy())}
+    cleanup_cell: cell.copy()
+    sub: rt.sub_track(scope, EVENT_SOURCE_NONE, 0, priority, fn() {
+        ^guard: cleanup_cell.guard_edit()
+        guard.value = HookHandler<T, R>.Cleared
+    })
+    if !sub.is_active() { return sub }
+    ^guard: core.guard_edit()
+    id: guard.value.next_id
+    guard.value.next_id = id + 1
+    guard.value.listeners.push(HookSlot<T, R>{id: id, priority: priority, once: once, sub: sub.copy(), handler: cell})
+    sub
+}
+
+priv hook_insert_snapshot: fn<T, R>(rows: ^[HookSnapshotItem<T, R>], item: ^^HookSnapshotItem<T, R>) {
+    rows.push(item)
+    ^pos: rows.len() - 1
+    loop pos > 0 && rows[pos - 1].priority < rows[pos].priority {
+        rows.swap(pos - 1, pos)
+        pos -= 1
+    }
+}
+
+priv hook_snapshot: fn<T, R>(core: Shared<HookState<T, R>>) -> HookSnapshot<T, R> {
+    guard: core.guard_read()
+    ^rows: [HookSnapshotItem<T, R>]{}
+    loop slot in guard.value.listeners {
+        if !slot.sub.is_active() { skip }
+        h_guard: slot.handler.guard_read()
+        if h_guard.value == .Live(func) {
+            hook_insert_snapshot<T, R>(^rows, HookSnapshotItem<T, R>{priority: slot.priority, once: slot.once, sub: slot.sub.copy(), handler: func.copy()})
+        }
+    }
+    HookSnapshot<T, R>{fallback: guard.value.fallback.copy(), rows: rows}
+}
+
+priv hook_prune: fn<T, R>(core: Shared<HookState<T, R>>) {
+    ^guard: core.guard_edit()
+    ^kept: [HookSlot<T, R>]{}
+    loop slot in guard.value.listeners {
+        if slot.sub.is_active() { kept.push(slot.copy()) }
+    }
+    guard.value.listeners = kept
+}
+
+// ---- Pure-Jet synchronous DecisionHook<T, E> -------------------------------
+
+priv DecisionHandler: enum<T, E> {
+    Live(fn(T) -> HookDecision<T, E>),
+    Cleared,
+}
+
+priv DecisionSlot: struct<T, E> {
+    id: Int,
+    priority: Int,
+    once: Bool,
+    sub: Subscription,
+    handler: Shared<DecisionHandler<T, E>>,
+}
+
+priv DecisionSnapshotItem: struct<T, E> {
+    priority: Int,
+    once: Bool,
+    sub: Subscription,
+    handler: fn(T) -> HookDecision<T, E>,
+}
+
+priv DecisionState: struct<T, E> {
+    next_id: Int,
+    observe_id: Int,
+    policy: HookPolicy,
+    listeners: [DecisionSlot<T, E>],
+
+    impl Close {
+        close: fn(^^self) {
+            loop slot in self.listeners {
+                ^g: slot.handler.guard_edit()
+                g.value = DecisionHandler<T, E>.Cleared
+            }
+        }
+    }
 }
 
 /// A typed decision hook whose handlers continue, transform, cancel, or fail with `E`.
 #[!Equatable, !Comparable, !Codable]
 DecisionHook: struct<T, E> {
-    priv handle: Int,
+    priv core: Shared<DecisionState<T, E>>,
+
+    on: fn(self, scope: EventScope, handler: fn(T) -> HookDecision<T, E>) -> Subscription {
+        decision_listen<T, E>(self.core, scope, 0, false, handler)
+    }
+
+    once: fn(self, scope: EventScope, handler: fn(T) -> HookDecision<T, E>) -> Subscription {
+        decision_listen<T, E>(self.core, scope, 0, true, handler)
+    }
+
+    on_priority: fn(self, scope: EventScope, priority: Int, handler: fn(T) -> HookDecision<T, E>) -> Subscription {
+        decision_listen<T, E>(self.core, scope, priority, false, handler)
+    }
+
+    run: fn(self, payload: T) -> HookOutcome<T, E> {
+        held: self.core.copy()
+        obs_id: held.guard_read().value.observe_id
+        dispatch: if obs_id != 0 { rt.observe_id(EVENT_SOURCE_DECISION_HOOK) } else { 0 }
+        if obs_id != 0 {
+            rt.observe_dispatch(EVENT_SOURCE_DECISION_HOOK, obs_id, dispatch, EVENT_LIFE_DISPATCH_STARTED, EVENT_FAILURE_NONE, EVENT_TERMINAL_NONE)
+        }
+        snapshot: decision_snapshot<T, E>(held)
+        ^current: payload.copy()
+        ^outcome: HookOutcome<T, E>.Cancel
+        ^decided: false
+        loop item in snapshot {
+            if decided { break }
+            if rt.sub_take_turn(item.sub, item.once) {
+                if obs_id != 0 {
+                    rt.observe_handler(item.sub, dispatch, EVENT_LIFE_HANDLER_STARTED, EVENT_FAILURE_NONE)
+                }
+                call_fn: item.handler
+                decision: call_fn(current.copy())
+                if decision == {
+                    .Continue -> {
+                        if obs_id != 0 {
+                            rt.observe_handler(item.sub, dispatch, EVENT_LIFE_HANDLER_CONTINUE, EVENT_FAILURE_NONE)
+                        }
+                    }
+                    .Transform(next) -> {
+                        current = next
+                        if obs_id != 0 {
+                            rt.observe_handler(item.sub, dispatch, EVENT_LIFE_HANDLER_TRANSFORM, EVENT_FAILURE_NONE)
+                        }
+                    }
+                    .Cancel -> {
+                        outcome = HookOutcome<T, E>.Cancel
+                        decided = true
+                        if obs_id != 0 {
+                            rt.observe_handler(item.sub, dispatch, EVENT_LIFE_HANDLER_CANCEL, EVENT_FAILURE_NONE)
+                            rt.observe_dispatch(EVENT_SOURCE_DECISION_HOOK, obs_id, dispatch, EVENT_LIFE_TERMINAL, EVENT_FAILURE_NONE, EVENT_TERMINAL_CANCEL)
+                        }
+                    }
+                    .Fail(err) -> {
+                        outcome = HookOutcome<T, E>.Fail(err)
+                        decided = true
+                        if obs_id != 0 {
+                            rt.observe_handler(item.sub, dispatch, EVENT_LIFE_HANDLER_FAIL, EVENT_FAILURE_HANDLER)
+                            rt.observe_dispatch(EVENT_SOURCE_DECISION_HOOK, obs_id, dispatch, EVENT_LIFE_TERMINAL, EVENT_FAILURE_HANDLER, EVENT_TERMINAL_FAIL)
+                        }
+                    }
+                }
+            }
+        }
+        decision_prune<T, E>(held)
+        if decided { return outcome }
+        if obs_id != 0 {
+            rt.observe_dispatch(EVENT_SOURCE_DECISION_HOOK, obs_id, dispatch, EVENT_LIFE_TERMINAL, EVENT_FAILURE_NONE, EVENT_TERMINAL_CONTINUE)
+        }
+        HookOutcome<T, E>.Continue(current)
+    }
+
+    listener_count: fn(self) -> Int {
+        guard: self.core.guard_read()
+        ^count: 0
+        loop slot in guard.value.listeners {
+            if slot.sub.is_active() { count += 1 }
+        }
+        count
+    }
 }
+
+priv decision_listen: fn<T, E>(core: Shared<DecisionState<T, E>>, scope: EventScope, priority: Int, once: Bool, handler: fn(T) -> HookDecision<T, E>) -> Subscription {
+    obs_id: core.guard_read().value.observe_id
+    cell: Shared{DecisionHandler<T, E>.Live(handler.copy())}
+    cleanup_cell: cell.copy()
+    sub: rt.sub_track(scope, EVENT_SOURCE_DECISION_HOOK, obs_id, priority, fn() {
+        ^guard: cleanup_cell.guard_edit()
+        guard.value = DecisionHandler<T, E>.Cleared
+    })
+    if !sub.is_active() { return sub }
+    ^guard: core.guard_edit()
+    id: guard.value.next_id
+    guard.value.next_id = id + 1
+    guard.value.listeners.push(DecisionSlot<T, E>{id: id, priority: priority, once: once, sub: sub.copy(), handler: cell})
+    sub
+}
+
+priv decision_insert_snapshot: fn<T, E>(rows: ^[DecisionSnapshotItem<T, E>], item: ^^DecisionSnapshotItem<T, E>) {
+    rows.push(item)
+    ^pos: rows.len() - 1
+    loop pos > 0 && rows[pos - 1].priority < rows[pos].priority {
+        rows.swap(pos - 1, pos)
+        pos -= 1
+    }
+}
+
+priv decision_snapshot: fn<T, E>(core: Shared<DecisionState<T, E>>) -> [DecisionSnapshotItem<T, E>] {
+    guard: core.guard_read()
+    ^rows: [DecisionSnapshotItem<T, E>]{}
+    loop slot in guard.value.listeners {
+        if !slot.sub.is_active() { skip }
+        h_guard: slot.handler.guard_read()
+        if h_guard.value == .Live(func) {
+            decision_insert_snapshot<T, E>(^rows, DecisionSnapshotItem<T, E>{priority: slot.priority, once: slot.once, sub: slot.sub.copy(), handler: func.copy()})
+        }
+    }
+    rows
+}
+
+priv decision_prune: fn<T, E>(core: Shared<DecisionState<T, E>>) {
+    ^guard: core.guard_edit()
+    ^kept: [DecisionSlot<T, E>]{}
+    loop slot in guard.value.listeners {
+        if slot.sub.is_active() { kept.push(slot.copy()) }
+    }
+    guard.value.listeners = kept
+}
+
+// ---- Scheduler-backed async & shared handle carriers -----------------------
 
 /// A scheduler-backed asynchronous event carrying `T` whose handlers may fail with `E`.
 #[!Equatable, !Comparable, !Codable]
@@ -66,10 +523,10 @@ EventTrace: struct {
 /// A dispatch policy used when constructing an `Event<T>`.
 #[!Equatable, !Comparable, !Codable]
 EventPolicy: struct {
-    priv handle: Int,
+    priv mode: Int,
 }
 
-// The runtime's event provider reports and reads these cases by position,
+// The runtime's async event provider reads these cases by position,
 // so each enum keeps the provider's order.
 
 /// What an async event does when its queue is full.
@@ -96,6 +553,21 @@ FailurePolicy: enum {
 /// How a decision hook combines its handlers' decisions.
 HookPolicy: enum {
     FirstCancelElseTransform,
+}
+
+/// The decision returned by a `DecisionHook<T, E>` handler.
+HookDecision: enum<T, E> {
+    Continue,
+    Transform(T),
+    Cancel,
+    Fail(E),
+}
+
+/// The outcome returned by running a `DecisionHook<T, E>`.
+HookOutcome: enum<T, E> {
+    Continue(T),
+    Cancel,
+    Fail(E),
 }
 
 /// What became of one dispatched event.
@@ -136,10 +608,6 @@ EventConfigError: enum {
     }
 }
 
-// The provider owns listener cells, lifecycle and scheduler identities.
-// Source owns constructor composition and rejects invalid async capacities
-// before allocating provider state.
-
 /// A scope that owns subscriptions; cancelling it ends every one.
 ///
 /// ```jet
@@ -167,7 +635,10 @@ new: fn<T>() -> Event<T> { with_policy<T>(policy_sync()) }
 /// events: with_policy<Int>(policy_sync())
 /// events.listener_count() // => 0
 /// ```
-with_policy: fn<T>(policy: EventPolicy) -> Event<T> { event_make<T>(policy) }
+with_policy: fn<T>(policy: EventPolicy) -> Event<T> {
+    obs_id: rt.observe_id(EVENT_SOURCE_EVENT)
+    Event<T>{core: Shared{EventState<T>{next_id: 0, observe_id: obs_id, policy_mode: policy.mode, listeners: [EventSlot<T>]{}}}}
+}
 
 /// A hook whose handlers each return an `R`; `fallback` is the result when nothing handles it.
 ///
@@ -177,7 +648,9 @@ with_policy: fn<T>(policy: EventPolicy) -> Event<T> { event_make<T>(policy) }
 /// before_save.on_priority(app, 10, fn(n: Int) { "seen {n}" })
 /// before_save.run(5, "fallback") // => seen 5
 /// ```
-hook: fn<T, R>(fallback: R) -> Hook<T, R> { hook_make<T, R>(fallback) }
+hook: fn<T, R>(fallback: R) -> Hook<T, R> {
+    Hook<T, R>{core: Shared{HookState<T, R>{next_id: 0, fallback: fallback.copy(), listeners: [HookSlot<T, R>]{}}}}
+}
 
 /// A hook whose handlers continue, transform or cancel a `T`, combined by `policy`.
 ///
@@ -188,27 +661,13 @@ hook: fn<T, R>(fallback: R) -> Hook<T, R> { hook_make<T, R>(fallback) }
 /// outcome: before_publish.run(7)
 /// value: if outcome == {
 ///     .Continue(n) -> n
-///     else -> 0
+///     .Cancel | .Fail(_) -> 0
 /// }
 /// value // => 8
 /// ```
 decision_hook: fn<T, E>(policy: HookPolicy) -> DecisionHook<T, E> {
-    decision_hook_make<T, E>(policy)
-}
-
-// The provider's constructors. The compiler builds each call as the
-// provider's, handed the descriptors of the call's type arguments (Build.jet
-// IR_CORE_INTRINSICS); a body only names that operation.
-#Builtin.Role(.InlineEventWithPolicy) priv event_make: fn<T>(policy: EventPolicy) -> Event<T> {
-    event_make<T>(policy)
-}
-
-#Builtin.Role(.InlineHookNew) priv hook_make: fn<T, R>(fallback: R) -> Hook<T, R> {
-    hook_make<T, R>(fallback)
-}
-
-#Builtin.Role(.InlineDecisionHookNew) priv decision_hook_make: fn<T, E>(policy: HookPolicy) -> DecisionHook<T, E> {
-    decision_hook_make<T, E>(policy)
+    obs_id: rt.observe_id(EVENT_SOURCE_DECISION_HOOK)
+    DecisionHook<T, E>{core: Shared{DecisionState<T, E>{next_id: 0, observe_id: obs_id, policy: policy.copy(), listeners: [DecisionSlot<T, E>]{}}}}
 }
 
 // An AsyncEvent under a policy whose capacity the caller checked.
@@ -240,7 +699,7 @@ decision_hook: fn<T, E>(policy: HookPolicy) -> DecisionHook<T, E> {
 /// before_save: hook_point<Int, String>("allow")
 /// ```
 #Builtin.Role(.HookPoint) hook_point: fn<T, R>(fallback: R) -> Hook<T, R> {
-    hook_make<T, R>(fallback)
+    hook<T, R>(fallback)
 }
 
 /// A declared decision point, whose handlers' decisions `policy` combines.
@@ -251,7 +710,7 @@ decision_hook: fn<T, E>(policy: HookPolicy) -> DecisionHook<T, E> {
 /// gate: decision_point<Int, String>(HookPolicy.FirstCancelElseTransform)
 /// ```
 #Builtin.Role(.DecisionPoint) decision_point: fn<T, E>(policy: HookPolicy) -> DecisionHook<T, E> {
-    decision_hook_make<T, E>(policy)
+    decision_hook<T, E>(policy)
 }
 
 /// The synchronous dispatch policy `new` uses.
@@ -260,7 +719,7 @@ decision_hook: fn<T, E>(policy: HookPolicy) -> DecisionHook<T, E> {
 /// events: with_policy<Int>(policy_sync())
 /// events.listener_count() // => 0
 /// ```
-policy_sync: fn() -> EventPolicy { rt.policy_sync() }
+policy_sync: fn() -> EventPolicy { EventPolicy{mode: 0} }
 
 /// An async event carrying `T` whose handlers fail with `E`, queued under `policy` and handling failures by `failures`; a capacity below 1 is `EventConfigError.InvalidCapacity`.
 ///
@@ -285,5 +744,164 @@ async_result: fn<T, E>(policy: AsyncPolicy, failures: FailurePolicy) -> AsyncEve
             .Err(.InvalidCapacity) -> {}
             .Ok(_) -> panic("capacity {capacity} must refuse with InvalidCapacity")
         }
+    }
+}
+
+priv event_test_teardown: fn(bus: Event<Int>, log: Shared<[String]>) {
+    inner: scope()
+    _: bus.on(inner, fn(n: Int) {
+        ^g: log.guard_edit()
+        g.value.push("inner:{n}")
+    })
+    assert_eq(inner.active_count(), 1)
+    assert_eq(bus.listener_count(), 2)
+}
+
+priv event_test_push_int: fn(target: Shared<[Int]>, value: Int) {
+    ^g: target.guard_edit()
+    g.value.push(value)
+}
+
+priv event_test_set_sub: fn(target: Shared<Subscription?>, value: Subscription) {
+    ^g: target.guard_edit()
+    g.value = Val(value.copy())
+}
+
+#Test("pure-Jet Event matches priority order, once, unsubscribe, scope teardown, cancel and reentrancy") {
+    log: Shared{[String]{}}
+    app: scope()
+    bus: new<Int>()
+
+    first: bus.on(app, fn(n: Int) {
+        ^g: log.guard_edit()
+        g.value.push("first:{n}")
+    })
+    _: bus.once(app, fn(n: Int) {
+        ^g: log.guard_edit()
+        g.value.push("once:{n}")
+    })
+    _: bus.on_priority(app, 10, fn(n: Int) {
+        ^g: log.guard_edit()
+        g.value.push("urgent:{n}")
+    })
+    _: bus.on(app, fn(n: Int) {
+        ^g: log.guard_edit()
+        g.value.push("last:{n}")
+    })
+    assert_eq(bus.listener_count(), 4)
+    assert_eq(bus.trace(), "listeners=4 queued=0 dropped=0")
+
+    one: bus.emit(1)
+    assert_eq(one.delivered(), 4)
+    assert_eq(one.queued(), 0)
+    assert_eq(one.dropped(), 0)
+    assert_eq(one.summary(), "event delivered=4 queued=0 dropped=0")
+    assert_eq(log.guard_read().value.join(","), "urgent:1,first:1,once:1,last:1")
+
+    two: bus.emit(2)
+    assert_eq(two.summary(), "event delivered=3 queued=0 dropped=0")
+    assert_eq(app.active_count(), 3)
+    assert(first.is_active())
+
+    first.unsubscribe()
+    first.unsubscribe()
+    assert(!first.is_active())
+    assert_eq(bus.listener_count(), 2)
+    assert_eq(bus.emit(3).summary(), "event delivered=2 queued=0 dropped=0")
+
+    // Re-add one listener in a helper scope that drops without explicit cancel.
+    bus2: new<Int>()
+    _: bus2.on(app, fn(n: Int) {
+        ^g: log.guard_edit()
+        g.value.push("keep:{n}")
+    })
+    event_test_teardown(bus2, log)
+    assert_eq(bus2.listener_count(), 1)
+
+    // Scope cancellation is idempotent and rejects late subscriptions.
+    app.cancel()
+    app.cancel()
+    assert_eq(app.active_count(), 0)
+    assert_eq(bus.listener_count(), 0)
+    late: bus.on(app, fn(_n: Int) {})
+    assert(!late.is_active())
+    assert_eq(bus.listener_count(), 0)
+}
+
+#Test("pure-Jet Event supports reentrant emit and mid-dispatch unsubscribe") {
+    re_scope: scope()
+    re_bus: new<Int>()
+    seen: Shared{[Int]{}}
+    re_bus_ref: re_bus.copy()
+    _: re_bus.on(re_scope, fn(n: Int) {
+        event_test_push_int(seen, n)
+        if n < 3 { _: re_bus_ref.emit(n + 1) }
+    })
+    _: re_bus.emit(1)
+    assert_eq(seen.guard_read().value.len(), 3)
+    assert_eq(seen.guard_read().value[0], 1)
+    assert_eq(seen.guard_read().value[2], 3)
+
+    unsub_scope: scope()
+    unsub_bus: new<Int>()
+    hits: Shared{[Int]{}}
+    later_slot: Shared{Subscription?{None}}
+    _: unsub_bus.on(unsub_scope, fn(n: Int) {
+        event_test_push_int(hits, n)
+        if later_slot.guard_read().value == .Val(s) { s.unsubscribe() }
+    })
+    second_sub: unsub_bus.on(unsub_scope, fn(n: Int) {
+        event_test_push_int(hits, n * 100)
+    })
+    event_test_set_sub(later_slot, second_sub)
+    res: unsub_bus.emit(4)
+    assert_eq(res.delivered(), 1)
+    assert_eq(hits.guard_read().value.len(), 1)
+    assert_eq(hits.guard_read().value[0], 4)
+    assert(!second_sub.is_active())
+    re_scope.cancel()
+    unsub_scope.cancel()
+}
+
+#Test("pure-Jet Hook and DecisionHook match fallback, priority, transform, cancel and fail semantics") {
+    app: scope()
+    h: hook<Int, String>("hook-default")
+    assert_eq(h.run(5, "call-fallback"), "call-fallback")
+    assert_eq(h.trace(), "hook listeners=0")
+
+    _: h.on(app, fn(n: Int) -> String { "low:{n}" })
+    _: h.on_priority(app, 10, fn(n: Int) -> String { "high:{n}" })
+    assert_eq(h.listener_count(), 2)
+    assert_eq(h.trace(), "hook listeners=2")
+    assert_eq(h.run(7, "call-fallback"), "low:7")
+
+    gate: decision_hook<String, String>(HookPolicy.FirstCancelElseTransform)
+    _: gate.on_priority(app, 10, fn(text: String) -> HookDecision<String, String> {
+        if text == "save" { return HookDecision<String, String>.Fail("denied {text}") }
+        HookDecision<String, String>.Continue
+    })
+    _: gate.on(app, fn(text: String) -> HookDecision<String, String> {
+        if text == "stop" { return HookDecision<String, String>.Cancel }
+        HookDecision<String, String>.Transform("{text}-seen")
+    })
+    assert_eq(gate.listener_count(), 2)
+
+    if gate.run("go") == {
+        .Continue(kept) -> assert_eq(kept, "go-seen")
+        .Cancel | .Fail(_) -> panic("expected Continue(go-seen)")
+    }
+    if gate.run("stop") == {
+        .Cancel -> {}
+        .Continue(_) | .Fail(_) -> panic("expected Cancel")
+    }
+    if gate.run("save") == {
+        .Fail(msg) -> assert_eq(msg, "denied save")
+        .Continue(_) | .Cancel -> panic("expected Fail(denied save)")
+    }
+    app.cancel()
+    assert_eq(gate.listener_count(), 0)
+    if gate.run("plain") == {
+        .Continue(kept) -> assert_eq(kept, "plain")
+        .Cancel | .Fail(_) -> panic("expected passthrough Continue(plain)")
     }
 }

@@ -520,6 +520,54 @@ channel_wait_new: fn(slot: I64) -> I64 {
     node
 }
 
+// Appends the payload at `slot` into the ring buffer under the channel mutex
+// and wakes one waiting receiver. Caller must ensure meta & capacity first.
+channel_push_locked: fn(channel_value: I64, slot: I64, meta: I64) {
+    length: sync_load(wrapping(channel_value + I64{16}))
+    target: wrapping(sync_load(wrapping(channel_value + I64{32})) + ((sync_load(wrapping(channel_value + I64{40})) + length) % sync_load(wrapping(channel_value + I64{24}))) * coll_size(meta))
+    coll_copy(slot, target, coll_payload(meta))
+    sync_store(wrapping(channel_value + I64{16}), length + I64{1})
+    channel_wake_one(channel_value, false)
+}
+
+channel_ensure_meta_and_grow: fn(channel_value: I64, meta: I64, needed: I64) {
+    if (sync_load(wrapping(channel_value + I64{56})) == I64{0}) {
+        sync_store(wrapping(channel_value + I64{56}), coll_meta_copy(meta))
+    }
+    channel_grow(channel_value, needed)
+}
+
+// One schedule/park/unpark step entered with `channel_value`'s mutex held.
+// Always unlocks `channel_value` before returning; returns 0 to retry or
+// non-zero when the yield stopped/canceled.
+channel_park_step: fn(channel_value: I64, sending: Bool, reason_kind: I64, replay_family: I64, object: I64, park: ^I64, node: ^I64, reason: ^I64) -> I64 {
+    if (replay_mode == REPLAY_SCHEDULE && object != I64{0}) {
+        sync_mutex_unlock(channel_value)
+        if schedule_block(replay_family, object) { return I64{0} }
+        sync_mutex_lock(channel_value)
+    }
+    if (park == I64{0}) {
+        park = sync_park_new()
+        node = channel_wait_new(park)
+        reason = channel_text(reason_kind)
+    }
+    channel_wait_add(channel_value, node, sending)
+    channel_update(channel_value)
+    sync_mutex_unlock(channel_value)
+    status: scheduler_yield_policy(reason, park, I64{-1}, true, channel_wait_object(channel_value))
+    sync_mutex_lock(channel_value)
+    channel_wait_remove(channel_value, node, sending)
+    channel_update(channel_value)
+    sync_mutex_unlock(channel_value)
+    status
+}
+
+channel_park_cleanup: fn(park: I64, node: I64, reason: I64) {
+    if (node != I64{0}) { jet_rt_free(node, I64{24}, I64{8}) }
+    if (park != I64{0}) { sync_park_drop(park) }
+    if (reason != I64{0}) { jet_rt_string_drop(reason) }
+}
+
 // Each wait notes the channel, so a receive that closes a wait cycle stops
 // with it (WaitCycle.jet).
 channel_receive: fn(channel_value: I64, out: I64) -> Bool {
@@ -549,32 +597,10 @@ channel_receive: fn(channel_value: I64, out: I64) -> Bool {
             sync_mutex_unlock(channel_value)
             break
         }
-        // A test's reruns (TestSchedule.jet): the task blocks in the
-        // schedule until a send, close or sender drop lets it try again.
-        if (replay_mode == REPLAY_SCHEDULE && object != I64{0}) {
-            sync_mutex_unlock(channel_value)
-            if schedule_block(REPLAY_RECEIVE, object) { skip }
-            sync_mutex_lock(channel_value)
-        }
-        if (slot == I64{0}) {
-            slot = sync_park_new()
-            node = channel_wait_new(slot)
-            reason = channel_text(I64{0})
-        }
-        channel_wait_add(channel_value, node, false)
-        channel_update(channel_value)
-        sync_mutex_unlock(channel_value)
-        status: scheduler_yield_policy(reason, slot, I64{-1}, true, channel_wait_object(channel_value))
-        sync_mutex_lock(channel_value)
-        channel_wait_remove(channel_value, node, false)
-        channel_update(channel_value)
-        sync_mutex_unlock(channel_value)
-        if (status != I64{0}) { break }
+        if (channel_park_step(channel_value, false, I64{0}, REPLAY_RECEIVE, object, ^slot, ^node, ^reason) != I64{0}) { break }
     }
     wait_cycle_note(control, I64{0}, I64{0})
-    if (node != I64{0}) { jet_rt_free(node, I64{24}, I64{8}) }
-    if (slot != I64{0}) { sync_park_drop(slot) }
-    if (reason != I64{0}) { jet_rt_string_drop(reason) }
+    channel_park_cleanup(slot, node, reason)
     replay_give(ticket)
     received
 }
@@ -625,44 +651,17 @@ channel_receive: fn(channel_value: I64, out: I64) -> Bool {
         length: sync_load(wrapping(channel_value + I64{16}))
         reserved: sync_load(wrapping(channel_value + I64{80}))
         if (bound < I64{0} || length + reserved < bound) {
-            if (sync_load(wrapping(channel_value + I64{56})) == I64{0}) {
-                sync_store(wrapping(channel_value + I64{56}), coll_meta_copy(meta))
-            }
-            channel_grow(channel_value, length + reserved + I64{1})
-            target: wrapping(sync_load(wrapping(channel_value + I64{32})) + ((sync_load(wrapping(channel_value + I64{40})) + length) % sync_load(wrapping(channel_value + I64{24}))) * coll_size(meta))
-            coll_copy(slot, target, coll_payload(meta))
-            sync_store(wrapping(channel_value + I64{16}), length + I64{1})
-            channel_wake_one(channel_value, false)
+            channel_ensure_meta_and_grow(channel_value, meta, length + reserved + I64{1})
+            channel_push_locked(channel_value, slot, meta)
             channel_update(channel_value)
             replay_log(REPLAY_SEND, object)
             sync_mutex_unlock(channel_value)
             accepted = I64{1}
             break
         }
-        // A test's reruns: blocked until a receive makes room.
-        if (replay_mode == REPLAY_SCHEDULE && object != I64{0}) {
-            sync_mutex_unlock(channel_value)
-            if schedule_block(REPLAY_SEND, object) { skip }
-            sync_mutex_lock(channel_value)
-        }
-        if (park == I64{0}) {
-            park = sync_park_new()
-            node = channel_wait_new(park)
-            reason = channel_text(I64{1})
-        }
-        channel_wait_add(channel_value, node, true)
-        channel_update(channel_value)
-        sync_mutex_unlock(channel_value)
-        status: scheduler_yield_policy(reason, park, I64{-1}, true, channel_wait_object(channel_value))
-        sync_mutex_lock(channel_value)
-        channel_wait_remove(channel_value, node, true)
-        channel_update(channel_value)
-        sync_mutex_unlock(channel_value)
-        if (status != I64{0}) { break }
+        if (channel_park_step(channel_value, true, I64{1}, REPLAY_SEND, object, ^park, ^node, ^reason) != I64{0}) { break }
     }
-    if (node != I64{0}) { jet_rt_free(node, I64{24}, I64{8}) }
-    if (park != I64{0}) { sync_park_drop(park) }
-    if (reason != I64{0}) { jet_rt_string_drop(reason) }
+    channel_park_cleanup(park, node, reason)
     replay_give(ticket)
     accepted
 }
@@ -689,14 +688,8 @@ channel_receive: fn(channel_value: I64, out: I64) -> Bool {
     length: sync_load(wrapping(channel_value + I64{16}))
     reserved: sync_load(wrapping(channel_value + I64{80}))
     if (bound < I64{0} || length + reserved < bound) {
-        if (sync_load(wrapping(channel_value + I64{56})) == I64{0}) {
-            sync_store(wrapping(channel_value + I64{56}), coll_meta_copy(meta))
-        }
-        channel_grow(channel_value, length + reserved + I64{1})
-        target: wrapping(sync_load(wrapping(channel_value + I64{32})) + ((sync_load(wrapping(channel_value + I64{40})) + length) % sync_load(wrapping(channel_value + I64{24}))) * coll_size(meta))
-        coll_copy(slot, target, coll_payload(meta))
-        sync_store(wrapping(channel_value + I64{16}), length + I64{1})
-        channel_wake_one(channel_value, false)
+        channel_ensure_meta_and_grow(channel_value, meta, length + reserved + I64{1})
+        channel_push_locked(channel_value, slot, meta)
         channel_update(channel_value)
         replay_log(REPLAY_SEND, object)
         sync_mutex_unlock(channel_value)
@@ -867,10 +860,7 @@ channel_reserve_send: fn(channel_value: I64, meta: I64) -> I64 {
         reserved: sync_load(wrapping(channel_value + I64{80}))
         bound: sync_load(wrapping(channel_value + I64{48}))
         if (bound < I64{0} || length + reserved < bound) {
-            if (sync_load(wrapping(channel_value + I64{56})) == I64{0}) {
-                sync_store(wrapping(channel_value + I64{56}), coll_meta_copy(meta))
-            }
-            channel_grow(channel_value, length + reserved + I64{1})
+            channel_ensure_meta_and_grow(channel_value, meta, length + reserved + I64{1})
             sync_store(wrapping(channel_value + I64{80}), reserved + I64{1})
             channel_retain(channel_value)
             reservation = jet_rt_alloc(I64{16}, I64{8})
@@ -880,31 +870,10 @@ channel_reserve_send: fn(channel_value: I64, meta: I64) -> I64 {
             sync_mutex_unlock(channel_value)
             break
         }
-        // A test's reruns: blocked until a receive makes room.
         object: sync_load(wrapping(channel_value + I64{160}))
-        if (replay_mode == REPLAY_SCHEDULE && object != I64{0}) {
-            sync_mutex_unlock(channel_value)
-            if schedule_block(REPLAY_SEND, object) { skip }
-            sync_mutex_lock(channel_value)
-        }
-        if (park == I64{0}) {
-            park = sync_park_new()
-            node = channel_wait_new(park)
-            reason = channel_text(I64{1})
-        }
-        channel_wait_add(channel_value, node, true)
-        channel_update(channel_value)
-        sync_mutex_unlock(channel_value)
-        status: scheduler_yield_policy(reason, park, I64{-1}, true, channel_wait_object(channel_value))
-        sync_mutex_lock(channel_value)
-        channel_wait_remove(channel_value, node, true)
-        channel_update(channel_value)
-        sync_mutex_unlock(channel_value)
-        if (status != I64{0}) { break }
+        if (channel_park_step(channel_value, true, I64{1}, REPLAY_SEND, object, ^park, ^node, ^reason) != I64{0}) { break }
     }
-    if (node != I64{0}) { jet_rt_free(node, I64{24}, I64{8}) }
-    if (park != I64{0}) { sync_park_drop(park) }
-    if (reason != I64{0}) { jet_rt_string_drop(reason) }
+    channel_park_cleanup(park, node, reason)
     reservation
 }
 
@@ -938,14 +907,7 @@ channel_reservation_commit: fn(reservation: I64, slot: I64) -> Bool {
     ^_: sync_add(wrapping(channel_value + I64{80}), I64{-1})
     sync_store(wrapping(reservation + I64{8}), I64{0})
     if {
-        accepted -> {
-            length: sync_load(wrapping(channel_value + I64{16}))
-            meta: sync_load(wrapping(channel_value + I64{56}))
-            target: wrapping(sync_load(wrapping(channel_value + I64{32})) + ((sync_load(wrapping(channel_value + I64{40})) + length) % sync_load(wrapping(channel_value + I64{24}))) * coll_size(meta))
-            coll_copy(slot, target, coll_payload(meta))
-            sync_store(wrapping(channel_value + I64{16}), length + I64{1})
-            channel_wake_one(channel_value, false)
-        }
+        accepted -> channel_push_locked(channel_value, slot, sync_load(wrapping(channel_value + I64{56})))
         else -> channel_wake_one(channel_value, true)
     }
     channel_update(channel_value)

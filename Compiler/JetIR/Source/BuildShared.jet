@@ -6,7 +6,7 @@
 // conflict, while guards and fallback paths call jet_rt_native_cell_*
 // (JetRuntime Shared.jet). Element descriptors and helpers are
 // BuildRuntimeMeta.jet's.
-use jet_foundation.[AccessConvention, BodyLambda, BodyTree, NameTable, Span, SymbolID, TFailureCarrier, TLocal, TYPE_ID_BOOL, TYPE_ID_I64, TypeID, TypeIDTupleField, TypeView, body_each_expr_child, body_each_stmt_child, body_node_index, body_stmt, body_type, name_find, name_intern, symbol_key, symbol_none, type_is_none, type_none, type_view]
+use jet_foundation.[AccessConvention, BodyHandleOp, BodyLambda, BodyTree, NameTable, Span, SymbolID, TFailureCarrier, TLocal, TYPE_ID_BOOL, TYPE_ID_I64, TypeID, TypeIDTupleField, TypeView, body_each_expr_child, body_each_stmt_child, body_node_index, body_stmt, body_type, name_find, name_intern, symbol_key, symbol_none, type_is_none, type_none, type_view]
 
 // `Shared.new(value)` (and a local `Cell.new(value)`, the same native cell,
 // which only the Cell entries reach): the cell
@@ -1504,20 +1504,20 @@ ir_pool_reactive_walk_exprs: fn(p: IRProgram, generics: NameTable, tree: BodyTre
             }
         } else if node.kind == .Call(callee, _, _) {
             row: ir_decl_row(p, callee)
-            if row >= 0 { pending_fns.push(row) }
+            if row >= 0 && !p.functions[row].key.starts_with("<corelib>/core.reactive.") { pending_fns.push(row) }
         } else if node.kind == .MethodCall(receiver, method, _, _) {
             recv_ty: body_type(p.interner, tree, receiver)
             if type_view(p.interner, ir_interner_untag(p.interner, recv_ty)) == .TraitObject(_) {
                 facts.reactive_open = true
             } else if method.symbol.id != U32{0} {
                 if ir_function_row(p, symbol_key(p.symbols, tree.symbols, method.symbol)) == .Val(row) {
-                    pending_fns.push(row)
+                    if !p.functions[row].key.starts_with("<corelib>/core.reactive.") { pending_fns.push(row) }
                 }
             }
         } else if node.kind == .StaticCall(_, _, method, _, _) {
             if method.symbol.id != U32{0} {
                 if ir_function_row(p, symbol_key(p.symbols, tree.symbols, method.symbol)) == .Val(row) {
-                    pending_fns.push(row)
+                    if !p.functions[row].key.starts_with("<corelib>/core.reactive.") { pending_fns.push(row) }
                 }
             }
         } else if node.kind == .IndirectCall(_, _, _, _) {
@@ -1527,8 +1527,16 @@ ir_pool_reactive_walk_exprs: fn(p: IRProgram, generics: NameTable, tree: BodyTre
     }
 }
 
+ir_pool_reactive_call_root: fn(p: IRProgram, callee: DeclID) -> Bool {
+    row: ir_decl_row(p, callee)
+    if row < 0 { return false }
+    key: p.functions[row].key
+    key == "<corelib>/core.reactive.derived" || key == "<corelib>/core.reactive.computed" || key == "<corelib>/core.reactive.autorun"
+}
+
 ir_pool_reactive_has_roots: fn(p: IRProgram) -> Bool {
     loop function in p.functions {
+        if function.key.starts_with("<corelib>/core.reactive.") { skip }
         loop stmt in function.tree.stmts {
             if stmt == .Reactive(_, _) { return true }
         }
@@ -1537,6 +1545,8 @@ ir_pool_reactive_has_roots: fn(p: IRProgram) -> Bool {
                 if kind == .ReactiveDerived(_) || kind == .ReactiveEffect(_) || kind == .UIReactiveRender(_) {
                     return true
                 }
+            } else if node.kind == .Call(callee, _, _) {
+                if ir_pool_reactive_call_root(p, callee) { return true }
             }
         }
     }
@@ -1549,6 +1559,7 @@ ir_pool_reactive_facts: fn(p: IRProgram, generics: NameTable, facts: ^IRPoolFact
     ^visited: [loop _ in 0..<p.functions.len() { false }]
     ^pending_fns: [Int]{}
     loop fn_idx in 0..<p.functions.len() {
+        if p.functions[fn_idx].key.starts_with("<corelib>/core.reactive.") { skip }
         ^work: [Int]{}
         loop stmt in p.functions[fn_idx].tree.stmts {
             if stmt == .Reactive(executable, _) {
@@ -1562,6 +1573,17 @@ ir_pool_reactive_facts: fn(p: IRProgram, generics: NameTable, facts: ^IRPoolFact
                         ir_pool_reactive_collect_lambda(p.functions[fn_idx].tree, executable, ^work)
                     }
                     .Spawn(_, _, _, _) | .UIClickSlot(_) | .UIDropSlot(_) -> {}
+                }
+            } else if node.kind == .Call(callee, _, args) {
+                if ir_pool_reactive_call_root(p, callee) {
+                    loop arg in args {
+                        arg_node: p.functions[fn_idx].tree.nodes[arg.value]
+                        if arg_node.kind == .Lambda(executable) {
+                            ir_pool_reactive_collect_lambda(p.functions[fn_idx].tree, executable, ^work)
+                        } else {
+                            work.push(arg.value)
+                        }
+                    }
                 }
             }
         }
@@ -1587,16 +1609,18 @@ ir_pool_reactive_facts: fn(p: IRProgram, generics: NameTable, facts: ^IRPoolFact
 // is read in any reactive scope of program `p`. Non-tracked types emit zero
 // reactive tracking or notification instructions.
 ir_reactive_type_tracked: fn(m: IRModule, p: IRProgram, ty: TypeID) -> Bool {
+    identity: ir_trait_identity(m, p, ty)
+    if identity.starts_with("<corelib>/core.reactive.") { return false }
     if p.pools.known {
         if !p.pools.has_reactive { return false }
         if p.pools.reactive_open { return true }
-        return name_find(p.pools.reactive_types, ir_trait_identity(m, p, ty)) != None
+        return name_find(p.pools.reactive_types, identity) != None
     }
     if !ir_pool_reactive_has_roots(p) { return false }
     ^tmp: ir_pool_facts_none()
     ir_pool_reactive_facts(p, ir_pool_generic_names(p), ^tmp)
     if tmp.reactive_open { return true }
-    name_find(tmp.reactive_types, ir_trait_identity(m, p, ty)) != None
+    name_find(tmp.reactive_types, identity) != None
 }
 
 ir_pool_slot_node_id: fn(p: IRProgram, b: IRBuilder, pool_node: Int, id_node: Int) -> Int {
@@ -1801,3 +1825,116 @@ ir_pool_parent_field_keys: fn(p: IRProgram, b: IRBuilder, child_node: Int) -> [I
     }
     [Int]{0}
 }
+
+// ---------------------------------------------------------------------------
+// Retained reactive observer-root (`#Reactive` / `ui.reactive_render`),
+// UI handler slot (`ir_ui_slot` / `ir_ui_drop_body`), and `Shared`/`Cell`/
+// `Slots` `.peek`/`.untracked` lowering relocated out of BuildReactive.jet.
+
+// The address of an owned copy of `value` the runtime takes over.
+ir_reactive_moved_slot: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, value: Int, span: Span) -> Int {
+    owned: if b.fresh[value] { value } else { ir_copy_value(^m, p, ^b, value, span) }
+    if ir_failed(b) { return -1 }
+    b.fresh[owned] = false
+    ir_lazy_value_slot(^m, ^b, owned)
+}
+
+// The body closure of `executable` handed to the runtime: (env, invoke,
+// release), where invoke is the lazy helper `role` builds for the closure
+// (lazy.callback for a body the runtime runs as it is).
+ir_reactive_body: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, executable: BodyLambda, role: String, span: Span) -> [Int] {
+    closure_ty: ir_lambda_function_type(^m, p, executable)
+    env: ir_lambda(^m, p, ^b, closure_ty, executable, span)
+    if ir_failed(b) || env < 0 { return [Int]{} }
+    invoke_id: ir_lazy_helper(^m, p, ^b, role, closure_ty, span)
+    if invoke_id < 0 { return [Int]{} }
+    invoke: ir_lazy_address(^m, ^b, invoke_id)
+    handed: ir_closure_handover(^m, p, ^b, env, span)
+    if handed.held < 0 { return [Int]{} }
+    [Int]{handed.held, invoke, handed.release}
+}
+
+// `#Reactive { body }` and `ui.reactive_render(body)`: an effect the thread
+// retains, re-run whenever a watched source its last run read changes.
+ir_reactive_rooted: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, executable: BodyLambda, span: Span) -> Int {
+    body: ir_reactive_body(^m, p, ^b, executable, "callback", span)
+    if body.len() != 3 { return -1 }
+    _: ir_runtime(^m, ^b, "jet_reactive_effect_rooted", body, -1)
+    return -1
+}
+
+// `ui.button(label, shortcut:, accessible_label:, () -> { on_click })` and
+// `ui.text_input(state, ime, on_drop: (item) -> { … }, on_change: (text) ->
+// { … })`: the runtime registry `export` names keeps the handler with the
+// invoke helper `role` builds; its slot Int names the button's click, the
+// input's drop, or its change (a click slot whose handler takes the text).
+ir_ui_slot: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, ty: TypeID, executable: BodyLambda, export: String, role: String, span: Span) -> Int {
+    body: ir_reactive_body(^m, p, ^b, executable, role, span)
+    if body.len() != 3 { return -1 }
+    row: ir_value_type(^m, p, ty) ?? return ir_type_fail(m, p, ^b, span, ty)
+    slot: ir_runtime(^m, ^b, export, body, row)
+    b.fresh[slot] = true
+    slot
+}
+
+// lazy.ui_drop(env, kind, text) -> 0: runs the drop handler closure `env`
+// on the item a web host's drop carries (jet_ui_web_drop), a Text (kind 0)
+// or URI (kind 1) item over `text`, which it takes over. The item ends after
+// the call.
+ir_ui_drop_body: fn(m: ^IRModule, p: IRProgram, a: ^IRBuilder, ty: TypeID, span: Span) {
+    pointer_row: ir_pointer_row(^m)
+    word_row: ir_word_row(^m)
+    a.f.result = word_row
+    env: ir_new_slot(^a, pointer_row, IRSlotKind.Param, ir_intern_name(^m, "env"))
+    kind: ir_new_slot(^a, word_row, IRSlotKind.Param, ir_intern_name(^m, "kind"))
+    text: ir_new_slot(^a, ir_string_row(^m), IRSlotKind.Param, ir_intern_name(^m, "text"))
+    params: if ir_type_view(m, p, ir_untag(m, p, ty)) == .Fn(fn_params, _, _, _, _, _) { fn_params } else { [TypeID]{} }
+    if params.len() != 1 { return ir_fail(^a, span, "drop handler of {ir_type_name(m, p, ty)}") }
+    item_ty: params[0]
+    item_row: ir_value_type(^m, p, item_ty) ?? return ir_fail(^a, span, "type {ir_type_name(m, p, item_ty)}")
+    row: ir_lazy_definition(m, p, item_ty) ?? return ir_fail(^a, span, "drop item {ir_type_name(m, p, item_ty)}")
+    text_index: ir_variant_index(p, row, "Text") ?? return ir_fail(^a, span, "drop item {ir_type_name(m, p, item_ty)} without Text")
+    uri_index: ir_variant_index(p, row, "URI") ?? return ir_fail(^a, span, "drop item {ir_type_name(m, p, item_ty)} without URI")
+    args: ir_row_args(m, p, item_row)
+    text_members: ir_variant_members(^m, p, row, args, text_index) ?? return ir_fail(^a, span, "payload of Text")
+    uri_members: ir_variant_members(^m, p, row, args, uri_index) ?? return ir_fail(^a, span, "payload of URI")
+    if m.types[item_row].kind != .Pointer || text_members.len() != 1 || uri_members.len() != 1 || text_members[0].offset != uri_members[0].offset {
+        return ir_fail(^a, span, "drop item layout of {ir_type_name(m, p, item_ty)}")
+    }
+    text_size: ir_enum_variant_box_size(^m, p, row, args, text_index) ?? return ir_fail(^a, span, "layout of {ir_type_name(m, p, item_ty)}")
+    uri_size: ir_enum_variant_box_size(^m, p, row, args, uri_index) ?? return ir_fail(^a, span, "layout of {ir_type_name(m, p, item_ty)}")
+    item: ir_box_alloc(p, ^m, ^a, if text_size > uri_size { text_size } else { uri_size }, item_row)
+    first: ir_word_const(^m, ^a, text_index)
+    step: ir_word_const(^m, ^a, uri_index - text_index)
+    shift: ir_word_op(p, ^m, ^a, IROp.Mul, kind, step)
+    discriminant: ir_word_op(p, ^m, ^a, IROp.Add, first, shift)
+    ir_emit(^a.f, IROp.Store, -1, item, 0, discriminant, a.line)
+    ir_member_store(^m, p, ^a, item, text_members[0], text)
+    _: ir_call_closure(^m, p, ^a, env, [Int]{item}, -1)
+    ir_emit(^a.f, IROp.Drop, -1, item, -1, -1, a.line)
+    done: ir_word_const(^m, ^a, 0)
+    _: ir_emit(^a.f, IROp.Return, -1, done, -1, -1, a.line)
+}
+
+// `Shared`/`Cell` `peek`/`untracked` and `Slots` `peek` handle methods; None
+// leaves any other operation to the caller.
+ir_shared_reactive_method: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, ty: TypeID, receiver: Int, operation: BodyHandleOp, args: [Int], span: Span) -> Int? {
+    if operation != .ReactiveEffectMethod { return None }
+    receiver_ty: ir_ty(^m, p, b, receiver)
+    shared_handle: ir_type_view(m, p, ir_untag(m, p, receiver_ty)) == .Shared(_)
+    cell_handle: !shared_handle && !type_is_none(ir_local_cell_inner(m, p, receiver_ty))
+    if shared_handle || cell_handle {
+        if args.len() == 0 {
+            return Val(ir_shared_peek(^m, p, ^b, ty, receiver, cell_handle, span))
+        }
+        if args.len() == 1 {
+            return Val(ir_shared_untracked(^m, p, ^b, ty, receiver, args[0], cell_handle, span))
+        }
+        return Val(ir_fail_slot(^b, span, "untracked access with {args.len()} arguments"))
+    }
+    if !type_is_none(ir_pool_inner(m, p, receiver_ty)) && args.len() == 1 {
+        return Val(ir_pool_peek(^m, p, ^b, receiver, args[0], span))
+    }
+    None
+}
+

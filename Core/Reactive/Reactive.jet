@@ -9,30 +9,637 @@ package: {
     }
 }
 
+use rt: jet.runtime.reactive
+
 loadable: module
 
-// Reactive values are immutable Jet carriers. `signal` builds a fresh cell at
-// version 0; the runtime provider owns the retained `computed`, `derived` and
-// `effect` closures, which return shared, dependency-tracked cells; keeping
-// the transition rules here makes the source-level API deterministic as well.
-Signal: struct<T> {
+// ---- Pure-Jet reactive graph engine ----------------------------------------
+// Safe, cycle-free, glitch-free push-pull implementation over `Shared<T>`,
+// `Close`, and the thin `jet.runtime.reactive` observer-stack bridge.
+//
+// `REACTIVE_ENGINE` tracks `Computed`/`Derived` dirty propagation and nested
+// `reactive_batch` coalescing using integer node/observer IDs (preventing
+// reference cycles), while `jet.runtime.reactive` connects `Signal`/`Computed`/
+// `Derived`/`Effect` to `#Reactive`, `ui.reactive_render`, and fine-grained
+// `Shared`/`Cell`/`Slots` key subscriptions in both directions.
+
+priv ReactiveComputedEntry: struct {
+    id: Int,
+    active: Bool,
+    running: Bool,
+    dirty: Bool,
+    target_node: Int,
+    deps: [Int],
+}
+
+priv ReactiveEngineState: struct {
+    next_node_id: Int,
+    next_obs_id: Int,
+    batch_depth: Int,
+    observer_stack: [Int],
+    subs_by_node: [Int:[Int]],
+    observers: [Int:ReactiveComputedEntry],
+    pending_notify_nodes: [Int],
+}
+
+priv REACTIVE_ENGINE: Shared{ReactiveEngineState{
+    next_node_id: 1,
+    next_obs_id: 1,
+    batch_depth: 0,
+    observer_stack: [Int]{},
+    subs_by_node: [Int:[Int]]{},
+    observers: [Int:ReactiveComputedEntry]{},
+    pending_notify_nodes: [Int]{},
+}}
+
+priv reactive_list_contains: fn(items: [Int], needle: Int) -> Bool {
+    loop item in items {
+        if item == needle { return true }
+    }
+    false
+}
+
+priv reactive_list_remove_value: fn(items: [Int], needle: Int) -> [Int] {
+    ^kept: [Int]{}
+    loop item in items {
+        if item != needle { kept.push(item) }
+    }
+    kept
+}
+
+priv reactive_alloc_node: fn() -> Int {
+    ^guard: REACTIVE_ENGINE.guard_edit()
+    id: guard.value.next_node_id
+    guard.value.next_node_id = id + 1
+    id
+}
+
+priv reactive_node_retire: fn(node_id: Int) {
+    ^guard: REACTIVE_ENGINE.guard_edit()
+    _: guard.value.subs_by_node.remove(node_id)
+}
+
+priv reactive_engine_clear_deps_locked: fn(state: ^ReactiveEngineState, obs_id: Int) {
+    obs: state.observers.get(obs_id) ?? return
+    loop dep in obs.deps {
+        if state.subs_by_node.get(dep) == .Val(subs) {
+            kept: reactive_list_remove_value(subs, obs_id)
+            if kept.len() == 0 {
+                _: state.subs_by_node.remove(dep)
+            } else {
+                state.subs_by_node[dep] = kept
+            }
+        }
+    }
+    ^updated: obs
+    updated.deps = [Int]{}
+    state.observers[obs_id] = updated
+}
+
+priv reactive_observer_dispose: fn(obs_id: Int) {
+    ^guard: REACTIVE_ENGINE.guard_edit()
+    if guard.value.observers.get(obs_id) == None { return }
+    reactive_engine_clear_deps_locked(^guard.value, obs_id)
+    _: guard.value.observers.remove(obs_id)
+}
+
+priv reactive_register_computed: fn(target_node: Int) -> Int {
+    ^guard: REACTIVE_ENGINE.guard_edit()
+    obs_id: guard.value.next_obs_id
+    guard.value.next_obs_id = obs_id + 1
+    guard.value.observers[obs_id] = ReactiveComputedEntry{
+        id: obs_id,
+        active: true,
+        running: false,
+        dirty: true,
+        target_node: target_node,
+        deps: [Int]{},
+    }
+    obs_id
+}
+
+priv reactive_track_read: fn(node_id: Int) {
+    if node_id <= 0 { return }
+    rt.track_node(node_id)
+    ^guard: REACTIVE_ENGINE.guard_edit()
+    depth: guard.value.observer_stack.len()
+    if depth == 0 { return }
+    obs_id: guard.value.observer_stack[depth - 1]
+    if obs_id == 0 { return }
+    obs: guard.value.observers.get(obs_id) ?? return
+    if !obs.active { return }
+    if !reactive_list_contains(obs.deps, node_id) {
+        ^updated: obs
+        updated.deps.push(node_id)
+        guard.value.observers[obs_id] = updated
+    }
+    ^subs: guard.value.subs_by_node.get(node_id) ?? [Int]{}
+    if !reactive_list_contains(subs, obs_id) {
+        subs.push(obs_id)
+        guard.value.subs_by_node[node_id] = subs
+    }
+}
+
+priv reactive_push_sentinel: fn() {
+    ^guard: REACTIVE_ENGINE.guard_edit()
+    guard.value.observer_stack.push(0)
+}
+
+priv reactive_pop_observer: fn() {
+    ^guard: REACTIVE_ENGINE.guard_edit()
+    if guard.value.observer_stack.len() > 0 {
+        _: guard.value.observer_stack.pop()
+    }
+}
+
+priv reactive_engine_begin_computed: fn(obs_id: Int) -> Bool {
+    ^guard: REACTIVE_ENGINE.guard_edit()
+    obs: guard.value.observers.get(obs_id) ?? return false
+    if !obs.active || !obs.dirty || obs.running { return false }
+    reactive_engine_clear_deps_locked(^guard.value, obs_id)
+    ^updated: guard.value.observers.get(obs_id) ?? return false
+    updated.dirty = false
+    updated.running = true
+    guard.value.observers[obs_id] = updated
+    guard.value.observer_stack.push(obs_id)
+    true
+}
+
+priv reactive_engine_finish_computed: fn(obs_id: Int) {
+    ^guard: REACTIVE_ENGINE.guard_edit()
+    if guard.value.observer_stack.len() > 0 {
+        _: guard.value.observer_stack.pop()
+    }
+    if guard.value.observers.get(obs_id) == .Val(obs) {
+        ^updated: obs
+        updated.running = false
+        guard.value.observers[obs_id] = updated
+    }
+}
+
+priv reactive_engine_collect_dirty_locked: fn(state: ^ReactiveEngineState, root_node: Int) -> [Int] {
+    ^queue: [Int]{root_node}
+    ^visited: [Int]{root_node}
+    ^cursor: 0
+    loop cursor < queue.len() {
+        cur: queue[cursor]
+        cursor += 1
+        subs: state.subs_by_node.get(cur) ?? skip
+        loop sub_id in subs {
+            obs: state.observers.get(sub_id) ?? skip
+            if !obs.active { skip }
+            target: obs.target_node
+            if !obs.dirty {
+                ^updated: obs
+                updated.dirty = true
+                state.observers[sub_id] = updated
+            }
+            if target != 0 && !reactive_list_contains(visited, target) {
+                visited.push(target)
+                queue.push(target)
+            }
+        }
+    }
+    visited
+}
+
+priv reactive_engine_mark_dirty: fn(node_id: Int) -> [Int] {
+    ^guard: REACTIVE_ENGINE.guard_edit()
+    visited: reactive_engine_collect_dirty_locked(^guard.value, node_id)
+    if guard.value.batch_depth > 0 {
+        loop id in visited {
+            if !reactive_list_contains(guard.value.pending_notify_nodes, id) {
+                guard.value.pending_notify_nodes.push(id)
+            }
+        }
+        return [Int]{}
+    }
+    visited
+}
+
+priv reactive_engine_mark_computed_dirty: fn(obs_id: Int, node_id: Int) -> [Int] {
+    ^guard: REACTIVE_ENGINE.guard_edit()
+    obs: guard.value.observers.get(obs_id) ?? return [Int]{}
+    if !obs.active || obs.dirty { return [Int]{} }
+    ^updated: obs
+    updated.dirty = true
+    guard.value.observers[obs_id] = updated
+    reactive_engine_collect_dirty_locked(^guard.value, node_id)
+}
+
+// Phase-1 runtime invalidation callback for a `Computed`/`Derived` watching
+// `Shared<T>` / `Cell<T>` / `Slots<T>` keys: marks the computed (and any
+// downstream computeds) dirty and queues node notifications for the runtime's
+// phase-2 effect snapshot.
+priv reactive_computed_on_host_notify: fn(obs_id: Int, node_id: Int) {
+    visited: reactive_engine_mark_computed_dirty(obs_id, node_id)
+    loop id in visited {
+        rt.notify_node(id)
+    }
+}
+
+priv reactive_notify_nodes: fn(nodes: [Int]) {
+    if nodes.len() == 0 { return }
+    rt.batch_enter()
+    #Defer { rt.batch_leave() }
+    loop id in nodes {
+        rt.notify_node(id)
+    }
+}
+
+priv reactive_notify_source: fn(node_id: Int) {
+    nodes: reactive_engine_mark_dirty(node_id)
+    reactive_notify_nodes(nodes)
+}
+
+priv reactive_batch_enter: fn() {
+    ^guard: REACTIVE_ENGINE.guard_edit()
+    guard.value.batch_depth = guard.value.batch_depth + 1
+}
+
+priv reactive_batch_leave_take: fn() -> [Int] {
+    ^guard: REACTIVE_ENGINE.guard_edit()
+    next: guard.value.batch_depth - 1
+    guard.value.batch_depth = if next < 0 { 0 } else { next }
+    if guard.value.batch_depth > 0 || guard.value.pending_notify_nodes.len() == 0 {
+        return [Int]{}
+    }
+    taken: guard.value.pending_notify_nodes.copy()
+    guard.value.pending_notify_nodes = [Int]{}
+    taken
+}
+
+priv reactive_batch_exit: fn() {
+    taken: reactive_batch_leave_take()
+    reactive_notify_nodes(taken)
+}
+
+// Runs `body` while deferring downstream effect execution until the outermost
+// batch finishes; computed reads inside the batch still pull fresh values.
+priv reactive_batch: fn<R>(body: fn() -> R) -> R {
+    reactive_batch_enter()
+    #Defer { reactive_batch_exit() }
+    body()
+}
+
+// Runs `body` without subscribing the enclosing reactive observer.
+priv reactive_untracked: fn<R>(body: fn() -> R) -> R {
+    reactive_push_sentinel()
+    rt.observer_enter(0)
+    #Defer {
+        rt.observer_leave(0)
+        reactive_pop_observer()
+    }
+    body()
+}
+
+// ---- Signal<T> -------------------------------------------------------------
+
+priv ReactiveSignalState: struct<T> {
+    node_id: Int,
     value: T,
     version: Int,
+
+    impl Close {
+        close: fn(^^self) {
+            reactive_node_retire(self.node_id)
+        }
+    }
+}
+
+priv reactive_signal_swap: fn<T>(state: Shared<ReactiveSignalState<T>>, next: T) -> T {
+    ^guard: state.guard_edit()
+    prev: guard.value.value.copy()
+    guard.value.value = next.copy()
+    guard.value.version = guard.value.version + 1
+    prev
+}
+
+Signal: struct<T> {
+    priv node_id: Int,
+    priv state: Shared<ReactiveSignalState<T>>,
+
+    get: fn(self) -> T {
+        reactive_track_read(self.node_id)
+        guard: self.state.guard_read()
+        guard.value.value.copy()
+    }
+
+    peek: fn(self) -> T {
+        guard: self.state.guard_read()
+        guard.value.value.copy()
+    }
+
+    version: fn(self) -> Int {
+        guard: self.state.guard_read()
+        guard.value.version
+    }
+
+    set: fn(self, value: T) {
+        _: reactive_signal_swap<T>(self.state, value)
+        reactive_notify_source(self.node_id)
+    }
+
+    update: fn(self, f: fn(T) -> T) {
+        next: f(self.peek())
+        self.set(next)
+    }
+}
+
+priv signal_with_version: fn<T>(initial: T, initial_version: Int) -> Signal<T> {
+    node_id: reactive_alloc_node()
+    Signal<T>{
+        node_id: node_id,
+        state: Shared{ReactiveSignalState<T>{node_id: node_id, value: initial.copy(), version: initial_version}},
+    }
+}
+
+/// A signal holding `value`, at version 0.
+///
+/// ```jet
+/// sig: signal(5)
+/// get(sig) // => 5
+/// version(sig) // => 0
+/// ```
+signal: fn<T>(value: T) -> Signal<T> { signal_with_version<T>(value, 0) }
+
+/// `sig` holding `value`, one version later.
+///
+/// ```jet
+/// sig: set(signal(5), 7)
+/// get(sig) // => 7
+/// version(sig) // => 1
+/// ```
+set: fn<T>(sig: Signal<T>, value: T) -> Signal<T> {
+    signal_with_version<T>(value, sig.version() + 1)
+}
+
+/// `sig` holding `value`, one version later; `sig` as it was when it already holds `value`.
+///
+/// ```jet
+/// sig: signal(5)
+/// version(set_if_changed(sig, 5)) // => 0
+/// version(set_if_changed(sig, 6)) // => 1
+/// ```
+set_if_changed: fn(sig: Signal<Int>, value: Int) -> Signal<Int> {
+    if sig.peek() == value { return sig.copy() }
+    set(sig, value)
+}
+
+/// Whether `value` differs from the signal's value.
+///
+/// ```jet
+/// changed(signal(5), 6) // => true
+/// ```
+changed: fn(sig: Signal<Int>, value: Int) -> Bool { sig.peek() != value }
+
+/// The signal's value.
+///
+/// ```jet
+/// get(signal("ready")) // => ready
+/// ```
+get: fn<T>(sig: Signal<T>) -> T { sig.get() }
+
+/// How many times the signal has been set.
+///
+/// ```jet
+/// version(set(signal(1), 2)) // => 1
+/// ```
+version: fn<T>(sig: Signal<T>) -> Int { sig.version() }
+
+/// `sig` with `delta` added, one version later.
+///
+/// ```jet
+/// sig: update(signal(5), 2)
+/// get(sig) // => 7
+/// version(sig) // => 1
+/// ```
+update: fn(sig: Signal<Int>, delta: Int) -> Signal<Int> { set(sig, sig.peek() + delta) }
+
+priv reactive_signal_set_if_changed: fn<T: Equatable>(sig: Signal<T>, next: T) -> Bool {
+    if sig.peek() == next { return false }
+    sig.set(next)
+    true
+}
+
+// ---- Computed<T> & Derived<T> ----------------------------------------------
+
+priv ReactiveComputedState: struct<T> {
+    node_id: Int,
+    obs_id: Int,
+    rt_obs: Int,
+    value: T?,
+    version: Int,
+    initialized: Bool,
+    compute: (fn() -> T)?,
+
+    impl Close {
+        close: fn(^^self) {
+            if self.rt_obs != 0 { rt.observer_drop(self.rt_obs) }
+            if self.obs_id != 0 { reactive_observer_dispose(self.obs_id) }
+            if self.node_id != 0 { reactive_node_retire(self.node_id) }
+        }
+    }
+}
+
+priv reactive_computed_fn: fn<T>(state: Shared<ReactiveComputedState<T>>) -> (fn() -> T)? {
+    guard: state.guard_read()
+    guard.value.compute.copy()
+}
+
+priv reactive_computed_store: fn<T>(state: Shared<ReactiveComputedState<T>>, next: T) -> T? {
+    ^guard: state.guard_edit()
+    prev: guard.value.value.copy()
+    guard.value.value = Val(next.copy())
+    if guard.value.initialized {
+        guard.value.version = guard.value.version + 1
+    } else {
+        guard.value.initialized = true
+    }
+    prev
 }
 
 Computed: struct<T> {
-    value: T,
-    version: Int,
+    priv node_id: Int,
+    priv obs_id: Int,
+    priv rt_obs: Int,
+    priv state: Shared<ReactiveComputedState<T>>,
+
+    priv ensure_fresh: fn(self) {
+        if self.obs_id == 0 { return }
+        if !reactive_engine_begin_computed(self.obs_id) { return }
+        rt.observer_enter(self.rt_obs)
+        #Defer {
+            rt.observer_leave(self.rt_obs)
+            reactive_engine_finish_computed(self.obs_id)
+        }
+        if reactive_computed_fn<T>(self.state) == .Val(compute_fn) {
+            next_val: compute_fn()
+            _: reactive_computed_store<T>(self.state, next_val)
+        }
+    }
+
+    get: fn(self) -> T {
+        reactive_track_read(self.node_id)
+        self.ensure_fresh()
+        guard: self.state.guard_read()
+        if guard.value.value == .Val(v) { return v.copy() }
+        panic("reactive computed read before initialization")
+    }
+
+    peek: fn(self) -> T {
+        self.ensure_fresh()
+        guard: self.state.guard_read()
+        if guard.value.value == .Val(v) { return v.copy() }
+        panic("reactive computed read before initialization")
+    }
+
+    version: fn(self) -> Int {
+        self.ensure_fresh()
+        guard: self.state.guard_read()
+        guard.value.version
+    }
 }
 
+priv computed_static: fn<T>(value: T, initial_version: Int) -> Computed<T> {
+    node_id: reactive_alloc_node()
+    Computed<T>{
+        node_id: node_id,
+        obs_id: 0,
+        rt_obs: 0,
+        state: Shared{ReactiveComputedState<T>{
+            node_id: node_id,
+            obs_id: 0,
+            rt_obs: 0,
+            value: Val(value.copy()),
+            version: initial_version,
+            initialized: true,
+            compute: None,
+        }},
+    }
+}
+
+/// A lazily memoized reactive computation.
+computed: fn<T>(compute: fn() -> T) -> Computed<T> {
+    node_id: reactive_alloc_node()
+    obs_id: reactive_register_computed(node_id)
+    rt_obs: rt.observer_new(true, fn() {
+        reactive_computed_on_host_notify(obs_id, node_id)
+    })
+    cell: Computed<T>{
+        node_id: node_id,
+        obs_id: obs_id,
+        rt_obs: rt_obs,
+        state: Shared{ReactiveComputedState<T>{
+            node_id: node_id,
+            obs_id: obs_id,
+            rt_obs: rt_obs,
+            value: None,
+            version: 0,
+            initialized: false,
+            compute: Val(compute.copy()),
+        }},
+    }
+    cell.ensure_fresh()
+    cell
+}
+
+/// The computed value.
+///
+/// ```jet
+/// computed_get(computed(fn() -> String { "ready" })) // => ready
+/// ```
+computed_get: fn<T>(c: Computed<T>) -> T { c.get() }
+
+/// `c` holding `value`, one version later.
+///
+/// ```jet
+/// c: computed_set(computed(fn() -> Int { 2 }), 9)
+/// computed_get(c) // => 9
+/// computed_version(c) // => 1
+/// ```
+computed_set: fn<T>(c: Computed<T>, value: T) -> Computed<T> {
+    computed_static<T>(value, c.version() + 1)
+}
+
+/// `c` with `delta` added, one version later.
+///
+/// ```jet
+/// c: computed_update(computed(fn() -> Int { 2 }), 3)
+/// computed_get(c) // => 5
+/// computed_version(c) // => 1
+/// ```
+computed_update: fn(c: Computed<Int>, delta: Int) -> Computed<Int> {
+    computed_set(c, c.peek() + delta)
+}
+
+/// How many times the value has been set.
+///
+/// ```jet
+/// computed_version(computed(fn() -> Int { 2 })) // => 0
+/// ```
+computed_version: fn<T>(c: Computed<T>) -> Int { c.version() }
+
 Derived: struct<T> {
-    value: T,
-    version: Int,
+    priv inner: Computed<T>,
+
+    get: fn(self) -> T { self.inner.get() }
+
+    peek: fn(self) -> T { self.inner.peek() }
+
+    version: fn(self) -> Int { self.inner.version() }
+}
+
+/// A lazily memoized derived reactive value.
+derived: fn<T>(compute: fn() -> T) -> Derived<T> {
+    Derived<T>{inner: computed<T>(compute)}
+}
+
+// ---- Effect ----------------------------------------------------------------
+
+priv ReactiveEffectOwner: struct {
+    rt_obs: Int,
+
+    impl Close {
+        close: fn(^^self) {
+            rt.observer_drop(self.rt_obs)
+        }
+    }
 }
 
 Effect: struct {
-    last: Int,
-    active: Bool,
+    last: Int{0},
+    active: Bool{false},
+    priv rt_obs: Int{0},
+    priv _owner: Shared<ReactiveEffectOwner>?{None},
+
+    is_active: fn(self) -> Bool {
+        if self.rt_obs != 0 { return rt.observer_active(self.rt_obs) }
+        self.active
+    }
+
+    unsubscribe: fn(self) {
+        if self.rt_obs != 0 { rt.observer_unsubscribe(self.rt_obs) }
+    }
+}
+
+/// Runs `body` now and again whenever a signal, derived value, or reactive
+/// `Shared`/`Cell`/`Slots` field it read changes, until unsubscribed or dropped.
+autorun: fn(body: fn()) -> Effect {
+    action: body.copy()
+    rt_obs: rt.observer_new(false, fn() {
+        reactive_push_sentinel()
+        #Defer { reactive_pop_observer() }
+        action()
+    })
+    eff: Effect{
+        last: 0,
+        active: true,
+        rt_obs: rt_obs,
+        _owner: Val(Shared{ReactiveEffectOwner{rt_obs: rt_obs}}),
+    }
+    rt.observer_run(rt_obs)
+    eff
 }
 
 /// `e`, stopped: it keeps its last value and runs no more.
@@ -48,64 +655,7 @@ unsubscribe: fn(e: Effect) -> Effect { Effect{last: e.last, active: false} }
 /// ```jet
 /// is_active(Effect{last: 0, active: true}) // => true
 /// ```
-is_active: fn(e: Effect) -> Bool { e.active }
-
-/// A signal holding `value`, at version 0.
-///
-/// ```jet
-/// sig: signal(5)
-/// get(sig) // => 5
-/// version(sig) // => 0
-/// ```
-signal: fn<T>(value: T) -> Signal<T> { Signal<T>{value: value.copy(), version: 0} }
-
-/// `sig` holding `value`, one version later.
-///
-/// ```jet
-/// sig: set(signal(5), 7)
-/// get(sig) // => 7
-/// version(sig) // => 1
-/// ```
-set: fn<T>(sig: Signal<T>, value: T) -> Signal<T> {
-    Signal<T>{value: value.copy(), version: sig.version + 1}
-}
-
-/// `sig` holding `value`, one version later; `sig` as it was when it already holds `value`.
-///
-/// ```jet
-/// sig: signal(5)
-/// version(set_if_changed(sig, 5)) // => 0
-/// version(set_if_changed(sig, 6)) // => 1
-/// ```
-set_if_changed: fn(sig: Signal<Int>, value: Int) -> Signal<Int> {
-    if sig.value == value { return sig.copy() }
-    set(sig, value)
-}
-
-/// Whether `value` differs from the signal's value.
-///
-/// ```jet
-/// changed(signal(5), 6) // => true
-/// ```
-changed: fn(sig: Signal<Int>, value: Int) -> Bool { sig.value != value }
-
-/// `c` with `delta` added, one version later.
-///
-/// ```jet
-/// c: computed_update(Computed<Int>{value: 2, version: 0}, 3)
-/// computed_get(c) // => 5
-/// computed_version(c) // => 1
-/// ```
-computed_update: fn(c: Computed<Int>, delta: Int) -> Computed<Int> {
-    computed_set(c, c.value + delta)
-}
-
-/// How many times the value has been set.
-///
-/// ```jet
-/// computed_version(Computed<Int>{value: 2, version: 4}) // => 4
-/// ```
-computed_version: fn<T>(c: Computed<T>) -> Int { c.version }
+is_active: fn(e: Effect) -> Bool { e.is_active() }
 
 /// `e` run with `value`, unless it is active and last ran with that value.
 ///
@@ -115,7 +665,7 @@ computed_version: fn<T>(c: Computed<T>) -> Int { c.version }
 /// effect_last(effect_run_if(e, 4)) // => 4
 /// ```
 effect_run_if: fn(e: Effect, value: Int) -> Effect {
-    if e.active && e.last == value { return e.copy() }
+    if e.is_active() && e.last == value { return e.copy() }
     effect_run(e, value)
 }
 
@@ -125,48 +675,7 @@ effect_run_if: fn(e: Effect, value: Int) -> Effect {
 /// effect_changed(Effect{last: 3, active: true}, 3) // => false
 /// effect_changed(Effect{last: 3, active: true}, 4) // => true
 /// ```
-effect_changed: fn(e: Effect, value: Int) -> Bool { !e.active || e.last != value }
-
-/// The signal's value.
-///
-/// ```jet
-/// get(signal("ready")) // => ready
-/// ```
-get: fn<T>(sig: Signal<T>) -> T { sig.value.copy() }
-
-/// How many times the signal has been set.
-///
-/// ```jet
-/// version(set(signal(1), 2)) // => 1
-/// ```
-version: fn<T>(sig: Signal<T>) -> Int { sig.version }
-
-/// `sig` with `delta` added, one version later.
-///
-/// ```jet
-/// sig: update(signal(5), 2)
-/// get(sig) // => 7
-/// version(sig) // => 1
-/// ```
-update: fn(sig: Signal<Int>, delta: Int) -> Signal<Int> { set(sig, sig.value + delta) }
-
-/// The computed value.
-///
-/// ```jet
-/// computed_get(Computed<String>{value: "ready", version: 0}) // => ready
-/// ```
-computed_get: fn<T>(c: Computed<T>) -> T { c.value.copy() }
-
-/// `c` holding `value`, one version later.
-///
-/// ```jet
-/// c: computed_set(Computed<Int>{value: 2, version: 0}, 9)
-/// computed_get(c) // => 9
-/// computed_version(c) // => 1
-/// ```
-computed_set: fn<T>(c: Computed<T>, value: T) -> Computed<T> {
-    Computed<T>{value: value.copy(), version: c.version + 1}
-}
+effect_changed: fn(e: Effect, value: Int) -> Bool { !e.is_active() || e.last != value }
 
 /// `e`, active and last run with `value`.
 ///
@@ -176,7 +685,7 @@ computed_set: fn<T>(c: Computed<T>, value: T) -> Computed<T> {
 /// effect_last(e) // => 4
 /// ```
 effect_run: fn(e: Effect, value: Int) -> Effect {
-    if !e.active || e.last != value { return Effect{last: value, active: true} }
+    if !e.is_active() || e.last != value { return Effect{last: value, active: true} }
     e.copy()
 }
 
@@ -186,3 +695,297 @@ effect_run: fn(e: Effect, value: Int) -> Effect {
 /// effect_last(Effect{last: 7, active: true}) // => 7
 /// ```
 effect_last: fn(e: Effect) -> Int { e.last }
+
+// ---- Pure-Jet reactive engine tests ----------------------------------------
+
+priv rt_inc: fn(counter: Shared<Int>) -> Int {
+    ^g: counter.guard_edit()
+    g.value = g.value + 1
+    g.value
+}
+
+priv rt_push_int: fn(target: Shared<[Int]>, value: Int) {
+    ^g: target.guard_edit()
+    g.value.push(value)
+}
+
+priv rt_push_str: fn(target: Shared<[String]>, value: String) {
+    ^g: target.guard_edit()
+    g.value.push(value.copy())
+}
+
+priv rt_set_effect: fn(slot: Shared<Effect?>, eff: Effect) {
+    ^g: slot.guard_edit()
+    g.value = Val(eff.copy())
+}
+
+priv rt_scoped_effect_helper: fn(sig: Signal<Int>, log: Shared<[Int]>) {
+    eff: autorun(fn() {
+        rt_push_int(log, sig.get())
+    })
+    assert(eff.is_active())
+    sig.set(2)
+}
+
+#Test("pure-Jet Signal supports read, write, version, update, set_if_changed, and strings") {
+    count: signal(10)
+    assert_eq(count.get(), 10)
+    assert_eq(count.peek(), 10)
+    assert_eq(count.version(), 0)
+
+    count.set(25)
+    assert_eq(count.get(), 25)
+    assert_eq(count.version(), 1)
+
+    count.update(fn(v: Int) -> Int { v + 5 })
+    assert_eq(count.get(), 30)
+    assert_eq(count.version(), 2)
+
+    assert(!reactive_signal_set_if_changed(count, 30))
+    assert_eq(count.version(), 2)
+    assert(reactive_signal_set_if_changed(count, 31))
+    assert_eq(count.get(), 31)
+    assert_eq(count.version(), 3)
+
+    label: signal("world")
+    greeting: derived(fn() -> String { "hello, {label.get()}" })
+    assert_eq(greeting.get(), "hello, world")
+    assert_eq(greeting.version(), 0)
+    label.set("jet")
+    assert_eq(greeting.get(), "hello, jet")
+    assert_eq(greeting.version(), 1)
+}
+
+#Test("pure-Jet Computed memoizes reads and lazily invalidates across multiple writes") {
+    base: signal(3)
+    evals: Shared{0}
+    doubled: computed(fn() -> Int {
+        _: rt_inc(evals)
+        base.get() * 2
+    })
+    assert_eq(evals.guard_read().value, 1)
+    assert_eq(doubled.get(), 6)
+    assert_eq(doubled.get(), 6)
+    assert_eq(doubled.peek(), 6)
+    assert_eq(evals.guard_read().value, 1)
+    assert_eq(doubled.version(), 0)
+
+    base.set(4)
+    base.set(5)
+    base.set(7)
+    assert_eq(evals.guard_read().value, 1)
+
+    assert_eq(doubled.get(), 14)
+    assert_eq(evals.guard_read().value, 2)
+    assert_eq(doubled.version(), 1)
+    assert_eq(doubled.get(), 14)
+    assert_eq(evals.guard_read().value, 2)
+
+    base.set(9)
+    assert_eq(evals.guard_read().value, 2)
+    assert_eq(doubled.peek(), 18)
+    assert_eq(evals.guard_read().value, 3)
+    assert_eq(doubled.get(), 18)
+    assert_eq(evals.guard_read().value, 3)
+}
+
+#Test("pure-Jet reactive_batch coalesces writes, nests cleanly, and keeps mid-batch computed reads fresh") {
+    a: signal(1)
+    b: signal(10)
+    sum: computed(fn() -> Int { a.get() + b.get() })
+    seen: Shared{[Int]{}}
+    eff: autorun(fn() {
+        rt_push_int(seen, sum.get())
+    })
+    assert_eq(seen.guard_read().value.len(), 1)
+    assert_eq(seen.guard_read().value[0], 11)
+
+    mid_sum: reactive_batch<Int>(fn() -> Int {
+        a.set(2)
+        b.set(20)
+        assert_eq(seen.guard_read().value.len(), 1)
+        inside: reactive_batch<Int>(fn() -> Int {
+            a.set(5)
+            sum.get()
+        })
+        assert_eq(seen.guard_read().value.len(), 1)
+        b.set(50)
+        inside
+    })
+    assert_eq(mid_sum, 25)
+    assert_eq(seen.guard_read().value.len(), 2)
+    assert_eq(seen.guard_read().value[1], 55)
+    eff.unsubscribe()
+}
+
+#Test("pure-Jet peek and reactive_untracked read without subscribing enclosing observers") {
+    watched: signal(1)
+    peeked: signal(100)
+    hidden: signal(1000)
+    runs: Shared{0}
+    last: Shared{0}
+    eff: autorun(fn() {
+        _: rt_inc(runs)
+        w: watched.get()
+        p: peeked.peek()
+        h: reactive_untracked<Int>(fn() -> Int {
+            nested: reactive_untracked<Int>(fn() -> Int { hidden.get() })
+            nested
+        })
+        ^g: last.guard_edit()
+        g.value = w + p + h
+    })
+    assert_eq(runs.guard_read().value, 1)
+    assert_eq(last.guard_read().value, 1101)
+
+    peeked.set(200)
+    hidden.set(2000)
+    assert_eq(runs.guard_read().value, 1)
+
+    watched.set(2)
+    assert_eq(runs.guard_read().value, 2)
+    assert_eq(last.guard_read().value, 2202)
+    eff.unsubscribe()
+}
+
+#Test("pure-Jet reactive graph guarantees glitch-free symmetric and asymmetric diamond propagation") {
+    source: signal(1)
+    left_evals: Shared{0}
+    right_evals: Shared{0}
+    comb_evals: Shared{0}
+    left: computed(fn() -> Int {
+        _: rt_inc(left_evals)
+        source.get() * 2
+    })
+    right: computed(fn() -> Int {
+        _: rt_inc(right_evals)
+        source.get() + 10
+    })
+    combined: computed(fn() -> Int {
+        _: rt_inc(comb_evals)
+        left.get() + right.get()
+    })
+    log: Shared{[String]{}}
+    eff: autorun(fn() {
+        rt_push_str(log, "{left.get()}+{right.get()}={combined.get()}")
+    })
+    assert_eq(log.guard_read().value.join("|"), "2+11=13")
+    assert_eq(left_evals.guard_read().value, 1)
+    assert_eq(right_evals.guard_read().value, 1)
+    assert_eq(comb_evals.guard_read().value, 1)
+
+    source.set(5)
+    assert_eq(log.guard_read().value.join("|"), "2+11=13|10+15=25")
+    assert_eq(left_evals.guard_read().value, 2)
+    assert_eq(right_evals.guard_read().value, 2)
+    assert_eq(comb_evals.guard_read().value, 2)
+    eff.unsubscribe()
+
+    a: signal(1)
+    b_evals: Shared{0}
+    c_evals: Shared{0}
+    d_evals: Shared{0}
+    b: computed(fn() -> Int {
+        _: rt_inc(b_evals)
+        a.get() * 3
+    })
+    c: computed(fn() -> Int {
+        _: rt_inc(c_evals)
+        b.get() + 1
+    })
+    d: computed(fn() -> Int {
+        _: rt_inc(d_evals)
+        a.get() + c.get()
+    })
+    asym_log: Shared{[Int]{}}
+    asym_eff: autorun(fn() {
+        rt_push_int(asym_log, d.get())
+    })
+    assert_eq(asym_log.guard_read().value.len(), 1)
+    assert_eq(asym_log.guard_read().value[0], 5)
+
+    a.set(4)
+    assert_eq(asym_log.guard_read().value.len(), 2)
+    assert_eq(asym_log.guard_read().value[1], 17)
+    assert_eq(b_evals.guard_read().value, 2)
+    assert_eq(c_evals.guard_read().value, 2)
+    assert_eq(d_evals.guard_read().value, 2)
+    asym_eff.unsubscribe()
+}
+
+#Test("pure-Jet reactive effects prune stale conditional dependencies and clean up on unsubscribe and drop") {
+    choose_left: signal(true)
+    left: signal(1)
+    right: signal(10)
+    branch_log: Shared{[Int]{}}
+    branch_eff: autorun(fn() {
+        val: if choose_left.get() { left.get() } else { right.get() }
+        rt_push_int(branch_log, val)
+    })
+    choose_left.set(false)
+    left.set(999)
+    right.set(11)
+    assert_eq(branch_log.guard_read().value.len(), 3)
+    assert_eq(branch_log.guard_read().value[0], 1)
+    assert_eq(branch_log.guard_read().value[1], 10)
+    assert_eq(branch_log.guard_read().value[2], 11)
+
+    assert(branch_eff.is_active())
+    branch_eff.unsubscribe()
+    branch_eff.unsubscribe()
+    assert(!branch_eff.is_active())
+    right.set(12)
+    assert_eq(branch_log.guard_read().value.len(), 3)
+
+    drop_sig: signal(1)
+    drop_log: Shared{[Int]{}}
+    rt_scoped_effect_helper(drop_sig, drop_log)
+    drop_sig.set(3)
+    assert_eq(drop_log.guard_read().value.len(), 2)
+    assert_eq(drop_log.guard_read().value[0], 1)
+    assert_eq(drop_log.guard_read().value[1], 2)
+
+    trig: signal(0)
+    mid_hits: Shared{[Int]{}}
+    later_slot: Shared{Effect?{None}}
+    first_eff: autorun(fn() {
+        v: trig.get()
+        rt_push_int(mid_hits, v)
+        if v > 0 {
+            if later_slot.guard_read().value == .Val(s) { s.unsubscribe() }
+        }
+    })
+    second_eff: autorun(fn() {
+        rt_push_int(mid_hits, trig.get() * 100)
+    })
+    rt_set_effect(later_slot, second_eff)
+    assert_eq(mid_hits.guard_read().value.len(), 2)
+    trig.set(5)
+    assert_eq(mid_hits.guard_read().value.len(), 3)
+    assert_eq(mid_hits.guard_read().value[2], 5)
+    assert(!second_eff.is_active())
+    first_eff.unsubscribe()
+
+    self_sig: signal(1)
+    down_sig: signal(0)
+    self_runs: Shared{0}
+    down_vals: Shared{[Int]{}}
+    down_eff: autorun(fn() {
+        rt_push_int(down_vals, down_sig.get())
+    })
+    self_eff: autorun(fn() {
+        _: rt_inc(self_runs)
+        v: self_sig.get()
+        if v == 2 {
+            self_sig.set(3)
+            down_sig.set(30)
+        }
+    })
+    self_sig.set(2)
+    assert_eq(self_runs.guard_read().value, 2)
+    assert_eq(self_sig.peek(), 3)
+    assert_eq(down_vals.guard_read().value.len(), 2)
+    assert_eq(down_vals.guard_read().value[1], 30)
+    self_eff.unsubscribe()
+    down_eff.unsubscribe()
+}

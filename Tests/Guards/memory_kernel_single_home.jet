@@ -1,10 +1,12 @@
 // The memory kernel's single home. Core's kernel file (Core/Mem/Mem.jet, the
 // `Mem` entry of Core's `policy.memory`) declares each raw memory primitive
-// exactly once, with its precondition stated in the `#Unsafe` gate it opens.
-// No other compiler, Core or Jetpack source declares one of those names, every
-// `.Kernel([...])` a shipped package names is a real file or folder, and the
-// unsafe ratchet's count of raw memory regions outside a kernel stays zero, so
-// E3113 holds everywhere a package does not name the file.
+// exactly once, with its precondition stated in the `#Unsafe` gate it opens,
+// and each item of the table seam Core's tables store through (MKSH_SEAM)
+// exactly once. No other compiler, Core or Jetpack source declares one of
+// those names, every `.Kernel([...])` a shipped package names is a real file
+// or folder, and the unsafe ratchet's count of raw memory regions outside a
+// kernel stays zero, so E3113 holds everywhere a package does not name the
+// file.
 use mksh_files: core.files
 
 MKSH_KERNEL: "Core/Mem/Mem.jet"
@@ -45,11 +47,32 @@ MKSH_PRIMITIVES: [MkshPrimitive]{
     MkshPrimitive{name: "__view_from_raw", action: "view over raw memory", unique: true},
 }
 
+// One item of the table seam: the buffer Core's tables keep their storage
+// in and the layout and key intrinsics it reads. Each is safe to name, so it
+// opens no gate, but its one home is still the kernel.
+MkshSeam: struct {
+    name: String,
+    // The declaration keyword after `name:` (`fn`, `struct`).
+    form: String,
+    action: String,
+}
+
+MKSH_SEAM: [MkshSeam]{
+    MkshSeam{name: "RawTableBuf", form: "struct", action: "table storage"},
+    MkshSeam{name: "__type_align", form: "fn", action: "layout query"},
+    MkshSeam{name: "__hash_key", form: "fn", action: "key hash"},
+}
+
 // Whether `line` declares a top-level function `name`: the line starts at
 // column 0 and `name: fn` follows the line start or the gate before it.
-mksh_declares: fn(line: String, name: String) -> Bool {
+mksh_declares: fn(line: String, name: String) -> Bool { mksh_declares_as(line, name, "fn") }
+
+// Whether `line` declares a top-level `form` (`fn`, `struct`) named `name`,
+// read as mksh_declares reads a function.
+mksh_declares_as: fn(line: String, name: String, form: String) -> Bool {
     if line.starts_with(" ") || line.starts_with("\t") || line.starts_with("//") { return false }
-    line.starts_with("{name}: fn") || line.contains(" {name}: fn") || line.contains("){name}: fn")
+    head: "{name}: {form}"
+    line.starts_with(head) || line.contains(" {head}") || line.contains("){head}")
 }
 
 mksh_walk: fn(path: String, out: ^[String]) {
@@ -123,15 +146,33 @@ mksh_home_findings: fn(source: String) -> [String] {
     findings
 }
 
-#Test("the memory kernel declares each raw memory primitive once, with its precondition") {
+// The table seam's declarations in the kernel `source`: one finding per
+// item it does not declare exactly once.
+mksh_seam_findings: fn(source: String) -> [String] {
+    ^findings: [String]{}
+    lines: source.split("\n").to_list()
+    loop seam in MKSH_SEAM {
+        ^count: 0
+        loop line in lines {
+            if mksh_declares_as(line, seam.name, seam.form) { count += 1 }
+        }
+        if count != 1 {
+            findings.push("{MKSH_KERNEL}: `{seam.name}` ({seam.action}) is declared {count} times; the kernel declares each table seam item once")
+        }
+    }
+    findings
+}
+
+#Test("the memory kernel declares each raw memory primitive once, with its precondition, and each table seam item once") {
     guards_enter_root()
     source: mksh_files.read(MKSH_KERNEL) !! panic("read {MKSH_KERNEL}: {err}")
     assert_eq(mksh_home_findings(source).join("\n"), "")
+    assert_eq(mksh_seam_findings(source).join("\n"), "")
     core: mksh_files.read("Core/package.jet") !! panic("read Core/package.jet: {err}")
     assert(mksh_kernel_entries(core).contains("Mem"), "Core's policy.memory must name its kernel folder `Mem`")
 }
 
-#Test("no source outside the memory kernel declares a raw memory primitive") {
+#Test("no source outside the memory kernel declares a raw memory primitive or a table seam item") {
     guards_enter_root()
     ^sources: [String]{}
     loop root in MKSH_ROOTS { mksh_walk(root, ^sources) }
@@ -144,6 +185,11 @@ mksh_home_findings: fn(source: String) -> [String] {
             loop primitive in MKSH_PRIMITIVES {
                 if primitive.unique && mksh_declares(line, primitive.name) {
                     findings.push("{path}: declares `{primitive.name}`, a primitive whose one home is {MKSH_KERNEL}")
+                }
+            }
+            loop seam in MKSH_SEAM {
+                if mksh_declares_as(line, seam.name, seam.form) {
+                    findings.push("{path}: declares `{seam.name}`, a table seam item whose one home is {MKSH_KERNEL}")
                 }
             }
         }
@@ -186,6 +232,17 @@ mksh_home_findings: fn(source: String) -> [String] {
     assert(!mksh_declares("// alloc_raw: fn is the kernel's", "alloc_raw"))
     assert_eq(mksh_kernel_entries("policy: {{\n    memory: .Kernel([\"Source/A.jet\", \"Source/B.jet\"]),\n}}"), [String]{"Source/A.jet", "Source/B.jet"})
     assert_eq(mksh_kernel_entries("name: \"x\""), [String]{})
+    assert(mksh_declares_as("priv RawTableBuf: struct<H, E> {{", "RawTableBuf", "struct"))
+    assert(!mksh_declares_as("priv RawTableBufView: struct {{", "RawTableBuf", "struct"))
+    assert(!mksh_declares_as("priv MyRawTableBuf: struct {{", "RawTableBuf", "struct"))
+    assert(!mksh_declares("priv RawTableBuf: struct<H, E> {{", "RawTableBuf"))
+    assert(mksh_declares("#Builtin.Role(.InlineHashKey) priv __hash_key: fn<K>(key: K) -> Int {{", "__hash_key"))
+    // A seam item the kernel leaves out, or declares twice, is named.
+    seam_source: "priv RawTableBuf: struct<H, E> {{\n}}\npriv __type_align: fn<T>() -> Int {{ 8 }}\npriv __type_align: fn<T>() -> Int {{ 8 }}\n"
+    assert_eq(mksh_seam_findings(seam_source), [String]{
+        "{MKSH_KERNEL}: `__type_align` (layout query) is declared 2 times; the kernel declares each table seam item once",
+        "{MKSH_KERNEL}: `__hash_key` (key hash) is declared 0 times; the kernel declares each table seam item once",
+    })
     // A gate reads the same on the declaration's line, on its own line above
     // it, and wrapped as a marker group; a comment or another item above ends
     // the markers.

@@ -1833,3 +1833,134 @@ Language: trait {
     // The import root the implementing bridge package owns.
     root: String,
 }
+
+// Pure-Jet `#Memo` statistics record layout (`name.cache()`): exact fields of
+// `MemoStats` (`hits`, `misses`, `size`, `bound`). Kept `priv MemoCacheStats`
+// during Stage-1 bootstrap until `MemoStats` is registered in `Core.rows` /
+// removed from `SEMA_RESERVED_TYPES`, then promoted in-place to `MemoStats`.
+priv MemoCacheStats: struct {
+    hits: Int,
+    misses: Int,
+    size: Int,
+    bound: String,
+}
+
+// Pure-Jet `#Memo` result store state: MRU-ordered entry handles, hit/miss
+// counters, bounded LRU eviction (`bound < 0` unbounded, `bound == 0` never
+// retains), stats snapshots, and per-test drain/reset.
+priv MemoCacheStore: struct {
+    entries: [I64]{[]},
+    hits: Int{0},
+    misses: Int{0},
+
+    new: fn() -> MemoCacheStore { MemoCacheStore{} }
+
+    len: fn(self) -> Int { self.entries.len() }
+
+    entry: fn(self, index: Int) -> I64 { self.entries[index] }
+
+    // Entry `index` matched: increment hit count and promote it to front (MRU).
+    hit: fn(^self, index: Int) {
+        self.hits += 1
+        if index <= 0 || index >= self.entries.len() { return }
+        matched: self.entries[index]
+        ^at: index
+        loop at > 0 {
+            self.entries[at] = self.entries[at - 1]
+            at -= 1
+        }
+        self.entries[0] = matched
+    }
+
+    // No entry matched: increment miss count.
+    miss: fn(^self) { self.misses += 1 }
+
+    // File `entry` at the front (MRU). Returns the evicted LRU entry when
+    // `bound == 0` or `bound > 0 && len + 1 > bound`, else 0.
+    file: fn(^self, entry: I64, bound: Int) -> I64 {
+        if bound == 0 { return entry }
+        count: self.entries.len()
+        self.entries.push(I64{0})
+        ^at: count
+        loop at > 0 {
+            self.entries[at] = self.entries[at - 1]
+            at -= 1
+        }
+        self.entries[0] = entry
+        if bound > 0 && count + 1 > bound {
+            return self.entries.pop() ?? I64{0}
+        }
+        I64{0}
+    }
+
+    // Snapshot the store's counters and bound as a `MemoCacheStats` record.
+    stats: fn(self, bound: String) -> MemoCacheStats {
+        MemoCacheStats{hits: self.hits, misses: self.misses, size: self.entries.len(), bound: bound.copy()}
+    }
+
+    // Drain all entries and reset counters for per-test isolation.
+    drain: fn(^self) -> [I64] {
+        drained: self.entries.move()
+        self.entries = [I64]{}
+        self.hits = 0
+        self.misses = 0
+        drained
+    }
+}
+
+#Test("MemoCacheStats and MemoCacheStore preserve MRU hit order, LRU eviction, stats, and reset") {
+    initial: MemoCacheStore.new()
+    s0: initial.stats("128")
+    assert_eq(s0.hits, 0)
+    assert_eq(s0.misses, 0)
+    assert_eq(s0.size, 0)
+    assert_eq(s0.bound, "128")
+
+    // Zero bound evicts immediately without storing.
+    ^zero_store: MemoCacheStore.new()
+    zero_store.miss()
+    assert_eq(zero_store.file(I64{10}, 0), I64{10})
+    assert_eq(zero_store.len(), 0)
+    assert_eq(zero_store.stats("0").misses, 1)
+
+    // Bounded LRU store: promote hit to MRU, evict oldest on overflow.
+    ^bounded: MemoCacheStore.new()
+    bounded.miss()
+    assert_eq(bounded.file(I64{100}, 2), I64{0})
+    bounded.miss()
+    assert_eq(bounded.file(I64{200}, 2), I64{0})
+    // Order is [200, 100]; hit index 1 promotes 100 -> [100, 200].
+    bounded.hit(1)
+    assert_eq(bounded.entry(0), I64{100})
+    assert_eq(bounded.entry(1), I64{200})
+    // Filing 300 evicts 200 -> [300, 100].
+    bounded.miss()
+    assert_eq(bounded.file(I64{300}, 2), I64{200})
+    assert_eq(bounded.entry(0), I64{300})
+    assert_eq(bounded.entry(1), I64{100})
+    sb: bounded.stats("2")
+    assert_eq(sb.hits, 1)
+    assert_eq(sb.misses, 3)
+    assert_eq(sb.size, 2)
+    assert_eq(sb.bound, "2")
+
+    // Drain clears entries and counters for test reset.
+    drained: bounded.drain()
+    assert_eq(drained.len(), 2)
+    assert_eq(drained[0], I64{300})
+    assert_eq(drained[1], I64{100})
+    after_reset: bounded.stats("2")
+    assert_eq(after_reset.hits, 0)
+    assert_eq(after_reset.misses, 0)
+    assert_eq(after_reset.size, 0)
+
+    // Unbounded store retains every filed entry.
+    ^unbounded: MemoCacheStore.new()
+    assert_eq(unbounded.file(I64{1}, -1), I64{0})
+    assert_eq(unbounded.file(I64{2}, -1), I64{0})
+    assert_eq(unbounded.file(I64{3}, -1), I64{0})
+    su: unbounded.stats("none")
+    assert_eq(su.size, 3)
+    assert_eq(su.bound, "none")
+}
+

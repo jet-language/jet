@@ -1394,20 +1394,14 @@ ir_builtin_on: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, ty: TypeID, receive
     if mutates { ir_make_unique(^m, p, ^b, subject) }
     bool_row: ir_type_row(^m, TYPE_ID_BOOL) ?? 0
     int_row: ir_type_row(^m, TYPE_ID_INT) ?? 0
-    if operation == .KeyOrdered(descending, from) {
-        return ir_key_ordered(^m, p, ^b, ty, descending, from, subject, operands, span)
-    }
     if operation == .RangeRev {
         return ir_range_rev(^m, p, ^b, ty, subject, span)
     }
-    if operation == .SetFrom || operation == .SortedSetFrom || !type_is_none(ir_set_element(m, p, receiver_ty)) {
+    if operation == .SetFrom || !type_is_none(ir_set_element(m, p, receiver_ty)) {
         set_route: ir_builtin_route_plan(m, p, operation, receiver_ty, ty, ir_failure_carrier_for_type(m, p, ty)) ?? return ir_fail_slot(^b, span, "builtin {ir_builtin_name(operation)} has no route on {receiver_ty:Debug}")
         result: ir_set_builtin(^m, p, ^b, ty, set_route.symbol, subject, operands, span) ?? return ir_fail_slot(^b, span, "set builtin {set_route.symbol}")
-        if mutates || operation == .SetFrom || operation == .SortedSetFrom { return result }
+        if mutates || operation == .SetFrom { return result }
         return ir_end_builtin_receiver(^m, p, ^b, subject, result, span)
-    }
-    if !type_is_none(ir_tally_element(m, p, receiver_ty)) {
-        return ir_tally_builtin(^m, p, ^b, ty, operation, subject, operands, span)
     }
     if !type_is_none(ir_map_entry_type(^m, p, receiver_ty)) {
         map_route: ir_builtin_route_plan(m, p, operation, receiver_ty, ty, ir_failure_carrier_for_type(m, p, ty)) ?? return ir_fail_slot(^b, span, "builtin {ir_builtin_name(operation)} has no route on {receiver_ty:Debug}")
@@ -1604,74 +1598,6 @@ ir_builtin_on: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, ty: TypeID, receive
         }
     }
     ir_builtin_route(^m, p, ^b, ty, receiver_ty, operation, operands, span)
-}
-
-// A Tally builtin over its ordered [T: Int] carrier: `add(x)` counts `x`
-// once more, `remove(x)` once less (its entry goes at zero, an absent `x`
-// stays absent), `count(x)` is its count (0 when absent), `has(x)` whether it
-// is counted, and `len()` / `is_empty()` read the distinct elements.
-ir_tally_builtin: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, ty: TypeID, operation: TBuiltinOp, tally: Int, operands: [Int], span: Span) -> Int {
-    row: b.f.slot_type[tally]
-    shape: ir_map_shape(^m, p, row) ?? return ir_fail_slot(^b, span, "Tally builtin {ir_builtin_name(operation)} on {ir_type_name(m, p, ir_row_ty(m, p, row))}")
-    int_row: ir_type_row(^m, TYPE_ID_INT) ?? 0
-    if operation == .LenList || operation == .IsEmpty {
-        length: ir_load_word(p, ^m, ^b, tally, 0)
-        zero: ir_word_const(^m, ^b, 0)
-        distinct: if operation == .IsEmpty { ir_bool_op(p, ^m, ^b, IROp.Eq, length, zero) } else { ir_load_at(m, ^b, tally, 0, int_row) }
-        ir_release(m, ^b, tally)
-        return distinct
-    }
-    keyed: operation == .BagAdd || operation == .BagRemove || operation == .BagCount || operation == .BagHas
-    if !keyed || operands.len() != 2 || operands[1] < 0 {
-        return ir_fail_slot(^b, span, "Tally builtin {ir_builtin_name(operation)}")
-    }
-    key: ir_adapt(^m, p, ^b, operands[1], shape.key.ty, span)
-    if ir_failed(b) { return -1 }
-    word_row: ir_word_row(^m)
-    found: ir_map_call(^m, p, ^b, row, "map.find", [Int]{tally, key}, word_row)
-    zero: ir_word_const(^m, ^b, 0)
-    present: ir_bool_op(p, ^m, ^b, IROp.Ge, found, zero)
-    if operation == .BagHas {
-        ir_release(m, ^b, key)
-        ir_release(m, ^b, tally)
-        return present
-    }
-    ^result: -1
-    if operation == .BagCount {
-        result = ir_fresh_temp(m, ^b, int_row)
-        ir_emit(^b.f, IROp.Const, result, 0, -1, -1, b.line)
-    }
-    ir_open_if(^b.f, present, b.line)
-    entries: ir_load_word(p, ^m, ^b, tally, 16)
-    entry: ir_element_address(p, ^m, ^b, entries, found, shape.stride)
-    count: ir_load_at(m, ^b, entry, shape.value.offset, shape.value.ty)
-    one: ir_int_constant(p, ^m, ^b, shape.value.ty, 1)
-    if operation == .BagCount { ir_emit(^b.f, IROp.Copy, result, count, -1, -1, b.line) } else if operation == .BagAdd {
-        next: ir_temp(m, ^b, shape.value.ty)
-        ir_emit(^b.f, IROp.Add, next, count, one, IR_OVERFLOW_TRAP, b.line)
-        ir_emit(^b.f, IROp.Store, -1, entry, shape.value.offset, next, b.line)
-    } else {
-        last: ir_bool_op(p, ^m, ^b, IROp.Le, count, one)
-        ir_open_if(^b.f, last, b.line)
-        option_id: ir_type_make(^m, p, TypeView.Option{inner: shape.value_ty.copy()})
-        option_row: ir_value_type(^m, p, option_id) ?? return ir_fail_slot(^b, span, "Tally remove result")
-        removed: ir_map_call(^m, p, ^b, row, "map.remove", [Int]{tally, key}, option_row)
-        ir_release(m, ^b, removed)
-        ir_else(^b.f, b.line)
-        next: ir_temp(m, ^b, shape.value.ty)
-        ir_emit(^b.f, IROp.Sub, next, count, one, IR_OVERFLOW_TRAP, b.line)
-        ir_emit(^b.f, IROp.Store, -1, entry, shape.value.offset, next, b.line)
-        ir_end(^b.f, b.line)
-    }
-    if operation == .BagAdd {
-        ir_else(^b.f, b.line)
-        first: ir_int_constant(p, ^m, ^b, shape.value.ty, 1)
-        ir_map_set(^m, p, ^b, row, tally, key, first)
-    }
-    ir_end(^b.f, b.line)
-    ir_release(m, ^b, key)
-    if operation == .BagCount { ir_release(m, ^b, tally) }
-    result
 }
 
 // `list.indexed()`: an Iter over the (index, item) pair of each element, in
@@ -2368,7 +2294,7 @@ ir_closure_method: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, ty: TypeID, rec
     // An Iter whose method has no Iter route runs the List method over its
     // items as they are pulled (ir_iter_walks).
     walks: ir_iter_walks(m, p, receiver_ty, operation)
-    if operation == .EachMap || operation == .MapAny || operation == .MapAll || operation == .MapFilter || operation == .MapMap || operation == .MapFlatMap || operation == .MapFold || operation == .BagAny {
+    if operation == .EachMap || operation == .MapAny || operation == .MapAll || operation == .MapFilter || operation == .MapMap || operation == .MapFlatMap || operation == .MapFold {
         return ir_closure_map_method(^m, p, ^b, ty, receiver, operation, args, span)
     }
     // A Float fold whose step is exactly `fn(acc, x) { acc + x }` adds in the
@@ -2523,7 +2449,7 @@ ir_closure_map_method: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, ty: TypeID,
         initial: ir_adapt(^m, p, ^b, operands[0], result_row, span)
         seed: if ir_kind_of(m, b, initial) == .Aggregate && !b.fresh[initial] { ir_copy_value(^m, p, ^b, initial, span) } else { initial }
         ir_store(^m, p, ^b, result, seed)
-    } else if operation == .MapAny || operation == .MapAll || operation == .BagAny {
+    } else if operation == .MapAny || operation == .MapAll {
         result = ir_temp(m, ^b, bool_row)
         ir_emit(^b.f, IROp.Const, result, if operation == .MapAll { 1 } else { 0 }, -1, -1, b.line)
     } else if operation == .MapFilter || operation == .MapMap || operation == .MapFlatMap {
@@ -2536,10 +2462,8 @@ ir_closure_map_method: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, ty: TypeID,
     value: ir_load_at(m, ^b, walk.item, shape.value.offset, shape.value.ty)
     if operation == {
         .EachMap -> { _: ir_call_closure(^m, p, ^b, callback, [Int]{key, value}, -1) }
-        .MapAny | .MapAll | .BagAny -> {
-            // A Tally's `any` lends each counted element alone.
-            lent: if operation == .BagAny { [Int]{key} } else { [Int]{key, value} }
-            test: ir_call_callback(^m, p, ^b, callback, callback_ty, lent, bool_row, span)
+        .MapAny | .MapAll -> {
+            test: ir_call_callback(^m, p, ^b, callback, callback_ty, [Int]{key, value}, bool_row, span)
             ^decided: test
             if operation == .MapAll {
                 no: ir_int_constant(p, ^m, ^b, bool_row, 0)
@@ -2569,7 +2493,7 @@ ir_closure_map_method: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, ty: TypeID,
             ir_walk_close(p, ^m, ^b, inner)
             ir_release(m, ^b, produced)
         }
-        .EditDisjoint | .Map | .MapMut | .TryMap | .Filter | .TryFilter | .Each | .EachMut | .TryEach | .MapFold | .ListBinarySearchBy | .ListMinMaxBy | .Find | .Any | .All | .CountWhere | .SortBy | .SortByDesc | .TrySortBy | .TrySortByDesc | .SortByCompare | .Reduce | .TakeWhile | .SkipWhile | .FlatMap | .Scan | .Position | .MinBy | .MaxBy | .MinByCompare | .MaxByCompare | .Fold | .GroupBy | .CountBy | .UpdateFirst | .Retain | .TryRetain | .Drain | .TryDrain | .ExtractIf | .TryExtractIf | .Splice | .TrySplice | .Partition | .DedupBy | .IsSortedBy | .ChunkWhile | .IntersperseWith | .FilterMap | .ParaMap | .ParaFilter | .ParaPartition | .ParaFold | .OptionMap | .ViewFold | .ViewMap -> {
+        .EditDisjoint | .Map | .MapMut | .TryMap | .Filter | .TryFilter | .Each | .EachMut | .TryEach | .MapFold | .ListBinarySearchBy | .ListMinMaxBy | .Find | .Any | .All | .CountWhere | .SortBy | .SortByDesc | .TrySortBy | .TrySortByDesc | .SortByCompare | .Reduce | .TakeWhile | .SkipWhile | .FlatMap | .Scan | .Position | .MinBy | .MaxBy | .MinByCompare | .MaxByCompare | .Fold | .GroupBy | .CountBy | .UpdateFirst | .Retain | .TryRetain | .Drain | .TryDrain | .ExtractIf | .TryExtractIf | .Splice | .TrySplice | .Partition | .DedupBy | .IsSortedBy | .ChunkWhile | .IntersperseWith | .FilterMap | .ParaMap | .ParaFilter | .ParaPartition | .ParaFold | .OptionMap | .ViewFold | .ViewMap | .BagAny -> {
             next_value: ir_call_callback(^m, p, ^b, callback, callback_ty, [Int]{result, key, value}, result_row, span)
             if ir_has_drop(m, b, result) { ir_emit(^b.f, IROp.Drop, -1, result, -1, -1, b.line) }
             if ir_kind_of(m, b, result) == .Aggregate {
@@ -5088,13 +5012,8 @@ ir_float_word: fn(p: IRProgram, m: ^IRModule, b: ^IRBuilder, floating: Int, row:
 // Routes built inline rather than calling the runtime (list.get /
 // list.index_of); None for any other route. Every argument is borrowed.
 ir_route_inline: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, name: String, inputs: [Int], result: TypeID, span: Span) -> Int? {
-    // `Tally.new()`: an empty Map carrier.
-    if name == "std.collections.HashMap.new" && !type_is_none(ir_tally_element(m, p, result)) {
-        row: ir_value_type(^m, p, result) ?? return Val(ir_type_fail(m, p, ^b, span, result))
-        return Val(ir_list_empty(^m, p, ^b, row))
-    }
     if name == {
-        "std.collections.HashSet.new" | "std.collections.BTreeSet.new" -> return Val(ir_set_new(^m, p, ^b, inputs, result, span))
+        "std.collections.HashSet.new" -> return Val(ir_set_new(^m, p, ^b, inputs, result, span))
         "std.collections.HashSet.bits" -> return Val(ir_bit_set_bits(^m, p, ^b, inputs, result, span))
         "std.collections.HashSet.from_bits" -> return Val(ir_bit_set_from_bits(^m, p, ^b, inputs, result, span))
         // `a.equal(b)` (core.compare eq): the values' structural equality, both
@@ -6214,7 +6133,7 @@ IR_ROUTES_INLINE: #run { [String]{
 // The routes whose exact Int Word argument is a native index the route
 // converts unlocated: ir_route_labeled checks it at the call site first
 // (jet_int_native_i64_at), so one past the i64 range stops at the user's line.
-IR_ROUTES_NATIVE_INDEX: #run { [String]{"jet_bit_set_has", "jet_bitset_add", "jet_bitset_remove"} }
+IR_ROUTES_NATIVE_INDEX: #run { [String]{} }
 
 // The jet.runtime routes whose `[U8]?` result lends bytes the runtime keeps
 // for the process's life, a part of the mapped executable

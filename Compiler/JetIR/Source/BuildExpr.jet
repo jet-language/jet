@@ -2303,8 +2303,7 @@ ir_loop_frame: fn(b: IRBuilder, label: String?) -> IRLoopFrame? {
     None
 }
 
-// `loop i in start..end by step` (over the runtime cursor jet_loop_range_init
-// / jet_loop_range_has_next): the bounds and step are evaluated once; a zero
+// `loop i in start..end by step`: the bounds and step are evaluated once; a zero
 // step stops the program; a positive step walks up to the end, a negative one
 // down to it. A literal step fixes the direction; a computed one tests its
 // sign each round. `next` leaves the body's Block to the step. Sema's loop
@@ -2735,6 +2734,11 @@ ir_expr_slot_in: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, expression: Int, 
             return ir_call_decl(^m, p, ^b, callee, concrete, args, span, expression_ty)
         }
         .MethodCall(receiver, method, type_args, args) -> {
+            if method.name == "run" && ir_quiet_point_read(p, b, receiver) {
+                if ir_quiet_point_run(^m, p, ^b, expression_ty, receiver, args, span) == .Val(quiet_slot) {
+                    return quiet_slot
+                }
+            }
             concrete: ir_facts(^m, p, ^b, type_args, span)
             if ir_failed(b) { return -1 }
             if ir_trait_receiver(m, p, ir_ty(^m, p, b, receiver), method) {
@@ -2881,9 +2885,6 @@ ir_expr_slot_in: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, expression: Int, 
         }
         .MaterializeView(value) -> return ir_materialize_view(^m, p, ^b, expression_ty, value, span)
         .StructLit(fields) -> {
-            if ir_reactive_type(m, p, expression_ty) {
-                return ir_reactive_literal(^m, p, ^b, expression_ty, fields, span)
-            }
             if ir_default_err(m, p, expression_ty) {
                 return ir_default_err_literal(^m, p, ^b, expression_ty, fields, span)
             }
@@ -2964,9 +2965,6 @@ ir_expr_slot_in: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, expression: Int, 
             // sema refuses every member read a runtime entry reaches (E0956).
             if ir_type_token(m, p, rec_ty) {
                 return ir_comptime_input_unreachable(^m, p, ^b, expression_ty, "Type.{field.name}")
-            }
-            if ir_reactive_type(m, p, rec_ty) {
-                return ir_reactive_field(^m, p, ^b, expression_ty, receiver, field.name, span)
             }
             if ir_default_err(m, p, ir_ty(^m, p, b, receiver)) {
                 return ir_default_err_field(^m, p, ^b, expression_ty, receiver, field.name, span)
@@ -3902,7 +3900,7 @@ ir_handle_method: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, ty: TypeID, rece
     if ir_layout_method(^m, p, ^b, ty, receiver, operation, args, span) == .Val(result) {
         return result
     }
-    if ir_reactive_method(^m, p, ^b, ty, receiver, operation, args, span) == .Val(result) {
+    if ir_shared_reactive_method(^m, p, ^b, ty, receiver, operation, args, span) == .Val(result) {
         return result
     }
     if operation == .SerdeEncode(stored) {

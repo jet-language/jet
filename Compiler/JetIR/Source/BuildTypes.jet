@@ -562,13 +562,6 @@ ir_value_type_laid: fn(m: ^IRModule, p: IRProgram, ty: TypeID, tid: TypeID, layi
         }
         return Val(ir_mark_counted(^m, interned))
     }
-    // A Tally is the ordered Map from each element to its count, sharing its
-    // carrier's row.
-    element3: ir_tally_element(m, p, ty)
-    if !type_is_none(element3) {
-        map_id: ir_type_make(^m, p, TypeView.Map{key: element3, key_span: None, value: TYPE_ID_INT})
-        return ir_value_type_in(^m, p, map_id, laying)
-    }
     if ir_type_view(m, p, ty) == .Map(_, _, _) { return ir_map_row(^m, p, ty, laying) }
     // A counted closure box pointer (BuildCoreClosures.jet ir_closure_row).
     if ir_type_view(m, p, ty) == .Fn(_, _, _, _, _, _) { return Val(ir_closure_row(^m, p, ty)) }
@@ -655,12 +648,10 @@ ir_value_type_laid: fn(m: ^IRModule, p: IRProgram, ty: TypeID, tid: TypeID, layi
     if !type_is_none(set_elem) {
         element: set_elem
         // The ordered [T: Unit] header: len at 0, cap at 8, entry data at
-        // 16; its element is a map key. A Rank's adds its order word at 24
-        // (BuildSets.jet).
+        // 16; its element is a map key.
         key: ir_value_type_in(^m, p, element, laying) ?? return None
         if ir_order_kind(m, p, key) == "" { return None }
-        size: if ir_rank_type(m, p, ty) { 32 } else { 24 }
-        interned: ir_intern_type(^m, type_carrier_identity(ir_tid_syntax(m, p, ty)), ir_layout(IRTypeKind.Aggregate, tid, size, 8, IRClass.Pointer, false, 64, name_empty()))
+        interned: ir_intern_type(^m, type_carrier_identity(ir_tid_syntax(m, p, ty)), ir_layout(IRTypeKind.Aggregate, tid, 24, 8, IRClass.Pointer, false, 64, name_empty()))
         return Val(ir_mark_counted(^m, interned))
     }
     if !type_is_none(ir_task_element(m, p, ty)) { return Val(ir_task_row(^m, p, ty)) }
@@ -668,9 +659,7 @@ ir_value_type_laid: fn(m: ^IRModule, p: IRProgram, ty: TypeID, tid: TypeID, layi
     if !type_is_none(ir_channel_element(m, p, ty, "Receiver")) {
         return Val(ir_channel_row(^m, p, ty, "Receiver"))
     }
-    if ir_event_type(m, p, ty) { return Val(ir_event_row(^m, p, ty)) }
     if ir_event_family_row(^m, p, ty) == .Val(family) { return Val(family) }
-    if ir_reactive_type(m, p, ty) { return Val(ir_reactive_row(^m, p, ty)) }
     scalar: ir_atomic_scalar(m, p, ty)
     if !type_is_none(scalar) {
         return Val(ir_atomic_row(^m, p, ty, ir_atomic_lane(m, p, scalar) ?? ""))
@@ -1481,7 +1470,7 @@ ir_handle_field_lent: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, node: Int, s
         return None
     }
     receiver_ty: ir_ty(^m, p, b, receiver)
-    if ir_reactive_type(m, p, receiver_ty) || ir_default_err(m, p, receiver_ty) { return None }
+    if ir_default_err(m, p, receiver_ty) { return None }
     if !type_is_none(ir_pin_target(m, p, receiver_ty)) { return None }
     receiver_row: ir_value_type(^m, p, receiver_ty) ?? return None
     if !ir_is_handle(m, receiver_row) { return None }
@@ -2740,10 +2729,10 @@ ir_render_push: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, builder: Int, slot
         ir_render_list(^m, p, ^b, builder, slot, element, mode, span)
         return
     }
-    if !type_is_none(ir_set_element(m, p, ty)) && !ir_rank_type(m, p, ty) {
+    if !type_is_none(ir_set_element(m, p, ty)) {
         return ir_render_set(^m, p, ^b, builder, slot, mode, span)
     }
-    // Any other native carrier (Rank, Iter, Shared) renders through routes of
+    // Any other native carrier (Iter, Shared) renders through routes of
     // its own, never as the fields its declaration names.
     if ir_native_carrier(^m, p, ty) { return ir_fail(^b, span, "display of {ir_type_name(m, p, ty)}") }
     if kind == .Aggregate && ir_type_view(m, p, ir_untag(m, p, ty)) == .Tuple(fields) {
@@ -4931,7 +4920,7 @@ ir_add_compiler_owned_types: fn(types: ^[TTypeDef], table: ^Interner) {
     loop row in owned_rows {
         name: row.definition.name
         if name_find(declared, name) != None { skip }
-        if row.class == .CoreEnum && (name_column_get(core_enum_keys, core_enums, name) ?? 0) == 1 {
+        if (row.class == .CoreEnum || row.class == .RuntimeEnum) && (name_column_get(core_enum_keys, core_enums, name) ?? 0) == 1 {
             skip
         }
         ^_: name_intern(^declared, name)
@@ -5771,10 +5760,10 @@ ir_iter_element: fn(m: IRModule, p: IRProgram, ty: TypeID) -> TypeID {
     type_none()
 }
 
-// The element of a `Set<T>` / `Rank<T>`.
+// The element of a `Set<T>`.
 ir_set_element: fn(m: IRModule, p: IRProgram, ty: TypeID) -> TypeID {
     if ir_type_view(m, p, ir_untag(m, p, ty)) == .Apply(name, args) {
-        if (name == "Set" || name == "Rank") && args.len() == 1 {
+        if name == "Set" && args.len() == 1 {
             ^items: args
             return items.pop() ?? type_none()
         }
@@ -5782,22 +5771,10 @@ ir_set_element: fn(m: IRModule, p: IRProgram, ty: TypeID) -> TypeID {
     type_none()
 }
 
-// The element of a `Tally<T>`.
-ir_tally_element: fn(m: IRModule, p: IRProgram, ty: TypeID) -> TypeID {
-    if ir_type_view(m, p, ir_untag(m, p, ty)) == .Apply(name, args) {
-        if name == "Tally" && args.len() == 1 {
-            ^items: args
-            return items.pop() ?? type_none()
-        }
-    }
-    type_none()
-}
-
-// Whether `ty` is a native carrier the builder lays out itself (a Set, Rank,
-// Tally, Iter, Task, channel endpoint, Event or Shared handle), not as its
-// declared fields.
+// Whether `ty` is a native carrier the builder lays out itself (a Set, Iter,
+// Task, channel endpoint, or Shared handle), not as its declared fields.
 ir_native_carrier: fn(m: ^IRModule, p: IRProgram, ty: TypeID) -> Bool {
-    !type_is_none(ir_set_element(m, p, ty)) || !type_is_none(ir_tally_element(m, p, ty)) || !type_is_none(ir_iter_element(m, p, ty)) || !type_is_none(ir_task_element(m, p, ty)) || !type_is_none(ir_channel_element(m, p, ty, "Sender")) || !type_is_none(ir_channel_element(m, p, ty, "Receiver")) || ir_event_type(m, p, ty) || ir_type_view(m, p, ir_untag(m, p, ty)) == .Shared(_)
+    !type_is_none(ir_set_element(m, p, ty)) || !type_is_none(ir_iter_element(m, p, ty)) || !type_is_none(ir_task_element(m, p, ty)) || !type_is_none(ir_channel_element(m, p, ty, "Sender")) || !type_is_none(ir_channel_element(m, p, ty, "Receiver")) || ir_type_view(m, p, ir_untag(m, p, ty)) == .Shared(_)
 }
 
 // The 64-byte descriptor rows of a text pattern's parts, one per part

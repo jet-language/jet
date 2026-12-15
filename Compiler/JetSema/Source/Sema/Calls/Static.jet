@@ -494,6 +494,16 @@ sema_call_static_append_registered: fn(type_delta: ^[InternerDelta], tables: AST
         sema_expr_impl_conditions_check(^type_delta, graph, function, resolved_owner.substitutions, environment.generic_params, span, ^check.diagnostics)
     }
     owner_type: sema_inference_substitute_type_bindings(program.registration_graph.interner, ^type_delta, nominal.ty, resolved_owner.substitutions)
+    if owner_name == "Tally" && types_view(program.registration_graph.interner, type_delta, owner_type) == .Apply(_, tally_args) {
+        if tally_args.len() == 1 && !sema_type_hashable(^type_delta, tables, check.tables_own, environment, program, tally_args[0]) {
+            element_name: type_name(types_syntax(program.registration_graph.interner, type_delta, tally_args[0]))
+            if sema_comparability_written_order_of(^type_delta, tables, check.tables_own, environment, program, tally_args[0]) == .Val(written) {
+                check.diagnostics.push(sema_key_by_migrated(^type_delta, tables, check.tables_own, sema_error("E0506", span, "`Tally<{element_name}>` is not valid — `{element_name}` is not hashable", "`{element_name}` writes its own `{written.trait_name}`, so values its `==` calls the same could still be separate elements", "implement `KeyBy` with the value `{element_name}` compares, and remove the written `{written.trait_name}`"), program, written))
+            } else {
+                check.diagnostics.push(sema_error("E0506", span, "`Tally<{element_name}>` is not valid — `{element_name}` is not hashable", "Tally elements must implement Hash and Eq; use Int, Bool, String, Char, or a named type", "change the element type to a hashable type, or use a `[{element_name}]` list instead"))
+            }
+        }
+    }
     target.signature = sema_inference_substitute_type_bindings(program.registration_graph.interner, ^type_delta, target.signature, resolved_owner.substitutions)
     reference: TMethodRef{symbol: function.symbol.id, name: function.symbol.name.copy(), mangled: true, trait_owner: None, operator_identity: None}
     output.push(SemaStaticMethodTarget{owner_name: owner_name.copy(), owner_type: owner_type, method: reference, target: target, function: Val(function.declaration.copy())})
@@ -1192,11 +1202,11 @@ sema_call_try_builtin_static: fn(type_delta: ^[InternerDelta], tables: ASTTables
     return_syntax: if limit == .Val(bound) && row.return_type == .Apply(store_name, store_args) && store_args.len() == 1 { Type.Apply{name: store_name, args: [Type]{store_args[0].copy(), bound}} } else { row.return_type.copy() }
     return_type_id: types_intern_syntax(program.registration_graph.interner, ^type_delta, return_syntax)
     result: sema_inference_substitute_type_bindings(program.registration_graph.interner, ^type_delta, return_type_id, bindings)
-    // E0506: `Set` and `Tally` constructors need a hashable element.
+    // E0506: `Set` constructors need a hashable element.
     result_kind: sema_collection_kind(program.registration_graph.interner, type_delta, result)
     hashable_element: if result_kind == {
-        .Val(.Set(element)) | .Val(.Tally(element)) -> Val(element)
-        .Val(.List(_)) | .Val(.FixedList(_)) | .Val(.Iter(_)) | .Val(.ViewIter(_)) | .Val(.View(_)) | .Val(.Map(_, _)) | .Val(.Rank(_)) | .Val(.Bits) | .Val(.Cache(_, _)) | .Val(.Queue(_)) | .Val(.PriorityQueue(_)) | .None -> None
+        .Val(.Set(element)) -> Val(element)
+        .Val(.List(_)) | .Val(.FixedList(_)) | .Val(.Iter(_)) | .Val(.ViewIter(_)) | .Val(.View(_)) | .Val(.Map(_, _)) | .Val(.Rank(_)) | .Val(.Bits) | .Val(.Tally(_)) | .Val(.Cache(_, _)) | .Val(.Queue(_)) | .Val(.PriorityQueue(_)) | .None -> None
     }
     if hashable_element == .Val(elem) && !sema_type_hashable(^type_delta, tables, check.tables_own, environment, program, elem) {
         element_name: type_name(types_syntax(program.registration_graph.interner, type_delta, elem))
