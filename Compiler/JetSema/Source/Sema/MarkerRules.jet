@@ -37,7 +37,6 @@ use {
         Diagnostic,
         Func,
         Item,
-        MARKER_ON,
         MARKER_SOURCE_JUMPS,
         Marker,
         MarkerDecl,
@@ -66,12 +65,14 @@ use {
         UnOp,
         COMPILER_EVENTS,
         TOOL_STAGES,
+        core_bare_marker_module,
         diagnostic_from_registry,
         diagnostic_with_edit,
         diagnostic_with_label,
         marker_hook_of_declaration,
         marker_hook_signed,
         marker_source_doc_at,
+        module_is_core,
         stage_hook,
         symbol_find,
         symbol_key_text,
@@ -199,7 +200,7 @@ use {
         ast_view_owned,
         sema_collection_is_iter,
 ]
-    jet_parser.[parser_marker_spells_service_import, parser_service_import]
+    jet_parser.[parser_service_import]
 }
 
 SemaMarkerRuleArgumentObservation: struct {
@@ -669,24 +670,6 @@ sema_marker_rules_marker_signature_bindings: fn(ast_names: NameTable, tables: AS
     ^supplied: [Bool]{}
     loop _ in signature.params { supplied.push(false) }
     meta: sema_marker_is_hook(marker, MarkerHook.Meta)
-    if meta && marker.arg_labels.len() == marker.args.len() {
-        ^all_named: true
-        loop label in marker.arg_labels {
-            if label == None { all_named = false }
-        }
-        if all_named {
-            loop source_index in 0..<marker.args.len() {
-                label: sema_marker_rules_label(ast_names, marker, source_index) ?? return None
-                ^selected: Int?{None}
-                loop (index, parameter) in signature.params {
-                    if parameter.name == label { selected = Val(index) }
-                }
-                parameter_index: selected ?? return None
-                bindings.push(SemaMarkerRuleArgumentBinding{source_index: source_index, parameter_index: Val(parameter_index), kind: signature.params[parameter_index].kind})
-            }
-            return Val(bindings)
-        }
-    }
     if sema_marker_is_hook(marker, MarkerHook.Policy) {
         kind: signature.variadic ?? return None
         loop source_index in 0..<marker.args.len() {
@@ -1398,7 +1381,7 @@ sema_marker_rules_check_rule_signatures: fn(type_delta: ^[InternerDelta], tables
 sema_marker_rules_check_function_markers: fn(type_delta: ^[InternerDelta], tables: ASTTables, func: Func, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> Bool {
     ^valid: true
     loop marker in func.markers {
-        bound: if sema_name_text(program, check.context, marker.name) == MARKER_ON && marker.declaration_module == None { sema_marker_rules_check_stage_hook(program.registration_graph.interner.names, tables, check.tables_own, func, marker, ^check.diagnostics) } else { sema_marker_rules_check_rule_signature(^type_delta, tables, marker, program, environment, ^check) }
+        bound: if sema_marker_is_hook(marker, MarkerHook.On) { sema_marker_rules_check_stage_hook(program.registration_graph.interner.names, tables, check.tables_own, func, marker, ^check.diagnostics) } else { sema_marker_rules_check_rule_signature(^type_delta, tables, marker, program, environment, ^check) }
         if !bound { valid = false }
     }
     valid
@@ -1785,10 +1768,17 @@ sema_marker_rules_fact_allows: fn(ast_names: NameTable, rule: TAppliedRule, appl
         return false
     }
     target: application.target ?? return false
-    // The companion is a rule its declaring module also declares, so a fact
-    // meets it only when it binds that module's declaration of that name.
+    // The companion is a rule its declaring module also declares, or (for a
+    // Prelude rule) a registered Core bare marker (e.g. `Doc`'s companion
+    // `Job` in `core.jobs`), so a fact meets it only when it binds that
+    // module's declaration of that name.
     loop other in facts {
-        if other.target == (Val(target)) && other.marker.declaration_module == application.marker.declaration_module && companion.rule == ast_name_text(ast_names, other.marker.name) {
+        if other.target != (Val(target)) || other.marker.negated { skip }
+        other_name: ast_name_text(ast_names, other.marker.name)
+        if other.marker.declaration_module == application.marker.declaration_module && companion.rule == other_name {
+            return true
+        }
+        if application.marker.declaration_module == None && other.marker.declaration_module == .Val(id) && module_is_core(id) && core_bare_marker_module(companion.rule) != None && other_name.rpartition(".").tail == companion.rule {
             return true
         }
     }
@@ -2037,17 +2027,6 @@ sema_marker_with_hook: fn(ast_names: NameTable, markers: [Marker], hook: MarkerH
     None
 }
 
-sema_marker_rules_is_guest_marker: fn(ast_names: NameTable, tables: ASTTables, marker: Marker, site: RuleSite?) -> Bool {
-    if marker.negated { return false }
-    if site == (Val(RuleSite.Function)) && (sema_marker_is_hook(marker, MarkerHook.Import) || sema_marker_is_hook(marker, MarkerHook.Export)) {
-        return sema_marker_c_argument(tables, marker) || sema_marker_is_wasm_export(ast_names, tables, marker) || parser_marker_spells_service_import(tables, tables, marker)
-    }
-    if site == (Val(RuleSite.Module)) && sema_marker_is_hook(marker, MarkerHook.Import) && marker.args.len() == 0 {
-        return true
-    }
-    false
-}
-
 // Whether a function marker is the ratified `#Export(c)` spelling.
 sema_marker_is_guest_export: fn(ast_names: NameTable, tables: ASTTables, marker: Marker) -> Bool {
     !marker.negated && sema_marker_is_hook(marker, MarkerHook.Export) && sema_marker_c_argument(tables, marker)
@@ -2124,15 +2103,13 @@ sema_marker_rules_unknown_error: fn(ast_names: NameTable, registry: SemaScopeMem
         }
     }
     name: ast_name_text(ast_names, marker.name)
-    retired_wire: name == "wire" || name == "Wire"
     fix: if {
-        retired_wire -> "use `#Rename` to set a field's wire name, or `#Codable(.Skip)` to omit it from encoding."
         nearest != "" && !ambiguous -> "did you mean `#{nearest}`?"
         else -> "check the spelling, declare `{name}` as a struct with an `impl Marker` block, or import the module that declares it and qualify the marker with that import's local name."
     }
     why: "`{name}` is neither a Core rule nor a marker declared in scope; a user rule is a struct with an `impl Marker` block, and a marker from an imported module is written through that import's local name."
     diagnostic: sema_error("E0927", marker.name_span, "`#{name}` isn't a known applied rule", why, fix)
-    if !retired_wire && nearest != "" && !ambiguous { diagnostic_with_edit(diagnostic, TextEdit{span: marker.name_span, new_text: nearest}) } else { diagnostic }
+    if nearest != "" && !ambiguous { diagnostic_with_edit(diagnostic, TextEdit{span: marker.name_span, new_text: nearest}) } else { diagnostic }
 }
 
 // The one repeated-rule diagnostic, named for the target it repeats on.
@@ -2232,7 +2209,6 @@ sema_marker_rules_validate_vocabulary: fn(ast_names: NameTable, registry: SemaSc
         row_key: sema_marker_rules_application_row_key(ast_names, ^application_rows.keys, marker)
         application_row: application_rows.rows.get(row_key) ?? -1
         site: if application_row >= 0 { applications[application_row].site.copy() } else { None }
-        if sema_marker_rules_is_guest_marker(ast_names, program.tables, marker, site) { skip }
         if site == Val(RuleSite.TypeUse) { skip }
         if sema_marker_rules_builtin_index(ast_names, registry, marker) == None && !sema_marker_rules_marker_is_known(ast_names, registry, marker) {
             diagnostics.push(sema_marker_rules_unknown_error(ast_names, registry, marker))
@@ -2285,7 +2261,6 @@ sema_marker_rules_validate_sites: fn(ast_names: NameTable, registry: SemaScopeMe
     sema_marker_rules_validate_allow(ast_names, program, ^diagnostics)
     applications: sema_marker_rules_applications(ast_names, program)
     loop application in applications {
-        sema_marker_rules_allow_checks(ast_names, program.tables, application.marker, ^diagnostics)
         site: application.site ?? skip
         builtin_index: sema_marker_rules_builtin_index(ast_names, registry, application.marker)
         if builtin_index != None {

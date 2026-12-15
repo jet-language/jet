@@ -6950,14 +6950,14 @@ may not name a file in a `Tests/` tree. The ratchet refuses either.
     {
       "package": "Core",
       "file": "Core/Files/Files.jet",
-      "line": 2366,
+      "line": 2365,
       "column": 1,
       "reason": "no external writer modifies or truncates the file while this raw shared mapping or any view into it is live"
     },
     {
       "package": "Core",
       "file": "Core/Files/Files.jet",
-      "line": 2391,
+      "line": 2390,
       "column": 1,
       "reason": "no other process truncates or replaces the file while this writable shared mapping is live"
     },
@@ -13965,8 +13965,8 @@ may not name a file in a `Tests/` tree. The ratchet refuses either.
 | Core | Core/Encoding/XMLEngine.jet | 3431:5 | "attribute whitespace compaction preserves the already validated UTF-8 byte sequence" |
 | Core | Core/Encoding/YAML.jet | 642:5 | "inspect compiler-private Bytes and typed carriers; public Dyn variants are unchanged" |
 | Core | Core/Files/Data.jet | 329:9 | "native path bytes originate from the host environment and are split at ASCII boundaries" |
-| Core | Core/Files/Files.jet | 2366:1 | "no external writer modifies or truncates the file while this raw shared mapping or any view into it is live" |
-| Core | Core/Files/Files.jet | 2391:1 | "no other process truncates or replaces the file while this writable shared mapping is live" |
+| Core | Core/Files/Files.jet | 2365:1 | "no external writer modifies or truncates the file while this raw shared mapping or any view into it is live" |
+| Core | Core/Files/Files.jet | 2390:1 | "no other process truncates or replaces the file while this writable shared mapping is live" |
 | Core | Core/Files/Sealed.jet | 228:5 | "the expert API explicitly authorizes authenticated legacy-v1 migration" |
 | Core | Core/Files/Tests/PathGrammar.jet | 25:5 | "dsl hook unit test" |
 | Core | Core/HTTP/Client.jet | 1123:5 | "checked resolver octets and port transferred into the socket carrier" |

@@ -218,6 +218,20 @@ FS: trait {
     read_text: fn(self, path: String) -[FS.Read]> String IOError!,
     write_text: fn(self, path: String, content: String) -[FS.Replace]> IOError!,
     exists: fn(self, path: String) -[FS.Read]> Bool,
+    read_bytes: fn(self, path: String) -[FS.Read]> [U8] IOError! {
+        text: self.read_text(path)!
+        Ok(text.bytes())
+    }
+    write_bytes: fn(self, path: String, bytes: [U8]) -[FS.Replace]> IOError! {
+        text: String.from_bytes(bytes) !! return Err(IOError.InvalidInput(IOContext{operation: .Write, resource: Val(path.copy()), os_code: None, cause: Val("FS provider supports UTF-8 text writes only")}))
+        self.write_text(path, text)!
+    }
+    append_text: fn(self, path: String, content: String) -[FS.Add]> IOError! {
+        if path == "" && content == "" {
+            return Err(IOError.Unsupported(IOContext{operation: .Write, resource: Val(""), os_code: None, cause: Val("FS provider does not implement append_text")}))
+        }
+        Err(IOError.Unsupported(IOContext{operation: .Write, resource: Val(path.copy()), os_code: None, cause: Val("FS provider does not implement append_text")}))
+    }
 }
 
 #FX(FS.Read)
@@ -240,7 +254,7 @@ HostFS: struct {
         /// ```jet
         /// dir: core.testing.temp_dir("hostfs-read")
         /// path: "{dir}/note.txt"
-        /// HostFS{}.write_text(path, "hi") !! panic("{err}")
+        /// HostFS{}.write_text(path, "hi") !! ()
         /// HostFS{}.read_text(path) !! "" // => hi
         /// ```
         read_text: fn(self, path: String) -[FS.Read]> String IOError! {
@@ -255,7 +269,7 @@ HostFS: struct {
         /// ```jet
         /// dir: core.testing.temp_dir("hostfs-write")
         /// path: "{dir}/note.txt"
-        /// HostFS{}.write_text(path, "hi") !! panic("{err}")
+        /// HostFS{}.write_text(path, "hi") !! ()
         /// HostFS{}.exists(path) // => true
         /// ```
         write_text: fn(self, path: String, content: String) -[FS.Replace]> IOError! {
@@ -279,12 +293,61 @@ HostFS: struct {
             row: rt_files.stat_at(-1, path, true) !! return false
             row[0] >= 0
         }
+
+        /// The raw bytes of the file at `path`.
+        ///
+        /// ```jet
+        /// dir: core.testing.temp_dir("hostfs-read-bytes")
+        /// path: "{dir}/data.bin"
+        /// HostFS{}.write_bytes(path, [U8]{0, 255}) !! ()
+        /// (HostFS{}.read_bytes(path) !! [U8]{}) == [U8]{0, 255} // => true
+        /// ```
+        read_bytes: fn(self, path: String) -[FS.Read]> [U8] IOError! {
+            if rt_files.fault_should_fail("FS.Read") {
+                return Err(IOError.Other(IOContext{operation: .Read, resource: Val(path.copy()), os_code: None, cause: Val("fault injected: FS.Read")}))
+            }
+            rt_files.read_bytes_os(path)!
+        }
+
+        /// Writes raw `bytes` to `path`, replacing the file.
+        ///
+        /// ```jet
+        /// dir: core.testing.temp_dir("hostfs-write-bytes")
+        /// path: "{dir}/data.bin"
+        /// HostFS{}.write_bytes(path, [U8]{104, 105}) !! ()
+        /// HostFS{}.read_text(path) !! "" // => hi
+        /// ```
+        write_bytes: fn(self, path: String, bytes: [U8]) -[FS.Replace]> IOError! {
+            if rt_files.writer_refusal(path) == .Val(error) { return Err(error) }
+            if rt_files.fault_should_fail("FS.Replace") {
+                return Err(IOError.Other(IOContext{operation: .Write, resource: Val(path.copy()), os_code: None, cause: Val("fault injected: FS.Replace")}))
+            }
+            rt_files.write_bytes_os(path, bytes)!
+        }
+
+        /// Appends `content` to `path`, creating the file when missing.
+        ///
+        /// ```jet
+        /// dir: core.testing.temp_dir("hostfs-append")
+        /// path: "{dir}/log.txt"
+        /// HostFS{}.append_text(path, "a") !! ()
+        /// HostFS{}.append_text(path, "b") !! ()
+        /// HostFS{}.read_text(path) !! "" // => ab
+        /// ```
+        append_text: fn(self, path: String, content: String) -[FS.Add]> IOError! {
+            if rt_files.writer_refusal(path) == .Val(error) { return Err(error) }
+            if rt_files.fault_should_fail("FS.Add") {
+                return Err(IOError.Other(IOContext{operation: .Write, resource: Val(path.copy()), os_code: None, cause: Val("fault injected: FS.Add")}))
+            }
+            rt_files.append_bytes_os(path, content.bytes())!
+        }
     }
 }
 
 // Pure in-memory filesystem for deterministic tests (`-[FS]> -> -[]>`).
 MemoryFS: struct {
     entries: Shared<[String:String]>,
+    priv blobs: Shared<[String:[U8]]>,
 
     /// An empty in-memory filesystem.
     ///
@@ -292,7 +355,7 @@ MemoryFS: struct {
     /// MemoryFS.new().snapshot().len() // => 0
     /// ```
     new: fn() -> MemoryFS {
-        MemoryFS{entries: Shared{[String:String]{}}}
+        MemoryFS{entries: Shared{[String:String]{}}, blobs: Shared{[String:[U8]]{}}}
     }
 
     /// Adds the file `path` and returns the filesystem; copies share the files.
@@ -301,10 +364,50 @@ MemoryFS: struct {
     /// fs: MemoryFS.new().with_file("a.txt", "hi")
     /// fs.exists("a.txt") // => true
     /// ```
-    with_file: fn(self, path: String, content: String) -> MemoryFS {
+    priv entries_get: fn(self, path: String) -> String? {
+        guard: self.entries.guard_read()
+        if guard.value.get(path) == .Val(text) { Val(text.copy()) } else { None }
+    }
+
+    priv entries_has: fn(self, path: String) -> Bool {
+        guard: self.entries.guard_read()
+        guard.value.has_key(path)
+    }
+
+    priv entries_set: fn(self, path: String, content: String) {
         ^guard: self.entries.guard_edit()
         guard.value[path.copy()] = content.copy()
-        MemoryFS{entries: self.entries.copy()}
+    }
+
+    priv entries_remove: fn(self, path: String) {
+        ^guard: self.entries.guard_edit()
+        _: guard.value.remove(path)
+    }
+
+    priv blobs_get: fn(self, path: String) -> [U8]? {
+        guard: self.blobs.guard_read()
+        if guard.value.get(path) == .Val(raw) { Val(raw.copy()) } else { None }
+    }
+
+    priv blobs_has: fn(self, path: String) -> Bool {
+        guard: self.blobs.guard_read()
+        guard.value.has_key(path)
+    }
+
+    priv blobs_set: fn(self, path: String, bytes: [U8]) {
+        ^guard: self.blobs.guard_edit()
+        guard.value[path.copy()] = bytes.copy()
+    }
+
+    priv blobs_remove: fn(self, path: String) {
+        ^guard: self.blobs.guard_edit()
+        _: guard.value.remove(path)
+    }
+
+    with_file: fn(self, path: String, content: String) -> MemoryFS {
+        self.entries_set(path, content)
+        self.blobs_remove(path)
+        MemoryFS{entries: self.entries.copy(), blobs: self.blobs.copy()}
     }
 
     /// A copy of every path and its text.
@@ -327,8 +430,10 @@ MemoryFS: struct {
         /// fs.read_text("b.txt") == .Err(_) // => true
         /// ```
         read_text: fn(self, path: String) -> String IOError! {
-            guard: self.entries.guard_read()
-            if guard.value.get(path) == .Val(text) { return Ok(text.copy()) }
+            if self.entries_get(path) == .Val(text) { return Ok(text) }
+            if self.blobs_has(path) {
+                return Err(IOError.InvalidInput(IOContext{operation: .Read, resource: Val(path.copy()), os_code: None, cause: Val("MemoryFS entry is not valid UTF-8")}))
+            }
             Err(IOError.NotFound(IOContext{operation: .Read, resource: Val(path.copy()), os_code: None, cause: Val("missing from MemoryFS")}))
         }
 
@@ -336,12 +441,12 @@ MemoryFS: struct {
         ///
         /// ```jet
         /// fs: MemoryFS.new()
-        /// fs.write_text("b.txt", "yo") !! panic("{err}")
+        /// fs.write_text("b.txt", "yo") !! ()
         /// fs.read_text("b.txt") !! "" // => yo
         /// ```
         write_text: fn(self, path: String, content: String) IOError! {
-            ^guard: self.entries.guard_edit()
-            guard.value[path.copy()] = content.copy()
+            self.entries_set(path, content)
+            self.blobs_remove(path)
             Ok()
         }
 
@@ -353,8 +458,60 @@ MemoryFS: struct {
         /// fs.exists("b.txt") // => false
         /// ```
         exists: fn(self, path: String) -> Bool {
-            guard: self.entries.guard_read()
-            guard.value.has_key(path)
+            if self.entries_has(path) { return true }
+            self.blobs_has(path)
+        }
+
+        /// The raw bytes at `path`, or `NotFound`.
+        ///
+        /// ```jet
+        /// fs: MemoryFS.new()
+        /// fs.write_bytes("raw.bin", [U8]{0, 255}) !! ()
+        /// (fs.read_bytes("raw.bin") !! [U8]{}) == [U8]{0, 255} // => true
+        /// ```
+        read_bytes: fn(self, path: String) -> [U8] IOError! {
+            if self.blobs_get(path) == .Val(raw) { return Ok(raw) }
+            if self.entries_get(path) == .Val(text) { return Ok(text.bytes()) }
+            Err(IOError.NotFound(IOContext{operation: .Read, resource: Val(path.copy()), os_code: None, cause: Val("missing from MemoryFS")}))
+        }
+
+        /// Stores raw `bytes` at `path`.
+        ///
+        /// ```jet
+        /// fs: MemoryFS.new()
+        /// fs.write_bytes("b.txt", [U8]{104, 105}) !! ()
+        /// fs.read_text("b.txt") !! "" // => hi
+        /// ```
+        write_bytes: fn(self, path: String, bytes: [U8]) IOError! {
+            text: String.from_bytes(bytes) !! {
+                self.blobs_set(path, bytes)
+                self.entries_remove(path)
+                return Ok()
+            }
+            self.entries_set(path, text)
+            self.blobs_remove(path)
+            Ok()
+        }
+
+        /// Appends `content` to `path`, creating it when missing.
+        ///
+        /// ```jet
+        /// fs: MemoryFS.new()
+        /// fs.append_text("log.txt", "a") !! ()
+        /// fs.append_text("log.txt", "b") !! ()
+        /// fs.read_text("log.txt") !! "" // => ab
+        /// ```
+        append_text: fn(self, path: String, content: String) IOError! {
+            if self.blobs_get(path) == .Val(existing) {
+                ^next: existing
+                loop b in content.bytes() { next.push(b) }
+                self.blobs_set(path, next)
+                return Ok()
+            }
+            ^guard: self.entries.guard_edit()
+            existing: if guard.value.get(path) == .Val(text) { text.copy() } else { "" }
+            guard.value[path.copy()] = "{existing}{content}"
+            Ok()
         }
     }
 }

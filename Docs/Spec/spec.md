@@ -6385,12 +6385,12 @@ bridge roots under `#Import <lang>.<lib>: module`.
 
 A header import, `use m: "<lib>.h"`, is bound in memory on every compile
 from the header as it is then; the compile neither reads nor writes a binding
-file for it, so nothing an earlier compile produced is reused.
-`jet inspect bind <header.h> [--pkg <lib>] [--overlay <path>] [--link <lib>] [-o <out.jet>]`
-runs the same bind and writes it out, to `.jet/bindings/c/<lib>.jet` by
-default, where a headerless `use m: c.<lib>` reads it as an explicit binding.
-The generated module is marked
-`#Bindgen c.<lib>.__bindgen__: module`. A source overlay uses
+file for it, so nothing an earlier compile produced is reused. External
+foreign bridge packages (`Jetpack/Bridges/C`, `Jetpack/Bridges/Python`,
+`Jetpack/Bridges/Rust`) implement the foreign-bridge contract over the minimal
+compiler C ABI and root `FFI` effect, emitting explicit binding modules
+marked `#Bindgen c.<lib>.__bindgen__: module` where a headerless
+`use m: c.<lib>` reads them. A source overlay uses
 `#Import c.<lib>: module { ... }`; the effective module is the generated
 binding union, with the overlay winning an incompatible redeclaration. A
 header declaration that the generator cannot map is skipped and reported,
@@ -6458,26 +6458,14 @@ pkg-config with a bare `-l` fallback; a `c@"path"` dependency supplies local
 include/library/link information. Otherwise pkg-config is queried and E3201
 reports a missing link identity. Link flags are resolved at build time.
 
+### External foreign bridges and data-schema binders
 
-### C++ ABI
-
-`jet inspect bind cpp <header.hpp> --target <triple> --clang <absolute-path> --ar <absolute-path> [--pkg <lib>] [--namespace <name>] [--instantiate <qualified=type:jet-name>] [-I <dir>] [-L <dir>] [-l <lib>] [-o <out.jet>]`
-uses a clang AST and a content-addressed C-ABI shim. The target, clang path,
-and archiver path are required and absolute. Namespace selection is explicit;
-public scalar classes become owned opaque handles, exceptions become checked
-`T CppError!` results, and pure named callbacks retain a checked C ABI. Template
-instantiations are emitted only for explicit `--instantiate` requests. Include
-paths, library paths, and link libraries are part of binding provenance and are
-reused at final link. Unsupported layouts or callbacks fail binding rather than
-being approximated.
-
-### Other language and data-schema binders
-
-Per-language foreign binders (`py`, `js`/`ts`, `go`, `fortran`, `cobol`,
-`java`, `dotnet`, `tcl`, `lua`, `ada`, `pascal`, `dart`, `pwsh`, `perl`,
-`ruby`, `php`, `r`, `octave`, and Windows COM) and `jet inspect bind`
-data-schema binders (`json`, `csv`, `sql`, `xml`, `proto`) follow the same
-descriptor, provenance, and E3208 boundary model. See
+Foreign-language bridges (C, Python, Rust, and additional ecosystem bridges)
+live as external Jet bridge packages over the compiler's minimal C ABI and
+root `FFI` effect (`Core/Compiler/ForeignLink.jet`, `Jetpack/Bridges/`). The
+built-in `jet inspect bind` CLI subcommand binds data schemas only (`json`,
+`csv`, `sql`, `xml`, `proto`) under the same descriptor, provenance, and E3208
+boundary model. See
 [Foreign language and data-schema binders](Reference/foreign-bindings.md).
 
 ## Program entries, terminal blocks, and web effects
@@ -6565,8 +6553,10 @@ These are intentional boundaries, not implied promises:
   not execution proof.
 - Build actions have no unsandboxed fallback. Remote failure can use only the
   explicit sandboxed local binding.
-- Runtime effect handlers, monads, and effect values are not part of the
-  language; effects are checked and erased.
+- Effects are provider traits (`#Effect` traits with static default dispatch
+  when no `#Context` provider is installed, and dynamic dispatch only when a
+  caller installs a `#Context` override); monads and first-class effect
+  continuation values are not part of the language.
 - Importers never infer unsupported foreign behavior, and the command does not
   silently discard omissions. Foreign-language support outside the published
   tier boundary requires the binder or an explicit importer contract.

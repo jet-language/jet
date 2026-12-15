@@ -945,6 +945,86 @@ impl Decode.Derive {
             if !f.computed && !drops_stored && !f_flatten {
                 dec_stored_allowed_keys.push(f_key)
             }
+            if !f.computed && !f_skip && f_flatten {
+                ^flat_queue: [String]{decoded_ty}
+                ^flat_seen: [String]{}
+                ^fq_at: 0
+                loop fq_at < flat_queue.len() {
+                    cur_name: flat_queue[fq_at]
+                    fq_at = fq_at + 1
+                    if flat_seen.contains(cur_name) { skip }
+                    flat_seen.push(cur_name)
+                    loop ms in info.module_structs {
+                        if ms.name != cur_name { skip }
+                        ^ms_rename: ""
+                        loop mm in ms.markers {
+                            if mm.name == "Rename" || mm.name.ends_with(".Rename") {
+                                if mm.args.len() > 0 && mm.args[0].name == "" {
+                                    ms_rename = mm.args[0].value.variant()
+                                }
+                            }
+                        }
+                        loop ff in ms.fields {
+                            ffname: ff.name
+                            if ff.computed || ffname == "__jet_wire_order" || ffname == "__jet_wire_known" { skip }
+                            ff_secret: ff.type.name.starts_with("#Secret ")
+                            ^ff_skip: false
+                            ^ff_flatten: false
+                            ^ff_key: ffname
+                            if ms_rename == "Camel" {
+                                ^fc: ""
+                                ^fci: 0
+                                loop seg in ffname.split("_") {
+                                    if seg.len() > 0 {
+                                        if fci == 0 { fc = "{fc}{seg.to_lower()}" } else { fc = "{fc}{seg.slice(0, 1).to_upper()}{seg.slice(1, seg.len()).to_lower()}" }
+                                        fci = fci + 1
+                                    }
+                                }
+                                if fc != "" { ff_key = fc }
+                            } else if ms_rename == "Pascal" {
+                                ^fp: ""
+                                loop seg in ffname.split("_") {
+                                    if seg.len() > 0 { fp = "{fp}{seg.slice(0, 1).to_upper()}{seg.slice(1, seg.len()).to_lower()}" }
+                                }
+                                if fp != "" { ff_key = fp }
+                            } else if ms_rename == "Kebab" {
+                                ff_key = ffname.replace("_", "-").to_lower()
+                            } else if ms_rename == "Screaming" {
+                                ff_key = ffname.to_upper()
+                            } else if ms_rename == "Snake" {
+                                ff_key = ffname.to_lower()
+                            }
+                            loop ffm in ff.markers {
+                                if ffm.name == "Codable" || ffm.name.ends_with(".Codable") {
+                                    if ffm.args.len() > 0 {
+                                        ffv: ffm.args[0].value.variant()
+                                        if ffv == "Skip" { ff_skip = true }
+                                        if ffv == "Flatten" { ff_flatten = true }
+                                    }
+                                }
+                                if ffm.name == "Rename" || ffm.name.ends_with(".Rename") {
+                                    loop ffa in ffm.args {
+                                        if (ffa.name == "" || ffa.name == "json") && ffa.value.record_kind() == "String" {
+                                            ff_key = "{ffa.value}"
+                                        }
+                                    }
+                                }
+                            }
+                            if ff_skip { skip }
+                            if ff_flatten {
+                                ff_ty: if ff_secret { ff.type.name.slice(8, ff.type.name.len()) } else { ff.type.name }
+                                flat_queue.push(ff_ty)
+                            } else {
+                                if !ff_secret && !is_secret {
+                                    if !dec_allowed_keys.contains(ff_key) { dec_allowed_keys.push(ff_key) }
+                                    if !dec_wire_known_keys.contains(ff_key) { dec_wire_known_keys.push(ff_key) }
+                                }
+                                if !dec_stored_allowed_keys.contains(ff_key) { dec_stored_allowed_keys.push(ff_key) }
+                            }
+                        }
+                    }
+                }
+            }
             if !f.computed {
                 if fname == "__jet_wire_order" {
                     dec_ctor_parts.push("{fname}:move:jet_serde_wire_order")
