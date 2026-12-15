@@ -31,6 +31,11 @@ use jet_foundation.[
     OWNED_ROLE_INDEX_MUT,
     OrFallback,
     PlaceAccess,
+    SCOPE_TEST_EXPECT_FAIL,
+    SCOPE_TEST_MEASURE,
+    SCOPE_TEST_SETUP,
+    SCOPE_TEST_SKIP,
+    SCOPE_TEST_TIMEOUT,
     Span,
     StmtNode,
     SwitchArm,
@@ -1065,12 +1070,12 @@ sema_stmt_check_scope_member: fn(type_delta: ^[InternerDelta], tables: ASTTables
     }
     ^kind: TScopeMemberKind?{None}
     if name == {
-        "setup" -> {
+        SCOPE_TEST_SETUP -> {
             if args.len() == 0 { kind = Val(TScopeMemberKind.Setup) } else {
                 check.diagnostics.push(sema_error("E0617", args_span ?? span, "`.setup` takes no arguments", "`.setup` marks a region; it has nothing to configure", "write `.setup {{ … }}`"))
             }
         }
-        "expect_fail" -> {
+        SCOPE_TEST_EXPECT_FAIL -> {
             ^code: String?{None}
             ^message: String?{None}
             ^valid: args.len() <= 2
@@ -1129,7 +1134,7 @@ sema_stmt_check_scope_member: fn(type_delta: ^[InternerDelta], tables: ASTTables
                 )
             }
         }
-        "timeout" -> {
+        SCOPE_TEST_TIMEOUT -> {
             // One argument the ordinary checker types as a Duration; any other
             // shape is the member's own E0617, not a type mismatch.
             if args.len() == 1 {
@@ -1157,12 +1162,12 @@ sema_stmt_check_scope_member: fn(type_delta: ^[InternerDelta], tables: ASTTables
                 )
             }
         }
-        "measure" -> {
+        SCOPE_TEST_MEASURE -> {
             if args.len() == 0 { kind = Val(TScopeMemberKind.Measure) } else {
                 check.diagnostics.push(sema_error("E0617", args_span ?? span, "`.measure` takes no arguments", "`.measure` is a selection marker for the test measurement mode", "write `.measure {{ … }}`"))
             }
         }
-        "skip" -> {
+        SCOPE_TEST_SKIP -> {
             if args.len() == {
                 0 -> kind = Val(TScopeMemberKind.Skip)
                 1 -> {
@@ -1185,10 +1190,10 @@ sema_stmt_check_scope_member: fn(type_delta: ^[InternerDelta], tables: ASTTables
     // `.measure` runs its body over and over, as a loop runs its body: a move
     // of a binding declared outside it, still standing where the body ends,
     // gives the value away again on the next run (the loop's back-edge rule).
-    repeats: name == "measure"
+    repeats: name == SCOPE_TEST_MEASURE
     moved_before: if repeats { check.state.moved.copy() } else { [SemaOwnershipMovedPlace]{} }
     entry_depth: check.state.scope_depth
-    nested: if name == "setup" { sema_check_statements(^type_delta, tables, body, return_type, program, environment, ^check, loop_depth) } else { sema_stmt_check_block(^type_delta, tables, body, return_type, program, environment, ^check, "scope-member@{span.start}", loop_depth) }
+    nested: if name == SCOPE_TEST_SETUP { sema_check_statements(^type_delta, tables, body, return_type, program, environment, ^check, loop_depth) } else { sema_stmt_check_block(^type_delta, tables, body, return_type, program, environment, ^check, "scope-member@{span.start}", loop_depth) }
     if repeats && nested.complete && sema_stmt_tree_block_can_fall_through(nested.value) {
         sema_ownership_check_loop_move_backedge(program.registration_graph.interner, type_delta, ^check.state, SemaLoopValueFrame{label: None, kind: SemaLoopValueKind.Effect, ty: type_none(), moved_before: moved_before, scope_depth: entry_depth}, ^check.diagnostics)
     }

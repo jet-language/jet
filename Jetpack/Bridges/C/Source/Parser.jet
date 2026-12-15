@@ -2,11 +2,17 @@
 // package. Adapted from Jetpack's C header parser/binder into pure `-[]>` Jet
 // depending only on Core so `CHeader` runs cleanly inside `DSL` + `ExpandItems`.
 //
-// Maps C fixed-width scalars, NUL-terminated strings, single-level pointers,
-// counted pointer/length slices, complete `#Layout(c)` records, callback
+// Maps C fixed-width scalars, NUL-terminated `const char *` strings, counted
+// pointer/length pairs (a slice whose own length the wrapper passes as the
+// count; a length named for its pointer pairs with it, and pointers left
+// share the one length left), single-object pointers (by address: the import
+// of a `const T *` record takes `^T` and its wrapper lends a copy of a `T`; a
+// `T *` takes the caller's `^T`), complete `#Layout(c)` records, callback
 // typedefs, and declared opaque handles. Unmappable prototypes (variadics,
-// untyped `void *`, unsupported types) are skipped with their exact reason,
-// never faked; a header with zero bindable prototypes reports E3208.
+// untyped `void *`, a `const T *` scalar or a writable `char *` with no
+// length parameter, lengths that can't be told apart, unsupported types) are
+// skipped with their exact reason, never faked; a header with zero bindable
+// prototypes reports E3208.
 
 /// One declared C opaque handle and its consuming destructor function.
 CHandleSpec: struct {
@@ -28,10 +34,18 @@ CRecordDef: struct {
     fields: [CRecordField],
 }
 
-/// One typed parameter of a bound C function.
+/// One typed parameter of a bound C function. `lend` names the wrapper's
+/// local copy when C reads one `ty` record through a `const` pointer: the
+/// import takes `^ty`, so the value crosses by address, and the wrapper lends
+/// that copy of the caller's value. `count` names, on a list parameter, the
+/// length parameter that C reads as its element count; the wrapper takes no
+/// such parameter and passes the list's own length. Both are empty for every
+/// other parameter.
 CBoundParam: struct {
     name: String,
     ty: String,
+    lend: String,
+    count: String,
 }
 
 /// One successfully mapped C function prototype.
@@ -294,15 +308,17 @@ priv c_pointer_base: fn(c_type: String) -[]> {base: String, depth: Int} {
     {base: c_canonical_type(norm.replace("*", " ")), depth: depth}
 }
 
+// Whether C reads the pointee of the outermost pointer in `c_type` as
+// `const`: a `const` among the qualifiers left of its last `*` and right of
+// the `*` before that. `const Point *` and `Point const *` are; `Point *
+// const`, whose pointer alone is `const`, is not, so C may write through it.
 priv c_pointer_is_const: fn(c_type: String) -[]> Bool {
-    loop token in c_words(c_type) {
-        if token == {
-            "*" -> return false
-            "const" -> return true
-            else -> {}
-        }
-    }
-    false
+    bytes: c_type.bytes()
+    last: c_rfind_byte(bytes, 42)
+    if last < 0 { return false }
+    ^first: last - 1
+    loop first >= 0 && (Int{bytes[first]}) != 42 { first -= 1 }
+    c_words(DSLSpan.byte_slice(bytes, first + 1, last)).contains("const")
 }
 
 priv c_is_void_ptr: fn(c_type: String) -[]> Bool {
@@ -327,19 +343,34 @@ priv c_layout_scalar: fn(c_type: String) -[]> String? {
     }
 }
 
+// The affixes that mark a parameter name as a length. A length whose name is
+// a pointer's name with one of them (`a_len`, `count_a`) is named for it.
+priv C_LENGTH_SUFFIXES: [String]{"_len", "_length", "_count", "_size", "_num", "_number"}
+priv C_LENGTH_PREFIXES: [String]{"len_", "length_", "count_", "size_", "num_", "number_"}
+
 priv c_is_length_name: fn(name: String) -[]> Bool {
     lower: c_ascii_lower(name)
     if lower == {
         "n" | "len" | "length" | "count" | "size" | "num" | "number" -> return true
         else -> {}
     }
-    suffixes: [String]{"_len", "_length", "_count", "_size", "_num", "_number"}
-    loop s in suffixes {
+    loop s in C_LENGTH_SUFFIXES {
         if lower.ends_with(s) { return true }
     }
-    prefixes: [String]{"len_", "length_", "count_", "size_", "num_", "number_"}
-    loop p in prefixes {
+    loop p in C_LENGTH_PREFIXES {
         if lower.starts_with(p) { return true }
+    }
+    false
+}
+
+// Whether the length parameter `length` is named for the pointer `list`:
+// `list` with a length affix. Both are lowercase.
+priv c_length_named_for: fn(length: String, list: String) -[]> Bool {
+    loop s in C_LENGTH_SUFFIXES {
+        if length == "{list}{s}" { return true }
+    }
+    loop p in C_LENGTH_PREFIXES {
+        if length == "{p}{list}" { return true }
     }
     false
 }
@@ -761,15 +792,105 @@ priv c_handle_for_type: fn(handles: [CHandleSpec], c_type: String) -[]> CHandleS
     None
 }
 
-priv c_has_companion_count: fn(proto: CProto, ptr_idx: Int, catalog: CTypeCatalog) -[]> Bool {
+// The integer widths a length parameter may have.
+priv C_COUNT_WIDTHS: [String]{"I8", "U8", "I16", "U16", "I32", "U32", "I64", "U64"}
+
+// Whether `c_type` points at elements a length parameter can count: one
+// level of pointer to a scalar or a record that isn't a declared handle.
+priv c_is_countable_pointer: fn(c_type: String, catalog: CTypeCatalog, handles: [CHandleSpec]) -[]> Bool {
+    if c_handle_for_type(handles, c_type) != None { return false }
+    ptr: c_pointer_base(c_type)
+    if ptr.depth != 1 { return false }
+    c_catalog_resolved_scalar(catalog, ptr.base) != None || c_catalog_resolved_record_name(catalog, ptr.base) != None
+}
+
+// Whether a C parameter is a length: an integer named like one (`n`, `len`,
+// `*_count`, …).
+priv c_is_length_param: fn(c_type: String, name: String, catalog: CTypeCatalog) -[]> Bool {
+    if c_pointer_base(c_type).depth != 0 || !c_is_length_name(name) { return false }
+    width: c_catalog_resolved_scalar(catalog, c_type) ?? return false
+    C_COUNT_WIDTHS.contains(width)
+}
+
+// The names of the parameters at `at`, each in backticks.
+priv c_quoted_names: fn(names: [String], at: [Int]) -[]> String {
+    ^out: [String]{}
+    loop i in at { out.push("`{names[i]}`") }
+    out.join(", ")
+}
+
+// For each C parameter, the C index of the length parameter that counts its
+// list, or -1. The prototype is paired as a whole, so no length stays a
+// caller-supplied value while C counts a list by it:
+//
+// - a length named for a pointer (`a_len`, `count_a`) counts that pointer;
+// - the pointers left share the one length left, before or after them, as in
+//   `dot(x, y, n)`;
+// - a pointer left over while every length is named for another pointer has
+//   nothing to count it, so the prototype is skipped, unless it is a
+//   `const char *`, which C reads up to its NUL and crosses as a `String`;
+// - every other shape is ambiguous, and `reason` says why, so the prototype
+//   is skipped rather than paired by position.
+priv c_pair_counts: fn(proto: CProto, catalog: CTypeCatalog, handles: [CHandleSpec]) -[]> {counts: [Int], reason: String} {
+    ^counts: [Int]{}
+    ^names: [String]{}
+    ^lists: [Int]{}
+    ^texts: [Int]{}
+    ^lengths: [Int]{}
     loop i in 0..<proto.params.len() {
-        if i == ptr_idx { skip }
+        counts.push(-1)
         split: c_split_param_type_and_name(proto.params[i], i)
-        if c_pointer_base(split.ty).depth == 0 && c_is_length_name(split.name) && c_catalog_resolved_scalar(catalog, split.ty) != None {
-            return true
+        names.push(split.name.copy())
+        if c_is_countable_pointer(split.ty, catalog, handles) {
+            lists.push(i)
+            if c_pointer_base(split.ty).base == "char" && c_pointer_is_const(split.ty) { texts.push(i) }
+        } else if c_is_length_param(split.ty, split.name, catalog) {
+            lengths.push(i)
         }
     }
-    false
+    if lists.len() == 0 || lengths.len() == 0 { return {counts: counts, reason: ""} }
+    ^paired: [Int]{}
+    ^unpaired: [Int]{}
+    loop l in lists {
+        ^named: [Int]{}
+        loop n in lengths {
+            if c_length_named_for(c_ascii_lower(names[n]), c_ascii_lower(names[l])) { named.push(n) }
+        }
+        if named.len() == 0 {
+            unpaired.push(l)
+            skip
+        }
+        if named.len() > 1 {
+            return {counts: counts, reason: "can't tell which of {c_quoted_names(names, named)} counts `{names[l]}`: each is named for it"}
+        }
+        if paired.contains(named[0]) {
+            return {counts: counts, reason: "can't tell which pointer `{names[named[0]]}` counts: it's named for more than one"}
+        }
+        counts[l] = named[0]
+        paired.push(named[0])
+    }
+    ^left: [Int]{}
+    loop n in lengths {
+        if !paired.contains(n) { left.push(n) }
+    }
+    if left.len() == 0 {
+        ^uncounted: [Int]{}
+        loop l in unpaired {
+            if !texts.contains(l) { uncounted.push(l) }
+        }
+        if uncounted.len() > 0 {
+            return {counts: counts, reason: "can't tell what counts {c_quoted_names(names, uncounted)}: every length is named for another pointer"}
+        }
+        return {counts: counts, reason: ""}
+    }
+    if unpaired.len() == 0 {
+        return {counts: counts, reason: "can't tell which pointer is counted by {c_quoted_names(names, left)}: every pointer has a length named for it"}
+    }
+    if left.len() > 1 {
+        return {counts: counts, reason: "can't tell which of {c_quoted_names(names, left)} counts {c_quoted_names(names, unpaired)}: name each length for its pointer, like `{names[unpaired[0]]}_len`"}
+    }
+    loop l in unpaired { counts[l] = left[0] }
+    {counts: counts, reason: ""}
 }
 
 priv c_map_value_type: fn(c_type: String, catalog: CTypeCatalog, handles: [CHandleSpec]) -[]> String? {
@@ -784,30 +905,59 @@ priv c_map_value_type: fn(c_type: String, catalog: CTypeCatalog, handles: [CHand
     c_catalog_resolved_record_name(catalog, norm)
 }
 
-priv c_map_param_type: fn(proto: CProto, idx: Int, c_type: String, catalog: CTypeCatalog, handles: [CHandleSpec]) -[]> {ok: Bool, value: String} {
+// How one C parameter crosses: `value` is its Jet type, or the reason it isn't
+// bindable. `by_address` marks a `const` record pointer whose wrapper lends a
+// copy of the caller's value. `count` is the C index of the length parameter
+// that `c_pair_counts` gave this parameter, or -1; the result keeps it only
+// on a list.
+priv c_map_param_type: fn(proto: CProto, count: Int, c_type: String, catalog: CTypeCatalog, handles: [CHandleSpec]) -[]> {ok: Bool, value: String, by_address: Bool, count: Int} {
     if c_handle_for_type(handles, c_type) == .Val(h) {
         access: if h.close_fn == proto.name { "^^" } else { "^" }
-        return {ok: true, value: "{access}{h.jet_name}"}
+        return {ok: true, value: "{access}{h.jet_name}", by_address: false, count: -1}
     }
     ptr: c_pointer_base(c_type)
-    if ptr.depth == 1 && c_has_companion_count(proto, idx, catalog) {
-        elem: c_catalog_resolved_scalar(catalog, ptr.base) ?? (c_catalog_resolved_record_name(catalog, ptr.base) ?? "")
-        if elem != "" {
-            access: if c_pointer_is_const(c_type) { "" } else { "^" }
-            return {ok: true, value: "{access}[{elem}]"}
+    if ptr.depth == 1 {
+        if count >= 0 {
+            elem: c_catalog_resolved_scalar(catalog, ptr.base) ?? (c_catalog_resolved_record_name(catalog, ptr.base) ?? "")
+            if elem != "" {
+                access: if c_pointer_is_const(c_type) { "" } else { "^" }
+                return {ok: true, value: "{access}[{elem}]", by_address: false, count: count}
+            }
+        }
+        if ptr.base == "char" {
+            // C reads a `const char *` up to its NUL, which a `String` crosses
+            // with. C may write through a plain `char *` past the string's
+            // bytes, and with no length parameter nothing bounds it.
+            if c_pointer_is_const(c_type) { return {ok: true, value: "String", by_address: false, count: -1} }
+            return {ok: false, value: "type `{c_type.trim()}` isn't bindable: C may write through it, and no length parameter bounds how far", by_address: false, count: -1}
         }
     }
     if c_map_value_type(c_type, catalog, handles) == .Val(mapped) {
-        return {ok: true, value: mapped}
+        return {ok: true, value: mapped, by_address: false, count: -1}
     }
     if ptr.depth == 1 && !c_is_void_ptr(c_type) {
         inner: c_catalog_map_layout(catalog, ptr.base) ?? ""
+        if inner == "Bool" {
+            return {ok: false, value: "type `{c_type.trim()}` isn't bindable: a `bool` behind a pointer has no by-address C marshaling", by_address: false, count: -1}
+        }
+        if c_catalog_resolved_scalar(catalog, ptr.base) != None {
+            // A written scalar is the caller's `^` place. C may read any
+            // number of scalars through a `const` pointer, and with no length
+            // parameter nothing says how many the caller must supply.
+            if c_pointer_is_const(c_type) {
+                return {ok: false, value: "type `{c_type.trim()}` isn't bindable: C may read any number of `{inner}` through it, and no length parameter says how many", by_address: false, count: -1}
+            }
+            return {ok: true, value: "^{inner}", by_address: false, count: -1}
+        }
         if inner != "" && inner != "String" {
-            if c_pointer_is_const(c_type) { return {ok: true, value: inner} }
-            return {ok: true, value: "^{inner}"}
+            // C reads or writes one record through the pointer, so it crosses
+            // by address either way. A read record passed by value would have
+            // C dereference its bytes as the address.
+            if c_pointer_is_const(c_type) { return {ok: true, value: inner, by_address: true, count: -1} }
+            return {ok: true, value: "^{inner}", by_address: false, count: -1}
         }
     }
-    {ok: false, value: "type `{c_type.trim()}` isn't bindable"}
+    {ok: false, value: "type `{c_type.trim()}` isn't bindable", by_address: false, count: -1}
 }
 
 priv c_parse_handle_directive: fn(value: String) -[]> CHandleSpec? {
@@ -910,7 +1060,15 @@ c_header_parse_body: fn(raw: String) -[]> DSLParseResult<CHeaderPlan, DSLSlot> {
             }
             ret_jet = mapped_ret
         }
+        // Lengths pair with lists over the whole prototype first: a pointer
+        // whose count is ambiguous is skipped for that, not for lacking one.
+        pairing: c_pair_counts(proto, catalog, handles)
+        if pairing.reason != "" {
+            skipped.push(CSkippedProto{name: proto.name.copy(), reason: pairing.reason.copy()})
+            skip
+        }
         ^params: [CBoundParam]{}
+        ^counts: [Int]{}
         ^used_params: [String]{}
         ^skip_reason: ""
         loop idx in 0..<proto.params.len() {
@@ -921,16 +1079,23 @@ c_header_parse_body: fn(raw: String) -[]> DSLParseResult<CHeaderPlan, DSLSlot> {
             }
             split: c_split_param_type_and_name(raw_param, idx)
             pname: c_unique_name(^used_params, c_snake_name(split.name, "arg"))
-            mapped_param: c_map_param_type(proto, idx, split.ty, catalog, handles)
+            mapped_param: c_map_param_type(proto, pairing.counts[idx], split.ty, catalog, handles)
             if !mapped_param.ok {
                 skip_reason = mapped_param.value
                 break
             }
-            params.push(CBoundParam{name: pname, ty: mapped_param.value})
+            lend: if mapped_param.by_address { c_unique_name(^used_params, "{pname}_copy") } else { "" }
+            params.push(CBoundParam{name: pname, ty: mapped_param.value, lend: lend, count: ""})
+            counts.push(mapped_param.count)
         }
         if skip_reason != "" {
             skipped.push(CSkippedProto{name: proto.name.copy(), reason: skip_reason})
             skip
+        }
+        // A C parameter index is its bound parameter index, so a list names
+        // its length parameter once every name is settled.
+        loop at in 0..<params.len() {
+            if counts[at] >= 0 { params[at].count = params[counts[at]].name.copy() }
         }
         fn_name: c_unique_name(^used_names, c_snake_name(proto.name, "function"))
         bound.push(CBoundFunction{jet_name: fn_name, c_symbol: proto.name.copy(), params: params, return_type: ret_jet})

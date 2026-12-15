@@ -77,16 +77,15 @@ services_probe_notify: fn(project_dir: String, path: String) -[FS, Env]> Bool {
     services_path_starts_with(resolved, project) && files.is_file(resolved)
 }
 
-// Each network probe runs as its own task under a 300 ms task deadline, so a
+// Each network probe runs as its own task under a 300 ms `#Deadline`, so a
 // peer that never answers fails the probe instead of stalling the poll.
 services_probe_tcp: fn(host: String, port: Int) -[Net, Time, Time.Wait]> Bool {
     address: net.socket_addr_parse("{host}:{port}") !! return false
-    probe: task { services_probe_connects(address) }
+    probe: #Task { services_probe_connects(address) }
     probe.join() !! false
 }
 
-services_probe_connects: fn(address: net.SocketAddr) -[Net, Time, Time.Wait]> Bool {
-    task.timeout(300ms)
+#Deadline(300ms) services_probe_connects: fn(address: net.SocketAddr) -[Net, Time, Time.Wait]> Bool {
     net.tcp_connect_addr(address) == .Ok(_)
 }
 
@@ -112,7 +111,7 @@ services_probe_http: fn(url: String, expected_status: Int?) -[Net, Time, Time.Wa
     }
     if host == "" || host.contains("[") || host.contains("]") { return false }
     address: net.socket_addr_parse("{host}:{port}") !! return false
-    probe: task { services_probe_http_status(address, host, path) }
+    probe: #Task { services_probe_http_status(address, host, path) }
     status: probe.join() !! return false
     if status < 0 { return false }
     if expected_status == .Val(expected) { return status == expected }
@@ -121,8 +120,7 @@ services_probe_http: fn(url: String, expected_status: Int?) -[Net, Time, Time.Wa
 
 // The status of one GET over a fresh connection, or -1 when the exchange
 // fails or the reply is not HTTP.
-services_probe_http_status: fn(address: net.SocketAddr, host: String, path: String) -[Net, Time, Time.Wait]> Int {
-    task.timeout(300ms)
+#Deadline(300ms) services_probe_http_status: fn(address: net.SocketAddr, host: String, path: String) -[Net, Time, Time.Wait]> Int {
     ^stream: net.tcp_connect_addr(address) !! return -1
     crlf: "{env_shell_control(13)}\n"
     request: "GET /{path} HTTP/1.1{crlf}Host: {host}{crlf}Connection: close{crlf}{crlf}"

@@ -455,7 +455,6 @@ ModuleArg: enum {
 
 CModuleKind: enum {
     Extern,
-    Bindgen,
 }
 
 SourceDecl: struct {
@@ -1684,6 +1683,29 @@ ast_struct_is_data: fn(definition: StructDef) -> Bool {
     definition.tag == None && definition.fact == None && definition.name != name_empty()
 }
 
+// The struct's authored block of the role trait `role` (NAME_MARKER for
+// `impl Marker`, NAME_EFFECT for `impl Effect`): the one reader every role
+// view shares, so a role is read from the block its source writes. None when
+// the struct writes no such block.
+ast_struct_role_impl: fn(definition: StructDef, role: Name) -> TraitImplBlock? {
+    ast_role_impl_in(definition.trait_impls, role)
+}
+
+// The enum's authored block of the role trait `role`, read as
+// ast_struct_role_impl reads a struct's: an effect family is an enum whose
+// cases are its effects.
+ast_enum_role_impl: fn(definition: EnumDef, role: Name) -> TraitImplBlock? {
+    ast_role_impl_in(definition.trait_impls, role)
+}
+
+// The first block of `blocks` that implements the trait `role`.
+ast_role_impl_in: fn(blocks: [TraitImplBlock], role: Name) -> TraitImplBlock? {
+    loop block in blocks {
+        if block.trait_name == role { return Val(block.copy()) }
+    }
+    None
+}
+
 // Wraps canonical Prelude effect declarations in an unnamed struct carrier so
 // registration sees the effect vocabulary without introducing a type name.
 ast_canonical_effect_item: fn(decls: [EffectDecl]) -> Item {
@@ -1757,4 +1779,28 @@ ast_canonical_effect_item: fn(decls: [EffectDecl]) -> Item {
     }
     assert_eq(seen.len(), 12)
     loop i in 0..<12 { assert_eq(seen[i], i) }
+}
+
+#Test("a role block is read from the struct or enum that writes it") {
+    empty_span: Span{start: 0, end: 0}
+    ^names: name_table_compilation()
+    // A parsed `impl Marker` names the trait by the well-known id the lookup
+    // compares.
+    assert(name_intern(^names, "Marker") == NAME_MARKER)
+    setting_name: name_intern(^names, "sites")
+    value: ExprNode{id: U32{0}}
+    block: TraitImplBlock{trait_name: NAME_MARKER, trait_span: empty_span, operator_rhs: None, operator_marker: None, methods: [Func]{}, compiler_generated: true, assoc_type_impls: [NamedType]{}, constants: [ImplConstValue]{ImplConstValue{name: setting_name, name_span: empty_span, value: value, span: empty_span}}}
+    ^definition: ast_struct(name_intern(^names, "Logged"), empty_span, empty_span)
+    assert(ast_struct_role_impl(definition, NAME_MARKER) == None, "a struct with no blocks has no role")
+    definition.trait_impls.push(block.copy())
+    found: ast_struct_role_impl(definition, NAME_MARKER) ?? panic("the struct's `impl Marker` block is not found")
+    assert(found.trait_name == NAME_MARKER)
+    assert_eq(found.constants.len(), 1)
+    assert(found.constants[0].name == setting_name)
+    assert(ast_struct_role_impl(definition, NAME_EFFECT) == None, "`impl Marker` is no `impl Effect`")
+    ^family: ast_enum(name_intern(^names, "Store"), empty_span, empty_span)
+    assert(ast_enum_role_impl(family, NAME_MARKER) == None, "an enum with no blocks has no role")
+    family.trait_impls.push(block)
+    assert(ast_enum_role_impl(family, NAME_MARKER) != None, "the enum's `impl Marker` block is not found")
+    assert(ast_enum_role_impl(family, NAME_EFFECT) == None, "`impl Marker` is no `impl Effect`")
 }

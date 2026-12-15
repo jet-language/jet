@@ -1,0 +1,365 @@
+// The role index: every marker, derive, value tag, fact plane and effect a
+// program declares, read once ahead of registration into rows of one shape
+// per role. A role is a struct (or enum) with an `impl Marker`, `impl Fact`
+// or `impl Effect` block, or an `impl Trait.Derive` block; the index is the
+// one place that reads those blocks, so the readers ask it rather than the
+// declaration.
+//
+// The rows have the field shape of the parser's per-role records, so a
+// reader moves to the index without changing what it reads. Fields the
+// authored source already holds are read from it: a marker's name,
+// visibility and span from its struct, its parameters from the struct's
+// fields and its `impl Marker` constants (ast_struct_role_impl), and its
+// `check`, `row`, `wrap` and `lower` members from the struct's rule methods.
+// The parser records the rest on the declaration only, so the
+// `sema_role_bridge_*` readers copy those fields from it: a marker's group,
+// template and template row, a setting that is no constant value
+// (`companion: [Rule, .Site]`), every derive, value tag and fact plane, and
+// the effects each `impl Effect` declares.
+use {
+    jet_foundation.[
+        DeriveBodyItem,
+        EffectAccess,
+        EffectDecl,
+        EffectImpl,
+        EffectRowEntry,
+        ExprNode,
+        FactDecl,
+        Func,
+        Item,
+        Marker,
+        MarkerDecl,
+        MarkerDeclParam,
+        NAME_MARKER,
+        Name,
+        NameTable,
+        NamedSpan,
+        Span,
+        StructDef,
+        TagDef,
+        Type,
+        ast_module_is_code,
+        ast_name_is,
+        ast_name_text,
+        ast_struct_role_impl,
+        name_find,
+    ]
+}
+
+// One parameter of a marker or a fact plane: a field (with its type, its
+// default and, for a last list field with no default, `variadic`) or a `$`
+// setting (with its value and no type).
+SemaRoleParam: struct {
+    name: Name,
+    name_span: Span,
+    ty: Type?,
+    value: ExprNode?,
+    variadic: Bool,
+}
+
+// A marker, or the derive of a trait (`is_derive`, named for the trait).
+SemaRoleMarker: struct {
+    name: Name,
+    name_span: Span,
+    is_pub: Bool{false},
+    is_package_pub: Bool{false},
+    group: [Marker]?{None},
+    params: [SemaRoleParam],
+    body: [DeriveBodyItem]?,
+    row: [EffectRowEntry]?{None},
+    row_span: Span?{None},
+    is_derive: Bool{false},
+    lazy: Bool{false},
+    auto_derive: Bool{false},
+    check: Span?{None},
+    pairs: Span?{None},
+    wrap: Span?{None},
+    lower: Span?{None},
+    span: Span,
+}
+
+// A value tag: what it denies, what it is read from, and its timing and
+// protection (None when the tag leaves them out).
+SemaRoleTag: struct {
+    is_pub: Bool,
+    is_package_pub: Bool,
+    name: Name,
+    name_span: Span,
+    deny: [NamedSpan],
+    from: [NamedSpan],
+    span: Span,
+    timing: NamedSpan?{None},
+    protects: NamedSpan?{None},
+    allows_expression: Bool{false},
+}
+
+// A compiler fact plane and its settings.
+SemaRoleFact: struct {
+    name: Name,
+    name_span: Span,
+    params: [SemaRoleParam],
+    span: Span,
+}
+
+// One effect name a type declares: the type itself, or a case of an enum
+// family (`Store.Write`).
+SemaRoleEffect: struct {
+    name: String,
+    name_span: Span,
+    irreversible: Bool,
+    span: Span,
+    access: EffectAccess{EffectAccess.Reads},
+}
+
+// A type with an `impl Effect` block: where the block starts, the package
+// effect's `parent`, and the effect names the type declares.
+SemaRoleEffectType: struct {
+    type_name: Name,
+    type_span: Span,
+    block_span: Span,
+    parent: NamedSpan?{None},
+    effects: [SemaRoleEffect],
+}
+
+// Every role of one program's items, code modules included, in source order.
+SemaRoleIndex: struct {
+    markers: [SemaRoleMarker],
+    derives: [SemaRoleMarker],
+    tags: [SemaRoleTag],
+    facts: [SemaRoleFact],
+    effect_types: [SemaRoleEffectType],
+}
+
+sema_role_index_empty: fn() -> SemaRoleIndex {
+    SemaRoleIndex{markers: [SemaRoleMarker]{}, derives: [SemaRoleMarker]{}, tags: [SemaRoleTag]{}, facts: [SemaRoleFact]{}, effect_types: [SemaRoleEffectType]{}}
+}
+
+// The role index of `items`.
+sema_role_index_build: fn(names: NameTable, items: [Item]) -> SemaRoleIndex {
+    ^index: sema_role_index_empty()
+    sema_role_index_add(names, items, ^index)
+    index
+}
+
+// Adds the roles of `items`, and of the items of each code module among
+// them, to `index`.
+sema_role_index_add: fn(names: NameTable, items: [Item], index: ^SemaRoleIndex) {
+    loop item in items {
+        if item == .Struct(definition) {
+            if sema_role_marker_of_struct(names, definition) == .Val(view) { index.markers.push(view) }
+            if definition.tag == .Val(declared) { index.tags.push(sema_role_bridge_tag(declared)) }
+            if definition.fact == .Val(declared) { index.facts.push(sema_role_bridge_fact(declared)) }
+            if definition.effect_impl == .Val(declared) {
+                index.effect_types.push(sema_role_bridge_effect_type(definition.name, definition.name_span, declared))
+            }
+        } else if item == .Enum(definition) {
+            if definition.effect_impl == .Val(declared) {
+                index.effect_types.push(sema_role_bridge_effect_type(definition.name, definition.name_span, declared))
+            }
+        } else if item == .Impl(definition) {
+            if definition.derive == .Val(declared) { index.derives.push(sema_role_bridge_marker(declared)) }
+        } else if item == .Module(definition) && ast_module_is_code(definition) && definition.body == .Val(inner) {
+            sema_role_index_add(names, inner, ^index)
+        }
+    }
+}
+
+// The marker the struct `definition` declares, or None for a struct with no
+// `impl Marker` block. Its parameters are the struct's fields, then its
+// settings (sema_role_marker_settings).
+sema_role_marker_of_struct: fn(names: NameTable, definition: StructDef) -> SemaRoleMarker? {
+    declared: definition.marker.copy() ?? return None
+    ^params: [SemaRoleParam]{}
+    loop (index, field) in definition.fields {
+        if index == definition.fields.len() - 1 && field.default == None {
+            if field.ty == .List(element) {
+                params.push(SemaRoleParam{name: field.name, name_span: field.name_span, ty: Val(element.copy()), value: None, variadic: true})
+                skip
+            }
+        }
+        params.push(SemaRoleParam{name: field.name, name_span: field.name_span, ty: Val(field.ty.copy()), value: field.default.copy(), variadic: false})
+    }
+    loop setting in sema_role_marker_settings(names, definition, declared) { params.push(setting) }
+    Val(
+        SemaRoleMarker{
+            name: definition.name,
+            name_span: definition.name_span,
+            is_pub: definition.is_pub,
+            is_package_pub: definition.is_package_pub,
+            group: declared.group.copy(),
+            params: params,
+            body: declared.body.copy(),
+            row: declared.row.copy(),
+            row_span: declared.row_span,
+            check: sema_role_rule_span(names, definition.methods, "check"),
+            pairs: sema_role_rule_span(names, definition.methods, "row"),
+            wrap: sema_role_rule_span(names, definition.methods, "wrap"),
+            lower: sema_role_rule_span(names, definition.methods, "lower"),
+            span: definition.span,
+        },
+    )
+}
+
+// A marker's settings as the `$name` facts the marker rules read, in source
+// order: each constant of its `impl Marker` block, a setting written twice
+// kept once (its first time; registration reports the second, E0937), then,
+// at its place, each setting the declaration records that is no constant
+// value.
+sema_role_marker_settings: fn(names: NameTable, definition: StructDef, declared: MarkerDecl) -> [SemaRoleParam] {
+    ^settings: [SemaRoleParam]{}
+    if ast_struct_role_impl(definition, NAME_MARKER) == .Val(block) {
+        loop constant in block.constants {
+            fact: name_find(names, "${ast_name_text(names, constant.name)}") ?? skip
+            if sema_role_params_name(settings, fact) { skip }
+            settings.push(SemaRoleParam{name: fact, name_span: constant.name_span, ty: None, value: Val(constant.value.copy()), variadic: false})
+        }
+    }
+    loop param in sema_role_bridge_marker_settings(names, declared) {
+        if sema_role_params_name(settings, param.name) { skip }
+        ^at: settings.len()
+        loop index in 0..<settings.len() {
+            if settings[index].name_span.start > param.name_span.start {
+                at = index
+                break
+            }
+        }
+        settings.insert(at, param)
+    }
+    settings
+}
+
+sema_role_params_name: fn(params: [SemaRoleParam], name: Name) -> Bool {
+    loop param in params {
+        if param.name == name { return true }
+    }
+    false
+}
+
+// The name span of the struct's `member` rule (`check`, `row`, `wrap`,
+// `lower`) written in its `impl Marker` block, or None.
+sema_role_rule_span: fn(names: NameTable, methods: [Func], member: String) -> Span? {
+    loop method in methods {
+        if method.marker_check && ast_name_is(names, method.name, member) { return Val(method.name_span.copy()) }
+    }
+    None
+}
+
+// The marker `name` among the index's markers and derives, or None.
+sema_role_index_marker: fn(names: NameTable, index: SemaRoleIndex, name: String) -> SemaRoleMarker? {
+    loop view in index.markers {
+        if ast_name_is(names, view.name, name) { return Val(view.copy()) }
+    }
+    loop view in index.derives {
+        if ast_name_is(names, view.name, name) { return Val(view.copy()) }
+    }
+    None
+}
+
+// The value tag `name`, or None.
+sema_role_index_tag: fn(names: NameTable, index: SemaRoleIndex, name: String) -> SemaRoleTag? {
+    loop view in index.tags {
+        if ast_name_is(names, view.name, name) { return Val(view.copy()) }
+    }
+    None
+}
+
+// The fact plane `name`, or None.
+sema_role_index_fact: fn(names: NameTable, index: SemaRoleIndex, name: String) -> SemaRoleFact? {
+    loop view in index.facts {
+        if ast_name_is(names, view.name, name) { return Val(view.copy()) }
+    }
+    None
+}
+
+// Every effect name the index's types declare, in source order: each type's
+// own name, then its cases.
+sema_role_index_effects: fn(index: SemaRoleIndex) -> [SemaRoleEffect] {
+    ^effects: [SemaRoleEffect]{}
+    loop effect_type in index.effect_types {
+        loop effect in effect_type.effects { effects.push(effect.copy()) }
+    }
+    effects
+}
+
+// The effect `name` (`Store`, `Store.Write`), or None.
+sema_role_index_effect: fn(index: SemaRoleIndex, name: String) -> SemaRoleEffect? {
+    loop effect_type in index.effect_types {
+        loop effect in effect_type.effects {
+            if effect.name == name { return Val(effect.copy()) }
+        }
+    }
+    None
+}
+
+// The bridge readers: what the parser records on a declaration and on no
+// authored block, copied field for field.
+
+sema_role_bridge_param: fn(param: MarkerDeclParam) -> SemaRoleParam {
+    SemaRoleParam{name: param.name, name_span: param.name_span, ty: param.ty.copy(), value: param.value.copy(), variadic: param.variadic}
+}
+
+// The declaration's `$` settings that no `impl Marker` constant holds, such
+// as `companion: [Rule, .Site]`, which names a rule and so is no constant
+// value. Every other `$` setting is also a constant and is read from there.
+sema_role_bridge_marker_settings: fn(names: NameTable, declared: MarkerDecl) -> [SemaRoleParam] {
+    ^settings: [SemaRoleParam]{}
+    loop param in declared.params {
+        if param.ty == None && ast_name_text(names, param.name).starts_with("$") { settings.push(sema_role_bridge_param(param)) }
+    }
+    settings
+}
+
+sema_role_bridge_marker: fn(declared: MarkerDecl) -> SemaRoleMarker {
+    SemaRoleMarker{
+        name: declared.name,
+        name_span: declared.name_span,
+        is_pub: declared.is_pub,
+        is_package_pub: declared.is_package_pub,
+        group: declared.group.copy(),
+        params: [loop param in declared.params { sema_role_bridge_param(param) }],
+        body: declared.body.copy(),
+        row: declared.row.copy(),
+        row_span: declared.row_span,
+        is_derive: declared.is_derive,
+        lazy: declared.lazy,
+        auto_derive: declared.auto_derive,
+        check: declared.check,
+        pairs: declared.pairs,
+        wrap: declared.wrap,
+        lower: declared.lower,
+        span: declared.span,
+    }
+}
+
+sema_role_bridge_tag: fn(declared: TagDef) -> SemaRoleTag {
+    SemaRoleTag{
+        is_pub: declared.is_pub,
+        is_package_pub: declared.is_package_pub,
+        name: declared.name,
+        name_span: declared.name_span,
+        deny: declared.deny.copy(),
+        from: declared.from.copy(),
+        span: declared.span,
+        timing: declared.timing.copy(),
+        protects: declared.protects.copy(),
+        allows_expression: declared.allows_expression,
+    }
+}
+
+sema_role_bridge_fact: fn(declared: FactDecl) -> SemaRoleFact {
+    SemaRoleFact{name: declared.name, name_span: declared.name_span, params: [loop param in declared.params { sema_role_bridge_param(param) }], span: declared.span}
+}
+
+sema_role_bridge_effect: fn(declared: EffectDecl) -> SemaRoleEffect {
+    SemaRoleEffect{name: declared.name.copy(), name_span: declared.name_span, irreversible: declared.irreversible, span: declared.span, access: declared.access.copy()}
+}
+
+sema_role_bridge_effect_type: fn(type_name: Name, type_span: Span, declared: EffectImpl) -> SemaRoleEffectType {
+    SemaRoleEffectType{
+        type_name: type_name,
+        type_span: type_span,
+        block_span: declared.span,
+        parent: declared.parent.copy(),
+        effects: [loop effect in declared.decls { sema_role_bridge_effect(effect) }],
+    }
+}

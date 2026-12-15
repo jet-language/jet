@@ -65,7 +65,7 @@ AOT emits real Rust borrows for views (`Option<&str>` in `jet emit --rust` for
 
 ```jet
 fn spawn_with<T>(value: ^T) -> Int {
-    t :: task ^value { 1 }
+    t :: #Task ^value { 1 }
     t.join() ?? 0
 }
 fn run() {

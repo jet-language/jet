@@ -14,24 +14,24 @@ worker: fn(round: Int) -> Int {
 
 stalled: fn(round: Int, idle: Receiver<Int>) -> Task<Int> {
     waited: idle.receive() !! 0
-    task worker(round + waited)
+    #Task worker(round + waited)
 }
 
 build_list: fn(round: Int, idle: Receiver<Int>) -> Int {
-    started: [task worker(round), stalled(round, idle)]
+    started: [#Task worker(round), stalled(round, idle)]
     ^total: 0
     loop handle in started { total += handle.join() !! 0 }
     total
 }
 
 build_group: fn(round: Int) -> Int {
-    results: (#Task { worker(round), worker(round + 1) }) !! []
+    results: (#Task(.All) { worker(round), worker(round + 1) }) !! []
     results.len()
 }
 
 cancel_builder: fn(round: Int) -> Int {
     { sender: tx, receiver: rx }: channel<Int>(capacity: 1)
-    parked: if round % 2 == 0 { task build_list(round, rx) } else { task build_group(round) }
+    parked: if round % 2 == 0 { #Task build_list(round, rx) } else { #Task build_group(round) }
     if round % 2 == 0 { time.sleep(1ms) }
     parked.cancel()
     result: if parked.join() == {

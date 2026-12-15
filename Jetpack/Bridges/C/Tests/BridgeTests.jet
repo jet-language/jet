@@ -56,10 +56,147 @@ use {
     assert(expanded.source.contains("#Layout(c)"))
     assert(expanded.source.contains("Vec2: struct {{"))
     assert(expanded.source.contains("#Import c.mathlib: module {{"))
-    assert(expanded.source.contains("vec_dot: fn(a: Vec2, b: Vec2) -> Float = \"vec_dot\""))
+    // C reads each `const Vec2 *` through its address: the import takes
+    // `^Vec2`, and the wrapper keeps `Vec2` and lends a copy.
+    assert(expanded.source.contains("vec_dot: fn(a: ^Vec2, b: ^Vec2) -> Float = \"vec_dot\""))
     assert(expanded.source.contains("-[c.FFI(\"mathlib\")]> Float"))
+    assert(expanded.source.contains("\nvec_dot: fn(a: Vec2, b: Vec2) -["))
+    assert(expanded.source.contains("]> Float {{\n    ^a_copy: a.copy()\n    ^b_copy: b.copy()\n    c.mathlib.vec_dot(^a_copy, ^b_copy)\n}}"))
     assert(!expanded.source.contains("log_variadic"))
     assert(!expanded.source.contains("raw_alloc"))
+}
+
+#Test("c_header_pointer_params_cross_by_address") {
+    body: "library: geo\ntypedef struct Point {{ long x; long y; }} Point;\nlong point_dot(const Point *a, const Point *b);\nvoid point_scale(Point *p, long k);\nvoid point_shift(Point* const p, long d);\nvoid bump(int *x);\ndouble read_one(const double *x);\nint flag(const bool *b);\nvoid upcase(char *s);\nsize_t name_len(const char *s);\n"
+    parsed: CHeader.parse(body)
+    assert_eq(parsed.errors.len(), 0)
+    plan: parsed.shape ?? panic("expected parsed plan")
+    assert_eq(plan.bound.len(), 5)
+    assert_eq(plan.skipped.len(), 3)
+    // C may read any number of scalars through an uncounted `const` pointer.
+    assert_eq(plan.skipped[0].name, "read_one")
+    assert(plan.skipped[0].reason.contains("no length parameter"))
+    assert_eq(plan.skipped[1].name, "flag")
+    // C may write past a string's bytes through an uncounted `char *`.
+    assert_eq(plan.skipped[2].name, "upcase")
+    assert(plan.skipped[2].reason.contains("C may write through it"))
+    expanded: CHeader{plan: plan}.expand_items("Geo")
+    assert_eq(expanded.errors.len(), 0)
+    // A read record never crosses by value where C expects its address. The
+    // wrapper keeps the value signature and lends copies.
+    assert(expanded.source.contains("    point_dot: fn(a: ^Point, b: ^Point) -> I64 = \"point_dot\""))
+    assert(!expanded.source.contains("    point_dot: fn(a: Point, b: Point) -> I64 = \"point_dot\""))
+    assert(expanded.source.contains("\npoint_dot: fn(a: Point, b: Point) -["))
+    assert(expanded.source.contains("]> I64 {{\n    ^a_copy: a.copy()\n    ^b_copy: b.copy()\n    c.geo.point_dot(^a_copy, ^b_copy)\n}}"))
+    // A written record keeps its `^` signature and its caller's place, and so
+    // does one behind a `const` pointer to a writable record.
+    assert(expanded.source.contains("    point_scale: fn(p: ^Point, k: I64) = \"point_scale\""))
+    assert(expanded.source.contains("    c.geo.point_scale(^p, k)"))
+    assert(expanded.source.contains("    point_shift: fn(p: ^Point, d: I64) = \"point_shift\""))
+    // A written scalar is the caller's `^` place.
+    assert(expanded.source.contains("    bump: fn(x: ^I32) = \"bump\""))
+    assert(expanded.source.contains("    c.geo.bump(^x)"))
+    // Only a `const char *` reads as a string.
+    assert(expanded.source.contains("    name_len: fn(s: String) -> U64 = \"name_len\""))
+    assert(!expanded.source.contains("read_one"))
+    assert(!expanded.source.contains("upcase"))
+}
+
+#Test("c_header_counted_pointers_pass_their_own_length") {
+    body: "library: geo\ntypedef struct Point {{ long x; long y; }} Point;\nlong sum(const int *data, size_t n);\nlong area(const Point *pts, size_t n);\ndouble dot(const double *x, const double *y, size_t n);\nvoid fill(int *out, int count);\n"
+    parsed: CHeader.parse(body)
+    assert_eq(parsed.errors.len(), 0)
+    plan: parsed.shape ?? panic("expected parsed plan")
+    assert_eq(plan.bound.len(), 4)
+    assert_eq(plan.skipped.len(), 0)
+    expanded: CHeader{plan: plan}.expand_items("Geo")
+    assert_eq(expanded.errors.len(), 0)
+    // The import keeps C's count; the wrapper drops it and passes the list's
+    // own length, so a caller can't name a count past the list.
+    assert(expanded.source.contains("    sum: fn(data: [I32], n: U64) -> I64 = \"sum\""))
+    assert(expanded.source.contains("\nsum: fn(data: [I32]) -["))
+    assert(expanded.source.contains("]> I64 {{\n    n: U64{{data.len()}}\n    c.geo.sum(data, n)\n}}"))
+    assert(expanded.source.contains("    area: fn(pts: [Point], n: U64) -> I64 = \"area\""))
+    assert(expanded.source.contains("\narea: fn(pts: [Point]) -["))
+    assert(expanded.source.contains("]> I64 {{\n    n: U64{{pts.len()}}\n    c.geo.area(pts, n)\n}}"))
+    // Lists sharing one count must have the same length.
+    assert(expanded.source.contains("    dot: fn(x: [Float], y: [Float], n: U64) -> Float = \"dot\""))
+    assert(expanded.source.contains("\ndot: fn(x: [Float], y: [Float]) -["))
+    assert(expanded.source.contains("]> Float {{\n    if y.len() != x.len() {{ panic(\"`y` and `x` must have the same length: C reads `n` elements of each\") }}\n    n: U64{{x.len()}}\n    c.geo.dot(x, y, n)\n}}"))
+    // A written list is the caller's `^` place; a narrower count stops on a
+    // length its width can't hold.
+    assert(expanded.source.contains("    fill: fn(out: ^[I32], count: I32) = \"fill\""))
+    assert(expanded.source.contains("\nfill: fn(out: ^[I32]) -["))
+    assert(expanded.source.contains("]> {{\n    count: I32{{out.len()}}\n    c.geo.fill(^out, count)\n}}"))
+}
+
+#Test("c_header_counts_pair_by_name_or_skip") {
+    body: "library: geo\nint cmp(const int *a, const int *b, size_t len);\nlong merge(const int *a, size_t a_len, const int *b, size_t b_len);\nint zip(const int *a, const int *b, size_t a_len, size_t b_len);\nlong total(size_t n, const int *xs);\nint mix(const int *a, const int *b, size_t n, size_t count);\nlong tally(const int *a, size_t a_len, size_t size);\nlong pick(const int *a, size_t a_len, size_t a_count);\nvoid interleave(const int *a, const int *b, size_t na, size_t nb, int *out);\n"
+    parsed: CHeader.parse(body)
+    assert_eq(parsed.errors.len(), 0)
+    plan: parsed.shape ?? panic("expected parsed plan")
+    assert_eq(plan.bound.len(), 4)
+    assert_eq(plan.skipped.len(), 4)
+    expanded: CHeader{plan: plan}.expand_items("Geo")
+    assert_eq(expanded.errors.len(), 0)
+    // Lists share the one length when no length is named for either.
+    assert(expanded.source.contains("    cmp: fn(a: [I32], b: [I32], len: U64) -> I32 = \"cmp\""))
+    assert(expanded.source.contains("\ncmp: fn(a: [I32], b: [I32]) -["))
+    assert(expanded.source.contains("]> I32 {{\n    if b.len() != a.len() {{ panic(\"`b` and `a` must have the same length: C reads `len` elements of each\") }}\n    len: U64{{a.len()}}\n    c.geo.cmp(a, b, len)\n}}"))
+    // A length named for its pointer counts that pointer alone, wherever it
+    // sits, so no length stays the caller's to name.
+    assert(expanded.source.contains("    merge: fn(a: [I32], a_len: U64, b: [I32], b_len: U64) -> I64 = \"merge\""))
+    assert(expanded.source.contains("\nmerge: fn(a: [I32], b: [I32]) -["))
+    assert(expanded.source.contains("]> I64 {{\n    a_len: U64{{a.len()}}\n    b_len: U64{{b.len()}}\n    c.geo.merge(a, a_len, b, b_len)\n}}"))
+    assert(expanded.source.contains("    zip: fn(a: [I32], b: [I32], a_len: U64, b_len: U64) -> I32 = \"zip\""))
+    assert(expanded.source.contains("\nzip: fn(a: [I32], b: [I32]) -["))
+    assert(expanded.source.contains("]> I32 {{\n    a_len: U64{{a.len()}}\n    b_len: U64{{b.len()}}\n    c.geo.zip(a, b, a_len, b_len)\n}}"))
+    // A length before its pointer counts it too.
+    assert(expanded.source.contains("    total: fn(n: U64, xs: [I32]) -> I64 = \"total\""))
+    assert(expanded.source.contains("\ntotal: fn(xs: [I32]) -["))
+    assert(expanded.source.contains("]> I64 {{\n    n: U64{{xs.len()}}\n    c.geo.total(n, xs)\n}}"))
+    // Lengths that can't be told apart skip the prototype, never pair by
+    // position.
+    assert_eq(plan.skipped[0].name, "mix")
+    assert_eq(plan.skipped[0].reason, "can't tell which of `n`, `count` counts `a`, `b`: name each length for its pointer, like `a_len`")
+    assert_eq(plan.skipped[1].name, "tally")
+    assert_eq(plan.skipped[1].reason, "can't tell which pointer is counted by `size`: every pointer has a length named for it")
+    assert_eq(plan.skipped[2].name, "pick")
+    assert_eq(plan.skipped[2].reason, "can't tell which of `a_len`, `a_count` counts `a`: each is named for it")
+    // `na` and `nb` aren't length names, so nothing counts `a`.
+    assert_eq(plan.skipped[3].name, "interleave")
+    assert(plan.skipped[3].reason.contains("no length parameter"))
+    assert(!expanded.source.contains("mix"))
+    assert(!expanded.source.contains("tally"))
+    assert(!expanded.source.contains("pick"))
+    assert(!expanded.source.contains("interleave"))
+}
+
+#Test("c_header_pointer_beside_lengths_for_others_skips") {
+    body: "library: geo\ntypedef struct Point {{ long x; long y; }} Point;\nvoid copy(int *dst, const int *src, size_t src_len);\nlong weigh(const Point *pts, const double *w, size_t w_len);\nvoid scatter(int *dst, Point *out, const int *src, size_t src_len);\nint put(const char *tag, const int *v, size_t v_len);\n"
+    parsed: CHeader.parse(body)
+    assert_eq(parsed.errors.len(), 0)
+    plan: parsed.shape ?? panic("expected parsed plan")
+    assert_eq(plan.bound.len(), 1)
+    assert_eq(plan.skipped.len(), 3)
+    // A pointer no length is named for, beside lengths named for others, has
+    // nothing to count it: C may write or read `src_len` elements through
+    // `dst`, so it never crosses as one object.
+    assert_eq(plan.skipped[0].name, "copy")
+    assert_eq(plan.skipped[0].reason, "can't tell what counts `dst`: every length is named for another pointer")
+    assert_eq(plan.skipped[1].name, "weigh")
+    assert_eq(plan.skipped[1].reason, "can't tell what counts `pts`: every length is named for another pointer")
+    assert_eq(plan.skipped[2].name, "scatter")
+    assert_eq(plan.skipped[2].reason, "can't tell what counts `dst`, `out`: every length is named for another pointer")
+    expanded: CHeader{plan: plan}.expand_items("Geo")
+    assert_eq(expanded.errors.len(), 0)
+    // A `const char *` needs no count: C reads it up to its NUL.
+    assert(expanded.source.contains("    put: fn(tag: String, v: [I32], v_len: U64) -> I32 = \"put\""))
+    assert(expanded.source.contains("\nput: fn(tag: String, v: [I32]) -["))
+    assert(expanded.source.contains("]> I32 {{\n    v_len: U64{{v.len()}}\n    c.geo.put(tag, v, v_len)\n}}"))
+    assert(!expanded.source.contains("copy:"))
+    assert(!expanded.source.contains("weigh"))
+    assert(!expanded.source.contains("scatter"))
 }
 
 #Test("c_header_unmappable_only_header_reports_e3208") {

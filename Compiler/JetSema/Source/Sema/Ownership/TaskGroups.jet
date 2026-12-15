@@ -1,6 +1,7 @@
 // The language's own task syntax, which sema owns: `#Task(.Group)` blocks and
-// `Group` parameters, the task forms (TaskForm: spawn, `task.timeout` and the
-// `#Task`/`#Task(.Race)`/`#Task(.Any)` combinators), their captures and borrows
+// `Group` parameters, the task forms (TaskForm: spawn, a spawn into a named
+// group and the `#Task(.All)`/`#Task(.Race)`/`#Task(.Any)` combinators), their
+// captures and borrows
 // (E1101-E1112), the Task handle's join, detach and control-plane hooks, and
 // subjectless readiness tables.
 //
@@ -138,7 +139,7 @@ SemaTaskGroupState: struct {
     // `.detach()`) or failed sendability another way (E1103 at `.detach()`).
     detach_view_tasks: [String]{[String]{}},
     detach_unsound_tasks: [String]{[String]{}},
-    // The lambda about to be checked is a `task` body. Its
+    // The lambda about to be checked is a `#Task` body. Its
     // lambda check consumes the fact, so nested lambdas never see it.
     spawn_body: Bool{false},
     // The expression being checked is the branch list of a scoped combinator
@@ -151,6 +152,12 @@ SemaTaskGroupState: struct {
     // Its lambda check leaves each capture it has no copy of to the spawn
     // check, which borrows it (sema_taskgroup_check_lambda_captures).
     spawn_scoped: Bool{false},
+    // The spawn whose captures are being checked joins a group other than the
+    // innermost (`#Task(group: g)` naming an outer one). Such a child outlives
+    // every scope opened since its group began, so it borrows nothing: each
+    // capture is copied or taken (sema_taskgroup_scoped_spawn,
+    // sema_taskgroup_admit_scoped_borrow).
+    spawn_target_outer: Bool{false},
     // Changeable module storage global accesses (`^name: ...` / `#Persist`)
     // recorded inside a task spawn or parallel worker callback.
     global_accesses: [SemaTaskGroupGlobalAccess]{[SemaTaskGroupGlobalAccess]{}},
@@ -207,6 +214,7 @@ sema_taskgroup_state_snapshot: fn(source: SemaTaskGroupState) -> SemaTaskGroupSt
         spawn_body: source.spawn_body,
         combinator_branch: source.combinator_branch,
         spawn_scoped: source.spawn_scoped,
+        spawn_target_outer: source.spawn_target_outer,
         global_accesses: global_accesses,
     }
 }
@@ -277,6 +285,7 @@ sema_taskgroup_push_parameter: fn(context: ^SemaCheckContext, name: String) {
 // joined before the block that spawned them goes on, so the child may borrow
 // the places it reads instead of taking them.
 sema_taskgroup_scoped_spawn: fn(context: SemaCheckContext) -> Bool {
+    if context.taskgroups.spawn_target_outer { return false }
     if context.taskgroups.combinator_branch { return true }
     count: context.taskgroups.stack.len()
     count > 0 && context.taskgroups.stack[count - 1].origin == SemaTaskGroupOrigin.Lexical
@@ -402,7 +411,7 @@ sema_taskgroup_receiver_ok: fn(type_table: Interner, type_delta: ^[InternerDelta
         return true
     }
     active: sema_taskgroup_active_lexical_name(check.context.taskgroups) ?? ""
-    check.diagnostics.push(sema_error("E1110", span, "`task` must use the active task group `{active}`, not `{name}`", "each lexical `#Task(.Group)` block owns its spawns; a helper can instead receive a `Group` parameter", "write the spawn in the active group, or pass its handle to `helper: fn(group: Group)`"))
+    check.diagnostics.push(sema_error("E1110", span, "`{name}.cancel()` must use the active task group `{active}`", "each lexical `#Task(.Group)` block owns its spawns; a helper can instead receive a `Group` parameter", "call it in the active group, or pass the handle to `helper: fn(group: Group)`"))
     false
 }
 
@@ -617,8 +626,36 @@ sema_taskgroup_call_body_result: fn(type_table: Interner, type_delta: [InternerD
     }
 }
 
-sema_taskgroup_task_group_expr: fn(type_delta: ^[InternerDelta], tables: ASTTables, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck, span: Span) -> TExpr? {
-    index: sema_taskgroup_spawn_group_index(check.context) ?? return None
+// The frame `#Task(group: name)` names: a live `Group` binding with a frame
+// on the task-group stack, lexical or parameter, at or above the spawn
+// floor inside a child's body. E1110 otherwise.
+sema_taskgroup_target_index: fn(type_table: Interner, type_delta: ^[InternerDelta], ast_names: NameTable, tables: ASTTables, target: CallArg, check: ^SemaBodyCheck) -> Int? {
+    span: target.span
+    name: if ast_over_expr_kind(tables, check.tables_own, target.expr) == .Ident { sema_check_name_text(ast_names, check.context, ast_over_expr_ident(tables, check.tables_own, target.expr).name) } else { "" }
+    if name == "" {
+        check.diagnostics.push(sema_error("E1110", span, "a task-group receiver must name an active `Group`", "a group is a scoped spawn authority, not a value that can be computed or copied", "use the active group name directly, or pass `group: Group` to this function"))
+        return None
+    }
+    index: sema_scope_resolve_index(check.scopes, name) ?? {
+        check.diagnostics.push(sema_error("E1110", span, "`{name}` is not an active task group", "a group handle is valid only in the scope that owns its join", "use the lexical group name inside `#Task(.Group)`, or pass a live `Group` parameter"))
+        return None
+    }
+    binding: check.scopes.bindings[index]
+    frame_index: sema_taskgroup_stack_index(check.context.taskgroups, name)
+    if binding.symbol.ty != Val(types_syntax(type_table, type_delta, types_make(type_table, ^type_delta, TypeView.Named{name: "Group"}))) || frame_index == None {
+        check.diagnostics.push(sema_error("E1110", span, "`{name}` is not an active task group", "a group handle is valid only in the scope that owns its join", "use the lexical group name inside `#Task(.Group)`, or pass a live `Group` parameter"))
+        return None
+    }
+    found: frame_index ?? 0
+    if check.context.taskgroups.in_spawn && found < check.context.taskgroups.spawn_group_floor {
+        check.diagnostics.push(sema_error("E1110", span, "`{name}` is a task group outside this task's body", "a task can spawn into its own groups; naming an outer group from inside a child would capture it", "spawn into the outer group before this task starts, or pass that group to a helper as `group: Group`"))
+        return None
+    }
+    Val(found)
+}
+
+// The `Group` reference a spawn into stack frame `index` carries.
+sema_taskgroup_task_group_expr: fn(type_delta: ^[InternerDelta], tables: ASTTables, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck, index: Int, span: Span) -> TExpr? {
     name: check.context.taskgroups.stack[index].name
     // The group reference is checked on a copy of the context; only its
     // expression-type rows come back.
@@ -668,7 +705,7 @@ sema_taskgroup_check_lambda_captures: fn(type_delta: ^[InternerDelta], tables: A
             admitted: sema_taskgroup_admit_cell_borrow(program.registration_graph.interner.names, tables, ^own, capture, span, scopes, ^state, ^context, ^diagnostics)
             if admitted == (Val(false)) { skip }
             if admitted == None {
-                diagnostics.push(sema_error("E1102", span, "`{capture.source}` cannot be shared into this task: it holds an Atomic cell that does not live long enough", "the task holds the cell by address, and a task outside a `#Task(.Group)` can outlive the block that owns the cell", "spawn the task in a `#Task(.Group)` the cell outlives, give the cell to the task with `task ^^{capture.source}`, or share it with `Shared{{…}}`"))
+                diagnostics.push(sema_error("E1102", span, "`{capture.source}` cannot be shared into this task: it holds an Atomic cell that does not live long enough", "the task holds the cell by address, and a task outside a `#Task(.Group)` can outlive the block that owns the cell", "spawn the task in a `#Task(.Group)` the cell outlives, give the cell to the task with `#Task ^^{capture.source}`, or share it with `Shared{{…}}`"))
                 skip
             }
             sema_taskgroup_note_detach_problem(^context, true)
@@ -743,7 +780,7 @@ sema_taskgroup_check_lambda_captures: fn(type_delta: ^[InternerDelta], tables: A
     lambda.capture_facts.lent = lent
 }
 
-// A string view the task body hands back as it is (`task d`) fills the
+// A string view the task body hands back as it is (`#Task d`) fills the
 // task's owned result, which the body check refuses (E0120,
 // sema_string_view_check_read) at the same span the capture's ViewBorrow
 // crossing names. The crossing is the cause: the view cannot reach the task
@@ -918,6 +955,7 @@ sema_taskgroup_holds_atomic: fn(type_delta: ^[InternerDelta], ty: TypeID, enviro
 }
 
 sema_taskgroup_admit_scoped_borrow: fn(context: ^SemaCheckContext, name: String, place: SemaOwnershipPlace, access: AccessConvention, window: Bool, span: Span, scopes: SemaScopeTable, diagnostics: ^[Diagnostic]) -> Bool? {
+    if context.taskgroups.spawn_target_outer { return None }
     if context.taskgroups.stack.len() == 0 {
         return sema_taskgroup_admit_combinator_borrow(context, access)
     }
@@ -998,7 +1036,7 @@ sema_taskgroup_check_scoped_loan_read: fn(ast_names: NameTable, tables: ASTTable
         if held.access == AccessConvention.Write && sema_ownership_places_overlap(held.place, places[0]) {
             check.context.taskgroups.scoped_loan_read_reported = true
             read_name: sema_ownership_place_name(places[0])
-            check.diagnostics.push(sema_error("E1101", ast_over_expr_span(tables, check.tables_own, expression), "`{read_name}` cannot be read while `{held.name}` is lent to a task in `{held.group}`", "`{held.name}` is an exclusive write borrow held by a running child, so reading `{read_name}` here would race that task's writes", "read `{read_name}` after the `{held.group}` block ends, give it away with `task ^^{held.name}`, freeze it with `.freeze()`, or share it with `Shared{{…}}`"))
+            check.diagnostics.push(sema_error("E1101", ast_over_expr_span(tables, check.tables_own, expression), "`{read_name}` cannot be read while `{held.name}` is lent to a task in `{held.group}`", "`{held.name}` is an exclusive write borrow held by a running child, so reading `{read_name}` here would race that task's writes", "read `{read_name}` after the `{held.group}` block ends, give it away with `#Task ^^{held.name}`, freeze it with `.freeze()`, or share it with `Shared{{…}}`"))
             return
         }
     }
@@ -1235,16 +1273,28 @@ sema_taskgroup_check_branches: fn(type_delta: ^[InternerDelta], tables: ASTTable
     operation: if form == {
         .Race -> TExprKind.TaskGroupRace{tasks: values}
         .Any -> TExprKind.TaskGroupAny{tasks: values}
-        .All | .Spawn | .Timeout -> TExprKind.TaskGroupAll{tasks: values}
+        .All | .Spawn | .SpawnInGroup -> TExprKind.TaskGroupAll{tasks: values}
     }
     checked: sema_expr_expected_owned(^type_delta, sema_tree_node(program.registration_graph.interner, type_delta, result_type, ^^operation, span), expected, environment, program, ^check.diagnostics)
     return SemaMethodSpecialCheck{handled: true, value: checked}
 }
 
-sema_taskgroup_check_spawn: fn(type_delta: ^[InternerDelta], tables: ASTTables, args: [CallArg], span: Span, expected: TypeID, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> SemaMethodSpecialCheck {
-    if !sema_taskgroup_check_arity(^type_delta, tables, args, 1, "task", span, program, environment, ^check) {
+sema_taskgroup_check_spawn: fn(type_delta: ^[InternerDelta], tables: ASTTables, args: [CallArg], span: Span, form: TaskForm, expected: TypeID, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> SemaMethodSpecialCheck {
+    arity: if form == .SpawnInGroup { 2 } else { 1 }
+    if !sema_taskgroup_check_arity(^type_delta, tables, args, arity, task_form_spelling(form), span, program, environment, ^check) {
         return SemaMethodSpecialCheck{handled: true, value: None}
     }
+    // `#Task(group: g)` names the frame its child joins; a bare spawn joins
+    // the innermost. The target resolves before this spawn opens its body.
+    ^target: Int?{None}
+    if form == .SpawnInGroup {
+        found: sema_taskgroup_target_index(program.registration_graph.interner, ^type_delta, program.registration_graph.interner.names, tables, args[1], ^check) ?? {
+            sema_taskgroup_check_discarded_arguments(^type_delta, tables, args, program, environment, ^check)
+            return SemaMethodSpecialCheck{handled: true, value: None}
+        }
+        target = Val(found)
+    }
+    target_outer: if target == .Val(found) { found != check.context.taskgroups.stack.len() - 1 } else { false }
     saved_in_spawn: check.context.taskgroups.in_spawn
     saved_floor: check.context.taskgroups.spawn_group_floor
     saved_binding_name: check.context.taskgroups.binding_name
@@ -1263,7 +1313,10 @@ sema_taskgroup_check_spawn: fn(type_delta: ^[InternerDelta], tables: ASTTables, 
     // (below) are judged as the spawn site's.
     branch: check.context.taskgroups.combinator_branch
     saved_spawn_scoped: check.context.taskgroups.spawn_scoped
-    check.context.taskgroups.spawn_scoped = sema_taskgroup_scoped_spawn(check.context)
+    // A child joining an outer group borrows nothing. The flag stays clear
+    // while the body is checked, so a group or combinator inside the body
+    // keeps its own borrows; it is set again around the capture checks below.
+    check.context.taskgroups.spawn_scoped = !target_outer && sema_taskgroup_scoped_spawn(check.context)
     check.context.taskgroups.combinator_branch = false
     global_access_start: check.context.taskgroups.global_accesses.len()
     ^expected_body: Type?{None}
@@ -1278,12 +1331,12 @@ sema_taskgroup_check_spawn: fn(type_delta: ^[InternerDelta], tables: ASTTables, 
             }
         }
     }
-    // `task f()` whose unmarked call fails with a typed `T E!` keeps that
+    // `#Task f()` whose unmarked call fails with a typed `T E!` keeps that
     // failure in the task's own element (`Task<T E!>`): the body is
     // `{ f()? }` into the task's own carrier, so the failure never leaves the
     // spawning function and needs no mark there. A join matches
     // `.Ok(.Ok(v))`/`.Ok(.Err(e))`/`.Err(failure)` with no typed wrapper. The
-    // default `Err` route (an unannotated callee's) and a marked `task f()?`
+    // default `Err` route (an unannotated callee's) and a marked `#Task f()?`
     // still pass the failure up.
     // copy: `args` is a read parameter; the body check may take its own copy.
     ^body_expr: args[0].expr.copy()
@@ -1334,25 +1387,25 @@ sema_taskgroup_check_spawn: fn(type_delta: ^[InternerDelta], tables: ASTTables, 
     }
     body_ty: sema_taskgroup_call_body_result(program.registration_graph.interner, type_delta, body.ty)
     if type_is_none(body_ty) {
-        check.diagnostics.push(sema_error("E0112", args[0].span, "`task` needs a callable body, not `{type_name(types_syntax(program.registration_graph.interner, type_delta, body.ty))}`", "a spawned task executes one zero-parameter callable on a worker thread", "pass a zero-parameter lambda or function"))
+        check.diagnostics.push(sema_error("E0112", args[0].span, "`#Task` needs a callable body, not `{type_name(types_syntax(program.registration_graph.interner, type_delta, body.ty))}`", "a spawned task executes one zero-parameter callable on a worker thread", "pass a zero-parameter lambda or function"))
         return SemaMethodSpecialCheck{handled: true, value: None}
     }
     ^lambda: if body.kind == {
         .Lambda(value) -> value
         .IntLit(_, _) | .StrLit(_) | .Local(_) | .InlineBlock(_) | .CtLit(_) | .Call(_, _, _) | .IndirectCall(_, _, _, _) | .MethodCall(_, _, _, _) | .DistinctCtor(_) | .TraitBox(_, _) | .UnitConvert(_, _, _, _, _, _, _, _) | .MathBuiltin(_, _, _) | .PreciseBuiltin(_, _, _) | .Print(_) | .Drop(_) | .Close(_) | .Move(_) | .RequireStop(_, _, _) | .Binary(_, _, _, _, _) | .CompareChain(_, _, _) | .Unary(_, _) | .StructLit(_) | .Field(_, _) | .Index(_, _, _, _, _, _) | .Slice(_, _, _, _, _) | .Range(_, _, _) | .Tuple(_) | .List(_, _) | .Map(_) | .Try(_, _, _) | .TryWithContext(_, _, _, _, _, _) | .Borrow(_, _) | .RawAddressOf(_) | .Deref(_) | .PtrFromAddr(_, _) | .LayoutLiteral(_) | .LayoutCompare(_, _, _) | .SharedGuardValue(_) | .SharedGuardWait(_, _, _) | .HostCall(_) | .AllocNew(_, _) | .EnumLit(_, _, _) | .JSONLit(_, _, _) | .ListLit(_) | .ListSpread(_) | .MapLit(_) | .PoolSlot(_, _, _, _, _, _) | .Clone(_, _) | .ExplicitCopy(_) | .MaterializeView(_) | .StaticCall(_, _, _, _, _) | .BuiltinMethod(_, _, _) | .IfExpr(_, _, _, _, _) | .RawOf(_) | .DistinctRaw(_) | .Present(_) | .Ok(_) | .Err(_) | .OrFallback(_, _, _) | .OptField(_, _, _) | .OptMethodCall(_, _, _, _) | .PatternMatches(_, _) | .ClosureMethod(_, _, _) | .NumericMethod(_, _) | .NumericBinaryMethod(_, _, _) | .OverflowOpt(_, _, _, _, _) | .HandleMethod(_, _, _) | .CoreClosureCall(_) | .TaskGroupAll(_) | .TaskGroupRace(_) | .TaskGroupAny(_) | .SelectRecv(_, _) | .SelectAfter(_, _, _) | .FnValue(_) | .Flat(_) -> sema_taskgroup_callable_wrapper(type_delta, program.registration_graph.interner, body, body.ty, args[0].span, check.context) ?? {
-            check.diagnostics.push(sema_error("E0112", args[0].span, "`task` needs a callable body that can be captured for execution", "the worker closure must retain the callable until the task runs", "use a lambda or a direct function value"))
+            check.diagnostics.push(sema_error("E0112", args[0].span, "`#Task` needs a callable body that can be captured for execution", "the worker closure must retain the callable until the task runs", "use a lambda or a direct function value"))
             return SemaMethodSpecialCheck{handled: true, value: None}
         }
     }
     if lambda.param_types.len() != 0 {
-        check.diagnostics.push(sema_error("E0104", args[0].span, "`task` needs a zero-parameter body, got {lambda.param_types.len()} parameters", "a task body captures values from the enclosing scope instead of taking arguments", "move or capture data rather than declaring lambda parameters"))
+        check.diagnostics.push(sema_error("E0104", args[0].span, "`#Task` needs a zero-parameter body, got {lambda.param_types.len()} parameters", "a task body captures values from the enclosing scope instead of taking arguments", "move or capture data rather than declaring lambda parameters"))
     }
     if body.kind == {
         .Lambda(_) -> { sema_function_reactive_note_task_lambda(type_delta, program.registration_graph.interner, ^check.context, lambda) }
         .IntLit(_, _) | .StrLit(_) | .Local(_) | .InlineBlock(_) | .CtLit(_) | .Call(_, _, _) | .IndirectCall(_, _, _, _) | .MethodCall(_, _, _, _) | .DistinctCtor(_) | .TraitBox(_, _) | .UnitConvert(_, _, _, _, _, _, _, _) | .MathBuiltin(_, _, _) | .PreciseBuiltin(_, _, _) | .Print(_) | .Drop(_) | .Close(_) | .Move(_) | .RequireStop(_, _, _) | .Binary(_, _, _, _, _) | .CompareChain(_, _, _) | .Unary(_, _) | .StructLit(_) | .Field(_, _) | .Index(_, _, _, _, _, _) | .Slice(_, _, _, _, _) | .Range(_, _, _) | .Tuple(_) | .List(_, _) | .Map(_) | .Try(_, _, _) | .TryWithContext(_, _, _, _, _, _) | .Borrow(_, _) | .RawAddressOf(_) | .Deref(_) | .PtrFromAddr(_, _) | .LayoutLiteral(_) | .LayoutCompare(_, _, _) | .SharedGuardValue(_) | .SharedGuardWait(_, _, _) | .HostCall(_) | .AllocNew(_, _) | .EnumLit(_, _, _) | .JSONLit(_, _, _) | .ListLit(_) | .ListSpread(_) | .MapLit(_) | .PoolSlot(_, _, _, _, _, _) | .Clone(_, _) | .ExplicitCopy(_) | .MaterializeView(_) | .StaticCall(_, _, _, _, _) | .BuiltinMethod(_, _, _) | .IfExpr(_, _, _, _, _) | .RawOf(_) | .DistinctRaw(_) | .Present(_) | .Ok(_) | .Err(_) | .OrFallback(_, _, _) | .OptField(_, _, _) | .OptMethodCall(_, _, _, _) | .PatternMatches(_, _) | .ClosureMethod(_, _, _) | .NumericMethod(_, _) | .NumericBinaryMethod(_, _, _) | .OverflowOpt(_, _, _, _, _) | .HandleMethod(_, _, _) | .CoreClosureCall(_) | .TaskGroupAll(_) | .TaskGroupRace(_) | .TaskGroupAny(_) | .SelectRecv(_, _) | .SelectAfter(_, _, _) | .FnValue(_) | .Flat(_) -> {}
     }
     // A task spawn reports the capture and result crossings at `expr` of
-    // `task expr`, which the parser wraps in a zero-parameter expression lambda
+    // `#Task expr`, which the parser wraps in a zero-parameter expression lambda
     // (parser_task_spawn); a call's span is its name.
     ^capture_span: args[0].span
     ^spawned_span: ast_over_expr_span(tables, check.tables_own, args[0].expr)
@@ -1362,7 +1415,7 @@ sema_taskgroup_check_spawn: fn(type_delta: ^[InternerDelta], tables: ASTTables, 
         if spawn_lambda.params.len() == 0 && spawn_lambda.body == .Expr(spawned) {
             spawned_span = ast_over_expr_span(tables, check.tables_own, spawned)
             // Only a bare call body is spelled at its name; a braced body
-            // `task { … }` and other expressions keep the whole span.
+            // `#Task { … }` and other expressions keep the whole span.
             call: if ast_over_expr_kind(tables, check.tables_own, spawned) == {
                 .Call | .MethodCall | .OptMethodCall -> true
                 .Str | .StrMatchLit | .BinMatchLit | .Int | .Float | .Bool | .Unit | .Char | .ListLit | .MemberSpread | .Spread | .MapLit | .Index | .Slice | .Range | .Ident | .Unary | .Binary | .CompareChain | .UnitLit | .Deref | .RawOf | .Copy | .Place | .Field | .OptField | .StructLit | .TypedLit | .EnumLit | .Tainted | .Present | .Absent | .Todo | .NoElse | .PatternTest | .Ok | .Err | .Try | .OrFallback | .If | .TupleLit | .Lambda | .CallValue | .PtrFromAddr | .ComptimeName | .Paren | .Pipe | .TypeValue -> false
@@ -1372,9 +1425,12 @@ sema_taskgroup_check_spawn: fn(type_delta: ^[InternerDelta], tables: ASTTables, 
             }
         }
     }
+    saved_target_outer: check.context.taskgroups.spawn_target_outer
+    check.context.taskgroups.spawn_target_outer = target_outer
     sema_taskgroup_check_lambda_captures(^type_delta, tables, ^check.tables_own, ^lambda, capture_span, environment, program, check.scopes, ^check.state, ^check.context, ^check.diagnostics)
     sema_ownership_check_context_borrow_escape(lambda, capture_span, check.state, ^check.diagnostics)
     sema_taskgroup_check_global_accesses(^type_delta, program, environment, ^check, global_access_start, saved_in_spawn)
+    check.context.taskgroups.spawn_target_outer = saved_target_outer
     task_result_ty: body_ty
     problem: sema_ownership_crossing_problem(type_delta, task_result_ty, SemaSendCrossing.TaskResult, false, environment, program, check.scopes, check.context)
     if problem == .Val(value) {
@@ -1384,18 +1440,25 @@ sema_taskgroup_check_spawn: fn(type_delta: ^[InternerDelta], tables: ASTTables, 
         sema_generic_crossing_note(type_delta, task_result_ty, SemaSendCrossing.TaskResult, false, false, environment, program, ^check.context)
     }
     ^group: TExpr?{None}
-    if sema_taskgroup_spawn_group_index(check.context) == .Val(group_index) {
+    if target == .Val(target_index) {
+        // `#Task(group: g)`: the child joins the live group `g` names.
+        group = sema_taskgroup_task_group_expr(^type_delta, tables, program, environment, ^check, target_index, args[1].span)
+        if group == None { return SemaMethodSpecialCheck{handled: true, value: None} }
+    }
+    if target == None && sema_taskgroup_spawn_group_index(check.context) == .Val(group_index) {
         // A combinator's branch in a child's body belongs to that combinator,
         // which the body joins; a group outside the body is not the body's to
         // name, since naming it would capture it.
         if !(branch && check.context.taskgroups.in_spawn && group_index < check.context.taskgroups.spawn_group_floor) {
-            group = sema_taskgroup_task_group_expr(^type_delta, tables, program, environment, ^check, span)
+            group = sema_taskgroup_task_group_expr(^type_delta, tables, program, environment, ^check, group_index, span)
             if group == None { return SemaMethodSpecialCheck{handled: true, value: None} }
         }
     }
     task_type: types_make(program.registration_graph.interner, ^type_delta, TypeView.Apply{name: "Task", args: [TypeID]{task_result_ty}})
     kind: TCoreClosureKind.Spawn{group: group.copy(), site: span.start, label: None, executable: lambda}
     value: sema_tree_node(program.registration_graph.interner, type_delta, task_type, TExprKind.CoreClosureCall{kind: kind}, span)
+    // The binding is discharged where its scope ends (the top frame), while the
+    // child joins the target group (`group` above).
     if group != None {
         index: sema_taskgroup_active_index(check.context.taskgroups) ?? 0
         group_name: check.context.taskgroups.stack[index].name
@@ -1409,37 +1472,9 @@ sema_taskgroup_check_spawn: fn(type_delta: ^[InternerDelta], tables: ASTTables, 
 sema_taskgroup_check_surface_method: fn(type_delta: ^[InternerDelta], tables: ASTTables, receiver: ExprNode, method: String, args: [CallArg], span: Span, expected: TypeID, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> SemaMethodSpecialCheck {
     form: ast_over_task_form_of(tables, check.tables_own, receiver, sema_intern_name(program, ^check.context, method)) ?? return SemaMethodSpecialCheck{handled: false, value: None}
     if form == {
-        .Spawn -> sema_taskgroup_check_spawn(^type_delta, tables, args, span, expected, program, environment, ^check)
-        .Timeout -> sema_taskgroup_check_timeout(^type_delta, tables, args, span, expected, program, environment, ^check)
+        .Spawn | .SpawnInGroup -> sema_taskgroup_check_spawn(^type_delta, tables, args, span, form, expected, program, environment, ^check)
         .All | .Race | .Any -> sema_taskgroup_check_branches(^type_delta, tables, args, span, form, expected, program, environment, ^check)
     }
-}
-
-// `task.timeout(duration)` installs the running task's deadline.
-sema_taskgroup_check_timeout: fn(type_delta: ^[InternerDelta], tables: ASTTables, args: [CallArg], span: Span, expected: TypeID, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> SemaMethodSpecialCheck {
-    if !sema_taskgroup_check_arity(^type_delta, tables, args, 1, task_form_spelling(TaskForm.Timeout), span, program, environment, ^check) {
-        return SemaMethodSpecialCheck{handled: true, value: None}
-    }
-    duration: sema_check_expression(^type_delta, tables, args[0].expr, type_none(), program, environment, ^check) ?? return SemaMethodSpecialCheck{handled: true, value: None}
-    if types_view(program.registration_graph.interner, type_delta, duration.ty) != TypeView.Named{name: SEMA_CORE_DURATION} {
-        check.diagnostics.push(sema_error("E0112", args[0].span, "`task.timeout` needs a Duration, not `{type_name(types_syntax(program.registration_graph.interner, type_delta, duration.ty))}`", "task timeouts use a canonical Time delta", "pass a Duration value"))
-        return SemaMethodSpecialCheck{handled: true, value: None}
-    }
-    sema_taskgroup_note_time_effect(^check.context, span)
-    // The Duration installs the task deadline through the core.time
-    // function that fills the TaskTimeout role (jet.runtime.time
-    // task_timeout); the next wait point past it stops.
-    unit: TYPE_ID_UNIT
-    unavailable: sema_error("E0906", span, "the core.time function that fills the TaskTimeout role for `task.timeout` is unavailable", "a task timeout installs its deadline through the Core time source", "restore the `core.time` source module")
-    if sema_call_core_module_identity(environment, program, "core.time") == None {
-        check.diagnostics.push(unavailable)
-        return SemaMethodSpecialCheck{handled: true, value: None}
-    }
-    value: sema_call_core_role_source(^type_delta, "TaskTimeout", [TExpr]{duration}, unit, span, program, environment, ^check) ?? {
-        check.diagnostics.push(unavailable)
-        return SemaMethodSpecialCheck{handled: true, value: None}
-    }
-    SemaMethodSpecialCheck{handled: true, value: sema_expr_expected(^type_delta, value, expected, environment, program, ^check.diagnostics)}
 }
 
 // `g.cancel()` is a group's one method: it cancels every unfinished child
@@ -1466,8 +1501,8 @@ sema_taskgroup_check_group_method: fn(type_delta: ^[InternerDelta], environment_
         return SemaMethodSpecialCheck{handled: true, value: Val(checked)}
     }
     message: if method == "select" { "`Group` has no method `select`" } else { "`Group` has no method `{method}`" }
-    why: if method == "select" { "readiness waits are subjectless `if` tables on plain endpoints" } else { "task groups use the `task` surface; Group values do not own readiness waits" }
-    fix: if method == "select" { "write a subjectless readiness table" } else { "write `task work()`, `#Task {{ … }}`, or a subjectless readiness table" }
+    why: if method == "select" { "readiness waits are subjectless `if` tables on plain endpoints" } else { "task groups spawn with `#Task`; Group values do not own readiness waits" }
+    fix: if method == "select" { "write a subjectless readiness table" } else { "write `#Task work()`, `#Task(.All) {{ … }}`, or a subjectless readiness table" }
     check.diagnostics.push(sema_error("E0102", span, message, why, fix))
     sema_taskgroup_check_discarded_arguments(^type_delta, environment_tables, args, program, environment, ^check)
     SemaMethodSpecialCheck{handled: true, value: None}

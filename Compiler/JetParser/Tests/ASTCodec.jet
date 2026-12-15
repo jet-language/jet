@@ -5,7 +5,7 @@
 use {
     cbor: core.encoding.cbor
     jet_foundation
-    jet_foundation.[Program]
+    jet_foundation.[Program, StmtNode, ast_stmt_comptime_block]
     jet_parser.[parse_source]
 }
 
@@ -64,6 +64,58 @@ ast_codec_refuses_empty: fn<T: Decode>() -> Bool {
     }
 }
 
+// A statement-level compile-time block in each form it can be written in:
+// `#run { … }`, a `#loop` in a function body, and a `#loop` in a marker
+// template.
+AST_CODEC_COMPTIME_SOURCE: [String]{
+    "Stamp: struct {{",
+    "    impl Marker {{",
+    "        sites: [.Type],",
+    "        expand: fn(self, target: Target) -[Meta.Generate]> {{",
+    "            tname: target.name",
+    "            impl #{{tname}} {{",
+    "                count: fn(self) -> Int {{",
+    "                    ^total: 0",
+    "                    #loop f in target.fields {{ total += 1 }}",
+    "                    total",
+    "                }}",
+    "            }}",
+    "        }}",
+    "    }}",
+    "}}",
+    "steps: fn() {{",
+    "    #run {{ print(1) }}",
+    "    #loop i in 0..<2 {{ print(i) }}",
+    "}}",
+}
+
+// How many compile-time blocks of each form `program` holds.
+ast_codec_comptime_forms: fn(program: Program) -> String {
+    ^runs: 0
+    ^loops: 0
+    ^template_loops: 0
+    loop row in 0..<program.tables.stmt_tag.len() {
+        if program.tables.stmt_tag[row] == .ComptimeBlock {
+            form: ast_stmt_comptime_block(program.tables, StmtNode{id: program.tables.stmt_base + U32{row}}).form
+            if form == {
+                .Run -> runs += 1
+                .Loop -> loops += 1
+                .TemplateLoop -> template_loops += 1
+            }
+        }
+    }
+    "run {runs}, loop {loops}, template loop {template_loops}"
+}
+
+#Test("a compile-time block keeps its written form through CBOR") {
+    parsed: parse_source(AST_CODEC_COMPTIME_SOURCE.join("\n").bytes())
+    written: ast_codec_comptime_forms(parsed.program)
+    assert_eq(written, "run 1, loop 1, template loop 1")
+    blob: cbor.to_bytes(parsed.program) !! panic("a parsed program doesn't encode: {err:Debug}")
+    back: cbor.decode<Program>(blob, AST_CODEC_LIMITS) !! panic("a parsed program doesn't decode: {err:Debug}")
+    assert_eq(ast_codec_comptime_forms(back), written)
+}
+
 #Test("the decoder of every AST type refuses an empty input") {
     ^accepted: [String]{}
     if !ast_codec_refuses_empty<jet_foundation.AppliedRuleApplication>() {
@@ -97,6 +149,9 @@ ast_codec_refuses_empty: fn<T: Decode>() -> Bool {
     if !ast_codec_refuses_empty<jet_foundation.ClosureData>() { accepted.push("ClosureData") }
     if !ast_codec_refuses_empty<jet_foundation.CompileWorkloadDecl>() {
         accepted.push("CompileWorkloadDecl")
+    }
+    if !ast_codec_refuses_empty<jet_foundation.ComptimeBlockForm>() {
+        accepted.push("ComptimeBlockForm")
     }
     if !ast_codec_refuses_empty<jet_foundation.ComptimeNameSite>() {
         accepted.push("ComptimeNameSite")

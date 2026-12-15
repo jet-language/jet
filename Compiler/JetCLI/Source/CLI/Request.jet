@@ -280,7 +280,7 @@ JET_CLI_TEST_WORKSPACE_MEMBER_KEY: "test.workspace_member"
 // runtime step fails before `core-embed` writes jet.
 jet_cli_runtime_library: fn(request: ^^JetDriverCompileRequest, prefix: String, lifecycle: String?, compiler_threads: CompilerThreads, trace_sink: JetCLITraceSink?) -> JetDriverCompileResult Err! {
     if handoff_get(JET_CLI_FRONT_X64_STENCILS_DATA_KEY) == .Val(data) {
-        checking: task jet_cli_x64_stencils_stale(data)
+        checking: #Task jet_cli_x64_stencils_stale(data)
         built: jet_cli_runtime_library_built(request, prefix, lifecycle, compiler_threads, trace_sink)!
         stale: checking.join() !! return jet_driver_compile_escaped_failure("the O0 stencil check stopped: {compiler_threads_failure_text(err)}")
         if stale != "" { return jet_driver_compile_escaped_failure(stale) }
@@ -420,7 +420,7 @@ jet_cli_runtime_with_core: fn(request: ^^JetDriverCompileRequest, prefix: String
     if image_carried {
         jet_cli_core_threads_send(runtime_threads, Val(jet_cli_runtime_threads_carried())).drop("a Core check that stopped reads no thread receipt")
     }
-    building: task jet_cli_core_library_built(jet_eval_native_session(JET_CLI_RUNTIME_IMAGE_FILE, JetCLICoreImageReader{arrival: arrival, carried: carried, threads: core_threads.copy()}), core_prefix, threads_arrival, core_threads, trace_sink)!
+    building: #Task jet_cli_core_library_built(jet_eval_native_session(JET_CLI_RUNTIME_IMAGE_FILE, JetCLICoreImageReader{arrival: arrival, carried: carried, threads: core_threads.copy()}), core_prefix, threads_arrival, core_threads, trace_sink)!
     compiler_threads_join()
     runtime_ir: jet_cli_runtime_ir(jet_cli_lowering_inputs(request, trace_sink)!, prefix, lifecycle, compiler_threads, trace_sink)!
     built: if runtime_ir.move() == {
@@ -444,7 +444,7 @@ jet_cli_runtime_with_core: fn(request: ^^JetDriverCompileRequest, prefix: String
     // Start Core interface extraction after Core is unblocked so it does not
     // contend with the critical-path runtime compile; it still completes many
     // seconds before `interfacing.join()`.
-    interfacing: task jet_cli_core_interface_made(core_prefix, core_threads, trace_sink)!
+    interfacing: #Task jet_cli_core_interface_made(core_prefix, core_threads, trace_sink)!
     // Run the web runtime partition and runtime metadata file writes here on
     // the main thread while `building` compiles Core IR, x64 and object in parallel,
     // then drop `deferred` (the runtime IR) immediately instead of holding it
@@ -1477,9 +1477,8 @@ jet_cli_cache_file: fn(root: String, relative: String, budget: ^JetCLISourceBudg
 
 // `collect_authorized_foreign_cache_files`: every generated C and C++ binding
 // (not the `.adapted.jet` views) with its `.metadata` and `.provenance`
-// sidecars, in relative-path order. `caches` arrives holding the compile's
-// in-memory header-import bindings (jet_cli_c_bind_program): a binding on disk
-// at one of their paths is not read, and they count against `budget` too.
+// sidecars, in relative-path order, appended to `caches`; each one counts
+// against `budget`.
 jet_cli_foreign_cache_files: fn(root: String, caches: ^[JetDriverAuthorizedSourceFile], budget: ^JetCLISourceBudget) -[FS]> String? {
     ^collected: [JetCLICacheSource]{}
     loop file in caches {
@@ -1808,9 +1807,7 @@ jet_cli_first_party_battery: fn(name: String, source: String, entry: String) -[F
 
 // Authorizes the directory `canonical` as one more source root unless a root
 // already holds it (in `roots` or `held_roots`); the refusal when its tree
-// can't be read securely or one of its header imports can't be bound. Its
-// header imports are bound in memory like the entry root's
-// (jet_cli_c_bind_program); it has no entry, so only a package root binds any.
+// can't be read securely.
 // `content_hash` is what the project's lock records for the dependency
 // (jet_cli_locked_content_hash), "" for a first-party battery.
 jet_cli_authorize_dependency_root: fn(roots: ^[JetDriverAuthorizedSourceRoot], held_roots: [JetDriverAuthorizedSourceRoot], queue: ^[JetCLIDepQueueItem], visited_held: ^[Int], canonical: String, content_hash: String, color: Bool) -[FS, Env]> JetDriverVerbOutput? {
@@ -1834,9 +1831,6 @@ jet_cli_authorize_dependency_root: fn(roots: ^[JetDriverAuthorizedSourceRoot], h
     ^budget: JetCLISourceBudget{entries: 0, bytes: 0, files: 0}
     if jet_cli_walk_sources(canonical, "", 0, ^files, ^directories, true, ^budget) == .Val(problem) {
         return Val(jet_cli_report_output("", "E2105", "can't securely read the sources under `{canonical}`: {problem}", jet_cli_why("E2105"), "remove the symbolic link or unreadable file, or check a file outside this tree", color, JET_DRIVER_EXIT_USER_ERROR))
-    }
-    if jet_cli_c_bind_program(canonical, "", files, ^caches, color) == .Val(refusal) {
-        return Val(refusal)
     }
     if jet_cli_foreign_cache_files(canonical, ^caches, ^budget) == .Val(problem) {
         return Val(jet_cli_report_output("", "E2105", "can't securely read the foreign bindings under `{canonical}`: {problem}", jet_cli_why("E2105"), "remove the symbolic link or unreadable file, or regenerate the bindings with `jet bind`", color, JET_DRIVER_EXIT_USER_ERROR))
@@ -3504,12 +3498,8 @@ jet_cli_prepare_snapshot_with_held: fn(anchor: String, entry: String, overlays: 
     if !entry_found {
         return jet_cli_snapshot_refused("`{entry}` is not a checked source file of `{root}`", "check a `.jet` file that is not inside a skipped or nested project directory", color)
     }
-    // Each header import is bound in memory now (CHeaderBind.jet); the cache
-    // read below adds the explicit bindings on disk beside those.
+    // The explicit bindings on disk.
     ^caches: [JetDriverAuthorizedSourceFile]{}
-    if jet_cli_c_bind_program(root, entry_path, files, ^caches, color) == .Val(refusal) {
-        return JetCLISnapshotted.Refused{output: refusal}
-    }
     if jet_cli_foreign_cache_files(root, ^caches, ^budget) == .Val(problem) {
         return jet_cli_snapshot_refused("can't securely read the foreign bindings under `{root}`: {problem}", "remove the symbolic link or unreadable file, or regenerate the bindings with `jet bind`", color)
     }

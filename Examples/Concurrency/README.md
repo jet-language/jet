@@ -13,6 +13,7 @@ Run a lesson from the repository root, for example `jet run Examples/Concurrency
 - [ChannelBuiltin1560](ChannelBuiltin1560.jet) — channel<T>() is a builtin value with no import.
 - [ContextTaskInherit](ContextTaskInherit.jet)
 - [DeadlineContext](DeadlineContext.jet)
+- [DeadlineStopsSleep](DeadlineStopsSleep.jet) — A `#Deadline` block stops a sleep that outlives it.
 - [DetachedTask](DetachedTask.jet) — Fire-and-forget task with `.detach()`.
 - [DeterministicWorld](DeterministicWorld.jet)
 - [EventLifecycle](EventLifecycle.jet) — Synchronous Event registration order, priority, once, unsubscribe, scope cancellation and scope teardown, on every tier.
@@ -36,7 +37,6 @@ Run a lesson from the repository root, for example `jet run Examples/Concurrency
 - [Tasks](Tasks.jet)
 - [TasksJoinAll](TasksJoinAll.jet) — A bound `Task` handle owes `join`.
 - [TaskStateDuty](TaskStateDuty.jet) — Task state and join duty are compiler facts.
-- [TaskTimeoutDeadline](TaskTimeoutDeadline.jet)
 
 ## Context
 

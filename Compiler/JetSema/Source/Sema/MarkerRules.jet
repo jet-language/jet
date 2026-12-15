@@ -444,6 +444,19 @@ sema_marker_rules_jumps: fn(ast_names: NameTable, tables: ASTTables, declaration
     None
 }
 
+// Whether a named group `#[…]` may hold the rule: true unless its row writes
+// `groupable: false` (MarkerSource.jet reads the same setting); None when the
+// row writes anything but a Bool.
+sema_marker_rules_groupable: fn(ast_names: NameTable, tables: ASTTables, declaration: MarkerDecl) -> Bool? {
+    loop parameter_index in 0..<declaration.params.len() {
+        if ast_name_text(ast_names, declaration.params[parameter_index].name) != "$groupable" { skip }
+        value: declaration.params[parameter_index].value ?? return None
+        if ast_expr_kind(tables, value) == .Bool { return Val(ast_expr_bool(tables, value).value) }
+        return None
+    }
+    Val(true)
+}
+
 sema_marker_rules_source_slice: fn(source: String, span: Span) -> String? {
     if span.start < 0 || span.end < span.start { return None }
     bytes: source.bytes()
@@ -477,6 +490,7 @@ sema_marker_rules_applied_row: fn(type_table: Interner, type_delta: ^[InternerDe
     inherits: sema_marker_rules_bool_fact(ast_names, tables, declaration, "$inherits") ?? return None
     resolution: sema_marker_rules_resolution(ast_names, tables, declaration) ?? return None
     jumps: sema_marker_rules_jumps(ast_names, tables, declaration) ?? return None
+    groupable: sema_marker_rules_groupable(ast_names, tables, declaration) ?? return None
     companion: sema_marker_rules_companion(ast_names, tables, declaration) ?? return None
     ^params: [TAppliedRuleParameter]{}
     ^variadic: TAppliedRuleArgKind?{None}
@@ -509,6 +523,7 @@ sema_marker_rules_applied_row: fn(type_table: Interner, type_delta: ^[InternerDe
         // trait's default (sema_marker_rules_wrap_declaration_check refuses
         // another written value).
         jumps: if declaration.wrap != None { "Sealed" } else { jumps },
+        groupable: groupable,
         purpose: marker_source_doc_at(source.bytes(), declaration.name_span.start),
         roles: sema_marker_rules_roles(declaration),
     })

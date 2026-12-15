@@ -36,7 +36,9 @@ use {
         KernelMarker,
         KernelMode,
         Marker,
+        MARKER_FX,
         MARKER_PERSIST,
+        MARKER_TODO,
         MarkerCallArg,
         MarkerHook,
         NamedSpan,
@@ -691,7 +693,7 @@ parser_flatten_marker_list: fn(state: ^JetParserState) {
 // at `(`…`)` with the delete edit, and parsing goes on so `jet fmt` can apply
 // it.
 parser_check_empty_marker_parens: fn(state: ^JetParserState, name: String, parens: Span) {
-    if name == "FX" || !marker_registered_accepts_arguments(name) || parser_aborting(^state) {
+    if name == MARKER_FX || !marker_registered_accepts_arguments(name) || parser_aborting(^state) {
         return
     }
     diagnostic: diagnostic_from_registry("E0999", Val(parens), "`#{name}()` has empty parentheses", "a marker writes parentheses exactly when it passes arguments", "write `#{name}`")
@@ -702,7 +704,7 @@ parser_check_empty_marker_parens: fn(state: ^JetParserState, name: String, paren
 // bare `#FX` is refused with the edit that adds the parentheses, so one cap
 // has one spelling. `name` is the marker's name token, `(` not after it.
 parser_check_bare_effect_cap: fn(state: ^JetParserState, name: String, negated: Bool, name_span: Span) {
-    if name != "FX" || negated || parser_aborting(^state) { return }
+    if name != MARKER_FX || negated || parser_aborting(^state) { return }
     diagnostic: diagnostic_from_registry("E0785", Val(name_span), "a bare `#FX` writes no effect list", "an effect cap is written `#FX(…)`, and the pure, empty cap `#FX()`, so one cap has one spelling", "write `#FX()`")
     state.diagnostics.push(diagnostic_with_edit(diagnostic, TextEdit{span: Span{start: name_span.end, end: name_span.end}, new_text: "()"}))
 }
@@ -1277,14 +1279,6 @@ parser_parse_param: fn(state: ^JetParserState, zone: ParamZone) -> Param {
     Param{convention: convention, root: root, name: name.decoded.copy(), name_span: name.span.copy(), public_label: public_label, zone: zone, ty: ty, ty_span: ty_span, default: default, variadic: variadic, variadic_bound_list: variadic_bounds, declared_view_from_names: declared_from, declared_footprint: declared_footprint, default_run: default_run}
 }
 
-// Whether a parameter is a `Group`, the caller's live task group.
-parser_params_take_group: fn(params: [Param]) -> Bool {
-    loop param in params {
-        if param.ty == (Type.Named{name: "Group"}) { return true }
-    }
-    false
-}
-
 parser_parse_function: fn(state: ^JetParserState, modifiers: ParsedItemModifiers, body_required: Bool) -> ParsedFunction {
     start: parser_bump(^state)
     name: parser_expect_name(^state, "after `fn`")
@@ -1454,13 +1448,7 @@ parser_parse_function: fn(state: ^JetParserState, modifiers: ParsedItemModifiers
             outer_depth: state.inbody_marker_depth
             outer_len: state.inbody_markers.len()
             state.inbody_marker_depth = state.block_depth + 1
-            // A `group: Group` parameter is the caller's live group: a bare
-            // `#Task` in this body spawns into it. No enclosing group reaches
-            // into a function's own frame.
-            outer_group_depth: state.task_group_depth
-            state.task_group_depth = if parser_params_take_group(params) { 1 } else { 0 }
             body: parser_parse_callable_body(^state, parser_return_type_has_value(return_type), parser_return_type_has_value(return_type))
-            state.task_group_depth = outer_group_depth
             state.inbody_marker_depth = outer_depth
             ^reversed_inside: [Marker]{}
             loop state.inbody_markers.len() > outer_len {
@@ -2228,7 +2216,7 @@ parser_view_owner_names: fn(state: JetParserState, params: [Param]) -> [String] 
 parser_function_body_missing: fn(state: ^JetParserState) -> Bool {
     kind: parser_current_kind(^state)
     if kind == TOKEN_HASH {
-        return !(parser_kind_at(^state, 1) == TOKEN_IDENT && parser_value_at(^state, 1) == "Todo")
+        return !(parser_kind_at(^state, 1) == TOKEN_IDENT && parser_value_at(^state, 1) == MARKER_TODO)
     }
     kind == TOKEN_KW_FN || kind == TOKEN_KW_PRIV || kind == TOKEN_KW_STRUCT || kind == TOKEN_KW_ENUM || kind == TOKEN_KW_MODULE || kind == TOKEN_KW_IMPL || kind == TOKEN_KW_TRAIT || kind == TOKEN_KW_USE || kind == TOKEN_EOF || kind == TOKEN_RBRACE || kind == TOKEN_SEMI
 }
@@ -2411,8 +2399,11 @@ parser_apply_function_markers: fn(state: ^JetParserState, func: ^Func, markers: 
             // `#FX` is the effect row's, `#Redact` marks fields and `#Root` a
             // parameter; `#StepLimit` belongs to bindings, and sema refuses
             // it on a function by its sites, as it refuses the type markers
-            // `#Linear`, `#!Copy` and `#Local` (a type or binding fact).
+            // `#Linear`, `#!Copy` and `#Local` (a type or binding fact). The
+            // block and statement meanings build a marked statement, so on a
+            // function they project nothing here.
             .FFI | .Import | .Memo | .Redact | .Root | .Commutative | .Static | .Linear | .Copy | .Once | .Local | .Interrupt | .Context | .FX | .Allow | .Deadline | .StepLimit | .Rename | .EveryField -> {}
+            .Impure | .Shield | .Defer | .Off | .On | .Unchecked | .Runtime | .Region | .Transact | .Frame | .Live | .Nondeterministic | .Persist | .Test -> {}
         }
     }
     // `#Job` metadata and its `every:` schedule.

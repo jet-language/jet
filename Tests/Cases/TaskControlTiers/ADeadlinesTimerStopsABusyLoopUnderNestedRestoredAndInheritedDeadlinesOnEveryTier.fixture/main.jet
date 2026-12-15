@@ -46,39 +46,43 @@ report: fn(name: String, handle: ^^Task<Int>, watch: time.Stopwatch, low: Int, h
 
 // The task this spawns inherits the function's deadline, which ends with
 // the function, long before the task does.
-#Deadline(40ms) spawn_under_a_deadline: fn() -> Task<Int> { task spin() }
+#Deadline(40ms) spawn_under_a_deadline: fn() -> Task<Int> { #Task spin() }
 
 // A spin under a deadline of its own, nested in its caller's.
 #Deadline(30ms) spin_for_30ms: fn() -> Int { spin() }
+
+// The outer deadline spin_for_30ms's own one shortens.
+#Deadline(60s) spin_for_30ms_within_60s: fn() -> Int { spin_for_30ms() }
+
+// A spin under an 80 ms deadline, after an inner 10 ms one ends unpassed.
+#Deadline(80ms) spin_after_a_shorter_deadline: fn() -> Int {
+    #Deadline(10ms) { time.sleep(1ms) }
+    spin()
+}
+
+// A spin under a 50 ms deadline, after a 20 ms wait under it.
+#Deadline(50ms) spin_after_a_wait: fn() -> Int {
+    time.sleep(20ms)
+    spin()
+}
 
 run: fn() {
     // An inner deadline shortens the one in force: its timer replaces the
     // outer one's, and the spinner stops at the inner deadline.
     nested_watch: time.start()
-    nested: task {
-        task.timeout(60s)
-        spin_for_30ms()
-    }
+    nested: #Task { spin_for_30ms_within_60s() }
     report("nested", nested, nested_watch, 30, 30000)
 
     // An inner deadline that ends before it passes gives the outer one back:
     // the spinner stops at the outer deadline, not at the inner one.
     restored_watch: time.start()
-    restored: task {
-        task.timeout(80ms)
-        #Deadline(10ms) { time.sleep(1ms) }
-        spin()
-    }
+    restored: #Task { spin_after_a_shorter_deadline() }
     report("restored", restored, restored_watch, 80, 30000)
 
     // A wait under the deadline that ends before it leaves the timer
     // running: the spin after the wait stops at the deadline.
     waited_watch: time.start()
-    waited: task {
-        task.timeout(50ms)
-        time.sleep(20ms)
-        spin()
-    }
+    waited: #Task { spin_after_a_wait() }
     report("after a wait", waited, waited_watch, 50, 30000)
 
     // A task inherits its spawner's deadline with a timer of its own.

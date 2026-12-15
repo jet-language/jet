@@ -17,6 +17,7 @@ use {
         FencedStatement,
         ImportDecl,
         Item,
+        MARKER_FFI,
         MARKER_FX,
         MARKER_HTML,
         MARKER_NO_PRELUDE,
@@ -1053,7 +1054,7 @@ parser_chunk_scan_imports: fn(tokens: [Token], tables: TokenTables, imports: [Im
     uninit_id: if token_find_name(tables, "uninit") == .Val(id) { name_index(id) } else { -1 }
     ptr_id: if token_find_name(tables, "Ptr") == .Val(id) { name_index(id) } else { -1 }
     asm_id: if token_find_name(tables, "asm") == .Val(id) { name_index(id) } else { -1 }
-    ffi_id: if token_find_name(tables, "FFI") == .Val(id) { name_index(id) } else { -1 }
+    ffi_id: if token_find_name(tables, MARKER_FFI) == .Val(id) { name_index(id) } else { -1 }
     has_asm_ffi: asm_id >= 0 && ffi_id >= 0
     has_ll_idents: uninit_id >= 0 || ptr_id >= 0 || has_asm_ffi
     ^low_level: false
@@ -1556,7 +1557,7 @@ parser_low_level_tier_spelled: fn(tokens: [Token], tables: TokenTables) -> Bool 
     uninit_id: if token_find_name(tables, "uninit") == .Val(id) { name_index(id) } else { -1 }
     ptr_id: if token_find_name(tables, "Ptr") == .Val(id) { name_index(id) } else { -1 }
     asm_id: if token_find_name(tables, "asm") == .Val(id) { name_index(id) } else { -1 }
-    ffi_id: if token_find_name(tables, "FFI") == .Val(id) { name_index(id) } else { -1 }
+    ffi_id: if token_find_name(tables, MARKER_FFI) == .Val(id) { name_index(id) } else { -1 }
     has_asm_ffi: asm_id >= 0 && ffi_id >= 0
     has_idents: uninit_id >= 0 || ptr_id >= 0 || has_asm_ffi
     count: tokens.len()
@@ -2134,8 +2135,8 @@ parser_file_directive_ahead: fn(state: ^JetParserState) -> Bool {
     name: parser_lookahead(^state, 1)
     if name.kind != TOKEN_IDENT || parser_kind_at(^state, 2) == TOKEN_DOT { return false }
     rule: parser_value(state, name)
-    if rule == "NoPrelude" || rule == "HTML" { return true }
-    if rule != "Target" { return false }
+    if rule == MARKER_NO_PRELUDE || rule == MARKER_HTML { return true }
+    if rule != MARKER_TARGET { return false }
     if parser_target_selects_file_web_at(^state, 1) || !parser_hash_leads_to_item(^state) {
         return true
     }
@@ -2175,7 +2176,7 @@ parser_target_names_os_at: fn(state: ^JetParserState, name_offset: Int) -> Bool 
 }
 
 parser_is_file_rule: fn(name: String) -> Bool {
-    name == "NoPrelude" || name == "Target" || name == "HTML"
+    name == MARKER_NO_PRELUDE || name == MARKER_TARGET || name == MARKER_HTML
 }
 
 // A `#[…]` list whose every entry is a file rule configures the file, unless
@@ -2190,7 +2191,7 @@ parser_file_marker_group_ahead: fn(state: ^JetParserState) -> Bool {
         if name.kind != TOKEN_IDENT || parser_kind_at(^state, offset + 1) == TOKEN_DOT || !parser_is_file_rule(parser_value(state, name)) {
             return false
         }
-        if parser_value(state, name) != "Target" || parser_target_selects_file_web_at(^state, offset) {
+        if parser_value(state, name) != MARKER_TARGET || parser_target_selects_file_web_at(^state, offset) {
             every_entry_fits_function = false
         }
         offset += 1
@@ -2242,7 +2243,7 @@ parser_target_selects_file_web_at: fn(state: ^JetParserState, name_offset: Int) 
         }
         offset += 1
     }
-    last == "Web" && (count == 1 || previous == "Target")
+    last == "Web" && (count == 1 || previous == MARKER_TARGET)
 }
 
 // One run of file rules, bare or in `#[…]` lists. Two distinct rules belong
@@ -2285,15 +2286,15 @@ parser_apply_file_marker: fn(state: ^JetParserState, program: ^Program, marker: 
     hash: Span{start: marker.span.start, end: marker.span.start + 1}
     repeat_span: if single { hash } else { marker.span }
     if parser_name_text(state, marker.name) == {
-        "NoPrelude" -> {
+        MARKER_NO_PRELUDE -> {
             if program.no_prelude {
-                parser_report_repeated_file_marker(^state, "NoPrelude", repeat_span)
+                parser_report_repeated_file_marker(^state, MARKER_NO_PRELUDE, repeat_span)
                 return
             }
             program.no_prelude = true
         }
-        "Target" -> parser_apply_file_target(^state, ^program, marker, single, heads_module)
-        "HTML" -> {
+        MARKER_TARGET -> parser_apply_file_target(^state, ^program, marker, single, heads_module)
+        MARKER_HTML -> {
             if program.html_path != None {
                 parser_add_error(^state, marker.span, "only one `#HTML(…)` marker is allowed per file", "a file may declare at most one companion host page", "remove the duplicate `#HTML(…)` marker")
                 return

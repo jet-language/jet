@@ -919,7 +919,7 @@ ast_stmt_comptime_switch: fn(tables: ASTTables, node: StmtNode) -> StmtComptimeS
 
 StmtComptimeBlockView: struct {
     body: View<StmtNode>,
-    is_template_loop: Bool,
+    form: ComptimeBlockForm,
     span: Span,
 }
 
@@ -927,7 +927,7 @@ ast_stmt_comptime_block: fn(tables: ASTTables, node: StmtNode) -> StmtComptimeBl
     row: Int{node.id - tables.stmt_base}
     if tables.stmt_tag[row] != .ComptimeBlock { ast_view_kind_mismatch("ast_stmt_comptime_block", "ComptimeBlock") }
     base: Int{tables.stmt_a[row]}
-    StmtComptimeBlockView{body: tables.list_stmt[Int{tables.extra[base + 0]}..<Int{tables.extra[base + 0] + tables.extra[base + 1]}], is_template_loop: ast_dec_bool(tables.extra[base + 2]), span: Span{start: Int{tables.extra[base + 3]}, end: Int{tables.extra[base + 4]}}}
+    StmtComptimeBlockView{body: tables.list_stmt[Int{tables.extra[base + 0]}..<Int{tables.extra[base + 0] + tables.extra[base + 1]}], form: ast_dec_comptime_block_form(tables.extra[base + 2]), span: Span{start: Int{tables.extra[base + 3]}, end: Int{tables.extra[base + 4]}}}
 }
 
 StmtEmitView: struct {
@@ -1838,11 +1838,11 @@ ast_add_stmt_comptime_switch: fn(tables: ^ASTTables, subject: ExprNode, arms: ^^
     ast_push_stmt_row(^tables, ASTStmtKind.ComptimeSwitch, extra_base, U32{7})
 }
 
-ast_add_stmt_comptime_block: fn(tables: ^ASTTables, body: ^^[StmtNode], is_template_loop: Bool, span: Span) -> StmtNode {
+ast_add_stmt_comptime_block: fn(tables: ^ASTTables, body: ^^[StmtNode], form: ComptimeBlockForm, span: Span) -> StmtNode {
     r0: ast_push_list_stmt(^tables, body)
     w0: r0.start
     w1: r0.len
-    w2: ast_enc_bool(is_template_loop)
+    w2: ast_enc_comptime_block_form(form)
     w3: ast_enc_span_start(span)
     w4: ast_enc_span_end(span)
     extra_base: U32{tables.extra.len()}
@@ -2664,7 +2664,7 @@ ast_copy_stmt: fn(src: ASTTables, own: ASTTables, node: StmtNode, dst: ^ASTTable
         .ComptimeBlock -> {
             v: ast_over_stmt_comptime_block(src, own, node)
             c0: [loop item in v.body { ast_copy_stmt(src, own, item, ^dst) }]
-            c1: v.is_template_loop
+            c1: v.form
             c2: v.span
             ast_add_stmt_comptime_block(^dst, c0, c1, c2)
         }
@@ -3367,7 +3367,7 @@ ast_stmt_equal: fn(t1: ASTTables, a: StmtNode, t2: ASTTables, b: StmtNode) -> Bo
             vb: ast_stmt_comptime_block(t2, b)
             if va.body.len() != vb.body.len() { return false }
             loop i in 0..<va.body.len() { if !ast_stmt_equal(t1, va.body[i], t2, vb.body[i]) { return false } }
-            if !(va.is_template_loop == vb.is_template_loop) { return false }
+            if !(va.form == vb.form) { return false }
             if !(va.span == vb.span) { return false }
             true
         }
@@ -3789,7 +3789,7 @@ ast_stmt_debug: fn(t: ASTTables, node: StmtNode) -> String {
         }
         .ComptimeBlock -> {
             v: ast_stmt_comptime_block(t, node)
-            "ComptimeBlock {{ body: {ast_view_owned(v.body):Debug}, is_template_loop: {v.is_template_loop:Debug}, span: {v.span:Debug} }}"
+            "ComptimeBlock {{ body: {ast_view_owned(v.body):Debug}, form: {v.form:Debug}, span: {v.span:Debug} }}"
         }
         .Emit -> {
             v: ast_stmt_emit(t, node)

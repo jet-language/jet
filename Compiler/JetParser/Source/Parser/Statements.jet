@@ -7,7 +7,6 @@ use {
         NAME_UNINIT,
         NAME_CLOSE,
         NAME_GET,
-        NAME_MARKER_FX,
         AccessConvention,
         AppliedRuleApplication,
         BinOp,
@@ -18,18 +17,18 @@ use {
         Call,
         CallArg,
         CallLabel,
+        ComptimeBlockForm,
         Diagnostic,
         ExprNode,
         ForKind,
         INTERNAL_TABLE_SUBJECT,
         JumpKind,
         LoopHead,
-        MARKER_FX,
-        MARKER_TRANSACT,
-        MARKER_UNSAFE,
+        MARKER_TODO,
         MarkedKind,
         Marker,
         MarkerCallArg,
+        MarkerHook,
         NamedSpan,
         PlaceAccess,
         RuleSite,
@@ -105,7 +104,6 @@ use {
         diagnostic_from_registry,
         diagnostic_with_edit,
         marker_registered,
-        MARKER_REACTIVE,
         pattern_binding_names,
         registration_marker_rule,
         NAME_JET_ERROR,
@@ -598,13 +596,12 @@ parser_parse_tail_if: fn(state: ^JetParserState) -> StmtNode {
 
 // Whether a marker at callable/value-block tail may parse as a value expression
 // or value block. Unregistered (user/Core) markers may; registered Prelude
-// markers must declare `.Expression`, or `.Block` with non-sealed jumps
-// (excluding `#Reactive`, which registers an effect scope rather than yielding
-// a value).
+// markers must declare `.Expression`, or `.Block` with non-sealed jumps (a
+// sealed body, such as `#Defer` or `#Reactive`, yields no value).
 priv parser_marker_can_produce_value: fn(name: String) -> Bool {
     rule: registration_marker_rule(name) ?? return true
     if rule.sites.contains("Expression") { return true }
-    rule.sites.contains("Block") && rule.jumps != "Sealed" && name != MARKER_REACTIVE
+    rule.sites.contains("Block") && rule.jumps != "Sealed"
 }
 
 // Whether `name` is a registered build-switch marker (`.Statement` and `.Block`
@@ -816,7 +813,7 @@ parser_parse_value_lines: fn(state: ^JetParserState, depth: Int, prepared_value:
 // a site value and a `#code { … }` value, which start an expression.
 parser_marked_statement_ahead: fn(state: ^JetParserState) -> Bool {
     if parser_current_kind(^state) != TOKEN_HASH || parser_task_marker_group_ahead(^state, 0) || parser_task_marker_ahead(^state) { return false }
-    !(parser_kind_at(^state, 1) == TOKEN_IDENT && (parser_value_at(^state, 1) == "Todo" || parser_site_value_ahead(^state) || parser_code_value_ahead(^state)))
+    !(parser_kind_at(^state, 1) == TOKEN_IDENT && (parser_value_at(^state, 1) == MARKER_TODO || parser_site_value_ahead(^state) || parser_code_value_ahead(^state)))
 }
 
 parser_parse_statement: fn(state: ^JetParserState) -> StmtNode {
@@ -961,9 +958,7 @@ parser_parse_task_marker_group: fn(state: ^JetParserState, name: String, name_sp
         if state.position == at { break }
     }
     parser_expect(^state, TOKEN_RPAREN, "after the `#Task(.Group)` arguments")
-    state.task_group_depth += 1
     body: parser_parse_block(^state)
-    state.task_group_depth -= 1
     // copy: `ast_add_stmt_task_group` stores its own `name`; the caller keeps it.
     interned_name_983_0: parser_intern(^state, name)
     ast_add_stmt_task_group(^state.ast[0], interned_name_983_0, name_span, args, body.statements.move(), parser_cover(start, body.span))
@@ -2142,7 +2137,7 @@ parser_parse_prep_operand: fn(state: ^JetParserState) -> ParsedExpr {
 parser_parse_prep_block: fn(state: ^JetParserState) -> StmtNode {
     start: parser_bump(^state)
     block: parser_parse_block(^state)
-    ast_add_stmt_comptime_block(^state.ast[0], block.statements.move(), false, parser_cover(start.span, block.span))
+    ast_add_stmt_comptime_block(^state.ast[0], block.statements.move(), ComptimeBlockForm.Run, parser_cover(start.span, block.span))
 }
 
 // A build-time method writes `#run fn` directly before `fn`.
@@ -2207,15 +2202,17 @@ parser_parse_prep_if: fn(state: ^JetParserState) -> StmtNode {
     ast_add_stmt_comptime_if(^state.ast[0], condition.expr.move(), condition.span, then_block.statements.move(), else_body, parser_cover(start.span, end), None)
 }
 
-// `#loop …` is the ordinary loop run while building. It
-// is one compile-time block holding that loop, so it emits no runtime code.
+// `#loop …` is the ordinary loop run while building. It is one compile-time
+// block holding that loop, so it emits no runtime code; the block records the
+// `#loop` form (a template one inside a marker or derive template) so `jet fmt`
+// writes `#loop` back.
 parser_parse_prep_loop: fn(state: ^JetParserState) -> StmtNode {
     start: parser_bump(^state)
     keyword: parser_expect(^state, TOKEN_KW_LOOP, "`loop` after `#`")
     body: parser_parse_loop_after_keyword(^state, keyword.span, None)
     end: parser_lookahead(^state, -1).span
-    comptime_block_is_template_loop: state.derive_template_depth > 0
-    ast_add_stmt_comptime_block(^state.ast[0], [StmtNode]{body}, comptime_block_is_template_loop, parser_cover(start.span, end))
+    comptime_block_form: if state.derive_template_depth > 0 { ComptimeBlockForm.TemplateLoop } else { ComptimeBlockForm.Loop }
+    ast_add_stmt_comptime_block(^state.ast[0], [StmtNode]{body}, comptime_block_form, parser_cover(start.span, end))
 }
 
 // `^name:` at `offset`: the write mark touching a name, then its binding
@@ -2737,8 +2734,8 @@ parser_parse_assignment_or_expression: fn(state: ^JetParserState) -> StmtNode {
         expr_expr_3: ast_add_expr_unit(^state.ast[0], start.span, unit_id_3)
         return ast_add_stmt_expr(^state.ast[0], expr_expr_3)
     }
-    // A `#Task value` or `#Task { … }` line spawns or joins exactly as the
-    // `task` line it spells, so it is a statement as that line is.
+    // A `#Task value` or `#Task { … }` line spawns or joins, so it is a
+    // statement as a named line is.
     named: start.kind == TOKEN_IDENT || start.kind == TOKEN_SELF || (start.kind == TOKEN_HASH && parser_task_marker_ahead(^state))
     // A lambda value opens with `fn(`; a body's last line may be one.
     lambda: start.kind == TOKEN_KW_FN && parser_kind_at(^state, 1) == TOKEN_LPAREN
@@ -2805,17 +2802,10 @@ parser_report_not_a_statement: fn(state: ^JetParserState, start: Token) {
 }
 
 // A name followed by another name or a declaration keyword on the same line
-// starts no Jet declaration or statement. The `task` surface before a name is
-// an expression: a spawn.
+// starts no Jet declaration or statement.
 parser_word_follows: fn(state: ^JetParserState) -> Bool {
     next: parser_kind_at(^state, 1)
-    if !(next == TOKEN_IDENT || parser_is_item_keyword(next)) {
-        return false
-    }
-    if next != TOKEN_IDENT { return true }
-    current: parser_current(^state)
-    word: parser_value(state, current)
-    !(word == "task" && parser_task_surface_ahead(^state))
+    next == TOKEN_IDENT || parser_is_item_keyword(next)
 }
 
 // At the top level: a word that starts no declaration or script line, either
@@ -3235,9 +3225,12 @@ parser_parse_marked_statement: fn(state: ^JetParserState) -> StmtNode {
     // as at a declaration site.
     name: parser_expect_marker_path(^state, "after `#` in a statement marker")
     word: parser_value(state, name)
+    // The Prelude marker the name reaches, read before the marker is built;
+    // a marker the file declares under a Prelude name reaches none.
+    hook_at: hash.span.start
     // Persistence is keyed by module + name, so a local binding
     // has no stable identity across a reload.
-    if word == "Persist" {
+    if parser_marker_name_is_hook(state, word, hook_at, MarkerHook.Persist) {
         parser_add_error_code(^state, "E0145", parser_cover(hash.span, name.span), "only module-level state can persist across reloads", "persistence is keyed by module + name; a local has no stable identity across a reload", "move it to module level, or drop `#Persist`")
         parser_sync_stmt(^state)
         unit_id_2: parser_node_id(^state)
@@ -3245,7 +3238,7 @@ parser_parse_marked_statement: fn(state: ^JetParserState) -> StmtNode {
         return ast_add_stmt_expr(^state.ast[0], expr_expr_2)
     }
     // `#Shield { … }` is a bare block.
-    if word == "Shield" && parser_current_kind(^state) == TOKEN_LPAREN {
+    if parser_marker_name_is_hook(state, word, hook_at, MarkerHook.Shield) && parser_current_kind(^state) == TOKEN_LPAREN {
         lparen: parser_current(^state)
         parser_add_error_code(^state, "E0430", parser_cover(name.span, lparen.span), "`#Shield` takes no arguments", "a shield region protects whatever runs inside it; there is nothing to configure", "write `#Shield {{ … }}`")
         parser_sync_stmt(^state)
@@ -3254,7 +3247,7 @@ parser_parse_marked_statement: fn(state: ^JetParserState) -> StmtNode {
         return ast_add_stmt_expr(^state.ast[0], expr_expr_3)
     }
     // A context field is set with `name: value`.
-    if word == "Context" && parser_current_kind(^state) == TOKEN_LPAREN && parser_current(^state).span.start == name.span.end && parser_kind_at(^state, 1) == TOKEN_IDENT && parser_kind_at(^state, 2) == TOKEN_EQ {
+    if parser_marker_name_is_hook(state, word, hook_at, MarkerHook.Context) && parser_current_kind(^state) == TOKEN_LPAREN && parser_current(^state).span.start == name.span.end && parser_kind_at(^state, 1) == TOKEN_IDENT && parser_kind_at(^state, 2) == TOKEN_EQ {
         field: parser_lookahead(^state, 1)
         eq: parser_lookahead(^state, 2)
         field_name: parser_value(state, field)
@@ -3313,7 +3306,7 @@ parser_parse_marked_statement: fn(state: ^JetParserState) -> StmtNode {
             statement: parser_parse_statement(^state)
             stmt_span: Span{start: hash.span.start, end: parser_previous_end(state)}
             state.statement_rules.push(AppliedRuleApplication{marker: marker.copy(), target: Val(stmt_span), site: Val(RuleSite.Statement)})
-            if word == "Policy" {
+            if parser_marker_name_is_hook(state, word, hook_at, MarkerHook.Policy) {
                 policed: parser_policy_block_stmt(^state, marker, [StmtNode]{statement}, stmt_span)
                 if policed == {
                     .Val(policy_stmt) -> return policy_stmt
@@ -3348,7 +3341,7 @@ parser_parse_marked_statement: fn(state: ^JetParserState) -> StmtNode {
         return statement
     }
     // Every unsafe block gate records its reason.
-    if word == "Unsafe" && args.len() == 0 && (next_kind == TOKEN_LBRACE || next_kind == TOKEN_HASH) {
+    if parser_marker_name_is_hook(state, word, hook_at, MarkerHook.Unsafe) && args.len() == 0 && (next_kind == TOKEN_LBRACE || next_kind == TOKEN_HASH) {
         parser_add_error_code(^state, "E3112", marker_span, "an `#Unsafe` block needs a reason", "every unsafe gate records why its unchecked operations preserve memory safety", "write `#Unsafe(\"why this is safe\") {{ … }}`")
         parser_sync_stmt(^state)
         unit_id_5: parser_node_id(^state)
@@ -3450,12 +3443,16 @@ parser_parse_marked_statement: fn(state: ^JetParserState) -> StmtNode {
     ^application: marker.copy()
     // `name:` binds the scoped Authority handle, not a rule parameter, so the
     // application row carries the effects unlabeled.
-    if marker.name == NAME_MARKER_FX {
+    if parser_marker_name_is_hook(state, word, hook_at, MarkerHook.FX) {
         application.arg_labels = ([loop _ in marker.arg_labels { CallLabel?{None} }])
     }
     state.statement_rules.push(AppliedRuleApplication{marker: application, target: Val(span), site: Val(RuleSite.Block)})
-    if parser_name_text(state, marker.name) == {
-        "Unsafe" -> {
+    // The statement is the block meaning the marker's compiler hook names
+    // (MARKER_HOOKS). A marker that reaches no hook, or one whose hook has
+    // no block meaning, is a declared checked text block.
+    hook: parser_marker_hook_at(state, word, hook_at) ?? return parser_declared_block_stmt(^state, marker.name.move(), marker.name_span, args, body.statements.move(), marker_span, hash.span, span)
+    if hook == {
+        .Unsafe -> {
             ^reason: name_empty()
             ^audit_expr: ExprNode?{None}
             if args.len() > 0 {
@@ -3467,7 +3464,7 @@ parser_parse_marked_statement: fn(state: ^JetParserState) -> StmtNode {
             }
             ast_add_stmt_marked(^state.ast[0], None, MarkedKind.Unsafe{audit: reason, audit_expr: audit_expr}, body.statements.move(), span)
         }
-        "Impure" -> {
+        .Impure -> {
             ^reason: name_empty()
             ^reason_expr: ExprNode?{None}
             if args.len() > 0 {
@@ -3476,9 +3473,9 @@ parser_parse_marked_statement: fn(state: ^JetParserState) -> StmtNode {
             }
             ast_add_stmt_marked(^state.ast[0], None, MarkedKind.Impure{reason: reason, reason_expr: reason_expr}, body.statements.move(), span)
         }
-        "Reactive" -> ast_add_stmt_marked(^state.ast[0], None, MarkedKind.Reactive, body.statements.move(), span)
-        "Shield" -> ast_add_stmt_marked(^state.ast[0], None, MarkedKind.Shield, body.statements.move(), span)
-        "Defer" -> {
+        .Reactive -> ast_add_stmt_marked(^state.ast[0], None, MarkedKind.Reactive, body.statements.move(), span)
+        .Shield -> ast_add_stmt_marked(^state.ast[0], None, MarkedKind.Shield, body.statements.move(), span)
+        .Defer -> {
             ^when_name: name_empty()
             ^when_span: Span?{None}
             ^scope_name: name_empty()
@@ -3520,9 +3517,9 @@ parser_parse_marked_statement: fn(state: ^JetParserState) -> StmtNode {
         }
         // `#Unchecked(bounds) { … }` keeps its marker, so the checker reads
         // which check its body drops.
-        "Off" | "On" | "Unchecked" -> ast_add_stmt_marked(^state.ast[0], None, MarkedKind.Switched{marker: marker}, body.statements.move(), span)
+        .Off | .On | .Unchecked -> ast_add_stmt_marked(^state.ast[0], None, MarkedKind.Switched{marker: marker}, body.statements.move(), span)
         // A marker the block forms refuse reads as a unit statement, built only then.
-        "FX" -> {
+        .FX -> {
             scoped: parser_authority_scope_stmt(^state, marker, args, body.statements, span)
             if scoped == {
                 .Val(fx_stmt) -> fx_stmt
@@ -3533,7 +3530,7 @@ parser_parse_marked_statement: fn(state: ^JetParserState) -> StmtNode {
                 }
             }
         }
-        "Policy" -> {
+        .Policy -> {
             policed: parser_policy_block_stmt(^state, marker, body.statements, span)
             if policed == {
                 .Val(policy_stmt) -> policy_stmt
@@ -3544,8 +3541,8 @@ parser_parse_marked_statement: fn(state: ^JetParserState) -> StmtNode {
                 }
             }
         }
-        "Runtime" -> parser_runtime_block_stmt(^state, marker, body.statements, span)
-        "Region" -> {
+        .Runtime -> parser_runtime_block_stmt(^state, marker, body.statements, span)
+        .Region -> {
             ^region_name: name_empty()
             ^region_span: name.span.copy()
             if args.len() > 0 {
@@ -3559,25 +3556,25 @@ parser_parse_marked_statement: fn(state: ^JetParserState) -> StmtNode {
             }
             ast_add_stmt_marked(^state.ast[0], None, MarkedKind.Region{name: region_name, name_span: region_span}, body.statements.move(), span)
         }
-        "Transact" -> ast_add_stmt_marked(^state.ast[0], None, MarkedKind.Transact{implicit: false}, body.statements.move(), span)
+        .Transact -> ast_add_stmt_marked(^state.ast[0], None, MarkedKind.Transact{implicit: false}, body.statements.move(), span)
         // Context, live and nondeterministic statements.
         // A `#Deadline(limit)` block is the context block whose one field is
         // `deadline`; `#Context` binds no `deadline` label (the marker
         // binding, E0930) and no `#ContextKey` takes it.
-        "Context" -> {
+        .Context -> {
             context_fields: parser_context_fields(^state, marker, args, [String]{"allocator", "logger"}, None)
             ast_add_stmt_marked(^state.ast[0], None, MarkedKind.ContextBlock{fields: context_fields}, body.statements.move(), span)
         }
-        "Deadline" -> {
+        .Deadline -> {
             deadline_fields: parser_context_fields(^state, marker, args, [String]{"limit"}, Val("deadline"))
             ast_add_stmt_marked(^state.ast[0], None, MarkedKind.ContextBlock{fields: deadline_fields}, body.statements.move(), span)
         }
-        "Frame" -> {
+        .Frame -> {
             frame_fields: parser_context_fields(^state, marker, args, [String]{"text"}, Val("frame"))
             ast_add_stmt_marked(^state.ast[0], None, MarkedKind.ContextBlock{fields: frame_fields}, body.statements.move(), span)
         }
-        "Live" -> ast_add_stmt_marked(^state.ast[0], None, MarkedKind.Live, body.statements.move(), span)
-        "Nondeterministic" -> {
+        .Live -> ast_add_stmt_marked(^state.ast[0], None, MarkedKind.Live, body.statements.move(), span)
+        .Nondeterministic -> {
             if args.len() != 1 { parser_marker_shape_error(^state, marker) }
             reason_expr: if {
                 args.len() > 0 -> args[0].expr
@@ -3589,15 +3586,19 @@ parser_parse_marked_statement: fn(state: ^JetParserState) -> StmtNode {
             reason: parser_expr_literal_string(state.ast[0], reason_expr)
             ast_add_stmt_marked(^state.ast[0], None, MarkedKind.AssumeDet{reason: reason, reason_expr: reason_expr}, body.statements.move(), span)
         }
-        // Any other name is a declared checked text block; it keeps its
-        // arguments.
-        else -> {
-            block_args: [loop arg in args { arg.expr.copy() }]
-            args_span: if args.len() > 0 { Val(marker_span) } else { None }
-            state.has_scope_member = true
-            ast_add_stmt_scope_member(^state.ast[0], marker.name.move(), marker.name_span, block_args, args_span, body.statements.move(), true, hash.span, span)
+        .MustUse | .Export | .Scrub | .Inline | .Pre | .Post | .Meta | .Kernel | .Undo | .Target | .ABI | .FFI | .Import | .Memo | .Redact | .Root | .Commutative | .Static | .Linear | .Copy | .Once | .Local | .Interrupt | .Allow | .MaxDepth | .StepLimit | .Rename | .EveryField | .Persist | .Test -> {
+            parser_declared_block_stmt(^state, marker.name.move(), marker.name_span, args, body.statements.move(), marker_span, hash.span, span)
         }
     }
+}
+
+// A marked block whose marker reaches no block meaning: a declared checked
+// text block, which keeps its arguments.
+parser_declared_block_stmt: fn(state: ^JetParserState, marker_name: Name, marker_name_span: Span, args: [CallArg], body: ^^[StmtNode], marker_span: Span, hash_span: Span, span: Span) -> StmtNode {
+    block_args: [loop arg in args { arg.expr.copy() }]
+    args_span: if args.len() > 0 { Val(marker_span) } else { None }
+    state.has_scope_member = true
+    ast_add_stmt_scope_member(^state.ast[0], marker_name, marker_name_span, block_args, args_span, body, true, hash_span, span)
 }
 
 // Each argument sets one context field. A labeled argument names its field; an

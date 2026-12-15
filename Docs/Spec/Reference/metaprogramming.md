@@ -1773,14 +1773,17 @@ reflection info records), split from
   and `#loop` writes its items once per value.
   A package marker reads its target, adds checked items and rejects code;
   only Jet's Prelude markers set the checking settings `scopes`,
-  `inherits`, `resolution`, `owns_menu`, `companion` and `jumps`, which in a
-  package marker are E0936.
+  `inherits`, `resolution`, `owns_menu`, `companion`, `jumps` and
+  `groupable`; in a package marker each is E0936 (`groupable` because the
+  `Marker` trait does not declare it).
   A fixed named group instead is a field-less marker struct whose block sets
   `group: #[Inline, Scalar]`; it has at least two members and no parameters,
   and expands through the same
-  argument, site and duplicate checks as its written members. Gates, refusals,
-  unregistered markers and other named groups cannot be hidden inside it
- .
+  argument, site and duplicate checks as its written members. A member whose
+  Prelude row says `groupable: false` (the gates and refusals `#Unsafe`,
+  `#Impure`, `#Nondeterministic`, `#Allow`, `#Scrub` and `#FX`), a negated
+  member, an unregistered marker and another named group cannot be hidden
+  inside it (E0400).
   Markers declared by the current module, or by another file of its package's
   namespace, may be bare; imported markers always
   name their local import alias in PascalCase, acronyms in caps, as in

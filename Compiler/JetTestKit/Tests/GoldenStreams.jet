@@ -261,6 +261,45 @@ kit_test_golden_step: fn(argv: [String], action: String) -> KitStep {
     files.remove_all(root) !! panic("remove repo-cwd scratch")
 }
 
+#Test("golden stage mirrors path dependencies at their checkout paths") {
+    root: kit_test_golden_scratch("path-deps")
+    checkout: files.join(root, "checkout")
+    source: files.join(root, "stage/source")
+    project: "Examples/Topic/App"
+    kit_exec_write(files.join(checkout, "{project}/run.jet"), "run: fn() {{}}\n")
+    kit_exec_write(files.join(checkout, "{project}/package.jet"), "name: \"app\"\nversion: \"0.1.0\"\ndeps: {{\n    bridge: \"../../../Jetpack/Bridges/Demo\", // the bridge\n    extra: {{ path: ../../../Jetpack/Bridges/Extra, settings: {{ loud: true }} }},\n    pinned: \"0.1.0\",\n    native: c@\"Native\",\n    fetched: {{git: \"https://example.invalid/x\", rev: \"0\"}},\n}}\n")
+    kit_exec_write(files.join(checkout, "{project}/Build/package.jet"), "name: \"build\"\ndeps: {{ bridge: ../../../../Jetpack/Bridges/Demo }}\n")
+    kit_exec_write(files.join(checkout, "Jetpack/Bridges/Demo/package.jet"), "name: \"demo\"\ndeps: {{ base: ../Base }}\n")
+    kit_exec_write(files.join(checkout, "Jetpack/Bridges/Demo/Source/Demo.jet"), "demo: fn() {{}}\n")
+    kit_exec_write(files.join(checkout, "Jetpack/Bridges/Base/package.jet"), "name: \"base\"\n")
+    kit_exec_write(files.join(checkout, "Jetpack/Bridges/Extra/package.jet"), "name: \"extra\"\n")
+    kit_exec_write(files.join(checkout, "Jetpack/Bridges/Unused/package.jet"), "name: \"unused\"\n")
+    // A path is what the package model reads as one: bare, quoted or a
+    // record's `path:`, starting `./`, `../` or `/`. Only top-level `deps:` count.
+    assert_eq(kit_golden_manifest_path_deps("deps: {{ a: ./x, b: \"1.0\", c: {{git: \"u\", rev: \"0\"}}, d: ../y // note\n, e: \"../q\", f: {{ path: ../r, settings: {{ loud: true }} }}, g: /abs, h: c@\"../vendor\", i: lib#2 }}\noutputs: {{ deps: {{ z: ../no }} }}\n"), [String]{"./x", "../y", "../q", "../r", "/abs"})
+    kit_exec_copy_tree(files.join(checkout, project), files.join(source, project), true, false)
+    assert(kit_golden_stage_path_deps(checkout, source, project) == None)
+    assert(files.exists(files.join(source, "Jetpack/Bridges/Demo/Source/Demo.jet")))
+    assert(files.exists(files.join(source, "Jetpack/Bridges/Base/package.jet")))
+    assert(files.exists(files.join(source, "Jetpack/Bridges/Extra/package.jet")))
+    assert(!files.exists(files.join(source, "Jetpack/Bridges/Unused")))
+    // A dependency holding one already staged is still copied whole.
+    kit_exec_write(files.join(source, "{project}/package.jet"), "deps: {{ inner: ../../../Jetpack/Bridges/Demo, outer: ../../../Jetpack/Bridges }}\n")
+    assert(kit_golden_stage_path_deps(checkout, source, project) == None)
+    assert(files.exists(files.join(source, "Jetpack/Bridges/Unused/package.jet")))
+    // A path dependency that the stage can't mirror refuses the row.
+    kit_exec_write(files.join(source, "{project}/package.jet"), "deps: {{ outside: ../../../../Elsewhere }}\n")
+    outside: kit_golden_stage_path_deps(checkout, source, project) ?? ""
+    assert(outside.contains("leaves the checkout"))
+    kit_exec_write(files.join(source, "{project}/package.jet"), "deps: {{ pinned: \"/etc\" }}\n")
+    absolute: kit_golden_stage_path_deps(checkout, source, project) ?? ""
+    assert(absolute.contains("is absolute"))
+    kit_exec_write(files.join(source, "{project}/package.jet"), "deps: {{ up: ../ }}\n")
+    ancestor: kit_golden_stage_path_deps(checkout, source, project) ?? ""
+    assert(ancestor.contains("holds the staged project"))
+    files.remove_all(root) !! panic("remove path-deps scratch")
+}
+
 #Test("feature discovery stops at projects and package workspace boundaries") {
     root: kit_test_golden_scratch("discovery")
     kit_exec_write(files.join(root, "Examples/topic/flat.jet"), "run: fn() {{}}\n")

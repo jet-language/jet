@@ -10605,7 +10605,7 @@ NonCAbiType: struct {
         safety_class: .Soundness,
         safety_reason: "The type has no stable C ABI, so the foreign function would read or write it with the wrong layout.",
         expert_path: "none: a C-compatible type at the edge",
-        meaning: "Non-C-ABI type in `#Import` / `#Bindgen` fn signature",
+        meaning: "Non-C-ABI type in `#Import` fn signature",
         detail: true,
 
         what: fn(self) -> String {
@@ -10613,7 +10613,7 @@ NonCAbiType: struct {
         }
 
         why: fn(self) -> String {
-            "`#Import` / `#Bindgen` functions must use types with a stable C ABI at the edge. A `jet build` run reports this C boundary or linker diagnostic."
+            "`#Import` functions must use types with a stable C ABI at the edge. A `jet build` run reports this C boundary or linker diagnostic."
         }
 
         fix: fn(self) -> String {
@@ -10666,57 +10666,6 @@ OverlayBindingConflict: struct {
 
         fix: fn(self) -> String {
             "Match the generated signature, or rename your overlay function."
-        }
-    }
-}
-
-ReservedBindgenSegment: struct {
-    path: String,
-    lib: String,
-
-    impl Diagnostic {
-        code: "E3206",
-        safety_class: .Soundness,
-        safety_reason: "The `__bindgen__` segment is where generated bindings live, so a user module there gives the path two owners.",
-        expert_path: "none: declare overlays as `#Import c.<lib>: module`",
-        stage: [.Parse],
-        meaning: "User declared reserved `__bindgen__` segment",
-        detail: true,
-        no_fix: .Ambiguous,
-
-        what: fn(self) -> String {
-            "Module path `{self.path}` uses the reserved segment `__bindgen__`."
-        }
-
-        why: fn(self) -> String {
-            "Autogen lives in `c.{self.lib}.__bindgen__`; users declare overlays as `#Import c.{self.lib}: module` only."
-        }
-
-        fix: fn(self) -> String {
-            "Drop `__bindgen__` from your module path, or use `#Import c.{self.lib}: module {{ … }}`."
-        }
-    }
-}
-
-BindgenOutsideGenerated: struct {
-    lib: String,
-
-    impl Diagnostic {
-        code: "E3207",
-        safety_class: .Soundness,
-        safety_reason: "`#Bindgen` signatures are trusted as generated from the header, so hand-written ones would be trusted without that check.",
-        expert_path: "none: use `#Import c.<lib>: module`",
-        meaning: "`#Bindgen` outside generated `.jet/bindings/c/` file",
-        detail: true,
-
-        what: fn(self) -> String { "`#Bindgen` is only allowed in generated cache files." }
-
-        why: fn(self) -> String {
-            "`.jet/bindings/c/{self.lib}.jet` is written by `jet inspect bind`; hand-written sources use `#Import c.{self.lib}: module`."
-        }
-
-        fix: fn(self) -> String {
-            "Edit your overlay file with `#Import c.{self.lib}: module`, or regenerate the cache with `jet inspect bind`."
         }
     }
 }
@@ -15475,20 +15424,20 @@ TaskOutsideGroup: struct {
         code: "E1110",
         safety_class: .Soundness,
         safety_reason: "A task outside a lexical group, or a group stored or captured, could outlive the group that must join it.",
-        expert_path: "none: tasks start in the innermost `#Task(.Group)` or a `Group` parameter",
-        meaning: "`task` has no active lexical or parameter task group, targets a group other than the innermost active one, or lets `Group` escape",
+        expert_path: "none: a task joins the innermost `#Task(.Group)` or `Group` parameter, or the live group `#Task(group: g)` names",
+        meaning: "a spawn or group method names no live task group, or lets `Group` escape",
         detail: true,
 
         what: fn(self) -> String {
-            "The bare `task` keyword needs a lexical `#Task(.Group)` or a `Group` parameter, always targets the innermost active one, or `Group` is stored or captured by an escaping lambda."
+            "`#Task(group: g)` and `g.cancel()` need `g` to name a live `#Task(.Group)` or `Group` parameter, and a `Group` cannot be stored or captured."
         }
 
         why: fn(self) -> String {
-            "Structured spawning uses the innermost active lexical `#Task(.Group)` or a direct `Group` parameter. A group may flow down the call stack, but it cannot become stored state or escape its scope."
+            "Structured spawning uses the innermost active lexical `#Task(.Group)`, a direct `Group` parameter, or a named outer group. A group may flow down the call stack, but it cannot become stored state or escape its scope."
         }
 
         fix: fn(self) -> String {
-            "Write `task work()` inside the active group, or pass that handle directly to `helper: fn(group: Group)`; do not store or capture it."
+            "Name a live group with `#Task(group: g)`, spawn with a bare `#Task` inside the group, or pass the handle to `helper: fn(group: Group)`; do not store or capture it."
         }
     }
 }
@@ -22895,7 +22844,7 @@ FreezeNotSnapshotable: struct {
         }
 
         fix: fn(self) -> String {
-            "Give the owned value to the task with `task ^^name`, use `Shared` for deliberate shared state, or rebuild a plain owned value"
+            "Give the owned value to the task with `#Task ^^name`, use `Shared` for deliberate shared state, or rebuild a plain owned value"
         }
     }
 }
@@ -22941,7 +22890,7 @@ MixedTaskBranches: struct {
         }
 
         fix: fn(self) -> String {
-            "Use `#Task {{ first: work(), second: other() }}`, or remove every branch label."
+            "Use `#Task(.All) {{ first: work(), second: other() }}`, or remove every branch label."
         }
     }
 }

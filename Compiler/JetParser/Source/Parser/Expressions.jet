@@ -47,8 +47,12 @@ use {
         expr_map_slot_or,
         fact_read_kind,
         foundation_byte_text,
+        MARKER_DIR,
+        MARKER_META,
+        MARKER_ON,
         MARKER_POLICY,
         MARKER_RUNTIME,
+        MARKER_TODO,
         MARKER_UNSAFE,
         PolicyDeclaration,
         PolicyKey,
@@ -61,6 +65,7 @@ use {
         PipeStep,
         task_form_call,
         task_form_combinator,
+        task_form_group_call,
         ASTTables,
         ExprNode,
         ast_expr_binary,
@@ -1236,11 +1241,6 @@ parser_shared_cell: fn(state: ^JetParserState, operand: ExprNode, operand_span: 
 parser_parse_prefix: fn(state: ^JetParserState, depth: Int, allow_struct_lit: Bool, stop_before_comparison: Bool) -> ParsedExpr {
     token: parser_current(^state)
     kind: token.kind
-    // Where a `{` opens the body after a condition, `task {` is the name
-    // `task` before that body.
-    if kind == TOKEN_IDENT && parser_token_decoded_is_id(token, state.words.id_task) && (allow_struct_lit || parser_kind_at(^state, 1) != TOKEN_LBRACE) && parser_task_surface_ahead(^state) {
-        return parser_parse_task_surface(^state, depth + 1)
-    }
     // `#run { … }` in value position. The block's final
     // expression is its value, but no build-time value fold exists yet, so
     // the block is consumed and E0391 teaches the statement form.
@@ -1513,22 +1513,22 @@ parser_parse_marker_value: fn(state: ^JetParserState, depth: Int, allow_struct_l
     }
     ^head_span: Span{start: hash.span.start, end: name_end}
     if parser_marker_is_build_switch(name) {
-        fix: if name == "On" { "put it before the statement: `#On(.Deep) <statement>`" } else { "put it before the statement: `#Off <statement>` or `#Off(.Release) <statement>`" }
+        fix: if name == MARKER_ON { "put it before the statement: `#On(.Deep) <statement>`" } else { "put it before the statement: `#Off <statement>` or `#Off(.Release) <statement>`" }
         parser_add_fatal_code(^state, "E0343", head_span, "`#{name}` does not produce a value", "statement switch attributes control a whole statement; expressions must still produce values in every build", fix)
         unit_id_2: parser_node_id(^state)
         return ParsedExpr{expr: ast_add_expr_unit(^state.ast[0], head_span, unit_id_2), span: head_span}
     }
     if name == {
-        "Meta" -> {
+        MARKER_META -> {
             parser_add_fatal_code(^state, "E0349", head_span, "`#Meta` attaches to a binding or function", "`#Meta` is a tooling fact about a named source item; expressions do not carry it", "move `#Meta(...)` before a binding or function, or remove it")
             unit_id: parser_node_id(^state)
             return ParsedExpr{expr: ast_add_expr_unit(^state.ast[0], head_span, unit_id), span: head_span}
         }
-        "Todo" -> {
+        MARKER_TODO -> {
             todo_id: parser_node_id(^state)
             return ParsedExpr{expr: ast_add_expr_todo(^state.ast[0], head_span, None, todo_id), span: head_span}
         }
-        "Dir" -> {
+        MARKER_DIR -> {
             if parser_current_kind(^state) == TOKEN_LPAREN {
                 inner: parser_parse_parenthesized(^state, depth + 1, allow_struct_lit)
                 span: parser_cover(head_span, inner.span)
@@ -2211,52 +2211,19 @@ parser_task_call: fn(state: ^JetParserState, head: Span, form: TaskForm, method_
     task_form_call(^state.ast[0], form, head, method_span, argument, argument_span, receiver_id, task_id)
 }
 
-parser_task_spawn: fn(state: ^JetParserState, head: Span, take_names: [NamedSpan], body: LambdaBody, body_span: Span) -> ExprNode {
+// One spawned child, a zero-parameter lambda: it joins the innermost group,
+// or the live group `group` names (`#Task(group: g)`).
+parser_task_spawn: fn(state: ^JetParserState, head: Span, take_names: [NamedSpan], body: LambdaBody, body_span: Span, group: Token?) -> ExprNode {
     lambda: Lambda{take_names: take_names.copy(), params: [LambdaParam]{}, effects: None, body: body.copy(), span: body_span, meta: ast_empty_lambda_meta()}
     lambda_id: parser_node_id(^state)
     body_lambda: ast_add_expr_lambda(^state.ast[0], lambda, lambda_id)
+    if group == .Val(target) {
+        receiver_id: parser_node_id(^state)
+        group_id: parser_node_id(^state)
+        task_id: parser_node_id(^state)
+        return task_form_group_call(^state.ast[0], head, body_lambda, body_span, target.decoded, target.span, receiver_id, group_id, task_id)
+    }
     parser_task_call(^state, head, TaskForm.Spawn, head, body_lambda, body_span)
-}
-
-// Only the complete `task` surface spawns: `task {`, `task ^^name`,
-// `task.timeout`, or an atom or control operand.
-// Followed by `(`, `[`, another `.`, or an operator, `task` is an ordinary name.
-parser_task_surface_ahead: fn(state: ^JetParserState) -> Bool {
-    next: parser_kind_at(^state, 1)
-    if next == TOKEN_LBRACE { return true }
-    // `task ^^name` takes a name written right after the mark; `task && ok`
-    // stays a boolean operand.
-    if parser_take_mark(next) {
-        mark: parser_lookahead(^state, 1)
-        taken: parser_lookahead(^state, 2)
-        return taken.kind == TOKEN_IDENT && mark.span.end == taken.span.start
-    }
-    if next == TOKEN_DOT {
-        selector: parser_lookahead(^state, 2)
-        return selector.kind == TOKEN_IDENT && parser_value(state, selector) == "timeout"
-    }
-    if next == TOKEN_LPAREN || next == TOKEN_LBRACKET || next == TOKEN_MINUS || next == TOKEN_BANG || next == TOKEN_TILDE || next == TOKEN_STAR || next == TOKEN_AMP {
-        return false
-    }
-    parser_starts_expression(next)
-}
-
-// One `task` word owns single-task spawn (`task { … }`, `task ^^name { … }`,
-// `task value`) and `task.timeout(d)`.
-parser_parse_task_surface: fn(state: ^JetParserState, depth: Int) -> ParsedExpr {
-    head: parser_bump(^state).span
-    if parser_current_kind(^state) == TOKEN_DOT {
-        parser_bump(^state)
-        selector: parser_expect_name(^state, "after `task.`")
-        parser_expect(^state, TOKEN_LPAREN, "after `task.timeout`")
-        argument: parser_parse_expression(^state, 1, depth + 1)
-        close: parser_expect(^state, TOKEN_RPAREN, "to finish `task.timeout`")
-        span: parser_cover(head, close.span)
-        return ParsedExpr{expr: parser_task_call(^state, head, TaskForm.Timeout, selector.span, argument.expr.move(), argument.span), span: span}
-    }
-    // `task ^^name { … }` consumes one enclosing binding.
-    take_names: parser_parse_task_take_names(^state)
-    parser_parse_task_spawn_body(^state, depth, head, take_names)
 }
 
 // `^^name` before a spawn body consumes one enclosing binding.
@@ -2300,11 +2267,11 @@ parser_parse_task_branches: fn(state: ^JetParserState, depth: Int, head: Span, n
             if {
                 parser_current_kind(^state) == TOKEN_LBRACE -> {
                     block: parser_parse_callable_body(^state, true, false)
-                    spawn = parser_task_spawn(^state, head, [NamedSpan]{}, LambdaBody.Block{body: block.statements.copy()}, block.span)
+                    spawn = parser_task_spawn(^state, head, [NamedSpan]{}, LambdaBody.Block{body: block.statements.copy()}, block.span, None)
                 }
                 else -> {
                     value: parser_parse_expression(^state, 1, depth + 1)
-                    spawn = parser_task_spawn(^state, head, [NamedSpan]{}, LambdaBody.Expr{value: value.expr.copy()}, value.span)
+                    spawn = parser_task_spawn(^state, head, [NamedSpan]{}, LambdaBody.Expr{value: value.expr.copy()}, value.span, None)
                 }
             }
             if label.len() > 0 { named.push(TupleField{name: parser_intern(^state, label), value: spawn}) } else {
@@ -2326,7 +2293,7 @@ parser_parse_task_branches: fn(state: ^JetParserState, depth: Int, head: Span, n
     close: parser_expect(^state, TOKEN_RBRACE, "to close the task combinator")
     list_span: parser_cover(open.span, close.span)
     if mixed == .Val(mixed_span) {
-        parser_add_fatal_code(^state, "E1117", mixed_span, "`#Task` branches must all be named or all positional.", "Jet gives named results stable record fields and keeps positional results as ordered lists; mixing the two shapes would make the result type ambiguous.", "Use `#Task {{ first: work(), second: other() }}`, or remove every branch label.")
+        parser_add_fatal_code(^state, "E1117", mixed_span, "`#Task` branches must all be named or all positional.", "Jet gives named results stable record fields and keeps positional results as ordered lists; mixing the two shapes would make the result type ambiguous.", "Use `#Task(.All) {{ first: work(), second: other() }}`, or remove every branch label.")
     }
     // One node id either way, taken before the branch as before.
     argument_id: parser_node_id(^state)
@@ -2337,11 +2304,12 @@ parser_parse_task_branches: fn(state: ^JetParserState, depth: Int, head: Span, n
 }
 
 // One spawned child: `value`, or a braced body after the optional captures.
-parser_parse_task_spawn_body: fn(state: ^JetParserState, depth: Int, head: Span, take_names: [NamedSpan]) -> ParsedExpr {
+// `group` is the group `#Task(group: g)` names, or None for the innermost.
+parser_parse_task_spawn_body: fn(state: ^JetParserState, depth: Int, head: Span, take_names: [NamedSpan], group: Token?) -> ParsedExpr {
     if parser_current_kind(^state) != TOKEN_LBRACE {
         value: parser_parse_expression(^state, 1, depth + 1)
         span: parser_cover(head, value.span)
-        return ParsedExpr{expr: parser_task_spawn(^state, head, take_names, LambdaBody.Expr{value: value.expr.copy()}, value.span), span: span.move()}
+        return ParsedExpr{expr: parser_task_spawn(^state, head, take_names, LambdaBody.Expr{value: value.expr.copy()}, value.span, group), span: span.move()}
     }
     // A brace body holding one tail expression folds into an expression
     // body, so every tier sees one task-value shape. A lone finite loop
@@ -2358,7 +2326,7 @@ parser_parse_task_spawn_body: fn(state: ^JetParserState, depth: Int, head: Span,
     if parser_marked_statement_ahead(^state) {
         parser_rewind(^state, saved_position, saved_diagnostics, saved_blocks, saved_else_arms)
         marked: parser_parse_callable_body(^state, true, false)
-        return ParsedExpr{expr: parser_task_spawn(^state, head, take_names, LambdaBody.Block{body: marked.statements.copy()}, marked.span), span: parser_cover(head, marked.span)}
+        return ParsedExpr{expr: parser_task_spawn(^state, head, take_names, LambdaBody.Block{body: marked.statements.copy()}, marked.span, group), span: parser_cover(head, marked.span)}
     }
     tail: parser_parse_expression(^state, 1, depth + 1)
     if parser_current_kind(^state) == TOKEN_SEMI && parser_kind_at(^state, 1) == TOKEN_RBRACE {
@@ -2367,11 +2335,11 @@ parser_parse_task_spawn_body: fn(state: ^JetParserState, depth: Int, head: Span,
     if parser_current_kind(^state) == TOKEN_RBRACE && !parser_error_since(state, saved_diagnostics) && !parser_task_tail_is_finite_loop(state.ast[0], tail.expr) {
         close: parser_bump(^state)
         body_span: parser_cover(open.span, close.span)
-        return ParsedExpr{expr: parser_task_spawn(^state, head, take_names, LambdaBody.Expr{value: tail.expr.copy()}, body_span), span: parser_cover(head, close.span)}
+        return ParsedExpr{expr: parser_task_spawn(^state, head, take_names, LambdaBody.Expr{value: tail.expr.copy()}, body_span, group), span: parser_cover(head, close.span)}
     }
     parser_rewind(^state, saved_position, saved_diagnostics, saved_blocks, saved_else_arms)
     block: parser_parse_callable_body(^state, true, false)
-    ParsedExpr{expr: parser_task_spawn(^state, head, take_names, LambdaBody.Block{body: block.statements.copy()}, block.span), span: parser_cover(head, block.span)}
+    ParsedExpr{expr: parser_task_spawn(^state, head, take_names, LambdaBody.Block{body: block.statements.copy()}, block.span, group), span: parser_cover(head, block.span)}
 }
 
 // Whether the tokens ahead open the `#Task` marker.
@@ -2379,43 +2347,72 @@ parser_task_marker_ahead: fn(state: ^JetParserState) -> Bool {
     parser_current_kind(^state) == TOKEN_HASH && parser_kind_at(^state, 1) == TOKEN_IDENT && parser_value_at(^state, 1) == "Task" && parser_current(^state).span.end == parser_lookahead(^state, 1).span.start
 }
 
-// `#Task { … }` and `#Task(.All|.Race|.Any) { … }` join concurrent branches:
-// every result (fail-fast), the first success, or the first completion.
-// Inside a task-group body or a function taking a `Group`, a bare
-// `#Task { … }`, `#Task value` or `#Task ^^name { … }` spawns one child of the
-// group exactly as `task` does.
-// The group form `#Task(.Group …)` is a statement
+// `#Task value`, `#Task { … }` and `#Task ^^name { … }` start one task and
+// return its `Task<T>`; inside a task-group body or a function taking a
+// `Group` the child joins the innermost group, and `#Task(group: g)` names
+// a live outer group instead. `#Task(.All|.Race|.Any) { … }` join concurrent
+// branches: every result (fail-fast), the first success, or the first
+// completion. The group form `#Task(.Group …)` is a statement
 // (parser_parse_task_marker_group).
 parser_parse_task_marker: fn(state: ^JetParserState, depth: Int) -> ParsedExpr {
     hash: parser_bump(^state)
     word: parser_bump(^state)
     ^head: parser_cover(hash.span, word.span)
-    ^mode: "all"
-    ^explicit: false
+    ^mode: ""
+    ^group_target: Token?{None}
     if parser_current_kind(^state) == TOKEN_LPAREN && parser_current(^state).span.start == word.span.end {
         parser_bump(^state)
-        explicit = true
-        ^moded: false
-        if parser_current_kind(^state) == TOKEN_DOT && parser_kind_at(^state, 1) == TOKEN_IDENT {
-            moded = true
-            parser_bump(^state)
-            option: parser_bump(^state)
-            option_name: parser_value(state, option)
-            if option_name == {
-                "All" -> mode = "all"
-                "Race" -> mode = "race"
-                "Any" -> mode = "any"
-                "Group" -> {
-                    parser_add_error_code(^state, "E0003", parser_cover(hash.span, option.span), "`#Task(.Group)` is a statement, not a value", "a task group owns a block and its children until the closing brace", "write `#Task(.Group) {{ … }}` on its own line, or bind it as `g: #Task(.Group) {{ … }}`")
+        reported: state.diagnostics.len()
+        if {
+            parser_task_group_label_at(^state, 0) -> {
+                parser_bump(^state)
+                parser_bump(^state)
+                group_target = Val(parser_expect_name(^state, "for the task group `#Task(group:)` names"))
+            }
+            parser_current_kind(^state) == TOKEN_DOT && parser_kind_at(^state, 1) == TOKEN_IDENT -> {
+                parser_bump(^state)
+                option: parser_bump(^state)
+                option_name: parser_value(state, option)
+                if option_name == {
+                    "All" -> mode = "all"
+                    "Race" -> mode = "race"
+                    "Any" -> mode = "any"
+                    "Group" -> {
+                        mode = "all"
+                        parser_add_error_code(^state, "E0003", parser_cover(hash.span, option.span), "`#Task(.Group)` is a statement, not a value", "a task group owns a block and its children until the closing brace", "write `#Task(.Group) {{ … }}` on its own line, or bind it as `g: #Task(.Group) {{ … }}`")
+                    }
+                    else -> {
+                        mode = "all"
+                        parser_add_error_code(^state, "E0003", option.span, "`#Task` mode `.{option_name}` is not supported", parser_task_marker_why(), parser_task_marker_fix())
+                    }
                 }
-                else -> {
-                    parser_add_error_code(^state, "E0003", option.span, "`#Task` mode `.{option_name}` is not supported", "`#Task` runs its branches as `.All` (the default), `.Race`, `.Any` or a `.Group`", "write `#Task {{ … }}`, `#Task(.Race) {{ … }}`, `#Task(.Any) {{ … }}` or `#Task(.Group) {{ … }}`")
+            }
+            else -> {
+                mode = "all"
+                at: parser_current(^state).span
+                parser_add_error_code(^state, "E0003", at, "`#Task` takes a mode written `.Mode` or a group written `group: name`", parser_task_marker_why(), parser_task_marker_fix())
+                loop parser_current_kind(^state) != TOKEN_RPAREN && parser_current_kind(^state) != TOKEN_EOF && parser_current_kind(^state) != TOKEN_LBRACE {
+                    parser_bump(^state)
                 }
             }
         }
-        if !moded {
-            at: parser_current(^state).span
-            parser_add_error_code(^state, "E0003", at, "`#Task` takes one mode written `.Mode`", "`#Task` runs its branches as `.All` (the default), `.Race`, `.Any` or a `.Group`", "write `#Task {{ … }}`, `#Task(.Race) {{ … }}`, `#Task(.Any) {{ … }}` or `#Task(.Group) {{ … }}`")
+        // One argument only: a mode or a group. The first extra one is
+        // reported, unless the parentheses already were.
+        if parser_current_kind(^state) == TOKEN_COMMA {
+            comma: parser_current(^state).span
+            if !parser_error_since(state, reported) {
+                if {
+                    group_target != None && parser_task_group_label_at(^state, 1) -> {
+                        parser_add_error_code(^state, "E0003", comma, "`#Task` argument `group` is given twice", "`#Task(group:)` names the one group its task joins", "keep one `group:`")
+                    }
+                    (group_target != None && parser_kind_at(^state, 1) == TOKEN_DOT) || (mode != "" && parser_task_group_label_at(^state, 1)) -> {
+                        parser_add_error_code(^state, "E0003", comma, "`#Task(group:)` starts one task and takes no mode", "a mode joins branches; `group:` names the group one task joins", "write `#Task(group: g) work()`, or `#Task(.All) {{ … }}` for branches")
+                    }
+                    else -> {
+                        parser_add_error_code(^state, "E0003", comma, "`#Task` takes a mode written `.Mode` or a group written `group: name`", parser_task_marker_why(), parser_task_marker_fix())
+                    }
+                }
+            }
             loop parser_current_kind(^state) != TOKEN_RPAREN && parser_current_kind(^state) != TOKEN_EOF && parser_current_kind(^state) != TOKEN_LBRACE {
                 parser_bump(^state)
             }
@@ -2423,16 +2420,25 @@ parser_parse_task_marker: fn(state: ^JetParserState, depth: Int) -> ParsedExpr {
         close: parser_expect(^state, TOKEN_RPAREN, "after the `#Task` mode")
         head = parser_cover(hash.span, close.span)
     }
-    if !explicit && state.task_group_depth > 0 {
+    if group_target != None || mode == "" {
         take_names: parser_parse_task_take_names(^state)
-        return parser_parse_task_spawn_body(^state, depth, head, take_names)
-    }
-    if !explicit && (parser_take_mark(parser_current_kind(^state)) || parser_current_kind(^state) != TOKEN_LBRACE) {
-        parser_add_error_code(^state, "E0003", head, "`#Task` here spawns a group child, and no task group encloses it", "outside a `#Task(.Group) {{ … }}` body or a function taking a `Group`, a bare `#Task` opens concurrent branches, which take a braced block and no captures", "write `#Task {{ … }}` for concurrent branches, or spawn inside `#Task(.Group) {{ … }}`")
-        take_names: parser_parse_task_take_names(^state)
-        return parser_parse_task_spawn_body(^state, depth, head, take_names)
+        return parser_parse_task_spawn_body(^state, depth, head, take_names, group_target)
     }
     parser_parse_task_branches(^state, depth, head, mode, head)
+}
+
+// Whether `group:`, the label naming a `#Task` child's group, starts at
+// `offset`.
+parser_task_group_label_at: fn(state: ^JetParserState, offset: Int) -> Bool {
+    parser_kind_at(^state, offset) == TOKEN_IDENT && parser_value_at(^state, offset) == "group" && parser_kind_at(^state, offset + 1) == TOKEN_COLON
+}
+
+parser_task_marker_why: fn() -> String {
+    "`#Task` joins branches as `.All`, `.Race` or `.Any`, opens a `.Group`, or starts one task when bare"
+}
+
+parser_task_marker_fix: fn() -> String {
+    "write `#Task(.All) {{ … }}`, `#Task(.Race) {{ … }}`, `#Task(.Any) {{ … }}`, `#Task(.Group) {{ … }}`, or `#Task work()`"
 }
 
 parser_task_tail_is_finite_loop: fn(tables: ASTTables, tail: ExprNode) -> Bool {
@@ -3132,7 +3138,7 @@ parser_report_mark_not_value: fn(state: ^JetParserState, mark: Token) {
 // The write mark: `^` (`^T`, `^self`, `^count: 0`, `grow(^xs)`).
 parser_write_mark: fn(kind: Int) -> Bool { kind == TOKEN_CARET }
 
-// The take mark: `^^` (`^^T`, `^^self`, `task ^^name`, `seal(^^buf)`).
+// The take mark: `^^` (`^^T`, `^^self`, `#Task ^^name`, `seal(^^buf)`).
 parser_take_mark: fn(kind: Int) -> Bool { kind == TOKEN_CARET_CARET }
 
 // A call mark (`^` writes, `^^` takes) written before a method receiver binds

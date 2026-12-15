@@ -3268,7 +3268,7 @@ priv BodyFeed: struct {
 priv feed_open: fn(reader: ^^FileReader, length: Int) -[Time.Wait]> BodyFeed {
     { sender: pieces, receiver: taken }: channel<FeedPiece>(capacity: C_FEED_DEPTH)
     pumped: FeedPump{source: reader.move(), pieces: pieces}
-    pump: task ^^pumped { feed_pump(pumped, length) }
+    pump: #Task ^^pumped { feed_pump(pumped, length) }
     pump.detach()
     BodyFeed{pieces: taken, length: length, claimed: false, held: [U8]{}, ended: false, failure: None}
 }
@@ -4778,7 +4778,7 @@ priv client_test_h2_serve: fn(listener: build_net.TCPListener) -[Net, Time.Wait]
 #Test("An HTTP/2 send over cleartext posts its request and reads the response") {
     listener: build_net.tcp_listen("127.0.0.1:0") !! panic("listen: {err:Debug}")
     addr: build_net.listener_local_socket_addr(listener) !! panic("listen address: {err:Debug}")
-    server: task { client_test_h2_serve(listener) }
+    server: #Task { client_test_h2_serve(listener) }
     fields: [http.Header]{http.Header{name: "Apns-Topic", value: "com.example"}}
     response: __h2_request("POST", "http://127.0.0.1:{addr.port}/3/device/abc", fields, "{{\"aps\":1}}".bytes(), 10000) !! panic("send: {err:Debug}")
     assert_eq(response.status, 200)
@@ -4881,12 +4881,12 @@ priv client_test_h2_get: fn(client: Client, url: String) -[Net, Time, Rand, Env.
 #Test("A client's HTTP/2 sends share one connection, interleave on it, and reconnect once the server closes it") {
     listener: build_net.tcp_listen("127.0.0.1:0") !! panic("listen: {err:Debug}")
     addr: build_net.listener_local_socket_addr(listener) !! panic("listen address: {err:Debug}")
-    server: task { client_test_h2_sessions_serve(listener) }
+    server: #Task { client_test_h2_sessions_serve(listener) }
     client: Client.new().protocols(true, false, false)
     url: "http://127.0.0.1:{addr.port}/s"
     assert_eq(client_test_h2_get(client, url), "warm false HTTP/2")
-    left: task { client_test_h2_get(client, url) }
-    right: task { client_test_h2_get(client, url) }
+    left: #Task { client_test_h2_get(client, url) }
+    right: #Task { client_test_h2_get(client, url) }
     ^both: [String]{left.join() !! panic("left task"), right.join() !! panic("right task")}
     both.sort()
     assert_eq(both, [String]{"left true HTTP/2", "right true HTTP/2"})
@@ -4930,7 +4930,7 @@ priv client_test_h2_broken_serve: fn(listener: build_net.TCPListener) -[Net, Tim
 #Test("An HTTP/2 head HTTP forbids fails the send, a broken header block fails the connection, and a body short of its content-length fails its read") {
     listener: build_net.tcp_listen("127.0.0.1:0") !! panic("listen: {err:Debug}")
     addr: build_net.listener_local_socket_addr(listener) !! panic("listen address: {err:Debug}")
-    server: task { client_test_h2_broken_serve(listener) }
+    server: #Task { client_test_h2_broken_serve(listener) }
     url: "http://127.0.0.1:{addr.port}/s"
     if client_send(request("GET", url), client_policy(Client.new().protocols(true, false, false))) == {
         .Err(error) -> assert(error == .InvalidHeader)
@@ -5007,7 +5007,7 @@ priv client_test_h2_flood_serve: fn(listener: build_net.TCPListener) -[Net, Time
 #Test("A flood on one HTTP/2 stream past its window fails the connection, a read of another stream on it, and closes it") {
     listener: build_net.tcp_listen("127.0.0.1:0") !! panic("listen: {err:Debug}")
     addr: build_net.listener_local_socket_addr(listener) !! panic("listen address: {err:Debug}")
-    server: task { client_test_h2_flood_serve(listener) }
+    server: #Task { client_test_h2_flood_serve(listener) }
     url: "http://127.0.0.1:{addr.port}/s"
     policy: client_policy(Client.new().protocols(true, false, false))
     first: client_send(request("GET", url), policy) !! panic("first: {err:Debug}")
@@ -5048,7 +5048,7 @@ priv client_test_h2_overrun_serve: fn(listener: build_net.TCPListener) -[Net, Ti
 #Test("An HTTP/2 body past its default 64 MiB cap fails its read once the 64 MiB before it were read, and resets its stream") {
     listener: build_net.tcp_listen("127.0.0.1:0") !! panic("listen: {err:Debug}")
     addr: build_net.listener_local_socket_addr(listener) !! panic("listen address: {err:Debug}")
-    server: task { client_test_h2_overrun_serve(listener) }
+    server: #Task { client_test_h2_overrun_serve(listener) }
     response: client_send(request("GET", "http://127.0.0.1:{addr.port}/s"), client_policy(Client.new().protocols(true, false, false))) !! panic("send: {err:Debug}")
     ^received: 0
     ^failed: false
@@ -5125,7 +5125,7 @@ priv client_test_h2_overrun_serve: fn(listener: build_net.TCPListener) -[Net, Ti
         assert(false)
         return
     }
-    server: task {
+    server: #Task {
         ^puts: 0
         ^posts: 0
         ^s1: build_net.tcp_accept(listener) !! panic("core.http.client test: {err:Debug}")
@@ -5359,9 +5359,9 @@ priv client_test_upload: fn(dir: String, name: String, length: Int, http2: Bool)
     addr: build_net.listener_local_socket_addr(listener) !! panic("listen address: {err:Debug}")
     { sender: go, receiver: wait }: channel<ClientTestGo>(capacity: 1)
     served: ClientTestServer{listener: listener, go: go, first: 8192}
-    server: if http2 { task ^^served { client_test_h2_upload_serve(served) } } else { task ^^served { client_test_upload_serve(served) } }
+    server: if http2 { #Task ^^served { client_test_h2_upload_serve(served) } } else { #Task ^^served { client_test_upload_serve(served) } }
     feeder: ClientTestFeeder{path: "{dir}/{name}", first: 8192, rest: 32768, go: wait}
-    writer: task ^^feeder { client_test_feed(feeder) }
+    writer: #Task ^^feeder { client_test_feed(feeder) }
     input: core.files.open("{dir}/{name}") !! panic("the FIFO's reader: {err:Debug}")
     body: if length >= 0 { http.body_reader_sized(input, length) !! panic("reader: {err:Debug}") } else { http.body_reader(input) !! panic("reader: {err:Debug}") }
     client: if http2 { Client.new().protocols(true, false, false) } else { Client.new() }
@@ -5406,7 +5406,7 @@ priv client_test_redirect_serve: fn(listener: build_net.TCPListener) -[Net, Time
     core.files.write_bytes("{dir}/body", bytes) !! panic("write: {err:Debug}")
     listener: build_net.tcp_listen("127.0.0.1:0") !! panic("listen: {err:Debug}")
     addr: build_net.listener_local_socket_addr(listener) !! panic("listen address: {err:Debug}")
-    server: task { client_test_redirect_serve(listener) }
+    server: #Task { client_test_redirect_serve(listener) }
     sized: http.body_reader_sized(core.files.open("{dir}/body") !! panic("open: {err:Debug}"), 98304) !! panic("reader: {err:Debug}")
     response: client_send(request("POST", "http://127.0.0.1:{addr.port}/from").body(sized), client_policy(Client.new())) !! panic("send: {err:Debug}")
     assert_eq(response.status(), 200)
@@ -5416,7 +5416,7 @@ priv client_test_redirect_serve: fn(listener: build_net.TCPListener) -[Net, Time
     // has no length) and the 307 is the answer.
     single: build_net.tcp_listen("127.0.0.1:0") !! panic("listen: {err:Debug}")
     single_addr: build_net.listener_local_socket_addr(single) !! panic("listen address: {err:Debug}")
-    once: task {
+    once: #Task {
         ^stream: build_net.tcp_accept(single) !! panic("accept: {err:Debug}")
         ^input: [U8]{}
         _: client_test_read(^stream, ^input, 0)

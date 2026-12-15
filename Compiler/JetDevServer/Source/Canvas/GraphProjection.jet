@@ -731,64 +731,64 @@ is_event_handler_type: fn(ty: String) -> Bool {
 task_flow_facts: fn(path: String, src: String, modules: [JetDriverDocModule]) -> [String] {
     position: canvas_event_module(path, src, modules) ?? return [String]{}
     doc_module: modules[position]
-    task_flow_facts_for_items(doc_module.ast_names, doc_module.tables, doc_module.items, doc_module.source)
+    task_flow_facts_for_items(doc_module.ast_names, doc_module.tables, doc_module.items)
 }
 
 // Task, channel, and deadline facts collected directly from parsed AST nodes,
 // in source-span order.
-task_flow_facts_for_items: fn(ast_names: NameTable, tables: ASTTables, items: [Item], src: String) -> [String] {
+task_flow_facts_for_items: fn(ast_names: NameTable, tables: ASTTables, items: [Item]) -> [String] {
     ^collected: [CanvasTaskFact]{}
-    collect_task_items(ast_names, tables, items, src, ^collected)
+    collect_task_items(ast_names, tables, items, ^collected)
     collected.sort_by(fn(left: CanvasTaskFact, right: CanvasTaskFact) { (left.span.start <=> right.span.start).then(left.span.end <=> right.span.end) })
     [loop fact in collected { "{{\"kind\":{json_str(fact.kind)},\"source\":{json_str(fact.source)},\"source_span\":{span_json(fact.span)},\"rail\":\"async\",\"semantics\":\"core.tasks_source_truth\"}}" }]
 }
 
-collect_task_items: fn(ast_names: NameTable, tables: ASTTables, items: [Item], src: String, out: ^[CanvasTaskFact]) {
+collect_task_items: fn(ast_names: NameTable, tables: ASTTables, items: [Item], out: ^[CanvasTaskFact]) {
     loop item in items {
         if {
             item == .Func(function) -> {
-                collect_task_fn_body(ast_names, tables, function.body, src, ^out)
+                collect_task_fn_body(ast_names, tables, function.body, ^out)
             }
             item == .Struct(structure) -> {
                 loop method in structure.methods {
-                    collect_task_fn_body(ast_names, tables, method.body, src, ^out)
+                    collect_task_fn_body(ast_names, tables, method.body, ^out)
                 }
                 loop block in structure.trait_impls {
                     loop method in block.methods {
-                        collect_task_fn_body(ast_names, tables, method.body, src, ^out)
+                        collect_task_fn_body(ast_names, tables, method.body, ^out)
                     }
                 }
             }
             item == .Enum(definition) -> {
                 loop method in definition.methods {
-                    collect_task_fn_body(ast_names, tables, method.body, src, ^out)
+                    collect_task_fn_body(ast_names, tables, method.body, ^out)
                 }
                 loop block in definition.trait_impls {
                     loop method in block.methods {
-                        collect_task_fn_body(ast_names, tables, method.body, src, ^out)
+                        collect_task_fn_body(ast_names, tables, method.body, ^out)
                     }
                 }
             }
             item == .Impl(implementation) -> {
                 loop method in implementation.methods {
-                    collect_task_fn_body(ast_names, tables, method.body, src, ^out)
+                    collect_task_fn_body(ast_names, tables, method.body, ^out)
                 }
             }
             item == .Module(module_value) && ast_module_is_code(module_value) -> {
                 if module_value.body == .Val(body) {
-                    collect_task_items(ast_names, tables, body, src, ^out)
+                    collect_task_items(ast_names, tables, body, ^out)
                 }
             }
         }
     }
 }
 
-collect_task_fn_body: fn(ast_names: NameTable, tables: ASTTables, body: [StmtNode], src: String, out: ^[CanvasTaskFact]) {
+collect_task_fn_body: fn(ast_names: NameTable, tables: ASTTables, body: [StmtNode], out: ^[CanvasTaskFact]) {
     ^combinator_heads: [Span]{}
     collect_task_stmt_blocks(ast_names, tables, body, ^out)
     ^visit_exprs_797: [ExprNode]{}
     ast_visit_body(tables, tables, body, fn(^visit_exprs_797, expression: ExprNode) { visit_exprs_797.push(expression) }, true)
-    loop expression in visit_exprs_797 { note_task_expr(ast_names, tables, src, expression, ^out, ^combinator_heads) }
+    loop expression in visit_exprs_797 { note_task_expr(ast_names, tables, expression, ^out, ^combinator_heads) }
 }
 
 collect_task_stmt_blocks: fn(ast_names: NameTable, tables: ASTTables, body: [StmtNode], out: ^[CanvasTaskFact]) {
@@ -846,7 +846,7 @@ collect_task_stmt_blocks: fn(ast_names: NameTable, tables: ASTTables, body: [Stm
     }
 }
 
-note_task_expr: fn(ast_names: NameTable, tables: ASTTables, src: String, expression: ExprNode, out: ^[CanvasTaskFact], combinator_heads: ^[Span]) {
+note_task_expr: fn(ast_names: NameTable, tables: ASTTables, expression: ExprNode, out: ^[CanvasTaskFact], combinator_heads: ^[Span]) {
     if ast_expr_kind(tables, expression) == {
         .If -> {
             view: ast_expr_if(tables, expression)
@@ -871,13 +871,17 @@ note_task_expr: fn(ast_names: NameTable, tables: ASTTables, src: String, express
             if task_form_of(tables, tables, view.receiver, view.method) == {
                 .Val(.Spawn) -> {
                     if !task_span_in(combinator_heads, view.method_span) {
-                        out.push(CanvasTaskFact{kind: "task_spawn", source: "task", span: span})
+                        out.push(CanvasTaskFact{kind: "task_spawn", source: "#Task", span: span})
+                    }
+                }
+                .Val(.SpawnInGroup) -> {
+                    if !task_span_in(combinator_heads, view.method_span) {
+                        out.push(CanvasTaskFact{kind: "task_spawn", source: "#Task(group:", span: span})
                     }
                 }
                 .Val(.All) -> {
                     combinator_heads.push(view.method_span)
-                    source_label: if snippet(src, view.method_span).contains(".All") { "#Task(.All)" } else { "#Task {{" }
-                    out.push(CanvasTaskFact{kind: "task_all", source: source_label, span: span})
+                    out.push(CanvasTaskFact{kind: "task_all", source: "#Task(.All)", span: span})
                 }
                 .Val(.Race) -> {
                     combinator_heads.push(view.method_span)
@@ -887,7 +891,6 @@ note_task_expr: fn(ast_names: NameTable, tables: ASTTables, src: String, express
                     combinator_heads.push(view.method_span)
                     out.push(CanvasTaskFact{kind: "task_any", source: "#Task(.Any)", span: span})
                 }
-                .Val(.Timeout) -> {}
                 .None -> {
                     method: ast_name_text(ast_names, view.method)
                     if method == {

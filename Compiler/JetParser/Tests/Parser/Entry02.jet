@@ -20,9 +20,9 @@ entry02_func: fn(parsed: ParseResult, name: String) -> Func { parser_test_functi
 
 entry02_binding: fn(tables: ASTTables, function: Func) -> Binding { parser_test_binding(tables, function) }
 
-// The lambda body of a `task.spawn` branch.
+// The lambda body of a `#Task` spawn branch.
 entry02_spawned_body: fn(tables: ASTTables, branch: ExprNode) -> LambdaBody {
-    if ast_expr_kind(tables, branch) != .MethodCall { panic("expected a task.spawn branch") }
+    if ast_expr_kind(tables, branch) != .MethodCall { panic("expected a #Task spawn branch") }
     spawn: ast_expr_method_call(tables, branch)
     assert(spawn.method == parser_test_task_name(TaskForm.Spawn))
     if ast_expr_kind(tables, spawn.args[0].expr) != .Lambda { panic("expected a spawned lambda") }
@@ -64,7 +64,7 @@ entry02_unit_result: fn(ty: Type?, error_name: String) -> Bool {
 }
 
 #Test("task_combinators_nest_and_accept_block_branches") {
-    p: entry02_program("run: fn() {{\n                result: #Task(.Race) {{\n                    #Task {{ one(), two() }},\n                    {{ three() }}\n                }}\n            }}\n")
+    p: entry02_program("run: fn() {{\n                result: #Task(.Race) {{\n                    #Task(.All) {{ one(), two() }},\n                    {{ three() }}\n                }}\n            }}\n")
     tables: p.program.tables
     binding: entry02_binding(tables, entry02_func(p, "run"))
     if ast_expr_kind(tables, binding.init) != .MethodCall { panic("expected #Task(.Race) method call") }
@@ -83,14 +83,17 @@ entry02_unit_result: fn(ty: Type?, error_name: String) -> Bool {
 // A task body whose one line is a marked block keeps that line a statement,
 // so the block's deadline is installed rather than lost to a value reading.
 #Test("task_body_of_one_marked_block_stays_a_statement") {
-    p: entry02_program("run: fn() {{\n    sleeper: task {{\n        #Deadline(40ms) {{\n            wait()\n        }}\n    }}\n}}\n")
+    p: entry02_program("run: fn() {{\n    sleeper: #Task {{\n        #Deadline(40ms) {{\n            wait()\n        }}\n    }}\n}}\n")
     tables: p.program.tables
     body: entry02_spawned_body(tables, entry02_binding(tables, entry02_func(p, "run")).init)
     assert(if body == .Block(statements) { statements.len() == 1 && ast_stmt_kind(tables, statements[0]) == .Marked } else { false })
 }
 
-#Test("task_timeout_parses_as_duration_method") {
-    p: entry02_program("run: fn() {{\n                wait: 500ms\n                task.timeout(wait)\n            }}\n")
+// `task` is an ordinary name: a local binds it and `task.timeout(…)` is a
+// plain method call on that local.
+#Test("task_is_an_ordinary_name") {
+    p: entry02_program("run: fn() {{\n                task: 500ms\n                task.timeout(task)\n            }}\n")
+    assert(p.diagnostics.len() == 0)
     tables: p.program.tables
     f: entry02_func(p, "run")
     ^found: false
@@ -99,8 +102,8 @@ entry02_unit_result: fn(ty: Type?, error_name: String) -> Bool {
             expr: ast_stmt_expr(tables, stmt).expr
             if ast_expr_kind(tables, expr) == .MethodCall {
                 call: ast_expr_method_call(tables, expr)
-                assert(call.method == parser_test_task_name(TaskForm.Timeout))
-                assert(call.args.len() == 1)
+                assert(ast_name_text(p.names, call.method) == "timeout")
+                assert(ast_expr_kind(tables, call.receiver) == .Ident && ast_name_text(p.names, ast_expr_ident(tables, call.receiver).name) == "task")
                 found = true
                 break
             }

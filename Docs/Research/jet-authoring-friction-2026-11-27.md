@@ -102,7 +102,7 @@ Legend:
 #### A3. Multi-statement `task { ... }` blocks can't return a value naturally — `BUG / COMPILER GAP` · `COUNTERPRODUCTIVE`
 - **What happens:**
   ```jet
-  h: task {
+  h: #Task {
       ^sum: 0
       loop n in items -> sum += n
       sum

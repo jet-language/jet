@@ -367,9 +367,10 @@ perf_rows: fn(rows: TestRows) {
 ### Test scope members
 
 A dot-prefixed scope member is a statement directly inside a marker that
-publishes that vocabulary. `#Test` declares `.setup`, `.expect_fail`,
-`.timeout`, `.skip`, and `.measure`; members cannot occur in an ordinary
-function, inside a control block, or inside another member. E0614 reports an
+publishes that vocabulary. `#Test` declares the members its `SCOPE_TEST_*`
+syntax-registry rows spell: `.setup`, `.expect_fail`, `.timeout`, `.skip`,
+`.measure` and `.cases`. Members cannot occur in an ordinary function, inside
+a control block, or inside another member. E0614 reports an
 unknown member, E0615 reports a member outside a vocabulary, E0616 requires
 `.setup` to be first, E0617 reports the wrong argument shape, and E0618
 reports nesting. The checker validates malformed members in every command mode,

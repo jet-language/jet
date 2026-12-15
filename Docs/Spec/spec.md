@@ -3280,7 +3280,7 @@ handle: fn(id: Int, config: Shared<AppConfig>) -> String {
 
 run: fn() {
     config: Shared{AppConfig{name: "jet-server", hits: 0}}
-    t1: task handle(1, config)
+    t1: #Task handle(1, config)
     print(t1.join() !! panic("task failed"))
     config.hits += 1
 }
@@ -5387,8 +5387,8 @@ timer helpers, and typed channels use `channel<T>()`.
 A task starts zero-parameter work captured from its surrounding scope:
 
 ```jet
-task work()
-task { work() }
+#Task work()
+#Task { work() }
 ```
 
 Copyable captures are copied at closure creation; owned non-copyable captures
@@ -5516,7 +5516,7 @@ next iteration, so `#Task(.Race)` returns once its winner does. A canceled
 unfinished child of each `#Task(.Group)` it has open outside `#Shield`, and
 through their own groups every unfinished descendant, even when the cancel
 arrives while the task waits at a group's closing brace.
-A deadline (`#Deadline(limit)`, `task.timeout`) that passes is delivered
+A `#Deadline(limit)` that passes is delivered
 the same way: at the next wait point or check, as E3003, so a handler busy in
 a loop stops at its deadline. A timer marks the task when its deadline
 passes; until then the check each loop iteration or recursive call starts
@@ -5678,7 +5678,7 @@ out.", and its `transient()` is true.
 
 Code reads the task context as `context.<field>`.
 `context.deadline` is the installed absolute wall-millisecond deadline as an
-`Int?`, `None` outside every `#Deadline` block or function and `task.timeout`;
+`Int?`, `None` outside every `#Deadline` block or function;
 a task reads the deadline it was spawned under. `context.thread` is the
 running thread's index as an `Int`: 0 on the main thread, 1 up on the task
 pool's carrier threads, numbered densely in the order they start (a carrier
@@ -6039,9 +6039,9 @@ the default, also written `#Task(.All) { … }`), `#Task(.Race) { … }` and
 `#Task(.Group) { … }` opens a task group. `task` spawns one child.
 
 ```jet
-one: task work()
-two: task { work_again() }
-results: (#Task { work_a(), work_b() }) !! []
+one: #Task work()
+two: #Task { work_again() }
+results: (#Task(.All) { work_a(), work_b() }) !! []
 winner: (#Task(.Race) { fast(), slow() }) !! panic("every racer failed")
 first: (#Task(.Any) { read_cache(), read_network() }) !! fallback
 ```
@@ -6054,7 +6054,7 @@ children. The combinators consume their children and have no handle-list twin.
 `#Task` may name all branches:
 
 ```jet
-results: (#Task {
+results: (#Task(.All) {
     text: load_text(),
     count: count_items()
 }) !! panic("#Task failed")
@@ -6102,7 +6102,7 @@ may be passed directly as a free-function or method parameter:
 
 ```jet
 add_work: fn(group: Group, value: Int) {
-    task value + 1
+    #Task value + 1
 }
 
 Crawler: struct {
@@ -6110,7 +6110,7 @@ Crawler: struct {
 
     add_stepped: fn(self, group: Group, value: Int) {
         step: self.step
-        task value + step
+        #Task value + step
     }
 }
 ```
@@ -6134,7 +6134,7 @@ branches. Elsewhere a bare `#Task` opens branches, so a `#Task value` or
 spelling of branches and groups: `task.` takes only `timeout`.
 
 ```jet
-both: #Task { square(3), square(4) } !! panic("#Task failed")
+both: #Task(.All) { square(3), square(4) } !! panic("#Task failed")
 winner: #Task(.Race) { fast(), slow() } !! panic("every racer failed")
 #Task(.Group, limit: 2) {
     a: #Task square(11)

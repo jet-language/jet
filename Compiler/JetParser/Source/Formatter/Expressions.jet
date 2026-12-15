@@ -3566,40 +3566,40 @@ jfmt_fmt_spawn_body: fn(tables: ASTTables, own: ASTTables, f: ^JetFmt, lambda: L
 }
 
 // The `#Task` spelling of a task form when the author wrote the marker: the
-// receiver's span starts at the `#`. A spawn and the default `.All` print
-// bare `#Task`; an `.All` the author wrote stays written.
+// receiver's span starts at the `#`. A spawn prints bare `#Task` (a
+// `#Task(group: g)` spawn writes its group after it), and the `.All` mode
+// always prints written, since a bare `#Task` is a spawn.
 jfmt_task_marker_head: fn(tables: ASTTables, own: ASTTables, f: JetFmt, receiver: ExprNode, form: TaskForm) -> String? {
     span: if parser_ident_view(tables, own, receiver) == .Val(word) { word.span } else { return None }
     if !jfmt_bytes_starts_at(f.src_bytes, span.start, "#Task") { return None }
     if form == {
-        .Spawn -> Val("#Task")
-        .Timeout -> None
-        .All -> Val(if span.end - span.start > 5 { "#Task(.All)" } else { "#Task" })
+        .Spawn | .SpawnInGroup -> Val("#Task")
+        .All -> Val("#Task(.All)")
         .Race -> Val("#Task(.Race)")
         .Any -> Val("#Task(.Any)")
     }
 }
 
-// Restore the one-word task surface
+// Restore the `#Task` surface
 // from its compiler-private method-call form.
 jfmt_fmt_task_surface_method: fn(tables: ASTTables, own: ASTTables, f: ^JetFmt, form: TaskForm, args: [CallArg], marker: String?) -> Bool {
-    if form == .Timeout && args.len() == 1 {
-        jfmt_write(^f, task_form_spelling(form))
-        jfmt_fmt_call_args_with_template(tables, own, ^f, args, None)
-        return true
-    }
-    if form == .Spawn {
-        if args.len() != 1 { return false }
+    if form == .Spawn || form == .SpawnInGroup {
+        if args.len() != (if form == .SpawnInGroup { 2 } else { 1 }) { return false }
         lambda: jfmt_lambda_of(tables, own, args[0].expr) ?? return false
         if lambda.params.len() > 0 { return false }
-        jfmt_write(^f, if marker == .Val(head) { "{head} " } else { "task " })
+        if form == .SpawnInGroup {
+            group: if parser_ident_view(tables, own, args[1].expr) == .Val(word) { word.name } else { return false }
+            jfmt_write(^f, "#Task(group: {jfmt_name(f, group)}) ")
+        } else {
+            jfmt_write(^f, "{marker ?? task_form_spelling(form)} ")
+        }
         loop taken in lambda.take_names {
             jfmt_write(^f, jfmt_access_mark(AccessConvention.Move))
             jfmt_write(^f, jfmt_name(f, taken.name))
             jfmt_write(^f, " ")
         }
         if lambda.body == .Expr(value) {
-            // `task expr` and `task { expr }` fold to one node; ask the source.
+            // `#Task expr` and `#Task { expr }` fold to one node; ask the source.
             if jfmt_value_was_braced(tables, own, f, value) {
                 jfmt_write(^f, "{{")
                 if !jfmt_try_inline_value_block(tables, own, ^f, [StmtNode]{}, value) {
@@ -3620,7 +3620,7 @@ jfmt_fmt_task_surface_method: fn(tables: ASTTables, own: ASTTables, f: ^JetFmt, 
         jfmt_fmt_spawn_body(tables, own, ^f, lambda)
         return true
     }
-    if form == .Timeout || args.len() != 1 { return false }
+    if args.len() != 1 { return false }
     ^branches: [ExprNode]{}
     ^names: [String]{}
     ^named: false

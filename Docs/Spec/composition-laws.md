@@ -274,7 +274,7 @@ enclosing construct falls into one of three classes:
 
 | Class | Constructs | Rule |
 |---|---|---|
-| Sealed | `#Defer`, `#Off`, `#On(.Deep)`, `#run { … }`, `#Pre(…)`, `#Post(…)` | No jump may leave the body. A jump that targets outside it is a build error. Propagation inside must be handled inside. |
+| Sealed | `#Defer`, `#Reactive`, `#Off`, `#On(.Deep)`, `#run { … }`, `#Pre(…)`, `#Post(…)` | No jump may leave the body. A jump that targets outside it is a build error. Propagation inside must be handled inside. |
 | Unwinding | `#Task`, `#Transact`, `#Context`, `#Frame` | Jumps may leave. Every exited scope runs its cleanup in LIFO order before control transfers. `#Transact` rolls back on any non-normal exit. |
 | Transparent | plain blocks, `if`, `loop`, arms, other marked blocks | Jumps pass through freely. |
 

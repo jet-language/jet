@@ -315,6 +315,169 @@ kit_golden_unnamed_sibling: fn(name: String, siblings: [String], named: [Bool]) 
     false
 }
 
+// The most bytes that the path dependencies of one row may add to its stage:
+// 16 MiB, far above any package a lesson reaches. A path that names a whole
+// tree by accident refuses the row before any step runs.
+KIT_GOLDEN_PATH_DEPS_BYTES: 16777216
+
+// Stages the path dependencies that the staged manifests declare. The stage
+// keeps the repository layout, so a dependency outside the project, such as a
+// bridge package under `Jetpack/`, is copied from the checkout `root` to the
+// same checkout-relative place under `source`. The manifest's relative path
+// then reaches it in the stage as it does in the checkout. Every `package.jet`
+// staged under `project` is read: the project's own, a nested build helper's,
+// and a flat entry's support package's. Then each staged dependency's own
+// manifest is read in turn. A dependency already in the stage, inside the
+// project or inside a dependency copied before it, is not copied again; one
+// that holds a dependency copied before it is copied whole. Returns the reason
+// when the stage can't mirror a dependency, which refuses the row: the path is
+// absolute, it leaves the checkout, it names the project or a directory that
+// holds it, or the copies pass KIT_GOLDEN_PATH_DEPS_BYTES. A dependency whose
+// directory is missing stays unstaged, so the product reports it.
+kit_golden_stage_path_deps: fn(root: String, source: String, project: String) -> String? {
+    ^queue: kit_golden_manifest_dirs(source, project)
+    ^seen: [String]{}
+    ^mirrored: [String]{}
+    ^copied: 0
+    ^at: 0
+    loop at < queue.len() {
+        owner: queue[at].copy()
+        at += 1
+        text: kit_exec_optional(files.join(files.join(source, owner), "package.jet")) ?? skip
+        loop written in kit_golden_manifest_path_deps(text) {
+            dependency: "the path dependency `{written}` of `{owner}/package.jet`"
+            if written.starts_with("/") {
+                return Val("{dependency} is absolute, so it leaves the checkout, which the golden stage can't mirror")
+            }
+            target: files.collapse(files.join(owner, written))
+            if target == ".." || target.starts_with("../") {
+                return Val("{dependency} leaves the checkout, which the golden stage can't mirror")
+            }
+            if target == "." || kit_golden_path_within(project, target) {
+                return Val("{dependency} names `{target}`, which holds the staged project, so the golden stage can't mirror it")
+            }
+            if seen.contains(target) { skip }
+            seen.push(target.copy())
+            if !kit_golden_path_within(target, project) && !kit_golden_path_within_any(target, mirrored) {
+                origin: files.join(root, target)
+                if !files.is_dir(origin) { skip }
+                staged: files.join(source, target)
+                kit_exec_copy_tree(origin, staged, false, false)
+                mirrored.push(target.copy())
+                copied += kit_exec_tree_bytes(staged)
+                if copied > KIT_GOLDEN_PATH_DEPS_BYTES {
+                    return Val("{dependency} brings the path dependencies the golden stage copies to {copied} bytes, past the {KIT_GOLDEN_PATH_DEPS_BYTES} it allows")
+                }
+            }
+            queue.push(target)
+        }
+    }
+    None
+}
+
+// Whether the checkout-relative `path` is `dir` or lies under it.
+kit_golden_path_within: fn(path: String, dir: String) -> Bool {
+    path == dir || path.starts_with("{dir}/")
+}
+
+// Whether the checkout-relative `path` is one of `dirs` or lies under one.
+kit_golden_path_within_any: fn(path: String, dirs: [String]) -> Bool {
+    loop dir in dirs {
+        if kit_golden_path_within(path, dir) { return true }
+    }
+    false
+}
+
+// The checkout-relative directories under the staged `project` (in `source`)
+// that hold a `package.jet`: the project's own and every nested one the stage
+// holds, such as a build helper package beside `run.jet` or a flat entry's
+// support package.
+kit_golden_manifest_dirs: fn(source: String, project: String) -> [String] {
+    ^found: [String]{}
+    ^pending: [String]{project.copy()}
+    ^at: 0
+    loop at < pending.len() {
+        relative: pending[at].copy()
+        at += 1
+        here: files.join(source, relative)
+        if files.exists(files.join(here, "package.jet")) { found.push(relative.copy()) }
+        listed: files.list_dir(here) !! panic("list {here}: {err:Debug}")
+        loop child in listed {
+            if child.is_dir && !child.name.starts_with(".") { pending.push(files.join(relative, child.name)) }
+        }
+    }
+    found
+}
+
+// The path dependencies that the top-level `deps: { }` block of the package
+// manifest `text` declares, as the package model reads them
+// (pkg_parse_dep_value, pkg_parse_dep_record). That is a bare or quoted value,
+// or a dependency record's `path:`, that starts with `./`, `../` or `/`. A
+// version, a `c@` or `lang@"…"` source and a `git:` record name no path, and a
+// `deps:` block nested in another block is not the package's.
+kit_golden_manifest_path_deps: fn(text: String) -> [String] {
+    tokens: kit_steps_manifest_path_tokens(text)
+    ^paths: [String]{}
+    ^i: 0
+    loop i < tokens.len() {
+        if tokens[i] == "{{" || tokens[i] == "[" {
+            i = kit_steps_manifest_close(tokens, i) + 1
+            skip
+        }
+        if tokens[i] != "deps" || i + 2 >= tokens.len() || tokens[i + 1] != ":" || tokens[i + 2] != "{{" {
+            i += 1
+            skip
+        }
+        close: kit_steps_manifest_close(tokens, i + 2)
+        ^j: i + 3
+        loop j < close {
+            if j + 2 >= close || tokens[j + 1] != ":" {
+                j += 1
+                skip
+            }
+            value: tokens[j + 2]
+            if value == "{{" || value == "[" {
+                end: kit_steps_manifest_close(tokens, j + 2)
+                if value == "{{" {
+                    if kit_golden_manifest_record_path(tokens, j + 3, end) == .Val(path) { paths.push(path) }
+                }
+                j = end + 1
+                skip
+            }
+            if kit_golden_manifest_path_value(value) == .Val(path) { paths.push(path) }
+            j += 3
+        }
+        i = close + 1
+    }
+    paths
+}
+
+// The `path:` of the dependency record whose fields are `tokens[start..<end]`,
+// read at the record's own level, when it is a path
+// (kit_golden_manifest_path_value).
+kit_golden_manifest_record_path: fn(tokens: [String], start: Int, end: Int) -> String? {
+    ^k: start
+    loop k < end {
+        if tokens[k] == "{{" || tokens[k] == "[" {
+            k = kit_steps_manifest_close(tokens, k) + 1
+            skip
+        }
+        if tokens[k] == "path" && k + 2 < end && tokens[k + 1] == ":" { return kit_golden_manifest_path_value(tokens[k + 2]) }
+        k += 1
+    }
+    None
+}
+
+// The path that one manifest value token names, as the package model reads
+// it (pkg_unquote, then pkg_is_bare_path): bare or quoted, it starts with
+// `./`, `../` or `/`. None for any other value.
+kit_golden_manifest_path_value: fn(token: String) -> String? {
+    quoted: token.count_bytes() >= 2 && token.starts_with("\"") && token.ends_with("\"")
+    value: if quoted { token.removeprefix("\"").removesuffix("\"") } else { token.copy() }
+    if value.starts_with("./") || value.starts_with("../") || value.starts_with("/") { return Val(value) }
+    None
+}
+
 kit_golden_run_entry: fn(entry: KitEntry, tier: KitTier, env: KitEnv, scratch: String, bless: KitBless) -> KitOutcome Err! {
     expected: files.join(env.root, entry.expected)
     ^plan: kit_steps_parse(kit_exec_optional("{expected}.case") ?? "")
@@ -337,6 +500,9 @@ kit_golden_run_entry: fn(entry: KitEntry, tier: KitTier, env: KitEnv, scratch: S
     source: files.join(scratch, "source")
     work: files.join(source, entry.project)
     kit_golden_stage(files.join(env.root, entry.project), entry, work)
+    if kit_golden_stage_path_deps(env.root, source, entry.project) == .Val(reason) {
+        return KitOutcome{verdict: kit_expect_verdict("REFUSED", reason), run: last}
+    }
     implicit: plan.steps.len() == 0
     if implicit {
         if plan.compile_only || !tier.direct { plan.steps.push(kit_golden_default_step("build")) }

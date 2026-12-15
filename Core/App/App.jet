@@ -2290,7 +2290,7 @@ priv(package) callers: module {
         assert_eq(as_system(fn() { maybe_caller() }), auth.AccountID?{None})
         nested: auth.AccountID.from_string("ben")
         assert_eq(as_caller(nested, fn() { maybe_caller() }), Val(nested))
-        spawned: task { (maybe_caller() ?? auth.AccountID.from_string("no one")).raw() }
+        spawned: #Task { (maybe_caller() ?? auth.AccountID.from_string("no one")).raw() }
         assert_eq(spawned.join() !! panic("the spawned task runs"), "no one")
         assert(!callers.system())
         (maybe_caller() ?? auth.AccountID.from_string("no one")).raw()
@@ -4781,7 +4781,7 @@ priv app_launch_hand: fn(socket: String, link: String, token: String) -[Net, Tim
 // later launches.
 priv app_launch_listen: fn(graph: App, socket: String) -[FS.Read, Net, Time.Wait, State]> {
     listener: net.unix_listen(socket) !! return
-    serving: task { app_launch_serve(graph, listener) }
+    serving: #Task { app_launch_serve(graph, listener) }
     serving.detach()
 }
 
@@ -4829,7 +4829,7 @@ priv app_background_start: fn(title: String) -[Env, FS, Time.Wait, State]> {
     ^at_login: false
     loop work in app_graph_backgrounds() {
         if work.at_login { at_login = true }
-        runner: task { app_background_run(work.every_ns, work.run) }
+        runner: #Task { app_background_run(work.every_ns, work.run) }
         runner.detach()
     }
     app_autostart(title, at_login)
@@ -5135,7 +5135,7 @@ priv app_visibility: fn(shown: Bool?) -> Visibility {
 // sleep watch never wait on it (`app_resume_run`), with the graph's
 // `on_resume` (`App.lifecycle`) when it gave one.
 priv app_resume_start: fn(pending_resume: Shared<AppResume>?) -[Net, Time, Rand, Env.Read, FS.Read, State]> {
-    running: task { app_resume_run(pending_resume) }
+    running: #Task { app_resume_run(pending_resume) }
     running.detach()
 }
 
@@ -5168,7 +5168,7 @@ priv APP_SLEEP_WAIT_NS: 60000000000
 // before the sleep and PrepareForSleep(false) after the wake, on the
 // system bus. Without a system bus or logind there is nothing to follow.
 priv app_sleep_start: fn() -[Env, Net, Time, State]> {
-    watching: task { app_sleep_watch() }
+    watching: #Task { app_sleep_watch() }
     watching.detach()
 }
 
@@ -7186,7 +7186,7 @@ priv NOTIFY_UNBUILT: "this system's notifications are not built yet"
 // session bus (`App.__notify_here`), in a task that keeps the bus
 // connection until the person clicks the notification or it closes.
 priv app_notify_linux: fn(title: String, body: String, open_route: String) -[Env, FS.Read, Net, Time, State]> {
-    showing: task { app_notify_show(title, body, open_route) }
+    showing: #Task { app_notify_show(title, body, open_route) }
     showing.detach()
 }
 
@@ -7230,7 +7230,7 @@ priv TRAY_TICK_NS: 250000000
 // keeps the session bus connection while the app runs.
 priv app_tray_start: fn(title: String) -[Env, Exec.Exit, Net, Time, State]> {
     tray: app_graph_tray() ?? return
-    showing: task { app_tray_run(title, tray.icon, tray.menu) }
+    showing: #Task { app_tray_run(title, tray.icon, tray.menu) }
     showing.detach()
 }
 
@@ -7311,7 +7311,7 @@ priv app_tray_lost: fn(why: String) {
 // keeps it while the app runs.
 priv app_window_start: fn(title: String) -[Env, Exec.Exit, FS.Read, Net, Time, State]> {
     size: app_graph_window() ?? return
-    showing: task { app_window_run(title, size) }
+    showing: #Task { app_window_run(title, size) }
     showing.detach()
 }
 
@@ -7553,7 +7553,7 @@ priv app_graph_menu_bar: fn() -> Shared<AppMenuBar>? {
 // equivalents alone.
 priv app_menu_bar_start: fn(window: ui.Window, menus: Shared<AppMenuBar>) -[Env, Exec.Exit, Net, Time, State]> {
     pair: channel<String>()
-    serving: task { app_menu_bar_run(pair.sender, menus) }
+    serving: #Task { app_menu_bar_run(pair.sender, menus) }
     serving.detach()
     name: pair.receiver.receive() !! return
     _: window.__menu_address(name, dbus.MENU_PATH)
@@ -7735,7 +7735,7 @@ priv app_window_watch: fn(waker: ^^sys.Fd?) -[Env, Time.Wait, State]> {
     pair: channel<Int>()
     held: APP_WINDOW_WAKE.guard_edit()
     held.value.wakes = [Sender<Int>]{pair.sender.copy()}
-    relaying: task { app_window_relay(pair.receiver, fd) }
+    relaying: #Task { app_window_relay(pair.receiver, fd) }
     relaying.detach()
 }
 
@@ -9285,7 +9285,7 @@ priv jobs_tend_start: fn(runtime: ^JobRuntime) {
         return
     }
     runtime.tended = true
-    tending: task { jobs_tend() }
+    tending: #Task { jobs_tend() }
     tending.detach()
 }
 
@@ -9415,7 +9415,7 @@ priv jobs_store_name: fn(outbox: Shared<CallOutbox>) -> String {
 // it is kept nowhere), after `runs` runs that failed.
 priv job_start: fn(job: ^^CallJob, key: ^^String, outbox: ^^Shared<CallOutbox>?, runs: Int) {
     if outbox == .Val(store) { jobs_running(jobs_store_name(store), key, true) }
-    runner: task { job_run(job, key, outbox, runs) }
+    runner: #Task { job_run(job, key, outbox, runs) }
     runner.detach()
 }
 
@@ -9530,7 +9530,7 @@ priv(package) schedules: module {
         task_name: name.copy()
         stop: Shared{false}
         task_stop: stop.copy()
-        runner: task schedule_run_entry(task_name, line, run, task_stop)
+        runner: #Task schedule_run_entry(task_name, line, run, task_stop)
         ^runtime: SCHEDULES.guard_edit()
         id: runtime.value.next_id
         runtime.value.next_id += 1

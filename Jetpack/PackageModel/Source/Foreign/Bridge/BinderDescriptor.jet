@@ -14,7 +14,6 @@ use {
         COM_MODULE_ROOT,
         CPP_MODULE_ROOT,
         CS_MODULE_ROOT,
-        C_MODULE_ROOT,
         DART_MODULE_ROOT,
         FORTRAN_MODULE_ROOT,
         GO_MODULE_ROOT,
@@ -33,7 +32,7 @@ use {
         SWIFT_MODULE_ROOT,
         TCL_MODULE_ROOT,
     ]
-    jet_foundation.[CORE_LANGUAGE_ROOTS, TYPE_NAMES, Namespace, effect_vocabulary_enum_view_count]
+    jet_foundation.[C_MODULE_ROOT, TYPE_NAMES, Namespace, effect_vocabulary_enum_view_count]
     jetpack_trust_root.[CacheProvenance]
 }
 
@@ -49,42 +48,16 @@ FOREIGN_ADAPTER_CONTRACT_VERSION: 2
 // A foreign language is the binder that owns its `<lang>` mount root (the
 // root of `<lang>.<lib>`): the language is named by that root, and its row
 // in pkg_foreign_binders below is the one place its binder is registered.
-// While the compiler builds, FOREIGN_LANGUAGE_COUNT checks the table's roots
-// against the languages Core declares (`impl Language` in
-// Core/Prelude/Prelude.jet, JetFoundation CORE_LANGUAGE_ROOTS), and a
-// difference stops the build (E3010) naming each missing and extra language.
 // Every binder's calls carry the one `FFI` root.
-FOREIGN_LANGUAGE_COUNT: #run pkg_foreign_language_count(CORE_LANGUAGE_ROOTS)!
-
 // The registered root `root`, or `None` when no binder owns it.
 pkg_foreign_language: fn(root: String) -> String? {
     if pkg_binder_descriptor(root) == None { return None }
     Val(root)
 }
 
-// Every registered root in the binder table's order: the order of Core's
-// `impl Language` types.
+// Every registered root in the binder table's order.
 pkg_foreign_language_roots: fn() -> [String] {
     [loop descriptor in pkg_foreign_binders() { descriptor.root.copy() }]
-}
-
-// The number of binder languages, once the table binds the roots of `roots`
-// (Core's languages) in their order; else the build stops naming the
-// difference.
-pkg_foreign_language_count: fn(roots: [String]) -> Int {
-    bound: pkg_foreign_language_problem(pkg_foreign_language_roots(), roots, "the roots of Core's `impl Language` types (Core/Prelude/Prelude.jet)")
-    if bound != "" { panic(bound) }
-    pkg_foreign_binders().len()
-}
-
-// What is wrong with `named` (the binder table's languages) against
-// `declared` (`source`'s languages), naming each missing and each extra
-// language, or "".
-pkg_foreign_language_problem: fn(named: [String], declared: [String], source: String) -> String {
-    if named == declared { return "" }
-    missing: [loop name in declared if !named.contains(name) { name.copy() }]
-    extra: [loop name in named if !declared.contains(name) { name.copy() }]
-    "BinderDescriptor.jet: the binder table's languages differ from {source}: missing [{missing.join(", ")}], extra [{extra.join(", ")}] (the order must match too)"
 }
 
 // `bindings/<root>`: where the language's generated bindings live.
@@ -605,28 +578,6 @@ BinderDescriptor: struct {
     stamp: fn(self) -> String {
         "{FOREIGN_DESCRIPTOR_SCHEMA};language={self.name};surface={self.surface.debug_name()};status={self.status.debug_name()};runtime={self.runtime.debug_name()};stub={self.stub_kind.debug_name()};contract={self.contract.stamp()};effect={self.effect_root};provider={self.provider.debug_name()};cache={self.cache_extension};type-stub={self.type_stub_file.debug_name()};capabilities={self.capabilities_debug()};bridge={self.bridge_prefix}"
     }
-
-    capability_report: fn(self) -> BinderCapabilityReport {
-        BinderCapabilityReport{
-            schema: FOREIGN_DESCRIPTOR_SCHEMA,
-            language: self.root.copy(),
-            status: self.status,
-            contract: self.contract,
-            effect_root: self.effect_root.copy(),
-            provider: self.provider,
-            capabilities: self.capabilities.copy(),
-        }
-    }
-}
-
-BinderCapabilityReport: struct {
-    schema: String,
-    language: String,
-    status: BinderStatus,
-    contract: ForeignABIContract,
-    effect_root: String,
-    provider: ForeignProvider,
-    capabilities: [BinderCapability],
 }
 
 pkg_binder_c_capabilities: fn() -> [BinderCapability] {

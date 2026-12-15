@@ -5,8 +5,9 @@
 // `#Live`, `#Impure`, `#Nondeterministic`, `#Unchecked`, `#HTML`, `#SQL`)
 // lowers through one shared core checker and one IR wrapper
 // (`TExprKind.InlineBlock` around the same `TStmt` emitted in statement
-// position); non-value block markers (`#Defer`, `#Reactive`) are refused with
-// `E0355` in value position instead of falling through to a raw lambda call.
+// position); a sealed block marker (`#Defer`, `#Reactive`, `#Off`, …) yields no
+// value, so it is refused with `E0355` in value position instead of falling
+// through to a raw lambda call.
 use jet_foundation.[
     ASTTables,
     AccessConvention,
@@ -18,11 +19,9 @@ use jet_foundation.[
     InternerDelta,
     MARKER_CONTEXT,
     MARKER_DEADLINE,
-    MARKER_DEFER,
     MARKER_FX,
     MARKER_HTML,
     MARKER_POLICY,
-    MARKER_REACTIVE,
     MARKER_RUNTIME,
     MARKER_TRANSACT,
     MARKER_UNCHECKED,
@@ -101,11 +100,10 @@ priv SemaMarkedWrapKind: enum {
 
 // Whether `name` is a registered Prelude block marker that checks inline in its
 // enclosing callable in both statement and value-block position (every `.Block`
-// rule with non-sealed jumps, excluding `#Reactive` which registers a non-value
-// effect scope).
+// rule with non-sealed jumps).
 sema_marker_is_inline_block_name: fn(name: String) -> Bool {
     rule: registration_marker_rule(name) ?? return false
-    rule.sites.contains("Block") && rule.jumps != "Sealed" && name != MARKER_REACTIVE
+    rule.sites.contains("Block") && rule.jumps != "Sealed"
 }
 
 // Checks either a lexical block body (with optional value tail) or a single
@@ -562,13 +560,8 @@ sema_expr_check_marked_paren: fn(type_delta: ^[InternerDelta], tables: ASTTables
     }
 
     if registration_marker_rule(marker_name) == .Val(rule) {
-        if rule.sites.contains("Block") && (rule.jumps == "Sealed" || marker_name == MARKER_REACTIVE) {
-            why: if {
-                marker_name == MARKER_DEFER -> "`#Defer` schedules cleanup when its target scope exits and does not evaluate to a value"
-                marker_name == MARKER_REACTIVE -> "`#Reactive` registers a reactive effect scope that reruns on updates and does not evaluate to a value"
-                else -> "`#{marker_name}` controls a statement block and does not evaluate to a value"
-            }
-            check.diagnostics.push(sema_error("E0355", marker.span, "`#{marker_name}` does not produce a value", why, "write `#{marker_name} {{ … }}` as a statement instead of inside an expression"))
+        if rule.sites.contains("Block") && rule.jumps == "Sealed" {
+            check.diagnostics.push(sema_error("E0355", marker.span, "`#{marker_name}` does not produce a value", "`#{marker_name}` runs its body as a sealed block, so no value of it reaches the enclosing expression", "write `#{marker_name} {{ … }}` as a statement instead of inside an expression"))
             return SemaDirectSpecialCheck{handled: true, value: None}
         }
     }

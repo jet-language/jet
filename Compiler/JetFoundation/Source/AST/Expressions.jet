@@ -585,15 +585,16 @@ expr_is_map_slot_or: fn(call: Call) -> Bool {
     call.args.len() == 2 && call.name == expr_map_slot_or_name()
 }
 
-// The task forms: a spawn (`task { … }`, `task ^^name { … }`, `task value`,
-// or a bare `#Task` inside a task group), `task.timeout(duration)` and the
-// `#Task`, `#Task(.Race)` and `#Task(.Any)` branch modes. The language owns
-// them. The parser writes each one as a one-argument method call
-// (task_form_call) on a NUL-led receiver and method no source can spell, and
-// every later reader classifies the call through task_form_of.
+// The task forms: a spawn (`#Task value`, `#Task { … }` or
+// `#Task ^^name { … }`), a spawn into a named live group
+// (`#Task(group: g) …`) and the `#Task(.All)`, `#Task(.Race)` and
+// `#Task(.Any)` branch modes. The language owns them. The parser writes each
+// one as a method call (task_form_call, task_form_group_call) on a NUL-led
+// receiver and method no source can spell, and every later reader classifies
+// the call through task_form_of.
 TaskForm: enum {
     Spawn,
-    Timeout,
+    SpawnInGroup,
     All,
     Race,
     Any,
@@ -613,20 +614,20 @@ INTERNAL_TABLE_SUBJECT: NAME_INTERNAL_TABLE_SUBJECT
 task_form_method: fn(form: TaskForm) -> Name {
     if form == {
         .Spawn -> NAME_TASK_SPAWN
-        .Timeout -> NAME_TASK_TIMEOUT
+        .SpawnInGroup -> NAME_TASK_SPAWN_IN_GROUP
         .All -> NAME_TASK_ALL
         .Race -> NAME_TASK_RACE
         .Any -> NAME_TASK_ANY
     }
 }
 
-// The form as a program writes it: `task`, `task.timeout`, `#Task`,
+// The form as a program writes it: `#Task`, `#Task(group:)`, `#Task(.All)`,
 // `#Task(.Race)` or `#Task(.Any)`.
 task_form_spelling: fn(form: TaskForm) -> String {
     if form == {
-        .Spawn -> "task"
-        .Timeout -> "task.timeout"
-        .All -> "#Task"
+        .Spawn -> "#Task"
+        .SpawnInGroup -> "#Task(group:)"
+        .All -> "#Task(.All)"
         .Race -> "#Task(.Race)"
         .Any -> "#Task(.Any)"
     }
@@ -643,12 +644,23 @@ task_form_combinator: fn(mode: String) -> TaskForm? {
 }
 
 // The call a task form is written as: the form's method on
-// TASK_FORM_RECEIVER, with its one argument (the spawned lambda, the
-// duration or the branches). `head` is the `task` word.
+// TASK_FORM_RECEIVER, with its one argument (the spawned lambda or the
+// branches). `head` is the `#Task` marker.
 task_form_call: fn(tables: ^ASTTables, form: TaskForm, head: Span, method_span: Span, argument: ExprNode, argument_span: Span, receiver_id: Int, id: Int) -> ExprNode {
     receiver: ast_add_expr_ident(^tables, TASK_FORM_RECEIVER, head, receiver_id)
     argument_arg: CallArg{convention: AccessConvention.Read, expr: argument, span: argument_span, flags: AST_EMPTY_CALL_ARG_FLAGS, label: None, spread: false}
     ast_add_expr_method_call(^tables, receiver, task_form_method(form), method_span, [Type]{}, [Type]{}, [CallArg]{argument_arg}, id)
+}
+
+// `#Task(group: g) body`: the spawned lambda, then the group name as a
+// second argument. The position is the contract, so the argument carries no
+// label.
+task_form_group_call: fn(tables: ^ASTTables, head: Span, body: ExprNode, body_span: Span, group: Name, group_span: Span, receiver_id: Int, group_id: Int, id: Int) -> ExprNode {
+    receiver: ast_add_expr_ident(^tables, TASK_FORM_RECEIVER, head, receiver_id)
+    body_arg: CallArg{convention: AccessConvention.Read, expr: body, span: body_span, flags: AST_EMPTY_CALL_ARG_FLAGS, label: None, spread: false}
+    group_expr: ast_add_expr_ident(^tables, group, group_span, group_id)
+    group_arg: CallArg{convention: AccessConvention.Read, expr: group_expr, span: group_span, flags: AST_EMPTY_CALL_ARG_FLAGS, label: None, spread: false}
+    ast_add_expr_method_call(^tables, receiver, task_form_method(TaskForm.SpawnInGroup), head, [Type]{}, [Type]{}, [CallArg]{body_arg, group_arg}, id)
 }
 
 // The task form a method call of `method` on `receiver` writes, or None for
@@ -658,7 +670,7 @@ task_form_of: fn(tables: ASTTables, own: ASTTables, receiver: ExprNode, method: 
     if !on_receiver { return None }
     if {
         method == NAME_TASK_SPAWN -> Val(TaskForm.Spawn)
-        method == NAME_TASK_TIMEOUT -> Val(TaskForm.Timeout)
+        method == NAME_TASK_SPAWN_IN_GROUP -> Val(TaskForm.SpawnInGroup)
         method == NAME_TASK_ALL -> Val(TaskForm.All)
         method == NAME_TASK_RACE -> Val(TaskForm.Race)
         method == NAME_TASK_ANY -> Val(TaskForm.Any)

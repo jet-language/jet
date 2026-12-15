@@ -1,5 +1,5 @@
-// Rust-FFI declarations preserve foreign metadata directly in AST nodes.
-// No string round-trip or Rust compiler parser is involved.
+// `#Import c.<lib>: module` declarations preserve foreign metadata directly in
+// AST nodes. No string round-trip or foreign compiler parser is involved.
 use {
     jet_foundation.[
         NameTable,
@@ -20,7 +20,6 @@ use {
         name_empty,
         NAME_ABI,
         NAME_UNDO,
-        NAME_MARKER_IMPORT,
         NAME_EMIT_ASYNC,
         NAME_UNSUBSCRIBE,
     ]
@@ -62,43 +61,23 @@ parser_foreign_plain_string: fn(state: ^JetParserState, context: String) -> Name
 
 parser_parse_c_module: fn(state: ^JetParserState) -> Item {
     marker: parser_parse_marker(^state)
-    kind: if marker.name == NAME_MARKER_IMPORT { CModuleKind.Extern } else { CModuleKind.Bindgen }
     interp_name_86_0: parser_name_text(state, marker.name)
     parser_expect(^state, TOKEN_KW_MODULE, "after `#{interp_name_86_0}` in a foreign module declaration")
     root: parser_expect_name(^state, "after `module` in a foreign module path")
     root_name: parser_value(state, root)
-    if kind == CModuleKind.Bindgen {
-        if root_name != "c" {
-            parser_add_error(^state, root.span, "a `#Bindgen` module path starts with `c.`, found `{root_name}`", "generated C binding caches live under the `c` module root", "write `#Bindgen c.<lib>.__bindgen__: module`")
-        }
-    } else if root_name != "c" && root_name != "rust" {
-        parser_add_error(^state, root.span, "a foreign `#Import` module path starts with `c.` or `rust.`, found `{root_name}`", "hand-written `#Import` modules declare C libraries under `c.` or Rust crates under `rust.`", "write `#Import c.<lib>: module` or `#Import rust.<crate>: module`")
+    if root_name != "c" {
+        parser_add_error(^state, root.span, "a foreign `#Import` module path starts with `c.`, found `{root_name}`", "`#Import` declares a C-ABI library; every other language is bound by a bridge package", "write `#Import c.<lib>: module`, or add the language's bridge package to `package.jet` `deps:`")
     }
     parser_expect(^state, TOKEN_DOT, "after `{root_name}` in a foreign module path")
     lib: parser_expect_name(^state, "as the foreign library name")
     ^path_end: lib.span.copy()
-    ^has_suffix: false
-    ^has_bindgen_segment: false
     if parser_current_kind(^state) == TOKEN_DOT {
         parser_bump(^state)
         segment: parser_expect_name(^state, "after `.` in a foreign module path")
         path_end = segment.span.copy()
-        has_suffix = true
-        if {
-            parser_value(state, segment) == "__bindgen__" -> { has_bindgen_segment = true }
-            else -> {
-                parser_add_error(^state, segment.span, "a foreign module path may only end in `.__bindgen__` after its library name", "the generated-cache segment is reserved and foreign overlays use `<lang>.<lib>`", "use `#Import c.<lib>: module`, `#Import rust.<crate>: module`, or `#Bindgen c.<lib>.__bindgen__: module`")
-            }
-        }
+        parser_add_error(^state, segment.span, "a foreign module path ends at its library name", "a C-ABI module is named `c.<lib>` and has no further segments", "write `#Import c.<lib>: module`")
     }
     path_span: parser_cover(root.span, path_end)
-    if kind == CModuleKind.Extern && has_bindgen_segment {
-        lib_name: parser_value(state, lib)
-        parser_add_error_code(^state, "E3206", path_span, "module path `{root_name}.{lib_name}.__bindgen__` uses the reserved segment `__bindgen__`", "generated bindings live under `c.<lib>.__bindgen__`; user overlays use `#Import c.<lib>: module`", "remove `.__bindgen__` and declare the overlay as `#Import {root_name}.{lib_name}: module`")
-    }
-    if kind == CModuleKind.Bindgen && !has_suffix {
-        parser_add_error(^state, path_span, "a `#Bindgen` module path must end with `.__bindgen__`", "generated C binding caches live under the reserved `__bindgen__` module", "write `#Bindgen c.<lib>.__bindgen__: module`")
-    }
     parser_expect(^state, TOKEN_LBRACE, "to open the foreign module body")
     ^functions: [ExternFn]{}
     loop parser_current_kind(^state) != TOKEN_RBRACE && parser_current_kind(^state) != TOKEN_EOF {
@@ -120,7 +99,7 @@ parser_parse_c_module: fn(state: ^JetParserState) -> Item {
         }
     }
     close: parser_expect(^state, TOKEN_RBRACE, "to close the foreign module body")
-    foreign: ModuleForeign{kind: kind, language: root.decoded.copy(), path_span: path_span, functions: functions}
+    foreign: ModuleForeign{kind: CModuleKind.Extern, language: root.decoded.copy(), path_span: path_span, functions: functions}
     Item.Module{value: ModuleDef{name: lib.decoded.copy(), name_span: lib.span.copy(), foreign: Val(foreign), span: parser_cover(marker.span, close.span)}}
 }
 

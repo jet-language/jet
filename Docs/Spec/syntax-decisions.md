@@ -513,9 +513,8 @@ Branches and task groups have one spelling, the `#Task` marker:
 `#Task(.Any) { … }`, and `#Task(.Group) { … }` with `limit:` and `stack:`
 after the mode and an optional `name:` binding for a `Group` parameter. A
 bare `#Task` inside a group body, or in a function that takes a `Group`
-parameter, spawns one child. The `task` keyword keeps the spawn outside a
-group (`task value`, `task { … }`, `task ^^name { … }`) and
-`task.timeout(duration)`; `timeout` is the only selector after `task.`.
+parameter, spawns one child. No `task` keyword remains: `task` is an ordinary name, `#Task` spells every
+spawn, and a task bounds its own wait with a `#Deadline` block.
 
 ### Terminal IO and truthful progress
 

@@ -86,7 +86,10 @@ CHeader: struct {
             out.push("#Import c.{module_lib}: module {{")
             loop func in self.plan.bound {
                 ^params: [String]{}
-                loop p in func.params { params.push("{p.name}: {p.ty}") }
+                // A `const T *` record parameter crosses by address (`^T`); C only reads it.
+                loop p in func.params {
+                    if p.lend != "" { params.push("{p.name}: ^{p.ty}") } else { params.push("{p.name}: {p.ty}") }
+                }
                 if func.return_type == "" {
                     out.push("    {func.jet_name}: fn({params.join(", ")}) = \"{func.c_symbol}\"")
                 } else {
@@ -97,10 +100,35 @@ CHeader: struct {
             out.push("")
             loop func in self.plan.bound {
                 ^params: [String]{}
+                ^checks: [String]{}
+                ^counts: [String]{}
+                ^lends: [String]{}
                 ^args: [String]{}
                 loop p in func.params {
+                    counted: c_bridge_counted_by(func, p.name)
+                    if counted.len() > 0 {
+                        // C reads this length as the element count of each
+                        // list it pairs with, so the wrapper takes no count
+                        // and passes the first list's own length in the C
+                        // width, which stops on a length the width can't
+                        // hold. Lists sharing a count must agree on it.
+                        first: counted[0].copy()
+                        loop other in counted {
+                            if other == first { skip }
+                            checks.push("    if {other}.len() != {first}.len() {{ panic(\"`{other}` and `{first}` must have the same length: C reads `{p.name}` elements of each\") }}")
+                        }
+                        counts.push("    {p.name}: {p.ty}{{{first}.len()}}")
+                        args.push(p.name.copy())
+                        skip
+                    }
                     params.push("{p.name}: {p.ty}")
-                    if p.ty.starts_with("^^") {
+                    if p.lend != "" {
+                        // The wrapper keeps the value signature and lends C
+                        // the address of its own copy, so C never reads the
+                        // record's bytes as an address.
+                        lends.push("    ^{p.lend}: {p.name}.copy()")
+                        args.push("^{p.lend}")
+                    } else if p.ty.starts_with("^^") {
                         args.push("^^{p.name}")
                     } else if p.ty.starts_with("^") {
                         args.push("^{p.name}")
@@ -110,13 +138,14 @@ CHeader: struct {
                 }
                 if func.return_type == "" {
                     out.push("{func.jet_name}: fn({params.join(", ")}) -[c.FFI(\"{module_lib}\")]> {{")
-                    out.push("    c.{module_lib}.{func.jet_name}({args.join(", ")})")
-                    out.push("}}")
                 } else {
                     out.push("{func.jet_name}: fn({params.join(", ")}) -[c.FFI(\"{module_lib}\")]> {func.return_type} {{")
-                    out.push("    c.{module_lib}.{func.jet_name}({args.join(", ")})")
-                    out.push("}}")
                 }
+                loop line in checks { out.push(line.copy()) }
+                loop line in counts { out.push(line.copy()) }
+                loop line in lends { out.push(line.copy()) }
+                out.push("    c.{module_lib}.{func.jet_name}({args.join(", ")})")
+                out.push("}}")
                 out.push("")
             }
             loop handle in self.plan.handles {
@@ -167,6 +196,16 @@ CHeader: struct {
 priv c_header_resolved_library: fn(plan: CHeaderPlan, binding_name: String) -[]> String {
     if plan.library != "" { return plan.library.copy() }
     c_bridge_snake_ident(binding_name, "c_lib")
+}
+
+// The list parameters of `func` whose element count C reads from its length
+// parameter `count`, in order; none when `count` counts no list.
+priv c_bridge_counted_by: fn(func: CBoundFunction, count: String) -[]> [String] {
+    ^lists: [String]{}
+    loop p in func.params {
+        if p.count == count { lists.push(p.name.copy()) }
+    }
+    lists
 }
 
 priv c_header_resolve_dep: fn(spec: String, lib: String) -[]> {kind: ForeignLinkKind, archive: String, search_paths: [String]} {

@@ -1,0 +1,100 @@
+// `#Task(group: g)` spawns one child into the live group `g` names: an outer
+// lexical `#Task(.Group)` or a `Group` parameter. The child joins that group,
+// so it borrows nothing from the scopes opened since the group began; a group
+// outside the spawning task's own body, a name that is no group, and an
+// undeclared name are refused. Sources are written to a temporary directory,
+// so only the compiler under test parses them.
+use {
+    files: core.files
+    process: core.process
+    sys: core.sys
+    jet_driver.[JetDriverCompileMode, jet_driver_present_diagnostics]
+    jet_cli.[jet_cli_compile_file]
+    jet_foundation.[DIAGNOSTIC_ERROR, Diagnostic]
+}
+
+TASK_GROUP_TARGET_PRELUDE: "work: fn(n: Int) -> Int {{ n + 1 }}\n\nRows: struct {{\n    id: Int,\n\n    impl Close {{\n        close: fn(^^self) {{ print(\"close {{self.id}}\") }}\n    }}\n}}\n\ncount: fn(rows: Rows) -> Int {{ rows.id }}\n\n"
+
+// The errors `source` (after the shared prelude) compiles to. They are
+// presented before the temporary directory is removed.
+task_group_target_errors: fn(name: String, source: String) -> [Diagnostic] {
+    tmp_dir: "{sys.temp_dir()}/jet-task-group-target-{name}-{process.current_pid()}"
+    files.create_dir_all(tmp_dir) !! panic("create temp dir")
+    path: "{tmp_dir}/{name}.jet"
+    files.write(path, "{TASK_GROUP_TARGET_PRELUDE}{source}") !! panic("write {path}")
+    errors: task_group_target_compile_errors(path)
+    files.remove_all(tmp_dir).drop("cleanup temp dir")
+    errors
+}
+
+// The errors the file at `path` compiles to.
+task_group_target_compile_errors: fn(path: String) -> [Diagnostic] {
+    checked: jet_cli_compile_file(path, false, None, JetDriverCompileMode.Program) !! panic("compile {path}")
+    if checked == {
+        .Refused(refusal) -> panic("{path}: {refusal.stderr}")
+        .Compiled(result, snapshot) -> {
+            if result.internal_problem != None { panic("{path}: internal compiler failure") }
+            ^errors: [Diagnostic]{}
+            loop diagnostic in jet_driver_present_diagnostics(result.diagnostics, snapshot, result.generated_source_files) {
+                if diagnostic.severity == DIAGNOSTIC_ERROR { errors.push(diagnostic) }
+            }
+            return errors
+        }
+    }
+}
+
+task_group_target_show: fn(diagnostics: [Diagnostic]) -> String {
+    rows: [loop item in diagnostics { "{item.code}: {item.what}" }]
+    rows.join(" | ")
+}
+
+task_group_target_has: fn(diagnostics: [Diagnostic], code: String, what: String) -> Bool {
+    loop item in diagnostics {
+        if item.code == code && item.what.contains(what) { return true }
+    }
+    false
+}
+
+#Test("task_group_target_outer_lexical_group_checks") {
+    errors: task_group_target_errors("outer_lexical", "run: fn() {{\n    outer: #Task(.Group) {{\n        #Task(.Group) {{\n            p: #Task(group: outer) work(1)\n            q: #Task work(2)\n            _: p.join() !! 0\n            _: q.join() !! 0\n        }}\n    }}\n}}\n")
+    if errors.len() != 0 {
+        panic("expected 0 errors, got {errors.len()}: {task_group_target_show(errors)}")
+    }
+}
+
+#Test("task_group_target_group_parameter_from_nested_group_checks") {
+    errors: task_group_target_errors("group_parameter", "fan: fn(group: Group, n: Int) {{\n    #Task(.Group) {{\n        p: #Task(group: group) work(n)\n        _: p.join() !! 0\n    }}\n}}\n\nrun: fn() {{\n    group: #Task(.Group) {{\n        fan(group, 3)\n    }}\n}}\n")
+    if errors.len() != 0 {
+        panic("expected 0 errors, got {errors.len()}: {task_group_target_show(errors)}")
+    }
+}
+
+// A bare `#Task` child of the innermost group borrows `rows` until that group
+// joins, so `rows` is usable after it. A child of the outer group borrows
+// nothing: it takes `rows`, and the later use is refused.
+#Test("task_group_target_outer_child_takes_its_captures") {
+    borrowed: task_group_target_errors("inner_borrow", "run: fn() {{\n    rows: Rows{{id: 4}}\n    outer: #Task(.Group) {{\n        #Task(.Group) {{\n            p: #Task count(rows)\n            _: p.join() !! 0\n        }}\n        _: #Task(group: outer) work(0)\n    }}\n    _: count(rows)\n}}\n")
+    if borrowed.len() != 0 {
+        panic("expected 0 errors for the innermost child, got {borrowed.len()}: {task_group_target_show(borrowed)}")
+    }
+    taken: task_group_target_errors("outer_take", "run: fn() {{\n    rows: Rows{{id: 4}}\n    outer: #Task(.Group) {{\n        #Task(.Group) {{\n            p: #Task(group: outer) count(rows)\n            _: p.join() !! 0\n        }}\n    }}\n    _: count(rows)\n}}\n")
+    assert(task_group_target_has(taken, "E0121", "`rows`"), "expected E0121 at the later use of `rows`, got: {task_group_target_show(taken)}")
+    loop item in taken {
+        assert(item.code != "E1110", "unexpected E1110: {task_group_target_show(taken)}")
+    }
+}
+
+#Test("task_group_target_below_the_spawn_floor_is_e1110") {
+    errors: task_group_target_errors("floor", "run: fn() {{\n    outer: #Task(.Group) {{\n        child: #Task {{\n            inner: #Task(group: outer) work(1)\n            inner.join() !! 0\n        }}\n        _: child.join() !! 0\n    }}\n}}\n")
+    assert(task_group_target_has(errors, "E1110", "outside this task's body"), "expected the E1110 floor refusal, got: {task_group_target_show(errors)}")
+}
+
+#Test("task_group_target_not_a_group_is_e1110") {
+    errors: task_group_target_errors("not_group", "run: fn() {{\n    #Task(.Group) {{\n        n: 3\n        _: #Task(group: n) work(1)\n    }}\n}}\n")
+    assert(task_group_target_has(errors, "E1110", "`n` is not an active task group"), "expected E1110, got: {task_group_target_show(errors)}")
+}
+
+#Test("task_group_target_undeclared_name_is_refused") {
+    errors: task_group_target_errors("undeclared", "run: fn() {{\n    #Task(.Group) {{\n        _: #Task(group: nope) work(1)\n    }}\n}}\n")
+    assert(task_group_target_has(errors, "E1110", "`nope` is not an active task group"), "expected E1110, got: {task_group_target_show(errors)}")
+}
