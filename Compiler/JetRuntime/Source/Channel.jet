@@ -33,6 +33,7 @@ ChannelStateLayout: struct {
     send_wait_count: I64,
     replay_id: I64,
     ledger: I64,
+    recv_ledger: I64,
 }
 
 #Layout(c)
@@ -71,11 +72,14 @@ channel_new: fn(bound: I64, kind: I64, delay_ms: I64) -> I64 {
     thread_zero(channel_value, CHANNEL_BYTES)
     ledger: jet_rt_alloc(I64{32}, I64{8})
     thread_zero(ledger, I64{32})
+    recv_ledger: jet_rt_alloc(I64{32}, I64{8})
+    thread_zero(recv_ledger, I64{32})
     observe_id: jet_rt_observe_channel_new(if (bound >= I64{0}) { I64{1} } else { I64{0} }, bound)
     replay_id: replay_object_new()
     #Unsafe("channel_value is freshly allocated and unpublished") {
         ch: rt_ptr<ChannelStateLayout>(channel_value)
         ch.ledger = ledger
+        ch.recv_ledger = recv_ledger
         ch.refs = I64{1}
         ch.bound = bound
         ch.kind = kind
@@ -98,6 +102,7 @@ channel_release: fn(channel_value: I64) {
     ^capacity: I64{0}
     ^stride: I64{0}
     ^ledger: I64{0}
+    ^recv_ledger: I64{0}
     #Unsafe("last channel refcount dropped to zero; channel_value is exclusively owned") {
         ch: rt_ptr<ChannelStateLayout>(channel_value)
         meta: ch.owned_meta
@@ -118,24 +123,20 @@ channel_release: fn(channel_value: I64) {
         }
         jet_rt_observe_channel_drop(ch.observe)
         ledger = ch.ledger
+        recv_ledger = ch.recv_ledger
     }
     if (capacity != I64{0}) { jet_rt_free(data_value, capacity * stride, I64{8}) }
     channel_ledger_drop(ledger)
+    channel_ledger_drop(recv_ledger)
     jet_rt_free(channel_value, CHANNEL_BYTES, I64{8})
 }
 
-CHANNEL_BYTES: I64{176}
+CHANNEL_BYTES: I64{184}
 
-// The sender ledger: the tasks holding a channel's Senders, so a receive's
-// wait names its holders (WaitCycle.jet). Ledger32 at state168: count0
-// capacity8 lost16 rows24, a row per holding task: control0 (retained)
-// held8. A Sender counts where it is made, cloned and dropped, and moves
-// with the task body that owns it (jet_rt_native_sender_pass, _take). A
-// task a Sender may leave any other way stops counting as a holder (its
-// control's leaky208, jet_rt_native_sender_leak); a Sender used or dropped
-// where no row counts it, or a holder past CHANNEL_LEDGER_ROWS, loses the
-// ledger for good, and a Shared value that may hold a Sender loses every
-// ledger (channel_senders_escaped). Under the channel's mutex.
+// The sender and receiver ledgers: the tasks holding a channel's Senders or
+// Receivers, so receive/send/select waits name their holders (WaitCycle.jet).
+// Ledger32 at state168 (senders) and state176 (receivers): count0 capacity8
+// lost16 rows24, a row per holding task: control0 (retained) held8.
 CHANNEL_LEDGER_ROWS: I64{64}
 
 ^channel_senders_escaped: I64{0}
@@ -207,12 +208,10 @@ channel_ledger_reserve: fn(ledger: I64) {
     }
 }
 
-// Adds `delta` (1 or -1) to the Senders of `channel` that task `control`
-// holds. The control to drop once the mutex is free when its row ends,
-// else 0.
-channel_ledger_add: fn(channel_value: I64, control: I64, delta: I64) -> I64 {
+// Adds `delta` (1 or -1) to the endpoint count in `ledger` that task `control`
+// holds. The control to drop once the mutex is free when its row ends, else 0.
+channel_ledger_add_to: fn(ledger: I64, control: I64, delta: I64) -> I64 {
     #Unsafe("caller holds the channel mutex") {
-        ledger: rt_ptr<ChannelStateLayout>(channel_value).ledger
         l: rt_ptr<ChannelLedgerLayout>(ledger)
         if (l.lost != I64{0}) { return I64{0} }
         row_index: if (control == I64{0}) { I64{-1} } else { channel_ledger_row_index(ledger, control) }
@@ -245,10 +244,19 @@ channel_ledger_add: fn(channel_value: I64, control: I64, delta: I64) -> I64 {
     }
 }
 
-// A send by the running task: a Sender no row counts loses the ledger.
-channel_ledger_use: fn(channel_value: I64) {
+channel_ledger_add: fn(channel_value: I64, control: I64, delta: I64) -> I64 {
+    ledger: sync_load(wrapping(channel_value + I64{168}))
+    channel_ledger_add_to(ledger, control, delta)
+}
+
+channel_recv_ledger_add: fn(channel_value: I64, control: I64, delta: I64) -> I64 {
+    ledger: sync_load(wrapping(channel_value + I64{176}))
+    channel_ledger_add_to(ledger, control, delta)
+}
+
+// A send or receive by the running task: an endpoint no row counts loses that ledger.
+channel_ledger_use_on: fn(ledger: I64) {
     #Unsafe("caller holds the channel mutex") {
-        ledger: rt_ptr<ChannelStateLayout>(channel_value).ledger
         if (rt_ptr<ChannelLedgerLayout>(ledger).lost != I64{0}) {
             return
         }
@@ -259,7 +267,15 @@ channel_ledger_use: fn(channel_value: I64) {
     }
 }
 
-// Moves one Sender of `channel` to or from the running task's row.
+channel_ledger_use: fn(channel_value: I64) {
+    channel_ledger_use_on(sync_load(wrapping(channel_value + I64{168})))
+}
+
+channel_recv_ledger_use: fn(channel_value: I64) {
+    channel_ledger_use_on(sync_load(wrapping(channel_value + I64{176})))
+}
+
+// Moves one Sender or Receiver of `channel` to or from the running task's row.
 channel_ledger_move: fn(channel_value: I64, delta: I64) {
     if (channel_value == I64{0}) {
         return
@@ -270,12 +286,26 @@ channel_ledger_move: fn(channel_value: I64, delta: I64) {
     scheduler_control_drop(dropped)
 }
 
-// A task body takes over a Sender its spawner handed it (JetIR
+channel_recv_ledger_move: fn(channel_value: I64, delta: I64) {
+    if (channel_value == I64{0}) {
+        return
+    }
+    sync_mutex_lock(channel_value)
+    dropped: channel_recv_ledger_add(channel_value, scheduler_control_current(), delta)
+    sync_mutex_unlock(channel_value)
+    scheduler_control_drop(dropped)
+}
+
+// A task body takes over a Sender or Receiver its spawner handed it (JetIR
 // BuildLedger.jet ir_hand_ledgered): the spawner's row gives it up before
 // the spawn, the task's row takes it as the body starts.
 #Export(c) jet_rt_native_sender_pass: fn(channel_value: I64) { channel_ledger_move(channel_value, I64{-1}) }
 
 #Export(c) jet_rt_native_sender_take: fn(channel_value: I64) { channel_ledger_move(channel_value, I64{1}) }
+
+#Export(c) jet_rt_native_receiver_pass: fn(channel_value: I64) { channel_recv_ledger_move(channel_value, I64{-1}) }
+
+#Export(c) jet_rt_native_receiver_take: fn(channel_value: I64) { channel_recv_ledger_move(channel_value, I64{1}) }
 
 // A value that may hold a Sender leaves the running task some other way
 // (a send, a capture of a lambda that escapes or of a task body): no ledger
@@ -341,6 +371,51 @@ channel_senders: fn(channel_value: I64, walk: I64, text: I64) -> I64 {
             }
         } else {
             if (senders != I64{0}) { known = false }
+        }
+        if known { result = count }
+    }
+    sync_mutex_unlock(channel_value)
+    result
+}
+
+// The tasks holding `channel`'s Receivers, while each waits in an armed wait
+// and the channel is a full, open bounded plain channel whose receiver ledger
+// counts every Receiver. Under the wait lock.
+channel_receivers: fn(channel_value: I64, walk: I64, text: I64) -> I64 {
+    sync_mutex_lock(channel_value)
+    ^result: I64{0}
+    #Unsafe("channel mutex is held for channel_receivers") {
+        ch: rt_ptr<ChannelStateLayout>(channel_value)
+        l: rt_ptr<ChannelLedgerLayout>(ch.recv_ledger)
+        receivers: ch.receivers
+        count: l.count
+        ^known: channel_senders_escaped == I64{0} && l.lost == I64{0} && receivers > I64{0} && ch.kind == I64{0} && ch.closed == I64{0} && ch.bound > I64{0} && ch.len + ch.reservations >= ch.bound
+        if (count > I64{0}) {
+            rows_ptr: rt_ptr<ChannelLedgerRowLayout>(l.rows)
+            ^held: I64{0}
+            ^at: I64{0}
+            loop known && at < count {
+                row: rows_ptr.add(at)
+                control: row.control
+                if !channel_holder_named(control) { known = false }
+                held += row.held
+                at += I64{1}
+            }
+            if (held != receivers) { known = false }
+            at = I64{0}
+            loop known && at < count {
+                control: rows_ptr.add(at).control
+                if (walk != I64{0} && !wait_cycle_walk_add(walk, control)) { known = false }
+                if (text != I64{0}) {
+                    if (at > I64{0}) {
+                        wait_cycle_push(text, if (at == count - I64{1}) { rt_static_text(" and ") } else { rt_static_text(", ") })
+                    }
+                    wait_cycle_name(text, control, false)
+                }
+                at += I64{1}
+            }
+        } else {
+            if (receivers != I64{0}) { known = false }
         }
         if known { result = count }
     }
@@ -585,6 +660,7 @@ channel_receive_into: fn(channel_value: I64, out: I64, fill: I64) -> Bool {
             break
         }
         sync_mutex_lock(channel_value)
+        channel_recv_ledger_use(channel_value)
         if channel_pop_locked(channel_value, out) {
             if (fill != I64{0}) { sync_store(fill, I64{1}) }
             received = true
@@ -624,7 +700,9 @@ channel_open_handle: fn(bounded: I64, capacity: I64) -> I64 {
     }
     channel_value: channel_new(bound, I64{0}, I64{0})
     sync_store(wrapping(channel_value + I64{120}), I64{1})
-    ^_: channel_ledger_add(channel_value, scheduler_control_current(), I64{1})
+    current: scheduler_control_current()
+    ^_: channel_ledger_add(channel_value, current, I64{1})
+    ^_: channel_recv_ledger_add(channel_value, current, I64{1})
     channel_retain(channel_value)
     channel_value
 }
@@ -654,6 +732,8 @@ channel_sender_send_core: fn(channel_value: I64, slot: I64, fill: I64, meta: I64
     ^node: I64{0}
     ^reason: I64{0}
     ^accepted: I64{0}
+    control: scheduler_control_current()
+    wait_cycle_note(control, WAIT_CYCLE_SEND, channel_value)
     loop {
         if (scheduler_wait_point_cancel_check() != I64{0} || scheduler_root_cancel_observed()) {
             break
@@ -681,6 +761,7 @@ channel_sender_send_core: fn(channel_value: I64, slot: I64, fill: I64, meta: I64
         }
         if (channel_park_step(channel_value, true, I64{1}, REPLAY_SEND, object, ^park, ^node, ^reason) != I64{0}) { break }
     }
+    wait_cycle_note(control, I64{0}, I64{0})
     channel_park_cleanup(park, node, reason)
     replay_give(ticket)
     accepted
@@ -782,6 +863,7 @@ channel_sender_try_send_core: fn(channel_value: I64, slot: I64, fill: I64, meta:
     channel_retain(channel_value)
     sync_mutex_lock(channel_value)
     ^_: sync_add(wrapping(channel_value + I64{128}), I64{1})
+    ^_: channel_recv_ledger_add(channel_value, scheduler_control_current(), I64{1})
     channel_update(channel_value)
     sync_mutex_unlock(channel_value)
     channel_value
@@ -821,14 +903,18 @@ channel_sender_try_send_core: fn(channel_value: I64, slot: I64, fill: I64, meta:
     object: sync_load(wrapping(channel_value + I64{160}))
     ticket: replay_take(REPLAY_RECEIVER_DROP, object)
     sync_mutex_lock(channel_value)
+    dropped: channel_recv_ledger_add(channel_value, scheduler_control_current(), I64{-1})
     if (sync_add(wrapping(channel_value + I64{128}), I64{-1}) == I64{1}) {
         sync_store(wrapping(channel_value + I64{88}), I64{1})
+        channel_wake_all(channel_value, true)
+    } else if (dropped != I64{0}) {
         channel_wake_all(channel_value, true)
     }
     channel_update(channel_value)
     replay_log(REPLAY_RECEIVER_DROP, object)
     sync_mutex_unlock(channel_value)
     replay_give(ticket)
+    scheduler_control_drop(dropped)
     channel_release(channel_value)
 }
 
@@ -900,6 +986,7 @@ channel_word: fn(channel_value: I64, offset: I64) -> I64 {
     object: sync_load(wrapping(channel_value + I64{160}))
     ticket: replay_take(REPLAY_TRY_RECEIVE, object)
     sync_mutex_lock(channel_value)
+    channel_recv_ledger_use(channel_value)
     ^result: I64{0}
     if (ticket != REPLAY_TRY_RECEIVE + REPLAY_FAILED && sync_load(wrapping(channel_value + I64{16})) != I64{0}) {
         result = coll_slot_new(meta)
@@ -970,6 +1057,8 @@ channel_reserve_send: fn(channel_value: I64, meta: I64) -> I64 {
     ^node: I64{0}
     ^reason: I64{0}
     ^reservation: I64{0}
+    control: scheduler_control_current()
+    wait_cycle_note(control, WAIT_CYCLE_SEND, channel_value)
     loop {
         if (scheduler_wait_point_cancel_check() != I64{0} || scheduler_root_cancel_observed()) {
             break
@@ -997,6 +1086,7 @@ channel_reserve_send: fn(channel_value: I64, meta: I64) -> I64 {
         object: sync_load(wrapping(channel_value + I64{160}))
         if (channel_park_step(channel_value, true, I64{1}, REPLAY_SEND, object, ^park, ^node, ^reason) != I64{0}) { break }
     }
+    wait_cycle_note(control, I64{0}, I64{0})
     channel_park_cleanup(park, node, reason)
     reservation
 }
@@ -1180,6 +1270,7 @@ channel_select_drop_inputs: fn(receivers: I64, count: I64, capacity: I64, conver
             node: registrations + at * I64{24}
             sync_store(wrapping(node + I64{8}), park)
             sync_mutex_lock(chan)
+            channel_recv_ledger_use(chan)
             channel_wait_add(chan, node, false)
             channel_update(chan)
             sync_mutex_unlock(chan)
@@ -1189,6 +1280,14 @@ channel_select_drop_inputs: fn(receivers: I64, count: I64, capacity: I64, conver
         loop at < timer_count {
             sync_store(wrapping(wrapping(converted + at * I64{16}) + I64{8}), scheduler_timer_schedule(sync_load(wrapping(converted + at * I64{16})), park, I64{0}))
             at += I64{1}
+        }
+        ^select_target: I64{0}
+        control: scheduler_control_current()
+        if (timer_count == I64{0} && count > I64{0} && control != I64{0}) {
+            select_target = jet_rt_alloc(I64{16}, I64{8})
+            sync_store(select_target, count)
+            sync_store(wrapping(select_target + I64{8}), receivers)
+            wait_cycle_note(control, WAIT_CYCLE_SELECT, select_target)
         }
         reason: channel_text(I64{2})
         loop {
@@ -1214,6 +1313,10 @@ channel_select_drop_inputs: fn(receivers: I64, count: I64, capacity: I64, conver
             // arm's wait is the clock's, which the reruns don't order.
             if (replay_mode == REPLAY_SCHEDULE && timer_count == I64{0} && schedule_block(REPLAY_SELECT, REPLAY_SCHEDULE_ANY)) { skip }
             if (scheduler_yield(reason, park, I64{-1}) != I64{0}) { break }
+        }
+        if (select_target != I64{0}) {
+            wait_cycle_note(control, I64{0}, I64{0})
+            jet_rt_free(select_target, I64{16}, I64{8})
         }
         jet_rt_string_drop(reason)
         at = I64{0}

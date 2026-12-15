@@ -1,0 +1,34 @@
+CellVal: struct {
+    n: Int,
+}
+
+run: fn() {
+    a: Shared{CellVal{n: 1}}
+    b: Shared{CellVal{n: 2}}
+    { sender: ready_tx, receiver: ready_rx }: channel<Int>(capacity: 2)
+    { sender: go_tx, receiver: go_rx }: channel<Int>(capacity: 2)
+    t1: #Task {
+        _gb: b.guard_edit()
+        ready_tx.send(1) !! panic("r1")
+        _g: go_rx.receive() !! panic("g1")
+        #Transact {
+            a.n = 10
+        }
+        1
+    }
+    t2: #Task {
+        #Transact {
+            a.n = 20
+            ready_tx.send(2) !! panic("r2")
+            _g: go_rx.receive() !! panic("g2")
+            b.n = 30
+        }
+        2
+    }
+    _r1: ready_rx.receive() !! panic("wait r1")
+    _r2: ready_rx.receive() !! panic("wait r2")
+    go_tx.send(1) !! panic("send g1")
+    go_tx.send(2) !! panic("send g2")
+    if t1.join() == .Err(err) { print("{err}") }
+    if t2.join() == .Err(err) { print("{err}") }
+}

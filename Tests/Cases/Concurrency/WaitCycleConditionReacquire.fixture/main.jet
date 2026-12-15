@@ -1,0 +1,29 @@
+State: struct {
+    ready: Bool,
+}
+
+run: fn() {
+    a: Shared{State{ready: false}}
+    b: Shared{State{ready: false}}
+    cond: Condition.new()
+    { sender: ready_tx, receiver: ready_rx }: channel<Int>(capacity: 1)
+    t1: #Task {
+        ga: a.guard_edit()
+        gb: b.guard_edit()
+        ready_tx.send(1) !! panic("ready")
+        ga.wait(cond, fn(s) { s.ready }) !! panic("wait failed")
+        _hold: gb.value.ready
+        1
+    }
+    t2: #Task {
+        _r: ready_rx.receive() !! panic("wait ready")
+        ga: a.guard_edit()
+        ga.value.ready = true
+        cond.notify_all()
+        // Hold `a` while waiting for `b` (held by t1, which needs to reacquire `a`).
+        _gb: b.guard_edit()
+        2
+    }
+    if t1.join() == .Err(err) { print("{err}") }
+    if t2.join() == .Err(err) { print("{err}") }
+}

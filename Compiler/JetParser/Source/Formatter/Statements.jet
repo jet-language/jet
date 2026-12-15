@@ -26,12 +26,12 @@ use {
         MARKER_LIVE,
         MARKER_NONDETERMINISTIC,
         MARKER_POLICY,
+        MARKER_RAW,
         MARKER_REACTIVE,
         MARKER_REGION,
         MARKER_RUNTIME,
         MARKER_SHIELD,
         MARKER_TRANSACT,
-        MARKER_UNSAFE,
         Marker,
         NameRange,
         NamedSpan,
@@ -184,7 +184,7 @@ jfmt_is_ascii_space: fn(byte: U8) -> Bool {
 
 jfmt_policy_key_name: fn(key: PolicyKey) -> String {
     if key == {
-        .Unsafe -> "unsafe"
+        .Unsafe -> "raw"
         .Impure -> "impure"
         .Nondeterministic -> "nondeterministic"
         .DependencyGrant -> "dependency_grant"
@@ -214,11 +214,6 @@ jfmt_policy_value_display: fn(value: PolicyValue) -> String {
         .Forbid -> ".Forbid"
         .Default -> ".Default"
         .GateOnly -> ".GateOnly"
-        .Obligations -> ".Obligations"
-        .Relaxed -> ".Relaxed"
-        .PerSite -> ".PerSite"
-        .Track -> ".Track"
-        .Skip -> ".Skip"
         .Allow -> ".Allow"
         .NoEager -> ".NoEager"
         .Only -> ".Only"
@@ -240,17 +235,16 @@ jfmt_fmt_policy_entry: fn(f: ^JetFmt, declaration: PolicyDeclaration) {
             jfmt_write(^f, ": ")
             jfmt_write(^f, jfmt_policy_value_display(declaration.value))
         }
-        .Enabled | .Forbid | .Default | .GateOnly | .Obligations | .Relaxed | .PerSite | .Track | .Skip | .Allow -> {}
+        .Enabled | .Forbid | .Default | .GateOnly | .Allow -> {}
     }
 }
 
 // The registry row and typed argument values for every dedicated
 // block-construct node, spelled by the marker's MarkerNames.jet constant.
-jfmt_block_marker: fn(f: JetFmt, tables: ASTTables, own: ASTTables, stmt: StmtNode, policies: [PolicyDeclaration]) -> JetFmtBlockMarker? {
+jfmt_block_marker: fn(f: JetFmt, tables: ASTTables, own: ASTTables, stmt: StmtNode) -> JetFmtBlockMarker? {
     if ast_over_stmt_kind(tables, own, stmt) == {
         .Marked -> {
             marked_view: ast_over_stmt_marked(tables, own, stmt)
-            span: marked_view.span
             if marked_view.kind == {
                 .Unsafe(audit, audit_expr) -> {
                     ^args: [JetFmtMarkerArgument]{}
@@ -260,20 +254,7 @@ jfmt_block_marker: fn(f: JetFmt, tables: ASTTables, own: ASTTables, stmt: StmtNo
                         }
                         audit != name_empty() -> { args.push(JetFmtMarkerArgument.Text{value: jfmt_name(f, audit)}) }
                     }
-                    loop declaration in policies {
-                        if declaration.key != PolicyKey.Unsafe { skip }
-                        target: declaration.target ?? skip
-                        if target != span { skip }
-                        tracked: if declaration.value == {
-                            .Track | .Skip -> true
-                            .Enabled | .Limit(_) | .Forbid | .Default | .GateOnly | .Obligations | .Relaxed | .PerSite | .Allow | .NoEager | .Only -> false
-                        }
-                        if !tracked { skip }
-                        // The tracked mode prints as a bare name after its label.
-                        args.push(JetFmtMarkerArgument.Idents{label: Val("obligations"), values: [String]{jfmt_policy_value_display(declaration.value)}})
-                        break
-                    }
-                    Val(JetFmtBlockMarker{name: MARKER_UNSAFE, negated: false, args: args})
+                    Val(JetFmtBlockMarker{name: MARKER_RAW, negated: false, args: args})
                 }
                 .Impure(reason, reason_expr) -> {
                     ^args: [JetFmtMarkerArgument]{}
@@ -317,6 +298,11 @@ jfmt_block_marker: fn(f: JetFmt, tables: ASTTables, own: ASTTables, stmt: StmtNo
                 }
                 .Live -> Val(JetFmtBlockMarker{name: MARKER_LIVE, negated: false, args: [JetFmtMarkerArgument]{}})
                 .AssumeDet(_, reason_expr) -> {
+                    // A bare `#Nondeterministic { … }` holds the parser's unit
+                    // placeholder for its missing reason and prints bare.
+                    if ast_over_expr_kind(tables, own, reason_expr) == .Unit {
+                        return Val(JetFmtBlockMarker{name: MARKER_NONDETERMINISTIC, negated: false, args: [JetFmtMarkerArgument]{}})
+                    }
                     Val(JetFmtBlockMarker{name: MARKER_NONDETERMINISTIC, negated: false, args: [JetFmtMarkerArgument]{JetFmtMarkerArgument.Expr{label: None, borrowed: false, value: reason_expr.copy()}}})
                 }
                 .Transact(_) -> Val(JetFmtBlockMarker{name: MARKER_TRANSACT, negated: false, args: [JetFmtMarkerArgument]{}})
@@ -966,7 +952,7 @@ jfmt_fmt_stmt: fn(tables: ASTTables, own: ASTTables, f: ^JetFmt, stmt: StmtNode)
     }
     if !handled_rules {
         jfmt_fmt_statement_rules(tables, own, ^f, stmt)
-        if jfmt_block_marker(f, tables, own, stmt, f.policy_declarations) == .Val(marker) {
+        if jfmt_block_marker(f, tables, own, stmt) == .Val(marker) {
             jfmt_fmt_block_marker(tables, own, ^f, marker, jfmt_stmt_span(tables, own, stmt).start)
         }
     }
@@ -981,31 +967,9 @@ jfmt_fmt_stmt: fn(tables: ASTTables, own: ASTTables, f: ^JetFmt, stmt: StmtNode)
         .Expr -> {
             expr_view: ast_over_stmt_expr(tables, own, stmt)
             e: expr_view.expr
-            unsafe_assert: if ast_over_expr_kind(tables, own, e) == {
-                .Call -> {
-                    call_view: ast_over_expr_call(tables, own, e)
-                    call: call_view.call.move()
-                    call.name == PARSER_UNSAFE_ASSERT_CALL
-                }
-                .Str | .StrMatchLit | .BinMatchLit | .Int | .Float | .Bool | .Unit | .Char | .ListLit | .MemberSpread | .Spread | .MapLit | .Index | .Slice | .Range | .Ident | .Unary | .Binary | .CompareChain | .UnitLit | .Deref | .RawOf | .Copy | .Place | .Field | .OptField | .MethodCall | .OptMethodCall | .StructLit | .TypedLit | .EnumLit | .Tainted | .Present | .Absent | .Todo | .NoElse | .PatternTest | .Ok | .Err | .Try | .OrFallback | .If | .TupleLit | .Lambda | .CallValue | .PtrFromAddr | .ComptimeName | .Paren | .Pipe | .TypeValue -> false
-            }
-            if {
-                unsafe_assert -> {
-                    if ast_over_expr_kind(tables, own, e) == .Call {
-                        call: ast_over_expr_call(tables, own, e).call
-                        jfmt_write(^f, "assert")
-                        loop index in 0..<call.args.len() {
-                            jfmt_write(^f, if index == 0 { " " } else { ", " })
-                            if parser_ident_view(tables, own, call.args[index].expr) == .Val(word) { jfmt_write(^f, jfmt_name(f, word.name)) }
-                        }
-                    }
-                }
-                else -> {
-                    saved_head: jfmt_expr_stmt_begin(^f)
-                    jfmt_fmt_expr(tables, own, ^f, e, JFMT_PREC_OR_FALLBACK)
-                    f.stmt_head_at = saved_head
-                }
-            }
+            saved_head: jfmt_expr_stmt_begin(^f)
+            jfmt_fmt_expr(tables, own, ^f, e, JFMT_PREC_OR_FALLBACK)
+            f.stmt_head_at = saved_head
         }
         .Val -> {
             val_view: ast_over_stmt_val(tables, own, stmt)

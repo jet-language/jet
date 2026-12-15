@@ -50,6 +50,34 @@ touches: score
 
 A raw word (below) is left out of the set, as the rules leave it out.
 
+When a function calls a value whose row admits module state without naming each
+variable (an erased callback), its touch set is a lower bound: `touches_unknown`
+is `true`, `jet inspect rights` prints `Touches: … unresolved (an erased call
+may reach more)` (`touches_unknown: true` in `--json`), and `jet doc` appends
+`unresolved` on the `touches:` line. Every task and callback check fails closed
+when a touch set is unresolved.
+
+## Scoped `State(g)` entries
+
+A function row or callback type may narrow `State` to one visible `^` module
+variable:
+
+- `State(g)` admits reading and changing `g`.
+- `State.Read(g)` admits reading `g` only.
+- `State.Replace(g)` admits changing `g` (which includes reading it).
+
+Bare `State`, `State.Read`, and `State.Replace` cover every scoped entry of the
+same or narrower mode (`State` covers `State(g)`, `State.Read(g)` and
+`State.Replace(g)`; `State.Read` covers `State.Read(g)`; `State.Replace` covers
+`State.Replace(g)`). A scoped entry covers only entries for the same variable
+(`State(g)` covers `State(g)`, `State.Read(g)` and `State.Replace(g)`, while
+`State.Read(g)` covers only `State.Read(g)` and `State.Replace(g)` covers only
+`State.Replace(g)`), and never covers a bare `State`, `State.Read`, or
+`State.Replace` need. Naming anything other than a visible `^` module variable
+in `State(…)`, `State.Read(…)` or `State.Replace(…)` is refused (E0788).
+Calling a callback whose row names `State(g)` or `State.Read(g)` keeps the
+caller's touch set resolved for `g` instead of marking it unresolved.
+
 |Access|Result|Code|
 |---|---|---|
 |a loop over the variable, with a call in its body that may change it|refused|E0212|

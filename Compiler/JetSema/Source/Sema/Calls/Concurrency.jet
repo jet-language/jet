@@ -654,6 +654,18 @@ sema_call_concurrency_para_fused: fn(type_delta: ^[InternerDelta], tables: ASTTa
         sema_handle_infer_args(^type_delta, tables, chain.para.args, program, environment, ^check)
         sema_call_concurrency_para_discard_stages(^type_delta, tables, chain, 0, program, environment, ^check)
         sema_handle_infer_args(^type_delta, tables, args, program, environment, ^check)
+        ^has_filter: false
+        loop stage_node in chain.stages {
+            if sema_call_concurrency_method_named(program, tables, check, stage_node, "filter") {
+                has_filter = true
+                break
+            }
+        }
+        indexed_method: method == "positions" || method == "zip" || method == "reverse" || method == "indexed" || method == "enumerate"
+        if has_filter && indexed_method {
+            check.diagnostics.push(sema_error("E0311", span, "`.{method}` needs exact item positions, which `.filter` drops from a `.lazy().para()` chain", "Filtering changes how many items survive in each chunk, so exact positions are unknown until the filtered items are collected", "Collect the filtered chain with `.to_list()` before calling `.{method}`, or call `.{method}` before `.filter`"))
+            return SemaMethodSpecialCheck{handled: true, value: None}
+        }
         what: if method == "map" || method == "filter" { "this `.lazy().para()` chain has no end" } else { "a `.lazy().para()` chain has no method `{method}`" }
         check.diagnostics.push(sema_error("E0311", span, what, "A `.lazy().para()` chain runs its `.map` and `.filter` stages fused on workers, and only `.to_list()` or `.fold(seed, step, merge)` ends it", "End the chain with `.to_list()` or `.fold(seed, step, merge)`, then use the list or value it makes"))
         return SemaMethodSpecialCheck{handled: true, value: None}

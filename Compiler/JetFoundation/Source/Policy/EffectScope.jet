@@ -131,11 +131,43 @@ effect_param_args: fn(name: String) -> [EffectValueField] {
 // Single-string call-form values (`Bucket("photos")`) are also handled by
 // `effect_param_has_args` and `effect_param_args` in library-effect checking.
 effect_value_is_valued: fn(name: String) -> Bool {
+    if effect_state_global_arg(name) != None { return false }
     if name.ends_with("}}") && name.contains("{{") { return true }
     if !name.ends_with(")") || !name.contains("(") { return false }
     if effect_scope_is_scoped(name) { return false }
     base: effect_param_base(name)
     base != "Mem.Alloc" && base != "Mem.Stack"
+}
+
+// The module-state effects an entry may narrow to one module variable.
+effect_state_base: fn(base: String) -> Bool {
+    base == "State" || base == "State.Read" || base == "State.Replace"
+}
+
+// The module variable a module-state entry names, as written:
+// `config.level` for `State.Read(config.level)`. An entry is a State base,
+// then one unquoted, non-empty variable path closed by `)`. None for every
+// other name, a quoted text (`State("score")`) included.
+effect_state_global_arg: fn(entry: String) -> String? {
+    if !entry.starts_with("State") || !entry.ends_with(")") { return None }
+    parts: entry.split_once("(") ?? return None
+    if !effect_state_base(parts.before) { return None }
+    global: parts.after.removesuffix(")")
+    if global == "" || global.contains("\"") || global.contains("(") || global.contains(",") || global.contains(" ") { return None }
+    Val(global)
+}
+
+// A module-state entry covers another of the same variable when its base
+// covers the other's base: `State(score)` covers `State.Read(score)` and
+// `State.Replace(score)`. The runtime law already compares two entries of
+// the same base by equality, and a bare `State` covers every entry.
+effect_state_leaf_covers: fn(bound: String, need: String) -> Bool {
+    held: effect_state_global_arg(bound) ?? return false
+    needed: effect_state_global_arg(need) ?? return false
+    if held != needed { return false }
+    held_parts: bound.split_once("(") ?? return false
+    need_parts: need.split_once("(") ?? return false
+    rt_authority.covers(held_parts.before, need_parts.before)
 }
 
 // The effect type a parameterized row entry names (`Bucket` for
@@ -230,6 +262,7 @@ effect_scope_covers: fn(bound: String, need: String) -> Bool {
     if !effect_param_has_args(bound) && effect_param_has_args(need) {
         if rt_authority.covers(bound, effect_param_base(need)) { return true }
     }
+    if effect_state_leaf_covers(bound, need) { return true }
     if authority_package_ffi_as_root(need) == .Val(ffi_need) {
         return rt_authority.covers(bound, ffi_need)
     }
@@ -237,9 +270,9 @@ effect_scope_covers: fn(bound: String, need: String) -> Bool {
 }
 
 // Whether a denial of `bound` refuses `need`: the covers rule, or `bound`
-// covers a root that `need`'s root is a kind of (`!Unsafe` refuses `FFI`,
+// covers a root that `need`'s root is a kind of (`!Raw` refuses `FFI`,
 // `c.FFI`, `python.FFI`, and their scoped instances). Only a denial follows
-// a root's `parent:`: a positive `Unsafe` entry holds no `FFI`.
+// a root's `parent:`: a positive `Raw` entry holds no `FFI`.
 effect_denial_covers: fn(bound: String, need: String) -> Bool {
     if effect_scope_covers(bound, need) { return true }
     if !EFFECT_VOCABULARY_HAS_KINDS { return false }

@@ -11,6 +11,7 @@
 // for denial/reachability facts but are deny-only and never become positive
 // grants.
 use jet_foundation.[
+    AUTHORITY_RAW_ROOT,
     ast_module_is_template,
     ast_module_is_code,
     ast_name_is,
@@ -51,6 +52,7 @@ use jet_foundation.[
     BodyPlace,
     BodyRequireKind,
     BodyTree,
+    builtin_method_may_stop,
     CallArg,
     CompilerThreads,
     CompilerTraceSink,
@@ -71,6 +73,7 @@ use jet_foundation.[
     effect_scope_of_argument,
     effect_scope_published_effect,
     effect_scope_split,
+    effect_state_global_arg,
     effect_value_base,
     effect_value_is_valued,
     FnBody,
@@ -551,6 +554,10 @@ SemaEffectLambdaBound: struct {
     instantiations: [SemaEffectInstantiation]{[SemaEffectInstantiation]{}},
     lambda_node_id: Int{-1},
     pass_charged: Bool{false},
+    // The source the lambda's body covers (sema_effect_lambda_extent), where
+    // its owner records the module state it touches; None for a bound that
+    // holds no lambda.
+    extent: Span?{None},
 }
 
 // An HTTP route handler lambda of a safe method (GET, HEAD, OPTIONS) or an
@@ -803,10 +810,11 @@ SemaEffectNodeRare: struct {
     value_edges: [String]{[String]{}},
     value_targets: [Int]{[Int]{}},
     // The calls this body makes into code a value picks at run time, which
-    // no edge follows and no closed row keeps from module state: a function
-    // value, or a field or trait dispatch with no bound
-    // (sema_effect_node_add_erased). Each may touch any module variable.
-    erased_calls: [TEffectSpan]{[TEffectSpan]{}},
+    // no edge follows: a function value, or a field or trait dispatch, with
+    // what its bound lets that code do to module state
+    // (sema_effect_node_add_erased). One with no bound may touch any module
+    // variable.
+    erased_calls: [SemaEffectErasedCall]{[SemaEffectErasedCall]{}},
     // The module state this body writes (TEffectFacts.module_writes).
     module_writes: [TEffectSpan]{[TEffectSpan]{}},
     // The changeable module state this body reads (TEffectFacts.module_reads).
@@ -956,15 +964,59 @@ sema_effect_row_admits_state: fn(bound: [String]) -> Bool {
     false
 }
 
-// Records a call at `span` into code a value picks at run time
-// (SemaEffectNodeRare.erased_calls), named `label`. Core records none: a
-// function value a user hands Core fills a parameter, and the user's call
-// is charged with what it passes (PassThrough.jet).
+// A call into code a value picks at run time (SemaEffectNodeRare.erased_calls),
+// named `label`, and what its bound lets that code do to module state: the
+// module variables it may read and change by name, or any it may read
+// (`any_read`) or change (`any_write`).
+SemaEffectErasedCall: struct {
+    label: String,
+    span: Span,
+    reads: [String]{[String]{}},
+    writes: [String]{[String]{}},
+    any_read: Bool{false},
+    any_write: Bool{false},
+}
+
+// Whether the erased call touches module state it does not name.
+sema_effect_erased_unknown: fn(erased: SemaEffectErasedCall) -> Bool {
+    erased.any_read || erased.any_write
+}
+
+// Records a call at `span` into code a value picks at run time with no
+// bound (SemaEffectNodeRare.erased_calls), named `label`: it may change any
+// module variable. Core records none: a function value a user hands Core
+// fills a parameter, and the user's call is charged with what it passes
+// (PassThrough.jet).
 sema_effect_node_add_erased: fn(nodes: ^[SemaEffectNode], node_index: Int, label: ^^String, span: Span) {
     if module_is_core(nodes[node_index].module_identity) { return }
     sema_effect_node_rare_open(^nodes[node_index])
     if nodes[node_index].rare.in_place() == .Val(rare) {
-        rare.erased_calls.push(TEffectSpan{name: label, span: span})
+        rare.erased_calls.push(SemaEffectErasedCall{label: label, span: span, any_write: true})
+    }
+}
+
+// As sema_effect_node_add_erased, for a call whose closed row or `#FX`
+// ceiling `bound` admits module state: `State(g)` and `State.Replace(g)`
+// change `g`, `State.Read(g)` reads it, bare `State.Read` may read any
+// variable, and bare `State` or `State.Replace` may change any.
+sema_effect_node_add_erased_bounded: fn(nodes: ^[SemaEffectNode], node_index: Int, label: ^^String, span: Span, bound: [String]) {
+    if module_is_core(nodes[node_index].module_identity) { return }
+    ^erased: SemaEffectErasedCall{label: label, span: span}
+    loop name in bound {
+        if sema_effect_root(name) != "State" { skip }
+        if effect_state_global_arg(name) == .Val(global) {
+            if name.starts_with("State.Read(") {
+                ^_: sema_effect_set_add(^erased.reads, global)
+            } else {
+                ^_: sema_effect_set_add(^erased.writes, global)
+            }
+            skip
+        }
+        if name == SEMA_EFFECT_STATE_READ { erased.any_read = true } else { erased.any_write = true }
+    }
+    sema_effect_node_rare_open(^nodes[node_index])
+    if nodes[node_index].rare.in_place() == .Val(rare) {
+        rare.erased_calls.push(erased.move())
     }
 }
 
@@ -1622,6 +1674,9 @@ sema_effect_parse_name: fn(name: String) -> String? {
     // A value (`Bucket{name: "photos"}`) names a package's struct effect
     // (Library.jet), never a Prelude one.
     if name == "" || name.starts_with("..") || effect_value_is_valued(name) { return None }
+    // A module-state entry names one module variable (`State(score)`); the
+    // effect pass resolves the variable (E0788).
+    if effect_state_global_arg(name) != None { return Val(name) }
     ^base: name
     scoped: effect_scope_split(name)
     if scoped.scope == .Val(scope) {
@@ -1925,36 +1980,6 @@ sema_effect_positive_panic: fn(span: Span) -> Diagnostic {
     sema_error("E0751", span, "`Panic` can't be granted, only denied", "`Panic` is a deny-only effect row; no positive effect bound or authority can grant it", "drop `Panic` from the list, or write `-[!Panic]>`")
 }
 
-// A checked String argument that is not a literal (`#Unsafe(reason)`) is a
-// reason; the rule's signature check owns its type.
-sema_effect_check_unsafe_region: fn(reason: String?, has_reason_expr: Bool, span: Span, diagnostics: ^[Diagnostic]) -> Bool {
-    if (reason ?? "").len() > 0 || (reason == None && has_reason_expr) { return true }
-    diagnostics.push(sema_error("E3112", span, "an `#Unsafe` block needs a reason", "every unsafe gate records why its unchecked operations preserve memory safety", "write `#Unsafe(\"why this is safe\") {{ … }}`"))
-    false
-}
-
-sema_effect_check_unsafe_function_reason: fn(reason: String?, span: Span, diagnostics: ^[Diagnostic]) -> Bool {
-    if (reason ?? "").len() > 0 { return true }
-    diagnostics.push(sema_error("E3112", span, "an `#Unsafe` function needs a reason", "every unsafe function records why callers can rely on its unchecked contract", "write `#Unsafe(\"why this is safe\") name: fn …`"))
-    false
-}
-
-sema_effect_check_unsafe_function: fn(source: SemaEffectFunctionSource, diagnostics: ^[Diagnostic]) -> Bool {
-    if !source.is_unsafe { return true }
-    sema_effect_check_unsafe_function_reason(source.unsafe_reason, source.unsafe_span ?? source.span, ^diagnostics)
-}
-
-sema_effect_require_unsafe_call: fn(callee: String, callee_is_unsafe: Bool, audited: Bool, span: Span, diagnostics: ^[Diagnostic]) -> Bool {
-    if !callee_is_unsafe || audited { return true }
-    diagnostics.push(sema_error("E3103", span, "`{callee}` is an `#Unsafe` function", "its contract can't be checked by the compiler, so the caller must vouch for it", "call it inside `#Unsafe(\"…\") {{ … }}`"))
-    false
-}
-
-sema_effect_check_tfunc_unsafe: fn(function: FnBody, diagnostics: ^[Diagnostic]) -> Bool {
-    if !function.is_unsafe { return true }
-    sema_effect_check_unsafe_function_reason(function.unsafe_gate.map(fn(gate) { gate.reason }), function.source_span, ^diagnostics)
-}
-
 // `e0740`: the span is the row's first entry. A need that another need in
 // the same list covers (a leaf under its listed root, a scoped need under
 // its bare name) is not named twice.
@@ -2002,7 +2027,7 @@ sema_effect_prohibited_diagnostic: fn(node: SemaEffectNode, reached: [String], p
     }
     if unsafe_reach == .Val(reach) {
         opener: sema_effect_panic_site_name(node, reach.steps)
-        diagnostic: sema_error("E0749", span, "`{node.name}` reaches `#Unsafe` code, but Unsafe is denied here", "`{opener}` {sema_effect_unsafe_gate_text(reach.gate)}; `{node.name}` and every callee it can reach must stay out of `#Unsafe` code when Unsafe is denied", "remove the `#Unsafe` gate from `{opener}` or stop calling it, or drop the `-[{declared}]>` prohibition")
+        diagnostic: sema_error("E0749", span, "`{node.name}` reaches `#Raw` code, but Raw is denied here", "`{opener}` {sema_effect_unsafe_gate_text(reach.gate)}; `{node.name}` and every callee it can reach must stay out of `#Raw` code when Raw is denied", "remove the `#Raw` gate from `{opener}` or stop calling it, or drop the `-[{declared}]>` prohibition")
         return diagnostic_with_rights(diagnostic, "invocation", sema_effect_panic_chain(node.name, reach.steps), [String]{}, None)
     }
     diagnostic: sema_error("E0749", span, "`{node.name}` reaches the `{reached_list}` effect, which it prohibits with `-[{declared}]>`", "a `-[{declared}]>` row means the function and every callee it can reach must not use `{reached_list}`", "remove the call that introduces `{reached_list}`, or drop the `-[{declared}]>` prohibition")
@@ -2039,10 +2064,10 @@ sema_effect_package_denied_diagnostic: fn(node: SemaEffectNode, reached: [String
     if unsafe_reach == .Val(reach) {
         opener: sema_effect_panic_site_name(node, reach.steps)
         if reach.ffi != "" {
-            diagnostic: sema_error("E0749", node.name_span, "`{node.name}` reaches the `{reach.ffi}` effect, but {denier} denies Unsafe with `authority: {{ deny: [{denied}] }}`", "`{opener}` uses the `{reach.ffi}` foreign effect (a kind of `Unsafe`); every function in the package and every callee it can reach must stay out of foreign and `#Unsafe` code when Unsafe is denied", "remove `{reach.ffi}` from `{opener}` or stop calling it, or {undo}")
+            diagnostic: sema_error("E0749", node.name_span, "`{node.name}` reaches the `{reach.ffi}` effect, but {denier} denies Raw with `authority: {{ deny: [{denied}] }}`", "`{opener}` uses the `{reach.ffi}` foreign effect (a kind of `Raw`); every function in the package and every callee it can reach must stay out of foreign and `#Raw` code when Raw is denied", "remove `{reach.ffi}` from `{opener}` or stop calling it, or {undo}")
             return diagnostic_with_rights(diagnostic, "invocation", sema_effect_panic_chain(node.name, reach.steps), [String]{}, None)
         }
-        diagnostic: sema_error("E0749", node.name_span, "`{node.name}` reaches `#Unsafe` code, but {denier} denies Unsafe with `authority: {{ deny: [{denied}] }}`", "`{opener}` {sema_effect_unsafe_gate_text(reach.gate)}; every function in the package and every callee it can reach must stay out of `#Unsafe` code when Unsafe is denied", "remove the `#Unsafe` gate from `{opener}` or stop calling it, or {undo}")
+        diagnostic: sema_error("E0749", node.name_span, "`{node.name}` reaches `#Raw` code, but {denier} denies Raw with `authority: {{ deny: [{denied}] }}`", "`{opener}` {sema_effect_unsafe_gate_text(reach.gate)}; every function in the package and every callee it can reach must stay out of `#Raw` code when Raw is denied", "remove the `#Raw` gate from `{opener}` or stop calling it, or {undo}")
         return diagnostic_with_rights(diagnostic, "invocation", sema_effect_panic_chain(node.name, reach.steps), [String]{}, None)
     }
     row: if organization == "" { "a package `deny` row" } else { "an organization `deny` row" }
@@ -2427,6 +2452,174 @@ sema_effect_collect_tracked_storage_touches: fn(nodes: [SemaEffectNode], index: 
     }
 }
 
+// What a body and every function it reaches do to module state, by name
+// where a name is known: the module variables read and changed, through a
+// direct touch or an erased call's bound (SemaEffectErasedCall), whether an
+// erased call may read (`any_read`) or change (`any_write`) one it does not
+// name, and whether a touch names no variable at all (`unnamed`: a `Shared`
+// holder, a held write, or a call whose callee is unknown).
+SemaEffectStateReach: struct {
+    reads: [String]{[String]{}},
+    writes: [String]{[String]{}},
+    any_read: Bool{false},
+    any_write: Bool{false},
+    unnamed: Bool{false},
+}
+
+// Whether `reach` holds a touch the names in it do not account for.
+sema_effect_state_reach_open: fn(reach: SemaEffectStateReach) -> Bool {
+    reach.any_read || reach.any_write || reach.unnamed
+}
+
+priv sema_effect_span_within: fn(span: Span, within: Span?) -> Bool {
+    outer: within ?? return true
+    span.start >= outer.start && span.end <= outer.end
+}
+
+// Adds `node`'s erased calls to `reach`, and its own module-state touches
+// unless `erased_only`: only those whose span is inside `within` when one
+// is given (a lambda's extent, sema_effect_lambda_extent).
+sema_effect_state_reach_add_node: fn(node: SemaEffectNode, within: Span?, erased_only: Bool, reach: ^SemaEffectStateReach) {
+    if !erased_only && node.maximal && within == None { reach.unnamed = true }
+    rare: node.rare ?? return
+    if !erased_only {
+        loop write in rare.module_writes {
+            if !sema_effect_span_within(write.span, within) { skip }
+            if write.storage { ^_: sema_effect_set_add(^reach.writes, write.name) } else { reach.unnamed = true }
+        }
+        loop read in rare.module_reads {
+            if !sema_effect_span_within(read.span, within) { skip }
+            if read.storage { ^_: sema_effect_set_add(^reach.reads, read.name) } else { reach.unnamed = true }
+        }
+    }
+    loop erased in rare.erased_calls {
+        if !sema_effect_span_within(erased.span, within) { skip }
+        sema_effect_set_union(^reach.reads, erased.reads)
+        sema_effect_set_union(^reach.writes, erased.writes)
+        if erased.any_read { reach.any_read = true }
+        if erased.any_write { reach.any_write = true }
+    }
+}
+
+// Collects into `reach` what `index` and every function it calls or takes
+// as a value do to module state (SemaEffectStateReach): only through
+// erased calls when `erased_only`.
+sema_effect_collect_state_reach: fn(nodes: [SemaEffectNode], index: Int, erased_only: Bool, seen: ^[Bool], visited: ^[Int], reach: ^SemaEffectStateReach) {
+    if seen[index] { return }
+    seen[index] = true
+    visited.push(index)
+    sema_effect_state_reach_add_node(nodes[index], None, erased_only, ^reach)
+    calls: nodes[index].call_targets.len()
+    loop position in 0..<(calls + sema_effect_node_value_count(nodes[index])) {
+        target: if position < calls { nodes[index].call_targets[position] } else { sema_effect_node_value_target(nodes[index], position - calls) }
+        if target < 0 { skip }
+        sema_effect_collect_state_reach(nodes, target, erased_only, ^seen, ^visited, ^reach)
+    }
+}
+
+// Adds to `reach` what `index` reaches in module state
+// (sema_effect_collect_state_reach), leaving `seen` clear.
+sema_effect_state_reach_add: fn(nodes: [SemaEffectNode], index: Int, erased_only: Bool, seen: ^[Bool], visited: ^[Int], reach: ^SemaEffectStateReach) {
+    sema_effect_collect_state_reach(nodes, index, erased_only, ^seen, ^visited, ^reach)
+    loop row in visited { seen[row] = false }
+    visited.clear()
+}
+
+// Whether a row names a module variable (`State(score)`,
+// `State.Read(config.level)`), so the bare `State` leaves checked against it
+// are first narrowed to the variables they stand for
+// (sema_effect_state_needs).
+sema_effect_row_names_state: fn(row: [String]) -> Bool {
+    loop name in row {
+        if sema_effect_root(name) == "State" && effect_state_global_arg(name) != None { return true }
+    }
+    false
+}
+
+// How `row` or `denied` spells module variable `global` (a touch records
+// the name a body writes): the entry argument that is `global` or ends in
+// `.{global}` (`config.level` for a touch of `level`), else `global` itself.
+priv sema_effect_state_spelling: fn(row: [String], denied: [String], global: String) -> String {
+    loop name in row {
+        written: effect_state_global_arg(name) ?? skip
+        if written == global || written.ends_with(".{global}") { return written }
+    }
+    loop name in denied {
+        written: effect_state_global_arg(name) ?? skip
+        if written == global || written.ends_with(".{global}") { return written }
+    }
+    "{global}"
+}
+
+// `inferred` with each bare `State` leaf narrowed to the module variables
+// `reach` says it stands for, so the one covers law (effect_scope_covers)
+// checks it against `row`, which names variables: `State.Replace` becomes
+// `State.Replace(g)` for each variable changed and `State.Read` becomes
+// `State.Read(g)` for each one read, each spelled as `row` spells it. A
+// leaf `reach` does not account for (an erased call with no named bound, a
+// `Shared` holder, an unknown callee) stays bare, which a named row
+// refuses: the check fails closed. Each name in `denied` that names a
+// variable is added when `reach` is open, so a named denial refuses code
+// that may touch any variable.
+sema_effect_state_needs: fn(inferred: [String], reach: SemaEffectStateReach, row: [String], denied: [String]) -> [String] {
+    open: sema_effect_state_reach_open(reach)
+    ^needs: [String]{}
+    loop name in inferred {
+        if !open && name == SEMA_EFFECT_STATE_READ && reach.reads.len() > 0 {
+            loop global in reach.reads { ^_: sema_effect_set_add(^needs, "State.Read({sema_effect_state_spelling(row, denied, global)})") }
+            skip
+        }
+        if !open && name == SEMA_EFFECT_STATE_REPLACE && reach.writes.len() > 0 {
+            loop global in reach.writes { ^_: sema_effect_set_add(^needs, "State.Replace({sema_effect_state_spelling(row, denied, global)})") }
+            skip
+        }
+        ^_: sema_effect_set_add(^needs, name)
+    }
+    if open {
+        loop name in denied {
+            if effect_state_global_arg(name) != None { ^_: sema_effect_set_add(^needs, name) }
+        }
+    }
+    needs
+}
+
+// Each node's unknown-touch level (TEffectFacts.touches_unknown and
+// touches_unknown_write): 2 when an erased call it makes or reaches may
+// change a module variable it does not name, 1 when one may only read
+// one, else 0. Carried up `callers` and `extra_callers` as
+// sema_effect_solve_touches carries names.
+sema_effect_solve_touches_unknown: fn(nodes: [SemaEffectNode], callers: [[Int]], extra_callers: [[Int]]) -> [Int] {
+    ^levels: ([loop _ in nodes { 0 }])
+    ^pending: [Int]{}
+    loop (index, node) in nodes {
+        rare: node.rare ?? skip
+        loop erased in rare.erased_calls {
+            level: if erased.any_write { 2 } else if erased.any_read { 1 } else { 0 }
+            if level > levels[index] { levels[index] = level }
+        }
+        if levels[index] > 0 { pending.push(index) }
+    }
+    ^cursor: 0
+    loop cursor < pending.len() {
+        incoming: pending[cursor]
+        cursor += 1
+        level: levels[incoming]
+        loop caller in callers[incoming] {
+            if level > levels[caller] {
+                levels[caller] = level
+                pending.push(caller)
+            }
+        }
+        loop caller in extra_callers[incoming] {
+            if level > levels[caller] {
+                levels[caller] = level
+                pending.push(caller)
+            }
+        }
+    }
+    levels
+}
+
 // Whether a `BodyCoreClosureKind.Spawn` is unscoped: either started outside
 // any `#Task(.Group)` (`group == None`) or spawned through a `Group` parameter
 // (whose opener cannot see the child's borrows).
@@ -2447,7 +2640,7 @@ sema_effect_guest_export_storage_diagnostic: fn(nodes: [SemaEffectNode], path: [
     chain: [loop step in path { nodes[step].chain_name.copy() }]
     what: if path.len() == 1 { "`#Export(c)` `{node.name}` uses changeable module state `{touch.name}`" } else { "`#Export(c)` `{node.name}` reaches changeable module state `{touch.name}`" }
     why: if path.len() == 1 { "a C host can call `#Export(c)` `{node.name}` on any thread, where accessing changeable module state `{touch.name}` would race Jet tasks" } else { "a C host can call `#Export(c)` `{node.name}` on any thread, and {chain.join(" → ")} touches changeable module state `{touch.name}`" }
-    diagnostic: sema_error("E3219", node.name_span, what, why, "pass `{touch.name}` as a parameter, keep shared state in `Shared{{…}}`, or confine every write to `{touch.name}` inside `#Unsafe`")
+    diagnostic: sema_error("E3219", node.name_span, what, why, "pass `{touch.name}` as a parameter, keep shared state in `Shared{{…}}`, or confine every write to `{touch.name}` inside `#Raw`")
     diagnostic_with_rights(diagnostic, "export", chain, [String]{}, None)
 }
 
@@ -2513,16 +2706,17 @@ sema_effect_widen_extent: fn(tree: BodyTree, node_id: Int, extent: ^Span) {
 
 // E1102, failing closed: a task started outside a lexical `#Task(.Group)`
 // reaches an erased call, whose code a value picks at run time and may touch
-// any module variable. First a call the spawning body makes inside the
-// task's own expression (a value it hands a parameter is charged to it,
-// PassThrough.jet), then the first one reached through what the task calls.
+// module state: the variables its bound names, else any. First a call the
+// spawning body makes inside the task's own expression (a value it hands a
+// parameter is charged to it, PassThrough.jet), then the first one reached
+// through what the task calls.
 sema_effect_unscoped_task_erased_diagnostic: fn(tree: BodyTree, executable: BodyLambda, nodes: [SemaEffectNode], spawner: Int, targets: [Int], spawn_span: Span, seen: ^[Bool], visited: ^[Int]) -> Diagnostic? {
     if spawner >= 0 {
         if nodes[spawner].rare == .Val(rare) && rare.erased_calls.len() > 0 {
             extent: sema_effect_lambda_extent(tree, executable)
             loop erased in rare.erased_calls {
                 if erased.span.start >= extent.start && erased.span.end <= extent.end {
-                    return Val(sema_effect_task_erased_error(erased.name, [String]{erased.name.copy()}, spawn_span))
+                    return Val(sema_effect_task_erased_error(erased, [String]{"{erased.label}"}, spawn_span))
                 }
             }
         }
@@ -2533,17 +2727,26 @@ sema_effect_unscoped_task_erased_diagnostic: fn(tree: BodyTree, executable: Body
         visited.clear()
         if path.len() == 0 { skip }
         rare: nodes[path[path.len() - 1]].rare ?? skip
-        label: rare.erased_calls[0].name
+        erased: rare.erased_calls[0]
         ^chain: [loop step in path { nodes[step].chain_name.copy() }]
-        chain.push(label.copy())
-        return Val(sema_effect_task_erased_error(label, chain, spawn_span))
+        chain.push("{erased.label}")
+        return Val(sema_effect_task_erased_error(erased, chain, spawn_span))
     }
     None
 }
 
-sema_effect_task_erased_error: fn(label: String, chain: [String], spawn_span: Span) -> Diagnostic {
+// The E1102 an unscoped task gets for erased call `erased`: one whose bound
+// names a single module variable names it, else any module state.
+sema_effect_task_erased_error: fn(erased: SemaEffectErasedCall, chain: [String], spawn_span: Span) -> Diagnostic {
+    label: erased.label
+    named: !sema_effect_erased_unknown(erased) && erased.writes.len() + erased.reads.len() == 1
+    what: if {
+        named && erased.writes.len() == 1 -> "this task calls `{label}`, whose code may change module variable `{erased.writes[0]}`"
+        named -> "this task calls `{label}`, whose code may read module variable `{erased.reads[0]}`"
+        else -> "this task calls `{label}`, whose code may reach changeable module state"
+    }
     why: "a task started outside a lexical `#Task(.Group)` may outlive its starter, and `{label}` runs whatever code its value holds ({chain.join(" → ")}), which may touch changeable module state"
-    diagnostic: sema_error("E1102", spawn_span, "this task calls `{label}`, whose code may reach changeable module state", why, "bound `{label}` with an effect row or `#FX` cap without `State` (such as `-[]>`), spawn the task inside a `#Task(.Group)`, or keep shared state in `Shared{{…}}`")
+    diagnostic: sema_error("E1102", spawn_span, what, why, "bound `{label}` with an effect row or `#FX` cap without `State` (such as `-[]>`), spawn the task inside a `#Task(.Group)`, or keep shared state in `Shared{{…}}`")
     diagnostic_with_rights(diagnostic, "task", chain, [String]{}, None)
 }
 
@@ -2581,6 +2784,20 @@ SemaEffectGroupChild: struct {
     direct_writes: [String],
     trans_reads: [String],
     trans_writes: [String],
+    // Whether an erased call the child makes or reaches may read or change
+    // a module variable its bound does not name (SemaEffectErasedCall).
+    any_read: Bool{false},
+    any_write: Bool{false},
+}
+
+// Whether a group child touches any module variable, or may.
+priv sema_effect_group_child_touches: fn(child: SemaEffectGroupChild) -> Bool {
+    child.any_read || child.any_write || child.direct_reads.len() > 0 || child.direct_writes.len() > 0 || child.trans_reads.len() > 0 || child.trans_writes.len() > 0
+}
+
+// Whether a group child changes any module variable, or may.
+priv sema_effect_group_child_writes: fn(child: SemaEffectGroupChild) -> Bool {
+    child.any_write || child.direct_writes.len() > 0 || child.trans_writes.len() > 0
 }
 
 // Collects every `CoreClosureCall(.Spawn(...))` node offset reachable inside a
@@ -2762,7 +2979,7 @@ sema_effect_collect_lambda_targets: fn(tree: BodyTree, lambda: BodyLambda, calls
 // races are already reported at expression spans in TaskGroups.jet), for
 // transitive non-sendable storage globals (`E1102`), and for `.detach()` on a
 // handle whose child transitively touches a storage global.
-sema_effect_group_record_child: fn(tree: BodyTree, group_name: String, binding: String?, executable: BodyLambda, spawn_span: Span, in_loop: Bool, tracked: NameTable, nodes: [SemaEffectNode], calls: SemaEffectCallIndex, raw_words: NameTable, seen: ^[Bool], visited: ^[Int], children: ^[SemaEffectGroupChild], out: ^[Diagnostic]) {
+sema_effect_group_record_child: fn(tree: BodyTree, group_name: String, binding: String?, executable: BodyLambda, spawn_span: Span, in_loop: Bool, tracked: NameTable, nodes: [SemaEffectNode], calls: SemaEffectCallIndex, raw_words: NameTable, spawner: Int, seen: ^[Bool], visited: ^[Int], children: ^[SemaEffectGroupChild], out: ^[Diagnostic]) {
     ^direct_reads: [String]{}
     ^direct_writes: [String]{}
     ^trans_reads: [String]{}
@@ -2785,12 +3002,39 @@ sema_effect_group_record_child: fn(tree: BodyTree, group_name: String, binding: 
         loop row in visited { seen[row] = false }
         visited.clear()
     }
+    // An erased call the child makes, or one a function it calls makes,
+    // touches the module variables its bound names, else any of them.
+    ^erased: SemaEffectStateReach{}
+    if spawner >= 0 {
+        sema_effect_state_reach_add_node(nodes[spawner], Val(sema_effect_lambda_extent(tree, executable)), true, ^erased)
+    }
+    loop target in targets {
+        sema_effect_state_reach_add(nodes, target, true, ^seen, ^visited, ^erased)
+    }
+    loop g in erased.reads {
+        if name_find(raw_words, g) == None { ^_: sema_effect_set_add(^trans_reads, g) }
+    }
+    loop g in erased.writes {
+        if name_find(raw_words, g) == None { ^_: sema_effect_set_add(^trans_writes, g) }
+    }
     if in_loop && trans_writes.len() > 0 {
         global_name: trans_writes[0]
         out.push(sema_error("E1101", spawn_span, "`{global_name}` is written by concurrent children of `{group_name}`", "each iteration spawns a child that calls a function writing changeable module state `{global_name}`, which holds the whole global and races sibling iterations", "move the write after `{group_name}` ends, or share `{global_name}` with `Shared{{…}}`"))
+    } else if in_loop && erased.any_write {
+        out.push(sema_error("E1101", spawn_span, "a child of `{group_name}` may change module state its siblings use", "each iteration spawns a child that calls code a value picks at run time, which may change any module variable and race sibling iterations", "bound the called value with a row that names the variables it changes, such as `-[State(score)]>`, or move the call after `{group_name}` ends"))
     }
+    touches_any: erased.any_read || erased.any_write || direct_reads.len() > 0 || direct_writes.len() > 0 || trans_reads.len() > 0 || trans_writes.len() > 0
+    writes_any: erased.any_write || direct_writes.len() > 0 || trans_writes.len() > 0
+    ^unknown_reported: false
     ^reported: name_table_sized(4)
     loop prev in children {
+        // A child whose erased call may change any variable races every
+        // sibling that touches one; one that may read any races every
+        // sibling that changes one.
+        if !unknown_reported && ((erased.any_write && sema_effect_group_child_touches(prev)) || (prev.any_write && touches_any) || (erased.any_read && sema_effect_group_child_writes(prev)) || (prev.any_read && writes_any)) {
+            unknown_reported = true
+            out.push(sema_error("E1101", spawn_span, "a child of `{group_name}` may touch module state a sibling uses", "children of `{group_name}` run concurrently, and one calls code a value picks at run time, which may read or change any module variable", "bound the called value with a row that names the variables it touches, such as `-[State(score)]>`, or move the call after `{group_name}` ends"))
+        }
         loop g in trans_writes {
             if name_find(reported, g) == None && (prev.direct_reads.contains(g) || prev.direct_writes.contains(g) || prev.trans_reads.contains(g) || prev.trans_writes.contains(g)) {
                 ^_: name_intern(^reported, g)
@@ -2816,16 +3060,16 @@ sema_effect_group_record_child: fn(tree: BodyTree, group_name: String, binding: 
             }
         }
     }
-    children.push(SemaEffectGroupChild{binding: binding.copy(), span: spawn_span, direct_reads: direct_reads, direct_writes: direct_writes, trans_reads: trans_reads, trans_writes: trans_writes})
+    children.push(SemaEffectGroupChild{binding: binding.copy(), span: spawn_span, direct_reads: direct_reads, direct_writes: direct_writes, trans_reads: trans_reads, trans_writes: trans_writes, any_read: erased.any_read, any_write: erased.any_write})
 }
 
-sema_effect_group_check_opener_expr: fn(tree: BodyTree, group_name: String, node_id: Int, tracked: NameTable, nodes: [SemaEffectNode], calls: SemaEffectCallIndex, raw_words: NameTable, seen: ^[Bool], visited: ^[Int], children: ^[SemaEffectGroupChild], in_loop: Bool, let_binding: String?, out: ^[Diagnostic]) {
+sema_effect_group_check_opener_expr: fn(tree: BodyTree, group_name: String, node_id: Int, tracked: NameTable, nodes: [SemaEffectNode], calls: SemaEffectCallIndex, raw_words: NameTable, spawner: Int, seen: ^[Bool], visited: ^[Int], children: ^[SemaEffectGroupChild], in_loop: Bool, let_binding: String?, out: ^[Diagnostic]) {
     node: body_node(tree, node_id)
     if node.kind == .CoreClosureCall(closure_kind) {
         if closure_kind == .Spawn(group, _, _, executable) {
             if group == .Val(group_id) {
                 if body_node(tree, group_id).kind == .Local(local) && local.name == group_name {
-                    sema_effect_group_record_child(tree, group_name, let_binding, executable, node.span, in_loop, tracked, nodes, calls, raw_words, ^seen, ^visited, ^children, ^out)
+                    sema_effect_group_record_child(tree, group_name, let_binding, executable, node.span, in_loop, tracked, nodes, calls, raw_words, spawner, ^seen, ^visited, ^children, ^out)
                     return
                 }
             }
@@ -2919,10 +3163,10 @@ sema_effect_group_check_opener_expr: fn(tree: BodyTree, group_name: String, node
     }
     ^walk_children_3020: [Int]{}
     body_each_node_kind_child(tree, node.kind, fn(^walk_children_3020, child: Int) { walk_children_3020.push(child) })
-    loop child in walk_children_3020 { sema_effect_group_check_opener_expr(tree, group_name, child, tracked, nodes, calls, raw_words, ^seen, ^visited, ^children, in_loop, None, ^out) }
+    loop child in walk_children_3020 { sema_effect_group_check_opener_expr(tree, group_name, child, tracked, nodes, calls, raw_words, spawner, ^seen, ^visited, ^children, in_loop, None, ^out) }
 }
 
-sema_effect_group_check_stmts: fn(tree: BodyTree, group_name: String, stmts: [Int], tracked: NameTable, nodes: [SemaEffectNode], calls: SemaEffectCallIndex, raw_words: NameTable, seen: ^[Bool], visited: ^[Int], children: ^[SemaEffectGroupChild], in_loop: Bool, out: ^[Diagnostic]) {
+sema_effect_group_check_stmts: fn(tree: BodyTree, group_name: String, stmts: [Int], tracked: NameTable, nodes: [SemaEffectNode], calls: SemaEffectCallIndex, raw_words: NameTable, spawner: Int, seen: ^[Bool], visited: ^[Int], children: ^[SemaEffectGroupChild], in_loop: Bool, out: ^[Diagnostic]) {
     loop stmt_id in stmts {
         offset: stmt_id - tree.stmt_base
         if offset < 0 || offset >= tree.stmts.len() { skip }
@@ -2930,7 +3174,7 @@ sema_effect_group_check_stmts: fn(tree: BodyTree, group_name: String, stmts: [In
         if statement == {
             .TaskGroup(_, _, _, _) -> skip
             .Let(local, _, init_id, _) -> {
-                sema_effect_group_check_opener_expr(tree, group_name, init_id, tracked, nodes, calls, raw_words, ^seen, ^visited, ^children, in_loop, Val(local.name), ^out)
+                sema_effect_group_check_opener_expr(tree, group_name, init_id, tracked, nodes, calls, raw_words, spawner, ^seen, ^visited, ^children, in_loop, Val(local.name), ^out)
             }
             .Assign(place, _, value, _, span) -> {
                 if children.len() > 0 && place == .Expr(target_id) {
@@ -2943,54 +3187,54 @@ sema_effect_group_check_stmts: fn(tree: BodyTree, group_name: String, stmts: [In
                         }
                     }
                 }
-                sema_effect_group_check_opener_expr(tree, group_name, value, tracked, nodes, calls, raw_words, ^seen, ^visited, ^children, in_loop, None, ^out)
+                sema_effect_group_check_opener_expr(tree, group_name, value, tracked, nodes, calls, raw_words, spawner, ^seen, ^visited, ^children, in_loop, None, ^out)
             }
             .If(condition, then_body, else_body, _, _) -> {
                 ^cond_children: [Int]{}
                 body_each_if_cond_child(tree, condition, fn(^cond_children, child: Int) { cond_children.push(child) })
                 loop child in cond_children {
-                    sema_effect_group_check_opener_expr(tree, group_name, child, tracked, nodes, calls, raw_words, ^seen, ^visited, ^children, in_loop, None, ^out)
+                    sema_effect_group_check_opener_expr(tree, group_name, child, tracked, nodes, calls, raw_words, spawner, ^seen, ^visited, ^children, in_loop, None, ^out)
                 }
-                sema_effect_group_check_stmts(tree, group_name, then_body, tracked, nodes, calls, raw_words, ^seen, ^visited, ^children, in_loop, ^out)
+                sema_effect_group_check_stmts(tree, group_name, then_body, tracked, nodes, calls, raw_words, spawner, ^seen, ^visited, ^children, in_loop, ^out)
                 if else_body == .Val(else_stmts) {
-                    sema_effect_group_check_stmts(tree, group_name, else_stmts, tracked, nodes, calls, raw_words, ^seen, ^visited, ^children, in_loop, ^out)
+                    sema_effect_group_check_stmts(tree, group_name, else_stmts, tracked, nodes, calls, raw_words, spawner, ^seen, ^visited, ^children, in_loop, ^out)
                 }
             }
             .Loop(_, body, _) -> {
-                sema_effect_group_check_stmts(tree, group_name, body, tracked, nodes, calls, raw_words, ^seen, ^visited, ^children, true, ^out)
+                sema_effect_group_check_stmts(tree, group_name, body, tracked, nodes, calls, raw_words, spawner, ^seen, ^visited, ^children, true, ^out)
             }
             .While(_, condition, body, _) -> {
-                sema_effect_group_check_opener_expr(tree, group_name, condition, tracked, nodes, calls, raw_words, ^seen, ^visited, ^children, true, None, ^out)
-                sema_effect_group_check_stmts(tree, group_name, body, tracked, nodes, calls, raw_words, ^seen, ^visited, ^children, true, ^out)
+                sema_effect_group_check_opener_expr(tree, group_name, condition, tracked, nodes, calls, raw_words, spawner, ^seen, ^visited, ^children, true, None, ^out)
+                sema_effect_group_check_stmts(tree, group_name, body, tracked, nodes, calls, raw_words, spawner, ^seen, ^visited, ^children, true, ^out)
             }
             .ForRange(_, _, start_id, end_id, step_id, _, body, _, _) -> {
-                sema_effect_group_check_opener_expr(tree, group_name, start_id, tracked, nodes, calls, raw_words, ^seen, ^visited, ^children, in_loop, None, ^out)
-                sema_effect_group_check_opener_expr(tree, group_name, end_id, tracked, nodes, calls, raw_words, ^seen, ^visited, ^children, in_loop, None, ^out)
-                if step_id == .Val(sid) { sema_effect_group_check_opener_expr(tree, group_name, sid, tracked, nodes, calls, raw_words, ^seen, ^visited, ^children, in_loop, None, ^out) }
-                sema_effect_group_check_stmts(tree, group_name, body, tracked, nodes, calls, raw_words, ^seen, ^visited, ^children, true, ^out)
+                sema_effect_group_check_opener_expr(tree, group_name, start_id, tracked, nodes, calls, raw_words, spawner, ^seen, ^visited, ^children, in_loop, None, ^out)
+                sema_effect_group_check_opener_expr(tree, group_name, end_id, tracked, nodes, calls, raw_words, spawner, ^seen, ^visited, ^children, in_loop, None, ^out)
+                if step_id == .Val(sid) { sema_effect_group_check_opener_expr(tree, group_name, sid, tracked, nodes, calls, raw_words, spawner, ^seen, ^visited, ^children, in_loop, None, ^out) }
+                sema_effect_group_check_stmts(tree, group_name, body, tracked, nodes, calls, raw_words, spawner, ^seen, ^visited, ^children, true, ^out)
             }
             .ForIn(_, _, _, source_id, coll_id, step_id, _, _, _, _, body, _) -> {
-                sema_effect_group_check_opener_expr(tree, group_name, source_id, tracked, nodes, calls, raw_words, ^seen, ^visited, ^children, in_loop, None, ^out)
-                sema_effect_group_check_opener_expr(tree, group_name, coll_id, tracked, nodes, calls, raw_words, ^seen, ^visited, ^children, in_loop, None, ^out)
-                if step_id == .Val(sid) { sema_effect_group_check_opener_expr(tree, group_name, sid, tracked, nodes, calls, raw_words, ^seen, ^visited, ^children, in_loop, None, ^out) }
-                sema_effect_group_check_stmts(tree, group_name, body, tracked, nodes, calls, raw_words, ^seen, ^visited, ^children, true, ^out)
+                sema_effect_group_check_opener_expr(tree, group_name, source_id, tracked, nodes, calls, raw_words, spawner, ^seen, ^visited, ^children, in_loop, None, ^out)
+                sema_effect_group_check_opener_expr(tree, group_name, coll_id, tracked, nodes, calls, raw_words, spawner, ^seen, ^visited, ^children, in_loop, None, ^out)
+                if step_id == .Val(sid) { sema_effect_group_check_opener_expr(tree, group_name, sid, tracked, nodes, calls, raw_words, spawner, ^seen, ^visited, ^children, in_loop, None, ^out) }
+                sema_effect_group_check_stmts(tree, group_name, body, tracked, nodes, calls, raw_words, spawner, ^seen, ^visited, ^children, true, ^out)
             }
             .CountedLoop(_, init_stmt, cond_id, step_stmt, _, body, _) -> {
-                sema_effect_group_check_stmts(tree, group_name, [Int]{init_stmt}, tracked, nodes, calls, raw_words, ^seen, ^visited, ^children, in_loop, ^out)
-                sema_effect_group_check_opener_expr(tree, group_name, cond_id, tracked, nodes, calls, raw_words, ^seen, ^visited, ^children, true, None, ^out)
-                if step_stmt == .Val(s_id) { sema_effect_group_check_stmts(tree, group_name, [Int]{s_id}, tracked, nodes, calls, raw_words, ^seen, ^visited, ^children, true, ^out) }
-                sema_effect_group_check_stmts(tree, group_name, body, tracked, nodes, calls, raw_words, ^seen, ^visited, ^children, true, ^out)
+                sema_effect_group_check_stmts(tree, group_name, [Int]{init_stmt}, tracked, nodes, calls, raw_words, spawner, ^seen, ^visited, ^children, in_loop, ^out)
+                sema_effect_group_check_opener_expr(tree, group_name, cond_id, tracked, nodes, calls, raw_words, spawner, ^seen, ^visited, ^children, true, None, ^out)
+                if step_stmt == .Val(s_id) { sema_effect_group_check_stmts(tree, group_name, [Int]{s_id}, tracked, nodes, calls, raw_words, spawner, ^seen, ^visited, ^children, true, ^out) }
+                sema_effect_group_check_stmts(tree, group_name, body, tracked, nodes, calls, raw_words, spawner, ^seen, ^visited, ^children, true, ^out)
             }
             .ExprStmt(value, _) -> {
-                sema_effect_group_check_opener_expr(tree, group_name, value, tracked, nodes, calls, raw_words, ^seen, ^visited, ^children, in_loop, None, ^out)
+                sema_effect_group_check_opener_expr(tree, group_name, value, tracked, nodes, calls, raw_words, spawner, ^seen, ^visited, ^children, in_loop, None, ^out)
             }
             .Unsafe(_, body) | .UnsafeBlock(_, body, _) | .Inline(body, _) | .DebugOnly(body, _) | .DeepCheck(body, _) | .Impure(body, _) | .Region(body, _) | .Layout(_, _, body, _) | .ContextBlock(_, body, _) | .Live(body, _) | .Shield(body, _) | .Defer(_, body, _) | .ScopeMember(_, body, _) | .Transact(_, _, body, _) | .ContractScope(_, body, _, _, _) -> {
-                sema_effect_group_check_stmts(tree, group_name, body, tracked, nodes, calls, raw_words, ^seen, ^visited, ^children, in_loop, ^out)
+                sema_effect_group_check_stmts(tree, group_name, body, tracked, nodes, calls, raw_words, spawner, ^seen, ^visited, ^children, in_loop, ^out)
             }
             .Contract(_) | .RefutableBind(_, _, _, _) | .TupleDestructure(_, _, _, _, _) | .StructDestructure(_, _, _, _, _) | .ListDestructure(_, _, _, _, _, _) | .Range(_, _, _, _, _, _, _, _, _, _) | .Return(_, _) | .DeferClose(_, _, _) | .Break(_, _) | .BreakValue(_, _, _) | .Continue(_, _) | .Match(_, _, _, _) | .EnumMatch(_, _, _, _, _) | .RangeSwitch(_, _, _, _) | .MixedSwitch(_, _, _, _, _) | .Reactive(_, _) -> {
                 ^walk_children_3085: [Int]{}
                 body_each_stmt_child(tree, statement, fn(^walk_children_3085, child: Int) { walk_children_3085.push(child) })
-                loop child in walk_children_3085 { sema_effect_group_check_opener_expr(tree, group_name, child, tracked, nodes, calls, raw_words, ^seen, ^visited, ^children, in_loop, None, ^out) }
+                loop child in walk_children_3085 { sema_effect_group_check_opener_expr(tree, group_name, child, tracked, nodes, calls, raw_words, spawner, ^seen, ^visited, ^children, in_loop, None, ^out) }
             }
         }
     }
@@ -3128,7 +3372,7 @@ sema_effect_check_storage_concurrency: fn(modules: [SemaGraphModuleResult], inpu
             loop statement in function.tree.stmts {
                 if statement == .TaskGroup(group_local, _, body, _) {
                     ^children: [SemaEffectGroupChild]{}
-                    sema_effect_group_check_stmts(function.tree, group_local.name, body, tracked_names, nodes, calls, raw_words, ^state_seen, ^state_visited, ^children, false, ^module_diags)
+                    sema_effect_group_check_stmts(function.tree, group_local.name, body, tracked_names, nodes, calls, raw_words, function_nodes[input_index][fn_index], ^state_seen, ^state_visited, ^children, false, ^module_diags)
                 }
             }
             sema_effect_check_loop_borrow_writes(function.tree, tracked_names, nodes, calls, raw_words, ^state_seen, ^state_visited, ^module_diags)
@@ -3728,7 +3972,7 @@ sema_effect_check_module_cap: fn(ast_names: NameTable, nodes: [SemaEffectNode], 
             panic_steps = sema_effect_panic_steps(nodes, node_index)
         }
         ^unsafe_reach: SemaEffectUnsafeReach?{None}
-        if sema_effect_root(effect_name) == "Unsafe" {
+        if sema_effect_root(effect_name) == AUTHORITY_RAW_ROOT {
             unsafe_reach = Val(sema_effect_unsafe_reach(nodes, node_index))
         }
         diagnostics.push(sema_effect_with_instance_notes(sema_effect_module_denied_diagnostic(ast_names, node, reached, effect_name, panic_steps, unsafe_reach, cap), notes, reached))
@@ -3835,10 +4079,10 @@ sema_effect_module_denied_diagnostic: fn(ast_names: NameTable, node: SemaEffectN
     if unsafe_reach == .Val(reach) {
         opener: sema_effect_panic_site_name(node, reach.steps)
         if reach.ffi != "" {
-            diagnostic: sema_error(sema_effect_cap_code(cap), node.name_span, "`{name}` reaches the `{reach.ffi}` effect, but {ast_name_text(ast_names, scope)} `{ast_name_text(ast_names, owner)}` denies Unsafe", "`{opener}` uses the `{reach.ffi}` foreign effect (a kind of `Unsafe`); the {ast_name_text(ast_names, scope)}'s `#FX(!Unsafe)` cap means {members} and every callee it can reach must stay out of foreign and `#Unsafe` code{where}", "remove `{reach.ffi}` from `{opener}` or stop calling it, {sema_effect_cap_move(ast_names, name, cap)}or drop `!Unsafe` from the {ast_name_text(ast_names, scope)}'s `#FX(…)` cap")
+            diagnostic: sema_error(sema_effect_cap_code(cap), node.name_span, "`{name}` reaches the `{reach.ffi}` effect, but {ast_name_text(ast_names, scope)} `{ast_name_text(ast_names, owner)}` denies Raw", "`{opener}` uses the `{reach.ffi}` foreign effect (a kind of `Raw`); the {ast_name_text(ast_names, scope)}'s `#FX(!Raw)` cap means {members} and every callee it can reach must stay out of foreign and `#Raw` code{where}", "remove `{reach.ffi}` from `{opener}` or stop calling it, {sema_effect_cap_move(ast_names, name, cap)}or drop `!Raw` from the {ast_name_text(ast_names, scope)}'s `#FX(…)` cap")
             return sema_effect_module_cap_report(ast_names, diagnostic, sema_effect_panic_chain(name, reach.steps), cap)
         }
-        diagnostic: sema_error(sema_effect_cap_code(cap), node.name_span, "`{name}` reaches `#Unsafe` code, but {ast_name_text(ast_names, scope)} `{ast_name_text(ast_names, owner)}` denies Unsafe", "`{opener}` {sema_effect_unsafe_gate_text(reach.gate)}; the {ast_name_text(ast_names, scope)}'s `#FX(!Unsafe)` cap means {members} and every callee it can reach must stay out of `#Unsafe` code{where}", "remove the `#Unsafe` gate from `{opener}` or stop calling it, {sema_effect_cap_move(ast_names, name, cap)}or drop `!Unsafe` from the {ast_name_text(ast_names, scope)}'s `#FX(…)` cap")
+        diagnostic: sema_error(sema_effect_cap_code(cap), node.name_span, "`{name}` reaches `#Raw` code, but {ast_name_text(ast_names, scope)} `{ast_name_text(ast_names, owner)}` denies Raw", "`{opener}` {sema_effect_unsafe_gate_text(reach.gate)}; the {ast_name_text(ast_names, scope)}'s `#FX(!Raw)` cap means {members} and every callee it can reach must stay out of `#Raw` code{where}", "remove the `#Raw` gate from `{opener}` or stop calling it, {sema_effect_cap_move(ast_names, name, cap)}or drop `!Raw` from the {ast_name_text(ast_names, scope)}'s `#FX(…)` cap")
         return sema_effect_module_cap_report(ast_names, diagnostic, sema_effect_panic_chain(name, reach.steps), cap)
     }
     reached_list: sema_effect_show(reached)
@@ -4045,8 +4289,8 @@ sema_effect_cap_bound: fn(cap: ModuleCap, is_core: Bool) -> SemaEffectCapBound? 
             ^_: sema_effect_set_add(^effects, root)
         }
     }
-    if !is_core && !sema_effect_is_covered_by("Unsafe", denied) {
-        ^_: sema_effect_set_add(^effects, "Unsafe")
+    if !is_core && !sema_effect_is_covered_by(AUTHORITY_RAW_ROOT, denied) {
+        ^_: sema_effect_set_add(^effects, AUTHORITY_RAW_ROOT)
     }
     may_panic: !sema_effect_is_covered_by("Panic", denied)
     admits_state: sema_effect_row_admits_state(effects)
@@ -4292,7 +4536,7 @@ sema_effect_node_ffi_label: fn(node: SemaEffectNode) -> String {
 // vetted and sealed.
 sema_effect_unsafe_opens: fn(node: SemaEffectNode) -> Bool {
     if module_is_core(node.module_identity) { return false }
-    node.maximal || node.direct.contains("Unsafe") || sema_effect_node_ffi_label(node) != ""
+    node.maximal || node.direct.contains(AUTHORITY_RAW_ROOT) || sema_effect_node_ffi_label(node) != ""
 }
 
 // The functions from `index` to the first one reached depth-first that
@@ -4324,14 +4568,14 @@ sema_effect_unsafe_reach: fn(nodes: [SemaEffectNode], node_index: Int) -> SemaEf
     }
     steps: [loop at in 1..<path.len() { nodes[path[at]].chain_name.copy() }]
     leaf: nodes[path[path.len() - 1]]
-    ffi: if leaf.unsafe_site == "" && !leaf.maximal && !leaf.direct.contains("Unsafe") { sema_effect_node_ffi_label(leaf) } else { "" }
+    ffi: if leaf.unsafe_site == "" && !leaf.maximal && !leaf.direct.contains(AUTHORITY_RAW_ROOT) { sema_effect_node_ffi_label(leaf) } else { "" }
     SemaEffectUnsafeReach{steps: steps, gate: leaf.unsafe_site.copy(), ffi: ffi}
 }
 
 // Whether a denial's reached effects include the Unsafe fact.
 sema_effect_reaches_unsafe: fn(reached: [String]) -> Bool {
     loop effect_name in reached {
-        if sema_effect_root(effect_name) == "Unsafe" { return true }
+        if sema_effect_root(effect_name) == AUTHORITY_RAW_ROOT { return true }
     }
     false
 }
@@ -4339,8 +4583,8 @@ sema_effect_reaches_unsafe: fn(reached: [String]) -> Bool {
 // What the function a denied Unsafe names does: opens the gate at
 // `file:line`, or makes an opaque call when the chain ends at one.
 sema_effect_unsafe_gate_text: fn(gate: String) -> String {
-    if gate == "" { return "makes an opaque call, which can reach `#Unsafe` code" }
-    "opens the `#Unsafe` gate at {gate}"
+    if gate == "" { return "makes an opaque call, which can reach `#Raw` code" }
+    "opens the `#Raw` gate at {gate}"
 }
 
 // An `#Unsafe` gate a body opens (an `#Unsafe` block, an `#Unsafe` function,
@@ -4353,7 +4597,7 @@ sema_effect_record_unsafe_gate: fn(nodes: ^[SemaEffectNode], node_index: Int, ga
     if nodes[node_index].unsafe_site == "" {
         nodes[node_index].unsafe_site = sema_effect_unsafe_site(gate)
     }
-    sema_effect_node_add_direct(^nodes, node_index, "Unsafe", span)
+    sema_effect_node_add_direct(^nodes, node_index, AUTHORITY_RAW_ROOT, span)
 }
 
 sema_effect_unsafe_site: fn(gate: TUnsafeGate) -> String {
@@ -4648,8 +4892,13 @@ sema_effect_node_from_source: fn(type_table: Interner, type_delta: ^[InternerDel
     loop edge in function.effects.call_edges { sema_effect_set_add(^node.call_edges, edge) }
     if function.unsafe_gate == .Val(gate) && !module_is_core(function.module_identity) {
         node.unsafe_site = sema_effect_unsafe_site(gate)
-        if sema_effect_set_add(^node.direct, "Unsafe") {
-            node.direct_spans.push(TEffectSpan{name: "Unsafe", span: function.source_span})
+        if sema_effect_set_add(^node.direct, AUTHORITY_RAW_ROOT) {
+            node.direct_spans.push(TEffectSpan{name: AUTHORITY_RAW_ROOT, span: function.source_span})
+        }
+    } else if function.is_unsafe && !module_is_core(function.module_identity) {
+        node.unsafe_site = "{sema_effect_source_display(function.source_file)}:{function.line}"
+        if sema_effect_set_add(^node.direct, AUTHORITY_RAW_ROOT) {
+            node.direct_spans.push(TEffectSpan{name: AUTHORITY_RAW_ROOT, span: function.source_span})
         }
     }
     if function.effects.value_edges.len() > 0 || function.effects.module_writes.len() > 0 || function.effects.module_reads.len() > 0 {
@@ -4690,16 +4939,18 @@ sema_effect_node_from_source: fn(type_table: Interner, type_delta: ^[InternerDel
         if !symbol_is_local(trait_symbol) { node.trait_symbol = Val(trait_symbol) }
     }
     node.path_first = function.params.len() > 0 && function.params[0].name == "path"
-    at: source_position.copy() ?? {
-        sema_effect_check_tfunc_unsafe(function, ^diagnostics)
-        return node
-    }
+    at: source_position.copy() ?? return node
     actual: sources[at]
     node.span = actual.span
     node.name_span = actual.name_span.copy() ?? actual.span
     node.has_declared_row = actual.declared_effects != None
     node.is_pure = actual.is_pure
-    node.is_unsafe = actual.is_unsafe
+    node.is_unsafe = actual.is_unsafe || sema_raw_row_written(actual.declared_effects)
+    if node.is_unsafe && !module_is_core(node.module_identity) {
+        if sema_effect_set_add(^node.direct, AUTHORITY_RAW_ROOT) {
+            node.direct_spans.push(TEffectSpan{name: AUTHORITY_RAW_ROOT, span: actual.unsafe_span ?? actual.span})
+        }
+    }
     node.is_guest_export = actual.is_guest_export
     node.unsafe_reason = actual.unsafe_reason.copy()
     node.unsafe_span = actual.unsafe_span.copy()
@@ -4718,9 +4969,6 @@ sema_effect_node_from_source: fn(type_table: Interner, type_delta: ^[InternerDel
     node.memo_span = actual.memo_span.copy()
     if actual.type_cap == .Val(type_cap) { node.type_cap = Val(type_cap.copy()) }
     if actual.trait_symbol != None { node.trait_symbol = actual.trait_symbol.copy() }
-    if actual.is_unsafe && !sema_effect_check_unsafe_function(actual, ^diagnostics) {
-
-    }
     // The diagnostic is already source-backed; retain the node so the graph
     // remains inspectable after a failed gate check.
     if actual.declared_effects == .Val(effect_row) {
@@ -6244,7 +6492,7 @@ sema_effect_record_lambda_bound: fn(type_table: Interner, type_delta: ^[Interner
         }
     }
     if row == .Val(bound) {
-        sema_effect_push_lambda_bound_dedup(^nodes, node_index, SemaEffectLambdaBound{direct: walked.direct.move(), call_edges: walked.call_edges.move(), maximal: walked.maximal, row: bound, span: span, instantiations: walked.instantiations.move(), lambda_node_id: lambda_node_id})
+        sema_effect_push_lambda_bound_dedup(^nodes, node_index, SemaEffectLambdaBound{direct: walked.direct.move(), call_edges: walked.call_edges.move(), maximal: walked.maximal, row: bound, span: span, instantiations: walked.instantiations.move(), lambda_node_id: lambda_node_id, extent: Val(sema_effect_lambda_extent(tree, lambda))})
     }
 }
 
@@ -6311,11 +6559,25 @@ priv sema_effect_check_one_callback_bound: fn(nodes: [SemaEffectNode], node_by_k
         if !nodes[target].has_declared_row && !nodes[target].is_pure {
             sema_effect_set_union(^row, authority_grantable_roots())
             ^_: sema_effect_set_add(^row, "Panic")
-            if !module_is_core(nodes[target].module_identity) { ^_: sema_effect_set_add(^row, "Unsafe") }
+            if !module_is_core(nodes[target].module_identity) { ^_: sema_effect_set_add(^row, AUTHORITY_RAW_ROOT) }
         }
         sema_effect_set_union(^target_solved, authority_grantable_roots())
         ^_: sema_effect_set_add(^target_solved, "Panic")
-        if !module_is_core(nodes[target].module_identity) { ^_: sema_effect_set_add(^target_solved, "Unsafe") }
+        if !module_is_core(nodes[target].module_identity) { ^_: sema_effect_set_add(^target_solved, AUTHORITY_RAW_ROOT) }
+    }
+    // A parameter row that names a module variable (`State(score)`) is
+    // checked against the variables the callee reaches
+    // (sema_effect_state_needs); a pass-through callee may reach any.
+    if sema_effect_row_names_state(resolved.bound) || sema_effect_row_names_state(resolved.denied) {
+        ^reach_seen: ([loop _ in nodes { false }])
+        ^reach_visited: [Int]{}
+        ^reach: SemaEffectStateReach{}
+        sema_effect_state_reach_add(nodes, target, false, ^reach_seen, ^reach_visited, ^reach)
+        if has_pass_through { reach.unnamed = true }
+        if !nodes[target].has_declared_row && !nodes[target].is_pure {
+            row = sema_effect_state_needs(row, reach, resolved.bound, resolved.denied)
+        }
+        target_solved = sema_effect_state_needs(target_solved, reach, resolved.bound, resolved.denied)
     }
     over: sema_effect_uncovered(row, resolved.bound)
     if over.len() > 0 {
@@ -6716,6 +6978,110 @@ sema_effect_check_module_constant_rows: fn(type_table: Interner, type_delta: ^[I
             sema_effect_publish_diagnostics(^diagnostics, inputs[input_index].source_segments, batch)
         }
     }
+}
+
+// E0788: each module-state entry a function's row or a struct field's
+// function type writes (`State(score)`, `State.Read(config.level)`) names a
+// changeable module variable the module sees: one of its own, one it
+// imports by name, or one a module it imports makes visible
+// (`config.level`).
+sema_effect_check_state_arguments: fn(type_table: Interner, type_delta: [InternerDelta], modules: [SemaGraphModuleResult], inputs: [SemaEffectModuleInput], diagnostics: ^[Diagnostic]) {
+    loop input in inputs {
+        ^batch: [Diagnostic]{}
+        loop source in input.sources {
+            row: source.declared_effects ?? skip
+            loop entry in row {
+                sema_effect_check_state_argument(modules, input.module_index, source.key, source.name, entry, ^batch)
+            }
+        }
+        loop nominal in modules[input.module_index].nominals {
+            loop field in nominal.fields {
+                if types_view(type_table, type_delta, field.ty) == .Fn(_, _, bound, _, _, _) {
+                    row: bound ?? skip
+                    loop entry in row {
+                        sema_effect_check_state_argument(modules, input.module_index, "", "", entry, ^batch)
+                    }
+                }
+            }
+        }
+        if batch.len() > 0 {
+            sema_effect_publish_diagnostics(^diagnostics, input.source_segments, batch)
+        }
+    }
+}
+
+// `function_key` is the function whose row holds `entry`, "" for a field.
+priv sema_effect_check_state_argument: fn(modules: [SemaGraphModuleResult], module_index: Int, function_key: String, function_name: String, entry: EffectRowEntry, out: ^[Diagnostic]) {
+    global: effect_state_global_arg(entry.name.removeprefix("!")) ?? return
+    reason: sema_effect_state_argument_problem(modules, module_index, function_key, function_name, global) ?? return
+    out.push(sema_error("E0788", entry.span, "`{global}` in `{entry.name}` is not a changeable module variable", "a state entry narrows module state to one variable this code may read or change; `{global}` is {reason}", "name a `^` module variable visible here, such as `State(score)`, or write `State` for every one"))
+}
+
+// Why `global` names no changeable module variable module `module_index`
+// sees, or None when it names one: a plain name is the module's own
+// variable, else a parameter of the function whose row it is in, else a
+// name the module imports; a path (`config.level`) is a variable of a
+// module the module imports, public to it.
+priv sema_effect_state_argument_problem: fn(modules: [SemaGraphModuleResult], module_index: Int, function_key: String, function_name: String, global: String) -> String? {
+    here: modules[module_index]
+    segments: global.split(".").to_list()
+    if segments.len() == 1 {
+        loop constant in here.constants {
+            if constant.symbol.name != global { skip }
+            if constant.declaration.mutable && !constant.declaration.is_comptime { return None }
+            return Val("a constant")
+        }
+        if function_key != "" {
+            loop function in here.functions {
+                if function.key != function_key { skip }
+                loop param in function.params {
+                    if param.name == global { return Val("a local of `{function_name}`") }
+                }
+                break
+            }
+        }
+        loop imported in here.imports {
+            loop binding in imported.bindings {
+                if binding.local != global { skip }
+                target: sema_effect_state_module_of(modules, binding.target_module_identity) ?? return Val("not a module variable")
+                loop constant in modules[target].constants {
+                    if constant.symbol.name != binding.original { skip }
+                    if constant.declaration.mutable && !constant.declaration.is_comptime { return None }
+                    return Val("a constant")
+                }
+                return Val("not declared in `{modules[target].module_name}`")
+            }
+        }
+        return Val("not declared in `{here.module_name}`")
+    }
+    leaf: segments[segments.len() - 1]
+    ^path: ""
+    loop (index, segment) in segments {
+        if index + 1 == segments.len() { break }
+        path = if index == 0 { "{segment}" } else { "{path}.{segment}" }
+    }
+    loop imported in here.imports {
+        target: sema_effect_state_module_of(modules, imported.target_module_identity) ?? skip
+        name: modules[target].module_name
+        if name != path && !name.ends_with(".{path}") { skip }
+        loop constant in modules[target].constants {
+            if constant.symbol.name != leaf { skip }
+            visible: constant.declaration.is_pub || (constant.declaration.is_package_pub && modules[target].package_identity == here.package_identity)
+            if !visible { return Val("a private variable of `{name}`") }
+            if constant.declaration.mutable && !constant.declaration.is_comptime { return None }
+            return Val("a constant")
+        }
+        return Val("not declared in `{name}`")
+    }
+    Val("not declared in `{path}`")
+}
+
+// The position in `modules` of the module `identity` names.
+priv sema_effect_state_module_of: fn(modules: [SemaGraphModuleResult], identity: ModuleID) -> Int? {
+    loop (index, row) in modules {
+        if row.module_identity == identity { return Val(index) }
+    }
+    None
 }
 
 priv sema_effect_check_comptime_value_rows: fn(type_table: Interner, type_delta: ^[InternerDelta], modules: [SemaGraphModuleResult], registration_modules: [SemaRegistrationModule], nominal_index: ^SemaEffectNominalIndex, graph_module: Int, value: TComptimeValue, expected_ty: TypeID, span: Span, nodes: [SemaEffectNode], calls: SemaEffectCallIndex, solved: [[String]], library_reach: SemaLibraryEffectReach, library: [SemaLibraryEffectName], diagnostics: ^[Diagnostic], depth: Int) {
@@ -7767,7 +8133,7 @@ sema_effect_check_callback_bounds: fn(nodes: [SemaEffectNode], node_by_key: Sema
         if obligation.maximal {
             sema_effect_set_union(^inferred, authority_grantable_roots())
             sema_effect_set_add(^inferred, "Panic")
-            if !module_is_core(nodes[node_index].module_identity) { sema_effect_set_add(^inferred, "Unsafe") }
+            if !module_is_core(nodes[node_index].module_identity) { sema_effect_set_add(^inferred, AUTHORITY_RAW_ROOT) }
         }
         ^lambda_lib_reached: [String]{}
         loop edge in obligation.call_edges {
@@ -7781,10 +8147,29 @@ sema_effect_check_callback_bounds: fn(nodes: [SemaEffectNode], node_by_key: Sema
                 if nodes[target].rare == .Val(tr) && tr.pass_through.len() > 0 {
                     sema_effect_set_union(^inferred, authority_grantable_roots())
                     ^_: sema_effect_set_add(^inferred, "Panic")
-                    if !module_is_core(nodes[target].module_identity) { ^_: sema_effect_set_add(^inferred, "Unsafe") }
+                    if !module_is_core(nodes[target].module_identity) { ^_: sema_effect_set_add(^inferred, AUTHORITY_RAW_ROOT) }
                 }
             }
             loop token in library_reach.reached[target] { sema_effect_set_add(^lambda_lib_reached, token) }
+        }
+        // A slot row that names a module variable (`State(score)`) is
+        // checked against the variables the lambda reaches: its own touches,
+        // recorded on the owner within its extent, and its callees'.
+        if sema_effect_row_names_state(resolved.bound) || sema_effect_row_names_state(resolved.denied) {
+            ^reach: SemaEffectStateReach{}
+            if obligation.extent == .Val(extent) {
+                sema_effect_state_reach_add_node(nodes[node_index], Val(extent), false, ^reach)
+            } else {
+                reach.unnamed = true
+            }
+            if obligation.maximal { reach.unnamed = true }
+            ^reach_seen: ([loop _ in nodes { false }])
+            ^reach_visited: [Int]{}
+            loop edge in obligation.call_edges {
+                target: sema_effect_node_index(node_by_key, edge) ?? skip
+                sema_effect_state_reach_add(nodes, target, false, ^reach_seen, ^reach_visited, ^reach)
+            }
+            inferred = sema_effect_state_needs(inferred, reach, resolved.bound, resolved.denied)
         }
         over: sema_effect_uncovered(inferred, resolved.bound)
         if over.len() > 0 {
@@ -7839,7 +8224,7 @@ sema_effect_record_dispatch: fn(type_table: Interner, type_delta: [InternerDelta
                     if cap_bound.may_panic {
                         sema_effect_node_add_edge(^nodes, node_index, "__jet_panic__")
                     }
-                    if cap_bound.admits_state { sema_effect_node_add_erased(^nodes, node_index, "{symbol_key_leaf(owner_key)}.{method.name}", fact.span) }
+                    if cap_bound.admits_state { sema_effect_node_add_erased_bounded(^nodes, node_index, "{symbol_key_leaf(owner_key)}.{method.name}", fact.span, cap_bound.effects) }
                     return
                 }
             }
@@ -7963,7 +8348,7 @@ sema_effect_add_unbounded_trait_dispatch: fn(nodes: ^[SemaEffectNode], facts: Se
                 if cap_bound.may_panic {
                     sema_effect_node_add_edge(^nodes, node_index, "__jet_panic__")
                 }
-                if cap_bound.admits_state { sema_effect_node_add_erased(^nodes, node_index, "{symbol_key_leaf(trait_key)}.{method_name}", span) }
+                if cap_bound.admits_state { sema_effect_node_add_erased_bounded(^nodes, node_index, "{symbol_key_leaf(trait_key)}.{method_name}", span, cap_bound.effects) }
                 return
             }
         }
@@ -8129,7 +8514,7 @@ priv sema_effect_note_denied_unbounded_trait: fn(nodes: ^[SemaEffectNode], calls
     if !capped {
         sema_effect_set_union(^reachable, authority_grantable_roots())
         ^_: sema_effect_set_add(^reachable, "Panic")
-        if !module_is_core(nodes[index].module_identity) { ^_: sema_effect_set_add(^reachable, "Unsafe") }
+        if !module_is_core(nodes[index].module_identity) { ^_: sema_effect_set_add(^reachable, AUTHORITY_RAW_ROOT) }
     }
     unbounded_label: if trait_key != "" { "{symbol_key_leaf(trait_key)}.{method_name}" } else { "{method_name}" }
     sema_effect_node_rare_open(^nodes[index])
@@ -9141,6 +9526,9 @@ sema_effect_walk_expr_enter: fn(type_table: Interner, type_delta: ^[InternerDelt
             return false
         }
         .BuiltinMethod(_, op, _) -> {
+            // A builtin that may stop (`byte_slice` past the text or inside a
+            // character) puts `Panic` in the row, as a slice does.
+            if builtin_method_may_stop(op) { sema_effect_node_add_edge(^nodes, node_index, "__jet_panic__") }
             if sema_effect_builtin_may_have_effect(op) && !sema_effect_in_assume_det(nodes[node_index], node.span) && sema_effect_walk_record_call_node(type_table, ^type_delta, ^nodes, node_index, tree, node, facts, module_facts, ^diagnostics, caller) {
                 return true
             }
@@ -9322,19 +9710,19 @@ sema_effect_check_unsafe_call_site: fn(facts: SemaEffectCallIndex, module_facts:
         if site.detail == .Val(detail) {
             if site.callee == .Val(callee) && !detail.audited_operation && !symbol_is_local(callee) {
                 if name_column_get(facts.node_by_key.names, facts.unsafe_rows, symbol_table_key(facts.symbols, callee)) == .Val(row) {
-                    sema_effect_require_unsafe_call(facts.unsafe_name_texts[row], true, audited, span, ^diagnostics)
+                    _: sema_raw_require_call(facts.unsafe_name_texts[row], true, audited, span, ^diagnostics)
                 }
             }
             if detail.unsafe_foreign_name == .Val(foreign) {
-                _: sema_effect_require_unsafe_call(foreign, true, audited, span, ^diagnostics)
+                _: sema_raw_require_call(foreign, true, audited, span, ^diagnostics)
             }
             if detail.foreign_capability == .Val(capability) && !audited {
                 row: sema_diagnostic_row("E0702")
-                diagnostics.push(sema_error("E0702", span, row.what.replace("{{subject}}", "call `{capability.name}` passes `{capability.sigil}` access outside `#Unsafe`"), "write or ownership access lets a foreign function write to or take ownership of Jet storage, so a raw call needs an audited boundary", "call `{capability.name}` inside `#Unsafe(\"…\") {{ … }}`, or expose it through a generated typed binding"))
+                diagnostics.push(sema_error("E0702", span, row.what.replace("{{subject}}", "call `{capability.name}` passes `{capability.sigil}` access outside `#Raw`"), "write or ownership access lets a foreign function write to or take ownership of Jet storage, so a raw call needs an audited boundary", "call `{capability.name}` inside `#Raw(\"…\") {{ … }}`, or expose it through a generated typed binding"))
             }
         } else if site.callee == .Val(callee) && !symbol_is_local(callee) {
             if name_column_get(facts.node_by_key.names, facts.unsafe_rows, symbol_table_key(facts.symbols, callee)) == .Val(row) {
-                sema_effect_require_unsafe_call(facts.unsafe_name_texts[row], true, audited, span, ^diagnostics)
+                _: sema_raw_require_call(facts.unsafe_name_texts[row], true, audited, span, ^diagnostics)
             }
         }
     }
@@ -9586,7 +9974,7 @@ sema_effect_deep_check_over: fn(inferred: [String]) -> [String] {
     ^result: [String]{}
     loop name in inferred {
         root: sema_effect_root(name)
-        if root == "Panic" || root == "Mem" || root == "Unsafe" { skip }
+        if root == "Panic" || root == "Mem" || root == AUTHORITY_RAW_ROOT { skip }
         sema_effect_set_add(^result, name)
     }
     result
@@ -9894,7 +10282,7 @@ sema_effect_solve_slow: fn(nodes: [SemaEffectNode], callers: [[Int]]) -> [[Strin
             sema_effect_set_union(^row, authority_grantable_roots())
             sema_effect_set_add(^row, "Panic")
             // An opaque call outside Core fails closed for `!Unsafe`.
-            if !module_is_core(node.module_identity) { sema_effect_set_add(^row, "Unsafe") }
+            if !module_is_core(node.module_identity) { sema_effect_set_add(^row, AUTHORITY_RAW_ROOT) }
         }
         loop edge in node.call_edges {
             if edge == "__jet_panic__" {
@@ -9933,7 +10321,7 @@ sema_effect_solve: fn(nodes: [SemaEffectNode], callers: [[Int]]) -> [[String]] {
         if id < 0 { return sema_effect_solve_slow(nodes, callers) }
         grantable_mask |= 1 << id
     }
-    unsafe_id: sema_effect_intern_bit(^names, "Unsafe")
+    unsafe_id: sema_effect_intern_bit(^names, AUTHORITY_RAW_ROOT)
     panic_id: sema_effect_intern_bit(^names, "Panic")
     net_id: sema_effect_intern_bit(^names, "Net")
     if unsafe_id < 0 || panic_id < 0 || net_id < 0 { return sema_effect_solve_slow(nodes, callers) }
@@ -10134,7 +10522,9 @@ sema_effect_ffi_authority_right: fn(name: SemaLibraryEffectName) -> String? {
     None
 }
 
-sema_effect_tfacts: fn(node: SemaEffectNode, solved: [String], touches: [String]) -> TEffectFacts {
+// The facts stamped for `node`: `unknown` is its unknown-touch level
+// (sema_effect_solve_touches_unknown).
+sema_effect_tfacts: fn(node: SemaEffectNode, solved: [String], touches: [String], unknown: Int) -> TEffectFacts {
     rare: node.rare.copy() ?? SEMA_EFFECT_NODE_NO_RARE
     library: [loop name in rare.library_reached { TEffectLibraryFact{written: name.written.copy(), token: name.token.copy(), access: name.access.copy(), irreversible: sema_effect_library_name_irreversible(name)} }]
     ^direct: node.direct.copy()
@@ -10157,7 +10547,7 @@ sema_effect_tfacts: fn(node: SemaEffectNode, solved: [String], touches: [String]
             }
         }
     }
-    TEffectFacts{direct: direct.move(), solved: solved.copy(), call_edges: node.call_edges.copy(), maximal: node.maximal, direct_spans: node.direct_spans.copy(), maximal_span: node.maximal_span.copy(), value_edges: rare.value_edges.copy(), module_writes: rare.module_writes.copy(), module_reads: rare.module_reads.copy(), pass_through_positions: sema_effect_pass_positions(node), library: library, touches: touches.copy()}
+    TEffectFacts{direct: direct.move(), solved: solved.copy(), call_edges: node.call_edges.copy(), maximal: node.maximal, direct_spans: node.direct_spans.copy(), maximal_span: node.maximal_span.copy(), value_edges: rare.value_edges.copy(), module_writes: rare.module_writes.copy(), module_reads: rare.module_reads.copy(), pass_through_positions: sema_effect_pass_positions(node), library: library, touches: touches.copy(), touches_unknown: unknown > 0, touches_unknown_write: unknown > 1}
 }
 
 // The span is the first entry of the declared effect row, or the function's
@@ -11854,7 +12244,7 @@ sema_effect_check_node: fn(node: SemaEffectNode, solved: [String], secret_reache
 sema_effect_row_has_no_outcome: fn(node: SemaEffectNode, solved: [String]) -> Bool {
     if node.maximal { return false }
     loop effect_name in solved {
-        if sema_effect_root(effect_name) != "Mem" && effect_name != "Unsafe" { return false }
+        if sema_effect_root(effect_name) != "Mem" && effect_name != AUTHORITY_RAW_ROOT { return false }
     }
     true
 }
@@ -11936,7 +12326,7 @@ sema_effect_region_inferred: fn(type_table: Interner, type_delta: ^[InternerDelt
         ^_: sema_effect_set_add(^inferred, "Panic")
         // An opaque call outside Core fails closed for `!Unsafe`, as a
         // function's own row does (sema_effect_solve).
-        if !module_is_core(walked.module_identity) { ^_: sema_effect_set_add(^inferred, "Unsafe") }
+        if !module_is_core(walked.module_identity) { ^_: sema_effect_set_add(^inferred, AUTHORITY_RAW_ROOT) }
     }
     loop edge in walked.call_edges {
         if edge == "__jet_panic__" {
@@ -12225,35 +12615,44 @@ sema_effects_check_modules: fn(type_delta: ^[InternerDelta], modules: ^[SemaGrap
         sema_effect_publish_diagnostics(^diagnostics, inputs[nodes[node_index].module_index].source_segments, callback_diagnostics)
     }
     sema_effect_check_module_constant_rows(type_table, ^type_delta, modules, registration_modules, inputs, nodes, calls, solved, library_reach, ^diagnostics)
+    sema_effect_check_state_arguments(type_table, type_delta, modules, inputs, ^diagnostics)
     sema_effect_check_key_path_writes_and_trait_boxes(type_table, ^type_delta, modules, registration_modules, inputs, nodes, calls, ^diagnostics)
     sema_effect_check_pass_restrictions(nodes, inputs, calls.node_by_key, solved, ^diagnostics)
     sema_effect_check_constant_struct_cap_stores(type_table, type_delta, modules, registration_modules, inputs, nodes, calls, solved, ^diagnostics)
     ^any_storage_globals: false
+    ^any_erased_state: false
     ^any_comptime_inputs: false
     ^any_bound_foreign: false
     loop node in nodes {
         if node.rare == .Val(rare) {
             if !any_storage_globals && sema_effect_node_storage_touch(node) != None { any_storage_globals = true }
+            if rare.erased_calls.len() > 0 { any_erased_state = true }
             if rare.comptime_inputs.len() > 0 { any_comptime_inputs = true }
             if rare.bound_foreign != None { any_bound_foreign = true }
-            if any_storage_globals && any_comptime_inputs && any_bound_foreign { break }
+            if any_storage_globals && any_erased_state && any_comptime_inputs && any_bound_foreign { break }
         }
     }
     // The debugger's probe answers take their verdicts from the solved rows.
     sema_eval_probe_judge_effects(^modules, nodes, calls, solved)
+    sema_effect_check_wait_under_lock(type_table, type_delta, ^modules, calls, solved)
     sema_effect_check_compiler_hooks(type_table, type_delta, table, modules, inputs, nodes, calls.node_by_key, solved, ^diagnostics)
     // Each function's touch set, stamped into its facts below; empty rows
-    // when no function touches a module variable.
+    // when no function touches a module variable. Its unknown-touch level
+    // (sema_effect_solve_touches_unknown), likewise 0 for every function
+    // when no call is erased.
     ^solved_touches: [[String]]{}
+    ^solved_unknown: [Int]{}
     // `#Export(c)`, combinator branches, parallel callbacks, unscoped task
     // spawns, and `#Task(.Group)` transitive races against tracked (non-raw-word)
-    // changeable module storage globals.
-    if any_storage_globals {
+    // changeable module storage globals. An erased call may touch module
+    // state too, so it opens the same checks: they fail closed.
+    if any_storage_globals || any_erased_state {
         state_extra_callers: sema_effect_state_extra_callers(nodes, table)
         ^state_seen: ([loop _ in nodes { false }])
         ^state_visited: [Int]{}
         raw_words: sema_effect_raw_storage_words(nodes)
         solved_touches = sema_effect_solve_touches(nodes, callers, state_extra_callers, raw_words)
+        solved_unknown = sema_effect_solve_touches_unknown(nodes, callers, state_extra_callers)
         sema_effect_check_storage_concurrency(modules, inputs, function_nodes, nodes, calls, raw_words, ^state_seen, ^state_visited, ^diagnostics)
     }
     // No function a runtime entry reaches may make a comptime input.
@@ -12357,7 +12756,7 @@ sema_effects_check_modules: fn(type_delta: ^[InternerDelta], modules: ^[SemaGrap
                 panic_steps = sema_effect_panic_steps(nodes, node_index)
             }
             ^unsafe_reach: SemaEffectUnsafeReach?{None}
-            if sema_effect_root(denied) == "Unsafe" {
+            if sema_effect_root(denied) == AUTHORITY_RAW_ROOT {
                 unsafe_reach = Val(sema_effect_unsafe_reach(nodes, node_index))
             }
             ^denial_diagnostics: [Diagnostic]{}
@@ -12447,7 +12846,7 @@ sema_effects_check_modules: fn(type_delta: ^[InternerDelta], modules: ^[SemaGrap
     // function's heap bound.
     sema_effect_trace_step(trace_sink, "sema.effects.passes", "sema.effects.stamp")
     heaps: sema_effect_heap_bounds(nodes, sema_effect_called(nodes))
-    ^stamps: sema_effect_build_tfacts_parallel(modules, inputs, function_nodes, nodes, solved, solved_touches, threads)!
+    ^stamps: sema_effect_build_tfacts_parallel(modules, inputs, function_nodes, nodes, solved, solved_touches, solved_unknown, threads)!
     stamps.reverse()
     loop {
         stamp: stamps.pop() ?? break
@@ -12537,7 +12936,7 @@ priv sema_effect_denied_unbounded_diagnostic: fn(nodes: [SemaEffectNode], node: 
         return sema_effect_label_denier(diagnostic_with_rights(found, "invocation", [String]{denier.name.copy(), entry.unbounded_label.copy()}, [String]{}, None), denier, node)
     }
     if sema_effect_reaches_unsafe(reached) {
-        found: sema_error("E0749", entry.span, "`{entry.label}` can reach `#Unsafe` code, but `{denier.name}` denies Unsafe with `-[{declared}]>`", "`{entry.unbounded_label}` has no `!Unsafe` bound, so dynamic dispatch can select an implementation that uses `#Unsafe`", "instantiate `{denier.name}` with a concrete type that stays out of `#Unsafe` code, add `#FX(!Unsafe)` to the trait, or drop the `-[{declared}]>` prohibition")
+        found: sema_error("E0749", entry.span, "`{entry.label}` can reach `#Raw` code, but `{denier.name}` denies Raw with `-[{declared}]>`", "`{entry.unbounded_label}` has no `!Raw` bound, so dynamic dispatch can select an implementation that uses `#Raw`", "instantiate `{denier.name}` with a concrete type that stays out of `#Raw` code, add `#FX(!Raw)` to the trait, or drop the `-[{declared}]>` prohibition")
         return sema_effect_label_denier(diagnostic_with_rights(found, "invocation", [String]{denier.name.copy(), entry.unbounded_label.copy()}, [String]{}, None), denier, node)
     }
     reached_list: sema_effect_show(reached)
@@ -12569,7 +12968,7 @@ priv sema_effect_denied_instance_diagnostic: fn(nodes: [SemaEffectNode], node: S
     if sema_effect_reaches_unsafe(reached) {
         reach: sema_effect_unsafe_reach(nodes, entry.target)
         opener: sema_effect_panic_site_name(target, reach.steps)
-        found: sema_error("E0749", entry.span, "`{entry.label}` reaches `#Unsafe` code, but `{denier.name}` denies Unsafe with `-[{declared}]>`", "`{opener}` {sema_effect_unsafe_gate_text(reach.gate)}; the row holds for the implementation each instantiation of `{denier.name}` picks, `{target.chain_name}` here, as for any callee", "instantiate `{denier.name}` with a type whose implementation stays out of `#Unsafe` code, or drop the `-[{declared}]>` prohibition")
+        found: sema_error("E0749", entry.span, "`{entry.label}` reaches `#Raw` code, but `{denier.name}` denies Raw with `-[{declared}]>`", "`{opener}` {sema_effect_unsafe_gate_text(reach.gate)}; the row holds for the implementation each instantiation of `{denier.name}` picks, `{target.chain_name}` here, as for any callee", "instantiate `{denier.name}` with a type whose implementation stays out of `#Raw` code, or drop the `-[{declared}]>` prohibition")
         return sema_effect_label_denier(diagnostic_with_rights(found, "invocation", sema_effect_panic_chain(denier.name, sema_effect_panic_chain(target.chain_name, reach.steps)), [String]{}, None), denier, node)
     }
     reached_list: sema_effect_show(reached)
@@ -12618,7 +13017,19 @@ sema_effect_check_nodes_range: fn(nodes: [SemaEffectNode], inputs: [SemaEffectMo
             }
         }
         notes: sema_effect_instance_notes(nodes, solved, nodes[node_index])
-        ^_: sema_effect_check_node(nodes[node_index], solved[node_index], secret_reach[node_index], dispatch, panic_steps, unsafe_reach, notes, ^pure_reached, ^state_over, ^function_diagnostics)
+        // A row or denial that names a module variable (`State(score)`) is
+        // checked against the variables the body reaches, not its bare
+        // `State` leaves (sema_effect_state_needs).
+        if sema_effect_row_names_state(nodes[node_index].declared) || sema_effect_row_names_state(nodes[node_index].prohibited) {
+            if state_seen.len() == 0 { state_seen = [loop _ in nodes { false }] }
+            ^reach_visited: [Int]{}
+            ^reach: SemaEffectStateReach{}
+            sema_effect_state_reach_add(nodes, node_index, false, ^state_seen, ^reach_visited, ^reach)
+            needs: sema_effect_state_needs(solved[node_index], reach, nodes[node_index].declared, nodes[node_index].prohibited)
+            ^_: sema_effect_check_node(nodes[node_index], needs, secret_reach[node_index], dispatch, panic_steps, unsafe_reach, notes, ^pure_reached, ^state_over, ^function_diagnostics)
+        } else {
+            ^_: sema_effect_check_node(nodes[node_index], solved[node_index], secret_reach[node_index], dispatch, panic_steps, unsafe_reach, notes, ^pure_reached, ^state_over, ^function_diagnostics)
+        }
         sema_effect_check_denied_instances(nodes, solved, nodes[node_index], ^function_diagnostics)
         sema_library_effect_check_denials(nodes[node_index], library_reach.reached[node_index], solved[node_index], ^function_diagnostics)
         sema_library_effect_check_kinds(nodes[node_index], library_reach, library_reach.reached[node_index], ^function_diagnostics)
@@ -12805,7 +13216,7 @@ SemaEffectStamp: struct {
     effects: TEffectFacts,
 }
 
-sema_effect_build_tfacts_range: fn(modules: [SemaGraphModuleResult], inputs: [SemaEffectModuleInput], function_nodes: [[Int]], nodes: [SemaEffectNode], solved: [[String]], solved_touches: [[String]], from: Int, to: Int) -> [SemaEffectStamp] {
+sema_effect_build_tfacts_range: fn(modules: [SemaGraphModuleResult], inputs: [SemaEffectModuleInput], function_nodes: [[Int]], nodes: [SemaEffectNode], solved: [[String]], solved_touches: [[String]], solved_unknown: [Int], from: Int, to: Int) -> [SemaEffectStamp] {
     ^out: [SemaEffectStamp]{}
     loop input_position in from..<to {
         target: inputs[input_position].module_index
@@ -12813,7 +13224,8 @@ sema_effect_build_tfacts_range: fn(modules: [SemaGraphModuleResult], inputs: [Se
             node_index: function_nodes[input_position][function_index]
             if node_index < 0 { skip }
             touches: if node_index < solved_touches.len() { solved_touches[node_index].copy() } else { [String]{} }
-            ^effects: sema_effect_tfacts(nodes[node_index], solved[node_index], touches)
+            unknown: if node_index < solved_unknown.len() { solved_unknown[node_index] } else { 0 }
+            ^effects: sema_effect_tfacts(nodes[node_index], solved[node_index], touches, unknown)
             memoized: modules[target].functions[function_index].memo_bound != None || modules[target].functions[function_index].memo_unbounded
             if memoized { sema_effect_context_reach(nodes, node_index, ^effects) }
             out.push(SemaEffectStamp{module_index: target, function_index: function_index, node_index: node_index, effects: effects.move()})
@@ -12822,25 +13234,25 @@ sema_effect_build_tfacts_range: fn(modules: [SemaGraphModuleResult], inputs: [Se
     out
 }
 
-sema_effect_build_tfacts_parts: fn(modules: [SemaGraphModuleResult], inputs: [SemaEffectModuleInput], function_nodes: [[Int]], nodes: [SemaEffectNode], solved: [[String]], solved_touches: [[String]], bounds: [Int], at: Int) -> [[SemaEffectStamp]] Err! {
+sema_effect_build_tfacts_parts: fn(modules: [SemaGraphModuleResult], inputs: [SemaEffectModuleInput], function_nodes: [[Int]], nodes: [SemaEffectNode], solved: [[String]], solved_touches: [[String]], solved_unknown: [Int], bounds: [Int], at: Int) -> [[SemaEffectStamp]] Err! {
     ^done: [[SemaEffectStamp]]{}
     if at + 1 >= bounds.len() { return done }
     from: bounds[at]
     to: bounds[at + 1]
     if at + 2 == bounds.len() {
-        done.push(sema_effect_build_tfacts_range(modules, inputs, function_nodes, nodes, solved, solved_touches, from, to))
+        done.push(sema_effect_build_tfacts_range(modules, inputs, function_nodes, nodes, solved, solved_touches, solved_unknown, from, to))
         return done
     }
     sema_effect_tfacts_group: #Task(.Group) {
-        head: #Task sema_effect_build_tfacts_range(modules, inputs, function_nodes, nodes, solved, solved_touches, from, to)
-        rest: sema_effect_build_tfacts_parts(modules, inputs, function_nodes, nodes, solved, solved_touches, bounds, at + 1)!
+        head: #Task sema_effect_build_tfacts_range(modules, inputs, function_nodes, nodes, solved, solved_touches, solved_unknown, from, to)
+        rest: sema_effect_build_tfacts_parts(modules, inputs, function_nodes, nodes, solved, solved_touches, solved_unknown, bounds, at + 1)!
         done.push(compiler_threads_joined(head))
         loop part in rest.move() { done.push(part) }
     }
     done
 }
 
-sema_effect_build_tfacts_parallel: fn(modules: [SemaGraphModuleResult], inputs: [SemaEffectModuleInput], function_nodes: [[Int]], nodes: [SemaEffectNode], solved: [[String]], solved_touches: [[String]], threads: CompilerThreads) -> [SemaEffectStamp] Err! {
+sema_effect_build_tfacts_parallel: fn(modules: [SemaGraphModuleResult], inputs: [SemaEffectModuleInput], function_nodes: [[Int]], nodes: [SemaEffectNode], solved: [[String]], solved_touches: [[String]], solved_unknown: [Int], threads: CompilerThreads) -> [SemaEffectStamp] Err! {
     ^weights: [Int]{}
     ^work: 0
     loop input_position in 0..<inputs.len() {
@@ -12850,9 +13262,9 @@ sema_effect_build_tfacts_parallel: fn(modules: [SemaGraphModuleResult], inputs: 
     }
     workers: compiler_threads_admit(threads, weights.len(), work, 512, 0, 0)
     if workers <= 1 {
-        return sema_effect_build_tfacts_range(modules, inputs, function_nodes, nodes, solved, solved_touches, 0, inputs.len())
+        return sema_effect_build_tfacts_range(modules, inputs, function_nodes, nodes, solved, solved_touches, solved_unknown, 0, inputs.len())
     }
-    ^parts: sema_effect_build_tfacts_parts(modules, inputs, function_nodes, nodes, solved, solved_touches, compiler_threads_partition(weights, workers), 0)!
+    ^parts: sema_effect_build_tfacts_parts(modules, inputs, function_nodes, nodes, solved, solved_touches, solved_unknown, compiler_threads_partition(weights, workers), 0)!
     parts.reverse()
     ^out: [SemaEffectStamp]{}
     loop parts.len() > 0 {
@@ -13056,7 +13468,7 @@ sema_effect_collect_one: fn(type_table: Interner, type_delta: ^[InternerDelta], 
     // second BodyTree walk finds nothing (even inside lambdas).
     if has_unsafe {
         caller: sema_effect_caller_slot(calls, module_index, function.key)
-        audited: function.is_unsafe && (function.unsafe_gate.map(fn(gate) { gate.enabled }) ?? false)
+        audited: nodes[node_index].is_unsafe && (function.unsafe_gate.map(fn(gate) { gate.enabled }) ?? true)
         sema_effect_check_unsafe_statements_tree(type_table, ^type_delta, ^nodes, calls, module_facts, caller, function.tree, function.body, audited, ^diagnostics)
     }
 }
@@ -13542,6 +13954,9 @@ sema_effect_walk_enter: fn(type_table: Interner, type_delta: ^[InternerDelta], w
                 .RequireStop(_, _, _) | .Never(_, _) | .Slice(_, _, _, _, _) -> {
                     sema_effect_node_add_edge(^nodes, node_index, "__jet_panic__")
                 }
+                .BuiltinMethod(_, op, _) -> {
+                    if builtin_method_may_stop(op) { sema_effect_node_add_edge(^nodes, node_index, "__jet_panic__") }
+                }
                 .OrFallback(_, fallback, _) -> {
                     if fallback == .Panic(_, _) {
                         sema_effect_node_add_edge(^nodes, node_index, "__jet_panic__")
@@ -13576,7 +13991,7 @@ sema_effect_walk_enter: fn(type_table: Interner, type_delta: ^[InternerDelta], w
                     sema_effect_merge_lambda(^nodes, node_index, facts, module_facts, caller, tree, value)
                     sema_effect_record_lambda_bound(type_table, ^type_delta, ^nodes, node_index, facts, module_facts, caller, tree, value, body_type(type_table, tree, expression), node.span, expression)
                 }
-                .IntLit(_, _) | .FloatLit(_) | .BoolLit(_) | .CharLit(_) | .StrLit(_) | .Local(_) | .Unit | .Uninit | .CtLit(_) | .TraitConst(_, _, _) | .GlobalShared(_, _) | .DistinctCtor(_) | .DistinctConvert(_, _, _, _, _) | .TraitBox(_, _) | .UnitConvert(_, _, _, _, _, _, _, _) | .MathBuiltin(_, _, _) | .PreciseBuiltin(_, _, _) | .Print(_) | .Drop(_) | .Close(_) | .Move(_) | .Binary(_, _, _, _, _) | .CompareChain(_, _, _) | .Unary(_, _) | .StructLit(_) | .Field(_, _) | .Range(_, _, _) | .Tuple(_) | .EnumCtor(_, _, _) | .Try(_, _, _) | .TryWithContext(_, _, _, _, _, _) | .Borrow(_, _) | .RawAddressOf(_) | .Deref(_) | .PtrFromAddr(_, _) | .LayoutLiteral(_) | .LayoutCompare(_, _, _) | .SharedGuardValue(_) | .SharedGuardMap(_, _, _) | .SharedGuardSplit(_, _, _, _) | .SharedGuardWait(_, _, _) | .ConditionNotify(_, _) | .AllocNew(_, _) | .EnumLit(_, _, _) | .JSONLit(_, _, _) | .PoolSlot(_, _, _, _, _, _) | .Clone(_, _) | .ExplicitCopy(_) | .MaterializeView(_) | .DecodeUnder(_, _) | .BuiltinMethod(_, _, _) | .RawOf(_) | .InvariantViolation(_, _) | .DistinctRaw(_) | .Present(_) | .Absent | .Ok(_) | .Err(_) | .OptField(_, _, _) | .OptMethodCall(_, _, _, _) | .PatternMatches(_, _) | .OptionLift2(_, _, _) | .ClosureMethod(_, _, _) | .NumericMethod(_, _) | .NumericBinaryMethod(_, _, _) | .OverflowOpt(_, _, _, _, _) | .HandleMethod(_, _, _) | .CoreClosureCall(_) | .TaskGroupAll(_) | .TaskGroupRace(_) | .TaskGroupAny(_) | .SelectStart | .SelectRecv(_, _) | .SelectAfter(_, _, _) | .SelectWait(_, _) | .TypeTest(_, _) | .TypePath(_) | .NumberParam(_) | .CopyPhase(_, _, _, _) -> {}
+                .IntLit(_, _) | .FloatLit(_) | .BoolLit(_) | .CharLit(_) | .StrLit(_) | .Local(_) | .Unit | .Uninit | .CtLit(_) | .TraitConst(_, _, _) | .GlobalShared(_, _) | .DistinctCtor(_) | .DistinctConvert(_, _, _, _, _) | .TraitBox(_, _) | .UnitConvert(_, _, _, _, _, _, _, _) | .MathBuiltin(_, _, _) | .PreciseBuiltin(_, _, _) | .Print(_) | .Drop(_) | .Close(_) | .Move(_) | .Binary(_, _, _, _, _) | .CompareChain(_, _, _) | .Unary(_, _) | .StructLit(_) | .Field(_, _) | .Range(_, _, _) | .Tuple(_) | .EnumCtor(_, _, _) | .Try(_, _, _) | .TryWithContext(_, _, _, _, _, _) | .Borrow(_, _) | .RawAddressOf(_) | .Deref(_) | .PtrFromAddr(_, _) | .LayoutLiteral(_) | .LayoutCompare(_, _, _) | .SharedGuardValue(_) | .SharedGuardMap(_, _, _) | .SharedGuardSplit(_, _, _, _) | .SharedGuardWait(_, _, _) | .ConditionNotify(_, _) | .AllocNew(_, _) | .EnumLit(_, _, _) | .JSONLit(_, _, _) | .PoolSlot(_, _, _, _, _, _) | .Clone(_, _) | .ExplicitCopy(_) | .MaterializeView(_) | .DecodeUnder(_, _) | .RawOf(_) | .InvariantViolation(_, _) | .DistinctRaw(_) | .Present(_) | .Absent | .Ok(_) | .Err(_) | .OptField(_, _, _) | .OptMethodCall(_, _, _, _) | .PatternMatches(_, _) | .OptionLift2(_, _, _) | .ClosureMethod(_, _, _) | .NumericMethod(_, _, _) | .NumericBinaryMethod(_, _, _) | .OverflowOpt(_, _, _, _, _) | .HandleMethod(_, _, _) | .CoreClosureCall(_) | .TaskGroupAll(_) | .TaskGroupRace(_) | .TaskGroupAny(_) | .SelectStart | .SelectRecv(_, _) | .SelectAfter(_, _, _) | .SelectWait(_, _) | .TypeTest(_, _) | .TypePath(_) | .NumberParam(_) | .CopyPhase(_, _, _, _) -> {}
             }
             Val(walk.copy())
         }
@@ -13605,7 +14020,13 @@ sema_effect_record_stop: fn(nodes: ^[SemaEffectNode], node_index: Int, node: Bod
             }
         }
         .Slice(_, _, _, _, _) -> sema_effect_node_add_edge(^nodes, node_index, "__jet_panic__")
-        .IntLit(_, _) | .FloatLit(_) | .BoolLit(_) | .CharLit(_) | .StrLit(_) | .Local(_) | .Unit | .InlineBlock(_) | .Uninit | .CtLit(_) | .ConstRef(_) | .TraitConst(_, _, _) | .GlobalShared(_, _) | .Call(_, _, _) | .IndirectCall(_, _, _, _) | .MethodCall(_, _, _, _) | .DistinctCtor(_) | .DistinctConvert(_, _, _, _, _) | .TraitBox(_, _) | .UnitConvert(_, _, _, _, _, _, _, _) | .MathBuiltin(_, _, _) | .PreciseBuiltin(_, _, _) | .Print(_) | .Drop(_) | .Close(_) | .Move(_) | .Binary(_, _, _, _, _) | .CompareChain(_, _, _) | .Unary(_, _) | .StructLit(_) | .Field(_, _) | .Range(_, _, _) | .Tuple(_) | .List(_, _) | .Map(_) | .EnumCtor(_, _, _) | .Try(_, _, _) | .TryWithContext(_, _, _, _, _, _) | .Lambda(_) | .Borrow(_, _) | .RawAddressOf(_) | .Deref(_) | .PtrFromAddr(_, _) | .LayoutLiteral(_) | .LayoutCompare(_, _, _) | .SharedGuardValue(_) | .SharedGuardMap(_, _, _) | .SharedGuardSplit(_, _, _, _) | .SharedGuardWait(_, _, _) | .ConditionNotify(_, _) | .HostCall(_) | .AllocNew(_, _) | .EnumLit(_, _, _) | .JSONLit(_, _, _) | .ListLit(_) | .ListSpread(_) | .MapLit(_) | .PoolSlot(_, _, _, _, _, _) | .Clone(_, _) | .ExplicitCopy(_) | .MaterializeView(_) | .StaticCall(_, _, _, _, _) | .DecodeUnder(_, _) | .BuiltinMethod(_, _, _) | .IfExpr(_, _, _, _, _) | .RawOf(_) | .InvariantViolation(_, _) | .DistinctRaw(_) | .Present(_) | .Absent | .Ok(_) | .Err(_) | .OptField(_, _, _) | .OptMethodCall(_, _, _, _) | .PatternMatches(_, _) | .OptionLift2(_, _, _) | .ClosureMethod(_, _, _) | .NumericMethod(_, _) | .NumericBinaryMethod(_, _, _) | .OverflowOpt(_, _, _, _, _) | .HandleMethod(_, _, _) | .CoreClosureCall(_) | .TaskGroupAll(_) | .TaskGroupRace(_) | .TaskGroupAny(_) | .SelectStart | .SelectRecv(_, _) | .SelectAfter(_, _, _) | .SelectWait(_, _) | .FnValue(_) | .TypeTest(_, _) | .TypePath(_) | .NumberParam(_) | .CopyPhase(_, _, _, _) -> {}
+        // A builtin method that checks its arguments at run time
+        // (`byte_slice` past the text or inside a character) stops as a
+        // slice does.
+        .BuiltinMethod(_, op, _) -> {
+            if builtin_method_may_stop(op) { sema_effect_node_add_edge(^nodes, node_index, "__jet_panic__") }
+        }
+        .IntLit(_, _) | .FloatLit(_) | .BoolLit(_) | .CharLit(_) | .StrLit(_) | .Local(_) | .Unit | .InlineBlock(_) | .Uninit | .CtLit(_) | .ConstRef(_) | .TraitConst(_, _, _) | .GlobalShared(_, _) | .Call(_, _, _) | .IndirectCall(_, _, _, _) | .MethodCall(_, _, _, _) | .DistinctCtor(_) | .DistinctConvert(_, _, _, _, _) | .TraitBox(_, _) | .UnitConvert(_, _, _, _, _, _, _, _) | .MathBuiltin(_, _, _) | .PreciseBuiltin(_, _, _) | .Print(_) | .Drop(_) | .Close(_) | .Move(_) | .Binary(_, _, _, _, _) | .CompareChain(_, _, _) | .Unary(_, _) | .StructLit(_) | .Field(_, _) | .Range(_, _, _) | .Tuple(_) | .List(_, _) | .Map(_) | .EnumCtor(_, _, _) | .Try(_, _, _) | .TryWithContext(_, _, _, _, _, _) | .Lambda(_) | .Borrow(_, _) | .RawAddressOf(_) | .Deref(_) | .PtrFromAddr(_, _) | .LayoutLiteral(_) | .LayoutCompare(_, _, _) | .SharedGuardValue(_) | .SharedGuardMap(_, _, _) | .SharedGuardSplit(_, _, _, _) | .SharedGuardWait(_, _, _) | .ConditionNotify(_, _) | .HostCall(_) | .AllocNew(_, _) | .EnumLit(_, _, _) | .JSONLit(_, _, _) | .ListLit(_) | .ListSpread(_) | .MapLit(_) | .PoolSlot(_, _, _, _, _, _) | .Clone(_, _) | .ExplicitCopy(_) | .MaterializeView(_) | .StaticCall(_, _, _, _, _) | .DecodeUnder(_, _) | .IfExpr(_, _, _, _, _) | .RawOf(_) | .InvariantViolation(_, _) | .DistinctRaw(_) | .Present(_) | .Absent | .Ok(_) | .Err(_) | .OptField(_, _, _) | .OptMethodCall(_, _, _, _) | .PatternMatches(_, _) | .OptionLift2(_, _, _) | .ClosureMethod(_, _, _) | .NumericMethod(_, _) | .NumericBinaryMethod(_, _, _) | .OverflowOpt(_, _, _, _, _) | .HandleMethod(_, _, _) | .CoreClosureCall(_) | .TaskGroupAll(_) | .TaskGroupRace(_) | .TaskGroupAny(_) | .SelectStart | .SelectRecv(_, _) | .SelectAfter(_, _, _) | .SelectWait(_, _) | .FnValue(_) | .TypeTest(_, _) | .TypePath(_) | .NumberParam(_) | .CopyPhase(_, _, _, _) -> {}
     }
 }
 

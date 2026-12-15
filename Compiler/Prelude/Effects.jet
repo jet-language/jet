@@ -17,13 +17,13 @@
 // a `Read` leaf only reads it, an `Add` leaf adds to it without touching what
 // is there, and a `Replace` leaf may change or remove it. A bare family
 // (`State`) names every leaf, so it is as strong as its strongest one.
-// `Panic`, `Mem`, `Time.Wait` and `Unsafe` are deny-only: a policy may refuse
+// `Panic`, `Mem`, `Time.Wait` and `Raw` are deny-only: a policy may refuse
 // them but never has to grant them. `State` and `Context` need no grant
 // either, but a row or ceiling names them like any effect: reading or
 // changing module state is `State.Read` or `State.Replace`, and reading the
 // task context in source (`context.deadline`) is `Context.Read`. A struct
 // effect whose `impl Effect` names a `parent:` root is a kind of that root:
-// `FFI` is a kind of `Unsafe`, so `!Unsafe` refuses foreign calls too, while
+// `FFI` is a kind of `Raw`, so `!Raw` refuses foreign calls too, while
 // `FFI` itself stays grantable. A struct whose `impl Effect` holds only
 // `members:` is a bundle, a name for those effects and no effect itself.
 
@@ -80,15 +80,15 @@ GPU: struct {
     }
 }
 
-// Calling foreign code. `FFI` is a kind of `Unsafe`: `!Unsafe` refuses a
-// foreign call as it refuses any `#Unsafe` code, while `FFI` itself stays
+// Calling foreign code. `FFI` is a kind of `Raw`: `!Raw` refuses a
+// foreign call as it refuses any `#Raw` code, while `FFI` itself stays
 // grantable. A binding package names its language under this root with its
 // own `#Effect` kind, `parent: FFI` (`c.FFI`, `python.FFI`).
 FFI: struct {
     action: fn(self) -> String { "calls foreign code" }
 
     impl Effect {
-        parent: Unsafe,
+        parent: Raw,
         irreversible: fn(self) -> Bool { true }
         access: fn(self) -> EffectAccess { .Replaces }
     }
@@ -124,13 +124,16 @@ Mem: enum {
     }
 }
 
-// Reaching `#Unsafe` code: a function that opens an `#Unsafe` gate (a block,
-// an `#Unsafe` function or a foreign function's gate) outside Core, and every
-// function that can call it. Core's gates are vetted and sealed, so calling
-// Core reaches none. `-[!Unsafe]>`, a cap's `!Unsafe` or a policy's
-// `deny: [Unsafe]` refuses every such path.
-Unsafe: struct {
-    action: fn(self) -> String { "reaches `#Unsafe` code" }
+// Reaching raw code: a function that scrubs a `Raw` duty with `#Raw` (a
+// block, an expression or a foreign function's vouch) outside Core, a
+// function whose written row carries `-[Raw]>`, and every function that can
+// call either. Raw is written in a row, never inferred into one: a caller
+// either writes `-[Raw]>` too or scrubs the call once with `#Raw("why")`.
+// Core's scrubs are vetted and sealed, so calling Core reaches none.
+// `-[!Raw]>`, a cap's `!Raw` or a policy's `deny: [Raw]` refuses every such
+// path.
+Raw: struct {
+    action: fn(self) -> String { "reaches `#Raw` code" }
 
     impl Effect {
         access: fn(self) -> EffectAccess { .Reads }

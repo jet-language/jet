@@ -952,8 +952,7 @@ sema_function_check_pass: fn(caller_delta: [InternerDelta], name_delta: ^[Intern
     sema_comptime_body_work_count(check.context.comptime_body_values, SemaComptimeBodyWorkOperation.ContextAttached)
     ^unsafe_gate_valid: true
     if func.is_unsafe {
-        unsafe_source: if has_initial_own { sema_effect_source_from_header(program.registration_graph.interner, ^type_delta, program.registration_graph.interner.names, tables, func, owner_key, SemaEffectBodyFacts{}) } else { sema_effect_source_from_function_key(program.registration_graph.interner, ^type_delta, program.registration_graph.interner.names, tables, func, owner_key) }
-        unsafe_gate_valid = sema_effect_check_unsafe_function(unsafe_source, ^check.diagnostics)
+        unsafe_gate_valid = sema_raw_check_function_site(program.registration_graph.interner.names, tables, func, ^check.diagnostics)
         if !unsafe_gate_valid { complete = false }
     }
     is_method: if function_kind == {
@@ -1026,7 +1025,7 @@ sema_function_check_pass: fn(caller_delta: [InternerDelta], name_delta: ^[Intern
             ^default_context: sema_check_context_init()
             default_context.interner_marks = check.context.interner_marks.copy()
             default_context.is_snapshot = true
-            default_context.unsafe_depth = check.context.unsafe_depth
+            default_context.unsafe_depth = 0
             default_context.generic_params = generic_params.copy()
             default_context.host_hooks = check.context.host_hooks.copy()
             // The default's node ids are the function's ids.
@@ -1172,7 +1171,8 @@ sema_function_check_pass: fn(caller_delta: [InternerDelta], name_delta: ^[Intern
         }
         if !kernel_sendable { complete = false }
     }
-    if func.is_unsafe && unsafe_gate_valid { check.context.unsafe_depth = 1 }
+    has_raw_duty: sema_raw_func_has_duty(func)
+    if has_raw_duty && unsafe_gate_valid { check.context.unsafe_depth = 1 }
     contract: sema_contract_check_function(^type_delta, tables, func, program, updated, ^check)
     if !contract.complete { complete = false }
 
@@ -1395,7 +1395,7 @@ sema_function_check_pass: fn(caller_delta: [InternerDelta], name_delta: ^[Intern
         is_main: false,
         line: source_line_value,
         synthetic: func.compiler_generated,
-        is_unsafe: func.is_unsafe,
+        is_unsafe: has_raw_duty,
         unsafe_gate: unsafe_gate,
         is_pure: func.is_pure,
         memo_bound: memo.bound.copy(),

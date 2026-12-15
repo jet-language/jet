@@ -9,6 +9,7 @@
 // collapsing the helper to Maximal, while the helper's own enclosing `#FX`
 // regions and `-[!E]>` denials remain enforced at every call site.
 use jet_foundation.[
+    AUTHORITY_RAW_ROOT,
     AST_NODE_GENERATED,
     AccessConvention,
     BodyCallArg,
@@ -627,7 +628,7 @@ sema_effect_pass_record_erased_indirect: fn(type_table: Interner, type_delta: [I
     if module_is_core(nodes[node_index].module_identity) { return }
     callee_ty: checked_expr_type_id(tree.expr_types, callee) ?? type_none()
     if !type_is_none(callee_ty) && sema_effect_callback_row(type_table, type_delta, callee_ty) == .Val(row) {
-        if sema_effect_row_admits_state(row.bound) { sema_effect_node_add_erased(^nodes, node_index, sema_effect_pass_erased_label(facts, tree, callee), call_span) }
+        if sema_effect_row_admits_state(row.bound) { sema_effect_node_add_erased_bounded(^nodes, node_index, sema_effect_pass_erased_label(facts, tree, callee), call_span, row.bound) }
         return
     }
     if nodes[node_index].rare == .Val(rare) && rare.pass_params.len() > 0 {
@@ -1289,7 +1290,7 @@ priv sema_effect_pass_charge_fn_value: fn(type_table: Interner, type_delta: ^[In
                 sema_effect_node_add_direct(^nodes, caller_node, row.bound[bi], arg_span)
             }
             if may_panic { sema_effect_node_add_edge(^nodes, caller_node, "__jet_panic__") }
-            if sema_effect_row_admits_state(row.bound) { sema_effect_node_add_erased(^nodes, caller_node, sema_effect_pass_erased_label(calls, tree, arg_expr), arg_span) }
+            if sema_effect_row_admits_state(row.bound) { sema_effect_node_add_erased_bounded(^nodes, caller_node, sema_effect_pass_erased_label(calls, tree, arg_expr), arg_span, row.bound) }
             if has_restrictions {
                 ^direct: row.bound.move()
                 if may_panic { ^_: sema_effect_set_add(^direct, "Panic") }
@@ -1312,7 +1313,7 @@ priv sema_effect_pass_charge_fn_value: fn(type_table: Interner, type_delta: ^[In
                 if sema_effect_cap_bound(found.cap.cap, module_is_core(nodes[caller_node].module_identity)) == .Val(cap_bound) {
                     loop ci in 0..<cap_bound.effects.len() { sema_effect_node_add_direct(^nodes, caller_node, cap_bound.effects[ci], arg_span) }
                     if cap_bound.may_panic { sema_effect_node_add_edge(^nodes, caller_node, "__jet_panic__") }
-                    if cap_bound.admits_state { sema_effect_node_add_erased(^nodes, caller_node, "{symbol_key_leaf(symbol_key(calls.symbols, tree.symbols, owner_sym))}.{field.name}", arg_span) }
+                    if cap_bound.admits_state { sema_effect_node_add_erased_bounded(^nodes, caller_node, "{symbol_key_leaf(symbol_key(calls.symbols, tree.symbols, owner_sym))}.{field.name}", arg_span, cap_bound.effects) }
                     if has_restrictions {
                         ^direct: cap_bound.effects.move()
                         if cap_bound.may_panic { ^_: sema_effect_set_add(^direct, "Panic") }
@@ -1403,7 +1404,7 @@ priv sema_effect_pass_charge_trait_value: fn(type_table: Interner, type_delta: [
             if sema_effect_cap_bound(found.cap.cap, module_is_core(nodes[caller_node].module_identity)) == .Val(cap_bound) {
                 loop ci in 0..<cap_bound.effects.len() { sema_effect_node_add_direct(^nodes, caller_node, cap_bound.effects[ci], call_span) }
                 if cap_bound.may_panic { sema_effect_node_add_edge(^nodes, caller_node, "__jet_panic__") }
-                if cap_bound.admits_state { sema_effect_node_add_erased(^nodes, caller_node, "{symbol_key_leaf(trait_key)}.{method_name}", call_span) }
+                if cap_bound.admits_state { sema_effect_node_add_erased_bounded(^nodes, caller_node, "{symbol_key_leaf(trait_key)}.{method_name}", call_span, cap_bound.effects) }
                 if has_restrictions {
                     ^direct: cap_bound.effects.move()
                     if cap_bound.may_panic { ^_: sema_effect_set_add(^direct, "Panic") }
@@ -1462,7 +1463,7 @@ priv sema_effect_pass_charge_struct_value: fn(type_table: Interner, type_delta: 
             if sema_effect_cap_bound(found.cap.cap, module_is_core(nodes[caller_node].module_identity)) == .Val(cap_bound) {
                 loop ci in 0..<cap_bound.effects.len() { sema_effect_node_add_direct(^nodes, caller_node, cap_bound.effects[ci], call_span) }
                 if cap_bound.may_panic { sema_effect_node_add_edge(^nodes, caller_node, "__jet_panic__") }
-                if cap_bound.admits_state { sema_effect_node_add_erased(^nodes, caller_node, "{leaf_owner}.{field_label}", call_span) }
+                if cap_bound.admits_state { sema_effect_node_add_erased_bounded(^nodes, caller_node, "{leaf_owner}.{field_label}", call_span, cap_bound.effects) }
                 if has_restrictions {
                     ^direct: cap_bound.effects.move()
                     if cap_bound.may_panic { ^_: sema_effect_set_add(^direct, "Panic") }
@@ -1896,7 +1897,7 @@ sema_effect_check_pass_restrictions: fn(nodes: [SemaEffectNode], inputs: [SemaEf
                         if nodes[target].rare == .Val(tr) && (tr.pass_through.len() > 0 || tr.param_dispatches.len() > 0) {
                             sema_effect_set_union(^inferred, authority_grantable_roots())
                             ^_: sema_effect_set_add(^inferred, "Panic")
-                            if !module_is_core(nodes[target].module_identity) { ^_: sema_effect_set_add(^inferred, "Unsafe") }
+                            if !module_is_core(nodes[target].module_identity) { ^_: sema_effect_set_add(^inferred, AUTHORITY_RAW_ROOT) }
                         }
                     }
                 } else {
@@ -1904,7 +1905,7 @@ sema_effect_check_pass_restrictions: fn(nodes: [SemaEffectNode], inputs: [SemaEf
                     if rare.pass_restrictions[ri].maximal {
                         sema_effect_set_union(^inferred, authority_grantable_roots())
                         ^_: sema_effect_set_add(^inferred, "Panic")
-                        if !module_is_core(nodes[node_index].module_identity) { ^_: sema_effect_set_add(^inferred, "Unsafe") }
+                        if !module_is_core(nodes[node_index].module_identity) { ^_: sema_effect_set_add(^inferred, AUTHORITY_RAW_ROOT) }
                     }
                     loop ei in 0..<rare.pass_restrictions[ri].call_edges.len() {
                         if rare.pass_restrictions[ri].call_edges[ei] == "__jet_panic__" {
@@ -1917,7 +1918,7 @@ sema_effect_check_pass_restrictions: fn(nodes: [SemaEffectNode], inputs: [SemaEf
                                 if nodes[target].rare == .Val(tr) && tr.pass_through.len() > 0 {
                                     sema_effect_set_union(^inferred, authority_grantable_roots())
                                     ^_: sema_effect_set_add(^inferred, "Panic")
-                                    if !module_is_core(nodes[target].module_identity) { ^_: sema_effect_set_add(^inferred, "Unsafe") }
+                                    if !module_is_core(nodes[target].module_identity) { ^_: sema_effect_set_add(^inferred, AUTHORITY_RAW_ROOT) }
                                 }
                             }
                         }
@@ -2071,7 +2072,7 @@ priv sema_effect_check_comptime_struct_caps: fn(type_table: Interner, type_delta
                                                 if nodes[target].rare == .Val(tr) && (tr.pass_through.len() > 0 || tr.param_dispatches.len() > 0) {
                                                     sema_effect_set_union(^inferred, authority_grantable_roots())
                                                     ^_: sema_effect_set_add(^inferred, "Panic")
-                                                    if !module_is_core(nodes[target].module_identity) { ^_: sema_effect_set_add(^inferred, "Unsafe") }
+                                                    if !module_is_core(nodes[target].module_identity) { ^_: sema_effect_set_add(^inferred, AUTHORITY_RAW_ROOT) }
                                                 }
                                             }
                                             if cap_ceiling == .Val(c) {

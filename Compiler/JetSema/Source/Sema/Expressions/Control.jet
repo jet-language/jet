@@ -127,6 +127,7 @@ use jet_foundation.[
     ast_over_pattern_variant,
     ast_over_stmt_kind,
     ast_over_stmt_loop,
+    ast_over_stmt_val,
     TYPE_ID_BOOL,
     TYPE_ID_FLOAT,
     TYPE_ID_INT,
@@ -925,11 +926,10 @@ sema_failure_declared_conversion: fn(type_delta: ^[InternerDelta], source: TypeI
     instance: head != None
     name: sema_failure_declared_conversion_name(head ?? sema_failure_conversion_leaf(program.registration_graph.interner, type_delta, source), sema_failure_conversion_leaf(program.registration_graph.interner, type_delta, target))
     index: sema_scope_resolve_index(scopes, name) ?? {
-        if instance { return None }
-        if sema_failure_namespace_conversion(name, environment, program) == .Val(key) {
+        if sema_failure_namespace_conversion(type_delta, name, instance, environment, program) == .Val(key) {
             return Val(key)
         }
-        return sema_failure_dependency_conversion(^type_delta, name, source, target, environment, program)
+        return sema_failure_dependency_conversion(^type_delta, name, source, target, instance, environment, program)
     }
     if scopes.bindings[index].symbol.kind != SymbolKind.Function { return None }
     if instance && !sema_failure_conversion_takes_instance(program.registration_graph.interner, type_delta, if sema_scope_binding_symbol(environment, scopes, index).ty == .Val(each_type) { types_intern_syntax(program.registration_graph.interner, ^type_delta, each_type) } else { type_none() }) {
@@ -952,7 +952,7 @@ sema_failure_conversion_takes_instance: fn(type_table: Interner, type_delta: [In
 // A conversion declared in another member file of the same package. Its routine is a
 // generated name no source spells, so the namespace never binds it into this file's
 // scope; the package is still one namespace, so its routine applies here.
-sema_failure_namespace_conversion: fn(name: String, environment: SemaScopeEnvironment, program: SemaProgramTables) -> String? {
+sema_failure_namespace_conversion: fn(type_delta: [InternerDelta], name: String, instance: Bool, environment: SemaScopeEnvironment, program: SemaProgramTables) -> String? {
     if !sema_registration_package_is_namespace(environment.package_identity) || module_is_core(environment.module_identity) {
         return None
     }
@@ -961,6 +961,7 @@ sema_failure_namespace_conversion: fn(name: String, environment: SemaScopeEnviro
         if module_row.package_identity != environment.package_identity { skip }
         loop function in module_row.functions {
             if function.symbol.name == name {
+                if instance && !sema_failure_conversion_takes_instance(graph.interner, type_delta, function.signature) { skip }
                 return Val(symbol_table_key(graph.symbols, function.symbol.id))
             }
         }
@@ -971,8 +972,7 @@ sema_failure_namespace_conversion: fn(name: String, environment: SemaScopeEnviro
 // A conversion declared in a package this one depends on: `impl B.From(A)`
 // lives with A or B, so it is found in the package that declares either
 // side and applies here as it does there.
-sema_failure_dependency_conversion: fn(type_delta: ^[InternerDelta], name: String, source: TypeID, target: TypeID, environment: SemaScopeEnvironment, program: SemaProgramTables) -> String? {
-    if module_is_core(environment.module_identity) { return None }
+sema_failure_dependency_conversion: fn(type_delta: ^[InternerDelta], name: String, source: TypeID, target: TypeID, instance: Bool, environment: SemaScopeEnvironment, program: SemaProgramTables) -> String? {
     graph: program.registration_graph
     sides: [Type]{types_syntax(program.registration_graph.interner, type_delta, sema_expr_unwrap_tag(program.registration_graph.interner, type_delta, source)), types_syntax(program.registration_graph.interner, type_delta, sema_expr_unwrap_tag(program.registration_graph.interner, type_delta, target))}
     loop side in sides {
@@ -984,6 +984,7 @@ sema_failure_dependency_conversion: fn(type_delta: ^[InternerDelta], name: Strin
             if module_row.package_identity != package { skip }
             loop function in module_row.functions {
                 if function.symbol.name == name {
+                    if instance && !sema_failure_conversion_takes_instance(graph.interner, type_delta, function.signature) { skip }
                     return Val(symbol_table_key(graph.symbols, function.symbol.id))
                 }
             }
@@ -2247,10 +2248,10 @@ sema_expression_or_fallback_checked: fn(type_delta: ^[InternerDelta], tables: AS
         sema_ownership_fork_drop(^check.state, fork)
         sema_ownership_merge_references(^check.state, fallback_path.references)
     }
-    // A statement recovery that goes on without reading `err` drops the
-    // failure without a word (L0539, allowed unless the lint policy raises it).
-    if discarded && fallible_spelled && checked_route.reaches_merge && sema_expression_can_fail(program.registration_graph.interner, type_delta, subject.ty) && !check.context.compiler_generated {
-        if sema_or_fallback_dropped(tables, fallback, span, program, environment, check) == .Val(dropped) { check.diagnostics.push(dropped) }
+    // E0459: an empty `!! {}` or `!! { _: err }` recovery discards the failure
+    // with no handling.
+    if fallible_spelled && sema_expression_can_fail(program.registration_graph.interner, type_delta, subject.ty) && !check.context.compiler_generated {
+        if sema_or_fallback_empty_discard(tables, fallback, span, program, check) == .Val(empty) { check.diagnostics.push(empty) }
     }
     route_value: checked_route.value.copy() ?? TOrFallback.Value{value: sema_node(program.registration_graph.interner, ^check.context, checked_route.payload, NodeKind.Unit, span)}
     // The refused copy leaves the recovery typed, as a fallback that
@@ -2329,39 +2330,26 @@ SemaOrFallbackRoute: struct {
     ambient_err: TLocal?,
 }
 
-// L0539 for a statement recovery `call() !! route` whose route goes on
-// without reading `err`, None when it reads `err` or leaves. The fix says so
-// on purpose with `_: err` at the head of a block route (Safe);
-// for a value route nobody reads, it replaces the value (Suggested, since the
-// value's own work is dropped with it).
-sema_or_fallback_dropped: fn(tables: ASTTables, fallback: OrFallback, span: Span, program: SemaProgramTables, environment: SemaScopeEnvironment, check: SemaBodyCheck) -> Diagnostic? {
-    what: "This `!!` recovery drops the failure without reading `err`."
-    why: "A statement recovery that never reads `err` swallows the failure: nothing records what went wrong or why ignoring it is safe."
-    fix: "Read `err` in the recovery, or discard it on purpose with `_: err` (or run `jet fix`)."
-    reason: "_: err"
-    ^applicability: DiagnosticFixApplicability.Safe
-    ^safety: DiagnosticFixSafety.BehaviorPreserving
-    edit: if fallback == {
-        .Block(body, tail, block_span) -> {
-            if sema_failure_marks_reads_err(block_span.start, block_span.end, environment, program) { return None }
-            ^at: block_span.start
-            if body.len() > 0 {
-                at = sema_compiler_index_stmt_span(tables, check.tables_own, body[0]).start
-            } else if tail == .Val(written) {
-                at = ast_over_expr_span(tables, check.tables_own, written).start
+// E0459: refuse an empty `!! {}` or a single `!! { _: err }` discard with no
+// tail expression; any real recovery block or fallback value gets none.
+sema_or_fallback_empty_discard: fn(tables: ASTTables, fallback: OrFallback, span: Span, program: SemaProgramTables, check: SemaBodyCheck) -> Diagnostic? {
+    ^is_empty_discard: false
+    if fallback == .Block(body, tail, _) {
+        if tail == None {
+            if body.len() == 0 {
+                is_empty_discard = true
+            } else if body.len() == 1 && ast_over_stmt_kind(tables, check.tables_own, body[0]) == .Val {
+                binding: ast_over_stmt_val(tables, check.tables_own, body[0]).binding
+                if binding.pattern == None && binding.name == NAME_UNDERSCORE && ast_over_expr_kind(tables, check.tables_own, binding.init) == .Ident {
+                    if sema_name_is(program, check.context, ast_over_expr_ident(tables, check.tables_own, binding.init).name, "err") {
+                        is_empty_discard = true
+                    }
+                }
             }
-            if at == block_span.start { TextEdit{span: block_span, new_text: "{{ {reason} }}"} } else { TextEdit{span: Span{start: at, end: at}, new_text: "{reason}; "} }
         }
-        .Value(value) -> {
-            written: ast_over_expr_span(tables, check.tables_own, value)
-            if sema_failure_marks_reads_err(written.start, written.end, environment, program) { return None }
-            applicability = DiagnosticFixApplicability.Suggested
-            safety = DiagnosticFixSafety.NeedsReview
-            TextEdit{span: written, new_text: "{{ {reason} }}"}
-        }
-        .Return(_, _) | .Panic(_, _) | .Break(_) | .Continue(_) | .BreakLabel(_, _) | .ContinueLabel(_, _) -> return None
     }
-    Val(diagnostic_with_edit_grade(sema_lint("L0539", span, what, why, fix), edit, applicability, safety))
+    if !is_empty_discard { return None }
+    Val(sema_error("E0459", span, "This `!!` recovery discards the failure with no handling.", "An empty recovery swallows the failure: nothing records what went wrong or why ignoring it is safe.", "Propagate it with `!`, recover with a real fallback, or drop it on purpose with `.drop(\"why\")`."))
 }
 
 // Whether a statement recovery ends in `tail`, a statement that gives no value

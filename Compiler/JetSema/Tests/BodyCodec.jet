@@ -68,11 +68,13 @@ use {
         body_codec_get_count,
         body_codec_get_list_type,
         body_codec_get_fnbody,
+        body_codec_get_teffectfacts,
         body_codec_get_tcomptimevalue,
         body_codec_get_string,
         body_codec_out,
         body_codec_put_count,
         body_codec_put_fnbody,
+        body_codec_put_teffectfacts,
         body_codec_put_tcomptimevalue,
         body_codec_put_string,
     ]
@@ -90,6 +92,8 @@ use {
         SymbolKind,
         TComptimeField,
         TComptimeValue,
+        TEffectFacts,
+        TEffectSpan,
         TFuncKind,
         TGenericParam,
         TYPE_ID_INT,
@@ -327,6 +331,22 @@ body_codec_packets: fn(failures: ^[String]) -> [SemaParallelBody] {
     if failures.len() > 0 {
         panic("BodyCodec collected {failures.len()} failures:\n{failures.join("\n")}")
     }
+}
+
+#Test("a function's unknown touches read back with its touch set") {
+    facts: TEffectFacts{direct: [String]{"State.Read"}, solved: [String]{"State.Read", "State.Replace"}, call_edges: [String]{}, maximal: false, direct_spans: [TEffectSpan]{}, touches: [String]{"score"}, touches_unknown: true, touches_unknown_write: true}
+    ^out: body_codec_out()
+    body_codec_put_teffectfacts(^out, facts)
+    ^input: BodyCodecIn{at: 0, end: out.bytes.len(), failed: false, symbols: out.symbols.move(), decls: out.decls.move(), modules: out.modules.move(), types: out.types.move()}
+    read: body_codec_get_teffectfacts(out.bytes, ^input)
+    if input.failed || input.at != input.end { panic("the effect facts did not read back: byte {input.at} of {input.end}") }
+    if !read.touches_unknown || !read.touches_unknown_write { panic("the unknown touches did not read back: {read:Debug}") }
+    if "{read:Debug}" != "{facts:Debug}" { panic("the effect facts read back differ: {read:Debug}") }
+    ^known: body_codec_out()
+    body_codec_put_teffectfacts(^known, TEffectFacts{direct: [String]{}, solved: [String]{}, call_edges: [String]{}, maximal: false, direct_spans: [TEffectSpan]{}, touches_unknown: true})
+    ^known_input: BodyCodecIn{at: 0, end: known.bytes.len(), failed: false, symbols: known.symbols.move(), decls: known.decls.move(), modules: known.modules.move(), types: known.types.move()}
+    known_read: body_codec_get_teffectfacts(known.bytes, ^known_input)
+    if !known_read.touches_unknown || known_read.touches_unknown_write { panic("a read-only unknown touch read back as a write: {known_read:Debug}") }
 }
 
 // A Type whose handle names `handle`, of the compile's own table.

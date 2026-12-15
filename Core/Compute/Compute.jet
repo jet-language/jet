@@ -2419,13 +2419,13 @@ priv compute_is_trace_forbidden: fn(method: String) -> Bool {
     method == "get" || method == "set" || method == "to_list" || method == "det" || method == "inv" || method == "solve" || method == "fft" || method == "serialize" || method == "to_sparse" || method == "sparse_mv"
 }
 
-// GPU is the pure compute capability; Mem and Unsafe are deny-only so
+// GPU is the pure compute capability; Mem and Raw are deny-only so
 // allocating a result Tensor never breaks the pure Tensor contract.
 priv compute_forbidden_effects: fn(effects: [String]) -> [String] {
     ^result: [String]{}
     loop effect_name in effects {
         root: compute_effect_root(effect_name)
-        if root != "GPU" && root != "Mem" && root != "Unsafe" {
+        if root != "GPU" && root != "Mem" && root != "Raw" {
             result.push(effect_name.copy())
         }
     }
@@ -2652,7 +2652,7 @@ priv KernelProofFailure: struct {
 
         why: fn(self) -> String { "a safe kernel crosses a worker boundary only after sema proves sendability, bounds, aliasing, captures, races, barriers, and control flow before lowering" }
 
-        fix: fn(self) -> String { "use a read-only effect-free expression over checked Core compute operations, or move provider/raw code behind its typed `#Unsafe` boundary" }
+        fix: fn(self) -> String { "use a read-only effect-free expression over checked Core compute operations, or move provider/raw code behind its typed `#Raw` boundary" }
     }
 }
 
@@ -2775,7 +2775,7 @@ priv compute_kernel_find_helper: fn(nodes: [KernelFunctionNode], module_name: St
 
 priv compute_kernel_has_non_unsafe_effect: fn(effects: [String]) -> Bool {
     loop effect_name in effects {
-        if effect_name != "Unsafe" { return true }
+        if effect_name != "Raw" { return true }
     }
     false
 }
@@ -3093,13 +3093,15 @@ priv compute_project_kernel_nodes: fn(functions: [FunctionInfo]) -> [KernelFunct
         } ?? true
         param_names: [loop p in function.signature.params { p.name.copy() }]
         kernel_span: compute_marker_span(function.markers, "Kernel") ?? function.span.copy()
-        unsafe_span: compute_marker_span(function.markers, "Unsafe")
+        unsafe_span: compute_marker_span(function.markers, "Raw") ?? compute_marker_span(function.markers, "Unsafe")
+        declared_effects: function.signature.effects.declared.copy() ?? [String]{}
+        has_raw_duty: function.is_unsafe || compute_has_marker(function.markers, "Raw") || compute_has_marker(function.markers, "Unsafe") || declared_effects.contains("Raw")
         KernelFunctionNode{
             identity: function.identity.copy(),
             module: function.module.copy(),
             name: function.name.copy(),
             is_top_level: !function.is_test && function.identity == "{function.module}.{function.name}",
-            is_unsafe: function.is_unsafe || compute_has_marker(function.markers, "Unsafe"),
+            is_unsafe: has_raw_duty,
             is_job: compute_has_marker(function.markers, "Job"),
             is_reactive: function.is_reactive || compute_has_marker(function.markers, "Reactive"),
             is_foreign: function.is_foreign || function.signature.calling_convention == .Foreign,
@@ -3108,7 +3110,7 @@ priv compute_project_kernel_nodes: fn(functions: [FunctionInfo]) -> [KernelFunct
             has_type_params: function.type_params.len() > 0,
             read_only_params: read_only,
             param_names: param_names,
-            declared_effects: function.signature.effects.declared.copy() ?? [String]{},
+            declared_effects: declared_effects,
             direct_effects: function.direct_effects.copy(),
             solved_effects: function.signature.effects.values.copy(),
             open_world: function.signature.effects.open_world,

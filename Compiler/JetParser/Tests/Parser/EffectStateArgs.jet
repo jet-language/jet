@@ -1,0 +1,50 @@
+// A module-state entry in an effect row names one module variable, unquoted,
+// as code names it: `State(score)`, `State.Read(config.level)`,
+// `State.Replace(score)`. Every other argument list after a State base is
+// E0119. An `#FX(…)` cap takes no module variable: it reads a State entry
+// as any other scoped cap, so a variable argument stays refused there.
+
+// The written effect names of the function `w` in `source`.
+effect_state_names: fn(source: String) -> [String] {
+    function: parser_test_function(parser_test_parsed(source), "w")
+    entries: function.declared_effects ?? panic("expected an effect row")
+    [loop entry in entries { "{entry.name}" }]
+}
+
+// The one error `source` gives, which must be E0119 saying `what`.
+effect_state_refused: fn(source: String, what: String) {
+    ^errors: [String]{}
+    loop diagnostic in parser_test_errors(source) {
+        if diagnostic.severity == 1 { errors.push("{diagnostic.code}: {diagnostic.what}") }
+    }
+    assert_eq(errors, [String]{"E0119: {what}"})
+}
+
+#Test("a State entry names one module variable unquoted") {
+    assert_eq(effect_state_names("w: fn() -[State(score)]> Int {{ 1 }}\n"), [String]{"State(score)"})
+}
+
+#Test("a State.Read entry names a dotted module path") {
+    assert_eq(effect_state_names("w: fn() -[State.Read(config.level)]> Int {{ 1 }}\n"), [String]{"State.Read(config.level)"})
+}
+
+#Test("a State.Replace entry parses beside other entries") {
+    assert_eq(effect_state_names("w: fn() -[IO, State.Replace(score)]> Int {{ 1 }}\n"), [String]{"IO", "State.Replace(score)"})
+}
+
+#Test("a State argument that is not one module variable name is E0119") {
+    name_what: "`State(…)` takes one module variable name"
+    effect_state_refused("w: fn() -[State()]> Int {{ 1 }}\n", name_what)
+    effect_state_refused("w: fn() -[State(\"score\")]> Int {{ 1 }}\n", name_what)
+    effect_state_refused("w: fn() -[State(1)]> Int {{ 1 }}\n", name_what)
+    effect_state_refused("w: fn() -[State(name: score)]> Int {{ 1 }}\n", name_what)
+    effect_state_refused("w: fn() -[State(score, level)]> Int {{ 1 }}\n", "`State(…)` takes exactly one module variable")
+    effect_state_refused("w: fn() -[State.Read(\"score\")]> Int {{ 1 }}\n", "`State.Read(…)` takes one module variable name")
+}
+
+#Test("an #FX cap refuses a State entry that names a module variable") {
+    root: parser_test_diagnostic(parser_test_errors("w: fn() {{\n    #FX(State(score)) {{\n        score += 1\n    }}\n}}\n"), "E0119")
+    assert_eq(root.what, "`State(…)` takes one plain string scope")
+    read: parser_test_diagnostic(parser_test_errors("w: fn() {{\n    #FX(State.Read(config.level)) {{\n        print(config.level)\n    }}\n}}\n"), "E0119")
+    assert_eq(read.what, "`State.Read(…)` takes one plain string scope")
+}

@@ -3,7 +3,7 @@
 // closures, constants and program stops (Build.jet holds the shared state).
 use {
     jet_foundation.[AccessConvention, BinEndian, BinMatchPart, BinOp, BodyNode, COMPTIME_SITE_TRAIT, DeclID, Span, StrMatchPart, SymbolID, Type, TBinaryPatternPart, TBuiltinOp, BodyCallArg, TCanonicalField, TComptimeEnumArg, TComptimeField, TComptimeKey, TComptimeMapEntry, TComptimeValue, TDestructureBinding, BodyEnumArg, BodyEnumPayload, NodeKind, FnBody, TFuncKind, BodyHandleOp, BodyIfCond, BodyLambda, BodyListSpreadPart, TLocal, BodyMapPatternEntry, BodyMatchArm, TMethodRef, BodyMixedArm, BodyNestedPattern, TNarrowOutcome, TNumericOp, BodyOrFallback, TPanicLoc, BodyPattern, BodyPatternBinding, BodyPatternShape, BodyRangeArm, BodyRequireKind, TStaticOwner, BodyStrPart, BodyStructFieldValue, TTextPatternPart, TTryConvert, TypeTupleField, comptime_site_constant_key, measure_literal_value, body_each_expr_child, body_each_or_fallback_child, body_each_stmt_child, body_node_index, body_stmt, checked_generated_local, checked_user_local, type_carrier_identity, StmtKind, TYPE_ID_BOOL, TYPE_ID_CHAR, TYPE_ID_FLOAT, TYPE_ID_I64, TYPE_ID_INT, TYPE_ID_STRING, TYPE_ID_U64, TYPE_ID_U8, TYPE_ID_UNIT, TypeID, TypeIDTupleField, TypeView, TYPE_ID_FLOAT32, type_is_none, type_none, type_or, type_view, type_syntax]
-    jet_foundation.[AutoVectorizationFacts, IR_LEDGER_TAKE, NameTable, ast_name_text, FunctionCallMetadata, core_identity_is, function_param_writes, ir_host_value_name, name_column_get, name_column_set, number_argument_value, symbol_key_names, symbol_none, type_is_once_fn]
+    jet_foundation.[AutoVectorizationFacts, IR_LEDGER_RECEIVER_TAKE, IR_LEDGER_TAKE, NameTable, ast_name_text, FunctionCallMetadata, core_identity_is, function_param_writes, ir_host_value_name, name_column_get, name_column_set, number_argument_value, symbol_key_names, symbol_none, type_is_once_fn]
     jet_foundation.[ComponentSignatureDescriptor, ComponentTypeDescriptor, ComponentTypeField, FAILURE_INTO_ERR_METHOD]
     jet_backend.[ERR_CONTEXT, ERR_CONTEXT_BYTES, ERR_CONVERSIONS, ERR_CONVERSION_BYTES, ERR_DETAILS, ERR_DETAILS_BYTES, ERR_DETAILS_END, ERR_DETAILS_FIELDS, ERR_DETAILS_HAS_SPAN, ERR_DETAILS_START, ERR_DETAILS_VARIANT, ERR_FIELD_BYTES, ERR_HAS_IDENTITY, ERR_IDENTITY, ERR_PAYLOAD, ERR_ROW_SECOND, ERR_ROW_WORDS, ERR_TRANSIENT]
     jet_sema.[sema_type_def_instance_type]
@@ -1116,11 +1116,9 @@ ir_refutable_bind: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, pattern: BodyPa
 // nothing changes, moves or drops while the binding lives, is built as frame
 // views of the root's bytes (JetRuntime Text.jet rt_text_view_into) in storage
 // of this frame: no allocation and no copy. The binding owns nothing, so its
-// end drops nothing (except a broken-scalar `byte_slice` cut whose lossy
-// fallback allocated an owned String, which drops at scope end while staying a
-// no-op for inline bytes and views); every use that hands a piece on copies it
-// (ir_own). False, having built nothing, for another piece (a slice), which
-// binds an owned copy.
+// end drops nothing; every use that hands a piece on copies it (ir_own).
+// False, having built nothing, for another piece (a slice), which binds an
+// owned copy.
 ir_text_piece: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, local: TLocal, init: Int, span: Span) -> Bool {
     if ir_masking(b) { return false }
     node: ir_body_node(p, b, init).kind
@@ -1145,7 +1143,7 @@ ir_text_piece: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, local: TLocal, init
 }
 
 ir_text_is_byte_slice: fn(operation: TBuiltinOp) -> Bool {
-    if operation == .StringMethod(symbol) { return symbol == "jet_string_byte_slice_into" }
+    if operation == .StringMethod(symbol) { return symbol == "jet_rt_text_byte_slice_owned_into" }
     false
 }
 
@@ -1184,32 +1182,27 @@ ir_text_chain_maker: fn(operation: TBuiltinOp, arg_count: Int) -> String {
     ""
 }
 
-// `receiver.byte_slice(range_expr)` as a zero-copy frame view when cuts fall
-// on UTF-8 scalar boundaries, unpacking the Range aggregate without heap
-// boxing. Marked fresh so a broken-scalar >23B lossy fallback is dropped at
-// scope end (a no-op drop for inline bytes and zero-copy views).
-ir_text_byte_slice_view: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, receiver: Int, range_expr: Int, span: Span) -> Int {
-    text: ir_text_chain_subject(^m, p, ^b, receiver)
-    if ir_failed(b) { return -1 }
-    if b.fresh[text] {
-        b.fresh[text] = false
-        b.bindings.push(IRBinding{name: "", slot: text, owned: true})
-    }
+// The bounds `byte_slice(range_expr)` hands its runtime maker: the Range's
+// start and end as native words and its `exclusive` flag, read from the
+// Range aggregate without boxing it. A Range with a drop is held by a
+// statement guard until its fields are read, then released. Empty when the
+// build failed.
+ir_text_byte_slice_bounds: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, range_expr: Int, span: Span) -> [Int] {
     range_val: ir_expr(^m, p, ^b, range_expr)
-    if ir_failed(b) || range_val < 0 { return -1 }
+    if ir_failed(b) || range_val < 0 { return [Int]{} }
     range_guarded: m.stop_points && !b.stopping && b.fresh[range_val] && ir_has_drop(m, b, range_val)
     if range_guarded { ir_hold_statement_guard(^b, range_val, -1, true) }
     start_member: ir_member_of(^m, p, b, range_val, "start") ?? {
         if range_guarded { _: b.statement_guards.pop() }
-        return ir_fail_slot(^b, span, "byte_slice range without start")
+        return ir_fail_bounds(^b, span, "byte_slice range without start")
     }
     end_member: ir_member_of(^m, p, b, range_val, "end") ?? {
         if range_guarded { _: b.statement_guards.pop() }
-        return ir_fail_slot(^b, span, "byte_slice range without end")
+        return ir_fail_bounds(^b, span, "byte_slice range without end")
     }
     exclusive_member: ir_member_of(^m, p, b, range_val, "exclusive") ?? {
         if range_guarded { _: b.statement_guards.pop() }
-        return ir_fail_slot(^b, span, "byte_slice range without exclusive")
+        return ir_fail_bounds(^b, span, "byte_slice range without exclusive")
     }
     start_val: ir_member_value(^m, ^b, range_val, start_member)
     end_val: ir_member_value(^m, ^b, range_val, end_member)
@@ -1217,16 +1210,61 @@ ir_text_byte_slice_view: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, receiver:
     start_word: ir_native_index(^m, p, ^b, start_val, span)
     if ir_failed(b) {
         if range_guarded { _: b.statement_guards.pop() }
-        return -1
+        return [Int]{}
     }
     end_word: ir_native_index(^m, p, ^b, end_val, span)
     if range_guarded { _: b.statement_guards.pop() }
-    if ir_failed(b) { return -1 }
+    if ir_failed(b) { return [Int]{} }
     ir_release(m, ^b, range_val)
-    view: ir_fresh_temp(m, ^b, ir_string_row(^m))
+    [Int]{start_word, end_word, exclusive_val}
+}
+
+// `receiver.byte_slice(range_expr)` as a zero-copy frame view of the text's
+// bytes (JetRuntime TextRoutes.jet jet_rt_text_byte_slice_frame_into), which
+// owns nothing and never allocates. A bound past the text or inside a
+// character stops at the call's line. A fresh receiver is held by a hidden
+// binding, so the bytes the view reads live until scope end.
+ir_text_byte_slice_view: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, receiver: Int, range_expr: Int, span: Span) -> Int {
+    text: ir_text_chain_subject(^m, p, ^b, receiver)
+    if ir_failed(b) { return -1 }
+    if b.fresh[text] {
+        b.fresh[text] = false
+        b.bindings.push(IRBinding{name: "", slot: text, owned: true})
+    }
+    bounds: ir_text_byte_slice_bounds(^m, p, ^b, range_expr, span)
+    if ir_failed(b) || bounds.len() != 3 { return -1 }
+    view: ir_temp(m, ^b, ir_string_row(^m))
     ir_emit(^b.f, IROp.StackAddress, view, 24, 8, -1, b.line)
-    _: ir_runtime(^m, ^b, "jet_rt_text_byte_slice_frame_into", [Int]{view, text, start_word, end_word, exclusive_val}, -1)
+    ^call: [Int]{view, text}
+    loop bound in bounds { call.push(bound) }
+    loop value in ir_location(p, ^m, ^b, b.line) { call.push(value) }
+    _: ir_runtime(^m, ^b, "jet_rt_text_byte_slice_frame_into", call, -1)
     view
+}
+
+// `receiver.byte_slice(range_expr)` as its own String (JetRuntime
+// TextRoutes.jet jet_rt_text_byte_slice_owned_into): held inline when short,
+// else a copy of just the bytes it names. A receiver that is itself a piece
+// is read as a frame view (ir_text_chain_subject). A bound past the text or
+// inside a character stops at the call's line; a fresh receiver is held by
+// a statement guard across that stop and released after the call.
+ir_text_byte_slice_owned: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, receiver: Int, range_expr: Int, span: Span) -> Int {
+    text: ir_text_chain_subject(^m, p, ^b, receiver)
+    if ir_failed(b) || text < 0 { return -1 }
+    text_guarded: m.stop_points && !b.stopping && b.fresh[text] && ir_has_drop(m, b, text)
+    if text_guarded { ir_hold_statement_guard(^b, text, -1, true) }
+    bounds: ir_text_byte_slice_bounds(^m, p, ^b, range_expr, span)
+    if ir_failed(b) || bounds.len() != 3 {
+        if text_guarded { _: b.statement_guards.pop() }
+        return -1
+    }
+    ^call: [Int]{text}
+    loop bound in bounds { call.push(bound) }
+    loop value in ir_location(p, ^m, ^b, b.line) { call.push(value) }
+    result: ir_runtime(^m, ^b, "jet_rt_text_byte_slice_owned_into", call, ir_string_row(^m))
+    if text_guarded { _: b.statement_guards.pop() }
+    ir_release(m, ^b, text)
+    result
 }
 
 // The piece `operation` of `receiver` (ir_text_chain_maker names one) as a
@@ -1807,7 +1845,7 @@ ir_task_outcome: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, export: String, a
     if ir_failed(b) { return -1 }
     boxed: ir_result_box(^m, p, ^b, result_ty, true, -1)
     ir_emit(^b.f, IROp.Store, -1, boxed, 0, verdict, b.line)
-    rebuilt: !ir_is_handle(m, err_row)
+    rebuilt: !ir_is_handle(m, err_row) && ir_record_runtime(^m, p, err_ty) != None
     if rebuilt {
         zero: ir_word_const(^m, ^b, 0)
         failed: ir_bool_op(p, ^m, ^b, IROp.Eq, verdict, zero)
@@ -3902,7 +3940,14 @@ ir_payload_binding: fn(m: IRModule, b: IRBuilder, carrier: Int) -> Bool {
 ir_close_value: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, ty: TypeID, inner: Int, span: Span) -> Int {
     if !ir_unit_type(m, p, ty) { return ir_fail_slot(^b, span, "close with a {ir_type_name(m, p, ty)} result") }
     value: if ir_body_node(p, b, inner).kind == .Move(moved) { moved } else { inner }
-    if ir_body_node(p, b, value).kind == .Local(_) { return ir_drop_value(^m, p, ^b, value, span) }
+    if ir_body_node(p, b, value).kind == .Local(local) {
+        if ir_find_binding(b, local) == .Val(binding) {
+            if binding.owned && binding.indirect < 0 && ir_name(m, m.types[b.f.slot_type[binding.slot]].drop) == "jet_rt_handle_drop_jet_plugin" {
+                _: ir_runtime(^m, ^b, "jet_plugin_close", [Int]{binding.slot}, -1)
+            }
+        }
+        return ir_drop_value(^m, p, ^b, value, span)
+    }
     taken: ir_move_member(^m, p, ^b, value, span)
     if taken != -2 { ir_gap_clear_holder(^b, taken) }
     slot: if taken != -2 { taken } else { ir_expr(^m, p, ^b, value) }
@@ -3921,6 +3966,9 @@ ir_close_value: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, ty: TypeID, inner:
         return -1
     }
     if !ir_close_fresh(^m, p, ^b, slot, span) || !ir_has_drop(m, b, slot) { return -1 }
+    if ir_name(m, m.types[b.f.slot_type[slot]].drop) == "jet_rt_handle_drop_jet_plugin" {
+        _: ir_runtime(^m, ^b, "jet_plugin_close", [Int]{slot}, -1)
+    }
     ir_emit(^b.f, IROp.Drop, -1, slot, -1, -1, b.line)
     b.fresh[slot] = false
     return -1
@@ -10234,6 +10282,8 @@ ir_build_lambda: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, job: IRLambdaJob)
             // so a stop the take's poll delivers drops it with the body.
             if ir_ledgered_owned(m, p, capture) {
                 _: ir_runtime(^m, ^b, IR_LEDGER_TAKE, [Int]{value}, -1)
+            } else if ir_receiver_owned(m, p, capture) {
+                _: ir_runtime(^m, ^b, IR_LEDGER_RECEIVER_TAKE, [Int]{value}, -1)
             }
             ir_close_arm(^m, p, ^b, value, false, span)
         } else if capture.borrowed && m.types[capture.row].kind != .Unit {

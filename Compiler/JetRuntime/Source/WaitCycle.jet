@@ -40,6 +40,12 @@ WAIT_CYCLE_READ: I64{3}
 
 WAIT_CYCLE_RECEIVE: I64{4}
 
+WAIT_CYCLE_SEND: I64{5}
+
+WAIT_CYCLE_SELECT: I64{6}
+
+WAIT_CYCLE_STM_GATE: I64{7}
+
 // The scheduler root's wait lock (Scheduler.jet Scheduler272).
 WAIT_CYCLE_LOCK: I64{264}
 
@@ -122,6 +128,19 @@ wait_cycle_holder: fn(control: I64) -> I64 {
         if (sync_load(wrapping(target + I64{24})) != I64{0}) { return I64{0} }
         return sync_load(wrapping(target + I64{8}))
     }
+    if (kind == WAIT_CYCLE_STM_GATE) {
+        sync_mutex_lock(target)
+        owner: sync_load(wrapping(target + I64{32}))
+        if (owner <= I64{1}) {
+            sync_mutex_unlock(target)
+            return I64{0}
+        }
+        scheduler_control_retain(owner)
+        sync_mutex_unlock(target)
+        armed: sync_load(wrapping(owner + I64{176})) != I64{0}
+        scheduler_control_drop(owner)
+        return if armed { owner } else { I64{0} }
+    }
     mutex: wrapping(target + I64{8})
     sync_mutex_lock(mutex)
     writer: sync_load(wrapping(target + I64{32}))
@@ -188,17 +207,39 @@ wait_cycle_walk_add: fn(walk: I64, control: I64) -> Bool {
 // Adds the holders of `member`'s wait to `walk`. False when `member` is in
 // no armed wait, is already stopping with a cycle, is canceled (its cancel
 // wakes it, Scheduler.jet scheduler_control_cancel), or waits on no holder
-// the walk can follow: a join or a lock waits on another task, a receive
-// may wait on the Sender its own task holds. Under the wait lock.
+// the walk can follow. Under the wait lock.
 wait_cycle_follow: fn(walk: I64, member: I64) -> Bool {
     if (sync_load(wrapping(member + I64{176})) == I64{0} || sync_load(wrapping(member + I64{184})) != I64{0} || sync_load(wrapping(member + I64{16})) != I64{0}) {
         return false
     }
-    if (sync_load(wrapping(member + I64{160})) == WAIT_CYCLE_RECEIVE) {
-        return channel_senders(sync_load(wrapping(member + I64{168})), walk, I64{0}) > I64{0}
+    kind: sync_load(wrapping(member + I64{160}))
+    target: sync_load(wrapping(member + I64{168}))
+    if (kind == WAIT_CYCLE_RECEIVE) {
+        return channel_senders(target, walk, I64{0}) > I64{0}
+    }
+    if (kind == WAIT_CYCLE_SEND) {
+        return channel_receivers(target, walk, I64{0}) > I64{0}
+    }
+    if (kind == WAIT_CYCLE_SELECT) {
+        count: sync_load(target)
+        receivers: sync_load(wrapping(target + I64{8}))
+        if (count <= I64{0}) { return false }
+        ^at: I64{0}
+        loop at < count {
+            chan: sync_load(wrapping(receivers + at * I64{8}))
+            if (channel_senders(chan, walk, I64{0}) <= I64{0}) { return false }
+            at += I64{1}
+        }
+        return true
     }
     holder: wait_cycle_holder(member)
-    holder != I64{0} && holder != member && wait_cycle_walk_add(walk, holder)
+    if (holder != I64{0}) {
+        return holder != member && wait_cycle_walk_add(walk, holder)
+    }
+    if (kind == WAIT_CYCLE_EDIT) {
+        return shared_readers(target, walk, I64{0}) > I64{0}
+    }
+    false
 }
 
 // The cycle `control`'s armed wait closes, as the walk of its tasks, or 0
@@ -252,14 +293,21 @@ wait_cycle_deliver: fn(walk: I64) {
     }
 }
 
-// Wakes an armed wait: a join's or a receive's park, a lock's condition.
+// Wakes an armed wait: a join/receive/send/select park, a lock's condition,
+// or the #Transact gate condition.
 wait_cycle_wake: fn(member: I64) {
     kind: sync_load(wrapping(member + I64{160}))
-    if (kind == WAIT_CYCLE_JOIN || kind == WAIT_CYCLE_RECEIVE) {
+    if (kind == WAIT_CYCLE_JOIN || kind == WAIT_CYCLE_RECEIVE || kind == WAIT_CYCLE_SEND || kind == WAIT_CYCLE_SELECT) {
         sync_park_wake(sync_load(wrapping(member + I64{176})))
         return
     }
     target: sync_load(wrapping(member + I64{168}))
+    if (kind == WAIT_CYCLE_STM_GATE) {
+        sync_mutex_lock(target)
+        sync_cond_notify_all(wrapping(target + I64{24}))
+        sync_mutex_unlock(target)
+        return
+    }
     mutex: wrapping(target + I64{8})
     sync_mutex_lock(mutex)
     sync_cond_notify_all(wrapping(target + I64{16}))
@@ -277,10 +325,42 @@ wait_cycle_line: fn(member: I64) -> I64 {
     text: jet_rt_string_builder_new()
     wait_cycle_name(text, member, true)
     kind: sync_load(wrapping(member + I64{160}))
+    target: sync_load(wrapping(member + I64{168}))
     if (kind == WAIT_CYCLE_RECEIVE) {
         wait_cycle_push(text, rt_static_text("  waits to receive from a channel only "))
-        senders: channel_senders(sync_load(wrapping(member + I64{168})), I64{0}, text)
+        senders: channel_senders(target, I64{0}, text)
         wait_cycle_push(text, if (senders == I64{1}) { rt_static_text(" sends on") } else { rt_static_text(" send on") })
+        return text
+    }
+    if (kind == WAIT_CYCLE_SEND) {
+        wait_cycle_push(text, rt_static_text("  waits to send on a full channel only "))
+        receivers: channel_receivers(target, I64{0}, text)
+        wait_cycle_push(text, if (receivers == I64{1}) { rt_static_text(" receives from") } else { rt_static_text(" receive from") })
+        return text
+    }
+    if (kind == WAIT_CYCLE_SELECT) {
+        wait_cycle_push(text, rt_static_text("  waits in select on channels only "))
+        count: sync_load(target)
+        receivers: sync_load(wrapping(target + I64{8}))
+        ^at: I64{0}
+        loop at < count {
+            if (at > I64{0}) { wait_cycle_push(text, rt_static_text("; ")) }
+            ^_: channel_senders(sync_load(wrapping(receivers + at * I64{8})), I64{0}, text)
+            at += I64{1}
+        }
+        wait_cycle_push(text, rt_static_text(" send on"))
+        return text
+    }
+    if (kind == WAIT_CYCLE_STM_GATE) {
+        wait_cycle_push(text, rt_static_text("  waits to enter a #Transact block "))
+        wait_cycle_name(text, wait_cycle_holder(member), false)
+        wait_cycle_push(text, rt_static_text(" holds"))
+        return text
+    }
+    if (kind == WAIT_CYCLE_EDIT && wait_cycle_holder(member) == I64{0}) {
+        wait_cycle_push(text, rt_static_text("  waits to edit a Shared value "))
+        readers: shared_readers(target, I64{0}, text)
+        wait_cycle_push(text, if (readers == I64{1}) { rt_static_text(" reads") } else { rt_static_text(" read") })
         return text
     }
     wait_cycle_push(

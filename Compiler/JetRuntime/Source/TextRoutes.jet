@@ -315,43 +315,75 @@ text_ascii_case_into: fn(out: I64, value: I64, first: I64) {
 // Layout A twins (Text.jet "Layout A entries"): the result is the value at `out`.
 #Export(c) jet_string_copy_into: fn(out: I64, value: I64) { jet_rt_string_clone_into(out, value) }
 
-// Clamps [start_in, end_in) (inclusive when !exclusive) to 0..<count_bytes()
-// and writes the UTF-8 slice into `out`. Cuts on scalar boundaries build a
-// zero-copy view (rt_text_view_into) when `view` is true and an owned copy
-// (rt_text_slice_into) otherwise, without scanning the text. A cut inside a
-// scalar keeps U+FFFD for that scalar's broken bytes (rt_text_lossy_into),
-// decoded from the text's own bytes with no copy of them first.
-rt_text_byte_slice_into: fn(out: I64, value: I64, start_in: I64, end_in: I64, exclusive: Bool, view: Bool) {
-    len: rt_text_len(value)
-    ^start: start_in
-    ^end: end_in
-    if (start < I64{0}) { start = I64{0} }
-    // An inclusive range takes its last byte too; past the text, it clamps.
-    if (end >= len) { end = len } else if !exclusive { end += I64{1} }
-    if (start >= end) {
-        rt_text_put_inline(out, I64{0}, I64{0})
-        return
-    }
+// The end offset (past the last byte taken) of `text.byte_slice(start..<end)`
+// (`start..=end` when `exclusive` is 0) in the `len` bytes at `data`: -1 when
+// the range runs backwards or a bound lies outside the text, -2 when a bound
+// falls inside a UTF-8 character (rt_text_byte_boundary). An inclusive range
+// is refused at the last byte before its end moves past it, so no bound
+// overflows. Reads only the two bound bytes.
+rt_text_byte_cut_end: fn(data: I64, len: I64, start: I64, end: I64, exclusive: U8) -> I64 {
+    if (start < I64{0} || end < start) { return I64{-1} }
+    if (exclusive == U8{0} && end >= len) { return I64{-1} }
+    last: if (exclusive == U8{0}) { end + I64{1} } else { end }
+    if (last > len) { return I64{-1} }
+    if !rt_text_byte_boundary(data, len, start) || !rt_text_byte_boundary(data, len, last) { return I64{-2} }
+    last
+}
+
+// `text.byte_slice(start..<end)` (`..=` when `exclusive` is 0) into `out`: a
+// frame view of `value`'s bytes (rt_text_view_into) when `view`, else the
+// slice as its own String (rt_text_slice_into, held inline when short). Both
+// bounds must lie in the text and between characters: a bound past the text,
+// a backwards range or a bound inside a character stops at the call's
+// location, as `slice` does (rt_text_slice_range), and leaves the empty
+// text. The result is 1, or 0 on the stop.
+rt_text_byte_slice_into: fn(out: I64, value: I64, start: I64, end: I64, exclusive: U8, view: Bool, file: I64, file_len: I64, line: I64) -> I64 {
     data_value: rt_text_data(value)
-    starts_scalar: (rt_text_byte(wrapping(data_value + start)) & I64{192}) != I64{128}
-    ends_scalar: end == len || (rt_text_byte(wrapping(data_value + end)) & I64{192}) != I64{128}
-    if (starts_scalar && ends_scalar) {
-        if view { rt_text_view_into(out, value, start, end) } else { rt_text_slice_into(out, value, start, end) }
-        return
+    len: rt_text_len(value)
+    last: rt_text_byte_cut_end(data_value, len, start, end, exclusive)
+    if (last < I64{0}) {
+        message: jet_rt_string_builder_new()
+        jet_rt_string_builder_push(message, rt_static_text("can't byte-slice "))
+        rt_text_push_number(message, len)
+        jet_rt_string_builder_push(message, rt_static_text(" bytes from "))
+        rt_text_push_number(message, start)
+        jet_rt_string_builder_push(message, rt_static_text(" to "))
+        rt_text_push_number(message, end)
+        if (last == I64{-2}) {
+            // The first bound that splits a character: the start, else the end.
+            inside: if rt_text_byte_boundary(data_value, len, start) { if (exclusive == U8{0}) { end + I64{1} } else { end } } else { start }
+            jet_rt_string_builder_push(message, rt_static_text(": byte "))
+            rt_text_push_number(message, inside)
+            jet_rt_string_builder_push(message, rt_static_text(" is inside a character"))
+        } else if (exclusive != U8{0}) {
+            jet_rt_string_builder_push(message, rt_static_text(" (exclusive)"))
+        } else {
+            jet_rt_string_builder_push(message, rt_static_text(" (inclusive)"))
+        }
+        rt_text_edit_stop(message, file, file_len, line)
+        rt_text_put_inline(out, I64{0}, I64{0})
+        return I64{0}
     }
-    rt_text_lossy_into(out, wrapping(data_value + start), end - start)
+    if (start == last) {
+        rt_text_put_inline(out, I64{0}, I64{0})
+    } else if view {
+        rt_text_view_into(out, value, start, last)
+    } else {
+        rt_text_slice_into(out, value, start, last)
+    }
+    I64{1}
 }
 
-// `text.byte_slice(range)`: owned slice via JetRange record.
-#Export(c) jet_string_byte_slice_into: fn(out: I64, value: I64, range: I64) {
-    rt_text_byte_slice_into(out, value, scalar_reflect_word(wrapping(range + SCALAR_RANGE_START)), scalar_reflect_word(wrapping(range + SCALAR_RANGE_END)), scalar_range_exclusive(range), false)
+// `text.byte_slice(range)` as its own String (JetIR BuildExpr.jet
+// ir_text_byte_slice_owned).
+#Export(c) jet_rt_text_byte_slice_owned_into: fn(out: I64, value: I64, start: I64, end: I64, exclusive: U8, file: I64, file_len: I64, line: I64) -> I64 {
+    rt_text_byte_slice_into(out, value, start, end, exclusive, false, file, file_len, line)
 }
 
-// `text.byte_slice(range)` as a zero-copy frame view (rt_text_view_into) when
-// cuts land on UTF-8 scalar boundaries and `value` outlives it (JetIR
-// ir_text_piece); a broken scalar cut decodes via rt_text_lossy_into.
-#Export(c) jet_rt_text_byte_slice_frame_into: fn(out: I64, value: I64, start: I64, end: I64, exclusive: U8) {
-    rt_text_byte_slice_into(out, value, start, end, exclusive != U8{0}, true)
+// `text.byte_slice(range)` as a zero-copy frame view when `value` outlives
+// it (JetIR BuildExpr.jet ir_text_piece); it never allocates.
+#Export(c) jet_rt_text_byte_slice_frame_into: fn(out: I64, value: I64, start: I64, end: I64, exclusive: U8, file: I64, file_len: I64, line: I64) -> I64 {
+    rt_text_byte_slice_into(out, value, start, end, exclusive, true, file, file_len, line)
 }
 
 #Export(c) jet_text_ascii_lower_into: fn(out: I64, value: I64) { text_ascii_case_into(out, value, I64{65}) }

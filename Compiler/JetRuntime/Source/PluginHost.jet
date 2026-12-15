@@ -60,7 +60,9 @@ PG_PLUGIN_PAGES: I64{144}
 
 PG_PLUGIN_TABLE: I64{152}
 
-PG_PLUGIN_BYTES: I64{160}
+PG_PLUGIN_CLOSED: I64{160}
+
+PG_PLUGIN_BYTES: I64{168}
 
 // A staged argument: kind0, its scalar word or String value at 8, and a
 // lowered string's guest pointer at 32.
@@ -3119,21 +3121,17 @@ pg_limits_refusal: fn(fuel: I64, memory_bytes: I64, table_elements: I64, timeout
     plugin
 }
 
-#Export(c) jet_rt_handle_drop_jet_plugin: fn(plugin: I64) {
+pg_release_instance: fn(plugin: I64) {
     if (plugin == I64{0}) {
         return
     }
-    count: pg_word(wrapping(plugin + PG_PLUGIN_RC)) - I64{1}
-    pg_store(wrapping(plugin + PG_PLUGIN_RC), count)
-    if (count > I64{0}) {
+    if (pg_word(wrapping(plugin + PG_PLUGIN_CLOSED)) != I64{0}) {
         return
     }
+    pg_store(wrapping(plugin + PG_PLUGIN_CLOSED), I64{1})
     pg_clear_args(plugin)
-    jet_rt_free(pg_word(wrapping(plugin + PG_PLUGIN_ARG_DATA)), pg_word(wrapping(plugin + PG_PLUGIN_ARG_CAP)) * PG_ARG_BYTES, I64{8})
-    jet_rt_string_drop(wrapping(plugin + PG_PLUGIN_WIRE))
-    jet_rt_string_drop(wrapping(plugin + PG_PLUGIN_PATH))
-    jet_rt_handle_drop_plugin_error(pg_word(wrapping(plugin + PG_PLUGIN_FAILURE)))
     instance: pg_word(wrapping(plugin + PG_PLUGIN_INST))
+    pg_store(wrapping(plugin + PG_PLUGIN_INST), I64{0})
     if (instance != I64{0}) {
         host: pg_host(instance)
         desc: pg_word(wrapping(host + PG_HOST_DESC))
@@ -3156,6 +3154,26 @@ pg_limits_refusal: fn(fuel: I64, memory_bytes: I64, table_elements: I64, timeout
         jet_rt_string_drop(pg_word(wrapping(host + PG_HOST_MESSAGE)))
         jet_rt_free(host, PG_HOST_BYTES, I64{8})
     }
+}
+
+#Export(c) jet_plugin_close: fn(plugin: I64) {
+    pg_release_instance(plugin)
+}
+
+#Export(c) jet_rt_handle_drop_jet_plugin: fn(plugin: I64) {
+    if (plugin == I64{0}) {
+        return
+    }
+    count: pg_word(wrapping(plugin + PG_PLUGIN_RC)) - I64{1}
+    pg_store(wrapping(plugin + PG_PLUGIN_RC), count)
+    if (count > I64{0}) {
+        return
+    }
+    pg_release_instance(plugin)
+    jet_rt_free(pg_word(wrapping(plugin + PG_PLUGIN_ARG_DATA)), pg_word(wrapping(plugin + PG_PLUGIN_ARG_CAP)) * PG_ARG_BYTES, I64{8})
+    jet_rt_string_drop(wrapping(plugin + PG_PLUGIN_WIRE))
+    jet_rt_string_drop(wrapping(plugin + PG_PLUGIN_PATH))
+    jet_rt_handle_drop_plugin_error(pg_word(wrapping(plugin + PG_PLUGIN_FAILURE)))
     jet_rt_free(plugin, PG_PLUGIN_BYTES, I64{8})
 }
 
@@ -3337,6 +3355,11 @@ pg_count_detail: fn(want: I64, got: I64) -> I64 {
 // `error`, or 1 with the lifted result word in `error` (Text owned, Float
 // bits, int raw, a tuple's buffer of field words from pg_lift_fields).
 pg_invoke: fn(plugin: I64, name: I64, want: I64, error: I64) -> I64 {
+    if (plugin == I64{0} || pg_word(wrapping(plugin + PG_PLUGIN_CLOSED)) != I64{0}) {
+        if (plugin != I64{0}) { pg_clear_args(plugin) }
+        pg_store(error, pg_call_failure(name, PLUGIN_ERROR_DEFECT, rt_static_text("plugin handle is closed")))
+        return I64{0}
+    }
     failure: pg_word(wrapping(plugin + PG_PLUGIN_FAILURE))
     if (failure != I64{0}) {
         pg_clear_args(plugin)

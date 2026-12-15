@@ -16,9 +16,9 @@
     if stm_root != (I64{0}) {
         return
     }
-    root: jet_rt_alloc(I64{32}, I64{8})
+    root: jet_rt_alloc(I64{40}, I64{8})
     #Unsafe("runtime-init runs before any other thread exists") { stm_root = root }
-    thread_zero(stm_root, I64{32})
+    thread_zero(stm_root, I64{40})
     // Scoped transaction owners, not TLS, own the states. Forgetting a
     // transaction does not manufacture a rollback.
     #Unsafe("runtime-init runs before any other thread exists") {
@@ -29,24 +29,50 @@
 // The outermost process-wide gate is held from begin through commit/rollback,
 // including all body execution. Nested scopes join their parent's authority
 // rather than reacquiring it.
-stm_gate_enter: fn() {
+stm_gate_enter: fn() -> Bool {
     me: sync_load(wrapping(thread_base() + I64{8}))
     sync_mutex_lock(stm_root)
+    ^cycle: if !scheduler_shielded() { scheduler_control_current() } else { I64{0} }
+    ^armed: false
     loop sync_load(wrapping(stm_root + I64{8})) != (I64{0}) && sync_load(wrapping(stm_root + I64{8})) != me {
-        ^_: sync_cond_wait(wrapping(stm_root + I64{24}), stm_root, I64{-1})
+        if (armed && wait_cycle_delivered(cycle)) {
+            sync_mutex_unlock(stm_root)
+            wait_cycle_leave(cycle)
+            wait_cycle_stop(cycle)
+            return false
+        }
+        if (cycle != I64{0} && !armed) {
+            wait_cycle_note(cycle, WAIT_CYCLE_STM_GATE, stm_root)
+            sync_mutex_unlock(stm_root)
+            armed = wait_cycle_arm(cycle, I64{1})
+            sync_mutex_lock(stm_root)
+            if !armed {
+                wait_cycle_note(cycle, I64{0}, I64{0})
+                cycle = I64{0}
+            }
+            skip
+        }
+        ^_: sync_cond_wait(wrapping(stm_root + I64{24}), stm_root, sync_deadline(I64{10000000}))
     }
     sync_store(wrapping(stm_root + I64{8}), me)
-    ^_: sync_add(wrapping(stm_root + I64{16}), I64{1})
+    if (sync_add(wrapping(stm_root + I64{16}), I64{1}) == I64{0}) {
+        sync_store(wrapping(stm_root + I64{32}), wait_cycle_writer())
+    }
     sync_mutex_unlock(stm_root)
+    if armed { wait_cycle_leave(cycle) }
+    true
 }
 
 stm_gate_leave: fn() {
     sync_mutex_lock(stm_root)
+    ^owner: I64{0}
     if sync_add(wrapping(stm_root + I64{16}), I64{-1}) == (I64{1}) {
         sync_store(wrapping(stm_root + I64{8}), I64{0})
+        owner = sync_swap(wrapping(stm_root + I64{32}), I64{0})
         sync_cond_notify_all(wrapping(stm_root + I64{24}))
     }
     sync_mutex_unlock(stm_root)
+    wait_cycle_writer_drop(owner)
 }
 
 stm_state_drop: fn(state: I64) {
@@ -81,7 +107,9 @@ stm_pop: fn(state: I64) {
 #Export(c) jet_rt_native_stm_begin: fn() -> I64 {
     parent: jet_rt_tls_get(stm_key)
     gate: parent == I64{0}
-    if gate { stm_gate_enter() }
+    if gate {
+        if !stm_gate_enter() { return I64{0} }
+    }
     state: jet_rt_alloc(I64{48}, I64{8})
     thread_zero(state, I64{48})
     sync_store(state, parent)
@@ -146,7 +174,7 @@ stm_clone: fn(source: I64, meta: I64) -> I64 {
         ^_: coll_call3(invoke, env, staged, out)
         return
     }
-    shared_acquire(cell, false)
+    if !shared_acquire_checked(cell, false) { return }
     ^_: coll_call3(invoke, env, sync_load(wrapping(cell + I64{64})), out)
     shared_release(cell, false)
 }
@@ -160,7 +188,7 @@ stm_clone: fn(source: I64, meta: I64) -> I64 {
         if {
             inherited != (I64{0}) -> staged = stm_clone(inherited, meta)
             else -> {
-                shared_acquire(cell, false)
+                if !shared_acquire_checked(cell, false) { return }
                 staged = stm_clone(sync_load(wrapping(cell + I64{64})), meta)
                 shared_release(cell, false)
             }
@@ -254,7 +282,16 @@ stm_merge: fn(parent: I64, first: I64) {
     // Even read-only participants acquire editable permits, as Rust934-975.
     ^part: parts
     loop part != (I64{0}) {
-        shared_acquire(sync_load(wrapping(part + I64{8})), true)
+        if !shared_acquire_checked(sync_load(wrapping(part + I64{8})), true) {
+            ^undo: parts
+            loop undo != part {
+                shared_release(sync_load(wrapping(undo + I64{8})), true)
+                undo = sync_load(undo)
+            }
+            stm_parts_drop(parts)
+            stm_finish(state)
+            return
+        }
         part = sync_load(part)
     }
     ^prepared: true

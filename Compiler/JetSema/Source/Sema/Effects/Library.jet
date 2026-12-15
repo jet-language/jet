@@ -27,6 +27,7 @@
 // effect, and not the bare effect, may reach only those values (E0740); every
 // field gets a literal of its type (E0119).
 use jet_foundation.[
+    AUTHORITY_RAW_ROOT,
     ast_name_text,
     NAME_SELF,
     name_empty,
@@ -57,6 +58,7 @@ use jet_foundation.[
     effect_scope_is_scoped,
     effect_scope_name,
     effect_scope_split,
+    effect_state_global_arg,
     effect_vocabulary_access,
     name_column,
     name_column_get,
@@ -731,14 +733,14 @@ sema_library_effect_is_ffi: fn(name: SemaLibraryEffectName) -> Bool {
 
 // Built-in C foreign kind (`c.FFI` and `c.FFI("<lib>")`) when no imported `c`
 // package declares one of its own. `c.FFI` is a kind of `FFI` under `Unsafe`,
-// irreversible and replacing, so `!Unsafe`, `!FFI`, and `!c.FFI` all refuse it.
+// irreversible and replacing, so `!Raw`, `!FFI`, and `!c.FFI` all refuse it.
 sema_library_effect_builtin_c_ffi: fn(written: String) -> SemaLibraryEffectName? {
     if written == "c.FFI" {
         return Val(SemaLibraryEffectName{
             written: "c.FFI",
             kernel: [String]{"FFI"},
             token: "c/FFI",
-            ancestors: [String]{"FFI", "Unsafe"},
+            ancestors: [String]{"FFI", AUTHORITY_RAW_ROOT},
             fields: [SemaLibraryEffectField]{},
             access: EffectAccess.Replaces,
             irreversible: true,
@@ -754,7 +756,7 @@ sema_library_effect_builtin_c_ffi: fn(written: String) -> SemaLibraryEffectName?
                 written: effect_scope_name("c.FFI", scope),
                 kernel: [String]{effect_scope_name("FFI", scope)},
                 token: effect_scope_name("c/FFI", scope),
-                ancestors: [String]{effect_scope_name("FFI", scope), "Unsafe"},
+                ancestors: [String]{effect_scope_name("FFI", scope), AUTHORITY_RAW_ROOT},
                 fields: [SemaLibraryEffectField]{},
                 access: EffectAccess.Replaces,
                 irreversible: true,
@@ -880,10 +882,11 @@ sema_library_effect_literal_kind: fn(literal: String) -> String {
 // effect this module sees but no valid value of it: a Prelude effect, an
 // effect without fields, a field left out or unknown, a duplicate field, or a
 // literal of another type. None when `written` holds no arguments, names a
-// valid scoped FFI kind, or names no effect at all (the caller's
+// valid scoped FFI kind, names a module variable (`State(score)`, which the
+// effect pass resolves, E0788), or names no effect at all (the caller's
 // unknown-effect report).
 sema_library_effect_value_problem: fn(type_table: Interner, type_delta: [InternerDelta], view: [SemaLibraryEffectName], written: String, span: Span) -> Diagnostic? {
-    if !effect_param_has_args(written) { return None }
+    if !effect_param_has_args(written) || effect_state_global_arg(written) != None { return None }
     base: effect_param_base(written)
     if sema_effect_parse_name(base) != None {
         return Val(sema_error("E0119", span, "the Prelude effect `{base}` has no values", "a value names one value of a package's struct effect with fields; a Prelude effect is written bare or with a scope", "write `{base}`"))

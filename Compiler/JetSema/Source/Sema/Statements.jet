@@ -432,10 +432,6 @@ sema_check_statements_before: fn(type_delta: ^[InternerDelta], tables: ASTTables
             index += 1
             skip
         }
-        if sema_unsafe_is_assertion(tables, check.tables_own, statements[index]) {
-            index += 1
-            skip
-        }
         if sema_stmt_body_exit(program.registration_graph.interner.names, tables, statements[index], ^check) {
             complete = false
             index += 1
@@ -1752,16 +1748,17 @@ sema_stmt_check_scoped_statement: fn(type_delta: ^[InternerDelta], tables: ASTTa
             span: marked_view.span
             if kind == {
                 .Unsafe(audit, audit_expr) -> {
-                    reason: if audit != name_empty() { Val(sema_name_text(program, check.context, audit)) } else { None }
+                    reason: if audit != name_empty() { Val(sema_name_text(program, check.context, audit)) } else if audit_expr == .Val(expr) { sema_marked_literal_string(program.registration_graph.interner.names, tables, check.tables_own, expr) } else { None }
                     checked: sema_stmt_check_unsafe_core(^type_delta, tables, reason, audit_expr != None, body, None, true, type_none(), span, return_type, program, environment, ^check, loop_depth, false)
                     if {
                         !checked.complete -> complete = false
                         else -> output.push(TStmt.UnsafeBlock{gate: checked.gate.move(), body: checked.stmts.move(), span: span})
                     }
                 }
-                .Impure(reason, reason_expr) -> {
+                .Impure(reason_name, reason_expr) -> {
                     // A checked String argument that is not a literal (`#Impure(reason)`) is a reason.
-                    checked: sema_stmt_check_impure_core(^type_delta, tables, reason != name_empty() || reason_expr != None, body, None, true, type_none(), span, return_type, program, environment, ^check, loop_depth, false)
+                    reason: if reason_name != name_empty() { Val(sema_name_text(program, check.context, reason_name)) } else if reason_expr == .Val(expr) { sema_marked_literal_string(program.registration_graph.interner.names, tables, check.tables_own, expr) } else { None }
+                    checked: sema_stmt_check_impure_core(^type_delta, tables, reason, reason_expr != None, body, None, true, type_none(), span, return_type, program, environment, ^check, loop_depth, false)
                     if {
                         !checked.complete -> { complete = false }
                         else -> { output.push(TStmt.Impure{body: checked.stmts.move(), span: span}) }
@@ -1792,8 +1789,9 @@ sema_stmt_check_scoped_statement: fn(type_delta: ^[InternerDelta], tables: ASTTa
                 }
                 // The audited `#Nondeterministic("reason")` body is a lexical block
                 // (the gate ledger records the audit).
-                .AssumeDet(_, _) -> {
-                    checked: sema_stmt_check_assume_det_core(^type_delta, tables, body, None, true, type_none(), span, return_type, program, environment, ^check, loop_depth, false)
+                .AssumeDet(reason_name, reason_expr) -> {
+                    reason: if reason_name != name_empty() { Val(sema_name_text(program, check.context, reason_name)) } else if reason_expr == .Val(expr) { sema_marked_literal_string(program.registration_graph.interner.names, tables, check.tables_own, expr) } else { None }
+                    checked: sema_stmt_check_assume_det_core(^type_delta, tables, reason, reason_expr != None, body, None, true, type_none(), span, return_type, program, environment, ^check, loop_depth, false)
                     if {
                         !checked.complete -> complete = false
                         else -> output.push(TStmt.Region{body: checked.stmts.move(), span: span})

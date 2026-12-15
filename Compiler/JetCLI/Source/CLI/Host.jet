@@ -89,6 +89,7 @@ use {
         JET_DRIVER_EXIT_USER_ERROR,
         jet_driver_check_outcome,
         jet_driver_check_failures,
+        jet_driver_tidy_warnings,
         jet_driver_check_warnings,
         jet_driver_denied_warnings,
         jet_driver_check_reported,
@@ -2888,6 +2889,9 @@ jet_cli_build_result: fn(file: String, name: String, source: String, color: Bool
             return jet_driver_denied_warnings(file, source, warnings, "--deny-warnings", color)
         }
     }
+    if dev && !verbose && !use_json {
+        jet_cli_write_tidy_warnings(file, source, color, false, jet_driver_present_diagnostics(result.diagnostics, snapshot, result.generated_source_files))
+    }
     if jet_cli_build_machine_refusal(options, color) == .Val(refused) { return refused }
     authority: jet_cli_traced_authority(invocation, result)
     if jet_cli_authority_report(file, source, color, false, authority) == .Val(refusal) {
@@ -3590,6 +3594,19 @@ jet_cli_write_verbose_lints: fn(file: String, source: String, color: Bool, json:
     }
 }
 
+// Under non-verbose `jet run`, `jet dev`, and `jet test`, print Tidy lints
+// (escape-hatch reasons, etc.) to stderr as warnings without stopping.
+jet_cli_write_tidy_warnings: fn(file: String, source: String, color: Bool, json: Bool, diagnostics: [Diagnostic]) {
+    if json { return }
+    tidy: jet_driver_tidy_warnings(diagnostics)
+    if tidy.len() == 0 { return }
+    report: jet_cli_run_problems(file, source, tidy, color, false)
+    if report.len() > 0 {
+        ^stderr_handle: cli_term.stderr()
+        stderr_handle.write(report).drop("jet stderr")
+    }
+}
+
 // The report of the problems a run shows, for stderr: the human report, or
 // under `--json` the `diagnostics` status `jet check --json` prints (`ok` when
 // none is an error). Stdout stays the program's, and the report never chooses
@@ -3640,6 +3657,8 @@ jet_cli_run_build: fn(file: String, source: String, color: Bool, options: BuildO
     jet_cli_write_notice(rows.stderr)
     if verbose {
         jet_cli_write_verbose_lints(file, source, color, json, jet_cli_present_shown(result, snapshot, true))
+    } else {
+        jet_cli_write_tidy_warnings(file, source, color, json, jet_driver_present_diagnostics(result.diagnostics, snapshot, result.generated_source_files))
     }
     if verbose && !json {
         used: jet_cli_sorted_set(result.entry_effects)
@@ -3738,6 +3757,8 @@ jet_cli_test_result: fn(file: String, source: String, doctests: [JetCLIDoctestFi
     }
     if verbose {
         jet_cli_write_verbose_lints(file, source, color, false, jet_cli_present_shown(result, snapshot, true))
+    } else if !options.json {
+        jet_cli_write_tidy_warnings(file, source, color, false, jet_driver_present_diagnostics(result.diagnostics, snapshot, result.generated_source_files))
     }
     if result.internal_problem == .Val(problem) { return jet_cli_ice(problem) }
     if !result.complete {

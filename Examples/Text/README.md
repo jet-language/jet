@@ -31,7 +31,7 @@ Run a lesson from the repository root, for example `jet run Examples/Text/<Lesso
 - [StringEditInPlace](StringEditInPlace.jet) — A changeable String or a `^String` parameter is edited in place with method calls on its receiver.
 - [StringHash](StringHash.jet) — `s.hash()` is a non-cryptographic U64 of the string's UTF-8 bytes.
 - [StringMethodSurface](StringMethodSurface.jet) — The built-in String, Bytes and number method surface: one call per method that the other text examples do not already exercise.
-- [StringPolish](StringPolish.jet) — `text.byte_slice(a..<b)` cuts by clamped UTF-8 byte offsets where `slice` counts characters; a cut through a character keeps U+FFFD. `String.from_byte(b)` makes the one-byte String of an ASCII byte (U+FFFD for 128 and up). `find`/`rfind` return the byte offset as `Int?`, None when absent, and `s.push_str(text)` or `s += text` appends to a changeable String in place.
+- [StringPolish](StringPolish.jet) — `text.byte_slice(a..<b)` cuts by UTF-8 byte offsets where `slice` counts characters; a bound past the text or inside a character stops. `String.from_byte(b)` makes the one-byte String of an ASCII byte (U+FFFD for 128 and up). `find`/`rfind` return the byte offset as `Int?`, None when absent, and `s.push_str(text)` or `s += text` appends to a changeable String in place.
 - [StringParse](StringParse.jet) — String parsing and line splitting for *small in-memory* text only.
 - [Strings](Strings.jet)
 - [StringTryPush](StringTryPush.jet) — `s.try_push(text)` appends to a String place and reports a refused allocation as an `AllocError` value, which `??` handles at the call.
@@ -42,6 +42,7 @@ Run a lesson from the repository root, for example `jet run Examples/Text/<Lesso
 - [TextCursor](TextCursor.jet) — `text.Cursor` — `take_pattern` reuses the interpolation-literal-as-pattern matcher (typed holes, non-greedy, anchored by literal text) in CONSUME mode: it…
 - [TextProducerContracts](TextProducerContracts.jet) — Bytes, scalars, char_indices, graphemes, words, lines and the split family keep byte, scalar and grapheme positions apart; empty separators, zero limits, adjacent and trailing separators, CRLF and invalid UTF-8 have stated results.
 - [TextTabsTitle](TextTabsTitle.jet)
+- [TruncateBytes](TruncateBytes.jet) — `s.truncate_bytes(n)` keeps at most `n` bytes of a changeable String, cut back to a character boundary, so a byte budget never splits a character and never stops.
 - [TypedLiteralRaw](TypedLiteralRaw.jet) — Typed literal bodies own backslashes.
 - [UUID](UUID.jet)
 - [UnicodeContracts](UnicodeContracts.jet) — Case mapping and folding cover full Unicode (ß, final sigma, İ with the language-neutral default); title and case tests read generated facts over UAX #29 words on every route; normal forms, grapheme/scalar/byte counts, a linear-time regex and the invalid UTF-8 policy.

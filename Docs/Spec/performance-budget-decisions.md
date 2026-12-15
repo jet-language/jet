@@ -159,7 +159,7 @@ and provider identity remains part of each measurement and report fact.
 
 | Metric family | Metrics and constraints |
 |---|---|
-| Deterministic facts | `BinarySize`, `ArtifactSize` use `Bytes` with `Package`/`Target` and `BuildArtifact`; `GeneratedUnsafe`, `PublicApiItems`, `DependencyCount`, and `EffectCount` use `Count` with `Package`/`Target` and `CompilerFacts`. |
+| Deterministic facts | `BinarySize`, `ArtifactSize` use `Bytes` with `Package`/`Target` and `BuildArtifact`; `GeneratedRaw`, `PublicApiItems`, `DependencyCount`, and `EffectCount` use `Count` with `Package`/`Target` and `CompilerFacts`. |
 | Allocation facts | `AllocationCount` and `AllocationBytes` use `Count`/`Bytes`, `Test`/`Service`/`Scene`, and an explicit `AllocationProbe`. They remain statistical unless one finite named workload pins exact input bytes, warmups, measured iterations, allocator implementation/version, process isolation, an exact event/byte rule, and identical integer results on repeated runs. Only that complete contract permits `Absolute`. |
 | Statistical facts | `StartupTime` uses `Duration` with `Target`/`Service`/`Scene`; `FrameTime(percentile)` uses `Duration` with `Scene`/`Test`; `Latency(percentile)` and `Throughput` use `Duration`/`Rate` with `Service`/`Test`; `MemoryHighWater` uses `Bytes` with `Target`/`Service`/`Scene`/`Test`; `BenchTime(percentile)` uses `Duration` per iteration with `Test`; `ServiceReadiness` uses `Duration`, `Service`, and `ServiceProbe`; `CompileTime(percentile)` uses `Duration`, `Target`, and `CompilerProbe`. |
 | Scene facts | `SceneAssetBytes` is lower-is-better; `DrawCalls(percentile)` is lower-is-better and uses `Count`. Both use the scene migration law below. |
@@ -188,7 +188,7 @@ pinned baseline. `RelativeTo(baseline)` uses `RegressionAtMost` or
 baseline-relative limit with `Absolute`/`AbsoluteFrom`, or an absolute limit
 with `RelativeTo`, is rejected.
 
-Lower-is-better metrics are `BinarySize`, `ArtifactSize`, `GeneratedUnsafe`,
+Lower-is-better metrics are `BinarySize`, `ArtifactSize`, `GeneratedRaw`,
 `PublicApiItems`, `DependencyCount`, `EffectCount`, `AllocationCount`,
 `AllocationBytes`, `StartupTime`, `FrameTime`, `Latency`, `MemoryHighWater`,
 `BenchTime`, `ServiceReadiness`, `SceneAssetBytes`, `DrawCalls`, and

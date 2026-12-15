@@ -2286,9 +2286,13 @@ sema_stmt_check_drop: fn(type_delta: ^[InternerDelta], tables: ASTTables, expr: 
             method_span: method_call_view.method_span
             args: method_call_view.args
             if !sema_name_is(program, check.context, method, "drop") { return SemaDropStatement{handled: false, value: None} }
-            reason: sema_drop_reason_problem(tables, check.tables_own, args.copy())
+            reason: sema_drop_reason_problem(program.registration_graph.interner.names, tables, check.tables_own, args.copy())
             if reason == .Val(problem) {
-                check.diagnostics.push(sema_error("E0407", method_span, problem.what, problem.why, problem.fix))
+                if problem.is_lint {
+                    check.diagnostics.push(sema_lint("L3105", method_span, problem.what, problem.why, problem.fix))
+                } else {
+                    check.diagnostics.push(sema_error("E0407", method_span, problem.what, problem.why, problem.fix))
+                }
             }
             checked: sema_check_expression_carrier(^type_delta, tables, receiver, type_none(), program, environment, ^check) ?? return SemaDropStatement{handled: true, value: None}
             // `.drop()` on a `#Linear` value throws it away with its job
@@ -2303,33 +2307,23 @@ sema_stmt_check_drop: fn(type_delta: ^[InternerDelta], tables: ASTTables, expr: 
 }
 
 SemaDropReasonProblem: struct {
+    is_lint: Bool,
     what: String,
     why: String,
     fix: String,
 }
 
-sema_drop_reason_problem: fn(tables: ASTTables, own: ASTTables, args: [CallArg]) -> SemaDropReasonProblem? {
-    literal_problem: SemaDropReasonProblem{what: "`.drop()` requires a string literal reason", why: "the reason must be a compile-time string, not a variable", fix: "write `.drop(\"why this is fine to ignore\")`"}
+sema_drop_reason_problem: fn(ast_names: NameTable, tables: ASTTables, own: ASTTables, args: [CallArg]) -> SemaDropReasonProblem? {
+    literal_problem: SemaDropReasonProblem{is_lint: false, what: "`.drop()` requires a string literal reason", why: "the reason must be a compile-time string, not a variable", fix: "write `.drop(\"why this is fine to ignore\")`"}
+    if args.len() > 1 {
+        return Val(SemaDropReasonProblem{is_lint: false, what: "`.drop()` takes at most one reason argument", why: "`.drop` accepts only one optional string literal explaining why discarding the value is safe", fix: "write `.drop(\"why this is fine to ignore\")`"})
+    }
     if args.len() == 0 {
-        return Val(SemaDropReasonProblem{what: "`.drop()` requires a reason argument", why: "the reason documents why this result is intentionally discarded", fix: "write `.drop(\"why this is fine to ignore\")`"})
+        return Val(SemaDropReasonProblem{is_lint: true, what: "This `.drop` has no reason.", why: "Every deliberately dropped failure records, in one line, why ignoring it is safe.", fix: "Add the reason: `.drop(\"the cache is rebuilt on the next read\")`."})
     }
-    ^parts: [StrPart]{}
-    if ast_over_expr_kind(tables, own, args[0].expr) == {
-        .Str -> {
-            str_view: ast_over_expr_str(tables, own, args[0].expr)
-            values: str_view.parts
-            parts = values.copy()
-        }
-        .StrMatchLit | .BinMatchLit | .Int | .Float | .Bool | .Unit | .Char | .ListLit | .MemberSpread | .Spread | .MapLit | .Index | .Slice | .Range | .Ident | .Call | .Unary | .Binary | .CompareChain | .UnitLit | .Deref | .RawOf | .Copy | .Place | .Field | .OptField | .MethodCall | .OptMethodCall | .StructLit | .TypedLit | .EnumLit | .Tainted | .Present | .Absent | .Todo | .NoElse | .PatternTest | .Ok | .Err | .Try | .OrFallback | .If | .TupleLit | .Lambda | .CallValue | .PtrFromAddr | .ComptimeName | .Paren | .Pipe | .TypeValue -> return Val(literal_problem)
-    }
-    if parts.len() == 1 && parts[0] == .Lit(text) && text == name_empty() {
-        return Val(SemaDropReasonProblem{what: "`.drop()` reason must not be empty", why: "the reason documents why this result is intentionally discarded", fix: "write `.drop(\"why this is fine to ignore\")` with a real explanation"})
-    }
-    loop part in parts {
-        if part == {
-            .Lit(_) -> {}
-            .Interp(_, _) | .Byte(_) -> return Val(literal_problem)
-        }
+    literal: sema_marked_literal_string(ast_names, tables, own, args[0].expr) ?? return Val(literal_problem)
+    if sema_escape_reason_blank(Val(literal)) {
+        return Val(SemaDropReasonProblem{is_lint: true, what: "This `.drop` has no reason.", why: "Every deliberately dropped failure records, in one line, why ignoring it is safe.", fix: "Add the reason: `.drop(\"the cache is rebuilt on the next read\")`."})
     }
     None
 }

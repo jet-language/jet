@@ -1436,6 +1436,35 @@ rt_string_truncate: fn(value: I64, count: I64, file: I64, file_len: I64, line: I
     kept
 }
 
+// Whether byte offset `at` of the `len` bytes at `data` lies between two
+// characters: the text's end, or a byte that is no UTF-8 continuation byte
+// (10xxxxxx).
+rt_text_byte_boundary: fn(data: I64, len: I64, at: I64) -> Bool {
+    at == len || (rt_text_byte(wrapping(data + at)) & I64{192}) != I64{128}
+}
+
+// `truncate_bytes(n)` on a String: keeps at most the first `n` bytes, cut
+// back to the last character boundary at or before byte `n`, so it never
+// splits a character and never stops for its count: an `n` at or below 0
+// keeps nothing, and one at or past the length keeps all of it. 0 only on
+// an allocation stop.
+rt_string_truncate_bytes: fn(value: I64, count: I64) -> I64 {
+    used: rt_text_len(value)
+    if (count >= used) { return value }
+    data_value: rt_text_data(value)
+    ^end: if (count > I64{0}) { count } else { I64{0} }
+    loop !rt_text_byte_boundary(data_value, used, end) { end -= I64{1} }
+    if rt_text_edit_in_place(value) {
+        if !rt_text_writable(value) { return I64{0} }
+        rt_text_store(wrapping(value + I64{8}), end)
+        return value
+    }
+    kept: rt_text_copy(data_value, end)
+    if (kept == I64{0}) { return I64{0} }
+    jet_rt_string_drop(value)
+    kept
+}
+
 // `s.reserve(n)`: makes room for at least `n` more bytes, so the next edits
 // that fit write in place.
 rt_string_reserve: fn(value: I64, extra: I64, file: I64, file_len: I64, line: I64) -> I64 {
@@ -2849,6 +2878,14 @@ rt_text_reopen_done_into: fn(out: I64, sink: I64, served: Bool) {
     lent: rt_text_lend(value)
     if (lent.handle == I64{0}) { return false }
     rt_text_lent_done(out, value, lent, rt_string_truncate(lent.handle, count, file, file_len, line))
+}
+
+// `truncate_bytes(n)` (rt_string_truncate_bytes). It never stops for its
+// count, so the call's location goes unread.
+#Export(c) jet_rt_string_truncate_bytes_into: fn(out: I64, value: I64, count: I64, file: I64, file_len: I64, line: I64) -> Bool {
+    lent: rt_text_lend(value)
+    if (lent.handle == I64{0}) { return false }
+    rt_text_lent_done(out, value, lent, rt_string_truncate_bytes(lent.handle, count))
 }
 
 // `s.push(text)`: `text` appended, as `s += text` (rt_text_append_into). It

@@ -1,5 +1,5 @@
 // Read-only unsafe inspection over module rows.
-use jet_foundation.[ast_module_is_code, Diagnostic, MARKER_UNSAFE, RuleSite, Span, Call, CallArg, Field, Func, ImplDef, Item, Program, Type, GateSet, PolicyDeclaration, EffectivePolicy, PolicyKey, PolicyScope, PolicyValue, policy_resolve_with_gates, policy_default_gate_value, policy_gate_allows, policy_gate_forbidding, policy_scope_name, policy_value_display, type_nominal_heads_equal, ASTTables, ExprNode, StmtNode, ast_expr_binary, ast_expr_call, ast_expr_call_value, ast_expr_compare_chain, ast_expr_copy, ast_expr_deref, ast_expr_enum_lit, ast_expr_err, ast_expr_field, ast_expr_ident, ast_expr_if, ast_expr_index, ast_expr_int, ast_expr_kind, ast_expr_list_lit, ast_expr_map_lit, ast_expr_method_call, ast_expr_ok, ast_expr_opt_field, ast_expr_or_fallback, ast_expr_paren, ast_expr_pattern_test, ast_expr_pipe, ast_expr_place, ast_expr_present, ast_expr_ptr_from_addr, ast_expr_range, ast_expr_raw_of, ast_expr_slice, ast_expr_spread, ast_expr_str, ast_expr_struct_lit, ast_expr_tainted, ast_expr_try, ast_expr_tuple_lit, ast_expr_typed_lit, ast_expr_unary, ast_stmt_assign, ast_stmt_authority_scope, ast_stmt_comptime_block, ast_stmt_comptime_if, ast_stmt_comptime_switch, ast_stmt_defer, ast_stmt_defer_close, ast_stmt_expr, ast_stmt_kind, ast_stmt_loop, ast_stmt_marked, ast_stmt_return, ast_stmt_scope_member, ast_stmt_switch, ast_stmt_task_group, ast_stmt_val, ast_stmt_emit, ast_over_expr_call, ast_over_expr_kind, ast_over_stmt_expr, ast_over_stmt_kind, ast_lvalue, TypeID, Interner, InternerDelta, types_intern_syntax, types_view, NAME_SELF, NAME_UNSAFE_ASSERT_CALL, NameTable, ast_name_is, ast_name_text, name_empty, ast_view_owned]
+use jet_foundation.[ast_module_is_code, Diagnostic, marker_is_raw_spelling, RuleSite, Span, Call, CallArg, Field, Func, ImplDef, Item, Program, Type, GateSet, PolicyDeclaration, PolicyKey, PolicyScope, PolicyValue, policy_resolve_with_gates, policy_default_gate_value, policy_gate_allows, policy_gate_forbidding, policy_scope_name, policy_value_display, type_nominal_heads_equal, ASTTables, ExprNode, StmtNode, ast_expr_binary, ast_expr_call, ast_expr_call_value, ast_expr_compare_chain, ast_expr_copy, ast_expr_deref, ast_expr_enum_lit, ast_expr_err, ast_expr_field, ast_expr_ident, ast_expr_if, ast_expr_index, ast_expr_int, ast_expr_kind, ast_expr_list_lit, ast_expr_map_lit, ast_expr_method_call, ast_expr_ok, ast_expr_opt_field, ast_expr_or_fallback, ast_expr_paren, ast_expr_pattern_test, ast_expr_pipe, ast_expr_place, ast_expr_present, ast_expr_ptr_from_addr, ast_expr_range, ast_expr_raw_of, ast_expr_slice, ast_expr_spread, ast_expr_str, ast_expr_struct_lit, ast_expr_tainted, ast_expr_try, ast_expr_tuple_lit, ast_expr_typed_lit, ast_expr_unary, ast_stmt_assign, ast_stmt_authority_scope, ast_stmt_comptime_block, ast_stmt_comptime_if, ast_stmt_comptime_switch, ast_stmt_defer, ast_stmt_defer_close, ast_stmt_expr, ast_stmt_kind, ast_stmt_loop, ast_stmt_marked, ast_stmt_return, ast_stmt_scope_member, ast_stmt_switch, ast_stmt_task_group, ast_stmt_val, ast_stmt_emit, ast_lvalue, TypeID, Interner, InternerDelta, types_intern_syntax, types_view, NAME_SELF, NameTable, ast_name_is, ast_name_text, name_empty, ast_view_owned]
 
 SemaGateModule: struct {
     source: String,
@@ -469,7 +469,7 @@ sema_unsafe_kernel_impl: fn(type_table: Interner, type_delta: ^[InternerDelta], 
 // comes from one is refused, once per origin.
 sema_unsafe_kernel_function: fn(type_table: Interner, type_delta: ^[InternerDelta], ast_names: NameTable, tables: ASTTables, function: Func, owner: String, fields: [Field], source: String, result: ^UnsafeInspection) {
     ^names: [String]{}
-    if function.is_pub && !function.is_unsafe {
+    if function.is_pub && !sema_raw_func_has_duty(function) {
         loop param in function.params {
             if sema_unsafe_address_type(type_table, type_delta, types_intern_syntax(type_table, ^type_delta, param.ty)) { names.push(ast_name_text(ast_names, param.name)) }
         }
@@ -577,7 +577,7 @@ sema_unsafe_kernel_address: fn(ast_names: NameTable, function: Func, owner: Stri
             skip
         }
         prefix: if owner == "" { "" } else { "{owner}." }
-        sema_unsafe_diagnostic(^result, source, "E3114", Val(span), "`{prefix}{ast_name_text(ast_names, function.name)}` carries the caller-chosen address `{origin}` to `{kind}`", "Code outside the kernel files calls `{prefix}{ast_name_text(ast_names, function.name)}` without a gate, so the address `{kind}` uses would skip the kernel's audit.", "Take an owner or a `View<T>` in place of `{origin}`, or mark `{prefix}{ast_name_text(ast_names, function.name)}` `#Unsafe(\"…\")` so each caller vouches for the address.")
+        sema_unsafe_diagnostic(^result, source, "E3114", Val(span), "`{prefix}{ast_name_text(ast_names, function.name)}` carries the caller-chosen address `{origin}` to `{kind}`", "Code outside the kernel files calls `{prefix}{ast_name_text(ast_names, function.name)}` without a gate, so the address `{kind}` uses would skip the kernel's audit.", "Take an owner or a `View<T>` in place of `{origin}`, or write `-[Raw]>` on `{prefix}{ast_name_text(ast_names, function.name)}` so each caller scrubs with `#Raw(\"…\")`.")
     }
 }
 
@@ -862,14 +862,14 @@ sema_unsafe_visit_item: fn(type_table: Interner, type_delta: ^[InternerDelta], a
 }
 
 sema_unsafe_visit_function: fn(type_table: Interner, type_delta: ^[InternerDelta], ast_names: NameTable, function: Func, source: String, declarations: [PolicyDeclaration], program: Program, gates: GateSet, result: ^UnsafeInspection) {
-    if !function.is_unsafe {
+    if !sema_raw_func_has_duty(function) {
         sema_unsafe_plain_body(type_table, ^type_delta, ast_names, program.tables, function.body, source, declarations, gates, ^result)
         sema_unsafe_visit_rule_gates(type_table, ^type_delta, ast_names, program, function.span, source, declarations, gates, ^result)
         return
     }
     ^source_has_reason: false
     loop application in program.rule_facts {
-        if application.target == (Val(function.span)) && ast_name_text(ast_names, application.marker.name) == MARKER_UNSAFE && application.marker.args.len() > 0 {
+        if application.target == (Val(function.span)) && marker_is_raw_spelling(ast_name_text(ast_names, application.marker.name)) && application.marker.args.len() > 0 {
             source_has_reason = true
         }
     }
@@ -880,7 +880,7 @@ sema_unsafe_visit_function: fn(type_table: Interner, type_delta: ^[InternerDelta
 priv sema_unsafe_visit_rule_gates: fn(type_table: Interner, type_delta: ^[InternerDelta], ast_names: NameTable, program: Program, scope_span: Span, source: String, declarations: [PolicyDeclaration], gates: GateSet, result: ^UnsafeInspection) {
     loop application in program.rule_facts {
         if application.site != (Val(RuleSite.Block)) && application.site != (Val(RuleSite.Expression)) { skip }
-        if ast_name_text(ast_names, application.marker.name) != MARKER_UNSAFE { skip }
+        if !marker_is_raw_spelling(ast_name_text(ast_names, application.marker.name)) { skip }
         target: application.target ?? skip
         if target.start < scope_span.start || target.end > scope_span.end { skip }
         ^already: false
@@ -896,18 +896,12 @@ priv sema_unsafe_visit_rule_gates: fn(type_table: Interner, type_delta: ^[Intern
     }
 }
 
-// A body outside any `#Unsafe`: its nested gates, then each obligation
-// assertion outside them, which has no meaning there. One walk finds both;
-// the assertions are reported after the gates, in walk order.
+// A body outside any `#Raw` gate: walk to find nested gates.
 sema_unsafe_plain_body: fn(type_table: Interner, type_delta: ^[InternerDelta], ast_names: NameTable, tables: ASTTables, body: [StmtNode], source: String, declarations: [PolicyDeclaration], gates: GateSet, result: ^UnsafeInspection) {
-    ^outside: [Span]{}
-    sema_unsafe_plain_walk(type_table, ^type_delta, ast_names, tables, body, source, declarations, gates, ^result, ^outside)
-    loop span in outside {
-        sema_unsafe_diagnostic(^result, source, "E3108", Val(span), "unsafe obligations can only be asserted inside `#Unsafe`", "the assertion discharges one tracked low-level operation and has no ambient meaning", "move it immediately after an operation inside the audited gate")
-    }
+    sema_unsafe_plain_walk(type_table, ^type_delta, ast_names, tables, body, source, declarations, gates, ^result)
 }
 
-sema_unsafe_plain_walk: fn(type_table: Interner, type_delta: ^[InternerDelta], ast_names: NameTable, tables: ASTTables, body: [StmtNode], source: String, declarations: [PolicyDeclaration], gates: GateSet, result: ^UnsafeInspection, outside: ^[Span]) {
+sema_unsafe_plain_walk: fn(type_table: Interner, type_delta: ^[InternerDelta], ast_names: NameTable, tables: ASTTables, body: [StmtNode], source: String, declarations: [PolicyDeclaration], gates: GateSet, result: ^UnsafeInspection) {
     loop statement in body {
         if ast_stmt_kind(tables, statement) == .Marked {
             marked_view: ast_stmt_marked(tables, statement)
@@ -919,9 +913,8 @@ sema_unsafe_plain_walk: fn(type_table: Interner, type_delta: ^[InternerDelta], a
                 skip
             }
         }
-        if sema_unsafe_assertion_span(tables, tables, statement) == .Val(span) { outside.push(span) }
         loop nested in sema_unsafe_nested_bodies(tables, statement) {
-            sema_unsafe_plain_walk(type_table, ^type_delta, ast_names, tables, nested, source, declarations, gates, ^result, ^outside)
+            sema_unsafe_plain_walk(type_table, ^type_delta, ast_names, tables, nested, source, declarations, gates, ^result)
         }
     }
 }
@@ -944,7 +937,7 @@ sema_unsafe_nested_gates: fn(type_table: Interner, type_delta: ^[InternerDelta],
     }
 }
 
-sema_unsafe_visit_gate: fn(type_table: Interner, type_delta: ^[InternerDelta], ast_names: NameTable, tables: ASTTables, target: Span, span: Span, is_function: Bool, reason: String?, source_has_reason: Bool, body: [StmtNode], source: String, declarations: [PolicyDeclaration], gates: GateSet, result: ^UnsafeInspection) {
+sema_unsafe_visit_gate: fn(type_table: Interner, type_delta: ^[InternerDelta], ast_names: NameTable, tables: ASTTables, target: Span, span: Span, _is_function: Bool, reason: String?, _source_has_reason: Bool, body: [StmtNode], source: String, declarations: [PolicyDeclaration], gates: GateSet, result: ^UnsafeInspection) {
     ^outer: [PolicyDeclaration]{}
     ^site: [PolicyDeclaration]{}
     loop declaration in declarations {
@@ -954,46 +947,24 @@ sema_unsafe_visit_gate: fn(type_table: Interner, type_delta: ^[InternerDelta], a
         }
         if declaration.target == (Val(target)) { site.push(declaration.copy()) }
     }
-    outer_policy: if policy_resolve_with_gates(PolicyKey.Unsafe, outer, gates) == {
-        .Ok(policy) -> policy
-        .Err(_) -> EffectivePolicy?{None}
-    }
     ^chain: outer
     loop declaration in site { chain.push(declaration) }
     effective: if policy_resolve_with_gates(PolicyKey.Unsafe, chain, gates) == {
         .Ok(policy) -> policy
         .Err(_) -> {
-            // An allowed `--gate unsafe=allow` cannot widen an owning `.Forbid`.
+            // An allowed `--gate raw=allow` cannot widen an owning `.Forbid`.
             forbidding: policy_gate_forbidding(PolicyKey.Unsafe, chain)
             if policy_gate_allows(gates, PolicyKey.Unsafe) && forbidding == .Val(policy) {
                 result.diagnostics.push(UnsafeDiagnostic{source: source.copy(), diagnostic: sema_gate_denied(PolicyKey.Unsafe, "{source}:{span.start}..{span.end}", Val(span), policy.source)})
             } else {
-                sema_unsafe_diagnostic(^result, source, "E0355", Val(span), "audited gate denied by effective policy", "an organization or package policy can refuse an audited escape, including its invocation gate", "remove `--gate unsafe=allow` or change the owning policy")
+                sema_unsafe_diagnostic(^result, source, "E0355", Val(span), "audited gate denied by effective policy", "an organization or package policy can refuse an audited escape, including its invocation gate", "remove `--gate raw=allow` or change the owning policy")
             }
             None
         }
     }
-    ^value: effective.map(fn(policy) { policy.value }) ?? policy_default_gate_value(PolicyKey.Unsafe)
-    if value == PolicyValue.PerSite {
-        sema_unsafe_diagnostic(^result, source, "E3106", Val(span), "this unsafe gate must choose an obligation mode", "the effective `.PerSite` policy requires every gate to select `.Track` or `.Skip`", "add `obligations: .Track` (or `.Skip` when organization policy permits it)")
-        value = PolicyValue.Track
-    }
-    ^skip: false
-    loop declaration in site {
-        if declaration.value == PolicyValue.Skip { skip = true }
-    }
-    if skip && outer_policy.map(fn(policy) { policy.value }) != Val(PolicyValue.PerSite) {
-        sema_unsafe_diagnostic(^result, source, "E3106", Val(span), "this unsafe gate cannot skip obligations", "`.Skip` is site control for an effective `.PerSite` package policy; it is not ambient authorization", "set package policy to `.PerSite`, or remove `.Skip`")
-        value = PolicyValue.Track
-    }
+    value: effective.map(fn(policy) { policy.value }) ?? policy_default_gate_value(PolicyKey.Unsafe)
     if value == PolicyValue.Forbid {
-        sema_unsafe_diagnostic(^result, source, "E3105", Val(span), "organization or package policy forbids unsafe code", "a lexical `#Unsafe` gate cannot widen the effective safety floor", "remove the low-level operation or change the outer policy through its owner")
-    } else if reason == .None && !source_has_reason && value != PolicyValue.Relaxed {
-        if is_function {
-            sema_unsafe_diagnostic(^result, source, "E3112", Val(span), "an `#Unsafe` function needs a reason", "every unsafe function records why callers can rely on its unchecked contract", "write `#Unsafe(\"why this is safe\") name: fn …`")
-        } else {
-            sema_unsafe_diagnostic(^result, source, "E3112", Val(span), "an `#Unsafe` block needs a reason", "every unsafe gate records why its unchecked operations preserve memory safety", "write `#Unsafe(\"why this is safe\") {{ … }}`")
-        }
+        sema_unsafe_diagnostic(^result, source, "E3105", Val(span), "organization or package policy forbids raw code", "a lexical `#Raw` gate cannot widen the effective safety floor", "remove the low-level operation or change the outer policy through its owner")
     }
     ^provenance: [String]{}
     if effective == .Val(policy) {
@@ -1002,110 +973,39 @@ sema_unsafe_visit_gate: fn(type_table: Interner, type_delta: ^[InternerDelta], a
         }
     }
     ^gate: UnsafeGateInspection{source: source.copy(), span: span, reason: reason.copy(), mode: sema_unsafe_mode(value), provenance: provenance, operations: []}
-    sema_unsafe_scan_sequence(type_table, ^type_delta, ast_names, tables, body, value == PolicyValue.Obligations || value == PolicyValue.Track, ^gate, source, ^result.diagnostics)
+    sema_unsafe_scan_sequence(type_table, ^type_delta, ast_names, tables, body, ^gate)
     result.gates.push(gate)
     sema_unsafe_nested_gates(type_table, ^type_delta, ast_names, tables, body, source, declarations, gates, ^result)
 }
 
 sema_unsafe_mode: fn(value: PolicyValue) -> String {
     if value == {
-        .Obligations | .Track -> "Obligations"
-        .Relaxed -> "Relaxed"
-        .PerSite -> "PerSite"
         .Forbid -> "Forbid"
-        .Enabled | .Limit(_) | .Default | .GateOnly | .Skip | .Allow | .NoEager | .Only -> "GateOnly"
+        .Enabled | .Limit(_) | .Default | .GateOnly | .Allow | .NoEager | .Only -> "GateOnly"
     }
 }
 
-sema_unsafe_assertion: fn(ast_names: NameTable, tables: ASTTables, statement: StmtNode) -> {names: [String], span: Span}? {
-    if ast_stmt_kind(tables, statement) == .Expr {
-        expr_view: ast_stmt_expr(tables, statement)
-        expression: expr_view.expr
-        if ast_expr_kind(tables, expression) == .Call {
-            call: ast_expr_call(tables, expression).call
-            if call.name != NAME_UNSAFE_ASSERT_CALL { return None }
-            ^names: [String]{}
-            loop argument in call.args {
-                if ast_expr_kind(tables, argument.expr) == .Ident { names.push(ast_name_text(ast_names, ast_expr_ident(tables, argument.expr).name)) }
-            }
-            return Val({names: names, span: call.name_span.copy()})
-        }
-    }
-    None
-}
-
-// Whether `statement` is an obligation assertion (`assert valid_ptr,
-// aligned`). The obligation pass checks it; it has no runtime form.
-sema_unsafe_is_assertion: fn(tables: ASTTables, own: ASTTables, statement: StmtNode) -> Bool {
-    sema_unsafe_assertion_span(tables, own, statement) != None
-}
-
-// The span of an obligation assertion's call, None for any other statement.
-sema_unsafe_assertion_span: fn(tables: ASTTables, own: ASTTables, statement: StmtNode) -> Span? {
-    if ast_over_stmt_kind(tables, own, statement) == .Expr {
-        expr_view: ast_over_stmt_expr(tables, own, statement)
-        expression: expr_view.expr
-        if ast_over_expr_kind(tables, own, expression) == .Call {
-            call: ast_over_expr_call(tables, own, expression).call
-            if call.name == NAME_UNSAFE_ASSERT_CALL { return Val(call.name_span.copy()) }
-        }
-    }
-    None
-}
-
-sema_unsafe_scan_sequence: fn(type_table: Interner, type_delta: ^[InternerDelta], ast_names: NameTable, tables: ASTTables, body: [StmtNode], track: Bool, gate: ^UnsafeGateInspection, source: String, diagnostics: ^[UnsafeDiagnostic]) {
+sema_unsafe_scan_sequence: fn(type_table: Interner, type_delta: ^[InternerDelta], ast_names: NameTable, tables: ASTTables, body: [StmtNode], gate: ^UnsafeGateInspection) {
     ^pending: [SemaUnsafeOperation]{}
     loop statement in body {
-        if sema_unsafe_assertion(ast_names, tables, statement) == .Val(assertion) {
-            if !sema_unsafe_any_obligation(pending) {
-                diagnostics.push(UnsafeDiagnostic{source: source.copy(), diagnostic: sema_error("E3108", assertion.span, "this unsafe assertion has no preceding operation", "typed obligations attach only to the immediately preceding low-level operation statement", "move the assertion directly after the operation it proves")})
-                skip
-            }
-            ^asserted: [String]{}
-            loop name in assertion.names {
-                if name == "valid_ptr" || name == "aligned" || name == "no_alias" {
-                    if !asserted.contains(name) { asserted.push(name) }
-                } else {
-                    diagnostics.push(UnsafeDiagnostic{source: source.copy(), diagnostic: sema_error("E3108", assertion.span, "`{name}` is not an unsafe obligation", "unsafe proofs use the closed typed set `valid_ptr`, `aligned`, and `no_alias`", "fix the obligation name")})
-                }
-            }
-            asserted.sort()
-            sema_unsafe_discharge(pending, asserted, track, ^gate, source, ^diagnostics)
-            pending = []
-            skip
-        }
-        sema_unsafe_discharge(pending, [String]{}, track, ^gate, source, ^diagnostics)
+        sema_unsafe_discharge(pending, ^gate)
         pending = []
         if ast_stmt_kind(tables, statement) == .Marked && ast_stmt_marked(tables, statement).kind == .Unsafe(_, _) { skip }
         sema_unsafe_shallow_operations(type_table, ^type_delta, ast_names, tables, statement, ^pending)
         loop nested in sema_unsafe_nested_bodies(tables, statement) {
-            sema_unsafe_scan_sequence(type_table, ^type_delta, ast_names, tables, nested, track, ^gate, source, ^diagnostics)
+            sema_unsafe_scan_sequence(type_table, ^type_delta, ast_names, tables, nested, ^gate)
         }
     }
-    sema_unsafe_discharge(pending, [String]{}, track, ^gate, source, ^diagnostics)
+    sema_unsafe_discharge(pending, ^gate)
 }
 
-// True when some pending operation owes a typed proof; a raw memory call with
-// no obligation leaves an assertion after it unattached (E3108).
-sema_unsafe_any_obligation: fn(pending: [SemaUnsafeOperation]) -> Bool {
-    loop operation in pending {
-        if operation.required.len() > 0 { return true }
-    }
-    false
-}
-
-sema_unsafe_discharge: fn(operations: ^^[SemaUnsafeOperation], asserted: [String], track: Bool, gate: ^UnsafeGateInspection, source: String, diagnostics: ^[UnsafeDiagnostic]) {
+sema_unsafe_discharge: fn(operations: ^^[SemaUnsafeOperation], gate: ^UnsafeGateInspection) {
     loop operation in operations.move() {
         if operation.required.len() == 0 {
             gate.memory_operations.push(operation)
             skip
         }
-        missing: [loop name in operation.required if !asserted.contains(name) { name.copy() }]
-        discharged: !track || missing.len() == 0
-        if !discharged {
-            diagnostics.push(UnsafeDiagnostic{source: source.copy(), diagnostic: sema_error("E3107", operation.span, "`{operation.kind}` is missing unsafe obligations: {missing.join(", ")}", "the effective `.Obligations` policy requires a typed proof immediately after each low-level operation", "add `assert {operation.required.join(", ")}` immediately after this operation")})
-        }
-        gate.operations.push(UnsafeOperationInspection{kind: operation.kind.copy(), span: operation.span.copy(), required: operation.required.copy(), asserted: asserted.copy(), discharged: discharged, address: operation.address.copy()})
+        gate.operations.push(UnsafeOperationInspection{kind: operation.kind.copy(), span: operation.span.copy(), required: operation.required.copy(), asserted: [String]{}, discharged: true, address: operation.address.copy()})
     }
 }
 

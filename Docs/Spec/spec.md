@@ -124,7 +124,7 @@ vocabulary](vocabulary.md).
 - A DSL type is any nominal with one `DSL` impl providing either `parse` or
   `grammar()`, checked at compile time with typed hole slots (`accepts`,
   `encode_hole`, `build`) and compile-time error spans (E2712, E2715, E0906,
-  E0907); `Owner.raw(text)` skips `parse` and is E0387 outside `#Unsafe`.
+  E0907); `Owner.raw(text)` skips `parse` and is E0387 outside `#Raw`.
   A `Grammar{…}` literal (`core.grammar.Grammar`) validates its rule notation
   at compile time (E2716–E2725) and expands to nominal rule/token/slot types
   with checked `parse`, `parse_into`, `print`, and `DSL` handshake methods.
@@ -438,13 +438,19 @@ reaches it). `#Export(c)` functions and C callbacks, which C may call on any
 thread, cannot touch an ordinary mutable global (E3219), and pure (`-[]>`)
 functions cannot read or write changeable module state (it reaches
 `State.Read` or `State.Replace`, E0740), nor can `#Memo` functions (E0938).
-Each function's touch set, the mutable module globals it reads or writes,
-itself or through any function it calls or takes as a value, is a checked
-fact no signature writes, the reach these rules refuse; `jet inspect rights`
-shows it and `jet doc` lists it with a function's signature. An inline or generic
+A function row or callback type may scope module state to one visible `^`
+module variable with `State(g)`, `State.Read(g)` or `State.Replace(g)` (naming
+anything else is E0788); a scoped entry covers only entries for that same
+variable and mode and never covers a bare `State` need. Each function's touch
+set, the mutable module globals it reads or writes, itself or through any
+function it calls or takes as a value, is a checked fact no signature writes,
+the reach these rules refuse; an erased call whose row admits unnamed module
+state marks the touch set unresolved (`touches_unknown`) and fails closed.
+`jet inspect rights` shows the touch set and `touches_unknown`, and `jet doc`
+lists it with a function's signature. An inline or generic
 module body declares `^name: value` the same way, one global per instance.
 Use `Shared{…}` for shared concurrent mutation, or a raw word whose every
-write sits inside `#Unsafe` for low-level synchronization. Under `jet test`, every mutable module
+write sits inside `#Raw` for low-level synchronization. Under `jet test`, every mutable module
 global, `Shared{…}` holder, event point, and `#Memo` cache resets between tests
 after any leftover tasks settle (see `Examples/Concurrency/GlobalStateSafety.jet`).
 Typed scalar literals such as `I64{0}`, `I64{-1}`, and `F32{1.25}` retain their
@@ -2370,12 +2376,12 @@ A `!!` recovery is a branch, like an `if` arm. Where its value is used
 (`return`, `panic`, `break`, `skip`): a block that ends in a statement giving
 no value is E0116, and one with no last value is E0114. Written as a statement
 line of its own, the recovery's value is not needed, so its route may end any
-way an `if` arm may: `save() !! {}`, `write() !! { failures += 1 }` and
-`write() !! { log(err.message) }` all go on after the line. A statement
-recovery that goes on without reading `err` drops the failure without a word:
-L0539 `failure_dropped` reports it when the lint policy turns it on (it is
-allowed by default), with a Safe edit that discards it on purpose with
-`_: err`.
+way an `if` arm may: `write() !! { failures += 1 }` and
+`write() !! { log(err.message) }` both go on after the line. An empty recovery
+(`save() !! {}` or `save() !! { _: err }`) discards the failure with no handling
+and is refused with E0459: propagate with `!`, recover with a real fallback, or
+drop the failure on purpose with `.drop("why")` (L3105 warns on run/dev/test
+and fails check/build when the reason is missing or blank).
 
 A `T Never!` call supplies `T` in an ordinary value position, including a
 source field default evaluated by a generated codec. The codec checks the
@@ -2652,7 +2658,7 @@ return type is the contract and is never the suggested fix.
 An infallible unit call, whose callee writes no return and no contract, also
 has no result to lose: its checked `Result<Unit, Never>` carrier is classified
 by its `Unit` success value. This does not expose effects intentionally hidden
-by an audited `#Unsafe` block or change the callee's public effect row.
+by an audited `#Raw` block or change the callee's public effect row.
 
 ## Physical dimensions
 
@@ -2844,7 +2850,7 @@ copies when its parts do, so a bare `#Copy` adds nothing and is E0903, whose
 edit writes the `!`. A `#Linear` type goes further: each value must be
 consumed exactly once on every path. One left unused at the end of its scope
 is E0140, one consumed on only one branch of an `if` is E0141, one lent or
-shared instead of moved is E0142, and `consume` outside `#Unsafe` is E0143
+shared instead of moved is E0142, and `consume` outside `#Raw` is E0143
 (Examples/ErrorsAndEffects/Effects/Linear.jet). Copying a scalar is
 legal but redundant.
 The Core-only `IOOperation` carrier is a payload-free runtime `Copy` enum;
@@ -3114,9 +3120,13 @@ A String's bytes are always valid UTF-8: `String.from_bytes` fails with a
 U+FFFD for each broken sequence. `len()`, `slice(a, b)` and `chars()` count
 Unicode scalars, and `count_bytes()` counts bytes; none of them counts
 graphemes. `trim`, `before`, `after`, `split` and `lines()` cut only between
-scalars. `byte_slice(a..<b)` cuts at byte offsets, and a scalar the cut
-splits at either end becomes one U+FFFD: `"hé".byte_slice(0..<2)` is `h`
-followed by U+FFFD. These rules hold for every form above and on every tier.
+scalars. `byte_slice(a..<b)` cuts at byte offsets: both bounds must lie within
+the text and on scalar boundaries; a bound past the text, a backwards range, or
+a bound inside a scalar stops the program as a `slice` past the text does
+(`"hé".byte_slice(0..<2)` stops; `0..<3` is `hé`). `s.truncate_bytes(n)` keeps
+at most the first `n` bytes of a changeable String, cut back to the last scalar
+boundary, so it never stops. These rules hold for every form above and on every
+tier.
 
 A changeable String, or a `^String` parameter, is the one owner of its text
 and builds it in place. `String.with_capacity(n)` starts empty with room for
@@ -3124,7 +3134,7 @@ and builds it in place. `String.with_capacity(n)` starts empty with room for
 `s.push_byte(b)` appends one `U8`, an ASCII byte (below 128) as itself and any
 other byte as U+FFFD, so the text stays valid UTF-8; and `s.clear()` empties
 the text as `s = ""` does, so a sole owner keeps the room it asked for.
-`insert`, `remove`, `truncate` and `reserve` edit the same place, and a `:`
+`insert`, `remove`, `truncate`, `truncate_bytes` and `reserve` edit the same place, and a `:`
 String refuses every one of them. The edits run through one runtime path on
 every tier, on the web and at compile time. See
 [`StringBuilder.jet`](../../Examples/Text/StringBuilder.jet).
@@ -3666,7 +3676,7 @@ a match that writes into its subject. `&` and `&&` are only
 operators.
 
 `.copy()` is a method call, not an access marker. Raw-pointer access (`p.*` or
-prefix `*x`) is a separate `#Unsafe`-gated mechanism. It does not change the
+prefix `*x`) is a separate `#Raw`-gated mechanism. It does not change the
 parameter-access table.
 
 ## Boundary crossings
@@ -4047,18 +4057,18 @@ so inspecting live module globals stays possible.
 memory-denial spellings. An explicit memory, waiting, or panic denial still
 rejects a reachable operation.
 
-`Unsafe` is a deny-only row too: it is the fact that a function reaches
-`#Unsafe` code. A function that opens an `#Unsafe` gate itself (an
-`#Unsafe` block or an `#Unsafe` function) records it, and every function that
-can call it inherits it; a foreign call reaches `FFI`, which is a kind of
-`Unsafe`, and an open-world call outside Core reaches `FFI` as well, so an
-opaque callee fails closed. Core's own gates are vetted and sealed, so
-calling Core never reaches `Unsafe`. `-[!Unsafe]>`, a cap's `!Unsafe`,
-`authority: { deny: [Unsafe] }` and `--deny Unsafe` each refuse every such
-path, foreign calls included, with E0749, which prints the call path to the
-function that opens the gate and the gate's `file:line`. `Unsafe` never has
-to be granted. `FFI` is grantable, so a package that allows `FFI` and denies
-nothing may call foreign code, while one that denies `Unsafe` may not.
+`Raw` is a deny-only row too: it is the fact that a function reaches
+`#Raw` code or a `-[Raw]>` callee. A function that writes `-[Raw]>` or opens a
+`#Raw("…")` block (or a foreign-ABI `#[Raw("…"), FFI(lang)]` vouch) records
+`Raw`, and every function that can call it inherits it; a foreign call reaches
+`FFI`, which is a kind of `Raw`, and an open-world call outside Core reaches
+`FFI` as well, so an opaque callee fails closed. Core's own gates are vetted
+and sealed, so calling Core never reaches `Raw`. `-[!Raw]>`, a cap's `!Raw`,
+`authority: { deny: [Raw] }` and `--deny Raw` each refuse every such path,
+foreign calls included, with E0749, which prints the call path to the function
+that opens the gate and the gate's `file:line`. `Raw` never has to be granted.
+`FFI` is grantable, so a package that allows `FFI` and denies nothing may call
+foreign code, while one that denies `Raw` may not.
 
 The effect list below is the one list of effect roots: one row per root that
 the three effect sources declare (the unified service traits in
@@ -4087,12 +4097,12 @@ these roots, and keep a more precise leaf when the operation supplies one.
 | `Browser` | browser or DOM provider operations |
 | `Panic` | deny-only: code that can stop with a panic |
 | `Mem` | deny-only: allocation, reference counting, and stack use (`Mem.Alloc`, `Mem.Rc`, `Mem.Stack`) |
-| `Unsafe` | deny-only: reaching `#Unsafe` code or foreign code outside Core; its kind `FFI` marks a call through a foreign-language boundary and stays grantable, with one package kind per language (`c.FFI`) |
+| `Raw` | deny-only: reaching `#Raw` code, a `-[Raw]>` function, or foreign code outside Core; its kind `FFI` marks a call through a foreign-language boundary and stays grantable, with one package kind per language (`c.FFI`) |
 | `Meta` | compiler operations of library code running inside the compiler: the deny-only marker roles `Meta.Note`, `Meta.Check`, `Meta.Generate` and `Meta.Wrap`, and the expert `Meta.Rewrite`, `Meta.Code` family and `Meta.Host` |
 
 Database operations refine `DB` to `DB.Read`, `DB.Add`, `DB.Replace`, and
 `DB.Schema`, with compile-time `SQL` statement-class enforcement (E2728),
-mandatory `WHERE` on literal `UPDATE`/`DELETE`, and `#Unsafe`-gated
+mandatory `WHERE` on literal `UPDATE`/`DELETE`, and `#Raw`-gated
 `SQL.raw`. See [SQL statement safety](Reference/core-domain-contracts.md#sql-statement-safety).
 
 A call to an opaque `#Import rust` or C function contributes the maximal effect
@@ -4584,7 +4594,7 @@ are specified in [Core domain contracts](Reference/core-domain-contracts.md#opaq
 ## Expert memory tier
 
 The low-level tier keeps ordinary Jet free of raw pointer syntax. `use core.mem`
-is the discovery gate for pointer types and operations; `#Unsafe("reason")`
+is the discovery gate for pointer types and operations; `#Raw("reason")`
 is the audit gate. A low-level operation outside the corresponding gate is a
 compile error, not an implicit authority escalation.
 
@@ -4625,7 +4635,7 @@ end or join, a channel send or receive, a `Shared` guard taken or given back,
 a condition notify, or an atomic operation) fall in one order, and an access
 is ordered after another task's access when that task passed a point after
 its access that comes no later than the last point the accessing task
-passed. A task runs under the `#Unsafe` gate in force where it was spawned.
+passed. A task runs under the `#Raw` gate in force where it was spawned.
 A raw read of bytes no write has reached since the allocation is R0806; and
 a raw write through any other pointer to bytes a statement still lends as a
 `^` view (`bump(p.*)`) is R0807. `mem.free_raw` holds a released block back
@@ -4652,21 +4662,25 @@ sentries run: dev and hardened builds always run them, and a release build
 leaves them out; no source or package policy turns them off. Heap, static,
 and foreign storage retain their own ownership rules. Code generation lowers
 an audited region to the native
-unsafe block; it does not invent a safety proof. E3101 reports a low-level
-operation outside `#Unsafe`, E3102 reports a missing `core.mem` discovery
-import, E3103 reports an unsafe function call without an enclosing gate, and
-E3112 requires a nonempty reason. The audited example is
+raw block; it does not invent a safety proof. E3101 reports a low-level
+operation outside `#Raw` / `-[Raw]>`, E3102 reports a missing `core.mem`
+discovery import, E3103 reports calling a `-[Raw]>` function without an
+enclosing `#Raw` scrub or `-[Raw]>` row, E3115 refuses `#Raw` on a non-foreign
+function, and L3104 (`.Tidy`) warns on run/dev/test and fails check/build when
+a `#Raw` scrub or foreign-ABI vouch omits its reason. The audited example is
 [`Examples/LowLevel/LowLevel.jet`](../../Examples/LowLevel/LowLevel.jet).
 
-A function marker `#Unsafe("reason") fn` makes the entire function body an
-audited contract. Its caller must itself be inside an enclosing unsafe region.
-The reason belongs to `#Unsafe`; there is no separate audit marker in the
-contract.
+A function carrying `-[Raw]>` passes the `Raw` duty to its callers: every
+caller must either wrap the call in `#Raw("why") { … }` or declare `-[Raw]>`
+itself. On a function declaration, `#Raw("why")` is allowed only as a
+foreign-ABI vouch (`#[Raw("why"), FFI(lang)]` or `#[Import(c), Raw("why")]`).
+Closures, lambdas, and tasks never inherit an enclosing `#Raw` scrubber and
+hold the `Raw` duty only when their own written row names `Raw`.
 
 ### Unchecked blocks
 
 `#Unchecked(bounds) { … }` drops the list bounds checks of the index reads and
-writes its block writes. It is valid only inside an `#Unsafe("reason")` region
+writes its block writes. It is valid only inside a `#Raw("reason")` region
 (E0454 outside one), and `bounds` is the one check it names (E0455 for any
 other). The check is skipped on O1, O2 and `--release`; O0 and compile-time
 evaluation keep it, so a debug run still stops on a bad index. The block covers
@@ -4677,25 +4691,19 @@ and a package or organization `policy: { check_removal: .Forbid }` refuses it
 (E3415). There is no build option that removes a check. See
 [`Examples/Memory/UncheckedBoundsScope.jet`](../../Examples/Memory/UncheckedBoundsScope.jet).
 
-### Unsafe obligations
+### Raw gate policy
 
-The obligation policy adds evidence without weakening either gate. With no
-policy or `.GateOnly`, the mandatory reason and gate rules remain. An
-`.Obligations` policy requires operation-specific typed assertions immediately
-after each low-level operation using the closed facts `valid_ptr`, `aligned`,
-and `no_alias`, for example `assert valid_ptr, aligned`. `.PerSite` additionally
-requires every gate to select `obligations: .Track` or `.Skip`; an organization
-floor may reject `.Skip`.
+Package and organization policy controls where `#Raw` boundaries may appear.
+`policy.raw` accepts `.GateOnly` (the default), `.Default`, `.Forbid`, `.Deny`,
+and `.Paths(["src/audited"])`. A `.Hardened` package sets `policy.raw: .GateOnly`
+and refuses looser overrides.
 
 CI or an administrator supplies the floor through
 `JET_ORG_UNSAFE_POLICY=<path>`. Its package-policy shape is
-`policy: { unsafe: .Obligations, impure: .GateOnly, nondeterministic: .GateOnly }`.
+`policy: { raw: .GateOnly, impure: .GateOnly, nondeterministic: .GateOnly }`.
 The path is retained as provenance, and an unreadable or malformed configured
-file fails closed. `jet inspect gates --kind unsafe FILE` reports each gate,
-operation, discharge state, and effective policy. Assertions erase in sema
-before the shared IR
-boundary. See
-[`Examples/LowLevel/UnsafeObligations.jet`](../../Examples/LowLevel/UnsafeObligations.jet).
+file fails closed. `jet inspect gates --kind raw FILE` reports each gate,
+operation, and effective policy.
 
 ### One audited-gate law
 
@@ -4759,13 +4767,13 @@ itself, with no box to unwrap.
 `p.offset(n)` is the pointer `n` elements of `T` past `p`, at `T`'s List
 stride, and `p.byte_offset(n)` the pointer `n` bytes past it; `n` may be
 negative, and either way the result is a `*T`. Both are E3101 outside
-`#Unsafe`, since a step can leave the storage `p` names. A step is not checked
+`#Raw`, since a step can leave the storage `p` names. A step is not checked
 where it is made. Under the memory sentry, a read or write
 through the stepped pointer is checked like any raw access, so a read that
 runs past the end of a live local is a located R0801 fault.
 
 `p.cast<U>()` is the same address as `p`, typed as a `*U`. It takes one type
-argument and no value arguments, and it is E3101 outside `#Unsafe`. A cast
+argument and no value arguments, and it is E3101 outside `#Raw`. A cast
 moves no bytes and checks nothing where it is made. A read or write through
 the `*U` is a raw access at `U`'s size and alignment, so under the memory
 sentry a cast pointer that is not aligned for `U` is a located R0803 fault
@@ -4777,7 +4785,7 @@ the bytes went through a buffer. The copy is bitwise: a `T` that owns a
 resource is not cloned, and the places it lands on are not dropped first.
 `mem.fill(to, value, count)` stores a copy of `value` in each of the `count`
 places at `to`, without dropping what they held, and drops `value` after.
-A `count` of zero or less touches nothing. Both are E3101 outside `#Unsafe`.
+A `count` of zero or less touches nothing. Both are E3101 outside `#Raw`.
 Under the memory sentry, each whole range (`count` times `T`'s List stride
 bytes) is checked before any byte moves, so a range that runs past a live
 local is a located R0801 fault.
@@ -4792,7 +4800,7 @@ the List's own elements. `list_append` gives `false`, and leaves the List as
 it was, when `count` is negative or the growth fails; a `count` of zero
 appends nothing. A `list_copy` range that is not inside the List stops the
 run as the slice `values[start..<start + count]` does. Both are E3101
-outside `#Unsafe`, and under the memory sentry the whole raw range is
+outside `#Raw`, and under the memory sentry the whole raw range is
 checked before any byte moves.
 
 `mem.alloc_raw(size, align)` takes a byte size and a byte alignment and gives
@@ -4802,7 +4810,7 @@ heap refuses. It is not generic; `p.cast<U>()` gives the typed view, and
 `mem.copy` over the bytes is overlap-safe (a memmove). `mem.free_raw(p)`
 releases the block. Its parameter takes the pointer (`^^mem.Ptr<U8>`), so the
 binding is gone after the call and a second release of it is E0209. Both are
-E3101 outside `#Unsafe`. Under the memory sentry the bytes are a live
+E3101 outside `#Raw`. Under the memory sentry the bytes are a live
 allocation until their release and are quarantined after it, so a read
 through a kept copy of the pointer is a located R0802 fault and a second
 release through such a copy a located R0804 fault.
@@ -4813,7 +4821,7 @@ memory sentry's account of an OS mapping. `mapped` makes the whole pages over
 raw access into a fresh mapping passes. `unmapping`, called just before the
 pages are unmapped, takes them out of the live storage without writing them,
 so a checked access after the unmap is a located R0801 fault. An image
-without the sentry builds neither call. Both are E3101 outside `#Unsafe`, and
+without the sentry builds neither call. Both are E3101 outside `#Raw`, and
 only the kernel's mapping primitives may call them: `Region.reserve` and
 `close`, and JetBackend's `os_map`, `os_map_with` and `os_unmap`
 (`Source/OS/Linux.jet`). Any other caller, a kernel file or a single program
@@ -4833,13 +4841,13 @@ is outside `0..<w.len()`, and `w.get(i)` is `None` there. An index the type
 proves in bounds is a bare load. The View cannot be read after `owner` is
 moved, consumed or closed (E0212), nor leave the scope that holds `owner`
 (E2305), so a kernel names the handle that owns the memory and every View it
-hands out ends with that handle. `mem.window` is E3101 outside `#Unsafe`,
+hands out ends with that handle. `mem.window` is E3101 outside `#Raw`,
 while reading the View it gives is not.
 
 ### Allocator families
 
 `core.mem` exposes `Arena`, `Bump`, `Pool`, and `Fixed`; constructing and using
-these allocators does not require `#Unsafe`. `Arena`, `Bump`, and `Pool` are
+these allocators does not require `#Raw`. `Arena`, `Bump`, and `Pool` are
 ordinary `core.mem` declarations whose `new` reserves the runtime storage.
 `Arena.new()` or `Arena.new(capacity: N)` grows aligned heterogeneous chunks;
 `Bump` places monotonically in one caller-capacity buffer; `Pool` owns a
@@ -4907,14 +4915,14 @@ or non-terminating append loop.
 A Jet program has no undefined behavior. Each safe operation below has one
 result, the same on O0, O1, O2 and `--release` and on every platform: a
 value, a stop with a registered report and exit status 70, or a refusal
-while compiling. Raw-pointer sentries inside `#Unsafe` run in dev and hardened
-builds (`--profile hardened`), while a plain release build leaves `#Unsafe`
-sentries out. Outside `#Unsafe`, no build option removes a check. The one
+while compiling. Raw-pointer sentries inside `#Raw` run in dev and hardened
+builds (`--profile hardened`), while a plain release build leaves `#Raw`
+sentries out. Outside `#Raw`, no build option removes a check. The one
 place safe indexing gives up its bounds check is inside an `#Unchecked(bounds)`
-block, which is valid only inside `#Unsafe("reason")` (see [Unchecked
+block, which is valid only inside `#Raw("reason")` (see [Unchecked
 blocks](#unchecked-blocks)): on O1 and O2 that index is not checked, so an
 index outside the list reads or writes memory the list does not own. Foreign
-code reached through `#Unsafe` is outside the promise, since Jet cannot check
+code reached through `#Raw` is outside the promise, since Jet cannot check
 what it does. Each row links the case that runs it on O0, O1 and O2.
 
 | Operation | Result | Case |
@@ -4949,9 +4957,9 @@ what it does. Each row links the case that runs it on O0, O1 and O2.
 | Tasks that could change one local at the same time | Refused while compiling (E0234); shared state goes through `Shared<T>` | [`task_shared_write`](../../Tests/Cases/DefinedBehavior/task_shared_write.case) |
 | `String` length and positions | Count characters: `"héllo".len()` is 5 and `s[1..<2]` is `é` | [`string_characters`](../../Tests/Cases/DefinedBehavior/string_characters.case) |
 | A `String` slice past the text's end | Stops at the Jet call site: `can't slice 5 characters from 1 to 9 (exclusive)` | [`string_slice_range`](../../Tests/Cases/DefinedBehavior/string_slice_range.case) |
-| A raw access outside every live allocation (`#Unsafe`) | Faults: R0801, in dev and hardened builds (`--profile hardened`); a release build leaves `#Unsafe` sentries out | [`raw_outside_allocation`](../../Tests/Cases/DefinedBehavior/raw_outside_allocation.case) |
-| A misaligned raw access (`#Unsafe`) | Faults: R0803 (`Jet.MisalignedRawAccess`), in dev and hardened builds (`--profile hardened`); a release build leaves `#Unsafe` sentries out | [`raw_misaligned`](../../Tests/Cases/DefinedBehavior/raw_misaligned.case) |
-| A raw access after its storage's lifetime ended (`#Unsafe`) | Faults: R0802, in dev and hardened builds (`--profile hardened`); a release build leaves `#Unsafe` sentries out | [`raw_after_lifetime`](../../Tests/Cases/DefinedBehavior/raw_after_lifetime.case) |
+| A raw access outside every live allocation (`#Raw`) | Faults: R0801, in dev and hardened builds (`--profile hardened`); a release build leaves `#Raw` sentries out | [`raw_outside_allocation`](../../Tests/Cases/DefinedBehavior/raw_outside_allocation.case) |
+| A misaligned raw access (`#Raw`) | Faults: R0803 (`Jet.MisalignedRawAccess`), in dev and hardened builds (`--profile hardened`); a release build leaves `#Raw` sentries out | [`raw_misaligned`](../../Tests/Cases/DefinedBehavior/raw_misaligned.case) |
+| A raw access after its storage's lifetime ended (`#Raw`) | Faults: R0802, in dev and hardened builds (`--profile hardened`); a release build leaves `#Raw` sentries out | [`raw_after_lifetime`](../../Tests/Cases/DefinedBehavior/raw_after_lifetime.case) |
 
 ## Imports and visibility
 
@@ -6343,7 +6351,7 @@ artifact rather than silently reusing an old archive.
 The inline tier accepts `#FFI(c)`, `#FFI(cpp)`, and `#FFI(asm)` functions whose
 body is exactly one triple-quoted raw foreign-source string. The Jet signature
 is the checked ABI contract. C, C++, and assembly require an enclosing
-`#Unsafe("reason")` gate; assembly also requires `use core.mem`. The checker
+`#Raw("reason")` gate; assembly also requires `use core.mem`. The checker
 validates scalar signatures, named operands, the `; -> return` anchor, clobbers,
 and the selected target before lowering. On x86-64, every instruction must name
 a mnemonic Jet's template assembler encodes; any other mnemonic is E3221 at
@@ -6366,7 +6374,7 @@ matching the library-scoped grant model used for C modules. By-value boundary
 types include scalars, `String`, `Char`, lists/maps/options/results built from
 allowed types, and structs or enums whose fields obey the same rule. Write and
 ownership access parameters use the `^` and `^^` conventions; a raw foreign
-call that carries one requires an audited `#Unsafe` boundary (E0702).
+call that carries one requires an audited `#Raw` boundary (E0702).
 
 A returned resource closes through an `impl Close` on its handle type, whose
 `close: fn(^^self)` consumes the handle, so `close(handle)` owns one
@@ -6440,7 +6448,7 @@ its pointee is C-safe, the wrapper is marked as requiring an audited unsafe
 call, and the caller creates and initializes the slot through `core.mem`,
 checks the returned status, and reads the slot only when the ABI promises it
 was initialized. Raw pointer work still requires `use core.mem` and
-`#Unsafe("reason")`.
+`#Raw("reason")`.
 
 A `String` argument crosses to C as a NUL-terminated pointer that is valid
 for the call only; C must not keep it. A text of up to 22 bytes held in the
@@ -6521,7 +6529,7 @@ live in reference pages beside this specification:
   toolkit, and the command registry.
 - [Packages and programmable builds](Reference/packages-and-builds.md): toolchain
   pins, package identity, manifest import boundaries and layers, permission
-  purposes, sandboxed WASM packages, programmable builds, composable
+  purposes, sandbox packages, programmable builds, composable
   environments/overlays/vaults, inline package context, and inline script
   dependencies.
 

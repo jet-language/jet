@@ -87,6 +87,7 @@ JetCLIDocItem: struct {
     // the module variables it reads or writes, itself or through what it
     // calls; empty for any other item.
     touches: [String]{[String]{}},
+    touches_unknown: Bool{false},
     summary: String,
     examples: [String],
     markers: [String],
@@ -890,8 +891,19 @@ jet_cli_build_doc_graph: fn(modules: [JetDriverDocModule], index: SemIndex) -> J
     jet_cli_doc_enrich(^graph.items, index)
     // The touch set reads last in a signature, after its failure line.
     loop item_index in 0..<graph.items.len() {
-        if graph.items[item_index].touches.len() == 0 { skip }
-        graph.items[item_index].signature = "{graph.items[item_index].signature}\ntouches: {graph.items[item_index].touches.join(", ")}"
+        has_touches: graph.items[item_index].touches.len() > 0
+        has_unknown: graph.items[item_index].touches_unknown
+        if !has_touches && !has_unknown { skip }
+        touches_text: if has_unknown {
+            if has_touches {
+                "{graph.items[item_index].touches.join(", ")}, unresolved"
+            } else {
+                "unresolved"
+            }
+        } else {
+            graph.items[item_index].touches.join(", ")
+        }
+        graph.items[item_index].signature = "{graph.items[item_index].signature}\ntouches: {touches_text}"
     }
     jet_cli_doc_sort_modules(^graph.modules)
     jet_cli_doc_sort_items(^graph.items)
@@ -906,7 +918,7 @@ jet_cli_doc_attach_touches: fn(items: ^[JetCLIDocItem], first: Int, functions: [
     ^by_start: [Int:Int]{}
     ^any: false
     loop (position, function) in functions {
-        if function.effects.touches.len() == 0 || by_start.get(function.source_span.start) != None { skip }
+        if (function.effects.touches.len() == 0 && !function.effects.touches_unknown) || by_start.get(function.source_span.start) != None { skip }
         by_start[function.source_span.start] = position
         any = true
     }
@@ -915,6 +927,7 @@ jet_cli_doc_attach_touches: fn(items: ^[JetCLIDocItem], first: Int, functions: [
         if items[item_index].kind != "function" { skip }
         position: by_start.get(items[item_index].source.start) ?? skip
         items[item_index].touches = functions[position].effects.touches.copy()
+        items[item_index].touches_unknown = functions[position].effects.touches_unknown
     }
 }
 
@@ -979,6 +992,7 @@ jet_cli_doc_item_value: fn(item: JetCLIDocItem) -> JetCLIStatusValue {
         fields.push(jet_cli_status_field("effects", jet_cli_status_texts(item.effects)))
     }
     fields.push(jet_cli_status_field("touches", jet_cli_status_texts(item.touches)))
+    fields.push(jet_cli_status_field("touches_unknown", jet_cli_status_bool(item.touches_unknown)))
     fields.push(jet_cli_status_field("summary", jet_cli_status_text(item.summary)))
     fields.push(jet_cli_status_field("examples", jet_cli_status_texts(item.examples)))
     fields.push(jet_cli_status_field("markers", jet_cli_status_texts(item.markers)))

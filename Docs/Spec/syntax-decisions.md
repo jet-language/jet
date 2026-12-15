@@ -159,7 +159,7 @@ E0414, where only `priv(package)` exists, and a `use` or path into the module
 is E0605 (`core.files.toolchain` is private to the Jet toolchain). Completion
 and the generated reference never list it. `core.files.toolchain` holds
 `run_in(spec, folder)` and `link_into(source, folder, name)`, typed calls with
-no `#Unsafe` region.
+no `#Raw` region.
 
 ### Update literals
 
@@ -255,7 +255,7 @@ the row empty.
 
 **Marker families** *(card #511 census)*: every marker is written with `#`, and
 `@` is reserved for locations and sources. D-UNSAFE2 makes the reason the argument of the
-`#Unsafe("reason")` gate. D-TESTPAREN1 spells a test `#Test("name") { … }`.
+`#Raw("reason")` scrub. D-TESTPAREN1 spells a test `#Test("name") { … }`.
 D-BENCH1, the region benchmark marker, is superseded by D-CLAIM-BENCH1=A.
 D-CAPBUNDLE1 / D-CAPPLANE1=A *(card #762)* give each derived rule one
 concept on every type. D-MARK-META1=B *(ratified 2026-07-12, card #509)* folds
@@ -401,8 +401,8 @@ tightening, so an inner rung (package, module, item, block) may make a rule
 stricter than its outer rung and never looser. A source `#Policy(…)` sets only
 `explicit_units`, which tightens. A rung that
 would widen what its outer rung set is E0355, which names the outer rung and
-the file that set it (UI `PolicyPackageWidening`: a `.Hardened` package's
-`unsafe: .Obligations` refuses an `#Unsafe(…, obligations: .Skip)` block).
+the file that set it (a `.Hardened` package's
+`policy.raw: .GateOnly` refuses a looser `raw: .Default` or `raw: .Allow`).
 
 **D-ROLE-FACTS1=A — A closed kernel, and no Core constructor magic**
 *(ratified 2026-12-02, card #7061)*: the checker may name only the 23 kernel
@@ -475,8 +475,8 @@ package `authority:` row, these are the three effect spellings.
 
 **D-FFI-EFFECT-NAME1=B — One `FFI` root with package language kinds**
 *(ratified 2026-11-28, card #7064)*: the Prelude declares one `FFI` root, a kind
-of `Unsafe`; a binding package declares its language as its own kind of `FFI`
-(`c.FFI`, `python.FFI`). `!Unsafe` refuses foreign calls; `FFI` stays
+of `Raw`; a binding package declares its language as its own kind of `FFI`
+(`c.FFI`, `python.FFI`). `!Raw` refuses foreign calls; `FFI` stays
 grantable, and `FFI("<lib>")` scopes a grant to one library.
 
 **D-AMBIENT-SET1=B — Ambient effects are `Mem.Alloc` and `Panic`** *(ratified
@@ -539,6 +539,38 @@ renderer:
   when transient); off a terminal each update is its own line; `NO_COLOR`
   strips ANSI styling, `FORCE_COLOR` keeps it, and `JET_MACHINE_OUTPUT=1`
   suppresses progress output.
+
+**D-UNSAFE-SCOPE1=A — `Raw` duty, `#Raw` scrubber, and foreign-ABI vouches**:
+raw operations require a `-[Raw]>` effect row on the function or an explicit
+`#Raw("reason") { … }` block. The `-[Raw]>` row propagates raw duty across
+callers as a deny-only effect (`-[!Raw]>`, `authority: { deny: [Raw] }`,
+`--deny Raw`), while `#Raw("reason") { … }` scrubs the duty inside its lexical
+region after the author states the invariant. Function-site `#Raw` is accepted
+only as a foreign-ABI vouch paired with `#Import(lang)` or `#FFI(lang)`;
+writing `#Raw` on a regular Jet function is E3115. Closures, lambdas, and
+spawned tasks never inherit a surrounding `#Raw` scrubber. Package
+policy uses `policy.raw` with `.GateOnly` and `.Forbid` (removing the retired
+per-site obligation assertions).
+
+**D-ESCAPE-REASONS1=A — Mandatory non-blank escape reasons and empty recovery**:
+the seven escape hatches (`#Impure("…")`, `#Allow(…, "…")`, `#Raw("…")`,
+`.drop("…")`, `#Waive(…, "…")`, `#Nondeterministic("…")`, and
+`#Scrub(Tag, "…")`) require a non-blank string literal reason. Missing or
+whitespace-only reasons emit Tidy lints `L3102`–`L3108` (`Jet.ImpureReason`,
+`Jet.AllowReason`, `Jet.RawReason`, `Jet.DropReason`, `Jet.WaiveReason`,
+`Jet.NondeterministicReason`, `Jet.ScrubReason`): `jet run` and `jet test`
+succeed while printing the warnings, `jet check` and `jet build` fail, and
+`#Allow` refuses to silence any of the seven reason lints with E0355. An empty
+recovery block (`!! {}` or `!! { _: err }`) is a compile error (`E0459`,
+`Jet.EmptyRecoveryBlock`); explicit discard uses `.drop("reason")`.
+
+**D-MODVAR-FNTYPE1=A — Module-global `State` arguments and `touches_unknown`**:
+`State.Read(x)` and `State.Replace(x)` accept only module-level variables;
+passing a local, parameter, field, or non-variable is E0788
+(`Jet.StateArgumentNotModuleVariable`). Function types and trait objects carry
+their `State` row honestly, and when an indirect call cannot name its exact
+module globals, `jet inspect rights --json` and `jet doc` surface
+`touches_unknown` so callers see that unknown module state may be touched.
 
 ## Enforcement
 

@@ -37,7 +37,11 @@ use {
         Diagnostic,
         Func,
         Item,
+        MARKER_IMPURE,
+        MARKER_NONDETERMINISTIC,
+        MARKER_SCRUB,
         MARKER_SOURCE_JUMPS,
+        MARKER_WAIVE,
         Marker,
         MarkerDecl,
         MarkerDeclParam,
@@ -662,8 +666,7 @@ sema_marker_rules_label: fn(ast_names: NameTable, marker: Marker, index: Int) ->
 sema_marker_rules_marker_signature_bindings: fn(ast_names: NameTable, tables: ASTTables, own: ASTTables, marker: Marker, signature: TAppliedRuleSignature, formats: [String]?) -> [SemaMarkerRuleArgumentBinding]? {
     if marker.args.len() != marker.arg_labels.len() { return None }
     ^bindings: [SemaMarkerRuleArgumentBinding]{}
-    // A bare `#Unsafe` binds nothing; its missing reason is E3112's, not
-    // E0930's.
+    // A bare `#Raw` binds nothing; its missing reason is L3104's, not E0930's.
     if sema_marker_is_hook(marker, MarkerHook.Unsafe) && marker.args.len() == 0 {
         return Val(bindings)
     }
@@ -2220,17 +2223,64 @@ sema_marker_rules_validate_allow: fn(ast_names: NameTable, program: Program, dia
     applications: sema_marker_rules_applications(ast_names, program)
     loop application in applications {
         sema_marker_rules_allow_checks(ast_names, program.tables, application.marker, ^diagnostics)
+        sema_marker_rules_escape_reason_checks(ast_names, program.tables, application, ^diagnostics)
+    }
+}
+
+priv sema_marker_rules_arg_reason_blank: fn(ast_names: NameTable, tables: ASTTables, marker: Marker, index: Int) -> Bool {
+    if index >= marker.args.len() { return true }
+    if marker.args[index] == .Expr(expr) {
+        literal: sema_marked_literal_string(ast_names, tables, tables, expr) ?? return false
+        return sema_escape_reason_blank(Val(literal))
+    }
+    false
+}
+
+priv sema_marker_rules_is_reason_lint: fn(member: String) -> Bool {
+    member == "RawReason" || member == "DropReason" || member == "AllowReason" || member == "ImpureReason" || member == "WaiveReason" || member == "NondeterministicReason" || member == "ScrubReason"
+}
+
+// Declaration-site escape-hatch reason checks: `#Waive` (L3106), `#Scrub`
+// (L3108), and non-block `#Nondeterministic` (L3107) / `#Impure` (L3102).
+sema_marker_rules_escape_reason_checks: fn(ast_names: NameTable, tables: ASTTables, application: AppliedRuleApplication, diagnostics: ^[Diagnostic]) {
+    marker: application.marker
+    if marker.negated || marker.declaration_module != None { return }
+    name: ast_name_text(ast_names, marker.name)
+    if name == {
+        MARKER_WAIVE -> {
+            if sema_marker_rules_arg_reason_blank(ast_names, tables, marker, 1) {
+                diagnostics.push(diagnostic_from_registry("L3106", Val(marker.span), "This `#Waive` has no reason.", "Every waived trait law records, in one line, why the implementation may break it.", "Add the reason: `#Waive(Law, \"why this implementation may break the law\")`."))
+            }
+        }
+        MARKER_SCRUB -> {
+            if sema_marker_rules_arg_reason_blank(ast_names, tables, marker, 1) {
+                diagnostics.push(diagnostic_from_registry("L3108", Val(marker.span), "This `#Scrub` has no reason.", "Every scrubbed value tag records, in one line, why the result no longer carries the tagged data.", "Add the reason: `#Scrub(Secret, \"only the hash leaves this function\")`."))
+            }
+        }
+        MARKER_NONDETERMINISTIC -> {
+            site_is_block: if application.site == .Val(site) { site == RuleSite.Block } else { false }
+            if !site_is_block && sema_marker_rules_arg_reason_blank(ast_names, tables, marker, 0) {
+                diagnostics.push(diagnostic_from_registry("L3107", Val(marker.span), "This `#Nondeterministic` block has no reason.", "Every nondeterministic block records, in one line, why its result is still reproducible.", "Add the reason: `#Nondeterministic(\"the order is sorted before it is read\") {{ … }}`."))
+            }
+        }
+        MARKER_IMPURE -> {
+            site_is_block: if application.site == .Val(site) { site == RuleSite.Block } else { false }
+            if !site_is_block && sema_marker_rules_arg_reason_blank(ast_names, tables, marker, 0) {
+                diagnostics.push(diagnostic_from_registry("L3102", Val(marker.span), "This `#Impure` block has no reason.", "Every comptime effect gate records why ambient I/O is needed.", "Add the reason: `#Impure(\"reading build config\") {{ … }}`."))
+            }
+        }
+        else -> {}
     }
 }
 
 // An `#Allow(Jet.LintName, "why")` records its reason, names its lint by the
-// lint's name (Jet's own are `Jet.`, never `jet.`), and the reason check
-// cannot allow itself.
+// lint's name (Jet's own are `Jet.`, never `jet.`), and cannot suppress any
+// escape-hatch reason lint (`Jet.*Reason`).
 sema_marker_rules_allow_checks: fn(ast_names: NameTable, tables: ASTTables, marker: Marker, diagnostics: ^[Diagnostic]) {
     if !sema_marker_is_hook(marker, MarkerHook.Allow) {
         return
     }
-    if marker.args.len() < 2 {
+    if sema_marker_rules_arg_reason_blank(ast_names, tables, marker, 1) {
         diagnostics.push(diagnostic_from_registry("L3103", Val(marker.span), "This `#Allow` has no reason.", "Every lint allowance records why the selected lint does not apply at this site.", "Add the reason slot: `#Allow(Jet.LintName, \"why this lint does not apply\")`."))
     }
     loop argument in marker.args {
@@ -2244,12 +2294,13 @@ sema_marker_rules_allow_checks: fn(ast_names: NameTable, tables: ASTTables, mark
                     ident_view: ast_expr_ident(tables, base)
                     package: ident_view.name
                     package_span: ident_view.span
+                    member_name: ast_name_text(ast_names, member)
                     if package == NAME_JET {
-                        unknown: sema_error("E0107", package_span, "nothing named `jet` exists here", "Jet's own diagnostics are named `Jet.Name`, so an `#Allow` names Jet's lint `Jet.{ast_name_text(ast_names, member)}`", "write `Jet.{ast_name_text(ast_names, member)}`")
+                        unknown: sema_error("E0107", package_span, "nothing named `jet` exists here", "Jet's own diagnostics are named `Jet.Name`, so an `#Allow` names Jet's lint `Jet.{member_name}`", "write `Jet.{member_name}`")
                         diagnostics.push(diagnostic_with_edit(unknown, TextEdit{span: package_span, new_text: "Jet"}))
                     }
-                    if ast_name_text(ast_names, package) == "Jet" && ast_name_text(ast_names, member) == "AllowReason" {
-                        diagnostics.push(sema_error("E0355", Span{start: package_span.start, end: span.end}, "`#Allow` cannot suppress `Jet.AllowReason`", "the reason check audits the lint allowance itself and cannot be disabled by that allowance", "write the reason slot: `#Allow(Jet.LintName, \"why this lint does not apply\")`"))
+                    if ast_name_text(ast_names, package) == "Jet" && sema_marker_rules_is_reason_lint(member_name) {
+                        diagnostics.push(sema_error("E0355", Span{start: package_span.start, end: span.end}, "`#Allow` cannot suppress `Jet.{member_name}`", "escape-hatch reason checks audit the escape hatch itself and cannot be disabled with `#Allow`", "write the required reason string directly on the escape hatch"))
                     }
                 }
             }
@@ -2492,21 +2543,15 @@ sema_marker_rules_builtin_type: fn(type_table: Interner, type_delta: ^[InternerD
     type_none()
 }
 
-// `#Inline(Always)` is a checked promise. A function that
-// calls itself directly (E0917) or whose body has more statements than the
-// ceiling (E0919) cannot be expanded in place, and a top-level function whose
+// `#Inline(Always)` is a checked promise. A function that calls itself
+// directly (E0917) cannot be expanded in place, and a top-level function whose
 // bare name is read as a value anywhere in the bundle (E0918) needs a real
-// function to point at. Statements count transitively through nested blocks
-// but not through a lambda body, which compiles to its own closure. Only
-// direct self-recursion is checked: a call of the function's own name, but
-// not one through an import (`mem.fill` in a method `fill`), nor, in a
-// method, a bare call that passes no `self` (`close(self.region)` in a
-// `close` method calls the region's).
-SEMA_INLINE_ALWAYS_MAX_STMTS: 40
-
+// function to point at. Only direct self-recursion is checked: a call of the
+// function's own name, but not one through an import (`mem.fill` in a method
+// `fill`), nor, in a method, a bare call that passes no `self`
+// (`close(self.region)` in a `close` method calls the region's).
 SemaInlineAlwaysScan: struct {
     target: String,
-    stmt_count: Int,
     self_recursive: Bool,
     // The file's imports.
     imports: [ImportDecl],
@@ -2535,7 +2580,6 @@ sema_inline_always_scan_switch: fn(type_table: Interner, type_delta: ^[InternerD
 }
 
 sema_inline_always_scan_statement: fn(type_table: Interner, type_delta: ^[InternerDelta], ast_names: NameTable, tables: ASTTables, statement: StmtNode, scan: ^SemaInlineAlwaysScan) {
-    scan.stmt_count += 1
     if ast_stmt_kind(tables, statement) == {
         .Expr -> sema_inline_always_scan_expr(type_table, ^type_delta, ast_names, tables, ast_stmt_expr(tables, statement).expr, ^scan)
         .DeferClose -> sema_inline_always_scan_expr(type_table, ^type_delta, ast_names, tables, ast_stmt_defer_close(tables, statement).close, ^scan)
@@ -2821,23 +2865,19 @@ sema_inline_always_scan_expr: fn(type_table: Interner, type_delta: ^[InternerDel
     }
 }
 
-// The local half of the promise: direct self-recursion (E0917), the size
-// ceiling (E0919), `#Scrub` (E1016) and a foreign body (E1021), all provable
-// from the function alone. `imports` are its file's imports; `method` says
-// it is a method.
+// The local half of the promise: direct self-recursion (E0917), `#Scrub`
+// (E1016) and a foreign body (E1021), all provable from the function alone.
+// `imports` are its file's imports; `method` says it is a method.
 sema_inline_always_check_function: fn(type_table: Interner, type_delta: ^[InternerDelta], ast_names: NameTable, tables: ASTTables, function: Func, imports: [ImportDecl], diagnostics: ^[Diagnostic], method: Bool) {
     if !function.is_inline_always {
         return
     }
-    ^scan: SemaInlineAlwaysScan{target: ast_name_text(ast_names, function.name), stmt_count: 0, self_recursive: false, imports: imports.copy(), method: method}
+    ^scan: SemaInlineAlwaysScan{target: ast_name_text(ast_names, function.name), self_recursive: false, imports: imports.copy(), method: method}
     sema_inline_always_scan_body(type_table, ^type_delta, ast_names, tables, function.body, ^scan)
     span: function.inline_span.copy() ?? function.name_span
     name: function.name
     if scan.self_recursive {
         diagnostics.push(sema_error("E0917", span, "`{ast_name_text(ast_names, name)}` calls itself, so `#Inline(Always)` cannot expand it", sema_inline_always_why("inlining a recursive call would either loop forever at compile time or need an artificial depth cutoff, and neither is a real inline."), "drop `#Inline(Always)` (use `#Inline` as a hint), or restructure the function to be non-recursive."))
-    }
-    if scan.stmt_count > SEMA_INLINE_ALWAYS_MAX_STMTS {
-        diagnostics.push(sema_error("E0919", span, "`{ast_name_text(ast_names, name)}` is too large for `#Inline(Always)`", sema_inline_always_why("its body has {scan.stmt_count} statements, over the {SEMA_INLINE_ALWAYS_MAX_STMTS}-statement ceiling that keeps the copy at every call site small."), "drop `#Inline(Always)` (use `#Inline` as a hint the compiler is free to ignore), or split the function so the hot part is small enough to inline."))
     }
     if function.scrub_tag != name_empty() {
         diagnostics.push(sema_error("E1016", span, "`{ast_name_text(ast_names, name)}` is `#Scrub`, so `#Inline(Always)` cannot expand it", sema_inline_always_why("a `#Scrub` routine reveals a fixed value as a public result, and only its own call keeps that value fixed up to the result; an inlined copy would let the fixed value flow on into the caller's code."), "drop `#Inline(Always)`; a `#Scrub` routine stays a call."))
@@ -2859,7 +2899,7 @@ sema_inline_always_check_function: fn(type_table: Interner, type_delta: ^[Intern
 // The why of every `#Inline(Always)` refusal: `reason`, then the guarantee
 // and every mark sema refuses.
 sema_inline_always_why: fn(reason: String) -> String {
-    "{reason} `#Inline(Always)` guarantees that every direct call is inlined on every tier, or the program is refused: sema refuses a function that calls itself or closes a cycle of marked calls (Jet.RecursiveInlineAlways), one used as a value (Jet.InlineAlwaysAddressTaken), one over the size ceiling (Jet.InlineAlwaysTooLarge), a `#Scrub` routine (Jet.InlineAlwaysScrub), one that reads `context.trace` (Jet.InlineAlwaysReadsTrace) and one with a foreign body (Jet.InlineAlwaysForeign)."
+    "{reason} `#Inline(Always)` guarantees that every direct call is inlined on every tier, or the program is refused: sema refuses a function that calls itself or closes a cycle of marked calls (Jet.RecursiveInlineAlways), one used as a value (Jet.InlineAlwaysAddressTaken), a `#Scrub` routine (Jet.InlineAlwaysScrub), one that reads `context.trace` (Jet.InlineAlwaysReadsTrace) and one with a foreign body (Jet.InlineAlwaysForeign)."
 }
 
 // One call between two `#Inline(Always)` functions (indexes into the marked
@@ -2897,24 +2937,31 @@ sema_inline_always_check_calls: fn(graph: SemaRegistrationGraph, modules: [SemaG
     if marked_modules.len() == 0 { return false }
     ^found: false
     ^edges: [SemaInlineAlwaysEdge]{}
+    ^direct_copies: ([loop _ in marked_modules { 0 }])
     loop (module_index, module_result) in modules {
         segments_index: sema_registration_module_index(graph, module_result.module_identity) ?? skip
         start: diagnostics.len()
         loop fact in module_result.call_facts {
-            caller: name_column_get(marked_names, marked_rows, fact.caller_key) ?? skip
-            name: modules[marked_modules[caller]].functions[marked_functions[caller]].name
-            if fact.detail == .Val(detail) {
-                if detail.intrinsic_api == .Val(api) {
-                    if api == "context.trace" {
-                        diagnostics.push(sema_error("E1017", fact.span, "`{name}` reads `context.trace`, so `#Inline(Always)` cannot expand it", sema_inline_always_why("`context.trace` starts at the reading function's own frame, and an inlined copy has no frame of its own: the trace would name the caller instead."), "drop `#Inline(Always)`, or read `context.trace` in the function that calls `{name}`."))
+            caller_slot: name_column_get(marked_names, marked_rows, fact.caller_key)
+            if caller_slot == .Val(caller) {
+                name: modules[marked_modules[caller]].functions[marked_functions[caller]].name
+                if fact.detail == .Val(detail) {
+                    if detail.intrinsic_api == .Val(api) {
+                        if api == "context.trace" {
+                            diagnostics.push(sema_error("E1017", fact.span, "`{name}` reads `context.trace`, so `#Inline(Always)` cannot expand it", sema_inline_always_why("`context.trace` starts at the reading function's own frame, and an inlined copy has no frame of its own: the trace would name the caller instead."), "drop `#Inline(Always)`, or read `context.trace` in the function that calls `{name}`."))
+                        }
                     }
                 }
             }
             callee_id: fact.callee ?? skip
             callee: name_column_get(marked_names, marked_rows, symbol_table_key(graph.symbols, callee_id)) ?? skip
-            // A direct call of itself is the local half's E0917.
-            if callee != caller {
-                edges.push(SemaInlineAlwaysEdge{caller: caller, callee: callee, module: module_index, span: fact.span})
+            if caller_slot == .Val(caller) {
+                // A direct call of itself is the local half's E0917.
+                if callee != caller {
+                    edges.push(SemaInlineAlwaysEdge{caller: caller, callee: callee, module: module_index, span: fact.span})
+                }
+            } else {
+                direct_copies[callee] += 1
             }
         }
         if diagnostics.len() > start { found = true }
@@ -2939,7 +2986,72 @@ sema_inline_always_check_calls: fn(graph: SemaRegistrationGraph, modules: [SemaG
         sema_attach_diagnostic_source_locations(^diagnostics, start, graph.modules[segments_index].source_segments)
         found = true
     }
+    if back.len() == 0 {
+        sema_inline_always_report_expansion(graph, modules, marked_modules, marked_functions, edges, calls, direct_copies, ^diagnostics)
+    }
     found
+}
+
+// Memoized expanded node count for `node` over the acyclic marked call graph.
+sema_inline_always_expanded_size: fn(node: Int, modules: [SemaGraphModuleResult], marked_modules: [Int], marked_functions: [Int], edges: [SemaInlineAlwaysEdge], calls: [[Int]], memo: ^[Int]) -> Int {
+    if memo[node] >= 0 { return memo[node] }
+    ^total: modules[marked_modules[node]].functions[marked_functions[node]].tree.nodes.len()
+    loop edge_index in calls[node] {
+        total += sema_inline_always_expanded_size(edges[edge_index].callee, modules, marked_modules, marked_functions, edges, calls, ^memo)
+    }
+    memo[node] = total
+    total
+}
+
+// Memoized total copies of `node` into unmarked callers through the acyclic
+// marked call graph.
+sema_inline_always_copy_count: fn(node: Int, direct_copies: [Int], callers: [[Int]], memo: ^[Int]) -> Int {
+    if memo[node] >= 0 { return memo[node] }
+    ^total: direct_copies[node]
+    loop caller in callers[node] {
+        total += sema_inline_always_copy_count(caller, direct_copies, callers, ^memo)
+    }
+    memo[node] = total
+    total
+}
+
+// L0901 (`inline_always_expansion`, report-tier lint): reports the top 5
+// `#Inline(Always)` functions by `expanded * copies` where `copies >= 2`,
+// ranked deterministically by score descending then function key ascending.
+sema_inline_always_report_expansion: fn(graph: SemaRegistrationGraph, modules: [SemaGraphModuleResult], marked_modules: [Int], marked_functions: [Int], edges: [SemaInlineAlwaysEdge], calls: [[Int]], direct_copies: [Int], diagnostics: ^[Diagnostic]) {
+    count: marked_modules.len()
+    ^callers: ([loop _ in 0..<count { [Int]{} }])
+    loop edge in edges { callers[edge.callee].push(edge.caller) }
+    ^expanded: ([loop _ in 0..<count { -1 }])
+    ^copies: ([loop _ in 0..<count { -1 }])
+    loop node in 0..<count {
+        ^_: sema_inline_always_expanded_size(node, modules, marked_modules, marked_functions, edges, calls, ^expanded)
+        ^_: sema_inline_always_copy_count(node, direct_copies, callers, ^copies)
+    }
+    ^picked: ([loop _ in 0..<count { false }])
+    ^emitted: 0
+    loop emitted < 5 {
+        ^best: -1
+        ^best_total: -1
+        loop node in 0..<count {
+            if picked[node] || copies[node] < 2 { skip }
+            fn_body: modules[marked_modules[node]].functions[marked_functions[node]]
+            if fn_body.stand_in { skip }
+            total: expanded[node] * copies[node]
+            if best < 0 || total > best_total || (total == best_total && fn_body.key < modules[marked_modules[best]].functions[marked_functions[best]].key) {
+                best = node
+                best_total = total
+            }
+        }
+        if best < 0 { break }
+        picked[best] = true
+        emitted += 1
+        fn_body: modules[marked_modules[best]].functions[marked_functions[best]]
+        segments_index: sema_registration_module_index(graph, modules[marked_modules[best]].module_identity) ?? skip
+        start: diagnostics.len()
+        diagnostics.push(sema_lint("L0901", fn_body.source_span, "`{fn_body.name}` is copied into {copies[best]} callers ({expanded[best]} nodes each, {best_total} in all)", "`#Inline(Always)` copies the whole body into every call site, through marked callees too; this is the largest such copy in the program", "keep it if the speed is measured, or use `#Inline` and let the compiler choose"))
+        sema_attach_diagnostic_source_locations(^diagnostics, start, graph.modules[segments_index].source_segments)
+    }
 }
 
 // A depth-first walk of the marked calls from `node`: `state` is 0 before a

@@ -222,8 +222,8 @@ limit it), or the program is refused: the mark is a guarantee, not a hint.
 It also covers a body that writes a parameter or whose arithmetic can stop
 in another file (the stop reports at the call's line). Sema refuses a mark
 the inliner could not keep: a function that calls itself or another marked
-function calling back (E0917), one taken as a value (E0918), one over the
-size ceiling (E0919), a `#Scrub` routine (E1016), one that reads
+function calling back (E0917), one taken as a value (E0918), a `#Scrub`
+routine (E1016), one that reads
 `context.trace` (E1017), and one with a foreign body, `#FFI(c)`,
 `#FFI(asm)` or `#Import(c)` (E1021). A marked call left uninlined is a
 compiler bug (exit 101). For an unmarked callee the inliner does not splice
@@ -319,9 +319,10 @@ is named too, by the code it runs and where it was started. The witness
 leaves the exit status as it is, and the entry's own drops run under it,
 so `run`'s locals are freed before it looks. With `false` the image holds
 none of the checked allocator or its witness, and the program reads
-nothing at start to decide it. `jet build --checked-alloc`, `jet run
---checked-alloc` and `jet test --checked-alloc` are `true`, and `build: fn`
-writes `b.checked_alloc(true)`. The row is part of every build key, so a
+nothing at start to decide it. `jet build --checked-alloc`, `jet run --checked-alloc` and `jet test
+--checked-alloc` are `true`, and so is a `jet test` profile whose suites
+include a golden or cases corpus unless `--no-checked-alloc` is given;
+`build: fn` writes `b.checked_alloc(true)`. The row is part of every build key, so a
 checked build never reuses an unchecked one's outputs. A web build has no
 checked allocator: `true` with `os: web` is refused (E2104).
 

@@ -64,13 +64,15 @@ Runtime: struct {
     }
 }
 
-/// `#Unsafe("reason") { … }` or `#Unsafe("reason") fn` is the one gate for
+/// `#Raw("reason") { … }` or `#Raw("reason") expr` scrubs the `Raw` duty of
 /// an operation safe Jet refuses (a raw pointer, an unchecked conversion, a
-/// foreign call). The reason is required and recorded; `obligations:` asks
-/// the checker to list the proof duties the body takes on.
-Unsafe: struct {
-    reason: String,
-    obligations: ObligationMode{.None},
+/// foreign call, a call of a `-[Raw]>` function) once, at a safe boundary.
+/// A function that passes the duty on writes `-[Raw]>` in its row instead.
+/// On a function, `#[Raw("reason"), FFI(lang)]` or `#[Import(c), Raw("reason")]`
+/// is the foreign-ABI vouch; a plain function site is refused. The reason is
+/// recorded; a missing or blank one is the `Jet.RawReason` lint.
+Raw: struct {
+    reason: String{none},
 
     impl Marker {
         sites: [.Function, .Method, .Block, .Expression],
@@ -82,7 +84,22 @@ Unsafe: struct {
     }
 }
 
-/// `#Unchecked(bounds) { … }`, written inside `#Unsafe("reason")`, drops the
+/// `#Unsafe` is the bootstrap spelling of `#Raw`, kept only until the source
+/// cutover rewrites every use; it means exactly what `#Raw` means.
+Unsafe: struct {
+    reason: String{none},
+
+    impl Marker {
+        sites: [.Function, .Method, .Block, .Expression],
+        jumps: .Transparent,
+        inherits: true,
+        resolution: .Tighten,
+        scopes: [.Organization, .Package, .Module, .Function, .Block],
+        groupable: false,
+    }
+}
+
+/// `#Unchecked(bounds) { … }`, written inside `#Raw("reason")`, drops the
 /// list bounds checks of its own body on O1 and O2; O0 and compile-time runs
 /// keep them. It is the audited `check_removal` gate, so a package or
 /// organization policy that forbids check removal refuses it.
@@ -95,11 +112,13 @@ Unchecked: struct {
     }
 }
 
-/// `#Scrub(Tag)` on a function or method removes exactly the value tag `Tag`
-/// from its result: it is the audited place a tagged value (`#Secret`,
-/// `#PII`, `#Input`) becomes untagged.
+/// `#Scrub(Tag, "reason")` on a function or method removes exactly the value
+/// tag `Tag` from its result: it is the audited place a tagged value
+/// (`#Secret`, `#PII`, `#Input`) becomes untagged. A missing or blank reason
+/// is the `Jet.ScrubReason` lint.
 Scrub: struct {
     tag: Ident,
+    reason: String{none},
 
     impl Marker {
         sites: [.Function, .Method],
@@ -189,7 +208,7 @@ Recorded: struct {
 /// O1, O2, web and compile-time code), whatever its size, or the program is
 /// refused. Sema refuses a mark that can't keep it: a function that calls
 /// itself or another marked function calling back (E0917), one taken as a
-/// value (E0918), one over the size ceiling (E0919), a `#Scrub` routine
+/// value (E0918), a `#Scrub` routine
 /// (E1016), one that reads `context.trace` (E1017), and one with a foreign
 /// body, `#FFI(c)`, `#FFI(asm)` or `#Import(c)` (E1021).
 Inline: struct {
@@ -231,10 +250,11 @@ Commutative: struct {
 
 /// `#Waive(reflexive, "why")` on an impl: `jet test` skips that law of the
 /// impl's trait for its type and lists it as waived, with the reason
-/// (JetSema TraitLaws.jet).
+/// (JetSema TraitLaws.jet). A missing or blank reason is the
+/// `Jet.WaiveReason` lint.
 Waive: struct {
     law: Ident,
-    reason: String,
+    reason: String{none},
 
     impl Marker {
         sites: [.Impl],
@@ -672,9 +692,10 @@ Live: struct {
 
 /// `#Nondeterministic("reason") { … }` is the reason-gated escape from the
 /// determinism check: inside it the check is suspended, and the reason
-/// records why the block's result is still reproducible.
+/// records why the block's result is still reproducible. A missing or blank
+/// reason is the `Jet.NondeterministicReason` lint.
 Nondeterministic: struct {
-    reason: String,
+    reason: String{none},
 
     impl Marker {
         sites: [.Block],

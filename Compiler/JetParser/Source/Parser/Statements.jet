@@ -110,7 +110,6 @@ use {
         NAME_SELF,
         name_empty,
         NAME_SELECT_AFTER_FIELD,
-        NAME_UNSAFE_ASSERT_CALL,
         Name,
         ast_view_owned,
 ]
@@ -631,7 +630,7 @@ priv parser_marker_is_statement_only: fn(name: String) -> Bool {
 // parse via `parser_parse_expression` (`RuleSite.Expression` / value tag).
 // Unregistered (user/Core) markers may (e.g. `#Retry(...) step()!`); registered
 // Prelude markers only when their registry sites include `.Expression` and not
-// `.Statement` (e.g. `#Unsafe("...") touch(addr)`).
+// `.Statement` (e.g. `#Raw("...") touch(addr)`).
 priv parser_marker_may_attach_expression: fn(name: String) -> Bool {
     rule: registration_marker_rule(name) ?? return true
     rule.sites.contains("Expression") && !rule.sites.contains("Statement")
@@ -639,7 +638,7 @@ priv parser_marker_may_attach_expression: fn(name: String) -> Bool {
 
 // In the body of a callable with a declared result or a value block, a final
 // `#Marker` value block or expression (`#Context(...) { ... }`, `#FX(...) { ... }`,
-// `#Runtime(...) { ... }`, `#Policy(...) { ... }`, `#Unsafe("...") expr`, etc.)
+// `#Runtime(...) { ... }`, `#Policy(...) { ... }`, `#Raw("...") expr`, etc.)
 // is the body's value. Statement-only markers, local declarations, or markers
 // followed by more statements parse as ordinary statements.
 parser_parse_tail_marker: fn(state: ^JetParserState) -> StmtNode {
@@ -859,9 +858,7 @@ parser_parse_statement: fn(state: ^JetParserState) -> StmtNode {
                 parser_bump(^state)
                 return parser_parse_task_marker_group(^state, word, name_token.span, name_token.span)
             }
-            if word == "assert" && parser_kind_at(^state, 1) == TOKEN_IDENT {
-                return parser_parse_assert_names(^state)
-            }
+
             if parser_kind_at(^state, 1) == TOKEN_COLON && parser_kind_at(^state, 2) == TOKEN_KW_LOOP && !parser_named_loop_is_value(^state) {
                 return parser_parse_labeled_loop(^state)
             }
@@ -2688,28 +2685,6 @@ parser_defer_close_call: fn(tables: ASTTables, expression: ExprNode) -> Bool {
     false
 }
 
-// `assert a, b` records unsafe-evidence names as the internal assertion call
-// that sema removes before IR lowering.
-parser_parse_assert_names: fn(state: ^JetParserState) -> StmtNode {
-    start: parser_bump(^state)
-    ^args: [CallArg]{}
-    loop {
-        name: parser_expect_name(^state, "after `assert`")
-        ident_name: parser_value(state, name)
-        ident_id: parser_node_id(^state)
-        interned_name_2722_0: parser_intern(^state, ident_name)
-        args.push(CallArg{convention: AccessConvention.Read, expr: ast_add_expr_ident(^state.ast[0], interned_name_2722_0, name.span, ident_id), span: name.span.copy(), flags: AST_EMPTY_CALL_ARG_FLAGS, label: None, spread: false})
-        if parser_current_kind(^state) != TOKEN_COMMA { break }
-        parser_bump(^state)
-        if parser_current_kind(^state) == TOKEN_RPAREN { break }
-    }
-    parser_finish_statement(^state)
-    call_id: parser_node_id(^state)
-    expr_expr: ast_add_expr_call(^state.ast[0], Call{name: PARSER_UNSAFE_ASSERT_CALL, name_span: start.span.copy(), type_args: [Type]{}, args: args}, call_id)
-    ast_add_stmt_expr(^state.ast[0], expr_expr)
-}
-
-PARSER_UNSAFE_ASSERT_CALL: NAME_UNSAFE_ASSERT_CALL
 
 // A statement's name/`self` arm and its general expression arm (#18): a line
 // must do something. A computed value is allowed only as the bare last line
@@ -3341,16 +3316,8 @@ parser_parse_marked_statement: fn(state: ^JetParserState) -> StmtNode {
         }
         return statement
     }
-    // Every unsafe block gate records its reason.
-    if parser_marker_name_is_hook(state, word, hook_at, MarkerHook.Unsafe) && args.len() == 0 && (next_kind == TOKEN_LBRACE || next_kind == TOKEN_HASH) {
-        parser_add_error_code(^state, "E3112", marker_span, "an `#Unsafe` block needs a reason", "every unsafe gate records why its unchecked operations preserve memory safety", "write `#Unsafe(\"why this is safe\") {{ … }}`")
-        parser_sync_stmt(^state)
-        unit_id_5: parser_node_id(^state)
-        expr_expr_5: ast_add_expr_unit(^state.ast[0], hash.span, unit_id_5)
-        return ast_add_stmt_expr(^state.ast[0], expr_expr_5)
-    }
     // Non-brace markers that may attach at `.Expression` (registered
-    // `.Expression`-only markers like `#Unsafe("...") expr` and unregistered
+    // `.Expression`-only markers like `#Raw("...") expr` and unregistered
     // user/Core markers like `#Retry(...) step()!`) parse as expression
     // statements when followed on the same line by a bare expression. All
     // other non-brace statement markers attach at `RuleSite.Statement`.
@@ -3454,14 +3421,13 @@ parser_parse_marked_statement: fn(state: ^JetParserState) -> StmtNode {
     hook: parser_marker_hook_at(state, word, hook_at) ?? return parser_declared_block_stmt(^state, marker.name.move(), marker.name_span, args, body.statements.move(), marker_span, hash.span, span)
     if hook == {
         .Unsafe -> {
+            // A `#Raw` scrub (or its bootstrap `#Unsafe` spelling) keeps its reason;
+            // a bare one parses with none, and sema answers the missing reason.
             ^reason: name_empty()
             ^audit_expr: ExprNode?{None}
             if args.len() > 0 {
                 audit_expr = Val(args[0].expr)
                 reason = parser_expr_literal_string(state.ast[0], args[0].expr)
-            }
-            if parser_unsafe_obligation_policy(^state, marker, PolicyScope.Block, span) == .Val(declaration) {
-                state.block_policy_declarations.push(declaration)
             }
             ast_add_stmt_marked(^state.ast[0], None, MarkedKind.Unsafe{audit: reason, audit_expr: audit_expr}, body.statements.move(), span)
         }
@@ -3576,7 +3542,8 @@ parser_parse_marked_statement: fn(state: ^JetParserState) -> StmtNode {
         }
         .Live -> ast_add_stmt_marked(^state.ast[0], None, MarkedKind.Live, body.statements.move(), span)
         .Nondeterministic -> {
-            if args.len() != 1 { parser_marker_shape_error(^state, marker) }
+            // A bare `#Nondeterministic { … }` parses; sema answers the missing reason.
+            if args.len() > 1 { parser_marker_shape_error(^state, marker) }
             reason_expr: if {
                 args.len() > 0 -> args[0].expr
                 else -> {

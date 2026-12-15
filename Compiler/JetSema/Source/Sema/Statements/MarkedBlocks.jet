@@ -22,12 +22,14 @@ use jet_foundation.[
     MARKER_FX,
     MARKER_HTML,
     MARKER_POLICY,
+    MARKER_RAW,
     MARKER_RUNTIME,
     MARKER_SQL,
     MARKER_TRANSACT,
     MARKER_UNCHECKED,
     MARKER_UNSAFE,
     Marker,
+    marker_is_raw_spelling,
     NameTable,
     NamedSpan,
     NodeKind,
@@ -266,7 +268,7 @@ sema_marked_deadline_catches: fn(guards: [TContextGuard]) -> Bool {
 sema_stmt_check_unsafe_core: fn(type_delta: ^[InternerDelta], tables: ASTTables, reason: String?, has_reason_expr: Bool, body: [StmtNode], tail: ExprNode?, is_value_block: Bool, expected: TypeID, span: Span, return_type: TypeID, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck, loop_depth: Int, carrier_root: Bool) -> SemaUnsafeBlockResult {
     empty_gate: TUnsafeGate{file: "", line: 0, reason: "", enabled: false, fenced: false}
     failed: SemaUnsafeBlockResult{gate: empty_gate, stmts: [TStmt]{}, tail: None, complete: false}
-    if !sema_effect_check_unsafe_region(reason, has_reason_expr, span, ^check.diagnostics) {
+    if !sema_raw_check_region_reason(reason, has_reason_expr, span, ^check.diagnostics) {
         return failed
     }
     previous_unsafe_depth: check.context.unsafe_depth
@@ -408,14 +410,17 @@ sema_stmt_check_region_core: fn(type_delta: ^[InternerDelta], tables: ASTTables,
     nested
 }
 
-sema_stmt_check_impure_core: fn(type_delta: ^[InternerDelta], tables: ASTTables, has_reason: Bool, body: [StmtNode], tail: ExprNode?, is_value_block: Bool, expected: TypeID, span: Span, return_type: TypeID, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck, loop_depth: Int, carrier_root: Bool) -> SemaMarkedBodyResult {
-    if !has_reason {
+sema_stmt_check_impure_core: fn(type_delta: ^[InternerDelta], tables: ASTTables, reason: String?, has_reason_expr: Bool, body: [StmtNode], tail: ExprNode?, is_value_block: Bool, expected: TypeID, span: Span, return_type: TypeID, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck, loop_depth: Int, carrier_root: Bool) -> SemaMarkedBodyResult {
+    if !(reason == None && has_reason_expr) && sema_escape_reason_blank(reason) {
         check.diagnostics.push(sema_lint("L3102", span, "this `#Impure` block has no reason", "every comptime effect gate records why ambient I/O is needed", "add the reason: `#Impure(\"reading build config\") {{ … }}`"))
     }
     sema_marked_check_body_or_value(^type_delta, tables, body, tail, is_value_block, expected, "impure@{span.start}", return_type, program, environment, ^check, loop_depth, carrier_root)
 }
 
-sema_stmt_check_assume_det_core: fn(type_delta: ^[InternerDelta], tables: ASTTables, body: [StmtNode], tail: ExprNode?, is_value_block: Bool, expected: TypeID, span: Span, return_type: TypeID, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck, loop_depth: Int, carrier_root: Bool) -> SemaMarkedBodyResult {
+sema_stmt_check_assume_det_core: fn(type_delta: ^[InternerDelta], tables: ASTTables, reason: String?, has_reason_expr: Bool, body: [StmtNode], tail: ExprNode?, is_value_block: Bool, expected: TypeID, span: Span, return_type: TypeID, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck, loop_depth: Int, carrier_root: Bool) -> SemaMarkedBodyResult {
+    if !(reason == None && has_reason_expr) && sema_escape_reason_blank(reason) {
+        check.diagnostics.push(sema_lint("L3107", span, "This `#Nondeterministic` block has no reason.", "Every nondeterministic block records, in one line, why its result is still reproducible.", "Add the reason: `#Nondeterministic(\"the order is sorted before it is read\") {{ … }}`."))
+    }
     sema_marked_check_body_or_value(^type_delta, tables, body, tail, is_value_block, expected, "nondeterministic@{span.start}", return_type, program, environment, ^check, loop_depth, carrier_root)
 }
 
@@ -562,7 +567,7 @@ sema_expr_check_marked_paren: fn(type_delta: ^[InternerDelta], tables: ASTTables
     loop_depth: check.scopes.loop_depth
 
     if found.site == RuleSite.Expression && marker_name != MARKER_DEADLINE {
-        if marker_name != MARKER_UNSAFE { return unhandled }
+        if !marker_is_raw_spelling(marker_name) { return unhandled }
         if marker.args.len() > 0 {
             ^_: sema_marker_rules_check_rule_signature(^type_delta, tables, marker, program, environment, ^check)
         }
@@ -613,7 +618,7 @@ sema_expr_check_marked_paren: fn(type_delta: ^[InternerDelta], tables: ASTTables
     }
 
     if marker_name == {
-        MARKER_UNSAFE -> {
+        MARKER_RAW | MARKER_UNSAFE -> {
             if marker.args.len() > 0 {
                 sema_marker_rules_check_statement_facts(^type_delta, tables, span, program, environment, ^check)
             }
@@ -710,14 +715,16 @@ sema_expr_check_marked_paren: fn(type_delta: ^[InternerDelta], tables: ASTTables
         }
         "Impure" -> {
             sema_marker_rules_check_statement_facts(^type_delta, tables, span, program, environment, ^check)
-            checked: sema_stmt_check_impure_core(^type_delta, tables, marker.args.len() > 0, body_stmts, tail, is_value_block, expected, span, return_type, program, environment, ^check, loop_depth, carrier_root)
+            impure_arg: sema_marked_unsafe_reason(program.registration_graph.interner.names, tables, check.tables_own, marker)
+            checked: sema_stmt_check_impure_core(^type_delta, tables, impure_arg.reason, impure_arg.has_reason_expr, body_stmts, tail, is_value_block, expected, span, return_type, program, environment, ^check, loop_depth, carrier_root)
             if !checked.complete { return SemaDirectSpecialCheck{handled: true, value: None} }
             wrapped: sema_marked_wrap_value_expr(^type_delta, checked.stmts, checked.tail, SemaMarkedWrapKind.Impure, span, expected, program, environment, ^check)
             SemaDirectSpecialCheck{handled: true, value: wrapped}
         }
         "Nondeterministic" -> {
             sema_marker_rules_check_statement_facts(^type_delta, tables, span, program, environment, ^check)
-            checked: sema_stmt_check_assume_det_core(^type_delta, tables, body_stmts, tail, is_value_block, expected, span, return_type, program, environment, ^check, loop_depth, carrier_root)
+            det_arg: sema_marked_unsafe_reason(program.registration_graph.interner.names, tables, check.tables_own, marker)
+            checked: sema_stmt_check_assume_det_core(^type_delta, tables, det_arg.reason, det_arg.has_reason_expr, body_stmts, tail, is_value_block, expected, span, return_type, program, environment, ^check, loop_depth, carrier_root)
             if !checked.complete { return SemaDirectSpecialCheck{handled: true, value: None} }
             wrapped: sema_marked_wrap_value_expr(^type_delta, checked.stmts, checked.tail, SemaMarkedWrapKind.Region, span, expected, program, environment, ^check)
             SemaDirectSpecialCheck{handled: true, value: wrapped}

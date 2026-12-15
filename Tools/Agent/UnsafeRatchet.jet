@@ -862,12 +862,18 @@ unsafe_arguments_at: fn(source: [U8], start: Int) -> UnsafeArguments? {
     Val(UnsafeArguments{end: end, reason: reason})
 }
 
-// `#Unsafe("reason")` at `start` that opens a block or marks a function.
+// `#Raw("reason")` or `#Unsafe("reason")` at `start` that opens a block or marks a function.
 unsafe_marker_at: fn(source: [U8], start: Int) -> UnsafeMarker? {
     if byte_at(source, start) != HASH { return None }
     name: skip_layout(source, start + 1)
-    if !bytes_at(source, name, "Unsafe") || identifier_char_at(source, name + 6) { return None }
-    open: skip_layout(source, name + 6)
+    name_len: if bytes_at(source, name, "Raw") && !identifier_char_at(source, name + 3) {
+        3
+    } else if bytes_at(source, name, "Unsafe") && !identifier_char_at(source, name + 6) {
+        6
+    } else {
+        return None
+    }
+    open: skip_layout(source, name + name_len)
     if byte_at(source, open) != OPEN_PAREN { return None }
     arguments: unsafe_arguments_at(source, open) ?? return None
     reason: arguments.reason ?? return None
@@ -900,7 +906,8 @@ marker_group_at: fn(source: [U8], start: Int) -> MarkerGroup? {
         }
         if !identifier_start_at(source, index) { return None }
         name_end: marker_name_end(source, index)
-        is_unsafe: span_text(source, index, name_end) == "Unsafe"
+        marker_text: span_text(source, index, name_end)
+        is_unsafe: marker_text == "Raw" || marker_text == "Unsafe"
         index = skip_layout(source, name_end)
         ^reason: String?{None}
         if byte_at(source, index) == OPEN_PAREN {
@@ -1127,7 +1134,7 @@ signal_registrations: fn(source: [U8], file: String, owner: String, out: ^[Regio
         return
     }
     code: blank_literals(source)
-    if text.contains("Unsafe") {
+    if text.contains("Raw") || text.contains("Unsafe") {
         ^cursor: LineCursor{offset: 0, line: 1, line_start: 0}
         loop marker in unsafe_markers(source) {
             body: String.from_bytes_lossy(code[marker.end..<region_end(code, marker.end)])

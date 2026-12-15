@@ -4,6 +4,7 @@
 // written row gives.
 use jet_foundation.[
     authority_covers,
+    effect_denial_covers,
     effect_scope_covers,
     effect_scope_descriptor,
     effect_scope_name,
@@ -12,6 +13,7 @@ use jet_foundation.[
     effect_scope_read_paths,
     effect_scope_write_paths,
     effect_scope_split,
+    effect_state_global_arg,
     effect_value_base,
     effect_value_fields,
     effect_value_is_valued,
@@ -176,4 +178,59 @@ COVERS_TABLE: [String]{
     fields: [loop field in effect_value_fields(entry) { "{field.name}={field.value}" }]
     assert_eq(fields, [String]{`name="a, b: c"`, "size=-2", "open=true"})
     assert_eq(effect_value_fields("Bucket").len(), 0)
+}
+
+#Test("a module-state entry names its variable unquoted") {
+    assert_eq(effect_state_global_arg("State(score)") ?? "", "score")
+    assert_eq(effect_state_global_arg("State.Read(config.level)") ?? "", "config.level")
+    assert_eq(effect_state_global_arg("State.Replace(score)") ?? "", "score")
+    assert(effect_state_global_arg("State(\"score\")") == None, "a text names no variable")
+    assert(effect_state_global_arg("State") == None, "a bare entry names no variable")
+    assert(effect_state_global_arg("State()") == None, "an empty entry names no variable")
+    assert(effect_state_global_arg("Statement(score)") == None, "only a State base names a variable")
+    assert(effect_state_global_arg("FS.Read(\"a\")") == None, "a scope names no variable")
+    assert(!effect_value_is_valued("State(score)"), "a state entry is not a value of a struct effect")
+    assert(!effect_value_is_valued("State.Read(config.level)"), "a dotted state entry is not a value either")
+}
+
+#Test("a bare State covers each variable and a named one never the bare") {
+    assert(effect_scope_covers("State", "State(score)"), "the bare root covers a named root")
+    assert(effect_scope_covers("State", "State.Read(score)"), "the bare root covers a named read")
+    assert(effect_scope_covers("State", "State(level)"), "the bare root covers every variable")
+    assert(effect_scope_covers("State", "State.Read"), "the bare root covers the bare read")
+    assert(effect_scope_covers("State.Read", "State.Read(score)"), "a bare leaf covers its named instances")
+    assert(!effect_scope_covers("State.Read", "State(score)"), "a read never covers a named root")
+}
+
+#Test("a named State covers its own variable only") {
+    assert(effect_scope_covers("State(score)", "State(score)"), "an entry covers itself")
+    assert(effect_scope_covers("State(score)", "State.Read(score)"), "a named root covers the named read of its variable")
+    assert(effect_scope_covers("State(score)", "State.Replace(score)"), "a named root covers the named write of its variable")
+    assert(!effect_scope_covers("State(score)", "State(level)"), "another variable is outside")
+    assert(!effect_scope_covers("State(score)", "State.Read"), "a named entry never covers a bare read")
+    assert(!effect_scope_covers("State(score)", "State"), "a named entry never covers the bare root")
+    assert(effect_scope_covers("State.Read(score)", "State.Read(score)"), "a named read covers itself")
+    assert(!effect_scope_covers("State.Read(score)", "State(score)"), "a named read never covers the named root")
+    assert(!effect_scope_covers("State.Read(score)", "State.Replace(score)"), "a named read never covers a named write")
+    assert(!effect_scope_covers("State.Read(score)", "State(level)"), "a named read covers no other variable")
+    assert(!effect_scope_covers("State.Read(score)", "State.Read"), "a named read never covers the bare read")
+    assert(effect_scope_covers("State.Read(config.level)", "State.Read(config.level)"), "a module path covers itself")
+    assert(!effect_scope_covers("State.Read(config.level)", "State.Read(level)"), "a module path is not its leaf")
+}
+
+#Test("a named State denial refuses its own variable only") {
+    assert(effect_denial_covers("State(score)", "State(score)"), "`!State(score)` refuses the named root")
+    assert(effect_denial_covers("State(score)", "State.Read(score)"), "`!State(score)` refuses the named read")
+    assert(!effect_denial_covers("State(score)", "State(level)"), "`!State(score)` leaves another variable")
+    assert(effect_denial_covers("State", "State(score)"), "`!State` refuses every variable")
+}
+
+// `Raw` is the deny-only root foreign calls sit under; the `Meta.Code.Raw`
+// expert effect is a different tree, so neither denial reaches the other.
+#Test("a Raw denial refuses FFI but not the Meta.Code.Raw expert effect") {
+    assert(effect_denial_covers("Raw", "Raw"))
+    assert(effect_denial_covers("Raw", "FFI"))
+    assert(!effect_denial_covers("Raw", "Meta.Code.Raw"))
+    assert(!effect_denial_covers("Meta.Code.Raw", "Raw"))
+    assert(!effect_denial_covers("Meta.Code.Raw", "FFI"))
 }

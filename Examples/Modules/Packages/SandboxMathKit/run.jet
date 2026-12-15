@@ -1,11 +1,6 @@
-// c81: a host loads an
-// isolated WASM Component and exposes its frozen named exports.
-// `mathkit.wasm` is the committed Component of `SandboxSource/`; this file is
-// the HOST, an ordinary native Jet program. Loading
-// and calling the sandbox never needs `#Unsafe` (I1). This particular guest
-// declares no host imports; a Component that does declare one is preflighted
-// against this host's narrowed Authority before guest execution. Sandbox
-// calls run guest code, so the package grants `Exec`.
+// A host loads an isolated sandbox Component and exposes its frozen named
+// exports, then closes the handle explicitly, reloads, and closes after a
+// load failure. Loading and calling the sandbox never needs `#Unsafe` (I1).
 use plugin: core.plugin
 
 run: fn() {
@@ -23,4 +18,22 @@ run: fn() {
     print("greet(Ada) = {greeting}")
     unicode: mathkit.greet("Zoë👍") !! panic("Unicode greet failed")
     print("greet(Zoë👍) = {unicode}")
+    stale: mathkit.copy()
+    close(mathkit)
+    stale_closed: if stale.scale(1.0, 2.0) == {
+        .Ok(_) -> false
+        .Err(_) -> true
+    }
+    print("stale after close = {stale_closed}")
+    reloaded: plugin.load("mathkit.wasm", policy)
+    again: reloaded.scale(2.0, 3.0) !! panic("reload scale failed")
+    print("reload scale(2, 3) = {again}")
+    close(reloaded)
+    bad: plugin.load("mathkit.wasm", policy, limits: plugin.Limits{fuel: 0})
+    bad_failed: if bad.scale(1.0, 2.0) == {
+        .Ok(_) -> false
+        .Err(_) -> true
+    }
+    print("failed load closed = {bad_failed}")
+    close(bad)
 }

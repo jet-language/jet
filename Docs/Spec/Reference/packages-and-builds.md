@@ -212,14 +212,12 @@ A `--locked` build refuses a Core other than the locked one with E1365.
 `jet inspect structure --core` names the Core package (`Package: core 0.0.1
 (<bundle>, <digest>)`; `core.package` in `--json`).
 
-## Sandboxed WASM packages
+## Sandbox packages
 
-A sandbox is an isolated `wasm32` Component Model module. A native host loads
+A sandbox package compiles to an isolated `wasm32` Component Model module. A native host loads
 and calls it across the Component boundary; the sandbox does not require a
 `#Unsafe` gate. This application-sandbox world is distinct from PATH helpers
-and from the compiler-extension world. The compiler does not build sandbox
-Components: `jet build` has no sandbox target, and a host loads a Component
-that was built ahead of time.
+and from the compiler-extension world.
 
 ```jet
 // package.jet
@@ -235,7 +233,7 @@ scale: fn(a: Float, b: Float) -> Float {
 ```
 
 A sandbox's WIT world lists the entry file's top-level functions. A host uses a
-typed plugin handle:
+typed plugin handle and releases it explicitly with `close(handle)` (or on scope exit):
 
 ```jet ignore
 use plugin: core.plugin
@@ -245,6 +243,7 @@ run: fn() {
     mathkit: plugin.load("mathkit.wasm", policy)
     area: mathkit.scale(6.0, 7.0) !! panic("scale failed")
     print("scale(6, 7) = {area}")
+    close(mathkit)
 }
 ```
 
@@ -259,9 +258,9 @@ tuple `{part0: Int, part1: Int}`, the member `partN` holding the field at
 position N. A
 sandbox export must return a value; fixed widths, maps, tuple parameters,
 unions, handles, and generic applications do not cross the Component boundary.
-The `packages/sandbox_mathkit` golden exercises `Bool` results and UTF-8 text
-round trips, including a non-ASCII name; every named export the host uses comes
-from the guest Component it loads.
+The `Examples/Modules/Packages/SandboxMathKit` golden exercises `Bool` results, UTF-8 text
+round trips including a non-ASCII name, `close(mathkit)`, reload, and close after failure;
+every named export the host uses comes from the guest Component it loads.
 
 The path is a literal. The compiler reads a relative path under the package
 root, takes the guest's interface from that Component on every compile, and
@@ -278,7 +277,7 @@ on every tier. The loading package is the entry package whose root the
 artifact path is read under; a package with no `needs` loads only import-free
 components. Unknown, wrong-shape, or missing imports fail closed before guest
 code runs too. A guest with no declared imports has an explicit empty
-capability set, never an ambient fallback. The host runs only `FS.Read`
+authority set, never an ambient fallback. The host runs only `FS.Read`
 imports (`read`, which returns a file's Text): an import whose right the
 authority admits but the host has no adapter for, such as a `connect` that
 would resolve a name, fails the load as `Guest` with export `load` before
@@ -287,7 +286,7 @@ the same typed decision at the call edge and retain resource scope: a `read`
 opens only below a granted `FS.Read` root, never follows a symlink, does not
 wait on a named pipe or device, and reads only a regular file. Failure is a
 clean `Err`, not a host crash. Guest-local `Mem` effects support Component text
-ABI values but do not grant host capabilities.
+ABI values but do not grant host authority.
 The narrowed authority crosses the host boundary as its wire text (the sorted
 rights, one per line). The compiler inserts that conversion once at the
 `plugin.load` call; no source, Core source included, may name it (E0510).
@@ -366,11 +365,11 @@ run queue) may take a runtime symbol.
 
 `jet build --lib` emits a linkable native static or shared library and a C
 header. It needs no Component runtime, but the native artifact is trusted code:
-the C host owns its ABI and capabilities. Text results are released with the
+the C host owns its ABI and authority. Text results are released with the
 generated `jet_text_free` function.
 
 A sandbox host supplies a Component runtime; the guest has no ambient Jet
-authority, and future host capabilities must be explicit WIT imports. The
+authority, and future host rights must be explicit WIT imports. The
 native and Component artifacts therefore offer different trust and runtime
 guarantees.
 
