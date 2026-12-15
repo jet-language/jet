@@ -37,7 +37,7 @@ Run a lesson from the repository root, for example `jet run Examples/Tooling/<Le
 
 ## DevLoop
 
-- [AppLive](DevLoop/AppLive.jet) — Live bindings: `app.live` binds a database query to one argument list, `app.state` reads the binding's current Loadable snapshot, `app.invalidate` re-runs…
+- [AppLive](DevLoop/AppLive.jet) — Live bindings: `reactive.live` binds a database query to one argument list, `reactive.state` reads the binding's current Loadable snapshot, `reactive.invalidate` re-runs…
 - [BenchOverride](DevLoop/BenchOverride.jet) — Measurement is selected by `jet test --measure`; the command override remains the ordinary `test: fn` path.
 - [DevContext](DevLoop/DevContext/) — `jet run` runs this; `jet dev` reruns it on every change, configured by dev.jet.
 - [JobEnv](DevLoop/JobEnv.jet) — A job sets an environment variable on each command it launches with `ProcessSpec.env`, not on its own process.

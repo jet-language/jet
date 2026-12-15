@@ -1,5 +1,5 @@
 use {
-    app
+    reactive: core.reactive
     db: core.db
     core.reactive.loadable.[Loadable]
 }
@@ -10,7 +10,7 @@ CountError: enum {
 }
 
 // The open tasks on a board, as a server function a page binds with
-// app.live; RUNS counts its runs.
+// reactive.live; RUNS counts its runs.
 RUNS: Shared{0}
 
 open_tasks: fn(board: String) -[DB.Read, State]> Int CountError! {
@@ -49,19 +49,19 @@ insert: fn(scope: db.DBScope, title: String) {
 
 // The registry's invalidations and stored-result changes, from live_stats.
 counts: fn() -> String {
-    stats: app.live_stats()
+    stats: reactive.live_stats()
     invalidations: stats.split("invalidations=").to_list()[1].split(",").to_list()[0].copy()
     changes: stats.split("changes=").to_list()[1].split(",").to_list()[0].copy()
     "invalidations={invalidations} changes={changes}"
 }
 
 run: fn() {
-    // An app.live binding runs its source on the first read and not again
+    // An reactive.live binding runs its source on the first read and not again
     // until it is invalidated.
-    board: app.live(open_tasks, "jet")
-    print("open tasks {count(app.state(board))} {count(app.state(board))}, runs={runs()}")
-    app.invalidate(open_tasks, "jet")
-    print("after invalidating {count(app.state(board))}, runs={runs()}")
+    board: reactive.live(open_tasks, "jet")
+    print("open tasks {count(reactive.state(board))} {count(reactive.state(board))}, runs={runs()}")
+    reactive.invalidate(open_tasks, "jet")
+    print("after invalidating {count(reactive.state(board))}, runs={runs()}")
 
     conn: db.open_memory()
     policy: db.policy("tasks", "owner == user") !! panic("policy")
@@ -69,33 +69,33 @@ run: fn() {
     _: db.migrate(alice, "tasks-v1", [db.SQL]{SQL{CREATE TABLE tasks (owner TEXT, title TEXT)}}) !! panic("migrate")
     insert(alice, "one")
     mine: alice.live(SQL{SELECT title FROM tasks ORDER BY title}) !! panic("live")
-    print("bound {titles(app.state(mine))}, {counts()}")
+    print("bound {titles(reactive.state(mine))}, {counts()}")
 
     // A real delta re-runs the query.
     insert(alice, "two")
-    print("after an insert {titles(app.state(mine))}, {counts()}")
+    print("after an insert {titles(reactive.state(mine))}, {counts()}")
 
     // A write that changes no row leaves the binding current.
     missing: "missing"
     none: alice.execute(SQL{DELETE FROM tasks WHERE title = {missing}}) !! panic("delete")
-    print("a delete of {none} rows {titles(app.state(mine))}, {counts()}")
+    print("a delete of {none} rows {titles(reactive.state(mine))}, {counts()}")
 
     // A write that rewrites a row to what it held re-runs the query, and the
     // stored result stays as it was.
     same: "one"
     rewritten: alice.execute(SQL{UPDATE tasks SET title = {same} WHERE title = {same}}) !! panic("update")
-    print("a same-value update of {rewritten} row {titles(app.state(mine))}, {counts()}")
+    print("a same-value update of {rewritten} row {titles(reactive.state(mine))}, {counts()}")
 
     // A write inside a transaction publishes at the commit, not before.
     tx: alice.begin() !! panic("begin")
     insert(alice, "three")
-    print("inside the transaction {titles(app.state(mine))}, {counts()}")
+    print("inside the transaction {titles(reactive.state(mine))}, {counts()}")
     tx.commit() !! panic("commit")
-    print("after the commit {titles(app.state(mine))}, {counts()}")
+    print("after the commit {titles(reactive.state(mine))}, {counts()}")
 
     // A transaction whose writes changed no row publishes nothing.
     idle: alice.begin() !! panic("begin idle")
     _: alice.execute(SQL{DELETE FROM tasks WHERE title = {missing}}) !! panic("idle delete")
     idle.commit() !! panic("idle commit")
-    print("after an empty commit {titles(app.state(mine))}, {counts()}")
+    print("after an empty commit {titles(reactive.state(mine))}, {counts()}")
 }

@@ -1,5 +1,5 @@
 use {
-    app
+    reactive: core.reactive
     db: core.db
     core.reactive.loadable.[Loadable]
     net: core.net
@@ -27,7 +27,7 @@ insert: fn(scope: db.DBScope, title: String) {
 
 // The registry's invalidations and stored-result changes, from live_stats.
 counts: fn() -> String {
-    stats: app.live_stats()
+    stats: reactive.live_stats()
     invalidations: stats.split("invalidations=").to_list()[1].split(",").to_list()[0].copy()
     changes: stats.split("changes=").to_list()[1].split(",").to_list()[0].copy()
     "invalidations={invalidations} changes={changes}"
@@ -39,12 +39,12 @@ counts: fn() -> String {
 subscription: fn(req: HTTPRequest, scope: db.DBScope) -> HTTPResponse HTTPError! {
     sock: ws.upgrade(req) !! panic("upgrade")
     mine: scope.live(SQL{SELECT title FROM tasks ORDER BY title}) !! panic("live")
-    app.watch(sock, mine)
+    reactive.watch(sock, mine)
     sock.send_text("ready") !! panic("ready")
     loop {
         message: sock.recv() !! break
         if message.is_close() { break }
-        if message.is_text() { sock.send_text(titles(app.state(mine))) !! break }
+        if message.is_text() { sock.send_text(titles(reactive.state(mine))) !! break }
     }
     Ok(server.response(500, "unused"))
 }
@@ -76,7 +76,7 @@ run: fn() {
     _: db.migrate(alice, "tasks-v1", [db.SQL]{SQL{CREATE TABLE tasks (owner TEXT, title TEXT)}}) !! panic("migrate")
     insert(alice, "one")
     mine: alice.live(SQL{SELECT title FROM tasks ORDER BY title}) !! panic("live")
-    print("bound {titles(app.state(mine))}, {counts()}")
+    print("bound {titles(reactive.state(mine))}, {counts()}")
 
     // A device subscribes, and each write's event has it read again.
     listener: net.tcp_listen("127.0.0.1:0") !! panic("listen")
@@ -101,5 +101,5 @@ run: fn() {
     print("three writes after canceling, {counts()}")
 
     // The next read re-runs the query once for all the writes it missed.
-    print("next read {titles(app.state(mine))}, {counts()}")
+    print("next read {titles(reactive.state(mine))}, {counts()}")
 }

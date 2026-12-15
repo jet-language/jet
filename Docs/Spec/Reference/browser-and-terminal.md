@@ -41,8 +41,8 @@ current Core query source does not make a separate public footprint parameter.
 `query.load(key, data, url, loader)` creates an initial fresh query and calls
 `loader` when `url` is nonempty. `query.new(key, seed)` creates a seeded query,
 and `query.watch(key)` creates a stale entry with one watcher. Live bindings,
-their subscriptions and invalidation belong to `app` (`app.live`,
-`app.subscribe`, `app.invalidate`); a `WebQuery` is one client cache entry.
+their subscriptions and invalidation belong to `core.reactive` (`core.reactive.live`,
+`core.reactive.subscribe`, `core.reactive.invalidate`); a `WebQuery` is one client cache entry.
 
 The lifecycle states are `Pending`, `Fresh`, `Stale`, `Fetching`, `Error`, and
 `Offline`. Mutation states are `Idle`, `Pending`, `Success`, `Error`, and
