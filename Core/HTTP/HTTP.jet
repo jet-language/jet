@@ -1776,8 +1776,16 @@ StaticRoutes: struct {
 
         check: fn(self, call: CompilerCall, first: CompilerCall?) {
             if !self.runtime_methods && call.name.text == "mount" {
-                http_static_routes_check_mount(call)
-                return
+                if http_static_routes_check_mount(call) == .Val(finding) {
+                    if finding == {
+                        .Arity(diag) -> reject(diag)
+                        .Mount(diag, at_arg) -> {
+                            if at_arg == .Val(arg) { reject(diag, at: arg) } else { reject(diag) }
+                        }
+                        .CustomMethod(diag) -> reject(diag)
+                    }
+                }
+                return None
             }
             custom: call.name.text == "custom"
             at: if custom { 1 } else { 0 }
@@ -4510,55 +4518,68 @@ priv http_mount_forwarding_lambda: fn(method: MethodInfo) -> Code {
     #code { fn(#{params_text}) { __svc.#{mname}(#{arg_refs}) } }
 }
 
-priv http_static_routes_check_mount: fn(call: CompilerCall) {
+priv HTTPStaticMountFinding: enum {
+    Arity(HTTPMountArityError),
+    Mount(diag: HTTPMountError, at: CompilerArg?),
+    CustomMethod(HTTPMountCustomMethodError),
+}
+
+priv http_static_routes_check_mount: fn(call: CompilerCall) -> HTTPStaticMountFinding? {
     if call.args.len() != 1 && call.args.len() != 2 {
-        reject(HTTPMountArityError{
+        return Val(.Arity(HTTPMountArityError{
             what_text: "`mount` expects 1 or 2 arguments, got {call.args.len()}",
             why_text: "`mount(service)` or `mount(prefix, service)` registers routes from one struct value",
             fix_text: "pass a struct value, optionally preceded by a static String prefix",
-        })
-        return
+        }))
     }
     ^prefix: ""
     if call.args.len() == 2 {
-        prefix_opt: if call.args[0].value == .Val(d) { d.as_string() } else { None }
+        prefix_opt: if call.args[0].value == .Val(.Text(text)) { Val(text.copy()) } else { None }
         raw_prefix: prefix_opt ?? {
-            reject(HTTPMountError{
-                what_text: "app.mount prefix must be a static String",
-                why_text: "a mounted struct's routes are fully checked while building, prefix included",
-                fix_text: "use a literal or compile-time String constant",
-            }, at: call.args[0])
-            return
+            return Val(.Mount{
+                diag: HTTPMountError{
+                    what_text: "app.mount prefix must be a static String",
+                    why_text: "a mounted struct's routes are fully checked while building, prefix included",
+                    fix_text: "use a literal or compile-time String constant",
+                },
+                at: Val(call.args[0].copy()),
+            })
         }
         prefix = http_mount_prefix_trim(raw_prefix)
     }
     svc_arg: call.args[call.args.len() - 1]
     info: svc_arg.type.type_info() ?? {
-        reject(HTTPMountError{
-            what_text: "app.mount needs an ordinary struct, not `{svc_arg.type.name}`",
-            why_text: "only the explicitly mounted struct's tagged methods contribute routes",
-            fix_text: "pass a struct value with #Server.Get or another core.http.server verb marker",
-        }, at: svc_arg)
-        return
+        return Val(.Mount{
+            diag: HTTPMountError{
+                what_text: "app.mount needs an ordinary struct, not `{svc_arg.type.name}`",
+                why_text: "only the explicitly mounted struct's tagged methods contribute routes",
+                fix_text: "pass a struct value with #Server.Get or another core.http.server verb marker",
+            },
+            at: Val(svc_arg.copy()),
+        })
     }
     if svc_arg.type.kind != .Struct {
-        reject(HTTPMountError{
-            what_text: "app.mount needs an ordinary struct, not `{svc_arg.type.name}`",
-            why_text: "only the explicitly mounted struct's tagged methods contribute routes",
-            fix_text: "pass a struct value with #Server.Get or another core.http.server verb marker",
-        }, at: svc_arg)
-        return
+        return Val(.Mount{
+            diag: HTTPMountError{
+                what_text: "app.mount needs an ordinary struct, not `{svc_arg.type.name}`",
+                why_text: "only the explicitly mounted struct's tagged methods contribute routes",
+                fix_text: "pass a struct value with #Server.Get or another core.http.server verb marker",
+            },
+            at: Val(svc_arg.copy()),
+        })
     }
     loop method in info.methods {
         loop marker in method.markers {
             if http_mount_verb(marker) == .Val(verb) {
                 if method.signature.params.len() == 0 || method.signature.params[0].name != "self" || method.signature.params[0].access != .Read || method.type_params.len() != 0 {
-                    reject(HTTPMountError{
-                        what_text: "HTTP route method `{method.name}` needs read-only self and a concrete signature",
-                        why_text: "mounted handlers retain shared state and are called on request workers",
-                        fix_text: "write `{method.name}: fn(self, ...)` without method type parameters; use Shared<T> for mutable shared state",
+                    return Val(.Mount{
+                        diag: HTTPMountError{
+                            what_text: "HTTP route method `{method.name}` needs read-only self and a concrete signature",
+                            why_text: "mounted handlers retain shared state and are called on request workers",
+                            fix_text: "write `{method.name}: fn(self, ...)` without method type parameters; use Shared<T> for mutable shared state",
+                        },
+                        at: None,
                     })
-                    return
                 }
                 ^margs: [MarkerArgInfo]{}
                 loop marg in marker.args {
@@ -4569,41 +4590,47 @@ priv http_static_routes_check_mount: fn(call: CompilerCall) {
                 wanted_margs: if is_custom { 2 } else { 1 }
                 if margs.len() != wanted_margs { skip }
                 if is_custom && http_mount_unquote(margs[0].value_text) == None {
-                    reject(HTTPMountCustomMethodError{
+                    return Val(.CustomMethod(HTTPMountCustomMethodError{
                         what_text: "`#Server.Custom` route method must be a static String",
                         why_text: "a marked route is fully checked while building; only `app.custom` takes a run-time method, checked when it registers",
                         fix_text: "use a literal or compile-time String constant, or register the route with `app.custom`",
-                    })
-                    return
+                    }))
                 }
                 if prefix != "" && http_mount_unquote(margs[wanted_margs - 1].value_text) == None {
-                    reject(HTTPMountError{
-                        what_text: "a route marker under a mount prefix needs a static path",
-                        why_text: "the mounted route's address is the prefix and the marker's path, checked while building",
-                        fix_text: "use a literal or compile-time String constant",
+                    return Val(.Mount{
+                        diag: HTTPMountError{
+                            what_text: "a route marker under a mount prefix needs a static path",
+                            why_text: "the mounted route's address is the prefix and the marker's path, checked while building",
+                            fix_text: "use a literal or compile-time String constant",
+                        },
+                        at: None,
                     })
-                    return
                 }
             } else if http_mount_is_ws(marker) {
                 if method.signature.params.len() != 3 || method.signature.params[0].name != "self" || method.signature.params[0].access != .Read || method.type_params.len() != 0 {
-                    reject(HTTPMountError{
-                        what_text: "WebSocket route method `{method.name}` needs read-only self, a request and a socket, and a concrete signature",
-                        why_text: "mounted WebSocket handlers retain shared state and run on connection workers",
-                        fix_text: "write `{method.name}: fn(self, request: HTTPRequest, socket: WsConn)` without method type parameters",
+                    return Val(.Mount{
+                        diag: HTTPMountError{
+                            what_text: "WebSocket route method `{method.name}` needs read-only self, a request and a socket, and a concrete signature",
+                            why_text: "mounted WebSocket handlers retain shared state and run on connection workers",
+                            fix_text: "write `{method.name}: fn(self, request: HTTPRequest, socket: WsConn)` without method type parameters",
+                        },
+                        at: None,
                     })
-                    return
                 }
                 if marker.args.len() == 1 && http_mount_unquote(marker.args[0].value_text) == None {
-                    reject(HTTPMountError{
-                        what_text: "a `#Server.WebSocket` route path must be a static String",
-                        why_text: "a marked WebSocket route is checked while building",
-                        fix_text: "use a literal or compile-time String constant",
+                    return Val(.Mount{
+                        diag: HTTPMountError{
+                            what_text: "a `#Server.WebSocket` route path must be a static String",
+                            why_text: "a marked WebSocket route is checked while building",
+                            fix_text: "use a literal or compile-time String constant",
+                        },
+                        at: None,
                     })
-                    return
                 }
             }
         }
     }
+    None
 }
 
 priv http_static_routes_lower_mount: fn(call: CompilerCall) -> Code? {
@@ -4612,7 +4639,7 @@ priv http_static_routes_lower_mount: fn(call: CompilerCall) -> Code? {
     recv_expr: recv.expr ?? return None
     ^prefix: ""
     if call.args.len() == 2 {
-        raw_prefix: if call.args[0].value == .Val(d) { d.as_string() ?? return None } else { return None }
+        raw_prefix: if call.args[0].value == .Val(.Text(text)) { text.copy() } else { return None }
         prefix = http_mount_prefix_trim(raw_prefix)
     }
     svc_arg: call.args[call.args.len() - 1]

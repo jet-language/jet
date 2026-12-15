@@ -616,11 +616,14 @@ priv push_deliver_fcm: fn<R: RNG>(token: String, key: String, title: String, bod
             answered: granted.text() !! "(an unreadable body: {err:Debug})"
             return push_failed("the FCM token exchange answered {granted.status} {answered}")
         }
-        grant: granted.json<PushFCMGrant>() !! return push_failed("the FCM token exchange's answer: {err:Debug}")
-        bearer = grant.access_token.copy()
+        answered_body: granted.text() !! return push_failed("the FCM token exchange's answer: {err:Debug}")
+        grant_tree: core.encoding.json.parse(answered_body) !! return push_failed("the FCM token exchange's answer: {err:Debug}")
+        grant_token: core.encoding.json.at<String>(grant_tree, "access_token") !! return push_failed("the FCM token exchange's answer: {err:Debug}")
+        grant_expires: core.encoding.json.at<Int>(grant_tree, "expires_in") !! return push_failed("the FCM token exchange's answer: {err:Debug}")
+        bearer = grant_token.copy()
         ^held: PUSH_SENDERS.guard_edit()
         held.value.fcm_token = bearer.copy()
-        held.value.fcm_until = now + grant.expires_in - PUSH_FCM_RENEW_SECONDS
+        held.value.fcm_until = now + grant_expires - PUSH_FCM_RENEW_SECONDS
     }
     request: push_fcm_request(fcm.origin, fcm.project, bearer, token, key, title, body, open)
     response: push_post(request) !! return push_failed("FCM: {err:Debug}")

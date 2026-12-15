@@ -285,11 +285,11 @@ sema_rule_expr_find_func: fn(name: String, module_hint: String, program: SemaPro
 
 // Whether any module in the program declares a schema migration plan for
 // `type_name`. Unknown in a snapshot check, so then true.
-sema_rule_expr_type_migrated: fn(program: SemaProgramTables, type_name: String) -> Bool {
+sema_rule_expr_type_migrated: fn(program: SemaProgramTables, target_type: String) -> Bool {
     graph: program.registration_graph
     if graph.mode == .Snapshot { return true }
     loop module_index in 0..<graph.modules.len() {
-        if sema_migration_plans_for(graph.interner.names, graph.modules[module_index].program.items, type_name).len() > 0 {
+        if sema_migration_plans_for(graph.interner.names, graph.modules[module_index].program.items, target_type).len() > 0 {
             return true
         }
     }
@@ -596,10 +596,9 @@ sema_rule_expr_node: fn(type_delta: ^[InternerDelta], tables: ASTTables, express
             args.push(sema_rule_expr_node(^type_delta, tables, argument.expr, type_none(), ^scope, program, environment, check).value)
         }
         ^had_callee_body: false
-        ^mod_alias: ""
-        if ast_over_expr_kind(tables, own, method.receiver) == .Ident {
-            mod_alias = ast_over_name_text(names, own, ast_over_expr_ident(tables, own, method.receiver).name)
-        }
+        mod_alias: if ast_over_expr_kind(tables, own, method.receiver) == .Ident {
+            ast_over_name_text(names, own, ast_over_expr_ident(tables, own, method.receiver).name)
+        } else { "" }
         if scope.in_body && scope.depth < 4 && mod_alias != "" {
             if sema_rule_expr_find_func(method_name, mod_alias, program, environment, check) == .Val(func_ref) && !scope.active_fns.contains(func_ref.key) {
                 ^callee_args: [TComptimeValue]{sema_rule_expr_func_lambda(^type_delta, func_ref, type_none(), span, ^scope, program, environment, check)}
@@ -1233,7 +1232,7 @@ sema_rule_target_types: fn(type_delta: ^[InternerDelta], graph: SemaRegistration
         if out_identities.contains(identity) { skip }
         // Strip any `<...>` specialization suffix when matching the declaring nominal.
         part: identity.partition("<")
-        head: if part.sep != "" { part.head } else { "{identity}" }
+        head: if part.sep != "" { part.head.move() } else { "{identity}" }
         ^resolved: TComptimeValue?{None}
         loop mod_idx in 0..<graph.modules.len() {
             mod_row: graph.modules[mod_idx]

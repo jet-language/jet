@@ -11,6 +11,7 @@ package: {
 
 use {
     rt: jet.runtime.reactive
+    time_rt: jet.runtime.time
     live_json: core.encoding.json
     core.encoding.[Decode, Encode]
     core.reactive.loadable.[Loadable]
@@ -1172,45 +1173,36 @@ priv LiveHooks: struct {
     on_run_end: fn(Int, String, [String]) -[State, Net, Time]>,
 }
 
-priv LIVE_HOOKS: Shared{Shared{LiveHooks{
+priv LIVE_HOOKS: Shared{LiveHooks{
     caller_tag: live_default_caller,
     on_read: live_default_on_read,
     on_wake: live_default_on_wake,
     on_run_begin: live_default_on_run_begin,
     on_run_end: live_default_on_run_end,
-}}}
-
-priv live_hooks_current: fn() -[State]> Shared<LiveHooks> {
-    LIVE_HOOKS.guard_read().value.copy()
-}
+}}
 
 priv live_hook_caller_tag: fn() -[State]> String {
-    hooks: live_hooks_current()
-    held: hooks.guard_read()
+    held: LIVE_HOOKS.guard_read()
     held.value.caller_tag()
 }
 
 priv live_hook_on_read: fn(id: Int) -[State]> {
-    hooks: live_hooks_current()
-    held: hooks.guard_read()
+    held: LIVE_HOOKS.guard_read()
     held.value.on_read(id)
 }
 
 priv live_hook_on_wake: fn(ids: [Int]) -[State, Net, Time]> {
-    hooks: live_hooks_current()
-    held: hooks.guard_read()
+    held: LIVE_HOOKS.guard_read()
     held.value.on_wake(ids)
 }
 
 priv live_hook_on_run_begin: fn(caller: String) -[State]> {
-    hooks: live_hooks_current()
-    held: hooks.guard_read()
+    held: LIVE_HOOKS.guard_read()
     held.value.on_run_begin(caller)
 }
 
 priv live_hook_on_run_end: fn(id: Int, caller: String, asked: [String]) -[State, Net, Time]> {
-    hooks: live_hooks_current()
-    held: hooks.guard_read()
+    held: LIVE_HOOKS.guard_read()
     held.value.on_run_end(id, caller, asked)
 }
 
@@ -1223,13 +1215,13 @@ priv(package) live_hooks: module {
         on_run_end: ^^fn(Int, String, [String]) -[State, Net, Time]>,
     ) {
         ^held: LIVE_HOOKS.guard_edit()
-        held.value = Shared{LiveHooks{
+        held.value = LiveHooks{
             caller_tag: caller_tag.move(),
             on_read: on_read.move(),
             on_wake: on_wake.move(),
             on_run_begin: on_run_begin.move(),
             on_run_end: on_run_end.move(),
-        }}
+        }
     }
 }
 
@@ -1302,7 +1294,7 @@ priv live_key: fn(args: [String]) -> String { "[{args.join(",")}]" }
 priv live_unwrap_encoded_args: fn(args: [String LiveKeyError!]) -> [String] LiveKeyError! {
     ^encoded: [String]{}
     loop item in args {
-        text: item !! return Err(err)
+        text: item.copy() !! return Err(err)
         encoded.push(text)
     }
     Ok(encoded)
@@ -1319,7 +1311,7 @@ state: fn<T: [Encode, Decode], E: [Encode, Decode]>(binding: Live<T, E>) -> Load
         return Loadable.Idle
     }
     live_hook_on_read(binding.id)
-    now: rt.clock_mono_ns()
+    now: time_rt.clock_mono_ns()
     seen: live_current(binding.id, now)
     if seen.value == .Val(text) {
         if live_value_state<T, E>(text) == .Val(current) { return current }
@@ -1433,7 +1425,8 @@ priv __live_invalidate: fn(source: String, args: [String LiveKeyError!]) {
 // Private lowering wrapper around `live_encode_arg_strict` so templates resolve
 // in `core.reactive`'s private helper namespace and cannot be shadowed by callers.
 priv __live_encode_arg: fn<A: Encode>(source: String, index: Int, value: A) -> String LiveKeyError! {
-    live_encode_arg_strict(source, index, value)
+    encoded: live_encode_arg_strict(source, index, value)!
+    Ok(encoded)
 }
 
 // Lowered target of `push(source, args..., value:)`: unifies `value` with the
@@ -1501,7 +1494,7 @@ priv(package) live_registry: module {
         live_store(id, value, now, started)
     }
 
-    drop: fn(ids: [Int]) {
+    drop_ids: fn(ids: [Int]) {
         live_drop(ids)
     }
 
@@ -1774,7 +1767,7 @@ priv live_store: fn(id: Int, value: String, now: Int, started: Int?) {
         if overtaken {
             registry.records[index].overtaken += 1
             if registry.records[index].overtaken >= LIVE_HOLD_AFTER && now >= 0 {
-                ended: rt.clock_mono_ns()
+                ended: time_rt.clock_mono_ns()
                 took: ended - now
                 hold: if took > LIVE_HOLD_MIN_NS { took } else { LIVE_HOLD_MIN_NS }
                 registry.records[index].held_ns = ended + hold
@@ -1800,7 +1793,7 @@ priv live_invalidate: fn(source: String?, key: String?, reached: [String]?, skip
     loop {
         seen: live_cell_load()
         ^registry: live_decode(seen) ?? return
-        now: rt.clock_mono_ns()
+        now: time_rt.clock_mono_ns()
         ^hits: [Int]{}
         ^events: [String]{}
         loop index in 0..<registry.records.len() {
@@ -2209,7 +2202,6 @@ priv live_function_wire: fn(info: FunctionInfo) -> String {
 priv LiveCallRule: struct {
     impl Marker {
         sites: [.Function],
-        reports: [LiveNotOneRemoteCall, LiveCallShapeError, LiveCallUnknownLabel, LiveCallDuplicateLabel, LiveCallSpread, LiveSourceContract, LiveSourceEffects],
 
         check: fn(self, call: CompilerCall) {
             member: live_call_member_name(call.name.text)

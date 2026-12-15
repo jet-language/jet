@@ -41,8 +41,33 @@ priv EVENT_TERMINAL_FAIL: 4
 
 // ---- Pure-Jet synchronous Event<T> -----------------------------------------
 
+priv EventThunkOwner: struct {
+    handle: Int,
+
+    impl Close {
+        close: fn(^^self) {
+            rt.thunk_drop(self.handle)
+        }
+    }
+}
+
+priv event_mailbox_push: fn<T>(box: Shared<[T]>, value: ^^T) {
+    ^g: box.guard_edit()
+    g.value.push(value)
+}
+
+priv event_mailbox_pop: fn<T>(box: Shared<[T]>) -> T? {
+    ^g: box.guard_edit()
+    g.value.pop()
+}
+
+priv EventThunk: struct<T> {
+    inbox: Shared<[T]>,
+    owner: Shared<EventThunkOwner>,
+}
+
 priv EventHandler: enum<T> {
-    Live(fn(T)),
+    Live(EventThunk<T>),
     Cleared,
 }
 
@@ -58,7 +83,7 @@ priv EventSnapshotItem: struct<T> {
     priority: Int,
     once: Bool,
     sub: Subscription,
-    handler: fn(T),
+    handler: EventThunk<T>,
 }
 
 priv EventState: struct<T> {
@@ -108,8 +133,8 @@ Event: struct<T> {
                 if obs_id != 0 {
                     rt.observe_handler(item.sub, dispatch, EVENT_LIFE_HANDLER_STARTED, EVENT_FAILURE_NONE)
                 }
-                call_fn: item.handler
-                call_fn(payload.copy())
+                event_mailbox_push<T>(item.handler.inbox, payload.copy())
+                rt.thunk_call(item.handler.owner.guard_read().value.handle)
                 delivered += 1
                 if obs_id != 0 {
                     rt.observe_handler(item.sub, dispatch, EVENT_LIFE_HANDLER_DELIVERED, EVENT_FAILURE_NONE)
@@ -139,7 +164,14 @@ Event: struct<T> {
 
 priv event_listen: fn<T>(core: Shared<EventState<T>>, scope: EventScope, priority: Int, once: Bool, handler: fn(T)) -> Subscription {
     obs_id: core.guard_read().value.observe_id
-    cell: Shared{EventHandler<T>.Live(handler.copy())}
+    inbox: Shared{[T]{}}
+    call_inbox: inbox.copy()
+    fn_copy: handler.copy()
+    thunk_handle: rt.thunk_new(fn() {
+        if event_mailbox_pop<T>(call_inbox) == .Val(val) { fn_copy(val) }
+    })
+    thunk: EventThunk<T>{inbox: inbox, owner: Shared{EventThunkOwner{handle: thunk_handle}}}
+    cell: Shared{EventHandler<T>.Live(thunk)}
     cleanup_cell: cell.copy()
     sub: rt.sub_track(scope, EVENT_SOURCE_EVENT, obs_id, priority, fn() {
         ^guard: cleanup_cell.guard_edit()
@@ -186,8 +218,14 @@ priv event_prune: fn<T>(core: Shared<EventState<T>>) {
 
 // ---- Pure-Jet synchronous Hook<T, R> ---------------------------------------
 
+priv HookThunk: struct<T, R> {
+    inbox: Shared<[T]>,
+    outbox: Shared<[R]>,
+    owner: Shared<EventThunkOwner>,
+}
+
 priv HookHandler: enum<T, R> {
-    Live(fn(T) -> R),
+    Live(HookThunk<T, R>),
     Cleared,
 }
 
@@ -203,7 +241,7 @@ priv HookSnapshotItem: struct<T, R> {
     priority: Int,
     once: Bool,
     sub: Subscription,
-    handler: fn(T) -> R,
+    handler: HookThunk<T, R>,
 }
 
 priv HookSnapshot: struct<T, R> {
@@ -250,8 +288,11 @@ Hook: struct<T, R> {
         ^result: snap.fallback
         loop item in snap.rows {
             if rt.sub_take_turn(item.sub, item.once) {
-                call_fn: item.handler
-                result = call_fn(payload.copy())
+                event_mailbox_push<T>(item.handler.inbox, payload.copy())
+                rt.thunk_call(item.handler.owner.guard_read().value.handle)
+                if event_mailbox_pop<R>(item.handler.outbox) == .Val(next_result) {
+                    result = next_result
+                }
             }
         }
         hook_prune<T, R>(held)
@@ -273,7 +314,18 @@ Hook: struct<T, R> {
 }
 
 priv hook_listen: fn<T, R>(core: Shared<HookState<T, R>>, scope: EventScope, priority: Int, once: Bool, handler: fn(T) -> R) -> Subscription {
-    cell: Shared{HookHandler<T, R>.Live(handler.copy())}
+    inbox: Shared{[T]{}}
+    outbox: Shared{[R]{}}
+    call_inbox: inbox.copy()
+    call_outbox: outbox.copy()
+    fn_copy: handler.copy()
+    thunk_handle: rt.thunk_new(fn() {
+        if event_mailbox_pop<T>(call_inbox) == .Val(val) {
+            event_mailbox_push<R>(call_outbox, fn_copy(val))
+        }
+    })
+    thunk: HookThunk<T, R>{inbox: inbox, outbox: outbox, owner: Shared{EventThunkOwner{handle: thunk_handle}}}
+    cell: Shared{HookHandler<T, R>.Live(thunk)}
     cleanup_cell: cell.copy()
     sub: rt.sub_track(scope, EVENT_SOURCE_NONE, 0, priority, fn() {
         ^guard: cleanup_cell.guard_edit()
@@ -320,8 +372,14 @@ priv hook_prune: fn<T, R>(core: Shared<HookState<T, R>>) {
 
 // ---- Pure-Jet synchronous DecisionHook<T, E> -------------------------------
 
+priv DecisionThunk: struct<T, E> {
+    inbox: Shared<[T]>,
+    outbox: Shared<[HookDecision<T, E>]>,
+    owner: Shared<EventThunkOwner>,
+}
+
 priv DecisionHandler: enum<T, E> {
-    Live(fn(T) -> HookDecision<T, E>),
+    Live(DecisionThunk<T, E>),
     Cleared,
 }
 
@@ -337,7 +395,7 @@ priv DecisionSnapshotItem: struct<T, E> {
     priority: Int,
     once: Bool,
     sub: Subscription,
-    handler: fn(T) -> HookDecision<T, E>,
+    handler: DecisionThunk<T, E>,
 }
 
 priv DecisionState: struct<T, E> {
@@ -390,8 +448,9 @@ DecisionHook: struct<T, E> {
                 if obs_id != 0 {
                     rt.observe_handler(item.sub, dispatch, EVENT_LIFE_HANDLER_STARTED, EVENT_FAILURE_NONE)
                 }
-                call_fn: item.handler
-                decision: call_fn(current.copy())
+                event_mailbox_push<T>(item.handler.inbox, current.copy())
+                rt.thunk_call(item.handler.owner.guard_read().value.handle)
+                decision: event_mailbox_pop<HookDecision<T, E>>(item.handler.outbox) ?? HookDecision<T, E>.Continue
                 if decision == {
                     .Continue -> {
                         if obs_id != 0 {
@@ -443,7 +502,18 @@ DecisionHook: struct<T, E> {
 
 priv decision_listen: fn<T, E>(core: Shared<DecisionState<T, E>>, scope: EventScope, priority: Int, once: Bool, handler: fn(T) -> HookDecision<T, E>) -> Subscription {
     obs_id: core.guard_read().value.observe_id
-    cell: Shared{DecisionHandler<T, E>.Live(handler.copy())}
+    inbox: Shared{[T]{}}
+    outbox: Shared{[HookDecision<T, E>]{}}
+    call_inbox: inbox.copy()
+    call_outbox: outbox.copy()
+    fn_copy: handler.copy()
+    thunk_handle: rt.thunk_new(fn() {
+        if event_mailbox_pop<T>(call_inbox) == .Val(val) {
+            event_mailbox_push<HookDecision<T, E>>(call_outbox, fn_copy(val))
+        }
+    })
+    thunk: DecisionThunk<T, E>{inbox: inbox, outbox: outbox, owner: Shared{EventThunkOwner{handle: thunk_handle}}}
+    cell: Shared{DecisionHandler<T, E>.Live(thunk)}
     cleanup_cell: cell.copy()
     sub: rt.sub_track(scope, EVENT_SOURCE_DECISION_HOOK, obs_id, priority, fn() {
         ^guard: cleanup_cell.guard_edit()

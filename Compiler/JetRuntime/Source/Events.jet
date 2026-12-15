@@ -227,6 +227,36 @@ event_listener_note: fn(listener: I64) -> I64 {
     event_note_observe(event_word(wrapping(sub + I64{32})), disp_id, life_text, fail_text)
 }
 
+// Stores a pure-Jet 0-arg callback thunk for `core.events` synchronous
+// Event/Hook/DecisionHook dispatch across the runtime closure boundary.
+#Export(c) jet_event_thunk_new: fn(env: I64, invoke: I64, release: I64) -> I64 {
+    box: jet_rt_alloc(I64{24}, I64{8})
+    event_store(box, env)
+    event_store(wrapping(box + I64{8}), invoke)
+    event_store(wrapping(box + I64{16}), release)
+    jet_int_owned_from_i64(box)
+}
+
+// Invokes a stored `core.events` thunk once.
+#Export(c) jet_event_thunk_call: fn(handle: I64) {
+    box: int_saturated(handle)
+    if (box == I64{0}) { return }
+    invoke: event_word(wrapping(box + I64{8}))
+    if (invoke == I64{0}) { return }
+    env: event_word(box)
+    ^_: coll_call2(invoke, env, I64{0})
+}
+
+// Frees a stored `core.events` thunk and releases its captured closure once.
+#Export(c) jet_event_thunk_drop: fn(handle: I64) {
+    box: int_saturated(handle)
+    if (box == I64{0}) { return }
+    env: event_word(box)
+    release: event_word(wrapping(box + I64{16}))
+    jet_rt_free(box, I64{24}, I64{8})
+    event_release_closure(env, release)
+}
+
 // ---- Listener & snapshot helpers (shared with AsyncEvents.jet) -------------
 
 event_listener_retain: fn(listener: I64) { ^_: sync_add(listener, I64{1}) }
