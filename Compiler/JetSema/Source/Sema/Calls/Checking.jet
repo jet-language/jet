@@ -100,6 +100,9 @@ use {
         types_syntax,
         types_view,
         symbol_key_leaf,
+        Marker,
+        StructDef,
+        ast_name_text,
     ]
     jet_parser.[jfmt_expr_start]
 }
@@ -573,7 +576,7 @@ sema_call_c_callback_unsafe: fn(type_delta: ^[InternerDelta], tables: ASTTables,
         .Ident -> {
             ident_view: ast_over_expr_ident(tables, check.tables_own, argument)
             name: ident_view.name
-            function: sema_http_route_find_function(program, environment, check, sema_name_text(program, check.context, name)) ?? return false
+            function: sema_find_function(program, environment, check, sema_name_text(program, check.context, name)) ?? return false
             !sema_call_foreign_thread_safe_func(tables, check.tables_own, function.declaration, sema_call_registered_function_body(program, function))
         }
         .Lambda -> {
@@ -603,7 +606,7 @@ sema_call_c_callback_unsafe: fn(type_delta: ^[InternerDelta], tables: ASTTables,
 sema_call_c_callback_built: fn(type_delta: [InternerDelta], tables: ASTTables, argument: ExprNode, declared: TypeID, program: SemaProgramTables, environment: SemaScopeEnvironment, check: SemaBodyCheck) -> Bool {
     if types_view(program.registration_graph.interner, type_delta, declared) == .Tagged(_, _) { return false }
     if ast_over_expr_kind(tables, check.tables_own, argument) == .Lambda { return true }
-    if ast_over_expr_kind(tables, check.tables_own, argument) == .Ident { return sema_http_route_find_function(program, environment, check, sema_name_text(program, check.context, ast_over_expr_ident(tables, check.tables_own, argument).name)) != None }
+    if ast_over_expr_kind(tables, check.tables_own, argument) == .Ident { return sema_find_function(program, environment, check, sema_name_text(program, check.context, ast_over_expr_ident(tables, check.tables_own, argument).name)) != None }
     false
 }
 
@@ -620,7 +623,7 @@ sema_call_c_callback_context_read: fn(type_delta: ^[InternerDelta], environment_
         ident_view: ast_over_expr_ident(environment_tables, check.tables_own, argument)
         name: ident_view.name
         ^_: name_intern(^visited, sema_name_text(program, check.context, name))
-        function: sema_http_route_find_function(program, environment, check, sema_name_text(program, check.context, name)) ?? return None
+        function: sema_find_function(program, environment, check, sema_name_text(program, check.context, name)) ?? return None
         loop parameter in function.declaration.params { inner.push(sema_name_text(program, check.context, parameter.name)) }
         body: sema_call_registered_function_body(program, function)
         // The function's own module's tables: the environment's when it is
@@ -675,7 +678,7 @@ sema_call_c_callback_context_in_callees: fn(type_delta: ^[InternerDelta], enviro
     loop callee_name in callees {
         if name_find(visited, callee_name) != None { skip }
         ^_: name_intern(^visited, callee_name)
-        function: sema_http_route_find_function(program, environment, check, callee_name) ?? skip
+        function: sema_find_function(program, environment, check, callee_name) ?? skip
         ^inner: [String]{}
         loop parameter in function.declaration.params { inner.push(sema_name_text(program, check.context, parameter.name)) }
         ^reads: [SemaCallContextReadSite]{}
@@ -752,7 +755,7 @@ sema_call_c_callback_storage_touch: fn(type_delta: ^[InternerDelta], environment
         ident_view: ast_over_expr_ident(environment_tables, check.tables_own, argument)
         name: ident_view.name
         ^_: name_intern(^visited, sema_name_text(program, check.context, name))
-        function: sema_http_route_find_function(program, environment, check, sema_name_text(program, check.context, name)) ?? return None
+        function: sema_find_function(program, environment, check, sema_name_text(program, check.context, name)) ?? return None
         loop parameter in function.declaration.params { inner.push(sema_name_text(program, check.context, parameter.name)) }
         body: sema_call_registered_function_body(program, function)
         // The function's own module's tables: the environment's when it is
@@ -821,7 +824,7 @@ sema_call_c_callback_storage_in_callees: fn(type_delta: ^[InternerDelta], enviro
     loop callee_name in callees {
         if name_find(visited, callee_name) != None { skip }
         ^_: name_intern(^visited, callee_name)
-        function: sema_http_route_find_function(program, environment, check, callee_name) ?? skip
+        function: sema_find_function(program, environment, check, callee_name) ?? skip
         ^inner: [String]{}
         loop parameter in function.declaration.params { inner.push(sema_name_text(program, check.context, parameter.name)) }
         ^names: [String]{}
@@ -1278,7 +1281,7 @@ sema_call_typecheck_bound_arguments: fn(type_delta: ^[InternerDelta], tables: AS
             } else if ast_over_expr_kind(tables, check.tables_own, args[index].expr) == .Ident {
                 ident_view: ast_over_expr_ident(tables, check.tables_own, args[index].expr)
                 fn_name: ident_view.name
-                is_direct_callable = sema_http_route_find_function(program, environment, check, sema_name_text(program, check.context, fn_name)) != None
+                is_direct_callable = sema_find_function(program, environment, check, sema_name_text(program, check.context, fn_name)) != None
             }
             if !is_direct_callable {
                 check.diagnostics.push(sema_error("E1102", checked_value.span, "this callback value cannot cross the foreign C callback boundary", "foreign C callbacks are retained by C and invoked on a thread C chooses, so the compiler must check a named function or inline lambda's captures and task-context reads", "pass a named function or an inline lambda with owned sendable captures"))
@@ -2812,4 +2815,92 @@ sema_call_check_crossed_arguments: fn(type_delta: ^[InternerDelta], tables: ASTT
         }
         loop visited_slot in walk { visit_state[visited_slot] = 2 }
     }
+}
+
+// ---- Marker, declaration and module lookups shared by the call checks ----
+
+// The Core modules whose markers the call checks key on: `app` declares the
+// app markers (`#App.Job`, `#App.SignedIn`, …), and `core.web` declares
+// `#RouteTable` on its App and `#Form` on a form model. A check keys on the
+// marker its module declares, never on another module's same-named one.
+SEMA_MODULE_APP: "app"
+
+SEMA_MODULE_WEB: "core.web"
+
+SEMA_MARKER_ROUTE_TABLE: "RouteTable"
+
+SEMA_MARKER_FORM: "Form"
+
+// The leaf of a written marker name: `Job` of `App.Job`.
+sema_marker_leaf: fn(name: String) -> String {
+    if name.cut_last(".") == .Val(parts) { parts.after } else { name.copy() }
+}
+
+// Whether `marker`, written in module `module_identity`, is the marker `name`
+// that the module `module` declares.
+sema_marker_is: fn(marker: Marker, graph: SemaRegistrationGraph, module_identity: ModuleID, module: String, name: String) -> Bool {
+    if marker.negated { return false }
+    if sema_marker_leaf(sema_graph_name_text(graph, marker.name)) != name { return false }
+    resolved: sema_marker_module_resolve_application(graph, module_identity, marker)
+    if resolved.status != "found" { return false }
+    declaration: resolved.declaration ?? return false
+    module_index: sema_registration_module_index(graph, resolved.declaring_module_identity) ?? return false
+    graph.modules[module_index].module_name == module && sema_graph_name_text(graph, declaration.name) == name
+}
+
+// The index in `marker.args` of the written argument labeled `label`, else
+// of the unlabeled one at `position`.
+sema_marker_arg_at: fn(ast_names: NameTable, marker: Marker, label: String, position: Int) -> Int? {
+    loop (index, argument) in marker.args {
+        if !(argument == .Expr(_)) { skip }
+        ^chosen: index == position
+        if index < marker.arg_labels.len() {
+            if marker.arg_labels[index] == .Val(named) { chosen = ast_name_text(ast_names, named.name) == label }
+        }
+        if chosen { return Val(index) }
+    }
+    None
+}
+
+// The declared function that `name` resolves to in the checked scope; None
+// when it names no declared function.
+sema_find_function: fn(program: SemaProgramTables, environment: SemaScopeEnvironment, check: SemaBodyCheck, name: String) -> SemaRegistrationFunction? {
+    index: sema_scope_resolve_index(check.scopes, name) ?? return None
+    symbol: check.scopes.bindings[index].symbol
+    if symbol.kind != SymbolKind.Function { return None }
+    graph: program.registration_graph
+    if sema_registration_callable_row_of(graph, symbol.id) == .Val(.Function(module_row_index, function_index)) {
+        return Val(graph.modules[module_row_index].functions[function_index].copy())
+    }
+    loop module_row_index in 0..<graph.modules.len() {
+        loop function_index in 0..<graph.modules[module_row_index].functions.len() {
+            if graph.modules[module_row_index].functions[function_index].symbol.id == symbol.id {
+                return Val(graph.modules[module_row_index].functions[function_index].copy())
+            }
+        }
+    }
+    return None
+}
+
+// The struct declaration of `ty`, resolved from module `module_identity`;
+// None when `ty` is no declared struct.
+sema_find_struct: fn(type_delta: ^[InternerDelta], program: SemaProgramTables, environment: SemaScopeEnvironment, check: SemaBodyCheck, ty: TypeID, module_identity: ModuleID) -> StructDef? {
+    graph: program.registration_graph
+    nominal_row: sema_type_resolve_nominal_row(^type_delta, graph, ty, module_identity) ?? return None
+    nominal: graph.modules[nominal_row.module_index].nominals[nominal_row.row]
+    if nominal.kind != SemaRegistrationNominalKind.Struct { return None }
+    item: sema_registration_nominal_source_item(nominal.source) ?? return None
+    if item == .Struct(definition) { return Val(definition) }
+    None
+}
+
+// The registration row of the module being checked, -1 when it has none.
+sema_core_module_row: fn(environment: SemaScopeEnvironment, graph: SemaRegistrationGraph) -> Int {
+    if environment.module_row >= 0 && environment.module_row < graph.modules.len() && graph.modules[environment.module_row].module_identity == environment.module_identity {
+        return environment.module_row
+    }
+    loop (index, entry) in graph.modules {
+        if entry.module_identity == environment.module_identity { return index }
+    }
+    -1
 }

@@ -236,8 +236,20 @@ priv AppUpload: struct {
     service: String,
     at: Int,
     signed_in: Bool,
-    check: fn(RemoteArgs) -[Net, FS.Read, State]> String [FieldError]!,
-    files: fn(calls.FileJob) -[Net, FS.Read]> builtin.FileDone [FieldError]!,
+    check: fn(RemoteArgs) -> String [FieldError]!,
+    files: fn(calls.FileJob) -> builtin.FileDone [FieldError]!,
+}
+
+priv app_remote_run: fn(run: fn(RemoteArgs) -> String [FieldError]!, args: RemoteArgs) -> String [FieldError]! {
+    run(args)!
+}
+
+priv app_webhook_key_run: fn(run: fn(RemoteArgs) -> String? [FieldError]!, args: RemoteArgs) -> String? [FieldError]! {
+    run(args)!
+}
+
+priv app_upload_files_run: fn(run: fn(calls.FileJob) -> builtin.FileDone [FieldError]!, job: calls.FileJob) -> builtin.FileDone [FieldError]! {
+    run(job)!
 }
 
 // An upload endpoint as its rows answer it (`app_upload_routes`).
@@ -312,6 +324,76 @@ priv AppState: struct {
 RouteTable: struct {
     impl Marker {
         sites: [.Type],
+
+        /// Checks that each `app.images` setting is written as a literal.
+        ///
+        /// ```jet
+        /// run_check: fn(call: CompilerCall) {
+        ///     _: RouteTable{}.check(call) !! None
+        /// }
+        /// _f: run_check
+        /// true // => true
+        /// ```
+        check: fn(self, call: CompilerCall) {
+            if call.name.text == "images" {
+                loop argument in call.args {
+                    if argument.label == .Val(setting) && argument.expr == .Val(written) && !image_setting_literal(written) {
+                        reject(ImageSettingNotLiteral{setting: setting.copy()}, at: written.span)
+                    }
+                }
+                return
+            }
+            if call.name.text == "mount" {
+                web_route_table_check_mount(call)
+            }
+        }
+
+        lower: fn(self, call: CompilerCall) -> Code? {
+            if call.name.text == "mount" {
+                return web_route_table_lower_mount(call)
+            }
+            None
+        }
+    }
+}
+
+// Whether `expr` is written as literal data, which the application graph
+// reads from the source: a number, Bool or String without holes, a negated
+// number, an enum case, an absent or present value, or a list of them.
+priv image_setting_literal: fn(expr: ExprInfo) -> Bool {
+    if expr.kind == {
+        .Int | .Float | .Bool | .String -> true
+        .Unary -> expr.text == "-" && expr.args.len() == 1 && (expr.args[0].kind == .Int || expr.args[0].kind == .Float)
+        .List -> image_settings_literal(expr.args)
+        .Other -> (expr.text == "absent" || expr.text == "present" || expr.text.starts_with("enum:")) && image_settings_literal(expr.args)
+        else -> false
+    }
+}
+
+priv image_settings_literal: fn(items: [ExprInfo]) -> Bool {
+    loop item in items {
+        if !image_setting_literal(item) { return false }
+    }
+    true
+}
+
+// The finding E2811 reports for an `app.images` setting the application
+// graph can't read from the source.
+priv ImageSettingNotLiteral: struct {
+    setting: String,
+
+    impl Diagnostic {
+        code: "E2811",
+
+        what: fn(self) -> String { "`app.images` setting `{self.setting}` is not written as a literal." }
+
+        why: fn(self) -> String {
+            "The image variants are facts of the application graph, which is read from the source before the app runs, so each setting must be known there."
+        }
+
+        fix: fn(self) -> String {
+            "Write `{self.setting}:` as a literal, such as `formats: [.JPEG]`, `widths: [640, 1280]`, `quality: 80` or `enabled: false`."
+        }
     }
 }
 
@@ -363,6 +445,17 @@ priv FormActionInputMismatch: struct {
         }
     }
 }
+
+/// Derives a typed form from `#Web.Form` model struct `Model` bound to action
+/// `action`.
+#WebFormRule
+form: fn<Model, Action>(_model: Model, action: Action) -> WebFormTyped<Model> {
+    _: action
+    forms.__typed_derived<Model>(forms.__input_derived("", [forms.WebFormFieldSpec]{}, [PredicateInfo]{}), "")
+}
+
+#Recorded
+priv __web_form: fn(_model: String, _action: String) {}
 
 /// One application graph: routes, server functions, mounts and policies.
 /// Copies share the one graph.
@@ -518,7 +611,7 @@ App: struct {
     // call is answered under (`app_remote_reply`); a method whose reply type
     // is cached `.Public` also answers GET `path`
     // (`app_remote_get_response`).
-    __remote_public: fn(self, path: String, answer: ^^fn(RemoteArgs) -[Net, FS.Read, State]> String [FieldError]!, limit: Int, window_ns: Int, reply: String, at: SourceLocation{#caller}) -> App {
+    __remote_public: fn(self, path: String, answer: ^^fn(RemoteArgs) -> String [FieldError]!, limit: Int, window_ns: Int, reply: String, at: SourceLocation{#caller}) -> App {
         endpoint: AppRemote{path: path.copy(), answer: answer, limit: app_remote_limit(limit, window_ns), reply: reply.copy(), kept: Shared{[String:AppKeptReply]{}}}
         app_traced(self, path, app_endpoint_method(path))
         app_service_add(self, AppService{path: path.copy(), at: at.copy(), remote: Val(endpoint), signed_in: false, hook: None, mounted: None, upload: None})
@@ -528,7 +621,7 @@ App: struct {
     // An `#App.SignedIn` method of `app.mount(service)` answers POST `path`
     // (sema lowers each here) as `__remote_public` does, for a signed-in
     // caller only (`app_signed_in_response`).
-    __remote_signed_in: fn(self, path: String, answer: ^^fn(RemoteArgs) -[Net, FS.Read, State]> String [FieldError]!, limit: Int, window_ns: Int, at: SourceLocation{#caller}) -> App {
+    __remote_signed_in: fn(self, path: String, answer: ^^fn(RemoteArgs) -> String [FieldError]!, limit: Int, window_ns: Int, at: SourceLocation{#caller}) -> App {
         endpoint: AppRemote{path: path.copy(), answer: answer, limit: app_remote_limit(limit, window_ns), reply: "", kept: Shared{[String:AppKeptReply]{}}}
         app_traced(self, path, app_endpoint_method(path))
         app_service_add(self, AppService{path: path.copy(), at: at.copy(), remote: Val(endpoint), signed_in: true, hook: None, mounted: None, upload: None})
@@ -546,7 +639,7 @@ App: struct {
     // steps of its files (the app module's `FileJob`). `service` keys the app
     // graph's `.api` row, whose `max_upload` bounds the body; `limit` and
     // `window_ns` are the marker's `limit:` and `per:` (`AppRemote`).
-    __remote_upload: fn(self, path: String, service: String, upload_at: Int, signed_in: Bool, check: ^^fn(RemoteArgs) -[Net, FS.Read, State]> String [FieldError]!, files: ^^fn(calls.FileJob) -[Net, FS.Read]> builtin.FileDone [FieldError]!, answer: ^^fn(RemoteArgs) -[Net, FS.Read, State]> String [FieldError]!, limit: Int, window_ns: Int, at: SourceLocation{#caller}) -> App {
+    __remote_upload: fn(self, path: String, service: String, upload_at: Int, signed_in: Bool, check: ^^fn(RemoteArgs) -> String [FieldError]!, files: ^^fn(calls.FileJob) -> builtin.FileDone [FieldError]!, answer: ^^fn(RemoteArgs) -> String [FieldError]!, limit: Int, window_ns: Int, at: SourceLocation{#caller}) -> App {
         endpoint: AppRemote{path: path.copy(), answer: answer, limit: app_remote_limit(limit, window_ns), reply: "", kept: Shared{[String:AppKeptReply]{}}}
         upload: AppUpload{service: service.copy(), at: upload_at, signed_in: signed_in, check: check, files: files}
         app_traced(self, path, app_endpoint_method(path))
@@ -559,7 +652,7 @@ App: struct {
     // in its order, joined by commas. `key` runs the service's
     // `#App.SigningKey` method on them, and `answer` runs the webhook on them
     // and the delivery's body (`app_webhook_response`).
-    __webhook: fn(self, path: String, signature: Signature, params: String, key: ^^fn(RemoteArgs) -[Net, FS.Read, State]> String? [FieldError]!, answer: ^^fn(RemoteArgs) -[Net, FS.Read, State]> String [FieldError]!, at: SourceLocation{#caller}) -> App {
+    __webhook: fn(self, path: String, signature: Signature, params: String, key: ^^fn(RemoteArgs) -> String? [FieldError]!, answer: ^^fn(RemoteArgs) -> String [FieldError]!, at: SourceLocation{#caller}) -> App {
         ^names: [String]{}
         if params != "" { names = params.split(",").to_list() }
         hook: AppWebhook{signature: signature, params: names, key: key, answer: answer}
@@ -2866,7 +2959,7 @@ priv app_mount_response: fn(table: HTTPMux, handler: AppHandler, request: HTTPRe
 // by the call's JSON array of arguments (`app_kept_reply`).
 priv AppRemote: struct {
     path: String,
-    answer: fn(RemoteArgs) -[Net, FS.Read, State]> String [FieldError]!,
+    answer: fn(RemoteArgs) -> String [FieldError]!,
     limit: AppRemoteLimit,
     reply: String,
     kept: Shared<[String:AppKeptReply]>,
@@ -3091,7 +3184,7 @@ priv app_remote_call: fn(endpoint: AppRemote, request: HTTPRequest, query: Strin
     ran: last.copy()
     answering: policy.copy()
     answered: app_transacted(None, asked, fn() {
-        reply: endpoint.answer(RemoteArgs{tree: tree.copy()}) !! return {response: app_json(422, app_invalid_json(err)), commit: false}
+        reply: app_remote_run(endpoint.answer, RemoteArgs{tree: tree.copy()}) !! return {response: app_json(422, app_invalid_json(err)), commit: false}
         if calls.transactions.current() == .Val(call) { calls.transactions.answer(call, reply) }
         ^guard: ran.guard_edit()
         guard.value = [String]{reply.copy()}
@@ -3193,7 +3286,7 @@ priv app_uploads_clean: fn(uploads: [Shared<AppUploadEndpoint>]) -[Net, FS.Read]
         return
     }
     held: uploads[0].guard_read()
-    _: held.value.upload.files(calls.FileJob{step: .Clean}) !! return
+    _: app_upload_files_run(held.value.upload.files, calls.FileJob{step: .Clean}) !! return
 }
 
 // The most bytes the body of a call of `upload` may hold: its service's
@@ -3246,7 +3339,7 @@ priv app_upload_checked: fn(endpoint: AppUploadEndpoint, request: HTTPRequest) -
     args: app_upload_query(request, "args", "[]") !! return app_upload_refused(app_json(422, app_invalid_json(err)))
     tree: live_json.parse(args) !! return app_upload_refused(app_json(422, app_invalid_json([FieldError]{FieldError{path: "", reason: "the call's arguments are not JSON: {err:Debug}"}})))
     checked: app_transacted(None, None, fn() {
-        reply: endpoint.upload.check(RemoteArgs{tree: tree.copy()}) !! return {response: app_json(422, app_invalid_json(err)), commit: false}
+        reply: app_remote_run(endpoint.upload.check, RemoteArgs{tree: tree.copy()}) !! return {response: app_json(422, app_invalid_json(err)), commit: false}
         {response: app_json(if app_reply_failed(reply) { 403 } else { 200 }, reply), commit: false}
     })
     if checked.status != 200 { return app_upload_refused(checked) }
@@ -3292,7 +3385,7 @@ priv app_upload_call: fn(table: HTTPMux, endpoint: AppUploadEndpoint, request: H
         _: table.respond_error(request, 500, HTTPError.Internal{incident_id: "the upload was not staged"})
         return app_json(500, app_error_json("An internal error occurred."))
     }
-    claimed: endpoint.upload.files(calls.FileJob{step: .Claim(staged)}) !! {
+    claimed: app_upload_files_run(endpoint.upload.files, calls.FileJob{step: .Claim(staged)}) !! {
         _: table.respond_error(request, 500, HTTPError.Internal{incident_id: "the upload can't be staged: {err:Debug}"})
         return app_json(500, app_error_json("An internal error occurred."))
     }
@@ -3302,7 +3395,7 @@ priv app_upload_call: fn(table: HTTPMux, endpoint: AppUploadEndpoint, request: H
     }
     last: Shared{""}
     answered: app_upload_run(table, endpoint, request, claimed.bytes, last.copy())
-    finished: endpoint.upload.files(calls.FileJob{step: .Finish}) !! return answered
+    finished: app_upload_files_run(endpoint.upload.files, calls.FileJob{step: .Finish}) !! return answered
     reply: last.guard_read()
     if finished.status == 415 && app_reply_failed(reply.value) { return app_json(415, reply.value) }
     answered
@@ -3336,7 +3429,7 @@ priv app_upload_run: fn(table: HTTPMux, endpoint: AppUploadEndpoint, request: HT
     tree: Dyn.Array(spliced)
     ran: last.copy()
     app_transacted(None, None, fn() {
-        reply: endpoint.remote.answer(RemoteArgs{tree: tree.copy()}) !! return {response: app_json(422, app_invalid_json(err)), commit: false}
+        reply: app_remote_run(endpoint.remote.answer, RemoteArgs{tree: tree.copy()}) !! return {response: app_json(422, app_invalid_json(err)), commit: false}
         if calls.transactions.current() == .Val(call) { calls.transactions.answer(call, reply) }
         ^kept: ran.guard_edit()
         kept.value = reply.copy()
@@ -3364,7 +3457,7 @@ priv app_upload_spool: fn(held: Shared<AppUploadEndpoint>) -> HTTPSpool {
 // went through (only `Open` gives one), else None.
 priv app_upload_step: fn(held: Shared<AppUploadEndpoint>, job: calls.FileJob) -[Net, FS.Read]> String? {
     entry: held.guard_read()
-    done: entry.value.upload.files(job) !! return None
+    done: app_upload_files_run(entry.value.upload.files, job) !! return None
     if done.status != 200 { return None }
     Val(done.staged.copy())
 }
@@ -3391,7 +3484,7 @@ priv app_blob_response: fn(held: Shared<AppUploadEndpoint>, request: HTTPRequest
 
 priv app_blob_served: fn(upload: AppUpload, id: String) -[Net, FS.Read]> HTTPResponse {
     missing: app_json(404, app_error_json("no blob `{id}` is here for this caller"))
-    served: upload.files(calls.FileJob{step: .Serve(id.copy())}) !! return missing
+    served: app_upload_files_run(upload.files, calls.FileJob{step: .Serve(id.copy())}) !! return missing
     if served.status != 200 { return missing }
     media: web_http.HeaderValue.parse(served.media) !! return app_json(500, app_error_json("blob `{id}` has a media type that is no header value"))
     ^fields: web_http.headers_set(web_http.headers(), "content-type", media)
@@ -3632,8 +3725,8 @@ priv app_signed_in_test: fn(table: HTTPMux, at: Int, origin: String, authorizati
 priv AppWebhook: struct {
     signature: Signature,
     params: [String],
-    key: fn(RemoteArgs) -[Net, FS.Read, State]> String? [FieldError]!,
-    answer: fn(RemoteArgs) -[Net, FS.Read, State]> String [FieldError]!,
+    key: fn(RemoteArgs) -> String? [FieldError]!,
+    answer: fn(RemoteArgs) -> String [FieldError]!,
 }
 
 // A delivery of a webhook. Its path parameters, as a JSON array of strings,
@@ -3653,7 +3746,7 @@ priv app_webhook_response: fn(hook: AppWebhook, request: HTTPRequest) -[Net, FS.
     loop name in hook.params { values.push(live_json.stringify(request.param(name) ?? "")) }
     params: live_json.parse("[{values.join(",")}]") !! return unsigned
     // A path parameter the key method can't take, or no key: either is 401.
-    key: if hook.key(RemoteArgs{tree: params}) == { .Val(key) -> key, .None -> return unsigned, .Err(_) -> return unsigned }
+    key: if app_webhook_key_run(hook.key, RemoteArgs{tree: params}) == { .Val(key) -> key, .None -> return unsigned, .Err(_) -> return unsigned }
     sent: request.header(webhook_header(hook.signature)) ?? return unsigned
     text: request.text() !! return unsigned
     if !webhook_signed(hook.signature, key, sent, text) { return unsigned }
@@ -3663,7 +3756,7 @@ priv app_webhook_response: fn(hook: AppWebhook, request: HTTPRequest) -[Net, FS.
     values.push(text)
     arguments: live_json.parse("[{values.join(",")}]") !! return app_json(422, app_invalid_json([FieldError]{FieldError{path: "", reason: "the delivery is not JSON: {err:Debug}"}}))
     app_transacted(delivery, None, fn() {
-        reply: hook.answer(RemoteArgs{tree: arguments.copy()}) !! return {response: app_json(422, app_invalid_json(err)), commit: false}
+        reply: app_remote_run(hook.answer, RemoteArgs{tree: arguments.copy()}) !! return {response: app_json(422, app_invalid_json(err)), commit: false}
         if app_reply_failed(reply) { return {response: app_json(500, reply), commit: false} }
         {response: app_json(200, reply), commit: true}
     })
@@ -5344,4 +5437,1193 @@ priv app_trace_test_names: fn(export: AppTraceExport) -> String {
     ^names: [String]{}
     loop span in app_trace_take(export) { names.push(span.name.copy()) }
     names.join(",")
+}
+
+// ---- Call-site lowering rules for web.form and web.App.mount ----
+
+priv WebMountRecord: struct {
+    #Recorded
+    mount: fn<S>(self, _service: S) {}
+}
+
+priv WebFormRuleError: struct {
+    what_text: String,
+    why_text: String,
+    fix_text: String,
+
+    impl Diagnostic {
+        code: "E2474",
+        what: fn(self) -> String { self.what_text.copy() }
+        why: fn(self) -> String { self.why_text.copy() }
+        fix: fn(self) -> String { self.fix_text.copy() }
+    }
+}
+
+priv WebFormTypeArgError: struct {
+    what_text: String,
+    why_text: String,
+    fix_text: String,
+
+    impl Diagnostic {
+        code: "E0119",
+        what: fn(self) -> String { self.what_text.copy() }
+        why: fn(self) -> String { self.why_text.copy() }
+        fix: fn(self) -> String { self.fix_text.copy() }
+    }
+}
+
+priv WebMountArityError: struct {
+    what_text: String,
+    why_text: String,
+    fix_text: String,
+
+    impl Diagnostic {
+        code: "E0104",
+        what: fn(self) -> String { self.what_text.copy() }
+        why: fn(self) -> String { self.why_text.copy() }
+        fix: fn(self) -> String { self.fix_text.copy() }
+    }
+}
+
+priv WebMountRoutePatternError: struct {
+    pattern: String,
+    reason: String,
+
+    impl Diagnostic {
+        code: "E2802",
+
+        what: fn(self) -> String {
+            "invalid HTTP route pattern `{self.pattern}`: {self.reason}"
+        }
+
+        why: fn(self) -> String {
+            "HTTP route patterns must be well-formed static paths with valid parameter segments"
+        }
+
+        fix: fn(self) -> String {
+            "write a valid path starting with `/` (for example `/orders/:id`)"
+        }
+    }
+}
+
+priv WebMountRuleError: struct {
+    what_text: String,
+    why_text: String,
+    fix_text: String,
+
+    impl Diagnostic {
+        code: "E2805",
+        what: fn(self) -> String { self.what_text.copy() }
+        why: fn(self) -> String { self.why_text.copy() }
+        fix: fn(self) -> String { self.fix_text.copy() }
+    }
+}
+
+priv WebMountCustomMethodError: struct {
+    what_text: String,
+    why_text: String,
+    fix_text: String,
+
+    impl Diagnostic {
+        code: "E2808",
+        what: fn(self) -> String { self.what_text.copy() }
+        why: fn(self) -> String { self.why_text.copy() }
+        fix: fn(self) -> String { self.fix_text.copy() }
+    }
+}
+
+priv web_form_field_kind: fn(ty: Type) -> {value_variant: String, control_variant: String}? {
+    if ty.name == "String" { return Val({value_variant: "String", control_variant: "Text"}) }
+    if ty.name == "Int" { return Val({value_variant: "Int", control_variant: "Number"}) }
+    if ty.name == "Bool" { return Val({value_variant: "Bool", control_variant: "Checkbox"}) }
+    if ty.name == "Float" { return Val({value_variant: "Float", control_variant: "Number"}) }
+    if ty.kind == .Range { return Val({value_variant: "Int", control_variant: "Number"}) }
+    if ty.kind == .Distinct {
+        loop binding in ty.generic_bindings {
+            if binding.name == "base" {
+                return web_form_field_kind(binding.type)
+            }
+        }
+    }
+    None
+}
+
+priv web_form_has_marker: fn(markers: [MarkerInfo]) -> Bool {
+    loop marker in markers {
+        if marker.identity == "core.web.Form" { return true }
+        if marker.identity == "" && (marker.name == "Form" || marker.name == "Web.Form" || marker.name.ends_with(".Form")) {
+            return true
+        }
+    }
+    false
+}
+
+priv WebFormRule: struct {
+    impl Marker {
+        sites: [.Function],
+        reports: [WebFormRuleError, WebFormTypeArgError, WebMountArityError, FormActionInputMismatch],
+
+        check: fn(self, call: CompilerCall) {
+            if call.type_args.len() != 0 {
+                reject(WebFormTypeArgError{
+                    what_text: "`form` does not take type arguments",
+                    why_text: "`web.form(Model, action: submit)` takes the model struct as its first argument",
+                    fix_text: "remove the type arguments from `web.form`",
+                })
+                return
+            }
+            if call.args.len() != 2 {
+                reject(WebMountArityError{
+                    what_text: "`form` expects 2 arguments, got {call.args.len()}",
+                    why_text: "`web.form(Model, action: submit)` takes a `#Web.Form` model struct and a named action function",
+                    fix_text: "pass the model struct and action: `web.form(Checkout, action: submit)`",
+                })
+                return
+            }
+            action_index: if call.args[0].label == .Val("action") { 0 } else { 1 }
+            model_index: 1 - action_index
+            model_arg: call.args[model_index]
+            action_arg: call.args[action_index]
+            model_expr: model_arg.expr ?? {
+                reject(WebFormRuleError{
+                    what_text: "web.form needs a named model type",
+                    why_text: "the form field set is derived from one declared struct, so a runtime value cannot provide its schema",
+                    fix_text: "pass the struct name as the first argument: `web.form(Checkout, action: submit)`",
+                }, at: model_arg)
+                return
+            }
+            if model_expr.kind != .Name {
+                reject(WebFormRuleError{
+                    what_text: "web.form needs a named model type",
+                    why_text: "the form field set is derived from one declared struct, so a runtime value cannot provide its schema",
+                    fix_text: "pass the struct name as the first argument: `web.form(Checkout, action: submit)`",
+                }, at: model_arg)
+                return
+            }
+            model_name: model_expr.text.copy()
+            model_info: model_arg.type.type_info() ?? {
+                reject(WebFormRuleError{
+                    what_text: "web.form model `{model_name}` is not a declared struct",
+                    why_text: "the form field set must come from the model's declared fields",
+                    fix_text: "declare `{model_name}: struct {{ ... }}` before constructing the form",
+                }, at: model_arg)
+                return
+            }
+            if model_arg.type.kind != .Struct {
+                reject(WebFormRuleError{
+                    what_text: "web.form model `{model_name}` is not a declared struct",
+                    why_text: "the form field set must come from the model's declared fields",
+                    fix_text: "declare `{model_name}: struct {{ ... }}` before constructing the form",
+                }, at: model_arg)
+                return
+            }
+            if !web_form_has_marker(model_info.markers) {
+                reject(WebFormRuleError{
+                    what_text: "the web.form model `{model_name}` is not marked `#Web.Form`",
+                    why_text: "a form derives its fields only from a model struct the web module's `#Form` marks",
+                    fix_text: "mark the model: `#Web.Form {model_name}: struct {{ ... }}`",
+                }, at: model_arg)
+                return
+            }
+            action_expr: action_arg.expr ?? {
+                reject(WebFormRuleError{
+                    what_text: "web.form action must be a named function",
+                    why_text: "the action is registered through the existing typed server-function boundary",
+                    fix_text: "pass a named action function: `web.form({model_name}, action: submit)`",
+                }, at: action_arg)
+                return
+            }
+            if action_expr.kind != .Name {
+                reject(WebFormRuleError{
+                    what_text: "web.form action must be a named function",
+                    why_text: "the action is registered through the existing typed server-function boundary",
+                    fix_text: "pass a named action function: `web.form({model_name}, action: submit)`",
+                }, at: action_arg)
+                return
+            }
+            action_name: action_expr.text.copy()
+            action_info: action_arg.function ?? {
+                reject(WebFormRuleError{
+                    what_text: "form action `{action_name}` does not accept `{model_name}`",
+                    why_text: "the form derives its fields from the model and the one server-function action must receive that exact input type",
+                    fix_text: "change `{action_name}` to accept `{model_name}` as its only parameter",
+                }, at: action_arg)
+                return
+            }
+            params: action_info.signature.params
+            if params.len() != 1 || params[0].type.identity != model_info.identity.identity {
+                reject(FormActionInputMismatch{action: action_info.name.copy(), form: model_info.name.copy()}, at: action_arg)
+                return
+            }
+            loop field in model_info.fields {
+                if web_form_field_kind(field.type) == None {
+                    reject(WebFormRuleError{
+                        what_text: "form field `{field.name}` on `{model_name}` has unsupported type `{field.type.name}`",
+                        why_text: "web forms decode scalar controls into the declared model fields without a second coercion policy",
+                        fix_text: "change `{field.name}` to `String`, `Int`, `Bool`, or `Float`",
+                    }, at: model_arg)
+                }
+            }
+        }
+
+        lower: fn(self, call: CompilerCall) -> Code? {
+            if call.type_args.len() != 0 || call.args.len() != 2 { return None }
+            action_index: if call.args[0].label == .Val("action") { 0 } else { 1 }
+            model_index: 1 - action_index
+            model_arg: call.args[model_index]
+            action_arg: call.args[action_index]
+            model_expr: model_arg.expr ?? return None
+            action_expr: action_arg.expr ?? return None
+            if model_expr.kind != .Name || action_expr.kind != .Name { return None }
+            model_info: model_arg.type.type_info() ?? return None
+            if model_arg.type.kind != .Struct || !web_form_has_marker(model_info.markers) { return None }
+            action_info: action_arg.function ?? return None
+            if action_info.signature.params.len() != 1 || action_info.signature.params[0].type.identity != model_info.identity.identity {
+                return None
+            }
+            model_name: model_expr.text.copy()
+            action_name: action_expr.text.copy()
+            model_ty: model_arg.type.name.copy()
+            ^specs: [Code]{}
+            loop field in model_info.fields {
+                kind: web_form_field_kind(field.type) ?? return None
+                fname: field.name.copy()
+                vvar: kind.value_variant
+                cvar: kind.control_variant
+                specs.push(#code {
+                    forms.WebFormFieldSpec{
+                        name: #{fname},
+                        value_type: forms.WebFormValueType.#{vvar},
+                        required: true,
+                        default: None,
+                        label: #{fname},
+                        control: forms.WebFormControl.#{cvar},
+                        group: None,
+                        wire_name: #{fname},
+                    }
+                })
+            }
+            specs_code: if specs.len() == 0 {
+                #code { [forms.WebFormFieldSpec]{} }
+            } else {
+                #code { [forms.WebFormFieldSpec]{ #{specs} } }
+            }
+            Val(#code {
+                __web_form(#{model_name}, #{action_name})
+                forms.__typed_derived<#{model_ty}>(forms.__input_derived(#{model_name}, #{specs_code}, #{model_ty}.reflect().predicates()), #{action_name})
+            })
+        }
+    }
+}
+
+priv web_mount_is_struct_call: fn(call: CompilerCall) -> Bool {
+    if call.args.len() == 1 { return true }
+    if call.args.len() != 2 { return false }
+    last: call.args[1]
+    if last.function != None || last.type.kind == .Function { return false }
+    true
+}
+
+priv web_mount_prefix_trim: fn(text: String) -> String {
+    ^end: text.len()
+    loop end > 0 && text.slice(end - 1, end) == "/" { end -= 1 }
+    text.slice(0, end)
+}
+
+priv web_mount_unquote: fn(raw: String) -> String? {
+    trimmed: raw.trim()
+    if trimmed.len() >= 2 && trimmed.starts_with("\"") && trimmed.ends_with("\"") {
+        return Val(trimmed.slice(1, trimmed.len() - 1))
+    }
+    None
+}
+
+priv web_mount_app_marker_is: fn(marker: MarkerInfo, name: String) -> Bool {
+    if marker.identity == "app.{name}" { return true }
+    marker.identity == "" && (marker.name == name || marker.name == "App.{name}" || marker.name.ends_with(".{name}"))
+}
+
+priv web_mount_endpoint_access: fn(markers: [MarkerInfo]) -> String? {
+    loop marker in markers {
+        if web_mount_app_marker_is(marker, "SignedIn") { return Val("SignedIn") }
+        if web_mount_app_marker_is(marker, "Public") { return Val("Public") }
+    }
+    None
+}
+
+priv web_mount_find_app_marker: fn(markers: [MarkerInfo], name: String) -> MarkerInfo? {
+    loop marker in markers {
+        if web_mount_app_marker_is(marker, name) { return Val(marker.copy()) }
+    }
+    None
+}
+
+priv web_mount_http_verb: fn(marker: MarkerInfo) -> String? {
+    leaf: if marker.name.cut_last(".") == .Val(p) { p.after.to_lower() } else { marker.name.to_lower() }
+    is_verb: leaf == "get" || leaf == "post" || leaf == "put" || leaf == "patch" || leaf == "delete" || leaf == "head" || leaf == "options" || leaf == "custom"
+    if !is_verb { return None }
+    if marker.identity != "" && !marker.identity.starts_with("core.http.server.") { return None }
+    Val(leaf)
+}
+
+priv web_mount_is_ws: fn(marker: MarkerInfo) -> Bool {
+    leaf: if marker.name.cut_last(".") == .Val(p) { p.after } else { marker.name.copy() }
+    if leaf != "WebSocket" { return false }
+    marker.identity == "" || marker.identity == "core.http.server.WebSocket"
+}
+
+priv web_mount_is_upload: fn(ty: Type) -> Bool {
+    ty.identity == "app.Upload" || (ty.identity == "" && (ty.name == "Upload" || ty.name == "app.Upload"))
+}
+
+priv web_mount_concrete: fn(method: MethodInfo) -> Bool {
+    if method.type_params.len() != 0 { return false }
+    if method.signature.params.len() == 0 { return false }
+    if method.signature.params[0].name != "self" || method.signature.params[0].access != .Read { return false }
+    loop idx in 1..<method.signature.params.len() {
+        if method.signature.params[idx].access != .Read { return false }
+    }
+    true
+}
+
+priv web_mount_type_has_trait: fn(ty: Type, trait_name: String) -> Bool {
+    if ty.traits.contains(trait_name) { return true }
+    if ty.kind == .Struct || ty.kind == .Enum || ty.kind == .Distinct {
+        if ty.type_info() == .Val(info) {
+            loop tr in info.traits {
+                if tr.name == trait_name || tr.name.ends_with(".{trait_name}") { return true }
+            }
+        }
+    }
+    false
+}
+
+priv web_mount_marker_arg: fn(marker: MarkerInfo, label: String, position: Int) -> MarkerArgInfo? {
+    loop (idx, arg) in marker.args {
+        if arg.name == label || (arg.name == "" && idx == position) {
+            return Val(arg.copy())
+        }
+    }
+    None
+}
+
+priv web_mount_cron_number: fn(text: String) -> Int? {
+    if text.len() == 0 || text.len() > 2 { return None }
+    loop byte in text.bytes() {
+        n: Int{byte}
+        if n < 48 || n > 57 { return None }
+    }
+    Val(Int.parse(text) !! return None)
+}
+
+priv web_mount_cron_field_valid: fn(text: String, low: Int, high: Int) -> Bool {
+    loop item in text.split(",") {
+        stepped: item.split("/").to_list()
+        if stepped.len() > 2 { return false }
+        if stepped.len() == 2 {
+            step: web_mount_cron_number(stepped[1]) ?? return false
+            if step < 1 { return false }
+        }
+        if stepped[0] == "*" { skip }
+        bounds: stepped[0].split("-").to_list()
+        if bounds.len() > 2 { return false }
+        first: web_mount_cron_number(bounds[0]) ?? return false
+        ^last: first
+        if bounds.len() == 2 { last = web_mount_cron_number(bounds[1]) ?? return false }
+        if first < low || last > high || first > last { return false }
+    }
+    true
+}
+
+priv web_mount_cron_error: fn(text: String) -> String? {
+    fields: [loop part in text.split(" ") if part != "" { part }]
+    if fields.len() != 5 { return Val("it has {fields.len()} fields, not 5") }
+    loop (idx, field) in fields {
+        allowed: if idx == {
+            0 -> {name: "minute", low: 0, high: 59}
+            1 -> {name: "hour", low: 0, high: 23}
+            2 -> {name: "day of the month", low: 1, high: 31}
+            3 -> {name: "month", low: 1, high: 12}
+            else -> {name: "day of the week", low: 0, high: 7}
+        }
+        if !web_mount_cron_field_valid(field, allowed.low, allowed.high) {
+            return Val("its {allowed.name} field `{field}` is not `*`, a number from {allowed.low} to {allowed.high}, a range of those or a list of these, each optionally stepped")
+        }
+    }
+    None
+}
+
+priv web_mount_route_name_valid: fn(name: String) -> Bool {
+    if name.len() == 0 { return false }
+    loop (idx, byte) in name.bytes() {
+        b: Int{byte}
+        alpha: (b >= 65 && b <= 90) || (b >= 97 && b <= 122) || b == 95
+        digit: b >= 48 && b <= 57
+        if idx == 0 && !alpha { return false }
+        if idx > 0 && !alpha && !digit { return false }
+    }
+    true
+}
+
+priv web_mount_route_pattern_error: fn(pattern: String) -> String? {
+    if pattern == "" || !pattern.starts_with("/") { return Val("route path must start with `/`") }
+    if pattern.contains("?") || pattern.contains("#") { return Val("route path cannot contain query or fragment") }
+    if pattern == "/" { return None }
+    ^seen: [String]{}
+    segments: pattern.slice(1, pattern.len()).split("/").to_list()
+    loop (idx, seg) in segments {
+        if seg == "" { return Val("route path contains an empty segment") }
+        if seg.starts_with(":") {
+            pname: seg.slice(1, seg.len())
+            if !web_mount_route_name_valid(pname) { return Val("invalid parameter name `:{pname}`") }
+            if seen.contains(pname) { return Val("duplicate route parameter `{pname}`") }
+            seen.push(pname)
+        } else if seg.starts_with("*") {
+            if idx != segments.len() - 1 { return Val("wildcard segment must be last") }
+            wname: seg.slice(1, seg.len())
+            if !web_mount_route_name_valid(wname) { return Val("invalid wildcard name `*{wname}`") }
+            if seen.contains(wname) { return Val("duplicate route parameter `{wname}`") }
+            seen.push(wname)
+        }
+    }
+    None
+}
+
+priv web_mount_route_path_fields: fn(pattern: String) -> [String] {
+    ^out: [String]{}
+    if pattern.len() <= 1 { return out }
+    loop seg in pattern.slice(1, pattern.len()).split("/") {
+        if seg.starts_with(":") { out.push(seg.slice(1, seg.len())) }
+        else if seg.starts_with("*") { out.push(seg.slice(1, seg.len())) }
+    }
+    out
+}
+
+priv web_mount_reply_key: fn(ty: Type) -> String {
+    if ty.identity != "" && (ty.kind == .Struct || ty.kind == .Enum || ty.kind == .Distinct) {
+        return ty.identity.copy()
+    }
+    ty.name.copy()
+}
+
+priv web_mount_endpoint_limit_code: fn(marker: MarkerInfo) -> {calls: Code, window: Code} {
+    ^calls_text: ""
+    ^per_text: ""
+    loop (idx, arg) in marker.args {
+        if arg.name == "limit" || (arg.name == "" && idx == 0) {
+            calls_text = arg.value_text.trim()
+        } else if arg.name == "per" || (arg.name == "" && idx > 0) {
+            per_text = arg.value_text.trim()
+        }
+    }
+    calls_code: if calls_text != "" { #code { __ident(#{calls_text}) } } else { #code { 0 } }
+    window_code: if per_text != "" {
+        raw_per: #code { __ident(#{per_text}) }
+        #code { (#{raw_per}).ns }
+    } else {
+        #code { 60000000000 }
+    }
+    {calls: calls_code, window: window_code}
+}
+
+priv web_mount_job_retries: fn(marker: MarkerInfo) -> Code {
+    loop (idx, arg) in marker.args {
+        if arg.name == "retries" || (arg.name == "" && idx == 0) {
+            trimmed: arg.value_text.trim()
+            if trimmed != "" { return #code { __ident(#{trimmed}) } }
+        }
+    }
+    #code { 5 }
+}
+
+priv web_mount_build_answer_for: fn(method: MethodInfo, positions: [Int]) -> Code {
+    mname: method.name.copy()
+    has_err: method.error_type != None
+    err_is_never: if method.error_type == .Val(et) { et.name == "Never" } else { false }
+    ret_is_unit: method.signature.return_type == None || (method.signature.return_type == .Val(rt) && rt.name == "Unit")
+    ret_ty_name: if method.signature.return_type == .Val(rt) { rt.name.copy() } else { "Unit" }
+    err_ty_name: if method.error_type == .Val(et) { et.name.copy() } else { "Never" }
+    ^decoded_refs: [Code]{}
+    ^decodes: [Code]{}
+    loop idx in 1..<method.signature.params.len() {
+        p: method.signature.params[idx]
+        dname: "__d{idx}"
+        pty: p.type.name.copy()
+        arg_pos: positions[idx - 1]
+        decodes.push(#code { #{dname}: __args.__take<#{pty}>(#{arg_pos})! })
+        decoded_refs.push(#code { __ident(#{dname}) })
+    }
+    call_expr: if decoded_refs.len() == 0 {
+        #code { __svc.#{mname}() }
+    } else {
+        #code { __svc.#{mname}(#{decoded_refs}) }
+    }
+    reply_expr: if ret_is_unit {
+        #code { Ok(__args.__reply_unit<Unit>(__val)) }
+    } else {
+        #code { Ok(__args.__reply_value<#{ret_ty_name}>(__val)) }
+    }
+    body_code: if has_err {
+        if err_is_never {
+            #code {
+                __val: #{call_expr} !! return Ok(__args.__failed<Never>(err))
+                #{reply_expr}
+            }
+        } else {
+            #code {
+                __val: #{call_expr} !! return Ok(__args.__reply_err<#{err_ty_name}>(err))
+                #{reply_expr}
+            }
+        }
+    } else {
+        #code {
+            __val: #{call_expr}
+            #{reply_expr}
+        }
+    }
+    if decodes.len() == 0 {
+        return #code {
+            fn(__args: RemoteArgs) -> String [FieldError]! {
+                #{body_code}
+            }
+        }
+    }
+    ^dec_block: decodes[0]
+    loop idx in 1..<decodes.len() {
+        next_dec: decodes[idx]
+        dec_block = #code {
+            #{dec_block}
+            #{next_dec}
+        }
+    }
+    #code {
+        fn(__args: RemoteArgs) -> String [FieldError]! {
+            #{dec_block}
+            #{body_code}
+        }
+    }
+}
+
+priv web_mount_build_answer: fn(method: MethodInfo) -> Code {
+    positions: [loop idx in 1..<method.signature.params.len() { idx - 1 }]
+    web_mount_build_answer_for(method, positions)
+}
+
+priv web_mount_build_webhook_key: fn(key_method: MethodInfo, positions: [Int]) -> Code {
+    mname: key_method.name.copy()
+    ^decoded_refs: [Code]{}
+    ^decodes: [Code]{}
+    loop idx in 1..<key_method.signature.params.len() {
+        p: key_method.signature.params[idx]
+        dname: "__k{idx}"
+        pty: p.type.name.copy()
+        arg_pos: positions[idx - 1]
+        decodes.push(#code { #{dname}: __args.__take<#{pty}>(#{arg_pos})! })
+        decoded_refs.push(#code { __ident(#{dname}) })
+    }
+    call_expr: if decoded_refs.len() == 0 {
+        #code { Ok(__svc.#{mname}()) }
+    } else {
+        #code { Ok(__svc.#{mname}(#{decoded_refs})) }
+    }
+    if decodes.len() == 0 {
+        return #code {
+            fn(__args: RemoteArgs) -> String? [FieldError]! {
+                #{call_expr}
+            }
+        }
+    }
+    ^dec_block: decodes[0]
+    loop idx in 1..<decodes.len() {
+        next_dec: decodes[idx]
+        dec_block = #code {
+            #{dec_block}
+            #{next_dec}
+        }
+    }
+    #code {
+        fn(__args: RemoteArgs) -> String? [FieldError]! {
+            #{dec_block}
+            #{call_expr}
+        }
+    }
+}
+
+priv web_mount_build_job_run: fn(method: MethodInfo) -> Code {
+    mname: method.name.copy()
+    has_err: method.error_type != None
+    ^decoded_refs: [Code]{}
+    ^decodes: [Code]{}
+    loop idx in 1..<method.signature.params.len() {
+        p: method.signature.params[idx]
+        dname: "__d{idx}"
+        pty: p.type.name.copy()
+        arg_pos: idx - 1
+        decodes.push(#code { #{dname}: __args.__take<#{pty}>(#{arg_pos})! })
+        decoded_refs.push(#code { __ident(#{dname}) })
+    }
+    call_expr: if decoded_refs.len() == 0 {
+        #code { __svc.#{mname}() }
+    } else {
+        #code { __svc.#{mname}(#{decoded_refs}) }
+    }
+    body_code: if has_err {
+        #code {
+            __val: #{call_expr} !! return Ok(__args.__failed(err))
+            Ok(__args.__ran(__val))
+        }
+    } else {
+        #code {
+            __val: #{call_expr}
+            Ok(__args.__ran(__val))
+        }
+    }
+    if decodes.len() == 0 {
+        return #code {
+            fn(__args: RemoteArgs) -> String [FieldError]! {
+                #{body_code}
+            }
+        }
+    }
+    ^dec_block: decodes[0]
+    loop idx in 1..<decodes.len() {
+        next_dec: decodes[idx]
+        dec_block = #code {
+            #{dec_block}
+            #{next_dec}
+        }
+    }
+    #code {
+        fn(__args: RemoteArgs) -> String [FieldError]! {
+            #{dec_block}
+            #{body_code}
+        }
+    }
+}
+
+priv web_mount_build_forwarding_lambda: fn(method: MethodInfo) -> Code {
+    mname: method.name.copy()
+    if method.signature.params.len() <= 1 {
+        return #code { fn() { __svc.#{mname}() } }
+    }
+    ^param_parts: [String]{}
+    ^arg_refs: [Code]{}
+    loop idx in 1..<method.signature.params.len() {
+        p: method.signature.params[idx]
+        param_parts.push("{p.name}: {p.type.name}")
+        pname: p.name.copy()
+        arg_refs.push(#code { __ident(#{pname}) })
+    }
+    params_text: param_parts.join(", ")
+    #code { fn(#{params_text}) { __svc.#{mname}(#{arg_refs}) } }
+}
+
+priv web_route_table_check_mount: fn(call: CompilerCall) {
+    if !web_mount_is_struct_call(call) { return }
+    ^prefix: ""
+    if call.args.len() == 2 {
+        prefix_opt: if call.args[0].value == .Val(d) { d.as_string() } else { None }
+        raw_prefix: prefix_opt ?? {
+            reject(WebMountRuleError{
+                what_text: "app.mount prefix must be a static String",
+                why_text: "a mounted struct's routes are fully checked while building, prefix included",
+                fix_text: "use a literal or compile-time String constant",
+            }, at: call.args[0])
+            return
+        }
+        prefix = web_mount_prefix_trim(raw_prefix)
+    }
+    svc_arg: call.args[call.args.len() - 1]
+    info: svc_arg.type.type_info() ?? {
+        reject(WebMountRuleError{
+            what_text: "app.mount needs an ordinary struct, not `{svc_arg.type.name}`",
+            why_text: "only the explicitly mounted struct's tagged methods contribute routes",
+            fix_text: "pass a struct value with #Server.Get or another core.http.server verb marker",
+        }, at: svc_arg)
+        return
+    }
+    if svc_arg.type.kind != .Struct {
+        reject(WebMountRuleError{
+            what_text: "app.mount needs an ordinary struct, not `{svc_arg.type.name}`",
+            why_text: "only the explicitly mounted struct's tagged methods contribute routes",
+            fix_text: "pass a struct value with #Server.Get or another core.http.server verb marker",
+        }, at: svc_arg)
+        return
+    }
+    loop method in info.methods {
+        ^uploads: [Int]{}
+        loop idx in 1..<method.signature.params.len() {
+            if web_mount_is_upload(method.signature.params[idx].type) { uploads.push(idx) }
+        }
+        if web_mount_endpoint_access(method.markers) != None {
+            if uploads.len() == 0 {
+                if !web_mount_concrete(method) {
+                    reject(WebMountRuleError{
+                        what_text: "endpoint method `{method.name}` needs read-only self, read parameters and a concrete signature",
+                        why_text: "a mounted endpoint decodes its arguments from the request and runs on request workers",
+                        fix_text: "write `{method.name}: fn(self, ...)` with read parameters and without method type parameters",
+                    })
+                    return
+                }
+            } else {
+                if !web_mount_concrete(method) {
+                    reject(WebMountRuleError{
+                        what_text: "upload endpoint `{method.name}` needs read-only self, read parameters and a concrete signature",
+                        why_text: "a mounted endpoint decodes its arguments from the request and runs on request workers",
+                        fix_text: "write `{method.name}: fn(self, ...)` with read parameters and without method type parameters",
+                    })
+                    return
+                }
+                if uploads.len() > 1 {
+                    reject(WebMountRuleError{
+                        what_text: "upload endpoint `{method.name}` takes {uploads.len()} `app.Upload`s",
+                        why_text: "an upload endpoint's request body is its one file",
+                        fix_text: "take one `app.Upload`, and upload each other file in a call of its own",
+                    })
+                    return
+                }
+                check_marker: web_mount_find_app_marker(method.markers, "UploadCheck") ?? {
+                    reject(WebMountRuleError{
+                        what_text: "upload endpoint `{method.name}` names no check",
+                        why_text: "the server checks an upload's caller before it reads the file, with the method `#App.UploadCheck(method:)` names",
+                        fix_text: "mark `{method.name}` `#App.UploadCheck(method: \"may_{method.name}\")`, a method of the service that takes its other arguments by name and fails for a caller who may not upload",
+                    })
+                    return
+                }
+                name_arg: web_mount_marker_arg(check_marker, "method", 0) ?? skip
+                check_name: web_mount_unquote(name_arg.value_text) ?? {
+                    reject(WebMountRuleError{
+                        what_text: "an upload check's method must be a static String",
+                        why_text: "an upload endpoint's check is found while building",
+                        fix_text: "use a literal or compile-time String constant",
+                    })
+                    return
+                }
+                ^check_method_opt: MethodInfo?{None}
+                loop cand in info.methods {
+                    if cand.name == check_name { check_method_opt = Val(cand.copy()) }
+                }
+                check_method: check_method_opt ?? {
+                    reject(WebMountRuleError{
+                        what_text: "`{check_name}` names no method of the service of `{method.name}`",
+                        why_text: "an upload endpoint's check is a method of its service, which the server runs before it reads the file",
+                        fix_text: "name a method of the service, or declare `{check_name}: fn(self, ...)` taking the arguments of `{method.name}` it checks",
+                    })
+                    return
+                }
+                if !web_mount_concrete(check_method) {
+                    reject(WebMountRuleError{
+                        what_text: "upload check `{check_method.name}` needs read-only self, read parameters and a concrete signature",
+                        why_text: "the server runs an upload endpoint's check on the call's other arguments, on request workers, before it reads the file",
+                        fix_text: "write `{check_method.name}: fn(self, ...)` with read parameters and without method type parameters",
+                    })
+                    return
+                }
+                upload_at: uploads[0]
+                loop idx in 1..<check_method.signature.params.len() {
+                    pname: check_method.signature.params[idx].name
+                    ^matched: false
+                    loop pidx in 1..<method.signature.params.len() {
+                        if pidx != upload_at && method.signature.params[pidx].name == pname { matched = true }
+                    }
+                    if !matched {
+                        reject(WebMountRuleError{
+                            what_text: "upload check parameter `{pname}` names no parameter of `{method.name}` but its `app.Upload`",
+                            why_text: "an upload endpoint's check takes the call's other arguments by name, before the file is read",
+                            fix_text: "take only parameters that `{method.name}` takes, other than its `app.Upload`",
+                        })
+                        return
+                    }
+                }
+            }
+        }
+        if uploads.len() == 0 && web_mount_find_app_marker(method.markers, "UploadCheck") != None {
+            reject(WebMountRuleError{
+                what_text: "`{method.name}` takes no `app.Upload`, so it has no upload to check",
+                why_text: "`#App.UploadCheck` names the check an upload endpoint runs before it reads the request's file",
+                fix_text: "remove the marker, or take the file as an `app.Upload` parameter of `{method.name}`",
+            })
+            return
+        }
+        if web_mount_find_app_marker(method.markers, "Webhook") == .Val(wh_marker) {
+            if !web_mount_concrete(method) {
+                reject(WebMountRuleError{
+                    what_text: "webhook method `{method.name}` needs read-only self, read parameters and a concrete signature",
+                    why_text: "a mounted webhook decodes its arguments from the delivery and runs on request workers",
+                    fix_text: "write `{method.name}: fn(self, ...)` with read parameters and without method type parameters",
+                })
+                return
+            }
+            if web_mount_marker_arg(wh_marker, "path", 0) == .Val(parg) {
+                route: web_mount_unquote(parg.value_text) ?? {
+                    reject(WebMountRuleError{
+                        what_text: "a webhook's path must be a static String",
+                        why_text: "a webhook's route is fully checked while building, mount prefix included",
+                        fix_text: "use a literal or compile-time String constant",
+                    })
+                    return
+                }
+                address: "{prefix}{route}"
+                if web_mount_route_pattern_error(address) == .Val(reason) {
+                    reject(WebMountRoutePatternError{pattern: address, reason: reason})
+                    return
+                }
+                pfields: web_mount_route_path_fields(address)
+                ^path_params: [Int]{}
+                loop idx in 1..<method.signature.params.len() {
+                    pname: method.signature.params[idx].name
+                    if pfields.contains(pname) {
+                        path_params.push(idx)
+                        skip
+                    }
+                    if idx != method.signature.params.len() - 1 {
+                        reject(WebMountRuleError{
+                            what_text: "webhook parameter `{pname}` names no parameter of `{address}`",
+                            why_text: "a webhook's parameters take its path's parameters by name, and only its last takes the delivery's body",
+                            fix_text: "rename `{pname}` for a parameter of the path, or make it the last parameter",
+                        })
+                        return
+                    }
+                }
+                if web_mount_marker_arg(wh_marker, "key", 2) == .Val(karg) {
+                    if web_mount_unquote(karg.value_text) == .Val(key_name) {
+                        loop cand in info.methods {
+                            if cand.name != key_name || web_mount_find_app_marker(cand.markers, "SigningKey") == None { skip }
+                            if !web_mount_concrete(cand) {
+                                reject(WebMountRuleError{
+                                    what_text: "signing-key method `{cand.name}` needs read-only self, read parameters and a concrete signature",
+                                    why_text: "a webhook runs its signing-key method on each delivery's path parameters, on request workers",
+                                    fix_text: "write `{cand.name}: fn(self, ...)` with read parameters and without method type parameters",
+                                })
+                                return
+                            }
+                            loop kidx in 1..<cand.signature.params.len() {
+                                kpname: cand.signature.params[kidx].name
+                                ^kfound: false
+                                loop pp in path_params {
+                                    if method.signature.params[pp].name == kpname { kfound = true }
+                                }
+                                if !kfound {
+                                    reject(WebMountRuleError{
+                                        what_text: "signing-key parameter `{kpname}` names no path parameter of webhook `{method.name}`",
+                                        why_text: "a signing-key method takes the webhook's path parameters by name, before the delivery's body is read",
+                                        fix_text: "take only parameters that `{method.name}` takes from `{address}`",
+                                    })
+                                    return
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        if web_mount_find_app_marker(method.markers, "Every") == .Val(ev_marker) {
+            if !web_mount_concrete(method) || method.signature.params.len() != 1 {
+                reject(WebMountRuleError{
+                    what_text: "schedule method `{method.name}` needs read-only self, no other parameters and a concrete signature",
+                    why_text: "the scheduler calls a schedule's method at each due minute, with nothing to pass it",
+                    fix_text: "write `{method.name}: fn(self)` without method type parameters",
+                })
+                return
+            }
+            if web_mount_marker_arg(ev_marker, "cron", 0) == .Val(carg) {
+                cron: web_mount_unquote(carg.value_text) ?? {
+                    reject(WebMountRuleError{
+                        what_text: "a schedule's cron line must be a static String",
+                        why_text: "a schedule's cron line is checked while building",
+                        fix_text: "use a literal or compile-time String constant",
+                    })
+                    return
+                }
+                if web_mount_cron_error(cron) == .Val(reason) {
+                    reject(WebMountRuleError{
+                        what_text: "`{cron}` is not a cron line: {reason}",
+                        why_text: "a schedule runs at each minute its cron line allows, in UTC, and the line is checked while building",
+                        fix_text: "write five fields, the minute (0-59), hour (0-23), day of the month (1-31), month (1-12) and day of the week (0-7), each `*`, a number, a range `a-b` or a list of those, each optionally stepped, as in `0 8 * * 1-5`",
+                    })
+                    return
+                }
+            }
+        }
+        if web_mount_find_app_marker(method.markers, "Job") != None {
+            if !web_mount_concrete(method) {
+                reject(WebMountRuleError{
+                    what_text: "job method `{method.name}` needs read-only self and a concrete signature",
+                    why_text: "a serving server runs a job's kept rows on a copy of the mounted service",
+                    fix_text: "write `{method.name}: fn(self, ...)` without method type parameters",
+                })
+                return
+            }
+            loop idx in 1..<method.signature.params.len() {
+                p: method.signature.params[idx]
+                if !web_mount_type_has_trait(p.type, "Encode") {
+                    reject(WebMountRuleError{
+                        what_text: "parameter `{p.name}` of job method `{method.name}` has the type `{p.type.name}`, which isn't `Encode`",
+                        why_text: "a job's arguments are kept encoded in a store's outbox and decoded when it runs",
+                        fix_text: "derive `Encode` and `Decode` on the parameter's type, or pass a value of a type that has them",
+                    })
+                    return
+                }
+                if !web_mount_type_has_trait(p.type, "Decode") {
+                    reject(WebMountRuleError{
+                        what_text: "parameter `{p.name}` of job method `{method.name}` has the type `{p.type.name}`, which isn't `Decode`",
+                        why_text: "a job's arguments are kept encoded in a store's outbox and decoded when it runs",
+                        fix_text: "derive `Encode` and `Decode` on the parameter's type, or pass a value of a type that has them",
+                    })
+                    return
+                }
+            }
+        }
+        loop marker in method.markers {
+            if web_mount_http_verb(marker) == .Val(verb) {
+                if method.signature.params.len() == 0 || method.signature.params[0].name != "self" || method.signature.params[0].access != .Read || method.type_params.len() != 0 {
+                    reject(WebMountRuleError{
+                        what_text: "HTTP route method `{method.name}` needs read-only self and a concrete signature",
+                        why_text: "mounted handlers retain shared state and are called on request workers",
+                        fix_text: "write `{method.name}: fn(self, ...)` without method type parameters; use Shared<T> for mutable shared state",
+                    })
+                    return
+                }
+                ^margs: [MarkerArgInfo]{}
+                loop marg in marker.args {
+                    if marg.name == "side_adds" { skip }
+                    margs.push(marg.copy())
+                }
+                is_custom: verb == "custom"
+                wanted_margs: if is_custom { 2 } else { 1 }
+                if margs.len() != wanted_margs { skip }
+                if is_custom && web_mount_unquote(margs[0].value_text) == None {
+                    reject(WebMountCustomMethodError{
+                        what_text: "`#Server.Custom` route method must be a static String",
+                        why_text: "a marked route is fully checked while building; only `app.custom` takes a run-time method, checked when it registers",
+                        fix_text: "use a literal or compile-time String constant, or register the route with `app.custom`",
+                    })
+                    return
+                }
+                if prefix != "" && web_mount_unquote(margs[wanted_margs - 1].value_text) == None {
+                    reject(WebMountRuleError{
+                        what_text: "a route marker under a mount prefix needs a static path",
+                        why_text: "the mounted route's address is the prefix and the marker's path, checked while building",
+                        fix_text: "use a literal or compile-time String constant",
+                    })
+                    return
+                }
+            } else if web_mount_is_ws(marker) {
+                if method.signature.params.len() != 3 || method.signature.params[0].name != "self" || method.signature.params[0].access != .Read || method.type_params.len() != 0 {
+                    reject(WebMountRuleError{
+                        what_text: "WebSocket route method `{method.name}` needs read-only self, a request and a socket, and a concrete signature",
+                        why_text: "mounted WebSocket handlers retain shared state and run on connection workers",
+                        fix_text: "write `{method.name}: fn(self, request: HTTPRequest, socket: WsConn)` without method type parameters",
+                    })
+                    return
+                }
+                if marker.args.len() == 1 && web_mount_unquote(marker.args[0].value_text) == None {
+                    reject(WebMountRuleError{
+                        what_text: "a `#Server.WebSocket` route path must be a static String",
+                        why_text: "a marked WebSocket route is checked while building",
+                        fix_text: "use a literal or compile-time String constant",
+                    })
+                    return
+                }
+            }
+        }
+    }
+}
+
+priv web_route_table_lower_mount: fn(call: CompilerCall) -> Code? {
+    if !web_mount_is_struct_call(call) { return None }
+    recv: call.receiver ?? return None
+    recv_expr: recv.expr ?? return None
+    ^prefix: ""
+    if call.args.len() == 2 {
+        raw_prefix: if call.args[0].value == .Val(d) { d.as_string() ?? return None } else { return None }
+        prefix = web_mount_prefix_trim(raw_prefix)
+    }
+    svc_arg: call.args[call.args.len() - 1]
+    svc_expr: svc_arg.expr ?? return None
+    if svc_arg.type.kind != .Struct { return None }
+    info: svc_arg.type.type_info() ?? return None
+    svc_key: info.identity.identity.copy()
+    ^body: #code {
+        __mux: #{recv_expr}
+        __svc: #{svc_expr}
+        WebMountRecord{}.mount(__svc)
+    }
+    loop method in info.methods {
+        ^uploads: [Int]{}
+        loop idx in 1..<method.signature.params.len() {
+            if web_mount_is_upload(method.signature.params[idx].type) { uploads.push(idx) }
+        }
+        if web_mount_endpoint_access(method.markers) == .Val(access) {
+            marker: if access == "SignedIn" {
+                web_mount_find_app_marker(method.markers, "SignedIn") ?? skip
+            } else {
+                web_mount_find_app_marker(method.markers, "Public") ?? skip
+            }
+            address: "{prefix}/{method.name}"
+            lim: web_mount_endpoint_limit_code(marker)
+            lim_calls: lim.calls
+            lim_win: lim.window
+            answer: web_mount_build_answer(method)
+            if uploads.len() == 0 {
+                if access == "SignedIn" {
+                    body = #code {
+                        #{body}
+                        _: __mux.__remote_signed_in(#{address}, #{answer}, #{lim_calls}, #{lim_win})
+                    }
+                } else {
+                    reply_key: if method.signature.return_type == .Val(rt) { web_mount_reply_key(rt) } else { "Unit" }
+                    body = #code {
+                        #{body}
+                        _: __mux.__remote_public(#{address}, #{answer}, #{lim_calls}, #{lim_win}, #{reply_key})
+                    }
+                }
+            } else if uploads.len() == 1 {
+                if web_mount_find_app_marker(method.markers, "UploadCheck") == .Val(cm) {
+                    if web_mount_marker_arg(cm, "method", 0) == .Val(narg) {
+                        if web_mount_unquote(narg.value_text) == .Val(check_name) {
+                            ^check_method_opt: MethodInfo?{None}
+                            loop cand in info.methods {
+                                if cand.name == check_name { check_method_opt = Val(cand.copy()) }
+                            }
+                            if check_method_opt == .Val(check_method) {
+                                upload_at: uploads[0]
+                                upload_pos: upload_at - 1
+                                ^cpos: [Int]{}
+                                loop idx in 1..<check_method.signature.params.len() {
+                                    pname: check_method.signature.params[idx].name
+                                    ^pos: 0
+                                    loop pidx in 1..<method.signature.params.len() {
+                                        if pidx != upload_at && method.signature.params[pidx].name == pname {
+                                            pos = if pidx > upload_at { pidx - 2 } else { pidx - 1 }
+                                        }
+                                    }
+                                    cpos.push(pos)
+                                }
+                                check_cb: web_mount_build_answer_for(check_method, cpos)
+                                signed_in_flag: access == "SignedIn"
+                                body = #code {
+                                    #{body}
+                                    _: __mux.__remote_upload(#{address}, #{svc_key}, #{upload_pos}, #{signed_in_flag}, #{check_cb}, fn(__job: calls.FileJob) -> builtin.FileDone [FieldError]! { Ok(__job.run()) }, #{answer}, #{lim_calls}, #{lim_win})
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        if web_mount_find_app_marker(method.markers, "Webhook") == .Val(wh_marker) {
+            if web_mount_marker_arg(wh_marker, "path", 0) == .Val(parg) && web_mount_marker_arg(wh_marker, "signature", 1) == .Val(sarg) && web_mount_marker_arg(wh_marker, "key", 2) == .Val(karg) {
+                if web_mount_unquote(parg.value_text) == .Val(route) && web_mount_unquote(karg.value_text) == .Val(key_name) {
+                    address: "{prefix}{route}"
+                    pfields: web_mount_route_path_fields(address)
+                    ^path_params: [Int]{}
+                    ^pnames: [String]{}
+                    loop idx in 1..<method.signature.params.len() {
+                        pname: method.signature.params[idx].name
+                        if pfields.contains(pname) {
+                            path_params.push(idx)
+                            pnames.push(pname.copy())
+                        }
+                    }
+                    joined_params: pnames.join(",")
+                    ^key_method_opt: MethodInfo?{None}
+                    loop cand in info.methods {
+                        if cand.name == key_name && web_mount_find_app_marker(cand.markers, "SigningKey") != None {
+                            key_method_opt = Val(cand.copy())
+                        }
+                    }
+                    if key_method_opt == .Val(key_method) {
+                        ^kpos: [Int]{}
+                        loop idx in 1..<key_method.signature.params.len() {
+                            kpname: key_method.signature.params[idx].name
+                            ^pos: 0
+                            loop (at, pp) in path_params {
+                                if method.signature.params[pp].name == kpname { pos = at }
+                            }
+                            kpos.push(pos)
+                        }
+                        sig_raw: sarg.value_text.trim()
+                        sig_code: #code { __ident(#{sig_raw}) }
+                        key_cb: web_mount_build_webhook_key(key_method, kpos)
+                        answer: web_mount_build_answer(method)
+                        body = #code {
+                            #{body}
+                            _: __mux.__webhook(#{address}, #{sig_code}, #{joined_params}, #{key_cb}, #{answer})
+                        }
+                    }
+                }
+            }
+        }
+        if web_mount_find_app_marker(method.markers, "Every") == .Val(ev_marker) {
+            if web_mount_marker_arg(ev_marker, "cron", 0) == .Val(carg) {
+                if web_mount_unquote(carg.value_text) == .Val(cron) {
+                    sched_name: "{info.module}.{info.name}.{method.name}"
+                    run_cb: web_mount_build_job_run(method)
+                    body = #code {
+                        #{body}
+                        _: __mux.__every(#{sched_name}, #{cron}, #{run_cb})
+                    }
+                }
+            }
+        }
+        if web_mount_find_app_marker(method.markers, "Job") == .Val(job_marker) {
+            job_name: "{info.module}.{info.name}.{method.name}"
+            retries_code: web_mount_job_retries(job_marker)
+            run_cb: web_mount_build_job_run(method)
+            body = #code {
+                #{body}
+                _: __mux.__job(#{job_name}, #{retries_code}, #{run_cb})
+            }
+        }
+        loop marker in method.markers {
+            if web_mount_http_verb(marker) == .Val(verb) {
+                ^margs: [MarkerArgInfo]{}
+                loop marg in marker.args {
+                    if marg.name == "side_adds" { skip }
+                    margs.push(marg.copy())
+                }
+                is_custom: verb == "custom"
+                wanted_margs: if is_custom { 2 } else { 1 }
+                if margs.len() != wanted_margs { skip }
+                handler_code: web_mount_build_forwarding_lambda(method)
+                path_raw: margs[wanted_margs - 1].value_text.trim()
+                path_code: if prefix != "" {
+                    unq: web_mount_unquote(path_raw) ?? skip
+                    joined: "{prefix}{unq}"
+                    #code { #{joined} }
+                } else {
+                    #code { __ident(#{path_raw}) }
+                }
+                if is_custom {
+                    meth_raw: margs[0].value_text.trim()
+                    meth_code: #code { __ident(#{meth_raw}) }
+                    body = #code {
+                        #{body}
+                        _: __mux.custom(#{meth_code}, #{path_code}, #{handler_code})
+                    }
+                } else {
+                    body = #code {
+                        #{body}
+                        _: __mux.#{verb}(#{path_code}, #{handler_code})
+                    }
+                }
+            } else if web_mount_is_ws(marker) {
+                if marker.args.len() == 1 {
+                    if web_mount_unquote(marker.args[0].value_text) == .Val(ws_path) {
+                        joined: "{prefix}{ws_path}"
+                        handler_code: web_mount_build_forwarding_lambda(method)
+                        body = #code {
+                            #{body}
+                            _: __mux.websocket(#{joined}, #{handler_code})
+                        }
+                    }
+                }
+            }
+        }
+    }
+    Val(#code {
+        #{body}
+        __mux
+    })
 }

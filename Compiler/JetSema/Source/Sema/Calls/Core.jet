@@ -92,6 +92,8 @@ use jet_foundation.[
     types_make,
     types_syntax,
     types_view,
+    Func,
+    RuleSite,
 ]
 
 // A visible module alias (`use slots`, `use core.mem`) and the registered
@@ -441,14 +443,10 @@ sema_call_try_source_module_call: fn(type_delta: ^[InternerDelta], tables: ASTTa
         SemaCoreUnbuiltCall?{None}
     }
     if module_is_core(graph.modules[module_index].module_identity) {
-        // Before the route/endpoints hook, which `notify` takes: a device call is
+        // Before call-site rule lowering, which `notify` takes: a device call is
         // checked for its target and purpose whichever route checks it.
-        sema_call_app_device(tables, check.tables_own, graph.modules[module_index].module_name, member, alias, span, args, environment, program, check.context.function_name, ^check.diagnostics)
+        sema_call_device_checks(tables, check.tables_own, graph.modules[module_index].module_name, member, alias, span, args, environment, program, check.context.function_name, ^check.diagnostics)
         sema_call_perf_name(program.registration_graph.interner.names, tables, check.tables_own, graph.modules[module_index].module_name, member, args, ^check.diagnostics)
-        if sema_live_member(graph.modules[module_index].module_name, member) {
-            live: sema_call_live(^type_delta, tables, member, alias, args, type_args, span, expected, program, environment, ^check)
-            return SemaMethodSpecialCheck{handled: true, value: live.value.copy()}
-        }
     }
     before: check.diagnostics.len()
     failed: SemaMethodSpecialCheck{handled: true, value: None}
@@ -1553,7 +1551,7 @@ sema_call_core_check_source_owned: fn(type_delta: ^[InternerDelta], tables: ASTT
     // The parameter marked `#ColumnOf` (`table.column("name", …)`) names a
     // field of the result's row type, checked against it (E2475).
     graph: program.registration_graph
-    if sema_web_param_marker(graph, sema_registration_symbol_key(graph, target.symbol.id), SEMA_WEB_MARKER_COLUMN_OF) == .Val(param) {
+    if sema_param_marker(graph, sema_registration_symbol_key(graph, target.symbol.id), SEMA_MODULE_WEB_TABLE, SEMA_MARKER_COLUMN_OF) == .Val(param) {
         sema_call_web_table_column_schema(^type_delta, tables, args, param, checked.value, program, environment, ^check)
     }
     ^value: checked.value.copy()
@@ -1805,7 +1803,7 @@ sema_data_db_names_row_type: fn(type_table: Interner, type_delta: ^[InternerDelt
 // whose column differs from its key, as a list literal.
 sema_data_db_names: fn(type_delta: ^[InternerDelta], target: TypeID, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck, span: Span) -> ExprNode {
     ^rows: [ExprNode]{}
-    definition: sema_http_route_find_struct(^type_delta, program, environment, check, target, environment.module_identity) ?? return ast_add_expr_list_lit(^check.tables_own, rows, span, AST_NODE_GENERATED)
+    definition: sema_find_struct(^type_delta, program, environment, check, target, environment.module_identity) ?? return ast_add_expr_list_lit(^check.tables_own, rows, span, AST_NODE_GENERATED)
     // The field markers belong to the AST tables of the module declaring `target`.
     graph: program.registration_graph
     declaring: sema_type_resolve_nominal_row(^type_delta, graph, target, environment.module_identity) ?? return ast_add_expr_list_lit(^check.tables_own, rows, span, AST_NODE_GENERATED)
@@ -2237,5 +2235,47 @@ sema_call_try_data_query: fn(type_delta: ^[InternerDelta], tables: ASTTables, mo
     argument_types_id: [loop each_type in argument_types { types_intern_syntax(program.registration_graph.interner, ^type_delta, each_type) }]
     result: sema_data_core_emit(^type_delta, tables, record, "{module_name}.{member}", args, argument_types_id, typed, query_type_args_id2, result_type, span, expected, program, environment, ^check) ?? return rejected
     SemaDirectSpecialCheck{handled: true, value: Val(result)}
+}
+
+// The web table module and its marker naming a column of a table's row type
+// (`table.column("name", …)`, checked by E2475).
+SEMA_MODULE_WEB_TABLE: "core.web.table"
+
+SEMA_MARKER_COLUMN_OF: "ColumnOf"
+
+// The index of the parameter of the function `key` that carries the marker
+// `name` of the module `module`. A parameter's marker is an applied rule of
+// its module at the Parameter site, written ahead of the parameter's name; it
+// belongs to the parameter whose name it precedes, after the previous
+// parameter's type.
+sema_param_marker: fn(graph: SemaRegistrationGraph, key: String, module: String, name: String) -> Int? {
+    row: sema_registration_callable_row(graph, key) ?? return None
+    if row == {
+        .Function(module_index, index) -> {
+            loop application in graph.modules[module_index].program.applied_rules {
+                if application.site != (Val(RuleSite.Parameter)) { skip }
+                target: application.target ?? skip
+                if !sema_marker_is(application.marker, graph, graph.modules[module_index].module_identity, module, name) {
+                    skip
+                }
+                if sema_param_marker_at(graph.modules[module_index].functions[index].declaration, target) == .Val(param) {
+                    return Val(param)
+                }
+            }
+            None
+        }
+        .Foreign(_, _) | .NominalMethod(_, _, _) | .ImplMethod(_, _, _) -> None
+    }
+}
+
+sema_param_marker_at: fn(function: Func, target: Span) -> Int? {
+    ^start: function.name_span.end
+    loop param_index in 0..<function.params.len() {
+        if target.start >= start && target.end <= function.params[param_index].name_span.start {
+            return Val(param_index)
+        }
+        start = function.params[param_index].ty_span.end
+    }
+    None
 }
 

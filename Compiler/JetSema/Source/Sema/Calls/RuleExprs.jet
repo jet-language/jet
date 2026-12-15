@@ -1183,6 +1183,73 @@ sema_rule_target_functions: fn(type_delta: ^[InternerDelta], graph: SemaRegistra
     }
 }
 
+// Walks `TComptimeValue` structures from a call-site rule batch's prepared
+// columns, collecting unique nominal `Type.identity` strings referenced
+// anywhere inside `Type` values (including nested `generic_bindings` and
+// `signature` types).
+sema_rule_collect_type_identities: fn(value: TComptimeValue, out: ^[String]) {
+    if value == .Struct(st_name, fields) {
+        if st_name == "Type" {
+            loop field in fields {
+                if field.name == "identity" && field.value == .String(text) {
+                    if text != "" && text != "_" && !out.contains(text) {
+                        out.push("{text}")
+                    }
+                } else if field.name == "generic_bindings" || field.name == "signature" {
+                    sema_rule_collect_type_identities(field.value, ^out)
+                }
+            }
+            return
+        }
+        loop field in fields {
+            sema_rule_collect_type_identities(field.value, ^out)
+        }
+        return
+    }
+    if value == .Present(inner) {
+        sema_rule_collect_type_identities(inner, ^out)
+        return
+    }
+    if value == .List(items) {
+        loop item in items { sema_rule_collect_type_identities(item, ^out) }
+    }
+}
+
+// Appends on-demand `TypeInfo` records for unique nominal `Type` identities
+// referenced in a call-site rule batch into parallel `out_identities` and
+// `out_values` lists so callers can merge `type_delta` and remap in place.
+sema_rule_target_types: fn(type_delta: ^[InternerDelta], graph: SemaRegistrationGraph, prepared: [SemaComptimePreparedLocal], out_identities: ^[String], out_values: ^[TComptimeValue]) {
+    ^identities: [String]{}
+    loop local in prepared {
+        if local.name == SEMA_CALL_RULE_TYPES_LOCAL || local.name == SEMA_CALL_RULE_EXPRS_LOCAL || local.name == SEMA_CALL_RULE_FUNCTIONS_LOCAL {
+            sema_rule_collect_type_identities(local.value, ^identities)
+        }
+    }
+    if identities.len() == 0 { return }
+    catalog: sema_user_template_catalog()
+    ^cache: sema_comptime_reflection_type_info_cache(^type_delta, graph)
+    loop identity in identities {
+        if out_identities.contains(identity) { skip }
+        // Strip any `<...>` specialization suffix when matching the declaring nominal.
+        part: identity.partition("<")
+        head: if part.sep != "" { part.head } else { "{identity}" }
+        ^resolved: TComptimeValue?{None}
+        loop mod_idx in 0..<graph.modules.len() {
+            mod_row: graph.modules[mod_idx]
+            loop nominal in mod_row.nominals {
+                if nominal.identity_key != head && "{mod_row.module_name}.{nominal.symbol.name}" != head { skip }
+                resolved = sema_comptime_reflection_type_info_cached(graph, ^type_delta, mod_row.module_identity, nominal.symbol.name, catalog, [TypeID]{}, ^cache)
+                break
+            }
+            if resolved != None { break }
+        }
+        if resolved == .Val(info) {
+            out_identities.push("{identity}")
+            out_values.push(info)
+        }
+    }
+}
+
 // The text of a String literal with no hole; None for one with a hole.
 sema_rule_literal_text: fn(names: NameTable, tables: ASTTables, own: ASTTables, expression: ExprNode) -> String? {
     ^text: ""

@@ -96,6 +96,7 @@ use {
         SemaCallSiteFact,
         sema_call_rule_batch_item,
         sema_rule_target_functions,
+        sema_rule_target_types,
         SemaComptimeBodyPlace,
         SemaComptimeRequest,
         sema_collect_comptime_declarations,
@@ -4208,15 +4209,18 @@ jet_driver_comptime_staged_flush: fn(
     // The batch builds over the run's interner, moved in, not copied, and
     // hands it back holding only the rows it held (jet_driver_comptime_flush).
     ^tables: programs.pop() ?? panic("a comptime flush found the run's program tables out")
-    // Resolve on-demand `CallTargetRef.function_info()` records while
-    // `tables.registration_graph.interner` is still live, merge any newly
-    // interned `TypeID`s back into the interner, and remap the records in place.
+    // Resolve on-demand `CallTargetRef.function_info()` and `Type.type_info()`
+    // records while `tables.registration_graph.interner` is still live, merge
+    // any newly interned `TypeID`s back into the interner, and remap in place.
     ^td_targets: [InternerDelta]{}
     ^target_wires: [String]{}
     ^target_values: [TComptimeValue]{}
+    ^target_type_ids: [String]{}
+    ^target_type_values: [TComptimeValue]{}
     loop entry in batch.entries {
         if !sema_call_rule_batch_item(entry.source) { skip }
         sema_rule_target_functions(^td_targets, tables.registration_graph, entry.source.prepared, ^target_wires, ^target_values)
+        sema_rule_target_types(^td_targets, tables.registration_graph, entry.source.prepared, ^target_type_ids, ^target_type_values)
     }
     if td_targets.len() > 0 {
         if td_targets.pop() == .Val(mut_td) {
@@ -4225,6 +4229,9 @@ jet_driver_comptime_staged_flush: fn(
             if remap.types.len() > 0 {
                 loop i in 0..<target_values.len() {
                     comptime_value_remap_types(^target_values[i], remap)
+                }
+                loop i in 0..<target_type_values.len() {
+                    comptime_value_remap_types(^target_type_values[i], remap)
                 }
             }
         }
@@ -4235,10 +4242,17 @@ jet_driver_comptime_staged_flush: fn(
         val: target_values.pop() ?? break
         batch_targets[wire] = val
     }
+    ^batch_types: [String: TComptimeValue]{}
+    loop target_type_ids.len() > 0 {
+        tid: target_type_ids.pop() ?? break
+        tval: target_type_values.pop() ?? break
+        batch_types[tid] = tval
+    }
     ^target_pool: [[String: TComptimeValue]]{batch_targets}
+    ^target_type_pool: [[String: TComptimeValue]]{batch_types}
     ^lent: [Interner]{tables.registration_graph.interner.move()}
     tables.registration_graph.interner = interner_empty()
-    flushed: jet_driver_comptime_flush(request, batch, ^values, checked_functions, ^trace, tables, ^lent, ^target_pool, ^staging, ^counters, ^diagnostics, ^faults)
+    flushed: jet_driver_comptime_flush(request, batch, ^values, checked_functions, ^trace, tables, ^lent, ^target_pool, ^target_type_pool, ^staging, ^counters, ^diagnostics, ^faults)
     tables.registration_graph.interner = lent.pop() ?? panic("a comptime batch kept the run's interner")
     programs.push(^^tables)
     flushed
@@ -4269,6 +4283,7 @@ jet_driver_comptime_flush: fn(
     program: SemaProgramTables,
     interner: ^[Interner],
     target_pool: ^[[String: TComptimeValue]],
+    target_type_pool: ^[[String: TComptimeValue]],
     staging: ^JetDriverComptimeStaging,
     counters: ^JetDriverComptimeCounters,
     diagnostics: ^[Diagnostic],
@@ -4292,7 +4307,7 @@ jet_driver_comptime_flush: fn(
         if !batch.bare { staging.program.push(built.layouts.move()) }
         if batch.entries.len() > 1 {
             loop index in 0..<batch.entries.len() {
-                single: jet_driver_comptime_flush(request, jet_driver_comptime_batch_single(batch, index), ^values, checked_functions, ^trace, program, ^interner, ^target_pool, ^staging, ^counters, ^diagnostics, ^faults)
+                single: jet_driver_comptime_flush(request, jet_driver_comptime_batch_single(batch, index), ^values, checked_functions, ^trace, program, ^interner, ^target_pool, ^target_type_pool, ^staging, ^counters, ^diagnostics, ^faults)
                 if single.progressed { flushed.progressed = true }
                 loop refusal in single.refused { flushed.refused.push(refusal) }
                 if single.rejected { flushed.rejected = true }
@@ -4346,8 +4361,10 @@ jet_driver_comptime_flush: fn(
     if request.trace_sink == .Val(sink) { sink.end("comptime.load", 1) }
     handed: values.len()
     config.target_functions = target_pool.pop() ?? [String: TComptimeValue]{}
+    config.target_types = target_type_pool.pop() ?? [String: TComptimeValue]{}
     ^ran: jet_driver_comptime_flush_items(request, batch, ^values, checked_functions, ^trace, program, ^counters, ^diagnostics, ^faults, ^native, ^config)
     target_pool.push(config.target_functions.move())
+    target_type_pool.push(config.target_types.move())
     // Collect any clean-absence display types that value materialization
     // (JetEval Values.jet) interned past `start.types`, truncate the batch's
     // temporary IR rows away, and re-intern only those live clean-absence

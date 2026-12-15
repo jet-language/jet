@@ -174,6 +174,9 @@ jet_eval_ir_host_answer: fn(s: ^JetEvalIRState, owner: String, method: String, m
     if owner == "CallTargetRef" && method == "function_info" && values.len() == 1 {
         return Val(jet_eval_ir_call_target_function_info(values[0], config))
     }
+    if owner == "Type" && method == "type_info" && values.len() == 1 {
+        return Val(jet_eval_ir_type_info(values[0], config))
+    }
     if member == "Code.pasted" && config.build_host_adapter == None {
         return jet_eval_ir_code_pasted(^s, values)
     }
@@ -246,6 +249,26 @@ jet_eval_ir_call_target_function_info: fn(receiver: TComptimeValue, config: JetE
         wire: if mod_name == "" { fn_name } else { "{mod_name}.{fn_name}" }
         if config.target_functions.get(wire) == .Val(info) {
             return TComptimeValue.Present{value: info}
+        }
+    }
+    absent
+}
+
+// On-demand `TypeInfo` lookup for `Type.type_info()` inside call-site rules:
+// reads `identity` from the receiver `Type` struct and looks it up in
+// `config.target_types`.
+jet_eval_ir_type_info: fn(receiver: TComptimeValue, config: JetEvalConfig) -> TComptimeValue {
+    absent: TComptimeValue.Failed{report: TComptimeReport.Clean{ty: TYPE_ID_UNIT}}
+    if receiver == .Struct(_, fields) {
+        loop field in fields {
+            if field.name == "identity" && field.value == .String(identity) {
+                if identity != "" {
+                    if config.target_types.get(identity) == .Val(info) {
+                        return TComptimeValue.Present{value: info}
+                    }
+                }
+                break
+            }
         }
     }
     absent

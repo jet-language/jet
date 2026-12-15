@@ -52,6 +52,7 @@ use {
         NAME_CODABLE_TAG,
         NAME_FIELD,
         NAME_KW_NONE,
+        comptime_type_id_row,
         core_decl_utf8,
         decl_table_key,
         diagnostic_from_registry,
@@ -64,7 +65,6 @@ use {
         name_index,
         name_intern,
         owned_trait_codec_reads_self,
-        symbol_find,
         typed_lit_body_as_dsl,
         ASTTables,
         ExprNode,
@@ -90,6 +90,8 @@ use {
         ast_over_expr_span,
         ast_over_expr_str,
         ast_over_expr_typed_lit,
+        ast_over_stmt_expr,
+        ast_over_stmt_kind,
         TYPE_ID_BOOL,
         TYPE_ID_CHAR,
         TYPE_ID_FLOAT,
@@ -211,10 +213,10 @@ sema_call_rules_of_type: fn(type_delta: ^[InternerDelta], graph: SemaRegistratio
     written_in: graph.modules[row.module_index].module_identity
     if graph.modules[row.module_index].nominals[row.row].source == .SourceAST(item) {
         if item == .Struct(definition) {
-            return sema_call_rules(^type_delta, graph, definition.type_markers, written_in)
+            return sema_call_rules(^type_delta, graph, definition.type_markers, written_in, lowers: true)
         }
         if item == .Enum(definition) {
-            return sema_call_rules(^type_delta, graph, definition.type_markers, written_in)
+            return sema_call_rules(^type_delta, graph, definition.type_markers, written_in, lowers: true)
         }
     }
     [SemaCallRule]{}
@@ -446,9 +448,21 @@ sema_rule_table: fn(ast_names: NameTable, tables: ASTTables, receiver: ExprNode,
 }
 
 // After the binding `binding` checks: a binding made from a heard call
-// (`app: web.app().get(…)`) joins that call's table.
+// (`app: web.app().get(…)`) joins that call's table, and inside a lowered
+// template a local binding (`__mux: receiver`) joins its initializer's table
+// so lowered calls pair with caller calls on the same receiver.
 sema_rule_table_join: fn(ast_names: NameTable, tables: ASTTables, binding: Binding, check: ^SemaBodyCheck) {
-    if check.context.rule_tables.calls_at.len() == 0 || binding.pattern != None {
+    if binding.pattern != None { return }
+    if check.scopes.lowering_rules.len() > 0 && ast_over_expr_kind(tables, check.tables_own, binding.init) == .Ident {
+        if sema_scope_resolve_index(check.scopes, sema_check_name_text(ast_names, check.context, binding.name)) == .Val(index) {
+            owner: sema_scope_function_owner_key(check.scopes)
+            target_table: sema_rule_table(ast_names, tables, binding.init, owner, ^check)
+            check.context.rule_tables.joined.push(SemaRuleBinding{owner: owner, binding: "{check.scopes.bindings[index].key}"})
+            check.context.rule_tables.joined_tables.push(target_table)
+            return
+        }
+    }
+    if check.context.rule_tables.calls_at.len() == 0 {
         return
     }
     if ast_over_expr_kind(tables, check.tables_own, binding.init) == .MethodCall && sema_scope_resolve_index(check.scopes, sema_check_name_text(ast_names, check.context, binding.name)) == .Val(index) {
@@ -490,11 +504,14 @@ sema_rule_table_assigned: fn(root: String, at: Span, check: ^SemaBodyCheck) {
 // under: the table in each block from the body's outermost to that one, so
 // a call finds an earlier call of its table written in its own block or one
 // around it, which always ran before it. The last is the call's own.
+// Synthetic `lower@…` template scopes inherit their enclosing block frame.
 sema_rule_table_keys: fn(table: String, written_in: Int, scopes: SemaScopeTable) -> [String] {
     ^frames: [Int]{}
     ^at: written_in
     loop at >= 0 {
-        frames.push(at)
+        if !scopes.frames[at].owner.contains("lower@") {
+            frames.push(at)
+        }
         at = scopes.frames[at].parent
     }
     frames.reverse()
@@ -632,7 +649,15 @@ sema_rule_call_value: fn(type_delta: ^[InternerDelta], environment_tables: ASTTa
         ^label: String?{None}
         if argument.label == .Val(written) { label = Val("{sema_name_text(program, check.context, written.name)}") }
         function: sema_rule_function_of(^type_delta, environment_tables, argument.expr, heard_arg.ty, argument.span, program, environment, ^check)
-        expr: sema_rule_expr_info(^type_delta, environment_tables, argument.expr, heard_arg.ty, file, program, environment, check)
+        ^expr_ty: heard_arg.ty
+        if sema_type_value_named(graph.interner, type_delta, heard_arg.ty) {
+            if heard_arg.known == .Val(known_type_val) {
+                if comptime_type_id_row(known_type_val) == .Val(represented_ty) && !type_is_none(represented_ty) {
+                    expr_ty = represented_ty
+                }
+            }
+        }
+        expr: sema_rule_expr_info(^type_delta, environment_tables, argument.expr, expr_ty, file, program, environment, check)
         sema_rule_call_arg(^heard, label, heard_arg.ty, heard_arg.known, function, sema_rule_written(graph.interner.names, environment_tables, check.tables_own, argument.expr, file), Val(expr), sema_rule_arg_span(environment_tables, check.tables_own, argument), graph, ^type_delta, environment)
     }
     heard.words.push(tables.len())
@@ -797,6 +822,79 @@ sema_rule_module_alias: fn(alias: String, check: SemaBodyCheck) -> Bool {
     check.scopes.bindings[index].symbol.kind == SymbolKind.Import
 }
 
+// A lambda whose body is one call of a method on a named value, forwarding its
+// parameters in order with matching parameter names, reflects as that method
+// without its receiver so its parameters, declared result, and recorded calls
+// carry through to call-site rules.
+sema_rule_forwarded_method: fn(type_delta: ^[InternerDelta], tables: ASTTables, lambda: Lambda, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> SemaRuleFunction? {
+    graph: program.registration_graph
+    ^call: ExprNode?{None}
+    if lambda.body == {
+        .Expr(value) -> { call = Val(value) }
+        .Block(statements) -> {
+            if statements.len() == 1 && ast_over_stmt_kind(tables, check.tables_own, statements[0]) == .Expr {
+                call = Val(ast_over_stmt_expr(tables, check.tables_own, statements[0]).expr)
+            }
+        }
+    }
+    expression: call ?? return None
+    if ast_over_expr_kind(tables, check.tables_own, expression) != .MethodCall { return None }
+    method_view: ast_over_expr_method_call(tables, check.tables_own, expression)
+    receiver: method_view.receiver
+    method: method_view.method
+    owner_type_args: ast_view_owned(method_view.owner_type_args)
+    type_args: ast_view_owned(method_view.type_args)
+    args: ast_view_owned(method_view.args)
+    if owner_type_args.len() != 0 || type_args.len() != 0 || args.len() != lambda.params.len() { return None }
+    loop (index, argument) in args {
+        if argument.spread || argument.label != None { return None }
+        if ast_over_expr_kind(tables, check.tables_own, argument.expr) != .Ident { return None }
+        if ast_over_expr_ident(tables, check.tables_own, argument.expr).name != lambda.params[index].name { return None }
+    }
+    if ast_over_expr_kind(tables, check.tables_own, receiver) != .Ident { return None }
+    receiver_name: sema_name_text(program, check.context, ast_over_expr_ident(tables, check.tables_own, receiver).name)
+    binding: sema_scope_resolve_index(check.scopes, receiver_name) ?? return None
+    held: sema_scope_binding_type(program.registration_graph.interner, ^type_delta, environment, check.scopes, binding)
+    if type_is_none(held) { return None }
+    row: sema_type_resolve_nominal_row(^type_delta, graph, sema_call_resolved_type(^type_delta, held, environment, program), environment.module_identity) ?? return None
+    method_name: sema_name_text(program, check.context, method)
+    method_mod: graph.modules[row.module_index]
+    loop registered_method in method_mod.nominals[row.row].methods {
+        if "{registered_method.symbol.name}" != method_name { skip }
+        if registered_method.declaration.params.len() != lambda.params.len() + 1 { skip }
+        ^names_match: true
+        loop idx in 0..<lambda.params.len() {
+            if sema_graph_name_text(graph, registered_method.declaration.params[idx + 1].name) != sema_name_text(program, check.context, lambda.params[idx].name) {
+                names_match = false
+                break
+            }
+        }
+        if !names_match { skip }
+        mounted_identity: "{method_mod.module_name}.{method_mod.nominals[row.row].symbol.name}.{registered_method.symbol.name}"
+        ^mounted_info: sema_comptime_reflection_function_info(graph, ^type_delta, row.module_index, registered_method.declaration, "{method_mod.module_name}", mounted_identity, "{method_mod.package_identity}", method_mod, [TComptimeValue]{}, [SemaInferenceBinding]{})
+        if mounted_info.in_place() == .Struct(_, fields) {
+            loop idx in 0..<fields.len() {
+                if fields[idx].name == "signature" {
+                    if fields[idx].value.in_place() == .Struct(_, sfields) {
+                        loop sidx in 0..<sfields.len() {
+                            if sfields[sidx].name == "params" {
+                                if sfields[sidx].value.in_place() == .List(params) && params.len() > 0 {
+                                    params.reverse()
+                                    ^_: params.pop()
+                                    params.reverse()
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        source_key: symbol_table_key(graph.symbols, registered_method.symbol.id)
+        return Val(SemaRuleFunction{info: sema_fact_declared_value(mounted_info.move()), source: SemaRuleFunctionSource{key: "{source_key}", within: None, returned: [Int]{}}})
+    }
+    None
+}
+
 // The FunctionInfo of a lambda written as an argument, of the probed type
 // `ty`, in the body being checked. A lambda has no name, and its identity
 // is its module's name followed by `fn@` and the offset it starts at. Each
@@ -805,35 +903,10 @@ sema_rule_module_alias: fn(alias: String, check: SemaBodyCheck) -> Bool {
 // its enclosing function's check recorded inside it, and its returns the
 // ones a return path of its own body returns.
 sema_rule_lambda_function: fn(type_delta: ^[InternerDelta], tables: ASTTables, lambda: Lambda, ty: TypeID, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> SemaRuleFunction? {
-    graph: program.registration_graph
-    if lambda.meta.http_route_source == .Val(source_key) {
-        if symbol_find(graph.symbols, source_key) == .Val(source_id) {
-            if sema_registration_callable_row_of(graph, source_id) == .Val(.NominalMethod(method_mod_idx, nom_idx, meth_idx)) {
-                method_mod: graph.modules[method_mod_idx]
-                registered_method: method_mod.nominals[nom_idx].methods[meth_idx]
-                mounted_identity: "{method_mod.module_name}.{method_mod.nominals[nom_idx].symbol.name}.{registered_method.symbol.name}"
-                ^mounted_info: sema_comptime_reflection_function_info(graph, ^type_delta, method_mod_idx, registered_method.declaration, "{method_mod.module_name}", mounted_identity, "{method_mod.package_identity}", method_mod, [TComptimeValue]{}, [SemaInferenceBinding]{})
-                if mounted_info.in_place() == .Struct(_, fields) {
-                    loop idx in 0..<fields.len() {
-                        if fields[idx].name == "signature" {
-                            if fields[idx].value.in_place() == .Struct(_, sfields) {
-                                loop sidx in 0..<sfields.len() {
-                                    if sfields[sidx].name == "params" {
-                                        if sfields[sidx].value.in_place() == .List(params) && params.len() > 0 {
-                                            params.reverse()
-                                            ^_: params.pop()
-                                            params.reverse()
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
-                return Val(SemaRuleFunction{info: sema_fact_declared_value(mounted_info.move()), source: SemaRuleFunctionSource{key: "{source_key}", within: None, returned: [Int]{}}})
-            }
-        }
+    if sema_rule_forwarded_method(^type_delta, tables, lambda, program, environment, ^check) == .Val(forwarded) {
+        return Val(forwarded)
     }
+    graph: program.registration_graph
     module_index: sema_registration_module_index(graph, environment.module_identity) ?? return None
     registered_module: graph.modules[module_index]
     ^probed: [Type]{}

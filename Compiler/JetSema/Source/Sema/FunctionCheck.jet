@@ -92,6 +92,9 @@ use {
         types_make,
         types_syntax,
         types_view,
+        Marker,
+        ModuleID,
+        ast_expr_str,
     ]
     jet_parser.[parse_type_text]
 }
@@ -1321,8 +1324,8 @@ sema_function_check_pass: fn(caller_delta: [InternerDelta], name_delta: ^[Intern
     ^system_run: ""
     ^role: ""
     graph: program.registration_graph
-    endpoint = sema_function_endpoint(tables, func, graph, module_identity)
-    system_run = sema_function_system_run(tables, func, graph, module_identity)
+    endpoint = sema_marker_endpoint_fact(tables, func, graph, module_identity)
+    system_run = sema_marker_system_run_fact(tables, func, graph, module_identity)
     role = sema_core_role(func.markers, graph, module_identity)
     caller_row: sema_scope_caller_row(updated, graph)
     effect_scope_regions: if has_initial_own {
@@ -1499,4 +1502,98 @@ sema_function_header_poisoned: fn(type_delta: ^[InternerDelta], func: Func, gene
     row: sema_scope_caller_row(environment, graph)
     if row < 0 || row >= graph.modules.len() { return false }
     sema_type_func_header_names_nothing(^type_delta, graph, row, func, generic_names)
+}
+
+// The app module's endpoint markers: a method marked `#App.SignedIn` or
+// `#App.Public` is an endpoint.
+SEMA_ENDPOINT_MARKERS: [String]{"SignedIn", "Public"}
+
+// The app endpoint marker `marker` is, written in module `module_identity`:
+// "SignedIn" or "Public"; None for any other marker.
+sema_endpoint_marker_access: fn(marker: Marker, graph: SemaRegistrationGraph, module_identity: ModuleID) -> String? {
+    if marker.negated { return None }
+    if !SEMA_ENDPOINT_MARKERS.contains(sema_marker_leaf(sema_graph_name_text(graph, marker.name))) { return None }
+    resolved: sema_marker_module_resolve_application(graph, module_identity, marker)
+    if resolved.status != "found" { return None }
+    declaration: resolved.declaration ?? return None
+    module_index: sema_registration_module_index(graph, resolved.declaring_module_identity) ?? return None
+    if graph.modules[module_index].module_name != SEMA_MODULE_APP || !SEMA_ENDPOINT_MARKERS.contains(sema_graph_name_text(graph, declaration.name)) {
+        return None
+    }
+    Val("{sema_graph_name_text(graph, declaration.name)}")
+}
+
+// Whether `marker`, written in module `module_identity`, is one of the app
+// module's endpoint markers.
+sema_endpoint_marker_is: fn(marker: Marker, graph: SemaRegistrationGraph, module_identity: ModuleID) -> Bool {
+    sema_endpoint_marker_access(marker, graph, module_identity) != None
+}
+
+// The app markers of a webhook and of the method that gives its key. Neither
+// marks an endpoint: no Remote calls either method.
+SEMA_WEBHOOK_MARKER: "Webhook"
+
+SEMA_SIGNING_KEY_MARKER: "SigningKey"
+
+// The app marker of a schedule's method.
+SEMA_EVERY_MARKER: "Every"
+
+// The app markers that keep a method on the server: a job, a schedule, a
+// webhook and a webhook's signing key. None is an endpoint, so no endpoint
+// marker may mark a method one of them marks.
+SEMA_SYSTEM_RUN_MARKERS: [String]{SEMA_JOB_MARKER, SEMA_EVERY_MARKER, SEMA_WEBHOOK_MARKER, SEMA_SIGNING_KEY_MARKER}
+
+// The marker that makes method `func` an endpoint, written in module
+// `module_identity`, as written (`#App.SignedIn`,
+// `#Server.Get("/orders/:id")`), for `jet inspect choices`
+// (FnBody.endpoint); "" when no app endpoint marker or route marker marks
+// it.
+sema_marker_endpoint_fact: fn(tables: ASTTables, func: Func, graph: SemaRegistrationGraph, module_identity: ModuleID) -> String {
+    loop marker in func.markers {
+        if !sema_endpoint_marker_is(marker, graph, module_identity) && sema_route_marker_verb(marker, graph, module_identity) == None {
+            skip
+        }
+        return sema_marker_as_written(graph.interner.names, tables, marker)
+    }
+    ""
+}
+
+// The server-only app marker that runs method `func` as the system, written
+// in module `module_identity`, as written (`#App.Job`,
+// `#App.Every(cron: "0 8 * * *")`), for `jet inspect choices`
+// (FnBody.system_run); "" when none marks it. A job, a schedule, a webhook
+// and a webhook's signing key run as the system, which no row policy limits.
+sema_marker_system_run_fact: fn(tables: ASTTables, func: Func, graph: SemaRegistrationGraph, module_identity: ModuleID) -> String {
+    loop marker in func.markers {
+        loop name in SEMA_SYSTEM_RUN_MARKERS {
+            if sema_marker_is(marker, graph, module_identity, SEMA_MODULE_APP, name) {
+                return sema_marker_as_written(graph.interner.names, tables, marker)
+            }
+        }
+    }
+    ""
+}
+
+// `marker` as written, its arguments included: an argument that is no plain
+// String literal shows as `…`, and a labeled one keeps its label.
+sema_marker_as_written: fn(ast_names: NameTable, tables: ASTTables, marker: Marker) -> String {
+    if marker.args.len() == 0 { return "#{ast_name_text(ast_names, marker.name)}" }
+    args: [loop (index, argument) in marker.args {
+        ^text: "…"
+        if argument == .Expr(value) {
+            if ast_expr_kind(tables, value) == .Str {
+                str_view: ast_expr_str(tables, value)
+                // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
+                parts: ast_view_owned(str_view.parts)
+                if parts.len() == 1 {
+                    if parts[0] == .Lit(literal) { text = "\"{ast_name_text(ast_names, literal)}\"" }
+                }
+            }
+        }
+        if index < marker.arg_labels.len() {
+            if marker.arg_labels[index] == .Val(label) { text = "{ast_name_text(ast_names, label.name)}: {text}" }
+        }
+        text
+    }]
+    "#{ast_name_text(ast_names, marker.name)}({args.join(", ")})"
 }

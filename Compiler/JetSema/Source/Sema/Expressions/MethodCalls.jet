@@ -164,6 +164,10 @@ sema_expr_check_method_call: fn(type_delta: ^[InternerDelta], tables: ASTTables,
     hearing: sema_call_rules_hear(^type_delta, tables, rules, None, method, method_span, args, [TypeID]{}, written_types, Val(receiver), receiver_value.ty, rule_known, receiver_value.span, None, "", check.scopes.current, program, environment, ^check)
     if hearing.rejected { return None }
     if !hearing.staged {
+        if hearing.lowering == .Val(lowering) && hearing.lowered_by >= 0 && hearing.lowered_by < rules.len() {
+            lowered: sema_rule_lowered_method_call(^type_delta, tables, program, environment, ^check, rules[hearing.lowered_by], lowering, receiver, receiver_value, args, method_span, expected) ?? return None
+            return sema_expression_call_expected(^type_delta, lowered.value, expected, program, environment, ^check)
+        }
         return sema_expr_check_method_on(^type_delta, tables, receiver, receiver_value, method, method_span, owner_type_args, type_args, args, expected, program, environment, ^check)
     }
     ^held: [Diagnostic]{}
@@ -185,16 +189,6 @@ sema_expr_check_method_on: fn(type_delta: ^[InternerDelta], tables: ASTTables, r
     // that shares its name with a method. Any other function value is called
     // with plain parentheses (E0802); it is still checked as that call.
     receiver_signature: sema_call_resolved_type(^type_delta, receiver_value.ty, environment, program)
-    // `app.Remote<S>` offers only the methods of `S` an endpoint marker marks.
-    // The calls `sema_app_remote_call` lowers a remote call to (`__call`,
-    // `__arg`, …) name the Remote through a generated local, so they reach
-    // the Remote's own methods; a written `__call` is still a remote call.
-    lowered_remote: if ast_over_expr_kind(tables, check.tables_own, receiver) == .Ident { ast_over_expr_ident(tables, check.tables_own, receiver).id == AST_NODE_GENERATED } else { false }
-    if types_view(program.registration_graph.interner, type_delta, receiver_signature) == .Apply(_, remote_args) {
-        if remote_args.len() == 1 && !lowered_remote && sema_app_is_remote(^type_delta, receiver_signature, program, environment, check) {
-            return sema_call_app_remote_method(^type_delta, tables, receiver, remote_args[0], method, method_span, owner_type_args, type_args, args, expected, program, environment, ^check)
-        }
-    }
     if method == "call" && sema_call_type_is_function(program.registration_graph.interner, type_delta, receiver_signature) {
         if !sema_expr_names_shadowed_callable_field(^type_delta, tables, receiver, receiver_value, program, environment, check) {
             // Spanned at `.call`, the text its fix removes: the receiver's
@@ -234,21 +228,13 @@ sema_expr_check_method_on: fn(type_delta: ^[InternerDelta], tables: ASTTables, r
     }
     if method == {
         "routes" -> sema_call_app_route_root(^type_delta, tables, receiver, receiver_value, args, method_span, program, environment, ^check)
-        "csr" | "island" | "hydration_dev" | "hydration_release" -> sema_call_app_browser_feature(^type_delta, receiver_value, method, method_span, environment, program, check.context.function_name, ^check.diagnostics)
-        "background" -> sema_call_app_native_feature(^type_delta, receiver_value, method, method_span, environment, program, check.context.function_name, ^check.diagnostics)
-        "images" -> sema_call_app_image_settings(^type_delta, tables, receiver_value, args, program, environment, ^check)
+        "csr" | "island" | "hydration_dev" | "hydration_release" -> sema_call_browser_feature(^type_delta, receiver_value, method, method_span, environment, program, check.context.function_name, ^check.diagnostics)
+        "background" -> sema_call_native_feature(^type_delta, receiver_value, method, method_span, environment, program, check.context.function_name, ^check.diagnostics)
         else -> {}
     }
     // Core declares the UI backends' `set_focus_group`, so its focus-ring lint
     // runs ahead of the declared-method check, not among the builtin routes.
     sema_call_ui_backend_lint(type_delta, tables, receiver_value, method, args, method_span, program, environment, ^check)
-    // The app graph's methods lower before the declared-method check, which
-    // matches a receiver by its leaf name: Core's `web.App` declares a
-    // `cache` of its own.
-    if sema_app_is_graph(^type_delta, receiver_value.ty, environment, program) {
-        graph_method: sema_call_app_graph_method(^type_delta, tables, receiver, receiver_value, method, type_args, args, method_span, expected, program, environment, ^check)
-        if graph_method.handled { return graph_method.value.copy() }
-    }
     // core.build's `Build` declares its methods, but the checker shapes a
     // build option, `b.generate`, `b.contribute` and an output's `options:`,
     // and holds `b.compiler` to the root build, ahead of the declared check.

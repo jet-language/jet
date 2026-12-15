@@ -238,6 +238,8 @@ use jet_foundation.[
     type_written_head,
     name_empty,
     ast_view_owned,
+    Marker,
+    core_enum_cases,
 ]
 
 SemaEffectLoopSpan: struct {
@@ -1085,19 +1087,60 @@ sema_effect_repeatable_spec: fn(type_table: Interner, type_delta: ^[InternerDelt
     None
 }
 
+// The app marker of a job method.
+SEMA_JOB_MARKER: "Job"
+
+// `#App.Job`'s `retries:` when unwritten.
+SEMA_JOB_DEFAULT_RETRIES: 5
+
+// The route marker `marker` is, written in module `module_identity`: its
+// lowercase verb (`get`, or `custom` for `#Custom(token, path)`) when a
+// `core.http.server` route marker resolves; None for any other marker.
+sema_route_marker_verb: fn(marker: Marker, graph: SemaRegistrationGraph, module_identity: ModuleID) -> String? {
+    if marker.negated { return None }
+    leaf_verb: sema_marker_leaf(sema_graph_name_text(graph, marker.name)).to_lower()
+    if leaf_verb != sema_route_custom_verb() && !sema_route_verbs().contains(leaf_verb) {
+        return None
+    }
+    resolved: sema_marker_module_resolve_application(graph, module_identity, marker)
+    if resolved.status != "found" { return None }
+    declaration: resolved.declaration ?? return None
+    module_index: sema_registration_module_index(graph, resolved.declaring_module_identity) ?? return None
+    if graph.modules[module_index].module_name != "core.http.server" { return None }
+    // A route marker is named for its `Method` case: `#Get` registers `get`,
+    // and `#Custom(token, path)` the custom method `token`.
+    verb: sema_graph_name_text(graph, declaration.name).to_lower()
+    if verb != sema_route_custom_verb() && !sema_route_verbs().contains(verb) {
+        return None
+    }
+    Val(verb)
+}
+
+// The `Method` case that names a custom method rather than a standard verb.
+SEMA_ROUTE_CUSTOM_CASE: "Custom"
+
+// The lowercase standard verbs: every `Method` case but `Custom`.
+sema_route_verbs: fn() -> [String] {
+    variants: core_enum_cases("Method") ?? [String]{}
+    verbs: [loop variant in variants if variant != SEMA_ROUTE_CUSTOM_CASE { variant.to_lower() }]
+    verbs
+}
+
+sema_route_custom_verb: fn() -> String { SEMA_ROUTE_CUSTOM_CASE.to_lower() }
+
 // Extracts `#App.Job(retries: ..., at_least_once: ...)` from `func.markers`
 // when resolved against `graph` in `module_identity`.
-sema_effect_app_job_retry_spec: fn(tables: ASTTables, graph: SemaRegistrationGraph, module_identity: ModuleID, func: Func) -> SemaEffectJobRetrySpec? {
+sema_effect_retry_contract: fn(tables: ASTTables, graph: SemaRegistrationGraph, module_identity: ModuleID, func: Func) -> SemaEffectJobRetrySpec? {
     loop marker in func.markers {
-        if !sema_app_marker_is(marker, SEMA_APP_JOB_MARKER, graph, module_identity) { skip }
-        ^retries: SEMA_APP_JOB_RETRIES
+        if !sema_marker_is(marker, graph, module_identity, SEMA_MODULE_APP, SEMA_JOB_MARKER) { skip }
+        ^retries: SEMA_JOB_DEFAULT_RETRIES
         ^at_least_once: false
-        if sema_app_marker_arg_at(graph.interner.names, marker, "retries", 0) == .Val(at) {
+        if sema_marker_arg_at(graph.interner.names, marker, "retries", 0) == .Val(at) {
             if marker.args[at] == .Expr(value) {
                 if ast_expr_kind(tables, value) == .Int { retries = ast_expr_int(tables, value).value }
             }
         }
-        if sema_app_marker_arg_at(graph.interner.names, marker, "at_least_once", 1) == .Val(at) {
+        if sema_marker_arg_at(graph.interner.names, marker, "at_least_once", 1) == .Val(at) {
             if marker.args[at] == .Expr(value) {
                 if ast_expr_kind(tables, value) == .Bool { at_least_once = ast_expr_bool(tables, value).value }
             }
@@ -1110,16 +1153,16 @@ sema_effect_app_job_retry_spec: fn(tables: ASTTables, graph: SemaRegistrationGra
 // Extracts the `#Server.*` route marker of `func` when resolved against
 // `graph` in `module_identity`: its lowercase verb, its literal path (empty
 // when the path is no literal) and its `side_adds` flag.
-sema_effect_route_spec: fn(tables: ASTTables, graph: SemaRegistrationGraph, module_identity: ModuleID, func: Func) -> SemaEffectRouteSpec? {
+sema_effect_route_contract: fn(tables: ASTTables, graph: SemaRegistrationGraph, module_identity: ModuleID, func: Func) -> SemaEffectRouteSpec? {
     loop marker in func.markers {
-        verb: sema_http_route_marker_verb(marker, graph, module_identity) ?? skip
-        path_position: if verb == sema_http_route_custom_verb() { 1 } else { 0 }
+        verb: sema_route_marker_verb(marker, graph, module_identity) ?? skip
+        path_position: if verb == sema_route_custom_verb() { 1 } else { 0 }
         ^path: ""
-        if sema_app_marker_arg_at(graph.interner.names, marker, "path", path_position) == .Val(at) {
+        if sema_marker_arg_at(graph.interner.names, marker, "path", path_position) == .Val(at) {
             if marker.args[at] == .Expr(value) { path = sema_effect_literal_text(graph.interner.names, tables, value) ?? "" }
         }
         ^side_adds: false
-        if sema_app_marker_arg_at(graph.interner.names, marker, "side_adds", -1) == .Val(at) {
+        if sema_marker_arg_at(graph.interner.names, marker, "side_adds", -1) == .Val(at) {
             if marker.args[at] == .Expr(value) {
                 if ast_expr_kind(tables, value) == .Bool { side_adds = ast_expr_bool(tables, value).value }
             }
@@ -6314,10 +6357,10 @@ sema_effect_record_lambda_bound: fn(type_table: Interner, type_delta: ^[Interner
         return
     }
     // The adapter the compiler writes around an App handler
-    // (sema_app_handler_adapter) is no function value the program passes:
+    // (sema_handler_adapter) is no function value the program passes:
     // the function registering the handler already carries the handler's
     // effects, so the App's internal handler slot holds it to no row.
-    if lambda.source_params.len() == 1 && lambda.source_params[0] == SEMA_APP_ADAPTER_PARAM {
+    if lambda.source_params.len() == 1 && lambda.source_params[0] == SEMA_ADAPTER_PARAM {
         return
     }
     ^walked: sema_effect_walk_isolated_lambda(type_table, ^type_delta, ^nodes, node_index, facts, module_facts, caller, tree, lambda)
