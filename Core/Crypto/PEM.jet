@@ -385,23 +385,17 @@ key_size: fn(c: PEMCipher) -> Int {
     }
 }
 
-// The value of hex digit c, or None.
-hex_value: fn(c: U8) -> U8? {
-    if c >= (U8{48}) && c <= (U8{57}) { return Val(c - U8{48}) }
-    if c >= (U8{65}) && c <= (U8{70}) { return Val(c - U8{55}) }
-    if c >= (U8{97}) && c <= (U8{102}) { return Val(c - U8{87}) }
-    None
-}
-
-// The `count` bytes spelled by the hex digits of text, which must be
+// The `count` IV bytes spelled by the hex digits of text, which must be
 // exactly 2 * count digits.
-hex_bytes: fn(text: String, count: Int) -> [U8] PEMError! {
+decode_enc_iv: fn(text: String, count: Int) -> [U8] PEMError! {
     raw: text.bytes()
     if raw.len() != 2 * count { return Err(.InvalidEncIV) }
     ^out: [U8]{}
     loop i in 0..<count {
-        high: hex_value(raw[2 * i]) ?? return Err(.InvalidEncIV)
-        low: hex_value(raw[2 * i + 1]) ?? return Err(.InvalidEncIV)
+        a: raw[2 * i]
+        b: raw[2 * i + 1]
+        high: if a >= (U8{48}) && a <= (U8{57}) { a - U8{48} } else if a >= (U8{65}) && a <= (U8{70}) { a - U8{55} } else if a >= (U8{97}) && a <= (U8{102}) { a - U8{87} } else { return Err(.InvalidEncIV) }
+        low: if b >= (U8{48}) && b <= (U8{57}) { b - U8{48} } else if b >= (U8{65}) && b <= (U8{70}) { b - U8{55} } else if b >= (U8{97}) && b <= (U8{102}) { b - U8{87} } else { return Err(.InvalidEncIV) }
         out.push((high << 4) | low)
     }
     Ok(out)
@@ -491,7 +485,7 @@ pem_read_buffer: fn(header: String, footer: String, data: [U8], pwd: [U8]?) -> P
         .Encrypted(offset, name, iv_hex) -> {
             body_start += offset
             c: cipher_named(name) ?? return Err(.UnknownEncAlg)
-            iv = hex_bytes(iv_hex, block_size(c))!
+            iv = decode_enc_iv(iv_hex, block_size(c))!
             cipher = Val(c)
         }
         .MissingHeaderEOL -> return Err(.NoHeaderFooterPresent)

@@ -125,7 +125,7 @@ The human output is one line per step (`effect  target  ← call path`), then th
 A non-fatal variant of the fault reader walks the frame-pointer chain and resolves each frame through `.debug_jetline` (R4). Preview builds always keep the location tables.
 
 ### 5.5 Apply and undo
-`jet run --apply PLAN` loads the plan and checks the program's source digest and every step's `before` fingerprint. Any mismatch refuses before any write, with a registered diagnostic listing each difference. It then publishes through the one journaled engine (R6, generalised from `SourceTransaction.jet` beyond project roots). The run gets an id and a record `.jet/runs/<RUN>/` with the plan, the preimage blobs and the post-state fingerprints.
+`jet run --apply PLAN` loads the plan and checks the program's source digest and every step's `before` fingerprint. Any mismatch refuses before any write, with a registered diagnostic listing each difference. It then publishes through the one journaled engine (R6, generalized from `SourceTransaction.jet` beyond project roots). The run gets an id and a record `.jet/runs/<RUN>/` with the plan, the preimage blobs and the post-state fingerprints.
 
 `jet run --undo RUN` reverses the recorded steps in reverse order with the same engine. It refuses each target whose state differs from what the run left, names the steps no provider can reverse, and exits non-zero when anything was not reversed.
 
@@ -165,7 +165,7 @@ A non-fatal variant of the fault reader walks the frame-pointer chain and resolv
 - **R5** The preview child runs under Landlock with writes denied outside its overlay store. A program linking foreign code is refused in preview where Landlock is unavailable.
 - **R6** One planned-writes engine (journal, preimages, identity-checked publish, undo) used by run apply/undo, codemods, `jet new`, `jet build --import` and `jet generate`.
 - **R7** A bounded run store `.jet/runs/` with eviction, and refusal of evicted runs by name.
-- **R8** Plans print and serialise digests and sizes only; blobs are stored mode 0600.
+- **R8** Plans print and serialize digests and sizes only; blobs are stored mode 0600.
 - **R9** Diagnostics for stale plans, changed programs, changed undo targets and unknown or evicted runs, each with a failure-path case.
 
 ---

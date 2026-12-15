@@ -1,7 +1,8 @@
 # Jet CLI reference
 
 `jet help --all` and `Compiler/JetFoundation/Source/Registry/CLICommands.jet` are the
-source of truth for every command, subcommand, and flag.
+source of truth for every command, subcommand, and flag (shared terms live in
+[the vocabulary](../vocabulary.md)).
 (Full historical prose lives in git history:
 `git show 20be9d938a5:Docs/Spec/Reference/cli.md`.)
 

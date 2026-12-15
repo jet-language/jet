@@ -1383,30 +1383,26 @@ ecp_muladd: fn(grp: EcpGroup, m: bn.Mpi, p: Point, n: bn.Mpi, q: Point) -> Point
 // Tests.
 
 /// The bytes of a hex string.
-hex_bytes: fn(s: String) -> [U8] {
+unhex: fn(s: String) -> [U8] {
     ^out: [U8]{}
     digits: s.bytes()
     ^i: 0
     loop i + 1 < digits.len() {
-        out.push(U8{hex_digit(digits[i]) * 16 + hex_digit(digits[i + 1])})
+        a: Int{digits[i]}
+        b: Int{digits[i + 1]}
+        ha: if a >= 97 { a - 87 } else if a >= 65 { a - 55 } else { a - 48 }
+        hb: if b >= 97 { b - 87 } else if b >= 65 { b - 55 } else { b - 48 }
+        out.push(U8{ha * 16 + hb})
         i += 2
     }
     out
 }
 
-/// The value of one hex digit.
-hex_digit: fn(c: U8) -> Int {
-    v: Int{c}
-    if v >= 97 { return v - 87 }
-    if v >= 65 { return v - 55 }
-    v - 48
-}
-
 /// The X25519 or X448 function of RFC 7748 section 5 on hex strings.
 x_function: fn(id: GroupID, scalar: String, u: String) -> [U8] {
     ^key: keypair_new()
-    load_key(id, ^key, hex_bytes(scalar)) !! panic("load_key: {err.debug()}")
-    pt: point_read_binary(key.grp, hex_bytes(u)) !! panic("point_read_binary: {err.debug()}")
+    load_key(id, ^key, unhex(scalar)) !! panic("load_key: {err.debug()}")
+    pt: point_read_binary(key.grp, unhex(u)) !! panic("point_read_binary: {err.debug()}")
     ^none: NoRNG{}
     r: mul_internal(key.grp, key.d, pt, ^none, false) !! panic("mul: {err.debug()}")
     point_write_binary(key.grp, r, .Uncompressed, 64) !! panic("write: {err.debug()}")
@@ -1414,14 +1410,14 @@ x_function: fn(id: GroupID, scalar: String, u: String) -> [U8] {
 
 #Test("X25519 matches the RFC 7748 section 5.2 vectors") {
     one: x_function(.Curve25519, "a546e36bf0527c9d3b16154b82465edd62144c0ac1fc5a18506a2244ba449ac4", "e6db6867583030db3594c1a424b15f7c726624ec26b3353b10a903a6d0ab1c4c")
-    assert(one == hex_bytes("c3da55379de9c6908e94ea4df28d084f32eccf03491c71f754b4075577a28552"))
+    assert(one == unhex("c3da55379de9c6908e94ea4df28d084f32eccf03491c71f754b4075577a28552"))
     two: x_function(.Curve25519, "4b66e9d4d1b4673c5ad22691957d6af5c11b6421e0ea01d42ca4169e7918ba0d", "e5210f12786811d3f4b7959d0538ae2c31dbe7106fc03c3efc4cd549c715a493")
-    assert(two == hex_bytes("95cbde9476e8907d7aade45cb4b873f88b595a68799fa152e6f8f7647aac7957"))
+    assert(two == unhex("95cbde9476e8907d7aade45cb4b873f88b595a68799fa152e6f8f7647aac7957"))
 }
 
 #Test("X448 matches the RFC 7748 section 5.2 vector") {
     out: x_function(.Curve448, "3d262fddf9ec8e88495266fea19a34d28882acef045104d0d1aae121700a779c984c24f8cdd78fbff44943eba368f54b29259a4f1c600ad3", "06fce640fa3487bfda5f6cf2d5263f8aad88334cbd07437f020f08f9814dc031ddbdc38c19c6da2583fa5429db94ada18aa7a7fb4ef8a086")
-    assert(out == hex_bytes("ce3e4ff95a60dc6697da1db1d85e6afbdf79b50a2412d7546d5f239fe14fbaadeb445fc66a01b0779d98223961111e21766282f73dd96b6f"))
+    assert(out == unhex("ce3e4ff95a60dc6697da1db1d85e6afbdf79b50a2412d7546d5f239fe14fbaadeb445fc66a01b0779d98223961111e21766282f73dd96b6f"))
 }
 
 /// Whether check_pubkey refuses pt as an invalid key.
@@ -1434,18 +1430,18 @@ rejected_as_invalid: fn(grp: EcpGroup, pt: Point) -> Bool {
     grp: group_load(.Curve25519) !! panic("load")
     low_order: [String]{"0000000000000000000000000000000000000000000000000000000000000000", "0100000000000000000000000000000000000000000000000000000000000000", "ecffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff7f", "e0eb7a7c3b41b8ae1656e3faf19fc46ada098deb9c32b1fd866205165f49b800", "5f9c95bca3508c24b1d0b1559c83ef5b04445cc4581c8e86d8224eddd09f1157", "edffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff7f"}
     loop u in low_order {
-        pt: point_read_binary(grp, hex_bytes(u)) !! panic("read")
+        pt: point_read_binary(grp, unhex(u)) !! panic("read")
         assert(rejected_as_invalid(grp, pt))
     }
 }
 
 #Test("the P-256 public key of the RFC 6979 A.2.5 private key") {
     ^key: keypair_new()
-    load_key(.Secp256r1, ^key, hex_bytes("c9afa9d845ba75166b5c215767b1d6934e50c3db36e89b127b8a622b120f6721")) !! panic("load")
+    load_key(.Secp256r1, ^key, unhex("c9afa9d845ba75166b5c215767b1d6934e50c3db36e89b127b8a622b120f6721")) !! panic("load")
     ^none: NoRNG{}
     q: mul_internal(key.grp, key.d, key.grp.g, ^none, false) !! panic("mul")
     out: point_write_binary(key.grp, q, .Uncompressed, ECP_MAX_PT_LEN) !! panic("write")
-    assert(out == hex_bytes("0460fed4ba255a9d31c961eb74c6356d68c049b8923b61fa6ce669622e60f29fb67903fe1008b8bc99a41ae9e95628bc64f2f1b20c2d7e9f5177a3c294d4462299"))
+    assert(out == unhex("0460fed4ba255a9d31c961eb74c6356d68c049b8923b61fa6ce669622e60f29fb67903fe1008b8bc99a41ae9e95628bc64f2f1b20c2d7e9f5177a3c294d4462299"))
 }
 
 /// A fixed byte stream for tests.

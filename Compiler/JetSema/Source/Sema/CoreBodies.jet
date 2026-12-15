@@ -229,15 +229,23 @@ sema_core_bodies_match: fn(bodies: SemaCoreBodies?, graph: SemaRegistrationGraph
 // jobs the threads check (sema_check_parallel_jobs,
 // sema_check_parallel_method_jobs) leave them out.
 sema_core_bodies_held: fn(graph: SemaRegistrationGraph, row: SemaRegistrationModule) -> Bool {
-    graph.core_bodies_held && sema_core_body_module(row)
+    if graph.core_bodies_held && sema_core_body_module(row) { return true }
+    idx: Int{row.module_identity.id}
+    if idx >= 0 && idx < graph.module_rows.len() {
+        mod_row: graph.module_rows[idx]
+        if mod_row >= 0 && mod_row < graph.inc_held_modules.len() && graph.inc_held_modules[mod_row] {
+            return true
+        }
+    }
+    false
 }
 
-// Does the Core library's check capture the function checks of module
-// `module_index`, a Core module?
+// Does the Core library's check or the opt-in incremental cache capture the
+// function checks of module `module_index`?
 sema_core_body_capturing: fn(program: SemaProgramTables, module_index: Int) -> Bool {
     graph: program.registration_graph
-    if !graph.core_seal { return false }
-    sema_core_body_module(graph.modules[module_index])
+    if graph.core_seal && sema_core_body_module(graph.modules[module_index]) { return true }
+    module_index >= 0 && module_index < graph.inc_capture_modules.len() && graph.inc_capture_modules[module_index]
 }
 
 // Starts recording what the module pass's next function demands
@@ -573,7 +581,19 @@ sema_core_body_loaded: fn(program: SemaProgramTables, host_hooks: SemaRegistrati
 
 sema_core_body_load: fn(program: SemaProgramTables, hooks: SemaRegistrationHostHooks, cache: ^SemaCoreBodiesCache, module_index: Int, owner_id: SymbolID, type_delta: ^[InternerDelta]) -> SemaParallelBody? {
     graph: program.registration_graph
-    if graph.core_seal || !sema_core_body_module(graph.modules[module_index]) { return None }
+    if !sema_core_body_module(graph.modules[module_index]) {
+        if module_index >= 0 && module_index < graph.inc_held_modules.len() && graph.inc_held_modules[module_index] && module_index < cache.inc_bodies.len() && cache.inc_bodies[module_index] != None {
+            taken: sema_core_body_ahead_take(^cache, owner_id, ^type_delta)
+            if taken != None { return taken }
+            key: symbol_table_key(graph.symbols, owner_id)
+            position: sema_core_bodies_position(cache.inc_bodies[module_index], key) ?? return None
+            ^inc_read: 0
+            ^inc_unread: [String]{}
+            return sema_core_body_read(cache.inc_bodies[module_index], None, graph, position, ^inc_read, ^cache.reader, ^type_delta, ^inc_unread)
+        }
+        return None
+    }
+    if graph.core_seal { return None }
     key: symbol_table_key(graph.symbols, owner_id)
     if sema_core_body_stands_in(graph, key) { return None }
     taken: sema_core_body_ahead_take(^cache, owner_id, ^type_delta)
@@ -601,8 +621,10 @@ sema_core_body_ahead_take: fn(cache: ^SemaCoreBodiesCache, owner: SymbolID, type
     if !cache.ahead.has_key(owner.id) { return None }
     displaced: cache.ahead.add(owner.id, None) ?? return None
     ^row: displaced.move() ?? return None
-    cache.read += row.size
-    sema_core_body_mark_loaded(^cache.loaded, row.position)
+    if row.is_core {
+        cache.read += row.size
+        sema_core_body_mark_loaded(^cache.loaded, row.position)
+    }
     loop row.type_delta.len() > 0 {
         delta: row.type_delta.pop() ?? break
         type_delta.push(^^delta)
@@ -753,7 +775,7 @@ sema_core_body_decode: fn(bytes: [U8], at: Int, graph: SemaRegistrationGraph, po
 // decode in about 2.2 ms, longer than a compile's first spawn and join of a
 // task, which starts a carrier, takes (1.76 ms, the median of 21 runs; 0.34
 // ms at best). With carriers running a spawn and join takes 11 to 18 µs.
-SEMA_CORE_BODIES_AHEAD_BYTES_PER_THREAD: 262144
+SEMA_CORE_BODIES_AHEAD_BYTES_PER_THREAD: 65536
 
 // The most record bytes sema_core_bodies_ahead holds read and not yet taken
 // by a compiler thread, as the records of their mean size that hold this
@@ -770,6 +792,7 @@ SemaCoreBodyRecord: struct {
     at: Int,
     size: Int,
     bytes: [U8]{[U8]{}},
+    module_index: Int{-1},
 }
 
 // A packet sema_core_bodies_ahead decoded, waiting for the module pass to
@@ -780,6 +803,7 @@ SemaCoreBodyAhead: struct {
     position: Int,
     size: Int,
     type_delta: [InternerDelta],
+    is_core: Bool{true},
 }
 
 // A record a compiler thread of sema_core_bodies_ahead decoded, its bytes
@@ -798,14 +822,43 @@ SemaCoreBodiesAheadKey: struct {
     module_index: Int,
 }
 
+priv sema_inc_bodies_any_held: fn(graph: SemaRegistrationGraph, cache: SemaCoreBodiesCache) -> Bool {
+    limit: if cache.inc_bodies.len() < graph.inc_held_modules.len() { cache.inc_bodies.len() } else { graph.inc_held_modules.len() }
+    loop mod_idx in 0..<limit {
+        if graph.inc_held_modules[mod_idx] && cache.inc_bodies[mod_idx] != None { return true }
+    }
+    false
+}
+
+priv sema_inc_bodies_ahead_find: fn(graph: SemaRegistrationGraph, cache: SemaCoreBodiesCache, records: ^[SemaCoreBodyRecord]) {
+    context: sema_core_bodies_context(graph)
+    limit: if cache.inc_bodies.len() < graph.inc_held_modules.len() { cache.inc_bodies.len() } else { graph.inc_held_modules.len() }
+    loop mod_idx in 0..<limit {
+        if !graph.inc_held_modules[mod_idx] { skip }
+        if cache.inc_bodies[mod_idx] == .Val(file) {
+            if file.head.context != context { skip }
+            loop position in 0..<file.head.count {
+                ^key_in: sema_core_bodies_record(file.bytes, sema_core_bodies_key_at(file.bytes, file.head, position))
+                key: body_codec_get_string(file.bytes, ^key_in)
+                if key_in.failed { skip }
+                owner: symbol_find(graph.symbols, key) ?? skip
+                at: sema_core_bodies_offset(file.bytes, file.head, position)
+                end: if position + 1 < file.head.count { sema_core_bodies_offset(file.bytes, file.head, position + 1) } else { file.bytes.len() }
+                records.push(SemaCoreBodyRecord{owner: owner, position: position, at: at, size: end - at, module_index: mod_idx})
+            }
+        }
+    }
+}
+
 // Reads ahead the packets a module pass loads: those of the functions
 // `wanted` (a Core demand wave's graph.core_wave_rows, or the bodies the
-// first body pass checks up front, sema_core_demand_index). A compile that
-// loads Core packets loads them on the module pass's thread, where the host
-// hooks are (sema_core_bodies_held), and decoding a record is most of a
-// load, so a pass of hundreds or thousands of loads would leave the other
-// threads idle. Before the pass this thread finds the records of those
-// functions that sema_core_body_load would load and reads them, and
+// first body pass checks up front, sema_core_demand_index), plus any held
+// incremental user-module body packets when `include_inc` is true. A compile
+// that loads Core or incremental packets loads them on the module pass's
+// thread, where the host hooks are (sema_core_bodies_held), and decoding a
+// record is most of a load, so a pass of hundreds or thousands of loads would
+// leave the other threads idle. Before the pass this thread finds the records
+// of those functions that sema_core_body_load would load and reads them, and
 // compiler threads decode each as soon as it is read, each with a reader of
 // its own, into SemaRegistrationHostHooks.core_bodies_ahead
 // (sema_core_bodies_ahead_load); sema_core_body_load takes each at its
@@ -816,14 +869,21 @@ SemaCoreBodiesAheadKey: struct {
 // (BodyCodecIn.spellings), so a spelling is one String per thread that read
 // it. The pass's end drops what it did not take
 // (sema_core_bodies_ahead_drop).
-sema_core_bodies_ahead: fn(graph: SemaRegistrationGraph, wanted: ^^[SemaCoreBodiesAheadKey], hooks: SemaRegistrationHostHooks, cache: ^SemaCoreBodiesCache, threads: CompilerThreads) Err! {
-    if graph.core_seal || !graph.core_bodies_held || compiler_threads_limit(threads) < 2 {
+sema_core_bodies_ahead: fn(graph: SemaRegistrationGraph, wanted: ^^[SemaCoreBodiesAheadKey], hooks: SemaRegistrationHostHooks, cache: ^SemaCoreBodiesCache, threads: CompilerThreads, include_inc: Bool{false}) Err! {
+    has_inc: include_inc && sema_inc_bodies_any_held(graph, cache)
+    if graph.core_seal || (!graph.core_bodies_held && !has_inc) || compiler_threads_limit(threads) < 2 {
         return
     }
-    ^sorted: wanted.move()
-    // In key order, the bodies file's record order.
-    sorted.sort_by(fn(left: SemaCoreBodiesAheadKey, right: SemaCoreBodiesAheadKey) { left.key <=> right.key })
-    found: sema_core_bodies_ahead_find(hooks, graph, sorted)
+    ^found: [SemaCoreBodyRecord]{}
+    if graph.core_bodies_held {
+        ^sorted: wanted.move()
+        // In key order, the bodies file's record order.
+        sorted.sort_by(fn(left: SemaCoreBodiesAheadKey, right: SemaCoreBodiesAheadKey) { left.key <=> right.key })
+        found = sema_core_bodies_ahead_find(hooks, graph, sorted)
+    }
+    if has_inc {
+        sema_inc_bodies_ahead_find(graph, cache, ^found)
+    }
     sema_core_bodies_ahead_load(graph, hooks, ^cache, ^^found, threads)!
 }
 
@@ -882,11 +942,11 @@ sema_core_bodies_ahead_load: fn(graph: SemaRegistrationGraph, hooks: SemaRegistr
     held: SEMA_CORE_BODIES_AHEAD_HELD_BYTES * records.len() /% work
     { sender: feed, receiver: taken }: channel<SemaCoreBodyRecord>(capacity: if held < 1 { 1 } else { held })
     ^decoded: [SemaCoreBodyDecoded]{}
-    sema_core_bodies_ahead_stream(graph, hooks, ^^records, ^^feed, ^^taken, decoders, ^decoded)!
+    sema_core_bodies_ahead_stream(graph, hooks, cache.inc_bodies, ^^records, ^^feed, ^^taken, decoders, ^decoded)!
     loop {
         entry: decoded.pop() ?? break
         packet: entry.packet.move() ?? skip
-        cache.ahead[entry.record.owner.id] = Val(SemaCoreBodyAhead{packet: packet.move(), position: entry.record.position, size: entry.record.size, type_delta: entry.type_delta.move()})
+        cache.ahead[entry.record.owner.id] = Val(SemaCoreBodyAhead{packet: packet.move(), position: entry.record.position, size: entry.record.size, type_delta: entry.type_delta.move(), is_core: entry.record.module_index < 0})
     }
 }
 
@@ -895,11 +955,11 @@ sema_core_bodies_ahead_load: fn(graph: SemaRegistrationGraph, hooks: SemaRegistr
 // thread holds none and a send fails once every thread is gone), and this
 // thread's reads of `found` into `feed` (sema_core_bodies_ahead_feed). Each
 // thread's decoded records join `decoded` as it joins.
-sema_core_bodies_ahead_stream: fn(graph: SemaRegistrationGraph, hooks: SemaRegistrationHostHooks, found: ^^[SemaCoreBodyRecord], feed: ^^Sender<SemaCoreBodyRecord>, taken: ^^Receiver<SemaCoreBodyRecord>, decoders: Int, decoded: ^[SemaCoreBodyDecoded]) Err! {
+sema_core_bodies_ahead_stream: fn(graph: SemaRegistrationGraph, hooks: SemaRegistrationHostHooks, inc_bodies: [SemaCoreBodies?], found: ^^[SemaCoreBodyRecord], feed: ^^Sender<SemaCoreBodyRecord>, taken: ^^Receiver<SemaCoreBodyRecord>, decoders: Int, decoded: ^[SemaCoreBodyDecoded]) Err! {
     if decoders <= 1 {
         sema_core_bodies_ahead_last: #Task(.Group) {
             last: #Task sema_core_bodies_ahead_decoder(graph, ^^taken)
-            sema_core_bodies_ahead_feed(hooks, ^^found, ^^feed)
+            sema_core_bodies_ahead_feed(hooks, inc_bodies, ^^found, ^^feed)
             thread: compiler_threads_joined(last)
             loop entry in thread.move() { decoded.push(entry) }
         }
@@ -907,7 +967,7 @@ sema_core_bodies_ahead_stream: fn(graph: SemaRegistrationGraph, hooks: SemaRegis
     }
     sema_core_bodies_ahead_threads: #Task(.Group) {
         head: #Task sema_core_bodies_ahead_decoder(graph, taken.copy())
-        sema_core_bodies_ahead_stream(graph, hooks, ^^found, ^^feed, ^^taken, decoders - 1, ^decoded)!
+        sema_core_bodies_ahead_stream(graph, hooks, inc_bodies, ^^found, ^^feed, ^^taken, decoders - 1, ^decoded)!
         thread: compiler_threads_joined(head)
         loop entry in thread.move() { decoded.push(entry) }
     }
@@ -919,15 +979,28 @@ sema_core_bodies_ahead_stream: fn(graph: SemaRegistrationGraph, hooks: SemaRegis
 // sender drops at the end, so the threads stop once they took the last. A
 // record that does not read is not read ahead: its function's turn reads it
 // again and notes it (sema_core_body_read).
-sema_core_bodies_ahead_feed: fn(hooks: SemaRegistrationHostHooks, found: ^^[SemaCoreBodyRecord], feed: ^^Sender<SemaCoreBodyRecord>) {
+sema_core_bodies_ahead_feed: fn(hooks: SemaRegistrationHostHooks, inc_bodies: [SemaCoreBodies?], found: ^^[SemaCoreBodyRecord], feed: ^^Sender<SemaCoreBodyRecord>) {
     ^pending: found.move()
     // Popped from the end, so read in key order.
     pending.reverse()
     loop {
         ^record: pending.pop() ?? break
-        record.bytes = sema_core_bodies_ahead_bytes(hooks, record.at, record.size) ?? skip
+        record.bytes = if record.module_index >= 0 {
+            sema_inc_bodies_ahead_bytes(inc_bodies, record.module_index, record.at, record.size) ?? skip
+        } else {
+            sema_core_bodies_ahead_bytes(hooks, record.at, record.size) ?? skip
+        }
         feed.send(^^record) !! break
     }
+}
+
+priv sema_inc_bodies_ahead_bytes: fn(inc_bodies: [SemaCoreBodies?], module_index: Int, at: Int, size: Int) -> [U8]? {
+    if module_index >= 0 && module_index < inc_bodies.len() {
+        if inc_bodies[module_index] == .Val(file) {
+            return Val(file.bytes.slice(at, at + size))
+        }
+    }
+    None
 }
 
 // The `size` bytes of the record at byte `at` of the bodies file: read

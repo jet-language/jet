@@ -34,7 +34,7 @@ Lanes: struct<T: Numeric, N: Int> { lanes: [T#N] }
 | Arm SVE ACLE | `svfloat32_t`: a sizeless type whose lane count is known only at run time |
 | Zig | `@Vector(n, T)` |
 
-Each is one parameterised type, not a named family, which supports the claim.
+Each is one parameterized type, not a named family, which supports the claim.
 
 ## Prototype proof
 

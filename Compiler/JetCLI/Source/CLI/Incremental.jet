@@ -1,0 +1,220 @@
+// Opt-in incremental compilation cache activation for JetCLI.
+//
+// Caching is OFF by default so cold compiles remain untouched and honest.
+// It activates ONLY when `--incremental`, `--incremental-dir DIR`,
+// `JET_INCREMENTAL=1`, or `JET_INCREMENTAL_DIR=DIR` is supplied. When active
+// without an explicit directory, entries live under
+// `$JET_SCRATCH_ROOT/incremental/<workspace-hash>` when `JET_SCRATCH_ROOT` is
+// set, else `<workspace-root>/.jet/cache/incremental`.
+use {
+    inc_cli_files: core.files
+    inc_cli_sys: core.sys
+    jet_driver.[
+        JetDriverAuthorizedSourceFile,
+        JetDriverAuthorizedSourceRoot,
+        JetDriverAuthorizedSourceSnapshot,
+        JetDriverCompileMode,
+        JetDriverCoreSource,
+    ]
+    jet_environment_names.[ENV_JET_SCRATCH_ROOT]
+    jet_foundation.[BuildOptions, build_options_value, sha256_hex]
+    jet_ir.[IRX64IncrementalConfig]
+}
+
+// Entry package root directory from an authorized source snapshot.
+jet_cli_incremental_root: fn(snapshot: JetDriverAuthorizedSourceSnapshot) -> String {
+    loop root in snapshot.roots {
+        if root.identity == snapshot.entry_root_identity {
+            return "{root.canonical_path}"
+        }
+    }
+    ""
+}
+
+// Pure cache-directory resolver: returns "" when incremental mode is OFF.
+jet_cli_incremental_resolve_dir: fn(enabled: Bool, explicit_dir: String, scratch_root: String, workspace_root: String) -> String {
+    if explicit_dir != "" { return "{explicit_dir}" }
+    if !enabled { return "" }
+    if scratch_root != "" {
+        ws_key: sha256_hex(if workspace_root != "" { workspace_root } else { "." }).slice(0..<16)
+        return "{scratch_root}/incremental/{ws_key}"
+    }
+    if workspace_root != "" { return "{workspace_root}/.jet/cache/incremental" }
+    ".jet/cache/incremental"
+}
+
+// Resolves the active incremental cache directory for this CLI invocation, or
+// "" when incremental caching is OFF (the default).
+jet_cli_incremental_dir: fn(workspace_root: String) -[FS, Env, Exec.Args]> String {
+    explicit: jet_cli_control_text("incremental_dir") ?? ""
+    if explicit != "" { return explicit }
+    if !jet_cli_control_on("incremental") { return "" }
+    scratch: inc_cli_sys.get(ENV_JET_SCRATCH_ROOT) ?? ""
+    jet_cli_incremental_resolve_dir(true, "", scratch, workspace_root)
+}
+
+// Compiler identity string for namespacing incremental cache entries,
+// preferring an already-probed stamped identity (`jet_cli_compiler_identity()`).
+// Falls back to executable path + size + mtime on unstamped dev binaries, or
+// "" (disabling cache fail-closed) if unreadable.
+jet_cli_incremental_compiler_id_with: fn(stamped: String?) -[FS, Env]> String {
+    if stamped == .Val(id) && id != "" { return "{id}" }
+    exe: inc_cli_sys.executable()
+    if exe == "" { return "" }
+    if inc_cli_files.stat(exe) == .Ok(st) {
+        mtime: st.modified.to_unix_ns() !! 0
+        sig: "{exe}|{st.size}|{mtime}"
+        return "exe:{sha256_hex(sig)}"
+    }
+    ""
+}
+
+// Compiler identity string for namespacing incremental cache entries. Prefers
+// the stamped compiler identity; falls back to executable path + size + mtime
+// on unstamped dev binaries, or "" (disabling cache fail-closed) if unreadable.
+jet_cli_incremental_compiler_id: fn() -[FS, Env]> String {
+    jet_cli_incremental_compiler_id_with(jet_cli_compiler_identity())
+}
+
+// Process-wide opt-in incremental cache settings resolved once before a
+// compile or batch. Strictly OFF (`enabled == false`) unless `--incremental`,
+// `--incremental-dir`, `JET_INCREMENTAL=1`, or `JET_INCREMENTAL_DIR` is
+// explicitly supplied. Plain Send-safe fields only.
+JetCLIIncrementalSession: struct {
+    enabled: Bool,
+    explicit_dir: String,
+    scratch_root: String,
+    compiler_identity: String,
+}
+
+// Resolves the process-wide opt-in incremental cache session once, reusing
+// `stamped_identity` (`jet_cli_compiler_identity()`) without re-probing.
+jet_cli_incremental_session: fn(stamped_identity: String?) -[FS, Env, Exec.Args]> JetCLIIncrementalSession {
+    explicit: jet_cli_control_text("incremental_dir") ?? ""
+    enabled: explicit != "" || jet_cli_control_on("incremental")
+    if !enabled {
+        return JetCLIIncrementalSession{enabled: false, explicit_dir: "", scratch_root: "", compiler_identity: ""}
+    }
+    scratch: if explicit == "" { inc_cli_sys.get(ENV_JET_SCRATCH_ROOT) ?? "" } else { "" }
+    cid: jet_cli_incremental_compiler_id_with(stamped_identity)
+    JetCLIIncrementalSession{
+        enabled: true,
+        explicit_dir: explicit,
+        scratch_root: scratch,
+        compiler_identity: cid,
+    }
+}
+
+// Resolves the active cache directory for `workspace_root` from a pre-resolved
+// session with zero CLI-control or environment re-reads; returns "" when OFF
+// or when compiler identity could not be established (fail-closed).
+jet_cli_incremental_session_dir: fn(session: JetCLIIncrementalSession, workspace_root: String) -> String {
+    if !session.enabled || session.compiler_identity == "" { return "" }
+    jet_cli_incremental_resolve_dir(true, session.explicit_dir, session.scratch_root, workspace_root)
+}
+
+// Builds the Layer 2 x64 incremental cache config for a native compilation.
+// Returns an empty (disabled) config when incremental mode is OFF.
+jet_cli_x64_incremental: fn(workspace_root: String, options: BuildOptions) -[FS, Env, Exec.Args]> IRX64IncrementalConfig {
+    dir: jet_cli_incremental_dir(workspace_root)
+    if dir == "" { return IRX64IncrementalConfig{} }
+    cid: jet_cli_incremental_compiler_id()
+    if cid == "" { return IRX64IncrementalConfig{} }
+    target: if options.target_machine != "" { "{options.target_machine}" } else { jet_cli_host_triple(inc_cli_sys.arch(), inc_cli_sys.name()) }
+    IRX64IncrementalConfig{
+        cache_dir: dir,
+        compiler_identity: cid,
+        target: target,
+        opt_level: jet_cli_native_level(options),
+        debug_info: build_options_value(options, "debug_info") != "false",
+    }
+}
+
+#Test("incremental cache directory is OFF by default and honors explicit dir, JET_SCRATCH_ROOT, and workspace fallback") {
+    assert_eq(jet_cli_incremental_resolve_dir(false, "", "", "/work/app"), "")
+    assert_eq(jet_cli_incremental_resolve_dir(false, "", "/scratch", "/work/app"), "")
+    assert_eq(jet_cli_incremental_resolve_dir(false, "/custom/inc", "/scratch", "/work/app"), "/custom/inc")
+    assert_eq(jet_cli_incremental_resolve_dir(true, "/custom/inc", "/scratch", "/work/app"), "/custom/inc")
+    assert_eq(jet_cli_incremental_resolve_dir(true, "", "", "/work/app"), "/work/app/.jet/cache/incremental")
+    assert_eq(jet_cli_incremental_resolve_dir(true, "", "", ""), ".jet/cache/incremental")
+    from_scratch: jet_cli_incremental_resolve_dir(true, "", "/mnt/scratch", "/work/app")
+    assert(from_scratch.starts_with("/mnt/scratch/incremental/"), "scratch path must sit under JET_SCRATCH_ROOT/incremental/")
+    assert(from_scratch != jet_cli_incremental_resolve_dir(true, "", "/mnt/scratch", "/work/other"), "different workspaces must isolate under JET_SCRATCH_ROOT")
+}
+
+#Test("incremental session is fail-closed when disabled or unidentifiable and preserves stamped compiler identity") {
+    disabled: JetCLIIncrementalSession{enabled: false, explicit_dir: "", scratch_root: "/mnt/scratch", compiler_identity: "jet@a0.0.47#abc"}
+    assert_eq(jet_cli_incremental_session_dir(disabled, "/work/repo"), "")
+
+    missing_id: JetCLIIncrementalSession{enabled: true, explicit_dir: "/tmp/inc", scratch_root: "", compiler_identity: ""}
+    assert_eq(jet_cli_incremental_session_dir(missing_id, "/work/repo"), "")
+
+    explicit_on: JetCLIIncrementalSession{enabled: true, explicit_dir: "/tmp/inc", scratch_root: "/mnt/scratch", compiler_identity: "jet@a0.0.47#abc"}
+    assert_eq(jet_cli_incremental_session_dir(explicit_on, "/work/repo"), "/tmp/inc")
+
+    scratch_on: JetCLIIncrementalSession{enabled: true, explicit_dir: "", scratch_root: "/mnt/scratch", compiler_identity: "jet@a0.0.47#abc"}
+    shared: jet_cli_incremental_session_dir(scratch_on, "/work/repo")
+    assert(shared.starts_with("/mnt/scratch/incremental/"), "batch session must sit under JET_SCRATCH_ROOT/incremental/")
+    assert_eq(shared, jet_cli_incremental_session_dir(scratch_on, "/work/repo"))
+
+    assert_eq(jet_cli_incremental_compiler_id_with(Val("jet@a0.0.47#deadbeef")), "jet@a0.0.47#deadbeef")
+}
+
+#Test("batched host request propagates opt-in incremental directory and compiler identity, and stays empty when OFF") {
+    entry: JetDriverAuthorizedSourceFile{path: "/work/app/main.jet", relative_path: "main.jet", identity: "entry", source: "main: fn() {{}}\n"}
+    root: JetDriverAuthorizedSourceRoot{canonical_path: "/work/app", identity: "root", allow_hardlinks: false, files: [JetDriverAuthorizedSourceFile]{entry}, foreign_cache_files: [JetDriverAuthorizedSourceFile]{}}
+    snapshot: JetDriverAuthorizedSourceSnapshot{roots: [JetDriverAuthorizedSourceRoot]{root}, entry_root_identity: "root", entry_path: "/work/app/main.jet"}
+    off_host: JetCLIBatchHostFacts{
+        host_os: "linux",
+        host_arch: "x86_64",
+        target_triple: "x86_64-unknown-linux-gnu",
+        host_cores: 4,
+        memory_available: Val(8589934592),
+        compiler_identity: Val("jet@a0.0.47#deadbeef"),
+        compiler_source: None,
+        core_interface_at: -1,
+        core_interface_size: 0,
+        has_native_session: false,
+        native_session_path: "",
+        native_session_embedded: false,
+        native_session_host_part: "",
+        recheck_verify: false,
+        tests_optional_env: false,
+        incremental_dir: "",
+        incremental_compiler_identity: "",
+        keep_going_enabled: false,
+        keep_going_skip: [String]{},
+        keep_going_report: None,
+    }
+    off_req: jet_cli_driver_request_with_host(snapshot, [JetDriverCoreSource]{}, Val(1), JetDriverCompileMode.Check, off_host, JetCLIBatchToolchainTree.Resolved{root: None}, false)
+    assert_eq(off_req.incremental_dir, "")
+    assert_eq(off_req.incremental_compiler_identity, "")
+    assert(off_req.host_facts.compiler_identity == Val("jet@a0.0.47#deadbeef"))
+
+    on_host: JetCLIBatchHostFacts{
+        host_os: "linux",
+        host_arch: "x86_64",
+        target_triple: "x86_64-unknown-linux-gnu",
+        host_cores: 4,
+        memory_available: Val(8589934592),
+        compiler_identity: Val("jet@a0.0.47#deadbeef"),
+        compiler_source: None,
+        core_interface_at: -1,
+        core_interface_size: 0,
+        has_native_session: false,
+        native_session_path: "",
+        native_session_embedded: false,
+        native_session_host_part: "",
+        recheck_verify: false,
+        tests_optional_env: false,
+        incremental_dir: "/tmp/jet-inc-batch",
+        incremental_compiler_identity: "jet@a0.0.47#deadbeef",
+        keep_going_enabled: true,
+        keep_going_skip: [String]{},
+        keep_going_report: None,
+    }
+    on_req: jet_cli_driver_request_with_host(snapshot, [JetDriverCoreSource]{}, Val(1), JetDriverCompileMode.Doc, on_host, JetCLIBatchToolchainTree.Resolved{root: None}, false)
+    assert_eq(on_req.incremental_dir, "/tmp/jet-inc-batch")
+    assert_eq(on_req.incremental_compiler_identity, "jet@a0.0.47#deadbeef")
+    assert(on_req.host_facts.compiler_identity == Val("jet@a0.0.47#deadbeef"))
+}

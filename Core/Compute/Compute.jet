@@ -33,8 +33,8 @@ use {
     core.prelude.[Transient]
 }
 
-// Marks audited read-only, effect-free Core compute operations admissible
-// inside a `#Kernel(.parallel)` body.
+/// Marks audited read-only, effect-free Core compute operations admissible
+/// inside a `#Kernel(.parallel)` body.
 priv KernelSafe: struct {
     impl Marker {
         sites: [.Function],
@@ -197,6 +197,11 @@ from_list: fn(values: [Float]) -> Tensor ComputeError! {
 /// ```
 priv __shape_cast: fn<T>(value: ^^T) -> T { value }
 
+priv __map_tensor: fn<S>(r: ^^Tensor ComputeError!, f: fn(^^Tensor) -> S) -> S ComputeError! {
+    t: r!
+    Ok(f(^^t))
+}
+
 priv __vec_impl: fn(length: Int, value: Float) -> Tensor ComputeError! {
     if length < 0 { return Err(ComputeError.Shape) }
     filled([Int]{length}, value, "CPU")!
@@ -237,10 +242,10 @@ priv compute_literal_nonneg_int: fn(expr: ExprInfo) -> String? {
     Val(digits)
 }
 
-// Lowers literal-extent `compute.vec(N, v)` / `compute.matrix(R, C, v)` calls
-// to their shape-typed `Vec<N>` / `Matrix<R, C>` Tensor aliases via `#code`.
-// Non-literal extents, wrong arities, labels, and explicit type arguments
-// return `None` so standard Jet call checking runs against `vec` / `matrix`.
+/// Lowers literal-extent `compute.vec(N, v)` / `compute.matrix(R, C, v)` calls
+/// to their shape-typed `Vec<N>` / `Matrix<R, C>` Tensor aliases via `#code`.
+/// Non-literal extents, wrong arities, labels, and explicit type arguments
+/// return `None` so standard Jet call checking runs against `vec` / `matrix`.
 priv ComputeShapeAlias: struct {
     impl Marker {
         sites: [.Function],
@@ -257,13 +262,7 @@ priv ComputeShapeAlias: struct {
                 val_expr: call.args[1].expr ?? return None
                 n_text: compute_literal_nonneg_int(len_expr) ?? return None
                 shape_ty: "Vec<{n_text}>"
-                return Val(#code {
-                    __r: if __vec_impl(#{len_expr}, #{val_expr}) == {
-                        .Ok(__t) -> Ok(__shape_cast<#{shape_ty}>(__t))
-                        .Err(__e) -> Err(__e)
-                    }
-                    __r
-                })
+                return Val(#code { __map_tensor<#{shape_ty}>(__vec_impl(#{len_expr}, #{val_expr}), fn(__t: ^^Tensor) -> #{shape_ty} { __shape_cast<#{shape_ty}>(^^__t) }) })
             }
             if leaf == "matrix" {
                 if call.args.len() != 3 { return None }
@@ -273,13 +272,7 @@ priv ComputeShapeAlias: struct {
                 r_text: compute_literal_nonneg_int(rows_expr) ?? return None
                 c_text: compute_literal_nonneg_int(cols_expr) ?? return None
                 shape_ty: "Matrix<{r_text}, {c_text}>"
-                return Val(#code {
-                    __r: if __matrix_impl(#{rows_expr}, #{cols_expr}, #{val_expr}) == {
-                        .Ok(__t) -> Ok(__shape_cast<#{shape_ty}>(__t))
-                        .Err(__e) -> Err(__e)
-                    }
-                    __r
-                })
+                return Val(#code { __map_tensor<#{shape_ty}>(__matrix_impl(#{rows_expr}, #{cols_expr}, #{val_expr}), fn(__t: ^^Tensor) -> #{shape_ty} { __shape_cast<#{shape_ty}>(^^__t) }) })
             }
             None
         }
@@ -3557,6 +3550,7 @@ priv compute_autodiff_body_lines: fn(spec: AutodiffCallSpec, sources: [String]) 
     lines
 }
 
+/// Lowers automatic-differentiation call sites (`gradient`, `value_and_gradient`, `jvp`, `vjp`) onto tape evaluation.
 priv AutodiffTapeLower: struct {
     impl Marker {
         sites: [.Function],

@@ -1352,8 +1352,8 @@ priv remote_send_once: fn(endpoint: String, headers: [http.Header], body: String
 priv remote_send_http: fn(endpoint: String, headers: [http.Header], body: String) -[Net, Time, Rand, Env.Read, FS.Read, State]> RemoteReply {
     ^sent: http.__request("POST", endpoint).__with_body(body)
     loop header in headers {
-        name: http.HeaderName.parse(header.name) !! return RemoteReply{status: 0, retry_after: None, text: "header name `{header.name}`: {err:Debug}"}
-        value: http.HeaderValue.parse(header.value) !! return RemoteReply{status: 0, retry_after: None, text: "header `{header.name}`: {err:Debug}"}
+        name: http.HeaderName.parse(header.name) !! return RemoteReply{status: 0, retry_after: None, text: "Header name `{header.name}`: {err:Debug}"}
+        value: http.HeaderValue.parse(header.value) !! return RemoteReply{status: 0, retry_after: None, text: "Header `{header.name}`: {err:Debug}"}
         sent = sent.__with_header(name, value)
     }
     response: sent.send() !! return RemoteReply{status: 0, retry_after: None, text: "{err:Debug}"}
@@ -9164,6 +9164,7 @@ priv app_enqueue_retries: fn(info: FunctionInfo) -> Int {
     APP_JOB_DEFAULT_RETRIES
 }
 
+/// Checks and lowers `app.enqueue` calls against mounted `#App.Job` method signatures.
 priv AppEnqueueRule: struct {
     impl Marker {
         sites: [.Function],
@@ -9228,8 +9229,8 @@ priv AppEnqueueRule: struct {
                 if method_args.len() != expected_arity {
                     reject(AppEnqueueShapeError{
                         what_text: "`{target.name}` expects {expected_arity} arguments, got {method_args.len()}",
-                        why_text: "each parameter of the queued `#App.Job` method receives one argument",
-                        fix_text: "pass all {expected_arity} arguments of `{target.name}`",
+                        why_text: "Each parameter of the queued `#App.Job` method receives one argument",
+                        fix_text: "Pass all {expected_arity} arguments of `{target.name}`",
                     })
                 }
                 loop idx in 0..<expected_arity {
@@ -11781,6 +11782,7 @@ priv app_rule_remote_internal: fn(call: CompilerCall) -> Bool {
     name == "__call" || name == "__call_value" || name == "__write" || name == "__write_value" || name == "__arg"
 }
 
+/// Checks and lowers remote service endpoint calls on `Remote<S>` clients.
 priv RemoteClientRule: struct {
     impl Marker {
         sites: [.Type],
@@ -11802,23 +11804,23 @@ priv RemoteClientRule: struct {
                     if call.type_args.len() != 0 {
                         reject(AppTypeArgError{
                             what_text: "`{method_name}` does not take type arguments",
-                            why_text: "a remote endpoint call has a concrete signature with no method type parameters",
-                            fix_text: "remove the type arguments from `{method_name}`",
+                            why_text: "A remote endpoint call has a concrete signature with no method type parameters",
+                            fix_text: "Remove the type arguments from `{method_name}`",
                         }, at: call.name)
                     }
                     if !app_rule_method_concrete(decl) {
                         reject(AppMountError{
                             what_text: "`{shown}.{method_name}` needs read-only self, read parameters and a concrete signature",
-                            why_text: "a remote call sends its arguments to the server as data and runs the method on the server's service",
-                            fix_text: "write `{method_name}: fn(self, ...)` with read parameters and without method type parameters",
+                            why_text: "A remote call sends its arguments to the server as data and runs the method on the server's service",
+                            fix_text: "Write `{method_name}: fn(self, ...)` with read parameters and without method type parameters",
                         }, at: call.name)
                     }
                     wanted: decl.signature.params.len() - 1
                     if call.args.len() != wanted {
                         reject(AppCallShapeError{
                             what_text: "`{method_name}` expects {wanted} arguments, got {call.args.len()}",
-                            why_text: "a remote call passes one argument for each parameter of the endpoint method",
-                            fix_text: "pass {wanted} arguments to `{method_name}`",
+                            why_text: "A remote call passes one argument for each parameter of the endpoint method",
+                            fix_text: "Pass {wanted} arguments to `{method_name}`",
                         }, at: call.name)
                     }
                     loop idx in 0..<call.args.len() {
@@ -11827,8 +11829,8 @@ priv RemoteClientRule: struct {
                         if app_rule_arg_is_spread(call.args[idx]) || wrong_label {
                             reject(AppCallShapeError{
                                 what_text: "`{shown}.{method_name}` takes its arguments in order",
-                                why_text: "a remote call checks each argument against the parameter in its place",
-                                fix_text: "pass `{param_name}` as argument {idx + 1}, without a spread or another label",
+                                why_text: "A remote call checks each argument against the parameter in its place",
+                                fix_text: "Pass `{param_name}` as argument {idx + 1}, without a spread or another label",
                             }, at: call.args[idx])
                         }
                     }
@@ -11939,6 +11941,7 @@ priv RemoteClientRule: struct {
     }
 }
 
+/// Checks and lowers `app.endpoints<S>()` calls to the service's endpoint list.
 priv AppEndpointsRule: struct {
     impl Marker {
         sites: [.Function],
@@ -11948,14 +11951,14 @@ priv AppEndpointsRule: struct {
                 reject(AppCallShapeError{
                     what_text: "`endpoints` expects 0 arguments, got {call.args.len()}",
                     why_text: "`endpoints<S>()` lists the endpoints of service `S` and takes no value arguments",
-                    fix_text: "remove the arguments and write `endpoints<S>()`",
+                    fix_text: "Remove the arguments and write `endpoints<S>()`",
                 })
             }
             if call.type_args.len() != 1 {
                 reject(AppTypeArgError{
                     what_text: "`endpoints` expects exactly one type argument, got {call.type_args.len()}",
                     why_text: "`endpoints<S>()` lists the endpoints of one service, `S`",
-                    fix_text: "write `endpoints<S>()` with the service as its type argument",
+                    fix_text: "Write `endpoints<S>()` with the service as its type argument",
                 })
             }
             service_ty: call.type_args[0]
@@ -11963,7 +11966,7 @@ priv AppEndpointsRule: struct {
                 reject(AppTypeArgError{
                     what_text: "`{service_ty.name}` names no service struct, so `endpoints` has no endpoints to list",
                     why_text: "`endpoints<S>()` lists the marked methods of the struct `S`",
-                    fix_text: "name the service struct as the type argument",
+                    fix_text: "Name the service struct as the type argument",
                 })
             }
         }
@@ -11997,6 +12000,7 @@ priv app_rule_first_unpassed: fn(count: Int, slots: [Int]) -> Int {
     -1
 }
 
+/// Checks and lowers `app.url_of`, `app.go`, `app.notify`, and `app.presence` screen address calls.
 priv AppAddressRule: struct {
     impl Marker {
         sites: [.Function],
@@ -12007,7 +12011,7 @@ priv AppAddressRule: struct {
                 reject(AppTypeArgError{
                     what_text: "`{member}` does not take type arguments",
                     why_text: "`{member}` infers the screen state from its value argument",
-                    fix_text: "remove the type arguments from `{member}`",
+                    fix_text: "Remove the type arguments from `{member}`",
                 })
             }
             here: member == "notify" && app_rule_notify_here(call.args)
@@ -12017,7 +12021,7 @@ priv AppAddressRule: struct {
                 reject(AppCallShapeError{
                     what_text: "`{member}` expects {params.len()} arguments, got {call.args.len()}",
                     why_text: shape,
-                    fix_text: "pass {params.len()} arguments to `{member}`",
+                    fix_text: "Pass {params.len()} arguments to `{member}`",
                 })
             }
             ^slots: [Int]{}
@@ -12028,15 +12032,15 @@ priv AppAddressRule: struct {
                     reject(AppCallShapeError{
                         what_text: "`{member}` can't spread its arguments",
                         why_text: shape,
-                        fix_text: "pass each argument",
+                        fix_text: "Pass each argument",
                     }, at: arg)
                 }
                 slot: if arg.label == .Val(lbl) { params.index_of(lbl) ?? -1 } else { app_rule_first_unpassed(params.len(), slots) }
                 if slot < 0 || slots.contains(slot) {
                     reject(AppCallShapeError{
-                        what_text: "this argument of `{member}` names no parameter left to pass",
+                        what_text: "This argument of `{member}` names no parameter left to pass",
                         why_text: shape,
-                        fix_text: "pass each parameter once",
+                        fix_text: "Pass each parameter once",
                     }, at: arg)
                 }
                 if slot == state_slot { state_arg_idx = idx }
@@ -12132,6 +12136,7 @@ priv AppAddressRule: struct {
     }
 }
 
+/// Checks and lowers `app.current<V>()` calls to read the active screen state.
 priv AppCurrentRule: struct {
     impl Marker {
         sites: [.Function],
@@ -12141,14 +12146,14 @@ priv AppCurrentRule: struct {
                 reject(AppCallShapeError{
                     what_text: "`current` expects 0 arguments, got {call.args.len()}",
                     why_text: "`current<V>()` gives the state of the screen open now when it is a `V`",
-                    fix_text: "remove the arguments and write `current<V>()`",
+                    fix_text: "Remove the arguments and write `current<V>()`",
                 })
             }
             if call.type_args.len() != 1 {
                 reject(AppCallShapeError{
                     what_text: "`current` names no state",
                     why_text: "`current<V>()` gives the state of the screen open now when it is a `V`",
-                    fix_text: "name the state: `current<V>()`",
+                    fix_text: "Name the state: `current<V>()`",
                 })
             }
             ty: call.type_args[0]
@@ -12174,9 +12179,9 @@ priv AppCurrentRule: struct {
 
 priv app_rule_graph_mount_refused: fn(method_name: String, what: String) -> AppMountError {
     AppMountError{
-        what_text: "the app graph can't mount `{method_name}`, which is {what}",
-        why_text: "the app graph runs on every target and answers only the calls of its clients' Remotes; {what} answers the server alone",
-        fix_text: "mount the service on the server's `web.App` as well, which serves its webhooks, schedules and routes",
+        what_text: "The app graph can't mount `{method_name}`, which is {what}",
+        why_text: "The app graph runs on every target and answers only the calls of its clients' Remotes; {what} answers the server alone",
+        fix_text: "Mount the service on the server's `web.App` as well, which serves its webhooks, schedules and routes",
     }
 }
 
@@ -12194,26 +12199,26 @@ priv app_rule_check_graph_api: fn(call: CompilerCall) -> AppGraphFinding? {
     ^has_max: false
     loop arg in call.args {
         if app_rule_arg_is_spread(arg) {
-            return Val(.CallShape{diag: AppCallShapeError{what_text: "`.api` can't spread its arguments", why_text: shape, fix_text: "pass each argument"}, at: Val(arg.copy())})
+            return Val(.CallShape{diag: AppCallShapeError{what_text: "`.api` can't spread its arguments", why_text: shape, fix_text: "Pass each argument"}, at: Val(arg.copy())})
         }
         if arg.label == .Val(lbl) {
             if lbl == "max_upload" && !has_max {
                 has_max = true
                 skip
             }
-            return Val(.CallShape{diag: AppCallShapeError{what_text: "`.api` has no parameter `{lbl}`", why_text: shape, fix_text: "remove the `{lbl}:` argument"}, at: Val(arg.copy())})
+            return Val(.CallShape{diag: AppCallShapeError{what_text: "`.api` has no parameter `{lbl}`", why_text: shape, fix_text: "Remove the `{lbl}:` argument"}, at: Val(arg.copy())})
         }
         pos_count += 1
     }
     if pos_count != 1 {
-        return Val(.CallShape{diag: AppCallShapeError{what_text: "`api` expects 1 argument, got {pos_count}", why_text: shape, fix_text: "pass the service's path: `.api<S>(path)`"}, at: None})
+        return Val(.CallShape{diag: AppCallShapeError{what_text: "`api` expects 1 argument, got {pos_count}", why_text: shape, fix_text: "Pass the service's path: `.api<S>(path)`"}, at: None})
     }
     if call.type_args.len() != 1 {
-        return Val(.CallShape{diag: AppCallShapeError{what_text: "`.api` names no service", why_text: shape, fix_text: "name the service: `.api<S>(path)`"}, at: None})
+        return Val(.CallShape{diag: AppCallShapeError{what_text: "`.api` names no service", why_text: shape, fix_text: "Name the service: `.api<S>(path)`"}, at: None})
     }
     svc_ty: call.type_args[0]
     if svc_ty.type_info() == None {
-        return Val(.CallShape{diag: AppCallShapeError{what_text: "`.api<{svc_ty.name}>` names no service struct", why_text: shape, fix_text: "name a struct whose methods `#App.Public` or `#App.SignedIn` marks"}, at: None})
+        return Val(.CallShape{diag: AppCallShapeError{what_text: "`.api<{svc_ty.name}>` names no service struct", why_text: shape, fix_text: "Name a struct whose methods `#App.Public` or `#App.SignedIn` marks"}, at: None})
     }
     None
 }
@@ -12243,7 +12248,7 @@ priv app_rule_check_graph_cache: fn(call: CompilerCall) -> AppGraphFinding? {
         return Val(.TypeArg(AppTypeArgError{
             what_text: "`.cache` expects exactly one type argument, got {call.type_args.len()}",
             why_text: "`.cache<V>(policy)` sets how the replies of the type `V` may be kept",
-            fix_text: "write the reply type: `.cache<V>(.Public(max_age: 10min))`",
+            fix_text: "Write the reply type: `.cache<V>(.Public(max_age: 10min))`",
         }))
     }
     if call.args.len() != 1 {
@@ -12251,7 +12256,7 @@ priv app_rule_check_graph_cache: fn(call: CompilerCall) -> AppGraphFinding? {
             diag: AppCallShapeError{
                 what_text: "`cache` expects 1 argument, got {call.args.len()}",
                 why_text: "`.cache<V>(policy)` sets how the replies of the type `V` may be kept",
-                fix_text: "pass the cache policy: `.cache<V>(.Public(max_age: 10min))`",
+                fix_text: "Pass the cache policy: `.cache<V>(.Public(max_age: 10min))`",
             },
             at: None,
         })
@@ -12277,7 +12282,7 @@ priv app_rule_check_graph_screen: fn(call: CompilerCall) -> AppGraphFinding? {
                 diag: AppCallShapeError{
                     what_text: "`.screen` can't spread its arguments",
                     why_text: "`.screen(path, view, signed_in:)` takes a path, a view and whether only a signed-in caller opens it",
-                    fix_text: "pass each argument",
+                    fix_text: "Pass each argument",
                 },
                 at: Val(arg.copy()),
             })
@@ -12291,7 +12296,7 @@ priv app_rule_check_graph_screen: fn(call: CompilerCall) -> AppGraphFinding? {
                 diag: AppCallShapeError{
                     what_text: "`.screen` has no parameter `{lbl}`",
                     why_text: "`.screen(path, view, signed_in:)` takes a path, a view and whether only a signed-in caller opens it",
-                    fix_text: "remove the `{lbl}:` argument",
+                    fix_text: "Remove the `{lbl}:` argument",
                 },
                 at: Val(arg.copy()),
             })
@@ -12303,7 +12308,7 @@ priv app_rule_check_graph_screen: fn(call: CompilerCall) -> AppGraphFinding? {
             diag: AppCallShapeError{
                 what_text: "`screen` expects 2 arguments, got {pos.len()}",
                 why_text: "`.screen(path, view, signed_in:)` takes a path and a view function",
-                fix_text: "write `.screen(\"/path\", view)`",
+                fix_text: "Write `.screen(\"/path\", view)`",
             },
             at: None,
         })
@@ -12319,8 +12324,8 @@ priv app_rule_check_graph_screen: fn(call: CompilerCall) -> AppGraphFinding? {
         return Val(.GraphHandler{
             diag: AppGraphHandlerError{
                 what_text: "App `screen` requires a named function",
-                why_text: "every target registers the screen's view by name",
-                fix_text: "pass a top-level function's name to `.screen`",
+                why_text: "Every target registers the screen's view by name",
+                fix_text: "Pass a top-level function's name to `.screen`",
             },
             at: Val(pos[1].copy()),
         })
@@ -12440,7 +12445,7 @@ priv app_rule_check_graph_sitemap: fn(call: CompilerCall) -> AppGraphFinding? {
             diag: AppCallShapeError{
                 what_text: "`sitemap` expects 1 argument, got {call.args.len()}",
                 why_text: "`.sitemap(list)` takes the function that gives the states of the pages the sitemap lists",
-                fix_text: "pass the function's name alone",
+                fix_text: "Pass the function's name alone",
             },
             at: None,
         })
@@ -12450,7 +12455,7 @@ priv app_rule_check_graph_sitemap: fn(call: CompilerCall) -> AppGraphFinding? {
             diag: AppCallShapeError{
                 what_text: "`.sitemap` takes one unlabeled argument",
                 why_text: "`.sitemap(list)` takes the function that gives the states of the pages the sitemap lists",
-                fix_text: "pass the function's name alone",
+                fix_text: "Pass the function's name alone",
             },
             at: Val(call.args[0].copy()),
         })
@@ -12459,8 +12464,8 @@ priv app_rule_check_graph_sitemap: fn(call: CompilerCall) -> AppGraphFinding? {
         return Val(.GraphHandler{
             diag: AppGraphHandlerError{
                 what_text: "App `sitemap` requires a named function",
-                why_text: "the sitemap asks the function for its pages each time a crawler reads it",
-                fix_text: "pass a top-level function's name to `.sitemap`",
+                why_text: "The sitemap asks the function for its pages each time a crawler reads it",
+                fix_text: "Pass a top-level function's name to `.sitemap`",
             },
             at: Val(call.args[0].copy()),
         })
@@ -12470,7 +12475,7 @@ priv app_rule_check_graph_sitemap: fn(call: CompilerCall) -> AppGraphFinding? {
         return Val(.GraphHandler{
             diag: AppGraphHandlerError{
                 what_text: "App `sitemap` requires a function that takes nothing, and `{fn_info.name}` takes {fn_info.signature.params.len()} parameters",
-                why_text: "the sitemap asks the function for its pages each time a crawler reads it",
+                why_text: "The sitemap asks the function for its pages each time a crawler reads it",
                 fix_text: shape.copy(),
             },
             at: Val(call.args[0].copy()),
@@ -12480,7 +12485,7 @@ priv app_rule_check_graph_sitemap: fn(call: CompilerCall) -> AppGraphFinding? {
         return Val(.GraphHandler{
             diag: AppGraphHandlerError{
                 what_text: "App `sitemap` requires a function that can't fail, and `{fn_info.name}` can fail",
-                why_text: "a crawler reads the sitemap whenever it likes, and no caller is there to handle a failure",
+                why_text: "A crawler reads the sitemap whenever it likes, and no caller is there to handle a failure",
                 fix_text: shape.copy(),
             },
             at: Val(call.args[0].copy()),
@@ -12490,7 +12495,7 @@ priv app_rule_check_graph_sitemap: fn(call: CompilerCall) -> AppGraphFinding? {
         return Val(.GraphHandler{
             diag: AppGraphHandlerError{
                 what_text: "App `sitemap` requires a function that gives a list of screen states, and `{fn_info.name}` gives `Unit`",
-                why_text: "the sitemap lists the address of each state the function gives",
+                why_text: "The sitemap lists the address of each state the function gives",
                 fix_text: shape.copy(),
             },
             at: Val(call.args[0].copy()),
@@ -12500,7 +12505,7 @@ priv app_rule_check_graph_sitemap: fn(call: CompilerCall) -> AppGraphFinding? {
         return Val(.GraphHandler{
             diag: AppGraphHandlerError{
                 what_text: "App `sitemap` requires a function that gives a list of screen states, and `{fn_info.name}` gives `{ret_ty.name}`",
-                why_text: "the sitemap lists the address of each state the function gives",
+                why_text: "The sitemap lists the address of each state the function gives",
                 fix_text: shape.copy(),
             },
             at: Val(call.args[0].copy()),
@@ -12511,7 +12516,7 @@ priv app_rule_check_graph_sitemap: fn(call: CompilerCall) -> AppGraphFinding? {
         return Val(.GraphHandler{
             diag: AppGraphHandlerError{
                 what_text: "App `sitemap` requires a list of screen states, and `{elem_ty.name}` is no struct declared outside Core, or has type parameters",
-                why_text: "a screen's state is the address the sitemap lists",
+                why_text: "A screen's state is the address the sitemap lists",
                 fix_text: shape.copy(),
             },
             at: Val(call.args[0].copy()),
@@ -12553,7 +12558,7 @@ priv app_rule_check_graph_head: fn(call: CompilerCall) -> AppGraphFinding? {
             diag: AppCallShapeError{
                 what_text: "`head` expects 1 argument, got {call.args.len()}",
                 why_text: "`.head(head)` takes the function that gives a screen's page metadata",
-                fix_text: "pass the function's name alone",
+                fix_text: "Pass the function's name alone",
             },
             at: None,
         })
@@ -12563,7 +12568,7 @@ priv app_rule_check_graph_head: fn(call: CompilerCall) -> AppGraphFinding? {
             diag: AppCallShapeError{
                 what_text: "`.head` takes one unlabeled argument",
                 why_text: "`.head(head)` takes the function that gives a screen's page metadata",
-                fix_text: "pass the function's name alone",
+                fix_text: "Pass the function's name alone",
             },
             at: Val(call.args[0].copy()),
         })
@@ -12572,8 +12577,8 @@ priv app_rule_check_graph_head: fn(call: CompilerCall) -> AppGraphFinding? {
         return Val(.GraphHandler{
             diag: AppGraphHandlerError{
                 what_text: "App `head` requires a named function",
-                why_text: "a page asks the function for the metadata of the state it shows",
-                fix_text: "pass a top-level function's name to `.head`",
+                why_text: "A page asks the function for the metadata of the state it shows",
+                fix_text: "Pass a top-level function's name to `.head`",
             },
             at: Val(call.args[0].copy()),
         })
@@ -12583,7 +12588,7 @@ priv app_rule_check_graph_head: fn(call: CompilerCall) -> AppGraphFinding? {
         return Val(.GraphHandler{
             diag: AppGraphHandlerError{
                 what_text: "App `head` requires a function that takes one screen state, and `{fn_info.name}` takes {fn_info.signature.params.len()} parameters",
-                why_text: "a page asks the function for the metadata of the state it shows",
+                why_text: "A page asks the function for the metadata of the state it shows",
                 fix_text: shape.copy(),
             },
             at: Val(call.args[0].copy()),
@@ -12594,7 +12599,7 @@ priv app_rule_check_graph_head: fn(call: CompilerCall) -> AppGraphFinding? {
         return Val(.GraphHandler{
             diag: AppGraphHandlerError{
                 what_text: "App `head` requires a function that takes a screen state, and `{viewed_ty.name}` is no struct declared outside Core, or has type parameters",
-                why_text: "a screen's state is what its page shows",
+                why_text: "A screen's state is what its page shows",
                 fix_text: shape.copy(),
             },
             at: Val(call.args[0].copy()),
@@ -12604,8 +12609,8 @@ priv app_rule_check_graph_head: fn(call: CompilerCall) -> AppGraphFinding? {
         return Val(.GraphHandler{
             diag: AppGraphHandlerError{
                 what_text: "App `head` requires a screen state that derives `Decode`, and `{found.name}` doesn't",
-                why_text: "a page makes the state it shows back from its address to ask its head",
-                fix_text: "derive `Decode` on `{found.name}`",
+                why_text: "A page makes the state it shows back from its address to ask its head",
+                fix_text: "Derive `Decode` on `{found.name}`",
             },
             at: Val(call.args[0].copy()),
         })
@@ -12633,9 +12638,9 @@ priv app_rule_check_graph_mount: fn(call: CompilerCall) -> AppGraphFinding? {
     if call.args.len() != 1 {
         at_arg: if call.args.len() > 0 { Val(call.args[0].copy()) } else { None }
         diag: AppMountError{
-            what_text: "the app graph's `.mount` takes no prefix",
-            why_text: "the graph answers a mounted service's calls at the path its `.api<S>` declares",
-            fix_text: "remove the prefix: `.mount(service)`",
+            what_text: "The app graph's `.mount` takes no prefix",
+            why_text: "The graph answers a mounted service's calls at the path its `.api<S>` declares",
+            fix_text: "Remove the prefix: `.mount(service)`",
         }
         return Val(.Mount{diag: diag, at: at_arg})
     }
@@ -12644,8 +12649,8 @@ priv app_rule_check_graph_mount: fn(call: CompilerCall) -> AppGraphFinding? {
         return Val(.Mount{
             diag: AppMountError{
                 what_text: "app.mount needs an ordinary struct, not `{svc_ty.name}`",
-                why_text: "only the explicitly mounted struct's tagged methods contribute routes",
-                fix_text: "pass a struct value with `#App.Public`, `#App.SignedIn`, or `#App.Job` methods",
+                why_text: "Only the explicitly mounted struct's tagged methods contribute routes",
+                fix_text: "Pass a struct value with `#App.Public`, `#App.SignedIn`, or `#App.Job` methods",
             },
             at: Val(call.args[0].copy()),
         })
@@ -12654,8 +12659,8 @@ priv app_rule_check_graph_mount: fn(call: CompilerCall) -> AppGraphFinding? {
         return Val(.Mount{
             diag: AppMountError{
                 what_text: "app.mount needs an ordinary struct, not `{svc_ty.name}`",
-                why_text: "only the explicitly mounted struct's tagged methods contribute routes",
-                fix_text: "pass a struct value with `#App.Public`, `#App.SignedIn`, or `#App.Job` methods",
+                why_text: "Only the explicitly mounted struct's tagged methods contribute routes",
+                fix_text: "Pass a struct value with `#App.Public`, `#App.SignedIn`, or `#App.Job` methods",
             },
             at: Val(call.args[0].copy()),
         })
@@ -12672,9 +12677,9 @@ priv app_rule_check_graph_mount: fn(call: CompilerCall) -> AppGraphFinding? {
             if !app_rule_method_concrete(method) {
                 return Val(.Mount{
                     diag: AppMountError{
-                        what_text: "endpoint method `{method.name}` needs read-only self, read parameters and a concrete signature",
-                        why_text: "a mounted endpoint decodes its arguments from the request and runs on request workers",
-                        fix_text: "write `{method.name}: fn(self, ...)` with read parameters and without method type parameters",
+                        what_text: "Endpoint method `{method.name}` needs read-only self, read parameters and a concrete signature",
+                        why_text: "A mounted endpoint decodes its arguments from the request and runs on request workers",
+                        fix_text: "Write `{method.name}: fn(self, ...)` with read parameters and without method type parameters",
                     },
                     at: None,
                 })
@@ -12685,7 +12690,7 @@ priv app_rule_check_graph_mount: fn(call: CompilerCall) -> AppGraphFinding? {
                 diag: AppMountError{
                     what_text: "`{method.name}` takes no `app.Upload`, so it has no upload to check",
                     why_text: "`#App.UploadCheck` names the check an upload endpoint runs before it reads the request's file",
-                    fix_text: "remove the marker, or take the file as an `app.Upload` parameter of `{method.name}`",
+                    fix_text: "Remove the marker, or take the file as an `app.Upload` parameter of `{method.name}`",
                 },
                 at: None,
             })
@@ -12700,9 +12705,9 @@ priv app_rule_check_graph_mount: fn(call: CompilerCall) -> AppGraphFinding? {
             if !app_rule_method_concrete(method) {
                 return Val(.Mount{
                     diag: AppMountError{
-                        what_text: "job method `{method.name}` needs read-only self and a concrete signature",
-                        why_text: "a serving server runs a job's kept rows on a copy of the mounted service",
-                        fix_text: "write `{method.name}: fn(self, ...)` without method type parameters",
+                        what_text: "Job method `{method.name}` needs read-only self and a concrete signature",
+                        why_text: "A serving server runs a job's kept rows on a copy of the mounted service",
+                        fix_text: "Write `{method.name}: fn(self, ...)` without method type parameters",
                     },
                     at: None,
                 })
@@ -12712,9 +12717,9 @@ priv app_rule_check_graph_mount: fn(call: CompilerCall) -> AppGraphFinding? {
                 if !app_rule_type_has_trait(p.type, "Encode") {
                     return Val(.Mount{
                         diag: AppMountError{
-                            what_text: "parameter `{p.name}` of job method `{method.name}` has the type `{p.type.name}`, which isn't `Encode`",
-                            why_text: "a job's arguments are kept encoded in a store's outbox and decoded when it runs",
-                            fix_text: "derive `Encode` and `Decode` on the parameter's type, or pass a value of a type that has them",
+                            what_text: "Parameter `{p.name}` of job method `{method.name}` has the type `{p.type.name}`, which isn't `Encode`",
+                            why_text: "A job's arguments are kept encoded in a store's outbox and decoded when it runs",
+                            fix_text: "Derive `Encode` and `Decode` on the parameter's type, or pass a value of a type that has them",
                         },
                         at: None,
                     })
@@ -12722,9 +12727,9 @@ priv app_rule_check_graph_mount: fn(call: CompilerCall) -> AppGraphFinding? {
                 if !app_rule_type_has_trait(p.type, "Decode") {
                     return Val(.Mount{
                         diag: AppMountError{
-                            what_text: "parameter `{p.name}` of job method `{method.name}` has the type `{p.type.name}`, which isn't `Decode`",
-                            why_text: "a job's arguments are kept encoded in a store's outbox and decoded when it runs",
-                            fix_text: "derive `Encode` and `Decode` on the parameter's type, or pass a value of a type that has them",
+                            what_text: "Parameter `{p.name}` of job method `{method.name}` has the type `{p.type.name}`, which isn't `Decode`",
+                            why_text: "A job's arguments are kept encoded in a store's outbox and decoded when it runs",
+                            fix_text: "Derive `Encode` and `Decode` on the parameter's type, or pass a value of a type that has them",
                         },
                         at: None,
                     })
@@ -12794,6 +12799,7 @@ priv app_rule_lower_graph_mount: fn(call: CompilerCall, recv_expr: ExprInfo) -> 
     })
 }
 
+/// Checks and lowers `App` graph builder calls (`.api`, `.screen`, `.mount`, `.sitemap`, `.head`, `.cache`).
 priv AppGraphRule: struct {
     impl Marker {
         sites: [.Type],

@@ -4,7 +4,7 @@
 use {
     jet_foundation.[CORE_ENUM_CASE_ROWS, IRRuntimeHandle, Interner, JET_TARGET_LAYOUT_VARIANT_INLINE_BYTES, ModuleID, Name, NameTable, Span, SymbolID, TYPE_ID_UNIT, Type, TypeID, TypeKind, TypeTupleField, build_time_refused, delta_type_intern_syntax, delta_type_kind, delta_type_syntax, interner_fork_delta, type_b_type, type_find_syntax, type_id_well_known, type_kind, type_syntax, BinOp, TCLIBinding, TCompilerBuiltin, TComptimeValue, TDeclarationOwnership, TField, FnBody, TGenericParam, TNarrowOutcome, TNumericOp, TSerdeAttribute, TShapeFieldNames, TTextPatternPart, TTryConvert, TTypeDef, TTypeDefKind, TVariant, TVariantPayload, core_identity_module, core_module_has_type, core_record_layout_names, core_source_owns_type, core_source_part_owns_type, ir_host_value_leaf, jet_target_layout_aggregate_size, jet_target_layout_place, measure_literal_value, module_is_core, module_none, name_column, name_column_get, name_column_set, name_column_table, name_column_value, name_count, name_find, name_index, name_intern, name_table_sized, type_carrier_identity, type_carrier_identity_grouped, type_name, type_union_member_payload, type_union_member_tag, type_union_member_tag_in, type_written_head, TYPE_ID_BOOL, TYPE_ID_FLOAT, TYPE_ID_INT, TYPE_ID_NEVER, TYPE_ID_STRING, TYPE_ID_U64, TYPE_ID_U8, TYPE_ID_I64, TypeIDTupleField, type_is_none, type_none, type_view, type_intern_syntax]
     jet_foundation.[IR_GENERATED_RECORDS, TShapeFormatName, atomic_carrier_named, atomic_word_bits, core_type_modules, intrinsic_precise_type_named, ir_handle_laid_opaque, ir_record_schema, ir_record_schema_row, ir_record_variant_position, owned_operator_role, owned_trait_arithmetic, owned_trait_for_role, str_selector_style, symbol_key_leaf, symbol_key_names]
-    jet_foundation.[InternerDelta, TypeView, compiler_take_rows, delta_has_rows, interner_merge_delta, name_empty, sema_collection_iter_element, slots_parts, stable_id, type_id_remap, type_is_string_view_element, types_make, types_view]
+    jet_foundation.[InternerDelta, TypeView, compiler_take_rows, delta_has_rows, interner_merge_delta, name_empty, sema_collection_iter_element, slots_parts, stable_id, type_id_remap, type_is_string_view_element, type_view_confined_shared_inner, types_make, types_view]
     jet_sema.[JET_CORE_ERROR_FAMILY, sema_type_def_instance_type]
 }
 
@@ -159,10 +159,12 @@ ir_shared_guard_editable: fn(m: IRModule, p: IRProgram, ty: TypeID) -> Bool? {
 // The value type of a local `Cell<T>` (Sema SharedOwner.jet), a confined
 // native Shared cell; None for any other type.
 ir_local_cell_inner: fn(m: IRModule, p: IRProgram, ty: TypeID) -> TypeID {
-    if ir_type_view(m, p, ir_untag(m, p, ty)) == .Apply(name, args) {
-        if name == "Cell" && args.len() == 1 { return args[0] }
-    }
-    type_none()
+    type_view_confined_shared_inner(ir_type_view(m, p, ir_untag(m, p, ty)))
+}
+
+// Canonical IR confinement predicate for a thread-confined shared cell (`Cell<T>`).
+ir_type_is_confined_shared: fn(m: IRModule, p: IRProgram, ty: TypeID) -> Bool {
+    !type_is_none(ir_local_cell_inner(m, p, ty))
 }
 
 // The success of a `T Never!` carrier.
@@ -501,7 +503,7 @@ ir_value_type_laid: fn(m: ^IRModule, p: IRProgram, ty: TypeID, tid: TypeID, layi
     }
     if ir_type_view(m, p, ty) == .Tagged(_, inner) { return ir_value_type_in(^m, p, inner, laying) }
     if ir_type_view(m, p, ty) == .InlineRange(base, _, _) { return ir_value_type_in(^m, p, base, laying) }
-    if !type_is_none(ir_local_cell_inner(m, p, ty)) {
+    if ir_type_is_confined_shared(m, p, ty) {
         // A local Cell is an owned native cell, confined: every copy of the
         // handle aliases the one cell, and its own entries count its owners
         // with no lock (JetRuntime Shared.jet jet_rt_native_cell_drop).
@@ -2648,7 +2650,7 @@ ir_render_handle_symbol: fn(m: IRModule, p: IRProgram, ty: TypeID, mode: IRRende
     name: ir_nominal_name(m, p, plain) ?? return None
     handle: ir_handle_runtime(p, name) ?? return None
     verb: if mode == {
-        .Display -> if handle.display { "display" } else { "" }
+        .Display -> if handle.display { "display" } else if handle.show { "show" } else { "" }
         .Show | .Print -> if handle.show { "show" } else { "" }
         .Debug -> if handle.debug { "debug" } else if handle.show { "show" } else { "" }
     }

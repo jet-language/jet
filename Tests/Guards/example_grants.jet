@@ -168,18 +168,18 @@ ex_grants_unused_for_target: fn(grants: [String], reaches: [String], all_ok: Boo
 }
 
 ex_grants_check_targets: fn(jet: String, targets: [ExGrantTarget]) -> [String] {
-    // Build one flat command list for bounded parallel execution: four at a
-    // time, since each `explain effects` holds a whole compile (0.6–1.5 GB)
-    // and the guard shard runs under GUARD_MEMORY.
-    ^specs: [ProcessSpec]{}
+    // Pass every target entry in one `jet explain effects --json` batch so the
+    // compiler verifies Core once, deduplicates package entries, and checks
+    // entries concurrently in-process instead of spawning hundreds of cold
+    // subprocesses.
+    ^argv: [String]{jet.copy(), "explain", "effects", "--json"}
     ^owner_idx: [Int]{}
     loop ti in 0..<targets.len() {
         loop entry in targets[ti].entries {
-            specs.push(ex_grants_process.cmd([String]{jet.copy(), "explain", "effects", "--json", entry.copy()}).stdout(.Capture).stderr(.Capture))
+            argv.push(entry.copy())
             owner_idx.push(ti)
         }
     }
-    results: ex_grants_process.run_all(specs, 4) !! panic("run_all explain effects: {err}")
 
     // A package's grants can only be proven unused when every target file in
     // that package checked; a partial failure leaves the failing file's
@@ -190,20 +190,27 @@ ex_grants_check_targets: fn(jet: String, targets: [ExGrantTarget]) -> [String] {
         all_ok.push(targets[ti].entries.len() > 0)
         reaches_by_target.push([String]{})
     }
-    loop i in 0..<results.len() {
-        ti: owner_idx[i]
-        if results[i] == {
-            .Ok(receipt) -> {
-                if receipt.code == 0 {
-                    loop eff in ex_grants_extract_reaches(receipt.output) {
+    if owner_idx.len() > 0 {
+        ran: ex_grants_process.cmd(argv).stdout(.Capture).stderr(.Capture).run() !! panic("run batched explain effects: {err}")
+        assert(ran.code != 101, "batched explain effects hit ICE (exit 101):\n{ex_grants_process.combined_output(ran)}")
+        ^lines: [String]{}
+        loop line in ran.output.lines() {
+            if line.trim() != "" { lines.push(line) }
+        }
+        if owner_idx.len() == 1 && lines.len() == 0 && ran.code != 0 {
+            all_ok[owner_idx[0]] = false
+        } else {
+            assert(lines.len() == owner_idx.len(), "batched explain effects returned {lines.len()} JSON lines for {owner_idx.len()} entries (exit {ran.code}):\n{ex_grants_process.combined_output(ran)}")
+            loop i in 0..<lines.len() {
+                ti: owner_idx[i]
+                line: lines[i]
+                if line.starts_with(`{"schema":"jet.status/v1","action":"explain.effects","ok":true,`) {
+                    loop eff in ex_grants_extract_reaches(line) {
                         reaches_by_target[ti].push(eff)
                     }
                 } else {
                     all_ok[ti] = false
                 }
-            }
-            .Err(_) -> {
-                all_ok[ti] = false
             }
         }
     }

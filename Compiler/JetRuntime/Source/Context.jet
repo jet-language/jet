@@ -1170,19 +1170,18 @@ context_pop_one_block: fn(head_slot: I64) {
     I64{0}
 }
 
-// `#Context(allocator: a)` entry: `handler`, the block's allocator call (a
-// function value whose owner moves here; Alloc.jet ALLOC_USER_TAKE), becomes
-// the current record's allocator in a new carrier for the block whose code
-// runs below the stack address `mark` (JetIR Build.jet ir_stack_mark). The
-// enclosing carrier (0: the program heap) goes to word 0 of `save`, two
-// stack words of the block's frame, and the new one to word 8; the new
-// carrier holds one more reference to the enclosing one as its outer: the
-// allocator its handler's own allocations use, and the one a value leaving
-// the block moves to. The thread's cache rows are blocked from here
-// (alloc_cache_sync). Handler 0 keeps the current allocator: the block over
-// a `mem.Allocator` value that is `context.allocator` itself, or a builtin
-// allocator with no carrier (JetIR BuildScopes.jet ir_context_block), and
-// word 8 is then 0.
+// `#Context(Allocator: a)` / `#Context(allocator: a)` entry: `handler` is
+// the block's `#Effect Allocator` context value node (whose code slot at +8
+// holds the IR allocator dispatch trampoline; Alloc.jet ALLOC_USER_TAKE).
+// The carrier retains one reference to `handler` alongside the context value
+// chain so a region that outlives the block keeps the node alive until
+// alloc_user_drop releases it via context_values_release. The enclosing
+// carrier (0: the program heap) goes to word 0 of `save`, two stack words of
+// the block's frame, and the new one to word 8; the new carrier holds one
+// more reference to the enclosing one as its outer: the allocator its
+// handler's own allocations use, and the one a value leaving the block moves
+// to. The thread's cache rows are blocked from here (alloc_cache_sync).
+// Handler 0 keeps the current allocator, and word 8 is then 0.
 #Export(c) jet_ctx_push_allocator: fn(handler: I64, save: I64, mark: I64) {
     slot: wrapping(context_current() + CONTEXT_ALLOCATOR)
     outer: sync_load(slot)
@@ -1191,6 +1190,7 @@ context_pop_one_block: fn(head_slot: I64) {
         sync_store(wrapping(save + I64{8}), I64{0})
         return
     }
+    jet_rt_native_closure_retain(handler)
     carrier: alloc_user_carrier_new(handler, outer, mark)
     sync_store(wrapping(save + I64{8}), carrier)
     sync_store(slot, carrier)

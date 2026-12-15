@@ -12,12 +12,29 @@
 // holder outside any task or of a confined cell (shared_writer). A guard
 // never leaves its task (it is thread confined), so the word names the
 // permit's holder for a deadlock walk.
-// A local `Cell<T>` is the same cell, confined: sema proves only the task
-// that made it ever reaches it, and the IR knows a Cell handle by its type,
-// so it calls the jet_rt_native_cell_* entries (below the Shared guards),
-// which never read a mode: they update the words with plain loads and
-// stores, never take the mutex, log no replay event, keep no revision (its
-// readers, capture and try_replace, are Shared's) and never deliver a stop.
+// A local `Cell<T>` shares the `Cell104` layout with `Shared<T>`, confined:
+// sema proves only the task that made it ever reaches it, and the IR knows a
+// Cell handle by its type, so it calls the jet_rt_native_cell_* entries (below
+// the Shared guards), which never read a mode: they update the words with plain
+// loads and stores, never take the mutex, log no replay event, keep no revision
+// (its readers, capture and try_replace, are Shared's) and never deliver a stop.
+// Layout invariant: `Cell<T>` retains `Cell104` field offsets because unified
+// `SharedGuard<T>` (`shared_guard_payload` at +64), `Condition.wait`
+// (`Condition.jet` `condition_reacquire` on +8/+16/+24/+32/+40/+64),
+// `LeakWitness.jet` (`LEAK_SHARED_CELL_BYTES == 104`, +56/+64/+88),
+// `JetIR/Source/BuildShared.jet` (`IR_SHARED_CELL_OFF_*` inline access), and
+// `JetIR/Source/X64Module.jet` (`IR_X64_SHARED_PAYLOAD == 64`) all rely on one
+// canonical cell layout.
+SHARED_CELL_OFF_REFS: I64{0}
+
+SHARED_CELL_OFF_READERS: I64{24}
+
+SHARED_CELL_OFF_WRITER: I64{32}
+
+SHARED_CELL_OFF_META: I64{56}
+
+SHARED_CELL_OFF_PAYLOAD: I64{64}
+
 // `sole`: the caller is inside an elided section (sync_sole_enter on the
 // cell's mutex, or sync_sole_try), or the cell is confined, where the count
 // is updated with a plain store; else it is a compare-and-swap.
@@ -636,21 +653,21 @@ shared_guard_payload: fn(guard: I64) -> I64 {
 // A new logical owner, as shared_retain; a dead cell or a full count takes
 // shared_retain's report.
 #Inline(Always) cell_owner_retain: fn(cell: I64) {
-    refs: sync_load(cell)
+    refs: sync_load(wrapping(cell + SHARED_CELL_OFF_REFS))
     count: refs & I64{4294967295}
     if (count == I64{0} || count == I64{2147483647}) {
         shared_retain(cell)
         return
     }
-    sync_store(cell, refs + I64{1})
+    sync_store(wrapping(cell + SHARED_CELL_OFF_REFS), refs + I64{1})
 }
 
 // Gives up a logical owner; the last one retires the cell
 // (shared_count_release, confined).
 #Inline(Always) cell_owner_release: fn(cell: I64) {
-    refs: sync_load(cell)
+    refs: sync_load(wrapping(cell + SHARED_CELL_OFF_REFS))
     if ((refs & I64{4294967295}) > I64{1}) {
-        sync_store(cell, refs - I64{1})
+        sync_store(wrapping(cell + SHARED_CELL_OFF_REFS), refs - I64{1})
         return
     }
     shared_count_release(cell, false, true)
@@ -660,13 +677,13 @@ shared_guard_payload: fn(guard: I64) -> I64 {
 // permit no writer. No writer can be waiting: the only task that could wait
 // is this one. false: the permit is held.
 #Inline(Always) cell_permit_take: fn(cell: I64, editable: Bool) -> Bool {
-    if (sync_load(wrapping(cell + I64{32})) != I64{0}) { return false }
+    if (sync_load(wrapping(cell + SHARED_CELL_OFF_WRITER)) != I64{0}) { return false }
     if editable {
-        if (sync_load(wrapping(cell + I64{24})) != I64{0}) { return false }
-        sync_store(wrapping(cell + I64{32}), I64{1})
+        if (sync_load(wrapping(cell + SHARED_CELL_OFF_READERS)) != I64{0}) { return false }
+        sync_store(wrapping(cell + SHARED_CELL_OFF_WRITER), I64{1})
         return true
     }
-    sync_store(wrapping(cell + I64{24}), wrapping(sync_load(wrapping(cell + I64{24})) + I64{1}))
+    sync_store(wrapping(cell + SHARED_CELL_OFF_READERS), wrapping(sync_load(wrapping(cell + SHARED_CELL_OFF_READERS)) + I64{1}))
     true
 }
 
@@ -693,10 +710,10 @@ cell_reentry_panic: fn(editable: Bool) {
 // Gives a permit back; no task waits on the cell, so none is woken.
 #Inline(Always) cell_permit_give: fn(cell: I64, editable: Bool) {
     if editable {
-        sync_store(wrapping(cell + I64{32}), I64{0})
+        sync_store(wrapping(cell + SHARED_CELL_OFF_WRITER), I64{0})
         return
     }
-    sync_store(wrapping(cell + I64{24}), wrapping(sync_load(wrapping(cell + I64{24})) - I64{1}))
+    sync_store(wrapping(cell + SHARED_CELL_OFF_READERS), wrapping(sync_load(wrapping(cell + SHARED_CELL_OFF_READERS)) - I64{1}))
 }
 
 // `cell.read`/`cell.edit` (the SharedAccess.jet desugar of a Cell's field
@@ -709,7 +726,7 @@ cell_reentry_panic: fn(editable: Bool) {
         return
     }
     pushed: reactive_active_cell_push(cell)
-    ^_: coll_call3(invoke, env, sync_load(wrapping(cell + I64{64})), out)
+    ^_: coll_call3(invoke, env, sync_load(wrapping(cell + SHARED_CELL_OFF_PAYLOAD)), out)
     if pushed { reactive_active_cell_pop() }
     cell_permit_give(cell, editable)
     cell_owner_release(cell)
@@ -755,9 +772,9 @@ cell_guard_drop: fn(guard: I64) {
     }
     cell: shared_guard_cell(root)
     if shared_guard_held(root) {
-        editing: sync_load(wrapping(cell + I64{32})) != I64{0}
-        payload: if editing { sync_load(wrapping(cell + I64{64})) } else { I64{0} }
-        meta: if editing { sync_load(wrapping(cell + I64{56})) } else { I64{0} }
+        editing: sync_load(wrapping(cell + SHARED_CELL_OFF_WRITER)) != I64{0}
+        payload: if editing { sync_load(wrapping(cell + SHARED_CELL_OFF_PAYLOAD)) } else { I64{0} }
+        meta: if editing { sync_load(wrapping(cell + SHARED_CELL_OFF_META)) } else { I64{0} }
         payload_size: if (meta != I64{0}) { coll_size(meta) } else { I64{0} }
         cell_permit_give(cell, editing)
         if editing { reactive_notify_guard_commit(cell, payload, payload_size, true) }

@@ -106,9 +106,12 @@ use jet_foundation.[
     interner,
     slots_parts,
     type_is_none,
+    type_name_is_confined_shared,
     type_none,
     type_view,
+    types_confined_shared_inner,
     types_intern_syntax,
+    types_is_confined_shared,
     types_make,
     types_syntax,
     types_view,
@@ -133,21 +136,26 @@ sema_shared_access_is_shared_type: fn(type_table: Interner, type_delta: [Interne
     }
 }
 
+// Canonical sema confinement predicate for a thread-confined shared cell (`Cell<T>`).
+sema_type_is_confined_shared: fn(type_table: Interner, type_delta: [InternerDelta], ty: TypeID) -> Bool {
+    types_is_confined_shared(type_table, type_delta, ty)
+}
+
 // A local `Cell<T>`.
 sema_shared_access_is_cell_type: fn(type_table: Interner, type_delta: [InternerDelta], ty: TypeID) -> Bool {
-    !type_is_none(sema_shared_access_cell_inner(type_table, type_delta, ty))
+    sema_type_is_confined_shared(type_table, type_delta, ty)
 }
 
 // Whether a carrier's leaf name is the local `Cell`'s: the thread-confined
 // spelling of a Shared cell, which never leaves the task that made it.
 sema_shared_access_is_cell_name: fn(name: String) -> Bool {
-    name == "Cell"
+    type_name_is_confined_shared(name)
 }
 
 // A handle whose field syntax reads and writes the cell's value through the
 // locked callbacks: a `Shared<T>` or a local `Cell<T>`.
 sema_shared_access_is_handle_type: fn(type_table: Interner, type_delta: [InternerDelta], ty: TypeID) -> Bool {
-    sema_shared_access_is_shared_type(type_table, type_delta, ty) || sema_shared_access_is_cell_type(type_table, type_delta, ty)
+    sema_shared_access_is_shared_type(type_table, type_delta, ty) || sema_type_is_confined_shared(type_table, type_delta, ty)
 }
 
 // The value a Shared cell or a local `Cell<T>` guards.
@@ -158,10 +166,7 @@ sema_shared_access_guarded_inner: fn(type_table: Interner, type_delta: [Interner
 }
 
 sema_shared_access_cell_inner: fn(type_table: Interner, type_delta: [InternerDelta], ty: TypeID) -> TypeID {
-    if types_view(type_table, type_delta, ty) == {
-        .Apply(name, args) -> if sema_shared_access_is_cell_name(name) && args.len() == 1 { args[0] } else { type_none() }
-        .Int | .Float | .Bool | .String | .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Option(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .Named(_) | .Never | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> type_none()
-    }
+    types_confined_shared_inner(type_table, type_delta, ty)
 }
 
 sema_shared_access_is_desugar: fn(args: [CallArg]) -> Bool {

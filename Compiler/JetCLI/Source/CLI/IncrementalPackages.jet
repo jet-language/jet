@@ -1,0 +1,886 @@
+// Opt-in sealed dependency package object cache for native incremental builds.
+//
+// Strictly OFF by default (`incremental_dir == ""` -> zero I/O, zero overhead).
+// When active (`--incremental` / `--incremental-dir`), partitions clean,
+// non-generic user functions of dependency packages (every loaded package
+// whose identity starts with `"package:"` other than the root entry package)
+// in topological dependency order:
+//
+// - Cache hit (`<inc_dir>/pkg/<key[0..2]>/<key>.o` + `<key>.syms` valid):
+//   loads `<key>.o` bytes and feeds `<key>.syms` export rows into
+//   `IRChecks.extra_held_symbols` so `BuildIR`, `ir_merge`, `ir_opt`, and
+//   `X64` skip lowering every cached dependency function completely.
+// - Cache miss:
+//   builds the dependency package as a standalone library IRModule (`entry == -1`
+//   so `OptReturnSlot` preserves canonical ABI), optimizes it at the build's
+//   opt level, compiles it with x64 selection, emits a per-package ELF `.o`
+//   via `ir_x64_library_object(..., own_sections: true)` (global `STB_GLOBAL`
+//   visibility for exported functions and owned writable cells, `STB_LOCAL`
+//   for local/generic/lambda helpers), and writes `<key>.o` + `<key>.syms`
+//   atomically.
+//
+// Strictly fail-closed: any validation, lint, runtime-route, relocation,
+// open-dispatch, foreign-cell, or I/O failure cleanly skips caching that
+// package without breaking linking or compilation.
+use {
+    inc_pkg_files: core.files
+    inc_pkg_sys: core.sys
+    jet_driver.[
+        JetDriverCheckedDeclarations,
+        JetDriverCompileResult,
+        JetDriverIceRow,
+        JetDriverLoweringInputs,
+    ]
+    jet_foundation.[
+        BuildOptions,
+        CompilerThreads,
+        FnBody,
+        TConstantDef,
+        TImplDef,
+        TTypeDef,
+        build_options_value,
+        compiler_take_rows,
+        interner_empty,
+        sha256_hex,
+        sha256_hex_bytes,
+        symbol_table,
+    ]
+    jet_ir.[
+        IRBuildResult,
+        IRChecks,
+        IRCoreExport,
+        IRCoreImage,
+        IRModule,
+        IRSourceTexts,
+        IR_CORE_DATA,
+        IR_CORE_FUNCTION_PREFIX,
+        ir_build_package_unit,
+        ir_build_program_from,
+        ir_name_of,
+        ir_opt_runtime_called,
+        ir_program_for_packages,
+        ir_program_reclaim_interner,
+        ir_source_text,
+        ir_x64_compile_module_incremental,
+        ir_x64_library_object,
+    ]
+    jet_sema.[SemaCheckedForeignFunction]
+}
+
+JET_INC_PKG_MAGIC: "JET-INC-PKG-V1"
+
+JET_INC_PKG_KEY_VERSION: "jet-inc-pkg-v1"
+
+// Result of preparing sealed dependency package objects before lowering the
+// root entry program. When `built` is Val, one or more cache misses built the
+// shared IRProgram and lowered the entry program via `ir_build_program_from`;
+// when `built` is None, all eligible dependency packages were cache hits (or
+// caching was skipped) and `Host.jet` runs `ir_build_program` with
+// `extra_held_symbols` installed on `checks`.
+JetCLIIncPkgPrepared: struct {
+    built: IRBuildResult?{None},
+    extra_held_symbols: [String]{[String]{}},
+    bound_symbols: [String]{[String]{}},
+    extra_names: [String]{[String]{}},
+    extra_bytes: [[U8]]{[[U8]]{}},
+    hits: Int{0},
+    misses: Int{0},
+    skipped: Int{0},
+}
+
+// One dependency package discovered from `checked.modules`.
+priv JetCLIIncPkgNode: struct {
+    identity: String,
+    modules: [U32:Bool],
+    source_files: [String:Bool],
+    source_hashes: [String],
+    comptime_hashes: [String],
+    deps: [String],
+    owned_keys: [String:Bool],
+    has_missing_source: Bool,
+}
+
+// Decoded `<key>.syms` metadata paired with its validated `<key>.o` ELF bytes.
+priv JetCLIIncPkgLoaded: struct {
+    pkg_key: String,
+    export_rows: [String],
+    bound_symbols: [String],
+    bytes: [U8],
+}
+
+// Quick check before foreign/bind planning: whether `checked.modules` has at
+// least one dependency package candidate (`package:*` other than the root).
+jet_cli_inc_pkg_has_candidates: fn(result: JetDriverCompileResult, checked: JetDriverLoweringInputs) -> Bool {
+    loop graph_module in checked.modules {
+        if graph_module.package_identity.starts_with("package:") && graph_module.package_identity != result.package_identity {
+            return true
+        }
+    }
+    false
+}
+
+// Deterministic package cache key covering compiler, target, profile, codegen
+// flags, runtime identity, package sources, comptime inputs, and transitive
+// dependency keys.
+jet_cli_inc_pkg_key: fn(
+    compiler_identity: String,
+    target: String,
+    profile: String,
+    opt_level: Int,
+    debug_info: Bool,
+    debug_dir: String,
+    codegen_sig: String,
+    package_identity: String,
+    source_hashes: [String],
+    comptime_hashes: [String],
+    dep_keys: [String],
+) -> String {
+    ^sorted_sources: [loop s in source_hashes { "{s}" }]
+    sorted_sources.sort()
+    ^sorted_comptime: [loop c in comptime_hashes { "{c}" }]
+    sorted_comptime.sort()
+    ^sorted_deps: [loop d in dep_keys { "{d}" }]
+    sorted_deps.sort()
+    dbg_flag: if debug_info { "1" } else { "0" }
+    dbg_part: if debug_info { "{debug_dir}" } else { "" }
+    material: "{JET_INC_PKG_KEY_VERSION}\n{compiler_identity}\n{target}\n{profile}\n{opt_level}\n{dbg_flag}\n{dbg_part}\n{codegen_sig}\n{package_identity}\nS:{sorted_sources.join("\n")}\nC:{sorted_comptime.join("\n")}\nD:{sorted_deps.join("\n")}"
+    sha256_hex(material)
+}
+
+// Topological sort over dependency package identities (leaves first),
+// deterministic by lexicographical identity tie-breaking. Any package involved
+// in a cycle is omitted (fail-closed: skipped from caching).
+jet_cli_inc_pkg_topo_order: fn(identities: [String], deps_by_pkg: [String:[String]]) -> [String] {
+    ^sorted_ids: [loop id in identities { "{id}" }]
+    sorted_ids.sort()
+    ^known: [String:Bool]{}
+    loop id in sorted_ids { known[id] = true }
+    ^indeg: [String:Int]{}
+    ^rdeps: [String:[String]]{}
+    loop id in sorted_ids {
+        indeg[id] = 0
+        rdeps[id] = [String]{}
+    }
+    loop id in sorted_ids {
+        ^seen_dep: [String:Bool]{}
+        ^deg: 0
+        deps: deps_by_pkg.get(id) ?? [String]{}
+        loop dep in deps {
+            if dep == id || known.get(dep) == None || seen_dep.get(dep) != None { skip }
+            seen_dep[dep] = true
+            deg += 1
+            ^list: rdeps.get(dep) ?? [String]{}
+            list.push("{id}")
+            rdeps[dep] = list.move()
+        }
+        indeg[id] = deg
+    }
+    ^ready: [String]{}
+    loop id in sorted_ids {
+        if (indeg.get(id) ?? 0) == 0 { ready.push("{id}") }
+    }
+    ^order: [String]{}
+    loop ready.len() > 0 {
+        ready.sort()
+        // Pop smallest lexicographical ready package.
+        head: "{ready[0]}"
+        ^next_ready: [String]{}
+        loop idx in 1..<ready.len() { next_ready.push("{ready[idx]}") }
+        ready = next_ready.move()
+        order.push("{head}")
+        dependents: rdeps.get(head) ?? [String]{}
+        loop dep_id in dependents {
+            cur: (indeg.get(dep_id) ?? 0) - 1
+            indeg[dep_id] = cur
+            if cur == 0 { ready.push("{dep_id}") }
+        }
+    }
+    order
+}
+
+// Encodes `.syms` metadata file for a sealed dependency package `.o`.
+jet_cli_inc_pkg_encode_syms: fn(
+    pkg_key: String,
+    compiler_identity: String,
+    package_identity: String,
+    obj_len: Int,
+    obj_sha256: String,
+    req_keys: [String],
+    rows: [IRCoreExport],
+) -> String {
+    ^lines: [String]{
+        JET_INC_PKG_MAGIC,
+        "key\t{pkg_key}",
+        "compiler\t{compiler_identity}",
+        "package\t{package_identity}",
+        "obj_len\t{obj_len}",
+        "obj_sha256\t{obj_sha256}",
+    }
+    ^sorted_reqs: [loop r in req_keys { "{r}" }]
+    sorted_reqs.sort()
+    loop req in sorted_reqs {
+        if req != "" { lines.push("req\t{req}") }
+    }
+    loop row in rows {
+        lines.push("exp\t{row.symbol}\t{row.key}\t{row.signature}")
+    }
+    lines.push("END")
+    "{lines.join("\n")}\n"
+}
+
+// Checks 4-byte ELF magic `\x7fELF` and minimum 64-byte ELF64 header size.
+priv jet_cli_inc_pkg_is_elf: fn(bytes: [U8]) -> Bool {
+    bytes.len() >= 64 && bytes[0] == (U8{127}) && bytes[1] == (U8{69}) && bytes[2] == (U8{76}) && bytes[3] == (U8{70})
+}
+
+// Parses a non-negative base-10 integer string fail-closed.
+priv jet_cli_inc_pkg_parse_nonneg_int: fn(text: String) -> Int? {
+    raw: text.bytes()
+    if raw.len() == 0 { return None }
+    ^val: 0
+    loop b in raw {
+        if b < (U8{48}) || b > (U8{57}) { return None }
+        val = val * 10 + (Int{b} - 48)
+    }
+    Val(val)
+}
+
+// Parses and validates `.syms` text against expected identity and active
+// dependency keys, returning None fail-closed on any mismatch or corruption.
+jet_cli_inc_pkg_parse_syms: fn(
+    text: String,
+    expected_key: String,
+    expected_compiler: String,
+    expected_package: String,
+    active_keys: [String:Bool],
+    obj_bytes: ^^[U8],
+) -> JetCLIIncPkgLoaded? {
+    raw_obj: obj_bytes.move()
+    if !jet_cli_inc_pkg_is_elf(raw_obj) { return None }
+    ^lines: [String]{}
+    loop line in text.split("\n") {
+        if line != "" { lines.push("{line}") }
+    }
+    if lines.len() < 8 { return None }
+    if lines[0] != JET_INC_PKG_MAGIC { return None }
+    if lines[lines.len() - 1] != "END" { return None }
+    ^got_key: ""
+    ^got_compiler: ""
+    ^got_package: ""
+    ^got_obj_len: -1
+    ^got_obj_sha: ""
+    ^export_rows: [String]{}
+    ^bound_symbols: [String]{}
+    loop idx in 1..<(lines.len() - 1) {
+        line: lines[idx]
+        first: line.partition("\t")
+        if first.sep == "" { return None }
+        tag: first.head
+        rest: first.tail
+        if {
+            tag == "key" -> got_key = "{rest}"
+            tag == "compiler" -> got_compiler = "{rest}"
+            tag == "package" -> got_package = "{rest}"
+            tag == "obj_len" -> {
+                parsed: jet_cli_inc_pkg_parse_nonneg_int(rest) ?? return None
+                got_obj_len = parsed
+            }
+            tag == "obj_sha256" -> got_obj_sha = "{rest}"
+            tag == "req" -> {
+                if active_keys.get(rest) == None { return None }
+            }
+            tag == "exp" -> {
+                p1: rest.partition("\t")
+                if p1.sep == "" || p1.head == "" { return None }
+                p2: p1.tail.partition("\t")
+                if p2.sep == "" || p2.head == "" || p2.tail == "" { return None }
+                export_rows.push("{p1.head}\t{p2.head}\t{p2.tail}")
+                if p2.tail != IR_CORE_DATA {
+                    bound_symbols.push("{p1.head}")
+                }
+            }
+            else -> return None
+        }
+    }
+    if got_key != expected_key || got_compiler != expected_compiler || got_package != expected_package {
+        return None
+    }
+    if got_obj_len != raw_obj.len() || export_rows.len() == 0 {
+        return None
+    }
+    if sha256_hex_bytes(raw_obj) != got_obj_sha {
+        return None
+    }
+    Val(JetCLIIncPkgLoaded{
+        pkg_key: "{expected_key}",
+        export_rows: export_rows.move(),
+        bound_symbols: bound_symbols.move(),
+        bytes: raw_obj,
+    })
+}
+
+priv jet_cli_inc_pkg_shard_dir: fn(inc_dir: String, pkg_key: String) -> String {
+    prefix: if pkg_key.len() >= 2 { pkg_key.slice(0..<2) } else { "00" }
+    "{inc_dir}/pkg/{prefix}"
+}
+
+priv jet_cli_inc_pkg_write_atomic_bytes: fn(dir: String, path: String, tag: String, bytes: [U8]) -[FS]> Bool {
+    tmp: "{dir}/.{tag}.tmp"
+    if inc_pkg_files.write_bytes(tmp, bytes) == .Err(_) {
+        inc_pkg_files.create_dir_all(dir) !! return false
+        inc_pkg_files.write_bytes(tmp, bytes) !! return false
+    }
+    if inc_pkg_files.rename(tmp, path) == .Err(_) {
+        inc_pkg_files.remove(tmp) !! ()
+        return false
+    }
+    true
+}
+
+priv jet_cli_inc_pkg_write_atomic_text: fn(dir: String, path: String, tag: String, text: String) -[FS]> Bool {
+    jet_cli_inc_pkg_write_atomic_bytes(dir, path, tag, text.bytes())
+}
+
+// Loads and validates a cached dependency package from `<inc_dir>/pkg/<key[0..2]>/`.
+priv jet_cli_inc_pkg_try_load: fn(
+    inc_dir: String,
+    pkg_key: String,
+    compiler_identity: String,
+    package_identity: String,
+    active_keys: [String:Bool],
+) -[FS]> JetCLIIncPkgLoaded? {
+    dir: jet_cli_inc_pkg_shard_dir(inc_dir, pkg_key)
+    syms_path: "{dir}/{pkg_key}.syms"
+    obj_path: "{dir}/{pkg_key}.o"
+    syms_text: inc_pkg_files.read(syms_path) !! return None
+    obj_bytes: inc_pkg_files.read_bytes(obj_path) !! return None
+    jet_cli_inc_pkg_parse_syms(syms_text, pkg_key, compiler_identity, package_identity, active_keys, ^^obj_bytes)
+}
+
+// Writes `<key>.o` first and `<key>.syms` second atomically so a visible `.syms`
+// always guarantees a complete `.o` on disk.
+priv jet_cli_inc_pkg_store: fn(
+    inc_dir: String,
+    pkg_key: String,
+    compiler_identity: String,
+    package_identity: String,
+    req_keys: [String],
+    rows: [IRCoreExport],
+    obj_bytes: [U8],
+) -[FS, Env]> Bool {
+    if !jet_cli_inc_pkg_is_elf(obj_bytes) || rows.len() == 0 { return false }
+    dir: jet_cli_inc_pkg_shard_dir(inc_dir, pkg_key)
+    pid: inc_pkg_sys.pid()
+    obj_path: "{dir}/{pkg_key}.o"
+    syms_path: "{dir}/{pkg_key}.syms"
+    if !jet_cli_inc_pkg_write_atomic_bytes(dir, obj_path, "{pkg_key}.{pid}.o", obj_bytes) {
+        return false
+    }
+    obj_sha: sha256_hex_bytes(obj_bytes)
+    syms_text: jet_cli_inc_pkg_encode_syms(pkg_key, compiler_identity, package_identity, obj_bytes.len(), obj_sha, req_keys, rows)
+    jet_cli_inc_pkg_write_atomic_text(dir, syms_path, "{pkg_key}.{pid}.syms", syms_text)
+}
+
+// Partitions loaded dependency modules by `package_identity`, computes their
+// source hashes, comptime input hashes, owned constant/function keys, and
+// inter-package dependencies.
+priv jet_cli_inc_pkg_collect_nodes: fn(
+    result: JetDriverCompileResult,
+    checked: JetDriverLoweringInputs,
+    declarations: JetDriverCheckedDeclarations,
+) -> [String:JetCLIIncPkgNode] {
+    ^nodes: [String:JetCLIIncPkgNode]{}
+    ^mod_to_pkg: [U32:String]{}
+    loop graph_module in checked.modules {
+        pkg_id: graph_module.package_identity
+        if !pkg_id.starts_with("package:") || pkg_id == result.package_identity { skip }
+        mod_to_pkg[graph_module.module_identity.id] = "{pkg_id}"
+        ^node: nodes.get(pkg_id) ?? JetCLIIncPkgNode{
+            identity: "{pkg_id}",
+            modules: [U32:Bool]{},
+            source_files: [String:Bool]{},
+            source_hashes: [String]{},
+            comptime_hashes: [String]{},
+            deps: [String]{},
+            owned_keys: [String:Bool]{},
+            has_missing_source: false,
+        }
+        node.modules[graph_module.module_identity.id] = true
+        if graph_module.source_file != "" {
+            if node.source_files.get(graph_module.source_file) == None {
+                node.source_files[graph_module.source_file] = true
+                if ir_source_text(checked.sources, graph_module.source_file) == .Val(src_text) {
+                    node.source_hashes.push("{graph_module.module_name}|{graph_module.source_file}|{sha256_hex(src_text)}")
+                } else {
+                    node.has_missing_source = true
+                }
+            }
+        } else {
+            node.has_missing_source = true
+        }
+        loop imp in graph_module.imports {
+            target_pkg: imp.target_package_identity
+            if target_pkg.starts_with("package:") && target_pkg != pkg_id && target_pkg != result.package_identity {
+                if !node.deps.contains(target_pkg) {
+                    node.deps.push("{target_pkg}")
+                }
+            }
+        }
+        nodes[pkg_id] = node.move()
+    }
+    // Index owned function keys and constant keys per dependency package so
+    // `ir_build_package_unit` knows which writable cells each package owns.
+    loop function in checked.functions {
+        pkg_id: mod_to_pkg.get(function.module_identity.id) ?? skip
+        if nodes.get(pkg_id) == .Val(found) {
+            ^node: found
+            node.owned_keys[function.key] = true
+            nodes[pkg_id] = node.move()
+        }
+    }
+    loop cdef in declarations.constants {
+        pkg_id: mod_to_pkg.get(cdef.module_identity.id) ?? skip
+        if nodes.get(pkg_id) == .Val(found) {
+            ^node: found
+            node.owned_keys[cdef.key] = true
+            nodes[pkg_id] = node.move()
+        }
+    }
+    // Attach comptime inputs (`embed_file`, `embed_bytes`, `find`) to the
+    // package whose source file performed the read (or all packages when
+    // unattributed) so editing any embedded asset invalidates the package key.
+    if result.comptime_inputs.len() > 0 {
+        pkg_ids: nodes.keys().to_list()
+        loop rec in result.comptime_inputs {
+            digest_line: "{rec.path}|{rec.file}|{rec.sha256}|{rec.glob}"
+            loop pkg_id in pkg_ids {
+                if nodes.get(pkg_id) == .Val(found) {
+                    ^node: found
+                    if rec.file == "" || node.source_files.get(rec.file) != None {
+                        node.comptime_hashes.push("{digest_line}")
+                        nodes[pkg_id] = node.move()
+                    }
+                }
+            }
+        }
+    }
+    nodes
+}
+
+// Builds an owned CompilerThreads value from `t`, optionally overriding `memory_available`.
+priv jet_cli_inc_pkg_threads: fn(t: CompilerThreads) -> CompilerThreads {
+    cap: if t.cap == .Val(n) { Val(n) } else { None }
+    mem: if t.memory_available == .Val(m) { Val(m) } else { None }
+    CompilerThreads{cap: cap, cores: t.cores, memory_available: mem}
+}
+
+priv jet_cli_inc_pkg_threads_mem: fn(t: CompilerThreads, mem: Int?) -> CompilerThreads {
+    cap: if t.cap == .Val(n) { Val(n) } else { None }
+    owned_mem: if mem == .Val(m) { Val(m) } else { None }
+    CompilerThreads{cap: cap, cores: t.cores, memory_available: owned_mem}
+}
+
+// Builds a package-local IRChecks matching the compilation's codegen flags
+// (with `keep = false`, `debug_views = false`, and active upstream exports in
+// `extra_held_symbols`).
+priv jet_cli_inc_pkg_checks: fn(
+    base: IRChecks,
+    runtime: JetCLIRuntimeExports,
+    active_held_rows: [String],
+) -> IRChecks {
+    IRChecks{
+        modules: [U32:Bool]{},
+        backtrace: base.backtrace,
+        keep: false,
+        unchecked: base.unchecked,
+        checked_alloc: base.checked_alloc,
+        zones_stripped: base.zones_stripped,
+        observe: false,
+        dev_state: false,
+        log_package: "",
+        log_flag: "",
+        entry_package: "",
+        harden: base.harden,
+        release: base.release,
+        core: if runtime.core == .Val(image) { Val(IRCoreImage{exports: image.exports.slice(0, image.exports.len())}) } else { None },
+        debug_views: false,
+        temp_storage: base.temp_storage,
+        type_info: "{base.type_info}",
+        quiet_exports: base.quiet_exports.slice(0, base.quiet_exports.len()),
+        quiet_stops: base.quiet_stops.slice(0, base.quiet_stops.len()),
+        extra_held_symbols: [loop row in active_held_rows { "{row}" }],
+    }
+}
+
+// Verifies every `CallRuntime` symbol in a compiled dependency package module
+// is satisfied by the runtime exports, C closure, Core library, or upstream
+// cached packages so linking can never fail with undefined symbols.
+priv jet_cli_inc_pkg_routes_sound: fn(
+    m: IRModule,
+    runtime: JetCLIRuntimeExports,
+    closure_symbols: [String:Bool],
+    active_bound: [String:Bool],
+    threads: CompilerThreads,
+) -> Bool {
+    if runtime.failure != None { return false }
+    called: ir_opt_runtime_called(m, threads)
+    ^needed_runtime: [String:Bool]{}
+    loop (row, is_called) in called {
+        if !is_called { skip }
+        name: m.names.texts[row]
+        if {
+            active_bound.get(name) != None -> skip
+            runtime.core != None && name.starts_with(IR_CORE_FUNCTION_PREFIX) -> skip
+            closure_symbols.get(name) != None -> skip
+            else -> needed_runtime[name] = false
+        }
+    }
+    if needed_runtime.len() > 0 {
+        jet_cli_runtime_exports_mark(runtime.exports, ^needed_runtime)
+        loop ok in needed_runtime.values() {
+            if !ok { return false }
+        }
+    }
+    true
+}
+
+// Prepares sealed dependency package `.o` objects for an incremental native
+// build. Returns an empty `JetCLIIncPkgPrepared` immediately when incremental
+// mode is OFF or when any disqualifying build option is active.
+jet_cli_inc_pkg_prepare: fn(
+    result: JetDriverCompileResult,
+    checked: ^JetDriverLoweringInputs,
+    declarations: ^JetDriverCheckedDeclarations,
+    checks: IRChecks,
+    options: BuildOptions,
+    runtime: JetCLIRuntimeExports,
+    closure_symbols: [String:Bool],
+    file: String,
+    root: String,
+    entry_source: String,
+) -[FS, Env, Time, Exec.Args, State]> JetCLIIncPkgPrepared {
+    inc_dir: jet_cli_incremental_dir(root)
+    if inc_dir == "" { return JetCLIIncPkgPrepared{} }
+    compiler_id: jet_cli_incremental_compiler_id()
+    if compiler_id == "" || runtime.failure != None { return JetCLIIncPkgPrepared{} }
+    if checks.keep || checks.dev_state || checked.deep_checks.len() > 0 || checked.pool_pins.len() > 0 || checks.roots.len() > 0 {
+        return JetCLIIncPkgPrepared{}
+    }
+    level: jet_cli_native_level(options)
+    opt_options: jet_cli_opt_options(level, options)
+    if opt_options.verify || opt_options.stress || opt_options.dump != "" {
+        return JetCLIIncPkgPrepared{}
+    }
+    nodes: jet_cli_inc_pkg_collect_nodes(result, checked, declarations)
+    if nodes.len() == 0 { return JetCLIIncPkgPrepared{} }
+    identities: nodes.keys().to_list()
+    ^deps_map: [String:[String]]{}
+    loop id in identities {
+        if nodes.get(id) == .Val(n) {
+            deps_map[id] = [loop d in n.deps { "{d}" }]
+        }
+    }
+    order: jet_cli_inc_pkg_topo_order(identities, deps_map)
+    if order.len() == 0 { return JetCLIIncPkgPrepared{} }
+
+    target: if options.target_machine != "" { "{options.target_machine}" } else { jet_cli_host_triple(inc_pkg_sys.arch(), inc_pkg_sys.name()) }
+    debug_info: build_options_value(options, "debug_info") != "false"
+    debug_dir: jet_cli_debug_directory(file, entry_source, inc_pkg_files.cwd() !! "")
+    bt: build_options_value(options, "backtrace")
+    with_core_flag: if runtime.core != None { "1" } else { "0" }
+    unchk_flag: if checks.unchecked { "1" } else { "0" }
+    chkalloc_flag: if checks.checked_alloc { "1" } else { "0" }
+    zones_flag: if checks.zones_stripped { "1" } else { "0" }
+    rel_flag: if checks.release { "1" } else { "0" }
+    hard_flag: if checks.harden { "1" } else { "0" }
+    small_flag: if opt_options.small { "1" } else { "0" }
+    codegen_sig: "bt={bt}|u={unchk_flag}|ca={chkalloc_flag}|z={zones_flag}|r={rel_flag}|h={hard_flag}|sm={small_flag}|ti={checks.type_info}|rk={runtime.key}|wc={with_core_flag}|od={opt_options.disabled.join(",")}"
+
+    // Compute deterministic package keys in topological order.
+    ^pkg_keys: [String:String]{}
+    ^pkg_eligible: [String:Bool]{}
+    loop pkg_id in order {
+        node: nodes.get(pkg_id) ?? skip
+        if node.has_missing_source || node.source_hashes.len() == 0 {
+            pkg_eligible[pkg_id] = false
+            pkg_keys[pkg_id] = "uncached:{pkg_id}"
+            skip
+        }
+        ^dep_keys: [String]{}
+        loop dep in node.deps {
+            dep_keys.push(pkg_keys.get(dep) ?? "uncached:{dep}")
+        }
+        key: jet_cli_inc_pkg_key(
+            compiler_id,
+            target,
+            options.profile,
+            level,
+            debug_info,
+            debug_dir,
+            codegen_sig,
+            pkg_id,
+            node.source_hashes,
+            node.comptime_hashes,
+            dep_keys,
+        )
+        pkg_keys[pkg_id] = key
+        pkg_eligible[pkg_id] = true
+    }
+
+    // Pass 1: probe on-disk cache in topological order (fast path: if all
+    // eligible packages hit, we skip IRProgram construction entirely!).
+    ^active_pkg_keys: [String:Bool]{}
+    ^active_pkg_by_id: [String:String]{}
+    ^active_held_rows: [String]{}
+    ^active_bound_map: [String:Bool]{}
+    ^bound_symbols: [String]{}
+    ^extra_names: [String]{}
+    ^extra_bytes: [[U8]]{}
+    ^missed_order: [String]{}
+    ^hits: 0
+    ^misses: 0
+    ^skipped: 0
+
+    loop pkg_id in order {
+        if !(pkg_eligible.get(pkg_id) ?? false) {
+            skipped += 1
+            skip
+        }
+        key: pkg_keys.get(pkg_id) ?? skip
+        if jet_cli_inc_pkg_try_load(inc_dir, key, compiler_id, pkg_id, active_pkg_keys) == .Val(loaded) {
+            hits += 1
+            active_pkg_keys[key] = true
+            active_pkg_by_id[pkg_id] = "{key}"
+            loop row in loaded.export_rows { active_held_rows.push("{row}") }
+            loop sym in loaded.bound_symbols {
+                active_bound_map[sym] = true
+                bound_symbols.push("{sym}")
+            }
+            extra_names.push("{inc_dir}/pkg/{key.slice(0..<2)}/{key}.o ({pkg_id})")
+            extra_bytes.push(loaded.bytes.move())
+        } else {
+            missed_order.push("{pkg_id}")
+        }
+    }
+
+    trace_sink: result.trace_sink
+    if missed_order.len() == 0 {
+        if trace_sink == .Val(sink) {
+            sink.progress("counters.inc.pkg.hits", hits, -1)
+            sink.progress("counters.inc.pkg.misses", 0, -1)
+        }
+        return JetCLIIncPkgPrepared{
+            built: None,
+            extra_held_symbols: active_held_rows.move(),
+            bound_symbols: bound_symbols.move(),
+            extra_names: extra_names.move(),
+            extra_bytes: extra_bytes.move(),
+            hits: hits,
+            misses: 0,
+            skipped: skipped,
+        }
+    }
+
+    // Pass 2: at least one dependency package missed. Construct the shared
+    // IRProgram ONCE (taking checked ASTs with zero copying and refilling
+    // borrowed slots cleanly), build and cache each missed package in
+    // topological order, then lower the root entry program from the same
+    // IRProgram with all cached packages held.
+    threads: jet_cli_inc_pkg_threads(result.compiler_threads)
+    x64_inc: jet_cli_x64_incremental(root, options)
+    empty_syms: symbol_table()
+    empty_interner: interner_empty()
+    empty_sources: IRSourceTexts{}
+    owned_functions: compiler_take_rows<FnBody>(^checked.functions)
+    owned_type_defs: compiler_take_rows<TTypeDef>(^declarations.type_defs)
+    owned_impls: compiler_take_rows<TImplDef>(^declarations.impls)
+    owned_constants: compiler_take_rows<TConstantDef>(^declarations.constants)
+    owned_foreign: compiler_take_rows<SemaCheckedForeignFunction>(^declarations.foreign)
+    owned_symbols: checked.symbols.move()
+    checked.symbols = empty_syms
+    owned_interner: checked.interner.move()
+    checked.interner = empty_interner
+    owned_sources: checked.sources.move()
+    checked.sources = empty_sources
+    ^shared_program: ir_program_for_packages(
+        ^^owned_functions,
+        checked.decls,
+        ^^owned_symbols,
+        ^^owned_interner,
+        ^^owned_type_defs,
+        ^^owned_impls,
+        ^^owned_sources,
+        ^^owned_constants,
+        ^^owned_foreign,
+        threads,
+    )
+
+    loop pkg_id in missed_order {
+        node: nodes.get(pkg_id) ?? {
+            skipped += 1
+            skip
+        }
+        key: pkg_keys.get(pkg_id) ?? {
+            skipped += 1
+            skip
+        }
+        // Re-check disk in case an earlier dependency miss wasn't the blocker
+        // (or another process populated it while we worked).
+        if jet_cli_inc_pkg_try_load(inc_dir, key, compiler_id, pkg_id, active_pkg_keys) == .Val(loaded) {
+            hits += 1
+            active_pkg_keys[key] = true
+            active_pkg_by_id[pkg_id] = "{key}"
+            loop row in loaded.export_rows { active_held_rows.push("{row}") }
+            loop sym in loaded.bound_symbols {
+                active_bound_map[sym] = true
+                bound_symbols.push("{sym}")
+            }
+            extra_names.push("{inc_dir}/pkg/{key.slice(0..<2)}/{key}.o ({pkg_id})")
+            extra_bytes.push(loaded.bytes.move())
+            skip
+        }
+        misses += 1
+        pkg_checks: jet_cli_inc_pkg_checks(checks, runtime, active_held_rows)
+        unit: ir_build_package_unit(^^shared_program, node.modules, node.owned_keys, ^^pkg_checks, threads, None)
+        shared_program = unit.program.move()
+        if !unit.ok {
+            skipped += 1
+            skip
+        }
+        ^pkg_mod: unit.module.move()
+        if !jet_cli_inc_pkg_routes_sound(pkg_mod, runtime, closure_symbols, active_bound_map, threads) {
+            ir_program_reclaim_interner(^shared_program, ^pkg_mod, unit.interner_start)
+            skipped += 1
+            skip
+        }
+        ^pkg_census: [JetDriverIceRow]{}
+        opt_threads: jet_cli_inc_pkg_threads_mem(threads, jet_cli_memory_available())
+        jet_cli_native_optimize(^pkg_mod, opt_options, opt_threads, ^pkg_census, None)
+        if pkg_census.len() > 0 {
+            ir_program_reclaim_interner(^shared_program, ^pkg_mod, unit.interner_start)
+            skipped += 1
+            skip
+        }
+        // Sealed dependency packages must always use atomic RC updates so they
+        // remain sound when linked into multi-threaded executables.
+        pkg_mod.single_thread = false
+        pkg_mod.debug_directory = ir_name_of(^pkg_mod, debug_dir)
+        pkg_mod.debug_level = level
+        pkg_mod.fast_o0 = level <= 0 && !opt_options.verify && !opt_options.stress
+        x64_threads: jet_cli_inc_pkg_threads_mem(threads, jet_cli_memory_available())
+        ^compiled: ir_x64_compile_module_incremental(^^pkg_mod, x64_threads, [String]{}, None, x64_inc)
+        // Reclaim the shared interner right after x64 selection (ir_x64_library_object
+        // never reads `compiled.program.interner`).
+        ir_program_reclaim_interner(^shared_program, ^compiled.program, unit.interner_start)
+        if compiled.errors.len() > 0 {
+            skipped += 1
+            skip
+        }
+        object: ir_x64_library_object(^^compiled, unit.exports, unit.data, debug_info, true)
+        if object.errors.len() > 0 || !jet_cli_inc_pkg_is_elf(object.bytes) {
+            skipped += 1
+            skip
+        }
+        ^req_keys: [String]{}
+        loop dep in node.deps {
+            if active_pkg_by_id.get(dep) == .Val(dk) {
+                req_keys.push("{dk}")
+            }
+        }
+        obj_bytes: object.bytes.move()
+        // Persist atomically (best-effort: even if disk write fails, keep going
+        // cleanly, and only register for linking when bytes are valid).
+        _: jet_cli_inc_pkg_store(inc_dir, key, compiler_id, pkg_id, req_keys, unit.rows, obj_bytes)
+        active_pkg_keys[key] = true
+        active_pkg_by_id[pkg_id] = "{key}"
+        loop row in unit.rows {
+            active_held_rows.push("{row.symbol}\t{row.key}\t{row.signature}")
+            if row.signature != IR_CORE_DATA {
+                active_bound_map[row.symbol] = true
+                bound_symbols.push("{row.symbol}")
+            }
+        }
+        extra_names.push("{inc_dir}/pkg/{key.slice(0..<2)}/{key}.o ({pkg_id})")
+        extra_bytes.push(obj_bytes)
+    }
+
+    if trace_sink == .Val(sink) {
+        sink.progress("counters.inc.pkg.hits", hits, -1)
+        sink.progress("counters.inc.pkg.misses", misses, -1)
+    }
+
+    // Build the root delta program from the shared IRProgram with all cached
+    // dependency packages held.
+    ^final_checks: checks
+    final_checks.extra_held_symbols = active_held_rows.move()
+    if trace_sink == .Val(sink) { sink.begin("ir.build", "", -1, -1) }
+    built: ir_build_program_from(^^shared_program, checked.entry_key ?? "", final_checks, threads, trace_sink)
+    if trace_sink == .Val(sink) { sink.end("ir.build", built.program.functions.len()) }
+
+    JetCLIIncPkgPrepared{
+        built: Val(built),
+        extra_held_symbols: [String]{},
+        bound_symbols: bound_symbols.move(),
+        extra_names: extra_names.move(),
+        extra_bytes: extra_bytes.move(),
+        hits: hits,
+        misses: misses,
+        skipped: skipped,
+    }
+}
+
+#Test("incremental package key is deterministic and changes on every input dimension") {
+    k0: jet_cli_inc_pkg_key("cid1", "x86_64-linux-gnu", "dev", 0, true, "/dir", "sig", "package:3:foo:0.1", [String]{"a|f.jet|111", "b|g.jet|222"}, [String]{}, [String]{"dep1"})
+    k0_reordered: jet_cli_inc_pkg_key("cid1", "x86_64-linux-gnu", "dev", 0, true, "/dir", "sig", "package:3:foo:0.1", [String]{"b|g.jet|222", "a|f.jet|111"}, [String]{}, [String]{"dep1"})
+    assert_eq(k0, k0_reordered)
+    assert(k0 != jet_cli_inc_pkg_key("cid2", "x86_64-linux-gnu", "dev", 0, true, "/dir", "sig", "package:3:foo:0.1", [String]{"a|f.jet|111", "b|g.jet|222"}, [String]{}, [String]{"dep1"}))
+    assert(k0 != jet_cli_inc_pkg_key("cid1", "aarch64-linux-gnu", "dev", 0, true, "/dir", "sig", "package:3:foo:0.1", [String]{"a|f.jet|111", "b|g.jet|222"}, [String]{}, [String]{"dep1"}))
+    assert(k0 != jet_cli_inc_pkg_key("cid1", "x86_64-linux-gnu", "release", 0, true, "/dir", "sig", "package:3:foo:0.1", [String]{"a|f.jet|111", "b|g.jet|222"}, [String]{}, [String]{"dep1"}))
+    assert(k0 != jet_cli_inc_pkg_key("cid1", "x86_64-linux-gnu", "dev", 2, true, "/dir", "sig", "package:3:foo:0.1", [String]{"a|f.jet|111", "b|g.jet|222"}, [String]{}, [String]{"dep1"}))
+    assert(k0 != jet_cli_inc_pkg_key("cid1", "x86_64-linux-gnu", "dev", 0, false, "/dir", "sig", "package:3:foo:0.1", [String]{"a|f.jet|111", "b|g.jet|222"}, [String]{}, [String]{"dep1"}))
+    assert(k0 != jet_cli_inc_pkg_key("cid1", "x86_64-linux-gnu", "dev", 0, true, "/dir", "sig", "package:3:foo:0.1", [String]{"a|f.jet|111", "b|g.jet|333"}, [String]{}, [String]{"dep1"}))
+    assert(k0 != jet_cli_inc_pkg_key("cid1", "x86_64-linux-gnu", "dev", 0, true, "/dir", "sig", "package:3:foo:0.1", [String]{"a|f.jet|111", "b|g.jet|222"}, [String]{}, [String]{"dep2"}))
+}
+
+#Test("topological package ordering emits leaves before dependents and omits cycles fail-closed") {
+    ^deps: [String:[String]]{}
+    deps["pkg_c"] = [String]{"pkg_b", "pkg_a"}
+    deps["pkg_b"] = [String]{"pkg_a"}
+    deps["pkg_a"] = [String]{}
+    order: jet_cli_inc_pkg_topo_order([String]{"pkg_c", "pkg_a", "pkg_b"}, deps)
+    assert_eq(order.join(","), "pkg_a,pkg_b,pkg_c")
+
+    ^cyclic: [String:[String]]{}
+    cyclic["p1"] = [String]{"p2"}
+    cyclic["p2"] = [String]{"p1"}
+    cyclic["leaf"] = [String]{}
+    partial: jet_cli_inc_pkg_topo_order([String]{"p1", "p2", "leaf"}, cyclic)
+    assert_eq(partial.join(","), "leaf")
+}
+
+#Test("syms encode/parse validates magic, identity, required deps, and ELF integrity fail-closed") {
+    ^fake_elf: [U8]{U8{127}, U8{69}, U8{76}, U8{70}}
+    loop _ in 0..<60 { fake_elf.push(U8{0}) }
+    sha: sha256_hex_bytes(fake_elf)
+    rows: [IRCoreExport]{
+        IRCoreExport{symbol: "jet_core_fn_a_11111111", key: "pkg.a.run", signature: "(8/8/Integer)->8/8/Integer"},
+        IRCoreExport{symbol: "jet_core_cell_c_22222222", key: "storage:pkg.a.cell", signature: IR_CORE_DATA},
+    }
+    text: jet_cli_inc_pkg_encode_syms("k1", "cid1", "package:1:a:0.1", fake_elf.len(), sha, [String]{"dep_k"}, rows)
+    ^active: [String:Bool]{}
+    active["dep_k"] = true
+    hit: jet_cli_inc_pkg_parse_syms(text, "k1", "cid1", "package:1:a:0.1", active, fake_elf.slice(0, fake_elf.len())) ?? panic("expected valid syms")
+    assert_eq(hit.export_rows.len(), 2)
+    assert_eq(hit.bound_symbols.len(), 1)
+    assert_eq(hit.bound_symbols[0], "jet_core_fn_a_11111111")
+    // Missing required dependency fails closed.
+    assert(jet_cli_inc_pkg_parse_syms(text, "k1", "cid1", "package:1:a:0.1", [String:Bool]{}, fake_elf.slice(0, fake_elf.len())) == None)
+    // Wrong compiler identity fails closed.
+    assert(jet_cli_inc_pkg_parse_syms(text, "k1", "cid2", "package:1:a:0.1", active, fake_elf.slice(0, fake_elf.len())) == None)
+    // Tampered ELF bytes fail closed.
+    ^tampered: fake_elf.slice(0, fake_elf.len())
+    tampered[63] = U8{9}
+    assert(jet_cli_inc_pkg_parse_syms(text, "k1", "cid1", "package:1:a:0.1", active, ^^tampered) == None)
+    // Truncated syms (missing END) fails closed.
+    assert(jet_cli_inc_pkg_parse_syms(text.removesuffix("END\n"), "k1", "cid1", "package:1:a:0.1", active, fake_elf.slice(0, fake_elf.len())) == None)
+}

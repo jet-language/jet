@@ -12,9 +12,7 @@ use {
         EFFECT_VOCABULARY_ROOTS,
         AccessConvention,
         CallArg,
-        CallMark,
         ContextField,
-        PlaceAccess,
         ExprPair,
         StrPart,
         authority_is_deny_only,
@@ -28,7 +26,6 @@ use {
         type_nominal_heads_equal,
         TMethodRef,
         Type,
-        AST_EMPTY_CALL_ARG_FLAGS,
         symbol_is_none,
         symbol_none,
         symbol_table_key,
@@ -401,8 +398,8 @@ sema_stmt_context_dir_path: fn(type_table: Interner, type_delta: [InternerDelta]
 // Each `#Context` field value is checked once in the enclosing scope
 // (`allocator` an `Arena`, `Bump`, `Pool` or `Fixed` handle,
 // `context.scratch`, the task's own arena (sema_stmt_context_scratch), or a
-// value whose type implements `mem.Allocator`, whose guard is its handler,
-// sema_stmt_context_allocator_handler); `logger` is core.log's
+// value whose type implements `mem.Allocator`, unified onto the `#Effect Allocator`
+// provider guard); `logger` is core.log's
 // `logger` key, `on_stop` the stop handler, a `fn(debug.Stop)`, `dir` the
 // task working directory (`String` or `Path`), `env` an environment overlay
 // (a String-to-String map or `{KEY: "value"}`), any swappable `#Effect` trait name
@@ -560,21 +557,23 @@ sema_stmt_check_context_block_core: fn(type_delta: ^[InternerDelta], tables: AST
             skip
         }
         if signature_valid && field.name == Name{id: U32{286}} && !sema_stmt_context_allocator_type(program.registration_graph.interner, type_delta, checked.ty) {
-            if !sema_stmt_context_user_allocator(^type_delta, checked.ty, program, environment, check) {
-                check.diagnostics.push(sema_error("E0762", field.span, "`allocator` needs an allocator, got {sema_type_show(program.registration_graph.interner, type_delta, checked.ty)}", "the `allocator` field takes an `Arena`, `Bump`, `Pool`, or `Fixed` value, or a value whose type implements `mem.Allocator`", "pass an allocator, e.g. `mem.Arena.new()`"))
-                complete = false
-            } else {
+            if sema_stmt_context_user_allocator(^type_delta, checked.ty, program, environment) == .Val(resolved_alloc) {
                 // The block's allocations write through the allocator it
                 // names, so the block writes that binding (E0514, E0518).
                 if sema_scope_place_root(program.registration_graph.interner.names, tables, check.tables_own, field.value) == .Val(root) && sema_scope_resolve_index(check.scopes, root) == .Val(index) {
                     sema_ownership_note_binding_write(^check.state, check.scopes.bindings[index])
                 }
-                handler: sema_stmt_context_allocator_handler(^type_delta, tables, field, checked.ty, program, environment, ^check) ?? {
-                    complete = false
-                    skip
+                is_place: sema_receiver_mark_place_root(program.registration_graph.interner.names, tables, check.tables_own, field.value) != None
+                if is_place {
+                    guards.push(TContextGuard{field: sema_name_text(program, check.context, field.name), value: checked, key: resolved_alloc.effect_key.move(), effect_trait: resolved_alloc.trait_key.move(), effect_token: resolved_alloc.effect_token.move(), borrowed: true, concrete_type: resolved_alloc.concrete})
+                } else {
+                    boxed_alloc: sema_tree_node(program.registration_graph.interner, type_delta, types_make(program.registration_graph.interner, ^type_delta, TypeView.TraitObject{bounds: [String]{"core.mem.Allocator"}}), TExprKind.TraitBox{value: checked, target: types_make(program.registration_graph.interner, ^type_delta, TypeView.TraitObject{bounds: [String]{"core.mem.Allocator"}})}, field.span)
+                    guards.push(TContextGuard{field: sema_name_text(program, check.context, field.name), value: boxed_alloc, key: resolved_alloc.effect_key.move(), effect_trait: resolved_alloc.trait_key.move(), effect_token: resolved_alloc.effect_token.move(), borrowed: false, concrete_type: resolved_alloc.concrete})
                 }
-                guards.push(TContextGuard{field: sema_name_text(program, check.context, field.name), value: handler})
                 skip
+            } else {
+                check.diagnostics.push(sema_error("E0762", field.span, "`allocator` needs an allocator, got {sema_type_show(program.registration_graph.interner, type_delta, checked.ty)}", "the `allocator` field takes an `Arena`, `Bump`, `Pool`, or `Fixed` value, or a value whose type implements `mem.Allocator`", "pass an allocator, e.g. `mem.Arena.new()`"))
+                complete = false
             }
         }
         guards.push(TContextGuard{field: sema_name_text(program, check.context, field.name), value: checked})
@@ -591,6 +590,14 @@ sema_stmt_check_context_block_core: fn(type_delta: ^[InternerDelta], tables: AST
         places: sema_ownership_places_from_expr_in_state(program.registration_graph.interner.names, tables, check.tables_own, field.value, check.scopes, check.state)
         if places.len() > 0 && !symbol_is_none(places[0].root_id) {
             check.state.block_allocators.push(SemaOwnershipBlockAllocator{name: sema_ownership_place_name(places[0]), id: SymbolID{id: places[0].root_id.id}})
+        }
+    }
+    if !names_allocator {
+        loop guard in guards {
+            if sema_is_allocator_effect_trait(guard.effect_trait) {
+                names_allocator = true
+                break
+            }
         }
     }
     loop borrow in pending_borrows {
@@ -653,44 +660,36 @@ sema_stmt_context_allocator_type: fn(type_table: Interner, type_delta: [Interner
     types_view(type_table, type_delta, ty) == .Named(_) && sema_call_memory_allocator_name(type_table, type_delta, ty) != None
 }
 
-// Whether `ty` names a type that implements core.mem's `Allocator`, as the
-// user writes it (a type parameter is not one).
-sema_stmt_context_user_allocator: fn(type_delta: ^[InternerDelta], ty: TypeID, program: SemaProgramTables, environment: SemaScopeEnvironment, check: SemaBodyCheck) -> Bool {
-    graph: program.registration_graph
-    identity: sema_call_core_module_identity(environment, program, "core.mem") ?? return false
-    caller: sema_scope_caller_row(environment, graph)
-    actual: sema_type_resolve_declared_recursive(^type_delta, graph, ty, caller, environment.generic_params)
-    nominal_row: sema_type_resolve_nominal_row_at(^type_delta, graph, actual, caller) ?? return false
-    trait_symbol: sema_type_graph_trait_symbol_at(^type_delta, graph, sema_type_module_row(graph, identity), "Allocator") ?? return false
-    sema_type_bound_satisfied_nominal(^type_delta, graph, graph.modules[nominal_row.module_index].nominals[nominal_row.row], trait_symbol, "Allocator", actual, environment.generic_params) == Val(true)
+// Whether `trait_key` identifies `core.mem`'s `#Effect Allocator` trait.
+sema_is_allocator_effect_trait: fn(trait_key: String) -> Bool {
+    trait_key == "core.mem.Allocator" || trait_key.ends_with("/core.mem.Allocator") || trait_key.ends_with(".core.mem.Allocator")
 }
 
-// A `#Context(allocator: a)` block over a user allocator: the guard's value
-// is the call, on `a`, of the core.mem function that fills the
-// AllocatorHandler role: the function the runtime calls for each allocation
-// and release inside the block (JetRuntime Alloc.jet alloc_user_call). It
-// lends `a` as `^`, and the block keeps `a` in place until it ends (E0204,
-// Ownership/Checks.jet SemaOwnershipBlockAllocator).
-sema_stmt_context_allocator_handler: fn(type_delta: ^[InternerDelta], tables: ASTTables, field: ContextField, ty: TypeID, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> TExpr? {
-    if sema_call_core_module_identity(environment, program, "core.mem") == None {
-        return None
-    }
+// Resolved `core.mem.Allocator` metadata for a concrete user allocator type
+// installed through `#Context(allocator: a)`.
+priv SemaContextUserAllocator: struct {
+    trait_key: String,
+    effect_key: String,
+    effect_token: String,
+    concrete: TypeID,
+}
+
+// Resolves `ty` against `core.mem`'s `#Effect Allocator` trait for a concrete
+// user allocator type (a type parameter or trait object such as
+// `context.allocator` returns None).
+sema_stmt_context_user_allocator: fn(type_delta: ^[InternerDelta], ty: TypeID, program: SemaProgramTables, environment: SemaScopeEnvironment) -> SemaContextUserAllocator? {
     graph: program.registration_graph
-    filler: sema_core_role_function(graph, "AllocatorHandler") ?? {
-        check.diagnostics.push(sema_missing_core_role("AllocatorHandler", field.span))
+    identity: sema_call_core_module_identity(environment, program, "core.mem") ?? return None
+    caller: sema_scope_caller_row(environment, graph)
+    actual: sema_type_resolve_declared_recursive(^type_delta, graph, ty, caller, environment.generic_params)
+    nominal_row: sema_type_resolve_nominal_row_at(^type_delta, graph, actual, caller) ?? return None
+    trait_symbol: sema_type_graph_trait_symbol_at(^type_delta, graph, sema_type_module_row(graph, identity), "Allocator") ?? return None
+    if sema_type_bound_satisfied_nominal(^type_delta, graph, graph.modules[nominal_row.module_index].nominals[nominal_row.row], trait_symbol, "Allocator", actual, environment.generic_params) != Val(true) {
         return None
     }
-    target: sema_call_core_source_target(^type_delta, environment, program, filler.module_identity, filler.name, [TypeID]{ty}, field.span, true, ^check.diagnostics) ?? {
-        check.diagnostics.push(sema_error("E0003", field.span, "core.mem's allocator handler is missing", "a `#Context(allocator:)` block over a user allocator calls the core.mem function that fills the AllocatorHandler role", "load the registered Core source module"))
-        return None
-    }
-    mark: if sema_receiver_mark_place_root(program.registration_graph.interner.names, tables, check.tables_own, field.value) == {
-        .Val(_) -> CallMark?{Val(CallMark{access: PlaceAccess.Write, span: field.span})}
-        .None -> CallMark?{None}
-    }
-    args: [CallArg]{CallArg{convention: AccessConvention.Write, expr: field.value, span: field.span, flags: AST_EMPTY_CALL_ARG_FLAGS, label: None, spread: false, mark: mark}}
-    check.scopes.ownership_call_depth += 1
-    value: sema_call_core_check_source_owned(^type_delta, tables, target, "#Context(allocator:)", [TypeID]{ty}, args, field.span, type_none(), program, environment, ^check)
-    check.scopes.ownership_call_depth -= 1
-    value
+    trait_module: sema_registration_module_index(graph, trait_symbol.module_identity) ?? return None
+    trait_key: symbol_table_key(graph.symbols, trait_symbol.id)
+    effect_key: "effect:{trait_key}"
+    effect_token: "{graph.modules[trait_module].package_identity}/Allocator"
+    Val(SemaContextUserAllocator{trait_key: trait_key, effect_key: effect_key, effect_token: effect_token, concrete: actual})
 }

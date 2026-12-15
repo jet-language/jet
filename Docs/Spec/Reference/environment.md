@@ -75,6 +75,8 @@ object. A URL's user and password never appear in that list.
 | `--[no-]opt-verify` | `JET_OPT_VERIFY` | build, run, test, inspect decisions | boolean | Check each function with IR Lint after every optimizer pass. |
 | `--[no-]opt-ssa-stress` | `JET_OPT_SSA_STRESS` | build, run, test, inspect decisions | boolean | Move every SSA value out of SSA through a fresh slot. |
 | `--memory-ledger PATH` | `JET_MEMORY_LEDGER` | audit memory, fix memory | path | Read the memory ledger at PATH. |
+| `--[no-]incremental` | `JET_INCREMENTAL` | build, run, check, test, emit | boolean | Reuse cached parses, checked bodies and x64 functions. |
+| `--incremental-dir DIR` | `JET_INCREMENTAL_DIR` | build, run, check, test, emit | path | Store incremental cache entries in DIR instead of the default path. |
 
 ## User controls
 

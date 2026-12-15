@@ -2064,8 +2064,8 @@ sema_user_wrap_lower_expressions: fn(type_delta: ^[InternerDelta], graph: ^SemaR
     loop each in planned.move() {
         target: each.target
         uses: each.uses.move()
-        marked: sema_user_wrap_marked_value(graph.modules[module_index].program.tables, target)
-        statement: if marked == None { sema_user_wrap_marked_block(graph.modules[module_index].program.tables, target) } else { StmtNode?{None} }
+        statement: if each.block { sema_user_wrap_marked_block(graph.modules[module_index].program.tables, target) } else { StmtNode?{None} }
+        marked: if statement == None { sema_user_wrap_marked_value(graph.modules[module_index].program.tables, target) } else { ExprNode?{None} }
         if marked == None && statement == None { skip }
         applications: sema_user_wrap_place_uses(^graph, module_index, scratch, ^^uses)
         ^value: if marked == .Val(paren) { ast_expr_paren(graph.modules[module_index].program.tables, paren).value } else { sema_marker_rules_wrap_block_value(^graph.modules[module_index].program.tables, statement ?? skip, each.marker) }
@@ -2131,11 +2131,13 @@ sema_user_wrap_marked_value: fn(tables: ASTTables, target: Span) -> ExprNode? {
 // parser_parse_marked_statement): the one spanned exactly like the
 // application's target.
 sema_user_wrap_marked_block: fn(tables: ASTTables, target: Span) -> StmtNode? {
-    loop row in 0..<tables.stmt_tag.len() {
+    ^row: tables.stmt_tag.len()
+    loop row > 0 {
+        row -= 1
         node: StmtNode{id: tables.stmt_base + U32{row}}
         if ast_stmt_kind(tables, node) == .ScopeMember {
-            span: ast_stmt_scope_member(tables, node).span
-            if span.start == target.start && span.end == target.end { return Val(node) }
+            view: ast_stmt_scope_member(tables, node)
+            if view.dsl && view.span.start == target.start && view.span.end == target.end { return Val(node) }
         }
     }
     None

@@ -88,10 +88,13 @@ JetCLIEffectsCapRow: struct {
 // `:<line>` suffix names a line; no site is the entry `jet run` would pick.
 jet_cli_explain_effects: fn(jet_argv: [String], args: [String], color: Bool, json: Bool, threads: Int?) -[FS, Env]> JetCLIPlan {
     fix: "run `{JET_CLI_EXPLAIN_EFFECTS_USAGE}`"
-    if args.len() > 3 {
-        return jet_cli_fail("E2104", "`jet explain effects` explains one site", jet_cli_why("E2104"), fix, color, JET_DRIVER_EXIT_USAGE)
-    }
     caps: jet_cli_has(jet_argv, "--caps")
+    if args.len() > 3 {
+        if caps {
+            return jet_cli_fail("E2104", "`--caps` lists the effect caps under a file or directory, not several sites", jet_cli_why("E2104"), fix, color, JET_DRIVER_EXIT_USAGE)
+        }
+        return jet_cli_explain_effects_batch_plan(args, color, json, threads)
+    }
     ^target: ""
     if args.len() == 3 { target = args[2].copy() }
     ^line: 0
@@ -732,6 +735,13 @@ jet_cli_effects_reach_value: fn(reach: JetCLIEffectsReach) -> JetCLIStatusValue 
 jet_cli_explain_effects_report: fn(result: JetDriverCompileResult, job: JetCLIInspectJob) -[FS]> JetDriverVerbOutput {
     modules: result.doc_modules
     if job.subject == .Val(scope) { return jet_cli_effects_caps_report(modules, scope, job.json) }
+    summaries: semindex_summaries(modules, result.doc_name_ledger)
+    witnesses: semindex_witnesses(summaries, modules, result.doc_name_ledger)
+    jet_cli_explain_effects_report_with(result, job, summaries, witnesses)
+}
+
+jet_cli_explain_effects_report_with: fn(result: JetDriverCompileResult, job: JetCLIInspectJob, summaries: [SemSummary], witnesses: SemWitnesses) -[FS]> JetDriverVerbOutput {
+    modules: result.doc_modules
     target: if job.site != "" { job.site.copy() } else { job.file.copy() }
     ^selected: -1
     loop (index, doc_module) in modules {
@@ -742,8 +752,6 @@ jet_cli_explain_effects_report: fn(result: JetDriverCompileResult, job: JetCLIIn
     }
     doc_module: modules[selected]
     alias: semindex_module_alias(doc_module)
-    summaries: semindex_summaries(modules, result.doc_name_ledger)
-    witnesses: semindex_witnesses(summaries, modules, result.doc_name_ledger)
     offset: if job.line > 0 { jet_cli_effects_line_offset(doc_module.source, job.line) } else { -1 }
     ^found: JetCLIEffectsSite{key: "", function: None, caps: [JetCLIEffectsCap]{}}
     if {

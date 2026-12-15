@@ -132,6 +132,8 @@ JET_DRIVER_LEXED_PRELUDE: 3
 
 JET_DRIVER_LEXED_CORE_HEADS: 4
 
+JET_DRIVER_LEXED_CACHED_USER: 5
+
 // Output of step 1 (parallel lex + optional read-only resolve against the
 // frozen compilation NameTable) before deterministic serial merge (step 2)
 // and parallel sweep + parse (steps 3-4). `lexed` and `resolve` hold 0 or 1
@@ -139,6 +141,7 @@ JET_DRIVER_LEXED_CORE_HEADS: 4
 JetDriverLexedUnit: struct {
     kind: Int,
     ready: JetDriverParsedUnit?{None},
+    cached_parse: JetDriverCachedParse?{None},
     text: String{""},
     source: [U8]{[U8]{}},
     lexed: [Lexed]{[Lexed]{}},
@@ -414,6 +417,12 @@ jet_driver_lex_core_text: fn(text: String, text_bytes: ^^[U8], module_name: Stri
 // Step 2 (deterministic serial, in `pending` order): merges one lexed unit's
 // new spellings into `compilation_names`, completing `unit.resolve[0].remap`.
 jet_driver_merge_lexed: fn(compilation_names: ^NameTable, unit: ^JetDriverLexedUnit, store_prelude: Bool{true}) {
+    if unit.kind == JET_DRIVER_LEXED_CACHED_USER {
+        if unit.cached_parse == .Val(cached) {
+            unit.core_names = [loop spelling in cached.strings { name_intern(^compilation_names, spelling) }]
+        }
+        return
+    }
     if unit.kind == JET_DRIVER_LEXED_CORE_HEADS {
         if unit.rows == .Val(rows) {
             unit.core_names = [loop spelling in rows.strings { name_intern(^compilation_names, spelling) }]
@@ -433,6 +442,24 @@ jet_driver_merge_lexed: fn(compilation_names: ^NameTable, unit: ^JetDriverLexedU
     }
 }
 
+// Opt-in incremental wrapper around `jet_driver_lex_unit`: when
+// `incremental_dir` is non-empty for a user `.Source` unit, tries the
+// content-addressed `SyntaxCodec` parse cache before lexing; on miss, keeps
+// `text` so the wave persists the clean parsed unit after late name merge.
+// When `incremental_dir` is empty, delegates directly with zero I/O.
+jet_driver_lex_unit_inc: fn(job_input: ^^JetDriverParseJob, threads: CompilerThreads, compilation_names: NameTable, do_resolve: Bool, incremental_dir: String, compiler_identity: String) -> JetDriverLexedUnit Err! {
+    job: job_input.move()
+    if incremental_dir != "" && compiler_identity != "" && job.kind == .Source {
+        if jet_inc_parse_try_load(incremental_dir, compiler_identity, job.text) == .Val(cached) {
+            return JetDriverLexedUnit{kind: JET_DRIVER_LEXED_CACHED_USER, cached_parse: Val(cached), text: job.text.move()}
+        }
+        ^lexed: jet_driver_lex_user_unit(job.text, threads, compilation_names, retain_demand: true, do_resolve: do_resolve)!
+        lexed.text = job.text.move()
+        return lexed
+    }
+    jet_driver_lex_unit(^^job, threads, compilation_names, do_resolve: do_resolve)!
+}
+
 // Steps 3 and 4 (parallel): sweeps the unit's token/literal `Name` ids through
 // `resolve.remap` and parses the unit.
 jet_driver_finish_lexed: fn(input: ^^JetDriverLexedUnit, threads: CompilerThreads) -> JetDriverParsedUnit Err! {
@@ -444,6 +471,16 @@ jet_driver_finish_lexed_with_names: fn(input: ^^JetDriverLexedUnit, threads: Com
     ^unit: input.move()
     if unit.kind == JET_DRIVER_LEXED_READY {
         return unit.ready.move() ?? JetDriverParsedUnit{parsed: ParseResult{program: ast_program(), diagnostics: [Diagnostic]{}}, demand: jet_driver_empty_core_identifier_demand()}
+    }
+    if unit.kind == JET_DRIVER_LEXED_CACHED_USER {
+        if unit.cached_parse.move() == .Val(cached) {
+            ^owned_cached: cached
+            owned_cached.names = unit.core_names.move()
+            if jet_inc_parse_finish(^^owned_cached) == .Val(restored) {
+                return restored
+            }
+        }
+        return jet_driver_parse_one(JetDriverParseJob{kind: JetDriverParseJobKind.Source, text: unit.text.move()}, threads)!
     }
     if unit.kind == JET_DRIVER_LEXED_CORE_HEADS {
         ^rows: unit.rows.move() ?? jet_driver_core_interface_none()
@@ -463,7 +500,7 @@ jet_driver_finish_lexed_with_names: fn(input: ^^JetDriverLexedUnit, threads: Com
         demand: unit.demand.move() ?? jet_driver_empty_core_identifier_demand()
         parsed: parse_lexed_with_source_threads(^^lexed, unit.source, unit.line_starts, unit.runs, threads)!
         words: jet_driver_unit_words(parsed.names, parsed.program.tables, ^^spellings, [Item]{}, [JetDriverReachDeclaration]{}, [Span]{}, false, [String]{}, jet_driver_core_routes(""))
-        return JetDriverParsedUnit{parsed: parsed.move(), demand: demand.move(), lines: unit.lines, tokens: unit.tokens, line_starts: unit.line_starts.move(), words: Val(words.move())}
+        return JetDriverParsedUnit{parsed: parsed.move(), demand: demand.move(), lines: unit.lines, tokens: unit.tokens, line_starts: unit.line_starts.move(), words: Val(words.move()), inc_source_text: unit.text.move()}
     }
     is_prelude: unit.kind == JET_DRIVER_LEXED_PRELUDE
     text: unit.text.move()

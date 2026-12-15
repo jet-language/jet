@@ -45,7 +45,7 @@ The `L` prefix marks a lint: every new row with `severity: .Lint` takes an `L`
 code, and no new row of any other severity does. A code registered before
 this law keeps its letter even where the two disagree, because codes are never
 renumbered: the lints `E2818`, `E2930`, `E2931`, `E2934` and `JT0101`
-(D-REPORT-SEV1). The guard `Tests/Guards/DiagnosticRegistry/code_laws.jet`
+(D-REPORT-SEV1). The guard `Tests/Guards/CompilerGuards/DiagnosticRegistry/code_laws.jet`
 enforces the law: it refuses a row whose letter disagrees with its severity
 unless the code is in its frozen `DIAGNOSTIC_LETTER_LAW_EXCEPTIONS` list, and
 it refuses an entry there that no longer names a disagreeing row, so the list
@@ -195,7 +195,7 @@ diagnostic's detail. No other source file under `Compiler/`, `Core/` or
 run, so their texts are generated from the rows by
 `Tools/Agent/RuntimeGenerators.jet`. The stack-overflow report in the
 runtime's assembly stays hand-written, because its handler runs on an exhausted
-stack. `Tests/Guards/DiagnosticRegistry` fails on a hand-built report, on a
+stack. `Tests/Guards/CompilerGuards/DiagnosticRegistry` fails on a hand-built report, on a
 generated or assembly copy whose heading, Why or Fix differs from its row, on
 a generated heading or link that names no diagnostic, and on a code a spec page
 cites that names no row.
@@ -475,7 +475,7 @@ constant and owning decision appear only with `--verbose`.
    It must point at the actionable source span, preserve structured fields, and
    contain no raw backend error.
 4. Run `jet test Tests/Guards --filter census` and
-   `jet test Tests/Guards/DiagnosticRegistry`. The census
+   `jet test Tests/Guards/CompilerGuards`. The census
    (`Tests/Guards/diagnostic_census.jet`) fails on a row nothing emits, an
    emitted row no rendered output shows, a compiler diagnostic with no ui
    snapshot, and an emitted code with no row, unless

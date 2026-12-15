@@ -9,7 +9,7 @@
 
 ## 1. Executive Summary
 
-P32 promises editors grouped undo built on the existing patch type: every patch made inside `#UndoGroup("label") { … }` becomes one labelled step that undoes and redoes as a unit. Nested groups merge into the outermost one, and a failed block leaves no partial group. The idea holds. The first review already settled the two hard semantic questions: an undo group refuses effects it cannot take back by the same rule as `#Transact` (C37, Round 8), and the history is bounded (C40). As the card text reads, though, it cannot be built against the live tree, for four reasons:
+P32 promises editors grouped undo built on the existing patch type: every patch made inside `#UndoGroup("label") { … }` becomes one labeled step that undoes and redoes as a unit. Nested groups merge into the outermost one, and a failed block leaves no partial group. The idea holds. The first review already settled the two hard semantic questions: an undo group refuses effects it cannot take back by the same rule as `#Transact` (C37, Round 8), and the history is bounded (C40). As the card text reads, though, it cannot be built against the live tree, for four reasons:
 
 1. **F1 — nothing "makes" a patch.** `#Patchable` (`Core/Encoding/Patchable.jet`) generates `T.Patch`, `t.apply(patch) -> T`, `T.diff(new, old) -> T.Patch` and `patch.merge(other)`. All of them are pure value functions. `apply` returns a new `T` and records nothing, and a patch carries no identity of the value it was made for. So no seam exists where a block marker could "gather the patches made inside". A history that owns the edited values and applies each patch itself is the only place a patch can be recorded and later reversed. No such history exists in Core.
 2. **F2 — generic code cannot reach a patch.** The `#Patchable` members are inherent methods generated per type, and no trait names them. So a Core history cannot be generic over "any patchable type". Associated types do exist (`ExpandItems { Data: type, … }`, `Core/Prelude/Prelude.jet:1283`), so a trait with `Patch: type` closes the gap. That trait is new public API.
@@ -38,7 +38,7 @@ The mechanism in §5 builds every criterion:
 | **Cocoa `NSUndoManager`** | Apple, *Undo Architecture* / `NSUndoManager` reference (`beginUndoGrouping`, `endUndoGrouping`, `groupsByEvent`, `levelsOfUndo`) | Registered inverse operations. Groups nest, and "an undo group nested inside another is undone as part of the outer group". By default it groups per run-loop event. A limit bounds the history. | Nested groups merge into the outermost, as criterion 3 says. The begin/end pair is the hazard: an unbalanced `endUndoGrouping` is a classic crash. A block marker removes the pair (first review C39: "No push/pop pairs in standard APIs"). |
 | **Qt `QUndoStack`** | Qt docs, `QUndoStack::beginMacro`/`endMacro`, `QUndoCommand::mergeWith`, `setUndoLimit` | Command objects with `undo`/`redo`. Macros group commands, and `mergeWith` coalesces consecutive commands with the same id. | Grouping (macro) and coalescing (merge) are different. P32 is grouping only. Coalescing typing bursts is an editor policy built on top, and it is out of scope. |
 | **ProseMirror history** | `prosemirror-history` docs (`history({depth, newGroupDelay})`, `closeHistory`) | Steps with inverse maps. Adjacent changes group by time. Depth bounds memory. | The inverse is computed when the change is made, not when it is undone. Our history computes `T.diff(old, new)` at `edit` time. |
-| **Immer patches** | Immer docs, *Patches* (`produceWithPatches`, `applyPatches`, inverse patches) | A producer yields forward and inverse patches together. Undo applies the inverse patches. | Record forward and inverse patches as a pair. Undo is "apply inverse", and redo is "apply forward". Patches are data, so a step is serialisable for free (`T.Patch` is `#!Codable`). |
+| **Immer patches** | Immer docs, *Patches* (`produceWithPatches`, `applyPatches`, inverse patches) | A producer yields forward and inverse patches together. Undo applies the inverse patches. | Record forward and inverse patches as a pair. Undo is "apply inverse", and redo is "apply forward". Patches are data, so a step is serializable for free (`T.Patch` is `#!Codable`). |
 | **Database savepoints** | PostgreSQL `SAVEPOINT` / `ROLLBACK TO SAVEPOINT` | Nested scopes inside one transaction roll back as a unit. | Nested groups need no nested transaction: the outer transaction covers them, which matches "merge into the outermost". |
 
 ---
@@ -182,7 +182,7 @@ The group's body runs in `#Transact`. The history's state and values are `Shared
   - one history per document;
   - the bounded limit;
   - multi-user editing is a stated limit.
-- **R7** `Examples/Types/UndoGroups.jet` with golden output on `-O0`, `-O1` and `-O2`: a nested group, a failed group and undo/redo of a labelled step. The `ReflectedInspector` header points to `core.undo`.
+- **R7** `Examples/Types/UndoGroups.jet` with golden output on `-O0`, `-O1` and `-O2`: a nested group, a failed group and undo/redo of a labeled step. The `ReflectedInspector` header points to `core.undo`.
 - **R8** (Jetpack owner) `ui` battery `EditorState` moves to `core.undo.History`.
 
 ---

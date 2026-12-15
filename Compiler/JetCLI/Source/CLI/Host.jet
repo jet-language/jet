@@ -261,7 +261,7 @@ use {
         ir_opt_runtime_called,
         ir_optimize_module,
         ir_x64_compile_function,
-        ir_x64_compile_module_logged,
+        ir_x64_compile_module_incremental,
         ir_x64_hot_order,
         ir_x64_object,
         ir_x64_tables,
@@ -377,7 +377,7 @@ jet_cli_compile_check: fn(file: String, source: String, color: Bool, quiet: Bool
 // foreign Rust check, its internal problem) are reported by its `entry` root
 // alone. `elapsed` is the milliseconds the machine and verbose outcomes
 // name; the rest as jet_cli_compile_check.
-priv jet_cli_check_root_outcome: fn(file: String, source: String, reported: [Diagnostic], result: JetDriverCompileResult, snapshot: JetDriverAuthorizedSourceSnapshot, run_member_paths: [String], entry: Bool, color: Bool, quiet: Bool, project: Bool, json: Bool, verbose: Bool, style: Bool, elapsed: Int, selected: String, severity: String) -> JetDriverVerbOutput {
+jet_cli_check_root_outcome: fn(file: String, source: String, reported: [Diagnostic], result: JetDriverCompileResult, snapshot: JetDriverAuthorizedSourceSnapshot, run_member_paths: [String], entry: Bool, color: Bool, quiet: Bool, project: Bool, json: Bool, verbose: Bool, style: Bool, elapsed: Int, selected: String, severity: String) -> JetDriverVerbOutput {
     ^diagnostics: jet_driver_present_diagnostics(reported, snapshot, result.generated_source_files)
     if project && jet_cli_entry_lacks_callable(source, jet_cli_project_entry_callable(file)) {
         run_members: if jet_cli_compile_clean(result) { Val(run_member_paths.len()) } else { None }
@@ -1407,7 +1407,17 @@ jet_cli_native_executable: fn(result: JetDriverCompileResult, inputs: ^^JetDrive
         .Refused(_, what, _) -> return JetCLINativeLinked.Failed{failure: JetCLINativeFailure.Foreign{message: what}}
         .Planned(_, is_dynamic) -> initial_dynamic = is_dynamic
     }
-    bind: base == LINK_RUN_BASE && !initial_dynamic
+    ^inc_pkg_active: harness == None && !initial_dynamic && !jet_cli_link_hooked(options) && jet_cli_incremental_dir(root) != "" && jet_cli_incremental_compiler_id() != ""
+    if inc_pkg_active && decided {
+        if jet_cli_link_plan(foreign_link, sources, options, rust_helper) == {
+            .Refused(_, _, _) -> inc_pkg_active = false
+            .Planned(_, full_dynamic) -> if full_dynamic { inc_pkg_active = false }
+        }
+    }
+    if inc_pkg_active && !jet_cli_inc_pkg_has_candidates(result, checked) {
+        inc_pkg_active = false
+    }
+    bind: base == LINK_RUN_BASE && !initial_dynamic && !inc_pkg_active
     // A run whose Core is the Core built into this jet binds its Core calls
     // to the Core library's code, which was built from that Core: the
     // image's when the program binds to the image, else jet_core.o's, which
@@ -1426,7 +1436,7 @@ jet_cli_native_executable: fn(result: JetDriverCompileResult, inputs: ^^JetDrive
         bind && !jet_cli_native_c_linked(first_facts) && first_facts.inline_c.len() == 0 && rust_helper == None && sources.libs.len() == 0 && sources.link_args.len() == 0 -> {
             realizing: jet_cli_native_foreign_realize(first_facts, rust_helper, sources, runtime_dir, runtime_key, bind, initial_dynamic)
             closures.push(realizing)
-            object: jet_cli_native_object(result, checked, harness, options, runtime_exports, ^census, file, root, hot, recorded)
+            object: jet_cli_native_object(result, checked, harness, options, runtime_exports, ^census, file, root, hot, recorded, allow_pkg_cache: inc_pkg_active)
             if object.failure == None && trace_sink == .Val(sink) {
                 sink.begin("native.foreign", "", -1, -1)
             }
@@ -1436,7 +1446,7 @@ jet_cli_native_executable: fn(result: JetDriverCompileResult, inputs: ^^JetDrive
             native_foreign: #Task(.Group) {
                 realizing: #Task jet_cli_native_foreign_realize(first_facts, rust_helper, sources.copy(), runtime_dir.copy(), runtime_key, bind, initial_dynamic)
                 // Split-buffer direct handoff skips the flat ELF copy when StaticLink consumes the object directly.
-                object: jet_cli_native_object(result, checked, harness, options, runtime_exports, ^census, file, root, hot, recorded, !bind && !initial_dynamic && !jet_cli_link_hooked(options))
+                object: jet_cli_native_object(result, checked, harness, options, runtime_exports, ^census, file, root, hot, recorded, !bind && !initial_dynamic && !jet_cli_link_hooked(options), allow_pkg_cache: inc_pkg_active)
                 if object.failure == None && trace_sink == .Val(sink) {
                     sink.begin("native.foreign", "", -1, -1)
                 }
@@ -1459,6 +1469,8 @@ jet_cli_native_executable: fn(result: JetDriverCompileResult, inputs: ^^JetDrive
     ^object: built.bytes.move()
     ^split_bufs: built.split_bufs.move()
     ^split_sec_buf: built.split_sec_buf.move()
+    pkg_names: built.extra_names.move()
+    ^pkg_bytes: built.extra_bytes.move()
     if trace_sink == .Val(sink) {
         sink.end("native.foreign", if realized.inputs == .Val(found) { found.names.len() } else { 0 })
     }
@@ -1485,7 +1497,7 @@ jet_cli_native_executable: fn(result: JetDriverCompileResult, inputs: ^^JetDrive
         runtime = jet_cli_runtime_bytes(runtime_dir, JET_CLI_RUNTIME_PACK_FILE) !! return JetCLINativeLinked.Failed{failure: JetCLINativeFailure.Runtime{what: "couldn't read the Jet runtime: {err.message}"}}
     }
     if decided {
-        ^needs_live_query: foreign_link.inline_c.len() > 0 || built.imports.len() == 0
+        ^needs_live_query: foreign_link.inline_c.len() > 0 || built.imports.len() == 0 || (pkg_bytes.len() > 0 && foreign_link.declarations.len() > 0)
         if !needs_live_query {
             ^declared_syms: name_table_sized(64)
             loop decl in foreign_link.declarations { ^_: name_intern(^declared_syms, decl.symbol) }
@@ -1506,8 +1518,17 @@ jet_cli_native_executable: fn(result: JetDriverCompileResult, inputs: ^^JetDrive
             }
             // `runtime` is the pack: the collection names the live undefined
             // symbols, and only their declarations' providers are realized.
-            query: x64_link_live_undefined([String]{"{executable_path} (program object)", runtime_path.copy()}, [[U8]]{object.move(), runtime.move()})
+            ^q_names: [String]{"{executable_path} (program object)", "{runtime_path}"}
+            ^q_bufs: [[U8]]{object.move(), runtime.move()}
+            pkg_count: pkg_bytes.len()
+            loop pname in pkg_names { q_names.push("{pname}") }
+            loop pbuf in pkg_bytes.move() { q_bufs.push(pbuf) }
+            query: x64_link_live_undefined(q_names, q_bufs)
             ^queried: query.bufs.move()
+            ^pkg_back: [[U8]]{}
+            loop _ in 0..<pkg_count { pkg_back.push(queried.pop() ?? panic("the live symbol query lost a cached package object")) }
+            pkg_back.reverse()
+            pkg_bytes = pkg_back.move()
             runtime = queried.pop() ?? panic("the live symbol query lost the runtime pack")
             object = queried.pop() ?? panic("the live symbol query lost the program object")
             kept: jet_driver_foreign_link_live(foreign_link, query.symbols)
@@ -1551,6 +1572,9 @@ jet_cli_native_executable: fn(result: JetDriverCompileResult, inputs: ^^JetDrive
         names.push(jet_cli_runtime_label(runtime_dir, JET_CLI_CORE_OBJECT_FILE))
         bytes.push(jet_cli_runtime_bytes(runtime_dir, JET_CLI_CORE_OBJECT_FILE) !! return JetCLINativeLinked.Failed{failure: JetCLINativeFailure.Runtime{what: "couldn't read the Core library object: {err.message}"}})
     }
+    // Sealed dependency package objects loaded or emitted under `--incremental`.
+    loop pkg_name in pkg_names.move() { names.push(pkg_name) }
+    loop pkg_obj in pkg_bytes.move() { bytes.push(pkg_obj) }
     has_closure: closure.names.len() > 0
     loop name in closure.names.move() { names.push(name) }
     loop input in closure.bytes.move() { bytes.push(input) }
@@ -2007,6 +2031,8 @@ JetCLINativeObject: struct {
     imports: [String]{[String]{}},
     split_bufs: [[U8]]{[[U8]]{}},
     split_sec_buf: [Int]{[Int]{}},
+    extra_names: [String]{[String]{}},
+    extra_bytes: [[U8]]{[[U8]]{}},
 }
 
 jet_cli_native_object_failure: fn(failure: JetCLINativeFailure) -> JetCLINativeObject {
@@ -2089,6 +2115,8 @@ JetCLINativeProgram: struct {
     // The expanded companions the program's line rows name
     // (jet_cli_companions_place), which its object writes and records.
     companions: [JetDriverCompanion]{[JetDriverCompanion]{}},
+    extra_names: [String]{[String]{}},
+    extra_bytes: [[U8]]{[[U8]]{}},
 }
 
 // The entry package's `authority.needs`, which bounds every literal plugin
@@ -2103,16 +2131,16 @@ jet_cli_plugin_needs: fn(result: JetDriverCompileResult) -> [String] {
 // `jet debug`'s evaluated expression (DebugCompile.jet). Without `own` the
 // program keeps its process root even where its stops need none, as the
 // image an evaluation is placed in does when its `main` doesn't own it.
-jet_cli_native_program: fn(result: JetDriverCompileResult, inputs: ^^JetDriverLoweringInputs, harness: IRTestHarness?, options: BuildOptions, runtime: JetCLIRuntimeExports, census: ^[JetDriverIceRow], file: String, root: String, roots: [String]{[String]{}}, own: Bool{true}) -[FS, Env, Time, Exec.Args, State]> JetCLINativeProgram {
+jet_cli_native_program: fn(result: JetDriverCompileResult, inputs: ^^JetDriverLoweringInputs, harness: IRTestHarness?, options: BuildOptions, runtime: JetCLIRuntimeExports, census: ^[JetDriverIceRow], file: String, root: String, roots: [String]{[String]{}}, own: Bool{true}, allow_pkg_cache: Bool{false}) -[FS, Env, Time, Exec.Args, State]> JetCLINativeProgram {
     trace_sink: result.trace_sink
     level: jet_cli_native_level(options)
     ^checked: inputs.move()
     ^checks: jet_cli_native_checks(result, ^checked, options, runtime)
     checks.roots = [loop key in roots { "{key}" }]
-    declarations: jet_driver_checked_declarations(^checked)
+    ^declarations: jet_driver_checked_declarations(^checked)
     // The program's C closure defines its foreign functions' symbols. A
-    // `#Import rust` function is called through the slot descriptor its helper
-    // crate's archive defines (JetIR BuildForeign.jet ir_rust_foreign_call).
+    // foreign-bridge import function is called through the slot descriptor its
+    // helper archive defines (JetIR BuildForeign.jet ir_rust_foreign_call).
     ^closure_symbols: [String:Bool]{}
     loop row in declarations.foreign {
         closure_symbols[row.symbol.copy()] = true
@@ -2149,10 +2177,25 @@ jet_cli_native_program: fn(result: JetDriverCompileResult, inputs: ^^JetDriverLo
             }
         }
     }
-    if trace_sink == .Val(sink) { sink.begin("ir.build", "", -1, -1) }
-    ^built: if harness == .Val(plan) { ir_build_tests(checked.functions.move(), checked.decls, checked.symbols.move(), checked.interner.move(), declarations.type_defs.move(), declarations.impls.move(), checked.sources.move(), declarations.constants.move(), declarations.foreign.move(), plan, checks) } else { ir_build_program(checked.functions.move(), checked.decls, checked.symbols.move(), checked.interner.move(), declarations.type_defs.move(), declarations.impls.move(), checked.sources.move(), declarations.constants.move(), declarations.foreign.move(), checked.entry_key ?? "", checks, result.compiler_threads, trace_sink) }
-    function_count: built.program.functions.len()
-    if trace_sink == .Val(sink) { sink.end("ir.build", function_count) }
+    pkg_prepared: if allow_pkg_cache && harness == None {
+        jet_cli_inc_pkg_prepare(result, ^checked, ^declarations, checks, options, runtime, closure_symbols, file, root, entry_source)
+    } else {
+        JetCLIIncPkgPrepared{}
+    }
+    loop bound_sym in pkg_prepared.bound_symbols {
+        closure_symbols[bound_sym] = true
+    }
+    ^built: if pkg_prepared.built.move() == .Val(pre_built) {
+        pre_built
+    } else {
+        if pkg_prepared.extra_held_symbols.len() > 0 {
+            checks.extra_held_symbols = pkg_prepared.extra_held_symbols.move()
+        }
+        if trace_sink == .Val(sink) { sink.begin("ir.build", "", -1, -1) }
+        res: if harness == .Val(plan) { ir_build_tests(checked.functions.move(), checked.decls, checked.symbols.move(), checked.interner.move(), declarations.type_defs.move(), declarations.impls.move(), checked.sources.move(), declarations.constants.move(), declarations.foreign.move(), plan, checks) } else { ir_build_program(checked.functions.move(), checked.decls, checked.symbols.move(), checked.interner.move(), declarations.type_defs.move(), declarations.impls.move(), checked.sources.move(), declarations.constants.move(), declarations.foreign.move(), checked.entry_key ?? "", checks, result.compiler_threads, trace_sink) }
+        if trace_sink == .Val(sink) { sink.end("ir.build", res.program.functions.len()) }
+        res
+    }
     loop failure in built.failures {
         message: "{failure.message} at {failure.source_file}:{failure.span.start}..{failure.span.end}"
         jet_cli_ice_trap(^census, ^built.program, failure.key, "ir.build", "unlowered", message)
@@ -2247,7 +2290,7 @@ jet_cli_native_program: fn(result: JetDriverCompileResult, inputs: ^^JetDriverLo
     // (ir_x64_object frees them beside the object write).
     program: built.program.move()
     built.program = ir_module_new()
-    JetCLINativeProgram{program: program.move(), failure: None, companions: checked.companions.move()}
+    JetCLINativeProgram{program: program.move(), failure: None, companions: checked.companions.move(), extra_names: pkg_prepared.extra_names.move(), extra_bytes: pkg_prepared.extra_bytes.move()}
 }
 
 // The runtime checks a native build keeps (jet_cli_ir_checks) with its
@@ -2370,9 +2413,9 @@ jet_cli_emit_log_report: fn(lines: [String]) -[FS, Env]> String {
 // first (ir_x64_hot_order); `--trace` counts the names that name none
 // (`ir.object.hot_missing`). Its debug info records the sources `recorded`
 // (`.debug_jetsource`).
-jet_cli_native_object: fn(result: JetDriverCompileResult, inputs: ^^JetDriverLoweringInputs, harness: IRTestHarness?, options: BuildOptions, runtime: JetCLIRuntimeExports, census: ^[JetDriverIceRow], file: String, root: String, hot: [String], recorded: [X64DebugSource], split: Bool{false}) -[FS, Env, Time, Exec.Args, State]> JetCLINativeObject {
+jet_cli_native_object: fn(result: JetDriverCompileResult, inputs: ^^JetDriverLoweringInputs, harness: IRTestHarness?, options: BuildOptions, runtime: JetCLIRuntimeExports, census: ^[JetDriverIceRow], file: String, root: String, hot: [String], recorded: [X64DebugSource], split: Bool{false}, allow_pkg_cache: Bool{false}) -[FS, Env, Time, Exec.Args, State]> JetCLINativeObject {
     trace_sink: result.trace_sink
-    ^built: jet_cli_native_program(result, inputs, harness, options, runtime, ^census, file, root)
+    ^built: jet_cli_native_program(result, inputs, harness, options, runtime, ^census, file, root, allow_pkg_cache: allow_pkg_cache)
     if built.failure == .Val(failure) { return jet_cli_native_object_failure(failure) }
     ^program: built.program.move()
     built.program = ir_module_new()
@@ -2385,7 +2428,7 @@ jet_cli_native_object: fn(result: JetDriverCompileResult, inputs: ^^JetDriverLow
     threads: CompilerThreads{cap: result.compiler_threads.cap.copy(), cores: result.compiler_threads.cores, memory_available: jet_cli_memory_available()}
     if trace_sink == .Val(sink) { sink.begin("ir.x64", "", -1, -1) }
     log_names: jet_cli_emit_log_names()
-    ^compiled: ir_x64_compile_module_logged(program, threads, log_names, trace_sink)
+    ^compiled: ir_x64_compile_module_incremental(program, threads, log_names, trace_sink, jet_cli_x64_incremental(root, options))
     if trace_sink == .Val(sink) { sink.end("ir.x64", compiled.functions.len()) }
     // ir_x64_object hands a selection's findings back as its own: each is one row.
     selection_faulted: compiled.errors.len() > 0
@@ -2410,7 +2453,7 @@ jet_cli_native_object: fn(result: JetDriverCompileResult, inputs: ^^JetDriverLow
     if object.errors.len() > 0 && object.bytes.len() == 0 {
         return jet_cli_native_object_failure(JetCLINativeFailure.Faulted)
     }
-    JetCLINativeObject{bytes: object.bytes.move(), failure: None, imports: object.imports.move(), split_bufs: object.split_bufs.move(), split_sec_buf: object.split_sec_buf.move()}
+    JetCLINativeObject{bytes: object.bytes.move(), failure: None, imports: object.imports.move(), split_bufs: object.split_bufs.move(), split_sec_buf: object.split_sec_buf.move(), extra_names: built.extra_names.move(), extra_bytes: built.extra_bytes.move()}
 }
 
 // The compilation directory the image's DWARF records for `file`, the entry

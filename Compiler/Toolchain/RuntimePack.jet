@@ -79,7 +79,7 @@ use {
     term: core.term
 }
 
-USAGE: "usage: jet Toolchain/RuntimePack.jet pack --jet=JET --tree=DIR... --out=DIR --identity=FILE --source-key=KEY [--core-from=CARRIER]\n       jet Toolchain/RuntimePack.jet [--root DIR] unit OUT [--test NAME]...|--check"
+USAGE: "usage: jet Toolchain/RuntimePack.jet pack --jet=JET --tree=DIR... --out=DIR --identity=FILE --source-key=KEY [--core-from=CARRIER] [--incremental=DIR]\n       jet Toolchain/RuntimePack.jet [--root DIR] unit OUT [--test NAME]...|--check"
 
 // The checkout folder of the Compiler package, which every recorded path names.
 PACKAGE: "Compiler"
@@ -136,6 +136,9 @@ Toolchain: struct {
     // The jet whose Core library the build carries (`--core-from`), else
     // None: the Core library is built.
     core_from: String?,
+    // Optional incremental cache root (`--incremental`); None keeps cold builds
+    // completely cache-free.
+    incremental: String?,
 }
 
 fail: fn(message: String) -> Never { process.fail(1, "runtime-pack: {message}") }
@@ -502,7 +505,7 @@ absolute: fn(path: String) -> String {
 
 pack: fn(args: [String]) {
     flags: parse_flags(args)
-    known: [String]{"jet", "out", "identity", "source-key", "core-from"}
+    known: [String]{"jet", "out", "identity", "source-key", "core-from", "incremental"}
     loop entry in flags.values {
         if !known.contains(entry.key) { fail("unknown flag --{entry.key}\n{USAGE}") }
     }
@@ -534,7 +537,8 @@ pack: fn(args: [String]) {
     compiler_sha256: digest_of(compiler_digests.pop() ?? fail("the compiler digest was not read"))
     version: versions.pop() ?? fail("the compiler version was not read")
     core_from: if flags.values.get("core-from") == .Val(carrier) { Val(absolute(carrier)) } else { String?{None} }
-    tool: Toolchain{root: root, jet: jet.copy(), version: "jet@{version}", out: absolute(flag(flags, "out")), source_key: flag(flags, "source-key"), core_from: core_from}
+    incremental: if flags.values.get("incremental") == .Val(dir) { Val(absolute(dir)) } else { String?{None} }
+    tool: Toolchain{root: root, jet: jet.copy(), version: "jet@{version}", out: absolute(flag(flags, "out")), source_key: flag(flags, "source-key"), core_from: core_from, incremental: incremental}
     build(tool, work, library, flags, compiler_sha256)!
     files.remove_all(work) !! ()
     files.write(identity, "{tool.version}#{compiler_sha256}\n") !! fail("cannot write `{identity}`: {err:Debug}")
@@ -618,6 +622,199 @@ print_issues: fn(path: String) {
     term.eprint("runtime-pack: {path}:\n{text.trim()}")
 }
 
+PACK_CACHE_FILES: [String]{
+    "jet_runtime_jet.o",
+    "runtime.abi.json",
+    "runtime.exports",
+    "runtime.threads",
+    "runtime.stops",
+    "runtime.eval",
+    "jet_core.o",
+    "core.exports",
+    "core.facts",
+    "core.seal",
+    "core.threads",
+    "core.interface",
+    "core.bodies",
+    "jet_runtime.pack.o",
+    "jet_runtime.image",
+    "jet_runtime.wasm",
+    "jet_runtime.wasm.tsv",
+    "provenance.json",
+    "native.key",
+    "core.identity",
+}
+
+RUNTIME_CACHE_FILES: [String]{
+    "jet_runtime_jet.o",
+    "runtime.abi.json",
+    "runtime.exports",
+    "runtime.threads",
+    "runtime.stops",
+    "runtime.eval",
+    "runtime.interface.jet",
+    "jet_runtime.pack.o",
+    "jet_runtime.wasm",
+    "jet_runtime.wasm.tsv",
+}
+
+CORE_CACHE_FILES: [String]{
+    "jet_core.o",
+    "core.exports",
+    "core.facts",
+    "core.seal",
+    "core.threads",
+    "core.interface",
+    "core.bodies",
+}
+
+// Cryptographic key for a full RuntimePack cache entry: hashes the compiler
+// version and binary digest, every runtime source and package manifest, every
+// `--tree` backend/IR/wasm source, lifecycle.list, RuntimeInterface.jet,
+// X64StencilData.jet, `--source-key`, and `--core-from` carrier digest.
+incremental_pack_key: fn(version: String, compiler: String, source: String, backend: String, lifecycle: String, runtime_interface: String, x64_stencils: String, source_key: String, core_from: String) -> String {
+    sha256_json(
+        Dyn.Object(
+            [String:Dyn]{
+                "format": Dyn.Text("jet-runtime-pack-cache/v1"),
+                "version": Dyn.Text("{version}"),
+                "compiler": Dyn.Text("{compiler}"),
+                "source": Dyn.Text("{source}"),
+                "backend": Dyn.Text("{backend}"),
+                "lifecycle": Dyn.Text("{lifecycle}"),
+                "runtimeInterface": Dyn.Text("{runtime_interface}"),
+                "x64Stencils": Dyn.Text("{x64_stencils}"),
+                "sourceKey": Dyn.Text("{source_key}"),
+                "coreFrom": Dyn.Text("{core_from}"),
+            },
+        ),
+    )
+}
+
+// Cryptographic key for the runtime-only cache layer (independent of
+// `--source-key` and `--core-from`, invalidated on any jet-bare, runtime
+// source, backend tree, lifecycle, RuntimeInterface.jet, or stencil change).
+incremental_runtime_key: fn(version: String, compiler: String, source: String, backend: String, lifecycle: String, runtime_interface: String, x64_stencils: String) -> String {
+    sha256_json(
+        Dyn.Object(
+            [String:Dyn]{
+                "format": Dyn.Text("jet-runtime-only-cache/v1"),
+                "version": Dyn.Text("{version}"),
+                "compiler": Dyn.Text("{compiler}"),
+                "source": Dyn.Text("{source}"),
+                "backend": Dyn.Text("{backend}"),
+                "lifecycle": Dyn.Text("{lifecycle}"),
+                "runtimeInterface": Dyn.Text("{runtime_interface}"),
+                "x64Stencils": Dyn.Text("{x64_stencils}"),
+            },
+        ),
+    )
+}
+
+// Cryptographic key for compiler-bound Core caches (embedded Core and compiler
+// identity are hashed in `compiler` and `version`).
+incremental_compiler_key: fn(version: String, compiler: String) -> String {
+    sha256_json(
+        Dyn.Object(
+            [String:Dyn]{
+                "format": Dyn.Text("jet-core-compiler-cache/v1"),
+                "version": Dyn.Text("{version}"),
+                "compiler": Dyn.Text("{compiler}"),
+            },
+        ),
+    )
+}
+
+// Parses a `name<TAB>sha256` digests file and requires an exact match against
+// `names` with non-empty 64-hex digests.
+cache_parse_digests: fn(text: String, names: [String]) -> [String:String]? {
+    ^expected: [String:String]{}
+    loop row in text.split("\n") {
+        trimmed: row.trim()
+        if trimmed == "" { skip }
+        cut: trimmed.partition("\t")
+        if cut.sep == "" || cut.head == "" || cut.tail.count_bytes() != 64 { return None }
+        if expected.get(cut.head) != None { return None }
+        expected["{cut.head}"] = "{cut.tail}"
+    }
+    if expected.len() != names.len() { return None }
+    loop name in names {
+        if expected.get(name) == None { return None }
+    }
+    Val(expected)
+}
+
+// Verifies every cached file listed in `names` against `digests.tsv` in parallel.
+cache_verify_entry: fn(entry_dir: String, names: [String]) -> Bool {
+    manifest: files.read(files.join(entry_dir, "digests.tsv")) !! return false
+    expected: cache_parse_digests(manifest, names) ?? return false
+    ^paths: [String]{}
+    loop name in names { paths.push(files.join(entry_dir, name)) }
+    found: digests([String]{}, paths) !! return false
+    if found.len() != names.len() { return false }
+    loop (index, name) in names {
+        if found[index].problem != "" { return false }
+        want: expected.get(name) ?? return false
+        if found[index].sha256 != want { return false }
+    }
+    true
+}
+
+// Restores `names` from `entry_dir` into `dests` only after verifying every
+// file's SHA-256 against `digests.tsv`.
+cache_restore_mapped: fn(entry_dir: String, names: [String], dests: [String]) -> Bool {
+    if names.len() != dests.len() { return false }
+    if !cache_verify_entry(entry_dir, names) { return false }
+    loop (index, name) in names {
+        files.copy(files.join(entry_dir, name), dests[index]) !! return false
+    }
+    true
+}
+
+// Atomically populates `<parent_dir>/<key>/` from `sources` (as `names`),
+// hashing every staged file in parallel and writing `digests.tsv` last before
+// renaming into place.
+cache_store_mapped: fn(parent_dir: String, key: String, names: [String], sources: [String]) {
+    if names.len() != sources.len() { return }
+    entry_dir: files.join(parent_dir, key)
+    if files.exists(files.join(entry_dir, "digests.tsv")) { return }
+    files.create_dir_all(parent_dir) !! return
+    stage_dir: files.join(parent_dir, ".stage-{key}")
+    files.remove_all(stage_dir) !! ()
+    files.create_dir_all(stage_dir) !! return
+    ^staged: [String]{}
+    loop (index, name) in names {
+        dest: files.join(stage_dir, name)
+        files.copy(sources[index], dest) !! {
+            files.remove_all(stage_dir) !! ()
+            return
+        }
+        staged.push(dest)
+    }
+    found: digests([String]{}, staged) !! {
+        files.remove_all(stage_dir) !! ()
+        return
+    }
+    if found.len() != names.len() {
+        files.remove_all(stage_dir) !! ()
+        return
+    }
+    ^rows: [String]{}
+    loop (index, name) in names {
+        if found[index].problem != "" {
+            files.remove_all(stage_dir) !! ()
+            return
+        }
+        rows.push("{name}\t{found[index].sha256}")
+    }
+    files.write(files.join(stage_dir, "digests.tsv"), "{rows.join("\n")}\n") !! {
+        files.remove_all(stage_dir) !! ()
+        return
+    }
+    if files.rename(stage_dir, entry_dir) == .Ok(_) { return }
+    files.remove_all(stage_dir) !! ()
+}
+
 // Builds the pack in `work` and publishes it in `tool.out`.
 build: fn(tool: Toolchain, work: String, library: String, flags: Flags, compiler_sha256: String) {
     prefix: files.join(work, "jet_runtime_jet")
@@ -654,6 +851,66 @@ build: fn(tool: Toolchain, work: String, library: String, flags: Flags, compiler
         handoff_lines.push("front.core_carried={carrier}")
         handoff_lines.push("front.core_source={tool.source_key}")
     }
+    ^pre_inventories: [PackInventories]{}
+    ^full_cache_key: ""
+    ^runtime_cache_key: ""
+    ^compiler_cache_key: ""
+    if tool.incremental == .Val(cache_dir) {
+        ^pre_iface: ""
+        ^pre_stencils: ""
+        ^pre_carrier: ""
+        pre_hash: #Task(.Group) {
+            t_inv: #Task pack_inventories(tool.root, flags)!
+            t_iface: #Task file_digest(at(tool.root, RUNTIME_INTERFACE))
+            t_stencils: #Task file_digest(at(tool.root, X64_STENCIL_DATA))
+            t_carrier: #Task {
+                if tool.core_from == .Val(carrier) { file_digest(carrier) } else { FileDigest{sha256: "", problem: ""} }
+            }
+            pre_inventories.push(t_inv.join() !! fail("the pack's input inventories stopped"))
+            pre_iface = digest_of(t_iface.join() !! FileDigest{sha256: "", problem: "hashing `{RUNTIME_INTERFACE}` stopped"})
+            pre_stencils = digest_of(t_stencils.join() !! FileDigest{sha256: "", problem: "hashing `{X64_STENCIL_DATA}` stopped"})
+            pre_carrier = digest_of(t_carrier.join() !! FileDigest{sha256: "", problem: "hashing carrier stopped"})
+        }
+        full_cache_key = incremental_pack_key(tool.version, compiler_sha256, pre_inventories[0].source.sha256, pre_inventories[0].backend.sha256, pre_inventories[0].lifecycle.sha256, pre_iface, pre_stencils, tool.source_key, pre_carrier)
+        runtime_cache_key = incremental_runtime_key(tool.version, compiler_sha256, pre_inventories[0].source.sha256, pre_inventories[0].backend.sha256, pre_inventories[0].lifecycle.sha256, pre_iface, pre_stencils)
+        compiler_cache_key = incremental_compiler_key(tool.version, compiler_sha256)
+        // Layer 1: full published pack cache (skips jet-bare doc completely).
+        pack_entry: files.join(files.join(cache_dir, "packs"), full_cache_key)
+        files.create_dir_all(tool.out) !! fail("cannot create `{tool.out}`: {err:Debug}")
+        out_dests: [loop name in PACK_CACHE_FILES { files.join(tool.out, name) }]
+        if cache_restore_mapped(pack_entry, PACK_CACHE_FILES, out_dests) {
+            return
+        }
+        // Layer 2: runtime-only cache (restores runtime artifacts into work).
+        runtime_dests: [String]{"{prefix}.o", "{prefix}.abi.json", "{prefix}.exports", "{prefix}.threads", "{prefix}.stops", "{prefix}.eval", "{prefix}.interface.jet", "{pack_value}", "{web}.wasm", "{web}.wasm.tsv"}
+        runtime_entry: files.join(files.join(cache_dir, "runtime"), runtime_cache_key)
+        runtime_hit: cache_restore_mapped(runtime_entry, RUNTIME_CACHE_FILES, runtime_dests)
+        if runtime_hit {
+            handoff_lines.push("front.runtime_cached=1")
+        }
+        // Layer 3: Core-only and core.interface caches (when Core is built, not carried).
+        if tool.core_from == None {
+            core_parent: files.join(files.join(cache_dir, "core"), compiler_cache_key)
+            interface_entry: files.join(files.join(cache_dir, "core-interface"), compiler_cache_key)
+            if runtime_hit {
+                cached_threads_sha: sha256_file("{prefix}.threads")
+                core_dests: [String]{"{core}.o", "{core}.exports", "{core}.facts", "{core}.seal", "{core}.threads", "{core}.interface", "{core}.bodies"}
+                if cache_restore_mapped(files.join(core_parent, cached_threads_sha), CORE_CACHE_FILES, core_dests) {
+                    files.write("{core}.skipped", "") !! fail("cannot write `{core}.skipped`: {err:Debug}")
+                    handoff_lines.push("front.core_cached=1")
+                } else if cache_restore_mapped(interface_entry, [String]{"core.interface"}, [String]{"{core}.interface"}) {
+                    handoff_lines.push("front.core_interface_cached=1")
+                }
+            } else {
+                if files.exists(core_parent) {
+                    handoff_lines.push("front.core_cache_dir={core_parent}")
+                }
+                if cache_restore_mapped(interface_entry, [String]{"core.interface"}, [String]{"{core}.interface"}) {
+                    handoff_lines.push("front.core_interface_cached=1")
+                }
+            }
+        }
+    }
     handoff_path: files.join(work, "front.handoff")
     files.write(handoff_path, "{handoff_lines.join("\n")}\n") !! fail("cannot write `{handoff_path}`: {err:Debug}")
     doc: process.cmd([String]{tool.jet.copy(), "--handoff", "@{handoff_path}", "doc", files.join(library, "unit.jet")}).cwd(library)
@@ -664,8 +921,7 @@ build: fn(tool: Toolchain, work: String, library: String, flags: Flags, compiler
         .env("TMPDIR", temporary)
         .env("XDG_CACHE_HOME", files.join(home, ".cache"))
     ^inventories: [PackInventories]{}
-    run_doc: #Task(.Group) {
-        t_inv: #Task pack_inventories(tool.root, flags)!
+    if pre_inventories.len() > 0 {
         if doc.run() == {
             .Ok(receipt) -> {
                 if receipt.code != 0 || receipt.signal != None {
@@ -676,7 +932,22 @@ build: fn(tool: Toolchain, work: String, library: String, flags: Flags, compiler
             }
             .Err(error) -> fail("Jet runtime production could not start: {error:Debug}")
         }
-        inventories.push(t_inv.join() !! fail("the pack's input inventories stopped"))
+        inventories = pre_inventories.move()
+    } else {
+        run_doc: #Task(.Group) {
+            t_inv: #Task pack_inventories(tool.root, flags)!
+            if doc.run() == {
+                .Ok(receipt) -> {
+                    if receipt.code != 0 || receipt.signal != None {
+                        files.create_dir_all(tool.out) !! ()
+                        keep_issues(work, tool.out)
+                        fail("Jet runtime production failed ({receipt.code})")
+                    }
+                }
+                .Err(error) -> fail("Jet runtime production could not start: {error:Debug}")
+            }
+            inventories.push(t_inv.join() !! fail("the pack's input inventories stopped"))
+        }
     }
     inv: inventories.pop() ?? fail("the pack's input inventories were not read")
     source: inv.source
@@ -773,6 +1044,7 @@ build: fn(tool: Toolchain, work: String, library: String, flags: Flags, compiler
     // The tree the Core library was built from (JetCLI Host.jet
     // JET_CLI_CORE_IDENTITY_FILE): this one, built or carried.
     files.write(files.join(out, "core.identity"), "{tool.source_key}\n") !! fail("cannot write core.identity: {err:Debug}")
+    core_threads_cache_key: "{threads_sha256}"
     fields: [String:Dyn]{
         "backend": Dyn.Text("jet-native"),
         "runtimeKey": Dyn.Text(key.copy()),
@@ -802,6 +1074,28 @@ build: fn(tool: Toolchain, work: String, library: String, flags: Flags, compiler
     text: "{json.to_string_pretty(provenance) !! fail("cannot render the provenance: {err:Debug}")}\n"
     files.write(files.join(out, "provenance.json"), text) !! fail("cannot write the provenance: {err:Debug}")
     files.write(files.join(out, "native.key"), "{key}\n") !! fail("cannot write native.key: {err:Debug}")
+    if tool.incremental == .Val(cache_dir) {
+        pack_sources: [loop name in PACK_CACHE_FILES { files.join(out, name) }]
+        cache_store_mapped(files.join(cache_dir, "packs"), full_cache_key, PACK_CACHE_FILES, pack_sources)
+        runtime_sources_out: [String]{
+            files.join(out, "jet_runtime_jet.o"),
+            files.join(out, "runtime.abi.json"),
+            files.join(out, "runtime.exports"),
+            files.join(out, "runtime.threads"),
+            files.join(out, "runtime.stops"),
+            files.join(out, "runtime.eval"),
+            "{prefix}.interface.jet",
+            files.join(out, "jet_runtime.pack.o"),
+            files.join(out, "jet_runtime.wasm"),
+            files.join(out, "jet_runtime.wasm.tsv"),
+        }
+        cache_store_mapped(files.join(cache_dir, "runtime"), runtime_cache_key, RUNTIME_CACHE_FILES, runtime_sources_out)
+        if tool.core_from == None {
+            core_sources_out: [loop name in CORE_CACHE_FILES { files.join(out, name) }]
+            cache_store_mapped(files.join(files.join(cache_dir, "core"), compiler_cache_key), core_threads_cache_key, CORE_CACHE_FILES, core_sources_out)
+            cache_store_mapped(files.join(cache_dir, "core-interface"), compiler_cache_key, [String]{"core.interface"}, [String]{files.join(out, "core.interface")})
+        }
+    }
 }
 
 // The Core library's export list (JetIR BuildCore.jet ir_core_exports_text:
@@ -1241,4 +1535,75 @@ elf_with_symbols: fn(names: [String]) -> [U8] {
     assert_eq(digest_of(found[2].copy()), "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad")
     assert(found[3].problem.starts_with("cannot read `{missing}`"))
     files.remove_all(root) !! panic("scratch cleanup: {err:Debug}")
+}
+
+#Test("incremental flag parses optionally and is off by default") {
+    plain: parse_flags([String]{"--jet=j", "--tree=JetRuntime", "--out=o", "--identity=id", "--source-key=sk"})
+    assert(plain.values.get("incremental") == None)
+    inc: parse_flags([String]{"--jet=j", "--tree=JetRuntime", "--out=o", "--identity=id", "--source-key=sk", "--incremental=/cache/dir"})
+    assert(inc.values.get("incremental") == Val("/cache/dir"))
+}
+
+#Test("incremental cache keys invalidate on jet-bare, source, backend, lifecycle, interface, stencil, source-key, or carrier changes") {
+    base: incremental_pack_key("jet@a0.0.47", "c1", "s1", "b1", "l1", "i1", "x1", "k1", "f1")
+    assert_eq(base, incremental_pack_key("jet@a0.0.47", "c1", "s1", "b1", "l1", "i1", "x1", "k1", "f1"))
+    assert(base != incremental_pack_key("jet@a0.0.48", "c1", "s1", "b1", "l1", "i1", "x1", "k1", "f1"))
+    assert(base != incremental_pack_key("jet@a0.0.47", "c2", "s1", "b1", "l1", "i1", "x1", "k1", "f1"))
+    assert(base != incremental_pack_key("jet@a0.0.47", "c1", "s2", "b1", "l1", "i1", "x1", "k1", "f1"))
+    assert(base != incremental_pack_key("jet@a0.0.47", "c1", "s1", "b2", "l1", "i1", "x1", "k1", "f1"))
+    assert(base != incremental_pack_key("jet@a0.0.47", "c1", "s1", "b1", "l2", "i1", "x1", "k1", "f1"))
+    assert(base != incremental_pack_key("jet@a0.0.47", "c1", "s1", "b1", "l1", "i2", "x1", "k1", "f1"))
+    assert(base != incremental_pack_key("jet@a0.0.47", "c1", "s1", "b1", "l1", "i1", "x2", "k1", "f1"))
+    assert(base != incremental_pack_key("jet@a0.0.47", "c1", "s1", "b1", "l1", "i1", "x1", "k2", "f1"))
+    assert(base != incremental_pack_key("jet@a0.0.47", "c1", "s1", "b1", "l1", "i1", "x1", "k1", "f2"))
+    rt_base: incremental_runtime_key("jet@a0.0.47", "c1", "s1", "b1", "l1", "i1", "x1")
+    assert(rt_base != incremental_runtime_key("jet@a0.0.47", "c2", "s1", "b1", "l1", "i1", "x1"))
+    assert(rt_base != incremental_runtime_key("jet@a0.0.47", "c1", "s2", "b1", "l1", "i1", "x1"))
+    assert(rt_base != incremental_runtime_key("jet@a0.0.47", "c1", "s1", "b2", "l1", "i1", "x1"))
+    assert(incremental_compiler_key("jet@a0.0.47", "c1") != incremental_compiler_key("jet@a0.0.47", "c2"))
+}
+
+#Test("incremental cache stores, verifies, restores, and rejects tampered or missing entries") {
+    root: files.mkdtemp("runtime-pack-cache") !! {
+        assert(false)
+        return
+    }
+    src_dir: files.join(root, "src")
+    cache_dir: files.join(root, "cache")
+    dst_dir: files.join(root, "dst")
+    files.create_dir_all(src_dir) !! {
+        files.remove_all(root) !! ()
+        assert(false)
+        return
+    }
+    files.create_dir_all(dst_dir) !! {
+        files.remove_all(root) !! ()
+        assert(false)
+        return
+    }
+    src_a: files.join(src_dir, "a.bin")
+    src_b: files.join(src_dir, "b.txt")
+    files.write(src_a, "alpha") !! {
+        files.remove_all(root) !! ()
+        assert(false)
+        return
+    }
+    files.write(src_b, "beta") !! {
+        files.remove_all(root) !! ()
+        assert(false)
+        return
+    }
+    names: [String]{"a.bin", "b.txt"}
+    sources: [String]{"{src_a}", "{src_b}"}
+    dests: [String]{files.join(dst_dir, "a.bin"), files.join(dst_dir, "b.txt")}
+    entry: files.join(cache_dir, "key1")
+    assert(!cache_restore_mapped(entry, names, dests))
+    cache_store_mapped(cache_dir, "key1", names, sources)
+    assert(cache_restore_mapped(entry, names, dests))
+    assert_eq(files.read(files.join(dst_dir, "a.bin")) !! "", "alpha")
+    assert_eq(files.read(files.join(dst_dir, "b.txt")) !! "", "beta")
+    // Tampering with a cached file must fail verification soundly.
+    files.write(files.join(entry, "a.bin"), "corrupted") !! ()
+    assert(!cache_restore_mapped(entry, names, dests))
+    files.remove_all(root) !! ()
 }

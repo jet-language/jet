@@ -211,7 +211,7 @@ Elysia and Hono.
   - The store's `values: [String]` change labels are untyped.
 - **Downsides → Jet design:**
   - Mutable shared state changed from anywhere → edits run inside a
-    labelled transaction on `^WebStore<T>`, which the ownership check
+    labeled transaction on `^WebStore<T>`, which the ownership check
     enforces.
 
 ### 8. Client collections and sync

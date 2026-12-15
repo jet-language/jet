@@ -2,12 +2,13 @@
 // toolchain tree (jet_cli_core_sources): the text of every
 // CORE_SOURCE_OWNED_ROWS row and the bytes of every file a Core source embeds
 // beside it, read from the toolchain tree when jet is built. The guard
-// Tests/Guards/CoreDeclarations checks the sources against Core.rows's
+// Tests/Guards/CompilerGuards/CoreDeclarations checks the sources against Core.rows's
 // declarations on every commit.
 use {
     cli_files: core.files
+    cli_sys: core.sys
     jet_backend.[x64_self_read]
-    jet_foundation.[CORE_SOURCE_OWNED_ROWS, CoreDeclarationFile, EFFECT_CANONICAL_MODULE, core_declarations_assets]
+    jet_foundation.[CORE_SOURCE_OWNED_ROWS, CoreDeclarationFile, CoreSourceOwnedRow, EFFECT_CANONICAL_MODULE, compiler_threads_joined, core_declarations_assets]
     jet_sema.[SemaCoreBodiesRecords, SemaCoreSeal, SemaCoreSealSource]
 }
 
@@ -109,27 +110,87 @@ JetCLICoreBodiesRecords: struct {
     }
 }
 
+// Maximum parallel partitions for verifying a toolchain tree's Core files
+// against JET_CLI_CORE_BUNDLE.
+JET_CLI_CORE_MATCH_PARTS: 8
+
 // Whether the Core of the toolchain tree `toolchain` is the Core built into
 // this jet (JET_CLI_CORE_BUNDLE): its Core rows
 // (jet_cli_toolchain_core_rows), then its manifest, each row's file and each
-// embedded asset, byte for byte, up to the first difference. A tree that matches
-// costs one read of its Core files, about 20 MB, and no hash.
+// embedded asset, byte for byte. Source files are verified in parallel across
+// deterministic row-index partitions beside the embedded assets.
 jet_cli_core_tree_matches: fn(toolchain: String) -> Bool {
     rows: jet_cli_toolchain_core_rows(toolchain) !! return false
-    if rows.len() != CORE_SOURCE_OWNED_ROWS.len() { return false }
+    if rows.len() != CORE_SOURCE_OWNED_ROWS.len() || rows.len() != JET_CLI_CORE_BUNDLE.sources.len() {
+        return false
+    }
     manifest: cli_files.read(jet_cli_authority_path(toolchain, JET_CLI_CORE_MANIFEST_PATH)) !! return false
     if manifest != JET_CLI_CORE_BUNDLE.manifest { return false }
-    ^built_in: [String:Int]{}
-    loop (index, file) in JET_CLI_CORE_BUNDLE.sources { built_in[file.path] = index }
     loop (index, row) in rows {
         known: CORE_SOURCE_OWNED_ROWS[index]
         if row.path != known.path || row.module_name != known.module_name || row.alias != known.alias || row.owner != known.owner || row.owned_members != known.owned_members || row.impl_types != known.impl_types || row.runtime != known.runtime {
             return false
         }
+        if JET_CLI_CORE_BUNDLE.sources[index].path != row.path {
+            return jet_cli_core_tree_matches_mapped(toolchain, rows)
+        }
+    }
+    cores: cli_sys.cpu_count()
+    ^parts: if cores < JET_CLI_CORE_MATCH_PARTS { cores } else { JET_CLI_CORE_MATCH_PARTS }
+    if parts > rows.len() { parts = rows.len() }
+    if parts <= 1 {
+        return jet_cli_core_sources_chunk(toolchain, rows, 0, rows.len()) && jet_cli_core_assets_match(toolchain)
+    }
+    ^bounds: [Int]{}
+    loop at in 0..<(parts + 1) {
+        bounds.push(rows.len() * at /% parts)
+    }
+    ^sources_ok: false
+    ^assets_ok: false
+    match_group: #Task(.Group) {
+        assets_task: #Task jet_cli_core_assets_match(toolchain)
+        sources_ok = jet_cli_core_sources_parallel(toolchain, rows, bounds, 0)
+        assets_ok = compiler_threads_joined(assets_task)
+    }
+    sources_ok && assets_ok
+}
+
+priv jet_cli_core_tree_matches_mapped: fn(toolchain: String, rows: [CoreSourceOwnedRow]) -[FS.Read]> Bool {
+    ^built_in: [String:Int]{}
+    loop (index, file) in JET_CLI_CORE_BUNDLE.sources { built_in[file.path] = index }
+    loop row in rows {
         at: built_in.get(row.path) ?? return false
         text: cli_files.read(jet_cli_authority_path(toolchain, row.path)) !! return false
         if text != JET_CLI_CORE_BUNDLE.sources[at].text { return false }
     }
+    jet_cli_core_assets_match(toolchain)
+}
+
+priv jet_cli_core_sources_chunk: fn(toolchain: String, rows: [CoreSourceOwnedRow], start: Int, end: Int) -[FS.Read]> Bool {
+    loop index in start..<end {
+        text: cli_files.read(jet_cli_authority_path(toolchain, rows[index].path)) !! return false
+        if text != JET_CLI_CORE_BUNDLE.sources[index].text { return false }
+    }
+    true
+}
+
+priv jet_cli_core_sources_parallel: fn(toolchain: String, rows: [CoreSourceOwnedRow], bounds: [Int], at: Int) -[FS.Read]> Bool {
+    last: bounds.len() - 2
+    if at > last { return true }
+    if at == last {
+        return jet_cli_core_sources_chunk(toolchain, rows, bounds[at], bounds[at + 1])
+    }
+    ^ok: false
+    part_group: #Task(.Group) {
+        head: #Task jet_cli_core_sources_chunk(toolchain, rows, bounds[at], bounds[at + 1])
+        rest_ok: jet_cli_core_sources_parallel(toolchain, rows, bounds, at + 1)
+        head_ok: compiler_threads_joined(head)
+        ok = head_ok && rest_ok
+    }
+    ok
+}
+
+priv jet_cli_core_assets_match: fn(toolchain: String) -[FS.Read]> Bool {
     loop asset in JET_CLI_CORE_BUNDLE.assets {
         bytes: cli_files.read_bytes(jet_cli_authority_path(toolchain, asset.path)) !! return false
         if bytes != asset.bytes { return false }

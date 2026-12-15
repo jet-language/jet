@@ -460,6 +460,9 @@ SemaEffectGraphResult: struct {
     // Each type an instance of a `T.reflect()` read fills `T` with, once
     // (sema_effect_type_reflections).
     type_reflections: [SemaTypeReflection]{[SemaTypeReflection]{}},
+    // Each function key's undischarged `#Effect` provider-trait Prelude
+    // effects (after `#Context` discharge), for application authority.
+    provider_effects: [String:[String]]{[String:[String]]{}},
     // The run's symbol table the check borrowed, handed back to its graph.
     symbols: SymbolTable,
 }
@@ -12299,7 +12302,11 @@ sema_effects_check_modules: fn(type_delta: ^[InternerDelta], modules: ^[SemaGrap
     callers: sema_effect_callers(nodes, table)
     reaches: sema_effect_solve_reaches(nodes, callers, inputs, threads)!
     ^solved: sema_effect_solve(nodes, callers)
-    sema_library_effect_fold_providers(^solved, nodes, callers, reaches.library)
+    ^provider_solved: ([loop _ in nodes { [String]{} }])
+    sema_library_effect_fold_providers(^provider_solved, nodes, callers, reaches.library)
+    loop index in 0..<solved.len() {
+        loop effect_name in provider_solved[index] { sema_effect_set_add(^solved[index], effect_name) }
+    }
     loop module_index in 0..<inputs.len() {
         ^facts: sema_effect_shared_facts(modules[inputs[module_index].module_index].call_facts)
         if facts.len() == 0 { skip }
@@ -12611,10 +12618,17 @@ sema_effects_check_modules: fn(type_delta: ^[InternerDelta], modules: ^[SemaGrap
         if !module_is_core(nodes[node_index].module_identity) { exact_errors += 1 }
         sema_effect_publish_diagnostics(^diagnostics, inputs[nodes[node_index].module_index].source_segments, pure_diagnostics)
     }
+    ^provider_effects: [String:[String]]{}
+    ^provider_index: provider_solved.len()
+    loop {
+        row: provider_solved.pop() ?? break
+        provider_index -= 1
+        if row.len() > 0 { provider_effects["{nodes[provider_index].key}"] = row.move() }
+    }
     core_seal: if seal { sema_effect_core_seal_rows(^^nodes, solved, table) } else { [SemaCoreSealEffects]{} }
     sema_effect_trace_step(trace_sink, "sema.effects.pure", "")
     complete: !sema_has_error_since(diagnostics, 0)
-    SemaEffectGraphResult{diagnostics: diagnostics.move(), complete: complete, memory_declarations: memory_facts.declarations.move(), memory_projections: memory_facts.projections.move(), core_seal: core_seal, walks: walks, exact_errors: exact_errors, type_reflections: type_reflections.move(), symbols: calls.symbols.move()}
+    SemaEffectGraphResult{diagnostics: diagnostics.move(), complete: complete, memory_declarations: memory_facts.declarations.move(), memory_projections: memory_facts.projections.move(), core_seal: core_seal, walks: walks, exact_errors: exact_errors, type_reflections: type_reflections.move(), provider_effects: provider_effects.move(), symbols: calls.symbols.move()}
 }
 
 // Ends the effect pass's step `ended` and begins `begun` (either may be

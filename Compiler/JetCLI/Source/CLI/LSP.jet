@@ -16,7 +16,7 @@ use {
     cli_process: core.process
     cli_sys: core.sys
     jet_driver.[JetDriverAuthorizedSourceSnapshot, JetDriverCompileMode, JetDriverDocModule, JetDriverKeepGoing, JetDriverSourceDocument, JetDriverToolStageItem, JetDriverVerbOutput, JET_DRIVER_EXIT_USAGE, JET_DRIVER_EXIT_USER_ERROR, jet_driver_compile_keep_going, jet_driver_present_diagnostics, jet_driver_report_problems, jet_driver_runtime_interface_sources]
-    jet_foundation.[CORE_BARE_MARKERS, CORE_BARE_SOURCE_MODULES, CORE_DECLARATIONS_BUILT_DIGESTS, CORE_DECLARATIONS_SYNTAX_FILES, CORE_SOURCE_OWNED_ROWS, CoreSourceOwnedRow, compiler_threads_failed, compiler_threads_joined, interner, Diagnostic, Span, diagnostic_from_registry, diagnostic_headline, sha256_hex]
+    jet_foundation.[CORE_BARE_MARKERS, CORE_BARE_SOURCE_MODULES, CORE_DECLARATIONS_BUILT_DIGESTS, CORE_DECLARATIONS_SYNTAX_FILES, compiler_threads_failed, compiler_threads_joined, interner, Diagnostic, Span, diagnostic_from_registry, diagnostic_headline, sha256_hex]
     jet_lsp.[LSPChecked, LSPChecker, LSPChoice, LSPDeclaredFile, LSPProducer, LSPServeHook, lsp_serve, lsp_serve_with_hook, lsp_write_log]
     jet_pkg_model.[JET_VERSION, WorkspaceDeclarationCache, pkg_load_organization_gate_policy]
     jet_semindex.[SemDeclared, SemSymbol, semindex_build_symbols, semindex_declared, semindex_imports]
@@ -140,6 +140,9 @@ JetCLILSPChecker: struct {
                     ^checked_request: generated.request.move()
                     checked_request.release_state_aside = true
                     if core_bound && checked_request.core_tests == "" {
+                        if checked_request.profile != "release" && checked_request.profile != "hardened" && !checked_request.deep_checks.all && checked_request.deep_checks.scopes.len() == 0 && checked_request.target_machine == "" {
+                            checked_request.host_hooks.core_seal = Val(JetCLICoreSealRead{})
+                        }
                         if jet_cli_core_bodies_lend(^checked_request) == .Val(problem) {
                             lsp_write_log("internal compiler error checking `{entry}`: {problem}").drop("standard error is the log; a failed log write has nowhere to go")
                             return LSPChecked{diagnostics: [Diagnostic]{}, modules: [JetDriverDocModule]{}, index: None, symbols: [SemSymbol]{}, diagnostics_only: true}
@@ -355,81 +358,17 @@ priv jet_cli_lsp_syntax_text: fn(path: String) -> String? {
     None
 }
 
-// Parallel partitions for verifying a toolchain tree's Core files against the
-// built-in Core bundle during diagnostics-first checks.
-JET_CLI_LSP_CORE_MATCH_PARTS: 8
-
 // Whether a diagnostics-first check for `toolchain` can bind to the Core built
 // into this jet (matching jet_cli_core_binding, verified in parallel).
 jet_cli_lsp_core_binding: fn(toolchain: String?) -> Bool {
     if !jet_cli_runtime_embedded() { return false }
-    if toolchain == .Val(tree) { return jet_cli_lsp_core_tree_matches(tree) }
+    if toolchain == .Val(tree) { return jet_cli_core_tree_matches(tree) }
     true
 }
 
-// Parallel counterpart of jet_cli_core_tree_matches: verifies CoreSourceParts,
-// Core/package.jet, row metadata, every Core source file, and every embedded
-// asset byte-for-byte against JET_CLI_CORE_BUNDLE.
+// Parallel Core tree verification against JET_CLI_CORE_BUNDLE (CoreSources.jet).
 jet_cli_lsp_core_tree_matches: fn(toolchain: String) -> Bool {
-    rows: jet_cli_toolchain_core_rows(toolchain) !! return false
-    if rows.len() != CORE_SOURCE_OWNED_ROWS.len() || rows.len() != JET_CLI_CORE_BUNDLE.sources.len() {
-        return false
-    }
-    manifest: cli_files.read(jet_cli_authority_path(toolchain, JET_CLI_CORE_MANIFEST_PATH)) !! return false
-    if manifest != JET_CLI_CORE_BUNDLE.manifest { return false }
-    loop (index, row) in rows {
-        known: CORE_SOURCE_OWNED_ROWS[index]
-        if row.path != known.path || row.module_name != known.module_name || row.alias != known.alias || row.owner != known.owner || row.owned_members != known.owned_members || row.impl_types != known.impl_types || row.runtime != known.runtime {
-            return false
-        }
-        if JET_CLI_CORE_BUNDLE.sources[index].path != row.path {
-            return jet_cli_core_tree_matches(toolchain)
-        }
-    }
-    ^bounds: [Int]{}
-    loop at in 0..<(JET_CLI_LSP_CORE_MATCH_PARTS + 1) {
-        bounds.push(rows.len() * at /% JET_CLI_LSP_CORE_MATCH_PARTS)
-    }
-    ^sources_ok: false
-    ^assets_ok: false
-    match_group: #Task(.Group) {
-        assets_task: #Task jet_cli_lsp_core_assets_match(toolchain)
-        sources_ok = jet_cli_lsp_core_sources_parallel(toolchain, rows, bounds, 0)
-        assets_ok = compiler_threads_joined(assets_task)
-    }
-    sources_ok && assets_ok
-}
-
-priv jet_cli_lsp_core_sources_chunk: fn(toolchain: String, rows: [CoreSourceOwnedRow], start: Int, end: Int) -[FS.Read]> Bool {
-    loop index in start..<end {
-        text: cli_files.read(jet_cli_authority_path(toolchain, rows[index].path)) !! return false
-        if text != JET_CLI_CORE_BUNDLE.sources[index].text { return false }
-    }
-    true
-}
-
-priv jet_cli_lsp_core_sources_parallel: fn(toolchain: String, rows: [CoreSourceOwnedRow], bounds: [Int], at: Int) -[FS.Read]> Bool {
-    last: bounds.len() - 2
-    if at > last { return true }
-    if at == last {
-        return jet_cli_lsp_core_sources_chunk(toolchain, rows, bounds[at], bounds[at + 1])
-    }
-    ^ok: false
-    part_group: #Task(.Group) {
-        head: #Task jet_cli_lsp_core_sources_chunk(toolchain, rows, bounds[at], bounds[at + 1])
-        rest_ok: jet_cli_lsp_core_sources_parallel(toolchain, rows, bounds, at + 1)
-        head_ok: compiler_threads_joined(head)
-        ok = head_ok && rest_ok
-    }
-    ok
-}
-
-priv jet_cli_lsp_core_assets_match: fn(toolchain: String) -[FS.Read]> Bool {
-    loop asset in JET_CLI_CORE_BUNDLE.assets {
-        bytes: cli_files.read_bytes(jet_cli_authority_path(toolchain, asset.path)) !! return false
-        if bytes != asset.bytes { return false }
-    }
-    true
+    jet_cli_core_tree_matches(toolchain)
 }
 
 // Builds a Check request over `snapshot` using the built-in Core rows already

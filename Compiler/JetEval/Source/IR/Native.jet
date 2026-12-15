@@ -26,7 +26,7 @@ use {
     textparse: core.text.parse
     math: core.math
     jet_foundation.[BuildDebugEvent, CompilerThreads, Interner, NameTable, Span, TComptimeValue, build_debug_ask, build_debug_on, build_debug_tell, build_debug_tracer, compiler_take_rows, compiler_threads_single, compiler_transfer_rows, diagnostic_from_registry, diagnostic_registry_row_of, diagnostic_stop_parse, diagnostic_with_rights, name_count, name_index, name_intern, name_table_sized]
-    jet_ir.[IRDataReloc, IRFunction, IRMember, IRModule, IROp, IRProgram, IRSlotKind, IRType, IRX64Program, IR_X64_COMPTIME_STEPS_SYMBOL, ir_align8, ir_args, ir_emit, ir_function_bind_name, ir_function_new, ir_intern_name, ir_intern_text, ir_keyed_function, ir_module_new, ir_name, ir_name_at, ir_opt_inline_marked_module, ir_opt_report, ir_pointer_row, ir_row_ty, ir_slot, ir_word_row, ir_x64_compile_module, ir_x64_debug_program, ir_x64_object, ir_x64_program]
+    jet_ir.[IRDataReloc, IRFunction, IRMember, IRModule, IROp, IRProgram, IRSlotKind, IRType, IRX64IncrementalConfig, IRX64Program, IR_X64_COMPTIME_STEPS_SYMBOL, ir_align8, ir_args, ir_emit, ir_function_bind_name, ir_function_new, ir_intern_name, ir_intern_text, ir_keyed_function, ir_module_new, ir_name, ir_name_at, ir_opt_inline_marked_module, ir_opt_report, ir_pointer_row, ir_row_ty, ir_slot, ir_word_row, ir_x64_compile_module, ir_x64_compile_module_incremental, ir_x64_debug_program, ir_x64_object, ir_x64_program]
     jet_backend.[
         X64BindResult,
         X64ComptimeChild,
@@ -697,7 +697,7 @@ jet_eval_native_add: fn(m: ^IRModule, f: ^^IRFunction) -> Int {
 // `threads` lint and select the batch as they do a program's
 // (ir_x64_compile_module admits them by its instruction count): the code is
 // the same for any thread count.
-jet_eval_native_load: fn(built: ^^JetEvalIRComptime, config: JetEvalConfig, threads: CompilerThreads{compiler_threads_single()}) -> JetEvalNativeProgram {
+jet_eval_native_load: fn(built: ^^JetEvalIRComptime, config: JetEvalConfig, threads: CompilerThreads{compiler_threads_single()}, x64_inc: IRX64IncrementalConfig{IRX64IncrementalConfig{}}) -> JetEvalNativeProgram {
     owned: built.move()
     ^code: owned.code.move()
     layouts: owned.layouts.move()
@@ -750,7 +750,7 @@ jet_eval_native_load: fn(built: ^^JetEvalIRComptime, config: JetEvalConfig, thre
         program.entries = entries.move()
         return program
     }
-    jet_eval_native_load_on(^program, ^lent, session, code, names, entries, pointer, threads)
+    jet_eval_native_load_on(^program, ^lent, session, code, names, entries, pointer, threads, x64_inc)
     jet_eval_native_give_back(session, config.runtime_execution, lent)
     program
 }
@@ -758,7 +758,7 @@ jet_eval_native_load: fn(built: ^^JetEvalIRComptime, config: JetEvalConfig, thre
 // The load of jet_eval_native_load into the child `c` lent to it: `batch_code`
 // holds the batch's wrappers, named by `names`, and `items` their entries,
 // which `program` takes once they are bound.
-jet_eval_native_load_on: fn(program: ^JetEvalNativeProgram, c: ^JetEvalNativeChild, session: JetEvalNativeSession, batch_code: ^^IRModule, names: [String], items: ^^[Int], pointer: Int, threads: CompilerThreads) {
+jet_eval_native_load_on: fn(program: ^JetEvalNativeProgram, c: ^JetEvalNativeChild, session: JetEvalNativeSession, batch_code: ^^IRModule, names: [String], items: ^^[Int], pointer: Int, threads: CompilerThreads, x64_inc: IRX64IncrementalConfig{IRX64IncrementalConfig{}}) {
     ^code: batch_code.move()
     ^entries: items.move()
     if !jet_eval_native_start(^c, session, program.runtime_execution) {
@@ -808,7 +808,11 @@ jet_eval_native_load_on: fn(program: ^JetEvalNativeProgram, c: ^JetEvalNativeChi
     // Under `jet debug --build` the batch is bound with its debug facts; its
     // code is the code it has without them (jet_eval_native_bind_batch).
     watched: build_debug_on()
-    compiled: ir_x64_compile_module(code, threads)
+    compiled: if x64_inc.cache_dir != "" && x64_inc.compiler_identity != "" {
+        ir_x64_compile_module_incremental(code, threads, [String]{}, None, x64_inc)
+    } else {
+        ir_x64_compile_module(code, threads)
+    }
     // The function names by the id of the object symbol each one's code
     // goes by (JetIR X64Select.jet), for a fault's report and a stop's
     // frames, and each one's declaration, for the listing of the batch

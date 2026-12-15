@@ -6,7 +6,21 @@
 // conflict, while guards and fallback paths call jet_rt_native_cell_*
 // (JetRuntime Shared.jet). Element descriptors and helpers are
 // BuildRuntimeMeta.jet's.
-use jet_foundation.[AccessConvention, BodyHandleOp, BodyLambda, BodyTree, NameTable, Span, SymbolID, TFailureCarrier, TLocal, TYPE_ID_BOOL, TYPE_ID_I64, TypeID, TypeIDTupleField, TypeView, body_each_expr_child, body_each_stmt_child, body_node_index, body_stmt, body_type, name_find, name_intern, symbol_key, symbol_none, type_is_none, type_none, type_view]
+use jet_foundation.[AccessConvention, BodyHandleOp, BodyLambda, BodyTree, NameTable, Span, SymbolID, TFailureCarrier, TLocal, TYPE_ID_BOOL, TYPE_ID_I64, TypeID, TypeIDTupleField, TypeView, body_each_expr_child, body_each_stmt_child, body_node_index, body_stmt, body_type, name_find, name_intern, symbol_key, symbol_none, type_is_none, type_name_is_confined_shared, type_none, type_view]
+
+// Shared Cell104 field offsets (JetRuntime/Source/Shared.jet).
+// Local `Cell<T>` shares the 104-byte `Cell104` header layout with `Shared<T>`
+// so unified `SharedGuard<T>` (`shared_guard_payload` at +64), `Condition.wait`
+// (`condition_reacquire` on +8/+16/+24/+32/+40/+64), `LeakWitness.jet` cycle
+// checks (`size == 104`, +56/+64/+88), and DWARF debug metadata
+// (`IR_X64_SHARED_PAYLOAD == 64`) all observe one layout.
+IR_SHARED_CELL_OFF_REFS: 0
+
+IR_SHARED_CELL_OFF_READERS: 24
+
+IR_SHARED_CELL_OFF_WRITER: 32
+
+IR_SHARED_CELL_OFF_PAYLOAD: 64
 
 // `Shared.new(value)` (and a local `Cell.new(value)`, the same native cell,
 // which only the Cell entries reach): the cell
@@ -302,7 +316,7 @@ IRCellInlinePlan: struct {
 ir_cell_row_may_drop_cell: fn(m: ^IRModule, p: IRProgram, row: Int, depth: Int) -> Bool {
     if depth > 8 { return true }
     ty: ir_untag(m, p, ir_row_ty(m, p, row))
-    if !type_is_none(ir_local_cell_inner(m, p, ty)) { return true }
+    if ir_type_is_confined_shared(m, p, ty) { return true }
     if ir_name(m, m.types[row].clone) == ir_closure_share() || ir_trait_row(m, row) { return true }
     kind: m.types[row].kind
     if ir_text_row(m, row) { return false }
@@ -484,12 +498,12 @@ ir_cell_reentry_trap: fn(p: IRProgram, m: ^IRModule, b: ^IRBuilder, editable: Bo
     _: ir_emit(^b.f, IROp.Unreachable, -1, -1, -1, -1, b.line)
 }
 
-// Inline non-atomic owner retain for a confined `Cell` (`cell + 0`); only
-// dead/overflow counts fall back to `jet_rt_native_cell_clone`.
+// Inline non-atomic owner retain for a confined `Cell` (`cell + IR_SHARED_CELL_OFF_REFS`);
+// only dead/overflow counts fall back to `jet_rt_native_cell_clone`.
 ir_cell_inline_retain: fn(p: IRProgram, m: ^IRModule, b: ^IRBuilder, shared: Int) {
     word_row: ir_word_row(^m)
     bool_row: ir_type_row(^m, TYPE_ID_BOOL) ?? 0
-    refs: ir_load_at(m, ^b, shared, 0, word_row)
+    refs: ir_load_at(m, ^b, shared, IR_SHARED_CELL_OFF_REFS, word_row)
     mask: ir_word_const(^m, ^b, 4294967295)
     count: ir_temp(m, ^b, word_row)
     ir_emit(^b.f, IROp.BitAnd, count, refs, mask, -1, b.line)
@@ -506,17 +520,17 @@ ir_cell_inline_retain: fn(p: IRProgram, m: ^IRModule, b: ^IRBuilder, shared: Int
     one: ir_word_const(^m, ^b, 1)
     next: ir_temp(m, ^b, word_row)
     ir_emit(^b.f, IROp.Add, next, refs, one, IR_OVERFLOW_WRAP, b.line)
-    ir_emit(^b.f, IROp.Store, -1, shared, 0, next, b.line)
+    ir_emit(^b.f, IROp.Store, -1, shared, IR_SHARED_CELL_OFF_REFS, next, b.line)
     ir_else(^b.f, b.line)
     _: ir_runtime(^m, ^b, "jet_rt_native_cell_clone", [Int]{shared}, word_row)
     ir_end(^b.f, b.line)
 }
 
-// Inline non-atomic owner release for a confined `Cell` (`cell + 0`); only
-// final retirement falls back to `jet_rt_native_cell_drop`.
+// Inline non-atomic owner release for a confined `Cell` (`cell + IR_SHARED_CELL_OFF_REFS`);
+// only final retirement falls back to `jet_rt_native_cell_drop`.
 ir_cell_inline_release: fn(p: IRProgram, m: ^IRModule, b: ^IRBuilder, shared: Int) {
     word_row: ir_word_row(^m)
-    refs: ir_load_at(m, ^b, shared, 0, word_row)
+    refs: ir_load_at(m, ^b, shared, IR_SHARED_CELL_OFF_REFS, word_row)
     mask: ir_word_const(^m, ^b, 4294967295)
     count: ir_temp(m, ^b, word_row)
     ir_emit(^b.f, IROp.BitAnd, count, refs, mask, -1, b.line)
@@ -525,7 +539,7 @@ ir_cell_inline_release: fn(p: IRProgram, m: ^IRModule, b: ^IRBuilder, shared: In
     ir_open_if(^b.f, more, b.line)
     prev: ir_temp(m, ^b, word_row)
     ir_emit(^b.f, IROp.Sub, prev, refs, one, IR_OVERFLOW_WRAP, b.line)
-    ir_emit(^b.f, IROp.Store, -1, shared, 0, prev, b.line)
+    ir_emit(^b.f, IROp.Store, -1, shared, IR_SHARED_CELL_OFF_REFS, prev, b.line)
     ir_else(^b.f, b.line)
     _: ir_runtime(^m, ^b, "jet_rt_native_cell_drop", [Int]{shared}, -1)
     ir_end(^b.f, b.line)
@@ -536,10 +550,10 @@ ir_cell_inline_release: fn(p: IRProgram, m: ^IRModule, b: ^IRBuilder, shared: In
 ir_cell_check_free_inline: fn(p: IRProgram, m: ^IRModule, b: ^IRBuilder, shared: Int, editable: Bool, drop_shared_on_trap: Bool) {
     word_row: ir_word_row(^m)
     zero: ir_word_const(^m, ^b, 0)
-    writer: ir_load_at(m, ^b, shared, 32, word_row)
+    writer: ir_load_at(m, ^b, shared, IR_SHARED_CELL_OFF_WRITER, word_row)
     ^busy: -1
     if editable {
-        readers: ir_load_at(m, ^b, shared, 24, word_row)
+        readers: ir_load_at(m, ^b, shared, IR_SHARED_CELL_OFF_READERS, word_row)
         held: ir_temp(m, ^b, word_row)
         ir_emit(^b.f, IROp.BitOr, held, writer, readers, -1, b.line)
         busy = ir_bool_op(p, ^m, ^b, IROp.Ne, held, zero)
@@ -560,13 +574,13 @@ ir_cell_permit_set_inline: fn(m: ^IRModule, b: ^IRBuilder, shared: Int, editable
     word_row: ir_word_row(^m)
     one: ir_word_const(^m, ^b, 1)
     if editable {
-        ir_emit(^b.f, IROp.Store, -1, shared, 32, one, b.line)
+        ir_emit(^b.f, IROp.Store, -1, shared, IR_SHARED_CELL_OFF_WRITER, one, b.line)
         return
     }
-    readers: ir_load_at(m, ^b, shared, 24, word_row)
+    readers: ir_load_at(m, ^b, shared, IR_SHARED_CELL_OFF_READERS, word_row)
     next_readers: ir_temp(m, ^b, word_row)
     ir_emit(^b.f, IROp.Add, next_readers, readers, one, IR_OVERFLOW_WRAP, b.line)
-    _: ir_emit(^b.f, IROp.Store, -1, shared, 24, next_readers, b.line)
+    _: ir_emit(^b.f, IROp.Store, -1, shared, IR_SHARED_CELL_OFF_READERS, next_readers, b.line)
 }
 
 // Plain non-atomic permit release on a confined `Cell`.
@@ -574,14 +588,14 @@ ir_cell_permit_clear_inline: fn(m: ^IRModule, b: ^IRBuilder, shared: Int, editab
     word_row: ir_word_row(^m)
     if editable {
         zero: ir_word_const(^m, ^b, 0)
-        ir_emit(^b.f, IROp.Store, -1, shared, 32, zero, b.line)
+        ir_emit(^b.f, IROp.Store, -1, shared, IR_SHARED_CELL_OFF_WRITER, zero, b.line)
         return
     }
     one: ir_word_const(^m, ^b, 1)
-    readers: ir_load_at(m, ^b, shared, 24, word_row)
+    readers: ir_load_at(m, ^b, shared, IR_SHARED_CELL_OFF_READERS, word_row)
     prev_readers: ir_temp(m, ^b, word_row)
     ir_emit(^b.f, IROp.Sub, prev_readers, readers, one, IR_OVERFLOW_WRAP, b.line)
-    _: ir_emit(^b.f, IROp.Store, -1, shared, 24, prev_readers, b.line)
+    _: ir_emit(^b.f, IROp.Store, -1, shared, IR_SHARED_CELL_OFF_READERS, prev_readers, b.line)
 }
 
 // Inline confined `Cell` read/edit fast path: plain non-atomic exclusivity
@@ -608,7 +622,7 @@ ir_cell_access_inline: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, result_ty: 
 
     pointer_row: ir_pointer_row(^m)
     word_row: ir_word_row(^m)
-    payload: ir_load_at(m, ^b, shared, 64, pointer_row)
+    payload: ir_load_at(m, ^b, shared, IR_SHARED_CELL_OFF_PAYLOAD, pointer_row)
 
     ^result: -1
     if !unit {
@@ -1423,7 +1437,7 @@ ir_pool_eval_source: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, receiver: Int
             if call == .Method(shared_recv, method, args) && (method == "shared.read" || method == "cell.read") && args.len() == 1 {
                 shared_ty: ir_ty(^m, p, b, shared_recv)
                 is_shared: ir_type_view(m, p, ir_untag(m, p, shared_ty)) == .Shared(_)
-                is_cell: !is_shared && !type_is_none(ir_local_cell_inner(m, p, shared_ty))
+                is_cell: !is_shared && ir_type_is_confined_shared(m, p, shared_ty)
                 if is_shared || is_cell {
                     shared_val: ir_expr(^m, p, ^b, shared_recv)
                     if ir_failed(b) || shared_val < 0 {
@@ -1456,7 +1470,7 @@ ir_reactive_field_key: fn(name: String) -> Int {
 ir_pool_reactive_shared_inner_in: fn(table: Interner, ty: TypeID) -> TypeID {
     if type_view(table, ir_interner_untag(table, ty)) == {
         .Shared(inner) -> inner
-        .Apply(name, args) -> if (name == "Cell" || name == "Shared.Weak" || name == "SharedGuard") && args.len() == 1 { args[0] } else { type_none() }
+        .Apply(name, args) -> if (type_name_is_confined_shared(name) || name == "Shared.Weak" || name == "SharedGuard") && args.len() == 1 { args[0] } else { type_none() }
         .Int | .Float | .Bool | .String | .Char | .List(_) | .Map(_, _, _) | .Option(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .Named(_) | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) | .Never -> type_none()
     }
 }
@@ -1938,7 +1952,7 @@ ir_shared_reactive_method: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, ty: Typ
     if operation != .ReactiveEffectMethod { return None }
     receiver_ty: ir_ty(^m, p, b, receiver)
     shared_handle: ir_type_view(m, p, ir_untag(m, p, receiver_ty)) == .Shared(_)
-    cell_handle: !shared_handle && !type_is_none(ir_local_cell_inner(m, p, receiver_ty))
+    cell_handle: !shared_handle && ir_type_is_confined_shared(m, p, receiver_ty)
     if shared_handle || cell_handle {
         if args.len() == 0 {
             return Val(ir_shared_peek(^m, p, ^b, ty, receiver, cell_handle, span))

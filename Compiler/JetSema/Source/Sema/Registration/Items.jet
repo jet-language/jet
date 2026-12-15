@@ -24,6 +24,7 @@ use {
         Diagnostic,
         Dimension,
         DimensionAxis,
+        DistinctDef,
         EffectRowEntry,
         EnumDef,
         EnumGroup,
@@ -106,6 +107,7 @@ use {
         ast_expr_kind,
         ast_expr_typed_lit,
         ast_expr_span,
+        ast_late_names_intern,
         ast_merge_late_names,
         ast_name_text,
         ast_over_expr_kind,
@@ -113,6 +115,8 @@ use {
         ast_over_expr_str,
         ast_over_name_text,
         ast_program,
+        ast_program_remap_names,
+        ast_remap_distinctdef,
         ast_tables,
         builtin_codec_trait_ref,
         checked_test_artifact_key,
@@ -166,6 +170,7 @@ use {
         name_table_merge_resolved,
         name_table_resolve,
         name_table_sized,
+        name_table_slice_texts,
         name_text,
         name_text_hash,
         owned_trait_codec,
@@ -981,6 +986,10 @@ SemaCoreBodiesCache: struct {
     reader: BodyCodecIn{BodyCodecIn{at: 0, end: 0, failed: false, symbols: [SymbolID]{}, decls: [DeclID]{}, modules: [ModuleID]{}}},
     ahead: [U32:SemaCoreBodyAhead?]{[U32:SemaCoreBodyAhead?]{}},
     unread: [String]{[String]{}},
+    // Opt-in incremental cache: per module_index, a loaded user-module
+    // SemaCoreBodies file whose checked packets replay in place of checking
+    // from text (empty when --incremental is off).
+    inc_bodies: [SemaCoreBodies?]{[SemaCoreBodies?]{}},
 }
 
 // The folded build snapshot the driver seeds before checking. Sema folds
@@ -1321,6 +1330,10 @@ SemaRegistrationGraph: struct {
     // module's settled program (derived impls, inferred failure contracts) in
     // `SemaGraphResult.programs`.
     retain_programs: Bool{false},
+    // When `retain_programs` is true, whether Core modules' programs are
+    // retained alongside user modules' (`checked_projection` and gate ledger);
+    // false in ordinary `Doc` mode so Core ASTs are not deep-copied.
+    retain_core_programs: Bool{true},
     // A retaining compile whose reader takes only the user modules
     // (`jet fix`): its Core bodies wait for demand all the same
     // (CoreDemand.jet), so a Core module's kept program has only the bodies a
@@ -1348,6 +1361,12 @@ SemaRegistrationGraph: struct {
     // them from the host's bodies file (CoreBodies.jet
     // sema_core_bodies_hold), as the body pass sets it.
     core_bodies_held: Bool{false},
+    // Opt-in incremental cache per-module flags (empty when --incremental is
+    // off): `inc_held_modules[i]` holds user module `i` on the module pass
+    // thread so it loads cached packets; `inc_capture_modules[i]` captures
+    // user module `i`'s checked packets for disk persistence.
+    inc_held_modules: [Bool]{[Bool]{}},
+    inc_capture_modules: [Bool]{[Bool]{}},
     // A `jet run` that may bind to the Core image: `core_seal_pending`, its
     // Core seal is in the host hooks (SemaRegistrationHostHooks.core_seal)
     // and not yet read, which the Core demand does once it first names a
@@ -4411,18 +4430,42 @@ sema_registration_foreign_handle_close_key: fn(ast_names: NameTable, module_row:
     None
 }
 
-// The prepared row of one module; its diagnostics are appended to `reported`.
-// The row is returned whole, so the graph takes it without a copy. The input is
-// consumed: its program moves into the row instead of being copied.
-// `module_text` is the input's identity text, which its symbol keys spell;
-// `symbols` holds the module's reserved range, which mints them. `templates` are
-// the generic-module templates the module imports; its own templates come from
-// its program. `settings` are its package's declared settings (sema_build_facts_settings_at),
-// which module arguments may read. `codecs` are the codecs the graph gives the
-// types its declarations hold (sema_derive_foreign_codecs).
-sema_registration_prepare_module_row: fn(type_table: Interner, type_delta: ^[InternerDelta], ast_names: ^NameTable, input: ^^SemaRegistrationModuleInput, module_text_value: String, symbols: ^SymbolTable, templates: [SemaGenericModuleImport], settings: [SemaBuildSetting], codecs: SemaCodecNames, decode_shape: SemaDecodeShape, reported: ^[Diagnostic]) -> SemaRegistrationModule {
+// Pre-computed distinct definitions for a non-core.units `UnitFamily` item,
+// minted during phase 1 before `ast_names` freezes for parallel phase 2.
+SemaRegistrationUnitDistinct: struct {
+    item_index: Int,
+    defs: [DistinctDef],
+}
+
+// Phase-1 output for one module (AST rewrites, derives, trait synthesis):
+// ready for deterministic late-name interning and parallel phase-2 registration.
+SemaRegistrationPhase1: struct {
+    position: Int,
+    module_row: SemaRegistrationModule,
+    module_text: String,
+    symbols: SymbolKeys,
+    foreign_handles: [SemaRegistrationForeignHandleFacts],
+    diagnostics: [Diagnostic],
+    foreign_diag_pos: Int,
+    unit_distincts: [SemaRegistrationUnitDistinct],
+    late_names: [String],
+    name_remap: [Name],
+}
+
+// Phase 1 of preparing one module row: builds the module row (moving the
+// parsed program without copying), runs all AST-level checks and rewrites
+// against `ast_names`, and pre-computes unit-family distinct definitions.
+// Emits no persistent `TypeID`s or `Symbol`s so `ast_names` mutations can be
+// merged deterministically across threads before phase 2 registers declarations.
+priv sema_registration_prepare_phase1: fn(type_table: Interner, ast_names: ^NameTable, job: ^^SemaRegistrationPrepareJob, position: Int) -> SemaRegistrationPhase1 {
+    owned_job: job.move()
+    ^owned: owned_job.input.move()
     ^diagnostics: [Diagnostic]{}
-    ^owned: input.move()
+    ^type_delta: [InternerDelta]{}
+    templates: owned_job.templates.move()
+    settings: owned_job.settings.move()
+    codecs: owned_job.codecs.move()
+    module_text_value: owned_job.module_text.move()
     ^module_row: SemaRegistrationModule{
         package_identity: owned.package_identity.copy(),
         module_identity: owned.module_identity.copy(),
@@ -4437,7 +4480,7 @@ sema_registration_prepare_module_row: fn(type_table: Interner, type_delta: ^[Int
         source_file: owned.source_file.copy(),
         source_segments: owned.source_segments.copy(),
         source_origin: owned.source_origin.copy(),
-        program: owned.program.copy(),
+        program: replace(^owned.program, ast_program()),
         source: owned.source.copy(),
         source_bytes: owned.source.bytes(),
         load_error_spans: owned.load_error_spans.copy(),
@@ -4464,8 +4507,6 @@ sema_registration_prepare_module_row: fn(type_table: Interner, type_delta: ^[Int
         // names its own source never does: every namespace name binds.
         namespace_full: templates.len() > 0,
     }
-    // The reset makes the `.move()` above a move, not a copy of the program.
-    owned.program = ast_program()
     if module_row.package_identity == "" || module_is_none(module_row.module_identity) || module_row.module_name == "" || module_row.module_path == "" || module_row.source_file == "" {
         diagnostics.push(sema_error_optional("E0003", None, "a declaration registry row is missing source identity", "package, module, display path, and source identity remain separate semantic inputs", "provide the loader's canonical package, module, display-path, and source-file identities"))
     }
@@ -4493,19 +4534,9 @@ sema_registration_prepare_module_row: fn(type_table: Interner, type_delta: ^[Int
     // E0414: only Core and the toolchain's own packages declare a
     // `priv(toolchain)` module, and only as a top-level file module.
     sema_registration_toolchain_qualifier(module_row.program.items, module_is_core(module_row.module_identity) || module_row.toolchain, true, ^diagnostics)
-    loop facts in owned.foreign_handles {
-        if sema_registration_module_has_name(module_row, facts.jet_name) {
-            diagnostics.push(sema_defined_twice(facts.jet_name, "module declarations share one namespace", facts.source_span))
-            skip
-        }
-        nominal: sema_registration_foreign_handle_nominal(type_table, ^type_delta, facts, module_row.module_identity, module_text_value, ^symbols, ^diagnostics)
-        if nominal == .Val(value) {
-            ^_: sema_registration_set_symbol_position(^module_row, value.symbol.name, module_row.symbols.len())
-            module_row.symbols.push(value.symbol.copy())
-            module_row.symbol_nominal_rows.push(module_row.nominals.len())
-            module_row.nominals.push(value)
-        }
-    }
+    // Foreign handle registration runs at the start of phase 2; record where
+    // its diagnostics belong so diagnostic order stays identical.
+    foreign_diag_pos: diagnostics.len()
     // Each valid module alias becomes an expanded module instance before
     // anything else sees the items. Each rewrite below updates the program in
     // place and leaves it untouched (uncopied) when it has nothing to rewrite.
@@ -4570,7 +4601,7 @@ sema_registration_prepare_module_row: fn(type_table: Interner, type_delta: ^[Int
     sema_schema_mark_published(ast_names, module_row.program.tables, ^module_row.program.items)
     // Explicit and structurally selected lazy-derive providers
     // enter as header-only generated impl items.
-    sema_lazy_derive_register_module(type_table, ^type_delta, ^ast_names, ^module_row.program.tables, ^module_row.program.items, codecs, decode_shape)
+    sema_lazy_derive_register_module(type_table, ^type_delta, ^ast_names, ^module_row.program.tables, ^module_row.program.items, codecs, owned_job.decode_shape)
     // A user type that holds itself and a Clock gains its generated fork
     // function, the copy that forks each Clock it holds (ForkMethods.jet).
     if !module_is_core(module_row.module_identity) {
@@ -4583,6 +4614,87 @@ sema_registration_prepare_module_row: fn(type_table: Interner, type_delta: ^[Int
     sema_registration_expand_fallible_aliases(type_table, ^type_delta, ast_names, ^module_row.program.items)
     // A `Self` written in an impl method's signature names the impl's type.
     sema_registration_expand_impl_self(type_table, ^type_delta, ast_names, ^module_row.program.items)
+    // Pre-compute unit-family distinct definitions while `ast_names` is writable.
+    ^unit_distincts: [SemaRegistrationUnitDistinct]{}
+    loop index in 0..<module_row.program.items.len() {
+        if module_row.program.items[index] == .UnitFamily(family) && family.resolved_owner != Val("core.units") {
+            unit_distincts.push(SemaRegistrationUnitDistinct{item_index: index, defs: unit_family_distinct_defs(^ast_names, family)})
+        }
+    }
+    SemaRegistrationPhase1{
+        position: position,
+        module_row: module_row.move(),
+        module_text: module_text_value.move(),
+        symbols: owned_job.symbols.move(),
+        foreign_handles: owned.foreign_handles.move(),
+        diagnostics: diagnostics.move(),
+        foreign_diag_pos: foreign_diag_pos,
+        unit_distincts: unit_distincts.move(),
+        late_names: [String]{},
+        name_remap: [Name]{},
+    }
+}
+
+// Phase 2 of preparing one module row: remaps any late phase-1 names against
+// the frozen merged `ast_names`, registers foreign handles, roots, impls,
+// marker rows, exports, footprints, and attaches diagnostic source locations.
+// Reads `ast_names` without mutating it so every worker shares one frozen table.
+priv sema_registration_prepare_phase2: fn(type_table: Interner, ast_names: NameTable, base_name_count: Int, state: ^^SemaRegistrationPhase1) -> SemaRegistrationPreparedRow {
+    owned_state: state.move()
+    ^module_row: owned_state.module_row.move()
+    module_text_value: owned_state.module_text.move()
+    ^symbols: symbol_table_open(owned_state.symbols.move())
+    ^job_delta: [InternerDelta]{}
+    ^unit_distincts: owned_state.unit_distincts.move()
+    if owned_state.name_remap.len() > 0 {
+        remap: owned_state.name_remap.move()
+        module_row.program = ast_program_remap_names(module_row.program.move(), base_name_count, remap)
+        if unit_distincts.len() > 0 {
+            ^remapped_units: [SemaRegistrationUnitDistinct]{}
+            unit_distincts.reverse()
+            loop unit_distincts.len() > 0 {
+                ^entry: unit_distincts.pop() ?? break
+                ^remapped_defs: [DistinctDef]{}
+                entry.defs.reverse()
+                loop entry.defs.len() > 0 {
+                    def: entry.defs.pop() ?? break
+                    remapped_defs.push(ast_remap_distinctdef(^^def, base_name_count, remap))
+                }
+                remapped_units.push(SemaRegistrationUnitDistinct{item_index: entry.item_index, defs: remapped_defs.move()})
+            }
+            unit_distincts = remapped_units.move()
+        }
+    }
+    ^foreign_diagnostics: [Diagnostic]{}
+    loop facts in owned_state.foreign_handles.move() {
+        if sema_registration_module_has_name(module_row, facts.jet_name) {
+            foreign_diagnostics.push(sema_defined_twice(facts.jet_name, "module declarations share one namespace", facts.source_span))
+            skip
+        }
+        nominal: sema_registration_foreign_handle_nominal(type_table, ^job_delta, facts, module_row.module_identity, module_text_value, ^symbols, ^foreign_diagnostics)
+        if nominal == .Val(value) {
+            ^_: sema_registration_set_symbol_position(^module_row, value.symbol.name, module_row.symbols.len())
+            module_row.symbols.push(value.symbol.copy())
+            module_row.symbol_nominal_rows.push(module_row.nominals.len())
+            module_row.nominals.push(value)
+        }
+    }
+    ^diagnostics: [Diagnostic]{}
+    if foreign_diagnostics.len() == 0 {
+        diagnostics = owned_state.diagnostics.move()
+    } else {
+        ^phase1_diags: owned_state.diagnostics.move()
+        phase1_diags.reverse()
+        ^at: 0
+        loop at < owned_state.foreign_diag_pos && phase1_diags.len() > 0 {
+            if phase1_diags.pop() == .Val(d) { diagnostics.push(d) }
+            at += 1
+        }
+        loop d in foreign_diagnostics.move() { diagnostics.push(d) }
+        loop phase1_diags.len() > 0 {
+            if phase1_diags.pop() == .Val(d) { diagnostics.push(d) }
+        }
+    }
     row_source_file: module_row.source_file.copy()
     row_source_origin: module_row.source_origin.copy()
     row_source_segments: module_row.source_segments.copy()
@@ -4590,14 +4702,17 @@ sema_registration_prepare_module_row: fn(type_table: Interner, type_delta: ^[Int
     // walk and back after it: each one is read in place instead of copied.
     ^items: module_row.program.items.move()
     module_row.program.items = [Item]{}
+    unit_distincts.reverse()
     loop index in 0..<items.len() {
-        if sema_registration_add_root(type_table, ^type_delta, ast_names, ^module_row, module_text_value, ^symbols, items[index], row_source_file, row_source_origin, row_source_segments, ^diagnostics, index) {
-            if items[index] == .UnitFamily(family) && family.resolved_owner != Val("core.units") {
-                defs: unit_family_distinct_defs(^ast_names, family)
-                loop definition in defs {
-                    ^_: sema_registration_add_root(type_table, ^type_delta, ast_names, ^module_row, module_text_value, ^symbols, Item.Distinct{value: definition}, row_source_file, row_source_origin, row_source_segments, ^diagnostics)
+        if sema_registration_add_root(type_table, ^job_delta, ast_names, ^module_row, module_text_value, ^symbols, items[index], row_source_file, row_source_origin, row_source_segments, ^diagnostics, index) {
+            if unit_distincts.len() > 0 && unit_distincts[unit_distincts.len() - 1].item_index == index {
+                entry: unit_distincts.pop() ?? skip
+                loop definition in entry.defs.move() {
+                    ^_: sema_registration_add_root(type_table, ^job_delta, ast_names, ^module_row, module_text_value, ^symbols, Item.Distinct{value: definition}, row_source_file, row_source_origin, row_source_segments, ^diagnostics)
                 }
             }
+        } else if unit_distincts.len() > 0 && unit_distincts[unit_distincts.len() - 1].item_index == index {
+            ^_: unit_distincts.pop()
         }
         // The first declaration remains the lookup winner after a collision.
     }
@@ -4627,7 +4742,7 @@ sema_registration_prepare_module_row: fn(type_table: Interner, type_delta: ^[Int
     module_row.program.items = [Item]{}
     loop index in 0..<items.len() {
         if items[index] == .Impl(_) {
-            sema_registration_add_impl(type_table, ^type_delta, ast_names, ^module_row, module_text_value, ^symbols, items[index], items, impl_rows, ^diagnostics, index)
+            sema_registration_add_impl(type_table, ^job_delta, ast_names, ^module_row, module_text_value, ^symbols, items[index], items, impl_rows, ^diagnostics, index)
         }
     }
     module_row.program.items = items.move()
@@ -4647,8 +4762,12 @@ sema_registration_prepare_module_row: fn(type_table: Interner, type_delta: ^[Int
     }
 
     sema_attach_diagnostic_source_locations(^diagnostics, 0, module_row.source_segments)
-    loop diagnostic in diagnostics { reported.push(diagnostic) }
-    module_row.move()
+    if !module_is_core(module_row.module_identity) && module_row.package_identity != "jet:canonical-prelude" && module_row.package_identity != JET_CANONICAL_EFFECT_PACKAGE_IDENTITY {
+        sema_footprint_populate_module(type_table, ^job_delta, ast_names, ^module_row)
+    }
+    keys: symbols.ranges.pop() ?? symbol_keys(0, 0)
+    delta_out: if job_delta.len() > 0 { job_delta.pop() } else { None }
+    SemaRegistrationPreparedRow{module_row: module_row.move(), symbols: keys.move(), diagnostics: diagnostics.move(), type_delta: delta_out}
 }
 
 // A transparent alias of a fallible type (`Parsed<T>: T AppError!`)
@@ -4924,9 +5043,9 @@ sema_registration_fallible_alias_return: fn(type_table: Interner, type_delta: ^[
 
 // A compiler thread is admitted for at least this many bytes of module
 // source to prepare.
-SEMA_REGISTRATION_PREPARE_MIN_BYTES_PER_THREAD: 262144
+SEMA_REGISTRATION_PREPARE_MIN_BYTES_PER_THREAD: 65536
 
-// One module's sema_registration_prepare_module_row inputs.
+// One module's preparation inputs.
 SemaRegistrationPrepareJob: struct {
     input: SemaRegistrationModuleInput,
     // The input's module identity text, which its symbol keys spell.
@@ -4951,21 +5070,8 @@ SemaRegistrationPreparedRow: struct {
 }
 
 sema_registration_prepare_job: fn(type_table: Interner, ast_names: ^NameTable, job: ^^SemaRegistrationPrepareJob) -> SemaRegistrationPreparedRow {
-    owned: job.move()
-    input: owned.input.move()
-    ^symbols: symbol_table_open(owned.symbols.move())
-    templates: owned.templates.move()
-    settings: owned.settings.move()
-    codecs: owned.codecs.move()
-    ^diagnostics: [Diagnostic]{}
-    ^job_delta: [InternerDelta]{}
-    ^module_row: sema_registration_prepare_module_row(type_table, ^job_delta, ^ast_names, input, owned.module_text, ^symbols, templates, settings, codecs, owned.decode_shape, ^diagnostics)
-    if !module_is_core(module_row.module_identity) && module_row.package_identity != "jet:canonical-prelude" && module_row.package_identity != JET_CANONICAL_EFFECT_PACKAGE_IDENTITY {
-        sema_footprint_populate_module(type_table, ^job_delta, ast_names, ^module_row)
-    }
-    keys: symbols.ranges.pop() ?? panic("a prepared module lost its symbol range")
-    delta_out: if job_delta.len() > 0 { job_delta.pop() } else { None }
-    SemaRegistrationPreparedRow{module_row: module_row.move(), symbols: keys.move(), diagnostics: diagnostics.move(), type_delta: delta_out}
+    p1: sema_registration_prepare_phase1(type_table, ^ast_names, ^^job, 0)
+    sema_registration_prepare_phase2(type_table, ast_names, name_count(ast_names), ^^p1)
 }
 
 sema_registration_function_remap_types: fn(func: ^SemaRegistrationFunction, remap: InternerRemap) {
@@ -5043,21 +5149,12 @@ sema_registration_symbol_weight: fn(input: SemaRegistrationModuleInput, template
 // The prepared row of each job, in job order. A module's preparation reads
 // nothing but its own job, so the jobs are dealt out to up to `threads`
 // compiler threads, largest source first, each to the thread with the least
-// source so far, and each thread prepares its own; each row lands at its
-// job's position, so the rows and their diagnostics are the same for any
-// thread count.
-sema_registration_prepare_rows: fn(type_table: Interner, ast_names: ^NameTable, jobs: ^^[SemaRegistrationPrepareJob], _threads: CompilerThreads) -> [SemaRegistrationPreparedRow] Err! {
-    ^owned: jobs.move()
-    ^rows: [SemaRegistrationPreparedRow]{}
-    owned.reverse()
-    loop owned.len() > 0 {
-        job: owned.pop() ?? break
-        rows.push(sema_registration_prepare_job(type_table, ^ast_names, job))
-    }
-    rows
-}
-
-sema_registration_prepare_rows_unused: fn(type_table: Interner, ast_names: ^NameTable, jobs: ^^[SemaRegistrationPrepareJob], threads: CompilerThreads) -> [SemaRegistrationPreparedRow] Err! {
+// source so far. Phase 1 runs AST rewrites in parallel against per-worker
+// copies of `ast_names`, late-minted spellings are interned into `ast_names`
+// in exact job order, and Phase 2 remaps any late names and registers
+// declarations in parallel against the frozen `ast_names`. Every row, Name id,
+// Symbol id, TypeID, and diagnostic is identical for any thread count.
+sema_registration_prepare_rows: fn(type_table: Interner, ast_names: ^NameTable, jobs: ^^[SemaRegistrationPrepareJob], threads: CompilerThreads) -> [SemaRegistrationPreparedRow] Err! {
     ^owned: jobs.move()
     ^weights: [Int]{}
     ^work: 0
@@ -5069,6 +5166,11 @@ sema_registration_prepare_rows_unused: fn(type_table: Interner, ast_names: ^Name
     workers: compiler_threads_admit(threads, owned.len(), work, SEMA_REGISTRATION_PREPARE_MIN_BYTES_PER_THREAD, 0, 0)
     ^rows: [SemaRegistrationPreparedRow]{}
     if workers <= 1 {
+        owned.reverse()
+        loop owned.len() > 0 {
+            job: owned.pop() ?? break
+            rows.push(sema_registration_prepare_job(type_table, ^ast_names, ^^job))
+        }
         return rows
     }
     // `owners[position]` is the thread the job at `position` is dealt to.
@@ -5084,21 +5186,49 @@ sema_registration_prepare_rows_unused: fn(type_table: Interner, ast_names: ^Name
         owners[position] = least
         loads[least] = loads[least] + weights[position]
     }
-    ^parts: [[SemaRegistrationPrepareClaim]]{}
-    loop _ in 0..<workers { parts.push([SemaRegistrationPrepareClaim]{}) }
+    ^parts1: [[SemaRegistrationPrepareClaim]]{}
+    loop _ in 0..<workers { parts1.push([SemaRegistrationPrepareClaim]{}) }
     owned.reverse()
     ^position: 0
     loop owned.len() > 0 {
         job: owned.pop() ?? break
-        parts[owners[position]].push(SemaRegistrationPrepareClaim{position: position, job: job.move()})
+        parts1[owners[position]].push(SemaRegistrationPrepareClaim{position: position, job: job.move()})
         position += 1
     }
-    ^slots: [SemaRegistrationPreparedRow?]{}
-    loop _ in 0..<weights.len() { slots.push(None) }
-    sema_registration_preparers(type_table, ^ast_names, ^parts, ^slots)!
-    slots.reverse()
-    loop slots.len() > 0 {
-        slot: slots.pop() ?? break
+    base_count: name_count(ast_names)
+    ^slots1: [SemaRegistrationPhase1?]{}
+    loop _ in 0..<weights.len() { slots1.push(None) }
+    shared_base: Shared{replace(^ast_names, name_table_sized(4))}
+    sema_registration_prepare_phase1_workers(type_table, shared_base, base_count, ^parts1, ^slots1)!
+    if true {
+        ^guard: shared_base.guard_edit()
+        ast_names = replace(^guard.value, name_table_sized(4))
+    }
+    ^parts2: [[SemaRegistrationPhase1]]{}
+    loop _ in 0..<workers { parts2.push([SemaRegistrationPhase1]{}) }
+    slots1.reverse()
+    ^pos: 0
+    loop slots1.len() > 0 {
+        slot: slots1.pop() ?? break
+        ^item: compiler_threads_slot_taken(slot)
+        if item.late_names.len() > 0 {
+            item.name_remap = ast_late_names_intern(^ast_names, item.late_names)
+            item.late_names = [String]{}
+        }
+        parts2[owners[pos]].push(^^item)
+        pos += 1
+    }
+    ^slots2: [SemaRegistrationPreparedRow?]{}
+    loop _ in 0..<weights.len() { slots2.push(None) }
+    shared_frozen: Shared{replace(^ast_names, name_table_sized(4))}
+    sema_registration_prepare_phase2_workers(type_table, shared_frozen, base_count, ^parts2, ^slots2)!
+    if true {
+        ^guard: shared_frozen.guard_edit()
+        ast_names = replace(^guard.value, name_table_sized(4))
+    }
+    slots2.reverse()
+    loop slots2.len() > 0 {
+        slot: slots2.pop() ?? break
         row: compiler_threads_slot_taken(slot)
         rows.push(row)
     }
@@ -5117,25 +5247,74 @@ SemaRegistrationPreparedSlot: struct {
     row: SemaRegistrationPreparedRow,
 }
 
-// Prepares the dealt jobs of `parts`, one part per thread: each part but
-// the last on its own compiler thread, the last on this one, and moves every
-// prepared row into its job's slot of `slots`.
-sema_registration_preparers: fn(type_table: Interner, ast_names: ^NameTable, parts: ^[[SemaRegistrationPrepareClaim]], slots: ^[SemaRegistrationPreparedRow?]) Err! {
-    loop parts.len() > 0 {
-        part: parts.pop() ?? break
-        ^prepared: sema_registration_prepare_part(type_table, ^ast_names, ^^part)
+priv sema_registration_prepare_phase1_workers: fn(type_table: Interner, base_names: Shared<NameTable>, base_count: Int, parts: ^[[SemaRegistrationPrepareClaim]], slots: ^[SemaRegistrationPhase1?]) Err! {
+    part: parts.pop() ?? return
+    if parts.len() == 0 {
+        ^prepared: sema_registration_prepare_phase1_part(type_table, base_names, base_count, ^^part)
+        sema_registration_phase1_place(^prepared, ^slots)
+        return
+    }
+    sema_reg_phase1_threads: #Task(.Group) {
+        head: #Task sema_registration_prepare_phase1_part(type_table, base_names, base_count, ^^part)
+        sema_registration_prepare_phase1_workers(type_table, base_names, base_count, ^parts, ^slots)!
+        ^prepared: compiler_threads_joined(head)
+        sema_registration_phase1_place(^prepared, ^slots)
+    }
+}
+
+priv sema_registration_prepare_phase1_part: fn(type_table: Interner, base_names: Shared<NameTable>, base_count: Int, claims: ^^[SemaRegistrationPrepareClaim]) -> [SemaRegistrationPhase1] {
+    ^owned: claims.move()
+    ^prepared: [SemaRegistrationPhase1]{}
+    ^local_names: name_table_sized(4)
+    ^has_local: false
+    loop owned.len() > 0 {
+        claim: owned.pop() ?? break
+        if !has_local {
+            guard: base_names.guard_read()
+            local_names = guard.value.copy()
+            has_local = true
+        }
+        ^p1: sema_registration_prepare_phase1(type_table, ^local_names, claim.job.move(), claim.position)
+        if name_count(local_names) > base_count {
+            p1.late_names = name_table_slice_texts(local_names, base_count)
+            has_local = false
+        }
+        prepared.push(^^p1)
+    }
+    prepared
+}
+
+priv sema_registration_phase1_place: fn(prepared: ^[SemaRegistrationPhase1], slots: ^[SemaRegistrationPhase1?]) {
+    loop prepared.len() > 0 {
+        done: prepared.pop() ?? break
+        pos: done.position
+        slots[pos] = Val(done.move())
+    }
+}
+
+priv sema_registration_prepare_phase2_workers: fn(type_table: Interner, frozen_names: Shared<NameTable>, base_count: Int, parts: ^[[SemaRegistrationPhase1]], slots: ^[SemaRegistrationPreparedRow?]) Err! {
+    part: parts.pop() ?? return
+    if parts.len() == 0 {
+        ^prepared: sema_registration_prepare_phase2_part(type_table, frozen_names, base_count, ^^part)
+        sema_registration_prepared_place(^prepared, ^slots)
+        return
+    }
+    sema_reg_phase2_threads: #Task(.Group) {
+        head: #Task sema_registration_prepare_phase2_part(type_table, frozen_names, base_count, ^^part)
+        sema_registration_prepare_phase2_workers(type_table, frozen_names, base_count, ^parts, ^slots)!
+        ^prepared: compiler_threads_joined(head)
         sema_registration_prepared_place(^prepared, ^slots)
     }
 }
 
-// One thread: prepares its dealt jobs.
-sema_registration_prepare_part: fn(type_table: Interner, ast_names: ^NameTable, claims: ^^[SemaRegistrationPrepareClaim]) -> [SemaRegistrationPreparedSlot] {
+priv sema_registration_prepare_phase2_part: fn(type_table: Interner, frozen_names: Shared<NameTable>, base_count: Int, claims: ^^[SemaRegistrationPhase1]) -> [SemaRegistrationPreparedSlot] {
     ^owned: claims.move()
     ^prepared: [SemaRegistrationPreparedSlot]{}
+    guard: frozen_names.guard_read()
     loop owned.len() > 0 {
-        claim: owned.pop() ?? break
-        position: claim.position
-        row: sema_registration_prepare_job(type_table, ^ast_names, claim.job.move())
+        item: owned.pop() ?? break
+        position: item.position
+        row: sema_registration_prepare_phase2(type_table, guard.value, base_count, ^^item)
         prepared.push(SemaRegistrationPreparedSlot{position: position, row: row.move()})
     }
     prepared

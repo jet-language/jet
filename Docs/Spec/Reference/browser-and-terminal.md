@@ -2,7 +2,8 @@
 
 This reference documents the `core.web`, `core.browser`, `core.events`, and
 `core.term` surfaces alongside
-[the language specification](../spec.md).
+[the language specification](../spec.md) and
+[the vocabulary](../vocabulary.md).
 
 ## Browser effects and web values
 

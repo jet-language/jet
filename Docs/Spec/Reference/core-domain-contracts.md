@@ -3,8 +3,9 @@
 This reference holds detailed Core library behavioral contracts for SQL
 statement safety, cryptography, HTTPS and graphics, `Bytes`, `core.math`,
 `core.sys`, and typed data queries alongside
-[the language specification](../spec.md#core-library) and
-[the core-library reference](core-library.md).
+[the language specification](../spec.md#core-library),
+[the core-library reference](core-library.md), and
+[the vocabulary](../vocabulary.md).
 
 ## SQL statement safety
 

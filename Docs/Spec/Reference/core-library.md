@@ -422,8 +422,8 @@ last use.
 | `View<T>` | `chunks(width)` | `SliceChunks<T>` | front to back, never overlapping, the last piece short; on a `[T]`, `chunks` keeps its owning form |
 | `[T]`, `View<T>` | `rchunks(width)` | `SliceChunks<T>` | back to front, the short piece at the front |
 | `[T]`, `View<T>` | `chunks_exact(width)` | `ExactChunks<T>` | full pieces only; `remainder()` is the short tail, `remaining()` the unread full pieces |
-| `View<T>` | `windows(width)` | `SliceWindows<T>` | every run of `width` neighbours, overlapping, so read-only: there is no write form |
-| `[T]`, `View<T>` | `chunk_by(same)`; `chunk_while(same)` on a `View<T>` | `ChunkBy<T>` | runs whose neighbours `same` joins |
+| `View<T>` | `windows(width)` | `SliceWindows<T>` | every run of `width` neighbors, overlapping, so read-only: there is no write form |
+| `[T]`, `View<T>` | `chunk_by(same)`; `chunk_while(same)` on a `View<T>` | `ChunkBy<T>` | runs whose neighbors `same` joins |
 | `[T]`, `ViewMut<T>` | `chunks_mut(width)` | `SliceChunksMut<T>` of `ViewMut<T>` pieces | never overlapping; one piece open at a time |
 | `[T]`, `View<T>` | `smallest_views(n)`, `largest_views(n)` | `[View<T>]` | the n smallest or largest items in rank order, equal items in source order; the source keeps its order; a float NaN ranks last among the smallest and first among the largest |
 | `[T]`, `View<T>` | `smallest_views_by(n, key)`, `largest_views_by(n, key)` | `[View<T>]`, or the key's failure | one key call per item in source order; the first failure ends the call with no partial result |
@@ -991,9 +991,6 @@ reconnect: fn(client: String) -[Net, Time, Rand, Env.Read, FS.Read, State]>
 pending: fn() -> Int
 sign_in: fn(server: String, account: String, password: String, device: String) -[Env, Net, Time, Rand, FS.Read, State]> CallError!
 signed_in: fn(server: String) -[Env, Net, Time, State]> Bool
-state: fn<T: [Encode, Decode], E: [Encode, Decode]>(binding: Live<T, E>) -> Loadable<T, E>
-watch: fn<T: [Encode, Decode], E: [Encode, Decode]>(socket: WsConn, binding: Live<T, E>) -[Net, State.Read, State.Replace]>
-live_stats: fn() -> String
 as_caller: fn<R, E>(account: auth.AccountID, run: fn() -> R E!) -> R E!
 as_system: fn<R, E>(run: fn() -> R E!) -> R E!
 maybe_caller: fn() -> auth.AccountID?
@@ -1030,6 +1027,13 @@ heading_updates: fn() -[Env, Net, Time]> Stream<Float>
 blobs: fn(name: String) -> Blobs
 blob_url: fn(id: BlobID) -> String
 sync: fn(doc_show: String, over: String) -> String
+endpoints: fn<S>() -> [String]
+url_of: fn<V>(_view: V) -> String
+presence: fn<V>(_view: V) -> [auth.AccountID]
+go: fn<V>(_view: V) -[Net, FS.Read, State]>
+notify: fn<V>(_open: V) -[Env, FS.Read, Net, Time, Rand, State]>
+current: fn<V>() -> V?
+enqueue: fn<R>(_run: fn() -> R)
 ```
 
 ### `core.devtools`
@@ -1387,6 +1391,10 @@ det: fn(tensor: Tensor) -> Float ComputeError!
 inv: fn(tensor: Tensor) -> Tensor ComputeError!
 solve: fn(a: Tensor, b: Tensor) -> Tensor ComputeError!
 fft: fn(tensor: Tensor) -> Tensor ComputeError!
+gradient: fn()
+jvp: fn()
+value_and_gradient: fn()
+vjp: fn()
 ```
 
 ### `core.compute.solve`
@@ -1673,6 +1681,7 @@ open: fn(path: String) -[DB.Read, State]> Store
 open_memory: fn() -[DB.Read, State]> Store
 transaction: fn(scope: DBScope, name: String, steps: [SQL]) -[DB, Time.Wait, State]> Int DBError!
 migrate: fn(scope: DBScope, name: String, steps: [SQL]) -[DB.Read, DB.Add, DB.Replace, Time.Wait, State]> Int DBError!
+migrate_schema: fn(scope: DBScope, name: String, steps: [SQLSchema]) -[DB.Read, DB.Add, DB.Replace, DB.Schema, Time.Wait, State]> Int DBError!
 pool: fn(url: String, *, max: Int) -[DB]> DBPool DBError!
 decode: fn<T: Decode>(row: [String:DBValue], names: [{db_name: String, key: String}]) -> T [FieldError]!
 ```
@@ -2259,7 +2268,7 @@ link_into: fn(source: FileReader, folder: Directory, name: String) -[FS, Env]> B
 ### `core.game`
 
 ```text
-run: fn(scene: GameScene, replay: GameReplay?{None}, backend: GameBackend?{None}, frames: Int?{None}) -> String
+run: fn(scene: Scene, replay: Replay?{None}, backend: Backend?{None}, frames: Int?{None}) -> String
 ```
 
 ### `core.game.wav`
@@ -2510,8 +2519,8 @@ index_byte_str: fn(text: String, code: Int) -> Int
 ### `core.http.client`
 
 ```text
-get: fn(url: String) -[Net, Time, Rand, Env.Read, FS.Read, State]> HTTPResponse HTTPError!
-post: fn(url: String, body: String) -[Net, Time, Rand, Env.Read, FS.Read, State]> HTTPResponse HTTPError!
+get: fn(url: String) -[Net.Read, Time, Rand, Env.Read, FS.Read, State]> HTTPResponse HTTPError!
+post: fn(url: String, body: String) -[Net.Add, Time, Rand, Env.Read, FS.Read, State]> HTTPResponse HTTPError!
 request: fn(method: String, url: String | URL) -[Net, Time.Wait]> HTTPRequest
 send: fn(req: HTTPRequest) -[Net, Time, Rand, Env.Read, FS.Read, State]> HTTPResponse HTTPError!
 header: fn(client: Client, name: http.HeaderName, value: http.HeaderValue) -> Client
@@ -2522,14 +2531,14 @@ session: fn(*, headers: [http.Header]{[]}, cookies: [String]{[]}, retries: Int{0
 cookie_header: fn(cookies: [String]) -> String
 session_request: fn(s: Session, method: String, url: String, body: String) -[Net, Time, Rand, Env.Read, FS.Read, State]> HTTPResponse HTTPError!
 redirect_limit: fn(policy: RedirectPolicy, fallback: Int) -> Int
-session_get: fn(s: Session, url: String) -[Net, Time, Rand, Env.Read, FS.Read, State]> HTTPResponse HTTPError!
-session_post: fn(s: Session, url: String, body: String) -[Net, Time, Rand, Env.Read, FS.Read, State]> HTTPResponse HTTPError!
-session_put: fn(s: Session, url: String, body: String) -[Net, Time, Rand, Env.Read, FS.Read, State]> HTTPResponse HTTPError!
-session_patch: fn(s: Session, url: String, body: String) -[Net, Time, Rand, Env.Read, FS.Read, State]> HTTPResponse HTTPError!
-session_delete: fn(s: Session, url: String) -[Net, Time, Rand, Env.Read, FS.Read, State]> HTTPResponse HTTPError!
-session_head: fn(s: Session, url: String) -[Net, Time, Rand, Env.Read, FS.Read, State]> HTTPResponse HTTPError!
-session_json: fn(s: Session, url: String, body: String) -[Net, Time, Rand, Env.Read, FS.Read, State]> HTTPResponse HTTPError!
-session_form: fn(s: Session, url: String, body: String) -[Net, Time, Rand, Env.Read, FS.Read, State]> HTTPResponse HTTPError!
+session_get: fn(s: Session, url: String) -[Net.Read, Time, Rand, Env.Read, FS.Read, State]> HTTPResponse HTTPError!
+session_post: fn(s: Session, url: String, body: String) -[Net.Add, Time, Rand, Env.Read, FS.Read, State]> HTTPResponse HTTPError!
+session_put: fn(s: Session, url: String, body: String) -[Net.Replace, Time, Rand, Env.Read, FS.Read, State]> HTTPResponse HTTPError!
+session_patch: fn(s: Session, url: String, body: String) -[Net.Replace, Time, Rand, Env.Read, FS.Read, State]> HTTPResponse HTTPError!
+session_delete: fn(s: Session, url: String) -[Net.Replace, Time, Rand, Env.Read, FS.Read, State]> HTTPResponse HTTPError!
+session_head: fn(s: Session, url: String) -[Net.Read, Time, Rand, Env.Read, FS.Read, State]> HTTPResponse HTTPError!
+session_json: fn(s: Session, url: String, body: String) -[Net.Add, Time, Rand, Env.Read, FS.Read, State]> HTTPResponse HTTPError!
+session_form: fn(s: Session, url: String, body: String) -[Net.Add, Time, Rand, Env.Read, FS.Read, State]> HTTPResponse HTTPError!
 user_agent: fn(client: Client, name: http.HeaderValue) -> Client
 bearer: fn(client: Client, token: http.HeaderValue) -> Client
 accept: fn(client: Client, mime: http.HeaderValue) -> Client
@@ -3314,6 +3323,17 @@ computed_get: fn<T>(c: Computed<T>) -> T
 computed_set: fn<T>(c: Computed<T>, value: T) -> Computed<T>
 effect_run: fn(e: Effect, value: Int) -> Effect
 effect_last: fn(e: Effect) -> Int
+computed: fn<T>(compute: fn() -> T) -> Computed<T>
+derived: fn<T>(compute: fn() -> T) -> Derived<T>
+autorun: fn(body: fn()) -> Effect
+live_encode_arg_strict: fn<A: Encode>(source: String, arg_index: Int, value: A) -> String LiveKeyError!
+state: fn<T: [Encode, Decode], E: [Encode, Decode]>(binding: Live<T, E>) -> Loadable<T, E>
+watch: fn<T: [Encode, Decode], E: [Encode, Decode]>(socket: WsConn, binding: Live<T, E>) -[Net, State.Read, State.Replace]>
+live_stats: fn() -> String
+live: fn<T: [Encode, Decode], E: [Encode, Decode]>(run: ^^fn() -[DB.Read, Net, Time, Rand, Env.Read, FS.Read, State]> T E!) -> Live<T, E>
+subscribe: fn<T: [Encode, Decode], E: [Encode, Decode]>(run: ^^fn() -[DB.Read, Net, Time, Rand, Env.Read, FS.Read, State]> T E!, every: Duration?{None}) -> Live<T, E>
+push: fn<S>(_source: S)
+invalidate: fn<S>(_source: S)
 ```
 
 ### `core.reactive.loadable`
@@ -3372,7 +3392,7 @@ subn: fn(pattern: Regex, text: String, replacement: String) -> {text: String, co
 ### `core.retry`
 
 ```text
-retry_run: fn<R, F: Transient>(policy: Retry, call: fn() -> R F!) -[Time.Wait]> R F!
+retry_run: fn<R, F: Transient>(policy: Retry, call: fn() -> R F!) -[Time.Wait, Context.Read]> R F!
 ```
 
 ### `core.rt`
@@ -3582,6 +3602,7 @@ size: fn(state: TaskState) -> Int
 capacity: fn(state: TaskState) -> Int
 generation: fn(state: TaskState) -> Int
 spawn_name: fn(name: String) -> String
+map_concurrent: fn<T, U>(source: ^^Stream<T>, work: ^^fn(T) -> U, *, limit: Int, order: StreamOrder{StreamOrder.Source}) -[Time.Wait]> Stream<U>
 ```
 
 ### `core.term`
@@ -3719,6 +3740,10 @@ strip_tags: fn(text: String) -> String
 unescape_and_strip: fn(text: String) -> String
 attr_escape: fn(text: String) -> String
 text_escape: fn(text: String) -> String
+parse: fn(text: String) -> Dyn HTMLError!
+parse_with: fn(text: String, limits: HTMLLimits) -> Dyn HTMLError!
+elements: fn(tree: Dyn, name: String) -> [Dyn]
+text_content: fn(node: Dyn) -> String
 ```
 
 ### `core.text.wrap`
@@ -4129,12 +4154,12 @@ len: fn(watch_set: WatchSet) -> Int
 kind: fn(handle: WatchHandle) -> String
 target: fn(handle: WatchHandle) -> String
 recursive: fn(path: String) -[FS]> WatchHandle IOError!
-poll: fn(handle: WatchHandle) -[IO]> [WatchEvent]
-events: fn(handle: WatchHandle) -[IO]> [WatchEvent]
+poll: fn(handle: WatchHandle) -[IO, State]> [WatchEvent]
+events: fn(handle: WatchHandle) -[IO, State]> [WatchEvent]
 cancel: fn(handle: WatchHandle) -[IO]>
 is_active: fn(handle: WatchHandle) -> Bool
 summary: fn(handle: WatchHandle) -> String
-drain: fn(watch_set: WatchSet) -[IO]> [WatchEvent]
+drain: fn(watch_set: WatchSet) -[IO, State]> [WatchEvent]
 ```
 
 ### `core.web`
@@ -4147,6 +4172,7 @@ serve: fn<Settings: Decode>(*, prefix: String, build: fn(Settings) -> App Err!, 
 bind: fn<Settings: Decode>(address: String, *, prefix: String, build: fn(Settings) -> App Err!, tls: HTTPServerTLS?{None}, deadline: Duration?{None}, at: SourceLocation{#caller}) -[Env, IO, Net, FS, Exec, Time, Rand, State]> HTTPServer HTTPError!
 image: fn(src: String, *, alt: String) -> String
 openapi: fn(source: App | HTTPRouter) -> String OpenAPIError!
+form: fn<Model, Action>(_model: Model, action: Action) -> WebFormTyped<Model>
 ```
 
 ### `core.browser`
@@ -4281,6 +4307,14 @@ typed_validation_wait: fn<Model>(validation: ^WebFormValidation<Model>) WebFormE
 typed_validation_cancel: fn<Model>(validation: ^WebFormValidation<Model>)
 typed_submission_wait: fn<Model>(submission: ^WebFormTypedSubmission<Model>) -> String WebFormError!
 typed_submission_cancel: fn<Model>(submission: ^WebFormTypedSubmission<Model>)
+form_field_kind_for_type: fn(type_name: String) -> {value_type: WebFormValueType, control: WebFormControl}?
+form_schema_from_type_info: fn(info: TypeInfo) -> WebFormModelSchema
+form_validate_model_schema: fn(schema: WebFormModelSchema, require_form_marker: Bool) -> [WebFormDescriptorError]
+form_input_from_schema: fn(schema: WebFormModelSchema) -> WebFormInput WebFormError!
+form_input_from_type_info: fn(info: TypeInfo) -> WebFormInput WebFormError!
+form_typed_from_schema: fn<Model>(schema: WebFormModelSchema, action: String) -> WebFormTyped<Model> WebFormError!
+form_validate_submission: fn<Model>(form_input: WebFormInput, submitted: [String:String]) -> ValidationError<Model>
+form_render_schema: fn<Model>(schema: WebFormModelSchema, action: String, values: [String:String], validation: ValidationError<Model>?) -> String WebFormError!
 ```
 
 ### `core.web.query`

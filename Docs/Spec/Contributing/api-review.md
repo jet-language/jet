@@ -8,7 +8,8 @@ primitives for the common work.
 [Law 9](../stdlib-api-laws.md#law-9--composable-primitives-first-pareto-wrappers-on-top)
 of the Core API laws states the rule; this page is how a reviewer checks it.
 Record the eight answers in the API's
-[review record](../stdlib-api-laws.md#review-record).
+[review record](../stdlib-api-laws.md#review-record), using the shared terms in
+[the vocabulary](../vocabulary.md).
 
 ## The eight questions
 
@@ -47,9 +48,9 @@ The rules live in one place,
 [`APILints.jet`](../../../Compiler/JetFoundation/Source/Policy/APILints.jet),
 and judge a library's public API: an entry file and a dedicated test file
 are not judged. The guard
-[`Tests/Guards/APILints`](../../../Tests/Guards/APILints/api_lints.jet) runs
+[`Tests/Guards/CompilerGuards/APILints`](../../../Tests/Guards/CompilerGuards/APILints/api_lints.jet) runs
 the same rules over Core and Jetpack and holds each file to the ceiling in
-its [ledger](../../../Tests/Guards/APILints/ceilings.tsv); `jet test Tests/Guards/APILints`
+its [ledger](../../../Tests/Guards/CompilerGuards/APILints/ceilings.tsv); `jet test Tests/Guards/CompilerGuards --filter api_lints`
 runs it. A ceiling only
 falls: when a file earns fewer findings, lower its row to match; a file
 without a row earns none.

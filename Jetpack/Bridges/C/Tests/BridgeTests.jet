@@ -1,6 +1,6 @@
 // Unit tests for the external `c` bridge package (`CHeader` `DSL` + `ExpandItems`).
 use {
-    c.[CHeader, C_BRIDGE_PACKAGE, C_BRIDGE_VERSION, c_bridge_sha256_hex]
+    c_bridge.[CHeader, C_BRIDGE_PACKAGE, C_BRIDGE_VERSION, c_bridge_sha256_hex]
     core.compiler.foreign_link.[ForeignLinkKind]
 }
 
@@ -14,7 +14,7 @@ use {
     sys_parsed: CHeader.parse(sys_body)
     assert_eq(sys_parsed.errors.len(), 0)
     sys_plan: sys_parsed.shape ?? panic("expected parsed CHeaderPlan")
-    sys_bridge: CHeader{plan: sys_plan}
+    sys_bridge: CHeader{plan: sys_plan.copy()}
     sys_req: sys_bridge.expand_data()
     assert_eq(sys_req.library, "zlib")
     assert_eq(sys_req.dep_key, "zlib")
@@ -30,7 +30,7 @@ use {
     static_body: "library: nativeffi\ndep: c@\"/opt/nativeffi\"\nint add_i32(int a, int b);\n"
     static_parsed: CHeader.parse(static_body)
     static_plan: static_parsed.shape ?? panic("expected parsed static plan")
-    static_req: CHeader{plan: static_plan}.expand_data()
+    static_req: CHeader{plan: static_plan.copy()}.expand_data()
     assert(static_req.kind == ForeignLinkKind.Static)
     assert_eq(static_req.archive, "/opt/nativeffi/libnativeffi.a")
     assert_eq(static_req.search_paths, [String]{"/opt/nativeffi"})
@@ -39,7 +39,7 @@ use {
     build_body: "library: custom\ndep: build:custom_static\nint ping(void);\n"
     build_parsed: CHeader.parse(build_body)
     build_plan: build_parsed.shape ?? panic("expected parsed build plan")
-    build_req: CHeader{plan: build_plan}.expand_data()
+    build_req: CHeader{plan: build_plan.copy()}.expand_data()
     assert(build_req.kind == ForeignLinkKind.BuildArtifact)
     assert_eq(build_req.archive, "custom_static")
 }
@@ -51,7 +51,7 @@ use {
     plan: parsed.shape ?? panic("expected parsed plan")
     assert_eq(plan.bound.len(), 1)
     assert_eq(plan.skipped.len(), 2)
-    expanded: CHeader{plan: plan}.expand_items("MathLib")
+    expanded: CHeader{plan: plan.copy()}.expand_items("MathLib")
     assert_eq(expanded.errors.len(), 0)
     assert(expanded.source.contains("#Layout(c)"))
     assert(expanded.source.contains("Vec2: struct {{"))
@@ -80,7 +80,7 @@ use {
     // C may write past a string's bytes through an uncounted `char *`.
     assert_eq(plan.skipped[2].name, "upcase")
     assert(plan.skipped[2].reason.contains("C may write through it"))
-    expanded: CHeader{plan: plan}.expand_items("Geo")
+    expanded: CHeader{plan: plan.copy()}.expand_items("Geo")
     assert_eq(expanded.errors.len(), 0)
     // A read record never crosses by value where C expects its address. The
     // wrapper keeps the value signature and lends copies.
@@ -109,7 +109,7 @@ use {
     plan: parsed.shape ?? panic("expected parsed plan")
     assert_eq(plan.bound.len(), 4)
     assert_eq(plan.skipped.len(), 0)
-    expanded: CHeader{plan: plan}.expand_items("Geo")
+    expanded: CHeader{plan: plan.copy()}.expand_items("Geo")
     assert_eq(expanded.errors.len(), 0)
     // The import keeps C's count; the wrapper drops it and passes the list's
     // own length, so a caller can't name a count past the list.
@@ -137,7 +137,7 @@ use {
     plan: parsed.shape ?? panic("expected parsed plan")
     assert_eq(plan.bound.len(), 4)
     assert_eq(plan.skipped.len(), 4)
-    expanded: CHeader{plan: plan}.expand_items("Geo")
+    expanded: CHeader{plan: plan.copy()}.expand_items("Geo")
     assert_eq(expanded.errors.len(), 0)
     // Lists share the one length when no length is named for either.
     assert(expanded.source.contains("    cmp: fn(a: [I32], b: [I32], len: U64) -> I32 = \"cmp\""))
@@ -188,7 +188,7 @@ use {
     assert_eq(plan.skipped[1].reason, "can't tell what counts `pts`: every length is named for another pointer")
     assert_eq(plan.skipped[2].name, "scatter")
     assert_eq(plan.skipped[2].reason, "can't tell what counts `dst`, `out`: every length is named for another pointer")
-    expanded: CHeader{plan: plan}.expand_items("Geo")
+    expanded: CHeader{plan: plan.copy()}.expand_items("Geo")
     assert_eq(expanded.errors.len(), 0)
     // A `const char *` needs no count: C reads it up to its NUL.
     assert(expanded.source.contains("    put: fn(tag: String, v: [I32], v_len: U64) -> I32 = \"put\""))
@@ -205,7 +205,7 @@ use {
     plan: parsed.shape ?? panic("expected parsed plan")
     assert_eq(plan.bound.len(), 0)
     assert_eq(plan.skipped.len(), 2)
-    expanded: CHeader{plan: plan}.expand_items("BadLib")
+    expanded: CHeader{plan: plan.copy()}.expand_items("BadLib")
     assert_eq(expanded.source, "")
     assert_eq(expanded.errors.len(), 1)
     assert_eq(expanded.errors[0].code, "E3208")

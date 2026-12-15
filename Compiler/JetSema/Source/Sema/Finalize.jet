@@ -27,6 +27,7 @@ use jet_foundation.[
     name_table,
     name_table_sized,
     Program,
+    ast_program,
     Span,
     SymbolID,
     SymbolKeys,
@@ -706,7 +707,7 @@ sema_finalize_bodies: fn(type_delta: ^[InternerDelta], resolved: ^^SemaRegistrat
     // threads, as a demand wave's are (sema_core_demand_pass), unless a
     // per-function trace times each load at its turn.
     timed: if trace_sink == .Val(sink) { sink.functions() } else { false }
-    if !timed { sema_core_bodies_ahead(resolved_graph, ^^upfront, host_hooks, ^core_cache, threads)! }
+    if !timed { sema_core_bodies_ahead(resolved_graph, ^^upfront, host_hooks, ^core_cache, threads, true)! }
     // The body pass's facts serve the codec and derive waves after it while
     // the graph rows they read stay unchanged (sema_finalize_check_modules).
     body_graph: sema_finalize_check_modules(^type_delta, resolved_graph, values, comptime_functions, bodies.checked_types, checked_modules, true, host_hooks, ^core_cache, threads, "sema.bodies", trace_sink, ^bodies.carried, ^bodies.modules)!
@@ -794,6 +795,14 @@ sema_finalize_program: fn(type_delta: ^[InternerDelta], owned: ^^SemaRegistratio
     recheck: sema_failure_recheck_modules(after_body_graph, modules, unions, infallible)
     ^final_graph: if {
         recheck.len() > 0 -> {
+            loop r in recheck {
+                if r >= 0 && r < after_body_graph.inc_held_modules.len() {
+                    after_body_graph.inc_held_modules[r] = false
+                }
+                if r >= 0 && r < core_cache.inc_bodies.len() {
+                    core_cache.inc_bodies[r] = None
+                }
+            }
             ^rechecked: [SemaGraphModuleResult]{}
             // The projected contracts change the rows the pass facts read.
             ^recheck_facts: [SemaPassFacts]{}
@@ -1189,15 +1198,25 @@ sema_finalize_program: fn(type_delta: ^[InternerDelta], owned: ^^SemaRegistratio
     sema_name_display_diagnostics(final_graph, ^diagnostics)
     ^programs: [Program]{}
     if final_graph.retain_programs {
-        loop source_module in final_graph.modules { programs.push(source_module.program.copy()) }
+        loop source_module in final_graph.modules {
+            if !final_graph.retain_core_programs && module_is_core(source_module.module_identity) {
+                programs.push(ast_program())
+            } else {
+                programs.push(source_module.program.copy())
+            }
+        }
     }
     ^core_bodies: [SemaCoreBody]{}
-    loop position in 0..<modules.len() {
-        compiler_transfer_rows<SemaCoreBody>(^core_bodies, ^modules[position].core_bodies)
-    }
     // The Core library encodes the captures (sema_core_bodies_bytes) beside
-    // its IR build, not here on the finalization's thread.
-    if final_graph.core_seal { sema_core_module_bodies(^final_graph, ^core_bodies) }
+    // its IR build, not here on the finalization's thread. When `core_seal` is
+    // false, any opt-in incremental captures stay on each module result for the
+    // driver to persist per module.
+    if final_graph.core_seal {
+        loop position in 0..<modules.len() {
+            compiler_transfer_rows<SemaCoreBody>(^core_bodies, ^modules[position].core_bodies)
+        }
+        sema_core_module_bodies(^final_graph, ^core_bodies)
+    }
     captures: if final_graph.core_seal { SemaCoreCaptures{bodies: core_bodies.move(), context: sema_core_bodies_context(final_graph)} } else { SemaCoreCaptures{bodies: [SemaCoreBody]{}, context: ""} }
     eval_answers: sema_eval_probe_answers(^modules)
     result: SemaGraphResult{
@@ -1226,6 +1245,7 @@ sema_finalize_program: fn(type_delta: ^[InternerDelta], owned: ^^SemaRegistratio
         eval_answers: eval_answers,
         type_reflections: instance_constants.rows.move(),
         instance_sources: instance_constants.sources.move(),
+        provider_effects: effects.provider_effects.move(),
     }
     SemaFinalized{result: result.move(), graph: final_graph.move()}
 }

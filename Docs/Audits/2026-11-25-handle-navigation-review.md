@@ -107,7 +107,7 @@ follows into compile errors with a machine fix, and the wrapper avoids them.
 ## Claim 2: sharing one object needs no store
 
 The claim: one object with many holders is `hero: Shared{Player{…}}` then
-`alias: hero`, built today, so downside 1 is removed, not relabelled.
+`alias: hero`, built today, so downside 1 is removed, not relabeled.
 
 Probe: `hero: Shared{Player{…}}; alias: hero; alias.hp -= 1` prints
 `hero=9 same=true`. A tree whose parent field is `Shared.Weak<Node>?`, set
@@ -149,7 +149,7 @@ Verdict: **holds only within stated limits.** No case needs a store first,
 and the single-object case is built and measured. The graph cases hold only
 once D-SHARED-CYCLE2 and D-GC-OPTIN1 are built, and the cost claim holds only
 once the one-thread form ships with its benchmark pair. Without those three,
-downside 1 is relabelled for graphs and fails the performance gate.
+downside 1 is relabeled for graphs and fails the performance gate.
 
 ## Claim 3: a stale handle is a compile-time question
 
@@ -348,7 +348,7 @@ field, locked cell across tasks).
 The design can meet the owner direction. Downside 1 is removed for single
 objects today, for trees and observers today through `Weak`, and for DAGs,
 moves and real loops once two ratified decisions are built; without them it
-is only relabelled for graphs. Downside 2 is removed: the only run-time stop
+is only relabeled for graphs. Downside 2 is removed: the only run-time stop
 left is the explicit `store[h]`.
 
 Gaps that remain, each named in the ballot: D-SHARED-CYCLE2 and D-GC-OPTIN1

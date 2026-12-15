@@ -20,7 +20,7 @@ a1c75056821 ("receipts: one receipt kind with a witness, written by every act", 
 
 The build does not meet the card, for three reasons:
 1. **A second receipt shape is live.** It is `jet-development-receipt-v1` (§3.1), with three writers. The v3 codec's own header says this cannot happen.
-2. **The closure leaves out the act's real inputs** (§4, A2). An edited import, golden expectation or budgeted source is "recognised" as the same act, the new outcome is dropped, and `jet status` keeps saying `proven`. That is c5's guarantee, inverted.
+2. **The closure leaves out the act's real inputs** (§4, A2). An edited import, golden expectation or budgeted source is "recognized" as the same act, the new outcome is dropped, and `jet status` keeps saying `proven`. That is c5's guarantee, inverted.
 3. **Test results still live in a second store**, the profile baseline under `.jet/test/<profile>/` (§3.2). The receipt's `test`, `golden` and `budget` sections carry only the act's exit code. They are labels, not results.
 
 **Process defect, recorded.** a1c75056821 was built while the card was in planning, before any review was in `Docs/Audits`. The repo's own rule is that a design review must pass before any build commit. This note is that review, written after the fact. No further build on this card should land until B1 and B2 (§5) are answered and the §6 rows are accepted.
@@ -68,7 +68,7 @@ Two surfaces exist:
 
 | System | Record | What Jet should take | What Jet already does differently |
 |---|---|---|---|
-| Nix | `.drv` derivation, plus a realisation keyed by the derivation's output hash | The action identity is the hash of *every* input: sources, builder, environment. Nothing the build can read is outside the hash, because the sandbox enforces it. | Jet's closure is a hand-picked list of manifests (A2), with no sandbox or read-set to keep it honest. |
+| Nix | `.drv` derivation, plus a realization keyed by the derivation's output hash | The action identity is the hash of *every* input: sources, builder, environment. Nothing the build can read is outside the hash, because the sandbox enforces it. | Jet's closure is a hand-picked list of manifests (A2), with no sandbox or read-set to keep it honest. |
 | Bazel | Action key = digest of command line, environment and input-file digests. ActionResult in the action cache. Build Event Protocol for results. | The input set is the action's *declared* inputs, and paths are *exec-root-relative*. Test results (`test.xml`, `test.log`) are action outputs in the same cache, not a side store. | Jet frames absolute realpaths and the cwd into the closure (A3), and keeps per-test rows in `.jet/test/<profile>/` (§3.2). |
 | in-toto / SLSA provenance | One statement: `subject` digests, `predicateType`, a typed `predicate` (buildDefinition{externalParameters, resolvedDependencies}, runDetails{builder, metadata}) | One envelope with typed predicates, which is what D-FOUND-RECEIPT1 adopted. The builder identity sits outside the parameters, as Jet's witness does. | Same split. Jet's `witness` corresponds to `runDetails.builder.id`. |
 | Git objects | Content-addressed, immutable, typed by a header | First write wins, and identity is the content. | Same rule: `jet_cli_receipt_publish` never replaces an object. |
@@ -105,7 +105,7 @@ None of these records a development act's claim (act, closure and inputs togethe
   - JetDevServer `Receipt` / `LiveReceipt`: swap protocol replies.
   - `TraceReceiptSection` (JetFoundation): a trace carrier, already a section.
   - Prelude `Receipt{name}` (`Compiler/Prelude/Markers.jet`): the `#Receipt` section marker itself.
-- **Core:** `BrowserReceipt`, `DBPoolReceipt`, `JobQueueReceipt`, `RealtimeReceipt`, `DeliveryReceipt`, `ServiceUpgradeReceipt`. These are runtime protocol acknowledgements.
+- **Core:** `BrowserReceipt`, `DBPoolReceipt`, `JobQueueReceipt`, `RealtimeReceipt`, `DeliveryReceipt`, `ServiceUpgradeReceipt`. These are runtime protocol acknowledgments.
 - **Jetpack:**
   - `BundleReceipt`: artifact facts beside a bundle.
   - `CacheReceipt`: signed cache admission.
@@ -214,5 +214,5 @@ Rows are ordered by dependency. None is built by this review.
 | c1: results, goldens, budgets and API snapshots stored as receipts of one kind | The writers exist and the case exists. The results themselves still sit in `.jet/test/<profile>/`, and the sections are labels. | R3, R4, R5 |
 | c3: one shape, and the only one in the tree | v1 is live, and there is no guard | R6 (per B1), R7, R8 (per B2), R9 |
 | c4: an act writes its receipt unasked | Built (`jet_cli_act_receipt`). The case exists. | none |
-| c5: content-addressed inputs; the same act is recognisable | Recognises *different* acts as the same, and is location-bound | R1, R2, R10 |
+| c5: content-addressed inputs; the same act is recognizable | Recognizes *different* acts as the same, and is location-bound | R1, R2, R10 |
 | c6: shared code writes the receipt on every tier | CLI acts: trivially true. Program-side: shared runtime code, but the failure receipt is v1. | R8, plus B3 for the proof line |

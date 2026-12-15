@@ -11,7 +11,7 @@
   - **D-VALIDATE-ERRLIST1=B:** a failed validation is one `ValidationError` carrying every `FieldError`.
   - **#7006** (Predicate) is accepted. Its audit is `2026-12-03-predicate-check-review.md`.
 - **Method:**
-  - Read-only, apart from the forms cutover in §6.1, which this review authorises and which ships with it.
+  - Read-only, apart from the forms cutover in §6.1, which this review authorizes and which ships with it.
   - Counts come from `git grep` over the base tree.
   - One probe was run with the b22 compiler (`lightcheck.sh`), quoted where used. Nothing was timed, so every cost statement is structural and marked unmeasured.
   - Outside sources are cited by their public documentation and were not re-fetched.
@@ -142,13 +142,13 @@ The common lesson: every mature system has one path value that is typed by root 
 - **Finding:**
   - `db` `where(rule: ^^Predicate<T>)` lifts `.beds >= least && .floor < 3` to a typed predicate and renders SQL (`Examples/Data/TableWhere.jet:33`, `Predicate.sql_where`).
   - The leaf is a typed field selector; the node keeps its path as text, because SQL needs the column name.
-- **Consequence:** c5's behaviour exists, built by #7006, not by `Path`. A second mechanism here would be a copy.
+- **Consequence:** c5's behavior exists, built by #7006, not by `Path`. A second mechanism here would be a copy.
 - **Result:** ballot **B6**: record c5 as met by #7006's mechanism, or move it to #7006.
 
 ### 3.9 Tiers, compile time and secrets are unproved
 
 - **Finding:**
-  - `Examples/Types/KeyPaths.{jet,out}` is the example. No fixture proves it at each optimisation tier, at compile time, or under the native-app and wasm targets.
+  - `Examples/Types/KeyPaths.{jet,out}` is the example. No fixture proves it at each optimization tier, at compile time, or under the native-app and wasm targets.
   - It is also unchecked whether a path into a `#Secret` field leaks through `name()` or `Display`. The name is not the value, so no leak is expected [INFERENCE], but it is not tested.
 - **Result:** rows **R2** and **R3**.
 

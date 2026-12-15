@@ -81,17 +81,28 @@ sigstack_literal: fn(text: String) -> Int? {
 sigstack_onstack: fn(flags: Int) -> Bool { (flags & SIGSTACK_ONSTACK) != 0 }
 
 // The rt_sigaction calls in one runtime source: syscall 13 through a syscall
-// wrapper, comment lines skipped.
+// wrapper, or the typed os_rt_sigaction_i64 / host_sys_rt_sigaction wrappers,
+// comment lines skipped.
 sigstack_calls: fn(source: String) -> [SigstackCall] {
     ^calls: [SigstackCall]{}
     ^number: 0
     loop line in source.split("\n") {
         number += 1
-        if line.trim().starts_with("//") { skip }
-        parts: line.split_once("(I64{{13}}, ") ?? skip
-        callee: sigstack_callee(parts.before)
-        if !callee.contains("syscall") { skip }
-        calls.push(SigstackCall{line: number, callee: callee, args: sigstack_args(parts.after)})
+        trimmed: line.trim()
+        if trimmed.starts_with("//") { skip }
+        if line.split_once("(I64{{13}}, ") == .Val(parts) {
+            callee: sigstack_callee(parts.before)
+            if callee.contains("syscall") {
+                calls.push(SigstackCall{line: number, callee: callee, args: sigstack_args(parts.after)})
+                skip
+            }
+        }
+        loop wrapper in [String]{"os_rt_sigaction_i64", "host_sys_rt_sigaction"} {
+            if line.split_once("{wrapper}(") == .Val(parts) {
+                calls.push(SigstackCall{line: number, callee: wrapper.copy(), args: sigstack_args(parts.after)})
+                break
+            }
+        }
     }
     calls
 }
@@ -111,7 +122,8 @@ sigstack_stored_flags: fn(source: String, action: String) -> Int? {
 // Whether `action` is the old-action buffer of an rt_sigaction in `calls`.
 sigstack_kernel_wrote: fn(calls: [SigstackCall], action: String) -> Bool {
     loop call in calls {
-        if call.callee != "os_syscall_stack4_i64" && call.args.len() >= 3 && call.args[2] == action { return true }
+        if call.callee != "os_syscall_stack4_i64" && call.callee != "os_rt_sigaction_i64" && call.callee != "host_sys_rt_sigaction" && call.args.len() >= 3 && call.args[2] == action { return true }
+        if (call.callee == "os_rt_sigaction_i64" || call.callee == "host_sys_rt_sigaction") && call.args.len() >= 6 && call.args[5] != "I64{{0}}" && (action.contains("({call.args[5]} + I64{{8}})") || action.contains("({call.args[5]}, I64{{8}})")) { return true }
     }
     false
 }
@@ -128,12 +140,14 @@ sigstack_scan: fn(file: String, source: String) -> SigstackScan {
             findings.push("{at}: an rt_sigaction this guard cannot read; keep the call on one line with its action's words as arguments")
             skip
         }
-        if call.callee == "os_syscall_stack4_i64" {
-            // signal, handler, flags, restorer, mask, mask size
+        if call.callee == "os_syscall_stack4_i64" || call.callee == "os_rt_sigaction_i64" || call.callee == "host_sys_rt_sigaction" {
+            // HostSyscalls.jet forwards its parameters straight to os_rt_sigaction_i64.
+            if file == "HostSyscalls.jet" && call.callee == "os_rt_sigaction_i64" && call.args[2] == "flags" { skip }
+            // signal, handler, flags, restorer, mask, old/mask_size
             flags: sigstack_literal(call.args[2]) ?? -1
             if flags >= 0 && sigstack_onstack(flags) {
                 handlers += 1
-            } else if !(flags == 0 && call.args[3] == "I64{{0}}") {
+            } else if !(flags == 0 && call.args[3] == "I64{{0}}") && !sigstack_kernel_wrote(calls, call.args[2]) {
                 findings.push("{at}: rt_sigaction installs a handler without SA_ONSTACK (flags {call.args[2]}); add SA_ONSTACK (0x08000000) so it runs on the thread's alternate stack")
             }
         } else {

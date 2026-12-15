@@ -2,8 +2,8 @@
 // handle yet fails its function with one message naming the construct; the
 // module build keeps going and reports every failure (collect-all).
 use {
-    jet_backend.[X64_DEBUG_ITEMS_DROP_SYMBOL]
-    jet_foundation.[CORE_BUILTINS_MODULE, MODULE_CORE_PREFIX, CompilerThreads, CompilerTraceSink, DeclID, DeclTable, Interner, TYPE_ID_POINTER, TypeID, decl_table_find, ModuleID, SourceFile, Span, SymbolID, SymbolTable, Type, TypeTupleField, TConstantDef, NodeKind, TExprType, TFailureCarrier, FnBody, TFuncKind, TGenericParam, TImplDef, BodyLambda, TLocal, TTryConvert, TTypeDef, NameVisibility, compiler_take_rows, compiler_threads_admit, compiler_threads_joined, compiler_threads_taken, compiler_threads_partition, compiler_threads_single, compiler_transfer_rows, diagnostic_from_registry, diagnostic_registry_row, diagnostic_render, interner_empty, interner_marks, interner_truncate, symbol_table, type_carrier_identity, type_instance_identity, type_structural_args, type_structural_head_names, BodyNode, BodyTree, StmtKind, body_fixed_timing, body_node, body_node_index, body_tree_new, module_none, BodyParameter, TEffectFacts, TEffectSpan, TWebParamReconstruction, body_stmt, body_type, body_type_id, symbol_is_local, symbol_local_keys_text, symbol_none, symbol_table_key, NameTable, name_column, name_column_get, name_column_set, name_column_set_first, name_column_table, name_column_value, name_count, name_empty, name_find, name_index, name_intern, name_pair_find_slot, name_pair_slot, name_table_sized, OWNED_TRAITS, owned_trait_arithmetic, owned_trait_operator_hook, ir_host_value_name, builtin_carrier_declaration, type_written_head, TYPE_ID_BOOL, TYPE_ID_I64, TYPE_ID_NEVER, TYPE_ID_STRING, TYPE_ID_U64, TYPE_ID_UNIT, TypeView, TypeIDTupleField, type_is_none, type_none, type_syntax, type_view, type_make, type_or]
+    jet_backend.[X64DataExport, X64_DEBUG_ITEMS_DROP_SYMBOL]
+    jet_foundation.[CORE_BUILTINS_MODULE, MODULE_CORE_PREFIX, CompilerThreads, CompilerTraceSink, DeclID, DeclTable, Interner, InternerMarks, TYPE_ID_POINTER, TypeID, decl_table_find, ModuleID, SourceFile, Span, SymbolID, SymbolTable, Type, TypeTupleField, TConstantDef, NodeKind, TExprType, TFailureCarrier, FnBody, TFuncKind, TGenericParam, TImplDef, BodyLambda, TLocal, TTryConvert, TTypeDef, NameVisibility, compiler_take_rows, compiler_threads_admit, compiler_threads_joined, compiler_threads_taken, compiler_threads_partition, compiler_threads_single, compiler_transfer_rows, diagnostic_from_registry, diagnostic_registry_row, diagnostic_render, interner_empty, interner_marks, interner_truncate, symbol_table, type_carrier_identity, type_instance_identity, type_structural_args, type_structural_head_names, BodyNode, BodyTree, StmtKind, body_fixed_timing, body_node, body_node_index, body_tree_new, module_none, BodyParameter, TEffectFacts, TEffectSpan, TWebParamReconstruction, body_stmt, body_type, body_type_id, symbol_is_local, symbol_local_keys_text, symbol_none, symbol_table_key, NameTable, name_column, name_column_get, name_column_set, name_column_set_first, name_column_sorted, name_column_table, name_column_value, name_count, name_empty, name_find, name_index, name_intern, name_pair_find_slot, name_pair_slot, name_table_sized, OWNED_TRAITS, owned_trait_arithmetic, owned_trait_operator_hook, ir_host_value_name, builtin_carrier_declaration, type_written_head, TYPE_ID_BOOL, TYPE_ID_I64, TYPE_ID_NEVER, TYPE_ID_STRING, TYPE_ID_U64, TYPE_ID_UNIT, TypeView, TypeIDTupleField, type_is_none, type_none, type_syntax, type_view, type_make, type_or]
     jet_sema.[SemaCheckedForeignFunction, sema_inference_substitute_type]
 }
 
@@ -545,6 +545,13 @@ IRChecks: struct {
     // call of one calls the image's code there and builds no body for it
     // (ir_held_bound). Empty builds every function it calls.
     held: NameTable{name_table_sized(2)},
+    // Extra held symbols from externally linked objects (such as sealed
+    // dependency package `.o` files under `--incremental`). Empty by default
+    // (zero behavior change). Entries containing `\t` are `symbol\tkey\tsignature`
+    // export rows merged into `checks.core` for exact-signature call binding
+    // and writable cell sharing (`ir_core_bound` / `ir_core_cells_bind`);
+    // plain function keys are interned into `checks.held` (`ir_held_bound`).
+    extra_held_symbols: [String]{[String]{}},
     // The element types whose layout the program's compile-time code read
     // (IRModule.pool_pins of each compile-time build): the build lays each
     // out as compile-time code saw it (BuildPools.jet ir_pool_facts).
@@ -2445,15 +2452,79 @@ ir_symbol_name: fn(function: FnBody) -> String {
 // spans inside the host's `ir.build`: `ir.build.program` (the checked
 // program's tables), the steps of ir_build_waves_parted, and
 // `ir.build.core_cells`.
-ir_build_program: fn(functions: ^^[FnBody], decls: DeclTable, symbols: ^^SymbolTable, interner: ^^Interner, type_defs: ^^[TTypeDef], impls: ^^[TImplDef], sources: ^^IRSourceTexts, constants: ^^[TConstantDef], foreign: ^^[SemaCheckedForeignFunction], entry_key: String, checks: IRChecks, threads: CompilerThreads, trace_sink: CompilerTraceSink?) -> IRBuildResult {
-    if trace_sink == .Val(sink) { sink.begin("ir.build.program", "", -1, -1) }
+// Merges `p.checks.extra_held_symbols` into `p.checks`:
+// - Full `symbol\tkey\tsignature` export rows are merged sorted and deduplicated
+//   into `p.checks.core` (`IRCoreImage`) so `ir_core_bound` and
+//   `ir_core_cells_bind` bind calls and writable cells by exact symbol + IR
+//   signature and skip body lowering in BuildIR, ir_merge, ir_opt and X64.
+// - Plain function keys (no tab) are interned into `p.checks.held` when their
+//   symbol (`ir_symbol_name`) is unique, so `ir_held_bound` binds them.
+// Empty `extra_held_symbols` is a strict no-op (zero overhead).
+ir_apply_extra_held_symbols: fn(p: ^IRProgram) {
+    if p.checks.extra_held_symbols.len() == 0 { return }
+    ^export_rows: [String]{}
+    ^plain_keys: [String]{}
+    loop entry in p.checks.extra_held_symbols {
+        if entry == "" { skip }
+        if entry.contains("\t") {
+            export_rows.push("{entry}")
+        } else {
+            plain_keys.push("{entry}")
+        }
+    }
+    if export_rows.len() > 0 {
+        if p.checks.core == .Val(image) {
+            existing: String.from_bytes(image.exports) !! ""
+            loop line in existing.split("\n") {
+                if line != "" { export_rows.push("{line}") }
+            }
+        }
+        export_rows.sort()
+        ^deduped: [String]{}
+        ^prev_sym: ""
+        loop row in export_rows.move() {
+            sym: row.partition("\t").head
+            if sym == "" || sym == prev_sym { skip }
+            prev_sym = "{sym}"
+            deduped.push(row)
+        }
+        joined: deduped.join("\n")
+        p.checks.core = Val(IRCoreImage{exports: joined.bytes()})
+    }
+    if plain_keys.len() > 0 {
+        unique: if p.functions.len() > 0 { Val(ir_held_symbols(p.functions)) } else { None }
+        if name_count(p.checks.held) <= 2 {
+            p.checks.held = name_table_sized(plain_keys.len() + 4)
+        }
+        loop key in plain_keys {
+            if unique == .Val(allowed) && name_find(allowed, key) == None { skip }
+            ^_: name_intern(^p.checks.held, key)
+        }
+    }
+}
+
+// Constructs the shared read-only IRProgram (declarations + foreign index)
+// once so incremental sealed dependency package builds and the final program
+// build share the checked ASTs without copying them.
+ir_program_for_packages: fn(functions: ^^[FnBody], decls: DeclTable, symbols: ^^SymbolTable, interner: ^^Interner, type_defs: ^^[TTypeDef], impls: ^^[TImplDef], sources: ^^IRSourceTexts, constants: ^^[TConstantDef], foreign: ^^[SemaCheckedForeignFunction], threads: CompilerThreads) -> IRProgram {
     ^p: ir_program_new(functions, decls, symbols, interner, type_defs, impls, sources, constants, threads)
+    ir_foreign_index(^p, foreign, decls)
+    p
+}
+
+// Builds the entry `entry_key` and every function it reaches from an already
+// constructed `program` (ir_program_for_packages), consuming `program`.
+ir_build_program_from: fn(program: ^^IRProgram, entry_key: String, checks: IRChecks, threads: CompilerThreads, trace_sink: CompilerTraceSink?, trace_open: Bool{false}) -> IRBuildResult {
+    if !trace_open {
+        if trace_sink == .Val(sink) { sink.begin("ir.build.program", "", -1, -1) }
+    }
+    ^p: program.move()
     p.checks = checks.copy()
     p.zone_table = true
     p.sentries = ir_checks_sentries(checks)
     p.user_values = true
     if !ir_core_image_fits(p) { p.checks.core = None }
-    ir_foreign_index(^p, foreign, decls)
+    ir_apply_extra_held_symbols(^p)
     // The export rows a native library checks, checked the same way.
     exported: ir_export_rows(p, p.checks.hooks)
     if exported.failures.len() > 0 {
@@ -2525,6 +2596,200 @@ ir_build_program: fn(functions: ^^[FnBody], decls: DeclTable, symbols: ^^SymbolT
     if waves.program.checks.core == .Val(image) { ir_core_cells_bind(^built.program, image) }
     if trace_sink == .Val(sink) { sink.end("ir.build.core_cells", -1) }
     built
+}
+
+ir_build_program: fn(functions: ^^[FnBody], decls: DeclTable, symbols: ^^SymbolTable, interner: ^^Interner, type_defs: ^^[TTypeDef], impls: ^^[TImplDef], sources: ^^IRSourceTexts, constants: ^^[TConstantDef], foreign: ^^[SemaCheckedForeignFunction], entry_key: String, checks: IRChecks, threads: CompilerThreads, trace_sink: CompilerTraceSink?) -> IRBuildResult {
+    if trace_sink == .Val(sink) { sink.begin("ir.build.program", "", -1, -1) }
+    p: ir_program_for_packages(functions, decls, symbols, interner, type_defs, impls, sources, constants, foreign, threads)
+    ir_build_program_from(p, entry_key, checks, threads, trace_sink, trace_open: true)
+}
+
+// Output of building one sealed dependency package unit (`ir_build_package_unit`):
+// hands the shared `IRProgram` right back for downstream packages and the entry
+// build; when `ok` is true, `module` carries the package's IR (with `entry == -1`
+// so `OptReturnSlot` preserves canonical ABI), `exports` its global function
+// exports, `data` its global owned writable cells, `rows` the sorted
+// `IRCoreExport` rows for `.syms`, and `interner_start` the interner marks
+// needed by `ir_program_reclaim_interner`.
+IRPackageUnitResult: struct {
+    ok: Bool,
+    program: IRProgram,
+    module: IRModule,
+    exports: [IRLibraryExport],
+    data: [X64DataExport],
+    rows: [IRCoreExport],
+    interner_start: InternerMarks,
+}
+
+// Moves the shared interner back out of a compiled package `IRModule` into
+// `program` and truncates any IR-private rows appended during that package
+// build, avoiding any Interner copy across packages.
+ir_program_reclaim_interner: fn(program: ^IRProgram, from_module: ^IRModule, marks: InternerMarks) {
+    if from_module.interner.pop() == .Val(table) {
+        ^restored: table
+        interner_truncate(^restored, marks)
+        program.interner = restored.move()
+    }
+}
+
+// Whether writable cell `cell_key` (`storage:`, `memo:`, `shared-site:`) is
+// owned by a package whose constants/functions are in `owned_keys`.
+ir_pkg_cell_owned: fn(cell_key: String, owned_keys: [String:Bool]) -> Bool {
+    ^inner: cell_key
+    if inner.starts_with("shared-site:") { inner = inner.removeprefix("shared-site:") }
+    if inner.starts_with("storage:") {
+        inner = inner.removeprefix("storage:")
+    } else if inner.starts_with("memo:") {
+        inner = inner.removeprefix("memo:")
+    } else if inner.starts_with("holder:") {
+        inner = inner.removeprefix("holder:")
+    } else if inner.starts_with("computed:") {
+        inner = inner.removeprefix("computed:")
+    } else if inner.starts_with("point:") {
+        inner = inner.removeprefix("point:")
+    } else if inner.starts_with("depth:") {
+        inner = inner.removeprefix("depth:")
+    }
+    owned_keys.get(inner) != None
+}
+
+// Per function of `m`, whether it touches (or reaches via `callers`) any
+// unbound writable cell not owned by this package: such a function must not be
+// exported from a cached package object because it would duplicate mutable
+// state owned by another package or Core.
+ir_pkg_foreign_cells: fn(m: IRModule, owned_keys: [String:Bool], callers: [[Int]]) -> [Bool] {
+    data_count: m.data_start.len()
+    ^bad_data: [Bool]{}
+    loop _ in 0..<data_count { bad_data.push(false) }
+    ^any_bad: false
+    loop cell in name_column_sorted(m.constant_rows_keys, m.constant_rows) {
+        if cell.local < 0 || cell.local >= data_count { skip }
+        if !ir_core_cell_key(cell.key) || m.core_cells.get(cell.local) != None { skip }
+        if !ir_pkg_cell_owned(cell.key, owned_keys) {
+            bad_data[cell.local] = true
+            any_bad = true
+        }
+    }
+    if !any_bad {
+        return [loop _ in 0..<m.functions.len() { false }]
+    }
+    // Propagate bad_data through static data relocations to a fixed point.
+    ^changed: true
+    loop changed {
+        changed = false
+        loop row in 0..<data_count {
+            if bad_data[row] || m.reloc_start[row] < 0 { skip }
+            start: m.reloc_start[row]
+            end: start + m.reloc_count[row]
+            loop at in start..<end {
+                target: m.relocs[at].target
+                if target >= 0 && target < data_count && bad_data[target] {
+                    bad_data[row] = true
+                    changed = true
+                    break
+                }
+            }
+        }
+    }
+    ^seeds: [Bool]{}
+    loop f in m.functions {
+        ^touches: false
+        loop (at, op) in f.op {
+            if op == .DataAddress && f.a[at] >= 0 && f.a[at] < data_count && bad_data[f.a[at]] {
+                touches = true
+                break
+            }
+        }
+        seeds.push(touches)
+    }
+    ir_core_spread(callers, seeds)
+}
+
+// Builds one sealed dependency package's non-generic functions (those in
+// `package_modules`) as a library IRModule (`entry == -1`), reusing `program`
+// without copying checked ASTs. Fail-closed: any build failure, pool/reactive
+// whole-program layout, runtime type-token table, or symbol clash returns
+// `ok: false` with `program` intact. Note: when `ok` is true, `program.interner`
+// was moved into `module.interner[0]`; the caller must call
+// `ir_program_reclaim_interner` once optimization and x64 compilation finish.
+ir_build_package_unit: fn(program: ^^IRProgram, package_modules: [U32:Bool], owned_cell_keys: [String:Bool], checks: ^^IRChecks, threads: CompilerThreads, trace_sink: CompilerTraceSink?) -> IRPackageUnitResult {
+    ^p: program.move()
+    start_marks: interner_marks(p.interner)
+    ^saved_quiet_points: [Int:Bool]{}
+    loop (k, v) in p.quiet_points { saved_quiet_points[k] = v }
+    p.quiet_points = ir_core_quiet_points(p)
+    p.checks = checks.move()
+    p.zone_table = true
+    p.sentries = ir_checks_sentries(p.checks)
+    p.user_values = true
+    if !ir_core_image_fits(p) { p.checks.core = None }
+    ir_apply_extra_held_symbols(^p)
+    if !p.pools.known { p.pools = ir_pool_facts(p, [IRPoolMark]{}) }
+    if p.pools.facts.len() > 0 || p.pools.has_reactive {
+        p.quiet_points = saved_quiet_points.move()
+        return IRPackageUnitResult{ok: false, program: p.move(), module: ir_module_new(), exports: [IRLibraryExport]{}, data: [X64DataExport]{}, rows: [IRCoreExport]{}, interner_start: start_marks}
+    }
+    ^roots: [IRWaveJob]{}
+    ^keys: [String]{}
+    loop row in 0..<p.functions.len() {
+        function: p.functions[row]
+        if package_modules.get(function.module_identity.id) == None { skip }
+        if function.is_main || function.is_inline_always || function.stand_in { skip }
+        if function.generic_params.len() > 0 || ir_owner_binders(p, function).len() > 0 || ir_intrinsic_of(p, function.key) != None { skip }
+        first: ir_function_row(p, function.key) ?? row
+        if first != row { skip }
+        if p.checks.core == .Val(image) {
+            if ir_core_image_row(image.exports, ir_core_symbol(function.key)) != None { skip }
+        }
+        roots.push(IRWaveJob{key: "{function.key}", row: row, args: [Type]{}, lambda: -1, part: -1, local: -1})
+        keys.push("{function.key}")
+    }
+    if roots.len() == 0 {
+        p.quiet_points = saved_quiet_points.move()
+        return IRPackageUnitResult{ok: false, program: p.move(), module: ir_module_new(), exports: [IRLibraryExport]{}, data: [X64DataExport]{}, rows: [IRCoreExport]{}, interner_start: start_marks}
+    }
+    ^kept: ir_build_waves_kept(p, roots, false, threads, trace_sink, release_program: false)
+    kept.program.quiet_points = saved_quiet_points.move()
+    ^built: kept.result.move()
+    if built.failures.len() > 0 || built.program.type_tokens.len() > 0 {
+        ir_program_reclaim_interner(^kept.program, ^built.program, start_marks)
+        return IRPackageUnitResult{ok: false, program: kept.program.move(), module: ir_module_new(), exports: [IRLibraryExport]{}, data: [X64DataExport]{}, rows: [IRCoreExport]{}, interner_start: start_marks}
+    }
+    ^m: built.program.move()
+    if kept.program.checks.core == .Val(image) { ir_core_cells_bind(^m, image) }
+    callers: ir_core_callers(m)
+    open: ir_core_open(kept.program, m, callers)
+    foreign_cells: ir_pkg_foreign_cells(m, owned_cell_keys, callers)
+    ^exports: [IRLibraryExport]{}
+    ^rows: [IRCoreExport]{}
+    loop key in keys {
+        id: ir_keyed_function(m, key) ?? skip
+        if open[id] || foreign_cells[id] || m.functions[id].inline_always { skip }
+        symbol: ir_core_symbol(key)
+        exports.push(IRLibraryExport{function: id, symbol: "{symbol}", init_priority: -1, fini_priority: -1, guards: [Int]{}})
+        rows.push(IRCoreExport{symbol: symbol, key: "{key}", signature: ir_core_signature(m, id)})
+    }
+    ^data: [X64DataExport]{}
+    loop cell in name_column_sorted(m.constant_rows_keys, m.constant_rows) {
+        if cell.local < 0 || !ir_core_cell_key(cell.key) || m.core_cells.get(cell.local) != None { skip }
+        if !ir_pkg_cell_owned(cell.key, owned_cell_keys) { skip }
+        symbol: ir_core_cell_symbol(cell.key)
+        data.push(X64DataExport{data: cell.local, symbol: "{symbol}"})
+        rows.push(IRCoreExport{symbol: symbol, key: "{cell.key}", signature: IR_CORE_DATA})
+    }
+    rows.sort_by(fn(left: IRCoreExport, right: IRCoreExport) { left.symbol <=> right.symbol })
+    ^clashed: false
+    loop at in 1..<rows.len() {
+        if rows[at].symbol == rows[at - 1].symbol {
+            clashed = true
+            break
+        }
+    }
+    if clashed || exports.len() == 0 {
+        ir_program_reclaim_interner(^kept.program, ^m, start_marks)
+        return IRPackageUnitResult{ok: false, program: kept.program.move(), module: ir_module_new(), exports: [IRLibraryExport]{}, data: [X64DataExport]{}, rows: [IRCoreExport]{}, interner_start: start_marks}
+    }
+    IRPackageUnitResult{ok: true, program: kept.program.move(), module: m.move(), exports: exports, data: data, rows: rows, interner_start: start_marks}
 }
 
 // Builds the functions at `rows` of `p` (ir_build_waves_kept) and lays out
@@ -6602,3 +6867,44 @@ ir_unreachable_value: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, ty: TypeID) 
     }
     slot
 }
+
+#Test("extra_held_symbols merges export rows into checks.core and plain keys into checks.held, and is a no-op when empty") {
+    ^empty: ir_program_declared([TTypeDef]{}, [TImplDef]{}, [TConstantDef]{}, [FnBody]{}, symbol_table(), interner_empty())
+    ir_apply_extra_held_symbols(^empty)
+    assert(empty.checks.core == None)
+    assert(!ir_held_binds(empty.checks))
+
+    ^p: ir_program_declared([TTypeDef]{}, [TImplDef]{}, [TConstantDef]{}, [FnBody]{}, symbol_table(), interner_empty())
+    sym_b: ir_core_symbol("pkg.b.work")
+    sym_a: ir_core_symbol("pkg.a.work")
+    p.checks.core = Val(IRCoreImage{exports: "{sym_b}\tpkg.b.work\t(8/8/Integer)->8/8/Integer".bytes()})
+    p.checks.extra_held_symbols = [String]{
+        "{sym_a}\tpkg.a.work\t(8/8/Integer)->8/8/Integer",
+        "{sym_b}\tpkg.b.work\t(8/8/Integer)->8/8/Integer",
+        "pkg.plain.helper",
+    }
+    ir_apply_extra_held_symbols(^p)
+    assert(ir_held_holds(p.checks, "pkg.plain.helper"))
+    image: p.checks.core ?? panic("expected merged IRCoreImage")
+    row_a: ir_core_image_row(image.exports, sym_a) ?? panic("expected merged row for pkg.a.work")
+    assert_eq(row_a.key, "pkg.a.work")
+    row_b: ir_core_image_row(image.exports, sym_b) ?? panic("expected existing row for pkg.b.work")
+    assert_eq(row_b.key, "pkg.b.work")
+}
+
+#Test("ir_pkg_cell_owned recognizes every writable cell key prefix owned by a package") {
+    ^owned: [String:Bool]{}
+    owned["pkg.mod.counter"] = true
+    owned["pkg.mod.compute"] = true
+    assert(ir_pkg_cell_owned("storage:pkg.mod.counter", owned))
+    assert(ir_pkg_cell_owned("memo:pkg.mod.compute", owned))
+    assert(ir_pkg_cell_owned("shared-site:pkg.mod.compute", owned))
+    assert(ir_pkg_cell_owned("shared-site:storage:pkg.mod.counter", owned))
+    assert(ir_pkg_cell_owned("shared-site:holder:pkg.mod.counter", owned))
+    assert(ir_pkg_cell_owned("shared-site:computed:pkg.mod.counter", owned))
+    assert(ir_pkg_cell_owned("shared-site:point:pkg.mod.counter", owned))
+    assert(ir_pkg_cell_owned("shared-site:depth:pkg.mod.compute", owned))
+    assert(!ir_pkg_cell_owned("storage:core.log.level", owned))
+    assert(!ir_pkg_cell_owned("shared-site:storage:other.mod.counter", owned))
+}
+

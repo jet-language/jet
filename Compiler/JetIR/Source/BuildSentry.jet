@@ -162,38 +162,28 @@ ir_sentry_sync: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder) {
     if ir_sentry_hardened(p) { _: ir_runtime(^m, ^b, "jet_rt_sentry_sync", [Int]{}, -1) }
 }
 
-// Whether a statement is a `#Context(allocator: …)` block.
+// Whether a statement is a `#Context(allocator: …)` or `#Context(Allocator: …)` block.
 ir_stmts_install_allocator: fn(stmts: [StmtKind]) -> Bool {
     loop stmt in stmts {
         if stmt == .ContextBlock(guards, _, _) {
             loop guard in guards {
-                if guard.field == "allocator" { return true }
+                if guard.field == "allocator" || ir_is_allocator_effect_trait(guard.effect_trait) { return true }
             }
         }
     }
     false
 }
 
-// A `#Context(allocator: a)` block over a user allocator, once its handler
-// call `handler` (core.mem's AllocatorHandler) has run: the handler took
-// `a`'s address in its own frame, which expired when it returned, and the
-// runtime calls the handler's lambda on that address inside the block. The
-// block keeps `a` in place until it ends (E0204), so `a`'s storage joins
-// this function's sentry frame again, newer than that expiry. `a` is any
-// place: a local, a field (`holder.counter`) or an element (`allocs[0]`).
-ir_sentry_context_allocator: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, handler: Int, span: Span) {
-    if !p.sentries {
+// A `#Context(Allocator: ^a)` / `#Context(allocator: a)` block over a borrowed
+// user allocator place at `address` of type `place_ty`: the block keeps `a` in
+// place until it ends (E0204), so `a`'s storage joins this function's sentry
+// frame while the runtime calls the allocator's IR trampoline on `address`.
+ir_sentry_context_allocator_place: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, address: Int, place_ty: TypeID) {
+    if !p.sentries || address < 0 {
         return
     }
-    if ir_body_node(p, b, handler).kind == .Call(_, _, args) {
-        if args.len() != 1 { return }
-        ^backs: [IRWriteBack]{}
-        address: ir_place_address(^m, p, ^b, args[0].value, ^backs, span)
-        if ir_failed(b) || address < 0 || backs.len() > 0 { return }
-        place_ty: ir_ty(^m, p, b, args[0].value)
-        place_row: ir_value_type(^m, p, place_ty) ?? return
-        ir_sentry_register(^m, p, ^b, address, place_row)
-    }
+    place_row: ir_value_type(^m, p, place_ty) ?? return
+    ir_sentry_register(^m, p, ^b, address, place_row)
 }
 
 // The storage of row `row` at `address` (a local's, a place's) joins the

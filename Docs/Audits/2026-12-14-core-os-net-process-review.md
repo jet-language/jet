@@ -257,7 +257,7 @@ UnixWriteHalf: struct {
 }
 ```
 
-The receiver, effect row, result and error mapping match `TCPStream.write_some` (`Net.jet:244`) and `TCPWriteHalf.write_some` (`Net.jet:466`) token for token, apart from the runtime leaf name. Both methods carry doc examples in the TCP style, which are I5's executable docs, with the Unix scratch-directory preamble that the neighbouring Unix docs use (`Net.jet:709-716`).
+The receiver, effect row, result and error mapping match `TCPStream.write_some` (`Net.jet:244`) and `TCPWriteHalf.write_some` (`Net.jet:466`) token for token, apart from the runtime leaf name. Both methods carry doc examples in the TCP style, which are I5's executable docs, with the Unix scratch-directory preamble that the neighboring Unix docs use (`Net.jet:709-716`).
 
 **Scope note.** The criterion names `UnixStream.write_some` only. Shipping it without the half would recreate on Unix the asymmetry that c33 removes between Unix and TCP/TLS (I8). I therefore put `UnixWriteHalf.write_some` in W1 and ask the orchestrator to attach it as a criterion (P1). A worker cannot widen a criterion, but the code is identical and lives in the same file.
 
@@ -284,7 +284,7 @@ The receiver, effect row, result and error mapping match `TCPStream.write_some` 
 |---|---|---|---|
 | E1 | A short count while the peer reads nothing (32 MiB payload, above the AF_UNIX send buffer) | `0 < first < len`; a loop over the counts delivers every byte intact | mirrors `Tests/Cases/Net/tcp_write_short_count_reaches_the_caller.case` |
 | E2 | A count dropped as a statement after `!`, and after `!!` | E0419 `Jet.MustUseIgnored: \`UnixStream.write_some\` still owes a use…` at both lines; the same for `UnixWriteHalf.write_some` | `Compiler/Prelude/Diagnostics.jet:5449-5462`; the TCP case's `dropped.jet` |
-| E3 | `write_some([U8]{})` on an open stream | `Ok(0)` (the TCP path's behaviour with `all = false`) | `NetHandleRoutes.jet:454-471` |
+| E3 | `write_some([U8]{})` on an open stream | `Ok(0)` (the TCP path's behavior with `all = false`) | `NetHandleRoutes.jet:454-471` |
 | E4 | `write_some` after `shutdown(.Write)` or `close_write()`, including empty bytes | `IOError.Closed` | the lifecycle law, `stream_lifecycle_is_one_law_on_tcp_unix_and_tls.case:2-4`; `net_unix_write_slice` checks the direction first |
 | E5 | `write_some` after the peer closes | an `IOError` (EPIPE mapped through `__io_error`), and the process keeps running (no SIGPIPE) | F4 |
 | E6 | The `#Deadline` expires with the buffer full | `IOError.TimedOut`; the stream stays usable | `net_tcp_wait` deadline path |
@@ -426,7 +426,7 @@ Common rules for every brief:
   2. Add the `unix_write_bytes` import (by-value `UnixStream`) to `Public/Net.jet`.
   3. Add `#MustUse write_some` to `UnixStream` and `UnixWriteHalf`, with doc examples (§3.1).
   4. Run `jet Tools/Agent/RuntimeGenerators.jet` (a bare run writes the generated files; `--check` verifies them). Do **not** hand-edit `RuntimeInterface.jet`; the batch build regenerates it.
-  5. Write the case covering E1-E9 (§3.3), modelled on `Tests/Cases/Net/TCPWriteShortCountReachesTheCaller.fixture/`.
+  5. Write the case covering E1-E9 (§3.3), modeled on `Tests/Cases/Net/TCPWriteShortCountReachesTheCaller.fixture/`.
   6. Write `Examples/Network/ShortWrites.jet` and its `.out` (§3.4).
   7. Re-anchor every locator by symbol (*Locators may shift*). Check whether socket writes go through the `core.effects` provider seam by the time W1 starts; if they do, route the new Unix write through that seam instead of a new `rt.unix_write_bytes` import, and say so in the commit body.
   8. Run `jet fmt --check` on `Net.jet`, `NetUnix.jet`, `Public/Net.jet`, the fixture's `main.jet` and the example.

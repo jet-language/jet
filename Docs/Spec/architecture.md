@@ -139,6 +139,7 @@ class and semantic home (enforced by `Tests/Guards/architecture_rows.jet`):
 | `core.collections.cache` | Jet | `Core/Collections/Cache.jet` owns the bounded least-recently-used `Cache<K, V>`. |
 | `core.color` | Jet | `Core/Color/Color.jet` owns the one Core color value and its hex, HSL and other spellings. |
 | `core.compiler` | Intrinsic | `Core/Compiler/Compiler.jet` names the extension points library code runs under inside the compiler; their Meta effects are in `Core/Compiler/Meta.jet`. |
+| `core.compiler.foreign_link` | Jet | `Core/Compiler/ForeignLink.jet` declares the typed native link request values emitted by external foreign bridges through `ExpandItems.expand_data`. |
 | `core.compiler.lang` | Intrinsic | `Core/Compiler/Lang.jet` holds the closed menus of marker arguments that the compiler consults. |
 | `core.compress` | Namespace | `Core/Compress/Compress.jet` holds the `gzip` and `zstd` codec modules; it declares nothing else. |
 | `core.context` | Namespace | The task context the compiler provides; no source declares it. |

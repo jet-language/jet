@@ -22,6 +22,8 @@ use jet_foundation.[
 JetDriverLexStageJob: struct {
     position: Int,
     job: JetDriverParseJob,
+    incremental_dir: String{""},
+    compiler_identity: String{""},
 }
 
 // One claimed unit's lex output, at its position in the wave.
@@ -66,7 +68,7 @@ jet_driver_lex_claimed: fn(claims: Receiver<JetDriverLexStageJob>, names: NameTa
     ^claimed: [JetDriverLexClaimed]{}
     loop {
         next: claims.receive() !! break
-        lexed: jet_driver_lex_unit(next.job.move(), compiler_threads_single(), names, do_resolve: true)!
+        lexed: jet_driver_lex_unit_inc(next.job.move(), compiler_threads_single(), names, true, next.incremental_dir, next.compiler_identity)!
         claimed.push(JetDriverLexClaimed{position: next.position, unit: lexed.move()})
     }
     claimed
@@ -104,7 +106,7 @@ jet_driver_parse_claimed: fn(claims: Receiver<JetDriverParseStageJob>, names: Na
 
 // A parse thread is admitted for at least this much source, so a small
 // program parses on the calling thread.
-JET_DRIVER_PARSE_MIN_BYTES_PER_THREAD: 262144
+JET_DRIVER_PARSE_MIN_BYTES_PER_THREAD: 65536
 
 // Transient parser memory per source byte of the largest file a thread may
 // parse (tokens, line starts, and parser state beside the retained program).
@@ -146,17 +148,25 @@ jet_driver_parse_wave: fn(request: JetDriverCompileRequest, source_units: [JetDr
     workers: compiler_threads_admit(request.compiler_threads, jobs.len(), total, JET_DRIVER_PARSE_MIN_BYTES_PER_THREAD, largest * JET_DRIVER_PARSE_SCRATCH_PER_BYTE, 0)
     ^results: [JetDriverParsedUnit]{}
     ^names: compilation_names.move()
+    inc_dir: request.incremental_dir
+    inc_cid: if inc_dir != "" { jet_inc_compiler_identity(request) } else { "" }
     if {
         workers <= 1 -> {
             // One part: lex -> merge -> sweep -> parse in `pending` order, and
             // each unit may split its own lex/parse across the compiler threads.
             jobs.reverse()
+            ^slot_id: 0
             loop jobs.len() > 0 {
                 job: jobs.pop() ?? break
-                ^lexed: jet_driver_lex_unit(^^job, request.compiler_threads, names, do_resolve: true)!
+                ^lexed: jet_driver_lex_unit_inc(^^job, request.compiler_threads, names, true, inc_dir, inc_cid)!
                 jet_driver_merge_lexed(^names, ^lexed, store_prelude: false)
                 ^done_unit: jet_driver_finish_lexed_with_names(^^lexed, request.compiler_threads, names, true)!
                 done_unit.parsed = ast_merge_late_names_with_items(^names, done_unit.parsed.move(), ^done_unit.dropped)
+                if done_unit.inc_source_text != "" {
+                    names = jet_inc_parse_try_save(inc_dir, inc_cid, done_unit.inc_source_text, done_unit, ^^names, slot_id)
+                    done_unit.inc_source_text = ""
+                }
+                slot_id += 1
                 results.push(^^done_unit)
             }
             results.reverse()
@@ -176,7 +186,7 @@ jet_driver_parse_wave: fn(request: JetDriverCompileRequest, source_units: [JetDr
             { sender: lex_tx, receiver: lex_rx }: channel<JetDriverLexStageJob>()
             loop position in order {
                 job: job_slots.remove(position) ?? skip
-                lex_tx.send(JetDriverLexStageJob{position: position, job: job.move()}) !! compiler_threads_failed(TaskFailure.Canceled)
+                lex_tx.send(JetDriverLexStageJob{position: position, job: job.move(), incremental_dir: "{inc_dir}", compiler_identity: "{inc_cid}"}) !! compiler_threads_failed(TaskFailure.Canceled)
             }
             lex_tx.close()
             ^lex_placed: [Int:JetDriverLexedUnit]{}
@@ -201,10 +211,16 @@ jet_driver_parse_wave: fn(request: JetDriverCompileRequest, source_units: [JetDr
             // Merge any parser-minted late spellings in deterministic `pending` order `0..<count`.
             ^ordered: [JetDriverParsedUnit]{}
             placed.reverse()
+            ^slot_id: 0
             loop placed.len() > 0 {
                 slot: placed.pop() ?? break
                 ^unit: compiler_threads_slot_taken(slot)
                 unit.parsed = ast_merge_late_names_with_items(^names, unit.parsed.move(), ^unit.dropped)
+                if unit.inc_source_text != "" {
+                    names = jet_inc_parse_try_save(inc_dir, inc_cid, unit.inc_source_text, unit, ^^names, slot_id)
+                    unit.inc_source_text = ""
+                }
+                slot_id += 1
                 ordered.push(^^unit)
             }
             ordered.reverse()
@@ -318,6 +334,8 @@ JetDriverParseStreamJob: struct {
     job: JetDriverParseJob?{None},
     lexed: JetDriverLexedUnit?{None},
     late: JetDriverLateMerge?{None},
+    incremental_dir: String{""},
+    compiler_identity: String{""},
 }
 
 // A parsed unit that came back before its turn, with `remap`, the final ids
@@ -423,10 +441,12 @@ jet_driver_parse_stream_send: fn(
     // when the load is canceled. Dispatch heaviest-first so large files start
     // lexing while small files fill worker tails; each job keeps its original
     // `pending` position for deterministic `next_merge` order.
+    inc_dir: request.incremental_dir
+    inc_cid: if inc_dir != "" { jet_inc_compiler_identity(request) } else { "" }
     order: compiler_threads_heaviest_first(weights)
     loop index in order {
         job: batch.remove(index) ?? skip
-        jobs.send(JetDriverParseStreamJob{position: first + index, is_parse: false, job: Val(job.move())}) !! compiler_threads_failed(TaskFailure.Canceled)
+        jobs.send(JetDriverParseStreamJob{position: first + index, is_parse: false, job: Val(job.move()), incremental_dir: "{inc_dir}", compiler_identity: "{inc_cid}"}) !! compiler_threads_failed(TaskFailure.Canceled)
         stream.outstanding += 1
     }
 }
@@ -463,7 +483,7 @@ jet_driver_parse_stream_parse: fn(claims: ^^Receiver<JetDriverParseStreamJob>, d
             }
             !claimed.is_parse -> {
                 job: claimed.job.move() ?? skip
-                lexed: jet_driver_lex_unit(^^job, compiler_threads_single(), seed_names, do_resolve: false)!
+                lexed: jet_driver_lex_unit_inc(^^job, compiler_threads_single(), seed_names, false, claimed.incremental_dir, claimed.compiler_identity)!
                 jet_driver_parse_stream_answer(done, JetDriverParseStreamed{position: claimed.position, is_parse: false, lexed: Val(lexed.move())}) !! break
             }
             else -> {
@@ -511,13 +531,15 @@ jet_driver_parse_stream_flush_merges: fn(stream: ^JetDriverParseStream, jobs: Se
 jet_driver_parse_stream_take: fn(stream: ^JetDriverParseStream, jobs: Sender<JetDriverParseStreamJob>, finished: Receiver<JetDriverParseStreamed>, request: JetDriverCompileRequest, unit: JetDriverSourceUnit, position: Int, queued: Int, compilation_names: ^NameTable) -> JetDriverParsedUnit Err! {
     ^parsed: stream.arrived.remove(position)
     waited: parsed == None
+    inc_dir: request.incremental_dir
+    inc_cid: if inc_dir != "" { jet_inc_compiler_identity(request) } else { "" }
     if waited {
         if request.trace_sink == .Val(sink) {
             sink.begin("parse", unit.relative_path, position, queued)
         }
         local: stream.local.remove(position)
         if local == .Val(job) {
-            ^lexed: jet_driver_lex_unit(^^job, if stream.outstanding > 0 { compiler_threads_single() } else { request.compiler_threads }, compilation_names, do_resolve: true)!
+            ^lexed: jet_driver_lex_unit_inc(^^job, if stream.outstanding > 0 { compiler_threads_single() } else { request.compiler_threads }, compilation_names, true, inc_dir, inc_cid)!
             jet_driver_merge_lexed(^compilation_names, ^lexed)
             stream.next_merge += 1
             // Flush any worker lexes that were waiting behind this local unit
@@ -528,6 +550,11 @@ jet_driver_parse_stream_take: fn(stream: ^JetDriverParseStream, jobs: Sender<Jet
     }
     ^taken: parsed.move() ?? jet_driver_parse_stream_receive(^stream, jobs, finished, request, position, ^compilation_names)!
     taken.parsed = ast_merge_late_names_with_items(^compilation_names, taken.parsed.move(), ^taken.dropped)
+    if taken.inc_source_text != "" {
+        owned_names: replace(^compilation_names, name_table_compilation())
+        compilation_names = jet_inc_parse_try_save(inc_dir, inc_cid, taken.inc_source_text, taken, ^^owned_names, position)
+        taken.inc_source_text = ""
+    }
     if request.trace_sink == .Val(sink) {
         if waited { sink.end("parse", taken.parsed.program.items.len()) }
         load: stream.loads.remove(position) ?? JetDriverParseLoad{user: false, core_bytes: -1}

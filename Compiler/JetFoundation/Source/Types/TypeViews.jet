@@ -457,6 +457,49 @@ type_view_test_shapes: fn() -> [Type] {
     assert_eq(delta_type_syntax(shared, delta, nested), Type.List{element: Type.Named{name: "Fresh"}})
 }
 
+// The canonical type name of the thread-confined shared cell (`Cell<T>`).
+// Every compiler pass that identifies a confined shared handle routes through
+// these helpers rather than matching the raw string independently.
+CONFINED_SHARED_TYPE_NAME: "Cell"
+
+// True when `name` is the canonical thread-confined shared cell type name.
+type_name_is_confined_shared: fn(name: String) -> Bool {
+    name == CONFINED_SHARED_TYPE_NAME
+}
+
+// The payload `TypeID` when `view` is a thread-confined shared cell (`Cell<T>`),
+// or `type_none()` otherwise.
+type_view_confined_shared_inner: fn(view: TypeView) -> TypeID {
+    if view == .Apply(name, args) {
+        if type_name_is_confined_shared(name) && args.len() == 1 { return TypeID{id: args[0].id} }
+    }
+    type_none()
+}
+
+// The payload `TypeID` when `ty` in `table` is a thread-confined shared cell
+// (`Cell<T>`), or `type_none()` otherwise.
+type_confined_shared_inner: fn(table: Interner, ty: TypeID) -> TypeID {
+    view: type_view(table, ty)
+    type_view_confined_shared_inner(view)
+}
+
+// The payload `TypeID` when `ty` in `(shared, own)` is a thread-confined shared
+// cell (`Cell<T>`), or `type_none()` otherwise.
+types_confined_shared_inner: fn(shared: Interner, own: [InternerDelta], ty: TypeID) -> TypeID {
+    view: types_view(shared, own, ty)
+    type_view_confined_shared_inner(view)
+}
+
+// True when `ty` in `table` is a thread-confined shared cell (`Cell<T>`).
+type_is_confined_shared: fn(table: Interner, ty: TypeID) -> Bool {
+    !type_is_none(type_confined_shared_inner(table, ty))
+}
+
+// True when `ty` in `(shared, own)` is a thread-confined shared cell (`Cell<T>`).
+types_is_confined_shared: fn(shared: Interner, own: [InternerDelta], ty: TypeID) -> Bool {
+    !type_is_none(types_confined_shared_inner(shared, own, ty))
+}
+
 #Test("types_make finds a shared type without forking and forks on the first miss") {
     ^shared: interner()
     points: type_intern_syntax(^shared, Type.List{element: Type.Named{name: "Point"}})
@@ -469,4 +512,22 @@ type_view_test_shapes: fn() -> [Type] {
     assert_eq(own.len(), 1)
     assert_eq(types_view(shared, own, types_make(shared, ^own, TypeView.Option{inner: fresh})), TypeView.Option{inner: fresh})
     assert_eq(types_view(shared, own, points), TypeView.List{element: point})
+}
+
+#Test("confined shared helpers identify single-argument Cell applications only") {
+    ^shared: interner()
+    cell_int: type_make(^shared, TypeView.Apply{name: CONFINED_SHARED_TYPE_NAME, args: [TypeID]{TYPE_ID_INT}})
+    bad_arity: type_make(^shared, TypeView.Apply{name: CONFINED_SHARED_TYPE_NAME, args: [TypeID]{TYPE_ID_INT, TYPE_ID_BOOL}})
+    other: type_make(^shared, TypeView.Apply{name: "Box", args: [TypeID]{TYPE_ID_INT}})
+    shared_int: type_make(^shared, TypeView.Shared{inner: TYPE_ID_INT})
+    own: [InternerDelta]{}
+    assert(type_name_is_confined_shared(CONFINED_SHARED_TYPE_NAME))
+    assert(!type_name_is_confined_shared("Shared"))
+    assert(type_is_confined_shared(shared, cell_int))
+    assert_eq(type_confined_shared_inner(shared, cell_int), TYPE_ID_INT)
+    assert(types_is_confined_shared(shared, own, cell_int))
+    assert_eq(types_confined_shared_inner(shared, own, cell_int), TYPE_ID_INT)
+    assert(!type_is_confined_shared(shared, bad_arity))
+    assert(!type_is_confined_shared(shared, other))
+    assert(!type_is_confined_shared(shared, shared_int))
 }

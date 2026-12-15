@@ -9,15 +9,15 @@
 
 /// Access convention of one Rust bridge parameter.
 RustParamAccess: enum {
-    Read,
-    Write,
-    Move,
+    RustRead,
+    RustWrite,
+    RustMove,
 
     sigil: fn(self) -[]> String {
         if self == {
-            .Read -> ""
-            .Write -> "^"
-            .Move -> "^^"
+            .RustRead -> ""
+            .RustWrite -> "^"
+            .RustMove -> "^^"
         }
     }
 }
@@ -60,7 +60,7 @@ RustBridgePlan: struct {
     raw_source: String,
 }
 
-/// Builds the canonical E0701 diagnostic for an unpinned non-`std` Rust crate.
+/// Builds the canonical E0701 diagnostic for an unpinned non-`std` foreign crate.
 rust_bridge_missing_version_error: fn(crate_name: String, span: DSLSpan) -[]> DSLError {
     DSLError{
         span: span,
@@ -77,13 +77,13 @@ rust_bridge_boundary_error: fn(subject: String, reason: String, fix_text: String
     DSLError{
         span: span,
         message: "An FFI boundary rejects {subject}",
-        why: reason,
-        fix: fix_text,
+        why: reason.copy(),
+        fix: fix_text.copy(),
         code: "E0702",
     }
 }
 
-/// Builds the canonical E0703 diagnostic when `cargo` is unavailable for a Rust crate build.
+/// Builds the canonical E0703 diagnostic when `cargo` is unavailable for a foreign crate build.
 rust_bridge_missing_cargo_error: fn(crate_name: String) -[]> DSLError {
     DSLError{
         span: DSLSpan{start: 0, end: 0},
@@ -149,7 +149,7 @@ priv rust_strip_quotes: fn(text: String) -[]> String {
     if trimmed.len() >= 2 && trimmed.starts_with("\"") && trimmed.ends_with("\"") {
         return trimmed.removeprefix("\"").removesuffix("\"")
     }
-    trimmed
+    trimmed.copy()
 }
 
 priv rust_find_byte: fn(bytes: [U8], target: Int, from: Int) -[]> Int {
@@ -244,8 +244,8 @@ priv rust_boundary_type_allowed: fn(raw_ty: String, handles: [RustHandle]) -[]> 
         "I8" | "I16" | "I32" | "I64" | "U8" | "U16" | "U32" | "U64" -> return true
         else -> {}
     }
-    if rust_is_handle_type(handles, ty) { return true }
-    rust_is_ident(ty)
+    if rust_is_handle_type(handles, ty.copy()) { return true }
+    rust_is_ident(ty.copy())
 }
 
 priv rust_parse_handle_directive: fn(text: String) -[]> RustHandle? {
@@ -303,13 +303,13 @@ priv rust_parse_params: fn(params_src: String, is_unsafe: Bool, handles: [RustHa
         }
         pname: DSLSpan.byte_slice(bytes, 0, colon).trim()
         raw_ty: DSLSpan.byte_slice(bytes, colon + 1, bytes.len()).trim()
-        ^access: RustParamAccess.Read
+        ^access: RustParamAccess.RustRead
         ^base_ty: raw_ty.copy()
         if raw_ty.starts_with("^^") {
-            access = RustParamAccess.Move
+            access = RustParamAccess.RustMove
             base_ty = raw_ty.removeprefix("^^").trim()
         } else if raw_ty.starts_with("^") {
-            access = RustParamAccess.Write
+            access = RustParamAccess.RustWrite
             base_ty = raw_ty.removeprefix("^").trim()
         }
         if !rust_boundary_type_allowed(base_ty, handles) {
@@ -317,7 +317,7 @@ priv rust_parse_params: fn(params_src: String, is_unsafe: Bool, handles: [RustHa
             return out
         }
         is_handle: rust_is_handle_type(handles, base_ty)
-        if access != RustParamAccess.Read && !is_unsafe && !is_handle {
+        if access != RustParamAccess.RustRead && !is_unsafe && !is_handle {
             errors.push(rust_bridge_boundary_error("`{access.sigil()}{base_ty}` outside an audited `#Unsafe` boundary", "`{access.sigil()}` gives foreign Rust code mutable or consuming access to Jet storage", "Pass a read-only value, use an owned handle, or mark the binding `#Unsafe`.", span))
             return out
         }
@@ -460,7 +460,7 @@ rust_bridge_parse_body: fn(raw: String) -[]> DSLParseResult<RustBridgePlan, DSLS
                 }
             }
             else -> {
-                if rust_parse_fn_line(line, handles, span, ^errors) == .Val(func) {
+                if rust_parse_fn_line(line.copy(), handles, span, ^errors) == .Val(func) {
                     tokens.push(DSLToken.func(offset, offset + line_len))
                     functions.push(func)
                 }

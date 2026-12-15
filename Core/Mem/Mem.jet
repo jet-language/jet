@@ -788,38 +788,13 @@ priv RawTableBuf: struct<H, E> {
 /// block of at least `size` bytes at a multiple of `align`, or an AllocError.
 /// `release` takes a block back. `resize` changes a block's size in place and
 /// answers whether it could; on false the block is unchanged. Neither fails:
-/// the runtime calls `release` for a `#Context(allocator:)` block inside a drop.
+/// the runtime calls `release` for a `#Context(Allocator:)` or
+/// `#Context(allocator:)` block inside a drop.
 #Effect(access: .Reads, action: "allocates memory")
 Allocator: trait {
     allocate: fn(^self, size: Int, align: Int) -> Block AllocError!,
     release: fn(^self, block: ^^Block),
     resize: fn(^self, block: ^Block, new_size: Int) -> Bool,
-}
-
-// Stage-1 bootstrap bridge for legacy `#Context(allocator: user_alloc)` blocks
-// (JetRuntime Alloc.jet alloc_user_call): op 0 allocates x bytes at align y
-// and answers the address, 0 when refused; op 1 releases the x bytes at
-// address y, a block op 0 answered. New code may install `#Context(Allocator: ^a)`
-// directly via the `#Effect` trait above; Stage 2 deletes this shim once
-// `Statements/ContextBlocks.jet` and `Core/Builtins/Builtins.jet` retire
-// `AllocatorHandler`.
-#Builtin.Role(.AllocatorHandler) priv __allocator_handler: fn<A: Allocator>(allocator: ^A) -> fn(Int, Int, Int) -> Int {
-    ^address: 0
-    #Unsafe("the allocator is a place the `#Context(allocator:)` block keeps in place until it ends") {
-        address = mem.address_of(allocator)
-    }
-    fn(op: Int, x: Int, y: Int) {
-        ^answer: 0
-        #Unsafe("the runtime calls this only inside the block, while the allocator at `address` is live, in place and borrowed by nothing else") {
-            ^held: mem.Ptr<A>.from_addr(address)
-            if op == 0 {
-                block: held.*.allocate(x, y) !! return 0
-                answer = block.address()
-                consume(block)
-            } else { held.*.release(Block{address: y, size: x}) }
-        }
-        answer
-    }
 }
 
 // The blocks of `context.allocator`: `__context_take` answers the address

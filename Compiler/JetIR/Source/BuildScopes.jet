@@ -4,7 +4,7 @@
 // (ir_tx_unwind): a `return`, a propagated error or a `break`/`skip`
 // restores each frame's state, latest first, before the exit's own drops.
 // `#Transact` blocks are BuildTransact.jet's.
-use jet_foundation.[Span, BodyContextGuard, CONTEXT_DEADLINE_CATCH_FIELD, CONTEXT_ON_STOP_KEY, CONTEXT_DIR_KEY, CONTEXT_ENV_KEY, stable_id, TYPE_ID_BOOL, TYPE_ID_INT, TypeID, TypeView, type_or]
+use jet_foundation.[Span, BodyContextGuard, CONTEXT_DEADLINE_CATCH_FIELD, CONTEXT_ON_STOP_KEY, CONTEXT_DIR_KEY, CONTEXT_ENV_KEY, stable_id, TYPE_ID_BOOL, TYPE_ID_INT, TypeID, TypeView, type_is_none, type_none, type_or]
 
 // An open transaction: its Stm slot (-1: none), its snapshots
 // and the number of loops open around it. A `#Shield` block is a frame with
@@ -103,21 +103,20 @@ ir_live: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, body: [Int]) {
 // early exit (ir_tx_unwind, ir_stop_return). A `#ContextKey` value, `logger`
 // included (core.log's key), moves into a node in front of the task's value
 // chain (ir_context_push_value), which jet_ctx_value_pop unlinks the same way.
-// A user allocator's guard value is its handler (Sema
-// Statements/ContextBlocks.jet sema_stmt_context_allocator_handler), a
-// function value whose owner moves to jet_ctx_push_allocator with the
-// block's stack mark (Build.jet
+// A user allocator (`#Context(Allocator: ^a)`, `#Context(Allocator: a)`, or
+// `#Context(allocator: a)`) installs its `#Effect Allocator` node on the value
+// chain with its synthesized IR trampoline at +8 (ir_allocator_trampoline),
+// then binds that same node as the block's runtime allocator carrier via
+// jet_ctx_push_allocator with the block's stack mark (Build.jet
 // ir_stack_mark), pushed after the value nodes so they come from the heap;
-// under the sentry the allocator's storage joins this function's sentry
-// frame (ir_sentry_context_allocator), and
-// jet_ctx_pop_allocator restores the enclosing carrier first when the block
-// ends. A `mem.Arena` value, or `context.scratch` (never evaluated: the
-// runtime finds the task's arena), pushes an arena block the same way
-// (jet_ctx_push_arena), which the pop rewinds; an arena the guard made
-// itself goes to the block, which drops it at its end. Another builtin
-// allocator handle has no carrier: its value runs and is released. Sema
-// admits no other `allocator` value (sema_stmt_context_allocator_type), so
-// any guard that is neither an arena nor a builtin handle is the handler.
+// under the sentry a borrowed allocator's storage joins this function's sentry
+// frame (ir_sentry_context_allocator_place), and jet_ctx_pop_allocator
+// restores the enclosing carrier first when the block ends. A `mem.Arena`
+// value, or `context.scratch` (never evaluated: the runtime finds the task's
+// arena), pushes an arena block the same way (jet_ctx_push_arena), which the
+// pop rewinds; an arena the guard made itself goes to the block, which drops
+// it at its end. Another builtin allocator handle (`Bump`, `Pool`, `Fixed`)
+// has no carrier: its value runs and is released.
 ir_context_block: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, guards: [BodyContextGuard], body: [Int]) {
     ^save: -1
     ^keys: [String]{}
@@ -127,6 +126,10 @@ ir_context_block: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, guards: [BodyCon
     ^effect_borrowed_keys: [String]{}
     ^effect_borrowed_payload_keys: [Int]{}
     ^effect_borrowed_ptrs: [Int]{}
+    ^alloc_effect_kind: 0
+    ^alloc_effect_slot: -1
+    ^alloc_effect_concrete: type_none()
+    ^alloc_effect_span: Span{start: 0, end: 0}
     ^handler: -1
     ^arena: -1
     ^arena_owned: false
@@ -139,7 +142,7 @@ ir_context_block: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, guards: [BodyCon
             catching = true
             skip
         }
-        if guard.field == "allocator" && handler < 0 && arena < 0 && ir_context_scratch(p, b, guard.value) {
+        if guard.field == "allocator" && handler < 0 && arena < 0 && alloc_effect_kind == 0 && ir_context_scratch(p, b, guard.value) {
             arena = ir_word_const(^m, ^b, 0)
             skip
         }
@@ -151,6 +154,13 @@ ir_context_block: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, guards: [BodyCon
                 ^backs: [IRWriteBack]{}
                 local_ptr: ir_place_address(^m, p, ^b, guard.value, ^backs, span)
                 if ir_failed(b) { return }
+                if ir_is_allocator_effect_trait(guard.effect_trait) && handler < 0 && arena < 0 && alloc_effect_kind == 0 {
+                    ir_sentry_context_allocator_place(^m, p, ^b, local_ptr, concrete)
+                    alloc_effect_kind = 1
+                    alloc_effect_slot = effect_borrowed_keys.len()
+                    alloc_effect_concrete = concrete
+                    alloc_effect_span = span
+                }
                 effect_borrowed_keys.push(guard.key.copy())
                 effect_borrowed_payload_keys.push(payload_key)
                 effect_borrowed_ptrs.push(local_ptr)
@@ -160,6 +170,12 @@ ir_context_block: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, guards: [BodyCon
             if ir_failed(b) { return }
             held: if value < 0 || b.fresh[value] { value } else { ir_copy_value(^m, p, ^b, value, span) }
             if ir_failed(b) { return }
+            if ir_is_allocator_effect_trait(guard.effect_trait) && handler < 0 && arena < 0 && alloc_effect_kind == 0 {
+                alloc_effect_kind = 2
+                alloc_effect_slot = effect_owned_keys.len()
+                alloc_effect_concrete = guard.concrete_type
+                alloc_effect_span = span
+            }
             effect_owned_keys.push(guard.key.copy())
             effect_owned_values.push(held)
             skip
@@ -193,21 +209,9 @@ ir_context_block: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, guards: [BodyCon
             ir_release(m, ^b, value)
             skip
         }
-        if guard.field == "allocator" && handler < 0 && arena < 0 && ir_context_arena(m, p, ir_untag(m, p, ir_ty(^m, p, b, guard.value))) {
+        if guard.field == "allocator" && handler < 0 && arena < 0 && alloc_effect_kind == 0 && ir_context_arena(m, p, ir_untag(m, p, ir_ty(^m, p, b, guard.value))) {
             arena = value
             arena_owned = b.fresh[value]
-            skip
-        }
-        if guard.field == "allocator" && handler < 0 && arena < 0 && !ir_context_builtin(m, p, ir_untag(m, p, ir_ty(^m, p, b, guard.value))) {
-            span: ir_body_node(p, b, guard.value).span
-            handler = if b.fresh[value] { value } else { ir_copy_value(^m, p, ^b, value, span) }
-            if ir_failed(b) {
-                return
-            }
-            ir_sentry_context_allocator(^m, p, ^b, guard.value, span)
-            if ir_failed(b) {
-                return
-            }
             skip
         }
         if (guard.field != "deadline_after_ns" && guard.field != "deadline_at_ns") || save >= 0 {
@@ -224,8 +228,22 @@ ir_context_block: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, guards: [BodyCon
         _: ir_runtime(^m, ^b, push, [Int]{nanos, save}, -1)
     }
     loop index in 0..<keys.len() { ir_context_push_value(^m, p, ^b, keys[index], values[index]) }
-    loop index in 0..<effect_owned_keys.len() { ir_context_push_effect_owned(^m, p, ^b, effect_owned_keys[index], effect_owned_values[index]) }
-    loop index in 0..<effect_borrowed_keys.len() { ir_context_push_effect_borrowed(^m, p, ^b, effect_borrowed_keys[index], effect_borrowed_payload_keys[index], effect_borrowed_ptrs[index]) }
+    loop index in 0..<effect_owned_keys.len() {
+        code_id: if alloc_effect_kind == 2 && index == alloc_effect_slot {
+            ir_allocator_trampoline(^m, p, ^b, alloc_effect_concrete, false, alloc_effect_span)
+        } else { -1 }
+        if ir_failed(b) { return }
+        node: ir_context_push_effect_owned(^m, p, ^b, effect_owned_keys[index], effect_owned_values[index], code_id)
+        if code_id >= 0 { handler = node }
+    }
+    loop index in 0..<effect_borrowed_keys.len() {
+        code_id: if alloc_effect_kind == 1 && index == alloc_effect_slot {
+            ir_allocator_trampoline(^m, p, ^b, alloc_effect_concrete, true, alloc_effect_span)
+        } else { -1 }
+        if ir_failed(b) { return }
+        node: ir_context_push_effect_borrowed(^m, p, ^b, effect_borrowed_keys[index], effect_borrowed_payload_keys[index], effect_borrowed_ptrs[index], code_id)
+        if code_id >= 0 { handler = node }
+    }
     total_values: keys.len() + effect_owned_keys.len() + effect_borrowed_keys.len()
     ^carrier: -1
     young_slots: b.young_slots
@@ -330,11 +348,231 @@ ir_context_arena: fn(m: IRModule, p: IRProgram, ty: TypeID) -> Bool {
     ir_type_view(m, p, ty) == .Named(_) && ir_allocator_family(m, p, ty) == Val("Arena")
 }
 
-// Whether a guard value of type `ty` is another core.mem allocator handle,
-// one with no carrier, as sema admits (sema_stmt_context_allocator_type).
-ir_context_builtin: fn(m: IRModule, p: IRProgram, ty: TypeID) -> Bool {
-    if ir_type_view(m, p, ty) == .Named(_) && ir_allocator_family(m, p, ty) == .Val(family) { return family != "Arena" }
-    false
+// Whether `trait_key` identifies `core.mem`'s `#Effect Allocator` trait.
+ir_is_allocator_effect_trait: fn(trait_key: String) -> Bool {
+    trait_key == "core.mem.Allocator" || trait_key.ends_with("/core.mem.Allocator") || trait_key.ends_with(".core.mem.Allocator")
+}
+
+// Resolved `core.mem.Allocator` method row and concrete owner type arguments.
+priv IRAllocatorMethod: struct {
+    row: Int,
+    args: [TypeID],
+}
+
+// Whether function row `row` is a candidate implementation of `core.mem.Allocator`
+// with `expected_params` explicit parameters (`allocate`: 2, `release`: 1).
+priv ir_allocator_method_matches_trait: fn(p: IRProgram, row: Int, expected_params: Int) -> Bool {
+    if p.functions[row].params.len() != expected_params { return false }
+    if p.functions[row].kind == .TraitMethod(_, _, _, trait_name, _) {
+        return ir_is_allocator_effect_trait(ir_symbol_key(p, trait_name))
+    }
+    true
+}
+
+// Finds the `core.mem.Allocator` method `method_name` for concrete type `concrete`.
+priv ir_allocator_find_method: fn(m: ^IRModule, p: IRProgram, concrete: TypeID, method_name: String, expected_params: Int) -> IRAllocatorMethod? {
+    slot: ir_trait_method_slot(p.trait_methods, "Allocator", method_name)
+    if slot <= 0 { return None }
+    candidates: p.trait_methods.rows[slot]
+    target_identity: ir_trait_identity(m, p, concrete)
+    loop row in candidates {
+        if !ir_allocator_method_matches_trait(p, row, expected_params) { skip }
+        implementer: ir_trait_any_implementer(p, row)
+        if type_is_none(implementer) { skip }
+        if ir_trait_identity(m, p, implementer) == target_identity {
+            return Val(IRAllocatorMethod{row: row, args: [TypeID]{}})
+        }
+    }
+    head: ir_trait_head_identity(m, p, concrete) ?? return None
+    loop row in candidates {
+        if !ir_allocator_method_matches_trait(p, row, expected_params) { skip }
+        implementer: ir_trait_any_implementer(p, row)
+        if type_is_none(implementer) { skip }
+        if ir_trait_implementer_head(m, p, implementer) == head {
+            args: ir_owner_args(^m, p, p.functions[row], concrete) ?? [TypeID]{}
+            return Val(IRAllocatorMethod{row: row, args: args})
+        }
+    }
+    None
+}
+
+// Emits the allocate (op == 0) / release (op != 0) dispatch for concrete
+// `core.mem.Allocator` type `concrete` at address `addr_slot`, writing a fresh
+// owned `Int` answer (allocated address or 0) into `answer`.
+priv ir_allocator_emit_concrete_dispatch: fn(m: ^IRModule, p: IRProgram, a: ^IRBuilder, concrete: TypeID, addr_slot: Int, op_word: Int, zero_word: Int, x: Int, y: Int, int_row: Int, answer: Int, span: Span) -> Bool {
+    alloc_target: ir_allocator_find_method(^m, p, concrete, "allocate", 2) ?? {
+        ir_fail(^a, span, "missing core.mem.Allocator.allocate implementation for {ir_type_name(m, p, concrete)}")
+        return false
+    }
+    release_target: ir_allocator_find_method(^m, p, concrete, "release", 1) ?? {
+        ir_fail(^a, span, "missing core.mem.Allocator.release implementation for {ir_type_name(m, p, concrete)}")
+        return false
+    }
+    concrete_row: ir_value_type(^m, p, concrete) ?? {
+        _: ir_type_fail(m, p, ^a, span, concrete)
+        return false
+    }
+    self_slot: if m.types[concrete_row].kind == .Aggregate {
+        ir_load_at(m, ^a, addr_slot, 0, concrete_row)
+    } else {
+        ir_address_at(^m, ^a, addr_slot, 0)
+    }
+    block_ty: ir_callee_fact(^m, p, a, release_target.row, release_target.args, p.functions[release_target.row].params[0].ty, span)
+    block_row: ir_value_type(^m, p, block_ty) ?? {
+        _: ir_type_fail(m, p, ^a, span, block_ty)
+        return false
+    }
+    addr_member: ir_member_of_row(^m, p, block_row, "address") ?? {
+        ir_fail(^a, span, "missing core.mem.Block.address field")
+        return false
+    }
+    size_member: ir_member_of_row(^m, p, block_row, "size") ?? {
+        ir_fail(^a, span, "missing core.mem.Block.size field")
+        return false
+    }
+    is_alloc: ir_bool_op(p, ^m, ^a, IROp.Eq, op_word, zero_word)
+    ir_open_if(^a.f, is_alloc, a.line)
+    alloc_res: ir_call_row_emit(^m, p, ^a, alloc_target.row, alloc_target.args, [Int]{self_slot, x, y}, [Bool]{false, false, false}, [IRWriteBack]{}, [IRWriteBack]{}, [IRBoxLend]{}, span)
+    if ir_failed(a) || alloc_res < 0 {
+        ir_else(^a.f, a.line)
+        ir_end(^a.f, a.line)
+        return false
+    }
+    if ir_is_result(m, p, ir_row_ty(m, p, a.f.slot_type[alloc_res])) {
+        ok: ir_result_is_ok(p, ^m, ^a, alloc_res)
+        ir_open_if(^a.f, ok, a.line)
+        addr_field: ir_load_at(m, ^a, alloc_res, 8 + addr_member.offset, int_row)
+        addr_owned: ir_copy_value(^m, p, ^a, addr_field, span)
+        ir_emit(^a.f, IROp.Copy, answer, addr_owned, -1, -1, a.line)
+        a.fresh[addr_owned] = false
+        ir_else(^a.f, a.line)
+        zero_err: ir_runtime(^m, ^a, "jet_int_owned_from_i64", [Int]{zero_word}, int_row)
+        ir_emit(^a.f, IROp.Copy, answer, zero_err, -1, -1, a.line)
+        a.fresh[zero_err] = false
+        ir_end(^a.f, a.line)
+    } else {
+        addr_field: ir_load_at(m, ^a, alloc_res, addr_member.offset, int_row)
+        addr_owned: ir_copy_value(^m, p, ^a, addr_field, span)
+        ir_emit(^a.f, IROp.Copy, answer, addr_owned, -1, -1, a.line)
+        a.fresh[addr_owned] = false
+    }
+    ir_release(m, ^a, alloc_res)
+    ir_else(^a.f, a.line)
+    block_slot: ir_fresh_temp(m, ^a, block_row)
+    ir_emit(^a.f, IROp.StackAddress, block_slot, m.types[block_row].size, 8, -1, a.line)
+    y_owned: ir_copy_value(^m, p, ^a, y, span)
+    x_owned: ir_copy_value(^m, p, ^a, x, span)
+    ir_member_store(^m, p, ^a, block_slot, addr_member, y_owned)
+    ir_member_store(^m, p, ^a, block_slot, size_member, x_owned)
+    a.fresh[y_owned] = false
+    a.fresh[x_owned] = false
+    _: ir_call_row_emit(^m, p, ^a, release_target.row, release_target.args, [Int]{self_slot, block_slot}, [Bool]{false, true}, [IRWriteBack]{}, [IRWriteBack]{}, [IRBoxLend]{}, span)
+    zero_rel: ir_runtime(^m, ^a, "jet_int_owned_from_i64", [Int]{zero_word}, int_row)
+    ir_emit(^a.f, IROp.Copy, answer, zero_rel, -1, -1, a.line)
+    a.fresh[zero_rel] = false
+    ir_end(^a.f, a.line)
+    !ir_failed(a)
+}
+
+// Synthesizes (or reuses) the runtime allocator callback trampoline stored at
+// offset +8 of an `#Effect Allocator` context value node (Alloc.jet
+// alloc_user_call: `fn(node, op: Int, x: Int, y: Int) -> Int`). When `concrete`
+// is known, emits direct monomorphized calls to `concrete.allocate` /
+// `concrete.release`; when `concrete` is None (an opaque `mem.Allocator` trait
+// object), dispatches by payload key over all concrete `Allocator` impls.
+ir_allocator_trampoline: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, concrete: TypeID, borrowed: Bool, span: Span) -> Int {
+    key: if type_is_none(concrete) {
+        "#allocator.dispatch<dyn>"
+    } else {
+        mode: if borrowed { "b" } else { "o" }
+        "#allocator.dispatch<{mode}|{ir_trait_identity(m, p, concrete)}>"
+    }
+    known: ir_keyed_function(m, key) ?? -1
+    if known >= 0 { return known }
+    int_row: ir_type_row(^m, TYPE_ID_INT) ?? return ir_type_fail(m, p, ^b, span, TYPE_ID_INT)
+    id: ir_reserve_slot(^m, key)
+    ^a: ir_builder_new(ir_hashed_function(^m, "allocator.dispatch", key, "jet_ir_allocator_dispatch_", "", 0))
+    pointer_row: ir_pointer_row(^m)
+    word_row: ir_word_row(^m)
+    node: ir_new_slot(^a, pointer_row, IRSlotKind.Param, ir_intern_name(^m, "node"))
+    op: ir_new_slot(^a, int_row, IRSlotKind.Param, ir_intern_name(^m, "op"))
+    x: ir_new_slot(^a, int_row, IRSlotKind.Param, ir_intern_name(^m, "x"))
+    y: ir_new_slot(^a, int_row, IRSlotKind.Param, ir_intern_name(^m, "y"))
+    a.f.result = int_row
+    op_word: ir_runtime(^m, ^a, "jet_int_owned_to_i64", [Int]{op}, word_row)
+    zero_word: ir_word_const(^m, ^a, 0)
+    answer: ir_temp(m, ^a, int_row)
+    if !type_is_none(concrete) {
+        addr_slot: if borrowed {
+            ir_load_at(m, ^a, node, 56, pointer_row)
+        } else {
+            boxed: ir_load_at(m, ^a, node, 48, pointer_row)
+            ir_address_at(^m, ^a, boxed, 8)
+        }
+        _: ir_allocator_emit_concrete_dispatch(^m, p, ^a, concrete, addr_slot, op_word, zero_word, x, y, int_row, answer, span)
+    } else {
+        tag: ir_load_word(p, ^m, ^a, node, 40)
+        borrowed_cond: ir_bool_op(p, ^m, ^a, IROp.Ne, tag, zero_word)
+        key_slot: ir_temp(m, ^a, word_row)
+        addr_slot: ir_temp(m, ^a, pointer_row)
+        ir_open_if(^a.f, borrowed_cond, a.line)
+        borrowed_key: ir_load_word(p, ^m, ^a, node, 48)
+        borrowed_addr: ir_load_at(m, ^a, node, 56, pointer_row)
+        ir_emit(^a.f, IROp.Copy, key_slot, borrowed_key, -1, -1, a.line)
+        ir_emit(^a.f, IROp.Copy, addr_slot, borrowed_addr, -1, -1, a.line)
+        ir_else(^a.f, a.line)
+        boxed: ir_load_at(m, ^a, node, 48, pointer_row)
+        owned_key: ir_load_word(p, ^m, ^a, boxed, 0)
+        owned_addr: ir_address_at(^m, ^a, boxed, 8)
+        ir_emit(^a.f, IROp.Copy, key_slot, owned_key, -1, -1, a.line)
+        ir_emit(^a.f, IROp.Copy, addr_slot, owned_addr, -1, -1, a.line)
+        ir_end(^a.f, a.line)
+        ^seen: [String]{}
+        ^concretes: [TypeID]{}
+        alloc_slot: ir_trait_method_slot(p.trait_methods, "Allocator", "allocate")
+        if alloc_slot > 0 {
+            loop row in p.trait_methods.rows[alloc_slot] {
+                if p.functions[row].generic_params.len() > 0 { skip }
+                if !ir_allocator_method_matches_trait(p, row, 2) { skip }
+                implementer: ir_trait_any_implementer(p, row)
+                if type_is_none(implementer) { skip }
+                identity: ir_trait_identity(m, p, implementer)
+                if seen.contains(identity) { skip }
+                seen.push(identity)
+                concretes.push(implementer)
+            }
+        }
+        ^opened: 0
+        loop candidate in concretes {
+            expected_key: ir_word_const(^m, ^a, ir_trait_key(m, p, candidate))
+            selected: ir_bool_op(p, ^m, ^a, IROp.Eq, key_slot, expected_key)
+            ir_open_if(^a.f, selected, a.line)
+            opened += 1
+            if !ir_allocator_emit_concrete_dispatch(^m, p, ^a, candidate, addr_slot, op_word, zero_word, x, y, int_row, answer, span) {
+                break
+            }
+            ir_else(^a.f, a.line)
+        }
+        if !ir_failed(a) {
+            zero_none: ir_runtime(^m, ^a, "jet_int_owned_from_i64", [Int]{zero_word}, int_row)
+            ir_emit(^a.f, IROp.Copy, answer, zero_none, -1, -1, a.line)
+            a.fresh[zero_none] = false
+        }
+        loop opened > 0 {
+            ir_end(^a.f, a.line)
+            opened -= 1
+        }
+    }
+    if a.error != "" {
+        ir_emit(^a.f, IROp.Unreachable, -1, -1, -1, -1, a.line)
+        m.functions[id] = a.f.move()
+        ir_function_bind(^m, key, -1)
+        ir_fail(^b, a.error_span, a.error)
+        return -1
+    }
+    ir_emit(^a.f, IROp.Return, -1, answer, -1, -1, a.line)
+    m.functions[id] = a.f.move()
+    id
 }
 
 // Whether the guard value `value` is `context.scratch`, the task's arena.
@@ -391,8 +629,9 @@ ir_context_push_value: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, key: String
 }
 
 // Installs an owned `#Effect` trait handler (a `TraitBox`) on the task's
-// context value chain: tag word 0 at offset 40, owned TraitBox at offset 48.
-ir_context_push_effect_owned: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, key: String, boxed: Int) {
+// context value chain: optional dispatch trampoline at offset 8 (`code_id`),
+// tag word 0 at offset 40, owned TraitBox at offset 48. Returns the node slot.
+ir_context_push_effect_owned: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, key: String, boxed: Int, code_id: Int{-1}) -> Int {
     pointer_row: ir_pointer_row(^m)
     ^captures: [IRCaptureSlot]{}
     if boxed >= 0 {
@@ -401,7 +640,13 @@ ir_context_push_effect_owned: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, key:
     }
     node: ir_closure_box(^m, p, ^b, pointer_row, 56, captures)
     zero: ir_word_const(^m, ^b, 0)
-    ir_emit(^b.f, IROp.Store, -1, node, 8, zero, b.line)
+    if code_id >= 0 {
+        code: ir_temp(m, ^b, pointer_row)
+        ir_emit(^b.f, IROp.FunctionAddress, code, code_id, -1, -1, b.line)
+        ir_emit(^b.f, IROp.Store, -1, node, 8, code, b.line)
+    } else {
+        ir_emit(^b.f, IROp.Store, -1, node, 8, zero, b.line)
+    }
     word: ir_word_const(^m, ^b, ir_context_key_word(key))
     ir_emit(^b.f, IROp.Store, -1, node, 24, word, b.line)
     ir_emit(^b.f, IROp.Store, -1, node, 32, zero, b.line)
@@ -409,17 +654,25 @@ ir_context_push_effect_owned: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, key:
     ir_store_at(^m, p, ^b, node, 48, boxed)
     if boxed >= 0 { b.fresh[boxed] = false }
     _: ir_runtime(^m, ^b, "jet_ctx_value_push", [Int]{node}, -1)
+    node
 }
 
 // Installs a borrowed `#Effect` trait handler (`#Context(E: ^local)`) on the
-// task's context value chain: tag word 1 at offset 40, concrete payload key at
-// offset 48, non-owning local address at offset 56.
-ir_context_push_effect_borrowed: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, key: String, payload_key: Int, local_ptr: Int) {
+// task's context value chain: optional dispatch trampoline at offset 8
+// (`code_id`), tag word 1 at offset 40, concrete payload key at offset 48,
+// non-owning local address at offset 56. Returns the node slot.
+ir_context_push_effect_borrowed: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, key: String, payload_key: Int, local_ptr: Int, code_id: Int{-1}) -> Int {
     pointer_row: ir_pointer_row(^m)
     node: ir_closure_box(^m, p, ^b, pointer_row, 64, [IRCaptureSlot]{})
     zero: ir_word_const(^m, ^b, 0)
     one: ir_word_const(^m, ^b, 1)
-    ir_emit(^b.f, IROp.Store, -1, node, 8, zero, b.line)
+    if code_id >= 0 {
+        code: ir_temp(m, ^b, pointer_row)
+        ir_emit(^b.f, IROp.FunctionAddress, code, code_id, -1, -1, b.line)
+        ir_emit(^b.f, IROp.Store, -1, node, 8, code, b.line)
+    } else {
+        ir_emit(^b.f, IROp.Store, -1, node, 8, zero, b.line)
+    }
     word: ir_word_const(^m, ^b, ir_context_key_word(key))
     ir_emit(^b.f, IROp.Store, -1, node, 24, word, b.line)
     ir_emit(^b.f, IROp.Store, -1, node, 32, zero, b.line)
@@ -428,6 +681,7 @@ ir_context_push_effect_borrowed: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, k
     ir_emit(^b.f, IROp.Store, -1, node, 48, key_word, b.line)
     ir_emit(^b.f, IROp.Store, -1, node, 56, local_ptr, b.line)
     _: ir_runtime(^m, ^b, "jet_ctx_value_push", [Int]{node}, -1)
+    node
 }
 
 // Installs a `-> Stream<T>` generator's emitter on the task's context value
