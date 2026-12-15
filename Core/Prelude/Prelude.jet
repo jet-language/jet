@@ -1574,19 +1574,52 @@ CompilerWrittenPart: enum {
     Hole(name: String?, span: SourceSpan),
 }
 
+// Lightweight reference to the resolved function or method a `.Call` or
+// `.Method` `ExprInfo` node targets: its declaring module path, its
+// canonical name (`name` for a function, `Owner.method` for a method),
+// and its written marker identities (e.g. `"app.Job"`, `"app.SignedIn"`).
+// Full `FunctionInfo` details (signature, effects, return type) are
+// looked up on demand via `target.function_info()` rather than copied
+// onto every call node.
+CallTargetRef: struct {
+    module: String,
+    name: String,
+    markers: [String],
+
+    /// Canonical wire name (`module.name`, or `name` when `module` is empty).
+    wire: fn(self) -> String {
+        if self.module == "" { return "{self.name}" }
+        "{self.module}.{self.name}"
+    }
+
+    /// Whether this target carries a marker matching `wanted` (by full
+    /// canonical identity or qualified/leaf suffix).
+    has_marker: fn(self, wanted: String) -> Bool {
+        wanted_lower: wanted.to_lower()
+        loop marker in self.markers {
+            if marker == wanted || marker.to_lower() == wanted_lower { return true }
+            if marker.ends_with(".{wanted}") || marker.to_lower().ends_with(".{wanted_lower}") { return true }
+        }
+        false
+    }
+}
+
 // An argument's expression as a `check` or `lower` rule hears it in
 // `CompilerArg.expr`: one node, its `kind`, its `text` (the name, member,
 // operator or literal as written; empty for a node that spells none), its
-// `type` (a Type; `_` when the build does not know it), its `span` and its
-// operands in `args`, in written order. `fn(u) { u.age >= 18 }` is a
-// `.Lambda` whose args are the `.Param` `u` and its body: the `.Binary`
-// `>=` over the `.Field` `age` of the `.Param` `u` and the `.Int` `18`.
+// `type` (a Type; `_` when the build does not know it), its `span`, its
+// operands in `args` in written order, and, for `.Call` and `.Method` nodes
+// whose callee resolves, a lightweight `target` reference (`CallTargetRef`).
+// `fn(u) { u.age >= 18 }` is a `.Lambda` whose args are the `.Param` `u`
+// and its body: the `.Binary` `>=` over the `.Field` `age` of the `.Param`
+// `u` and the `.Int` `18`.
 ExprInfo: struct {
     kind: ExprInfoKind,
     text: String,
     type: Type,
     span: SourceSpan,
     args: [ExprInfo],
+    target: CallTargetRef?{None},
 }
 
 // What one ExprInfo node is. `.Lambda`: its parameters (each a `.Param`)
@@ -1602,7 +1635,10 @@ ExprInfo: struct {
 // `.Int`, `.Float`, `.String` (one without holes) and `.Bool`: a literal.
 // `.Template`: a String with holes, its text runs (each a `.String`) and
 // its holes' expressions in written order. `.List`: a list literal of its
-// items. `.Other`: any other expression, with no text and no operands.
+// items. `.Other`: any other expression. An enum case is an `.Other` with
+// text `enum:Case` over its payload, `None` one with text `absent`, a
+// present value one with text `present` over the value; any other `.Other`
+// keeps no text the rules may rely on.
 ExprInfoKind: enum {
     Lambda,
     Block,
@@ -1622,24 +1658,6 @@ ExprInfoKind: enum {
     Bool,
     List,
     Other,
-}
-
-// What a marker's `lower` rule answers for a call it lowers: the call that
-// replaces it, of the function `function` names, which the marker's own
-// module declares, with `args` in order. The replacement is checked where
-// the call is written, as if written there.
-CompilerLowering: struct {
-    function: String,
-    args: [CompilerLoweredArg],
-}
-
-// One argument of a CompilerLowering: a literal the rule writes, or a part
-// of the lowered call, an ExprInfo the rule heard, passed as it is written.
-CompilerLoweredArg: enum {
-    Text(value: String),
-    Int(value: Int),
-    Bool(value: Bool),
-    Written(expr: ExprInfo),
 }
 
 // A marker is a struct that implements Marker: its fields are what a use

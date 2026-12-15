@@ -34,9 +34,10 @@ use {
     core.data.[Query]
     // Table.where runs a rule as the SQL condition it writes.
     predicate: core.predicate
-    // DBScope.live bindings share app's process-wide live registry.
+    // DBScope.live bindings share core.reactive's process-wide live registry.
     app
-    app.[Live]
+    reactive: core.reactive
+    core.reactive.[Live, LiveKeyError]
     // A row policy is asked as an account by its id.
     auth: core.auth
     sql_syntax: __core_db_syntax_sql
@@ -2692,9 +2693,9 @@ priv DBLooked: struct {
 // `rows` named, every binding that read the table re-runs.
 priv db_live_wrote: fn(driver: ^DBDriver, table: String, rows: [String]?) {
     source: live_source(table)
-    changed: rows.copy() ?? return app.__live_invalidate_all(source)
-    reads: app.live_reads.narrowed(source)
-    if reads.len() == 0 { return app.live_reads.invalidate(source, [String]{}) }
+    changed: rows.copy() ?? return reactive.live_registry.invalidate_all(source)
+    reads: reactive.live_reads.narrowed(source)
+    if reads.len() == 0 { return reactive.live_reads.invalidate(source, [String]{}) }
     // Each changed row as a one-row table of its field columns.
     ^selects: [{sql: String, values: [DBValue]}]{}
     loop row in changed {
@@ -2721,7 +2722,7 @@ priv db_live_wrote: fn(driver: ^DBDriver, table: String, rows: [String]?) {
             break
         }
     }
-    app.live_reads.invalidate(source, held)
+    reactive.live_reads.invalidate(source, held)
 }
 
 // The fields of a Store and of a DBScope are `priv`: a scope is a
@@ -2923,7 +2924,7 @@ DBScope: struct {
     priv policy: RowPolicy,
     priv user: String,
 
-    /// A live binding over one policy-checked SELECT. `app.state` reads
+    /// A live binding over one policy-checked SELECT. `reactive.state` reads
     /// it; each re-run applies this scope's policy again, and a write to the
     /// table it reads (or a rollback of one) re-runs it on the next read. The
     /// user, the policy-applied SQL and its values identify the binding.
@@ -2933,7 +2934,7 @@ DBScope: struct {
     /// scope: store.all_rows()
     /// _: migrate(scope, "notes-v1", [SQL]{SQL{CREATE TABLE notes (body TEXT)}}) !! panic("{err:Debug}")
     /// rows: scope.live(SQL{SELECT body FROM notes}) !! panic("{err:Debug}")
-    /// loaded: app.state(rows) == .Loaded(_)
+    /// loaded: reactive.state(rows) == .Loaded(_)
     /// loaded // => true
     /// ```
     #[Recorded, SQLRoute] live: fn(self, sql: SQL) -[DB.Read, State]> Live<[[String:DBValue]], DBError> DBError! {
@@ -2946,11 +2947,17 @@ DBScope: struct {
         if tokens.len() == 0 || tokens[0].word != "select" {
             return Err(db_error("a live query must be one SELECT"))
         }
-        ^key: [String]{app.__live_arg<String>(self.user), app.__live_arg<String>(scoped.text)}
-        loop value in scoped.values { key.push(app.__live_arg<DBValue>(value)) }
+        source_name: live_source(sql_table(scoped) ?? "")
+        ^key: [String LiveKeyError!]{
+            reactive.live_encode_arg_strict<String>(source_name, 0, self.user),
+            reactive.live_encode_arg_strict<String>(source_name, 1, scoped.text),
+        }
+        loop (idx, value) in scoped.values {
+            key.push(reactive.live_encode_arg_strict<DBValue>(source_name, idx + 2, value))
+        }
         scope: self.copy()
         query: sql.copy()
-        Ok(app.__live_bind<[[String:DBValue]], DBError>(live_source(sql_table(scoped) ?? ""), key, fn() { scope_query(scope, query, false)! }))
+        Ok(reactive.live_registry.bind<[[String:DBValue]], DBError>(source_name, key, fn() { scope_query(scope, query, false)! }))
     }
 
     /// Closes the scope's connection; whether it was open.
@@ -3819,7 +3826,7 @@ priv table_rows: fn<K: [Encode, Decode, Comparable], T: [Encode, Decode]>(table:
     guard.wait(db_ended(guard.value), fn(held) { db_free(held, call) }) !! return Err(db_waited())
     db_join(^guard.value, table.state, call) !! return Err(err)
     table_blob_known<K, T>(table, guard.value.store)
-    if app.live_reads.running() { db_live_watch(^guard.value, table.state, table.name) }
+    if reactive.live_reads.running() { db_live_watch(^guard.value, table.state, table.name) }
     every: "SELECT {TABLE_ROW_COLUMN} FROM \"{table.name}\""
     if filter.len() == 0 { return table_read(^guard.value.driver, table.name, every, values, None)! }
     if narrowed == .Val(bound) {
@@ -3939,13 +3946,13 @@ priv table_rows_joined: fn<K: [Encode, Decode, Comparable], T: [Encode, Decode]>
     guard.wait(db_ended(guard.value), fn(held) { db_free(held, call) }) !! return Err(db_waited())
     db_join(^guard.value, table.state, call) !! return Err(err)
     table_blob_known<K, T>(table, guard.value.store)
-    if app.live_reads.running() {
+    if reactive.live_reads.running() {
         db_live_watch(^guard.value, table.state, table.name)
         if filter.len() > 0 && narrowed == .Val(bound) {
-            app.live_reads.record_where(live_source(table.name), filter, bound)
-        } else { app.live_reads.record(live_source(table.name)) }
+            reactive.live_reads.record_where(live_source(table.name), filter, bound)
+        } else { reactive.live_reads.record(live_source(table.name)) }
         loop joined_table in row_policy.tables {
-            app.live_reads.record(live_source(joined_table))
+            reactive.live_reads.record(live_source(joined_table))
             db_live_watch(^guard.value, table.state, joined_table)
         }
     }
@@ -4005,13 +4012,13 @@ priv table_count_by_sql: fn<K: [Encode, Decode, Comparable], T: [Encode, Decode]
     guard.wait(db_ended(guard.value), fn(held) { db_free(held, call) }) !! return Err(db_waited())
     db_join(^guard.value, table.state, call) !! return Err(err)
     table_blob_known<K, T>(table, guard.value.store)
-    if app.live_reads.running() {
+    if reactive.live_reads.running() {
         db_live_watch(^guard.value, table.state, table.name)
-        if filter.len() > 0 { app.live_reads.record_where(live_source(table.name), filter, values) } else {
-            app.live_reads.record(live_source(table.name))
+        if filter.len() > 0 { reactive.live_reads.record_where(live_source(table.name), filter, values) } else {
+            reactive.live_reads.record(live_source(table.name))
         }
         loop joined_table in policy_tables {
-            app.live_reads.record(live_source(joined_table))
+            reactive.live_reads.record(live_source(joined_table))
             db_live_watch(^guard.value, table.state, joined_table)
         }
     }
@@ -4090,8 +4097,8 @@ priv db_looked: fn(state: Shared<DBState>, table: String, key: String) -> {rows:
     if !db_free(guard.value, call) { return Val({rows: None, writes: guard.value.writes}) }
     loop looked in guard.value.looked {
         if looked.table == table && looked.key == key {
-            if app.live_reads.running() {
-                app.live_reads.record(live_source(table))
+            if reactive.live_reads.running() {
+                reactive.live_reads.record(live_source(table))
                 db_live_watch(^guard.value, state, table)
             }
             return Val({rows: Val(looked.rows.copy()), writes: guard.value.writes})
@@ -4303,9 +4310,9 @@ priv table_found: fn<K: [Encode, Decode, Comparable], T: [Encode, Decode]>(table
     call: app.transactions.current() ?? 0
     guard.wait(db_ended(guard.value), fn(held) { db_free(held, call) }) !! return Err(db_waited())
     db_join(^guard.value, table.state, call) !! return Err(err)
-    if app.live_reads.running() {
+    if reactive.live_reads.running() {
         db_live_watch(^guard.value, table.state, table.name)
-        app.live_reads.record(live_source(table.name))
+        reactive.live_reads.record(live_source(table.name))
     }
     index: table_index_name(table.name)
     if !table_exists(^guard.value.driver, index) { return Ok([[String:DBValue]]{}) }
@@ -4601,14 +4608,14 @@ priv table_exists: fn(driver: ^DBDriver, name: String) -> Bool {
 
 // A read of a typed table: a table no write has created yet holds no rows.
 // Made while a live binding's source runs, it joins that binding's read set
-// first (app.live_reads), even before the table exists, so the write that
+// first (reactive.live_reads), even before the table exists, so the write that
 // creates it re-runs the binding: as the whole table, or as the table
 // narrowed by the stored-row `condition` that selects what it reads.
 priv table_read: fn(driver: ^DBDriver, name: String, sql: String, values: [DBValue], narrowed: {condition: String, values: [String]}?) -> [[String:DBValue]] DBError! {
-    if app.live_reads.running() {
+    if reactive.live_reads.running() {
         if narrowed == .Val(read) {
-            app.live_reads.record_where(live_source(name), read.condition, read.values)
-        } else { app.live_reads.record(live_source(name)) }
+            reactive.live_reads.record_where(live_source(name), read.condition, read.values)
+        } else { reactive.live_reads.record(live_source(name)) }
     }
     if __driver_query(^driver, sql, values) == {
         .Ok(rows) -> Ok(rows)
@@ -5433,7 +5440,7 @@ priv db_jobs_kept: fn(store: Store) -> String {
     writes: store.copy()
     committed: app.transactions.begin() ?? panic("no call is open")
     _: counts.put(CallCount{id: 1, count: 2}) !! panic("the call writes")
-    app.__enqueue("db.Test.set", [String]{app.__live_arg<Int>(20)}, 1, fn(args) {
+    app.__enqueue("db.Test.set", [String]{reactive.live_encode_arg_strict<Int>("db.Test.set", 0, 20) !! ""}, 1, fn(args) {
         ^count: tries.guard_edit()
         count.value += 1
         if count.value == 1 { return Ok(args.__reply_err<String>("once")) }
@@ -5545,7 +5552,7 @@ priv scope_confine: fn(driver: ^DBDriver, row_policy: RowPolicy, scoped: SQL, al
 }
 
 // A read made while a live binding's source runs joins that binding's read
-// set first (app.live_reads), so a write to its table re-runs the binding.
+// set first (reactive.live_reads), so a write to its table re-runs the binding.
 // A Mutation with RETURNING reads the rows it writes; once it has written
 // any, it marks its table's live bindings as `execute` does.
 priv scope_query: fn(scope: DBScope, sql: SQL, allow_schema: Bool) -> [[String:DBValue]] DBError! {
@@ -5553,8 +5560,8 @@ priv scope_query: fn(scope: DBScope, sql: SQL, allow_schema: Bool) -> [[String:D
     facts: if allow_schema { sql_run_facts(sql) !! return Err(err) } else { sql_rows_facts(sql, route) !! return Err(err) }
     writes: facts.class == .Mutation
     scoped: policy_apply(sql, scope.policy, scope.user, allow_schema) !! return Err(err)
-    read: if !writes && app.live_reads.running() { sql_table(scoped) } else { None }
-    if read == .Val(table) { app.live_reads.record(live_source(table)) }
+    read: if !writes && reactive.live_reads.running() { sql_table(scoped) } else { None }
+    if read == .Val(table) { reactive.live_reads.record(live_source(table)) }
     ^guard: scope.state.guard_edit()
     call: app.transactions.current() ?? 0
     guard.wait(db_ended(guard.value), fn(held) { db_free(held, call) }) !! return Err(db_waited())
@@ -5587,7 +5594,7 @@ priv scope_query_one: fn(scope: DBScope, sql: SQL) -> [String:DBValue]? DBError!
 
 // A DBScope.live binding's source in the shared live registry names the table
 // its SELECT reads; a write to that table re-runs every binding over it, and
-// every binding whose source read it (app.live_reads).
+// every binding whose source read it (reactive.live_reads).
 priv live_source: fn(table: String) -> String { "core.db.live:{table}" }
 
 // ---- live queries across servers --------------------------------------------
@@ -5701,7 +5708,7 @@ priv db_live_poll: fn(path: String) {
     loop {
         time.sleep(time.duration_ms(LIVE_POLL_MS))
         written: db_live_polled(path) ?? return
-        loop table in written { app.__live_invalidate_all(live_source(table)) }
+        loop table in written { reactive.live_registry.invalidate_all(live_source(table)) }
     }
 }
 
@@ -5754,7 +5761,7 @@ priv LiveTestChore: struct {
 // The ids of `binding`'s rows, and how many times its source ran.
 priv live_test_ids: fn(binding: Live<[Int], DBError>, runs: Shared<Int>) -> String {
     ^shown: [String]{}
-    if app.state(binding) == {
+    if reactive.state(binding) == {
         .Loaded(list) -> {
             loop id in list { shown.push("{id}") }
         }
@@ -5787,12 +5794,12 @@ priv live_test_team: fn(chores: Table<Int, LiveTestChore>, team: String, narrowe
     narrow_runs: Shared{0}
     whole_runs: Shared{0}
     narrow_query: live_test_team(chores, "jet", true)
-    narrow: app.__live_bind<[Int], DBError>("db.test.narrow", [String]{}, fn() {
+    narrow: reactive.live_registry.bind<[Int], DBError>("db.test.narrow", [String LiveKeyError!]{}, fn() {
         narrow_runs.guard_edit().value += 1
         live_test_chores(narrow_query)!
     })
     whole_query: live_test_team(chores, "jet", false)
-    whole: app.__live_bind<[Int], DBError>("db.test.whole", [String]{}, fn() {
+    whole: reactive.live_registry.bind<[Int], DBError>("db.test.whole", [String LiveKeyError!]{}, fn() {
         whole_runs.guard_edit().value += 1
         live_test_chores(whole_query)!
     })
@@ -5932,7 +5939,7 @@ priv look_test_many: fn(store: Store, tasks: Table<Int, LookTestTask>, keys: [In
 
 // The titles `binding` holds.
 priv live_test_titles: fn(binding: Live<[[String:DBValue]], DBError>) -> String {
-    if app.state(binding) == {
+    if reactive.state(binding) == {
         .Loaded(rows) -> {
             ^shown: [String]{}
             loop row in rows { shown.push(row_text(row, "title") !! "?") }
@@ -5968,7 +5975,7 @@ priv live_test_titles: fn(binding: Live<[[String:DBValue]], DBError>) -> String 
     assert_eq(live_test_titles(mine), "[one,two]")
     // The poll (this one, or the background one if it came first) re-runs it.
     loop table in db_live_polled(path) ?? panic("the poll") {
-        app.__live_invalidate_all(live_source(table))
+        reactive.live_registry.invalidate_all(live_source(table))
     }
     assert_eq(live_test_titles(mine), "[one,three,two]")
     _: store.close()
@@ -9837,20 +9844,17 @@ priv DBPolicySQL: struct {
     impl Marker {
         sites: [.Method],
 
-        lower: fn(self, call: CompilerCall) -> CompilerLowering? {
+        lower: fn(self, call: CompilerCall) -> Code? {
             if call.args.len() != 1 { return None }
             if call.module == "core.db" || call.module.starts_with("<corelib>/") { return None }
             if call.args[0].type.kind != .Function { return None }
+            recv_arg: call.receiver ?? return None
+            recv: recv_arg.expr ?? return None
             policy_expr: call.args[0].expr ?? return None
             plan: db_policy_plan(policy_expr)
-            Val(CompilerLowering{
-                function: "__guard_plan",
-                args: [CompilerLoweredArg]{
-                    .Text{value: plan.policy_name.copy()},
-                    .Text{value: plan.join_spec.copy()},
-                    .Written{expr: policy_expr.copy()},
-                },
-            })
+            policy_name: plan.policy_name
+            join_spec: plan.join_spec
+            Val(#code { #{recv}.__guard_plan(#{policy_name}, #{join_spec}, #{policy_expr}) })
         }
     }
 }

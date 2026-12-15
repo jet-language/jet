@@ -516,10 +516,8 @@ sema_call_try_ambient_prelude: fn(type_delta: ^[InternerDelta], tables: ASTTable
 // `-[Emit<T>]>` effect row, and emits `THostCall.EffectCall`.
 sema_call_check_emit: fn(type_delta: ^[InternerDelta], tables: ASTTables, call: Call, expected: TypeID, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> SemaDirectSpecialCheck {
     if call.type_args.len() == 1 {
-        graph: program.registration_graph
-        caller: sema_scope_caller_row(environment, graph)
         type_args_id: types_intern_syntax(program.registration_graph.interner, ^type_delta, call.type_args[0])
-        elem_ty: sema_type_resolve_declared_recursive(^type_delta, graph, type_args_id, caller, environment.generic_params)
+        elem_ty: sema_scope_resolve_type(^type_delta, type_args_id, environment, check.scopes, program)
         return sema_call_check_emit_typed(^type_delta, tables, call.name_span, call.name_span, elem_ty, false, call.args, expected, program, environment, ^check)
     }
     if call.type_args.len() > 1 {
@@ -1320,10 +1318,11 @@ sema_call_core_direct_checked: fn(type_delta: ^[InternerDelta], tables: ASTTable
         if check.scopes.bindings[visible].symbol.kind != SymbolKind.Foreign {
             return SemaDirectSpecialCheck{handled: false, value: None}
         }
-        imported: sema_call_core_import_target(environment, program, sema_name_text(program, check.context, call.name)) ?? return SemaDirectSpecialCheck{handled: false, value: None}
+        def_mod: sema_scope_effective_definition_module(environment, check.scopes)
+        imported: sema_call_core_import_target(environment, program, sema_name_text(program, check.context, call.name), def_mod) ?? return SemaDirectSpecialCheck{handled: false, value: None}
         member = imported.item.copy() ?? return SemaDirectSpecialCheck{handled: false, value: None}
     }
-    module_name: sema_call_core_import_module(environment, program, sema_name_text(program, check.context, alias)) ?? return SemaDirectSpecialCheck{handled: false, value: None}
+    module_name: sema_call_core_import_module(environment, program, sema_name_text(program, check.context, alias), sema_scope_effective_definition_module(environment, check.scopes)) ?? return SemaDirectSpecialCheck{handled: false, value: None}
     if sema_call_core_math_exact_crossing(^type_delta, tables, module_name, member, call.args, program, environment, ^check) == .Val(crossed) {
         return sema_call_try_core_direct_call(^type_delta, tables, Call{name: call.name, name_span: call.name_span, type_args: call.type_args.copy(), args: crossed}, expected, program, environment, ^check)
     }

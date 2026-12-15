@@ -109,12 +109,13 @@ SemaCoreCallRoute: enum {
     SharedSite(lifetime: SharedLifetime),
 }
 
-sema_call_core_import_target: fn(environment: SemaScopeEnvironment, program: SemaProgramTables, alias: String) -> SemaCallImportTarget? {
+sema_call_core_import_target: fn(environment: SemaScopeEnvironment, program: SemaProgramTables, alias: String, def_mod_override: String{""}) -> SemaCallImportTarget? {
     graph: program.registration_graph
     module_index: sema_scope_caller_index(environment, graph) ?? return None
     ^imported_opt: sema_core_registration_import(program.registration_graph.interner.names, graph.modules[module_index], graph.module_table, alias)
-    if imported_opt == None && environment.definition_module != "" {
-        if sema_registration_module_index_text(graph, environment.definition_module) == .Val(def_index) {
+    def_mod: if def_mod_override != "" { "{def_mod_override}" } else { "{environment.definition_module}" }
+    if imported_opt == None && def_mod != "" {
+        if sema_registration_module_index_text(graph, def_mod) == .Val(def_index) {
             imported_opt = sema_core_registration_import(program.registration_graph.interner.names, graph.modules[def_index], graph.module_table, alias)
         }
     }
@@ -169,8 +170,8 @@ sema_call_taken_over_file_member: fn(alias: String, member: String, member_span:
 }
 
 // Resolve through Registration identity, not source spelling alone.
-sema_call_core_import_module: fn(environment: SemaScopeEnvironment, program: SemaProgramTables, alias: String) -> String? {
-    target: sema_call_core_import_target(environment, program, alias) ?? return None
+sema_call_core_import_module: fn(environment: SemaScopeEnvironment, program: SemaProgramTables, alias: String, def_mod_override: String{""}) -> String? {
+    target: sema_call_core_import_target(environment, program, alias, def_mod_override) ?? return None
     Val(target.module_name.copy())
 }
 
@@ -219,8 +220,9 @@ sema_call_core_import_is_unshadowed: fn(environment: SemaScopeEnvironment, progr
             if visible_symbol.id == binding.symbol.id { return true }
         }
     }
-    if environment.definition_module != "" {
-        if sema_registration_module_index_text(graph, environment.definition_module) == .Val(def_index) {
+    def_mod: sema_scope_effective_definition_module(environment, scopes)
+    if def_mod != "" {
+        if sema_registration_module_index_text(graph, def_mod) == .Val(def_index) {
             loop import in graph.modules[def_index].imports {
                 loop binding in import.bindings {
                     if import.target_module_identity != target_identity && binding.target_module_identity != target_identity {
@@ -439,7 +441,7 @@ sema_call_try_source_module_call: fn(type_delta: ^[InternerDelta], tables: ASTTa
         SemaCoreUnbuiltCall?{None}
     }
     if module_is_core(graph.modules[module_index].module_identity) {
-        // Before the live route, which `notify` takes: a device call is
+        // Before the route/endpoints hook, which `notify` takes: a device call is
         // checked for its target and purpose whichever route checks it.
         sema_call_app_device(tables, check.tables_own, graph.modules[module_index].module_name, member, alias, span, args, environment, program, check.context.function_name, ^check.diagnostics)
         sema_call_perf_name(program.registration_graph.interner.names, tables, check.tables_own, graph.modules[module_index].module_name, member, args, ^check.diagnostics)
@@ -779,7 +781,7 @@ sema_call_core_tolerant_form_lint: fn(program: SemaProgramTables, environment: S
 }
 
 sema_call_core_resolve_import_route: fn(type_delta: ^[InternerDelta], program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck, alias: String, requested_member: String, type_args: [TypeID], actual_arity: Int, span: Span, alias_span: Span) -> SemaCoreCallRoute? {
-    imported: sema_call_core_import_target(environment, program, alias) ?? return None
+    imported: sema_call_core_import_target(environment, program, alias, sema_scope_effective_definition_module(environment, check.scopes)) ?? return None
     if !sema_call_core_import_is_unshadowed(environment, program, check.scopes, imported) {
         return None
     }
@@ -820,7 +822,7 @@ sema_call_core_resolve_import_route: fn(type_delta: ^[InternerDelta], program: S
 // an alias of the submodule itself would, including the `core.mem` Shared
 // sites.
 sema_call_core_resolve_import_path_route: fn(type_delta: ^[InternerDelta], program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck, alias: String, module_name: String, member: String, type_args: [TypeID], actual_arity: Int, span: Span, alias_span: Span) -> SemaCoreCallRoute? {
-    imported: sema_call_core_import_target(environment, program, alias) ?? return None
+    imported: sema_call_core_import_target(environment, program, alias, sema_scope_effective_definition_module(environment, check.scopes)) ?? return None
     if imported.item != None { return None }
     if !sema_call_core_record_import_reference(program, environment, ^check, imported, alias_span) { return None }
     if module_name == "core.mem" {
@@ -839,7 +841,7 @@ sema_call_core_resolve_import_path_route: fn(type_delta: ^[InternerDelta], progr
 // is either form; the alias reference is then recorded.
 sema_call_core_variadic_term: fn(program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck, alias: String, requested_member: String, actual_arity: Int, alias_span: Span) -> String? {
     if actual_arity == 1 { return None }
-    imported: sema_call_core_import_target(environment, program, alias) ?? return None
+    imported: sema_call_core_import_target(environment, program, alias, sema_scope_effective_definition_module(environment, check.scopes)) ?? return None
     if imported.module_name != "core.term" { return None }
     if !sema_call_core_import_is_unshadowed(environment, program, check.scopes, imported) {
         return None
@@ -2182,7 +2184,7 @@ sema_data_core_emit_with_accesses: fn(type_delta: ^[InternerDelta], tables: ASTT
 sema_call_try_data_query: fn(type_delta: ^[InternerDelta], tables: ASTTables, module_name: String, member: String, alias: String, alias_span: Span, args: [CallArg], type_args: [TypeID], span: Span, expected: TypeID, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> SemaDirectSpecialCheck {
     unhandled: SemaDirectSpecialCheck{handled: false, value: None}
     if module_name != "core.data" || member != "query" { return unhandled }
-    imported: sema_call_core_import_target(environment, program, alias) ?? return unhandled
+    imported: sema_call_core_import_target(environment, program, alias, sema_scope_effective_definition_module(environment, check.scopes)) ?? return unhandled
     if !sema_call_core_import_is_unshadowed(environment, program, check.scopes, imported) {
         return unhandled
     }

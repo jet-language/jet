@@ -450,7 +450,8 @@ sema_build_code_value: fn(type_delta: ^[InternerDelta], tables: ASTTables, call:
     location: sema_expression_panic_location(environment, program, check.scopes, span)
     source: TComptimeField{name: "source", value: TComptimeValue.String{value: splices.source.copy()}}
     site: TComptimeField{name: "site", value: TComptimeValue.String{value: "{location.file}:{location.line}"}}
-    value: TComptimeValue.Struct{type_name: "Code", fields: [TComptimeField]{source, site}}
+    splice_list: TComptimeField{name: "splices", value: TComptimeValue.List{values: [TComptimeValue]{}}}
+    value: TComptimeValue.Struct{type_name: "Code", fields: [TComptimeField]{source, site, splice_list}}
     node: sema_tree_node(program.registration_graph.interner, type_delta, types_make(program.registration_graph.interner, ^type_delta, TypeView.Named{name: "Code"}), TExprKind.CtLit{value: value}, span)
     if splices.markers.len() == 0 {
         return sema_expr_expected(^type_delta, node, expected, environment, program, ^check.diagnostics)
@@ -743,7 +744,8 @@ sema_call_compiler_rewrite_body: fn(type_delta: ^[InternerDelta], tables: ASTTab
         // Only a body binding is a local; the root frame holds the
         // module's items and imports.
         local: if sema_scope_resolve_index(check.scopes, sema_name_text(program, check.context, name)) == .Val(index) {
-            check.scopes.frames[check.scopes.bindings[index].frame].parent >= 0
+            b_frame: check.scopes.bindings[index].frame
+            b_frame >= 0 && check.scopes.frames[b_frame].parent >= 0
         } else { false }
         if !local {
             resolved = sema_registration_lookup_name(graph, environment.module_identity, sema_name_text(program, check.context, name))
@@ -1697,16 +1699,22 @@ sema_build_splice_scope: fn(type_delta: ^[InternerDelta], tables: ASTTables, spl
         interned_name_1607_0: sema_intern_name(program, ^check.context, name)
         local: ast_add_expr_ident(^check.tables_own, interned_name_1607_0, span, AST_NODE_GENERATED)
         value: sema_check_expression(^type_delta, tables, local, type_none(), program, environment, ^check) ?? return None
-        if named && value.ty != TYPE_ID_STRING {
-            check.diagnostics.push(sema_error("E3502", span, "`#code` can't paste `#{{{name}}}`, a `{type_name(types_syntax(program.registration_graph.interner, type_delta, value.ty))}`", "a paste in a `Code` value writes a name or a type, and a build spells one as a String", "paste a String that spells the name or type, built from `{name}`"))
-            return None
+        if named {
+            is_expr_info: sema_build_is_named_type(program.registration_graph.interner, type_delta, value.ty, "ExprInfo")
+            is_code: sema_build_is_named_type(program.registration_graph.interner, type_delta, value.ty, "Code")
+            is_code_list: sema_build_is_code_list(program.registration_graph.interner, type_delta, value.ty)
+            is_rule_scalar: check.context.function_name != "build" && (value.ty == TYPE_ID_INT || value.ty == TYPE_ID_BOOL)
+            if value.ty != TYPE_ID_STRING && !is_expr_info && !is_code && !is_code_list && !is_rule_scalar {
+                check.diagnostics.push(sema_error("E3502", span, "`#code` can't paste `#{{{name}}}`, a `{type_name(types_syntax(program.registration_graph.interner, type_delta, value.ty))}`", "a paste in a `Code` value writes a name or a type, and a build spells one as a String", "paste a String that spells the name or type, built from `{name}`"))
+                return None
+            }
         }
         if !named && !sema_build_generate_splice_type(program.registration_graph.interner, type_delta, value.ty) {
             check.diagnostics.push(sema_error("E3502", span, "`b.generate` can't splice `#{{{name}}}`, a `{type_name(types_syntax(program.registration_graph.interner, type_delta, value.ty))}`", "a build local enters the generated items as a literal, and only String, Int and Bool values and lists of them have one", "splice a String, Int or Bool built from `{name}`"))
             return None
         }
         marker: SEMA_BUILD_GENERATE_SPLICE_BASE + splices.markers.len()
-        bound: if named { CtValue.Str{value: "{marker}"} } else { CtValue.Int{value: marker} }
+        bound: if named && value.ty == TYPE_ID_STRING { CtValue.Str{value: "{marker}"} } else { CtValue.Int{value: marker} }
         scope.push(NamedCtValue{name: name, value: bound})
         splices.markers.push(marker)
         splices.args.push(CallArg{convention: AccessConvention.Read, expr: local, span: span, flags: AST_EMPTY_CALL_ARG_FLAGS, label: None, spread: false})
@@ -1756,6 +1764,20 @@ sema_build_generate_splice_type: fn(type_table: Interner, type_delta: [InternerD
         .List(element) -> sema_build_generate_splice_type(type_table, type_delta, element)
         .Float | .Char | .Map(_, _, _) | .Shared(_) | .Option(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .Named(_) | .Never | .Apply(_, _) | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> false
     }
+}
+
+sema_build_is_named_type: fn(type_table: Interner, type_delta: [InternerDelta], ty: TypeID, wanted: String) -> Bool {
+    if types_view(type_table, type_delta, ty) == .Named(name) {
+        return name == wanted || name.ends_with(".{wanted}")
+    }
+    false
+}
+
+sema_build_is_code_list: fn(type_table: Interner, type_delta: [InternerDelta], ty: TypeID) -> Bool {
+    if types_view(type_table, type_delta, ty) == .List(element) {
+        return sema_build_is_named_type(type_table, type_delta, element, "Code")
+    }
+    false
 }
 
 // #5005 build options (BuildOptions.jet): `b.optimize(.O2)` or

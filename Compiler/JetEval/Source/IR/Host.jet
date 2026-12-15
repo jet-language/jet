@@ -15,7 +15,7 @@
 // (jet_eval_ir_type_handle). Rows are read and interned in the batch's
 // own rows (JetEvalNativeProgram.types), whose existing rows are the module's.
 use {
-    jet_foundation.[Span, TComptimeValue, Type, TypeID, comptime_type_id_row, name_column_set, name_column_value, type_name]
+    jet_foundation.[Span, TComptimeField, TComptimeReport, TComptimeValue, TYPE_ID_UNIT, Type, TypeID, comptime_type_id_row, name_column_set, name_column_value, type_name]
     jet_ir.[IRMember, IRModule, IRProgram, IR_OPTION_INT_NONE, ir_align8, ir_comptime_answered_member, ir_constant_row, ir_default_err, ir_enum_def, ir_enum_variant_box_size, ir_fixed_shape, ir_host_literal_row, ir_host_value_row, ir_list_stride, ir_name, ir_option_inline, ir_row_args, ir_row_ty, ir_static_literal_key, ir_struct_members, ir_struct_size, ir_text_row, ir_tid_syntax, ir_tuple_members, ir_type_args, ir_type_def, ir_type_handle_row, ir_type_view, ir_untag, ir_value_type, ir_variant_members]
 }
 
@@ -171,6 +171,12 @@ jet_eval_ir_host_row: fn(types: IRModule, s: ^JetEvalIRState, key: Int) -> Int? 
 // ir_render): its own record, which already is that Err.
 jet_eval_ir_host_answer: fn(s: ^JetEvalIRState, owner: String, method: String, member: String, values: [TComptimeValue], fallible: Bool, impure: Bool, span: Span, file: String, config: ^JetEvalConfig) -> TComptimeValue? {
     if owner == "compiler" { return jet_eval_ir_compiler_query(^s, method, values, span, config) }
+    if owner == "CallTargetRef" && method == "function_info" && values.len() == 1 {
+        return Val(jet_eval_ir_call_target_function_info(values[0], config))
+    }
+    if member == "Code.pasted" && config.build_host_adapter == None {
+        return jet_eval_ir_code_pasted(^s, values)
+    }
     if member == "BuildError.into_err" && values.len() == 1 { return Val(values[0].copy()) }
     if jet_eval_reflection_metadata_supported(owner, method) {
         return jet_eval_ir_host_projection(^s, jet_eval_reflection_answer(owner, method, values))
@@ -222,6 +228,176 @@ jet_eval_ir_host_reply: fn(s: ^JetEvalIRState, reply: JetEvalBuildReply) -> TCom
             None
         }
     }
+}
+
+// On-demand `FunctionInfo` lookup for a lightweight `CallTargetRef`:
+// reads `module` and `name` from the receiver struct and looks up the
+// canonical wire identity (`module.name` or `name`) in `config.target_functions`.
+jet_eval_ir_call_target_function_info: fn(receiver: TComptimeValue, config: JetEvalConfig) -> TComptimeValue {
+    absent: TComptimeValue.Failed{report: TComptimeReport.Clean{ty: TYPE_ID_UNIT}}
+    if receiver == .Struct(_, fields) {
+        ^mod_name: ""
+        ^fn_name: ""
+        loop field in fields {
+            if field.name == "module" && field.value == .String(text) { mod_name = "{text}" }
+            if field.name == "name" && field.value == .String(text) { fn_name = "{text}" }
+        }
+        if fn_name == "" { return absent }
+        wire: if mod_name == "" { fn_name } else { "{mod_name}.{fn_name}" }
+        if config.target_functions.get(wire) == .Val(info) {
+            return TComptimeValue.Present{value: info}
+        }
+    }
+    absent
+}
+
+// Escapes `text` as a Jet string literal (no interpolation holes).
+jet_eval_ir_code_quote_string: fn(text: String) -> String {
+    escaped: text.replace("\\", "\\\\").replace("\"", "\\\"").replace("{{", "{{{{").replace("}}", "}}}}").replace("\n", "\\n").replace("\r", "\\r").replace("\t", "\\t")
+    "\"{escaped}\""
+}
+
+// Evaluates `Code.pasted` inside comptime call-site rules and `#run` blocks:
+// substitutes String, Int, Bool, ExprInfo (via `__expr(idx)` splice handles),
+// and nested Code fragments (renumbering inner splice handles).
+jet_eval_ir_code_pasted: fn(s: ^JetEvalIRState, args: [TComptimeValue]) -> TComptimeValue? {
+    if args.len() == 0 || (args.len() - 1) % 3 != 0 {
+        jet_eval_ir_problem(^s, "a `#code` paste lost its values")
+        return None
+    }
+    ^source: ""
+    ^site: ""
+    ^splices: [TComptimeValue]{}
+    if args[0] == .Struct(st_name, fields) && st_name == "Code" {
+        loop field in fields {
+            if field.name == "source" && field.value == .String(text) { source = "{text}" }
+            if field.name == "site" && field.value == .String(text) { site = "{text}" }
+            if field.name == "splices" && field.value == .List(existing) {
+                loop item in existing {
+                    if item == .Struct(_, ifields) {
+                        ^e_idx: splices.len()
+                        ^e_start: -1
+                        ^e_end: -1
+                        loop ef in ifields {
+                            if ef.name == "index" && ef.value == .Int(pos) { e_idx = pos }
+                            if ef.name == "start" && ef.value == .Int(pos) { e_start = pos }
+                            if ef.name == "end" && ef.value == .Int(pos) { e_end = pos }
+                        }
+                        splices.push(TComptimeValue.Struct{type_name: "CodeSplice", fields: [TComptimeField]{
+                            TComptimeField{name: "index", value: TComptimeValue.Int{value: e_idx}},
+                            TComptimeField{name: "start", value: TComptimeValue.Int{value: e_start}},
+                            TComptimeField{name: "end", value: TComptimeValue.Int{value: e_end}},
+                        }})
+                    }
+                }
+            }
+        }
+    } else {
+        jet_eval_ir_problem(^s, "a `#code` paste lost its source")
+        return None
+    }
+    loop paste in 0..<((args.len() - 1) /% 3) {
+        at: 1 + paste * 3
+        marker: if args[at] == .Int(number) { number } else {
+            jet_eval_ir_problem(^s, "a `#code` paste lost its marker")
+            return None
+        }
+        bare: "{marker}"
+        quoted: "\"{marker}\""
+        val: args[at + 2]
+        if val == .String(text) {
+            if source.contains(quoted) {
+                source = source.replace(quoted, jet_eval_ir_code_quote_string(text))
+            }
+            if source.contains(bare) {
+                source = source.replace(bare, text)
+            }
+        } else if val == .Int(number) {
+            source = source.replace(bare, "{number}")
+        } else if val == .Bool(flag) {
+            source = source.replace(bare, if flag { "true" } else { "false" })
+        } else if val == .Struct(val_name, val_fields) && val_name == "ExprInfo" {
+            ^start: -1
+            ^end: -1
+            loop field in val_fields {
+                if field.name == "span" && field.value == .Struct(_, bounds) {
+                    loop bound in bounds {
+                        if bound.name == "start" && bound.value == .Int(pos) { start = pos }
+                        if bound.name == "end" && bound.value == .Int(pos) { end = pos }
+                    }
+                }
+            }
+            idx: splices.len()
+            splices.push(TComptimeValue.Struct{type_name: "CodeSplice", fields: [TComptimeField]{
+                TComptimeField{name: "index", value: TComptimeValue.Int{value: idx}},
+                TComptimeField{name: "start", value: TComptimeValue.Int{value: start}},
+                TComptimeField{name: "end", value: TComptimeValue.Int{value: end}},
+            }})
+            source = source.replace(bare, "__expr({idx})")
+        } else if val == .Struct(val_name, val_fields) && val_name == "Code" {
+            merged: jet_eval_ir_code_merge_fragment(val_fields, ^splices)
+            source = source.replace(bare, merged)
+        } else if val == .List(items) {
+            ^parts: [String]{}
+            loop item in items {
+                if item == .Struct(item_name, item_fields) && item_name == "Code" {
+                    parts.push(jet_eval_ir_code_merge_fragment(item_fields, ^splices))
+                } else {
+                    jet_eval_ir_problem(^s, "unsupported `#code` list splice item")
+                    return None
+                }
+            }
+            source = source.replace(bare, parts.join(", "))
+        } else {
+            jet_eval_ir_problem(^s, "unsupported `#code` splice value")
+            return None
+        }
+    }
+    Val(TComptimeValue.Struct{type_name: "Code", fields: [TComptimeField]{
+        TComptimeField{name: "source", value: TComptimeValue.String{value: source}},
+        TComptimeField{name: "site", value: TComptimeValue.String{value: site}},
+        TComptimeField{name: "splices", value: TComptimeValue.List{values: splices}},
+    }})
+}
+
+// Appends a nested `Code` fragment's splice handles into `splices`,
+// renumbering `__expr(k)` placeholders in descending order, and returns the
+// trimmed fragment text.
+jet_eval_ir_code_merge_fragment: fn(val_fields: [TComptimeField], splices: ^[TComptimeValue]) -> String {
+    ^inner_source: ""
+    ^inner_starts: [Int]{}
+    ^inner_ends: [Int]{}
+    loop field in val_fields {
+        if field.name == "source" && field.value == .String(text) { inner_source = "{text}" }
+        if field.name == "splices" && field.value == .List(entries) {
+            loop entry in entries {
+                if entry == .Struct(_, efields) {
+                    ^e_start: -1
+                    ^e_end: -1
+                    loop ef in efields {
+                        if ef.name == "start" && ef.value == .Int(pos) { e_start = pos }
+                        if ef.name == "end" && ef.value == .Int(pos) { e_end = pos }
+                    }
+                    inner_starts.push(e_start)
+                    inner_ends.push(e_end)
+                }
+            }
+        }
+    }
+    base: splices.len()
+    ^k: inner_starts.len()
+    loop k > 0 {
+        k -= 1
+        inner_source = inner_source.replace("__expr({k})", "__expr({base + k})")
+    }
+    loop offset in 0..<inner_starts.len() {
+        splices.push(TComptimeValue.Struct{type_name: "CodeSplice", fields: [TComptimeField]{
+            TComptimeField{name: "index", value: TComptimeValue.Int{value: base + offset}},
+            TComptimeField{name: "start", value: TComptimeValue.Int{value: inner_starts[offset]}},
+            TComptimeField{name: "end", value: TComptimeValue.Int{value: inner_ends[offset]}},
+        }})
+    }
+    inner_source.trim().copy()
 }
 
 jet_eval_ir_host_projection: fn(s: ^JetEvalIRState, answer: JetEvalCompilerValueAnswer) -> TComptimeValue? {

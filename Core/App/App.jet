@@ -9,8 +9,7 @@ package: {
     }
 }
 
-// Live bindings live in one process-wide registry below; sync sessions are
-// records of that registry under LIVE_SYNC_SOURCE.
+// Live bindings live in `core.reactive`; sync sessions live in SYNC_CELL below.
 use {
     auth: core.auth
     base64: core.encoding.base64
@@ -20,6 +19,8 @@ use {
     crypto: core.crypto
     live_json: core.encoding.json
     core.encoding.[Decode, Dyn, Encode]
+    reactive: core.reactive
+    core.reactive.[Live, LiveKeyError]
     core.reactive.loadable.[Loadable]
     core.net.ws.[WsConn]
     ws: core.net.ws
@@ -805,6 +806,30 @@ remote_at: fn<S>(address: String, client: String{""}) -> Remote<S> {
     Remote<S>{service: None, address: address.copy(), client: client.copy(), local: false}
 }
 
+/// The names of the methods of the service `S` that an endpoint marker
+/// (`#App.SignedIn`, `#App.Public`) marks, in the order `S` declares them,
+/// read while compiling. A job, a schedule, a webhook, a signing key and an
+/// unmarked method are server-only, so the list never names one; a type with
+/// no marked method lists none.
+///
+/// ```jet
+/// endpoints<AppError>().len() // => 0
+/// ```
+endpoints: fn<S>() -> [String] {
+    names: #run [loop method in S.reflect().methods if app_endpoint_method(method.markers) { method.name.copy() }]
+    names
+}
+
+// Whether `markers` holds an endpoint marker of this module: reflection
+// names a marker by the module that declares it (`app.Public` for a written
+// `#App.Public`), so another module's `Public` never counts.
+priv app_endpoint_method: fn(markers: [MarkerInfo]) -> Bool {
+    loop marker in markers {
+        if marker.identity == "app.SignedIn" || marker.identity == "app.Public" { return true }
+    }
+    false
+}
+
 /// The test host's link between each client and the servers. `disconnect`
 /// cuts client `client` off: until `reconnect`, each call through a Remote made
 /// for it (`remote(service, client: …)`, `remote_at`) fails `.Unreachable`,
@@ -1587,320 +1612,41 @@ priv remote_invalid: fn(text: String) -> [FieldError] {
     errors
 }
 
-// A live binding: one source function applied to one argument list, run as
-// the caller that made it. The compiler builds it from
-// `live(source, args...)` or `subscribe(source, args...)`; `state` reads it.
-// A source may read the database, call over the network and wait, nothing
-// more, so `state` runs on every target that has those, the web included. A
-// call over the network is what a Remote call charges (`Remote.__call`): a
-// TLS connection reads the clock, entropy, the environment and CA files.
-// `run`'s row is the one bound: `__live_bind` and `__live_poll` take their
-// source under it, and the checker holds a `subscribe` source's declared row
-// to `__live_poll`'s.
-Live: struct<T, E> {
-    id: Int,
-    run: fn() -[DB.Read, Net, Time, Rand, Env.Read, FS.Read, State]> T E!,
-    priv acting: Acting?,
-}
+// Live bindings live in `core.reactive`; `app` wires its caller context,
+// page resume tracking, presence settlement, and window wakeups through
+// `reactive.live_hooks` without introducing a cyclic package dependency.
+priv APP_LIVE_HOOKS_INSTALLED: Shared{false}
 
-// One registry binding, named by its source's wire name, its encoded
-// argument list and `caller`, the caller it runs as (`acting_tag`), so two
-// callers never share a result. `value` is the last result, `ok:` or `err:`
-// then its JSON, and empty before the first run; `generation` counts the
-// invalidations that reached the binding; `overtaken` counts its runs in a
-// row that an invalidation overtook, and `held_ns` is the monotonic time
-// until which a stale binding serves its stored result (0: none); `every_ns`
-// is the poll interval (0: none) and `ran_ns` the monotonic time of the last
-// run. `reads` is its read set: the other sources (a table's
-// `core.db.live:<table>`) its runs read (`live_reads`), so a write to any of
-// them re-runs it too.
-priv LiveRecord: struct {
-    id: Int,
-    source: String,
-    key: String,
-    value: String,
-    dirty: Bool,
-    generation: Int,
-    overtaken: Int,
-    held_ns: Int,
-    every_ns: Int,
-    ran_ns: Int,
-    reads: [String],
-    caller: String,
-}
-
-// What `state` reads before it runs a binding: the stored result when it is
-// current, held, or capped (live_current), and the binding's generation then.
-priv LiveCurrent: struct {
-    value: String?,
-    generation: Int,
-}
-
-// `capped` counts the re-runs the per-second cap turned into holds;
-// `window_ns` starts the current second of re-runs and `window_runs` counts
-// the re-runs in it.
-priv LiveRegistry: struct {
-    next_id: Int,
-    invalidations: Int,
-    changes: Int,
-    evictions: Int,
-    ws_pushes: Int,
-    capped: Int,
-    window_ns: Int,
-    window_runs: Int,
-    records: [LiveRecord],
-}
-
-// The live registry lives in a process-wide runtime byte cell; every update
-// reads the cell, edits the decoded registry and installs it only if the cell
-// is unchanged, retrying otherwise, so concurrent callers never lose an update.
-//
-// The compiler checks `live`, `subscribe`, `push` and `invalidate` against
-// their source function and lowers them to the `__live_*` helpers below.
-
-/// Evaluates or returns the cached `Loadable<T, E>` state of `binding`, recording
-/// its reads for live invalidation and SSR resume state.
-///
-/// ```jet
-/// read_live: fn(binding: Live<Int, String>) -> Loadable<Int, String> { state(binding) }
-/// ```
-state: fn<T: [Encode, Decode], E: [Encode, Decode]>(binding: Live<T, E>) -> Loadable<T, E> {
-    resume_note(binding.id)
-    now: rt.clock_mono_ns()
-    seen: live_current(binding.id, now)
-    if seen.value == .Val(text) {
-        if live_value_state<T, E>(text) == .Val(current) { return current }
+priv acting_from_tag: fn(tag: String) -> Acting? {
+    if tag == "system" { return Val(Acting.System) }
+    if tag.starts_with("account:") {
+        return Val(Acting.Account(auth.AccountID.from_string(tag.slice(8, tag.len()))))
     }
-    value: live_run(binding) !! {
-        if live_json.to_string<E>(err) == .Ok(encoded) {
-            live_store(binding.id, "err:{encoded}", now, Val(seen.generation))
-        }
-        return Loadable.Failed(err)
-    }
-    if live_json.to_string<T>(value) == .Ok(encoded) {
-        live_store(binding.id, "ok:{encoded}", now, Val(seen.generation))
-    }
-    Loadable.Loaded(value)
+    None
 }
 
-// Runs `binding`'s source as this task's running binding, so the reads it
-// makes join the binding's read set, and as the caller that made the
-// binding, whoever reads it now. The screen addresses the run asked
-// `presence` of become the ones its caller is present at (live_presence_settle).
-priv live_run: fn<T: [Encode, Decode], E: [Encode, Decode]>(binding: Live<T, E>) -> T E! {
-    me: tasks.current_task()
-    live_run_begin(me, binding.id)
-    acting_begin(me, binding.acting.copy())
-    value: binding.run() !! {
-        acting_end(me)
-        live_presence_settle(binding.id, binding.acting, live_run_end(me))
-        return Err(err)
-    }
-    acting_end(me)
-    live_presence_settle(binding.id, binding.acting, live_run_end(me))
-    Ok(value)
+priv app_install_live_hooks: fn() {
+    if APP_LIVE_HOOKS_INSTALLED.guard_read().value { return }
+    ^flag: APP_LIVE_HOOKS_INSTALLED.guard_edit()
+    if flag.value { return }
+    flag.value = true
+    reactive.live_hooks.install(
+        caller_tag: fn() -[State]> String { acting_tag(acting_now(tasks.current_task())) },
+        on_read: fn(id: Int) -[State]> { resume_note(id) },
+        on_wake: fn(ids: [Int]) -[State, Net, Time]> { app_window_wake(ids) },
+        on_run_begin: fn(caller: String) -[State]> {
+            acting_begin_raw(tasks.current_task(), acting_from_tag(caller))
+        },
+        on_run_end: fn(id: Int, caller: String, asked: [String]) -[State, Net, Time]> {
+            acting_end(tasks.current_task())
+            live_presence_settle(id, acting_from_tag(caller), asked)
+        },
+    )
 }
 
-/// Subscribes a server-side WebSocket `socket` to invalidation notifications for `binding`.
-///
-/// ```jet
-/// subscribe_ws: fn(socket: WsConn, binding: Live<Int, String>) -[Net, State.Read, State.Replace]> { watch(socket, binding) }
-/// ```
-watch: fn<T: [Encode, Decode], E: [Encode, Decode]>(socket: WsConn, binding: Live<T, E>) -[Net, State.Read, State.Replace]> {
-    ws.hub_watch(socket, "live:{binding.id}")
-}
-
-/// `changes` counts stored results that differed from the one before;
-/// `ws_pushes` counts the publishes to the WebSocket live hub: one per
-/// `invalidate` that marked a binding, and one per hold's start and end;
-/// `capped` counts the re-runs the per-second cap held over.
-///
-/// ```jet
-/// stats: live_stats()
-/// stats.starts_with("LiveStats(queries=") // => true
-/// ```
-live_stats: fn() -> String {
-    registry: live_decode(live_cell_load()) ?? return "LiveStats(error=live registry unavailable)"
-    "LiveStats(queries={live_query_count(registry)}, limit={LIVE_MAX_QUERIES}, evictions={registry.evictions}, invalidations={registry.invalidations}, changes={registry.changes}, ws_pushes={registry.ws_pushes}, reruns_per_second={LIVE_MAX_RERUNS_PER_SECOND}, capped={registry.capped})"
-}
-
-// The live bindings of `registry`; sync's session records are not queries.
-priv live_query_count: fn(registry: LiveRegistry) -> Int {
-    ^count: 0
-    loop record in registry.records {
-        if record.source != LIVE_SYNC_SOURCE { count += 1 }
-    }
-    count
-}
-
-// `live(source, args...)`: `args` are the encoded arguments. The binding
-// runs as this task's caller.
-#Builtin.Role(.LiveBind) priv __live_bind: fn<T: [Encode, Decode], E: [Encode, Decode]>(source: String, args: [String], run: ^^fn() -[DB.Read, Net, Time, Rand, Env.Read, FS.Read, State]> T E!) -> Live<T, E> {
-    acting: acting_now(tasks.current_task())
-    Live<T, E>{id: live_register(source, live_key(args), acting_tag(acting), 0), run: run, acting: acting}
-}
-
-// `subscribe(source, args..., every:)`: a binding polled every `every`.
-#Builtin.Role(.LivePoll) priv __live_poll: fn<T: [Encode, Decode], E: [Encode, Decode]>(source: String, args: [String], every: Duration?, run: ^^fn() -[DB.Read, Net, Time, Rand, Env.Read, FS.Read, State]> T E!) -> Live<T, E> {
-    every_ns: if every == .Val(interval) && interval.ns > 0 { interval.ns } else { 0 }
-    acting: acting_now(tasks.current_task())
-    Live<T, E>{id: live_register(source, live_key(args), acting_tag(acting), every_ns), run: run, acting: acting}
-}
-
-// `push(source, args..., value:)` stores `value` as that binding's result,
-// registering the binding when nothing has read it yet. Only the binding of
-// this task's caller gets it: a value one caller computed never reaches
-// another's binding.
-#Builtin.Role(.LivePush) priv __live_push: fn<T: Encode>(source: String, args: [String], value: T) {
-    encoded: live_json.to_string<T>(value) !! return
-    key: live_key(args)
-    id: live_register(source, key, acting_tag(acting_now(tasks.current_task())), 0)
-    live_store(id, "ok:{encoded}", -1, None)
-}
-
-// `invalidate(source, args...)`: exactly that argument list re-runs.
-#Builtin.Role(.LiveInvalidate) priv __live_invalidate: fn(source: String, args: [String]) {
-    live_invalidate(Val(source), Val(live_key(args)), None, 0)
-}
-
-// `invalidate(source)`: every binding of `source` re-runs.
-#Builtin.Role(.LiveInvalidateAll) priv __live_invalidate_all: fn(source: String) {
-    live_invalidate(Val(source), None, None, 0)
-}
-
-// One argument's part of a binding's identity, and one argument of a queued
-// job's call: the argument encoded, or `_`, which no JSON reads, when it
-// doesn't encode, so a job given it fails each run.
-#Builtin.Role(.LiveArg) priv __live_arg: fn<A: Encode>(value: A) -> String {
-    live_json.to_string<A>(value) !! "_"
-}
-
-// A binding's read set, for core.db: while a task runs a binding's source,
-// each table it reads joins that binding's read set, so a write to the table
-// re-runs the binding as it re-runs the table's own bindings. A read the
-// compiler narrowed to the rows a SQL condition holds for joins it as the
-// table narrowed so, `<source>?<condition and values as a JSON list>`, and a
-// write re-runs it only when the condition holds for a row the write changed.
-priv(package) live_reads: module {
-    // Whether this task is running a binding's source, so a database read
-    // it makes belongs to that binding's read set.
-    running: fn() -> Bool { live_running(tasks.current_task()) != None }
-
-    // Adds `source` (a table's `core.db.live:<table>`) to the read set of
-    // the binding this task runs. Recorded before the read runs, so a write
-    // committed after the read always reaches the binding.
-    record: fn(source: String) { live_read_record(source, source) }
-
-    // Adds `source` narrowed by the SQL `condition` over a stored row, with
-    // `values` bound to its `?`s in order, to the read set of the binding
-    // this task runs, unless it read all of `source` already.
-    record_where: fn(source: String, condition: String, values: [String]) {
-        ^fields: [String]{condition.copy()}
-        fields.extend(values.copy())
-        encoded: live_json.to_string<[String]>(fields) !! return live_read_record(source, source)
-        live_read_record(source, "{source}?{encoded}")
-    }
-
-    // The narrowed reads of `source` in the bindings' read sets, each once:
-    // its read-set entry, its condition and the values it binds.
-    narrowed: fn(source: String) -> [{entry: String, condition: String, values: [String]}] {
-        ^out: [{entry: String, condition: String, values: [String]}]{}
-        registry: live_decode(live_cell_load()) ?? return out
-        prefix: "{source}?"
-        ^seen: [String]{}
-        loop record in registry.records {
-            loop read in record.reads {
-                if !read.starts_with(prefix) || seen.contains(read) { skip }
-                seen.push(read.copy())
-                tree: live_json.parse(read.slice(prefix.len(), read.len())) !! skip
-                fields: tree.decode<[String]>() !! skip
-                if fields.len() == 0 { skip }
-                ^values: [String]{}
-                loop at in 1..<fields.len() { values.push(fields[at].copy()) }
-                out.push({entry: read.copy(), condition: fields[0].copy(), values: values})
-            }
-        }
-        out
-    }
-
-    // Marks for a re-run every binding of `source`, every binding that read
-    // all of it, and every one whose read set holds one of the narrowed reads
-    // `held` (`narrowed`): those whose condition holds for a changed row.
-    invalidate: fn(source: String, held: [String]) {
-        live_invalidate(Val(source), None, Val(held), 0)
-    }
-}
-
-// Adds `entry`, a read of `source`, to the read set of the binding this task
-// runs (`live_reads`), unless that binding is `source`'s own or read all of
-// `source` already.
-priv live_read_record: fn(source: String, entry: String) {
-    id: live_running(tasks.current_task()) ?? return
-    loop {
-        seen: live_cell_load()
-        ^registry: live_decode(seen) ?? return
-        index: live_index(registry, id) ?? return
-        reads: registry.records[index].reads
-        if registry.records[index].source == source || reads.contains(source) || reads.contains(entry) {
-            return
-        }
-        registry.records[index].reads.push(entry.copy())  // copy: a lost race retries with the same entry
-        if live_cell_replace(seen, live_encode(registry)) {
-            return
-        }
-    }
-}
-
-// The bindings whose sources are running now, each with its task and the
-// screen addresses its run asked `presence` of so far; a source that reads
-// another binding stacks that binding on its own.
-priv LiveRun: struct {
-    task: TaskID,
-    id: Int,
-    asked: [String],
-}
-
-priv LiveRunning: struct {
-    runs: [LiveRun],
-}
-
-priv LIVE_RUNNING: Shared{LiveRunning{runs: [LiveRun]{}}}
-
-priv live_run_begin: fn(task: TaskID, id: Int) {
-    ^running: LIVE_RUNNING.guard_edit()
-    running.value.runs.push(LiveRun{task: task, id: id, asked: [String]{}})
-}
-
-// Ends `task`'s innermost run and gives the addresses it asked `presence` of.
-priv live_run_end: fn(task: TaskID) -> [String] {
-    ^running: LIVE_RUNNING.guard_edit()
-    ^at: running.value.runs.len()
-    loop at > 0 {
-        at -= 1
-        if task == running.value.runs[at].task {
-            asked: running.value.runs[at].asked.copy()
-            _: running.value.runs.remove(at, .Slot)
-            return asked
-        }
-    }
-    [String]{}
-}
-
-// Adds `address` to what the run of `task`'s innermost binding asked
-// `presence` of; false when `task` runs no binding.
-priv live_presence_ask: fn(task: TaskID, address: String) -> Bool {
-    ^running: LIVE_RUNNING.guard_edit()
-    ^at: running.value.runs.len()
-    loop at > 0 {
-        at -= 1
-        if task == running.value.runs[at].task {
-            if !running.value.runs[at].asked.contains(address) {
-                running.value.runs[at].asked.push(address.copy())
-            }
-            return true
-        }
-    }
-    false
+priv acting_begin_raw: fn(task: TaskID, acting: Acting?) {
+    ^runs: ACTING.guard_edit()
+    runs.value.runs.push(ActingRun{task: task, acting: acting.copy()})
 }
 
 // One account present at a screen address: the latest run of the live
@@ -1927,7 +1673,7 @@ priv live_presence_settle: fn(id: Int, acting: Acting?, asked: [String]) {
     account: if acting == .Val(.Account(who)) { who.raw() } else { "" }
     changed: live_presence_keep(id, account, asked)
     loop address in changed {
-        live_invalidate(Val("{LIVE_PRESENCE_SOURCE}{address}"), None, None, id)
+        reactive.live_registry.invalidate(Val("{LIVE_PRESENCE_SOURCE}{address}"), None, None, id)
     }
 }
 
@@ -1965,11 +1711,10 @@ priv live_present: fn(address: String, asking: String) -> [auth.AccountID] {
     __live_left_settle()
     ^names: [String]{}
     if asking != "" { names.push(asking.copy()) }
-    registry: live_decode(live_cell_load())
     held: APP_PRESENT.guard_read()
     loop entry in held.value {
         if entry.address != address || names.contains(entry.account) { skip }
-        if registry == .Val(bindings) && live_index(bindings, entry.binding) == None { skip }
+        if !reactive.live_registry.has_binding(entry.binding) { skip }
         names.push(entry.account.copy())
     }
     names.sort()
@@ -1996,20 +1741,9 @@ priv live_left: fn(topics: String) {
         id: Int.parse(topic.slice(5, topic.len())) !! skip
         changed: live_presence_keep(id, "", [String]{})
         loop address in changed {
-            live_invalidate(Val("{LIVE_PRESENCE_SOURCE}{address}"), None, None, 0)
+            reactive.live_registry.invalidate(Val("{LIVE_PRESENCE_SOURCE}{address}"), None, None, 0)
         }
     }
-}
-
-// The binding `task` is running now, the innermost when it runs several.
-priv live_running: fn(task: TaskID) -> Int? {
-    running: LIVE_RUNNING.guard_edit()
-    ^at: running.value.runs.len()
-    loop at > 0 {
-        at -= 1
-        if running.value.runs[at].task == task { return Val(running.value.runs[at].id) }
-    }
-    None
 }
 
 // A page's resume state. While a task renders a page (`resume.render`),
@@ -2036,6 +1770,7 @@ priv(package) resume: module {
     // carries as the bindings of this task's caller, and gives how many it
     // stored.
     seed: fn(page: String) -> Int {
+        app_install_live_hooks()
         open: page.partition(RESUME_OPEN)
         if open.sep == "" { return 0 }
         script: open.tail.partition("</script>")
@@ -2044,9 +1779,9 @@ priv(package) resume: module {
         caller_tag: acting_tag(acting_now(tasks.current_task()))
         ^stored: 0
         loop read in reads {
-            id: live_register(read.source, read.key, caller_tag, 0)
+            id: reactive.live_registry.register(read.source, read.key, caller_tag, 0)
             if id == 0 { skip }
-            live_store(id, read.value, -1, None)
+            reactive.live_registry.store(id, read.value, -1, None)
             stored += 1
         }
         stored
@@ -2074,6 +1809,7 @@ priv AppResumeReads: struct {
 priv APP_RESUME_READS: Shared{[AppResumeReads]{}}
 
 priv resume_begin: fn(task: TaskID) {
+    app_install_live_hooks()
     ^held: APP_RESUME_READS.guard_edit()
     held.value.push(AppResumeReads{task: task, ids: [Int]{}})
 }
@@ -2100,7 +1836,7 @@ priv resume_note: fn(id: Int) {
         return
     }
     me: tasks.current_task()
-    if live_running(me) != None {
+    if reactive.live_registry.running(me) != None {
         return
     }
     ^held: APP_RESUME_READS.guard_edit()
@@ -2124,12 +1860,8 @@ priv resume_rendering: fn() -> Bool {
 // it has one and no write made it stale.
 priv resume_script: fn(ids: [Int]) -> String {
     ^reads: [AppResumed]{}
-    registry: live_decode(live_cell_load()) ?? return "{RESUME_OPEN}[]</script>"
-    loop id in ids {
-        index: live_index(registry, id) ?? skip
-        record: registry.records[index]
-        if record.value == "" || record.dirty { skip }
-        reads.push(AppResumed{source: record.source.copy(), key: record.key.copy(), value: record.value.copy()})
+    loop rec in reactive.live_registry.resumed(ids) {
+        reads.push(AppResumed{source: rec.source, key: rec.key, value: rec.value})
     }
     text: live_json.to_string<[AppResumed]>(reads) !! "[]"
     "{RESUME_OPEN}{text.replace("<", "\\u003c")}</script>"
@@ -2221,6 +1953,7 @@ priv acting_within: fn<R, E>(acting: Acting?, run: fn() -> R E!) -> R E! {
 }
 
 priv acting_begin: fn(task: TaskID, acting: Acting?) {
+    app_install_live_hooks()
     ^runs: ACTING.guard_edit()
     runs.value.runs.push(ActingRun{task: task, acting: acting.copy()})
 }
@@ -2991,7 +2724,7 @@ App: struct {
             me: tasks.current_task()
             resume_begin(me)
             shown: graph.__open(screen, fields)
-            live_drop(app_graph_route_data(resume_end(me)))
+            reactive.live_registry.drop(app_graph_route_data(resume_end(me)))
             if shown != None { return true }
         }
         app_link_lost(link)
@@ -3374,7 +3107,7 @@ App: struct {
         me: tasks.current_task()
         resume_begin(me)
         _: graph.__open(screen, fields)
-        live_drop(app_graph_route_data(resume_end(me)))
+        reactive.live_registry.drop(app_graph_route_data(resume_end(me)))
     }
 
     // `app.current<V>()` as the compiler lowers it: the state of the current
@@ -3494,11 +3227,12 @@ App: struct {
     // accounts present change, as a live query does; asked elsewhere, it only
     // reads them.
     __presence: fn(address: String) -> [auth.AccountID] {
+        app_install_live_hooks()
         ^asking: ""
-        if maybe_caller() == .Val(account) && live_presence_ask(tasks.current_task(), address) {
+        if maybe_caller() == .Val(account) && reactive.live_registry.ask_presence(tasks.current_task(), address) {
             asking = account.raw()
             source: "{LIVE_PRESENCE_SOURCE}{address}"
-            live_read_record(source, source)
+            reactive.live_reads.record(source)
         }
         live_present(address, asking)
     }
@@ -4177,8 +3911,8 @@ priv resume_test_runs: fn() -> Int {
 
 // The resume test's view: one read, drawn in each of its states.
 priv resume_test_view: fn() -> String {
-    binding: __live_bind<Int, AppError>("app.resume_test_square", [String]{"7"}, fn() { resume_test_square()! })
-    if state(binding) == {
+    binding: reactive.live_registry.bind<Int, AppError>("app.resume_test_square", [String LiveKeyError!]{Ok("7")}, fn() { resume_test_square()! })
+    if reactive.state(binding) == {
         .Loaded(value) -> "<p>{value}</p>"
         .Failed(_) -> "<p>failed</p>"
         .Idle | .Loading -> "<p>loading</p>"
@@ -4201,7 +3935,7 @@ priv resume_test_view: fn() -> String {
     // the client runs it itself.
     stale: resume.render(fn() {
         shown: resume_test_view()
-        __live_invalidate("app.resume_test_square", [String]{"7"})
+        reactive.live_registry.invalidate_exact("app.resume_test_square", [String LiveKeyError!]{Ok("7")})
         shown
     })
     assert_eq(stale, "<p>49</p>{RESUME_OPEN}[]</script>")
@@ -4534,7 +4268,7 @@ priv app_link_lost: fn(link: String) -> Bool {
     ^fields: [String:String]{}
     fields[C_APP_LOST_LINK] = link.copy()
     _: app_graph_open("", fields)
-    live_drop(app_graph_route_data([Int]{}))
+    reactive.live_registry.drop(app_graph_route_data([Int]{}))
     false
 }
 
@@ -5148,7 +4882,7 @@ priv app_resume_start: fn(pending_resume: Shared<AppResume>?) -[Net, Time, Rand,
 // one.
 priv app_resume_run: fn(pending_resume: Shared<AppResume>?) -[Net, Time, Rand, Env.Read, FS.Read, State]> {
     queue_resume()
-    live_invalidate(None, None, None, 0)
+    reactive.live_registry.invalidate(None, None, None, 0)
     on_resume: pending_resume.copy() ?? return
     held: on_resume.guard_read()
     app_resume_once(held.value.run)
@@ -7664,7 +7398,7 @@ priv app_window_tree: fn(now: AppCurrent?) -[FS.Read, Net, State]> UINode {
     ui.saved_scope_begin(app_saved_scope_key(current))
     shown: App{title: app_graph_title()}.__open(screen, current.fields)
     ui.saved_scope_end()
-    live_drop(app_graph_route_data(resume_end(me)))
+    reactive.live_registry.drop(app_graph_route_data(resume_end(me)))
     shown ?? ui.box([UINode]{})
 }
 
@@ -8011,12 +7745,12 @@ priv app_lifecycle_test_hear: fn(moment: AppMoment) -> [String] {
 }
 
 #Test("the app resumes re-running every live binding, and a failed resume with no window joins the notices") {
-    binding: __live_bind<Int, AppError>("app.test.resumed", [String]{}, fn() { resume_test_square()! })
-    _: state(binding)
-    assert(live_current(binding.id, rt.clock_mono_ns()).value != None, "a binding just read is current")
+    binding: reactive.live_registry.bind<Int, AppError>("app.test.resumed", [String LiveKeyError!]{}, fn() { resume_test_square()! })
+    _: reactive.state(binding)
+    assert(reactive.live_registry.is_current(binding.id, rt.clock_mono_ns()), "a binding just read is current")
     before: notices().len()
     app_resume_run(Val(Shared{AppResume{run: fn() Notice! { Err(Notice{text: "Couldn't refresh the board"}) }}}))
-    assert(live_current(binding.id, rt.clock_mono_ns()).value == None, "coming back made the binding re-run")
+    assert(!reactive.live_registry.is_current(binding.id, rt.clock_mono_ns()), "coming back made the binding re-run")
     after: notices()
     assert_eq(after.len(), before + 1)
     assert_eq(after[after.len() - 1].text, "Couldn't refresh the board")
@@ -8421,7 +8155,7 @@ priv PRESENCE_TEST_REFUSED: Shared{[String]{}}
 // the task at `/tasks/7` open.
 priv presence_test_bind: fn(account: String) -> Live<String, AppError> {
     as_caller(auth.AccountID.from_string(account), fn() {
-        __live_bind<String, AppError>("app.test.presence", [String]{account.copy()}, fn() {
+        reactive.live_registry.bind<String, AppError>("app.test.presence", [String LiveKeyError!]{Ok(account.copy())}, fn() {
             who: maybe_caller() ?? return Err(AppError.Invalid)
             if PRESENCE_TEST_REFUSED.guard_read().value.contains(who.raw()) {
                 return Err(AppError.Unsupported)
@@ -8434,7 +8168,7 @@ priv presence_test_bind: fn(account: String) -> Live<String, AppError> {
 }
 
 priv presence_test_read: fn(binding: Live<String, AppError>) -> String {
-    if state(binding) == {
+    if reactive.state(binding) == {
         .Loaded(names) -> names
         .Failed(_) -> "refused"
         .Idle | .Loading -> "pending"
@@ -8457,7 +8191,7 @@ priv presence_test_refuse: fn(account: String) {
     assert_eq(presence_test_read(ben), "ann,ben")
     assert_eq(presence_test_read(ann), "ann,ben")
     presence_test_refuse("ben")
-    __live_invalidate("app.test.presence", [String]{"ben"})
+    reactive.live_registry.invalidate_exact("app.test.presence", [String LiveKeyError!]{Ok("ben")})
     assert_eq(presence_test_read(ben), "refused")
     assert_eq(presence_test_read(ann), "ann")
     ^asked: [String]{}
@@ -8468,7 +8202,7 @@ priv presence_test_refuse: fn(account: String) {
 // `account`'s binding of who has the task at `/tasks/8` open.
 priv presence_left_test_bind: fn(account: String) -> Live<String, AppError> {
     as_caller(auth.AccountID.from_string(account), fn() {
-        __live_bind<String, AppError>("app.test.presence_left", [String]{account.copy()}, fn() {
+        reactive.live_registry.bind<String, AppError>("app.test.presence_left", [String LiveKeyError!]{Ok(account.copy())}, fn() {
             ^names: [String]{}
             loop present in App.__presence("/tasks/8") { names.push(present.raw()) }
             Ok(names.join(","))
@@ -9102,16 +8836,349 @@ priv RemoteArgs: struct {
     __ran: fn<R>(self, _value: R) -> String { "" }
 }
 
-// A job's call, as the compiler lowers `enqueue(fn() { self.method(args)
-// })`: `name` names the job, `args` are its arguments, each encoded
-// (`__live_arg`), `retries` are its `#App.Job`'s, and `run` decodes the
-// arguments and calls the method on a copy of the service. Queued in a call,
-// the job runs once the call commits (`transactions`); queued outside one,
-// it runs at once, on a task of its own.
-#Builtin.Role(.AppEnqueue) priv __enqueue: fn(name: String, args: [String], retries: Int, run: ^^fn(RemoteArgs) -> String [FieldError]!) {
+/// Queues one call of an `#App.Job` method of the current service to run after
+/// the active call commits (or immediately on a task of its own outside one).
+#AppEnqueueRule
+enqueue: fn<R>(_run: fn() -> R) {}
+
+// A job's call, as `AppEnqueueRule` lowers `enqueue(fn() { self.method(args)
+// })`: `name` names the job, `args` are its strictly encoded arguments,
+// `retries` are its `#App.Job`'s, and `run` decodes the arguments and calls
+// the method on a copy of the service. Fails closed without queueing if any
+// argument failed to encode.
+priv __enqueue_arg: fn<A: Encode>(source: String, index: Int, value: A) -> String LiveKeyError! {
+    reactive.live_encode_arg_strict(source, index, value)
+}
+
+priv __enqueue_strict: fn(name: String, args: [String LiveKeyError!], retries: Int, run: ^^fn(RemoteArgs) -> String [FieldError]!) {
+    ^encoded: [String]{}
+    loop item in args {
+        text: item !! return
+        encoded.push(text)
+    }
+    __enqueue(name, encoded, retries, run)
+}
+
+// Queued in a call, the job runs once the call commits (`transactions`);
+// queued outside one, it runs at once, on a task of its own.
+priv __enqueue: fn(name: String, args: [String], retries: Int, run: ^^fn(RemoteArgs) -> String [FieldError]!) {
     job: CallJob{name: name.copy(), args: "[{args.join(",")}]", retries: retries, run: Shared{CallJobCall{call: run.move()}}}
     call: transactions.current() ?? return job_start(job, "", None, 0)
     transactions.enqueue(call, job)
+}
+
+priv APP_JOB_DEFAULT_RETRIES: 5
+
+priv EnqueueNotOneJobCall: struct {
+    found: String,
+
+    impl Diagnostic {
+        code: "E2817",
+        safety_class: .Soundness,
+        safety_reason: "A queued job is kept as its job's name and its encoded arguments, to run after its call commits; a closure that did anything else would run work the outbox does not record and that a retry could not repeat.",
+        expert_path: "none: a method marked `#App.Job` is the form for work that runs after a call commits",
+        stage: [.Compile],
+        meaning: "An `app.enqueue` closure that is not one call of an `#App.Job` method of its service with codable arguments",
+        detail: true,
+
+        what: fn(self) -> String {
+            "This `app.enqueue` call does not queue one call of an `#App.Job` method of its service: {self.found}."
+        }
+
+        why: fn(self) -> String {
+            "A queued job is stored in its call's transaction as the job's name and its arguments, encoded where `enqueue` is called, and runs after the call commits, again after a failure; only one call of a job method with codable arguments can be stored and run again so."
+        }
+
+        fix: fn(self) -> String {
+            "Make the closure's whole body one call, `self.method(args)`, in a method of the service, where `method` is marked `#App.Job` and each argument's type derives `Encode` and `Decode`."
+        }
+    }
+}
+
+priv AppEnqueueShapeError: struct {
+    what_text: String,
+    why_text: String,
+    fix_text: String,
+
+    impl Diagnostic {
+        code: "E0104",
+        what: fn(self) -> String { self.what_text.copy() }
+        why: fn(self) -> String { self.why_text.copy() }
+        fix: fn(self) -> String { self.fix_text.copy() }
+    }
+}
+
+priv app_enqueue_is_metadata: fn(expr: ExprInfo) -> Bool {
+    if expr.kind != .Other { return false }
+    expr.text == "callee_body" || expr.text == "fn_body" || expr.text == "type_shape" || expr.text.starts_with("call_extern:") || expr.text.starts_with("type_arg:") || expr.text.starts_with("label:") || expr.text == "spread"
+}
+
+priv app_enqueue_has_type_args: fn(expr: ExprInfo) -> Bool {
+    loop child in expr.args {
+        if child.kind == .Other && child.text.starts_with("type_arg:") { return true }
+    }
+    false
+}
+
+priv app_enqueue_has_spread: fn(expr: ExprInfo) -> Bool {
+    if expr.kind == .Other && expr.text == "spread" { return true }
+    loop child in expr.args {
+        if child.kind == .Other && child.text == "spread" { return true }
+    }
+    false
+}
+
+priv app_enqueue_lambda_body: fn(lambda: ExprInfo) -> ExprInfo? {
+    if lambda.kind != .Lambda || lambda.args.len() == 0 { return None }
+    loop child in lambda.args {
+        if child.kind == .Param { return None }
+    }
+    body: lambda.args[lambda.args.len() - 1]
+    if body.kind == .Block {
+        if body.args.len() == 1 {
+            stmt: body.args[0]
+            if stmt.kind == .Let || (stmt.kind == .Other && (stmt.text == "loop" || stmt.text == "return" || stmt.text == "assign" || stmt.text == "assign_other")) {
+                return None
+            }
+            return Val(stmt.copy())
+        }
+        return None
+    }
+    Val(body.copy())
+}
+
+priv app_enqueue_is_builtin_codable: fn(name: String) -> Bool {
+    name == "Int" || name == "Float" || name == "Bool" || name == "String" || name == "Char" || name == "Unit" || name == "U8" || name == "U16" || name == "U32" || name == "U64" || name == "I8" || name == "I16" || name == "I32" || name == "I64" || name == "F32" || name == "F64"
+}
+
+priv app_enqueue_type_codable: fn(ty: Type) -> Bool {
+    if ty.kind == {
+        .Number(_, _) -> true
+        .Builtin -> app_enqueue_is_builtin_codable(ty.name)
+        .Struct | .Enum | .Distinct | .Union | .Quantity -> true
+        .List | .Option | .FixedList | .Map | .Tuple -> {
+            if ty.generic_bindings.len() == 0 { return true }
+            loop binding in ty.generic_bindings {
+                if !app_enqueue_type_codable(binding.type) { return false }
+            }
+            true
+        }
+        .Trait | .Result | .Shared | .Function | .Range | .TraitObject -> false
+    }
+}
+
+priv app_enqueue_missing_codec: fn(ty: Type, _expr: ExprInfo?) -> String {
+    if !app_enqueue_type_codable(ty) { return "Encode" }
+    ""
+}
+
+priv app_enqueue_retries: fn(info: FunctionInfo) -> Int {
+    loop marker in info.markers {
+        if marker.name == "App.Job" || marker.name == "Job" || marker.identity.ends_with(".Job") {
+            loop arg in marker.args {
+                if arg.name == "retries" {
+                    if Int.parse(arg.value_text.trim()) == .Ok(n) { return n }
+                }
+            }
+        }
+    }
+    APP_JOB_DEFAULT_RETRIES
+}
+
+priv AppEnqueueRule: struct {
+    impl Marker {
+        sites: [.Function],
+        reports: [EnqueueNotOneJobCall, AppEnqueueShapeError],
+
+        check: fn(self, call: CompilerCall) {
+            if call.args.len() == 0 {
+                reject(EnqueueNotOneJobCall{found: "it is given no closure"})
+                return
+            }
+            if call.args.len() > 1 {
+                reject(EnqueueNotOneJobCall{found: "arguments follow its closure, but its one call gives them"})
+                return
+            }
+            first_arg: call.args[0]
+            if first_arg.label != None || (first_arg.expr == .Val(node) && app_enqueue_has_spread(node)) {
+                reject(EnqueueNotOneJobCall{found: "its closure is not passed on its own"})
+                return
+            }
+            lambda: first_arg.expr ?? {
+                reject(EnqueueNotOneJobCall{found: "it is given no closure"})
+                return
+            }
+            if lambda.kind != .Lambda {
+                reject(EnqueueNotOneJobCall{found: "it is given no closure"})
+                return
+            }
+            loop child in lambda.args {
+                if child.kind == .Param {
+                    reject(EnqueueNotOneJobCall{found: "its closure takes parameters"})
+                    return
+                }
+            }
+            body: app_enqueue_lambda_body(lambda) ?? {
+                reject(EnqueueNotOneJobCall{found: "its closure's body is not one call"})
+                return
+            }
+            inner: if body.kind == .Try && body.args.len() == 1 { body.args[0].copy() } else { body }
+            if inner.kind != .Method || inner.args.len() == 0 {
+                reject(EnqueueNotOneJobCall{found: "its closure's body is not a method call on `self`"})
+                return
+            }
+            if app_enqueue_has_type_args(inner) {
+                reject(EnqueueNotOneJobCall{found: "its call has type arguments"})
+                return
+            }
+            receiver: inner.args[0]
+            if receiver.kind != .Name || receiver.text != "self" {
+                reject(EnqueueNotOneJobCall{found: "its call of `{inner.text}` is not on `self`"})
+                return
+            }
+            target: inner.target ?? {
+                reject(EnqueueNotOneJobCall{found: "`{inner.text}` is not an `#App.Job` method"})
+                return
+            }
+            if !target.has_marker("App.Job") {
+                reject(EnqueueNotOneJobCall{found: "`{target.name}` is not an `#App.Job` method"})
+                return
+            }
+            ^method_args: [ExprInfo]{}
+            loop idx in 1..<inner.args.len() {
+                child: inner.args[idx]
+                if child.kind == .Other && child.text == "spread" {
+                    reject(EnqueueNotOneJobCall{found: "an argument of `{inner.text}` is not passed in its place"})
+                    return
+                }
+                if app_enqueue_is_metadata(child) { skip }
+                method_args.push(child.copy())
+            }
+            if target.function_info() == .Val(info) {
+                param_offset: if info.signature.params.len() > 0 && info.signature.params[0].name == "self" { 1 } else { 0 }
+                expected_arity: info.signature.params.len() - param_offset
+                if method_args.len() != expected_arity {
+                    reject(AppEnqueueShapeError{
+                        what_text: "`{target.name}` expects {expected_arity} arguments, got {method_args.len()}",
+                        why_text: "each parameter of the queued `#App.Job` method receives one argument",
+                        fix_text: "pass all {expected_arity} arguments of `{target.name}`",
+                    })
+                    return
+                }
+                loop idx in 0..<expected_arity {
+                    param: info.signature.params[idx + param_offset]
+                    arg_node: method_args[idx]
+                    missing: app_enqueue_missing_codec(param.type, Val(arg_node))
+                    if missing != "" {
+                        reject(EnqueueNotOneJobCall{found: "parameter `{param.name}` of `{target.name}` has the type `{param.type.name}`, which isn't `{missing}`"})
+                        return
+                    }
+                }
+            }
+        }
+
+        lower: fn(self, call: CompilerCall) -> Code? {
+            if call.args.len() != 1 { return None }
+            lambda: call.args[0].expr ?? return None
+            body: app_enqueue_lambda_body(lambda) ?? return None
+            inner: if body.kind == .Try && body.args.len() == 1 { body.args[0].copy() } else { body }
+            if inner.kind != .Method || inner.args.len() == 0 { return None }
+            receiver: inner.args[0]
+            target: inner.target ?? return None
+            if !target.has_marker("App.Job") { return None }
+            wire: target.wire()
+            method_name: inner.text.copy()
+            ^method_args: [ExprInfo]{}
+            loop idx in 1..<inner.args.len() {
+                child: inner.args[idx]
+                if app_enqueue_is_metadata(child) { skip }
+                method_args.push(child.copy())
+            }
+            ^retries: APP_JOB_DEFAULT_RETRIES
+            ^is_result: false
+            ^param_type_names: [String]{}
+            if target.function_info() == .Val(info) {
+                retries = app_enqueue_retries(info)
+                is_result = info.failure_contract.ends_with("!")
+                param_offset: if info.signature.params.len() > 0 && info.signature.params[0].name == "self" { 1 } else { 0 }
+                loop idx in param_offset..<info.signature.params.len() {
+                    param_type_names.push(info.signature.params[idx].type.name.copy())
+                }
+            } else {
+                loop arg_node in method_args {
+                    param_type_names.push(arg_node.type.name.copy())
+                }
+            }
+            ^binds: #code {
+                __service: (#{receiver}).copy()
+                ^__keys: [String LiveKeyError!]{}
+            }
+            ^decoded_names: [String]{}
+            ^decoded_refs: [Code]{}
+            loop idx in 0..<method_args.len() {
+                arg_expr: method_args[idx]
+                arg_name: "__a{idx}"
+                arg_ref: #code { __ident(#{arg_name}) }
+                binds = #code {
+                    #{binds}
+                    #{arg_name}: #{arg_expr}
+                    __keys.push(__enqueue_arg(#{wire}, #{idx}, #{arg_ref}))
+                }
+                dec_name: "__d{idx}"
+                decoded_names.push(dec_name.copy())
+                decoded_refs.push(#code { __ident(#{dec_name}) })
+            }
+            if method_args.len() == 0 {
+                if is_result {
+                    return Val(#code {
+                        #{binds}
+                        __enqueue_strict(#{wire}, __keys, #{retries}, fn(__args: RemoteArgs) -> String [FieldError]! {
+                            __value: __service.#{method_name}() !! return Ok(__args.__failed(err))
+                            Ok(__args.__ran(__value))
+                        })
+                    })
+                }
+                return Val(#code {
+                    #{binds}
+                    __enqueue_strict(#{wire}, __keys, #{retries}, fn(__args: RemoteArgs) -> String [FieldError]! {
+                        __value: __service.#{method_name}()
+                        Ok(__args.__ran(__value))
+                    })
+                })
+            }
+            first_dec_name: decoded_names[0]
+            first_dec_ty: param_type_names[0]
+            ^decodes: #code {
+                #{first_dec_name}: __args.__take<#{first_dec_ty}>(0)!
+            }
+            loop idx in 1..<method_args.len() {
+                dec_name: decoded_names[idx]
+                dec_ty: param_type_names[idx]
+                decodes = #code {
+                    #{decodes}
+                    #{dec_name}: __args.__take<#{dec_ty}>(#{idx})!
+                }
+            }
+            if is_result {
+                return Val(#code {
+                    #{binds}
+                    __enqueue_strict(#{wire}, __keys, #{retries}, fn(__args: RemoteArgs) -> String [FieldError]! {
+                        #{decodes}
+                        __value: __service.#{method_name}(#{decoded_refs}) !! return Ok(__args.__failed(err))
+                        Ok(__args.__ran(__value))
+                    })
+                })
+            }
+            Val(#code {
+                #{binds}
+                __enqueue_strict(#{wire}, __keys, #{retries}, fn(__args: RemoteArgs) -> String [FieldError]! {
+                    #{decodes}
+                    __value: __service.#{method_name}(#{decoded_refs})
+                    Ok(__args.__ran(__value))
+                })
+            })
+        }
+    }
 }
 
 // The wait before a failed job's next run, in milliseconds: half a second
@@ -9988,7 +10055,7 @@ priv jobs_seen: fn(seen: Shared<[String]>) -> [String] {
     assert(transactions.end(rolled, false))
     committed: transactions.begin() ?? panic("no call is open")
     transactions.join(committed, fn(_: Bool) { true }, outbox())
-    __enqueue("app.Test.flaky", [String]{__live_arg<Int>(2)}, 1, flaky)
+    __enqueue("app.Test.flaky", [String]{reactive.live_encode_arg_strict<Int>("app.Test.flaky", 0, 2) !! ""}, 1, flaky)
     __enqueue("app.Test.failing", [String]{}, 1, failing)
     assert(transactions.end(committed, true))
     loop _ in 0..<1000 {
@@ -10007,379 +10074,13 @@ priv jobs_seen: fn(seen: Shared<[String]>) -> [String] {
     assert_eq(never_ran.value, 0)
 }
 
-priv LIVE_MAX_QUERIES: 1024
-
-priv LIVE_MAX_PAYLOAD: 4194304
-
-// A binding whose runs this many times in a row were overtaken serves its
-// stale result for a hold before it runs again.
-priv LIVE_HOLD_AFTER: 2
-
-// The shortest hold, in nanoseconds; a run that took longer holds as long as
-// it took, so a binding over a busy table spends at most half its time
-// running.
-priv LIVE_HOLD_MIN_NS: 100000000
-
-// The re-runs a server makes in one second, over all its bindings; a binding
-// due past them serves its stored result until the next second.
-priv LIVE_MAX_RERUNS_PER_SECOND: 1000
-
-priv LIVE_RERUN_WINDOW_NS: 1000000000
-
-// The registry source of sync's session records: a session keeps its
-// generation and document as the record's value.
-priv LIVE_SYNC_SOURCE: "app.sync"
-
-// The encoded registry, in one process-wide cell. A replacement installs only
-// while the cell still holds the bytes its caller read, so a concurrent change
-// makes the caller retry instead of being lost. Inside a deterministic world
-// the registry is the World's own cell instead, starting empty, so a world and
-// its tasks never read or change the process registry.
 priv LiveCell: struct {
     bytes: [U8],
-}
-
-priv LIVE_CELL: Shared{LiveCell{bytes: [U8]{}}}
-
-priv live_cell_load: fn() -> [U8] {
-    if world_rt.world_store_load("app.live") == .Val(bytes) { return bytes }
-    LIVE_CELL.bytes
-}
-
-priv live_cell_replace: fn(expected: [U8], replacement: ^^[U8]) -> Bool {
-    if world_rt.world_store_replace("app.live", expected, replacement) == .Val(replaced) {
-        return replaced
-    }
-    ^cell: LIVE_CELL.guard_edit()
-    if cell.value.bytes != expected { return false }
-    cell.value.bytes = replacement.move()
-    true
-}
-
-priv live_key: fn(args: [String]) -> String { "[{args.join(",")}]" }
-
-// The id of the binding named by `source`, `key` and `caller` (acting_tag),
-// registered when absent; a full registry evicts its oldest binding. Two
-// registrations of one binding poll at the shorter interval. 0 when the
-// registry is unavailable.
-priv live_register: fn(source: String, key: String, caller_tag: String, every_ns: Int) -> Int {
-    loop {
-        seen: live_cell_load()
-        ^registry: live_decode(seen) ?? return 0
-        ^found: 0
-        loop index in 0..<registry.records.len() {
-            if registry.records[index].source != source || registry.records[index].key != key || registry.records[index].caller != caller_tag {
-                skip
-            }
-            found = registry.records[index].id
-            current: registry.records[index].every_ns
-            if every_ns <= 0 || (current > 0 && current <= every_ns) { return found }
-            registry.records[index].every_ns = every_ns
-        }
-        if found == 0 {
-            found = registry.next_id + 1
-            registry.next_id = found
-            if live_query_count(registry) >= LIVE_MAX_QUERIES {
-                ^kept: [LiveRecord]{}
-                ^evicted: false
-                loop record in registry.records {
-                    if !evicted && record.source != LIVE_SYNC_SOURCE {
-                        evicted = true
-                        skip
-                    }
-                    kept.push(record)
-                }
-                registry.records = kept
-                registry.evictions += 1
-            }
-            // copy: a lost race retries with the same source, key and caller
-            registry.records.push(LiveRecord{id: found, source: source.copy(), key: key.copy(), value: "", dirty: false, generation: 0, overtaken: 0, held_ns: 0, every_ns: every_ns, ran_ns: 0, reads: [String]{}, caller: caller_tag.copy()})
-        }
-        if live_cell_replace(seen, live_encode(registry)) { return found }
-    }
-}
-
-// Removes the bindings `ids` from the registry with their stored results
-// and read sets: the data of a screen that left. A screen that reads one
-// again registers it anew and runs its source.
-priv live_drop: fn(ids: [Int]) {
-    if ids.len() == 0 {
-        return
-    }
-    loop {
-        seen: live_cell_load()
-        ^registry: live_decode(seen) ?? return
-        ^kept: [LiveRecord]{}
-        loop record in registry.records {
-            if record.source == LIVE_SYNC_SOURCE || !ids.contains(record.id) { kept.push(record) }
-        }
-        registry.records = kept
-        if live_cell_replace(seen, live_encode(registry)) {
-            return
-        }
-    }
-}
-
-// The stored result of binding `id` when it is current at `now`, or stale
-// but held, and its generation; None when the binding must re-run. A re-run
-// takes one of this second's LIVE_MAX_RERUNS_PER_SECOND; once they are spent,
-// the stored result is held until the next second, its start published as a
-// hold's is (live_store), so watchers read again when it ends and every write
-// before then costs the one re-run that follows it. A first run is not capped:
-// it has no result to hold.
-priv live_current: fn(id: Int, now: Int) -> LiveCurrent {
-    loop {
-        seen: live_cell_load()
-        ^registry: live_decode(seen) ?? return LiveCurrent{value: None, generation: 0}
-        index: live_index(registry, id) ?? return LiveCurrent{value: None, generation: 0}
-        generation: registry.records[index].generation
-        if registry.records[index].value == "" {
-            return LiveCurrent{value: None, generation: generation}
-        }
-        dirty: registry.records[index].dirty
-        held: now < registry.records[index].held_ns
-        every_ns: registry.records[index].every_ns
-        polled: every_ns > 0 && now - registry.records[index].ran_ns >= every_ns
-        if held || (!dirty && !polled) {
-            return LiveCurrent{value: Val(registry.records[index].value.copy()), generation: generation}  // copy: the registry snapshot is dropped here
-        }
-        if now - registry.window_ns >= LIVE_RERUN_WINDOW_NS {
-            registry.window_ns = now
-            registry.window_runs = 0
-        }
-        ^hold_event: ""
-        if registry.window_runs < LIVE_MAX_RERUNS_PER_SECOND { registry.window_runs += 1 } else {
-            ends: registry.window_ns + LIVE_RERUN_WINDOW_NS
-            registry.records[index].held_ns = ends
-            registry.capped += 1
-            registry.ws_pushes += 1
-            hold_event = live_event(id, Val(live_hold_ms(ends - now)))
-        }
-        if live_cell_replace(seen, live_encode(registry)) {
-            if hold_event == "" { return LiveCurrent{value: None, generation: generation} }
-            ws.hub_publish("live:{id}", hold_event)
-            return LiveCurrent{value: Val(registry.records[index].value.copy()), generation: generation}  // copy: the registry snapshot is dropped here
-        }
-    }
-}
-
-priv live_value_state: fn<T: [Encode, Decode], E: [Encode, Decode]>(text: String) -> Loadable<T, E>? {
-    if text.starts_with("ok:") {
-        value: live_json.decode<T>(text.slice(3, text.len())) !! return None
-        return Val(Loadable.Loaded(value))
-    }
-    if !text.starts_with("err:") { return None }
-    reason: live_json.decode<E>(text.slice(4, text.len())) !! return None
-    Val(Loadable.Failed(reason))
-}
-
-// Stores `value` as binding `id`'s result; a value that differs from the
-// stored one counts as a change. The binding becomes clean unless `started`,
-// its generation when the run began, is older than its generation now: an
-// invalidation that arrived during the run keeps it stale, so the next read
-// runs it again. From the LIVE_HOLD_AFTER-th such run in a row, the stale
-// result is held: reads serve it until the hold ends (as long as the run took,
-// at least LIVE_HOLD_MIN_NS), and the first read after that runs the source
-// again, so the binding never runs on every read. A hold is never served as
-// current: its start publishes the binding's event with `after_ms`, so a
-// watching client that read the held result reads again once it ends, and the
-// first current result after a hold publishes the event again, so every
-// watcher reads it. A push (`started` None) is current as stored, and one
-// that changes the value wakes the app's window when it shows the binding
-// (`app_window_wake`). `now`, the time the run began, < 0 keeps the last run
-// time.
-priv live_store: fn(id: Int, value: String, now: Int, started: Int?) {
-    if value.len() > LIVE_MAX_PAYLOAD {
-        return
-    }
-    loop {
-        seen: live_cell_load()
-        ^registry: live_decode(seen) ?? return
-        index: live_index(registry, id) ?? return
-        changed: registry.records[index].value != value
-        if changed {
-            registry.records[index].value = value.copy()  // copy: a lost race retries with the same value
-            registry.changes += 1
-        }
-        ^overtaken: false
-        if started == .Val(generation) && registry.records[index].generation != generation {
-            overtaken = true
-        }
-        // The hub event this store publishes: a hold's start or its end.
-        ^hold_event: ""
-        if overtaken {
-            registry.records[index].overtaken += 1
-            if registry.records[index].overtaken >= LIVE_HOLD_AFTER && now >= 0 {
-                ended: rt.clock_mono_ns()
-                took: ended - now
-                hold: if took > LIVE_HOLD_MIN_NS { took } else { LIVE_HOLD_MIN_NS }
-                registry.records[index].held_ns = ended + hold
-                hold_event = live_event(id, Val(live_hold_ms(hold)))
-            }
-        } else {
-            if registry.records[index].held_ns != 0 { hold_event = live_event(id, None) }
-            registry.records[index].dirty = false
-            registry.records[index].overtaken = 0
-            registry.records[index].held_ns = 0
-        }
-        if hold_event != "" { registry.ws_pushes += 1 }
-        if now >= 0 { registry.records[index].ran_ns = now }
-        if live_cell_replace(seen, live_encode(registry)) {
-            if hold_event != "" { ws.hub_publish("live:{id}", hold_event) }
-            if started == None && changed { app_window_wake([Int]{id}) }
-            return
-        }
-    }
-}
-
-// Marks dirty every binding of `source`, or only the one whose key is `key`,
-// or, with no `source`, every binding (sync's session records are none),
-// then publishes each marked binding's invalidation to the WebSocket live
-// hub: topic `live:<id>`, the event `live_event` (with the rest of its hold
-// when the binding is held). Only connections that watch that binding
-// (`watch`) receive it; one that starts watching later first receives the
-// topic's latest. The app's window wakes when it shows one of them
-// (`app_window_wake`). A whole-source invalidation also marks every binding
-// that read `source`: of those that read it narrowed (`live_reads`), only the
-// ones whose narrowed read is in `reached`, when it is given. The binding
-// `skip` (none when 0) is never marked: its own run made the change.
-priv live_invalidate: fn(source: String?, key: String?, reached: [String]?, skip: Int) {
-    loop {
-        seen: live_cell_load()
-        ^registry: live_decode(seen) ?? return
-        now: rt.clock_mono_ns()
-        ^hits: [Int]{}
-        ^events: [String]{}
-        loop index in 0..<registry.records.len() {
-            if registry.records[index].id == skip { skip }
-            if source == .Val(named) {
-                // An exact-key invalidation names one binding of `named`; a
-                // whole-source one also reaches every binding that read it.
-                if registry.records[index].source == named {
-                    if key == .Val(only) && registry.records[index].key != only { skip }
-                } else if key != None || !live_read_hit(registry.records[index].reads, named, reached) {
-                    skip
-                }
-            } else if registry.records[index].source == LIVE_SYNC_SOURCE { skip }
-            registry.records[index].dirty = true
-            registry.records[index].generation += 1
-            id: registry.records[index].id
-            held: registry.records[index].held_ns
-            hits.push(id)
-            events.push(live_event(id, if held > now { Val(live_hold_ms(held - now)) } else { None }))
-        }
-        if hits.len() == 0 {
-            return
-        }
-        registry.invalidations += hits.len()
-        registry.ws_pushes += 1
-        if live_cell_replace(seen, live_encode(registry)) {
-            loop at in 0..<hits.len() { ws.hub_publish("live:{hits[at]}", events[at]) }
-            app_window_wake(hits)
-            return
-        }
-    }
-}
-
-// Whether a binding with read set `reads` read `source`: all of it, or
-// narrowed by a read in `held` (every narrowed read when it is None).
-priv live_read_hit: fn(reads: [String], source: String, held: [String]?) -> Bool {
-    if reads.contains(source) { return true }
-    prefix: "{source}?"
-    loop read in reads {
-        if !read.starts_with(prefix) { skip }
-        if held == .Val(narrowed) && !narrowed.contains(read) { skip }
-        return true
-    }
-    false
-}
-
-// The live hub's event for binding `id`: re-read it, or, while it is held,
-// re-read it after `after_ms`, since a read before then gets its held stale
-// result.
-priv live_event: fn(id: Int, after_ms: Int?) -> String {
-    if after_ms == .Val(ms) {
-        return "{{\"live\":\"invalidate\",\"binding\":{id},\"after_ms\":{ms}}}"
-    }
-    "{{\"live\":\"invalidate\",\"binding\":{id}}}"
-}
-
-// `ns` in whole milliseconds, rounded up, so a client that waits them reads
-// after the hold.
-priv live_hold_ms: fn(ns: Int) -> Int { (ns + 999999) /% 1000000 }
-
-priv live_index: fn(registry: LiveRegistry, id: Int) -> Int? {
-    loop index in 0..<registry.records.len() {
-        if registry.records[index].id == id { return Val(index) }
-    }
-    None
-}
-
-// The cell holds the registry as length-prefixed fields: next id,
-// invalidations, changes, evictions, WebSocket pushes, capped re-runs, the
-// re-run window's start and count, then twelve fields per binding, the
-// eleventh its read set joined by newlines and the last its caller.
-priv live_encode: fn(registry: LiveRegistry) -> [U8] {
-    ^out: [U8]{}
-    live_put(^out, "{registry.next_id}")
-    live_put(^out, "{registry.invalidations}")
-    live_put(^out, "{registry.changes}")
-    live_put(^out, "{registry.evictions}")
-    live_put(^out, "{registry.ws_pushes}")
-    live_put(^out, "{registry.capped}")
-    live_put(^out, "{registry.window_ns}")
-    live_put(^out, "{registry.window_runs}")
-    loop record in registry.records {
-        live_put(^out, "{record.id}")
-        live_put(^out, record.source)
-        live_put(^out, record.key)
-        live_put(^out, record.value)
-        live_put(^out, if record.dirty { "1" } else { "0" })
-        live_put(^out, "{record.generation}")
-        live_put(^out, "{record.overtaken}")
-        live_put(^out, "{record.held_ns}")
-        live_put(^out, "{record.every_ns}")
-        live_put(^out, "{record.ran_ns}")
-        live_put(^out, record.reads.join("\n"))
-        live_put(^out, record.caller)
-    }
-    out
 }
 
 priv live_put: fn(out: ^[U8], text: String) {
     loop byte in "{text.len()}:".bytes() { out.push(byte) }
     loop byte in text.bytes() { out.push(byte) }
-}
-
-// An empty cell is the empty registry; None when the bytes are malformed.
-priv live_decode: fn(raw: [U8]) -> LiveRegistry? {
-    if raw.len() == 0 {
-        return Val(LiveRegistry{next_id: 0, invalidations: 0, changes: 0, evictions: 0, ws_pushes: 0, capped: 0, window_ns: 0, window_runs: 0, records: [LiveRecord]{}})
-    }
-    fields: live_fields(raw) ?? return None
-    if fields.len() < 8 || (fields.len() - 8) % 12 != 0 { return None }
-    next_id: Int.parse(fields[0]) !! return None
-    invalidations: Int.parse(fields[1]) !! return None
-    changes: Int.parse(fields[2]) !! return None
-    evictions: Int.parse(fields[3]) !! return None
-    ws_pushes: Int.parse(fields[4]) !! return None
-    capped: Int.parse(fields[5]) !! return None
-    window_ns: Int.parse(fields[6]) !! return None
-    window_runs: Int.parse(fields[7]) !! return None
-    ^records: [LiveRecord]{}
-    ^at: 8
-    loop at < fields.len() {
-        id: Int.parse(fields[at]) !! return None
-        generation: Int.parse(fields[at + 5]) !! return None
-        overtaken: Int.parse(fields[at + 6]) !! return None
-        held_ns: Int.parse(fields[at + 7]) !! return None
-        every_ns: Int.parse(fields[at + 8]) !! return None
-        ran_ns: Int.parse(fields[at + 9]) !! return None
-        reads: if fields[at + 10] == "" { [String]{} } else { fields[at + 10].split("\n").to_list() }
-        records.push(LiveRecord{id: id, source: fields[at + 1].copy(), key: fields[at + 2].copy(), value: fields[at + 3].copy(), dirty: fields[at + 4] == "1", generation: generation, overtaken: overtaken, held_ns: held_ns, every_ns: every_ns, ran_ns: ran_ns, reads: reads, caller: fields[at + 11].copy()})
-        at += 12
-    }
-    Val(LiveRegistry{next_id: next_id, invalidations: invalidations, changes: changes, evictions: evictions, ws_pushes: ws_pushes, capped: capped, window_ns: window_ns, window_runs: window_runs, records: records})
 }
 
 // The length-prefixed fields (`<decimal byte length>:<bytes>`) of `raw`.
@@ -10403,6 +10104,50 @@ priv live_fields: fn(raw: [U8]) -> [String]? {
     Val(fields)
 }
 
+priv SYNC_CELL: Shared{LiveCell{bytes: [U8]{}}}
+
+priv sync_cell_load: fn() -> [U8] {
+    if world_rt.world_store_load("app.sync") == .Val(bytes) { return bytes }
+    SYNC_CELL.bytes
+}
+
+priv sync_cell_replace: fn(expected: [U8], replacement: ^^[U8]) -> Bool {
+    if world_rt.world_store_replace("app.sync", expected, replacement) == .Val(replaced) {
+        return replaced
+    }
+    ^cell: SYNC_CELL.guard_edit()
+    if cell.value.bytes != expected { return false }
+    cell.value.bytes = replacement.move()
+    true
+}
+
+priv SyncEntry: struct {
+    session: String,
+    value: String,
+}
+
+priv sync_entries_decode: fn(raw: [U8]) -> [SyncEntry]? {
+    if raw.len() == 0 { return Val([SyncEntry]{}) }
+    fields: live_fields(raw) ?? return None
+    if fields.len() % 2 != 0 { return None }
+    ^entries: [SyncEntry]{}
+    ^at: 0
+    loop at < fields.len() {
+        entries.push(SyncEntry{session: fields[at].copy(), value: fields[at + 1].copy()})
+        at += 2
+    }
+    Val(entries)
+}
+
+priv sync_entries_encode: fn(entries: [SyncEntry]) -> [U8] {
+    ^out: [U8]{}
+    loop entry in entries {
+        live_put(^out, entry.session)
+        live_put(^out, entry.value)
+    }
+    out
+}
+
 /// Publish the canonical display of a CRDT document onto session `over`
 /// (jet_sync_publish). A session keeps its generation and merged document; a
 /// publication that changes the document advances the generation, and a
@@ -10424,22 +10169,19 @@ sync: fn(doc_show: String, over: String) -> String {
     }
     document: sync_document_parse(doc_show) ?? return "SyncError(document is not a canonical CRDT value)"
     loop {
-        seen: live_cell_load()
-        ^registry: live_decode(seen) ?? return "SyncError(session registry is unavailable)"
+        seen: sync_cell_load()
+        ^entries: sync_entries_decode(seen) ?? return "SyncError(session registry is unavailable)"
         ^found: -1
-        ^session_count: 0
-        loop index in 0..<registry.records.len() {
-            if registry.records[index].source != LIVE_SYNC_SOURCE { skip }
-            session_count += 1
-            if registry.records[index].key == over { found = index }
+        loop index in 0..<entries.len() {
+            if entries[index].session == over { found = index }
         }
         ^generation: 0
         ^current: document.copy()
         if found >= 0 {
-            stored: sync_session_decode(registry.records[found].value) ?? return "SyncError(session registry is unavailable)"
+            stored: sync_session_decode(entries[found].value) ?? return "SyncError(session registry is unavailable)"
             generation = stored.generation
             current = stored.document.copy()
-        } else if session_count >= SYNC_MAX_ENTRIES { return "SyncError(session limit exceeded)" }
+        } else if entries.len() >= SYNC_MAX_ENTRIES { return "SyncError(session limit exceeded)" }
         ^changed: false
         if current != document {
             merged: sync_document_merge(current, document) ?? return "SyncError(document merge denied)"
@@ -10456,12 +10198,10 @@ sync: fn(doc_show: String, over: String) -> String {
         receipt: "SyncOver(session={over}, generation={generation}, doc={current})"
         if !changed { return receipt }
         value: "{generation}:{current}"
-        if found >= 0 { registry.records[found].value = value } else {
-            id: registry.next_id + 1
-            registry.next_id = id
-            registry.records.push(LiveRecord{id: id, source: LIVE_SYNC_SOURCE, key: over.copy(), value: value, dirty: false, generation: 0, overtaken: 0, held_ns: 0, every_ns: 0, ran_ns: 0, reads: [String]{}, caller: ""})
+        if found >= 0 { entries[found].value = value } else {
+            entries.push(SyncEntry{session: over.copy(), value: value})
         }
-        if live_cell_replace(seen, live_encode(registry)) { return receipt }
+        if sync_cell_replace(seen, sync_entries_encode(entries)) { return receipt }
     }
 }
 

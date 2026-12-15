@@ -171,8 +171,9 @@ sema_expression_type_symbol: fn(type_delta: ^[InternerDelta], scopes: ^SemaScope
         }
     }
     graph: program.registration_graph
-    if environment.definition_module != "" && !environment.site_names.contains(name) {
-        if sema_registration_module_index_text(graph, environment.definition_module) == .Val(def_row) {
+    def_mod: sema_scope_effective_definition_module(environment, scopes)
+    if def_mod != "" && !environment.site_names.contains(name) {
+        if sema_registration_module_index_text(graph, def_mod) == .Val(def_row) {
             if sema_type_graph_lookup_symbol_at(^type_delta, graph, def_row, name) == .Val(def_resolved) {
                 if sema_resolved_kind(graph, def_resolved) == SymbolKind.Type {
                     return Val(sema_resolved_symbol(graph, def_resolved))
@@ -695,13 +696,8 @@ sema_expression_struct_field_default: fn(type_delta: ^[InternerDelta], tables: A
             ast_tables_swap(^check.tables_own, ^owner_own)
             owner_scope: sema_default_owner_scope(owner_tables, program, environment, ^check, owner.module_identity, default_value)
             ^checked: TStructFieldValue?{None}
-            if owner_scope != None {
-                // Taken from the Option whole: a payload binding would be shared
-                // into `scope`, owner table and all.
-                ^scope: owner_scope.move() ?? {
-                    ast_tables_swap(^check.tables_own, ^owner_own)
-                    return None
-                }
+            if owner_scope.move() == .Val(taken_scope) {
+                ^scope: taken_scope
                 // The default checks in the owner module's environment on this record,
                 // keeping its context, tail store, and overlay tables while swapping in
                 // the owner scope's state, table, and a scratch findings list.
@@ -4046,7 +4042,9 @@ sema_expression_typed_literal: fn(type_delta: ^[InternerDelta], tables: ASTTable
         if judged {
             before: check.diagnostics.len()
             generic_names: [loop parameter in environment.generic_params { parameter.name.copy() }]
-            sema_type_unknown_written_names(^type_delta, graph, sema_scope_caller_row(environment, graph), unwrapped, span, generic_names, ^check.diagnostics)
+            def_mod: sema_scope_effective_definition_module(environment, check.scopes)
+            def_row: if def_mod != "" { sema_registration_module_index_text(graph, def_mod) ?? -1 } else { -1 }
+            sema_type_unknown_written_names(^type_delta, graph, sema_scope_caller_row(environment, graph), unwrapped, span, generic_names, ^check.diagnostics, def_row)
             if check.diagnostics.len() > before { return None }
         }
     }
@@ -4054,7 +4052,7 @@ sema_expression_typed_literal: fn(type_delta: ^[InternerDelta], tables: ASTTable
         check.diagnostics.push(sema_error("E0119", span, "this inferred typed literal needs a known type", "an inferred typed literal needs an expected type from the surrounding context", "add a type head, or annotate the binding with the intended type"))
         return None
     }
-    result_head: sema_expr_expected_type(^type_delta, sema_expr_unwrap_tag(program.registration_graph.interner, type_delta, written_head), environment, program)
+    result_head: sema_scope_resolve_type(^type_delta, sema_expr_unwrap_tag(program.registration_graph.interner, type_delta, written_head), environment, check.scopes, program)
     typed_head: sema_loop_value_typed_head(program.registration_graph.interner, type_delta, program.registration_graph.interner.names, tables, result_head, body, span, ^check)
     if typed_head == .Val(value_loop) {
         checked_loop: sema_check_expression(^type_delta, tables, value_loop, result_head, program, environment, ^check) ?? return None

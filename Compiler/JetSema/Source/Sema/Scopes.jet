@@ -1521,6 +1521,22 @@ SemaScopeTable: struct {
     // each function body pass and returned afterward (never copied by marks or
     // snapshots).
     type_delta: [InternerDelta]{[InternerDelta]{}},
+    // Active call-site lowering rule scopes (`sema_rule_lowered_code`): while
+    // `in_splice == 0`, template-authored AST nodes resolve private helpers,
+    // types, methods, and imports in the rule's defining module; spliced caller
+    // `__expr(idx)` subtrees set `in_splice > 0` so caller scope is untouched.
+    lowering_rules: [SemaLoweringRuleScope]{[SemaLoweringRuleScope]{}},
+}
+
+// One active call-site lowering rule frame on `SemaScopeTable.lowering_rules`.
+SemaLoweringRuleScope: struct {
+    module_identity: ModuleID,
+    package_identity: String,
+    module_index: Int,
+    definition_module: String,
+    splice_roots: [ExprNode],
+    in_splice: Int{0},
+    bindings_start: Int{0},
 }
 
 // A loop around the statements being checked: its label, the scope depth
@@ -3232,6 +3248,7 @@ sema_scope_resolve_in_positions: fn(table: SemaScopeTable, positions: [Int]) -> 
         1 -> {
             index: positions[0]
             b_frame: table.bindings[index].frame
+            if b_frame < 0 { return None }
             if b_frame == table.current { return Val(index) }
             if b_frame == 0 && table.current >= 0 && table.frames[0].parent < 0 { return Val(index) }
             ^frame: table.frames[table.current].parent
@@ -3270,7 +3287,101 @@ sema_scope_unused_name: fn(table: SemaScopeTable, base: String) -> String {
     name
 }
 
+sema_scope_active_lowering_index: fn(table: SemaScopeTable) -> Int? {
+    if table.lowering_rules.len() == 0 { return None }
+    top: table.lowering_rules.len() - 1
+    if table.lowering_rules[top].in_splice > 0 { return None }
+    Val(top)
+}
+
+sema_scope_is_lowering_splice_root: fn(roots: [ExprNode], expr: ExprNode) -> Bool {
+    loop root in roots {
+        if root.id == expr.id { return true }
+    }
+    false
+}
+
+sema_scope_effective_definition_module: fn(environment: SemaScopeEnvironment, table: SemaScopeTable) -> String {
+    if sema_scope_active_lowering_index(table) == .Val(idx) {
+        return "{table.lowering_rules[idx].definition_module}"
+    }
+    "{environment.definition_module}"
+}
+
+sema_scope_resolve_type: fn(type_delta: ^[InternerDelta], ty: TypeID, environment: SemaScopeEnvironment, table: SemaScopeTable, program: SemaProgramTables) -> TypeID {
+    def_mod: sema_scope_effective_definition_module(environment, table)
+    if def_mod == "" { return sema_expr_expected_type(^type_delta, ty, environment, program) }
+    graph: program.registration_graph
+    def_row: sema_registration_module_index_text(graph, def_mod) ?? -1
+    sema_type_resolve_declared_recursive(^type_delta, graph, ty, sema_scope_caller_row(environment, graph), environment.generic_params, def_row, environment.site_names)
+}
+
+// Resolves `name` while checking template-authored AST nodes inside
+// `sema_rule_lowered_code` (when `in_splice == 0`):
+// 1. Local/parameter frames (`frame > 0`) — template locals and caller locals
+// 2. Private helpers of the rule's defining module (`frame == -2`) — cannot be
+//    shadowed by caller module declarations
+// 3. Caller module top-level (`frame == 0` in `base_table` or local table) —
+//    resolves caller callees pasted into templates
+// 4. Public declarations and imports of the rule's defining module (`frame == -1`)
+sema_scope_resolve_lowering: fn(table: SemaScopeTable, name: String) -> Int? {
+    min_idx: table.lowering_rules[table.lowering_rules.len() - 1].bindings_start
+    hash: name_text_hash(name)
+    local_slot: sema_scope_name_slot_hashed(table, name, hash)
+    if local_slot == .Val(ls) {
+        positions: table.name_positions[ls]
+        ^frame: table.current
+        loop frame > 0 {
+            ^cursor: positions.len() - 1
+            loop cursor >= 0 {
+                index: positions[cursor]
+                if table.bindings[index].frame == frame { return Val(index) }
+                cursor -= 1
+            }
+            frame = table.frames[frame].parent
+        }
+        ^p_cursor: positions.len() - 1
+        loop p_cursor >= 0 {
+            index: positions[p_cursor]
+            if index < min_idx { break }
+            if table.bindings[index].frame == -2 { return Val(index) }
+            p_cursor -= 1
+        }
+    }
+    if table.base_binding_count > 0 {
+        if sema_scope_name_slot_in(table.base_table[0].name_slots, table.base_table[0].name_positions, name, hash) == .Val(bs) {
+            base_positions: table.base_table[0].name_positions[bs]
+            ^b_cursor: base_positions.len() - 1
+            loop b_cursor >= 0 {
+                index: base_positions[b_cursor]
+                if table.bindings[index].frame == 0 { return Val(index) }
+                b_cursor -= 1
+            }
+        }
+    }
+    if local_slot == .Val(ls) {
+        positions: table.name_positions[ls]
+        ^m_cursor: positions.len() - 1
+        loop m_cursor >= 0 {
+            index: positions[m_cursor]
+            if table.bindings[index].frame == 0 { return Val(index) }
+            m_cursor -= 1
+        }
+        ^r_cursor: positions.len() - 1
+        loop r_cursor >= 0 {
+            index: positions[r_cursor]
+            if index < min_idx { break }
+            if table.bindings[index].frame == -1 { return Val(index) }
+            r_cursor -= 1
+        }
+    }
+    None
+}
+
 sema_scope_resolve_index: fn(table: SemaScopeTable, name: String) -> Int? {
+    if sema_scope_active_lowering_index(table) != None {
+        return sema_scope_resolve_lowering(table, name)
+    }
     if table.base_binding_count > 0 {
         hash: name_text_hash(name)
         local_slot: sema_scope_name_slot_hashed(table, name, hash)
@@ -3441,6 +3552,7 @@ sema_scope_resolve_at_in_positions: fn(table: SemaScopeTable, positions: [Int], 
         1 -> {
             index: positions[0]
             b_frame: table.bindings[index].frame
+            if b_frame < 0 { return None }
             if b_frame == 0 && table.current >= 0 && table.frames[0].parent < 0 { return Val(index) }
             if !table.position_free && table.bindings[index].symbol.span.start > use_span.start {
                 if table.frames[b_frame].parent >= 0 { return None }
@@ -4245,6 +4357,29 @@ sema_scope_nominal_struct: fn(graph: SemaRegistrationGraph, module_index: Int, r
         return sema_scope_item_struct(item)
     }
     None
+}
+
+sema_scope_item_struct_has_method: fn(program: SemaProgramTables, context: SemaCheckContext, item: Item, method_name: String) -> Bool {
+    if item == .Struct(definition) {
+        loop m in definition.methods {
+            if sema_name_is(program, context, m.name, method_name) { return true }
+        }
+    }
+    false
+}
+
+sema_scope_declaration_struct_has_method: fn(environment: SemaScopeEnvironment, program: SemaProgramTables, context: SemaCheckContext, id: SymbolID, method_name: String) -> Bool {
+    site: sema_scope_declaration_site(environment, program, id) ?? return false
+    if site == .Local(index) {
+        return sema_scope_item_struct_has_method(program, context, environment.declarations[index].item, method_name)
+    }
+    if site == .Nominal(module_index, row) {
+        graph: program.registration_graph
+        if graph.modules[module_index].nominals[row].source == .SourceAST(item) {
+            return sema_scope_item_struct_has_method(program, context, item, method_name)
+        }
+    }
+    false
 }
 
 sema_scope_item_struct_c_layout: fn(item: Item) -> Bool {

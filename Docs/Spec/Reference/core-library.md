@@ -212,34 +212,6 @@ Generated from `Core/` by `Tools/Agent/CoreSourceRows.jet` (never hand-edited):
 | `Set<T>` | `first()` | borrows | Lookup | None | current |
 | `Set<T>` | `values()` | borrows | Adapt | empty iterator | current |
 | `Set<T>` | `sort()` | borrows | Reorder | empty list | current |
-| `Rank<T>` | `add(item)` | exclusive, in place | Mutate | true | current |
-| `Rank<T>` | `remove(item)` | exclusive, in place | Mutate | Unit | current |
-| `Rank<T>` | `has(item)` | borrows | Measure | false | current |
-| `Rank<T>` | `union(same kind)` | borrows | Build | the argument | current |
-| `Rank<T>` | `intersection(same kind)` | borrows | Build | empty Rank | current |
-| `Rank<T>` | `difference(same kind)` | borrows | Build | empty Rank | current |
-| `Rank<T>` | `symmetric_difference(same kind)` | borrows | Build | the argument | current |
-| `Rank<T>` | `is_subset(same kind)` | borrows | Measure | true | current |
-| `Rank<T>` | `is_superset(same kind)` | borrows | Measure | true only for an empty argument | current |
-| `Rank<T>` | `is_disjoint(same kind)` | borrows | Measure | true | current |
-| `Rank<T>` | `len()` | borrows | Measure | 0 | current |
-| `Rank<T>` | `is_empty()` | borrows | Measure | true | current |
-| `Rank<T>` | `to_list()` | borrows | Build | empty list | current |
-| `Rank<T>` | `first()` | borrows | Lookup | None | current |
-| `Rank<T>` | `last()` | borrows | Lookup | None | current |
-| `Rank<T>` | `clear()` | exclusive, in place | Mutate | Unit | current |
-| `Bits` | `add(Int)` | exclusive, in place | Mutate | true | current |
-| `Bits` | `remove(Int)` | exclusive, in place | Mutate | Unit | current |
-| `Bits` | `has(Int)` | borrows | Measure | false | current |
-| `Bits` | `clear()` | exclusive, in place | Mutate | Unit | current |
-| `Tally<T>` | `add(item)` | exclusive, in place | Mutate | true | current |
-| `Tally<T>` | `remove(item)` | exclusive, in place | Mutate | Unit | current |
-| `Tally<T>` | `has(item)` | borrows | Measure | false | current |
-| `Tally<T>` | `count(item)` | borrows | Measure | 0 | current |
-| `Tally<T>` | `any(fn(item) { Bool })` | borrows | Decide | false | current |
-| `Tally<T>` | `len()` | borrows | Measure | 0 | current |
-| `Tally<T>` | `is_empty()` | borrows | Measure | true | current |
-| `Tally<T>` | `clear()` | exclusive, in place | Mutate | Unit | current |
 | `[K:V]` | `add(key, value)` | exclusive, in place | Mutate | None | current |
 | `[K:V]` | `try_insert(key, value)` | exclusive, in place | TryMutate | Ok(None) | current |
 | `[K:V]` | `add_new(key, value)` | exclusive, in place | Mutate | true | current |
@@ -389,10 +361,6 @@ Generated from `Core/` by `Tools/Agent/CoreSourceRows.jet` (never hand-edited):
 | `View<T>` | `last()` | borrows | Lookup | None | current |
 | `View<T>` | `contains(item)` | borrows | Measure | false | current |
 | `View<T>` | `join(String)` | borrows | Build | empty string | current |
-| `Bits` | `len()` | borrows | Measure | 0 | current |
-| `Bits` | `count()` | borrows | Measure | 0 | current |
-| `Bits` | `is_empty()` | borrows | Measure | true | current |
-| `Bits` | `to_list()` | borrows | Build | empty list | current |
 
 <!-- END GENERATED COLLECTION OPERATIONS -->
 

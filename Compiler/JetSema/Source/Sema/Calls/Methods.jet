@@ -1244,6 +1244,24 @@ sema_call_method_checked_from_value: fn(type_delta: ^[InternerDelta], tables: AS
         // Only existing non-mangled host references lack a registered row.
         // Graph-free local checks retain their existing declaration rules.
         if !(visible ?? true) {
+            if sema_scope_active_lowering_index(check.scopes) == .Val(low_idx) {
+                low_mod: check.scopes.lowering_rules[low_idx].module_identity
+                low_pkg: check.scopes.lowering_rules[low_idx].package_identity
+                if sema_registration_callable_row_of(graph, candidate.method.symbol) == .Val(row) {
+                    visible = Val(if row == {
+                        .Function(owner, index) -> sema_registration_visible(graph.modules[owner].functions[index].symbol.visibility, low_mod, low_pkg, graph.modules[owner].module_identity, graph.modules[owner].package_identity)
+                        .Foreign(owner, index) -> sema_registration_visible(graph.modules[owner].foreign_functions[index].symbol.visibility, low_mod, low_pkg, graph.modules[owner].module_identity, graph.modules[owner].package_identity)
+                        .NominalMethod(owner, nominal, index) -> sema_registration_visible(graph.modules[owner].nominals[nominal].methods[index].symbol.visibility, low_mod, low_pkg, graph.modules[owner].module_identity, graph.modules[owner].package_identity)
+                        .ImplMethod(owner, implementation, index) -> sema_registration_visible(graph.modules[owner].impls[implementation].methods[index].symbol.visibility, low_mod, low_pkg, graph.modules[owner].module_identity, graph.modules[owner].package_identity)
+                    })
+                } else if candidate.method.trait_owner == .Val(owner) {
+                    if sema_type_graph_nominal_row(graph, owner) == .Val(row) {
+                        visible = Val(sema_call_trait_visible(graph, graph.modules[row.module_index].nominals[row.row], low_mod, low_pkg))
+                    }
+                }
+            }
+        }
+        if !(visible ?? true) {
             name: candidate.method.name
             check.diagnostics.push(sema_error("E0605", span, "`{name}` is private to its module", "a `priv` method is usable only inside the module that declares it", "call `{name}` from inside its module, or remove `priv` from it"))
             return None

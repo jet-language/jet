@@ -1120,6 +1120,23 @@ sema_enter_source_nesting: fn(check: ^SemaBodyCheck, span: Span) -> Bool {
 sema_leave_source_nesting: fn(context: ^SemaCheckContext) { context.source_nesting -= 1 }
 
 sema_check_expression: fn(type_delta: ^[InternerDelta], tables: ASTTables, expr: ExprNode, expected: TypeID, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> TExpr? {
+    ^entered_splice: false
+    if check.scopes.lowering_rules.len() > 0 {
+        top: check.scopes.lowering_rules.len() - 1
+        if check.scopes.lowering_rules[top].in_splice == 0 && sema_scope_is_lowering_splice_root(check.scopes.lowering_rules[top].splice_roots, expr) {
+            check.scopes.lowering_rules[top].in_splice = 1
+            entered_splice = true
+        }
+    }
+    result: sema_check_expression_checked(^type_delta, tables, expr, expected, program, environment, ^check)
+    if entered_splice && check.scopes.lowering_rules.len() > 0 {
+        top: check.scopes.lowering_rules.len() - 1
+        check.scopes.lowering_rules[top].in_splice = 0
+    }
+    result
+}
+
+sema_check_expression_checked: fn(type_delta: ^[InternerDelta], tables: ASTTables, expr: ExprNode, expected: TypeID, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> TExpr? {
     sema_sync_own_names(^check)
     if check.context.eval_walk.rows.len() > 0 {
         sema_eval_probe_visit(^type_delta, tables, ast_over_expr_span(tables, check.tables_own, expr), false, program, environment, ^check)

@@ -2,14 +2,25 @@ package: {
     name: "core.reactive"
     version: "0.0.1"
     edition: "2026"
-    description: "Signals, derived values, and effects."
+    description: "Signals, derived values, effects, and live reactive queries."
     license: "MIT"
     outputs: {
         reactive: .Library{ entry: reactive }
     }
 }
 
-use rt: jet.runtime.reactive
+use {
+    rt: jet.runtime.reactive
+    live_json: core.encoding.json
+    core.encoding.[Decode, Encode]
+    core.reactive.loadable.[Loadable]
+    core.net.ws.[WsConn]
+    ws: core.net.ws
+    tasks: core.tasks
+    core.tasks.[TaskID]
+    core.time.[Duration]
+    world_rt: jet.runtime.testing
+}
 
 loadable: module
 
@@ -988,4 +999,1676 @@ priv rt_scoped_effect_helper: fn(sig: Signal<Int>, log: Shared<[Int]>) {
     assert_eq(down_vals.guard_read().value[1], 30)
     self_eff.unsubscribe()
     down_eff.unsubscribe()
+}
+
+// =============================================================================
+// Live queries, subscriptions, invalidation, and strict framed argument keys
+// =============================================================================
+
+/// Typed failure returned when encoding or decoding a live query argument fails.
+/// Callers fail closed and never consult or mutate the binding cache with a
+/// placeholder key.
+#Error
+LiveKeyError: enum {
+    EncodeFailed(source: String, arg_index: Int, detail: String),
+    DecodeFailed(source: String, arg_index: Int, detail: String),
+    NonEncodableCapture(source: String, name: String, type_name: String),
+
+    impl Display {
+        display: fn(self) -> String {
+            if self == {
+                .EncodeFailed(source, arg_index, _) -> "Could not encode argument {arg_index} for `{source}`."
+                .DecodeFailed(source, arg_index, _) -> "Could not decode argument {arg_index} for `{source}`."
+                .NonEncodableCapture(source, name, type_name) -> "Capture `{name}` of type `{type_name}` for `{source}` is not encodable."
+            }
+        }
+    }
+
+    impl Debug {
+        debug: fn(self) -> String {
+            if self == {
+                .EncodeFailed(source, arg_index, detail) -> "LiveKeyError.EncodeFailed(source={source}, arg_index={arg_index}, detail={detail})"
+                .DecodeFailed(source, arg_index, detail) -> "LiveKeyError.DecodeFailed(source={source}, arg_index={arg_index}, detail={detail})"
+                .NonEncodableCapture(source, name, type_name) -> "LiveKeyError.NonEncodableCapture(source={source}, name={name}, type_name={type_name})"
+            }
+        }
+    }
+}
+
+/// Strictly encodes one live or queued-job argument as JSON. Fails closed with
+/// `LiveKeyError.EncodeFailed` instead of substituting a placeholder key.
+live_encode_arg_strict: fn<A: Encode>(source: String, arg_index: Int, value: A) -> String LiveKeyError! {
+    live_json.to_string<A>(value) !! return Err(LiveKeyError.EncodeFailed{
+        source: source.copy(),
+        arg_index: arg_index,
+        detail: "{err:Debug}",
+    })
+}
+
+/// Authority context under which a live binding runs. Kept separate from
+/// user-value arguments so two callers or privilege levels never share a
+/// cached result.
+LiveAuthorityContext: enum {
+    Anonymous,
+    Account(String),
+    System,
+
+    tag: fn(self) -> String {
+        if self == {
+            .Anonymous -> "anon"
+            .Account(_) -> "acct"
+            .System -> "sys"
+        }
+    }
+
+    payload: fn(self) -> String {
+        if self == {
+            .Anonymous -> ""
+            .Account(id) -> id.copy()
+            .System -> ""
+        }
+    }
+
+    same: fn(self, other: LiveAuthorityContext) -> Bool {
+        if self == {
+            .Anonymous -> other == .Anonymous
+            .System -> other == .System
+            .Account(left) -> if other == .Account(right) { left == right } else { false }
+        }
+    }
+}
+
+/// One typed encoded argument entry inside `LiveArgs`.
+LiveArgEncoding: struct {
+    type_name: String,
+    encoded: String,
+}
+
+/// Single typed argument record covering every ordinary arity (0..N) with no
+/// fixed arity ceiling.
+LiveArgs: struct {
+    entries: [LiveArgEncoding],
+
+    empty: fn() -> LiveArgs { LiveArgs{entries: [LiveArgEncoding]{}} }
+
+    arity: fn(self) -> Int { self.entries.len() }
+
+    push: fn<A: Encode>(^self, source: String, type_name: String, value: A) LiveKeyError! {
+        index: self.entries.len()
+        encoded: live_encode_arg_strict<A>(source, index, value)!
+        self.entries.push(LiveArgEncoding{type_name: type_name.copy(), encoded: encoded})
+    }
+
+    same: fn(self, other: LiveArgs) -> Bool {
+        if self.entries.len() != other.entries.len() { return false }
+        loop index in 0..<self.entries.len() {
+            left: self.entries[index]
+            right: other.entries[index]
+            if left.type_name != right.type_name || left.encoded != right.encoded { return false }
+        }
+        true
+    }
+
+    json_array: fn(self) -> String {
+        ^parts: [String]{}
+        loop entry in self.entries { parts.push(entry.encoded.copy()) }
+        "[{parts.join(",")}]"
+    }
+}
+
+/// Complete framed live subscription identity: source wire name, separated
+/// authority context, and the complete typed encoded argument record.
+LiveIdentityKey: struct {
+    source: String,
+    authority: LiveAuthorityContext,
+    args: LiveArgs,
+
+    framed: fn(self) -> String {
+        auth_tag: self.authority.tag()
+        auth_payload: self.authority.payload()
+        ^out: "v1|src:{self.source.len()}:{self.source}|auth:{auth_tag}:{auth_payload.len()}:{auth_payload}|n:{self.args.entries.len()}|"
+        loop (index, entry) in self.args.entries {
+            out = "{out}a{index}:{entry.type_name.len()}:{entry.type_name}:{entry.encoded.len()}:{entry.encoded}|"
+        }
+        out
+    }
+
+    same: fn(self, other: LiveIdentityKey) -> Bool {
+        if self.source != other.source { return false }
+        if !self.authority.same(other.authority) { return false }
+        self.args.same(other.args)
+    }
+}
+
+// A live binding: one source function applied to one argument list, run as
+// the caller that made it. `live(source, args...)` or `subscribe(source,
+// args...)` lowers to `__live_bind` or `__live_poll`; `state` reads it.
+// A source may read the database, call over the network and wait, nothing
+// more, so `state` runs on every target that has those, the web included.
+Live: struct<T, E> {
+    id: Int,
+    run: fn() -[DB.Read, Net, Time, Rand, Env.Read, FS.Read, State]> T E!,
+    priv caller: String,
+    priv key_error: LiveKeyError?{None},
+
+    /// Returns the typed key-encoding failure if building this binding's
+    /// identity failed closed, or `None` for a registered binding.
+    key_failure: fn(self) -> LiveKeyError? { self.key_error.copy() }
+}
+
+// Runtime hooks that higher layers (`app`) may install without creating a
+// cyclic dependency from `core.reactive` back to `app`.
+priv live_default_caller: fn() -[State]> String { "" }
+priv live_default_on_read: fn(_id: Int) -[State]> {}
+priv live_default_on_wake: fn(_ids: [Int]) -[State, Net, Time]> {}
+priv live_default_on_run_begin: fn(_caller: String) -[State]> {}
+priv live_default_on_run_end: fn(_id: Int, _caller: String, _asked: [String]) -[State, Net, Time]> {}
+
+priv LiveHooks: struct {
+    caller_tag: fn() -[State]> String,
+    on_read: fn(Int) -[State]>,
+    on_wake: fn([Int]) -[State, Net, Time]>,
+    on_run_begin: fn(String) -[State]>,
+    on_run_end: fn(Int, String, [String]) -[State, Net, Time]>,
+}
+
+priv LIVE_HOOKS: Shared{Shared{LiveHooks{
+    caller_tag: live_default_caller,
+    on_read: live_default_on_read,
+    on_wake: live_default_on_wake,
+    on_run_begin: live_default_on_run_begin,
+    on_run_end: live_default_on_run_end,
+}}}
+
+priv live_hooks_current: fn() -[State]> Shared<LiveHooks> {
+    LIVE_HOOKS.guard_read().value.copy()
+}
+
+priv live_hook_caller_tag: fn() -[State]> String {
+    hooks: live_hooks_current()
+    held: hooks.guard_read()
+    held.value.caller_tag()
+}
+
+priv live_hook_on_read: fn(id: Int) -[State]> {
+    hooks: live_hooks_current()
+    held: hooks.guard_read()
+    held.value.on_read(id)
+}
+
+priv live_hook_on_wake: fn(ids: [Int]) -[State, Net, Time]> {
+    hooks: live_hooks_current()
+    held: hooks.guard_read()
+    held.value.on_wake(ids)
+}
+
+priv live_hook_on_run_begin: fn(caller: String) -[State]> {
+    hooks: live_hooks_current()
+    held: hooks.guard_read()
+    held.value.on_run_begin(caller)
+}
+
+priv live_hook_on_run_end: fn(id: Int, caller: String, asked: [String]) -[State, Net, Time]> {
+    hooks: live_hooks_current()
+    held: hooks.guard_read()
+    held.value.on_run_end(id, caller, asked)
+}
+
+priv(package) live_hooks: module {
+    install: fn(
+        caller_tag: ^^fn() -[State]> String,
+        on_read: ^^fn(Int) -[State]>,
+        on_wake: ^^fn([Int]) -[State, Net, Time]>,
+        on_run_begin: ^^fn(String) -[State]>,
+        on_run_end: ^^fn(Int, String, [String]) -[State, Net, Time]>,
+    ) {
+        ^held: LIVE_HOOKS.guard_edit()
+        held.value = Shared{LiveHooks{
+            caller_tag: caller_tag.move(),
+            on_read: on_read.move(),
+            on_wake: on_wake.move(),
+            on_run_begin: on_run_begin.move(),
+            on_run_end: on_run_end.move(),
+        }}
+    }
+}
+
+// One registry binding, named by its source's wire name, its encoded
+// argument list and `caller`, so two callers never share a result.
+priv LiveRecord: struct {
+    id: Int,
+    source: String,
+    key: String,
+    value: String,
+    dirty: Bool,
+    generation: Int,
+    overtaken: Int,
+    held_ns: Int,
+    every_ns: Int,
+    ran_ns: Int,
+    reads: [String],
+    caller: String,
+}
+
+// What `state` reads before it runs a binding: the stored result when it is
+// current, held, or capped (`live_current`), and the binding's generation then.
+priv LiveCurrent: struct {
+    value: String?,
+    generation: Int,
+}
+
+priv LiveRegistry: struct {
+    next_id: Int,
+    invalidations: Int,
+    changes: Int,
+    evictions: Int,
+    ws_pushes: Int,
+    capped: Int,
+    window_ns: Int,
+    window_runs: Int,
+    records: [LiveRecord],
+}
+
+priv LIVE_MAX_QUERIES: 1024
+priv LIVE_MAX_PAYLOAD: 4194304
+priv LIVE_HOLD_AFTER: 2
+priv LIVE_HOLD_MIN_NS: 100000000
+priv LIVE_MAX_RERUNS_PER_SECOND: 1000
+priv LIVE_RERUN_WINDOW_NS: 1000000000
+
+priv LiveCell: struct {
+    bytes: [U8],
+}
+
+priv LIVE_CELL: Shared{LiveCell{bytes: [U8]{}}}
+
+priv live_cell_load: fn() -> [U8] {
+    if world_rt.world_store_load("core.reactive.live") == .Val(bytes) { return bytes }
+    LIVE_CELL.bytes
+}
+
+priv live_cell_replace: fn(expected: [U8], replacement: ^^[U8]) -> Bool {
+    if world_rt.world_store_replace("core.reactive.live", expected, replacement) == .Val(replaced) {
+        return replaced
+    }
+    ^cell: LIVE_CELL.guard_edit()
+    if cell.value.bytes != expected { return false }
+    cell.value.bytes = replacement.move()
+    true
+}
+
+priv live_key: fn(args: [String]) -> String { "[{args.join(",")}]" }
+
+priv live_unwrap_encoded_args: fn(args: [String LiveKeyError!]) -> [String] LiveKeyError! {
+    ^encoded: [String]{}
+    loop item in args {
+        text: item !! return Err(err)
+        encoded.push(text)
+    }
+    Ok(encoded)
+}
+
+/// Evaluates or returns the cached `Loadable<T, E>` state of `binding`, recording
+/// its reads for live invalidation and page resume state.
+///
+/// ```jet
+/// read_live: fn(binding: Live<Int, String>) -> Loadable<Int, String> { state(binding) }
+/// ```
+state: fn<T: [Encode, Decode], E: [Encode, Decode]>(binding: Live<T, E>) -> Loadable<T, E> {
+    if binding.key_error != None {
+        return Loadable.Idle
+    }
+    live_hook_on_read(binding.id)
+    now: rt.clock_mono_ns()
+    seen: live_current(binding.id, now)
+    if seen.value == .Val(text) {
+        if live_value_state<T, E>(text) == .Val(current) { return current }
+    }
+    value: live_run(binding) !! {
+        if live_json.to_string<E>(err) == .Ok(encoded) {
+            live_store(binding.id, "err:{encoded}", now, Val(seen.generation))
+        }
+        return Loadable.Failed(err)
+    }
+    if live_json.to_string<T>(value) == .Ok(encoded) {
+        live_store(binding.id, "ok:{encoded}", now, Val(seen.generation))
+    }
+    Loadable.Loaded(value)
+}
+
+priv live_run: fn<T: [Encode, Decode], E: [Encode, Decode]>(binding: Live<T, E>) -> T E! {
+    me: tasks.current_task()
+    live_run_begin(me, binding.id)
+    live_hook_on_run_begin(binding.caller)
+    value: binding.run() !! {
+        live_hook_on_run_end(binding.id, binding.caller, live_run_end(me))
+        return Err(err)
+    }
+    live_hook_on_run_end(binding.id, binding.caller, live_run_end(me))
+    Ok(value)
+}
+
+/// Subscribes a server-side WebSocket `socket` to invalidation notifications for `binding`.
+///
+/// ```jet
+/// subscribe_ws: fn(socket: WsConn, binding: Live<Int, String>) -[Net, State.Read, State.Replace]> { watch(socket, binding) }
+/// ```
+watch: fn<T: [Encode, Decode], E: [Encode, Decode]>(socket: WsConn, binding: Live<T, E>) -[Net, State.Read, State.Replace]> {
+    if binding.id <= 0 { return }
+    ws.hub_watch(socket, "live:{binding.id}")
+}
+
+/// Returns a summary string of the live registry's counters.
+///
+/// ```jet
+/// stats: live_stats()
+/// stats.starts_with("LiveStats(queries=") // => true
+/// ```
+live_stats: fn() -> String {
+    registry: live_decode(live_cell_load()) ?? return "LiveStats(error=live registry unavailable)"
+    "LiveStats(queries={registry.records.len()}, limit={LIVE_MAX_QUERIES}, evictions={registry.evictions}, invalidations={registry.invalidations}, changes={registry.changes}, ws_pushes={registry.ws_pushes}, reruns_per_second={LIVE_MAX_RERUNS_PER_SECOND}, capped={registry.capped})"
+}
+
+/// Binds a live read-only query source or one remote endpoint call closure to
+/// its encoded argument list.
+#LiveCallRule
+live: fn<T: [Encode, Decode], E: [Encode, Decode]>(run: ^^fn() -[DB.Read, Net, Time, Rand, Env.Read, FS.Read, State]> T E!) -> Live<T, E> {
+    __live_bind<T, E>("", [String LiveKeyError!]{}, run)
+}
+
+/// Binds a subscribed source to one argument list, optionally polled on `every:`.
+#LiveCallRule
+subscribe: fn<T: [Encode, Decode], E: [Encode, Decode]>(run: ^^fn() -[DB.Read, Net, Time, Rand, Env.Read, FS.Read, State]> T E!, every: Duration?{None}) -> Live<T, E> {
+    __live_poll<T, E>("", [String LiveKeyError!]{}, every, run)
+}
+
+/// Stores `value:` as the current result of a live source's argument list
+/// without running the source.
+#LiveCallRule
+push: fn<S>(_source: S) {}
+
+/// Invalidates either every binding of a live source or the binding for one
+/// argument list.
+#LiveCallRule
+invalidate: fn<S>(_source: S) {}
+
+// Lowered target of `live(source, args...)` and `live(fn() { ... })`.
+// Fails closed without consulting or mutating the registry if any argument
+// failed to encode.
+priv __live_bind: fn<T: [Encode, Decode], E: [Encode, Decode]>(source: String, args: [String LiveKeyError!], run: ^^fn() -[DB.Read, Net, Time, Rand, Env.Read, FS.Read, State]> T E!) -> Live<T, E> {
+    encoded: live_unwrap_encoded_args(args) !! {
+        return Live<T, E>{id: 0, run: run, caller: "", key_error: Val(err)}
+    }
+    caller_tag: live_hook_caller_tag()
+    id: live_register(source, live_key(encoded), caller_tag, 0)
+    Live<T, E>{id: id, run: run, caller: caller_tag, key_error: None}
+}
+
+// Lowered target of `subscribe(source, args..., every:)`.
+priv __live_poll: fn<T: [Encode, Decode], E: [Encode, Decode]>(source: String, args: [String LiveKeyError!], every: Duration?, run: ^^fn() -[DB.Read, Net, Time, Rand, Env.Read, FS.Read, State]> T E!) -> Live<T, E> {
+    encoded: live_unwrap_encoded_args(args) !! {
+        return Live<T, E>{id: 0, run: run, caller: "", key_error: Val(err)}
+    }
+    every_ns: if every == .Val(interval) && interval.ns > 0 { interval.ns } else { 0 }
+    caller_tag: live_hook_caller_tag()
+    id: live_register(source, live_key(encoded), caller_tag, every_ns)
+    Live<T, E>{id: id, run: run, caller: caller_tag, key_error: None}
+}
+
+// Lowered target of `push(source, args..., value:)`.
+priv __live_push: fn<T: Encode>(source: String, args: [String LiveKeyError!], value: T) {
+    encoded_args: live_unwrap_encoded_args(args) !! return
+    encoded_val: live_json.to_string<T>(value) !! return
+    caller_tag: live_hook_caller_tag()
+    id: live_register(source, live_key(encoded_args), caller_tag, 0)
+    live_store(id, "ok:{encoded_val}", -1, None)
+}
+
+// Lowered target of `invalidate(source, args...)`.
+priv __live_invalidate: fn(source: String, args: [String LiveKeyError!]) {
+    encoded_args: live_unwrap_encoded_args(args) !! return
+    live_invalidate(Val(source), Val(live_key(encoded_args)), None, 0)
+}
+
+// Private lowering wrapper around `live_encode_arg_strict` so templates resolve
+// in `core.reactive`'s private helper namespace and cannot be shadowed by callers.
+priv __live_encode_arg: fn<A: Encode>(source: String, index: Int, value: A) -> String LiveKeyError! {
+    live_encode_arg_strict(source, index, value)
+}
+
+// Lowered target of `push(source, args..., value:)`: unifies `value` with the
+// source's ok return type `T` and enforces `[Encode, Decode]` on `T` and `E`.
+priv __live_push_typed: fn<T: [Encode, Decode], E: [Encode, Decode]>(
+    source: String,
+    args: [String LiveKeyError!],
+    value: T,
+    _probe: fn() -[DB.Read, Net, Time, Rand, Env.Read, FS.Read, State]> T E!,
+) {
+    __live_push<T>(source, args, value)
+}
+
+// Lowered target of `invalidate(source, args...)`: enforces `[Encode, Decode]`
+// on the source's ok return type `T` and error type `E`.
+priv __live_invalidate_typed: fn<T: [Encode, Decode], E: [Encode, Decode]>(
+    source: String,
+    args: [String LiveKeyError!],
+    _probe: fn() -[DB.Read, Net, Time, Rand, Env.Read, FS.Read, State]> T E!,
+) {
+    __live_invalidate(source, args)
+}
+
+// Lowered target of `invalidate(source)`.
+priv __live_invalidate_all: fn(source: String) {
+    live_invalidate(Val(source), None, None, 0)
+}
+
+// Arity-typed wrappers for `invalidate(source)` enforcing `[Encode, Decode]`
+// on the source's return type `T` and error type `E` without spelling parameter types.
+priv __live_invalidate_all_0: fn<T: [Encode, Decode], E: [Encode, Decode]>(source: String, _s: fn() -[DB.Read, Net, Time, Rand, Env.Read, FS.Read, State]> T E!) { __live_invalidate_all(source) }
+priv __live_invalidate_all_1: fn<A0, T: [Encode, Decode], E: [Encode, Decode]>(source: String, _s: fn(A0) -[DB.Read, Net, Time, Rand, Env.Read, FS.Read, State]> T E!) { __live_invalidate_all(source) }
+priv __live_invalidate_all_2: fn<A0, A1, T: [Encode, Decode], E: [Encode, Decode]>(source: String, _s: fn(A0, A1) -[DB.Read, Net, Time, Rand, Env.Read, FS.Read, State]> T E!) { __live_invalidate_all(source) }
+priv __live_invalidate_all_3: fn<A0, A1, A2, T: [Encode, Decode], E: [Encode, Decode]>(source: String, _s: fn(A0, A1, A2) -[DB.Read, Net, Time, Rand, Env.Read, FS.Read, State]> T E!) { __live_invalidate_all(source) }
+priv __live_invalidate_all_4: fn<A0, A1, A2, A3, T: [Encode, Decode], E: [Encode, Decode]>(source: String, _s: fn(A0, A1, A2, A3) -[DB.Read, Net, Time, Rand, Env.Read, FS.Read, State]> T E!) { __live_invalidate_all(source) }
+priv __live_invalidate_all_5: fn<A0, A1, A2, A3, A4, T: [Encode, Decode], E: [Encode, Decode]>(source: String, _s: fn(A0, A1, A2, A3, A4) -[DB.Read, Net, Time, Rand, Env.Read, FS.Read, State]> T E!) { __live_invalidate_all(source) }
+priv __live_invalidate_all_6: fn<A0, A1, A2, A3, A4, A5, T: [Encode, Decode], E: [Encode, Decode]>(source: String, _s: fn(A0, A1, A2, A3, A4, A5) -[DB.Read, Net, Time, Rand, Env.Read, FS.Read, State]> T E!) { __live_invalidate_all(source) }
+priv __live_invalidate_all_7: fn<A0, A1, A2, A3, A4, A5, A6, T: [Encode, Decode], E: [Encode, Decode]>(source: String, _s: fn(A0, A1, A2, A3, A4, A5, A6) -[DB.Read, Net, Time, Rand, Env.Read, FS.Read, State]> T E!) { __live_invalidate_all(source) }
+priv __live_invalidate_all_8: fn<A0, A1, A2, A3, A4, A5, A6, A7, T: [Encode, Decode], E: [Encode, Decode]>(source: String, _s: fn(A0, A1, A2, A3, A4, A5, A6, A7) -[DB.Read, Net, Time, Rand, Env.Read, FS.Read, State]> T E!) { __live_invalidate_all(source) }
+
+// Package-private registry access for `core.db` and `app` (resume, presence,
+// DBScope live bindings, and window wakeups) with zero cyclic dependency.
+priv(package) live_registry: module {
+    bind: fn<T: [Encode, Decode], E: [Encode, Decode]>(source: String, args: [String LiveKeyError!], run: ^^fn() -[DB.Read, Net, Time, Rand, Env.Read, FS.Read, State]> T E!) -> Live<T, E> {
+        __live_bind<T, E>(source, args, run)
+    }
+
+    invalidate: fn(source: String?, key: String?, reached: [String]?, skip: Int) {
+        live_invalidate(source, key, reached, skip)
+    }
+
+    invalidate_exact: fn(source: String, args: [String LiveKeyError!]) {
+        __live_invalidate(source, args)
+    }
+
+    invalidate_all: fn(source: String) {
+        __live_invalidate_all(source)
+    }
+
+    register: fn(source: String, key: String, caller_tag: String, every_ns: Int) -> Int {
+        live_register(source, key, caller_tag, every_ns)
+    }
+
+    store: fn(id: Int, value: String, now: Int, started: Int?) {
+        live_store(id, value, now, started)
+    }
+
+    drop: fn(ids: [Int]) {
+        live_drop(ids)
+    }
+
+    running: fn(task: TaskID) -> Int? {
+        live_running(task)
+    }
+
+    ask_presence: fn(task: TaskID, address: String) -> Bool {
+        live_presence_ask(task, address)
+    }
+
+    has_binding: fn(id: Int) -> Bool {
+        registry: live_decode(live_cell_load()) ?? return true
+        live_index(registry, id) != None
+    }
+
+    is_current: fn(id: Int, now: Int) -> Bool {
+        live_current(id, now).value != None
+    }
+
+    resumed: fn(ids: [Int]) -> [{source: String, key: String, value: String}] {
+        ^out: [{source: String, key: String, value: String}]{}
+        registry: live_decode(live_cell_load()) ?? return out
+        loop id in ids {
+            index: live_index(registry, id) ?? skip
+            record: registry.records[index]
+            if record.value == "" || record.dirty { skip }
+            out.push({source: record.source.copy(), key: record.key.copy(), value: record.value.copy()})
+        }
+        out
+    }
+}
+
+// A binding's read set, for `core.db` and `app` presence tracking.
+priv(package) live_reads: module {
+    running: fn() -> Bool { live_running(tasks.current_task()) != None }
+
+    record: fn(source: String) { live_read_record(source, source) }
+
+    record_where: fn(source: String, condition: String, values: [String]) {
+        ^fields: [String]{condition.copy()}
+        fields.extend(values.copy())
+        encoded: live_json.to_string<[String]>(fields) !! return live_read_record(source, source)
+        live_read_record(source, "{source}?{encoded}")
+    }
+
+    narrowed: fn(source: String) -> [{entry: String, condition: String, values: [String]}] {
+        ^out: [{entry: String, condition: String, values: [String]}]{}
+        registry: live_decode(live_cell_load()) ?? return out
+        prefix: "{source}?"
+        ^seen: [String]{}
+        loop record in registry.records {
+            loop read in record.reads {
+                if !read.starts_with(prefix) || seen.contains(read) { skip }
+                seen.push(read.copy())
+                tree: live_json.parse(read.slice(prefix.len(), read.len())) !! skip
+                fields: tree.decode<[String]>() !! skip
+                if fields.len() == 0 { skip }
+                ^values: [String]{}
+                loop at in 1..<fields.len() { values.push(fields[at].copy()) }
+                out.push({entry: read.copy(), condition: fields[0].copy(), values: values})
+            }
+        }
+        out
+    }
+
+    invalidate: fn(source: String, held: [String]) {
+        live_invalidate(Val(source), None, Val(held), 0)
+    }
+}
+
+priv live_read_record: fn(source: String, entry: String) {
+    id: live_running(tasks.current_task()) ?? return
+    loop {
+        seen: live_cell_load()
+        ^registry: live_decode(seen) ?? return
+        index: live_index(registry, id) ?? return
+        reads: registry.records[index].reads
+        if registry.records[index].source == source || reads.contains(source) || reads.contains(entry) {
+            return
+        }
+        registry.records[index].reads.push(entry.copy())
+        if live_cell_replace(seen, live_encode(registry)) {
+            return
+        }
+    }
+}
+
+priv LiveRun: struct {
+    task: TaskID,
+    id: Int,
+    asked: [String],
+}
+
+priv LiveRunning: struct {
+    runs: [LiveRun],
+}
+
+priv LIVE_RUNNING: Shared{LiveRunning{runs: [LiveRun]{}}}
+
+priv live_run_begin: fn(task: TaskID, id: Int) {
+    ^running: LIVE_RUNNING.guard_edit()
+    running.value.runs.push(LiveRun{task: task, id: id, asked: [String]{}})
+}
+
+priv live_run_end: fn(task: TaskID) -> [String] {
+    ^running: LIVE_RUNNING.guard_edit()
+    ^at: running.value.runs.len()
+    loop at > 0 {
+        at -= 1
+        if task == running.value.runs[at].task {
+            asked: running.value.runs[at].asked.copy()
+            _: running.value.runs.remove(at, .Slot)
+            return asked
+        }
+    }
+    [String]{}
+}
+
+priv live_presence_ask: fn(task: TaskID, address: String) -> Bool {
+    ^running: LIVE_RUNNING.guard_edit()
+    ^at: running.value.runs.len()
+    loop at > 0 {
+        at -= 1
+        if task == running.value.runs[at].task {
+            if !running.value.runs[at].asked.contains(address) {
+                running.value.runs[at].asked.push(address.copy())
+            }
+            return true
+        }
+    }
+    false
+}
+
+priv live_running: fn(task: TaskID) -> Int? {
+    running: LIVE_RUNNING.guard_edit()
+    ^at: running.value.runs.len()
+    loop at > 0 {
+        at -= 1
+        if running.value.runs[at].task == task { return Val(running.value.runs[at].id) }
+    }
+    None
+}
+
+priv live_register: fn(source: String, key: String, caller_tag: String, every_ns: Int) -> Int {
+    loop {
+        seen: live_cell_load()
+        ^registry: live_decode(seen) ?? return 0
+        ^found: 0
+        loop index in 0..<registry.records.len() {
+            if registry.records[index].source != source || registry.records[index].key != key || registry.records[index].caller != caller_tag {
+                skip
+            }
+            found = registry.records[index].id
+            current: registry.records[index].every_ns
+            if every_ns <= 0 || (current > 0 && current <= every_ns) { return found }
+            registry.records[index].every_ns = every_ns
+        }
+        if found == 0 {
+            found = registry.next_id + 1
+            registry.next_id = found
+            if registry.records.len() >= LIVE_MAX_QUERIES {
+                ^kept: [LiveRecord]{}
+                ^evicted: false
+                loop record in registry.records {
+                    if !evicted {
+                        evicted = true
+                        skip
+                    }
+                    kept.push(record)
+                }
+                registry.records = kept
+                registry.evictions += 1
+            }
+            registry.records.push(LiveRecord{
+                id: found,
+                source: source.copy(),
+                key: key.copy(),
+                value: "",
+                dirty: false,
+                generation: 0,
+                overtaken: 0,
+                held_ns: 0,
+                every_ns: every_ns,
+                ran_ns: 0,
+                reads: [String]{},
+                caller: caller_tag.copy(),
+            })
+        }
+        if live_cell_replace(seen, live_encode(registry)) { return found }
+    }
+}
+
+priv live_drop: fn(ids: [Int]) {
+    if ids.len() == 0 { return }
+    loop {
+        seen: live_cell_load()
+        ^registry: live_decode(seen) ?? return
+        ^kept: [LiveRecord]{}
+        loop record in registry.records {
+            if !ids.contains(record.id) { kept.push(record) }
+        }
+        registry.records = kept
+        if live_cell_replace(seen, live_encode(registry)) { return }
+    }
+}
+
+priv live_current: fn(id: Int, now: Int) -> LiveCurrent {
+    loop {
+        seen: live_cell_load()
+        ^registry: live_decode(seen) ?? return LiveCurrent{value: None, generation: 0}
+        index: live_index(registry, id) ?? return LiveCurrent{value: None, generation: 0}
+        generation: registry.records[index].generation
+        if registry.records[index].value == "" {
+            return LiveCurrent{value: None, generation: generation}
+        }
+        dirty: registry.records[index].dirty
+        held: now < registry.records[index].held_ns
+        every_ns: registry.records[index].every_ns
+        polled: every_ns > 0 && now - registry.records[index].ran_ns >= every_ns
+        if held || (!dirty && !polled) {
+            return LiveCurrent{value: Val(registry.records[index].value.copy()), generation: generation}
+        }
+        if now - registry.window_ns >= LIVE_RERUN_WINDOW_NS {
+            registry.window_ns = now
+            registry.window_runs = 0
+        }
+        ^hold_event: ""
+        if registry.window_runs < LIVE_MAX_RERUNS_PER_SECOND { registry.window_runs += 1 } else {
+            ends: registry.window_ns + LIVE_RERUN_WINDOW_NS
+            registry.records[index].held_ns = ends
+            registry.capped += 1
+            registry.ws_pushes += 1
+            hold_event = live_event(id, Val(live_hold_ms(ends - now)))
+        }
+        if live_cell_replace(seen, live_encode(registry)) {
+            if hold_event == "" { return LiveCurrent{value: None, generation: generation} }
+            ws.hub_publish("live:{id}", hold_event)
+            return LiveCurrent{value: Val(registry.records[index].value.copy()), generation: generation}
+        }
+    }
+}
+
+priv live_value_state: fn<T: [Encode, Decode], E: [Encode, Decode]>(text: String) -> Loadable<T, E>? {
+    if text.starts_with("ok:") {
+        value: live_json.decode<T>(text.slice(3, text.len())) !! return None
+        return Val(Loadable.Loaded(value))
+    }
+    if !text.starts_with("err:") { return None }
+    reason: live_json.decode<E>(text.slice(4, text.len())) !! return None
+    Val(Loadable.Failed(reason))
+}
+
+priv live_store: fn(id: Int, value: String, now: Int, started: Int?) {
+    if value.len() > LIVE_MAX_PAYLOAD { return }
+    loop {
+        seen: live_cell_load()
+        ^registry: live_decode(seen) ?? return
+        index: live_index(registry, id) ?? return
+        changed: registry.records[index].value != value
+        if changed {
+            registry.records[index].value = value.copy()
+            registry.changes += 1
+        }
+        ^overtaken: false
+        if started == .Val(generation) && registry.records[index].generation != generation {
+            overtaken = true
+        }
+        ^hold_event: ""
+        if overtaken {
+            registry.records[index].overtaken += 1
+            if registry.records[index].overtaken >= LIVE_HOLD_AFTER && now >= 0 {
+                ended: rt.clock_mono_ns()
+                took: ended - now
+                hold: if took > LIVE_HOLD_MIN_NS { took } else { LIVE_HOLD_MIN_NS }
+                registry.records[index].held_ns = ended + hold
+                hold_event = live_event(id, Val(live_hold_ms(hold)))
+            }
+        } else {
+            if registry.records[index].held_ns != 0 { hold_event = live_event(id, None) }
+            registry.records[index].dirty = false
+            registry.records[index].overtaken = 0
+            registry.records[index].held_ns = 0
+        }
+        if hold_event != "" { registry.ws_pushes += 1 }
+        if now >= 0 { registry.records[index].ran_ns = now }
+        if live_cell_replace(seen, live_encode(registry)) {
+            if hold_event != "" { ws.hub_publish("live:{id}", hold_event) }
+            if started == None && changed { live_hook_on_wake([Int]{id}) }
+            return
+        }
+    }
+}
+
+priv live_invalidate: fn(source: String?, key: String?, reached: [String]?, skip: Int) {
+    loop {
+        seen: live_cell_load()
+        ^registry: live_decode(seen) ?? return
+        now: rt.clock_mono_ns()
+        ^hits: [Int]{}
+        ^events: [String]{}
+        loop index in 0..<registry.records.len() {
+            if registry.records[index].id == skip { skip }
+            if source == .Val(named) {
+                if registry.records[index].source == named {
+                    if key == .Val(only) && registry.records[index].key != only { skip }
+                } else if key != None || !live_read_hit(registry.records[index].reads, named, reached) {
+                    skip
+                }
+            }
+            registry.records[index].dirty = true
+            registry.records[index].generation += 1
+            id: registry.records[index].id
+            held: registry.records[index].held_ns
+            hits.push(id)
+            events.push(live_event(id, if held > now { Val(live_hold_ms(held - now)) } else { None }))
+        }
+        if hits.len() == 0 { return }
+        registry.invalidations += hits.len()
+        registry.ws_pushes += 1
+        if live_cell_replace(seen, live_encode(registry)) {
+            loop at in 0..<hits.len() { ws.hub_publish("live:{hits[at]}", events[at]) }
+            live_hook_on_wake(hits)
+            return
+        }
+    }
+}
+
+priv live_read_hit: fn(reads: [String], source: String, held: [String]?) -> Bool {
+    if reads.contains(source) { return true }
+    prefix: "{source}?"
+    loop read in reads {
+        if !read.starts_with(prefix) { skip }
+        if held == .Val(narrowed) && !narrowed.contains(read) { skip }
+        return true
+    }
+    false
+}
+
+priv live_event: fn(id: Int, after_ms: Int?) -> String {
+    if after_ms == .Val(ms) {
+        return "{{\"live\":\"invalidate\",\"binding\":{id},\"after_ms\":{ms}}}"
+    }
+    "{{\"live\":\"invalidate\",\"binding\":{id}}}"
+}
+
+priv live_hold_ms: fn(ns: Int) -> Int { (ns + 999999) /% 1000000 }
+
+priv live_index: fn(registry: LiveRegistry, id: Int) -> Int? {
+    loop index in 0..<registry.records.len() {
+        if registry.records[index].id == id { return Val(index) }
+    }
+    None
+}
+
+priv live_encode: fn(registry: LiveRegistry) -> [U8] {
+    ^out: [U8]{}
+    live_put(^out, "{registry.next_id}")
+    live_put(^out, "{registry.invalidations}")
+    live_put(^out, "{registry.changes}")
+    live_put(^out, "{registry.evictions}")
+    live_put(^out, "{registry.ws_pushes}")
+    live_put(^out, "{registry.capped}")
+    live_put(^out, "{registry.window_ns}")
+    live_put(^out, "{registry.window_runs}")
+    loop record in registry.records {
+        live_put(^out, "{record.id}")
+        live_put(^out, record.source)
+        live_put(^out, record.key)
+        live_put(^out, record.value)
+        live_put(^out, if record.dirty { "1" } else { "0" })
+        live_put(^out, "{record.generation}")
+        live_put(^out, "{record.overtaken}")
+        live_put(^out, "{record.held_ns}")
+        live_put(^out, "{record.every_ns}")
+        live_put(^out, "{record.ran_ns}")
+        live_put(^out, record.reads.join("\n"))
+        live_put(^out, record.caller)
+    }
+    out
+}
+
+priv live_put: fn(out: ^[U8], text: String) {
+    loop byte in "{text.len()}:".bytes() { out.push(byte) }
+    loop byte in text.bytes() { out.push(byte) }
+}
+
+priv live_decode: fn(raw: [U8]) -> LiveRegistry? {
+    if raw.len() == 0 {
+        return Val(LiveRegistry{next_id: 0, invalidations: 0, changes: 0, evictions: 0, ws_pushes: 0, capped: 0, window_ns: 0, window_runs: 0, records: [LiveRecord]{}})
+    }
+    fields: live_fields(raw) ?? return None
+    if fields.len() < 8 || (fields.len() - 8) % 12 != 0 { return None }
+    next_id: Int.parse(fields[0]) !! return None
+    invalidations: Int.parse(fields[1]) !! return None
+    changes: Int.parse(fields[2]) !! return None
+    evictions: Int.parse(fields[3]) !! return None
+    ws_pushes: Int.parse(fields[4]) !! return None
+    capped: Int.parse(fields[5]) !! return None
+    window_ns: Int.parse(fields[6]) !! return None
+    window_runs: Int.parse(fields[7]) !! return None
+    ^records: [LiveRecord]{}
+    ^at: 8
+    loop at < fields.len() {
+        id: Int.parse(fields[at]) !! return None
+        generation: Int.parse(fields[at + 5]) !! return None
+        overtaken: Int.parse(fields[at + 6]) !! return None
+        held_ns: Int.parse(fields[at + 7]) !! return None
+        every_ns: Int.parse(fields[at + 8]) !! return None
+        ran_ns: Int.parse(fields[at + 9]) !! return None
+        reads: if fields[at + 10] == "" { [String]{} } else { fields[at + 10].split("\n").to_list() }
+        records.push(LiveRecord{
+            id: id,
+            source: fields[at + 1].copy(),
+            key: fields[at + 2].copy(),
+            value: fields[at + 3].copy(),
+            dirty: fields[at + 4] == "1",
+            generation: generation,
+            overtaken: overtaken,
+            held_ns: held_ns,
+            every_ns: every_ns,
+            ran_ns: ran_ns,
+            reads: reads,
+            caller: fields[at + 11].copy(),
+        })
+        at += 12
+    }
+    Val(LiveRegistry{next_id: next_id, invalidations: invalidations, changes: changes, evictions: evictions, ws_pushes: ws_pushes, capped: capped, window_ns: window_ns, window_runs: window_runs, records: records})
+}
+
+priv live_fields: fn(raw: [U8]) -> [String]? {
+    ^fields: [String]{}
+    ^at: 0
+    loop at < raw.len() {
+        ^length: 0
+        loop {
+            if at >= raw.len() { return None }
+            n: Int{raw[at]}
+            at += 1
+            if n == 58 { break }
+            if n < 48 || n > 57 { return None }
+            length = length * 10 + n - 48
+        }
+        if at + length > raw.len() { return None }
+        fields.push(String.from_bytes(raw.slice(at, at + length)) !! return None)
+        at += length
+    }
+    Val(fields)
+}
+
+// =============================================================================
+// Call-site checking and template lowering for `live`, `subscribe`, `push`,
+// and `invalidate`
+// =============================================================================
+
+priv LIVE_SUBSCRIBE_ALLOWED_EFFECTS: [String]{"DB.Read", "Net", "Time", "Rand", "Env.Read", "FS.Read", "State"}
+
+priv LiveNotOneRemoteCall: struct {
+    found: String,
+
+    impl Diagnostic {
+        code: "E2816",
+        safety_class: .Soundness,
+        safety_reason: "A live query is keyed by the one endpoint call it makes; a closure that did anything else would share and cache results under a key that does not name what it ran.",
+        expert_path: "none: a named source function, `live(source, args...)`, is the form for a query that is not one remote call",
+        stage: [.Compile],
+        meaning: "A `live` closure that is not one call of a remote endpoint or named source with codable arguments",
+        detail: true,
+
+        what: fn(self) -> String {
+            "This `live` closure is not one call of an `app.Remote` endpoint: {self.found}."
+        }
+
+        why: fn(self) -> String {
+            "A live query is keyed by the endpoint it calls and that call's encoded arguments, so its subscription, its cache and the readers that share it all name that one call; a closure that does anything else has no such key."
+        }
+
+        fix: fn(self) -> String {
+            "Make the closure's whole body one call, `remote.method(args)`, where `remote` names an `app.Remote<S>`, `method` is an `#App.SignedIn` or `#App.Public` method of `S`, and each argument's type derives `Encode` and `Decode`; or pass a named source, `live(source, args...)`."
+        }
+    }
+}
+
+priv LiveCallShapeError: struct {
+    what_text: String,
+    why_text: String,
+    fix_text: String,
+
+    impl Diagnostic {
+        code: "E0104",
+        what: fn(self) -> String { self.what_text.copy() }
+        why: fn(self) -> String { self.why_text.copy() }
+        fix: fn(self) -> String { self.fix_text.copy() }
+    }
+}
+
+priv LiveCallUnknownLabel: struct {
+    what_text: String,
+    why_text: String,
+    fix_text: String,
+
+    impl Diagnostic {
+        code: "E0764",
+        what: fn(self) -> String { self.what_text.copy() }
+        why: fn(self) -> String { self.why_text.copy() }
+        fix: fn(self) -> String { self.fix_text.copy() }
+    }
+}
+
+priv LiveCallDuplicateLabel: struct {
+    what_text: String,
+    why_text: String,
+    fix_text: String,
+
+    impl Diagnostic {
+        code: "E0765",
+        what: fn(self) -> String { self.what_text.copy() }
+        why: fn(self) -> String { self.why_text.copy() }
+        fix: fn(self) -> String { self.fix_text.copy() }
+    }
+}
+
+priv LiveCallSpread: struct {
+    what_text: String,
+    why_text: String,
+    fix_text: String,
+
+    impl Diagnostic {
+        code: "E1312",
+        what: fn(self) -> String { self.what_text.copy() }
+        why: fn(self) -> String { self.why_text.copy() }
+        fix: fn(self) -> String { self.fix_text.copy() }
+    }
+}
+
+priv LiveSourceContract: struct {
+    what_text: String,
+    why_text: String,
+    fix_text: String,
+
+    impl Diagnostic {
+        code: "E2826",
+        safety_class: .Soundness,
+        safety_reason: "A live binding is named on the wire by its source's module path, re-runs that source with its kept arguments, and stores and sends the source's result and error encoded; a source that is not a named, read-only, failing function with codable result and error could not be named, re-run or sent.",
+        expert_path: "none: a top-level `fn` whose parameters are all read, whose result is `T E!`, and whose `T` and `E` derive `Encode` and `Decode` is the form a live source takes",
+        stage: [.Compile],
+        meaning: "A `live`, `subscribe`, `push` or `invalidate` source that is not a named, read-only, failing function with a codable result and error",
+        detail: true,
+
+        what: fn(self) -> String { self.what_text.copy() }
+        why: fn(self) -> String { self.why_text.copy() }
+        fix: fn(self) -> String { self.fix_text.copy() }
+    }
+}
+
+priv LiveSourceEffects: struct {
+    what_text: String,
+    why_text: String,
+    fix_text: String,
+
+    impl Diagnostic {
+        code: "E2827",
+        safety_class: .Soundness,
+        safety_reason: "A binding re-runs its source whenever its read set changes or its poll interval passes; a source whose declared effects go past the row its binding re-runs under would write, or do work no reader asked for, on each re-run.",
+        expert_path: "none: `subscribe` is the form for a source that needs effects past a live query's reads",
+        stage: [.Compile],
+        meaning: "A `live` or `subscribe` source whose declared effects are not within the row its binding re-runs under",
+        detail: true,
+
+        what: fn(self) -> String { self.what_text.copy() }
+        why: fn(self) -> String { self.why_text.copy() }
+        fix: fn(self) -> String { self.fix_text.copy() }
+    }
+}
+
+priv live_call_member_name: fn(text: String) -> String {
+    parts: text.split(".").to_list()
+    if parts.len() == 0 { return text.copy() }
+    parts[parts.len() - 1].copy()
+}
+
+priv live_shape_help: fn(member: String) -> String {
+    if member == {
+        "live" -> "`live(query, args...)` binds a database query to one argument list"
+        "subscribe" -> "`subscribe(source, args..., every:)` binds a source to one argument list, optionally polled"
+        "push" -> "`push(source, args..., value:)` publishes a value for one argument list of the source"
+        else -> "`invalidate(source)` re-runs every binding of the source; `invalidate(source, args...)` re-runs exactly that argument list"
+    }
+}
+
+priv live_effect_root: fn(effect: String) -> String {
+    parts: effect.partition(".")
+    if parts.sep != "" { return parts.head.copy() }
+    effect.copy()
+}
+
+priv live_effect_covers: fn(allowed: String, actual: String) -> Bool {
+    if allowed == actual { return true }
+    actual.starts_with("{allowed}.")
+}
+
+priv live_is_builtin_codable_scalar: fn(name: String) -> Bool {
+    name == "Int" || name == "Float" || name == "Bool" || name == "String" || name == "Char" || name == "Unit" || name == "U8" || name == "U16" || name == "U32" || name == "U64" || name == "I8" || name == "I16" || name == "I32" || name == "I64" || name == "F32" || name == "F64"
+}
+
+priv live_is_remote_type: fn(ty: Type) -> Bool {
+    ty.name == "Remote" || ty.name == "app.Remote" || ty.identity == "app.Remote" || ty.identity.starts_with("app.Remote<") || ty.name.starts_with("Remote<")
+}
+
+priv live_is_metadata_expr: fn(expr: ExprInfo) -> Bool {
+    if expr.kind != .Other { return false }
+    expr.text == "callee_body" || expr.text == "fn_body" || expr.text == "type_shape" || expr.text.starts_with("call_extern:") || expr.text.starts_with("type_arg:") || expr.text.starts_with("label:") || expr.text == "spread"
+}
+
+priv live_has_type_args_marker: fn(expr: ExprInfo) -> Bool {
+    loop child in expr.args {
+        if child.kind == .Other && child.text.starts_with("type_arg:") { return true }
+    }
+    false
+}
+
+priv live_expr_has_spread: fn(expr: ExprInfo) -> Bool {
+    if expr.kind == .Other && expr.text == "spread" { return true }
+    loop child in expr.args {
+        if child.kind == .Other && child.text == "spread" { return true }
+    }
+    false
+}
+
+priv live_type_satisfies_codec: fn(ty: Type) -> Bool {
+    if ty.kind == {
+        .Number(_, _) -> true
+        .Builtin -> live_is_builtin_codable_scalar(ty.name)
+        .Struct | .Enum | .Distinct | .Union | .Quantity -> true
+        .List | .Option | .FixedList | .Map | .Tuple -> {
+            if ty.generic_bindings.len() == 0 { return true }
+            loop binding in ty.generic_bindings {
+                if !live_type_satisfies_codec(binding.type) { return false }
+            }
+            true
+        }
+        .Trait | .Result | .Shared | .Function | .Range | .TraitObject -> false
+    }
+}
+
+priv live_missing_codec: fn(ty: Type, _expr: ExprInfo?, _require_decode: Bool) -> String {
+    if !live_type_satisfies_codec(ty) { return "Encode" }
+    ""
+}
+
+priv live_unwrap_try: fn(expr: ExprInfo) -> ExprInfo {
+    ^cur: expr.copy()
+    loop cur.kind == .Try && cur.args.len() == 1 {
+        cur = cur.args[0].copy()
+    }
+    cur
+}
+
+priv live_lambda_has_params: fn(lambda: ExprInfo) -> Bool {
+    loop child in lambda.args {
+        if child.kind == .Param { return true }
+    }
+    false
+}
+
+priv live_lambda_body_expr: fn(lambda: ExprInfo) -> ExprInfo? {
+    if lambda.kind != .Lambda || lambda.args.len() == 0 { return None }
+    if live_lambda_has_params(lambda) { return None }
+    body: lambda.args[lambda.args.len() - 1]
+    if body.kind == .Block {
+        if body.args.len() == 1 {
+            stmt: body.args[0]
+            if stmt.kind == .Let || (stmt.kind == .Other && (stmt.text == "loop" || stmt.text == "return" || stmt.text == "assign" || stmt.text == "assign_other")) {
+                return None
+            }
+            return Val(stmt.copy())
+        }
+        return None
+    }
+    Val(body.copy())
+}
+
+priv live_collect_captures: fn(expr: ExprInfo, skip_name: String, out: ^[ExprInfo]) {
+    if live_is_metadata_expr(expr) { return }
+    if expr.kind == .Name {
+        if expr.text != "" && expr.text != skip_name && expr.type.kind != .Function {
+            out.push(expr.copy())
+        }
+        return
+    }
+    loop child in expr.args {
+        live_collect_captures(child, skip_name, ^out)
+    }
+}
+
+priv live_function_is_fallible: fn(info: FunctionInfo) -> Bool {
+    info.failure_contract.ends_with("!")
+}
+
+priv live_function_wire: fn(info: FunctionInfo) -> String {
+    if info.module == "" { return info.name.copy() }
+    "{info.module}.{info.name}"
+}
+
+priv LiveCallRule: struct {
+    impl Marker {
+        sites: [.Function],
+        reports: [LiveNotOneRemoteCall, LiveCallShapeError, LiveCallUnknownLabel, LiveCallDuplicateLabel, LiveCallSpread, LiveSourceContract, LiveSourceEffects],
+
+        check: fn(self, call: CompilerCall) {
+            member: live_call_member_name(call.name.text)
+            callee: call.name.text
+            ^positional: [CompilerArg]{}
+            ^has_every: false
+            ^has_value: false
+            loop arg in call.args {
+                if arg.expr == .Val(node) && live_expr_has_spread(node) {
+                    reject(LiveCallSpread{
+                        what_text: "`{callee}` can't spread its arguments",
+                        why_text: "the arguments after the source are checked as one call to it",
+                        fix_text: "pass each argument of the source call",
+                    })
+                    return
+                }
+                if arg.label == .Val(label) {
+                    if member == "subscribe" && label == "every" && !has_every {
+                        has_every = true
+                        skip
+                    }
+                    if member == "push" && label == "value" && !has_value {
+                        has_value = true
+                        skip
+                    }
+                    if (member == "subscribe" && label == "every") || (member == "push" && label == "value") {
+                        reject(LiveCallDuplicateLabel{
+                            what_text: "`{callee}` takes `{label}:` once",
+                            why_text: "each parameter of `{callee}` receives one argument",
+                            fix_text: "remove the second `{label}:` argument",
+                        })
+                        return
+                    }
+                    reject(LiveCallUnknownLabel{
+                        what_text: "`{callee}` has no parameter `{label}`",
+                        why_text: live_shape_help(member),
+                        fix_text: "remove the `{label}:` argument",
+                    })
+                    return
+                }
+                positional.push(arg.copy())
+            }
+            if positional.len() == 0 {
+                reject(LiveCallShapeError{
+                    what_text: "`{callee}` needs a source function",
+                    why_text: live_shape_help(member),
+                    fix_text: "pass the source function first, then its arguments",
+                })
+                return
+            }
+            if member == "push" && !has_value {
+                reject(LiveCallShapeError{
+                    what_text: "`{callee}` needs the pushed value",
+                    why_text: live_shape_help(member),
+                    fix_text: "add `value: ...` after the source's arguments",
+                })
+                return
+            }
+
+            first_arg: positional[0]
+            if member == "live" && first_arg.expr == .Val(first_expr) && first_expr.kind == .Lambda {
+                if positional.len() > 1 {
+                    reject(LiveNotOneRemoteCall{found: "arguments follow it, but its one call gives them"})
+                    return
+                }
+                if live_lambda_has_params(first_expr) {
+                    reject(LiveNotOneRemoteCall{found: "it takes parameters"})
+                    return
+                }
+                body: live_lambda_body_expr(first_expr) ?? {
+                    reject(LiveNotOneRemoteCall{found: "its body is not one call"})
+                    return
+                }
+                inner: live_unwrap_try(body)
+                if inner.kind == .Method {
+                    if live_has_type_args_marker(inner) {
+                        reject(LiveNotOneRemoteCall{found: "its call has type arguments"})
+                        return
+                    }
+                    if inner.args.len() == 0 {
+                        reject(LiveNotOneRemoteCall{found: "its body is not a method call on an `app.Remote`"})
+                        return
+                    }
+                    receiver: inner.args[0]
+                    if receiver.kind != .Name || receiver.text == "" {
+                        reject(LiveNotOneRemoteCall{found: "the receiver of `{inner.text}` is not a name that holds an `app.Remote`"})
+                        return
+                    }
+                    if !live_is_remote_type(receiver.type) {
+                        reject(LiveNotOneRemoteCall{found: "`{receiver.text}` is a `{receiver.type.name}`, not an `app.Remote`"})
+                        return
+                    }
+                    target: inner.target ?? {
+                        reject(LiveNotOneRemoteCall{found: "`{inner.text}` is not an `#App.SignedIn` or `#App.Public` method"})
+                        return
+                    }
+                    if !target.has_marker("App.SignedIn") && !target.has_marker("App.Public") {
+                        reject(LiveNotOneRemoteCall{found: "`{target.name}` is not an `#App.SignedIn` or `#App.Public` method"})
+                        return
+                    }
+                    ^method_args: [ExprInfo]{}
+                    loop idx in 1..<inner.args.len() {
+                        child: inner.args[idx]
+                        if child.kind == .Other && child.text == "spread" {
+                            reject(LiveNotOneRemoteCall{found: "an argument of `{inner.text}` is spread"})
+                            return
+                        }
+                        if live_is_metadata_expr(child) { skip }
+                        method_args.push(child.copy())
+                    }
+                    if target.function_info() == .Val(info) {
+                        if !live_function_is_fallible(info) {
+                            reject(LiveNotOneRemoteCall{found: "`{target.name}` can't fail, so its binding has no error of its own to carry"})
+                            return
+                        }
+                        expected_arity: if info.signature.params.len() > 0 && info.signature.params[0].name == "self" {
+                            info.signature.params.len() - 1
+                        } else {
+                            info.signature.params.len()
+                        }
+                        if method_args.len() != expected_arity {
+                            reject(LiveCallShapeError{
+                                what_text: "`{target.name}` expects {expected_arity} arguments, got {method_args.len()}",
+                                why_text: live_shape_help("live"),
+                                fix_text: "pass all {expected_arity} arguments",
+                            })
+                            return
+                        }
+                        param_offset: if info.signature.params.len() > 0 && info.signature.params[0].name == "self" { 1 } else { 0 }
+                        loop idx in 0..<expected_arity {
+                            param: info.signature.params[idx + param_offset]
+                            arg_node: method_args[idx]
+                            missing: live_missing_codec(param.type, Val(arg_node), true)
+                            if missing != "" {
+                                reject(LiveNotOneRemoteCall{found: "parameter `{param.name}` of `{target.name}` has the type `{param.type.name}`, which isn't `{missing}`"})
+                                return
+                            }
+                            ^captures: [ExprInfo]{}
+                            live_collect_captures(arg_node, receiver.text, ^captures)
+                            loop cap in captures {
+                                cap_missing: live_missing_codec(cap.type, Val(cap), false)
+                                if cap_missing != "" {
+                                    reject(LiveNotOneRemoteCall{found: "captured value `{cap.text}` has the type `{cap.type.name}`, which isn't `{cap_missing}`"})
+                                    return
+                                }
+                            }
+                        }
+                    } else {
+                        loop arg_node in method_args {
+                            missing: live_missing_codec(arg_node.type, Val(arg_node), true)
+                            if missing != "" {
+                                reject(LiveNotOneRemoteCall{found: "argument of `{inner.text}` has the type `{arg_node.type.name}`, which isn't `{missing}`"})
+                                return
+                            }
+                        }
+                    }
+                    return
+                }
+                if inner.kind == .Call {
+                    loop child in inner.args {
+                        if live_is_metadata_expr(child) { skip }
+                        missing: live_missing_codec(child.type, Val(child), false)
+                        if missing != "" {
+                            reject(LiveNotOneRemoteCall{found: "captured argument `{child.text}` of `{inner.text}` has the type `{child.type.name}`, which isn't `{missing}`"})
+                            return
+                        }
+                        ^captures: [ExprInfo]{}
+                        live_collect_captures(child, "", ^captures)
+                        loop cap in captures {
+                            cap_missing: live_missing_codec(cap.type, Val(cap), false)
+                            if cap_missing != "" {
+                                reject(LiveNotOneRemoteCall{found: "captured value `{cap.text}` has the type `{cap.type.name}`, which isn't `{cap_missing}`"})
+                                return
+                            }
+                        }
+                    }
+                    if inner.target == .Val(target) {
+                        if target.function_info() == .Val(info) {
+                            if !live_function_is_fallible(info) {
+                                reject(LiveSourceContract{
+                                    what_text: "`{info.name}` can't fail, so its binding has no error to carry",
+                                    why_text: "a live binding's state is loaded or failed with the source's own error",
+                                    fix_text: "declare `{info.name}` with the error it reports: `-> T E!`",
+                                })
+                                return
+                            }
+                        }
+                    }
+                    return
+                }
+                reject(LiveNotOneRemoteCall{found: "its body is not a method call on an `app.Remote`"})
+                return
+            }
+
+            // Named source path.
+            info: first_arg.function ?? {
+                what: if first_arg.expr == .Val(node) && node.kind == .Name {
+                    "`{node.text}` is a value, not a named function"
+                } else {
+                    "a live source must be a function name"
+                }
+                reject(LiveSourceContract{
+                    what_text: what,
+                    why_text: "a live binding re-runs its source by name, and the source's module path names it on the wire",
+                    fix_text: "declare the source as a top-level `fn` and pass its name",
+                })
+                return
+            }
+            loop param in info.signature.params {
+                if param.access != .Read {
+                    reject(LiveSourceContract{
+                        what_text: "`{info.name}` takes or writes an argument",
+                        why_text: "a live binding keeps its arguments and re-runs its source with them",
+                        fix_text: "make every parameter of `{info.name}` a read parameter",
+                    })
+                    return
+                }
+            }
+            if !live_function_is_fallible(info) {
+                reject(LiveSourceContract{
+                    what_text: "`{info.name}` can't fail, so its binding has no error to carry",
+                    why_text: "a live binding's state is loaded or failed with the source's own error",
+                    fix_text: "declare `{info.name}` with the error it reports: `-> T E!`",
+                })
+                return
+            }
+            if member == "live" {
+                declared: info.signature.effects.declared ?? {
+                    reject(LiveSourceEffects{
+                        what_text: "`{info.name}` declares no effects, so a live query can't prove it only reads",
+                        why_text: "`live` re-runs its query whenever the data it read changes, so the query may only read the database",
+                        fix_text: "declare it `{info.name}: fn(...) -[DB.Read, State]> ...`, or use `subscribe` for a source that also fetches over `Net` or waits on `Time`",
+                    })
+                    return
+                }
+                loop row in declared {
+                    if row != "DB.Read" && live_effect_root(row) != "State" {
+                        reject(LiveSourceEffects{
+                            what_text: "`{info.name}` uses the effect `{row}`, which a live query doesn't allow",
+                            why_text: "`live` re-runs its query whenever the data it read changes, so the query may only read the database",
+                            fix_text: "keep the query to `-[DB.Read, State]>`, or use `subscribe` for a source that also fetches over `Net` or waits on `Time`",
+                        })
+                        return
+                    }
+                }
+            }
+            if member == "subscribe" {
+                if info.signature.effects.declared == .Val(declared) {
+                    loop row in declared {
+                        ^covered: false
+                        loop allowed in LIVE_SUBSCRIBE_ALLOWED_EFFECTS {
+                            if live_effect_covers(allowed, row) {
+                                covered = true
+                                break
+                            }
+                        }
+                        if !covered {
+                            shown: LIVE_SUBSCRIBE_ALLOWED_EFFECTS.join(", ")
+                            reject(LiveSourceEffects{
+                                what_text: "`{info.name}` uses the effect `{row}`, which a subscribed source doesn't allow",
+                                why_text: "a binding re-runs its source wherever its state is read, on a server or in a browser, so a source may only use the effects every such target provides",
+                                fix_text: "keep `{info.name}` to `-[{shown}]>`, and do the `{row}` work outside the source",
+                            })
+                            return
+                        }
+                    }
+                }
+            }
+            supplied: positional.len() - 1
+            whole_source: member == "invalidate" && supplied == 0
+            if !whole_source && supplied != info.signature.params.len() {
+                reject(LiveCallShapeError{
+                    what_text: "`{info.name}` expects {info.signature.params.len()} arguments, got {supplied}",
+                    why_text: live_shape_help(member),
+                    fix_text: "pass all {info.signature.params.len()} arguments of `{info.name}`",
+                })
+                return
+            }
+            if !whole_source {
+                loop idx in 0..<supplied {
+                    param: info.signature.params[idx]
+                    arg: positional[idx + 1]
+                    missing: live_missing_codec(param.type, arg.expr, false)
+                    if missing != "" {
+                        reject(LiveNotOneRemoteCall{found: "argument `{param.name}` of `{info.name}` has type `{param.type.name}`, which isn't `{missing}`"})
+                        return
+                    }
+                }
+            }
+        }
+
+        lower: fn(self, call: CompilerCall) -> Code? {
+            member: live_call_member_name(call.name.text)
+            ^positional: [CompilerArg]{}
+            ^every_expr: ExprInfo?{None}
+            ^value_expr: ExprInfo?{None}
+            loop arg in call.args {
+                if arg.label == .Val(label) {
+                    if member == "subscribe" && label == "every" { every_expr = arg.expr.copy() }
+                    if member == "push" && label == "value" { value_expr = arg.expr.copy() }
+                    skip
+                }
+                positional.push(arg.copy())
+            }
+            if positional.len() == 0 { return None }
+            first_arg: positional[0]
+
+            // Closure form: `live(fn() { remote.method(args...)! })` or
+            // `live(fn() { source(args...)! })`.
+            if member == "live" && first_arg.expr == .Val(first_expr) && first_expr.kind == .Lambda {
+                body: live_lambda_body_expr(first_expr) ?? return None
+                inner: live_unwrap_try(body)
+                if inner.kind == .Method && inner.args.len() > 0 {
+                    receiver: inner.args[0]
+                    target: inner.target ?? return None
+                    wire: target.wire()
+                    method_name: inner.text.copy()
+                    ^method_args: [ExprInfo]{}
+                    loop idx in 1..<inner.args.len() {
+                        child: inner.args[idx]
+                        if live_is_metadata_expr(child) { skip }
+                        method_args.push(child.copy())
+                    }
+                    ^binds: #code {
+                        __receiver: (#{receiver}).copy()
+                        ^__keys: [String LiveKeyError!]{}
+                    }
+                    ^arg_refs: [Code]{}
+                    loop idx in 0..<method_args.len() {
+                        arg_expr: method_args[idx]
+                        arg_name: "__a{idx}"
+                        arg_ref: #code { __ident(#{arg_name}) }
+                        binds = #code {
+                            #{binds}
+                            #{arg_name}: (#{arg_expr}).copy()
+                            __keys.push(__live_encode_arg(#{wire}, #{idx}, #{arg_ref}))
+                        }
+                        arg_refs.push(arg_ref)
+                    }
+                    return Val(#code {
+                        #{binds}
+                        __live_bind(#{wire}, __keys, fn() { __receiver.#{method_name}(#{arg_refs})! })
+                    })
+                }
+                if inner.kind == .Call {
+                    wire: if inner.target == .Val(t) { t.wire() } else { inner.text.copy() }
+                    ^call_arg_exprs: [ExprInfo]{}
+                    loop child in inner.args {
+                        if live_is_metadata_expr(child) { skip }
+                        call_arg_exprs.push(child.copy())
+                    }
+                    ^binds: #code {
+                        ^__keys: [String LiveKeyError!]{}
+                    }
+                    ^arg_refs: [Code]{}
+                    loop idx in 0..<call_arg_exprs.len() {
+                        arg_expr: call_arg_exprs[idx]
+                        arg_name: "__a{idx}"
+                        arg_ref: #code { __ident(#{arg_name}) }
+                        binds = #code {
+                            #{binds}
+                            #{arg_name}: (#{arg_expr}).copy()
+                            __keys.push(__live_encode_arg(#{wire}, #{idx}, #{arg_ref}))
+                        }
+                        arg_refs.push(arg_ref)
+                    }
+                    if inner.text != "" {
+                        callee_name: inner.text.copy()
+                        return Val(#code {
+                            #{binds}
+                            __live_bind(#{wire}, __keys, fn() { #{callee_name}(#{arg_refs})! })
+                        })
+                    }
+                    return Val(#code {
+                        #{binds}
+                        __live_bind(#{wire}, __keys, #{first_expr})
+                    })
+                }
+                return None
+            }
+
+            // Named source form: `live`, `subscribe`, `push`, `invalidate`.
+            info: first_arg.function ?? return None
+            source_expr: first_arg.expr ?? return None
+            wire: live_function_wire(info)
+            supplied: positional.len() - 1
+            if member == "invalidate" && supplied == 0 {
+                arity: info.signature.params.len()
+                if arity <= 8 {
+                    inv_helper: "__live_invalidate_all_{arity}"
+                    return Val(#code {
+                        #{inv_helper}(#{wire}, #{source_expr})
+                    })
+                }
+                return Val(#code {
+                    __live_invalidate_all(#{wire})
+                })
+            }
+            keeps_run: member == "live" || member == "subscribe"
+            ^binds: #code {
+                ^__keys: [String LiveKeyError!]{}
+            }
+            ^arg_refs: [Code]{}
+            loop idx in 0..<supplied {
+                arg_expr: positional[idx + 1].expr ?? return None
+                arg_name: "__a{idx}"
+                arg_ref: #code { __ident(#{arg_name}) }
+                if keeps_run {
+                    binds = #code {
+                        #{binds}
+                        #{arg_name}: (#{arg_expr}).copy()
+                        __keys.push(__live_encode_arg(#{wire}, #{idx}, #{arg_ref}))
+                    }
+                } else {
+                    binds = #code {
+                        #{binds}
+                        #{arg_name}: #{arg_expr}
+                        __keys.push(__live_encode_arg(#{wire}, #{idx}, #{arg_ref}))
+                    }
+                }
+                arg_refs.push(arg_ref)
+            }
+            if member == "invalidate" {
+                return Val(#code {
+                    __source: #{source_expr}
+                    #{binds}
+                    __live_invalidate_typed(#{wire}, __keys, fn() { __source(#{arg_refs})! })
+                })
+            }
+            if member == "push" {
+                pushed: value_expr ?? return None
+                return Val(#code {
+                    __source: #{source_expr}
+                    #{binds}
+                    __live_push_typed(#{wire}, __keys, #{pushed}, fn() { __source(#{arg_refs})! })
+                })
+            }
+            if member == "live" {
+                return Val(#code {
+                    __source: #{source_expr}
+                    #{binds}
+                    __live_bind(#{wire}, __keys, fn() { __source(#{arg_refs})! })
+                })
+            }
+            if member == "subscribe" {
+                if every_expr == .Val(every) {
+                    return Val(#code {
+                        __source: #{source_expr}
+                        #{binds}
+                        __live_poll(#{wire}, __keys, Val(#{every}), fn() { __source(#{arg_refs})! })
+                    })
+                }
+                return Val(#code {
+                    __source: #{source_expr}
+                    #{binds}
+                    __live_poll(#{wire}, __keys, None, fn() { __source(#{arg_refs})! })
+                })
+            }
+            None
+        }
+    }
 }
