@@ -1,5 +1,5 @@
 // Shared owner methods: a Shared cell's capture/try_replace/same/guard_read/
-// guard_edit (and their try_ and _within attempts)/downgrade/strong_count,
+// guard_edit (and their try_ attempts)/downgrade/strong_count,
 // `SharedSnapshot<T, U>.value()` and
 // `Shared.Weak<T>.upgrade()`, plus the local `Cell<T>`, the confined spelling
 // of a Shared cell, whose owner methods are the Shared guards. The
@@ -195,16 +195,13 @@ sema_call_shared_owner_nullary: fn(type_delta: ^[InternerDelta], tables: ASTTabl
     sema_call_shared_owner_host_value(^type_delta, receiver_value, method, [TExpr]{}, result, span, expected, program, environment, ^check)
 }
 
-// `guard_read()`/`guard_edit()` wait for the permit. `try_guard_read()`/
-// `try_guard_edit()` take it only when it is free now, and
-// `guard_read_within(limit)`/`guard_edit_within(limit)` wait at most the
-// Duration `limit`; both answer None when the permit stayed taken.
+// `guard_read()`/`guard_edit()` wait for the permit (bounded by an active
+// `#Deadline`, whose expiry stops the task). `try_guard_read()`/
+// `try_guard_edit()` take it only when it is free now, else answer None.
 sema_call_shared_owner_guard: fn(type_delta: ^[InternerDelta], tables: ASTTables, receiver: ExprNode, receiver_value: TExpr, inner: TypeID, method: String, args: [CallArg], span: Span, expected: TypeID, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> SemaMethodSpecialCheck {
     failed: SemaMethodSpecialCheck{handled: true, value: None}
-    timed: method == "guard_read_within" || method == "guard_edit_within"
-    wanted: if timed { 1 } else { 0 }
-    if args.len() != wanted {
-        check.diagnostics.push(sema_wrong_core_arity(method, wanted, args.len(), span))
+    if args.len() != 0 {
+        check.diagnostics.push(sema_wrong_core_arity(method, 0, args.len(), span))
         sema_call_memory_discard_args(^type_delta, tables, args, program, environment, ^check)
         return failed
     }
@@ -212,35 +209,26 @@ sema_call_shared_owner_guard: fn(type_delta: ^[InternerDelta], tables: ASTTables
         owner: if types_view(program.registration_graph.interner, type_delta, receiver_value.ty) == .Shared(_) { "Shared" } else { "Cell" }
         check.diagnostics.push(sema_lint("L0206", span, "`{owner}.{method}()` keeps its lock through a long lexical scope", "the guard releases at scope exit, so later statements and nested guard acquisitions run while this lock is held", "move the guarded work into a smaller block; when nesting guards is necessary, acquire them in one stable order"))
     }
-    editable: method == "guard_edit" || method == "try_guard_edit" || method == "guard_edit_within"
+    editable: method == "guard_edit" || method == "try_guard_edit"
     marker: TagMarker.Internal{internal_tag: if editable { InternalTag.SharedGuardEdit } else { InternalTag.SharedGuardRead }}
     apply_id: types_make(program.registration_graph.interner, ^type_delta, TypeView.Apply{name: "SharedGuard", args: [TypeID]{inner}})
     guard: types_make(program.registration_graph.interner, ^type_delta, TypeView.Tagged{marker: marker, inner: apply_id})
     result: if method == "guard_read" || method == "guard_edit" { guard } else { types_make(program.registration_graph.interner, ^type_delta, TypeView.Option{inner: guard}) }
-    ^values: [TExpr]{}
-    if timed {
-        duration: types_make(program.registration_graph.interner, ^type_delta, TypeView.Named{name: SEMA_CORE_DURATION})
-        ^updated_args: args
-        checked: sema_check_expression(^type_delta, tables, updated_args[0].expr, duration, program, environment, ^check) ?? return failed
-        limit: sema_expr_expected(^type_delta, checked, duration, environment, program, ^check.diagnostics) ?? return failed
-        params: [SemaCallParam]{sema_call_shared_owner_param("limit", AccessConvention.Read, duration)}
-        ownership: sema_ownership_check_method_call(^type_delta, tables, program, environment, ^check, "Shared.{method}", receiver, AccessConvention.Read, params, ^updated_args, span)
-        if !ownership.accepted || !ownership.complete { return failed }
-        values.push(limit)
-    } else if !sema_ownership_check_call_receiver(^type_delta, tables, program, environment, ^check, receiver, AccessConvention.Read, span) {
+    if !sema_ownership_check_call_receiver(^type_delta, tables, program, environment, ^check, receiver, AccessConvention.Read, span) {
         return failed
     }
     // An edit lease is the write: every edit through the guard reaches the cell.
     if editable { sema_scope_record_module_write(^type_delta, tables, receiver, span, program, environment, ^check) }
-    sema_call_shared_owner_host_value(^type_delta, receiver_value, method, values, result, span, expected, program, environment, ^check)
+    sema_call_shared_owner_host_value(^type_delta, receiver_value, method, [TExpr]{}, result, span, expected, program, environment, ^check)
 }
 
 // A local `Cell<T>` (the confined spelling of a Shared cell) takes the Shared
 // guards: `guard_read()`/`guard_edit()` and their `try_` attempts, each a
-// `SharedGuard<T>`. A timed attempt is not offered: no other task can hold a
-// confined cell's permit, so waiting for it could only wait on itself.
+// `SharedGuard<T>`. No other task can hold a confined cell's permit, so its
+// guard never waits: one held by its own task is re-entry
+// (JetRuntime Shared.jet cell_reentry_panic).
 sema_call_try_cell_method: fn(type_delta: ^[InternerDelta], tables: ASTTables, receiver: ExprNode, receiver_value: TExpr, name: String, type_args: [TypeID], method: String, args: [CallArg], span: Span, expected: TypeID, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> SemaMethodSpecialCheck {
-    if name != "Cell" || type_args.len() != 1 { return SemaMethodSpecialCheck{handled: false, value: None} }
+    if !sema_shared_access_is_cell_name(name) || type_args.len() != 1 { return SemaMethodSpecialCheck{handled: false, value: None} }
     if method == "guard_read" || method == "guard_edit" || method == "try_guard_read" || method == "try_guard_edit" {
         return sema_call_shared_owner_guard(^type_delta, tables, receiver, receiver_value, type_args[0], method, args, span, expected, program, environment, ^check)
     }
@@ -342,7 +330,7 @@ sema_call_try_shared_owner_method: fn(type_delta: ^[InternerDelta], tables: ASTT
                 "capture" -> return sema_call_shared_owner_capture(^type_delta, tables, receiver, receiver_value, inner, args, span, expected, program, environment, ^check)
                 "try_replace" -> return sema_call_shared_owner_try_replace(^type_delta, tables, receiver, receiver_value, inner, args, span, expected, program, environment, ^check)
                 "same" -> return sema_call_shared_owner_same(^type_delta, tables, receiver, receiver_value, inner, args, span, expected, program, environment, ^check)
-                "try_guard_read" | "try_guard_edit" | "guard_read_within" | "guard_edit_within" -> return sema_call_shared_owner_guard(^type_delta, tables, receiver, receiver_value, inner, method, args, span, expected, program, environment, ^check)
+                "try_guard_read" | "try_guard_edit" -> return sema_call_shared_owner_guard(^type_delta, tables, receiver, receiver_value, inner, method, args, span, expected, program, environment, ^check)
                 else -> {}
             }
             if args.len() != 0 { return SemaMethodSpecialCheck{handled: false, value: None} }

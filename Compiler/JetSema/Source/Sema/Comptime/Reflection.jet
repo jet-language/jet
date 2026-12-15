@@ -168,6 +168,9 @@ use {
         module_is_none,
         module_text,
         name_empty,
+        name_find,
+        name_index,
+        name_text_hash,
         registration_marker_rule,
         symbol_key_leaf,
         type_find_syntax,
@@ -2078,15 +2081,23 @@ priv sema_comptime_reflection_push_trait: fn(out: ^[String], name: String) {
 
 priv sema_comptime_reflection_nominal_traits: fn(graph: SemaRegistrationGraph, module_identity: ModuleID, nominal: SemaRegistrationNominal) -> [String] {
     ^traits: [String]{}
-    loop module_row_index in 0..<graph.modules.len() {
-        loop implementation_index in 0..<graph.modules[module_row_index].impls.len() {
-            trait_name: graph.modules[module_row_index].impls[implementation_index].trait_name ?? skip
-            ^target_module: graph.modules[module_row_index].impls[implementation_index].target_module_identity
-            if module_is_none(target_module) {
-                target_module = graph.modules[module_row_index].impls[implementation_index].source_module_identity
+    // Once the impls are indexed, the impls of a struct, enum or distinct
+    // type are among the rows filed under its name
+    // (sema_registration_impl_row_key), in the module/row order the scan
+    // below walks. Any other kind, or a graph not yet indexed, scans every impl.
+    if graph.impl_traits_indexed && (nominal.kind == .Struct || nominal.kind == .Enum || nominal.kind == .Distinct) {
+        if name_find(graph.impl_row_names, nominal.symbol.name) == .Val(found) {
+            slot: name_index(found)
+            if slot < graph.impl_row_buckets.len() {
+                loop impl_row in graph.impl_row_buckets[slot] {
+                    sema_comptime_reflection_impl_trait(module_identity, nominal.symbol.name, graph.modules[impl_row.module_index].impls[impl_row.row], ^traits)
+                }
             }
-            if target_module == module_identity && graph.modules[module_row_index].impls[implementation_index].target_type_name == nominal.symbol.name {
-                sema_comptime_reflection_push_trait(^traits, symbol_key_leaf(trait_name))
+        }
+    } else {
+        loop module_row_index in 0..<graph.modules.len() {
+            loop implementation_index in 0..<graph.modules[module_row_index].impls.len() {
+                sema_comptime_reflection_impl_trait(module_identity, nominal.symbol.name, graph.modules[module_row_index].impls[implementation_index], ^traits)
             }
         }
     }
@@ -2108,6 +2119,20 @@ priv sema_comptime_reflection_nominal_traits: fn(graph: SemaRegistrationGraph, m
         }
     }
     traits
+}
+
+// Adds the trait `implementation` implements when it is an impl of the type
+// `name` that module `module_identity` declares (the impl's target module,
+// else the module that writes it).
+priv sema_comptime_reflection_impl_trait: fn(module_identity: ModuleID, name: String, implementation: SemaRegistrationImpl, traits: ^[String]) {
+    trait_name: implementation.trait_name ?? return
+    ^target_module: implementation.target_module_identity
+    if module_is_none(target_module) {
+        target_module = implementation.source_module_identity
+    }
+    if target_module == module_identity && implementation.target_type_name == name {
+        sema_comptime_reflection_push_trait(^traits, symbol_key_leaf(trait_name))
+    }
 }
 
 // The Type of keyed type `ty` whose heads `heads` holds
@@ -3786,52 +3811,112 @@ sema_comptime_reflection_type_info: fn(
     catalog: TAppliedRuleCatalog,
     args: [TypeID],
 ) -> TComptimeValue? {
-    engine: sema_comptime_reflection_layout_engine(^types, graph)
-    sema_comptime_reflection_type_info_with_engine(graph, ^types, module_identity, type_name_value, catalog, args, engine)
+    ^cache: sema_comptime_reflection_type_info_cache(^types, graph)
+    sema_comptime_reflection_type_info_cached(graph, ^types, module_identity, type_name_value, catalog, args, ^cache)
 }
 
-sema_comptime_reflection_type_info_with_engine: fn(
+// What reflecting many types of one graph shares: the target layout engine,
+// built once, and per module row the marker registry its types' markers
+// resolve through, built the first time one of them reflects. A row whose
+// registry cannot be built keeps None and is not built again. One cache
+// serves one graph and one applied-rule catalog
+// (sema_comptime_reflection_type_info_cached).
+SemaComptimeReflectionTypeInfoCache: struct {
+    engine: TargetLayoutEngine,
+    registry_built: [Bool],
+    registries: [SemaScopeMembersMarkerRegistry?],
+}
+
+sema_comptime_reflection_type_info_cache: fn(types: ^[InternerDelta], graph: SemaRegistrationGraph) -> SemaComptimeReflectionTypeInfoCache {
+    SemaComptimeReflectionTypeInfoCache{
+        engine: sema_comptime_reflection_layout_engine(^types, graph),
+        registry_built: [loop _ in 0..<graph.modules.len() { false }],
+        registries: [loop _ in 0..<graph.modules.len() { SemaScopeMembersMarkerRegistry?{None} }],
+    }
+}
+
+// sema_comptime_reflection_type_info, keeping in `cache` (made by
+// sema_comptime_reflection_type_info_cache over this `graph`, and read
+// against this `catalog` on every call) what each further type of the same
+// graph reuses.
+sema_comptime_reflection_type_info_cached: fn(
     graph: SemaRegistrationGraph,
     types: ^[InternerDelta],
     module_identity: ModuleID,
     type_name_value: String,
     catalog: TAppliedRuleCatalog,
     args: [TypeID],
-    engine: TargetLayoutEngine,
+    cache: ^SemaComptimeReflectionTypeInfoCache,
 ) -> TComptimeValue? {
     if !sema_registration_package_settled(graph, module_identity) { return None }
-    ^module_index: Int?{None}
-    loop index in 0..<graph.modules.len() {
-        if graph.modules[index].module_identity == module_identity {
-            if module_index != None { return None }
-            module_index = Val(index)
-        }
-    }
-    index: module_index ?? return None
-    registered_module: graph.modules[index]
-    nominal_row: loop (row, nominal) in registered_module.nominals {
-        if nominal.symbol.name == type_name_value {
-            break row
-        }
-    } ?? return None
-    ^item: Item?{None}
-    loop declaration in registered_module.declarations {
-        if sema_comptime_reflection_layout_item_name(graph.interner.names, declaration) == (Val(type_name_value)) {
-            if item != None { return None }
-            item = Val(declaration.copy())
-        }
-    }
-    declaration: item ?? return None
+    // Module identities are unique among the graph's rows.
+    index: sema_registration_module_index(graph, module_identity) ?? return None
+    nominal_row: sema_comptime_reflection_module_nominal_row(graph, index, type_name_value) ?? return None
+    declaration_row: sema_comptime_reflection_module_declaration_row(graph, index, type_name_value) ?? return None
     // An alias names the same type as its target, so it reflects the target.
-    if declaration == .TypeAlias(definition) {
+    if graph.modules[index].declarations[declaration_row] == .TypeAlias(definition) {
         target_id: types_intern_syntax(graph.interner, ^types, definition.target)
         row: sema_type_resolve_nominal_row_at(^types, graph, target_id, index) ?? return None
-        target_module: graph.modules[row.module_index]
-        target_name: target_module.nominals[row.row].symbol.name
-        if row.module_index == index && target_name == type_name_value { return None }
-        return sema_comptime_reflection_type_info_with_engine(graph, ^types, target_module.module_identity, target_name, catalog, args, engine)
+        if row.module_index == index && graph.modules[row.module_index].nominals[row.row].symbol.name == type_name_value { return None }
+        return sema_comptime_reflection_type_info_cached(graph, ^types, graph.modules[row.module_index].module_identity, graph.modules[row.module_index].nominals[row.row].symbol.name, catalog, args, ^cache)
     }
-    registry: sema_scope_members_build_marker_registry(^types, graph, module_identity, registered_module.program, catalog) ?? return None
+    if !cache.registry_built[index] {
+        cache.registries[index] = sema_scope_members_build_marker_registry(^types, graph, module_identity, graph.modules[index].program, catalog)
+        cache.registry_built[index] = true
+    }
+    sema_comptime_reflection_type_info_declared(graph, ^types, index, nominal_row, type_name_value, graph.modules[index].declarations[declaration_row], args, cache)
+}
+
+// The first `nominals` row of module row `index` named `name`: the row its
+// symbol registered (symbol_nominal_rows; names are unique per module), else
+// the first a scan finds.
+priv sema_comptime_reflection_module_nominal_row: fn(graph: SemaRegistrationGraph, index: Int, name: String) -> Int? {
+    if sema_registration_symbol_position(graph.modules[index], name, name_text_hash(name)) == .Val(position) {
+        if position < graph.modules[index].symbol_nominal_rows.len() {
+            row: graph.modules[index].symbol_nominal_rows[position]
+            if row >= 0 && row < graph.modules[index].nominals.len() && graph.modules[index].nominals[row].symbol.name == name { return Val(row) }
+        }
+    }
+    loop row in 0..<graph.modules[index].nominals.len() {
+        if graph.modules[index].nominals[row].symbol.name == name { return Val(row) }
+    }
+    None
+}
+
+// The `declarations` row of module row `index` whose type is named `name`:
+// its root's row (sema_registration_declaration_row; a root's name is
+// unique in its module), else the one row a scan finds. None when no row,
+// or more than one, declares a type of that name.
+priv sema_comptime_reflection_module_declaration_row: fn(graph: SemaRegistrationGraph, index: Int, name: String) -> Int? {
+    if sema_registration_declaration_row(graph.modules[index], name) == .Val(row) {
+        if row < graph.modules[index].declarations.len() && sema_comptime_reflection_layout_item_name(graph.interner.names, graph.modules[index].declarations[row]) == (Val(name)) { return Val(row) }
+    }
+    ^found: Int?{None}
+    loop row in 0..<graph.modules[index].declarations.len() {
+        if sema_comptime_reflection_layout_item_name(graph.interner.names, graph.modules[index].declarations[row]) == (Val(name)) {
+            if found != None { return None }
+            found = Val(row)
+        }
+    }
+    found
+}
+
+// The TypeInfo of `declaration`, the type `type_name_value` that nominal row
+// `nominal_row` of module row `index` registers, read through the marker
+// registry `cache` holds for that row; None when it has none.
+priv sema_comptime_reflection_type_info_declared: fn(
+    graph: SemaRegistrationGraph,
+    types: ^[InternerDelta],
+    index: Int,
+    nominal_row: Int,
+    type_name_value: String,
+    declaration: Item,
+    args: [TypeID],
+    cache: SemaComptimeReflectionTypeInfoCache,
+) -> TComptimeValue? {
+    registry: cache.registries[index] ?? return None
+    engine: cache.engine
+    registered_module: graph.modules[index]
     // The public identity qualifies by module name, as FunctionInfo does; the internal module key is not user surface.
     ^identity: sema_comptime_reflection_declared_identity(graph, registered_module, type_name_value)
     // A specialization is its own instance: its identity names its arguments,
@@ -3852,14 +3937,16 @@ sema_comptime_reflection_type_info_with_engine: fn(
     // Each record names where its declaration is written and its documentation.
     module_path: sema_comptime_reflection_module_of(registered_module)
     source: sema_comptime_reflection_doc_source(registered_module.source, registered_module.source_file)
+    // Only a type that declares `States{…}` reads a checked state graph
+    // (sema_comptime_reflection_state_view), so no other walks its module.
     info: if declaration == {
         .Struct(definition) -> {
-            state_graph: sema_comptime_reflection_state_graph(graph, registered_module.program.items, definition.name)
+            state_graph: if definition.state == None { SemaStateGraphFact?{None} } else { sema_comptime_reflection_state_graph(graph, registered_module.program.items, definition.name) }
             specialize_struct: sema_comptime_reflection_specialize_struct(graph.interner, ^types, definition, bindings)
             if bindings.len() == 0 { sema_comptime_reflection_struct_type_info(graph, ^types, index, definition, registered_module, identity, engine, registry, state_graph, constants, bindings) } else { sema_comptime_reflection_struct_type_info(graph, ^types, index, specialize_struct, registered_module, identity, engine, registry, state_graph, constants, bindings) }
         }
         .Enum(definition) -> {
-            state_graph: sema_comptime_reflection_state_graph(graph, registered_module.program.items, definition.name)
+            state_graph: if definition.state == None { SemaStateGraphFact?{None} } else { sema_comptime_reflection_state_graph(graph, registered_module.program.items, definition.name) }
             if bindings.len() == 0 { sema_comptime_reflection_enum_type_info(graph, ^types, index, definition, registered_module, identity, engine, registry, state_graph, constants, bindings) } else {
                 spec_enum: sema_comptime_reflection_specialize_enum(graph.interner, ^types, definition, bindings)
                 sema_comptime_reflection_enum_type_info(graph, ^types, index, spec_enum, registered_module, identity, engine, registry, state_graph, constants, bindings)

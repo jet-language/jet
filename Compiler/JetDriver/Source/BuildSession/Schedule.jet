@@ -244,9 +244,11 @@ build_session_schedule_check: fn(state: BuildSessionState) -> BuildSessionDiagno
 build_session_schedule: fn(state: BuildSessionState) -> [BuildSessionScheduleNode] {
     promises: build_session_schedule_promises(state)
     rounds: build_session_schedule_rounds(state, promises)
-    ^nodes: [BuildSessionScheduleNode]{}
+    ^keyed: [{name: String, node: BuildSessionScheduleNode}]{}
     loop (index, generated) in state.generated {
-        nodes.push(BuildSessionScheduleNode{kind: "module", producer: -1 - index, round: 1, made_by: build_session_made_by(generated), waits: [BuildSessionScheduleWait]{}})
+        producer: -1 - index
+        node: BuildSessionScheduleNode{kind: "module", producer: producer, round: 1, made_by: build_session_made_by(generated), waits: [BuildSessionScheduleWait]{}}
+        keyed.push({name: build_session_schedule_name(state, producer), node: node})
     }
     loop (id, action) in state.actions {
         ^waits: [BuildSessionScheduleWait]{}
@@ -256,12 +258,19 @@ build_session_schedule: fn(state: BuildSessionState) -> [BuildSessionScheduleNod
             kind: if producer < 0 { "module" } else { "step" }
             waits.push(BuildSessionScheduleWait{input: input, kind: kind, producer: producer, barrier: barrier})
         }
-        nodes.push(BuildSessionScheduleNode{kind: "step", producer: id, round: rounds[id], made_by: build_session_step_made_by(action), waits: waits.move()})
+        node: BuildSessionScheduleNode{kind: "step", producer: id, round: rounds[id], made_by: build_session_step_made_by(action), waits: waits.move()}
+        keyed.push({name: build_session_schedule_name(state, id), node: node})
     }
-    nodes.sort_by(fn(left: BuildSessionScheduleNode, right: BuildSessionScheduleNode) {
-        if left.round != right.round { return left.round <=> right.round }
-        if left.kind != right.kind { return left.kind <=> right.kind }
-        build_session_schedule_name(state, left.producer) <=> build_session_schedule_name(state, right.producer)
+    keyed.sort_by(fn(left: {name: String, node: BuildSessionScheduleNode}, right: {name: String, node: BuildSessionScheduleNode}) {
+        if left.node.round != right.node.round { return left.node.round <=> right.node.round }
+        if left.node.kind != right.node.kind { return left.node.kind <=> right.node.kind }
+        left.name <=> right.name
     })
+    keyed.reverse()
+    ^nodes: [BuildSessionScheduleNode]{}
+    loop {
+        entry: keyed.pop() ?? break
+        nodes.push(entry.node.move())
+    }
     nodes
 }

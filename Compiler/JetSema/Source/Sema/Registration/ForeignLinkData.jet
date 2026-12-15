@@ -1,0 +1,170 @@
+// Typed foreign link requests a module binds through `ExpandItems.expand_data`.
+//
+// An external foreign bridge package (`DSL` + `ExpandItems`) emits its
+// `ForeignLinkRequest` (or `ForeignLinkPlan` / `[ForeignLinkRequest]`) as the
+// comptime data constant `__jet_expand_data_<Name>`. Sema decodes those
+// structured constants here without serializing tables into source text, and
+// the driver folds them into `JetDriverForeignLinkFacts` and archive
+// provenance keys.
+use {
+    jet_foundation.[
+        CtValue,
+        Item,
+        ModuleID,
+        NameTable,
+        NamedCtValue,
+        Span,
+        ast_name_text,
+    ]
+}
+
+// One decoded `ForeignLinkRequest` emitted by an `ExpandItems` bridge binding.
+SemaForeignLinkRequest: struct {
+    module_identity: ModuleID,
+    library: String,
+    dep_key: String,
+    kind: String,
+    archive: String,
+    headers: [String],
+    search_paths: [String],
+    direct_links: [String],
+    transitive_links: [String],
+    link_args: [String],
+    bridge_package: String,
+    bridge_version: String,
+    source_digest: String,
+    target: String,
+    toolchain_fingerprint: String,
+    span: Span,
+    name_span: Span,
+}
+
+SEMA_FOREIGN_LINK_REQUEST_TYPE: "ForeignLinkRequest"
+SEMA_FOREIGN_LINK_PLAN_TYPE: "ForeignLinkPlan"
+SEMA_FOREIGN_LINK_DATA_PREFIX: "__jet_expand_data_"
+
+priv sema_foreign_link_ct_text: fn(fields: [NamedCtValue], name: String) -> String {
+    loop entry in fields {
+        if entry.name == name && entry.value == .Str(text) { return "{text}" }
+    }
+    ""
+}
+
+priv sema_foreign_link_ct_list: fn(fields: [NamedCtValue], name: String) -> [String] {
+    ^values: [String]{}
+    loop entry in fields {
+        if entry.name != name { skip }
+        if entry.value == .List(rows) {
+            loop row in rows {
+                if row == .Str(text) { values.push("{text}") }
+            }
+        }
+    }
+    values
+}
+
+priv sema_foreign_link_kind_label: fn(raw: String) -> String {
+    if raw == {
+        "System" | "system" -> "system"
+        "BuildArtifact" | "build_artifact" -> "build_artifact"
+        else -> "static"
+    }
+}
+
+priv sema_foreign_link_ct_kind: fn(fields: [NamedCtValue], name: String) -> String {
+    loop entry in fields {
+        if entry.name != name { skip }
+        if entry.value == .Enum(_, variant, _) { return sema_foreign_link_kind_label(variant) }
+        if entry.value == .Str(text) { return sema_foreign_link_kind_label(text) }
+    }
+    "static"
+}
+
+priv sema_foreign_link_is_type: fn(type_name_text: String, leaf: String) -> Bool {
+    type_name_text == leaf || type_name_text.ends_with(".{leaf}")
+}
+
+priv sema_foreign_link_request_of: fn(module_identity: ModuleID, value: CtValue, span: Span, name_span: Span) -> SemaForeignLinkRequest? {
+    if value == .Struct(type_name_text, fields) {
+        if !sema_foreign_link_is_type(type_name_text, SEMA_FOREIGN_LINK_REQUEST_TYPE) { return None }
+        library: sema_foreign_link_ct_text(fields, "library")
+        raw_dep: sema_foreign_link_ct_text(fields, "dep_key")
+        dep_key: if raw_dep != "" { raw_dep } else { "{library}" }
+        return Val(SemaForeignLinkRequest{
+            module_identity: module_identity,
+            library: library,
+            dep_key: dep_key,
+            kind: sema_foreign_link_ct_kind(fields, "kind"),
+            archive: sema_foreign_link_ct_text(fields, "archive"),
+            headers: sema_foreign_link_ct_list(fields, "headers"),
+            search_paths: sema_foreign_link_ct_list(fields, "search_paths"),
+            direct_links: sema_foreign_link_ct_list(fields, "direct_links"),
+            transitive_links: sema_foreign_link_ct_list(fields, "transitive_links"),
+            link_args: sema_foreign_link_ct_list(fields, "link_args"),
+            bridge_package: sema_foreign_link_ct_text(fields, "bridge_package"),
+            bridge_version: sema_foreign_link_ct_text(fields, "bridge_version"),
+            source_digest: sema_foreign_link_ct_text(fields, "source_digest"),
+            target: sema_foreign_link_ct_text(fields, "target"),
+            toolchain_fingerprint: sema_foreign_link_ct_text(fields, "toolchain_fingerprint"),
+            span: span,
+            name_span: name_span,
+        })
+    }
+    None
+}
+
+priv sema_foreign_link_collect_value: fn(module_identity: ModuleID, value: CtValue, span: Span, name_span: Span, out: ^[SemaForeignLinkRequest]) {
+    if sema_foreign_link_request_of(module_identity, value, span, name_span) == .Val(request) {
+        out.push(request)
+        return
+    }
+    if value == .Struct(type_name_text, fields) {
+        if !sema_foreign_link_is_type(type_name_text, SEMA_FOREIGN_LINK_PLAN_TYPE) { return }
+        loop entry in fields {
+            if entry.name != "requests" { skip }
+            if entry.value == .List(rows) {
+                loop row in rows {
+                    if sema_foreign_link_request_of(module_identity, row, span, name_span) == .Val(request) {
+                        out.push(request)
+                    }
+                }
+            }
+        }
+        return
+    }
+    if value == .List(rows) {
+        loop row in rows {
+            if sema_foreign_link_request_of(module_identity, row, span, name_span) == .Val(request) {
+                out.push(request)
+            }
+        }
+    }
+}
+
+// Every `ForeignLinkRequest` bound by `items` through `__jet_expand_data_*`
+// constants, in item order.
+sema_foreign_link_requests: fn(module_identity: ModuleID, ast_names: NameTable, items: [Item]) -> [SemaForeignLinkRequest] {
+    ^requests: [SemaForeignLinkRequest]{}
+    loop item in items {
+        if item == .Const(definition) {
+            if !ast_name_text(ast_names, definition.name).starts_with(SEMA_FOREIGN_LINK_DATA_PREFIX) { skip }
+            if definition.ct == .Val(value) {
+                sema_foreign_link_collect_value(module_identity, value, definition.span, definition.name_span, ^requests)
+            }
+        }
+    }
+    requests
+}
+
+// Every `ForeignLinkRequest` bound by registered module `constants` through
+// `__jet_expand_data_*` constants, in declaration order.
+sema_foreign_link_requests_from_constants: fn(module_identity: ModuleID, constants: [SemaRegistrationConstant]) -> [SemaForeignLinkRequest] {
+    ^requests: [SemaForeignLinkRequest]{}
+    loop constant in constants {
+        if !constant.symbol.name.starts_with(SEMA_FOREIGN_LINK_DATA_PREFIX) { skip }
+        if constant.declaration.ct == .Val(value) {
+            sema_foreign_link_collect_value(module_identity, value, constant.declaration.span, constant.declaration.name_span, ^requests)
+        }
+    }
+    requests
+}

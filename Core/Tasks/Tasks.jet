@@ -255,12 +255,16 @@ Semaphore: struct {
     }
 
     /// Takes a unit, waiting until one is free; false when the wait ends
-    /// without one, as when the task is canceled.
+    /// without one, as when the task is canceled. Inside a value-position
+    /// `#Deadline(limit) { … }` the wait lasts at most until the deadline:
+    /// `(#Deadline(5ms) { sem.acquire() }) !! false` is false when no unit
+    /// came in time.
     ///
     /// ```jet
     /// sem: Semaphore.new(1)
     /// sem.acquire() // => true
     /// sem.value() // => 0
+    /// (#Deadline(1ms) { sem.acquire() }) !! false // => false
     /// ```
     acquire: fn(self) -[Time.Wait, State.Replace]> Bool {
         ^guard: self.count.guard_edit()
@@ -282,53 +286,6 @@ Semaphore: struct {
         if guard.value <= 0 { return false }
         guard.value -= 1
         true
-    }
-
-    /// Takes a unit, waiting at most `limit` for one (sem_timedwait); false
-    /// when none came in time or the task is canceled. A timer task marks
-    /// the wait expired under the count's guard, so the waiter can't miss it.
-    ///
-    /// ```jet
-    /// sem: Semaphore.new(1)
-    /// sem.acquire_within(5ms) // => true
-    /// sem.acquire_within(1ms) // => false
-    /// ```
-    acquire_within: fn(self, limit: time.Duration) -[Time.Wait, State.Replace]> Bool {
-        if self.try_acquire() { return true }
-        expired: Shared{false}
-        alarm: task self.expire(expired, limit)
-        taken: self.take_unless(expired)
-        alarm.cancel()
-        // A canceled timer joins as a failure; either end is fine here.
-        if alarm.join() == {
-            .Ok(_) -> {}
-            .Err(_) -> {}
-        }
-        taken
-    }
-
-    // After `limit`, marks `expired` and wakes every waiter.
-    priv expire: fn(self, expired: Shared<Bool>, limit: time.Duration) -[Time.Wait, State.Replace]> {
-        timeout(limit)
-        _guard: self.count.guard_edit()
-        ^flag: expired.guard_edit()
-        flag.value = true
-        self.changed.notify_all()
-    }
-
-    // Takes a unit, waiting until one is free or `expired` is set.
-    priv take_unless: fn(self, expired: Shared<Bool>) -[Time.Wait, State.Replace]> Bool {
-        ^guard: self.count.guard_edit()
-        guard.wait(self.changed, fn(units) { units > 0 || Semaphore.is_set(expired) }) !! return false
-        if guard.value <= 0 { return false }
-        guard.value -= 1
-        true
-    }
-
-    // Whether the flag `expired` holds true.
-    priv is_set: fn(expired: Shared<Bool>) -> Bool {
-        flag: expired.guard_read()
-        flag.value
     }
 
     /// Returns a unit and wakes one waiting `acquire`.
@@ -1403,20 +1360,20 @@ spawn_name: fn(name: String) -> String { name.copy() }
     assert_eq(Semaphore.new(-3).value(), 0)
 }
 
-#Test("a Semaphore's timed acquire gives up in time and takes a unit that comes") {
+#Test("a Semaphore's acquire under a deadline gives up in time and takes a unit that comes") {
     units: Semaphore.new(0)
-    assert(!units.acquire_within(20ms))
+    assert(!((#Deadline(20ms) { units.acquire() }) !! false))
     helpers: #Task(.Group) {
         helper: #Task {
             time.sleep(10ms)
             units.release()
         }
-        assert(units.acquire_within(10s))
+        assert((#Deadline(10s) { units.acquire() }) !! false)
         helper.join() !! panic("the releasing task failed")
     }
     assert_eq(units.value(), 0)
     units.release()
-    assert(units.acquire_within(20ms))
+    assert((#Deadline(20ms) { units.acquire() }) !! false)
 }
 
 #Test("a task's identity is stable and differs from another running task's") {

@@ -185,6 +185,10 @@ shared_acquire_wait: fn(shared: I64, editable: Bool, deadline_ns: I64, checked: 
     ^began: I64{0}
     ^cycle: if (checked && deadline_ns < I64{0} && !scheduler_shielded()) { scheduler_control_current() } else { I64{0} }
     ^armed: false
+    // A checked wait (guard_read/guard_edit and the read/edit callbacks) in
+    // a task observes the active `#Deadline`: once it passes, the task stops
+    // with the deadline's own stop, which its owner block catches.
+    ambient: checked && deadline_ns < I64{0} && scheduler_control_current() != I64{0}
     loop {
         available: sync_load(wrapping(shared + I64{32})) == I64{0} && (if editable { sync_load(wrapping(shared + I64{24})) == I64{0} } else { sync_load(wrapping(shared + I64{40})) == I64{0} })
         if available {
@@ -214,6 +218,22 @@ shared_acquire_wait: fn(shared: I64, editable: Bool, deadline_ns: I64, checked: 
             if (at != I64{0}) { perf_samples_wake(wrapping(shared + I64{16}), at, I64{-1}) }
             wait_cycle_leave(cycle)
             wait_cycle_stop(cycle)
+            return false
+        }
+        budget: if ambient { deadline_wait_budget_ns() } else { I64{-1} }
+        if (budget == I64{0}) {
+            ^at: I64{0}
+            if editable {
+                ^_: sync_add(wrapping(shared + I64{40}), I64{-1})
+                at = perf_samples_lock_release()
+                sync_cond_notify_all(wrapping(shared + I64{16}))
+            }
+            replay_log(family + REPLAY_FAILED, object)
+            sync_mutex_unlock(mutex)
+            perf_samples_lock_wait(wrapping(shared + I64{16}), began)
+            if (at != I64{0}) { perf_samples_wake(wrapping(shared + I64{16}), at, I64{-1}) }
+            if armed { wait_cycle_leave(cycle) }
+            scheduler_deliver_deadline(rt_static_text("Shared guard"))
             return false
         }
         if (deadline_ns >= I64{0} && sync_now_ns() >= deadline_ns) {
@@ -255,7 +275,8 @@ shared_acquire_wait: fn(shared: I64, editable: Bool, deadline_ns: I64, checked: 
             }
             skip
         }
-        wake: sync_deadline(I64{10000000})
+        ^wake: sync_deadline(I64{10000000})
+        if (budget > I64{0} && budget < I64{10000000}) { wake = sync_deadline(budget) }
         // These callback doors never observe cancellation.
         ^_: sync_cond_wait(wrapping(shared + I64{16}), mutex, if (deadline_ns >= I64{0} && deadline_ns < wake) { deadline_ns } else { wake })
     }
@@ -504,14 +525,12 @@ shared_guard_payload: fn(guard: I64) -> I64 {
     if shared_acquire_checked(shared, true) { shared } else { shared | I64{1} }
 }
 
-// `try_guard_read()`/`try_guard_edit()` (wait_ns 0) and
-// `guard_read_within(limit)`/`guard_edit_within(limit)`: writes the guard to
-// `out` and answers true when the permit (edit when `editable` is nonzero) is
-// taken within `wait_ns` nanoseconds; false leaves `out` alone.
-#Export(c) jet_rt_native_shared_guard_within: fn(shared: I64, editable: I64, wait_ns: I64, out: I64) -> Bool {
-    deadline: sync_deadline(if (wait_ns < I64{0}) { I64{0} } else { wait_ns })
+// `try_guard_read()`/`try_guard_edit()`: writes the guard to `out` and
+// answers true when the permit (edit when `editable` is nonzero) is free
+// now; false leaves `out` alone. It never waits, so no deadline reaches it.
+#Export(c) jet_rt_native_shared_try_guard: fn(shared: I64, editable: I64, out: I64) -> Bool {
     shared_retain(shared)
-    if !shared_acquire_until(shared, editable != I64{0}, deadline, false, false) {
+    if !shared_acquire_until(shared, editable != I64{0}, sync_deadline(I64{0}), false, false) {
         jet_rt_native_shared_drop(shared)
         return false
     }

@@ -4353,8 +4353,12 @@ priv table_write: fn<K: [Encode, Decode, Comparable], T: [Encode, Decode]>(table
     ^columns: [String]{}
     loop cell in cells { columns.push("\"{cell.column}\"") }
     names: columns.join(", ")
+    not_null: table_non_optional_columns<T>()
     ^created: [String]{}
-    loop field in fields { created.push(", \"{field.column}\"") }
+    loop field in fields {
+        suffix: if not_null.contains(field.column) && !(field.value == .Null) { " NOT NULL" } else { "" }
+        created.push(", \"{field.column}\"{suffix}")
+    }
     checks: table_checks<T>(fields)
     terms: if table.search_of == .Val(text_of) { Val(search_terms(text_of(row.copy()))) } else { None }
     ^guard: table.state.guard_edit()
@@ -4431,28 +4435,90 @@ priv table_fields: fn(row: Dyn) -> [{column: String, value: DBValue}] {
     cells
 }
 
+// The projected column names (`jet_row.<field>`) for non-optional fields of
+// record type `T`, so `CREATE TABLE` marks them `NOT NULL` and a raw SQL NULL
+// insert cannot bypass `CHECK` constraints via SQL three-valued logic.
+priv table_non_optional_columns: fn<T>() -> [String] {
+    #if table_record(Type{T}) {
+        return #run [loop field in T.reflect().fields if field.type.kind != .Option { "{TABLE_ROW_COLUMN}.{field.name}" }]
+    }
+    [String]{}
+}
+
+priv table_predicate_conjuncts: fn(expr: predicate.PredicateExpr, index: Int) -> [Int] {
+    if index < 0 || index >= expr.nodes.len() { return [Int]{} }
+    node: expr.nodes[index]
+    if node.kind == .And {
+        ^out: table_predicate_conjuncts(expr, node.left)
+        out.extend(table_predicate_conjuncts(expr, node.right))
+        return out
+    }
+    [Int]{index}
+}
+
+priv table_predicate_paths: fn(expr: predicate.PredicateExpr, index: Int, out: ^[String]) {
+    if index < 0 || index >= expr.nodes.len() { return }
+    node: expr.nodes[index]
+    if node.kind == .Path && !out.contains(node.text) { out.push(node.text.copy()) }
+    if node.left >= 0 { table_predicate_paths(expr, node.left, ^out) }
+    if node.right >= 0 { table_predicate_paths(expr, node.right, ^out) }
+}
+
+priv table_check_conjuncts: fn(rules: [predicate.PredicateInfo]) -> {rule_ids: [Int], sqls: [String], paths: [[String]]} {
+    ^rule_ids: [Int]{}
+    ^sqls: [String]{}
+    ^paths: [[String]]{}
+    loop (rule_index, rule) in rules {
+        loop conjunct in table_predicate_conjuncts(rule.expr, rule.expr.root) {
+            single: predicate.PredicateInfo{
+                origin: rule.origin,
+                site: "",
+                path: "",
+                message: "",
+                expr: predicate.PredicateExpr{nodes: rule.expr.nodes.copy(), root: conjunct},
+            }
+            if predicate.sql_check(single, TABLE_ROW_COLUMN) == .Val(wrapped) {
+                sql: if wrapped.starts_with("CHECK (") && wrapped.ends_with(")") { wrapped.slice(7, wrapped.len() - 1) } else { wrapped }
+                ^used: [String]{}
+                table_predicate_paths(rule.expr, conjunct, ^used)
+                rule_ids.push(rule_index)
+                sqls.push(sql)
+                paths.push(used)
+            }
+        }
+    }
+    {rule_ids: rule_ids, sqls: sqls, paths: paths}
+}
+
 // The CHECK constraints (each as `, CHECK (…)`) a table of row type `T`
 // holds: of each rule `T` publishes (`#Check`, an `Int(lo..hi)` field;
 // `T.reflect().predicates()`), the conjuncts with an exact SQL form
-// (predicate.sql_check), kept when every field the rule reads is one of the
-// field columns `fields` the table is created with (`table_fields`). The
-// rules are read while compiling; a row that is not a record has none.
+// (predicate.sql_check), filtered per kept conjunct so a dropped non-SQL
+// conjunct never discards an exact SQL sibling conjunct. The rules are read
+// while compiling; a row that is not a record has none.
 priv table_checks: fn<T>(fields: [{column: String, value: DBValue}]) -> [String] {
     ^out: [String]{}
     #if table_record(Type{T}) {
-        checks: #run [loop rule in T.reflect().predicates() { predicate.sql_check(rule, TABLE_ROW_COLUMN) ?? "" }]
-        reads: #run [loop rule in T.reflect().predicates() { rule.expr.paths() }]
-        loop (index, check) in checks {
-            if check == "" { skip }
-            ^known: true
-            loop path in reads[index] {
-                ^found: false
-                loop field in fields {
-                    if field.column == ("{TABLE_ROW_COLUMN}.{path}") { found = true }
+        rule_ids: #run table_check_conjuncts(T.reflect().predicates()).rule_ids
+        sqls: #run table_check_conjuncts(T.reflect().predicates()).sqls
+        reads: #run table_check_conjuncts(T.reflect().predicates()).paths
+        ^index: 0
+        loop index < sqls.len() {
+            rule_id: rule_ids[index]
+            ^kept: [String]{}
+            loop index < sqls.len() && rule_ids[index] == rule_id {
+                ^known: true
+                loop path in reads[index] {
+                    ^found: false
+                    loop field in fields {
+                        if field.column == ("{TABLE_ROW_COLUMN}.{path}") { found = true }
+                    }
+                    if !found { known = false }
                 }
-                if !found { known = false }
+                if known { kept.push(sqls[index].copy()) }
+                index += 1
             }
-            if known { out.push(", {check}") }
+            if kept.len() > 0 { out.push(", CHECK ({kept.join(" AND ")})") }
         }
     }
     out

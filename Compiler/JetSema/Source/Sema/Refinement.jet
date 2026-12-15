@@ -210,9 +210,9 @@ sema_contract_predicate: fn(ast_names: NameTable, tables: ASTTables, own: ASTTab
 // The JSON Schema members (comma-joined, no braces) `rules` give the
 // property `field`, or the object itself for `""` (core.predicate
 // json_schema_field); `""` for none.
-sema_predicate_json_members: fn(rules: [TPredicateRule], field: String) -> String {
+sema_predicate_json_members: fn(rules: [TPredicateRule], field: String, list_items: Bool{false}) -> String {
     if rules.len() == 0 { return "" }
-    predicate.json_schema_field(sema_predicate_infos(rules), field)
+    predicate.json_schema_field(sema_predicate_infos(rules), field, list_items)
 }
 
 // The interval `rules` leave the Int field `field` (core.predicate
@@ -288,9 +288,11 @@ sema_refinement_guards_at: fn(guards: [SemaRefinementGuard], span: Span) -> [Sem
 }
 
 // E2434 or E2435 at the construction `T{…}` at `span`, checked as type
-// `ty`, with its written `fields`.
+// `ty`, with its written `fields`. A Core or compiler-internal generated
+// body skips the proof (it validates what it builds); one a package's
+// marker wrote is proved like written code.
 sema_refinement_check_construction: fn(type_delta: ^[InternerDelta], tables: ASTTables, ty: TypeID, fields: [ExprField], span: Span, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) {
-    if check.context.compiler_generated { return }
+    if check.context.compiler_generated && !check.context.generated_by_package { return }
     rules: sema_refinement_rules_of(^type_delta, program.registration_graph, ty, environment.module_identity)
     if rules.len() == 0 { return }
     // A `...base` spread supplies the fields it doesn't write; the prover
@@ -315,7 +317,7 @@ sema_refinement_check_construction: fn(type_delta: ^[InternerDelta], tables: AST
 // `receiver_type`. A compound write's new value reads the old one, which
 // the prover doesn't know, so each rule over the field is unproved.
 sema_refinement_check_write: fn(type_delta: ^[InternerDelta], tables: ASTTables, receiver_type: TypeID, field: String, op: BinOp?, value: ExprNode, span: Span, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) {
-    if check.context.compiler_generated { return }
+    if check.context.compiler_generated && !check.context.generated_by_package { return }
     rules: sema_refinement_rules_of(^type_delta, program.registration_graph, receiver_type, environment.module_identity)
     if rules.len() == 0 { return }
     if op != None {

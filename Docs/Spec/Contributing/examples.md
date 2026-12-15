@@ -10,7 +10,7 @@ editorial link, or generated artifact. Name streams, readers, and events as the
 
 ## Lead with the safe path
 
-1. Put the short path first. Teach the safe default, such as `para_map` /
+1. Put the short path first. Teach the safe default, such as `xs.para().map` /
    `task`, streaming readers, or `ui.mount`.
 2. Put expert control beside it. Keep the long manual form in a sibling
    `<Name>Expert.jet` file with a one-line header naming it as the expert variant.
@@ -75,6 +75,7 @@ jet test Compiler --profile golden                          # Examples and Tests
 jet test Compiler --profile ui                              # Tests/UI and Tests/UILint
 jet test Compiler --profile cases                           # Tests/Cases
 jet test Compiler --profile packages                        # the #Tests of every other package under Compiler/ and Jetpack/
+jet test Compiler --profile guards                          # Tests/Guards and each guard package, as the landing census runs them
 jet test Compiler --profile core                            # every Core #Test at optimize O0, O1 and O2
 jet test Compiler --profile fuzz                            # Tests/Fuzz/Sema: check verdicts, differential runs agree at O0, O1 and O2
 jet test Compiler --profile sqllogictest                    # the pinned public sqllogictest corpus on the Jet SQL engine; Tests/Data/SQLLogicTest/manifest.tsv names its cache

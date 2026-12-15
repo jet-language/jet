@@ -117,13 +117,16 @@ use {
         jet_target_layout_enum_c_tag,
         jet_target_layout_enum_facts_in_module,
         jet_target_layout_from_machine,
+        jet_target_layout_resolution_key,
         module_is_core,
         module_is_none,
         module_text,
+        name_count,
         name_find,
         name_intern,
         name_pair_find_slot,
         name_pair_slot,
+        name_table,
         name_table_sized,
         owned_trait,
         owned_trait_arithmetic,
@@ -4870,7 +4873,10 @@ sema_checked_layout_item_name: fn(ast_names: NameTable, item: Item) -> String? {
     }
 }
 
-sema_checked_layout_type_resolution: fn(type_delta: ^[InternerDelta], graph: SemaRegistrationGraph, module_row: SemaRegistrationModule, owner_qualified_name: String, source_name: String, generic_params: [TypeParam], resolutions: ^[TargetLayoutNameResolution]) {
+// Each (owner, source) pair is resolved into at most one row; `keys` holds
+// the jet_target_layout_resolution_key of every row pushed, so a repeat is
+// one hashed probe instead of a scan of every row.
+sema_checked_layout_type_resolution: fn(type_delta: ^[InternerDelta], graph: SemaRegistrationGraph, module_row: SemaRegistrationModule, owner_qualified_name: String, source_name: String, generic_params: [TypeParam], resolutions: ^[TargetLayoutNameResolution], keys: ^NameTable) {
     loop parameter in generic_params {
         if sema_graph_name_text(graph, parameter.name) == source_name {
             return
@@ -4882,41 +4888,41 @@ sema_checked_layout_type_resolution: fn(type_delta: ^[InternerDelta], graph: Sem
         if qualified_name == source_name {
             return
         }
-        loop existing in resolutions {
-            if existing.owner_qualified_name == owner_qualified_name && existing.source_name == source_name {
-                return
-            }
+        known: name_count(keys)
+        ^_: name_intern(^keys, jet_target_layout_resolution_key(owner_qualified_name, source_name))
+        if name_count(keys) == known {
+            return
         }
         resolutions.push(TargetLayoutNameResolution{owner_qualified_name: owner_qualified_name.copy(), source_name: source_name.copy(), qualified_name: qualified_name})
     }
 }
 
-sema_checked_layout_type_resolutions: fn(type_delta: ^[InternerDelta], graph: SemaRegistrationGraph, module_row: SemaRegistrationModule, owner_qualified_name: String, generic_params: [TypeParam], ty: TypeID, resolutions: ^[TargetLayoutNameResolution]) {
+sema_checked_layout_type_resolutions: fn(type_delta: ^[InternerDelta], graph: SemaRegistrationGraph, module_row: SemaRegistrationModule, owner_qualified_name: String, generic_params: [TypeParam], ty: TypeID, resolutions: ^[TargetLayoutNameResolution], keys: ^NameTable) {
     if types_view(graph.interner, type_delta, ty) == {
         .Named(_) | .Never -> {
             name: type_written_head(types_syntax(graph.interner, type_delta, ty))
-            sema_checked_layout_type_resolution(^type_delta, graph, module_row, owner_qualified_name, name, generic_params, ^resolutions)
+            sema_checked_layout_type_resolution(^type_delta, graph, module_row, owner_qualified_name, name, generic_params, ^resolutions, ^keys)
         }
         .Apply(name, args) -> {
-            sema_checked_layout_type_resolution(^type_delta, graph, module_row, owner_qualified_name, name, generic_params, ^resolutions)
+            sema_checked_layout_type_resolution(^type_delta, graph, module_row, owner_qualified_name, name, generic_params, ^resolutions, ^keys)
             loop arg in args {
-                sema_checked_layout_type_resolutions(^type_delta, graph, module_row, owner_qualified_name, generic_params, arg, ^resolutions)
+                sema_checked_layout_type_resolutions(^type_delta, graph, module_row, owner_qualified_name, generic_params, arg, ^resolutions, ^keys)
             }
         }
         .FixedList(inner, _) | .InlineRange(inner, _, _) | .Tagged(_, inner) | .Quantity(inner, _) -> {
-            sema_checked_layout_type_resolutions(^type_delta, graph, module_row, owner_qualified_name, generic_params, inner, ^resolutions)
+            sema_checked_layout_type_resolutions(^type_delta, graph, module_row, owner_qualified_name, generic_params, inner, ^resolutions, ^keys)
         }
         .Int | .Float | .Bool | .String | .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Option(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .TraitObject(_) | .Tuple(_) | .IntN(_, _) | .Float32 | .Union(_) | .Case(_, _) | .Measure(_) -> {}
     }
 }
 
-sema_checked_layout_item_resolutions: fn(type_delta: ^[InternerDelta], graph: SemaRegistrationGraph, module_row: SemaRegistrationModule, owner_qualified_name: String, item: Item, resolutions: ^[TargetLayoutNameResolution]) {
+sema_checked_layout_item_resolutions: fn(type_delta: ^[InternerDelta], graph: SemaRegistrationGraph, module_row: SemaRegistrationModule, owner_qualified_name: String, item: Item, resolutions: ^[TargetLayoutNameResolution], keys: ^NameTable) {
     if item == {
         .Struct(value) -> {
             generic_params: value.type_params
             loop field in value.fields {
                 ty_id: types_intern_syntax(graph.interner, ^type_delta, field.ty)
-                sema_checked_layout_type_resolutions(^type_delta, graph, module_row, owner_qualified_name, generic_params, ty_id, ^resolutions)
+                sema_checked_layout_type_resolutions(^type_delta, graph, module_row, owner_qualified_name, generic_params, ty_id, ^resolutions, ^keys)
             }
         }
         .Enum(value) -> {
@@ -4926,12 +4932,12 @@ sema_checked_layout_item_resolutions: fn(type_delta: ^[InternerDelta], graph: Se
                     .Unit -> {}
                     .Single(ty, _) -> {
                         ty_id2: types_intern_syntax(graph.interner, ^type_delta, ty)
-                        sema_checked_layout_type_resolutions(^type_delta, graph, module_row, owner_qualified_name, generic_params, ty_id2, ^resolutions)
+                        sema_checked_layout_type_resolutions(^type_delta, graph, module_row, owner_qualified_name, generic_params, ty_id2, ^resolutions, ^keys)
                     }
                     .Named(fields) -> {
                         loop field in fields {
                             ty_id3: types_intern_syntax(graph.interner, ^type_delta, field.ty)
-                            sema_checked_layout_type_resolutions(^type_delta, graph, module_row, owner_qualified_name, generic_params, ty_id3, ^resolutions)
+                            sema_checked_layout_type_resolutions(^type_delta, graph, module_row, owner_qualified_name, generic_params, ty_id3, ^resolutions, ^keys)
                         }
                     }
                 }
@@ -4939,12 +4945,12 @@ sema_checked_layout_item_resolutions: fn(type_delta: ^[InternerDelta], graph: Se
         }
         .Distinct(value) -> {
             base_id: types_intern_syntax(graph.interner, ^type_delta, value.base)
-            sema_checked_layout_type_resolutions(^type_delta, graph, module_row, owner_qualified_name, [TypeParam]{}, base_id, ^resolutions)
+            sema_checked_layout_type_resolutions(^type_delta, graph, module_row, owner_qualified_name, [TypeParam]{}, base_id, ^resolutions, ^keys)
         }
         .TypeAlias(value) -> {
             generic_params: value.type_params
             target_id: types_intern_syntax(graph.interner, ^type_delta, value.target)
-            sema_checked_layout_type_resolutions(^type_delta, graph, module_row, owner_qualified_name, generic_params, target_id, ^resolutions)
+            sema_checked_layout_type_resolutions(^type_delta, graph, module_row, owner_qualified_name, generic_params, target_id, ^resolutions, ^keys)
         }
         .Func(_) | .UnitFamily(_) | .Trait(_) | .Impl(_) | .Const(_) | .Test(_) | .Module(_) | .Comptime(_) -> {}
     }
@@ -4953,12 +4959,13 @@ sema_checked_layout_item_resolutions: fn(type_delta: ^[InternerDelta], graph: Se
 sema_checked_layout_engine: fn(type_delta: ^[InternerDelta], graph: SemaRegistrationGraph, module_row: SemaRegistrationModule) -> TargetLayoutEngine {
     ^qualified_items: [TargetLayoutQualifiedItem]{}
     ^name_resolutions: [TargetLayoutNameResolution]{}
+    ^resolution_keys: name_table()
     loop source_module_index in 0..<graph.modules.len() {
         loop item_index in 0..<graph.modules[source_module_index].program.items.len() {
             item_name: sema_checked_layout_item_name(graph.interner.names, graph.modules[source_module_index].program.items[item_index]) ?? skip
             identity: sema_checked_module_key(module_text(graph.module_table, graph.modules[source_module_index].module_identity), item_name)
             qualified_items.push(TargetLayoutQualifiedItem{qualified_name: identity.copy(), core: module_is_core(graph.modules[source_module_index].module_identity), item: graph.modules[source_module_index].program.items[item_index].copy()})
-            sema_checked_layout_item_resolutions(^type_delta, graph, graph.modules[source_module_index], identity, graph.modules[source_module_index].program.items[item_index], ^name_resolutions)
+            sema_checked_layout_item_resolutions(^type_delta, graph, graph.modules[source_module_index], identity, graph.modules[source_module_index].program.items[item_index], ^name_resolutions, ^resolution_keys)
         }
     }
     jet_target_layout_engine_with_registry(graph.interner.names, [Item]{}, qualified_items, name_resolutions, jet_target_layout_from_machine(graph.target_machine))

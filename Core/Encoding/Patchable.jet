@@ -1,8 +1,11 @@
 // core.encoding.patchable — declarative `#Patchable` struct marker.
 //
 // A `#Patchable` struct `T` gains the nested struct `T.Patch` (each stored
-// field wrapped `?` with default `None`), `t.apply(patch) -> T`,
-// `T.diff(new, old) -> T.Patch`, and `patch.merge(other) -> T.Patch`.
+// field wrapped `?` with default `None`), `t.apply(patch) -> T` (`-> T
+// ValidationError<T>!` when `T` has `Validate`, as every `#Check` type does:
+// the patched value is validated before it is returned),
+// `T.diff(new, old) -> T.Patch`, `patch.merge(other) -> T.Patch`, and
+// compiler-lowered shallow `patch.set(.field, value)` (`patch.field = Val(value)`).
 // `merge` keeps each field the receiver sets and takes `other`'s for the
 // rest, so `later.merge(earlier)` is the patch of both edits in order.
 
@@ -65,6 +68,13 @@ Patchable: struct {
                     }
                 }
                 patch_base: target.name
+                // A `Validate` type (every `#Check` type) is validated after
+                // `apply` builds it: the generated body skips the `#Check`
+                // proof, so it runs the rules itself (spec.md, `#Check`).
+                ^patch_validates: false
+                loop patch_tr in target.traits {
+                    if patch_tr.name == "Validate" { patch_validates = true }
+                }
                 patch_name: "{target.name}.Patch"
                 ^patch_apply_fields: [String]{}
                 ^patch_diff_fields: [String]{}
@@ -93,18 +103,41 @@ Patchable: struct {
                         }
                     }
 
-                    impl #{patch_base} {
-                        apply: fn(self, patch: #{patch_name}) -> #{patch_base} {
-                            #loop patch_f in target.fields {
-                                #run {
-                                    patch_fname: patch_f.name
-                                    patch_avar: "__patch_apply_{patch_f.name}"
+                    #if patch_validates {
+                        impl #{patch_base} {
+                            apply: fn(self, patch: #{patch_name}) -> #{patch_base} ValidationError<#{patch_base}>! {
+                                #loop patch_f in target.fields {
+                                    #run {
+                                        patch_fname: patch_f.name
+                                        patch_avar: "__patch_apply_{patch_f.name}"
+                                    }
+                                    #{patch_avar}: (patch.#{patch_fname} ?? self.#{patch_fname}).copy()
                                 }
-                                #{patch_avar}: (patch.#{patch_fname} ?? self.#{patch_fname}).copy()
+                                patch_applied: #{patch_base}{...#{patch_apply_fields}}
+                                // The pattern takes the Result whole, so the
+                                // failure is returned here, never propagated.
+                                if patch_applied.validate() == .Err(patch_invalid) {
+                                    return Err(ValidationError<#{patch_base}>{fields: patch_invalid.fields.copy()})
+                                }
+                                return Ok(patch_applied)
                             }
-                            return #{patch_base}{...#{patch_apply_fields}}
                         }
+                    } else {
+                        impl #{patch_base} {
+                            apply: fn(self, patch: #{patch_name}) -> #{patch_base} {
+                                #loop patch_f in target.fields {
+                                    #run {
+                                        patch_fname: patch_f.name
+                                        patch_avar: "__patch_apply_{patch_f.name}"
+                                    }
+                                    #{patch_avar}: (patch.#{patch_fname} ?? self.#{patch_fname}).copy()
+                                }
+                                return #{patch_base}{...#{patch_apply_fields}}
+                            }
+                        }
+                    }
 
+                    impl #{patch_base} {
                         diff: fn(new: ^^#{patch_base}, old: ^^#{patch_base}) -> #{patch_name} {
                             #loop patch_f in target.fields {
                                 #run {

@@ -430,7 +430,7 @@ is refused the same way (E0212).
 Inside a lexical `#Task(.Group)`, children borrow sendable globals for reading
 with zero copies and may disjointly write separate globals (conflicts report
 E1101; detaching a child that borrows a global reports E1106); `#Task`,
-`#Task(.Race)`, `#Task(.Any)`, and `para_*` workers borrow sendable globals for
+`#Task(.Race)`, `#Task(.Any)`, and `.para()` workers borrow sendable globals for
 reading and refuse writes (E1101). Outliving tasks outside a lexical
 `#Task(.Group)` (or spawned through a `Group` parameter) cannot touch a mutable
 module global, `#Persist` included (E1102, naming the global and the call that
@@ -1238,19 +1238,21 @@ text and from a parsed tree report the same list
 `Examples/Data/Serde/CodecFieldErrors.jet`).
 
 Validation is the Core `core.encoding.validate` library. A struct implements
-`Validate` with `impl T.Validate { validate: fn(self) ValidationError! { … } }`,
+`Validate` with `impl T.Validate { validate: fn(self) ValidationError<T>! { … } }`,
 usually built with `FieldChecks.over(self).check(condition, at: .field,
 reason: "message")…finish()!`. Every failed check accumulates a `FieldError`
-with its `path` and `reason` in `ValidationError.fields` rather than failing
-fast. `at:` is a `KeyPath<T, F>`, so a name the struct does not declare is
-the ordinary unknown-field error, a nested field is its chain (`at:
-.ship_to.country` records the path `"ship_to.country"`, the same dotted path
-decode reports for that field), and the trait's empty effect row rejects an
-impure `validate` impl. A derived decoder runs `validate` on every value it
-decodes and returns its fields through the same `[FieldError]` list;
-hand-written codecs opt in explicitly. `FieldChecks.over(value)` used directly
-checks a value against outside context, and `finish()` returns
-`T ValidationError!` (`Examples/Data/Validate.jet`).
+with its `path` and `reason` in `ValidationError<T>.fields` rather than
+failing fast. `at:` is a `FieldPath<T>`: a leading-dot selector, which may
+carry `Int` index steps over list fields (`.steps[i].title`), so a name the
+struct does not declare is the ordinary unknown-field error, a nested field
+is its chain (`at: .ship_to.country` records the path `"ship_to.country"`,
+the same dotted path decode reports for that field), and the trait's empty
+effect row rejects an impure `validate` impl. A derived decoder runs
+`validate` on every value it decodes and returns its fields through the same
+`[FieldError]` list; hand-written codecs opt in explicitly.
+`FieldChecks.over(value)` used directly checks a value against outside
+context, and `finish()` returns `T ValidationError<T>!`
+(`Examples/Data/Validate.jet`).
 
 A rule a value keeps wherever it exists is written once with `#Check`:
 `#Check(.end > .start, "ends after it starts")` above a struct reads the
@@ -1267,8 +1269,12 @@ literals written, the other fields' values, and the conditions of the `if`
 arms around it. A rule it can't prove is E2434 (a construction) or E2433 (a
 field write); a rule it proves false is E2435. Guard the construction with
 a condition that implies the rules, or decode the value
-(`Examples/Data/Check.jet`). A compiler-generated body (a decode, the
-generated `validate`) builds the values it checks itself.
+(`Examples/Data/Check.jet`). A body Core generates builds the values it
+checks itself: a decode, `#Patchable`'s `apply` and `#CLI`'s parse, decode
+and `merge` run `validate` on the value they build, so `apply` on such a
+type returns `T ValidationError<T>!` and a `#CLI` argument that breaks a
+rule is refused like any other. A marker from any other module is proved
+like written code.
 
 Every rule is one `Predicate<T>` value (`core.predicate`): an expression
 written where a `Predicate<T>` is expected, such as `.floor > 1 && .beds >=
@@ -1290,7 +1296,8 @@ and every decode report a failure at its key path, which
 `forms.action_validation` puts beside the field it names (`ship_to.country`
 for a nested one). A `#Codable(published)` snapshot carries one
 `check <path>: <source>` line per `#Check` rule. `web.openapi` gives each rule's JSON
-Schema keywords (`minimum`, `maximum`, `minLength`, `maxLength`, `pattern`)
+Schema keywords (`minimum`, `maximum`, `minLength`, `maxLength`, `minItems`,
+`maxItems`, `pattern`; a length rule on a list field bounds its item count)
 and the whole rule, with its message, under `x-jet-checks`.
 `predicate.sql_check` writes the part of a rule a table can hold as a
 `CHECK` constraint, and a `db` table of a record type is created with one
@@ -3292,9 +3299,11 @@ exit. `.map(fn(value) { value.field })` narrows one guard to a field. `.split(fi
 second)` is legal only when sema proves the stored field paths disjoint. Guards
 are task-local and cannot be copied or sent. A public guard parameter reads by
 default; `^guard: SharedGuard<T>` requires and preserves edit access. `try_guard_read()`/`try_guard_edit()`
-take the guard only when the lock is free now, and `guard_read_within(limit)`/
-`guard_edit_within(limit)` wait at most the `Duration` `limit`; each returns
-`SharedGuard<T>?`, `None` when the lock stayed taken.
+take the guard only when the lock is free now and return `SharedGuard<T>?`,
+`None` when the lock is taken. A wait for the lock lasts at most until a
+value-position `#Deadline`'s limit:
+`(#Deadline(20ms) { cache.guard_read().value }) !! -1` gives `-1` when the
+lock stayed taken.
 
 A guard moves as a read capability: a function may return one and a value may
 store one, and it holds its cell until it is dropped. A lambda that captures a
@@ -3361,8 +3370,8 @@ a `Shared` cell does, with its `map` and `split` projections; read guards may
 coexist, an edit guard excludes every other guard, and the `try_` forms answer
 `None` instead of waiting. Dropping a guard releases it on normal return, early
 return, and panic unwind. A confined cell takes no lock: its guards count
-readers and the one writer in the cell itself. The waiting and transaction
-forms (`guard_read_within`, `guard_edit_within`, `capture`, `try_replace`) and
+readers and the one writer in the cell itself. The transaction
+forms (`capture`, `try_replace`) and
 weak links (`downgrade`, `strong_count`, `same`) are `Shared`-only. `Cell<T>`
 and any value holding one cannot cross a task, channel, `Shared`, task-group,
 or parallel-adapter boundary; use `Shared<T>` for synchronized cross-boundary
@@ -5633,8 +5642,9 @@ Jet primitives. A future lossy log sink requires an explicit owner decision.
 ### Deadlines and teaching diagnostics
 
 `#Deadline(limit: Duration | Instant)` bounds the waits of a block
-(`#Deadline(200ms) { ... }`) or of a whole function body (`#Deadline(5s)`
-written on the function). A `Duration` counts from entry; an `Instant` is the
+(`#Deadline(200ms) { ... }`), of one expression (`#Deadline(200ms) fetch()`)
+or of a whole function body (`#Deadline(5s)` written on the function). A
+`Duration` counts from entry; an `Instant` is the
 point on the monotonic clock (`time.instant()`) the work must finish by. A
 nested deadline can only shorten the one in force: the earliest wins, and the
 enclosing deadline returns when the block or function exits.
@@ -5648,6 +5658,23 @@ E3003 for a task still running or stopped at the deadline.
 A typed timeout delivers that deadline. The loop and call checks do not deliver it again, so the code can handle the error.
 A later wait point still does, and so does a deadline that is set or
 restored after it.
+A `#Deadline` block written where a value goes, or `#Deadline(limit)` written
+before one expression, gives `T TimeoutError!`:
+`Ok` of its value when the body finishes in time, `Err(TimeoutError{})` when
+its own deadline passes first. The expiry leaves the body as a stop, running
+its cleanup, and the block takes it at its closing brace, so
+`(#Deadline(20ms) { cache.guard_read().value }) !! -1` gives `-1` when the
+guard stays held past 20 ms.
+A cancel, a panic, or an enclosing deadline is never the block's own and still
+stops through it. A body whose value already fails with `TimeoutError` gives
+that result unchanged; one whose value fails another way is **E1808** until it
+handles that failure inside the block (`value!` or `value !! fallback`).
+`#Deadline(20ms) fetch() !! -1` is the one-expression form: `!!` and `??`
+stay outside the bounded expression. As a statement its result is handled
+like any fallible value: `#Deadline(20ms) work() !! log(err)`, never bare
+(E0402).
+`TimeoutError` is a Prelude `#Error`: its `Display` reads "Operation timed
+out.", and its `transient()` is true.
 
 Code reads the task context as `context.<field>`.
 `context.deadline` is the installed absolute wall-millisecond deadline as an
@@ -5965,24 +5992,33 @@ spawn time by reference without copying. See
 
 ### Parallel collection adapters
 
-Lists expose `para_map`, `para_filter`, `para_partition`, and `para_fold`.
-The older `par_*` spellings are not aliases. Map and filter preserve source
-order. `para_partition` returns `{false_: [T], true_: [T]}` with source order
-within each side.
+`xs.para(limit?)` is the explicit parallel adapter. It takes an optional
+worker limit and is followed by `.map(f)`, `.filter(f)`, `.partition(f)`, or
+`.fold(seed, step, merge)`. `xs.lazy().para(limit?)` starts a fused chain of
+`.map`/`.filter` stages that one chunk walk runs, ended by `.to_list()` or
+`.fold(seed, step, merge)`. Map and filter preserve source order.
+`.para().partition` returns `{false_: [T], true_: [T]}` with source order
+within each side. `.para()` alone is an adapter, not a value.
 
-All four use one bounded indexed chunk engine. Chunk boundaries are stable;
-worker count does not exceed available host parallelism; scheduling cannot
-change result order. `para_fold(seed_factory, step, merge)` creates a fresh
-accumulator per chunk, steps each chunk in source order, and combines partial
-results with a deterministic adjacent-pair tree. Empty input calls the seed
-factory once. The seed must be an identity for `merge`, and `merge` must be
-associative; without those laws the tree remains deterministic but is not a
-portable parallel reduction. A one-chunk plan runs on the caller thread.
-A start written as a value (`para_fold(0, step, merge)`) is **E0452**, whose
-fix wraps it as `fn() { 0 }`; `jet fix` applies the wrap only for a constant
-start. A call with a start and a step but no merge is **E0104**, which names
-the missing merge and offers no edit, since a merge can't be guessed from the
-step's types.
+The source must be a list, a fixed-size list, or a list view, since workers
+read ranges of indices into it. An iterator, a range, a text view, a channel,
+or another collection is **E0311**, whose fix collects the items into a list
+first (`items.to_list().para()`; for a range, `ids: [loop i in 0..<n { i }]`
+then `ids.para()`).
+
+Every form uses one bounded indexed chunk engine. Chunk boundaries are stable;
+worker count does not exceed the written limit or available host parallelism;
+scheduling cannot change result order. `.para().fold(seed_factory, step,
+merge)` creates a fresh accumulator per chunk, steps each chunk in source
+order, and combines partial results with a deterministic adjacent-pair tree.
+Empty input calls the seed factory once. The seed must be an identity for
+`merge`, and `merge` must be associative; without those laws the tree remains
+deterministic but is not a portable parallel reduction. A one-chunk plan runs
+on the caller thread. A start written as a value (`.para().fold(0, step,
+merge)`) is **E0452**, whose fix wraps it as `fn() { 0 }`; `jet fix` applies
+the wrap only for a constant start. A call with a start and a step but no
+merge is **E0104**, which names the missing merge and offers no edit, since a
+merge can't be guessed from the step's types.
 
 If multiple callbacks fail, each chunk stops at its first failure, all started
 chunks are joined, and the operation reports the failure at the lowest source

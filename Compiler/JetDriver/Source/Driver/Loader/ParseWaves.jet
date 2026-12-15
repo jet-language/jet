@@ -3,6 +3,7 @@
 // load's units across compiler threads.
 use jet_foundation.[
     CompilerThreads,
+    Name,
     NameTable,
     compiler_threads_admit,
     compiler_threads_beside,
@@ -12,6 +13,8 @@ use jet_foundation.[
     compiler_threads_heaviest_first,
     compiler_threads_single,
     name_table_compilation,
+        ast_apply_late_names_with_items,
+        ast_late_names_intern,
         ast_merge_late_names_with_items,
     ]
 
@@ -304,14 +307,24 @@ jet_driver_parse_volume_emit: fn(request: JetDriverCompileRequest, volume: JetDr
     }
 }
 
-// One work item the load streams to its worker threads: either a lex job
-// (`is_parse == false`, `job` populated) or a merged unit ready for sweep +
-// parse (`is_parse == true`, `lexed` populated).
+// One work item the load streams to its worker threads: a lex job
+// (`is_parse == false`, `job` populated), a merged unit ready for sweep +
+// parse (`is_parse == true`, `lexed` populated), or a parsed unit whose late
+// spellings the load interned, for its program's late ids to be rewritten
+// (`late` populated).
 JetDriverParseStreamJob: struct {
     position: Int,
     is_parse: Bool{false},
     job: JetDriverParseJob?{None},
     lexed: JetDriverLexedUnit?{None},
+    late: JetDriverLateMerge?{None},
+}
+
+// A parsed unit that came back before its turn, with `remap`, the final ids
+// the load gave its late spellings (ast_late_names_intern).
+JetDriverLateMerge: struct {
+    unit: JetDriverParsedUnit,
+    remap: [Name],
 }
 
 // A worker thread's answer: a lexed unit (`is_parse == false`, `lexed`
@@ -330,10 +343,13 @@ JetDriverParseStreamed: struct {
 // lexed units return, the load thread merges their spellings into the
 // compilation `NameTable` strictly in `pending` order (`next_merge`), never
 // waiting for earlier units' parses, and dispatches merged units back to the
-// pool for parallel sweep + parse. `threads` worker threads run; `outstanding`
-// worker jobs (lex or parse) are in flight; `lex_arrived` holds lexed units
-// waiting for earlier lexes to merge; `arrived` holds parsed units waiting for
-// their turn; `local` holds jobs of batches that run on the load thread.
+// pool for parallel sweep + parse. A parse that returns before its turn has
+// its late spellings interned on arrival and goes back to the pool once more,
+// which rewrites its program's late ids (jet_driver_parse_stream_late).
+// `threads` worker threads run; `outstanding` worker jobs (lex, parse or
+// rewrite) are in flight; `lex_arrived` holds lexed units waiting for earlier
+// lexes to merge; `arrived` holds parsed units waiting for their turn;
+// `local` holds jobs of batches that run on the load thread.
 JetDriverParseStream: struct {
     sent: Int,
     next_merge: Int,
@@ -431,13 +447,20 @@ jet_driver_parse_stream_thread: fn(claims: ^^Receiver<JetDriverParseStreamJob>, 
     }
 }
 
-// Worker loop: lexes raw jobs (step 1) and sweeps+parses merged jobs (steps
-// 3-4) until the load closes the stream.
+// Worker loop: lexes raw jobs (step 1), sweeps+parses merged jobs (steps
+// 3-4) and rewrites the late ids of parses the load interned the late
+// spellings of, until the load closes the stream.
 jet_driver_parse_stream_parse: fn(claims: ^^Receiver<JetDriverParseStreamJob>, done: ^^Sender<JetDriverParseStreamed>) Err! {
     seed_names: name_table_compilation()
     loop {
         claimed: claims.receive() !! break
         if {
+            claimed.late != None -> {
+                late: claimed.late.move() ?? skip
+                ^unit: late.unit.move()
+                unit.parsed = ast_apply_late_names_with_items(unit.parsed.move(), late.remap, ^unit.dropped)
+                jet_driver_parse_stream_answer(done, JetDriverParseStreamed{position: claimed.position, is_parse: true, unit: Val(unit.move())}) !! break
+            }
             !claimed.is_parse -> {
                 job: claimed.job.move() ?? skip
                 lexed: jet_driver_lex_unit(^^job, compiler_threads_single(), seed_names, do_resolve: false)!
@@ -482,8 +505,9 @@ jet_driver_parse_stream_flush_merges: fn(stream: ^JetDriverParseStream, jobs: Se
 }
 
 // The parse of `unit`, at `position` of the `queued` units of `pending`, at
-// its turn. Every unit's spellings merge into `compilation_names` strictly in
-// `pending` order (`0, 1, 2, ...`).
+// its turn. Every unit's lexed spellings merge into `compilation_names`
+// strictly in `pending` order (`0, 1, 2, ...`); its late spellings merge
+// after them, on its parse's arrival or here.
 jet_driver_parse_stream_take: fn(stream: ^JetDriverParseStream, jobs: Sender<JetDriverParseStreamJob>, finished: Receiver<JetDriverParseStreamed>, request: JetDriverCompileRequest, unit: JetDriverSourceUnit, position: Int, queued: Int, compilation_names: ^NameTable) -> JetDriverParsedUnit Err! {
     ^parsed: stream.arrived.remove(position)
     waited: parsed == None
@@ -536,6 +560,21 @@ jet_driver_parse_stream_receive: fn(stream: ^JetDriverParseStream, jobs: Sender<
         }
         unit: streamed.unit.move() ?? skip
         if streamed.position == position { return unit }
-        stream.arrived[streamed.position] = unit
+        kept: jet_driver_parse_stream_late(^stream, jobs, streamed.position, ^^unit, ^compilation_names) ?? skip
+        stream.arrived[streamed.position] = kept
     }
+}
+
+// A parse that came back at `position` before its turn: interns its late
+// spellings now, then hands the rewrite of its program's late ids, which
+// scales with the whole program, to the worker threads (JetDriverLateMerge)
+// instead of running it on the load thread at the unit's turn. None when the
+// unit went to the workers; their answer brings it back merged.
+jet_driver_parse_stream_late: fn(stream: ^JetDriverParseStream, jobs: Sender<JetDriverParseStreamJob>, position: Int, owned: ^^JetDriverParsedUnit, compilation_names: ^NameTable) -> JetDriverParsedUnit? {
+    ^unit: owned.move()
+    if unit.parsed.late_names.len() == 0 { return Val(unit.move()) }
+    remap: ast_late_names_intern(^compilation_names, unit.parsed.late_names)
+    jobs.send(JetDriverParseStreamJob{position: position, late: Val(JetDriverLateMerge{unit: unit.move(), remap: remap})}) !! compiler_threads_failed(TaskFailure.Canceled)
+    stream.outstanding += 1
+    None
 }

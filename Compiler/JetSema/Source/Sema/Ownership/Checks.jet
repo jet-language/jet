@@ -11560,6 +11560,12 @@ sema_ownership_check_statement: fn(type_delta: ^[InternerDelta], tables: ASTTabl
             ^valid: sema_ownership_check_expression(^type_delta, tables, ^own, program, environment, ^state, subject, scopes, ^diagnostics)
             before: sema_ownership_state_snapshot(state)
             ^joined: sema_ownership_state_snapshot(before)
+            // This keeps the old result, which is a defect, not a rule: a join
+            // first resets `joined` to `before`, so an earlier arm's moves and
+            // loans never reach it; only the last arm's paths are joined. Each
+            // arm's reads and `^` writes still merge. One join after the loop
+            // gives that result without restoring the whole state per arm.
+            ^last_arm: SemaOwnershipState?{None}
             loop arm in arms {
                 ^arm_state: sema_ownership_state_snapshot(before)
                 if !sema_ownership_check_expression(^type_delta, tables, ^own, program, environment, ^arm_state, arm.cond, scopes, ^diagnostics) {
@@ -11567,7 +11573,12 @@ sema_ownership_check_statement: fn(type_delta: ^[InternerDelta], tables: ASTTabl
                 }
                 nested: sema_ownership_check_statements(^type_delta, tables, ^own, program, environment, ^arm_state, arm.body, scopes, ^diagnostics)
                 if !nested.complete { valid = false }
-                sema_ownership_join_paths(^joined, before, arm_state, before, false)
+                loop (id, _) in arm_state.used_ids { joined.used_ids[id] = true }
+                sema_ownership_keep_mutations(^joined, arm_state)
+                last_arm = Val(arm_state.move())
+            }
+            if last_arm == .Val(last_state) {
+                sema_ownership_join_paths(^joined, before, last_state, before, false)
             }
             if else_body == .Val(else_statements) {
                 ^else_state: sema_ownership_state_snapshot(before)

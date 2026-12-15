@@ -138,6 +138,12 @@ sema_shared_access_is_cell_type: fn(type_table: Interner, type_delta: [InternerD
     !type_is_none(sema_shared_access_cell_inner(type_table, type_delta, ty))
 }
 
+// Whether a carrier's leaf name is the local `Cell`'s: the thread-confined
+// spelling of a Shared cell, which never leaves the task that made it.
+sema_shared_access_is_cell_name: fn(name: String) -> Bool {
+    name == "Cell"
+}
+
 // A handle whose field syntax reads and writes the cell's value through the
 // locked callbacks: a `Shared<T>` or a local `Cell<T>`.
 sema_shared_access_is_handle_type: fn(type_table: Interner, type_delta: [InternerDelta], ty: TypeID) -> Bool {
@@ -153,7 +159,7 @@ sema_shared_access_guarded_inner: fn(type_table: Interner, type_delta: [Interner
 
 sema_shared_access_cell_inner: fn(type_table: Interner, type_delta: [InternerDelta], ty: TypeID) -> TypeID {
     if types_view(type_table, type_delta, ty) == {
-        .Apply(name, args) -> if name == "Cell" && args.len() == 1 { args[0] } else { type_none() }
+        .Apply(name, args) -> if sema_shared_access_is_cell_name(name) && args.len() == 1 { args[0] } else { type_none() }
         .Int | .Float | .Bool | .String | .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Option(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .Named(_) | .Never | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> type_none()
     }
 }
@@ -189,7 +195,7 @@ sema_shared_access_effect_row: fn(type_table: Interner, type_delta: [InternerDel
     inner: sema_shared_access_inner(type_table, type_delta, ty)
     if type_is_none(inner) { return [EffectRowEntry]{} }
     scalar_atomic: (method == "read" || method == "get" || method == "set" || method == "replace") && sema_ownership_type_is_scalar(type_table, type_delta, inner)
-    protocol: method == "get" || method == "set" || method == "replace" || method == "read" || method == "edit" || method == "guard_read" || method == "guard_edit" || method == "guard_read_within" || method == "guard_edit_within" || method == "read_txn" || method == "edit_txn"
+    protocol: method == "get" || method == "set" || method == "replace" || method == "read" || method == "edit" || method == "guard_read" || method == "guard_edit" || method == "read_txn" || method == "edit_txn"
     if protocol && !scalar_atomic {
         return [EffectRowEntry]{EffectRowEntry{name: "Time.Wait", span: span}}
     }

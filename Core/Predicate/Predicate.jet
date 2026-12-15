@@ -324,7 +324,7 @@ priv PredGrammar: Grammar{
         IDENT  : [A-Za-z_] [A-Za-z0-9_]* ;
         FLOAT  : [0-9] [0-9_]* '.' [0-9] [0-9_]* ;
         INT    : [0-9] [0-9_]* ;
-        TEXT   : '"' ('\\' [nt"\\] | [^"\\{}])* '"' ;
+        TEXT   : '"' ('\\' [ntr"\\] | '\u{7B}\u{7B}' | '\u{7D}\u{7D}' | [^"\\\u{7B}\u{7D}])* '"' ;
         WS     : [ \t\r\n]+ -> skip ;
 }
 
@@ -452,9 +452,15 @@ priv predicate_unescape_text: fn(bytes: [U8], start: Int, end: Int) -> String {
             escaped: bytes[j + 1]
             if escaped == {
                 U8{110} -> out.push(U8{10})
+                U8{114} -> out.push(U8{13})
                 U8{116} -> out.push(U8{9})
                 else -> out.push(escaped)
             }
+            j += 2
+            skip
+        }
+        if (at == U8{123} || at == U8{125}) && j + 1 < limit && bytes[j + 1] == at {
+            out.push(at)
             j += 2
             skip
         }
@@ -811,7 +817,7 @@ priv predicate_render: fn(expr: PredicateExpr, index: Int) -> String {
 
 // `text` as a Jet string literal.
 priv predicate_quote: fn(text: String) -> String {
-    "\"{text.replace("\\", "\\\\").replace("\"", "\\\"").replace("\n", "\\n").replace("\t", "\\t")}\""
+    "\"{text.replace("\\", "\\\\").replace("\"", "\\\"").replace("\n", "\\n").replace("\t", "\\t").replace("\r", "\\r").replace("{{", "{{{{").replace("}}", "}}}}")}\""
 }
 
 // ---------------------------------------------------------------------------
@@ -1052,28 +1058,33 @@ priv predicate_sql_inline: fn(condition: String, values: [String]) -> String {
 
 /// The JSON Schema members (comma-joined, without braces) the rules of
 /// `rules` written on or about the top-level field `field` add to its
-/// property schema; `""` for none. A bound is exact for a number; a length
-/// rule counts UTF-8 bytes, which JSON Schema can't, so it gives the sound
-/// code-point bound (`maxLength` n; `minLength` n/4 rounded up); prefix,
-/// suffix and substring rules give one `pattern`. Every rule also travels
-/// whole as `x-jet-checks` (its source and message), which a Jet client reads.
+/// property schema; `""` for none. A bound is exact for a number; a string
+/// length rule counts UTF-8 bytes, which JSON Schema can't, so it gives the
+/// sound code-point bound (`maxLength` n; `minLength` n/4 rounded up), while
+/// a list length rule (`list_items: true`) gives exact `minItems`/`maxItems`;
+/// prefix, suffix and substring rules give one `pattern`. Every rule whose
+/// reported path is `field` also travels whole as `x-jet-checks` (its source
+/// and message), which a Jet client reads.
 ///
 /// ```jet
 /// rule: PredicateInfo.of(.Check, "", "age", "adult", ".age >= 18")
 /// json_schema_field([PredicateInfo]{rule}, "age").contains("\"minimum\":18") // => true
 /// ```
-json_schema_field: fn(rules: [PredicateInfo], field: String) -> String {
+json_schema_field: fn(rules: [PredicateInfo], field: String, list_items: Bool{false}) -> String {
     ^keys: [String]{}
     ^by_key: [String:{num: Float, text: String}]{}
     ^patterns: [String]{}
     ^lookaheads: [String]{}
     ^checks: [String]{}
     loop rule in rules {
-        if rule.path != field { skip }
-        loop conjunct in predicate_conjuncts(rule.expr, rule.expr.root) {
-            predicate_json_keyword(rule.expr, conjunct, field, ^keys, ^by_key, ^patterns, ^lookaheads)
+        if field != "" || rule.path == "" {
+            loop conjunct in predicate_conjuncts(rule.expr, rule.expr.root) {
+                predicate_json_keyword(rule.expr, conjunct, field, list_items, ^keys, ^by_key, ^patterns, ^lookaheads)
+            }
         }
-        checks.push("{{\"source\":{predicate_json_quote(rule.source())},\"message\":{predicate_json_quote(rule.message)}}}")
+        if rule.path == field {
+            checks.push("{{\"source\":{predicate_json_quote(rule.source())},\"message\":{predicate_json_quote(rule.message)}}}")
+        }
     }
     ^members: [String]{}
     loop key in keys {
@@ -1109,7 +1120,7 @@ priv predicate_json_put_bound: fn(keys: ^[String], by_key: ^[String:{num: Float,
     by_key[key] = {num: num, text: text}
 }
 
-priv predicate_json_keyword: fn(expr: PredicateExpr, index: Int, field: String, keys: ^[String], by_key: ^[String:{num: Float, text: String}], patterns: ^[String], lookaheads: ^[String]) {
+priv predicate_json_keyword: fn(expr: PredicateExpr, index: Int, field: String, list_items: Bool, keys: ^[String], by_key: ^[String:{num: Float, text: String}], patterns: ^[String], lookaheads: ^[String]) {
     node: expr.nodes[index]
     if node.kind == .StartsWith || node.kind == .EndsWith || node.kind == .Contains {
         base: expr.nodes[node.left]
@@ -1170,33 +1181,58 @@ priv predicate_json_keyword: fn(expr: PredicateExpr, index: Int, field: String, 
     if subject.kind == .Len && bound.kind == .Int {
         base: expr.nodes[subject.left]
         if base.kind != .Path || base.text != field { return }
-        bytes: bound.int
-        // n bytes hold at most n and at least n/4 code points.
+        min_key: if list_items { "minItems" } else { "minLength" }
+        max_key: if list_items { "maxItems" } else { "maxLength" }
+        count: bound.int
+        // For lists `.len()` is exact item count; for strings `n` UTF-8 bytes
+        // hold at most `n` and at least `n / 4` (rounded up) code points.
         if op == {
             "<=" -> {
-                if bytes < 0 {
-                    predicate_json_put_bound(^keys, ^by_key, "minLength", Float{1}, "1", true)
-                    predicate_json_put_bound(^keys, ^by_key, "maxLength", Float{0}, "0", false)
+                if count < 0 {
+                    predicate_json_put_bound(^keys, ^by_key, min_key, Float{1}, "1", true)
+                    predicate_json_put_bound(^keys, ^by_key, max_key, Float{0}, "0", false)
                 } else {
-                    predicate_json_put_bound(^keys, ^by_key, "maxLength", Float{bytes}, "{bytes}", false)
+                    predicate_json_put_bound(^keys, ^by_key, max_key, Float{count}, "{count}", false)
                 }
             }
             "<" -> {
-                hi: bytes - 1
+                hi: count - 1
                 if hi < 0 {
-                    predicate_json_put_bound(^keys, ^by_key, "minLength", Float{1}, "1", true)
-                    predicate_json_put_bound(^keys, ^by_key, "maxLength", Float{0}, "0", false)
+                    predicate_json_put_bound(^keys, ^by_key, min_key, Float{1}, "1", true)
+                    predicate_json_put_bound(^keys, ^by_key, max_key, Float{0}, "0", false)
                 } else {
-                    predicate_json_put_bound(^keys, ^by_key, "maxLength", Float{hi}, "{hi}", false)
+                    predicate_json_put_bound(^keys, ^by_key, max_key, Float{hi}, "{hi}", false)
                 }
             }
             ">=" -> {
-                lo: if bytes > 0 { (bytes + 3) /% 4 } else { 0 }
-                predicate_json_put_bound(^keys, ^by_key, "minLength", Float{lo}, "{lo}", true)
+                lo: if {
+                    count <= 0 -> 0
+                    list_items -> count
+                    else -> (count + 3) /% 4
+                }
+                predicate_json_put_bound(^keys, ^by_key, min_key, Float{lo}, "{lo}", true)
             }
             ">" -> {
-                lo: if bytes >= 0 { (bytes + 4) /% 4 } else { 0 }
-                predicate_json_put_bound(^keys, ^by_key, "minLength", Float{lo}, "{lo}", true)
+                lo: if {
+                    count < 0 -> 0
+                    list_items -> count + 1
+                    else -> (count + 4) /% 4
+                }
+                predicate_json_put_bound(^keys, ^by_key, min_key, Float{lo}, "{lo}", true)
+            }
+            "==" -> {
+                if count < 0 {
+                    predicate_json_put_bound(^keys, ^by_key, min_key, Float{1}, "1", true)
+                    predicate_json_put_bound(^keys, ^by_key, max_key, Float{0}, "0", false)
+                } else {
+                    lo: if {
+                        count <= 0 -> 0
+                        list_items -> count
+                        else -> (count + 3) /% 4
+                    }
+                    predicate_json_put_bound(^keys, ^by_key, min_key, Float{lo}, "{lo}", true)
+                    predicate_json_put_bound(^keys, ^by_key, max_key, Float{count}, "{count}", false)
+                }
             }
             else -> {}
         }
@@ -1804,4 +1840,25 @@ priv predicate_bounds: fn(facts: [PredicateLinear], path: String) -> {low: Int?,
     assert_eq(prove(named, built("name", "guest"), [PredicateExpr]{lift("other.len() > 0", "", None)}), PredicateVerdict.Unknown)
     assert_eq(prove(adult, [PredicateBinding]{}, [PredicateExpr]{}), PredicateVerdict.Unknown)
     assert_eq(prove(lift(".home.city.len() > 0", "", None), built("home", "place"), [PredicateExpr]{lift("place.city.len() > 0", "", None)}), PredicateVerdict.Unknown)
+}
+
+#Test("string escapes for carriage returns and doubled braces round-trip while interpolations stay opaque") {
+    expr: lift(".note == \"a\\rb{{{{c}}}}d\"", "", [PredicateCapture]{})
+    assert(expr.opaque_leaves().is_empty())
+    rhs: expr.nodes[expr.nodes[expr.root].right]
+    assert(rhs.kind == .Text)
+    assert_eq(rhs.text, "a\rb{{c}}d")
+    assert_eq(expr.source(), ".note == \"a\\rb{{{{c}}}}d\"")
+    interp: lift(".note == \"a{{x}}b\"", "", [PredicateCapture]{})
+    assert_eq(interp.nodes[interp.root].kind, PredicateKind.Opaque)
+}
+
+#Test("JSON Schema extracts conjunct bounds across rule paths and emits minItems/maxItems for lists") {
+    rules: [PredicateInfo]{
+        PredicateInfo.of(PredicateOrigin.Check, "", "end", "valid range", ".end > .start && .seats >= 2"),
+        PredicateInfo.of(PredicateOrigin.Check, "tags", "tags", "one to four tags", ".len() > 0 && .len() <= 4"),
+    }
+    assert_eq(json_schema_field(rules, "seats"), "\"minimum\":2")
+    assert_eq(json_schema_field(rules, "end"), "\"x-jet-checks\":[{{\"source\":\".end > .start && .seats >= 2\",\"message\":\"valid range\"}}]")
+    assert_eq(json_schema_field(rules, "tags", true), "\"minItems\":1,\"maxItems\":4,\"x-jet-checks\":[{{\"source\":\".tags.len() > 0 && .tags.len() <= 4\",\"message\":\"one to four tags\"}}]")
 }

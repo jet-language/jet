@@ -11,6 +11,7 @@ package: {
 
 use {
     core: core
+    effects: core.effects
     sys: core.sys
     sys_rt: jet.runtime.sys
     rt: jet.runtime.net
@@ -1365,9 +1366,15 @@ priv resolve_socket_addrs: fn(operation: String, host: String, port: Int) -[Net,
     if contains_byte(host, 58) && !starts_with(host, "[") { host_text = "[{host}]" }
     text: "{host_text}:{port}"
     if socket_addr_parse(text) == .Ok(address) { return Ok([SocketAddr]{address}) }
-    port16: U16{port}
-    if rt.resolve_ordered(host_text, port16) == {
-        .Ok(addresses) -> resolve_all(text, addresses)
+    if effects.Net.resolve_result(host_text, port) == {
+        .Ok(items) -> {
+            ^addresses: [SocketAddr]{}
+            loop item in items {
+                addr: socket_addr_parse(item) !! return Err(net_err(operation, item, "invalid resolved address"))
+                addresses.push(addr)
+            }
+            resolve_all(text, addresses)
+        }
         .Err(error) -> Err(resolve_error(text, error))
     }
 }

@@ -865,7 +865,9 @@ ir_struct_row: fn(m: ^IRModule, p: IRProgram, ty: TypeID, row: Int, args: [TypeI
 // the key), so every part of a parallel build holds one type, and one DWARF
 // name, for one row. Its members as laid out are kept for its DWARF type
 // (IRModule.debug_members, merged by BuildMerge.jet): a recursive edge is a
-// pointer whatever it holds, so it names no row.
+// pointer whatever it holds, so it names no row. The integer ranges its
+// `#Check` and `Int(lo..hi)` rules leave its members are kept once per row
+// for OptRange (IRModule.field_ranges), before the members move.
 ir_struct_row_laid: fn(m: ^IRModule, p: IRProgram, ty: TypeID, row: Int, args: [TypeID], identity: String, laying: [String]) -> Int? {
     members: ir_struct_members_in(^m, p, row, args, laying, false) ?? return None
     size: ir_struct_size(m, members) ?? return None
@@ -875,6 +877,9 @@ ir_struct_row_laid: fn(m: ^IRModule, p: IRProgram, ty: TypeID, row: Int, args: [
     keyed_tid: ir_intern_tid(^m, p, ir_tid_syntax(m, p, keyed))
     interned: ir_intern_type(^m, "struct:{identity}", ir_layout(IRTypeKind.Aggregate, keyed_tid, size, 8, IRClass.Pointer, false, 64, name_empty()))
     marked: ir_mark_members(^m, interned, members)
+    if p.types[row].predicates.len() > 0 && m.debug_members.get(interned) == None {
+        m.field_ranges.extend(ir_range_collect_struct_predicates(m, interned, p.types[row].predicates, members))
+    }
     ir_debug_members_keep(^m, interned, members)
     Val(marked)
 }
@@ -4130,8 +4135,17 @@ ir_union_layout_order: fn(m: IRModule, p: IRProgram, members: [TypeID]) -> [Int]
 // it is.
 ir_union_layout_ordered: fn(m: ^IRModule, p: IRProgram, ty: ^^TypeID) -> TypeID {
     if ir_type_view(m, p, ty) == .Union(members) {
-        ^ordered: members.move()
-        ordered.sort_by(fn(left: TypeID, right: TypeID) { type_carrier_identity_grouped(ir_tid_syntax(m, p, left)) <=> type_carrier_identity_grouped(ir_tid_syntax(m, p, right)) })
+        if members.len() <= 1 { return ty.move() }
+        order: ir_union_layout_order(m, p, members)
+        ^changed: false
+        loop i in 0..<order.len() {
+            if order[i] != i {
+                changed = true
+                break
+            }
+        }
+        if !changed { return ty.move() }
+        ordered: [loop index in order { members[index] }]
         return ir_type_make(^m, p, TypeView.Union{members: ordered})
     }
     ty.move()

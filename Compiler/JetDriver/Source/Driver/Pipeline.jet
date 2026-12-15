@@ -125,6 +125,7 @@ use {
         sema_comptime_graph_with_values,
         sema_comptime_modules_with_values,
         sema_merge_module_type_deltas,
+        sema_comptime_precheck_graph_counting,
         sema_comptime_precheck_items,
         SemaComptimeWalk,
         SemaComptimeWalkDone,
@@ -134,6 +135,8 @@ use {
         sema_comptime_walk_close,
         sema_comptime_walk_inputs,
         sema_comptime_walk_open,
+        sema_comptime_walk_program_lend,
+        sema_comptime_walk_program_return,
         sema_comptime_walk_push,
         sema_comptime_walk_spawn,
         sema_comptime_walk_take,
@@ -1727,7 +1730,15 @@ jet_driver_build_facts: fn(load: JetDriverLoadResult, request: JetDriverCompileR
     ^meta_denials: [SemaMetaDenial]{}
     ^requested_lints: request.requested_lints.copy()
     loop package in load.packages {
-        is_root: package.identity == load.package_identity || load.co_roots.any(fn(root) { root.package_identity == package.identity })
+        ^is_root: package.identity == load.package_identity
+        if !is_root {
+            loop root in load.co_roots {
+                if root.package_identity == package.identity {
+                    is_root = true
+                    break
+                }
+            }
+        }
         if is_root {
             loop denied_lint in package.policy_lints_deny {
                 if !requested_lints.contains(denied_lint) { requested_lints.push(denied_lint.copy()) }
@@ -2895,11 +2906,13 @@ jet_driver_comptime_prefetch: fn(environments: [SemaScopeEnvironment], programs:
     workers: sema_comptime_walk_admit(threads, programs[0], seeds, grows: true)
     if workers <= 1 { return 0 }
     jet_driver_comptime_memory_plan(programs[0], threads, ^memory_plan)
-    inputs: sema_comptime_walk_inputs(environments[0], programs[0], available, values, memory_plan[0], host_hooks)
     ^walk: sema_comptime_walk_open(programs[0], host_hooks, workers)
+    was_counting: sema_comptime_precheck_graph_counting(programs[0])
+    inputs: sema_comptime_walk_inputs(environments[0], ^programs[0], available, values, memory_plan[0], host_hooks)
+    #Defer { sema_comptime_walk_program_return(inputs, ^programs[0], was_counting) }
     ^kept: 0
     jet_driver_comptime_prefetch_threads: #Task(.Group) {
-        jet_driver_comptime_walk(jet_driver_comptime_prefetch_threads, inputs, ^programs[0], sema_comptime_available_version(available), ^index, values.len(), ^walk, seeds, ^seen, ^kept, follows: true)!
+        jet_driver_comptime_walk(jet_driver_comptime_prefetch_threads, inputs, sema_comptime_available_version(available), ^index, values.len(), ^walk, seeds, ^seen, ^kept, follows: true)!
     }
     kept
 }
@@ -2945,18 +2958,28 @@ jet_driver_comptime_memory_plan: fn(program: SemaProgramTables, threads: Compile
 // the walk once every queued job is checked, and on every other way out: its
 // threads wait for the close, so a failure leaving here without it would
 // leave `group` joining them forever.
-jet_driver_comptime_walk: fn(group: Group, inputs: SemaComptimeWalkInputs, program: ^SemaProgramTables, version: Int, index: ^JetDriverComptimeRunIndex, mark: Int, walk: ^SemaComptimeWalk, jobs: [SemaComptimeFunctionJob], seen: ^[Int:Bool], kept: ^Int, follows: Bool) Err! {
+priv jet_driver_comptime_walk_push: fn(inputs: SemaComptimeWalkInputs, walk: ^SemaComptimeWalk, version: Int, jobs: [SemaComptimeFunctionJob]) {
+    guard: inputs.shared.guard_read()
+    sema_comptime_walk_push(^walk, guard.value.program, version, jobs)
+}
+
+priv jet_driver_comptime_walk_spawn: fn(group: Group, inputs: SemaComptimeWalkInputs, walk: ^SemaComptimeWalk) Err! {
+    guard: inputs.shared.guard_read()
+    ^td_w: [InternerDelta]{}
+    sema_comptime_walk_spawn(guard.value.program.registration_graph.interner, ^td_w, group, inputs, ^walk)!
+}
+
+jet_driver_comptime_walk: fn(group: Group, inputs: SemaComptimeWalkInputs, version: Int, index: ^JetDriverComptimeRunIndex, mark: Int, walk: ^SemaComptimeWalk, jobs: [SemaComptimeFunctionJob], seen: ^[Int:Bool], kept: ^Int, follows: Bool) Err! {
     #Defer { sema_comptime_walk_close(walk) }
-    sema_comptime_walk_push(^walk, program, version, jobs)
+    jet_driver_comptime_walk_push(inputs, ^walk, version, jobs)
     loop {
-        ^td_w: [InternerDelta]{}
-        sema_comptime_walk_spawn(program.registration_graph.interner, ^td_w, group, inputs, ^walk)!
+        jet_driver_comptime_walk_spawn(group, inputs, ^walk)!
         if !sema_comptime_walk_busy(walk) { break }
         ^done: sema_comptime_walk_take(^walk)
         if done.len() == 0 { skip }
-        reached: jet_driver_comptime_prefetch_keep(^program, ^index, ^done, mark, ^seen, ^kept)!
+        reached: jet_driver_comptime_prefetch_keep(inputs, ^index, done, mark, ^seen, ^kept)!
         if follows {
-            sema_comptime_walk_push(^walk, program, version, reached)
+            jet_driver_comptime_walk_push(inputs, ^walk, version, reached)
             jet_driver_comptime_prefetch_waited(^index, ^done)
         }
     }
@@ -3004,11 +3027,13 @@ jet_driver_comptime_prefetch_landed: fn(environments: [SemaScopeEnvironment], pr
     workers: sema_comptime_walk_admit(threads, programs[0], jobs, grows: true)
     if workers <= 1 { return 0 }
     jet_driver_comptime_memory_plan(programs[0], threads, ^memory_plan)
-    inputs: sema_comptime_walk_inputs(environments[0], programs[0], available, values, memory_plan[0], host_hooks)
     ^walk: sema_comptime_walk_open(programs[0], host_hooks, workers)
+    was_counting: sema_comptime_precheck_graph_counting(programs[0])
+    inputs: sema_comptime_walk_inputs(environments[0], ^programs[0], available, values, memory_plan[0], host_hooks)
+    #Defer { sema_comptime_walk_program_return(inputs, ^programs[0], was_counting) }
     ^kept: 0
     jet_driver_comptime_prefetch_landed_threads: #Task(.Group) {
-        jet_driver_comptime_walk(jet_driver_comptime_prefetch_landed_threads, inputs, ^programs[0], sema_comptime_available_version(available), ^index, values.len(), ^walk, jobs, ^seen, ^kept, follows: true)!
+        jet_driver_comptime_walk(jet_driver_comptime_prefetch_landed_threads, inputs, sema_comptime_available_version(available), ^index, values.len(), ^walk, jobs, ^seen, ^kept, follows: true)!
     }
     kept
 }
@@ -3044,11 +3069,13 @@ jet_driver_comptime_closure_prefetch: fn(environment: SemaScopeEnvironment, prog
         return
     }
     jet_driver_comptime_memory_plan(program, threads, ^memory_plan)
-    inputs: sema_comptime_walk_inputs(environment, program, available, values, memory_plan[0], host_hooks)
     ^walk: sema_comptime_walk_open(program, host_hooks, workers)
+    was_counting: sema_comptime_precheck_graph_counting(program)
+    inputs: sema_comptime_walk_inputs(environment, ^program, available, values, memory_plan[0], host_hooks)
+    #Defer { sema_comptime_walk_program_return(inputs, ^program, was_counting) }
     ^kept: 0
     jet_driver_comptime_closure_prefetch_threads: #Task(.Group) {
-        jet_driver_comptime_walk(jet_driver_comptime_closure_prefetch_threads, inputs, ^program, sema_comptime_available_version(available), ^index, values.len(), ^walk, jobs, ^seen, ^kept, follows: false)!
+        jet_driver_comptime_walk(jet_driver_comptime_closure_prefetch_threads, inputs, sema_comptime_available_version(available), ^index, values.len(), ^walk, jobs, ^seen, ^kept, follows: false)!
     }
 }
 
@@ -3085,9 +3112,9 @@ jet_driver_comptime_prefetch_seeds: fn(program: SemaProgramTables, index: ^JetDr
 // takes it can tell whether one of them landed since
 // (jet_driver_comptime_prefetched). The result is the functions the kept
 // checks reach.
-jet_driver_comptime_prefetch_keep: fn(program: ^SemaProgramTables, index: ^JetDriverComptimeRunIndex, done: ^[SemaComptimeWalkDone], mark: Int, seen: ^[Int:Bool], kept: ^Int) -> [SemaComptimeFunctionJob] Err! {
-    loop pos in 0..<done.len() { jet_driver_comptime_merge_fn_delta(^program, ^done[pos].check) }
-    jet_driver_comptime_prefetch_keep_in(program, ^index, done, mark, ^seen, ^kept)!
+jet_driver_comptime_prefetch_keep: fn(inputs: SemaComptimeWalkInputs, index: ^JetDriverComptimeRunIndex, done: [SemaComptimeWalkDone], mark: Int, seen: ^[Int:Bool], kept: ^Int) -> [SemaComptimeFunctionJob] Err! {
+    guard: inputs.shared.guard_read()
+    jet_driver_comptime_prefetch_keep_in(guard.value.program, ^index, done, mark, ^seen, ^kept)!
 }
 
 jet_driver_comptime_prefetch_keep_in: fn(program: SemaProgramTables, index: ^JetDriverComptimeRunIndex, done: [SemaComptimeWalkDone], mark: Int, seen: ^[Int:Bool], kept: ^Int) -> [SemaComptimeFunctionJob] Err! {
@@ -3097,7 +3124,11 @@ jet_driver_comptime_prefetch_keep_in: fn(program: SemaProgramTables, index: ^Jet
     loop (pos, row) in done {
         check: row.check
         if check.waiting_dependencies.len() > 0 { skip }
-        if check.foreign == None && (check.obligations_pending || (check.complete && !jet_driver_has_errors(check.diagnostics))) && check.function != None {
+        // A check with an unmerged worker type_delta keeps its delta intact
+        // for jet_driver_comptime_merge_fn_delta when its closure takes it;
+        // skipping body-ref scans here avoids reading unmerged TypeIDs while
+        // the walk holds program read-only.
+        if check.type_delta.len() == 0 && check.foreign == None && (check.obligations_pending || (check.complete && !jet_driver_has_errors(check.diagnostics))) && check.function != None {
             eligible.push(pos)
         }
     }
@@ -3120,7 +3151,7 @@ jet_driver_comptime_prefetch_keep_in: fn(program: SemaProgramTables, index: ^Jet
         check: row.check
         if check.waiting_dependencies.len() > 0 { skip }
         node: jet_driver_comptime_node_id(^index, row.job.module_identity, row.job.function_key)
-        if check.foreign == None && (check.obligations_pending || (check.complete && !jet_driver_has_errors(check.diagnostics))) {
+        if check.type_delta.len() == 0 && check.foreign == None && (check.obligations_pending || (check.complete && !jet_driver_has_errors(check.diagnostics))) {
             if check.function == .Val(function) {
                 refs: if parallel_refs.len() > 0 {
                     found_refs: parallel_refs[el_cursor]

@@ -1,5 +1,33 @@
 // Task deadlines are an absolute wall-millisecond budget in the current Context record
-// (Context.jet). Save slots are {present, ms}; no ownership transfer.
+// (Context.jet). Its present word is 0 for none, else the deadline's owner
+// token: the fresh one deadline_token_fresh minted when a `#Deadline` block
+// or `task.timeout` strictly tightened the deadline in force, or 1 for a
+// route's own bound (jet_ctx_push_deadline), which no block owns. A save
+// slot is {present, ms}; a `#Deadline` block's 24B slot adds the token it
+// owns @16 (0: the block kept the enclosing deadline, so it owns none). No
+// ownership transfer.
+
+// The next owner token (deadline_token_fresh); 0 until jet_rt_deadline_init.
+^deadline_tokens: I64{0}
+
+// runtime-init: 3 when deadline_tokens
+#Export(c) jet_rt_deadline_init: fn() {
+    if (deadline_tokens != I64{0}) {
+        return
+    }
+    counter: jet_rt_alloc(I64{8}, I64{8})
+    sync_store(counter, I64{2})
+    #Unsafe("runtime-init runs before any other thread exists") { deadline_tokens = counter }
+}
+
+// A token no other live deadline carries: tokens rise from 2 across every
+// thread, so a task that moves between threads never meets its own again.
+// A host that never ran jet_rt_deadline_init mints 1, which no block owns.
+deadline_token_fresh: fn() -> I64 {
+    if (deadline_tokens == I64{0}) { return I64{1} }
+    sync_add(deadline_tokens, I64{1})
+}
+
 deadline_ms_to_ns: fn(ms: I64) -> I64 {
     if (ms <= I64{0}) { return I64{0} }
     if (ms > I64{9223372036854}) { I64{9223372036854775807} } else { ms * I64{1000000} }
@@ -21,18 +49,26 @@ deadline_save: fn(save: I64) {
     sync_store(wrapping(save + I64{8}), sync_load(wrapping(record + CONTEXT_DEADLINE_MS)))
 }
 
+// A route's own bound (NetRoutes.jet net_route_deadline_push,
+// SharedTransactions.jet): `deadline_ms` is in force until
+// jet_ctx_pop_deadline. It keeps the owner token in force when it names the
+// same instant, so a `#Deadline` block still owns its expiry inside the
+// route; any other instant is the route's, owned by no block.
 #Export(c) jet_ctx_push_deadline: fn(deadline_ms: I64, save: I64) {
     deadline_save(save)
     record: context_current()
-    sync_store(wrapping(record + CONTEXT_DEADLINE_PRESENT), I64{1})
+    present: sync_load(wrapping(record + CONTEXT_DEADLINE_PRESENT))
+    kept: present != I64{0} && sync_load(wrapping(record + CONTEXT_DEADLINE_MS)) == deadline_ms
+    sync_store(wrapping(record + CONTEXT_DEADLINE_PRESENT), if kept { present } else { I64{1} })
     sync_store(wrapping(record + CONTEXT_DEADLINE_MS), deadline_ms)
     scheduler_deadline_attend()
 }
 
 // A restored deadline is watched again (Scheduler.jet
 // scheduler_deadline_watch): a deadline the inner block's wait reported
-// (scheduler_deadline_reported) is not the one in force now. With none
-// restored, the watch ends.
+// (scheduler_deadline_reported) is not the one in force now, and an outer
+// deadline that passed meanwhile delivers its own stop, owned by its own
+// token. With none restored, the watch ends. Reads the slot's first 16B.
 #Export(c) jet_ctx_pop_deadline: fn(save: I64) {
     record: context_current()
     sync_store(wrapping(record + CONTEXT_DEADLINE_PRESENT), sync_load(save))
@@ -42,9 +78,12 @@ deadline_save: fn(save: I64) {
     }
 }
 
+// The deadline becomes `deadline_ms` when that is strictly earlier than the
+// one in force (or none is), under a fresh owner token; an equal or later
+// one leaves the deadline and its token alone.
 #Export(c) jet_ctx_set_deadline_min: fn(deadline_ms: I64) {
     if !jet_ctx_deadline_present() || deadline_ms < jet_ctx_deadline_ms() {
-        sync_store(wrapping(context_current() + CONTEXT_DEADLINE_PRESENT), I64{1})
+        sync_store(wrapping(context_current() + CONTEXT_DEADLINE_PRESENT), deadline_token_fresh())
         sync_store(wrapping(context_current() + CONTEXT_DEADLINE_MS), deadline_ms)
         scheduler_deadline_attend()
     }
@@ -66,11 +105,12 @@ deadline_after_ns: fn(nanos: I64) {
 }
 
 // `#Deadline(limit) { … }` with a `Duration`: the deadline in force for the
-// body is the earlier of the enclosing one, saved for jet_ctx_pop_deadline,
-// and now plus the limit's whole milliseconds.
+// body is the earlier of the enclosing one, saved in the block's 24B slot
+// for jet_ctx_pop_deadline, and now plus the limit's whole milliseconds.
 #Export(c) jet_ctx_push_deadline_after_ns: fn(nanos: I64, save: I64) {
     deadline_save(save)
     deadline_after_ns(nanos)
+    deadline_frame_own(save)
 }
 
 // `#Deadline(limit) { … }` with an `Instant`: as above, the limit being the
@@ -80,6 +120,49 @@ deadline_after_ns: fn(nanos: I64) {
     deadline_save(save)
     remaining: if (now > I64{0} && instant_ns < I64{-9223372036854775808} + now) { I64{-9223372036854775808} } else if (now < I64{0} && instant_ns > I64{9223372036854775807} + now) { I64{9223372036854775807} } else { instant_ns - now }
     deadline_after_ns(remaining)
+    deadline_frame_own(save)
+}
+
+// The token a `#Deadline` block owns (@16 of its slot): the one its push
+// minted when it strictly tightened the deadline, else 0.
+deadline_frame_own: fn(save: I64) {
+    present: sync_load(wrapping(context_current() + CONTEXT_DEADLINE_PRESENT))
+    sync_store(wrapping(save + I64{16}), if (present != sync_load(save)) { present } else { I64{0} })
+}
+
+// Whether the stop pending on `control` is the deadline stop of the token
+// `own` (nonzero); with `take`, it is taken and dropped too. Under the
+// control's lock, as every publish is: a panic that replaced the deadline
+// stop meanwhile is never taken.
+deadline_owned_stop: fn(control: I64, own: I64, take: Bool) -> Bool {
+    if (control == I64{0} || own == I64{0}) { return false }
+    sync_mutex_lock(wrapping(control + I64{72}))
+    record: sync_load(wrapping(control + I64{40}))
+    owned: record != I64{0} && sync_load(wrapping(control + I64{32})) == I64{2} && sync_load(record) == I64{2} && sync_load(wrapping(record + I64{16})) == own
+    if (owned && take) {
+        sync_store(wrapping(control + I64{40}), I64{0})
+        sync_store(wrapping(control + I64{32}), I64{0})
+    }
+    sync_mutex_unlock(wrapping(control + I64{72}))
+    if (owned && take) { scheduler_stop_drop(record) }
+    owned
+}
+
+// A stop edge inside a `#Deadline` block whose 24B slot is `save`: whether
+// the pending stop is this block's own expiry, which the block catches. The
+// stop stays pending while the edge runs the block's #Defer, Close and guard
+// drops; a cancellation, a panic, a fault or an enclosing block's expiry is
+// never this block's.
+#Export(c) jet_ctx_deadline_owns_stop: fn(save: I64) -> Bool {
+    deadline_owned_stop(scheduler_control_current(), sync_load(wrapping(save + I64{16})), false)
+}
+
+// A `#Deadline` block's boundary, after its body's drops and before
+// jet_ctx_pop_deadline: takes this block's own expiry, pending from a caught
+// stop edge or from a wait the body ended on, and answers whether it timed
+// out. Any other stop stays pending for the enclosing code.
+#Export(c) jet_ctx_deadline_catch: fn(save: I64) -> Bool {
+    deadline_owned_stop(scheduler_control_current(), sync_load(wrapping(save + I64{16})), true)
 }
 
 // The clock an `Instant` counts on (Core civil_monotonic_ns): a controlled
@@ -216,8 +299,22 @@ scheduler_deadline_message: fn(wait_kind: I64) -> I64 {
     result
 }
 
+// A deadline stop carries the owner token in force @16 (Scheduler.jet
+// scheduler_stop_new's owner word), the one `#Deadline` block whose expiry
+// it is (jet_ctx_deadline_owns_stop).
 scheduler_deliver_deadline: fn(wait_kind: I64) {
-    ^_: scheduler_native_publish(scheduler_stop_new(I64{2}, scheduler_deadline_message(wait_kind)))
+    record: scheduler_stop_new(I64{2}, scheduler_deadline_message(wait_kind))
+    sync_store(wrapping(record + I64{16}), sync_load(wrapping(context_current() + CONTEXT_DEADLINE_PRESENT)))
+    ^_: scheduler_native_publish(record)
+}
+
+// The time a wait the ambient deadline bounds may still take, in
+// nanoseconds: -1 when no deadline bounds it (none in force, a shield, or a
+// World's virtual clock), 0 once it has passed, the largest I64 for one that
+// never passes.
+deadline_wait_budget_ns: fn() -> I64 {
+    if (scheduler_shielded() || scheduler_virtual_wait() || !jet_ctx_deadline_present()) { return I64{-1} }
+    deadline_remaining_ns(jet_ctx_deadline_ms())
 }
 
 scheduler_deadline_check: fn(wait_kind: I64) -> I64 {

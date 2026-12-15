@@ -6,7 +6,7 @@
 // conflict, while guards and fallback paths call jet_rt_native_cell_*
 // (JetRuntime Shared.jet). Element descriptors and helpers are
 // BuildRuntimeMeta.jet's.
-use jet_foundation.[AccessConvention, BodyLambda, BodyTree, NameTable, Span, SymbolID, TFailureCarrier, TLocal, TYPE_ID_BOOL, TYPE_ID_I64, TYPE_ID_INT, TypeID, TypeIDTupleField, TypeView, body_each_expr_child, body_each_stmt_child, body_node_index, body_stmt, body_type, name_find, name_intern, symbol_key, symbol_none, type_is_none, type_none, type_view]
+use jet_foundation.[AccessConvention, BodyLambda, BodyTree, NameTable, Span, SymbolID, TFailureCarrier, TLocal, TYPE_ID_BOOL, TYPE_ID_I64, TypeID, TypeIDTupleField, TypeView, body_each_expr_child, body_each_stmt_child, body_node_index, body_stmt, body_type, name_find, name_intern, symbol_key, symbol_none, type_is_none, type_none, type_view]
 
 // `Shared.new(value)` (and a local `Cell.new(value)`, the same native cell,
 // which only the Cell entries reach): the cell
@@ -85,12 +85,11 @@ ir_shared_guard: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, ty: TypeID, recei
     guard
 }
 
-// `shared.try_guard_read()` / `try_guard_edit()` and `guard_read_within(limit)`
-// / `guard_edit_within(limit)`: the guard when the runtime takes the permit
-// within `limit` (no argument: only if it is free now), else None. The
-// guard's checked read/edit provenance must match the method. `confined`: a
-// local Cell's try_guard (jet_rt_native_cell_try_guard), which has no limit.
-ir_shared_guard_within: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, ty: TypeID, receiver: Int, editable: Bool, confined: Bool, args: [Int], span: Span) -> Int {
+// `shared.try_guard_read()` / `try_guard_edit()`: the guard when the runtime
+// takes the permit, free now, else None; it never waits. The guard's checked
+// read/edit provenance must match the method. `confined`: a local Cell's
+// try_guard (jet_rt_native_cell_try_guard).
+ir_shared_try_guard: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, ty: TypeID, receiver: Int, editable: Bool, confined: Bool, span: Span) -> Int {
     row: ir_value_type(^m, p, ty) ?? return ir_type_fail(m, p, ^b, span, ty)
     guard_ty: if ir_type_view(m, p, ir_untag(m, p, ty)) == .Option(inner) { inner } else {
         return ir_fail_slot(^b, span, "Shared guard attempt producing {ir_type_name(m, p, ty)}")
@@ -101,25 +100,11 @@ ir_shared_guard_within: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, ty: TypeID
     guard_row: ir_value_type(^m, p, guard_ty) ?? return ir_type_fail(m, p, ^b, span, guard_ty)
     shared: ir_expr(^m, p, ^b, receiver)
     if ir_failed(b) || shared < 0 { return -1 }
-    ^wait: -1
-    if args.len() == 1 {
-        limit: ir_expr(^m, p, ^b, args[0])
-        if ir_failed(b) || limit < 0 { return -1 }
-        int_row: ir_type_row(^m, TYPE_ID_INT) ?? 0
-        ns: ir_runtime(^m, ^b, "jet_rt_record_get_duration_ns", [Int]{limit}, int_row)
-        word_row: ir_word_row(^m)
-        wait = ir_runtime(^m, ^b, "jet_int_owned_to_i64", [Int]{ns}, word_row)
-        ir_release(m, ^b, ns)
-        ir_release(m, ^b, limit)
-    }
-    if args.len() != 1 && !confined { wait = ir_word_const(^m, ^b, 0) }
     out: ir_out_slot(p, ^m, ^b, 1)
     bool_row: ir_type_row(^m, TYPE_ID_BOOL) ?? 0
     mode: ir_word_const(^m, ^b, if editable { 1 } else { 0 })
-    taken: if {
-        confined -> ir_runtime(^m, ^b, "jet_rt_native_cell_try_guard", [Int]{shared, mode, out}, bool_row)
-        else -> ir_runtime(^m, ^b, "jet_rt_native_shared_guard_within", [Int]{shared, mode, wait, out}, bool_row)
-    }
+    name: if confined { "jet_rt_native_cell_try_guard" } else { "jet_rt_native_shared_try_guard" }
+    taken: ir_runtime(^m, ^b, name, [Int]{shared, mode, out}, bool_row)
     result: ir_temp(m, ^b, row)
     ir_option_none(m, ^b, result)
     ir_open_if(^b.f, taken, b.line)
@@ -1510,7 +1495,7 @@ ir_pool_reactive_walk_exprs: fn(p: IRProgram, generics: NameTable, tree: BodyTre
                         el: ir_slots_element_in(p.interner, recv_ty)
                         ir_pool_reactive_note_type(p, generics, el, ^facts)
                     }
-                    "shared.read" | "shared.read_txn" | "cell.read" | "guard_read" | "try_guard_read" | "guard_read_within" | "capture" | "upgrade" -> {
+                    "shared.read" | "shared.read_txn" | "cell.read" | "guard_read" | "try_guard_read" | "capture" | "upgrade" -> {
                         inner: ir_pool_reactive_shared_inner_in(p.interner, recv_ty)
                         ir_pool_reactive_note_type(p, generics, inner, ^facts)
                     }

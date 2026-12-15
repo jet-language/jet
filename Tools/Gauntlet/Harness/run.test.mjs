@@ -246,7 +246,7 @@ test("Zig axis probe uses the rail's version subcommand", async () => {
   });
 });
 
-test("parallel-grep para_map probe preserves byte-exact output", stagedEntryTestOptions, async () => {
+test("parallel-grep .para().map probe preserves byte-exact output", stagedEntryTestOptions, async () => {
   await withScratch("parallel-grep-contract", async (root) => {
     const fixture = path.join(root, "files");
     await fs.mkdir(fixture, { recursive: true });
@@ -256,7 +256,7 @@ test("parallel-grep para_map probe preserves byte-exact output", stagedEntryTest
     const expected = `${path.join(fixture, "a.txt")}:2\nfiles 1/2 total 2\n`;
     const source = await fs.readFile(path.join(parallelGrepDir, "run.jet"), "utf8");
     assert.doesNotMatch(source, /pair\.b/);
-    assert.match(source, /\.para_map\(/);
+    assert.match(source, /\.para\(\)\.map\(/);
     const result = await execFileAsync(
       envRunner,
       ["jet", "run", "run.jet", "--", fixture, "needle-7f"],

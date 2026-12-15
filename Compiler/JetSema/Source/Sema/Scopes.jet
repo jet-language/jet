@@ -1299,6 +1299,11 @@ SemaCheckContext: struct {
     // carrier out: a call root keeps its Result and an unmarked writing
     // receiver is not reported. A `#Test` body is user code and is not.
     compiler_generated: Bool{false},
+    // The compiler-generated body being checked was written by a marker
+    // template from a module outside Core: a `#Check` construction or field
+    // write in it is proved as written code's is (Refinement.jet). Core's
+    // generated bodies validate what they build themselves.
+    generated_by_package: Bool{false},
     // The conditions of the `if`s whose then arm is being checked, outermost
     // first, each with its `if`'s span: a construction or field write inside
     // reads them as facts for `#Check` refinement (Refinement.jet).
@@ -1402,6 +1407,11 @@ SemaBodyCheck: struct {
     // number from the module's frozen rows, so the module's nodes keep theirs
     // and a built node's children are read from whichever side holds them.
     tables_own: ASTTables,
+    // The declaring modules' scope tables this check keeps between the
+    // defaults it takes from other modules (sema_default_owner_scope): each
+    // is rolled back to the module's names after a default and reused by the
+    // next one, instead of rebuilding the module's whole scope per default.
+    default_owners: [SemaDefaultOwnerTable]{[SemaDefaultOwnerTable]{}},
 }
 
 // A changeable number name (`binding`, its name's span) takes `ty`, the type its use
@@ -1432,6 +1442,14 @@ SemaScopeTable: struct {
     name_positions: [[Int]],
     base_table: [SemaScopeBaseIndex]{[SemaScopeBaseIndex]{}},
     base_binding_count: Int{0},
+    // The `name_positions` row of each row sema_scope_push_binding appended
+    // past `base_binding_count` while a rollback point was open, in row
+    // order, so a rollback drops the row's position without hashing its name
+    // again (sema_scope_drop_position). Rows no open mark can drop (the
+    // module's own) record none, and sema_scope_snapshot and
+    // sema_scope_light_copy start it empty: a row it does not cover falls
+    // back to the name lookup.
+    pushed_name_ids: [Int]{[Int]{}},
     loop_labels: [SemaScopeLoopLabel],
     current: Int,
     return_type: TypeID,
@@ -2232,6 +2250,7 @@ sema_check_context_snapshot: fn(source: SemaCheckContext) -> SemaCheckContext {
         eval_walk: sema_eval_walk_fork(source.eval_walk),
         runtime_policy: source.runtime_policy.copy(),
         compiler_generated: source.compiler_generated,
+        generated_by_package: source.generated_by_package,
         compiler_records: source.compiler_records,
         fork_copy_rebuilding: source.fork_copy_rebuilding.copy(),
         return_view_declared: source.return_view_declared,
@@ -2366,6 +2385,7 @@ SemaCheckContextSaved: struct {
     subject_shorthand_depth: Int,
     runtime_policy: PolicyValue?,
     compiler_generated: Bool,
+    generated_by_package: Bool,
     return_view_declared: Bool,
 }
 
@@ -2468,6 +2488,7 @@ sema_check_context_save: fn(context: SemaCheckContext) -> SemaCheckContextMark {
             subject_shorthand_depth: context.subject_shorthand_depth,
             runtime_policy: context.runtime_policy.copy(),
             compiler_generated: context.compiler_generated,
+            generated_by_package: context.generated_by_package,
             return_view_declared: context.return_view_declared,
         },
     }
@@ -2592,6 +2613,7 @@ sema_check_context_rollback: fn(context: ^SemaCheckContext, mark: ^^SemaCheckCon
     context.subject_shorthand_depth = saved.subject_shorthand_depth
     context.runtime_policy = saved.runtime_policy.copy()
     context.compiler_generated = saved.compiler_generated
+    context.generated_by_package = saved.generated_by_package
     context.return_view_declared = saved.return_view_declared
 }
 
@@ -2746,9 +2768,7 @@ sema_scope_rollback: fn(table: ^SemaScopeTable, mark: SemaScopeMark) {
     loop table.bindings.len() > mark.bindings {
         last: table.bindings.len() - 1
         if last >= table.base_binding_count {
-            if sema_scope_name_slot(table, table.bindings[last].symbol.name) == .Val(slot) {
-                ^_: table.name_positions[slot].pop()
-            }
+            sema_scope_drop_position(^table, last)
         }
         dropped: table.bindings.pop() ?? break
         if table.retire_bindings && !dropped.compiler_builtin && (dropped.symbol.kind == SymbolKind.Local || dropped.symbol.kind == SymbolKind.Parameter) {
@@ -2890,20 +2910,33 @@ sema_scope_add_module_symbol: fn(table: ^SemaScopeTable, symbol: Symbol, key: St
 // `use` names, private ones included, pushed after the marker module's so
 // they hide its same-named rows. A name a paste produced (Func.site_names)
 // keeps resolving at the marker's site. The caller's mark drops the rows.
+// Each name is hashed once: the hash screens it against the paste's names,
+// and the same hash interns it.
 sema_scope_bind_definition_site: fn(table: ^SemaScopeTable, graph: SemaRegistrationGraph, func: Func) {
     module_index: sema_registration_module_index_text(graph, func.definition_module) ?? return
+    site_hashes: [loop name in func.site_names { name_text_hash(name) }]
     loop symbol in graph.modules[module_index].symbols {
-        if !func.site_names.contains(symbol.name) {
-            sema_scope_push_binding(^table, SemaScopeBinding{frame: 0, symbol: symbol.copy(), key: symbol_table_key(graph.symbols, symbol.id), mutable: false, access: AccessConvention.Read, integer_bounds: None, string_view: false, compiler_builtin: false})
-        }
+        hash: name_text_hash(symbol.name)
+        if sema_scope_site_name(func.site_names, site_hashes, symbol.name, hash) { skip }
+        sema_scope_push_binding_hashed(^table, SemaScopeBinding{frame: 0, symbol: symbol.copy(), key: symbol_table_key(graph.symbols, symbol.id), mutable: false, access: AccessConvention.Read, integer_bounds: None, string_view: false, compiler_builtin: false}, hash)
     }
     loop import in graph.modules[module_index].imports {
         loop binding in import.bindings {
-            if !func.site_names.contains(binding.symbol.name) {
-                sema_scope_push_binding(^table, SemaScopeBinding{frame: 0, symbol: sema_registration_binding_symbol(graph, binding), key: symbol_table_key(graph.symbols, binding.symbol.id), mutable: false, access: AccessConvention.Read, integer_bounds: None, string_view: false, compiler_builtin: false})
-            }
+            hash: name_text_hash(binding.symbol.name)
+            if sema_scope_site_name(func.site_names, site_hashes, binding.symbol.name, hash) { skip }
+            sema_scope_push_binding_hashed(^table, SemaScopeBinding{frame: 0, symbol: sema_registration_binding_symbol(graph, binding), key: symbol_table_key(graph.symbols, binding.symbol.id), mutable: false, access: AccessConvention.Read, integer_bounds: None, string_view: false, compiler_builtin: false}, hash)
         }
     }
+}
+
+// Whether `name`, whose name_text_hash is `hash`, is one of `names`, whose
+// hashes `hashes` holds in the same order: Strings are compared only where
+// the hashes match.
+sema_scope_site_name: fn(names: [String], hashes: [Int], name: String, hash: Int) -> Bool {
+    loop (index, each_hash) in hashes {
+        if each_hash == hash && names[index] == name { return true }
+    }
+    false
 }
 
 sema_scope_add_compiler_builtin: fn(table: ^SemaScopeTable, graph: SemaRegistrationGraph) -> Bool {
@@ -3099,11 +3132,39 @@ sema_scope_pop_loop_label: fn(table: ^SemaScopeTable) {
 
 // Appends one binding and records its position under its name.
 sema_scope_push_binding: fn(table: ^SemaScopeTable, binding: ^^SemaScopeBinding) {
+    hash: name_text_hash(binding.symbol.name)
+    sema_scope_push_binding_hashed(^table, ^^binding, hash)
+}
+
+// sema_scope_push_binding for a caller that already holds
+// `name_text_hash(binding.symbol.name)`.
+sema_scope_push_binding_hashed: fn(table: ^SemaScopeTable, binding: ^^SemaScopeBinding, hash: Int) {
     position: table.bindings.len()
-    id: name_index(name_intern(^table.name_slots, binding.symbol.name))
+    id: name_index(name_intern_hashed(^table.name_slots, binding.symbol.name, hash))
     loop table.name_positions.len() <= id { table.name_positions.push([Int]{}) }
     table.name_positions[id].push(position)
+    if table.open_marks > 0 && position >= table.base_binding_count { table.pushed_name_ids.push(id) }
     table.bindings.push(^^binding)
+}
+
+// Drops row `last`, the table's last row, from its name's positions. The
+// id sema_scope_push_binding recorded last is used when that id's
+// positions end at `last`: each position is filed under one name, so that
+// is the row's own name. Otherwise (a row pushed with no mark open, or one
+// a snapshot or light copy inherited) the row's name finds the id.
+sema_scope_drop_position: fn(table: ^SemaScopeTable, last: Int) {
+    if table.pushed_name_ids.pop() == .Val(id) {
+        if id < table.name_positions.len() {
+            count: table.name_positions[id].len()
+            if count > 0 && table.name_positions[id][count - 1] == last {
+                ^_: table.name_positions[id].pop()
+                return
+            }
+        }
+    }
+    if sema_scope_name_slot(table, table.bindings[last].symbol.name) == .Val(slot) {
+        ^_: table.name_positions[slot].pop()
+    }
 }
 
 // The `name_positions` row of `name`, if any binding in `slots` has that name.

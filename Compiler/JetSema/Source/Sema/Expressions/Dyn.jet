@@ -9,15 +9,18 @@ use jet_foundation.[
     NameTable,
     AST_NODE_GENERATED,
     AccessConvention,
+    BinOp,
     BodyHandleOp,
     CallArg,
     Diagnostic,
     NodeKind,
     PlaceAccess,
     Span,
+    TFieldRef,
     Type,
     TypeTupleField,
     UnOp,
+    type_identity_equal,
     type_name,
     module_is_core,
     type_written_head,
@@ -607,6 +610,9 @@ sema_dyn_try_method: fn(type_delta: ^[InternerDelta], tables: ASTTables, receive
     if types_view(program.registration_graph.interner, type_delta, resolved_ty) == {
         .Named(_) | .Never -> {
             name: type_written_head(types_syntax(program.registration_graph.interner, type_delta, resolved_ty))
+            if (name == "FieldError" || name.ends_with(".FieldError")) && method == "is_at" {
+                return sema_data_check_field_error_is_at(^type_delta, tables, receiver, receiver_value, args, type_args, span, expected, program, environment, ^check)
+            }
             if sema_data_is_dyn_name(name) {
                 if name == SEMA_CORE_DYN {
                     special: sema_dyn_try_member(^type_delta, tables, receiver, receiver_value, method, args, type_args, span, expected, program, environment, ^check)
@@ -643,6 +649,10 @@ sema_dyn_try_method: fn(type_delta: ^[InternerDelta], tables: ASTTables, receive
                 }
                 return sema_data_try_accessor(^type_delta, tables, receiver, receiver_value, method, args, type_args, span, expected, program, environment, ^check)
             }
+            if method == "set" {
+                patch_set: sema_patch_try_set(^type_delta, tables, receiver, receiver_value, resolved_ty, type_args, args, span, expected, program, environment, ^check)
+                if patch_set.handled { return patch_set }
+            }
         }
         .Apply(_, _) | .Int | .Float | .Bool | .String | .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Option(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> {}
     }
@@ -673,4 +683,74 @@ sema_data_check_field_error_under: fn(type_delta: ^[InternerDelta], tables: ASTT
     inner_row: sema_arena_adopt(program.registration_graph.interner, ^check.context, inner)
     value: sema_node(program.registration_graph.interner, ^check.context, inner.ty, NodeKind.DecodeUnder{segment: segment_row, inner: inner_row}, span)
     SemaMethodSpecialCheck{handled: true, value: sema_expr_expected(^type_delta, value, expected, environment, program, ^check.diagnostics)}
+}
+
+// (`FieldError.is_at<T>`): checks whether a wire `FieldError` addresses a
+// statically checked `FieldPath<T>` (including indexed selectors such as
+// `.steps[i].title`) or `KeyPath<T, V>`, lowering directly to
+// `self.path == path.name()`.
+sema_data_check_field_error_is_at: fn(type_delta: ^[InternerDelta], tables: ASTTables, receiver: ExprNode, receiver_value: TExpr, args: [CallArg], type_args: [TypeID], span: Span, expected: TypeID, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> SemaMethodSpecialCheck {
+    if args.len() != 1 {
+        sema_data_arity_diagnostic("FieldError.is_at", 1, args.len(), span, ^check.diagnostics)
+        sema_data_check_discarded_arguments(^type_delta, tables, args, program, environment, ^check)
+        return SemaMethodSpecialCheck{handled: true, value: None}
+    }
+    if type_args.len() > 1 {
+        ^_: sema_data_check_explicit_type_args("FieldError.is_at<T>", type_args, 1, span, ^check.diagnostics)
+        sema_data_check_discarded_arguments(^type_delta, tables, args, program, environment, ^check)
+        return SemaMethodSpecialCheck{handled: true, value: None}
+    }
+    if !sema_ownership_check_call_receiver(^type_delta, tables, program, environment, ^check, receiver, AccessConvention.Read, span) {
+        return SemaMethodSpecialCheck{handled: true, value: None}
+    }
+    ast_names: program.registration_graph.interner.names
+    arg_expr: args[0].expr
+    arg_span: ast_over_expr_span(tables, check.tables_own, arg_expr)
+    is_selector: sema_field_path_selector(ast_names, tables, check.tables_own, arg_expr)
+    path_str_opt: if type_args.len() == 1 {
+        graph: program.registration_graph
+        target: sema_type_resolve_declared_with_generics(^type_delta, graph, type_args[0], environment.module_identity, environment.generic_params)
+        if is_selector {
+            sema_field_path_resolve_string(^type_delta, tables, arg_expr, target, program, environment, ^check)
+        } else {
+            arg_val: sema_check_expression(^type_delta, tables, arg_expr, type_none(), program, environment, ^check) ?? return SemaMethodSpecialCheck{handled: true, value: None}
+            fp_resolved: sema_field_path_resolve(^type_delta, arg_val.ty, program, environment, check)
+            kp_resolved: if type_is_none(fp_resolved) { sema_key_path_resolve(^type_delta, arg_val.ty, program, environment, check) } else { type_none() }
+            actual_root: if !type_is_none(fp_resolved) && types_view(program.registration_graph.interner, type_delta, fp_resolved) == .Apply(_, fp_args) && fp_args.len() == 1 {
+                fp_args[0]
+            } else if !type_is_none(kp_resolved) && types_view(program.registration_graph.interner, type_delta, kp_resolved) == .Apply(_, kp_args) && kp_args.len() == 2 {
+                kp_args[0]
+            } else {
+                check.diagnostics.push(sema_error("E0108", arg_span, "`FieldError.is_at<{type_name(types_syntax(program.registration_graph.interner, type_delta, target))}>` expects a `FieldPath<{type_name(types_syntax(program.registration_graph.interner, type_delta, target))}>`, not `{type_name(types_syntax(program.registration_graph.interner, type_delta, arg_val.ty))}`", "`FieldError.is_at` compares the error's path against a typed field path or key path", "pass a selector such as `.field` or `.steps[i].title`, or a `FieldPath` / `KeyPath` value"))
+                return SemaMethodSpecialCheck{handled: true, value: None}
+            }
+            norm_target: sema_expr_expected_type(^type_delta, target, environment, program)
+            norm_actual: sema_expr_expected_type(^type_delta, actual_root, environment, program)
+            if !type_identity_equal(types_syntax(program.registration_graph.interner, type_delta, norm_target), types_syntax(program.registration_graph.interner, type_delta, norm_actual)) {
+                check.diagnostics.push(sema_error("E0108", arg_span, "`FieldError.is_at<{type_name(types_syntax(program.registration_graph.interner, type_delta, target))}>` expects a path on `{type_name(types_syntax(program.registration_graph.interner, type_delta, target))}`, not `{type_name(types_syntax(program.registration_graph.interner, type_delta, actual_root))}`", "the path's root type must match the type argument `<T>`", "pass a `FieldPath<{type_name(types_syntax(program.registration_graph.interner, type_delta, target))}>` or `KeyPath<{type_name(types_syntax(program.registration_graph.interner, type_delta, target))}, …>`"))
+                return SemaMethodSpecialCheck{handled: true, value: None}
+            }
+            sema_field_path_extract_name_expr(^type_delta, ^^arg_val, program, environment, ^check)
+        }
+    } else {
+        if is_selector {
+            chain_text: sema_field_path_chain_text(ast_names, tables, check.tables_own, arg_expr)
+            check.diagnostics.push(sema_error("E0108", arg_span, "`FieldError.is_at` needs an explicit root type `<T>` to check selector `{chain_text}`", "a wire `FieldError` carries no model type parameter, so a bare selector needs `<T>` to name its root struct", "write `err.is_at<MyType>({chain_text})`, or pass a typed `FieldPath<T>` or `KeyPath<T, V>`"))
+            return SemaMethodSpecialCheck{handled: true, value: None}
+        }
+        arg_val: sema_check_expression(^type_delta, tables, arg_expr, type_none(), program, environment, ^check) ?? return SemaMethodSpecialCheck{handled: true, value: None}
+        fp_resolved: sema_field_path_resolve(^type_delta, arg_val.ty, program, environment, check)
+        kp_resolved: if type_is_none(fp_resolved) { sema_key_path_resolve(^type_delta, arg_val.ty, program, environment, check) } else { type_none() }
+        if type_is_none(fp_resolved) && type_is_none(kp_resolved) {
+            check.diagnostics.push(sema_error("E0108", arg_span, "`FieldError.is_at` expects a `FieldPath<T>` or `KeyPath<T, V>`, not `{type_name(types_syntax(program.registration_graph.interner, type_delta, arg_val.ty))}`", "`FieldError.is_at` compares the error's path against a typed field path or key path", "pass a typed `FieldPath<T>` or `KeyPath<T, V>`, or write `err.is_at<MyType>(.field)`"))
+            return SemaMethodSpecialCheck{handled: true, value: None}
+        }
+        sema_field_path_extract_name_expr(^type_delta, ^^arg_val, program, environment, ^check)
+    }
+    path_str: path_str_opt ?? return SemaMethodSpecialCheck{handled: true, value: None}
+    path_field: TFieldRef{owner: None, name: "path", ty: TYPE_ID_STRING, boxed: false}
+    err_path: sema_tree_node(program.registration_graph.interner, type_delta, TYPE_ID_STRING, TExprKind.Field{receiver: receiver_value.copy(), field: path_field}, span)
+    line: sema_shared_source_line_at(environment.source_segments, span) ?? 0
+    matched: sema_tree_node(program.registration_graph.interner, type_delta, TYPE_ID_BOOL, TExprKind.Binary{op: BinOp.Eq, overflow: false, line: line, lhs: err_path, rhs: path_str}, span)
+    SemaMethodSpecialCheck{handled: true, value: sema_expr_expected_owned(^type_delta, matched, expected, environment, program, ^check.diagnostics)}
 }

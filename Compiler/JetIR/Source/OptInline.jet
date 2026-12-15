@@ -59,7 +59,7 @@
 //
 // Each site taken is one IROptReport.inlines row with the reason it was
 // taken; `jet inspect choices` lists them as its inlining choices.
-use jet_foundation.[CompilerThreads, Type, compiler_threads_admit, compiler_threads_joined, compiler_threads_partition, compiler_threads_single, name_count, name_empty, TYPE_ID_BOOL, TYPE_ID_I64, TYPE_ID_INT, TYPE_ID_STRING, TYPE_ID_U64, TypeID]
+use jet_foundation.[CompilerThreads, Name, Type, compiler_threads_admit, compiler_threads_joined, compiler_threads_partition, compiler_threads_single, name_count, name_empty, TYPE_ID_BOOL, TYPE_ID_I64, TYPE_ID_INT, TYPE_ID_STRING, TYPE_ID_U64, TypeID]
 
 IR_OPT_INLINE_CALLEE_O1: 40
 
@@ -95,14 +95,13 @@ IROptInlined: struct {
 }
 
 // `caller`'s body with its selected call sites inlined, None when it selects
-// none. `bodies[g]` holds function g's final body (one row), or no row when
-// g's size is past ir_opt_inline_reach (it is never inlined); the caller's
-// own row and the rows of recursive functions are never read. `sites[g]`
-// counts the direct calls of g in the module; `once_called` takes the
-// once-called ones (O2). `inline` says which callees are taken: Auto by
-// size, Marked every `#Inline(Always)` one past the size limits and nothing
-// else (ir_opt_inline_marked_module).
-ir_opt_inline_build: fn(m: IRModule, bodies: [[IRFunction]], caller: IRFunction, recursive: [Bool], sites: [Int], once_called: Bool, level: Int, inline: IROptInline, report: ^IROptReport) -> IRFunction? {
+// none. `bodies` holds each function's final body, read in place in its
+// cell (IROptCells), never copied; the caller's own body and the bodies of
+// recursive functions are never read. `sites[g]` counts the direct calls of
+// g in the module; `once_called` takes the once-called ones (O2). `inline`
+// says which callees are taken: Auto by size, Marked every `#Inline(Always)`
+// one past the size limits and nothing else (ir_opt_inline_marked_module).
+ir_opt_inline_build: fn(m: IRModule, bodies: IROptCells, caller: IRFunction, recursive: [Bool], sites: [Int], once_called: Bool, level: Int, inline: IROptInline, report: ^IROptReport) -> IRFunction? {
     limit: if level >= 2 { IR_OPT_INLINE_CALLEE_O2 } else { IR_OPT_INLINE_CALLEE_O1 }
     ^budget: if level >= 2 { IR_OPT_INLINE_BUDGET_O2 } else { IR_OPT_INLINE_BUDGET_O1 }
     ^growth: if level >= 2 { IR_OPT_INLINE_GROWTH_O2 } else { IR_OPT_INLINE_GROWTH_O1 }
@@ -112,13 +111,18 @@ ir_opt_inline_build: fn(m: IRModule, bodies: [[IRFunction]], caller: IRFunction,
     loop at in 0..<caller.op.len() {
         ^selected: false
         ^reason: ""
+        ^name: name_empty()
         if inline == .Marked {
-            selected = caller.op[at] == .Call && ir_opt_inline_marked(bodies, caller.a[at]) && ir_opt_inline_size(m, bodies, caller, at, recursive, IR_OPT_INLINE_MARKED) >= 0
+            weighed: ir_opt_inline_weigh(m, bodies, caller, at, recursive, IR_OPT_INLINE_MARKED, true)
+            selected = weighed.cost >= 0
+            name = weighed.name
             if selected { reason = "marked #Inline(Always)" }
         } else {
             once: once_called && caller.op[at] == .Call && caller.a[at] >= 0 && caller.a[at] < sites.len() && sites[caller.a[at]] == 1
-            cost: if caller.op[at] != .Call { -1 } else if once { ir_opt_inline_size(m, bodies, caller, at, recursive, IR_OPT_INLINE_ONCE_O2) } else { ir_opt_inline_size(m, bodies, caller, at, recursive, limit) }
-            size: if cost >= 0 { ir_opt_size(bodies[caller.a[at]][0]) } else { 0 }
+            weighed: ir_opt_inline_weigh(m, bodies, caller, at, recursive, if once { IR_OPT_INLINE_ONCE_O2 } else { limit }, false)
+            cost: weighed.cost
+            size: weighed.size
+            name = weighed.name
             if cost >= 0 && once && cost > limit {
                 selected = grown + size <= IR_OPT_INLINE_ONCE_CALLER_O2
                 if selected {
@@ -137,7 +141,7 @@ ir_opt_inline_build: fn(m: IRModule, bodies: [[IRFunction]], caller: IRFunction,
         // A selected site is spliced below: its row goes to the report now.
         if selected {
             any = true
-            report.inlines.push(IROptInlined{file: ir_name(m, caller.source_file), line: ir_code_line_source(caller.code_line[at]), caller: ir_name(m, caller.name), callee: ir_name(m, bodies[caller.a[at]][0].name), reason: reason.move()})
+            report.inlines.push(IROptInlined{file: ir_name(m, caller.source_file), line: ir_code_line_source(caller.code_line[at]), caller: ir_name(m, caller.name), callee: ir_name(m, name), reason: reason.move()})
         }
         selected_sites.push(selected)
     }
@@ -170,12 +174,12 @@ ir_opt_inline_build: fn(m: IRModule, bodies: [[IRFunction]], caller: IRFunction,
     loop at in 0..<caller.op.len() {
         if at >= skip_from && at <= skip_to { skip }
         if selected_sites[at] {
-            ir_opt_splice(m, ^out, caller, at, bodies[caller.a[at]][0])
-            report.inlined_calls += 1
+            callee: caller.a[at]
             ^after: at + 1
             loop after < caller.op.len() && caller.op[after] == .Drop { after += 1 }
-            callee: caller.a[at]
-            if ir_opt_stops_any_poll(caller, poll, poll, after) && ir_opt_inline_quiet(m, bodies[callee][0]) && !ir_opt_glue_site(m, caller, callee, at) {
+            quiet: ir_opt_inline_spliced(m, bodies, ^out, caller, at, ir_opt_stops_any_poll(caller, poll, poll, after))
+            report.inlined_calls += 1
+            if quiet && !ir_opt_glue_site(m, caller, callee, at) {
                 skip_from = after
                 skip_to = caller.c[after + 1]
             }
@@ -187,20 +191,49 @@ ir_opt_inline_build: fn(m: IRModule, bodies: [[IRFunction]], caller: IRFunction,
     Val(out)
 }
 
-// The cost (ir_opt_inline_cost) of the callee of the Call at `at` when it
-// may be inlined there, else -1. An asm leaf's code is its template, never
-// IR to inline; a host provider leaf (IR.jet IR_HOST_PROVIDER) or a runtime
-// provider hook (IRFunction.host_symbol) stays a call its host or program
-// can replace. A marked callee also takes a body that writes a
-// parameter (ir_opt_splice gives it a slot of its own), an argument or
-// result of another type row of the same layout, and a stop in another
-// file (the stop reports at the call's line).
-ir_opt_inline_size: fn(m: IRModule, bodies: [[IRFunction]], caller: IRFunction, at: Int, recursive: [Bool], limit: Int) -> Int {
+// The Call at `at` weighed against callee limit `limit`, from its callee's
+// final body read in place under one read lock: the cost ir_opt_inline_size
+// gives the call, the body's size (ir_opt_size) when that cost is not -1,
+// and the callee's name. The cost is -1 when the instruction is no Call, or
+// the callee is recursive, has no body to read or, when `marked`, is not
+// marked `#Inline(Always)`.
+IROptInlineWeighed: struct {
+    cost: Int,
+    size: Int,
+    name: Name,
+}
+
+ir_opt_inline_weigh: fn(m: IRModule, bodies: IROptCells, caller: IRFunction, at: Int, recursive: [Bool], limit: Int, marked: Bool) -> IROptInlineWeighed {
     callee_id: caller.a[at]
-    if callee_id < 0 || callee_id >= bodies.len() || recursive[callee_id] || bodies[callee_id].len() == 0 {
-        return -1
+    if caller.op[at] != .Call || callee_id < 0 || callee_id >= bodies.slot.len() || recursive[callee_id] || bodies.slot[callee_id] < 0 {
+        return IROptInlineWeighed{cost: -1, size: 0, name: name_empty()}
     }
-    callee: bodies[callee_id][0]
+    permit: bodies.cells[bodies.slot[callee_id]].guard_read()
+    if permit.value.len() == 0 || (marked && !permit.value[0].inline_always) {
+        return IROptInlineWeighed{cost: -1, size: 0, name: name_empty()}
+    }
+    cost: ir_opt_inline_size(m, permit.value[0], caller, at, limit)
+    IROptInlineWeighed{cost: cost, size: if cost >= 0 { ir_opt_size(permit.value[0]) } else { 0 }, name: permit.value[0].name}
+}
+
+// The body of the callee of the Call at `at`, read in place under one read
+// lock, spliced into `out` (ir_opt_splice); whether, when `polled`, that
+// body is quiet (ir_opt_inline_quiet).
+ir_opt_inline_spliced: fn(m: IRModule, bodies: IROptCells, out: ^IRFunction, caller: IRFunction, at: Int, polled: Bool) -> Bool {
+    permit: bodies.cells[bodies.slot[caller.a[at]]].guard_read()
+    ir_opt_splice(m, ^out, caller, at, permit.value[0])
+    polled && ir_opt_inline_quiet(m, permit.value[0])
+}
+
+// The cost (ir_opt_inline_cost) of `callee`, the callee of the Call at
+// `at`, when it may be inlined there, else -1. An asm leaf's code is its
+// template, never IR to inline; a host provider leaf (IR.jet
+// IR_HOST_PROVIDER) or a runtime provider hook (IRFunction.host_symbol)
+// stays a call its host or program can replace. A marked callee also takes
+// a body that writes a parameter (ir_opt_splice gives it a slot of its
+// own), an argument or result of another type row of the same layout, and
+// a stop in another file (the stop reports at the call's line).
+ir_opt_inline_size: fn(m: IRModule, callee: IRFunction, caller: IRFunction, at: Int, limit: Int) -> Int {
     if callee.asm { return -1 }
     if callee.host_symbol != name_empty() { return -1 }
     // A last-owner routine stays one shared copy (BuildOwn.jet IR_LAST_OWNER).
@@ -286,11 +319,6 @@ ir_opt_inline_reach: fn(sites: [Int], callee: Int, once_called: Bool, level: Int
     if level >= 2 { IR_OPT_INLINE_CALLEE_O2 } else { IR_OPT_INLINE_CALLEE_O1 }
 }
 
-// Whether function `callee` has a body here and is marked `#Inline(Always)`.
-ir_opt_inline_marked: fn(bodies: [[IRFunction]], callee: Int) -> Bool {
-    callee >= 0 && callee < bodies.len() && bodies[callee].len() > 0 && bodies[callee][0].inline_always
-}
-
 // Every direct call of an `#Inline(Always)` callee in `m` replaced by the
 // callee's body (ir_opt_inline_build, `marked`), before every other pass on
 // every tier. A marked callee is done before each function that calls it
@@ -322,11 +350,13 @@ ir_opt_inline_marked_module: fn(m: ^IRModule, report: ^IROptReport, threads: Com
     if marked_ids.len() == 0 {
         return
     }
-    // Only marked callees are ever read from `bodies` under IROptInline.Marked.
-    ^bodies: [[IRFunction]]{}
-    bodies.try_reserve(count) !! ()
-    loop _ in 0..<count { bodies.push([IRFunction]{}) }
-    loop id in marked_ids { bodies[id].push(m.functions[id].copy()) }
+    // The marked bodies the inliner reads, each in a cell of its own: under
+    // IROptInline.Marked it reads no other (slot -1).
+    ^bodies: IROptCells{slot: ([loop _ in 0..<count { -1 }]), cells: [Shared<[IRFunction]>]{}}
+    loop id in marked_ids {
+        bodies.slot[id] = bodies.cells.len()
+        bodies.cells.push(Shared{[IRFunction]{m.functions[id].copy()}})
+    }
     ^view: ir_opt_lend(^m)
     ^state: [Int]{}
     ^recursive: [Bool]{}
@@ -336,18 +366,20 @@ ir_opt_inline_marked_module: fn(m: ^IRModule, report: ^IROptReport, threads: Com
         state.push(0)
         recursive.push(false)
     }
+    // The walk reads m.functions: a marked function's row there is the body
+    // in its cell until its turn below, which writes both.
     ^marked_order: [Int]{}
     loop id in marked_ids {
         if state[id] == 0 {
-            ir_opt_inline_marked_walk(bodies, marked, id, ^state, ^recursive, ^marked_order)
+            ir_opt_inline_marked_walk(m.functions, marked, id, ^state, ^recursive, ^marked_order)
         }
     }
     loop id in marked_order {
-        if !ir_opt_inline_marked_calls(bodies[id][0], marked) { skip }
-        body: bodies[id].pop() ?? panic("the IR optimizer has no body for function {id}")
+        if !ir_opt_inline_marked_calls(m.functions[id], marked) { skip }
+        body: ir_opt_body_take(bodies.cells[bodies.slot[id]])
         out: ir_opt_inline_build(view, bodies, body, recursive, [Int]{}, false, 0, IROptInline.Marked, ^report) ?? body.move()
-        bodies[id].push(out)
-        m.functions[id] = bodies[id][0].copy()
+        m.functions[id] = out.copy()
+        ir_opt_body_put(bodies.cells[bodies.slot[id]], out)
     }
     // Find unmarked callers that directly call any marked callee, in parallel
     // when the module admits threads, reading m.functions in place.
@@ -426,7 +458,7 @@ ir_opt_marked_find_ranges: fn(functions: [IRFunction], marked: [Bool], bounds: [
     done
 }
 
-ir_opt_marked_build_range: fn(view: IRModule, bodies: [[IRFunction]], functions: [IRFunction], callers: [Int], recursive: [Bool], start: Int, end: Int) -> [IROptMarkedRebuilt] {
+ir_opt_marked_build_range: fn(view: IRModule, bodies: IROptCells, functions: [IRFunction], callers: [Int], recursive: [Bool], start: Int, end: Int) -> [IROptMarkedRebuilt] {
     ^built: [IROptMarkedRebuilt]{}
     built.try_reserve(end - start) !! ()
     loop at in start..<end {
@@ -438,7 +470,7 @@ ir_opt_marked_build_range: fn(view: IRModule, bodies: [[IRFunction]], functions:
     built
 }
 
-ir_opt_marked_build_ranges: fn(view: IRModule, bodies: [[IRFunction]], functions: [IRFunction], callers: [Int], recursive: [Bool], bounds: [Int], at: Int) -> [[IROptMarkedRebuilt]] {
+ir_opt_marked_build_ranges: fn(view: IRModule, bodies: IROptCells, functions: [IRFunction], callers: [Int], recursive: [Bool], bounds: [Int], at: Int) -> [[IROptMarkedRebuilt]] {
     ^done: [[IROptMarkedRebuilt]]{}
     last: bounds.len() - 2
     if at > last { return done }
@@ -543,16 +575,16 @@ ir_opt_marked_calls: fn(m: IRModule) -> Int {
 // ones it calls, onto `order`. `state[g]` is 0 before g's walk, 1 during it
 // and 2 after; a marked call of a function still being walked closes a
 // cycle, so that callee is `recursive`.
-ir_opt_inline_marked_walk: fn(bodies: [[IRFunction]], marked: [Bool], id: Int, state: ^[Int], recursive: ^[Bool], order: ^[Int]) {
+ir_opt_inline_marked_walk: fn(functions: [IRFunction], marked: [Bool], id: Int, state: ^[Int], recursive: ^[Bool], order: ^[Int]) {
     state[id] = 1
-    f: bodies[id][0]
+    f: functions[id]
     loop at in 0..<f.op.len() {
         if f.op[at] != .Call { skip }
         callee: f.a[at]
         if callee < 0 || callee >= marked.len() || !marked[callee] { skip }
         if state[callee] == 1 { recursive[callee] = true }
         if state[callee] == 0 {
-            ir_opt_inline_marked_walk(bodies, marked, callee, ^state, ^recursive, ^order)
+            ir_opt_inline_marked_walk(functions, marked, callee, ^state, ^recursive, ^order)
         }
     }
     state[id] = 2
@@ -821,7 +853,7 @@ ir_opt_inline_test_calls_left: fn(op: IROp) -> Int? {
     ^_: ir_emit(^f, IROp.Return, -1, -1, -1, -1, 5)
     ir_end(^f, 5)
     ^_: ir_emit(^f, IROp.Return, -1, r, -1, -1, 6)
-    bodies: [[IRFunction]]{[IRFunction]{}, [IRFunction]{g.move()}, [IRFunction]{}}
+    bodies: IROptCells{slot: [Int]{-1, 0, -1}, cells: [Shared<[IRFunction]>]{Shared{[IRFunction]{g.move()}}}}
     ^report: ir_opt_report(1)
     out: ir_opt_inline_build(m, bodies, f, [Bool]{false, false, false}, [Int]{0, 1, 0}, false, 1, IROptInline.Auto, ^report) ?? return None
     ^calls: 0
@@ -870,7 +902,7 @@ ir_opt_inline_test_calls_left: fn(op: IROp) -> Int? {
     ^_: ir_emit(^keep, IROp.Return, -1, -1, -1, -1, 2)
     ir_end(^keep, 2)
     ^_: ir_emit(^keep, IROp.Return, -1, -1, -1, -1, 3)
-    bodies: [[IRFunction]]{[IRFunction]{}, [IRFunction]{}, [IRFunction]{glue.move()}}
+    bodies: IROptCells{slot: [Int]{-1, -1, 0}, cells: [Shared<[IRFunction]>]{Shared{[IRFunction]{glue.move()}}}}
     ^report: ir_opt_report(1)
     out: ir_opt_inline_build(m, bodies, keep, [Bool]{false, false, false}, [Int]{0, 1, 1}, false, 1, IROptInline.Auto, ^report) ?? panic("the glue was not inlined")
     assert_eq(report.inlined_calls, 1)
@@ -977,11 +1009,11 @@ ir_opt_inline_test_splice: fn(m: ^IRModule) -> IROptInlineTestSplice? {
         if f.op[k] == .Call { at = k }
     }
     g.inline_always = false
-    ^bodies: [[IRFunction]]{[IRFunction]{g.move()}, [IRFunction]{}}
+    unmarked: ir_opt_inline_size(m, g, f, at, 1000)
+    g.inline_always = true
+    marked: ir_opt_inline_size(m, g, f, at, 1000)
+    bodies: IROptCells{slot: [Int]{0, -1}, cells: [Shared<[IRFunction]>]{Shared{[IRFunction]{g.move()}}}}
     recursive: [Bool]{false, false}
-    unmarked: ir_opt_inline_size(m, bodies, f, at, recursive, 1000)
-    bodies[0][0].inline_always = true
-    marked: ir_opt_inline_size(m, bodies, f, at, recursive, 1000)
     ^report: ir_opt_report(0)
     out: ir_opt_inline_build(m, bodies, f, recursive, [Int]{}, false, 0, IROptInline.Marked, ^report) ?? return None
     assert_eq(report.inlined_calls, 1)

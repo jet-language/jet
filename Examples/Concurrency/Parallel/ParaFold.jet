@@ -1,4 +1,4 @@
-// `para_fold(start, step, merge)` folds fixed 64-item chunks, each from its
+// `.para().fold(start, step, merge)` folds fixed 64-item chunks, each from its
 // own start that the start function makes, and merges the chunk results with
 // an adjacent-pair tree. The result is the sequential fold's whenever merge
 // is associative, every start is merge's identity and step agrees with
@@ -26,18 +26,18 @@ Bucket: struct {
 
 // 130 items make chunks of 64, 64 and 2, merged as (c0 merge c1) merge c2.
 laws: fn(items: [Int]) {
-    sum: items.para_fold(fn() { 0 }, fn(acc: Int, n: Int) { acc + n }, fn(left: Int, right: Int) { left + right })
+    sum: items.para().fold(fn() { 0 }, fn(acc: Int, n: Int) { acc + n }, fn(left: Int, right: Int) { left + right })
     print("sum: {sum}, fold {items.fold(0, fn(acc: Int, n: Int) { acc + n })}")
     // Subtraction is not associative, so the merge tree shows.
-    minus: items.para_fold(fn() { 0 }, fn(acc: Int, n: Int) { acc - n }, fn(left: Int, right: Int) { left - right })
+    minus: items.para().fold(fn() { 0 }, fn(acc: Int, n: Int) { acc - n }, fn(left: Int, right: Int) { left - right })
     print("minus: {minus}, fold {items.fold(0, fn(acc: Int, n: Int) { acc - n })}")
     // Joining text is associative but not commutative: the order holds.
-    digits: items.para_fold(fn() { "" }, fn(acc: String, n: Int) { "{acc}{n % 10}" }, fn(left: String, right: String) { "{left}{right}" })
+    digits: items.para().fold(fn() { "" }, fn(acc: String, n: Int) { "{acc}{n % 10}" }, fn(left: String, right: String) { "{left}{right}" })
     joined: items.fold("", fn(acc: String, n: Int) { "{acc}{n % 10}" })
     print("digits: {digits.len()} characters, same as fold: {digits == joined}")
     // Empty input runs the start function once.
     none: [Int]{}
-    print("empty: {none.para_fold(fn() { 7 }, fn(acc: Int, n: Int) { acc + n }, fn(left: Int, right: Int) { left + right })}")
+    print("empty: {none.para().fold(fn() { 7 }, fn(acc: Int, n: Int) { acc + n }, fn(left: Int, right: Int) { left + right })}")
 }
 
 stop_at_ten_or_seventy: fn(acc: Int, n: Int) -> Int FoldStop! {
@@ -46,7 +46,7 @@ stop_at_ten_or_seventy: fn(acc: Int, n: Int) -> Int FoldStop! {
 }
 
 guarded_total: fn(items: [Int]) -> Int FoldStop! {
-    Ok(items.para_fold(fn() { 0 }, stop_at_ten_or_seventy, fn(left: Int, right: Int) { left + right })!)
+    Ok(items.para().fold(fn() { 0 }, stop_at_ten_or_seventy, fn(left: Int, right: Int) { left + right })!)
 }
 
 // A failing step stops the fold; the lowest failing item wins, whichever
@@ -70,7 +70,7 @@ stop_bucket_at_ten_or_seventy: fn(acc: Bucket, n: Int) -> Bucket FoldStop! {
 // closes exactly once.
 resource_fold: fn(items: [Int]) {
     closes: Shared.new(Counter{n: 0})
-    folded: items.para_fold(
+    folded: items.para().fold(
         fn() -> Bucket { Bucket{sum: 0, count: 0, closes: closes.copy()} },
         fn(acc: Bucket, n: Int) -> Bucket { Bucket{sum: acc.sum + n, count: acc.count + 1, closes: acc.closes.copy()} },
         fn(left: Bucket, right: Bucket) -> Bucket { Bucket{sum: left.sum + right.sum, count: left.count + right.count, closes: left.closes.copy()} },
@@ -82,7 +82,7 @@ resource_fold: fn(items: [Int]) {
 
     none: [Int]{}
     empty_closes: Shared.new(Counter{n: 0})
-    empty_bucket: none.para_fold(
+    empty_bucket: none.para().fold(
         fn() -> Bucket { Bucket{sum: 7, count: 0, closes: empty_closes.copy()} },
         fn(acc: Bucket, n: Int) -> Bucket { Bucket{sum: acc.sum + n, count: acc.count + 1, closes: acc.closes.copy()} },
         fn(left: Bucket, right: Bucket) -> Bucket { Bucket{sum: left.sum + right.sum, count: left.count + right.count, closes: left.closes.copy()} },
@@ -92,7 +92,7 @@ resource_fold: fn(items: [Int]) {
     print("resource empty: sum {empty_sum}, closes {empty_closes.n}")
 
     err_closes: Shared.new(Counter{n: 0})
-    if items.para_fold(
+    if items.para().fold(
         fn() -> Bucket { Bucket{sum: 0, count: 0, closes: err_closes.copy()} },
         stop_bucket_at_ten_or_seventy,
         fn(left: Bucket, right: Bucket) -> Bucket { Bucket{sum: left.sum + right.sum, count: left.count + right.count, closes: left.closes.copy()} },
@@ -117,7 +117,7 @@ unit_fold: fn(items: [Int]) {
     seeds: Shared.new(Counter{n: 0})
     steps: Shared.new(Counter{n: 0})
     merges: Shared.new(Counter{n: 0})
-    items.para_fold(
+    items.para().fold(
         fn() { seeds.n += 1 },
         fn(_acc: Unit, _n: Int) { steps.n += 1 },
         fn(_left: Unit, _right: Unit) { merges.n += 1 },
@@ -126,7 +126,7 @@ unit_fold: fn(items: [Int]) {
 
     none: [Int]{}
     empty_seeds: Shared.new(Counter{n: 0})
-    none.para_fold(
+    none.para().fold(
         fn() { empty_seeds.n += 1 },
         fn(_acc: Unit, _n: Int) {},
         fn(_left: Unit, _right: Unit) {},
@@ -134,7 +134,7 @@ unit_fold: fn(items: [Int]) {
     print("unit empty: seeds {empty_seeds.n}")
 
     loop list in [[Int]]{items.copy(), [Int]{1, 2, 3}} {
-        if list.para_fold(fn() {}, stop_unit_at_ten_or_seventy, fn(_left: Unit, _right: Unit) {}) == {
+        if list.para().fold(fn() {}, stop_unit_at_ten_or_seventy, fn(_left: Unit, _right: Unit) {}) == {
             .Ok(_) -> print("unit guarded: ok")
             .Err(err) -> print("unit guarded: stopped {err.message}")
         }
@@ -152,7 +152,7 @@ float_sum: fn() {
         values.push(x)
         x = x + step
     }
-    total: values.para_fold(fn() { Float{0.0} }, fn(acc: Float, v: Float) { acc + v }, fn(left: Float, right: Float) { left + right })
+    total: values.para().fold(fn() { Float{0.0} }, fn(acc: Float, v: Float) { acc + v }, fn(left: Float, right: Float) { left + right })
     ^partials: [Float]{}
     ^at: 0
     loop at < values.len() {

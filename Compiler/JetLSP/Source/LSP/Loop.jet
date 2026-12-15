@@ -55,17 +55,15 @@ lsp_read_waiting: fn(input: ^LSPInput) -[IO, Time.Wait]> {
     lsp_take_in(^input, bytes)
 }
 
-// Frames the input that has already arrived, without waiting for more.
+// Frames the input that has already arrived, without waiting for more: a
+// read under a deadline that has already passed takes what is buffered or
+// ready, and times out when nothing is.
 lsp_read_more: fn(input: ^LSPInput) -[IO, Time.Wait]> {
     loop !input.ended {
-        if lsp_loop_term.take_within(LSP_READ_BYTES, 0ms) == {
-            .Ok(got) -> {
-                if got == .Val(bytes) { lsp_take_in(^input, bytes) } else {
-                    return
-                }
-            }
-            .Err(failure) -> return lsp_read_failed(^input, failure)
-        }
+        bytes: (#Deadline(0ms) {
+            lsp_loop_term.take_bytes(LSP_READ_BYTES) !! return lsp_read_failed(^input, err)
+        }) !! return
+        lsp_take_in(^input, bytes)
     }
 }
 

@@ -693,10 +693,15 @@ sema_expression_struct_field_default: fn(type_delta: ^[InternerDelta], tables: A
             ^owner_own: ast_tables_over(owner_tables)
             sema_sync_own_names_from_context(^owner_own, check.context)
             ast_tables_swap(^check.tables_own, ^owner_own)
-            owner_scope: sema_default_owner_scope(owner_tables, program, environment, check, owner.module_identity, default_value)
+            owner_scope: sema_default_owner_scope(owner_tables, program, environment, ^check, owner.module_identity, default_value)
             ^checked: TStructFieldValue?{None}
-            if owner_scope.move() == .Val(scope_val) {
-                ^scope: scope_val
+            if owner_scope != None {
+                // Taken from the Option whole: a payload binding would be shared
+                // into `scope`, owner table and all.
+                ^scope: owner_scope.move() ?? {
+                    ast_tables_swap(^check.tables_own, ^owner_own)
+                    return None
+                }
                 // The default checks in the owner module's environment on this record,
                 // keeping its context, tail store, and overlay tables while swapping in
                 // the owner scope's state, table, and a scratch findings list.
@@ -708,6 +713,7 @@ sema_expression_struct_field_default: fn(type_delta: ^[InternerDelta], tables: A
                 sema_body_check_swap_diagnostics(^check, ^owner_diagnostics)
                 sema_body_check_swap_scopes(^check, ^scope.scopes)
                 sema_body_check_swap_state(^check, ^scope.state)
+                sema_default_owner_scope_release(^check, ^scope)
                 loop diagnostic in owner_diagnostics {
                     check.diagnostics.push(sema_default_use_site_diagnostic(diagnostic, literal_span))
                 }

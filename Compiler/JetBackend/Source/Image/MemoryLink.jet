@@ -396,7 +396,7 @@ link_bind_sections: fn(c: ^LinkContext, out: ^[U8], origin: Int, view: LinkImage
     sections: link_debug_bytes(^c, debug_value, ^in_place, l.text_start, l.text_end)
     loop (group, name) in debug_value.names {
         start: out.len()
-        out.extend(sections[group].copy())
+        out.extend(sections[group][0..<sections[group].len()])
         headers.push(LinkSectionHeader{name: name.copy(), kind: LINK_SHT_PROGBITS, flags: 0, addr: 0, offset: origin + start, size: sections[group].len(), link: 0, info: 0, align: 1, entry_size: 0})
     }
     // The table starts with the empty name and the null symbol. The
@@ -416,7 +416,7 @@ link_bind_sections: fn(c: ^LinkContext, out: ^[U8], origin: Int, view: LinkImage
             s: link_sym_shndx(c, obj, k)
             header: link_symbol_header(c, class_headers, s)
             if header < 0 { skip }
-            link_image_symbol(^locals, ^symbol_names, names_base, link_cstr(c.bufs, b, c.obj_strtab[obj] + name_offset), info, header, link_sec_addr(c, s) + link_u64(c.bufs, b, at + 8), link_u64(c.bufs, b, at + 16))
+            link_image_symbol_from_buf(c.bufs, b, c.obj_strtab[obj] + name_offset, ^locals, ^symbol_names, names_base, info, header, link_sec_addr(c, s) + link_u64(c.bufs, b, at + 8), link_u64(c.bufs, b, at + 16))
         }
     }
     ^globals: [U8]{}
@@ -582,12 +582,16 @@ x64_executable_bytes: fn(exe: ^^X64Executable) -> [U8] {
         named: link_bind_named_tail(whole, whole.image, 0, 0) ?? panic("x64_executable_bytes: the runtime image {whole.image_path} or its program part has no symbol table")
         whole.tail = named
     }
-    ^out: whole.image[0..<whole.image_end]
+    // The image part, the zeros up to the program part and the program
+    // part go into one buffer, sized once.
+    ^out: [U8]{}
+    out.try_reserve(whole.tail_at + whole.tail.len()) !! ()
+    out.extend(whole.image[0..<whole.image_end])
     loop (k, at) in whole.patch_at {
         loop (j, byte) in whole.patch_bytes[k] { out[at + j] = byte }
     }
     link_pad_to(^out, whole.tail_at, 0)
-    out.extend(whole.tail.copy())
+    out.extend(whole.tail[0..<whole.tail.len()])
     out
 }
 
@@ -634,7 +638,7 @@ link_bind_named_tail: fn(exe: X64Executable, image: [U8], gap_at: Int, gap: Int)
     shift: tables[6] - 1
     ^tail: [U8]{}
     tail.try_reserve(exe.tail.len() + 8 + image_end - tables[1] + program_end - program[1] + tables[6] + program[6]) !! ()
-    tail.extend(exe.tail.copy())
+    tail.extend(exe.tail[0..<exe.tail.len()])
     elf64_pad(^tail, 8)
     symbols_at: tail.len()
     tail.extend(image[tables[1]..<image_globals])

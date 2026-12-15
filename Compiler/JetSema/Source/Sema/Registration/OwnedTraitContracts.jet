@@ -317,12 +317,25 @@ sema_owned_codec_data: fn(type_table: Interner, type_delta: [InternerDelta], ty:
     }
 }
 
+sema_owned_codec_owner_match: fn(ty: Type, owner: String) -> Bool {
+    if ty == {
+        .Never -> "Never" == owner
+        .Named(name) -> name == owner || name == "Self"
+        .Apply(name, _) -> name == owner
+        .Int | .Float | .Bool | .String | .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Option(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> type_name(ty) == owner
+    }
+}
+
 // A hand codec is its one method: `encode: fn(self) -> Dyn`, or the static
 // `decode: fn(tree: Dyn) -> T E!`, `E` the failure Core's `Decode` declares.
 sema_owned_check_codec: fn(type_table: Interner, type_delta: ^[InternerDelta], ast_names: NameTable, trait_name: String, verb: String, owner_type: TypeID, methods: [Func], span: Span, diagnostics: ^[Diagnostic], decode_shape: SemaDecodeShape) -> Bool {
     owner: sema_owned_owner_name(type_table, type_delta, owner_type)
     encode: verb == "encode"
-    failure: if decode_shape == SemaDecodeShape.Validation { Type.Named{name: "ValidationError"} } else { Type.List{element: Type.Named{name: "FieldError"}} }
+    failure: if decode_shape == SemaDecodeShape.Validation {
+        Type.Apply{name: "ValidationError", args: [Type]{types_syntax(type_table, type_delta, owner_type)}}
+    } else {
+        Type.List{element: Type.Named{name: "FieldError"}}
+    }
     expected: if encode { "`encode: fn(self) -> Dyn`" } else { "`decode: fn(tree: Dyn) -> {owner} {type_name(failure)}!`" }
     ^valid: true
     ^saw_verb: false
@@ -349,13 +362,13 @@ sema_owned_check_codec: fn(type_table: Interner, type_delta: ^[InternerDelta], a
                 // A builtin owner (`impl F32.Decode`) returns its own type. The
                 // owner is named as the impl writes it (`F32`), and the return
                 // type is the builtin (`Type.Float32`), so they meet by name.
-                ok_owner: if ok == {
-                    .Never -> "Never" == owner
-                    .Named(name) -> name == owner || name == "Self"
-                    .Apply(name, _) -> name == owner
-                    .Int | .Float | .Bool | .String | .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Option(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> type_name(ok) == owner
+                ok_owner: sema_owned_codec_owner_match(ok, owner)
+                err_matches: if decode_shape == SemaDecodeShape.Validation {
+                    if err == .Apply(name, args) { name == "ValidationError" && args.len() == 1 && sema_owned_codec_owner_match(args[0], owner) } else { false }
+                } else {
+                    err == failure
                 }
-                returns_owner = ok_owner && err == failure
+                returns_owner = ok_owner && err_matches
             }
         }
         shaped: if encode { has_self && value_count == 0 && returns_data } else { !has_self && value_count == 1 && first_is_codec && returns_owner }

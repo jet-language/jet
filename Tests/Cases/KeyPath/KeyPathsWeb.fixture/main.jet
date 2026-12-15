@@ -1,39 +1,49 @@
-// KeyPath read, direct selector read, write, compound assignment, modify,
-// generic-root inference, segments, equality, and Display across O0, native
-// build, and web (wasm32-unknown-unknown under node).
+// Pure KeyPath read/write/compose, direct selector read, compound assignment,
+// modify, generic-root inference, KeyPath -> fn coercion, FieldPath indexed
+// selector, segments, equality, and Display across O0, native build, and web
+// (wasm32-unknown-unknown under node).
 Address: struct {
     city: String,
     zip: Int,
+}
+
+Step: struct {
+    title: String,
 }
 
 User: struct {
     name: String,
     age: Int,
     address: Address,
+    steps: [Step],
 }
 
 Box: struct<T> {
     item: T,
 }
 
-read_field: fn<T, V>(root: T, path: KeyPath<T, V>) -> V { root[path] }
+read_field: fn<T, V>(root: T, path: KeyPath<T, V>) -[]> V { root[path] }
 
-write_field: fn<T, V>(root: ^T, path: KeyPath<T, V>, value: ^^V) {
+write_field: fn<T, V>(root: ^T, path: KeyPath<T, V>, value: ^^V) -[]> {
     root[path] = value.move()
 }
 
 run: fn() {
+    addr_path: KeyPath<User, Address>{.address}
     city_path: KeyPath<User, String>{.address.city}
-    city_again: KeyPath<User, String>{.address.city}
+    city_again: addr_path.then(KeyPath<Address, String>{.city})
     zip_path: KeyPath<User, Int>{.address.zip}
 
     ^user: User{
         name: "Ada",
         age: 36,
         address: Address{city: "London", zip: 1000},
+        steps: [Step]{Step{title: "Build"}, Step{title: "Ship"}},
     }
 
-    print("path={city_path} name={city_path.name()} eq={city_path == city_again} segs={city_path.segments().len()}")
+    step_index: 1
+    step_fp: FieldPath<User>{.steps[step_index].title}
+    print("path={city_path} name={city_path.name()} eq={city_path == city_again} segs={city_path.segments().len()} fp={step_fp}")
     print("read={user[city_path]} direct={user[.address.zip]} inferred={read_field(user, .address.city)}")
 
     user[city_path] = "Wellington"
@@ -42,6 +52,10 @@ run: fn() {
     write_field(^user, .name, "Grace")
     city_path.modify(^user, fn(c: ^String) Never! { c = "{c} NZ" })
 
+    ^steps: [Step]{Step{title: "Z"}, Step{title: "A"}}
+    step_title: KeyPath<Step, String>{.title}
+    steps.sort_by(step_title)
+
     box: Box<Int>{item: 42}
-    print("updated={user.name} {user.age} {user[city_path]} {user[zip_path]} generic={read_field(box, .item)}")
+    print("updated={user.name} {user.age} {user[city_path]} {user[zip_path]} generic={read_field(box, .item)} first={steps[0].title}")
 }

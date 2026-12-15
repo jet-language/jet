@@ -1782,11 +1782,20 @@ sema_derive_expand_pattern: fn(type_table: Interner, type_delta: ^[InternerDelta
     }
 }
 
+priv sema_derive_expand_opt_type: fn(type_table: Interner, type_delta: ^[InternerDelta], expansion: ^SemaDeriveExpansion, ty: Type?) -> Type? {
+    if ty == .Val(value) {
+        v_id: types_intern_syntax(type_table, ^type_delta, value)
+        return Val(types_syntax(type_table, type_delta, sema_derive_expand_type(type_table, ^type_delta, ^expansion, v_id)))
+    }
+    None
+}
+
 sema_derive_expand_str_match_parts: fn(type_table: Interner, type_delta: ^[InternerDelta], expansion: ^SemaDeriveExpansion, parts: [StrMatchPart]) -> [StrMatchPart] {
     ^expanded: [StrMatchPart]{}
     loop part in parts {
         if part == {
-            .Hole(name, ty, span) -> {                expanded.push(StrMatchPart.Hole{name: name, ty: ty.map(fn(^type_delta, ^expansion, value) { v_id: types_intern_syntax(type_table, ^type_delta, value); types_syntax(type_table, type_delta, sema_derive_expand_type(type_table, ^type_delta, ^expansion, v_id)) }), span: span})
+            .Hole(name, ty, span) -> {
+                expanded.push(StrMatchPart.Hole{name: name, ty: sema_derive_expand_opt_type(type_table, ^type_delta, ^expansion, ty), span: span})
             }
             .Lit(_) -> expanded.push(part.copy())
         }
@@ -2030,8 +2039,10 @@ sema_derive_expand_or_fallback: fn(type_table: Interner, type_delta: ^[InternerD
 
 sema_derive_expand_lambda: fn(type_table: Interner, type_delta: ^[InternerDelta], ast_names: ^NameTable, tables: ^ASTTables, expansion: ^SemaDeriveExpansion, lambda: Lambda) -> Lambda {
     ^updated: lambda
-    loop index in 0..<updated.params.len() {        updated.params[index].ty = updated.params[index].ty.map(fn(^type_delta, ^expansion, value) { v_id: types_intern_syntax(type_table, ^type_delta, value); types_syntax(type_table, type_delta, sema_derive_expand_type(type_table, ^type_delta, ^expansion, v_id)) })
-    }    updated.result = lambda.result.map(fn(^type_delta, ^expansion, value) { v_id: types_intern_syntax(type_table, ^type_delta, value); types_syntax(type_table, type_delta, sema_derive_expand_type(type_table, ^type_delta, ^expansion, v_id)) })
+    loop index in 0..<updated.params.len() {
+        updated.params[index].ty = sema_derive_expand_opt_type(type_table, ^type_delta, ^expansion, lambda.params[index].ty)
+    }
+    updated.result = sema_derive_expand_opt_type(type_table, ^type_delta, ^expansion, lambda.result)
     updated.body = if lambda.body == {
         .Expr(value) -> LambdaBody.Expr{value: sema_derive_expand_expr(type_table, ^type_delta, ^ast_names, ^tables, ^expansion, value)}
         .Block(body) -> LambdaBody.Block{body: sema_derive_expand_stmts(type_table, ^type_delta, ^ast_names, ^tables, ^expansion, body)}
@@ -2068,6 +2079,35 @@ sema_derive_decode_shape_fields: fn(type_table: Interner, type_delta: ^[Interner
     }
     held: sema_derive_expand_expr(type_table, ^type_delta, ^ast_names, ^tables, ^expansion, failure)
     ast_add_expr_field(^tables, held, fields, span, AST_NODE_GENERATED)
+}
+
+// The target type argument for `ValidationError<T>` when `__decode_shape_fail`
+// wraps a field list in `SemaDecodeShape.Validation`: `target.target_type`
+// (enums), `target.name` with `target.type_args` (structs), or `name`.
+sema_derive_decode_shape_target_args: fn(expansion: SemaDeriveExpansion) -> [Type] {
+    if sema_derive_scope_value(expansion, "target") == .Val(.Struct(_, fields)) {
+        ^target_name: ""
+        ^type_args: [Type]{}
+        loop field in fields {
+            if field.name == "target_type" && field.value == .Str(text) {
+                if parse_type_text(text) == .Val(parsed) { return [Type]{parsed} }
+            }
+            if field.name == "name" && field.value == .Str(text) { target_name = "{text}" }
+            if field.name == "type_args" && field.value == .List(values) {
+                loop value in values {
+                    if value == .Str(arg) { type_args.push(Type.Named{name: "{arg}"}) }
+                }
+            }
+        }
+        if target_name != "" {
+            target_ty: if type_args.len() > 0 { Type.Apply{name: target_name, args: type_args} } else { Type.Named{name: target_name} }
+            return [Type]{target_ty}
+        }
+    }
+    if sema_derive_scope_value(expansion, "name") == .Val(.Str(tname)) {
+        return [Type]{Type.Named{name: "{tname}"}}
+    }
+    [Type]{}
 }
 
 sema_derive_expand_expr_node: fn(type_table: Interner, type_delta: ^[InternerDelta], ast_names: ^NameTable, tables: ^ASTTables, expansion: ^SemaDeriveExpansion, expression: ExprNode) -> ExprNode {
@@ -2210,7 +2250,7 @@ sema_derive_expand_expr_node: fn(type_table: Interner, type_delta: ^[InternerDel
                         failed: sema_derive_expand_expr(type_table, ^type_delta, ^ast_names, ^tables, ^expansion, call.args[0].expr)
                         if expansion.decode_shape == SemaDecodeShape.FieldList { return failed }
                         failure_fields: [ExprField]{ExprField{name: name_intern(^ast_names, "fields"), name_span: call.name_span, value: failed}}
-                        return ast_add_expr_struct_lit(^tables, name_intern(^ast_names, "ValidationError"), [Type]{}, name_empty(), name_empty(), failure_fields, false, call.name_span, AST_NODE_GENERATED)
+                        return ast_add_expr_struct_lit(^tables, name_intern(^ast_names, "ValidationError"), sema_derive_decode_shape_target_args(expansion), name_empty(), name_empty(), failure_fields, false, call.name_span, AST_NODE_GENERATED)
                     }
                     "__decode_shape_fields" -> {
                         return sema_derive_decode_shape_fields(type_table, ^type_delta, ^ast_names, ^tables, ^expansion, call.args[0].expr, call.name_span)
@@ -2415,7 +2455,7 @@ sema_derive_expand_expr_node: fn(type_table: Interner, type_delta: ^[InternerDel
                 }
             }
             typed_lit_body: sema_derive_expand_typed_body(type_table, ^type_delta, ^ast_names, ^tables, ^expansion, body)
-            return ast_add_expr_typed_lit(^tables, head.map(fn(^type_delta, ^expansion, value) { v_id: types_intern_syntax(type_table, ^type_delta, value); types_syntax(type_table, type_delta, sema_derive_expand_type(type_table, ^type_delta, ^expansion, v_id)) }), typed_lit_body, span, node)
+            return ast_add_expr_typed_lit(^tables, sema_derive_expand_opt_type(type_table, ^type_delta, ^expansion, head), typed_lit_body, span, node)
         }
         .EnumLit -> {
             type_name_value: ast_expr_enum_lit(tables, expression).type_name
@@ -2949,7 +2989,7 @@ sema_derive_loop_values: fn(type_table: Interner, type_delta: ^[InternerDelta], 
 sema_derive_expand_binding: fn(type_table: Interner, type_delta: ^[InternerDelta], ast_names: ^NameTable, tables: ^ASTTables, expansion: ^SemaDeriveExpansion, binding: Binding) -> Binding {
     ^updated: binding
     updated.name = name_intern(^ast_names, sema_derive_expand_name(^expansion, ast_name_text(ast_names, binding.name), binding.name_span))
-    updated.ty = binding.ty.map(fn(^type_delta, ^expansion, value) { v_id: types_intern_syntax(type_table, ^type_delta, value); types_syntax(type_table, type_delta, sema_derive_expand_type(type_table, ^type_delta, ^expansion, v_id)) })
+    updated.ty = sema_derive_expand_opt_type(type_table, ^type_delta, ^expansion, binding.ty)
     if binding.pattern == .Val(pattern) {
         updated.pattern = Val(if pattern == {
             .Struct(type_name_value, type_span, fields, rest, span) -> BindPattern.Struct{type_name: name_intern(^ast_names, sema_derive_expand_name(^expansion, ast_name_text(ast_names, type_name_value), type_span)), type_span: type_span, fields: fields.copy(), rest: rest.copy(), span: span}
@@ -3258,8 +3298,8 @@ sema_derive_expand_func: fn(type_table: Interner, type_delta: ^[InternerDelta], 
     ^updated: function
     updated.name = name_intern(^ast_names, sema_derive_expand_name(^expansion, ast_name_text(ast_names, function.name), function.name_span))
     sema_derive_expand_params(type_table, ^type_delta, ^ast_names, ^tables, ^expansion, ^updated.params)
-    updated.return_type = function.return_type.map(fn(^type_delta, ^expansion, value) { v_id: types_intern_syntax(type_table, ^type_delta, value); types_syntax(type_table, type_delta, sema_derive_expand_type(type_table, ^type_delta, ^expansion, v_id)) })
-    updated.head_pattern = function.head_pattern.map(fn(^type_delta, ^ast_names, ^tables, ^expansion, value) { sema_derive_expand_pattern(type_table, ^type_delta, ^ast_names, ^tables, ^expansion, value, None) })
+    updated.return_type = sema_derive_expand_opt_type(type_table, ^type_delta, ^expansion, function.return_type)
+    updated.head_pattern = if function.head_pattern == .Val(value) { Val(sema_derive_expand_pattern(type_table, ^type_delta, ^ast_names, ^tables, ^expansion, value, None)) } else { None }
     sema_derive_expand_markers(type_table, ^type_delta, ^ast_names, ^tables, ^expansion, ^updated.markers)
     updated.pre = sema_derive_expand_clauses(type_table, ^type_delta, ^ast_names, ^tables, ^expansion, function.pre)
     updated.post = sema_derive_expand_clauses(type_table, ^type_delta, ^ast_names, ^tables, ^expansion, function.post)
@@ -3472,7 +3512,7 @@ sema_derive_expand_item: fn(type_table: Interner, type_delta: ^[InternerDelta], 
         .Const(definition) -> {
             ^updated: definition.copy()
             updated.name = name_intern(^ast_names, sema_derive_expand_name(^expansion, ast_name_text(ast_names, definition.name), definition.name_span))
-            updated.ty = definition.ty.map(fn(^type_delta, ^expansion, value) { v_id: types_intern_syntax(type_table, ^type_delta, value); types_syntax(type_table, type_delta, sema_derive_expand_type(type_table, ^type_delta, ^expansion, v_id)) })
+            updated.ty = sema_derive_expand_opt_type(type_table, ^type_delta, ^expansion, definition.ty)
             if ast_expr_kind(tables, definition.value) == .ComptimeName {
                 cn: ast_expr_comptime_name(tables, definition.value)
                 if sema_derive_scope_value(expansion, ast_name_text(ast_names, cn.name)) == .Val(.Bytes(raw)) {

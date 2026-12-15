@@ -320,7 +320,8 @@ WebFormTyped: struct<Model> {
     errors: fn(self) -> WebFormErrorState { typed_errors(self) }
 
     /// The validation errors currently recorded at `path` (including nested
-    /// dotted key paths such as `.ship_to.country`).
+    /// dotted paths such as `.ship_to.country` and indexed list steps such as
+    /// `.steps[i].title`).
     ///
     /// ```jet
     /// spec: WebFormFieldSpec{name: "name", value_type: .String, required: true, default: None, label: "Name", control: .Text, group: None, wire_name: "name"}
@@ -329,7 +330,7 @@ WebFormTyped: struct<Model> {
     /// typed_validate(^form) !! ()
     /// form.errors_at(.name)[0] // => required
     /// ```
-    errors_at: fn<F>(self, path: KeyPath<Model, F>) -> [String] {
+    errors_at: fn(self, path: FieldPath<Model>) -> [String] {
         wanted: path.name()
         loop entry in self.form.fields {
             if entry.name == wanted { return entry.errors.copy() }
@@ -346,7 +347,7 @@ WebFormTyped: struct<Model> {
     /// typed_validate(^form) !! ()
     /// form.has_error_at(.name) // => true
     /// ```
-    has_error_at: fn<F>(self, path: KeyPath<Model, F>) -> Bool {
+    has_error_at: fn(self, path: FieldPath<Model>) -> Bool {
         !self.errors_at(path).is_empty()
     }
 
@@ -358,11 +359,11 @@ WebFormTyped: struct<Model> {
     /// spec: WebFormFieldSpec{name: "name", value_type: .String, required: true, default: None, label: "Name", control: .Text, group: None, wire_name: "name"}
     /// form_input: input("Person", [spec]) !! panic("bad input")
     /// ^form: typed<WebFormFieldState>(form_input, "save") !! panic("bad form")
-    /// form.apply_validation(ValidationError{fields: [FieldError]{FieldError{path: "name", reason: "taken"}, FieldError{path: "", reason: "check dates"}}})
+    /// form.apply_validation(ValidationError<WebFormFieldState>{fields: [FieldError]{FieldError{path: "name", reason: "taken"}, FieldError{path: "", reason: "check dates"}}})
     /// form.errors_at(.name)[0] // => taken
     /// form.form.form_error // => check dates
     /// ```
-    apply_validation: fn(^self, failed: ValidationError) {
+    apply_validation: fn(^self, failed: ValidationError<Model>) {
         loop i in 0..<self.form.fields.len() {
             self.form.fields[i].errors = [String]{}
         }
@@ -417,37 +418,38 @@ WebFormTyped: struct<Model> {
 }
 
 #Error
-WebFormActionError: struct {
+WebFormActionError: struct<Model> {
     field_errors: [String:[String]],
     form_errors: [String],
 
-    /// The action errors recorded at `path` (including nested dotted key paths).
+    /// The action errors recorded at `path` (including nested dotted paths
+    /// and indexed list steps such as `.steps[i].title`).
     ///
     /// ```jet
-    /// error: action_field_error(action_error(), "name", "taken")
-    /// error.errors_at(KeyPath<WebFormFieldState, String>{.name})[0] // => taken
+    /// error: action_field_error(action_error<WebFormFieldState>(), "name", "taken")
+    /// error.errors_at(.name)[0] // => taken
     /// ```
-    errors_at: fn<Model, F>(self, path: KeyPath<Model, F>) -> [String] {
+    errors_at: fn(self, path: FieldPath<Model>) -> [String] {
         self.field_errors.get(path.name()) ?? [String]{}
     }
 
     /// Whether any action error is recorded at `path`.
     ///
     /// ```jet
-    /// error: action_error().with_error_at(KeyPath<WebFormFieldState, String>{.name}, "taken")
-    /// error.has_error_at(KeyPath<WebFormFieldState, String>{.name}) // => true
+    /// error: action_error<WebFormFieldState>().with_error_at(.name, "taken")
+    /// error.has_error_at(.name) // => true
     /// ```
-    has_error_at: fn<Model, F>(self, path: KeyPath<Model, F>) -> Bool {
+    has_error_at: fn(self, path: FieldPath<Model>) -> Bool {
         !self.errors_at(path).is_empty()
     }
 
     /// This action error with `message` recorded at the typed field `path`.
     ///
     /// ```jet
-    /// error: action_error().with_error_at(KeyPath<WebFormFieldState, String>{.name}, "taken")
-    /// error.errors_at(KeyPath<WebFormFieldState, String>{.name})[0] // => taken
+    /// error: action_error<WebFormFieldState>().with_error_at(.name, "taken")
+    /// error.errors_at(.name)[0] // => taken
     /// ```
-    with_error_at: fn<Model, F>(self, path: KeyPath<Model, F>, message: String) -> WebFormActionError {
+    with_error_at: fn(self, path: FieldPath<Model>, message: String) -> WebFormActionError<Model> {
         action_field_error(self, path.name(), message)
     }
 
@@ -455,7 +457,7 @@ WebFormActionError: struct {
         /// The fixed caller-facing sentence; the errors stay in `debug`.
         ///
         /// ```jet
-        /// error: action_form_error(action_error(), "Try again later.")
+        /// error: action_form_error(action_error<WebFormFieldState>(), "Try again later.")
         /// shown: "{error}"
         /// shown // => Form submission failed validation.
         /// ```
@@ -466,7 +468,7 @@ WebFormActionError: struct {
         /// The counts of form and field errors, then the errors.
         ///
         /// ```jet
-        /// error: action_form_error(action_error(), "Try again later.")
+        /// error: action_form_error(action_error<WebFormFieldState>(), "Try again later.")
         /// error.debug().starts_with("web form action error: 1 form errors, 0 field errors") // => true
         /// ```
         debug: fn(self) -> String {
@@ -892,22 +894,22 @@ typed_set_action: fn<Model, E>(form: WebFormTyped<Model>, handler: fn(WebFormDec
 /// A form action's errors, with none yet.
 ///
 /// ```jet
-/// error: action_error()
+/// error: action_error<WebFormFieldState>()
 /// error.form_errors.len() // => 0
 /// error.field_errors.len() // => 0
 /// ```
-action_error: fn() -> WebFormActionError {
-    WebFormActionError{field_errors: [String:[String]]{}, form_errors: [String]{}}
+action_error: fn<Model>() -> WebFormActionError<Model> {
+    WebFormActionError<Model>{field_errors: [String:[String]]{}, form_errors: [String]{}}
 }
 
 /// `error` with `message` added against field `field_name`; an empty or oversized name or message leaves it as it was.
 ///
 /// ```jet
-/// error: action_field_error(action_error(), "email", "taken")
+/// error: action_field_error(action_error<WebFormFieldState>(), "email", "taken")
 /// taken: error.field_errors.get("email") ?? panic("no errors")
 /// taken[0] // => taken
 /// ```
-action_field_error: fn(error: WebFormActionError, field_name: String, message: String) -> WebFormActionError {
+action_field_error: fn<Model>(error: WebFormActionError<Model>, field_name: String, message: String) -> WebFormActionError<Model> {
     if field_name.len() == 0 || field_name.len() > 128 || message.len() == 0 || message.len() > C_MAX_FORM_TEXT {
         return error.copy()
     }
@@ -925,10 +927,10 @@ action_field_error: fn(error: WebFormActionError, field_name: String, message: S
 /// `error` with `message` added against the whole form; an empty or oversized message leaves it as it was.
 ///
 /// ```jet
-/// error: action_form_error(action_error(), "Try again later.")
+/// error: action_form_error(action_error<WebFormFieldState>(), "Try again later.")
 /// error.form_errors[0] // => Try again later.
 /// ```
-action_form_error: fn(error: WebFormActionError, message: String) -> WebFormActionError {
+action_form_error: fn<Model>(error: WebFormActionError<Model>, message: String) -> WebFormActionError<Model> {
     if message.len() == 0 || message.len() > C_MAX_FORM_TEXT { return error.copy() }
     ^out: error.copy()
     if out.form_errors.len() < C_MAX_FORM_FIELDS { out.form_errors.push(message.copy()) }
@@ -939,9 +941,9 @@ priv FormCheckedDocSample: struct {
     ok: Bool,
 
     impl Validate {
-        validate: fn(self) -[]> ValidationError! {
+        validate: fn(self) -[]> ValidationError<FormCheckedDocSample>! {
             if self.ok { return Ok() }
-            Err(ValidationError{fields: [FieldError]{FieldError{path: "ok", reason: "must be true"}}})
+            Err(ValidationError<FormCheckedDocSample>{fields: [FieldError]{FieldError{path: "ok", reason: "must be true"}}})
         }
     }
 }
@@ -956,7 +958,7 @@ priv FormCheckedDocSample: struct {
 /// kept: action_checked(FormCheckedDocSample{ok: true}) !! panic("unexpected validation error")
 /// kept.ok // => true
 /// ```
-action_checked: fn<Model: Validate>(value: Model) -> Model WebFormActionError! {
+action_checked: fn<Model: Validate>(value: Model) -> Model WebFormActionError<Model>! {
     if value.validate() == .Err(failed) { return Err(action_validation(failed)) }
     value.copy()
 }
@@ -964,14 +966,14 @@ action_checked: fn<Model: Validate>(value: Model) -> Model WebFormActionError! {
 /// A failed `validate()` as a form action's errors (action_checked).
 ///
 /// ```jet
-/// failed: ValidationError{fields: [FieldError]{FieldError{path: "email", reason: "taken"}, FieldError{path: "", reason: "dates overlap"}}}
+/// failed: ValidationError<WebFormFieldState>{fields: [FieldError]{FieldError{path: "name", reason: "taken"}, FieldError{path: "", reason: "dates overlap"}}}
 /// error: action_validation(failed)
-/// taken: error.field_errors.get("email") ?? panic("no errors")
+/// taken: error.errors_at(.name)
 /// taken[0] // => taken
 /// error.form_errors[0] // => dates overlap
 /// ```
-action_validation: fn(failed: ValidationError) -> WebFormActionError {
-    ^out: action_error()
+action_validation: fn<Model>(failed: ValidationError<Model>) -> WebFormActionError<Model> {
+    ^out: action_error<Model>()
     loop failure in failed.fields {
         out = if failure.path.len() == 0 { action_form_error(out, failure.reason) } else { action_field_error(out, failure.path, failure.reason) }
     }
@@ -2407,11 +2409,11 @@ priv FormTestOrder: struct {
     assert(submitted.contains("success"))
 }
 
-#Test("apply_validation maps nested dotted key paths and errors_at resolves KeyPath locations") {
+#Test("apply_validation maps nested dotted key paths and errors_at resolves FieldPath locations") {
     email_spec: WebFormFieldSpec{name: "email", value_type: .String, required: true, default: None, label: "Email", control: .Email, group: None, wire_name: "email"}
     form_input: input("FormTestOrder", [email_spec]) !! panic("bad input")
     ^form: typed<FormTestOrder>(form_input, "place_order") !! panic("bad form")
-    failed: ValidationError{
+    failed: ValidationError<FormTestOrder>{
         fields: [FieldError]{
             FieldError{path: "email", reason: "already registered"},
             FieldError{path: "ship_to.country", reason: "unsupported destination"},
@@ -2420,10 +2422,10 @@ priv FormTestOrder: struct {
     }
     form.apply_validation(failed)
     assert_eq(form.state(), "invalid")
-    assert(failed.has_error_at(KeyPath<FormTestOrder, String>{.email}))
-    assert(failed.has_error_at(KeyPath<FormTestOrder, String>{.ship_to.country}))
-    assert(!failed.has_error_at(KeyPath<FormTestOrder, String>{.ship_to.zip}))
-    assert_eq(failed.errors_at(KeyPath<FormTestOrder, String>{.ship_to.country})[0], "unsupported destination")
+    assert(failed.has_error_at(.email))
+    assert(failed.has_error_at(.ship_to.country))
+    assert(!failed.has_error_at(.ship_to.zip))
+    assert_eq(failed.errors_at(.ship_to.country)[0], "unsupported destination")
     assert_eq(failed.form_errors()[0], "order window closed")
     assert(form.has_error_at(.email))
     assert(form.has_error_at(.ship_to.country))
@@ -2435,12 +2437,12 @@ priv FormTestOrder: struct {
     err_state: form.errors()
     assert_eq((err_state.fields.get("ship_to.country") ?? [String]{})[0], "unsupported destination")
 
-    action_err: action_validation(failed).with_error_at(KeyPath<FormTestOrder, String>{.ship_to.zip}, "postal code required")
-    assert(action_err.has_error_at(KeyPath<FormTestOrder, String>{.ship_to.country}))
-    assert(action_err.has_error_at(KeyPath<FormTestOrder, String>{.ship_to.zip}))
-    assert_eq(action_err.errors_at(KeyPath<FormTestOrder, String>{.ship_to.country})[0], "unsupported destination")
-    assert_eq(action_err.errors_at(KeyPath<FormTestOrder, String>{.ship_to.zip})[0], "postal code required")
-    assert_eq(action_err.errors_at(KeyPath<FormTestOrder, String>{.email})[0], "already registered")
+    action_err: action_validation(failed).with_error_at(.ship_to.zip, "postal code required")
+    assert(action_err.has_error_at(.ship_to.country))
+    assert(action_err.has_error_at(.ship_to.zip))
+    assert_eq(action_err.errors_at(.ship_to.country)[0], "unsupported destination")
+    assert_eq(action_err.errors_at(.ship_to.zip)[0], "postal code required")
+    assert_eq(action_err.errors_at(.email)[0], "already registered")
     assert_eq(action_err.form_errors[0], "order window closed")
 }
 
@@ -2677,8 +2679,8 @@ form_typed_from_schema: fn<Model>(schema: WebFormModelSchema, action: String) ->
 
 /// Validates a map of submitted wire values against `form_input` (field types,
 /// requiredness, and attached `PredicateInfo` rules) and returns a structured
-/// `ValidationError` whose `fields` list is empty when valid.
-form_validate_submission: fn(form_input: WebFormInput, submitted: [String:String]) -> ValidationError {
+/// `ValidationError<Model>` whose `fields` list is empty when valid.
+form_validate_submission: fn<Model>(form_input: WebFormInput, submitted: [String:String]) -> ValidationError<Model> {
     ^form: WebForm{
         action: "/actions/{form_input.type_name}",
         method: "POST",
@@ -2715,12 +2717,12 @@ form_validate_submission: fn(form_input: WebFormInput, submitted: [String:String
     if typed_form.form.form_error.len() > 0 {
         failures.push(FieldError{path: "", reason: typed_form.form.form_error.copy()})
     }
-    ValidationError{fields: failures}
+    ValidationError<Model>{fields: failures}
 }
 
 /// Builds a typed form from `schema`, populates `values`, applies optional
 /// `validation` errors, and renders accessible HTML with derived constraints.
-form_render_schema: fn<Model>(schema: WebFormModelSchema, action: String, values: [String:String], validation: ValidationError?) -> String WebFormError! {
+form_render_schema: fn<Model>(schema: WebFormModelSchema, action: String, values: [String:String], validation: ValidationError<Model>?) -> String WebFormError! {
     ^form: form_typed_from_schema<Model>(schema, action)!
     loop i in 0..<form.form.fields.len() {
         name: form.form.fields[i].name.copy()
@@ -2769,13 +2771,13 @@ priv FormReflectedSignup: struct {
     assert_eq(form_input.predicates.len(), 2)
 
     // Invalid submission produces field-keyed ValidationError entries.
-    bad_submission: form_validate_submission(form_input, [String:String]{"email": "nope", "age": "12", "newsletter": "true"})
+    bad_submission: form_validate_submission<FormReflectedSignup>(form_input, [String:String]{"email": "nope", "age": "12", "newsletter": "true"})
     assert_eq(bad_submission.fields.len(), 2)
     assert_eq(bad_submission.errors_at(KeyPath<FormReflectedSignup, String>{.email})[0], "must contain @")
     assert_eq(bad_submission.errors_at(KeyPath<FormReflectedSignup, Int>{.age})[0], "must be from 18 to 120")
 
     // Valid submission produces zero failures.
-    good_submission: form_validate_submission(form_input, [String:String]{"email": "ada@example.com", "age": "36", "newsletter": "true"})
+    good_submission: form_validate_submission<FormReflectedSignup>(form_input, [String:String]{"email": "ada@example.com", "age": "36", "newsletter": "true"})
     assert_eq(good_submission.fields.len(), 0)
 
     // Render HTML with mapped errors and derived constraints.

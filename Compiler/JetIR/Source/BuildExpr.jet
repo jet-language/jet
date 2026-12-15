@@ -445,8 +445,9 @@ ir_stmts_leave: fn(m: ^IRModule, p: IRProgram, b: IRBuilder, body: [Int]) -> Boo
             .Return(_, _) | .Break(_, _) | .BreakValue(_, _, _) | .Continue(_, _) -> return true
             .ExprStmt(value, _) -> return ir_never_type(m, p, ir_ty(^m, p, b, value))
             // A `#Context` block runs its body once, so it leaves when its
-            // body does (sema_stmt_tree_block_can_fall_through).
-            .ContextBlock(_, inner, _) -> return ir_stmts_leave(^m, p, b, inner)
+            // body does (sema_stmt_tree_block_can_fall_through), unless it
+            // catches its own deadline's expiry (ir_context_catches).
+            .ContextBlock(guards, inner, _) -> return !ir_context_catches(guards) && ir_stmts_leave(^m, p, b, inner)
             .Contract(_) | .ContractScope(_, _, _, _, _) | .Let(_, _, _, _) | .RefutableBind(_, _, _, _) | .TupleDestructure(_, _, _, _, _) | .StructDestructure(_, _, _, _, _) | .ListDestructure(_, _, _, _, _, _) | .Assign(_, _, _, _, _) | .CountedLoop(_, _, _, _, _, _, _) | .ForRange(_, _, _, _, _, _, _, _, _) | .Range(_, _, _, _, _, _, _, _, _, _) | .TaskGroup(_, _, _, _) | .DeferClose(_, _, _) | .If(_, _, _, _, _) | .Loop(_, _, _) | .While(_, _, _, _) | .Match(_, _, _, _) | .EnumMatch(_, _, _, _, _) | .RangeSwitch(_, _, _, _) | .ForIn(_, _, _, _, _, _, _, _, _, _, _, _) | .Inline(_, _) | .DebugOnly(_, _) | .DeepCheck(_, _) | .MixedSwitch(_, _, _, _, _) | .Unsafe(_, _) | .UnsafeBlock(_, _, _) | .Impure(_, _) | .Reactive(_, _) | .Region(_, _) | .Layout(_, _, _, _) | .Live(_, _) | .Shield(_, _) | .Defer(_, _, _) | .ScopeMember(_, _, _) | .Transact(_, _, _, _) -> return false
         }
     }
@@ -3134,7 +3135,7 @@ ir_expr_slot_in: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, expression: Int, 
                         return ir_shared_guard(^m, p, ^b, expression_ty, receiver, method == "guard_edit", cell_handle, span)
                     }
                     if (method == "try_guard_read" || method == "try_guard_edit") && args.len() == 0 {
-                        return ir_shared_guard_within(^m, p, ^b, expression_ty, receiver, method == "try_guard_edit", cell_handle, args, span)
+                        return ir_shared_try_guard(^m, p, ^b, expression_ty, receiver, method == "try_guard_edit", cell_handle, span)
                     }
                     if method == "shared.read" || method == "shared.edit" || method == "cell.read" || method == "cell.edit" {
                         edit: method == "shared.edit" || method == "cell.edit"
@@ -3148,9 +3149,6 @@ ir_expr_slot_in: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, expression: Int, 
                     }
                 }
                 if shared_handle {
-                    if (method == "guard_read_within" || method == "guard_edit_within") && args.len() == 1 {
-                        return ir_shared_guard_within(^m, p, ^b, expression_ty, receiver, method == "guard_edit_within", false, args, span)
-                    }
                     if method == "same" && args.len() == 1 {
                         return ir_shared_same(^m, p, ^b, receiver, args[0], span)
                     }

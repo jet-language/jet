@@ -484,31 +484,38 @@ sema_effect_trait_bounds: fn(ast_names: NameTable, items: [Item]) -> [SemaEffect
     loop item in items {
         if item == {
             .Trait(definition) -> {
-                loop method in definition.methods {
-                    if method.is_pure {
-                        sema_effect_trait_bound_set(^bounds, ast_name_text(ast_names, definition.name), ast_name_text(ast_names, method.name), [String]{})
-                        skip
-                    }
-                    row: method.declared_effects ?? skip
-                    ^bound: [String]{}
-                    ^closed: true
-                    loop entry in row {
-                        if entry.name.starts_with("..") {
-                            closed = false
+                // `#Effect` provider traits declare the abstract service's
+                // caller-side effect row; concrete `#Context` providers (such
+                // as in-memory fakes backed by `Shared`) may use their own
+                // implementation effects, which `#Context` charges at each
+                // installation site.
+                if sema_effect_trait_marker(ast_names, definition) == None {
+                    loop method in definition.methods {
+                        if method.is_pure {
+                            sema_effect_trait_bound_set(^bounds, ast_name_text(ast_names, definition.name), ast_name_text(ast_names, method.name), [String]{})
                             skip
                         }
-                        effect_name: sema_effect_parse_name(entry.name) ?? {
-                            closed = false
-                            skip
+                        row: method.declared_effects ?? skip
+                        ^bound: [String]{}
+                        ^closed: true
+                        loop entry in row {
+                            if entry.name.starts_with("..") {
+                                closed = false
+                                skip
+                            }
+                            effect_name: sema_effect_parse_name(entry.name) ?? {
+                                closed = false
+                                skip
+                            }
+                            if sema_effect_root(effect_name) == "Panic" {
+                                closed = false
+                                skip
+                            }
+                            bound.push(effect_name)
                         }
-                        if sema_effect_root(effect_name) == "Panic" {
-                            closed = false
-                            skip
+                        if closed {
+                            sema_effect_trait_bound_set(^bounds, ast_name_text(ast_names, definition.name), ast_name_text(ast_names, method.name), bound)
                         }
-                        bound.push(effect_name)
-                    }
-                    if closed {
-                        sema_effect_trait_bound_set(^bounds, ast_name_text(ast_names, definition.name), ast_name_text(ast_names, method.name), bound)
                     }
                 }
             }

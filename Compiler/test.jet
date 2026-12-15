@@ -1,6 +1,6 @@
 // The compiler workspace's code suites, run by the test
-// profiles of package.jet: `jet test Compiler --profile packages`, `core`,
-// `fuzz`, `selfhost`, `inline_census`, `perf` or `sqllogictest`. Each runs in its own child, where JET names the jet under test,
+// profiles of package.jet: `jet test Compiler --profile packages`, `guards`,
+// `core`, `fuzz`, `selfhost`, `inline_census`, `perf` or `sqllogictest`. Each runs in its own child, where JET names the jet under test,
 // JET_COMPILER_IDENTITY its identity (that jet sets it when the caller didn't)
 // and JET_PROJECT_ROOT this package's directory; the checkout is its
 // parent. A row is one check; the profile compares the rows with
@@ -108,6 +108,7 @@ PERF_COLUMN: "225K"
 
 test: fn(t: Test) -> Int {
     t.suite("packages", package_suite_rows)
+    t.suite("guards", guard_suite_rows)
     t.suite("core", core_rows)
     t.suite("fuzz", fuzz_rows)
     t.suite("selfhost", selfhost_rows)
@@ -201,7 +202,21 @@ failure_line: fn(text: String) -> String {
 // filter selects are built and run, by the #Test names their sources
 // declare, and the engine unit only when one of its claims is selected. A
 // filtered run reports no coverage row: it ran part of the #Tests.
-package_suite_rows: fn(rows: TestRows) {
+package_suite_rows: fn(rows: TestRows) { package_tree_rows(rows, "") }
+
+// ---------------------------------------------------------------------------
+// guards: the packages suite's runs under GUARD_TREE alone, with the same
+// rows: `jet test Tests/Guards` (the guards of the top package) and one
+// `jet test Tests/Guards/<name>` per guard package beside it, as the landing
+// census runs them (Tools/Agent/Land.jet). It runs no engine unit and
+// reports no coverage row: the packages suite owns both.
+GUARD_TREE: "Tests/Guards"
+
+guard_suite_rows: fn(rows: TestRows) { package_tree_rows(rows, GUARD_TREE) }
+
+// The packages suite's rows, or with `only` (one of PACKAGE_TREES) the rows
+// of the packages and scripts under that tree alone.
+package_tree_rows: fn(rows: TestRows, only: String) {
     setup: suite_setup(rows) ?? return
     members: workspace_members(setup) !! {
         rows.fail("Compiler", err.message)
@@ -209,14 +224,17 @@ package_suite_rows: fn(rows: TestRows) {
     }
     ^packages: [String]{}
     loop tree in PACKAGE_TREES {
+        if only != "" && tree != only { skip }
         package_dirs(setup.checkout, tree, members, ^packages) !! {
             rows.fail(tree, err.message)
             return
         }
     }
     packages.sort()
-    loop package in ASSEMBLED_PACKAGES {
-        rows.skip(package, "assembled by the compiler from its sources, not built as a package")
+    if only == "" {
+        loop package in ASSEMBLED_PACKAGES {
+            rows.skip(package, "assembled by the compiler from its sources, not built as a package")
+        }
     }
     ^sources: [TestSource]{}
     ^listing: ""
@@ -229,7 +247,7 @@ package_suite_rows: fn(rows: TestRows) {
     // its #Tests, a run of its own beside the packages.
     ^candidates: packages.copy()
     loop source in sources {
-        if source.script { candidates.push(source.path.copy()) }
+        if source.script && (only == "" || source.path.starts_with("{only}/")) { candidates.push(source.path.copy()) }
     }
     ^runs: [String]{}
     loop run in candidates {
@@ -238,7 +256,7 @@ package_suite_rows: fn(rows: TestRows) {
     // The engine unit is assembled first, so the hosted engine's build runs
     // as the batch's first job: it overlaps the package runs instead of
     // following them, and it starts while the host is still quiet.
-    engine: engine_selected(rows, sources)
+    engine: only == "" && engine_selected(rows, sources)
     prep: if engine { jetpack_prepare(rows, setup) } else { JetpackPrep{assembled: "", map: JetpackMap{claims: [JetpackClaim]{}, files: [String]{}}, engine: "", build: None, error: ""} }
     ^specs: [ProcessSpec]{}
     ^paths: [String]{}

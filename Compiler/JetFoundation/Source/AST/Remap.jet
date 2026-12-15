@@ -60,22 +60,38 @@ ast_program_remap_names: fn(program: ^^Program, base: Int, remap: [Name]) -> Pro
 ast_merge_late_names: fn(compilation_names: ^NameTable, owned: ^^ParseResult) -> ParseResult {
     ^parsed: owned.move()
     if parsed.late_names.len() == 0 { return parsed.move() }
-    ^remap: [Name]{}
-    loop text in parsed.late_names {
-        remap.push(name_intern(^compilation_names, text))
-    }
-    parsed.program = ast_program_remap_names(parsed.program.move(), parsed.late_name_base, remap)
-    parsed.late_names = [String]{}
-    parsed.move()
+    remap: ast_late_names_intern(^compilation_names, parsed.late_names)
+    ^no_items: [Item]{}
+    ast_apply_late_names_with_items(^^parsed, remap, ^no_items)
 }
 
 ast_merge_late_names_with_items: fn(compilation_names: ^NameTable, owned: ^^ParseResult, extra_items: ^[Item]) -> ParseResult {
     ^parsed: owned.move()
     if parsed.late_names.len() == 0 { return parsed.move() }
+    remap: ast_late_names_intern(^compilation_names, parsed.late_names)
+    ast_apply_late_names_with_items(^^parsed, remap, ^extra_items)
+}
+
+// The merge's serial half: interns `late_names` into `compilation_names` in
+// order and returns each one's final id. Costs one intern per late spelling,
+// whatever the size of the program that minted them.
+ast_late_names_intern: fn(compilation_names: ^NameTable, late_names: [String]) -> [Name] {
     ^remap: [Name]{}
-    loop text in parsed.late_names {
+    loop text in late_names {
         remap.push(name_intern(^compilation_names, text))
     }
+    remap
+}
+
+// The merge's half that can run in parallel: rewrites each late id of
+// `owned`'s program, and of `extra_items` (the items its parse left out of
+// the program), to the final id `remap` holds for it, the ids
+// ast_late_names_intern returned for `owned.late_names`. It reads no
+// NameTable, so any thread may run it while the table's owner goes on
+// interning. Its cost scales with the whole program.
+ast_apply_late_names_with_items: fn(owned: ^^ParseResult, remap: [Name], extra_items: ^[Item]) -> ParseResult {
+    ^parsed: owned.move()
+    if parsed.late_names.len() == 0 { return parsed.move() }
     base: parsed.late_name_base
     parsed.program = ast_program_remap_names(parsed.program.move(), base, remap)
     if extra_items.len() > 0 {

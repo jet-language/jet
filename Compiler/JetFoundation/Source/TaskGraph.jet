@@ -100,17 +100,25 @@ CompilerTaskStart: struct {
 // The run of `graph`, which it takes, on as many slots as `threads` admits,
 // and never more slots than nodes.
 compiler_task_schedule: fn(graph: ^^CompilerTaskGraph, threads: CompilerThreads) -> CompilerTaskSchedule {
+    compiler_task_schedule_on(^^graph, compiler_threads_limit(threads))
+}
+
+// The run of `graph`, which it takes, on the `workers` slots a phase has
+// already admitted (compiler_threads_admit), at least one and never more
+// than nodes. A phase that admitted its threads itself schedules through
+// here, so its share of the limit is not taken twice.
+compiler_task_schedule_on: fn(graph: ^^CompilerTaskGraph, workers: Int) -> CompilerTaskSchedule {
     count: graph.waits.len()
-    ^workers: compiler_threads_limit(threads)
-    if workers > count { workers = count }
-    if workers < 1 { workers = 1 }
-    ^schedule: CompilerTaskSchedule{graph: graph.move(), ready: [Int]{}, idle: [Int]{}, workers: workers, finished: 0}
+    ^slots: workers
+    if slots > count { slots = count }
+    if slots < 1 { slots = 1 }
+    ^schedule: CompilerTaskSchedule{graph: graph.move(), ready: [Int]{}, idle: [Int]{}, workers: slots, finished: 0}
     loop node in 0..<count {
         if schedule.graph.waits[node] == 0 {
             compiler_task_heap_push(^schedule.ready, schedule.graph.weights, node)
         }
     }
-    loop slot in 0..<workers { schedule.idle.push(workers - 1 - slot) }
+    loop slot in 0..<slots { schedule.idle.push(slots - 1 - slot) }
     schedule
 }
 

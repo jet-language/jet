@@ -1120,7 +1120,7 @@ sema_call_typecheck_bound_arguments: fn(type_delta: ^[InternerDelta], tables: AS
         // `#run` default declared in another module checks and stages in its
         // declaring module while binding its earlier parameters to this call's
         // argument facts.
-        owner_scope: if is_default { sema_call_default_owner_scope(tables, binding.sources[index], parameter, args[index].expr, program, environment, check) } else { None }
+        owner_scope: if is_default { sema_call_default_owner_scope(tables, binding.sources[index], parameter, args[index].expr, program, environment, ^check) } else { None }
         default_in_owner: owner_scope != None
         // A taken argument out of pinned storage is the move E0219, reported
         // before checking the argument reads it beside the pin (E0220). A
@@ -1155,8 +1155,14 @@ sema_call_typecheck_bound_arguments: fn(type_delta: ^[InternerDelta], tables: AS
         // its type; like a trait parameter's, its argument is checked on its
         // own and then against the bound (E1313 below).
         owned_bound_variadic: parameter.variadic && sema_call_owned_trait_bound(program.registration_graph.interner, type_delta, required_declared) != None
+        fn_takes_key_path: if !default_in_owner && !run_default && types_view(program.registration_graph.interner, type_delta, required) == .Fn(req_fn_params, _, _, _, _, _) && req_fn_params.len() == 1 {
+            ast_over_expr_kind(tables, check.tables_own, args[index].expr) != .Lambda && !sema_expr_is_bare_member_chain(tables, check.tables_own, args[index].expr)
+        } else { false }
+        fp_expected_ty: if !default_in_owner && !run_default { sema_field_path_resolve(^type_delta, required, program, environment, check) } else { type_none() }
+        fp_selector_arg: !type_is_none(fp_expected_ty) && sema_field_path_selector(program.registration_graph.interner.names, tables, check.tables_own, args[index].expr)
+        key_path_on_own: (fn_takes_key_path || (!type_is_none(fp_expected_ty) && !fp_selector_arg)) && sema_key_path_expr_hint(^type_delta, tables, args[index].expr, program, environment, check)
         ^argument_expected: Type?{None}
-        if !self_typed && !borrowed_trait && !unit_parameter && !owned_bound_variadic {
+        if !self_typed && !borrowed_trait && !unit_parameter && !owned_bound_variadic && !key_path_on_own {
             argument_expected = Val(types_syntax(program.registration_graph.interner, type_delta, required))
         }
         // A read window's other form the parameter also meets
@@ -1193,7 +1199,11 @@ sema_call_typecheck_bound_arguments: fn(type_delta: ^[InternerDelta], tables: AS
         // inside that call unless the parameter takes it.
         local_writer: local_callee && !default_in_owner && !run_default && parameter.convention != AccessConvention.Move && sema_call_writer_lambda_argument(tables, check.tables_own, args[index].expr)
         lambda_escapes: if apply_lambda_escape_override { sema_call_lambda_escape_policy(program.registration_graph.interner, type_delta, parameter, abi) } else if local_writer { Val(false) } else { check.context.lambda_escapes.copy() }
-        typed_argument: if {
+        ^typed_argument: if {
+            fp_selector_arg -> {
+                fp_built: sema_field_path_check_as(^type_delta, tables, args[index].expr, fp_expected_ty, required, program, environment, ^check)
+                fp_built.value.move()
+            }
             run_default -> {
             arg_exp_id: if argument_expected == .Val(each_type) { types_intern_syntax(program.registration_graph.interner, ^type_delta, each_type) } else { type_none() }
             run_checked: sema_call_run_default(^type_delta, tables, owner_scope, args[index], values, slots, binder_keys, args, binding, arg_exp_id, program, environment, ^check, span)
@@ -1213,6 +1223,13 @@ sema_call_typecheck_bound_arguments: fn(type_delta: ^[InternerDelta], tables: AS
             else -> {
                 arg_exp_id4: if argument_expected == .Val(each_type) { types_intern_syntax(program.registration_graph.interner, ^type_delta, each_type) } else { type_none() }
                 sema_check_expression(^type_delta, tables, args[index].expr, arg_exp_id4, program, environment, ^check)
+            }
+        }
+        if typed_argument == None && !key_path_on_own && (fn_takes_key_path || (!type_is_none(fp_expected_ty) && !fp_selector_arg)) {
+            ^kp_probe_diags: [Diagnostic]{}
+            if sema_probe_expression(^type_delta, tables, args[index].expr, type_none(), program, environment, ^check, ^kp_probe_diags) == .Val(kp_probed) && !type_is_none(sema_key_path_resolve(^type_delta, kp_probed.ty, program, environment, check)) {
+                loop check.diagnostics.len() > diagnostic_start { ^_: check.diagnostics.pop() }
+                typed_argument = sema_check_expression(^type_delta, tables, args[index].expr, type_none(), program, environment, ^check)
             }
         }
         checked_argument: sema_call_window_argument(^type_delta, typed_argument, window_form, required, environment, program, ^check.diagnostics)
@@ -1388,6 +1405,23 @@ sema_call_typecheck_bound_arguments: fn(type_delta: ^[InternerDelta], tables: AS
             if sema_expr_unit_coherent_value(^type_delta, value, required, environment, program) == .Val(coherent) {
                 value = coherent
                 compatible = true
+            }
+        }
+        if !compatible && types_view(program.registration_graph.interner, type_delta, required) == .Fn(req_fn_params, _, _, _, _, _) && req_fn_params.len() == 1 && !type_is_none(sema_key_path_resolve(^type_delta, value.ty, program, environment, check)) {
+            if sema_key_path_coerce_to_fn(^type_delta, value.copy(), value.span, program, environment, ^check) == .Val(coerced_fn) {
+                if sema_call_type_assignable(^type_delta, required, coerced_fn.ty, program, environment, check) == Val(true) {
+                    value = coerced_fn
+                    compatible = true
+                }
+            }
+        }
+        if !compatible {
+            fp_req: sema_field_path_resolve(^type_delta, required, program, environment, check)
+            if !type_is_none(fp_req) && sema_field_path_root_matches(^type_delta, fp_req, value.ty, program, environment, check) {
+                if sema_field_path_from_key_path(^type_delta, fp_req, value.copy(), value.span, program, environment, ^check) == .Val(widened_fp) {
+                    value = widened_fp
+                    compatible = true
+                }
             }
         }
         if !compatible {
@@ -1956,8 +1990,8 @@ sema_call_binder_refs_read: fn(ids: [SymbolID], start: Int, context: SemaCheckCo
 // value lands, and the check after reads the value.
 sema_call_run_default: fn(type_delta: ^[InternerDelta], tables: ASTTables, owner_scope: ^^SemaDefaultOwnerScope?, argument: CallArg, values: [TExpr], slots: [Int], existing_binder_keys: [SymbolID], args: [CallArg], binding: SemaCallBinding, expected: TypeID, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck, call_span: Span) -> SemaCheckedOwnerDefault {
     owner_key: sema_expr_runtime_body_owner(program, environment, check) ?? {
-        if owner_scope.move() == .Val(scope) {
-            return sema_call_check_owner_default(^type_delta, tables, Val(scope), argument, expected, SemaCallParam{label: "", name: "", zone: ParamZone.Either, default: None, default_ref: None, convention: AccessConvention.Read, ty: expected, variadic: false}, None, false, program, environment, ^check, call_span)
+        if owner_scope != None {
+            return sema_call_check_owner_default(^type_delta, tables, owner_scope, argument, expected, SemaCallParam{label: "", name: "", zone: ParamZone.Either, default: None, default_ref: None, convention: AccessConvention.Read, ty: expected, variadic: false}, None, false, program, environment, ^check, call_span)
         }
         return SemaCheckedOwnerDefault{expr: sema_check_expression(^type_delta, tables, argument.expr, expected, program, environment, ^check), binder_keys: [SymbolID]{}}
     }
@@ -1996,8 +2030,10 @@ sema_call_run_default_finish: fn(type_delta: ^[InternerDelta], tables: ASTTables
     ^sources_taken: prepared_sources.move()
     values_taken.reverse()
     sources_taken.reverse()
-    if owner_scope.move() == .Val(scope_owned) {
-        ^scope: scope_owned
+    if owner_scope != None {
+        // Taken from the Option whole: a payload binding would be shared into
+        // `scope`, owner table and all.
+        ^scope: owner_scope.move() ?? return SemaCheckedOwnerDefault{expr: None, binder_keys: [SymbolID]{}}
         binder_keys: if binder_refs.len() > 0 {
             sema_call_enter_binder_refs(^type_delta, tables, check.tables_own, binder_refs, binder_site, environment, program, ^scope.scopes, ^scope.state, ^check.context, default_expr)
         } else {
@@ -2032,6 +2068,7 @@ sema_call_run_default_finish: fn(type_delta: ^[InternerDelta], tables: ASTTables
         sema_body_check_swap_diagnostics(^check, ^owner_diagnostics)
         sema_body_check_swap_scopes(^check, ^scope.scopes)
         sema_body_check_swap_state(^check, ^scope.state)
+        sema_default_owner_scope_release(^check, ^scope)
         loop diagnostic in owner_diagnostics {
             check.diagnostics.push(sema_default_use_site_diagnostic(diagnostic, call_span))
         }
@@ -2080,7 +2117,7 @@ sema_call_bind_run_default_slot: fn(scopes: ^SemaScopeTable, key: SymbolID, know
 // parameter facts.
 sema_call_run_default_direct: fn(type_delta: ^[InternerDelta], tables: ASTTables, reference: FunctionDefaultRef, default_expr: ExprNode, binder_refs: [BinderRef], prepared_slots: [Int], prepared_values: ^^[TComptimeValue], prepared_sources: ^^[SemaRuleFunctionSource?], expected: TypeID, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck, call_span: Span) -> TExpr? {
     owner_module: sema_call_default_ref_module(program, reference)
-    owner_scope: if owner_module == .Val(module_id) { sema_default_owner_scope(tables, program, environment, check, module_id, default_expr) } else { None }
+    owner_scope: if owner_module == .Val(module_id) { sema_default_owner_scope(tables, program, environment, ^check, module_id, default_expr) } else { None }
     default_in_owner: owner_scope != None
     binder_keys: if binder_refs.len() > 0 && !default_in_owner { sema_call_enter_binder_refs(^type_delta, tables, check.tables_own, binder_refs, call_span.start, environment, program, ^check.scopes, ^check.state, ^check.context, default_expr) } else { [SymbolID]{} }
     owner_key: sema_expr_runtime_body_owner(program, environment, check) ?? {
@@ -2155,14 +2192,14 @@ sema_call_default_ref_text: fn(program: SemaProgramTables, reference: FunctionDe
 
 // The declaring module's scope for a default argument this call takes, when
 // the default is written in another module (sema_default_owner_scope).
-sema_call_default_owner_scope: fn(tables: ASTTables, source: SemaCallArgSource, parameter: SemaCallParam, expression: ExprNode, program: SemaProgramTables, environment: SemaScopeEnvironment, check: SemaBodyCheck) -> SemaDefaultOwnerScope? {
+sema_call_default_owner_scope: fn(tables: ASTTables, source: SemaCallArgSource, parameter: SemaCallParam, expression: ExprNode, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> SemaDefaultOwnerScope? {
     if source == {
         .Default(_) -> {}
         .Written(_) -> return None
     }
     reference: parameter.default_ref ?? return None
     owner_module: sema_call_default_ref_module(program, reference) ?? return None
-    sema_default_owner_scope(tables, program, environment, check, owner_module, expression)
+    sema_default_owner_scope(tables, program, environment, ^check, owner_module, expression)
 }
 
 // The module that declares the callable a default belongs to.
@@ -2205,6 +2242,7 @@ sema_call_check_owner_default: fn(type_delta: ^[InternerDelta], tables: ASTTable
     sema_body_check_swap_diagnostics(^check, ^owner_diagnostics)
     sema_body_check_swap_scopes(^check, ^scope.scopes)
     sema_body_check_swap_state(^check, ^scope.state)
+    sema_default_owner_scope_release(^check, ^scope)
     loop diagnostic in owner_diagnostics {
         check.diagnostics.push(sema_default_use_site_diagnostic(diagnostic, call_span))
     }

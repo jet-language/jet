@@ -59,6 +59,11 @@ MachineFacts: struct {
     // None keeps the runtime's own first-in, first-out queue.
     scheduler: String?{None},
 
+    // Whether this machine provides the native C-ABI foreign-call service.
+    priv has_native_ffi: fn(self) -> Bool {
+        self.ffi != None
+    }
+
     // Single ordered table mapping each machine service slot to the effect it
     // supplies (in Prelude effect-root declaration order). Absent providers
     // yield `!Effect` entries in `row()`.
@@ -75,12 +80,9 @@ MachineFacts: struct {
             MachineEffectSlot{effect: "Env", provided: self.env != None},
             MachineEffectSlot{effect: "Exec", provided: self.processes != None},
             MachineEffectSlot{effect: "GPU", provided: self.gpu != None},
-            // The browser carries the JavaScript bridge, so a page lacks only
-            // the C side of foreign calls.
-            MachineEffectSlot{
-                effect: if self.browser == None { "FFI" } else { "c.FFI" },
-                provided: self.ffi != None,
-            },
+            // Native-ABI foreign calls require a native FFI provider, keyed on
+            // the open `FFI` root rather than any package alias.
+            MachineEffectSlot{effect: "FFI", provided: self.has_native_ffi()},
             MachineEffectSlot{effect: "Browser", provided: self.browser != None},
             MachineEffectSlot{effect: "Panic", provided: self.panic != None},
             MachineEffectSlot{effect: "Mem.Alloc", provided: self.allocator != None},
@@ -96,6 +98,9 @@ MachineFacts: struct {
     /// facts.provider("GPU") ?? "none" // => none
     /// ```
     provider: fn(self, effect: String) -> String? {
+        if effect == "FFI" || effect.ends_with(".FFI") || effect.ends_with("/FFI") {
+            return self.ffi.copy()
+        }
         if effect == {
             "Net" -> self.sockets.copy()
             "FS" -> self.files.copy()
@@ -108,7 +113,6 @@ MachineFacts: struct {
             "DB" -> self.db.copy()
             "Exec" -> self.processes.copy()
             "GPU" -> self.gpu.copy()
-            "FFI" | "c.FFI" -> self.ffi.copy()
             "Browser" -> self.browser.copy()
             "Panic" -> self.panic.copy()
             "Mem.Alloc" -> self.allocator.copy()

@@ -1,0 +1,60 @@
+// Unit tests for the external `python` bridge package (`PyBridge` `DSL` + `ExpandItems`).
+use {
+    python.[
+        PY_BRIDGE_PACKAGE,
+        PY_BRIDGE_VERSION,
+        PyBridge,
+        PyExecutionMode,
+        py_bridge_render_worker,
+        py_bridge_sha256_hex,
+    ]
+    core.compiler.foreign_link.[ForeignLinkKind]
+}
+
+#Test("python_bridge_defaults_to_supervised_worker_and_emits_python3_link_request") {
+    body: "module: ops\ntarget: \"x86_64-unknown-linux-gnu\"\ndef add(a: int, b: int) -> int:\ndef is_positive(x: float) -> bool:\n"
+    parsed: PyBridge.parse(body)
+    assert_eq(parsed.errors.len(), 0)
+    plan: parsed.shape ?? panic("expected parsed PyBridgePlan")
+    assert(plan.mode == PyExecutionMode.SupervisedWorker)
+    assert_eq(plan.functions.len(), 2)
+    req: PyBridge{plan: plan}.expand_data()
+    assert_eq(req.library, "jet_py_ops")
+    assert_eq(req.dep_key, "python3")
+    assert(req.kind == ForeignLinkKind.System)
+    assert(req.direct_links.contains("python3"))
+    assert(req.direct_links.contains("jet_py_ops"))
+    assert_eq(req.transitive_links, [String]{"pthread"})
+    assert_eq(req.bridge_package, PY_BRIDGE_PACKAGE)
+    assert_eq(req.bridge_version, PY_BRIDGE_VERSION)
+    assert_eq(req.source_digest, "sha256:{py_bridge_sha256_hex(body)}")
+}
+
+#Test("python_bridge_expand_items_scrubs_unsafe_once_while_keeping_python_ffi_visible") {
+    body: "module: ops\ndef scale(x: float, factor: int) -> float:\n"
+    parsed: PyBridge.parse(body)
+    assert_eq(parsed.errors.len(), 0)
+    plan: parsed.shape ?? panic("expected parsed PyBridgePlan")
+    expanded: PyBridge{plan: plan}.expand_items("Ops")
+    assert_eq(expanded.errors.len(), 0)
+    assert(expanded.source.contains("#Import c.jet_py_ops: module {{"))
+    assert(expanded.source.contains("scale: fn(x: Float, factor: Int) -> Float = \"jet_py_ops_scale\""))
+    assert(expanded.source.contains("take_error: fn() -> Int = \"jet_py_ops_take_error\""))
+    assert(expanded.source.contains("priv __py_raw_scale: fn(x: Float, factor: Int) -[Unsafe, python.FFI(\"ops\")]> Float PythonError! {{"))
+    assert(expanded.source.contains("scale: fn(x: Float, factor: Int) -[python.FFI(\"ops\")]> Float PythonError! {{"))
+    assert(expanded.source.contains("#Unsafe(\"supervised Python worker isolates interpreter state and launders faults into PythonError\") {{"))
+    worker: py_bridge_render_worker(plan.functions)
+    assert(worker.contains("\"scale\": [\"float\", \"int\"]"))
+    assert(worker.contains("\"scale\": \"float\""))
+}
+
+#Test("python_bridge_rejects_async_variadic_and_untyped_declarations") {
+    async_res: PyBridge.parse("module: ops\nasync def fetch(n: int) -> int:\n")
+    assert(async_res.errors.len() > 0)
+    variadic_res: PyBridge.parse("module: ops\ndef bad(*args) -> int:\n")
+    assert(variadic_res.errors.len() > 0)
+    untyped_res: PyBridge.parse("module: ops\ndef bad(x) -> int:\n")
+    assert(untyped_res.errors.len() > 0)
+    reserved_res: PyBridge.parse("module: ops\ndef take_error() -> int:\n")
+    assert(reserved_res.errors.len() > 0)
+}

@@ -273,6 +273,8 @@ ir_merge_rows: fn(out: ^IRModule, parts: ^[IRModule], g: IRMerge, roots: [IRMerg
     // depends on which part built what. Each struct's members are also one
     // line each as the emission log prints them (X64Module.jet
     // ir_x64_log_fields), in merged row order.
+    // By merged struct row, the part whose field ranges it takes.
+    ^field_range_part: [Int:Int]{}
     loop part in 0..<parts.len() {
         // What each part lowered that a one-lineage layout rests on, all of
         // it: the build checks every mark (BuildPools.jet ir_pool_refuted),
@@ -290,6 +292,18 @@ ir_merge_rows: fn(out: ^IRModule, parts: ^[IRModule], g: IRMerge, roots: [IRMerg
         loop list in 0..<parts[part].member_start.len() {
             row: wanted.get(list) ?? skip
             out.debug_members[row] = ir_merge_members(^out, g, parts[part], part, list)
+        }
+        // Each merged struct row's field ranges (BuildTypes.jet
+        // ir_struct_row_laid), from the first part that holds any: the parts
+        // that interned one key laid it out alike, so one part's entries
+        // are every part's, and each (row, offset) is kept once.
+        loop entry in parts[part].field_ranges {
+            row: ir_merge_reached_type(g, part, entry.row)
+            if row < 0 { skip }
+            from: field_range_part.get(row) ?? part
+            if from != part { skip }
+            field_range_part[row] = part
+            out.field_ranges.push(IRPredicateFieldRange{row: row, offset: entry.offset, lo: entry.lo, hi: entry.hi, inline: entry.inline})
         }
         loop (local, element) in parts[part].list_elements {
             row: ir_merge_reached_type(g, part, local)

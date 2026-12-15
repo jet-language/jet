@@ -1,4 +1,4 @@
-// Shared structural collection checker and checked-tree producer. Zip and para_* stay
+// Shared structural collection checker and checked-tree producer. Zip and `.para()` stay
 // in their dedicated paths so their input-shape and crossing proofs are not duplicated.
 use jet_foundation.[
     ASTTables,
@@ -125,19 +125,28 @@ sema_call_collections_check_argument: fn(type_delta: ^[InternerDelta], tables: A
     // to a function value the same way.
     failure_open: check.context.callback_failure_open
     ^open_slot: false
-    if callback && types_view(program.registration_graph.interner, type_delta, required) == .Fn(_, required_ret, _, _, _, _) {
+    ^key_path_slot: false
+    if callback && types_view(program.registration_graph.interner, type_delta, required) == .Fn(req_params, required_ret, _, _, _, _) {
         is_lambda: if ast_over_expr_kind(tables, check.tables_own, argument.expr) == {
             .Lambda -> true
             .Str | .StrMatchLit | .BinMatchLit | .Int | .Float | .Bool | .Unit | .Char | .ListLit | .MemberSpread | .Spread | .MapLit | .Index | .Slice | .Range | .Ident | .Call | .Unary | .Binary | .CompareChain | .UnitLit | .Deref | .RawOf | .Copy | .Place | .Field | .OptField | .MethodCall | .OptMethodCall | .StructLit | .TypedLit | .EnumLit | .Tainted | .Present | .Absent | .Todo | .NoElse | .PatternTest | .Ok | .Err | .Try | .OrFallback | .If | .TupleLit | .CallValue | .PtrFromAddr | .ComptimeName | .Paren | .Pipe | .TypeValue -> sema_expr_is_bare_member_chain(tables, check.tables_own, argument.expr)
         }
         open_slot = (type_is_none(required_ret) || failure_open) && !is_lambda
+        key_path_slot = !open_slot && !is_lambda && req_params.len() == 1 && sema_key_path_expr_hint(^type_delta, tables, argument.expr, program, environment, check)
     }
     self_typed: !callback && sema_stmt_numeric_slot_self_typed(^type_delta, tables, argument.expr, required, program, environment, check)
-    checked: if {
-        open_slot || self_typed -> sema_check_expression(^type_delta, tables, argument.expr, type_none(), program, environment, ^check)
+    ^checked: if {
+        open_slot || key_path_slot || self_typed -> sema_check_expression(^type_delta, tables, argument.expr, type_none(), program, environment, ^check)
         callback -> sema_expression_lambda_collection_callback(^type_delta, tables, argument.expr, required, program, environment, ^check)
         // An open callback result is adopted here and checked below.
         else -> sema_check_expression(^type_delta, tables, argument.expr, required, program, environment, ^check)
+    }
+    if checked == None && callback && !open_slot && !key_path_slot && types_view(program.registration_graph.interner, type_delta, required) == .Fn(req_params, _, _, _, _, _) && req_params.len() == 1 && ast_over_expr_kind(tables, check.tables_own, argument.expr) != .Lambda && !sema_expr_is_bare_member_chain(tables, check.tables_own, argument.expr) {
+        ^kp_probe_diags: [Diagnostic]{}
+        if sema_probe_expression(^type_delta, tables, argument.expr, type_none(), program, environment, ^check, ^kp_probe_diags) == .Val(kp_probed) && !type_is_none(sema_key_path_resolve(^type_delta, kp_probed.ty, program, environment, check)) {
+            loop check.diagnostics.len() > reported { ^_: check.diagnostics.pop() }
+            checked = sema_check_expression(^type_delta, tables, argument.expr, type_none(), program, environment, ^check)
+        }
     }
     check.context.lambda_lending_views = previous_lending
     check.context.borrow_ctx = previous_borrow
@@ -146,7 +155,13 @@ sema_call_collections_check_argument: fn(type_delta: ^[InternerDelta], tables: A
     if !callback && !open_slot && !self_typed {
         sema_value_method_replace_mismatch(^type_delta, tables, argument.expr, method, index, required, reported, program, environment, ^check)
     }
-    value: checked ?? return None
+    ^value: checked ?? return None
+    if callback && types_view(program.registration_graph.interner, type_delta, required) == .Fn(req_params, _, _, _, _, _) && req_params.len() == 1 {
+        if !type_is_none(sema_key_path_resolve(^type_delta, value.ty, program, environment, check)) {
+            coerced_kp: sema_key_path_coerce_to_fn(^type_delta, ^^value, argument.span, program, environment, ^check) ?? return None
+            value = coerced_kp
+        }
+    }
     if self_typed { return sema_stmt_numeric_slot_value(^type_delta, value, required, program, environment, ^check) }
     if open_slot {
         if types_view(program.registration_graph.interner, type_delta, value.ty) == .Fn(_, _, _, _, _, _) { return Val(value) }
@@ -301,7 +316,7 @@ sema_call_collections_callback_return: fn(type_table: Interner, type_delta: [Int
 // literal lambda records its own propagation, and a written `Result` return is
 // projected onto the collection result.
 sema_call_collections_callback_takes_default_route: fn(type_table: Interner, type_delta: [InternerDelta], receiver: TypeID, method: String, callback: TExpr) -> Bool {
-    if callback.kind == .Lambda(_) { return false }
+    if callback.kind == .Lambda(_) || sema_key_path_is_coerced_reader(type_table, type_delta, callback) { return false }
     receiver_ty: sema_expr_unwrap_tag(type_table, type_delta, receiver)
     sequence: if types_view(type_table, type_delta, receiver_ty) == {
         .Option(_) | .Map(_, _, _) -> false
@@ -457,7 +472,7 @@ sema_call_try_builtin_collections: fn(type_delta: ^[InternerDelta], tables: ASTT
         }
     }
     ^updated_args: args
-    if method == "zip" || method == "zip_short" || method == "zip_pad" || method == "para_map" || method == "para_filter" || method == "para_partition" || method == "para_fold" {
+    if method == "zip" || method == "zip_short" || method == "zip_pad" {
         return SemaMethodSpecialCheck{handled: false, value: None}
     }
     if sema_call_collections_core_receiver(program.registration_graph.interner, type_delta, receiver_value.ty) == .Val(core_receiver) {

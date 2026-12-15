@@ -1,6 +1,7 @@
 // The Crew service adds tasks. A draft names its assignee and its steps;
 // whether the assignee is in the crew is a rule the draft can't check by
-// itself, so the method reports it as a field error of the draft.
+// itself, so the method reports it with `FieldChecks.over(draft)` at typed
+// `FieldPath<TaskDraft>` selectors.
 use app
 
 // One step of a task.
@@ -17,14 +18,14 @@ TaskDraft: struct {
 
 #Error
 TaskError: enum {
-    Invalid([FieldError]),
+    Invalid(ValidationError<TaskDraft>),
 }
 
 // What a failed add says: each field error's path and reason.
 reason: fn(error: TaskError) -> String {
     if error == {
-        .Invalid(errors) -> {
-            shown: [loop field in errors { "{field.path}: {field.reason}" }]
+        .Invalid(invalid) -> {
+            shown: [loop field in invalid.fields { "{field.path}: {field.reason}" }]
             shown.join("\n")
         }
     }
@@ -36,18 +37,14 @@ Crew: struct {
     // A signed-in caller adds a task: its assignee must be in the crew, and
     // each of its steps needs a title.
     #App.SignedIn add_task: fn(self, draft: TaskDraft) -> Int TaskError! {
-        ^errors: [FieldError]{}
+        ^checks: FieldChecks.over(draft)
         if draft.assignee == .Val(who) {
-            if !self.members.contains(who) {
-                errors.push(app.field_error(at: "assignee", reason: "Pick someone in this project."))
-            }
+            checks = checks.check(self.members.contains(who), at: .assignee, reason: "Pick someone in this project.")
         }
         loop (index, step) in draft.steps {
-            if step.title == "" {
-                errors.push(app.field_error(at: "steps[{index}].title", reason: "Give the step a title."))
-            }
+            checks = checks.check(step.title != "", at: .steps[index].title, reason: "Give the step a title.")
         }
-        if errors.len() > 0 { return Err(TaskError.Invalid(errors)) }
-        Ok(draft.steps.len())
+        checked: checks.finish() !! return Err(TaskError.Invalid(err))
+        Ok(checked.steps.len())
     }
 }

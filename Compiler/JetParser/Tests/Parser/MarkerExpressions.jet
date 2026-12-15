@@ -243,6 +243,25 @@ marked_at: fn(source: String, needle: String) -> Int {
     assert_eq(marked_targets(q, "Retry")[0].end, marked_at(absent, " ??"))
 }
 
+// A marker block in value position takes `!!` outside it as a marked operand
+// does, written bare or grouped in parentheses.
+#Test("fallback_operators_stay_outside_a_marker_block") {
+    grouped: marked_parse("run: fn() {{\n    x: (#Deadline(20ms) {{\n        fetch()\n    }}) !! 0\n}}\n")
+    init: marked_init(grouped)
+    assert(ast_expr_kind(grouped.program.tables, init) == .OrFallback, "`!!` takes the parenthesized block as its left side")
+    left: ast_expr_or_fallback(grouped.program.tables, init).value
+    assert(ast_expr_kind(grouped.program.tables, left) == .Paren, "the parentheses group the block")
+    block: marked_value(grouped, ast_expr_paren(grouped.program.tables, left).value)
+    assert(ast_expr_kind(grouped.program.tables, block) == .CallValue, "the block runs where it stands")
+    assert_eq(marked_site_targets(grouped, "Deadline", RuleSite.Block).len(), 1)
+    bare: marked_parse("run: fn() {{\n    x: #Deadline(20ms) {{\n        fetch()\n    }} !! 0\n}}\n")
+    bare_init: marked_init(bare)
+    assert(ast_expr_kind(bare.program.tables, bare_init) == .OrFallback, "`!!` stays outside the bare block")
+    bare_block: marked_value(bare, ast_expr_or_fallback(bare.program.tables, bare_init).value)
+    assert(ast_expr_kind(bare.program.tables, bare_block) == .CallValue)
+    assert_eq(marked_site_targets(bare, "Deadline", RuleSite.Block).len(), 1)
+}
+
 #Test("a_lambda_is_a_marked_operand") {
     source: `run: fn() { x: #Retry(3) fn() -> Int { 1 } }`
     p: marked_parse(source)

@@ -17,7 +17,6 @@ use jet_foundation.[
     ExprNode,
     Interner,
     InternerDelta,
-    Name,
     NameTable,
     ParamZone,
     PlaceAccess,
@@ -64,15 +63,14 @@ use jet_foundation.[
 ]
 
 // Built-in methods are positional. Zip labels name output fields rather than
-// parameters; `Map.merge`'s optional conflict callback and `para_map`'s limit
-// are the only labeled built-in method parameters.
+// parameters; `Map.merge`'s optional conflict callback is the only labeled
+// built-in method parameter (`.para(limit:)` is read in Calls/Concurrency.jet).
 sema_value_method_check_labels: fn(ast_names: NameTable, method: String, args: [CallArg], diagnostics: ^[Diagnostic]) -> Bool {
     if method == "zip" || method == "zip_short" || method == "zip_pad" { return true }
     ^valid: true
     loop (index, argument) in args {
         if argument.label == .Val(label) {
             if method == "merge" && index == 1 && ast_name_is(ast_names, label.name, "conflict") { skip }
-            if method == "para_map" && index == 1 && label.name == Name{id: U32{296}} { skip }
             fix: if method == "merge" && args.len() == 2 { "`{method}` accepts `conflict`" } else { "`{method}` takes no labeled arguments" }
             diagnostics.push(sema_error("E0764", label.span, "`{method}` has no parameter labeled `{ast_name_text(ast_names, label.name)}`", "a label binds an argument to the parameter of that name", fix))
             valid = false
@@ -280,6 +278,10 @@ sema_value_method_option_or_err: fn(type_delta: ^[InternerDelta], tables: ASTTab
 // receiver's `^` mark (`outcome.partial()`) names the outcome it reads. The
 // names are Syntax's METHOD_OUTCOME_PARTIAL/NOTES and FIELD_OUTCOME_PARTIAL/NOTES.
 sema_value_method_outcome_read: fn(type_delta: ^[InternerDelta], tables: ASTTables, receiver: ExprNode, method: String, method_span: Span, args: [CallArg], expected: TypeID, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> SemaMethodSpecialCheck {
+    // `.para()` chains are read from their written form before the receiver
+    // is checked (Calls/Concurrency.jet).
+    para: sema_call_concurrency_try_para(^type_delta, tables, receiver, method, method_span, args, expected, program, environment, ^check)
+    if para.handled { return para }
     partial: method == "partial"
     if args.len() != 0 || (!partial && method != "notes") {
         return SemaMethodSpecialCheck{handled: false, value: None}

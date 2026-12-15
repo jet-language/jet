@@ -68,6 +68,12 @@
 // the rewritten instructions; `f` and `s` stay one SSA form but for the
 // stop points gone (Opt.jet ir_opt_ssa then ranges the function once more).
 
+use {
+    jet_foundation.[TPredicateOrigin, TPredicateRule, TYPE_ID_BOOL, TYPE_ID_INT, TypeView, name_empty]
+    jet_sema.[sema_predicate_info, sema_predicate_int_domain]
+    predicate: core.predicate
+}
+
 // The sentinels: the ends of the inline Ints.
 IR_RANGE_LOW: -4611686018427387904
 
@@ -84,6 +90,17 @@ IR_RANGE_NARROW: 2
 IR_RANGE_DEPTH: 64
 
 IR_RANGE_VALUES: 20000
+
+// One integer range fact published by a type's `TTypeDef.predicates`
+// (`#Check`, `Int(lo..hi)` range fields) for the member at byte `offset`
+// of struct type row `row`.
+IRPredicateFieldRange: struct {
+    row: Int,
+    offset: Int,
+    lo: Int,
+    hi: Int,
+    inline: Bool,
+}
 
 IRRange: struct {
     known: Bool,
@@ -123,6 +140,12 @@ IRRanges: struct {
     // Per value: whether it is a load of a List header's length (its first
     // word), a count of elements held in memory.
     lengths: [Bool],
+    // Per value: whether a type or field predicate (`TTypeDef.predicates`,
+    // `InlineRange`) seeds its range, and that seeded range.
+    seeded: [Bool],
+    seed_lo: [Int],
+    seed_hi: [Int],
+    seed_inline: [Bool],
 }
 
 ir_range_top: fn() -> IRRange {
@@ -284,10 +307,127 @@ ir_range_length_load: fn(m: IRModule, f: IRFunction, at: Int) -> Bool {
     ir_module_type_view(m, ir_module_untag(m, ir_module_row_ty(m, row))) == .List(_)
 }
 
+// Converts integer bounds into an `IRRange` clamped to the inline sentinels,
+// marking it `inline` only when both ends are finite and inside
+// `[IR_RANGE_LOW, IR_RANGE_HIGH]`. None when unbounded on both sides or empty.
+ir_range_from_bounds: fn(lo_raw: Int, hi_raw: Int, has_lo: Bool, has_hi: Bool) -> IRRange? {
+    if !has_lo && !has_hi { return None }
+    if has_lo && has_hi && lo_raw > hi_raw { return None }
+    fits_lo: has_lo && lo_raw >= IR_RANGE_LOW && lo_raw <= IR_RANGE_HIGH
+    fits_hi: has_hi && hi_raw >= IR_RANGE_LOW && hi_raw <= IR_RANGE_HIGH
+    lo: if !has_lo || lo_raw < IR_RANGE_LOW { IR_RANGE_LOW } else if lo_raw > IR_RANGE_HIGH { IR_RANGE_HIGH } else { lo_raw }
+    hi: if !has_hi || hi_raw > IR_RANGE_HIGH { IR_RANGE_HIGH } else if hi_raw < IR_RANGE_LOW { IR_RANGE_LOW } else { hi_raw }
+    inline: fits_lo && fits_hi
+    if !inline && lo <= IR_RANGE_LOW && hi >= IR_RANGE_HIGH { return None }
+    Val(IRRange{known: true, lo: lo, hi: hi, inline: inline})
+}
+
+ir_range_seed: fn(r: IRRanges, value: Int) -> IRRange {
+    IRRange{known: true, lo: r.seed_lo[value], hi: r.seed_hi[value], inline: r.seed_inline[value]}
+}
+
+// The tighter intersection of `a` and seeded bound `b` (leaving `a` unchanged
+// if unknown or if the intersection would be empty).
+ir_range_intersect: fn(a: IRRange, b: IRRange) -> IRRange {
+    if !a.known || !b.known { return a }
+    lo: if b.lo > a.lo { b.lo } else { a.lo }
+    hi: if b.hi < a.hi { b.hi } else { a.hi }
+    if lo > hi { return a }
+    real_lo: ir_range_has_lo(a) || ir_range_has_lo(b)
+    real_hi: ir_range_has_hi(a) || ir_range_has_hi(b)
+    IRRange{known: true, lo: lo, hi: hi, inline: real_lo && real_hi}
+}
+
+// The integer range `rules` (`TTypeDef.predicates`: `#Check` and `Range`)
+// leave Int/Word field `field` via `sema_predicate_int_domain`; None when
+// unbounded on both sides.
+ir_range_predicate_bounds: fn(rules: [TPredicateRule], field: String) -> IRRange? {
+    if rules.len() == 0 { return None }
+    domain: sema_predicate_int_domain(rules, field, Int.MIN, Int.MAX)
+    ir_range_from_bounds(domain.low, domain.high, domain.low > Int.MIN, domain.high < Int.MAX)
+}
+
+// The integer range `rules` (`#Pre`/`#Post` or `distinct` rules whose names
+// are unbound captures) leave `name` via `core.predicate.int_domain`; None
+// when unbounded on both sides.
+ir_range_open_predicate_bounds: fn(rules: [TPredicateRule], name: String) -> IRRange? {
+    if rules.len() == 0 { return None }
+    opened: [loop rule in rules {
+        info: sema_predicate_info(rule)
+        predicate.PredicateInfo{origin: info.origin, site: "", path: "", message: "", expr: info.expr.opened("")}
+    }]
+    domain: predicate.int_domain(opened, name, Int.MIN, Int.MAX)
+    ir_range_from_bounds(domain.low, domain.high, domain.low > Int.MIN, domain.high < Int.MAX)
+}
+
+// Collects `IRPredicateFieldRange` entries for every non-boxed Int/Word member
+// of struct type row `struct_row` from its declaration's `predicates`.
+ir_range_collect_struct_predicates: fn(m: IRModule, struct_row: Int, predicates: [TPredicateRule], members: [IRMember]) -> [IRPredicateFieldRange] {
+    ^out: [IRPredicateFieldRange]{}
+    if predicates.len() == 0 { return out }
+    loop member in members {
+        if member.boxed || member.ty < 0 || member.ty >= m.types.len() { skip }
+        kind: m.types[member.ty].kind
+        if kind != .Int && kind != .Word { skip }
+        if ir_range_predicate_bounds(predicates, ir_name(m, member.name)) == .Val(bounds) {
+            out.push(IRPredicateFieldRange{row: struct_row, offset: member.offset, lo: bounds.lo, hi: bounds.hi, inline: bounds.inline})
+        }
+    }
+    out
+}
+
+// The range of a slot whose IRType retains `TypeView.InlineRange(_, lo, hi)`.
+ir_range_slot_inline_range: fn(m: IRModule, type_row: Int) -> IRRange? {
+    if ir_module_type_view(m, ir_module_untag(m, ir_module_row_ty(m, type_row))) == .InlineRange(_, lo, hi) {
+        return ir_range_from_bounds(lo, hi, true, true)
+    }
+    None
+}
+
+// Validators and decoders inspect values before their `#Check` invariants are
+// established, so OptRange never seeds predicate bounds inside them.
+ir_range_can_seed_function: fn(m: IRModule, f: IRFunction) -> Bool {
+    name: ir_name(m, f.name)
+    name != "validate" && name != "decode" && name != "decode_stored" && name != "__read"
+}
+
+// Per SSA value, whether any `Store` or `Offset` targets it in `f` (so a
+// piecemeal-constructed or field-borrowed aggregate is never seeded).
+ir_range_stored_bases: fn(f: IRFunction, s: IRSsa, count: Int) -> [Bool] {
+    ^stored: [Bool]{}
+    stored.try_reserve(count) !! ()
+    loop _ in 0..<count { stored.push(false) }
+    loop at in 0..<f.op.len() {
+        op: f.op[at]
+        if (op == .Store || op == .Offset) && s.use_a[at] >= 0 {
+            stored[ir_ssa_find(s, s.use_a[at])] = true
+        }
+    }
+    stored
+}
+
+ir_range_find_field_range: fn(field_ranges: [IRPredicateFieldRange], row: Int, offset: Int) -> IRRange? {
+    loop entry in field_ranges {
+        if entry.row == row && entry.offset == offset {
+            return Val(IRRange{known: true, lo: entry.lo, hi: entry.hi, inline: entry.inline})
+        }
+    }
+    None
+}
+
+// The integer facts of `f`, each field load of a struct row with a
+// `#Check` or `Int(lo..hi)` rule seeded with the range the rule leaves it
+// (`m.field_ranges`, BuildTypes.jet ir_struct_row_laid). Every value of such
+// a row keeps its rules: written code is proved (Refinement.jet) and Core's
+// generated bodies validate what they build.
 ir_opt_int_facts: fn(m: IRModule, f: ^IRFunction, s: ^IRSsa) -> Int {
+    ir_opt_int_facts_with_predicates(m, ^f, ^s, m.field_ranges)
+}
+
+ir_opt_int_facts_with_predicates: fn(m: IRModule, f: ^IRFunction, s: ^IRSsa, field_ranges: [IRPredicateFieldRange]) -> Int {
     count: s.val_slot.len()
     if count == 0 || count > IR_RANGE_VALUES { return 0 }
-    ^r: IRRanges{ranged: [Bool]{}, exact: [Bool]{}, unsigned: [Bool]{}, narrow: [Bool]{}, cap_lo: [Int]{}, cap_hi: [Int]{}, known: [Bool]{}, lo: [Int]{}, hi: [Int]{}, inline: [Bool]{}, cond: [Int]{}, holds: [Bool]{}, up: [Int]{}, home: [Int]{}, tested: [Bool]{}, lengths: [Bool]{}}
+    ^r: IRRanges{ranged: [Bool]{}, exact: [Bool]{}, unsigned: [Bool]{}, narrow: [Bool]{}, cap_lo: [Int]{}, cap_hi: [Int]{}, known: [Bool]{}, lo: [Int]{}, hi: [Int]{}, inline: [Bool]{}, cond: [Int]{}, holds: [Bool]{}, up: [Int]{}, home: [Int]{}, tested: [Bool]{}, lengths: [Bool]{}, seeded: [Bool]{}, seed_lo: [Int]{}, seed_hi: [Int]{}, seed_inline: [Bool]{}}
     r.ranged.try_reserve(count) !! ()
     r.exact.try_reserve(count) !! ()
     r.unsigned.try_reserve(count) !! ()
@@ -301,8 +441,14 @@ ir_opt_int_facts: fn(m: IRModule, f: ^IRFunction, s: ^IRSsa) -> Int {
     r.home.try_reserve(count) !! ()
     r.tested.try_reserve(count) !! ()
     r.lengths.try_reserve(count) !! ()
+    r.seeded.try_reserve(count) !! ()
+    r.seed_lo.try_reserve(count) !! ()
+    r.seed_hi.try_reserve(count) !! ()
+    r.seed_inline.try_reserve(count) !! ()
     char_len_id: ir_interned_name(m, "jet_char_len") ?? -2
     string_bytes_id: ir_interned_name(m, "jet_string_bytes") ?? -2
+    can_seed: ir_range_can_seed_function(m, f)
+    stored_bases: if can_seed && field_ranges.len() > 0 { ir_range_stored_bases(f, s, count) } else { [Bool]{} }
     ^any: false
     loop value in 0..<count {
         type_row: f.slot_type[s.val_slot[value]]
@@ -347,6 +493,22 @@ ir_opt_int_facts: fn(m: IRModule, f: ^IRFunction, s: ^IRSsa) -> Int {
             }
         }
         r.lengths.push(is_len)
+        ^seed: ir_range_none()
+        if can_seed && (exact || word) {
+            if ir_range_slot_inline_range(m, type_row) == .Val(slot_seed) { seed = slot_seed }
+            if field_ranges.len() > 0 && kind == .Def {
+                at: s.val_at[value]
+                if f.op[at] == .Load && f.a[at] >= 0 && f.a[at] < f.slot_type.len() && s.use_a[at] >= 0 && !stored_bases[ir_ssa_find(s, s.use_a[at])] {
+                    if ir_range_find_field_range(field_ranges, f.slot_type[f.a[at]], f.b[at]) == .Val(field_seed) {
+                        seed = if seed.known { ir_range_intersect(seed, field_seed) } else { field_seed }
+                    }
+                }
+            }
+        }
+        r.seeded.push(seed.known)
+        r.seed_lo.push(seed.lo)
+        r.seed_hi.push(seed.hi)
+        r.seed_inline.push(seed.inline)
     }
     if !any { return 0 }
     block_count: s.preds.len()
@@ -946,16 +1108,28 @@ ir_range_negate: fn(op: IROp) -> IROp {
 // constant, a copy or a phi already inside the type (its arithmetic wraps or
 // stops at its width, and a copy into it from a wider value truncates).
 ir_range_eval: fn(f: IRFunction, s: IRSsa, r: IRRanges, value: Int) -> IRRange {
-    if !r.narrow[value] { return ir_range_write(f, s, r, value) }
-    cap: ir_range_make(r.cap_lo[value], r.cap_hi[value])
-    kind: s.val_kind[value]
-    if kind != .Def && kind != .Phi { return cap }
-    if kind == .Def {
-        op: f.op[s.val_at[value]]
-        if op != .Const && op != .Copy && op != .Move { return cap }
+    ^got: ir_range_none()
+    if !r.narrow[value] {
+        got = ir_range_write(f, s, r, value)
+    } else {
+        cap: ir_range_make(r.cap_lo[value], r.cap_hi[value])
+        kind: s.val_kind[value]
+        if kind != .Def && kind != .Phi {
+            got = cap
+        } else if kind == .Def {
+            op: f.op[s.val_at[value]]
+            if op != .Const && op != .Copy && op != .Move {
+                got = cap
+            } else {
+                written: ir_range_write(f, s, r, value)
+                got = if written.known && (written.lo < cap.lo || written.hi > cap.hi) { cap } else { written }
+            }
+        } else {
+            written: ir_range_write(f, s, r, value)
+            got = if written.known && (written.lo < cap.lo || written.hi > cap.hi) { cap } else { written }
+        }
     }
-    got: ir_range_write(f, s, r, value)
-    if got.known && (got.lo < cap.lo || got.hi > cap.hi) { return cap }
+    if r.seeded[value] { return ir_range_intersect(got, ir_range_seed(r, value)) }
     got
 }
 
@@ -1825,4 +1999,174 @@ ir_range_fixed_kind: fn(f: IRFunction, s: IRSsa, used: Int) -> IRRange {
         7 -> ir_range_make(0, IR_RANGE_HIGH)
         else -> ir_range_none()
     }
+}
+
+#Test("Predicate bounds seed OptRange intervals from #Check, Range, and #Pre rules") {
+    rules: [TPredicateRule]{
+        TPredicateRule{origin: TPredicateOrigin.Range, site: "", path: "seats", message: "1 to 8", source: ".seats >= 1 && .seats <= 8"},
+        TPredicateRule{origin: TPredicateOrigin.Check, site: "age", path: "age", message: "adult", source: ". >= 18"},
+    }
+    seats: ir_range_predicate_bounds(rules, "seats") ?? panic("expected seats bounds")
+    assert_eq(seats.lo, 1)
+    assert_eq(seats.hi, 8)
+    assert(ir_range_inline(seats))
+    age: ir_range_predicate_bounds(rules, "age") ?? panic("expected age lower bound")
+    assert_eq(age.lo, 18)
+    assert(ir_range_has_lo(age))
+    assert(!ir_range_has_hi(age))
+    assert(!ir_range_inline(age))
+    assert(ir_range_predicate_bounds(rules, "other") == None)
+    pre_rules: [TPredicateRule]{
+        TPredicateRule{origin: TPredicateOrigin.Pre, site: "", path: "", message: "bounded", source: "idx >= 0 && idx < 4"},
+    }
+    idx: ir_range_open_predicate_bounds(pre_rules, "idx") ?? panic("expected pre bounds")
+    assert_eq(idx.lo, 0)
+    assert_eq(idx.hi, 3)
+    assert(ir_range_inline(idx))
+}
+
+#Test("OptRange eliminates checks on struct fields seeded from TTypeDef.predicates and skips validators and stored bases") {
+    ^m: ir_module_new()
+    int_row: ir_scalar_type_row(^m, TYPE_ID_INT)
+    bool_row: ir_scalar_type_row(^m, TYPE_ID_BOOL)
+    booking_tid: ir_module_type_make(^m, TypeView.Named{name: "Booking"})
+    booking_row: ir_intern_type(^m, "struct:Booking", IRType{ty: booking_tid, kind: IRTypeKind.Aggregate, size: 16, align: 8, class: IRClass.Pointer, signed: false, bits: 64, drop: name_empty()})
+    rules: [TPredicateRule]{
+        TPredicateRule{origin: TPredicateOrigin.Range, site: "", path: "seats", message: "1 to 8", source: ".seats >= 1 && .seats <= 8"},
+    }
+    members: [IRMember]{
+        IRMember{name: ir_name_of(^m, "id"), offset: 0, ty: int_row},
+        IRMember{name: ir_name_of(^m, "seats"), offset: 8, ty: int_row},
+    }
+    field_ranges: ir_range_collect_struct_predicates(m, booking_row, rules, members)
+    assert_eq(field_ranges.len(), 1)
+    assert_eq(field_ranges[0].offset, 8)
+
+    // Ordinary reader function: seats load is seeded to [1, 8] inline.
+    ^f: ir_function_new(^m, "read_seats", "read_seats", "read_seats", "", 1)
+    p_booking: ir_slot(^f, booking_row, IRSlotKind.Param, -1, 1)
+    s_seats: ir_slot(^f, int_row, IRSlotKind.Temp, -1, 1)
+    s_copy: ir_slot(^f, int_row, IRSlotKind.Temp, -1, 1)
+    s_zero: ir_slot(^f, int_row, IRSlotKind.Temp, -1, 1)
+    s_ten: ir_slot(^f, int_row, IRSlotKind.Temp, -1, 1)
+    s_one: ir_slot(^f, int_row, IRSlotKind.Temp, -1, 1)
+    s_sum: ir_slot(^f, int_row, IRSlotKind.Temp, -1, 1)
+    b_neg: ir_slot(^f, bool_row, IRSlotKind.Temp, -1, 1)
+    b_in: ir_slot(^f, bool_row, IRSlotKind.Temp, -1, 1)
+    _: ir_emit(^f, IROp.Load, s_seats, p_booking, 8, -1, 1)
+    copy_at: ir_emit(^f, IROp.Copy, s_copy, s_seats, -1, -1, 1)
+    _: ir_emit(^f, IROp.Const, s_zero, 0, -1, -1, 1)
+    _: ir_emit(^f, IROp.Const, s_ten, 10, -1, -1, 1)
+    _: ir_emit(^f, IROp.Const, s_one, 1, -1, -1, 1)
+    neg_at: ir_emit(^f, IROp.Lt, b_neg, s_seats, s_zero, -1, 1)
+    in_at: ir_emit(^f, IROp.Lt, b_in, s_seats, s_ten, -1, 1)
+    add_at: ir_emit(^f, IROp.Add, s_sum, s_copy, s_one, IR_OVERFLOW_TRAP, 1)
+    drop_at: ir_emit(^f, IROp.Drop, -1, s_seats, -1, -1, 1)
+    _: ir_emit(^f, IROp.Return, -1, s_sum, -1, -1, 1)
+    ^s: ir_ssa_build(f)
+    rewritten: ir_opt_int_facts_with_predicates(m, ^f, ^s, field_ranges)
+    assert(rewritten >= 5)
+    assert(f.op[copy_at] == .Move)
+    assert(f.op[neg_at] == .Const && f.a[neg_at] == 0)
+    assert(f.op[in_at] == .Const && f.a[in_at] == 1)
+    assert(f.c[add_at] == IR_OVERFLOW_WRAP)
+    assert(f.op[drop_at] == .Nop)
+
+    // Validator function: must NOT fold away `self.seats >= 1`.
+    ^vf: ir_function_new(^m, "validate", "Booking.validate", "Booking_validate", "", 1)
+    vp_booking: ir_slot(^vf, booking_row, IRSlotKind.Param, -1, 1)
+    vs_seats: ir_slot(^vf, int_row, IRSlotKind.Temp, -1, 1)
+    vs_one: ir_slot(^vf, int_row, IRSlotKind.Temp, -1, 1)
+    vb_ok: ir_slot(^vf, bool_row, IRSlotKind.Temp, -1, 1)
+    _: ir_emit(^vf, IROp.Load, vs_seats, vp_booking, 8, -1, 1)
+    _: ir_emit(^vf, IROp.Const, vs_one, 1, -1, -1, 1)
+    vchk_at: ir_emit(^vf, IROp.Ge, vb_ok, vs_seats, vs_one, -1, 1)
+    _: ir_emit(^vf, IROp.Return, -1, vb_ok, -1, -1, 1)
+    ^vs: ir_ssa_build(vf)
+    _: ir_opt_int_facts_with_predicates(m, ^vf, ^vs, field_ranges)
+    assert(vf.op[vchk_at] == .Ge)
+
+    // Stored base (e.g. inlined decode building struct via Store): must NOT seed.
+    ^sf: ir_function_new(^m, "build_raw", "build_raw", "build_raw", "", 1)
+    sp_booking: ir_slot(^sf, booking_row, IRSlotKind.Param, -1, 1)
+    sp_raw: ir_slot(^sf, int_row, IRSlotKind.Param, -1, 1)
+    ss_seats: ir_slot(^sf, int_row, IRSlotKind.Temp, -1, 1)
+    ss_one: ir_slot(^sf, int_row, IRSlotKind.Temp, -1, 1)
+    sb_ok: ir_slot(^sf, bool_row, IRSlotKind.Temp, -1, 1)
+    _: ir_emit(^sf, IROp.Store, -1, sp_booking, 8, sp_raw, 1)
+    _: ir_emit(^sf, IROp.Load, ss_seats, sp_booking, 8, -1, 1)
+    _: ir_emit(^sf, IROp.Const, ss_one, 1, -1, -1, 1)
+    schk_at: ir_emit(^sf, IROp.Ge, sb_ok, ss_seats, ss_one, -1, 1)
+    _: ir_emit(^sf, IROp.Return, -1, sb_ok, -1, -1, 1)
+    ^ss: ir_ssa_build(sf)
+    _: ir_opt_int_facts_with_predicates(m, ^sf, ^ss, field_ranges)
+    assert(sf.op[schk_at] == .Ge)
+
+    // Direct InlineRange slot type seeds parameter even without field_ranges.
+    range_tid: ir_module_type_make(^m, TypeView.InlineRange{base: TYPE_ID_INT, lo: 0, hi: 7})
+    range_row: ir_intern_type(^m, "range:0..7", IRType{ty: range_tid, kind: IRTypeKind.Int, size: 8, align: 8, class: IRClass.Integer, signed: true, bits: 64, drop: ir_name_of(^m, "jet_rt_int_drop")})
+    ^rf: ir_function_new(^m, "read_range", "read_range", "read_range", "", 1)
+    rp_idx: ir_slot(^rf, range_row, IRSlotKind.Param, -1, 1)
+    rs_eight: ir_slot(^rf, int_row, IRSlotKind.Temp, -1, 1)
+    rb_in: ir_slot(^rf, bool_row, IRSlotKind.Temp, -1, 1)
+    _: ir_emit(^rf, IROp.Const, rs_eight, 8, -1, -1, 1)
+    rchk_at: ir_emit(^rf, IROp.Lt, rb_in, rp_idx, rs_eight, -1, 1)
+    _: ir_emit(^rf, IROp.Return, -1, rb_in, -1, -1, 1)
+    ^rs: ir_ssa_build(rf)
+    _: ir_opt_int_facts(m, ^rf, ^rs)
+    assert(rf.op[rchk_at] == .Const && rf.a[rchk_at] == 1)
+}
+
+// `seat.slot` read and checked against a 4-slot list (`slot >= 0`,
+// `slot < 4`) in a fresh function named `name`: the function and the two
+// comparisons' instructions.
+priv ir_range_test_slot_reader: fn(m: ^IRModule, seat_row: Int, int_row: Int, bool_row: Int, name: String) -> {f: IRFunction, low_at: Int, high_at: Int} {
+    ^f: ir_function_new(^m, name, name, name, "", 1)
+    p_seat: ir_slot(^f, seat_row, IRSlotKind.Param, -1, 1)
+    s_slot: ir_slot(^f, int_row, IRSlotKind.Temp, -1, 1)
+    s_zero: ir_slot(^f, int_row, IRSlotKind.Temp, -1, 1)
+    s_four: ir_slot(^f, int_row, IRSlotKind.Temp, -1, 1)
+    b_low: ir_slot(^f, bool_row, IRSlotKind.Temp, -1, 1)
+    b_high: ir_slot(^f, bool_row, IRSlotKind.Temp, -1, 1)
+    _: ir_emit(^f, IROp.Load, s_slot, p_seat, 0, -1, 1)
+    _: ir_emit(^f, IROp.Const, s_zero, 0, -1, -1, 1)
+    _: ir_emit(^f, IROp.Const, s_four, 4, -1, -1, 1)
+    low_at: ir_emit(^f, IROp.Ge, b_low, s_slot, s_zero, -1, 1)
+    high_at: ir_emit(^f, IROp.Lt, b_high, s_slot, s_four, -1, 1)
+    _: ir_emit(^f, IROp.Return, -1, b_high, -1, -1, 1)
+    {f: f, low_at: low_at, high_at: high_at}
+}
+
+#Test("A #Check field range decides the bounds checks on a read of that field") {
+    ^m: ir_module_new()
+    int_row: ir_scalar_type_row(^m, TYPE_ID_INT)
+    bool_row: ir_scalar_type_row(^m, TYPE_ID_BOOL)
+    seat_tid: ir_module_type_make(^m, TypeView.Named{name: "Seat"})
+    seat_row: ir_intern_type(^m, "struct:Seat", IRType{ty: seat_tid, kind: IRTypeKind.Aggregate, size: 8, align: 8, class: IRClass.Pointer, signed: false, bits: 64, drop: name_empty()})
+    // `#Check(.slot >= 0 && .slot <= 3, "one of four slots")` above `Seat`.
+    rules: [TPredicateRule]{
+        TPredicateRule{origin: TPredicateOrigin.Check, site: "", path: "", message: "one of four slots", source: ".slot >= 0 && .slot <= 3"},
+    }
+    members: [IRMember]{IRMember{name: ir_name_of(^m, "slot"), offset: 0, ty: int_row}}
+    field_ranges: ir_range_collect_struct_predicates(m, seat_row, rules, members)
+    assert_eq(field_ranges.len(), 1)
+    assert_eq(field_ranges[0].lo, 0)
+    assert_eq(field_ranges[0].hi, 3)
+    assert(field_ranges[0].inline)
+
+    // Seeded with the rule, both checks are decided true.
+    ^seeded: ir_range_test_slot_reader(^m, seat_row, int_row, bool_row, "slot_seeded")
+    ^seeded_ssa: ir_ssa_build(seeded.f)
+    _: ir_opt_int_facts_with_predicates(m, ^seeded.f, ^seeded_ssa, field_ranges)
+    assert(seeded.f.op[seeded.low_at] == .Const && seeded.f.a[seeded.low_at] == 1)
+    assert(seeded.f.op[seeded.high_at] == .Const && seeded.f.a[seeded.high_at] == 1)
+
+    // The module entry seeds the module's own field ranges
+    // (ir_opt_int_facts reads `m.field_ranges`): both checks are decided.
+    m.field_ranges = field_ranges.copy()
+    ^entry: ir_range_test_slot_reader(^m, seat_row, int_row, bool_row, "slot_entry")
+    ^entry_ssa: ir_ssa_build(entry.f)
+    _: ir_opt_int_facts(m, ^entry.f, ^entry_ssa)
+    assert(entry.f.op[entry.low_at] == .Const && entry.f.a[entry.low_at] == 1)
+    assert(entry.f.op[entry.high_at] == .Const && entry.f.a[entry.high_at] == 1)
 }

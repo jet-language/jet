@@ -95,22 +95,46 @@ Terms such as stream, reader and event are used as
   changing it `State.Replace`, so a pure `-[]>` function that does either is
   `E0740`; `#Memo` functions cannot do either (`E0938`). A browser
   refuses task groups, so on the web only the main task touches a global; a
-  `#run` value's group workers, `#Task` branches and `para_*` workers read
+  `#run` value's group workers, `#Task` branches and `.para()` workers read
   globals while building as they do at run time. `jet test` resets mutable
   module globals, `Shared{...}` holders and `#Memo` caches between tests, which
   run in separate processes by default and in one process under `--serial`,
   so tests never leak state across runs. See
   [`Examples/Concurrency/GlobalStateSafety.jet`](../../../Examples/Concurrency/GlobalStateSafety.jet).
 - **Typed key paths (`KeyPath<T, V>`):** The prelude's `KeyPath<T, V>` is a
-  compiler-checked, copyable path to a stored field or nested stored-field
-  chain on struct `T` (or shared field on an enum). Leading-dot selectors
-  (`.title`, `.address.city`) construct a `KeyPath<T, V>` wherever expected,
-  and `KeyPath<T, V>{.address.city}` constructs one explicitly. Key paths
-  support `root[path]`, `root[path] = v`, `root[path] += delta`, `.get(root)`,
-  `.set(^root, v)`, `.modify(^root, f)`, `.then(next)`, `.name()`,
-  `.segments()`, `Equatable`, and `Display`, and power
+  pure (`-[]>`), compiler-checked, copyable static descriptor for a stored
+  field or nested stored-field chain on struct `T` (or shared field on an
+  enum). Leading-dot selectors (`.title`, `.address.city`) construct a
+  `KeyPath<T, V>` wherever expected, and `KeyPath<T, V>{.address.city}`
+  constructs one explicitly. Key paths support pure `root[path]`,
+  `root[path] = v`, `root[path] += delta`, `.get(root)`, `.set(^root, v)`,
+  `.modify(^root, f)`, `.then(next)`, `.name()`, `.segments()`, `Equatable`,
+  and `Display`; coerce directly to `fn(T) -[]> V` wherever a key or projection
+  callback is expected (including `list.sort_by(path)`, `list.map(path)`, and
+  `Query.sort_by(path)`); widen implicitly to `FieldPath<T>`; and power
   `#EveryField(of: T, except: [.cache])`. See
   [`Examples/Types/KeyPaths.jet`](../../../Examples/Types/KeyPaths.jet).
+- **Typed field paths (`FieldPath<T>`), validation, and shallow patches:** The
+  prelude's `FieldPath<T>` is a compiler-checked, copyable field address inside
+  `T` for validation and error reporting without promising a total getter or
+  setter. Leading-dot selectors (including dynamic list-index steps such as
+  `.steps[i].title`, formatted as `"steps[{i}].title"`) construct `FieldPath<T>`
+  wherever expected, and `FieldPath<T>{.steps[i].title}` constructs one
+  explicitly; `FieldPath<T>` provides `.name()`, `.segments()`, `Equatable`,
+  and `Display`, and any `KeyPath<T, V>` widens to `FieldPath<T>`.
+  `FieldChecks.over(value).check(holds, at: .steps[i].title, reason: "…").finish()`
+  checks `at:` as `FieldPath<T>` and returns `T ValidationError<T>!`.
+  `ValidationError<T>` (`core.encoding.validate`) and
+  `WebFormActionError<Model>` (`core.web.forms`) query errors by `FieldPath`
+  via `.errors_at(path)` and `.has_error_at(path)` (plus
+  `.with_error_at(path, message)` on `WebFormActionError<Model>`), and wire
+  `FieldError` values match typed paths via `err.is_at<T>(.steps[i].title)` or
+  `err.is_at(path)` with a typed `FieldPath<T>` / `KeyPath<T, V>`. On
+  `#Patchable` structs, the generated `T.Patch` supports shallow
+  `patch.set(.field, value)` (lowering to `patch.field = Val(value)` and
+  refusing multi-segment or indexed paths). See
+  [`Examples/Data/Validate.jet`](../../../Examples/Data/Validate.jet) and
+  [`Examples/Apps/Web/AppFieldErrors.jet`](../../../Examples/Apps/Web/AppFieldErrors.jet).
 
 ## Collection operations
 
@@ -633,9 +657,9 @@ The built-module inventory is a source-facing registry, not a missing-domain led
 - `core.encoding.ini`
 - `core.encoding.migration` — `Migration`: library DSL for published `#Codable(published)` record migrations (`rename`, `remove`, `add`, `change`), read by the compiler before builds compare schema snapshots (see [`Docs/Spec/spec.md`](../spec.md#published-schemas-and-migrations))
 - `core.encoding.msgpack`
-- `core.encoding.patchable`
+- `core.encoding.patchable` — `#Patchable` struct marker generating nested `T.Patch` (each stored field wrapped `?` with default `None`), `t.apply(patch)` (`T ValidationError<T>!` when `T` has `Validate`, e.g. `#Check` rules), `T.diff(new, old)`, `patch.merge(other)`, and shallow `patch.set(.field, value)` (`patch.field = Val(value)`; multi-segment or indexed paths are refused)
 - `core.encoding.plist`
-- `core.encoding.validate`
+- `core.encoding.validate` — `Validate` trait, `FieldChecks<T>` builder (`FieldChecks.over(value).check(holds, at: .steps[i].title, reason: "…").finish()`), and `ValidationError<T>` (`errors_at`, `has_error_at`, `form_errors`) keyed by `FieldPath<T>` (see [`Examples/Data/Validate.jet`](../../../Examples/Data/Validate.jet))
 - `core.effects` — `#Effect` provider traits, host defaults (`default:`), per-operation leaf bounds on `FS`, `Env`, and `DB`, and pure deterministic test fakes for `Time`, `FS`, `Rand`, `Env`, `IO`, `Log`, `Net`, `DB`, `Exec`, and `Secret`, swappable via `#Context(...)` with static effect discharge (see [`Examples/ErrorsAndEffects/Effects/EffectProviderTraits.jet`](../../../Examples/ErrorsAndEffects/Effects/EffectProviderTraits.jet) and [`Examples/ErrorsAndEffects/Effects/ServiceEffectProviders.jet`](../../../Examples/ErrorsAndEffects/Effects/ServiceEffectProviders.jet))
 - `core.encoding.json`
 - `core.encoding.jsonl`
@@ -726,7 +750,7 @@ The built-module inventory is a source-facing registry, not a missing-domain led
 - `core.browser.storage.local`
 - `core.browser.storage.session`
 - `core.web.devserver`
-- `core.web.forms`
+- `core.web.forms` — headless typed forms (`WebFormTyped<Model>`), `#Check`/range predicate enforcement, and typed `WebFormActionError<Model>` (`errors_at`, `has_error_at`, `with_error_at` taking `FieldPath<Model>`)
 - `core.web.query`
 - `core.web.router`
 - `core.web.store`
@@ -989,7 +1013,6 @@ and prints the declared line to use.
 ### `app`
 
 ```text
-field_error: fn(at: String, reason: String) -> FieldError
 new_id: fn() -[Rand, Time]> String
 notices: fn() -> [Notice]
 remote: fn<S>(service: ^^S, client: String{""}) -> Remote<S>
@@ -3228,7 +3251,7 @@ lift: fn(source: String, subject: String, captures: [PredicateCapture]?) -> Pred
 sql_fix: fn() -> String
 sql_where: fn(expr: PredicateExpr, prefix: String) -> PredicateSQL PredicateSQLError!
 sql_check: fn(rule: PredicateInfo, prefix: String) -> String?
-json_schema_field: fn(rules: [PredicateInfo], field: String) -> String
+json_schema_field: fn(rules: [PredicateInfo], field: String, list_items: Bool{false}) -> String
 json_schema_object: fn(rules: [PredicateInfo]) -> String
 schema_line: fn(rule: PredicateInfo) -> String
 int_domain: fn(rules: [PredicateInfo], field: String, low: Int, high: Int) -> {low: Int, high: Int}
@@ -3606,7 +3629,6 @@ guided_page: fn<E>(title: String, fields: [GuidedField], check: fn(Int, String) 
 read_all_input: fn() -[IO, Time.Wait]> String IOError!
 read_until: fn(delimiter: String) -[IO, Time.Wait]> String IOError!
 take_bytes: fn(n: Int) -[IO, Time.Wait]> [U8] IOError!
-take_within: fn(n: Int, wait: Duration) -[IO, Time.Wait]> [U8]? IOError!
 binread: fn(path: String) -[FS, IO, Time.Wait]> [U8] IOError!
 binwrite: fn(path: String, bytes: [U8]) -[FS, IO, Time.Wait]> IOError!
 confirm: fn(prompt: String) -[IO, Time.Wait, Context.Read, State.Replace]> Bool
@@ -4263,11 +4285,11 @@ typed: fn<Model>(form_input: WebFormInput, action: String) -> WebFormTyped<Model
 typed_set: fn<Model, T>(form: ^WebFormTyped<Model>, key_path: KeyPath<Model, T>, value: String) WebFormError!
 typed_set_async_validator: fn<Model, T, E>(form: ^WebFormTyped<Model>, key_path: KeyPath<Model, T>, timing: WebFormValidationTiming, delay_ms: Int, validator: fn(String) E!) (E | WebFormError)!
 typed_set_action: fn<Model, E>(form: WebFormTyped<Model>, handler: fn(WebFormDecodedInput) -> String E!) E!
-action_error: fn() -> WebFormActionError
-action_field_error: fn(error: WebFormActionError, field_name: String, message: String) -> WebFormActionError
-action_form_error: fn(error: WebFormActionError, message: String) -> WebFormActionError
-action_checked: fn<Model: Validate>(value: Model) -> Model WebFormActionError!
-action_validation: fn(failed: ValidationError) -> WebFormActionError
+action_error: fn<Model>() -> WebFormActionError<Model>
+action_field_error: fn<Model>(error: WebFormActionError<Model>, field_name: String, message: String) -> WebFormActionError<Model>
+action_form_error: fn<Model>(error: WebFormActionError<Model>, message: String) -> WebFormActionError<Model>
+action_checked: fn<Model: Validate>(value: Model) -> Model WebFormActionError<Model>!
+action_validation: fn<Model>(failed: ValidationError<Model>) -> WebFormActionError<Model>
 typed_blur: fn<Model, T>(form: ^WebFormTyped<Model>, key_path: KeyPath<Model, T>) WebFormError!
 typed_validate: fn<Model>(form: ^WebFormTyped<Model>) WebFormError!
 typed_validate_async: fn<Model>(form: WebFormTyped<Model>) -> WebFormValidation<Model>

@@ -1,0 +1,87 @@
+// core.compiler.foreign_link — typed native link requests emitted by external
+// foreign bridge packages through `ExpandItems.expand_data`.
+//
+// `ExpandItems.expand_data` stays pure (`-[]>`): it declares typed link inputs
+// and compile-time provenance identity (bridge version, DSL/source digest,
+// target, headers, and archive/library names) without running external tools.
+// The build stage resolves declared `package.jet` `deps:` and authorized
+// `build.jet` producers under `Exec` and `FS`, folding toolchain and header
+// fingerprints into archive provenance alone (Jet source stays uncached).
+
+/// How a foreign bridge's native library is resolved at link time.
+ForeignLinkKind: enum {
+    /// A static archive from a declared path dependency or generated archive.
+    Static,
+    /// A system or nixpkgs dependency declared in `package.jet` (`c@system`, `c@nixpkgs:<attr>`).
+    System,
+    /// A native archive produced by an authorized `build.jet` step.
+    BuildArtifact,
+}
+
+/// One typed native link request emitted by a foreign bridge's `expand_data`.
+///
+/// ```jet
+/// req: ForeignLinkRequest{library: "ops", dep_key: "ops", kind: ForeignLinkKind.Static, bridge_package: "python", bridge_version: "0.1.0", target: "x86_64-unknown-linux-gnu"}
+/// req.resolved_dep_key() // => ops
+/// ```
+ForeignLinkRequest: struct {
+    /// Logical foreign library name bound by the bridge.
+    library: String,
+    /// Dependency key matching `package.jet` `deps:` (defaults to `library` when empty).
+    dep_key: String{""},
+    /// Resolution mode: static path/archive, system/nixpkgs dep, or build artifact.
+    kind: ForeignLinkKind{ForeignLinkKind.Static},
+    /// Archive path or build-artifact key when linking a static archive.
+    archive: String{""},
+    /// Header paths or header digests participating in native archive provenance.
+    headers: [String]{[String]{}},
+    /// Typed native library search directories.
+    search_paths: [String]{[String]{}},
+    /// Direct native library names required by this bridge.
+    direct_links: [String]{[String]{}},
+    /// Transitive native library names required by this bridge.
+    transitive_links: [String]{[String]{}},
+    /// Typed linker arguments produced by an authorized native build step.
+    link_args: [String]{[String]{}},
+    /// Bridge package name (for example `c`, `python`, or `rust`).
+    bridge_package: String{""},
+    /// Bridge package version folded into archive provenance.
+    bridge_version: String{""},
+    /// Compile-time digest of the DSL body or bound foreign source inputs.
+    source_digest: String{""},
+    /// Target triple (`#build.target.triple`) this link request targets.
+    target: String{""},
+    /// Native toolchain and header fingerprint folded into archive provenance.
+    toolchain_fingerprint: String{""},
+
+    /// The `package.jet` dependency key for this request (`dep_key` when set, else `library`).
+    resolved_dep_key: fn(self) -[]> String {
+        if self.dep_key != "" { "{self.dep_key}" } else { "{self.library}" }
+    }
+
+    /// Canonical kind label used in driver archive provenance keys.
+    kind_name: fn(self) -[]> String {
+        if self.kind == {
+            .Static -> "static"
+            .System -> "system"
+            .BuildArtifact -> "build_artifact"
+        }
+    }
+
+    /// Deterministic archive-provenance identity string for this request.
+    cache_identity: fn(self) -[]> String {
+        dep: self.resolved_dep_key()
+        kind: self.kind_name()
+        headers: self.headers.join(",")
+        search: self.search_paths.join(",")
+        direct: self.direct_links.join(",")
+        transitive: self.transitive_links.join(",")
+        args: self.link_args.join(",")
+        "lib={self.library};dep={dep};kind={kind};archive={self.archive};headers={headers};search={search};direct={direct};transitive={transitive};args={args};bridge={self.bridge_package}@{self.bridge_version};digest={self.source_digest};target={self.target};toolchain={self.toolchain_fingerprint}"
+    }
+}
+
+/// A batch of typed native link requests emitted by one bridge expansion.
+ForeignLinkPlan: struct {
+    requests: [ForeignLinkRequest]{[ForeignLinkRequest]{}},
+}

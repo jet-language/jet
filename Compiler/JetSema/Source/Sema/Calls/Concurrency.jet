@@ -1,8 +1,9 @@
-// Structural checking for the core sender and parallel List adapters.
+// Structural checking for the core sender and the `.para()` parallel plane.
 //
-// The root method dispatcher owns evaluation of the receiver; this helper is
-// called with its checked value and only claims methods backed by exact core
-// registration facts or intrinsic List receiver types.
+// The root method dispatcher owns evaluation of a sender's receiver; this
+// helper is called with its checked value and only claims methods backed by
+// exact core registration facts. A `.para()` chain is read from its written
+// form before the dispatcher checks a receiver (sema_call_concurrency_try_para).
 use jet_foundation.[
     ast_over_name_text,
     name_empty,
@@ -31,12 +32,15 @@ use jet_foundation.[
     ast_over_expr_int,
     ast_over_expr_kind,
     ast_over_expr_lambda,
+    ast_over_expr_method_call,
     ast_over_expr_paren,
     ast_over_expr_place,
     ast_over_expr_span,
     ast_over_expr_source_span,
     ast_over_expr_str,
     ast_over_expr_unary,
+    ast_view_owned,
+    sema_collection_kind,
     TYPE_ID_BOOL,
     TYPE_ID_INT,
     TYPE_ID_NEVER,
@@ -46,6 +50,7 @@ use jet_foundation.[
     InternerDelta,
     interner,
     type_is_none,
+    type_is_string_view_element,
     type_none,
     type_syntax,
     type_view,
@@ -65,22 +70,29 @@ sema_call_concurrency_label: fn(ast_names: NameTable, argument: CallArg) -> Stri
 }
 
 sema_call_concurrency_check_labels: fn(ast_names: NameTable, method: String, args: [CallArg], span: Span, diagnostics: ^[Diagnostic]) {
-    loop (index, argument) in args {
+    loop argument in args {
         label: sema_call_concurrency_label(ast_names, argument) ?? skip
-        if method == "para_map" && index == 1 && label == "limit" { skip }
         label_span: if argument.label == {
             .Val(value) -> value.span
             .None -> argument.span
         }
-        diagnostics.push(sema_error("E0764", label_span, "`{method}` has no parameter labeled `{label}`", "a label binds an argument to the parameter of that name", if method == "para_map" { "`para_map` accepts `limit` on its optional second argument" } else { "`{method}` takes no labeled arguments" }))
+        diagnostics.push(sema_error("E0764", label_span, "`{method}` has no parameter labeled `{label}`", "a label binds an argument to the parameter of that name", "`{method}` takes no labeled arguments"))
     }
 }
 
+// The item a `.para()` source splits by index: a list's, a fixed-size list's,
+// or a list view's (`View<T>`/`ViewMut<T>` share the List header the parallel
+// walk reads). A text view is not a list of items.
 sema_call_concurrency_list_element: fn(type_table: Interner, type_delta: [InternerDelta], ty: TypeID) -> TypeID {
     if types_view(type_table, type_delta, ty) == {
         .List(element) | .FixedList(element, _) -> element
         .Tagged(_, inner) -> sema_call_concurrency_list_element(type_table, type_delta, inner)
-        .Int | .Float | .Bool | .String | .Char | .Map(_, _, _) | .Shared(_) | .Option(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .Named(_) | .Never | .Apply(_, _) | .TraitObject(_) | .Tuple(_) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> type_none()
+        .Apply(name, args) -> {
+            if (name != "View" && name != "ViewMut") || args.len() != 1 { return type_none() }
+            if type_is_string_view_element(types_syntax(type_table, type_delta, args[0])) { return type_none() }
+            args[0]
+        }
+        .Int | .Float | .Bool | .String | .Char | .Map(_, _, _) | .Shared(_) | .Option(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .Named(_) | .Never | .TraitObject(_) | .Tuple(_) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> type_none()
     }
 }
 
@@ -186,8 +198,8 @@ sema_call_concurrency_names_module_function: fn(scopes: SemaScopeTable, name: St
     scopes.bindings[index].frame == 0 && scopes.bindings[index].symbol.kind == SymbolKind.Function
 }
 
-// A callback slot whose result is open (`ret: None`: `para_map`'s mapper,
-// `para_fold`'s seed) adopts the callback's own result, as a collection
+// A callback slot whose result is open (`ret: None`: a `.para().map` mapper,
+// a `.para().fold` seed) adopts the callback's own result, as a collection
 // callback does; its parameters still have to fit. A lambda whose written
 // parameter types differ from the slot's checks on its own types and is one
 // argument mismatch (E0108), shown with the slot's `result` when the caller
@@ -330,124 +342,285 @@ sema_call_concurrency_check_sender: fn(type_delta: ^[InternerDelta], tables: AST
     SemaMethodSpecialCheck{handled: true, value: checked}
 }
 
-sema_call_concurrency_parallel: fn(type_delta: ^[InternerDelta], tables: ASTTables, receiver: ExprNode, receiver_value: TExpr, method: String, args: [CallArg], span: Span, expected: TypeID, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> SemaMethodSpecialCheck {
+// The worker limit a `.lazy().para()` without `limit:` hands its chain:
+// BuildParallel's PARA_EVERY_WORKER, more workers than any host has, so the
+// walk gets every available one.
+SEMA_PARA_EVERY_WORKER: 1073741824
+
+// A written `.para(...)` call: the source it splits (the receiver of
+// `.lazy()` for the fused plane, with `lazy` true), its arguments and span.
+SemaParaCall: struct {
+    source: ExprNode,
+    lazy: Bool,
+    args: [CallArg],
+    span: Span,
+}
+
+// A fused chain: the `.lazy().para(...)` it grows from and the `.map` and
+// `.filter` stages written on it, outermost first.
+SemaParaChain: struct {
+    para: SemaParaCall,
+    stages: [ExprNode],
+}
+
+// A checked `.fold(seed, step, merge)` on the parallel plane: its
+// accumulator and the one Err its callbacks can fail with.
+SemaParaFold: struct {
+    accumulator: TypeID,
+    error: TypeID,
+}
+
+sema_call_concurrency_method_named: fn(program: SemaProgramTables, tables: ASTTables, check: SemaBodyCheck, expr: ExprNode, name: String) -> Bool {
+    if !(ast_over_expr_kind(tables, check.tables_own, expr) == .MethodCall) { return false }
+    sema_name_text(program, check.context, ast_over_expr_method_call(tables, check.tables_own, expr).method) == name
+}
+
+// `.para(args)` written on `receiver`; `xs.lazy().para(...)` reads as the
+// fused plane over `xs`.
+sema_call_concurrency_para_on: fn(program: SemaProgramTables, tables: ASTTables, check: SemaBodyCheck, receiver: ExprNode, args: ^^[CallArg], span: Span) -> SemaParaCall {
+    if sema_call_concurrency_method_named(program, tables, check, receiver, "lazy") && ast_over_expr_method_call(tables, check.tables_own, receiver).args.len() == 0 {
+        source: ast_over_expr_method_call(tables, check.tables_own, receiver).receiver
+        return SemaParaCall{source: ExprNode{id: source.id}, lazy: true, args: args, span: span}
+    }
+    SemaParaCall{source: ExprNode{id: receiver.id}, lazy: false, args: args, span: span}
+}
+
+// The `.para(...)` call `expr` is, or None.
+sema_call_concurrency_para_call: fn(program: SemaProgramTables, tables: ASTTables, check: SemaBodyCheck, expr: ExprNode) -> SemaParaCall? {
+    if !sema_call_concurrency_method_named(program, tables, check, expr, "para") { return None }
+    receiver: ast_over_expr_method_call(tables, check.tables_own, expr).receiver
+    args: ast_view_owned(ast_over_expr_method_call(tables, check.tables_own, expr).args)
+    span: ast_over_expr_method_call(tables, check.tables_own, expr).method_span
+    Val(sema_call_concurrency_para_on(program, tables, check, receiver, args, span))
+}
+
+// The fused chain a call on `receiver` reads: `receiver` is `.map`/`.filter`
+// stages over `xs.lazy().para(...)`, or that call itself; None otherwise.
+sema_call_concurrency_para_chain: fn(program: SemaProgramTables, tables: ASTTables, check: SemaBodyCheck, receiver: ExprNode) -> SemaParaChain? {
+    ^stages: [ExprNode]{}
+    ^at: ExprNode{id: receiver.id}
+    loop !sema_call_concurrency_method_named(program, tables, check, at, "para") {
+        if !sema_call_concurrency_method_named(program, tables, check, at, "map") && !sema_call_concurrency_method_named(program, tables, check, at, "filter") { return None }
+        stages.push(ExprNode{id: at.id})
+        inner: ast_over_expr_method_call(tables, check.tables_own, at).receiver
+        at = ExprNode{id: inner.id}
+    }
+    para: sema_call_concurrency_para_call(program, tables, check, at) ?? return None
+    if !para.lazy { return None }
+    Val(SemaParaChain{para: para, stages: stages})
+}
+
+// `.para()` chains, read from their written form before the dispatcher
+// checks a receiver: `.para(...)` is no value of its own, so the call after
+// it decides what runs on the workers. Only built-in sources are claimed; a
+// type with its own `para` method keeps it.
+sema_call_concurrency_try_para: fn(type_delta: ^[InternerDelta], tables: ASTTables, receiver: ExprNode, method: String, method_span: Span, args: [CallArg], expected: TypeID, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> SemaMethodSpecialCheck {
+    if method == "para" {
+        return sema_call_concurrency_para_alone(^type_delta, tables, receiver, args, method_span, program, environment, ^check)
+    }
+    if !(ast_over_expr_kind(tables, check.tables_own, receiver) == .MethodCall) { return SemaMethodSpecialCheck{handled: false, value: None} }
+    if sema_call_concurrency_method_named(program, tables, check, receiver, "para") {
+        para: sema_call_concurrency_para_call(program, tables, check, receiver) ?? return SemaMethodSpecialCheck{handled: false, value: None}
+        if !para.lazy {
+            return sema_call_concurrency_para_adapter(^type_delta, tables, para, method, args, method_span, expected, program, environment, ^check)
+        }
+    }
+    chain: sema_call_concurrency_para_chain(program, tables, check, receiver) ?? return SemaMethodSpecialCheck{handled: false, value: None}
+    sema_call_concurrency_para_fused(^type_delta, tables, chain, method, args, method_span, expected, program, environment, ^check)
+}
+
+// Whether a probed `.para()` source is built in yet has no indexed items to
+// split: another collection, a text view, an iterator, a range or a channel
+// handle.
+sema_call_concurrency_para_unsplittable: fn(type_table: Interner, type_delta: [InternerDelta], ty: TypeID) -> Bool {
+    if type_is_none(ty) { return false }
+    inner: sema_expr_unwrap_tag(type_table, type_delta, ty)
+    if sema_collection_kind(type_table, type_delta, inner) == .Val(_) { return true }
+    if types_view(type_table, type_delta, inner) == .InlineRange(_, _, _) { return true }
+    if types_view(type_table, type_delta, inner) == TypeView.Named{name: "Range"} { return true }
+    sema_builtin_handle_owner(type_table, type_delta, inner) == .Val(_)
+}
+
+// `.para()` on a source that is no list: refused (E0311) when the source is
+// built in, else left to the source type's own methods.
+sema_call_concurrency_para_refused: fn(type_delta: ^[InternerDelta], tables: ASTTables, para: SemaParaCall, probed: TypeID, args: [CallArg], program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> SemaMethodSpecialCheck {
+    if !sema_call_concurrency_para_unsplittable(program.registration_graph.interner, type_delta, probed) {
+        return SemaMethodSpecialCheck{handled: false, value: None}
+    }
+    sema_handle_infer_args(^type_delta, tables, para.args, program, environment, ^check)
+    sema_handle_infer_args(^type_delta, tables, args, program, environment, ^check)
+    called: if para.lazy { "`.lazy().para()`" } else { "`.para()`" }
+    type_table: program.registration_graph.interner
+    shown: sema_type_show(type_table, type_delta, probed)
+    range: types_view(type_table, type_delta, sema_expr_unwrap_tag(type_table, type_delta, probed)) == TypeView.Named{name: "Range"}
+    fix: if range { "Build a list from the range first (`ids: [loop i in 0..<n {{ i }}]`), then call `ids.para()`" } else { "Collect the items into a list first, for example `items.to_list().para()`" }
+    check.diagnostics.push(sema_error("E0311", para.span, "{called} can't split `{shown}`", "`.para()` hands each worker a range of indices into its source, so the source must be a list, a fixed-size list or a list view; an iterator, a range, a channel or another collection gives its items one at a time", fix))
+    SemaMethodSpecialCheck{handled: true, value: None}
+}
+
+// `xs.para(...)` or `xs.lazy().para(...)` read as the whole call: no
+// adapter or chain end follows it.
+sema_call_concurrency_para_alone: fn(type_delta: ^[InternerDelta], tables: ASTTables, receiver: ExprNode, args: [CallArg], span: Span, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> SemaMethodSpecialCheck {
+    para: sema_call_concurrency_para_on(program, tables, check, receiver, [CallArg]{}, span)
+    probed: sema_expr_probe_type(^type_delta, tables, para.source, false, program, environment, ^check)
+    if type_is_none(sema_call_concurrency_list_element(program.registration_graph.interner, type_delta, probed)) {
+        return sema_call_concurrency_para_refused(^type_delta, tables, para, probed, args, program, environment, ^check)
+    }
+    sema_handle_infer_args(^type_delta, tables, args, program, environment, ^check)
+    if para.lazy {
+        check.diagnostics.push(sema_error("E0311", span, "`.lazy().para()` starts a parallel chain and is not a value", "A `.lazy().para()` chain runs its `.map` and `.filter` stages on workers only once `.to_list()` or `.fold(seed, step, merge)` ends it", "End the chain with `.to_list()` or `.fold(seed, step, merge)`"))
+    } else {
+        check.diagnostics.push(sema_error("E0311", span, "`.para()` is an adapter and not a value", "`.para()` only says how the call after it runs: that `.map`, `.filter`, `.partition` or `.fold` spreads over workers", "Follow `.para()` with `.map(f)`, `.filter(p)`, `.partition(p)` or `.fold(seed, step, merge)`"))
+    }
+    SemaMethodSpecialCheck{handled: true, value: None}
+}
+
+// A `.para()` source, checked as a read receiver.
+sema_call_concurrency_para_source: fn(type_delta: ^[InternerDelta], tables: ASTTables, para: SemaParaCall, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> TExpr? {
+    check.scopes.ownership_call_depth += 1
+    checked: sema_check_expression(^type_delta, tables, para.source, type_none(), program, environment, ^check)
+    check.scopes.ownership_call_depth -= 1
+    source: checked ?? return None
+    if !sema_ownership_check_call_receiver(^type_delta, tables, program, environment, ^check, para.source, AccessConvention.Read, para.span) { return None }
+    Val(source)
+}
+
+// The `limit:` of a `.para(...)` call, checked as an Int and pushed onto
+// `limits`; with `always`, an unwritten limit is pushed as every worker.
+// False when the call's arguments are refused.
+sema_call_concurrency_para_limit: fn(type_delta: ^[InternerDelta], tables: ASTTables, para: SemaParaCall, always: Bool, limits: ^[TExpr], program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> Bool {
+    if para.args.len() == 0 {
+        if always { limits.push(sema_tree_node(program.registration_graph.interner, type_delta, TYPE_ID_INT, TExprKind.IntLit{value: SEMA_PARA_EVERY_WORKER, width: None}, para.span)) }
+        return true
+    }
+    if para.args.len() > 1 {
+        sema_handle_infer_args(^type_delta, tables, para.args, program, environment, ^check)
+        check.diagnostics.push(sema_error("E0104", para.span, "`.para` received {para.args.len()} arguments; expected at most 1", "`.para(limit: n)` takes only the most workers the call may use", "Pass one `limit: n`, or nothing to use every available worker"))
+        return false
+    }
+    label: sema_call_concurrency_label(program.registration_graph.interner.names, para.args[0]) ?? "limit"
+    if label != "limit" {
+        sema_handle_infer_args(^type_delta, tables, para.args, program, environment, ^check)
+        label_span: if para.args[0].label == {
+            .Val(written) -> written.span
+            .None -> para.args[0].span
+        }
+        check.diagnostics.push(sema_error("E0764", label_span, "`.para` has no parameter labeled `{label}`", "a label binds an argument to the parameter of that name", "`.para` takes one parameter, `limit`"))
+        return false
+    }
+    limit: sema_call_concurrency_check_value(^type_delta, tables, para.args[0], TYPE_ID_INT, program, environment, ^check) ?? return false
+    limits.push(limit)
+    true
+}
+
+// The E0104 for a parallel `.fold` given a start and a step but no merge,
+// whose types can't say how two chunks' results combine.
+sema_call_concurrency_missing_merge: fn(type_delta: ^[InternerDelta], tables: ASTTables, called: String, args: [CallArg], span: Span, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) {
+    sema_handle_infer_args(^type_delta, tables, args, program, environment, ^check)
+    check.diagnostics.push(sema_error("E0104", span, "`.{called}` received a start and a step but no merge", "Each worker folds its own chunk, so a third function, `fn(Acc, Acc) -> Acc`, combines the chunks' results; the step's types don't say how to combine two results", "Pass the function that combines two chunk results as the third argument, for example `xs.{called}(fn() {{ 0 }}, fn(acc, x) {{ acc + x }}, fn(left, right) {{ left + right }})`"))
+}
+
+// `xs.para(limit?)` then `.map(f)`, `.filter(p)`, `.partition(p)` or
+// `.fold(seed, step, merge)`: the callbacks run on workers over index ranges
+// of `xs`, and a written limit is the call's last operand.
+sema_call_concurrency_para_adapter: fn(type_delta: ^[InternerDelta], tables: ASTTables, para: SemaParaCall, method: String, args: [CallArg], span: Span, expected: TypeID, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> SemaMethodSpecialCheck {
+    probed: sema_expr_probe_type(^type_delta, tables, para.source, false, program, environment, ^check)
+    if type_is_none(sema_call_concurrency_list_element(program.registration_graph.interner, type_delta, probed)) {
+        return sema_call_concurrency_para_refused(^type_delta, tables, para, probed, args, program, environment, ^check)
+    }
+    if method != "map" && method != "filter" && method != "partition" && method != "fold" {
+        sema_handle_infer_args(^type_delta, tables, para.args, program, environment, ^check)
+        sema_handle_infer_args(^type_delta, tables, args, program, environment, ^check)
+        check.diagnostics.push(sema_error("E0311", span, "`.para()` has no method `{method}`", "`.para()` is no list of its own: it runs the one `.map`, `.filter`, `.partition` or `.fold` written after it on workers", "Call `.{method}` on the list itself, or follow `.para()` with `.map`, `.filter`, `.partition` or `.fold`"))
+        return SemaMethodSpecialCheck{handled: true, value: None}
+    }
+    receiver_value: sema_call_concurrency_para_source(^type_delta, tables, para, program, environment, ^check) ?? return SemaMethodSpecialCheck{handled: true, value: None}
+    ^limits: [TExpr]{}
+    if !sema_call_concurrency_para_limit(^type_delta, tables, para, false, ^limits, program, environment, ^check) {
+        sema_handle_infer_args(^type_delta, tables, args, program, environment, ^check)
+        return SemaMethodSpecialCheck{handled: true, value: None}
+    }
     element: sema_call_concurrency_list_element(program.registration_graph.interner, type_delta, receiver_value.ty)
-    if type_is_none(element) { return SemaMethodSpecialCheck{handled: false, value: None} }
-    sema_call_concurrency_check_labels(program.registration_graph.interner.names, method, args, span, ^check.diagnostics)
-    if !sema_ownership_check_call_receiver(^type_delta, tables, program, environment, ^check, receiver, AccessConvention.Read, span) {
+    called: "para().{method}"
+    sema_call_concurrency_check_labels(program.registration_graph.interner.names, ".{called}", args, span, ^check.diagnostics)
+    if method == "fold" && args.len() == 2 {
+        sema_call_concurrency_missing_merge(^type_delta, tables, called, args, span, program, environment, ^check)
         return SemaMethodSpecialCheck{handled: true, value: None}
     }
-    expected_count: if method == {
-        "para_map" -> if {
-            args.len() == 2 -> 2
-            else -> 1
-        }
-        "para_fold" -> 3
-        else -> 1
-    }
-    if method == "para_fold" && args.len() == 2 {
-        loop argument in args { ^_: sema_check_expression(^type_delta, tables, argument.expr, type_none(), program, environment, ^check) }
-        check.diagnostics.push(sema_error("E0104", span, "`para_fold` received a start and a step but no merge", "Each worker folds its own chunk, so a third function, `fn(Acc, Acc) -> Acc`, combines the chunks' results; the step's types don't say how to combine two results", "Pass the function that combines two chunk results as the third argument, for example `xs.para_fold(fn() {{ 0 }}, fn(acc, x) {{ acc + x }}, fn(left, right) {{ left + right }})`"))
+    expected_count: if method == "fold" { 3 } else { 1 }
+    if args.len() != expected_count {
+        sema_handle_infer_args(^type_delta, tables, args, program, environment, ^check)
+        check.diagnostics.push(sema_error("E0104", span, "`.{called}` received {args.len()} arguments; expected {expected_count}", "parallel collection adapters have a fixed callback contract", "check the number of callbacks accepted by `.{called}`"))
         return SemaMethodSpecialCheck{handled: true, value: None}
     }
-    if args.len() != expected_count || (method == "para_map" && args.len() > 2) {
-        loop argument in args { ^_: sema_check_expression(^type_delta, tables, argument.expr, type_none(), program, environment, ^check) }
-        expected_description: if method == {
-            "para_map" -> "1 or 2"
-            "para_fold" -> "3"
-            else -> "1"
-        }
-        check.diagnostics.push(sema_error("E0104", span, "`{method}` received {args.len()} arguments; expected {expected_description}", "parallel collection adapters have a fixed callback contract", "check the number of callbacks accepted by `.{method}`"))
-        return SemaMethodSpecialCheck{handled: true, value: None}
-    }
-
     ^typed: [TExpr]{}
-    ^result_type: TYPE_ID_UNIT
-    if method == {
-        "para_map" -> {
-            callback: sema_call_concurrency_infer_callback(^type_delta, tables, args[0], [TypeID]{element}, method, 0, type_none(), program, environment, ^check) ?? return SemaMethodSpecialCheck{handled: true, value: None}
-            ^_: sema_call_concurrency_check_parallel_callback(^type_delta, tables, callback, args[0].expr, program, environment, ^check)
-            ^callback_result: TYPE_ID_UNIT
-            ^callback_error: Type?{None}
-            ret: sema_call_signature_return(program.registration_graph.interner, type_delta, callback.ty)
-            if !type_is_none(ret) {
-                callback_result = sema_call_concurrency_success_type(program.registration_graph.interner, type_delta, ret)
-                if types_view(program.registration_graph.interner, type_delta, sema_expr_unwrap_tag(program.registration_graph.interner, type_delta, ret)) == .Result(_, error) && error != (TYPE_ID_NEVER) {
-                    callback_error = Val(types_syntax(program.registration_graph.interner, type_delta, error))
-                }
-            }
-            typed.push(callback)
-            result_type = types_make(program.registration_graph.interner, ^type_delta, TypeView.List{element: callback_result})
-            sema_call_concurrency_reject_parallel_type(type_delta, "item", element, span, program, environment, ^check)
-            sema_call_concurrency_reject_parallel_type(type_delta, "result", result_type, span, program, environment, ^check)
-            if args.len() == 2 {
-                limit: sema_call_concurrency_check_value(^type_delta, tables, args[1], TYPE_ID_INT, program, environment, ^check) ?? return SemaMethodSpecialCheck{handled: true, value: None}
-                typed.push(limit)
-            }
-            operation: TClosureOp.ParaMap
-            // A fallible callback's failure leaves the call. The
-            // call is the Result of the mapped List (the lowest-index Err when
-            // any item fails), and the dispatcher's auto-propagation inserts its
-            // Try, as for a fallible `map` (TryMap).
-            call_type: if callback_error == .Val(error) {
-            err_id: types_intern_syntax(program.registration_graph.interner, ^type_delta, error)
-            types_make(program.registration_graph.interner, ^type_delta, TypeView.Result{ok: result_type, err: err_id})
-        } else { result_type }
-            built: sema_tree_node(program.registration_graph.interner, type_delta, call_type, TExprKind.ClosureMethod{receiver: receiver_value.copy(), operation: operation, args: typed}, span)
-            checked: sema_expression_call_expected(^type_delta, built, expected, program, environment, ^check)
-            return SemaMethodSpecialCheck{handled: true, value: checked}
-        }
-        "para_filter" | "para_partition" -> {
-            // The result slot stays open so a fallible predicate checks; its
-            // success must be Bool.
-            callback: sema_call_concurrency_infer_callback(^type_delta, tables, args[0], [TypeID]{element}, method, 0, TYPE_ID_BOOL, program, environment, ^check) ?? return SemaMethodSpecialCheck{handled: true, value: None}
-            makes_callback: sema_call_concurrency_callback_makes(^type_delta, callback.ty, [TypeID]{element}, TYPE_ID_BOOL, args[0].span, program, environment, ^check)
-            ^_: sema_call_concurrency_check_parallel_callback(^type_delta, tables, callback, args[0].expr, program, environment, ^check)
-            if !makes_callback { return SemaMethodSpecialCheck{handled: true, value: None} }
-            // As for para_map, a fallible predicate's failure
-            // leaves the call, which is the Result of the selection.
-            callback_error: sema_call_concurrency_callback_error(program.registration_graph.interner, type_delta, callback.ty)
-            typed.push(callback)
-            if method == "para_filter" {
-                result_type = types_make(program.registration_graph.interner, ^type_delta, TypeView.List{element: element})
-                sema_call_concurrency_reject_parallel_type(type_delta, "item", element, span, program, environment, ^check)
-                sema_call_concurrency_reject_parallel_type(type_delta, "result", result_type, span, program, environment, ^check)
-                operation: TClosureOp.ParaFilter
-                return sema_call_concurrency_parallel_result(^type_delta, receiver_value, operation, typed, result_type, callback_error, span, expected, program, environment, ^check)
-            }
-            list_elem: types_make(program.registration_graph.interner, ^type_delta, TypeView.List{element: element})
-            fields: [TypeIDTupleField]{TypeIDTupleField{name: "false_", ty: list_elem}, TypeIDTupleField{name: "true_", ty: list_elem}}
-            result_type = types_make(program.registration_graph.interner, ^type_delta, TypeView.Tuple{fields: fields})
-            sema_call_concurrency_reject_parallel_type(type_delta, "item", element, span, program, environment, ^check)
-            sema_call_concurrency_reject_parallel_type(type_delta, "result", result_type, span, program, environment, ^check)
-            operation: TClosureOp.ParaPartition
-            return sema_call_concurrency_parallel_result(^type_delta, receiver_value, operation, typed, result_type, callback_error, span, expected, program, environment, ^check)
-        }
-        else -> {}
+    if method == "fold" {
+        folded: sema_call_concurrency_para_fold(^type_delta, tables, args, element, called, span, ^typed, program, environment, ^check) ?? return SemaMethodSpecialCheck{handled: true, value: None}
+        typed.extend(limits)
+        sema_call_concurrency_reject_parallel_type(type_delta, "item", element, span, program, environment, ^check)
+        sema_call_concurrency_reject_parallel_type(type_delta, "result", folded.accumulator, span, program, environment, ^check)
+        return sema_call_concurrency_parallel_result(^type_delta, receiver_value, TClosureOp.ParaFold, typed, folded.accumulator, folded.error, span, expected, program, environment, ^check)
     }
+    // A mapper's result slot is open; a predicate's stays open too so a
+    // fallible predicate checks, and its success must be Bool.
+    mapping: method == "map"
+    slot: if mapping { type_none() } else { TYPE_ID_BOOL }
+    callback: sema_call_concurrency_infer_callback(^type_delta, tables, args[0], [TypeID]{element}, called, 0, slot, program, environment, ^check) ?? return SemaMethodSpecialCheck{handled: true, value: None}
+    makes_callback: if mapping { true } else { sema_call_concurrency_callback_makes(^type_delta, callback.ty, [TypeID]{element}, TYPE_ID_BOOL, args[0].span, program, environment, ^check) }
+    ^_: sema_call_concurrency_check_parallel_callback(^type_delta, tables, callback, args[0].expr, program, environment, ^check)
+    if !makes_callback { return SemaMethodSpecialCheck{handled: true, value: None} }
+    // A fallible callback's failure leaves the call, which is the Result of
+    // its value (the lowest-index Err when any item fails), as for a
+    // fallible `map` (TryMap).
+    failure: sema_call_concurrency_callback_error(program.registration_graph.interner, type_delta, callback.ty)
+    ^result_type: TYPE_ID_UNIT
+    if mapping {
+        ret: sema_call_signature_return(program.registration_graph.interner, type_delta, callback.ty)
+        mapped: if type_is_none(ret) { TYPE_ID_UNIT } else { sema_call_concurrency_success_type(program.registration_graph.interner, type_delta, ret) }
+        result_type = types_make(program.registration_graph.interner, ^type_delta, TypeView.List{element: mapped})
+    } else if method == "filter" {
+        result_type = types_make(program.registration_graph.interner, ^type_delta, TypeView.List{element: element})
+    } else {
+        list_elem: types_make(program.registration_graph.interner, ^type_delta, TypeView.List{element: element})
+        fields: [TypeIDTupleField]{TypeIDTupleField{name: "false_", ty: list_elem}, TypeIDTupleField{name: "true_", ty: list_elem}}
+        result_type = types_make(program.registration_graph.interner, ^type_delta, TypeView.Tuple{fields: fields})
+    }
+    typed.push(callback)
+    typed.extend(limits)
+    sema_call_concurrency_reject_parallel_type(type_delta, "item", element, span, program, environment, ^check)
+    sema_call_concurrency_reject_parallel_type(type_delta, "result", result_type, span, program, environment, ^check)
+    operation: if mapping { TClosureOp.ParaMap } else if method == "filter" { TClosureOp.ParaFilter } else { TClosureOp.ParaPartition }
+    sema_call_concurrency_parallel_result(^type_delta, receiver_value, operation, typed, result_type, failure, span, expected, program, environment, ^check)
+}
 
+// `.fold(seed, step, merge)` on the parallel plane over `element` items,
+// pushing the three checked callbacks onto `typed`. Each worker folds its
+// 64-item chunk from a fresh `seed()` and `merge` joins the chunks up a
+// fixed tree, so the seed is a function and the three share one failure
+// domain: every fallible callback's Err is the call's.
+sema_call_concurrency_para_fold: fn(type_delta: ^[InternerDelta], tables: ASTTables, args: [CallArg], element: TypeID, called: String, span: Span, typed: ^[TExpr], program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> SemaParaFold? {
     if sema_call_concurrency_value_seed(tables, check.tables_own, args[0].expr) == .Val(constant) {
-        loop argument in args { ^_: sema_check_expression(^type_delta, tables, argument.expr, type_none(), program, environment, ^check) }
+        sema_handle_infer_args(^type_delta, tables, args, program, environment, ^check)
         seed_error: sema_call_concurrency_value_seed_diagnostic(tables, args[0].expr, constant, program, environment, check)
         check.diagnostics.push(seed_error)
-        return SemaMethodSpecialCheck{handled: true, value: None}
+        return None
     }
-    seed: sema_call_concurrency_infer_callback(^type_delta, tables, args[0], [TypeID]{}, method, 0, type_none(), program, environment, ^check) ?? return SemaMethodSpecialCheck{handled: true, value: None}
+    seed: sema_call_concurrency_infer_callback(^type_delta, tables, args[0], [TypeID]{}, called, 0, type_none(), program, environment, ^check) ?? return None
     ^_: sema_call_concurrency_check_parallel_callback(^type_delta, tables, seed, args[0].expr, program, environment, ^check)
     ^accumulator: TYPE_ID_UNIT
-    ret2: sema_call_signature_return(program.registration_graph.interner, type_delta, seed.ty)
-    if !type_is_none(ret2) {
-        accumulator = sema_call_concurrency_success_type(program.registration_graph.interner, type_delta, ret2)
+    seed_ret: sema_call_signature_return(program.registration_graph.interner, type_delta, seed.ty)
+    if !type_is_none(seed_ret) {
+        accumulator = sema_call_concurrency_success_type(program.registration_graph.interner, type_delta, seed_ret)
     }
     // Each slot is checked even after an earlier one fails, and the fold's
     // result still crosses the worker boundary.
-    step_checked: sema_call_concurrency_infer_callback(^type_delta, tables, args[1], [TypeID]{accumulator, element}, method, 1, accumulator, program, environment, ^check)
+    step_checked: sema_call_concurrency_infer_callback(^type_delta, tables, args[1], [TypeID]{accumulator, element}, called, 1, accumulator, program, environment, ^check)
     ^makes_step: false
     if step_checked == .Val(checked_step) {
         makes_step = sema_call_concurrency_callback_makes(^type_delta, checked_step.ty, [TypeID]{accumulator, element}, accumulator, args[1].span, program, environment, ^check)
         ^_: sema_call_concurrency_check_parallel_callback(^type_delta, tables, checked_step, args[1].expr, program, environment, ^check)
     }
-    merge_checked: sema_call_concurrency_infer_callback(^type_delta, tables, args[2], [TypeID]{accumulator, accumulator}, method, 2, accumulator, program, environment, ^check)
+    merge_checked: sema_call_concurrency_infer_callback(^type_delta, tables, args[2], [TypeID]{accumulator, accumulator}, called, 2, accumulator, program, environment, ^check)
     ^makes_merge: false
     if merge_checked == .Val(checked_merge) {
         makes_merge = sema_call_concurrency_callback_makes(^type_delta, checked_merge.ty, [TypeID]{accumulator, accumulator}, accumulator, args[2].span, program, environment, ^check)
@@ -456,35 +629,161 @@ sema_call_concurrency_parallel: fn(type_delta: ^[InternerDelta], tables: ASTTabl
     if !makes_step || !makes_merge {
         sema_call_concurrency_reject_parallel_type(type_delta, "item", element, span, program, environment, ^check)
         sema_call_concurrency_reject_parallel_type(type_delta, "result", accumulator, span, program, environment, ^check)
-        return SemaMethodSpecialCheck{handled: true, value: None}
+        return None
     }
-    step: step_checked ?? return SemaMethodSpecialCheck{handled: true, value: None}
-    merge: merge_checked ?? return SemaMethodSpecialCheck{handled: true, value: None}
+    step: step_checked ?? return None
+    merge: merge_checked ?? return None
+    base: typed.len()
     typed.push(seed)
     typed.push(step)
     typed.push(merge)
-    // One failure domain for the fold: every fallible callback's Err is the
-    // call's.
     ^fold_error: type_none()
     loop index in 0..<3 {
-        error2: sema_call_concurrency_callback_error(program.registration_graph.interner, type_delta, typed[index].ty)
-        if !type_is_none(error2) {
-            if !type_is_none(fold_error) {
-                if fold_error != error2 {
-                    check.diagnostics.push(sema_type_mismatch(^type_delta, fold_error, error2, args[index].span, program))
-                    return SemaMethodSpecialCheck{handled: true, value: None}
-                }
+        failure: sema_call_concurrency_callback_error(program.registration_graph.interner, type_delta, typed[base + index].ty)
+        if !type_is_none(failure) {
+            if !type_is_none(fold_error) && fold_error != failure {
+                check.diagnostics.push(sema_type_mismatch(^type_delta, fold_error, failure, args[index].span, program))
+                return None
             }
-            fold_error = error2
+            fold_error = failure
         }
     }
-    result_type = accumulator
-    sema_call_concurrency_reject_parallel_type(type_delta, "item", element, span, program, environment, ^check)
-    sema_call_concurrency_reject_parallel_type(type_delta, "result", result_type, span, program, environment, ^check)
-    sema_call_concurrency_parallel_result(^type_delta, receiver_value, TClosureOp.ParaFold, typed, result_type, fold_error, span, expected, program, environment, ^check)
+    Val(SemaParaFold{accumulator: accumulator, error: fold_error})
 }
 
-// A `para_fold` start written as a plain value: Val(true) for a constant (a
+// Check every argument of the chain's stages from source-order index `from`
+// on, so a refused chain still reports its callbacks' own errors.
+sema_call_concurrency_para_discard_stages: fn(type_delta: ^[InternerDelta], tables: ASTTables, chain: SemaParaChain, from: Int, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) {
+    count: chain.stages.len()
+    loop at in from..<count {
+        stage_args: ast_view_owned(ast_over_expr_method_call(tables, check.tables_own, chain.stages[count - 1 - at]).args)
+        sema_handle_infer_args(^type_delta, tables, stage_args, program, environment, ^check)
+    }
+}
+
+// `xs.lazy().para(limit?)`, its `.map(f)`/`.filter(p)` stages, then
+// `.to_list()` or `.fold(seed, step, merge)`: one fused pass per chunk runs
+// every stage on each item, and every stage callback crosses to the workers
+// (ParallelWorker). The checked call is a ParaMap over `xs` whose operands
+// are the limit (always present), then a kind (0 map, 1 filter) and
+// callback per stage; a fold is a ParaFold whose three callbacks come first.
+// Every fallible stage and fold callback shares one Err.
+sema_call_concurrency_para_fused: fn(type_delta: ^[InternerDelta], tables: ASTTables, chain: SemaParaChain, method: String, args: [CallArg], span: Span, expected: TypeID, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> SemaMethodSpecialCheck {
+    probed: sema_expr_probe_type(^type_delta, tables, chain.para.source, false, program, environment, ^check)
+    if type_is_none(sema_call_concurrency_list_element(program.registration_graph.interner, type_delta, probed)) {
+        if sema_call_concurrency_para_unsplittable(program.registration_graph.interner, type_delta, probed) {
+            sema_call_concurrency_para_discard_stages(^type_delta, tables, chain, 0, program, environment, ^check)
+        }
+        return sema_call_concurrency_para_refused(^type_delta, tables, chain.para, probed, args, program, environment, ^check)
+    }
+    if method != "to_list" && method != "fold" {
+        sema_handle_infer_args(^type_delta, tables, chain.para.args, program, environment, ^check)
+        sema_call_concurrency_para_discard_stages(^type_delta, tables, chain, 0, program, environment, ^check)
+        sema_handle_infer_args(^type_delta, tables, args, program, environment, ^check)
+        what: if method == "map" || method == "filter" { "this `.lazy().para()` chain has no end" } else { "a `.lazy().para()` chain has no method `{method}`" }
+        check.diagnostics.push(sema_error("E0311", span, what, "A `.lazy().para()` chain runs its `.map` and `.filter` stages fused on workers, and only `.to_list()` or `.fold(seed, step, merge)` ends it", "End the chain with `.to_list()` or `.fold(seed, step, merge)`, then use the list or value it makes"))
+        return SemaMethodSpecialCheck{handled: true, value: None}
+    }
+    receiver_value: sema_call_concurrency_para_source(^type_delta, tables, chain.para, program, environment, ^check) ?? return SemaMethodSpecialCheck{handled: true, value: None}
+    ^limits: [TExpr]{}
+    if !sema_call_concurrency_para_limit(^type_delta, tables, chain.para, true, ^limits, program, environment, ^check) {
+        sema_call_concurrency_para_discard_stages(^type_delta, tables, chain, 0, program, environment, ^check)
+        sema_handle_infer_args(^type_delta, tables, args, program, environment, ^check)
+        return SemaMethodSpecialCheck{handled: true, value: None}
+    }
+    element: sema_call_concurrency_list_element(program.registration_graph.interner, type_delta, receiver_value.ty)
+    sema_call_concurrency_reject_parallel_type(type_delta, "item", element, span, program, environment, ^check)
+    ^current: element
+    ^stage_error: type_none()
+    ^stages: [TExpr]{}
+    count: chain.stages.len()
+    loop at in 0..<count {
+        node: ExprNode{id: chain.stages[count - 1 - at].id}
+        stage_method: sema_name_text(program, check.context, ast_over_expr_method_call(tables, check.tables_own, node).method)
+        stage_args: ast_view_owned(ast_over_expr_method_call(tables, check.tables_own, node).args)
+        stage_span: ast_over_expr_method_call(tables, check.tables_own, node).method_span
+        filtering: stage_method == "filter"
+        called: "lazy().para().{stage_method}"
+        sema_call_concurrency_check_labels(program.registration_graph.interner.names, ".{called}", stage_args, stage_span, ^check.diagnostics)
+        if stage_args.len() != 1 {
+            sema_handle_infer_args(^type_delta, tables, stage_args, program, environment, ^check)
+            check.diagnostics.push(sema_error("E0104", stage_span, "`.{called}` received {stage_args.len()} arguments; expected 1", "each stage of a `.lazy().para()` chain takes one callback", "Pass one function to `.{stage_method}`"))
+            sema_call_concurrency_para_discard_stages(^type_delta, tables, chain, at + 1, program, environment, ^check)
+            sema_handle_infer_args(^type_delta, tables, args, program, environment, ^check)
+            return SemaMethodSpecialCheck{handled: true, value: None}
+        }
+        slot: if filtering { TYPE_ID_BOOL } else { type_none() }
+        callback: sema_call_concurrency_infer_callback(^type_delta, tables, stage_args[0], [TypeID]{current}, called, 0, slot, program, environment, ^check) ?? {
+            sema_call_concurrency_para_discard_stages(^type_delta, tables, chain, at + 1, program, environment, ^check)
+            sema_handle_infer_args(^type_delta, tables, args, program, environment, ^check)
+            return SemaMethodSpecialCheck{handled: true, value: None}
+        }
+        makes_callback: if filtering { sema_call_concurrency_callback_makes(^type_delta, callback.ty, [TypeID]{current}, TYPE_ID_BOOL, stage_args[0].span, program, environment, ^check) } else { true }
+        ^_: sema_call_concurrency_check_parallel_callback(^type_delta, tables, callback, stage_args[0].expr, program, environment, ^check)
+        if !makes_callback {
+            sema_call_concurrency_para_discard_stages(^type_delta, tables, chain, at + 1, program, environment, ^check)
+            sema_handle_infer_args(^type_delta, tables, args, program, environment, ^check)
+            return SemaMethodSpecialCheck{handled: true, value: None}
+        }
+        failure: sema_call_concurrency_callback_error(program.registration_graph.interner, type_delta, callback.ty)
+        if !type_is_none(failure) {
+            if !type_is_none(stage_error) && stage_error != failure {
+                check.diagnostics.push(sema_type_mismatch(^type_delta, stage_error, failure, stage_args[0].span, program))
+                sema_call_concurrency_para_discard_stages(^type_delta, tables, chain, at + 1, program, environment, ^check)
+                sema_handle_infer_args(^type_delta, tables, args, program, environment, ^check)
+                return SemaMethodSpecialCheck{handled: true, value: None}
+            }
+            stage_error = failure
+        }
+        if !filtering {
+            ret: sema_call_signature_return(program.registration_graph.interner, type_delta, callback.ty)
+            current = if type_is_none(ret) { TYPE_ID_UNIT } else { sema_call_concurrency_success_type(program.registration_graph.interner, type_delta, ret) }
+            sema_call_concurrency_reject_parallel_type(type_delta, "item", current, stage_span, program, environment, ^check)
+        }
+        kind: if filtering { 1 } else { 0 }
+        stages.push(sema_tree_node(program.registration_graph.interner, type_delta, TYPE_ID_INT, TExprKind.IntLit{value: kind, width: None}, stage_span))
+        stages.push(callback)
+    }
+    ^typed: [TExpr]{}
+    if method == "to_list" {
+        if args.len() != 0 {
+            sema_handle_infer_args(^type_delta, tables, args, program, environment, ^check)
+            check.diagnostics.push(sema_call_arity_diagnostic("to_list", 0, args.len(), false, span))
+            return SemaMethodSpecialCheck{handled: true, value: None}
+        }
+        result_type: types_make(program.registration_graph.interner, ^type_delta, TypeView.List{element: current})
+        sema_call_concurrency_reject_parallel_type(type_delta, "result", result_type, span, program, environment, ^check)
+        typed.extend(limits)
+        typed.extend(stages)
+        return sema_call_concurrency_parallel_result(^type_delta, receiver_value, TClosureOp.ParaMap, typed, result_type, stage_error, span, expected, program, environment, ^check)
+    }
+    called: "lazy().para().fold"
+    sema_call_concurrency_check_labels(program.registration_graph.interner.names, ".{called}", args, span, ^check.diagnostics)
+    if args.len() == 2 {
+        sema_call_concurrency_missing_merge(^type_delta, tables, called, args, span, program, environment, ^check)
+        return SemaMethodSpecialCheck{handled: true, value: None}
+    }
+    if args.len() != 3 {
+        sema_handle_infer_args(^type_delta, tables, args, program, environment, ^check)
+        check.diagnostics.push(sema_error("E0104", span, "`.{called}` received {args.len()} arguments; expected 3", "a parallel fold takes a start function, a step and a merge", "Pass `.fold(seed, step, merge)`"))
+        return SemaMethodSpecialCheck{handled: true, value: None}
+    }
+    folded: sema_call_concurrency_para_fold(^type_delta, tables, args, current, called, span, ^typed, program, environment, ^check) ?? return SemaMethodSpecialCheck{handled: true, value: None}
+    ^failure: stage_error
+    if !type_is_none(folded.error) {
+        if !type_is_none(failure) && failure != folded.error {
+            check.diagnostics.push(sema_type_mismatch(^type_delta, failure, folded.error, span, program))
+            return SemaMethodSpecialCheck{handled: true, value: None}
+        }
+        failure = folded.error
+    }
+    typed.extend(limits)
+    typed.extend(stages)
+    sema_call_concurrency_reject_parallel_type(type_delta, "result", folded.accumulator, span, program, environment, ^check)
+    sema_call_concurrency_parallel_result(^type_delta, receiver_value, TClosureOp.ParaFold, typed, folded.accumulator, failure, span, expected, program, environment, ^check)
+}
+
+// A `.para().fold` start written as a plain value: Val(true) for a constant (a
 // literal, a negated number or text without holes), Val(false) for another
 // literal value (a list, map, struct, tuple or text with holes), None for
 // any other expression, which checks as the start function it must be.
@@ -510,7 +809,7 @@ sema_call_concurrency_value_seed: fn(tables: ASTTables, own: ASTTables, expr: Ex
     }
 }
 
-// The teaching error for a `para_fold` start written as a value: each worker
+// The teaching error for a `.para().fold` start written as a value: each worker
 // folds its chunk from a fresh start, so the start is `fn() -> Acc`. The fix
 // wraps the written value; for a constant the wrap means what was written
 // and applies as is, for another value each chunk now builds its own, so the
@@ -519,7 +818,7 @@ sema_call_concurrency_value_seed_diagnostic: fn(tables: ASTTables, seed: ExprNod
     seed_span: ast_over_expr_source_span(tables, check.tables_own, seed)
     written: if sema_scope_caller_index(environment, program.registration_graph) == .Val(caller) { sema_stmt_source_text(program.registration_graph.modules[caller].source.bytes(), seed_span) } else { None }
     shown: written ?? "the start"
-    error: sema_error("E0452", seed_span, "`para_fold` needs a function that makes each chunk's start, not the value `{shown}`", "Each worker folds its own chunk from a fresh start, so the start is a function `fn() -> Acc` that runs once per chunk", "Wrap the start in a function: `fn() {{ {shown} }}`")
+    error: sema_error("E0452", seed_span, "`.para().fold` needs a function that makes each chunk's start, not the value `{shown}`", "Each worker folds its own chunk from a fresh start, so the start is a function `fn() -> Acc` that runs once per chunk", "Wrap the start in a function: `fn() {{ {shown} }}`")
     text: written ?? return error
     edit: TextEdit{span: seed_span, new_text: "fn() {{ {text} }}"}
     if constant {
@@ -567,11 +866,8 @@ sema_call_try_builtin_concurrency: fn(type_delta: ^[InternerDelta], tables: ASTT
     if (method == "send" || method == "try_send") && sema_type_is_builtin_handle(program.registration_graph.interner, type_delta, receiver_value.ty, sema_registration_core_builtin_sender_name()) {
         return sema_call_concurrency_check_sender(^type_delta, tables, receiver, receiver_value, method, args, span, expected, program, environment, ^check)
     }
-    if method == "para_map" || method == "para_filter" || method == "para_partition" || method == "para_fold" {
-        if !type_is_none(sema_call_concurrency_list_element(program.registration_graph.interner, type_delta, receiver_value.ty)) {
-            return sema_call_concurrency_parallel(^type_delta, tables, receiver, receiver_value, method, args, span, expected, program, environment, ^check)
-        }
-    }
+    // `.para()` chains are read before the receiver is checked
+    // (sema_call_concurrency_try_para).
     SemaMethodSpecialCheck{handled: false, value: None}
 }
 

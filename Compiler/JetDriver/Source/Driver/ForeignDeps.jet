@@ -4,7 +4,7 @@ use {
     core.collections.[Rows]
     jet_lexer.[lex_config, token_decoded, TOKEN_STRING, TOKEN_RAW_STRING]
     jet_foundation.[AccessConvention, Diagnostic, NameTable, SourceFile, Span, Interner, Type, type_is_none, type_syntax, name_column, name_column_get, name_column_set, name_column_table, name_find, name_intern, name_table_sized, stable_id]
-    jet_sema.[SemaGraphModuleResult]
+    jet_sema.[SemaForeignLinkRequest, SemaGraphModuleResult, sema_foreign_link_requests_from_constants]
 }
 
 JetDriverCDependency: struct {
@@ -102,12 +102,80 @@ JetDriverForeignProvider: struct {
     transitive_links: [String],
 }
 
+// One typed foreign link request decoded from an `ExpandItems` bridge's
+// `__jet_expand_data_*` constant. Carries archive provenance inputs only
+// (bridge package/version, DSL/source digest, headers, toolchain fingerprint,
+// target); Jet source stays uncached.
+JetDriverForeignLinkRequest: struct {
+    module_identity: ModuleID{ModuleID{id: U32{0}}},
+    library: String,
+    dep_key: String{""},
+    kind: String{"static"},
+    archive: String{""},
+    headers: [String]{[String]{}},
+    search_paths: [String]{[String]{}},
+    direct_links: [String]{[String]{}},
+    transitive_links: [String]{[String]{}},
+    link_args: [String]{[String]{}},
+    bridge_package: String{""},
+    bridge_version: String{""},
+    source_digest: String{""},
+    target: String{""},
+    toolchain_fingerprint: String{""},
+}
+
+priv jet_driver_foreign_link_request_clone: fn(request: JetDriverForeignLinkRequest) -> JetDriverForeignLinkRequest {
+    JetDriverForeignLinkRequest{
+        module_identity: request.module_identity,
+        library: "{request.library}",
+        dep_key: "{request.dep_key}",
+        kind: "{request.kind}",
+        archive: "{request.archive}",
+        headers: [loop item in request.headers { "{item}" }],
+        search_paths: [loop item in request.search_paths { "{item}" }],
+        direct_links: [loop item in request.direct_links { "{item}" }],
+        transitive_links: [loop item in request.transitive_links { "{item}" }],
+        link_args: [loop item in request.link_args { "{item}" }],
+        bridge_package: "{request.bridge_package}",
+        bridge_version: "{request.bridge_version}",
+        source_digest: "{request.source_digest}",
+        target: "{request.target}",
+        toolchain_fingerprint: "{request.toolchain_fingerprint}",
+    }
+}
+
+priv jet_driver_foreign_link_request_from_sema: fn(request: SemaForeignLinkRequest) -> JetDriverForeignLinkRequest {
+    JetDriverForeignLinkRequest{
+        module_identity: request.module_identity,
+        library: "{request.library}",
+        dep_key: "{request.dep_key}",
+        kind: "{request.kind}",
+        archive: "{request.archive}",
+        headers: [loop item in request.headers { "{item}" }],
+        search_paths: [loop item in request.search_paths { "{item}" }],
+        direct_links: [loop item in request.direct_links { "{item}" }],
+        transitive_links: [loop item in request.transitive_links { "{item}" }],
+        link_args: [loop item in request.link_args { "{item}" }],
+        bridge_package: "{request.bridge_package}",
+        bridge_version: "{request.bridge_version}",
+        source_digest: "{request.source_digest}",
+        target: "{request.target}",
+        toolchain_fingerprint: "{request.toolchain_fingerprint}",
+    }
+}
+
+priv jet_driver_foreign_link_request_identity: fn(request: JetDriverForeignLinkRequest) -> String {
+    dep: if request.dep_key != "" { "{request.dep_key}" } else { "{request.library}" }
+    "lib={request.library}|dep={dep}|kind={request.kind}|archive={request.archive}|headers={request.headers.join(",")}|search={request.search_paths.join(",")}|direct={request.direct_links.join(",")}|transitive={request.transitive_links.join(",")}|args={request.link_args.join(",")}|bridge={request.bridge_package}@{request.bridge_version}|digest={request.source_digest}|target={request.target}|toolchain={request.toolchain_fingerprint}"
+}
+
 // What the native link closure reads of the checked foreign declarations:
 // the C provider libraries (sorted, unique), their direct and transitive
 // links (sorted; transitive without the direct ones), whether a C or Rust
 // foreign row needs the program's C platform, and the inline C bodies. The
 // declarations, in foreign identity order, are every checked foreign row;
-// the providers, in module order, every C provider.
+// the providers, in module order, every C provider; `link_requests`, every
+// typed `ForeignLinkRequest` emitted by `ExpandItems` bridge packages.
 JetDriverForeignLinkFacts: struct {
     libraries: [String],
     direct_links: [String],
@@ -116,17 +184,19 @@ JetDriverForeignLinkFacts: struct {
     inline_c: [JetDriverInlineC],
     declarations: [JetDriverForeignDeclaration],
     providers: [JetDriverForeignProvider]{[JetDriverForeignProvider]{}},
+    link_requests: [JetDriverForeignLinkRequest]{[JetDriverForeignLinkRequest]{}},
 }
 
 jet_driver_foreign_link_empty: fn() -> JetDriverForeignLinkFacts {
-    JetDriverForeignLinkFacts{libraries: [String]{}, direct_links: [String]{}, transitive_links: [String]{}, c_or_rust_rows: false, inline_c: [JetDriverInlineC]{}, declarations: [JetDriverForeignDeclaration]{}, providers: [JetDriverForeignProvider]{}}
+    JetDriverForeignLinkFacts{libraries: [String]{}, direct_links: [String]{}, transitive_links: [String]{}, c_or_rust_rows: false, inline_c: [JetDriverInlineC]{}, declarations: [JetDriverForeignDeclaration]{}, providers: [JetDriverForeignProvider]{}, link_requests: [JetDriverForeignLinkRequest]{}}
 }
 
 // The facts of what live code reaches, of `facts`: the declarations whose
 // symbol is in `live` (the link's live undefined symbols,
-// x64_link_live_undefined), the C providers of their modules with those
-// providers' links, and the inline C bodies called. Only a live C or Rust
-// row needs the program's C platform. No live declaration leaves no closure.
+// x64_link_live_undefined), the C providers and typed link requests of their
+// modules with those providers' links, and the inline C bodies called. Only a
+// live C or Rust row needs the program's C platform. No live declaration
+// leaves no closure.
 jet_driver_foreign_link_live: fn(facts: JetDriverForeignLinkFacts, live: [String]) -> JetDriverForeignLinkFacts {
     // Symbols are never empty, so the table's id 0 never answers.
     ^live_names: name_table_sized(live.len() * 2 + 2)
@@ -152,6 +222,22 @@ jet_driver_foreign_link_live: fn(facts: JetDriverForeignLinkFacts, live: [String
         }
         kept.providers.push(provider.copy())
     }
+    loop request in facts.link_requests {
+        if modules.get(request.module_identity.id) == None { skip }
+        kept.c_or_rust_rows = true
+        if request.library != "" { jet_driver_foreign_push_unique(^kept.libraries, request.library) }
+        if request.direct_links.len() > 0 {
+            loop library in request.direct_links {
+                if library != "" { jet_driver_foreign_push_unique(^direct, library) }
+            }
+        } else if request.library != "" {
+            jet_driver_foreign_push_unique(^direct, request.library)
+        }
+        loop library in request.transitive_links {
+            if library != "" { jet_driver_foreign_push_unique(^transitive, library) }
+        }
+        kept.link_requests.push(jet_driver_foreign_link_request_clone(request))
+    }
     kept.libraries.sort()
     direct.sort()
     transitive.sort()
@@ -165,9 +251,16 @@ jet_driver_foreign_link_live: fn(facts: JetDriverForeignLinkFacts, live: [String
     kept
 }
 
-// The cache identity every C provider link unit carries.
+// The cache identity every C provider link unit carries, folding archive
+// provenance inputs (bridge version, DSL/source digest, headers, toolchain
+// fingerprint, target) from typed `ForeignLinkRequest` facts when present.
+// Applies to native archive provenance only; Jet source stays uncached.
 jet_driver_foreign_link_cache_identity: fn(facts: JetDriverForeignLinkFacts) -> String {
-    "direct={facts.direct_links.join(",")};transitive={facts.transitive_links.join(",")}"
+    base: "direct={facts.direct_links.join(",")};transitive={facts.transitive_links.join(",")}"
+    if facts.link_requests.len() == 0 { return base }
+    ^rows: [loop request in facts.link_requests { jet_driver_foreign_link_request_identity(request) }]
+    rows.sort()
+    "{base};requests={rows.join(";")}"
 }
 
 jet_driver_foreign_push_unique: fn(rows: ^[String], value: String) {
@@ -282,6 +375,21 @@ jet_driver_foreign_link_facts: fn(modules: [SemaGraphModuleResult], source_files
             }
             facts.providers.push(JetDriverForeignProvider{module_identity: provider.module_identity, library: provider.library.copy(), direct_links: provider.direct_links.copy(), transitive_links: provider.transitive_links.copy()})
         }
+        loop request in sema_foreign_link_requests_from_constants(semantic_module.module_identity, semantic_module.constants) {
+            facts.c_or_rust_rows = true
+            if request.library != "" { jet_driver_foreign_push_unique(^facts.libraries, request.library) }
+            if request.direct_links.len() > 0 {
+                loop library in request.direct_links {
+                    if library != "" { jet_driver_foreign_push_unique(^direct, library) }
+                }
+            } else if request.library != "" {
+                jet_driver_foreign_push_unique(^direct, request.library)
+            }
+            loop library in request.transitive_links {
+                if library != "" { jet_driver_foreign_push_unique(^transitive, library) }
+            }
+            facts.link_requests.push(jet_driver_foreign_link_request_from_sema(request))
+        }
         loop (row_index, row) in semantic_module.foreign_functions {
             head: jet_driver_foreign_language_head(row.language)
             if head == "c" || head == "rust" { facts.c_or_rust_rows = true }
@@ -332,4 +440,61 @@ jet_driver_foreign_link_facts: fn(modules: [SemaGraphModuleResult], source_files
         )
     }
     facts
+}
+
+#Test("foreign link cache identity folds toolchain and header fingerprints into archive provenance") {
+    ^plain: jet_driver_foreign_link_empty()
+    plain.direct_links = [String]{"z"}
+    plain.transitive_links = [String]{"m"}
+    assert_eq(jet_driver_foreign_link_cache_identity(plain), "direct=z;transitive=m")
+
+    ^first: jet_driver_foreign_link_empty()
+    first.direct_links = [String]{"ops"}
+    first.link_requests.push(JetDriverForeignLinkRequest{
+        module_identity: ModuleID{id: U32{1}},
+        library: "ops",
+        dep_key: "ops",
+        kind: "static",
+        archive: "libops.a",
+        headers: [String]{"ops.h@sha256:aaa"},
+        bridge_package: "python",
+        bridge_version: "0.1.0",
+        source_digest: "sha256:111",
+        target: "x86_64-unknown-linux-gnu",
+        toolchain_fingerprint: "cc-14.1",
+    })
+    ^second: jet_driver_foreign_link_empty()
+    second.direct_links = [String]{"ops"}
+    second.link_requests.push(JetDriverForeignLinkRequest{
+        module_identity: ModuleID{id: U32{1}},
+        library: "ops",
+        dep_key: "ops",
+        kind: "static",
+        archive: "libops.a",
+        headers: [String]{"ops.h@sha256:aaa"},
+        bridge_package: "python",
+        bridge_version: "0.1.0",
+        source_digest: "sha256:111",
+        target: "x86_64-unknown-linux-gnu",
+        toolchain_fingerprint: "cc-14.2",
+    })
+    assert(jet_driver_foreign_link_cache_identity(first) != jet_driver_foreign_link_cache_identity(second))
+    assert(jet_driver_foreign_link_cache_identity(first).contains("toolchain=cc-14.1"))
+    assert(jet_driver_foreign_link_cache_identity(first).contains("headers=ops.h@sha256:aaa"))
+}
+
+#Test("foreign link live filtering retains link requests only for modules with live symbols") {
+    ^facts: jet_driver_foreign_link_empty()
+    live_mod: ModuleID{id: U32{7}}
+    dead_mod: ModuleID{id: U32{8}}
+    facts.declarations.push(JetDriverForeignDeclaration{name: "add", language: "c", symbol: "ops_add", path: "/p/main.jet", line: 4, module_identity: live_mod})
+    facts.declarations.push(JetDriverForeignDeclaration{name: "unused", language: "c", symbol: "dead_fn", path: "/p/dead.jet", line: 4, module_identity: dead_mod})
+    facts.link_requests.push(JetDriverForeignLinkRequest{module_identity: live_mod, library: "ops", dep_key: "ops", kind: "static", transitive_links: [String]{"pthread"}})
+    facts.link_requests.push(JetDriverForeignLinkRequest{module_identity: dead_mod, library: "unused_lib", dep_key: "unused_lib", kind: "system"})
+    kept: jet_driver_foreign_link_live(facts, [String]{"ops_add"})
+    assert_eq(kept.link_requests.len(), 1)
+    assert_eq(kept.link_requests[0].library, "ops")
+    assert_eq(kept.libraries, [String]{"ops"})
+    assert_eq(kept.direct_links, [String]{"ops"})
+    assert_eq(kept.transitive_links, [String]{"pthread"})
 }

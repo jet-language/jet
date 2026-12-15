@@ -1112,9 +1112,13 @@ SemaBodyPass: struct {
 // `jobs` (sema_check_parallel_jobs) are claimed one at a time by whichever
 // thread is free, heaviest source (`weights`) first, so no thread idles
 // while jobs remain, each checked on that thread's own copy of `scopes`
-// against `environment`, `program` and `memory_plan`, which the threads
-// read in place. The post-summary module scope moves into `environment`
-// before the threads start and back out after they join; each thread copies
+// against `environment` and the copy of `program` and `memory_plan` that
+// `body_program` holds, all of which the threads read in place. A wave
+// fills an empty `body_program` with that copy and leaves it there, so the
+// later waves of a caller whose `program` and `memory_plan` stay unchanged
+// read the same copy rather than make their own (sema_check_body_stream).
+// The post-summary module scope moves into `environment` before the
+// threads start and back out after they join; each thread copies
 // the pass's light copy of it (SemaBodyPass.light) and reads the function
 // types the copy leaves out from it, so no thread copies a module
 // function type. A body's check reads only the frozen environment and its
@@ -1122,20 +1126,26 @@ SemaBodyPass: struct {
 // whatever was checked before it; the joined bodies are placed by job
 // position, last first, as the body loop pops them. The threads reach the
 // host services `host_hooks` reaches, lent to them (sema_host_services).
-sema_check_bodies_parallel: fn(type_delta: ^[InternerDelta], environment: ^SemaScopeEnvironment, program: SemaProgramTables, host_hooks: SemaHostServices, memory_plan: SemaFunctionMemoryPlan, module_index_value: Int, scopes: ^^SemaScopeTable, jobs: ^^[SemaBodyJob], weights: [Int], workers: Int, trace_sink: CompilerTraceSink?) -> SemaPreparedBodies Err! {
+sema_check_bodies_parallel: fn(type_delta: ^[InternerDelta], environment: ^SemaScopeEnvironment, program: SemaProgramTables, host_hooks: SemaHostServices, memory_plan: SemaFunctionMemoryPlan, body_program: ^Shared<SemaBodyProgramShared>?, module_index_value: Int, scopes: ^^SemaScopeTable, jobs: ^^[SemaBodyJob], weights: [Int], workers: Int, trace_sink: CompilerTraceSink?) -> SemaPreparedBodies Err! {
     ^prepared: SemaPreparedBodies{scopes: [SemaScopeTable]{}, bodies: [SemaParallelBody]{}}
     job_count: jobs.len()
     pass: SemaBodyPass{plan: SemaBodyPlan{jobs: jobs, order: compiler_threads_heaviest_first(weights)}, queue: SemaBodyQueue{next: 0}, module_index: module_index_value, light: sema_scope_light_copy(program.registration_graph.interner, ^type_delta, scopes), services: host_hooks}
     environment.module_scope = Val(Shared{scopes.move()})
     shared_env: Shared{environment.copy()}
-    shared_prog: Shared{SemaBodyProgramShared{program: program.copy(), memory_plan: memory_plan.copy()}}
+    if body_program == None {
+        body_program = Val(Shared{SemaBodyProgramShared{program: program.copy(), memory_plan: memory_plan.copy()}})
+    }
     ^placed: [SemaParallelBody?]{}
     ^placed_deltas: [InternerDelta?]{}
     loop _ in 0..<job_count {
         placed.push(None)
         placed_deltas.push(None)
     }
-    sema_check_body_parts(^type_delta, shared_env, shared_prog, pass, 0, workers, trace_sink, ^placed, ^placed_deltas)!
+    // Always held here. Were it not, the wave would place no body, and the
+    // module's own check would check each job itself (sema_check_take_body).
+    if body_program == .Val(shared_prog) {
+        sema_check_body_parts(^type_delta, shared_env, shared_prog, pass, 0, workers, trace_sink, ^placed, ^placed_deltas)!
+    }
     prepared.scopes.push(sema_check_body_scope_back(^environment))
     loop placed.len() > 0 {
         taken: placed.pop() ?? break
@@ -1364,6 +1374,10 @@ sema_check_body_stream: fn(type_delta: ^[InternerDelta], pass: ^SemaCheckPass, h
     }
     ^checked_functions: 0
     if workers <= 1 {
+        // The modules' method waves share one copy of the pass's program and
+        // memory plan, which stay unchanged through this loop
+        // (sema_check_bodies_parallel).
+        ^body_program: Shared<SemaBodyProgramShared>?{None}
         loop position in 0..<selected.len() {
             selected_module: selected[position]
             if kind != SemaWaveKind.Modules {
@@ -1377,7 +1391,7 @@ sema_check_body_stream: fn(type_delta: ^[InternerDelta], pass: ^SemaCheckPass, h
                 bodies.started = starts.pop()
             }
             if trace_sink == .Val(sink) { sema_check_module_trace_begin(pass.program, selected_module, phase, sink) }
-            checked: sema_check_module_in_pass(^type_delta, ^pass, host_hooks, ^core_cache, selected_module, values, comptime_functions, comptime_rows, pending_obligations, bodies, threads, phase, trace_sink)!
+            checked: sema_check_registration_module(^type_delta, ^pass.environment, pass.program, host_hooks, ^core_cache, pass.memory_plan, selected_module, values, comptime_functions, comptime_rows, true, pending_obligations, bodies, Val(threads), ^body_program, phase, trace_sink)!
             if trace_sink == .Val(sink) { sink.end("sema.module", checked.functions.len()) }
             checked_functions += checked.functions.len()
             modules.push(checked)
@@ -1671,11 +1685,17 @@ sema_check_prepare_module: fn(type_delta: ^[InternerDelta], pass: ^SemaCheckPass
     if workers <= 1 { return sema_check_prepared_none() }
     ^summary_checked: 0
     scopes: sema_check_module_summary_scopes(^type_delta, ^pass.environment, pass.program, host_hooks, pass.memory_plan, module_index_value, comptime_functions, comptime_rows, None, counter_phase, trace_sink, ^summary_checked)
-    sema_check_bodies_parallel(^type_delta, ^pass.environment, pass.program, host_hooks, pass.memory_plan, module_index_value, scopes, jobs, weights, workers, trace_sink)!
+    // The one wave here keeps its copy of the pass's program to itself.
+    ^body_program: Shared<SemaBodyProgramShared>?{None}
+    sema_check_bodies_parallel(^type_delta, ^pass.environment, pass.program, host_hooks, pass.memory_plan, ^body_program, module_index_value, scopes, jobs, weights, workers, trace_sink)!
 }
 
 sema_check_module_in_pass: fn(type_delta: ^[InternerDelta], pass: ^SemaCheckPass, host_hooks: SemaRegistrationHostHooks, core_cache: ^SemaCoreBodiesCache, module_index_value: Int, values: [SemaComptimeItemValue], comptime_functions: [SemaComptimeFunctionResult], comptime_rows: SemaComptimeFunctionRows, pending_obligations: Bool, prepared: ^^SemaPreparedBodies, threads: CompilerThreads, counter_phase: String, trace_sink: CompilerTraceSink?) -> SemaGraphModuleResult Err! {
-    sema_check_registration_module(^type_delta, ^pass.environment, pass.program, host_hooks, ^core_cache, pass.memory_plan, module_index_value, values, comptime_functions, comptime_rows, true, pending_obligations, prepared, Val(threads), counter_phase, trace_sink)!
+    // Each call keeps its own slot for its method wave's copy of the pass's
+    // program; the body stream's one-thread loop shares one slot across its
+    // modules instead (sema_check_body_stream).
+    ^body_program: Shared<SemaBodyProgramShared>?{None}
+    sema_check_registration_module(^type_delta, ^pass.environment, pass.program, host_hooks, ^core_cache, pass.memory_plan, module_index_value, values, comptime_functions, comptime_rows, true, pending_obligations, prepared, Val(threads), ^body_program, counter_phase, trace_sink)!
 }
 
 // How many methods the current Core demand, codec or derive wave names in

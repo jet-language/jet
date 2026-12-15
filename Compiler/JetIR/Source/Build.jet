@@ -117,13 +117,18 @@ IRStatementGuard: struct {
 
 // An open `.expect_fail` region (BuildTests.jet ir_scope_member): `scope`
 // the slot holding its scope id, `exit` the Block a caught stop leaves,
-// `mark` the bindings and `transactions` the open #Transact blocks when it
-// opened.
+// `mark` the bindings, `scopes` the scopes and `transactions` the open
+// transaction frames when it opened. A value-position `#Deadline` block
+// (BuildScopes.jet ir_context_block) is one with `deadline`: `scope` is its
+// deadline save area, `scopes` the index of its own scope, and it catches
+// only the stop its own expiry raised (jet_ctx_deadline_owns_stop).
 IRCatchFrame: struct {
     scope: Int,
     exit: Int,
     mark: Int,
+    scopes: Int,
     transactions: Int,
+    deadline: Bool{false},
 }
 
 // A `#Memo` function's store (BuildMemo.jet): `cell` the slot holding its
@@ -255,8 +260,8 @@ IRBuilder: struct {
     // iter_source_pull): its stop edges return -1, the stopped status, not
     // whatever the last call left in the result register.
     stop_status: Bool{false},
-    // The open `.expect_fail` regions (innermost last) whose catch a stop
-    // edge tries first (ir_stop_catches).
+    // The open `.expect_fail` regions and value-position `#Deadline` blocks
+    // (innermost last) whose catch a stop edge tries first (ir_stop_catches).
     catches: [IRCatchFrame]{[IRCatchFrame]{}},
     // A `#Memo` function's result store: each return files its result
     // (ir_memo_file).
@@ -5422,11 +5427,17 @@ ir_stop_point: fn(m: ^IRModule, b: ^IRBuilder, key: String) {
     ir_end(^b.f, line)
 }
 
-// In an `.expect_fail` region, a stop edge first offers the stop to each
-// open region, innermost first (jet_rt_test_catch_for_scope): a caught stop
-// drops the variables the region declared, under one runtime cleanup scope
-// (the stop stays pending until the region's catch_boundary), and leaves the
-// region.
+// In an `.expect_fail` region or a value-position `#Deadline` block, a stop
+// edge first offers the stop to each open region, innermost first
+// (jet_rt_test_catch_for_scope; a `#Deadline` block takes only its own
+// expiry, jet_ctx_deadline_owns_stop). A caught stop unwinds the scopes the
+// region opened as a stop return unwinds them (ir_unwind_scopes_to: a
+// `#Transact` restores its snapshots and rolls back its Stm, a `#Shield`,
+// `#Context` or `#Live` frame leaves at its own scope), drops the variables
+// the region declared, then leaves the frames no such scope carries
+// (BuildScopes.jet ir_tx_leave_unscoped), under one runtime cleanup scope
+// (the stop stays pending until the region's catch_boundary or
+// jet_ctx_deadline_catch), and leaves the region.
 ir_stop_catches: fn(m: ^IRModule, b: ^IRBuilder) {
     if b.catches.len() == 0 {
         return
@@ -5439,17 +5450,13 @@ ir_stop_catches: fn(m: ^IRModule, b: ^IRBuilder) {
         catch_index: index
         frame: b.catches[index]
         index -= 1
-        if ir_tx_frames_hold_state(b.transactions, frame.transactions) {
-            ir_fail(^b, Span{start: 0, end: 0}, "an `.expect_fail` stop edge out of a #Transact block")
-            break
-        }
-        caught: ir_runtime(^m, ^b, "jet_rt_test_catch_for_scope", [Int]{frame.scope}, bool_row)
+        caught: ir_runtime(^m, ^b, if frame.deadline { "jet_ctx_deadline_owns_stop" } else { "jet_rt_test_catch_for_scope" }, [Int]{frame.scope}, bool_row)
         ir_open_if(^b.f, caught, b.line)
-        ir_tx_leave_sentries(^m, ^b, frame.transactions)
         saved: ir_runtime(^m, ^b, "jet_rt_cleanup_enter", [Int]{}, word_row)
         states: ir_own_states(b, b.bindings.len())
         ir_restore_gaps_from(^m, ^b, catch_index + 1)
-        ir_unwind_scopes_to(^m, ^b, frame.mark, 0, 0, 0, -1, -1, Span{start: 0, end: 0})
+        ir_unwind_scopes_to(^m, ^b, frame.mark, frame.scopes, 0, 0, -1, -1, Span{start: 0, end: 0})
+        ir_tx_leave_unscoped(^m, ^b, frame.transactions, frame.scopes)
         ir_set_own_states(^b, states)
         _: ir_runtime(^m, ^b, "jet_rt_cleanup_leave", [Int]{saved}, -1)
         depth: ir_depth(b.f, frame.exit)

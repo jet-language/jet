@@ -116,7 +116,7 @@ use {
         jet_eval_default_config,
         jet_eval_native_session,
     ]
-    jet_backend.[X64ExecutableResult, X64ImageFile, X64_JETLINE_RUNTIME_DIRECTORY, X64_SELF_EXECUTABLE, loader_u16, loader_u32, loader_u64, x64_image_file_read, x64_image_part_file, x64_link_runtime_image, x64_link_runtime_image_objects, x64_link_runtime_pack, x64_part_note, x64_self_read, x64_self_read_into]
+    jet_backend.[X64ExecutableResult, X64ImageFile, X64_JETLINE_RUNTIME_DIRECTORY, X64_SELF_EXECUTABLE, loader_u16, loader_u32, loader_u64, x64_image_file_read, x64_image_part_file, x64_link_runtime_image, x64_link_runtime_image_objects, x64_link_runtime_pack, x64_part_note, x64_self_read, x64_self_read_into, x64_stencil_source]
     jet_ir.[IREvalUnit, IRLibraryExportRow, IRLibraryResult, IRLintFinding, IROptOptions, ir_build_library, ir_eval_link_receipt, ir_export_abi_json, ir_lint_module, ir_name_of, ir_opt_options, ir_optimize_module, ir_source_text, ir_stop_exports, ir_thread_exports, ir_x64_compile_module, ir_x64_library_object_into]
     jet_pkg_model.[BuildStamp, DepSpec, JET_VERSION, LockFile, LockedBuildContribution, PackageFacts, pkg_authority_source_walk_skips, pkg_load_organization_gate_policy, pkg_lock_load, pkg_manifest_parse, pkg_source_store_path, pkg_to_manifest]
     jet_sema.[SemaOutputIntent, sema_core_bodies_read, sema_unsafe_unit_map]
@@ -263,6 +263,8 @@ JET_CLI_FRONT_RUNTIME_PACK_OUTPUT_KEY: "front.runtime_pack_output"
 
 JET_CLI_FRONT_RUNTIME_WEB_OUTPUT_KEY: "front.runtime_web_output"
 
+JET_CLI_FRONT_X64_STENCILS_DATA_KEY: "front.x64_stencils_data"
+
 // Handoff key passed to workspace-member `jet test` fan-out children so a
 // member without `#Test` blocks succeeds instead of failing with E0601 under
 // any build profile.
@@ -270,7 +272,35 @@ JET_CLI_TEST_WORKSPACE_MEMBER_KEY: "test.workspace_member"
 
 // `front.core_carried` as well: the Core library is the one the jet at
 // that path carries, not built again (jet_cli_runtime_core_carried).
+// `front.x64_stencils_data`: the committed O0 stencil set
+// (Compiler/JetIR/Source/X64StencilData.jet), which a task checks against
+// the set this jet's encoder renders (jet_cli_x64_stencils_stale) while the
+// runtime and Core build, on every branch, so the check is on no build's
+// critical path; a stale set stops the build once those finish, and the
+// runtime step fails before `core-embed` writes jet.
 jet_cli_runtime_library: fn(request: ^^JetDriverCompileRequest, prefix: String, lifecycle: String?, compiler_threads: CompilerThreads, trace_sink: JetCLITraceSink?) -> JetDriverCompileResult Err! {
+    if handoff_get(JET_CLI_FRONT_X64_STENCILS_DATA_KEY) == .Val(data) {
+        checking: task jet_cli_x64_stencils_stale(data)
+        built: jet_cli_runtime_library_built(request, prefix, lifecycle, compiler_threads, trace_sink)!
+        stale: checking.join() !! return jet_driver_compile_escaped_failure("the O0 stencil check stopped: {compiler_threads_failure_text(err)}")
+        if stale != "" { return jet_driver_compile_escaped_failure(stale) }
+        return built
+    }
+    jet_cli_runtime_library_built(request, prefix, lifecycle, compiler_threads, trace_sink)!
+}
+
+// Why the O0 stencil set in the file `data` is stale: "" when the file is
+// the whole set this jet's encoder renders (jet_backend x64_stencil_source),
+// byte for byte as Toolchain/X64Stencils/Main.jet --write writes it.
+jet_cli_x64_stencils_stale: fn(data: String) -> String {
+    existing: cli_files.read(data) !! return "cannot read the O0 stencil set `{data}`: {err:Debug}"
+    if existing == x64_stencil_source() { return "" }
+    "the O0 stencil set `{data}` is stale: it is not the set this jet's encoder renders; regenerate it with `jet run Toolchain/X64Stencils/Main.jet -- --write` from Compiler/"
+}
+
+// The runtime library, and the Core library beside it, built or carried,
+// when the handoff names one (jet_cli_runtime_library).
+jet_cli_runtime_library_built: fn(request: ^^JetDriverCompileRequest, prefix: String, lifecycle: String?, compiler_threads: CompilerThreads, trace_sink: JetCLITraceSink?) -> JetDriverCompileResult Err! {
     ^selected: request.move()
     selected.release_state_aside = true
     selected.runtime_library = true

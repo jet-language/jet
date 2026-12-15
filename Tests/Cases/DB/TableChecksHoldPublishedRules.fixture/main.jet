@@ -1,7 +1,8 @@
 // A table holds the rules its row type publishes as CHECK constraints: the
-// `#Check` rule and the `Int(lo..hi)` range are created with the table, so
-// a row written past Jet (raw SQL) that breaks one is refused by the
-// database itself, and one that keeps them is stored.
+// `#Check` rule (even when mixed with a non-SQL conjunct over a non-scalar
+// field) and the `Int(lo..hi)` range are created with the table, and
+// non-optional projected columns carry `NOT NULL` so a raw SQL insert cannot
+// bypass `CHECK` via NULL while optional columns stay nullable.
 package: {
     name: "table_checks_hold_published_rules"
     authority: { allow: [DB, DB.Add, DB.Read, DB.Replace, IO] }
@@ -9,12 +10,14 @@ package: {
 
 use db: core.db
 
-#Check(.end > .start, "ends after it starts")
+#Check(.end > .start && .tags.len() > 0, "ends after it starts with tags")
 Booking: struct {
     id: Int,
     start: Int,
     end: Int,
     seats: Int(1..8),
+    note: String?,
+    tags: [String],
 }
 
 raw_sql: fn(text: String, _reason: String) -> db.SQL db.DBError! {
@@ -26,19 +29,30 @@ raw_sql: fn(text: String, _reason: String) -> db.SQL db.DBError! {
 run: fn() {
     store: db.open_memory()
     bookings: store.table("bookings", key: fn(booking: Booking) { booking.id })
-    _: bookings.add(Booking{id: 1, start: 1, end: 3, seats: 2}) !! panic("add: {err}")
+    tags: [String]{"room"}
+    if tags.len() > 0 {
+        _: bookings.add(Booking{id: 1, start: 1, end: 3, seats: 2, note: None, tags: tags}) !! panic("add: {err}")
+    }
     read: raw_sql("SELECT sql FROM sqlite_master WHERE name = 'bookings'", "read the created table") !! panic("read: {err}")
     rows: store.query(read) !! panic("schema: {err}")
     created: db.row_text(rows[0], "sql") !! panic("schema text: {err}")
     print(created.contains("CHECK (\"jet_row.end\" > \"jet_row.start\")"))
     print(created.contains("CHECK (\"jet_row.seats\" >= CAST('1' AS INTEGER) AND \"jet_row.seats\" <= CAST('8' AS INTEGER))"))
-    broken: raw_sql("INSERT INTO bookings (\"key\", jet_row, \"jet_row.start\", \"jet_row.end\") VALUES (2, 'raw', 5, 4)", "write a row that ends before it starts") !! panic("broken: {err}")
+    print(created.contains("\"jet_row.seats\" NOT NULL"))
+    print(!created.contains("\"jet_row.note\" NOT NULL"))
+    broken: raw_sql("INSERT INTO bookings (\"key\", jet_row, \"jet_row.id\", \"jet_row.start\", \"jet_row.end\", \"jet_row.seats\") VALUES (2, 'raw', 2, 5, 4, 2)", "write a row that ends before it starts") !! panic("broken: {err}")
     if store.execute(broken) == .Err(failed) {
         print("ends before it starts: refused, {failed.message().contains("CHECK constraint failed")}")
     } else {
         print("ends before it starts: stored")
     }
-    kept: raw_sql("INSERT INTO bookings (\"key\", jet_row, \"jet_row.start\", \"jet_row.end\", \"jet_row.seats\") VALUES (3, 'raw', 1, 4, 8)", "write a row that keeps the rules") !! panic("kept: {err}")
+    null_seats: raw_sql("INSERT INTO bookings (\"key\", jet_row, \"jet_row.id\", \"jet_row.start\", \"jet_row.end\") VALUES (3, 'raw', 3, 1, 4)", "write a row with NULL seats") !! panic("null seats: {err}")
+    if store.execute(null_seats) == .Err(failed) {
+        print("null seats: refused, {failed.message().contains("NOT NULL constraint failed")}")
+    } else {
+        print("null seats: stored")
+    }
+    kept: raw_sql("INSERT INTO bookings (\"key\", jet_row, \"jet_row.id\", \"jet_row.start\", \"jet_row.end\", \"jet_row.seats\") VALUES (4, 'raw', 4, 1, 4, 8)", "write a row that keeps the rules") !! panic("kept: {err}")
     if store.execute(kept) == .Err(failed) {
         print("keeps the rules: refused, {failed.message()}")
     } else {

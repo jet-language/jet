@@ -85,6 +85,12 @@ text masked and `#Arg(multiline: true)` lets it take line breaks; either on
 another field is E1319. With no terminal, in CI, or with piped standard input
 nothing is asked, and the missing input is the ordinary refusal.
 
+A `#CLI` struct with `#Check` rules is validated after every parse: a value
+that breaks a rule is refused (exit status 2) with one line per failing rule,
+at its field's `--flag` or, for a rule over several fields, at `arguments`.
+`args.decode<T>()` and the generated `T.merge(parsed, settings)` return those
+failures as `[FieldError]`s instead.
+
 ## Program commands and Output
 
 One `#CLI` program struct owns root flags. The same root flags are legal before

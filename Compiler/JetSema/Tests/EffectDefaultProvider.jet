@@ -3,7 +3,7 @@
 use {
     jet_foundation.[ast_name_text, name_column, name_column_set, name_column_table, name_intern]
     jet_parser.[parse_source]
-    jet_sema.[SemaEffectAncestry, SemaLibraryEffectReach, sema_effect_trait_meta, sema_library_effect_provided_roots]
+    jet_sema.[SemaEffectAncestry, SemaLibraryEffectReach, sema_effect_trait_bounds, sema_effect_trait_meta, sema_library_effect_provided_roots]
 }
 
 #Test("effect marker default argument populates SemaEffectTraitMeta.default_provider") {
@@ -54,6 +54,7 @@ Pinned: trait {
     ancestry.lists.push([String]{"DB"})
     ^trait_tokens: name_column_table()
     ^_: name_intern(^trait_tokens, "core.effects/Time")
+    ^_: name_intern(^trait_tokens, "core.effects/Time.Wait")
     ^_: name_intern(^trait_tokens, "core.effects/FS.Read")
     ^_: name_intern(^trait_tokens, "core.effects/FS.Replace")
     ^_: name_intern(^trait_tokens, "core.effects/Env.Read")
@@ -66,6 +67,7 @@ Pinned: trait {
     ^_: name_intern(^trait_tokens, "core.effects/FS.NotALeaf")
     reach: SemaLibraryEffectReach{reached: [[String]]{}, ancestry: ancestry, trait_tokens: trait_tokens}
     assert_eq(sema_library_effect_provided_roots(reach, "core.effects/Time"), [String]{"Time"})
+    assert_eq(sema_library_effect_provided_roots(reach, "core.effects/Time.Wait"), [String]{"Time.Wait"})
     assert_eq(sema_library_effect_provided_roots(reach, "core.effects/FS.Read"), [String]{"FS.Read"})
     assert_eq(sema_library_effect_provided_roots(reach, "core.effects/FS.Replace"), [String]{"FS.Replace"})
     assert_eq(sema_library_effect_provided_roots(reach, "core.effects/Env.Read"), [String]{"Env.Read"})
@@ -76,4 +78,30 @@ Pinned: trait {
     assert_eq(sema_library_effect_provided_roots(reach, "core.effects/DB.Read+Replace|State"), [String]{"DB.Read", "DB.Replace", "State"})
     assert_eq(sema_library_effect_provided_roots(reach, "core.effects/Time.*|State.Replace"), [String]{"Time", "State.Replace"})
     assert_eq(sema_library_effect_provided_roots(reach, "core.effects/FS.NotALeaf"), [String]{})
+}
+
+#Test("sema_effect_trait_bounds skips #Effect provider traits while keeping ordinary trait bounds") {
+    src: `#Effect(parent: FS, access: .Replaces, default: HostFS)
+FS: trait {
+    write_text: fn(self, path: String, content: String) -[FS.Replace]> IOError!,
+}
+
+Formatter: trait {
+    render: fn(self) -[IO]> String,
+}
+`
+    parsed: parse_source(src.bytes())
+    assert_eq(parsed.diagnostics.len(), 0)
+    bounds: sema_effect_trait_bounds(parsed.names, parsed.program.items)
+    ^saw_fs: false
+    ^saw_formatter: false
+    loop bound in bounds {
+        if bound.trait_name == "FS" && bound.method == "write_text" { saw_fs = true }
+        if bound.trait_name == "Formatter" && bound.method == "render" {
+            assert_eq(bound.bound, [String]{"IO"})
+            saw_formatter = true
+        }
+    }
+    assert(!saw_fs)
+    assert(saw_formatter)
 }

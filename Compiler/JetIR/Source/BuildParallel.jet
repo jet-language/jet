@@ -1,10 +1,13 @@
-// The IR builder's parallel List methods: para_map, para_filter,
-// para_partition and para_fold. The runtime's joined range scheduler
-// (jet_rt_native_para_walk) calls a helper over ranges of at most 64 items,
-// spread over the available workers (or a para_map's `limit: n`), except
-// para_fold, whose ranges are exactly its 64-item chunks; the
-// helper reads its inputs through a frame env the caller lends until every
-// worker has joined, and writes disjoint output slots.
+// The IR builder's parallel List adapters: `xs.para(limit?)` followed by
+// `.map(f)`, `.filter(p)`, `.partition(p)` or `.fold(seed, step, merge)`,
+// and the fused lazy plane `xs.lazy().para(limit?)` whose `.map`/`.filter`
+// stages end in `.to_list()` or `.fold(seed, step, merge)`. The runtime's
+// joined range scheduler (jet_rt_native_para_walk) calls a helper over
+// ranges of at most 64 items, spread over the available workers (or the
+// `limit: n` workers), except a fold, whose ranges are exactly its 64-item
+// chunks at every worker count; the helper reads its inputs through a frame
+// env the caller lends until every worker has joined, and writes disjoint
+// output slots.
 use jet_foundation.[Span, Type, TClosureOp, TypeTupleField, type_carrier_identity, TYPE_ID_BOOL, TYPE_ID_INT, TYPE_ID_UNIT, TypeID, TypeView, type_is_none, TypeIDTupleField]
 
 // A callback's parameter types and the value its call hands over: a
@@ -41,7 +44,9 @@ ir_para_helper: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, role: String, ty: 
     }
     id: ir_reserve_slot(^m, key)
     ^a: ir_builder_new(ir_hashed_function(^m, "para.{role}", key, "jet_ir_para_{role}_", "", 0))
-    if role == "map" { ir_para_map_body(^m, p, ^a, ty, span) } else {
+    if role == "map" { ir_para_map_body(^m, p, ^a, ty, span) } else if role == "fused" {
+        ir_para_fused_body(^m, p, ^a, ty, span)
+    } else {
         ir_para_fold_body(^m, p, ^a, ty, span)
     }
     failed: ir_failed(a)
@@ -54,10 +59,25 @@ ir_para_helper: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, role: String, ty: 
     id
 }
 
-// The limit an unlimited para_map, para_filter or para_partition passes: more
-// workers than any host has, which the runtime (Parallel.jet
-// PARALLEL_EVERY_WORKER) reads as one worker per carrier.
+// The limit a `.para()` without `limit:` passes: more workers than any host
+// has, which the runtime (Parallel.jet PARALLEL_EVERY_WORKER) reads as one
+// worker per carrier.
 PARA_EVERY_WORKER: 1073741824
+
+// The walk length that asks jet_rt_native_para_walk to cut `length` items
+// into exactly 64-item chunks, whatever its worker limit: -1 - length.
+ir_para_fixed_length: fn(p: IRProgram, m: ^IRModule, b: ^IRBuilder, length: Int) -> Int {
+    minus_one: ir_word_const(^m, ^b, -1)
+    ir_word_op(p, ^m, ^b, IROp.Sub, minus_one, length)
+}
+
+// The worker limit a fold's walk passes: its `.para(limit: n)` operand, or
+// every worker (`limit` -1).
+ir_para_walk_limit: fn(p: IRProgram, m: ^IRModule, b: ^IRBuilder, limit: Int) -> Int {
+    if limit >= 0 { return limit }
+    int_row: ir_type_row(^m, TYPE_ID_INT) ?? 0
+    ir_int_constant(p, ^m, ^b, int_row, PARA_EVERY_WORKER)
+}
 
 // Opens a loop over the native words begin..<end; ir_walk_close advances
 // and closes it.
@@ -257,17 +277,31 @@ ir_para_list_clear: fn(p: IRProgram, m: ^IRModule, b: ^IRBuilder, list: Int) {
     loop offset in ([Int]{0, 8, 16}) { ir_emit(^b.f, IROp.Store, -1, list, offset, zero, b.line) }
 }
 
-// `xs.para_map(f[, limit])`, `xs.para_filter(f)`, `xs.para_partition(f)` and
-// `xs.para_fold(seed, step, merge)` over the List at `list`. `operands` are
-// the built arguments in order; `args` the checked ones, whose callback type
-// (I3, as the sequential methods read it) gives the helper's signature.
+// `xs.para(limit?)` adapters over the List at `list`: `.map(f)`,
+// `.filter(p)` and `.partition(p)` (operands: the callback, then the limit
+// when written) and `.fold(seed, step, merge)` (the three callbacks, then the
+// limit), and the fused `xs.lazy().para(limit?)` chains (ir_para_fused):
+// `.to_list()` as a ParaMap whose first argument is the Int limit, `.fold`
+// as a ParaFold with stages after its limit. `operands` are the built
+// arguments in order; `args` the checked ones, whose callback type (I3, as
+// the sequential methods read it) gives the helper's signature.
 ir_closure_parallel: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, ty: TypeID, list: Int, element: Int, operation: TClosureOp, operands: [Int], args: [Int], span: Span) -> Int {
     if m.types[element].kind == .Unit {
         return ir_fail_slot(^b, span, "closure method {ir_closure_op_name(operation)} over Unit items")
     }
     length: ir_load_word(p, ^m, ^b, list, 0)
     data: ir_load_word(p, ^m, ^b, list, 16)
-    if operation == .ParaFold { return ir_para_fold(^m, p, ^b, ty, length, data, operands, span) }
+    if operation == .ParaFold {
+        if operands.len() > 4 { return ir_para_fused(^m, p, ^b, ty, list, element, length, data, operands, args, true, span) }
+        if operands.len() < 3 { return ir_fail_slot(^b, span, "parallel fold without seed, step and merge callbacks") }
+        fold_limit: if operands.len() == 4 { operands[3] } else { -1 }
+        folded: ir_para_fold(^m, p, ^b, ty, length, data, [Int]{operands[0], operands[1], operands[2]}, fold_limit, span)
+        if fold_limit >= 0 { ir_release(m, ^b, fold_limit) }
+        return folded
+    }
+    if operation == .ParaMap && args.len() > 0 && ir_untag(m, p, ir_ty(^m, p, b, args[0])) == TYPE_ID_INT {
+        return ir_para_fused(^m, p, ^b, ty, list, element, length, data, operands, args, false, span)
+    }
     word_row: ir_word_row(^m)
     pointer_row: ir_pointer_row(^m)
     int_row: ir_type_row(^m, TYPE_ID_INT) ?? 0
@@ -300,8 +334,8 @@ ir_closure_parallel: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, ty: TypeID, l
     ir_emit(^b.f, IROp.Store, -1, env, 8, data, b.line)
     ir_emit(^b.f, IROp.Store, -1, env, 16, output, b.line)
     // Without `limit:` the call spreads its items over every available
-    // worker; only para_fold passes a negative limit (its 64-item chunks).
-    limited: operation == .ParaMap && operands.len() == 2
+    // worker; only a fold cuts exactly 64-item chunks (ir_para_fixed_length).
+    limited: operands.len() == 2
     limit: if limited { operands[1] } else { ir_int_constant(p, ^m, ^b, int_row, PARA_EVERY_WORKER) }
     _: ir_runtime(^m, ^b, "jet_rt_native_para_walk", [Int]{length, limit, env, invoke}, -1)
     if limited { ir_release(m, ^b, limit) }
@@ -311,7 +345,7 @@ ir_closure_parallel: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, ty: TypeID, l
         }
         mapped_row: ir_list_element_of(^m, p, result_row) ?? return ir_type_fail(m, p, ^b, span, ty)
         if mapped_row != out_row {
-            return ir_fail_slot(^b, span, "para_map to {ir_type_name(m, p, ty)} through {ir_type_name(m, p, callback_ty)}")
+            return ir_fail_slot(^b, span, "`.para().map` to {ir_type_name(m, p, ty)} through {ir_type_name(m, p, callback_ty)}")
         }
         result: ir_list_empty(^m, p, ^b, result_row)
         ir_emit(^b.f, IROp.Store, -1, result, 0, length, b.line)
@@ -378,7 +412,7 @@ ir_closure_parallel: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, ty: TypeID, l
     result
 }
 
-// The selection a para_filter / para_partition builds: `value` (the List, or
+// The selection a `.para().filter` / `.para().partition` builds: `value` (the List, or
 // the partition tuple), the List `kept` takes the items whose predicate held,
 // and for a partition the List `dropped` takes the rest (-1 for a filter).
 IRParaSelection: struct {
@@ -387,7 +421,7 @@ IRParaSelection: struct {
     dropped: Int,
 }
 
-// A fallible `xs.para_filter(f)` / `xs.para_partition(f)` (checked type `ty`,
+// A fallible `xs.para().filter(f)` / `xs.para().partition(f)` (checked type `ty`,
 // the Result of the selection): slot i of `output` (`length` slots, `bytes`
 // bytes) holds item i's predicate Result box (`item_ty`). In source order an
 // Ok(true) item goes to `kept` and, for a partition, an Ok(false) item to
@@ -459,7 +493,7 @@ ir_para_select_settle: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, ty: TypeID,
     result
 }
 
-// A fallible `xs.para_map(f)` (checked type `ty`, the Result of `list_ty`):
+// A fallible `xs.para().map(f)` (checked type `ty`, the Result of `list_ty`):
 // slot i of `output` (`length` slots, `bytes` bytes) holds item i's callback
 // Result box (`item_ty`). In source order each Ok payload moves into the
 // mapped List; the lowest-index Err becomes the call's Err and drops the List
@@ -472,7 +506,7 @@ ir_para_map_settle: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, ty: TypeID, li
         ok_ty = ok
         err_ty = err
     } else {
-        return ir_fail_slot(^b, span, "para_map to {ir_type_name(m, p, ty)} through a callback making {ir_type_name(m, p, item_ty)}")
+        return ir_fail_slot(^b, span, "`.para().map` to {ir_type_name(m, p, ty)} through a callback making {ir_type_name(m, p, item_ty)}")
     }
     result_row: ir_value_type(^m, p, ty) ?? return ir_type_fail(m, p, ^b, span, ty)
     list_row: ir_value_type(^m, p, list_ty) ?? return ir_type_fail(m, p, ^b, span, list_ty)
@@ -480,12 +514,12 @@ ir_para_map_settle: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, ty: TypeID, li
     ok_row: ir_value_type(^m, p, ok_ty) ?? return ir_type_fail(m, p, ^b, span, ok_ty)
     err_row: ir_value_type(^m, p, err_ty) ?? return ir_type_fail(m, p, ^b, span, err_ty)
     if m.types[ok_row].kind == .Unit {
-        return ir_fail_slot(^b, span, "para_map to {ir_type_name(m, p, ty)} over Unit results")
+        return ir_fail_slot(^b, span, "`.para().map` to {ir_type_name(m, p, ty)} over Unit results")
     }
     mapped: ir_list_empty(^m, p, ^b, list_row)
     produced: ir_list_element(^m, p, b, mapped) ?? return ir_type_fail(m, p, ^b, span, list_ty)
     if produced != ok_row {
-        return ir_fail_slot(^b, span, "para_map to {ir_type_name(m, p, ty)} through a callback making {ir_type_name(m, p, item_ty)}")
+        return ir_fail_slot(^b, span, "`.para().map` to {ir_type_name(m, p, ty)} through a callback making {ir_type_name(m, p, item_ty)}")
     }
     result: ir_fresh_temp(m, ^b, result_row)
     ir_emit(^b.f, IROp.Const, result, 0, -1, -1, b.line)
@@ -532,16 +566,16 @@ ir_para_map_settle: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, ty: TypeID, li
     result
 }
 
-// A fallible `xs.para_fold(seed, step, merge)` (checked type `ty`, the Result
-// of `acc_ty`): every value is carried in a Result box of `ty`. Each chunk
-// stops at its first failure (para.fold of a fallible fold); adjacent chunk
-// boxes then merge up the same fixed tree, where a failed left box wins over
-// its right one and a failed right box over a successful left, so the
-// lowest-index failure becomes the call's Err and no accumulator escapes.
-ir_para_fold_try: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, ty: TypeID, acc_ty: TypeID, length: Int, data: Int, operands: [Int], span: Span) -> Int {
+// A fallible `xs.para(limit?).fold(seed, step, merge)` (checked type `ty`,
+// the Result of `acc_ty`): every value is carried in a Result box of `ty`.
+// Each chunk stops at its first failure (para.fold of a fallible fold);
+// adjacent chunk boxes then merge up the same fixed tree, where a failed left
+// box wins over its right one and a failed right box over a successful left,
+// so the lowest-index failure becomes the call's Err and no accumulator
+// escapes.
+ir_para_fold_try: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, ty: TypeID, acc_ty: TypeID, length: Int, data: Int, operands: [Int], limit: Int, span: Span) -> Int {
     word_row: ir_word_row(^m)
     pointer_row: ir_pointer_row(^m)
-    int_row: ir_type_row(^m, TYPE_ID_INT) ?? 0
     box_row: ir_value_type(^m, p, ty) ?? return ir_type_fail(m, p, ^b, span, ty)
     acc_row: ir_value_type(^m, p, acc_ty) ?? return ir_type_fail(m, p, ^b, span, acc_ty)
     box_close: ir_close_glue(^m, p, ^b, box_row, false, span)
@@ -579,8 +613,9 @@ ir_para_fold_try: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, ty: TypeID, acc_
     ir_emit(^b.f, IROp.Store, -1, env, 8, step, b.line)
     ir_emit(^b.f, IROp.Store, -1, env, 16, data, b.line)
     ir_emit(^b.f, IROp.Store, -1, env, 24, boxes, b.line)
-    unlimited: ir_int_constant(p, ^m, ^b, int_row, -1)
-    _: ir_runtime(^m, ^b, "jet_rt_native_para_walk", [Int]{length, unlimited, env, chunk_fold}, -1)
+    fixed: ir_para_fixed_length(p, ^m, ^b, length)
+    walk_limit: ir_para_walk_limit(p, ^m, ^b, limit)
+    _: ir_runtime(^m, ^b, "jet_rt_native_para_walk", [Int]{fixed, walk_limit, env, chunk_fold}, -1)
     // gap 1 merges chunk pairs (0,1), (2,3), ...; gap 2 merges (0,2), ...
     gap: ir_temp(m, ^b, word_row)
     ir_emit(^b.f, IROp.Const, gap, 1, -1, -1, b.line)
@@ -643,20 +678,20 @@ ir_para_fold_try: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, ty: TypeID, acc_
     result
 }
 
-// `xs.para_fold(seed, step, merge)`: each 64-item chunk folds from its own
-// seed in source order (para.fold), then adjacent chunk results merge up a
-// fixed tree, [[c0|c1]|[c2|c3]]; the grouping is part of the contract. An
-// empty List folds to one seed.
-ir_para_fold: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, ty: TypeID, length: Int, data: Int, operands: [Int], span: Span) -> Int {
+// `xs.para(limit?).fold(seed, step, merge)`: each 64-item chunk folds from
+// its own seed in source order (para.fold), then adjacent chunk results merge
+// up a fixed tree, [[c0|c1]|[c2|c3]]; the grouping is part of the contract
+// and does not depend on `limit` (the walk's worker cap, -1 for every
+// worker). An empty List folds to one seed.
+ir_para_fold: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, ty: TypeID, length: Int, data: Int, operands: [Int], limit: Int, span: Span) -> Int {
     if operands.len() != 3 {
-        return ir_fail_slot(^b, span, "para_fold without seed, step and merge callbacks")
+        return ir_fail_slot(^b, span, "`.para().fold` without seed, step and merge callbacks")
     }
     if ir_type_view(m, p, ir_untag(m, p, ty)) == .Result(acc_ty, _) {
-        return ir_para_fold_try(^m, p, ^b, ty, acc_ty, length, data, operands, span)
+        return ir_para_fold_try(^m, p, ^b, ty, acc_ty, length, data, operands, limit, span)
     }
     word_row: ir_word_row(^m)
     pointer_row: ir_pointer_row(^m)
-    int_row: ir_type_row(^m, TYPE_ID_INT) ?? 0
     result_row: ir_value_type(^m, p, ty) ?? return ir_type_fail(m, p, ^b, span, ty)
     unit_acc: m.types[result_row].kind == .Unit
     acc_close: if unit_acc { -1 } else { ir_close_glue(^m, p, ^b, result_row, false, span) }
@@ -700,8 +735,9 @@ ir_para_fold: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, ty: TypeID, length: 
     ir_emit(^b.f, IROp.Store, -1, env, 8, step, b.line)
     ir_emit(^b.f, IROp.Store, -1, env, 16, data, b.line)
     ir_emit(^b.f, IROp.Store, -1, env, 24, accumulators, b.line)
-    unlimited: ir_int_constant(p, ^m, ^b, int_row, -1)
-    _: ir_runtime(^m, ^b, "jet_rt_native_para_walk", [Int]{length, unlimited, env, chunk_fold}, -1)
+    fixed: ir_para_fixed_length(p, ^m, ^b, length)
+    walk_limit: ir_para_walk_limit(p, ^m, ^b, limit)
+    _: ir_runtime(^m, ^b, "jet_rt_native_para_walk", [Int]{fixed, walk_limit, env, chunk_fold}, -1)
     // gap 1 merges chunk pairs (0,1), (2,3), ...; gap 2 merges (0,2), ...
     gap: ir_temp(m, ^b, word_row)
     ir_emit(^b.f, IROp.Const, gap, 1, -1, -1, b.line)
@@ -754,5 +790,403 @@ ir_para_fold: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, ty: TypeID, length: 
         _: ir_runtime(^m, ^b, "jet_rt_free", [Int]{accumulators, bytes, align}, -1)
     }
     ir_end(^b.f, b.line)
+    result
+}
+
+// One `.map(f)` or `.filter(p)` stage of a fused `xs.lazy().para()` chain,
+// read from its closure type `ty`: the row its call hands over (a Result box
+// `shell` bytes long when the stage can fail) and the row of the value it
+// makes (a filter's Bool).
+IRParaStep: struct {
+    filter: Bool,
+    ty: TypeID,
+    call_row: Int,
+    ok_row: Int,
+    fallible: Bool,
+    shell: Int,
+}
+
+// A fused chain over items of row `in_row`: its stages in source order, the
+// row and type of the value a surviving item ends as, whether a stage maps
+// or filters, and the row of the one Err a stage can leave with (-1 when
+// every stage is total).
+IRParaPlan: struct {
+    steps: [IRParaStep],
+    in_row: Int,
+    out_row: Int,
+    out_ty: TypeID,
+    mapped: Bool,
+    filtered: Bool,
+    err_row: Int,
+}
+
+// The slots one item's fused pass writes: its native index, its flag word,
+// and the survivors' value and Err buffers.
+IRParaItem: struct {
+    index: Int,
+    flag: Int,
+    values: Int,
+    errors: Int,
+}
+
+// The survivors of a fused chain in source order, and the call's Result box
+// (null while no item failed; -1 when every stage is total).
+IRParaFused: struct {
+    survivors: Int,
+    failure: Int,
+}
+
+// The plan of the fused chain keyed by `fields`: the item type, then one
+// `map{k}` or `filter{k}` closure type per stage in source order. None when
+// a stage does not take the value the stage before it makes, a filter does
+// not answer Bool, a value is Unit, or two stages fail with different Errs.
+ir_para_fused_plan: fn(m: ^IRModule, p: IRProgram, fields: [TypeIDTupleField]) -> IRParaPlan? {
+    if fields.len() == 0 { return None }
+    bool_row: ir_type_row(^m, TYPE_ID_BOOL) ?? 0
+    in_row: ir_value_type(^m, p, fields[0].ty) ?? return None
+    if m.types[in_row].kind == .Unit { return None }
+    ^steps: [IRParaStep]{}
+    ^row: in_row
+    ^out_ty: fields[0].ty.copy()
+    ^mapped: false
+    ^filtered: false
+    ^err_row: -1
+    loop at in 1..<fields.len() {
+        field: fields[at]
+        filter: field.name.starts_with("filter")
+        signature: ir_para_signature(m, p, field.ty) ?? return None
+        if signature.params.len() != 1 { return None }
+        param_row: ir_value_type(^m, p, signature.params[0]) ?? return None
+        if param_row != row { return None }
+        call_row: ir_value_type(^m, p, signature.result) ?? return None
+        ^ok_ty: signature.result.copy()
+        ^fallible: false
+        ^shell: 0
+        if ir_type_view(m, p, ir_untag(m, p, signature.result)) == .Result(ok, err) {
+            stage_err: ir_value_type(^m, p, err) ?? return None
+            if err_row >= 0 && stage_err != err_row { return None }
+            err_row = stage_err
+            ok_ty = ok.copy()
+            fallible = true
+            shell = ir_result_box_bytes(^m, p, signature.result)
+        }
+        ok_row: ir_value_type(^m, p, ok_ty) ?? return None
+        if m.types[ok_row].kind == .Unit { return None }
+        if filter {
+            if ok_row != bool_row { return None }
+            filtered = true
+        } else {
+            row = ok_row
+            out_ty = ok_ty.copy()
+            mapped = true
+        }
+        steps.push(IRParaStep{filter: filter, ty: field.ty.copy(), call_row: call_row, ok_row: ok_row, fallible: fallible, shell: shell})
+    }
+    Val(IRParaPlan{steps: steps, in_row: in_row, out_row: row, out_ty: out_ty, mapped: mapped, filtered: filtered, err_row: err_row})
+}
+
+// para.fused(env, begin, end): env lends the input buffer at 0, one flag
+// word per item at 8, the survivors' value slots at 16 and the Err slots at
+// 24, then stage k's closure at 32 + 8k. Each item runs every stage in
+// source order in one pass: the item is lent to the first stage, and a map's
+// value is lent to the next stage and then ends. The item's flag reads 1
+// when it survives (its last mapped value moved into its value slot), 0 when
+// a filter drops it, and 2 when a stage fails (its Err moved into its Err
+// slot); no stage runs on an item after its failure.
+ir_para_fused_body: fn(m: ^IRModule, p: IRProgram, a: ^IRBuilder, ty: TypeID, span: Span) {
+    fields: if ir_type_view(m, p, ir_untag(m, p, ty)) == .Tuple(rows) { rows.copy() } else {
+        return ir_fail(^a, span, "parallel chain through {ir_type_name(m, p, ty)}")
+    }
+    plan: ir_para_fused_plan(^m, p, fields) ?? return ir_fail(^a, span, "parallel chain through {ir_type_name(m, p, ty)}")
+    pointer_row: ir_pointer_row(^m)
+    word_row: ir_word_row(^m)
+    env: ir_new_slot(^a, pointer_row, IRSlotKind.Param, ir_intern_name(^m, "env"))
+    begin: ir_new_slot(^a, word_row, IRSlotKind.Param, ir_intern_name(^m, "begin"))
+    end: ir_new_slot(^a, word_row, IRSlotKind.Param, ir_intern_name(^m, "end"))
+    input: ir_load_word(p, ^m, ^a, env, 0)
+    flags: ir_load_word(p, ^m, ^a, env, 8)
+    values: ir_load_word(p, ^m, ^a, env, 16)
+    errors: ir_load_word(p, ^m, ^a, env, 24)
+    ^closures: [Int]{}
+    loop at in 0..<plan.steps.len() { closures.push(ir_load_word(p, ^m, ^a, env, 32 + 8 * at)) }
+    in_stride: ir_list_stride(m, plan.in_row)
+    index: ir_para_range_open(p, ^m, ^a, begin, end)
+    source: ir_element_address(p, ^m, ^a, input, index, in_stride)
+    item: ir_load_at(m, ^a, source, 0, plan.in_row)
+    flag: ir_element_address(p, ^m, ^a, flags, index, 8)
+    zero: ir_word_const(^m, ^a, 0)
+    ir_emit(^a.f, IROp.Store, -1, flag, 0, zero, a.line)
+    slots: IRParaItem{index: index, flag: flag, values: values, errors: errors}
+    ir_para_fused_stage(^m, p, ^a, plan, closures, slots, 0, item, false, span)
+    ir_walk_close(p, ^m, ^a, IRWalk{index: index, item: item})
+    _: ir_emit(^a.f, IROp.Return, -1, -1, -1, -1, a.line)
+}
+
+// Runs stage `at` of `plan` on `current` (owned when an earlier map made it,
+// else the lent item), then every later stage inside the branch that keeps
+// the item; past the last stage the item survives.
+ir_para_fused_stage: fn(m: ^IRModule, p: IRProgram, a: ^IRBuilder, plan: IRParaPlan, closures: [Int], slots: IRParaItem, at: Int, current: Int, owned: Bool, span: Span) {
+    if at == plan.steps.len() {
+        one: ir_word_const(^m, ^a, 1)
+        ir_emit(^a.f, IROp.Store, -1, slots.flag, 0, one, a.line)
+        if owned {
+            stride: ir_list_stride(m, plan.out_row)
+            target: ir_element_address(p, ^m, ^a, slots.values, slots.index, stride)
+            // A narrower scalar (a Bool) leaves its slot's padding deterministic.
+            if m.types[plan.out_row].kind != .Aggregate && m.types[plan.out_row].size < stride {
+                zero: ir_word_const(^m, ^a, 0)
+                ir_emit(^a.f, IROp.Store, -1, target, 0, zero, a.line)
+            }
+            ir_store_at(^m, p, ^a, target, 0, current)
+        }
+        return
+    }
+    step: plan.steps[at]
+    called: ir_call_callback(^m, p, ^a, closures[at], step.ty, [Int]{current}, step.call_row, span)
+    ^value: called
+    if step.fallible {
+        zero: ir_word_const(^m, ^a, 0)
+        shell: ir_word_const(^m, ^a, step.shell)
+        selector: ir_load_word(p, ^m, ^a, called, 0)
+        failed: ir_bool_op(p, ^m, ^a, IROp.Eq, selector, zero)
+        ir_open_if(^a.f, failed, a.line)
+        error: ir_load_at(m, ^a, called, 8, plan.err_row)
+        if error >= 0 {
+            a.fresh[error] = true
+            stride: ir_list_stride(m, plan.err_row)
+            slot: ir_element_address(p, ^m, ^a, slots.errors, slots.index, stride)
+            ir_store_at(^m, p, ^a, slot, 0, error)
+        }
+        two: ir_word_const(^m, ^a, 2)
+        ir_emit(^a.f, IROp.Store, -1, slots.flag, 0, two, a.line)
+        ir_free(p, ^m, ^a, called, shell)
+        ir_para_fused_end(m, ^a, current, owned)
+        ir_else(^a.f, a.line)
+        // The Ok payload moves out of the box before its shell is freed.
+        held: ir_fresh_temp(m, ^a, step.ok_row)
+        if m.types[step.ok_row].kind == .Aggregate {
+            ir_emit(^a.f, IROp.StackAddress, held, m.types[step.ok_row].size, m.types[step.ok_row].align, -1, a.line)
+        }
+        payload: ir_load_at(m, ^a, called, 8, step.ok_row)
+        ir_para_move_into(m, ^a, held, payload, step.ok_row)
+        ir_free(p, ^m, ^a, called, shell)
+        value = held
+    }
+    if step.filter {
+        ir_open_if(^a.f, value, a.line)
+        ir_para_fused_stage(^m, p, ^a, plan, closures, slots, at + 1, current, owned, span)
+        ir_else(^a.f, a.line)
+        ir_para_fused_end(m, ^a, current, owned)
+        ir_end(^a.f, a.line)
+    } else {
+        ir_para_fused_end(m, ^a, current, owned)
+        ir_para_fused_stage(^m, p, ^a, plan, closures, slots, at + 1, value, true, span)
+    }
+    if step.fallible { ir_end(^a.f, a.line) }
+}
+
+// Ends an earlier map's value once the pass no longer needs it.
+ir_para_fused_end: fn(m: IRModule, a: ^IRBuilder, current: Int, owned: Bool) {
+    if owned && current >= 0 && ir_has_drop(m, a, current) {
+        ir_emit(^a.f, IROp.Drop, -1, current, -1, -1, a.line)
+    }
+}
+
+// A zeroed word that holds a `bytes`-long allocation of row `row` when
+// `some` holds.
+ir_para_buffer: fn(p: IRProgram, m: ^IRModule, b: ^IRBuilder, some: Int, bytes: Int, row: Int) -> Int {
+    word_row: ir_word_row(^m)
+    buffer: ir_temp(m, ^b, word_row)
+    ir_emit(^b.f, IROp.Const, buffer, 0, -1, -1, b.line)
+    ir_open_if(^b.f, some, b.line)
+    align: ir_word_const(^m, ^b, 8)
+    allocated: ir_runtime(^m, ^b, "jet_rt_alloc", [Int]{bytes, align}, row)
+    ir_emit(^b.f, IROp.Copy, buffer, allocated, -1, -1, b.line)
+    ir_end(^b.f, b.line)
+    buffer
+}
+
+// `length` slots of `stride` bytes, as a native word.
+ir_para_bytes: fn(p: IRProgram, m: ^IRModule, b: ^IRBuilder, length: Int, stride: Int) -> Int {
+    width: ir_word_const(^m, ^b, stride)
+    ir_word_op(p, ^m, ^b, IROp.Mul, length, width)
+}
+
+// Runs `plan`'s stages (closures `closures`, helper key `tuple_ty`) over the
+// `length` items at `data` of the List at `list` (row `element`) in one
+// para.fused walk, then compacts the survivors into a new List (`list_row`)
+// in source order. The lowest-index failing item's Err, whichever stage made
+// it, becomes the failure box of `ty`; every value made after it ends.
+ir_para_fused_walk: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, ty: TypeID, plan: IRParaPlan, tuple_ty: TypeID, closures: [Int], list: Int, element: Int, length: Int, data: Int, limit: Int, list_row: Int, span: Span) -> IRParaFused {
+    survivors: ir_list_empty(^m, p, ^b, list_row)
+    if plan.steps.len() == 0 {
+        // No stage: the chain is a copy of its source.
+        copied: ir_walk_open(p, ^m, ^b, list, element)
+        ir_list_push(^m, p, ^b, survivors, element, copied.item)
+        ir_walk_close(p, ^m, ^b, copied)
+        return IRParaFused{survivors: survivors, failure: -1}
+    }
+    id: ir_para_helper(^m, p, ^b, "fused", tuple_ty, span)
+    if id < 0 { return IRParaFused{survivors: survivors, failure: -1} }
+    invoke: ir_lazy_address(^m, ^b, id)
+    word_row: ir_word_row(^m)
+    pointer_row: ir_pointer_row(^m)
+    zero: ir_word_const(^m, ^b, 0)
+    some: ir_bool_op(p, ^m, ^b, IROp.Gt, length, zero)
+    flag_bytes: ir_para_bytes(p, ^m, ^b, length, 8)
+    flags: ir_para_buffer(p, ^m, ^b, some, flag_bytes, word_row)
+    value_stride: if plan.mapped { ir_list_stride(m, plan.out_row) } else { 0 }
+    value_bytes: ir_para_bytes(p, ^m, ^b, length, value_stride)
+    values: if plan.mapped { ir_para_buffer(p, ^m, ^b, some, value_bytes, ir_list_alloc_row(^m, p, plan.out_row)) } else { zero }
+    error_stride: if plan.err_row >= 0 { ir_list_stride(m, plan.err_row) } else { 0 }
+    error_bytes: ir_para_bytes(p, ^m, ^b, length, error_stride)
+    errors: if plan.err_row >= 0 { ir_para_buffer(p, ^m, ^b, some, error_bytes, word_row) } else { zero }
+    env: ir_temp(m, ^b, pointer_row)
+    ir_emit(^b.f, IROp.StackAddress, env, 32 + 8 * closures.len(), 8, -1, b.line)
+    ir_emit(^b.f, IROp.Store, -1, env, 0, data, b.line)
+    ir_emit(^b.f, IROp.Store, -1, env, 8, flags, b.line)
+    ir_emit(^b.f, IROp.Store, -1, env, 16, values, b.line)
+    ir_emit(^b.f, IROp.Store, -1, env, 24, errors, b.line)
+    loop (at, closure) in closures { ir_emit(^b.f, IROp.Store, -1, env, 32 + 8 * at, closure, b.line) }
+    _: ir_runtime(^m, ^b, "jet_rt_native_para_walk", [Int]{length, limit, env, invoke}, -1)
+    ^failure: -1
+    if plan.err_row >= 0 {
+        box_row: ir_value_type(^m, p, ty) ?? return IRParaFused{survivors: survivors, failure: ir_type_fail(m, p, ^b, span, ty)}
+        failure = ir_fresh_temp(m, ^b, box_row)
+        ir_emit(^b.f, IROp.Const, failure, 0, -1, -1, b.line)
+    }
+    if plan.mapped && !plan.filtered && failure < 0 {
+        // Every item survives as its mapped value: the value slots are the
+        // List, which adopts their buffer.
+        ir_emit(^b.f, IROp.Store, -1, survivors, 0, length, b.line)
+        ir_emit(^b.f, IROp.Store, -1, survivors, 8, length, b.line)
+        ir_emit(^b.f, IROp.Store, -1, survivors, 16, values, b.line)
+        ir_open_if(^b.f, some, b.line)
+        ir_free(p, ^m, ^b, flags, flag_bytes)
+        ir_end(^b.f, b.line)
+        return IRParaFused{survivors: survivors, failure: failure}
+    }
+    walk: ir_walk_open(p, ^m, ^b, list, element)
+    flag_at: ir_element_address(p, ^m, ^b, flags, walk.index, 8)
+    flag: ir_load_word(p, ^m, ^b, flag_at, 0)
+    ^pending: -1
+    if failure >= 0 {
+        two: ir_word_const(^m, ^b, 2)
+        failed: ir_bool_op(p, ^m, ^b, IROp.Eq, flag, two)
+        pending = ir_is_null(p, ^m, ^b, failure)
+        ir_open_if(^b.f, failed, b.line)
+        error_at: ir_element_address(p, ^m, ^b, errors, walk.index, error_stride)
+        error: ir_load_at(m, ^b, error_at, 0, plan.err_row)
+        ir_open_if(^b.f, pending, b.line)
+        if error >= 0 { b.fresh[error] = true }
+        boxed: ir_result_box(^m, p, ^b, ty, false, error)
+        ir_emit(^b.f, IROp.Copy, failure, boxed, -1, -1, b.line)
+        ir_else(^b.f, b.line)
+        if error >= 0 && ir_has_drop(m, b, error) { ir_emit(^b.f, IROp.Drop, -1, error, -1, -1, b.line) }
+        ir_end(^b.f, b.line)
+        ir_else(^b.f, b.line)
+    }
+    one: ir_word_const(^m, ^b, 1)
+    kept: ir_bool_op(p, ^m, ^b, IROp.Eq, flag, one)
+    ir_open_if(^b.f, kept, b.line)
+    if plan.mapped {
+        // A mapped survivor moves out of its value slot, or ends once an
+        // earlier item has failed.
+        value_at: ir_element_address(p, ^m, ^b, values, walk.index, value_stride)
+        value: ir_load_at(m, ^b, value_at, 0, plan.out_row)
+        if pending >= 0 { ir_open_if(^b.f, pending, b.line) }
+        b.fresh[value] = true
+        ir_list_push(^m, p, ^b, survivors, plan.out_row, value)
+        if pending >= 0 {
+            ir_else(^b.f, b.line)
+            if ir_has_drop(m, b, value) { ir_emit(^b.f, IROp.Drop, -1, value, -1, -1, b.line) }
+            ir_end(^b.f, b.line)
+        }
+    } else {
+        // A filtered-only survivor is a copy of its source item.
+        if pending >= 0 { ir_open_if(^b.f, pending, b.line) }
+        ir_list_push(^m, p, ^b, survivors, element, walk.item)
+        if pending >= 0 { ir_end(^b.f, b.line) }
+    }
+    ir_end(^b.f, b.line)
+    if failure >= 0 { ir_end(^b.f, b.line) }
+    ir_walk_close(p, ^m, ^b, walk)
+    ir_open_if(^b.f, some, b.line)
+    ir_free(p, ^m, ^b, flags, flag_bytes)
+    if plan.mapped { ir_free(p, ^m, ^b, values, value_bytes) }
+    if plan.err_row >= 0 { ir_free(p, ^m, ^b, errors, error_bytes) }
+    ir_end(^b.f, b.line)
+    IRParaFused{survivors: survivors, failure: failure}
+}
+
+// The fused `xs.lazy().para(limit?)` chains over the List at `list`:
+// `.to_list()` (`fold` false; operands[0] the limit, then each stage's kind,
+// 0 map or 1 filter, and closure) and `.fold(seed, step, merge)` (`fold`
+// true; operands[0..3] the fold's callbacks, operands[3] the limit, then the
+// stages). One para.fused pass per chunk runs every stage on each item
+// (ir_para_fused_walk). A fold then folds the survivors exactly as
+// `.para().fold` folds a List: 64-item chunks merged up the same fixed tree
+// at every worker count; a stage's failure wins over the fold's, since its
+// items come first.
+ir_para_fused: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, ty: TypeID, list: Int, element: Int, length: Int, data: Int, operands: [Int], args: [Int], fold: Bool, span: Span) -> Int {
+    first: if fold { 4 } else { 1 }
+    if operands.len() < first || (operands.len() - first) % 2 != 0 || args.len() != operands.len() {
+        return ir_fail_slot(^b, span, "parallel chain without its limit and stages")
+    }
+    limit: operands[first - 1]
+    ^fields: [TypeIDTupleField]{TypeIDTupleField{name: "item", ty: ir_row_ty(m, p, element)}}
+    ^closures: [Int]{}
+    ^at: first
+    loop at < operands.len() {
+        kind: ir_body_node_int_lit(p, b, args[at]) ?? return ir_fail_slot(^b, span, "parallel chain stage without a kind")
+        if kind != 0 && kind != 1 { return ir_fail_slot(^b, span, "parallel chain stage of kind {kind}") }
+        stage: if kind == 1 { "filter" } else { "map" }
+        fields.push(TypeIDTupleField{name: "{stage}{closures.len()}", ty: ir_ty(^m, p, b, args[at + 1])})
+        closures.push(operands[at + 1])
+        at += 2
+    }
+    tuple_ty: ir_type_make(^m, p, TypeView.Tuple{fields: fields.copy()})
+    plan: ir_para_fused_plan(^m, p, fields) ?? return ir_fail_slot(^b, span, "parallel chain through {ir_type_name(m, p, tuple_ty)}")
+    if plan.in_row != element {
+        return ir_fail_slot(^b, span, "parallel chain through {ir_type_name(m, p, tuple_ty)}")
+    }
+    if plan.err_row >= 0 && !(ir_type_view(m, p, ir_untag(m, p, ty)) == .Result(_, _)) {
+        return ir_fail_slot(^b, span, "parallel chain to {ir_type_name(m, p, ty)} through a failing stage")
+    }
+    survivors_ty: ir_type_make(^m, p, TypeView.List{element: plan.out_ty.copy()})
+    list_row: ir_value_type(^m, p, survivors_ty) ?? return ir_type_fail(m, p, ^b, span, survivors_ty)
+    fused: ir_para_fused_walk(^m, p, ^b, ty, plan, tuple_ty, closures, list, element, length, data, limit, list_row, span)
+    if ir_failed(b) { return -1 }
+    ^result: fused.survivors
+    if !fold {
+        if fused.failure >= 0 {
+            clean: ir_is_null(p, ^m, ^b, fused.failure)
+            ir_open_if(^b.f, clean, b.line)
+            success: ir_result_box(^m, p, ^b, ty, true, fused.survivors)
+            ir_emit(^b.f, IROp.Copy, fused.failure, success, -1, -1, b.line)
+            ir_else(^b.f, b.line)
+            if ir_has_drop(m, b, fused.survivors) { ir_emit(^b.f, IROp.Drop, -1, fused.survivors, -1, -1, b.line) }
+            ir_end(^b.f, b.line)
+            result = fused.failure
+        }
+    } else {
+        callbacks: [Int]{operands[0], operands[1], operands[2]}
+        kept: ir_load_word(p, ^m, ^b, fused.survivors, 0)
+        kept_data: ir_load_word(p, ^m, ^b, fused.survivors, 16)
+        if fused.failure < 0 {
+            result = ir_para_fold(^m, p, ^b, ty, kept, kept_data, callbacks, limit, span)
+        } else {
+            box_row: ir_value_type(^m, p, ty) ?? return ir_type_fail(m, p, ^b, span, ty)
+            clean: ir_is_null(p, ^m, ^b, fused.failure)
+            ir_open_if(^b.f, clean, b.line)
+            folded: ir_para_fold(^m, p, ^b, ty, kept, kept_data, callbacks, limit, span)
+            if folded >= 0 { ir_para_move_into(m, ^b, fused.failure, folded, box_row) }
+            ir_end(^b.f, b.line)
+            result = fused.failure
+        }
+        // The fold only lent the survivors.
+        if ir_has_drop(m, b, fused.survivors) { ir_emit(^b.f, IROp.Drop, -1, fused.survivors, -1, -1, b.line) }
+    }
+    ir_release(m, ^b, limit)
     result
 }

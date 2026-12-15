@@ -13,6 +13,7 @@ use jet_foundation.[
     Span,
     ModuleID,
     module_is_none,
+    module_none,
     diagnostic_without_fix,
     ASTTables,
     ExprNode,
@@ -31,16 +32,41 @@ use jet_foundation.[
 // (sema_registration_apply_graph_module), with one frame above them owned by
 // the calling function so a binder slot the default declares keys under the
 // call. `state` is the default's own ownership state: the default is a fresh
-// value, so nothing it records concerns the caller's bindings.
+// value, so nothing it records concerns the caller's bindings. `mark` is the
+// table as it holds the module's names alone, before that frame
+// (sema_default_owner_scope_release).
 SemaDefaultOwnerScope: struct {
     environment: SemaScopeEnvironment,
     scopes: SemaScopeTable,
     state: SemaOwnershipState,
+    mark: SemaScopeMark,
 }
 
+// A declaring module's scope table as one body check keeps it between the
+// defaults it takes from that module (SemaBodyCheck.default_owners). The table
+// is built from the registration graph alone, which does not change while the
+// record checks: the program tables are a read parameter of every check that
+// owns a record. `applied` is false for a module whose names do not apply, so
+// none of its defaults gets an owner scope. `out` is true while a default
+// holds the table; a default from the same module that checks inside it
+// builds a table of its own.
+SemaDefaultOwnerTable: struct {
+    module_identity: ModuleID,
+    applied: Bool,
+    out: Bool,
+    table: SemaScopeTable,
+}
+
+// How many declaring modules one body check keeps a table for: each is a whole
+// module scope, its package's names included. A default from any other module
+// builds its table each time.
+SEMA_DEFAULT_OWNER_SLOTS: 4
+
 // None when the default is written in the module being checked, or when it is
-// a literal that names nothing, so the caller's scope checks it unchanged.
-sema_default_owner_scope: fn(tables: ASTTables, program: SemaProgramTables, environment: SemaScopeEnvironment, check: SemaBodyCheck, owner_module: ModuleID, default_value: ExprNode) -> SemaDefaultOwnerScope? {
+// a literal that names nothing, so the caller's scope checks it unchanged. The
+// caller hands the scope back with sema_default_owner_scope_release once the
+// default is checked.
+sema_default_owner_scope: fn(tables: ASTTables, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck, owner_module: ModuleID, default_value: ExprNode) -> SemaDefaultOwnerScope? {
     if module_is_none(owner_module) || owner_module == environment.module_identity {
         return None
     }
@@ -48,6 +74,7 @@ sema_default_owner_scope: fn(tables: ASTTables, program: SemaProgramTables, envi
     module_index: sema_registration_module_index(graph, owner_module) ?? return None
     // The default has been materialized into the caller's overlay over `tables`.
     if sema_default_names_nothing(program.registration_graph.interner.names, tables, check.tables_own, default_value) { return None }
+    ^table: sema_default_owner_table_take(^check, graph, owner_module) ?? return None
     ^owner_environment: sema_scope_environment_init(
         graph.modules[module_index].module_identity,
         graph.modules[module_index].package_identity,
@@ -62,14 +89,60 @@ sema_default_owner_scope: fn(tables: ASTTables, program: SemaProgramTables, envi
     owner_environment.comptime_body_values = sema_comptime_body_values_view(environment.comptime_body_values)
     owner_environment.function_name = check.scopes.location_function.copy() ?? environment.function_name.copy()
     owner_environment.module_row = module_index
+    mark: sema_scope_mark(^table)
+    ^state: sema_ownership_state_init()
+    ^_: sema_scope_enter(^table, ^state, sema_scope_function_owner_key(check.scopes))
+    Val(SemaDefaultOwnerScope{environment: owner_environment.move(), scopes: table.move(), state: state.move(), mark: mark.move()})
+}
+
+// The declaring module's names as a scope table: the one the check keeps for
+// that module (SemaDefaultOwnerTable), else one built from the graph. None when
+// the module's names do not apply.
+sema_default_owner_table_take: fn(check: ^SemaBodyCheck, graph: SemaRegistrationGraph, owner_module: ModuleID) -> SemaScopeTable? {
+    // Indexed reads: a loop name would copy each slot, table and all.
+    loop index in 0..<check.default_owners.len() {
+        if check.default_owners[index].module_identity != owner_module { skip }
+        if !check.default_owners[index].applied { return None }
+        if check.default_owners[index].out { break }
+        check.default_owners[index].out = true
+        return Val(replace(^check.default_owners[index].table, sema_scope_init(module_none())))
+    }
     ^table: sema_scope_init(owner_module)
     ^registration_diagnostics: [Diagnostic]{}
     if !sema_registration_apply_graph_module(graph, owner_module, ^table, ^registration_diagnostics) {
+        // The graph does not change while the record checks, so the module
+        // fails the same way for its next default.
+        if check.default_owners.len() < SEMA_DEFAULT_OWNER_SLOTS {
+            check.default_owners.push(SemaDefaultOwnerTable{module_identity: owner_module, applied: false, out: false, table: sema_scope_init(module_none())})
+        }
         return None
     }
-    ^state: sema_ownership_state_init()
-    ^_: sema_scope_enter(^table, ^state, sema_scope_function_owner_key(check.scopes))
-    Val(SemaDefaultOwnerScope{environment: owner_environment.move(), scopes: table.move(), state: state.move()})
+    Val(table.move())
+}
+
+// Ends a default's owner scope: its table rolls back to the module's names
+// (the scope's mark) and the check keeps it for its next default from that
+// module. A scope dropped without a release costs that module one rebuild.
+sema_default_owner_scope_release: fn(check: ^SemaBodyCheck, scope: ^SemaDefaultOwnerScope) {
+    ^table: replace(^scope.scopes, sema_scope_init(module_none()))
+    sema_scope_rollback(^table, scope.mark)
+    // A rollback only drops rows: a table left with fewer rows than its mark
+    // no longer holds the module's names alone.
+    if table.frames.len() != scope.mark.frames || table.bindings.len() != scope.mark.bindings || table.binding_undo.len() != scope.mark.undo {
+        return
+    }
+    owner_module: table.module_identity
+    loop index in 0..<check.default_owners.len() {
+        if check.default_owners[index].module_identity != owner_module { skip }
+        if check.default_owners[index].out {
+            check.default_owners[index].table = table.move()
+            check.default_owners[index].out = false
+        }
+        return
+    }
+    if check.default_owners.len() < SEMA_DEFAULT_OWNER_SLOTS {
+        check.default_owners.push(SemaDefaultOwnerTable{module_identity: owner_module, applied: true, out: false, table: table.move()})
+    }
 }
 
 // A literal default (`0`, `""`, `false`, `[]`, `None`, `.Variant`) resolves no

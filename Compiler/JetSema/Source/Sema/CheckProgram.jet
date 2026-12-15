@@ -297,14 +297,16 @@ sema_check_registered_module_item_count: fn(environment: SemaScopeEnvironment, p
 // stand in for checking the same functions here while they still apply
 // (sema_check_module_function). With `threads`, a module whose methods admit
 // more than one starts its own method wave (sema_check_bodies_parallel), which
-// reads `environment`, `program` and `memory_plan` in place.
-sema_check_registration_module: fn(type_delta: ^[InternerDelta], environment: ^SemaScopeEnvironment, program: SemaProgramTables, host_hooks: SemaRegistrationHostHooks, core_cache: ^SemaCoreBodiesCache, memory_plan: SemaFunctionMemoryPlan, module_index_value: Int, values: [SemaComptimeItemValue], comptime_functions: [SemaComptimeFunctionResult], comptime_rows: SemaComptimeFunctionRows, check_bodies: Bool, pending_obligations: Bool, prepared: ^^SemaPreparedBodies, threads: CompilerThreads?, counter_phase: String, trace_sink: CompilerTraceSink?) -> SemaGraphModuleResult Err! {
+// reads `environment` in place and `program` and `memory_plan` through the
+// copy `body_program` holds; the wave makes that copy only if
+// `body_program` holds none yet.
+sema_check_registration_module: fn(type_delta: ^[InternerDelta], environment: ^SemaScopeEnvironment, program: SemaProgramTables, host_hooks: SemaRegistrationHostHooks, core_cache: ^SemaCoreBodiesCache, memory_plan: SemaFunctionMemoryPlan, module_index_value: Int, values: [SemaComptimeItemValue], comptime_functions: [SemaComptimeFunctionResult], comptime_rows: SemaComptimeFunctionRows, check_bodies: Bool, pending_obligations: Bool, prepared: ^^SemaPreparedBodies, threads: CompilerThreads?, body_program: ^Shared<SemaBodyProgramShared>?, counter_phase: String, trace_sink: CompilerTraceSink?) -> SemaGraphModuleResult Err! {
     ^run: sema_check_registration_module_head(^type_delta, ^environment, program, host_hooks, ^core_cache, memory_plan, module_index_value, values, comptime_functions, comptime_rows, check_bodies, pending_obligations, prepared, threads, counter_phase, trace_sink)
     if run.wave_workers > 1 {
         if threads == .Val(_) {
             lent: run.scopes.move()
             run.scopes = sema_scope_init(module_none())
-            run.method_ready = sema_check_bodies_parallel(^type_delta, ^environment, program, sema_host_services(host_hooks), memory_plan, module_index_value, lent, compiler_take_rows<SemaBodyJob>(^run.wave_jobs), run.wave_weights, run.wave_workers, trace_sink)!
+            run.method_ready = sema_check_bodies_parallel(^type_delta, ^environment, program, sema_host_services(host_hooks), memory_plan, ^body_program, module_index_value, lent, compiler_take_rows<SemaBodyJob>(^run.wave_jobs), run.wave_weights, run.wave_workers, trace_sink)!
             run.scopes = compiler_threads_taken(^run.method_ready.scopes)
         }
     }

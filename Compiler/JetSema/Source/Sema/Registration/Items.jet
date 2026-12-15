@@ -1432,8 +1432,9 @@ SemaRegistrationGraph: struct {
 }
 
 // The failure Core's `Decode.decode` declares among `inputs`:
-// `ValidationError` when its Result fails with that, else the field list,
-// which a graph without Core's encoding module keeps.
+// `ValidationError<Self>` (or `ValidationError`) when its Result fails with
+// that, else the field list, which a graph without Core's encoding module
+// keeps.
 sema_decode_shape_of: fn(ast_names: NameTable, inputs: [SemaRegistrationModuleInput]) -> SemaDecodeShape {
     loop input in inputs {
         if input.module_name != "core.encoding" || !module_is_core(input.module_identity) { skip }
@@ -1442,6 +1443,9 @@ sema_decode_shape_of: fn(ast_names: NameTable, inputs: [SemaRegistrationModuleIn
                 loop method in definition.methods {
                     if ast_name_text(ast_names, method.name) == "decode" && method.return_type == .Val(.Result(_, failure)) {
                         if failure == Type.Named{name: "ValidationError"} { return SemaDecodeShape.Validation }
+                        if failure == .Apply(name, args) {
+                            if name == "ValidationError" && args.len() == 1 { return SemaDecodeShape.Validation }
+                        }
                     }
                 }
             }
@@ -1800,11 +1804,10 @@ sema_registration_callable_abi_for_func: fn(ast_names: NameTable, func: Func) ->
 }
 
 sema_registration_callable_abi_for_extern: fn(ast_names: NameTable, function: ExternFn, owner: SemaRegistrationForeignOwner) -> SemaRegistrationCallableABI {
-    c_abi_name: function.abi.map(fn(abi) { abi.name })
     SemaRegistrationCallableABI{
         is_extern: true,
         is_c_abi: owner == SemaRegistrationForeignOwner.CModule,
-        c_abi_name: c_abi_name.map(fn(n) { ast_name_text(ast_names, n) }),
+        c_abi_name: if function.abi == .Val(abi) { Val(ast_name_text(ast_names, abi.name)) } else { None },
         callback_transport: if function.generated { function.callback_transport.copy() } else { None },
         callback_plan_digest: function.callback_plan_digest.copy(),
         callback_identity: function.callback_identity.copy(),
@@ -1819,7 +1822,7 @@ sema_registration_extern_contract: fn(ast_names: NameTable, params: [Param]) -> 
         implicit_local_label: parameter.zone == ParamZone.Either && parameter.public_label == None
         label: if {
             parameter.zone == ParamZone.PositionalOnly || implicit_local_label -> ""
-            else -> parameter.public_label.map(fn(public_label) { ast_name_text(ast_names, public_label.name) }) ?? ast_name_text(ast_names, parameter.name)
+            else -> if parameter.public_label == .Val(public_label) { ast_name_text(ast_names, public_label.name) } else { ast_name_text(ast_names, parameter.name) }
         }
         contract.push(CallContractRow{label: label.copy(), zone: parameter.zone})
         if label != "" || parameter.zone != ParamZone.Either { has_contract = true }
@@ -3004,7 +3007,7 @@ sema_registration_trait_method_signature: fn(type_table: Interner, type_delta: ^
         label: if {
             parameter.zone == ParamZone.PositionalOnly -> ""
             parameter.zone == ParamZone.Either && parameter.public_label == None -> ""
-            else -> parameter.public_label.map(fn(public_label) { ast_name_text(ast_names, public_label.name) }) ?? ast_name_text(ast_names, parameter.name)
+            else -> if parameter.public_label == .Val(public_label) { ast_name_text(ast_names, public_label.name) } else { ast_name_text(ast_names, parameter.name) }
         }
         contract.push(CallContractRow{label: label.copy(), zone: parameter.zone})
         if label != "" || parameter.zone != ParamZone.Either { has_contract = true }

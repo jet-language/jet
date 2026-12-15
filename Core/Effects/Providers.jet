@@ -10,6 +10,7 @@
 // manifests, `--allow`/`--deny`, and `#Context` all read this single
 // declaration per service.
 use {
+    jet_builtins.[ResolveError]
     rt_crypto: jet.runtime.crypto
     rt_files: jet.runtime.files
     rt_log: jet.runtime.log
@@ -40,7 +41,7 @@ priv hex_digit: fn(n: Int) -> String {
     }
 }
 
-priv format_resolved_addr: fn(octets: [U8], port: Int) -> String {
+priv format_resolved_addr: fn(octets: [U8], port: Int, scope: Int{0}) -> String {
     if octets.len() == 4 {
         return "{Int{octets[0]}}.{Int{octets[1]}}.{Int{octets[2]}}.{Int{octets[3]}}:{port}"
     }
@@ -55,9 +56,50 @@ priv format_resolved_addr: fn(octets: [U8], port: Int) -> String {
             out = "{out}{hex_digit((word /% 4096) %% 16)}{hex_digit((word /% 256) %% 16)}{hex_digit((word /% 16) %% 16)}{hex_digit(word %% 16)}"
             group += 1
         }
+        if scope > 0 { return "{out}%{scope}]:{port}" }
         return "{out}]:{port}"
     }
     ""
+}
+
+priv parse_spec_argv: fn(shown: String) -> [String] {
+    prefix: "ProcessSpec(["
+    suffix: "])"
+    if !shown.starts_with(prefix) || !shown.ends_with(suffix) { return [String]{} }
+    inner: shown.slice(prefix.len(), shown.len() - suffix.len())
+    raw: inner.bytes()
+    ^out: [String]{}
+    ^i: 0
+    loop i < raw.len() {
+        loop i < raw.len() && (Int{raw[i]} == 32 || Int{raw[i]} == 44) { i += 1 }
+        if i >= raw.len() || Int{raw[i]} != 34 { break }
+        i += 1
+        ^buf: [U8]{}
+        loop i < raw.len() {
+            b: Int{raw[i]}
+            if b == 34 {
+                i += 1
+                break
+            }
+            if b == 92 && i + 1 < raw.len() {
+                i += 1
+                esc: Int{raw[i]}
+                if esc == {
+                    110 -> buf.push(U8{10})
+                    114 -> buf.push(U8{13})
+                    116 -> buf.push(U8{9})
+                    48 -> buf.push(U8{0})
+                    else -> buf.push(raw[i])
+                }
+                i += 1
+            } else {
+                buf.push(raw[i])
+                i += 1
+            }
+        }
+        out.push(String.from_bytes_lossy(buf))
+    }
+    out
 }
 
 // ---------------------------------------------------------------------------
@@ -67,7 +109,10 @@ priv format_resolved_addr: fn(octets: [U8], port: Int) -> String {
 #FX(Net, Time.Wait)
 #Effect(parent: Net, access: .Replaces, irreversible: true, action: "uses the network", default: HostNetwork)
 Net: trait {
-    resolve: fn(self, host: String, port: Int) -> [String]
+    resolve: fn(self, host: String, port: Int) -> [String],
+    resolve_result: fn(self, host: String, port: Int) -> [String] ResolveError! {
+        Ok(self.resolve(host, port))
+    },
 }
 
 #FX(Net.Read)
@@ -104,6 +149,29 @@ HostNetwork: struct {
             }
             [String]{}
         }
+
+        /// The addresses `host` resolves to at `port`, in platform resolver order, preserving resolver errors.
+        ///
+        /// ```jet
+        /// addrs: HostNetwork{}.resolve_result("127.0.0.1", 80) !! [String]{}
+        /// addrs.len() // => 1
+        /// addrs[0] // => 127.0.0.1:80
+        /// ```
+        resolve_result: fn(self, host: String, port: Int) -[Net, Time.Wait]> [String] ResolveError! {
+            if port < 0 || port > 65535 {
+                return Err(ResolveError{kind: 1, has_os_code: false, os_code: 0, message: "port must be in 0..=65535"})
+            }
+            addrs: rt_net.resolve_ordered(host, U16{port})!
+            ^out: [String]{}
+            loop addr in addrs {
+                octets: rt_net.ip_bytes(rt_net.socket_ip(addr))
+                addr_port: rt_net.socket_port(addr)
+                scope: rt_net.socket_scope(addr) ?? 0
+                text: format_resolved_addr(octets, addr_port, scope)
+                if text != "" { out.push(text) }
+            }
+            Ok(out)
+        }
     }
 }
 
@@ -125,6 +193,18 @@ StubNetwork: struct {
             if port < 0 { return [String]{} }
             if self.hosts.get(host) == .Val(addrs) { addrs.copy() } else { [String]{} }
         }
+
+        /// The mapped addresses of `host` as a resolver result.
+        ///
+        /// ```jet
+        /// ^hosts: [String:[String]]{}
+        /// hosts["db.internal"] = [String]{"10.0.0.5:5432"}
+        /// network: StubNetwork{hosts: hosts}
+        /// (network.resolve_result("db.internal", 5432) !! [String]{})[0] // => 10.0.0.5:5432
+        /// ```
+        resolve_result: fn(self, host: String, port: Int) -> [String] ResolveError! {
+            Ok(self.resolve(host, port))
+        }
     }
 }
 
@@ -136,7 +216,7 @@ StubNetwork: struct {
 #Effect(parent: FS, access: .Replaces, irreversible: true, action: "reads and writes files", default: HostFS)
 FS: trait {
     read_text: fn(self, path: String) -[FS.Read]> String IOError!,
-    write_text: fn(self, path: String, content: String) -[FS.Replace, State.Replace]> IOError!,
+    write_text: fn(self, path: String, content: String) -[FS.Replace]> IOError!,
     exists: fn(self, path: String) -[FS.Read]> Bool,
 }
 
@@ -354,6 +434,9 @@ BufferConsole: struct {
 Time: trait {
     now_ms: fn(self) -> Int,
     monotonic_ns: fn(self) -> Int,
+    sleep_ns: fn(self, nanos: Int) -[Time.Wait]> {
+        if nanos <= 0 { return }
+    },
 }
 
 #FX(Time.Wait)
@@ -387,6 +470,15 @@ SystemClock: struct {
             if rt_time.world_monotonic_ns() == .Val(value) { return value }
             ns: rt_time.host_monotonic_ns()
             if ns > 9223372036854775807 { 9223372036854775807 } else if ns < -9223372036854775808 { -9223372036854775808 } else { ns }
+        }
+
+        /// Waits at least `nanos` nanoseconds under the host scheduler.
+        ///
+        /// ```jet
+        /// SystemClock{}.sleep_ns(0)
+        /// ```
+        sleep_ns: fn(self, nanos: Int) -[Time.Wait]> {
+            rt_time.sleep_ns(nanos)
         }
     }
 }
@@ -751,7 +843,14 @@ MemoryEnvironment: struct {
 #FX(Exec, Time.Wait, State.Replace)
 #Effect(parent: Exec, access: .Replaces, irreversible: true, action: "starts other programs", default: HostProcessRunner)
 Exec: trait {
-    run_status: fn(self, argv: [String]) -> Int IOError!
+    run_status: fn(self, argv: [String]) -> Int IOError!,
+    call_spec: fn(self, spec: ProcessSpec) -> Int IOError! {
+        Ok(self.run_status(parse_spec_argv("{spec}"))!)
+    },
+    run_spec: fn(self, spec: ProcessSpec) -> ProcessReceipt IOError! {
+        _: self.run_status(parse_spec_argv("{spec}"))!
+        Err(IOError.Unsupported(IOContext{operation: .Resolve, resource: Val("core.effects.Exec.run_spec"), os_code: None, cause: Val("Exec provider implements run_status only")}))
+    },
 }
 
 #FX(Exec.Exit)
@@ -803,6 +902,25 @@ HostProcessRunner: struct {
             receipt: rt_process.spec_run(spec)!
             Ok(receipt.code)
         }
+
+        /// Runs `spec` and returns its exit code.
+        ///
+        /// ```jet
+        /// HostProcessRunner{}.call_spec(core.process.cmd([String]{"true"})) !! -1 // => 0
+        /// ```
+        call_spec: fn(self, spec: ProcessSpec) -[Exec, Time.Wait]> Int IOError! {
+            receipt: rt_process.spec_run(spec)!
+            Ok(receipt.code)
+        }
+
+        /// Runs `spec` and returns its full process receipt.
+        ///
+        /// ```jet
+        /// (HostProcessRunner{}.run_spec(core.process.cmd([String]{"true"})) !! panic("{err}")).code // => 0
+        /// ```
+        run_spec: fn(self, spec: ProcessSpec) -[Exec]> ProcessReceipt IOError! {
+            rt_process.spec_run(spec)!
+        }
     }
 }
 
@@ -845,6 +963,28 @@ StubProcessRunner: struct {
             ^guard: self.commands.guard_edit()
             guard.value.push(argv.join(" "))
             Ok(self.exit_code)
+        }
+
+        /// Records `spec`'s argv and answers `exit_code`.
+        ///
+        /// ```jet
+        /// runner: StubProcessRunner.new(exit_code: 3)
+        /// runner.call_spec(core.process.cmd([String]{"make"})) !! -1 // => 3
+        /// ```
+        call_spec: fn(self, spec: ProcessSpec) -> Int IOError! {
+            Ok(self.run_status(parse_spec_argv("{spec}"))!)
+        }
+
+        /// Records `spec`'s argv and reports `Unsupported` because `StubProcessRunner` answers status codes only.
+        ///
+        /// ```jet
+        /// runner: StubProcessRunner.new()
+        /// runner.run_spec(core.process.cmd([String]{"ls"})) == .Err(_) // => true
+        /// runner.ran().len() // => 1
+        /// ```
+        run_spec: fn(self, spec: ProcessSpec) -> ProcessReceipt IOError! {
+            _: self.run_status(parse_spec_argv("{spec}"))!
+            Err(IOError.Unsupported(IOContext{operation: .Resolve, resource: Val("core.effects.Exec.run_spec"), os_code: None, cause: Val("Exec provider implements run_status only")}))
         }
     }
 }
@@ -962,7 +1102,11 @@ MemoryDatabase: struct {
 #FX(Log, IO, FS, Net, State.Replace)
 #Effect(parent: Log, access: .Reads, action: "writes logs", default: HostLogger)
 Log: trait {
-    log: fn(self, level: String, message: String)
+    log: fn(self, level: String, message: String),
+    emit_record: fn(self, level: String, message: String) -> Bool {
+        self.log(level, message)
+        true
+    },
 }
 
 // Host structured logger backed by `jet.runtime.log`.
@@ -982,6 +1126,16 @@ HostLogger: struct {
                 else -> "info"
             }
             print("[{tag}] {message}")
+        }
+
+        /// Declines interception so `core.log` emits through the structured host sink.
+        ///
+        /// ```jet
+        /// HostLogger{}.emit_record("info", "started") // => false
+        /// ```
+        emit_record: fn(self, level: String, message: String) -[Log]> Bool {
+            if level == "" && message == "" { return false }
+            false
         }
     }
 }
@@ -1022,6 +1176,18 @@ BufferLogger: struct {
         log: fn(self, level: String, message: String) {
             ^guard: self.records.guard_edit()
             guard.value.push("[{level}] {message}")
+        }
+
+        /// Captures `[level] message` and reports that the provider handled the record.
+        ///
+        /// ```jet
+        /// logger: BufferLogger.new()
+        /// logger.emit_record("info", "started") // => true
+        /// logger.entries()[0] // => [info] started
+        /// ```
+        emit_record: fn(self, level: String, message: String) -> Bool {
+            self.log(level, message)
+            true
         }
     }
 }

@@ -5,8 +5,10 @@ use jet_foundation.[
     NameTable,
     access_sigil,
     ModuleID,
+    authority_package_ffi_as_root,
     effect_scope_argument_valid,
     effect_scope_name,
+    effect_scope_split,
     Func,
     InternerDelta,
     Span,
@@ -280,13 +282,39 @@ sema_expr_in_hole_header: fn(scopes: SemaScopeTable, span: Span) -> Bool {
     span.start >= header.start && span.end <= header.end
 }
 
+// The `<pkg>.FFI` child-effect base declared by `package_identity` when a
+// module of that package defines `#Effect(parent: FFI) FFI: trait {}`; None
+// when the package declares no FFI child effect of its own.
+priv sema_expr_package_ffi_effect_base: fn(graph: SemaRegistrationGraph, package_identity: String) -> String? {
+    if package_identity == "" { return None }
+    if authority_package_ffi_as_root("{package_identity}.FFI") != Val("FFI") { return None }
+    loop module_row in graph.modules {
+        if module_row.package_identity != package_identity { skip }
+        loop item in module_row.program.items {
+            if item == .Trait(definition) {
+                if definition.type_params.len() != 0 { skip }
+                if sema_graph_name_text(graph, definition.name) != "FFI" { skip }
+                if sema_effect_trait_meta(graph.interner.names, module_row.program.tables, definition) == .Val(meta) {
+                    if sema_library_effect_names_its_root(meta.parent, "FFI") {
+                        return Val("{package_identity}.FFI")
+                    }
+                }
+            }
+        }
+    }
+    None
+}
+
 // An extern callee (`#FFI(<lang>)` body or foreign row) carries its one foreign
 // effect root; a written C binding with no descriptor-owned root carries
-// `c.FFI`; a Jet callee has none. A call into a C library (`#Import c.<lib>:
-// module`, or the bindings a C provider generates under the descriptor root
-// `FFI` / `c.FFI`) names that library, `c.FFI("<lib>")`, so a grant naming one
-// library never covers another while `c.FFI` and `FFI` still cover it; an
-// inline `#FFI(c)` body names no library and keeps `FFI`.
+// `c.FFI`; a Jet callee has none. A call into a foreign library (`#Import`
+// module, or generated bindings under `FFI` or an unscoped `<pkg>.FFI`) binds
+// `<pkg>.FFI("<lib>")` — using the declaring package's `#Effect(parent: FFI)`
+// child effect when present, else `c.FFI("<lib>")` for C modules — so a grant
+// naming one library never covers another while `<pkg>.FFI`, `FFI`, and
+// `Unsafe` ancestry stay intact; an inline `#FFI(c)` body names no library and
+// keeps `FFI`. Core bindings keep `module_is_core` unchanged with no
+// third-party seals.
 sema_expr_call_foreign_effect_root: fn(program: SemaProgramTables, callee: SymbolID?) -> String? {
     symbol: callee.copy() ?? return None
     graph: program.registration_graph
@@ -298,10 +326,26 @@ sema_expr_call_foreign_effect_root: fn(program: SemaProgramTables, callee: Symbo
         if !abi.is_c_abi || core { return None }
         root = "c.FFI"
     }
-    if (root != "FFI" && root != "c.FFI") || core { return Val(root) }
+    if core { return Val(root) }
+    is_package_ffi: authority_package_ffi_as_root(root) != None
+    if root != "FFI" && !is_package_ffi { return Val(root) }
+    if is_package_ffi && effect_scope_split(root).scope != None { return Val(root) }
     if sema_registration_callable_row_of(graph, symbol) == .Val(.Foreign(module_index, index)) {
-        library: graph.modules[module_index].foreign_functions[index].foreign_library
-        if graph.modules[module_index].foreign_functions[index].owner == SemaRegistrationForeignOwner.CModule && effect_scope_argument_valid(library) {
+        module_row: graph.modules[module_index]
+        foreign_row: module_row.foreign_functions[index]
+        library: foreign_row.foreign_library
+        package_base: if root == "FFI" || root == "c.FFI" {
+            sema_expr_package_ffi_effect_base(graph, module_row.package_identity)
+        } else {
+            Val("{root}")
+        }
+        if package_base == .Val(base) {
+            if effect_scope_argument_valid(library) {
+                return Val(effect_scope_name(base, library))
+            }
+            return Val(base)
+        }
+        if foreign_row.owner == SemaRegistrationForeignOwner.CModule && effect_scope_argument_valid(library) {
             return Val(effect_scope_name("c.FFI", library))
         }
     }

@@ -4,13 +4,13 @@
 // same source and the generated decode runs the checks on every value it
 // decodes:
 //
-//     validate: fn(self) -[]> ValidationError! {
+//     validate: fn(self) -[]> ValidationError<T>! {
 //         ^jet_check_failed: [FieldError]{}
 //         loop [self.copy()] {            // a field rule: [self.<field>.copy()]
 //             if !(<condition>) { ^jet_check_failed.push(FieldError{path: "<path>", reason: <message>}) }
 //         }
 //         …                               // one bindingless loop per rule, in order
-//         if !jet_check_failed.is_empty() { return Err(ValidationError{fields: jet_check_failed}) }
+//         if !jet_check_failed.is_empty() { return Err(ValidationError<T>{fields: jet_check_failed}) }
 //     }
 //
 // The bindingless loop gives the condition its subject: `.end > .start`
@@ -420,13 +420,20 @@ sema_checks_impl: fn(type_table: Interner, type_delta: ^[InternerDelta], ast_nam
         }
         body.push(sema_checks_rule_loop(type_table, type_delta, ^ast_names, ^tables, each, each.rule.span))
     }
-    // `if !jet_check_failed.is_empty() { return Err(ValidationError{fields: jet_check_failed}) }`
+    // `if !jet_check_failed.is_empty() { return Err(ValidationError<T>{fields: jet_check_failed}) }`
+    owner_name: ast_name_text(ast_names, definition.name)
+    owner_ty: if definition.type_params.len() == 0 {
+        types_make(type_table, ^type_delta, TypeView.Named{name: owner_name})
+    } else {
+        owner_args: [loop param in definition.type_params { types_make(type_table, ^type_delta, TypeView.Named{name: ast_name_text(ast_names, param.name)}) }]
+        types_make(type_table, ^type_delta, TypeView.Apply{name: owner_name, args: owner_args})
+    }
     listed: sema_checks_ast_ident(^ast_names, ^tables, SEMA_CHECK_FAILED, span)
     empty_test: sema_checks_ast_method_call(^ast_names, ^tables, listed, "is_empty", [ExprNode]{}, span)
     any: sema_checks_ast_not(^tables, empty_test, span)
     failed: sema_checks_ast_take(^ast_names, ^tables, SEMA_CHECK_FAILED, span)
     fields_name: name_intern(^ast_names, "fields")
-    error: sema_checks_ast_struct_literal(type_table, type_delta, ^ast_names, ^tables, "ValidationError", [TypeID]{}, [ExprField]{ExprField{name: fields_name, name_span: span, value: failed}}, span)
+    error: sema_checks_ast_struct_literal(type_table, type_delta, ^ast_names, ^tables, "ValidationError", [TypeID]{owner_ty}, [ExprField]{ExprField{name: fields_name, name_span: span, value: failed}}, span)
     refused: ast_add_expr_err(^tables, error, span, AST_NODE_GENERATED)
     returned: sema_checks_ast_return(^tables, refused, span)
     body.push(sema_checks_ast_if(^tables, any, [StmtNode]{returned}, span))
@@ -435,7 +442,7 @@ sema_checks_impl: fn(type_table: Interner, type_delta: ^[InternerDelta], ast_nam
     function.is_package_pub = definition.is_package_pub
     function.type_params = definition.type_params.copy()
     function.params = [Param]{sema_checks_ast_param(type_table, type_delta, ^ast_names, "self", types_make(type_table, ^type_delta, TypeView.Named{name: ""}), declared)}
-    validation_error: types_make(type_table, ^type_delta, TypeView.Named{name: "ValidationError"})
+    validation_error: types_make(type_table, ^type_delta, TypeView.Apply{name: "ValidationError", args: [TypeID]{owner_ty}})
     function.return_type = Val(types_syntax(type_table, type_delta, sema_data_result(type_table, ^type_delta, TYPE_ID_UNIT, validation_error)))
     function.return_type_span = Val(span)
     // `-[]>`, as the trait declares it: the effect check covers every

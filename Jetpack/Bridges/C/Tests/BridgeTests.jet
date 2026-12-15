@@ -1,0 +1,77 @@
+// Unit tests for the external `c` bridge package (`CHeader` `DSL` + `ExpandItems`).
+use {
+    c.[CHeader, C_BRIDGE_PACKAGE, C_BRIDGE_VERSION, c_bridge_sha256_hex]
+    core.compiler.foreign_link.[ForeignLinkKind]
+}
+
+#Test("c_bridge_sha256_matches_fips_vector") {
+    assert_eq(c_bridge_sha256_hex("abc"), "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad")
+    assert_eq(c_bridge_sha256_hex(""), "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855")
+}
+
+#Test("c_header_expand_data_emits_system_static_and_build_artifact_requests") {
+    sys_body: "library: zlib\ndep: c@system\nheader: \"zlib.h\"\ntarget: \"x86_64-unknown-linux-gnu\"\ntransitive: m\nint deflate_bound(int source_len);\n"
+    sys_parsed: CHeader.parse(sys_body)
+    assert_eq(sys_parsed.errors.len(), 0)
+    sys_plan: sys_parsed.shape ?? panic("expected parsed CHeaderPlan")
+    sys_bridge: CHeader{plan: sys_plan}
+    sys_req: sys_bridge.expand_data()
+    assert_eq(sys_req.library, "zlib")
+    assert_eq(sys_req.dep_key, "zlib")
+    assert(sys_req.kind == ForeignLinkKind.System)
+    assert_eq(sys_req.headers, [String]{"zlib.h"})
+    assert_eq(sys_req.direct_links, [String]{"zlib"})
+    assert_eq(sys_req.transitive_links, [String]{"m"})
+    assert_eq(sys_req.bridge_package, C_BRIDGE_PACKAGE)
+    assert_eq(sys_req.bridge_version, C_BRIDGE_VERSION)
+    assert(sys_req.source_digest.starts_with("sha256:"))
+    assert_eq(sys_req.target, "x86_64-unknown-linux-gnu")
+
+    static_body: "library: nativeffi\ndep: c@\"/opt/nativeffi\"\nint add_i32(int a, int b);\n"
+    static_parsed: CHeader.parse(static_body)
+    static_plan: static_parsed.shape ?? panic("expected parsed static plan")
+    static_req: CHeader{plan: static_plan}.expand_data()
+    assert(static_req.kind == ForeignLinkKind.Static)
+    assert_eq(static_req.archive, "/opt/nativeffi/libnativeffi.a")
+    assert_eq(static_req.search_paths, [String]{"/opt/nativeffi"})
+    assert(static_req.source_digest != sys_req.source_digest)
+
+    build_body: "library: custom\ndep: build:custom_static\nint ping(void);\n"
+    build_parsed: CHeader.parse(build_body)
+    build_plan: build_parsed.shape ?? panic("expected parsed build plan")
+    build_req: CHeader{plan: build_plan}.expand_data()
+    assert(build_req.kind == ForeignLinkKind.BuildArtifact)
+    assert_eq(build_req.archive, "custom_static")
+}
+
+#Test("c_header_expand_items_emits_import_layout_and_scoped_c_ffi") {
+    body: "library: mathlib\ndep: c@system\ntypedef struct Vec2 {{ double x; double y; }} Vec2;\ndouble vec_dot(const Vec2 *a, const Vec2 *b);\nint log_variadic(const char *fmt, ...);\nvoid *raw_alloc(size_t n);\n"
+    parsed: CHeader.parse(body)
+    assert_eq(parsed.errors.len(), 0)
+    plan: parsed.shape ?? panic("expected parsed plan")
+    assert_eq(plan.bound.len(), 1)
+    assert_eq(plan.skipped.len(), 2)
+    expanded: CHeader{plan: plan}.expand_items("MathLib")
+    assert_eq(expanded.errors.len(), 0)
+    assert(expanded.source.contains("#Layout(c)"))
+    assert(expanded.source.contains("Vec2: struct {{"))
+    assert(expanded.source.contains("#Import c.mathlib: module {{"))
+    assert(expanded.source.contains("vec_dot: fn(a: Vec2, b: Vec2) -> Float = \"vec_dot\""))
+    assert(expanded.source.contains("-[c.FFI(\"mathlib\")]> Float"))
+    assert(!expanded.source.contains("log_variadic"))
+    assert(!expanded.source.contains("raw_alloc"))
+}
+
+#Test("c_header_unmappable_only_header_reports_e3208") {
+    body: "library: badlib\nint printf_like(const char *fmt, ...);\nvoid *raw_ptr(void);\n"
+    parsed: CHeader.parse(body)
+    plan: parsed.shape ?? panic("expected parsed plan")
+    assert_eq(plan.bound.len(), 0)
+    assert_eq(plan.skipped.len(), 2)
+    expanded: CHeader{plan: plan}.expand_items("BadLib")
+    assert_eq(expanded.source, "")
+    assert_eq(expanded.errors.len(), 1)
+    assert_eq(expanded.errors[0].code, "E3208")
+    assert(expanded.errors[0].why.contains("printf_like"))
+    assert(expanded.errors[0].why.contains("raw_ptr"))
+}

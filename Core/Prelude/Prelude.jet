@@ -255,9 +255,9 @@ DebugItem: struct {
 }
 
 priv KeyPathOps: struct<T, V> {
-    reader: fn(T) -[Mem, Time.Wait]> V,
-    writer: fn(^T, ^^V) -[Mem, Time.Wait]>,
-    modifier: fn(^T, ^^fn(^V) -[Mem, Time.Wait]>) -[Mem, Time.Wait]>,
+    reader: fn(T) -[]> V,
+    writer: fn(^T, ^^V) -[]>,
+    modifier: fn(^T, ^^fn(^V) -[]>) -[]>,
 }
 
 // A typed, compiler-checked path to a stored field (or nested stored field
@@ -272,7 +272,7 @@ priv KeyPathOps: struct<T, V> {
 // `Equatable`.
 KeyPath: struct<T, V> {
     priv path_name: String,
-    priv ops: Shared<KeyPathOps<T, V>>,
+    priv ops: KeyPathOps<T, V>,
 
     /// The canonical dotted field path, e.g. `"address.city"`.
     ///
@@ -282,7 +282,7 @@ KeyPath: struct<T, V> {
     /// label.name() // => label
     /// start.name() // => span.start
     /// ```
-    name: fn(self) -> String { self.path_name.copy() }
+    name: fn(self) -[]> String { self.path_name.copy() }
 
     /// The individual field segments along this path, e.g. `["address", "city"]`.
     ///
@@ -292,7 +292,7 @@ KeyPath: struct<T, V> {
     /// parts.len() // => 2
     /// parts[0] // => span
     /// ```
-    segments: fn(self) -> [String] {
+    segments: fn(self) -[]> [String] {
         ^parts: [String]{}
         loop part in self.path_name.split(".") {
             parts.push(part)
@@ -307,9 +307,8 @@ KeyPath: struct<T, V> {
     /// row: DebugItem{label: "port", value: "8080"}
     /// label.get(row) // => port
     /// ```
-    get: fn(self, root: T) -[Mem, Time.Wait]> V {
-        guard: self.ops.guard_read()
-        guard.value.reader(root)
+    get: fn(self, root: T) -[]> V {
+        self.ops.reader(root)
     }
 
     /// Writes `value` into the addressed field of `root` in place.
@@ -320,9 +319,8 @@ KeyPath: struct<T, V> {
     /// label.set(^row, "host")
     /// row.label // => host
     /// ```
-    set: fn(self, root: ^T, value: ^^V) -[Mem, Time.Wait]> {
-        guard: self.ops.guard_read()
-        guard.value.writer(^root, ^^value)
+    set: fn(self, root: ^T, value: ^^V) -[]> {
+        self.ops.writer(^root, ^^value)
     }
 
     /// Applies `f` to the addressed field of `root`. A failure of `f` is this
@@ -345,7 +343,7 @@ KeyPath: struct<T, V> {
     /// ```jet
     /// span: KeyPath<DSLToken, DSLSpan>{.span}
     /// end: KeyPath<DSLSpan, Int>{.end}
-    /// compose_pure: fn(a: KeyPath<DSLToken, DSLSpan>, b: KeyPath<DSLSpan, Int>) -[Mem, Time.Wait]> KeyPath<DSLToken, Int> {
+    /// compose_pure: fn(a: KeyPath<DSLToken, DSLSpan>, b: KeyPath<DSLSpan, Int>) -[]> KeyPath<DSLToken, Int> {
     ///     a.then(b)
     /// }
     /// token_end: compose_pure(span, end)
@@ -356,7 +354,7 @@ KeyPath: struct<T, V> {
     /// before // => 5
     /// token_end.get(token) // => 9
     /// ```
-    then: fn<W>(self, next: KeyPath<V, W>) -[Mem, Time.Wait]> KeyPath<T, W> {
+    then: fn<W>(self, next: KeyPath<V, W>) -[]> KeyPath<T, W> {
         a_r: self.copy()
         b_r: next.copy()
         a_w: self.copy()
@@ -365,24 +363,24 @@ KeyPath: struct<T, V> {
         b_m: next.copy()
         KeyPath<T, W>{
             path_name: "{self.path_name}.{next.path_name}",
-            ops: Shared{KeyPathOps<T, W>{
-                reader: fn(root: T) -[Mem, Time.Wait]> W Never! {
+            ops: KeyPathOps<T, W>{
+                reader: fn(root: T) -[]> W Never! {
                     mid: a_r.get(root)
                     b_r.get(mid)
                 },
-                writer: fn(root: ^T, value: ^^W) -[Mem, Time.Wait]> Never! {
+                writer: fn(root: ^T, value: ^^W) -[]> Never! {
                     ^mid: a_w.get(root)
                     b_w.set(^mid, ^^value)
                     a_w.set(^root, ^^mid)
                 },
-                modifier: fn(root: ^T, f: ^^fn(^W) -[Mem, Time.Wait]>) -[Mem, Time.Wait]> Never! {
+                modifier: fn(root: ^T, f: ^^fn(^W) -[]>) -[]> Never! {
                     ^mid: a_m.get(root)
                     ^leaf: b_m.get(mid)
                     f(^leaf)
                     b_m.set(^mid, ^^leaf)
                     a_m.set(^root, ^^mid)
                 },
-            }},
+            },
         }
     }
 
@@ -409,6 +407,38 @@ KeyPath: struct<T, V> {
         /// shown: "{start}"
         /// shown // => span.start
         /// ```
+        display: fn(self) -> String { "{self.path_name}" }
+    }
+}
+
+// A typed, compiler-checked field address inside `T`, including dynamic list
+// index steps such as `.steps[i].title`. Unlike `KeyPath<T, V>`, a `FieldPath`
+// addresses a location for validation and error reporting without promising a
+// total value getter or setter. Only the compiler builds one: leading-dot
+// chains (`.title`, `.address.city`, `.steps[i].title`) are checked statically
+// against `T`, and any `KeyPath<T, V>` widens to `FieldPath<T>`.
+FieldPath: struct<T> {
+    priv path_name: String,
+
+    /// The canonical field path, e.g. `"address.city"` or `"steps[0].title"`.
+    name: fn(self) -[]> String { self.path_name.copy() }
+
+    /// The dot-separated segments along this path.
+    segments: fn(self) -[]> [String] {
+        ^parts: [String]{}
+        loop part in self.path_name.split(".") {
+            parts.push(part)
+        }
+        parts
+    }
+
+    impl Equatable {
+        /// Two field paths are equal when they address the same path.
+        equal: fn(self, rhs: FieldPath<T>) -> Bool { self.path_name == rhs.path_name }
+    }
+
+    impl Display {
+        /// Shows the canonical field path.
         display: fn(self) -> String { "{self.path_name}" }
     }
 }

@@ -1036,13 +1036,55 @@ jet_driver_core_interface_put_fragments: fn(out: ^[U8], fragments: [JetDriverCor
     }
 }
 
+priv jet_driver_core_interface_sort_text_indices: fn(texts: [String], order: ^[Int]) {
+    n: order.len()
+    if n < 2 { return }
+    ^buf: [Int]{}
+    buf.try_reserve(n) !! ()
+    loop _ in 0..<n { buf.push(0) }
+    ^width: 1
+    loop width < n {
+        ^left: 0
+        loop left < n {
+            mid: if left + width < n { left + width } else { n }
+            right: if left + width * 2 < n { left + width * 2 } else { n }
+            ^i: left
+            ^j: mid
+            ^k: left
+            loop i < mid && j < right {
+                if texts[order[i]] <= texts[order[j]] {
+                    buf[k] = order[i]
+                    i += 1
+                } else {
+                    buf[k] = order[j]
+                    j += 1
+                }
+                k += 1
+            }
+            loop i < mid {
+                buf[k] = order[i]
+                i += 1
+                k += 1
+            }
+            loop j < right {
+                buf[k] = order[j]
+                j += 1
+                k += 1
+            }
+            left += width * 2
+        }
+        loop idx in 0..<n { order[idx] = buf[idx] }
+        width *= 2
+    }
+}
+
 // A unit's catalog mentions: a flag, then each identifier with its span,
 // the unqualified names and the suffixes, the identifiers in name order.
 jet_driver_core_interface_put_mentions: fn(out: ^[U8], mentions: SemaUnitSourceMentions?) {
     if mentions == .Val(row) {
         jet_driver_core_interface_put_flag(^out, true)
         ^order: ([loop id in 1..<name_count(row.names) { id }])
-        order.sort_by(fn(left: Int, right: Int) { row.names.texts[left] <=> row.names.texts[right] })
+        jet_driver_core_interface_sort_text_indices(row.names.texts, ^order)
         jet_driver_core_interface_put(^out, order.len())
         ^unqualified: 0
         loop id in order {

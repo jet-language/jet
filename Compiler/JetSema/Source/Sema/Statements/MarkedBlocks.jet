@@ -10,6 +10,7 @@
 use jet_foundation.[
     ASTTables,
     AccessConvention,
+    CONTEXT_DEADLINE_CATCH_FIELD,
     CallLabel,
     ContextField,
     EffectRowEntry,
@@ -45,6 +46,7 @@ use jet_foundation.[
     TMethodRef,
     TTransactionSnapshot,
     TUnsafeGate,
+    TYPE_ID_INT,
     TYPE_ID_NEVER,
     TYPE_ID_STRING,
     TYPE_ID_UNIT,
@@ -67,9 +69,11 @@ use jet_foundation.[
     registration_marker_rule,
     registration_marker_seals,
     symbol_key_text,
+    type_is_none,
     type_none,
     types_make,
     types_syntax,
+    types_view,
 ]
 
 SemaMarkedBodyResult: struct {
@@ -105,9 +109,9 @@ sema_marker_is_inline_block_name: fn(name: String) -> Bool {
 }
 
 // Checks either a lexical block body (with optional value tail) or a single
-// wrapped expression (`is_value_block == false`, e.g. `#Unsafe("r") expr` or
-// the outer marker of a stacked `#A #B { … }` value block) inside whatever
-// scope/gate/context state the caller has installed.
+// wrapped expression (`is_value_block == false`, e.g. `#Unsafe("r") expr`,
+// `#Deadline(d) expr` or the outer marker of a stacked `#A #B { … }` value
+// block) inside whatever scope/gate/context state the caller has installed.
 sema_marked_check_body_or_value: fn(type_delta: ^[InternerDelta], tables: ASTTables, body: [StmtNode], tail: ExprNode?, is_value_block: Bool, expected: TypeID, scope_name: String, return_type: TypeID, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck, loop_depth: Int, carrier_root: Bool) -> SemaMarkedBodyResult {
     failed: SemaMarkedBodyResult{stmts: [TStmt]{}, tail: None, complete: false}
     if !is_value_block {
@@ -186,6 +190,76 @@ priv sema_marked_wrap_value_expr: fn(type_delta: ^[InternerDelta], body: [TStmt]
     wrapped_stmt: sema_marked_wrap_stmt(wrap, body, span)
     inline_block: sema_tree_node(graph.interner, type_delta, result_ty, TExprKind.InlineBlock{body: [TStmt]{wrapped_stmt}}, span)
     sema_expr_expected_owned(^type_delta, inline_block, expected, environment, program, ^check.diagnostics)
+}
+
+// The type a value-position `#Deadline` block's body is checked against: the
+// success side of the `T TimeoutError!` the block is expected to give, or
+// nothing when no fallible type is expected.
+priv sema_marked_deadline_expected: fn(type_delta: [InternerDelta], expected: TypeID, program: SemaProgramTables) -> TypeID {
+    if type_is_none(expected) { return type_none() }
+    if types_view(program.registration_graph.interner, type_delta, expected) == .Result(ok, _) { return ok }
+    type_none()
+}
+
+// A value-position `#Deadline(limit) { … }` block gives `T TimeoutError!`:
+// `Ok` of the body's value when it is ready in time, `Err(TimeoutError{})`
+// when the block's own deadline passes first. The result local starts as
+// that `Err` and the body's last step replaces it with `Ok(value)`; the
+// CONTEXT_DEADLINE_CATCH_FIELD guard has lowering catch the block's own
+// expiry, so a stop edge it raises leaves the body with the result still the
+// `Err`. A cancellation, a panic or an enclosing block's expiry is never this
+// block's and still stops through it. A body whose value already fails with
+// `TimeoutError` gives that result as it is; one that fails another way is
+// E1808, its failure handled inside the block.
+priv sema_marked_deadline_value: fn(type_delta: ^[InternerDelta], body: [TStmt], tail: TExpr?, guards: ^^[TContextGuard], span: Span, expected: TypeID, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> TExpr? {
+    graph: program.registration_graph
+    timeout_ty: types_make(graph.interner, ^type_delta, TypeView.Named{name: SEMA_CORE_TIMEOUT_ERROR})
+    ^ok_ty: TYPE_ID_UNIT
+    ^passes: false
+    if tail == .Val(checked_tail) {
+        ok_ty = checked_tail.ty
+        if types_view(graph.interner, type_delta, checked_tail.ty) == .Result(ok, err) {
+            if !sema_type_same_named(graph.interner, type_delta, err, timeout_ty) {
+                shown: sema_type_show_quoted(graph.interner, type_delta, err)
+                check.diagnostics.push(sema_error("E1808", checked_tail.span, "this `#Deadline` block's value can fail with {shown}", "a value-position `#Deadline` block gives its value or a `TimeoutError`, so a failure of another kind has to be handled before the value leaves the block", "handle it inside the block: `value!` passes it to the function, `value !! fallback` replaces it"))
+                return None
+            }
+            ok_ty = ok
+            passes = true
+        }
+    }
+    result_ty: types_make(graph.interner, ^type_delta, TypeView.Result{ok: ok_ty, err: timeout_ty})
+    timeout_value: sema_tree_node(graph.interner, type_delta, timeout_ty, TExprKind.StructLit{fields: [TStructFieldValue]{}}, span)
+    timed_out: sema_tree_node(graph.interner, type_delta, result_ty, TExprKind.Err{value: timeout_value}, span)
+    ^out_local: checked_generated_local("__jet_deadline_out_{span.start}", span, result_ty)
+    out_local.mutable = true
+    let_stmt: TStmt.Let{local: out_local.copy(), let_ty: TLetTy.Annotated{ty: result_ty, wrapper: TLetWrapper.Plain}, init: timed_out, span: span}
+    ^inner_body: body.copy()
+    if tail == .Val(checked_tail) {
+        finished: if passes { checked_tail.copy() } else { sema_tree_node(graph.interner, type_delta, result_ty, TExprKind.Ok{value: checked_tail.copy()}, checked_tail.span) }
+        inner_body.push(TStmt.Assign{place: TPlace.Local{local: out_local.copy()}, op: None, value: finished, line: 0, span: checked_tail.span})
+    } else if sema_stmt_tree_block_can_fall_through(inner_body) {
+        unit_value: sema_node(graph.interner, ^check.context, TYPE_ID_UNIT, NodeKind.Unit, span)
+        finished: sema_tree_node(graph.interner, type_delta, result_ty, TExprKind.Ok{value: unit_value}, span)
+        inner_body.push(TStmt.Assign{place: TPlace.Local{local: out_local.copy()}, op: None, value: finished, line: 0, span: span})
+    }
+    ^catching: guards.move()
+    catching.push(TContextGuard{field: CONTEXT_DEADLINE_CATCH_FIELD, value: sema_tree_node(graph.interner, type_delta, TYPE_ID_INT, TExprKind.IntLit{value: 0, width: None}, span)})
+    wrapped_stmt: TStmt.ContextBlock{guards: catching, body: inner_body, span: span}
+    out_local_expr: sema_tree_node(graph.interner, type_delta, result_ty, TExprKind.Local{local: out_local}, span)
+    out_expr: sema_tree_node(graph.interner, type_delta, result_ty, TExprKind.Move{value: out_local_expr}, span)
+    inline_block: sema_tree_node(graph.interner, type_delta, result_ty, TExprKind.InlineBlock{body: [TStmt]{let_stmt, wrapped_stmt, TStmt.ExprStmt{value: out_expr, span: span}}}, span)
+    sema_expr_expected_owned(^type_delta, inline_block, expected, environment, program, ^check.diagnostics)
+}
+
+// Whether a `#Context` block's guards catch its own deadline's expiry (a
+// value-position `#Deadline` block, sema_marked_deadline_value): such a
+// block leaves at its boundary whatever its body does.
+sema_marked_deadline_catches: fn(guards: [TContextGuard]) -> Bool {
+    loop guard in guards {
+        if guard.field == CONTEXT_DEADLINE_CATCH_FIELD { return true }
+    }
+    false
 }
 
 // Shared `#Unsafe("reason")` checker for statement blocks, value blocks, and
@@ -461,8 +535,11 @@ priv sema_marked_block_policy_declarations: fn(span: Span, program: SemaProgramT
     declarations
 }
 
-// Unified expression-position dispatcher for ALL Prelude block markers and
-// `#Unsafe("reason") expr`. Called from `sema_expr_check_paren`.
+// Unified expression-position dispatcher for ALL Prelude block markers,
+// `#Unsafe("reason") expr` and `#Deadline(limit) expr`. Called from
+// `sema_expr_check_paren`. `#Deadline(limit) expr` takes the inline-block
+// dispatch below as one wrapped value (`is_value_block = false`), the path a
+// stacked `#A #B { … }` outer marker takes.
 sema_expr_check_marked_paren: fn(type_delta: ^[InternerDelta], tables: ASTTables, value: ExprNode, span: Span, expected: TypeID, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> SemaDirectSpecialCheck {
     unhandled: SemaDirectSpecialCheck{handled: false, value: None}
     found: sema_marked_find_paren_rule(span, program, environment) ?? return unhandled
@@ -472,7 +549,7 @@ sema_expr_check_marked_paren: fn(type_delta: ^[InternerDelta], tables: ASTTables
     return_type: check.scopes.return_type
     loop_depth: check.scopes.loop_depth
 
-    if found.site == RuleSite.Expression {
+    if found.site == RuleSite.Expression && marker_name != MARKER_DEADLINE {
         if marker_name != MARKER_UNSAFE { return unhandled }
         if marker.args.len() > 0 {
             ^_: sema_marker_rules_check_rule_signature(^type_delta, tables, marker, program, environment, ^check)
@@ -547,9 +624,9 @@ sema_expr_check_marked_paren: fn(type_delta: ^[InternerDelta], tables: ASTTables
         }
         MARKER_DEADLINE -> {
             fields: sema_marked_context_fields(tables, marker, [String]{"limit"}, Val("deadline"), program, ^check)
-            checked: sema_stmt_check_context_block_core(^type_delta, tables, fields, body_stmts, tail, is_value_block, expected, span, return_type, program, environment, ^check, loop_depth, carrier_root)
+            checked: sema_stmt_check_context_block_core(^type_delta, tables, fields, body_stmts, tail, is_value_block, sema_marked_deadline_expected(program.registration_graph.interner, type_delta, expected), span, return_type, program, environment, ^check, loop_depth, carrier_root)
             if !checked.complete { return SemaDirectSpecialCheck{handled: true, value: None} }
-            wrapped: sema_marked_wrap_value_expr(^type_delta, checked.stmts, checked.tail, SemaMarkedWrapKind.Context{guards: checked.guards.move()}, span, expected, program, environment, ^check)
+            wrapped: sema_marked_deadline_value(^type_delta, checked.stmts, checked.tail, checked.guards.move(), span, expected, program, environment, ^check)
             SemaDirectSpecialCheck{handled: true, value: wrapped}
         }
         "Frame" -> {
