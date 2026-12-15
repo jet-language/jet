@@ -1,0 +1,217 @@
+StepError: enum {
+    Broken,
+}
+
+Count: struct {
+    n: Int,
+    limit: Int,
+
+    impl Iterator {
+        Item: Int,
+        next: fn(^self) -> Int? {
+            if self.n >= self.limit { return None }
+            self.n += 1
+            Val(self.n)
+        }
+    }
+}
+
+StepCount: struct {
+    n: Int,
+    limit: Int,
+    step: Int,
+
+    impl Iterator {
+        Item: Int,
+        next: fn(^self) -> Int? {
+            if self.n >= self.limit { return None }
+            self.n += self.step
+            Val(self.n)
+        }
+    }
+}
+
+FailingIter: struct {
+    fail: Bool,
+
+    impl Iterator {
+        Item: Int,
+        next: fn(^self) -> Int? StepError! {
+            if self.fail { return !StepError.Broken }
+            Val(10)
+        }
+    }
+}
+
+Words: struct {
+    items: [String],
+    at: Int,
+
+    impl Iterator {
+        Item: String,
+        next: fn(^self) -> String? {
+            if self.at >= self.items.len() { return None }
+            self.at += 1
+            Val(self.items[self.at - 1].copy())
+        }
+    }
+}
+
+Vec2: struct {
+    x: Int,
+    y: Int,
+
+    impl Add {
+        add: fn(self, rhs: Vec2) -> Vec2 {
+            Vec2{x: self.x + rhs.x, y: self.y + rhs.y}
+        }
+    }
+}
+
+VecIter: struct {
+    items: [Vec2],
+    at: Int,
+
+    impl Iterator {
+        Item: Vec2,
+        next: fn(^self) -> Vec2? {
+            if self.at >= self.items.len() { return None }
+            self.at += 1
+            Val(self.items[self.at - 1])
+        }
+    }
+}
+
+// Direct projection in return type and failure contract.
+first_of: fn<S: Iterator>(s: ^S) -> S.Item? S.Error! {
+    s.next()
+}
+
+// Inline equality constraints across two iterators and Never error elimination.
+both_first: fn<A: Iterator, B: Iterator, A.Item == B.Item, A.Error == Never, B.Error == Never>(a: ^A, b: ^B) -> (A.Item?, B.Item?) {
+    (a.next(), b.next())
+}
+
+// Projected trait bound + chained associated-type projections + operator dispatch.
+total: fn<S: Iterator, S.Error == Never, S.Item: Add, S.Item.Rhs == S.Item, S.Item.Output == S.Item>(s: ^S, seed: S.Item) -> S.Item {
+    ^acc: seed
+    loop {
+        item: s.next() ?? break
+        acc = acc + item
+    }
+    acc
+}
+
+// Generic struct with projected field and impl Iterator forwarding I.Item.
+Peekable: struct<I: Iterator, I.Error == Never> {
+    inner: I,
+    peeked: I.Item?,
+
+    peek: fn(^self) -> I.Item? {
+        if self.peeked == None {
+            self.peeked = self.inner.next()
+        }
+        self.peeked
+    }
+
+    impl Iterator {
+        Item: I.Item,
+        next: fn(^self) -> I.Item? {
+            if self.peeked == .Val(item) {
+                self.peeked = None
+                return Val(item)
+            }
+            self.inner.next()
+        }
+    }
+}
+
+// Generic Zip adapter whose Item projects a tuple of both input items.
+ZipIter: struct<A: Iterator, B: Iterator, A.Error == Never, B.Error == Never> {
+    a: A,
+    b: B,
+
+    impl Iterator {
+        Item: (A.Item, B.Item),
+        next: fn(^self) -> (A.Item, B.Item)? {
+            left: self.a.next() ?? return None
+            right: self.b.next() ?? return None
+            Val((left, right))
+        }
+    }
+}
+
+// Concrete associated-type projection in a non-generic signature.
+bump_count_item: fn(x: Count.Item) -> Count.Item {
+    x + 1
+}
+
+// Trait default method referencing Self.Item.
+PullFirst: trait {
+    Item: type,
+    pull: fn(^self) -> Item?,
+    pull_or_none: fn(^self) -> Self.Item? { self.pull() }
+}
+
+impl Count.PullFirst {
+    Item: Int,
+    pull: fn(^self) -> Int? {
+        if self.n >= self.limit { return None }
+        self.n += 1
+        Val(self.n)
+    }
+}
+
+comptime_sum: fn() -> Int {
+    ^c: Count{n: 0, limit: 3}
+    total(^c, 0)
+}
+
+COMPTIME_TOTAL: #run comptime_sum()
+
+run: fn() {
+    ^c1: Count{n: 0, limit: 3}
+    print(first_of(^c1) ?? 0)
+
+    ^f_ok: FailingIter{fail: false}
+    ok_val: first_of(^f_ok) !! None
+    print(ok_val ?? 0)
+
+    ^f_err: FailingIter{fail: true}
+    err_seen: first_of(^f_err) !! {
+        print("err")
+        None
+    }
+    if err_seen != None { print("unexpected") }
+
+    ^sc1: StepCount{n: 0, limit: 30, step: 10}
+    ^sc2: StepCount{n: 10, limit: 30, step: 10}
+    pair: both_first(^sc1, ^sc2)
+    print(pair.0 ?? 0)
+    print(pair.1 ?? 0)
+
+    ^c2: Count{n: 0, limit: 3}
+    print(total(^c2, 0))
+
+    ^vi: VecIter{items: [Vec2]{Vec2{x: 2, y: 3}, Vec2{x: 3, y: 4}}, at: 0}
+    sum_vec: total(^vi, Vec2{x: 0, y: 0})
+    print("{sum_vec.x},{sum_vec.y}")
+
+    ^pk: Peekable<Count>{inner: Count{n: 0, limit: 2}, peeked: None}
+    p1: pk.peek() ?? 0
+    n1: pk.next() ?? 0
+    n2: pk.next() ?? 0
+    print("{p1},{n1},{n2}")
+
+    ^zipped: ZipIter<Count, Words>{a: Count{n: 0, limit: 2}, b: Words{items: [String]{"a", "b"}, at: 0}}
+    z1: zipped.next() ?? (0, "")
+    z2: zipped.next() ?? (0, "")
+    print("{z1.0}:{z1.1},{z2.0}:{z2.1}")
+
+    print(bump_count_item(98))
+
+    ^c3: Count{n: 0, limit: 2}
+    print(c3.pull_or_none() ?? 0)
+
+    print(COMPTIME_TOTAL)
+}

@@ -34,6 +34,7 @@ use jet_foundation.[
     type_is_none,
     type_none,
     TypeView,
+    types_intern_syntax,
     types_make,
     types_view,
     type_or,
@@ -360,11 +361,41 @@ sema_call_check_value_owned: fn(type_delta: ^[InternerDelta], tables: ASTTables,
     // escape, so its captures are checked as a non-escaping lambda's, and it
     // runs once each time the call runs.
     previous_escapes: check.context.lambda_escapes
+    ^callee_expected: type_none()
     if sema_call_value_lambda(tables, check.tables_own, callee) == .Val(called) {
         check.context.lambda_escapes = Val(false)
         sema_ownership_note_direct_call_lambda(^check.state, called.span)
+        if !type_is_none(expected) {
+            ^entered_splice: false
+            if check.scopes.lowering_rules.len() > 0 {
+                top: check.scopes.lowering_rules.len() - 1
+                unwrapped_callee: sema_call_value_unwrap_paren(tables, check.tables_own, callee)
+                if check.scopes.lowering_rules[top].in_splice == 0 && sema_scope_is_lowering_splice_root(check.scopes.lowering_rules[top].splice_roots, unwrapped_callee) {
+                    check.scopes.lowering_rules[top].in_splice = 1
+                    entered_splice = true
+                }
+            }
+            ^param_types: [TypeID]{}
+            ^all_typed: true
+            loop param in called.params {
+                if param.ty == .Val(declared_ty) {
+                    ty_id: types_intern_syntax(program.registration_graph.interner, ^type_delta, declared_ty)
+                    param_types.push(sema_scope_resolve_type(^type_delta, ty_id, environment, check.scopes, program))
+                } else {
+                    all_typed = false
+                    break
+                }
+            }
+            if entered_splice && check.scopes.lowering_rules.len() > 0 {
+                top: check.scopes.lowering_rules.len() - 1
+                check.scopes.lowering_rules[top].in_splice = 0
+            }
+            if all_typed {
+                callee_expected = types_make(program.registration_graph.interner, ^type_delta, TypeView.Fn{params: param_types, ret: expected, effect_bound: None, param_contract: None, call_metadata: None, return_view_provenance: None})
+            }
+        }
     }
-    checked_callee: sema_check_expression(^type_delta, tables, callee, type_none(), program, environment, ^check)
+    checked_callee: sema_check_expression(^type_delta, tables, callee, callee_expected, program, environment, ^check)
     check.context.lambda_escapes = previous_escapes.copy()
     callee_value: checked_callee ?? return None
     signature: callee_value.ty

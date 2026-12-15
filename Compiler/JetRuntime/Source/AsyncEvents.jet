@@ -76,18 +76,6 @@ DISPATCH_FAILURE_HANDLER: I64{0}
 
 DISPATCH_FAILURE_PANIC: I64{1}
 
-// The DispatchFailure<E> layout words the lowering passes to
-// jet_dispatch_report_failures.
-FAILURE_BYTES: I64{0}
-
-FAILURE_HANDLER_INDEX: I64{8}
-
-FAILURE_HANDLER_AT: I64{16}
-
-FAILURE_PANIC_INDEX: I64{24}
-
-FAILURE_PANIC_AT: I64{32}
-
 async_lock: fn(core: I64) { sync_mutex_lock(wrapping(core + I64{16})) }
 
 async_unlock: fn(core: I64) { sync_mutex_unlock(wrapping(core + I64{16})) }
@@ -257,75 +245,80 @@ async_failures_push: fn(failures: I64, kind: I64, value: I64) -> I64 {
     jet_rt_free(report, DISPATCH_REPORT_BYTES, I64{8})
 }
 
-#Export(c) jet_dispatch_report_accepted: fn(report: I64) -> Bool {
+#Export(c) jet_dispatch_report_accepted_raw: fn(report_int: I64) -> Bool {
+    report: int_saturated(report_int)
     sync_load(wrapping(report + I64{8})) != I64{0}
 }
 
-#Export(c) jet_dispatch_report_delivered_handlers: fn(report: I64) -> I64 {
+#Export(c) jet_dispatch_report_delivered_handlers_raw: fn(report_int: I64) -> I64 {
+    report: int_saturated(report_int)
     jet_int_owned_from_i64(sync_load(wrapping(report + I64{24})))
 }
 
-// DispatchState is a payload-free program enum: its ordinal word.
-#Export(c) jet_dispatch_report_state: fn(report: I64) -> I64 {
-    sync_load(wrapping(report + I64{16}))
+// DispatchState ordinal word as exact Int; core.events maps it to DispatchState.
+#Export(c) jet_dispatch_report_state_raw: fn(report_int: I64) -> I64 {
+    report: int_saturated(report_int)
+    jet_int_owned_from_i64(sync_load(wrapping(report + I64{16})))
 }
 
-// trace :907-915: delivered handlers, whether the entry was queued, whether
-// an overflow policy dropped it, and its steps.
-#Export(c) jet_dispatch_report_trace: fn(report: I64) -> I64 {
+// trace: delivered handlers, whether the entry was queued, whether an
+// overflow policy dropped it, and its steps.
+#Export(c) jet_dispatch_report_trace_raw: fn(report_int: I64) -> I64 {
+    report: int_saturated(report_int)
     state: sync_load(wrapping(report + I64{16}))
     dropped: if (state == DISPATCH_DROPPED_NEWEST || state == DISPATCH_DROPPED_OLDEST) { I64{1} } else { I64{0} }
     event_trace_with_summary(sync_load(wrapping(report + I64{24})), sync_load(wrapping(report + DISPATCH_REPORT_QUEUED)), dropped, wrapping(report + DISPATCH_REPORT_TEXT))
 }
 
-// failures :903-905: the [DispatchFailure<E>] header at `out`, each
-// element a fresh enum box laid out by the `layout` words (FAILURE_*).
-#Export(c) jet_dispatch_report_failures: fn(report: I64, layout: I64, out: I64) {
+#Export(c) jet_dispatch_report_failure_count_raw: fn(report_int: I64) -> I64 {
+    report: int_saturated(report_int)
+    failures: sync_load(wrapping(report + DISPATCH_REPORT_FAILURES))
+    count: if (failures == I64{0}) { I64{0} } else { event_word(failures) / I64{2} }
+    jet_int_owned_from_i64(count)
+}
+
+#Export(c) jet_dispatch_report_failure_is_panic_raw: fn(report_int: I64, index_int: I64) -> Bool {
+    report: int_saturated(report_int)
+    at: int_saturated(index_int)
+    failures: sync_load(wrapping(report + DISPATCH_REPORT_FAILURES))
+    event_words_get(failures, at * I64{2}) == DISPATCH_FAILURE_PANIC
+}
+
+#Export(c) jet_dispatch_report_failure_panic_message_into_raw: fn(out: I64, report_int: I64, index_int: I64) {
+    report: int_saturated(report_int)
+    at: int_saturated(index_int)
+    failures: sync_load(wrapping(report + DISPATCH_REPORT_FAILURES))
+    value: event_words_get(failures, at * I64{2} + I64{1})
+    rt_text_settle(out, rt_text_owner_copy(value))
+}
+
+#Export(c) jet_dispatch_report_failure_handler_into_raw: fn(report_int: I64, index_int: I64, slot_int: I64, fill_int: I64) {
+    report: int_saturated(report_int)
+    at: int_saturated(index_int)
+    slot: int_saturated(slot_int)
+    fill: int_saturated(fill_int)
     failures: sync_load(wrapping(report + DISPATCH_REPORT_FAILURES))
     e_meta: sync_load(wrapping(report + DISPATCH_REPORT_META))
-    count: if (failures == I64{0}) { I64{0} } else { event_word(failures) / I64{2} }
-    bytes: event_word(wrapping(layout + FAILURE_BYTES))
-    data_value: if (count == I64{0}) { I64{0} } else { jet_rt_alloc(count * I64{8}, I64{8}) }
-    ^at: I64{0}
-    loop at < count {
-        kind: event_words_get(failures, at * I64{2})
-        value: event_words_get(failures, at * I64{2} + I64{1})
-        boxed: jet_rt_alloc(bytes, I64{8})
-        coll_zero(boxed, bytes)
-        if (kind == DISPATCH_FAILURE_HANDLER) {
-            event_store(boxed, event_word(wrapping(layout + FAILURE_HANDLER_INDEX)))
-            hook_value_clone(value, wrapping(boxed + event_word(wrapping(layout + FAILURE_HANDLER_AT))), e_meta)
-        } else {
-            event_store(boxed, event_word(wrapping(layout + FAILURE_PANIC_INDEX)))
-            // Panic(String): the payload slot holds a 24-byte String value
-            // sharing the failure's message handle.
-            rt_text_settle(wrapping(boxed + event_word(wrapping(layout + FAILURE_PANIC_AT))), rt_text_owner_copy(value))
-        }
-        event_store(wrapping(data_value + at * I64{8}), boxed)
-        at += I64{1}
-    }
-    event_store(out, count)
-    event_store(wrapping(out + I64{8}), count)
-    event_store(wrapping(out + I64{16}), data_value)
+    value: event_words_get(failures, at * I64{2} + I64{1})
+    hook_value_clone(value, slot, e_meta)
+    sync_store(fill, I64{1})
 }
 
 // ---- AsyncEvent ------------------------------------------------------------
 
-// JetAsyncEvent.new :1055-1072 borrows its validated policy (Core source
-// rejects a capacity below 1 first); the FailurePolicy is its ordinal word.
-// It keeps copies of the failure E's and the handler result's descriptors.
-#Export(c) jet_async_event_new: fn(policy: I64, failures: I64, e_meta: I64, r_meta: I64) -> I64 {
+// Creates an async event core under validated capacity, overflow ordinal,
+// failure policy ordinal, and failure-type descriptor `e_meta`.
+#Export(c) jet_async_event_new_raw: fn(capacity_int: I64, overflow_int: I64, failures_int: I64, e_meta_int: I64) -> I64 {
     core: jet_rt_alloc(I64{192}, I64{8})
     coll_zero(core, I64{192})
     sync_store(core, I64{1})
     sync_store(wrapping(core + I64{8}), I64{1})
-    sync_store(wrapping(core + I64{120}), dyn_word(wrapping(policy + ASYNC_POLICY_CAPACITY)))
-    sync_store(wrapping(core + I64{128}), dyn_word(wrapping(policy + ASYNC_POLICY_OVERFLOW)))
-    sync_store(wrapping(core + I64{136}), failures)
-    sync_store(wrapping(core + I64{160}), coll_meta_copy(e_meta))
-    sync_store(wrapping(core + I64{168}), coll_meta_copy(r_meta))
+    sync_store(wrapping(core + I64{120}), int_saturated(capacity_int))
+    sync_store(wrapping(core + I64{128}), int_saturated(overflow_int))
+    sync_store(wrapping(core + I64{136}), int_saturated(failures_int))
+    sync_store(wrapping(core + I64{160}), coll_meta_copy(int_saturated(e_meta_int)))
     sync_store(wrapping(core + I64{184}), observe_event_id())
-    core
+    jet_int_owned_from_i64(core)
 }
 
 async_core_retain: fn(core: I64) { ^_: sync_add(core, I64{1}) }
@@ -348,7 +341,6 @@ async_core_release: fn(core: I64) {
     event_words_free(event_word(wrapping(core + I64{64})), event_word(wrapping(core + I64{56})))
     event_words_free(event_word(wrapping(core + I64{88})), event_word(wrapping(core + I64{80})))
     coll_meta_drop(sync_load(wrapping(core + I64{160})))
-    coll_meta_drop(sync_load(wrapping(core + I64{168})))
     jet_rt_free(core, I64{192}, I64{8})
 }
 
@@ -498,12 +490,11 @@ async_prune_listeners: fn(core: I64) {
     event_store(base, kept)
 }
 
-// JetAsyncEvent.add :1086-1128 (on / once / on_priority): the scope tracks
-// the subscription and the event's hard cancel; a canceled scope returns
-// the subscription inactive and the handler is released unregistered,
-// unobserved. A registered one is observed Subscribed with the counts as
-// they stand.
-#Export(c) jet_async_event_listen: fn(core: I64, scope: I64, priority: I64, once: I64, env: I64, invoke: I64, release: I64) -> I64 {
+// Registers an async listener callback on `core_int` under `scope`. A canceled
+// scope returns the subscription inactive and releases the callback unobserved.
+#Export(c) jet_async_event_listen_raw: fn(core_int: I64, scope: I64, priority_int: I64, once: Bool, env: I64, invoke: I64, release: I64) -> I64 {
+    core: int_saturated(core_int)
+    priority: int_saturated(priority_int)
     sub: event_sub_new()
     event_scope_track(scope, sub)
     if !event_sub_active(sub) {
@@ -514,7 +505,7 @@ async_prune_listeners: fn(core: I64) {
     listener: jet_rt_alloc(I64{64}, I64{8})
     event_store(listener, I64{1})
     event_store(wrapping(listener + I64{16}), priority)
-    event_store(wrapping(listener + I64{24}), if (once != I64{0}) { I64{1} } else { I64{0} })
+    event_store(wrapping(listener + I64{24}), if once { I64{1} } else { I64{0} })
     event_store(wrapping(listener + I64{32}), event_sub_retain(sub))
     event_store(wrapping(listener + I64{40}), env)
     event_store(wrapping(listener + I64{48}), invoke)
@@ -538,8 +529,24 @@ async_prune_listeners: fn(core: I64) {
     sub
 }
 
-// close :1500-1511: once; every blocked entry ends Closed, unaccepted.
-#Export(c) jet_async_event_close: fn(core: I64) {
+#Export(c) jet_async_frame_payload: fn(frame_int: I64) -> I64 {
+    frame: int_saturated(frame_int)
+    jet_int_owned_from_i64(event_word(frame))
+}
+
+#Export(c) jet_async_frame_err_slot: fn(frame_int: I64) -> I64 {
+    frame: int_saturated(frame_int)
+    jet_int_owned_from_i64(event_word(wrapping(frame + I64{8})))
+}
+
+#Export(c) jet_async_frame_err_written: fn(frame_int: I64) {
+    frame: int_saturated(frame_int)
+    event_store(wrapping(frame + I64{16}), I64{1})
+}
+
+// Closes once; every blocked entry ends Closed, unaccepted.
+#Export(c) jet_async_event_close_raw: fn(core_int: I64) {
+    core: int_saturated(core_int)
     async_lock(core)
     if (sync_load(wrapping(core + I64{104})) == I64{0}) {
         sync_store(wrapping(core + I64{104}), I64{1})
@@ -556,13 +563,14 @@ async_count: fn(core: I64, offset: I64) -> I64 {
     jet_int_owned_from_i64(count)
 }
 
-#Export(c) jet_async_event_queued_count: fn(core: I64) -> I64 { async_count(core, I64{48}) }
+#Export(c) jet_async_event_queued_count_raw: fn(core_int: I64) -> I64 { async_count(int_saturated(core_int), I64{48}) }
 
-#Export(c) jet_async_event_running_count: fn(core: I64) -> I64 { async_count(core, I64{96}) }
+#Export(c) jet_async_event_running_count_raw: fn(core_int: I64) -> I64 { async_count(int_saturated(core_int), I64{96}) }
 
-#Export(c) jet_async_event_blocked_count: fn(core: I64) -> I64 { async_count(core, I64{72}) }
+#Export(c) jet_async_event_blocked_count_raw: fn(core_int: I64) -> I64 { async_count(int_saturated(core_int), I64{72}) }
 
-#Export(c) jet_async_event_listener_count: fn(core: I64) -> I64 {
+#Export(c) jet_async_event_listener_count_raw: fn(core_int: I64) -> I64 {
+    core: int_saturated(core_int)
     async_lock(core)
     count: event_active_listeners(core)
     async_unlock(core)
@@ -571,12 +579,15 @@ async_count: fn(core: I64, offset: I64) -> I64 {
 
 // ---- Dispatch --------------------------------------------------------------
 
-// emit_async :1131-1140 and enqueue_async :1155-1250: the entry takes over
-// the moved payload's bytes at `payload` under a copy of `meta`, joins the
-// queue (or the blocked list, or ends at once by the overflow policy) and a
-// task runs it; the task's result is its DispatchReport under `report_meta`.
-// A blocked entry is observed Backpressured.
-#Export(c) jet_async_event_emit: fn(core: I64, payload: I64, meta: I64, report_meta: I64) -> I64 {
+// Moves the payload out of `slot_int` (clearing `fill_int`), enqueues the entry
+// under `meta_int`, and spawns a task returning its DispatchReport under
+// `report_meta_int`. Returns the raw Task handle word as exact Int.
+#Export(c) jet_async_event_emit_raw: fn(core_int: I64, slot_int: I64, fill_int: I64, meta_int: I64, report_meta_int: I64) -> I64 {
+    core: int_saturated(core_int)
+    payload: int_saturated(slot_int)
+    fill: int_saturated(fill_int)
+    meta: int_saturated(meta_int)
+    report_meta: int_saturated(report_meta_int)
     entry: jet_rt_alloc(I64{80}, I64{8})
     coll_zero(entry, I64{80})
     sync_store(entry, I64{1})
@@ -585,6 +596,7 @@ async_count: fn(core: I64, offset: I64) -> I64 {
     owned: coll_meta_copy(meta)
     slot: coll_slot_new(owned)
     coll_copy(payload, slot, coll_payload(owned))
+    sync_store(fill, I64{0})
     sync_store(wrapping(entry + I64{24}), slot)
     sync_store(wrapping(entry + I64{32}), owned)
     sync_store(wrapping(entry + I64{72}), observe_event_id())
@@ -616,7 +628,8 @@ async_count: fn(core: I64, offset: I64) -> I64 {
     }
     async_notify(core)
     async_unlock(core)
-    task_spawn_typed_deadline(rt_static_text(""), entry, rt_async_entry_invoke_address(), rt_async_entry_release_address(), report_meta)
+    task: task_spawn_typed_deadline(rt_static_text(""), entry, rt_async_entry_invoke_address(), rt_async_entry_release_address(), report_meta)
+    jet_int_owned_from_i64(task)
 }
 
 // The entry joins the queue, lock held, observed Queued.
@@ -758,11 +771,14 @@ async_dispatch: fn(core: I64, entry: I64) -> I64 {
     payload: sync_load(wrapping(entry + I64{24}))
     sync_store(wrapping(entry + I64{24}), I64{0})
     e_meta: sync_load(wrapping(core + I64{160}))
-    r_meta: sync_load(wrapping(core + I64{168}))
     policy: sync_load(wrapping(core + I64{136}))
     async_notify(core)
     async_unlock(core)
-    scratch: coll_slot_new(r_meta)
+    e_slot: coll_slot_new(e_meta)
+    frame: jet_rt_alloc(I64{40}, I64{8})
+    coll_zero(frame, I64{40})
+    event_store(frame, payload)
+    event_store(wrapping(frame + I64{8}), e_slot)
     lines: jet_rt_string_builder_new()
     ^failures: I64{0}
     ^state: DISPATCH_DELIVERED
@@ -778,8 +794,18 @@ async_dispatch: fn(core: I64, entry: I64) -> I64 {
             delivered += I64{1}
             note: event_listener_note(listener)
             event_note_observe(note, dispatch, rt_static_text("HandlerStarted"), none)
-            event_listener_call(listener, payload, scratch)
+            event_store(wrapping(frame + I64{16}), I64{0})
+            event_store(wrapping(frame + I64{32}), I64{0})
+            frame_int: jet_int_owned_from_i64(frame)
+            event_store(wrapping(frame + I64{24}), frame_int)
+            event_listener_call(listener, wrapping(frame + I64{24}), wrapping(frame + I64{32}))
+            jet_rt_int_drop(frame_int)
             if (jet_rt_session_propagate() != I64{0}) {
+                if (event_word(wrapping(frame + I64{16})) != I64{0}) {
+                    coll_slot_drop(e_slot, e_meta)
+                    coll_zero(e_slot, coll_size(e_meta))
+                    event_store(wrapping(frame + I64{16}), I64{0})
+                }
                 record: scheduler_control_take_stop(control)
                 kind: if (record == I64{0}) { I64{1} } else { sync_load(record) }
                 if (kind == I64{5}) {
@@ -806,26 +832,31 @@ async_dispatch: fn(core: I64, entry: I64) -> I64 {
             // shield, so a cancel arriving meanwhile waits for the next
             // handler instead of failing a finished payload.
             jet_scheduler_shield_enter()
-            boxed: event_word(scratch)
-            if (event_word(boxed) == I64{1}) {
+            if (event_word(wrapping(frame + I64{32})) != I64{0}) {
                 async_handler_line(lines, at, rt_static_text("delivered -> "))
                 event_note_observe(note, dispatch, rt_static_text("HandlerDelivered"), none)
             } else {
                 event_note_observe(note, dispatch, rt_static_text("HandlerFailed"), rt_static_text("Handler"))
-                if (policy == FAILURE_STOP_FIRST || policy == FAILURE_COLLECT || policy == FAILURE_LOG) {
+                if (policy == FAILURE_STOP_FIRST || policy == FAILURE_COLLECT) {
                     async_handler_line(lines, at, rt_static_text("failed -> "))
+                    failure: coll_slot_new(e_meta)
+                    coll_copy(e_slot, failure, coll_payload(e_meta))
+                    coll_zero(e_slot, coll_size(e_meta))
+                    event_store(wrapping(frame + I64{16}), I64{0})
+                    failures = async_failures_push(failures, DISPATCH_FAILURE_HANDLER, failure)
+                    state = DISPATCH_HANDLER_FAILED
+                } else {
                     if (policy == FAILURE_LOG) {
+                        async_handler_line(lines, at, rt_static_text("failed -> "))
                         ^_: host_stdio_text_failure(rt_static_text("event handler failed"), true, true, false)
-                    } else {
-                        failure: coll_slot_new(e_meta)
-                        hook_value_clone(wrapping(boxed + I64{8}), failure, e_meta)
-                        failures = async_failures_push(failures, DISPATCH_FAILURE_HANDLER, failure)
-                        state = DISPATCH_HANDLER_FAILED
+                    }
+                    if (event_word(wrapping(frame + I64{16})) != I64{0}) {
+                        coll_slot_drop(e_slot, e_meta)
+                        coll_zero(e_slot, coll_size(e_meta))
+                        event_store(wrapping(frame + I64{16}), I64{0})
                     }
                 }
             }
-            coll_slot_drop(scratch, r_meta)
-            coll_zero(scratch, coll_size(r_meta))
             scheduler_shield_leave_finished()
             if (state == DISPATCH_HANDLER_FAILED && policy == FAILURE_STOP_FIRST) { break }
         }
@@ -835,7 +866,8 @@ async_dispatch: fn(core: I64, entry: I64) -> I64 {
     // below (listener releases can run closure drops) cannot deliver a late
     // cancel that would fail the task instead of publishing its report.
     jet_scheduler_shield_enter()
-    jet_rt_free(scratch, coll_size(r_meta), I64{8})
+    jet_rt_free(e_slot, coll_size(e_meta), I64{8})
+    jet_rt_free(frame, I64{40}, I64{8})
     async_payload_free(payload, sync_load(wrapping(entry + I64{32})))
     async_lock(core)
     at = I64{0}

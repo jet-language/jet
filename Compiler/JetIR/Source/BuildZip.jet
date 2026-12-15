@@ -53,7 +53,7 @@ ir_zip: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, ty: TypeID, receiver: Int,
             meta: ir_lazy_meta(^m, p, ^b, field_types[index], span)
             if meta < 0 { return -1 }
             release: mapped.release
-            apply_id: ir_type_make(^m, p, TypeView.Apply{name: "Iter", args: [TypeID]{field_types[index].copy()}})
+            apply_id: ir_type_make(^m, p, TypeView.Apply{name: "Iter", args: [TypeID]{field_types[index]}})
             iter_row: ir_value_type(^m, p, apply_id) ?? return ir_type_fail(m, p, ^b, span, field_types[index])
             source: columns[index]
             columns[index] = ir_lazy_runtime(p, ^m, ^b, "jet_rt_native_iter_map", [Int]{source, mapped.closure, mapped.callback, release, meta}, iter_row, source)
@@ -83,10 +83,10 @@ ir_zip: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, ty: TypeID, receiver: Int,
         fills.push(column_fill)
     }
     ^left: columns[0]
-    ^left_type: field_types[0].copy()
+    ^left_type: field_types[0]
     ^left_fill: if fills.len() > 0 { fills[0] } else { -1 }
     loop index in 1..<input_count {
-        row_fields: [loop column in 0..<(index + 1) { TypeIDTupleField{name: fields[column].copy(), ty: field_types[column].copy()} }]
+        row_fields: [loop column in 0..<(index + 1) { TypeIDTupleField{name: fields[column].copy(), ty: field_types[column]} }]
         row_type: ir_type_make(^m, p, TypeView.Tuple{fields: row_fields.copy()})
         // The row so far and this column's value make the next row.
         ^values: [Int]{}
@@ -99,11 +99,11 @@ ir_zip: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, ty: TypeID, receiver: Int,
         }
         values.push(ir_zip_local(^m, p, ^b, "zip_1", field_types[index], span))
         body: ir_node(^m, p, ^b, row_type, NodeKind.Tuple{values: values}, span)
-        joined: ir_zip_adapter(^m, p, ^b, "zip_{index}", [TypeID]{left_type.copy(), field_types[index].copy()}, [String]{"zip_0", "zip_1"}, row_type, body, span)
+        joined: ir_zip_adapter(^m, p, ^b, "zip_{index}", [TypeID]{left_type, field_types[index]}, [String]{"zip_0", "zip_1"}, row_type, body, span)
         if joined.closure < 0 { return -1 }
         last: index + 1 == input_count
         result_row: if last { (ir_value_type(^m, p, ty) ?? return ir_type_fail(m, p, ^b, span, ty)) } else {
-            iter_ty: ir_type_make(^m, p, TypeView.Apply{name: "Iter", args: [TypeID]{row_type.copy()}})
+            iter_ty: ir_type_make(^m, p, TypeView.Apply{name: "Iter", args: [TypeID]{row_type}})
             ir_value_type(^m, p, iter_ty) ?? return ir_type_fail(m, p, ^b, span, iter_ty)
         }
         meta: ir_lazy_meta(^m, p, ^b, row_type, span)
@@ -230,14 +230,14 @@ ir_zip_element: fn(m: IRModule, p: IRProgram, ty: TypeID) -> TypeID {
 ir_zip_tuple_field: fn(m: IRModule, p: IRProgram, ty: TypeID, name: String) -> TypeID {
     if ir_type_view(m, p, ir_untag(m, p, ty)) == .Tuple(fields) {
         loop field in fields {
-            if field.name == name { return field.ty.copy() }
+            if field.name == name { return field.ty }
         }
     }
     type_none()
 }
 
 ir_zip_local: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, name: String, ty: TypeID, span: Span) -> Int {
-    ir_node(^m, p, ^b, ty, NodeKind.Local{local: checked_generated_local(name, span, ty.copy())}, span)
+    ir_node(^m, p, ^b, ty, NodeKind.Local{local: checked_generated_local(name, span, ty)}, span)
 }
 
 IRZipAdapter: struct {
@@ -286,7 +286,7 @@ ir_zip_adapter: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, role: String, para
     source_file: ir_name(m, b.f.source_file)
     function: ir_hashed_function(^m, name, key, prefix, source_file, b.line)
     m.functions.push(function)
-    m.lambdas.push(IRLambdaJob{lambda: lambda, captures: [IRCaptureSlot]{}, source_file: source_file, line: b.line, instance: b.instance.copy(), row: b.row.copy(), made: b.made.copy(), next_node: b.next_node})
+    m.lambdas.push(IRLambdaJob{lambda: lambda, captures: [IRCaptureSlot]{}, source_file: source_file, line: b.line, instance: b.instance.copy(), row: b.row, made: b.made.copy(), next_node: b.next_node})
     m.queue.push(IRQueued{row: -1, id: id, args: [TypeID]{}, lambda: m.lambdas.len() - 1})
     pointer_row: ir_pointer_row(^m)
     code: ir_temp(m, ^b, pointer_row)

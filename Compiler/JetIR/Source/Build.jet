@@ -3,7 +3,7 @@
 // module build keeps going and reports every failure (collect-all).
 use {
     jet_backend.[X64DataExport, X64_DEBUG_ITEMS_DROP_SYMBOL]
-    jet_foundation.[CORE_BUILTINS_MODULE, MODULE_CORE_PREFIX, CompilerThreads, CompilerTraceSink, DeclID, DeclTable, Interner, InternerMarks, TYPE_ID_POINTER, TypeID, decl_table_find, ModuleID, SourceFile, Span, SymbolID, SymbolTable, Type, TypeTupleField, TConstantDef, NodeKind, TExprType, TFailureCarrier, FnBody, TFuncKind, TGenericParam, TImplDef, BodyLambda, TLocal, TTryConvert, TTypeDef, NameVisibility, compiler_take_rows, compiler_threads_admit, compiler_threads_joined, compiler_threads_taken, compiler_threads_partition, compiler_threads_single, compiler_transfer_rows, diagnostic_from_registry, diagnostic_registry_row, diagnostic_render, interner_empty, interner_marks, interner_truncate, symbol_table, type_carrier_identity, type_instance_identity, type_structural_args, type_structural_head_names, BodyNode, BodyTree, StmtKind, body_fixed_timing, body_node, body_node_index, body_tree_new, module_none, BodyParameter, TEffectFacts, TEffectSpan, TWebParamReconstruction, body_stmt, body_type, body_type_id, symbol_is_local, symbol_local_keys_text, symbol_none, symbol_table_key, NameTable, name_column, name_column_get, name_column_set, name_column_set_first, name_column_sorted, name_column_table, name_column_value, name_count, name_empty, name_find, name_index, name_intern, name_pair_find_slot, name_pair_slot, name_table_sized, OWNED_TRAITS, owned_trait_arithmetic, owned_trait_operator_hook, ir_host_value_name, builtin_carrier_declaration, type_written_head, TYPE_ID_BOOL, TYPE_ID_I64, TYPE_ID_NEVER, TYPE_ID_STRING, TYPE_ID_U64, TYPE_ID_UNIT, TypeView, TypeIDTupleField, type_is_none, type_none, type_syntax, type_view, type_make, type_or]
+    jet_foundation.[CORE_BUILTINS_MODULE, MODULE_CORE_PREFIX, RUNTIME_GENERIC_HANDLES, CompilerThreads, CompilerTraceSink, DeclID, DeclTable, Interner, InternerMarks, TYPE_ID_POINTER, TypeID, decl_table_find, ModuleID, SourceFile, Span, SymbolID, SymbolTable, Type, TypeTupleField, TConstantDef, NodeKind, TExprType, TFailureCarrier, FnBody, TFuncKind, TGenericParam, TImplDef, BodyLambda, TLocal, TTryConvert, TTypeDef, NameVisibility, compiler_take_rows, compiler_threads_admit, compiler_threads_joined, compiler_threads_taken, compiler_threads_partition, compiler_threads_single, compiler_transfer_rows, diagnostic_from_registry, diagnostic_registry_row, diagnostic_render, interner_empty, interner_marks, interner_truncate, symbol_table, type_carrier_identity, type_instance_identity, type_structural_args, type_structural_head_names, BodyNode, BodyTree, StmtKind, body_fixed_timing, body_node, body_node_index, body_tree_new, module_none, BodyParameter, TEffectFacts, TEffectSpan, TWebParamReconstruction, body_stmt, body_type, body_type_id, symbol_is_local, symbol_local_keys_text, symbol_none, symbol_table_key, NameTable, name_column, name_column_get, name_column_set, name_column_set_first, name_column_sorted, name_column_table, name_column_value, name_count, name_empty, name_find, name_index, name_intern, name_pair_find_slot, name_pair_slot, name_table_sized, OWNED_TRAITS, owned_trait_arithmetic, owned_trait_operator_hook, ir_host_value_name, builtin_carrier_declaration, type_written_head, TYPE_ID_BOOL, TYPE_ID_I64, TYPE_ID_NEVER, TYPE_ID_STRING, TYPE_ID_U64, TYPE_ID_UNIT, TypeView, TypeIDTupleField, type_is_none, type_none, type_syntax, type_view, type_make, type_or]
     jet_sema.[SemaCheckedForeignFunction, sema_inference_substitute_type]
 }
 
@@ -64,13 +64,17 @@ IRBinding: struct {
 // `slot` reads its value back from `cell`. A temporary given the cell as its
 // place (`ends`) ends once read back (ir_write_backs). A bridge whose `held`
 // is a function row (ir_fn_bridge) lent the cell a function value converted
-// to the parameter's row `lent`; `slot` is the address it goes back to.
+// to the parameter's row `lent`; `slot` is the address it goes back to. A
+// map entry place (`map` the map's address, `key` its key; BuildMapForms.jet
+// ir_map_place_address) moves the cell's value back into the map.
 IRWriteBack: struct {
     cell: Int,
     slot: Int,
     ends: Bool{false},
     held: Int{-1},
     lent: Int{-1},
+    map: Int{-1},
+    key: Int{-1},
 }
 
 // An open loop: `exit` is the Block that `break` leaves, `skip` the
@@ -333,17 +337,6 @@ IRBuilder: struct {
     // a valued `if` or block (ir_return): building one starts its failure's
     // journey there, as `return Err(...)` does.
     origins: [Int]{[Int]{}},
-    // The probe a Map entry update made before building its value
-    // (BuildMaps.jet ir_map_update): a `get` of that map and key in the value
-    // answers from the entry it found.
-    probe: IRMapProbe?{None},
-    // The `Let` of a Map group update being built (BuildMaps.jet
-    // ir_map_take_fuses; -1: none): its `group` binds the write window of
-    // the map's entry (ir_map_take).
-    map_take: Int{-1},
-    // The stores of the group updates being built (`map[key] = group`):
-    // the window already wrote the entry, so each builds nothing.
-    map_stores: [Int]{[Int]{}},
     // The statement being built spawns a grouped task the next statement
     // joins first (BuildCoreClosures.jet ir_spawn_joined_next): its spawn
     // defers the task to that join (ir_task_spawn).
@@ -400,14 +393,6 @@ IRGapRestore: struct {
 IRFailureRow: struct {
     message: String,
     span: Span,
-}
-
-// The entry `found` (negative: none) a probe of the map in slot `map` for the
-// key in slot `key` found.
-IRMapProbe: struct {
-    map: Int,
-    key: Int,
-    found: Int,
 }
 
 // A generic instance being built: the type parameters it binds
@@ -554,7 +539,7 @@ IRChecks: struct {
     extra_held_symbols: [String]{[String]{}},
     // The element types whose layout the program's compile-time code read
     // (IRModule.pool_pins of each compile-time build): the build lays each
-    // out as compile-time code saw it (BuildPools.jet ir_pool_facts).
+    // out as compile-time code saw it (BuildLineage.jet ir_lineage_facts).
     pool_pins: [IRPoolMark]{[IRPoolMark]{}},
 }
 
@@ -776,8 +761,11 @@ IRProgram: struct {
     // returns tell the runtime the process is ending (ir_emit_return).
     entry: Int{-1},
     // The ID index width of each element type a store of the program names
-    // (BuildPools.jet ir_pool_facts); known only for a build with an entry.
-    pools: IRPoolFacts{ir_pool_facts_none()},
+    // (BuildLineage.jet ir_lineage_facts); known only for a build with an entry.
+    pools: IRPoolFacts{ir_lineage_facts_none()},
+    // By function row, whether its Lineage sites count at each of its calls
+    // (BuildLineage.jet ir_lineage_transparent, read by ir_lineage_marked).
+    lineage_transparent: [Bool]{[Bool]{}},
     // The runtime checks the built functions keep (IRChecks).
     checks: IRChecks{IRChecks{modules: [U32:Bool]{}, backtrace: IRBacktrace.Full, keep: false}},
 }
@@ -1194,6 +1182,17 @@ ir_program_declared: fn(type_defs: ^^[TTypeDef], impl_defs: [TImplDef], constant
             loop associated in implementation.associated_types {
                 impl_associated_rows[associated_row].push(IRImplAssociated{trait_short: trait_short.copy(), name: associated.name.copy(), ty: associated.ty.copy()})
             }
+            if ir_impl_associated_head_key(table, type_rows_keys, type_rows, types, implementation.self_type) == .Val(head_key) {
+                ^head_row: name_column_value(impl_associated_keys, impl_associated, head_key) ?? -1
+                if head_row < 0 {
+                    head_row = impl_associated_rows.len()
+                    name_column_set(^impl_associated_keys, ^impl_associated, head_key, head_row)
+                    impl_associated_rows.push([IRImplAssociated]{})
+                }
+                loop associated in implementation.associated_types {
+                    impl_associated_rows[head_row].push(IRImplAssociated{trait_short: "{trait_short}", name: "{associated.name}", ty: TypeID{id: associated.ty.id}})
+                }
+            }
         }
         loop key in implementation.methods {
             slot_key: "{implementation.module_identity.id}|{owner_key}|{ir_impl_method_leaf(key)}"
@@ -1524,7 +1523,15 @@ IR_CORE_INTRINSICS: [IRCoreIntrinsicRow]{
     IRCoreIntrinsicRow{role: "InlineF32FromBits", intrinsic: IRRuntimeIntrinsicKind.F32FromBits},
     IRCoreIntrinsicRow{role: "InlineTypeSize", intrinsic: IRRuntimeIntrinsicKind.TypeSize},
     IRCoreIntrinsicRow{role: "InlineTypeAlign", intrinsic: IRRuntimeIntrinsicKind.TypeAlign},
+    IRCoreIntrinsicRow{role: "InlineTypeMeta", intrinsic: IRRuntimeIntrinsicKind.TypeMeta},
+    IRCoreIntrinsicRow{role: "InlineTypeLedgered", intrinsic: IRRuntimeIntrinsicKind.TypeLedgered},
+    IRCoreIntrinsicRow{role: "InlineFrameSlot", intrinsic: IRRuntimeIntrinsicKind.FrameSlot},
+    IRCoreIntrinsicRow{role: "InlineHandleRaw", intrinsic: IRRuntimeIntrinsicKind.HandleRaw},
+    IRCoreIntrinsicRow{role: "InlineHandleFromRaw", intrinsic: IRRuntimeIntrinsicKind.HandleFromRaw},
     IRCoreIntrinsicRow{role: "InlineHashKey", intrinsic: IRRuntimeIntrinsicKind.HashKey},
+    IRCoreIntrinsicRow{role: "InlineKeyEqual", intrinsic: IRRuntimeIntrinsicKind.KeyEqual},
+    IRCoreIntrinsicRow{role: "InlineKeyCompare", intrinsic: IRRuntimeIntrinsicKind.KeyCompare},
+    IRCoreIntrinsicRow{role: "InlineKeyDebug", intrinsic: IRRuntimeIntrinsicKind.KeyDebug},
     IRCoreIntrinsicRow{role: "InlineListCapacity", intrinsic: IRRuntimeIntrinsicKind.ListCapacity},
     IRCoreIntrinsicRow{role: "InlineListReserveExact", intrinsic: IRRuntimeIntrinsicKind.ListReserveExact},
     IRCoreIntrinsicRow{role: "InlineListAppend", intrinsic: IRRuntimeIntrinsicKind.ListAppend},
@@ -1549,20 +1556,10 @@ IR_CORE_INTRINSICS: [IRCoreIntrinsicRow]{
     IRCoreIntrinsicRow{role: "InlineContextTake", intrinsic: IRRuntimeIntrinsicKind.ContextTake},
     IRCoreIntrinsicRow{role: "InlineContextGive", intrinsic: IRRuntimeIntrinsicKind.ContextGive},
     IRCoreIntrinsicRow{role: "InlineContextRoom", intrinsic: IRRuntimeIntrinsicKind.ContextRoom},
-    IRCoreIntrinsicRow{role: "InlineChannelNew", intrinsic: IRRuntimeIntrinsicKind.ChannelNew},
-    IRCoreIntrinsicRow{role: "InlineChannelBounded", intrinsic: IRRuntimeIntrinsicKind.ChannelBounded},
-    IRCoreIntrinsicRow{role: "InlineTimerAfter", intrinsic: IRRuntimeIntrinsicKind.TimerAfter},
-    IRCoreIntrinsicRow{role: "InlineAsyncEventNew", intrinsic: IRRuntimeIntrinsicKind.AsyncEventNew},
     IRCoreIntrinsicRow{role: "InlineIterProgress", intrinsic: IRRuntimeIntrinsicKind.IterProgress},
     IRCoreIntrinsicRow{role: "InlinePluginLoad", intrinsic: IRRuntimeIntrinsicKind.PluginLoad},
     IRCoreIntrinsicRow{role: "InlineVaultCurrent", intrinsic: IRRuntimeIntrinsicKind.VaultCurrent},
     IRCoreIntrinsicRow{role: "InlineReflectOf", intrinsic: IRRuntimeIntrinsicKind.ReflectOf},
-    IRCoreIntrinsicRow{role: "InlineSlotsMintLineage", intrinsic: IRRuntimeIntrinsicKind.SlotsMintLineage},
-    IRCoreIntrinsicRow{role: "InlineSlotsIDMake", intrinsic: IRRuntimeIntrinsicKind.SlotsIDMake},
-    IRCoreIntrinsicRow{role: "InlineSlotsIDIndex", intrinsic: IRRuntimeIntrinsicKind.SlotsIDIndex},
-    IRCoreIntrinsicRow{role: "InlineSlotsIDStamp", intrinsic: IRRuntimeIntrinsicKind.SlotsIDStamp},
-    IRCoreIntrinsicRow{role: "InlineSlotsIsSingle", intrinsic: IRRuntimeIntrinsicKind.SlotsIsSingle},
-    IRCoreIntrinsicRow{role: "InlineSlotsIsAddOnly", intrinsic: IRRuntimeIntrinsicKind.SlotsIsAddOnly},
 }
 
 // The checked Core functions that fill an IR_CORE_INTRINSICS role, by
@@ -1587,13 +1584,11 @@ ir_core_intrinsics: fn(table: Interner, functions: [FnBody]) -> IRIntrinsics {
 // View over its element and owner types, the
 // raw heap pair is not, a region's reserve reads its size and its release
 // the address and size, and a context block's take reads its size and
-// align, its give and room the address. A channel or timer constructor is
-// generic over its element, an AsyncEvent's over its payload and failure
-// type, and a described progress source over its items' element; each reads
-// the arguments its lowering does. A plugin load reads its artifact,
-// authority and limits, and a vault's current key, generic over the key
-// type, its name; a reflect.of, generic over the value's type, reads that
-// value and then the checked names its call carries.
+// align, its give and room the address. A described progress source is
+// generic over its items' element; each reads the arguments its lowering does.
+// A plugin load reads its artifact, authority and limits, and a vault's current
+// key, generic over the key type, its name; a reflect.of, generic over the
+// value's type, reads that value and then the checked names its call carries.
 ir_core_intrinsic_shaped: fn(table: Interner, function: FnBody, intrinsic: IRRuntimeIntrinsicKind) -> Bool {
     if intrinsic == {
         .FloatBits -> ir_bitcast_signature(table, function, true)
@@ -1602,22 +1597,14 @@ ir_core_intrinsic_shaped: fn(table: Interner, function: FnBody, intrinsic: IRRun
         .FloatFma -> ir_float_op_signature(table, function, 3)
         .F32Bits -> ir_f32_bits_signature(table, function, true)
         .F32FromBits -> ir_f32_bits_signature(table, function, false)
-        .TypeSize | .TypeAlign | .HashKey | .ListCapacity | .ListReserveExact | .ListAppend | .ListCopy | .VolatileRead | .VolatileWrite | .StreamStore | .PtrOffset | .PtrByteOffset | .PtrWriteUninit | .PtrReadMove | .PtrDropInPlace | .MemCopy | .MemFill -> function.generic_params.len() == 1
+        .TypeSize | .TypeAlign | .TypeMeta | .TypeLedgered | .FrameSlot | .HandleRaw | .HandleFromRaw | .HashKey | .KeyEqual | .KeyCompare | .KeyDebug | .ListCapacity | .ListReserveExact | .ListAppend | .ListCopy | .VolatileRead | .VolatileWrite | .StreamStore | .PtrOffset | .PtrByteOffset | .PtrWriteUninit | .PtrReadMove | .PtrDropInPlace | .MemCopy | .MemFill -> function.generic_params.len() == 1
         .ViewFromRaw -> function.generic_params.len() == 2
         .AllocRaw | .FreeRaw -> function.generic_params.len() == 0
         .RegionReserve | .ContextRoom -> ir_intrinsic_signature(function, 1)
         .RegionRelease | .ContextTake | .ContextGive | .Mapped | .Unmapping -> ir_intrinsic_signature(function, 2)
-        .ChannelNew -> ir_intrinsic_generic_shape(function, 1, 0)
-        .ChannelBounded -> ir_intrinsic_generic_shape(function, 1, 1)
-        .TimerAfter -> ir_intrinsic_generic_shape(function, 1, 2)
-        .AsyncEventNew -> ir_intrinsic_generic_shape(function, 2, 2)
         .IterProgress -> ir_intrinsic_generic_shape(function, 1, 3)
         .PluginLoad -> ir_intrinsic_generic_shape(function, 0, 3)
         .VaultCurrent | .ReflectOf -> ir_intrinsic_generic_shape(function, 1, 1)
-        .SlotsMintLineage -> ir_intrinsic_generic_shape(function, 0, 0)
-        .SlotsIDMake -> ir_intrinsic_generic_shape(function, 1, 2)
-        .SlotsIDIndex | .SlotsIDStamp -> ir_intrinsic_generic_shape(function, 1, 1)
-        .SlotsIsSingle | .SlotsIsAddOnly -> ir_intrinsic_generic_shape(function, 1, 0)
         .FunctionAddress | .StaticText | .FaultReport -> false
     }
 }
@@ -2247,29 +2234,9 @@ ir_generic_names: fn(p: IRProgram, function: FnBody) -> [String] {
 // parameters and arguments. A trait's implementation answers by its short
 // name; when no bound names one (a bound whose key holds no such name), each
 // implementation of the argument answers, its first `Name` binding.
-ir_instance_projections: fn(m: IRModule, p: IRProgram, function: FnBody, names: ^[String], args: ^[TypeID]) {
-    count: names.len()
-    loop parameter in function.generic_params {
-        if parameter.bounds.len() == 0 { skip }
-        ^index: 0
-        loop index < count && names[index] != parameter.name { index += 1 }
-        if index == count { skip }
-        owner_key: ir_render_type_key(m, p, p.type_rows_keys, p.type_rows, p.types, args[index])
-        row: name_column_value(p.impl_associated_keys, p.impl_associated, owner_key) ?? skip
-        bound_traits: [loop bound in parameter.bounds { ir_short_name(ir_symbol_key(p, bound)) }]
-        ^matched: false
-        loop associated in p.impl_associated_rows[row] {
-            if !bound_traits.contains(associated.trait_short) { skip }
-            names.push("{parameter.name}.{associated.name}")
-            args.push(associated.ty.copy())
-            matched = true
-        }
-        if matched { skip }
-        loop associated in p.impl_associated_rows[row] {
-            names.push("{parameter.name}.{associated.name}")
-            args.push(associated.ty.copy())
-        }
-    }
+ir_instance_projections: fn(m: ^IRModule, p: IRProgram, function: FnBody, names: ^[String], args: ^[TypeID]) {
+    all_params: ir_collect_function_generic_params(p, function)
+    ir_resolve_projections_for_params(^m, p, all_params, ^names, ^args)
 }
 
 // A type parameter of a generic owner a method binds, at argument `index`
@@ -2293,13 +2260,20 @@ ir_owner_binders: fn(p: IRProgram, function: FnBody) -> [IROwnerBinder] {
         }
     }
     if type_view(p.interner, owner) == .Apply(owner_name, args) {
-        row: ir_type_def(p, owner_name) ?? return binders
-        declared: p.types[row].generic_params
-        if declared.len() != args.len() { return binders }
-        loop (index, arg) in args {
-            name: ir_type_parameter_name(p, arg) ?? skip
-            if !ir_declares(declared, name) || ir_declares(function.generic_params, name) { skip }
-            binders.push(IROwnerBinder{index: index, name: name})
+        if ir_type_def(p, owner_name) == .Val(row) {
+            declared: p.types[row].generic_params
+            if declared.len() != args.len() { return binders }
+            loop (index, arg) in args {
+                name: ir_type_parameter_name(p, arg) ?? skip
+                if !ir_declares(declared, name) || ir_declares(function.generic_params, name) { skip }
+                binders.push(IROwnerBinder{index: index, name: name})
+            }
+        } else if RUNTIME_GENERIC_HANDLES.contains(owner_name) && args.len() == 1 {
+            if ir_type_parameter_name(p, args[0]) == .Val(name) {
+                if !ir_declares(function.generic_params, name) {
+                    binders.push(IROwnerBinder{index: 0, name: name})
+                }
+            }
         }
     }
     if type_structural_head_names(type_syntax(p.interner, owner)) == .Val(names) {
@@ -2367,8 +2341,7 @@ ir_call_return: fn(m: ^IRModule, p: IRProgram, b: IRBuilder, row: Int, type_args
 // sema's row for it (IRInstance). None when sema published no row for a type
 // that names one of the instance's type parameters.
 ir_fact_type: fn(m: ^IRModule, p: IRProgram, b: IRBuilder, ty: TypeID) -> TypeID {
-    if b.instance.names.len() == 0 { return TypeID{id: ty.id} }
-    sema_inference_substitute_type(p.interner, ^m.type_delta, ty, b.instance.names, b.instance.args)
+    ir_proj_substitute(^m, p, ty, b.instance.names, b.instance.args)
 }
 
 // ir_fact_type, failing the body (a missing checked fact) when sema
@@ -2415,9 +2388,11 @@ ir_fact_conversion: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, conversion: TT
 // (jet_sema sema_instance_type), `ty` itself when it names none of the
 // callee's type parameters, and otherwise a failure of the body.
 ir_callee_fact: fn(m: ^IRModule, p: IRProgram, b: IRBuilder, row: Int, args: [TypeID], ty: TypeID, span: Span) -> TypeID {
-    if args.len() == 0 { return ty.copy() }
-    names: ir_generic_names(p, p.functions[row])
-    sema_inference_substitute_type(p.interner, ^m.type_delta, ty, names, args)
+    if args.len() == 0 { return ir_proj_substitute(^m, p, ty, [String]{}, [TypeID]{}) }
+    ^names: ir_generic_names(p, p.functions[row])
+    ^full_args: [loop arg in args { TypeID{id: arg.id} }]
+    ir_instance_projections(^m, p, p.functions[row], ^names, ^full_args)
+    ir_proj_substitute(^m, p, ty, names, full_args)
 }
 
 // The object symbol of a function: its Jet path, its module and name joined
@@ -2539,7 +2514,8 @@ ir_build_program_from: fn(program: ^^IRProgram, entry_key: String, checks: IRChe
     }
     p.entry = row
     pins: compiler_take_rows<IRPoolMark>(^p.checks.pool_pins)
-    p.pools = ir_pool_facts(p, pins)
+    p.lineage_transparent = ir_lineage_transparent(p)
+    p.pools = ir_lineage_facts(p, pins)
     ^kept_rows: [Int]{}
     if p.checks.keep {
         loop kept in 0..<p.functions.len() {
@@ -2724,7 +2700,10 @@ ir_build_package_unit: fn(program: ^^IRProgram, package_modules: [U32:Bool], own
     p.user_values = true
     if !ir_core_image_fits(p) { p.checks.core = None }
     ir_apply_extra_held_symbols(^p)
-    if !p.pools.known { p.pools = ir_pool_facts(p, [IRPoolMark]{}) }
+    if !p.pools.known {
+        p.lineage_transparent = ir_lineage_transparent(p)
+        p.pools = ir_lineage_facts(p, [IRPoolMark]{})
+    }
     if p.pools.facts.len() > 0 || p.pools.has_reactive {
         p.quiet_points = saved_quiet_points.move()
         return IRPackageUnitResult{ok: false, program: p.move(), module: ir_module_new(), exports: [IRLibraryExport]{}, data: [X64DataExport]{}, rows: [IRCoreExport]{}, interner_start: start_marks}
@@ -2794,27 +2773,27 @@ ir_build_package_unit: fn(program: ^^IRProgram, package_modules: [U32:Bool], own
 
 // Builds the functions at `rows` of `p` (ir_build_waves_kept) and lays out
 // its pools' Layout rows (IRModule.pool_layouts). When `p` lays out an
-// element type with one lineage and the build refutes it (ir_pool_refuted),
+// element type with one lineage and the build refutes it (ir_lineage_refuted),
 // builds again from the interner `p` started from, with each refuted type
 // at several lineages, until no candidate is left or none is refuted.
 ir_build_checked_waves: fn(p: ^^IRProgram, rows: [Int], threads: CompilerThreads, trace_sink: CompilerTraceSink?) -> IRBuildKept {
-    checking: ir_pool_candidates(p.pools)
+    checking: ir_lineage_candidates(p.pools)
     // The build moves `p`'s interner into its module and interns into it;
     // building again takes it back without the rows the build added.
     start: interner_marks(p.interner)
-    pool_layouts: ir_pool_layout_rows(p)
+    pool_layouts: ir_lineage_layout_rows(p)
     roots: ir_build_root_jobs(p, rows)
     release_program: !p.checks.debug_views && !checking
     ^waves: ir_build_waves_kept(p, roots, true, threads, trace_sink, release_program: release_program)
     waves.result.program.pool_layouts = pool_layouts
     if !checking { return waves }
     marks: compiler_take_rows<IRPoolMark>(^waves.result.program.pool_marks)
-    refuted: ir_pool_refuted(waves.program.pools, marks, waves.result.program, waves.program.functions[waves.program.entry].key)
+    refuted: ir_lineage_refuted(waves.program.pools, marks, waves.result.program, waves.program.functions[waves.program.entry].key)
     if refuted.len() == 0 { return waves }
     ^again: waves.program.move()
     again.interner = waves.result.program.interner.pop() ?? panic("ir_build_checked_waves: the built module holds no interner")
     interner_truncate(^again.interner, start)
-    ir_pool_refute(^again.pools, refuted)
+    ir_lineage_refute(^again.pools, refuted)
     ir_build_checked_waves(again, rows, threads, trace_sink)
 }
 
@@ -3342,7 +3321,7 @@ ir_build_queued: fn(m: ^IRModule, p: IRProgram, failures: ^[IRBuildFailure], que
     if queued.args.len() > 0 {
         ^names: ir_generic_names(p, p.functions[queued.row])
         ^args: queued.args.copy()
-        ir_instance_projections(m, p, p.functions[queued.row], ^names, ^args)
+        ir_instance_projections(^m, p, p.functions[queued.row], ^names, ^args)
         b.instance = IRInstance{names: names, args: args}
     }
     ir_builder_from(^b, Val(queued.row))
@@ -4866,13 +4845,22 @@ ir_release: fn(m: IRModule, b: ^IRBuilder, slot: Int) {
 
 // After the call that wrote them, each write-back's slot reads its value back
 // from its cell, and a temporary that was given the cell as its place ends.
+// Map entry places then store back innermost first, so `m[a][b]` writes the
+// inner map into its cell before that cell goes back under `a`.
 ir_write_backs: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, backs: [IRWriteBack], span: Span) {
     loop back in backs {
-        ir_emit(^b.f, IROp.Load, back.slot, back.cell, 0, -1, b.line)
-        if back.ends {
-            ir_close_temporary(^m, p, ^b, back.slot, span)
-            ir_release(m, ^b, back.slot)
+        if back.map < 0 {
+            ir_emit(^b.f, IROp.Load, back.slot, back.cell, 0, -1, b.line)
+            if back.ends {
+                ir_close_temporary(^m, p, ^b, back.slot, span)
+                ir_release(m, ^b, back.slot)
+            }
         }
+    }
+    ^index: backs.len() - 1
+    loop index >= 0 {
+        if backs[index].map >= 0 { ir_map_write_back(^m, p, ^b, backs[index], span) }
+        index -= 1
     }
 }
 

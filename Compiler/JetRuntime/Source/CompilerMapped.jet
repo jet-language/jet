@@ -294,6 +294,32 @@ compiler_mapped_unregister: fn(node: I64, writable: Bool) {
     I64{1}
 }
 
+// Maps a read-only copy of `length` bytes from `data_value` under `path`
+// without opening an OS descriptor, taking a flock, or registering in the
+// host mapped-file table (`MAPPED_FILE == 0`). Used when a non-host
+// `#Effect FS` provider (such as `MemoryFS`) serves `files.map`.
+#Export(c) jet_std_files_map_from_bytes: fn(path: I64, data_value: I64, length: I64, output: I64, error: I64) -> I64 {
+    if (length < I64{0}) {
+        return compiler_fs_error(HOST_IO_KIND_INVALID_INPUT, HOST_IO_OP_READ, path, I64{0}, rt_static_text("mapped file is too large for a byte view"), error)
+    }
+    ^pointer: I64{1}
+    if (length != I64{0}) {
+        pointer = jet_rt_alloc(length, I64{1})
+        if (RT_HOST_U8_STRIDE == I64{1}) { rt_text_bytes_copy(pointer, data_value, length) } else { net_copy_packed(data_value, length, pointer) }
+    }
+    map: jet_rt_alloc(MAPPED_BYTES, I64{8})
+    rt_text_store(map, I64{0})
+    rt_text_store(wrapping(map + MAPPED_FILE), I64{0})
+    rt_text_store(wrapping(map + MAPPED_NODE), I64{0})
+    rt_text_store(wrapping(map + MAPPED_POINTER), pointer)
+    rt_text_store(wrapping(map + MAPPED_LENGTH), length)
+    rt_text_store(wrapping(map + MAPPED_KIND), MAPPED_COPY)
+    rt_text_store(wrapping(map + MAPPED_SLOT), I64{0})
+    jet_rt_string_clone_into(wrapping(map + MAPPED_PATH), path)
+    rt_text_store(output, map)
+    I64{1}
+}
+
 // Direct live read-only shared mapping (MAP_SHARED) without clone, read lease,
 // or copy fallback. Backed by `#Unsafe files.map_raw`: external writes are
 // visible live and external truncation may fault with SIGBUS.
@@ -455,6 +481,12 @@ compiler_mapped_read_errno: fn(path: I64, code: I64, at_lock: Bool, error: I64) 
     // MappedFile is affine; borrowed byte views keep its checked owner alive.
     file: rt_text_word(wrapping(map + MAPPED_FILE))
     length: rt_text_word(wrapping(map + MAPPED_LENGTH))
+    if (file == I64{0}) {
+        if (length != I64{0}) { jet_rt_free(rt_text_word(wrapping(map + MAPPED_POINTER)), length, I64{1}) }
+        jet_rt_string_drop(wrapping(map + MAPPED_PATH))
+        jet_rt_free(map, MAPPED_BYTES, I64{8})
+        return
+    }
     slot: rt_text_word(wrapping(map + MAPPED_SLOT))
     held: slot != I64{0} && compiler_mapped_close_slot(slot)
     if (length != I64{0}) { compiler_mapped_munmap(rt_text_word(wrapping(map + MAPPED_POINTER)), length) }
@@ -840,6 +872,12 @@ compiler_mapped_place: fn(fd: I64, to: I64, slot: I64) -> Bool {
     advice: int_saturated(advice_int)
     length: rt_text_word(wrapping(map + MAPPED_LENGTH))
     if (length == I64{0}) { return I64{1} }
+    if (rt_text_word(wrapping(map + MAPPED_FILE)) == I64{0}) {
+        if (advice == I64{0} || advice == I64{1} || advice == I64{2} || advice == I64{3} || advice == I64{4} || advice == I64{20}) {
+            return I64{1}
+        }
+        return compiler_fs_errno(HOST_IO_OP_READ, wrapping(map + MAPPED_PATH), I64{22}, error)
+    }
     result: host_sys_madvise(rt_text_word(wrapping(map + MAPPED_POINTER)), length, advice)
     if (result == I64{-22} && advice == I64{20}) { return I64{1} }
     if (result < I64{0}) {
@@ -874,7 +912,7 @@ compiler_mapped_place: fn(fd: I64, to: I64, slot: I64) -> Bool {
 // nothing to write and succeeds.
 #Export(c) jet_std_fs_map_sync: fn(map: I64, error: I64) -> I64 {
     length: rt_text_word(wrapping(map + MAPPED_LENGTH))
-    if (length == I64{0}) { return I64{1} }
+    if (length == I64{0} || rt_text_word(wrapping(map + MAPPED_FILE)) == I64{0}) { return I64{1} }
     result: host_sys_msync(rt_text_word(wrapping(map + MAPPED_POINTER)), length, I64{4})
     if (result < I64{0}) {
         return compiler_fs_errno(HOST_IO_OP_FLUSH, wrapping(map + MAPPED_PATH), -result, error)

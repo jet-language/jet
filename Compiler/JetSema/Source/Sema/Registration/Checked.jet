@@ -51,6 +51,7 @@ use {
         symbol_table_key,
         TAssociatedTypeDecl,
         TAssociatedTypeValue,
+        foundation_is_type_constraint,
         TCLIBinding,
         TComptimeEnumArg,
         TComptimeField,
@@ -2446,7 +2447,7 @@ sema_checked_cli_bindings: fn(ast_names: NameTable, tables: ASTTables, own: ASTT
 sema_checked_member_type_names: fn(type_delta: ^[InternerDelta], graph: SemaRegistrationGraph, module_row: SemaRegistrationModule, ty: TypeID, span: Span, generic_params: [TGenericParam], diagnostics: ^[Diagnostic]) {
     module_index: sema_registration_module_index(graph, module_row.module_identity) ?? return
     generic_names: [loop parameter in generic_params { parameter.name.copy() }]
-    sema_type_unknown_written_names(^type_delta, graph, module_index, ty, span, generic_names, ^diagnostics)
+    sema_type_unknown_written_names(^type_delta, graph, module_index, ty, span, generic_names, ^diagnostics, -1, generic_params)
     sema_type_unknown_measure_names(^type_delta, graph, module_index, ty, span, generic_names, ^diagnostics)
     sema_report_from_clauses_in_type(^type_delta, ty, span, module_row.source_bytes, graph, sema_copy_facts_table_empty(), module_index, generic_params, ^diagnostics)
 }
@@ -3087,9 +3088,14 @@ sema_checked_type_has_boxed_edge: fn(definition: TTypeDef, edge: String) -> Bool
 sema_checked_generic_params: fn(type_delta: ^[InternerDelta], graph: SemaRegistrationGraph, module_row: SemaRegistrationModule, params: [SemaRegistrationGenericParam], diagnostics: ^[Diagnostic]) -> [TGenericParam] {
     result: [loop parameter in params {
         ^bounds: [SymbolID]{}
+        ^constraints: [String]{}
         ^poisoned: false
         bound_mod: if module_is_none(parameter.module_identity) { module_row.module_identity } else { parameter.module_identity }
         loop bound in parameter.bounds {
+            if foundation_is_type_constraint(bound) {
+                constraints.push("{bound}")
+                skip
+            }
             // A bound that names nothing at all is reported here, once
             // (sema_type_bound_names_nothing); any other unregistered bound
             // name carries no trait identity, so it is dropped.
@@ -3106,8 +3112,11 @@ sema_checked_generic_params: fn(type_delta: ^[InternerDelta], graph: SemaRegistr
             }
             bounds.push(sema_resolved_id(graph, symbol))
         }
-        TGenericParam{name: parameter.name.copy(), bounds: bounds, number: parameter.number, poisoned: poisoned}
+        TGenericParam{name: parameter.name.copy(), bounds: bounds, number: parameter.number, poisoned: poisoned, constraints: constraints}
     }]
+    if params.len() > 0 {
+        sema_projection_validate_constraints(^type_delta, graph, module_row.module_identity, result, params[0].span, ^diagnostics)
+    }
     result
 }
 
@@ -3551,7 +3560,48 @@ sema_checked_impl_row: fn(type_delta: ^[InternerDelta], graph: SemaRegistrationG
     definition: registered.declaration
     module_name: module_text(graph.module_table, module_row.module_identity)
     methods: [loop method in definition.methods { sema_checked_impl_method_key(graph.interner, ^type_delta, graph.interner.names, module_name, definition, method) }]
-    associated: [loop value in registered.associated_types { TAssociatedTypeValue{name: value.symbol.name.copy(), ty: sema_checked_qualify_type(^type_delta, graph, value.ty, module_row.module_identity), span: value.symbol.span} }]
+    ^associated: [loop value in registered.associated_types { TAssociatedTypeValue{name: value.symbol.name.copy(), ty: sema_checked_qualify_type(^type_delta, graph, value.ty, module_row.module_identity), span: value.symbol.span} }]
+    if definition.trait_name != name_empty() {
+        trait_short: sema_graph_name_text(graph, definition.trait_name)
+        if owned_trait(trait_short) == .Val(owned) {
+            if owned.contract == .Methods(_, declared_assoc, _) {
+                loop assoc_name in declared_assoc {
+                    already: loop existing in associated {
+                        if existing.name == assoc_name { break true }
+                    } ?? false
+                    if already { skip }
+                    loop method in definition.methods {
+                        if !sema_owned_failure_binds(graph.interner, type_delta, trait_short, assoc_name, sema_graph_name_text(graph, method.name)) {
+                            skip
+                        }
+                        ret_id: if method.return_type == .Val(each_type) { types_intern_syntax(graph.interner, ^type_delta, each_type) } else { type_none() }
+                        inferred: sema_type_resolve_failure(^type_delta, graph, ret_id, module_row.module_identity)
+                        associated.push(TAssociatedTypeValue{name: "{assoc_name}", ty: sema_checked_qualify_type(^type_delta, graph, inferred, module_row.module_identity), span: method.name_span})
+                        break
+                    }
+                }
+            } else if owned.contract == .Operator(hook, op_result) {
+                loop method in definition.methods {
+                    if sema_graph_name_text(graph, method.name) != hook { skip }
+                    if method.params.len() >= 2 {
+                        has_rhs: loop existing in associated { if existing.name == "Rhs" { break true } } ?? false
+                        if !has_rhs {
+                            rhs_raw: types_intern_syntax(graph.interner, ^type_delta, method.params[1].ty)
+                            associated.push(TAssociatedTypeValue{name: "Rhs", ty: sema_checked_qualify_type(^type_delta, graph, rhs_raw, module_row.module_identity), span: method.params[1].ty_span})
+                        }
+                    }
+                    if op_result == None && method.return_type == .Val(out_ty) {
+                        has_out: loop existing in associated { if existing.name == "Output" { break true } } ?? false
+                        if !has_out {
+                            out_raw: types_intern_syntax(graph.interner, ^type_delta, out_ty)
+                            associated.push(TAssociatedTypeValue{name: "Output", ty: sema_checked_qualify_type(^type_delta, graph, out_raw, module_row.module_identity), span: method.name_span})
+                        }
+                    }
+                    break
+                }
+            }
+        }
+    }
     op_rhs_3628: if definition.operator_rhs == .Val(each_type) { types_intern_syntax(graph.interner, ^type_delta, each_type) } else { type_none() }
     TImplDef{
         module_identity: module_row.module_identity,
@@ -4359,10 +4409,49 @@ sema_checked_nested_impl_row: fn(type_delta: ^[InternerDelta], graph: SemaRegist
             else -> { methods.push("{module_name}.{owner_name}.{sema_graph_name_text(graph, block.trait_name)}.{sema_graph_name_text(graph, method.name)}") }
         }
     }
-    associated: [loop value in block.assoc_type_impls { 
+    ^associated: [loop value in block.assoc_type_impls {
         _tid_4364: types_intern_syntax(graph.interner, ^type_delta, value.ty)
         TAssociatedTypeValue{name: sema_graph_name_text(graph, value.name), ty: sema_checked_qualify_type(^type_delta, graph, _tid_4364, module_row.module_identity), span: value.span}
     }]
+    trait_short: sema_graph_name_text(graph, block.trait_name)
+    if owned_trait(trait_short) == .Val(owned) {
+        if owned.contract == .Methods(_, declared_assoc, _) {
+            loop assoc_name in declared_assoc {
+                already: loop existing in associated {
+                    if existing.name == assoc_name { break true }
+                } ?? false
+                if already { skip }
+                loop method in block.methods {
+                    if !sema_owned_failure_binds(graph.interner, type_delta, trait_short, assoc_name, sema_graph_name_text(graph, method.name)) {
+                        skip
+                    }
+                    ret_id: if method.return_type == .Val(each_type) { types_intern_syntax(graph.interner, ^type_delta, each_type) } else { type_none() }
+                    inferred: sema_type_resolve_failure(^type_delta, graph, ret_id, module_row.module_identity)
+                    associated.push(TAssociatedTypeValue{name: "{assoc_name}", ty: sema_checked_qualify_type(^type_delta, graph, inferred, module_row.module_identity), span: method.name_span})
+                    break
+                }
+            }
+        } else if owned.contract == .Operator(hook, op_result) {
+            loop method in block.methods {
+                if sema_graph_name_text(graph, method.name) != hook { skip }
+                if method.params.len() >= 2 {
+                    has_rhs: loop existing in associated { if existing.name == "Rhs" { break true } } ?? false
+                    if !has_rhs {
+                        rhs_raw: types_intern_syntax(graph.interner, ^type_delta, method.params[1].ty)
+                        associated.push(TAssociatedTypeValue{name: "Rhs", ty: sema_checked_qualify_type(^type_delta, graph, rhs_raw, module_row.module_identity), span: method.params[1].ty_span})
+                    }
+                }
+                if op_result == None && method.return_type == .Val(out_ty) {
+                    has_out: loop existing in associated { if existing.name == "Output" { break true } } ?? false
+                    if !has_out {
+                        out_raw: types_intern_syntax(graph.interner, ^type_delta, out_ty)
+                        associated.push(TAssociatedTypeValue{name: "Output", ty: sema_checked_qualify_type(^type_delta, graph, out_raw, module_row.module_identity), span: method.name_span})
+                    }
+                }
+                break
+            }
+        }
+    }
     op_rhs_4408: if block.operator_rhs == .Val(each_type) { types_intern_syntax(graph.interner, ^type_delta, each_type) } else { type_none() }
     TImplDef{
         module_identity: module_row.module_identity,

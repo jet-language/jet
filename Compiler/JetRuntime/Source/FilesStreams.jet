@@ -4,13 +4,6 @@
 // closes. Held-directory and path opens both go through
 // HostHeldDirectory.jet fs_open_at (jet_fs_open_at).
 
-// "fault injected: FS.Replace" checkpoint (IOError.other).
-files_write_fault: fn(path: I64, operation: I64, error: I64) -> Bool {
-    if !jet_fault_should_fail(rt_static_text("FS.Replace")) { return false }
-    ^_: host_io_other(operation, path, rt_static_text("fault injected: FS.Replace"), error)
-    true
-}
-
 files_writer_path: fn(writer: I64) -> I64 { fd_word(writer, I64{24}) }
 
 // A held-directory member must be a regular file. A raw entry name that is
@@ -30,7 +23,6 @@ files_writer_path: fn(writer: I64) -> I64 { fd_word(writer, I64{24}) }
 }
 
 files_open_reader_shown: fn(handle: I64, name: I64, shown: I64, links: I64, output: I64, error: I64) -> I64 {
-    if compiler_fs_fault(shown, error) { return I64{0} }
     fd: fs_open_at(handle, name, I64{0}, I64{0}, I64{-1}, links, error)
     if (fd < I64{0}) { return I64{0} }
     if (handle >= I64{0}) {
@@ -52,8 +44,8 @@ files_open_reader_shown: fn(handle: I64, name: I64, shown: I64, links: I64, outp
     I64{1}
 }
 
-// Fault, then the mapped-path refusal for a path open, then access 2 (append)
-// or 1 (truncate). A raw entry name shows as in jet_std_files_open_reader.
+// The mapped-path refusal for a path open, then access 2 (append) or 1
+// (truncate). A raw entry name shows as in jet_std_files_open_reader.
 #Export(c) jet_std_files_open_writer: fn(handle_int: I64, name: I64, append: Bool, if_exists_int: I64, mode_int: I64, links_int: I64, output: I64, error: I64) -> I64 {
     handle: int_saturated(handle_int)
     if_exists: int_saturated(if_exists_int)
@@ -63,7 +55,7 @@ files_open_reader_shown: fn(handle: I64, name: I64, shown: I64, links: I64, outp
     display: if (built == I64{0}) { I64{0} } else { rt_text_cell(built) }
     shown: if (display == I64{0}) { name } else { display }
     ^result: I64{0}
-    if !files_write_fault(shown, HOST_IO_OP_WRITE, error) && !(handle < I64{0} && jet_std_files_writer_refusal(name, error) != I64{0}) {
+    if !(handle < I64{0} && jet_std_files_writer_refusal(name, error) != I64{0}) {
         fd: fs_open_at(handle, name, if append { I64{2} } else { I64{1} }, if_exists, mode, links, error)
         if (fd >= I64{0}) {
             rt_text_store(output, fd_new(fd, shown, true))
@@ -162,7 +154,6 @@ files_writer_write_list: fn(writer: I64, data_value: I64, length: I64) -> I64 {
 // so the codecs' generic writers meet it here.
 #Export(c) jet_std_file_writer_write_all: fn(writer: I64, data_value: I64, length: I64, error: I64) -> I64 {
     path: files_writer_path(writer)
-    if files_write_fault(path, HOST_IO_OP_WRITE, error) { return I64{0} }
     hostile: encoding_hostile_state()
     if (hostile != I64{0}) {
         return files_writer_hostile_write(hostile, writer, path, data_value, length, error)
@@ -191,7 +182,6 @@ files_writer_hostile_write: fn(hostile: I64, writer: I64, path: I64, data_value:
 // The line, then "\n", both buffered.
 #Export(c) jet_std_file_writer_write_line: fn(writer: I64, line: I64, error: I64) -> I64 {
     path: files_writer_path(writer)
-    if files_write_fault(path, HOST_IO_OP_WRITE, error) { return I64{0} }
     ^failure: files_writer_write(writer, rt_text_data(line), rt_text_len(line))
     if (failure == I64{0}) {
         failure = files_writer_write(writer, rt_text_data(rt_static_text("\n")), I64{1})
@@ -216,7 +206,6 @@ files_writer_flush: fn(writer: I64) -> I64 {
 // interrupts first.
 #Export(c) jet_std_file_writer_flush: fn(writer: I64, error: I64) -> I64 {
     path: files_writer_path(writer)
-    if files_write_fault(path, HOST_IO_OP_WRITE, error) { return I64{0} }
     hostile: encoding_hostile_state()
     if (hostile != I64{0} && encoding_hostile_flush_interrupted(hostile)) {
         return compiler_fs_errno(HOST_IO_OP_FLUSH, path, I64{4}, error)
@@ -229,7 +218,6 @@ files_writer_flush: fn(writer: I64) -> I64 {
 // Flush, then sync_all (fsync, EINTR retried); both Flush.
 #Export(c) jet_std_file_writer_fsync: fn(writer: I64, error: I64) -> I64 {
     path: files_writer_path(writer)
-    if files_write_fault(path, HOST_IO_OP_WRITE, error) { return I64{0} }
     failure: files_writer_flush(writer)
     if (failure != I64{0}) { return files_writer_failure(HOST_IO_OP_FLUSH, path, failure, error) }
     scratch: jet_rt_alloc(I64{32}, I64{8})
@@ -289,13 +277,12 @@ files_push_octal: fn(target: I64, value: I64) {
     }
 }
 
-// (unix): fault, 0..=0o7777 refusal, metadata (fstat), then set_permissions
+// (unix): 0..=0o7777 refusal, metadata (fstat), then set_permissions
 // (fchmod, EINTR retried); failures are Write. The mode is a lent exact-Int
 // carrier, read saturated (Int.jet int_saturated).
 #Export(c) jet_std_file_writer_set_mode: fn(writer: I64, mode_int: I64, error: I64) -> I64 {
     mode: int_saturated(mode_int)
     path: files_writer_path(writer)
-    if files_write_fault(path, HOST_IO_OP_WRITE, error) { return I64{0} }
     if (mode < I64{0} || mode > I64{4095}) {
         cause: jet_rt_string_builder_new()
         jet_rt_string_builder_push(cause, rt_static_text("mode "))
@@ -327,7 +314,6 @@ files_push_octal: fn(target: I64, value: I64) {
 #Export(c) jet_std_file_writer_allocate: fn(writer: I64, size_int: I64, error: I64) -> I64 {
     size: int_saturated(size_int)
     path: files_writer_path(writer)
-    if files_write_fault(path, HOST_IO_OP_WRITE, error) { return I64{0} }
     if (size < I64{0}) {
         return compiler_fs_error(HOST_IO_KIND_INVALID_INPUT, HOST_IO_OP_WRITE, path, I64{0}, rt_static_text("a file cannot reserve a negative size"), error)
     }

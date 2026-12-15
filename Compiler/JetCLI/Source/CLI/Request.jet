@@ -21,12 +21,10 @@ use {
     cli_term: core.term
     jet_foundation.[
         ast_module_is_code,
-        AppAuthorizedDirectory,
         Diagnostic,
         diagnostic_from_registry,
         BuildOptions,
         BuildSettingOverride,
-        AppAuthorizedDirectoryEntry,
         CompilerThreads,
         CompilerTraceSink,
         CORE_DECLARATIONS_PARTS_PATH,
@@ -56,6 +54,8 @@ use {
         ast_name_text,
     ]
     jet_driver.[
+        JetDriverAuthorizedDirectory,
+        JetDriverAuthorizedDirectoryEntry,
         JetDriverAuthorizedSourceFile,
         JetDriverAuthorizedSourceRoot,
         JetDriverAuthorizedSourceSnapshot,
@@ -1391,7 +1391,7 @@ jet_cli_replace_source_budget: fn(budget: ^JetCLISourceBudget, before: String, a
     Ok(budget.bytes)
 }
 
-jet_cli_walk_sources: fn(root: String, relative: String, depth: Int, files: ^[JetDriverAuthorizedSourceFile], directories: ^[AppAuthorizedDirectory], retain_directories: Bool, budget: ^JetCLISourceBudget) -[FS]> String? {
+jet_cli_walk_sources: fn(root: String, relative: String, depth: Int, files: ^[JetDriverAuthorizedSourceFile], directories: ^[JetDriverAuthorizedDirectory], retain_directories: Bool, budget: ^JetCLISourceBudget) -[FS]> String? {
     directory: if relative == "" { root.copy() } else { jet_cli_authority_path(root, relative) }
     ^chain: [cli_files.Directory]{}
     ^names: [String]{}
@@ -1408,7 +1408,7 @@ jet_cli_walk_sources: fn(root: String, relative: String, depth: Int, files: ^[Je
     None
 }
 
-jet_cli_walk_held_sources: fn(root: String, relative: String, depth: Int, held: cli_files.Directory, files: ^[JetDriverAuthorizedSourceFile], directories: ^[AppAuthorizedDirectory], retain_directories: Bool, budget: ^JetCLISourceBudget) -[FS]> String? {
+jet_cli_walk_held_sources: fn(root: String, relative: String, depth: Int, held: cli_files.Directory, files: ^[JetDriverAuthorizedSourceFile], directories: ^[JetDriverAuthorizedDirectory], retain_directories: Bool, budget: ^JetCLISourceBudget) -[FS]> String? {
     directory: if relative == "" { root.copy() } else { jet_cli_authority_path(root, relative) }
     listing: held.list() !! return Val("cannot list `{directory}`: {err:Debug}")
     if listing.len() > JET_CLI_MAX_SOURCE_FILES - budget.entries {
@@ -1416,10 +1416,10 @@ jet_cli_walk_held_sources: fn(root: String, relative: String, depth: Int, held: 
     }
     budget.entries += listing.len()
     if retain_directories {
-        ^entries: [AppAuthorizedDirectoryEntry]{}
+        ^entries: [JetDriverAuthorizedDirectoryEntry]{}
         loop entry in listing {
             entries.push(
-                AppAuthorizedDirectoryEntry{
+                JetDriverAuthorizedDirectoryEntry{
                     name: entry.name.copy(),
                     path: jet_cli_authority_path(directory, entry.name),
                     is_directory: entry.is_dir,
@@ -1427,7 +1427,7 @@ jet_cli_walk_held_sources: fn(root: String, relative: String, depth: Int, held: 
                 },
             )
         }
-        directories.push(AppAuthorizedDirectory{path: directory, entries: entries})
+        directories.push(JetDriverAuthorizedDirectory{path: directory, entries: entries})
     }
     loop entry in listing {
         name: entry.name
@@ -2038,7 +2038,7 @@ jet_cli_authorize_dependency_root: fn(roots: ^[JetDriverAuthorizedSourceRoot], h
     stat: cli_files.stat(canonical) !! return None
     if !stat.is_dir { return None }
     ^files: [JetDriverAuthorizedSourceFile]{}
-    ^directories: [AppAuthorizedDirectory]{}
+    ^directories: [JetDriverAuthorizedDirectory]{}
     ^caches: [JetDriverAuthorizedSourceFile]{}
     ^budget: JetCLISourceBudget{entries: 0, bytes: 0, files: 0}
     if jet_cli_walk_sources(canonical, "", 0, ^files, ^directories, true, ^budget) == .Val(problem) {
@@ -3766,7 +3766,7 @@ jet_cli_prepare_snapshot_with_held: fn(anchor: String, entry: String, overlays: 
     root: if script { jet_cli_parent(entry_path) ?? "/" } else { jet_cli_source_root(anchor_path) }
     root_stat: cli_files.stat(root) !! return jet_cli_snapshot_refused("can't securely read the source root `{root}`", "check that the directory exists and is readable", color)
     ^files: [JetDriverAuthorizedSourceFile]{}
-    ^directories: [AppAuthorizedDirectory]{}
+    ^directories: [JetDriverAuthorizedDirectory]{}
     ^budget: JetCLISourceBudget{entries: 0, bytes: 0, files: 0}
     prefix: if root == "/" { "/" } else { "{root}/" }
     // A loose entry (no package around it, no unsaved buffer) holds only the

@@ -9,6 +9,7 @@ use {
     core.crypto.[CryptoError, Secret, SigningKey, X25519PublicKey, X25519SecretKey, __secret_view, __x25519_secret_view]
     vault: core.crypto.vault
     crypto_rt: jet.runtime.crypto
+    effects: core.effects
     unicode: core.text
     time: core.time
 }
@@ -55,45 +56,51 @@ KeyStatus: enum {
 }
 
 // Main's owner-approved private-field correction: only a checked, non-escaping
-// loan exposes the credential; the original source clock observer stays live.
+// loan exposes the credential; expiry reads the ambient `Time` effect.
 #[!Debug, !Display, !Copy]
 ExpiringSecret: struct<T> {
     value: Shared<T?>,
     deadline_ms: Int,
-    observer: time.__ClockObserver,
 
-    /// Wraps `value` with a time-to-live measured on `clock`.
+    /// Wraps `value` with a time-to-live measured on the ambient `Time` clock.
     ///
     /// ```jet
-    /// clock: time.Clock.new(100)
-    /// wrapped: ExpiringSecret.new(Secret.from_text("token"), time.Duration{ns: 50_000_000}, clock)
-    /// wrapped.expires_at_ms() // => 150
+    /// ^deadline: 0
+    /// #Context(Time: effects.FixedClock{at_ms: 100}) {
+    ///     wrapped: ExpiringSecret.new(Secret.from_text("token"), time.Duration{ns: 50_000_000})
+    ///     deadline = wrapped.expires_at_ms()
+    /// }
+    /// deadline // => 150
     /// ```
-    new: fn<S>(value: ^^S, ttl: time.Duration, clock: time.Clock) -> ExpiringSecret<S> {
-        observer: clock.__observer()
-        deadline: time.__expiry_deadline(observer.now(), ttl)
-        ExpiringSecret<S>{value: Shared{(S?{Val(value)})}, deadline_ms: deadline, observer: observer}
+    new: fn<S>(value: ^^S, ttl: time.Duration) -[Time]> ExpiringSecret<S> {
+        deadline: time.__expiry_deadline(effects.Time.now_ms(), ttl)
+        ExpiringSecret<S>{value: Shared{(S?{Val(value)})}, deadline_ms: deadline}
     }
 
     /// Returns the clock millisecond timestamp at which this secret expires.
     ///
     /// ```jet
-    /// clock: time.Clock.new(250)
-    /// wrapped: ExpiringSecret.new(Secret.from_text("token"), time.Duration{ns: 0}, clock)
-    /// wrapped.expires_at_ms() // => 250
+    /// ^deadline: 0
+    /// #Context(Time: effects.FixedClock{at_ms: 250}) {
+    ///     wrapped: ExpiringSecret.new(Secret.from_text("token"), time.Duration{ns: 0})
+    ///     deadline = wrapped.expires_at_ms()
+    /// }
+    /// deadline // => 250
     /// ```
     expires_at_ms: fn(self) -> Int { self.deadline_ms }
 
     /// Loans the stored secret to `callback` while unexpired, returning `Err(Expired)` afterward.
     ///
     /// ```jet
-    /// clock: time.Clock.new(100)
-    /// wrapped: ExpiringSecret.new(Secret.from_text("token"), time.Duration{ns: 1_000_000}, clock)
-    /// out: wrapped.with(fn(secret) { 42 }) !! panic("expired")
+    /// ^out: 0
+    /// #Context(Time: effects.FixedClock{at_ms: 100}) {
+    ///     wrapped: ExpiringSecret.new(Secret.from_text("token"), time.Duration{ns: 1_000_000})
+    ///     out = wrapped.with(fn(secret) { 42 }) !! panic("expired")
+    /// }
     /// out // => 42
     /// ```
-    with: fn<R, E>(self, callback: fn(T) -> R E!) -> R (E | Expired)! {
-        if self.observer.now() > self.deadline_ms { take_expired<T>(self.value) }
+    with: fn<R, E>(self, callback: fn(T) -> R E!) -[Time]> R (E | Expired)! {
+        if effects.Time.now_ms() > self.deadline_ms { take_expired<T>(self.value) }
         guard: self.value.guard_read()
         loan_secret<T, R, E>(guard.value, callback)!
     }
@@ -102,9 +109,10 @@ ExpiringSecret: struct<T> {
         /// Drops and closes the stored credential immediately.
         ///
         /// ```jet
-        /// clock: time.Clock.new(100)
-        /// wrapped: ExpiringSecret.new(Secret.from_text("token"), time.Duration{ns: 1_000_000}, clock)
-        /// wrapped.close()
+        /// #Context(Time: effects.FixedClock{at_ms: 100}) {
+        ///     wrapped: ExpiringSecret.new(Secret.from_text("token"), time.Duration{ns: 1_000_000})
+        ///     wrapped.close()
+        /// }
         /// ```
         close: fn(^^self) { close_secret_storage<T>(self.value.move()) }
     }
@@ -185,19 +193,21 @@ priv ExpiryCloseOwner: struct {
     assert_eq(observed.value.count, 2)
 }
 
-#Test("ExpiringSecret loans live at equality and expires on its original source clock") {
-    ^clock: time.Clock.new(100)
-    wrapped: ExpiringSecret.new(Secret.from_text("credential"), time.Duration{ns: 0}, clock)
-    assert_eq(wrapped.expires_at_ms(), 100)
-    assert_eq(wrapped.with(fn(secret) { 7 }) !! panic("equality must remain live"), 7)
-    clock.tick(1)
-    if wrapped.with(fn(secret) { 7 }) == {
-        .Err(_) -> {}
-        .Ok(_) -> assert(false)
-    }
-    if wrapped.with(fn(secret) { 7 }) == {
-        .Err(_) -> {}
-        .Ok(_) -> assert(false)
+#Test("ExpiringSecret loans live at equality and expires on the ambient Time clock") {
+    clock: effects.SteppingClock.new(100)
+    #Context(Time: clock) {
+        wrapped: ExpiringSecret.new(Secret.from_text("credential"), time.Duration{ns: 0})
+        assert_eq(wrapped.expires_at_ms(), 100)
+        assert_eq(wrapped.with(fn(secret) { 7 }) !! panic("equality must remain live"), 7)
+        _: clock.tick(1)
+        if wrapped.with(fn(secret) { 7 }) == {
+            .Err(_) -> {}
+            .Ok(_) -> assert(false)
+        }
+        if wrapped.with(fn(secret) { 7 }) == {
+            .Err(_) -> {}
+            .Ok(_) -> assert(false)
+        }
     }
 }
 

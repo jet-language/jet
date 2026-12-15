@@ -64,14 +64,149 @@ test_invoke_error: fn(record: I64, failed: I64, message: I64) -> I64 {
     error
 }
 
+// Per-thread runner state for `#Test(faults: [...])`. Only the test runner
+// arms this table and only the failing `#Effect` providers in `core.effects`
+// (`FaultingFS`, `FaultingRand`, `FaultingNet`, `FaultingIO`) probe it; host
+// providers and runtime leaves never touch it.
+// State32 layout: [failNth0, count8, rows16, active24].
+// Each row is 32 bytes: [StringValue@0 (24B), observedCount@24 (8B)].
+TEST_FAULT_ROW_BYTES: I64{32}
+
+TEST_FAULT_ROW_COUNT: I64{24}
+
+^test_fault_key: I64{0}
+
+rt_test_fault_drop_address: fn() -> I64 {
+    loop { jet_rt_unreachable(I64{0}, I64{0}) }
+}
+
+// runtime-init: 3 when test_fault_key
+#Export(c) jet_rt_test_fault_init: fn() {
+    if (test_fault_key != I64{0}) {
+        return
+    }
+    closure: jet_rt_alloc(I64{24}, I64{8})
+    trap_store(closure, I64{1})
+    trap_store(wrapping(closure + I64{8}), rt_test_fault_drop_address())
+    trap_store(wrapping(closure + I64{16}), I64{0})
+    #Unsafe("runtime-init runs before any other thread exists") {
+        test_fault_key = jet_rt_tls_key_new(closure)
+    }
+}
+
+test_fault_release_rows: fn(state: I64) {
+    count: trap_word(wrapping(state + I64{8}))
+    rows: trap_word(wrapping(state + I64{16}))
+    ^at: I64{0}
+    loop at < count {
+        jet_rt_string_drop(wrapping(rows + at * TEST_FAULT_ROW_BYTES))
+        at += I64{1}
+    }
+    if (count != I64{0}) { jet_rt_free(rows, count * TEST_FAULT_ROW_BYTES, I64{8}) }
+    trap_store(wrapping(state + I64{8}), I64{0})
+    trap_store(wrapping(state + I64{16}), I64{0})
+    trap_store(wrapping(state + I64{24}), I64{-1})
+}
+
+#Export(c) jet_rt_test_fault_drop: fn(_closure: I64, state: I64) -> I64 {
+    test_fault_release_rows(state)
+    jet_rt_free(state, I64{32}, I64{8})
+    I64{0}
+}
+
+test_fault_state: fn() -> I64 {
+    if (test_fault_key == I64{0}) { return I64{0} }
+    jet_rt_tls_get(test_fault_key)
+}
+
+test_fault_ensure: fn() -> I64 {
+    ^state: test_fault_state()
+    if (state == I64{0}) {
+        state = jet_rt_alloc(I64{32}, I64{8})
+        thread_zero(state, I64{32})
+        trap_store(wrapping(state + I64{24}), I64{-1})
+        jet_rt_tls_set(test_fault_key, state)
+    }
+    state
+}
+
+test_fault_arm: fn(selectors: I64, count: I64, active: I64, fail_nth: I64) {
+    if (active < I64{-1} || active >= count || count < I64{0}) { return }
+    state: test_fault_ensure()
+    test_fault_release_rows(state)
+    rows: if (count == I64{0}) { I64{0} } else { jet_rt_alloc(count * TEST_FAULT_ROW_BYTES, I64{8}) }
+    ^at: I64{0}
+    loop at < count {
+        row: wrapping(rows + at * TEST_FAULT_ROW_BYTES)
+        jet_rt_string_clone_into(row, wrapping(selectors + at * RT_TEXT_VALUE_BYTES))
+        trap_store(wrapping(row + TEST_FAULT_ROW_COUNT), I64{0})
+        at += I64{1}
+    }
+    trap_store(state, fail_nth)
+    trap_store(wrapping(state + I64{8}), count)
+    trap_store(wrapping(state + I64{16}), rows)
+    trap_store(wrapping(state + I64{24}), active)
+}
+
+test_fault_clear: fn() {
+    state: test_fault_state()
+    if (state == I64{0}) { return }
+    jet_rt_tls_set(test_fault_key, I64{0})
+    ^_: jet_rt_test_fault_drop(I64{0}, state)
+}
+
+test_fault_observed: fn(index: I64) -> I64 {
+    state: test_fault_state()
+    if (state == I64{0}) { return I64{0} }
+    count: trap_word(wrapping(state + I64{8}))
+    if (index < I64{0} || index >= count) { return I64{0} }
+    rows: trap_word(wrapping(state + I64{16}))
+    trap_word(wrapping(wrapping(rows + index * TEST_FAULT_ROW_BYTES) + TEST_FAULT_ROW_COUNT))
+}
+
+test_fault_covers: fn(bound: I64, observed: I64) -> Bool {
+    length: rt_text_len(bound)
+    observed_length: rt_text_len(observed)
+    if (observed_length < length) { return false }
+    if !rt_text_equal_bytes(rt_text_data(bound), rt_text_data(observed), length) { return false }
+    observed_length == length || rt_text_byte(wrapping(rt_text_data(observed) + length)) == I64{46}
+}
+
+// Probe called by failing `#Effect` providers (`FaultingFS`, `FaultingRand`,
+// `FaultingNet`, `FaultingIO`) during a `#Test(faults: [...])` run.
+#Export(c) jet_test_fault_probe: fn(selector: I64) -> Bool {
+    state: test_fault_state()
+    if (state == I64{0}) { return false }
+    count: trap_word(wrapping(state + I64{8}))
+    rows: trap_word(wrapping(state + I64{16}))
+    fail_nth: trap_word(state)
+    active: trap_word(wrapping(state + I64{24}))
+    ^injected: false
+    ^at: I64{0}
+    loop at < count {
+        row: wrapping(rows + at * TEST_FAULT_ROW_BYTES)
+        if test_fault_covers(row, selector) {
+            old: trap_word(wrapping(row + TEST_FAULT_ROW_COUNT))
+            observed: if (old == I64{-1}) { old } else { wrapping(old + I64{1}) }
+            trap_store(wrapping(row + TEST_FAULT_ROW_COUNT), observed)
+            if (active == at && fail_nth != I64{0} && observed == fail_nth) {
+                injected = true
+            }
+        }
+        at += I64{1}
+    }
+    injected
+}
+
 // `#Test(faults: [...])`. `selectors` is the test's canonical
 // selectors, one per line. A clean run observes how often each selector's
-// checkpoints are reached; then each selector fails at each ordinal that run
-// reached, one injected rerun at a time. The test passes when the clean run
-// and every injected run return without a stop. The first injected run that
-// stops is the outcome, its report headed by the fault it injected. A clean
-// run that fails, is skipped or expects failure is the outcome unchanged. A
-// property test (`property`) runs all its generated cases each time.
+// failing provider checkpoints are reached; then each selector fails at each
+// ordinal that run reached, one injected rerun at a time. The test passes when
+// the clean run and every injected run return without a stop. The first
+// injected run that stops is the outcome, its report headed by the fault it
+// injected. A clean run that fails, is skipped or expects failure is the
+// outcome unchanged. A property test (`property`) runs all its generated cases
+// each time.
 #Export(c) jet_rt_test_unit_faults: fn(name: I64, expected: Bool, env: I64, invoke: I64, selectors: I64, property: Bool) -> I64 {
     data_value: rt_text_data(selectors)
     length: rt_text_len(selectors)
@@ -93,13 +228,12 @@ test_invoke_error: fn(record: I64, failed: I64, message: I64) -> I64 {
         }
         at += I64{1}
     }
-    fault_schedule_arm(rows, count, I64{-1}, I64{0})
+    test_fault_arm(rows, count, I64{-1}, I64{0})
     ^outcome: test_fault_run(name, expected, env, invoke, property)
     observed: jet_rt_alloc(count * I64{8}, I64{8})
-    schedule: trap_word(wrapping(fault_allocation_state() + I64{40}))
     row = I64{0}
     loop row < count {
-        trap_store(wrapping(observed + row * I64{8}), trap_word(wrapping(wrapping(schedule + row * FAULT_SCHEDULE_ROW_BYTES) + FAULT_SCHEDULE_ROW_COUNT)))
+        trap_store(wrapping(observed + row * I64{8}), test_fault_observed(row))
         row += I64{1}
     }
     flags: trap_word(outcome)
@@ -108,7 +242,7 @@ test_invoke_error: fn(record: I64, failed: I64, message: I64) -> I64 {
         loop row < count {
             ^nth: I64{1}
             loop nth <= trap_word(wrapping(observed + row * I64{8})) {
-                fault_schedule_arm(rows, count, row, nth)
+                test_fault_arm(rows, count, row, nth)
                 injected: test_fault_run(name, expected, env, invoke, property)
                 if (trap_word(injected) & I64{1} == I64{0}) {
                     jet_rt_test_outcome_drop(outcome)
@@ -123,7 +257,7 @@ test_invoke_error: fn(record: I64, failed: I64, message: I64) -> I64 {
             row += I64{1}
         }
     }
-    jet_rt_fault_allocation_clear()
+    test_fault_clear()
     row = I64{0}
     loop row < count {
         jet_rt_string_drop(wrapping(rows + row * RT_TEXT_VALUE_BYTES))

@@ -18,6 +18,8 @@ use jet_foundation.[
     NAME_SELF,
     NameTable,
     OwnedMethod,
+    OwnedParam,
+    OwnedReceiver,
     Span,
     Symbol,
     SymbolID,
@@ -754,18 +756,19 @@ sema_call_owned_associated_names: fn(trait_name: String) -> [String] {
     if owned.contract == .Methods(_, associated, _) { associated.copy() } else { [String]{} }
 }
 
-// What a call through type parameter `receiver_type` binds in a signature
-// its bound declares: `Self` to the parameter, and each of the bound's
-// `associated` types (`Item`) to the parameter's projection `S.Item`. No
-// written type spells a projection (sema_type_written_projection); each
-// instance replaces it with its implementation's choice
-// (ir_instance_projections). A receiver naming no parameter projects nothing.
+// What a call through type parameter or projection `receiver_type` binds in a
+// signature its bound declares: `Self` to the receiver, and each of the bound's
+// `associated` types (`Item` and `Self.Item`) to the receiver's projection
+// (`S.Item`, `S.Item.Output`).
 sema_call_bound_receiver_names: fn(type_delta: ^[InternerDelta], graph: SemaRegistrationGraph, receiver_type: TypeID, associated: [String]) -> {names: [String], actuals: [TypeID]} {
     ^names: [String]{"Self"}
     ^actuals: [TypeID]{receiver_type.copy()}
     if sema_call_generic_receiver_name(graph.interner, type_delta, receiver_type) == .Val(parameter) {
         loop name in associated {
-            actuals.push(types_make(graph.interner, ^type_delta, TypeView.Named{name: "{parameter}.{name}"}))
+            proj: types_make(graph.interner, ^type_delta, TypeView.Named{name: "{parameter}.{name}"})
+            actuals.push(proj)
+            names.push("Self.{name}")
+            actuals.push(proj)
             names.push(name.copy())
         }
     }
@@ -794,8 +797,16 @@ sema_call_trait_method_candidate_from_registration: fn(type_delta: ^[InternerDel
         sema_inference_substitute_type(graph.interner, ^type_delta, method.signature, bound.names, bound.actuals)
     }
     declared_signature: sema_type_resolve_declared_with_generics(^type_delta, graph, own, caller_module, generic_params)
-    signature: sema_call_trait_signature_with_receiver(graph.interner, ^type_delta, declared_signature, receiver_type)
+    ^signature: sema_call_trait_signature_with_receiver(graph.interner, ^type_delta, declared_signature, receiver_type)
     if type_is_none(signature) { return None }
+    if types_view(graph.interner, type_delta, signature) == .Fn(fn_params, fn_ret, fn_effects, fn_contract, fn_meta, fn_prov) {
+        if !type_is_none(fn_ret) {
+            unwrapped_ret: sema_owned_infallible(graph.interner, type_delta, fn_ret)
+            if unwrapped_ret.id != fn_ret.id {
+                signature = types_make(graph.interner, ^type_delta, TypeView.Fn{params: fn_params, ret: unwrapped_ret, effect_bound: fn_effects, param_contract: fn_contract, call_metadata: fn_meta, return_view_provenance: fn_prov})
+            }
+        }
+    }
     reference: TMethodRef{symbol: method.symbol.id, name: sema_graph_name_text(graph, method.declaration.name), mangled: false, trait_owner: Val(trait_nominal.symbol.id), operator_identity: None}
     SemaCallMethodCandidate{
         method: reference,
@@ -839,12 +850,37 @@ sema_call_trait_method_candidates: fn(type_delta: ^[InternerDelta], graph: SemaR
                     break
                 }
             }
-            current: parameter ?? return [SemaCallMethodCandidate]{}
-            first_match = true
-            loop bound in current.bounds {
-                if sema_call_trait_row_for_symbol(graph, bound) == .Val(row) {
-                    sema_call_trait_rows_push(graph, ^trait_rows, row)
-                } else { owned_bounds.push(bound.copy()) }
+            if parameter == .Val(current) {
+                first_match = true
+                loop bound in current.bounds {
+                    if sema_call_trait_row_for_symbol(graph, bound) == .Val(row) {
+                        sema_call_trait_rows_push(graph, ^trait_rows, row)
+                    } else { owned_bounds.push(bound.copy()) }
+                }
+                if sema_projection_has_constraints(generic_params) {
+                    extra_bounds: sema_projection_trait_bounds_of(^type_delta, graph, sema_type_module_row(graph, caller_module), resolved_receiver, generic_params)
+                    loop bound in extra_bounds {
+                        if sema_call_trait_row_for_symbol(graph, bound) == .Val(row) {
+                            sema_call_trait_rows_push(graph, ^trait_rows, row)
+                        } else {
+                            has_owned: loop existing in owned_bounds { if existing == bound { break true } } ?? false
+                            if !has_owned { owned_bounds.push(bound) }
+                        }
+                    }
+                }
+            } else if sema_projection_is_generic_path(receiver_name, generic_params) {
+                first_match = true
+                proj_bounds: sema_projection_trait_bounds_of(^type_delta, graph, sema_type_module_row(graph, caller_module), resolved_receiver, generic_params)
+                loop bound in proj_bounds {
+                    if sema_call_trait_row_for_symbol(graph, bound) == .Val(row) {
+                        sema_call_trait_rows_push(graph, ^trait_rows, row)
+                    } else {
+                        has_owned: loop existing in owned_bounds { if existing == bound { break true } } ?? false
+                        if !has_owned { owned_bounds.push(bound) }
+                    }
+                }
+            } else {
+                return [SemaCallMethodCandidate]{}
             }
         }
     }
@@ -897,6 +933,15 @@ sema_call_owned_trait_method_candidate: fn(type_delta: ^[InternerDelta], graph: 
                 break
             }
         }
+    } else if owned.contract == .Operator(hook, result) && hook == method {
+        associated = if result == None { [String]{"Rhs", "Output"} } else { [String]{"Rhs"} }
+        ret_ty: result ?? Type.Named{name: "Output"}
+        wanted = Val(OwnedMethod{
+            name: hook,
+            receiver: OwnedReceiver.Fixed{access: AccessConvention.Read},
+            params: [OwnedParam]{OwnedParam{name: "rhs", access: AccessConvention.Read, ty: Type.Named{name: "Rhs"}}},
+            returns: Val(ret_ty),
+        })
     }
     found: wanted ?? return None
     if found.receiver == .Static { return None }
@@ -917,7 +962,8 @@ sema_call_owned_trait_method_candidate: fn(type_delta: ^[InternerDelta], graph: 
         returned: found.returns
         returned_id: if returned == .Val(each_type) { types_intern_syntax(graph.interner, ^type_delta, each_type) } else { type_none() }
         bound_return: sema_inference_substitute_type(graph.interner, ^type_delta, returned_id, bound_names.names, bound_names.actuals)
-        Val(sema_type_resolve_declared_with_generics(^type_delta, graph, bound_return, caller_module, generic_params))
+        resolved_return: sema_type_resolve_declared_with_generics(^type_delta, graph, bound_return, caller_module, generic_params)
+        Val(sema_owned_infallible(graph.interner, type_delta, resolved_return))
     } else {
         None
     }

@@ -231,6 +231,17 @@ ir_type_make: fn(m: ^IRModule, p: IRProgram, view: TypeView) -> TypeID {
 // interner (`p.interner` during build, `m.interner[0]` post-merge/standalone).
 ir_type_def_instance_type: fn(m: ^IRModule, p: IRProgram, definition: TTypeDef, args: [TypeID], ty: TypeID) -> TypeID {
     if ir_interner_live(p.interner) {
+        if args.len() > 0 && definition.generic_params.len() > 0 {
+            ^names: [String]{}
+            ^full_args: [TypeID]{}
+            count: if definition.generic_params.len() < args.len() { definition.generic_params.len() } else { args.len() }
+            loop index in 0..<count {
+                names.push("{definition.generic_params[index].name}")
+                full_args.push(TypeID{id: args[index].id})
+            }
+            ir_resolve_projections_for_params(^m, p, definition.generic_params, ^names, ^full_args)
+            return ir_proj_substitute(^m, p, ty, names, full_args)
+        }
         return sema_type_def_instance_type(p.interner, ^m.type_delta, definition, args, ty)
     }
     ir_module_ensure_interner(^m)
@@ -476,19 +487,28 @@ ir_value_type_laid: fn(m: ^IRModule, p: IRProgram, ty: TypeID, tid: TypeID, layi
         return Val(ir_intern_type(^m, "{drop}:{type_carrier_identity(ir_tid_syntax(m, p, ty))}", layout))
     }
     if ir_type_view(m, p, ty) == .Apply(name, args) {
-        // A `Slots<T>` or `Slots<T, N>` and its `ID<T>`s as BuildPools.jet
-        // lays them out: the ID's index as wide as T's stores need, a
-        // lineage tag in place of the generation when T is add-only, and
-        // neither when T has one lineage.
+        // A `Lineage<T>`: one word whose value is its storage address, as an
+        // Atomic's (BuildLineage.jet ir_lineage_row); 0 bytes when T has one
+        // lineage.
+        if ir_lineage_head(name) && args.len() == 1 { return Val(ir_lineage_row(^m, p, ty)) }
+        // `Slots<T[, N]>`, `SlotEntry<T>`, and `ID<T>` as BuildLineage.jet
+        // lays them out: the ID's index as wide as T's stores need, a 32-bit
+        // lineage stamp (64-bit when pinned/conservative), and no stamp when T
+        // has one lineage.
         if slots_parts(ir_tid_syntax(m, p, ty)) == .Val(parts) {
-            fact: ir_pool_fact(m, p, ir_intern_tid(^m, p, parts.element))
             element_id: ir_intern_tid(^m, p, parts.element)
-            pool_carrier: ir_pool_carrier(^m, p, element_id, fact.addonly, fact.single)
+            fact: ir_lineage_fact(m, p, element_id)
+            pool_carrier: ir_lineage_slots_carrier(^m, p, element_id, fact.single, fact.pinned)
             return ir_value_type_in(^m, p, pool_carrier, laying)
         }
-        if ir_pool_id_head(name) && args.len() == 1 {
-            fact: ir_pool_fact(m, p, args[0])
-            id_carrier: ir_pool_id_carrier(^m, p, fact.bits, fact.addonly, fact.single)
+        if ir_lineage_entry_head(name) && args.len() == 1 {
+            fact: ir_lineage_fact(m, p, args[0])
+            entry_carrier: ir_lineage_entry_carrier(^m, p, args[0], fact.single, fact.pinned)
+            return ir_value_type_in(^m, p, entry_carrier, laying)
+        }
+        if ir_lineage_id_head(name) && args.len() == 1 {
+            fact: ir_lineage_fact(m, p, args[0])
+            id_carrier: ir_lineage_id_carrier(^m, p, fact.bits, fact.single, fact.pinned)
             return ir_value_type_in(^m, p, id_carrier, laying)
         }
         if name == "SharedSnapshot" && args.len() == 2 {
@@ -564,7 +584,12 @@ ir_value_type_laid: fn(m: ^IRModule, p: IRProgram, ty: TypeID, tid: TypeID, layi
         }
         return Val(ir_mark_counted(^m, interned))
     }
-    if ir_type_view(m, p, ty) == .Map(_, _, _) { return ir_map_row(^m, p, ty, laying) }
+    if ir_type_view(m, p, ty) == .Map(key, _, value) {
+        map_row: ir_map_struct_def(p) ?? return None
+        map_args: [TypeID]{key, value}
+        identity: ir_instance_identity(m, p, p.types[map_row].key, map_args)
+        return ir_struct_row(^m, p, ty, map_row, map_args, identity, laying)
+    }
     // A counted closure box pointer (BuildCoreClosures.jet ir_closure_row).
     if ir_type_view(m, p, ty) == .Fn(_, _, _, _, _, _) { return Val(ir_closure_row(^m, p, ty)) }
     if ir_type_view(m, p, ty) == .TraitObject(_) {
@@ -643,25 +668,16 @@ ir_value_type_laid: fn(m: ^IRModule, p: IRProgram, ty: TypeID, tid: TypeID, layi
     }
     if ir_bit_set_def(m, p, ty) != None {
         // A Set of a small fieldless enum: one word of case bits, owning
-        // nothing (BuildSets.jet ir_bit_set_def).
+        // nothing (BuildEnumSets.jet ir_bit_set_def).
         return Val(ir_intern_type(^m, type_carrier_identity(ir_tid_syntax(m, p, ty)), ir_layout(IRTypeKind.Aggregate, tid, 8, 8, IRClass.Pointer, false, 64, name_empty())))
     }
-    set_elem: ir_set_element(m, p, ty)
-    if !type_is_none(set_elem) {
-        element: set_elem
-        // The ordered [T: Unit] header: len at 0, cap at 8, entry data at
-        // 16; its element is a map key.
-        key: ir_value_type_in(^m, p, element, laying) ?? return None
-        if ir_order_kind(m, p, key) == "" { return None }
-        interned: ir_intern_type(^m, type_carrier_identity(ir_tid_syntax(m, p, ty)), ir_layout(IRTypeKind.Aggregate, tid, 24, 8, IRClass.Pointer, false, 64, name_empty()))
-        return Val(ir_mark_counted(^m, interned))
-    }
     if !type_is_none(ir_task_element(m, p, ty)) { return Val(ir_task_row(^m, p, ty)) }
-    if !type_is_none(ir_channel_element(m, p, ty, "Sender")) { return Val(ir_channel_row(^m, p, ty, "Sender")) }
-    if !type_is_none(ir_channel_element(m, p, ty, "Receiver")) {
-        return Val(ir_channel_row(^m, p, ty, "Receiver"))
+    if !type_is_none(ir_family_element(m, p, ty, "Sender")) {
+        return Val(ir_owned_row(^m, type_carrier_identity(ir_tid_syntax(m, p, ty)), IRTypeKind.Pointer, tid, "jet_rt_native_sender_drop", "jet_rt_native_sender_clone"))
     }
-    if ir_event_family_row(^m, p, ty) == .Val(family) { return Val(family) }
+    if !type_is_none(ir_family_element(m, p, ty, "Receiver")) {
+        return Val(ir_owned_row(^m, type_carrier_identity(ir_tid_syntax(m, p, ty)), IRTypeKind.Pointer, tid, "jet_rt_native_receiver_drop", "jet_rt_native_receiver_clone"))
+    }
     scalar: ir_atomic_scalar(m, p, ty)
     if !type_is_none(scalar) {
         return Val(ir_atomic_row(^m, p, ty, ir_atomic_lane(m, p, scalar) ?? ""))
@@ -913,7 +929,9 @@ ir_laying_touch: fn(m: ^IRModule, at: Int) {
 
 // The type arguments of a nominal instance (none for a plain name).
 ir_type_args: fn(m: IRModule, p: IRProgram, ty: TypeID) -> [TypeID] {
-    if ir_type_view(m, p, ir_untag(m, p, ty)) == .Apply(_, args) { return args }
+    view: ir_type_view(m, p, ir_untag(m, p, ty))
+    if view == .Apply(_, args) { return args }
+    if view == .Map(key, _, value) { return [TypeID]{key, value} }
     [TypeID]{}
 }
 
@@ -2723,7 +2741,7 @@ ir_render_push: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, builder: Int, slot
         ir_render_result(^m, p, ^b, builder, slot, ok, err, mode, span)
         return
     }
-    if !type_is_none(ir_map_entry_type(^m, p, ty)) { return ir_render_map(^m, p, ^b, builder, slot, mode, span) }
+    if ir_map_args(m, p, ty) != None { return ir_map_render(^m, p, ^b, builder, slot, mode, span) }
     seq_el: ir_sequence_element(m, p, ty)
     list_element: if !type_is_none(seq_el) { seq_el } else { ir_view_element(m, p, ty) }
     if !type_is_none(list_element) {
@@ -2732,7 +2750,7 @@ ir_render_push: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, builder: Int, slot
         return
     }
     if !type_is_none(ir_set_element(m, p, ty)) {
-        return ir_render_set(^m, p, ^b, builder, slot, mode, span)
+        return ir_set_render(^m, p, ^b, builder, slot, mode, span)
     }
     // Any other native carrier (Iter, Shared) renders through routes of
     // its own, never as the fields its declaration names.
@@ -2919,7 +2937,8 @@ ir_nominal_name: fn(m: IRModule, p: IRProgram, ty: TypeID) -> String? {
         .Never -> Val("Never")
         .Named(name) -> Val(name)
         .Apply(name, _) -> Val(name)
-        .Int | .Float | .Bool | .String | .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Option(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> None
+        .Map(_, _, _) -> if ir_map_struct_def(p) != None { Val("<corelib>/core.collections.map.Map") } else { None }
+        .Int | .Float | .Bool | .String | .Char | .List(_) | .Shared(_) | .Option(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> None
     }
 }
 
@@ -3865,42 +3884,31 @@ ir_equal_into: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, row: Int, left: Int
         ir_end(^b.f, b.line)
         return
     }
-    if ir_map_row_hashed(^m, p, row) {
-        // Equal lengths, then each left entry's key held by the right Map
-        // under an equal value: a hashed Map's entries are not in key order.
-        shape: ir_map_shape(^m, p, row) ?? return ir_fail(^b, span, "comparison of {ir_type_name(m, p, ty)}")
-        word_row: ir_word_row(^m)
-        length: ir_load_word(p, ^m, ^b, left, 0)
-        right_length: ir_load_word(p, ^m, ^b, right, 0)
-        same_length: ir_bool_op(p, ^m, ^b, IROp.Eq, length, right_length)
-        ir_exit_unless(m, ^b, same_length, differ)
-        left_data: ir_load_word(p, ^m, ^b, left, 16)
-        index: ir_word_const(^m, ^b, 0)
-        done: ir_open(^b.f, IROp.Block, b.line)
-        _: ir_open(^b.f, IROp.Loop, b.line)
-        more: ir_bool_op(p, ^m, ^b, IROp.Lt, index, length)
-        ir_exit_unless(m, ^b, more, done)
-        left_at: ir_element_address(p, ^m, ^b, left_data, index, shape.stride)
-        key: ir_load_at(m, ^b, left_at, shape.key.offset, shape.key.ty)
-        found: ir_map_call(^m, p, ^b, row, "map.find", [Int]{right, key}, word_row)
-        none: ir_word_const(^m, ^b, 0)
-        held: ir_bool_op(p, ^m, ^b, IROp.Ge, found, none)
-        ir_exit_unless(m, ^b, held, differ)
-        right_data: ir_load_word(p, ^m, ^b, right, 16)
-        right_at: ir_element_address(p, ^m, ^b, right_data, found, shape.stride)
-        a: ir_load_at(m, ^b, left_at, shape.value.offset, shape.value.ty)
-        c: ir_load_at(m, ^b, right_at, shape.value.offset, shape.value.ty)
-        ir_equal_into(^m, p, ^b, shape.value.ty, a, c, differ, outer, span)
-        one: ir_word_const(^m, ^b, 1)
-        ir_emit(^b.f, IROp.Add, index, index, one, IR_OVERFLOW_WRAP, b.line)
-        ir_emit(^b.f, IROp.Br, -1, 0, -1, -1, b.line)
-        ir_end(^b.f, b.line)
-        ir_end(^b.f, b.line)
-        return
+    if ir_map_args(m, p, ty) != None {
+        left_entries: ir_map_entries(^m, p, ^b, left, span)
+        right_entries: ir_map_entries(^m, p, ^b, right, span)
+        same: ir_equal(^m, p, ^b, left_entries, right_entries, span)
+        ir_release(m, ^b, right_entries)
+        ir_release(m, ^b, left_entries)
+        return ir_exit_unless(m, ^b, same, differ)
+    }
+    if ir_bit_set_def(m, p, ty) != None {
+        left_word: ir_load_word(p, ^m, ^b, left, 0)
+        right_word: ir_load_word(p, ^m, ^b, right, 0)
+        same: ir_bool_op(p, ^m, ^b, IROp.Eq, left_word, right_word)
+        return ir_exit_unless(m, ^b, same, differ)
+    }
+    if !type_is_none(ir_set_element(m, p, ty)) {
+        left_items: ir_set_items(^m, p, ^b, left, span)
+        right_items: ir_set_items(^m, p, ^b, right, span)
+        same: ir_equal(^m, p, ^b, left_items, right_items, span)
+        ir_release(m, ^b, right_items)
+        ir_release(m, ^b, left_items)
+        return ir_exit_unless(m, ^b, same, differ)
     }
     seq_el: ir_sequence_element(m, p, ty)
     view_el: ir_view_element(m, p, ty)
-    element_ty: if !type_is_none(seq_el) { seq_el } else if !type_is_none(view_el) { view_el } else { ir_map_entry_type(^m, p, ty) }
+    element_ty: if !type_is_none(seq_el) { seq_el } else { view_el }
     if !type_is_none(element_ty) {
         element: element_ty
         // Equal lengths, then every element (a Map's entries) in order;
@@ -5112,7 +5120,7 @@ ir_core_type_unloaded: fn(m: IRModule, p: IRProgram, ty: TypeID) -> Bool {
 // in a wrapper box of its own, as a recursive edge is, for being a struct
 // wider than JET_TARGET_LAYOUT_VARIANT_INLINE_BYTES. An enum whose layout is promised
 // elsewhere keeps its payloads inline: a declared C or aligned layout, a
-// generic enum the lowering reads by its given layout (ir_event_variant),
+// generic enum the lowering reads by its given layout,
 // and the Dyn enum the runtime walks (ir_dyn_schema).
 ir_variant_member_outsized: fn(m: IRModule, definition: TTypeDef, ty: Int) -> Bool {
     if m.types[ty].kind != .Aggregate || m.types[ty].size <= JET_TARGET_LAYOUT_VARIANT_INLINE_BYTES {
@@ -5646,7 +5654,7 @@ ir_list_stride: fn(m: IRModule, row: Int) -> Int {
 }
 
 // The element type row of a List slot (a Map's entry tuple: a Map is the
-// List of its entries, BuildMaps.jet).
+// `BuildMapForms.jet` entries list).
 ir_list_element: fn(m: ^IRModule, p: IRProgram, b: IRBuilder, list: Int) -> Int? {
     ir_list_element_of(^m, p, b.f.slot_type[list])
 }
@@ -5657,8 +5665,6 @@ ir_list_element_of: fn(m: ^IRModule, p: IRProgram, list_row: Int) -> Int? {
     if ir_type_view(m, p, ir_untag(m, p, ty)) == .List(element) { return ir_value_type(^m, p, element) }
     element: ir_view_element(m, p, ty)
     if !type_is_none(element) { return ir_value_type(^m, p, element) }
-    entry: ir_map_entry_type(^m, p, ty)
-    if !type_is_none(entry) { return ir_value_type(^m, p, entry) }
     None
 }
 
@@ -5765,7 +5771,7 @@ ir_iter_element: fn(m: IRModule, p: IRProgram, ty: TypeID) -> TypeID {
 // The element of a `Set<T>`.
 ir_set_element: fn(m: IRModule, p: IRProgram, ty: TypeID) -> TypeID {
     if ir_type_view(m, p, ir_untag(m, p, ty)) == .Apply(name, args) {
-        if name == "Set" && args.len() == 1 {
+        if (name == "Set" || name.ends_with(".Set")) && args.len() == 1 {
             ^items: args
             return items.pop() ?? type_none()
         }
@@ -5773,10 +5779,22 @@ ir_set_element: fn(m: IRModule, p: IRProgram, ty: TypeID) -> TypeID {
     type_none()
 }
 
-// Whether `ty` is a native carrier the builder lays out itself (a Set, Iter,
-// Task, channel endpoint, or Shared handle), not as its declared fields.
+// The element of a one-argument generic Core family `family<T>` (a
+// `Sender<T>`, a `Receiver<T>`).
+ir_family_element: fn(m: IRModule, p: IRProgram, ty: TypeID, family: String) -> TypeID {
+    if ir_type_view(m, p, ir_untag(m, p, ty)) == .Apply(name, args) {
+        if name == family && args.len() == 1 {
+            ^items: args
+            return items.pop() ?? type_none()
+        }
+    }
+    type_none()
+}
+
+// Whether `ty` is a native carrier the builder lays out itself (a bitset Set,
+// Iter, Task, channel endpoint, or Shared handle), not as its declared fields.
 ir_native_carrier: fn(m: ^IRModule, p: IRProgram, ty: TypeID) -> Bool {
-    !type_is_none(ir_set_element(m, p, ty)) || !type_is_none(ir_iter_element(m, p, ty)) || !type_is_none(ir_task_element(m, p, ty)) || !type_is_none(ir_channel_element(m, p, ty, "Sender")) || !type_is_none(ir_channel_element(m, p, ty, "Receiver")) || ir_type_view(m, p, ir_untag(m, p, ty)) == .Shared(_)
+    ir_bit_set_def(m, p, ty) != None || !type_is_none(ir_iter_element(m, p, ty)) || !type_is_none(ir_task_element(m, p, ty)) || !type_is_none(ir_family_element(m, p, ty, "Sender")) || !type_is_none(ir_family_element(m, p, ty, "Receiver")) || ir_type_view(m, p, ir_untag(m, p, ty)) == .Shared(_)
 }
 
 // The 64-byte descriptor rows of a text pattern's parts, one per part

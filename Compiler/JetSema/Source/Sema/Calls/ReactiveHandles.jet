@@ -291,9 +291,16 @@ sema_reactive_peek_check_copy: fn(type_delta: ^[InternerDelta], owner: String, i
     true
 }
 
+sema_reactive_is_ffi_callback_event: fn(type_table: Interner, type_delta: [InternerDelta], ty: TypeID) -> Bool {
+    if types_view(type_table, type_delta, ty) == .Apply(name, args) {
+        return (name == "FfiCallbackEvent" || name == "<corelib>/core.events.FfiCallbackEvent") && args.len() == 1
+    }
+    false
+}
+
 sema_call_try_reactive_handle_method: fn(type_delta: ^[InternerDelta], tables: ASTTables, receiver: ExprNode, receiver_value: TExpr, method: String, args: [CallArg], span: Span, expected: TypeID, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> SemaMethodSpecialCheck {
     ^result_type: type_none()
-    operation: BodyHandleOp.ReactiveEffectMethod
+    ^operation: BodyHandleOp.ReactiveEffectMethod
     ^checked_args: [TExpr]{}
     shared_inner: sema_shared_access_guarded_inner(program.registration_graph.interner, type_delta, receiver_value.ty)
     slots_elem: if type_is_none(shared_inner) { sema_reactive_slots_element(program.registration_graph.interner, type_delta, receiver_value.ty) } else { type_none() }
@@ -345,12 +352,9 @@ sema_call_try_reactive_handle_method: fn(type_delta: ^[InternerDelta], tables: A
         }
         id_expr: sema_check_expression(^type_delta, tables, args[0].expr, type_none(), program, environment, ^check) ?? return SemaMethodSpecialCheck{handled: true, value: None}
         id_unwrapped: sema_expr_unwrap_tag(program.registration_graph.interner, type_delta, id_expr.ty)
-        valid_id: if {
-            sema_core_type_has_role(^type_delta, program.registration_graph, id_unwrapped, SEMA_CORE_ROLE_SLOTS_ID, sema_scope_caller_row(environment, program.registration_graph)) && types_view(program.registration_graph.interner, type_delta, id_unwrapped) == .Apply(_, id_args_ty) && id_args_ty.len() == 1 -> {
-                id_args_ty[0] == slots_elem || type_identity_equal(types_syntax(program.registration_graph.interner, type_delta, id_args_ty[0]), types_syntax(program.registration_graph.interner, type_delta, slots_elem)) || (sema_type_assignable_in_graph_with_generics(^type_delta, program.registration_graph, slots_elem, id_args_ty[0], environment.module_identity, check.context.generic_params) ?? false)
-            }
-            else -> false
-        }
+        valid_id: if types_view(program.registration_graph.interner, type_delta, id_unwrapped) == .Apply(id_name, id_args_ty) && id_args_ty.len() == 1 && (id_name == "ID" || core_identity_is(id_name, "core.collections.lineage", "ID") || core_identity_is(id_name, "core.collections", "ID")) {
+            id_args_ty[0] == slots_elem || type_identity_equal(types_syntax(program.registration_graph.interner, type_delta, id_args_ty[0]), types_syntax(program.registration_graph.interner, type_delta, slots_elem)) || (sema_type_assignable_in_graph_with_generics(^type_delta, program.registration_graph, slots_elem, id_args_ty[0], environment.module_identity, check.context.generic_params) ?? false)
+        } else { false }
         if !valid_id {
             check.diagnostics.push(sema_error("E0112", ast_over_expr_span(tables, check.tables_own, args[0].expr), "`Slots.peek` needs a matching `ID<T>`, not {sema_type_show(program.registration_graph.interner, type_delta, id_expr.ty)}", "a slot is only reached through the `ID<T>` its own `.add()` returned", "pass the `ID<T>` handle from `.add(...)`"))
             return SemaMethodSpecialCheck{handled: true, value: None}
@@ -363,6 +367,17 @@ sema_call_try_reactive_handle_method: fn(type_delta: ^[InternerDelta], tables: A
         }
         result_type = types_make(program.registration_graph.interner, ^type_delta, TypeView.Option{inner: slots_elem})
         checked_args.push(id_expr)
+    } else if method == "stop" && sema_reactive_is_ffi_callback_event(program.registration_graph.interner, type_delta, sema_call_resolved_type(^type_delta, receiver_value.ty, environment, program)) {
+        if args.len() != 0 {
+            ^_: sema_reactive_infer_args(^type_delta, tables, args, program, environment, ^check)
+            check.diagnostics.push(sema_call_arity_diagnostic("FfiCallbackEvent.stop", 0, args.len(), false, span))
+            return SemaMethodSpecialCheck{handled: true, value: None}
+        }
+        ^no_args: args
+        ownership: sema_ownership_check_method_call(^type_delta, tables, program, environment, ^check, "FfiCallbackEvent.stop", receiver, AccessConvention.Read, [SemaCallParam]{}, ^no_args, span)
+        if !ownership.accepted || !ownership.complete { return SemaMethodSpecialCheck{handled: true, value: None} }
+        operation = BodyHandleOp.FfiCallbackEventStop
+        result_type = TYPE_ID_UNIT
     } else {
         return SemaMethodSpecialCheck{handled: false, value: None}
     }

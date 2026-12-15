@@ -5,6 +5,7 @@ use {
     log: core.log
     core.http.[Body, Header, Headers, HTTPError, HTTPRequest, HTTPResponse]
     json_codec: core.encoding.json
+    predicate: core.predicate
     route_url: core.net.url
     server_tls: core.net.tls
     core.encoding.[Dyn, Encode]
@@ -300,6 +301,10 @@ HTTPHandler: struct {
 // HTTPHandlerNew role (Sema Lambdas.jet sema_expression_lambda_http_handler).
 #Builtin.Role(.HTTPHandlerNew) priv __handler: fn(call: ^^fn(HTTPRequest) -[Net, FS.Read, State]> HTTPResponse HTTPError!) -> HTTPHandler {
     HTTPHandler{__cell: Shared{HTTPHandlerCell{call: call.move()}}}
+}
+
+priv __handler_any: fn(call: ^^fn(HTTPRequest) -> HTTPResponse HTTPError!) -> HTTPHandler {
+    __handler(fn(__jet_app_call: HTTPRequest) { call(__jet_app_call)! })
 }
 
 priv HTTPSegment: enum {
@@ -1975,22 +1980,16 @@ priv route_contract: fn(method: String, pattern: String, segments: [HTTPSegment]
     completed
 }
 
-// Builds a handler-only OpenAPI route contract from `info` (`handler.reflect()`)
-// and `schemas` (JSON object mapping struct Type identities to object schemas).
+// Builds a handler-only OpenAPI route contract from `info` (`handler.reflect()`).
 // Used as the `#run` default of route registration so a handler reused across
 // many routes computes its contract once; each registration then fills in its
 // method, pattern, path parameters, and provenance via `route_complete_contract`.
-priv __route_handler_contract: fn(info: FunctionInfo, schemas: String) -> String {
-    ^schema_entries: [{key: String, value: Dyn}]{}
-    if schemas != "" {
-        if json_codec.parse(schemas) == .Ok(.Object(members)) {
-            schema_entries = members
-        }
-    }
+priv __route_handler_contract: fn(info: FunctionInfo) -> String {
     ^params: [String]{}
     loop param in info.signature.params {
         if param.name == "self" || param.type.name == "HTTPRequest" || param.type.identity == "core.http.HTTPRequest" { skip }
-        schema: route_type_schema(param.type, schema_entries) ?? return ""
+        ^active: [String]{}
+        schema: route_type_schema(param.type, ^active) ?? return ""
         required: if param.type.kind == .Option { false } else { true }
         name_json: json_codec.dump(Dyn.Text(param.name.copy())) !! "\"\""
         params.push("{{\"name\":{name_json},\"in\":\"query\",\"required\":{required},\"catch_all\":false,\"schema\":{schema}}}")
@@ -2000,7 +1999,8 @@ priv __route_handler_contract: fn(info: FunctionInfo, schemas: String) -> String
         if made.name.text == "json" && made.type_args.len() > 0 {
             if made.receiver == .Val(rec) {
                 if rec.type.name == "HTTPRequest" || rec.type.identity == "core.http.HTTPRequest" {
-                    schema: route_type_schema(made.type_args[0], schema_entries) ?? return ""
+                    ^active: [String]{}
+                    schema: route_type_schema(made.type_args[0], ^active) ?? return ""
                     request_body = "{{\"required\":true,\"content_type\":\"application/json\",\"schema\":{schema}}}"
                     break
                 }
@@ -2017,11 +2017,36 @@ priv __route_handler_contract: fn(info: FunctionInfo, schemas: String) -> String
             responses.push("{{\"status\":{status},\"description\":\"HTTP response\",\"schema\":{{\"type\":\"string\"}},\"content_type\":null}}")
         } else if made.callee == "fn:core.http.server.json" {
             body_ty: if made.type_args.len() > 0 { made.type_args[0].copy() } else { made.args[1].type.copy() }
-            schema: route_type_schema(body_ty, schema_entries) ?? skip
+            ^active: [String]{}
+            schema: route_type_schema(body_ty, ^active) ?? skip
             responses.push("{{\"status\":{status},\"description\":\"HTTP response\",\"schema\":{schema},\"content_type\":\"application/json\"}}")
         }
     }
     "{{\"method\":\"\",\"pattern\":\"\",\"path\":\"\",\"operation_id\":\"\",\"summary\":null,\"parameters\":[{params.join(",")}],\"request_body\":{request_body},\"responses\":[{responses.join(",")}],\"security\":[],\"provenance\":\"\"}}"
+}
+
+// E2805: a route handler's reflected contract is incomplete (unserializable
+// input/body type, or a router handler with no typed HTTPResponse return).
+priv RouteContractIncomplete: struct {
+    impl Diagnostic {
+        code: "E2805",
+
+        what: fn(self) -> String { "HTTP route handler has no complete checked endpoint contract" }
+
+        why: fn(self) -> String {
+            "router registration needs response metadata and serializable path/query/body schemas"
+        }
+
+        fix: fn(self) -> String { "return a typed `HTTPResponse` constructor from every handler path" }
+    }
+}
+
+priv __route_handler_contract_check: fn(info: FunctionInfo, require_responses: Bool) -> CompilerRejection? {
+    contract: __route_handler_contract(info)
+    if contract == "" || (require_responses && contract.contains("\"responses\":[]")) {
+        return Val(reject(RouteContractIncomplete{}, at: info))
+    }
+    None
 }
 
 priv route_binding_type: fn(ty: Type, name: String) -> Type? {
@@ -2031,7 +2056,73 @@ priv route_binding_type: fn(ty: Type, name: String) -> Type? {
     None
 }
 
-priv route_type_schema: fn(ty: Type, schemas: [{key: String, value: Dyn}]) -> String? {
+priv route_binding_size: fn(ty: Type, name: String) -> Int? {
+    loop binding in ty.generic_bindings {
+        if binding.name == name { return binding.size.copy() }
+    }
+    None
+}
+
+priv route_schema_with: fn(schema: String, members: String) -> String {
+    if members == "" { return schema.copy() }
+    if schema == "{{}}" { return "{{{members}}}" }
+    if schema.len() < 2 { return schema.copy() }
+    "{schema.slice(0, schema.len() - 1)},{members}}}"
+}
+
+priv route_strip_quotes: fn(raw: String) -> String {
+    if raw.len() >= 2 && raw.starts_with("\"") && raw.ends_with("\"") {
+        return raw.slice(1, raw.len() - 1)
+    }
+    raw.copy()
+}
+
+priv route_marker_leaf: fn(name: String) -> String {
+    if name.cut_last(".") == .Val(parts) { parts.after } else { name.copy() }
+}
+
+priv route_extract_check_predicates: fn(markers: [MarkerInfo], site: String, path: String) -> [predicate.PredicateInfo] {
+    ^rules: [predicate.PredicateInfo]{}
+    loop marker in markers {
+        if route_marker_leaf(marker.name) != "Check" { skip }
+        ^source: ""
+        ^message: "check failed"
+        loop (idx, arg) in marker.args {
+            if arg.name == "message" || (arg.name == "" && idx == 1) {
+                message = route_strip_quotes(arg.value_text)
+            } else if idx == 0 || arg.name == "rule" || arg.name == "expr" {
+                source = route_strip_quotes(arg.value_text)
+            }
+        }
+        if source != "" {
+            rules.push(predicate.PredicateInfo.of(.Check, site.copy(), path.copy(), message, source))
+        }
+    }
+    rules
+}
+
+priv route_extract_range_from_facts: fn(facts: [FactInfo]) -> {lo: Int, hi: Int}? {
+    loop fact in facts {
+        if fact.value.range == .Val(bounds) {
+            return Val({lo: bounds.start, hi: bounds.end})
+        }
+    }
+    None
+}
+
+priv route_range_rule: fn(lo: Int, hi: Int, target_path: String) -> predicate.PredicateInfo {
+    predicate.PredicateInfo.of(.Range, "", target_path.copy(), "must be from {lo} to {hi}", ".{target_path} >= {lo} && .{target_path} <= {hi}")
+}
+
+priv route_distinct_rules: fn(info: TypeInfo, target_path: String) -> [predicate.PredicateInfo] {
+    ^rules: route_extract_check_predicates(info.markers, target_path, target_path)
+    if route_extract_range_from_facts(info.facts) == .Val(bounds) {
+        rules.push(route_range_rule(bounds.lo, bounds.hi, target_path))
+    }
+    rules
+}
+
+priv route_type_schema: fn(ty: Type, active: ^[String]) -> String? {
     if ty.kind == {
         .Builtin -> {
             if ty.name == "Any" || ty.name == "JSON" { return Val("{{}}") }
@@ -2045,32 +2136,55 @@ priv route_type_schema: fn(ty: Type, schemas: [{key: String, value: Dyn}]) -> St
         }
         .List | .FixedList -> {
             elem: route_binding_type(ty, "element") ?? return None
-            inner: route_type_schema(elem, schemas) ?? return None
+            inner: route_type_schema(elem, ^active) ?? return None
             Val("{{\"type\":\"array\",\"items\":{inner}}}")
         }
         .Option -> {
             elem: route_binding_type(ty, "inner") ?? return None
-            inner: route_type_schema(elem, schemas) ?? return None
+            inner: route_type_schema(elem, ^active) ?? return None
             Val("{{\"anyOf\":[{inner},{{\"type\":\"null\"}}]}}")
         }
         .Result -> {
             ok: route_binding_type(ty, "ok") ?? return None
-            route_type_schema(ok, schemas)
+            route_type_schema(ok, ^active)
         }
         .Shared -> {
             inner: route_binding_type(ty, "inner") ?? return None
-            route_type_schema(inner, schemas)
+            route_type_schema(inner, ^active)
         }
-        .Distinct | .Range | .Quantity -> {
+        .Quantity -> {
             base: route_binding_type(ty, "base") ?? return None
-            route_type_schema(base, schemas)
+            route_type_schema(base, ^active)
+        }
+        .Range -> {
+            base: route_binding_type(ty, "base") ?? return None
+            rendered: route_type_schema(base, ^active) ?? return None
+            if route_binding_size(ty, "lo") == .Val(lo) && route_binding_size(ty, "hi") == .Val(hi) {
+                members: predicate.json_schema_field([predicate.PredicateInfo]{route_range_rule(lo, hi, "value")}, "value")
+                return Val(route_schema_with(rendered, members))
+            }
+            Val(rendered)
+        }
+        .Distinct -> {
+            key: if ty.identity != "" { ty.identity.copy() } else { ty.name.copy() }
+            if active.contains(key) { return None }
+            base: route_binding_type(ty, "base") ?? return None
+            active.push(key)
+            rendered_opt: route_type_schema(base, ^active)
+            ^_: active.pop()
+            rendered: rendered_opt ?? return None
+            if ty.type_info() == .Val(info) {
+                rules: route_distinct_rules(info, "value")
+                return Val(route_schema_with(rendered, predicate.json_schema_field(rules, "value")))
+            }
+            Val(rendered)
         }
         .Map -> Val("{{\"type\":\"object\",\"properties\":{{}},\"additionalProperties\":true}}")
         .Tuple -> {
             ^properties: [String]{}
             ^required: [String]{}
             loop binding in ty.generic_bindings {
-                field_schema: route_type_schema(binding.type, schemas) ?? return None
+                field_schema: route_type_schema(binding.type, ^active) ?? return None
                 key_json: json_codec.dump(Dyn.Text(binding.name.copy())) !! "\"\""
                 properties.push("{key_json}:{field_schema}")
                 required.push(key_json)
@@ -2081,15 +2195,72 @@ priv route_type_schema: fn(ty: Type, schemas: [{key: String, value: Dyn}]) -> St
             if ty.generic_bindings.len() == 0 { return None }
             ^members: [String]{}
             loop binding in ty.generic_bindings {
-                members.push(route_type_schema(binding.type, schemas) ?? return None)
+                members.push(route_type_schema(binding.type, ^active) ?? return None)
             }
             Val("{{\"oneOf\":[{members.join(",")}]}}")
         }
         .Struct -> {
             if ty.name == "Any" || ty.name == "JSON" { return Val("{{}}") }
-            found: contract_member(schemas, ty.identity) ?? return None
-            dumped: json_codec.dump(found) !! return None
-            Val(dumped)
+            key: if ty.identity != "" { ty.identity.copy() } else { ty.name.copy() }
+            if active.contains(key) { return None }
+            info: ty.type_info() ?? return None
+            active.push(key)
+            struct_rules: route_extract_check_predicates(info.markers, "", "")
+            ^properties: [String]{}
+            ^required: [String]{}
+            ^failed: false
+            loop field in info.fields {
+                if !field.is_pub { skip }
+                ^field_rules: [predicate.PredicateInfo]{}
+                loop rule in struct_rules { field_rules.push(rule.copy()) }
+                loop rule in route_extract_check_predicates(field.markers, field.name, field.name) {
+                    field_rules.push(rule)
+                }
+                ^field_schema_opt: String?{None}
+                if field.type.kind == .Range {
+                    if route_binding_type(field.type, "base") == .Val(base) {
+                        field_schema_opt = route_type_schema(base, ^active)
+                    }
+                    if route_binding_size(field.type, "lo") == .Val(lo) && route_binding_size(field.type, "hi") == .Val(hi) {
+                        field_rules.push(route_range_rule(lo, hi, field.name))
+                    } else if route_extract_range_from_facts(field.facts) == .Val(bounds) {
+                        field_rules.push(route_range_rule(bounds.lo, bounds.hi, field.name))
+                    }
+                } else if field.type.kind == .Distinct && field.type.type_info() == .Val(dinfo) && route_extract_range_from_facts(dinfo.facts) != None {
+                    dkey: if field.type.identity != "" { field.type.identity.copy() } else { field.type.name.copy() }
+                    if !active.contains(dkey) {
+                        if route_binding_type(field.type, "base") == .Val(base) {
+                            active.push(dkey)
+                            field_schema_opt = route_type_schema(base, ^active)
+                            ^_: active.pop()
+                            loop extra in route_distinct_rules(dinfo, field.name) {
+                                field_rules.push(extra)
+                            }
+                        }
+                    }
+                } else {
+                    field_schema_opt = route_type_schema(field.type, ^active)
+                    if route_extract_range_from_facts(field.facts) == .Val(bounds) {
+                        field_rules.push(route_range_rule(bounds.lo, bounds.hi, field.name))
+                    }
+                }
+                field_schema: field_schema_opt ?? {
+                    failed = true
+                    break
+                }
+                is_list: field.type.kind == .List || field.type.kind == .FixedList
+                key_json: json_codec.dump(Dyn.Text(field.name.copy())) !! "\"\""
+                merged: route_schema_with(field_schema, predicate.json_schema_field(field_rules, field.name, is_list))
+                properties.push("{key_json}:{merged}")
+                if field.type.kind != .Option {
+                    required.push(key_json)
+                }
+            }
+            ^_: active.pop()
+            if failed { return None }
+            required_json: if required.len() > 0 { ",\"required\":[{required.join(",")}]" } else { "" }
+            object_schema: "{{\"type\":\"object\",\"properties\":{{{properties.join(",")}}},\"additionalProperties\":false{required_json}}}"
+            Val(route_schema_with(object_schema, predicate.json_schema_object(struct_rules)))
         }
         .Enum | .Trait | .Function | .TraitObject -> None
     }

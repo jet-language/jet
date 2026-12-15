@@ -1736,10 +1736,12 @@ sema_check_failure_contract_type: fn(type_delta: ^[InternerDelta], ty: TypeID, s
             if unresolved && !generic_names.contains(name) {
                 diagnostics.push(sema_unknown_type_name(name, span, sema_failure_declared_type_names(environment, program), sema_call_source_word_span(environment, program, span, name)))
             }
-            if sema_type_written_projection(name, generic_names) == .Val(parameter) {
-                diagnostics.push(sema_type_written_projection_error(name, parameter, span))
+            if sema_type_written_projection(name, generic_names) != None {
+                ^_: sema_projection_validate_type_path(^type_delta, program.registration_graph, sema_scope_caller_row(environment, program.registration_graph), name, environment.generic_params, span, ^diagnostics)
             } else if !unresolved && !private_core && sema_failure_written_name_unknown(^type_delta, name, generic_names, environment, program, Val(span)) {
-                diagnostics.push(sema_unknown_type_name(name, span, sema_failure_declared_type_names(environment, program), sema_call_source_word_span(environment, program, span, name)))
+                if !(name.contains(".") && sema_projection_validate_type_path(^type_delta, program.registration_graph, sema_scope_caller_row(environment, program.registration_graph), name, environment.generic_params, span, ^diagnostics)) {
+                    diagnostics.push(sema_unknown_type_name(name, span, sema_failure_declared_type_names(environment, program), sema_call_source_word_span(environment, program, span, name)))
+                }
             } else if !unresolved && !private_core && sema_failure_core_leaf_ambiguity(^type_delta, name, generic_names, span, environment, program) == .Val(ambiguous) {
                 diagnostics.push(ambiguous)
             }
@@ -1774,7 +1776,7 @@ sema_check_failure_contract_type: fn(type_delta: ^[InternerDelta], ty: TypeID, s
             // (sema_inference_failure_union). Every other member is an error.
             if types_view(program.registration_graph.interner, type_delta, error) == .Union(members) && sema_failure_union_names_generic(program.registration_graph.interner, type_delta, members, generic_names) {
                 loop member in members {
-                    if types_view(program.registration_graph.interner, type_delta, member) == .Named(name) && generic_names.contains(name) { skip }
+                    if types_view(program.registration_graph.interner, type_delta, member) == .Named(name) && (generic_names.contains(name) || sema_projection_is_named_generic_path(name, generic_names)) { skip }
                     sema_check_failure_contract_type(^type_delta, member, span, true, generic_names, environment, program, ^diagnostics)
                     if !sema_failure_domain_is_error(^type_delta, member, [Int]{}, environment, program) {
                         diagnostics.push(sema_error("E2417", span, "Explicit failure domain {sema_type_show_quoted(program.registration_graph.interner, type_delta, error)} is not an Error type", "A `!` contract may name `Err`, a Core error, a type marked `#Error`, an all-error union, or `Never`; arbitrary value types do not describe failures.", "use a Core error, add `#Error` to a local error type, or remove the explicit error contract."))
@@ -1785,8 +1787,12 @@ sema_check_failure_contract_type: fn(type_delta: ^[InternerDelta], ty: TypeID, s
             sema_check_failure_contract_type(^type_delta, error, span, true, generic_names, environment, program, ^diagnostics)
             ^generic: false
             if types_view(program.registration_graph.interner, type_delta, error) == .Named(name) {
-                loop generic_name in generic_names {
-                    if generic_name == name { generic = true }
+                if sema_projection_is_named_generic_path(name, generic_names) {
+                    generic = true
+                } else {
+                    loop generic_name in generic_names {
+                        if generic_name == name { generic = true }
+                    }
                 }
             }
             hole: types_view(program.registration_graph.interner, type_delta, error) == TypeView.Named{name: "_"}
@@ -1836,10 +1842,11 @@ sema_check_failure_contract_type: fn(type_delta: ^[InternerDelta], ty: TypeID, s
     }
 }
 
-// Whether a failure union names one of the function's type parameters.
+// Whether a failure union names one of the function's type parameters or an
+// associated-type projection of one.
 sema_failure_union_names_generic: fn(type_table: Interner, type_delta: [InternerDelta], members: [TypeID], generic_names: [String]) -[]> Bool {
     loop member in members {
-        if types_view(type_table, type_delta, member) == .Named(name) && generic_names.contains(name) { return true }
+        if types_view(type_table, type_delta, member) == .Named(name) && (generic_names.contains(name) || sema_projection_is_named_generic_path(name, generic_names)) { return true }
     }
     false
 }

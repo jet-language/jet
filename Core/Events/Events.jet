@@ -12,6 +12,7 @@ package: {
 use {
     core: core
     builtin: jet_builtins
+    mem: core.mem
     rt: jet.runtime.event
 }
 
@@ -557,16 +558,154 @@ priv decision_prune: fn<T, E>(core: Shared<DecisionState<T, E>>) {
 
 // ---- Scheduler-backed async & shared handle carriers -----------------------
 
+// Opaque runtime handle backing `AsyncEvent<T, E>` (JetAsyncEvent).
+#[!Equatable, !Comparable, !Codable]
+priv AsyncEventHandle: struct {
+    priv handle: Int,
+}
+
+// Opaque runtime handle backing `DispatchReport<E>` (JetDispatchReport).
+#[!Equatable, !Comparable, !Codable]
+priv DispatchReportHandle: struct {
+    priv handle: Int,
+}
+
 /// A scheduler-backed asynchronous event carrying `T` whose handlers may fail with `E`.
 #[!Equatable, !Comparable, !Codable]
 AsyncEvent: struct<T, E> {
-    priv handle: Int,
+    priv raw: AsyncEventHandle,
+
+    /// Registers an asynchronous handler on this event under `scope`.
+    on: fn(self, scope: EventScope, handler: fn(T) E!) -> Subscription {
+        async_listen<T, E>(self.raw, scope, 0, false, handler)
+    }
+
+    /// Registers a one-shot asynchronous handler on this event under `scope`.
+    once: fn(self, scope: EventScope, handler: fn(T) E!) -> Subscription {
+        async_listen<T, E>(self.raw, scope, 0, true, handler)
+    }
+
+    /// Registers an asynchronous handler at `priority` (higher runs first) under `scope`.
+    on_priority: fn(self, scope: EventScope, priority: Int, handler: fn(T) E!) -> Subscription {
+        async_listen<T, E>(self.raw, scope, priority, false, handler)
+    }
+
+    /// Enqueues `payload` for asynchronous dispatch and returns the task yielding its report.
+    emit_async: fn(self, payload: ^^T) -> Task<DispatchReport<E>> {
+        ^slot: #Unsafe("the slot is this call's frame storage and never leaves this call") { mem.FrameSlot<T>.over(mem.__frame_slot<T>()) }
+        slot.put(^^payload)
+        handle: #Unsafe("self remains live for this emit_async call") { mem.__handle_raw<AsyncEventHandle>(self.raw) }
+        raw: rt.async_emit(handle, slot.at(), slot.fill_word(), mem.__type_meta<T>(), mem.__type_meta<DispatchReport<E>>())
+        #Unsafe("async_emit returned a live owned Task<DispatchReport<E>> handle") { mem.__handle_from_raw<Task<DispatchReport<E>>>(raw) }
+    }
+
+    /// Closes this event once: every blocked emission ends `Closed`.
+    close: fn(self) {
+        handle: #Unsafe("self remains live for this close call") { mem.__handle_raw<AsyncEventHandle>(self.raw) }
+        rt.async_close(handle)
+    }
+
+    /// The active listeners registered on this event.
+    listener_count: fn(self) -> Int {
+        handle: #Unsafe("self remains live for this listener_count call") { mem.__handle_raw<AsyncEventHandle>(self.raw) }
+        rt.async_listener_count(handle)
+    }
+
+    /// The dispatches currently queued on this event.
+    queued_count: fn(self) -> Int {
+        handle: #Unsafe("self remains live for this queued_count call") { mem.__handle_raw<AsyncEventHandle>(self.raw) }
+        rt.async_queued_count(handle)
+    }
+
+    /// The dispatches currently running on this event.
+    running_count: fn(self) -> Int {
+        handle: #Unsafe("self remains live for this running_count call") { mem.__handle_raw<AsyncEventHandle>(self.raw) }
+        rt.async_running_count(handle)
+    }
+
+    /// The dispatches currently blocked on backpressure.
+    blocked_count: fn(self) -> Int {
+        handle: #Unsafe("self remains live for this blocked_count call") { mem.__handle_raw<AsyncEventHandle>(self.raw) }
+        rt.async_blocked_count(handle)
+    }
+}
+
+priv async_listen: fn<T, E>(raw: AsyncEventHandle, scope: EventScope, priority: Int, once: Bool, handler: fn(T) E!) -> Subscription {
+    handle: #Unsafe("raw remains live for this async_listen call") { mem.__handle_raw<AsyncEventHandle>(raw) }
+    call_fn: handler
+    rt.async_listen(handle, scope, priority, once, fn(frame: Int) -> Bool {
+        payload_addr: rt.async_frame_payload(frame)
+        outcome: #Unsafe("payload_addr points to a live T lent by the async dispatch for this call") {
+            mem.__slot_call_result<T, E>(payload_addr, call_fn)
+        }
+        if outcome == {
+            .Ok(_) -> true
+            .Err(err) -> {
+                err_addr: rt.async_frame_err_slot(frame)
+                #Unsafe("err_addr points to an uninitialized E slot owned by the async dispatch") {
+                    mem.__slot_write_at<E>(err_addr, ^^err)
+                }
+                rt.async_frame_err_written(frame)
+                false
+            }
+        }
+    })
 }
 
 /// The outcome report returned by an async event dispatch.
 #[!Equatable, !Comparable, !Codable]
 DispatchReport: struct<E> {
-    priv handle: Int,
+    priv raw: DispatchReportHandle,
+
+    /// The terminal state of this dispatch.
+    state: fn(self) -> DispatchState {
+        handle: #Unsafe("self remains live for this state call") { mem.__handle_raw<DispatchReportHandle>(self.raw) }
+        code: rt.report_state(handle)
+        if code == {
+            0 -> DispatchState.Delivered
+            1 -> DispatchState.HandlerFailed
+            2 -> DispatchState.DroppedNewest
+            3 -> DispatchState.DroppedOldest
+            4 -> DispatchState.Closed
+            5 -> DispatchState.Canceled
+            else -> DispatchState.DeadlineExceeded
+        }
+    }
+
+    /// Whether this dispatch was accepted into the queue.
+    accepted: fn(self) -> Bool {
+        handle: #Unsafe("self remains live for this accepted call") { mem.__handle_raw<DispatchReportHandle>(self.raw) }
+        rt.report_accepted(handle)
+    }
+
+    /// The number of handlers delivered during this dispatch.
+    delivered_handlers: fn(self) -> Int {
+        handle: #Unsafe("self remains live for this delivered_handlers call") { mem.__handle_raw<DispatchReportHandle>(self.raw) }
+        rt.report_delivered_handlers(handle)
+    }
+
+    /// The handler failures and panics recorded by this dispatch.
+    failures: fn(self) -> [DispatchFailure<E>] {
+        handle: #Unsafe("self remains live for this failures call") { mem.__handle_raw<DispatchReportHandle>(self.raw) }
+        count: rt.report_failure_count(handle)
+        ^out: [DispatchFailure<E>]{}
+        loop index in 0..<count {
+            if rt.report_failure_is_panic(handle, index) {
+                out.push(DispatchFailure<E>.Panic(rt.report_failure_panic_message(handle, index)))
+            } else {
+                ^slot: #Unsafe("the slot is this call's frame storage and never leaves this call") { mem.FrameSlot<E>.over(mem.__frame_slot<E>()) }
+                rt.report_failure_handler_into(handle, index, slot.at(), slot.fill_word())
+                out.push(DispatchFailure<E>.Handler(slot.take()))
+            }
+        }
+        out
+    }
+
+    /// The delivery trace of this dispatch.
+    trace: fn(self) -> EventTrace {
+        handle: #Unsafe("self remains live for this trace call") { mem.__handle_raw<DispatchReportHandle>(self.raw) }
+        rt.report_trace(handle)
+    }
 }
 
 /// A lifetime scope that owns event and hook subscriptions; canceling it ends every one.
@@ -676,6 +815,12 @@ DispatchState: enum {
     DeadlineExceeded,
 }
 
+/// A handler failure or panic recorded by an async event dispatch.
+DispatchFailure: enum<E> {
+    Handler(E),
+    Panic(String),
+}
+
 /// Why an async event could not be built: its capacity is not positive.
 #Error
 EventConfigError: enum {
@@ -766,8 +911,20 @@ decision_hook: fn<T, E>(policy: HookPolicy) -> DecisionHook<T, E> {
 }
 
 // An AsyncEvent under a policy whose capacity the caller checked.
-#Builtin.Role(.InlineAsyncEventNew) priv async_event_make: fn<T, E>(policy: AsyncPolicy, failures: FailurePolicy) -> AsyncEvent<T, E> {
-    async_event_make<T, E>(policy, failures)
+priv async_event_make: fn<T, E>(policy: AsyncPolicy, failures: FailurePolicy) -> AsyncEvent<T, E> {
+    overflow_code: if policy.overflow == {
+        .Block -> 0
+        .DropNewest -> 1
+        .DropOldest -> 2
+    }
+    failure_code: if failures == {
+        .StopFirst -> 0
+        .Collect -> 1
+        .Log -> 2
+        .Ignore -> 3
+    }
+    raw: rt.async_new(policy.capacity, overflow_code, failure_code, mem.__type_meta<E>())
+    AsyncEvent<T, E>{raw: #Unsafe("async_new returned a live owned AsyncEventHandle") { mem.__handle_from_raw<AsyncEventHandle>(raw) }}
 }
 
 // A declared point: a module binding whose whole value calls one of these

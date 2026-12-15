@@ -116,6 +116,7 @@ use {
         type_failure_inferred_mark,
         type_name,
         type_structural_head_names,
+        foundation_type_constraint_root,
         NAME_C,
         NAME_SELF,
         name_empty,
@@ -130,6 +131,7 @@ use {
         TOKEN_DOT_DOT_DOT,
         TOKEN_EOF,
         TOKEN_EQ,
+        TOKEN_EQ_EQ,
         TOKEN_FALSE,
         TOKEN_FLOAT,
         TOKEN_GT,
@@ -910,6 +912,7 @@ parser_path_basename: fn(path: String) -> String {
 
 parser_parse_type_params: fn(state: ^JetParserState) -> [TypeParam] {
     ^params: [TypeParam]{}
+    ^pending_constraints: [{text: String, root: String, alt_root: String, span: Span}]{}
     if parser_current_kind(^state) != TOKEN_LT { return params }
     parser_bump(^state)
     if {
@@ -918,20 +921,58 @@ parser_parse_type_params: fn(state: ^JetParserState) -> [TypeParam] {
         }
         else -> {
             loop {
-                name: parser_expect_name(^state, "in a generic parameter list")
-                ^bounds: [String]{}
-                ^bound_head: parser_current(^state)
-                if parser_current_kind(^state) == TOKEN_COLON {
-                    parser_bump(^state)
-                    bound_head = parser_current(^state)
-                    bounds = parser_parse_trait_bounds(^state, "in a generic trait-bound list", "`]` after generic bounds", "after `:` in a generic parameter")
+                cur_kind: parser_current_kind(^state)
+                next_kind: parser_kind_at(^state, 1)
+                is_composite_constraint: cur_kind == TOKEN_LBRACKET || cur_kind == TOKEN_LPAREN || cur_kind == TOKEN_LBRACE
+                is_path_constraint: (cur_kind == TOKEN_IDENT || cur_kind == TOKEN_SELF) && (next_kind == TOKEN_DOT || next_kind == TOKEN_EQ_EQ)
+                if is_composite_constraint {
+                    lhs: parser_parse_type(^state, 0)
+                    parser_expect(^state, TOKEN_EQ_EQ, "`==` in a generic type equality constraint")
+                    rhs: parser_parse_type(^state, 0)
+                    lhs_text: type_name(lhs.ty)
+                    rhs_text: type_name(rhs.ty)
+                    pending_constraints.push({text: "{lhs_text} == {rhs_text}", root: foundation_type_constraint_root(lhs_text), alt_root: foundation_type_constraint_root(rhs_text), span: parser_cover(lhs.span, rhs.span)})
+                } else if is_path_constraint {
+                    head: parser_bump(^state)
+                    ^lhs_text: parser_value(state, head)
+                    ^lhs_end: head.span
+                    loop parser_current_kind(^state) == TOKEN_DOT {
+                        parser_bump(^state)
+                        member: parser_expect_name(^state, "after `.` in a generic type projection")
+                        lhs_text = "{lhs_text}.{parser_value(state, member)}"
+                        lhs_end = member.span
+                    }
+                    lhs_span: parser_cover(head.span, lhs_end)
+                    if parser_current_kind(^state) == TOKEN_EQ_EQ {
+                        parser_bump(^state)
+                        rhs: parser_parse_type(^state, 0)
+                        rhs_text: type_name(rhs.ty)
+                        pending_constraints.push({text: "{lhs_text} == {rhs_text}", root: foundation_type_constraint_root(lhs_text), alt_root: foundation_type_constraint_root(rhs_text), span: parser_cover(lhs_span, rhs.span)})
+                    } else if parser_current_kind(^state) == TOKEN_COLON {
+                        parser_bump(^state)
+                        proj_bounds: parser_parse_trait_bounds(^state, "in a generic trait-bound list", "`]` after generic bounds", "after `:` in a generic projection bound")
+                        loop proj_bound in proj_bounds {
+                            pending_constraints.push({text: "{lhs_text}: {proj_bound}", root: foundation_type_constraint_root(lhs_text), alt_root: "", span: lhs_span})
+                        }
+                    } else {
+                        parser_add_error_here(^state, "expected `==` or `:` after `{lhs_text}` in a generic parameter list", "associated-type constraints either equate two types (`A.Item == B.Item`) or bound a projection (`S.Item: Add`)", "write `== Type` or `: Trait` after `{lhs_text}`")
+                    }
+                } else {
+                    name: parser_expect_name(^state, "in a generic parameter list")
+                    ^bounds: [String]{}
+                    ^bound_head: parser_current(^state)
+                    if parser_current_kind(^state) == TOKEN_COLON {
+                        parser_bump(^state)
+                        bound_head = parser_current(^state)
+                        bounds = parser_parse_trait_bounds(^state, "in a generic trait-bound list", "`]` after generic bounds", "after `:` in a generic parameter")
+                    }
+                    // `N: Int` is a number parameter: only the core Int makes one.
+                    ^prep: PrepParam?{None}
+                    if bounds.len() == 1 && bounds[0] == "Int" {
+                        prep = Val(PrepParam{prep_span: name.span.copy(), value_type: parser_intern(^state, "Int"), value_type_span: bound_head.span.copy()})
+                    }
+                    params.push(TypeParam{name: name.decoded.copy(), name_span: name.span.copy(), bounds: if prep == None { bounds } else { [String]{} }, prep: prep})
                 }
-                // `N: Int` is a number parameter: only the core Int makes one.
-                ^prep: PrepParam?{None}
-                if bounds.len() == 1 && bounds[0] == "Int" {
-                    prep = Val(PrepParam{prep_span: name.span.copy(), value_type: parser_intern(^state, "Int"), value_type_span: bound_head.span.copy()})
-                }
-                params.push(TypeParam{name: name.decoded.copy(), name_span: name.span.copy(), bounds: if prep == None { bounds } else { [String]{} }, prep: prep})
                 if parser_type_close_here(^state) { break }
                 if parser_current_kind(^state) != TOKEN_COMMA {
                     parser_add_error_here(^state, "expected `,` between generic parameters", "type parameter declarations are comma-separated", "add a comma or close the generic list")
@@ -944,6 +985,29 @@ parser_parse_type_params: fn(state: ^JetParserState) -> [TypeParam] {
     }
     if parser_type_close_here(^state) { parser_take_type_close(^state) } else {
         parser_expect(^state, TOKEN_GT, "`>` after generic parameters")
+    }
+    loop entry in pending_constraints.move() {
+        ^target: -1
+        loop index in 0..<params.len() {
+            if parser_name_text(state, params[index].name) == entry.root {
+                target = index
+                break
+            }
+        }
+        if target < 0 && entry.alt_root != "" {
+            loop index in 0..<params.len() {
+                if parser_name_text(state, params[index].name) == entry.alt_root {
+                    target = index
+                    break
+                }
+            }
+        }
+        if target < 0 && params.len() > 0 { target = 0 }
+        if target >= 0 {
+            params[target].bounds.push(entry.text)
+        } else {
+            parser_add_error(^state, entry.span, "generic constraint `{entry.text}` has no type parameter in `<…>`", "constraints in a generic parameter list apply to type parameters declared in the same `<…>`", "declare the type parameter before constraining its associated types")
+        }
     }
     params
 }

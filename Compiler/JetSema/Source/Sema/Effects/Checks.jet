@@ -75,12 +75,8 @@ use jet_foundation.[
     effect_value_is_valued,
     FnBody,
     Func,
-    FunctionDefaultRef,
-    InternalTag,
     SharedLifetime,
     Item,
-    TagMarker,
-    TFailureCarrier,
     JetFrameTypes,
     Name,
     NamedSpan,
@@ -223,7 +219,6 @@ use jet_foundation.[
     ast_stmt_scope_member,
     ast_stmt_switch,
     ast_stmt_task_group,
-    TYPE_ID_INT,
     InternerDelta,
     type_is_none,
     type_none,
@@ -1395,6 +1390,11 @@ sema_effect_nondeterministic_core: fn(node: SemaEffectNode, expression: BodyNode
         if !module_is_none(callee_module) && !module_is_core(callee_module) { return None }
         callee: fact.callee ?? return None
         api = sema_effect_decl_label(symbol_key(symbols, tree.symbols, callee))
+    } else if expression.kind == .MethodCall(_, _, _, _) || expression.kind == .StaticCall(_, _, _, _, _) {
+        callee: fact.callee ?? return None
+        key: symbol_key(symbols, tree.symbols, callee)
+        if !key.starts_with("<corelib>/") { return None }
+        api = sema_effect_decl_label(key)
     }
     if api == "" { return None }
     row: fact.facts.effect_bound ?? return None
@@ -1427,117 +1427,6 @@ sema_effect_in_assume_det: fn(node: SemaEffectNode, span: Span) -> Bool {
         if sema_effect_span_contains(region, span) { return true }
     }
     false
-}
-
-// E3403 at a Clock intrinsic site (the static time effect and the
-// `Clock.{method}` check, `Clock comparison`, `Clock formatting` and
-// `Clock copy`) or an `ExpiringSecret.with` expiry read: the producer recorded
-// a `Time` row under the operation's own name (`Clock.system`), so a pure body
-// reports E3403 with the pure denial and records none of the site's effects.
-// False when the site is not one.
-sema_effect_report_nondeterministic_intrinsic: fn(nodes: ^[SemaEffectNode], node_index: Int, fact: SemaCallSiteFact, span: Span, diagnostics: ^[Diagnostic]) -> Bool {
-    if !nodes[node_index].is_pure || fact.callee != None { return false }
-    detail: fact.detail ?? return false
-    api: detail.intrinsic_api ?? return false
-    if !api.starts_with("Clock.") && !api.starts_with("Clock ") && api != "ExpiringSecret.with" {
-        return false
-    }
-    row: fact.facts.effect_bound ?? return false
-    if sema_effect_in_assume_det(nodes[node_index], span) { return false }
-    loop entry in row {
-        if entry.name.starts_with("!") || sema_effect_root(entry.name) != "Time" { skip }
-        nodes[node_index].nondeterministic_call = true
-        // A wrapper node at the site's own span reports once.
-        loop previous in diagnostics {
-            if previous.code == "E3403" && previous.span == span { return true }
-        }
-        diagnostic: sema_error("E3403", span, "`{api}` is non-deterministic and cannot appear in a pure evaluation.", "Pure evaluation must produce the same result on every machine.", "remove this call, or remove the enclosing function's explicit empty effect bound.")
-        diagnostics.push(diagnostic_with_rights(diagnostic, "pure", [String]{api.copy()}, [String]{}, None))
-        return true
-    }
-    false
-}
-
-sema_clock_handle_receiver_name: fn(type_table: Interner, type_delta: [InternerDelta], ty: TypeID) -> String {
-    if types_view(type_table, type_delta, ty) == {
-        .Never -> if sema_call_is_clock_type(type_table, type_delta, ty) { "Clock" } else { "Never" }
-        .Named(name) -> if sema_call_is_clock_type(type_table, type_delta, ty) { "Clock" } else { "{name}" }
-        .Tagged(_, inner) -> sema_clock_handle_receiver_name(type_table, type_delta, inner)
-        .Int | .Float | .Bool | .String | .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Option(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .Apply(_, _) | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> ""
-    }
-}
-
-sema_effect_record_clock_intrinsic: fn(result: TypeID, effect_name: String, api: String, span: Span, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> Bool {
-    ^effects: [EffectRowEntry]{}
-    if effect_name != "" { effects.push(EffectRowEntry{name: effect_name.copy(), span: span}) }
-    facts: SemaCallFacts{
-        return_type: result,
-        failure_carrier: TFailureCarrier.Infallible,
-        effect_bound: Val(effects),
-        type_args: [TypeID]{},
-        default_refs: [FunctionDefaultRef]{},
-    }
-    sema_effect_record_intrinsic_fact(environment, program, check.scopes, ^check.context, api, span, facts, ^check.diagnostics)
-}
-
-sema_clock_is_deterministic: fn(type_table: Interner, type_delta: [InternerDelta], ty: TypeID) -> Bool {
-    if types_view(type_table, type_delta, ty) == {
-        .Tagged(marker, inner) -> marker == TagMarker.Internal{internal_tag: InternalTag.DeterministicClock} && sema_clock_handle_receiver_name(type_table, type_delta, inner) == "Clock"
-        .Int | .Float | .Bool | .String | .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Option(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .Named(_) | .Never | .Apply(_, _) | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> false
-    }
-}
-
-sema_clock_is_system: fn(type_table: Interner, type_delta: [InternerDelta], ty: TypeID) -> Bool {
-    if types_view(type_table, type_delta, ty) == {
-        .Tagged(marker, inner) -> marker == TagMarker.Internal{internal_tag: InternalTag.SystemClock} && sema_clock_handle_receiver_name(type_table, type_delta, inner) == "Clock"
-        .Int | .Float | .Bool | .String | .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Option(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .Named(_) | .Never | .Apply(_, _) | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> false
-    }
-}
-
-// A pure function's Clock parameter is injected by its caller, so the body reads it
-// as a deterministic clock. None when `ty` is not an untagged Clock.
-sema_clock_injected: fn(type_table: Interner, type_delta: ^[InternerDelta], ty: TypeID) -> TypeID {
-    if !sema_call_is_clock_type(type_table, type_delta, ty) || sema_clock_is_deterministic(type_table, type_delta, ty) { return type_none() }
-    if types_view(type_table, type_delta, ty) == .Named(name) {
-        named_id: types_make(type_table, ^type_delta, TypeView.Named{name: "{name}"})
-        return types_make(type_table, ^type_delta, TypeView.Tagged{marker: TagMarker.Internal{internal_tag: InternalTag.DeterministicClock}, inner: named_id})
-    }
-    type_none()
-}
-
-// Records a Clock read's `Clock.{method}` site: `Time` unless the receiver is
-// the deterministic or system clock. None when `method` reads no time; false
-// when the transaction wall refused the site (its diagnostic is the report).
-sema_clock_record_read: fn(type_delta: [InternerDelta], receiver_value: TExpr, method: String, args: [CallArg], span: Span, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> Bool? {
-    result: if {
-        method == "now" && args.len() == 0 -> Val(TYPE_ID_INT)
-        (method == "tick" || method == "advance") && args.len() == 1 -> Val(TYPE_ID_INT)
-        method == "wait" && args.len() == 1 -> Val(TYPE_ID_INT)
-        else -> None
-    }
-    if result == None { return None }
-    effect_name: if sema_clock_is_deterministic(program.registration_graph.interner, type_delta, receiver_value.ty) || sema_clock_is_system(program.registration_graph.interner, type_delta, receiver_value.ty) { "" } else { "Time" }
-    Val(sema_effect_record_clock_intrinsic(result, effect_name, "Clock.{method}", span, program, environment, ^check))
-}
-
-sema_clock_retag: fn(type_delta: ^[InternerDelta], value: ^^TExpr, tagged: TypeID, expected: TypeID, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> TExpr? {
-    ^retagged: value.move()
-    if types_view(program.registration_graph.interner, type_delta, retagged.ty) == .Result(_, err) {
-        tree_expr_retype(program.registration_graph.interner, type_delta, ^retagged, types_make(program.registration_graph.interner, ^type_delta, TypeView.Result{ok: tagged, err: err}))
-        return Val(retagged)
-    }
-    tree_expr_retype(program.registration_graph.interner, type_delta, ^retagged, tagged)
-    sema_expr_expected(^type_delta, retagged, expected, environment, program, ^check.diagnostics)
-}
-
-sema_call_try_clock_method: fn(type_delta: ^[InternerDelta], tables: ASTTables, receiver: ExprNode, receiver_value: TExpr, method: String, args: [CallArg], span: Span, expected: TypeID, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> SemaMethodSpecialCheck {
-    if sema_clock_handle_receiver_name(program.registration_graph.interner, type_delta, receiver_value.ty) != "Clock" {
-        return SemaMethodSpecialCheck{handled: false, value: None}
-    }
-    recorded: sema_clock_record_read(type_delta, receiver_value, method, args, span, program, environment, ^check) ?? return SemaMethodSpecialCheck{handled: false, value: None}
-    if !recorded { return SemaMethodSpecialCheck{handled: true, value: None} }
-    value: sema_call_check_method(^type_delta, tables, program, environment, ^check, receiver, method, span, [TypeID]{}, [TypeID]{}, args, span, expected)
-    SemaMethodSpecialCheck{handled: true, value: value}
 }
 
 // A compile-time value's call site `fact` whose callee reads ambient time or
@@ -5254,7 +5143,6 @@ SemaEffectModuleCalls: struct {
     caller_slots: [Int],
     caller_ends: [Int],
     positions: [Int],
-    has_clock_intrinsic: Bool{false},
 }
 
 sema_effect_module_calls: fn(facts: [SemaCallSiteFact]) -> SemaEffectModuleCalls {
@@ -5265,9 +5153,6 @@ sema_effect_module_calls: fn(facts: [SemaCallSiteFact]) -> SemaEffectModuleCalls
         calls.positions.try_reserve(facts.len()) !! ()
     }
     loop (position, fact) in facts {
-        if !calls.has_clock_intrinsic && fact.callee == None && fact.detail == .Val(detail) && detail.intrinsic_api == .Val(api) && api.starts_with("Clock.") {
-            calls.has_clock_intrinsic = true
-        }
         hash: name_text_hash(fact.caller_key)
         ^slot: name_column_get_hashed(calls.caller_names, calls.caller_slots, fact.caller_key, hash) ?? -1
         if slot < 0 {
@@ -5358,26 +5243,6 @@ sema_effect_exact_position: fn(calls: SemaEffectModuleCalls, module_facts: [Sema
     None
 }
 
-// The caller's Clock intrinsic fact whose span is exactly `span`. A Clock
-// method is a declared Core method, so its call fact (with a callee) shares
-// the site with the intrinsic fact the time route recorded.
-sema_effect_clock_intrinsic_position: fn(index: SemaEffectCallIndex, module_facts: [SemaCallSiteFact], caller: SemaEffectCaller, span: Span) -> Int? {
-    if caller.slot < 0 { return None }
-    calls: index.modules[caller.module_index]
-    if !calls.has_clock_intrinsic { return None }
-    ^at: sema_effect_caller_start_at(calls, module_facts, caller.slot, span.start)
-    loop at < calls.caller_ends[caller.slot] && module_facts[calls.positions[at]].span.start == span.start {
-        position: calls.positions[at]
-        at += 1
-        fact: module_facts[position]
-        if fact.span.end != span.end || fact.callee != None { skip }
-        if fact.detail == .Val(detail) && detail.intrinsic_api == .Val(api) && api.starts_with("Clock.") {
-            return Val(position)
-        }
-    }
-    None
-}
-
 sema_effect_is_call: fn(kind: NodeKind) -> Bool {
     if kind == {
         .Call(_, _, _) | .GlobalShared(_, _) | .IndirectCall(_, _, _, _) | .MethodCall(_, _, _, _) | .StaticCall(_, _, _, _, _) | .MathBuiltin(_, _, _) | .PreciseBuiltin(_, _, _) | .Print(_) | .Drop(_) | .Close(_) | .HostCall(_) | .AllocNew(_, _) | .BuiltinMethod(_, _, _) | .ClosureMethod(_, _, _) | .HandleMethod(_, _, _) | .NumericMethod(_, _) | .NumericBinaryMethod(_, _, _) | .SharedGuardWait(_, _, _) | .CoreClosureCall(_) -> true
@@ -5389,8 +5254,8 @@ sema_effect_is_call: fn(kind: NodeKind) -> Bool {
 // effect; read-only builtin methods record no call fact and need no lookup.
 sema_effect_builtin_may_have_effect: fn(op: TBuiltinOp) -> Bool {
     if op == {
-        .AtomicMethod(_) | .Push | .TryPush | .TryReserve | .TryInsertMap | .TryStringPush | .StringEdit(_) | .Pop | .PriorityQueuePop | .InsertMap | .AddNewMap | .MapUpdate | .MapMerge | .MapMergeWith | .InsertList | .RemoveMap | .RemoveList(_, _) | .ExtendList | .Reverse | .SwapList | .SwapMap | .ListFill | .ListFillRepeat | .Sort | .SortDesc | .Clear | .IterNext | .IterSplit | .MapPopFirst | .ListReplace | .SetInsert | .SetUpdate | .SetDifferenceUpdate | .SetIntersectionUpdate | .SetSymmetricDifferenceUpdate | .SetRemove | .SetPop | .SetReplace | .SetSort | .SortedSetInsert | .SortedSetRemove | .PriorityQueueRemove(_, _) | .LRUPut | .LRUAddNew | .LRUGet | .LRURemove | .BitSetAdd | .BitSetRemove | .ByteBufferWrite(_) | .ByteBufferMethod(_) | .BagAdd | .BagRemove | .DequePushFront | .DequePushBack | .DequePopFront | .DequePopBack | .DequeDelete | .DequeJoin | .DequeReverse | .DequeSplit | .SplitWrite | .GetDisjointWrite | .Zip(_, _, _, _, _, _) | .OptionZip(_) | .ListLazy -> true
-        .LenString | .LenList | .IsEmpty | .ListTryNew | .ListTryWithCapacity | .CountList | .Counts | .ConcatList | .GetMap | .GetList | .First | .Last | .Contains | .IndexOf | .OrderingThen | .OrderingReverse | .JoinSep | .Sum(_, _) | .Product(_) | .Min(_) | .Max(_) | .Flatten | .Intersperse | .Unzip | .Chars | .Bytes(_) | .StringFromBytes | .StringFromBytesLossy | .StringWithCapacity | .Trim | .TrimStart | .TrimEnd | .PadStart | .PadEnd | .StringIndexOf | .StringCount | .StringIsAlphabetic | .StringIsNumeric | .StringIsWhitespace | .StringIsASCII | .StringToTitle | .StringMethod(_) | .StringSplitOnce | .StringCutLast | .Split | .Lines | .ParseInt | .ParseFloat | .IntToRadix | .IntFromRadix | .StartsWith | .EndsWith | .Replace | .ToUpper | .ToLower | .ToASCIILower | .ToASCIIUpper | .Repeat | .After | .Before | .TrimView | .AfterView | .BeforeView | .Keys | .Values | .ContainsKey | .ToString | .Take | .Skip | .IterToList | .IterCollect | .StepBy | .Dedup | .Chunks | .Windows | .IterRepeat | .IterCycle | .IterDropLast | .IterIsSorted | .IterLastIndexOf | .IterAverage(_) | .IterCompare | .ListSlice | .ListEqual | .ListBinarySearch | .ListUnion | .ListIntersection | .ListDifference | .ListRandom | .ListMinMax | .MapEqual | .MapFirst | .MapToList | .MapTopN | .MapMin | .MapMax | .MapIntersection | .MapSliceKeys | .MapFromKeys | .MapContainsValue | .Indexed | .Indexes | .SetFrom | .SetToList | .SetUnion | .SetIntersection | .SetDifference | .SetSymmetricDifference | .SetIsSubset | .SetIsSuperset | .SetIsDisjoint | .SetEqual | .SetCapacity | .SetFirst | .SetValues | .SortedSetFrom | .SortedSetToList | .SortedSetUnion | .SortedSetIntersection | .SortedSetDifference | .SortedSetSymmetricDifference | .SortedSetIsSubset | .SortedSetIsSuperset | .SortedSetIsDisjoint | .PriorityQueueFrom | .PriorityQueuePeek | .PriorityQueueToSortedList | .KeyOrdered(_, _) | .LRUCapacity | .LRUKeys | .BitSetCount | .BitSetToList | .ByteBufferFrom | .ByteBufferToBytes | .ByteBufferWithCapacity | .BagHas | .BagCount | .DequePeekFront | .DequePeekBack | .DequeCapacity | .DequeContains | .DequeGet | .DequeToList | .DequeFrom | .TryCollect | .ViewNew(_) | .RangeRev | .FixedFilled -> false
+        .AtomicMethod(_) | .Push | .TryPush | .TryReserve | .TryStringPush | .StringEdit(_) | .Pop | .PriorityQueuePop | .InsertList | .RemoveList(_, _) | .ExtendList | .Reverse | .SwapList | .ListFill | .ListFillRepeat | .Sort | .SortDesc | .Clear | .IterNext | .IterSplit | .ListReplace | .SortedSetInsert | .SortedSetRemove | .PriorityQueueRemove(_, _) | .LRUPut | .LRUAddNew | .LRUGet | .LRURemove | .BitSetAdd | .BitSetRemove | .ByteBufferWrite(_) | .ByteBufferMethod(_) | .BagAdd | .BagRemove | .DequePushFront | .DequePushBack | .DequePopFront | .DequePopBack | .DequeDelete | .DequeJoin | .DequeReverse | .DequeSplit | .SplitWrite | .GetDisjointWrite | .Zip(_, _, _, _, _, _) | .OptionZip(_) | .ListLazy -> true
+        .LenString | .LenList | .IsEmpty | .ListTryNew | .ListTryWithCapacity | .CountList | .Counts | .ConcatList | .GetList | .First | .Last | .Contains | .IndexOf | .OrderingThen | .OrderingReverse | .JoinSep | .Sum(_, _) | .Product(_) | .Min(_) | .Max(_) | .Flatten | .Intersperse | .Unzip | .Chars | .Bytes(_) | .StringFromBytes | .StringFromBytesLossy | .StringWithCapacity | .Trim | .TrimStart | .TrimEnd | .PadStart | .PadEnd | .StringIndexOf | .StringCount | .StringIsAlphabetic | .StringIsNumeric | .StringIsWhitespace | .StringIsASCII | .StringToTitle | .StringMethod(_) | .StringSplitOnce | .StringCutLast | .Split | .Lines | .ParseInt | .ParseFloat | .IntToRadix | .IntFromRadix | .StartsWith | .EndsWith | .Replace | .ToUpper | .ToLower | .ToASCIILower | .ToASCIIUpper | .Repeat | .After | .Before | .TrimView | .AfterView | .BeforeView | .ToString | .Take | .Skip | .IterToList | .IterCollect | .StepBy | .Dedup | .Chunks | .Windows | .IterRepeat | .IterCycle | .IterDropLast | .IterIsSorted | .IterLastIndexOf | .IterAverage(_) | .IterCompare | .ListSlice | .ListEqual | .ListBinarySearch | .ListUnion | .ListIntersection | .ListDifference | .ListRandom | .ListMinMax | .Indexed | .Indexes | .SortedSetFrom | .SortedSetToList | .SortedSetUnion | .SortedSetIntersection | .SortedSetDifference | .SortedSetSymmetricDifference | .SortedSetIsSubset | .SortedSetIsSuperset | .SortedSetIsDisjoint | .PriorityQueueFrom | .PriorityQueuePeek | .PriorityQueueToSortedList | .KeyOrdered(_, _) | .LRUCapacity | .LRUKeys | .BitSetCount | .BitSetToList | .ByteBufferFrom | .ByteBufferToBytes | .ByteBufferWithCapacity | .BagHas | .BagCount | .DequePeekFront | .DequePeekBack | .DequeCapacity | .DequeContains | .DequeGet | .DequeToList | .DequeFrom | .TryCollect | .ViewNew(_) | .RangeRev | .FixedFilled -> false
     }
 }
 
@@ -6329,7 +6194,7 @@ sema_effect_record_retry_spawn: fn(type_table: Interner, type_delta: ^[InternerD
 // post-solve checking can reject mutations (E0781) and work that is not
 // repeatable (E0786).
 sema_effect_record_route: fn(type_table: Interner, type_delta: ^[InternerDelta], nodes: ^[SemaEffectNode], node_index: Int, facts: SemaEffectCallIndex, module_facts: [SemaCallSiteFact], caller: SemaEffectCaller, tree: BodyTree, method_name: String, args: [BodyCallArg]) {
-    if method_name != "__http_route" && method_name != "__http_route_dynamic" && method_name != "__http_route_custom" && method_name != "__route" && method_name != "__http_route_checked" && method_name != "__http_route_dynamic_checked" && method_name != "__http_route_custom_checked" && method_name != "__route_checked" {
+    if method_name != "__http_route" && method_name != "__http_route_dynamic" && method_name != "__http_route_custom" && method_name != "__route" && method_name != "__http_route_checked" && method_name != "__http_route_read_checked" && method_name != "__http_route_dynamic_checked" && method_name != "__http_route_custom_checked" && method_name != "__route_checked" {
         return
     }
     if args.len() < 3 { return }
@@ -6359,10 +6224,10 @@ sema_effect_record_lambda_bound: fn(type_table: Interner, type_delta: ^[Interner
     if row == None && hook == None {
         return
     }
-    // The adapter the compiler writes around an App handler
-    // (sema_handler_adapter) is no function value the program passes:
-    // the function registering the handler already carries the handler's
-    // effects, so the App's internal handler slot holds it to no row.
+    // The adapter `RouteTable.lower` (`Core/Web/Web.jet`) writes around an
+    // App handler is no function value the program passes: the function
+    // registering the handler already carries the handler's effects, so the
+    // App's internal handler slot holds it to no row.
     if lambda.source_params.len() == 1 && lambda.source_params[0] == SEMA_ADAPTER_PARAM {
         return
     }
@@ -7401,7 +7266,7 @@ priv sema_effect_collect_node_type_params: fn(type_table: Interner, type_delta: 
 priv sema_effect_closure_mutates_receiver: fn(op: TClosureOp) -> Bool {
     if op == {
         .EditDisjoint | .MapMut | .EachMut | .SortBy | .SortByDesc | .TrySortBy | .TrySortByDesc | .SortByCompare | .UpdateFirst | .Retain | .TryRetain | .Drain | .TryDrain | .ExtractIf | .TryExtractIf | .Splice | .TrySplice -> true
-        .Map | .TryMap | .Filter | .TryFilter | .Each | .TryEach | .EachMap | .MapAny | .MapAll | .MapFilter | .MapMap | .MapFold | .MapFlatMap | .ListBinarySearchBy | .ListMinMaxBy | .Find | .Any | .BagAny | .All | .CountWhere | .Reduce | .TakeWhile | .SkipWhile | .FlatMap | .Scan | .Position | .MinBy | .MaxBy | .Fold | .GroupBy | .CountBy | .Partition | .DedupBy | .IsSortedBy | .ChunkWhile | .FilterMap | .ParaMap | .ParaFilter | .ParaPartition | .ParaFold | .OptionMap | .ViewFold | .ViewMap | .IntersperseWith | .MinByCompare | .MaxByCompare -> false
+        .Map | .TryMap | .Filter | .TryFilter | .Each | .TryEach | .ListBinarySearchBy | .ListMinMaxBy | .Find | .Any | .BagAny | .All | .CountWhere | .Reduce | .TakeWhile | .SkipWhile | .FlatMap | .Scan | .Position | .MinBy | .MaxBy | .Fold | .GroupBy | .CountBy | .Partition | .DedupBy | .IsSortedBy | .ChunkWhile | .FilterMap | .ParaMap | .ParaFilter | .ParaPartition | .ParaFold | .OptionMap | .ViewFold | .ViewMap | .IntersperseWith | .MinByCompare | .MaxByCompare -> false
     }
 }
 
@@ -8981,11 +8846,6 @@ sema_effect_walk_expr: fn(type_delta: ^[InternerDelta], type_table: Interner, no
 }
 
 sema_effect_walk_record_call_node: fn(type_table: Interner, type_delta: ^[InternerDelta], nodes: ^[SemaEffectNode], node_index: Int, tree: BodyTree, node: BodyNode, facts: SemaEffectCallIndex, module_facts: [SemaCallSiteFact], diagnostics: ^[Diagnostic], caller: SemaEffectCaller) -> Bool {
-    // The `Clock.{method}` check runs before the declared method's call is
-    // recorded: a pure body reports E3403 and records nothing.
-    if sema_effect_clock_intrinsic_position(facts, module_facts, caller, node.span) == .Val(clock) && sema_effect_report_nondeterministic_intrinsic(^nodes, node_index, module_facts[clock], node.span, ^diagnostics) {
-        return true
-    }
     found: sema_effect_find_fact(facts, module_facts, caller, node.span)
     if found == {
         .Val(position) -> {
@@ -8996,7 +8856,7 @@ sema_effect_walk_record_call_node: fn(type_table: Interner, type_delta: ^[Intern
                 // reports E3403 instead of E3401.
                 nodes[node_index].nondeterministic_call = true
                 diagnostics.push(sema_error("E3403", node.span, "`{api}` is non-deterministic and cannot appear in a pure evaluation.", "Pure evaluation must produce the same result on every machine.", "remove this call, or remove the enclosing function's explicit empty effect bound."))
-            } else if !sema_effect_report_nondeterministic_intrinsic(^nodes, node_index, value, node.span, ^diagnostics) {
+            } else {
                 if !sema_effect_record_static_dispatch(type_table, type_delta, ^nodes, facts, node_index, tree, node, value) {
                     sema_effect_record_fact(type_table, ^nodes, facts, tree, node_index, node, value, ^diagnostics)
                     sema_effect_record_scope(^nodes, facts, node_index, tree, node, value)
@@ -9031,9 +8891,7 @@ sema_effect_walk_record_exact_fact: fn(type_table: Interner, nodes: ^[SemaEffect
         if value.callee != None && (node.kind == .StrLit(_) || node.kind == .CtLit(_)) {
             return
         }
-        if !sema_effect_report_nondeterministic_intrinsic(^nodes, node_index, value, node.span, ^diagnostics) {
-            sema_effect_record_fact(type_table, ^nodes, facts, tree, node_index, node, value, ^diagnostics)
-        }
+        sema_effect_record_fact(type_table, ^nodes, facts, tree, node_index, node, value, ^diagnostics)
     }
 }
 
@@ -9333,9 +9191,8 @@ sema_effect_walk_expr_enter: fn(type_table: Interner, type_delta: ^[InternerDelt
         }
         .StrLit(parts) -> {
             sema_effect_walk_record_exact_fact(type_table, ^nodes, node_index, tree, node, facts, module_facts, ^diagnostics, caller)
-            // Formatting a local that holds a Clock records its `Clock
-            // formatting` fact on the local's span; a bare local skips fact
-            // lookups elsewhere, so the interpolation looks it up here.
+            // A bare local skips fact lookups elsewhere, so any exact fact
+            // attached to an interpolated local is recorded here.
             ^interpolated: false
             loop part in parts {
                 if part == .Interpolation(value, _) {

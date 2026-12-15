@@ -13,7 +13,7 @@
 // site's owner outlives any `#Context(allocator:)` block, so its candidate is
 // built in the program heap, its destination's allocator (jet_rt_move_enter
 // of 0 and jet_rt_move_leave).
-use jet_foundation.[DeclID, SharedLifetime, Span, TConstantDef, Type, name_column_set, name_column_value, TypeID, TypeView, type_is_none]
+use jet_foundation.[BodyCallArg, BodyEnumArg, BodyEnumPayload, DeclID, SharedLifetime, Span, TConstantDef, Type, name_column_set, name_column_value, TypeID, TypeView, type_is_none, type_view]
 
 IR_SHARED_SITE_BYTES: 8
 
@@ -190,4 +190,123 @@ ir_shared_site_word: fn(m: ^IRModule, b: ^IRBuilder, key: String) -> Int {
     address: ir_temp(m, ^b, pointer_row)
     ir_emit(^b.f, IROp.DataAddress, address, object, -1, -1, b.line)
     address
+}
+
+// ---- Declared event points and quiet-point fast path -----------------------
+
+IR_EVENTS_CORE_PREFIX: "<corelib>/core.events."
+
+// The `core.events` leaf `name` names, or None for any other type (a
+// program's own declaration of the same leaf included).
+ir_event_core_leaf: fn(p: IRProgram, name: String) -[]> String? {
+    if name.starts_with(IR_EVENTS_CORE_PREFIX) { return Val(ir_short_name(name)) }
+    if ir_type_def(p, name) == .Val(row) {
+        key: p.types[row].key
+        if !key.starts_with(IR_EVENTS_CORE_PREFIX) { return None }
+        return Val(ir_short_name(key))
+    }
+    if name.contains(".") || name.contains(":") || name.starts_with("<") { return None }
+    Val("{name}")
+}
+
+// Whether `ty` is a declared point's carrier: core.events's Event<T>,
+// Hook<T, R> or DecisionHook<T, E>, not a declared type of the same name.
+ir_point_type: fn(p: IRProgram, ty: TypeID) -[]> Bool {
+    if type_view(p.interner, ir_interner_untag(p.interner, ty)) == .Apply(name, args) {
+        leaf: ir_event_core_leaf(p, name) ?? return false
+        if leaf == "Event" { return args.len() == 1 }
+        return (leaf == "Hook" || leaf == "DecisionHook") && args.len() == 2
+    }
+    false
+}
+
+// The function row in `p` carrying the declared point role `role`
+// (`EventPoint`, `HookPoint`, `DecisionPoint`), or None if absent.
+ir_point_role_row: fn(p: IRProgram, role: String) -[]> Int? {
+    loop row in p.core_roles {
+        if p.functions[row].role == role { return Val(row) }
+    }
+    None
+}
+
+// The carrier of declared point `definition` as its pure-Jet constructor in
+// `core.events` makes it: a synchronous Event, a Hook over the landed fallback,
+// or a DecisionHook under the landed policy (ir_point_holder_read,
+// ir_storage_start_helper).
+ir_point_new: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, definition: TConstantDef, span: Span) -> Int {
+    if ir_type_view(m, p, ir_untag(m, p, definition.ty)) == .Apply(name, args) {
+        leaf: ir_event_core_leaf(p, name) ?? ""
+        if leaf == {
+            "Event" -> {
+                row: ir_point_role_row(p, "EventPoint") ?? return ir_fail_slot(^b, span, "core.events.point outside the checked program")
+                return ir_call_row_typed_values(^m, p, ^b, row, args, [Int]{}, span)
+            }
+            "Hook" -> {
+                row: ir_point_role_row(p, "HookPoint") ?? return ir_fail_slot(^b, span, "core.events.hook_point outside the checked program")
+                fallback: if ir_unit_type(m, p, args[1]) {
+                    unit_row: ir_value_type(^m, p, args[1]) ?? return ir_type_fail(m, p, ^b, span, args[1])
+                    ir_temp(m, ^b, unit_row)
+                } else { ir_comptime(^m, p, ^b, args[1], definition.value, span) }
+                if ir_failed(b) || fallback < 0 { return -1 }
+                return ir_call_row_typed_values(^m, p, ^b, row, args, [Int]{fallback}, span)
+            }
+            "DecisionHook" -> {
+                row: ir_point_role_row(p, "DecisionPoint") ?? return ir_fail_slot(^b, span, "core.events.decision_point outside the checked program")
+                named_id: ir_type_make(^m, p, TypeView.Named{name: IR_CORE_HOOK_POLICY})
+                policy: ir_comptime(^m, p, ^b, named_id, definition.value, span)
+                if ir_failed(b) || policy < 0 { return -1 }
+                return ir_call_row_typed_values(^m, p, ^b, row, args, [Int]{policy}, span)
+            }
+            else -> {}
+        }
+    }
+    ir_fail_slot(^b, span, "point of {ir_type_name(m, p, definition.ty)}")
+}
+
+// Whether node `receiver` reads a declared point no handler can reach
+// (IRProgram.quiet_points).
+ir_quiet_point_read: fn(p: IRProgram, b: IRBuilder, receiver: Int) -[]> Bool {
+    if p.quiet_points.len() == 0 { return false }
+    if ir_body_node(p, b, receiver).kind == .ConstRef(symbol) {
+        row: ir_constant_row(p, ir_body_symbol_key(p, b, symbol)) ?? return false
+        return p.quiet_points.get(row) != None
+    }
+    false
+}
+
+// A quiet point's `run`: a Hook point returns its owned fallback and a
+// DecisionHook point returns `HookOutcome.Continue(payload)` with no cell,
+// no carrier, and no call.
+ir_quiet_point_run: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, ty: TypeID, receiver: Int, args: [BodyCallArg], span: Span) -> Int? {
+    rec_ty: ir_ty(^m, p, b, receiver)
+    if ir_type_view(m, p, ir_untag(m, p, rec_ty)) == .Apply(name, rec_args) {
+        leaf: ir_event_core_leaf(p, name) ?? return None
+        if leaf == "Hook" && rec_args.len() == 2 && args.len() == 2 {
+            return Val(ir_quiet_hook_run(^m, p, ^b, ty, [Int]{args[0].value, args[1].value}, span))
+        }
+        if leaf == "DecisionHook" && rec_args.len() == 2 && args.len() == 1 {
+            outcome_name: ir_nominal_name(m, p, ir_untag(m, p, ty)) ?? "HookOutcome"
+            outcome_ty: ir_type_make(^m, p, TypeView.Apply{name: "{outcome_name}", args: rec_args})
+            return Val(ir_enum_value(^m, p, ^b, outcome_ty, outcome_name, "Continue", BodyEnumPayload.Positional{args: [BodyEnumArg]{BodyEnumArg{value: args[0].value}}}, span))
+        }
+    }
+    None
+}
+
+// A quiet point's run(payload, fallback): the payload is evaluated and
+// dropped, as the hook would after a run no handler hears, and the result is
+// the owned fallback.
+ir_quiet_hook_run: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, ty: TypeID, args: [Int], span: Span) -[]> Int {
+    payload: ir_expr(^m, p, ^b, args[0])
+    if ir_failed(b) { return -1 }
+    fallback: ir_expr(^m, p, ^b, args[1])
+    if ir_failed(b) { return -1 }
+    ir_release(m, ^b, payload)
+    if ir_unit_type(m, p, ty) { return -1 }
+    if fallback < 0 { return -1 }
+    if ir_body_node(p, b, args[1]).kind == .IntLit(_, _) { b.fresh[fallback] = true }
+    owned: if b.fresh[fallback] { fallback } else { ir_copy_value(^m, p, ^b, fallback, span) }
+    if ir_failed(b) { return -1 }
+    b.fresh[owned] = true
+    owned
 }

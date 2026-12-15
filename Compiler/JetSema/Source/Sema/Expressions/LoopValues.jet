@@ -695,17 +695,26 @@ sema_set_typed_literal_matches: fn(type_delta: ^[InternerDelta], tables: ASTTabl
     }
 }
 
-// Checks `Set<T>{}` through the builtin HashSet constructor row and
-// `Set<T>{a, b}` / `Set{a, b}` through `TBuiltinOp.SetFrom` over the checked
-// element list with full hashability checking.
+// Checks `Set<T>{}` and `Set<T>{a, b}` / `Set{a, b}` through the Core `SetFrom`
+// role over the checked element list with full hashability checking.
 sema_check_set_typed_literal: fn(type_delta: ^[InternerDelta], tables: ASTTables, head: TypeID, body: TypedLitBody, span: Span, expected: TypeID, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> TExpr? {
     element_ty: sema_set_typed_literal_element_type(^type_delta, head, expected, program, environment, check)
     if body == .Empty {
         elem: element_ty
         if type_is_none(elem) { return None }
-        row: sema_call_builtin_static_prelude_row("std.collections.HashSet", 0) ?? return None
-        checked_empty: sema_call_try_builtin_static(^type_delta, tables, row.owner, row.module_name, row.method, [TypeID]{elem}, [TypeID]{}, [CallArg]{}, span, expected, program, environment, ^check).value ?? return None
-        return sema_expr_expected_owned(^type_delta, checked_empty, expected, environment, program, ^check.diagnostics)
+        if !sema_type_hashable(^type_delta, tables, check.tables_own, environment, program, elem) {
+            element_name: type_name(types_syntax(program.registration_graph.interner, type_delta, elem))
+            if sema_comparability_written_order_of(^type_delta, tables, check.tables_own, environment, program, elem) == .Val(written) {
+                check.diagnostics.push(sema_key_by_migrated(^type_delta, tables, check.tables_own, sema_error("E0506", span, "`Set<{element_name}>` is not valid — `{element_name}` is not hashable", "`{element_name}` writes its own `{written.trait_name}`, so values its `==` calls the same could still be separate elements", "implement `KeyBy` with the value `{element_name}` compares, and remove the written `{written.trait_name}`"), program, written))
+            } else {
+                check.diagnostics.push(sema_error("E0506", span, "`Set<{element_name}>` is not valid — `{element_name}` is not hashable", "Set elements must implement Hash and Eq; use Int, Bool, String, Char, or a named type", "change the element type to a hashable type, or use a `[{element_name}]` list instead"))
+            }
+        }
+        empty_list_ty: types_make(program.registration_graph.interner, ^type_delta, TypeView.List{element: elem})
+        empty_list: sema_tree_node(program.registration_graph.interner, type_delta, empty_list_ty, TExprKind.ListLit{values: [TExpr]{}}, span)
+        set_ty: sema_collection_same_kind(program.registration_graph.interner, ^type_delta, SemaCollectionKind.Set{element: elem}, elem)
+        built_empty: sema_call_core_role_generic(^type_delta, "SetFrom", [TypeID]{elem}, [TExpr]{empty_list}, set_ty, span, program, environment, ^check) ?? return None
+        return sema_expr_expected_owned(^type_delta, built_empty, expected, environment, program, ^check.diagnostics)
     }
     list_expected: if !type_is_none(element_ty) {
         elem: element_ty
@@ -743,7 +752,7 @@ sema_check_set_typed_literal: fn(type_delta: ^[InternerDelta], tables: ASTTables
         }
     }
     set_ty: sema_collection_same_kind(program.registration_graph.interner, ^type_delta, SemaCollectionKind.Set{element: final_elem}, final_elem)
-    built: sema_tree_node(program.registration_graph.interner, type_delta, set_ty, TExprKind.BuiltinMethod{receiver: checked_list, operation: TBuiltinOp.SetFrom, args: [TExpr]{}}, span)
+    built: sema_call_core_role_generic(^type_delta, "SetFrom", [TypeID]{final_elem}, [TExpr]{checked_list}, set_ty, span, program, environment, ^check) ?? return None
     sema_expr_expected_owned(^type_delta, built, expected, environment, program, ^check.diagnostics)
 }
 

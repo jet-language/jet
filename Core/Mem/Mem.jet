@@ -447,7 +447,40 @@ priv __view_from_raw: fn<T, O>(owner: O, pointer: *T, count: Int) -> View<T> fro
 
 #Builtin.Role(.InlineTypeAlign) priv __type_align: fn<T>() -> Int { __type_align<T>() }
 
+// T's element descriptor, for one runtime call made from this frame. The
+// answer is the address of frame storage the calling frame owns, so it is
+// passed straight to a runtime export that copies the descriptor before
+// keeping it; it is never stored or returned. Reserved `__` name, never public.
+#Builtin.Role(.InlineTypeMeta) priv __type_meta: fn<T>() -> Int { __type_meta<T>() }
+
+// Whether a T value can hold a handle whose runtime keeps a per-task ledger.
+// Answered while the compiler builds the call. Reserved `__` name, never public.
+#Builtin.Role(.InlineTypeLedgered) priv __type_ledgered: fn<T>() -> Bool { __type_ledgered<T>() }
+
+// Storage for one T in the frame that evaluates the call, for a runtime
+// export that moves a T in or out by address. The first word is the fill word
+// (zeroed), and T's storage starts `max(__type_align<T>(), 8)` bytes past it
+// with at least 8 bytes reserved. Reserved `__` name, never public.
+#[Builtin.Role(.InlineFrameSlot), Unsafe("the storage belongs to the frame that evaluates this call and is used only while that frame runs")]
+priv __frame_slot: fn<T>() -> Int { __frame_slot<T>() }
+
+// The raw handle word of a borrowed runtime handle `handle`. Reserved `__`
+// name, never public.
+#[Builtin.Role(.InlineHandleRaw), Unsafe("the returned raw word is only valid while `handle` remains live")]
+priv __handle_raw: fn<H>(handle: H) -> Int { __handle_raw<H>(handle) }
+
+// Adopts an owned raw handle word `raw` as an owned runtime handle of type
+// `H`. Reserved `__` name, never public.
+#[Builtin.Role(.InlineHandleFromRaw), Unsafe("`raw` is a live owned runtime handle of type `H` whose ownership transfers to the return value")]
+priv __handle_from_raw: fn<H>(raw: Int) -> H { __handle_from_raw<H>(raw) }
+
 #Builtin.Role(.InlineHashKey) priv __hash_key: fn<K>(key: K) -> Int { __hash_key<K>(key) }
+
+#Builtin.Role(.InlineKeyEqual) priv __key_equal: fn<K>(left: K, right: K) -> Bool { __key_equal<K>(left, right) }
+
+#Builtin.Role(.InlineKeyCompare) priv __key_compare: fn<K>(left: K, right: K) -> Int { __key_compare<K>(left, right) }
+
+#Builtin.Role(.InlineKeyDebug) priv __key_debug: fn<K>(key: K) -> String { __key_debug<K>(key) }
 
 #Builtin.Role(.InlineListCapacity) priv __list_capacity: fn<T>(values: [T]) -> Int {
     __list_capacity<T>(values)
@@ -782,6 +815,414 @@ priv RawTableBuf: struct<H, E> {
             }
         }
     }
+}
+
+// A `__frame_slot<T>()` storage and its fill word. It holds at most one T:
+// `put` moves a value in and `take` moves it out. A runtime export handed
+// the slot updates the fill word itself when it moves the value (clearing it
+// on send, setting it on receive), so a stop delivered before the caller's
+// next step drops what the slot holds when the slot closes. Internal to Core,
+// never public.
+priv FrameSlot: struct<T> {
+    priv fill: Int,
+    priv storage: Int,
+
+    // The slot over `base`, holding nothing.
+    #Unsafe("`base` is `__frame_slot<T>()` storage of the calling frame, and the slot never leaves that frame")
+    over: fn(base: Int) -> FrameSlot<T> {
+        head: if __type_align<T>() > 8 { __type_align<T>() } else { 8 }
+        FrameSlot<T>{fill: base, storage: base + head}
+    }
+
+    // The address of T's storage, for the runtime export.
+    at: fn(self) -> Int { self.storage }
+
+    // The address of the fill word, for the runtime export that moves the value.
+    fill_word: fn(self) -> Int { self.fill }
+
+    // Whether the slot holds a value.
+    full: fn(self) -> Bool {
+        word: #Unsafe("the fill word is live frame storage while the slot is") { from_addr<I64>(self.fill).* }
+        word != I64{0}
+    }
+
+    // Moves `value` into the empty slot.
+    put: fn(^self, value: ^^T) {
+        if self.full() { panic("mem.FrameSlot.put: the slot already holds a value") }
+        #Unsafe("the slot's storage is live, aligned and holds no value") {
+            __ptr_write_uninit<T>(from_addr<T>(self.storage), ^^value)
+            __ptr_write_uninit<I64>(from_addr<I64>(self.fill), I64{1})
+        }
+    }
+
+    // Moves the value out of the full slot, which then holds none.
+    take: fn(^self) -> T {
+        if !self.full() { panic("mem.FrameSlot.take: the slot holds no value") }
+        #Unsafe("the fill word is live frame storage") { __ptr_write_uninit<I64>(from_addr<I64>(self.fill), I64{0}) }
+        moved: #Unsafe("the slot's storage holds a live T, and nothing reads it after this move") { __ptr_read_move<T>(from_addr<T>(self.storage)) }
+        moved
+    }
+
+    // Marks the slot empty without ending its value.
+    #Unsafe("the very next call hands the slot to a runtime export that takes its value on every path")
+    handed: fn(^self) { __ptr_write_uninit<I64>(from_addr<I64>(self.fill), I64{0}) }
+
+    impl Close {
+        close: fn(^^self) {
+            if self.full() {
+                #Unsafe("the slot's storage holds a live T that nothing reads again") {
+                    __ptr_drop_in_place<T>(from_addr<T>(self.storage))
+                    __ptr_write_uninit<I64>(from_addr<I64>(self.fill), I64{0})
+                }
+            }
+        }
+    }
+}
+
+// Borrows a live, aligned `T` at `addr` and invokes `callback` with it,
+// keeping the raw pointer dereference inside the memory kernel.
+#Unsafe("`addr` points to a live, aligned `T` that stays valid for the duration of `callback`")
+priv __slot_call_result: fn<T, E>(addr: Int, callback: fn(T) E!) E! {
+    ptr: from_addr<T>(addr)
+    callback(ptr.*)
+}
+
+// Moves `value` into uninitialized, aligned writable storage at `addr`,
+// keeping the raw pointer write inside the memory kernel.
+#Unsafe("`addr` points to uninitialized, aligned writable storage for one `T`")
+priv __slot_write_at: fn<T>(addr: Int, value: ^^T) {
+    __ptr_write_uninit<T>(from_addr<T>(addr), ^^value)
+}
+
+// Safe single-block dense table storage over `RawTableBuf<Int, E>` for Core's
+// hash tables: owns `0..<count` initialized `E` slots plus `index_words`
+// zero-initialized 64-bit hash-index trailer words in one allocation, keeping
+// all pointer operations encapsulated inside `core.mem`. Internal to Core,
+// never public.
+priv TableSlots: struct<E> {
+    priv buf: RawTableBuf<Int, E>?,
+    priv count: Int,
+    priv index_words: Int,
+
+    empty: fn() -> TableSlots<E> {
+        TableSlots<E>{buf: None, count: 0, index_words: 0}
+    }
+
+    new: fn(capacity: Int, index_words: Int) -> TableSlots<E>? {
+        if capacity < 0 || index_words < 0 { return None }
+        buf: RawTableBuf<Int, E>.new(0, capacity, index_words * 8) ?? return None
+        #Unsafe("each trailer word index lies in `0..<index_words` inside the fresh block") {
+            base: buf.trailer().cast<U64>()
+            loop i in 0..<index_words {
+                __ptr_write_uninit<U64>(__ptr_offset<U64>(base, i), U64{0})
+            }
+        }
+        Val(TableSlots<E>{buf: Val(buf), count: 0, index_words: index_words})
+    }
+
+    new_like: fn(self, capacity: Int, index_words: Int) -> TableSlots<E>? {
+        TableSlots<E>.new(capacity, index_words)
+    }
+
+    len: fn(self) -> Int { self.count }
+
+    capacity: fn(self) -> Int {
+        if self.buf == .Val(buf) { buf.capacity() } else { 0 }
+    }
+
+    index_len: fn(self) -> Int { self.index_words }
+
+    push: fn(^self, value: ^^E) -> Int {
+        at: self.count
+        if self.buf == .Val(buf) {
+            if at >= buf.capacity() {
+                panic("mem.TableSlots.push: table is full at capacity {buf.capacity()}")
+            }
+            #Unsafe("slot `at == count` lies in `0..<capacity` and holds no value yet") {
+                __ptr_write_uninit<E>(buf.slot(at), ^^value)
+            }
+        } else {
+            panic("mem.TableSlots.push: table is empty with capacity 0")
+        }
+        self.count = at + 1
+        at
+    }
+
+    swap_pop: fn(^self, index: Int) -> E {
+        if index < 0 || index >= self.count {
+            panic("mem.TableSlots.swap_pop: index {index} is outside 0..<{self.count}")
+        }
+        last: self.count - 1
+        self.count = last
+        if self.buf == .Val(buf) {
+            #Unsafe("slots `index` and `last` both held live values; moving `last` into `index` keeps `0..<count` dense") {
+                removed: __ptr_read_move<E>(buf.slot(index))
+                if index < last {
+                    moved: __ptr_read_move<E>(buf.slot(last))
+                    __ptr_write_uninit<E>(buf.slot(index), ^^moved)
+                }
+                return removed
+            }
+        }
+        panic("mem.TableSlots.swap_pop: missing backing buffer")
+    }
+
+    pop_last: fn(^self) -> E? {
+        if self.count == 0 { return None }
+        last: self.count - 1
+        self.count = last
+        if self.buf == .Val(buf) {
+            #Unsafe("slot `last` held a live value and is now past `count`") {
+                return Val(__ptr_read_move<E>(buf.slot(last)))
+            }
+        }
+        None
+    }
+
+    replace_at: fn(^self, index: Int, value: ^^E) -> E {
+        if index < 0 || index >= self.count {
+            panic("mem.TableSlots.replace_at: index {index} is outside 0..<{self.count}")
+        }
+        if self.buf == .Val(buf) {
+            #Unsafe("slot `index` holds a live value and is immediately refilled after take") {
+                old: __ptr_read_move<E>(buf.slot(index))
+                __ptr_write_uninit<E>(buf.slot(index), ^^value)
+                return old
+            }
+        }
+        panic("mem.TableSlots.replace_at: missing backing buffer")
+    }
+
+    with_at: fn<R>(self, index: Int, f: fn(E) -> R) -> R {
+        if index < 0 || index >= self.count {
+            panic("mem.TableSlots.with_at: index {index} is outside 0..<{self.count}")
+        }
+        if self.buf == .Val(buf) {
+            #Unsafe("slot `index` holds a live value for the duration of this borrow") {
+                slot: buf.slot(index)
+                return f(slot.*)
+            }
+        }
+        panic("mem.TableSlots.with_at: missing backing buffer")
+    }
+
+    edit_at: fn<R>(^self, index: Int, f: fn(^E) -> R) -> R {
+        if index < 0 || index >= self.count {
+            panic("mem.TableSlots.edit_at: index {index} is outside 0..<{self.count}")
+        }
+        if self.buf == .Val(buf) {
+            #Unsafe("slot `index` holds a live value moved out for in-place mutation and moved right back") {
+                ^held: __ptr_read_move<E>(buf.slot(index))
+                out: f(^held)
+                __ptr_write_uninit<E>(buf.slot(index), ^^held)
+                return out
+            }
+        }
+        panic("mem.TableSlots.edit_at: missing backing buffer")
+    }
+
+    trailer_get: fn(self, at: Int) -> U64 {
+        if at < 0 || at >= self.index_words {
+            panic("mem.TableSlots.trailer_get: word {at} is outside 0..<{self.index_words}")
+        }
+        if self.buf == .Val(buf) {
+            #Unsafe("trailer word `at` lies inside the allocated trailer and was zero-initialized") {
+                base: buf.trailer().cast<U64>()
+                return __ptr_offset<U64>(base, at).*
+            }
+        }
+        U64{0}
+    }
+
+    trailer_set: fn(^self, at: Int, value: U64) {
+        if at < 0 || at >= self.index_words {
+            panic("mem.TableSlots.trailer_set: word {at} is outside 0..<{self.index_words}")
+        }
+        if self.buf == .Val(buf) {
+            #Unsafe("trailer word `at` lies inside the allocated trailer") {
+                base: buf.trailer().cast<U64>()
+                __ptr_write_uninit<U64>(__ptr_offset<U64>(base, at), ^^value)
+            }
+        }
+    }
+
+    clear: fn(^self) {
+        n: self.count
+        iw: self.index_words
+        if self.buf == .Val(buf) {
+            #Unsafe("every slot in `0..<n` holds a live value and every trailer word lies in `0..<iw`") {
+                ^i: n
+                loop i > 0 {
+                    i -= 1
+                    __ptr_drop_in_place<E>(buf.slot(i))
+                }
+                base: buf.trailer().cast<U64>()
+                loop j in 0..<iw {
+                    __ptr_write_uninit<U64>(__ptr_offset<U64>(base, j), U64{0})
+                }
+            }
+        }
+        self.count = 0
+    }
+
+    impl Close {
+        close: fn(^^self) {
+            if self.buf == .Val(buf) {
+                #Unsafe("every slot in `0..<count` holds a live value and is ended before `self.buf` closes") {
+                    ^i: self.count
+                    loop i > 0 {
+                        i -= 1
+                        __ptr_drop_in_place<E>(buf.slot(i))
+                    }
+                }
+            }
+        }
+    }
+}
+
+// Deep copy of a `TableSlots<E>` called by `JetIR/BuildOwn.jet` when copying
+// any Core table (`Map<K, V>`, `Set<T>`) or aggregate holding one. Allocates
+// a fresh single block, copies each live element with `.copy()`, and duplicates
+// the open-addressing trailer so the copy owns an independent buffer.
+#Builtin.Role(.TableSlotsCopy) priv __table_slots_copy: fn<E>(src: TableSlots<E>) -> TableSlots<E> {
+    if src.count == 0 { return TableSlots<E>.empty() }
+    ^dst: TableSlots<E>.new(src.capacity(), src.index_words) ?? panic("mem.TableSlots.copy: allocation failed")
+    loop i in 0..<src.count {
+        item: src.with_at<E>(i, fn(entry: E) -> E { entry.copy() })
+        _: dst.push(^^item)
+    }
+    loop j in 0..<src.index_words {
+        dst.trailer_set(j, src.trailer_get(j))
+    }
+    dst
+}
+
+// Backing LRU pointer-table storage for `#Memo` static cells:
+// `[mutex@0, count@8, capacity@16, entries@24, hits@32, misses@40]`.
+// All six fields have 8-byte size and alignment so layout preserves
+// declaration order. The pointer array lives on the global heap via
+// `alloc_raw`/`free_raw` so entries outlive any `#Context(allocator:)` block,
+// and all raw memory access stays inside `core.mem`.
+priv MemoCellStorage: struct {
+    mutex: I64,
+    count: I64,
+    capacity: I64,
+    entries: *U8,
+    hits: I64,
+    misses: I64,
+}
+
+// Records a `#Memo` cache hit and promotes `entries[index]` to most-recently
+// used (`entries[0]`). Called while the static cell's mutex is held.
+#Builtin.Role(.MemoHitPromote) priv __memo_hit_promote: fn(cell: I64, index: I64) {
+    #Unsafe("`cell` is a live 48-byte static memo cell locked by the caller, and `index` lies in `0..<count`") {
+        p: from_addr<MemoCellStorage>(Int{cell})
+        p.*.hits = wrapping(p.*.hits + I64{1})
+        if index > I64{0} {
+            entries: p.*.entries.cast<I64>()
+            entry: __ptr_offset<I64>(entries, Int{index}).*
+            copy<I64>(__ptr_offset<I64>(entries, 1), entries, Int{index})
+            __ptr_write_uninit<I64>(entries, entry)
+        }
+    }
+}
+
+// Inserts `entry` at the MRU head (`entries[0]`) of the `#Memo` cell under its
+// fiber-aware mutex, growing the backing pointer array on the global heap when
+// full and returning any evicted tail entry pointer (`0` when none). If global
+// allocation refuses, returns `entry` unchanged so the caller drops and frees
+// it cleanly while still returning the computed result.
+#Builtin.Role(.MemoFileEntry) priv __memo_file_entry: fn(cell: I64, entry: I64, bound: I64) -> I64 {
+    base: Int{cell}
+    rt.cell_lock(base)
+    ^evicted: I64{0}
+    #Unsafe("`cell` is a live 48-byte static memo cell held under its mutex, and `entries` came from `alloc_raw` when capacity > 0") {
+        p: from_addr<MemoCellStorage>(base)
+        count: p.*.count
+        capacity: p.*.capacity
+        if count == capacity {
+            grown: if capacity > I64{0} { wrapping(capacity * I64{2}) } else { I64{8} }
+            if alloc_raw(Int{grown} * 8, 8) == .Val(fresh_bytes) {
+                if count > I64{0} {
+                    old_bytes: p.*.entries
+                    copy<I64>(fresh_bytes.cast<I64>(), old_bytes.cast<I64>(), Int{count})
+                    free_raw(old_bytes)
+                }
+                p.*.capacity = grown
+                p.*.entries = fresh_bytes
+            } else {
+                rt.cell_unlock(base)
+                return entry
+            }
+        }
+        entries: p.*.entries.cast<I64>()
+        if count > I64{0} {
+            copy<I64>(__ptr_offset<I64>(entries, 1), entries, Int{count})
+        }
+        __ptr_write_uninit<I64>(entries, entry)
+        next_count: wrapping(count + I64{1})
+        if bound > I64{0} && next_count > bound {
+            evicted = __ptr_offset<I64>(entries, Int{count}).*
+        } else {
+            p.*.count = next_count
+        }
+    }
+    rt.cell_unlock(base)
+    evicted
+}
+
+// Releases a `#Memo` cell's detached `entries` pointer array after a test reset.
+#Builtin.Role(.MemoResetFree) priv __memo_reset_free: fn(entries: I64) {
+    if entries != I64{0} {
+        #Unsafe("`entries` came unchanged from `alloc_raw` in `__memo_file_entry` and is released once on test reset") {
+            free_raw(from_addr<U8>(Int{entries}))
+        }
+    }
+}
+
+// The hash-word helpers every Core open-addressing table over `TableSlots`
+// shares (core.collections `HashSetTable` and `HashMapTable`): a key's
+// 31-bit hash (`__hash_key`), the trailer word packing that hash with an
+// entry position plus one (0 is an empty bucket), its two halves, the
+// power-of-two index capacity for a minimum, and the entries that capacity
+// holds at a 7/8 load. `HashProbe` is one probe's answer: the bucket that
+// holds the key, its entry, and the bucket an insert would take.
+priv HASH_MASK_31: 2147483647
+
+priv HASH_POS_MASK: U64{4294967295}
+
+priv table_hash: fn<K>(key: K) -> Int {
+    __hash_key<K>(key) & HASH_MASK_31
+}
+
+priv table_word: fn(hash: Int, pos: Int) -> U64 {
+    (U64{hash} << U64{32}) | U64{pos + 1}
+}
+
+priv table_word_hash: fn(word: U64) -> Int {
+    Int{word >> U64{32}}
+}
+
+priv table_word_pos: fn(word: U64) -> Int {
+    Int{word & HASH_POS_MASK} - 1
+}
+
+priv table_next_pow2: fn(min_cap: Int) -> Int {
+    ^cap: 8
+    loop cap < min_cap {
+        cap += cap
+    }
+    cap
+}
+
+priv table_slot_cap: fn(index_cap: Int) -> Int {
+    (index_cap * 7) /% 8
+}
+
+priv HashProbe: struct {
+    bucket: Int,
+    entry: Int,
+    insert_bucket: Int,
 }
 
 /// The allocator provider trait (`#Effect`). `allocate` answers a
@@ -1129,5 +1570,29 @@ priv MemTestOwnedCloser: struct {
         h_fail: MemTestOwnedCloser{label: "{h_tag}-fail", counter_addr: h_addr}
         assert(RawTableBuf<MemTestOwnedCloser, MemTestCloser>.new(^^h_fail, -1, 0) == None)
         assert_eq(volatile_read(h_cnt), 3)
+    }
+}
+
+#Test("MemoCellStorage helpers grow, promote MRU hits, evict at bound, and reset cleanly") {
+    #Unsafe("the local MemoCellStorage stays live for the test and its backing entries array is released once") {
+        ^cell: MemoCellStorage{mutex: I64{0}, count: I64{0}, capacity: I64{0}, entries: from_addr<U8>(0), hits: I64{0}, misses: I64{0}}
+        cell_addr: wrapping(I64{mem.address_of(cell)})
+        assert_eq(__memo_file_entry(cell_addr, I64{10}, I64{2}), I64{0})
+        assert_eq(__memo_file_entry(cell_addr, I64{20}, I64{2}), I64{0})
+        assert_eq(cell.count, I64{2})
+        // Order is [20, 10]; promoting index 1 moves 10 to MRU head [10, 20].
+        __memo_hit_promote(cell_addr, I64{1})
+        assert_eq(cell.hits, I64{1})
+        // Filing 30 at bound 2 evicts LRU tail 20, leaving [30, 10].
+        assert_eq(__memo_file_entry(cell_addr, I64{30}, I64{2}), I64{20})
+        assert_eq(cell.count, I64{2})
+        // Unbounded filing grows past initial capacity 8 without losing entries.
+        loop i in 0..<10 {
+            assert_eq(__memo_file_entry(cell_addr, wrapping(I64{100 + i}), I64{-1}), I64{0})
+        }
+        assert_eq(cell.count, I64{12})
+        assert(cell.capacity >= I64{16})
+        entries_word: __ptr_offset<I64>(from_addr<I64>(Int{cell_addr}), 3).*
+        __memo_reset_free(entries_word)
     }
 }

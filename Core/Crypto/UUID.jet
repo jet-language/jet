@@ -4,6 +4,7 @@
 // v4/v7 entropy crosses the typed CSPRNG leaf in core.crypto.random.
 use {
     crypto: core.crypto
+    effects: core.effects
     random: core.crypto.random
     uuid_syntax: __core_crypto_syntax_uuid
     core.prelude.[Transient]
@@ -66,15 +67,18 @@ v4: fn() -[Rand]> String UUIDError! {
     Ok(value)
 }
 
-/// A time-ordered (version 7) UUID: `clock`'s Unix milliseconds, then random bits.
+/// A time-ordered (version 7) UUID: the ambient clock's Unix milliseconds, then random bits.
 ///
 /// ```jet
-/// id: v7(Clock.new(1700000000000)) !! panic("{err}")
+/// ^id: ""
+/// #Context(Time: effects.FixedClock{at_ms: 1700000000000}) { id = v7() !! panic("{err}") }
 /// id.starts_with("018bcfe5-6800-7") // => true
-/// v7(Clock.new(-1)) == .Err(_) // => true
+/// ^bad: false
+/// #Context(Time: effects.FixedClock{at_ms: -1}) { bad = v7() == .Err(_) }
+/// bad // => true
 /// ```
-v7: fn(clock: Clock) -[Rand, Time]> String UUIDError! {
-    timestamp: clock.now()
+v7: fn() -[Rand, Time]> String UUIDError! {
+    timestamp: effects.Time.now_ms()
     if timestamp < 0 || timestamp > 281474976710655 {
         return Err(UUIDError{reason: "UUID v7 timestamp is outside the 48-bit range"})
     }
@@ -181,9 +185,11 @@ priv hex_decode: fn(text: String) -> [U8]? {
     Val(out.copy())
 }
 
-#Test("UUID v7 keeps the manual Clock timestamp and RFC version and variant") {
-    clock: Clock.new(1250999896491)
-    value: v7(clock) !! panic("UUID v7")
+#Test("UUID v7 keeps the ambient Time timestamp and RFC version and variant") {
+    ^value: ""
+    #Context(Time: effects.FixedClock{at_ms: 1250999896491}) {
+        value = v7() !! panic("UUID v7")
+    }
     assert(value.starts_with("01234567-89ab-7"))
     bytes: parse_uuid(value) ?? panic("UUID encoding")
     assert_eq(Int{bytes[6]} >> 4, 7)

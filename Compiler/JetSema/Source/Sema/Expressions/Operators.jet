@@ -308,6 +308,20 @@ sema_expr_registration_operator_candidates: fn(type_delta: ^[InternerDelta], gra
     }
     caller_module: scopes.module_identity
     caller_package: environment.package_identity
+    // Generic type parameter or associated-type projection bounded by an
+    // operator trait (e.g. `S.Item: Add, S.Item.Rhs == S.Item`).
+    if environment.generic_params.len() > 0 && (sema_type_name_is_generic(environment.generic_params, receiver_name) || sema_projection_is_generic_path(receiver_name, environment.generic_params)) {
+        trait_ops: sema_call_trait_method_candidates(^type_delta, graph, receiver_type, method, [TypeID]{}, caller_module, caller_package, environment.generic_params, span, ^diagnostics)
+        resolved_rhs: sema_type_resolve_declared_with_generics(^type_delta, graph, rhs_type, caller_module, environment.generic_params)
+        loop trait_cand in trait_ops.move() {
+            if types_view(graph.interner, type_delta, trait_cand.signature) == .Fn(sig_params, _, _, _, _, _) && sig_params.len() == 2 {
+                if sema_type_assignable_in_graph_with_generics(^type_delta, graph, sig_params[1], resolved_rhs, caller_module, environment.generic_params) == .Val(true) {
+                    candidates.push(SemaExprOperatorResolution{candidate: trait_cand, receiver_is_left: true})
+                }
+            }
+        }
+        if candidates.len() > 0 { return candidates }
+    }
     // Only the nominals and impls registered under the receiver's base name,
     // in the module/row order of the whole-graph scans these rows replace.
     // The rows are keyed by the declared spelling (`Vec2`); a resolved

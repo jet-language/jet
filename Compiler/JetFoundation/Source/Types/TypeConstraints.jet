@@ -1,0 +1,76 @@
+// Canonical spelling helpers for generic type constraints stored alongside
+// parameter bounds: associated-type equality (`A.Item == B.Item`,
+// `S.Error == Never`, `S.Item.Output == S.Item`) and projected trait bounds
+// (`S.Item: Add`).
+
+#Equatable
+TypeConstraintKind: enum {
+    Equality(lhs: String, rhs: String),
+    ProjectionBound(target: String, bound: String),
+}
+
+// Whether `text` is a dotted type-projection path (`S.Item`, `S.Item.Rhs`,
+// `Self.Item`) with at least two non-empty segments and no composite type
+// delimiters.
+foundation_is_dotted_type_path: fn(text: String) -> Bool {
+    bytes: text.bytes()
+    if bytes.len() < 3 { return false }
+    ^dots: 0
+    ^seg_len: 0
+    loop index in 0..<bytes.len() {
+        b: Int{bytes[index]}
+        if b == 46 {
+            if seg_len == 0 { return false }
+            dots += 1
+            seg_len = 0
+            skip
+        }
+        // Reject whitespace and structural type delimiters.
+        if b <= 32 || b == 40 || b == 41 || b == 44 || b == 58 || b == 59 || b == 60 || b == 61 || b == 62 || b == 63 || b == 33 || b == 91 || b == 93 || b == 123 || b == 125 || b == 124 {
+            return false
+        }
+        seg_len += 1
+    }
+    dots > 0 && seg_len > 0
+}
+
+// Parses a canonical constraint entry from a `TypeParam.bounds` or
+// `TGenericParam.constraints` string; returns None for an ordinary trait bound
+// (`Iterator`, `To(Float)`, `Quantity<Length, .Linear>`).
+foundation_parse_type_constraint: fn(text: String) -> TypeConstraintKind? {
+    if text.split_once(" == ") == .Val(parts) {
+        if parts.before != "" && parts.after != "" {
+            return Val(TypeConstraintKind.Equality{lhs: parts.before, rhs: parts.after})
+        }
+    }
+    if text.split_once(": ") == .Val(parts) {
+        if foundation_is_dotted_type_path(parts.before) && parts.after != "" {
+            return Val(TypeConstraintKind.ProjectionBound{target: parts.before, bound: parts.after})
+        }
+    }
+    None
+}
+
+// Whether `text` encodes a generic type constraint rather than a direct trait
+// bound on its owning parameter.
+foundation_is_type_constraint: fn(text: String) -> Bool {
+    foundation_parse_type_constraint(text) != None
+}
+
+// The leading segment of a dotted projection path (`S.Item.Rhs` -> `S`), or
+// `text` itself when it contains no `.`.
+foundation_type_constraint_root: fn(text: String) -> String {
+    if text.split_once(".") == .Val(parts) { return parts.before }
+    "{text}"
+}
+
+// Number of `.` projection steps in a dotted type path (`S.Item` -> 1,
+// `S.Item.Rhs` -> 2, `S` -> 0).
+foundation_projection_depth: fn(text: String) -> Int {
+    bytes: text.bytes()
+    ^dots: 0
+    loop index in 0..<bytes.len() {
+        if Int{bytes[index]} == 46 { dots += 1 }
+    }
+    dots
+}

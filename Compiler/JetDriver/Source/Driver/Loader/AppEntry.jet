@@ -4,8 +4,6 @@ use {
     jet_foundation.[
         NameTable,
         ast_name_text,
-        AppRouteFile,
-        AppRouteRoot,
         ASTTables,
         CallArg,
         ExprNode,
@@ -140,33 +138,6 @@ jet_driver_pascal_segment: fn(part: String) -> String {
     out
 }
 
-// `.routes(from: "dir")` convention facts. The CLI's authorized snapshot
-// keeps every directory listing under the source root; each root a user
-// module names resolves against that module's directory, and the `.jet`
-// files below it, with whether each parses to a top-level `page: fn`, go on
-// the module's Program for sema's App graph check. A file whose name starts
-// with `_` opts out of routing and is left out. A file whose source never
-// spells `routes` names no root, and its tree isn't walked.
-jet_driver_attach_app_route_roots: fn(ast_names: NameTable, modules: ^[JetDriverLoadedModule], source_units: [JetDriverSourceUnit], snapshot: JetDriverAuthorizedSourceSnapshot) {
-    loop index in 0..<modules.len() {
-        unit_index: modules[index].source_unit_index
-        if unit_index < 0 || unit_index >= source_units.len() { skip }
-        unit: source_units[unit_index]
-        if unit.root_index < 0 || unit.root_index >= snapshot.roots.len() { skip }
-        root: snapshot.roots[unit.root_index]
-        if root.directories.len() == 0 || unit.file_index < 0 || unit.file_index >= root.files.len() {
-            skip
-        }
-        if !root.files[unit.file_index].source.contains("routes") { skip }
-        names: jet_driver_app_route_names(ast_names, modules[index].program)
-        if names.len() == 0 { skip }
-        directory: jet_driver_parent_path(root.files[unit.file_index].path)
-        loop name in names {
-            modules[index].program.app_route_roots.push(jet_driver_app_route_root(root, directory, name))
-        }
-    }
-}
-
 // The literal roots of every `.routes(from: "…")` call in the file, once each.
 jet_driver_app_route_names: fn(ast_names: NameTable, program: Program) -> [String] {
     ^names: [String]{}
@@ -205,13 +176,6 @@ jet_driver_note_app_route_name: fn(ast_names: NameTable, tables: ASTTables, name
     }
 }
 
-jet_driver_app_route_root: fn(root: JetDriverAuthorizedSourceRoot, directory: String, name: String) -> AppRouteRoot {
-    ^files: [AppRouteFile]{}
-    found: jet_driver_app_route_walk(root, jet_driver_app_route_directory(directory, name), "", ^files)
-    files.sort_by(fn(left: AppRouteFile, right: AppRouteFile) { left.path <=> right.path })
-    AppRouteRoot{root: name.copy(), found: found, files: files}
-}
-
 // The directory `.routes(from: name)` names, resolved against `directory`,
 // the directory of the file that calls it.
 jet_driver_app_route_directory: fn(directory: String, name: String) -> String {
@@ -227,8 +191,7 @@ jet_driver_app_route_directory: fn(directory: String, name: String) -> String {
     }
 }
 
-// The route directories the package's members name with `.routes(from:)`,
-// resolved as jet_driver_attach_app_route_roots resolves them.
+// The route directories the package's members name with `.routes(from:)`.
 jet_driver_package_route_directories: fn(ast_names: NameTable, modules: [JetDriverLoadedModule], source_units: [JetDriverSourceUnit], members: [Int], snapshot: JetDriverAuthorizedSourceSnapshot) -> [String] {
     ^directories: [String]{}
     loop module_index in members {
@@ -246,8 +209,7 @@ jet_driver_package_route_directories: fn(ast_names: NameTable, modules: [JetDriv
 }
 
 // Whether the unit is a page file of one of `directories`: a `.jet` file
-// below a route directory whose name doesn't opt out of routing with `_`
-// (jet_driver_app_route_walk).
+// below a route directory whose name doesn't opt out of routing with `_`.
 jet_driver_unit_is_route_page: fn(unit: JetDriverSourceUnit, snapshot: JetDriverAuthorizedSourceSnapshot, directories: [String]) -> Bool {
     if directories.len() == 0 || unit.root_index < 0 || unit.root_index >= snapshot.roots.len() {
         return false
@@ -258,40 +220,6 @@ jet_driver_unit_is_route_page: fn(unit: JetDriverSourceUnit, snapshot: JetDriver
     if jet_driver_path_leaf(path).starts_with("_") { return false }
     loop directory in directories {
         if path.starts_with("{directory}/") { return true }
-    }
-    false
-}
-
-jet_driver_app_route_walk: fn(root: JetDriverAuthorizedSourceRoot, directory: String, relative: String, files: ^[AppRouteFile]) -> Bool {
-    loop listing in root.directories {
-        if listing.path != directory { skip }
-        loop entry in listing.entries {
-            child: if relative == "" { entry.name.copy() } else { "{relative}/{entry.name}" }
-            if entry.is_directory {
-                _: jet_driver_app_route_walk(root, entry.path, child, ^files)
-                skip
-            }
-            if !entry.name.ends_with(".jet") || (entry.name.starts_with("_") && entry.name_is_unicode) {
-                skip
-            }
-            files.push(AppRouteFile{path: child, has_page: jet_driver_app_route_has_page(root, entry.path)})
-        }
-        return true
-    }
-    false
-}
-
-// A page is the parsed top-level `page: fn` declaration, never a text match,
-// so commented-out text does not count.
-jet_driver_app_route_has_page: fn(root: JetDriverAuthorizedSourceRoot, path: String) -> Bool {
-    loop file in root.files {
-        if file.path != path { skip }
-        parsed: jet_driver_parse_user_source(file.source)
-        if jet_driver_has_errors(parsed.diagnostics) { return false }
-        loop item in parsed.program.items {
-            if item == .Func(function) && ast_name_text(parsed.names, function.name) == "page" { return true }
-        }
-        return false
     }
     false
 }

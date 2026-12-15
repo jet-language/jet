@@ -1181,7 +1181,7 @@ sema_call_typecheck_bound_arguments: fn(type_delta: ^[InternerDelta], tables: AS
         // also be pure, monomorphic, capture-free functions or lambdas
         // (E3203); managed callbacks allow owned, sendable captures checked
         // after argument typing below.
-        if abi_has_boundary && !default_in_owner && abi == .Val(callable_abi) {
+        if abi_has_boundary && !default_in_owner && abi == .Val(callable_abi) && (callable_abi.is_extern || callable_abi.is_c_abi || callable_abi.callback_transport == Val("managed")) {
             if sema_registration_callback_boundary_param(program.registration_graph.interner, type_delta, callable_abi, required_declared) {
                 managed_callback: callable_abi.callback_transport == Val("managed")
                 context_read: if callable_abi.is_c_abi || managed_callback { sema_call_c_callback_context_read(^type_delta, tables, args[index].expr, program, environment, ^check) } else { String?{None} }
@@ -1286,6 +1286,14 @@ sema_call_typecheck_bound_arguments: fn(type_delta: ^[InternerDelta], tables: AS
             }
             if !is_direct_callable {
                 check.diagnostics.push(sema_error("E1102", checked_value.span, "this callback value cannot cross the foreign C callback boundary", "foreign C callbacks are retained by C and invoked on a thread C chooses, so the compiler must check a named function or inline lambda's captures and task-context reads", "pass a named function or an inline lambda with owned sendable captures"))
+                complete = false
+                skip
+            }
+        }
+        if abi_has_boundary && !default_in_owner && abi == .Val(callable_abi) && (callable_abi.callback_transport == Val("sendable:http") || callable_abi.callback_transport == Val("sendable")) && parameter.convention == AccessConvention.Move && types_view(program.registration_graph.interner, type_delta, required) == .Fn(_, _, _, _, _, _) {
+            crossing: if callable_abi.callback_transport == Val("sendable:http") { SemaSendCrossing.HTTPHandler } else { SemaSendCrossing.ParallelWorker }
+            label: if callable_abi.callback_transport == Val("sendable:http") { "HTTP handler" } else { "worker callback" }
+            if !sema_ownership_check_sendable_callback(^type_delta, tables, checked_value, crossing, label, program, environment, ^check) {
                 complete = false
                 skip
             }
@@ -2077,6 +2085,9 @@ sema_call_run_default_finish: fn(type_delta: ^[InternerDelta], tables: ASTTables
         if refused { return SemaCheckedOwnerDefault{expr: None, binder_keys: binder_keys.move()} }
         typed: checked ?? return SemaCheckedOwnerDefault{expr: None, binder_keys: binder_keys.move()}
         found: landed ?? return SemaCheckedOwnerDefault{expr: Val(typed.move()), binder_keys: binder_keys.move()}
+        if sema_call_rule_rejects(found.value, call_span, ^check.diagnostics) {
+            return SemaCheckedOwnerDefault{expr: None, binder_keys: binder_keys.move()}
+        }
         value: sema_fact_prepared_expr(type_delta, found.value, found.ty, call_span, environment, program, ^check.context) ?? return SemaCheckedOwnerDefault{expr: None, binder_keys: binder_keys.move()}
         return SemaCheckedOwnerDefault{expr: sema_expr_expected_owned(^type_delta, value, expected, environment, program, ^check.diagnostics), binder_keys: binder_keys.move()}
     }
@@ -2099,6 +2110,9 @@ sema_call_run_default_finish: fn(type_delta: ^[InternerDelta], tables: ASTTables
         // The checked default stands in until the value lands; nothing lowers it.
         return SemaCheckedOwnerDefault{expr: Val(typed), binder_keys: [SymbolID]{}}
     }
+    if sema_call_rule_rejects(landed.value, call_span, ^check.diagnostics) {
+        return SemaCheckedOwnerDefault{expr: None, binder_keys: [SymbolID]{}}
+    }
     value: sema_fact_prepared_expr(type_delta, landed.value, landed.ty, call_span, environment, program, ^check.context) ?? return SemaCheckedOwnerDefault{expr: None, binder_keys: [SymbolID]{}}
     SemaCheckedOwnerDefault{expr: sema_expr_expected_owned(^type_delta, value, expected, environment, program, ^check.diagnostics), binder_keys: [SymbolID]{}}
 }
@@ -2114,32 +2128,29 @@ sema_call_bind_run_default_slot: fn(scopes: ^SemaScopeTable, key: SymbolID, know
     }
 }
 
-// Evaluates or stages a `#run` parameter default directly for a lowered call
-// (such as `HTTPRouter.__route` / `App.__http_route*`) with explicit earlier
-// parameter facts.
-sema_call_run_default_direct: fn(type_delta: ^[InternerDelta], tables: ASTTables, reference: FunctionDefaultRef, default_expr: ExprNode, binder_refs: [BinderRef], prepared_slots: [Int], prepared_values: ^^[TComptimeValue], prepared_sources: ^^[SemaRuleFunctionSource?], expected: TypeID, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck, call_span: Span) -> TExpr? {
-    owner_module: sema_call_default_ref_module(program, reference)
-    owner_scope: if owner_module == .Val(module_id) { sema_default_owner_scope(tables, program, environment, ^check, module_id, default_expr) } else { None }
-    default_in_owner: owner_scope != None
-    binder_keys: if binder_refs.len() > 0 && !default_in_owner { sema_call_enter_binder_refs(^type_delta, tables, check.tables_own, binder_refs, call_span.start, environment, program, ^check.scopes, ^check.state, ^check.context, default_expr) } else { [SymbolID]{} }
-    owner_key: sema_expr_runtime_body_owner(program, environment, check) ?? {
-        if binder_refs.len() > 0 && !default_in_owner { sema_scope_leave(^check.scopes, ^check.state) }
-        return sema_check_expression(^type_delta, tables, default_expr, expected, program, environment, ^check)
-    }
-    result: sema_call_run_default_finish(^type_delta, tables, owner_scope, default_expr, binder_refs, call_span.start, binder_keys, prepared_slots, prepared_values, prepared_sources, expected, owner_key, program, environment, ^check, call_span)
-    if binder_refs.len() > 0 && !default_in_owner { sema_scope_leave(^check.scopes, ^check.state) }
-    result.expr.copy()
-}
-
 // The FunctionInfo of the function the argument bound to `slot`, of the
-// function type `ty`, names or writes (sema_rule_function_of). None for an
-// argument of another type, or one that is neither a declared function nor a
-// lambda.
+// function type `ty`, names or writes (sema_rule_function_of). When inside a
+// call-site lowering template, unwraps a generated forwarding wrapper lambda
+// whose tail calls a caller-spliced callee so reflection sees the caller's
+// original function or lambda. None for an argument of another type, or one
+// that is neither a declared function nor a lambda.
 sema_call_run_default_function: fn(type_delta: ^[InternerDelta], tables: ASTTables, ty: TypeID, slot: Int, args: [CallArg], binding: SemaCallBinding, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> SemaRuleFunction? {
     if types_view(program.registration_graph.interner, type_delta, ty) == .Fn(_, _, _, _, _, _) {
         loop index in 0..<args.len() {
             if sema_call_bound_slot(binding, binding.sources[index], args[index]) != slot { skip }
-            return sema_rule_function_of(^type_delta, tables, args[index].expr, ty, args[index].span, program, environment, ^check)
+            ^target: args[index].expr
+            ^target_ty: ty
+            ^target_span: args[index].span
+            if check.scopes.lowering_rules.len() > 0 {
+                top_rule: check.scopes.lowering_rules[check.scopes.lowering_rules.len() - 1]
+                unwrapped: sema_rule_unwrap_lowering_wrapper(tables, check.tables_own, target, top_rule.splice_roots)
+                if unwrapped.id != target.id {
+                    target = unwrapped
+                    target_ty = type_none()
+                    target_span = ast_over_expr_source_span(tables, check.tables_own, target)
+                }
+            }
+            return sema_rule_function_of(^type_delta, tables, target, target_ty, target_span, program, environment, ^check)
         }
     }
     None
@@ -2827,8 +2838,6 @@ sema_call_check_crossed_arguments: fn(type_delta: ^[InternerDelta], tables: ASTT
 SEMA_MODULE_APP: "app"
 
 SEMA_MODULE_WEB: "core.web"
-
-SEMA_MARKER_ROUTE_TABLE: "RouteTable"
 
 SEMA_MARKER_FORM: "Form"
 

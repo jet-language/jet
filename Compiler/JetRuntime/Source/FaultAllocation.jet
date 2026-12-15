@@ -1,11 +1,20 @@
-// Allocation channel of the ONE test-fault schedule, not an Alloc effect.
-// Observe every scheduled allocation, inject exactly the selected fail_nth, and
-// retain injected until schedule cleanup. FaultSchedule extends this same TLS
-// owner with effect selectors; both rails share failNth and injected. State56
-// starts [failNth,count,active,injected].
+// Allocation fault rail owned solely by the allocator, independent of effect
+// providers. Observe every scheduled fallible allocation, inject at the
+// selected fail_nth, and retain injected until clear. State32 is
+// [failNth0, count8, active16, injected24].
 ^fault_allocation_key: I64{0}
 
+// The allocation check (jet_rt_fault_allocation_check), installed by the first
+// arming. Normal programs never arm an allocation fault, so this word stays 0:
+// jet_rt_alloc_try and jet_fault_should_fail_allocation answer false in one
+// load without linking the TLS state or its runtime-init hook.
+^fault_allocation_check_code: I64{0}
+
 rt_fault_allocation_drop_address: fn() -> I64 {
+    loop { jet_rt_unreachable(I64{0}, I64{0}) }
+}
+
+rt_fault_allocation_check_address: fn() -> I64 {
     loop { jet_rt_unreachable(I64{0}, I64{0}) }
 }
 
@@ -24,8 +33,7 @@ rt_fault_allocation_drop_address: fn() -> I64 {
 }
 
 #Export(c) jet_rt_fault_allocation_drop: fn(_closure: I64, state: I64) -> I64 {
-    fault_schedule_release_selectors(state)
-    jet_rt_free(state, I64{56}, I64{8})
+    jet_rt_free(state, I64{32}, I64{8})
     I64{0}
 }
 
@@ -34,24 +42,43 @@ fault_allocation_state: fn() -> I64 {
     jet_rt_tls_get(fault_allocation_key)
 }
 
+fault_allocation_ensure: fn() -> I64 {
+    if (fault_allocation_check_code == I64{0}) {
+        #Unsafe("an idempotent install: every writer stores the same code address") {
+            fault_allocation_check_code = rt_fault_allocation_check_address()
+        }
+    }
+    ^state: fault_allocation_state()
+    if (state == I64{0}) {
+        state = jet_rt_alloc(I64{32}, I64{8})
+        thread_zero(state, I64{32})
+        jet_rt_tls_set(fault_allocation_key, state)
+    }
+    state
+}
+
 // Arm before entering the body; normal allocation here never observes the
 // fallible rail. A clean pass has active=false or fail_nth=0. Machine words
 // carry the unsigned source ordinal bits, including ordinals above isize.MAX.
 #Export(c) jet_rt_fault_allocation_arm: fn(fail_nth: I64, active: Bool) {
-    state: fault_schedule_ensure()
-    fault_schedule_release_selectors(state)
+    state: fault_allocation_ensure()
     trap_store(state, fail_nth)
     trap_store(wrapping(state + I64{8}), I64{0})
     trap_store(wrapping(state + I64{16}), if active { I64{1} } else { I64{0} })
     trap_store(wrapping(state + I64{24}), I64{0})
 }
 
-// Whether the armed schedule fails this allocation (FaultSchedule.jet
-// fault_check_code; 0 there means nothing ever armed one).
+// Whether the armed allocation rail fails this allocation (0 in
+// fault_allocation_check_code means nothing ever armed one).
 #Export(c) jet_fault_should_fail_allocation: fn() -> Bool {
-    code: fault_check_code
+    code: fault_allocation_check_code
     if (code == I64{0}) { return false }
     coll_call1(code, I64{0}) != I64{0}
+}
+
+#Export(c) jet_rt_fault_allocation_check: fn(_unused: I64) -> I64 {
+    if fault_allocation_should_fail() { return I64{1} }
+    I64{0}
 }
 
 fault_allocation_should_fail: fn() -> Bool {

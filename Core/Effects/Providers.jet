@@ -17,6 +17,7 @@ use {
     rt_net: jet.runtime.net
     rt_process: jet.runtime.process
     rt_sys: jet.runtime.sys
+    rt_testing: jet.runtime.testing
     rt_time: jet.runtime.time
 }
 
@@ -106,13 +107,14 @@ priv parse_spec_argv: fn(shown: String) -> [String] {
 // Net (machine service)
 // ---------------------------------------------------------------------------
 
-#FX(Net, Time.Wait)
+#FX(Net, Time.Wait, State.Replace)
 #Effect(parent: Net, access: .Replaces, irreversible: true, action: "uses the network", default: HostNetwork)
 Net: trait {
     resolve: fn(self, host: String, port: Int) -> [String],
     resolve_result: fn(self, host: String, port: Int) -> [String] ResolveError! {
         Ok(self.resolve(host, port))
     }
+    check_accept: fn(self) -[Net]> Bool { false }
 }
 
 #FX(Net.Read)
@@ -208,9 +210,53 @@ StubNetwork: struct {
     }
 }
 
+// Host network provider that injects `#Test(faults: [Net...])` failures.
+FaultingNet: struct {
+    impl Net {
+        /// The addresses `host` resolves to at `port`; none when it fails.
+        ///
+        /// ```jet
+        /// addrs: FaultingNet{}.resolve("127.0.0.1", 80)
+        /// addrs.len() // => 1
+        /// ```
+        resolve: fn(self, host: String, port: Int) -[Net, Time.Wait]> [String] {
+            HostNetwork{}.resolve(host, port)
+        }
+
+        /// The addresses `host` resolves to at `port`, preserving resolver errors.
+        ///
+        /// ```jet
+        /// (FaultingNet{}.resolve_result("127.0.0.1", 80) !! [String]{}).len() // => 1
+        /// ```
+        resolve_result: fn(self, host: String, port: Int) -[Net, Time.Wait]> [String] ResolveError! {
+            HostNetwork{}.resolve_result(host, port)!
+        }
+
+        /// Whether the active `#Test(faults:)` runner fails a `Net.Accept` probe.
+        ///
+        /// ```jet
+        /// FaultingNet{}.check_accept() // => false
+        /// ```
+        check_accept: fn(self) -[Net]> Bool {
+            rt_testing.fault_probe("Net.Accept")
+        }
+    }
+}
+
 // ---------------------------------------------------------------------------
 // FS (machine service)
 // ---------------------------------------------------------------------------
+
+/// Fault mode a `core.effects.FS` provider can return for sealed-file I/O
+/// stages (`core.files.sealed`).
+SealedFaultMode: enum {
+    Normal,
+    Fail,
+    Interrupted,
+    Eof,
+    Short,
+    Zero,
+}
 
 #FX(FS, State.Replace)
 #Effect(parent: FS, access: .Replaces, irreversible: true, action: "reads and writes files", default: HostFS)
@@ -232,6 +278,11 @@ FS: trait {
         }
         Err(IOError.Unsupported(IOContext{operation: .Write, resource: Val(path.copy()), os_code: None, cause: Val("FS provider does not implement append_text")}))
     }
+    is_host: fn(self) -[FS.Read]> Bool { false }
+    check_read: fn(self) -[FS.Read]> Bool { false }
+    check_add: fn(self) -[FS.Add]> Bool { false }
+    check_replace: fn(self) -[FS.Replace]> Bool { false }
+    sealed_mode: fn(self, stage: String) -[FS.Read]> SealedFaultMode { SealedFaultMode.Normal }
 }
 
 #FX(FS.Read)
@@ -258,9 +309,6 @@ HostFS: struct {
         /// HostFS{}.read_text(path) !! "" // => hi
         /// ```
         read_text: fn(self, path: String) -[FS.Read]> String IOError! {
-            if rt_files.fault_should_fail("FS.Read") {
-                return Err(IOError.Other(IOContext{operation: .Read, resource: Val(path.copy()), os_code: None, cause: Val("fault injected: FS.Read")}))
-            }
             rt_files.read_text_os(path)!
         }
 
@@ -274,9 +322,6 @@ HostFS: struct {
         /// ```
         write_text: fn(self, path: String, content: String) -[FS.Replace]> IOError! {
             if rt_files.writer_refusal(path) == .Val(error) { return Err(error) }
-            if rt_files.fault_should_fail("FS.Replace") {
-                return Err(IOError.Other(IOContext{operation: .Write, resource: Val(path.copy()), os_code: None, cause: Val("fault injected: FS.Replace")}))
-            }
             rt_files.write_bytes_os(path, content.bytes())!
         }
 
@@ -289,7 +334,6 @@ HostFS: struct {
         /// HostFS{}.exists(path) // => false
         /// ```
         exists: fn(self, path: String) -[FS.Read]> Bool {
-            if rt_files.fault_should_fail("FS.Read") { return false }
             row: rt_files.stat_at(-1, path, true) !! return false
             row[0] >= 0
         }
@@ -303,9 +347,6 @@ HostFS: struct {
         /// (HostFS{}.read_bytes(path) !! [U8]{}) == [U8]{0, 255} // => true
         /// ```
         read_bytes: fn(self, path: String) -[FS.Read]> [U8] IOError! {
-            if rt_files.fault_should_fail("FS.Read") {
-                return Err(IOError.Other(IOContext{operation: .Read, resource: Val(path.copy()), os_code: None, cause: Val("fault injected: FS.Read")}))
-            }
             rt_files.read_bytes_os(path)!
         }
 
@@ -319,9 +360,6 @@ HostFS: struct {
         /// ```
         write_bytes: fn(self, path: String, bytes: [U8]) -[FS.Replace]> IOError! {
             if rt_files.writer_refusal(path) == .Val(error) { return Err(error) }
-            if rt_files.fault_should_fail("FS.Replace") {
-                return Err(IOError.Other(IOContext{operation: .Write, resource: Val(path.copy()), os_code: None, cause: Val("fault injected: FS.Replace")}))
-            }
             rt_files.write_bytes_os(path, bytes)!
         }
 
@@ -336,11 +374,15 @@ HostFS: struct {
         /// ```
         append_text: fn(self, path: String, content: String) -[FS.Add]> IOError! {
             if rt_files.writer_refusal(path) == .Val(error) { return Err(error) }
-            if rt_files.fault_should_fail("FS.Add") {
-                return Err(IOError.Other(IOContext{operation: .Write, resource: Val(path.copy()), os_code: None, cause: Val("fault injected: FS.Add")}))
-            }
             rt_files.append_bytes_os(path, content.bytes())!
         }
+
+        /// Whether this provider reads directly from the host filesystem.
+        ///
+        /// ```jet
+        /// HostFS{}.is_host() // => true
+        /// ```
+        is_host: fn(self) -> Bool { true }
     }
 }
 
@@ -516,6 +558,168 @@ MemoryFS: struct {
     }
 }
 
+// Host filesystem provider that injects `#Test(faults: [FS...])` failures and
+// optional stage-directed sealed-file partial-I/O faults.
+FaultingFS: struct {
+    sealed_stage: String{""},
+    sealed_kind: SealedFaultMode{.Normal},
+    sealed_remaining: Shared<Int>?{None},
+
+    /// A host-backed faulting filesystem configured to inject `mode` for
+    /// `times` occurrences of sealed-file I/O stage `stage`.
+    ///
+    /// ```jet
+    /// fs: FaultingFS.with_sealed("open-input-read", .Short)
+    /// fs.sealed_mode("open-input-read") == .Short // => true
+    /// fs.sealed_mode("open-input-read") == .Normal // => true
+    /// ```
+    with_sealed: fn(stage: String, mode: SealedFaultMode, times: Int{1}) -> FaultingFS {
+        FaultingFS{sealed_stage: stage, sealed_kind: mode, sealed_remaining: Val(Shared{times})}
+    }
+
+    impl FS {
+        /// The file at `path` as text, or an injected `FS.Read` error.
+        ///
+        /// ```jet
+        /// dir: core.testing.temp_dir("faultingfs-read")
+        /// path: "{dir}/note.txt"
+        /// FaultingFS{}.write_text(path, "hi") !! ()
+        /// FaultingFS{}.read_text(path) !! "" // => hi
+        /// ```
+        read_text: fn(self, path: String) -[FS.Read]> String IOError! {
+            if rt_testing.fault_probe("FS.Read") {
+                return Err(IOError.Other(IOContext{operation: .Read, resource: Val(path.copy()), os_code: None, cause: Val("fault injected: FS.Read")}))
+            }
+            HostFS{}.read_text(path)!
+        }
+
+        /// Writes `content` to `path`, or returns an injected `FS.Replace` error.
+        ///
+        /// ```jet
+        /// dir: core.testing.temp_dir("faultingfs-write")
+        /// path: "{dir}/note.txt"
+        /// FaultingFS{}.write_text(path, "hi") !! ()
+        /// FaultingFS{}.exists(path) // => true
+        /// ```
+        write_text: fn(self, path: String, content: String) -[FS.Replace]> IOError! {
+            if rt_files.writer_refusal(path) == .Val(error) { return Err(error) }
+            if rt_testing.fault_probe("FS.Replace") {
+                return Err(IOError.Other(IOContext{operation: .Write, resource: Val(path.copy()), os_code: None, cause: Val("fault injected: FS.Replace")}))
+            }
+            HostFS{}.write_text(path, content)!
+        }
+
+        /// Whether anything exists at `path`, returning `false` on an injected `FS.Read` fault.
+        ///
+        /// ```jet
+        /// dir: core.testing.temp_dir("faultingfs-exists")
+        /// FaultingFS{}.exists(dir) // => true
+        /// ```
+        exists: fn(self, path: String) -[FS.Read]> Bool {
+            if rt_testing.fault_probe("FS.Read") { return false }
+            HostFS{}.exists(path)
+        }
+
+        /// The raw bytes of the file at `path`, or an injected `FS.Read` error.
+        ///
+        /// ```jet
+        /// dir: core.testing.temp_dir("faultingfs-read-bytes")
+        /// path: "{dir}/data.bin"
+        /// FaultingFS{}.write_bytes(path, [U8]{0, 255}) !! ()
+        /// (FaultingFS{}.read_bytes(path) !! [U8]{}) == [U8]{0, 255} // => true
+        /// ```
+        read_bytes: fn(self, path: String) -[FS.Read]> [U8] IOError! {
+            if rt_testing.fault_probe("FS.Read") {
+                return Err(IOError.Other(IOContext{operation: .Read, resource: Val(path.copy()), os_code: None, cause: Val("fault injected: FS.Read")}))
+            }
+            HostFS{}.read_bytes(path)!
+        }
+
+        /// Writes raw `bytes` to `path`, or returns an injected `FS.Replace` error.
+        ///
+        /// ```jet
+        /// dir: core.testing.temp_dir("faultingfs-write-bytes")
+        /// path: "{dir}/data.bin"
+        /// FaultingFS{}.write_bytes(path, [U8]{104, 105}) !! ()
+        /// FaultingFS{}.read_text(path) !! "" // => hi
+        /// ```
+        write_bytes: fn(self, path: String, bytes: [U8]) -[FS.Replace]> IOError! {
+            if rt_files.writer_refusal(path) == .Val(error) { return Err(error) }
+            if rt_testing.fault_probe("FS.Replace") {
+                return Err(IOError.Other(IOContext{operation: .Write, resource: Val(path.copy()), os_code: None, cause: Val("fault injected: FS.Replace")}))
+            }
+            HostFS{}.write_bytes(path, bytes)!
+        }
+
+        /// Appends `content` to `path`, or returns an injected `FS.Add` error.
+        ///
+        /// ```jet
+        /// dir: core.testing.temp_dir("faultingfs-append")
+        /// path: "{dir}/log.txt"
+        /// FaultingFS{}.append_text(path, "a") !! ()
+        /// FaultingFS{}.read_text(path) !! "" // => a
+        /// ```
+        append_text: fn(self, path: String, content: String) -[FS.Add]> IOError! {
+            if rt_files.writer_refusal(path) == .Val(error) { return Err(error) }
+            if rt_testing.fault_probe("FS.Add") {
+                return Err(IOError.Other(IOContext{operation: .Write, resource: Val(path.copy()), os_code: None, cause: Val("fault injected: FS.Add")}))
+            }
+            HostFS{}.append_text(path, content)!
+        }
+
+        /// Whether this provider reads directly from the host filesystem.
+        ///
+        /// ```jet
+        /// FaultingFS{}.is_host() // => true
+        /// ```
+        is_host: fn(self) -> Bool { true }
+
+        /// Whether the active `#Test(faults:)` runner fails an `FS.Read` probe.
+        ///
+        /// ```jet
+        /// FaultingFS{}.check_read() // => false
+        /// ```
+        check_read: fn(self) -[FS.Read]> Bool { rt_testing.fault_probe("FS.Read") }
+
+        /// Whether the active `#Test(faults:)` runner fails an `FS.Add` probe.
+        ///
+        /// ```jet
+        /// FaultingFS{}.check_add() // => false
+        /// ```
+        check_add: fn(self) -[FS.Add]> Bool { rt_testing.fault_probe("FS.Add") }
+
+        /// Whether the active `#Test(faults:)` runner fails an `FS.Replace` probe.
+        ///
+        /// ```jet
+        /// FaultingFS{}.check_replace() // => false
+        /// ```
+        check_replace: fn(self) -[FS.Replace]> Bool { rt_testing.fault_probe("FS.Replace") }
+
+        /// The sealed-file I/O fault mode for `stage`.
+        ///
+        /// ```jet
+        /// FaultingFS{}.sealed_mode("seal-source-read") == .Normal // => true
+        /// ```
+        sealed_mode: fn(self, stage: String) -> SealedFaultMode {
+            if self.sealed_stage != "" && self.sealed_stage == stage {
+                if self.sealed_remaining == .Val(cell) {
+                    ^guard: cell.guard_edit()
+                    if guard.value > 0 {
+                        guard.value -= 1
+                        return self.sealed_kind
+                    }
+                }
+            }
+            if rt_testing.fault_probe("FS.Sealed.{stage}.interrupted") { return SealedFaultMode.Interrupted }
+            if rt_testing.fault_probe("FS.Sealed.{stage}.eof") { return SealedFaultMode.Eof }
+            if rt_testing.fault_probe("FS.Sealed.{stage}.short") { return SealedFaultMode.Short }
+            if rt_testing.fault_probe("FS.Sealed.{stage}.zero") { return SealedFaultMode.Zero }
+            if rt_testing.fault_probe("FS.Sealed.{stage}") { return SealedFaultMode.Fail }
+            SealedFaultMode.Normal
+        }
+    }
+}
+
 // ---------------------------------------------------------------------------
 // IO (machine service)
 // ---------------------------------------------------------------------------
@@ -523,7 +727,10 @@ MemoryFS: struct {
 #FX(IO, State.Replace)
 #Effect(parent: IO, access: .Reads, action: "prints text or reads input", default: HostConsole)
 IO: trait {
-    write_line: fn(self, line: String)
+    write_line: fn(self, line: String),
+    check_read: fn(self) -[IO]> Bool { false }
+    check_write: fn(self) -[IO]> Bool { false }
+    check_flush: fn(self) -[IO]> Bool { false }
 }
 
 // Host standard-output console backed by `print`.
@@ -582,6 +789,41 @@ BufferConsole: struct {
     }
 }
 
+// Host console provider that injects `#Test(faults: [IO...])` failures.
+FaultingIO: struct {
+    impl IO {
+        /// Prints `line` to standard output.
+        ///
+        /// ```jet
+        /// FaultingIO{}.write_line("hello")
+        /// ```
+        write_line: fn(self, line: String) -[IO]> {
+            HostConsole{}.write_line(line)
+        }
+
+        /// Whether the active `#Test(faults:)` runner fails an `IO.Read` probe.
+        ///
+        /// ```jet
+        /// FaultingIO{}.check_read() // => false
+        /// ```
+        check_read: fn(self) -[IO]> Bool { rt_testing.fault_probe("IO.Read") }
+
+        /// Whether the active `#Test(faults:)` runner fails an `IO.Write` probe.
+        ///
+        /// ```jet
+        /// FaultingIO{}.check_write() // => false
+        /// ```
+        check_write: fn(self) -[IO]> Bool { rt_testing.fault_probe("IO.Write") }
+
+        /// Whether the active `#Test(faults:)` runner fails an `IO.Flush` probe.
+        ///
+        /// ```jet
+        /// FaultingIO{}.check_flush() // => false
+        /// ```
+        check_flush: fn(self) -[IO]> Bool { rt_testing.fault_probe("IO.Flush") }
+    }
+}
+
 // ---------------------------------------------------------------------------
 // Time (machine service)
 // ---------------------------------------------------------------------------
@@ -609,7 +851,6 @@ SystemClock: struct {
         /// SystemClock{}.now_ms() > 0 // => true
         /// ```
         now_ms: fn(self) -[Time]> Int {
-            if rt_time.world_wall_ms() == .Val(millis) { return millis }
             if rt_time.wall_override_ms() == .Val(millis) { return millis }
             sample: rt_time.wall_sample()
             if sample.pre_epoch { return 0 }
@@ -623,8 +864,6 @@ SystemClock: struct {
         /// SystemClock{}.monotonic_ns() >= first // => true
         /// ```
         monotonic_ns: fn(self) -[Time]> Int {
-            if rt_time.controlled_monotonic_ns() == .Val(value) { return value }
-            if rt_time.world_monotonic_ns() == .Val(value) { return value }
             ns: rt_time.host_monotonic_ns()
             if ns > 9223372036854775807 { 9223372036854775807 } else if ns < -9223372036854775808 { -9223372036854775808 } else { ns }
         }
@@ -883,7 +1122,6 @@ SystemRandom: struct {
         /// ```
         next_bytes: fn(self, count: Int) -[Rand]> [U8]? {
             if count <= 0 { return Val([U8]{}) }
-            if rt_files.fault_should_fail("Rand") { return None }
             out: rt_crypto.os_entropy(count) ?? return None
             if out.len() != count { return None }
             Val(out)
@@ -936,6 +1174,31 @@ SeededRandom: struct {
                 i += 1
             }
             Val(out)
+        }
+    }
+}
+
+// Host entropy provider that injects `#Test(faults: [Rand...])` failures.
+FaultingRand: struct {
+    impl Rand {
+        /// A host-random value in `0..<bound`; 0 when `bound` is at most 1.
+        ///
+        /// ```jet
+        /// FaultingRand{}.next_int(6) < 6 // => true
+        /// ```
+        next_int: fn(self, bound: Int) -[Rand]> Int {
+            SystemRandom{}.next_int(bound)
+        }
+
+        /// `count` host-random bytes, or `None` when the active `#Test(faults:)` runner fails `Rand`.
+        ///
+        /// ```jet
+        /// (FaultingRand{}.next_bytes(8) ?? [U8]{}).len() // => 8
+        /// ```
+        next_bytes: fn(self, count: Int) -[Rand]> [U8]? {
+            if count <= 0 { return Val([U8]{}) }
+            if rt_testing.fault_probe("Rand") { return None }
+            SystemRandom{}.next_bytes(count)
         }
     }
 }

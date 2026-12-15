@@ -443,9 +443,6 @@ sema_call_try_source_module_call: fn(type_delta: ^[InternerDelta], tables: ASTTa
         SemaCoreUnbuiltCall?{None}
     }
     if module_is_core(graph.modules[module_index].module_identity) {
-        // Before call-site rule lowering, which `notify` takes: a device call is
-        // checked for its target and purpose whichever route checks it.
-        sema_call_device_checks(tables, check.tables_own, graph.modules[module_index].module_name, member, alias, span, args, environment, program, check.context.function_name, ^check.diagnostics)
         sema_call_perf_name(program.registration_graph.interner.names, tables, check.tables_own, graph.modules[module_index].module_name, member, args, ^check.diagnostics)
     }
     before: check.diagnostics.len()
@@ -630,11 +627,8 @@ SEMA_CORE_EXPIRING_VALUE_CTOR: #run sema_call_core_type_static_ctor(embed_file("
 // E1004: the one report for a Core module member that does not resolve at this
 // position.
 sema_call_core_unknown_item: fn(module_name: String, member: String, span: Span) -> Diagnostic {
-    if module_name == "core.time" && member == "clock" {
-        return sema_error("E1004", span, "`time.clock` is not a Core member", "deterministic fresh values use a type-owned `new` constructor", "use `Clock.new(seed)`")
-    }
     if module_name == "core.time.expiring" && SEMA_CORE_EXPIRING_VALUE_CTOR != "" && member == SEMA_CORE_EXPIRING_VALUE_CTOR {
-        return sema_error("E1004", span, "`expiring.{member}` is not a Core member", "fresh values use a type-owned `{member}` constructor", "use `ExpiringValue.{member}(value, ttl, clock)`")
+        return sema_error("E1004", span, "`expiring.{member}` is not a Core member", "fresh values use a type-owned `{member}` constructor", "use `ExpiringValue.{member}(value, ttl)`")
     }
     if module_name == "core.events" && member == "policy_async" {
         return sema_error("E1004", span, "`events.policy_async` is not a Core member", "a synchronous `Event<T>` cannot provide real queued dispatch; `AsyncEvent<T, E>` is the sole asynchronous event model", "use `events.async_result<T, E>(AsyncPolicy.{{ capacity: n, overflow: .Block }}, FailurePolicy.Collect)`")
@@ -1282,6 +1276,16 @@ sema_call_core_role_source: fn(type_delta: ^[InternerDelta], role: String, value
         return None
     }
     sema_call_core_source_in(^type_delta, filler.module_identity, filler.name, values, result, true, span, program, environment, ^check)
+}
+
+// A generic call of the Core function that fills `role`, instantiated with
+// `type_args`, on checked arguments `values` and typed `result`.
+sema_call_core_role_generic: fn(type_delta: ^[InternerDelta], role: String, type_args: [TypeID], values: [TExpr], result: TypeID, span: Span, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> TExpr? {
+    target: sema_call_core_role_target(^type_delta, role, type_args, span, environment, program, ^check.diagnostics) ?? return None
+    params: sema_call_params_from_type(program.registration_graph.interner, type_delta, target.signature) ?? return None
+    source_args: sema_call_core_source_arguments(^type_delta, values, params, program, environment, check)
+    callee: sema_call_callee_decl(program, target.symbol.id, span, ^check.diagnostics) ?? return None
+    Val(sema_tree_node(program.registration_graph.interner, type_delta, result, TExprKind.Call{callee: callee, type_args: type_args, args: source_args}, span))
 }
 
 // The checked source target of the Core function that fills `role`, with

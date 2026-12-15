@@ -6,7 +6,7 @@
 // conflict, while guards and fallback paths call jet_rt_native_cell_*
 // (JetRuntime Shared.jet). Element descriptors and helpers are
 // BuildRuntimeMeta.jet's.
-use jet_foundation.[AccessConvention, BodyHandleOp, BodyLambda, BodyTree, NameTable, Span, SymbolID, TFailureCarrier, TLocal, TYPE_ID_BOOL, TYPE_ID_I64, TypeID, TypeIDTupleField, TypeView, body_each_expr_child, body_each_stmt_child, body_node_index, body_stmt, body_type, name_find, name_intern, symbol_key, symbol_none, type_is_none, type_name_is_confined_shared, type_none, type_view]
+use jet_foundation.[AccessConvention, BodyHandleOp, BodyLambda, BodyTree, IR_LEDGER_ESCAPE, NameTable, Span, SymbolID, TFailureCarrier, TLocal, TYPE_ID_BOOL, TYPE_ID_I64, TypeID, TypeIDTupleField, TypeView, body_each_expr_child, body_each_stmt_child, body_node_index, body_stmt, body_type, name_find, name_intern, symbol_key, symbol_none, type_is_none, type_name_is_confined_shared, type_none, type_view]
 
 // Shared Cell104 field offsets (JetRuntime/Source/Shared.jet).
 // Local `Cell<T>` shares the 104-byte `Cell104` header layout with `Shared<T>`
@@ -63,8 +63,8 @@ ir_shared_new: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, inputs: [Int], shar
     }
     // Any task the cell reaches may take a Sender out of it, past the
     // runtime's sender ledger (Channel.jet jet_rt_native_sender_escape).
-    if type_is_none(cell_inner) && ir_type_carries_sender(^m, p, inner, 0) {
-        _: ir_runtime(^m, ^b, "jet_rt_native_sender_escape", [Int]{}, -1)
+    if type_is_none(cell_inner) && ir_type_carries_ledgered(^m, p, inner, 0) {
+        _: ir_runtime(^m, ^b, IR_LEDGER_ESCAPE, [Int]{}, -1)
     }
     ir_runtime(^m, ^b, "jet_rt_native_shared_new", [Int]{slot, meta, drop}, row)
 }
@@ -612,7 +612,7 @@ ir_cell_access_inline: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, result_ty: 
             _: ir_runtime(^m, ^b, "jet_reactive_edit_enter", [Int]{shared}, -1)
         } else if !suppress_track && !info.uses_slots {
             slot_word: ir_word_const(^m, ^b, -1)
-            key_word: if !type_is_none(ir_pool_inner(m, p, result_ty)) { 0 } else { info.field_key }
+            key_word: if !type_is_none(ir_lineage_slots_inner(m, p, result_ty)) { 0 } else { info.field_key }
             field_word: ir_word_const(^m, ^b, key_word)
             _: ir_runtime(^m, ^b, "jet_reactive_track_key", [Int]{shared, slot_word, field_word}, -1)
         }
@@ -877,7 +877,7 @@ ir_shared_read_on: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, result_ty: Type
                 // A standalone read copying a whole `Slots<T>` out of a cell
                 // (e.g. `helper(town.people, id)`) depends on any slot change
                 // on that cell, so subscribe with wildcard field 0.
-                key_word: if !type_is_none(ir_pool_inner(m, p, result_ty)) { 0 } else { info.field_key }
+                key_word: if !type_is_none(ir_lineage_slots_inner(m, p, result_ty)) { 0 } else { info.field_key }
                 field_word: ir_word_const(^m, ^b, key_word)
                 _: ir_runtime(^m, ^b, "jet_reactive_track_key", [Int]{shared, slot_word, field_word}, -1)
             }
@@ -1200,7 +1200,7 @@ ir_shared_access_info: fn(_m: IRModule, p: IRProgram, b: IRBuilder, callback_nod
     if node.kind == .Lambda(executable) {
         if b.row != None {
             ^work: [Int]{}
-            ir_pool_reactive_collect_lambda(ir_builder_body(p, b.row)[0].tree, executable, ^work)
+            ir_slots_reactive_collect_lambda(ir_builder_body(p, b.row)[0].tree, executable, ^work)
             if ir_shared_expr_uses_slots(p, ir_builder_body(p, b.row)[0].tree, ^work) {
                 return IRSharedAccessInfo{uses_slots: true, field_key: 0}
             }
@@ -1412,25 +1412,25 @@ ir_shared_untracked: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, result_ty: Ty
 // When `receiver` is a desugared `shared.read`/`cell.read` of a `Slots` field
 // (e.g. `town.people`), `key` is the stable `Shared<T>`/`Cell<T>` handle rather
 // than the ephemeral stack copy returned by `shared.read`.
-IRPoolSource: struct {
+IRSlotsSource: struct {
     pool: Int,
     key: Int,
     release_key: Bool,
 }
 
-ir_pool_unwrap_expr: fn(p: IRProgram, b: IRBuilder, expr: Int) -> Int {
+ir_slots_unwrap_expr: fn(p: IRProgram, b: IRBuilder, expr: Int) -> Int {
     if expr == -1 { return -1 }
     node: ir_body_node(p, b, expr)
-    if node.kind == .Borrow(inner, _) { return ir_pool_unwrap_expr(p, b, inner) }
-    if node.kind == .Move(inner) { return ir_pool_unwrap_expr(p, b, inner) }
-    if node.kind == .Clone(inner, _) { return ir_pool_unwrap_expr(p, b, inner) }
-    if node.kind == .ExplicitCopy(inner) { return ir_pool_unwrap_expr(p, b, inner) }
-    if node.kind == .MaterializeView(inner) { return ir_pool_unwrap_expr(p, b, inner) }
+    if node.kind == .Borrow(inner, _) { return ir_slots_unwrap_expr(p, b, inner) }
+    if node.kind == .Move(inner) { return ir_slots_unwrap_expr(p, b, inner) }
+    if node.kind == .Clone(inner, _) { return ir_slots_unwrap_expr(p, b, inner) }
+    if node.kind == .ExplicitCopy(inner) { return ir_slots_unwrap_expr(p, b, inner) }
+    if node.kind == .MaterializeView(inner) { return ir_slots_unwrap_expr(p, b, inner) }
     expr
 }
 
-ir_pool_eval_source: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, receiver: Int, span: Span) -> IRPoolSource {
-    unwrapped: ir_pool_unwrap_expr(p, b, receiver)
+ir_slots_eval_source: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, receiver: Int, span: Span) -> IRSlotsSource {
+    unwrapped: ir_slots_unwrap_expr(p, b, receiver)
     if unwrapped != -1 {
         node: ir_body_node(p, b, unwrapped)
         if node.kind == .HostCall(call) {
@@ -1441,22 +1441,22 @@ ir_pool_eval_source: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, receiver: Int
                 if is_shared || is_cell {
                     shared_val: ir_expr(^m, p, ^b, shared_recv)
                     if ir_failed(b) || shared_val < 0 {
-                        return IRPoolSource{pool: -1, key: -1, release_key: false}
+                        return IRSlotsSource{pool: -1, key: -1, release_key: false}
                     }
                     runtime: if is_cell { "jet_rt_native_cell_read" } else { "jet_rt_native_shared_read" }
                     pool_ty: ir_ty(^m, p, b, unwrapped)
                     pool_val: ir_shared_read_on(^m, p, ^b, pool_ty, shared_val, shared_ty, args, method, runtime, true, false, span)
                     if ir_failed(b) || pool_val < 0 {
                         ir_release(m, ^b, shared_val)
-                        return IRPoolSource{pool: -1, key: -1, release_key: false}
+                        return IRSlotsSource{pool: -1, key: -1, release_key: false}
                     }
-                    return IRPoolSource{pool: pool_val, key: shared_val, release_key: true}
+                    return IRSlotsSource{pool: pool_val, key: shared_val, release_key: true}
                 }
             }
         }
     }
     pool: ir_expr(^m, p, ^b, receiver)
-    IRPoolSource{pool: pool, key: pool, release_key: false}
+    IRSlotsSource{pool: pool, key: pool, release_key: false}
 }
 
 ir_reactive_field_key: fn(name: String) -> Int {
@@ -1467,7 +1467,7 @@ ir_reactive_field_key: fn(name: String) -> Int {
     hash | 1
 }
 
-ir_pool_reactive_shared_inner_in: fn(table: Interner, ty: TypeID) -> TypeID {
+ir_slots_reactive_shared_inner_in: fn(table: Interner, ty: TypeID) -> TypeID {
     if type_view(table, ir_interner_untag(table, ty)) == {
         .Shared(inner) -> inner
         .Apply(name, args) -> if (type_name_is_confined_shared(name) || name == "Shared.Weak" || name == "SharedGuard") && args.len() == 1 { args[0] } else { type_none() }
@@ -1475,16 +1475,16 @@ ir_pool_reactive_shared_inner_in: fn(table: Interner, ty: TypeID) -> TypeID {
     }
 }
 
-ir_pool_reactive_note_type: fn(p: IRProgram, generics: NameTable, ty: TypeID, facts: ^IRPoolFacts) {
+ir_slots_reactive_note_type: fn(p: IRProgram, generics: NameTable, ty: TypeID, facts: ^IRPoolFacts) {
     if type_is_none(ty) { return }
-    if ir_pool_open(p, generics, ty) {
+    if ir_lineage_open(p, generics, ty) {
         facts.reactive_open = true
         return
     }
     _: name_intern(^facts.reactive_types, ir_trait_identity_in(p, ty))
 }
 
-ir_pool_reactive_collect_lambda: fn(tree: BodyTree, executable: BodyLambda, work: ^[Int]) {
+ir_slots_reactive_collect_lambda: fn(tree: BodyTree, executable: BodyLambda, work: ^[Int]) {
     if executable.executable == {
         .Expr(value) -> work.push(value)
         .Block(body) -> {
@@ -1495,7 +1495,7 @@ ir_pool_reactive_collect_lambda: fn(tree: BodyTree, executable: BodyLambda, work
     }
 }
 
-ir_pool_reactive_walk_exprs: fn(p: IRProgram, generics: NameTable, tree: BodyTree, work: ^[Int], facts: ^IRPoolFacts, pending_fns: ^[Int]) {
+ir_slots_reactive_walk_exprs: fn(p: IRProgram, generics: NameTable, tree: BodyTree, work: ^[Int], facts: ^IRPoolFacts, pending_fns: ^[Int]) {
     loop work.len() > 0 {
         id: work.pop() ?? break
         idx: body_node_index(tree, id)
@@ -1510,24 +1510,24 @@ ir_pool_reactive_walk_exprs: fn(p: IRProgram, generics: NameTable, tree: BodyTre
         }
         if node.kind == .PoolSlot(pool, _, _, _, _, _) {
             el: ir_slots_element_in(p.interner, body_type(p.interner, tree, pool))
-            ir_pool_reactive_note_type(p, generics, el, ^facts)
+            ir_slots_reactive_note_type(p, generics, el, ^facts)
         } else if node.kind == .Index(base, _, kind, _, _, _) && kind == .Get {
             el: ir_slots_element_in(p.interner, body_type(p.interner, tree, base))
-            ir_pool_reactive_note_type(p, generics, el, ^facts)
+            ir_slots_reactive_note_type(p, generics, el, ^facts)
         } else if node.kind == .SharedGuardValue(guard) {
-            inner: ir_pool_reactive_shared_inner_in(p.interner, body_type(p.interner, tree, guard))
-            ir_pool_reactive_note_type(p, generics, inner, ^facts)
+            inner: ir_slots_reactive_shared_inner_in(p.interner, body_type(p.interner, tree, guard))
+            ir_slots_reactive_note_type(p, generics, inner, ^facts)
         } else if node.kind == .HostCall(call) {
             if call == .Method(receiver, method, _) {
                 recv_ty: body_type(p.interner, tree, receiver)
                 if method == {
                     "get" | "has" | "ids" | "len" -> {
                         el: ir_slots_element_in(p.interner, recv_ty)
-                        ir_pool_reactive_note_type(p, generics, el, ^facts)
+                        ir_slots_reactive_note_type(p, generics, el, ^facts)
                     }
                     "shared.read" | "shared.read_txn" | "cell.read" | "guard_read" | "try_guard_read" | "capture" | "upgrade" -> {
-                        inner: ir_pool_reactive_shared_inner_in(p.interner, recv_ty)
-                        ir_pool_reactive_note_type(p, generics, inner, ^facts)
+                        inner: ir_slots_reactive_shared_inner_in(p.interner, recv_ty)
+                        ir_slots_reactive_note_type(p, generics, inner, ^facts)
                     }
                     else -> {}
                 }
@@ -1557,14 +1557,14 @@ ir_pool_reactive_walk_exprs: fn(p: IRProgram, generics: NameTable, tree: BodyTre
     }
 }
 
-ir_pool_reactive_call_root: fn(p: IRProgram, callee: DeclID) -> Bool {
+ir_slots_reactive_call_root: fn(p: IRProgram, callee: DeclID) -> Bool {
     row: ir_decl_row(p, callee)
     if row < 0 { return false }
     key: p.functions[row].key
     key == "<corelib>/core.reactive.derived" || key == "<corelib>/core.reactive.computed" || key == "<corelib>/core.reactive.autorun"
 }
 
-ir_pool_reactive_has_roots: fn(p: IRProgram) -> Bool {
+ir_slots_reactive_has_roots: fn(p: IRProgram) -> Bool {
     loop function in p.functions {
         if function.key.starts_with("<corelib>/core.reactive.") { skip }
         loop stmt in function.tree.stmts {
@@ -1576,15 +1576,15 @@ ir_pool_reactive_has_roots: fn(p: IRProgram) -> Bool {
                     return true
                 }
             } else if node.kind == .Call(callee, _, _) {
-                if ir_pool_reactive_call_root(p, callee) { return true }
+                if ir_slots_reactive_call_root(p, callee) { return true }
             }
         }
     }
     false
 }
 
-ir_pool_reactive_facts: fn(p: IRProgram, generics: NameTable, facts: ^IRPoolFacts) {
-    if !ir_pool_reactive_has_roots(p) { return }
+ir_slots_reactive_facts: fn(p: IRProgram, generics: NameTable, facts: ^IRPoolFacts) {
+    if !ir_slots_reactive_has_roots(p) { return }
     facts.has_reactive = true
     ^visited: [loop _ in 0..<p.functions.len() { false }]
     ^pending_fns: [Int]{}
@@ -1593,23 +1593,23 @@ ir_pool_reactive_facts: fn(p: IRProgram, generics: NameTable, facts: ^IRPoolFact
         ^work: [Int]{}
         loop stmt in p.functions[fn_idx].tree.stmts {
             if stmt == .Reactive(executable, _) {
-                ir_pool_reactive_collect_lambda(p.functions[fn_idx].tree, executable, ^work)
+                ir_slots_reactive_collect_lambda(p.functions[fn_idx].tree, executable, ^work)
             }
         }
         loop node in p.functions[fn_idx].tree.nodes {
             if node.kind == .CoreClosureCall(kind) {
                 if kind == {
                     .ReactiveDerived(executable) | .ReactiveEffect(executable) | .UIReactiveRender(executable) -> {
-                        ir_pool_reactive_collect_lambda(p.functions[fn_idx].tree, executable, ^work)
+                        ir_slots_reactive_collect_lambda(p.functions[fn_idx].tree, executable, ^work)
                     }
                     .Spawn(_, _, _, _) | .UIClickSlot(_) | .UIDropSlot(_) -> {}
                 }
             } else if node.kind == .Call(callee, _, args) {
-                if ir_pool_reactive_call_root(p, callee) {
+                if ir_slots_reactive_call_root(p, callee) {
                     loop arg in args {
                         arg_node: p.functions[fn_idx].tree.nodes[arg.value]
                         if arg_node.kind == .Lambda(executable) {
-                            ir_pool_reactive_collect_lambda(p.functions[fn_idx].tree, executable, ^work)
+                            ir_slots_reactive_collect_lambda(p.functions[fn_idx].tree, executable, ^work)
                         } else {
                             work.push(arg.value)
                         }
@@ -1618,7 +1618,7 @@ ir_pool_reactive_facts: fn(p: IRProgram, generics: NameTable, facts: ^IRPoolFact
             }
         }
         if work.len() > 0 {
-            ir_pool_reactive_walk_exprs(p, generics, p.functions[fn_idx].tree, ^work, ^facts, ^pending_fns)
+            ir_slots_reactive_walk_exprs(p, generics, p.functions[fn_idx].tree, ^work, ^facts, ^pending_fns)
         }
     }
     loop pending_fns.len() > 0 {
@@ -1630,7 +1630,7 @@ ir_pool_reactive_facts: fn(p: IRProgram, generics: NameTable, facts: ^IRPoolFact
             body_each_stmt_child(p.functions[fn_row].tree, stmt, fn(^work, child: Int) { work.push(child) })
         }
         if work.len() > 0 {
-            ir_pool_reactive_walk_exprs(p, generics, p.functions[fn_row].tree, ^work, ^facts, ^pending_fns)
+            ir_slots_reactive_walk_exprs(p, generics, p.functions[fn_row].tree, ^work, ^facts, ^pending_fns)
         }
     }
 }
@@ -1646,14 +1646,14 @@ ir_reactive_type_tracked: fn(m: IRModule, p: IRProgram, ty: TypeID) -> Bool {
         if p.pools.reactive_open { return true }
         return name_find(p.pools.reactive_types, identity) != None
     }
-    if !ir_pool_reactive_has_roots(p) { return false }
-    ^tmp: ir_pool_facts_none()
-    ir_pool_reactive_facts(p, ir_pool_generic_names(p), ^tmp)
+    if !ir_slots_reactive_has_roots(p) { return false }
+    ^tmp: ir_lineage_facts_none()
+    ir_slots_reactive_facts(p, ir_lineage_generic_names(p), ^tmp)
     if tmp.reactive_open { return true }
     name_find(tmp.reactive_types, identity) != None
 }
 
-ir_pool_slot_node_id: fn(p: IRProgram, b: IRBuilder, pool_node: Int, id_node: Int) -> Int {
+ir_slots_slot_node_id: fn(p: IRProgram, b: IRBuilder, pool_node: Int, id_node: Int) -> Int {
     if b.row != None {
         loop node in ir_builder_body(p, b.row)[0].tree.nodes {
             if node.kind == .PoolSlot(pool, id, _, _, _, _) && pool == pool_node && id == id_node {
@@ -1669,7 +1669,7 @@ ir_pool_slot_node_id: fn(p: IRProgram, b: IRBuilder, pool_node: Int, id_node: In
     -1
 }
 
-ir_pool_get_node_id: fn(p: IRProgram, b: IRBuilder, pool_node: Int, id_node: Int) -> Int {
+ir_slots_get_node_id: fn(p: IRProgram, b: IRBuilder, pool_node: Int, id_node: Int) -> Int {
     if b.row != None {
         loop node in ir_builder_body(p, b.row)[0].tree.nodes {
             if node.kind == .HostCall(call) {
@@ -1689,28 +1689,28 @@ ir_pool_get_node_id: fn(p: IRProgram, b: IRBuilder, pool_node: Int, id_node: Int
     -1
 }
 
-ir_pool_wraps_node: fn(p: IRProgram, b: IRBuilder, expr: Int, target: Int) -> Bool {
+ir_slots_wraps_node: fn(p: IRProgram, b: IRBuilder, expr: Int, target: Int) -> Bool {
     if expr == target { return true }
     if expr == -1 { return false }
     node: ir_body_node(p, b, expr)
-    if node.kind == .Borrow(inner, _) { return ir_pool_wraps_node(p, b, inner, target) }
-    if node.kind == .Deref(inner) { return ir_pool_wraps_node(p, b, inner, target) }
-    if node.kind == .Move(inner) { return ir_pool_wraps_node(p, b, inner, target) }
-    if node.kind == .Clone(inner, _) { return ir_pool_wraps_node(p, b, inner, target) }
-    if node.kind == .ExplicitCopy(inner) { return ir_pool_wraps_node(p, b, inner, target) }
-    if node.kind == .MaterializeView(inner) { return ir_pool_wraps_node(p, b, inner, target) }
-    if node.kind == .OrFallback(inner, _, _) { return ir_pool_wraps_node(p, b, inner, target) }
-    if node.kind == .Try(inner, _, _) { return ir_pool_wraps_node(p, b, inner, target) }
-    if node.kind == .TryWithContext(inner, _, _, _, _, _) { return ir_pool_wraps_node(p, b, inner, target) }
+    if node.kind == .Borrow(inner, _) { return ir_slots_wraps_node(p, b, inner, target) }
+    if node.kind == .Deref(inner) { return ir_slots_wraps_node(p, b, inner, target) }
+    if node.kind == .Move(inner) { return ir_slots_wraps_node(p, b, inner, target) }
+    if node.kind == .Clone(inner, _) { return ir_slots_wraps_node(p, b, inner, target) }
+    if node.kind == .ExplicitCopy(inner) { return ir_slots_wraps_node(p, b, inner, target) }
+    if node.kind == .MaterializeView(inner) { return ir_slots_wraps_node(p, b, inner, target) }
+    if node.kind == .OrFallback(inner, _, _) { return ir_slots_wraps_node(p, b, inner, target) }
+    if node.kind == .Try(inner, _, _) { return ir_slots_wraps_node(p, b, inner, target) }
+    if node.kind == .TryWithContext(inner, _, _, _, _, _) { return ir_slots_wraps_node(p, b, inner, target) }
     if node.kind == .HostCall(call) {
         if call == .OptionProbe(inner, kind) && kind == .Unwrap {
-            return ir_pool_wraps_node(p, b, inner, target)
+            return ir_slots_wraps_node(p, b, inner, target)
         }
     }
     false
 }
 
-ir_pool_parent_field_key: fn(p: IRProgram, b: IRBuilder, child_node: Int) -> Int {
+ir_slots_parent_field_key: fn(p: IRProgram, b: IRBuilder, child_node: Int) -> Int {
     if child_node == -1 { return 0 }
     child: ir_body_node(p, b, child_node)
     if child.kind == .PoolSlot(_, _, _, field, _, _) {
@@ -1718,57 +1718,57 @@ ir_pool_parent_field_key: fn(p: IRProgram, b: IRBuilder, child_node: Int) -> Int
     }
     if b.row != None {
         loop node in ir_builder_body(p, b.row)[0].tree.nodes {
-            if node.kind == .Field(base, field) && ir_pool_wraps_node(p, b, base, child_node) {
+            if node.kind == .Field(base, field) && ir_slots_wraps_node(p, b, base, child_node) {
                 return ir_reactive_field_key(field.name)
             }
-            if node.kind == .OptField(base, member, _) && ir_pool_wraps_node(p, b, base, child_node) {
+            if node.kind == .OptField(base, member, _) && ir_slots_wraps_node(p, b, base, child_node) {
                 return ir_reactive_field_key(member)
             }
         }
     }
     loop node in b.made.nodes {
-        if node.kind == .Field(base, field) && ir_pool_wraps_node(p, b, base, child_node) {
+        if node.kind == .Field(base, field) && ir_slots_wraps_node(p, b, base, child_node) {
             return ir_reactive_field_key(field.name)
         }
-        if node.kind == .OptField(base, member, _) && ir_pool_wraps_node(p, b, base, child_node) {
+        if node.kind == .OptField(base, member, _) && ir_slots_wraps_node(p, b, base, child_node) {
             return ir_reactive_field_key(member)
         }
     }
     0
 }
 
-ir_pool_same_local: fn(a: TLocal, b: TLocal) -> Bool {
+ir_slots_same_local: fn(a: TLocal, b: TLocal) -> Bool {
     if a.symbol_id == .Val(sa) && b.symbol_id == .Val(sb) {
         return sa.id == sb.id
     }
     a.name == b.name
 }
 
-ir_pool_local_leaf: fn(p: IRProgram, b: IRBuilder, expr: Int, target: TLocal) -> Int {
+ir_slots_local_leaf: fn(p: IRProgram, b: IRBuilder, expr: Int, target: TLocal) -> Int {
     if expr == -1 { return -1 }
     node: ir_body_node(p, b, expr)
     if node.kind == .Local(local) {
-        return if ir_pool_same_local(local, target) { node.id } else { -1 }
+        return if ir_slots_same_local(local, target) { node.id } else { -1 }
     }
-    if node.kind == .Borrow(inner, _) { return ir_pool_local_leaf(p, b, inner, target) }
-    if node.kind == .Deref(inner) { return ir_pool_local_leaf(p, b, inner, target) }
-    if node.kind == .Move(inner) { return ir_pool_local_leaf(p, b, inner, target) }
-    if node.kind == .Clone(inner, _) { return ir_pool_local_leaf(p, b, inner, target) }
-    if node.kind == .ExplicitCopy(inner) { return ir_pool_local_leaf(p, b, inner, target) }
-    if node.kind == .MaterializeView(inner) { return ir_pool_local_leaf(p, b, inner, target) }
+    if node.kind == .Borrow(inner, _) { return ir_slots_local_leaf(p, b, inner, target) }
+    if node.kind == .Deref(inner) { return ir_slots_local_leaf(p, b, inner, target) }
+    if node.kind == .Move(inner) { return ir_slots_local_leaf(p, b, inner, target) }
+    if node.kind == .Clone(inner, _) { return ir_slots_local_leaf(p, b, inner, target) }
+    if node.kind == .ExplicitCopy(inner) { return ir_slots_local_leaf(p, b, inner, target) }
+    if node.kind == .MaterializeView(inner) { return ir_slots_local_leaf(p, b, inner, target) }
     -1
 }
 
-ir_pool_lambda_captures_local: fn(lam: BodyLambda, target: TLocal) -> Bool {
+ir_slots_lambda_captures_local: fn(lam: BodyLambda, target: TLocal) -> Bool {
     loop cap in lam.captures {
-        if ir_pool_same_local(cap.local, target) || cap.source == target.name {
+        if ir_slots_same_local(cap.local, target) || cap.source == target.name {
             return true
         }
     }
     false
 }
 
-ir_pool_push_unique: fn(items: ^[Int], value: Int) {
+ir_slots_push_unique: fn(items: ^[Int], value: Int) {
     loop existing in items {
         if existing == value { return }
     }
@@ -1779,39 +1779,39 @@ ir_pool_push_unique: fn(items: ^[Int], value: Int) {
 // `Slots[id]` lookup (e.g. `person: town.people.get(who) ?? return "nobody"`
 // followed by `person.parent`). Returns `[0]` (wildcard) whenever the local
 // escapes whole, is mutated, is captured by a closure, or reads no field.
-ir_pool_local_field_keys: fn(p: IRProgram, b: IRBuilder, local: TLocal) -> [Int] {
+ir_slots_local_field_keys: fn(p: IRProgram, b: IRBuilder, local: TLocal) -> [Int] {
     if local.mutable || b.row == None { return [Int]{0} }
     ^keys: [Int]{}
     ^consumed: [Int]{}
     loop node in ir_builder_body(p, b.row)[0].tree.nodes {
         if node.kind == .Field(base, field) {
-            leaf: ir_pool_local_leaf(p, b, base, local)
+            leaf: ir_slots_local_leaf(p, b, base, local)
             if leaf != -1 {
-                ir_pool_push_unique(^keys, ir_reactive_field_key(field.name))
+                ir_slots_push_unique(^keys, ir_reactive_field_key(field.name))
                 consumed.push(leaf)
             }
         } else if node.kind == .OptField(base, member, _) {
-            leaf: ir_pool_local_leaf(p, b, base, local)
+            leaf: ir_slots_local_leaf(p, b, base, local)
             if leaf != -1 {
-                ir_pool_push_unique(^keys, ir_reactive_field_key(member))
+                ir_slots_push_unique(^keys, ir_reactive_field_key(member))
                 consumed.push(leaf)
             }
         } else if node.kind == .RawAddressOf(place) {
-            if place == .Local(l) && ir_pool_same_local(l, local) {
+            if place == .Local(l) && ir_slots_same_local(l, local) {
                 return [Int]{0}
             }
         } else if node.kind == .Lambda(lam) {
-            if ir_pool_lambda_captures_local(lam, local) { return [Int]{0} }
+            if ir_slots_lambda_captures_local(lam, local) { return [Int]{0} }
         } else if node.kind == .CoreClosureCall(kind) {
             captured: if kind == {
-                .Spawn(_, _, _, lam) | .UIClickSlot(lam) | .UIDropSlot(lam) | .ReactiveDerived(lam) | .ReactiveEffect(lam) | .UIReactiveRender(lam) -> ir_pool_lambda_captures_local(lam, local)
+                .Spawn(_, _, _, lam) | .UIClickSlot(lam) | .UIDropSlot(lam) | .ReactiveDerived(lam) | .ReactiveEffect(lam) | .UIReactiveRender(lam) -> ir_slots_lambda_captures_local(lam, local)
             }
             if captured { return [Int]{0} }
         } else if node.kind == .SharedGuardWait(_, _, lam) {
-            if ir_pool_lambda_captures_local(lam, local) { return [Int]{0} }
+            if ir_slots_lambda_captures_local(lam, local) { return [Int]{0} }
         } else if node.kind == .FnValue(kind) {
             if kind == .NamedFn(_, lam_opt) {
-                if lam_opt == .Val(lam) && ir_pool_lambda_captures_local(lam, local) {
+                if lam_opt == .Val(lam) && ir_slots_lambda_captures_local(lam, local) {
                     return [Int]{0}
                 }
             }
@@ -1819,15 +1819,15 @@ ir_pool_local_field_keys: fn(p: IRProgram, b: IRBuilder, local: TLocal) -> [Int]
     }
     loop stmt in ir_builder_body(p, b.row)[0].tree.stmts {
         if stmt == .Assign(place, _, _, _, _) {
-            if place == .Local(l) && ir_pool_same_local(l, local) {
+            if place == .Local(l) && ir_slots_same_local(l, local) {
                 return [Int]{0}
             }
         } else if stmt == .Reactive(lam, _) {
-            if ir_pool_lambda_captures_local(lam, local) { return [Int]{0} }
+            if ir_slots_lambda_captures_local(lam, local) { return [Int]{0} }
         }
     }
     loop node in ir_builder_body(p, b.row)[0].tree.nodes {
-        if node.kind == .Local(l) && ir_pool_same_local(l, local) {
+        if node.kind == .Local(l) && ir_slots_same_local(l, local) {
             ^found: false
             loop used_id in consumed {
                 if used_id == node.id {
@@ -1842,14 +1842,14 @@ ir_pool_local_field_keys: fn(p: IRProgram, b: IRBuilder, local: TLocal) -> [Int]
     keys
 }
 
-ir_pool_parent_field_keys: fn(p: IRProgram, b: IRBuilder, child_node: Int) -> [Int] {
+ir_slots_parent_field_keys: fn(p: IRProgram, b: IRBuilder, child_node: Int) -> [Int] {
     if child_node == -1 { return [Int]{0} }
-    direct: ir_pool_parent_field_key(p, b, child_node)
+    direct: ir_slots_parent_field_key(p, b, child_node)
     if direct != 0 { return [Int]{direct} }
     if b.row != None {
         loop stmt in ir_builder_body(p, b.row)[0].tree.stmts {
-            if stmt == .Let(local, _, init, _) && ir_pool_wraps_node(p, b, init, child_node) {
-                return ir_pool_local_field_keys(p, b, local)
+            if stmt == .Let(local, _, init, _) && ir_slots_wraps_node(p, b, init, child_node) {
+                return ir_slots_local_field_keys(p, b, local)
             }
         }
     }
@@ -1962,8 +1962,8 @@ ir_shared_reactive_method: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, ty: Typ
         }
         return Val(ir_fail_slot(^b, span, "untracked access with {args.len()} arguments"))
     }
-    if !type_is_none(ir_pool_inner(m, p, receiver_ty)) && args.len() == 1 {
-        return Val(ir_pool_peek(^m, p, ^b, receiver, args[0], span))
+    if !type_is_none(ir_lineage_slots_inner(m, p, receiver_ty)) && args.len() == 1 {
+        return Val(ir_slots_peek(^m, p, ^b, receiver, args[0], span))
     }
     None
 }

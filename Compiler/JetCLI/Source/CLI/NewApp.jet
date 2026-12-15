@@ -10,9 +10,10 @@
 // reuses the number its receipt recorded.
 use {
     textparse: core.text.parse
+    unicode: core.text
     cli_files: core.files
     jet_driver.[JetDriverVerbOutput, JET_DRIVER_EXIT_OK, JET_DRIVER_EXIT_USAGE]
-    jet_foundation.[JET_CLI_FLAGS, app_route_file_address, sema_casing_acronym_name, sema_casing_pascal_words, sema_casing_split_words, sha256_hex]
+    jet_foundation.[JET_CLI_FLAGS, sema_casing_acronym_name, sema_casing_is_alphanumeric, sema_casing_pascal_words, sema_casing_split_words, sha256_hex]
 }
 
 // Whether `name` is the kind of an app generator, not a project name.
@@ -179,12 +180,67 @@ jet_cli_new_app_route: fn(address: String) -> JetCLINewAppRoute {
         }
     }
     relative: if parts.len() == 0 { "Index.jet" } else { "{parts.join("/")}.jet" }
-    answered: app_route_file_address(relative)
+    answered: jet_cli_new_app_route_address(relative)
     if answered.bad_part != None || answered.path != address {
         return jet_cli_new_app_route_problem("`{address}` has no page file of its own: file routing serves `Routes/{relative}` at `{answered.path}`")
     }
     key: if parts.len() == 0 { "index" } else { parts.join("-").to_ascii_lower() }
     JetCLINewAppRoute{file: "Routes/{relative}", key: key, title: title, problem: ""}
+}
+
+priv jet_cli_new_app_route_address: fn(relative: String) -> {path: String, bad_part: String?} {
+    stem: if relative.ends_with(".jet") { relative.slice(0, relative.len() - 4) } else { "{relative}" }
+    ^parts: [String]{}
+    loop part in stem.split("/") {
+        if part != "" { parts.push(part) }
+    }
+    if parts.len() > 0 {
+        last: jet_cli_new_app_route_words(parts[parts.len() - 1])
+        if last == "index" || last == "page" { ^_: parts.pop() }
+    }
+    if parts.len() == 0 { return {path: "/", bad_part: None} }
+    ^path: ""
+    loop part in parts {
+        if !part.contains("[") && !part.contains("]") {
+            path = "{path}/{jet_cli_new_app_route_words(part)}"
+            skip
+        }
+        if !part.starts_with("[") || !part.ends_with("]") || part.len() < 3 {
+            return {path: "", bad_part: Val(part)}
+        }
+        name: part.slice(1, part.len() - 1)
+        loop scalar in unicode.scalars(name) {
+            if !sema_casing_is_alphanumeric(scalar) && scalar != "_" {
+                return {path: "", bad_part: Val(part)}
+            }
+        }
+        ^words: [String]{}
+        loop word in sema_casing_split_words(name) { words.push(word.to_lower()) }
+        path = "{path}/:{words.join("_")}"
+    }
+    {path: path, bad_part: None}
+}
+
+priv jet_cli_new_app_route_words: fn(component: String) -> String {
+    ^out: ""
+    ^run_value: ""
+    loop scalar in unicode.scalars(component) {
+        if sema_casing_is_alphanumeric(scalar) || scalar == "_" || scalar == "-" {
+            run_value = "{run_value}{scalar}"
+            skip
+        }
+        out = "{out}{jet_cli_new_app_route_run_words(run_value)}{scalar.to_lower()}"
+        run_value = ""
+    }
+    "{out}{jet_cli_new_app_route_run_words(run_value)}"
+}
+
+priv jet_cli_new_app_route_run_words: fn(run_value: String) -> String {
+    ^words: [String]{}
+    loop piece in run_value.split("-") {
+        loop word in sema_casing_split_words(piece) { words.push(word.to_lower()) }
+    }
+    words.join("-")
 }
 
 // The body of a Jet string literal holding `sql`, or None when the SQL holds

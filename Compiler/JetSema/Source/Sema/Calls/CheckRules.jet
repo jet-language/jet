@@ -263,17 +263,40 @@ sema_call_rules_hear: fn(type_delta: ^[InternerDelta], tables: ASTTables,
     ^hearing: SemaCallRuleHearing{from: check.context.comptime_body_sources.len()}
     sema_sync_own_names(^check)
     owner: sema_scope_function_owner_key(check.scopes)
-    site_owner: if site == "" { "{owner}" } else { "{owner}.{site}" }
-    table: if receiver == .Val(written) { sema_rule_table(program.registration_graph.interner.names, tables, written, owner, ^check) } else { "{owner}" }
-    if receiver != None && site == "" {
+    ^effective_site: "{site}"
+    ^effective_name_span: name_span
+    ^effective_receiver_span: receiver_span
+    ^in_lowering: false
+    if check.scopes.lowering_rules.len() > 0 {
+        top_rule: check.scopes.lowering_rules[check.scopes.lowering_rules.len() - 1]
+        if top_rule.in_splice == 0 {
+            in_lowering = true
+            effective_site = if site == "" { "lower.{top_rule.call_span.start}.{name_span.start}" } else { "{site}.lower.{top_rule.call_span.start}.{name_span.start}" }
+            effective_name_span = top_rule.call_span
+            if top_rule.receiver_span == .Val(rspan) { effective_receiver_span = rspan }
+        }
+    }
+    site_owner: if effective_site == "" { "{owner}" } else { "{owner}.{effective_site}" }
+    ^table: if receiver == .Val(written) { sema_rule_table(program.registration_graph.interner.names, tables, written, owner, ^check) } else { "{owner}" }
+    if in_lowering && receiver != None {
+        loop (index, at) in check.context.rule_tables.calls_at {
+            if at == effective_name_span.start {
+                table = "{check.context.rule_tables.call_tables[index]}"
+                break
+            }
+        }
+    }
+    if receiver != None && effective_site == "" {
         check.context.rule_tables.calls_at.push(name_span.start)
         check.context.rule_tables.call_tables.push("{table}")
     }
-    ^end: name_span.end
-    loop argument in args { end = argument.span.end }
-    span: Span{start: name_span.start, end: end}
+    ^end: effective_name_span.end
+    if !in_lowering {
+        loop argument in args { end = argument.span.end }
+    }
+    span: Span{start: effective_name_span.start, end: end}
     waiting: [loop index in 0..<rules.len() {
-        if sema_comptime_body_value_find_in(check.context, environment, environment.module_identity, site_owner, rules[index].span, name_span) == .Val(landed) {
+        if sema_comptime_body_value_find_in(check.context, environment, environment.module_identity, site_owner, rules[index].span, effective_name_span) == .Val(landed) {
             if rules[index].lowers {
                 if landed.value == .Present(lowered) && hearing.lowering == None {
                     hearing.lowering = Val(lowered)
@@ -297,12 +320,12 @@ sema_call_rules_hear: fn(type_delta: ^[InternerDelta], tables: ASTTables,
     // Each waiting rule takes its own row, made for it, so none is copied:
     // a call most often has one rule.
     loop index in waiting {
-        if sema_comptime_body_source_row(check.context, environment.module_identity, site_owner, rules[index].span, name_span) != None {
+        if sema_comptime_body_source_row(check.context, environment.module_identity, site_owner, rules[index].span, effective_name_span) != None {
             skip
         }
-        ^call: sema_rule_call_value(^type_delta, tables, graph, callee, name, name_span, span, args, bound, type_args, receiver_type, receiver_known, receiver_span, source, keys, owner, program, environment, ^check, receiver_expr: receiver)
+        ^call: sema_rule_call_value(^type_delta, tables, graph, callee, name, effective_name_span, span, args, bound, type_args, receiver_type, receiver_known, effective_receiver_span, source, keys, owner, program, environment, ^check, receiver_expr: receiver)
         call.words[SEMA_CALL_RULE_PAIRED_WORD] = if rules[index].paired { 1 } else { 0 }
-        sema_call_rule_stage(^type_delta, program, environment, ^check, owner, site_owner, rules[index], call, name_span)
+        sema_call_rule_stage(^type_delta, program, environment, ^check, owner, site_owner, rules[index], call, effective_name_span)
     }
     hearing.staged = true
     hearing

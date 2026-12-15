@@ -12,6 +12,7 @@ package: {
 use {
     core: core
     builtin: jet_builtins
+    effects: core.effects
     rt: jet.runtime.term
     core.files.[FileReader]
     core.color.[Color]
@@ -468,7 +469,7 @@ print: fn(text: String) -[IO, Time.Wait]> { rt.stdout_line(text, false) }
 /// true // => true
 /// ```
 eprint: fn(text: String) -[IO, Time.Wait]> {
-    if rt.stdio_fault("IO.Write") {
+    if effects.IO.check_write() {
         return
     }
     _: rt.stdio_put_text("{text}\n", false, true)
@@ -1871,10 +1872,10 @@ priv terminal_invalid: fn(cause: String) -> IOError {
 }
 
 priv terminal_write_preflight: fn(resource: String) -[IO, Time.Wait]> IOError! {
-    if rt.terminal8_fault("IO.Write") {
+    if effects.IO.check_write() {
         return Err(terminal_other(.Write, Val(resource), "fault injected: IO.Write"))
     }
-    if rt.terminal8_fault("IO.Flush") {
+    if effects.IO.check_flush() {
         return Err(terminal_other(.Flush, Val(resource), "fault injected: IO.Flush"))
     }
     Ok()
@@ -1891,14 +1892,14 @@ priv terminal_prompt: fn(text: String, choosing: Bool) -[IO, Time.Wait]> IOError
 }
 
 priv terminal_read_preflight: fn() -[IO, Time.Wait]> IOError! {
-    if rt.terminal8_fault("IO.Read") {
+    if effects.IO.check_read() {
         return Err(terminal_other(.Read, Val("stdin"), "fault injected: IO.Read"))
     }
     Ok()
 }
 
 priv terminal_line: fn() -[IO, Time.Wait]> String? IOError! {
-    if rt.terminal8_fault("IO.Read") {
+    if effects.IO.check_read() {
         return Err(terminal_other(.Read, Val("stdin"), "fault injected: IO.Read"))
     }
     result: rt.terminal8_line()
@@ -1910,14 +1911,14 @@ priv terminal_line: fn() -[IO, Time.Wait]> String? IOError! {
 }
 
 priv terminal_secret_write: fn(text: String) -[IO, Time.Wait]> String? {
-    if rt.terminal8_fault("IO.Write") { return Val("fault injected: IO.Write") }
-    if rt.terminal8_fault("IO.Flush") { return Val("fault injected: IO.Flush") }
+    if effects.IO.check_write() { return Val("fault injected: IO.Write") }
+    if effects.IO.check_flush() { return Val("fault injected: IO.Flush") }
     rt.terminal8_write_stdout(text, true)
 }
 
 priv terminal_secret_read: fn() -[IO, Time.Wait]> {eof: Bool, line: String, cause: String?} {
     #Defer { rt.terminal8_mode_leave() }
-    if rt.terminal8_fault("IO.Read") {
+    if effects.IO.check_read() {
         return {eof: false, line: "", cause: Val("fault injected: IO.Read")}
     }
     read: rt.terminal8_line()
@@ -2106,8 +2107,15 @@ priv stdio_error: fn(operation: IOOperation, resource: String, cause: String) ->
     )
 }
 
-priv stdio_checkpoint: fn(operation: IOOperation, resource: String, selector: String) IOError! {
-    if rt.stdio_fault(selector) {
+priv stdio_checkpoint: fn(operation: IOOperation, resource: String, selector: String) -[IO]> IOError! {
+    faulted: if selector == "IO.Read" {
+        effects.IO.check_read()
+    } else if selector == "IO.Flush" {
+        effects.IO.check_flush()
+    } else {
+        effects.IO.check_write()
+    }
+    if faulted {
         return Err(stdio_error(operation, resource, "fault injected: {selector}"))
     }
     Ok()

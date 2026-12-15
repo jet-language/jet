@@ -1394,12 +1394,15 @@ web_graph_from_settled: fn(entry: String, types: [AppRoutingSettledType], functi
     loop function in functions {
         loop call in function.recorded {
             m: call.method
-            if m == "get" || m == "post" || m == "put" || m == "patch" || m == "delete" || m == "page" || m == "route" || m == "screen" || m == "__screen" {
-                path: if call.arg_texts.len() > 0 { routing_strip_quotes(call.arg_texts[0]) } else { "/" }
-                handler: if call.arg_fn_names.len() > 1 && call.arg_fn_names[1] != "" {
-                    call.arg_fn_names[1].copy()
-                } else if call.arg_texts.len() > 1 {
-                    call.arg_texts[1].copy()
+            is_http_checked: m == "__http_route_checked" || m == "__http_route_read_checked" || m == "__http_route_dynamic_checked" || m == "__http_route_custom_checked"
+            if is_http_checked || m == "get" || m == "post" || m == "put" || m == "patch" || m == "delete" || m == "page" || m == "route" || m == "screen" || m == "__screen" {
+                path_idx: if is_http_checked { 1 } else { 0 }
+                handler_idx: if is_http_checked { 2 } else { 1 }
+                path: if call.arg_texts.len() > path_idx { routing_strip_quotes(call.arg_texts[path_idx]) } else { "/" }
+                handler: if call.arg_fn_names.len() > handler_idx && call.arg_fn_names[handler_idx] != "" {
+                    call.arg_fn_names[handler_idx].copy()
+                } else if call.arg_texts.len() > handler_idx {
+                    call.arg_texts[handler_idx].copy()
                 } else {
                     function.name.copy()
                 }
@@ -1410,7 +1413,12 @@ web_graph_from_settled: fn(entry: String, types: [AppRoutingSettledType], functi
                 path_params: [loop param_name in app_screen_path_fields(path) {
                     WebGraphField{name: param_name, ty: "String", codec: "string", required: true, default: None}
                 }]
-                verb: if m == "page" || m == "route" || m == "screen" || m == "__screen" { "GET" } else { m.to_upper() }
+                verb: if {
+                    is_http_checked -> if call.arg_texts.len() > 0 { routing_strip_quotes(call.arg_texts[0]).to_upper() } else { "GET" }
+                    m == "page" || m == "route" || m == "screen" || m == "__screen" -> "GET"
+                    else -> m.to_upper()
+                }
+                form_name: if is_http_checked { verb.to_lower() } else { m.copy() }
                 routes.push(WebGraphRoute{
                     path: path.copy(),
                     handler: handler.copy(),
@@ -1434,13 +1442,13 @@ web_graph_from_settled: fn(entry: String, types: [AppRoutingSettledType], functi
                     override_mode: None,
                     pending_boundary_id: None,
                     island: None,
-                    provenance: m.copy(),
+                    provenance: form_name.copy(),
                 })
                 table.push(WebGraphRouteRow{
                     verb: verb,
                     address: path,
                     target: handler,
-                    form: m.copy(),
+                    form: form_name,
                     at: "{call.file}:{call.start}",
                 })
             } else if m == "action" {
@@ -2278,9 +2286,9 @@ priv wg_extract_projected: fn(round: compiler.Round) -> WgProjected? {
             conventions.push(WgConventionItem{path: path, provenance: prov, start: call.span.start, end: call.span.end})
             skip
         }
-        if m == "route" || m == "page" || m == "layout" {
+        if m == "route" || m == "page" || m == "layout" || m == "__record_route" {
             path: wg_canonical_path(wg_arg_string_at(call.args, 0) ?? "/")
-            handler: wg_arg_handler_at(call.args, 1) ?? "<dynamic>"
+            handler: wg_arg_handler_at(call.args, 1) ?? wg_arg_string_at(call.args, 1) ?? "<dynamic>"
             ov: next_override.copy()
             next_override = None
             table_rows.push(WgTableRow{verb: "GET", address: path.copy(), target: handler.copy(), form: "page", file: "", start: call.span.start, is_convention: false})
@@ -2328,11 +2336,43 @@ priv wg_extract_projected: fn(round: compiler.Round) -> WgProjected? {
                 action_spans.push(WgActionSpan{start: call.span.start, end: call.span.end})
                 skip
             }
+            "__record_action" -> {
+                kind: wg_arg_string_at(call.args, 0) ?? "action"
+                name: wg_arg_string_at(call.args, 1) ?? kind.copy()
+                handler: wg_arg_string_at(call.args, 2) ?? wg_arg_handler_at(call.args, 2) ?? "<dynamic>"
+                table_rows.push(WgTableRow{verb: "POST", address: "/actions/{name}", target: handler.copy(), form: "action", file: "", start: call.span.start, is_convention: false})
+                contract: wg_contract(round.functions, entry_module, handler)
+                actions.push(WebGraphAction{name: name, handler: handler, kind: kind, preload: false, contract: contract, provenance: "builder"})
+                action_spans.push(WgActionSpan{start: call.span.start, end: call.span.end})
+                skip
+            }
+            "__record_loader" -> {
+                name: wg_arg_string_at(call.args, 0) ?? wg_arg_handler_at(call.args, 0) ?? "loader"
+                handler: wg_arg_string_at(call.args, 1) ?? wg_arg_handler_at(call.args, 1) ?? "<dynamic>"
+                preload: wg_arg_labeled_bool(call.args, "preload", 2)
+                contract: wg_contract(round.functions, entry_module, handler)
+                actions.push(WebGraphAction{name: name, handler: handler, kind: "loader", preload: preload, contract: contract, provenance: "builder"})
+                action_spans.push(WgActionSpan{start: call.span.start, end: call.span.end})
+                skip
+            }
             "pending" | "not_found" | "error" -> {
                 handler: wg_arg_handler_at(call.args, 0) ?? "<dynamic>"
                 last: routes.len() - 1
                 if last >= 0 {
                     if m == {
+                        "pending" -> routes[last].pending = Val(handler)
+                        "not_found" -> routes[last].not_found = Val(handler)
+                        else -> routes[last].error = Val(handler)
+                    }
+                }
+                skip
+            }
+            "__record_boundary" -> {
+                kind: wg_arg_string_at(call.args, 0) ?? "error"
+                handler: wg_arg_string_at(call.args, 1) ?? wg_arg_handler_at(call.args, 1) ?? "<dynamic>"
+                last: routes.len() - 1
+                if last >= 0 {
+                    if kind == {
                         "pending" -> routes[last].pending = Val(handler)
                         "not_found" -> routes[last].not_found = Val(handler)
                         else -> routes[last].error = Val(handler)
@@ -2383,7 +2423,25 @@ priv wg_extract_projected: fn(round: compiler.Round) -> WgProjected? {
                 mount_spans.push(WgMountSpan{start: call.span.start, end: call.span.end})
                 skip
             }
-            "routes" -> {
+            "__record_mount" -> {
+                ^m_effects: [String]{}
+                ^m_security: [String]{}
+                if wg_arg_string_at(call.args, 2) == .Val(eff) {
+                    if eff != "" { m_effects.push(eff) }
+                }
+                if wg_arg_string_at(call.args, 3) == .Val(sec) {
+                    if sec != "" { m_security.push(sec) }
+                }
+                prefix: wg_arg_string_at(call.args, 0) ?? "/"
+                handler: wg_arg_string_at(call.args, 1) ?? wg_arg_handler_at(call.args, 1) ?? "<mount>"
+                base: wg_trim_slashes(prefix)
+                table_rows.push(WgTableRow{verb: "GET", address: "{base}/*", target: handler.copy(), form: "mount", file: "", start: call.span.start, is_convention: false})
+                table_rows.push(WgTableRow{verb: "POST", address: "{base}/*", target: handler.copy(), form: "mount", file: "", start: call.span.start, is_convention: false})
+                mounts.push(WebGraphMount{prefix: prefix, handler: handler, effects: m_effects, security: m_security, provenance: "builder"})
+                mount_spans.push(WgMountSpan{start: call.span.start, end: call.span.end})
+                skip
+            }
+            "routes" | "__routes_from" -> {
                 root: wg_arg_labeled_string(call.args, "from") ?? wg_arg_string_at(call.args, 0) ?? ""
                 if root != "" { roots.push(WgRootItem{root: root, start: call.span.start, end: call.span.end}) }
                 skip

@@ -164,7 +164,7 @@ A Core type has one nominal identity: its declaration. `<corelib>/M.Name` and
 a re-export of it (`Name:from(core.x)`) are that declaration's type, and the
 bare `Name` is too when it names exactly one Core declaration: the only one
 declaring the leaf, or among several the one its bare spelling's module
-owns (`Clock` is `core.time.Clock`). Declarations that share a leaf with no
+owns (`Regex` is `core.regex.Regex`). Declarations that share a leaf with no
 bare owner stay distinct types (`core.encoding.json.Codec` is not
 `core.encoding.csv.Codec`), and the leaf alone names none of them. A
 program's bare spelling of such a leaf, one it neither declares nor imports,
@@ -284,9 +284,6 @@ Core runtime source contracts use the ratified ownership and failure spellings:
 - `FileCryptoError.SealFailed` is a unit variant, like the other file-error
   cases, under D-CRYPTO-ERRFAM1. Core maps primitive seal failures to that case
   and attaches no payload.
-- `Clock.equal` is pure: manual clocks compare stored millisecond values;
-  system clocks compare stored start and offset values. Comparing clocks never
-  samples the host clock or invokes a time wait.
 
 File-handle kernels have one owner in the CommonTypes dependency closure;
 selecting mapped-file operations must not emit a second copy.

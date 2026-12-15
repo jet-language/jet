@@ -28,7 +28,10 @@ use jet_foundation.[
     ast_over_expr_span,
     TYPE_ID_BOOL,
     TYPE_ID_INT,
+    TYPE_ID_U64,
     TYPE_ID_UNIT,
+    builtin_carrier_named,
+    core_identity_names_bare_export,
     TypeID,
     Interner,
     InternerDelta,
@@ -251,10 +254,7 @@ sema_call_pool_method: fn(type_delta: ^[InternerDelta], tables: ASTTables, recei
     failed: SemaMethodSpecialCheck{handled: true, value: None}
     element: store.element
     element_id: types_intern_syntax(program.registration_graph.interner, ^type_delta, element)
-    id_type: sema_core_role_apply_type(^type_delta, program.registration_graph, SEMA_CORE_ROLE_SLOTS_ID, [TypeID]{element_id}) ?? {
-        check.diagnostics.push(sema_missing_core_role(SEMA_CORE_ROLE_SLOTS_ID, span))
-        return failed
-    }
+    id_type: types_make(program.registration_graph.interner, ^type_delta, TypeView.Apply{name: sema_core_source_type_name(program, "core.collections.lineage", "ID"), args: [TypeID]{element_id}})
     nullary: method == "ids" || method == "len" || method == "capacity"
     wanted: if nullary { 0 } else { 1 }
     if args.len() != wanted {
@@ -323,6 +323,25 @@ sema_call_pool_method: fn(type_delta: ^[InternerDelta], tables: ASTTables, recei
     sema_call_shared_owner_host_value(^type_delta, receiver_value, method, [TExpr]{value}, result, span, expected, program, environment, ^check)
 }
 
+// `Lineage<T>.value()`: mints the store's identity on first use and returns
+// it as a `U64` (1..4294967295). Minting writes the carrier word in place, so
+// the receiver must be writable.
+sema_call_lineage_value: fn(type_delta: ^[InternerDelta], tables: ASTTables, receiver: ExprNode, receiver_value: TExpr, args: [CallArg], span: Span, expected: TypeID, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> SemaMethodSpecialCheck {
+    failed: SemaMethodSpecialCheck{handled: true, value: None}
+    if args.len() != 0 {
+        check.diagnostics.push(sema_wrong_core_arity("value", 0, args.len(), span))
+        sema_call_memory_discard_args(^type_delta, tables, args, program, environment, ^check)
+        return failed
+    }
+    if !sema_ownership_check_call_receiver(^type_delta, tables, program, environment, ^check, receiver, AccessConvention.Write, span) {
+        return failed
+    }
+    if !sema_ownership_check_receiver_write(program.registration_graph.interner, ^type_delta, program.registration_graph.interner.names, tables, ^check, receiver, "value", [SemaCallParam]{}, ast_over_expr_span(tables, check.tables_own, receiver)) {
+        return failed
+    }
+    sema_call_shared_owner_host_value(^type_delta, receiver_value, "value", [TExpr]{}, TYPE_ID_U64, span, expected, program, environment, ^check)
+}
+
 sema_call_try_shared_owner_method: fn(type_delta: ^[InternerDelta], tables: ASTTables, receiver: ExprNode, receiver_value: TExpr, method: String, args: [CallArg], span: Span, expected: TypeID, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> SemaMethodSpecialCheck {
     if types_view(program.registration_graph.interner, type_delta, receiver_value.ty) == {
         .Shared(inner) -> {
@@ -350,6 +369,9 @@ sema_call_try_shared_owner_method: fn(type_delta: ^[InternerDelta], tables: ASTT
                 if method == "add" || method == "get" || method == "remove" || method == "has" || method == "ids" || method == "len" || (method == "capacity" && store.limit != None) {
                     return sema_call_pool_method(^type_delta, tables, receiver, receiver_value, store, method, args, span, expected, program, environment, ^check)
                 }
+            }
+            if method == "value" && type_args.len() == 1 && builtin_carrier_named("Lineage") && (name == "Lineage" || core_identity_names_bare_export(name, "Lineage")) {
+                return sema_call_lineage_value(^type_delta, tables, receiver, receiver_value, args, span, expected, program, environment, ^check)
             }
             cell: sema_call_try_cell_method(^type_delta, tables, receiver, receiver_value, name, type_args, method, args, span, expected, program, environment, ^check)
             if cell.handled { return cell }

@@ -34,6 +34,8 @@ use {
     app.[RemoteArgs, Signature, make_trace_id, webhook_header, webhook_signed]
     // The push services' wire, which the push tests drive through fakes.
     push_wire: __core_app_push
+    app_routing: __core_app_routing
+    compiler: core.compiler
     log: core.log
     core.log.[LogField, TraceSpan]
     log_rt: jet.runtime.log
@@ -336,7 +338,8 @@ RouteTable: struct {
         /// true // => true
         /// ```
         check: fn(self, call: CompilerCall) {
-            if call.name.text == "images" {
+            name: call.name.text
+            if name == "images" {
                 loop argument in call.args {
                     if argument.label == .Val(setting) && argument.expr == .Val(written) && !image_setting_literal(written) {
                         reject(ImageSettingNotLiteral{setting: setting.copy()}, at: argument)
@@ -344,7 +347,22 @@ RouteTable: struct {
                 }
                 return None
             }
-            if call.name.text == "mount" {
+            if name == "csr" || name == "island" || name == "hydration_dev" || name == "hydration_release" {
+                target: compiler.__call_target(call.module, call.caller, call.name.span.file)
+                if target != "" && target != "JS" && target != "Web" {
+                    reject(WebBrowserFeatureError{feature: name.copy(), target: target})
+                }
+                return None
+            }
+            if name == "routes" {
+                if web_route_table_routes_literal(call) == .Val(root_name) {
+                    loop diag in web_route_table_check_routes(call.name.span.file, root_name) {
+                        reject(diag)
+                    }
+                }
+                return None
+            }
+            if name == "mount" && web_mount_is_struct_call(call) {
                 if web_route_table_check_mount(call) == .Val(finding) {
                     if finding == {
                         .Rule(diag, at_arg) -> {
@@ -354,15 +372,68 @@ RouteTable: struct {
                         .CustomMethod(diag) -> reject(diag)
                     }
                 }
+                return None
+            }
+            if name == "middleware" {
+                if call.args.len() != 1 {
+                    reject(WebMiddlewareArityError{got: call.args.len()})
+                }
+                return None
+            }
+            if web_handler_adapter_arity(name, call.args.len()) >= 0 {
+                if web_route_table_check_handler(call) == .Val(finding) {
+                    if finding == {
+                        .Arity(diag) -> reject(diag)
+                        .Handler(diag, at_arg) -> {
+                            if at_arg == .Val(arg) { reject(diag, at: arg) } else { reject(diag) }
+                        }
+                    }
+                }
             }
         }
 
         lower: fn(self, call: CompilerCall) -> Code? {
-            if call.name.text == "mount" {
+            name: call.name.text
+            if name == "routes" {
+                return web_route_table_lower_routes(call)
+            }
+            if name == "mount" && web_mount_is_struct_call(call) {
                 return web_route_table_lower_mount(call)
+            }
+            if name == "middleware" {
+                if call.args.len() != 1 { return None }
+                recv: call.receiver ?? return None
+                recv_expr: recv.expr ?? return None
+                layer_expr: call.args[0].expr ?? return None
+                return Val(#code { (#{recv_expr}).__http_middleware(#{layer_expr}) })
+            }
+            if web_handler_adapter_arity(name, call.args.len()) >= 0 {
+                return web_route_table_lower_handler(call)
             }
             None
         }
+    }
+}
+
+priv __SendableCallback: struct {
+    crossing: String{""},
+
+    impl Marker {
+        sites: [.Function, .Method],
+    }
+}
+
+priv WebMiddlewareArityError: struct {
+    got: Int,
+
+    impl Diagnostic {
+        code: "E0104",
+
+        what: fn(self) -> String { "`middleware` expects 1 argument, got {self.got}" }
+
+        why: fn(self) -> String { "`app.middleware(layer)` takes one middleware wrapper function" }
+
+        fix: fn(self) -> String { "pass one `fn(HTTPHandler) -[Net, FS.Read, State]> HTTPHandler` argument" }
     }
 }
 
@@ -718,21 +789,36 @@ App: struct {
         self.copy()
     }
 
-    __http_route_checked: fn(self, method: String, pattern: String, handler: ^^fn(HTTPRequest) -[Net, FS.Read, State]> HTTPResponse HTTPError!, __schemas: String, contract: String{#run http_server.__route_handler_contract(handler.reflect(), __schemas)}, at: SourceLocation{#caller}) -> App {
-        http_server.route_add(app_table(self), method, pattern, http_server.__handler(handler), contract, at)
+    #Recorded
+    #[__SendableCallback(crossing: "http")]
+    __http_route_checked: fn(self, method: String, pattern: String, handler: ^^fn(HTTPRequest) -> HTTPResponse HTTPError!, contract: String{#run http_server.__route_handler_contract(handler.reflect())}, _contract_check: CompilerRejection?{#run http_server.__route_handler_contract_check(handler.reflect(), false)}, at: SourceLocation{#caller}) -> App {
+        http_server.route_add(app_table(self), method, pattern, http_server.__handler_any(handler), contract, at)
+        self.copy()
+    }
+
+    // Static GET and HEAD routes on App: enforce the read-only effect bound
+    // alongside the checked contract.
+    #Recorded
+    #[__SendableCallback(crossing: "http")]
+    __http_route_read_checked: fn(self, method: String, pattern: String, handler: ^^fn(HTTPRequest) -[Net, FS.Read, Time, State, DB.Read, Log]> HTTPResponse HTTPError!, contract: String{#run http_server.__route_handler_contract(handler.reflect())}, _contract_check: CompilerRejection?{#run http_server.__route_handler_contract_check(handler.reflect(), false)}, at: SourceLocation{#caller}) -> App {
+        http_server.route_add(app_table(self), method, pattern, http_server.__handler_any(handler), contract, at)
         self.copy()
     }
 
     // A route whose pattern is a run-time value: it is checked, and listed,
     // when it registers.
-    __http_route_dynamic_checked: fn(self, method: String, pattern: String, handler: ^^fn(HTTPRequest) -[Net, FS.Read, State]> HTTPResponse HTTPError!, __schemas: String, contract: String{#run http_server.__route_handler_contract(handler.reflect(), __schemas)}, at: SourceLocation{#caller}) -> App {
-        http_server.route_add_dynamic(app_table(self), method, pattern, http_server.__handler(handler), contract, at)
+    #Recorded
+    #[__SendableCallback(crossing: "http")]
+    __http_route_dynamic_checked: fn(self, method: String, pattern: String, handler: ^^fn(HTTPRequest) -> HTTPResponse HTTPError!, contract: String{#run http_server.__route_handler_contract(handler.reflect())}, _contract_check: CompilerRejection?{#run http_server.__route_handler_contract_check(handler.reflect(), false)}, at: SourceLocation{#caller}) -> App {
+        http_server.route_add_dynamic(app_table(self), method, pattern, http_server.__handler_any(handler), contract, at)
         self.copy()
     }
 
     // `app.custom(method, path, handler)` whose method is a run-time value.
-    __http_route_custom_checked: fn(self, method: String, pattern: String, handler: ^^fn(HTTPRequest) -[Net, FS.Read, State]> HTTPResponse HTTPError!, __schemas: String, contract: String{#run http_server.__route_handler_contract(handler.reflect(), __schemas)}, at: SourceLocation{#caller}) -> App {
-        http_server.route_add_custom(app_table(self), method, pattern, http_server.__handler(handler), contract, at)
+    #Recorded
+    #[__SendableCallback(crossing: "http")]
+    __http_route_custom_checked: fn(self, method: String, pattern: String, handler: ^^fn(HTTPRequest) -> HTTPResponse HTTPError!, contract: String{#run http_server.__route_handler_contract(handler.reflect())}, _contract_check: CompilerRejection?{#run http_server.__route_handler_contract_check(handler.reflect(), false)}, at: SourceLocation{#caller}) -> App {
+        http_server.route_add_custom(app_table(self), method, pattern, http_server.__handler_any(handler), contract, at)
         self.copy()
     }
 
@@ -760,6 +846,7 @@ App: struct {
 
     // `app.middleware(layer)`: the first registered layer is the outermost,
     // and every row, pages included, answers through it.
+    #[__SendableCallback(crossing: "http")]
     __http_middleware: fn(self, middleware: ^^fn(HTTPHandler) -[Net, FS.Read, State]> HTTPHandler) -> App {
         http_server.layer_add(app_table(self), middleware)
         self.copy()
@@ -813,6 +900,31 @@ App: struct {
         guard.value.routes_from.push(from.copy())
         self.copy()
     }
+
+    #Recorded
+    __convention_route: fn(self, _path: String, _provenance: String) -> App { self.copy() }
+
+    #Recorded
+    __routes_from: fn(self, from: String) -> App {
+        ^guard: self.__state.guard_edit()
+        guard.value.routes_from.push(from.copy())
+        self.copy()
+    }
+
+    #Recorded
+    __record_route: fn(self, _path: String, _handler: String) {}
+
+    #Recorded
+    __record_action: fn(self, _kind: String, _name: String, _handler: String) {}
+
+    #Recorded
+    __record_loader: fn(self, _route_handler: String, _handler: String, _preload: Bool) {}
+
+    #Recorded
+    __record_boundary: fn(self, _kind: String, _handler: String) {}
+
+    #Recorded
+    __record_mount: fn(self, _prefix: String, _handler: String, _effect_name: String, _policy: String) {}
 
     /// Selects client-side rendering mode for this app.
     ///
@@ -6821,4 +6933,465 @@ priv web_route_table_lower_mount: fn(call: CompilerCall) -> Code? {
         #{body}
         __mux
     })
+}
+
+priv WebBrowserFeatureError: struct {
+    feature: String,
+    target: String,
+
+    impl Diagnostic {
+        code: "E-APP-TARGET-FEATURE",
+
+        what: fn(self) -> String {
+            "App feature `.{self.feature}` needs target `JS`, but the resolved target is `{self.target}`."
+        }
+
+        why: fn(self) -> String {
+            "App is one type across targets, but each feature must be supported by the target selected by `#Target` or the package manifest; rejecting it in sema keeps native and web codegen on one meaning. During `jet check`, Jet reports this diagnostic."
+        }
+
+        fix: fn(self) -> String {
+            "Choose a build target that supports `.{self.feature}` (for example `#Target(JS)` for browser features or a native target for server features), or remove that feature."
+        }
+    }
+}
+
+priv WebRouteRootError: struct {
+    what_text: String,
+    why_text: String,
+    fix_text: String,
+
+    impl Diagnostic {
+        code: "E2806",
+
+        what: fn(self) -> String { self.what_text.copy() }
+
+        why: fn(self) -> String { self.why_text.copy() }
+
+        fix: fn(self) -> String { self.fix_text.copy() }
+    }
+}
+
+priv WebHandlerArityError: struct {
+    callee: String,
+    expected: Int,
+    actual: Int,
+
+    impl Diagnostic {
+        code: "E0104",
+
+        what: fn(self) -> String {
+            plural: if self.expected == 1 { "" } else { "s" }
+            "`{self.callee}` expects {self.expected} argument{plural}, got {self.actual}"
+        }
+
+        why: fn(self) -> String { "every argument must match a parameter" }
+
+        fix: fn(self) -> String { "check the definition of `{self.callee}`" }
+    }
+}
+
+priv WebHandlerError: struct {
+    what_text: String,
+    why_text: String,
+    fix_text: String,
+
+    impl Diagnostic {
+        code: "E2810",
+
+        what: fn(self) -> String { self.what_text.copy() }
+
+        why: fn(self) -> String { self.why_text.copy() }
+
+        fix: fn(self) -> String { self.fix_text.copy() }
+    }
+}
+
+priv WebHandlerFinding: enum {
+    Arity(WebHandlerArityError),
+    Handler(diag: WebHandlerError, at: CompilerArg?),
+}
+
+priv web_route_table_routes_literal: fn(call: CompilerCall) -> String? {
+    if call.args.len() != 1 { return None }
+    ex: call.args[0].expr ?? return None
+    if ex.kind != .String { return None }
+    if call.args[0].value == .Val(.Text(text)) { return Val(text.copy()) }
+    None
+}
+
+priv web_route_file_has_page: fn(caller_file: String, provenance: String) -> Bool {
+    src: compiler.__read_authorized_source(caller_file, provenance) ?? return false
+    tree: compiler.parse(src) !! return false
+    loop item in tree.items() {
+        if item.kind == "function" && item.name == .Val("page") { return true }
+    }
+    false
+}
+
+priv web_route_table_check_routes: fn(caller_file: String, root_name: String) -> [WebRouteRootError] {
+    ^diags: [WebRouteRootError]{}
+    files: compiler.__list_source_dir(caller_file, root_name) ?? {
+        diags.push(WebRouteRootError{
+            what_text: "`.routes(from: \"{root_name}\")` directory does not exist",
+            why_text: "file routing expands only an explicit builder root; a missing directory cannot invent endpoints",
+            fix_text: "create `{root_name}/`, or remove the `.routes(from:)` line",
+        })
+        return diags
+    }
+    loop rel_file in files {
+        provenance: "{root_name}/{rel_file}"
+        if !web_route_file_has_page(caller_file, provenance) {
+            diags.push(WebRouteRootError{
+                what_text: "Convention file `{provenance}` has no `page: fn`",
+                why_text: "Files under a `.routes(from:)` root must declare `page: fn` or start with `_` to opt out. A file without a page would register an endpoint the compiler cannot analyze.",
+                fix_text: "Add `page: fn()`, rename the file with a leading `_`, or remove it from the routes directory.",
+            })
+            skip
+        }
+        addr: app_routing.app_route_file_address(rel_file)
+        if addr.bad_part == .Val(part) {
+            diags.push(WebRouteRootError{
+                what_text: "Convention file `{provenance}` has an unsupported bracket part `{part}`",
+                why_text: "a bracket part must be one whole `[name]` that captures one address part",
+                fix_text: "rename the part to `[name]`, such as `[id]`",
+            })
+            skip
+        }
+    }
+    diags
+}
+
+priv web_route_table_lower_routes: fn(call: CompilerCall) -> Code? {
+    root_name: web_route_table_routes_literal(call) ?? return None
+    recv: call.receiver ?? return None
+    recv_expr: recv.expr ?? return None
+    from_expr: call.args[0].expr ?? return None
+    files: compiler.__list_source_dir(call.name.span.file, root_name) ?? return None
+    ^body: #code {
+        __mux: #{recv_expr}
+    }
+    loop rel_file in files {
+        provenance: "{root_name}/{rel_file}"
+        if !web_route_file_has_page(call.name.span.file, provenance) { skip }
+        addr: app_routing.app_route_file_address(rel_file)
+        if addr.bad_part != None { skip }
+        path: addr.path.copy()
+        body = #code {
+            #{body}
+            _: __mux.__convention_route(#{path}, #{provenance})
+        }
+    }
+    Val(#code {
+        #{body}
+        __mux.__routes_from(#{from_expr})
+    })
+}
+
+priv web_handler_adapter_arity: fn(method: String, actual: Int) -> Int {
+    if method == {
+        "route" | "page" | "layout" | "action" | "form" | "data" -> 2
+        "loader" -> if actual == 3 { 3 } else { 2 }
+        "mount" -> if actual == 3 || actual == 4 { actual } else { 2 }
+        "pending" | "not_found" | "error" -> 1
+        else -> -1
+    }
+}
+
+priv web_handler_arg_name: fn(arg: CompilerArg) -> String? {
+    ex: arg.expr ?? return None
+    if ex.kind == .Name && ex.text != "" { return Val(ex.text.copy()) }
+    None
+}
+
+priv web_handler_check_named: fn(method: String, arg: CompilerArg) -> WebHandlerFinding? {
+    name: web_handler_arg_name(arg) ?? {
+        return Val(.Handler{
+            diag: WebHandlerError{
+                what_text: "App `{method}` requires a named handler",
+                why_text: "the statically checked App graph retains the handler's typed input and effect contract",
+                fix_text: "declare the handler as a function and pass its name",
+            },
+            at: Val(arg.copy()),
+        })
+    }
+    if arg.function == None {
+        return Val(.Handler{
+            diag: WebHandlerError{
+                what_text: "App `{method}` requires a function handler, and `{name}` is not a declared function",
+                why_text: "the registered handler must be callable through its checked input contract",
+                fix_text: "pass the name of a declared function",
+            },
+            at: Val(arg.copy()),
+        })
+    }
+    None
+}
+
+priv web_route_table_check_handler: fn(call: CompilerCall) -> WebHandlerFinding? {
+    method: call.name.text
+    arity: web_handler_adapter_arity(method, call.args.len())
+    if arity < 0 { return None }
+    if call.args.len() != arity {
+        return Val(.Arity(WebHandlerArityError{callee: method.copy(), expected: arity, actual: call.args.len()}))
+    }
+    boundary: method == "pending" || method == "not_found" || method == "error"
+    handler_index: if boundary { 0 } else { 1 }
+    handler_arg: call.args[handler_index]
+    if (method == "route" || method == "page" || method == "layout") && web_handler_arg_name(handler_arg) == None {
+        path: if call.args[0].value == .Val(.Text(text)) { text.copy() } else { "/" }
+        return Val(.Handler{
+            diag: WebHandlerError{
+                what_text: "`{method}` `{path}` is not a statically known handler",
+                why_text: "Jet records every route and action on the typed application graph; a runtime-built handler outside `.mount` is an unanalyzed edge.",
+                fix_text: "Pass a named function, or declare `.mount(prefix, handler)` for dynamic subtrees.",
+            },
+            at: None,
+        })
+    }
+    if web_handler_check_named(method, handler_arg) == .Val(finding) { return Val(finding) }
+    handler_name: web_handler_arg_name(handler_arg) ?? return None
+    handler_info: handler_arg.function.copy() ?? return None
+    server: method == "action" || method == "form" || method == "data"
+    params: handler_info.signature.params
+    if (boundary && params.len() != 0) || ((server || method == "mount") && params.len() > 1) || (method == "mount" && params.len() == 0) {
+        inputs: if {
+            boundary -> "no inputs"
+            method == "mount" -> "one input, the request path"
+            else -> "at most one input, the decoded request body"
+        }
+        return Val(.Handler{
+            diag: WebHandlerError{
+                what_text: "App `{method}` handler `{handler_name}` takes {params.len()} input(s)",
+                why_text: "an App `{method}` handler takes {inputs}",
+                fix_text: "change `{handler_name}` to take {inputs}",
+            },
+            at: Val(handler_arg.copy()),
+        })
+    }
+    if method == "loader" {
+        if web_handler_check_named(method, call.args[0]) == .Val(finding) { return Val(finding) }
+    }
+    None
+}
+
+priv web_type_option_inner: fn(ty: Type) -> Type? {
+    if ty.kind == .Option && ty.generic_bindings.len() > 0 {
+        return Val(ty.generic_bindings[0].type.copy())
+    }
+    None
+}
+
+priv web_handler_failure_kind: fn(info: FunctionInfo) -> Int {
+    fc: info.failure_contract.trim()
+    if !fc.ends_with("!") || fc.starts_with("fn(") { return 0 }
+    if fc == "Err!" || fc.ends_with(" Err!") { return 1 }
+    2
+}
+
+priv web_route_binding: fn(method: String, info: FunctionInfo) -> String {
+    ^parts: [String]{}
+    loop parameter in info.signature.params {
+        if parameter.name == "data" && method != "loader" {
+            parts.push("d")
+            skip
+        }
+        ^ty: parameter.type.copy()
+        ^optional: false
+        if web_type_option_inner(ty) == .Val(inner) {
+            ty = inner
+            optional = true
+        }
+        if ty.kind == .Struct {
+            if ty.type_info() == .Val(struct_info) {
+                ^fields: [String]{}
+                loop field in struct_info.fields {
+                    ^ftype: field.type.copy()
+                    ^fsuffix: ""
+                    if web_type_option_inner(ftype) == .Val(finner) {
+                        ftype = finner
+                        fsuffix = "?"
+                    }
+                    fields.push("{field.name}={ftype.name}{fsuffix}")
+                }
+                parts.push("s=json:{fields.join(",")}")
+                skip
+            }
+        }
+        suffix: if optional { "?" } else { "" }
+        wire: "{ty.name}{suffix}"
+        parts.push(if parameter.name == "search" || parameter.name == "query" { "s=query:{parameter.name}={wire}" } else { "p:{parameter.name}={wire}" })
+    }
+    parts.join(";")
+}
+
+priv web_handler_adapter_code: fn(method: String, handler_name: String, info: FunctionInfo) -> Code {
+    server: method == "action" || method == "form" || method == "data"
+    ^decodes: [Code]{}
+    ^handler_args: [Code]{}
+    loop (index, parameter) in info.signature.params {
+        if method == "mount" {
+            handler_args.push(#code { __jet_app_call.__path() })
+            skip
+        }
+        opt_inner: web_type_option_inner(parameter.type)
+        target_ty: if opt_inner == .Val(inner) { inner.name.copy() } else { parameter.type.name.copy() }
+        pname: parameter.name.copy()
+        input_code: if {
+            server -> #code { __jet_app_call.__body<#{target_ty}>() }
+            pname == "data" && method != "loader" -> #code { __jet_app_call.__data<#{target_ty}>() }
+            else -> #code { __jet_app_call.__input<#{target_ty}>(#{pname}) }
+        }
+        local: "__jet_app_input_{index}"
+        if opt_inner == None {
+            decodes.push(#code { #{local}: #{input_code} ?? return Ok(__jet_app_call.__rejected(#{pname})) })
+        } else {
+            decodes.push(#code { #{local}: #{input_code} })
+        }
+        handler_args.push(#code { __ident(#{local}) })
+    }
+    callee_code: #code { __ident(#{handler_name}) }
+    direct_call: if handler_args.len() == 0 {
+        #code { #{callee_code}() }
+    } else {
+        #code { #{callee_code}(#{handler_args}) }
+    }
+    fkind: web_handler_failure_kind(info)
+    if fkind == 2 {
+        fail_prefix: "the `{handler_name}` handler failed: "
+        decodes.push(#code { __jet_app_fail_prefix: #{fail_prefix} })
+    }
+    handler_call: if {
+        fkind == 2 -> #code { #{direct_call} !! return Ok(__jet_app_call.__failed("{__jet_app_fail_prefix}{err:Debug}")) }
+        fkind == 1 -> #code { #{direct_call}! }
+        else -> direct_call
+    }
+    returns_unit: if info.signature.return_type == .Val(ret) { ret.name == "Unit" } else { true }
+    tail_code: if {
+        returns_unit -> #code {
+            #{handler_call}
+            Ok(__jet_app_call.__done())
+        }
+        method == "mount" -> #code {
+            _: #{handler_call}
+            Ok(__jet_app_call.__done())
+        }
+        method == "loader" || server -> {
+            ret_ty_name: if info.signature.return_type == .Val(ret) { ret.name.copy() } else { "Unit" }
+            #code {
+                __jet_app_res: #{handler_call}
+                Ok(__jet_app_call.__json<#{ret_ty_name}>(__jet_app_res))
+            }
+        }
+        else -> #code {
+            __jet_app_res: #{handler_call}
+            Ok(__jet_app_call.__page(__jet_app_res))
+        }
+    }
+    if decodes.len() == 0 {
+        return #code {
+            fn(__jet_app_call) {
+                #{tail_code}
+            }
+        }
+    }
+    ^dec_block: decodes[0].copy()
+    loop idx in 1..<decodes.len() {
+        next_dec: decodes[idx]
+        dec_block = #code {
+            #{dec_block}
+            #{next_dec}
+        }
+    }
+    #code {
+        fn(__jet_app_call) {
+            #{dec_block}
+            #{tail_code}
+        }
+    }
+}
+
+priv web_route_table_lower_handler: fn(call: CompilerCall) -> Code? {
+    method: call.name.text
+    arity: web_handler_adapter_arity(method, call.args.len())
+    if arity < 0 || call.args.len() != arity { return None }
+    recv: call.receiver ?? return None
+    recv_expr: recv.expr ?? return None
+    boundary: method == "pending" || method == "not_found" || method == "error"
+    handler_index: if boundary { 0 } else { 1 }
+    handler_arg: call.args[handler_index]
+    handler_name: web_handler_arg_name(handler_arg) ?? return None
+    handler_info: handler_arg.function.copy() ?? return None
+    adapter: web_handler_adapter_code(method, handler_name, handler_info)
+    if method == {
+        "route" | "page" | "layout" -> {
+            path_expr: call.args[0].expr ?? return None
+            path_lit: if call.args[0].value == .Val(.Text(t)) { t.copy() } else { "/" }
+            binding: web_route_binding(method, handler_info)
+            return Val(#code {
+                __mux: #{recv_expr}
+                _: __mux.__record_route(#{path_lit}, #{handler_name})
+                __mux.__route(#{path_expr}, #{adapter}, #{handler_name}, #{binding})
+            })
+        }
+        "pending" | "not_found" | "error" -> {
+            kind: method.copy()
+            return Val(#code {
+                __mux: #{recv_expr}
+                _: __mux.__record_boundary(#{kind}, #{handler_name})
+                __mux.__boundary(#{kind}, #{adapter}, #{handler_name})
+            })
+        }
+        "action" | "form" | "data" -> {
+            kind: method.copy()
+            name_expr: call.args[0].expr ?? return None
+            name_lit: if call.args[0].value == .Val(.Text(t)) { t.copy() } else { kind.copy() }
+            return Val(#code {
+                __mux: #{recv_expr}
+                _: __mux.__record_action(#{kind}, #{name_lit}, #{handler_name})
+                __mux.__action(#{kind}, #{name_expr}, #{adapter})
+            })
+        }
+        "loader" -> {
+            route_name: web_handler_arg_name(call.args[0]) ?? return None
+            if call.args[0].function == None { return None }
+            data_type: if handler_info.signature.return_type == .Val(ret) { ret.name.copy() } else { "Unit" }
+            preload_code: if call.args.len() == 3 {
+                p_expr: call.args[2].expr ?? return None
+                #code { #{p_expr} }
+            } else {
+                #code { false }
+            }
+            preload_lit: call.args.len() == 3 && call.args[2].value == .Val(.Bool(true))
+            return Val(#code {
+                __mux: #{recv_expr}
+                _: __mux.__record_loader(#{route_name}, #{handler_name}, #{preload_lit})
+                __mux.__loader(#{adapter}, #{handler_name}, #{data_type}, #{preload_code})
+            })
+        }
+        "mount" -> {
+            prefix_expr: call.args[0].expr ?? return None
+            prefix_lit: if call.args[0].value == .Val(.Text(t)) { t.copy() } else { "/" }
+            eff_code: if call.args.len() >= 3 {
+                e_expr: call.args[2].expr ?? return None
+                #code { #{e_expr} }
+            } else {
+                #code { "" }
+            }
+            eff_lit: if call.args.len() >= 3 && call.args[2].value == .Val(.Text(t)) { t.copy() } else { "" }
+            pol_code: if call.args.len() == 4 {
+                p_expr: call.args[3].expr ?? return None
+                #code { #{p_expr} }
+            } else {
+                #code { "" }
+            }
+            pol_lit: if call.args.len() == 4 && call.args[3].value == .Val(.Text(t)) { t.copy() } else { "" }
+            return Val(#code {
+                __mux: #{recv_expr}
+                _: __mux.__record_mount(#{prefix_lit}, #{handler_name}, #{eff_lit}, #{pol_lit})
+                __mux.__mount(#{prefix_expr}, #{adapter}, #{eff_code}, #{pol_code})
+            })
+        }
+        else -> None
+    }
 }

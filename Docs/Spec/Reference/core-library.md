@@ -1486,7 +1486,7 @@ shuffle_ints: fn(items: [Int]) -[Rand]> [Int] CryptoError!
 
 ```text
 v4: fn() -[Rand]> String UUIDError!
-v7: fn(clock: Clock) -[Rand, Time]> String UUIDError!
+v7: fn() -[Rand, Time]> String UUIDError!
 v5: fn(namespace: String, name: String) -> String UUIDError!
 uuid5: fn(namespace: String, name: String) -> String UUIDError!
 parse: fn(text: String) -> String UUIDError!

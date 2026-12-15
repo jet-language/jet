@@ -3,7 +3,7 @@
 // closures, constants and program stops (Build.jet holds the shared state).
 use {
     jet_foundation.[AccessConvention, BinEndian, BinMatchPart, BinOp, BodyNode, COMPTIME_SITE_TRAIT, DeclID, Span, StrMatchPart, SymbolID, Type, TBinaryPatternPart, TBuiltinOp, BodyCallArg, TCanonicalField, TComptimeEnumArg, TComptimeField, TComptimeKey, TComptimeMapEntry, TComptimeValue, TDestructureBinding, BodyEnumArg, BodyEnumPayload, NodeKind, FnBody, TFuncKind, BodyHandleOp, BodyIfCond, BodyLambda, BodyListSpreadPart, TLocal, BodyMapPatternEntry, BodyMatchArm, TMethodRef, BodyMixedArm, BodyNestedPattern, TNarrowOutcome, TNumericOp, BodyOrFallback, TPanicLoc, BodyPattern, BodyPatternBinding, BodyPatternShape, BodyRangeArm, BodyRequireKind, TStaticOwner, BodyStrPart, BodyStructFieldValue, TTextPatternPart, TTryConvert, TypeTupleField, comptime_site_constant_key, measure_literal_value, body_each_expr_child, body_each_or_fallback_child, body_each_stmt_child, body_node_index, body_stmt, checked_generated_local, checked_user_local, type_carrier_identity, StmtKind, TYPE_ID_BOOL, TYPE_ID_CHAR, TYPE_ID_FLOAT, TYPE_ID_I64, TYPE_ID_INT, TYPE_ID_STRING, TYPE_ID_U64, TYPE_ID_U8, TYPE_ID_UNIT, TypeID, TypeIDTupleField, TypeView, TYPE_ID_FLOAT32, type_is_none, type_none, type_or, type_view, type_syntax]
-    jet_foundation.[AutoVectorizationFacts, NameTable, ast_name_text, FunctionCallMetadata, core_identity_is, function_param_writes, ir_host_value_name, name_column_get, name_column_set, number_argument_value, symbol_key_names, symbol_none, type_is_once_fn]
+    jet_foundation.[AutoVectorizationFacts, IR_LEDGER_TAKE, NameTable, ast_name_text, FunctionCallMetadata, core_identity_is, function_param_writes, ir_host_value_name, name_column_get, name_column_set, number_argument_value, symbol_key_names, symbol_none, type_is_once_fn]
     jet_foundation.[ComponentSignatureDescriptor, ComponentTypeDescriptor, ComponentTypeField, FAILURE_INTO_ERR_METHOD]
     jet_backend.[ERR_CONTEXT, ERR_CONTEXT_BYTES, ERR_CONVERSIONS, ERR_CONVERSION_BYTES, ERR_DETAILS, ERR_DETAILS_BYTES, ERR_DETAILS_END, ERR_DETAILS_FIELDS, ERR_DETAILS_HAS_SPAN, ERR_DETAILS_START, ERR_DETAILS_VARIANT, ERR_FIELD_BYTES, ERR_HAS_IDENTITY, ERR_IDENTITY, ERR_PAYLOAD, ERR_ROW_SECOND, ERR_ROW_WORDS, ERR_TRANSIENT]
     jet_sema.[sema_type_def_instance_type]
@@ -354,12 +354,6 @@ ir_stmts: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, body: [Int]) {
     }
     loop (at, statement) in body {
         if ir_failed(b) { break }
-        b.map_take = -1
-        stored: ir_map_take_fuses(p, b, body, at)
-        if stored >= 0 {
-            b.map_take = statement
-            b.map_stores.push(body[stored])
-        }
         b.spawn_joined = ir_spawn_joined_next(p, b, body, at)
         if outermost { ir_stmt_collecting(^m, p, ^b, statement) } else { ir_stmt(^m, p, ^b, statement) }
         b.spawn_joined = false
@@ -506,10 +500,6 @@ ir_stmt_body: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, statement: Int) {
 ir_stmt_body_in: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, statement: Int, stmt: StmtKind) {
     if stmt == {
         .Let(local, let_ty, init, span) -> {
-            if b.map_take == statement {
-                b.map_take = -1
-                return ir_map_take(^m, p, ^b, local, init, span)
-            }
             ir_stmt_line(m, p, ^b, span)
             // `name: place.in_place()` binds an alias of the place, never a copy: a
             // write borrow's edits reach the owner. A range borrow keeps its
@@ -590,12 +580,6 @@ ir_stmt_body_in: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, statement: Int, s
         }
         .Assign(place, op, value, line, span) -> {
             if line > 0 { b.line = line }
-            // A group update's store (ir_map_take): the window wrote the
-            // entry. Updates nest, so the latest one's store comes first.
-            if b.map_stores.len() > 0 && b.map_stores[b.map_stores.len() - 1] == statement {
-                _: b.map_stores.pop()
-                return
-            }
             if ir_masking(b) { return ir_masked_assign(^m, p, ^b, place, op, value, span) }
             if place == .Expr(target_place) {
                 return ir_assign_place(^m, p, ^b, target_place, op, value, span)
@@ -1003,7 +987,7 @@ ir_stmt_body_in: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, statement: Int, s
                     .LinesFile -> "jet_rt_native_iter_file_lines"
                     .LinesStdin -> "jet_rt_native_iter_stdin_lines"
                     .LinesProcessStream -> "jet_rt_native_iter_process_lines"
-                    .Chars | .ChannelReceiver | .EncodingReader(_) | .Iterable(_, _, _, _, _, _) -> ""
+                    .Chars | .EncodingReader(_) | .Iterable(_, _, _, _, _, _) -> ""
                 }
                 .None -> ""
             }
@@ -1019,9 +1003,6 @@ ir_stmt_body_in: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, statement: Int, s
                 // checked `lines()` call, which has no function of its own.
                 if line_export != "" {
                     return ir_lines_walk(^m, p, ^b, label, variable, variable_two, source, step, line_export, body, span)
-                }
-                if kind == .ChannelReceiver {
-                    return ir_channel_walk(^m, p, ^b, label, variable, variable_two, collection, step, body, span)
                 }
             }
             if !type_is_none(ir_iter_element(m, p, ir_ty(^m, p, b, collection))) {
@@ -1715,6 +1696,85 @@ ir_task_group_value: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, result_ty: Ty
     boxed
 }
 
+// `select { ... }`: the readiness table's receivers and timer deadlines
+// (exact nanoseconds) become two owned Lists, which the runtime empties, and
+// the runtime writes the ready arm and its payload (the received value's
+// box, or None for a timer) into the result tuple. The tuple starts empty
+// (arm 0, None), which a stopped wait leaves it, so a stop still pending
+// once the wait took a value drops the tuple and the value with it.
+ir_select_wait: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, result_ty: TypeID, table: Int, nonblocking: Bool, span: Span) -> Int {
+    fields: if ir_type_view(m, p, ir_untag(m, p, result_ty)) == .Tuple(items) { items } else {
+        return ir_fail_slot(^b, span, "select producing {ir_type_name(m, p, result_ty)}")
+    }
+    members: ir_tuple_members(^m, p, fields) ?? return ir_type_fail(m, p, ^b, span, result_ty)
+    if members.len() != 2 {
+        return ir_fail_slot(^b, span, "select producing {ir_type_name(m, p, result_ty)}")
+    }
+    ^receivers: [Int]{}
+    ^durations: [Int]{}
+    if !ir_select_table(p, b, table, ^receivers, ^durations) {
+        return ir_fail_slot(^b, span, "select over a non-canonical readiness table")
+    }
+    // The received value's type: the T of the tuple's `value: T?` member.
+    payload: if ir_type_view(m, p, ir_untag(m, p, fields[1].ty)) == .Option(inner) { inner } else {
+        return ir_fail_slot(^b, span, "select producing {ir_type_name(m, p, result_ty)}")
+    }
+    apply_id: ir_type_make(^m, p, TypeView.Apply{name: "Receiver", args: [TypeID]{payload}})
+    receiver_list_ty: ir_type_make(^m, p, TypeView.List{element: apply_id})
+    recvs: ir_list_literal(^m, p, ^b, receiver_list_ty, receivers, span)
+    if ir_failed(b) || recvs < 0 { return -1 }
+    int_row: ir_value_type(^m, p, TYPE_ID_INT) ?? return ir_type_fail(m, p, ^b, span, TYPE_ID_INT)
+    ^nanoseconds: [Int]{}
+    loop duration in durations {
+        value: ir_expr(^m, p, ^b, duration)
+        if ir_failed(b) || value < 0 { return -1 }
+        nanoseconds.push(ir_route(^m, p, ^b, "jet_duration_ns_value", [Int]{value}, [Bool]{true}, TYPE_ID_INT, span))
+        if ir_failed(b) { return -1 }
+        ir_release(m, ^b, value)
+    }
+    timer_list_ty: ir_type_make(^m, p, TypeView.List{element: TYPE_ID_INT})
+    timer_row: ir_value_type(^m, p, timer_list_ty) ?? return ir_type_fail(m, p, ^b, span, timer_list_ty)
+    timers: ir_list_from(^m, p, ^b, timer_row, int_row, nanoseconds)
+    if ir_failed(b) { return -1 }
+    row: ir_value_type(^m, p, result_ty) ?? return ir_type_fail(m, p, ^b, span, result_ty)
+    storage: ir_fresh_temp(m, ^b, row)
+    ir_emit(^b.f, IROp.StackAddress, storage, m.types[row].size, 8, -1, b.line)
+    arm: ir_address_at(^m, ^b, storage, members[0].offset)
+    value: ir_address_at(^m, ^b, storage, members[1].offset)
+    zero: ir_word_const(^m, ^b, 0)
+    ir_emit(^b.f, IROp.Store, -1, arm, 0, zero, b.line)
+    ir_emit(^b.f, IROp.Store, -1, value, 0, zero, b.line)
+    mode: ir_word_const(^m, ^b, if nonblocking { 1 } else { 0 })
+    export: "jet_rt_native_select_wait"
+    start: ir_args(^b.f, [Int]{recvs, timers, mode, arm, value})
+    ir_emit(^b.f, IROp.CallRuntime, -1, ir_intern_name(^m, export), start, 5, b.line)
+    kept: ir_has_drop(m, b, storage)
+    if kept { ir_hold_statement_guard(^b, storage, -1, true) }
+    if ir_route_can_stop(m, export) { ir_stop_check(^m, ^b) }
+    if kept { _: b.statement_guards.pop() }
+    ir_release(m, ^b, recvs)
+    ir_release(m, ^b, timers)
+    storage
+}
+
+// The receivers and timer durations of a readiness table, latest arm first;
+// false for any other builder.
+ir_select_table: fn(p: IRProgram, b: IRBuilder, table: Int, receivers: ^[Int], durations: ^[Int]) -> Bool {
+    if ir_body_node(p, b, table).kind == {
+        .SelectStart -> return true
+        .SelectRecv(previous, chan) -> {
+            receivers.push(chan)
+            return ir_select_table(p, b, previous, ^receivers, ^durations)
+        }
+        .SelectAfter(previous, duration, value) -> {
+            if value != None { return false }
+            durations.push(duration)
+            return ir_select_table(p, b, previous, ^receivers, ^durations)
+        }
+        .IntLit(_, _) | .FloatLit(_) | .BoolLit(_) | .CharLit(_) | .StrLit(_) | .Local(_) | .Unit | .InlineBlock(_) | .Uninit | .CtLit(_) | .ConstRef(_) | .TraitConst(_, _, _) | .GlobalShared(_, _) | .Call(_, _, _) | .IndirectCall(_, _, _, _) | .MethodCall(_, _, _, _) | .DistinctCtor(_) | .DistinctConvert(_, _, _, _, _) | .TraitBox(_, _) | .UnitConvert(_, _, _, _, _, _, _, _) | .MathBuiltin(_, _, _) | .PreciseBuiltin(_, _, _) | .Print(_) | .Drop(_) | .Close(_) | .Move(_) | .RequireStop(_, _, _) | .Binary(_, _, _, _, _) | .CompareChain(_, _, _) | .Unary(_, _) | .StructLit(_) | .Field(_, _) | .Index(_, _, _, _, _, _) | .Slice(_, _, _, _, _) | .Range(_, _, _) | .Tuple(_) | .List(_, _) | .Map(_) | .EnumCtor(_, _, _) | .Try(_, _, _) | .TryWithContext(_, _, _, _, _, _) | .Lambda(_) | .Borrow(_, _) | .RawAddressOf(_) | .Deref(_) | .PtrFromAddr(_, _) | .LayoutLiteral(_) | .LayoutCompare(_, _, _) | .SharedGuardValue(_) | .SharedGuardMap(_, _, _) | .SharedGuardSplit(_, _, _, _) | .SharedGuardWait(_, _, _) | .ConditionNotify(_, _) | .HostCall(_) | .AllocNew(_, _) | .EnumLit(_, _, _) | .JSONLit(_, _, _) | .ListLit(_) | .ListSpread(_) | .MapLit(_) | .PoolSlot(_, _, _, _, _, _) | .Clone(_, _) | .ExplicitCopy(_) | .MaterializeView(_) | .StaticCall(_, _, _, _, _) | .DecodeUnder(_, _) | .BuiltinMethod(_, _, _) | .IfExpr(_, _, _, _, _) | .RawOf(_) | .InvariantViolation(_, _) | .DistinctRaw(_) | .Present(_) | .Absent | .Ok(_) | .Err(_) | .OrFallback(_, _, _) | .OptField(_, _, _) | .OptMethodCall(_, _, _, _) | .PatternMatches(_, _) | .OptionLift2(_, _, _) | .ClosureMethod(_, _, _) | .NumericMethod(_, _, _) | .NumericBinaryMethod(_, _, _) | .OverflowOpt(_, _, _, _, _) | .HandleMethod(_, _, _) | .CoreClosureCall(_) | .TaskGroupAll(_) | .TaskGroupRace(_) | .TaskGroupAny(_) | .SelectWait(_, _) | .FnValue(_) | .Never(_, _) | .TypeTest(_, _) | .TypePath(_) | .NumberParam(_) | .CopyPhase(_, _, _, _) -> return false
+    }
+}
+
 // A runtime task outcome `export(args..., out) -> verdict` as a Result box
 // whose payload the call writes at `out`: a failure's runtime record
 // (TaskFailure) is rebuilt in its declared layout; a handle error stays the
@@ -2070,8 +2130,7 @@ ir_assign_place: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, place: Int, op: B
         return
     }
     if ir_body_node(p, b, place).kind == .Index(base, index, kind, _, _, _) {
-        if kind == .Map { return ir_map_index_assign(^m, p, ^b, base, index, op, value, span) }
-        if kind == .MapOr { return ir_map_slot_assign(^m, p, ^b, base, index, op, value, span) }
+        if kind == .Map || kind == .MapOr { return ir_map_index_assign(^m, p, ^b, base, index, op, value, kind == .MapOr, span) }
         if kind == .List && ir_rows_row_assign(^m, p, ^b, base, index, op, value, span) {
             return
         }
@@ -2164,23 +2223,20 @@ ir_get_assign: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, place: Int, getter:
         ^at: -1
         // A key the lookup reads and then drops.
         ^key: -1
-        inner: ir_pool_inner(m, p, base_ty)
+        inner: ir_lineage_slots_inner(m, p, base_ty)
         if !type_is_none(inner) {
-            shape: ir_pool_shape(^m, p, inner) ?? return ir_fail(^b, span, "a `get` write into {ir_type_name(m, p, base_ty)}")
+            shape: ir_slots_shape(^m, p, inner) ?? return ir_fail(^b, span, "a `get` write into {ir_type_name(m, p, base_ty)}")
             at = ir_expr(^m, p, ^b, index)
             if ir_failed(b) || at < 0 { return ir_write_backs(^m, p, ^b, write_backs, span) }
-            entries: ir_pool_entries(m, ^b, shape, collection)
-            found = ir_pool_find(p, ^m, ^b, shape, entries, at).live
+            entries: ir_slots_entries(m, ^b, shape, collection)
+            found = ir_slots_find(p, ^m, ^b, shape, entries, at).live
             key = at
-        } else if ir_map_shape(^m, p, b.f.slot_type[collection]) == .Val(shape) {
-            key = ir_value_as(^m, p, ^b, index, shape.key.ty, span)
+        } else if ir_map_args(m, p, base_ty) != None {
+            key = ir_map_key(^m, p, ^b, base_ty, index, span)
             if ir_failed(b) || key < 0 { return ir_write_backs(^m, p, ^b, write_backs, span) }
-            word_row: ir_word_row(^m)
-            position: ir_map_call(^m, p, ^b, b.f.slot_type[collection], "map.find", [Int]{collection, key}, word_row)
-            at = ir_temp(m, ^b, word_row)
-            ir_emit(^b.f, IROp.Copy, at, position, -1, -1, b.line)
-            none: ir_word_const(^m, ^b, 0)
-            found = ir_bool_op(p, ^m, ^b, IROp.Ge, at, none)
+            at = ir_map_find(^m, p, ^b, collection, key, span)
+            if ir_failed(b) { return ir_write_backs(^m, p, ^b, write_backs, span) }
+            found = ir_option_is_some(p, ^m, ^b, at)
         } else {
             position: ir_expr(^m, p, ^b, index)
             if ir_failed(b) || position < 0 { return ir_write_backs(^m, p, ^b, write_backs, span) }
@@ -2191,12 +2247,35 @@ ir_get_assign: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, place: Int, getter:
         }
         before: ir_own_states(b, b.bindings.len())
         ir_open_if(^b.f, found, b.line)
-        // copy: the hit keeps the collection's type while its write is built.
-        b.get_hits.push(IRGetHit{node: getter, ty: base_ty.copy(), collection: collection, at: at})
-        ir_assign_place(^m, p, ^b, place, op, value, span)
-        ^_: b.get_hits.pop()
+        if ir_map_args(m, p, base_ty) == .Val(map_args) {
+            // A Map's element is a frame cell holding a copy of the value
+            // the lookup found; the write lands there, then MapSet moves it
+            // back under the key.
+            value_row: ir_value_type(^m, p, map_args[1]) ?? return ir_type_fail(m, p, ^b, span, map_args[1])
+            held: ir_copy_value(^m, p, ^b, ir_option_payload(m, ^b, at, value_row), span)
+            b.fresh[held] = false
+            ^cell: held
+            if m.types[value_row].kind != .Aggregate {
+                cell = ir_temp(m, ^b, ir_pointer_row(^m))
+                ir_emit(^b.f, IROp.StackAddress, cell, if m.types[value_row].size < 8 { 8 } else { m.types[value_row].size }, 8, -1, b.line)
+                ir_emit(^b.f, IROp.Store, -1, cell, 0, held, b.line)
+            }
+            b.get_hits.push(IRGetHit{node: getter, ty: base_ty.copy(), collection: collection, at: cell})
+            ir_assign_place(^m, p, ^b, place, op, value, span)
+            ^_: b.get_hits.pop()
+            if cell != held { ir_emit(^b.f, IROp.Load, held, cell, 0, -1, b.line) }
+            b.fresh[held] = true
+            ir_map_store(^m, p, ^b, collection, ir_copy_value(^m, p, ^b, key, span), held, span)
+        } else {
+            // copy: the hit keeps the collection's type while its write is built.
+            b.get_hits.push(IRGetHit{node: getter, ty: base_ty.copy(), collection: collection, at: at})
+            ir_assign_place(^m, p, ^b, place, op, value, span)
+            ^_: b.get_hits.pop()
+        }
         ir_end_tested(p, ^m, ^b, before)
         if key >= 0 { ir_release(m, ^b, key) }
+        // A Map's lookup Option ends here (a pool's or List's `at` is a word).
+        if ir_map_args(m, p, base_ty) != None { ir_release(m, ^b, at) }
         ir_write_backs(^m, p, ^b, write_backs, span)
         return
     }
@@ -2216,19 +2295,17 @@ ir_get_address: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, node: Int, place_t
     found: b.get_hits[hit].copy()
     row: ir_value_type(^m, p, place_ty) ?? return ir_type_fail(m, p, ^b, span, place_ty)
     ^element: -1
-    inner: ir_pool_inner(m, p, found.ty)
+    inner: ir_lineage_slots_inner(m, p, found.ty)
     if !type_is_none(inner) {
-        shape: ir_pool_shape(^m, p, inner) ?? return ir_type_fail(m, p, ^b, span, found.ty)
-        entries: ir_pool_own_entries(^m, p, ^b, shape, found.collection)
-        index: ir_pool_id_index(p, ^m, ^b, shape, found.at)
+        shape: ir_slots_shape(^m, p, inner) ?? return ir_type_fail(m, p, ^b, span, found.ty)
+        entries: ir_slots_own_entries(^m, p, ^b, shape, found.collection)
+        index: ir_slots_id_index(p, ^m, ^b, shape, found.at)
         data: ir_load_word(p, ^m, ^b, entries, 16)
         entry: ir_element_address(p, ^m, ^b, data, index, ir_list_stride(m, shape.entry))
-        element = ir_pool_value_address(^m, p, ^b, shape, entry, true)
-    } else if ir_map_shape(^m, p, b.f.slot_type[found.collection]) == .Val(shape) {
-        ir_make_unique(^m, p, ^b, found.collection)
-        entries: ir_load_word(p, ^m, ^b, found.collection, 16)
-        entry: ir_element_address(p, ^m, ^b, entries, found.at, shape.stride)
-        element = ir_address_at(^m, ^b, entry, shape.value.offset)
+        element = ir_slots_value_address(^m, p, ^b, shape, entry, true)
+    } else if ir_map_args(m, p, found.ty) != None {
+        // ir_get_assign's frame cell for the value the lookup found.
+        element = found.at
     } else {
         ir_make_unique(^m, p, ^b, found.collection)
         data: ir_list_data(p, ^m, ^b, found.collection)
@@ -2748,12 +2825,18 @@ ir_expr_slot_in: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, expression: Int, 
             if concrete.len() > 0 && ir_function_row(p, key) == None {
                 return ir_fail_slot(^b, span, "generic method call outside the checked program")
             }
-            if ir_function_row(p, key) == None && args.len() == 0 {
-                if method.trait_owner == .Val(owner) && ir_short_name(ir_symbol_key(p, owner)) == "Encode" && (method.name == "encode" || method.name == "encode_stored") {
+            if ir_function_row(p, key) == None {
+                if args.len() == 0 && method.trait_owner == .Val(owner) && ir_short_name(ir_symbol_key(p, owner)) == "Encode" && (method.name == "encode" || method.name == "encode_stored") {
                     return ir_serde_encode(^m, p, ^b, expression_ty, receiver, method.name == "encode_stored", span)
+                }
+                if ir_scalar_trait_operator_call(^m, p, ^b, receiver, method, args, span) == .Val(op_slot) {
+                    return op_slot
                 }
             }
             row: ir_function_row(p, key) ?? return ir_fail_slot(^b, span, "method call outside the checked program: {method.name}")
+            if ir_lineage_marked(p, p.lineage_transparent, p.functions[row].key) {
+                ir_lineage_mark_call(^m, p, ^b, expression_ty)
+            }
             receiver_access: ir_receiver_access(p.functions[row].kind)
             // A method of a generic type is built for the receiver's instance.
             receiver_ty: ir_ty(^m, p, b, receiver)
@@ -2913,6 +2996,9 @@ ir_expr_slot_in: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, expression: Int, 
                 ir_release(m, ^b, text)
                 return handle
             }
+            if ir_lineage_narrowed_struct_lit(^m, p, ^b, expression_ty, fields, span) == .Val(built) {
+                return built
+            }
             if m.types[ty].kind != .Aggregate {
                 return ir_fail_slot(^b, span, "struct literal of {ir_type_name(m, p, expression_ty)}")
             }
@@ -2954,6 +3040,9 @@ ir_expr_slot_in: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, expression: Int, 
         .Field(receiver, field) -> {
             if ir_rows_field_read(^m, p, ^b, receiver, field.name, span) == .Val(col_value) {
                 return col_value
+            }
+            if ir_lineage_narrowed_field_read(^m, p, ^b, receiver, field.name, span) == .Val(narrowed) {
+                return narrowed
             }
             if field.name == "__rows" {
                 if ir_rows_columnar_of(^m, p, b, receiver) == .Val(rows_info) {
@@ -3016,7 +3105,7 @@ ir_expr_slot_in: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, expression: Int, 
         .SharedGuardValue(guard) -> return ir_shared_guard_value(^m, p, ^b, expression_ty, guard, span)
         .SharedGuardMap(guard, path, _) -> return ir_shared_guard_map(^m, p, ^b, expression_ty, guard, path, span)
         .SharedGuardSplit(guard, first, second, _) -> return ir_shared_guard_split(^m, p, ^b, expression_ty, guard, first, second, span)
-        .PoolSlot(pool, id, _, _, line, source_line) -> return ir_pool_slot(^m, p, ^b, expression_ty, pool, id, line, source_line, span)
+        .PoolSlot(pool, id, _, _, line, source_line) -> return ir_slots_slot(^m, p, ^b, expression_ty, pool, id, line, source_line, span)
         .HostCall(call) -> {
             if call == .SwitchSubjectValue {
                 subject: if b.subjects.len() > 0 { b.subjects[b.subjects.len() - 1] } else { -1 }
@@ -3119,8 +3208,13 @@ ir_expr_slot_in: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, expression: Int, 
                         }
                     }
                 }
-                if !type_is_none(ir_pool_inner(m, p, receiver_ty)) {
-                    return ir_pool_method(^m, p, ^b, expression_ty, receiver, method, args, span)
+                if !type_is_none(ir_lineage_slots_inner(m, p, receiver_ty)) {
+                    return ir_slots_method(^m, p, ^b, expression_ty, receiver, method, args, span)
+                }
+                // `Lineage<T>.value()`, dispatched by receiver type as a
+                // Slots method is (BuildLineage.jet ir_lineage_method).
+                if ir_lineage_word(m, p, receiver_ty) {
+                    return ir_lineage_method(^m, p, ^b, receiver, receiver_ty, method, args, span)
                 }
                 handle_ty: ir_ty(^m, p, b, receiver)
                 shared_handle: ir_type_view(m, p, ir_untag(m, p, handle_ty)) == .Shared(_)
@@ -3276,8 +3370,7 @@ ir_expr_slot_in: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, expression: Int, 
                 if m.types[element_row].kind == .Aggregate { return address }
                 return ir_load_at(m, ^b, address, 0, element_row)
             }
-            if kind == .Map { return ir_map_index(^m, p, ^b, base, index, span) }
-            if kind == .MapOr { return ir_map_slot_read(^m, p, ^b, base, index, span) }
+            if kind == .Map || kind == .MapOr { return ir_map_index_read(^m, p, ^b, base, index, kind == .MapOr, span) }
             if kind == .List {
                 if ir_rows_row_read(^m, p, ^b, base, index, span) == .Val(row_val) { return row_val }
             }
@@ -3895,11 +3988,8 @@ ir_handle_method: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, ty: TypeID, rece
         return ir_dyn_len(^m, p, ^b, ty, receiver, site, location, span)
     }
     if ir_dyn_method(^m, p, ^b, ty, receiver, operation, args, span) == .Val(result) { return result }
-    if ir_channel_method(^m, p, ^b, ty, receiver, operation, args, span) == .Val(result) {
-        return result
-    }
-    if ir_event_method(^m, p, ^b, ty, receiver, operation, args, span) == .Val(result) {
-        return result
+    if operation == .FfiCallbackEventStop {
+        return ir_ffi_callback_event_stop(^m, p, ^b, receiver, args, span)
     }
     if ir_layout_method(^m, p, ^b, ty, receiver, operation, args, span) == .Val(result) {
         return result
@@ -3926,7 +4016,7 @@ ir_handle_method: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, ty: TypeID, rece
         // the canonical Dyn; another receiver of them has no route here.
         .DynField | .DynAt | .DynInt | .DynText | .DynBool | .DynFloat -> true
         .TaskJoin | .TaskDetach -> true
-        .DurationNew(_, _) | .LinesIter | .IteratorIter(_) | .IteratorFlatten(_) | .DataStreamNext | .RealtimeNextDeadline | .RealtimeReceipt | .RealtimeCancel | .RealtimeIsCanceled | .DurationNsValue | .DurationScale | .DurationDivide | .AllocAlloc | .AllocTryAlloc | .AllocReset | .PreciseMethod(_, _) | .ReflectValueRead(_) | .ReflectValueFields | .ReflectFieldName | .ReflectFieldValue | .TaskPause | .TaskResume | .TaskCancel | .ChannelReceive | .ChannelTryReceive | .ChannelIsTimer | .ChannelIsInterval | .ChannelIsCanceled | .ChannelIsReady | .ChannelDelayMs | .ChannelClose | .SenderSend | .SenderTrySend | .ReactiveGet | .ReactiveSet | .ReactiveEffectMethod | .EventMethod(_) | .LayoutMethod(_) | .DynToText | .DynEqualUnordered | .SerdeEncode(_) | .PluginInvoke(_, _) | .ReaderOver(_) | .ReaderReadU8 | .ReaderReadI8 | .ReaderReadU16Le | .ReaderReadU16Be | .ReaderReadI16Le | .ReaderReadI16Be | .ReaderReadU32Le | .ReaderReadU32Be | .ReaderReadI32Le | .ReaderReadI32Be | .ReaderReadU64Le | .ReaderReadU64Be | .ReaderReadI64Le | .ReaderReadI64Be | .ReaderReadF32Le | .ReaderReadF32Be | .ReaderReadF64Le | .ReaderReadF64Be | .ReaderPeek | .ReaderSeek | .ReaderSkip | .ReaderTake | .ReaderRemaining | .ReaderAtEnd | .CursorOver | .CursorTakeUntil | .CursorSkipWs | .CursorTakePattern(_, _) | .ReaderTakePattern(_, _) | .ProcessLines -> false
+        .DurationNew(_, _) | .LinesIter | .IteratorIter(_) | .IteratorFlatten(_) | .DataStreamNext | .RealtimeNextDeadline | .RealtimeReceipt | .RealtimeCancel | .RealtimeIsCanceled | .DurationNsValue | .DurationScale | .DurationDivide | .AllocAlloc | .AllocTryAlloc | .AllocReset | .PreciseMethod(_, _) | .ReflectValueRead(_) | .ReflectValueFields | .ReflectFieldName | .ReflectFieldValue | .TaskPause | .TaskResume | .TaskCancel | .ReactiveGet | .ReactiveSet | .ReactiveEffectMethod | .FfiCallbackEventStop | .LayoutMethod(_) | .DynToText | .DynEqualUnordered | .SerdeEncode(_) | .PluginInvoke(_, _) | .ReaderOver(_) | .ReaderReadU8 | .ReaderReadI8 | .ReaderReadU16Le | .ReaderReadU16Be | .ReaderReadI16Le | .ReaderReadI16Be | .ReaderReadU32Le | .ReaderReadU32Be | .ReaderReadI32Le | .ReaderReadI32Be | .ReaderReadU64Le | .ReaderReadU64Be | .ReaderReadI64Le | .ReaderReadI64Be | .ReaderReadF32Le | .ReaderReadF32Be | .ReaderReadF64Le | .ReaderReadF64Be | .ReaderPeek | .ReaderSeek | .ReaderSkip | .ReaderTake | .ReaderRemaining | .ReaderAtEnd | .CursorOver | .CursorTakeUntil | .CursorSkipWs | .CursorTakePattern(_, _) | .ReaderTakePattern(_, _) | .ProcessLines -> false
     }
     if dedicated { return ir_fail_slot(^b, span, "handle method {ir_handle_op_name(operation)}") }
     // to_text and equal_unordered on a Dyn cross the encoding.dyn data route
@@ -3934,7 +4024,7 @@ ir_handle_method: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, ty: TypeID, rece
     data_symbol: if operation == {
         .DynToText -> "jet_dyn_to_text"
         .DynEqualUnordered -> "jet_dyn_equal_unordered"
-        .DurationNew(_, _) | .LinesIter | .IteratorIter(_) | .IteratorFlatten(_) | .DataStreamNext | .RealtimeNextDeadline | .RealtimeReceipt | .RealtimeCancel | .RealtimeIsCanceled | .DurationNsValue | .DurationScale | .DurationDivide | .AllocAlloc | .AllocTryAlloc | .AllocReset | .PreciseMethod(_, _) | .ReflectValueRead(_) | .ReflectValueFields | .ReflectFieldName | .ReflectFieldValue | .TaskJoin | .TaskDetach | .TaskPause | .TaskResume | .TaskCancel | .ChannelReceive | .ChannelTryReceive | .ChannelIsTimer | .ChannelIsInterval | .ChannelIsCanceled | .ChannelIsReady | .ChannelDelayMs | .ChannelClose | .SenderSend | .SenderTrySend | .ReactiveGet | .ReactiveSet | .ReactiveEffectMethod | .EventMethod(_) | .LayoutMethod(_) | .DynField | .DynAt | .DynInt | .DynText | .DynBool | .DynFloat | .DynDecode(_, _) | .DynIndexKey(_, _) | .DynIndexAt(_, _) | .DynGetKey | .DynGetAt | .DynHas | .DynKeys | .DynLen(_, _) | .DynRemove | .DynBinary(_, _, _) | .DynCompare(_, _, _) | .DynSetPath(_, _, _) | .SerdeEncode(_) | .PluginInvoke(_, _) | .ReaderOver(_) | .ReaderReadU8 | .ReaderReadI8 | .ReaderReadU16Le | .ReaderReadU16Be | .ReaderReadI16Le | .ReaderReadI16Be | .ReaderReadU32Le | .ReaderReadU32Be | .ReaderReadI32Le | .ReaderReadI32Be | .ReaderReadU64Le | .ReaderReadU64Be | .ReaderReadI64Le | .ReaderReadI64Be | .ReaderReadF32Le | .ReaderReadF32Be | .ReaderReadF64Le | .ReaderReadF64Be | .ReaderPeek | .ReaderSeek | .ReaderSkip | .ReaderTake | .ReaderRemaining | .ReaderAtEnd | .CursorOver | .CursorTakeUntil | .CursorSkipWs | .CursorTakePattern(_, _) | .ReaderTakePattern(_, _) | .ProcessLines -> ""
+        .DurationNew(_, _) | .LinesIter | .IteratorIter(_) | .IteratorFlatten(_) | .DataStreamNext | .RealtimeNextDeadline | .RealtimeReceipt | .RealtimeCancel | .RealtimeIsCanceled | .DurationNsValue | .DurationScale | .DurationDivide | .AllocAlloc | .AllocTryAlloc | .AllocReset | .PreciseMethod(_, _) | .ReflectValueRead(_) | .ReflectValueFields | .ReflectFieldName | .ReflectFieldValue | .TaskJoin | .TaskDetach | .TaskPause | .TaskResume | .TaskCancel | .ReactiveGet | .ReactiveSet | .ReactiveEffectMethod | .FfiCallbackEventStop | .LayoutMethod(_) | .DynField | .DynAt | .DynInt | .DynText | .DynBool | .DynFloat | .DynDecode(_, _) | .DynIndexKey(_, _) | .DynIndexAt(_, _) | .DynGetKey | .DynGetAt | .DynHas | .DynKeys | .DynLen(_, _) | .DynRemove | .DynBinary(_, _, _) | .DynCompare(_, _, _) | .DynSetPath(_, _, _) | .SerdeEncode(_) | .PluginInvoke(_, _) | .ReaderOver(_) | .ReaderReadU8 | .ReaderReadI8 | .ReaderReadU16Le | .ReaderReadU16Be | .ReaderReadI16Le | .ReaderReadI16Be | .ReaderReadU32Le | .ReaderReadU32Be | .ReaderReadI32Le | .ReaderReadI32Be | .ReaderReadU64Le | .ReaderReadU64Be | .ReaderReadI64Le | .ReaderReadI64Be | .ReaderReadF32Le | .ReaderReadF32Be | .ReaderReadF64Le | .ReaderReadF64Be | .ReaderPeek | .ReaderSeek | .ReaderSkip | .ReaderTake | .ReaderRemaining | .ReaderAtEnd | .CursorOver | .CursorTakeUntil | .CursorSkipWs | .CursorTakePattern(_, _) | .ReaderTakePattern(_, _) | .ProcessLines -> ""
     }
     if data_symbol != "" {
         ^operands: [Int]{}
@@ -3976,7 +4066,7 @@ ir_handle_method: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, ty: TypeID, rece
     }
     static_call: if operation == {
         .CursorOver | .ReaderOver(_) -> true
-        .DurationNew(_, _) | .LinesIter | .IteratorIter(_) | .IteratorFlatten(_) | .DataStreamNext | .RealtimeNextDeadline | .RealtimeReceipt | .RealtimeCancel | .RealtimeIsCanceled | .DurationNsValue | .DurationScale | .DurationDivide | .AllocAlloc | .AllocTryAlloc | .AllocReset | .PreciseMethod(_, _) | .ReflectValueRead(_) | .ReflectValueFields | .ReflectFieldName | .ReflectFieldValue | .TaskJoin | .TaskDetach | .TaskPause | .TaskResume | .TaskCancel | .ChannelReceive | .ChannelTryReceive | .ChannelIsTimer | .ChannelIsInterval | .ChannelIsCanceled | .ChannelIsReady | .ChannelDelayMs | .ChannelClose | .SenderSend | .SenderTrySend | .ReactiveGet | .ReactiveSet | .ReactiveEffectMethod | .EventMethod(_) | .LayoutMethod(_) | .DynField | .DynAt | .DynInt | .DynText | .DynBool | .DynFloat | .DynToText | .DynEqualUnordered | .DynDecode(_, _) | .DynIndexKey(_, _) | .DynIndexAt(_, _) | .DynGetKey | .DynGetAt | .DynHas | .DynKeys | .DynLen(_, _) | .DynRemove | .DynBinary(_, _, _) | .DynCompare(_, _, _) | .DynSetPath(_, _, _) | .SerdeEncode(_) | .PluginInvoke(_, _) | .ReaderReadU8 | .ReaderReadI8 | .ReaderReadU16Le | .ReaderReadU16Be | .ReaderReadI16Le | .ReaderReadI16Be | .ReaderReadU32Le | .ReaderReadU32Be | .ReaderReadI32Le | .ReaderReadI32Be | .ReaderReadU64Le | .ReaderReadU64Be | .ReaderReadI64Le | .ReaderReadI64Be | .ReaderReadF32Le | .ReaderReadF32Be | .ReaderReadF64Le | .ReaderReadF64Be | .ReaderPeek | .ReaderSeek | .ReaderSkip | .ReaderTake | .ReaderRemaining | .ReaderAtEnd | .CursorTakeUntil | .CursorSkipWs | .CursorTakePattern(_, _) | .ReaderTakePattern(_, _) | .ProcessLines -> false
+        .DurationNew(_, _) | .LinesIter | .IteratorIter(_) | .IteratorFlatten(_) | .DataStreamNext | .RealtimeNextDeadline | .RealtimeReceipt | .RealtimeCancel | .RealtimeIsCanceled | .DurationNsValue | .DurationScale | .DurationDivide | .AllocAlloc | .AllocTryAlloc | .AllocReset | .PreciseMethod(_, _) | .ReflectValueRead(_) | .ReflectValueFields | .ReflectFieldName | .ReflectFieldValue | .TaskJoin | .TaskDetach | .TaskPause | .TaskResume | .TaskCancel | .ReactiveGet | .ReactiveSet | .ReactiveEffectMethod | .FfiCallbackEventStop | .LayoutMethod(_) | .DynField | .DynAt | .DynInt | .DynText | .DynBool | .DynFloat | .DynToText | .DynEqualUnordered | .DynDecode(_, _) | .DynIndexKey(_, _) | .DynIndexAt(_, _) | .DynGetKey | .DynGetAt | .DynHas | .DynKeys | .DynLen(_, _) | .DynRemove | .DynBinary(_, _, _) | .DynCompare(_, _, _) | .DynSetPath(_, _, _) | .SerdeEncode(_) | .PluginInvoke(_, _) | .ReaderReadU8 | .ReaderReadI8 | .ReaderReadU16Le | .ReaderReadU16Be | .ReaderReadI16Le | .ReaderReadI16Be | .ReaderReadU32Le | .ReaderReadU32Be | .ReaderReadI32Le | .ReaderReadI32Be | .ReaderReadU64Le | .ReaderReadU64Be | .ReaderReadI64Le | .ReaderReadI64Be | .ReaderReadF32Le | .ReaderReadF32Be | .ReaderReadF64Le | .ReaderReadF64Be | .ReaderPeek | .ReaderSeek | .ReaderSkip | .ReaderTake | .ReaderRemaining | .ReaderAtEnd | .CursorTakeUntil | .CursorSkipWs | .CursorTakePattern(_, _) | .ReaderTakePattern(_, _) | .ProcessLines -> false
     }
     ^inputs: [Int]{}
     if !static_call {
@@ -4470,6 +4560,9 @@ ir_copy_word: fn(m: IRModule, b: ^IRBuilder, slot: Int, row: Int) -> Int {
 // instance's concrete owner has; a Prelude owner's crosses its runtime route
 // `<path>.<member>` with the arguments' borrow mask.
 ir_static_call: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, ty: TypeID, owner: TStaticOwner, owner_type: TypeID, method: TMethodRef, type_args: [TypeID], args: [BodyCallArg], span: Span) -> Int {
+    // A Lineage-transparent static (Core's `Slots.new`) counts its sites
+    // here, at its call (BuildLineage.jet ir_lineage_mark_call).
+    if owner == .User(_) && ir_lineage_marked(p, p.lineage_transparent, ir_symbol_key(p, method.symbol)) { ir_lineage_mark_call(^m, p, ^b, ty) }
     if owner == .Prelude(rooted, path, _) {
         if method.trait_owner != None {
             return ir_fail_slot(^b, span, "trait-qualified Prelude static call {path}.{method.name}")
@@ -5364,6 +5457,12 @@ ir_call_decl: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, callee: DeclID, type
             return ir_intrinsic_call(^m, p, ^b, intrinsic, p.functions[row].key, type_args, args, span, call_ty)
         }
     }
+    if row >= 0 {
+        if type_args.len() == 1 {
+            if ir_lineage_query(^m, p, ^b, p.functions[row].key, type_args[0]) == .Val(folded) { return folded }
+        }
+        if ir_lineage_marked(p, p.lineage_transparent, p.functions[row].key) { ir_lineage_mark_call(^m, p, ^b, call_ty) }
+    }
     foreign: ir_decl_foreign(p, callee)
     if foreign >= 0 { return ir_foreign_call(^m, p, ^b, p.foreign_rows[foreign], args, span) }
     if row < 0 {
@@ -5376,6 +5475,10 @@ ir_call_decl: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, callee: DeclID, type
 // (concrete): its parameter and return types are sema's rows for them in that
 // instance (ir_callee_fact).
 ir_call_row: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, row: Int, type_args: [TypeID], receiver: Int, receiver_backs: [IRWriteBack], args: [BodyCallArg], span: Span) -> Int {
+    if ir_enum_set_call(^m, p, ^b, row, type_args, receiver, args, span) == .Val(result) {
+        ir_write_backs(^m, p, ^b, receiver_backs, span)
+        return result
+    }
     params: p.functions[row].params
     if params.len() != args.len() {
         return ir_fail_slot(^b, span, "call with defaulted or variadic arguments")
@@ -6024,7 +6127,7 @@ ir_place_address_in: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, place: Int, n
     }
     if node.kind == .PoolSlot(pool, id, _, _, line, source_line) {
         // `^pool[id]`: the live value's own storage, written in place.
-        payload: ir_pool_slot_address(^m, p, ^b, pool, id, true, line, source_line, span)
+        payload: ir_slots_slot_address(^m, p, ^b, pool, id, true, line, source_line, span)
         if ir_failed(b) || payload < 0 { return -1 }
         row: ir_value_type(^m, p, place_ty) ?? return ir_type_fail(m, p, ^b, span, place_ty)
         pointer_row: ir_pointer_row(^m)
@@ -6782,32 +6885,31 @@ ir_list_pattern_test: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, subject: Int
 }
 
 // `["k": p, "j"?: q, ..]` on a Map, or on a Dyn object's pair list
-// `[{key: String, value: Dyn}]`: each key's entry is found once (the Map's
-// map.find, the pair list's first pair with that key). A required key must be
-// present and its value match `p`; an optional key hands `q` its `V?`, a
-// window onto the entry's value (absent when the key is). Without `..` the
-// subject holds no other key: its length is the number of keys found. Names
-// bind to the values in place, borrowing the subject.
-ir_map_pattern_test: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, subject: Int, entries: [BodyMapPatternEntry], rest: Bool, span: Span) -> Int {
+// `[{key: String, value: Dyn}]`: each key's entry is found once (the
+// pair list's first pair with that key; a Map's ordered entry list, which
+// MapEntries makes and the scope owns while names borrow it). A required
+// key must be present and its value match `p`; an optional key hands `q`
+// its `V?`, a window onto the entry's value (absent when the key is).
+// Without `..` the subject holds no other key: its length is the number of
+// keys found. Names bind to the values in place, borrowing the subject.
+ir_map_pattern_test: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, matched: Int, entries: [BodyMapPatternEntry], rest: Bool, span: Span) -> Int {
+    ^subject: matched
+    if ir_map_args(m, p, ir_row_ty(m, p, b.f.slot_type[matched])) != None {
+        subject = ir_map_entries(^m, p, ^b, matched, span)
+        if ir_failed(b) { return -1 }
+        b.fresh[subject] = false
+        b.bindings.push(IRBinding{name: "", slot: subject, owned: true})
+    }
     subject_row: b.f.slot_type[subject]
-    map_shape: ir_map_shape(^m, p, subject_row)
     ^entry_row: -1
     ^members: [IRMember]{}
     ^value_ty: TYPE_ID_BOOL
-    if {
-        map_shape == .Val(shape) -> {
-            entry_row = shape.entry
-            members = [IRMember]{shape.key.copy(), shape.value.copy()}
-            value_ty = shape.value_ty.copy()
+    if ir_list_item(^m, p, b, subject) == .Val(element) {
+        if ir_type_view(m, p, ir_untag(m, p, ir_row_ty(m, p, element))) == .Tuple(fields) && fields.len() == 2 {
+            entry_row = element
+            members = ir_tuple_members(^m, p, fields) ?? [IRMember]{}
+            value_ty = fields[1].ty
         }
-        ir_list_item(^m, p, b, subject) == .Val(element) -> {
-            if ir_type_view(m, p, ir_untag(m, p, ir_row_ty(m, p, element))) == .Tuple(fields) && fields.len() == 2 {
-                entry_row = element
-                members = ir_tuple_members(^m, p, fields) ?? [IRMember]{}
-                value_ty = fields[1].ty
-            }
-        }
-        else -> {}
     }
     if members.len() != 2 || ir_name(m, members[0].name) != "key" || ir_name(m, members[1].name) != "value" {
         return ir_fail_slot(^b, span, "map pattern on {ir_type_name(m, p, ir_row_ty(m, p, subject_row))}")
@@ -6828,7 +6930,7 @@ ir_map_pattern_test: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, subject: Int,
     loop entry in entries {
         key: ir_value_as(^m, p, ^b, entry.key, key_member.ty, span)
         if ir_failed(b) { return -1 }
-        index: if map_shape != None { ir_map_call(^m, p, ^b, subject_row, "map.find", [Int]{subject, key}, word_row) } else { ir_pair_find(^m, p, ^b, subject, entry_row, key_member, key, span) }
+        index: ir_pair_find(^m, p, ^b, subject, entry_row, key_member, key, span)
         if ir_failed(b) { return -1 }
         ir_release(m, ^b, key)
         present: ir_bool_op(p, ^m, ^b, IROp.Ge, index, zero)
@@ -8293,7 +8395,7 @@ ir_try_failure: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, subject: Int, is_r
 // A failure edge that stops as `panic` does: a require stop (Trap.jet
 // jet_rt_require_stop, the stop `panic` raises) whose message is the
 // error's Show text, or `absent` for a None; the descriptor is zeroed, as
-// ir_channel_capacity_stop's is, since the item's span or the task's join
+// stop report uses a zeroed descriptor, since the item's span or the task's join
 // locates the report.
 ir_failure_stop: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, subject: Int, is_result: Bool, absent: String, span: Span) {
     string_row: ir_string_row(^m)
@@ -8965,8 +9067,9 @@ ir_assign_at: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, address: Int, row: I
 // step (`loop x in xs, n`) the body runs on every n-th item from the first,
 // and `i` stays the item's index. A fresh List the walk does not take
 // (`loop x in make()`) ends with the loop (ir_end_walked_temporary). A walk
-// Sema checked as consuming the List (`by_value`) takes its items, and a walk
-// of a taken Map takes the entries whose parts close (ir_map_walk_takes).
+// Sema checked as consuming the List (`by_value`) takes its items. A Map
+// walks the fresh `{key, value}` entry List MapEntries makes, in ascending
+// key order, and `loop (k, v) in m` binds each entry's key and value.
 ir_list_walk: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, label: String?, variable: TLocal, variable_two: TLocal?, collection: Int, step: Int?, by_value: Bool, body: [Int], span: Span) {
     collection_ty: ir_ty(^m, p, b, collection)
     item_mutable: if variable_two == .Val(second) { second.mutable } else { variable.mutable }
@@ -9003,6 +9106,19 @@ ir_list_walk: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, label: String?, vari
         if ir_failed(b) || list < 0 {
             return
         }
+        if ir_map_args(m, p, collection_ty) != None {
+            if item_mutable { return ir_fail(^b, span, "a writing walk of {ir_type_name(m, p, collection_ty)}") }
+            map: list
+            list = ir_map_entries(^m, p, ^b, map, span)
+            ir_release(m, ^b, map)
+            if ir_failed(b) || list < 0 { return }
+        } else if !type_is_none(ir_set_element(m, p, collection_ty)) {
+            if item_mutable { return ir_fail(^b, span, "a writing walk of {ir_type_name(m, p, collection_ty)}") }
+            set: list
+            list = ir_set_items(^m, p, ^b, set, span)
+            ir_release(m, ^b, set)
+            if ir_failed(b) || list < 0 { return }
+        }
     }
     walk_stride: ir_walk_stride(^m, p, ^b, step)
     if ir_failed(b) || (step != None && walk_stride < 0) {
@@ -9015,29 +9131,11 @@ ir_list_walk: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, label: String?, vari
     if ir_failed(b) {
         return
     }
-    takes_parts: !item_mutable && ir_map_walk_takes(^m, p, ^b, list, variable_two != None, by_value, span)
-    if ir_failed(b) {
-        return
-    }
-    ends_after: !item_mutable && !takes_parts && ir_end_walked_temporary(m, ^b, list)
+    ends_after: !item_mutable && ir_end_walked_temporary(m, ^b, list)
     stride: ir_list_stride(m, row)
     ir_scope_open(^b)
-    // A hashed Map, Set or Rank walks its entries in key order
-    // (ir_map_ordered), which a variable that may write it first settles in
-    // place; a walk that takes a Map's entries walks its own holder of the
-    // Map (ir_map_walk_take).
-    ^walked: list
-    if takes_parts {
-        walked = ir_map_walk_take(^m, p, ^b, list, span)
-        if ir_failed(b) {
-            return
-        }
-    } else if !item_mutable && (!type_is_none(ir_map_entry_type(^m, p, collection_ty)) || !type_is_none(ir_set_element(m, p, collection_ty))) {
-        ir_map_settle_for(^m, p, ^b, collection, list)
-        walked = ir_map_ordered(^m, p, ^b, list)
-    }
-    length: if fixed_len >= 0 { fixed_len } else { ir_list_length(p, ^m, ^b, walked) }
-    data: if fixed_data >= 0 { fixed_data } else { ir_list_data(p, ^m, ^b, walked) }
+    length: if fixed_len >= 0 { fixed_len } else { ir_list_length(p, ^m, ^b, list) }
+    data: if fixed_data >= 0 { fixed_data } else { ir_list_data(p, ^m, ^b, list) }
     index: ir_word_const(^m, ^b, 0)
     countdown: ir_walk_countdown(p, ^m, ^b, walk_stride)
     scope_stop: ir_defer_open_loop_scope(^m, p, ^b, label, body)
@@ -9047,12 +9145,9 @@ ir_list_walk: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, label: String?, vari
     more: ir_bool_op(p, ^m, ^b, IROp.Lt, index, length)
     ir_exit_unless(m, ^b, more, exit)
     step_block: ir_open(^b.f, IROp.Block, b.line)
-    // A step of a walk that takes the Map's entries owns the one it binds:
-    // the body may move its parts out, and the step's scope ends the rest.
     b.loops.push(IRLoopFrame{label: label.copy(), exit: exit, next: step_block, mark: b.bindings.len(), guards: b.statement_guards.len(), edge: edge, scope_stop: scope_stop})
-    if takes_parts { ir_defer_open_pass_scope(^m, p, ^b, body) }
     ir_loop_check(^m, ^b)
-    address: if takes_parts { ir_map_walk_entry(p, ^m, ^b, walked, data, length, index, stride) } else { ir_element_address(p, ^m, ^b, data, index, stride) }
+    address: ir_element_address(p, ^m, ^b, data, index, stride)
     if item_mutable {
         if variable_two == .Val(second) {
             position: ir_new_slot(^b, ir_type_row(^m, TYPE_ID_INT) ?? 0, IRSlotKind.Local, ir_intern_name(^m, variable.name))
@@ -9079,25 +9174,23 @@ ir_list_walk: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, label: String?, vari
         }
     } else {
         item: ir_load_at(m, ^b, address, 0, row)
-        ^map_shape: IRMapShape?{None}
-        if !type_is_none(ir_map_entry_type(^m, p, collection_ty)) {
-            map_shape = ir_map_shape(^m, p, b.f.slot_type[list])
+        ^entry_members: [IRMember]{}
+        if ir_map_args(m, p, collection_ty) != None && ir_type_view(m, p, ir_untag(m, p, ir_row_ty(m, p, row))) == .Tuple(fields) {
+            entry_members = ir_tuple_members(^m, p, fields) ?? [IRMember]{}
         }
-        if variable_two == .Val(second) && map_shape == .Val(shape) {
-            // `loop (k, v) in map`: the entry's key and value.
-            key: ir_map_walk_part(m, ^b, item, shape.key, takes_parts)
-            value: ir_map_walk_part(m, ^b, item, shape.value, takes_parts)
+        if variable_two == .Val(second) && entry_members.len() == 2 {
+            // `loop (k, v) in map`: the entry's key and value, read in place.
+            key: ir_load_at(m, ^b, item, entry_members[0].offset, entry_members[0].ty)
+            value: ir_load_at(m, ^b, item, entry_members[1].offset, entry_members[1].ty)
             if key >= 0 {
                 _: ir_binder_holds(^m, p, ^b, variable, key, span)
                 ir_walk_item_named(^m, ^b, key, variable)
-                b.bindings.push(IRBinding{name: variable.name.copy(), slot: key, owned: takes_parts && ir_has_drop(m, b, key)})
-                if takes_parts { ir_close_arm(^m, p, ^b, key, false, span) }
+                b.bindings.push(IRBinding{name: variable.name.copy(), slot: key})
             }
             if value >= 0 {
                 _: ir_binder_holds(^m, p, ^b, second, value, span)
                 ir_walk_item_named(^m, ^b, value, second)
-                b.bindings.push(IRBinding{name: second.name.copy(), slot: value, owned: takes_parts && ir_has_drop(m, b, value)})
-                if takes_parts { ir_close_arm(^m, p, ^b, value, false, span) }
+                b.bindings.push(IRBinding{name: second.name.copy(), slot: value})
             }
         } else if variable_two == .Val(second) {
             position: ir_new_slot(^b, ir_type_row(^m, TYPE_ID_INT) ?? 0, IRSlotKind.Local, ir_intern_name(^m, variable.name))
@@ -9119,7 +9212,6 @@ ir_list_walk: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, label: String?, vari
     ir_stmts(^m, p, ^b, body)
     ir_walk_stride_leave(^b, countdown)
     _: b.loops.pop()
-    if takes_parts { ir_scope_close(^m, ^b) }
     ir_end(^b.f, b.line)
     ir_walk_stride_tick(p, ^m, ^b, countdown)
     one: ir_word_const(^m, ^b, 1)
@@ -10008,7 +10100,7 @@ ir_lambda_box: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, ty: TypeID, lambda:
             if lambda.capture_facts.escapes { ir_move_stored(^m, p, ^b, slot.row, boxed, slot.offset) }
         }
     }
-    if runs_once || lambda.capture_facts.escapes { ir_hand_senders(^m, p, ^b, boxed, captures) }
+    if runs_once || lambda.capture_facts.escapes { ir_hand_ledgered(^m, p, ^b, boxed, captures) }
     id: ir_lambda_function(^m, ^b, lambda, captures, task_body, once_body: once)
     pointer_row: ir_pointer_row(^m)
     code: ir_temp(m, ^b, pointer_row)
@@ -10137,11 +10229,11 @@ ir_build_lambda: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, job: IRLambdaJob)
             // did not move on.
             value: ir_load_at(m, ^b, env, capture.offset, capture.row)
             b.bindings.push(IRBinding{name: capture.name.copy(), slot: value, owned: ir_has_drop(m, b, value)})
-            // A Sender the spawner handed over (ir_hand_senders) becomes
+            // A Sender the spawner handed over (ir_hand_ledgered) becomes
             // the task's in the runtime's sender ledger. It is bound first,
             // so a stop the take's poll delivers drops it with the body.
-            if ir_sender_owned(m, p, capture) {
-                _: ir_runtime(^m, ^b, "jet_rt_native_sender_take", [Int]{value}, -1)
+            if ir_ledgered_owned(m, p, capture) {
+                _: ir_runtime(^m, ^b, IR_LEDGER_TAKE, [Int]{value}, -1)
             }
             ir_close_arm(^m, p, ^b, value, false, span)
         } else if capture.borrowed && m.types[capture.row].kind != .Unit {
@@ -10511,8 +10603,9 @@ ir_comptime: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, ty: TypeID, value: TC
             }
         }
     }
-    if !type_is_none(ir_pool_inner(m, p, ty)) { return ir_pool_comptime(^m, p, ^b, ty, value, span) }
-    if !type_is_none(ir_pool_id_inner(m, p, ty)) { return ir_pool_id_comptime(^m, p, ^b, ty, value, span) }
+    if ir_lineage_word(m, p, ty) { return ir_lineage_comptime(^m, p, ^b, ty, value, span) }
+    if !type_is_none(ir_lineage_slots_inner(m, p, ty)) { return ir_slots_comptime(^m, p, ^b, ty, value, span) }
+    if !type_is_none(ir_lineage_id_inner(m, p, ty)) { return ir_slots_id_comptime(^m, p, ^b, ty, value, span) }
     row: ir_value_type(^m, p, ty) ?? return ir_type_fail(m, p, ^b, span, ty)
     if ir_host_value_row(m, p, row) != None || ir_type_handle_row(m, p, row) {
         return ir_host_literal(p, ^m, ^b, row, value)
@@ -10598,8 +10691,8 @@ ir_comptime: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, ty: TypeID, value: TC
                 return ir_comptime_authority_handle(^m, p, ^b, ty, fields, span)
             }
             if ir_type_view(m, p, ir_untag(m, p, ty)) == TypeView.Named{name: "TypeInfo"} {
-                if ir_pool_reflect(^m, p, fields) == .Val(answered) {
-                    return ir_comptime_struct(^m, p, ^b, ty, row, answered, span)
+                if ir_lineage_reflect_row(^m, p, fields) == .Val(reflect_row) {
+                    return ir_lineage_reflect_comptime(^m, p, ^b, ty, row, fields, reflect_row, span)
                 }
             }
             if ir_rows_comptime_fields(^m, p, ty, fields) == .Val(col_fields) {
@@ -10691,19 +10784,17 @@ ir_comptime_authority_handle: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, ty: 
     ir_fail_slot(^b, span, "Authority constant without its rights")
 }
 
-// A Map constant: an empty header, then each entry set in order through
-// map.set, which orders the keys and retires duplicates.
+// A Map constant: a fresh empty Core Map, then each entry stored in order.
 ir_comptime_map: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, ty: TypeID, row: Int, entries: [TComptimeMapEntry], span: Span) -> Int {
-    shape: ir_map_shape(^m, p, row) ?? return ir_fail_slot(^b, span, "map constant of {ir_type_name(m, p, ty)}")
-    key_ty: ir_row_ty(m, p, shape.key.ty)
-    value_ty: ir_row_ty(m, p, shape.value.ty)
-    map: ir_list_empty(^m, p, ^b, row)
+    args: ir_map_args(m, p, ty) ?? return ir_fail_slot(^b, span, "map constant of {ir_type_name(m, p, ty)}")
+    map: ir_map_new(^m, p, ^b, ty, span)
+    if ir_failed(b) || map < 0 { return -1 }
     loop entry in entries {
-        key: ir_comptime(^m, p, ^b, key_ty, ir_comptime_key_value(entry.key), span)
-        value: ir_comptime(^m, p, ^b, value_ty, entry.value, span)
+        key: ir_comptime(^m, p, ^b, args[0], ir_comptime_key_value(entry.key), span)
+        value: ir_comptime(^m, p, ^b, args[1], entry.value, span)
         if ir_failed(b) { return -1 }
         if key < 0 || value < 0 { return ir_fail_slot(^b, span, "Unit map constant entry") }
-        ir_map_set(^m, p, ^b, row, map, key, value)
+        ir_map_store(^m, p, ^b, map, key, value, span)
     }
     map
 }

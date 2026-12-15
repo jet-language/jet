@@ -1,0 +1,85 @@
+// Proves `files.map` routes through `#Context(FS: MemoryFS)` without touching
+// host OS files (discharging `FS` to `State.Replace`), and proves
+// `testing.world` installs nanosecond-accurate `WorldClock` and deterministic
+// `Rand` via `#Context`.
+use {
+    files: core.files
+    testing: core.testing
+    time: core.time
+    core.effects.[MemoryFS]
+}
+
+map_in_memory: fn() -[State.Replace]> String IOError! {
+    fs: MemoryFS.new().with_file("/virtual/greeting.txt", "hello world")
+    ^summary: ""
+    #Context(FS: fs) {
+        files.write_bytes("/virtual/raw.bin", [U8]{0, 255, 42})!
+        files.write("/virtual/empty.txt", "")!
+
+        mapped: files.map("/virtual/greeting.txt")!
+        advised: if mapped.advise(.Sequential) == {
+            .Ok(_) -> true
+            .Err(_) -> false
+        }
+        window_ok: if mapped.window(1, 5) == {
+            .Ok(slice) -> slice.len() == 4 && slice[0] == U8{101} && slice[3] == U8{111}
+            .Err(_) -> false
+        }
+        // Writing to MemoryFS afterwards must not change the existing map.
+        files.write("/virtual/greeting.txt", "mutated")!
+        isolated: mapped.bytes == "hello world".bytes()
+
+        raw: files.map("/virtual/raw.bin")!
+        raw_ok: raw.bytes == [U8]{0, 255, 42} && raw.kind() == .Copy
+
+        empty: files.map("/virtual/empty.txt")!
+        empty_ok: empty.is_empty() && empty.len() == 0 && empty.kind() == .Copy
+
+        missing_ok: if files.map("/virtual/missing.txt") == {
+            .Ok(_) -> false
+            .Err(.NotFound(_)) -> true
+            .Err(_) -> false
+        }
+        summary = "path={mapped.path} len={mapped.len()} kind_copy={mapped.kind() == .Copy} advised={advised} window={window_ok} isolated={isolated} raw={raw_ok} empty={empty_ok} missing={missing_ok}"
+    }
+    Ok(summary)
+}
+
+world_context_precision: fn() -[Time, Rand, State.Replace]> String {
+    lines: Shared{[String]{}}
+    first_draw: Shared{[Int]{}}
+    second_draw: Shared{[Int]{}}
+    lines_cell: lines.copy()
+    first_cell: first_draw.copy()
+    second_cell: second_draw.copy()
+    testing.world(fn(w: testing.DeterministicWorld) {
+        ns0: Time.monotonic_ns()
+        ms0: Time.now_ms()
+        ^_: w.advance(time.Duration{ns: 250000})
+        ns1: Time.monotonic_ns()
+        ms1: Time.now_ms()
+        ^_: w.advance(time.Duration{ns: 750000})
+        ns2: Time.monotonic_ns()
+        ms2: Time.now_ms()
+        ^g: lines_cell.guard_edit()
+        g.value.push("world_ns={ns0},{ns1},{ns2} world_ms={ms0},{ms1},{ms2}")
+        ^d: first_cell.guard_edit()
+        d.value.push(Rand.next_int(1000))
+        d.value.push(Rand.next_int(1000))
+    })
+    testing.world(fn(_w: testing.DeterministicWorld) {
+        ^d: second_cell.guard_edit()
+        d.value.push(Rand.next_int(1000))
+        d.value.push(Rand.next_int(1000))
+    })
+    clock_line: lines.guard_read().value[0].copy()
+    first_vals: first_draw.guard_read().value.copy()
+    second_vals: second_draw.guard_read().value.copy()
+    same_rand: first_vals == second_vals
+    "{clock_line} rand_match={same_rand}"
+}
+
+run: fn() -[IO, Time, Rand, State.Replace]> {
+    print(map_in_memory() !! "map-failed")
+    print(world_context_precision())
+}

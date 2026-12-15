@@ -76,6 +76,7 @@ use {
         ast_over_stmt_expr,
         ast_over_stmt_kind,
         foundation_byte_text,
+        foundation_is_type_constraint,
         NAME_RUN,
         NAME_SELF,
         ast_name_is,
@@ -1137,8 +1138,14 @@ jfmt_fmt_type_params: fn(f: ^JetFmt, params: [TypeParam], source: JetFmtSourceLi
     if params.len() == 0 {
         return
     }
+    ^constraints: [String]{}
+    loop param in params {
+        loop bound in param.bounds {
+            if foundation_is_type_constraint(bound) { constraints.push("{bound}") }
+        }
+    }
     jfmt_write(^f, "<")
-    multiline: jfmt_comma_begin(^f, params.len(), source)
+    multiline: jfmt_comma_begin(^f, params.len() + constraints.len(), source)
     loop index in 0..<params.len() {
         param: params[index]
         jfmt_comma_before(^f, index, multiline, param.name_span.start)
@@ -1150,20 +1157,21 @@ jfmt_fmt_type_params: fn(f: ^JetFmt, params: [TypeParam], source: JetFmtSourceLi
             }
             else -> {
                 jfmt_write(^f, jfmt_name(f, param.name))
+                direct_bounds: [loop bound in param.bounds if !foundation_is_type_constraint(bound) { "{bound}" }]
                 if {
-                    param.bounds.len() == 1 -> {
+                    direct_bounds.len() == 1 -> {
                         jfmt_write(^f, ": ")
-                        jfmt_write(^f, param.bounds[0])
+                        jfmt_write(^f, direct_bounds[0])
                     }
-                    param.bounds.len() > 1 -> {
+                    direct_bounds.len() > 1 -> {
                         jfmt_write(^f, ": [")
                         bound_source: jfmt_source_list_span_after(f, param.name_span.end, JFMT_DELIM_BRACKET)
                         bound_spans: jfmt_item_spans_for(f, bound_source)
-                        bound_multiline: jfmt_comma_begin(^f, param.bounds.len(), bound_source)
-                        loop bound_index in 0..<param.bounds.len() {
+                        bound_multiline: jfmt_comma_begin(^f, direct_bounds.len(), bound_source)
+                        loop bound_index in 0..<direct_bounds.len() {
                             bound_span: jfmt_span_at(bound_spans, bound_index, param.name_span)
                             jfmt_comma_before(^f, bound_index, bound_multiline, bound_span.start)
-                            jfmt_write(^f, param.bounds[bound_index])
+                            jfmt_write(^f, direct_bounds[bound_index])
                             jfmt_comma_after(^f, bound_multiline, bound_span.end)
                         }
                         jfmt_comma_end(^f, bound_multiline, bound_source)
@@ -1173,6 +1181,11 @@ jfmt_fmt_type_params: fn(f: ^JetFmt, params: [TypeParam], source: JetFmtSourceLi
             }
         }
         jfmt_comma_after(^f, multiline, param.name_span.end)
+    }
+    loop c_index in 0..<constraints.len() {
+        jfmt_comma_before(^f, params.len() + c_index, multiline, 0)
+        jfmt_write(^f, constraints[c_index])
+        jfmt_comma_after(^f, multiline, 0)
     }
     jfmt_comma_end(^f, multiline, source)
     jfmt_write(^f, ">")

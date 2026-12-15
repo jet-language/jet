@@ -7,7 +7,7 @@
 // per-call table dispatch.
 use {
     jet_lexer.[lex_generated, lexed_sweep_names]
-    jet_foundation.[MarkedKind, ast_add_stmt_marked, ast_copy_context_field, ast_copy_item, ast_merge_late_names, ast_stmt_marked, ast_stmt_kind, name_table_merge_resolved, name_table_resolve, NameTable, ast_name_text, ASTTables, ContextField, ExprField, ExprNode, Item, Program, StmtNode, StructDef, ast_expr_kind, ast_expr_str, ast_expr_struct_lit, ast_expr_typed_lit, ast_view_owned]
+    jet_foundation.[MarkedKind, ast_add_stmt_marked, ast_copy_context_field, ast_copy_item, ast_merge_late_names, ast_stmt_marked, ast_stmt_kind, checked_test_faults, name_table_merge_resolved, name_table_resolve, NameTable, ast_name_text, ASTTables, ContextField, ExprField, ExprNode, Item, Program, StmtNode, StructDef, TestDef, ast_expr_kind, ast_expr_str, ast_expr_struct_lit, ast_expr_typed_lit, ast_view_owned]
     jet_parser.[parse_lexed_with_source, parser_line_starts, parse_generated_source]
     jet_pkg_model.[PackageParseError, pkg_parse_target_profiles, pkg_record_body, pkg_retired_record_head_spans]
 }
@@ -328,5 +328,129 @@ jet_driver_target_provider_spell: fn(words: ^JetDriverUnitWords, bound_fields: [
             words.spells[last].push(words.words.len() * 4 + 1)
             words.words.push(word)
         }
+    }
+}
+
+// Maps one `#Test(faults: [...])` selector to its failing `#Effect` provider
+// (`effect` name and `core.effects` struct name), or None for an unknown root
+// (which sema refuses with E0119).
+jet_driver_test_fault_provider: fn(selector: String) -> {effect: String, provider: String}? {
+    if selector == "FS" || selector.starts_with("FS.") {
+        return Val({effect: "FS", provider: "FaultingFS"})
+    }
+    if selector == "Rand" || selector.starts_with("Rand.") {
+        return Val({effect: "Rand", provider: "FaultingRand"})
+    }
+    if selector == "Net" || selector.starts_with("Net.") {
+        return Val({effect: "Net", provider: "FaultingNet"})
+    }
+    if selector == "IO" || selector.starts_with("IO.") {
+        return Val({effect: "IO", provider: "FaultingIO"})
+    }
+    None
+}
+
+jet_driver_test_fault_pairs: fn(ast_names: NameTable, tables: ASTTables, test: TestDef, prefix: String, providers: ^[String]) -> [String] {
+    selectors: checked_test_faults(ast_names, tables, test)
+    if selectors.len() == 0 { return [String]{} }
+    ^seen: [String]{}
+    ^pairs: [String]{}
+    loop selector in selectors {
+        mapped: jet_driver_test_fault_provider(selector) ?? skip
+        if seen.contains(mapped.effect) { skip }
+        pairs.push("{mapped.effect}: {prefix}{mapped.provider}{{}}")
+        seen.push(mapped.effect)
+        if !providers.contains(mapped.provider) { providers.push(mapped.provider) }
+    }
+    pairs
+}
+
+jet_driver_parse_test_fault_context: fn(ast_names: ^NameTable, program: ^Program, pairs: [String], add_import: Bool) -> [ContextField] {
+    header: if add_import { "use {{\n    __jet_fault_effects: core.effects\n}}\n" } else { "" }
+    source: "{header}__jet_fault_effect_context_probe: fn() {{\n    #Context({pairs.join(", ")}) {{}}\n}}\n"
+    src_bytes: source.bytes()
+    ^lexed: lex_generated(src_bytes)
+    ^resolved: name_table_resolve(ast_names, lexed.tables.names)
+    name_table_merge_resolved(^ast_names, lexed.tables.names, ^resolved)
+    lexed_sweep_names(^lexed, resolved.remap)
+    parsed: ast_merge_late_names(^ast_names, parse_lexed_with_source(^^lexed, src_bytes, parser_line_starts(src_bytes)))
+    if parsed.diagnostics.len() > 0 { return [ContextField]{} }
+    ^fields: [ContextField]{}
+    loop item in parsed.program.items {
+        if item == .Func(probe) && probe.body.len() == 1 && ast_stmt_kind(parsed.program.tables, probe.body[0]) == .Marked {
+            view: ast_stmt_marked(parsed.program.tables, probe.body[0])
+            if view.kind == .ContextBlock(parsed_fields) {
+                loop field in parsed_fields {
+                    fields.push(ast_copy_context_field(parsed.program.tables, parsed.program.tables, field, ^program.tables))
+                }
+            }
+        }
+    }
+    if fields.len() == 0 { return [ContextField]{} }
+    if add_import {
+        loop declaration in parsed.program.imports { program.imports.push(declaration) }
+        loop name in parsed.program.used_import_names { program.used_import_names.push(name) }
+    }
+    loop close in parsed.program.tables.call_closes { program.tables.call_closes.push(close) }
+    fields
+}
+
+// Parse-time step for `#Test(faults: [...])` items: wraps each matching test's
+// body in `#Context(FS: __jet_fault_effects.FaultingFS{}, ...)` so fault
+// injection routes through failing `#Effect` providers rather than a global
+// runtime fault schedule. Returns the bound provider struct names.
+jet_driver_bind_test_fault_providers: fn(ast_names: ^NameTable, program: ^Program, module_name: String) -> [String] {
+    prefix: if module_name == "core.effects" { "" } else { "__jet_fault_effects." }
+    ^has_fault_test: false
+    loop item in program.items {
+        if item == .Test(test) {
+            ^probe: [String]{}
+            if jet_driver_test_fault_pairs(ast_names, program.tables, test, prefix, ^probe).len() > 0 {
+                has_fault_test = true
+                break
+            }
+        }
+    }
+    if !has_fault_test { return [String]{} }
+    ^providers: [String]{}
+    ^import_added: module_name == "core.effects"
+    old_items: program.items.move()
+    program.items = [Item]{}
+    ^rebuilt: [Item]{}
+    loop item in old_items.move() {
+        rebuilt.push(if item == {
+            .Test(original) -> {
+                pairs: jet_driver_test_fault_pairs(ast_names, program.tables, original, prefix, ^providers)
+                fields: if pairs.len() > 0 {
+                    jet_driver_parse_test_fault_context(^ast_names, ^program, pairs, !import_added)
+                } else {
+                    [ContextField]{}
+                }
+                if fields.len() > 0 {
+                    import_added = true
+                    ^wrapped: original.move()
+                    orig_body: wrapped.body.move()
+                    wrapped.body = [StmtNode]{ast_add_stmt_marked(^program.tables, None, MarkedKind.ContextBlock{fields: fields.move()}, ^^orig_body, wrapped.span)}
+                    Item.Test{value: wrapped.move()}
+                } else {
+                    Item.Test{value: original.move()}
+                }
+            }
+            else -> item.move()
+        })
+    }
+    program.items = rebuilt.move()
+    providers
+}
+
+// The unit's spellings gain the `core.effects` failing provider struct names
+// that `#Test(faults: [...])` wrapped into its `#Context(...)` blocks.
+jet_driver_test_fault_provider_spell: fn(words: ^JetDriverUnitWords, providers: [String]) {
+    if providers.len() == 0 { return }
+    if words.spells.len() == 0 { words.spells.push([Int]{}) }
+    last: words.spells.len() - 1
+    loop provider in providers {
+        words.spells[last].push(words.words.len() * 4 + 1)
+        words.words.push(provider)
     }
 }

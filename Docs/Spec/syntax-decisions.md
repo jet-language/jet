@@ -405,7 +405,7 @@ the file that set it (UI `PolicyPackageWidening`: a `.Hardened` package's
 `unsafe: .Obligations` refuses an `#Unsafe(…, obligations: .Skip)` block).
 
 **D-ROLE-FACTS1=A — A closed kernel, and no Core constructor magic**
-*(ratified 2026-12-02, card #7061)*: the checker may name only the 22 kernel
+*(ratified 2026-12-02, card #7061)*: the checker may name only the 23 kernel
 carriers it types itself, plus literal and precise types; every other Core
 type is reached through a trait it implements, a marker it declares, or its
 module identity. `Tests/Guards/kernel_types.jet` counts each remaining name

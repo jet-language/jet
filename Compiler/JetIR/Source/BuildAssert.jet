@@ -486,7 +486,7 @@ ir_diff_is_structured: fn(m: ^IRModule, p: IRProgram, row: Int) -> Bool {
     if ir_text_row(m, row) { return true }
     ty: ir_untag(m, p, ir_row_ty(m, p, row))
     if ir_is_handle(m, row) || ir_native_carrier(^m, p, ty) { return false }
-    if ir_map_row_hashed(^m, p, row) || !type_is_none(ir_map_entry_type(^m, p, ty)) { return true }
+    if ir_map_args(m, p, ty) != None { return true }
     if !type_is_none(ir_sequence_element(m, p, ty)) || !type_is_none(ir_view_element(m, p, ty)) { return true }
     if ir_type_view(m, p, ty) == .Tuple(_) { return true }
     if ir_type_view(m, p, ty) == .Option(inner) {
@@ -754,45 +754,50 @@ ir_diff_push: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, row: Int, builder: I
         return
     }
     // Map [K:V]: walk ordered keys of left (extra / changed) and ordered keys of right (missing).
-    if ir_map_row_hashed(^m, p, row) || !type_is_none(ir_map_entry_type(^m, p, ty)) {
-        shape: ir_map_shape(^m, p, row) ?? return
-        word_row: ir_word_row(^m)
-        zero: ir_word_const(^m, ^b, 0)
+    if ir_map_args(m, p, ty) == .Val(map_args) {
+        entry_ty: ir_map_entry_tuple(^m, p, ty)
+        entry_row: ir_value_type(^m, p, entry_ty) ?? return
+        members: ir_inline_members(^m, p, entry_row) ?? return
+        if members.len() != 2 { return }
+        value_row: ir_value_type(^m, p, map_args[1]) ?? return
         // Pass 1: keys in `left` (got).
-        left_ord: ir_map_ordered(^m, p, ^b, left)
-        l_walk: ir_walk_open(p, ^m, ^b, left_ord, shape.entry)
-        l_key: ir_load_at(m, ^b, l_walk.item, shape.key.offset, shape.key.ty)
-        l_val: ir_load_at(m, ^b, l_walk.item, shape.value.offset, shape.value.ty)
-        found_r: ir_map_call(^m, p, ^b, row, "map.find", [Int]{right, l_key}, word_row)
-        in_right: ir_bool_op(p, ^m, ^b, IROp.Ge, found_r, zero)
+        left_ord: ir_map_entries(^m, p, ^b, left, span)
+        if ir_failed(b) || left_ord < 0 { return }
+        l_walk: ir_walk_open(p, ^m, ^b, left_ord, entry_row)
+        l_key: ir_member_read(^m, ^b, l_walk.item, members[0])
+        l_val: ir_member_read(^m, ^b, l_walk.item, members[1])
+        found_r: ir_map_find(^m, p, ^b, right, l_key, span)
+        in_right: ir_option_is_some(p, ^m, ^b, found_r)
         ir_open_if(^b.f, in_right, b.line)
-        r_data: ir_load_word(p, ^m, ^b, right, 16)
-        r_at: ir_element_address(p, ^m, ^b, r_data, found_r, shape.stride)
-        r_val: ir_load_at(m, ^b, r_at, shape.value.offset, shape.value.ty)
+        r_val: ir_option_payload(m, ^b, found_r, value_row)
         child_path: ir_diff_join_key(^m, p, ^b, path, l_key, span)
-        ir_diff_push(^m, p, ^b, shape.value.ty, builder, child_path, l_val, r_val, count_addr, false, span)
+        ir_diff_push(^m, p, ^b, value_row, builder, child_path, l_val, r_val, count_addr, false, span)
         ir_release(m, ^b, child_path)
         ir_else(^b.f, b.line)
         extra_path: ir_diff_join_key(^m, p, ^b, path, l_key, span)
         ir_diff_emit_extra(^m, p, ^b, builder, extra_path, l_val, count_addr, span)
         ir_release(m, ^b, extra_path)
         ir_end(^b.f, b.line)
+        ir_release(m, ^b, found_r)
         ir_walk_close(p, ^m, ^b, l_walk)
-        ir_map_ordered_end(m, ^b, left, left_ord)
+        ir_release(m, ^b, left_ord)
         // Pass 2: keys in `right` (expected) missing from `left` (got).
-        right_ord: ir_map_ordered(^m, p, ^b, right)
-        r_walk: ir_walk_open(p, ^m, ^b, right_ord, shape.entry)
-        r_key: ir_load_at(m, ^b, r_walk.item, shape.key.offset, shape.key.ty)
-        found_l: ir_map_call(^m, p, ^b, row, "map.find", [Int]{left, r_key}, word_row)
-        missing_in_left: ir_bool_op(p, ^m, ^b, IROp.Lt, found_l, zero)
-        ir_open_if(^b.f, missing_in_left, b.line)
-        r_val2: ir_load_at(m, ^b, r_walk.item, shape.value.offset, shape.value.ty)
+        right_ord: ir_map_entries(^m, p, ^b, right, span)
+        if ir_failed(b) || right_ord < 0 { return }
+        r_walk: ir_walk_open(p, ^m, ^b, right_ord, entry_row)
+        r_key: ir_member_read(^m, ^b, r_walk.item, members[0])
+        found_l: ir_map_find(^m, p, ^b, left, r_key, span)
+        in_left: ir_option_is_some(p, ^m, ^b, found_l)
+        ir_open_if(^b.f, in_left, b.line)
+        ir_else(^b.f, b.line)
+        r_val2: ir_member_read(^m, ^b, r_walk.item, members[1])
         miss_path: ir_diff_join_key(^m, p, ^b, path, r_key, span)
         ir_diff_emit_missing(^m, p, ^b, builder, miss_path, r_val2, count_addr, span)
         ir_release(m, ^b, miss_path)
         ir_end(^b.f, b.line)
+        ir_release(m, ^b, found_l)
         ir_walk_close(p, ^m, ^b, r_walk)
-        ir_map_ordered_end(m, ^b, right, right_ord)
+        ir_release(m, ^b, right_ord)
         return
     }
     // Lists, fixed lists, and views: element-by-element diff + trailing extra/missing.

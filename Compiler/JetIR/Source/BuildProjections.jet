@@ -1,0 +1,556 @@
+// Associated-type projection resolution and built-in scalar operator lowering
+// in JetIR.
+//
+// Monomorphization resolves direct (`S.Item`), chained (`S.Item.Rhs`,
+// `S.Item.Output`), generic-owner (`ZipIter<A, B>.Item`), and concrete
+// (`Counter.Item`) projections to concrete TypeIDs before layout or lowering
+// runs, so O0, O1, O2, comptime (`JetEval`), and web (`JetWeb`) share one
+// lowered representation.
+use {
+    jet_foundation.[
+        BinOp,
+        FnBody,
+        Interner,
+        NameTable,
+        Span,
+        SymbolID,
+        TGenericParam,
+        TMethodRef,
+        TTypeDef,
+        TypeConstraintKind,
+        TypeID,
+        TypeIDTupleField,
+        TypeView,
+        foundation_parse_type_constraint,
+        name_column_value,
+        type_is_none,
+        type_none,
+        type_view,
+        types_make,
+    ]
+    jet_sema.[sema_inference_substitute_type]
+}
+
+IR_PROJECTION_MAX_DEPTH: 16
+
+// Secondary index key for generic `impl Foo<T>.Trait` associated-type rows so
+// concrete applications like `Foo<Int>` can look up and substitute the impl's
+// associated types without duplicating IRProgram fields.
+ir_impl_associated_head_key: fn(table: Interner, type_rows_keys: NameTable, type_rows: [Int], types: [TTypeDef], self_type: TypeID) -> String? {
+    untagged: ir_interner_untag(table, self_type)
+    if type_view(table, untagged) == .Apply(name, _) {
+        if name_column_value(type_rows_keys, type_rows, name) == .Val(row) {
+            return Val("head:{types[row].key}")
+        }
+        return Val("head:{name}")
+    }
+    None
+}
+
+priv ir_proj_is_numeric_scalar: fn(m: IRModule, p: IRProgram, owner_ty: TypeID) -> Bool {
+    untagged: ir_untag(m, p, owner_ty)
+    if ir_type_view(m, p, untagged) == {
+        .Int | .Float | .Float32 | .IntN(_, _) -> true
+        .Bool | .String | .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Option(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .Named(_) | .Never | .Apply(_, _) | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .InlineRange(_, _, _) | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> false
+    }
+}
+
+priv ir_proj_scalar_assoc: fn(m: IRModule, p: IRProgram, owner_ty: TypeID, member: String) -> TypeID {
+    if member != "Rhs" && member != "Output" { return type_none() }
+    if ir_proj_is_numeric_scalar(m, p, owner_ty) { return TypeID{id: owner_ty.id} }
+    type_none()
+}
+
+priv ir_proj_list_has: fn(names: [String], target: String) -> Bool {
+    loop existing in names {
+        if existing == target { return true }
+    }
+    false
+}
+
+priv ir_proj_list_find: fn(names: [String], target: String) -> Int? {
+    loop index in 0..<names.len() {
+        if names[index] == target { return Val(index) }
+    }
+    None
+}
+
+priv ir_proj_find_in_rows: fn(rows: [IRImplAssociated], member: String, bound_traits: [String]) -> TypeID {
+    if bound_traits.len() > 0 {
+        loop row in rows {
+            if row.name == member && bound_traits.contains(row.trait_short) {
+                return TypeID{id: row.ty.id}
+            }
+        }
+    }
+    loop row in rows {
+        if row.name == member { return TypeID{id: row.ty.id} }
+    }
+    type_none()
+}
+
+// Resolves `owner_ty.member` for a concrete `owner_ty` (built-in numeric
+// scalar, exact impl row, or generic nominal `Apply(head, args)` with recursive
+// parameter/projection substitution).
+ir_proj_resolve_concrete: fn(m: ^IRModule, p: IRProgram, owner_ty: TypeID, member: String, bound_traits: [String], depth: Int{0}) -> TypeID {
+    if depth > IR_PROJECTION_MAX_DEPTH || type_is_none(owner_ty) { return type_none() }
+    scalar: ir_proj_scalar_assoc(m, p, owner_ty, member)
+    if !type_is_none(scalar) { return scalar }
+    owner_key: ir_render_type_key(m, p, p.type_rows_keys, p.type_rows, p.types, owner_ty)
+    if name_column_value(p.impl_associated_keys, p.impl_associated, owner_key) == .Val(row) {
+        found: ir_proj_find_in_rows(p.impl_associated_rows[row], member, bound_traits)
+        if !type_is_none(found) { return found }
+    }
+    untagged: ir_untag(m, p, owner_ty)
+    if ir_type_view(m, p, untagged) == .Apply(head_name, head_args) {
+        if ir_type_def(p, head_name) == .Val(def_row) {
+            def_key: p.types[def_row].key
+            ^raw_ty: type_none()
+            if name_column_value(p.impl_associated_keys, p.impl_associated, "head:{def_key}") == .Val(hrow) {
+                raw_ty = ir_proj_find_in_rows(p.impl_associated_rows[hrow], member, bound_traits)
+            }
+            if type_is_none(raw_ty) {
+                if name_column_value(p.impl_associated_keys, p.impl_associated, def_key) == .Val(krow) {
+                    raw_ty = ir_proj_find_in_rows(p.impl_associated_rows[krow], member, bound_traits)
+                }
+            }
+            if !type_is_none(raw_ty) {
+                owner_params: p.types[def_row].generic_params
+                ^sub_names: [String]{}
+                ^sub_args: [TypeID]{}
+                count: if owner_params.len() < head_args.len() { owner_params.len() } else { head_args.len() }
+                loop index in 0..<count {
+                    sub_names.push("{owner_params[index].name}")
+                    sub_args.push(TypeID{id: head_args[index].id})
+                }
+                ir_resolve_projections_for_params(^m, p, owner_params, ^sub_names, ^sub_args, depth + 1)
+                return ir_proj_substitute(^m, p, raw_ty, sub_names, sub_args, depth + 1)
+            }
+        }
+    }
+    type_none()
+}
+
+// Binds every direct associated type of concrete `owner_ty` under prefix
+// `prefix` (`"{prefix}.{assoc.name}"`), filtered by `bound_traits` when matched.
+priv ir_proj_bind_all_for_owner: fn(m: ^IRModule, p: IRProgram, prefix: String, owner_ty: TypeID, bound_traits: [String], names: ^[String], args: ^[TypeID], depth: Int) {
+    if depth > IR_PROJECTION_MAX_DEPTH || type_is_none(owner_ty) { return }
+    if ir_proj_is_numeric_scalar(m, p, owner_ty) {
+        has_op: bound_traits.contains("Add") || bound_traits.contains("Sub") || bound_traits.contains("Mul") || bound_traits.contains("Div") || bound_traits.contains("Equatable") || bound_traits.contains("Comparable")
+        if has_op {
+            if !ir_proj_list_has(names, "{prefix}.Rhs") {
+                names.push("{prefix}.Rhs")
+                args.push(TypeID{id: owner_ty.id})
+            }
+            if (bound_traits.contains("Add") || bound_traits.contains("Sub") || bound_traits.contains("Mul") || bound_traits.contains("Div")) && !ir_proj_list_has(names, "{prefix}.Output") {
+                names.push("{prefix}.Output")
+                args.push(TypeID{id: owner_ty.id})
+            }
+        }
+    }
+    owner_key: ir_render_type_key(m, p, p.type_rows_keys, p.type_rows, p.types, owner_ty)
+    if name_column_value(p.impl_associated_keys, p.impl_associated, owner_key) == .Val(row) {
+        ^matched: false
+        if bound_traits.len() > 0 {
+            loop associated in p.impl_associated_rows[row] {
+                if !bound_traits.contains(associated.trait_short) { skip }
+                key: "{prefix}.{associated.name}"
+                if !ir_proj_list_has(names, key) {
+                    names.push(key)
+                    args.push(TypeID{id: associated.ty.id})
+                }
+                matched = true
+            }
+        }
+        if !matched {
+            loop associated in p.impl_associated_rows[row] {
+                key: "{prefix}.{associated.name}"
+                if !ir_proj_list_has(names, key) {
+                    names.push(key)
+                    args.push(TypeID{id: associated.ty.id})
+                }
+            }
+        }
+    }
+    untagged: ir_untag(m, p, owner_ty)
+    if ir_type_view(m, p, untagged) == .Apply(head_name, head_args) {
+        if ir_type_def(p, head_name) == .Val(def_row) {
+            def_key: p.types[def_row].key
+            owner_params: p.types[def_row].generic_params
+            ^sub_names: [String]{}
+            ^sub_args: [TypeID]{}
+            count: if owner_params.len() < head_args.len() { owner_params.len() } else { head_args.len() }
+            loop index in 0..<count {
+                sub_names.push("{owner_params[index].name}")
+                sub_args.push(TypeID{id: head_args[index].id})
+            }
+            ir_resolve_projections_for_params(^m, p, owner_params, ^sub_names, ^sub_args, depth + 1)
+            candidate_keys: [String]{"head:{def_key}", "{def_key}"}
+            loop ckey in candidate_keys {
+                if name_column_value(p.impl_associated_keys, p.impl_associated, ckey) == .Val(crow) {
+                    ^matched: false
+                    if bound_traits.len() > 0 {
+                        loop associated in p.impl_associated_rows[crow] {
+                            if !bound_traits.contains(associated.trait_short) { skip }
+                            key: "{prefix}.{associated.name}"
+                            if !ir_proj_list_has(names, key) {
+                                resolved: ir_proj_substitute(^m, p, associated.ty, sub_names, sub_args, depth + 1)
+                                names.push(key)
+                                args.push(resolved)
+                            }
+                            matched = true
+                        }
+                    }
+                    if !matched {
+                        loop associated in p.impl_associated_rows[crow] {
+                            key: "{prefix}.{associated.name}"
+                            if !ir_proj_list_has(names, key) {
+                                resolved: ir_proj_substitute(^m, p, associated.ty, sub_names, sub_args, depth + 1)
+                                names.push(key)
+                                args.push(resolved)
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+// Populates `names` and `args` with all direct (`P.Item`) and chained
+// (`P.Item.Rhs`, `P.Item.Output`) projections reachable from `params`.
+ir_resolve_projections_for_params: fn(m: ^IRModule, p: IRProgram, params: [TGenericParam], names: ^[String], args: ^[TypeID], depth: Int{0}) {
+    if depth > IR_PROJECTION_MAX_DEPTH || params.len() == 0 { return }
+    // Direct projections for every parameter in `params`.
+    loop parameter in params {
+        if parameter.bounds.len() == 0 && parameter.constraints.len() == 0 { skip }
+        idx: ir_proj_list_find(names, parameter.name) ?? skip
+        bound_traits: [loop bound in parameter.bounds { ir_short_name(ir_symbol_key(p, bound)) }]
+        ir_proj_bind_all_for_owner(^m, p, parameter.name, args[idx], bound_traits, ^names, ^args, depth + 1)
+    }
+    // Collect projected bounds and dotted equality paths from constraints.
+    ^proj_targets: [String]{}
+    ^proj_bounds: [String]{}
+    ^dotted_paths: [String]{}
+    loop parameter in params {
+        loop text in parameter.constraints {
+            parsed: foundation_parse_type_constraint(text) ?? skip
+            if parsed == {
+                .ProjectionBound(target, bound) -> {
+                    proj_targets.push(target)
+                    proj_bounds.push(ir_short_name(bound))
+                    if target.contains(".") && !ir_proj_list_has(dotted_paths, target) {
+                        dotted_paths.push(target)
+                    }
+                }
+                .Equality(lhs, rhs) -> {
+                    if lhs.contains(".") && !ir_proj_list_has(dotted_paths, lhs) {
+                        dotted_paths.push(lhs)
+                    }
+                    if rhs.contains(".") && !ir_proj_list_has(dotted_paths, rhs) {
+                        dotted_paths.push(rhs)
+                    }
+                }
+            }
+        }
+    }
+    if proj_targets.len() == 0 && dotted_paths.len() == 0 { return }
+    // Iteratively resolve chained projections up to depth 8 until fixpoint.
+    ^pass: 0
+    loop pass < 8 {
+        pass += 1
+        before: names.len()
+        loop index in 0..<proj_targets.len() {
+            target: proj_targets[index]
+            bound: proj_bounds[index]
+            if ir_proj_list_find(names, target) == .Val(tidx) {
+                ir_proj_bind_all_for_owner(^m, p, target, args[tidx], [String]{"{bound}"}, ^names, ^args, depth + 1)
+            }
+        }
+        loop path in dotted_paths {
+            if ir_proj_list_has(names, path) { skip }
+            if path.cut_last(".") == .Val(parts) {
+                if ir_proj_list_find(names, parts.before) == .Val(pidx) {
+                    ^pbounds: [String]{}
+                    loop index in 0..<proj_targets.len() {
+                        if proj_targets[index] == parts.before { pbounds.push("{proj_bounds[index]}") }
+                    }
+                    resolved: ir_proj_resolve_concrete(^m, p, args[pidx], parts.after, pbounds, depth + 1)
+                    if !type_is_none(resolved) {
+                        names.push("{path}")
+                        args.push(resolved)
+                    }
+                }
+            }
+        }
+        if names.len() == before { break }
+    }
+}
+
+// Collects the generic parameters bound by `function`: its enclosing generic
+// owner's parameters (when it is a method of a generic nominal) followed by
+// `function.generic_params`.
+ir_collect_function_generic_params: fn(p: IRProgram, function: FnBody) -> [TGenericParam] {
+    ^all: [TGenericParam]{}
+    owner: if function.kind == {
+        .Method(_, owner_type) | .TraitMethod(_, _, owner_type, _, _) -> ir_interner_untag(p.interner, owner_type)
+        .TopLevel -> type_none()
+    }
+    if !type_is_none(owner) {
+        if type_view(p.interner, owner) == .Apply(owner_name, _) {
+            if ir_type_def(p, owner_name) == .Val(row) {
+                loop param in p.types[row].generic_params {
+                    if ir_declares(function.generic_params, param.name) { skip }
+                    all.push(TGenericParam{
+                        name: "{param.name}",
+                        bounds: [loop b in param.bounds { b }],
+                        number: param.number,
+                        poisoned: param.poisoned,
+                        constraints: [loop c in param.constraints { "{c}" }],
+                    })
+                }
+            }
+        }
+    }
+    loop param in function.generic_params {
+        all.push(TGenericParam{
+            name: "{param.name}",
+            bounds: [loop b in param.bounds { b }],
+            number: param.number,
+            poisoned: param.poisoned,
+            constraints: [loop c in param.constraints { "{c}" }],
+        })
+    }
+    all
+}
+
+// Resolves any remaining concrete dotted projections (`Counter.Item`,
+// `mod.Counter.Item.Output`) inside `ty`.
+ir_proj_resolve_dotted: fn(m: ^IRModule, p: IRProgram, ty: TypeID, depth: Int{0}) -> TypeID {
+    if depth > IR_PROJECTION_MAX_DEPTH || type_is_none(ty) || !ir_interner_live(p.interner) {
+        return TypeID{id: ty.id}
+    }
+    if ir_type_view(m, p, ty) == {
+        .Named(name) -> {
+            if !name.contains(".") || ir_type_def(p, name) != None { return TypeID{id: ty.id} }
+            segments: name.split(".").to_list()
+            if segments.len() < 2 { return TypeID{id: ty.id} }
+            ^split_at: segments.len() - 1
+            loop split_at >= 1 {
+                ^prefix: "{segments[0]}"
+                loop idx in 1..<split_at { prefix = "{prefix}.{segments[idx]}" }
+                if ir_type_def(p, prefix) == .Val(def_row) {
+                    ^current: types_make(p.interner, ^m.type_delta, TypeView.Named{name: "{p.types[def_row].key}"})
+                    ^ok: true
+                    loop idx in split_at..<segments.len() {
+                        next: ir_proj_resolve_concrete(^m, p, current, segments[idx], [String]{}, depth + 1)
+                        if type_is_none(next) {
+                            ok = false
+                            break
+                        }
+                        current = next
+                    }
+                    if ok { return current }
+                }
+                split_at -= 1
+            }
+            TypeID{id: ty.id}
+        }
+        .List(inner) -> {
+            next: ir_proj_resolve_dotted(^m, p, inner, depth + 1)
+            if next.id == inner.id { return TypeID{id: ty.id} }
+            types_make(p.interner, ^m.type_delta, TypeView.List{element: next})
+        }
+        .Shared(inner) -> {
+            next: ir_proj_resolve_dotted(^m, p, inner, depth + 1)
+            if next.id == inner.id { return TypeID{id: ty.id} }
+            types_make(p.interner, ^m.type_delta, TypeView.Shared{inner: next})
+        }
+        .Option(inner) -> {
+            next: ir_proj_resolve_dotted(^m, p, inner, depth + 1)
+            if next.id == inner.id { return TypeID{id: ty.id} }
+            types_make(p.interner, ^m.type_delta, TypeView.Option{inner: next})
+        }
+        .Map(key, key_span, value) -> {
+            k: ir_proj_resolve_dotted(^m, p, key, depth + 1)
+            v: ir_proj_resolve_dotted(^m, p, value, depth + 1)
+            if k.id == key.id && v.id == value.id { return TypeID{id: ty.id} }
+            types_make(p.interner, ^m.type_delta, TypeView.Map{key: k, key_span: key_span, value: v})
+        }
+        .Result(ok, err) -> {
+            o: ir_proj_resolve_dotted(^m, p, ok, depth + 1)
+            e: ir_proj_resolve_dotted(^m, p, err, depth + 1)
+            if o.id == ok.id && e.id == err.id { return TypeID{id: ty.id} }
+            types_make(p.interner, ^m.type_delta, TypeView.Result{ok: o, err: e})
+        }
+        .Apply(head, args) -> {
+            ^changed: false
+            ^next_args: [TypeID]{}
+            loop arg in args {
+                next: ir_proj_resolve_dotted(^m, p, arg, depth + 1)
+                if next.id != arg.id { changed = true }
+                next_args.push(next)
+            }
+            if !changed { return TypeID{id: ty.id} }
+            types_make(p.interner, ^m.type_delta, TypeView.Apply{name: head, args: next_args})
+        }
+        .Tuple(fields) -> {
+            ^changed: false
+            ^next_fields: [TypeIDTupleField]{}
+            loop field in fields {
+                next: ir_proj_resolve_dotted(^m, p, field.ty, depth + 1)
+                if next.id != field.ty.id { changed = true }
+                next_fields.push(TypeIDTupleField{name: "{field.name}", ty: next})
+            }
+            if !changed { return TypeID{id: ty.id} }
+            types_make(p.interner, ^m.type_delta, TypeView.Tuple{fields: next_fields})
+        }
+        .Union(members) -> {
+            ^changed: false
+            ^next_members: [TypeID]{}
+            loop member in members {
+                next: ir_proj_resolve_dotted(^m, p, member, depth + 1)
+                if next.id != member.id { changed = true }
+                next_members.push(next)
+            }
+            if !changed { return TypeID{id: ty.id} }
+            types_make(p.interner, ^m.type_delta, TypeView.Union{members: next_members})
+        }
+        .Fn(params, ret, effects, contract, metadata, provenance) -> {
+            ^changed: false
+            ^next_params: [TypeID]{}
+            loop param in params {
+                next: ir_proj_resolve_dotted(^m, p, param, depth + 1)
+                if next.id != param.id { changed = true }
+                next_params.push(next)
+            }
+            next_ret: if !type_is_none(ret) { ir_proj_resolve_dotted(^m, p, ret, depth + 1) } else { type_none() }
+            if next_ret.id != ret.id { changed = true }
+            if !changed { return TypeID{id: ty.id} }
+            types_make(p.interner, ^m.type_delta, TypeView.Fn{params: next_params, ret: next_ret, effect_bound: effects, param_contract: contract, call_metadata: metadata, return_view_provenance: provenance})
+        }
+        .FixedList(elem, len) -> {
+            next: ir_proj_resolve_dotted(^m, p, elem, depth + 1)
+            if next.id == elem.id { return TypeID{id: ty.id} }
+            types_make(p.interner, ^m.type_delta, TypeView.FixedList{elem: next, len: len})
+        }
+        .InlineRange(base, lo, hi) -> {
+            next: ir_proj_resolve_dotted(^m, p, base, depth + 1)
+            if next.id == base.id { return TypeID{id: ty.id} }
+            types_make(p.interner, ^m.type_delta, TypeView.InlineRange{base: next, lo: lo, hi: hi})
+        }
+        .Tagged(marker, inner) -> {
+            next: ir_proj_resolve_dotted(^m, p, inner, depth + 1)
+            if next.id == inner.id { return TypeID{id: ty.id} }
+            types_make(p.interner, ^m.type_delta, TypeView.Tagged{marker: marker, inner: next})
+        }
+        .Case(case_name, payload) -> {
+            next: ir_proj_resolve_dotted(^m, p, payload, depth + 1)
+            if next.id == payload.id { return TypeID{id: ty.id} }
+            types_make(p.interner, ^m.type_delta, TypeView.Case{name: case_name, payload: next})
+        }
+        .Quantity(base, dimension) -> {
+            next: ir_proj_resolve_dotted(^m, p, base, depth + 1)
+            if next.id == base.id { return TypeID{id: ty.id} }
+            types_make(p.interner, ^m.type_delta, TypeView.Quantity{base: next, dimension: dimension})
+        }
+        .Int | .Float | .Bool | .String | .Char | .Never | .TraitObject(_) | .IntN(_, _) | .Float32 | .Measure(_) -> TypeID{id: ty.id}
+    }
+}
+
+priv ir_proj_has_dotted_named: fn(m: IRModule, p: IRProgram, ty: TypeID, depth: Int{0}) -> Bool {
+    if depth > IR_PROJECTION_MAX_DEPTH || type_is_none(ty) { return false }
+    if ir_type_view(m, p, ty) == {
+        .Named(name) -> name.contains(".") && ir_type_def(p, name) == None
+        .List(inner) | .Shared(inner) | .Option(inner) | .FixedList(inner, _) | .InlineRange(inner, _, _) | .Tagged(_, inner) | .Case(_, inner) | .Quantity(inner, _) -> ir_proj_has_dotted_named(m, p, inner, depth + 1)
+        .Map(k, _, v) | .Result(k, v) -> ir_proj_has_dotted_named(m, p, k, depth + 1) || ir_proj_has_dotted_named(m, p, v, depth + 1)
+        .Apply(_, args) -> {
+            loop arg in args { if ir_proj_has_dotted_named(m, p, arg, depth + 1) { return true } }
+            false
+        }
+        .Tuple(fields) -> {
+            loop field in fields { if ir_proj_has_dotted_named(m, p, field.ty, depth + 1) { return true } }
+            false
+        }
+        .Union(members) -> {
+            loop member in members { if ir_proj_has_dotted_named(m, p, member, depth + 1) { return true } }
+            false
+        }
+        .Fn(params, ret, _, _, _, _) -> {
+            loop param in params { if ir_proj_has_dotted_named(m, p, param, depth + 1) { return true } }
+            ir_proj_has_dotted_named(m, p, ret, depth + 1)
+        }
+        .Int | .Float | .Bool | .String | .Char | .Never | .TraitObject(_) | .IntN(_, _) | .Float32 | .Measure(_) -> false
+    }
+}
+
+// Substitutes `names -> args` into `ty` and resolves any remaining dotted
+// projections.
+ir_proj_substitute: fn(m: ^IRModule, p: IRProgram, ty: TypeID, names: [String], args: [TypeID], depth: Int{0}) -> TypeID {
+    if type_is_none(ty) { return type_none() }
+    substituted: if names.len() > 0 {
+        sema_inference_substitute_type(p.interner, ^m.type_delta, ty, names, args)
+    } else {
+        TypeID{id: ty.id}
+    }
+    if !ir_proj_has_dotted_named(m, p, substituted, 0) { return substituted }
+    ir_proj_resolve_dotted(^m, p, substituted, depth)
+}
+
+// Lowers an operator trait method call (`Add.add`, `Sub.sub`, `Mul.mul`,
+// `Div.div`, `Equatable.equal`, `Comparable.compare`) when a generic bound
+// like `S.Item: Add` instantiates to a built-in scalar/text type that has no
+// registered user `impl` function row.
+ir_scalar_trait_operator_call: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, receiver: Int, method: TMethodRef, args: [Int], span: Span) -> Int? {
+    if args.len() != 1 { return None }
+    owner: method.trait_owner ?? return None
+    trait_short: ir_short_name(ir_symbol_key(p, owner))
+    is_compare: trait_short == "Comparable" && method.name == "compare"
+    bin_op: if {
+        trait_short == "Add" && method.name == "add" -> Val(BinOp.Add)
+        trait_short == "Sub" && method.name == "sub" -> Val(BinOp.Sub)
+        trait_short == "Mul" && method.name == "mul" -> Val(BinOp.Mul)
+        trait_short == "Div" && method.name == "div" -> Val(BinOp.Div)
+        trait_short == "Equatable" && method.name == "equal" -> Val(BinOp.Eq)
+        else -> None
+    }
+    if bin_op == None && !is_compare { return None }
+    lhs_ty: ir_ty(^m, p, b, receiver)
+    rhs_ty: ir_ty(^m, p, b, args[0])
+    lhs_view: ir_type_view(m, p, ir_untag(m, p, lhs_ty))
+    is_builtin: if lhs_view == {
+        .Int | .Float | .Float32 | .IntN(_, _) -> true
+        .Bool | .Char | .String -> bin_op == Val(BinOp.Eq) || is_compare
+        .List(_) | .Map(_, _, _) | .Shared(_) | .Option(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .Named(_) | .Never | .Apply(_, _) | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .InlineRange(_, _, _) | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> false
+    }
+    if !is_builtin { return None }
+    left: ir_expr(^m, p, ^b, receiver)
+    right: ir_expr(^m, p, ^b, args[0])
+    if ir_failed(b) || left < 0 || right < 0 { return Val(-1) }
+    if bin_op == .Val(op) {
+        ir_division_zero_check(^m, p, ^b, op, b.line, left, right, args[0])
+        result: ir_binary(^m, p, ^b, op, true, b.line, lhs_ty, left, right, rhs_ty, span)
+        ir_release(m, ^b, left)
+        ir_release(m, ^b, right)
+        return Val(result)
+    }
+    ordering: ir_type_def(p, "Ordering") ?? return Val(ir_fail_slot(^b, span, "Comparable result Ordering has no definition"))
+    less: ir_variant_index(p, ordering, "Less") ?? return Val(ir_fail_slot(^b, span, "Ordering has no Less variant"))
+    equal: ir_variant_index(p, ordering, "Equal") ?? return Val(ir_fail_slot(^b, span, "Ordering has no Equal variant"))
+    greater: ir_variant_index(p, ordering, "Greater") ?? return Val(ir_fail_slot(^b, span, "Ordering has no Greater variant"))
+    named_id: ir_type_make(^m, p, TypeView.Named{name: "Ordering"})
+    result_row: ir_value_type(^m, p, named_id) ?? return Val(ir_fail_slot(^b, span, "layout of Ordering"))
+    order: ir_temp(m, ^b, result_row)
+    ir_emit(^b.f, IROp.Const, order, equal, -1, -1, b.line)
+    below: ir_binary(^m, p, ^b, BinOp.Lt, false, b.line, lhs_ty, left, right, rhs_ty, span)
+    ir_open_if(^b.f, below, b.line)
+    ir_emit(^b.f, IROp.Const, order, less, -1, -1, b.line)
+    ir_end(^b.f, b.line)
+    above: ir_binary(^m, p, ^b, BinOp.Gt, false, b.line, lhs_ty, left, right, rhs_ty, span)
+    ir_open_if(^b.f, above, b.line)
+    ir_emit(^b.f, IROp.Const, order, greater, -1, -1, b.line)
+    ir_end(^b.f, b.line)
+    ir_release(m, ^b, left)
+    ir_release(m, ^b, right)
+    Val(order)
+}

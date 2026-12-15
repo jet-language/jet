@@ -12,29 +12,30 @@ package: {
 use {
     builtin: jet_builtins
     core: core
+    mem: core.mem
     time: core.time
     rt: jet.runtime.time
     tasks_rt: jet.runtime.tasks
-    core.prelude.[Transient]
+    core.prelude.[SendError, SendRefused, Transient]
 }
 
-// Timer creation and scheduler identity are host cells. Scheduler channels
-// and task groups use language primitives; TaskState transitions are pure Jet.
+// Timer creation, channel primitives and scheduler identity cross the
+// `jet.runtime.tasks` host cells; TaskState transitions are pure Jet.
 // Sleeping uses core.time.sleep. A function that waits, or reads the
 // monotonic clock for a timer's deadline, names the waiting leaf `Time.Wait`.
-// The compiler builds a call of `after` as the runtime timer's, handed T's
-// descriptor (Build.jet IR_CORE_INTRINSICS); the body only names that
-// operation, and the monotonic clock read the timer makes for its deadline,
-// so a call reaches the `Time.Wait` its row declares.
 /// Returns a timer receiver that delivers `value` after `delay`.
 ///
 /// ```jet
 /// rx: after(1ms, 7)
 /// recv(rx) // => 7
 /// ```
-#Builtin.Role(.InlineTimerAfter) after: fn<T>(delay: time.Duration, value: T) -[Time.Wait]> Receiver<T> {
-    _: rt.clock_mono_ns()
-    core.tasks.after(delay, value)
+#Builtin.Role(.InlineTimerAfter) after: fn<T>(delay: time.Duration, value: ^^T) -[Time.Wait]> Receiver<T> {
+    ^slot: #Unsafe("the slot is this call's frame storage and never leaves this call") { mem.FrameSlot<T>.over(mem.__frame_slot<T>()) }
+    slot.put(^^value)
+    if mem.__type_ledgered<T>() { tasks_rt.sender_leak() }
+    #Unsafe("the next call hands the slot to `after_value`, which takes its value on every path") { slot.handed() }
+    raw: tasks_rt.after_value(delay.ns, slot.at(), mem.__type_meta<T>())
+    #Unsafe("after_value returned a live owned Receiver handle") { mem.__handle_from_raw<Receiver<T>>(raw) }
 }
 
 /// Returns a periodic timer receiver that ticks every `period`.
@@ -55,17 +56,22 @@ priv interval_milliseconds: fn(period: time.Duration) -> Int {
     milliseconds
 }
 
-// The runtime channel's two endpoints, unbounded or holding `capacity`
-// values; a capacity below 1 stops the program. The language's
-// `channel<T>()` and `channel<T>(capacity)` are calls of these, which the
-// compiler builds as the runtime channel's, handed T's descriptor (Build.jet
-// IR_CORE_INTRINSICS); a body only names that operation.
+// The runtime channel's two endpoints, unbounded or holding `buffer_size`
+// values. The language's `channel<T>()` and `channel<T>(capacity)` dispatch
+// through these roles. A capacity below 1 panics cleanly.
 #Builtin.Role(.InlineChannelNew) priv channel_pair: fn<T>() -> {sender: Sender<T>, receiver: Receiver<T>} {
-    channel_pair<T>()
+    raw: tasks_rt.channel_open(false, 0)
+    #Unsafe("channel_open retained one handle for each endpoint and transfers ownership to the returned pair") {
+        {sender: mem.__handle_from_raw<Sender<T>>(raw), receiver: mem.__handle_from_raw<Receiver<T>>(raw)}
+    }
 }
 
 #Builtin.Role(.InlineChannelBounded) priv bounded_pair: fn<T>(buffer_size: Int) -> {sender: Sender<T>, receiver: Receiver<T>} {
-    bounded_pair<T>(buffer_size)
+    if buffer_size < 1 { panic("channel capacity must be at least 1, got {buffer_size}") }
+    raw: tasks_rt.channel_open(true, buffer_size)
+    #Unsafe("channel_open retained one handle for each endpoint and transfers ownership to the returned pair") {
+        {sender: mem.__handle_from_raw<Sender<T>>(raw), receiver: mem.__handle_from_raw<Receiver<T>>(raw)}
+    }
 }
 
 #Test("a channel preserves its named sender and receiver") {
@@ -103,6 +109,207 @@ impl Condition {
     /// true // => true
     /// ```
     notify_all: fn(self) { tasks_rt.condition_notify_all(self) }
+}
+
+impl Sender {
+    /// Sends `value`, waiting while a bounded channel is full. Fails with
+    /// `SendError<T>` holding `value` once every receiver is gone, the
+    /// channel is closed, or the waiting task is canceled.
+    ///
+    /// ```jet
+    /// pair: channel<Int>()
+    /// _: pair.sender.send(7)
+    /// pair.receiver.try_receive() == Val(7) // => true
+    /// ```
+    send: fn(self, value: ^^T) -[Time.Wait]> SendError<T>! {
+        ^slot: #Unsafe("the slot is this call's frame storage and never leaves this call") { mem.FrameSlot<T>.over(mem.__frame_slot<T>()) }
+        slot.put(^^value)
+        if mem.__type_ledgered<T>() { tasks_rt.sender_leak() }
+        raw: #Unsafe("self remains live for the duration of this send call") { mem.__handle_raw<Sender<T>>(self) }
+        _: tasks_rt.sender_send_into(raw, slot.at(), slot.fill_word(), mem.__type_meta<T>())
+        if slot.full() { return Err(SendError<T>{value: slot.take()}) }
+        Ok()
+    }
+
+    /// Sends `value` without waiting: `SendRefused.Full` when a bounded
+    /// channel has no room, `SendRefused.Closed` when it is closed or every
+    /// receiver is gone (Closed wins over Full). Either hands `value` back.
+    ///
+    /// ```jet
+    /// pair: channel<Int>(1)
+    /// _: pair.sender.try_send(1)
+    /// pair.sender.try_send(2) == .Err(.Full(2)) // => true
+    /// ```
+    try_send: fn(self, value: ^^T) SendRefused<T>! {
+        ^slot: #Unsafe("the slot is this call's frame storage and never leaves this call") { mem.FrameSlot<T>.over(mem.__frame_slot<T>()) }
+        slot.put(^^value)
+        if mem.__type_ledgered<T>() { tasks_rt.sender_leak() }
+        raw: #Unsafe("self remains live for the duration of this try_send call") { mem.__handle_raw<Sender<T>>(self) }
+        verdict: tasks_rt.sender_try_send_into(raw, slot.at(), slot.fill_word(), mem.__type_meta<T>())
+        if !slot.full() { return Ok() }
+        if verdict == 2 { return Err(SendRefused<T>.Closed(slot.take())) }
+        Err(SendRefused<T>.Full(slot.take()))
+    }
+
+    /// Closes the channel from the sending side: receivers drain what is
+    /// queued, then their receive fails with `Closed`.
+    ///
+    /// ```jet
+    /// pair: channel<Int>()
+    /// pair.sender.close()
+    /// pair.receiver.receive() == .Err(_) // => true
+    /// ```
+    close: fn(self) {
+        raw: #Unsafe("self remains live for the duration of this close call") { mem.__handle_raw<Sender<T>>(self) }
+        tasks_rt.sender_close(raw)
+    }
+}
+
+impl Receiver {
+    /// The next value, waiting until one is sent. Fails with `Closed` once
+    /// the channel is closed and drained.
+    ///
+    /// ```jet
+    /// pair: channel<Int>()
+    /// _: pair.sender.send(5)
+    /// pair.receiver.receive() == .Ok(5) // => true
+    /// ```
+    receive: fn(self) -[Time.Wait]> T Closed! {
+        ^slot: #Unsafe("the slot is this call's frame storage and never leaves this call") { mem.FrameSlot<T>.over(mem.__frame_slot<T>()) }
+        raw: #Unsafe("self remains live for the duration of this receive call") { mem.__handle_raw<Receiver<T>>(self) }
+        _: tasks_rt.receiver_receive_into(raw, slot.at(), slot.fill_word())
+        if slot.full() { return Ok(slot.take()) }
+        Err(tasks_rt.closed())
+    }
+
+    /// A queued value, or `None` without waiting.
+    ///
+    /// ```jet
+    /// pair: channel<Int>()
+    /// pair.receiver.try_receive() == None // => true
+    /// ```
+    try_receive: fn(self) -> T? {
+        ^slot: #Unsafe("the slot is this call's frame storage and never leaves this call") { mem.FrameSlot<T>.over(mem.__frame_slot<T>()) }
+        raw: #Unsafe("self remains live for the duration of this try_receive call") { mem.__handle_raw<Receiver<T>>(self) }
+        _: tasks_rt.receiver_try_receive_into(raw, slot.at(), slot.fill_word())
+        if slot.full() { return Val(slot.take()) }
+        None
+    }
+
+    /// Closes (cancels) the channel from the receiving side: every send
+    /// fails from now on, and `is_canceled` answers true.
+    ///
+    /// ```jet
+    /// pair: channel<Int>()
+    /// pair.receiver.close()
+    /// pair.receiver.is_canceled() // => true
+    /// ```
+    close: fn(self) {
+        raw: #Unsafe("self remains live for the duration of this close call") { mem.__handle_raw<Receiver<T>>(self) }
+        tasks_rt.receiver_close(raw)
+    }
+
+    /// Whether a receive would answer at once: a value is queued or the
+    /// channel is closed.
+    ///
+    /// ```jet
+    /// pair: channel<Int>()
+    /// _: pair.sender.send(1)
+    /// pair.receiver.is_ready() // => true
+    /// ```
+    is_ready: fn(self) -> Bool {
+        raw: #Unsafe("self remains live for the duration of this is_ready call") { mem.__handle_raw<Receiver<T>>(self) }
+        tasks_rt.receiver_is_ready(raw)
+    }
+
+    /// Whether this is a one-shot timer's receiver (`after`).
+    ///
+    /// ```jet
+    /// after(1ms, 7).is_timer() // => true
+    /// ```
+    is_timer: fn(self) -> Bool {
+        raw: #Unsafe("self remains live for the duration of this is_timer call") { mem.__handle_raw<Receiver<T>>(self) }
+        tasks_rt.receiver_is_timer(raw)
+    }
+
+    /// Whether this is a periodic timer's receiver (`interval`).
+    ///
+    /// ```jet
+    /// rx: interval(1ms)
+    /// rx.is_interval() // => true
+    /// ```
+    is_interval: fn(self) -> Bool {
+        raw: #Unsafe("self remains live for the duration of this is_interval call") { mem.__handle_raw<Receiver<T>>(self) }
+        tasks_rt.receiver_is_interval(raw)
+    }
+
+    /// Whether the channel was closed from the receiving side.
+    ///
+    /// ```jet
+    /// pair: channel<Int>()
+    /// pair.receiver.is_canceled() // => false
+    /// ```
+    is_canceled: fn(self) -> Bool {
+        raw: #Unsafe("self remains live for the duration of this is_canceled call") { mem.__handle_raw<Receiver<T>>(self) }
+        tasks_rt.receiver_is_canceled(raw)
+    }
+
+    /// A timer receiver's delay in whole milliseconds; 0 for any other.
+    ///
+    /// ```jet
+    /// after(5ms, 1).delay_ms() >= 0 // => true
+    /// ```
+    delay_ms: fn(self) -> Int {
+        raw: #Unsafe("self remains live for the duration of this delay_ms call") { mem.__handle_raw<Receiver<T>>(self) }
+        tasks_rt.receiver_delay_ms(raw)
+    }
+}
+
+// `loop value in receiver` receives until the channel is closed and drained.
+impl Receiver.Iterable {
+    Iter: ReceiverIter<T>,
+
+    iter: fn(^^self) -> ReceiverIter<T> { ReceiverIter<T>{receiver: self} }
+}
+
+// The cursor a loop over a receiver walks. Internal to Core, never public.
+priv ReceiverIter: struct<T> {
+    priv receiver: Receiver<T>,
+
+    impl Iterator {
+        Item: T,
+
+        next: fn(^self) -[Time.Wait]> T? {
+            item: self.receiver.receive() !! return None
+            Val(item)
+        }
+    }
+}
+
+#Test("a channel hands values over in order and ends once its sender closes") {
+    pair: channel_pair<Int>()
+    test_send(pair.sender, 1) !! panic("receiver gone")
+    test_send(pair.sender, 2) !! panic("receiver gone")
+    pair.sender.close()
+    assert_eq(pair.receiver.receive() !! panic("closed before draining"), 1)
+    assert_eq(pair.receiver.try_receive() ?? -1, 2)
+    assert(pair.receiver.receive() == .Err(_))
+}
+
+#Test("try_send refuses a full channel with Full and a canceled one with Closed") {
+    pair: bounded_pair<Int>(1)
+    pair.sender.try_send(1) !! panic("refused an empty channel")
+    assert(pair.sender.try_send(2) == .Err(.Full(2)))
+    pair.receiver.close()
+    assert(pair.sender.try_send(3) == .Err(.Closed(3)))
+    assert(pair.receiver.is_canceled())
+}
+
+#Test("a String payload crosses by move and comes back whole on refusal") {
+    pair: bounded_pair<String>(1)
+    _: pair.sender.send("first")
+    assert(pair.sender.try_send("second") == .Err(.Full("second")))
+    assert_eq(pair.receiver.receive() !! panic("closed early"), "first")
 }
 
 /// Voluntarily yields the current task to the scheduler.

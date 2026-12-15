@@ -25,6 +25,7 @@ use {
         NameTable,
         NameVisibility,
         Param,
+        RUNTIME_GENERIC_HANDLES,
         Span,
         Symbol,
         SymbolID,
@@ -41,6 +42,7 @@ use {
         Type,
         TypeID,
         TypeView,
+        foundation_is_type_constraint,
         ViewProvenanceMap,
         ast_expr_ident,
         ast_expr_kind,
@@ -223,10 +225,15 @@ sema_function_generic_params: fn(type_delta: ^[InternerDelta], func: Func, graph
         parameter: func.type_params[index]
         ^bounds: [SymbolID]{}
         ^poisoned: false
+        ^constraints: [String]{}
         ^bound_index: 0
         loop bound_index < parameter.bounds.len() {
             bound: parameter.bounds[bound_index]
             bound_index += 1
+            if foundation_is_type_constraint(bound) {
+                constraints.push("{bound}")
+                skip
+            }
             // Snapshot: a bound names a registered trait, and a lone program
             // registers none; the bound stays unresolved.
             if graph.mode == .Snapshot {
@@ -255,9 +262,10 @@ sema_function_generic_params: fn(type_delta: ^[InternerDelta], func: Func, graph
             }
             bounds.push(sema_resolved_id(graph, resolved))
         }
-        params.push(TGenericParam{name: sema_graph_name_text(graph, parameter.name), bounds: bounds, number: parameter.prep != None, poisoned: poisoned})
+        params.push(TGenericParam{name: sema_graph_name_text(graph, parameter.name), bounds: bounds, number: parameter.prep != None, poisoned: poisoned, constraints: constraints})
         index += 1
     }
+    sema_projection_validate_constraints(^type_delta, graph, module_identity, params, func.name_span, ^diagnostics)
     return SemaGenericParamsResult{params: params, complete: complete}
 }
 
@@ -320,7 +328,13 @@ sema_function_normalize_owner_type: fn(type_delta: ^[InternerDelta], graph: Sema
     if types_view(graph.interner, type_delta, owner_type) == {
         .Named(_) | .Never -> {
             name: type_written_head(types_syntax(graph.interner, type_delta, owner_type))
-            nominal_row: sema_type_resolve_nominal_row(^type_delta, graph, owner_type, caller_module_identity) ?? return owner_type
+            nominal_row: sema_type_resolve_nominal_row(^type_delta, graph, owner_type, caller_module_identity) ?? {
+                if RUNTIME_GENERIC_HANDLES.contains(name) {
+                    param_ty: types_make(graph.interner, ^type_delta, TypeView.Named{name: "T"})
+                    return types_make(graph.interner, ^type_delta, TypeView.Apply{name: name, args: [TypeID]{param_ty}})
+                }
+                return owner_type
+            }
             nominal: graph.modules[nominal_row.module_index].nominals[nominal_row.row]
             // An impl of an imported type (`impl math.Decimal.Shown`) names it
             // through the caller's import; its methods' owner is the type's
@@ -344,7 +358,14 @@ sema_function_owner_generic_params: fn(type_delta: ^[InternerDelta], graph: Sema
     ^complete: true
     normalized_owner_type: sema_function_normalize_owner_type(^type_delta, graph, owner_type, caller_module_identity)
     nominal_row: sema_type_resolve_nominal_row(^type_delta, graph, normalized_owner_type, caller_module_identity) ?? {
-        if types_view(graph.interner, type_delta, normalized_owner_type) == .Apply(_, _) { complete = false }
+        if types_view(graph.interner, type_delta, normalized_owner_type) == .Apply(handle_name, handle_args) {
+            if RUNTIME_GENERIC_HANDLES.contains(handle_name) && handle_args.len() == 1 {
+                if types_view(graph.interner, type_delta, handle_args[0]) == .Named(param_name) {
+                    return SemaGenericParamsResult{params: [TGenericParam]{TGenericParam{name: param_name, bounds: [SymbolID]{}, number: false}}, complete: true}
+                }
+            }
+            complete = false
+        }
         // A structural impl's methods (`impl [T#N].Trait`) see its head's
         // parameters; a fixed array's length is a number parameter.
         names: type_structural_head_names(types_syntax(graph.interner, type_delta, normalized_owner_type)) ?? return SemaGenericParamsResult{params: [TGenericParam]{}, complete: complete}
@@ -374,7 +395,12 @@ sema_function_owner_generic_params: fn(type_delta: ^[InternerDelta], graph: Sema
             skip
         }
         ^bounds: [SymbolID]{}
+        ^constraints: [String]{}
         loop bound in parameter.bounds {
+            if foundation_is_type_constraint(bound) {
+                constraints.push("{bound}")
+                skip
+            }
             resolved: sema_type_graph_bound_symbol(^type_delta, graph, owner_module.module_identity, bound)
             // An unregistered bound name is never rejected at the declaration.
             if resolved == None {
@@ -391,7 +417,7 @@ sema_function_owner_generic_params: fn(type_delta: ^[InternerDelta], graph: Sema
             }
             bounds.push(sema_resolved_id(graph, symbol))
         }
-        params.push(TGenericParam{name: parameter.name.copy(), bounds: bounds, number: parameter.number})
+        params.push(TGenericParam{name: parameter.name.copy(), bounds: bounds, number: parameter.number, constraints: constraints})
         index += 1
     }
     return SemaGenericParamsResult{params: params, complete: complete}
@@ -603,7 +629,11 @@ sema_function_resolve_declared: fn(type_delta: ^[InternerDelta], environment: Se
 sema_function_type_names_nothing: fn(type_delta: ^[InternerDelta], ty: TypeID, generic_names: [String], environment: SemaScopeEnvironment, program: SemaProgramTables) -> Bool {
     if types_view(program.registration_graph.interner, type_delta, ty) == {
         .Never -> sema_failure_written_name_unknown(^type_delta, "Never", generic_names, environment, program)
-        .Named(name) -> sema_type_written_projection(name, generic_names) != None || sema_failure_written_name_unknown(^type_delta, name, generic_names, environment, program) || sema_failure_core_leaf_unanswered(^type_delta, name, generic_names, environment, program)
+        .Named(name) -> if name.contains(".") && sema_projection_path_valid(^type_delta, program.registration_graph, sema_scope_caller_row(environment, program.registration_graph), name, environment.generic_params) {
+            false
+        } else {
+            sema_type_written_projection(name, generic_names) != None || sema_failure_written_name_unknown(^type_delta, name, generic_names, environment, program) || sema_failure_core_leaf_unanswered(^type_delta, name, generic_names, environment, program)
+        }
         .Apply(name, args) -> {
             if sema_failure_written_name_unknown(^type_delta, name, generic_names, environment, program) || sema_failure_core_leaf_unanswered(^type_delta, name, generic_names, environment, program) {
                 return true
@@ -845,9 +875,22 @@ sema_function_check_pass: fn(caller_delta: [InternerDelta], name_delta: ^[Intern
     if func.marker_check && func.name == Name{id: U32{388}} && func.params.len() >= 2 {
         check.context.marker_check_call = Val("{sema_name_text(program, check.context, func.params[1].name)}")
     }
-    // A `#On(compiler.settled)` hook makes its findings with `reject`, each
-    // at a part of the round it names (sema_call_check_marker_reject).
-    if function_kind == .TopLevel && stage_hook_settled(program.registration_graph.interner.names, tables, func.markers) {
+    // A `#On(compiler.settled)` hook or top-level function returning
+    // `CompilerRejection` / `CompilerRejection?` makes its findings with
+    // `reject(finding, at: part)` (sema_call_check_marker_reject).
+    ^returns_rejection: false
+    if function_kind == .TopLevel && func.return_type == .Val(written_ret) {
+        if written_ret == {
+            .Named(name) -> returns_rejection = name == "CompilerRejection" || name.ends_with(".CompilerRejection")
+            .Option(inner) -> {
+                if inner == .Named(name) {
+                    returns_rejection = name == "CompilerRejection" || name.ends_with(".CompilerRejection")
+                }
+            }
+            .Int | .Float | .Bool | .String | .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .Never | .Apply(_, _) | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> {}
+        }
+    }
+    if function_kind == .TopLevel && (stage_hook_settled(program.registration_graph.interner.names, tables, func.markers) || returns_rejection) {
         check.context.marker_check_call = Val("")
         check.context.settled_hook = true
     }
@@ -1044,13 +1087,6 @@ sema_function_check_pass: fn(caller_delta: [InternerDelta], name_delta: ^[Intern
         }
         ty_id2: types_intern_syntax(program.registration_graph.interner, ^type_delta, func.params[param_index].ty)
         ^scope_symbol: sema_function_param_scope_symbol(^type_delta, param_symbol, ty_id2, generic_names, updated, program)
-        if func.is_pure && scope_symbol.ty == .Val(scope_ty) {
-            scope_ty_id: types_intern_syntax(program.registration_graph.interner, ^type_delta, scope_ty)
-            injected: sema_clock_injected(program.registration_graph.interner, ^type_delta, scope_ty_id)
-            if !type_is_none(injected) {
-                scope_symbol.ty = Val(types_syntax(program.registration_graph.interner, type_delta, injected))
-            }
-        }
         if {
             !sema_scope_declare_local(^check.scopes, scope_symbol, param_key, param_mutable, func.params[param_index].convention, param_bounds, false) -> {
                 check.diagnostics.push(sema_already_defined(sema_name_text(program, check.context, func.params[param_index].name), func.params[param_index].name_span))

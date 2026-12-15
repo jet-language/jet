@@ -19,6 +19,7 @@ use jet_foundation.[
     NamedSpan,
     OrFallback,
     PlaceAccess,
+    RUNTIME_GENERIC_HANDLES,
     Span,
     MarkerHook,
     Symbol,
@@ -384,28 +385,54 @@ sema_stmt_for_in_iterator_fact: fn(type_delta: ^[InternerDelta], tables: ASTTabl
 // the same conversion (sema_expression_propagation_conversion) at the header
 // `span`.
 sema_stmt_for_in_iterable_fact: fn(type_delta: ^[InternerDelta], tables: ASTTables, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck, collection_type: TypeID, span: Span, loop_span: Span, failure_mark: Span?) -> SemaForInIterableFact? {
-    if sema_stmt_for_in_named_type_name(program.registration_graph.interner, type_delta, collection_type) == None { return None }
     graph: program.registration_graph
+    nominal_shape: if types_view(graph.interner, type_delta, collection_type) == {
+        .Named(_) | .Apply(_, _) -> true
+        .Int | .Float | .Bool | .String | .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Option(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .Never | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> false
+    }
+    if !nominal_shape { return None }
     // Impls key their target by the declaring nominal's identity, so a
     // source type and its `Iter` resolve to that nominal first (a Core
     // type written by its bare name, `HTTPBodyChunks`, included).
-    ^collection_identity: type_identity_key(types_syntax(program.registration_graph.interner, type_delta, collection_type))
+    ^collection_identity: type_identity_key(types_syntax(graph.interner, type_delta, collection_type))
+    ^owner_param_names: [String]{}
     if sema_type_resolve_nominal_row_at(^type_delta, graph, collection_type, sema_scope_caller_row(environment, graph)) == .Val(row) {
         collection_identity = graph.modules[row.module_index].nominals[row.row].identity_key.copy()
-    }
-    iterable: sema_stmt_for_in_trait_impl(^type_delta, graph, "Iterable", collection_identity) ?? return None
-    ^iter_type: Type?{None}
-    loop index in 0..<iterable.associated_names.len() {
-        if iterable.associated_names[index] == "Iter" {
-            iter_type = Val(types_syntax(program.registration_graph.interner, type_delta, iterable.associated_types[index]))
+        loop param in graph.modules[row.module_index].nominals[row.row].generic_params {
+            owner_param_names.push("{param.name}")
+        }
+    } else if types_view(graph.interner, type_delta, collection_type) == .Apply(handle_name, handle_args) {
+        if RUNTIME_GENERIC_HANDLES.contains(handle_name) && handle_args.len() == 1 {
+            collection_identity = handle_name
+            owner_param_names.push("T")
         }
     }
-    resolved_iter_type: iter_type ?? return None
-    if sema_stmt_for_in_named_type_name(program.registration_graph.interner, type_delta, types_intern_syntax(program.registration_graph.interner, ^type_delta, resolved_iter_type)) == None { return None }
-    ^iterator_identity: type_identity_key(resolved_iter_type)
-    resolved_iter_type_id: types_intern_syntax(program.registration_graph.interner, ^type_delta, resolved_iter_type)
-    if sema_type_resolve_nominal_row_at(^type_delta, graph, resolved_iter_type_id, iterable.module_index) == .Val(iter_row) {
+    iterable: sema_stmt_for_in_trait_impl(^type_delta, graph, "Iterable", collection_identity) ?? return None
+    ^iter_type_id: type_none()
+    loop index in 0..<iterable.associated_names.len() {
+        if iterable.associated_names[index] == "Iter" {
+            iter_type_id = iterable.associated_types[index]
+        }
+    }
+    if type_is_none(iter_type_id) { return None }
+    iter_type_id = sema_checked_qualify_type(^type_delta, graph, iter_type_id, graph.modules[iterable.module_index].module_identity)
+    if types_view(graph.interner, type_delta, collection_type) == .Apply(_, coll_args) {
+        if owner_param_names.len() == coll_args.len() && owner_param_names.len() > 0 {
+            iter_type_id = sema_inference_substitute_type(graph.interner, ^type_delta, iter_type_id, owner_param_names, coll_args)
+        }
+    }
+    iter_shape: if types_view(graph.interner, type_delta, iter_type_id) == {
+        .Named(_) | .Apply(_, _) -> true
+        .Int | .Float | .Bool | .String | .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Option(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .Never | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> false
+    }
+    if !iter_shape { return None }
+    ^iterator_identity: type_identity_key(types_syntax(graph.interner, type_delta, iter_type_id))
+    ^iter_param_names: [String]{}
+    if sema_type_resolve_nominal_row_at(^type_delta, graph, iter_type_id, iterable.module_index) == .Val(iter_row) {
         iterator_identity = graph.modules[iter_row.module_index].nominals[iter_row.row].identity_key.copy()
+        loop param in graph.modules[iter_row.module_index].nominals[iter_row.row].generic_params {
+            iter_param_names.push("{param.name}")
+        }
     }
     iterator: sema_stmt_for_in_trait_impl(^type_delta, graph, "Iterator", iterator_identity) ?? return None
     ^item: type_none()
@@ -418,6 +445,12 @@ sema_stmt_for_in_iterable_fact: fn(type_delta: ^[InternerDelta], tables: ASTTabl
     item = sema_checked_qualify_type(^type_delta, graph, item, graph.modules[iterator.module_index].module_identity)
     if !type_is_none(error) && error != TYPE_ID_NEVER {
         error = sema_checked_qualify_type(^type_delta, graph, error, graph.modules[iterator.module_index].module_identity)
+    }
+    if types_view(graph.interner, type_delta, iter_type_id) == .Apply(_, iter_args) {
+        if iter_param_names.len() == iter_args.len() && iter_param_names.len() > 0 {
+            item = sema_inference_substitute_type(graph.interner, ^type_delta, item, iter_param_names, iter_args)
+            error = sema_inference_substitute_type(graph.interner, ^type_delta, error, iter_param_names, iter_args)
+        }
     }
     iter_key: sema_stmt_for_in_method_key(iterable, "iter") ?? return None
     next_key: sema_stmt_for_in_method_key(iterator, "next") ?? return None
@@ -510,9 +543,6 @@ sema_stmt_for_in_method_kind: fn(type_table: Interner, type_delta: [InternerDelt
             }
         }
         .Str | .StrMatchLit | .BinMatchLit | .Int | .Float | .Bool | .Unit | .Char | .ListLit | .MemberSpread | .Spread | .MapLit | .Index | .Slice | .Range | .Ident | .Call | .Unary | .Binary | .CompareChain | .UnitLit | .Deref | .RawOf | .Copy | .Place | .Field | .OptField | .OptMethodCall | .StructLit | .TypedLit | .EnumLit | .Tainted | .Present | .Absent | .Todo | .NoElse | .PatternTest | .Ok | .Err | .Try | .OrFallback | .If | .TupleLit | .Lambda | .CallValue | .PtrFromAddr | .ComptimeName | .Paren | .Pipe | .TypeValue -> {}
-    }
-    if types_view(type_table, type_delta, collection.ty) == .Apply(name, args) {
-        if name == "Receiver" && args.len() == 1 { return Val(TForInMethod.ChannelReceiver) }
     }
     None
 }
@@ -1429,7 +1459,7 @@ sema_expr_place_root_ident: fn(ast_names: NameTable, tables: ASTTables, own: AST
 sema_stmt_index_write_is_collection: fn(type_table: Interner, type_delta: [InternerDelta], ty: TypeID) -> Bool {
     if types_view(type_table, type_delta, sema_expr_unwrap_tag(type_table, type_delta, ty)) == {
         .Map(_, _, _) | .List(_) | .FixedList(_, _) -> true
-        .Apply(name, _) -> name == "Slots" || name == "ViewMut"
+        .Apply(name, _) -> name == "Slots" || name.ends_with(".Slots") || name == "ViewMut"
         .Int | .Float | .Bool | .String | .Char | .Shared(_) | .Option(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .Named(_) | .Never | .TraitObject(_) | .Tuple(_) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> false
     }
 }
@@ -2042,14 +2072,6 @@ sema_stmt_for_in_item_type: fn(type_table: Interner, type_delta: ^[InternerDelta
             if method == {
                 .Chars -> return TYPE_ID_CHAR
                 .LinesFile | .LinesStdin | .LinesProcessStream -> return TYPE_ID_STRING
-                .ChannelReceiver -> {
-                    if types_view(type_table, type_delta, collection_type) == {
-                        .Apply(name, args) -> {
-                            if name == "Receiver" && args.len() == 1 { return args[0] }
-                        }
-                        .Int | .Float | .Bool | .String | .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Option(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .Named(_) | .Never | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> {}
-                    }
-                }
                 // Its item is the reader fact's (iterable_item_type).
                 .EncodingReader(_) -> return type_none()
                 .Iterable(_, _, _, _, item_type, _) -> return item_type
@@ -2065,7 +2087,7 @@ sema_stmt_for_in_item_type: fn(type_table: Interner, type_delta: ^[InternerDelta
             if sema_collection_is_iter(type_table, type_delta, collection_type) {
                 return sema_collection_iter_element(type_table, type_delta, collection_type)
             }
-            if (name == "View" || name == "ViewMut" || name == "ComputeViewMut" || name == "Receiver") && args.len() == 1 {
+            if (name == "View" || name == "ViewMut" || name == "ComputeViewMut") && args.len() == 1 {
                 return args[0]
             }
         }

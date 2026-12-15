@@ -3,7 +3,6 @@
 // arguments stay separate through inference and checked-tree construction.
 use jet_foundation.[
     ASTTables,
-    AST_NODE_GENERATED,
     AccessConvention,
     BUILTIN_STATIC_ROWS,
     BodyHandleOp,
@@ -19,7 +18,6 @@ use jet_foundation.[
     Func,
     FunctionCallMetadata,
     FunctionDefaultRef,
-    InternalTag,
     Interner,
     InternerDelta,
     ModuleID,
@@ -47,7 +45,6 @@ use jet_foundation.[
     TYPE_ID_UNIT,
     TYPE_NAMES,
     TYPE_REFLECTION_TRAIT,
-    TagMarker,
     TextEdit,
     Type,
     TypeID,
@@ -55,8 +52,6 @@ use jet_foundation.[
     ViewSource,
     ViewSourcePath,
     ViewSourceProjection,
-    ast_add_expr_ident,
-    ast_add_expr_method_call,
     ast_over_expr_call,
     ast_over_expr_field,
     ast_over_expr_ident,
@@ -471,18 +466,19 @@ sema_call_static_append_registered: fn(type_delta: ^[InternerDelta], tables: AST
     // is rewritten (sema_call_static_rewrite_value).
     owner_params: sema_call_static_unshadowed_params(sema_inference_registration_params(nominal.generic_params), target.generic_params, owner_type_args)
     // A zero-arg constructor on a single-parameter Core generic type (such as
-    // built-in Set/Rank or Core Queue/PriorityQueue) defaults its element type
-    // to `Int` when neither explicit owner type arguments nor an expected type
-    // is supplied. User-defined generic types still require an explicit or
-    // inferrable type argument (E0904).
+    // Core Set/Rank/Queue/PriorityQueue) or Core `Map.new()` defaults its type
+    // arguments to `Int` when neither explicit owner type arguments nor an
+    // expected type is supplied. User-defined generic types still require an
+    // explicit or inferrable type argument (E0904).
     ^default_core_element: false
-    if owner_type_args.len() == 0 && args.len() == 0 && function.parameters.len() == 0 && type_is_none(expected) && owner_params.len() == 1 && target.generic_params.len() == 0 && module_is_core(owner_module) {
+    if owner_type_args.len() == 0 && args.len() == 0 && function.parameters.len() == 0 && type_is_none(expected) && (owner_params.len() == 1 || (owner_name == "Map" && owner_params.len() == 2)) && target.generic_params.len() == 0 && module_is_core(owner_module) {
         return_ty: sema_call_signature_return(program.registration_graph.interner, type_delta, target.signature)
         resolved_nominal: sema_type_resolve_declared_with_generics(^type_delta, graph, nominal.ty, owner_module, generics)
         default_core_element = return_ty == resolved_nominal
     }
     owner_result: if default_core_element {
-        sema_call_static_owner_resolution(^type_delta, tables, owner_params, target.generic_params, [TypeID]{TYPE_ID_INT}, target.signature, args, expected, program, environment, ^check, span)
+        default_args: [loop _ in owner_params { TYPE_ID_INT }]
+        sema_call_static_owner_resolution(^type_delta, tables, owner_params, target.generic_params, default_args, target.signature, args, expected, program, environment, ^check, span)
     } else {
         sema_call_static_owner_resolution(^type_delta, tables, owner_params, target.generic_params, owner_type_args, target.signature, args, expected, program, environment, ^check, span)
     }
@@ -494,17 +490,33 @@ sema_call_static_append_registered: fn(type_delta: ^[InternerDelta], tables: AST
         sema_expr_impl_conditions_check(^type_delta, graph, function, resolved_owner.substitutions, environment.generic_params, span, ^check.diagnostics)
     }
     owner_type: sema_inference_substitute_type_bindings(program.registration_graph.interner, ^type_delta, nominal.ty, resolved_owner.substitutions)
-    if owner_name == "Tally" && types_view(program.registration_graph.interner, type_delta, owner_type) == .Apply(_, tally_args) {
-        if tally_args.len() == 1 && !sema_type_hashable(^type_delta, tables, check.tables_own, environment, program, tally_args[0]) {
-            element_name: type_name(types_syntax(program.registration_graph.interner, type_delta, tally_args[0]))
-            if sema_comparability_written_order_of(^type_delta, tables, check.tables_own, environment, program, tally_args[0]) == .Val(written) {
-                check.diagnostics.push(sema_key_by_migrated(^type_delta, tables, check.tables_own, sema_error("E0506", span, "`Tally<{element_name}>` is not valid — `{element_name}` is not hashable", "`{element_name}` writes its own `{written.trait_name}`, so values its `==` calls the same could still be separate elements", "implement `KeyBy` with the value `{element_name}` compares, and remove the written `{written.trait_name}`"), program, written))
+    if (owner_name == "Tally" || owner_name == "Set") && types_view(program.registration_graph.interner, type_delta, owner_type) == .Apply(_, elem_args) {
+        if elem_args.len() == 1 && !sema_type_hashable(^type_delta, tables, check.tables_own, environment, program, elem_args[0]) {
+            element_name: type_name(types_syntax(program.registration_graph.interner, type_delta, elem_args[0]))
+            if sema_comparability_written_order_of(^type_delta, tables, check.tables_own, environment, program, elem_args[0]) == .Val(written) {
+                check.diagnostics.push(sema_key_by_migrated(^type_delta, tables, check.tables_own, sema_error("E0506", span, "`{owner_name}<{element_name}>` is not valid — `{element_name}` is not hashable", "`{element_name}` writes its own `{written.trait_name}`, so values its `==` calls the same could still be separate elements", "implement `KeyBy` with the value `{element_name}` compares, and remove the written `{written.trait_name}`"), program, written))
             } else {
-                check.diagnostics.push(sema_error("E0506", span, "`Tally<{element_name}>` is not valid — `{element_name}` is not hashable", "Tally elements must implement Hash and Eq; use Int, Bool, String, Char, or a named type", "change the element type to a hashable type, or use a `[{element_name}]` list instead"))
+                check.diagnostics.push(sema_error("E0506", span, "`{owner_name}<{element_name}>` is not valid — `{element_name}` is not hashable", "{owner_name} elements must implement Hash and Eq; use Int, Bool, String, Char, or a named type", "change the element type to a hashable type, or use a `[{element_name}]` list instead"))
+            }
+        }
+        if owner_name == "Set" && function.symbol.name == "from_bits" && elem_args.len() == 1 {
+            if !sema_call_set_bits_ready(^type_delta, elem_args[0], "Set.from_bits", span, program, environment, ^check) {
+                return
             }
         }
     }
-    target.signature = sema_inference_substitute_type_bindings(program.registration_graph.interner, ^type_delta, target.signature, resolved_owner.substitutions)
+    if owner_name == "Map" && module_is_core(owner_module) && types_view(program.registration_graph.interner, type_delta, owner_type) == .Apply(_, map_args) && map_args.len() == 2 {
+        if !sema_type_hashable(^type_delta, tables, check.tables_own, environment, program, map_args[0]) {
+            key_name: type_name(types_syntax(program.registration_graph.interner, type_delta, map_args[0]))
+            if sema_comparability_written_order_of(^type_delta, tables, check.tables_own, environment, program, map_args[0]) == .Val(written) {
+                check.diagnostics.push(sema_key_by_migrated(^type_delta, tables, check.tables_own, sema_error("E0506", span, "`Map<{key_name}, _>` is not valid — `{key_name}` is not hashable", "`{key_name}` writes its own `{written.trait_name}`, so values its `==` calls the same could still be separate keys", "implement `KeyBy` with the value `{key_name}` compares, and remove the written `{written.trait_name}`"), program, written))
+            } else {
+                check.diagnostics.push(sema_error("E0506", span, "`Map<{key_name}, _>` is not valid — `{key_name}` is not hashable", "Map keys must implement Hash and Eq; use Int, Bool, String, Char, or a named type", "change the key type to a hashable type"))
+            }
+        }
+    }
+    substituted_sig: sema_inference_substitute_type_bindings(program.registration_graph.interner, ^type_delta, target.signature, resolved_owner.substitutions)
+    target.signature = if owner_name == "Map" && module_is_core(owner_module) && environment.module_identity != owner_module { sema_type_canonicalize_core_map(program.registration_graph.interner, ^type_delta, substituted_sig) } else { substituted_sig }
     reference: TMethodRef{symbol: function.symbol.id, name: function.symbol.name.copy(), mangled: true, trait_owner: None, operator_identity: None}
     output.push(SemaStaticMethodTarget{owner_name: owner_name.copy(), owner_type: owner_type, method: reference, target: target, function: Val(function.declaration.copy())})
 }
@@ -1061,7 +1073,6 @@ sema_call_builtin_static_lowered: fn(type_delta: ^[InternerDelta], row: BuiltinS
             Val(TExprKind.StaticCall{owner: TStaticOwner.Prelude{rooted: rooted, path: path.copy(), generics: owner_args}, owner_type: type_none(), method: reference, type_args: [TypeID]{}, args: call_args})
         }
         .DurationNew(unit) -> Val(TExprKind.HandleMethod{receiver: values[0].copy(), operation: BodyHandleOp.DurationNew{unit: unit, float: values[0].ty == TYPE_ID_FLOAT || values[0].ty == TYPE_ID_FLOAT32}, args: [TExpr]{}})
-        .EmptyMap -> Val(TExprKind.MapLit{entries: [TMapEntry]{}})
         .Numeric(operation) -> Val(TExprKind.NumericMethod{receiver: values[0].copy(), operation: sema_call_numeric_at_line(operation, line)})
         .Precise(precise_type, function) -> Val(TExprKind.PreciseBuiltin{type_name: precise_type.copy(), function: function.copy(), args: values.copy()})
         .CoreRole(_, _) -> None
@@ -1202,28 +1213,6 @@ sema_call_try_builtin_static: fn(type_delta: ^[InternerDelta], tables: ASTTables
     return_syntax: if limit == .Val(bound) && row.return_type == .Apply(store_name, store_args) && store_args.len() == 1 { Type.Apply{name: store_name, args: [Type]{store_args[0].copy(), bound}} } else { row.return_type.copy() }
     return_type_id: types_intern_syntax(program.registration_graph.interner, ^type_delta, return_syntax)
     result: sema_inference_substitute_type_bindings(program.registration_graph.interner, ^type_delta, return_type_id, bindings)
-    // E0506: `Set` constructors need a hashable element.
-    result_kind: sema_collection_kind(program.registration_graph.interner, type_delta, result)
-    hashable_element: if result_kind == {
-        .Val(.Set(element)) -> Val(element)
-        .Val(.List(_)) | .Val(.FixedList(_)) | .Val(.Iter(_)) | .Val(.ViewIter(_)) | .Val(.View(_)) | .Val(.Map(_, _)) | .Val(.Rank(_)) | .Val(.Bits) | .Val(.Tally(_)) | .Val(.Cache(_, _)) | .Val(.Queue(_)) | .Val(.PriorityQueue(_)) | .None -> None
-    }
-    if hashable_element == .Val(elem) && !sema_type_hashable(^type_delta, tables, check.tables_own, environment, program, elem) {
-        element_name: type_name(types_syntax(program.registration_graph.interner, type_delta, elem))
-        if sema_comparability_written_order_of(^type_delta, tables, check.tables_own, environment, program, elem) == .Val(written) {
-            check.diagnostics.push(sema_key_by_migrated(^type_delta, tables, check.tables_own, sema_error("E0506", span, "`{row.owner}<{element_name}>` is not valid — `{element_name}` is not hashable", "`{element_name}` writes its own `{written.trait_name}`, so values its `==` calls the same could still be separate elements", "implement `KeyBy` with the value `{element_name}` compares, and remove the written `{written.trait_name}`"), program, written))
-        } else {
-            check.diagnostics.push(sema_error("E0506", span, "`{row.owner}<{element_name}>` is not valid — `{element_name}` is not hashable", "{row.owner} elements must implement Hash and Eq; use Int, Bool, String, Char, or a named type", "change the element type to a hashable type, or use a `[{element_name}]` list instead"))
-        }
-    }
-    // `Set<E>.from_bits(n)` builds a Set stored as bits (E1132, E1133).
-    if row.method == "from_bits" && types_view(program.registration_graph.interner, type_delta, result) == .Option(set_type) {
-        if sema_collection_kind(program.registration_graph.interner, type_delta, set_type) == .Val(.Set(set_element)) {
-            if !sema_call_set_bits_ready(^type_delta, set_element, "{row.owner}.from_bits", span, program, environment, ^check) {
-                return SemaMethodSpecialCheck{handled: true, value: None}
-            }
-        }
-    }
 
     if row.lowering == .CoreRole(_, role) {
         target: sema_call_core_role_target(^type_delta, role, [TypeID]{}, span, environment, program, ^check.diagnostics) ?? return SemaMethodSpecialCheck{handled: true, value: None}
@@ -1806,7 +1795,7 @@ sema_call_try_static_method: fn(type_delta: ^[InternerDelta], tables: ASTTables,
     }
     fixed: sema_call_try_memory_fixed(^type_delta, tables, owner_symbol, method, args, span, expected, program, environment, ^check)
     if fixed.handled { return fixed }
-    if args.len() == 3 && type_name_value == "ExpiringSecret" && module_is_core(owner_symbol.module_identity) && sema_call_static_core_declares_arity(program.registration_graph, owner_symbol.id, method, 3, false) {
+    if args.len() == 2 && type_name_value == "ExpiringSecret" && module_is_core(owner_symbol.module_identity) && sema_call_static_core_declares_arity(program.registration_graph, owner_symbol.id, method, 2, false) {
         if !sema_call_expiring_secret_new_accepts(^type_delta, tables, args, program, environment, ^check) {
             return SemaMethodSpecialCheck{handled: true, value: None}
         }
@@ -1815,6 +1804,10 @@ sema_call_try_static_method: fn(type_delta: ^[InternerDelta], tables: ASTTables,
     // constructor fixes its key before code generation.
     if method == "cmd" && args.len() == 1 && type_name_value == "UIShortcut" && module_is_core(owner_symbol.module_identity) {
         sema_call_ui_shortcut_cmd_key(program.registration_graph.interner.names, tables, check.tables_own, args[0], ^check.diagnostics)
+    }
+
+    if type_name_value == "Slots" && module_is_core(owner_symbol.module_identity) && static_args.len() == 2 && method == "new" {
+        return sema_call_try_builtin_static(^type_delta, tables, "Slots", "", method, static_args, type_args, args, span, expected, program, environment, ^check)
     }
 
     diagnostics_before: check.diagnostics.len()
@@ -1981,7 +1974,7 @@ sema_call_static_aliased_builtin: fn(type_delta: ^[InternerDelta], name: String,
 sema_call_static_aliased_store: fn(type_delta: ^[InternerDelta], name: String, program: SemaProgramTables, environment: SemaScopeEnvironment, check: SemaBodyCheck) -> [TypeID]? {
     graph: program.registration_graph
     aliased: sema_type_graph_resolve_named(^type_delta, graph, name, sema_scope_caller_row(environment, graph))
-    if types_view(program.registration_graph.interner, type_delta, aliased) == .Apply(store_name, store_args) && store_name == "Slots" { return Val(store_args) }
+    if types_view(program.registration_graph.interner, type_delta, aliased) == .Apply(store_name, store_args) && (store_name == "Slots" || store_name == "core.collections.lineage.Slots" || store_name.ends_with(".core.collections.lineage.Slots") || store_name.ends_with("/core.collections.lineage.Slots") || store_name.ends_with(":core.collections.lineage.Slots")) { return Val(store_args) }
     None
 }
 
@@ -2402,9 +2395,9 @@ sema_call_static_argument_checks_under: fn(type_delta: ^[InternerDelta], tables:
     false
 }
 
-// `ExpiringSecret.new` owns only the closed secret family (E0112 at the value)
-// and observes only an injected Clock (E0112 at the clock). The arguments are
-// probed: the ordinary source call that follows checks and moves them once.
+// `ExpiringSecret.new` owns only the closed secret family (E0112 at the value).
+// The value argument is probed: the ordinary source call that follows checks
+// and moves it once.
 sema_call_expiring_secret_new_accepts: fn(type_delta: ^[InternerDelta], tables: ASTTables, args: [CallArg], program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> Bool {
     ^accepted: true
     ^probe_diagnostics: [Diagnostic]{}
@@ -2413,21 +2406,7 @@ sema_call_expiring_secret_new_accepts: fn(type_delta: ^[InternerDelta], tables: 
         check.diagnostics.push(sema_error("E0112", ast_over_expr_span(tables, check.tables_own, args[0].expr), "`ExpiringSecret.new` cannot own {sema_type_show(program.registration_graph.interner, type_delta, checked_value.ty)}", "expiring secrets accept only the closed, move-only secret family with audited zeroizing Drop behavior", "convert text or bytes to `crypto.Secret`, or use `crypto.SigningKey` / `crypto.X25519SecretKey`"))
         accepted = false
     }
-    clock: sema_probe_expression(^type_delta, tables, args[2].expr, type_none(), program, environment, ^check, ^probe_diagnostics)
-    if clock == .Val(checked_clock) && !sema_call_is_clock_type(program.registration_graph.interner, type_delta, checked_clock.ty) {
-        check.diagnostics.push(sema_error("E0112", ast_over_expr_span(tables, check.tables_own, args[2].expr), "`ExpiringSecret.new` wants `Clock` for argument 3, but this is {sema_type_show(program.registration_graph.interner, type_delta, checked_clock.ty)}", "secret expiry must observe the explicitly injected clock", "use `Clock.new(...)` for deterministic code or `Clock.system()` for production"))
-        accepted = false
-    }
     accepted
-}
-
-sema_call_is_clock_type: fn(type_table: Interner, type_delta: [InternerDelta], ty: TypeID) -> Bool {
-    if types_view(type_table, type_delta, ty) == {
-        .Never -> sema_core_canonical_leaf("Never", "core.time") == (Val("Clock"))
-        .Named(name) -> name == "Clock" || sema_core_canonical_leaf(name, "core.time") == (Val("Clock"))
-        .Tagged(_, inner) -> sema_call_is_clock_type(type_table, type_delta, inner)
-        .Int | .Float | .Bool | .String | .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Option(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .Apply(_, _) | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> false
-    }
 }
 
 // The numeric destination conversion a distinct type
@@ -2663,56 +2642,7 @@ sema_call_ui_shortcut_cmd_key: fn(ast_names: NameTable, tables: ASTTables, own: 
     diagnostics.push(sema_error("E2938", argument.span, "Invalid UI shortcut literal `<expression>`: {reason}", row.why, row.fix))
 }
 
-// ---- Clock and builtin reader/cursor static constructors ----------------
-
-sema_call_try_clock_static_method: fn(type_delta: ^[InternerDelta], tables: ASTTables, owner: String, method: String, args: [CallArg], span: Span, expected: TypeID, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> SemaMethodSpecialCheck {
-    if owner == "Clock" {
-        if args.len() == 1 {
-            named_id: types_make(program.registration_graph.interner, ^type_delta, TypeView.Named{name: SEMA_CORE_CLOCK})
-            clock_det: if sema_type_resolve_nominal_row(^type_delta, program.registration_graph, named_id, environment.module_identity) == .Val(clock_row) {
-                clock_owner: program.registration_graph.modules[clock_row.module_index].nominals[clock_row.row]
-                sema_call_static_core_declares_arity(program.registration_graph, clock_owner.symbol.id, method, 1, true)
-            } else {
-                false
-            }
-            if clock_det {
-                result: types_make(program.registration_graph.interner, ^type_delta, TypeView.Tagged{marker: TagMarker.Internal{internal_tag: InternalTag.DeterministicClock}, inner: named_id})
-                if !sema_effect_record_clock_intrinsic(result, "", "{owner}.{method}", span, program, environment, ^check) {
-                    return SemaMethodSpecialCheck{handled: true, value: None}
-                }
-                interned_name_2194_0: sema_intern_name(program, ^check.context, "Clock")
-                ident_node: ast_add_expr_ident(^check.tables_own, interned_name_2194_0, span, AST_NODE_GENERATED)
-                source: sema_call_try_static_method(^type_delta, tables, ident_node, method, span, [TypeID]{}, [TypeID]{}, args, span, type_none(), program, environment, ^check)
-                if source.value == .Val(value) {
-                    return SemaMethodSpecialCheck{handled: true, value: sema_clock_retag(^type_delta, value, result, expected, program, environment, ^check)}
-                }
-                return SemaMethodSpecialCheck{handled: true, value: None}
-            }
-        }
-        if method == "system" && args.len() == 0 {
-            named_id2: types_make(program.registration_graph.interner, ^type_delta, TypeView.Named{name: SEMA_CORE_CLOCK})
-            result: types_make(program.registration_graph.interner, ^type_delta, TypeView.Tagged{marker: TagMarker.Internal{internal_tag: InternalTag.SystemClock}, inner: named_id2})
-            if !sema_effect_record_clock_intrinsic(result, "Time", "Clock.system", span, program, environment, ^check) {
-                return SemaMethodSpecialCheck{handled: true, value: None}
-            }
-            interned_name_2206_0: sema_intern_name(program, ^check.context, "Clock")
-            ident_node_2: ast_add_expr_ident(^check.tables_own, interned_name_2206_0, span, AST_NODE_GENERATED)
-            source: sema_call_try_static_method(^type_delta, tables, ident_node_2, method, span, [TypeID]{}, [TypeID]{}, args, span, type_none(), program, environment, ^check)
-            if source.value == .Val(value) {
-                return SemaMethodSpecialCheck{handled: true, value: sema_clock_retag(^type_delta, value, result, expected, program, environment, ^check)}
-            }
-            return SemaMethodSpecialCheck{handled: true, value: None}
-        }
-        if method == "now" && args.len() == 0 {
-            interned_name_2214_0: sema_intern_name(program, ^check.context, "Clock")
-            method_call_receiver: ast_add_expr_ident(^check.tables_own, interned_name_2214_0, span, AST_NODE_GENERATED)
-            interned_name_2215_0: sema_intern_name(program, ^check.context, "__now")
-            constructor: ast_add_expr_method_call(^check.tables_own, method_call_receiver, interned_name_2215_0, span, [Type]{}, [Type]{}, [CallArg]{}, AST_NODE_GENERATED)
-            return SemaMethodSpecialCheck{handled: true, value: sema_check_expression(^type_delta, tables, constructor, expected, program, environment, ^check)}
-        }
-    }
-    SemaMethodSpecialCheck{handled: false, value: None}
-}
+// ---- Builtin reader/cursor static constructors --------------------------
 
 sema_builtin_stream_static_owner_is_canonical: fn(owner: String, program: SemaProgramTables, environment: SemaScopeEnvironment, check: SemaBodyCheck) -> Bool {
     index: sema_scope_resolve_index(check.scopes, owner) ?? return true

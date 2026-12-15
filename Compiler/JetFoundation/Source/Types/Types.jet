@@ -239,8 +239,6 @@ TagMarker: enum {
 
 InternalTag: enum {
     CoreCryptoNominal,
-    DeterministicClock,
-    SystemClock,
     ExpiringSecretLoan,
     SharedGuardRead,
     SharedGuardEdit,
@@ -344,7 +342,7 @@ SlotsParts: struct {
 // The parts of store type `ty`: None for any other type, and for a second
 // argument that is not a whole number (`Slots.new` reports that one).
 slots_parts: fn(ty: Type) -> SlotsParts? {
-    if ty == .Apply(name, args) && name == "Slots" {
+    if ty == .Apply(name, args) && (name == "Slots" || name == "core.collections.lineage.Slots" || name.ends_with(".core.collections.lineage.Slots") || name.ends_with("/core.collections.lineage.Slots") || name.ends_with(":core.collections.lineage.Slots")) {
         if args.len() == 1 { return Val(SlotsParts{element: args[0].copy(), limit: None}) }
         if args.len() == 2 && args[1] == .Measure(measure) {
             limit: measure_literal_value(measure) ?? return None
@@ -1071,6 +1069,11 @@ symbol_builtin_keys_build: fn() -> SymbolKeys {
             }
         }
     }
+    loop index in 0..<OWNED_TRAITS.len() {
+        if OWNED_TRAITS[index].contract == .Operator(hook, _) {
+            ^_: symbol_keys_intern(^keys, symbol_key_text(SymbolKind.Function, "", OWNED_TRAITS[index].name, hook))
+        }
+    }
     keys.bound = keys.keys.texts.len()
     keys
 }
@@ -1124,6 +1127,14 @@ symbol_builtin_method: fn(trait_name: String, method: String) -> SymbolID? {
                 }
                 row += 1
             }
+        }
+    }
+    loop index in 0..<OWNED_TRAITS.len() {
+        if OWNED_TRAITS[index].contract == .Operator(hook, _) {
+            if OWNED_TRAITS[index].name == trait_name && hook == method {
+                return Val(SymbolID{id: checked(U32{row}) ?? return None})
+            }
+            row += 1
         }
     }
     None
@@ -1960,8 +1971,6 @@ type_identity_key: fn(ty: Type) -> String { identity_key(type_identity(ty)) }
 type_internal_tag_name: fn(internal_tag: InternalTag) -> String {
     if internal_tag == {
         .CoreCryptoNominal -> "core.crypto"
-        .DeterministicClock -> "clock.deterministic"
-        .SystemClock -> "clock.system"
         .ExpiringSecretLoan -> "expiring_secret.loan"
         .SharedGuardRead -> "shared_guard.read"
         .SharedGuardEdit -> "shared_guard.edit"
@@ -2169,10 +2178,10 @@ core_identity_names_bare_export: fn(identity: String, bare: String) -> Bool {
     csv: Type.Named{name: "<corelib>/core.encoding.csv.Codec"}
     assert(!type_identity_equal(json, csv))
     assert(!type_identity_equal(json, Type.Named{name: "Codec"}) && !type_identity_equal(Type.Named{name: "Codec"}, csv))
-    time_clock: Type.Named{name: "<corelib>/core.time.Clock"}
-    assert(type_identity_equal(time_clock, Type.Named{name: "Clock"}))
-    assert(!type_identity_equal(Type.Named{name: "<corelib>/core.testing.Clock"}, Type.Named{name: "Clock"}))
-    assert(!type_identity_equal(Type.Named{name: "<corelib>/core.testing.Clock"}, time_clock))
+    core_regex: Type.Named{name: "<corelib>/core.regex.Regex"}
+    assert(type_identity_equal(core_regex, Type.Named{name: "Regex"}))
+    assert(!type_identity_equal(Type.Named{name: "<corelib>/core.encoding.bson.Regex"}, Type.Named{name: "Regex"}))
+    assert(!type_identity_equal(Type.Named{name: "<corelib>/core.encoding.bson.Regex"}, core_regex))
 }
 
 tag_is_identity_bearing: fn(marker: TagMarker) -> Bool {

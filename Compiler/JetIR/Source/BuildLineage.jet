@@ -1,0 +1,2006 @@
+// ---------------------------------------------------------------------------
+// Lineage<T>, Slots<T[, N]>, SlotEntry<T>, and ID<T> lowering and whole-program
+// layout narrowing.
+//
+// `Lineage<T>` is a store's identity, one word: `Lineage<T>.new()` makes the
+// unminted word 0; `value()` mints it on first use from the single program-wide
+// counter (JetRuntime Lineage.jet jet_rt_lineage_mint) and stores it in place,
+// so every later `value()` of the same carrier reads the same value in
+// 1..4294967295. A copy of any value holding a carrier resets the copy's word
+// to 0 (BuildOwn.jet ir_copy_fixup_body); a move keeps the word.
+//
+// Whole-program layout facts (`ir_lineage_facts`, `ir_lineage_refuted`):
+// - An `ID<T>`'s index is as wide as the stores of `T` need (8/16/32/64 bits
+//   from the widest bounded `Slots<T, N>`, or 64 when any store is unbounded or
+//   open).
+// - When the build proves an element type has one lineage (one site made once
+//   in the program entry outside every loop, never copied, and no compile-time
+//   carrier/store/ID of it), `Lineage<T>` lays out at 0 bytes, `value()` folds
+//   to 1, and `ID<T>` / `SlotEntry<T>` carry no stamp.
+// - Otherwise, `ID<T>` and `SlotEntry<T>` carry a 32-bit lineage stamp (or a
+//   64-bit stamp when conservative / pinned by compile-time reflection).
+// - The three private queries of `core.collections.lineage` (`single`,
+//   `add_only`, `index_bits`) fold to the program's facts; unknown facts keep
+//   their conservative Core bodies (`false`, `false`, `64`).
+// - `Slots<T>` methods delegate to generic Core (`Core/Collections/Lineage.jet`)
+//   with optional reactive tracking/notification hooks when tracked.
+// ---------------------------------------------------------------------------
+
+use jet_foundation.[
+    BodyEnumPayload,
+    BodyNode,
+    BodyStructFieldValue,
+    BodyTree,
+    FnBody,
+    Interner,
+    LAYOUT_GUARANTEE_STORES,
+    MODULE_CORE_PREFIX,
+    NameTable,
+    Span,
+    TComptimeField,
+    TComptimeValue,
+    TPanicLoc,
+    TPanicLocal,
+    TYPE_ID_BOOL,
+    TYPE_ID_I64,
+    TYPE_ID_INT,
+    TYPE_ID_U8,
+    TYPE_ID_U16,
+    TYPE_ID_U32,
+    TYPE_ID_U64,
+    Type,
+    TypeID,
+    TypeIDTupleField,
+    TypeKind,
+    TypeView,
+    body_node_index,
+    body_type,
+    builtin_carrier_named,
+    comptime_type_id_row,
+    core_identity_names_bare_export,
+    name_column,
+    name_column_get,
+    name_column_set,
+    name_column_table,
+    name_column_value,
+    name_empty,
+    name_find,
+    name_intern,
+    name_text,
+    slots_index_bits,
+    slots_parts,
+    symbol_key,
+    type_a_name,
+    type_carrier_identity,
+    type_count,
+    type_id_carrier_identity,
+    type_is_none,
+    type_kind,
+    type_none,
+    type_syntax,
+    type_view,
+]
+
+// The carrier's type head. Syntax registry rows are data, not compiled
+// constants (BuiltinOwners.jet), so the Source side spells the head directly.
+IR_LINEAGE_HEAD: "Lineage"
+
+// The stop text when every lineage tag is in use (single mint mechanism).
+IR_LINEAGE_SPENT: "every Slots lineage tag is in use: this program made 4294967295 stores and store copies that added"
+
+// High bit set on compile-time `#run` minted lineages so compile-time handles
+// never collide with runtime tags (1..2^31-1) while still fitting in U32.
+IR_LINEAGE_COMPTIME_BIT: 2147483648
+
+// ---------------------------------------------------------------------------
+// Type-head predicates
+
+// Whether type head `name` names the `Lineage<T>` carrier.
+ir_lineage_head: fn(name: String) -> Bool {
+    if !builtin_carrier_named(IR_LINEAGE_HEAD) { return false }
+    if name == IR_LINEAGE_HEAD { return true }
+    if !name.starts_with(MODULE_CORE_PREFIX) { return false }
+    name.rpartition(".").tail == IR_LINEAGE_HEAD && core_identity_names_bare_export(name, IR_LINEAGE_HEAD)
+}
+
+// Whether type head `name` names Core's `Slots<T[, N]>`.
+ir_lineage_slots_head: fn(name: String) -> Bool {
+    name == "Slots" || name == "core.collections.lineage.Slots" || name.ends_with(".core.collections.lineage.Slots") || name.ends_with("/core.collections.lineage.Slots") || name.ends_with(":core.collections.lineage.Slots")
+}
+
+// Whether type head `name` names Core's `ID<T>`.
+ir_lineage_id_head: fn(name: String) -> Bool {
+    name == "ID" || name == "core.collections.lineage.ID" || name.ends_with(".core.collections.lineage.ID") || name.ends_with("/core.collections.lineage.ID") || name.ends_with(":core.collections.lineage.ID") || name == "core.collections.ID" || name.ends_with(".core.collections.ID") || name.ends_with("/core.collections.ID") || name.ends_with(":core.collections.ID")
+}
+
+// Whether type head `name` names Core's `SlotEntry<T>`.
+ir_lineage_entry_head: fn(name: String) -> Bool {
+    name == "SlotEntry" || name == "core.collections.lineage.SlotEntry" || name.ends_with(".core.collections.lineage.SlotEntry") || name.ends_with("/core.collections.lineage.SlotEntry") || name.ends_with(":core.collections.lineage.SlotEntry")
+}
+
+// The element type `T` of carrier type `Lineage<T>`, None for any other type.
+ir_lineage_element: fn(m: IRModule, p: IRProgram, ty: TypeID) -> TypeID {
+    if ir_type_view(m, p, ir_untag(m, p, ty)) == .Apply(name, args) {
+        if ir_lineage_head(name) && args.len() == 1 { return args[0] }
+    }
+    type_none()
+}
+
+// Whether `ty` is a `Lineage<T>` carrier.
+ir_lineage_word: fn(m: IRModule, p: IRProgram, ty: TypeID) -> Bool {
+    !type_is_none(ir_lineage_element(m, p, ty))
+}
+
+// The element type a `Slots<T>` or `Slots<T, N>` holds (interner view).
+ir_slots_element_in: fn(table: Interner, ty: TypeID) -> TypeID {
+    if type_view(table, ir_interner_untag(table, ty)) == .Apply(name, args) {
+        if ir_lineage_slots_head(name) && args.len() >= 1 { return args[0] }
+    }
+    type_none()
+}
+
+// The element type a `Slots<T>` or `Slots<T, N>` holds (module view).
+ir_lineage_slots_inner: fn(m: IRModule, p: IRProgram, ty: TypeID) -> TypeID {
+    if ir_type_view(m, p, ir_untag(m, p, ty)) == .Apply(name, args) {
+        if ir_lineage_slots_head(name) && args.len() >= 1 { return args[0] }
+    }
+    type_none()
+}
+
+// The element type of an `ID<T>`.
+ir_lineage_id_inner: fn(m: IRModule, p: IRProgram, ty: TypeID) -> TypeID {
+    if ir_type_view(m, p, ir_untag(m, p, ty)) == .Apply(name, args) {
+        if ir_lineage_id_head(name) && args.len() == 1 { return args[0] }
+    }
+    type_none()
+}
+
+// The element type of a `SlotEntry<T>`.
+ir_lineage_entry_inner: fn(m: IRModule, p: IRProgram, ty: TypeID) -> TypeID {
+    if ir_type_view(m, p, ir_untag(m, p, ty)) == .Apply(name, args) {
+        if ir_lineage_entry_head(name) && args.len() == 1 { return args[0] }
+    }
+    type_none()
+}
+
+// ---------------------------------------------------------------------------
+// Whole-program layout & lineage facts
+
+// One element type's layout facts: its IDs' index `bits` and the store type
+// that sets them (`cause`, rendered; `bounded` when it has a limit), with
+// the element type and the type of one store of it (`store`); `lineage` is
+// why it may have several lineages, "" when it has one; `pin` why compile-time
+// code fixed its layout, "" when none did; `has_slots` whether any `Slots<T>`
+// store of it exists (controls `jet inspect choices` Layout rows).
+IRPoolFact: struct {
+    element: TypeID,
+    store: TypeID,
+    bits: Int,
+    cause: String,
+    bounded: Bool,
+    lineage: String,
+    pin: String{""},
+    has_slots: Bool{true},
+}
+
+// Whole-program narrowing facts for `Slots<T>`, `ID<T>`, and `Lineage<T>`.
+IRPoolFacts: struct {
+    known: Bool,
+    keys: NameTable,
+    rows: [Int],
+    facts: [IRPoolFact],
+    open: IRPoolFact?,
+    removed: NameTable,
+    remove_open: Bool,
+    has_reactive: Bool{false},
+    reactive_types: NameTable{name_column_table()},
+    reactive_open: Bool{false},
+}
+
+// One element type's layout as program `p` lays it out (`fact_row`: index in
+// `p.pools.facts`, or -1 when unknown; `pinned`: true when compile-time
+// reflection pinned conservative 64-bit layout).
+IRPoolWidth: struct {
+    bits: Int,
+    bounded: Bool,
+    open: Bool,
+    addonly: Bool,
+    single: Bool,
+    pinned: Bool,
+    fact_row: Int,
+}
+
+// What the build lowered that one element type's one-lineage or reflection pin
+// rests on (IRModule.pool_marks / IRModule.pool_pins).
+IRPoolMark: struct {
+    key: String,
+    cause: String,
+}
+
+ir_lineage_facts_none: fn() -> IRPoolFacts {
+    IRPoolFacts{known: false, keys: name_column_table(), rows: name_column(), facts: [IRPoolFact]{}, open: None, removed: name_column_table(), remove_open: false}
+}
+
+// Whether `element` has one lineage in the whole program, so its carrier
+// holds no word and its stamps drop.
+ir_lineage_single: fn(m: IRModule, p: IRProgram, element: TypeID) -> Bool {
+    if !p.pools.known { return false }
+    row: name_column_get(p.pools.keys, p.pools.rows, ir_trait_identity(m, p, element)) ?? return false
+    p.pools.facts[row].lineage == ""
+}
+
+// Element type `element`'s layout in `p`: its own fact, widened by any
+// store of a type parameter's, add-only unless a `remove` may take from a
+// store of it; conservative 64-bit layout when the build has no program entry
+// or no store/lineage names the type.
+ir_lineage_fact: fn(m: IRModule, p: IRProgram, element: TypeID) -> IRPoolWidth {
+    facts: p.pools
+    unknown: IRPoolWidth{bits: 64, bounded: false, open: false, addonly: false, single: false, pinned: true, fact_row: -1}
+    if !facts.known { return unknown }
+    key: ir_trait_identity(m, p, element)
+    row: name_column_get(facts.keys, facts.rows, key) ?? return unknown
+    own: facts.facts[row]
+    addonly: !facts.remove_open && name_find(facts.removed, key) == None
+    single: own.lineage == ""
+    pinned: own.pin != ""
+    if facts.open == .Val(open) && open.bits > own.bits {
+        return IRPoolWidth{bits: open.bits, bounded: open.bounded, open: true, addonly: addonly, single: single, pinned: pinned, fact_row: row}
+    }
+    IRPoolWidth{bits: own.bits, bounded: own.bounded, open: false, addonly: addonly, single: single, pinned: pinned, fact_row: row}
+}
+
+// The type parameter names any function or type of `p` declares.
+ir_lineage_generic_names: fn(p: IRProgram) -> NameTable {
+    ^names: name_column_table()
+    loop function in p.functions {
+        loop name in ir_generic_names(p, function) { _: name_intern(^names, name) }
+    }
+    loop definition in p.types {
+        loop parameter in definition.generic_params { _: name_intern(^names, parameter.name) }
+    }
+    names
+}
+
+// Whether `ty` names a type parameter of `generics` that no declared type
+// shares, or a projection of one (`S.Item`).
+ir_lineage_open: fn(p: IRProgram, generics: NameTable, ty: TypeID) -> Bool {
+    if type_view(p.interner, ty) == {
+        .Named(name) -> {
+            if name.split_once(".") == .Val(projected) {
+                return name_find(generics, projected.before) != None && ir_type_def(p, name) == None
+            }
+            name_find(generics, name) != None && ir_type_def(p, name) == None
+        }
+        .Apply(_, args) -> {
+            loop arg in args {
+                if ir_lineage_open(p, generics, arg) { return true }
+            }
+            false
+        }
+        .List(inner) | .Shared(inner) | .Option(inner) | .Tagged(_, inner) | .Quantity(inner, _) | .Case(_, inner) | .InlineRange(inner, _, _) | .FixedList(inner, _) -> ir_lineage_open(p, generics, inner)
+        .Map(key, _, value) -> ir_lineage_open(p, generics, key) || ir_lineage_open(p, generics, value)
+        .Result(ok, err) -> ir_lineage_open(p, generics, ok) || ir_lineage_open(p, generics, err)
+        .Tuple(fields) -> {
+            loop field in fields {
+                if ir_lineage_open(p, generics, field.ty) { return true }
+            }
+            false
+        }
+        .Union(members) -> {
+            loop member in members {
+                if ir_lineage_open(p, generics, member) { return true }
+            }
+            false
+        }
+        .Fn(params, ret, _, _, _, _) -> {
+            loop param in params {
+                if ir_lineage_open(p, generics, param) { return true }
+            }
+            if !type_is_none(ret) { return ir_lineage_open(p, generics, ret) }
+            false
+        }
+        .Int | .Float | .Bool | .String | .Char | .Float32 | .IntN(_, _) | .TraitObject(_) | .Measure(_) | .Never -> false
+    }
+}
+
+// Pushes onto `held` each element type whose `Slots<T>`, `ID<T>`, or
+// `Lineage<T>` a value of `ty` may hold, walking through fields and enum cases.
+ir_lineage_held_in: fn(p: IRProgram, ty: TypeID, seen: ^NameTable, held: ^[TypeID]) {
+    slots_el: ir_slots_element_in(p.interner, ty)
+    if !type_is_none(slots_el) {
+        held.push(slots_el)
+        return
+    }
+    if type_view(p.interner, ir_interner_untag(p.interner, ty)) == .Apply(aname, aargs) {
+        if ir_lineage_id_head(aname) && aargs.len() == 1 {
+            held.push(aargs[0])
+            return
+        }
+        if ir_lineage_head(aname) && aargs.len() == 1 {
+            held.push(aargs[0])
+            return
+        }
+    }
+    if type_view(p.interner, ty) == {
+        .Named(name) -> ir_lineage_held_named(p, name, ^seen, ^held)
+        .Apply(name, args) -> {
+            loop arg in args { ir_lineage_held_in(p, arg, ^seen, ^held) }
+            ir_lineage_held_named(p, name, ^seen, ^held)
+        }
+        .List(inner) | .Shared(inner) | .Option(inner) | .Tagged(_, inner) | .Quantity(inner, _) | .Case(_, inner) | .InlineRange(inner, _, _) | .FixedList(inner, _) -> ir_lineage_held_in(p, inner, ^seen, ^held)
+        .Map(key, _, value) -> {
+            ir_lineage_held_in(p, key, ^seen, ^held)
+            ir_lineage_held_in(p, value, ^seen, ^held)
+        }
+        .Result(ok, err) -> {
+            ir_lineage_held_in(p, ok, ^seen, ^held)
+            ir_lineage_held_in(p, err, ^seen, ^held)
+        }
+        .Tuple(fields) -> {
+            loop field in fields { ir_lineage_held_in(p, field.ty, ^seen, ^held) }
+        }
+        .Union(members) -> {
+            loop member in members { ir_lineage_held_in(p, member, ^seen, ^held) }
+        }
+        .Fn(_, _, _, _, _, _) | .Int | .Float | .Bool | .String | .Char | .Float32 | .IntN(_, _) | .TraitObject(_) | .Measure(_) | .Never -> {}
+    }
+}
+
+// `ir_lineage_held_in` over the fields and cases of the program's type `name`.
+ir_lineage_held_named: fn(p: IRProgram, name: String, seen: ^NameTable, held: ^[TypeID]) {
+    if name_find(seen, name) != None { return }
+    _: name_intern(^seen, name)
+    definition: ir_type_def(p, name) ?? return
+    if p.types[definition].kind == {
+        .Struct(fields, _) -> {
+            loop field in fields { ir_lineage_held_in(p, field.ty, ^seen, ^held) }
+        }
+        .Enum(variants, _) -> {
+            loop variant in variants {
+                if variant.payload == {
+                    .Single(value) -> ir_lineage_held_in(p, value, ^seen, ^held)
+                    .Named(fields) -> {
+                        loop field in fields { ir_lineage_held_in(p, field.ty, ^seen, ^held) }
+                    }
+                    .Unit -> {}
+                }
+            }
+        }
+        .Distinct(base, _) -> ir_lineage_held_in(p, base, ^seen, ^held)
+        .Alias(target) -> ir_lineage_held_in(p, target, ^seen, ^held)
+        .UnitFamily(_, _) -> {}
+    }
+}
+
+// Whether a value of type `ty` may hold any `Lineage<T>`, `Slots<T>`, or `ID<T>`.
+ir_lineage_held: fn(p: IRProgram, ty: TypeID) -> Bool {
+    ^seen: name_column_table()
+    ^held: [TypeID]{}
+    ir_lineage_held_in(p, ty, ^seen, ^held)
+    held.len() > 0
+}
+
+// Raises `facts.open` to the store type `store` of type parameter element
+// `element` a body makes, when it needs more index bits than the widest
+// such store so far.
+ir_lineage_open_widen: fn(p: IRProgram, facts: ^IRPoolFacts, store: TypeID, element: TypeID) {
+    plain: ir_interner_untag(p.interner, store)
+    parts: slots_parts(type_syntax(p.interner, plain)) ?? return
+    bits: if parts.limit == .Val(limit) { slots_index_bits(limit) } else { 64 }
+    if facts.open == .Val(open) && open.bits >= bits { return }
+    facts.open = Val(IRPoolFact{element: element, store: plain, bits: bits, cause: ir_lineage_shown_in(p.interner, plain), bounded: parts.limit != None, lineage: ""})
+}
+
+// Whole-program layout facts for `Slots<T[, N]>`, `ID<T>`, and `Lineage<T>`:
+// scans interned `Slots` and `Lineage` types, counts lineage-making sites (both
+// `Lineage<T>.new()`, `Slots<T[, N]>.new()`, and calls to constructor-transparent
+// functions), tracks `remove` calls on `Slots`, enforces compile-time constant
+// multi-lineage rules, and applies compile-time reflection pins.
+ir_lineage_facts: fn(p: IRProgram, pins: ^^[IRPoolMark]) -> IRPoolFacts {
+    ^facts: IRPoolFacts{known: true, keys: name_column_table(), rows: name_column(), facts: [IRPoolFact]{}, open: None, removed: name_column_table(), remove_open: false}
+    generics: ir_lineage_generic_names(p)
+    ir_slots_reactive_facts(p, generics, ^facts)
+    // Pass 1: collect interned `Slots<T[, N]>` and `Lineage<T>` element types.
+    loop index in 1..<type_count(p.interner) {
+        id: TypeID{id: U32{index}}
+        if type_kind(p.interner, id) != TypeKind.Apply { skip }
+        head: name_text(p.interner.names, type_a_name(p.interner, id))
+        if ir_lineage_slots_head(head) {
+            store: type_syntax(p.interner, id)
+            parts: slots_parts(store) ?? skip
+            elem_id: ir_slots_element_in(p.interner, id)
+            if type_is_none(elem_id) { skip }
+            bits: if parts.limit == .Val(limit) { slots_index_bits(limit) } else { 64 }
+            bounded: parts.limit != None
+            cause: ir_lineage_shown_in(p.interner, id)
+            if ir_lineage_open(p, generics, elem_id) { skip }
+            key: ir_trait_identity_in(p, elem_id)
+            if name_column_get(facts.keys, facts.rows, key) == .Val(row) {
+                if !facts.facts[row].has_slots || facts.facts[row].bits < bits || (facts.facts[row].bits == bits && facts.facts[row].bounded && !bounded) {
+                    facts.facts[row].store = id
+                    facts.facts[row].bits = bits
+                    facts.facts[row].cause = cause
+                    facts.facts[row].bounded = bounded
+                    facts.facts[row].has_slots = true
+                }
+                skip
+            }
+            name_column_set(^facts.keys, ^facts.rows, key, facts.facts.len())
+            facts.facts.push(IRPoolFact{element: elem_id, store: id, bits: bits, cause: cause, bounded: bounded, lineage: "", has_slots: true})
+            skip
+        }
+        if ir_lineage_head(head) {
+            if type_view(p.interner, id) == .Apply(_, args) && args.len() == 1 {
+                elem_id: args[0]
+                if ir_lineage_open(p, generics, elem_id) { skip }
+                key: ir_trait_identity_in(p, elem_id)
+                if name_column_get(facts.keys, facts.rows, key) != None { skip }
+                name_column_set(^facts.keys, ^facts.rows, key, facts.facts.len())
+                facts.facts.push(IRPoolFact{element: elem_id, store: id, bits: 64, cause: ir_lineage_shown_in(p.interner, id), bounded: false, lineage: "", has_slots: false})
+            }
+        }
+    }
+    counting: facts.facts.len() > 0
+    // Per fact row: how many lineage-making sites bodies contain, and whether
+    // any site lies outside the program entry.
+    ^made: [loop _ in 0..<facts.facts.len() { 0 }]
+    ^outside: [loop _ in 0..<facts.facts.len() { false }]
+    ^made_open: false
+    ^seen: name_column_table()
+    ^held: [TypeID]{}
+    loop function in p.functions {
+        in_entry: p.entry >= 0 && function.key == p.functions[p.entry].key
+        transparent_fn: ir_lineage_marked(p, p.lineage_transparent, function.key)
+        loop node in function.tree.nodes {
+            if node.kind == .HostCall(call) {
+                if call == .Method(receiver, method, _) && method == "remove" {
+                    owner: body_type(p.interner, function.tree, receiver)
+                    if ir_lineage_open(p, generics, owner) {
+                        facts.remove_open = true
+                        skip
+                    }
+                    elem_id: ir_slots_element_in(p.interner, owner)
+                    if type_is_none(elem_id) { skip }
+                    _: name_intern(^facts.removed, ir_trait_identity_in(p, elem_id))
+                }
+                skip
+            }
+            if !counting { skip }
+            if node.kind == .CtLit(_) {
+                ir_lineage_held_in(p, body_type(p.interner, function.tree, node.id), ^seen, ^held)
+                skip
+            }
+            if transparent_fn { skip }
+            // Count every lineage-making site: `Lineage<T>.new()`,
+            // `Slots<T[, N]>.new()`, and calls (`Call`/`StaticCall`/`MethodCall`)
+            // to constructor-transparent functions.
+            ^site_elems: [TypeID]{}
+            ir_lineage_site_elements(p, function, node, ^site_elems)
+            if site_elems.len() > 0 {
+                made_ty: body_type(p.interner, function.tree, node.id)
+                loop elem_id in site_elems {
+                    if ir_lineage_open(p, generics, elem_id) {
+                        made_open = true
+                        ir_lineage_open_widen(p, ^facts, made_ty, elem_id)
+                        skip
+                    }
+                    row: name_column_get(facts.keys, facts.rows, ir_trait_identity_in(p, elem_id)) ?? skip
+                    made[row] = made[row] + 1
+                    if !in_entry { outside[row] = true }
+                }
+            }
+        }
+    }
+    if !counting { return facts }
+    loop constant in p.constant_defs { ir_lineage_held_in(p, constant.ty, ^seen, ^held) }
+    loop row in 0..<facts.facts.len() {
+        facts.facts[row].lineage = if {
+            made_open -> "a store of a type parameter may be one of it"
+            made[row] > 1 -> "more than one store of it is made"
+            outside[row] -> "a store of it is made outside the program entry"
+            else -> ""
+        }
+    }
+    loop element in held {
+        if ir_lineage_open(p, generics, element) {
+            loop row in 0..<facts.facts.len() { facts.facts[row].lineage = "a compile-time store or ID of it may exist" }
+            skip
+        }
+        row: name_column_get(facts.keys, facts.rows, ir_trait_identity_in(p, element)) ?? skip
+        facts.facts[row].lineage = "a compile-time store or ID of it may exist"
+    }
+    // An element type whose layout compile-time code read (`pins`) keeps
+    // conservative 64-bit index, 64-bit stamp, and several lineages.
+    loop pin in pins.move() {
+        row: name_column_get(facts.keys, facts.rows, pin.key) ?? skip
+        if facts.facts[row].pin != "" { skip }
+        facts.facts[row].bits = 64
+        facts.facts[row].bounded = false
+        facts.facts[row].lineage = "compile-time code read its layout"
+        _: name_intern(^facts.removed, pin.key)
+        facts.facts[row].pin = pin.cause
+    }
+    facts
+}
+
+// Records in `m` that it lowered a lineage site or copy for `element` when
+// the type is currently laid out with one lineage.
+ir_lineage_mark: fn(m: ^IRModule, p: IRProgram, element: TypeID, cause: ^^String) {
+    if !p.pools.known { return }
+    key: ir_trait_identity(m, p, element)
+    row: name_column_get(p.pools.keys, p.pools.rows, key) ?? return
+    if p.pools.facts[row].lineage != "" { return }
+    m.pool_marks.push(IRPoolMark{key: key, cause: cause})
+}
+
+// Why a site `b` (a body of `m`) lowers is not the one lineage of its element
+// type: "" when it is in the program entry outside every loop.
+ir_lineage_new_cause: fn(m: IRModule, p: IRProgram, b: IRBuilder) -> String {
+    if p.entry < 0 || ir_name(m, b.f.key) != p.functions[p.entry].key { return "a store of it is made outside the program entry" }
+    loop open in b.f.open {
+        if b.f.op[open] == .Loop { return "a store of it is made in a loop" }
+    }
+    ""
+}
+
+// The element types `facts` lays out with one lineage that built module `m`
+// refutes, each once with its cause.
+ir_lineage_refuted: fn(facts: IRPoolFacts, marks: ^^[IRPoolMark], m: IRModule, entry_key: String) -> [IRPoolMark] {
+    ^refuted: [IRPoolMark]{}
+    ^stores: [Int]{}
+    loop _ in 0..<facts.facts.len() { stores.push(0) }
+    ^reentered: false
+    if ir_keyed_function(m, entry_key) == .Val(entry) {
+        loop function in m.functions {
+            loop (at, op) in function.op {
+                if function.a[at] != entry { skip }
+                if op == .FunctionAddress { reentered = true }
+                if op == .Call && ir_entry_wrapped_key(ir_name(m, function.key)) != .Val(entry_key) { reentered = true }
+            }
+        }
+    }
+    loop mark in marks.move() {
+        row: name_column_get(facts.keys, facts.rows, mark.key) ?? skip
+        if facts.facts[row].lineage != "" { skip }
+        ^cause: mark.cause
+        if cause == "" {
+            stores[row] = stores[row] + 1
+            if stores[row] > 1 { cause = "more than one store of it is made" } else if reentered { cause = "the program entry that makes its store may run again" }
+        }
+        if cause == "" { skip }
+        ^known: false
+        loop earlier in refuted {
+            if earlier.key == mark.key { known = true }
+        }
+        if !known { refuted.push(IRPoolMark{key: mark.key, cause: cause}) }
+    }
+    refuted
+}
+
+// Whether `facts` lays out any element type with one lineage, which the build
+// then verifies via `ir_lineage_refuted`.
+ir_lineage_candidates: fn(facts: IRPoolFacts) -> Bool {
+    if !facts.known { return false }
+    loop fact in facts.facts {
+        if fact.lineage == "" { return true }
+    }
+    false
+}
+
+// Marks each of `refuted` in `facts` as having several lineages with its cause.
+ir_lineage_refute: fn(facts: ^IRPoolFacts, refuted: ^^[IRPoolMark]) {
+    loop mark in refuted.move() {
+        row: name_column_get(facts.keys, facts.rows, mark.key) ?? skip
+        facts.facts[row].lineage = mark.cause
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Lineage<T> carrier lowering, single mint mechanism, and comptime constants
+
+// The row of carrier type `ty`: 8 bytes, or 0 when its element type has one
+// lineage. Every copy runs its fixup (`ir_copy_needs`), which resets the word.
+ir_lineage_row: fn(m: ^IRModule, p: IRProgram, ty: TypeID) -> Int {
+    tid: ir_intern_tid(^m, p, ir_tid_syntax(m, p, ty))
+    single: ir_lineage_single(m, p, ir_lineage_element(m, p, ty))
+    size: if single { 0 } else { 8 }
+    key: if single { "lineage:single:{type_carrier_identity(ir_tid_syntax(m, p, ty))}" } else { type_carrier_identity(ir_tid_syntax(m, p, ty)) }
+    ir_intern_type(^m, key, ir_layout(IRTypeKind.Aggregate, tid, size, 8, IRClass.Pointer, false, 64, name_empty()))
+}
+
+// `Lineage<T>.new()` (`jet_std.JetLineage.new`): allocates storage holding the
+// unminted word 0 (0 bytes when single-lineage) and marks the site.
+ir_lineage_new: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, result: TypeID, span: Span) -> Int {
+    row: ir_lineage_row(^m, p, result)
+    storage: ir_fresh_temp(m, ^b, row)
+    size: m.types[row].size
+    ir_emit(^b.f, IROp.StackAddress, storage, size, 8, -1, b.line)
+    if size > 0 {
+        zero: ir_word_const(^m, ^b, 0)
+        ir_emit(^b.f, IROp.Store, -1, storage, 0, zero, b.line)
+    }
+    ir_lineage_mark_site(^m, p, ^b, ir_lineage_element(m, p, result))
+    storage
+}
+
+// A compile-time `Lineage<T>` value lowered into the running program: always
+// starts unminted (0) so each runtime copy mints a fresh lineage on first use.
+// Refutes one-lineage if the build had assumed one lineage for `T`.
+ir_lineage_comptime: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, ty: TypeID, value: TComptimeValue, span: Span) -> Int {
+    element: ir_lineage_element(m, p, ty)
+    if ir_lineage_single(m, p, element) {
+        ir_lineage_mark(^m, p, element, "a compile-time store or ID of it may exist")
+        return ir_fail_slot(^b, span, "a compile-time Lineage of {ir_type_name(m, p, ty)}, laid out with one lineage")
+    }
+    row: ir_lineage_row(^m, p, ty)
+    storage: ir_fresh_temp(m, ^b, row)
+    size: m.types[row].size
+    ir_emit(^b.f, IROp.StackAddress, storage, size, 8, -1, b.line)
+    if size > 0 {
+        zero: ir_word_const(^m, ^b, 0)
+        ir_emit(^b.f, IROp.Store, -1, storage, 0, zero, b.line)
+    }
+    storage
+}
+
+// `carrier.value()` dispatched by receiver type in BuildExpr.
+ir_lineage_method: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, receiver: Int, ty: TypeID, method: String, args: [Int], span: Span) -> Int {
+    if method != "value" || args.len() != 0 {
+        return ir_fail_slot(^b, span, "Lineage {method} with {args.len()} operands on {ir_type_name(m, p, ty)}")
+    }
+    if ir_lineage_single(m, p, ir_lineage_element(m, p, ty)) { return ir_lineage_value(^m, p, ^b, -1, ty) }
+    address: ir_expr(^m, p, ^b, receiver)
+    if ir_failed(b) { return -1 }
+    if address < 0 || ir_kind_of(m, b, address) != .Aggregate {
+        return ir_fail_slot(^b, span, "Lineage value receiver")
+    }
+    ir_lineage_value(^m, p, ^b, address, ty)
+}
+
+// `carrier.value()` on the carrier at address `carrier` of type `ty`: returns
+// the held word (minting and storing on 0) as a U64 in 1..4294967295.
+ir_lineage_value: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, carrier: Int, ty: TypeID) -> Int {
+    u64_row: ir_type_row(^m, TYPE_ID_U64) ?? 0
+    if ir_lineage_single(m, p, ir_lineage_element(m, p, ty)) {
+        return ir_int_constant(p, ^m, ^b, u64_row, 1)
+    }
+    word_row: ir_word_row(^m)
+    value: ir_temp(m, ^b, word_row)
+    held: ir_load_at(m, ^b, carrier, 0, word_row)
+    ir_emit(^b.f, IROp.Copy, value, held, -1, -1, b.line)
+    zero: ir_word_const(^m, ^b, 0)
+    unminted: ir_bool_op(p, ^m, ^b, IROp.Eq, held, zero)
+    ir_open_if(^b.f, unminted, b.line)
+    minted: ir_lineage_mint(^m, p, ^b)
+    ir_emit(^b.f, IROp.Copy, value, minted, -1, -1, b.line)
+    ir_emit(^b.f, IROp.Store, -1, carrier, 0, minted, b.line)
+    ir_end(^b.f, b.line)
+    result: ir_temp(m, ^b, u64_row)
+    ir_emit(^b.f, IROp.Copy, result, value, -1, -1, b.line)
+    result
+}
+
+// Single program-wide mint mechanism: draws a fresh lineage value from
+// `jet_rt_lineage_mint` and stops at the caller's line once exhausted.
+// Compile-time evaluations (`p.comptime_values`) set bit 31 so compile-time
+// handles never collide with runtime tags while staying inside 32 bits.
+ir_lineage_mint: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder) -> Int {
+    word_row: ir_word_row(^m)
+    minted: ir_runtime(^m, ^b, "jet_rt_lineage_mint", [Int]{}, word_row)
+    zero: ir_word_const(^m, ^b, 0)
+    spent: ir_bool_op(p, ^m, ^b, IROp.Eq, minted, zero)
+    ir_open_if(^b.f, spent, b.line)
+    ir_lineage_stop(^m, p, ^b, IR_LINEAGE_SPENT, ir_line_report(m, p, b))
+    ir_end(^b.f, b.line)
+    if p.comptime_values {
+        high_bit: ir_word_const(^m, ^b, IR_LINEAGE_COMPTIME_BIT)
+        return ir_word_op(p, ^m, ^b, IROp.BitOr, minted, high_bit)
+    }
+    minted
+}
+
+// The address of a zeroed writable 8-byte static cell keyed by `key`.
+ir_lineage_static_word: fn(m: ^IRModule, b: ^IRBuilder, key: String) -> Int {
+    ^object: name_column_value(m.constant_rows_keys, m.constant_rows, key) ?? -1
+    if object < 0 {
+        ^cell: [U8]{}
+        loop _ in 0..<8 { cell.push(U8{0}) }
+        object = ir_data_add(^m, cell)
+        ir_data_object(^m, object, [IRDataReloc]{})
+        name_column_set(^m.constant_rows_keys, ^m.constant_rows, key, object)
+    }
+    pointer_row: ir_pointer_row(^m)
+    address: ir_temp(m, ^b, pointer_row)
+    ir_emit(^b.f, IROp.DataAddress, address, object, -1, -1, b.line)
+    address
+}
+
+// The lineage word every use of compile-time constant `key` shares: minted by
+// the first use that runs and published with an atomic compare-exchange.
+ir_lineage_constant: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, key: String) -> Int {
+    word_row: ir_word_row(^m)
+    bool_row: ir_type_row(^m, TYPE_ID_BOOL) ?? 0
+    cell: ir_lineage_static_word(^m, ^b, "lineage:constant:{key}")
+    value: ir_temp(m, ^b, word_row)
+    seen: ir_runtime(^m, ^b, "jet_rt_atomic_i64_load", [Int]{cell}, word_row)
+    ir_emit(^b.f, IROp.Copy, value, seen, -1, -1, b.line)
+    zero: ir_word_const(^m, ^b, 0)
+    unminted: ir_bool_op(p, ^m, ^b, IROp.Eq, seen, zero)
+    ir_open_if(^b.f, unminted, b.line)
+    minted: ir_lineage_mint(^m, p, ^b)
+    won: ir_runtime(^m, ^b, "jet_rt_atomic_i64_compare_exchange", [Int]{cell, zero, minted}, bool_row)
+    ir_open_if(^b.f, won, b.line)
+    ir_emit(^b.f, IROp.Copy, value, minted, -1, -1, b.line)
+    ir_else(^b.f, b.line)
+    published: ir_runtime(^m, ^b, "jet_rt_atomic_i64_load", [Int]{cell}, word_row)
+    ir_emit(^b.f, IROp.Copy, value, published, -1, -1, b.line)
+    ir_end(^b.f, b.line)
+    ir_end(^b.f, b.line)
+    value
+}
+
+// Single lineage/slots stop helper with message `text`, reported at `report`.
+ir_lineage_stop: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, text: String, report: TPanicLoc) {
+    pointer_row: ir_pointer_row(^m)
+    builder: ir_runtime(^m, ^b, "jet_rt_string_builder_new", [Int]{}, pointer_row)
+    b.fresh[builder] = false
+    ir_push_static(p, ^m, ^b, builder, text)
+    string_row: ir_string_row(^m)
+    message: ir_runtime(^m, ^b, "jet_rt_string_builder_finish_into", [Int]{builder}, string_row)
+    null: ir_word_const(^m, ^b, 0)
+    ir_stop(^m, p, ^b, 2, message, null, null, ir_report_location(p, report))
+}
+
+// Copy rule: the copy of a carrier at `at` (row `row`) starts unminted (0).
+// A zero-byte carrier (one lineage) marks the copy so the build refutes one
+// lineage and rebuilds with several lineages.
+ir_lineage_copy_reset: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, row: Int, at: Int) {
+    element: ir_lineage_element(m, p, ir_row_ty(m, p, row))
+    if m.types[row].size == 0 {
+        ir_lineage_mark(^m, p, element, "a store of it is copied")
+        return
+    }
+    zero: ir_word_const(^m, ^b, 0)
+    ir_emit(^b.f, IROp.Store, -1, at, 0, zero, b.line)
+}
+
+// ---------------------------------------------------------------------------
+// Sound constructor-transparency analysis
+//
+// A function is constructor-transparent only when:
+// 1. It is not the program entry.
+// 2. Its body has no loops, no lambdas/closures, no indirect calls, no copies,
+//    and no other calls besides its single lineage-making site.
+// 3. Its single lineage-making site is either `Lineage<T>.new()` /
+//    `Slots<T[, N]>.new()`, or a direct `Call` / `StaticCall` / `MethodCall`
+//    to a function already marked transparent in a strictly earlier stratum
+//    (guaranteeing acyclicity — no direct or mutual recursion).
+// 4. The single making site flows directly into the function's return value
+//    (via return/expr-stmt/struct-lit/tuple/enum-lit/present/ok), and the
+//    return type holds a carrier (`ir_lineage_held`).
+// ---------------------------------------------------------------------------
+
+// Whether StaticCall owner `path` is a primitive lineage or slots constructor.
+ir_lineage_new_path: fn(path: String) -> Bool { path == "jet_std.JetLineage" || path == "jet_std.JetSlots" }
+
+// Fast check whether any `Lineage` or `Slots` type is interned in `p`.
+ir_lineage_program_has_stores: fn(p: IRProgram) -> Bool {
+    loop index in 1..<type_count(p.interner) {
+        id: TypeID{id: U32{index}}
+        if type_kind(p.interner, id) != TypeKind.Apply { skip }
+        head: name_text(p.interner.names, type_a_name(p.interner, id))
+        if ir_lineage_head(head) || ir_lineage_slots_head(head) { return true }
+    }
+    false
+}
+
+// Whether `tree` contains any loop statement.
+ir_lineage_tree_has_loop: fn(tree: BodyTree) -> Bool {
+    loop stmt in tree.stmts {
+        if stmt == {
+            .CountedLoop(_, _, _, _, _, _, _) | .ForRange(_, _, _, _, _, _, _, _, _) | .Range(_, _, _, _, _, _, _, _, _, _) | .Loop(_, _, _) | .While(_, _, _, _) | .ForIn(_, _, _, _, _, _, _, _, _, _, _, _) -> return true
+            .Contract(_) | .ContractScope(_, _, _, _, _) | .Let(_, _, _, _) | .RefutableBind(_, _, _, _) | .TupleDestructure(_, _, _, _) | .StructDestructure(_, _, _, _) | .ListDestructure(_, _, _, _, _, _) | .Assign(_, _, _, _, _) | .ExprStmt(_, _) | .Return(_, _) | .TaskGroup(_, _, _, _) | .DeferClose(_, _, _) | .If(_, _, _, _, _) | .Break(_, _) | .BreakValue(_, _, _) | .Continue(_, _) | .Match(_, _, _, _) | .EnumMatch(_, _, _, _, _) | .RangeSwitch(_, _, _, _) | .Inline(_, _) | .DebugOnly(_, _) | .DeepCheck(_, _) | .MixedSwitch(_, _, _, _, _) | .Unsafe(_, _) | .UnsafeBlock(_, _, _) | .Impure(_, _) | .Reactive(_, _) | .Region(_, _) | .Layout(_, _, _, _) | .ContextBlock(_, _, _) | .Live(_, _) | .Shield(_, _) | .Defer(_, _, _) | .ScopeMember(_, _, _) | .Transact(_, _, _, _) -> {}
+        }
+    }
+    false
+}
+
+// Whether enum payload `payload` contains an expression flowing from `target_id`.
+ir_lineage_payload_flows: fn(tree: BodyTree, payload: BodyEnumPayload, target_id: Int) -> Bool {
+    if payload == {
+        .Unit -> false
+        .Positional(args) -> {
+            loop arg in args {
+                if ir_lineage_flows_to_node(tree, arg.value, target_id) { return true }
+            }
+            false
+        }
+        .Named(fields) -> {
+            loop field in fields {
+                if ir_lineage_flows_to_node(tree, field.value.value, target_id) { return true }
+            }
+            false
+        }
+    }
+}
+
+// Whether expression `expr_id` directly wraps or constructs from `target_id`
+// without aliasing, branching, or calling any other function.
+ir_lineage_flows_to_node: fn(tree: BodyTree, expr_id: Int, target_id: Int) -> Bool {
+    if expr_id == target_id { return true }
+    idx: body_node_index(tree, expr_id)
+    if idx < 0 || idx >= tree.nodes.len() { return false }
+    kind: tree.nodes[idx].kind
+    if kind == .StructLit(fields) {
+        loop field in fields {
+            if ir_lineage_flows_to_node(tree, field.value, target_id) { return true }
+        }
+        return false
+    }
+    if kind == .Tuple(items) {
+        loop item in items {
+            if ir_lineage_flows_to_node(tree, item, target_id) { return true }
+        }
+        return false
+    }
+    if kind == .EnumCtor(_, _, payload) { return ir_lineage_payload_flows(tree, payload, target_id) }
+    if kind == .EnumLit(_, _, payload) { return ir_lineage_payload_flows(tree, payload, target_id) }
+    if kind == .Present(inner) { return ir_lineage_flows_to_node(tree, inner, target_id) }
+    if kind == .Ok(inner) { return ir_lineage_flows_to_node(tree, inner, target_id) }
+    if kind == .Move(inner) { return ir_lineage_flows_to_node(tree, inner, target_id) }
+    if kind == .DistinctCtor(inner) { return ir_lineage_flows_to_node(tree, inner, target_id) }
+    if kind == .InlineBlock(stmts) {
+        if stmts.len() == 0 { return false }
+        return ir_lineage_stmt_flows(tree, stmts[stmts.len() - 1], target_id)
+    }
+    false
+}
+
+// Whether statement index `stmt_idx` returns a value constructed from `target_id`.
+ir_lineage_stmt_flows: fn(tree: BodyTree, stmt_idx: Int, target_id: Int) -> Bool {
+    if stmt_idx < 0 || stmt_idx >= tree.stmts.len() { return false }
+    stmt: tree.stmts[stmt_idx]
+    if stmt == .Return(val_opt, _) {
+        if val_opt == .Val(expr_id) { return ir_lineage_flows_to_node(tree, expr_id, target_id) }
+        return false
+    }
+    if stmt == .ExprStmt(expr_id, _) { return ir_lineage_flows_to_node(tree, expr_id, target_id) }
+    false
+}
+
+// Stratified, flow-checked transparency set by function row.
+ir_lineage_transparent: fn(p: IRProgram) -> [Bool] {
+    if !ir_lineage_program_has_stores(p) { return [Bool]{} }
+    ^marks: [Bool]{}
+    loop _ in 0..<p.functions.len() { marks.push(false) }
+    loop {
+        ^next_marks: [Bool]{}
+        loop i in 0..<marks.len() { next_marks.push(marks[i]) }
+        ^grew: false
+        loop function in p.functions {
+            first: ir_function_row(p, function.key) ?? skip
+            if marks[first] { skip }
+            if p.entry >= 0 && function.key == p.functions[p.entry].key { skip }
+            if ir_lineage_tree_has_loop(function.tree) { skip }
+            ^sites: 0
+            ^site_node_id: -1
+            ^disqualified: false
+            loop node in function.tree.nodes {
+                kind: node.kind
+                if kind == .StaticCall(owner, _, method, _, _) {
+                    is_prim: owner == .Prelude(_, path, _) && method.name == "new" && ir_lineage_new_path(path)
+                    is_trans: owner == .User(_) && ir_lineage_marked(p, marks, ir_symbol_key(p, method.symbol))
+                    if is_prim || is_trans {
+                        sites += 1
+                        site_node_id = node.id
+                    } else {
+                        disqualified = true
+                    }
+                } else if kind == .Call(callee, _, _) {
+                    row: ir_decl_row(p, callee)
+                    if row >= 0 && ir_lineage_marked(p, marks, p.functions[row].key) {
+                        sites += 1
+                        site_node_id = node.id
+                    } else {
+                        disqualified = true
+                    }
+                } else if kind == .MethodCall(_, method, _, _) {
+                    key: symbol_key(p.symbols, function.tree.symbols, method.symbol)
+                    if method.symbol.id != U32{0} && ir_lineage_marked(p, marks, key) {
+                        sites += 1
+                        site_node_id = node.id
+                    } else {
+                        disqualified = true
+                    }
+                } else if kind == .IndirectCall(_, _, _, _)
+                    || kind == .Lambda(_)
+                    || kind == .CoreClosureCall(_)
+                    || kind == .HostCall(_)
+                    || kind == .BuiltinMethod(_, _, _)
+                    || kind == .HandleMethod(_, _, _)
+                    || kind == .OptMethodCall(_, _, _, _)
+                    || kind == .OptionLift2(_, _, _)
+                    || kind == .ClosureMethod(_, _, _)
+                    || kind == .IfExpr(_, _, _, _, _)
+                    || kind == .Clone(_, _)
+                    || kind == .ExplicitCopy(_)
+                {
+                    disqualified = true
+                }
+            }
+            if disqualified || sites != 1 || site_node_id < 0 { skip }
+            if !ir_lineage_held(p, function.ret) { skip }
+            // Verify the single site flows directly into the function's return.
+            ^flows: false
+            if function.tree.stmts.len() > 0 {
+                flows = ir_lineage_stmt_flows(function.tree, function.tree.stmts.len() - 1, site_node_id)
+            }
+            if !flows { skip }
+            next_marks[first] = true
+            grew = true
+        }
+        marks = next_marks
+        if !grew { break }
+    }
+    marks
+}
+
+// Whether function `key` is marked transparent in `marks`.
+ir_lineage_marked: fn(p: IRProgram, marks: [Bool], key: String) -> Bool {
+    if marks.len() == 0 { return false }
+    row: ir_function_row(p, key) ?? return false
+    row < marks.len() && marks[row]
+}
+
+// Marks the site the builder lowers for element type `element`.
+ir_lineage_mark_site: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, element: TypeID) {
+    if type_is_none(element) { return }
+    if ir_lineage_marked(p, p.lineage_transparent, ir_name(m, b.f.key)) {
+        loop open in b.f.open {
+            if b.f.op[open] == .Loop {
+                ir_lineage_mark(^m, p, element, "a store of it is made in a loop")
+                return
+            }
+        }
+        return
+    }
+    cause: ir_lineage_new_cause(m, p, b)
+    ir_lineage_mark(^m, p, element, cause)
+}
+
+// Marks a call of a transparent function whose concrete result type is `ty`,
+// extracting every carrier/store element type held anywhere in `ty`.
+ir_lineage_mark_call: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, ty: TypeID) {
+    if type_is_none(ty) { return }
+    ^seen: name_column_table()
+    ^held: [TypeID]{}
+    ir_lineage_held_in(p, ir_untag(m, p, ty), ^seen, ^held)
+    loop elem in held {
+        ir_lineage_mark_site(^m, p, ^b, elem)
+    }
+}
+
+// Appends onto `out` every element type for which `node` of `function` is a
+// counted lineage-making site (primitive `Lineage.new` / `Slots.new` in a
+// non-transparent function, or a `Call` / `StaticCall` / `MethodCall` of a
+// transparent function).
+ir_lineage_site_elements: fn(p: IRProgram, function: FnBody, node: BodyNode, out: ^[TypeID]) {
+    transparent: ir_lineage_marked(p, p.lineage_transparent, function.key)
+    if node.kind == .StaticCall(owner, _, method, _, _) {
+        if owner == .Prelude(_, path, _) && method.name == "new" && ir_lineage_new_path(path) {
+            if transparent { return }
+            made: body_type(p.interner, function.tree, node.id)
+            if type_view(p.interner, ir_interner_untag(p.interner, made)) == .Apply(_, args) && args.len() >= 1 {
+                out.push(args[0])
+            }
+            return
+        }
+        if owner == .User(_) && ir_lineage_marked(p, p.lineage_transparent, ir_symbol_key(p, method.symbol)) {
+            ^seen: name_column_table()
+            ir_lineage_held_in(p, body_type(p.interner, function.tree, node.id), ^seen, ^out)
+            return
+        }
+    }
+    if node.kind == .Call(callee, _, _) {
+        row: ir_decl_row(p, callee)
+        if row >= 0 && ir_lineage_marked(p, p.lineage_transparent, p.functions[row].key) {
+            ^seen: name_column_table()
+            ir_lineage_held_in(p, body_type(p.interner, function.tree, node.id), ^seen, ^out)
+            return
+        }
+    }
+    if node.kind == .MethodCall(_, method, _, _) && method.symbol.id != U32{0} {
+        key: symbol_key(p.symbols, function.tree.symbols, method.symbol)
+        if ir_lineage_marked(p, p.lineage_transparent, key) {
+            ^seen: name_column_table()
+            ir_lineage_held_in(p, body_type(p.interner, function.tree, node.id), ^seen, ^out)
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Private Core query fold (`core.collections.lineage.{single,add_only,index_bits}`)
+
+// Folds `single<T>()`, `add_only<T>()`, and `index_bits<T>()` of
+// `core.collections.lineage` to compile-time constants from `p.pools`.
+ir_lineage_query: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, key: String, element: TypeID) -> Int? {
+    parts: key.rpartition(".")
+    if parts.head != "{MODULE_CORE_PREFIX}core.collections.lineage" { return None }
+    if parts.tail != "single" && parts.tail != "add_only" && parts.tail != "index_bits" { return None }
+    fact: ir_lineage_fact(m, p, element)
+    if parts.tail == "single" {
+        bool_row: ir_type_row(^m, TYPE_ID_BOOL) ?? 0
+        return Val(ir_int_constant(p, ^m, ^b, bool_row, if fact.single { 1 } else { 0 }))
+    }
+    if parts.tail == "add_only" {
+        bool_row: ir_type_row(^m, TYPE_ID_BOOL) ?? 0
+        return Val(ir_int_constant(p, ^m, ^b, bool_row, if fact.addonly { 1 } else { 0 }))
+    }
+    int_row: ir_value_type(^m, p, TYPE_ID_INT) ?? return None
+    Val(ir_int_constant(p, ^m, ^b, int_row, fact.bits))
+}
+
+// ---------------------------------------------------------------------------
+// Narrowed layout carriers for `Slots<T[, N]>`, `SlotEntry<T>`, and `ID<T>`
+
+// An ID's index type: unsigned when narrow, signed 64-bit word at 64 bits.
+ir_lineage_index_type: fn(bits: Int) -> TypeID {
+    if {
+        bits <= 8 -> TYPE_ID_U8
+        bits <= 16 -> TYPE_ID_U16
+        bits <= 32 -> TYPE_ID_U32
+        else -> TYPE_ID_I64
+    }
+}
+
+// The narrowed stamp field of an entry or ID: U32 when multi-lineage and
+// unpinned (since `Lineage<T>.value()` fits in 32 bits), U64 when conservative
+// or pinned by compile-time reflection.
+ir_lineage_stamp_type: fn(pinned: Bool) -> TypeID {
+    if pinned { TYPE_ID_U64 } else { TYPE_ID_U32 }
+}
+
+// `Slots<T>` / `Slots<T, N>` layout: `{__lineage: Lineage<T>, __live: Int,
+// __entries: [SlotEntry<T>]}`. Because `__lineage` has type `Lineage<T>`,
+// `BuildOwn.jet` automatically resets it on every copy (and refutes
+// one-lineage if copied when 0 bytes).
+ir_lineage_slots_carrier: fn(m: ^IRModule, p: IRProgram, inner: TypeID, single: Bool, pinned: Bool) -> TypeID {
+    lineage_ty: ir_type_make(^m, p, TypeView.Apply{name: IR_LINEAGE_HEAD, args: [TypeID]{inner}})
+    entry_ty: ir_lineage_entry_carrier(^m, p, inner, single, pinned)
+    entries_ty: ir_type_make(^m, p, TypeView.List{element: entry_ty})
+    ir_type_make(^m, p, TypeView.Tuple{fields: [TypeIDTupleField]{
+        TypeIDTupleField{name: "__lineage", ty: lineage_ty},
+        TypeIDTupleField{name: "__live", ty: TYPE_ID_INT},
+        TypeIDTupleField{name: "__entries", ty: entries_ty},
+    }})
+}
+
+// `SlotEntry<T>` layout: `{__value: T?}` with one lineage, else
+// `{__stamp: U32|U64, __value: T?}`.
+ir_lineage_entry_carrier: fn(m: ^IRModule, p: IRProgram, inner: TypeID, single: Bool, pinned: Bool) -> TypeID {
+    ^fields: [TypeIDTupleField]{}
+    if !single { fields.push(TypeIDTupleField{name: "__stamp", ty: ir_lineage_stamp_type(pinned)}) }
+    opt_ty: ir_type_make(^m, p, TypeView.Option{inner: inner})
+    fields.push(TypeIDTupleField{name: "__value", ty: opt_ty})
+    ir_type_make(^m, p, TypeView.Tuple{fields: fields})
+}
+
+// `ID<T>` layout: `{__index: U8|U16|U32|I64}` with one lineage, else
+// `{__index: ..., __stamp: U32|U64}`.
+ir_lineage_id_carrier: fn(m: ^IRModule, p: IRProgram, bits: Int, single: Bool, pinned: Bool) -> TypeID {
+    idx_ty: ir_lineage_index_type(bits)
+    ^fields: [TypeIDTupleField]{TypeIDTupleField{name: "__index", ty: idx_ty}}
+    if !single { fields.push(TypeIDTupleField{name: "__stamp", ty: ir_lineage_stamp_type(pinned)}) }
+    ir_type_make(^m, p, TypeView.Tuple{fields: fields})
+}
+
+// Narrowed field read for `ID<T>.__index`, `ID<T>.__stamp`, and
+// `SlotEntry<T>.__stamp`: widens the stored narrow integer to `Int` or `U64`
+// (and folds `.__stamp` to `U64{1}` when single-lineage).
+ir_lineage_narrowed_field_read: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, receiver: Int, field_name: String, span: Span) -> Int? {
+    if field_name != "__index" && field_name != "__stamp" { return None }
+    rec_ty: ir_ty(^m, p, b, receiver)
+    id_elem: ir_lineage_id_inner(m, p, rec_ty)
+    if !type_is_none(id_elem) {
+        shape: ir_slots_shape(^m, p, id_elem) ?? return Val(ir_type_fail(m, p, ^b, span, rec_ty))
+        base: ir_expr(^m, p, ^b, receiver)
+        if ir_failed(b) || base < 0 { return Val(-1) }
+        if field_name == "__index" {
+            word: ir_slots_id_index(p, ^m, ^b, shape, base)
+            ir_release(m, ^b, base)
+            return Val(ir_core_word_int(^m, p, ^b, word, span))
+        }
+        u64_row: ir_type_row(^m, TYPE_ID_U64) ?? 0
+        if shape.single {
+            ir_release(m, ^b, base)
+            return Val(ir_int_constant(p, ^m, ^b, u64_row, 1))
+        }
+        raw: ir_load_at(m, ^b, base, shape.id_stamp, shape.stamp_row)
+        widened: ir_copy_word(m, ^b, raw, u64_row)
+        ir_release(m, ^b, base)
+        return Val(widened)
+    }
+    if field_name == "__stamp" {
+        entry_elem: ir_lineage_entry_inner(m, p, rec_ty)
+        if !type_is_none(entry_elem) {
+            shape: ir_slots_shape(^m, p, entry_elem) ?? return Val(ir_type_fail(m, p, ^b, span, rec_ty))
+            base: ir_expr(^m, p, ^b, receiver)
+            if ir_failed(b) || base < 0 { return Val(-1) }
+            u64_row: ir_type_row(^m, TYPE_ID_U64) ?? 0
+            if shape.single {
+                ir_release(m, ^b, base)
+                return Val(ir_int_constant(p, ^m, ^b, u64_row, 1))
+            }
+            raw: ir_load_at(m, ^b, base, shape.entry_stamp, shape.stamp_row)
+            widened: ir_copy_word(m, ^b, raw, u64_row)
+            ir_release(m, ^b, base)
+            return Val(widened)
+        }
+    }
+    None
+}
+
+// Narrowed struct literal lowering for `ID<T>{__index, __stamp}` and
+// `SlotEntry<T>{__stamp, __value}`: narrows `Int` index and `U64` stamp into
+// their narrowed tuple members (omitting `__stamp` when single-lineage).
+ir_lineage_narrowed_struct_lit: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, expression_ty: TypeID, fields: [BodyStructFieldValue], span: Span) -> Int? {
+    id_elem: ir_lineage_id_inner(m, p, expression_ty)
+    if !type_is_none(id_elem) {
+        shape: ir_slots_shape(^m, p, id_elem) ?? return Val(ir_type_fail(m, p, ^b, span, expression_ty))
+        storage: ir_slots_record(m, ^b, shape.id)
+        loop field in fields {
+            if field.field.name == "__index" {
+                idx_val: ir_expr(^m, p, ^b, field.value)
+                if ir_failed(b) || idx_val < 0 { return Val(-1) }
+                idx_word: ir_native_index(^m, p, ^b, idx_val, span)
+                ir_release(m, ^b, idx_val)
+                if ir_failed(b) { return Val(-1) }
+                ir_slots_id_set_index(m, ^b, shape, storage, idx_word)
+            } else if field.field.name == "__stamp" {
+                word_row: ir_word_row(^m)
+                stamp_val: ir_value_as(^m, p, ^b, field.value, word_row, span)
+                if ir_failed(b) || stamp_val < 0 { return Val(-1) }
+                if !shape.single { ir_slots_set_stamp(m, ^b, shape, storage, shape.id_stamp, stamp_val) }
+            }
+        }
+        return Val(storage)
+    }
+    entry_elem: ir_lineage_entry_inner(m, p, expression_ty)
+    if !type_is_none(entry_elem) {
+        shape: ir_slots_shape(^m, p, entry_elem) ?? return Val(ir_type_fail(m, p, ^b, span, expression_ty))
+        storage: ir_slots_record(m, ^b, shape.entry)
+        ^guards: [Int]{}
+        loop (index, field) in fields {
+            if field.field.name == "__stamp" {
+                word_row: ir_word_row(^m)
+                stamp_val: ir_value_as(^m, p, ^b, field.value, word_row, span)
+                if ir_failed(b) || stamp_val < 0 { return Val(-1) }
+                if !shape.single { ir_slots_set_stamp(m, ^b, shape, storage, shape.entry_stamp, stamp_val) }
+            } else if field.field.name == "__value" {
+                member: ir_member_of_row(^m, p, shape.entry, "__value") ?? return Val(ir_fail_slot(^b, span, "SlotEntry without __value"))
+                val_slot: ir_value_as(^m, p, ^b, field.value, member.ty, span)
+                if ir_failed(b) || val_slot < 0 { return Val(-1) }
+                if index + 1 < fields.len() { guards.push(ir_guard_operand(^m, p, ^b, val_slot, span)) }
+                ir_member_write(^m, p, ^b, storage, member, val_slot, -1)
+            }
+        }
+        ir_unguard_operands(^b, guards)
+        return Val(storage)
+    }
+    None
+}
+
+// ---------------------------------------------------------------------------
+// Layout report (`jet inspect choices`) and copy-free reflection overrides
+
+ir_lineage_shown_in: fn(table: Interner, ty: TypeID) -> String {
+    if type_view(table, ty) == .Named(name) { return ir_short_name(name) }
+    if type_view(table, ty) == .Apply(name, args) {
+        names: [loop arg in args { ir_lineage_shown_in(table, arg) }]
+        return "{ir_short_name(name)}<{names.join(", ")}>"
+    }
+    type_id_carrier_identity(table, ty)
+}
+
+ir_lineage_shown: fn(m: IRModule, p: IRProgram, ty: TypeID) -> String {
+    if ir_type_view(m, p, ty) == .Named(name) { return ir_short_name(name) }
+    if ir_type_view(m, p, ty) == .Apply(name, args) {
+        names: [loop arg in args { ir_lineage_shown(m, p, arg) }]
+        return "{ir_short_name(name)}<{names.join(", ")}>"
+    }
+    ir_type_name(m, p, ty)
+}
+
+// The Layout report of program `p`'s `Slots` element types (`jet inspect choices`).
+ir_lineage_layout_rows: fn(p: IRProgram) -> [String] {
+    ^rows: [String]{}
+    if !p.pools.known || p.pools.facts.len() == 0 { return rows }
+    ^m: ir_module_for(p)
+    loop known in p.pools.facts {
+        if !known.has_slots { skip }
+        width: ir_lineage_fact(m, p, known.element)
+        shape: ir_slots_shape(^m, p, known.element) ?? skip
+        if known.pin != "" {
+            rows.push("`ID<{ir_lineage_shown(m, p, known.element)}>`: index {ir_type_name(m, p, ir_lineage_index_type(width.bits))} ({width.bits} checked bits), a 64-bit generation and several lineages, pinned: {known.pin}; ID {m.types[shape.id].size} bytes, entry stride {ir_list_stride(m, shape.entry)} bytes")
+        } else if width.open && p.pools.open == .Val(open) {
+            rows.push(ir_lineage_layout_row(m, p, shape, known.element, width, open.cause))
+        } else {
+            rows.push(ir_lineage_layout_row(m, p, shape, known.element, width, known.cause))
+        }
+    }
+    rows
+}
+
+ir_lineage_layout_row: fn(m: IRModule, p: IRProgram, shape: IRSlotsShape, element: TypeID, width: IRPoolWidth, store: String) -> String {
+    index: ir_type_name(m, p, ir_lineage_index_type(width.bits))
+    cause: if width.bounded { "its widest store is `{store}`" } else { "a store of it is unbounded, `{store}`" }
+    open: if width.open { ", a store of a type parameter that may hold it" } else { "" }
+    lineage_cause: if width.fact_row >= 0 { p.pools.facts[width.fact_row].lineage } else { "the build has no program entry" }
+    lineage: if width.single { "one lineage (one store of it, made once in the program entry and never copied)" } else { "several lineages ({lineage_cause})" }
+    addonly: "add-only (no `remove` takes from a store of it)"
+    removed: if p.pools.remove_open { "a `remove` from a store of a type parameter may take from one of it" } else { "a `remove` takes from a store of it" }
+    stamp: if {
+        width.single && width.addonly -> "{lineage} and {addonly}, so no stamp and no live check"
+        width.single -> "{lineage}, so no stamp, and a removed slot keeps no value ({removed})"
+        width.addonly -> "{lineage} and {addonly}, so a 32-bit lineage tag and no generation"
+        else -> "{lineage}, so a 32-bit lineage tag, and a removed slot keeps no value ({removed})"
+    }
+    "`ID<{ir_lineage_shown(m, p, element)}>`: index {index} ({width.bits} checked bits) because {cause}{open}; {stamp}; ID {m.types[shape.id].size} bytes, entry stride {ir_list_stride(m, shape.entry)} bytes"
+}
+
+// Whether a `TypeInfo` record (`fields`) rests on the program's stores
+// (`LAYOUT_GUARANTEE_STORES`). In compile-time builds (`!p.pools.known`), pins
+// every element type held by the reflected type into `m.pool_pins` and returns
+// None. In the program build, returns the reflected type's IR row so callers
+// override `layout` and `fields` in place without copying `fields`.
+ir_lineage_reflect_row: fn(m: ^IRModule, p: IRProgram, fields: [TComptimeField]) -> Int? {
+    ^reflected: Type?{None}
+    ^stores: false
+    loop field in fields {
+        if field.name == "identity" {
+            if comptime_type_id_row(field.value) == .Val(id) { reflected = Val(ir_tid_syntax(m, p, id)) }
+        }
+        if field.name == "layout" && ir_lineage_reflect_stores(field.value) { stores = true }
+    }
+    if !stores { return None }
+    ty: reflected ?? return None
+    if !p.pools.known {
+        ^seen: name_column_table()
+        ^held: [TypeID]{}
+        ty_id: ir_intern_tid(^m, p, ty)
+        ir_lineage_held_in(p, ty_id, ^seen, ^held)
+        loop element in held {
+            m.pool_pins.push(IRPoolMark{key: ir_trait_identity(m, p, ir_intern_tid(^m, p, ir_tid_syntax(m, p, element))), cause: ir_lineage_reflect_cause(fields)})
+        }
+        return None
+    }
+    ir_value_type(^m, p, ir_intern_tid(^m, p, ty))
+}
+
+ir_lineage_reflect_stores: fn(value: TComptimeValue) -> Bool {
+    if value == .Struct(_, members) {
+        loop member in members {
+            if member.name == "guarantee" && member.value == .String(text) { return text == LAYOUT_GUARANTEE_STORES }
+        }
+    }
+    false
+}
+
+ir_lineage_reflect_cause: fn(fields: [TComptimeField]) -> String {
+    loop field in fields {
+        if field.name == "name" && field.value == .String(text) { return "the layout of `{text}`, which holds it, is read at compile time" }
+    }
+    "the layout of a type that holds it is read at compile time"
+}
+
+ir_lineage_reflect_int: fn(value: Int) -> TComptimeValue {
+    TComptimeValue.Present{value: TComptimeValue.Int{value: value}}
+}
+
+// Lowers a reflected `TypeInfo` in runtime code (`BuildExpr.jet`), overriding
+// `layout` and `fields` from `reflect_row` without copying `TComptimeField`s.
+ir_lineage_reflect_comptime: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, ty: TypeID, row: Int, fields: [TComptimeField], reflect_row: Int, span: Span) -> Int {
+    if m.types[row].kind != .Aggregate { return ir_fail_slot(^b, span, "struct constant of {ir_type_name(m, p, ty)}") }
+    storage: ir_fresh_temp(m, ^b, row)
+    ir_emit(^b.f, IROp.StackAddress, storage, m.types[row].size, 8, -1, b.line)
+    loop field in fields {
+        member: ir_member_of(^m, p, b, storage, field.name) ?? return ir_fail_slot(^b, span, "struct constant field {field.name}")
+        field_ty: ir_declared_field_type(^m, p, ty, field.name)
+        if type_is_none(field_ty) { return ir_fail_slot(^b, span, "struct constant field {field.name}") }
+        ^value: -1
+        if field.name == "layout" && field.value == .Struct(_, members) {
+            layout_row: ir_value_type(^m, p, field_ty) ?? return ir_type_fail(m, p, ^b, span, field_ty)
+            value = ir_lineage_reflect_comptime_layout(^m, p, ^b, field_ty, layout_row, members, reflect_row, span)
+        } else if field.name == "fields" && field.value == .List(records) {
+            value = ir_lineage_reflect_comptime_list(^m, p, ^b, field_ty, records, reflect_row, false, span)
+        } else {
+            value = ir_comptime(^m, p, ^b, field_ty, field.value, span)
+        }
+        if ir_failed(b) { return -1 }
+        if value >= 0 { ir_member_write(^m, p, ^b, storage, member, value, -1) }
+    }
+    storage
+}
+
+ir_lineage_reflect_comptime_layout: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, ty: TypeID, row: Int, members: [TComptimeField], reflect_row: Int, span: Span) -> Int {
+    storage: ir_fresh_temp(m, ^b, row)
+    ir_emit(^b.f, IROp.StackAddress, storage, m.types[row].size, 8, -1, b.line)
+    loop field in members {
+        member: ir_member_of(^m, p, b, storage, field.name) ?? return ir_fail_slot(^b, span, "LayoutInfo field {field.name}")
+        field_ty: ir_declared_field_type(^m, p, ty, field.name)
+        if type_is_none(field_ty) { return ir_fail_slot(^b, span, "LayoutInfo field {field.name}") }
+        ^value: -1
+        if field.name == "size" {
+            value = ir_comptime(^m, p, ^b, field_ty, ir_lineage_reflect_int(m.types[reflect_row].size), span)
+        } else if field.name == "alignment" {
+            value = ir_comptime(^m, p, ^b, field_ty, ir_lineage_reflect_int(m.types[reflect_row].align), span)
+        } else if field.name == "stride" {
+            value = ir_comptime(^m, p, ^b, field_ty, ir_lineage_reflect_int(ir_list_stride(m, reflect_row)), span)
+        } else if field.name == "fields" && field.value == .List(records) {
+            value = ir_lineage_reflect_comptime_list(^m, p, ^b, field_ty, records, reflect_row, true, span)
+        } else {
+            value = ir_comptime(^m, p, ^b, field_ty, field.value, span)
+        }
+        if ir_failed(b) { return -1 }
+        if value >= 0 { ir_member_write(^m, p, ^b, storage, member, value, -1) }
+    }
+    storage
+}
+
+ir_lineage_reflect_comptime_list: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, list_ty: TypeID, records: [TComptimeValue], reflect_row: Int, sized: Bool, span: Span) -> Int {
+    list_row: ir_value_type(^m, p, list_ty) ?? return ir_type_fail(m, p, ^b, span, list_ty)
+    elem_ty: ir_sequence_element(m, p, list_ty)
+    elem_row: ir_value_type(^m, p, elem_ty) ?? return ir_type_fail(m, p, ^b, span, elem_ty)
+    ^elements: [Int]{}
+    loop record in records {
+        if record == .Struct(_, members) {
+            slot: ir_lineage_reflect_comptime_record(^m, p, ^b, elem_ty, elem_row, members, reflect_row, sized, span)
+            if ir_failed(b) { return -1 }
+            elements.push(slot)
+        }
+    }
+    ir_list_from(^m, p, ^b, list_row, elem_row, elements)
+}
+
+ir_lineage_reflect_comptime_record: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, ty: TypeID, row: Int, members: [TComptimeField], reflect_row: Int, sized: Bool, span: Span) -> Int {
+    ^found: IRMember?{None}
+    loop item in members {
+        if item.name == "name" && item.value == .String(field) { found = ir_member_of_row(^m, p, reflect_row, field) }
+    }
+    storage: ir_fresh_temp(m, ^b, row)
+    ir_emit(^b.f, IROp.StackAddress, storage, m.types[row].size, 8, -1, b.line)
+    loop item in members {
+        member: ir_member_of(^m, p, b, storage, item.name) ?? return ir_fail_slot(^b, span, "FieldInfo field {item.name}")
+        field_ty: ir_declared_field_type(^m, p, ty, item.name)
+        if type_is_none(field_ty) { return ir_fail_slot(^b, span, "FieldInfo field {item.name}") }
+        ^value: -1
+        if found == .Val(reflected_member) && item.name == "offset" {
+            value = ir_comptime(^m, p, ^b, field_ty, ir_lineage_reflect_int(reflected_member.offset), span)
+        } else if found == .Val(reflected_member) && item.name == "size" && sized {
+            sz: if reflected_member.boxed || reflected_member.ty < 0 { 8 } else { m.types[reflected_member.ty].size }
+            value = ir_comptime(^m, p, ^b, field_ty, ir_lineage_reflect_int(sz), span)
+        } else {
+            value = ir_comptime(^m, p, ^b, field_ty, item.value, span)
+        }
+        if ir_failed(b) { return -1 }
+        if value >= 0 { ir_member_write(^m, p, ^b, storage, member, value, -1) }
+    }
+    storage
+}
+
+// Lays a reflected `TypeInfo` out in static data (`BuildStatic.jet`),
+// overriding `layout` and `fields` from `reflect_row` with zero copies.
+ir_lineage_reflect_static: fn(m: ^IRModule, p: IRProgram, s: ^IRStaticBuild, object: Int, offset: Int, ty: TypeID, row: Int, fields: [TComptimeField], reflect_row: Int) -> Bool {
+    members: ir_static_members(^m, p, row) ?? return false
+    loop field in fields {
+        if ir_comptime_answered_member(m, p, ty, field.name) && !(p.comptime_values || p.invocation) { skip }
+        member: ir_lineage_static_find_member(m, members, field.name) ?? return false
+        field_ty: ir_declared_field_type(^m, p, ty, field.name)
+        if type_is_none(field_ty) { return false }
+        field_row: ir_value_type(^m, p, field_ty) ?? return false
+        if field.name == "layout" && field.value == .Struct(_, layout_fields) {
+            if !ir_lineage_reflect_static_layout(^m, p, ^s, object, offset + member.offset, field_ty, field_row, layout_fields, reflect_row) { return false }
+            skip
+        }
+        if field.name == "fields" && field.value == .List(records) {
+            if !ir_lineage_reflect_static_list(^m, p, ^s, object, offset + member.offset, field_ty, records, reflect_row, false) { return false }
+            skip
+        }
+        if !ir_static_member(^m, p, ^s, object, offset, member, field_ty, field_row, field.value) { return false }
+    }
+    true
+}
+
+ir_lineage_static_find_member: fn(m: IRModule, members: [IRMember], name: String) -> IRMember? {
+    loop member in members {
+        if ir_name(m, member.name) == name { return Val(member) }
+    }
+    None
+}
+
+ir_lineage_reflect_static_layout: fn(m: ^IRModule, p: IRProgram, s: ^IRStaticBuild, object: Int, offset: Int, ty: TypeID, row: Int, layout_fields: [TComptimeField], reflect_row: Int) -> Bool {
+    members: ir_static_members(^m, p, row) ?? return false
+    loop field in layout_fields {
+        member: ir_lineage_static_find_member(m, members, field.name) ?? return false
+        field_ty: ir_declared_field_type(^m, p, ty, field.name)
+        if type_is_none(field_ty) { return false }
+        field_row: ir_value_type(^m, p, field_ty) ?? return false
+        if field.name == "size" {
+            if !ir_static_member(^m, p, ^s, object, offset, member, field_ty, field_row, ir_lineage_reflect_int(m.types[reflect_row].size)) { return false }
+        } else if field.name == "alignment" {
+            if !ir_static_member(^m, p, ^s, object, offset, member, field_ty, field_row, ir_lineage_reflect_int(m.types[reflect_row].align)) { return false }
+        } else if field.name == "stride" {
+            if !ir_static_member(^m, p, ^s, object, offset, member, field_ty, field_row, ir_lineage_reflect_int(ir_list_stride(m, reflect_row))) { return false }
+        } else if field.name == "fields" && field.value == .List(records) {
+            if !ir_lineage_reflect_static_list(^m, p, ^s, object, offset + member.offset, field_ty, records, reflect_row, true) { return false }
+        } else {
+            if !ir_static_member(^m, p, ^s, object, offset, member, field_ty, field_row, field.value) { return false }
+        }
+    }
+    true
+}
+
+ir_lineage_reflect_static_list: fn(m: ^IRModule, p: IRProgram, s: ^IRStaticBuild, object: Int, offset: Int, list_ty: TypeID, records: [TComptimeValue], reflect_row: Int, sized: Bool) -> Bool {
+    elem_ty: ir_sequence_element(m, p, list_ty)
+    if type_is_none(elem_ty) { return false }
+    elem_row: ir_value_type(^m, p, elem_ty) ?? return false
+    if records.len() == 0 { return true }
+    stride: ir_list_stride(m, elem_row)
+    data: ir_static_new(^s, records.len() * stride)
+    loop (index, record) in records {
+        if record == .Struct(_, record_fields) {
+            if !ir_lineage_reflect_static_record(^m, p, ^s, data, index * stride, elem_ty, elem_row, record_fields, reflect_row, sized) { return false }
+        }
+    }
+    ir_static_put(^s, object, offset, IRStaticWord{word: records.len()}, 8)
+    ir_static_put(^s, object, offset + 16, IRStaticWord{word: 0, target: data, local: true}, 8)
+    true
+}
+
+ir_lineage_reflect_static_record: fn(m: ^IRModule, p: IRProgram, s: ^IRStaticBuild, object: Int, offset: Int, ty: TypeID, row: Int, record_fields: [TComptimeField], reflect_row: Int, sized: Bool) -> Bool {
+    members: ir_static_members(^m, p, row) ?? return false
+    ^found: IRMember?{None}
+    loop item in record_fields {
+        if item.name == "name" && item.value == .String(field) { found = ir_member_of_row(^m, p, reflect_row, field) }
+    }
+    loop item in record_fields {
+        member: ir_lineage_static_find_member(m, members, item.name) ?? return false
+        field_ty: ir_declared_field_type(^m, p, ty, item.name)
+        if type_is_none(field_ty) { return false }
+        field_row: ir_value_type(^m, p, field_ty) ?? return false
+        if found == .Val(reflected_member) && item.name == "offset" {
+            if !ir_static_member(^m, p, ^s, object, offset, member, field_ty, field_row, ir_lineage_reflect_int(reflected_member.offset)) { return false }
+        } else if found == .Val(reflected_member) && item.name == "size" && sized {
+            sz: if reflected_member.boxed || reflected_member.ty < 0 { 8 } else { m.types[reflected_member.ty].size }
+            if !ir_static_member(^m, p, ^s, object, offset, member, field_ty, field_row, ir_lineage_reflect_int(sz)) { return false }
+        } else {
+            if !ir_static_member(^m, p, ^s, object, offset, member, field_ty, field_row, item.value) { return false }
+        }
+    }
+    true
+}
+
+// ---------------------------------------------------------------------------
+// Thin Slots<T[, N]> shape, Core delegation, reactive hooks, PoolSlot, comptime
+
+IRSlotsShape: struct {
+    lineage: Int,
+    live: Int,
+    entries: Int,
+    list: Int,
+    entry: Int,
+    entry_stamp: Int,
+    value: Int,
+    option: Int,
+    element: Int,
+    id: Int,
+    id_index: Int,
+    id_stamp: Int,
+    index_row: Int,
+    stamp_row: Int,
+    bits: Int,
+    addonly: Bool,
+    single: Bool,
+    pinned: Bool,
+}
+
+IRSlotsEntry: struct {
+    live: Int,
+    entry: Int,
+}
+
+ir_slots_shape: fn(m: ^IRModule, p: IRProgram, inner: TypeID) -> IRSlotsShape? {
+    fact: ir_lineage_fact(m, p, inner)
+    slots_carrier: ir_lineage_slots_carrier(^m, p, inner, fact.single, fact.pinned)
+    store: ir_value_type(^m, p, slots_carrier) ?? return None
+    lineage_member: ir_member_of_row(^m, p, store, "__lineage") ?? return None
+    live: ir_member_of_row(^m, p, store, "__live") ?? return None
+    entries: ir_member_of_row(^m, p, store, "__entries") ?? return None
+    entry_carrier: ir_lineage_entry_carrier(^m, p, inner, fact.single, fact.pinned)
+    entry: ir_value_type(^m, p, entry_carrier) ?? return None
+    value: ir_member_of_row(^m, p, entry, "__value") ?? return None
+    element: ir_value_type(^m, p, inner) ?? return None
+    id_carrier: ir_lineage_id_carrier(^m, p, fact.bits, fact.single, fact.pinned)
+    id: ir_value_type(^m, p, id_carrier) ?? return None
+    id_index: ir_member_of_row(^m, p, id, "__index") ?? return None
+    ^entry_stamp: -1
+    ^id_stamp: -1
+    ^stamp_row: -1
+    if !fact.single {
+        held: ir_member_of_row(^m, p, entry, "__stamp") ?? return None
+        id_st: ir_member_of_row(^m, p, id, "__stamp") ?? return None
+        entry_stamp = held.offset
+        id_stamp = id_st.offset
+        stamp_row = held.ty
+    }
+    Val(IRSlotsShape{
+        lineage: if fact.single { -1 } else { lineage_member.offset },
+        live: live.offset,
+        entries: entries.offset,
+        list: entries.ty,
+        entry: entry,
+        entry_stamp: entry_stamp,
+        value: value.offset,
+        option: value.ty,
+        element: element,
+        id: id,
+        id_index: id_index.offset,
+        id_stamp: id_stamp,
+        index_row: id_index.ty,
+        stamp_row: stamp_row,
+        bits: fact.bits,
+        addonly: fact.addonly,
+        single: fact.single,
+        pinned: fact.pinned,
+    })
+}
+
+ir_slots_record: fn(m: IRModule, b: ^IRBuilder, row: Int) -> Int {
+    storage: ir_fresh_temp(m, ^b, row)
+    ir_emit(^b.f, IROp.StackAddress, storage, m.types[row].size, 8, -1, b.line)
+    storage
+}
+
+// The index of the `ID<T>` at `id`, widened to a native 64-bit word.
+ir_slots_id_index: fn(p: IRProgram, m: ^IRModule, b: ^IRBuilder, shape: IRSlotsShape, id: Int) -> Int {
+    word_row: ir_word_row(^m)
+    if shape.bits >= 64 { return ir_load_at(m, ^b, id, shape.id_index, word_row) }
+    narrow: ir_load_at(m, ^b, id, shape.id_index, shape.index_row)
+    ir_copy_word(m, ^b, narrow, word_row)
+}
+
+// Stores native word `index` as the index of the `ID<T>` at `id`, narrowed.
+ir_slots_id_set_index: fn(m: IRModule, b: ^IRBuilder, shape: IRSlotsShape, id: Int, index: Int) {
+    narrow: if shape.bits >= 64 { index } else { ir_copy_word(m, ^b, index, shape.index_row) }
+    ir_store_lent(m, ^b, id, shape.id_index, narrow, shape.index_row)
+}
+
+// Stores native lineage word `word` (1..4294967295) as the narrowed stamp at
+// `base + offset`.
+ir_slots_set_stamp: fn(m: IRModule, b: ^IRBuilder, shape: IRSlotsShape, base: Int, offset: Int, word: Int) {
+    narrow: if shape.pinned { word } else { ir_copy_word(m, ^b, word, shape.stamp_row) }
+    ir_store_lent(m, ^b, base, offset, narrow, shape.stamp_row)
+}
+
+// The entries List of the store at `pool`, in place.
+ir_slots_entries: fn(m: IRModule, b: ^IRBuilder, shape: IRSlotsShape, pool: Int) -> Int {
+    entries: ir_temp(m, ^b, shape.list)
+    ir_emit(^b.f, IROp.Offset, entries, pool, shape.entries, -1, b.line)
+    entries
+}
+
+// The entries List of the store at `pool`, made uniquely owned before a write.
+ir_slots_own_entries: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, shape: IRSlotsShape, pool: Int) -> Int {
+    entries: ir_slots_entries(m, ^b, shape, pool)
+    if shape.single { return entries }
+    length: ir_load_word(p, ^m, ^b, entries, 0)
+    capacity: ir_load_word(p, ^m, ^b, entries, 8)
+    zero: ir_word_const(^m, ^b, 0)
+    frozen: ir_bool_op(p, ^m, ^b, IROp.Eq, capacity, zero)
+    ir_open_if(^b.f, frozen, b.line)
+    filled: ir_bool_op(p, ^m, ^b, IROp.Lt, zero, length)
+    ir_open_if(^b.f, filled, b.line)
+    ir_emit(^b.f, IROp.Store, -1, pool, shape.lineage, zero, b.line)
+    ir_end(^b.f, b.line)
+    ir_end(^b.f, b.line)
+    ir_make_unique(^m, p, ^b, entries)
+    entries
+}
+
+// `jet_std.JetSlots.new` (`Slots<T, N>.new()` or legacy `Slots<T>.new()`):
+// zero-initialized store storage (`__lineage = 0`, `__live = 0`, `__entries =
+// empty`) with site marking through the single `ir_lineage_mark_site` path.
+ir_slots_new: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, ty: TypeID, span: Span) -> Int {
+    inner: ir_lineage_slots_inner(m, p, ty)
+    if !type_is_none(inner) { ir_lineage_mark_site(^m, p, ^b, inner) }
+    row: ir_value_type(^m, p, ty) ?? return ir_type_fail(m, p, ^b, span, ty)
+    storage: ir_fresh_temp(m, ^b, row)
+    size: m.types[row].size
+    ir_emit(^b.f, IROp.StackAddress, storage, size, 8, -1, b.line)
+    zero: ir_word_const(^m, ^b, 0)
+    loop offset in 0..<size {
+        if offset % 8 == 0 { ir_emit(^b.f, IROp.Store, -1, storage, offset, zero, b.line) }
+    }
+    storage
+}
+
+// Calls generic Core `core.collections.lineage.Slots.<method>` at `element_id`
+// with already-evaluated IR argument `slots` (`moves` marks consumed args).
+ir_slots_core_call: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, method: String, element_id: TypeID, slots: [Int], moves: [Bool], span: Span) -> Int {
+    key: "{MODULE_CORE_PREFIX}core.collections.lineage.Slots.{method}"
+    row: ir_function_row(p, key) ?? return ir_fail_slot(^b, span, "missing Core Slots.{method} ({key})")
+    ir_call_row_emit(^m, p, ^b, row, [TypeID]{element_id}, slots, moves, [IRWriteBack]{}, [IRWriteBack]{}, [IRBoxLend]{}, span)
+}
+
+// `slots.add`, `get`, `remove`, `has`, `ids`, `len`, `capacity`: wraps
+// reactive tracking/notification around generic Core `Slots<T>` methods.
+ir_slots_method: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, ty: TypeID, receiver: Int, method: String, args: [Int], span: Span) -> Int {
+    receiver_ty: ir_ty(^m, p, b, receiver)
+    parts: slots_parts(ir_tid_syntax(m, p, ir_untag(m, p, receiver_ty))) ?? return ir_fail_slot(^b, span, "Slots method {method} on {ir_type_name(m, p, receiver_ty)}")
+    element_id: ir_intern_tid(^m, p, parts.element)
+    shape: ir_slots_shape(^m, p, element_id) ?? return ir_type_fail(m, p, ^b, span, receiver_ty)
+    if method == "capacity" && args.len() == 0 && parts.limit == .Val(limit) {
+        int_row: ir_value_type(^m, p, TYPE_ID_INT) ?? return ir_type_fail(m, p, ^b, span, TYPE_ID_INT)
+        return ir_int_constant(p, ^m, ^b, int_row, limit)
+    }
+    if method == "len" && args.len() == 0 {
+        src: ir_slots_eval_source(^m, p, ^b, receiver, span)
+        if ir_failed(b) || src.pool < 0 { return -1 }
+        if ir_reactive_type_tracked(m, p, element_id) {
+            store_wide: ir_word_const(^m, ^b, -1)
+            liveness: ir_word_const(^m, ^b, -1)
+            _: ir_runtime(^m, ^b, "jet_reactive_track_key", [Int]{src.key, store_wide, liveness}, -1)
+        }
+        result: ir_slots_core_call(^m, p, ^b, "len", element_id, [Int]{src.pool}, [Bool]{false}, span)
+        if src.release_key { ir_release(m, ^b, src.key) }
+        return result
+    }
+    if method == "ids" && args.len() == 0 {
+        src: ir_slots_eval_source(^m, p, ^b, receiver, span)
+        if ir_failed(b) || src.pool < 0 { return -1 }
+        if ir_reactive_type_tracked(m, p, element_id) {
+            store_wide: ir_word_const(^m, ^b, -1)
+            liveness: ir_word_const(^m, ^b, -1)
+            _: ir_runtime(^m, ^b, "jet_reactive_track_key", [Int]{src.key, store_wide, liveness}, -1)
+        }
+        result: ir_slots_core_call(^m, p, ^b, "ids", element_id, [Int]{src.pool}, [Bool]{false}, span)
+        if src.release_key { ir_release(m, ^b, src.key) }
+        return result
+    }
+    if method == "has" && args.len() == 1 {
+        src: ir_slots_eval_source(^m, p, ^b, receiver, span)
+        if ir_failed(b) || src.pool < 0 { return -1 }
+        id: ir_expr(^m, p, ^b, args[0])
+        if ir_failed(b) || id < 0 {
+            if src.release_key { ir_release(m, ^b, src.key) }
+            return -1
+        }
+        if ir_reactive_type_tracked(m, p, element_id) {
+            slot_index: ir_slots_id_index(p, ^m, ^b, shape, id)
+            liveness: ir_word_const(^m, ^b, -1)
+            _: ir_runtime(^m, ^b, "jet_reactive_track_key", [Int]{src.key, slot_index, liveness}, -1)
+        }
+        result: ir_slots_core_call(^m, p, ^b, "has", element_id, [Int]{src.pool, id}, [Bool]{false, false}, span)
+        if src.release_key { ir_release(m, ^b, src.key) }
+        return result
+    }
+    if method == "get" && args.len() == 1 {
+        return ir_slots_get(^m, p, ^b, shape, element_id, receiver, args[0], true, span)
+    }
+    if method == "add" && args.len() == 1 {
+        pool: ir_expr(^m, p, ^b, receiver)
+        if ir_failed(b) || pool < 0 { return -1 }
+        value: ir_value_as(^m, p, ^b, args[0], shape.element, span)
+        if ir_failed(b) { return -1 }
+        owned: ir_own(^m, p, ^b, value)
+        tracked: ir_reactive_type_tracked(m, p, element_id)
+        if parts.limit == .Val(bound) {
+            int_row: ir_value_type(^m, p, TYPE_ID_INT) ?? return ir_type_fail(m, p, ^b, span, TYPE_ID_INT)
+            limit_val: ir_int_constant(p, ^m, ^b, int_row, bound)
+            result: ir_slots_core_call(^m, p, ^b, "add_bounded", element_id, [Int]{pool, owned, limit_val}, [Bool]{false, true, false}, span)
+            if !ir_failed(b) && tracked && result >= 0 {
+                word_row: ir_word_row(^m)
+                selector: ir_load_at(m, ^b, result, 0, word_row)
+                one: ir_word_const(^m, ^b, 1)
+                is_ok: ir_bool_op(p, ^m, ^b, IROp.Eq, selector, one)
+                ir_open_if(^b.f, is_ok, b.line)
+                store_wide: ir_word_const(^m, ^b, -1)
+                liveness: ir_word_const(^m, ^b, -1)
+                _: ir_runtime(^m, ^b, "jet_reactive_notify_key", [Int]{pool, store_wide, liveness}, -1)
+                ir_end(^b.f, b.line)
+            }
+            return result
+        }
+        result: ir_slots_core_call(^m, p, ^b, "add", element_id, [Int]{pool, owned}, [Bool]{false, true}, span)
+        if !ir_failed(b) && tracked {
+            store_wide: ir_word_const(^m, ^b, -1)
+            liveness: ir_word_const(^m, ^b, -1)
+            _: ir_runtime(^m, ^b, "jet_reactive_notify_key", [Int]{pool, store_wide, liveness}, -1)
+        }
+        return result
+    }
+    if method == "remove" && args.len() == 1 {
+        if shape.addonly { return ir_fail_slot(^b, span, "a Slots remove on an element type laid out add-only") }
+        pool: ir_expr(^m, p, ^b, receiver)
+        if ir_failed(b) || pool < 0 { return -1 }
+        id: ir_expr(^m, p, ^b, args[0])
+        if ir_failed(b) || id < 0 { return -1 }
+        tracked: ir_reactive_type_tracked(m, p, element_id)
+        slot_index: if tracked { ir_slots_id_index(p, ^m, ^b, shape, id) } else { -1 }
+        result: ir_slots_core_call(^m, p, ^b, "remove", element_id, [Int]{pool, id}, [Bool]{false, false}, span)
+        if !ir_failed(b) && tracked && result >= 0 {
+            some: ir_option_is_some(p, ^m, ^b, result)
+            ir_open_if(^b.f, some, b.line)
+            wild: ir_word_const(^m, ^b, 0)
+            store_wide: ir_word_const(^m, ^b, -1)
+            liveness: ir_word_const(^m, ^b, -1)
+            _: ir_runtime(^m, ^b, "jet_reactive_notify_key", [Int]{pool, slot_index, wild}, -1)
+            _: ir_runtime(^m, ^b, "jet_reactive_notify_key", [Int]{pool, store_wide, liveness}, -1)
+            ir_end(^b.f, b.line)
+        }
+        return result
+    }
+    ir_fail_slot(^b, span, "Slots method {method} on {ir_type_name(m, p, receiver_ty)}")
+}
+
+ir_slots_get: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, shape: IRSlotsShape, element_id: TypeID, receiver: Int, argument: Int, track: Bool, span: Span) -> Int {
+    src: ir_slots_eval_source(^m, p, ^b, receiver, span)
+    if ir_failed(b) || src.pool < 0 { return -1 }
+    id: ir_expr(^m, p, ^b, argument)
+    if ir_failed(b) || id < 0 {
+        if src.release_key { ir_release(m, ^b, src.key) }
+        return -1
+    }
+    if track && ir_reactive_type_tracked(m, p, element_id) {
+        slot_index: ir_slots_id_index(p, ^m, ^b, shape, id)
+        get_node: ir_slots_get_node_id(p, b, receiver, argument)
+        field_keys: ir_slots_parent_field_keys(p, b, get_node)
+        loop field_key in field_keys {
+            field_word: ir_word_const(^m, ^b, field_key)
+            _: ir_runtime(^m, ^b, "jet_reactive_track_key", [Int]{src.key, slot_index, field_word}, -1)
+        }
+    }
+    result: ir_slots_core_call(^m, p, ^b, "get", element_id, [Int]{src.pool, id}, [Bool]{false, false}, span)
+    if src.release_key { ir_release(m, ^b, src.key) }
+    result
+}
+
+// `pool.peek(id)`: an untracked lookup of `id` in `pool`.
+ir_slots_peek: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, receiver: Int, argument: Int, span: Span) -> Int {
+    receiver_ty: ir_ty(^m, p, b, receiver)
+    inner: ir_lineage_slots_inner(m, p, receiver_ty)
+    if type_is_none(inner) { return ir_fail_slot(^b, span, "Slots.peek on {ir_type_name(m, p, receiver_ty)}") }
+    shape: ir_slots_shape(^m, p, inner) ?? return ir_type_fail(m, p, ^b, span, receiver_ty)
+    ir_slots_get(^m, p, ^b, shape, inner, receiver, argument, false, span)
+}
+
+// The live entry `id` names inside `entries`: live when inside bounds, stamps
+// match, and (for removing types) the entry still holds a value.
+ir_slots_find: fn(p: IRProgram, m: ^IRModule, b: ^IRBuilder, shape: IRSlotsShape, entries: Int, id: Int) -> IRSlotsEntry {
+    index: ir_slots_id_index(p, ^m, ^b, shape, id)
+    data: ir_load_word(p, ^m, ^b, entries, 16)
+    stride: ir_list_stride(m, shape.entry)
+    entry: ir_element_address(p, ^m, ^b, data, index, stride)
+    bool_row: ir_type_row(^m, TYPE_ID_BOOL) ?? 0
+    live: ir_temp(m, ^b, bool_row)
+    if shape.single {
+        if shape.addonly {
+            ir_emit(^b.f, IROp.Const, live, 1, -1, -1, b.line)
+        } else {
+            current: ir_load_at(m, ^b, entry, shape.value, shape.option)
+            present: ir_option_is_some(p, ^m, ^b, current)
+            ir_emit(^b.f, IROp.Copy, live, present, -1, -1, b.line)
+        }
+        return IRSlotsEntry{live: live, entry: entry}
+    }
+    id_stamp: ir_load_at(m, ^b, id, shape.id_stamp, shape.stamp_row)
+    length: ir_load_word(p, ^m, ^b, entries, 0)
+    ir_emit(^b.f, IROp.Const, live, 0, -1, -1, b.line)
+    inside: ir_index_order(p, ^m, ^b, IROp.Lt, index, length)
+    ir_open_if(^b.f, inside, b.line)
+    held: ir_load_at(m, ^b, entry, shape.entry_stamp, shape.stamp_row)
+    same: ir_bool_op(p, ^m, ^b, IROp.Eq, held, id_stamp)
+    if shape.addonly {
+        ir_emit(^b.f, IROp.Copy, live, same, -1, -1, b.line)
+    } else {
+        ir_open_if(^b.f, same, b.line)
+        current: ir_load_at(m, ^b, entry, shape.value, shape.option)
+        present: ir_option_is_some(p, ^m, ^b, current)
+        ir_emit(^b.f, IROp.Copy, live, present, -1, -1, b.line)
+        ir_end(^b.f, b.line)
+    }
+    ir_end(^b.f, b.line)
+    IRSlotsEntry{live: live, entry: entry}
+}
+
+// Stops at `report` for an `id` naming no live entry of `entries`,
+// distinguishing foreign IDs from removed slots.
+ir_slots_missing_stop: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, shape: IRSlotsShape, entries: Int, id: Int, line: Int, source_line: String) {
+    removed: "this ID no longer refers to a live value — its pool slot was removed"
+    foreign_msg: "this ID was made by another store (or by a copy of this one), so it names no value here"
+    if shape.single {
+        report: TPanicLoc{file: ir_name(m, b.f.source_file), source_line: "{source_line}", line: line, column: 0, caret: 0, function: "", locals: [TPanicLocal]{}}
+        ir_lineage_stop(^m, p, ^b, removed, report)
+        return
+    }
+    index: ir_slots_id_index(p, ^m, ^b, shape, id)
+    id_stamp: ir_load_at(m, ^b, id, shape.id_stamp, shape.stamp_row)
+    length: ir_load_word(p, ^m, ^b, entries, 0)
+    bool_row: ir_type_row(^m, TYPE_ID_BOOL) ?? 0
+    foreign: ir_temp(m, ^b, bool_row)
+    ir_emit(^b.f, IROp.Const, foreign, 1, -1, -1, b.line)
+    inside: ir_index_order(p, ^m, ^b, IROp.Lt, index, length)
+    ir_open_if(^b.f, inside, b.line)
+    data: ir_load_word(p, ^m, ^b, entries, 16)
+    stride: ir_list_stride(m, shape.entry)
+    entry: ir_element_address(p, ^m, ^b, data, index, stride)
+    held: ir_load_at(m, ^b, entry, shape.entry_stamp, shape.stamp_row)
+    differs: ir_bool_op(p, ^m, ^b, IROp.Ne, held, id_stamp)
+    ir_emit(^b.f, IROp.Copy, foreign, differs, -1, -1, b.line)
+    ir_end(^b.f, b.line)
+    ir_open_if(^b.f, foreign, b.line)
+    report_foreign: TPanicLoc{file: ir_name(m, b.f.source_file), source_line: "{source_line}", line: line, column: 0, caret: 0, function: "", locals: [TPanicLocal]{}}
+    ir_lineage_stop(^m, p, ^b, foreign_msg, report_foreign)
+    ir_else(^b.f, b.line)
+    report_removed: TPanicLoc{file: ir_name(m, b.f.source_file), source_line: "{source_line}", line: line, column: 0, caret: 0, function: "", locals: [TPanicLocal]{}}
+    ir_lineage_stop(^m, p, ^b, removed, report_removed)
+    ir_end(^b.f, b.line)
+}
+
+// `slots[id]`: the address of the live value `id` names (read or write place).
+ir_slots_slot_address: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, pool_node: Int, id_node: Int, writes: Bool, line: Int, source_line: String, span: Span) -> Int {
+    pool_ty: ir_ty(^m, p, b, pool_node)
+    inner: ir_lineage_slots_inner(m, p, pool_ty)
+    if type_is_none(inner) { return ir_fail_slot(^b, span, "Slots slot of {ir_type_name(m, p, pool_ty)}") }
+    shape: ir_slots_shape(^m, p, inner) ?? return ir_type_fail(m, p, ^b, span, pool_ty)
+    src: if writes {
+        raw_pool: ir_expr(^m, p, ^b, pool_node)
+        IRSlotsSource{pool: raw_pool, key: raw_pool, release_key: false}
+    } else {
+        ir_slots_eval_source(^m, p, ^b, pool_node, span)
+    }
+    if ir_failed(b) || src.pool < 0 { return -1 }
+    id: ir_expr(^m, p, ^b, id_node)
+    if ir_failed(b) || id < 0 {
+        if src.release_key { ir_release(m, ^b, src.key) }
+        return -1
+    }
+    entries: if writes { ir_slots_own_entries(^m, p, ^b, shape, src.pool) } else { ir_slots_entries(m, ^b, shape, src.pool) }
+    found: ir_slots_find(p, ^m, ^b, shape, entries, id)
+    stale: ir_temp_like(m, ^b, found.live)
+    ir_emit(^b.f, IROp.Not, stale, found.live, -1, -1, b.line)
+    ir_open_if(^b.f, stale, b.line)
+    ir_slots_missing_stop(^m, p, ^b, shape, entries, id, line, source_line)
+    ir_end(^b.f, b.line)
+    if ir_reactive_type_tracked(m, p, inner) {
+        slot_index: ir_slots_id_index(p, ^m, ^b, shape, id)
+        slot_node: ir_slots_slot_node_id(p, b, pool_node, id_node)
+        if writes {
+            field_word: ir_word_const(^m, ^b, ir_slots_parent_field_key(p, b, slot_node))
+            _: ir_runtime(^m, ^b, "jet_reactive_notify_key", [Int]{src.key, slot_index, field_word}, -1)
+        } else {
+            field_keys: ir_slots_parent_field_keys(p, b, slot_node)
+            loop field_key in field_keys {
+                field_word: ir_word_const(^m, ^b, field_key)
+                _: ir_runtime(^m, ^b, "jet_reactive_track_key", [Int]{src.key, slot_index, field_word}, -1)
+            }
+        }
+    }
+    ir_release(m, ^b, id)
+    if src.release_key { ir_release(m, ^b, src.key) }
+    ir_slots_value_address_raw(^m, p, ^b, shape, found.entry, writes)
+}
+
+ir_slots_value_address_raw: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, shape: IRSlotsShape, entry: Int, writes: Bool) -> Int {
+    if ir_option_inline(m, shape.option) { return ir_address_at(^m, ^b, entry, shape.value) }
+    boxed: ir_load_at(m, ^b, entry, shape.value, shape.option)
+    if writes {
+        ir_box_make_unique(^m, p, ^b, boxed)
+        ir_emit(^b.f, IROp.Store, -1, entry, shape.value, boxed, b.line)
+    }
+    boxed
+}
+
+// Called by `ir_get_address` (`slots.get(id)?.field = ...`): emits the
+// fine-grained reactive slot write notification when the lookup hit a live slot.
+ir_slots_value_address: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, shape: IRSlotsShape, entry: Int, writes: Bool) -> Int {
+    if writes && b.get_hits.len() > 0 {
+        hit_idx: b.get_hits.len() - 1
+        inner: ir_lineage_slots_inner(m, p, b.get_hits[hit_idx].ty)
+        if !type_is_none(inner) && ir_reactive_type_tracked(m, p, inner) {
+            pool: b.get_hits[hit_idx].collection
+            at: b.get_hits[hit_idx].at
+            getter_node: b.get_hits[hit_idx].node
+            slot_index: ir_slots_id_index(p, ^m, ^b, shape, at)
+            field_word: ir_word_const(^m, ^b, ir_slots_parent_field_key(p, b, getter_node))
+            _: ir_runtime(^m, ^b, "jet_reactive_notify_key", [Int]{pool, slot_index, field_word}, -1)
+        }
+    }
+    ir_slots_value_address_raw(^m, p, ^b, shape, entry, writes)
+}
+
+// `slots[id]` read in place.
+ir_slots_slot: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, ty: TypeID, pool: Int, id: Int, line: Int, source_line: String, span: Span) -> Int {
+    row: ir_value_type(^m, p, ty) ?? return ir_type_fail(m, p, ^b, span, ty)
+    address: ir_slots_slot_address(^m, p, ^b, pool, id, false, line, source_line, span)
+    if ir_failed(b) || address < 0 { return -1 }
+    ir_load_at(m, ^b, address, 0, row)
+}
+
+// Lowers a compile-time `Slots<T>` constant into the running program: its
+// entries are stamped with the constant's one shared runtime lineage
+// (`ir_lineage_constant`), while the store's own `__lineage` stays 0 so any
+// runtime add mints its own fresh lineage.
+ir_slots_comptime: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, ty: TypeID, value: TComptimeValue, span: Span) -> Int {
+    inner: ir_lineage_slots_inner(m, p, ty)
+    if type_is_none(inner) { return ir_fail_slot(^b, span, "Slots constant of {ir_type_name(m, p, ty)}") }
+    shape: ir_slots_shape(^m, p, inner) ?? return ir_type_fail(m, p, ^b, span, ty)
+    if shape.single {
+        ir_lineage_mark(^m, p, inner, "a compile-time store of it exists")
+        return ir_fail_slot(^b, span, "a compile-time store of {ir_type_name(m, p, ty)}, laid out with one lineage")
+    }
+    pool: ir_slots_new(^m, p, ^b, ty, span)
+    if ir_failed(b) { return -1 }
+    if value == .List(items) {
+        return ir_slots_comptime_items(^m, p, ^b, shape, ty, inner, pool, items, value, span)
+    }
+    if value == .Struct(_, fields) {
+        loop field in fields {
+            if (field.name == "__entries" || field.name == "entries") && field.value == .List(items) {
+                return ir_slots_comptime_items(^m, p, ^b, shape, ty, inner, pool, items, value, span)
+            }
+        }
+        return ir_fail_slot(^b, span, "Slots constant of {ir_type_name(m, p, ty)} without its entries")
+    }
+    ir_fail_slot(^b, span, "Slots constant of {ir_type_name(m, p, ty)}")
+}
+
+ir_slots_comptime_items: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, shape: IRSlotsShape, ty: TypeID, inner: TypeID, pool: Int, items: [TComptimeValue], full_value: TComptimeValue, span: Span) -> Int {
+    if items.len() == 0 { return pool }
+    entries: ir_slots_entries(m, ^b, shape, pool)
+    lineage: ir_lineage_constant(^m, p, ^b, "{ir_type_name(m, p, ty)}:{ir_static_literal_key(full_value)}")
+    opt_inner: ir_type_make(^m, p, TypeView.Option{inner: inner})
+    live_word: ir_word_const(^m, ^b, 0)
+    one: ir_word_const(^m, ^b, 1)
+    loop item in items {
+        slot: if item == .Struct(_, fields) {
+            ir_comptime_field(fields, "__value") ?? ir_comptime_field(fields, "value")
+        } else { None }
+        held: slot ?? return ir_fail_slot(^b, span, "Slots constant entry of {ir_type_name(m, p, ty)} without its value")
+        current: ir_comptime(^m, p, ^b, opt_inner, held, span)
+        if ir_failed(b) { return -1 }
+        entry: ir_slots_record(m, ^b, shape.entry)
+        some: ir_option_is_some(p, ^m, ^b, current)
+        ir_open_if(^b.f, some, b.line)
+        ir_emit(^b.f, IROp.Add, live_word, live_word, one, IR_OVERFLOW_WRAP, b.line)
+        ir_end(^b.f, b.line)
+        ir_slots_set_stamp(m, ^b, shape, entry, shape.entry_stamp, lineage)
+        ir_store_at(^m, p, ^b, entry, shape.value, current)
+        ir_list_push(^m, p, ^b, entries, shape.entry, entry)
+    }
+    live_int: ir_core_word_int(^m, p, ^b, live_word, span)
+    if ir_failed(b) { return -1 }
+    ir_store_at(^m, p, ^b, pool, shape.live, live_int)
+    pool
+}
+
+// A compile-time `ID<T>` lowered into the running program: carries stamp 0,
+// which no runtime store mints, so it reads as missing in every runtime store.
+ir_slots_id_comptime: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, ty: TypeID, value: TComptimeValue, span: Span) -> Int {
+    inner: ir_lineage_id_inner(m, p, ty)
+    if type_is_none(inner) { return ir_fail_slot(^b, span, "ID constant of {ir_type_name(m, p, ty)}") }
+    shape: ir_slots_shape(^m, p, inner) ?? return ir_type_fail(m, p, ^b, span, ty)
+    if shape.single {
+        ir_lineage_mark(^m, p, inner, "a compile-time ID of it exists")
+        return ir_fail_slot(^b, span, "a compile-time ID of {ir_type_name(m, p, ty)}, laid out with one lineage")
+    }
+    fields: if value == .Struct(_, fields) { fields } else { return ir_fail_slot(^b, span, "ID constant of {ir_type_name(m, p, ty)}") }
+    written: ir_comptime_field(fields, "__index") ?? ir_comptime_field(fields, "index") ?? return ir_fail_slot(^b, span, "ID constant of {ir_type_name(m, p, ty)} without its index")
+    index: if written == .Int(number) { number } else { return ir_fail_slot(^b, span, "ID constant of {ir_type_name(m, p, ty)} without a whole-number index") }
+    id: ir_slots_record(m, ^b, shape.id)
+    at: ir_word_const(^m, ^b, index)
+    ir_slots_id_set_index(m, ^b, shape, id, at)
+    zero: ir_word_const(^m, ^b, 0)
+    ir_slots_set_stamp(m, ^b, shape, id, shape.id_stamp, zero)
+    id
+}

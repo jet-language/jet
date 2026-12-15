@@ -639,8 +639,7 @@ CallError: enum {
 /// id.slice(14, 15) // => 7
 /// ```
 new_id: fn() -[Rand, Time]> String {
-    clock: time.Clock.new(time.now_utc().to_unix_ms())
-    uuid.v7(clock) !! panic("app.new_id: {err:Debug}")
+    uuid.v7() !! panic("app.new_id: {err:Debug}")
 }
 
 #Test("a new ID is UUIDv7 text that names the millisecond it was made") {
@@ -5213,6 +5212,7 @@ priv ASKED: Shared{[AppAsked]{}}
 /// grant: ask(.Notifications)
 /// grant == .Granted || grant == .Denied || grant == .Restricted // => true
 /// ```
+#AppDeviceRule
 ask: fn(permission: Permission) -[Env, Net, Time, State]> Grant {
     if app_asked(permission) == .Val(known) { return known }
     grant: app_ask_system(permission)
@@ -6758,6 +6758,7 @@ priv PHOTOS: Shared{0}
 /// ```jet
 /// snap: fn() -[Env, Exec, FS, Net, Time, State]> PickedFile? { take_photo() }
 /// ```
+#AppDeviceRule
 take_photo: fn() -[Env, Exec, FS, Net, Time, State]> PickedFile? {
     if app_asked(Permission.Camera) == .Val(known) {
         if known != .Granted { return None }
@@ -6789,6 +6790,7 @@ take_photo: fn() -[Env, Exec, FS, Net, Time, State]> PickedFile? {
 /// ```jet
 /// where_now: fn() -[Env, Net, Time, State]> Place? { location() }
 /// ```
+#AppDeviceRule
 location: fn() -[Env, Net, Time, State]> Place? {
     if app_asked(Permission.Location) == .Val(known) {
         if known != .Granted { return None }
@@ -6831,6 +6833,7 @@ priv UPDATE_WAIT_NS: 60000000000
 /// ```jet
 /// track: fn() -[Env, Net, Time, State]> Stream<Place> { location_updates() }
 /// ```
+#AppDeviceRule
 location_updates: fn() -[Env, Net, Time, State]> Stream<Place> {
     // One pass: each `break` ends the stream.
     loop {
@@ -12006,7 +12009,9 @@ priv AppAddressRule: struct {
         sites: [.Function],
 
         check: fn(self, call: CompilerCall) {
-            member: call.name.text
+            parts: app_rule_split_call_name(call.name.text)
+            alias: parts.alias
+            member: parts.member
             if call.type_args.len() != 0 {
                 reject(AppTypeArgError{
                     what_text: "`{member}` does not take type arguments",
@@ -12015,6 +12020,15 @@ priv AppAddressRule: struct {
                 })
             }
             here: member == "notify" && app_rule_notify_here(call.args)
+            if here && call.module != "app" {
+                target: compiler.__call_target(call.module, call.caller, call.span.file)
+                if target != "" {
+                    reject(AppDeviceTargetError{feature: member.copy(), alias: alias.copy(), target: target}, at: call.name)
+                }
+                if app_rule_permission_finding(member, alias, Val("Notifications")) == .Val(finding) {
+                    reject(finding, at: call.name)
+                }
+            }
             params: if here { [String]{"title", "body", "open"} } else if member == "notify" { [String]{"to", "title", "body", "open"} } else { [String]{"view"} }
             shape: app_rule_address_shape(member, here)
             if call.args.len() != params.len() {
@@ -12054,7 +12068,7 @@ priv AppAddressRule: struct {
         }
 
         lower: fn(self, call: CompilerCall) -> Code? {
-            member: call.name.text
+            member: app_rule_split_call_name(call.name.text).member
             if call.type_args.len() != 0 { return None }
             here: member == "notify" && app_rule_notify_here(call.args)
             params: if here { [String]{"title", "body", "open"} } else if member == "notify" { [String]{"to", "title", "body", "open"} } else { [String]{"view"} }
@@ -12805,6 +12819,13 @@ priv AppGraphRule: struct {
         sites: [.Type],
 
         check: fn(self, call: CompilerCall) {
+            if call.name.text == "background" {
+                target: compiler.__call_target(call.module, call.caller, call.span.file)
+                if target != "" {
+                    reject(AppNativeFeatureError{feature: "background", target: target}, at: call.name)
+                }
+                return None
+            }
             found: if call.name.text == {
                 "api" -> app_rule_check_graph_api(call)
                 "cache" -> app_rule_check_graph_cache(call)
@@ -12845,6 +12866,149 @@ priv AppGraphRule: struct {
                 "mount" -> app_rule_lower_graph_mount(call, recv_expr)
                 else -> None
             }
+        }
+    }
+}
+
+priv app_rule_split_call_name: fn(raw: String) -> {alias: String, member: String} {
+    if raw.cut_last(".") == .Val(parts) {
+        return {alias: parts.before, member: parts.after}
+    }
+    {alias: "app", member: "{raw}"}
+}
+
+priv app_rule_permission_case: fn(expr: ExprInfo) -> String? {
+    if expr.kind == .Other && expr.args.len() == 0 && expr.text.starts_with("enum:") {
+        return Val(expr.text.slice(5, expr.text.len()))
+    }
+    if expr.kind == .Field && expr.args.len() == 1 {
+        base: expr.args[0]
+        if (base.kind == .Name || base.kind == .Field) && base.text == "Permission" {
+            return Val("{expr.text}")
+        }
+    }
+    None
+}
+
+priv app_rule_permission_finding: fn(member: String, alias: String, named: String?) -> AppPermissionPurposeError? {
+    purposes: compiler.__build_purposes()
+    variants: [String]{"Camera", "Location", "Notifications"}
+    ^missing: [String]{}
+    loop variant in variants {
+        if named == .Val(only) && only != variant { skip }
+        key: variant.to_lower()
+        if !purposes.contains(key) { missing.push(key) }
+    }
+    if missing.len() == 0 { return None }
+    ^listed: ""
+    loop i in 0..<missing.len() {
+        if i > 0 { listed = if i == missing.len() - 1 { "{listed} and " } else { "{listed}, " } }
+        listed = "{listed}`{missing[i]}`"
+    }
+    noun: if missing.len() == 1 { "permission" } else { "permissions" }
+    lines: [loop key in missing { "{key}: \"…\"" }]
+    Val(AppPermissionPurposeError{
+        call: "{alias}.{member}",
+        permissions: "the {listed} {noun}",
+        lines: lines.join(", "),
+    })
+}
+
+priv AppDeviceRule: struct {
+    impl Marker {
+        sites: [.Function],
+
+        check: fn(self, call: CompilerCall) {
+            if call.module == "app" { return None }
+            parts: app_rule_split_call_name(call.name.text)
+            alias: parts.alias
+            member: parts.member
+            if member == {
+                "ask" -> {
+                    if call.args.len() == 1 {
+                        named: if call.args[0].expr == .Val(arg_expr) { app_rule_permission_case(arg_expr) } else { None }
+                        if app_rule_permission_finding(member, alias, named) == .Val(finding) {
+                            reject(finding, at: call.args[0])
+                        }
+                    }
+                }
+                "take_photo" -> {
+                    if app_rule_permission_finding(member, alias, Val("Camera")) == .Val(finding) {
+                        reject(finding, at: call.name)
+                    }
+                }
+                "location" | "location_updates" -> {
+                    if app_rule_permission_finding(member, alias, Val("Location")) == .Val(finding) {
+                        reject(finding, at: call.name)
+                    }
+                }
+                else -> {}
+            }
+        }
+    }
+}
+
+priv AppPermissionPurposeError: struct {
+    call: String,
+    permissions: String,
+    lines: String,
+
+    impl Diagnostic {
+        code: "E-APP-PERMISSION-PURPOSE",
+
+        what: fn(self) -> String {
+            "`{self.call}` may ask for {self.permissions}, but the package's `purposes:` doesn't say why."
+        }
+
+        why: fn(self) -> String {
+            "When the app asks for a device permission, the system shows the person why the app wants it, and a phone build writes the same text into its manifest; a permission the app asks for with no purpose has nothing to show. During `jet check`, Jet reports this diagnostic."
+        }
+
+        fix: fn(self) -> String {
+            "Say why in the package's `purposes:` (for example `{self.lines}`), or remove the call."
+        }
+    }
+}
+
+priv AppDeviceTargetError: struct {
+    feature: String,
+    alias: String,
+    target: String,
+
+    impl Diagnostic {
+        code: "E-APP-TARGET-FEATURE",
+
+        what: fn(self) -> String {
+            "App feature `.{self.feature}` needs target `native`, but the resolved target is `{self.target}`."
+        }
+
+        why: fn(self) -> String {
+            "A browser shows a page's notification only while the page is open, so the web output has no `{self.alias}.notify` for this device; one for a closed page would be lost."
+        }
+
+        fix: fn(self) -> String {
+            "Send it from the server: `{self.alias}.notify(to:, title:, body:, open:)` reaches each browser the account registered, through Web Push. Keep `{self.alias}.notify(title:, body:, open:)` for a native build."
+        }
+    }
+}
+
+priv AppNativeFeatureError: struct {
+    feature: String,
+    target: String,
+
+    impl Diagnostic {
+        code: "E-APP-TARGET-FEATURE",
+
+        what: fn(self) -> String {
+            "App feature `.{self.feature}` needs target `native`, but the resolved target is `{self.target}`."
+        }
+
+        why: fn(self) -> String {
+            "A browser runs nothing for a page that is closed, so the web output has no `.{self.feature}` work to keep; dropping it silently would lose the work."
+        }
+
+        fix: fn(self) -> String {
+            "Run the work on the server: a service method marked `#App.Every(cron: …)` is a server job that runs on its schedule whether or not a page is open, and `#App.Job` is one a call queues; keep `.{self.feature}` for a native build."
         }
     }
 }

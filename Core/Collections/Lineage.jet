@@ -1,0 +1,169 @@
+// core.collections.lineage — generational `Slots<T>` stores and `ID<T>` handles
+// over the built-in `Lineage<T>` carrier.
+//
+// Each store holds a `Lineage<T>` carrier (reset to unminted whenever the store
+// is copied), a live count, and a grow-only list of `SlotEntry<T>` slots. Each
+// entry and `ID<T>` keeps the plain `U64` lineage stamp that added it; slots
+// are never reused, so a removed entry empties its value while keeping its
+// stamp. The build folds the three private queries (`single`, `add_only`,
+// `index_bits`) from whole-program facts (JetIR BuildLineage.jet); these bodies
+// are their conservative meaning when nothing is known.
+
+// Whether every store of `T` in the program shares one lineage, so an ID and
+// entry hold no stamp. Folded by the build from the program's Lineage sites.
+priv single: fn<T>() -> Bool { false }
+
+// Whether no store of `T` in the program removes a value, so a live check on a
+// matching stamp needs no emptiness test. Folded as `single` is.
+priv add_only: fn<T>() -> Bool { false }
+
+// The index bits every store of `T` needs: the widest bounded store's, or 64
+// when any store is unbounded. Folded as `single` is.
+priv index_bits: fn<T>() -> Int { 64 }
+
+/// A handle to one live slot of a `Slots<T>`.
+/// It reaches its value only through the store that made it, and reads as
+/// missing once its slot is removed or in any other store.
+ID: struct<T> {
+    priv __index: Int,
+    priv __stamp: U64,
+}
+
+// The stamp read as the signed generation word IDs print and order by: the
+// 32-bit lineage tag shifted into the high half, signed when bit 31 is set.
+priv id_generation: fn<T>(id: ID<T>) -> Int {
+    tag: Int{id.__stamp}
+    signed: if tag >= 2147483648 { tag - 4294967296 } else { tag }
+    signed * 4294967296
+}
+
+// The text `Display` and `Debug` both give an `ID<T>`.
+priv id_text: fn<T>(id: ID<T>) -> String {
+    if single<T>() {
+        "(index) {{ index: {id.__index} }}"
+    } else if add_only<T>() {
+        "(index,tag) {{ index: {id.__index}, tag: {id.__stamp} }}"
+    } else {
+        "(index,generation) {{ index: {id.__index}, generation: {id_generation<T>(id)} }}"
+    }
+}
+
+impl ID.Equatable {
+    equal: fn(self, rhs: ID<T>) -> Bool {
+        self.__index == rhs.__index && self.__stamp == rhs.__stamp
+    }
+}
+
+impl ID.Comparable {
+    compare: fn(self, rhs: ID<T>) -> Ordering {
+        if self.__index < rhs.__index { return Ordering.Less }
+        if self.__index > rhs.__index { return Ordering.Greater }
+        left_stamp: id_generation<T>(self)
+        right_stamp: id_generation<T>(rhs)
+        if left_stamp < right_stamp { return Ordering.Less }
+        if left_stamp > right_stamp { return Ordering.Greater }
+        Ordering.Equal
+    }
+}
+
+impl ID.Display {
+    display: fn(self) -> String { id_text<T>(self) }
+}
+
+impl ID.Debug {
+    debug: fn(self) -> String { id_text<T>(self) }
+}
+
+/// One slot inside a `Slots<T>` store: the lineage stamp that added it and its
+/// optional live value (`None` once removed; slots are never reused).
+SlotEntry: struct<T> {
+    priv __stamp: U64,
+    priv __value: T?,
+}
+
+/// A generational store of `T` values reached through `ID<T>` handles.
+/// Copying a store resets its `Lineage<T>` carrier so handles made in one copy
+/// after the copy read as missing in every other copy, while handles made before
+/// the copy continue to read in both.
+Slots: struct<T> {
+    priv __lineage: Lineage<T>,
+    priv __live: Int,
+    priv __entries: [SlotEntry<T>],
+
+    /// An empty store with no lineage minted yet.
+    new: fn() -> Slots<T> {
+        Slots<T>{__lineage: Lineage<T>.new(), __live: 0, __entries: [SlotEntry<T>]{}}
+    }
+
+    /// How many live values the store holds.
+    len: fn(self) -> Int { self.__live }
+
+    /// Whether `id` still names a live entry of this store.
+    has: fn(self, id: ID<T>) -> Bool {
+        if single<T>() {
+            if add_only<T>() { return true }
+            return self.__entries[id.__index].__value == .Val(_)
+        }
+        if id.__index < 0 || id.__index >= self.__entries.len() { return false }
+        if self.__entries[id.__index].__stamp != id.__stamp { return false }
+        if add_only<T>() { return true }
+        self.__entries[id.__index].__value == .Val(_)
+    }
+
+    /// A copy of the live value `id` names, or `None` when removed or foreign.
+    get: fn(self, id: ID<T>) -> T? {
+        if !self.has(id) { return None }
+        if self.__entries[id.__index].__value == .Val(found) { Val(found.copy()) } else { None }
+    }
+
+    /// An untracked read of the live value `id` names, or `None` when absent.
+    peek: fn(self, id: ID<T>) -> T? { self.get(id) }
+
+    /// Appends `value` to an unbounded store and returns its `ID<T>`.
+    add: fn(^self, value: ^^T) -> ID<T> {
+        stamp: self.__lineage.value()
+        index: self.__entries.len()
+        self.__entries.push(SlotEntry<T>{__stamp: stamp, __value: Val(value)})
+        self.__live += 1
+        ID<T>{__index: index, __stamp: stamp}
+    }
+
+    /// Appends `value` to a store bounded by `limit`, returning `Refused<T>`
+    /// with `value` untouched when full or when the element type's index width
+    /// is spent.
+    add_bounded: fn(^self, value: ^^T, limit: Int) -> ID<T> Refused<T>! {
+        if self.__live >= limit {
+            return Err(Refused<T>{value: value, reason: RefusedReason.Full})
+        }
+        bits: index_bits<T>()
+        if bits < 64 && self.__entries.len() >= (1 << bits) {
+            return Err(Refused<T>{value: value, reason: RefusedReason.Spent})
+        }
+        Ok(self.add(value))
+    }
+
+    /// Removes and returns the live value `id` names, or `None` when removed or
+    /// foreign. Uses a tombstone swap so non-copy payloads move out in place.
+    remove: fn(^self, id: ID<T>) -> T? {
+        if !self.has(id) { return None }
+        index: id.__index
+        kept_stamp: self.__entries[index].__stamp
+        last: self.__entries.len()
+        self.__entries.push(SlotEntry<T>{__stamp: kept_stamp, __value: None})
+        self.__entries.swap(index, last)
+        removed: self.__entries.pop() ?? return None
+        self.__live -= 1
+        removed.__value
+    }
+
+    /// The `ID<T>` of every live entry, in slot order.
+    ids: fn(self) -> [ID<T>] {
+        ^out: [ID<T>]{}
+        loop i in 0..<self.__entries.len() {
+            if self.__entries[i].__value == .Val(_) {
+                out.push(ID<T>{__index: i, __stamp: self.__entries[i].__stamp})
+            }
+        }
+        out
+    }
+}

@@ -409,6 +409,80 @@ ir_core_hash_key: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, args: [Int], typ
     tag
 }
 
+// `left == right` for Core's table kernel (Core/Mem/Mem.jet): lowers through
+// the builder's general value equality (`ir_equal`) for any monomorphized key
+// or value type `K`.
+ir_core_key_equal: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, args: [Int], type_args: [TypeID], span: Span) -> Int {
+    if type_args.len() != 1 || args.len() != 2 {
+        return ir_fail_slot(^b, span, "core.mem key equal without its checked key type and two arguments")
+    }
+    key_row: ir_value_type(^m, p, type_args[0]) ?? return ir_type_fail(m, p, ^b, span, type_args[0])
+    left: ir_expr(^m, p, ^b, args[0])
+    if ir_failed(b) { return -1 }
+    right: ir_expr(^m, p, ^b, args[1])
+    if ir_failed(b) {
+        ir_release(m, ^b, left)
+        return -1
+    }
+    if left < 0 || right < 0 || m.types[key_row].kind == .Unit {
+        ir_release(m, ^b, right)
+        ir_release(m, ^b, left)
+        bool_row: ir_type_row(^m, TYPE_ID_BOOL) ?? 0
+        same: ir_temp(m, ^b, bool_row)
+        ir_emit(^b.f, IROp.Const, same, 1, -1, -1, b.line)
+        return same
+    }
+    same: ir_equal(^m, p, ^b, left, right, span)
+    ir_release(m, ^b, right)
+    ir_release(m, ^b, left)
+    same
+}
+
+// `left <=> right` (-1, 0, or 1 as Int) for Core's table kernel
+// (Core/Mem/Mem.jet): lowers through `ir_order_sign` for any monomorphized
+// type `K`.
+ir_core_key_compare: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, args: [Int], type_args: [TypeID], span: Span) -> Int {
+    if type_args.len() != 1 || args.len() != 2 {
+        return ir_fail_slot(^b, span, "core.mem key compare without its checked key type and two arguments")
+    }
+    key_row: ir_value_type(^m, p, type_args[0]) ?? return ir_type_fail(m, p, ^b, span, type_args[0])
+    result_row: ir_value_type(^m, p, TYPE_ID_INT) ?? return ir_type_fail(m, p, ^b, span, TYPE_ID_INT)
+    left: ir_expr(^m, p, ^b, args[0])
+    if ir_failed(b) { return -1 }
+    right: ir_expr(^m, p, ^b, args[1])
+    if ir_failed(b) {
+        ir_release(m, ^b, left)
+        return -1
+    }
+    if left < 0 || right < 0 || m.types[key_row].kind == .Unit {
+        ir_release(m, ^b, right)
+        ir_release(m, ^b, left)
+        return ir_int_constant(p, ^m, ^b, result_row, 0)
+    }
+    sign: ir_order_sign(^m, p, ^b, left, right, span)
+    ir_release(m, ^b, right)
+    ir_release(m, ^b, left)
+    if ir_failed(b) { return -1 }
+    if m.types[result_row].kind == .Int {
+        return ir_runtime(^m, ^b, "jet_int_owned_from_i64", [Int]{sign}, result_row)
+    }
+    sign
+}
+
+// Debug string of `key` for Core's table kernel (Core/Mem/Mem.jet): lowers
+// through `ir_render(..., IRRender.Debug, ...)` for missing-key faults.
+ir_core_key_debug: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, args: [Int], type_args: [TypeID], span: Span) -> Int {
+    if type_args.len() != 1 || args.len() != 1 {
+        return ir_fail_slot(^b, span, "core.mem key debug without its checked key type and argument")
+    }
+    _: ir_value_type(^m, p, type_args[0]) ?? return ir_type_fail(m, p, ^b, span, type_args[0])
+    key: ir_expr(^m, p, ^b, args[0])
+    if ir_failed(b) { return -1 }
+    shown: ir_render(^m, p, ^b, type_args[0], key, IRRender.Debug, span)
+    if shown != key { ir_release(m, ^b, key) }
+    shown
+}
+
 // `core.mem.copy<T>(to, from, count)` / `core.mem.fill<T>(to, value,
 // count)`: the `count` Ts at `to` become the `count` at `from`, as one move
 // of their bytes, so the two ranges may overlap (jet_rt_mem_move), or copies

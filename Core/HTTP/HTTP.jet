@@ -1739,13 +1739,39 @@ HTTPRouter: struct {
     // `web.openapi` are the table's; the handler has the one handler type
     // the route table's own handlers have (core.http.server HTTPHandler).
     // `at` is the registering call's place, handed on to the table.
-    __route_checked: fn(self, method: String, pattern: String, handler: ^^fn(HTTPRequest) -[Net, FS.Read, State]> HTTPResponse HTTPError!, __schemas: String, contract: String{#run routes.__route_handler_contract(handler.reflect(), __schemas)}, at: SourceLocation{#caller}) -[Net, FS.Read, State]> {
+    #[__SendableCallback(crossing: "http")]
+    __route_checked: fn(self, method: String, pattern: String, handler: ^^fn(HTTPRequest) -[Net, FS.Read, State]> HTTPResponse HTTPError!, contract: String{#run routes.__route_handler_contract(handler.reflect())}, _contract_check: CompilerRejection?{#run routes.__route_handler_contract_check(handler.reflect(), true)}, at: SourceLocation{#caller}) -[Net]> {
         state: self.__state
         index: router_handler_count(self.__state)
         routes.route_add(self.__mux, method, pattern, routes.__handler(fn(request: HTTPRequest) { router_call(state, index, request)! }), contract, at)
         ^guard: self.__state.guard_edit()
         guard.value.handlers.push(HTTPRouterHandler{call: handler.move()})
     }
+}
+
+priv __SendableCallback: struct {
+    crossing: String{""},
+
+    impl Marker {
+        sites: [.Function, .Method],
+    }
+}
+
+priv __RoutePathCheck: struct {
+    path: String,
+}
+
+priv __RouteVerbCheck: struct {
+    get: fn(self, _p: String, _h: fn(HTTPRequest) -> HTTPResponse HTTPError!) {}
+    head: fn(self, _p: String, _h: fn(HTTPRequest) -> HTTPResponse HTTPError!) {}
+    post: fn(self, _p: String, _h: fn(HTTPRequest) -> HTTPResponse HTTPError!) {}
+    put: fn(self, _p: String, _h: fn(HTTPRequest) -> HTTPResponse HTTPError!) {}
+    patch: fn(self, _p: String, _h: fn(HTTPRequest) -> HTTPResponse HTTPError!) {}
+    delete: fn(self, _p: String, _h: fn(HTTPRequest) -> HTTPResponse HTTPError!) {}
+    options: fn(self, _p: String, _h: fn(HTTPRequest) -> HTTPResponse HTTPError!) {}
+    trace: fn(self, _p: String, _h: fn(HTTPRequest) -> HTTPResponse HTTPError!) {}
+    connect: fn(self, _p: String, _h: fn(HTTPRequest) -> HTTPResponse HTTPError!) {}
+    custom: fn(self, _m: String, _p: String, _h: fn(HTTPRequest) -> HTTPResponse HTTPError!) {}
 }
 
 /// The rule of a route table checked while building: each method call on a
@@ -1790,8 +1816,11 @@ StaticRoutes: struct {
             custom: call.name.text == "custom"
             at: if custom { 1 } else { 0 }
             standard: if method_parse(call.name.text) == .Custom(_) { false } else { true }
-            served: call.name.text == "route" || call.name.text == "page" || call.name.text == "layout" || call.name.text == "websocket"
+            served: call.name.text == "route" || call.name.text == "page" || call.name.text == "layout" || call.name.text == "websocket" || call.name.text == "__convention_route"
             registers: custom || standard || served
+            if (custom || standard) && call.args.len() != at + 2 {
+                reject(RouteVerbArity{method: call.name.text.copy(), expected: at + 2, got: call.args.len()})
+            }
             if registers && call.args.len() > at && call.args[at].type.name == "String" && call.args[at].written == .Val(parts) && route_written_has_hole(parts) {
                 reject(RouteInterpolated{pattern: route_written_pattern(parts)}, at: call.args[at])
             }
@@ -1823,6 +1852,7 @@ StaticRoutes: struct {
                     params: handler.signature.params
                     ^request_count: 0
                     ^typed_names: [String]{}
+                    ^typed_params: [ParamInfo]{}
                     ^untyped: false
                     loop param in params {
                         if route_param_is_request(param) {
@@ -1835,6 +1865,7 @@ StaticRoutes: struct {
                             }
                         } else {
                             typed_names.push(param.name.copy())
+                            typed_params.push(param.copy())
                         }
                     }
                     if untyped {
@@ -1849,7 +1880,13 @@ StaticRoutes: struct {
                                 }
                             }
                         }
-                        if pattern != "" {
+                        if pattern == "" {
+                            loop param in typed_params {
+                                if !param.type.traits.contains("Decode") {
+                                    reject(RouteDynamicParamNotDecodable{name: param.name.copy(), ty: param.type.name.copy()}, at: call.args[at + 1])
+                                }
+                            }
+                        } else {
                             fields: route_pattern_fields(pattern)
                             loop field in fields {
                                 ^matches: 0
@@ -1867,16 +1904,25 @@ StaticRoutes: struct {
                                     }
                                 }
                             }
+                            loop field in fields {
+                                loop param in typed_params {
+                                    if param.name == field && !param.type.traits.contains("Decode") {
+                                        reject(RoutePathParamNotDecodable{pattern: pattern.copy(), field: field.copy(), ty: param.type.name.copy()}, at: call.args[at])
+                                    }
+                                }
+                            }
                         }
                     }
                 }
             }
             if first == .Val(earlier) && static_route(call) == .Val(route) {
-                if earlier.source == .Val(file) && call.source == None && static_route(earlier) == .Val(page) {
+                earlier_source: static_route_source(earlier)
+                call_source: static_route_source(call)
+                if earlier_source == .Val(file) && call_source == None && static_route(earlier) == .Val(page) {
                     reject(RouteClash{method: page.method.copy(), pattern: page.pattern.copy(), source: file.copy()}, at: earlier.name, also: call.name, label: "the other registration, by `builder`")
                 }
-                label: if route_chained(call, earlier) { "the other registration, by `{earlier.source ?? "builder"}`" } else { "first registered here" }
-                reject(RouteClash{method: route.method.copy(), pattern: route.pattern.copy(), source: call.source.copy() ?? ""}, at: call.name, also: earlier.name, label: label)
+                label: if route_chained(call, earlier) { "the other registration, by `{earlier_source ?? "builder"}`" } else { "first registered here" }
+                reject(RouteClash{method: route.method.copy(), pattern: route.pattern.copy(), source: call_source ?? ""}, at: call.name, also: earlier.name, label: label)
             }
         }
 
@@ -1884,7 +1930,186 @@ StaticRoutes: struct {
             if !self.runtime_methods && call.name.text == "mount" {
                 return http_static_routes_lower_mount(call)
             }
-            None
+            http_static_routes_lower_verb(self.runtime_methods, call)
+        }
+    }
+}
+
+priv http_static_routes_lower_verb: fn(runtime_methods: Bool, call: CompilerCall) -> Code? {
+    verb_name: call.name.text
+    custom: verb_name == "custom"
+    standard: if method_parse(verb_name) == .Custom(_) { false } else { true }
+    if !custom && !standard { return None }
+    at: if custom { 1 } else { 0 }
+    if call.args.len() != at + 2 { return None }
+    recv: call.receiver ?? return None
+    recv_expr: recv.expr ?? return None
+    path_arg: call.args[at]
+    path_expr: path_arg.expr ?? return None
+    path_type: path_arg.type.name
+    if path_type != "String" && path_type != "Path" {
+        return Val(#code {
+            _: __RoutePathCheck{path: #{path_expr}}
+            #{recv_expr}
+        })
+    }
+    path_code: if path_type == "Path" {
+        #code { (#{path_expr}).to_string() }
+    } else {
+        #code { #{path_expr} }
+    }
+    handler_arg: call.args[at + 1]
+    handler_expr: handler_arg.expr ?? return None
+    handler: handler_arg.function.copy() ?? return None
+    params: handler.signature.params
+    ^request_count: 0
+    ^typed_count: 0
+    loop param in params {
+        if route_param_is_request(param) || (param.type.name == "_" && runtime_methods && params.len() == 1) {
+            request_count += 1
+        } else {
+            typed_count += 1
+        }
+    }
+    if request_count > 1 {
+        if custom {
+            return Val(#code {
+                (__RouteVerbCheck{}).custom("", "", #{handler_expr})
+                #{recv_expr}
+            })
+        }
+        return Val(#code {
+            (__RouteVerbCheck{}).#{verb_name}("", #{handler_expr})
+            #{recv_expr}
+        })
+    }
+    dynamic: static_route_text(call, at) == None
+    if !runtime_methods && dynamic { return None }
+    ^runtime_method: false
+    verb_code: if custom {
+        if static_route_text(call, 0) == .Val(token) {
+            #code { #{token} }
+        } else {
+            if !runtime_methods { return None }
+            runtime_method = true
+            meth_expr: call.args[0].expr ?? return None
+            #code { #{meth_expr} }
+        }
+    } else {
+        wire: verb_name.to_upper()
+        #code { #{wire} }
+    }
+    handler_code: if typed_count == 0 && request_count == 1 {
+        #code { #{handler_expr} }
+    } else {
+        ^decodes: [Code]{}
+        ^call_args: [Code]{}
+        loop (index, param) in params {
+            if route_param_is_request(param) || (param.type.name == "_" && runtime_methods && params.len() == 1) {
+                call_args.push(#code { __jet_http_request })
+                skip
+            }
+            pname: param.name.copy()
+            ty_name: param.type.name.copy()
+            local: "__jet_route_input_{index}"
+            decodes.push(#code {
+                #{local}: __jet_http_request.__route_input<#{ty_name}>(#{pname}) ?? return Ok(__jet_http_request.__route_rejected())
+            })
+            call_args.push(#code { __ident(#{local}) })
+        }
+        call_code: if call_args.len() == 0 {
+            #code { (#{handler_expr})() }
+        } else {
+            #code { (#{handler_expr})(#{call_args}) }
+        }
+        if decodes.len() == 0 {
+            #code {
+                fn(__jet_http_request: HTTPRequest) {
+                    #{call_code}
+                }
+            }
+        } else {
+            ^dec_block: decodes[0].copy()
+            loop idx in 1..<decodes.len() {
+                next_dec: decodes[idx]
+                dec_block = #code {
+                    #{dec_block}
+                    #{next_dec}
+                }
+            }
+            #code {
+                fn(__jet_http_request: HTTPRequest) {
+                    #{dec_block}
+                    #{call_code}
+                }
+            }
+        }
+    }
+    target: if {
+        !runtime_methods -> "__route_checked"
+        runtime_method -> "__http_route_custom_checked"
+        dynamic -> "__http_route_dynamic_checked"
+        !custom && (verb_name == "get" || verb_name == "head") -> "__http_route_read_checked"
+        else -> "__http_route_checked"
+    }
+    Val(#code {
+        (#{recv_expr}).#{target}(#{verb_code}, #{path_code}, #{handler_code})
+    })
+}
+
+priv RouteVerbArity: struct {
+    method: String,
+    expected: Int,
+    got: Int,
+
+    impl Diagnostic {
+        code: "E0104",
+
+        what: fn(self) -> String { "`{self.method}` expects {self.expected} arguments, got {self.got}" }
+
+        why: fn(self) -> String { "every call must pass the number of arguments the route verb takes" }
+
+        fix: fn(self) -> String { "pass {self.expected} arguments to `{self.method}`" }
+    }
+}
+
+priv RouteDynamicParamNotDecodable: struct {
+    name: String,
+    ty: String,
+
+    impl Diagnostic {
+        code: "E2805",
+
+        what: fn(self) -> String { "dynamic HTTP route input `{self.name}` cannot decode text into handler type `{self.ty}`" }
+
+        why: fn(self) -> String {
+            "path placeholders bind by name; GET/HEAD remainder is query data and non-GET inputs need an explicit body model"
+        }
+
+        fix: fn(self) -> String {
+            "rename the handler input, add the matching path placeholder, or decode a body with `req.json<T>()`"
+        }
+    }
+}
+
+priv RoutePathParamNotDecodable: struct {
+    pattern: String,
+    field: String,
+    ty: String,
+
+    impl Diagnostic {
+        code: "E2805",
+
+        what: fn(self) -> String {
+            "HTTP route `{self.pattern}` path field `{self.field}` cannot decode text into handler type `{self.ty}`"
+        }
+
+        why: fn(self) -> String {
+            "path parameters decode through the same checked `Decode` implementation as request decoding"
+        }
+
+        fix: fn(self) -> String {
+            "give `{self.ty}` a `Decode` implementation, or use a decodable parameter type"
         }
     }
 }
@@ -2089,7 +2314,7 @@ priv static_route: fn(call: CompilerCall) -> StaticRoute? {
     verbs: [String]{"get", "head", "post", "put", "patch", "delete", "options", "trace", "connect"}
     method: if {
         verbs.contains(name) -> name.to_upper()
-        name == "route" || name == "page" || name == "layout" || name == "websocket" -> "GET"
+        name == "route" || name == "page" || name == "layout" || name == "websocket" || name == "__convention_route" -> "GET"
         else -> {
             return None
         }
@@ -2103,11 +2328,19 @@ priv static_route_text: fn(call: CompilerCall, at: Int) -> String? {
     None
 }
 
+// The convention provenance of `call`, either from a stand-in source or from
+// the second argument of a lowered `__convention_route(path, provenance)`.
+priv static_route_source: fn(call: CompilerCall) -> String? {
+    if call.source == .Val(source) { return Val(source.copy()) }
+    if call.name.text == "__convention_route" { return static_route_text(call, 1) }
+    None
+}
+
 // Whether `call` registers on the chain `earlier` registered on: its
 // receiver holds the earlier call, or both stand for the convention files of
 // one `.routes(from:)`.
 priv route_chained: fn(call: CompilerCall, earlier: CompilerCall) -> Bool {
-    if call.source != None && earlier.source != None && call.name.span.start == earlier.name.span.start && call.name.span.file == earlier.name.span.file {
+    if static_route_source(call) != None && static_route_source(earlier) != None && call.name.span.start == earlier.name.span.start && call.name.span.file == earlier.name.span.file {
         return true
     }
     receiver: call.receiver ?? return false

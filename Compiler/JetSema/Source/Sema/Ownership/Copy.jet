@@ -24,6 +24,7 @@ use jet_foundation.[
     Type,
     core_enum_payload_variants,
     core_enum_variant_payload,
+    core_identity_is,
     core_record_literal_fields,
     function_metadata_is_unique,
     type_name,
@@ -38,7 +39,6 @@ use jet_foundation.[
     compiler_threads_joined,
     compiler_threads_partition,
     NameTable,
-    name_count,
     name_find,
     name_index,
     name_intern,
@@ -734,9 +734,8 @@ sema_copy_type_facts: fn(type_delta: ^[InternerDelta],
         }
         .Tagged(marker, inner) -> {
             nested: sema_copy_type_facts(^type_delta, inner, graph, table, caller, generic_params, ^walk)
-            deterministic: marker == TagMarker.Internal{internal_tag: InternalTag.DeterministicClock} && sema_call_is_clock_type(graph.interner, type_delta, inner)
             blocked: marker == (TagMarker.Internal{internal_tag: InternalTag.AllocatorView}) || marker == (TagMarker.Internal{internal_tag: InternalTag.SharedGuardRead}) || marker == (TagMarker.Internal{internal_tag: InternalTag.SharedGuardEdit})
-            sema_copy_facts_holding(sema_copy_type_facts_known(!blocked && nested.copyable, nested.cloneable, nested.heap, if deterministic { false } else { nested.observable_clock }, false, nested.complete), nested.holds_resource)
+            sema_copy_facts_holding(sema_copy_type_facts_known(!blocked && nested.copyable, nested.cloneable, nested.heap, nested.observable_clock, false, nested.complete), nested.holds_resource)
         }
         .Union(members) -> {
             ^cloneable: true
@@ -758,13 +757,7 @@ sema_copy_type_facts: fn(type_delta: ^[InternerDelta],
             nested: sema_copy_type_facts(^type_delta, base, graph, table, caller, generic_params, ^walk)
             sema_copy_facts_holding(sema_copy_type_facts_known(nested.copyable, nested.cloneable, nested.heap, nested.observable_clock, false, nested.complete), nested.holds_resource)
         }
-        .Named(name) -> {
-            ^facts: sema_copy_named_facts(^type_delta, ty, name, graph, table, caller, generic_params, ^walk)
-            // Core's Clock reads ambient time, whatever its declared fields
-            // say: a value that holds one observes it.
-            if (name == "Clock" || name.starts_with("<corelib>/")) && sema_call_is_clock_type(graph.interner, type_delta, ty) { facts.observable_clock = true }
-            facts
-        }
+        .Named(name) -> sema_copy_named_facts(^type_delta, ty, name, graph, table, caller, generic_params, ^walk)
         .Apply(name, args) -> sema_copy_apply_facts(^type_delta, ty, name, args, graph, table, caller, generic_params, ^walk)
     }
 }
@@ -816,7 +809,6 @@ sema_copy_named_facts: fn(type_delta: ^[InternerDelta],
     }
     if {
         sema_copy_handle_without_clone(name) -> sema_copy_type_facts_known(false, false, false, false, true, true)
-        name == "Clock" -> sema_copy_type_facts_known(false, true, false, true, false, true)
         // A range holds two `Int` bounds, which may box: it clones.
         name == "Range" -> sema_copy_type_facts_known(false, true, false, false, false, true)
         name == "Unit" -> sema_copy_type_facts_known(true, true, false, false, false, true)
@@ -1172,6 +1164,13 @@ sema_copy_apply_facts: fn(type_delta: ^[InternerDelta],
     carrier: builtin_carrier_named(name) && sema_type_is_builtin_handle(graph.interner, type_delta, ty, name)
     // A bare head taints a query, not the table's walk (sema_copy_named_facts).
     if !walk.table && !name.contains(".") { walk.tainted = true }
+    // `core.mem.TableSlots<E>` owns one raw table block whose `.copy()`
+    // deep-copies live entries (`BuildOwn.jet` `TableSlotsCopy`); it clones
+    // whenever `E` does and is not a single-owner resource.
+    if args.len() == 1 && (name == "TableSlots" || core_identity_is(name, "core.mem", "TableSlots")) {
+        nested_slot: sema_copy_type_facts(^type_delta, args[0], graph, table, caller, generic_params, ^walk)
+        return sema_copy_facts_holding(sema_copy_type_facts_known(false, nested_slot.cloneable, true, nested_slot.observable_clock, false, nested_slot.complete), nested_slot.holds_resource)
+    }
     if !carrier && sema_type_resolve_nominal_row_at(^type_delta, graph, ty, caller) == .Val(row) {
         nested: sema_copy_stored_nested_facts(^type_delta, graph.modules[row.module_index].nominals[row.row], args, graph, table, caller, generic_params, ^walk)
         nominal_facts: sema_copy_nominal_facts(^type_delta, graph.modules[row.module_index].nominals[row.row], row, ty, graph, table, caller, generic_params, ^walk)
@@ -1313,130 +1312,6 @@ sema_copy_hidden_fact: fn(facts: SemaCopyFacts, hidden: CopyFact) -> CopyFact {
 // sema_copy_hidden_fact for a copy of a `ty` value that is no view.
 sema_copy_hidden_fact_of: fn(type_delta: ^[InternerDelta], ty: TypeID, hidden: CopyFact, program: SemaProgramTables, environment: SemaScopeEnvironment, check: SemaBodyCheck, generic_params: [TGenericParam]) -> CopyFact {
     sema_copy_hidden_fact(sema_copy_classify(^type_delta, ty, SemaCopyIntent.Clone, environment, program, generic_params, false), hidden)
-}
-
-// Whether a value of `ty` holds a Clock that is not deterministic at any depth:
-// comparing, formatting or copying it reads ambient time.
-sema_copy_observable_clock: fn(type_delta: ^[InternerDelta], ty: TypeID, program: SemaProgramTables, environment: SemaScopeEnvironment, check: SemaBodyCheck, generic_params: [TGenericParam]) -> Bool {
-    if types_view(program.registration_graph.interner, type_delta, ty) == {
-        .Int | .Float | .Bool | .IntN(_, _) | .Float32 | .Char | .String -> return false
-        .List(_) | .Map(_, _, _) | .Shared(_) | .Option(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .Named(_) | .Never | .Apply(_, _) | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .InlineRange(_, _, _) | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> {}
-    }
-    graph: program.registration_graph
-    caller: sema_type_module_row(graph, environment.module_identity)
-    ^walk: sema_copy_walk()
-    sema_copy_type_facts(^type_delta, ty, program.registration_graph, program.copy_facts, caller, generic_params, ^walk).observable_clock
-}
-
-// Whether a semantic copy of `ty` forks: `ty` is a Clock, bare or tagged,
-// or a list, option, fixed list, map, result, tuple, union, struct or enum
-// that holds one at any depth. A `Shared` value is one handle on its state,
-// so its copy shares and forks nothing it holds; a function value, a trait
-// value and a generic parameter fork nothing either.
-sema_copy_holds_fork: fn(type_delta: ^[InternerDelta], ty: TypeID, program: SemaProgramTables, environment: SemaScopeEnvironment, check: SemaBodyCheck, generic_params: [TGenericParam]) -> Bool {
-    // The copy-fact table answers most copies at once: a value with no
-    // observable Clock forks only through a deterministic one it names.
-    if !sema_copy_observable_clock(^type_delta, ty, program, environment, check, generic_params) && !sema_copy_names_deterministic_clock(program.registration_graph.interner, type_delta, ty) {
-        return false
-    }
-    graph: program.registration_graph
-    caller: sema_type_module_row(graph, environment.module_identity)
-    ^seen: name_table_sized(16)
-    sema_copy_holds_fork_walk(^type_delta, ty, program.registration_graph, caller, generic_params, ^seen)
-}
-
-// Whether `ty` names a deterministic Clock (the type `Clock.new(…)` gives)
-// outside a declared field. A declared field's type never carries the tag,
-// so only an inferred element, payload or type argument does.
-sema_copy_names_deterministic_clock: fn(type_table: Interner, type_delta: [InternerDelta], ty: TypeID) -> Bool {
-    if types_view(type_table, type_delta, ty) == {
-        .Tagged(marker, inner) -> (marker == TagMarker.Internal{internal_tag: InternalTag.DeterministicClock} && sema_call_is_clock_type(type_table, type_delta, inner)) || sema_copy_names_deterministic_clock(type_table, type_delta, inner)
-        .List(inner) | .Case(_, inner) -> sema_copy_names_deterministic_clock(type_table, type_delta, inner)
-        .Option(inner) -> sema_copy_names_deterministic_clock(type_table, type_delta, inner)
-        .FixedList(inner, _) -> sema_copy_names_deterministic_clock(type_table, type_delta, inner)
-        .InlineRange(base, _, _) -> sema_copy_names_deterministic_clock(type_table, type_delta, base)
-        .Map(key, _, value) -> sema_copy_names_deterministic_clock(type_table, type_delta, key) || sema_copy_names_deterministic_clock(type_table, type_delta, value)
-        .Result(ok, err) -> sema_copy_names_deterministic_clock(type_table, type_delta, ok) || sema_copy_names_deterministic_clock(type_table, type_delta, err)
-        .Tuple(fields) -> {
-            loop field in fields {
-                if sema_copy_names_deterministic_clock(type_table, type_delta, field.ty) { return true }
-            }
-            false
-        }
-        .Union(members) -> {
-            loop member in members {
-                if sema_copy_names_deterministic_clock(type_table, type_delta, member) { return true }
-            }
-            false
-        }
-        .Apply(_, args) -> {
-            loop argument in args {
-                if sema_copy_names_deterministic_clock(type_table, type_delta, argument) { return true }
-            }
-            false
-        }
-        .Int | .Float | .Bool | .String | .Char | .IntN(_, _) | .Float32 | .Quantity(_, _) | .Measure(_) | .Shared(_) | .Fn(_, _, _, _, _, _) | .TraitObject(_) | .Named(_) | .Never -> false
-    }
-}
-
-sema_copy_holds_fork_walk: fn(type_delta: ^[InternerDelta], ty: TypeID, graph: SemaRegistrationGraph, caller: Int, generic_params: [TGenericParam], seen: ^NameTable) -> Bool {
-    if sema_call_is_clock_type(graph.interner, type_delta, ty) { return true }
-    if types_view(graph.interner, type_delta, ty) == {
-        .Int | .Float | .Bool | .String | .Char | .IntN(_, _) | .Float32 | .Quantity(_, _) | .Measure(_) | .Shared(_) | .Fn(_, _, _, _, _, _) | .TraitObject(_) -> false
-        .List(inner) -> sema_copy_holds_fork_walk(^type_delta, inner, graph, caller, generic_params, ^seen)
-        .Option(inner) -> sema_copy_holds_fork_walk(^type_delta, inner, graph, caller, generic_params, ^seen)
-        .FixedList(inner, _) -> sema_copy_holds_fork_walk(^type_delta, inner, graph, caller, generic_params, ^seen)
-        .InlineRange(base, _, _) -> sema_copy_holds_fork_walk(^type_delta, base, graph, caller, generic_params, ^seen)
-        .Tagged(_, inner) | .Case(_, inner) -> sema_copy_holds_fork_walk(^type_delta, inner, graph, caller, generic_params, ^seen)
-        .Map(key, _, value) -> sema_copy_holds_fork_walk(^type_delta, key, graph, caller, generic_params, ^seen) || sema_copy_holds_fork_walk(^type_delta, value, graph, caller, generic_params, ^seen)
-        .Result(ok, err) -> sema_copy_holds_fork_walk(^type_delta, ok, graph, caller, generic_params, ^seen) || sema_copy_holds_fork_walk(^type_delta, err, graph, caller, generic_params, ^seen)
-        .Tuple(fields) -> {
-            loop field in fields {
-                if sema_copy_holds_fork_walk(^type_delta, field.ty, graph, caller, generic_params, ^seen) {
-                    return true
-                }
-            }
-            false
-        }
-        .Union(members) -> {
-            loop member in members {
-                if sema_copy_holds_fork_walk(^type_delta, member, graph, caller, generic_params, ^seen) {
-                    return true
-                }
-            }
-            false
-        }
-        .Named(_) | .Never -> {
-            name: type_written_head(types_syntax(graph.interner, type_delta, ty))
-            loop parameter in generic_params {
-                if parameter.name == name { return false }
-            }
-            sema_copy_holds_fork_nominal(^type_delta, ty, graph, caller, generic_params, ^seen)
-        }
-        .Apply(_, _) -> sema_copy_holds_fork_nominal(^type_delta, ty, graph, caller, generic_params, ^seen)
-    }
-}
-
-// Each instance of a nominal is walked once: a walk that found a Clock has
-// already answered, so an instance seen before adds nothing.
-sema_copy_holds_fork_nominal: fn(type_delta: ^[InternerDelta], ty: TypeID, graph: SemaRegistrationGraph, caller: Int, generic_params: [TGenericParam], seen: ^NameTable) -> Bool {
-    row: sema_copy_fork_row_at(^type_delta, ty, graph, caller) ?? return false
-    instance: "{graph.modules[row.module_index].nominals[row.row].identity_key}<{type_name(types_syntax(graph.interner, type_delta, ty))}>"
-    known: name_count(seen)
-    ^_: name_intern(^seen, instance)
-    if name_count(seen) == known { return false }
-    loop part in sema_copy_fork_parts(^type_delta, graph.modules[row.module_index].nominals[row.row], ty, graph) {
-        if sema_copy_holds_fork_walk(^type_delta, part, graph, caller, generic_params, ^seen) { return true }
-    }
-    false
-}
-
-// The row of the registered struct or enum `ty` names from the copy's
-// module. Any other nominal (a distinct type, an alias, a foreign handle) is
-// not rebuilt part by part.
-sema_copy_fork_row: fn(type_delta: ^[InternerDelta], ty: TypeID, program: SemaProgramTables, environment: SemaScopeEnvironment, check: SemaBodyCheck) -> SemaRegistrationRowRef? {
-    graph: program.registration_graph
-    sema_copy_fork_row_at(^type_delta, ty, graph, sema_type_module_row(graph, environment.module_identity))
 }
 
 sema_copy_fork_row_at: fn(type_delta: ^[InternerDelta], ty: TypeID, graph: SemaRegistrationGraph, caller: Int) -> SemaRegistrationRowRef? {

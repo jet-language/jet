@@ -32,9 +32,13 @@ use {
         TComptimeField,
         TComptimeReport,
         TComptimeValue,
+        TTargetOS,
+        TYPE_ID_UNIT,
+        ast_name_text,
         diagnostic_from_registry,
         schema_fact_digest,
         schema_fact_rows,
+        target_os_name,
     ]
     jet_eval.[
         JetCompilerServicesSourceInput,
@@ -53,7 +57,7 @@ use {
         jet_eval_compiler_services_string,
     ]
     jet_pkg_model.[AuthorityError, AuthorityResolver]
-    jet_sema.[SemaDiagnosticOrigin, sema_diagnostic_loaded_origins]
+    jet_sema.[SemaDiagnosticOrigin, SemaRegistrationGraph, sema_diagnostic_loaded_origins, sema_web_bucket_name]
 }
 
 JET_DRIVER_COMPILER_SOURCE_IDENTITY: "compiler-eval-source"
@@ -78,6 +82,13 @@ JetDriverComptimeCompilerFacts: struct {
     core_sources: [JetDriverCoreSource],
     host_facts: JetDriverHostFacts,
     compiler_threads: CompilerThreads,
+    purposes: [String]{[String]{}},
+    default_web: Bool{false},
+    module_targets: [String: String]{[String: String]{}},
+    file_targets: [String: String]{[String: String]{}},
+    function_targets: [String: String]{[String: String]{}},
+    authorized_dirs: [JetDriverAuthorizedDirectory]{[JetDriverAuthorizedDirectory]{}},
+    authorized_files: [JetDriverAuthorizedSourceFile]{[JetDriverAuthorizedSourceFile]{}},
 }
 
 // The query host the comptime configuration owns (JetEvalConfig
@@ -109,6 +120,29 @@ JetDriverComptimeCompiler: struct {
                 "receipt" -> {
                     path: jet_driver_compiler_query_text(args) ?? return Val(jet_driver_compiler_query_lost(query, span))
                     return Val(JetEvalBuildReply.Value{value: jet_driver_compiler_receipt(path, self.context.root, span)})
+                }
+                "__build_purposes" -> {
+                    items: [loop purpose in self.context.facts.purposes { jet_eval_compiler_services_string(purpose) }]
+                    return Val(JetEvalBuildReply.Value{value: TComptimeValue.List{values: items}})
+                }
+                "__call_target" -> {
+                    if args.len() != 3 { return Val(jet_driver_compiler_query_lost(query, span)) }
+                    mod_name: if args[0] == .String(text) { "{text}" } else { return Val(jet_driver_compiler_query_lost(query, span)) }
+                    caller: if args[1] == .String(text) { "{text}" } else { return Val(jet_driver_compiler_query_lost(query, span)) }
+                    file: if args[2] == .String(text) { "{text}" } else { return Val(jet_driver_compiler_query_lost(query, span)) }
+                    return Val(JetEvalBuildReply.Value{value: jet_eval_compiler_services_string(jet_driver_compiler_call_target(self.context.facts, mod_name, caller, file))})
+                }
+                "__list_source_dir" -> {
+                    if args.len() != 2 { return Val(jet_driver_compiler_query_lost(query, span)) }
+                    caller_file: if args[0] == .String(text) { "{text}" } else { return Val(jet_driver_compiler_query_lost(query, span)) }
+                    relative_dir: if args[1] == .String(text) { "{text}" } else { return Val(jet_driver_compiler_query_lost(query, span)) }
+                    return Val(JetEvalBuildReply.Value{value: jet_driver_compiler_list_source_dir(self.context.facts, caller_file, relative_dir)})
+                }
+                "__read_authorized_source" -> {
+                    if args.len() != 2 { return Val(jet_driver_compiler_query_lost(query, span)) }
+                    caller_file: if args[0] == .String(text) { "{text}" } else { return Val(jet_driver_compiler_query_lost(query, span)) }
+                    relative_path: if args[1] == .String(text) { "{text}" } else { return Val(jet_driver_compiler_query_lost(query, span)) }
+                    return Val(JetEvalBuildReply.Value{value: jet_driver_compiler_read_authorized_source(self.context.facts, caller_file, relative_path)})
                 }
                 else -> {}
             }
@@ -165,8 +199,81 @@ jet_driver_entry_root_sources: fn(snapshot: JetDriverAuthorizedSourceSnapshot) -
     held
 }
 
+priv jet_driver_compiler_authorized_dirs: fn(snapshot: JetDriverAuthorizedSourceSnapshot) -> [JetDriverAuthorizedDirectory] {
+    ^dirs: [JetDriverAuthorizedDirectory]{}
+    loop root in snapshot.roots {
+        loop dir in root.directories {
+            entries: [loop e in dir.entries {
+                JetDriverAuthorizedDirectoryEntry{
+                    name: "{e.name}",
+                    path: "{e.path}",
+                    is_directory: e.is_directory,
+                    name_is_unicode: e.name_is_unicode,
+                }
+            }]
+            dirs.push(JetDriverAuthorizedDirectory{path: "{dir.path}", entries: entries})
+        }
+    }
+    dirs
+}
+
+priv jet_driver_compiler_authorized_files: fn(snapshot: JetDriverAuthorizedSourceSnapshot) -> [JetDriverAuthorizedSourceFile] {
+    ^files: [JetDriverAuthorizedSourceFile]{}
+    loop root in snapshot.roots {
+        loop f in root.files {
+            files.push(JetDriverAuthorizedSourceFile{
+                path: "{f.path}",
+                relative_path: "{f.relative_path}",
+                identity: "{f.identity}",
+                source: "{f.source}",
+            })
+        }
+    }
+    files
+}
+
 // The compiler query host of `request`'s compile-time code.
 jet_driver_comptime_compiler_for: fn(request: JetDriverCompileRequest) -> JetEvalCompilerQueryHost {
+    jet_driver_comptime_compiler_build(request, [String]{}, false, [String: String]{}, [String: String]{}, [String: String]{})
+}
+
+// The compiler query host of `request`'s comptime evaluation with checked
+// build facts (permission purposes and per-module/function target ceilings).
+jet_driver_comptime_compiler_for_graph: fn(request: JetDriverCompileRequest, graph: SemaRegistrationGraph) -> JetEvalCompilerQueryHost {
+    web: target_os_name(TTargetOS.Web)
+    purposes: [loop p in graph.build_facts.purposes { "{p}" }]
+    ^module_targets: [String: String]{}
+    ^file_targets: [String: String]{}
+    ^function_targets: [String: String]{}
+    loop mod_row in graph.modules {
+        source: mod_row.program
+        ^mod_target: ""
+        if source.web_target_ceiling == .Val(bucket) {
+            mod_target = sema_web_bucket_name(bucket)
+        } else if (source.default_target ?? "") == "web" {
+            mod_target = "{web}"
+        }
+        if mod_target != "" {
+            module_targets["{mod_row.module_name}"] = "{mod_target}"
+            if mod_row.source_file != "" {
+                file_targets["{mod_row.source_file}"] = "{mod_target}"
+            }
+        }
+        loop item in source.items {
+            if item == .Func(function) && function.web_marker == .Val(marker) {
+                fn_target: if marker == .JS { "JS" } else { "Wasm" }
+                fn_name: ast_name_text(graph.interner.names, function.name)
+                function_targets["{mod_row.module_name}|{fn_name}"] = "{fn_target}"
+                if mod_row.source_file != "" {
+                    function_targets["{mod_row.source_file}|{fn_name}"] = "{fn_target}"
+                }
+            }
+        }
+    }
+    jet_driver_comptime_compiler_build(request, purposes, graph.build_facts.os == web, module_targets, file_targets, function_targets)
+}
+
+priv jet_driver_comptime_compiler_build: fn(request: JetDriverCompileRequest, purposes: [String], default_web: Bool, module_targets: [String: String], file_targets: [String: String], function_targets: [String: String]) -> JetEvalCompilerQueryHost {
     context: JetDriverComptimeCompilerContext{
         root: jet_driver_entry_root_path(request.authorized_sources),
         facts: JetDriverComptimeCompilerFacts{
@@ -175,10 +282,82 @@ jet_driver_comptime_compiler_for: fn(request: JetDriverCompileRequest) -> JetEva
             core_sources: jet_driver_core_sources_clone(request.core_sources),
             host_facts: request.host_facts.copy(),
             compiler_threads: request.compiler_threads.copy(),
+            purposes: purposes,
+            default_web: default_web,
+            module_targets: module_targets,
+            file_targets: file_targets,
+            function_targets: function_targets,
+            authorized_dirs: jet_driver_compiler_authorized_dirs(request.authorized_sources),
+            authorized_files: jet_driver_compiler_authorized_files(request.authorized_sources),
         },
         eval_config: jet_driver_comptime_eval_config(request.eval_config, None, None),
     }
     JetDriverComptimeCompiler{context: context}
+}
+
+priv jet_driver_compiler_call_target: fn(facts: JetDriverComptimeCompilerFacts, mod_name: String, caller: String, file: String) -> String {
+    leaf: if caller.cut_last(".") == .Val(p) { p.after } else { "{caller}" }
+    if facts.function_targets.get("{file}|{leaf}") == .Val(t) { return "{t}" }
+    if facts.function_targets.get("{mod_name}|{leaf}") == .Val(t) { return "{t}" }
+    if facts.file_targets.get(file) == .Val(t) { return "{t}" }
+    if facts.module_targets.get(mod_name) == .Val(t) { return "{t}" }
+    if facts.default_web { return target_os_name(TTargetOS.Web) }
+    ""
+}
+
+priv jet_driver_compiler_caller_dir: fn(facts: JetDriverComptimeCompilerFacts, caller_file: String) -> String {
+    loop f in facts.authorized_files {
+        if f.path == caller_file { return jet_driver_parent_path(f.path) }
+    }
+    loop f in facts.authorized_files {
+        if f.relative_path == caller_file || f.path.ends_with("/{caller_file}") {
+            return jet_driver_parent_path(f.path)
+        }
+    }
+    jet_driver_parent_path(caller_file)
+}
+
+priv jet_driver_compiler_walk_dir: fn(dirs: [JetDriverAuthorizedDirectory], directory: String, relative: String, out: ^[String]) -> Bool {
+    loop listing in dirs {
+        if listing.path != directory { skip }
+        loop entry in listing.entries {
+            child: if relative == "" { "{entry.name}" } else { "{relative}/{entry.name}" }
+            if entry.is_directory {
+                _: jet_driver_compiler_walk_dir(dirs, entry.path, child, ^out)
+                skip
+            }
+            if !entry.name.ends_with(".jet") || (entry.name.starts_with("_") && entry.name_is_unicode) {
+                skip
+            }
+            out.push(child)
+        }
+        return true
+    }
+    false
+}
+
+priv jet_driver_compiler_list_source_dir: fn(facts: JetDriverComptimeCompilerFacts, caller_file: String, relative_dir: String) -> TComptimeValue {
+    base_dir: jet_driver_compiler_caller_dir(facts, caller_file)
+    target_dir: jet_driver_app_route_directory(base_dir, relative_dir)
+    ^files: [String]{}
+    found: jet_driver_compiler_walk_dir(facts.authorized_dirs, target_dir, "", ^files)
+    if !found {
+        return TComptimeValue.Failed{report: TComptimeReport.Clean{ty: TYPE_ID_UNIT}}
+    }
+    files.sort_by(fn(left: String, right: String) { left <=> right })
+    items: [loop path in files { jet_eval_compiler_services_string(path) }]
+    TComptimeValue.Present{value: TComptimeValue.List{values: items}}
+}
+
+priv jet_driver_compiler_read_authorized_source: fn(facts: JetDriverComptimeCompilerFacts, caller_file: String, relative_path: String) -> TComptimeValue {
+    base_dir: jet_driver_compiler_caller_dir(facts, caller_file)
+    full_path: jet_driver_app_route_directory(base_dir, relative_path)
+    loop f in facts.authorized_files {
+        if f.path == full_path {
+            return TComptimeValue.Present{value: jet_eval_compiler_services_string(f.source)}
+        }
+    }
+    TComptimeValue.Failed{report: TComptimeReport.Clean{ty: TYPE_ID_UNIT}}
 }
 
 // The String argument of `lex(source)` / `parse(source)`.

@@ -76,6 +76,37 @@ world_now: fn(world: I64) -> I64 {
     value
 }
 
+#Export(c) jet_world_monotonic_ns: fn(world: I64) -> I64 {
+    jet_int_owned_from_i64(jet_rt_world_monotonic_ns(world))
+}
+
+// Parks the current world task on `world` for `duration_int` nanoseconds
+// (exact-Int carrier, read saturated) without consulting the host OS clock.
+// Mirrors `scheduler_park_duration`'s world path, including deadline checks
+// and root-thread sleep refusal.
+#Export(c) jet_world_sleep_ns: fn(world: I64, duration_int: I64) {
+    world_require(world)
+    duration_ns: int_saturated(duration_int)
+    if (jet_scheduler_native_propagate() != I64{0}) { return }
+    kind: scheduler_msg_sleep()
+    if (scheduler_deadline_check(kind) == I64{0}) {
+        if (duration_ns > I64{0}) {
+            if ((sync_load(wrapping(thread_base() + I64{112})) & I64{1}) == I64{0}) {
+                scheduler_fatal(services_msg_world_sleep())
+            } else {
+                virtual_slot: sync_park_new()
+                world_park(world, duration_ns, virtual_slot)
+                if (jet_scheduler_native_propagate() == I64{0}) {
+                    ^_: scheduler_yield(kind, virtual_slot, I64{-1})
+                }
+                sync_park_drop(virtual_slot)
+            }
+        }
+        ^_: scheduler_deadline_check(kind)
+    }
+    jet_rt_string_drop(kind)
+}
+
 // Presence is independent of the sample: epoch zero is a controlled value.
 // output borrows one writable raw I64 word; false leaves it untouched.
 world_monotonic_ns: fn(output: I64) -> Bool {
@@ -481,6 +512,19 @@ world_wait: fn(world: I64, accept_timer: Bool) {
     true
 }
 
+#Export(c) jet_world_rng_next: fn(world: I64) -> I64 {
+    world_require(world)
+    sync_mutex_lock(wrapping(world + I64{8}))
+    ^value: sync_load(wrapping(world + I64{40}))
+    value ~= (value << I64{7})
+    value ~= ((value >> I64{9}) & I64{36028797018963967})
+    value = wrapping(value * I64{-7046029254386353131})
+    sync_store(wrapping(world + I64{40}), value)
+    world_event(world, services_msg_rng(), value, I64{0}, I64{1})
+    sync_mutex_unlock(wrapping(world + I64{8}))
+    jet_int_owned_from_i64(value & I64{9223372036854775807})
+}
+
 #Export(c) jet_rt_world_reject_uncontrolled: fn(effect_kind: I64) {
     if (world_current() == I64{0}) {
         return
@@ -493,6 +537,10 @@ world_wait: fn(world: I64, accept_timer: Bool) {
         else -> services_msg_world_external()
     }
     scheduler_fatal(message)
+}
+
+#Export(c) jet_world_reject_entropy: fn() {
+    jet_rt_world_reject_uncontrolled(I64{3})
 }
 
 // jet.runtime.testing world: the body crosses as its handed-over closure box

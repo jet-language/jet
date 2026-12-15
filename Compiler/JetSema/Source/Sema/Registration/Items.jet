@@ -16,6 +16,7 @@ use {
         NativeProviderAdmission,
         CORE_BUILTINS_MODULE,
         CORE_SOURCE_OWNED_ROWS,
+        RUNTIME_GENERIC_HANDLES,
         CallContractRow,
         CompilerThreads,
         ConstDef,
@@ -105,6 +106,7 @@ use {
         ast_expr_enum_lit,
         ast_expr_ident,
         ast_expr_kind,
+        ast_expr_str,
         ast_expr_typed_lit,
         ast_expr_span,
         ast_late_names_intern,
@@ -149,6 +151,7 @@ use {
         ir_native_provider_handle_row,
         ir_runtime_handle_row,
         jet_target_machine_hosted,
+        marker_option_expr_text,
         module_count,
         module_find,
         module_index,
@@ -184,6 +187,7 @@ use {
         symbol_find,
         symbol_intern,
         symbol_is_local,
+        symbol_key_leaf,
         symbol_key_text,
         symbol_keys,
         symbol_mint,
@@ -1029,7 +1033,7 @@ SemaBuildFacts: struct {
     package_manifest: String{""},
     // The device permissions the package's `purposes:` gives a purpose
     // for, by key; a call that needs another one fails the build
-    // (sema_call_permission_purpose).
+    // (`Core/App/App.jet` `AppDeviceRule` / `AppAddressRule`).
     purposes: [String]{[String]{}},
     // Run-time type-info retention mode (`type_info` build option: full,
     // reachable, or none). `none` refuses `reflect.of` at compile time.
@@ -1809,13 +1813,29 @@ sema_registration_callback_boundary_param: fn(type_table: Interner, type_delta: 
 // language where a finer grant is wanted.
 SEMA_REGISTRATION_INLINE_FOREIGN_EFFECT_ROOT: "FFI"
 
-sema_registration_callable_abi_for_func: fn(ast_names: NameTable, func: Func) -> SemaRegistrationCallableABI {
+sema_registration_callable_abi_for_func: fn(ast_names: NameTable, func: Func, tables: ASTTables?{None}) -> SemaRegistrationCallableABI {
     foreign_effect_root: if func.inline_foreign != None { Val(SEMA_REGISTRATION_INLINE_FOREIGN_EFFECT_ROOT) } else { None }
+    ^callback_transport: String?{None}
+    loop marker in func.markers {
+        if marker.negated { skip }
+        if symbol_key_leaf(ast_name_text(ast_names, marker.name)) == "__SendableCallback" {
+            ^crossing: ""
+            if tables == .Val(t) {
+                if marker_option_expr_text(ast_names, marker, "crossing") == .Val(expr) && ast_expr_kind(t, expr) == .Str {
+                    loop part in ast_expr_str(t, expr).parts {
+                        if part == .Lit(piece) { crossing = "{crossing}{ast_name_text(ast_names, piece)}" }
+                    }
+                }
+            }
+            callback_transport = Val(if crossing != "" { "sendable:{crossing}" } else { "sendable" })
+            break
+        }
+    }
     SemaRegistrationCallableABI{
         is_extern: func.inline_foreign != None,
         is_c_abi: false,
         c_abi_name: None,
-        callback_transport: None,
+        callback_transport: callback_transport,
         callback_plan_digest: None,
         callback_identity: None,
         foreign_effect_root: foreign_effect_root,
@@ -2241,7 +2261,7 @@ sema_registration_function: fn(type_table: Interner, type_delta: ^[InternerDelta
         visibility: visibility,
     }
     generic_params: sema_registration_generic_params(ast_names, func.type_params, key, module_id, ^diagnostics)
-    abi: sema_registration_callable_abi_for_func(ast_names, func)
+    abi: sema_registration_callable_abi_for_func(ast_names, func, Val(tables))
     parameters: sema_registration_function_parameters(type_table, ^type_delta, ast_names, func, signature)
     ^has_defaults: false
     loop parameter in func.params {
@@ -4208,7 +4228,7 @@ sema_registration_index_source_impls: fn(graph: ^SemaRegistrationGraph) {
 }
 
 priv sema_registration_add_source_impl_owner: fn(owner_names: ^NameTable, owner_rows: ^[[Int]], module_name: String, owner: String, module_index_value: Int) {
-    if !sema_registration_core_handle_owner(module_name, owner) && !sema_reserved_type_name(owner) && !core_module_has_type(module_name, owner) && owner != "Err" {
+    if !sema_registration_core_handle_owner(module_name, owner) && !RUNTIME_GENERIC_HANDLES.contains(owner) && !sema_reserved_type_name(owner) && !core_module_has_type(module_name, owner) && owner != "Err" {
         return
     }
     slot: name_index(name_intern(^owner_names, owner))
@@ -4602,11 +4622,6 @@ priv sema_registration_prepare_phase1: fn(type_table: Interner, ast_names: ^Name
     // Explicit and structurally selected lazy-derive providers
     // enter as header-only generated impl items.
     sema_lazy_derive_register_module(type_table, ^type_delta, ^ast_names, ^module_row.program.tables, ^module_row.program.items, codecs, owned_job.decode_shape)
-    // A user type that holds itself and a Clock gains its generated fork
-    // function, the copy that forks each Clock it holds (ForkMethods.jet).
-    if !module_is_core(module_row.module_identity) {
-        sema_fork_methods_expand(type_table, ^type_delta, ^ast_names, ^module_row.program.tables, ^module_row.program.items)
-    }
     // S62 delegation and default bodies become written impl methods
     // before registration (TraitImpls.jet).
     sema_trait_impls_synthesize(^ast_names, ^module_row.program.tables, ^module_row.program.items, ^module_row.trait_defaults_unread)
@@ -4826,9 +4841,9 @@ sema_registration_expand_fallible_aliases: fn(type_table: Interner, type_delta: 
 sema_registration_type_mentions_self: fn(type_table: Interner, type_delta: [InternerDelta], ty: TypeID) -> Bool {
     if types_view(type_table, type_delta, ty) == {
         .Never -> false
-        .Named(name) -> name == "Self"
+        .Named(name) -> name == "Self" || name.starts_with("Self.")
         .Apply(name, args) -> {
-            if name == "Self" { return true }
+            if name == "Self" || name.starts_with("Self.") { return true }
             loop arg in args {
                 if sema_registration_type_mentions_self(type_table, type_delta, arg) { return true }
             }
@@ -4917,36 +4932,38 @@ sema_registration_expand_impl_self: fn(type_table: Interner, type_delta: ^[Inter
         ^replacement: Item?{None}
         if items[index] == {
             .Impl(definition) -> {
-                if !sema_registration_methods_mention_self(type_table, ^type_delta, definition.methods) { skip }
+                if !sema_registration_methods_mention_self(type_table, ^type_delta, definition.methods) && definition.assoc_type_impls.len() == 0 { skip }
                 ^updated: definition.copy()
                 self_type2: sema_registration_impl_self_type(type_table, ^type_delta, ast_names, ast_name_text(ast_names, definition.type_name), generic_names, generic_params)
-                if sema_registration_impl_self_methods(type_table, ^type_delta, self_type2, ^updated.methods) {
+                if sema_registration_impl_self_methods(type_table, ^type_delta, ast_names, self_type2, ^updated.methods, updated.assoc_type_impls) {
                     replacement = Val(Item.Impl{value: updated})
                 }
             }
             .Struct(definition) -> {
-                if !sema_registration_methods_mention_self(type_table, ^type_delta, definition.methods) && !sema_registration_trait_impls_mention_self(type_table, ^type_delta, definition.trait_impls) {
+                has_assoc_block: loop b in definition.trait_impls { if b.assoc_type_impls.len() > 0 { break true } } ?? false
+                if !sema_registration_methods_mention_self(type_table, ^type_delta, definition.methods) && !sema_registration_trait_impls_mention_self(type_table, ^type_delta, definition.trait_impls) && !has_assoc_block {
                     skip
                 }
                 ^updated: definition.copy()
                 self_type: sema_registration_impl_self_type(type_table, ^type_delta, ast_names, ast_name_text(ast_names, definition.name), generic_names, generic_params)
-                ^changed: sema_registration_impl_self_methods(type_table, ^type_delta, self_type, ^updated.methods)
+                ^changed: sema_registration_impl_self_methods(type_table, ^type_delta, ast_names, self_type, ^updated.methods, [NamedType]{})
                 loop block_index in 0..<updated.trait_impls.len() {
-                    if sema_registration_impl_self_methods(type_table, ^type_delta, self_type, ^updated.trait_impls[block_index].methods) {
+                    if sema_registration_impl_self_methods(type_table, ^type_delta, ast_names, self_type, ^updated.trait_impls[block_index].methods, updated.trait_impls[block_index].assoc_type_impls) {
                         changed = true
                     }
                 }
                 if changed { replacement = Val(Item.Struct{value: updated}) }
             }
             .Enum(definition) -> {
-                if !sema_registration_methods_mention_self(type_table, ^type_delta, definition.methods) && !sema_registration_trait_impls_mention_self(type_table, ^type_delta, definition.trait_impls) {
+                has_assoc_block: loop b in definition.trait_impls { if b.assoc_type_impls.len() > 0 { break true } } ?? false
+                if !sema_registration_methods_mention_self(type_table, ^type_delta, definition.methods) && !sema_registration_trait_impls_mention_self(type_table, ^type_delta, definition.trait_impls) && !has_assoc_block {
                     skip
                 }
                 ^updated: definition.copy()
                 self_type: sema_registration_impl_self_type(type_table, ^type_delta, ast_names, ast_name_text(ast_names, definition.name), generic_names, generic_params)
-                ^changed: sema_registration_impl_self_methods(type_table, ^type_delta, self_type, ^updated.methods)
+                ^changed: sema_registration_impl_self_methods(type_table, ^type_delta, ast_names, self_type, ^updated.methods, [NamedType]{})
                 loop block_index in 0..<updated.trait_impls.len() {
-                    if sema_registration_impl_self_methods(type_table, ^type_delta, self_type, ^updated.trait_impls[block_index].methods) {
+                    if sema_registration_impl_self_methods(type_table, ^type_delta, ast_names, self_type, ^updated.trait_impls[block_index].methods, updated.trait_impls[block_index].assoc_type_impls) {
                         changed = true
                     }
                 }
@@ -4976,15 +4993,22 @@ sema_registration_impl_self_type: fn(type_table: Interner, type_delta: ^[Interne
     types_make(type_table, ^type_delta, TypeView.Apply{name: name.copy(), args: args})
 }
 
-sema_registration_impl_self_methods: fn(type_table: Interner, type_delta: ^[InternerDelta], self_type: TypeID, methods: ^[Func]) -> Bool {
-    names: [String]{"Self"}
-    actuals: [Type]{types_syntax(type_table, type_delta, self_type)}
+sema_registration_impl_self_methods: fn(type_table: Interner, type_delta: ^[InternerDelta], ast_names: NameTable, self_type: TypeID, methods: ^[Func], assoc_type_impls: [NamedType]) -> Bool {
+    ^names: [String]{"Self"}
+    ^actuals_id: [TypeID]{self_type}
+    loop assoc in assoc_type_impls {
+        assoc_name: ast_name_text(ast_names, assoc.name)
+        assoc_ty: types_intern_syntax(type_table, ^type_delta, assoc.ty)
+        names.push("Self.{assoc_name}")
+        actuals_id.push(assoc_ty)
+        names.push(assoc_name)
+        actuals_id.push(assoc_ty)
+    }
     ^changed: false
     loop index in 0..<methods.len() {
         loop param_index in 0..<methods[index].params.len() {
             written: methods[index].params[param_index].ty
             written_id: types_intern_syntax(type_table, ^type_delta, written)
-            actuals_id: [loop each_type in actuals { types_intern_syntax(type_table, ^type_delta, each_type) }]
             substituted: sema_inference_substitute_type(type_table, ^type_delta, written_id, names, actuals_id)
             if substituted != written_id {
                 methods[index].params[param_index].ty = types_syntax(type_table, type_delta, substituted)
@@ -4993,8 +5017,7 @@ sema_registration_impl_self_methods: fn(type_table: Interner, type_delta: ^[Inte
         }
         if methods[index].return_type == .Val(written) {
             written_id2: types_intern_syntax(type_table, ^type_delta, written)
-            actuals_id2: [loop each_type in actuals { types_intern_syntax(type_table, ^type_delta, each_type) }]
-            substituted: sema_inference_substitute_type(type_table, ^type_delta, written_id2, names, actuals_id2)
+            substituted: sema_inference_substitute_type(type_table, ^type_delta, written_id2, names, actuals_id)
             if substituted != written_id2 {
                 methods[index].return_type = Val(types_syntax(type_table, type_delta, substituted))
                 changed = true

@@ -1,8 +1,10 @@
 // Compile-time items: their dependencies and available constants, the codec,
 // render and trait sources they read, declaration checks, the check of one
 // item, and the effect sources of compile-time functions.
-use jet_foundation.[
+use {
+    jet_foundation.[
     ast_name_text,
+    foundation_parse_type_constraint,
     NAME_DECODE,
     NAME_ENCODE,
     Name,
@@ -86,7 +88,9 @@ use jet_foundation.[
     types_syntax,
     interner_marks,
     name_empty,
-]
+    ]
+    jet_parser.[parse_type_text]
+}
 
 // The constants `references` name that have no compile-time value yet. A
 // staged value is looked up only for the referenced keys: the values are
@@ -692,9 +696,23 @@ sema_comptime_bound_args_add: fn(type_delta: ^[InternerDelta], graph: SemaRegist
 // (`json.to_string<[Shape]>` encodes each Shape), by owner type with no call
 // fact; an unbounded parameter reaches no codec.
 sema_comptime_bound_params_add: fn(type_delta: ^[InternerDelta], graph: SemaRegistrationGraph, params: [TypeParam], type_args: [TypeID], module_identity: ModuleID, found: ^[{module_identity: ModuleID, key: String}]) {
+    caller: sema_type_module_row(graph, module_identity)
+    ^bindings: [SemaInferenceBinding]{}
+    loop (pos, arg) in type_args {
+        if pos >= params.len() { break }
+        bindings.push(SemaInferenceBinding{name: sema_graph_name_text(graph, params[pos].name), ty: arg, source: "comptime type argument"})
+    }
     loop (position, arg) in type_args {
         if position >= params.len() { break }
         loop bound in params[position].bounds {
+            if foundation_parse_type_constraint(bound) == .Val(constraint) {
+                if constraint == .ProjectionBound(target_text, trait_bound) {
+                    target_raw: if parse_type_text(target_text) == .Val(p) { types_intern_syntax(graph.interner, ^type_delta, p) } else { type_none() }
+                    target_ty: sema_projection_substitute_and_normalize(^type_delta, graph, caller, target_raw, bindings, [TGenericParam]{})
+                    sema_comptime_trait_methods_add(^type_delta, graph, target_ty, trait_bound, module_identity, ^found)
+                }
+                skip
+            }
             sema_comptime_trait_methods_add(^type_delta, graph, arg, bound, module_identity, ^found)
             parts: bound.split(".").to_list()
             trait_name: parts[parts.len() - 1]

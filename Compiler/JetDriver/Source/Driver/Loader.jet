@@ -360,7 +360,6 @@ jet_driver_load_reach: fn(request: JetDriverCompileRequest, use_driven: Bool) ->
         co_roots.push(JetDriverLoadRoot{package_identity: co_entry_packages[at].copy(), entry_module_identity: co_module, entry_path: co_entry_paths[at].copy()})
     }
     modules = jet_driver_order_core_modules(compilation_names, modules, source_units, request.core_sources, bare_modules)
-    jet_driver_attach_app_route_roots(compilation_names, ^modules, source_units, request.authorized_sources)
     jet_driver_attach_app_missing_assets(compilation_names, ^modules, source_units, request)
     jet_driver_fill_line_starts(request, ^source_units)
     provenance: jet_driver_collect_source_files(request.authorized_sources, source_units, modules, generated_records)
@@ -667,6 +666,27 @@ jet_driver_load_walk: fn(
                 ^spelled: words.move() ?? jet_driver_unit_no_words()
                 jet_driver_target_provider_spell(^spelled, bound_providers)
                 words = Val(spelled.move())
+            }
+        }
+        if !embedded && !request.runtime_library {
+            fault_providers: jet_driver_bind_test_fault_providers(^compilation_names, ^program, unit.module_name)
+            if fault_providers.len() > 0 {
+                if unit.module_name != "core.effects" {
+                    if !bare_modules.contains("core.effects") { bare_modules.push("core.effects") }
+                    jet_driver_reach_open(^reach, "core.effects")
+                    effects_index: jet_driver_core_unit(^source_units, ^queued, ^pending, ^generated_records, request.core_sources, "core.effects", false, entry_module, entry_index ?? 0, Span{start: 0, end: 0}, ^diagnostics)
+                    if effects_index == .Val(index) {
+                        if !queued[index] {
+                            queued[index] = true
+                            pending.push(index)
+                        }
+                    }
+                }
+                if words != None {
+                    ^spelled: words.move() ?? jet_driver_unit_no_words()
+                    jet_driver_test_fault_provider_spell(^spelled, fault_providers)
+                    words = Val(spelled.move())
+                }
             }
         }
         // Established bare names use the same declaring-owner table. The

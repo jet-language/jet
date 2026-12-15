@@ -295,7 +295,6 @@ use {
         NamedCtValue,
         CtValue,
         ImportDecl,
-        AppRouteRoot,
         Program,
         FencedStatement,
         PolicyDeclaration,
@@ -1282,7 +1281,6 @@ jet_driver_doc_modules: fn(request: JetDriverCompileRequest, load: JetDriverLoad
             ast_tables_transfer(^moved_prog.tables, ^owned_programs[index].tables)
             compiler_transfer_rows<Span>(^moved_prog.block_spans, ^owned_programs[index].block_spans)
             compiler_transfer_rows<ImportDecl>(^moved_prog.imports, ^owned_programs[index].imports)
-            compiler_transfer_rows<AppRouteRoot>(^moved_prog.app_route_roots, ^owned_programs[index].app_route_roots)
             moved_prog.file_cap = replace(^owned_programs[index].file_cap, None)
         } else {
             moved_prog = graph.programs[index].copy()
@@ -1312,7 +1310,6 @@ jet_driver_doc_modules: fn(request: JetDriverCompileRequest, load: JetDriverLoad
                 target_triple: registration.target_machine.triple.copy(),
                 target_layout: Val(target_layout.copy()),
                 layout_facts: layout_facts,
-                app_route_roots: shaped_prog.app_route_roots.move(),
                 file_cap: shaped_prog.file_cap.move(),
                 reexports: sema_public_api_reexports(^td_doc, registration, graph, registered_index),
                 alias_shown: alias_shown,
@@ -4238,8 +4235,10 @@ jet_driver_comptime_staged_flush: fn(
     ^target_type_ids: [String]{}
     ^target_type_values: [TComptimeValue]{}
     loop entry in batch.entries {
-        if !sema_call_rule_batch_item(entry.source) { skip }
-        sema_rule_target_functions(^td_targets, tables.registration_graph, entry.source.prepared, ^target_wires, ^target_values)
+        if !sema_call_rule_batch_item(entry.source) && entry.source.name != "default" { skip }
+        if sema_call_rule_batch_item(entry.source) {
+            sema_rule_target_functions(^td_targets, tables.registration_graph, entry.source.prepared, ^target_wires, ^target_values)
+        }
         sema_rule_target_types(^td_targets, tables.registration_graph, entry.source.prepared, ^target_type_ids, ^target_type_values)
     }
     if td_targets.len() > 0 {
@@ -4378,7 +4377,7 @@ jet_driver_comptime_flush: fn(
     ^native: jet_eval_native_load(built, jet_driver_comptime_eval_config(request.eval_config, None, None), threads: request.compiler_threads, x64_inc: jet_inc_comptime_x64_config(request, graph))
     // One configuration runs the batch's items, its query host answering
     // each; jet_driver_comptime_flush_items sets what is the item's own.
-    ^config: jet_driver_comptime_eval_config(request.eval_config, None, Val(jet_driver_comptime_compiler_for(request)))
+    ^config: jet_driver_comptime_eval_config(request.eval_config, None, Val(jet_driver_comptime_compiler_for_graph(request, graph)))
     if request.trace_sink == .Val(sink) { sink.end("comptime.load", 1) }
     handed: values.len()
     config.target_functions = target_pool.pop() ?? [String: TComptimeValue]{}
@@ -6656,9 +6655,10 @@ jet_driver_core_lowering_roots: fn(graph: SemaRegistrationGraph, tested: [U32:Bo
                     fills_read = true
                 }
             }
+            slots_owner: module_row.module_name == "core.collections.lineage" && nominal.symbol.name == "Slots"
             loop method in nominal.methods {
                 method_name: ast_name_text(graph.interner.names, method.declaration.name)
-                if ir_core_method_lowered_by_owner(method_name) || ir_core_decoding_read(fills_read, method_name) {
+                if slots_owner || ir_core_method_lowered_by_owner(method_name) || ir_core_decoding_read(fills_read, method_name) {
                     ^_: name_intern(^roots, symbol_table_key(graph.symbols, method.symbol.id))
                 }
             }

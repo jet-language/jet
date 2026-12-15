@@ -15,6 +15,7 @@ use {
     jet_builtins.[JetcRaw, JetcStat]
     random: core.crypto.random
     core.files.[basename, dirname, join]
+    effects: core.effects
     rt: jet.runtime.files
     sys: core.sys
     tasks_rt: jet.runtime.tasks
@@ -348,17 +349,18 @@ priv jetc_stage: fn(parent: JetcParent) -> JetcTemp FileCryptoError! {
     Ok(stage)
 }
 
-priv jetc_io_fault: fn(name: String, error: FileCryptoError) FileCryptoError! {
-    if rt.fault_should_fail(name) { return Err(error) }
+priv jetc_io_fault: fn(name: String, error: FileCryptoError) -[FS.Read]> FileCryptoError! {
+    if effects.FS.sealed_mode(name) != .Normal { return Err(error) }
     Ok()
 }
 
-priv jetc_read: fn(file: JetcFd, count: Int, name: String, error: FileCryptoError) -> JetcBytes FileCryptoError! {
+priv jetc_read: fn(file: JetcFd, count: Int, name: String, error: FileCryptoError) -[FS.Read]> JetcBytes FileCryptoError! {
     loop {
-        if rt.fault_should_fail("{name}.interrupted") { skip }
-        jetc_io_fault(name, error)!
-        if rt.fault_should_fail("{name}.eof") { return Ok(JetcBytes{bytes: [U8]{}}) }
-        requested: if rt.fault_should_fail("{name}.short") { jetc_min(count, 17) } else { count }
+        mode: effects.FS.sealed_mode(name)
+        if mode == .Interrupted { skip }
+        if mode == .Fail { return Err(error) }
+        if mode == .Eof { return Ok(JetcBytes{bytes: [U8]{}}) }
+        requested: if mode == .Short { jetc_min(count, 17) } else { count }
         result: rt.jetc_read(file.fd, requested)
         if result.value < 0 {
             if result.errno == 4 && sys.family() == "unix" { skip }
@@ -368,7 +370,7 @@ priv jetc_read: fn(file: JetcFd, count: Int, name: String, error: FileCryptoErro
     }
 }
 
-priv jetc_read_exact: fn(file: JetcFd, count: Int, name: String, error: FileCryptoError) -> JetcBytes FileCryptoError! {
+priv jetc_read_exact: fn(file: JetcFd, count: Int, name: String, error: FileCryptoError) -[FS.Read]> JetcBytes FileCryptoError! {
     if count == 0 { return Ok(JetcBytes{bytes: [U8]{}}) }
     ^out: jetc_read(file, jetc_min(count, jetc.CHUNK), name, error)!
     if out.bytes.len() == 0 { return Err(error) }
@@ -380,17 +382,17 @@ priv jetc_read_exact: fn(file: JetcFd, count: Int, name: String, error: FileCryp
     Ok(out)
 }
 
-priv jetc_write: fn(file: JetcFd, bytes: [U8], name: String) FileCryptoError! {
+priv jetc_write: fn(file: JetcFd, bytes: [U8], name: String) -[FS.Read]> FileCryptoError! {
     jetc_write_span(file, bytes, 0, bytes.len(), name)!
 }
 
-priv jetc_write_span: fn(file: JetcFd, bytes: [U8], start: Int, end: Int, name: String) FileCryptoError! {
+priv jetc_write_span: fn(file: JetcFd, bytes: [U8], start: Int, end: Int, name: String) -[FS.Read]> FileCryptoError! {
     ^offset: start
     loop offset < end {
-        if rt.fault_should_fail("{name}.interrupted") { skip }
-        jetc_io_fault(name, .DestinationIO)!
-        if rt.fault_should_fail("{name}.zero") { return Err(.DestinationIO) }
-        count: if rt.fault_should_fail("{name}.short") { jetc_min(end - offset, 17) } else { end - offset }
+        mode: effects.FS.sealed_mode(name)
+        if mode == .Interrupted { skip }
+        if mode == .Fail || mode == .Zero { return Err(.DestinationIO) }
+        count: if mode == .Short { jetc_min(end - offset, 17) } else { end - offset }
         result: rt.jetc_write(file.fd, bytes, offset, count)
         if result.value < 0 {
             if result.errno == 4 && sys.family() == "unix" { skip }
@@ -407,13 +409,13 @@ priv jetc_seek: fn(file: JetcFd, error: FileCryptoError) FileCryptoError! {
     Ok()
 }
 
-priv jetc_sync: fn(file: JetcFd, name: String) FileCryptoError! {
+priv jetc_sync: fn(file: JetcFd, name: String) -[FS.Read]> FileCryptoError! {
     jetc_io_fault(name, .DestinationIO)!
     if rt.jetc_fsync(file.fd).value < 0 { return Err(.DestinationIO) }
     Ok()
 }
 
-priv jetc_digest: fn(file: JetcFd, expected_length: Int, name: String) -> [U8] FileCryptoError! {
+priv jetc_digest: fn(file: JetcFd, expected_length: Int, name: String) -[FS.Read]> [U8] FileCryptoError! {
     ^hash: hashes.hash_start_with(hashes.SHA256Hash{}, .SHA256)
     ^length: 0
     loop {
@@ -439,7 +441,7 @@ priv jetc_revalidate: fn(parent: JetcParent) FileCryptoError! {
 // Publishes through the caller's temporary, which stays its one owner: a
 // rebound `JetcTemp.move()` parameter became a second owner that closed the same
 // descriptor (and removed the same path) again at scope end.
-priv jetc_publish: fn(output: ^JetcTemp, parent: JetcParent, operation: String) FileCryptoError! {
+priv jetc_publish: fn(output: ^JetcTemp, parent: JetcParent, operation: String) -[FS]> FileCryptoError! {
     jetc_cancel_checkpoint()!
     if parent.linux {
         jetc_sync(output.file, "{operation}-output-fsync")!
@@ -545,7 +547,7 @@ priv jetc_cancel_checkpoint: fn() FileCryptoError! {
 }
 
 // Consumes the writer: its file key becomes the verifying reader's key.
-priv jetc_verify_output: fn(input: JetcFd, writer: ^^jetc.Writer, length: Int) FileCryptoError! {
+priv jetc_verify_output: fn(input: JetcFd, writer: ^^jetc.Writer, length: Int) -[FS.Read]> FileCryptoError! {
     jetc_seek(input, .OpenFailed)!
     metadata: jetc_stat(input, .OpenFailed)!
     if metadata.len != writer.prefix.len() + (jetc.body_length(length) ?? return Err(.OpenFailed)) {

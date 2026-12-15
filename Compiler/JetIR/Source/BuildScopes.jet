@@ -1,10 +1,15 @@
 // The IR builder's structured scopes: the frame every scope with an exit duty
-// pushes (IRTxFrame) and the blocks that push one (`#Shield`, `#Live`,
-// `#Context` and `#Deadline`), and the early-exit unwind that leaves them
-// (ir_tx_unwind): a `return`, a propagated error or a `break`/`skip`
+// pushes (IRTxFrame), the blocks that push one (`#Transact`, `#Shield`,
+// `#Live`, `#Context` and `#Deadline`), and the early-exit unwind that leaves
+// them (ir_tx_unwind): a `return`, a propagated error or a `break`/`skip`
 // restores each frame's state, latest first, before the exit's own drops.
-// `#Transact` blocks are BuildTransact.jet's.
-use jet_foundation.[Span, BodyContextGuard, CONTEXT_DEADLINE_CATCH_FIELD, CONTEXT_ON_STOP_KEY, CONTEXT_DIR_KEY, CONTEXT_ENV_KEY, stable_id, TYPE_ID_BOOL, TYPE_ID_INT, TypeID, TypeView, type_is_none, type_none, type_or]
+use jet_foundation.[BodyPlace, BodyContextGuard, CONTEXT_DEADLINE_CATCH_FIELD, CONTEXT_ON_STOP_KEY, CONTEXT_DIR_KEY, CONTEXT_ENV_KEY, NodeKind, Span, StmtKind, TLocal, TTransactionSnapshot, Type, checked_generated_local, stable_id, TYPE_ID_BOOL, TYPE_ID_INT, TypeID, TypeView, type_is_none, type_none, type_or]
+
+// A saved `#Transact` snapshot: the prebuilt restore assignment statement
+// putting the entry copy back into its local on rollback (ir_tx_restore).
+IRTxSnapshot: struct {
+    restore: Int,
+}
 
 // An open transaction: its Stm slot (-1: none), its snapshots
 // and the number of loops open around it. A `#Shield` block is a frame with
@@ -731,7 +736,7 @@ ir_context_get: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, ty: TypeID, key: S
 // constant's own value is the same on every call.
 ir_context_lookup: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, ty: TypeID, key: String, span: Span) -> Int {
     value_row: ir_value_type(^m, p, ty) ?? return ir_type_fail(m, p, ^b, span, ty)
-    option_ty: ir_type_make(^m, p, TypeView.Option{inner: ty.copy()})
+    option_ty: ir_type_make(^m, p, TypeView.Option{inner: ty})
     row: ir_value_type(^m, p, option_ty) ?? return ir_type_fail(m, p, ^b, span, option_ty)
     pointer_row: ir_pointer_row(^m)
     word: ir_word_const(^m, ^b, ir_context_key_word(key))
@@ -806,7 +811,7 @@ ir_tx_unwind: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, loops: Int, span: Sp
         return
     }
     // A restore's own exits must not unwind again.
-    open: b.transactions
+    open: b.transactions.move()
     b.transactions = [IRTxFrame]{}
     ^index: open.len() - 1
     loop index >= 0 {
@@ -814,7 +819,7 @@ ir_tx_unwind: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, loops: Int, span: Sp
         if frame.loops >= loops {
             ^position: frame.snapshots.len() - 1
             loop position >= 0 {
-                ir_tx_restore(^m, p, ^b, frame.snapshots[position], span)
+                ir_tx_restore(^m, p, ^b, frame.snapshots[position])
                 position -= 1
             }
             if frame.stm >= 0 {
@@ -825,7 +830,7 @@ ir_tx_unwind: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, loops: Int, span: Sp
         }
         index -= 1
     }
-    b.transactions = open.copy()
+    b.transactions = open
 }
 
 // The runtime scopes an early exit out of `frame` leaves: the replaced
@@ -897,7 +902,7 @@ ir_span_listed: fn(spans: [Span], span: Span) -> Bool {
 
 ir_effect_scope_region_body: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, body: [Int], span: Span) {
     ^found: -1
-    row: b.row.copy()
+    row: b.row
     loop index in 0..<ir_builder_body(p, row)[0].effect_scope_regions.len() {
         if ir_builder_body(p, row)[0].effect_scope_regions[index].span.start == span.start && ir_builder_body(p, row)[0].effect_scope_regions[index].span.end == span.end {
             found = index
@@ -1014,4 +1019,84 @@ ir_tx_unwind_loop: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, exit: Int, span
         if frame.exit == exit { depth = index + 1 }
     }
     if depth > 0 { ir_tx_unwind(^m, p, ^b, depth, span) }
+}
+
+// The runtime Stm handle row for a `#Transact` block touching Shared values.
+ir_stm_row: fn(m: ^IRModule, p: IRProgram) -> Int {
+    tid: ir_intern_tid(^m, p, Type.Named{name: "Stm"})
+    ir_owned_row(^m, "Stm", IRTypeKind.Pointer, tid, "jet_rt_native_stm_rollback", "")
+}
+
+// `#Transact { body }`: a block touching Shared values owns a runtime Stm,
+// committed at the clean end and rolled back by its drop; its
+// `#Defer(.Ok, scope: .Transact)` and `#Defer(.Err, scope: .Transact)` bodies
+// run through the transaction scope's outcome (BuildDefer.jet). Mutated locals
+// are snapshotted on entry and restored on every early exit (ir_tx_unwind) or
+// stop (BuildDefer.jet).
+ir_transact: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, snapshots: [TTransactionSnapshot], stm: TLocal?, body: [Int], span: Span) {
+    tx_idx: b.transactions.len()
+    ir_scope_open_meta(^b, tx_idx)
+    tx_scope_idx: b.scopes.len() - 1
+    b.scope_meta[tx_scope_idx].kind = IRScopeKind.Transact
+    ir_defer_prepare_scope(^m, p, ^b, tx_scope_idx, body)
+    undo_head: ir_temp(m, ^b, ir_pointer_row(^m))
+    ir_emit(^b.f, IROp.Const, undo_head, 0, -1, -1, b.line)
+    b.scope_meta[tx_scope_idx].undo_head = undo_head
+    ^stm_slot: -1
+    if stm != None {
+        stm_row: ir_stm_row(^m, p)
+        state: ir_runtime(^m, ^b, "jet_rt_native_stm_begin", [Int]{}, stm_row)
+        local: checked_generated_local("jet_stm_{b.f.slot_type.len()}", span, ir_row_ty(m, p, stm_row))
+        ir_bind_local(^m, p, ^b, local, state, span)
+        binding: ir_lookup_local(b, local) ?? return ir_fail(^b, span, "transaction Stm without its binding")
+        stm_slot = binding.slot
+    }
+    ^saved: [IRTxSnapshot]{}
+    loop snapshot in snapshots {
+        taken: ir_tx_snapshot(^m, p, ^b, snapshot, span) ?? return
+        saved.push(taken)
+    }
+    if saved.len() > 0 { ir_builder_keep_program(^m, p, ^b) }
+    b.transactions.push(IRTxFrame{stm: stm_slot, snapshots: saved, loops: b.loops.len(), shield: false, deadline: -1})
+    ir_stmts(^m, p, ^b, body)
+    if ir_failed(b) {
+        _: b.transactions.pop()
+        return
+    }
+    if stm_slot >= 0 {
+        _: ir_runtime(^m, ^b, "jet_rt_native_stm_commit", [Int]{stm_slot}, -1)
+        // The commit consumed the state: the scope-end drop sees null.
+        ir_emit(^b.f, IROp.Const, stm_slot, 0, -1, -1, b.line)
+    }
+    _: b.transactions.pop()
+    ir_scope_close_outcome(^m, ^b, 1)
+}
+
+// Saves an owned copy of the entry value of `snapshot.local` in a generated
+// variable and prebuilds the restore assignment statement. Sema admits only
+// roots whose type copies or clones (E0784).
+ir_tx_snapshot: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, snapshot: TTransactionSnapshot, span: Span) -> IRTxSnapshot? {
+    binding: ir_lookup_local(b, snapshot.local) ?? {
+        ir_fail(^b, span, "transaction snapshot of unknown local {snapshot.local.name}")
+        return None
+    }
+    value_row: if binding.indirect >= 0 { binding.indirect } else { b.f.slot_type[binding.slot] }
+    ty: ir_row_ty(m, p, value_row)
+    current: ir_read_binding(m, ^b, binding)
+    value: ir_copy_value(^m, p, ^b, current, span)
+    if ir_failed(b) { return None }
+    if value < 0 {
+        ir_fail(^b, span, "transaction snapshot of {snapshot.local.name} without a value")
+        return None
+    }
+    saved: checked_generated_local("jet_txn_snapshot_{value}", span, ir_row_ty(m, p, b.f.slot_type[value]))
+    ir_bind_local(^m, p, ^b, saved, value, span)
+    saved_node: ir_node(^m, p, ^b, ty, NodeKind.Local{local: saved}, span)
+    restore: ir_stmt_node(^b, StmtKind.Assign{place: BodyPlace.Local{local: snapshot.local.copy()}, op: None, value: saved_node, line: 0, span: span})
+    Val(IRTxSnapshot{restore: restore})
+}
+
+// Puts the saved value back.
+ir_tx_restore: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, snapshot: IRTxSnapshot) {
+    ir_stmt(^m, p, ^b, snapshot.restore)
 }

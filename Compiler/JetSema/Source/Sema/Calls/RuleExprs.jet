@@ -153,6 +153,7 @@ use {
         ast_over_expr_binary,
         ast_over_expr_bool,
         ast_over_expr_call,
+        ast_over_expr_call_value,
         ast_over_expr_compare_chain,
         ast_over_expr_copy,
         ast_over_expr_enum_lit,
@@ -1221,14 +1222,17 @@ sema_rule_collect_type_identities: fn(value: TComptimeValue, out: ^[String]) {
 sema_rule_target_types: fn(type_delta: ^[InternerDelta], graph: SemaRegistrationGraph, prepared: [SemaComptimePreparedLocal], out_identities: ^[String], out_values: ^[TComptimeValue]) {
     ^identities: [String]{}
     loop local in prepared {
-        if local.name == SEMA_CALL_RULE_TYPES_LOCAL || local.name == SEMA_CALL_RULE_EXPRS_LOCAL || local.name == SEMA_CALL_RULE_FUNCTIONS_LOCAL {
+        if local.name == SEMA_CALL_RULE_TYPES_LOCAL || local.name == SEMA_CALL_RULE_EXPRS_LOCAL || local.name == SEMA_CALL_RULE_FUNCTIONS_LOCAL || local.function_source != None {
             sema_rule_collect_type_identities(local.value, ^identities)
         }
     }
     if identities.len() == 0 { return }
     catalog: sema_user_template_catalog()
     ^cache: sema_comptime_reflection_type_info_cache(^type_delta, graph)
-    loop identity in identities {
+    ^cursor: 0
+    loop cursor < identities.len() {
+        identity: "{identities[cursor]}"
+        cursor += 1
         if out_identities.contains(identity) { skip }
         // Strip any `<...>` specialization suffix when matching the declaring nominal.
         part: identity.partition("<")
@@ -1244,7 +1248,8 @@ sema_rule_target_types: fn(type_delta: ^[InternerDelta], graph: SemaRegistration
             if resolved != None { break }
         }
         if resolved == .Val(info) {
-            out_identities.push("{identity}")
+            out_identities.push(identity)
+            sema_rule_collect_type_identities(info, ^identities)
             out_values.push(info)
         }
     }
@@ -1758,7 +1763,7 @@ sema_rule_bind_module_helpers: fn(table: ^SemaScopeTable, graph: SemaRegistratio
 // bindings inside the template evaluate spliced caller expressions once, and
 // multi-statement templates lower to `TExprKind.InlineBlock` once in sema so
 // every tier (O0, O1, O2, web) executes identical checked code.
-sema_rule_lowered_code: fn(type_delta: ^[InternerDelta], tables: ASTTables, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck, rule: SemaCallRule, lowering: TComptimeValue, receiver: ExprNode?, args: [CallArg], span: Span, expected: TypeID) -> SemaCallChecked? {
+sema_rule_lowered_code: fn(type_delta: ^[InternerDelta], tables: ASTTables, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck, rule: SemaCallRule, lowering: TComptimeValue, receiver: ExprNode?, args: [CallArg], span: Span, expected: TypeID, receiver_span: Span?{None}) -> SemaCallChecked? {
     graph: program.registration_graph
     module_index: sema_registration_module_index(graph, rule.module_identity) ?? return None
     template: sema_rule_lowered_template(tables, check.tables_own, rule, lowering, receiver, args, span, ^check.diagnostics) ?? return None
@@ -1816,6 +1821,8 @@ sema_rule_lowered_code: fn(type_delta: ^[InternerDelta], tables: ASTTables, prog
         splice_roots: template.handles.move(),
         in_splice: 0,
         bindings_start: bindings_start,
+        call_span: span,
+        receiver_span: receiver_span,
     })
     // If the template is a single direct call to an unknown function name,
     // preserve the dedicated E0916 diagnostic naming the marker and module.
@@ -1881,8 +1888,8 @@ sema_rule_lowered_call: fn(type_delta: ^[InternerDelta], tables: ASTTables, prog
 // The template a marker's `lower` answered for a heard method call on
 // `receiver`/`receiver_value` written at `span` with `args`, expanded and
 // checked in the heard call's place.
-sema_rule_lowered_method_call: fn(type_delta: ^[InternerDelta], tables: ASTTables, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck, rule: SemaCallRule, lowering: TComptimeValue, receiver: ExprNode, _receiver_value: TExpr, args: [CallArg], span: Span, expected: TypeID) -> SemaCallChecked? {
-    sema_rule_lowered_code(^type_delta, tables, program, environment, ^check, rule, lowering, Val(receiver), args, span, expected)
+sema_rule_lowered_method_call: fn(type_delta: ^[InternerDelta], tables: ASTTables, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck, rule: SemaCallRule, lowering: TComptimeValue, receiver: ExprNode, receiver_value: TExpr, args: [CallArg], span: Span, expected: TypeID) -> SemaCallChecked? {
+    sema_rule_lowered_code(^type_delta, tables, program, environment, ^check, rule, lowering, Val(receiver), args, span, expected, receiver_span: Val(receiver_value.span))
 }
 
 sema_rule_lowered_unknown: fn(marker: String, function: String, module_name: String, span: Span) -> Diagnostic {
@@ -1941,3 +1948,40 @@ sema_rule_lowered_find: fn(tables: ASTTables, own: ASTTables, expression: ExprNo
     None
 }
 
+// Unwraps a template-authored forwarding wrapper lambda whose tail statement
+// calls a caller-spliced callee (`in splice_roots`), returning that spliced
+// callee so `#run` default reflection (`arg.reflect()`) reflects the caller's
+// original function or lambda rather than the generated adapter.
+sema_rule_unwrap_lowering_wrapper: fn(tables: ASTTables, own: ASTTables, expression: ExprNode, splice_roots: [ExprNode]) -> ExprNode {
+    ^current: expression
+    loop ast_over_expr_kind(tables, own, current) == .Paren {
+        current = ast_over_expr_paren(tables, own, current).value
+    }
+    if sema_scope_is_lowering_splice_root(splice_roots, current) { return current }
+    if ast_over_expr_kind(tables, own, current) != .Lambda { return expression }
+    lambda: ast_over_expr_lambda(tables, own, current).lambda
+    ^tail: ExprNode?{None}
+    if lambda.body == {
+        .Expr(value) -> tail = Val(value)
+        .Block(statements) -> {
+            if statements.len() > 0 {
+                last: statements[statements.len() - 1]
+                if ast_over_stmt_kind(tables, own, last) == .Expr {
+                    tail = Val(ast_over_stmt_expr(tables, own, last).expr)
+                }
+            }
+        }
+    }
+    tail_expr: tail ?? return expression
+    ^call_node: tail_expr
+    loop ast_over_expr_kind(tables, own, call_node) == .Paren {
+        call_node = ast_over_expr_paren(tables, own, call_node).value
+    }
+    if ast_over_expr_kind(tables, own, call_node) != .CallValue { return expression }
+    ^callee: ast_over_expr_call_value(tables, own, call_node).callee
+    loop ast_over_expr_kind(tables, own, callee) == .Paren {
+        callee = ast_over_expr_paren(tables, own, callee).value
+    }
+    if sema_scope_is_lowering_splice_root(splice_roots, callee) { return callee }
+    expression
+}

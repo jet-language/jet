@@ -287,20 +287,39 @@ angle_end: fn(bytes: [U8], open: Int) -> Int {
     -1
 }
 
-// How many parameters a generic parameter list (`T`, `K, V`) declares.
+// Whether a single top-level generic-list entry is an associated-type
+// constraint (`I.Error == Never`, `A.Item == B.Item`, `I.Item: Add`) rather
+// than a generic type parameter declaration (`T`, `I: Iterator`).
+generic_entry_is_constraint: fn(entry: String) -> Bool {
+    trimmed: entry.trim()
+    if trimmed == "" { return true }
+    if trimmed.contains("==") { return true }
+    head: trimmed.partition(":").head.trim()
+    head.contains(".")
+}
+
+// How many type parameters a generic parameter list (`T`, `K, V`,
+// `I: Iterator, I.Error == Never`) declares, excluding associated-type
+// equality and projection-bound constraints.
 generic_arity: fn(params: String) -> Int {
     if params.trim() == "" { return 0 }
     ^depth: 0
-    ^count: 1
-    loop byte in params.bytes() {
-        code: Int{byte}
+    ^start: 0
+    ^count: 0
+    bytes: params.bytes()
+    loop at in 0..<bytes.len() {
+        code: Int{bytes[at]}
         if code == {
             60 | 91 | 40 | 123 -> depth += 1
             62 | 93 | 41 | 125 -> depth -= 1
             else -> {}
         }
-        if code == 44 && depth == 0 { count += 1 }
+        if code == 44 && depth == 0 {
+            if !generic_entry_is_constraint(params.slice(start, at)) { count += 1 }
+            start = at + 1
+        }
     }
+    if !generic_entry_is_constraint(params.slice(start, bytes.len())) { count += 1 }
     count
 }
 
@@ -1342,6 +1361,15 @@ run: fn() { print(core_rows_main(process.args()) !! process.fail(1, err.message)
     assert_eq(type_descriptor(text.bytes(), decls[0]), "plain(Null|Bytes([U8])|Text(String)|Last(Int?))")
     assert_eq(type_descriptor(text.bytes(), decls[1]), "plain(Plain|Labeled)")
     assert_eq(type_descriptor(text.bytes(), decls[2]), "generic(1)")
+}
+
+#Test("generic_arity excludes associated-type equality and projection-bound constraints") {
+    assert_eq(generic_arity("T"), 1)
+    assert_eq(generic_arity("K: Equatable, V"), 2)
+    assert_eq(generic_arity("I: Iterator, I.Error == Never"), 1)
+    assert_eq(generic_arity("I: Iterator, Out, I.Error == Never"), 2)
+    assert_eq(generic_arity("A: Iterator, B: Iterator, A.Item == B.Item, A.Error == Never, B.Error == Never"), 2)
+    assert_eq(generic_arity("S: Iterator, S.Error == Never, S.Item: Add, S.Item.Rhs == S.Item"), 1)
 }
 
 #Test("a use entry names its module path, its alias and member list dropped") {

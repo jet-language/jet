@@ -566,7 +566,7 @@ the lines of the files its arguments name, in order, else of standard input
 removes its trailing newline, and returns `String IOError!`; use `!!` to
 recover from the error. `panic` is the
 bug-stop builtin; `assert` and `assert_eq` are registered assertion builtins.
-Other readable aliases are `Clock`, `Instant`, `Date`, `Duration`, `Path`,
+Other readable aliases are `Instant`, `Date`, `Duration`, `Path`,
 `read_file`, `write_file`, `file_exists`, and `channel`. The comptime-gated
 names are `embed_file`, `embed_bytes`, `find`, and `fetch`; `random` remains
 qualified as `core.math.random`.
@@ -4098,7 +4098,7 @@ mandatory `WHERE` on literal `UPDATE`/`DELETE`, and `#Unsafe`-gated
 A call to an opaque `#Import rust` or C function contributes the maximal effect
 set because the checker cannot inspect its body. This keeps inference sound
 without attempting to read foreign code. Deterministic constructors such as a
-seeded `Clock` or `RNG` carry no ambient effect; reading ambient time or
+seeded `SteppingClock` or `RNG` carry no ambient effect; reading ambient time or
 randomness still does, except where the runtime or Core reads the host under
 another effect's row. Keyed splitting on a seeded `RNG` (`rng.split(key, …)` or
 `random.rng(seed, key…)`, where each key is an `Int | String`) is likewise pure

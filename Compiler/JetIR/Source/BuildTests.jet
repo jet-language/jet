@@ -1069,7 +1069,6 @@ ir_test_reset_body: fn(m: ^IRModule, p: IRProgram, id: Int, failures: ^[IRBuildF
         b.stopping = true
         _: ir_runtime(^m, ^b, "jet_rt_memo_lock", [Int]{cell_addr}, -1)
         count: ir_load_at(m, ^b, cell_addr, 8, word_row)
-        capacity: ir_load_at(m, ^b, cell_addr, 16, word_row)
         entries: ir_load_at(m, ^b, cell_addr, 24, word_row)
         entry_bytes: ir_word_const(^m, ^b, entry_size)
         cursor: ir_word_const(^m, ^b, 0)
@@ -1097,12 +1096,6 @@ ir_test_reset_body: fn(m: ^IRModule, p: IRProgram, id: Int, failures: ^[IRBuildF
         ir_emit(^b.f, IROp.Br, -1, 0, -1, -1, b.line)
         ir_end(^b.f, b.line)
         ir_end(^b.f, b.line)
-        has_entries: ir_bool_op(p, ^m, ^b, IROp.Ne, entries, zero)
-        ir_open_if(^b.f, has_entries, b.line)
-        entries_bytes: ir_temp(m, ^b, word_row)
-        ir_emit(^b.f, IROp.Mul, entries_bytes, capacity, align, IR_OVERFLOW_WRAP, b.line)
-        _: ir_runtime(^m, ^b, "jet_rt_free", [Int]{entries, entries_bytes, align}, -1)
-        ir_end(^b.f, b.line)
         ir_emit(^b.f, IROp.Store, -1, cell_addr, 8, zero, b.line)
         ir_emit(^b.f, IROp.Store, -1, cell_addr, 16, zero, b.line)
         ir_emit(^b.f, IROp.Store, -1, cell_addr, 24, zero, b.line)
@@ -1110,6 +1103,11 @@ ir_test_reset_body: fn(m: ^IRModule, p: IRProgram, id: Int, failures: ^[IRBuildF
         ir_emit(^b.f, IROp.Store, -1, cell_addr, 40, zero, b.line)
         _: ir_runtime(^m, ^b, "jet_rt_memo_unlock", [Int]{cell_addr}, -1)
         b.stopping = stopping
+        if ir_core_role_row(p, "MemoResetFree") == .Val(reset_free_row) {
+            _: ir_call_row_typed_values(^m, p, ^b, reset_free_row, [TypeID]{}, [Int]{entries}, span)
+        } else {
+            ir_fail(^b, span, "Core MemoResetFree role absent from the program")
+        }
     }
     ir_emit(^b.f, IROp.Return, -1, -1, -1, -1, b.line)
     ir_test_finish_at(^m, p, b, id, ^failures)

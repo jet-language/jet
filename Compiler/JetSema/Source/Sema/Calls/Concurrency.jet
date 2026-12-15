@@ -9,7 +9,6 @@ use jet_foundation.[
     name_empty,
     ast_name_text,
     NameTable,
-    BodyHandleOp,
     ASTTables,
     AccessConvention,
     Call,
@@ -290,56 +289,31 @@ sema_call_concurrency_note_marked_write: fn(ast_names: NameTable, tables: ASTTab
     }
 }
 
-sema_call_concurrency_check_sender: fn(type_delta: ^[InternerDelta], tables: ASTTables, receiver: ExprNode, receiver_value: TExpr, method: String, args: [CallArg], span: Span, expected: TypeID, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> SemaMethodSpecialCheck {
-    ^updated_args: args
-    if !sema_ownership_check_call_receiver(^type_delta, tables, program, environment, ^check, receiver, AccessConvention.Read, span) {
-        return SemaMethodSpecialCheck{handled: true, value: None}
-    }
-    sema_call_concurrency_check_labels(program.registration_graph.interner.names, method, updated_args, span, ^check.diagnostics)
-    if updated_args.len() != 1 {
-        loop argument in updated_args { ^_: sema_check_expression(^type_delta, tables, argument.expr, type_none(), program, environment, ^check) }
-        check.diagnostics.push(sema_error("E0104", span, "`{method}` expects 1 argument, got {updated_args.len()}", "a sender sends exactly one payload value", "write `.{method}(value)` with one payload"))
-        return SemaMethodSpecialCheck{handled: true, value: None}
-    }
+// `send` / `try_send` on a Sender, before the call resolves to core.tasks'
+// Sender methods, which type, own, effect and lower it: the payload must be
+// one the receiving task may own (SemaSendCrossing.ChannelSend). A refused
+// payload is this check's diagnostic; any other call is the method's.
+sema_call_concurrency_check_sender: fn(type_delta: ^[InternerDelta], tables: ASTTables, receiver_value: TExpr, args: [CallArg], program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> SemaMethodSpecialCheck {
+    if args.len() != 1 { return SemaMethodSpecialCheck{handled: false, value: None} }
     payload_ty: sema_call_concurrency_sender_element(program.registration_graph.interner, type_delta, receiver_value.ty)
-    if type_is_none(payload_ty) { return SemaMethodSpecialCheck{handled: true, value: None} }
-    payload: sema_call_concurrency_check_value(^type_delta, tables, updated_args[0], payload_ty, program, environment, ^check) ?? return SemaMethodSpecialCheck{handled: true, value: None}
-    crossing_problem: sema_ownership_crossing_problem_for_expr(type_delta, tables, updated_args[0].expr, payload_ty, SemaSendCrossing.ChannelSend, updated_args[0].convention == AccessConvention.Move, program, environment, ^check)
+    if type_is_none(payload_ty) { return SemaMethodSpecialCheck{handled: false, value: None} }
+    moved: args[0].convention == AccessConvention.Move
+    crossing_problem: sema_ownership_crossing_problem_for_expr(type_delta, tables, args[0].expr, payload_ty, SemaSendCrossing.ChannelSend, moved, program, environment, ^check)
     if crossing_problem == .Val(problem) {
-        value_name: if ast_over_expr_kind(tables, check.tables_own, updated_args[0].expr) == {
+        value_name: if ast_over_expr_kind(tables, check.tables_own, args[0].expr) == {
             .Ident -> {
-                ident_view: ast_over_expr_ident(tables, check.tables_own, updated_args[0].expr)
+                ident_view: ast_over_expr_ident(tables, check.tables_own, args[0].expr)
                 sema_name_text(program, check.context, ident_view.name)
             }
             .Str | .StrMatchLit | .BinMatchLit | .Int | .Float | .Bool | .Unit | .Char | .ListLit | .MemberSpread | .Spread | .MapLit | .Index | .Slice | .Range | .Call | .Unary | .Binary | .CompareChain | .UnitLit | .Deref | .RawOf | .Copy | .Place | .Field | .OptField | .MethodCall | .OptMethodCall | .StructLit | .TypedLit | .EnumLit | .Tainted | .Present | .Absent | .Todo | .NoElse | .PatternTest | .Ok | .Err | .Try | .OrFallback | .If | .TupleLit | .Lambda | .CallValue | .PtrFromAddr | .ComptimeName | .Paren | .Pipe | .TypeValue -> "this value"
         }
-        check.diagnostics.push(sema_ownership_crossing_diagnostic(program.registration_graph.interner, type_delta, value_name, payload_ty, problem, SemaSendCrossing.ChannelSend, updated_args[0].span))
+        check.diagnostics.push(sema_ownership_crossing_diagnostic(program.registration_graph.interner, type_delta, value_name, payload_ty, problem, SemaSendCrossing.ChannelSend, args[0].span))
+        sema_handle_infer_args(^type_delta, tables, args, program, environment, ^check)
         return SemaMethodSpecialCheck{handled: true, value: None}
     }
-    sema_generic_crossing_note(type_delta, payload_ty, SemaSendCrossing.ChannelSend, updated_args[0].convention == AccessConvention.Move, false, environment, program, ^check.context)
-    params: [SemaCallParam]{SemaCallParam{label: "value", name: "value", zone: ParamZone.Either, default: None, default_ref: None, convention: AccessConvention.Move, ty: payload_ty, variadic: false}}
-    ownership: sema_ownership_check_method_call(^type_delta, tables, program, environment, ^check, method, receiver, AccessConvention.Read, params, ^updated_args, span)
-    if !ownership.accepted || !ownership.complete {
-        return SemaMethodSpecialCheck{handled: true, value: None}
-    }
-    sema_function_reactive_note_channel(type_delta, program.registration_graph.interner, program.registration_graph.interner.names, tables, check.tables_own, ^check.context, updated_args[0].expr, payload_ty)
-    lowered: [TExpr]{payload}
-    try_send: method == "try_send"
-    // `send` fails with core.prelude's `SendError<T>` (closed/canceled);
-    // `try_send` never parks and fails with `SendRefused<T>` (`.Full(T)` or
-    // `.Closed(T)`), returning ownership of the identical value without copy.
-    err_leaf: if try_send { "SendRefused" } else { "SendError" }
-    send_error: types_make(program.registration_graph.interner, ^type_delta, TypeView.Apply{name: sema_core_source_type_name(program, "core.prelude", err_leaf), args: [TypeID]{payload_ty}})
-    result_type: types_make(program.registration_graph.interner, ^type_delta, TypeView.Result{ok: TYPE_ID_UNIT, err: send_error})
-    // `send` may block on a bounded channel (`Time.Wait`); `try_send` never parks.
-    effect_name: if try_send { "" } else { "Time.Wait" }
-    if !sema_handle_effect_fact(^type_delta, program, environment, ^check, "Sender.{method}", span, result_type, effect_name) {
-        return SemaMethodSpecialCheck{handled: true, value: None}
-    }
-    operation: if try_send { BodyHandleOp.SenderTrySend } else { BodyHandleOp.SenderSend }
-    built: sema_tree_node(program.registration_graph.interner, type_delta, result_type, TExprKind.HandleMethod{receiver: receiver_value.copy(), operation: operation, args: lowered}, span)
-    checked: sema_expr_expected(^type_delta, built, expected, environment, program, ^check.diagnostics)
-    SemaMethodSpecialCheck{handled: true, value: checked}
+    sema_generic_crossing_note(type_delta, payload_ty, SemaSendCrossing.ChannelSend, moved, false, environment, program, ^check.context)
+    sema_function_reactive_note_channel(type_delta, program.registration_graph.interner, program.registration_graph.interner.names, tables, check.tables_own, ^check.context, args[0].expr, payload_ty)
+    SemaMethodSpecialCheck{handled: false, value: None}
 }
 
 // The worker limit a `.lazy().para()` without `limit:` hands its chain:
@@ -864,14 +838,14 @@ sema_call_concurrency_parallel_result: fn(type_delta: ^[InternerDelta], receiver
 
 sema_call_try_builtin_concurrency: fn(type_delta: ^[InternerDelta], tables: ASTTables, receiver: ExprNode, receiver_value: TExpr, method: String, args: [CallArg], span: Span, expected: TypeID, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> SemaMethodSpecialCheck {
     if (method == "send" || method == "try_send") && sema_type_is_builtin_handle(program.registration_graph.interner, type_delta, receiver_value.ty, sema_registration_core_builtin_sender_name()) {
-        return sema_call_concurrency_check_sender(^type_delta, tables, receiver, receiver_value, method, args, span, expected, program, environment, ^check)
+        return sema_call_concurrency_check_sender(^type_delta, tables, receiver_value, args, program, environment, ^check)
     }
     // `.para()` chains are read before the receiver is checked
     // (sema_call_concurrency_try_para).
     SemaMethodSpecialCheck{handled: false, value: None}
 }
 
-// ---- builtin channels (constructor and Sender/Receiver methods) ---------
+// ---- builtin channels (constructor) ------------------------------------
 
 sema_channel_capacity_literal: fn(ast_names: NameTable, tables: ASTTables, own: ASTTables, expr: ExprNode) -> Int? {
     if ast_over_expr_kind(tables, own, expr) == {
@@ -945,45 +919,4 @@ sema_call_check_channel: fn(type_delta: ^[InternerDelta], tables: ASTTables, cal
     callee: sema_call_callee_decl(program, target.symbol.id, call.name_span, ^check.diagnostics) ?? return SemaDirectSpecialCheck{handled: true, value: None}
     made: sema_tree_node(program.registration_graph.interner, type_delta, result_type, TExprKind.Call{callee: callee, type_args: [TypeID]{element}, args: sema_call_core_source_arguments(^type_delta, values, declared, program, environment, check)}, call.name_span)
     SemaDirectSpecialCheck{handled: true, value: sema_expr_expected_owned(^type_delta, made, expected, environment, program, ^check.diagnostics)}
-}
-
-sema_channel_handle_spec: fn(type_table: Interner, type_delta: ^[InternerDelta], owner: String, method: String, receiver_type: TypeID) -> SemaBuiltinHandleSpec? {
-    element: if types_view(type_table, type_delta, receiver_type) == {
-        .Apply(_, type_args) -> if type_args.len() == 1 { type_args[0] } else { TYPE_ID_INT }
-        .Int | .Float | .Bool | .String | .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Option(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .Named(_) | .Never | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> TYPE_ID_INT
-    }
-    if method == "close" {
-        return Val(SemaBuiltinHandleSpec{operation: BodyHandleOp.ChannelClose, result_type: TYPE_ID_UNIT, params: [SemaCallParam]{}, receiver_convention: AccessConvention.Read, effect_name: ""})
-    }
-    // `Sender.send` is checked above (payload crossing checks).
-    if owner == "Sender" { return None }
-    if method == {
-        "receive" -> {
-            named_id: types_make(type_table, ^type_delta, TypeView.Named{name: "Closed"})
-            return Val(SemaBuiltinHandleSpec{operation: BodyHandleOp.ChannelReceive, result_type: types_make(type_table, ^type_delta, TypeView.Result{ok: element, err: named_id}), params: [SemaCallParam]{}, receiver_convention: AccessConvention.Read, effect_name: "Time.Wait"})
-        }
-        "try_receive" -> return Val(SemaBuiltinHandleSpec{operation: BodyHandleOp.ChannelTryReceive, result_type: types_make(type_table, ^type_delta, TypeView.Option{inner: element}), params: [SemaCallParam]{}, receiver_convention: AccessConvention.Read, effect_name: ""})
-        "is_timer" -> return Val(SemaBuiltinHandleSpec{operation: BodyHandleOp.ChannelIsTimer, result_type: TYPE_ID_BOOL, params: [SemaCallParam]{}, receiver_convention: AccessConvention.Read, effect_name: ""})
-        "is_interval" -> return Val(SemaBuiltinHandleSpec{operation: BodyHandleOp.ChannelIsInterval, result_type: TYPE_ID_BOOL, params: [SemaCallParam]{}, receiver_convention: AccessConvention.Read, effect_name: ""})
-        "is_canceled" -> return Val(SemaBuiltinHandleSpec{operation: BodyHandleOp.ChannelIsCanceled, result_type: TYPE_ID_BOOL, params: [SemaCallParam]{}, receiver_convention: AccessConvention.Read, effect_name: ""})
-        "is_ready" -> return Val(SemaBuiltinHandleSpec{operation: BodyHandleOp.ChannelIsReady, result_type: TYPE_ID_BOOL, params: [SemaCallParam]{}, receiver_convention: AccessConvention.Read, effect_name: ""})
-        "delay_ms" -> return Val(SemaBuiltinHandleSpec{operation: BodyHandleOp.ChannelDelayMs, result_type: TYPE_ID_INT, params: [SemaCallParam]{}, receiver_convention: AccessConvention.Read, effect_name: ""})
-        else -> {}
-    }
-    None
-}
-
-sema_call_try_channel_handle_method: fn(type_delta: ^[InternerDelta], tables: ASTTables, receiver: ExprNode, receiver_value: TExpr, method: String, args: [CallArg], span: Span, expected: TypeID, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> SemaMethodSpecialCheck {
-    owner: sema_builtin_handle_owner(program.registration_graph.interner, type_delta, receiver_value.ty) ?? return SemaMethodSpecialCheck{handled: false, value: None}
-    if (owner != "Sender" && owner != "Receiver") || !sema_builtin_handle_is_canonical(^type_delta, receiver_value.ty, owner, environment, program) {
-        return SemaMethodSpecialCheck{handled: false, value: None}
-    }
-    spec: sema_channel_handle_spec(program.registration_graph.interner, ^type_delta, owner, method, receiver_value.ty) ?? return SemaMethodSpecialCheck{handled: false, value: None}
-    if args.len() != spec.params.len() {
-        sema_handle_infer_args(^type_delta, tables, args, program, environment, ^check)
-        check.diagnostics.push(sema_call_arity_diagnostic("{owner}.{method}", spec.params.len(), args.len(), false, span))
-        return SemaMethodSpecialCheck{handled: true, value: None}
-    }
-    typed_args: sema_handle_checked_args(^type_delta, tables, "{owner}.{method}", spec.params, args, Val(receiver), receiver_value, spec.receiver_convention, -1, span, program, environment, ^check) ?? return SemaMethodSpecialCheck{handled: true, value: None}
-    sema_handle_finish(^type_delta, receiver_value, spec.operation, typed_args, spec.result_type, spec.effect_name, "{owner}.{method}", span, expected, program, environment, ^check)
 }

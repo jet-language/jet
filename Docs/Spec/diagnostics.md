@@ -625,7 +625,7 @@ live sibling's checked carrier type, not the enclosing function's return type.
 FileReader and FileWriter streams are neither Clone nor Debug, even
 when their opaque checked type has no generic arguments. Enclosing records
 must not gain those structural derives from an empty argument list. Checked
-source value hooks, such as Clock's semantic fork and Debug, remain available.
+source value hooks, such as Debug, remain available.
 Retained native config and Encode helpers use the canonical Dyn carrier.
 
 Source-hook capability queries snapshot only the type identity, key and span

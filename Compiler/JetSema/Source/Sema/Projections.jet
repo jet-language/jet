@@ -1,0 +1,1017 @@
+// Associated-type projection resolution, equivalence-class normalization, and
+// generic constraint checking.
+//
+// One associated-type identity (owner type + declaring trait identity + member)
+// governs both generic projections (`S.Item`, chained `S.Item.Rhs`, `Self.Item`)
+// and concrete projections (`Counter.Item`, `MapIter<Counter, Int>.Item`).
+// Equality constraints (`A.Item == B.Item`, `S.Error == Never`) form symmetric,
+// transitive equivalence classes whose trait bounds apply to every member.
+use {
+    jet_foundation.[
+        Diagnostic,
+        Interner,
+        InternerDelta,
+        ModuleID,
+        Span,
+        Symbol,
+        SymbolID,
+        SymbolKind,
+        TGenericParam,
+        Type,
+        TypeConstraintKind,
+        TypeID,
+        TypeIDTupleField,
+        TypeView,
+        TYPE_ID_NEVER,
+        foundation_is_dotted_type_path,
+        foundation_is_type_constraint,
+        foundation_parse_type_constraint,
+        foundation_projection_depth,
+        foundation_type_constraint_root,
+        module_is_none,
+        owned_trait,
+        owned_trait_arithmetic,
+        owned_trait_requirers,
+        symbol_key_leaf,
+        symbol_table_key,
+        type_identity_equal,
+        type_is_none,
+        type_name,
+        type_none,
+        types_intern_syntax,
+        types_make,
+        types_syntax,
+        types_view,
+    ]
+    jet_parser.[parse_type_text]
+}
+
+SEMA_PROJECTION_MAX_DEPTH: 16
+
+SemaTypeEquality: struct {
+    lhs: TypeID,
+    rhs: TypeID,
+}
+
+SemaProjectionBound: struct {
+    target: TypeID,
+    bound: String,
+}
+
+SemaProjectionEnv: struct {
+    equalities: [SemaTypeEquality],
+    proj_bounds: [SemaProjectionBound],
+}
+
+SemaProjectionLookup: enum {
+    Resolved(ty: TypeID, trait_id: SymbolID, trait_name: String),
+    Abstract(trait_id: SymbolID, trait_name: String),
+    Ambiguous(first_trait: String, second_trait: String),
+    Missing,
+}
+
+SemaProjectionPathResult: enum {
+    Resolved(ty: TypeID),
+    Abstract(ty: TypeID),
+    Ambiguous(path: String, first_trait: String, second_trait: String),
+    Missing(prefix: String, member: String),
+    NotProjection,
+}
+
+priv sema_projection_symbol_in: fn(list: [SymbolID], target: SymbolID) -> Bool {
+    loop item in list {
+        if item == target { return true }
+    }
+    false
+}
+
+// Fast check so declarations with no projection constraints pay O(P) and zero
+// allocations.
+sema_projection_has_constraints: fn(generic_params: [TGenericParam]) -> Bool {
+    loop param in generic_params {
+        if param.constraints.len() > 0 { return true }
+    }
+    false
+}
+
+// Whether `name` is a dotted path whose leading segment names one of
+// `generic_params`.
+sema_projection_is_generic_path: fn(name: String, generic_params: [TGenericParam]) -> Bool {
+    if !name.contains(".") { return false }
+    root: foundation_type_constraint_root(name)
+    sema_type_name_is_generic(generic_params, root)
+}
+
+// Whether `name` is a dotted path whose leading segment appears in `names`.
+sema_projection_is_named_generic_path: fn(name: String, generic_names: [String]) -> Bool {
+    if !name.contains(".") { return false }
+    root: foundation_type_constraint_root(name)
+    generic_names.contains(root)
+}
+
+// Parses a type text from a constraint string and resolves non-generic names in
+// `caller` without re-triggering projection normalization.
+priv sema_projection_parse_term: fn(type_delta: ^[InternerDelta], graph: SemaRegistrationGraph, caller: Int, text: String, generic_params: [TGenericParam]) -> TypeID {
+    parsed: parse_type_text(text) ?? return type_none()
+    raw: types_intern_syntax(graph.interner, ^type_delta, parsed)
+    plain: [loop param in generic_params { TGenericParam{name: "{param.name}", bounds: [loop b in param.bounds { b }], number: param.number, poisoned: param.poisoned} }]
+    sema_type_resolve_declared_recursive(^type_delta, graph, raw, caller, plain)
+}
+
+// Builds the equality and projected-bound tables from `generic_params`.
+sema_projection_collect_env: fn(type_delta: ^[InternerDelta], graph: SemaRegistrationGraph, caller: Int, generic_params: [TGenericParam]) -> SemaProjectionEnv {
+    ^equalities: [SemaTypeEquality]{}
+    ^proj_bounds: [SemaProjectionBound]{}
+    if !sema_projection_has_constraints(generic_params) {
+        return SemaProjectionEnv{equalities: equalities, proj_bounds: proj_bounds}
+    }
+    loop param in generic_params {
+        loop text in param.constraints {
+            parsed: foundation_parse_type_constraint(text) ?? skip
+            if parsed == {
+                .Equality(lhs_text, rhs_text) -> {
+                    lhs: sema_projection_parse_term(^type_delta, graph, caller, lhs_text, generic_params)
+                    rhs: sema_projection_parse_term(^type_delta, graph, caller, rhs_text, generic_params)
+                    if !type_is_none(lhs) && !type_is_none(rhs) {
+                        equalities.push(SemaTypeEquality{lhs: lhs, rhs: rhs})
+                    }
+                }
+                .ProjectionBound(target_text, bound) -> {
+                    target: sema_projection_parse_term(^type_delta, graph, caller, target_text, generic_params)
+                    if !type_is_none(target) {
+                        proj_bounds.push(SemaProjectionBound{target: target, bound: bound})
+                    }
+                }
+            }
+        }
+    }
+    SemaProjectionEnv{equalities: equalities, proj_bounds: proj_bounds}
+}
+
+priv sema_projection_types_match: fn(type_table: Interner, type_delta: [InternerDelta], a: TypeID, b: TypeID) -> Bool {
+    if a.id == b.id { return true }
+    type_identity_equal(types_syntax(type_table, type_delta, a), types_syntax(type_table, type_delta, b))
+}
+
+priv sema_projection_list_contains: fn(type_table: Interner, type_delta: [InternerDelta], list: [TypeID], needle: TypeID) -> Bool {
+    loop item in list {
+        if sema_projection_types_match(type_table, type_delta, item, needle) { return true }
+    }
+    false
+}
+
+// Symmetric, transitive equivalence class of `ty` under `env.equalities`.
+sema_projection_equiv_class: fn(type_table: Interner, type_delta: [InternerDelta], env: SemaProjectionEnv, ty: TypeID) -> [TypeID] {
+    ^class: [TypeID]{ty}
+    if env.equalities.len() == 0 { return class }
+    ^cursor: 0
+    loop cursor < class.len() {
+        current: class[cursor]
+        cursor += 1
+        loop eq in env.equalities {
+            if sema_projection_types_match(type_table, type_delta, eq.lhs, current) {
+                if !sema_projection_list_contains(type_table, type_delta, class, eq.rhs) {
+                    class.push(eq.rhs)
+                }
+            } else if sema_projection_types_match(type_table, type_delta, eq.rhs, current) {
+                if !sema_projection_list_contains(type_table, type_delta, class, eq.lhs) {
+                    class.push(eq.lhs)
+                }
+            }
+        }
+    }
+    class
+}
+
+// Classification rank for choosing one canonical representative from an
+// equivalence class:
+//   0 = concrete type (not bare generic param, not generic projection)
+//   1 = bare generic type parameter (`T`)
+//   2 = abstract projection (`S.Item`, fewer `.` segments preferred)
+priv sema_projection_term_rank: fn(type_table: Interner, type_delta: [InternerDelta], ty: TypeID, generic_params: [TGenericParam]) -> Int {
+    if types_view(type_table, type_delta, ty) == .Named(name) {
+        if sema_type_name_is_generic(generic_params, name) { return 1 }
+        if sema_projection_is_generic_path(name, generic_params) { return 2 }
+    }
+    0
+}
+
+// Whether `ty` strictly wraps `needle` inside a structural type constructor
+// (`[T]`, `T?`, `Box<T>`, `(T, U)`, etc.) — used for the occurs check.
+priv sema_projection_strictly_contains: fn(type_table: Interner, type_delta: [InternerDelta], ty: TypeID, needle: TypeID, inside_ctor: Bool) -> Bool {
+    if inside_ctor && sema_projection_types_match(type_table, type_delta, ty, needle) { return true }
+    if types_view(type_table, type_delta, ty) == {
+        .List(inner) | .Shared(inner) | .Option(inner) | .Tagged(_, inner) | .Case(_, inner) | .FixedList(inner, _) | .InlineRange(inner, _, _) | .Quantity(inner, _) -> {
+            sema_projection_strictly_contains(type_table, type_delta, inner, needle, true)
+        }
+        .Map(key, _, value) | .Result(key, value) -> {
+            sema_projection_strictly_contains(type_table, type_delta, key, needle, true) || sema_projection_strictly_contains(type_table, type_delta, value, needle, true)
+        }
+        .Apply(_, args) -> {
+            loop arg in args {
+                if sema_projection_strictly_contains(type_table, type_delta, arg, needle, true) { return true }
+            }
+            false
+        }
+        .Tuple(fields) -> {
+            loop field in fields {
+                if sema_projection_strictly_contains(type_table, type_delta, field.ty, needle, true) { return true }
+            }
+            false
+        }
+        .Union(members) -> {
+            loop member in members {
+                if sema_projection_strictly_contains(type_table, type_delta, member, needle, true) { return true }
+            }
+            false
+        }
+        .Fn(params, ret, _, _, _, _) -> {
+            loop param in params {
+                if sema_projection_strictly_contains(type_table, type_delta, param, needle, true) { return true }
+            }
+            if !type_is_none(ret) {
+                return sema_projection_strictly_contains(type_table, type_delta, ret, needle, true)
+            }
+            false
+        }
+        .Int | .Float | .Bool | .String | .Char | .Named(_) | .Never | .TraitObject(_) | .IntN(_, _) | .Float32 | .Measure(_) -> false
+    }
+}
+
+// Canonical representative of `ty`'s equivalence class (deterministic,
+// occurs-check guarded).
+priv sema_projection_pick_canonical: fn(type_table: Interner, type_delta: [InternerDelta], class: [TypeID], generic_params: [TGenericParam]) -> TypeID {
+    ^best: class[0]
+    ^best_rank: sema_projection_term_rank(type_table, type_delta, best, generic_params)
+    ^best_text: type_name(types_syntax(type_table, type_delta, best))
+    ^best_depth: if best_rank == 2 { foundation_projection_depth(best_text) } else { 0 }
+    loop index in 1..<class.len() {
+        cand: class[index]
+        rank: sema_projection_term_rank(type_table, type_delta, cand, generic_params)
+        if rank == 0 {
+            ^cyclic: false
+            loop member in class {
+                if sema_projection_strictly_contains(type_table, type_delta, cand, member, false) {
+                    cyclic = true
+                    break
+                }
+            }
+            if cyclic { skip }
+        }
+        text: type_name(types_syntax(type_table, type_delta, cand))
+        depth: if rank == 2 { foundation_projection_depth(text) } else { 0 }
+        better: if {
+            rank < best_rank -> true
+            rank > best_rank -> false
+            rank == 2 && depth != best_depth -> depth < best_depth
+            else -> text < best_text
+        }
+        if better {
+            best = cand
+            best_rank = rank
+            best_text = text
+            best_depth = depth
+        }
+    }
+    best
+}
+
+// Collects all trait SymbolIDs bounding `ty` (including traits on every type in
+// `ty`'s equivalence class, expanded transitively over supertraits).
+sema_projection_trait_bounds_of: fn(type_delta: ^[InternerDelta], graph: SemaRegistrationGraph, caller: Int, ty: TypeID, generic_params: [TGenericParam]) -> [SymbolID] {
+    env: sema_projection_collect_env(^type_delta, graph, caller, generic_params)
+    class: sema_projection_equiv_class(graph.interner, type_delta, env, ty)
+    ^worklist: [SymbolID]{}
+    loop member in class {
+        if types_view(graph.interner, type_delta, member) == .Named(name) {
+            loop param in generic_params {
+                if param.name == name {
+                    loop bound_id in param.bounds {
+                        if !sema_projection_symbol_in(worklist, bound_id) { worklist.push(bound_id) }
+                    }
+                }
+            }
+        }
+        loop pbound in env.proj_bounds {
+            if !sema_projection_types_match(graph.interner, type_delta, pbound.target, member) { skip }
+            trait_sym: sema_type_graph_trait_symbol_at(^type_delta, graph, caller, pbound.bound) ?? sema_type_builtin_trait_symbol(pbound.bound) ?? skip
+            if !sema_projection_symbol_in(worklist, trait_sym.id) { worklist.push(trait_sym.id) }
+        }
+    }
+    ^cursor: 0
+    loop cursor < worklist.len() {
+        current: worklist[cursor]
+        cursor += 1
+        if sema_call_trait_row_for_symbol(graph, current) == .Val(row_ref) {
+            if graph.modules[row_ref.module_index].nominals[row_ref.row].source == .SourceAST(item) && item == .Trait(definition) {
+                trait_caller: row_ref.module_index
+                loop super_name in definition.supertraits {
+                    super_sym: sema_type_graph_trait_symbol_at(^type_delta, graph, trait_caller, super_name) ?? sema_type_builtin_trait_symbol(super_name) ?? skip
+                    if !sema_projection_symbol_in(worklist, super_sym.id) { worklist.push(super_sym.id) }
+                }
+            }
+        } else {
+            leaf: symbol_key_leaf(symbol_table_key(graph.symbols, current))
+            if owned_trait(leaf) == .Val(owned) {
+                loop req in owned.requires {
+                    req_sym: sema_type_graph_trait_symbol_at(^type_delta, graph, caller, req) ?? sema_type_builtin_trait_symbol(req) ?? skip
+                    if !sema_projection_symbol_in(worklist, req_sym.id) { worklist.push(req_sym.id) }
+                }
+            }
+        }
+    }
+    worklist
+}
+
+// Whether trait `trait_id` directly declares associated type `member`, returning
+// that trait's display name if so.
+priv sema_projection_trait_declares: fn(graph: SemaRegistrationGraph, trait_id: SymbolID, member: String) -> String? {
+    if sema_call_trait_row_for_symbol(graph, trait_id) == .Val(row_ref) {
+        if sema_call_trait_associated_names(graph, graph.modules[row_ref.module_index].nominals[row_ref.row]).contains(member) {
+            return Val("{graph.modules[row_ref.module_index].nominals[row_ref.row].symbol.name}")
+        }
+        return None
+    }
+    leaf: symbol_key_leaf(symbol_table_key(graph.symbols, trait_id))
+    if owned_trait(leaf) == .Val(owned) {
+        if owned.contract == .Methods(_, associated, _) && associated.contains(member) {
+            return Val("{owned.name}")
+        }
+        if owned.contract == .Operator(_, result) {
+            if member == "Rhs" || (member == "Output" && result == None) {
+                return Val("{owned.name}")
+            }
+        }
+    }
+    None
+}
+
+// Resolves `owner_ty.member` for an abstract owner (type parameter or
+// projection) using its equivalence class's trait bounds. Deduplicates by
+// declaring trait identity; reports genuine ambiguity with both trait names.
+sema_projection_lookup_abstract: fn(type_delta: ^[InternerDelta], graph: SemaRegistrationGraph, caller: Int, owner_ty: TypeID, member: String, generic_params: [TGenericParam]) -> SemaProjectionLookup {
+    bounds: sema_projection_trait_bounds_of(^type_delta, graph, caller, owner_ty, generic_params)
+    ^found_ids: [SymbolID]{}
+    ^found_names: [String]{}
+    loop trait_id in bounds {
+        if sema_projection_symbol_in(found_ids, trait_id) { skip }
+        tname: sema_projection_trait_declares(graph, trait_id, member) ?? skip
+        found_ids.push(trait_id)
+        found_names.push(tname)
+    }
+    if found_ids.len() == 0 { return SemaProjectionLookup.Missing }
+    if found_ids.len() > 1 {
+        return SemaProjectionLookup.Ambiguous{first_trait: "{found_names[0]}", second_trait: "{found_names[1]}"}
+    }
+    SemaProjectionLookup.Abstract{trait_id: found_ids[0], trait_name: "{found_names[0]}"}
+}
+
+// Built-in scalar associated types (arithmetic operators `Add`/`Sub`/`Mul`/
+// `Div`/`Rem` have `Rhs == Self`, `Output == Self` on numeric scalars).
+priv sema_projection_builtin_scalar_assoc: fn(type_table: Interner, type_delta: [InternerDelta], owner_ty: TypeID, member: String) -> TypeID {
+    if member != "Rhs" && member != "Output" { return type_none() }
+    is_numeric: if types_view(type_table, type_delta, owner_ty) == {
+        .Int | .Float | .Float32 | .IntN(_, _) -> true
+        .Bool | .String | .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Option(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .Named(_) | .Never | .Apply(_, _) | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .InlineRange(_, _, _) | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> false
+    }
+    if is_numeric { return owner_ty }
+    type_none()
+}
+
+// Extracts the owner type arguments when `owner_ty` is an applied generic
+// nominal (`MapIter<Count, Int>`), paired with the nominal's generic param names.
+priv sema_projection_owner_bindings: fn(type_table: Interner, type_delta: [InternerDelta], nominal: SemaRegistrationNominal, owner_ty: TypeID) -> [SemaInferenceBinding] {
+    ^bindings: [SemaInferenceBinding]{}
+    if types_view(type_table, type_delta, owner_ty) == .Apply(_, args) {
+        if args.len() == nominal.generic_params.len() {
+            loop index in 0..<args.len() {
+                bindings.push(SemaInferenceBinding{name: "{nominal.generic_params[index].name}", ty: args[index], source: "owner type argument"})
+            }
+        }
+    }
+    bindings
+}
+
+priv sema_projection_lookup_concrete_nominal: fn(type_delta: ^[InternerDelta], graph: SemaRegistrationGraph, caller: Int, nominal: SemaRegistrationNominal, owner_ty: TypeID, member: String, depth: Int) -> SemaProjectionLookup {
+    owner_bindings: sema_projection_owner_bindings(graph.interner, type_delta, nominal, owner_ty)
+    owner_generics: [loop param in nominal.generic_params { TGenericParam{name: "{param.name}", bounds: [SymbolID]{}} }]
+    ^found_traits: [SymbolID]{}
+    ^found_names: [String]{}
+    ^found_types: [TypeID]{}
+
+    // 1. Top-level `impl Owner.Trait { ... }` rows across the graph.
+    loop module_index in 0..<graph.modules.len() {
+        loop impl_index in 0..<graph.modules[module_index].impls.len() {
+            target_matches: sema_type_graph_impl_matches_nominal(^type_delta, graph, graph.modules[module_index].impls[impl_index], nominal) ?? skip
+            if !target_matches { skip }
+            ^trait_id: SymbolID{id: U32{0}}
+            ^trait_name: ""
+            if graph.modules[module_index].impls[impl_index].trait_symbol == .Val(ts) {
+                trait_id = ts.id
+                trait_name = "{ts.name}"
+            } else if graph.modules[module_index].impls[impl_index].trait_name == .Val(tname) {
+                if sema_type_builtin_trait_symbol(tname) == .Val(bs) {
+                    trait_id = bs.id
+                    trait_name = "{bs.name}"
+                } else if sema_type_graph_trait_symbol_at(^type_delta, graph, module_index, tname) == .Val(gs) {
+                    trait_id = gs.id
+                    trait_name = "{gs.name}"
+                } else {
+                    skip
+                }
+            } else {
+                skip
+            }
+            if sema_projection_symbol_in(found_traits, trait_id) { skip }
+            ^resolved_id: type_none()
+            assoc_count: graph.modules[module_index].impls[impl_index].associated_types.len()
+            loop assoc_index in 0..<assoc_count {
+                if graph.modules[module_index].impls[impl_index].associated_types[assoc_index].symbol.name != member { skip }
+                resolved_id = sema_type_resolve_declared_with_generics(^type_delta, graph, graph.modules[module_index].impls[impl_index].associated_types[assoc_index].ty, graph.modules[module_index].impls[impl_index].source_module_identity, owner_generics)
+                break
+            }
+            if type_is_none(resolved_id) {
+                method_count: graph.modules[module_index].impls[impl_index].methods.len()
+                loop method_index in 0..<method_count {
+                    mname: sema_graph_name_text(graph, graph.modules[module_index].impls[impl_index].methods[method_index].declaration.name)
+                    if sema_owned_failure_binds(graph.interner, type_delta, trait_name, member, mname) {
+                        ret_id: if graph.modules[module_index].impls[impl_index].methods[method_index].declaration.return_type == .Val(each_type) { types_intern_syntax(graph.interner, ^type_delta, each_type) } else { type_none() }
+                        resolved_id = sema_type_resolve_failure(^type_delta, graph, ret_id, graph.modules[module_index].impls[impl_index].source_module_identity)
+                        break
+                    }
+                    if owned_trait(trait_name) == .Val(owned) && owned.contract == .Operator(hook, op_result) && hook == mname {
+                        if member == "Rhs" && graph.modules[module_index].impls[impl_index].methods[method_index].declaration.params.len() >= 2 {
+                            rhs_raw: types_intern_syntax(graph.interner, ^type_delta, graph.modules[module_index].impls[impl_index].methods[method_index].declaration.params[1].ty)
+                            resolved_id = sema_type_resolve_declared_with_generics(^type_delta, graph, rhs_raw, graph.modules[module_index].impls[impl_index].source_module_identity, owner_generics)
+                            break
+                        }
+                        if member == "Output" && op_result == None {
+                            if graph.modules[module_index].impls[impl_index].methods[method_index].declaration.return_type == .Val(out_ty) {
+                                out_raw: types_intern_syntax(graph.interner, ^type_delta, out_ty)
+                                resolved_id = sema_type_resolve_declared_with_generics(^type_delta, graph, out_raw, graph.modules[module_index].impls[impl_index].source_module_identity, owner_generics)
+                                break
+                            }
+                        }
+                    }
+                }
+            }
+            if type_is_none(resolved_id) { skip }
+            if owner_bindings.len() > 0 {
+                resolved_id = sema_projection_substitute_and_normalize(^type_delta, graph, caller, resolved_id, owner_bindings, [TGenericParam]{}, depth + 1)
+            }
+            found_traits.push(trait_id)
+            found_names.push(trait_name)
+            found_types.push(resolved_id)
+        }
+    }
+
+    // 2. Inline `impl Trait { ... }` blocks inside the nominal declaration.
+    if nominal.source == .SourceAST(item) {
+        loop block in sema_registration_item_trait_blocks(item) {
+            block_trait_name: sema_graph_name_text(graph, block.trait_name)
+            ^trait_id: SymbolID{id: U32{0}}
+            ^trait_name: block_trait_name
+            if sema_checked_trait_nominal_row(^type_delta, graph, nominal.symbol.module_identity, block_trait_name) == .Val(trow) {
+                trait_id = graph.modules[trow.module_index].nominals[trow.row].symbol.id
+                trait_name = "{graph.modules[trow.module_index].nominals[trow.row].symbol.name}"
+            } else if sema_type_builtin_trait_symbol(block_trait_name) == .Val(bs) {
+                trait_id = bs.id
+                trait_name = "{bs.name}"
+            } else {
+                skip
+            }
+            if sema_projection_symbol_in(found_traits, trait_id) { skip }
+            ^resolved_id: type_none()
+            loop associated in block.assoc_type_impls {
+                if sema_graph_name_text(graph, associated.name) != member { skip }
+                raw_id: types_intern_syntax(graph.interner, ^type_delta, associated.ty)
+                resolved_id = sema_type_resolve_declared_with_generics(^type_delta, graph, raw_id, nominal.symbol.module_identity, owner_generics)
+                break
+            }
+            if type_is_none(resolved_id) {
+                loop method in block.methods {
+                    mname: sema_graph_name_text(graph, method.name)
+                    if sema_owned_failure_binds(graph.interner, type_delta, trait_name, member, mname) {
+                        ret_id: if method.return_type == .Val(each_type) { types_intern_syntax(graph.interner, ^type_delta, each_type) } else { type_none() }
+                        resolved_id = sema_type_resolve_failure(^type_delta, graph, ret_id, nominal.symbol.module_identity)
+                        break
+                    }
+                    if owned_trait(trait_name) == .Val(owned) && owned.contract == .Operator(hook, op_result) && hook == mname {
+                        if member == "Rhs" && method.params.len() >= 2 {
+                            rhs_raw: types_intern_syntax(graph.interner, ^type_delta, method.params[1].ty)
+                            resolved_id = sema_type_resolve_declared_with_generics(^type_delta, graph, rhs_raw, nominal.symbol.module_identity, owner_generics)
+                            break
+                        }
+                        if member == "Output" && op_result == None {
+                            if method.return_type == .Val(out_ty) {
+                                out_raw: types_intern_syntax(graph.interner, ^type_delta, out_ty)
+                                resolved_id = sema_type_resolve_declared_with_generics(^type_delta, graph, out_raw, nominal.symbol.module_identity, owner_generics)
+                                break
+                            }
+                        }
+                    }
+                }
+            }
+            if type_is_none(resolved_id) { skip }
+            if owner_bindings.len() > 0 {
+                resolved_id = sema_projection_substitute_and_normalize(^type_delta, graph, caller, resolved_id, owner_bindings, [TGenericParam]{}, depth + 1)
+            }
+            found_traits.push(trait_id)
+            found_names.push(trait_name)
+            found_types.push(resolved_id)
+        }
+    }
+
+    if found_traits.len() == 0 { return SemaProjectionLookup.Missing }
+    if found_traits.len() > 1 {
+        return SemaProjectionLookup.Ambiguous{first_trait: "{found_names[0]}", second_trait: "{found_names[1]}"}
+    }
+    SemaProjectionLookup.Resolved{ty: found_types[0], trait_id: found_traits[0], trait_name: "{found_names[0]}"}
+}
+
+// Resolves `owner_ty.member` on a concrete owner type (`Counter`, `Int`,
+// `MapIter<Counter, Int>`, etc.). Reuses impl rows, inline trait blocks,
+// inferred failure associated types (`Iterator.Error`), and generic owner
+// substitution. Deduplicates by declaring trait identity and detects ambiguity.
+sema_projection_lookup_concrete: fn(type_delta: ^[InternerDelta], graph: SemaRegistrationGraph, caller: Int, owner_ty: TypeID, member: String, depth: Int) -> SemaProjectionLookup {
+    if depth > SEMA_PROJECTION_MAX_DEPTH { return SemaProjectionLookup.Missing }
+    scalar_assoc: sema_projection_builtin_scalar_assoc(graph.interner, type_delta, owner_ty, member)
+    if !type_is_none(scalar_assoc) {
+        add_sym: sema_type_builtin_trait_symbol("Add")
+        tid: if add_sym == .Val(s) { s.id } else { SymbolID{id: U32{0}} }
+        return SemaProjectionLookup.Resolved{ty: scalar_assoc, trait_id: tid, trait_name: "Add"}
+    }
+    nominal_row: sema_type_resolve_nominal_row_at(^type_delta, graph, owner_ty, caller) ?? return SemaProjectionLookup.Missing
+    sema_projection_lookup_concrete_nominal(^type_delta, graph, caller, graph.modules[nominal_row.module_index].nominals[nominal_row.row], owner_ty, member, depth)
+}
+
+// Normalizes one dotted projection path `name` (such as `S.Item`, `S.Item.Rhs`,
+// `B.Item`, or `Counter.Item`) step by step against `generic_params` and
+// concrete impl rows.
+sema_projection_resolve_path: fn(type_delta: ^[InternerDelta], graph: SemaRegistrationGraph, caller: Int, name: String, generic_params: [TGenericParam], depth: Int{0}) -> SemaProjectionPathResult {
+    if depth > SEMA_PROJECTION_MAX_DEPTH || !name.contains(".") {
+        return SemaProjectionPathResult.NotProjection
+    }
+    segments: name.split(".").to_list()
+    if segments.len() < 2 { return SemaProjectionPathResult.NotProjection }
+    root: segments[0]
+
+    // Case 1: Leading segment is a generic type parameter in scope.
+    if sema_type_name_is_generic(generic_params, root) {
+        env: sema_projection_collect_env(^type_delta, graph, caller, generic_params)
+        ^current: types_make(graph.interner, ^type_delta, TypeView.Named{name: "{root}"})
+        ^prefix_text: "{root}"
+        loop index in 1..<segments.len() {
+            member: segments[index]
+            if env.equalities.len() > 0 {
+                class: sema_projection_equiv_class(graph.interner, type_delta, env, current)
+                current = sema_projection_pick_canonical(graph.interner, type_delta, class, generic_params)
+            }
+            cur_rank: sema_projection_term_rank(graph.interner, type_delta, current, generic_params)
+            if cur_rank == 0 {
+                concrete: sema_projection_lookup_concrete(^type_delta, graph, caller, current, member, depth + 1)
+                if concrete == {
+                    .Resolved(ty, _, _) -> {
+                        current = ty
+                        prefix_text = "{prefix_text}.{member}"
+                    }
+                    .Ambiguous(t1, t2) -> return SemaProjectionPathResult.Ambiguous{path: "{prefix_text}.{member}", first_trait: t1, second_trait: t2}
+                    .Missing | .Abstract(_, _) -> return SemaProjectionPathResult.Missing{prefix: prefix_text, member: "{member}"}
+                }
+            } else {
+                abstract: sema_projection_lookup_abstract(^type_delta, graph, caller, current, member, generic_params)
+                if abstract == {
+                    .Abstract(_, _) -> {
+                        cur_name: type_name(types_syntax(graph.interner, type_delta, current))
+                        current = types_make(graph.interner, ^type_delta, TypeView.Named{name: "{cur_name}.{member}"})
+                        prefix_text = "{prefix_text}.{member}"
+                    }
+                    .Ambiguous(t1, t2) -> return SemaProjectionPathResult.Ambiguous{path: "{prefix_text}.{member}", first_trait: t1, second_trait: t2}
+                    .Missing -> return SemaProjectionPathResult.Missing{prefix: prefix_text, member: "{member}"}
+                    .Resolved(ty, _, _) -> {
+                        current = ty
+                        prefix_text = "{prefix_text}.{member}"
+                    }
+                }
+            }
+        }
+        if env.equalities.len() > 0 {
+            class: sema_projection_equiv_class(graph.interner, type_delta, env, current)
+            current = sema_projection_pick_canonical(graph.interner, type_delta, class, generic_params)
+        }
+        if sema_projection_term_rank(graph.interner, type_delta, current, generic_params) == 0 {
+            return SemaProjectionPathResult.Resolved{ty: current}
+        }
+        return SemaProjectionPathResult.Abstract{ty: current}
+    }
+
+    // Case 2: Concrete owner projection (`Counter.Item`, `mod.Counter.Item`,
+    // `Counter.Item.Rhs`). Find the longest prefix that resolves to a declared
+    // nominal (never shadowing module-qualified types or enum/state types, which
+    // normal lookup resolves first).
+    ^split_at: segments.len() - 1
+    loop split_at >= 1 {
+        ^prefix: "{segments[0]}"
+        loop idx in 1..<split_at { prefix = "{prefix}.{segments[idx]}" }
+        prefix_id: types_make(graph.interner, ^type_delta, TypeView.Named{name: "{prefix}"})
+        if sema_type_resolve_nominal_row_at(^type_delta, graph, prefix_id, caller) != None {
+            ^current: sema_type_graph_resolve_named(^type_delta, graph, prefix, caller)
+            ^prefix_text: prefix
+            loop idx in split_at..<segments.len() {
+                member: segments[idx]
+                concrete: sema_projection_lookup_concrete(^type_delta, graph, caller, current, member, depth + 1)
+                if concrete == {
+                    .Resolved(ty, _, _) -> {
+                        current = ty
+                        prefix_text = "{prefix_text}.{member}"
+                    }
+                    .Ambiguous(t1, t2) -> return SemaProjectionPathResult.Ambiguous{path: "{prefix_text}.{member}", first_trait: t1, second_trait: t2}
+                    .Missing | .Abstract(_, _) -> return SemaProjectionPathResult.Missing{prefix: prefix_text, member: "{member}"}
+                }
+            }
+            return SemaProjectionPathResult.Resolved{ty: current}
+        }
+        split_at -= 1
+    }
+    SemaProjectionPathResult.NotProjection
+}
+
+// Normalizes a `Named(name)` type during `sema_type_resolve_declared_rows` when
+// `name` is a generic projection or a bare generic parameter equated to another
+// type (`T == Int`, `S.Error == Never`, `B.Item == A.Item`).
+sema_projection_normalize_named: fn(type_delta: ^[InternerDelta], graph: SemaRegistrationGraph, caller: Int, name: String, ty: TypeID, generic_params: [TGenericParam]) -> TypeID {
+    if sema_type_name_is_generic(generic_params, name) {
+        if !sema_projection_has_constraints(generic_params) { return ty }
+        env: sema_projection_collect_env(^type_delta, graph, caller, generic_params)
+        if env.equalities.len() == 0 { return ty }
+        class: sema_projection_equiv_class(graph.interner, type_delta, env, ty)
+        return sema_projection_pick_canonical(graph.interner, type_delta, class, generic_params)
+    }
+    if sema_projection_is_generic_path(name, generic_params) {
+        resolved: sema_projection_resolve_path(^type_delta, graph, caller, name, generic_params, 0)
+        if resolved == {
+            .Resolved(found) -> return found
+            .Abstract(found) -> return found
+            .Ambiguous(_, _, _) | .Missing(_, _) | .NotProjection -> return ty
+        }
+    }
+    ty
+}
+
+// Validates a written dotted projection name (both generic and concrete) and
+// emits E0119 on missing member or ambiguous supplying traits. Returns true if
+// `name` was handled as a projection (valid or errored), false if not a
+// projection so normal unknown-type diagnostics run.
+sema_projection_validate_type_path: fn(type_delta: ^[InternerDelta], graph: SemaRegistrationGraph, caller: Int, name: String, generic_params: [TGenericParam], span: Span, diagnostics: ^[Diagnostic]) -> Bool {
+    if !name.contains(".") { return false }
+    resolved: sema_projection_resolve_path(^type_delta, graph, caller, name, generic_params, 0)
+    if resolved == {
+        .Resolved(_) | .Abstract(_) -> true
+        .Ambiguous(path, t1, t2) -> {
+            diagnostics.push(sema_error("E0119", span, "`{path}` is ambiguous", "both `{t1}` and `{t2}` declare that associated type on the same owner, so `{path}` does not name one unique type", "constrain the owner so only one bound supplies that associated type"))
+            true
+        }
+        .Missing(prefix, member) -> {
+            diagnostics.push(sema_error("E0119", span, "`{prefix}.{member}` names no associated type of `{prefix}`", "no bound or trait implementation on `{prefix}` declares an associated type named `{member}`", "check the associated type name or add a bound declaring `{member}` to `{prefix}`"))
+            true
+        }
+        .NotProjection -> false
+    }
+}
+
+// Whether written `name` is a valid generic or concrete associated-type
+// projection in `generic_params` (used to avoid false E0119 / E2417).
+sema_projection_path_valid: fn(type_delta: ^[InternerDelta], graph: SemaRegistrationGraph, caller: Int, name: String, generic_params: [TGenericParam]) -> Bool {
+    if !name.contains(".") { return false }
+    resolved: sema_projection_resolve_path(^type_delta, graph, caller, name, generic_params, 0)
+    resolved == .Resolved(_) || resolved == .Abstract(_)
+}
+
+// Whether `actual_resolved` (a generic projection or generic parameter) meets
+// `bound_name` through its equivalence class's direct or projected bounds.
+sema_projection_bound_satisfied: fn(type_delta: ^[InternerDelta], graph: SemaRegistrationGraph, actual_resolved: TypeID, bound_name: String, caller: Int, generic_params: [TGenericParam]) -> Bool? {
+    is_proj: if types_view(graph.interner, type_delta, actual_resolved) == .Named(name) {
+        sema_projection_is_generic_path(name, generic_params)
+    } else {
+        false
+    }
+    if !is_proj && !sema_projection_has_constraints(generic_params) { return None }
+    if !is_proj {
+        if types_view(graph.interner, type_delta, actual_resolved) == .Named(name) {
+            if !sema_type_name_is_generic(generic_params, name) { return None }
+        } else {
+            return None
+        }
+    }
+    wanted: sema_type_graph_trait_symbol_at(^type_delta, graph, caller, bound_name) ?? sema_type_builtin_trait_symbol(bound_name) ?? return None
+    bounds: sema_projection_trait_bounds_of(^type_delta, graph, caller, actual_resolved, generic_params)
+    if sema_projection_symbol_in(bounds, wanted.id) { return Val(true) }
+    loop requirer in owned_trait_requirers(bound_name) {
+        req_sym: sema_type_graph_trait_symbol_at(^type_delta, graph, caller, requirer) ?? sema_type_builtin_trait_symbol(requirer) ?? skip
+        if sema_projection_symbol_in(bounds, req_sym.id) { return Val(true) }
+    }
+    if is_proj { return Val(false) }
+    None
+}
+
+// Validates all generic constraints on a declaration (`ProjectionBound` and
+// `Equality`): checks every referenced projection/trait, rejects incompatible
+// equalities (e.g. `S.Item == Int, S.Item == String`), and enforces the occurs
+// check (`S.Item == [S.Item]`).
+sema_projection_validate_constraints: fn(type_delta: ^[InternerDelta], graph: SemaRegistrationGraph, module_identity: ModuleID, params: [TGenericParam], span: Span, diagnostics: ^[Diagnostic]) {
+    if graph.mode != .Program || !sema_projection_has_constraints(params) { return }
+    caller: sema_type_module_row(graph, module_identity)
+    loop param in params {
+        loop text in param.constraints {
+            parsed: foundation_parse_type_constraint(text) ?? skip
+            if parsed == {
+                .ProjectionBound(target_text, bound_name) -> {
+                    if target_text.contains(".") {
+                        ^_: sema_projection_validate_type_path(^type_delta, graph, caller, target_text, params, span, ^diagnostics)
+                    }
+                    if sema_type_graph_bound_symbol(^type_delta, graph, module_identity, bound_name) == .Val(resolved) {
+                        if sema_resolved_kind(graph, resolved) != SymbolKind.Trait {
+                            diagnostics.push(sema_error("E0301", span, "the generic bound `{bound_name}` is not a trait", "generic bounds refer to trait contracts", "use a trait name as the generic bound"))
+                        }
+                    } else if sema_type_bound_names_nothing(^type_delta, graph, module_identity, bound_name) {
+                        diagnostics.push(sema_function_unknown_bound(graph, module_identity, bound_name, target_text, span))
+                    }
+                }
+                .Equality(lhs_text, rhs_text) -> {
+                    if lhs_text.contains(".") {
+                        ^_: sema_projection_validate_type_path(^type_delta, graph, caller, lhs_text, params, span, ^diagnostics)
+                    }
+                    if rhs_text.contains(".") {
+                        ^_: sema_projection_validate_type_path(^type_delta, graph, caller, rhs_text, params, span, ^diagnostics)
+                    }
+                }
+            }
+        }
+    }
+    env: sema_projection_collect_env(^type_delta, graph, caller, params)
+    ^checked_seeds: [TypeID]{}
+    loop eq in env.equalities {
+        if sema_projection_list_contains(graph.interner, type_delta, checked_seeds, eq.lhs) { skip }
+        class: sema_projection_equiv_class(graph.interner, type_delta, env, eq.lhs)
+        loop m in class { checked_seeds.push(m) }
+        ^first_concrete: type_none()
+        loop member in class {
+            rank: sema_projection_term_rank(graph.interner, type_delta, member, params)
+            loop other in class {
+                if sema_projection_strictly_contains(graph.interner, type_delta, member, other, false) {
+                    left_s: type_name(types_syntax(graph.interner, type_delta, other))
+                    right_s: type_name(types_syntax(graph.interner, type_delta, member))
+                    diagnostics.push(sema_error("E0119", span, "recursive type equality `{left_s} == {right_s}`", "a type cannot equal a composite type containing itself", "remove the cyclic equality constraint"))
+                    return
+                }
+            }
+            if rank == 0 {
+                if type_is_none(first_concrete) {
+                    first_concrete = member
+                } else if !sema_projection_types_match(graph.interner, type_delta, first_concrete, member) {
+                    a_s: type_name(types_syntax(graph.interner, type_delta, first_concrete))
+                    b_s: type_name(types_syntax(graph.interner, type_delta, member))
+                    diagnostics.push(sema_error("E0119", span, "incompatible type equalities require `{a_s}` to equal `{b_s}`", "no concrete type can equal both `{a_s}` and `{b_s}` at the same time", "reconcile the equality constraints so they agree on one type"))
+                    return
+                }
+            }
+        }
+    }
+}
+
+// Substitutes `bindings` into `ty` AND resolves any associated-type projections
+// whose root was substituted (`S.Item` with `S -> Count` becomes `Int`,
+// `S.Item.Output` becomes `Int`, `S.Item` with `S -> U` becomes `U.Item`
+// normalized under `lexical_generic_params`).
+sema_projection_substitute_and_normalize: fn(type_delta: ^[InternerDelta], graph: SemaRegistrationGraph, caller: Int, ty: TypeID, bindings: [SemaInferenceBinding], lexical_generic_params: [TGenericParam], depth: Int{0}) -> TypeID {
+    if depth > SEMA_PROJECTION_MAX_DEPTH || type_is_none(ty) { return ty }
+    if types_view(graph.interner, type_delta, ty) == {
+        .Named(name) -> {
+            if !name.contains(".") {
+                if sema_inference_binding_at(bindings, name) == .Val(found) {
+                    return sema_type_resolve_declared_recursive(^type_delta, graph, found.ty, caller, lexical_generic_params)
+                }
+                return sema_projection_normalize_named(^type_delta, graph, caller, name, ty, lexical_generic_params)
+            }
+            segments: name.split(".").to_list()
+            root: segments[0]
+            if sema_inference_binding_at(bindings, root) == .Val(bound) {
+                ^current: sema_type_resolve_declared_recursive(^type_delta, graph, bound.ty, caller, lexical_generic_params)
+                loop idx in 1..<segments.len() {
+                    member: segments[idx]
+                    cur_is_abstract: if types_view(graph.interner, type_delta, current) == .Named(cur_name) {
+                        sema_type_name_is_generic(lexical_generic_params, cur_name) || sema_projection_is_generic_path(cur_name, lexical_generic_params)
+                    } else {
+                        false
+                    }
+                    if cur_is_abstract {
+                        cur_text: type_name(types_syntax(graph.interner, type_delta, current))
+                        proj_name: "{cur_text}.{member}"
+                        proj_ty: types_make(graph.interner, ^type_delta, TypeView.Named{name: "{proj_name}"})
+                        current = sema_projection_normalize_named(^type_delta, graph, caller, proj_name, proj_ty, lexical_generic_params)
+                    } else {
+                        looked: sema_projection_lookup_concrete(^type_delta, graph, caller, current, member, depth + 1)
+                        if looked == .Resolved(next_ty, _, _) {
+                            current = sema_type_resolve_declared_recursive(^type_delta, graph, next_ty, caller, lexical_generic_params)
+                        } else {
+                            return ty
+                        }
+                    }
+                }
+                return current
+            }
+            sema_projection_normalize_named(^type_delta, graph, caller, name, ty, lexical_generic_params)
+        }
+        .List(inner) -> {
+            next: sema_projection_substitute_and_normalize(^type_delta, graph, caller, inner, bindings, lexical_generic_params, depth + 1)
+            if next.id == inner.id { return ty }
+            types_make(graph.interner, ^type_delta, TypeView.List{element: next})
+        }
+        .Shared(inner) -> {
+            next: sema_projection_substitute_and_normalize(^type_delta, graph, caller, inner, bindings, lexical_generic_params, depth + 1)
+            if next.id == inner.id { return ty }
+            types_make(graph.interner, ^type_delta, TypeView.Shared{inner: next})
+        }
+        .Option(inner) -> {
+            next: sema_projection_substitute_and_normalize(^type_delta, graph, caller, inner, bindings, lexical_generic_params, depth + 1)
+            if next.id == inner.id { return ty }
+            types_make(graph.interner, ^type_delta, TypeView.Option{inner: next})
+        }
+        .Map(key, key_span, value) -> {
+            k: sema_projection_substitute_and_normalize(^type_delta, graph, caller, key, bindings, lexical_generic_params, depth + 1)
+            v: sema_projection_substitute_and_normalize(^type_delta, graph, caller, value, bindings, lexical_generic_params, depth + 1)
+            if k.id == key.id && v.id == value.id { return ty }
+            types_make(graph.interner, ^type_delta, TypeView.Map{key: k, key_span: key_span, value: v})
+        }
+        .Result(ok, err) -> {
+            o: sema_projection_substitute_and_normalize(^type_delta, graph, caller, ok, bindings, lexical_generic_params, depth + 1)
+            e: sema_projection_substitute_and_normalize(^type_delta, graph, caller, err, bindings, lexical_generic_params, depth + 1)
+            if o.id == ok.id && e.id == err.id { return ty }
+            types_make(graph.interner, ^type_delta, TypeView.Result{ok: o, err: e})
+        }
+        .Apply(head, args) -> {
+            next_args: [loop arg in args { sema_projection_substitute_and_normalize(^type_delta, graph, caller, arg, bindings, lexical_generic_params, depth + 1) }]
+            types_make(graph.interner, ^type_delta, TypeView.Apply{name: head, args: next_args})
+        }
+        .Tuple(fields) -> {
+            next_fields: [loop field in fields { TypeIDTupleField{name: "{field.name}", ty: sema_projection_substitute_and_normalize(^type_delta, graph, caller, field.ty, bindings, lexical_generic_params, depth + 1)} }]
+            types_make(graph.interner, ^type_delta, TypeView.Tuple{fields: next_fields})
+        }
+        .Union(members) -> {
+            next_members: [loop member in members { sema_projection_substitute_and_normalize(^type_delta, graph, caller, member, bindings, lexical_generic_params, depth + 1) }]
+            types_make(graph.interner, ^type_delta, TypeView.Union{members: next_members})
+        }
+        .Fn(params, ret, effects, contract, metadata, provenance) -> {
+            next_params: [loop param in params { sema_projection_substitute_and_normalize(^type_delta, graph, caller, param, bindings, lexical_generic_params, depth + 1) }]
+            next_ret: if !type_is_none(ret) { sema_projection_substitute_and_normalize(^type_delta, graph, caller, ret, bindings, lexical_generic_params, depth + 1) } else { type_none() }
+            types_make(graph.interner, ^type_delta, TypeView.Fn{params: next_params, ret: next_ret, effect_bound: effects, param_contract: contract, call_metadata: metadata, return_view_provenance: provenance})
+        }
+        .FixedList(elem, len) -> {
+            next: sema_projection_substitute_and_normalize(^type_delta, graph, caller, elem, bindings, lexical_generic_params, depth + 1)
+            if next.id == elem.id { return ty }
+            types_make(graph.interner, ^type_delta, TypeView.FixedList{elem: next, len: len})
+        }
+        .InlineRange(base, lo, hi) -> {
+            next: sema_projection_substitute_and_normalize(^type_delta, graph, caller, base, bindings, lexical_generic_params, depth + 1)
+            if next.id == base.id { return ty }
+            types_make(graph.interner, ^type_delta, TypeView.InlineRange{base: next, lo: lo, hi: hi})
+        }
+        .Tagged(marker, inner) -> {
+            next: sema_projection_substitute_and_normalize(^type_delta, graph, caller, inner, bindings, lexical_generic_params, depth + 1)
+            if next.id == inner.id { return ty }
+            types_make(graph.interner, ^type_delta, TypeView.Tagged{marker: marker, inner: next})
+        }
+        .Case(case_name, payload) -> {
+            next: sema_projection_substitute_and_normalize(^type_delta, graph, caller, payload, bindings, lexical_generic_params, depth + 1)
+            if next.id == payload.id { return ty }
+            types_make(graph.interner, ^type_delta, TypeView.Case{name: case_name, payload: next})
+        }
+        .Quantity(base, dimension) -> {
+            next: sema_projection_substitute_and_normalize(^type_delta, graph, caller, base, bindings, lexical_generic_params, depth + 1)
+            if next.id == base.id { return ty }
+            types_make(graph.interner, ^type_delta, TypeView.Quantity{base: next, dimension: dimension})
+        }
+        .Int | .Float | .Bool | .String | .Char | .Never | .TraitObject(_) | .IntN(_, _) | .Float32 | .Measure(_) -> ty
+    }
+}
+
+// Rewrites dotted projection roots (`S.Item` -> `S#callee.Item`) when
+// `renames` renames a callee type parameter that shadows a caller's parameter.
+sema_projection_rename_roots: fn(type_table: Interner, type_delta: ^[InternerDelta], ty: TypeID, renames: [SemaInferenceBinding]) -> TypeID {
+    if renames.len() == 0 || type_is_none(ty) { return ty }
+    if types_view(type_table, type_delta, ty) == {
+        .Named(name) -> {
+            if !name.contains(".") { return ty }
+            parts: name.split_once(".") ?? return ty
+            if sema_inference_binding_at(renames, parts.before) == .Val(rename) {
+                if types_view(type_table, type_delta, rename.ty) == .Named(new_root) {
+                    return types_make(type_table, ^type_delta, TypeView.Named{name: "{new_root}.{parts.after}"})
+                }
+            }
+            ty
+        }
+        .List(inner) -> {
+            next: sema_projection_rename_roots(type_table, ^type_delta, inner, renames)
+            if next.id == inner.id { return ty }
+            types_make(type_table, ^type_delta, TypeView.List{element: next})
+        }
+        .Shared(inner) -> {
+            next: sema_projection_rename_roots(type_table, ^type_delta, inner, renames)
+            if next.id == inner.id { return ty }
+            types_make(type_table, ^type_delta, TypeView.Shared{inner: next})
+        }
+        .Option(inner) -> {
+            next: sema_projection_rename_roots(type_table, ^type_delta, inner, renames)
+            if next.id == inner.id { return ty }
+            types_make(type_table, ^type_delta, TypeView.Option{inner: next})
+        }
+        .Map(key, key_span, value) -> {
+            k: sema_projection_rename_roots(type_table, ^type_delta, key, renames)
+            v: sema_projection_rename_roots(type_table, ^type_delta, value, renames)
+            if k.id == key.id && v.id == value.id { return ty }
+            types_make(type_table, ^type_delta, TypeView.Map{key: k, key_span: key_span, value: v})
+        }
+        .Result(ok, err) -> {
+            o: sema_projection_rename_roots(type_table, ^type_delta, ok, renames)
+            e: sema_projection_rename_roots(type_table, ^type_delta, err, renames)
+            if o.id == ok.id && e.id == err.id { return ty }
+            types_make(type_table, ^type_delta, TypeView.Result{ok: o, err: e})
+        }
+        .Apply(head, args) -> {
+            next_args: [loop arg in args { sema_projection_rename_roots(type_table, ^type_delta, arg, renames) }]
+            types_make(type_table, ^type_delta, TypeView.Apply{name: head, args: next_args})
+        }
+        .Tuple(fields) -> {
+            next_fields: [loop field in fields { TypeIDTupleField{name: "{field.name}", ty: sema_projection_rename_roots(type_table, ^type_delta, field.ty, renames)} }]
+            types_make(type_table, ^type_delta, TypeView.Tuple{fields: next_fields})
+        }
+        .Union(members) -> {
+            next_members: [loop member in members { sema_projection_rename_roots(type_table, ^type_delta, member, renames) }]
+            types_make(type_table, ^type_delta, TypeView.Union{members: next_members})
+        }
+        .Fn(params, ret, effects, contract, metadata, provenance) -> {
+            next_params: [loop param in params { sema_projection_rename_roots(type_table, ^type_delta, param, renames) }]
+            next_ret: if !type_is_none(ret) { sema_projection_rename_roots(type_table, ^type_delta, ret, renames) } else { type_none() }
+            types_make(type_table, ^type_delta, TypeView.Fn{params: next_params, ret: next_ret, effect_bound: effects, param_contract: contract, call_metadata: metadata, return_view_provenance: provenance})
+        }
+        .FixedList(elem, len) -> {
+            next: sema_projection_rename_roots(type_table, ^type_delta, elem, renames)
+            if next.id == elem.id { return ty }
+            types_make(type_table, ^type_delta, TypeView.FixedList{elem: next, len: len})
+        }
+        .InlineRange(base, lo, hi) -> {
+            next: sema_projection_rename_roots(type_table, ^type_delta, base, renames)
+            if next.id == base.id { return ty }
+            types_make(type_table, ^type_delta, TypeView.InlineRange{base: next, lo: lo, hi: hi})
+        }
+        .Tagged(marker, inner) -> {
+            next: sema_projection_rename_roots(type_table, ^type_delta, inner, renames)
+            if next.id == inner.id { return ty }
+            types_make(type_table, ^type_delta, TypeView.Tagged{marker: marker, inner: next})
+        }
+        .Case(case_name, payload) -> {
+            next: sema_projection_rename_roots(type_table, ^type_delta, payload, renames)
+            if next.id == payload.id { return ty }
+            types_make(type_table, ^type_delta, TypeView.Case{name: case_name, payload: next})
+        }
+        .Quantity(base, dimension) -> {
+            next: sema_projection_rename_roots(type_table, ^type_delta, base, renames)
+            if next.id == base.id { return ty }
+            types_make(type_table, ^type_delta, TypeView.Quantity{base: next, dimension: dimension})
+        }
+        .Int | .Float | .Bool | .String | .Char | .Never | .TraitObject(_) | .IntN(_, _) | .Float32 | .Measure(_) -> ty
+    }
+}
+
+// Whether `ty` mentions an associated-type projection whose root is one of the
+// callee's `type_params` not yet bound in `bindings`.
+sema_projection_mentions_unbound: fn(type_table: Interner, type_delta: [InternerDelta], ty: TypeID, type_params: [SemaInferenceTypeParam], bindings: [SemaInferenceBinding]) -> Bool {
+    if type_is_none(ty) { return false }
+    if types_view(type_table, type_delta, ty) == {
+        .Named(name) -> {
+            if !name.contains(".") { return false }
+            root: foundation_type_constraint_root(name)
+            is_callee: loop p in type_params { if p.name == root { break true } } ?? false
+            is_callee && sema_inference_binding_at(bindings, root) == None
+        }
+        .List(inner) | .Shared(inner) | .Option(inner) | .FixedList(inner, _) | .InlineRange(inner, _, _) | .Tagged(_, inner) | .Case(_, inner) | .Quantity(inner, _) -> sema_projection_mentions_unbound(type_table, type_delta, inner, type_params, bindings)
+        .Map(k, _, v) | .Result(k, v) -> sema_projection_mentions_unbound(type_table, type_delta, k, type_params, bindings) || sema_projection_mentions_unbound(type_table, type_delta, v, type_params, bindings)
+        .Apply(_, args) -> {
+            loop arg in args { if sema_projection_mentions_unbound(type_table, type_delta, arg, type_params, bindings) { return true } }
+            false
+        }
+        .Tuple(fields) -> {
+            loop field in fields { if sema_projection_mentions_unbound(type_table, type_delta, field.ty, type_params, bindings) { return true } }
+            false
+        }
+        .Union(members) -> {
+            loop member in members { if sema_projection_mentions_unbound(type_table, type_delta, member, type_params, bindings) { return true } }
+            false
+        }
+        .Fn(params, ret, _, _, _, _) -> {
+            loop param in params { if sema_projection_mentions_unbound(type_table, type_delta, param, type_params, bindings) { return true } }
+            sema_projection_mentions_unbound(type_table, type_delta, ret, type_params, bindings)
+        }
+        .Int | .Float | .Bool | .String | .Char | .Never | .TraitObject(_) | .IntN(_, _) | .Float32 | .Measure(_) -> false
+    }
+}

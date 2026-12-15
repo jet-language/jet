@@ -16,7 +16,6 @@ use {
     files: core.files
     sys: core.sys
     random: core.math.random
-    core.time.[Clock]
     crypto: core.crypto
     json: core.encoding.json
     rt: jet.runtime.encoding
@@ -1967,13 +1966,48 @@ WorldClock: struct {
         /// })
         /// true // => true
         /// ```
-        monotonic_ns: fn(self) -> Int { self.world.now() * 1000000 }
+        monotonic_ns: fn(self) -> Int { world_rt.world_monotonic_ns(self.world) }
+
+        /// Parks on the deterministic world's timer queue for `nanos` nanoseconds.
+        ///
+        /// ```jet
+        /// world(fn(w: DeterministicWorld) {
+        ///     clock: WorldClock{world: w}
+        ///     clock.sleep_ns(0)
+        /// })
+        /// true // => true
+        /// ```
+        sleep_ns: fn(self, nanos: Int) { world_rt.world_sleep_ns(self.world, nanos) }
+    }
+}
+
+priv WorldRand: struct {
+    world: DeterministicWorld,
+
+    impl effects.Rand {
+        next_int: fn(self, bound: Int) -> Int {
+            if bound <= 1 { return 0 }
+            world_rt.world_rng_next(self.world) %% bound
+        }
+
+        next_bytes: fn(self, count: Int) -> [U8]? {
+            if count <= 0 { return Val([U8]{}) }
+            world_rt.world_reject_entropy()
+            None
+        }
     }
 }
 
 /// Runs `body` once in a fresh deterministic world; returns when the world's
 /// tasks are idle.
-world: fn(body: fn(DeterministicWorld)) { world_rt.world(body) }
+world: fn(body: fn(DeterministicWorld)) {
+    action: body.copy()
+    world_rt.world(fn(w: DeterministicWorld) {
+        #Context(Time: WorldClock{world: w}, Rand: WorldRand{world: w}) {
+            action(w)
+        }
+    })
+}
 
 /// Return the status label of `comparison`.
 ///

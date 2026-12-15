@@ -106,191 +106,8 @@ unix_ns: fn() -[Time]> Int {
     now_utc().to_unix_ns() !! panic("the wall clock is outside the Unix nanosecond range")
 }
 
-// Manual clocks own their timeline. Semantic copies call __fork; observers
-// deliberately retain the shared state so a caller's later tick remains live.
-// System clocks use the raw host monotonic epoch, not world/replay selection;
-// their labeled state keeps the elapsed sample and millisecond offset distinct.
-priv ClockState: enum {
-    Manual(Int),
-    System(started_ns: Int, offset_ms: Int),
-}
-
-/// A millisecond clock: a manual one moves only when told, a system one
-/// follows the host monotonic clock.
-Clock: struct {
-    state: Shared<ClockState>,
-
-    /// A manual clock reading `seed` milliseconds until a call moves it.
-    ///
-    /// ```jet
-    /// Clock.new(100).now() // => 100
-    /// ```
-    new: fn(seed: Int) -> Clock { Clock{state: Shared{ClockState.Manual(seed)}} }
-
-    /// A clock that follows the host monotonic clock, starting at 0 ms.
-    ///
-    /// ```jet
-    /// Clock.system().now() >= 0 // => true
-    /// ```
-    system: fn() -[Time]> Clock {
-        Clock{state: Shared{ClockState.System{started_ns: rt.clock_mono_ns(), offset_ms: 0}}}
-    }
-
-    /// The current reading in milliseconds.
-    ///
-    /// ```jet
-    /// clock: Clock.new(5)
-    /// clock.now() // => 5
-    /// ```
-    now: fn(self) -> Int {
-        guard: self.state.guard_read()
-        clock_state_now(guard.value)
-    }
-
-    /// Sets a manual clock to `value`; a system clock never moves backward.
-    ///
-    /// ```jet
-    /// ^clock: Clock.new(5)
-    /// clock.set(40)
-    /// clock.now() // => 40
-    /// ```
-    set: fn(^self, value: Int) {
-        ^guard: self.state.guard_edit()
-        if guard.value == {
-            .Manual(_) -> { guard.value = ClockState.Manual(value) }
-            .System(_, _) -> {
-                current: clock_state_now(guard.value)
-                started: rt.clock_mono_ns()
-                offset: if value > current { value } else { current }
-                guard.value = ClockState.System{started_ns: started, offset_ms: offset}
-            }
-        }
-    }
-
-    /// Moves the clock `millis` forward, saturating, and returns the new reading.
-    ///
-    /// ```jet
-    /// ^clock: Clock.new(100)
-    /// clock.tick(25) // => 125
-    /// ```
-    tick: fn(^self, millis: Int) -> Int {
-        next: saturating_add_ns(self.now(), millis)
-        self.set(next)
-        self.now()
-    }
-
-    /// Sets the clock to `to_ms` and returns the new reading.
-    ///
-    /// ```jet
-    /// ^clock: Clock.new(100)
-    /// clock.advance(10) // => 10
-    /// ```
-    advance: fn(^self, to_ms: Int) -> Int {
-        self.set(to_ms)
-        self.now()
-    }
-
-    /// Moves the clock forward by `duration`'s whole milliseconds without
-    /// sleeping and returns the new reading.
-    ///
-    /// ```jet
-    /// ^clock: Clock.new(100)
-    /// clock.wait(duration_ms(250)) // => 350
-    /// ```
-    wait: fn(^self, duration: Duration) -> Int {
-        next: saturating_add_ns(self.now(), duration_whole_ms(duration))
-        self.set(next)
-        self.now()
-    }
-
-    __observer: fn(self) -> __ClockObserver { __ClockObserver{state: self.state.copy()} }
-
-    // Borrow, do not semantically copy, the input to its own copy route.
-    // System rebase order is fresh start then original-state snapshot.
-    __fork: fn(self) -> Clock {
-        guard: self.state.guard_read()
-        if guard.value == {
-            .Manual(now_value) -> Clock.new(now_value)
-            .System(_, _) -> {
-                started: rt.clock_mono_ns()
-                offset: clock_state_now(guard.value)
-                Clock{state: Shared{ClockState.System{started_ns: started, offset_ms: offset}}}
-            }
-        }
-    }
-
-    __show: fn(self) -> String { "Clock {{ now: {self.now()} }}" }
-
-    __now: fn() -[Time]> Instant { instant() }
-
-    impl Equatable {
-        // Equality compares stored timelines, never an effectful host sample.
-        /// Whether both clocks hold the same stored timeline.
-        ///
-        /// ```jet
-        /// Clock.new(4).equal(Clock.new(4)) // => true
-        /// Clock.new(4).equal(Clock.new(5)) // => false
-        /// ```
-        equal: fn(self, rhs: Clock) -> Bool {
-            left: self.state.guard_read()
-            right: rhs.state.guard_read()
-            if left.value == {
-                .Manual(value) -> if right.value == {
-                    .Manual(other) -> value == other
-                    .System(_, _) -> false
-                }
-                .System(started_ns, offset_ms) -> if right.value == {
-                    .Manual(_) -> false
-                    .System(other_started_ns, other_offset_ms) -> started_ns == other_started_ns && offset_ms == other_offset_ms
-                }
-            }
-        }
-    }
-
-    // A Clock renders its current reading, never its shared state cell.
-    impl Display {
-        /// The current reading as `Clock { now: N }`.
-        ///
-        /// ```jet
-        /// Clock.new(5).display() // => Clock { now: 5 }
-        /// ```
-        display: fn(self) -> String { self.__show() }
-    }
-
-    impl Debug {
-        /// The same text as `display`.
-        ///
-        /// ```jet
-        /// clock: Clock.new(5)
-        /// clock.debug() // => Clock { now: 5 }
-        /// ```
-        debug: fn(^^self) -> String { self.__show() }
-    }
-}
-
-priv __ClockObserver: struct {
-    state: Shared<ClockState>,
-
-    now: fn(self) -> Int {
-        guard: self.state.guard_read()
-        clock_state_now(guard.value)
-    }
-}
-
-priv clock_state_now: fn(state: ClockState) -> Int {
-    if state == {
-        .Manual(value) -> value
-        .System(started_ns, offset_ms) -> {
-            elapsed_ns: rt.clock_mono_ns() - started_ns
-            elapsed_ms: civil_clamp(elapsed_ns /% 1000000, 0, time_int_max())
-            saturating_add_ns(offset_ms, elapsed_ms)
-        }
-    }
-}
-
 /// The rule an expiring value's method calls are heard by: its payload is
-/// read only through the fallible `get(clock)`, so `force` is refused
-/// (E0511).
+/// read only through the fallible `get()`, so `force` is refused (E0511).
 ExpiryChecked: struct {
     impl Marker {
         sites: [.Type],
@@ -318,14 +135,14 @@ priv ExpiringForce: struct {
         what: fn(self) -> String { "`ExpiringValue.force` bypasses expiry checking" }
 
         why: fn(self) -> String {
-            "TTL-wrapped values must use fallible `get(clock)` so expired access is handled explicitly"
+            "TTL-wrapped values must use fallible `get()` so expired access is handled explicitly"
         }
 
-        fix: fn(self) -> String { "Use `.get(clock)` and handle `Expired`" }
+        fix: fn(self) -> String { "Use `.get()` and handle `Expired`" }
     }
 }
 
-// Payloads remain owned; an explicit caller clock determines access.
+// Payloads remain owned; the ambient `Time` effect determines expiry.
 // Main's owner-approved private-field correction keeps deadline mutation out
 // of the public API; payload access always checks the strict expiry boundary.
 #[!Debug, ExpiryChecked]
@@ -333,47 +150,64 @@ ExpiringValue: struct<T> {
     value: T,
     deadline_ms: Int,
 
-    /// Wraps `value` with a deadline `ttl` after `clock`'s reading.
+    /// Wraps `value` with a deadline `ttl` after the ambient clock's reading.
     ///
     /// ```jet
-    /// cached: ExpiringValue.new("fresh", duration_ms(5), Clock.new(100))
-    /// cached.expires_at_ms() // => 105
+    /// ^deadline: 0
+    /// #Context(Time: effects.FixedClock{at_ms: 100}) {
+    ///     deadline = ExpiringValue.new("fresh", duration_ms(5)).expires_at_ms()
+    /// }
+    /// deadline // => 105
     /// ```
-    new: fn<V>(value: V, ttl: Duration, clock: Clock) -> ExpiringValue<V> {
-        ExpiringValue<V>{value: value.copy(), deadline_ms: __expiry_deadline(clock.now(), ttl)}
+    new: fn<V>(value: V, ttl: Duration) -[Time]> ExpiringValue<V> {
+        ExpiringValue<V>{value: value.copy(), deadline_ms: __expiry_deadline(effects.Time.now_ms(), ttl)}
     }
 
-    /// The payload while `clock` reads at or before the deadline, else `Expired`.
+    /// The payload while the ambient clock reads at or before the deadline, else `Expired`.
     ///
     /// ```jet
-    /// ^clock: Clock.new(100)
-    /// cached: ExpiringValue.new("fresh", duration_ms(5), clock)
-    /// on_time: cached.get(clock) !! "gone"
-    /// clock.tick(6)
+    /// clock: effects.SteppingClock.new(100)
+    /// ^on_time: ""
+    /// ^after: ""
+    /// #Context(Time: clock) {
+    ///     cached: ExpiringValue.new("fresh", duration_ms(5))
+    ///     on_time = cached.get() !! "gone"
+    ///     _: clock.tick(6)
+    ///     after = cached.get() !! "gone"
+    /// }
     /// on_time // => fresh
-    /// cached.get(clock) !! "gone" // => gone
+    /// after // => gone
     /// ```
-    get: fn(self, clock: Clock) -> T Expired! {
-        if clock.now() > self.deadline_ms { return Err(Expired{}) }
+    get: fn(self) -[Time]> T Expired! {
+        if effects.Time.now_ms() > self.deadline_ms { return Err(Expired{}) }
         Ok(self.value.copy())
     }
 
-    /// Whether `clock` reads at or before the deadline.
+    /// Whether the ambient clock reads at or before the deadline.
     ///
     /// ```jet
-    /// ^clock: Clock.new(100)
-    /// cached: ExpiringValue.new(7, duration_ms(5), clock)
-    /// on_time: cached.is_valid(clock)
-    /// clock.tick(6)
+    /// clock: effects.SteppingClock.new(100)
+    /// ^on_time: false
+    /// ^after: true
+    /// #Context(Time: clock) {
+    ///     cached: ExpiringValue.new(7, duration_ms(5))
+    ///     on_time = cached.is_valid()
+    ///     _: clock.tick(6)
+    ///     after = cached.is_valid()
+    /// }
     /// on_time // => true
-    /// cached.is_valid(clock) // => false
+    /// after // => false
     /// ```
-    is_valid: fn(self, clock: Clock) -> Bool { clock.now() <= self.deadline_ms }
+    is_valid: fn(self) -[Time]> Bool { effects.Time.now_ms() <= self.deadline_ms }
 
     /// The deadline in the clock's milliseconds.
     ///
     /// ```jet
-    /// ExpiringValue.new(7, duration_seconds(1), Clock.new(100)).expires_at_ms() // => 1100
+    /// ^deadline: 0
+    /// #Context(Time: effects.FixedClock{at_ms: 100}) {
+    ///     deadline = ExpiringValue.new(7, duration_seconds(1)).expires_at_ms()
+    /// }
+    /// deadline // => 1100
     /// ```
     expires_at_ms: fn(self) -> Int { self.deadline_ms }
 
@@ -384,8 +218,12 @@ ExpiringValue: struct<T> {
         /// The deadline, never the payload.
         ///
         /// ```jet
-        /// held: ExpiringValue.new("secret", duration_ms(5), Clock.new(100))
-        /// held.display() // => Expiring(deadline=105)
+        /// ^shown: ""
+        /// #Context(Time: effects.FixedClock{at_ms: 100}) {
+        ///     held: ExpiringValue.new("secret", duration_ms(5))
+        ///     shown = held.display()
+        /// }
+        /// shown // => Expiring(deadline=105)
         /// ```
         display: fn(self) -> String { self.__show() }
     }
@@ -403,79 +241,40 @@ priv duration_whole_ms: fn(duration: Duration) -> Int {
     millis
 }
 
-#Test("ExpiringValue observes original clocks and expires strictly after its deadline") {
-    ^clock: Clock.new(100)
-    cached: ExpiringValue.new("fresh", Duration{ns: 2000000}, clock)
-    clock.tick(2)
-    assert_eq(cached.get(clock) !! panic("equality must remain valid"), "fresh")
-    assert(cached.is_valid(clock))
-    clock.tick(1)
-    assert(!cached.is_valid(clock))
-    if cached.get(clock) == {
-        .Err(_) -> {}
-        .Ok(_) -> assert(false)
+#Test("ExpiringValue observes the ambient Time clock and expires strictly after its deadline") {
+    clock: effects.SteppingClock.new(100)
+    #Context(Time: clock) {
+        cached: ExpiringValue.new("fresh", Duration{ns: 2000000})
+        _: clock.tick(2)
+        assert_eq(cached.get() !! panic("equality must remain valid"), "fresh")
+        assert(cached.is_valid())
+        _: clock.tick(1)
+        assert(!cached.is_valid())
+        if cached.get() == {
+            .Err(_) -> {}
+            .Ok(_) -> assert(false)
+        }
+        assert_eq(cached.expires_at_ms(), 102)
+        assert_eq("{cached}", "Expiring(deadline=102)")
+        assert_eq(cached.display(), "Expiring(deadline=102)")
     }
-    assert_eq(cached.expires_at_ms(), 102)
-    assert_eq("{cached}", "Expiring(deadline=102)")
-    assert_eq(cached.display(), "Expiring(deadline=102)")
 }
 
 #Test("ExpiringValue zero and negative TTL preserve open expiry boundaries") {
-    clock: Clock.new(100)
-    zero: ExpiringValue.new(17, Duration{ns: 0}, clock)
-    assert_eq(zero.get(clock) !! panic("zero TTL is valid at equality"), 17)
-    negative: ExpiringValue.new(17, Duration{ns: -1000000}, clock)
-    if negative.get(clock) == {
-        .Err(_) -> {}
-        .Ok(_) -> assert(false)
+    #Context(Time: effects.FixedClock{at_ms: 100}) {
+        zero: ExpiringValue.new(17, Duration{ns: 0})
+        assert_eq(zero.get() !! panic("zero TTL is valid at equality"), 17)
+        negative: ExpiringValue.new(17, Duration{ns: -1000000})
+        if negative.get() == {
+            .Err(_) -> {}
+            .Ok(_) -> assert(false)
+        }
     }
-    high: Clock.new(time_int_max())
-    saturated: ExpiringValue.new(17, Duration{ns: 1000000}, high)
-    assert_eq(saturated.get(high) !! panic("saturated deadline remains valid"), 17)
-    assert(saturated.is_valid(high))
-}
-
-#Test("Clock equality compares stored manual and system state without sampling") {
-    manual: Clock.new(4)
-    assert(manual.equal(Clock.new(4)))
-    assert(!manual.equal(Clock.new(5)))
-    system: Clock{state: Shared{ClockState.System{started_ns: 0, offset_ms: 4}}}
-    same: Clock{state: Shared{ClockState.System{started_ns: 0, offset_ms: 4}}}
-    later: Clock{state: Shared{ClockState.System{started_ns: 1, offset_ms: 4}}}
-    shifted: Clock{state: Shared{ClockState.System{started_ns: 0, offset_ms: 5}}}
-    assert(system.equal(same))
-    assert(!system.equal(later))
-    assert(!system.equal(shifted))
-    assert(!system.equal(manual))
-    assert(!manual.equal(system))
-}
-
-#Test("Clock manual forks are independent while observers retain identity") {
-    ^original: Clock.new(100)
-    observer: original.__observer()
-    ^fork: original.__fork()
-    assert_eq(fork.tick(25), 125)
-    assert_eq(original.now(), 100)
-    assert_eq(observer.now(), 100)
-    assert_eq(original.advance(-10), -10)
-    assert_eq(observer.now(), -10)
-    assert_eq(fork.now(), 125)
-    assert_eq(original.wait(duration_ns(-1500000)), -11)
-    assert_eq(observer.now(), -11)
-    assert_eq(original.advance(time_int_max()), time_int_max())
-    assert_eq(original.tick(1), time_int_max())
-    assert_eq(original.advance(time_int_min()), time_int_min())
-    assert_eq(original.wait(duration_ns(-1000000)), time_int_min())
-    assert(original.equal(Clock.new(time_int_min())))
-    assert_eq(original.__show(), "Clock {{ now: -9223372036854775808 }}")
-}
-
-#Test("Clock Show and Debug keep the existing nominal rendering") {
-    value: Clock.new(5)
-    assert_eq("{value}", "Clock {{ now: 5 }}")
-    assert_eq("{value:Debug}", "Clock {{ now: 5 }}")
-    assert_eq(value.display(), "Clock {{ now: 5 }}")
-    assert_eq(value.debug(), "Clock {{ now: 5 }}")
+    #Context(Time: effects.FixedClock{at_ms: time_int_max()}) {
+        saturated: ExpiringValue.new(17, Duration{ns: 1000000})
+        assert_eq(saturated.get() !! panic("saturated deadline remains valid"), 17)
+        assert(saturated.is_valid())
+    }
 }
 
 priv time_int_min: fn() -> Int { -9223372036854775808 }

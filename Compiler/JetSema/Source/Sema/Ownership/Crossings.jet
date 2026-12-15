@@ -705,14 +705,14 @@ sema_ownership_crossing_diagnostic: fn(type_table: Interner, type_delta: [Intern
     sema_error("E1102", span, what, why, fix)
 }
 
-// Only a lambda's captures cross the HTTP handler worker boundary; a named
+// Only a lambda's captures cross a sendable worker-callback boundary; a named
 // function or callable value carries no captured state to prove.
-sema_ownership_check_http_handler_callback: fn(type_delta: ^[InternerDelta], tables: ASTTables, value: TExpr, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> Bool {
+sema_ownership_check_sendable_callback: fn(type_delta: ^[InternerDelta], tables: ASTTables, value: TExpr, crossing: SemaSendCrossing, label: String, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> Bool {
     if value.kind == .Lambda(lambda) {
         ^updated_lambda: lambda.copy()
         ^valid: true
         loop name in updated_lambda.capture_facts.mutable {
-            check.diagnostics.push(sema_ownership_crossing_concurrent_write_diagnostic(name, "HTTP handler", updated_lambda.source_span))
+            check.diagnostics.push(sema_ownership_crossing_concurrent_write_diagnostic(name, label, updated_lambda.source_span))
             valid = false
         }
         loop capture in updated_lambda.captures {
@@ -722,13 +722,13 @@ sema_ownership_check_http_handler_callback: fn(type_delta: ^[InternerDelta], tab
             }
             if mutable { skip }
             closure_taken: sema_ownership_crossing_capture_taken(^type_delta, updated_lambda, capture, environment, program, check.context.generic_params)
-            problem: sema_ownership_crossing_problem_for_name(type_delta, tables, ^check.tables_own, capture.source, capture.ty, SemaSendCrossing.HTTPHandler, closure_taken, environment, program, check.scopes, check.state, ^check.context)
+            problem: sema_ownership_crossing_problem_for_name(type_delta, tables, ^check.tables_own, capture.source, capture.ty, crossing, closure_taken, environment, program, check.scopes, check.state, ^check.context)
             if problem == .Val(found) {
-                check.diagnostics.push(sema_ownership_crossing_diagnostic(program.registration_graph.interner, type_delta, capture.source, capture.ty, found, SemaSendCrossing.HTTPHandler, updated_lambda.source_span))
+                check.diagnostics.push(sema_ownership_crossing_diagnostic(program.registration_graph.interner, type_delta, capture.source, capture.ty, found, crossing, updated_lambda.source_span))
                 valid = false
                 skip
             }
-            sema_generic_crossing_note(type_delta, capture.ty, SemaSendCrossing.HTTPHandler, sema_taskgroup_contains_name(updated_lambda.capture_facts.moved, capture.source), true, environment, program, ^check.context)
+            sema_generic_crossing_note(type_delta, capture.ty, crossing, sema_taskgroup_contains_name(updated_lambda.capture_facts.moved, capture.source), true, environment, program, ^check.context)
         }
         updated_lambda.is_move = true
         return valid
