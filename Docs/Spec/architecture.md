@@ -136,6 +136,7 @@ class and semantic home (enforced by `Tests/Guards/architecture_rows.jet`):
 | `core.collections` | Jet | `Core/Collections/Collections.jet` owns counters, heaps and bisection over arrays. |
 | `core.collections.set` | Jet | `Core/Collections/Set.jet` owns ordered unique string sets. |
 | `core.collections.iter` | Jet | `Core/Collections/Iter.jet` owns the lazy adapters over several sources: sorted merges, interleave, Cartesian products, keyed set operations, first-of-key and later-duplicate selection, `scan_emit`, and `chunk_by` runs of equal keys. |
+| `core.collections.cache` | Jet | `Core/Collections/Cache.jet` owns the bounded least-recently-used `Cache<K, V>`. |
 | `core.color` | Jet | `Core/Color/Color.jet` owns the one Core color value and its hex, HSL and other spellings. |
 | `core.compiler` | Intrinsic | `Core/Compiler/Compiler.jet` names the extension points library code runs under inside the compiler; their Meta effects are in `Core/Compiler/Meta.jet`. |
 | `core.compiler.lang` | Intrinsic | `Core/Compiler/Lang.jet` holds the closed menus of marker arguments that the compiler consults. |

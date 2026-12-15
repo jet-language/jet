@@ -617,6 +617,7 @@ The built-module inventory is a source-facing registry, not a missing-domain led
 - `core.collections`
 - `core.collections.set`
 - `core.collections.iter`
+- `core.collections.cache`
 - `core.color`
 - `core.compress`
 - `core.compress.gzip`

@@ -1,10 +1,10 @@
-// Scheduler-backed async events, shared event handle methods, and declared
+// Scheduler-backed async events, their generic handle methods, and declared
 // point lowering. Synchronous `Event<T>`, `Hook<T, R>`, `DecisionHook<T, E>`,
-// and `EventPolicy` are pure-Jet structs in `Core/Events/Events.jet`; this
-// file lowers only the remaining runtime-backed `AsyncEvent<T, E>`,
-// `DispatchReport<E>`, `EventScope`, `Subscription`, and `EventTrace` handles,
-// plus declared module points (`point`, `hook_point`, `decision_point`) and
-// the zero-cost quiet-point fast path.
+// `EventPolicy`, and the `EventScope`, `Subscription`, and `EventTrace`
+// methods are Core source in `Core/Events/Events.jet`; this file lowers only
+// the remaining runtime-backed `AsyncEvent<T, E>`, `DispatchReport<E>`, and
+// `FfiCallbackEvent<T>` methods, plus declared module points (`point`,
+// `hook_point`, `decision_point`) and the zero-cost quiet-point fast path.
 use jet_foundation.[Span, BodyCallArg, BodyEnumArg, BodyEnumPayload, BodyHandleOp, TConstantDef, type_carrier_identity, TYPE_ID_INT, TYPE_ID_UNIT, TypeID, TypeView, interner, type_is_none, type_view]
 
 IR_EVENTS_CORE_PREFIX: "<corelib>/core.events."
@@ -22,9 +22,9 @@ ir_event_core_leaf: fn(p: IRProgram, name: String) -[]> String? {
     Val(name.copy())
 }
 
-// Every remaining `core.events` handle method row the runtime implements, by
-// the provider symbol sema put on the operation; None leaves any other to
-// ir_handle_method.
+// Every remaining generic `core.events` handle method row the runtime
+// implements, by the provider symbol sema put on the operation; None leaves
+// any other to ir_handle_method.
 ir_event_method: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, ty: TypeID, receiver: Int, operation: BodyHandleOp, args: [Int], span: Span) -> Int? {
     symbol: if operation == {
         .EventMethod(route) -> route
@@ -59,14 +59,6 @@ ir_event_method: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, ty: TypeID, recei
         "jet_std.JetDispatchReport.accepted" -> "jet_dispatch_report_accepted"
         "jet_std.JetDispatchReport.delivered_handlers" -> "jet_dispatch_report_delivered_handlers"
         "jet_std.JetDispatchReport.trace" -> "jet_dispatch_report_trace"
-        "jet_std.JetEventScope.cancel" -> "jet_event_scope_cancel"
-        "jet_std.JetEventScope.active_count" -> "jet_event_scope_active_count"
-        "jet_std.JetSubscription.unsubscribe" -> "jet_subscription_unsubscribe"
-        "jet_std.JetSubscription.active" -> "jet_subscription_active"
-        "jet_std.JetEventTrace.summary" -> "jet_event_trace_summary_into"
-        "jet_std.JetEventTrace.delivered" -> "jet_event_trace_delivered"
-        "jet_std.JetEventTrace.queued" -> "jet_event_trace_queued"
-        "jet_std.JetEventTrace.dropped" -> "jet_event_trace_dropped"
         else -> ""
     }
     if export == "" { return None }
@@ -79,8 +71,8 @@ ir_event_listen_export: fn(symbol: String) -> String? {
     None
 }
 
-// A receiver-only method: Unit, an owned exact Int, a Bool, an owned String
-// or a payload-free enum's ordinal word.
+// A receiver-only method: Unit, an owned exact Int, a Bool, an EventTrace
+// handle or a payload-free enum's ordinal word.
 ir_event_query: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, ty: TypeID, receiver: Int, args: [Int], export: String, span: Span) -> Int {
     if args.len() != 0 { return ir_fail_slot(^b, span, "{export} with {args.len()} arguments") }
     handle: ir_expr(^m, p, ^b, receiver)
@@ -271,7 +263,7 @@ ir_quiet_hook_run: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, ty: TypeID, arg
 ir_async_event_new: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, event_ty: TypeID, args: [Int], span: Span) -> Int {
     row: ir_event_family_row(^m, p, event_ty) ?? return ir_fail_slot(^b, span, "AsyncEvent.new producing {ir_type_name(m, p, event_ty)}")
     if args.len() != 2 { return ir_fail_slot(^b, span, "AsyncEvent.new with {args.len()} arguments") }
-    failure_ty: ir_type_args(m, p, ir_untag(m, p, event_ty))[1].copy()
+    failure_ty: ir_type_args(m, p, ir_untag(m, p, event_ty))[1]
     e_meta: ir_lazy_meta(^m, p, ^b, failure_ty, span)
     if e_meta < 0 { return -1 }
     handled_ty: ir_type_make(^m, p, TypeView.Result{ok: TYPE_ID_UNIT, err: failure_ty.move()})
@@ -296,7 +288,7 @@ ir_dispatch_report_failures: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, ty: T
     if args.len() != 0 {
         return ir_fail_slot(^b, span, "DispatchReport.failures with {args.len()} arguments")
     }
-    failure_ty: if ir_type_view(m, p, ir_untag(m, p, ty)) == .List(element) { element.copy() } else {
+    failure_ty: if ir_type_view(m, p, ir_untag(m, p, ty)) == .List(element) { element } else {
         return ir_fail_slot(^b, span, "DispatchReport.failures producing {ir_type_name(m, p, ty)}")
     }
     failure_row: ir_value_type(^m, p, failure_ty) ?? return ir_type_fail(m, p, ^b, span, failure_ty)

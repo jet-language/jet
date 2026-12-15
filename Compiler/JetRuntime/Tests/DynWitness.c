@@ -1,6 +1,6 @@
 // Link the real Jet runtime object.
 // This client is not a runtime provider. Define DYN_U8_STRIDE to match
-// Collections.jet's single RT_HOST_U8_STRIDE epoch (canonical packed = 1).
+// TextBytes.jet's single RT_HOST_U8_STRIDE epoch (canonical packed = 1).
 #include <assert.h>
 #include <stdbool.h>
 #include <stdint.h>

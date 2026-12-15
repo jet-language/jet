@@ -1,0 +1,159 @@
+// core.collections.cache — the bounded least-recently-used `Cache<K, V>`.
+//
+// Entries are kept oldest first in one list: a lookup scans it with the
+// key's `==`, and `get`/`add` move the entry they touch to the newest end.
+// At capacity the oldest entry is evicted. Every operation is linear in the
+// number of entries, which `capacity` bounds.
+
+/// A bounded least-recently-used (LRU) key-value cache.
+Cache: struct<K: Equatable, V> {
+    priv limit: Int,
+    priv entries: [{key: K, value: V}],
+
+    /// An empty cache holding at most `capacity` entries (clamped to `0` when negative).
+    new: fn(capacity: Int) -> Cache<K, V> {
+        cap: if capacity < 0 { 0 } else { capacity }
+        Cache<K, V>{limit: cap, entries: [{key: K, value: V}]{}}
+    }
+
+    /// How many entries the cache holds.
+    len: fn(self) -> Int { self.entries.len() }
+
+    /// Maximum number of entries the cache can hold.
+    capacity: fn(self) -> Int { self.limit }
+
+    /// Whether the cache holds no entries.
+    is_empty: fn(self) -> Bool { self.entries.is_empty() }
+
+    /// Removes every entry from the cache.
+    clear: fn(^self) { self.entries.clear() }
+
+    /// Whether `key` is present without updating recency order.
+    has_key: fn(self, key: K) -> Bool {
+        loop i in 0..<self.entries.len() {
+            if self.entries[i].key == key { return true }
+        }
+        false
+    }
+
+    /// Keys in most-recently-used-first order.
+    keys: fn(self) -> [K] {
+        ^out: [K]{}
+        ^i: self.entries.len()
+        loop i > 0 {
+            i -= 1
+            out.push(self.entries[i].key.copy())
+        }
+        out
+    }
+
+    /// Returns a copy of `key`'s value and marks `key` most recently used, or `None` if absent.
+    get: fn(^self, key: K) -> V? {
+        ^found: -1
+        loop i in 0..<self.entries.len() {
+            if self.entries[i].key == key {
+                found = i
+                break
+            }
+        }
+        if found < 0 { return None }
+        entry: self.entries.remove(found, .Slot) ?? return None
+        out: entry.value.copy()
+        self.entries.push(entry)
+        Val(out)
+    }
+
+    /// Removes `key` and returns its value, or `None` if absent.
+    remove: fn(^self, key: K) -> V? {
+        ^found: -1
+        loop i in 0..<self.entries.len() {
+            if self.entries[i].key == key {
+                found = i
+                break
+            }
+        }
+        if found < 0 { return None }
+        entry: self.entries.remove(found, .Slot) ?? return None
+        Val(entry.value)
+    }
+
+    /// Inserts or replaces `key`, marking it most recently used and evicting the least recently used entry at capacity.
+    add: fn(^self, key: ^^K, value: ^^V) -> V? {
+        ^found: -1
+        loop i in 0..<self.entries.len() {
+            if self.entries[i].key == key {
+                found = i
+                break
+            }
+        }
+        if found >= 0 {
+            entry: self.entries.remove(found, .Slot) ?? return None
+            old: entry.value
+            self.entries.push({key: entry.key, value: value})
+            Val(old)
+        } else {
+            if self.limit <= 0 { return None }
+            if self.entries.len() >= self.limit {
+                _: self.entries.remove(0, .Slot)
+            }
+            self.entries.push({key: key, value: value})
+            None
+        }
+    }
+
+    /// Inserts `key` only when absent, evicting the least recently used entry at capacity; returns whether inserted.
+    add_new: fn(^self, key: ^^K, value: ^^V) -> Bool {
+        loop i in 0..<self.entries.len() {
+            if self.entries[i].key == key { return false }
+        }
+        if self.limit <= 0 { return false }
+        if self.entries.len() >= self.limit {
+            _: self.entries.remove(0, .Slot)
+        }
+        self.entries.push({key: key, value: value})
+        true
+    }
+}
+
+impl Cache<K: [Equatable, Display], V: Display>.Display {
+    display: fn(self) -> String {
+        "(capacity,entries) {{ capacity: {self.limit}, entries: {self.entries} }}"
+    }
+}
+
+impl Cache<K: [Equatable, Debug], V: Debug>.Debug {
+    debug: fn(self) -> String {
+        "(capacity,entries) {{ capacity: {self.limit}, entries: {self.entries:Debug} }}"
+    }
+}
+
+#Test("Cache evicts the least recently used entry and keeps MRU-first keys") {
+    ^cache: Cache<String, Int>.new(2)
+    assert(cache.add("a", 1) == None)
+    assert(cache.add("b", 2) == None)
+    assert(cache.get("a") == Val(1))
+    assert(cache.add("c", 3) == None)
+    assert(!cache.has_key("b"))
+    assert_eq(cache.keys(), [String]{"c", "a"})
+    assert(cache.get("b") == None)
+    assert(cache.add("a", 10) == Val(1))
+    assert_eq(cache.keys(), [String]{"a", "c"})
+    assert(!cache.add_new("c", 30))
+    assert(cache.remove("c") == Val(3))
+    assert_eq(cache.len(), 1)
+    assert(cache.add_new("d", 4))
+    assert(cache.add_new("e", 5))
+    assert_eq(cache.keys(), [String]{"e", "d"})
+    ^small: Cache<Int, Int>.new(2)
+    _: small.add(1, 10)
+    _: small.add(2, 20)
+    _: small.add(3, 30)
+    _: small.get(2)
+    assert_eq("{small}", "(capacity,entries) {{ capacity: 2, entries: [(key,value) {{ key: 3, value: 30 }}, (key,value) {{ key: 2, value: 20 }}] }}")
+    cache.clear()
+    assert(cache.is_empty())
+    ^none: Cache<Int, Int>.new(-2)
+    assert_eq(none.capacity(), 0)
+    assert(none.add(1, 1) == None)
+    assert(none.is_empty())
+}

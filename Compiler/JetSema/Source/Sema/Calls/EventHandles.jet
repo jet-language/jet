@@ -1,7 +1,8 @@
-// Source producer for the Event family's handle methods: Event, Hook,
-// DecisionHook, AsyncEvent and their Subscription, EventScope, EventTrace and
-// DispatchReport handles. A handler is a retained `Fn(T)` callback; every
-// method borrows its receiver.
+// Source producer for the methods of the generic `core.events` runtime
+// handles: `AsyncEvent<T, E>`, its `DispatchReport<E>`, and
+// `FfiCallbackEvent<T>`. `EventScope`, `Subscription` and `EventTrace` are
+// Core source (Core/Events/Events.jet). A handler is a retained `Fn(T)`
+// callback; every method borrows its receiver.
 use jet_foundation.[
     BodyHandleOp,
     AccessConvention,
@@ -14,7 +15,6 @@ use jet_foundation.[
     ASTTables,
     TYPE_ID_BOOL,
     TYPE_ID_INT,
-    TYPE_ID_STRING,
     TypeID,
     Interner,
     InternerDelta,
@@ -48,9 +48,9 @@ sema_event_type_leaf: fn(name: String) -> String? {
 }
 
 // The handle family a receiver type is named for: `AsyncEvent<T, E>`,
-// `DispatchReport<E>`, `FfiCallbackEvent<T>`, `EventScope`, `Subscription`,
-// `EventTrace`; None for any other type (`Event`, `Hook`, `DecisionHook` are
-// pure-Jet structs in `core.events`).
+// `DispatchReport<E>`, `FfiCallbackEvent<T>`; None for any other type
+// (`Event`, `Hook`, `DecisionHook`, `EventScope`, `Subscription` and
+// `EventTrace` keep their methods in `core.events` source).
 sema_event_handle_family: fn(type_table: Interner, type_delta: [InternerDelta], ty: TypeID) -> String? {
     if types_view(type_table, type_delta, ty) == {
         .Apply(name, args) -> {
@@ -61,11 +61,7 @@ sema_event_handle_family: fn(type_table: Interner, type_delta: [InternerDelta], 
                 else -> None
             }
         }
-        .Never -> None
-        .Named(name) -> {
-            leaf: sema_event_type_leaf(name) ?? return None
-            if leaf == "EventScope" || leaf == "Subscription" || leaf == "EventTrace" { Val(leaf) } else { None }
-        }
+        .Never | .Named(_) -> None
         .Int | .Float | .Bool | .String | .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Option(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> None
     }
 }
@@ -74,7 +70,7 @@ sema_event_handle_family: fn(type_table: Interner, type_delta: [InternerDelta], 
 // `<corelib>/core.events.<Leaf>` head is always `core.events`'s own handle,
 // even when the caller declares or imports a same-named type. A bare spelling
 // is shadowed by any nominal outside `core.events` that resolves in scope
-// (such as a user `Subscription`).
+// (such as a user `DispatchReport<E>`).
 sema_event_handle_owner: fn(type_delta: ^[InternerDelta], ty: TypeID, program: SemaProgramTables, environment: SemaScopeEnvironment, check: SemaBodyCheck) -> String? {
     owner: sema_event_handle_family(program.registration_graph.interner, type_delta, ty) ?? return None
     if sema_type_graph_base_name(program.registration_graph.interner, type_delta, ty) == .Val(base) {
@@ -104,9 +100,6 @@ sema_event_method_arity: fn(owner: String, method: String) -> Int? {
             }
         }
         "DispatchReport" -> if method == "state" || method == "accepted" || method == "delivered_handlers" || method == "failures" || method == "trace" { Val(0) } else { None }
-        "EventScope" -> if method == "cancel" || method == "active_count" { Val(0) } else { None }
-        "Subscription" -> if method == "unsubscribe" || method == "is_active" { Val(0) } else { None }
-        "EventTrace" -> if method == "summary" || method == "delivered" || method == "queued" || method == "dropped" { Val(0) } else { None }
         "FfiCallbackEvent" -> if method == "stop" { Val(0) } else { None }
         else -> None
     }
@@ -143,9 +136,6 @@ sema_event_method_result: fn(type_table: Interner, type_delta: ^[InternerDelta],
             }
             else -> types_make(type_table, ^type_delta, TypeView.Named{name: "{SEMA_EVENTS_PREFIX}EventTrace"})
         }
-        "EventScope" -> if method == "cancel" { sema_event_unit() } else { TYPE_ID_INT }
-        "Subscription" -> if method == "unsubscribe" { sema_event_unit() } else { TYPE_ID_BOOL }
-        "EventTrace" -> if method == "summary" { TYPE_ID_STRING } else { TYPE_ID_INT }
         else -> sema_event_unit()
     }
 }
@@ -181,11 +171,9 @@ sema_event_handler_type: fn(type_table: Interner, type_delta: ^[InternerDelta], 
 }
 
 // The provider route a checked method lowers through (JetIR BuildEvents.jet
-// ir_event_method): the family's runtime type and the method, whose
-// `is_active` the Subscription provider spells `active`.
+// ir_event_method): the family's runtime type and the method.
 sema_event_route_symbol: fn(owner: String, method: String) -> String {
-    member: if owner == "Subscription" && method == "is_active" { "active" } else { method.copy() }
-    "jet_std.Jet{owner}.{member}"
+    "jet_std.Jet{owner}.{method}"
 }
 
 sema_call_try_event_handle_method: fn(type_delta: ^[InternerDelta], tables: ASTTables, receiver: ExprNode, receiver_value: TExpr, method: String, args: [CallArg], span: Span, expected: TypeID, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> SemaMethodSpecialCheck {
