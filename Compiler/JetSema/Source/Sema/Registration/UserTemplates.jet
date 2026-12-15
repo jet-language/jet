@@ -104,7 +104,6 @@ use {
         ast_add_stmt_expr,
         ast_expr_paren_set_value,
         ast_stmt_set_expr,
-        owned_trait_codec_marker,
 ]
     jet_parser.[parse_source, parser_line_starts]
 }
@@ -1023,7 +1022,7 @@ sema_user_rule_nested_reports: fn(ast_names: NameTable, module_index: Int, modul
             delegation_field: block.delegation_field,
             assoc_type_impls: block.assoc_type_impls.copy(),
             constants: block.constants.copy(),
-            is_generated_serde: false,
+            is_lazy_derive: false,
             os_target: block.os_target,
             markers: block.markers.copy(),
         }
@@ -1080,7 +1079,7 @@ sema_user_rule_accept: fn(ast_names: ^NameTable, items: [Item], rule: String, ow
                 }
             }
             if members.len() > 0 {
-                entries.push(Item.Impl{value: ImplDef{span: owner_span, type_name: name_intern(^ast_names, type_name_value), type_span: owner_span, trait_name: name_empty(), trait_span: None, operator_rhs: None, operator_marker: None, methods: members, delegation_field: name_empty(), assoc_type_impls: [NamedType]{}, constants: [ImplConstValue]{}, is_generated_serde: false, os_target: name_empty()}})
+                entries.push(Item.Impl{value: ImplDef{span: owner_span, type_name: name_intern(^ast_names, type_name_value), type_span: owner_span, trait_name: name_empty(), trait_span: None, operator_rhs: None, operator_marker: None, methods: members, delegation_field: name_empty(), assoc_type_impls: [NamedType]{}, constants: [ImplConstValue]{}, is_lazy_derive: false, os_target: name_empty()}})
             }
         }
         .None -> entries = expanded.move()
@@ -1236,37 +1235,16 @@ sema_user_rule_collect_module: fn(type_delta: ^[InternerDelta], graph: ^SemaRegi
     }
 }
 
-priv sema_user_template_with_wire_issues: fn(info: ^^CtValue, issues: ^^[CtValue]) -> CtValue {
-    if info.move() == .Struct(tn, fields) {
-        ^out: fields
-        out.push(NamedCtValue{name: "wire_issues", value: CtValue.List{values: issues.move()}})
-        return CtValue.Struct{type_name: tn, fields: out.move()}
-    }
-    CtValue.Unit
-}
-
 // A struct's or enum's own rules see its TypeInfo, built once for the type
 // and the rules on its members (`type_info`); a function written directly
-// in such a rule is a member of `owner` (written at `owner_span`). Core's
-// codec marker rules (`owned_trait_codec_marker`) see that TypeInfo with the
-// type's wire issues (`wire_issues`), also built once.
+// in such a rule is a member of `owner` (written at `owner_span`).
 sema_user_rule_collect_type: fn(type_delta: ^[InternerDelta], graph: ^SemaRegistrationGraph, module_index: Int, tables: ^ASTTables, imports: ^SemaDeriveImports, owner: String, owner_span: Span, markers: [Marker], type_info: ^CtValue?, generated: ^[Item], diagnostics: ^[Diagnostic]) {
     if markers.len() == 0 { return }
-    ^core_info: CtValue?{None}
     loop marker in markers {
         if marker.negated { skip }
         rule: sema_user_rule_body(^type_delta, graph.modules[module_index].program.tables, graph, graph.modules[module_index].module_identity, marker) ?? skip
-        info: if rule.reserved_pastes && owned_trait_codec_marker(rule.marker) {
-            if core_info == None {
-                fresh: sema_user_template_type_info(graph, module_index, owner) ?? skip
-                issues: sema_lazy_derive_wire_issues(graph, module_index, owner)
-                core_info = Val(sema_user_template_with_wire_issues(^^fresh, ^^issues))
-            }
-            core_info ?? skip
-        } else {
-            if type_info == None { type_info = sema_user_template_type_info(graph, module_index, owner) }
-            type_info.copy() ?? skip
-        }
+        if type_info == None { type_info = sema_user_template_type_info(graph, module_index, owner) }
+        info: type_info.copy() ?? skip
         expanded: sema_user_rule_expand(^type_delta, ^graph, ^tables, ^imports, rule, info, marker.span, ^diagnostics) ?? skip
         if !sema_user_rule_row_admits(rule, sema_graph_name_text(graph, marker.name), marker.span, expanded, ^diagnostics) { skip }
         items: graph.modules[module_index].program.items

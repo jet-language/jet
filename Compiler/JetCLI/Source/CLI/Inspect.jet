@@ -14,6 +14,8 @@ use {
         JetDriverAuthorizedSourceSnapshot,
         JetDriverCompileMode,
         JetDriverCompileResult,
+        JetDriverDocModule,
+        JetDriverSettledProjection,
         JetDriverBuildQueryScope,
         JetDriverExpandFile,
         JetDriverVerbOutput,
@@ -42,7 +44,9 @@ use {
         Span,
         Type,
         TypeParam,
+        diagnostic_column_at,
         diagnostic_from_registry,
+        diagnostic_line_at,
         diagnostic_registry_rows,
         diagnostic_render_all,
         dotted_path_split,
@@ -1669,8 +1673,9 @@ jet_cli_inspect_run_job: fn(job: JetCLIInspectJob, finish: Bool{true}) -> JetDri
     ^output: JetDriverVerbOutput{stdout: "", stderr: "", exit_code: JET_DRIVER_EXIT_OK}
     semantic: job.action == "rights" || job.action == "preview" || job.action == "impact" || job.action == "shapes" || job.action == "exports" || job.action == "expand" || job.action == "web-graph" || job.action == "routes" || job.action == "explain-effects" || job.action == "explain-derivation"
     mode: if semantic { JetDriverCompileMode.Doc } else { JetDriverCompileMode.Program }
+    settled_projection: jet_cli_inspect_settled_projection(job)
     watch: cli_time.start()
-    compiled: jet_cli_compile_entry(job.file, job.color, job.threads, mode, None, None, target_machine: job.target_machine)!
+    compiled: jet_cli_compile_entry(job.file, job.color, job.threads, mode, None, None, target_machine: job.target_machine, settled_projection: settled_projection)!
     if compiled == {
         .Refused(refusal) -> { output = refusal.move() }
         .Compiled(result, snapshot) -> {
@@ -1710,8 +1715,8 @@ jet_cli_inspect_run_job: fn(job: JetCLIInspectJob, finish: Bool{true}) -> JetDri
                 job.action == "expand" -> {
                     output = jet_cli_inspect_expand_report(job, result, diagnostics.len(), watch.elapsed_millis())
                 }
-                job.action == "web-graph" -> output = jet_cli_web_graph_report(result, job.json)
-                job.action == "routes" -> output = jet_cli_web_routes_report(result, job.json)
+                job.action == "web-graph" -> output = jet_cli_inspect_web_report(result, job.json)
+                job.action == "routes" -> output = jet_cli_inspect_routes_report(result, job.json)
                 job.action == "explain-derivation" -> {
                     output = jet_cli_explain_derivation_report(result, job.subject ?? "", job.color, job.json)
                 }
@@ -1959,7 +1964,7 @@ jet_cli_inspect_expand_lens_facts: fn(selection: String, index: SemIndex, result
         "inline" -> jet_cli_expand_inline(result.doc_modules, json)
         "effects" -> jet_cli_expand_effects(index)
         "derive" -> jet_cli_expand_derive(index, result.doc_modules)
-        "web" -> jet_cli_expand_web(result.doc_modules, result.entry_module_identity, json)
+        "web" -> jet_cli_inspect_expand_web(result, json)
         "templates" -> jet_cli_expand_templates(result.doc_modules)
         "callable-signature" -> jet_cli_expand_callable(index, result.doc_modules)
         "memory" -> jet_cli_expand_memory(result.doc_modules, result.doc_memory_facts, index)
@@ -1994,8 +1999,9 @@ jet_cli_inspect_expand_companions: fn(file: String, files: [JetDriverExpandFile]
 
 // `run_expand` after the check: the selected lens, or with `all` every
 // other registered lens, projected from the checked program (Expand.jet,
-// ExpandFacts.jet, WebGraph.jet). The source lens prints the checked files
-// themselves, with no check record, so its text is the same every run.
+// ExpandFacts.jet, and Core/App/Routing.jet). The source lens prints the
+// checked files themselves, with no check record, so its text is the same
+// every run.
 jet_cli_inspect_expand_report: fn(job: JetCLIInspectJob, result: JetDriverCompileResult, diagnostics: Int, elapsed_ms: Int) -> JetDriverVerbOutput {
     if job.subject == .Val(selection) { return jet_cli_inspect_expand_lens_report(job, result, diagnostics, elapsed_ms, selection) }
     jet_cli_inspect_expand_lens_report(job, result, diagnostics, elapsed_ms, JET_CLI_EXPAND_DEFAULT_LENS)
@@ -2096,3 +2102,263 @@ jet_cli_impact_walk: fn(calls: [SemCall], symbol: String, depth_limit: Int, upst
     }
     out
 }
+
+// ---- Settled web-graph, routes, and web expand adapters (`Core/App/Routing.jet`) ---
+
+priv jet_cli_inspect_settled_projection: fn(job: JetCLIInspectJob) -> JetDriverSettledProjection? {
+    if job.action == "web-graph" {
+        return Val(JetDriverSettledProjection{
+            module_name: "__core_app_routing",
+            function_name: "web_graph_project_round",
+            mode: if job.json { "web-graph-json" } else { "web-graph-text" },
+        })
+    }
+    if job.action == "routes" {
+        return Val(JetDriverSettledProjection{
+            module_name: "__core_app_routing",
+            function_name: "web_graph_project_round",
+            mode: "routes-data",
+        })
+    }
+    if job.action == "expand" {
+        lens: job.subject.copy() ?? JET_CLI_EXPAND_DEFAULT_LENS
+        if lens == "web" || lens == "all" {
+            return Val(JetDriverSettledProjection{
+                module_name: "__core_app_routing",
+                function_name: "web_graph_project_round",
+                mode: "expand-web-data",
+            })
+        }
+    }
+    None
+}
+
+priv jet_cli_inspect_web_report: fn(result: JetDriverCompileResult, json: Bool) -> JetDriverVerbOutput {
+    if result.projection_output == .Val(stdout) {
+        return JetDriverVerbOutput{stdout: "{stdout}", stderr: "", exit_code: JET_DRIVER_EXIT_OK}
+    }
+    if json {
+        return JetDriverVerbOutput{stdout: "{jet_cli_status_render("inspect.web", true, [JetCLIStatusField]{jet_cli_status_field("web_app", JetCLIStatusValue.Null)})}\n", stderr: "", exit_code: JET_DRIVER_EXIT_OK}
+    }
+    JetDriverVerbOutput{stdout: "(none)\n", stderr: "", exit_code: JET_DRIVER_EXIT_OK}
+}
+
+priv jet_cli_inspect_web_relative: fn(base: String, path: String) -> String {
+    if base != "" && path.starts_with("{base}/") { return path.slice(base.len() + 1, path.len()) }
+    "{path}"
+}
+
+priv jet_cli_inspect_web_row_module: fn(modules: [JetDriverDocModule], file: String) -> Int? {
+    loop (index, doc_module) in modules {
+        if doc_module.path == file || doc_module.physical_path == file || doc_module.path.ends_with("/{file}") || doc_module.physical_path.ends_with("/{file}") {
+            return Val(index)
+        }
+    }
+    None
+}
+
+priv jet_cli_inspect_web_row_path: fn(modules: [JetDriverDocModule], file: String) -> String {
+    index: jet_cli_inspect_web_row_module(modules, file) ?? return "{file}"
+    "{modules[index].path}"
+}
+
+priv jet_cli_inspect_web_page_offset: fn(names: NameTable, items: [Item]) -> Int? {
+    loop item in items {
+        if item == {
+            .Func(function) -> {
+                if ast_name_text(names, function.name) == "page" { return Val(function.name_span.start) }
+            }
+            .Module(module_value) -> {
+                if ast_module_is_code(module_value) && module_value.body == .Val(body) {
+                    if jet_cli_inspect_web_page_offset(names, body) == .Val(found) { return Val(found) }
+                }
+            }
+            .Struct(_) | .Enum(_) | .Distinct(_) | .TypeAlias(_) | .UnitFamily(_) | .Trait(_) | .Impl(_) | .Const(_) | .Test(_) | .Comptime(_) -> {}
+        }
+    }
+    None
+}
+
+priv jet_cli_inspect_web_row_line: fn(modules: [JetDriverDocModule], file: String, offset: Int, is_convention: Bool) -> Int {
+    index: jet_cli_inspect_web_row_module(modules, file) ?? return 1
+    ^start: offset
+    if is_convention {
+        if jet_cli_inspect_web_page_offset(modules[index].ast_names, modules[index].items) == .Val(found) {
+            start = found
+        }
+    }
+    diagnostic_line_at(modules[index].source, start)
+}
+
+priv jet_cli_inspect_routes_report: fn(result: JetDriverCompileResult, json: Bool) -> JetDriverVerbOutput {
+    raw: result.projection_output.copy() ?? ""
+    parsed: jet_cli_status_value_parse(raw) !! JetCLIStatusValue.Null
+    has_graph: jet_cli_status_boolean(jet_cli_status_get(parsed, "has_graph")) ?? false
+    if !has_graph {
+        if json {
+            return JetDriverVerbOutput{stdout: "{jet_cli_status_render("inspect.routes", true, [JetCLIStatusField]{jet_cli_status_field("routes", JetCLIStatusValue.Null)})}\n", stderr: "", exit_code: JET_DRIVER_EXIT_OK}
+        }
+        return JetDriverVerbOutput{stdout: "(none)\n", stderr: "", exit_code: JET_DRIVER_EXIT_OK}
+    }
+    entry: jet_cli_status_string(jet_cli_status_get(parsed, "entry")) ?? ""
+    rows: jet_cli_status_list(jet_cli_status_get(parsed, "rows")) ?? [JetCLIStatusValue]{}
+    base: jet_cli_relative_parent(entry)
+    ^verbs: [String]{}
+    ^addresses: [String]{}
+    ^targets: [String]{}
+    ^forms: [String]{}
+    ^sites: [String]{}
+    loop row in rows {
+        verb: jet_cli_status_string(jet_cli_status_get(row, "verb")) ?? ""
+        address: jet_cli_status_string(jet_cli_status_get(row, "address")) ?? ""
+        target: jet_cli_status_string(jet_cli_status_get(row, "target")) ?? ""
+        form: jet_cli_status_string(jet_cli_status_get(row, "form")) ?? ""
+        row_file: jet_cli_status_string(jet_cli_status_get(row, "file")) ?? ""
+        start: jet_cli_status_integer(jet_cli_status_get(row, "start")) ?? 0
+        is_convention: jet_cli_status_boolean(jet_cli_status_get(row, "is_convention")) ?? false
+        file: if row_file == "" { "{entry}" } else { row_file }
+        site: jet_cli_inspect_web_relative(base, jet_cli_inspect_web_row_path(result.doc_modules, file))
+        line: jet_cli_inspect_web_row_line(result.doc_modules, file, start, is_convention)
+        verbs.push(verb)
+        addresses.push(address)
+        targets.push(target)
+        forms.push(form)
+        sites.push("{site}:{line}")
+    }
+    if json {
+        rendered: [loop index in 0..<verbs.len() {
+            jet_cli_status_object(
+                [JetCLIStatusField]{
+                    jet_cli_status_field("verb", jet_cli_status_text(verbs[index])),
+                    jet_cli_status_field("address", jet_cli_status_text(addresses[index])),
+                    jet_cli_status_field("target", jet_cli_status_text(targets[index])),
+                    jet_cli_status_field("form", jet_cli_status_text(forms[index])),
+                    jet_cli_status_field("at", jet_cli_status_text(sites[index])),
+                },
+            )
+        }]
+        return JetDriverVerbOutput{
+            stdout: "{jet_cli_status_render("inspect.routes", true, [JetCLIStatusField]{jet_cli_status_field("entry", jet_cli_status_text(jet_cli_inspect_web_relative(base, entry))), jet_cli_status_field("routes", jet_cli_status_array(rendered))})}\n",
+            stderr: "",
+            exit_code: JET_DRIVER_EXIT_OK,
+        }
+    }
+    ^verb_width: 0
+    ^address_width: 0
+    ^target_width: 0
+    ^form_width: 0
+    loop index in 0..<verbs.len() {
+        if verbs[index].len() > verb_width { verb_width = verbs[index].len() }
+        if addresses[index].len() > address_width { address_width = addresses[index].len() }
+        if targets[index].len() > target_width { target_width = targets[index].len() }
+        if forms[index].len() > form_width { form_width = forms[index].len() }
+    }
+    ^out: "Route Table — {jet_cli_inspect_web_relative(base, entry)}\n"
+    loop index in 0..<verbs.len() {
+        out = "{out}  {jet_cli_pad(verbs[index], verb_width)}  {jet_cli_pad(addresses[index], address_width)}  {jet_cli_pad(targets[index], target_width)}  {jet_cli_pad(forms[index], form_width)}  {sites[index]}\n"
+    }
+    JetDriverVerbOutput{stdout: out, stderr: "", exit_code: JET_DRIVER_EXIT_OK}
+}
+
+priv jet_cli_inspect_web_located: fn(name: String, value: JetCLIStatusValue, start: Int, end: Int, entry: String, source: String?) -> [JetCLIStatusField] {
+    span: Span{start: start, end: end}
+    ^fields: [JetCLIStatusField]{
+        jet_cli_status_field(name, value),
+        jet_cli_status_field("source", jet_cli_status_text(entry)),
+        jet_cli_status_field("span", jet_cli_expand_span(span, source)),
+    }
+    if source == .Val(text) {
+        fields.push(jet_cli_status_field("line", jet_cli_status_int(diagnostic_line_at(text, start))))
+        fields.push(jet_cli_status_field("column", jet_cli_status_int(diagnostic_column_at(text, start))))
+    }
+    fields
+}
+
+priv jet_cli_inspect_expand_web: fn(result: JetDriverCompileResult, json: Bool) -> [JetCLIExpandFact] {
+    raw: result.projection_output ?? return [JetCLIExpandFact]{}
+    parsed: jet_cli_status_value_parse(raw) !! return [JetCLIExpandFact]{}
+    has_graph: jet_cli_status_boolean(jet_cli_status_get(parsed, "has_graph")) ?? false
+    if !has_graph { return [JetCLIExpandFact]{} }
+    entry: jet_cli_status_string(jet_cli_status_get(parsed, "entry")) ?? ""
+    if !json {
+        lines: jet_cli_status_list(jet_cli_status_get(parsed, "lines")) ?? [JetCLIStatusValue]{}
+        return [loop (index, line) in lines {
+            JetCLIExpandFact{source: "{entry}", offset: index, name: "web", text: jet_cli_status_string(Val(line)) ?? "", value: JetCLIStatusValue.Null}
+        }]
+    }
+    source: jet_cli_expand_source(result.doc_modules, entry)
+    hydration: jet_cli_status_string(jet_cli_status_get(parsed, "hydration")) ?? "dev-overlay"
+    raw_routes: jet_cli_status_list(jet_cli_status_get(parsed, "routes")) ?? [JetCLIStatusValue]{}
+    routes: [loop item in raw_routes {
+        ^fields: [JetCLIStatusField]{
+            jet_cli_status_field("path", jet_cli_status_text(jet_cli_status_string(jet_cli_status_get(item, "path")) ?? "")),
+            jet_cli_status_field("handler", jet_cli_status_text(jet_cli_status_string(jet_cli_status_get(item, "handler")) ?? "")),
+            jet_cli_status_field("render", jet_cli_status_text(jet_cli_status_string(jet_cli_status_get(item, "render")) ?? "")),
+        }
+        prov: jet_cli_status_string(jet_cli_status_get(item, "provenance")) ?? ""
+        start: jet_cli_status_integer(jet_cli_status_get(item, "start")) ?? 0
+        end: jet_cli_status_integer(jet_cli_status_get(item, "end")) ?? 0
+        loop field in jet_cli_inspect_web_located("provenance", jet_cli_status_text(prov), start, end, entry, source) {
+            fields.push(field)
+        }
+        jet_cli_status_object(fields)
+    }]
+    raw_actions: jet_cli_status_list(jet_cli_status_get(parsed, "actions")) ?? [JetCLIStatusValue]{}
+    actions: [loop item in raw_actions {
+        ^fields: [JetCLIStatusField]{
+            jet_cli_status_field("name", jet_cli_status_text(jet_cli_status_string(jet_cli_status_get(item, "name")) ?? "")),
+            jet_cli_status_field("handler", jet_cli_status_text(jet_cli_status_string(jet_cli_status_get(item, "handler")) ?? "")),
+            jet_cli_status_field("kind", jet_cli_status_text(jet_cli_status_string(jet_cli_status_get(item, "kind")) ?? "")),
+        }
+        prov: jet_cli_status_string(jet_cli_status_get(item, "provenance")) ?? ""
+        start: jet_cli_status_integer(jet_cli_status_get(item, "start")) ?? 0
+        end: jet_cli_status_integer(jet_cli_status_get(item, "end")) ?? 0
+        loop field in jet_cli_inspect_web_located("provenance", jet_cli_status_text(prov), start, end, entry, source) {
+            fields.push(field)
+        }
+        jet_cli_status_object(fields)
+    }]
+    raw_mounts: jet_cli_status_list(jet_cli_status_get(parsed, "mounts")) ?? [JetCLIStatusValue]{}
+    mounts: [loop item in raw_mounts {
+        ^fields: [JetCLIStatusField]{
+            jet_cli_status_field("prefix", jet_cli_status_text(jet_cli_status_string(jet_cli_status_get(item, "prefix")) ?? "")),
+            jet_cli_status_field("handler", jet_cli_status_text(jet_cli_status_string(jet_cli_status_get(item, "handler")) ?? "")),
+            jet_cli_status_field("effects", jet_cli_status_get(item, "effects") ?? jet_cli_status_array([JetCLIStatusValue]{})),
+            jet_cli_status_field("security", jet_cli_status_get(item, "security") ?? jet_cli_status_array([JetCLIStatusValue]{})),
+        }
+        prov: jet_cli_status_string(jet_cli_status_get(item, "provenance")) ?? ""
+        start: jet_cli_status_integer(jet_cli_status_get(item, "start")) ?? 0
+        end: jet_cli_status_integer(jet_cli_status_get(item, "end")) ?? 0
+        loop field in jet_cli_inspect_web_located("provenance", jet_cli_status_text(prov), start, end, entry, source) {
+            fields.push(field)
+        }
+        jet_cli_status_object(fields)
+    }]
+    raw_roots: jet_cli_status_list(jet_cli_status_get(parsed, "routes_from")) ?? [JetCLIStatusValue]{}
+    roots: [loop item in raw_roots {
+        root_name: jet_cli_status_string(jet_cli_status_get(item, "root")) ?? ""
+        start: jet_cli_status_integer(jet_cli_status_get(item, "start")) ?? 0
+        end: jet_cli_status_integer(jet_cli_status_get(item, "end")) ?? 0
+        jet_cli_status_object(jet_cli_inspect_web_located("root", jet_cli_status_text(root_name), start, end, entry, source))
+    }]
+    policy: jet_cli_status_get(parsed, "policy") ?? jet_cli_status_object([JetCLIStatusField]{})
+    images: jet_cli_status_get(parsed, "images") ?? jet_cli_status_array([JetCLIStatusValue]{})
+    image_settings: jet_cli_status_get(parsed, "image_settings") ?? jet_cli_status_object([JetCLIStatusField]{})
+    value: jet_cli_status_object(
+        [JetCLIStatusField]{
+            jet_cli_status_field("kind", jet_cli_status_text("web_graph")),
+            jet_cli_status_field("source", jet_cli_status_text(entry)),
+            jet_cli_status_field("entry", jet_cli_status_text(entry)),
+            jet_cli_status_field("hydration", jet_cli_status_text(hydration)),
+            jet_cli_status_field("routes", jet_cli_status_array(routes)),
+            jet_cli_status_field("actions", jet_cli_status_array(actions)),
+            jet_cli_status_field("mounts", jet_cli_status_array(mounts)),
+            jet_cli_status_field("routes_from", jet_cli_status_array(roots)),
+            jet_cli_status_field("policy", policy),
+            jet_cli_status_field("images", images),
+            jet_cli_status_field("image_settings", image_settings),
+        },
+    )
+    [JetCLIExpandFact]{JetCLIExpandFact{source: "{entry}", offset: 0, name: "web", text: "web application graph — {entry}", value: value}}
+}
+

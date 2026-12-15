@@ -68,6 +68,37 @@ SemaGenericCall: struct {
     arguments: [SemaGenericCallArgument],
 }
 
+// One checked function's whole-program generic crossing, duty, and panic facts.
+SemaGenericCrossingFacts: struct {
+    function_key: String,
+    autodiff_safe_panic: Bool,
+    autodiff_unsafe_panic: Bool,
+    generic_crossings: [SemaGenericCrossing],
+    generic_calls: [SemaGenericCall],
+    generic_duties: [SemaGenericDuty],
+}
+
+// Empty generic crossing, duty, and panic facts for a function whose body was
+// not checked or recorded no facts.
+sema_generic_crossing_facts_empty: fn(function_key: String) -> SemaGenericCrossingFacts {
+    SemaGenericCrossingFacts{
+        function_key: "{function_key}",
+        autodiff_safe_panic: false,
+        autodiff_unsafe_panic: false,
+        generic_crossings: [SemaGenericCrossing]{},
+        generic_calls: [SemaGenericCall]{},
+        generic_duties: [SemaGenericDuty]{},
+    }
+}
+
+// Records whether a panic in this body is an admissible Core compute fallback
+// or an arbitrary panic, feeding FunctionInfo panic flags for settled hooks.
+sema_note_panic: fn(context: ^SemaCheckContext, safe_compute_fallback: Bool) {
+    if safe_compute_fallback { context.autodiff_safe_panic = true } else {
+        context.autodiff_unsafe_panic = true
+    }
+}
+
 SemaGenericCrossingReport: struct {
     module_index: Int,
     diagnostic: Diagnostic,
@@ -199,7 +230,7 @@ sema_generic_crossings_validate: fn(modules: [SemaGraphModuleResult]) -> [SemaGe
     ^crossings: [[SemaGenericCrossing]]{[SemaGenericCrossing]{}}
     ^has_calls: false
     loop module_row in modules {
-        loop facts in module_row.compute_facts {
+        loop facts in module_row.generic_crossing_facts {
             if facts.generic_calls.len() > 0 { has_calls = true }
             if facts.generic_crossings.len() == 0 { skip }
             id: sema_generic_crossings_slot(^keys, ^crossings, facts.function_key)
@@ -215,7 +246,7 @@ sema_generic_crossings_validate: fn(modules: [SemaGraphModuleResult]) -> [SemaGe
     loop changed {
         changed = false
         loop module_row in modules {
-            loop facts in module_row.compute_facts {
+            loop facts in module_row.generic_crossing_facts {
                 loop call in facts.generic_calls {
                     callee: sema_generic_crossings_id(keys, call.callee)
                     if callee == 0 { skip }
@@ -240,7 +271,7 @@ sema_generic_crossings_validate: fn(modules: [SemaGraphModuleResult]) -> [SemaGe
         }
     }
     loop (module_index, module_row) in modules {
-        loop facts in module_row.compute_facts {
+        loop facts in module_row.generic_crossing_facts {
             loop call in facts.generic_calls {
                 callee: sema_generic_crossings_id(keys, call.callee)
                 if callee == 0 { skip }

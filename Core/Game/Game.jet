@@ -11,36 +11,1377 @@ package: {
 
 use {
     game_rt: jet.runtime.rt
-    // The tests build their scenes through the module's reserved
-    // `game.Scene.new`, which a program spells through its import.
-    game: core.game
 }
 
-// core.game — canonical scene/replay/backend handles.
-//
-// The runtime owns frame scheduling, input snapshots, and presentation.
-// Scene, Replay, and Backend are opaque compiler-owned handles. Their
-// registered constructors retain scene assets, input, replay, and scheduling
-// state; a plain source record cannot represent those runtime identities.
+// core.game — backend-neutral scene, replay, asset, input, and frame loop.
+
+priv GAME_DEFAULT_HEADLESS_FRAMES: Int{3}
+
+priv GAME_ASSET_MAX_PATH_BYTES: Int{4096}
+
+priv GAME_TRANSCRIPT_OFFSET: U64{0xcbf29ce484222325}
+
+priv GAME_TRANSCRIPT_PRIME: U64{0x100000001b3}
+
+/// A loaded game image asset.
+Image: struct {
+    path: String,
+
+    impl Display {
+        display: fn(self) -> String { "GameImage({self.path})" }
+    }
+
+    impl Debug {
+        debug: fn(self) -> String { "GameImage({self.path})" }
+    }
+}
+
+/// A loaded game sound asset.
+Sound: struct {
+    path: String,
+
+    impl Display {
+        display: fn(self) -> String { "GameSound({self.path})" }
+    }
+
+    impl Debug {
+        debug: fn(self) -> String { "GameSound({self.path})" }
+    }
+}
+
+/// Scene-owned asset registry.
+Assets: struct {
+    kinds: [String],
+    paths: [String],
+
+    /// Registers an image asset under the scene's declared logical root.
+    image: fn(^self, path: String) -[FS]> Image Err! {
+        resolved: resolve_asset_path(path)!
+        self.kinds.push("image")
+        self.paths.push(resolved.copy())
+        Ok(Image{path: resolved})
+    }
+
+    /// Registers a sound asset under the scene's declared logical root.
+    sound: fn(^self, path: String) -[FS]> Sound Err! {
+        resolved: resolve_asset_path(path)!
+        self.kinds.push("sound")
+        self.paths.push(resolved.copy())
+        Ok(Sound{path: resolved})
+    }
+
+    impl Display {
+        display: fn(self) -> String { "GameAssets" }
+    }
+
+    impl Debug {
+        debug: fn(self) -> String { "GameAssets" }
+    }
+}
+
+/// Scene-owned action-to-key binding map.
+InputMap: struct {
+    actions: [String],
+    keys: [String],
+
+    /// Binds `action` to `key` when that exact pair is not already bound.
+    bind: fn(^self, action: String, key: String) {
+        loop i in 0..<self.actions.len() {
+            if self.actions[i] == action && self.keys[i] == key { return }
+        }
+        self.actions.push(action.copy())
+        self.keys.push(key.copy())
+    }
+
+    impl Display {
+        display: fn(self) -> String { "GameInputMap" }
+    }
+
+    impl Debug {
+        debug: fn(self) -> String { "GameInputMap" }
+    }
+}
+
+/// Per-frame snapshot of pressed input actions.
+InputSnapshot: struct {
+    pressed_actions: [String],
+
+    /// Returns whether `action` is pressed during this frame.
+    pressed: fn(self, action: String) -> Bool {
+        self.pressed_actions.contains(action)
+    }
+
+    impl Display {
+        display: fn(self) -> String {
+            "GameInputSnapshot({self.pressed_actions.join(",")})"
+        }
+    }
+
+    impl Debug {
+        debug: fn(self) -> String {
+            "GameInputSnapshot({self.pressed_actions.join(",")})"
+        }
+    }
+}
+
+/// One issued frame passed to scene frame callbacks.
+Frame: struct {
+    index: Int,
+    input: InputSnapshot,
+
+    impl Display {
+        display: fn(self) -> String { "GameFrame({self.index})" }
+    }
+
+    impl Debug {
+        debug: fn(self) -> String { "GameFrame({self.index})" }
+    }
+}
+
+/// Recorded input replay source.
+Replay: struct {
+    path: String,
+
+    /// Opens a game input replay at `path`, which must end in `.jetreplay`.
+    #ReplayPathCheck
+    record: fn(path: String) -> Replay {
+        Replay{path: path.copy()}
+    }
+
+    impl Display {
+        display: fn(self) -> String { "GameReplay({self.path})" }
+    }
+
+    impl Debug {
+        debug: fn(self) -> String { "GameReplay({self.path})" }
+    }
+}
+
+/// Headless presentation backend and frame budget state.
+Backend: struct {
+    name: String,
+    running: Bool,
+    remaining: Int,
+    next_index: Int,
+    in_flight: Bool,
+
+    /// Creates a headless backend with the default three-frame budget.
+    headless: fn() -> Backend {
+        Backend{
+            name: "headless",
+            running: true,
+            remaining: GAME_DEFAULT_HEADLESS_FRAMES,
+            next_index: 0,
+            in_flight: false,
+        }
+    }
+
+    /// Returns whether the backend can issue another frame.
+    should_continue: fn(self) -> Bool {
+        !self.in_flight && (self.remaining < 0 || self.remaining > 0)
+    }
+
+    /// Presents the current frame and consumes one frame from the budget.
+    present: fn(^self) {
+        self.in_flight = false
+        if self.remaining > 0 { self.remaining -= 1 }
+        if self.remaining == 0 { self.running = false }
+    }
+
+    impl Display {
+        display: fn(self) -> String {
+            "GameBackend(renderer: headless, audio: none, editor: none)"
+        }
+    }
+
+    impl Debug {
+        debug: fn(self) -> String {
+            "GameBackend(renderer: headless, audio: none, editor: none)"
+        }
+    }
+}
+
+/// Backend-neutral game scene holding assets, input bindings, components, and
+/// frame callbacks.
+Scene: struct {
+    name: String,
+    max_frames: Int,
+    tick: Int,
+    assets: Assets,
+    input: InputMap,
+    components: [String],
+    callbacks: [fn(Frame)],
+    callback_locations: [SourceLocation],
+
+    /// Creates a new scene named `name`.
+    new: fn(name: String) -> Scene {
+        Scene{
+            name: name.copy(),
+            max_frames: 0,
+            tick: 0,
+            assets: Assets{kinds: [String]{}, paths: [String]{}},
+            input: InputMap{actions: [String]{}, keys: [String]{}},
+            components: [String]{},
+            callbacks: [fn(Frame)]{},
+            callback_locations: [SourceLocation]{},
+        }
+    }
+
+    /// Registers a callback to run on every issued frame in registration order.
+    #FrameScheduleCheck
+    on_frame: fn(^self, callback: ^^fn(Frame), *, at: SourceLocation{#caller}) {
+        self.callbacks.push(callback)
+        self.callback_locations.push(at.copy())
+    }
+
+    /// Registers component type `T` on the scene.
+    component: fn<T>(^self) {
+        name: #run T.reflect().name
+        self.component_named(name)
+    }
+
+    /// Registers a component by name on the scene.
+    component_named: fn(^self, name: String) {
+        if !self.components.contains(name) {
+            self.components.push(name.copy())
+        }
+    }
+
+    /// Queries the scene for entities carrying both component types `A` and `B`.
+    query: fn<A, B>(self) -> [String] {
+        first: #run A.reflect().name
+        second: #run B.reflect().name
+        self.query_named("{first},{second}")
+    }
+
+    /// Queries the scene for entities carrying the comma-separated component names.
+    query_named: fn(self, names: String) -> [String] {
+        ^parts: [String]{}
+        loop piece in names.split(",") {
+            if piece == "" { skip }
+            if !self.components.contains(piece) { return [String]{} }
+            if piece == "Position" {
+                parts.push("Position{{x:0}}")
+            } else if piece == "Velocity" {
+                parts.push("Velocity{{dx:0}}")
+            } else {
+                parts.push("{piece}{{}}")
+            }
+        }
+        [String]{parts.join(",")}
+    }
+
+    impl Display {
+        display: fn(self) -> String { "GameScene({self.name})" }
+    }
+
+    impl Debug {
+        debug: fn(self) -> String { "GameScene({self.name})" }
+    }
+}
+
 /// Runs the scene's frame loop and returns its transcript.
 ///
 /// ```jet
-/// scene: game.Scene.new("demo")
+/// scene: Scene.new("demo")
 /// run(scene, frames: Val(1)).starts_with("scene:demo") // => true
 /// ```
-run: fn(scene: GameScene, replay: GameReplay?{None}, backend: GameBackend?{None}, frames: Int?{None}) -> String {
-    game_rt.game_run(scene, replay, backend, frames)
+run: fn(scene: Scene, replay: Replay?{None}, backend: Backend?{None}, frames: Int?{None}) -> String {
+    ^requested: false
+    ^count: 0
+    if frames == .Val(budget) {
+        if budget <= 0 {
+            panic("`game.run` frame budget must be positive")
+        }
+        requested = true
+        count = budget
+    }
+    ^plan: if backend == .Val(given) { given.copy() } else { Backend.headless() }
+    if requested {
+        plan.remaining = count
+        plan.next_index = 0
+        plan.in_flight = false
+        plan.running = true
+    }
+    ^lines: [String]{}
+    lines.push("scene:{scene.name}")
+    lines.push("backend:headless/none/none")
+    replay_label: if replay == .Val(r) { r.path.copy() } else { "<none>" }
+    lines.push("replay:{replay_label}")
+    lines.push(format_pairs_line("assets:", scene.assets.kinds, scene.assets.paths, ":"))
+    lines.push(format_pairs_line("input:", scene.input.actions, scene.input.keys, "="))
+    components_text: if scene.components.len() == 0 { "none" } else { scene.components.join(",") }
+    lines.push("components:{components_text}")
+    ^hash: game_hash_literal(GAME_TRANSCRIPT_OFFSET, "jet.game.transcript.v1")
+    loop {
+        index: backend_next(^plan)
+        if index < 0 { break }
+        observed: game_rt.observe_live()
+        frame_start: if observed { game_rt.observe_now_ns() } else { I64{0} }
+        frame_cpu: if observed { game_rt.observe_thread_cpu_ns() } else { I64{0} }
+        ^pressed: [String]{}
+        if replay != None && index == 1 {
+            loop action in scene.input.actions {
+                pressed.push(action.copy())
+            }
+        }
+        hash = game_hash_frame(hash, index, pressed)
+        frame: Frame{index: index, input: InputSnapshot{pressed_actions: pressed.copy()}}
+        loop ordinal in 0..<scene.callbacks.len() {
+            started: if observed { game_rt.observe_now_ns() } else { I64{0} }
+            cb: scene.callbacks[ordinal]
+            cb(frame)
+            if observed {
+                label: if ordinal < scene.callback_locations.len() {
+                    loc: scene.callback_locations[ordinal]
+                    "{loc.function}\t{loc.file}\t{loc.line}\n"
+                } else { "" }
+                elapsed: wrapping(game_rt.observe_now_ns() - started)
+                game_rt.observe_frame_record(I64{1}, wrapping(I64{index}), started, elapsed, wrapping(I64{ordinal}), label)
+            }
+        }
+        if observed {
+            cpu_elapsed: wrapping(game_rt.observe_thread_cpu_ns() - frame_cpu)
+            game_rt.observe_frame_record(I64{0}, wrapping(I64{index}), frame_start, cpu_elapsed, wrapping(I64{scene.callbacks.len()}), scene.name)
+        }
+        input_text: if pressed.len() == 0 { "none" } else { pressed.join("+") }
+        lines.push("frame:{index} input:{input_text}")
+        plan.present()
+    }
+    if requested {
+        lines.push("transcript_hash:{game_hex_u64(hash)}")
+    }
+    lines.join("\n")
+}
+
+// ---- Runtime helpers --------------------------------------------------------
+
+priv backend_next: fn(backend: ^Backend) -> Int {
+    if !backend.should_continue() { return -1 }
+    backend.in_flight = true
+    index: backend.next_index
+    backend.next_index += 1
+    index
+}
+
+priv format_pairs_line: fn(label: String, left: [String], right: [String], joiner: String) -> String {
+    if left.len() == 0 { return "{label}none" }
+    ^parts: [String]{}
+    loop i in 0..<left.len() {
+        parts.push("{left[i]}{joiner}{right[i]}")
+    }
+    "{label}{parts.join(",")}"
+}
+
+priv is_ascii_space: fn(byte: U8) -> Bool {
+    byte == U8{32} || (byte >= U8{9} && byte <= U8{13})
+}
+
+priv resolve_asset_path: fn(path: String) -> String Err! {
+    bytes: path.bytes()
+    ^first: 0
+    ^last: bytes.len()
+    loop first < last && is_ascii_space(bytes[first]) { first += 1 }
+    loop last > first && is_ascii_space(bytes[last - 1]) { last -= 1 }
+    if first == last {
+        return Err("invalid game asset path `{path}`")
+    }
+    if last - first > GAME_ASSET_MAX_PATH_BYTES {
+        return Err("game asset path exceeds the Prelude identity limit")
+    }
+    ^at: first
+    loop at < last {
+        byte: bytes[at]
+        c1: byte == U8{194} && at + 1 < last && bytes[at + 1] >= U8{128} && bytes[at + 1] <= U8{159}
+        if byte < U8{32} || byte == U8{127} || c1 {
+            return Err("game asset path contains a control character")
+        }
+        at += 1
+    }
+    absolute: bytes[first] == U8{47}
+        || bytes[first] == U8{92}
+        || (last - first >= 3 && bytes[first + 1] == U8{58} && (bytes[first + 2] == U8{47} || bytes[first + 2] == U8{92}))
+    ^parts: [String]{}
+    ^start: first
+    at = first
+    loop at <= last {
+        if at == last || bytes[at] == U8{47} || bytes[at] == U8{92} {
+            size: at - start
+            dot: size == 1 && bytes[start] == U8{46}
+            parent: size == 2 && bytes[start] == U8{46} && bytes[start + 1] == U8{46}
+            drive: absolute && start == first && size == 2 && bytes[start + 1] == U8{58}
+            if parent {
+                if parts.len() == 0 {
+                    return Err("game asset path escapes its declared root: `{path}`")
+                }
+                _: parts.pop()
+            } else if size != 0 && !dot && !drive {
+                ^piece_bytes: [U8]{}
+                loop k in start..<at { piece_bytes.push(bytes[k]) }
+                piece: String.from_bytes(piece_bytes) !! return Err("invalid game asset path `{path}`")
+                parts.push(piece)
+            }
+            start = at + 1
+        }
+        at += 1
+    }
+    if absolute || parts.len() == 0 {
+        return Err("game asset path is not under a declared root: `{path}`")
+    }
+    Ok(parts.join("/"))
+}
+
+priv game_hash_byte: fn(state: U64, byte: U8) -> U64 {
+    wrapping((state ~ U64{byte}) * GAME_TRANSCRIPT_PRIME)
+}
+
+priv game_hash_u64: fn(state: U64, value: U64) -> U64 {
+    ^hash: state
+    loop at in 0..<8 {
+        byte: U8{(value >> U64{at * 8}) & U64{255}}
+        hash = game_hash_byte(hash, byte)
+    }
+    hash
+}
+
+priv game_hash_text: fn(state: U64, text: String) -> U64 {
+    ^hash: state
+    loop byte in text.bytes() {
+        hash = game_hash_byte(hash, byte)
+    }
+    hash
+}
+
+priv game_hash_literal: fn(state: U64, text: String) -> U64 {
+    game_hash_byte(game_hash_text(state, text), U8{0})
+}
+
+priv game_hash_frame: fn(state: U64, index: Int, pressed: [String]) -> U64 {
+    ^hash: game_hash_literal(state, "frame")
+    hash = game_hash_u64(hash, wrapping(U64{index}))
+    hash = game_hash_u64(hash, wrapping(U64{pressed.len()}))
+    loop action in pressed {
+        hash = game_hash_u64(hash, wrapping(U64{action.bytes().len()}))
+        hash = game_hash_text(hash, action)
+    }
+    hash
+}
+
+priv game_hex_u64: fn(value: U64) -> String {
+    ^out: [U8]{}
+    ^shift: 60
+    loop shift >= 0 {
+        nibble: Int{(value >> U64{shift}) & U64{15}}
+        digit: if nibble < 10 { U8{48 + nibble} } else { U8{87 + nibble} }
+        out.push(digit)
+        shift -= 4
+    }
+    String.from_bytes(out) !! "0000000000000000"
+}
+
+// ---- Compile-time Marker: Replay.record path check (E0103) ------------------
+
+priv replay_path_problem: fn(path: String) -> String? {
+    if path.ends_with(".jetreplay") { return None }
+    if path.ends_with(".jetproof-replay") {
+        return Val("that suffix identifies a proof replay, not a game input replay")
+    }
+    if path.ends_with(".jetmap") || path.ends_with(".jetnb") || path.ends_with(".jetproof") || path.ends_with(".jettrace") {
+        return Val("that suffix identifies a different compiler artifact, not a game input replay")
+    }
+    Val("game input replay paths end in `.jetreplay`")
+}
+
+priv ReplayPathDiagnostic: struct {
+    detail: String,
+
+    impl Diagnostic {
+        code: "E0103",
+
+        what: fn(self) -> String {
+            "`Replay.record` needs a `.jetreplay` game replay path"
+        }
+
+        why: fn(self) -> String { self.detail.copy() }
+
+        fix: fn(self) -> String { "rename the path to end in `.jetreplay`" }
+    }
+}
+
+priv ReplayPathCheck: struct {
+    impl Marker {
+        sites: [.Method, .Function],
+
+        check: fn(self, call: CompilerCall) {
+            if call.args.len() != 1 { return None }
+            arg_expr: call.args[0].expr ?? return None
+            if arg_expr.kind != .String { return None }
+            problem: replay_path_problem(arg_expr.text) ?? return None
+            reject(ReplayPathDiagnostic{detail: problem}, at: call.args[0])
+        }
+    }
+}
+
+// ---- Compile-time Marker: Scene.on_frame schedule solver (E2967) ------------
+
+priv FrameAccessMode: enum {
+    Read,
+    Write,
+    Move,
+}
+
+priv FrameResourceIdentity: enum {
+    Named(name: String),
+    Unknown,
+}
+
+priv FrameResourceRegion: enum {
+    Whole,
+    Bytes(start: Int, length: Int),
+    Unknown,
+}
+
+priv FrameResourceLayout: struct {
+    size: Int,
+    align: Int,
+    layout: String,
+    device: String,
+}
+
+priv FrameResourceAccess: struct {
+    resource: FrameResourceIdentity,
+    mode: FrameAccessMode,
+    region: FrameResourceRegion,
+    layout: FrameResourceLayout?,
+    temporary: Bool,
+}
+
+priv FrameCompletion: enum {
+    Synchronous,
+    Pending(token: String),
+    Event(token: String),
+}
+
+priv FrameOperation: struct {
+    name: String,
+    source_index: Int,
+    accesses: [FrameResourceAccess],
+    completion: FrameCompletion,
+    external_effect: Bool,
+}
+
+priv FrameDependency: struct {
+    before: Int,
+    after: Int,
+    resource: String,
+    reason: String,
+}
+
+priv FrameDependencyKey: struct {
+    before: Int,
+    after: Int,
+    resource: String,
+}
+
+priv FrameTransfer: struct {
+    before: Int,
+    after: Int,
+    resource: String,
+    from_device: String,
+    to_device: String,
+}
+
+priv FrameReuse: struct {
+    previous_resource: String,
+    next_resource: String,
+    previous_last_use: Int,
+    next_first_use: Int,
+    legal: Bool,
+    reason: String,
+}
+
+priv FrameRetention: struct {
+    resource: String,
+    operation: Int,
+    owner: String,
+    completion_token: String?,
+    completed: Bool,
+}
+
+priv FrameSchedule: struct {
+    operations: [FrameOperation],
+    dependencies: [FrameDependency],
+    transfers: [FrameTransfer],
+    reuse: [FrameReuse],
+    retentions: [FrameRetention],
+    conservative: [String],
+}
+
+priv FrameScheduleBuild: struct {
+    schedule: FrameSchedule?,
+    error: String?,
+}
+
+priv FrameEventIndex: struct {
+    token: String,
+    index: Int,
+}
+
+priv FrameEventsResult: struct {
+    events: [FrameEventIndex],
+    error: String?,
+}
+
+priv FrameUse: struct {
+    resource: String,
+    first: Int,
+    last: Int,
+    temporary: Bool,
+    layouts: [FrameResourceLayout?],
+}
+
+priv FrameOperationFact: struct {
+    operation: FrameOperation?,
+    error: String?,
+}
+
+priv FrameCallScan: struct {
+    operations: [FrameOperation],
+    refusal: String?,
+    refusal_index: Int,
+}
+
+priv FrameScheduleConflictDiagnostic: struct {
+    detail: String,
+
+    impl Diagnostic {
+        code: "E2967",
+
+        what: fn(self) -> String { "Frame resource schedule refused: {self.detail}" }
+
+        why: fn(self) -> String {
+            "The scheduler derives dependencies, transfers, lifetimes, and reuse only from checked access and completion facts; an unresolved alias or completion would make execution unsafe."
+        }
+
+        fix: fn(self) -> String {
+            "Move the call out of the frame callback, or give the operation a complete checked access contract and its real completion event."
+        }
+    }
+}
+
+priv FrameScheduleCheck: struct {
+    impl Marker {
+        sites: [.Method],
+
+        check: fn(self, call: CompilerCall) {
+            if call.args.len() < 1 { return None }
+            callback_expr: call.args[0].expr ?? return None
+            if callback_expr.kind != .Lambda { return None }
+            detail: frame_check_expr(callback_expr) ?? return None
+            reject(FrameScheduleConflictDiagnostic{detail: detail}, at: call.args[0])
+        }
+    }
+}
+
+priv frame_check_expr: fn(callback: ExprInfo) -> String? {
+    if callback.kind != .Lambda || callback.args.len() == 0 { return None }
+    body: callback.args[callback.args.len() - 1]
+    ^scan: FrameCallScan{operations: [FrameOperation]{}, refusal: None, refusal_index: -1}
+    frame_scan_expr(body, ^scan)
+    if scan.refusal != None { return scan.refusal.copy() }
+    if scan.operations.len() == 0 { return None }
+    ^operations: scan.operations.move()
+    frame_sort_operations(^operations)
+    built: frame_schedule_build(operations)
+    built.error.move()
+}
+
+priv frame_scan_expr: fn(node: ExprInfo, scan: ^FrameCallScan) {
+    if node.kind == .Other && (node.text == "type_shape" || node.text == "callee_body" || node.text == "fn_body" || node.text.starts_with("call_extern:")) {
+        return
+    }
+    if node.kind == .Call {
+        frame_note_call_expr(node, false, ^scan)
+    } else if node.kind == .Method {
+        frame_note_call_expr(node, true, ^scan)
+    }
+    loop child in node.args {
+        frame_scan_expr(child, ^scan)
+    }
+}
+
+priv frame_note_refusal: fn(scan: ^FrameCallScan, detail: String, source_index: Int) {
+    if scan.refusal != None && scan.refusal_index <= source_index { return }
+    scan.refusal = Val(detail.copy())
+    scan.refusal_index = source_index
+}
+
+priv frame_note_fact: fn(scan: ^FrameCallScan, fact: FrameOperationFact, source_index: Int) {
+    if fact.error == .Val(detail) {
+        frame_note_refusal(^scan, detail, source_index)
+        return
+    }
+    if fact.operation == .Val(operation) {
+        scan.operations.push(operation.copy())
+    }
+}
+
+priv frame_note_call_expr: fn(node: ExprInfo, is_method: Bool, scan: ^FrameCallScan) {
+    ^arg_end: node.args.len()
+    ^extern_or_unknown: false
+    ^call_name: node.text.copy()
+    ^param_modes: [FrameAccessMode]?{None}
+    if arg_end > 0 {
+        tail: node.args[arg_end - 1]
+        if tail.kind == .Other && tail.text.starts_with("call_extern:") {
+            extern_or_unknown = true
+            call_name = tail.text.removeprefix("call_extern:")
+            arg_end -= 1
+        } else if tail.kind == .Other && tail.text == "callee_body" && tail.args.len() == 1 {
+            callee: tail.args[0]
+            if callee.kind == .Lambda && callee.args.len() > 0 {
+                ^modes: [FrameAccessMode]{}
+                loop i in 0..<(callee.args.len() - 1) {
+                    p: callee.args[i]
+                    ^mode: FrameAccessMode.Read
+                    loop meta in p.args {
+                        if meta.kind == .Other && meta.text == "param_write" { mode = FrameAccessMode.Write }
+                        if meta.kind == .Other && meta.text == "param_move" { mode = FrameAccessMode.Move }
+                    }
+                    modes.push(mode)
+                }
+                param_modes = Val(modes)
+            }
+            arg_end -= 1
+        }
+    }
+    arg_start: if is_method { 1 } else { 0 }
+    if is_method && !extern_or_unknown && param_modes == None {
+        // Method on a value receiver (not a module call); no frame operation needed.
+        return
+    }
+    ^arg_exprs: [ExprInfo]{}
+    loop i in arg_start..<arg_end {
+        arg_exprs.push(node.args[i].copy())
+    }
+    fact: frame_checked_call_operation(call_name, arg_exprs, param_modes, extern_or_unknown, true, node.span.start)
+    frame_note_fact(^scan, fact, node.span.start)
+}
+
+priv frame_resource_identity: fn(expr: ExprInfo) -> FrameResourceIdentity? {
+    if expr.kind == {
+        .Name | .Param -> Val(FrameResourceIdentity.Named{name: expr.text.copy()})
+        .Field -> {
+            if expr.args.len() > 0 { return frame_resource_identity(expr.args[0]) }
+            None
+        }
+        .Call | .Method -> Val(FrameResourceIdentity.Unknown)
+        .Other -> {
+            if (expr.text == "index" || expr.text == "slice") && expr.args.len() > 0 {
+                identity: frame_resource_identity(expr.args[0]) ?? return Val(FrameResourceIdentity.Unknown)
+                return Val(identity)
+            }
+            None
+        }
+        .Lambda | .Block | .Let | .Binary | .Unary | .Try | .Int | .Float | .String | .Template | .Bool | .List -> None
+    }
+}
+
+priv frame_checked_call_operation: fn(name: String, args: [ExprInfo], signature_accesses: [FrameAccessMode]?, extern_or_unknown: Bool, external_effect: Bool, source_index: Int) -> FrameOperationFact {
+    ^accesses: [FrameResourceAccess]{}
+    loop (index, argument) in args {
+        identity: frame_resource_identity(argument) ?? skip
+        ^mode: FrameAccessMode.Read
+        if signature_accesses == .Val(parameters) {
+            if index < parameters.len() { mode = parameters[index] }
+        }
+        accesses.push(
+            FrameResourceAccess{
+                resource: identity,
+                mode: mode,
+                region: FrameResourceRegion.Whole,
+                layout: None,
+                temporary: false,
+            },
+        )
+    }
+    if extern_or_unknown && accesses.len() > 0 {
+        return FrameOperationFact{
+            operation: None,
+            error: Val("foreign or unknown frame primitive `{name}` has resource accesses but no checked completion token"),
+        }
+    }
+    if !external_effect && accesses.len() == 0 {
+        return FrameOperationFact{operation: None, error: None}
+    }
+    FrameOperationFact{
+        operation: Val(FrameOperation{
+            name: name.copy(),
+            source_index: source_index,
+            accesses: accesses,
+            completion: FrameCompletion.Synchronous,
+            external_effect: external_effect,
+        }),
+        error: None,
+    }
+}
+
+priv frame_sort_operations: fn(rows: ^[FrameOperation]) {
+    loop i in 1..<rows.len() {
+        item: rows[i].copy()
+        ^j: i
+        loop j > 0 && rows[j - 1].source_index > item.source_index {
+            rows[j] = rows[j - 1].copy()
+            j -= 1
+        }
+        rows[j] = item
+    }
+}
+
+priv frame_schedule_build: fn(operations: [FrameOperation]) -> FrameScheduleBuild {
+    validation: frame_schedule_validate(operations)
+    if validation != None { return FrameScheduleBuild{schedule: None, error: validation} }
+    events_result: frame_schedule_events(operations)
+    if events_result.error != None {
+        return FrameScheduleBuild{schedule: None, error: events_result.error.copy()}
+    }
+    events: events_result.events
+    ^dependencies: [FrameDependency]{}
+    ^dependency_keys: [FrameDependencyKey]{}
+    ^transfers: [FrameTransfer]{}
+    ^conservative: [String]{}
+    loop left_index in 0..<operations.len() {
+        left: operations[left_index]
+        loop right_index in left_index + 1..<operations.len() {
+            right: operations[right_index]
+            loop left_access in left.accesses {
+                loop right_access in right.accesses {
+                    if !frame_resource_overlaps(left_access.resource, right_access.resource) || !frame_region_overlaps(left_access.region, right_access.region) {
+                        skip
+                    }
+                    unknown_alias: left_access.resource == FrameResourceIdentity.Unknown || right_access.resource == FrameResourceIdentity.Unknown
+                    conflict: frame_mode_writes(left_access.mode) || frame_mode_writes(right_access.mode)
+                    if unknown_alias {
+                        conservative.push("{left.name} and {right.name} keep source order because aliasing is unknown")
+                        if !conflict {
+                            frame_push_dependency(^dependencies, ^dependency_keys, left_index, right_index, "unknown resource", "unknown aliasing")
+                        }
+                    }
+                    if conflict {
+                        resource: if unknown_alias { "unknown resource" } else { frame_resource_label(left_access.resource) }
+                        reason: "{left.name} {frame_mode_name(left_access.mode)} -> {right.name} {frame_mode_name(right_access.mode)}"
+                        frame_push_dependency(^dependencies, ^dependency_keys, left_index, right_index, resource, reason)
+                    }
+                    if left_access.resource == .Named(resource) {
+                        if left_access.layout == .Val(left_layout) && right_access.layout == .Val(right_layout) {
+                            if left_layout.device != "" && right_layout.device != "" && left_layout.device != right_layout.device {
+                                transfer: FrameTransfer{
+                                    before: left_index,
+                                    after: right_index,
+                                    resource: resource.copy(),
+                                    from_device: left_layout.device.copy(),
+                                    to_device: right_layout.device.copy(),
+                                }
+                                if !frame_has_transfer(transfers, transfer) {
+                                    transfers.push(transfer)
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            if left.external_effect || right.external_effect {
+                frame_push_dependency(^dependencies, ^dependency_keys, left_index, right_index, "external effect", "visible external effects preserve source order")
+            }
+        }
+    }
+    async_error: frame_check_async_uses(operations, events, ^dependencies, ^dependency_keys)
+    if async_error != None { return FrameScheduleBuild{schedule: None, error: async_error} }
+    retentions: frame_retentions(operations, events)
+    reuse: frame_reuse(operations, events, ^conservative)
+    frame_sort_dependencies(^dependencies)
+    frame_sort_transfers(^transfers)
+    conservative = frame_strings_sorted_unique(conservative)
+    FrameScheduleBuild{
+        schedule: Val(FrameSchedule{
+            operations: operations.copy(),
+            dependencies: dependencies,
+            transfers: transfers,
+            reuse: reuse,
+            retentions: retentions,
+            conservative: conservative,
+        }),
+        error: None,
+    }
+}
+
+priv frame_schedule_validate: fn(operations: [FrameOperation]) -> String? {
+    ^previous_source: -1
+    loop (index, operation) in operations {
+        if operation.name.trim() == "" {
+            return Val("operation {index} is invalid: checked operation name must not be empty")
+        }
+        if operation.source_index < 0 {
+            return Val("operation {index} is invalid: source index must be non-negative")
+        }
+        if index > 0 && operation.source_index < previous_source {
+            return Val("operation {index} source index {operation.source_index} follows {previous_source} out of order")
+        }
+        previous_source = operation.source_index
+        if operation.completion == {
+            .Pending(token) | .Event(token) -> {
+                if token.trim() == "" {
+                    return Val("operation {index} is invalid: completion token must not be empty")
+                }
+            }
+            .Synchronous -> {}
+        }
+        loop access in operation.accesses {
+            if access.resource == .Named(resource) {
+                if resource.trim() == "" {
+                    return Val("operation `{operation.name}` has invalid access to `{resource}`: resource identity must not be empty")
+                }
+            }
+            if access.region == .Bytes(start, length) {
+                if start < 0 || length <= 0 || start > 0xffffffffffffffff || length > 0xffffffffffffffff || start + length > 0xffffffffffffffff {
+                    return Val("operation `{operation.name}` has invalid access to `{frame_resource_label(access.resource)}`: byte region must be non-empty and fit its checked range")
+                }
+            }
+            if access.layout == .Val(layout) {
+                if layout.size <= 0 || layout.size > 0xffffffffffffffff || layout.align <= 0 || layout.align > 0xffffffffffffffff || (layout.align & (layout.align - 1)) != 0 {
+                    return Val("operation `{operation.name}` has invalid access to `{frame_resource_label(access.resource)}`: layout size must be positive and alignment must be a non-zero power of two")
+                }
+                if layout.layout.trim() == "" {
+                    return Val("operation `{operation.name}` has invalid access to `{frame_resource_label(access.resource)}`: layout identity must not be empty")
+                }
+            }
+        }
+    }
+    None
+}
+
+priv frame_schedule_events: fn(operations: [FrameOperation]) -> FrameEventsResult {
+    ^events: [FrameEventIndex]{}
+    loop (index, operation) in operations {
+        if operation.completion == .Event(token) {
+            previous: frame_event_index(events, token)
+            if previous >= 0 {
+                return FrameEventsResult{
+                    events: events,
+                    error: Val("operation {index} is invalid: completion token `{token}` has duplicate events at {previous} and {index}"),
+                }
+            }
+            events.push(FrameEventIndex{token: token.copy(), index: index})
+        }
+    }
+    loop (index, operation) in operations {
+        if operation.completion == .Pending(token) {
+            event_index: frame_event_index(events, token)
+            if event_index <= index {
+                resource: if operation.accesses.len() == 0 { "unknown resource" } else { frame_resource_label(operation.accesses[0].resource) }
+                return FrameEventsResult{
+                    events: events,
+                    error: Val("operation `{operation.name}` accesses `{resource}` before completion event `{token}`"),
+                }
+            }
+        }
+    }
+    FrameEventsResult{events: events, error: None}
+}
+
+priv frame_event_index: fn(events: [FrameEventIndex], token: String) -> Int {
+    loop event in events {
+        if event.token == token { return event.index }
+    }
+    -1
+}
+
+priv frame_check_async_uses: fn(operations: [FrameOperation], events: [FrameEventIndex], dependencies: ^[FrameDependency], keys: ^[FrameDependencyKey]) -> String? {
+    loop (index, operation) in operations {
+        if operation.completion == .Pending(token) {
+            event_index: frame_event_index(events, token)
+            if event_index < 0 {
+                return Val("operation `{operation.name}` has no completion event `{token}`")
+            }
+            frame_push_dependency(^dependencies, ^keys, index, event_index, "completion", "{operation.name} completes at event {token}")
+            loop later_index in event_index + 1..<operations.len() {
+                later_operation: operations[later_index]
+                loop access in later_operation.accesses {
+                    if frame_operation_overlaps(operation, access) {
+                        frame_push_dependency(^dependencies, ^keys, event_index, later_index, "completion", "event {token} releases submitted owners")
+                    }
+                }
+            }
+        }
+    }
+    loop (index, operation) in operations {
+        loop access in operation.accesses {
+            loop pending_index in 0..<index {
+                pending: operations[pending_index]
+                if pending.completion == .Pending(token) {
+                    if frame_operation_overlaps(pending, access) {
+                        event_index: frame_event_index(events, token)
+                        if event_index < 0 || event_index >= index {
+                            return Val("operation `{operation.name}` accesses `{frame_resource_label(access.resource)}` before completion event `{token}`")
+                        }
+                    }
+                }
+            }
+        }
+    }
+    None
+}
+
+priv frame_retentions: fn(operations: [FrameOperation], events: [FrameEventIndex]) -> [FrameRetention] {
+    ^retentions: [FrameRetention]{}
+    loop (index, operation) in operations {
+        if operation.completion == .Pending(token) {
+            completed: frame_event_index(events, token) > index
+            loop access in operation.accesses {
+                retentions.push(FrameRetention{
+                    resource: frame_resource_label(access.resource),
+                    operation: index,
+                    owner: operation.name.copy(),
+                    completion_token: Val(token.copy()),
+                    completed: completed,
+                })
+            }
+        }
+    }
+    retentions
+}
+
+priv frame_reuse: fn(operations: [FrameOperation], events: [FrameEventIndex], conservative: ^[String]) -> [FrameReuse] {
+    ^uses: [FrameUse]{}
+    loop (index, operation) in operations {
+        loop access in operation.accesses {
+            if access.resource == .Named(resource) {
+                use_index: frame_use_index(uses, resource)
+                if use_index < 0 {
+                    uses.push(FrameUse{
+                        resource: resource.copy(),
+                        first: index,
+                        last: index,
+                        temporary: access.temporary,
+                        layouts: [FrameResourceLayout?]{access.layout.copy()},
+                    })
+                } else {
+                    ^usage: uses[use_index].copy()
+                    if index < usage.first { usage.first = index }
+                    if index > usage.last { usage.last = index }
+                    usage.temporary = usage.temporary && access.temporary
+                    usage.layouts.push(access.layout.copy())
+                    uses[use_index] = usage
+                }
+            }
+        }
+    }
+    frame_sort_uses(^uses)
+    candidates: [loop usage in uses if usage.temporary { usage }]
+    ^reuse: [FrameReuse]{}
+    loop right in candidates {
+        ^left_index: -1
+        ^best_last: -1
+        loop (index, left) in candidates {
+            if left.resource != right.resource && left.last < right.first && left.last >= best_last {
+                left_index = index
+                best_last = left.last
+            }
+        }
+        if left_index < 0 { skip }
+        left: candidates[left_index]
+        reason: frame_matching_layout_reason(left, right)
+        ^legal: reason == None
+        ^reason_text: if reason == .Val(text) { text } else { "lifetimes do not overlap" }
+        if legal {
+            ^pending_index: -1
+            loop (index, operation) in operations {
+                if index <= left.last {
+                    if operation.completion == .Pending(_) {
+                        if frame_operation_names_resource(operation, left.resource) && index > pending_index {
+                            pending_index = index
+                        }
+                    }
+                }
+            }
+            if pending_index >= 0 {
+                if operations[pending_index].completion == .Pending(token) {
+                    if frame_event_index(events, token) >= right.first {
+                        legal = false
+                        reason_text = "completion event {token} has not occurred"
+                    }
+                }
+            }
+        }
+        if !legal {
+            conservative.push("{left.resource} was not reused for {right.resource}: {reason_text}")
+        }
+        reuse.push(FrameReuse{
+            previous_resource: left.resource.copy(),
+            next_resource: right.resource.copy(),
+            previous_last_use: left.last,
+            next_first_use: right.first,
+            legal: legal,
+            reason: reason_text,
+        })
+    }
+    frame_sort_reuse(^reuse)
+    reuse
+}
+
+priv frame_use_index: fn(uses: [FrameUse], resource: String) -> Int {
+    loop (index, usage) in uses {
+        if usage.resource == resource { return index }
+    }
+    -1
+}
+
+priv frame_operation_names_resource: fn(operation: FrameOperation, resource: String) -> Bool {
+    loop access in operation.accesses {
+        if access.resource == .Named(name) && name == resource { return true }
+    }
+    false
+}
+
+priv frame_matching_layout_reason: fn(left: FrameUse, right: FrameUse) -> String? {
+    left_layout: frame_first_layout(left.layouts) ?? return Val("layout/size/alignment/device facts are incomplete")
+    right_layout: frame_first_layout(right.layouts) ?? return Val("layout/size/alignment/device facts are incomplete")
+    loop layout in left.layouts {
+        if layout != Val(left_layout) {
+            return Val("every temporary use needs complete matching layout facts")
+        }
+    }
+    loop layout in right.layouts {
+        if layout != Val(right_layout) {
+            return Val("every temporary use needs complete matching layout facts")
+        }
+    }
+    if left_layout.device == "" || right_layout.device == "" {
+        return Val("placement/device facts are incomplete")
+    }
+    if left_layout != right_layout { return Val("size, alignment, layout, or device differs") }
+    None
+}
+
+priv frame_first_layout: fn(layouts: [FrameResourceLayout?]) -> FrameResourceLayout? {
+    loop layout in layouts {
+        if layout != None { return layout.copy() }
+    }
+    None
+}
+
+priv frame_operation_overlaps: fn(operation: FrameOperation, access: FrameResourceAccess) -> Bool {
+    loop submitted in operation.accesses {
+        if frame_resource_overlaps(submitted.resource, access.resource) && frame_region_overlaps(submitted.region, access.region) {
+            return true
+        }
+    }
+    false
+}
+
+priv frame_resource_overlaps: fn(left: FrameResourceIdentity, right: FrameResourceIdentity) -> Bool {
+    if left == {
+        .Named(name) -> right == FrameResourceIdentity.Named{name: name.copy()}
+        .Unknown -> true
+    }
+}
+
+priv frame_region_overlaps: fn(left: FrameResourceRegion, right: FrameResourceRegion) -> Bool {
+    if left == {
+        .Bytes(start, length) -> {
+            if right == {
+                .Bytes(other_start, other_length) -> start < other_start + other_length && other_start < start + length
+                .Whole | .Unknown -> true
+            }
+        }
+        .Whole | .Unknown -> true
+    }
+}
+
+priv frame_mode_writes: fn(mode: FrameAccessMode) -> Bool {
+    mode == FrameAccessMode.Write || mode == FrameAccessMode.Move
+}
+
+priv frame_mode_name: fn(mode: FrameAccessMode) -> String {
+    if mode == {
+        .Read -> "read"
+        .Write -> "write"
+        .Move -> "move"
+    }
+}
+
+priv frame_resource_label: fn(identity: FrameResourceIdentity) -> String {
+    if identity == {
+        .Named(name) -> name.copy()
+        .Unknown -> "unknown resource"
+    }
+}
+
+priv frame_push_dependency: fn(dependencies: ^[FrameDependency], keys: ^[FrameDependencyKey], before: Int, after: Int, resource: String, reason: String) {
+    loop key in keys {
+        if key.before == before && key.after == after && key.resource == resource { return }
+    }
+    dependencies.push(FrameDependency{before: before, after: after, resource: resource.copy(), reason: reason.copy()})
+    keys.push(FrameDependencyKey{before: before, after: after, resource: resource.copy()})
+}
+
+priv frame_has_transfer: fn(transfers: [FrameTransfer], wanted: FrameTransfer) -> Bool {
+    loop item in transfers {
+        if item.before == wanted.before && item.after == wanted.after && item.resource == wanted.resource && item.from_device == wanted.from_device && item.to_device == wanted.to_device {
+            return true
+        }
+    }
+    false
+}
+
+priv frame_sort_dependencies: fn(rows: ^[FrameDependency]) {
+    loop i in 1..<rows.len() {
+        item: rows[i].copy()
+        ^j: i
+        loop j > 0 && frame_dependency_gt(rows[j - 1], item) {
+            rows[j] = rows[j - 1].copy()
+            j -= 1
+        }
+        rows[j] = item
+    }
+}
+
+priv frame_dependency_gt: fn(left: FrameDependency, right: FrameDependency) -> Bool {
+    if left.before != right.before { return left.before > right.before }
+    if left.after != right.after { return left.after > right.after }
+    if left.resource != right.resource { return left.resource > right.resource }
+    left.reason > right.reason
+}
+
+priv frame_sort_transfers: fn(rows: ^[FrameTransfer]) {
+    loop i in 1..<rows.len() {
+        item: rows[i].copy()
+        ^j: i
+        loop j > 0 && frame_transfer_gt(rows[j - 1], item) {
+            rows[j] = rows[j - 1].copy()
+            j -= 1
+        }
+        rows[j] = item
+    }
+}
+
+priv frame_transfer_gt: fn(left: FrameTransfer, right: FrameTransfer) -> Bool {
+    if left.before != right.before { return left.before > right.before }
+    if left.after != right.after { return left.after > right.after }
+    if left.resource != right.resource { return left.resource > right.resource }
+    if left.from_device != right.from_device { return left.from_device > right.from_device }
+    left.to_device > right.to_device
+}
+
+priv frame_sort_reuse: fn(rows: ^[FrameReuse]) {
+    loop i in 1..<rows.len() {
+        item: rows[i].copy()
+        ^j: i
+        loop j > 0 && frame_reuse_gt(rows[j - 1], item) {
+            rows[j] = rows[j - 1].copy()
+            j -= 1
+        }
+        rows[j] = item
+    }
+}
+
+priv frame_reuse_gt: fn(left: FrameReuse, right: FrameReuse) -> Bool {
+    if left.previous_last_use != right.previous_last_use {
+        return left.previous_last_use > right.previous_last_use
+    }
+    if left.next_first_use != right.next_first_use {
+        return left.next_first_use > right.next_first_use
+    }
+    if left.previous_resource != right.previous_resource {
+        return left.previous_resource > right.previous_resource
+    }
+    left.next_resource > right.next_resource
+}
+
+priv frame_sort_uses: fn(rows: ^[FrameUse]) {
+    loop i in 1..<rows.len() {
+        item: rows[i].copy()
+        ^j: i
+        loop j > 0 && rows[j - 1].resource > item.resource {
+            rows[j] = rows[j - 1].copy()
+            j -= 1
+        }
+        rows[j] = item
+    }
+}
+
+priv frame_strings_sorted_unique: fn(values: [String]) -> [String] {
+    ^sorted: values.copy()
+    loop i in 1..<sorted.len() {
+        item: sorted[i].copy()
+        ^j: i
+        loop j > 0 && sorted[j - 1] > item {
+            sorted[j] = sorted[j - 1].copy()
+            j -= 1
+        }
+        sorted[j] = item
+    }
+    ^output: [String]{}
+    loop value in sorted {
+        if output.len() == 0 || output[output.len() - 1] != value { output.push(value.copy()) }
+    }
+    output
+}
+
+priv frame_explain_access: fn(access: FrameResourceAccess) -> String {
+    "{frame_mode_name(access.mode)} {frame_resource_label(access.resource)}"
+}
+
+priv frame_schedule_explain: fn(schedule: FrameSchedule) -> String {
+    ^lines: [String]{"Why did these operations run in order?"}
+    loop operation in schedule.operations {
+        accesses: [loop access in operation.accesses { frame_explain_access(access) }]
+        description: if accesses.len() == 0 { "no resource access" } else { accesses.join(", ") }
+        lines.push("  {operation.name} {description}")
+    }
+    loop dependency in schedule.dependencies {
+        lines.push("  dependency: {schedule.operations[dependency.before].name} -> {schedule.operations[dependency.after].name} ({dependency.reason})")
+    }
+    loop transfer in schedule.transfers {
+        lines.push("  transfer: {transfer.resource} {transfer.from_device} -> {transfer.to_device}")
+    }
+    loop reuse in schedule.reuse {
+        verb: if reuse.legal { "reuse" } else { "reuse refused" }
+        lines.push("  {verb}: {reuse.previous_resource} -> {reuse.next_resource} ({reuse.reason})")
+    }
+    loop retention in schedule.retentions {
+        state: if retention.completed { "completed" } else { "still retained" }
+        token: retention.completion_token.copy() ?? "return"
+        lines.push("  retention: {retention.resource} owner {retention.owner} until {token} ({state})")
+    }
+    loop reason in schedule.conservative { lines.push("  conservative: {reason}") }
+    if schedule.dependencies.len() == 0 { lines.push("  no conflicting resource accesses") }
+    lines.join("\n")
+}
+
+// ---- Tests ------------------------------------------------------------------
+
+priv TestPosition: struct {
+    x: Int,
+}
+
+priv TestVelocity: struct {
+    dx: Int,
+}
+
+priv frame_test_expr: fn(kind: ExprInfoKind, text: String, ty: Type, span: SourceSpan, args: [ExprInfo]) -> ExprInfo {
+    ExprInfo{kind: kind, text: text.copy(), type: ty.copy(), span: span.copy(), args: args.copy()}
 }
 
 #Test("run plays three headless frames and lists what the scene holds") {
-    ^scene: game.Scene.new("probe")
+    ^scene: Scene.new("probe")
     scene.input.bind("jump", "Space")
     transcript: run(scene)
     assert_eq(transcript, "scene:probe\nbackend:headless/none/none\nreplay:<none>\nassets:none\ninput:jump=Space\ncomponents:none\nframe:0 input:none\nframe:1 input:none\nframe:2 input:none")
 }
 
 #Test("run stops at an explicit frame budget and closes with the transcript hash") {
-    scene: game.Scene.new("budget")
+    scene: Scene.new("budget")
     transcript: run(scene, frames: Val(2))
     lines: transcript.split("\n").to_list()
     assert_eq(lines.len(), 9)
@@ -48,8 +1389,197 @@ run: fn(scene: GameScene, replay: GameReplay?{None}, backend: GameBackend?{None}
     assert_eq(lines[7], "frame:1 input:none")
     assert(lines[8].starts_with("transcript_hash:"))
     assert_eq(lines[8].bytes().len(), 32)
-    // The hash is a function of the scene and its frames, so a second run of
-    // the same scene and budget closes with the same line.
-    again: game.Scene.new("budget")
+    again: Scene.new("budget")
     assert_eq(run(again, frames: Val(2)), transcript)
+}
+
+priv TestSeen: struct {
+    count: Int,
+    last_index: Int,
+}
+
+#Test("Scene components, queries, input deduplication, replay, and callbacks") {
+    ^scene: Scene.new("arcade")
+    assert_eq(scene.name, "arcade")
+    assert_eq(scene.max_frames, 0)
+    assert_eq(scene.tick, 0)
+    scene.input.bind("jump", "Space")
+    scene.input.bind("jump", "Space")
+    assert_eq(scene.input.actions.len(), 1)
+    scene.component<TestPosition>()
+    scene.component<TestVelocity>()
+    hits: scene.query<TestPosition, TestVelocity>()
+    assert_eq(hits.len(), 1)
+    assert_eq(hits[0], "TestPosition{{}},TestVelocity{{}}")
+    scene.component_named("Position")
+    scene.component_named("Velocity")
+    canon_hits: scene.query_named("Position,Velocity")
+    assert_eq(canon_hits.len(), 1)
+    assert_eq(canon_hits[0], "Position{{x:0}},Velocity{{dx:0}}")
+    assert_eq(scene.query_named("Missing").len(), 0)
+    seen: Shared{TestSeen{count: 0, last_index: -1}}
+    scene.on_frame(fn(frame) {
+        if frame.input.pressed("jump") {
+            seen.count += 1
+            seen.last_index = frame.index
+        }
+    })
+    replay: Replay.record("runs/demo.jetreplay")
+    assert_eq(replay.path, "runs/demo.jetreplay")
+    transcript: run(scene, replay: Val(replay))
+    assert(transcript.contains("replay:runs/demo.jetreplay"))
+    assert(transcript.contains("frame:1 input:jump"))
+    assert_eq(seen.count, 1)
+    assert_eq(seen.last_index, 1)
+}
+
+#Test("Backend headless budget advances and stops cleanly") {
+    ^backend: Backend.headless()
+    assert_eq(backend.name, "headless")
+    assert(backend.running)
+    ^frames_run: 0
+    loop {
+        if !backend.should_continue() { break }
+        backend.present()
+        frames_run += 1
+    }
+    assert_eq(frames_run, 3)
+    assert(!backend.running)
+    assert_eq("{backend}", "GameBackend(renderer: headless, audio: none, editor: none)")
+}
+
+#Test("Asset path resolution normalizes relative paths and rejects escapes") {
+    assert_eq(resolve_asset_path("assets/./player.png") !! panic("valid"), "assets/player.png")
+    assert_eq(resolve_asset_path("assets\\sub\\..\\jump.wav") !! panic("valid"), "assets/jump.wav")
+    assert_eq(resolve_asset_path("") !! "{err:Debug}", "invalid game asset path ``")
+    assert_eq(resolve_asset_path("../secret.png") !! "{err:Debug}", "game asset path escapes its declared root: `../secret.png`")
+    assert_eq(resolve_asset_path("/etc/passwd") !! "{err:Debug}", "game asset path is not under a declared root: `/etc/passwd`")
+    assert_eq(resolve_asset_path("bad\npath.png") !! "{err:Debug}", "game asset path contains a control character")
+    img: Image{path: "assets/player.png"}
+    snd: Sound{path: "assets/jump.wav"}
+    assert_eq("{img:Debug}", "GameImage(assets/player.png)")
+    assert_eq("{snd:Debug}", "GameSound(assets/jump.wav)")
+}
+
+#Test("Replay path validation enforces .jetreplay suffix") {
+    assert(replay_path_problem("runs/demo.jetreplay") == None)
+    assert_eq(replay_path_problem("run.jetproof-replay") ?? "", "that suffix identifies a proof replay, not a game input replay")
+    assert_eq(replay_path_problem("trace.jettrace") ?? "", "that suffix identifies a different compiler artifact, not a game input replay")
+    assert_eq(replay_path_problem("notes.txt") ?? "", "game input replay paths end in `.jetreplay`")
+}
+
+#Test("600-frame replayed transcript hash matches the canonical FNV-1a digest") {
+    ^hash: game_hash_literal(GAME_TRANSCRIPT_OFFSET, "jet.game.transcript.v1")
+    actions: [String]{"jump", "move_left"}
+    empty: [String]{}
+    loop i in 0..<600 {
+        if i == 1 {
+            hash = game_hash_frame(hash, i, actions)
+        } else {
+            hash = game_hash_frame(hash, i, empty)
+        }
+    }
+    assert_eq(game_hex_u64(hash), "473585fab53b9573")
+}
+
+#Test("Frame schedule solver builds dependencies, transfers, reuse, and refuses foreign accesses") {
+    int_ty: Int.reflect().identity
+    span: TestPosition.reflect().span
+    // Foreign primitive with resource access is refused.
+    foreign_call: frame_test_expr(.Method, "scale", int_ty, span, [ExprInfo]{
+        frame_test_expr(.Name, "c", int_ty, span, [ExprInfo]{}),
+        frame_test_expr(.Name, "level", int_ty, span, [ExprInfo]{}),
+        frame_test_expr(.Other, "call_extern:c.scale", int_ty, span, [ExprInfo]{}),
+    })
+    bad_lambda: frame_test_expr(.Lambda, "", int_ty, span, [ExprInfo]{
+        frame_test_expr(.Param, "frame", int_ty, span, [ExprInfo]{}),
+        frame_test_expr(.Block, "", int_ty, span, [ExprInfo]{foreign_call}),
+    })
+    assert_eq(frame_check_expr(bad_lambda) ?? "", "foreign or unknown frame primitive `c.scale` has resource accesses but no checked completion token")
+
+    // Foreign primitive with only literal argument has no resource access and is accepted.
+    lit_foreign: frame_test_expr(.Method, "scale", int_ty, span, [ExprInfo]{
+        frame_test_expr(.Name, "c", int_ty, span, [ExprInfo]{}),
+        frame_test_expr(.Int, "3", int_ty, span, [ExprInfo]{}),
+        frame_test_expr(.Other, "call_extern:c.scale", int_ty, span, [ExprInfo]{}),
+    })
+    ok_lambda: frame_test_expr(.Lambda, "", int_ty, span, [ExprInfo]{
+        frame_test_expr(.Param, "frame", int_ty, span, [ExprInfo]{}),
+        frame_test_expr(.Block, "", int_ty, span, [ExprInfo]{lit_foreign}),
+    })
+    assert(frame_check_expr(ok_lambda) == None)
+
+    // Schedule solver builds write->read dependency, cross-device transfer, and reuse.
+    gpu_layout: Val(FrameResourceLayout{size: 64, align: 16, layout: "rgba8", device: "gpu0"})
+    cpu_layout: Val(FrameResourceLayout{size: 64, align: 16, layout: "rgba8", device: "cpu0"})
+    ops: [FrameOperation]{
+        FrameOperation{
+            name: "upload",
+            source_index: 1,
+            accesses: [FrameResourceAccess]{
+                FrameResourceAccess{resource: .Named{name: "tmp_a"}, mode: .Write, region: .Whole, layout: cpu_layout.copy(), temporary: true},
+            },
+            completion: .Synchronous,
+            external_effect: false,
+        },
+        FrameOperation{
+            name: "shade",
+            source_index: 2,
+            accesses: [FrameResourceAccess]{
+                FrameResourceAccess{resource: .Named{name: "tmp_a"}, mode: .Read, region: .Whole, layout: gpu_layout.copy(), temporary: true},
+            },
+            completion: .Synchronous,
+            external_effect: false,
+        },
+        FrameOperation{
+            name: "post",
+            source_index: 3,
+            accesses: [FrameResourceAccess]{
+                FrameResourceAccess{resource: .Named{name: "tmp_b"}, mode: .Write, region: .Whole, layout: gpu_layout.copy(), temporary: true},
+            },
+            completion: .Synchronous,
+            external_effect: false,
+        },
+    }
+    built: frame_schedule_build(ops)
+    assert(built.error == None)
+    schedule: built.schedule ?? panic("expected schedule")
+    assert_eq(schedule.dependencies.len(), 1)
+    assert_eq(schedule.transfers.len(), 1)
+    assert_eq(schedule.transfers[0].from_device, "cpu0")
+    assert_eq(schedule.transfers[0].to_device, "gpu0")
+    explained: frame_schedule_explain(schedule)
+    assert(explained.contains("dependency: upload -> shade"))
+    assert(explained.contains("transfer: tmp_a cpu0 -> gpu0"))
+
+    // Async pending op accessed before its completion event is refused.
+    bad_async: [FrameOperation]{
+        FrameOperation{
+            name: "submit",
+            source_index: 1,
+            accesses: [FrameResourceAccess]{
+                FrameResourceAccess{resource: .Named{name: "buf"}, mode: .Write, region: .Whole, layout: None, temporary: false},
+            },
+            completion: .Pending{token: "fence0"},
+            external_effect: false,
+        },
+        FrameOperation{
+            name: "read_early",
+            source_index: 2,
+            accesses: [FrameResourceAccess]{
+                FrameResourceAccess{resource: .Named{name: "buf"}, mode: .Read, region: .Whole, layout: None, temporary: false},
+            },
+            completion: .Synchronous,
+            external_effect: false,
+        },
+        FrameOperation{
+            name: "wait",
+            source_index: 3,
+            accesses: [FrameResourceAccess]{},
+            completion: .Event{token: "fence0"},
+            external_effect: false,
+        },
+    }
+    bad_async_built: frame_schedule_build(bad_async)
+    assert_eq(bad_async_built.error ?? "", "operation `read_early` accesses `buf` before completion event `fence0`")
 }

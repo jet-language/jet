@@ -231,9 +231,6 @@ sema_call_debug_traceable: fn(type_delta: ^[InternerDelta], ty: TypeID, program:
             if sema_call_reflection_leaf_name(name) == "Unit" || sema_call_reflection_core_shown(name) || sema_call_reflection_leaf_name(name) == "Err" {
                 return true
             }
-            // The game asset handles carry a Debug form (`JetDebug for
-            // GameImage`/`GameSound`: `GameImage(<path>)`).
-            if name == "GameImage" || name == "GameSound" { return true }
             // A Clock's Debug form is its Show form, `Clock { now: N }`.
             if sema_call_is_clock_type(program.registration_graph.interner, type_delta, ty) { return true }
             graph: program.registration_graph
@@ -1139,7 +1136,7 @@ sema_call_check_reflect_of: fn(type_delta: ^[InternerDelta], tables: ASTTables, 
 sema_call_check_ambient_panic: fn(type_delta: ^[InternerDelta], tables: ASTTables, call: Call, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> SemaDirectSpecialCheck {
     // A direct panic is never a Tensor operation's failure route: autodiff
     // rejects a differentiated function that reaches it.
-    sema_compute_note_panic(^check.context, false)
+    sema_note_panic(^check.context, false)
     ^complete: call.args.len() == 1
     if !complete {
         check.diagnostics.push(sema_error("E0103", call.name_span, "`panic` needs exactly one message", "a panic report needs something to show the user", "e.g. panic(\"something went wrong\")"))
@@ -2178,22 +2175,6 @@ sema_call_direct_checked_from_target: fn(type_delta: ^[InternerDelta], tables: A
         loop row in open_returns {
             inferred_facts.parameter_types.push(row.required.copy())
             inferred_facts.argument_types.push(row.value.copy())
-        }
-        if target.symbol.name == "json" && sema_call_core_module_is(program, environment, check, "core.http.server", target.symbol.module_identity) {
-            loop parameter in target.generic_params {
-                loop bound in parameter.bounds {
-                    if bound != "Encode" { skip }
-                    loop index in 0..<inferred_facts.parameter_types.len() {
-                        if types_view(program.registration_graph.interner, type_delta, inferred_facts.parameter_types[index]) == TypeView.Named{name: parameter.name.copy()} {
-                            body_type: inferred_facts.argument_types[index]
-                            if !sema_codec_trait_satisfied(^type_delta, environment, program, body_type, SemaCodecDirection.Encode) {
-                                sema_codec_trait_check(^type_delta, SemaCodecDirection.Encode, body_type, ast_over_expr_span(tables, check.tables_own, source_args[index].expr), program, environment, ^check)
-                                return None
-                            }
-                        }
-                    }
-                }
-            }
         }
         if !sema_call_variadic_slot_bounds_met(^type_delta, tables, target, sema_name_text(program, check.context, call.name), params, binding, source_args, program, environment, ^check) {
             sema_call_note_possible_bound_writes(program.registration_graph.interner.names, tables, params, binding, source_args, ^check)

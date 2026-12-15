@@ -1994,14 +1994,13 @@ sema_comptime_dependency_cycle_diagnostic: fn(chain: [String], span: Span) -> Di
 // and its trait-value calls to it.
 sema_comptime_effect_sources: fn(type_delta: ^[InternerDelta], graph: SemaRegistrationGraph, source_module: SemaRegistrationModule, type_caps: [U32:SemaEffectTypeCap]) -> [SemaEffectFunctionSource] {
     ^sources: [SemaEffectFunctionSource]{}
-    compute_aliases: sema_kernel_compute_aliases(graph.interner.names, source_module, graph.module_table)
     loop function in source_module.functions {
-        sources.push(sema_comptime_effect_source(^type_delta, graph, source_module, function, compute_aliases, true))
+        sources.push(sema_comptime_effect_source(^type_delta, graph, source_module, function))
     }
     loop nominal in source_module.nominals {
         block_traits: sema_effect_body_block_traits(^type_delta, graph, source_module.module_identity, nominal)
         loop (index, function) in nominal.methods {
-            ^source: sema_comptime_effect_source(^type_delta, graph, source_module, function, compute_aliases, false)
+            ^source: sema_comptime_effect_source(^type_delta, graph, source_module, function)
             sema_effect_bind_type_cap(^source, type_caps, Val(nominal.symbol.id), source_module.module_identity)
             if index < block_traits.len() { source.trait_symbol = block_traits[index].copy() }
             sources.push(source)
@@ -2013,7 +2012,7 @@ sema_comptime_effect_sources: fn(type_delta: ^[InternerDelta], graph: SemaRegist
             trait_id = if implementation.trait_symbol == .Val(symbol) { Val(symbol.id) } else { sema_effect_impl_trait(^type_delta, graph, source_module.module_identity, trait_name) }
         }
         loop function in implementation.methods {
-            ^source: sema_comptime_effect_source(^type_delta, graph, source_module, function, compute_aliases, false)
+            ^source: sema_comptime_effect_source(^type_delta, graph, source_module, function)
             sema_effect_bind_type_cap(^source, type_caps, implementation.target_nominal, source_module.module_identity)
             source.trait_symbol = trait_id.copy()
             sources.push(source)
@@ -2024,13 +2023,10 @@ sema_comptime_effect_sources: fn(type_delta: ^[InternerDelta], graph: SemaRegist
 
 // The effect source of the registered function `function` of
 // `source_module`: its body facts, walked from its body (read from its item
-// when the row holds none, sema_registration_function_body), and, for a
-// `top_level` function, its pending kernel (`compute_aliases`: its module's
-// aliases of `core.compute`).
-sema_comptime_effect_source: fn(type_delta: ^[InternerDelta], graph: SemaRegistrationGraph, source_module: SemaRegistrationModule, function: SemaRegistrationFunction, compute_aliases: [String], top_level: Bool) -> SemaEffectFunctionSource {
+// when the row holds none, sema_registration_function_body).
+sema_comptime_effect_source: fn(type_delta: ^[InternerDelta], graph: SemaRegistrationGraph, source_module: SemaRegistrationModule, function: SemaRegistrationFunction) -> SemaEffectFunctionSource {
     body: sema_registration_function_body(source_module, function)
-    ^facts: sema_effect_body_facts_in_program(graph.interner.names, source_module.program.tables, body, source_module.program.rule_facts, function.declaration.span)
-    if top_level { facts.kernel = sema_kernel_pending(graph.interner, ^type_delta, graph.interner.names, source_module.program.tables, function.declaration, body, compute_aliases, source_module, graph.symbols) }
+    facts: sema_effect_body_facts_in_program(graph.interner.names, source_module.program.tables, body, source_module.program.rule_facts, function.declaration.span)
     ^source: sema_effect_source_from_header(graph.interner, ^type_delta, graph.interner.names, source_module.program.tables, function.declaration, symbol_table_key(graph.symbols, function.symbol.id), facts)
     source.job_retry = sema_effect_app_job_retry_spec(source_module.program.tables, graph, source_module.module_identity, function.declaration)
     source.route = sema_effect_route_spec(source_module.program.tables, graph, source_module.module_identity, function.declaration)
@@ -2199,16 +2195,4 @@ sema_runtime_ceiling_helper_chain: fn(ast_names: NameTable, usage: String, impor
         }
     }
     "prelude helper `{usage}`"
-}
-
-sema_compute_module_owns_site: fn(module_result: SemaGraphModuleResult, span: Span) -> Bool {
-    loop function_facts in module_result.compute_facts {
-        loop call in function_facts.compute_calls {
-            if call.span.start == span.start && call.span.end == span.end { return true }
-        }
-        loop obligation in function_facts.autodiff_obligations {
-            if obligation.span.start == span.start && obligation.span.end == span.end { return true }
-        }
-    }
-    false
 }

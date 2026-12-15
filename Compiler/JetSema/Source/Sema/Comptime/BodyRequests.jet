@@ -278,7 +278,7 @@ sema_comptime_body_values_freeze: fn(values: ^^[SemaComptimeBodyValue], work: Se
     }
     if length == 0 { return SemaComptimeBodyValues{work: work.copy()} }
     SemaComptimeBodyValues{
-        facts: [SemaComptimeBodyFacts]{SemaComptimeBodyFacts{values: values.move(), modules: modules.move(), first_rows: first_rows.move(), second_rows: second_rows.move(), indexed_rows: indexed_rows}},
+        facts: Val(Shared.new([SemaComptimeBodyFacts]{SemaComptimeBodyFacts{values: values.move(), modules: modules.move(), first_rows: first_rows.move(), second_rows: second_rows.move(), indexed_rows: indexed_rows}})),
         length: length,
         work: work.copy(),
     }
@@ -306,15 +306,19 @@ sema_comptime_body_facts_append_items: fn(facts: ^SemaComptimeBodyFacts, values:
 }
 
 sema_comptime_body_values_append_items: fn(publication: ^SemaComptimeBodyValues, values: [SemaComptimeItemValue], from: Int) {
-    new_generation: publication.facts.len() == 0
+    new_generation: publication.facts == None
     if new_generation && publication.length != 0 {
         panic("a body prefix lost its facts owner")
     }
     if new_generation {
-        publication.facts.push(SemaComptimeBodyFacts{values: [SemaComptimeBodyValue]{}, modules: [Int]{}, first_rows: [SemaComptimePlaceRows]{}, second_rows: [[SemaComptimePlaceKey:Int]]{}, indexed_rows: 0})
+        publication.facts = Val(Shared.new([SemaComptimeBodyFacts]{SemaComptimeBodyFacts{values: [SemaComptimeBodyValue]{}, modules: [Int]{}, first_rows: [SemaComptimePlaceRows]{}, second_rows: [[SemaComptimePlaceKey:Int]]{}, indexed_rows: 0}}))
     }
     count_key_bytes: if publication.work.tx == .Val(_) { true } else { false }
-    added: sema_comptime_body_facts_append_items(^publication.facts[0], values, from, publication.length, count_key_bytes)
+    ^added: {length: publication.length, rows: 0, key_utf8_bytes: 0}
+    if publication.facts.copy() == .Val(shared) {
+        ^edit: shared.guard_edit()
+        added = sema_comptime_body_facts_append_items(^edit.value[0], values, from, publication.length, count_key_bytes)
+    }
     if added.rows == 0 { panic("the authenticated body frontier contained no new body row") }
     publication.length = added.length
     if publication.work.tx == .Val(tx) {
@@ -334,7 +338,7 @@ sema_comptime_body_values_truncate: fn(context: ^SemaCheckContext, length: Int) 
 // environment.comptime_body_publication.facts).
 sema_comptime_body_values_view: fn(values: SemaComptimeBodyValues) -> SemaComptimeBodyValues {
     SemaComptimeBodyValues{
-        facts: [SemaComptimeBodyFacts]{},
+        facts: None,
         length: values.length,
         item_frontier: values.item_frontier,
         dsl_only: values.dsl_only,
@@ -346,7 +350,7 @@ sema_comptime_body_values_view: fn(values: SemaComptimeBodyValues) -> SemaCompti
 // landed so far, and no body site's value.
 sema_comptime_body_values_dsl_view: fn(values: SemaComptimeBodyValues) -> SemaComptimeBodyValues {
     SemaComptimeBodyValues{
-        facts: [SemaComptimeBodyFacts]{},
+        facts: None,
         length: values.length,
         item_frontier: values.item_frontier,
         dsl_only: true,
@@ -779,11 +783,17 @@ sema_comptime_body_value_find_in: fn(
 ) -> SemaComptimeBodyValue? {
     sema_comptime_body_work_count(context.comptime_body_values, SemaComptimeBodyWorkOperation.Query)
     if context.comptime_body_values.length == 0 { return None }
-    if context.comptime_body_values.facts.len() > 0 {
-        return sema_comptime_body_value_lookup(context.comptime_body_values, context.comptime_body_values.facts[0], module_identity, owner, source_span, site_span)
+    if context.comptime_body_values.facts == .Val(shared) {
+        guard: shared.guard_read()
+        if guard.value.len() > 0 {
+            return sema_comptime_body_value_lookup(context.comptime_body_values, guard.value[0], module_identity, owner, source_span, site_span)
+        }
     }
-    if environment.comptime_body_publication.facts.len() > 0 {
-        return sema_comptime_body_value_lookup(context.comptime_body_values, environment.comptime_body_publication.facts[0], module_identity, owner, source_span, site_span)
+    if environment.comptime_body_publication.facts == .Val(shared) {
+        guard: shared.guard_read()
+        if guard.value.len() > 0 {
+            return sema_comptime_body_value_lookup(context.comptime_body_values, guard.value[0], module_identity, owner, source_span, site_span)
+        }
     }
     None
 }
@@ -800,8 +810,11 @@ sema_comptime_body_value_find: fn(
 ) -> SemaComptimeBodyValue? {
     sema_comptime_body_work_count(context.comptime_body_values, SemaComptimeBodyWorkOperation.Query)
     if context.comptime_body_values.length == 0 { return None }
-    if context.comptime_body_values.facts.len() > 0 {
-        return sema_comptime_body_value_lookup(context.comptime_body_values, context.comptime_body_values.facts[0], module_identity, owner, source_span, site_span)
+    if context.comptime_body_values.facts == .Val(shared) {
+        guard: shared.guard_read()
+        if guard.value.len() > 0 {
+            return sema_comptime_body_value_lookup(context.comptime_body_values, guard.value[0], module_identity, owner, source_span, site_span)
+        }
     }
     None
 }

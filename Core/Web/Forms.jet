@@ -2444,3 +2444,375 @@ priv FormTestOrder: struct {
     assert_eq(action_err.form_errors[0], "order window closed")
 }
 
+// ---- TypeInfo-driven form schema, validation, and rendering ---------------
+
+WebFormDescriptorError: struct {
+    field: String,
+    reason: String,
+}
+
+WebFormFieldSchema: struct {
+    name: String,
+    type_name: String,
+    is_optional: Bool,
+    default_value: String?,
+    range_lo: Int?,
+    range_hi: Int?,
+    predicates: [PredicateInfo],
+    label: String?,
+    control: WebFormControl?,
+    group: String?,
+    wire_name: String?,
+}
+
+WebFormModelSchema: struct {
+    name: String,
+    marked_form: Bool,
+    fields: [WebFormFieldSchema],
+    predicates: [PredicateInfo],
+}
+
+priv form_type_leaf: fn(name: String) -> String {
+    if name.cut_last(".") == .Val(parts) { parts.after.copy() } else { name.copy() }
+}
+
+priv form_strip_quotes: fn(raw: String) -> String {
+    if raw.len() >= 2 && raw.starts_with("\"") && raw.ends_with("\"") {
+        return raw.slice(1, raw.len() - 1)
+    }
+    raw.copy()
+}
+
+/// Maps a scalar model field type name to its form value type and default HTML control.
+form_field_kind_for_type: fn(type_name: String) -> {value_type: WebFormValueType, control: WebFormControl}? {
+    leaf: form_type_leaf(type_name)
+    if leaf == {
+        "String" -> Val({value_type: WebFormValueType.String, control: WebFormControl.Text})
+        "Int" | "I8" | "I16" | "I32" | "I64" | "U8" | "U16" | "U32" | "U64" -> Val({value_type: WebFormValueType.Int, control: WebFormControl.Number})
+        "Bool" -> Val({value_type: WebFormValueType.Bool, control: WebFormControl.Checkbox})
+        "Float" | "Float32" | "F32" | "F64" -> Val({value_type: WebFormValueType.Float, control: WebFormControl.Number})
+        else -> None
+    }
+}
+
+priv form_has_marker_leaf: fn(markers: [MarkerInfo], leaf: String) -> Bool {
+    loop marker in markers {
+        if form_type_leaf(marker.name) == leaf { return true }
+    }
+    false
+}
+
+priv form_extract_check_rules: fn(markers: [MarkerInfo], site: String, path: String) -> [PredicateInfo] {
+    ^rules: [PredicateInfo]{}
+    loop marker in markers {
+        if form_type_leaf(marker.name) != "Check" { skip }
+        ^source: ""
+        ^message: "validation check failed"
+        loop (idx, arg) in marker.args {
+            if arg.name == "message" || (arg.name == "" && idx == 1) {
+                message = form_strip_quotes(arg.value_text)
+            } else if idx == 0 || arg.name == "rule" || arg.name == "expr" {
+                source = form_strip_quotes(arg.value_text)
+            }
+        }
+        if source != "" {
+            rules.push(PredicateInfo.of(.Check, site.copy(), path.copy(), message, source))
+        }
+    }
+    rules
+}
+
+priv form_extract_range_fact: fn(facts: [FactInfo]) -> {lo: Int, hi: Int}? {
+    loop fact in facts {
+        if fact.value.range == .Val(bounds) {
+            return Val({lo: bounds.start, hi: bounds.end})
+        }
+    }
+    None
+}
+
+/// Derives a pure `WebFormModelSchema` from a reflected struct `TypeInfo`
+/// (evaluated at compile time via `#run`).
+form_schema_from_type_info: fn(info: TypeInfo) -> WebFormModelSchema {
+    ^fields: [WebFormFieldSchema]{}
+    loop field in info.fields {
+        ^is_optional: false
+        ^type_name: field.type.name.copy()
+        if field.type.kind == .Option {
+            is_optional = true
+            if field.type.generic_bindings.len() > 0 {
+                type_name = field.type.generic_bindings[0].type.name.copy()
+            }
+        }
+        ^default_value: String?{None}
+        if field.default == .Val(def_info) {
+            if def_info.literal == .Val(lit) {
+                default_value = Val(form_strip_quotes(lit))
+            }
+        }
+        ^range_lo: Int?{None}
+        ^range_hi: Int?{None}
+        if form_extract_range_fact(field.facts) == .Val(bounds) {
+            range_lo = Val(bounds.lo)
+            range_hi = Val(bounds.hi)
+        }
+        fields.push(WebFormFieldSchema{
+            name: field.name.copy(),
+            type_name: type_name,
+            is_optional: is_optional,
+            default_value: default_value,
+            range_lo: range_lo,
+            range_hi: range_hi,
+            predicates: form_extract_check_rules(field.markers, field.name, field.name),
+            label: None,
+            control: None,
+            group: None,
+            wire_name: None,
+        })
+    }
+    WebFormModelSchema{
+        name: info.name.copy(),
+        marked_form: form_has_marker_leaf(info.markers, "Form"),
+        fields: fields,
+        predicates: form_extract_check_rules(info.markers, "", ""),
+    }
+}
+
+/// Validates a derived `WebFormModelSchema`, reporting missing `#Web.Form`
+/// markers, unsupported field types, and invalid or duplicate field names.
+form_validate_model_schema: fn(schema: WebFormModelSchema, require_form_marker: Bool) -> [WebFormDescriptorError] {
+    ^errors: [WebFormDescriptorError]{}
+    if !valid_name(schema.name) {
+        errors.push(WebFormDescriptorError{field: "", reason: "form model `{schema.name}` is not a valid struct name"})
+    }
+    if require_form_marker && !schema.marked_form {
+        errors.push(WebFormDescriptorError{field: "", reason: "the web.form model `{schema.name}` is not marked `#Web.Form`"})
+    }
+    if schema.fields.len() == 0 {
+        errors.push(WebFormDescriptorError{field: "", reason: "form model `{schema.name}` has no fields"})
+    }
+    ^seen: [String:Bool]{}
+    loop entry in schema.fields {
+        if !valid_name(entry.name) {
+            errors.push(WebFormDescriptorError{field: entry.name.copy(), reason: "form field `{entry.name}` has an invalid name"})
+            skip
+        }
+        if seen.get(entry.name) != None {
+            errors.push(WebFormDescriptorError{field: entry.name.copy(), reason: "duplicate form field `{entry.name}`"})
+            skip
+        }
+        seen[entry.name.copy()] = true
+        if form_field_kind_for_type(entry.type_name) == None {
+            errors.push(WebFormDescriptorError{
+                field: entry.name.copy(),
+                reason: "form field `{entry.name}` on `{schema.name}` has unsupported type `{entry.type_name}`",
+            })
+        }
+    }
+    errors
+}
+
+priv form_has_range_predicate: fn(rules: [PredicateInfo], field_name: String) -> Bool {
+    loop rule in rules {
+        if rule.origin == PredicateOrigin.Range && rule.path == field_name { return true }
+    }
+    false
+}
+
+/// Builds a `WebFormInput` (field descriptors plus attached `PredicateInfo`
+/// rules) from a validated `WebFormModelSchema`.
+form_input_from_schema: fn(schema: WebFormModelSchema) -> WebFormInput WebFormError! {
+    if form_validate_model_schema(schema, false).len() > 0 {
+        return Err(WebFormError.Invalid)
+    }
+    ^specs: [WebFormFieldSpec]{}
+    ^rules: [PredicateInfo]{}
+    loop rule in schema.predicates {
+        rules.push(rule.copy())
+    }
+    loop entry in schema.fields {
+        kind: form_field_kind_for_type(entry.type_name) ?? return Err(WebFormError.Invalid)
+        label: entry.label.copy() ?? entry.name.copy()
+        control: entry.control.copy() ?? kind.control
+        wire_name: entry.wire_name.copy() ?? entry.name.copy()
+        specs.push(WebFormFieldSpec{
+            name: entry.name.copy(),
+            value_type: kind.value_type,
+            required: !entry.is_optional,
+            default: entry.default_value.copy(),
+            label: label,
+            control: control,
+            group: entry.group.copy(),
+            wire_name: wire_name,
+        })
+        loop rule in entry.predicates {
+            rules.push(rule.copy())
+        }
+        if entry.range_lo == .Val(lo) && entry.range_hi == .Val(hi) {
+            if !form_has_range_predicate(rules, entry.name) {
+                rules.push(PredicateInfo.of(
+                    .Range,
+                    "",
+                    entry.name.copy(),
+                    "must be from {lo} to {hi}",
+                    ".{entry.name} >= {lo} && .{entry.name} <= {hi}",
+                ))
+            }
+        }
+    }
+    base: input(schema.name, specs)!
+    Ok(base.with_predicates(rules))
+}
+
+/// Builds a `WebFormInput` directly from a reflected `TypeInfo` (at `#run`).
+form_input_from_type_info: fn(info: TypeInfo) -> WebFormInput WebFormError! {
+    Ok(form_input_from_schema(form_schema_from_type_info(info))!)
+}
+
+/// Builds a `WebFormTyped<Model>` from a `WebFormModelSchema` and action name.
+form_typed_from_schema: fn<Model>(schema: WebFormModelSchema, action: String) -> WebFormTyped<Model> WebFormError! {
+    form_input: form_input_from_schema(schema)!
+    Ok(typed<Model>(form_input, action)!)
+}
+
+/// Validates a map of submitted wire values against `form_input` (field types,
+/// requiredness, and attached `PredicateInfo` rules) and returns a structured
+/// `ValidationError` whose `fields` list is empty when valid.
+form_validate_submission: fn(form_input: WebFormInput, submitted: [String:String]) -> ValidationError {
+    ^form: WebForm{
+        action: "/actions/{form_input.type_name}",
+        method: "POST",
+        fields: [WebFormFieldState]{},
+        status: WebFormStatus.Idle,
+        form_error: "",
+        focused: "",
+    }
+    loop spec in form_input.fields {
+        value: submitted.get(spec.wire_name) ?? submitted.get(spec.name) ?? spec.default.copy() ?? ""
+        form.fields.push(WebFormFieldState{
+            name: spec.name.copy(),
+            value_type: spec.value_type.copy(),
+            required: spec.required,
+            value: value,
+            touched: true,
+            validating: false,
+            errors: [String]{},
+        })
+    }
+    ^typed_form: WebFormTyped<WebFormFieldState>{
+        form: form,
+        action: form_input.type_name.copy(),
+        input: form_input.copy(),
+        path_errors: [String:[String]]{},
+    }
+    typed_validate(^typed_form) !! ()
+    ^failures: [FieldError]{}
+    loop entry in typed_form.form.fields {
+        loop reason in entry.errors {
+            failures.push(FieldError{path: entry.name.copy(), reason: reason.copy()})
+        }
+    }
+    if typed_form.form.form_error.len() > 0 {
+        failures.push(FieldError{path: "", reason: typed_form.form.form_error.copy()})
+    }
+    ValidationError{fields: failures}
+}
+
+/// Builds a typed form from `schema`, populates `values`, applies optional
+/// `validation` errors, and renders accessible HTML with derived constraints.
+form_render_schema: fn<Model>(schema: WebFormModelSchema, action: String, values: [String:String], validation: ValidationError?) -> String WebFormError! {
+    ^form: form_typed_from_schema<Model>(schema, action)!
+    loop i in 0..<form.form.fields.len() {
+        name: form.form.fields[i].name.copy()
+        if values.get(name) == .Val(given) {
+            form.form.fields[i].value = given.copy()
+            form.form.fields[i].touched = true
+            form.form.status = WebFormStatus.Dirty
+        }
+    }
+    if validation == .Val(failed) {
+        form.apply_validation(failed)
+    }
+    Ok(form.render())
+}
+
+// ---- TypeInfo-driven form tests -------------------------------------------
+
+priv FormReflectedSignup: struct {
+    email: String,
+    age: Int,
+    newsletter: Bool,
+    nickname: String?,
+}
+
+#Test("TypeInfo-driven form schema derives specs, validates submissions, maps errors, and renders HTML") {
+    schema: #run form_schema_from_type_info(FormReflectedSignup.reflect())
+    assert_eq(schema.name, "FormReflectedSignup")
+    assert_eq(schema.fields.len(), 4)
+    assert_eq(schema.fields[0].name, "email")
+    assert(!schema.fields[0].is_optional)
+    assert_eq(schema.fields[3].name, "nickname")
+    assert(schema.fields[3].is_optional)
+
+    // Attach range and check rules onto the derived schema and build a typed form.
+    ^enriched: schema.copy()
+    enriched.fields[0].predicates = [PredicateInfo]{
+        PredicateInfo.of(.Check, "email", "email", "must contain @", ".len() > 0 && .contains(\"@\")"),
+    }
+    enriched.fields[1].range_lo = Val(18)
+    enriched.fields[1].range_hi = Val(120)
+
+    form_input: form_input_from_schema(enriched) !! panic("derived input failed")
+    assert_eq(form_input.fields.len(), 4)
+    assert(form_input.fields[0].required)
+    assert(!form_input.fields[3].required)
+    assert_eq(form_input.predicates.len(), 2)
+
+    // Invalid submission produces field-keyed ValidationError entries.
+    bad_submission: form_validate_submission(form_input, [String:String]{"email": "nope", "age": "12", "newsletter": "true"})
+    assert_eq(bad_submission.fields.len(), 2)
+    assert_eq(bad_submission.errors_at(KeyPath<FormReflectedSignup, String>{.email})[0], "must contain @")
+    assert_eq(bad_submission.errors_at(KeyPath<FormReflectedSignup, Int>{.age})[0], "must be from 18 to 120")
+
+    // Valid submission produces zero failures.
+    good_submission: form_validate_submission(form_input, [String:String]{"email": "ada@example.com", "age": "36", "newsletter": "true"})
+    assert_eq(good_submission.fields.len(), 0)
+
+    // Render HTML with mapped errors and derived constraints.
+    html: form_render_schema<FormReflectedSignup>(enriched, "signup", [String:String]{"email": "nope", "age": "12"}, Val(bad_submission)) !! panic("render failed")
+    assert(html.contains("action=\"/actions/signup\""))
+    assert(html.contains("min=\"18\" max=\"120\""))
+    assert(html.contains("pattern=\".*@.*\""))
+    assert(html.contains("must contain @"))
+    assert(html.contains("must be from 18 to 120"))
+}
+
+#Test("form_validate_model_schema rejects missing #Web.Form marker and unsupported field types") {
+    bad_schema: WebFormModelSchema{
+        name: "BrokenForm",
+        marked_form: false,
+        fields: [WebFormFieldSchema]{
+            WebFormFieldSchema{
+                name: "items",
+                type_name: "[String]",
+                is_optional: false,
+                default_value: None,
+                range_lo: None,
+                range_hi: None,
+                predicates: [PredicateInfo]{},
+                label: None,
+                control: None,
+                group: None,
+                wire_name: None,
+            },
+        },
+        predicates: [PredicateInfo]{},
+    }
+    issues: form_validate_model_schema(bad_schema, true)
+    assert_eq(issues.len(), 2)
+    assert(issues[0].reason.contains("#Web.Form"))
+    assert(issues[1].reason.contains("unsupported type `[String]`"))
+    assert(form_input_from_schema(bad_schema) == .Err(.Invalid))
+}
+
+

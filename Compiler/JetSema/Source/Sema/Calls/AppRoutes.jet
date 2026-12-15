@@ -33,7 +33,6 @@ use jet_foundation.[
     AccessConvention,
     Call,
     CallArg,
-    CompilerThreads,
     Diagnostic,
     EnumLitArg,
     ExprField,
@@ -48,7 +47,6 @@ use jet_foundation.[
     Name,
     NameTable,
     NamedSpan,
-    NodeKind,
     OrFallback,
     Span,
     StmtNode,
@@ -87,21 +85,13 @@ use jet_foundation.[
     ast_binding,
     ast_empty_lambda_meta,
     ast_name_is,
-    ast_name_text,
     ast_over_expr_field,
     ast_over_expr_ident,
     ast_over_expr_kind,
     ast_over_expr_span,
-    compiler_threads_admit,
-    compiler_threads_joined,
-    compiler_threads_partition,
     interner,
     module_is_core,
-    name_count,
     name_empty,
-    name_find,
-    name_intern,
-    name_table,
     type_is_none,
     type_name,
     type_none,
@@ -213,29 +203,6 @@ sema_app_screen_error: fn(path: String, found: String, span: Span) -> Diagnostic
 sema_app_no_screen: fn(state: String, span: Span) -> Diagnostic {
     entry: sema_diagnostic_row("E2821")
     sema_error("E2821", span, entry.what.replace("{{state}}", state), entry.why.replace("{{state}}", state), entry.fix.replace("{{state}}", state))
-}
-
-sema_app_entry_screen: fn(state: String, span: Span) -> Diagnostic {
-    entry: sema_diagnostic_row("E2825")
-    sema_error("E2825", span, entry.what.replace("{{state}}", state), entry.why, entry.fix.replace("{{state}}", state))
-}
-
-// The entry packages of the program: each package an output names, by a
-// resolved `Output` constant of its own or, for the entry package, by its
-// manifest's `outputs.*.entry`.
-sema_app_entry_packages: fn(graph: SemaRegistrationGraph) -> [String] {
-    ^packages: [String]{}
-    if graph.manifest_entry { packages.push(graph.package_identity.copy()) }
-    loop module_row in graph.modules {
-        if module_is_core(module_row.module_identity) || packages.contains(module_row.package_identity) { skip }
-        loop constant in module_row.constants {
-            if constant.declaration.resolved_output != None {
-                packages.push(module_row.package_identity.copy())
-                break
-            }
-        }
-    }
-    packages
 }
 
 // `graph.screen(path, view, signed_in:)` on an `app.App`: checks `view`'s
@@ -401,7 +368,11 @@ sema_call_app_screen: fn(type_delta: ^[InternerDelta], tables: ASTTables, receiv
         return SemaMethodSpecialCheck{handled: true, value: None}
     }
     result_type: sema_call_resolved_type(^type_delta, sema_owned_infallible(program.registration_graph.interner, type_delta, declared_result), environment, program)
-    built: sema_tree_node(program.registration_graph.interner, type_delta, result_type, TExprKind.MethodCall{receiver: receiver_value.copy(), method: registered.method.copy(), type_args: [TypeID]{types_intern_syntax(program.registration_graph.interner, ^type_delta, types_syntax(program.registration_graph.interner, type_delta, viewed))}, args: registration}, span)
+    viewed_type_id: types_intern_syntax(program.registration_graph.interner, ^type_delta, types_syntax(program.registration_graph.interner, type_delta, viewed))
+    if sema_call_rules_heard_here(check.scopes) {
+        sema_recorded_note(^type_delta, tables, program, environment, ^check, registered.method.symbol, SEMA_APP_SCREEN, span, [CallArg]{}, [TypeID]{viewed_type_id}, None)
+    }
+    built: sema_tree_node(program.registration_graph.interner, type_delta, result_type, TExprKind.MethodCall{receiver: receiver_value.copy(), method: registered.method.copy(), type_args: [TypeID]{viewed_type_id}, args: registration}, span)
     SemaMethodSpecialCheck{handled: true, value: sema_expr_expected(^type_delta, built, expected, environment, program, ^check.diagnostics)}
 }
 
@@ -885,6 +856,11 @@ sema_call_app_address: fn(type_delta: ^[InternerDelta], tables: ASTTables, membe
     texts_list: sema_app_strings(program.registration_graph.interner, ^type_delta, texts, view_span, ^check)
     address_args: [CallArg]{sema_live_arg(sema_app_text(program.registration_graph.interner.names, ^check.tables_own, ^check.context, found.key, view_span), view_span), sema_live_arg(names_list, view_span), sema_live_arg(texts_list, view_span)}
     ty_id2: types_intern_syntax(program.registration_graph.interner, ^type_delta, ty)
+    if sema_call_rules_heard_here(check.scopes) {
+        if sema_type_resolve_nominal_row(^type_delta, graph, ty_id2, environment.module_identity) == .Val(state_row) {
+            sema_recorded_note(^type_delta, tables, program, environment, ^check, graph.modules[state_row.module_index].nominals[state_row.row].symbol.id, taken, view_span, [CallArg]{}, [TypeID]{ty_id2}, None)
+        }
+    }
     address: sema_app_graph_call(program.registration_graph.interner, type_delta, program.registration_graph.interner.names, alias, taken, [TypeID]{ty_id2}, address_args, view_span, ^check)
     lowered: if member == {
         "notify" -> sema_app_notify_call(program.registration_graph.interner, type_delta, program.registration_graph.interner.names, alias, locals, address, here, span, ^check)
@@ -954,6 +930,11 @@ sema_call_app_current: fn(type_delta: ^[InternerDelta], tables: ASTTables, alias
     made: sema_app_state_made(^type_delta, graph_read, found, ty, fields_name, graph, span, ^check)
     decode: sema_app_lambda([LambdaParam]{sema_app_lambda_param(program.registration_graph.interner, type_delta, program.registration_graph.interner.names, ^check.context, graph_name, type_none(), span), sema_app_lambda_param(program.registration_graph.interner, type_delta, program.registration_graph.interner.names, ^check.context, fields_name, type_none(), span)}, made, span, ^check)
     current_args: [CallArg]{sema_live_arg(sema_app_text(program.registration_graph.interner.names, ^check.tables_own, ^check.context, found.key, span), span), sema_live_arg(decode, span)}
+    if sema_call_rules_heard_here(check.scopes) {
+        if sema_type_resolve_nominal_row(^type_delta, graph, ty, environment.module_identity) == .Val(state_row) {
+            sema_recorded_note(^type_delta, tables, program, environment, ^check, graph.modules[state_row.module_index].nominals[state_row.row].symbol.id, SEMA_APP_CURRENT, span, [CallArg]{}, [TypeID]{ty}, None)
+        }
+    }
     lowered: sema_app_graph_call(program.registration_graph.interner, type_delta, program.registration_graph.interner.names, alias, SEMA_APP_CURRENT, [TypeID]{ty}, current_args, span, ^check)
     SemaDirectSpecialCheck{handled: true, value: sema_check_expression(^type_delta, tables, lowered, expected, program, environment, ^check)}
 }
@@ -988,171 +969,6 @@ sema_app_graph_call: fn(type_table: Interner, type_delta: [InternerDelta], ast_n
     built: ast_add_expr_method_call(^check.tables_own, owner, sema_check_intern_name(ast_names, ^check.context, member), span, [Type]{}, [loop each_type in type_args { types_syntax(type_table, type_delta, each_type) }], args, AST_NODE_GENERATED)
     sema_sync_own_names(^check)
     built
-}
-
-// One `__screen`, `__url_of`, `__go` or `__current` call of a checked body:
-// the state's key and name, where the call is, and its module.
-SemaAppRouteSite: struct {
-    key: String,
-    name: String,
-    span: Span,
-    module_index: Int,
-}
-
-// One part of the route scan: the screens its bodies register and the
-// states they take addresses of, in body order.
-SemaAppRouteScan: struct {
-    screens: [SemaAppRouteSite],
-    addresses: [SemaAppRouteSite],
-}
-
-// The route scan's threads (compiler_threads_admit): a thread is admitted
-// for at least this many body nodes.
-SEMA_APP_ROUTE_NODES_PER_THREAD: 20000
-
-// E2821 for each address taken of a state that no screen of the program
-// opens, and E2820 for a state two screens register, in body order. A
-// program that registers no screen builds no graph here, so its addresses
-// are checked where a graph is built. The scan reads each function on its
-// own, so it runs on as many of `threads` as the bodies admit, its parts
-// joined in function order: the reports are the same for any thread count.
-sema_app_route_diagnostics: fn(type_delta: ^[InternerDelta], graph: SemaRegistrationGraph, modules: [SemaGraphModuleResult], threads: CompilerThreads) -> [Diagnostic] {
-    app_index: loop index in 0..<graph.modules.len() {
-        if module_is_core(graph.modules[index].module_identity) && graph.modules[index].module_name == SEMA_APP_MARKER_MODULE {
-            break index
-        }
-    } ?? return [Diagnostic]{}
-    // The members that take a state's address: `__url_of`, `__go` and
-    // `__current`.
-    ^takes: [U32]{}
-    loop member in ([String]{SEMA_APP_URL_OF, SEMA_APP_GO, SEMA_APP_CURRENT}) {
-        takes.push(sema_app_graph_member(graph.interner.names, graph.modules[app_index], member) ?? return [Diagnostic]{})
-    }
-    screen: sema_app_graph_member(graph.interner.names, graph.modules[app_index], SEMA_APP_SCREEN) ?? return [Diagnostic]{}
-    ^places: [SemaAppCallerPlace]{}
-    ^weights: [Int]{}
-    ^work: 0
-    loop module_index in 0..<modules.len() {
-        if module_is_core(modules[module_index].module_identity) { skip }
-        loop function_index in 0..<modules[module_index].functions.len() {
-            places.push(SemaAppCallerPlace{module_index: module_index, function_index: function_index})
-            weight: 1 + modules[module_index].functions[function_index].tree.nodes.len()
-            weights.push(weight)
-            work += weight
-        }
-    }
-    workers: compiler_threads_admit(threads, places.len(), work, SEMA_APP_ROUTE_NODES_PER_THREAD, 0, 0)
-    bounds: if workers <= 1 { [Int]{0, places.len()} } else { compiler_threads_partition(weights, workers) }
-    scans: sema_app_route_scans(^type_delta, graph, modules, places, bounds, 0, takes, screen)
-    // The states the screens open, by key; a key interned before is a state
-    // a second screen opens. Id 0 is the empty name, so one name is none.
-    ^opened: name_table()
-    ^reports: [SemaAppCallerReport]{}
-    // Only the package that builds the shared graph adds screens: a
-    // `.screen` in an entry package is E2825.
-    entries: sema_app_entry_packages(graph)
-    if entries.len() > 0 {
-        loop scan in scans {
-            loop site in scan.screens {
-                registration: sema_registration_module_index(graph, modules[site.module_index].module_identity) ?? skip
-                if entries.contains(graph.modules[registration].package_identity) {
-                    reports.push(SemaAppCallerReport{module_index: site.module_index, diagnostic: sema_app_entry_screen(site.name, site.span)})
-                }
-            }
-        }
-    }
-    loop scan in scans {
-        loop site in scan.screens {
-            known: name_count(opened)
-            ^_: name_intern(^opened, site.key)
-            if name_count(opened) == known {
-                reports.push(SemaAppCallerReport{module_index: site.module_index, diagnostic: sema_app_screen_error("…", "`{site.name}` is the state of another screen of the graph too, and a state has one address", site.span)})
-            }
-        }
-    }
-    if name_count(opened) == 1 { return [Diagnostic]{} }
-    loop scan in scans {
-        loop site in scan.addresses {
-            if name_find(opened, site.key) == None {
-                reports.push(SemaAppCallerReport{module_index: site.module_index, diagnostic: sema_app_no_screen(site.name, site.span)})
-            }
-        }
-    }
-    ^diagnostics: [Diagnostic]{}
-    loop report in reports.move() {
-        start: diagnostics.len()
-        diagnostics.push(report.diagnostic.copy())
-        registration: sema_registration_module_index(graph, modules[report.module_index].module_identity) ?? skip
-        sema_attach_diagnostic_source_locations(^diagnostics, start, graph.modules[registration].source_segments)
-    }
-    diagnostics
-}
-
-// The scans of the parts from bounds `at` on, each but the last on a task of
-// its own, in part order.
-sema_app_route_scans: fn(type_delta: ^[InternerDelta], graph: SemaRegistrationGraph, modules: [SemaGraphModuleResult], places: [SemaAppCallerPlace], bounds: [Int], at: Int, takes: [U32], screen: U32) -> [SemaAppRouteScan] {
-    ^done: [SemaAppRouteScan]{}
-    if at + 1 >= bounds.len() { return done }
-    from: bounds[at]
-    to: bounds[at + 1]
-    if at + 2 == bounds.len() {
-        done.push(sema_app_route_scan(graph, modules, places, from, to, takes, screen))
-        return done
-    }
-    sema_app_route_scan_threads: #Task(.Group) {
-        head: #Task sema_app_route_scan(graph, modules, places, from, to, takes, screen)
-        rest: sema_app_route_scans(^type_delta, graph, modules, places, bounds, at + 1, takes, screen)
-        done.push(compiler_threads_joined(head))
-        loop part in rest.move() { done.push(part) }
-    }
-    done
-}
-
-// The `__screen` calls of functions `from..<to` of `places`, and their calls
-// of `takes`, the members that take a state's address.
-sema_app_route_scan: fn(graph: SemaRegistrationGraph, modules: [SemaGraphModuleResult], places: [SemaAppCallerPlace], from: Int, to: Int, takes: [U32], screen: U32) -> SemaAppRouteScan {
-    ^type_delta: [InternerDelta]{}
-    ^scan: SemaAppRouteScan{screens: [SemaAppRouteSite]{}, addresses: [SemaAppRouteSite]{}}
-    loop index in from..<to {
-        place: places[index]
-        function: modules[place.module_index].functions[place.function_index]
-        loop node in function.tree.nodes {
-            callee: sema_app_caller_callee(graph, function, node.kind) ?? skip
-            if callee != screen && !takes.contains(callee) { skip }
-            ty: sema_app_route_state_type(node.kind)
-            if type_is_none(ty) { skip }
-            found: sema_app_state(^type_delta, graph, ty, modules[place.module_index].module_identity) ?? skip
-            site: SemaAppRouteSite{key: found.key.copy(), name: found.name.copy(), span: node.span, module_index: place.module_index}
-            if callee == screen { scan.screens.push(site) } else { scan.addresses.push(site) }
-        }
-    }
-    scan
-}
-
-// The state type a `__screen<V>` call or a call that takes its address
-// names: its one type argument.
-sema_app_route_state_type: fn(kind: NodeKind) -> TypeID {
-    if kind == .Call(_, type_args, _) { return sema_app_route_one_type(type_args) }
-    if kind == .MethodCall(_, _, type_args, _) { return sema_app_route_one_type(type_args) }
-    if kind == .StaticCall(_, _, _, type_args, _) { return sema_app_route_one_type(type_args) }
-    type_none()
-}
-
-sema_app_route_one_type: fn(type_args: [TypeID]) -> TypeID {
-    if type_args.len() != 1 { return type_none() }
-    TypeID{id: type_args[0].id}
-}
-
-// The run-wide symbol of the member `name` of `App` in the app module
-// `module_row`.
-sema_app_graph_member: fn(ast_names: NameTable, module_row: SemaRegistrationModule, name: String) -> U32? {
-    loop nominal in module_row.nominals {
-        if nominal.symbol.name != SEMA_APP_GRAPH { skip }
-        loop method in nominal.methods {
-            if ast_name_text(ast_names, method.declaration.name) == name { return Val(method.symbol.id.id) }
-        }
-    }
-    None
 }
 
 // ---- web.form elaboration -----------------------------------------------
@@ -1420,5 +1236,12 @@ sema_call_http_web_form: fn(type_delta: ^[InternerDelta], tables: ASTTables, arg
     model_args_id2: [loop each_type in model_args { types_intern_syntax(program.registration_graph.interner, ^type_delta, each_type) }]
     form_type: types_make(program.registration_graph.interner, ^type_delta, TypeView.Apply{name: sema_core_source_type_name(program, "core.web.forms", "WebFormTyped"), args: model_args_id2})
     result: sema_call_http_core_unwrap_result(typed_call, form_type, "web.form could not register its typed action", span, program, environment, check)
+    if sema_call_rules_heard_here(check.scopes) {
+        model_interned: sema_intern_name(program, ^check.context, sema_name_text(program, check.context, model_name))
+        action_interned: sema_intern_name(program, ^check.context, sema_name_text(program, check.context, action_name))
+        model_arg: sema_http_mount_arg(ast_add_expr_str(^check.tables_own, [StrPart]{StrPart.Lit{text: model_interned}}, span, AST_NODE_GENERATED), span)
+        action_arg: sema_http_mount_arg(ast_add_expr_str(^check.tables_own, [StrPart]{StrPart.Lit{text: action_interned}}, span, AST_NODE_GENERATED), span)
+        sema_recorded_note(^type_delta, tables, program, environment, ^check, graph.modules[model_row.module_index].nominals[model_row.row].symbol.id, "__web_form", span, [CallArg]{model_arg, action_arg}, [TypeID]{}, None)
+    }
     return SemaDirectSpecialCheck{handled: true, value: sema_expr_expected(^type_delta, result, expected, environment, program, ^check.diagnostics)}
 }

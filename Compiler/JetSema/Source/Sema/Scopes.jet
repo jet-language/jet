@@ -829,9 +829,11 @@ SemaComptimeBodyWorkChannel: struct {
 }
 
 SemaComptimeBodyValues: struct {
-    // Owned by environment.comptime_body_publication (or an explicit test override);
-    // context views leave this empty and read the borrowed publication.
-    facts: [SemaComptimeBodyFacts]{[SemaComptimeBodyFacts]{}},
+    // Owned by environment.comptime_body_publication (or an explicit test override)
+    // behind a Shared handle so copying SemaScopeEnvironment per generic function
+    // is an O(1) handle retain instead of deep-copying every comptime value;
+    // context views leave this None and read the borrowed publication.
+    facts: Shared<[SemaComptimeBodyFacts]>?{None},
     length: Int{0},
     // Only the staging producer advances this authenticated item frontier.
     // Context views retain it as metadata, never use it to publish.
@@ -1085,8 +1087,6 @@ SemaCheckContext: struct {
     // A generic body's compile-time site is being checked: a fact read of a
     // type parameter's record types its code (sema_fact_type_param_read).
     generic_site: Bool{false},
-    compute_calls: [SemaComputeCallFact],
-    autodiff_obligations: [SemaAutodiffObligation],
     // Ownership/GenericCrossings.jet: what this body's type parameters cross,
     // and the generic calls whose arguments decide it.
     generic_crossings: [SemaGenericCrossing],
@@ -2033,8 +2033,6 @@ sema_check_context_init: fn() -> SemaCheckContext {
         comptime_body_values: SemaComptimeBodyValues{},
         comptime_body_source_modules: [Int]{},
         comptime_body_source_rows: [SemaComptimePlaceRows]{},
-        compute_calls: [SemaComputeCallFact]{},
-        autodiff_obligations: [SemaAutodiffObligation]{},
         generic_crossings: [SemaGenericCrossing]{},
         generic_calls: [SemaGenericCall]{},
         generic_duties: [SemaGenericDuty]{},
@@ -2178,8 +2176,6 @@ sema_check_context_snapshot: fn(source: SemaCheckContext) -> SemaCheckContext {
         comptime_body_values: source.comptime_body_values.copy(),
         comptime_body_source_modules: [Int]{},
         comptime_body_source_rows: [SemaComptimePlaceRows]{},
-        compute_calls: source.compute_calls.copy(),
-        autodiff_obligations: source.autodiff_obligations.copy(),
         generic_crossings: source.generic_crossings.copy(),
         generic_calls: source.generic_calls.copy(),
         generic_duties: source.generic_duties.copy(),
@@ -2287,8 +2283,6 @@ SemaCheckContextMark: struct {
     comptime_requests: Int,
     comptime_body_sources: Int,
     recorded_calls: Int,
-    compute_calls: Int,
-    autodiff_obligations: Int,
     generic_crossings: Int,
     generic_calls: Int,
     generic_duties: Int,
@@ -2395,8 +2389,6 @@ sema_check_context_save: fn(context: SemaCheckContext) -> SemaCheckContextMark {
         comptime_requests: context.comptime_requests.len(),
         comptime_body_sources: context.comptime_body_sources.len(),
         recorded_calls: context.recorded_calls.len(),
-        compute_calls: context.compute_calls.len(),
-        autodiff_obligations: context.autodiff_obligations.len(),
         generic_crossings: context.generic_crossings.len(),
         generic_calls: context.generic_calls.len(),
         generic_duties: context.generic_duties.len(),
@@ -2508,10 +2500,6 @@ sema_check_context_rollback: fn(context: ^SemaCheckContext, mark: ^^SemaCheckCon
     }
     sema_comptime_body_sources_truncate(^context, mark.comptime_body_sources)
     loop context.recorded_calls.len() > mark.recorded_calls { ^_: context.recorded_calls.pop() }
-    loop context.compute_calls.len() > mark.compute_calls { ^_: context.compute_calls.pop() }
-    loop context.autodiff_obligations.len() > mark.autodiff_obligations {
-        ^_: context.autodiff_obligations.pop()
-    }
     loop context.generic_crossings.len() > mark.generic_crossings {
         ^_: context.generic_crossings.pop()
     }

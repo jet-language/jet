@@ -7,17 +7,11 @@ use jet_foundation.[
     Call,
     CallLabel,
     EnumDef,
-    EveryArg,
-    EveryMarker,
     ExprNode,
     Func,
-    JobCachePolicy,
-    JobMetadata,
     JobScope,
-    JobSkip,
     MARKER_CHECK,
     MARKER_CODABLE,
-    MARKER_JOB,
     MARKER_OPEN,
     Marker,
     MaturityTag,
@@ -25,7 +19,6 @@ use jet_foundation.[
     MetaField,
     NamedSpan,
     Span,
-    StringMapEntry,
     StructDef,
     StructLayout,
     UnOp,
@@ -34,14 +27,9 @@ use jet_foundation.[
     ast_expr_enum_lit,
     ast_expr_field,
     ast_expr_ident,
-    ast_expr_int,
     ast_expr_kind,
-    ast_expr_list_lit,
-    ast_expr_map_lit,
     ast_expr_span,
-    ast_expr_str,
     ast_expr_unary,
-    ast_expr_unit_lit,
     ast_job_metadata,
     marker_option_word,
     NAME_CODABLE_ONLY,
@@ -72,7 +60,6 @@ use jet_foundation.[
         NAME_TARGET_LOWER,
         NameTable,
         ast_name_text,
-        ast_view_owned,
 ]
 
 // Whether a family marker's optional `only: .Trait` filter admits `trait_name`
@@ -607,321 +594,33 @@ parser_meta_attr_from_marker: fn(state: ^JetParserState, marker: Marker) -> Meta
     Val(MetaAttr{fields: fields, span: marker.span})
 }
 
-parser_job_metadata_error: fn(state: ^JetParserState, field: String, expected: String, span: Span) {
-    parser_add_error_code(^state, "E1330", span, "task metadata {field} has the wrong shape", "{field} is {expected}", "write {field}: as {expected}")
-}
-
-parser_job_word: fn(state: JetParserState, tables: ASTTables, value: ExprNode) -> String? {
-    if ast_expr_kind(tables, value) == {
-        .Ident -> {
-            ident_view: ast_expr_ident(tables, value)
-            return Val(parser_name_text(state, ident_view.name))
-        }
-        .EnumLit -> {
-            enum_lit_view: ast_expr_enum_lit(tables, value)
-            variant: enum_lit_view.variant
-            args: enum_lit_view.args
-            if args.len() == 0 { return Val(parser_name_text(state, variant)) }
-        }
-        .Str -> {
-            str_view: ast_expr_str(tables, value)
-            parts: str_view.parts
-            if parts.len() == 1 {
-                if parts[0] == {
-                    .Lit(text) -> { return Val(parser_name_text(state, text)) }
-                    .Interp(_, _) | .Byte(_) -> { return None }
-                }
-            }
-        }
-        .StrMatchLit | .BinMatchLit | .Int | .Float | .Bool | .Unit | .Char | .ListLit | .MemberSpread | .Spread | .MapLit | .Index | .Slice | .Range | .Call | .Unary | .Binary | .CompareChain | .UnitLit | .Deref | .RawOf | .Copy | .Place | .Field | .OptField | .MethodCall | .OptMethodCall | .StructLit | .TypedLit | .Tainted | .Present | .Absent | .Todo | .NoElse | .PatternTest | .Ok | .Err | .Try | .OrFallback | .If | .TupleLit | .Lambda | .CallValue | .PtrFromAddr | .ComptimeName | .Paren | .Pipe | .TypeValue -> {
-            return None
-        }
-    }
-    None
-}
-
-parser_job_static_word: fn(state: JetParserState, tables: ASTTables, value: ExprNode) -> String? {
-    word: parser_job_word(state, tables, value)
-    if word != None { return word }
-    if ast_expr_kind(tables, value) == {
-        .Int -> {
-            int_view: ast_expr_int(tables, value)
-            number: int_view.value
-            Val("{number}")
-        }
-        .Bool -> {
-            bool_view: ast_expr_bool(tables, value)
-            boolean: bool_view.value
-            Val("{boolean}")
-        }
-        .Str | .StrMatchLit | .BinMatchLit | .Float | .Unit | .Char | .ListLit | .MemberSpread | .Spread | .MapLit | .Index | .Slice | .Range | .Ident | .Call | .Unary | .Binary | .CompareChain | .UnitLit | .Deref | .RawOf | .Copy | .Place | .Field | .OptField | .MethodCall | .OptMethodCall | .StructLit | .TypedLit | .EnumLit | .Tainted | .Present | .Absent | .Todo | .NoElse | .PatternTest | .Ok | .Err | .Try | .OrFallback | .If | .TupleLit | .Lambda | .CallValue | .PtrFromAddr | .ComptimeName | .Paren | .Pipe | .TypeValue -> None
-    }
-}
-
-parser_job_string_list: fn(state: ^JetParserState, marker: Marker, field: String, value: ExprNode?) -> [String]? {
-    expression: value.copy() ?? return Val([String]{})
-    if ast_expr_kind(state.ast[0], expression) == {
-        .ListLit -> {
-            list_lit_view: ast_expr_list_lit(state.ast[0], expression)
-            // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-            values: ast_view_owned(list_lit_view.elements)
-            ^result: [String]{}
-            loop item in values {
-                word: parser_job_word(state, state.ast[0], item) ?? {
-                    parser_job_metadata_error(^state, field, "a list of strings or names", ast_expr_span(state.ast[0], item))
-                    return None
-                }
-                result.push(word)
-            }
-            Val(result)
-        }
-        .Str | .StrMatchLit | .BinMatchLit | .Int | .Float | .Bool | .Unit | .Char | .MemberSpread | .Spread | .MapLit | .Index | .Slice | .Range | .Ident | .Call | .Unary | .Binary | .CompareChain | .UnitLit | .Deref | .RawOf | .Copy | .Place | .Field | .OptField | .MethodCall | .OptMethodCall | .StructLit | .TypedLit | .EnumLit | .Tainted | .Present | .Absent | .Todo | .NoElse | .PatternTest | .Ok | .Err | .Try | .OrFallback | .If | .TupleLit | .Lambda | .CallValue | .PtrFromAddr | .ComptimeName | .Paren | .Pipe | .TypeValue -> {
-            word: parser_job_word(state, state.ast[0], expression) ?? {
-                parser_job_metadata_error(^state, field, "a list of strings or names", marker.span)
-                return None
-            }
-            Val([String]{word})
-        }
-    }
-}
-
-parser_job_skip: fn(state: ^JetParserState, marker: Marker, expression: ExprNode) -> JobSkip? {
-    word: parser_job_word(state, state.ast[0], expression)
-    if word != None {
-        reason: word
-        if reason == "none" || reason == "None" { return None }
-        return Val(JobSkip.Always{reason: reason})
-    }
-    if ast_expr_kind(state.ast[0], expression) == {
-        .EnumLit -> {
-            enum_lit_view: ast_expr_enum_lit(state.ast[0], expression)
-            variant: enum_lit_view.variant
-            args: ast_view_owned(enum_lit_view.args)
-            if !parser_name_is(state, variant, "Unless") || args.len() != 1 {
-                parser_job_metadata_error(^state, "skip", "a reason string or .Unless(.Platform(.Linux))", marker.span)
-                return None
-            }
-            ^platform_expr: ExprNode?{None}
-            if args[0] == {
-                .Positional(value) -> { platform_expr = Val(value) }
-                .Named(_, _) -> {}
-            }
-            value: platform_expr ?? {
-                parser_job_metadata_error(^state, "skip", ".Unless(.Platform(.Linux))", marker.span)
-                return None
-            }
-            if ast_expr_kind(state.ast[0], value) == {
-                .EnumLit -> {
-                    enum_lit_view_2: ast_expr_enum_lit(state.ast[0], value)
-                    platform_constructor: enum_lit_view_2.variant
-                    // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-                    platform_args: ast_view_owned(enum_lit_view_2.args)
-                    if !parser_name_is(state, platform_constructor, "Platform") || platform_args.len() != 1 {
-                        parser_job_metadata_error(^state, "skip", ".Unless(.Platform(.Linux))", marker.span)
-                        return None
-                    }
-                    ^platform_value: ExprNode?{None}
-                    if platform_args[0] == {
-                        .Positional(platform) -> { platform_value = Val(platform) }
-                        .Named(_, _) -> {}
-                    }
-                    platform: platform_value ?? {
-                        parser_job_metadata_error(^state, "skip", ".Unless(.Platform(.Linux))", marker.span)
-                        return None
-                    }
-                    platform_name: parser_job_word(state, state.ast[0], platform) ?? {
-                        parser_job_metadata_error(^state, "skip", ".Unless(.Platform(.Linux))", marker.span)
-                        return None
-                    }
-                    if platform_name != "Linux" && platform_name != "MacOS" && platform_name != "Windows" && platform_name != "FreeBSD" {
-                        parser_job_metadata_error(^state, "skip", ".Unless(.Platform(.Linux))", marker.span)
-                        return None
-                    }
-                    return Val(JobSkip.UnlessPlatform{platform: platform_name})
-                }
-                .Str | .StrMatchLit | .BinMatchLit | .Int | .Float | .Bool | .Unit | .Char | .ListLit | .MemberSpread | .Spread | .MapLit | .Index | .Slice | .Range | .Ident | .Call | .Unary | .Binary | .CompareChain | .UnitLit | .Deref | .RawOf | .Copy | .Place | .Field | .OptField | .MethodCall | .OptMethodCall | .StructLit | .TypedLit | .Tainted | .Present | .Absent | .Todo | .NoElse | .PatternTest | .Ok | .Err | .Try | .OrFallback | .If | .TupleLit | .Lambda | .CallValue | .PtrFromAddr | .ComptimeName | .Paren | .Pipe | .TypeValue -> {
-                    parser_job_metadata_error(^state, "skip", ".Unless(.Platform(.Linux))", marker.span)
-                    return None
-                }
-            }
-        }
-        .Str | .StrMatchLit | .BinMatchLit | .Int | .Float | .Bool | .Unit | .Char | .ListLit | .MemberSpread | .Spread | .MapLit | .Index | .Slice | .Range | .Ident | .Call | .Unary | .Binary | .CompareChain | .UnitLit | .Deref | .RawOf | .Copy | .Place | .Field | .OptField | .MethodCall | .OptMethodCall | .StructLit | .TypedLit | .Tainted | .Present | .Absent | .Todo | .NoElse | .PatternTest | .Ok | .Err | .Try | .OrFallback | .If | .TupleLit | .Lambda | .CallValue | .PtrFromAddr | .ComptimeName | .Paren | .Pipe | .TypeValue -> {
-            parser_job_metadata_error(^state, "skip", "a reason string or .Unless(.Platform(.Linux))", marker.span)
-            None
-        }
-    }
-}
-
-parser_job_limits: fn(state: ^JetParserState, marker: Marker, expression: ExprNode) -> [StringMapEntry]? {
-    if ast_expr_kind(state.ast[0], expression) == {
-        .MapLit -> {
-            map_lit_view: ast_expr_map_lit(state.ast[0], expression)
-            entries: ast_view_owned(map_lit_view.entries)
-            ^limits: [StringMapEntry]{}
-            loop entry in entries {
-                key: parser_job_word(state, state.ast[0], entry.key) ?? {
-                    parser_job_metadata_error(^state, "limits", "a map of names to static values", ast_expr_span(state.ast[0], entry.key))
-                    return None
-                }
-                value: parser_job_static_word(state, state.ast[0], entry.value) ?? {
-                    parser_job_metadata_error(^state, "limits", "a map of names to static values", ast_expr_span(state.ast[0], entry.value))
-                    return None
-                }
-                loop existing in limits {
-                    if existing.key == key {
-                        parser_job_metadata_error(^state, "limits", "a map with unique keys", marker.span)
-                        return None
-                    }
-                }
-                limits.push(StringMapEntry{key: key, value: value})
-            }
-            ^index: 1
-            loop index < limits.len() {
-                current: limits[index]
-                ^insertion: index - 1
-                loop insertion >= 0 && limits[insertion].key > current.key {
-                    limits[insertion + 1] = limits[insertion].copy()
-                    insertion -= 1
-                }
-                limits[insertion + 1] = current.copy()
-                index += 1
-            }
-            Val(limits)
-        }
-        .Str | .StrMatchLit | .BinMatchLit | .Int | .Float | .Bool | .Unit | .Char | .ListLit | .MemberSpread | .Spread | .Index | .Slice | .Range | .Ident | .Call | .Unary | .Binary | .CompareChain | .UnitLit | .Deref | .RawOf | .Copy | .Place | .Field | .OptField | .MethodCall | .OptMethodCall | .StructLit | .TypedLit | .EnumLit | .Tainted | .Present | .Absent | .Todo | .NoElse | .PatternTest | .Ok | .Err | .Try | .OrFallback | .If | .TupleLit | .Lambda | .CallValue | .PtrFromAddr | .ComptimeName | .Paren | .Pipe | .TypeValue -> {
-            parser_job_metadata_error(^state, "limits", "a map of names to static values", marker.span)
-            None
-        }
-    }
-}
-
-parser_job_parallel: fn(state: ^JetParserState, _marker: Marker, expression: ExprNode) -> Int? {
-    word: parser_job_word(state, state.ast[0], expression)
-    if word != None {
-        reason: word
-        if reason == "none" || reason == "None" { return None }
-    }
-    if ast_expr_kind(state.ast[0], expression) == {
-        .Int -> {
-            int_view: ast_expr_int(state.ast[0], expression)
-            value: int_view.value
-            if value > 0 { return Val(value) }
-        }
-        .Str | .StrMatchLit | .BinMatchLit | .Float | .Bool | .Unit | .Char | .ListLit | .MemberSpread | .Spread | .MapLit | .Index | .Slice | .Range | .Ident | .Call | .Unary | .Binary | .CompareChain | .UnitLit | .Deref | .RawOf | .Copy | .Place | .Field | .OptField | .MethodCall | .OptMethodCall | .StructLit | .TypedLit | .EnumLit | .Tainted | .Present | .Absent | .Todo | .NoElse | .PatternTest | .Ok | .Err | .Try | .OrFallback | .If | .TupleLit | .Lambda | .CallValue | .PtrFromAddr | .ComptimeName | .Paren | .Pipe | .TypeValue -> {}
-    }
-    parser_job_metadata_error(^state, "parallel", "a positive integer or none", ast_expr_span(state.ast[0], expression))
-    None
-}
-
-// The parameters of `#Job`, in the Prelude struct's order; `every:` is the
-// schedule.
-PARSER_JOB_PARAMETERS: ["scope", "packages", "cwd", "inputs", "outputs", "skip", "cache", "limits", "after", "parallel", "every"]
-
-parser_job_metadata_from_marker: fn(state: ^JetParserState, marker: Marker) -> JobMetadata? {
-    if marker.args.len() == 0 { return None }
-    values: parser_bind_marker_arguments(^state, marker, PARSER_JOB_PARAMETERS, 0) ?? return None
-    ^metadata: ast_job_metadata()
-
-    if values[0] == .Val(scope_expr) {
-        scope: parser_job_word(state, state.ast[0], scope_expr) ?? {
-            parser_job_metadata_error(^state, "scope", ".Dev, .Ship, or .Internal", ast_expr_span(state.ast[0], scope_expr))
-            return None
-        }
-        if scope == {
-            "Dev" -> metadata.scope = JobScope.Dev
-            "Ship" -> metadata.scope = JobScope.Ship
-            "Internal" -> metadata.scope = JobScope.Internal
-            else -> {
-                parser_job_metadata_error(^state, "scope", ".Dev, .Ship, or .Internal", ast_expr_span(state.ast[0], scope_expr))
-                return None
-            }
-        }
-    }
-    metadata.packages = parser_job_string_list(^state, marker, "packages", values[1]) ?? return None
-    if values[2] == .Val(cwd_expr) {
-        cwd: parser_job_word(state, state.ast[0], cwd_expr) ?? {
-            parser_job_metadata_error(^state, "cwd", "a string or name", marker.span)
-            return None
-        }
-        if cwd != "none" && cwd != "None" { metadata.cwd = Val(cwd) }
-    }
-    metadata.inputs = parser_job_string_list(^state, marker, "inputs", values[3]) ?? return None
-    metadata.outputs = parser_job_string_list(^state, marker, "outputs", values[4]) ?? return None
-    if values[5] == .Val(skip_expr) {
-        diagnostics_before: state.diagnostics.len()
-        metadata.skip = parser_job_skip(^state, marker, skip_expr)
-        if state.diagnostics.len() != diagnostics_before { return None }
-    }
-    if values[6] == .Val(cache_expr) {
-        cache: parser_job_word(state, state.ast[0], cache_expr) ?? {
-            parser_job_metadata_error(^state, "cache", ".Uncached, .Local, or .Shared", ast_expr_span(state.ast[0], cache_expr))
-            return None
-        }
-        if cache == {
-            "Local" -> metadata.cache = JobCachePolicy.Local
-            "Shared" -> metadata.cache = JobCachePolicy.Shared
-            "Uncached" | "Off" -> metadata.cache = JobCachePolicy.Uncached
-            else -> {
-                parser_job_metadata_error(^state, "cache", ".Uncached, .Local, or .Shared", ast_expr_span(state.ast[0], cache_expr))
-                return None
-            }
-        }
-    }
-    if values[7] == .Val(limits_expr) {
-        metadata.limits = parser_job_limits(^state, marker, limits_expr) ?? return None
-    }
-    metadata.after = parser_job_string_list(^state, marker, "after", values[8]) ?? return None
-    if values[9] == .Val(parallel_expr) {
-        diagnostics_before: state.diagnostics.len()
-        metadata.parallel = parser_job_parallel(^state, marker, parallel_expr)
-        if state.diagnostics.len() != diagnostics_before { return None }
-    }
-    Val(metadata)
-}
-
-// The `every:` schedule of a `#Job` marker, None when it has none or its
-// arguments do not bind (that shape error is the metadata's).
-parser_job_every_from_marker: fn(state: JetParserState, tables: ASTTables, marker: Marker) -> EveryMarker? {
-    values: parser_marker_bindings(state, marker, PARSER_JOB_PARAMETERS) ?? return None
-    schedule: values[10] ?? return None
-    arg: if ast_expr_kind(tables, schedule) == {
-        .UnitLit -> {
-            unit_lit_view: ast_expr_unit_lit(tables, schedule)
-            int: unit_lit_view.int
-            float: unit_lit_view.float
-            suffix: unit_lit_view.suffix.copy()
-            suffix_span: unit_lit_view.suffix_span
-            EveryArg.Duration{int: int.copy(), float: float.copy(), suffix: suffix, suffix_span: suffix_span}
-        }
-        .Str -> {
-            // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-            parts: ast_view_owned(ast_expr_str(tables, schedule).parts)
-            span: ast_expr_str(tables, schedule).span
-            if {
-                parts.len() == 1 -> if parts[0] == {
-                    .Lit(text) -> EveryArg.WallClock{text: text, text_span: span}
-                    .Interp(_, _) -> EveryArg.Expression{value: schedule}
-                    .Byte(_) -> EveryArg.Expression{value: schedule}
-                }
-                else -> EveryArg.Expression{value: schedule}
-            }
-        }
-        .StrMatchLit | .BinMatchLit | .Int | .Float | .Bool | .Unit | .Char | .ListLit | .MemberSpread | .Spread | .MapLit | .Index | .Slice | .Range | .Ident | .Call | .Unary | .Binary | .CompareChain | .Deref | .RawOf | .Copy | .Place | .Field | .OptField | .MethodCall | .OptMethodCall | .StructLit | .TypedLit | .EnumLit | .Tainted | .Present | .Absent | .Todo | .NoElse | .PatternTest | .Ok | .Err | .Try | .OrFallback | .If | .TupleLit | .Lambda | .CallValue | .PtrFromAddr | .ComptimeName | .Paren | .Pipe | .TypeValue -> EveryArg.Expression{value: schedule}
-    }
-    Val(EveryMarker{arg: arg, span: marker.span, resolved: None})
-}
-
+// Minimal compatibility projection for callers still reading `Func.{is_job,
+// job_span, job_metadata}` until the AST field removal pass. Full `#Job`
+// metadata and schedule validation lives in `Core/Jobs/Jobs.jet`.
 parser_project_function_job_markers: fn(state: ^JetParserState, function: ^Func, markers: [Marker]) -> Bool {
-    ^valid: true
     loop marker in markers {
-        if marker.name == NAME_MARKER_JOB {
-            function.is_job = true
-            function.job_span = Val(marker.span)
-            diagnostics_before: state.diagnostics.len()
-            function.job_metadata = parser_job_metadata_from_marker(^state, marker)
-            if state.diagnostics.len() != diagnostics_before { valid = false }
-            function.every = parser_job_every_from_marker(state, state.ast[0], marker)
+        if marker.name != NAME_MARKER_JOB { skip }
+        function.is_job = true
+        function.job_span = Val(marker.span)
+        ^metadata: ast_job_metadata()
+        loop (index, arg) in marker.args {
+            labeled: if index < marker.arg_labels.len() && marker.arg_labels[index] == .Val(label) { parser_name_text(state, label.name) } else { "" }
+            if (labeled == "" && index == 0) || labeled == "scope" {
+                if arg == .Expr(expr) && ast_expr_kind(state.ast[0], expr) == .EnumLit {
+                    view: ast_expr_enum_lit(state.ast[0], expr)
+                    if view.args.len() == 0 {
+                        word: parser_name_text(state, view.variant)
+                        if word == {
+                            "Dev" -> metadata.scope = JobScope.Dev
+                            "Ship" -> metadata.scope = JobScope.Ship
+                            "Internal" -> metadata.scope = JobScope.Internal
+                            else -> {}
+                        }
+                    }
+                }
+            }
         }
+        function.job_metadata = Val(metadata)
     }
-    valid
+    true
 }

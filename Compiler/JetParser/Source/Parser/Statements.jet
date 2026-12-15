@@ -25,8 +25,6 @@ use {
         JumpKind,
         LoopHead,
         MARKER_FX,
-        MARKER_OFF,
-        MARKER_ON,
         MARKER_TRANSACT,
         MARKER_UNSAFE,
         MarkedKind,
@@ -607,6 +605,29 @@ priv parser_marker_can_produce_value: fn(name: String) -> Bool {
     rule: registration_marker_rule(name) ?? return true
     if rule.sites.contains("Expression") { return true }
     rule.sites.contains("Block") && rule.jumps != "Sealed" && name != MARKER_REACTIVE
+}
+
+// Whether `name` is a registered build-switch marker (`.Statement` and `.Block`
+// with `.Sealed` jumps: `#Off`, `#On`).
+parser_marker_is_build_switch: fn(name: String) -> Bool {
+    rule: registration_marker_rule(name) ?? return false
+    rule.sites.contains("Statement") && rule.sites.contains("Block") && rule.jumps == "Sealed"
+}
+
+// Whether `name` is a registered statement-and-block policy marker
+// (`.Statement` and `.Block` with non-sealed jumps: `#Policy`, `#Runtime`).
+priv parser_marker_is_statement_policy: fn(name: String) -> Bool {
+    rule: registration_marker_rule(name) ?? return false
+    rule.sites.contains("Statement") && rule.sites.contains("Block") && rule.jumps != "Sealed"
+}
+
+// Whether `name` is a registered marker that declares `.Statement` without
+// `.Block` (for example `#Allow`), so chaining before another `#` marker
+// attaches at `RuleSite.Statement` while `{ ... }` still parses as a block for
+// sema's site-legality refusal.
+priv parser_marker_is_statement_only: fn(name: String) -> Bool {
+    rule: registration_marker_rule(name) ?? return false
+    rule.sites.contains("Statement") && !rule.sites.contains("Block")
 }
 
 // Whether a non-brace marker at the start of a bare expression statement may
@@ -3263,23 +3284,14 @@ parser_parse_marked_statement: fn(state: ^JetParserState) -> StmtNode {
     }
     marker_span: parser_cover(hash.span, end)
     marker: Marker{name: name.decoded.copy(), negated: negated, name_span: name.span.copy(), args: marker_args, arg_labels: labels, span: marker_span, ct: None}
-    // S82: an allowance attaches to one ordinary statement,
-    // not an invented block node. Its target stays for sema and gate audit.
-    if word == "Allow" {
-        parser_skip_semicolons(^state)
-        target_start: parser_current(^state).span.start
-        statement: parser_parse_statement(^state)
-        state.statement_rules.push(AppliedRuleApplication{marker: marker, target: Val(Span{start: target_start, end: parser_previous_end(state)}), site: Val(RuleSite.Statement)})
-        return statement
-    }
     // A switch attribute (`#Off`, `#Off(.Release)` or `#On(.Deep)`) governs
     // a block or the one statement after it; two on one statement is E0344.
-    if word == MARKER_OFF || word == MARKER_ON {
+    if parser_marker_is_build_switch(word) {
         if parser_current_kind(^state) == TOKEN_HASH {
             second_hash: parser_current(^state)
             second: parser_lookahead(^state, 1)
             second_word: if second.kind == TOKEN_IDENT { parser_value(state, second) } else { "" }
-            if second_word == MARKER_OFF || second_word == MARKER_ON {
+            if parser_marker_is_build_switch(second_word) {
                 parser_add_error_code(^state, "E0344", Span{start: second_hash.span.start, end: second.span.end}, "only one switch attribute can be written on a statement", "`#Off` and `#On` markers each control whether the same statement emits code", "keep one marker: `#Off <statement>`, `#Off(.Release) <statement>` or `#On(.Deep) <statement>`")
             }
         }
@@ -3293,7 +3305,7 @@ parser_parse_marked_statement: fn(state: ^JetParserState) -> StmtNode {
     }
     // `#Policy(...) stmt` and `#Runtime(...) stmt` govern one non-brace
     // statement as a one-statement block policy at the Statement site.
-    if word == "Policy" || word == "Runtime" {
+    if parser_marker_is_statement_policy(word) {
         ^policy_ahead: 0
         loop parser_kind_at(^state, policy_ahead) == TOKEN_SEMI { policy_ahead += 1 }
         if parser_kind_at(^state, policy_ahead) != TOKEN_LBRACE {
@@ -3394,6 +3406,8 @@ parser_parse_marked_statement: fn(state: ^JetParserState) -> StmtNode {
     // statement as its one-line body: `#A #B { … }` is `#A { #B { … } }`.
     // When the chained statement is itself a marked local declaration
     // (`#A #B name: value`), both markers attach at the Declaration site.
+    // A statement-only marker (declaring `.Statement` without `.Block`)
+    // chained before another `#` marker attaches at `RuleSite.Statement`.
     ^body: ParsedBlock{span: hash.span.copy(), statements: [StmtNode]{}, tail: None}
     if {
         next_kind == TOKEN_HASH -> {
@@ -3413,7 +3427,17 @@ parser_parse_marked_statement: fn(state: ^JetParserState) -> StmtNode {
                     return ast_add_stmt_val(^state.ast[0], marked)
                 }
             }
+            if parser_marker_is_statement_only(word) {
+                state.callable_tail_depth = saved_tail_depth
+                state.callable_tail_value = saved_tail_value
+                state.statement_rules.push(AppliedRuleApplication{marker: marker, target: Val(Span{start: inner_start.start, end: parser_previous_end(state)}), site: Val(RuleSite.Statement)})
+                return inner
+            }
             body = ParsedBlock{span: Span{start: inner_start.start, end: parser_previous_end(state)}, statements: [StmtNode]{inner}, tail: None}
+        }
+        next_kind == TOKEN_LBRACE -> {
+            parser_skip_semicolons(^state)
+            body = parser_parse_body_block(^state, value_tail)
         }
         else -> body = parser_parse_body_block(^state, value_tail)
     }

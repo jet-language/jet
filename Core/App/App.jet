@@ -14,11 +14,12 @@ package: {
 use {
     auth: core.auth
     base64: core.encoding.base64
+    compiler: core.compiler
     unicode: core.text
     http: core.http
     crypto: core.crypto
     live_json: core.encoding.json
-    core.encoding.[Dyn]
+    core.encoding.[Decode, Dyn, Encode]
     core.reactive.loadable.[Loadable]
     core.net.ws.[WsConn]
     ws: core.net.ws
@@ -2069,6 +2070,7 @@ priv RESUME_OPEN: "<script type=\"application/json\" id=\"jet-resume\">"
 
 // One read a page carries: its binding's source wire name, encoded
 // argument list and stored result (`ok:` or `err:`, then its JSON).
+#Codable
 priv AppResumed: struct {
     source: String,
     key: String,
@@ -2180,6 +2182,7 @@ priv ACTING: Shared{ActingRuns{runs: [ActingRun]{}}}
 /// name: as_caller(ann, fn() { (maybe_caller() ?? auth.AccountID.from_string("no one")).raw() })
 /// name // => ann
 /// ```
+#Recorded
 as_caller: fn<R, E>(account: auth.AccountID, run: fn() -> R E!) -> R E! {
     acting_within(Val(Acting.Account(account.copy())), run)!
 }
@@ -2218,6 +2221,7 @@ maybe_caller: fn() -> auth.AccountID? {
 /// name: as_caller(ann, fn() { caller().raw() })
 /// name // => ann
 /// ```
+#Recorded
 caller: fn() -> auth.AccountID {
     maybe_caller() ?? panic("app.caller() ran acting for no account")
 }
@@ -2532,7 +2536,7 @@ priv(package) transactions: module {
 
     // Gives call `call` the webhook delivery it runs.
     deliver: fn(call: Int, delivery: CallDelivery) {
-        ^runs: CALLS.guard_edit()
+        runs: CALLS.guard_edit()
         loop index in 0..<runs.value.runs.len() {
             if runs.value.runs[index].id == call {
                 runs.value.runs[index].delivery = Val(delivery.copy())
@@ -2551,7 +2555,7 @@ priv(package) transactions: module {
 
     // Gives call `call` the schedule's run it is.
     schedule: fn(call: Int, tick: CallTick) {
-        ^runs: CALLS.guard_edit()
+        runs: CALLS.guard_edit()
         loop index in 0..<runs.value.runs.len() {
             if runs.value.runs[index].id == call { runs.value.runs[index].tick = Val(tick.copy()) }
         }
@@ -2568,7 +2572,7 @@ priv(package) transactions: module {
 
     // Gives call `call` the request key it carries.
     ask: fn(call: Int, request: CallRequest) {
-        ^runs: CALLS.guard_edit()
+        runs: CALLS.guard_edit()
         loop index in 0..<runs.value.runs.len() {
             if runs.value.runs[index].id == call {
                 runs.value.runs[index].request = Val(request.copy())
@@ -3282,6 +3286,7 @@ App: struct {
     // the graph's route set, in the order the graph adds it, where
     // `__url_of` finds its address, `__go` opens it, and a renderer walks it
     // (`screens`).
+    #Recorded
     __screen: fn<V>(self, path: String, state_key: String, query: [String], is_signed_in: Bool, open: ^^fn(App, [String:String]) -[Net, FS.Read, State]> UINode?) -> App {
         ^held: APP_GRAPH.guard_edit()
         held.value.screens.push(AppScreen{path: path.copy(), state: state_key.copy(), query: query.copy(), signed_in: is_signed_in, open: Shared{AppOpen{run: open.move()}}})
@@ -3373,6 +3378,7 @@ App: struct {
     // the screen's route data (app_graph_route_data). The compiler refuses a
     // state that no screen of the program's graph opens, so a state with no
     // screen here is one whose graph this process has not built.
+    #Recorded
     __go: fn<V>(state_key: String, names: [String], values: [String]) -[Net, FS.Read, State]> {
         ^fields: [String:String]{}
         loop index in 0..<names.len() { fields[names[index].copy()] = values[index].copy() }
@@ -3387,6 +3393,7 @@ App: struct {
     // `app.current<V>()` as the compiler lowers it: the state of the current
     // screen (`__go`) when it is a `V`, which `state` names, made from its
     // address's field texts by `decode`; None otherwise.
+    #Recorded
     __current: fn<V>(state_key: String, decode: fn(App, [String:String]) -> V?) -> V? {
         now: app_graph_current() ?? return None
         if now.state != state_key { return None }
@@ -3454,6 +3461,7 @@ App: struct {
     // percent-encoded. The compiler refuses a state that no screen of the
     // program's graph opens, so a state with no screen here is one whose
     // graph this process has not built.
+    #Recorded
     __url_of: fn<V>(state_key: String, names: [String], values: [String]) -> String {
         screen: app_screen(state_key) ?? panic("no screen opens `{state_key}` yet: build the app graph (`app.new`) before taking an address")
         ^parts: [String]{}
@@ -3584,6 +3592,7 @@ Query: struct {
 /// graph: new("Crew")
 /// graph.title // => Crew
 /// ```
+#Recorded
 new: fn(title: String) -> App {
     ^held: APP_GRAPH.guard_edit()
     held.value = AppGraph{title: title.copy(), apis: [String:AppAPI]{}, endpoints: [String:AppEndpoint]{}, screens: [AppScreen]{}, offline: .Off, install: None, current: None, route_data: [Int]{}, schemes: [String]{}, link_domains: [String]{}, activations: [String]{}, backgrounds: [AppBackground]{}, tray: None, window: None, menu_bar: None, push: None, sessions: None}
@@ -10663,3 +10672,750 @@ priv sync_escape: fn(value: String) -> String {
     }
     out
 }
+
+// =========================================================================
+// Settled program checks (`#On(compiler.settled)`):
+//   - E2823: JS/page code reaches a server resource (`DB` or `Secret`)
+//   - E2824: server-marked method uses the `Browser` effect
+//   - E2815: `app.caller()` reached from a path without a signed-in account
+// =========================================================================
+
+// E2823: a function the web partition places in JS that reaches `DB` or `Secret`.
+priv BrowserCodeReachesServerResource: struct {
+    function: String,
+    resource: String,
+
+    impl Diagnostic {
+        code: "E2823",
+        safety_class: .Soundness,
+        safety_reason: "Code in the page that reaches a database or a secret would need the server's resource where only the page runs, so the call could never be made.",
+        expert_path: "none: moving the server work behind an endpoint that the page calls through `app.Remote` keeps it on the server",
+        stage: [.Compile],
+        meaning: "A function the web partition places in JS, so in the page, that reaches a server resource (`DB` or `Secret`)",
+        detail: true,
+
+        what: fn(self) -> String {
+            "`{self.function}` runs in the page, but it reaches `{self.resource}`, which only the server has."
+        }
+
+        why: fn(self) -> String {
+            "Code in JS (pinned `#Target(JS)`, using the `Browser` effect, or called from code that is) runs in the page, and a database or a secret stays on the server, so the page can never reach it; it is reported where the page first reaches it."
+        }
+
+        fix: fn(self) -> String {
+            "Move the `{self.resource}` work into a method of a service marked `#App.SignedIn` or `#App.Public` and call it through `app.Remote`, or keep `{self.function}` out of the page."
+        }
+    }
+}
+
+// E2824: a method the server runs that uses the `Browser` effect.
+priv ServerCodeUsesBrowser: struct {
+    method: String,
+    marker: String,
+
+    impl Diagnostic {
+        code: "E2824",
+        safety_class: .Soundness,
+        safety_reason: "A method the server runs that uses the `Browser` effect would call the page's DOM, storage or events where no page exists, so the call could never be made.",
+        expert_path: "none: doing the `Browser` work in the page keeps it where the page is",
+        stage: [.Compile],
+        meaning: "A method the server runs (an endpoint, a job, a schedule, a webhook or its signing key) that uses the `Browser` effect",
+        detail: true,
+
+        what: fn(self) -> String {
+            "`{self.method}` runs on the server, as `{self.marker}` marks it, but it uses the `Browser` effect, which only the page has."
+        }
+
+        why: fn(self) -> String {
+            "An endpoint, a job, a schedule, a webhook and a signing key run their bodies on the server, and the `Browser` effect (the page's DOM, its local and session storage and its events) exists only in the page, so the server can never make the call."
+        }
+
+        fix: fn(self) -> String {
+            "Do the `Browser` work in the page, in a screen or a `#Target(JS)` function, and keep `{self.method}` to work the server can do."
+        }
+    }
+}
+
+// E2815: `app.caller()` reached from a path with no signed-in account.
+priv CallerWithoutSignedInPath: struct {
+    root: String,
+    path: String,
+
+    impl Diagnostic {
+        code: "E2815",
+        safety_class: .Soundness,
+        safety_reason: "`app.caller()` is the signed-in account; on a path where no one signed in there is no account to give, so a run would stop instead of answering.",
+        expert_path: "none: `app.maybe_caller()` is the form for a path that may act for no account",
+        stage: [.Compile],
+        meaning: "`app.caller()` on a path that does not start at an `#App.SignedIn` method or inside `app.as_caller`",
+        detail: true,
+
+        what: fn(self) -> String {
+            "`app.caller()` is reached from {self.root}, which acts for no signed-in account."
+        }
+
+        why: fn(self) -> String {
+            "`app.caller()` gives the signed-in account, so it is accepted only on a path that starts at an `#App.SignedIn` method or inside `app.as_caller`; an `#App.Public` method, a webhook, a job, a schedule, a spawned task and the program's own entry act for no account. The path: {self.path}."
+        }
+
+        fix: fn(self) -> String {
+            "Read `app.maybe_caller()` and handle `None`, mark the method that starts the path `#App.SignedIn`, or in a test run the call inside `app.as_caller(account, …)`."
+        }
+    }
+}
+
+priv APP_SERVER_RESOURCES: [String]{"DB", "Secret"}
+
+priv AppSettledMarkerArg: struct {
+    name: String,
+    value_text: String,
+}
+
+priv AppSettledMarker: struct {
+    name: String,
+    identity: String,
+    args: [AppSettledMarkerArg],
+}
+
+priv AppSettledCall: struct {
+    callee: String,
+    name: String,
+    file: String,
+    start: Int,
+    end: Int,
+    lambda_callees: [String],
+}
+
+priv AppSettledFunction: struct {
+    index: Int,
+    name: String,
+    mod_name: String,
+    identity: String,
+    is_test: Bool,
+    web_bucket: String,
+    web_partition_active: Bool,
+    direct_effects: [String],
+    declared_effects: [String]?,
+    inferred_effects: [String]?,
+    callees: [String],
+    markers: [AppSettledMarker],
+    recorded: [AppSettledCall],
+}
+
+priv AppPlacementFinding: struct {
+    fn_index: Int,
+    is_server_browser: Bool,
+    name: String,
+    detail: String,
+}
+
+priv AppCallerAccount: enum {
+    Uncertain,
+    Certain,
+}
+
+priv AppCallerFinding: struct {
+    fn_index: Int,
+    call_index: Int,
+    root: String,
+    path: String,
+}
+
+priv AppCallerWalk: struct {
+    visited: [String:Bool],
+    certain_visited: [String:Bool],
+    root: String,
+    path: [String],
+    reports: [AppCallerFinding],
+}
+
+priv app_settled_display_name: fn(is_test: Bool, mod_name: String, identity: String, name: String) -> String {
+    if is_test { return "test \"{name}\"" }
+    if mod_name != "" {
+        prefix: "{mod_name}."
+        if identity.starts_with(prefix) && identity.len() > prefix.len() {
+            return identity.slice(prefix.len(), identity.len())
+        }
+    }
+    name.copy()
+}
+
+priv app_settled_marker_is: fn(marker: AppSettledMarker, leaf: String) -> Bool {
+    marker.identity == ("app.{leaf}") || marker.identity == ("App.{leaf}")
+}
+
+priv app_settled_http_route_marker: fn(marker: AppSettledMarker) -> Bool {
+    marker.identity == "core.http.Get" || marker.identity == "core.http.Post" || marker.identity == "core.http.Put" || marker.identity == "core.http.Delete" || marker.identity == "core.http.Patch" || marker.identity == "core.http.Head" || marker.identity == "core.http.Options" || marker.identity == "core.http.Route"
+}
+
+priv app_settled_marker_written: fn(marker: AppSettledMarker) -> String {
+    if marker.args.len() == 0 { return "#{marker.name}" }
+    ^parts: [String]{}
+    loop arg in marker.args {
+        trimmed: arg.value_text.trim()
+        shown: if trimmed.len() >= 2 && trimmed.starts_with("\"") && trimmed.ends_with("\"") {
+            trimmed.copy()
+        } else {
+            "…"
+        }
+        if arg.name != "" && arg.name != "value" {
+            parts.push("{arg.name}: {shown}")
+        } else {
+            parts.push(shown)
+        }
+    }
+    "#{marker.name}({parts.join(", ")})"
+}
+
+priv app_settled_server_marker: fn(markers: [AppSettledMarker]) -> String {
+    loop marker in markers {
+        if app_settled_marker_is(marker, "SignedIn") || app_settled_marker_is(marker, "Public") || app_settled_http_route_marker(marker) {
+            return app_settled_marker_written(marker)
+        }
+    }
+    loop marker in markers {
+        if app_settled_marker_is(marker, "Job") || app_settled_marker_is(marker, "Every") || app_settled_marker_is(marker, "Webhook") || app_settled_marker_is(marker, "SigningKey") {
+            return app_settled_marker_written(marker)
+        }
+    }
+    ""
+}
+
+priv app_settled_has_effect_root: fn(effects: [String], root: String) -> Bool {
+    prefix: "{root}."
+    loop row in effects {
+        if row == root || row.starts_with(prefix) { return true }
+    }
+    false
+}
+
+// An open-world call (closure parameter or opaque extern) expands a solved row
+// to every grantable root at once; ignore that maximal sentinel so open-world
+// calls do not fabricate `Browser`, `DB`, or `Secret` usage.
+priv app_settled_effect_row_maximal: fn(effects: [String]) -> Bool {
+    app_settled_has_effect_root(effects, "Browser") && app_settled_has_effect_root(effects, "DB") && app_settled_has_effect_root(effects, "Secret") && app_settled_has_effect_root(effects, "Exec") && app_settled_has_effect_root(effects, "FFI") && app_settled_has_effect_root(effects, "GPU")
+}
+
+priv app_settled_owns_root: fn(node: AppSettledFunction, root: String) -> Bool {
+    if app_settled_has_effect_root(node.direct_effects, root) { return true }
+    if node.declared_effects == .Val(declared) {
+        if app_settled_has_effect_root(declared, root) { return true }
+    }
+    if node.inferred_effects == .Val(inferred) {
+        if !app_settled_effect_row_maximal(inferred) && app_settled_has_effect_root(inferred, root) {
+            return true
+        }
+    }
+    false
+}
+
+priv app_settled_reach_root: fn(nodes: [AppSettledFunction], callers: [[Int]], root: String) -> [Bool] {
+    ^reached: [Bool]{}
+    ^pending: [Int]{}
+    loop (at, node) in nodes {
+        own: app_settled_owns_root(node, root)
+        reached.push(own)
+        if own { pending.push(at) }
+    }
+    ^cursor: 0
+    loop cursor < pending.len() {
+        callee: pending[cursor]
+        cursor += 1
+        loop caller in callers[callee] {
+            if reached[caller] { skip }
+            reached[caller] = true
+            pending.push(caller)
+        }
+    }
+    reached
+}
+
+// App-boundary web placement check (E2823 / E2824).
+// - E2824: any server-marked method that reaches `Browser` (in any program).
+// - E2823: when the web partition is active, any JS-bucket function that
+//   reaches `DB` or `Secret`, reported where the page first reaches it
+//   (no JS callee reaches a server resource itself).
+priv app_placement_findings: fn(nodes: [AppSettledFunction]) -> [AppPlacementFinding] {
+    ^findings: [AppPlacementFinding]{}
+    if nodes.len() == 0 { return findings }
+    ^active: false
+    ^any_js: false
+    ^any_server: false
+    ^by_id: [String:Int]{}
+    loop (at, node) in nodes {
+        if node.web_partition_active { active = true }
+        if node.web_bucket == "js" { any_js = true }
+        if app_settled_server_marker(node.markers) != "" { any_server = true }
+        by_id[node.identity.copy()] = at
+    }
+    if !any_js && !any_server { return findings }
+    ^callers: [[Int]]{}
+    loop _ in 0..<nodes.len() { callers.push([Int]{}) }
+    loop (caller_at, node) in nodes {
+        loop callee_id in node.callees {
+            if by_id.get(callee_id) == .Val(callee_at) {
+                callers[callee_at].push(caller_at)
+            }
+        }
+    }
+    reaches_browser: app_settled_reach_root(nodes, callers, "Browser")
+    ^server_reaches: [[Bool]]{}
+    if active && any_js {
+        loop resource in APP_SERVER_RESOURCES {
+            server_reaches.push(app_settled_reach_root(nodes, callers, resource))
+        }
+    }
+    ^reached_resource: [String]{}
+    loop (at, node) in nodes {
+        ^found: ""
+        if active && node.web_bucket == "js" && server_reaches.len() == APP_SERVER_RESOURCES.len() {
+            loop (r_idx, resource) in APP_SERVER_RESOURCES {
+                if server_reaches[r_idx][at] {
+                    found = resource.copy()
+                    break
+                }
+            }
+        }
+        reached_resource.push(found)
+    }
+    ^reported: [String:Bool]{}
+    loop (at, node) in nodes {
+        if reported.get(node.identity) != None { skip }
+        display: app_settled_display_name(node.is_test, node.mod_name, node.identity, node.name)
+        marker: app_settled_server_marker(node.markers)
+        if marker != "" && reaches_browser[at] {
+            reported[node.identity.copy()] = true
+            findings.push(AppPlacementFinding{fn_index: node.index, is_server_browser: true, name: display, detail: marker})
+        } else if reached_resource[at] != "" {
+            inherited: loop callee_id in node.callees {
+                if by_id.get(callee_id) == .Val(callee_at) {
+                    if callee_at != at && reached_resource[callee_at] != "" {
+                        break true
+                    }
+                }
+            } ?? false
+            if !inherited {
+                reported[node.identity.copy()] = true
+                findings.push(AppPlacementFinding{fn_index: node.index, is_server_browser: false, name: display, detail: reached_resource[at].copy()})
+            }
+        }
+    }
+    findings
+}
+
+priv app_settled_is_caller_call: fn(call: AppSettledCall) -> Bool {
+    call.callee == "app.caller" || call.callee.ends_with(".app.caller")
+}
+
+priv app_settled_is_as_caller_call: fn(call: AppSettledCall) -> Bool {
+    call.callee == "app.as_caller" || call.callee.ends_with(".app.as_caller")
+}
+
+priv app_settled_strip_string_literal: fn(text: String) -> String? {
+    trimmed: text.trim()
+    if trimmed.len() >= 2 && trimmed.starts_with("\"") && trimmed.ends_with("\"") {
+        return Val(trimmed.slice(1, trimmed.len() - 1))
+    }
+    None
+}
+
+priv app_settled_upload_check_target: fn(node: AppSettledFunction) -> String? {
+    ^is_signed_in: false
+    loop marker in node.markers {
+        if app_settled_marker_is(marker, "SignedIn") { is_signed_in = true }
+    }
+    if !is_signed_in { return None }
+    owner_prefix: if node.identity.cut_last(".") == .Val(parts) { parts.before.copy() } else { return None }
+    loop marker in node.markers {
+        if !app_settled_marker_is(marker, "UploadCheck") { skip }
+        loop (arg_index, arg) in marker.args {
+            if arg.name == "method" || (arg_index == 0 && (arg.name == "" || arg.name == "value")) {
+                if app_settled_strip_string_literal(arg.value_text) == .Val(method_name) {
+                    return Val("{owner_prefix}.{method_name}")
+                }
+            }
+        }
+    }
+    None
+}
+
+priv app_settled_call_inside_as_caller: fn(call: AppSettledCall, recorded: [AppSettledCall]) -> Bool {
+    loop other in recorded {
+        if !app_settled_is_as_caller_call(other) { skip }
+        if other.file == call.file && call.start >= other.start && call.end <= other.end {
+            return true
+        }
+    }
+    false
+}
+
+priv app_settled_caller_walk_root: fn(nodes: [AppSettledFunction], rows: [String:Int], signed_in: [String:Bool], row: Int, account: AppCallerAccount, walk: ^AppCallerWalk) {
+    node: nodes[row]
+    walk.root = "`{app_settled_display_name(node.is_test, node.mod_name, node.identity, node.name)}`"
+    app_settled_caller_walk_fn(nodes, rows, signed_in, row, account, ^walk)
+}
+
+// Walks each function once per account certainty (`Uncertain` vs `Certain`).
+// Note: distinguishing calls spawned inside `#Task` or nested inside
+// `app.as_caller` when a single body calls both `as_caller` and an unguarded
+// helper awaits `CompilerCall.{in_task, enclosing_calls}` and per-task callee
+// edges; until then, direct `app.caller()` calls inside a recorded
+// `app.as_caller` span and callees recorded on its lambda argument (or, when
+// lambda callees are absent, outgoing callees of a body calling
+// `app.as_caller`) are treated as `Certain`.
+priv app_settled_caller_walk_fn: fn(nodes: [AppSettledFunction], rows: [String:Int], signed_in: [String:Bool], row: Int, account: AppCallerAccount, walk: ^AppCallerWalk) {
+    node: nodes[row]
+    if account == {
+        .Certain -> {
+            if walk.certain_visited.get(node.identity) != None { return }
+            walk.certain_visited[node.identity.copy()] = true
+        }
+        .Uncertain -> {
+            if walk.visited.get(node.identity) != None { return }
+            walk.visited[node.identity.copy()] = true
+        }
+    }
+    walk.path.push(app_settled_display_name(node.is_test, node.mod_name, node.identity, node.name))
+    if account == .Uncertain {
+        loop (call_index, call) in node.recorded {
+            if !app_settled_is_caller_call(call) { skip }
+            if app_settled_call_inside_as_caller(call, node.recorded) { skip }
+            steps: "{walk.path.join(" → ")} → app.caller()"
+            walk.reports.push(AppCallerFinding{fn_index: node.index, call_index: call_index, root: walk.root.copy(), path: steps})
+        }
+    }
+    ^has_as_caller: node.callees.contains("app.as_caller")
+    ^as_caller_lambda_callees: [String]{}
+    loop call in node.recorded {
+        if app_settled_is_as_caller_call(call) {
+            has_as_caller = true
+            loop callee_id in call.lambda_callees {
+                if !as_caller_lambda_callees.contains(callee_id) {
+                    as_caller_lambda_callees.push(callee_id.copy())
+                }
+            }
+        }
+    }
+    loop callee_id in node.callees {
+        callee_row: rows.get(callee_id) ?? skip
+        callee_account: if {
+            signed_in.get(callee_id) != None -> AppCallerAccount.Certain
+            account == .Certain -> AppCallerAccount.Certain
+            as_caller_lambda_callees.len() > 0 && as_caller_lambda_callees.contains(callee_id) -> AppCallerAccount.Certain
+            has_as_caller && as_caller_lambda_callees.len() == 0 -> AppCallerAccount.Certain
+            else -> AppCallerAccount.Uncertain
+        }
+        app_settled_caller_walk_fn(nodes, rows, signed_in, callee_row, callee_account, ^walk)
+    }
+    _: walk.path.pop()
+}
+
+// App caller reachability check (E2815): `app.caller()` must only be reached
+// from a path starting at `#App.SignedIn`, its `#App.UploadCheck` method, or
+// `app.as_caller`.
+priv app_caller_findings: fn(nodes: [AppSettledFunction]) -> [AppCallerFinding] {
+    ^any_caller: false
+    loop node in nodes {
+        loop call in node.recorded {
+            if app_settled_is_caller_call(call) {
+                any_caller = true
+                break
+            }
+        }
+        if any_caller { break }
+    }
+    if !any_caller { return [AppCallerFinding]{} }
+    ^rows: [String:Int]{}
+    loop (at, node) in nodes {
+        rows[node.identity.copy()] = at
+    }
+    ^called: [String:Bool]{}
+    loop node in nodes {
+        loop callee_id in node.callees {
+            if rows.get(callee_id) != None { called[callee_id.copy()] = true }
+        }
+    }
+    ^signed_in: [String:Bool]{}
+    ^signed_in_rows: [Int]{}
+    ^marked_rows: [Int]{}
+    loop (at, node) in nodes {
+        ^is_signed_in: false
+        ^is_marked: false
+        loop marker in node.markers {
+            if {
+                app_settled_marker_is(marker, "SignedIn") -> is_signed_in = true
+                app_settled_marker_is(marker, "Public") || app_settled_marker_is(marker, "Webhook") || app_settled_marker_is(marker, "SigningKey") || app_settled_marker_is(marker, "Job") || app_settled_marker_is(marker, "Every") -> is_marked = true
+                else -> {}
+            }
+        }
+        if is_signed_in {
+            signed_in[node.identity.copy()] = true
+            signed_in_rows.push(at)
+            if app_settled_upload_check_target(node) == .Val(target_id) {
+                if rows.get(target_id) == .Val(check_row) {
+                    signed_in[target_id.copy()] = true
+                    signed_in_rows.push(check_row)
+                }
+            }
+        } else if is_marked {
+            marked_rows.push(at)
+        }
+    }
+    ^walk: AppCallerWalk{visited: [String:Bool]{}, certain_visited: [String:Bool]{}, root: "", path: [String]{}, reports: [AppCallerFinding]{}}
+    loop row in marked_rows {
+        app_settled_caller_walk_root(nodes, rows, signed_in, row, AppCallerAccount.Uncertain, ^walk)
+    }
+    loop row in signed_in_rows {
+        app_settled_caller_walk_root(nodes, rows, signed_in, row, AppCallerAccount.Certain, ^walk)
+    }
+    loop row in 0..<nodes.len() {
+        identity: nodes[row].identity
+        if called.get(identity) != None || signed_in.get(identity) != None { skip }
+        app_settled_caller_walk_root(nodes, rows, signed_in, row, AppCallerAccount.Uncertain, ^walk)
+    }
+    walk.reports.move()
+}
+
+priv app_extract_settled_functions: fn(functions: [FunctionInfo]) -> [AppSettledFunction] {
+    ^nodes: [AppSettledFunction]{}
+    loop (fn_index, function) in functions {
+        ^markers: [AppSettledMarker]{}
+        loop marker in function.markers {
+            args: [loop arg in marker.args { AppSettledMarkerArg{name: arg.name.copy(), value_text: arg.value_text.copy()} }]
+            markers.push(AppSettledMarker{name: marker.name.copy(), identity: marker.identity.copy(), args: args})
+        }
+        ^recorded: [AppSettledCall]{}
+        loop call in function.recorded {
+            ^lambda_callees: [String]{}
+            if call.args.len() >= 2 {
+                if call.args[1].function == .Val(lambda_fn) {
+                    loop callee_id in lambda_fn.callees {
+                        lambda_callees.push(callee_id.copy())
+                    }
+                }
+            }
+            recorded.push(AppSettledCall{
+                callee: call.callee.copy(),
+                name: call.name.text.copy(),
+                file: call.span.file.copy(),
+                start: call.span.start,
+                end: call.span.end,
+                lambda_callees: lambda_callees,
+            })
+        }
+        declared: if function.signature.effects.declared == .Val(entries) {
+            Val([loop entry in entries { entry.copy() }])
+        } else {
+            None
+        }
+        inferred: if function.signature.effects.inferred == .Val(entries) {
+            Val([loop entry in entries { entry.copy() }])
+        } else {
+            None
+        }
+        nodes.push(AppSettledFunction{
+            index: fn_index,
+            name: function.name.copy(),
+            mod_name: function.module.copy(),
+            identity: function.identity.copy(),
+            is_test: function.is_test,
+            web_bucket: function.web_bucket.copy(),
+            web_partition_active: function.web_partition_active,
+            direct_effects: [loop entry in function.direct_effects { entry.copy() }],
+            declared_effects: declared,
+            inferred_effects: inferred,
+            callees: [loop entry in function.callees { entry.copy() }],
+            markers: markers,
+            recorded: recorded,
+        })
+    }
+    nodes
+}
+
+/// Validates settled app-boundary placement (E2823/E2824) and `app.caller()`
+/// reachability (E2815) across the checked program.
+#On(compiler.settled) priv app_validate_settled: fn(round: compiler.Round) -> [CompilerRejection] {
+    ^found: [CompilerRejection]{}
+    if round.functions.len() == 0 { return found }
+    nodes: app_extract_settled_functions(round.functions)
+    loop issue in app_placement_findings(nodes) {
+        if issue.is_server_browser {
+            found.push(reject(ServerCodeUsesBrowser{method: issue.name.copy(), marker: issue.detail.copy()}, at: round.functions[issue.fn_index]))
+        } else {
+            found.push(reject(BrowserCodeReachesServerResource{function: issue.name.copy(), resource: issue.detail.copy()}, at: round.functions[issue.fn_index]))
+        }
+    }
+    loop issue in app_caller_findings(nodes) {
+        found.push(reject(CallerWithoutSignedInPath{root: issue.root.copy(), path: issue.path.copy()}, at: round.functions[issue.fn_index].recorded[issue.call_index]))
+    }
+    found
+}
+
+priv app_test_node: fn(
+    index: Int,
+    name: String,
+    mod_name: String,
+    identity: String,
+    *,
+    is_test: Bool{false},
+    web_bucket: String{"wasm"},
+    web_partition_active: Bool{false},
+    direct_effects: [String]{[String]{}},
+    declared_effects: [String]?{None},
+    inferred_effects: [String]?{None},
+    callees: [String]{[String]{}},
+    markers: [AppSettledMarker]{[AppSettledMarker]{}},
+    recorded: [AppSettledCall]{[AppSettledCall]{}},
+) -> AppSettledFunction {
+    AppSettledFunction{
+        index: index,
+        name: name.copy(),
+        mod_name: mod_name.copy(),
+        identity: identity.copy(),
+        is_test: is_test,
+        web_bucket: web_bucket.copy(),
+        web_partition_active: web_partition_active,
+        direct_effects: direct_effects.copy(),
+        declared_effects: declared_effects.copy(),
+        inferred_effects: inferred_effects.copy(),
+        callees: callees.copy(),
+        markers: markers.copy(),
+        recorded: recorded.copy(),
+    }
+}
+
+#Test("app settled hook accepts an empty synthetic Round") {
+    empty_round: compiler.Round{
+        round: 1,
+        program: compiler.CheckedProgram{declarations: [compiler.Declaration]{}},
+        new_items: [compiler.Declaration]{},
+        functions: [FunctionInfo]{},
+        types: [TypeInfo]{},
+    }
+    assert_eq(app_validate_settled(empty_round).len(), 0)
+}
+
+#Test("E2823 settled placement reports JS functions reaching DB or Secret where the page first reaches them") {
+    // Direct JS function reaching DB.
+    direct_db: app_placement_findings([AppSettledFunction]{
+        app_test_node(0, "remember", "main", "main.remember", web_bucket: "js", web_partition_active: true, direct_effects: [String]{"DB"}, inferred_effects: Val([String]{"DB", "Browser"})),
+    })
+    assert_eq(direct_db.len(), 1)
+    assert(!direct_db[0].is_server_browser)
+    assert_eq(direct_db[0].name, "remember")
+    assert_eq(direct_db[0].detail, "DB")
+    diag_db: BrowserCodeReachesServerResource{function: direct_db[0].name.copy(), resource: direct_db[0].detail.copy()}
+    assert_eq(diag_db.what(), "`remember` runs in the page, but it reaches `DB`, which only the server has.")
+
+    // Transitive JS -> JS helper -> Secret reports only on the inner helper.
+    transitive_secret: app_placement_findings([AppSettledFunction]{
+        app_test_node(0, "page", "main", "main.page", web_bucket: "js", web_partition_active: true, callees: [String]{"main.fetch_token"}),
+        app_test_node(1, "fetch_token", "main", "main.fetch_token", web_bucket: "js", web_partition_active: true, declared_effects: Val([String]{"Secret.Read"})),
+    })
+    assert_eq(transitive_secret.len(), 1)
+    assert_eq(transitive_secret[0].fn_index, 1)
+    assert_eq(transitive_secret[0].name, "fetch_token")
+    assert_eq(transitive_secret[0].detail, "Secret")
+
+    // Inactive web partition and Wasm bucket report no E2823.
+    inactive: app_placement_findings([AppSettledFunction]{
+        app_test_node(0, "remember", "main", "main.remember", web_bucket: "js", web_partition_active: false, direct_effects: [String]{"DB"}),
+        app_test_node(1, "server_fn", "main", "main.server_fn", web_bucket: "wasm", web_partition_active: false, direct_effects: [String]{"DB"}),
+    })
+    assert_eq(inactive.len(), 0)
+
+    // Maximal open-world inferred row (closure parameter) does not fabricate DB/Secret.
+    open_world: app_placement_findings([AppSettledFunction]{
+        app_test_node(0, "with_cb", "main", "main.with_cb", web_bucket: "js", web_partition_active: true, inferred_effects: Val([String]{"Browser", "DB", "Secret", "Exec", "FFI", "GPU"})),
+    })
+    assert_eq(open_world.len(), 0)
+}
+
+#Test("E2824 settled placement reports server-marked methods that reach Browser") {
+    signed_in_marker: AppSettledMarker{name: "App.SignedIn", identity: "app.SignedIn", args: [AppSettledMarkerArg]{}}
+    every_marker: AppSettledMarker{name: "App.Every", identity: "app.Every", args: [AppSettledMarkerArg]{AppSettledMarkerArg{name: "cron", value_text: `"0 8 * * *"`}}}
+
+    // Direct Browser usage via Core inferred row (even with web_partition_active: false).
+    direct_browser: app_placement_findings([AppSettledFunction]{
+        app_test_node(0, "save", "main", "main.Drafts.save", web_bucket: "js", web_partition_active: false, inferred_effects: Val([String]{"Browser", "State.Replace"}), markers: [AppSettledMarker]{signed_in_marker.copy()}),
+    })
+    assert_eq(direct_browser.len(), 1)
+    assert(direct_browser[0].is_server_browser)
+    assert_eq(direct_browser[0].name, "Drafts.save")
+    assert_eq(direct_browser[0].detail, "#App.SignedIn")
+    diag_srv: ServerCodeUsesBrowser{method: direct_browser[0].name.copy(), marker: direct_browser[0].detail.copy()}
+    assert_eq(diag_srv.what(), "`Drafts.save` runs on the server, as `#App.SignedIn` marks it, but it uses the `Browser` effect, which only the page has.")
+
+    // Server-marked method reaching Browser through a helper formats marker arguments and takes precedence over E2823.
+    via_helper: app_placement_findings([AppSettledFunction]{
+        app_test_node(0, "tick", "main", "main.Jobs.tick", web_bucket: "js", web_partition_active: true, direct_effects: [String]{"DB"}, callees: [String]{"main.touch_dom"}, markers: [AppSettledMarker]{every_marker}),
+        app_test_node(1, "touch_dom", "main", "main.touch_dom", web_bucket: "js", web_partition_active: true, direct_effects: [String]{"Browser"}),
+    })
+    assert_eq(via_helper.len(), 1)
+    assert(via_helper[0].is_server_browser)
+    assert_eq(via_helper[0].name, "Jobs.tick")
+    assert_eq(via_helper[0].detail, `#App.Every(cron: "0 8 * * *")`)
+
+    // Open-world maximal row on a server method does not fabricate Browser.
+    open_world_server: app_placement_findings([AppSettledFunction]{
+        app_test_node(0, "apply", "main", "main.Drafts.apply", inferred_effects: Val([String]{"Browser", "DB", "Secret", "Exec", "FFI", "GPU"}), markers: [AppSettledMarker]{signed_in_marker}),
+    })
+    assert_eq(open_world_server.len(), 0)
+}
+
+#Test("E2815 settled reachability rejects uncertain paths to app.caller() and accepts signed-in, upload-check, and as_caller paths") {
+    public_marker: AppSettledMarker{name: "App.Public", identity: "app.Public", args: [AppSettledMarkerArg]{}}
+    signed_in_marker: AppSettledMarker{name: "App.SignedIn", identity: "app.SignedIn", args: [AppSettledMarkerArg]{}}
+    webhook_marker: AppSettledMarker{name: "App.Webhook", identity: "app.Webhook", args: [AppSettledMarkerArg]{}}
+    upload_check_marker: AppSettledMarker{name: "App.UploadCheck", identity: "app.UploadCheck", args: [AppSettledMarkerArg]{AppSettledMarkerArg{name: "method", value_text: `"may_attach"`}}}
+    caller_call: AppSettledCall{callee: "app.caller", name: "caller", file: "main.jet", start: 100, end: 112, lambda_callees: [String]{}}
+
+    // Public method -> helper -> app.caller() reports E2815 naming the public method.
+    pub_bad: app_caller_findings([AppSettledFunction]{
+        app_test_node(0, "whoever", "main", "main.Crew.whoever", callees: [String]{"main.owner_name"}, markers: [AppSettledMarker]{public_marker}),
+        app_test_node(1, "owner_name", "main", "main.owner_name", callees: [String]{"app.caller"}, recorded: [AppSettledCall]{caller_call.copy()}),
+    })
+    assert_eq(pub_bad.len(), 1)
+    assert_eq(pub_bad[0].fn_index, 1)
+    assert_eq(pub_bad[0].call_index, 0)
+    assert_eq(pub_bad[0].root, "`Crew.whoever`")
+    assert_eq(pub_bad[0].path, "Crew.whoever → owner_name → app.caller()")
+    diag_pub: CallerWithoutSignedInPath{root: pub_bad[0].root.copy(), path: pub_bad[0].path.copy()}
+    assert_eq(diag_pub.what(), "`app.caller()` is reached from `Crew.whoever`, which acts for no signed-in account.")
+
+    // Webhook calling app.caller() directly reports E2815.
+    hook_bad: app_caller_findings([AppSettledFunction]{
+        app_test_node(0, "on_event", "main", "main.Hooks.on_event", callees: [String]{"app.caller"}, markers: [AppSettledMarker]{webhook_marker}, recorded: [AppSettledCall]{caller_call.copy()}),
+    })
+    assert_eq(hook_bad.len(), 1)
+    assert_eq(hook_bad[0].root, "`Hooks.on_event`")
+    assert_eq(hook_bad[0].path, "Hooks.on_event → app.caller()")
+
+    // Uncalled entry `run` -> `tick` -> `app.caller()` reports E2815.
+    entry_bad: app_caller_findings([AppSettledFunction]{
+        app_test_node(0, "run", "main", "main.run", callees: [String]{"main.tick"}),
+        app_test_node(1, "tick", "main", "main.tick", callees: [String]{"app.caller"}, recorded: [AppSettledCall]{caller_call.copy()}),
+    })
+    assert_eq(entry_bad.len(), 1)
+    assert_eq(entry_bad[0].root, "`run`")
+    assert_eq(entry_bad[0].path, "run → tick → app.caller()")
+
+    // SignedIn method, its UploadCheck sibling, and a test inside app.as_caller all pass cleanly.
+    as_caller_call: AppSettledCall{callee: "app.as_caller", name: "as_caller", file: "main.jet", start: 80, end: 150, lambda_callees: [String]{"main.owner_name"}}
+    all_ok: app_caller_findings([AppSettledFunction]{
+        app_test_node(0, "attach", "main", "main.Files.attach", callees: [String]{"main.owner_name"}, markers: [AppSettledMarker]{signed_in_marker, upload_check_marker}),
+        app_test_node(1, "may_attach", "main", "main.Files.may_attach", callees: [String]{"app.caller"}, recorded: [AppSettledCall]{caller_call.copy()}),
+        app_test_node(2, "owner_name", "main", "main.owner_name", callees: [String]{"app.caller"}, recorded: [AppSettledCall]{caller_call.copy()}),
+        app_test_node(3, "reads caller", "main", "main.test.reads caller@1..200", is_test: true, callees: [String]{"app.as_caller", "main.owner_name"}, recorded: [AppSettledCall]{as_caller_call, caller_call.copy()}),
+    })
+    assert_eq(all_ok.len(), 0)
+
+    // Uncalled test calling app.caller() outside app.as_caller reports E2815 naming the test.
+    test_bad: app_caller_findings([AppSettledFunction]{
+        app_test_node(0, "no caller", "main", "main.test.no caller@1..200", is_test: true, callees: [String]{"app.caller"}, recorded: [AppSettledCall]{caller_call}),
+    })
+    assert_eq(test_bad.len(), 1)
+    assert_eq(test_bad[0].root, "`test \"no caller\"`")
+    assert_eq(test_bad[0].path, "test \"no caller\" → app.caller()")
+}
+

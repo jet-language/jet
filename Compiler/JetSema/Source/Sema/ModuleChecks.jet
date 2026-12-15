@@ -92,7 +92,7 @@ sema_check_registration_module_start: fn(type_delta: ^[InternerDelta], environme
         name_references: [SemaNameReferenceFact]{},
         comptime_requests: [SemaComptimeRequest]{},
         comptime_body_sources: [SemaComptimeBodySource]{},
-        compute_facts: [SemaComputeFunctionFacts]{},
+        generic_crossing_facts: [SemaGenericCrossingFacts]{},
         exact_int_reachable: false,
         copy_events: [SemaCopyEvent]{},
         diagnostics: diagnostics.move(),
@@ -305,7 +305,7 @@ sema_check_registration_module_scopes: fn(program: SemaProgramTables, module_ind
 
 // Retarget the actual module environment after declaration checking and
 // before this ordinary program/header phase, exactly as in the old checker.
-sema_check_registration_module_program: fn(type_delta: ^[InternerDelta], tables: ASTTables, environment: SemaScopeEnvironment, program: SemaProgramTables, module_index_value: Int, module_result: ^SemaGraphModuleResult, count_work: Bool, items_scanned: ^Int) {
+sema_check_registration_module_program: fn(type_delta: ^[InternerDelta], tables: ASTTables, _environment: SemaScopeEnvironment, program: SemaProgramTables, module_index_value: Int, module_result: ^SemaGraphModuleResult, count_work: Bool, items_scanned: ^Int) {
     graph: program.registration_graph
     ^test_names: name_table_sized(4)
     unsupported_forms: sema_check_unsupported_program_forms(program.registration_graph.interner.names, graph.modules[module_index_value].program)
@@ -314,15 +314,6 @@ sema_check_registration_module_program: fn(type_delta: ^[InternerDelta], tables:
         loop form in unsupported_forms {
             module_result.incomplete_reasons.push("unsupported program form `{form}`")
         }
-    }
-    ^job_diagnostics: sema_check_job_names(graph.interner.names, graph.modules[module_index_value].program.items)
-    loop diagnostic in sema_check_job_schedules(tables, graph.modules[module_index_value].program.items, environment, program) {
-        job_diagnostics.push(diagnostic)
-    }
-    if job_diagnostics.len() > 0 {
-        loop diagnostic in job_diagnostics { module_result.diagnostics.push(diagnostic) }
-        module_result.complete = false
-        module_result.incomplete_reasons.push("invalid job names")
     }
     // `check`: structural `.member { … }` checks in every mode.
     loop diagnostic in sema_scope_members_check(program.registration_graph.interner, ^type_delta, graph.interner.names, graph.modules[module_index_value].program.tables, graph.modules[module_index_value].program.items, graph.modules[module_index_value].program.has_scope_member) {
@@ -650,7 +641,7 @@ sema_check_registration_top_level_declared: fn(type_delta: ^[InternerDelta], tab
             loop source in checked_function.comptime_body_sources {
                 result.comptime_body_sources.push(source)
             }
-            result.compute_facts.push(checked_function.compute_facts.copy())
+            result.generic_crossing_facts.push(checked_function.generic_crossing_facts.copy())
             // #3708: the reused body joins the bundle solve like one checked
             // here: its failure row, and the obligations the solve settles.
             if checked_function.failure == .Val(facts) { result.failure_facts.push(facts) }
@@ -697,7 +688,7 @@ sema_check_registration_top_level_declared: fn(type_delta: ^[InternerDelta], tab
                 checked = sema_core_body_capture(program, owner_id, checked, result.type_delta, ^result.diagnostics, check_diagnostic_start, ^function_call_facts, ^function_comptime_requests, ^function_name_references, ^^capture_prior, ^result.core_bodies)
             }
             result.comptime_body_sources.extend(checked.comptime_body_sources.move())
-            result.compute_facts.push(checked.compute_facts.copy())
+            result.generic_crossing_facts.push(checked.generic_crossing_facts.copy())
             result.recorded_calls.extend(checked.recorded_calls.move())
             if checked.value == .Val(function) {
                 if sema_function_publish_return_views(program.registration_graph.interner, ^type_delta, ^scopes, ^return_view_rows, function, owner_id) {
@@ -758,7 +749,7 @@ priv sema_check_push_failure: fn(target: ^[SemaFunctionFailureFacts], failure: ^
 
 // `declaration`: the method row's declaration, which `method` names
 // (sema_check_apply_method_job).
-sema_check_registration_method: fn(tables: ASTTables, method: SemaMethodJob, declaration: Func, module_index_value: Int, memory_plan: SemaFunctionMemoryPlan, ready: ^[SemaParallelBody], ready_deltas: ^[InternerDelta?], ordinal: Int, scopes: ^SemaScopeTable, environment: ^SemaScopeEnvironment, program: SemaProgramTables, host_hooks: SemaRegistrationHostHooks, core_cache: ^SemaCoreBodiesCache, comptime_functions: [SemaComptimeFunctionResult], comptime_rows: SemaComptimeFunctionRows, diagnostics: ^[Diagnostic], functions: ^[FnBody], prelude_demands: ^[Int:[SemaPreludeConversionDemand]], type_delta: ^[InternerDelta], call_facts: ^[SemaCallSiteFact], comptime_requests: ^[SemaComptimeRequest], name_references: ^[SemaNameReferenceFact], comptime_body_sources: ^[SemaComptimeBodySource], compute_facts: ^[SemaComputeFunctionFacts], failure_facts: ^[SemaFunctionFailureFacts], recorded_calls: ^[SemaRecordedCall], exact_int_reachable: ^Bool, copy_events: ^[SemaCopyEvent], eval_answers: ^[SemaEvalProbeAnswer], core_bodies: ^[SemaCoreBody], reasons: ^[String], faults: ^[String], pending_obligations: Bool) -> Bool {
+sema_check_registration_method: fn(tables: ASTTables, method: SemaMethodJob, declaration: Func, module_index_value: Int, memory_plan: SemaFunctionMemoryPlan, ready: ^[SemaParallelBody], ready_deltas: ^[InternerDelta?], ordinal: Int, scopes: ^SemaScopeTable, environment: ^SemaScopeEnvironment, program: SemaProgramTables, host_hooks: SemaRegistrationHostHooks, core_cache: ^SemaCoreBodiesCache, comptime_functions: [SemaComptimeFunctionResult], comptime_rows: SemaComptimeFunctionRows, diagnostics: ^[Diagnostic], functions: ^[FnBody], prelude_demands: ^[Int:[SemaPreludeConversionDemand]], type_delta: ^[InternerDelta], call_facts: ^[SemaCallSiteFact], comptime_requests: ^[SemaComptimeRequest], name_references: ^[SemaNameReferenceFact], comptime_body_sources: ^[SemaComptimeBodySource], generic_crossing_facts: ^[SemaGenericCrossingFacts], failure_facts: ^[SemaFunctionFailureFacts], recorded_calls: ^[SemaRecordedCall], exact_int_reachable: ^Bool, copy_events: ^[SemaCopyEvent], eval_answers: ^[SemaEvalProbeAnswer], core_bodies: ^[SemaCoreBody], reasons: ^[String], faults: ^[String], pending_obligations: Bool) -> Bool {
     job: sema_method_body_job(method)
     label: sema_check_registered_method_label(method, module_index_value, environment, program)
     owner_id: sema_check_registered_function_id(job, declaration, module_index_value, environment, program)
@@ -773,7 +764,7 @@ sema_check_registration_method: fn(tables: ASTTables, method: SemaMethodJob, dec
             loop source in checked_function.comptime_body_sources {
                 comptime_body_sources.push(source)
             }
-            compute_facts.push(checked_function.compute_facts.copy())
+            generic_crossing_facts.push(checked_function.generic_crossing_facts.copy())
             // The reused method body joins the bundle failure solve like one
             // checked here, as a reused top-level body does.
             if checked_function.failure == .Val(facts) { failure_facts.push(facts) }
@@ -872,7 +863,7 @@ sema_check_registration_method: fn(tables: ASTTables, method: SemaMethodJob, dec
     call_facts.extend(function_call_facts)
     comptime_requests.extend(function_comptime_requests)
     comptime_body_sources.extend(checked.comptime_body_sources.move())
-    compute_facts.push(checked.compute_facts.copy())
+    generic_crossing_facts.push(checked.generic_crossing_facts.copy())
     recorded_calls.extend(checked.recorded_calls.move())
     // A method's failure row joins the bundle failure solve, which infers
     // the contract of an inherent method as it does a top-level function's.

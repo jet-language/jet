@@ -99,3 +99,56 @@ priv marker_enum_arg_string: fn(names: NameTable, tables: ASTTables, own: ASTTab
     }
     None
 }
+
+// The index of the first non-negated marker whose text is `name`.
+marker_find_text: fn(names: NameTable, markers: [Marker], name: String) -> Int? {
+    loop (index, marker) in markers {
+        if !marker.negated && ast_name_text(names, marker.name) == name { return Val(index) }
+    }
+    None
+}
+
+// The argument written for the labeled option whose text is `label`.
+marker_option_expr_text: fn(names: NameTable, marker: Marker, label: String) -> ExprNode? {
+    loop index in 0..<marker.arg_labels.len() {
+        if index >= marker.args.len() { break }
+        if marker.arg_labels[index] == .Val(written) && ast_name_text(names, written.name) == label {
+            if marker.args[index] == .Expr(value) { return Val(value) }
+        }
+    }
+    None
+}
+
+// The menu word text of the labeled option whose text is `label`.
+marker_option_word_text: fn(names: NameTable, tables: ASTTables, own: ASTTables, marker: Marker, label: String) -> String? {
+    value: marker_option_expr_text(names, marker, label) ?? return None
+    if ast_over_expr_kind(tables, own, value) == .EnumLit {
+        return Val(ast_name_text(names, ast_over_expr_enum_lit(tables, own, value).variant))
+    }
+    None
+}
+
+// The first unlabeled menu word text on `marker`.
+marker_unlabeled_word_text: fn(names: NameTable, tables: ASTTables, own: ASTTables, marker: Marker) -> String? {
+    loop index in 0..<marker.args.len() {
+        if index < marker.arg_labels.len() && marker.arg_labels[index] != None { skip }
+        if marker.args[index] == .Expr(value) && ast_over_expr_kind(tables, own, value) == .EnumLit {
+            return Val(ast_name_text(names, ast_over_expr_enum_lit(tables, own, value).variant))
+        }
+    }
+    None
+}
+
+// Whether `marker` sets boolean flag `label` (`label: true`, or bare `label`).
+marker_option_flag_text: fn(names: NameTable, tables: ASTTables, marker: Marker, label: String) -> Bool {
+    if marker_option_expr_text(names, marker, label) == .Val(value) && ast_expr_kind(tables, value) == .Bool {
+        return ast_expr_bool(tables, value).value
+    }
+    loop index in 0..<marker.args.len() {
+        if index < marker.arg_labels.len() && marker.arg_labels[index] != None { skip }
+        if marker.args[index] == .Expr(value) && ast_expr_kind(tables, value) == .Ident && ast_name_text(names, ast_expr_ident(tables, value).name) == label {
+            return true
+        }
+    }
+    false
+}

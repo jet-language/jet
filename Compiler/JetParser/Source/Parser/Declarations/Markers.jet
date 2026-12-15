@@ -39,6 +39,8 @@ use {
         ast_add_expr_list_lit,
         ast_add_expr_unit,
         ast_add_stmt_expr,
+        ast_expr_bool,
+        ast_expr_kind,
         NAME_KW_NONE,
         NAME_SELF,
         name_empty,
@@ -447,12 +449,37 @@ parser_parse_derive_impl: fn(state: ^JetParserState, modifiers: ParsedItemModifi
         parser_skip_semicolons(^state)
         if parser_current_kind(^state) == TOKEN_RBRACE { break }
         token: parser_current(^state)
+        if token.kind == TOKEN_IDENT && parser_kind_at(^state, 1) == TOKEN_COLON {
+            setting_token: parser_bump(^state)
+            parser_bump(^state)
+            key: parser_value(state, setting_token)
+            parsed: parser_parse_expression(^state, 1, 0)
+            parser_finish_data_member(^state, "setting")
+            if key == "lazy" {
+                if ast_expr_kind(state.ast[0], parsed.expr) == .Bool {
+                    declaration.lazy = ast_expr_bool(state.ast[0], parsed.expr).value
+                } else {
+                    parser_add_error_code(^state, "E0907", parsed.span, "`lazy` in `impl {name}.Derive` needs `true` or `false`", "a derive's `lazy:` setting selects on-demand body expansion", "write `lazy: true` or `lazy: false`")
+                }
+                skip
+            }
+            if key == "auto_derive" {
+                if ast_expr_kind(state.ast[0], parsed.expr) == .Bool {
+                    declaration.auto_derive = ast_expr_bool(state.ast[0], parsed.expr).value
+                } else {
+                    parser_add_error_code(^state, "E0907", parsed.span, "`auto_derive` in `impl {name}.Derive` needs `true` or `false`", "a derive's `auto_derive:` setting selects structural auto-derivation", "write `auto_derive: true` or `auto_derive: false`")
+                }
+                skip
+            }
+            parser_add_error_code(^state, "E0907", setting_token.span, "`{key}` is not a setting of `impl {name}.Derive`", "`impl {name}.Derive` accepts `lazy:`, `auto_derive:`, and `expand: fn(target: Target)`", "remove `{key}:` or use `lazy: true` / `auto_derive: true`")
+            skip
+        }
         if token.kind == TOKEN_KW_FN {
             ^_: parser_parse_marker_expand(^state, ^declaration)
             skip
         }
         found: parser_describe_token(state, token)
-        parser_add_error(^state, token.span, "expected `expand: fn(target: Target)`, found {found}", "`impl {name}.Derive` holds one method, the template the compiler expands for each type marked `#{name}`", "write `expand: fn(target: Target) {{ … }}`")
+        parser_add_error(^state, token.span, "expected `expand: fn(target: Target)`, found {found}", "`impl {name}.Derive` holds `lazy:` / `auto_derive:` settings and the template the compiler expands for each type marked `#{name}`", "write `expand: fn(target: Target) {{ … }}`")
         break
     }
     close: parser_expect(^state, TOKEN_RBRACE, "`}}` to close the `impl {name}.Derive` body")
@@ -473,7 +500,7 @@ parser_parse_derive_impl: fn(state: ^JetParserState, modifiers: ParsedItemModifi
         delegation_field: name_empty(),
         assoc_type_impls: [NamedType]{},
         constants: [ImplConstValue]{},
-        is_generated_serde: false,
+        is_lazy_derive: false,
         os_target: name_empty(),
         derive: Val(declaration),
     }

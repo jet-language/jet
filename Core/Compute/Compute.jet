@@ -24,11 +24,20 @@ package: {
 use {
     core: core
     builtin: jet_builtins
+    compiler: core.compiler
     core.compute.[VJPRun]
     autodiff.[ad_backward, ad_backward_seeded, ad_binary, ad_depth, ad_fill, ad_record, ad_tape, ad_unary]
     math: core.math
     rt: jet.runtime.sys
     core.prelude.[Transient]
+}
+
+// Marks audited read-only, effect-free Core compute operations admissible
+// inside a `#Kernel(.parallel)` body.
+priv KernelSafe: struct {
+    impl Marker {
+        sites: [.Function],
+    }
 }
 
 // The native compute provider reports a failure by its position.
@@ -131,6 +140,7 @@ priv PROFILE_F32: "F32Strict+Reproducible"
 /// shape(blank) // => [2, 3]
 /// to_list(blank) // => [0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
 /// ```
+#KernelSafe
 zeros: fn(dims: [Int]) -> Tensor ComputeError! { filled(dims, 0.0, "Auto")! }
 
 /// A tensor of `dims` filled with 1.0, requested on `Auto`.
@@ -138,6 +148,7 @@ zeros: fn(dims: [Int]) -> Tensor ComputeError! { filled(dims, 0.0, "Auto")! }
 /// ```jet
 /// to_list(ones([2]) !! panic("tensor refused")) // => [1.0, 1.0]
 /// ```
+#KernelSafe
 ones: fn(dims: [Int]) -> Tensor ComputeError! { filled(dims, 1.0, "Auto")! }
 
 /// A tensor of `dims` filled with `value`, requested on `Auto`.
@@ -145,6 +156,7 @@ ones: fn(dims: [Int]) -> Tensor ComputeError! { filled(dims, 1.0, "Auto")! }
 /// ```jet
 /// to_list(full([2, 2], 3.5) !! panic("tensor refused")) // => [3.5, 3.5, 3.5, 3.5]
 /// ```
+#KernelSafe
 full: fn(dims: [Int], value: Float) -> Tensor ComputeError! { filled(dims, value, "Auto")! }
 
 /// A rank-one tensor of `values`; a non-finite value is ComputeError.Arithmetic.
@@ -154,6 +166,7 @@ full: fn(dims: [Int], value: Float) -> Tensor ComputeError! { filled(dims, value
 /// shape(row) // => [2]
 /// to_list(row) // => [1.0, 2.5]
 /// ```
+#KernelSafe
 from_list: fn(values: [Float]) -> Tensor ComputeError! {
     if !all_finite(values) { return Err(ComputeError.Arithmetic) }
     dims: [Int]{values.len()}
@@ -192,6 +205,7 @@ matrix: fn(rows: Int, cols: Int, value: Float) -> Tensor ComputeError! {
 /// ```jet
 /// shape(zeros([2, 3, 4]) !! panic("tensor refused")) // => [2, 3, 4]
 /// ```
+#KernelSafe
 shape: fn(tensor: Tensor) -> [Int] { tensor.shape.copy() }
 
 /// The number of axes.
@@ -199,6 +213,7 @@ shape: fn(tensor: Tensor) -> [Int] { tensor.shape.copy() }
 /// ```jet
 /// rank(zeros([2, 3, 4]) !! panic("tensor refused")) // => 3
 /// ```
+#KernelSafe
 rank: fn(tensor: Tensor) -> Int { tensor.shape.len() }
 
 /// The element count, or 0 for a shape with a negative axis or a count past
@@ -207,6 +222,7 @@ rank: fn(tensor: Tensor) -> Int { tensor.shape.len() }
 /// ```jet
 /// numel(zeros([2, 3, 4]) !! panic("tensor refused")) // => 24
 /// ```
+#KernelSafe
 numel: fn(tensor: Tensor) -> Int {
     ^n: 1
     loop dim in tensor.shape {
@@ -224,6 +240,7 @@ numel: fn(tensor: Tensor) -> Int {
 /// grid: reshape(values, [2, 3]) !! panic("tensor refused")
 /// to_list(grid) // => [1.0, 2.0, 3.0, 4.0, 5.0, 6.0]
 /// ```
+#[Recorded, KernelSafe]
 to_list: fn(tensor: Tensor) -> [Float] { tensor.data.copy() }
 
 // Tensor bracket windows (core-library.md:4293-4295). A
@@ -305,6 +322,7 @@ placement: fn(tensor: Tensor) -> String {
 /// get(grid, [1, 0]) !! panic("tensor refused") // => 4.0
 /// get(grid, [2, 0]) == .Err(_) // => true
 /// ```
+#Recorded
 get: fn(tensor: Tensor, index: [Int]) -> Float ComputeError! {
     ^_: checked(tensor)!
     at: offset(tensor, index)!
@@ -318,6 +336,7 @@ get: fn(tensor: Tensor, index: [Int]) -> Float ComputeError! {
 /// set(^grid, [0, 1], 4.0) !! panic("tensor refused")
 /// to_list(grid) // => [0.0, 4.0, 0.0, 0.0]
 /// ```
+#Recorded
 set: fn(tensor: ^Tensor, index: [Int], value: Float) ComputeError! {
     if !math.is_finite(value) { return Err(ComputeError.Arithmetic) }
     if tensor.numeric_profile == PROFILE_F32 && !f32_exact(value) {
@@ -336,6 +355,7 @@ set: fn(tensor: ^Tensor, index: [Int], value: Float) ComputeError! {
 /// shape(grid) // => [2, 3]
 /// reshape(values, [4]) == .Err(.Shape) // => true
 /// ```
+#KernelSafe
 reshape: fn(tensor: Tensor, new_shape: [Int]) -> Tensor ComputeError! {
     ^_: checked(tensor)!
     n: storage_len(new_shape)!
@@ -352,6 +372,7 @@ reshape: fn(tensor: Tensor, new_shape: [Int]) -> Tensor ComputeError! {
 /// wide: broadcast_to(row, [2, 3]) !! panic("tensor refused")
 /// to_list(wide) // => [2.0, 2.0, 2.0, 2.0, 2.0, 2.0]
 /// ```
+#KernelSafe
 broadcast_to: fn(tensor: Tensor, new_shape: [Int]) -> Tensor ComputeError! {
     out: broadcast_shape(tensor.shape, new_shape)!
     if out != new_shape { return Err(ComputeError.Shape) }
@@ -371,6 +392,7 @@ broadcast_to: fn(tensor: Tensor, new_shape: [Int]) -> Tensor ComputeError! {
 /// shape(turned) // => [3, 2]
 /// to_list(turned) // => [1.0, 4.0, 2.0, 5.0, 3.0, 6.0]
 /// ```
+#KernelSafe
 transpose: fn(tensor: Tensor) -> Tensor ComputeError! {
     ^_: checked(tensor)!
     if tensor.shape.len() != 2 { return Err(ComputeError.RankMismatch) }
@@ -394,6 +416,7 @@ transpose: fn(tensor: Tensor) -> Tensor ComputeError! {
 /// to_list(sum_axis(grid, 0) !! panic("tensor refused")) // => [5.0, 7.0, 9.0]
 /// to_list(sum_axis(grid, 1) !! panic("tensor refused")) // => [6.0, 15.0]
 /// ```
+#KernelSafe
 sum_axis: fn(tensor: Tensor, axis: Int) -> Tensor ComputeError! {
     ^_: checked(tensor)!
     if axis < 0 || axis >= tensor.shape.len() { return Err(ComputeError.OutOfBounds) }
@@ -440,6 +463,7 @@ sum_axis: fn(tensor: Tensor, axis: Int) -> Tensor ComputeError! {
 /// grid: reshape(values, [2, 3]) !! panic("tensor refused")
 /// sum(grid) !! panic("tensor refused") // => 21.0
 /// ```
+#KernelSafe
 sum: fn(tensor: Tensor) -> Float ComputeError! {
     ^_: checked(tensor)!
     f32: tensor.numeric_profile == PROFILE_F32
@@ -459,6 +483,7 @@ sum: fn(tensor: Tensor) -> Float ComputeError! {
 /// b: from_list([4.0, 3.0]) !! panic("tensor refused")
 /// to_list(add(a, b) !! panic("tensor refused")) // => [5.0, 9.0]
 /// ```
+#KernelSafe
 add: fn(a: Tensor, b: Tensor) -> Tensor ComputeError! { ad_binary("add", 0, a, b)! }
 
 /// Element by element; the shapes broadcast from the last axis.
@@ -468,6 +493,7 @@ add: fn(a: Tensor, b: Tensor) -> Tensor ComputeError! { ad_binary("add", 0, a, b
 /// b: from_list([4.0, 3.0]) !! panic("tensor refused")
 /// to_list(sub(a, b) !! panic("tensor refused")) // => [-3.0, 3.0]
 /// ```
+#KernelSafe
 sub: fn(a: Tensor, b: Tensor) -> Tensor ComputeError! { ad_binary("sub", 1, a, b)! }
 
 /// Element by element; the shapes broadcast from the last axis.
@@ -477,6 +503,7 @@ sub: fn(a: Tensor, b: Tensor) -> Tensor ComputeError! { ad_binary("sub", 1, a, b
 /// b: from_list([4.0, 3.0]) !! panic("tensor refused")
 /// to_list(mul(a, b) !! panic("tensor refused")) // => [4.0, 18.0]
 /// ```
+#KernelSafe
 mul: fn(a: Tensor, b: Tensor) -> Tensor ComputeError! { ad_binary("mul", 2, a, b)! }
 
 /// Element by element; the shapes broadcast from the last axis.
@@ -486,6 +513,7 @@ mul: fn(a: Tensor, b: Tensor) -> Tensor ComputeError! { ad_binary("mul", 2, a, b
 /// b: from_list([4.0, 3.0]) !! panic("tensor refused")
 /// to_list(div(a, b) !! panic("tensor refused")) // => [0.25, 2.0]
 /// ```
+#KernelSafe
 div: fn(a: Tensor, b: Tensor) -> Tensor ComputeError! { ad_binary("div", 3, a, b)! }
 
 /// Element by element; the shapes broadcast from the last axis.
@@ -495,6 +523,7 @@ div: fn(a: Tensor, b: Tensor) -> Tensor ComputeError! { ad_binary("div", 3, a, b
 /// b: from_list([4.0, 3.0]) !! panic("tensor refused")
 /// to_list(maximum(a, b) !! panic("tensor refused")) // => [4.0, 6.0]
 /// ```
+#KernelSafe
 maximum: fn(a: Tensor, b: Tensor) -> Tensor ComputeError! { ad_binary("maximum", 4, a, b)! }
 
 /// Element by element; the shapes broadcast from the last axis.
@@ -504,6 +533,7 @@ maximum: fn(a: Tensor, b: Tensor) -> Tensor ComputeError! { ad_binary("maximum",
 /// b: from_list([4.0, 3.0]) !! panic("tensor refused")
 /// to_list(minimum(a, b) !! panic("tensor refused")) // => [1.0, 3.0]
 /// ```
+#KernelSafe
 minimum: fn(a: Tensor, b: Tensor) -> Tensor ComputeError! { ad_binary("minimum", 5, a, b)! }
 
 /// Element by element.
@@ -512,6 +542,7 @@ minimum: fn(a: Tensor, b: Tensor) -> Tensor ComputeError! { ad_binary("minimum",
 /// input: from_list([1.0, -2.0]) !! panic("tensor refused")
 /// to_list(negate(input) !! panic("tensor refused")) // => [-1.0, 2.0]
 /// ```
+#KernelSafe
 negate: fn(tensor: Tensor) -> Tensor ComputeError! { ad_unary("negate", tensor)! }
 
 /// Element by element.
@@ -520,6 +551,7 @@ negate: fn(tensor: Tensor) -> Tensor ComputeError! { ad_unary("negate", tensor)!
 /// input: from_list([1.0, -2.0]) !! panic("tensor refused")
 /// to_list(abs(input) !! panic("tensor refused")) // => [1.0, 2.0]
 /// ```
+#KernelSafe
 abs: fn(tensor: Tensor) -> Tensor ComputeError! { ad_unary("abs", tensor)! }
 
 /// Element by element.
@@ -528,6 +560,7 @@ abs: fn(tensor: Tensor) -> Tensor ComputeError! { ad_unary("abs", tensor)! }
 /// input: from_list([0.0]) !! panic("tensor refused")
 /// to_list(exp(input) !! panic("tensor refused")) // => [1.0]
 /// ```
+#KernelSafe
 exp: fn(tensor: Tensor) -> Tensor ComputeError! { ad_unary("exp", tensor)! }
 
 /// Element by element.
@@ -544,6 +577,7 @@ log: fn(tensor: Tensor) -> Tensor ComputeError! { ad_unary("log", tensor)! }
 /// input: from_list([4.0, 9.0]) !! panic("tensor refused")
 /// to_list(sqrt(input) !! panic("tensor refused")) // => [2.0, 3.0]
 /// ```
+#KernelSafe
 sqrt: fn(tensor: Tensor) -> Tensor ComputeError! { ad_unary("sqrt", tensor)! }
 
 /// The matrix product; the inner extents must agree.
@@ -554,6 +588,7 @@ sqrt: fn(tensor: Tensor) -> Tensor ComputeError! { ad_unary("sqrt", tensor)! }
 /// to_list(matmul(left, column) !! panic("tensor refused")) // => [6.0, 6.0]
 /// matmul(left, left) == .Err(.RankMismatch) // => true
 /// ```
+#KernelSafe
 matmul: fn(a: Tensor, b: Tensor) -> Tensor ComputeError! {
     if a.shape.len() != 2 || b.shape.len() != 2 { return Err(ComputeError.RankMismatch) }
     ^_: checked(a)!
@@ -1035,6 +1070,7 @@ transfer_show: fn(tensor: Tensor) -> String {
 /// row: from_list([1.0, 2.5]) !! panic("tensor refused")
 /// serialize(row) !! panic("tensor refused") // => shape=2;data=1.0,2.5;profile=F64Strict+Reproducible;checksum=215f09a0168869e8
 /// ```
+#Recorded
 serialize: fn(tensor: Tensor) -> String ComputeError! {
     ^_: checked(tensor)!
     axes: [loop dim in tensor.shape { "{dim}" }]
@@ -1155,6 +1191,7 @@ stream_show: fn(stream: ComputeStream) -> String { "ComputeStream(device={stream
 /// sparse_show(sparse) // => SparseCsr(2x3, nnz=3)
 /// to_sparse(vec(3, 1.0) !! panic("tensor refused")) == .Err(.RankMismatch) // => true
 /// ```
+#[Recorded, KernelSafe]
 to_sparse: fn(tensor: Tensor) -> SparseTensor ComputeError! {
     if tensor.shape.len() != 2 { return Err(ComputeError.RankMismatch) }
     ^_: checked(tensor)!
@@ -1204,6 +1241,7 @@ sparse_show: fn(sparse: SparseTensor) -> String {
 /// vector: from_list([1.0, 1.0, 2.0]) !! panic("tensor refused")
 /// to_list(sparse_mv(sparse, vector) !! panic("tensor refused")) // => [1.0, 8.0]
 /// ```
+#Recorded
 sparse_mv: fn(sparse: SparseTensor, vector: Tensor) -> Tensor ComputeError! {
     ^_: checked(vector)!
     if vector.shape.len() != 1 || vector.shape[0] != sparse.cols {
@@ -1255,6 +1293,7 @@ eye: fn(n: Int) -> Tensor ComputeError! {
 /// square: reshape(from_list([4.0, 7.0, 2.0, 6.0]) !! panic("tensor refused"), [2, 2]) !! panic("tensor refused")
 /// det(square) !! panic("tensor refused") // => 10.0
 /// ```
+#[Recorded, KernelSafe]
 det: fn(tensor: Tensor) -> Float ComputeError! {
     ^_: checked(tensor)!
     if tensor.shape.len() != 2 || tensor.shape[0] != tensor.shape[1] {
@@ -1301,6 +1340,7 @@ det: fn(tensor: Tensor) -> Float ComputeError! {
 /// to_list(inv(square) !! panic("tensor refused")) // => [0.6000000000000001, -0.7000000000000001, -0.2, 0.4]
 /// inv(singular) == .Err(.Singular) // => true
 /// ```
+#[Recorded, KernelSafe]
 inv: fn(tensor: Tensor) -> Tensor ComputeError! {
     if tensor.shape.len() != 2 || tensor.shape[0] != tensor.shape[1] {
         return Err(ComputeError.RankMismatch)
@@ -1364,6 +1404,7 @@ inv: fn(tensor: Tensor) -> Tensor ComputeError! {
 /// rhs: from_list([4.0, 5.0]) !! panic("tensor refused")
 /// to_list(solve(system, rhs) !! panic("tensor refused")) // => [-1.0, 2.0]
 /// ```
+#[Recorded, KernelSafe]
 solve: fn(a: Tensor, b: Tensor) -> Tensor ComputeError! {
     if a.shape.len() != 2 || a.shape[0] != a.shape[1] { return Err(ComputeError.RankMismatch) }
     ^_: checked(a)!
@@ -1429,6 +1470,7 @@ solve: fn(a: Tensor, b: Tensor) -> Tensor ComputeError! {
 /// spectrum: fft(signal) !! panic("tensor refused")
 /// shape(spectrum) // => [8]
 /// ```
+#[Recorded, KernelSafe]
 fft: fn(tensor: Tensor) -> Tensor ComputeError! {
     n: checked(tensor)!
     if tensor.shape.len() != 1 { return Err(ComputeError.RankMismatch) }
@@ -2163,4 +2205,1315 @@ priv autodiff: module {
         if tensor.node >= 0 { out.node = ad_record(op, [Tensor]{tensor.copy()}, 0) }
         Ok(out)
     }
+}
+
+// =============================================================================
+// Compile-time autodiff purity & trace-forbidden validation (`#On(compiler.settled)`)
+// =============================================================================
+
+priv AutodiffImpureTarget: struct {
+    method: String,
+    target: String,
+    effects: String,
+
+    impl Diagnostic {
+        code: "E0112",
+
+        what: fn(self) -> String { "`compute.{self.method}` needs a pure Tensor function" }
+
+        why: fn(self) -> String { "`{self.target}` reaches {self.effects}; autodiff records only pure Tensor operations" }
+
+        fix: fn(self) -> String { "remove the effectful operation from `{self.target}`, or differentiate a pure Tensor function" }
+    }
+}
+
+priv AutodiffUntraceableOp: struct {
+    method: String,
+    op: String,
+
+    impl Diagnostic {
+        code: "E0112",
+
+        what: fn(self) -> String { "`compute.{self.method}` cannot trace `compute.{self.op}`" }
+
+        why: fn(self) -> String { "this operation consumes, mutates, serializes, or has no registered Tensor derivative rule" }
+
+        fix: fn(self) -> String { "keep the differentiated function on pure differentiable Tensor operations" }
+    }
+}
+
+priv AutodiffRecordedCall: struct {
+    callee: String,
+    method: String,
+    target: String?,
+    call_index: Int,
+}
+
+priv AutodiffFunctionNode: struct {
+    identity: String,
+    module: String,
+    solved_effects: [String],
+    direct_effects: [String],
+    open_world: Bool,
+    reaches_panic: Bool,
+    has_safe_compute_panic: Bool,
+    has_unsafe_panic: Bool,
+    callees: [String],
+    recorded: [AutodiffRecordedCall],
+}
+
+priv AutodiffFindingKind: enum {
+    Impure(target: String, effects: String),
+    Untraceable(op: String),
+}
+
+priv AutodiffFinding: struct {
+    method: String,
+    owner_index: Int,
+    call_index: Int,
+    kind: AutodiffFindingKind,
+}
+
+priv ComputePanicMemo: struct {
+    identity: String,
+    safe: Bool,
+}
+
+priv compute_effect_root: fn(effect_name: String) -> String {
+    parts: effect_name.split(".").to_list()
+    if parts.len() > 0 { return parts[0].copy() }
+    effect_name.copy()
+}
+
+priv compute_effects_have_root: fn(effects: [String], root: String) -> Bool {
+    loop effect_name in effects {
+        if compute_effect_root(effect_name) == root { return true }
+    }
+    false
+}
+
+priv compute_is_autodiff_transform: fn(name: String) -> Bool {
+    name == "gradient" || name == "value_and_gradient" || name == "vjp" || name == "jvp" || name == "grad" || name == "value_and_grad" || name == "jacobian" || name == "hessian"
+}
+
+priv compute_is_trace_forbidden: fn(method: String) -> Bool {
+    method == "get" || method == "set" || method == "to_list" || method == "det" || method == "inv" || method == "solve" || method == "fft" || method == "serialize" || method == "to_sparse" || method == "sparse_mv"
+}
+
+// GPU is the pure compute capability; Mem and Unsafe are deny-only so
+// allocating a result Tensor never breaks the pure Tensor contract.
+priv compute_forbidden_effects: fn(effects: [String]) -> [String] {
+    ^result: [String]{}
+    loop effect_name in effects {
+        root: compute_effect_root(effect_name)
+        if root != "GPU" && root != "Mem" && root != "Unsafe" {
+            result.push(effect_name.copy())
+        }
+    }
+    result
+}
+
+priv compute_panic_only: fn(effects: [String]) -> Bool {
+    if effects.len() == 0 { return false }
+    loop effect_name in effects {
+        if compute_effect_root(effect_name) != "Panic" { return false }
+    }
+    true
+}
+
+// First-match lookup matching the legacy global function index.
+priv compute_find_node: fn(nodes: [AutodiffFunctionNode], identity: String) -> Int? {
+    loop (idx, node) in nodes {
+        if node.identity == identity { return Val(idx) }
+    }
+    None
+}
+
+priv compute_panic_memo_get: fn(memo: [ComputePanicMemo], identity: String) -> Bool? {
+    loop entry in memo {
+        if entry.identity == identity { return Val(entry.safe) }
+    }
+    None
+}
+
+// The effects of `solved` (the target's row, in its order) that the target
+// reaches outside `core.compute`. A `core.compute` operation is the compute
+// capability itself: its CPU oracle and the autodiff tape it records on add
+// no effect to the function it differentiates.
+priv compute_autodiff_reach: fn(nodes: [AutodiffFunctionNode], target_identity: String, solved: [String]) -> [String] {
+    ^reached: [loop _ in 0..<solved.len() { false }]
+    ^panics: false
+    ^visited: [Int]{}
+    ^pending: [Int]{}
+    if compute_find_node(nodes, target_identity) == .Val(start) {
+        pending.push(start)
+    } else if target_identity == "__jet_panic__" {
+        panics = true
+    }
+    loop pending.len() > 0 {
+        idx: pending.pop() ?? break
+        if visited.contains(idx) { skip }
+        visited.push(idx)
+        node: nodes[idx]
+        if node.module == "core.compute" { skip }
+        effects: if node.open_world { node.solved_effects.copy() } else { node.direct_effects.copy() }
+        loop effect_name in effects {
+            loop solved_index in 0..<solved.len() {
+                if !reached[solved_index] && solved[solved_index] == effect_name {
+                    reached[solved_index] = true
+                }
+            }
+        }
+        if node.has_safe_compute_panic || node.has_unsafe_panic {
+            panics = true
+        }
+        ^callee_panics: false
+        loop edge in node.callees {
+            if edge == "__jet_panic__" {
+                panics = true
+                skip
+            }
+            target_idx: compute_find_node(nodes, edge) ?? skip
+            if nodes[target_idx].module != "core.compute" && nodes[target_idx].reaches_panic {
+                callee_panics = true
+            }
+            if !visited.contains(target_idx) { pending.push(target_idx) }
+        }
+        if node.reaches_panic && !callee_panics {
+            panics = true
+        }
+    }
+    [loop (solved_index, effect_name) in solved if reached[solved_index] || (panics && compute_effect_root(effect_name) == "Panic") { effect_name.copy() }]
+}
+
+// A panic is admissible under autodiff only when every reachable Panic site
+// outside `core.compute` is the explicit fallback of a checked Tensor-returning
+// Core compute operation, with no panic recursion cycle.
+priv compute_panic_sites_are_compute_failures: fn(nodes: [AutodiffFunctionNode], identity: String, visiting: ^[Int], memo: ^[ComputePanicMemo]) -> Bool {
+    if identity == "__jet_panic__" { return false }
+    if compute_panic_memo_get(memo, identity) == .Val(cached) { return cached }
+    idx: compute_find_node(nodes, identity) ?? {
+        memo.push(ComputePanicMemo{identity: identity.copy(), safe: false})
+        return false
+    }
+    if visiting.contains(idx) { return false }
+    node: nodes[idx]
+    local_panic: node.has_safe_compute_panic || node.has_unsafe_panic
+    ^safe: !local_panic || (node.has_safe_compute_panic && !node.has_unsafe_panic)
+    if compute_effects_have_root(node.direct_effects, "Panic") && !local_panic {
+        safe = false
+    }
+    ^callee_reaches_panic: false
+    loop edge in node.callees {
+        if edge == "__jet_panic__" {
+            if !local_panic { safe = false }
+            skip
+        }
+        target_idx: compute_find_node(nodes, edge) ?? skip
+        if nodes[target_idx].module != "core.compute" && compute_effects_have_root(nodes[target_idx].solved_effects, "Panic") {
+            callee_reaches_panic = true
+        }
+    }
+    if node.reaches_panic && !local_panic && !callee_reaches_panic {
+        safe = false
+    }
+    visiting.push(idx)
+    if safe {
+        loop edge in node.callees {
+            if edge == "__jet_panic__" { skip }
+            target_idx: compute_find_node(nodes, edge) ?? skip
+            if nodes[target_idx].module == "core.compute" { skip }
+            if !compute_effects_have_root(nodes[target_idx].solved_effects, "Panic") { skip }
+            if !compute_panic_sites_are_compute_failures(nodes, edge, ^visiting, ^memo) {
+                safe = false
+                break
+            }
+        }
+    }
+    ^_: visiting.pop()
+    memo.push(ComputePanicMemo{identity: identity.copy(), safe: safe})
+    safe
+}
+
+priv compute_unwrap_target_from_expr: fn(expr: ExprInfo, module_name: String) -> String? {
+    if expr.kind == {
+        .Name -> {
+            if expr.text != "" { return Val("{module_name}.{expr.text}") }
+            None
+        }
+        .Call -> {
+            if compute_is_autodiff_transform(expr.text) && expr.args.len() > 0 {
+                return compute_unwrap_target_from_expr(expr.args[0], module_name)
+            }
+            None
+        }
+        .Method -> {
+            if compute_is_autodiff_transform(expr.text) && expr.args.len() > 1 {
+                return compute_unwrap_target_from_expr(expr.args[1], module_name)
+            }
+            None
+        }
+        .Lambda | .Block | .Let | .Param | .Field | .Binary | .Unary | .Try | .Int | .Float | .String | .Template | .Bool | .List | .Other -> None
+    }
+}
+
+priv compute_recorded_call_target: fn(call: CompilerCall) -> String? {
+    if call.args.len() == 0 { return None }
+    if call.args[0].function == .Val(target) {
+        if target.name != "" { return Val(target.identity.copy()) }
+    }
+    if call.args[0].expr == .Val(expr) {
+        return compute_unwrap_target_from_expr(expr, call.module)
+    }
+    None
+}
+
+priv compute_autodiff_validate_nodes: fn(nodes: [AutodiffFunctionNode]) -> [AutodiffFinding] {
+    ^findings: [AutodiffFinding]{}
+    ^has_obligations: false
+    loop node in nodes {
+        loop call in node.recorded {
+            if call.callee.starts_with("core.compute.") && compute_is_autodiff_transform(call.method) && call.target != None {
+                has_obligations = true
+                break
+            }
+        }
+        if has_obligations { break }
+    }
+    if !has_obligations { return findings }
+    ^panic_memo: [ComputePanicMemo]{}
+    loop (owner_idx, owner) in nodes {
+        loop call in owner.recorded {
+            if !call.callee.starts_with("core.compute.") || !compute_is_autodiff_transform(call.method) { skip }
+            target_identity: call.target.copy() ?? skip
+            target_idx: compute_find_node(nodes, target_identity) ?? skip
+            target: nodes[target_idx]
+            ^forbidden: compute_forbidden_effects(compute_autodiff_reach(nodes, target_identity, target.solved_effects))
+            if compute_panic_only(forbidden) && compute_panic_sites_are_compute_failures(nodes, target_identity, [Int]{}, ^panic_memo) {
+                ^filtered: [String]{}
+                loop effect_name in forbidden {
+                    if compute_effect_root(effect_name) != "Panic" { filtered.push(effect_name) }
+                }
+                forbidden = filtered
+            }
+            if forbidden.len() == 0 {
+                loop op_call in target.recorded {
+                    if !op_call.callee.starts_with("core.compute.") || !compute_is_trace_forbidden(op_call.method) { skip }
+                    findings.push(AutodiffFinding{
+                        method: call.method.copy(),
+                        owner_index: target_idx,
+                        call_index: op_call.call_index,
+                        kind: .Untraceable{op: op_call.method.copy()},
+                    })
+                }
+                skip
+            }
+            findings.push(AutodiffFinding{
+                method: call.method.copy(),
+                owner_index: owner_idx,
+                call_index: call.call_index,
+                kind: .Impure{target: target.identity.copy(), effects: forbidden.join(", ")},
+            })
+        }
+    }
+    findings
+}
+
+// =============================================================================
+// `#Kernel(.parallel)` safe-kernel proof (`E1102`)
+// =============================================================================
+
+priv KernelProofFailure: struct {
+    obligation: String,
+
+    impl Diagnostic {
+        code: "E1102",
+
+        what: fn(self) -> String { "`#Kernel(.parallel)` cannot cross its worker boundary: sema cannot prove {self.obligation}" }
+
+        why: fn(self) -> String { "a safe kernel crosses a worker boundary only after sema proves sendability, bounds, aliasing, captures, races, barriers, and control flow before lowering" }
+
+        fix: fn(self) -> String { "use a read-only effect-free expression over checked Core compute operations, or move provider/raw code behind its typed `#Unsafe` boundary" }
+    }
+}
+
+priv KernelFailure: struct {
+    owner_index: Int,
+    obligation: String,
+    span: SourceSpan,
+}
+
+priv KernelFunctionNode: struct {
+    identity: String,
+    module: String,
+    name: String,
+    is_top_level: Bool,
+    is_unsafe: Bool,
+    is_job: Bool,
+    is_reactive: Bool,
+    is_foreign: Bool,
+    is_kernel: Bool,
+    is_kernel_safe: Bool,
+    has_type_params: Bool,
+    read_only_params: Bool,
+    param_names: [String],
+    declared_effects: [String],
+    direct_effects: [String],
+    solved_effects: [String],
+    open_world: Bool,
+    callees: [String],
+    span: SourceSpan,
+    kernel_span: SourceSpan,
+    unsafe_span: SourceSpan?,
+    body: ExprInfo?,
+}
+
+priv compute_has_marker: fn(markers: [MarkerInfo], name: String) -> Bool {
+    loop marker in markers {
+        if marker.name == name { return true }
+    }
+    false
+}
+
+priv compute_marker_span: fn(markers: [MarkerInfo], name: String) -> SourceSpan? {
+    loop marker in markers {
+        if marker.name == name { return Val(marker.span.copy()) }
+    }
+    None
+}
+
+// Whether a reflected function is one of the `#KernelSafe` operations in
+// `core.compute`.
+priv compute_is_kernel_safe_function: fn(info: FunctionInfo) -> Bool {
+    info.module == "core.compute" && compute_has_marker(info.markers, "KernelSafe")
+}
+
+// The names of the `#KernelSafe` operations declared in `core.compute`, read
+// directly from their `#KernelSafe` marker metadata so settled hooks recognize
+// `core.compute.*` callees even when `round.functions` only contains root
+// package declarations.
+priv compute_kernel_safe_names: fn() -> [String] {
+    candidates: [FunctionInfo]{
+        abs.reflect(),
+        add.reflect(),
+        broadcast_to.reflect(),
+        det.reflect(),
+        div.reflect(),
+        exp.reflect(),
+        fft.reflect(),
+        full.reflect(),
+        from_list.reflect(),
+        inv.reflect(),
+        matmul.reflect(),
+        maximum.reflect(),
+        minimum.reflect(),
+        mul.reflect(),
+        negate.reflect(),
+        numel.reflect(),
+        ones.reflect(),
+        rank.reflect(),
+        reshape.reflect(),
+        shape.reflect(),
+        solve.reflect(),
+        sqrt.reflect(),
+        sub.reflect(),
+        sum.reflect(),
+        sum_axis.reflect(),
+        to_list.reflect(),
+        to_sparse.reflect(),
+        transpose.reflect(),
+        zeros.reflect(),
+    }
+    [loop info in candidates if compute_is_kernel_safe_function(info) { info.name.copy() }]
+}
+
+priv compute_kernel_callee_is_safe: fn(nodes: [KernelFunctionNode], callee_id: String, safe_ops: [String]) -> Bool {
+    if callee_id.starts_with("core.compute.") {
+        parts: callee_id.rpartition(".")
+        if parts.sep != "" && safe_ops.contains(parts.tail) { return true }
+    }
+    if compute_kernel_find_node(nodes, callee_id) == .Val(target_idx) {
+        return nodes[target_idx].is_kernel_safe
+    }
+    false
+}
+
+priv compute_kernel_find_node: fn(nodes: [KernelFunctionNode], identity: String) -> Int? {
+    loop (idx, node) in nodes {
+        if node.identity == identity { return Val(idx) }
+    }
+    None
+}
+
+priv compute_kernel_find_helper: fn(nodes: [KernelFunctionNode], module_name: String, name: String) -> Int? {
+    loop (idx, node) in nodes {
+        if node.module == module_name && node.is_top_level && node.name == name {
+            return Val(idx)
+        }
+    }
+    None
+}
+
+priv compute_kernel_has_non_unsafe_effect: fn(effects: [String]) -> Bool {
+    loop effect_name in effects {
+        if effect_name != "Unsafe" { return true }
+    }
+    false
+}
+
+priv compute_kernel_declaration_failure: fn(node: KernelFunctionNode, owner_index: Int, at: SourceSpan) -> KernelFailure? {
+    if !node.is_top_level {
+        return Val(KernelFailure{owner_index: owner_index, obligation: "top-level declaration", span: at.copy()})
+    }
+    if node.is_unsafe {
+        unsafe_at: node.unsafe_span.copy() ?? at.copy()
+        return Val(KernelFailure{owner_index: owner_index, obligation: "safe memory boundary", span: unsafe_at})
+    }
+    if node.is_reactive || node.is_job || node.is_foreign {
+        return Val(KernelFailure{owner_index: owner_index, obligation: "effect-free function body", span: at.copy()})
+    }
+    if node.has_type_params || !node.read_only_params {
+        return Val(KernelFailure{owner_index: owner_index, obligation: "read-only, monomorphic parameters", span: at.copy()})
+    }
+    None
+}
+
+priv compute_kernel_prove_helper_body: fn(nodes: [KernelFunctionNode], row: Int, kernel_module: String, call_span: SourceSpan, safe_ops: [String], proving: ^[Int], proved: ^[Int], reached_helpers: ^[String]) -> KernelFailure? {
+    helper: nodes[row]
+    if !reached_helpers.contains(helper.identity) { reached_helpers.push(helper.identity.copy()) }
+    if proved.contains(row) { return None }
+    if proving.contains(row) {
+        return Val(KernelFailure{owner_index: row, obligation: "recursion-free helper calls", span: call_span.copy()})
+    }
+    if compute_kernel_declaration_failure(helper, row, helper.span) == .Val(failure) { return Val(failure) }
+    if helper.declared_effects.len() > 0 {
+        return Val(KernelFailure{owner_index: row, obligation: "no reachable effects or opaque calls", span: helper.span.copy()})
+    }
+    proving.push(row)
+    ^failure: KernelFailure?{None}
+    if helper.body == .Val(helper_body) {
+        failure = compute_kernel_prove_body_expr(helper_body, helper.param_names, kernel_module, row, nodes, safe_ops, ^proving, ^proved, ^reached_helpers)
+    }
+    ^_: proving.pop()
+    if failure == None { proved.push(row) }
+    failure
+}
+
+priv compute_kernel_prove_body_expr: fn(expr: ExprInfo, locals: [String], kernel_module: String, owner_index: Int, nodes: [KernelFunctionNode], safe_ops: [String], proving: ^[Int], proved: ^[Int], reached_helpers: ^[String]) -> KernelFailure? {
+    if expr.kind == {
+        .Int | .Float | .Bool | .Param -> None
+        .Name -> {
+            if locals.contains(expr.text) { None } else { Val(KernelFailure{owner_index: owner_index, obligation: "closed captures", span: expr.span.copy()}) }
+        }
+        .Unary | .Field -> {
+            if expr.args.len() > 0 {
+                compute_kernel_prove_body_expr(expr.args[0], locals, kernel_module, owner_index, nodes, safe_ops, ^proving, ^proved, ^reached_helpers)
+            } else {
+                None
+            }
+        }
+        .Binary | .List -> {
+            loop arg in expr.args {
+                if compute_kernel_prove_body_expr(arg, locals, kernel_module, owner_index, nodes, safe_ops, ^proving, ^proved, ^reached_helpers) == .Val(err) {
+                    return Val(err)
+                }
+            }
+            None
+        }
+        .Block -> {
+            ^scoped: locals.copy()
+            loop stmt in expr.args {
+                if stmt.kind == .Let {
+                    if stmt.args.len() > 0 {
+                        if compute_kernel_prove_body_expr(stmt.args[0], scoped, kernel_module, owner_index, nodes, safe_ops, ^proving, ^proved, ^reached_helpers) == .Val(err) {
+                            return Val(err)
+                        }
+                    }
+                    scoped.push(stmt.text.copy())
+                    skip
+                }
+                if compute_kernel_prove_body_expr(stmt, scoped, kernel_module, owner_index, nodes, safe_ops, ^proving, ^proved, ^reached_helpers) == .Val(err) {
+                    return Val(err)
+                }
+            }
+            None
+        }
+        .Let -> {
+            if expr.args.len() > 0 {
+                compute_kernel_prove_body_expr(expr.args[0], locals, kernel_module, owner_index, nodes, safe_ops, ^proving, ^proved, ^reached_helpers)
+            } else {
+                None
+            }
+        }
+        .Method -> {
+            if expr.args.len() > 0 && expr.args[0].kind == .Name && expr.args[0].text == "core.compute" && safe_ops.contains(expr.text) {
+                loop i in 1..<expr.args.len() {
+                    if compute_kernel_prove_body_expr(expr.args[i], locals, kernel_module, owner_index, nodes, safe_ops, ^proving, ^proved, ^reached_helpers) == .Val(err) {
+                        return Val(err)
+                    }
+                }
+                return None
+            }
+            Val(KernelFailure{owner_index: owner_index, obligation: "audited Core compute calls only", span: expr.span.copy()})
+        }
+        .Call -> {
+            if locals.contains(expr.text) {
+                return Val(KernelFailure{owner_index: owner_index, obligation: "closed captures and provider calls", span: expr.span.copy()})
+            }
+            helper_idx: compute_kernel_find_helper(nodes, kernel_module, expr.text) ?? {
+                return Val(KernelFailure{owner_index: owner_index, obligation: "closed captures and provider calls", span: expr.span.copy()})
+            }
+            if compute_kernel_prove_helper_body(nodes, helper_idx, kernel_module, expr.span, safe_ops, ^proving, ^proved, ^reached_helpers) == .Val(err) {
+                return Val(err)
+            }
+            loop arg in expr.args {
+                if compute_kernel_prove_body_expr(arg, locals, kernel_module, owner_index, nodes, safe_ops, ^proving, ^proved, ^reached_helpers) == .Val(err) {
+                    return Val(err)
+                }
+            }
+            None
+        }
+        .Lambda -> Val(KernelFailure{owner_index: owner_index, obligation: "no captures", span: expr.span.copy()})
+        .String | .Template | .Try -> Val(KernelFailure{owner_index: owner_index, obligation: "race-free straight-line body", span: expr.span.copy()})
+        .Other -> {
+            obligation: if {
+                expr.text == "mut_local" -> "immutable scalar locals"
+                expr.text == "control_flow" || expr.text == "loop" || expr.text == "switch" || expr.text == "assign" -> "uniform straight-line control flow"
+                expr.text == "index" || expr.text == "slice" -> "statically proved bounds"
+                expr.text == "alloc_collection" || expr.text == "map_lit" -> "an allocation-free body: this literal allocates new collection storage"
+                expr.text == "call_value" -> "closed calls"
+                else -> "race-free straight-line body"
+            }
+            Val(KernelFailure{owner_index: owner_index, obligation: obligation, span: expr.span.copy()})
+        }
+    }
+}
+
+priv compute_kernel_prove_helper: fn(nodes: [KernelFunctionNode], row: Int, kernel_module: String, caller_index: Int, safe_ops: [String], proving: ^[Int], proved: ^[Int]) -> KernelFailure? {
+    if proved.contains(row) { return None }
+    if proving.contains(row) {
+        return Val(KernelFailure{owner_index: caller_index, obligation: "recursion-free helper calls", span: nodes[caller_index].span.copy()})
+    }
+    helper: nodes[row]
+    if compute_kernel_declaration_failure(helper, row, helper.span) == .Val(failure) { return Val(failure) }
+    if helper.declared_effects.len() > 0 || compute_kernel_has_non_unsafe_effect(helper.direct_effects) || compute_kernel_has_non_unsafe_effect(helper.solved_effects) || helper.open_world {
+        return Val(KernelFailure{owner_index: row, obligation: "no reachable effects or opaque calls", span: helper.span.copy()})
+    }
+    proving.push(row)
+    ^failure: KernelFailure?{None}
+    loop callee_id in helper.callees {
+        if compute_kernel_callee_is_safe(nodes, callee_id, safe_ops) { skip }
+        target_idx: compute_kernel_find_node(nodes, callee_id) ?? {
+            failure = Val(KernelFailure{owner_index: row, obligation: "closed captures and provider calls", span: helper.span.copy()})
+            break
+        }
+        target: nodes[target_idx]
+        if target.module == kernel_module && target.is_top_level {
+            failure = compute_kernel_prove_helper(nodes, target_idx, kernel_module, row, safe_ops, ^proving, ^proved)
+            if failure != None { break }
+            skip
+        }
+        failure = Val(KernelFailure{owner_index: row, obligation: "closed captures and provider calls", span: helper.span.copy()})
+        break
+    }
+    ^_: proving.pop()
+    if failure == None { proved.push(row) }
+    failure
+}
+
+priv compute_kernel_validate_nodes: fn(nodes: [KernelFunctionNode], safe_ops: [String]) -> [KernelFailure] {
+    ^failures: [KernelFailure]{}
+    loop (idx, node) in nodes {
+        if !node.is_kernel { skip }
+        if compute_kernel_declaration_failure(node, idx, node.kernel_span) == .Val(header_fail) {
+            failures.push(header_fail)
+            skip
+        }
+        if node.body == .Val(body_expr) {
+            ^proving: [Int]{idx}
+            ^proved: [Int]{}
+            ^reached_helpers: [String]{}
+            body_failure: compute_kernel_prove_body_expr(body_expr, node.param_names, node.module, idx, nodes, safe_ops, ^proving, ^proved, ^reached_helpers)
+            ^effect_edges: 0
+            loop callee_id in node.callees {
+                if reached_helpers.contains(callee_id) { skip }
+                if compute_kernel_callee_is_safe(nodes, callee_id, safe_ops) { skip }
+                if body_failure != None && callee_id == "__jet_panic__" { skip }
+                effect_edges += 1
+            }
+            direct_effects: compute_kernel_has_non_unsafe_effect(node.direct_effects)
+            solved_effects: compute_kernel_has_non_unsafe_effect(node.solved_effects)
+            helper_effects: reached_helpers.len() > 0 && body_failure == None && solved_effects
+            if node.declared_effects.len() > 0 || direct_effects || helper_effects || effect_edges > 0 || node.open_world {
+                failures.push(KernelFailure{owner_index: idx, obligation: "no reachable effects or opaque calls", span: node.kernel_span.copy()})
+                skip
+            }
+            if body_failure == .Val(failed) {
+                failures.push(failed)
+            }
+            skip
+        }
+        if node.declared_effects.len() > 0 || compute_kernel_has_non_unsafe_effect(node.direct_effects) || compute_kernel_has_non_unsafe_effect(node.solved_effects) || node.open_world {
+            failures.push(KernelFailure{owner_index: idx, obligation: "no reachable effects or opaque calls", span: node.kernel_span.copy()})
+            skip
+        }
+        ^proving: [Int]{idx}
+        ^proved: [Int]{}
+        ^body_fail: KernelFailure?{None}
+        loop callee_id in node.callees {
+            if compute_kernel_callee_is_safe(nodes, callee_id, safe_ops) { skip }
+            target_idx: compute_kernel_find_node(nodes, callee_id) ?? {
+                body_fail = Val(KernelFailure{owner_index: idx, obligation: "closed captures and provider calls", span: node.kernel_span.copy()})
+                break
+            }
+            target: nodes[target_idx]
+            if target.module == node.module && target.is_top_level {
+                body_fail = compute_kernel_prove_helper(nodes, target_idx, node.module, idx, safe_ops, ^proving, ^proved)
+                if body_fail != None { break }
+                skip
+            }
+            body_fail = Val(KernelFailure{owner_index: idx, obligation: "closed captures and provider calls", span: node.kernel_span.copy()})
+            break
+        }
+        if body_fail == .Val(failed) { failures.push(failed) }
+    }
+    failures
+}
+
+// Expression-level `#Kernel(.parallel)` body prover over standalone `ExprInfo`
+// trees, used by unit tests.
+priv compute_kernel_prove_expr: fn(expr: ExprInfo, locals: [String], compute_aliases: [String], kernel_safe: [String], helpers: [String]) -> String? {
+    if expr.kind == {
+        .Int | .Float | .Bool | .Param -> None
+        .Name -> {
+            if locals.contains(expr.text) { None } else { Val("closed captures") }
+        }
+        .Unary | .Field -> {
+            if expr.args.len() > 0 { compute_kernel_prove_expr(expr.args[0], locals, compute_aliases, kernel_safe, helpers) } else { None }
+        }
+        .Binary -> {
+            loop arg in expr.args {
+                if compute_kernel_prove_expr(arg, locals, compute_aliases, kernel_safe, helpers) == .Val(err) {
+                    return Val(err)
+                }
+            }
+            None
+        }
+        .List -> {
+            loop item in expr.args {
+                if compute_kernel_prove_expr(item, locals, compute_aliases, kernel_safe, helpers) == .Val(err) {
+                    return Val(err)
+                }
+            }
+            None
+        }
+        .Block -> {
+            ^scoped: locals.copy()
+            loop stmt in expr.args {
+                if stmt.kind == .Let {
+                    if stmt.args.len() > 0 {
+                        if compute_kernel_prove_expr(stmt.args[0], scoped, compute_aliases, kernel_safe, helpers) == .Val(err) {
+                            return Val(err)
+                        }
+                    }
+                    scoped.push(stmt.text.copy())
+                    skip
+                }
+                if compute_kernel_prove_expr(stmt, scoped, compute_aliases, kernel_safe, helpers) == .Val(err) {
+                    return Val(err)
+                }
+            }
+            None
+        }
+        .Let -> {
+            if expr.args.len() > 0 { compute_kernel_prove_expr(expr.args[0], locals, compute_aliases, kernel_safe, helpers) } else { None }
+        }
+        .Method -> {
+            if expr.args.len() > 0 && expr.args[0].kind == .Name && compute_aliases.contains(expr.args[0].text) && kernel_safe.contains(expr.text) {
+                loop i in 1..<expr.args.len() {
+                    if compute_kernel_prove_expr(expr.args[i], locals, compute_aliases, kernel_safe, helpers) == .Val(err) {
+                        return Val(err)
+                    }
+                }
+                return None
+            }
+            Val("audited Core compute calls only")
+        }
+        .Call -> {
+            if locals.contains(expr.text) || !helpers.contains(expr.text) {
+                return Val("closed captures and provider calls")
+            }
+            loop arg in expr.args {
+                if compute_kernel_prove_expr(arg, locals, compute_aliases, kernel_safe, helpers) == .Val(err) {
+                    return Val(err)
+                }
+            }
+            None
+        }
+        .Lambda -> Val("no captures")
+        .String | .Template | .Try -> Val("race-free straight-line body")
+        .Other -> {
+            if expr.text == "mut_local" { return Val("immutable scalar locals") }
+            if expr.text == "index" || expr.text == "slice" { return Val("statically proved bounds") }
+            if expr.text == "alloc_collection" || expr.text == "map_lit" {
+                return Val("an allocation-free body: this literal allocates new collection storage")
+            }
+            if expr.text == "call_value" { return Val("closed calls") }
+            if expr.text == "control_flow" || expr.text == "loop" || expr.text == "switch" || expr.text == "assign" {
+                return Val("uniform straight-line control flow")
+            }
+            Val("race-free straight-line body")
+        }
+    }
+}
+
+priv compute_project_kernel_nodes: fn(functions: [FunctionInfo]) -> [KernelFunctionNode] {
+    [loop function in functions {
+        read_only: loop p in function.signature.params {
+            if p.variadic || p.access != ParamAccess.Read { break false }
+        } ?? true
+        param_names: [loop p in function.signature.params { p.name.copy() }]
+        kernel_span: compute_marker_span(function.markers, "Kernel") ?? function.span.copy()
+        unsafe_span: compute_marker_span(function.markers, "Unsafe")
+        KernelFunctionNode{
+            identity: function.identity.copy(),
+            module: function.module.copy(),
+            name: function.name.copy(),
+            is_top_level: !function.is_test && function.identity == "{function.module}.{function.name}",
+            is_unsafe: function.is_unsafe || compute_has_marker(function.markers, "Unsafe"),
+            is_job: compute_has_marker(function.markers, "Job"),
+            is_reactive: function.is_reactive || compute_has_marker(function.markers, "Reactive"),
+            is_foreign: function.is_foreign || function.signature.calling_convention == .Foreign,
+            is_kernel: compute_has_marker(function.markers, "Kernel") || function.signature.calling_convention == .Kernel,
+            is_kernel_safe: compute_is_kernel_safe_function(function),
+            has_type_params: function.type_params.len() > 0,
+            read_only_params: read_only,
+            param_names: param_names,
+            declared_effects: function.signature.effects.declared.copy() ?? [String]{},
+            direct_effects: function.direct_effects.copy(),
+            solved_effects: function.signature.effects.values.copy(),
+            open_world: function.signature.effects.open_world,
+            callees: function.callees.copy(),
+            span: function.span.copy(),
+            kernel_span: kernel_span,
+            unsafe_span: unsafe_span,
+            body: function.body.copy(),
+        }
+    }]
+}
+
+priv compute_project_autodiff_nodes: fn(functions: [FunctionInfo]) -> [AutodiffFunctionNode] {
+    [loop function in functions {
+        recorded: [loop (call_idx, call) in function.recorded {
+            AutodiffRecordedCall{
+                callee: call.callee.copy(),
+                method: call.name.text.copy(),
+                target: compute_recorded_call_target(call),
+                call_index: call_idx,
+            }
+        }]
+        AutodiffFunctionNode{
+            identity: function.identity.copy(),
+            module: function.module.copy(),
+            solved_effects: function.signature.effects.values.copy(),
+            direct_effects: function.direct_effects.copy(),
+            open_world: function.signature.effects.open_world,
+            reaches_panic: function.reaches_panic,
+            has_safe_compute_panic: function.has_safe_compute_panic,
+            has_unsafe_panic: function.has_unsafe_panic,
+            callees: function.callees.copy(),
+            recorded: recorded,
+        }
+    }]
+}
+
+/// Validates autodiff purity / trace-forbidden operations (`E0112`) and
+/// `#Kernel(.parallel)` safe-kernel proofs (`E1102`) across the settled
+/// program.
+#On(compiler.settled) priv compute_validate_settled: fn(round: compiler.Round) -> [CompilerRejection] {
+    ^found: [CompilerRejection]{}
+    nodes: compute_project_autodiff_nodes(round.functions)
+    findings: compute_autodiff_validate_nodes(nodes)
+    loop finding in findings {
+        if finding.kind == {
+            .Impure(target, effects) -> {
+                found.push(reject(
+                    AutodiffImpureTarget{method: finding.method.copy(), target: target.copy(), effects: effects.copy()},
+                    at: round.functions[finding.owner_index].recorded[finding.call_index].name,
+                ))
+            }
+            .Untraceable(op) -> {
+                found.push(reject(
+                    AutodiffUntraceableOp{method: finding.method.copy(), op: op.copy()},
+                    at: round.functions[finding.owner_index].recorded[finding.call_index].name,
+                ))
+            }
+        }
+    }
+    has_kernel: loop function in round.functions {
+        if compute_has_marker(function.markers, "Kernel") || function.signature.calling_convention == .Kernel {
+            break true
+        }
+    } ?? false
+    if has_kernel {
+        kernel_nodes: compute_project_kernel_nodes(round.functions)
+        safe_ops: compute_kernel_safe_names()
+        kernel_failures: compute_kernel_validate_nodes(kernel_nodes, safe_ops)
+        loop failure in kernel_failures {
+            found.push(reject(KernelProofFailure{obligation: failure.obligation.copy()}, at: failure))
+        }
+    }
+    found
+}
+
+// =============================================================================
+// Autodiff tape lowering via Seam S4 (`Marker.lower` + `CompilerArg.expr`)
+// =============================================================================
+
+priv AutodiffShapeError: struct {
+    what_text: String,
+    why_text: String,
+    fix_text: String,
+
+    impl Diagnostic {
+        code: "E0112",
+
+        what: fn(self) -> String { self.what_text.copy() }
+
+        why: fn(self) -> String { self.why_text.copy() }
+
+        fix: fn(self) -> String { self.fix_text.copy() }
+    }
+}
+
+priv ComputeTapePlan: struct {
+    method: String,
+    direct: Bool,
+    param_names: [String],
+    selected: [Int],
+}
+
+priv compute_extract_wrt_names: fn(expr: ExprInfo) -> [String]? {
+    if expr.kind != .List { return None }
+    ^names: [String]{}
+    loop item in expr.args {
+        if item.kind == .Name || item.kind == .Param {
+            names.push(item.text.copy())
+        } else {
+            return None
+        }
+    }
+    Val(names)
+}
+
+priv compute_select_wrt_indices: fn(param_names: [String], wrt_names: [String]?) -> [Int]? {
+    if wrt_names == .Val(requested) {
+        ^selected: [Int]{}
+        loop target_name in requested {
+            ^found_index: Int?{None}
+            loop (i, param_name) in param_names {
+                if param_name == target_name {
+                    found_index = Val(i)
+                    break
+                }
+            }
+            idx: found_index ?? return None
+            if !selected.contains(idx) { selected.push(idx) }
+        }
+        if selected.len() == 0 {
+            loop i in 0..<param_names.len() { selected.push(i) }
+        }
+        return Val(selected)
+    }
+    Val([loop i in 0..<param_names.len() { i }])
+}
+
+priv compute_tape_plan_build: fn(method: String, param_names: [String], direct: Bool, wrt_expr: ExprInfo?) -> ComputeTapePlan? {
+    ^wrt_names: [String]?{None}
+    if wrt_expr == .Val(expr) {
+        if method != "gradient" && method != "value_and_gradient" { return None }
+        parsed: compute_extract_wrt_names(expr) ?? return None
+        wrt_names = Val(parsed)
+    }
+    if method == "jvp" && direct { return None }
+    selected: compute_select_wrt_indices(param_names, wrt_names) ?? return None
+    Val(ComputeTapePlan{method: method.copy(), direct: direct, param_names: param_names.copy(), selected: selected})
+}
+
+priv ADValueAndGradient: struct {
+    value: Tensor,
+    gradient: Tensor,
+}
+
+priv ADJvpPair: struct {
+    value: Tensor,
+    tangent: Tensor,
+}
+
+// Single-argument direct tape runners lowered to by `AutodiffTapeLower`.
+priv __ad_eval_gradient_1: fn(f: fn(Tensor) -> Tensor, x: Tensor) -> Tensor {
+    __ad_enter()
+    leaf: __ad_leaf(x)
+    out: f(leaf)
+    grad: __ad_gradient(out, leaf)
+    __ad_exit()
+    grad
+}
+
+priv __ad_eval_value_and_gradient_1: fn(f: fn(Tensor) -> Tensor, x: Tensor) -> ADValueAndGradient {
+    __ad_enter()
+    leaf: __ad_leaf(x)
+    out: f(leaf)
+    grad: __ad_gradient(out, leaf)
+    primal: __ad_value(out)
+    __ad_exit()
+    ADValueAndGradient{value: primal, gradient: grad}
+}
+
+priv __ad_eval_jvp_1: fn(f: fn(Tensor) -> Tensor, x: Tensor, tangent: Tensor) -> ADJvpPair {
+    __ad_enter()
+    leaf: __ad_leaf(x)
+    out: f(leaf)
+    jvp_out: __ad_tangent(out, [Tensor]{leaf.copy()}, [Tensor]{tangent.copy()})
+    primal: __ad_value(out)
+    __ad_exit()
+    ADJvpPair{value: primal, tangent: jvp_out}
+}
+
+priv AutodiffTapeLower: struct {
+    impl Marker {
+        sites: [.Function],
+
+        check: fn(self, call: CompilerCall) {
+            if call.args.len() == 0 {
+                reject(AutodiffShapeError{
+                    what_text: "`compute.{call.name.text}` expects at least 1 argument, got 0",
+                    why_text: "autodiff transforms differentiate a function over Tensor arguments",
+                    fix_text: "pass a pure Tensor function to `compute.{call.name.text}`",
+                }, at: call.name)
+            } else if call.name.text == "jvp" && call.args.len() > 1 {
+                reject(AutodiffShapeError{
+                    what_text: "`compute.jvp` is a function transform, not a direct call",
+                    why_text: "the ratified JVP surface returns a callable that accepts primal and tangent values",
+                    fix_text: "bind `d_f: compute.jvp(f)`, then call `d_f(primal..., tangent...)`",
+                }, at: call.name)
+            } else if call.args[0].type.kind != .Function {
+                reject(AutodiffShapeError{
+                    what_text: "`compute.{call.name.text}` expects a function value",
+                    why_text: "autodiff transforms differentiate a function over Tensor arguments",
+                    fix_text: "bind a Tensor function before passing it to the transform",
+                }, at: call.args[0])
+            } else {
+                loop i in 1..<call.args.len() {
+                    arg: call.args[i]
+                    if arg.label == Val("wrt") {
+                        if call.name.text != "gradient" && call.name.text != "value_and_gradient" {
+                            reject(AutodiffShapeError{
+                                what_text: "`wrt:` is not supported by `compute.{call.name.text}`",
+                                why_text: "`wrt:` selects named gradients on `compute.gradient` and `compute.value_and_gradient`",
+                                fix_text: "remove `wrt:` and provide the full VJP or JVP inputs",
+                            }, at: arg)
+                            break
+                        }
+                        if arg.expr == .Val(expr) && compute_extract_wrt_names(expr) == None {
+                            reject(AutodiffShapeError{
+                                what_text: "`wrt:` for `compute.{call.name.text}` must list parameter names",
+                                why_text: "the differentiation target is selected by the function parameter name",
+                                fix_text: "write `wrt: [parameter]`",
+                            }, at: arg)
+                            break
+                        }
+                    }
+                }
+            }
+        }
+
+        lower: fn(self, call: CompilerCall) -> CompilerLowering? {
+            if call.args.len() != 2 { return None }
+            if call.args[1].label != None { return None }
+            if call.args[0].type.kind != .Function { return None }
+            fn_expr: call.args[0].expr ?? return None
+            x_expr: call.args[1].expr ?? return None
+            if call.name.text == "gradient" {
+                return Val(CompilerLowering{
+                    function: "__ad_eval_gradient_1",
+                    args: [CompilerLoweredArg]{
+                        .Written{expr: fn_expr.copy()},
+                        .Written{expr: x_expr.copy()},
+                    },
+                })
+            }
+            if call.name.text == "value_and_gradient" {
+                return Val(CompilerLowering{
+                    function: "__ad_eval_value_and_gradient_1",
+                    args: [CompilerLoweredArg]{
+                        .Written{expr: fn_expr.copy()},
+                        .Written{expr: x_expr.copy()},
+                    },
+                })
+            }
+            None
+        }
+    }
+}
+
+// =============================================================================
+// Unit tests for autodiff E0112 validation, #KernelSafe / #Kernel proof, and tape lowering
+// =============================================================================
+
+priv compute_test_node: fn(
+    identity: String,
+    mod_name: String,
+    solved_effects: [String],
+    direct_effects: [String],
+    reaches_panic: Bool,
+    safe_panic: Bool,
+    unsafe_panic: Bool,
+    callees: [String],
+    recorded: [AutodiffRecordedCall],
+) -> AutodiffFunctionNode {
+    AutodiffFunctionNode{
+        identity: identity.copy(),
+        module: mod_name.copy(),
+        solved_effects: solved_effects.copy(),
+        direct_effects: direct_effects.copy(),
+        open_world: false,
+        reaches_panic: reaches_panic,
+        has_safe_compute_panic: safe_panic,
+        has_unsafe_panic: unsafe_panic,
+        callees: callees.copy(),
+        recorded: recorded.copy(),
+    }
+}
+
+priv compute_test_expr: fn(kind: ExprInfoKind, text: String, ty: Type, span: SourceSpan, args: [ExprInfo]) -> ExprInfo {
+    ExprInfo{kind: kind, text: text.copy(), type: ty.copy(), span: span.copy(), args: args.copy()}
+}
+
+#Test("E0112 autodiff purity validator enforces pure targets, safe compute fallbacks, cycles, and trace-forbidden ops") {
+    empty_rec: [AutodiffRecordedCall]{}
+    ad_call: fn(target: String) -> [AutodiffRecordedCall] {
+        [AutodiffRecordedCall]{AutodiffRecordedCall{callee: "core.compute.gradient", method: "gradient", target: Val(target.copy()), call_index: 0}}
+    }
+    base: [AutodiffFunctionNode]{
+        compute_test_node("main.pure", "main", [String]{"GPU", "Mem"}, [String]{"GPU"}, false, false, false, [String]{}, empty_rec),
+        compute_test_node("main.io", "main", [String]{"IO"}, [String]{"IO"}, false, false, false, [String]{}, empty_rec),
+        compute_test_node("main.safe_panic", "main", [String]{"Panic"}, [String]{"Panic"}, true, true, false, [String]{"core.compute.mul"}, empty_rec),
+        compute_test_node("main.unsafe_panic", "main", [String]{"Panic"}, [String]{"Panic"}, true, true, true, [String]{}, empty_rec),
+        compute_test_node("main.transitive", "main", [String]{"Panic"}, [String]{}, true, false, false, [String]{"main.safe_panic"}, empty_rec),
+        compute_test_node("main.cycle_a", "main", [String]{"Panic"}, [String]{}, true, false, false, [String]{"main.cycle_b"}, empty_rec),
+        compute_test_node("main.cycle_b", "main", [String]{"Panic"}, [String]{}, true, true, false, [String]{"main.cycle_a"}, empty_rec),
+        compute_test_node("core.compute.mul", "core.compute", [String]{"Panic"}, [String]{"Panic"}, true, false, false, [String]{}, empty_rec),
+        compute_test_node("main.spectral", "main", [String]{"Panic"}, [String]{"Panic"}, true, true, false, [String]{"core.compute.fft"}, [AutodiffRecordedCall]{
+            AutodiffRecordedCall{callee: "core.compute.fft", method: "fft", target: None, call_index: 0},
+        }),
+    }
+
+    // Zero obligations -> zero findings.
+    assert_eq(compute_autodiff_validate_nodes(base).len(), 0)
+
+    // Pure target (with GPU + Mem) -> accepted.
+    ^pure_case: base.copy()
+    pure_case.push(compute_test_node("main.run", "main", [String]{}, [String]{}, false, false, false, [String]{}, ad_call("main.pure")))
+    assert_eq(compute_autodiff_validate_nodes(pure_case).len(), 0)
+
+    // Forbidden IO -> E0112 Impure.
+    ^io_case: base.copy()
+    io_case.push(compute_test_node("main.run", "main", [String]{}, [String]{}, false, false, false, [String]{}, ad_call("main.io")))
+    io_findings: compute_autodiff_validate_nodes(io_case)
+    assert_eq(io_findings.len(), 1)
+    assert(io_findings[0].kind == .Impure{target: "main.io", effects: "IO"})
+
+    // Safe compute panic fallback -> accepted.
+    ^safe_case: base.copy()
+    safe_case.push(compute_test_node("main.run", "main", [String]{}, [String]{}, false, false, false, [String]{}, ad_call("main.safe_panic")))
+    assert_eq(compute_autodiff_validate_nodes(safe_case).len(), 0)
+
+    // Unsafe panic -> E0112 Impure(Panic).
+    ^unsafe_case: base.copy()
+    unsafe_case.push(compute_test_node("main.run", "main", [String]{}, [String]{}, false, false, false, [String]{}, ad_call("main.unsafe_panic")))
+    unsafe_findings: compute_autodiff_validate_nodes(unsafe_case)
+    assert_eq(unsafe_findings.len(), 1)
+    assert(unsafe_findings[0].kind == .Impure{target: "main.unsafe_panic", effects: "Panic"})
+
+    // Transitive safe panic -> accepted.
+    ^trans_case: base.copy()
+    trans_case.push(compute_test_node("main.run", "main", [String]{}, [String]{}, false, false, false, [String]{}, ad_call("main.transitive")))
+    assert_eq(compute_autodiff_validate_nodes(trans_case).len(), 0)
+
+    // Panic recursion cycle -> E0112 Impure(Panic).
+    ^cycle_case: base.copy()
+    cycle_case.push(compute_test_node("main.run", "main", [String]{}, [String]{}, false, false, false, [String]{}, ad_call("main.cycle_a")))
+    cycle_findings: compute_autodiff_validate_nodes(cycle_case)
+    assert_eq(cycle_findings.len(), 1)
+    assert(cycle_findings[0].kind == .Impure{target: "main.cycle_a", effects: "Panic"})
+
+    // Missing target -> skipped cleanly.
+    ^missing_case: base.copy()
+    missing_case.push(compute_test_node("main.run", "main", [String]{}, [String]{}, false, false, false, [String]{}, ad_call("main.missing")))
+    assert_eq(compute_autodiff_validate_nodes(missing_case).len(), 0)
+
+    // Trace-forbidden `fft` inside pure/safe-panic target -> E0112 Untraceable(fft).
+    ^trace_case: base.copy()
+    trace_case.push(compute_test_node("main.run", "main", [String]{}, [String]{}, false, false, false, [String]{}, ad_call("main.spectral")))
+    trace_findings: compute_autodiff_validate_nodes(trace_case)
+    assert_eq(trace_findings.len(), 1)
+    assert(trace_findings[0].kind == .Untraceable{op: "fft"})
+
+    // All 10 trace-forbidden methods are classified accurately.
+    forbidden_ops: [String]{"get", "set", "to_list", "det", "inv", "solve", "fft", "serialize", "to_sparse", "sparse_mv"}
+    loop op in forbidden_ops { assert(compute_is_trace_forbidden(op)) }
+    assert(!compute_is_trace_forbidden("add"))
+    assert(!compute_is_trace_forbidden("matmul"))
+}
+
+#Test("#KernelSafe markers and #Kernel(.parallel) proof enforce header, effect, helper, and body obligations") {
+    // Reflected core.compute functions carry #KernelSafe exactly on the 29 safe ops.
+    assert(compute_is_kernel_safe_function(add.reflect()))
+    assert(compute_is_kernel_safe_function(matmul.reflect()))
+    assert(compute_is_kernel_safe_function(det.reflect()))
+    assert(compute_is_kernel_safe_function(zeros.reflect()))
+    assert(!compute_is_kernel_safe_function(get.reflect()))
+    assert(!compute_is_kernel_safe_function(log.reflect()))
+    assert(!compute_is_kernel_safe_function(serialize.reflect()))
+    reflected_safe: compute_kernel_safe_names()
+    assert_eq(reflected_safe.len(), 29)
+    assert(reflected_safe.contains("add"))
+    assert(reflected_safe.contains("matmul"))
+    assert(!reflected_safe.contains("get"))
+
+    int_ty: Int.reflect().identity
+    span: ComputeError.reflect().span
+    knode: fn(id: String, mod_name: String, name: String, is_kernel: Bool, is_kernel_safe: Bool, read_only: Bool, effects: [String], callees: [String], body: ExprInfo?) -> KernelFunctionNode {
+        KernelFunctionNode{
+            identity: id.copy(),
+            module: mod_name.copy(),
+            name: name.copy(),
+            is_top_level: true,
+            is_unsafe: false,
+            is_job: false,
+            is_reactive: false,
+            is_foreign: false,
+            is_kernel: is_kernel,
+            is_kernel_safe: is_kernel_safe,
+            has_type_params: false,
+            read_only_params: read_only,
+            param_names: [String]{"x"},
+            declared_effects: [String]{},
+            direct_effects: effects.copy(),
+            solved_effects: effects.copy(),
+            open_world: false,
+            callees: callees.copy(),
+            span: span.copy(),
+            kernel_span: span.copy(),
+            unsafe_span: None,
+            body: body,
+        }
+    }
+
+    // Valid kernel calling #KernelSafe op and pure same-module helper even when
+    // core.compute is omitted from `round.functions` (root_only settled hook).
+    valid_nodes: [KernelFunctionNode]{
+        knode("main.helper", "main", "helper", false, false, true, [String]{}, [String]{"core.compute.add"}, None),
+        knode("main.lane", "main", "lane", true, false, true, [String]{}, [String]{"main.helper"}, None),
+    }
+    assert_eq(compute_kernel_validate_nodes(valid_nodes, reflected_safe).len(), 0)
+
+    // Mutable parameter refused.
+    mut_nodes: [KernelFunctionNode]{
+        knode("main.race", "main", "race", true, false, false, [String]{}, [String]{}, None),
+    }
+    mut_fail: compute_kernel_validate_nodes(mut_nodes, reflected_safe)
+    assert_eq(mut_fail.len(), 1)
+    assert_eq(mut_fail[0].obligation, "read-only, monomorphic parameters")
+
+    // Effectful kernel refused.
+    fx_nodes: [KernelFunctionNode]{
+        knode("main.noisy", "main", "noisy", true, false, true, [String]{"IO"}, [String]{}, None),
+    }
+    fx_fail: compute_kernel_validate_nodes(fx_nodes, reflected_safe)
+    assert_eq(fx_fail.len(), 1)
+    assert_eq(fx_fail[0].obligation, "no reachable effects or opaque calls")
+
+    // Recursive helper refused.
+    rec_nodes: [KernelFunctionNode]{
+        knode("main.rec", "main", "rec", false, false, true, [String]{}, [String]{"main.rec"}, None),
+        knode("main.lane", "main", "lane", true, false, true, [String]{}, [String]{"main.rec"}, None),
+    }
+    rec_fail: compute_kernel_validate_nodes(rec_nodes, reflected_safe)
+    assert_eq(rec_fail.len(), 1)
+    assert_eq(rec_fail[0].obligation, "recursion-free helper calls")
+
+    // Helper body failure keeps the helper's offending expression span.
+    helper_bad_span: SourceSpan{file: "helper.jet", start: 40, end: 73}
+    helper_body: compute_test_expr(.Block, "", int_ty, span, [ExprInfo]{
+        compute_test_expr(.Other, "other", int_ty, helper_bad_span, [ExprInfo]{}),
+    })
+    lane_body: compute_test_expr(.Block, "", int_ty, span, [ExprInfo]{
+        compute_test_expr(.Call, "clamp_low", int_ty, span, [ExprInfo]{
+            compute_test_expr(.Name, "x", int_ty, span, [ExprInfo]{}),
+        }),
+    })
+    helper_body_nodes: [KernelFunctionNode]{
+        knode("main.clamp_low", "main", "clamp_low", false, false, true, [String]{}, [String]{}, Val(helper_body)),
+        knode("main.lane", "main", "lane", true, false, true, [String]{}, [String]{"main.clamp_low"}, Val(lane_body)),
+    }
+    helper_body_fail: compute_kernel_validate_nodes(helper_body_nodes, reflected_safe)
+    assert_eq(helper_body_fail.len(), 1)
+    assert_eq(helper_body_fail[0].obligation, "race-free straight-line body")
+    assert_eq(helper_body_fail[0].span.start, 40)
+    assert_eq(helper_body_fail[0].span.end, 73)
+
+    // ExprInfo body prover accepts pure arithmetic & audited compute call, refuses allocations/captures/control flow.
+    locals: [String]{"x"}
+    aliases: [String]{"compute"}
+    safe_ops: [String]{"add", "mul"}
+    helpers: [String]{"helper"}
+    good_expr: compute_test_expr(.Binary, "+", int_ty, span, [ExprInfo]{
+        compute_test_expr(.Name, "x", int_ty, span, [ExprInfo]{}),
+        compute_test_expr(.Int, "1", int_ty, span, [ExprInfo]{}),
+    })
+    assert(compute_kernel_prove_expr(good_expr, locals, aliases, safe_ops, helpers) == None)
+
+    alloc_expr: compute_test_expr(.Other, "alloc_collection", int_ty, span, [ExprInfo]{})
+    assert_eq(compute_kernel_prove_expr(alloc_expr, locals, aliases, safe_ops, helpers) ?? "", "an allocation-free body: this literal allocates new collection storage")
+
+    lambda_expr: compute_test_expr(.Lambda, "", int_ty, span, [ExprInfo]{})
+    assert_eq(compute_kernel_prove_expr(lambda_expr, locals, aliases, safe_ops, helpers) ?? "", "no captures")
+
+    bad_method: compute_test_expr(.Method, "get", int_ty, span, [ExprInfo]{
+        compute_test_expr(.Name, "compute", int_ty, span, [ExprInfo]{}),
+        compute_test_expr(.Name, "x", int_ty, span, [ExprInfo]{}),
+    })
+    assert_eq(compute_kernel_prove_expr(bad_method, locals, aliases, safe_ops, helpers) ?? "", "audited Core compute calls only")
+}
+
+#Test("AutodiffTapeLower plan builder and direct tape runners compute exact gradients and JVPs") {
+    int_ty: Int.reflect().identity
+    span: ComputeError.reflect().span
+    wrt_list: compute_test_expr(.List, "", int_ty, span, [ExprInfo]{
+        compute_test_expr(.Name, "x", int_ty, span, [ExprInfo]{}),
+    })
+    assert_eq(compute_extract_wrt_names(wrt_list) ?? [String]{}, [String]{"x"})
+    plan: compute_tape_plan_build("gradient", [String]{"w", "x"}, true, Val(wrt_list)) ?? panic("expected valid plan")
+    assert_eq(plan.selected, [Int]{1})
+    assert(compute_tape_plan_build("jvp", [String]{"x"}, true, None) == None)
+    assert(compute_tape_plan_build("vjp", [String]{"w", "x"}, false, Val(wrt_list)) == None)
+
+    // Direct 1-arg tape runner computes d/dx (x * x) = 2 * x.
+    square: fn(x: Tensor) -> Tensor { mul(x, x) !! panic("square") }
+    input: from_list([3.0, -4.0]) !! panic("input")
+    grad: __ad_eval_gradient_1(square, input)
+    assert_eq(to_list(grad), [Float]{6.0, -8.0})
+
+    // Direct 1-arg value_and_gradient runner computes both primal and gradient.
+    vg: __ad_eval_value_and_gradient_1(square, input)
+    assert_eq(to_list(vg.value), [Float]{9.0, 16.0})
+    assert_eq(to_list(vg.gradient), [Float]{6.0, -8.0})
+
+    // Direct 1-arg JVP runner computes (x^2, 2*x*t).
+    tangent: from_list([0.5, 2.0]) !! panic("tangent")
+    jv: __ad_eval_jvp_1(square, input, tangent)
+    assert_eq(to_list(jv.value), [Float]{9.0, 16.0})
+    assert_eq(to_list(jv.tangent), [Float]{3.0, -16.0})
 }

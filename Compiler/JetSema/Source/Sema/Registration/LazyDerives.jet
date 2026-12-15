@@ -1,138 +1,84 @@
-// Lazy derive registration, on-demand template body expansion, and codec/derive
+// General lazy derive registration, on-demand template body expansion, and
 // demand queues.
 //
-// Traits with lazy derive providers (`Encode`, `Decode`, declared in
-// `Core/Encoding/Codable.jet`) register header-only `impl` items during module
-// registration (so every bound check, lookup, and `TypeInfo` reflection sees
-// the trait implementation immediately), and expand their method bodies from
-// the provider templates only when a compilation wave demands them.
-use {
-    jet_foundation.[
-        ASTTables,
-        AST_EMPTY_CALL_ARG_FLAGS,
-        AST_NODE_GENERATED,
-        AccessConvention,
-        Call,
-        CallArg,
-        CtEnumArg,
-        CtValue,
-        DeriveBodyItem,
-        Diagnostic,
-        DistinctDef,
-        EnumDef,
-        EnumLitArg,
-        ExprField,
-        ExprNode,
-        ExprPair,
-        Field,
-        Func,
-        ImplConstValue,
-        ImplDef,
-        Interner,
-        InternerDelta,
-        Item,
-        MARKER_RENAME,
-        Marker,
-        MarkerDecl,
-        NAME_CODABLE_TAG,
-        NAME_DEFAULT,
-        NAME_FIELD,
-        NAME_KW_NONE,
-        NAME_MARKER_CODABLE,
-        NAME_WELL_KNOWN_COUNT,
-        Name,
-        NameTable,
-        NamedCtValue,
-        NamedSpan,
-        NamedType,
-        Param,
-        ParamZone,
-        SerdeWireShape,
-        Span,
-        StmtNode,
-        StrPart,
-        StructDef,
-        SymbolID,
-        TYPE_ID_BOOL,
-        TYPE_ID_INT,
-        TYPE_ID_STRING,
-        Type,
-        TypeID,
-        TypeParam,
-        TypeView,
-        TypedLitBody,
-        Variant,
-        VariantField,
-        VariantPayload,
-        ast_add_expr_absent,
-        ast_add_expr_bool,
-        ast_add_expr_call,
-        ast_add_expr_char,
-        ast_add_expr_enum_lit,
-        ast_add_expr_err,
-        ast_add_expr_float,
-        ast_add_expr_ident,
-        ast_add_expr_int,
-        ast_add_expr_list_lit,
-        ast_add_expr_map_lit,
-        ast_add_expr_method_call,
-        ast_add_expr_present,
-        ast_add_expr_str,
-        ast_add_expr_struct_lit,
-        ast_add_expr_typed_lit,
-        ast_add_stmt_return,
-        ast_comptime_key_to_value,
-        ast_copy_expr,
-        ast_expr_enum_lit,
-        ast_expr_ident,
-        ast_expr_kind,
-        ast_expr_try,
-        ast_expr_span,
-        ast_expr_str,
-        ast_func,
-        ast_name_text,
-        ast_remap_markerdecl,
-        ast_tables_remap_names,
-        ast_view_owned,
-        compiler_take_rows,
-        core_role_owner,
-        CORE_ROLE_TYPED_DECODE_SOURCE,
-        CORE_ROLE_TYPED_DECODE_TREE,
-        delta_name_intern,
-        interner,
-        interner_fork_delta,
-        marker_find,
-        marker_option_variant_string,
-        marker_option_variant_strings,
-        marker_option_word,
-        module_is_core,
-        name_count,
-        name_empty,
-        name_find,
-        name_index,
-        name_intern,
-        name_pair_find_slot,
-        name_pair_slot,
-        name_table_sized,
-        owned_trait_codec,
-        owned_trait_conversion,
-        owned_trait_for_role,
-        OWNED_ROLE_VALIDATE,
-        symbol_table_key,
-        type_is_none,
-        type_name,
-        type_written_head,
-        types_intern_syntax,
-        types_make,
-        types_syntax,
-        types_view,
-    ]
-    jet_parser.[jfmt_decode_shapes]
-}
-
-SEMA_LAZY_DERIVE_SOURCE_PARAM: "__Source"
-
-SEMA_LAZY_DERIVE_READER_PARAM: "jet_serde_reader"
+// Any `impl Trait.Derive { lazy: true, ... }` provider registers header-only
+// `impl` items during module registration (so every bound check, lookup, and
+// `TypeInfo` reflection sees the trait implementation immediately), and expands
+// its method bodies from the provider template against standard `TypeInfo` only
+// when a compilation wave demands them.
+use jet_foundation.[
+    ASTTables,
+    CtEnumArg,
+    CtReport,
+    CtValue,
+    DeriveBodyItem,
+    Diagnostic,
+    DistinctDef,
+    EnumDef,
+    EnumLitArg,
+    ExprNode,
+    Field,
+    Func,
+    ImplConstValue,
+    ImplDef,
+    Interner,
+    InternerDelta,
+    Item,
+    Marker,
+    MarkerCallArg,
+    MarkerDecl,
+    NAME_WELL_KNOWN_COUNT,
+    Name,
+    NameTable,
+    NamedCtValue,
+    NamedSpan,
+    NamedType,
+    Span,
+    StmtNode,
+    StructDef,
+    SymbolID,
+    TYPE_ID_UNIT,
+    Type,
+    TypeID,
+    TypeParam,
+    TypeView,
+    Variant,
+    ast_comptime_key_to_value,
+    ast_expr_bool,
+    ast_expr_enum_lit,
+    ast_expr_ident,
+    ast_expr_int,
+    ast_expr_kind,
+    ast_expr_str,
+    ast_expr_try,
+    ast_name_text,
+    ast_remap_markerdecl,
+    ast_struct_is_data,
+    ast_tables_remap_names,
+    ast_view_owned,
+    compiler_take_rows,
+    delta_name_intern,
+    interner,
+    interner_fork_delta,
+    module_is_core,
+    name_count,
+    name_empty,
+    name_find,
+    name_index,
+    name_intern,
+    name_pair_find_slot,
+    name_pair_slot,
+    name_table_sized,
+    owned_trait_codec,
+    symbol_table_key,
+    type_is_none,
+    type_name,
+    type_none,
+    types_intern_syntax,
+    types_make,
+    types_syntax,
+    types_view,
+]
 
 priv sema_codec_named_leaf: fn(name: String) -> String {
     parts: name.split(".").to_list()
@@ -140,139 +86,108 @@ priv sema_codec_named_leaf: fn(name: String) -> String {
     "{parts[parts.len() - 1]}"
 }
 
-// The generated method bodies of a lazy derive impl: `body` holds `encode` or
-// `decode`, `read` holds `__read`, `encode_stored`, or `decode_stored` when
-// present, and `wire` lists the wire types whose codecs are demanded with it.
-SemaLazyDeriveBody: struct {
+// One generated method body of a lazy derive impl, keyed by method name.
+SemaLazyMethodBody: struct {
+    name: String,
     body: [StmtNode],
-    read: [StmtNode],
+}
+
+// The generated method bodies of a lazy derive impl and the transitive field /
+// payload / base types whose lazy derives are demanded with it.
+SemaLazyDeriveBody: struct {
+    methods: [SemaLazyMethodBody],
     wire: [TypeID],
 }
 
-// Loaded lazy derive provider templates (`Encode.Derive` and `Decode.Derive`),
-// loaded from the pre-parsed PreludeRows tables (`SEMA_CODABLE_DERIVE_PROVIDERS`,
-// `SEMA_CODABLE_DERIVE_TABLES`, `SEMA_CODABLE_DERIVE_WORDS`) and remapped once
-// into the compilation `NameTable` with zero compile-time source parsing.
+// One loaded lazy derive provider (`impl Trait.Derive { lazy: true, ... }`).
+SemaLazyDeriveProvider: struct {
+    trait_name: String,
+    auto_derive: Bool,
+    body: [DeriveBodyItem],
+}
+
+// Loaded lazy derive providers, read from the pre-parsed PreludeRows tables
+// (`SEMA_LAZY_DERIVE_PROVIDERS`, `SEMA_LAZY_DERIVE_TABLES`,
+// `SEMA_LAZY_DERIVE_WORDS`) and remapped once into the compilation `NameTable`.
 SemaLazyDeriveProviders: struct {
     loaded: Bool{false},
     source_tables: ASTTables,
-    encode_body: [DeriveBodyItem]{[DeriveBodyItem]{}},
-    decode_body: [DeriveBodyItem]{[DeriveBodyItem]{}},
-    // The decode failure Core declares, which the expanded bodies build.
+    providers: [SemaLazyDeriveProvider]{[SemaLazyDeriveProvider]{}},
     decode_shape: SemaDecodeShape{SemaDecodeShape.FieldList},
 }
 
 priv sema_lazy_derive_load_providers: fn(ast_names: ^NameTable, decode_shape: SemaDecodeShape) -> SemaLazyDeriveProviders {
     ^remap: [Name]{}
-    remap.try_reserve(SEMA_CODABLE_DERIVE_WORDS.len()) !! ()
-    loop word in SEMA_CODABLE_DERIVE_WORDS {
+    remap.try_reserve(SEMA_LAZY_DERIVE_WORDS.len()) !! ()
+    loop word in SEMA_LAZY_DERIVE_WORDS {
         remap.push(name_intern(^ast_names, word))
     }
-    ^tables: SEMA_CODABLE_DERIVE_TABLES.copy()
+    ^tables: SEMA_LAZY_DERIVE_TABLES.copy()
     ast_tables_remap_names(^tables, NAME_WELL_KNOWN_COUNT, remap)
-    ^enc: [DeriveBodyItem]{}
-    ^dec: [DeriveBodyItem]{}
-    loop decl in SEMA_CODABLE_DERIVE_PROVIDERS {
-        if !decl.is_derive { skip }
+    ^providers: [SemaLazyDeriveProvider]{}
+    loop decl in SEMA_LAZY_DERIVE_PROVIDERS {
+        if !decl.is_derive || !decl.lazy { skip }
         remapped: ast_remap_markerdecl(decl.copy(), NAME_WELL_KNOWN_COUNT, remap)
         if remapped.body.move() == .Val(body) {
-            dname: ast_name_text(ast_names, remapped.name)
-            if dname == {
-                "Encode" -> enc = body
-                "Decode" -> dec = body
-                else -> {}
-            }
+            providers.push(SemaLazyDeriveProvider{
+                trait_name: ast_name_text(ast_names, remapped.name),
+                auto_derive: remapped.auto_derive,
+                body: body,
+            })
         }
     }
-    SemaLazyDeriveProviders{loaded: enc.len() > 0 && dec.len() > 0, source_tables: tables.move(), encode_body: enc.move(), decode_body: dec.move(), decode_shape: decode_shape}
+    SemaLazyDeriveProviders{loaded: providers.len() > 0, source_tables: tables.move(), providers: providers.move(), decode_shape: decode_shape}
+}
+
+priv sema_lazy_find_provider: fn(providers: SemaLazyDeriveProviders, trait_name: String) -> Int? {
+    loop (index, provider) in providers.providers {
+        if provider.trait_name == trait_name { return Val(index) }
+    }
+    None
+}
+
+priv sema_lazy_method_body: fn(generated: SemaLazyDeriveBody, name: String) -> [StmtNode] {
+    loop method in generated.methods {
+        if method.name == name { return method.body.copy() }
+    }
+    [StmtNode]{}
 }
 
 // ---------------------------------------------------------------------------
-// Header-only registration.
+// Header-only registration driven by `impl Trait.Derive { lazy: true, ... }`.
 
-// Selects each declaration's codecs from its explicit derives and this module's
-// structural auto-derive fixed point, then appends header-only generated impls
-// (and migration helper functions) after the written items.
 sema_lazy_derive_register_module: fn(type_table: Interner, type_delta: ^[InternerDelta], ast_names: ^NameTable, tables: ^ASTTables, items: ^[Item], foreign: SemaCodecNames, decode_shape: SemaDecodeShape) {
+    sema_schema_mark_published(ast_names, tables, ^items)
     facts: sema_derive_item_index(ast_names, items)
-    auto_encode: sema_derive_auto_selected(type_table, ^type_delta, ast_names, tables, items, facts, "Encode", foreign)
-    auto_decode: sema_derive_auto_selected(type_table, ^type_delta, ast_names, tables, items, facts, "Decode", foreign)
-    ^providers: SemaLazyDeriveProviders?{None}
+    providers: sema_lazy_derive_load_providers(^ast_names, decode_shape)
+    if !providers.loaded { return }
+    ^auto_tables: [NameTable]{}
+    loop provider in providers.providers {
+        if provider.auto_derive {
+            auto_tables.push(sema_derive_auto_selected(type_table, ^type_delta, ast_names, tables, items, facts, provider.trait_name, foreign))
+        } else {
+            auto_tables.push(name_table_sized(4))
+        }
+    }
     ^imports: SemaDeriveImports{}
     ^generated: [Item]{}
     loop index in 0..<items.len() {
-        if items[index] == {
-            .Struct(definition) -> {
-                tname: ast_name_text(ast_names, definition.name)
-                if tname == "" || definition.tag != None || definition.fact != None { skip }
-                encode_impls: sema_lazy_impl_flags(facts, tname, "Encode")
-                decode_impls: sema_lazy_impl_flags(facts, tname, "Decode")
-                encode: !sema_lazy_written(encode_impls) && (sema_derive_has_name(ast_names, definition.derives, "Encode") || name_find(auto_encode, tname) != None)
-                decode: !sema_lazy_written(decode_impls) && (sema_derive_has_name(ast_names, definition.derives, "Decode") || name_find(auto_decode, tname) != None)
-                span: sema_lazy_derive_span(ast_names, definition.derives, definition.name_span)
-                encode_ok: encode && !sema_lazy_generated(encode_impls) && sema_lazy_struct_valid(type_table, ^type_delta, ast_names, tables, items, facts, definition, "Encode", auto_encode)
-                decode_ok: decode && !sema_lazy_generated(decode_impls) && sema_lazy_struct_valid(type_table, ^type_delta, ast_names, tables, items, facts, definition, "Decode", auto_decode)
-                if sema_schema_published(definition) && !sema_struct_denies_unknown(tables, definition) && encode_ok && decode_ok && !sema_lazy_has_wire_fields(ast_names, definition) {
-                    if items[index].in_place() == .Struct(target_def) {
-                        loop wf in sema_lazy_wire_fields(type_table, ^type_delta, ^ast_names, ^tables, target_def.is_pub, target_def.is_package_pub, span) {
-                            target_def.fields.push(wf)
-                        }
-                    }
-                }
-                if items[index] == .Struct(expanded) {
-                    if encode_ok {
-                        generated.push(sema_lazy_struct_encode_header(type_table, ^type_delta, ^ast_names, tables, expanded, span))
-                    }
-                    if decode_ok {
-                        generated.push(sema_lazy_struct_decode_header(type_table, ^type_delta, ^ast_names, tables, expanded, items, span, decode_shape))
-                        plans: sema_lazy_migration_plans(ast_names, expanded, items)
-                        if plans.len() > 0 {
-                            if providers == None { providers = Val(sema_lazy_derive_load_providers(^ast_names, decode_shape)) }
-                            if providers == .Val(embedded) {
-                                loop helper in sema_lazy_migration_helpers(type_table, ^type_delta, ^ast_names, ^tables, ^imports, embedded, expanded, items, plans, span) {
-                                    generated.push(helper)
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-            .Enum(definition) -> {
-                tname: ast_name_text(ast_names, definition.name)
-                encode_impls: sema_lazy_impl_flags(facts, tname, "Encode")
-                decode_impls: sema_lazy_impl_flags(facts, tname, "Decode")
-                encode: !sema_lazy_written(encode_impls) && (sema_derive_has_name(ast_names, definition.derives, "Encode") || name_find(auto_encode, tname) != None)
-                decode: !sema_lazy_written(decode_impls) && (sema_derive_has_name(ast_names, definition.derives, "Decode") || name_find(auto_decode, tname) != None)
-                span: sema_lazy_derive_span(ast_names, definition.derives, definition.name_span)
-                if encode && !sema_lazy_generated(encode_impls) && sema_lazy_enum_valid(type_table, ^type_delta, ast_names, tables, items, facts, definition, "Encode", auto_encode) {
-                    generated.push(sema_lazy_enum_encode_header(type_table, ^type_delta, ^ast_names, definition, encode, decode, span))
-                }
-                if decode && !sema_lazy_generated(decode_impls) && sema_lazy_enum_valid(type_table, ^type_delta, ast_names, tables, items, facts, definition, "Decode", auto_decode) {
-                    generated.push(sema_lazy_enum_decode_header(type_table, ^type_delta, ^ast_names, tables, definition, encode, decode, span, decode_shape))
-                }
-            }
-            .Distinct(definition) -> {
-                if sema_lazy_base_is_earlier_distinct(ast_names, items, index, definition) { skip }
-                span: sema_lazy_derive_span(ast_names, definition.derives, definition.name_span)
-                tname: ast_name_text(ast_names, definition.name)
-                codecs: [String]{"Encode", "Decode"}
-                loop trait_name in codecs {
-                    flags: sema_lazy_impl_flags(facts, tname, trait_name)
-                    auto_found: if trait_name == "Encode" { name_find(auto_encode, tname) != None } else { name_find(auto_decode, tname) != None }
-                    wanted: !sema_lazy_written(flags) && (sema_derive_has_name(ast_names, definition.derives, trait_name) || auto_found)
-                    base_id: types_intern_syntax(type_table, ^type_delta, definition.base)
-                    base_codable: if trait_name == "Encode" {
-                        sema_lazy_codable(type_table, ^type_delta, ast_names, tables, items, facts, base_id, trait_name, auto_encode)
-                    } else {
-                        sema_lazy_codable(type_table, ^type_delta, ast_names, tables, items, facts, base_id, trait_name, auto_decode)
-                    }
-                    if !wanted || sema_lazy_generated(flags) || !base_codable {
-                        skip
-                    }
-                    generated.push(sema_lazy_distinct_header(type_table, ^type_delta, ^ast_names, definition, trait_name, span, decode_shape))
-                }
-            }
-            .Func(_) | .TypeAlias(_) | .UnitFamily(_) | .Trait(_) | .Impl(_) | .Const(_) | .Test(_) | .Module(_) | .Comptime(_) -> {}
+        decl_name: sema_lazy_item_name(ast_names, items[index]) ?? skip
+        if items[index] == .Distinct(distinct_def) && sema_lazy_base_is_earlier_distinct(ast_names, items, index, distinct_def) {
+            skip
+        }
+        loop (p_idx, provider) in providers.providers {
+            trait_name: provider.trait_name
+            flags: sema_lazy_impl_flags(facts, decl_name, trait_name)
+            if sema_lazy_written(flags) || sema_lazy_generated(flags) { skip }
+            explicit: sema_lazy_item_has_derive(ast_names, items[index], trait_name)
+            auto_hit: provider.auto_derive && name_find(auto_tables[p_idx], decl_name) != None
+            if !explicit && !auto_hit { skip }
+            ^expr_handles: [ExprNode]{}
+            target_info: sema_lazy_target_info(type_table, ^type_delta, ast_names, tables, items, index, facts, ^expr_handles) ?? skip
+            span: sema_lazy_item_derive_span(ast_names, items[index], trait_name)
+            expanded: sema_lazy_run_provider(type_table, ^type_delta, ^ast_names, ^tables, ^imports, providers, p_idx, decl_name, ^^target_info, ^^expr_handles, headers_only: true) ?? skip
+            sema_lazy_collect_registered(type_table, ^type_delta, ^ast_names, ^items, index, decl_name, trait_name, span, decode_shape, ^^expanded, ^generated)
         }
     }
     loop item in generated.move() { items.push(item) }
@@ -287,129 +202,6 @@ priv sema_lazy_base_is_earlier_distinct: fn(ast_names: NameTable, items: [Item],
     false
 }
 
-priv sema_lazy_struct_valid: fn(type_table: Interner, type_delta: ^[InternerDelta], ast_names: NameTable, tables: ASTTables, items: [Item], facts: SemaDeriveItemIndex, definition: StructDef, trait_name: String, auto: NameTable) -> Bool {
-    decode: trait_name == "Decode"
-    loop field in definition.fields {
-        if field.computed != None || sema_field_wire_skips(ast_names, tables, tables, field) || sema_field_wire_flattens(tables, field) {
-            skip
-        }
-        ty_id: types_intern_syntax(type_table, ^type_delta, field.ty)
-        if !sema_lazy_codable(type_table, ^type_delta, ast_names, tables, items, facts, ty_id, trait_name, auto) { return false }
-        if decode && sema_lazy_union_shapes_invalid(type_table, ^type_delta, ast_names, tables, items, ty_id) {
-            return false
-        }
-    }
-    true
-}
-
-priv sema_lazy_enum_valid: fn(type_table: Interner, type_delta: ^[InternerDelta], ast_names: NameTable, tables: ASTTables, items: [Item], facts: SemaDeriveItemIndex, definition: EnumDef, trait_name: String, auto: NameTable) -> Bool {
-    decode: trait_name == "Decode"
-    loop ty in sema_lazy_enum_wire(type_table, ^type_delta, definition) {
-        if !sema_lazy_codable(type_table, ^type_delta, ast_names, tables, items, facts, ty, trait_name, auto) { return false }
-        if decode && sema_lazy_union_shapes_invalid(type_table, ^type_delta, ast_names, tables, items, ty) {
-            return false
-        }
-    }
-    true
-}
-
-priv sema_lazy_union_shapes_invalid: fn(type_table: Interner, type_delta: ^[InternerDelta], ast_names: NameTable, tables: ASTTables, items: [Item], ty: TypeID) -> Bool {
-    ^issues: [CtValue]{}
-    sema_lazy_collect_union_issues(type_table, ^type_delta, ast_names, tables, items, ty, Span{start: 0, end: 0}, ^issues)
-    issues.len() > 0
-}
-
-priv sema_lazy_codable: fn(type_table: Interner, type_delta: ^[InternerDelta], ast_names: NameTable, tables: ASTTables, items: [Item], facts: SemaDeriveItemIndex, ty: TypeID, trait_name: String, auto: NameTable) -> Bool {
-    if types_view(type_table, type_delta, ty) == {
-        .Int | .Float | .Bool | .String | .Char | .Float32 | .IntN(_, _) -> true
-        // A range Int codes as its Int; its decode refuses a value outside
-        // the range.
-        .List(inner) | .Option(inner) | .Shared(inner) | .FixedList(inner, _) | .InlineRange(inner, _, _) -> sema_lazy_codable(type_table, ^type_delta, ast_names, tables, items, facts, inner, trait_name, auto)
-        .Map(key, _, value) -> key == TYPE_ID_STRING && sema_lazy_codable(type_table, ^type_delta, ast_names, tables, items, facts, value, trait_name, auto)
-        .Named(_) | .Never -> {
-            name: type_written_head(types_syntax(type_table, type_delta, ty))
-            if name == "Decimal" || name == "Duration" {
-                return true
-            }
-            sema_lazy_nominal_codable(ast_names, items, facts, name, trait_name, auto)
-        }
-        .Apply(name, args) -> {
-            if !sema_lazy_nominal_codable(ast_names, items, facts, name, trait_name, auto) { return false }
-            wire: sema_lazy_wire_params(type_table, ^type_delta, ast_names, tables, items, facts, name)
-            loop (index, arg) in args {
-                ^required: true
-                if wire == .Val(flags) && index < flags.len() { required = flags[index] }
-                if required && !sema_lazy_codable(type_table, ^type_delta, ast_names, tables, items, facts, arg, trait_name, auto) {
-                    return false
-                }
-            }
-            true
-        }
-        .Union(members) -> {
-            loop member in members {
-                if !sema_lazy_codable(type_table, ^type_delta, ast_names, tables, items, facts, member, trait_name, auto) { return false }
-            }
-            true
-        }
-        .Result(_, _) | .Fn(_, _, _, _, _, _) | .TraitObject(_) | .Tuple(_) | .Tagged(_, _) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> false
-    }
-}
-
-priv sema_lazy_nominal_codable: fn(ast_names: NameTable, items: [Item], facts: SemaDeriveItemIndex, name: String, trait_name: String, auto: NameTable) -> Bool {
-    position: sema_derive_nominal_row(facts, name) ?? return true
-    if items[position] == {
-        .Struct(definition) -> {
-            if sema_derive_has_name(ast_names, definition.derives, trait_name) { return true }
-        }
-        .Enum(definition) -> {
-            if sema_derive_has_name(ast_names, definition.derives, trait_name) { return true }
-        }
-        .Distinct(definition) -> {
-            if sema_derive_has_name(ast_names, definition.derives, trait_name) { return true }
-        }
-        .Func(_) | .TypeAlias(_) | .UnitFamily(_) | .Trait(_) | .Impl(_) | .Const(_) | .Test(_) | .Module(_) | .Comptime(_) -> {}
-    }
-    (name != "" && name_find(auto, name) != None) || sema_lazy_impl_flags(facts, name, trait_name) != 0
-}
-
-priv sema_lazy_wire_params: fn(type_table: Interner, type_delta: ^[InternerDelta], ast_names: NameTable, tables: ASTTables, items: [Item], facts: SemaDeriveItemIndex, name: String) -> [Bool]? {
-    ^position: sema_derive_nominal_row(facts, name) ?? return None
-    loop position < items.len() {
-        if items[position] == {
-            .Struct(definition) -> {
-                if ast_name_text(ast_names, definition.name) == name {
-                    return sema_lazy_param_flags(type_table, type_delta, ast_names, definition.type_params, sema_lazy_struct_wire(type_table, ^type_delta, ast_names, tables, definition, false))
-                }
-            }
-            .Enum(definition) -> {
-                if ast_name_text(ast_names, definition.name) == name {
-                    return sema_lazy_param_flags(type_table, type_delta, ast_names, definition.type_params, sema_lazy_enum_wire(type_table, ^type_delta, definition))
-                }
-            }
-            .Func(_) | .Distinct(_) | .TypeAlias(_) | .UnitFamily(_) | .Trait(_) | .Impl(_) | .Const(_) | .Test(_) | .Module(_) | .Comptime(_) -> {}
-        }
-        position += 1
-    }
-    None
-}
-
-priv sema_lazy_param_flags: fn(type_table: Interner, type_delta: [InternerDelta], ast_names: NameTable, params: [TypeParam], wire: [TypeID]) -> [Bool]? {
-    if params.len() == 0 { return None }
-    ^flags: [Bool]{}
-    loop param in params {
-        ^mentioned: false
-        pname: ast_name_text(ast_names, param.name)
-        loop ty in wire {
-            if sema_type_mentions_parameter(type_table, type_delta, ty, pname) {
-                mentioned = true
-                break
-            }
-        }
-        flags.push(mentioned)
-    }
-    Val(flags)
-}
-
 priv sema_lazy_impl_flags: fn(facts: SemaDeriveItemIndex, type_name_value: String, trait_name: String) -> Int {
     slot: name_pair_find_slot(facts.keys, type_name_value, trait_name) ?? return 0
     facts.impl_flags.get(slot) ?? 0
@@ -419,128 +211,61 @@ priv sema_lazy_written: fn(flags: Int) -> Bool { flags == 1 || flags == 3 }
 
 priv sema_lazy_generated: fn(flags: Int) -> Bool { flags >= 2 }
 
-priv sema_lazy_derive_span: fn(ast_names: NameTable, derives: [NamedSpan], name_span: Span) -> Span {
+priv sema_lazy_item_name: fn(ast_names: NameTable, item: Item) -> String? {
+    if item == {
+        .Struct(definition) -> {
+            if !ast_struct_is_data(definition) { return None }
+            Val(ast_name_text(ast_names, definition.name))
+        }
+        .Enum(definition) -> Val(ast_name_text(ast_names, definition.name))
+        .Distinct(definition) -> Val(ast_name_text(ast_names, definition.name))
+        .Func(_) | .TypeAlias(_) | .UnitFamily(_) | .Trait(_) | .Impl(_) | .Const(_) | .Test(_) | .Module(_) | .Comptime(_) -> None
+    }
+}
+
+priv sema_lazy_item_has_derive: fn(ast_names: NameTable, item: Item, trait_name: String) -> Bool {
+    if item == {
+        .Struct(definition) -> sema_derive_has_name(ast_names, definition.derives, trait_name)
+        .Enum(definition) -> sema_derive_has_name(ast_names, definition.derives, trait_name)
+        .Distinct(definition) -> sema_derive_has_name(ast_names, definition.derives, trait_name)
+        .Func(_) | .TypeAlias(_) | .UnitFamily(_) | .Trait(_) | .Impl(_) | .Const(_) | .Test(_) | .Module(_) | .Comptime(_) -> false
+    }
+}
+
+priv sema_lazy_derive_span_in: fn(ast_names: NameTable, derives: [NamedSpan], trait_name: String, fallback: Span) -> Span {
     loop entry in derives {
-        if owned_trait_codec(ast_name_text(ast_names, entry.name)) {
+        if ast_name_text(ast_names, entry.name) == trait_name {
             return Span{start: entry.span.start, end: entry.span.end}
         }
     }
-    Span{start: name_span.start, end: name_span.end}
+    Span{start: fallback.start, end: fallback.end}
 }
 
-priv sema_lazy_has_wire_fields: fn(ast_names: NameTable, definition: StructDef) -> Bool {
-    loop field in definition.fields {
-        if ast_name_text(ast_names, field.name) == SEMA_WIRE_ORDER_FIELD { return true }
-    }
-    false
-}
-
-priv sema_lazy_wire_fields: fn(type_table: Interner, type_delta: ^[InternerDelta], ast_names: ^NameTable, tables: ^ASTTables, is_pub: Bool, is_package_pub: Bool, span: Span) -> [Field] {
-    s1: Span{start: span.start, end: span.end}
-    s2: Span{start: span.start, end: span.end}
-    [Field]{
-        Field{
-            is_pub: is_pub,
-            is_package_pub: is_package_pub,
-            name: name_intern(^ast_names, SEMA_WIRE_ORDER_FIELD),
-            name_span: s1,
-            ty: types_syntax(type_table, type_delta, sema_data_object_pairs_type(type_table, ^type_delta)),
-            ty_span: s1,
-            serde_markers: [Marker]{},
-            redact: false,
-            computed: None,
-            default: Val(ast_add_expr_list_lit(^tables, [ExprNode]{}, s1, AST_NODE_GENERATED)),
-            default_ct: None,
-        },
-        Field{
-            is_pub: is_pub,
-            is_package_pub: is_package_pub,
-            name: name_intern(^ast_names, SEMA_WIRE_KNOWN_FIELD),
-            name_span: s2,
-            ty: types_syntax(type_table, type_delta, types_make(type_table, ^type_delta, TypeView.List{element: TYPE_ID_BOOL})),
-            ty_span: s2,
-            serde_markers: [Marker]{},
-            redact: false,
-            computed: None,
-            default: Val(ast_add_expr_list_lit(^tables, [ExprNode]{}, s2, AST_NODE_GENERATED)),
-            default_ct: None,
-        },
+priv sema_lazy_item_derive_span: fn(ast_names: NameTable, item: Item, trait_name: String) -> Span {
+    if item == {
+        .Struct(definition) -> sema_lazy_derive_span_in(ast_names, definition.derives, trait_name, definition.name_span)
+        .Enum(definition) -> sema_lazy_derive_span_in(ast_names, definition.derives, trait_name, definition.name_span)
+        .Distinct(definition) -> sema_lazy_derive_span_in(ast_names, definition.derives, trait_name, definition.name_span)
+        .Func(_) | .TypeAlias(_) | .UnitFamily(_) | .Trait(_) | .Impl(_) | .Const(_) | .Test(_) | .Module(_) | .Comptime(_) -> Span{start: 0, end: 0}
     }
 }
 
-priv sema_lazy_has_secret: fn(definition: StructDef) -> Bool {
-    loop field in definition.fields {
-        if field.computed == None && sema_field_wire_secret(field) { return true }
+priv sema_lazy_item_visibility: fn(item: Item) -> {is_pub: Bool, is_package_pub: Bool} {
+    if item == {
+        .Struct(definition) -> {is_pub: definition.is_pub, is_package_pub: definition.is_package_pub}
+        .Enum(definition) -> {is_pub: definition.is_pub, is_package_pub: definition.is_package_pub}
+        .Distinct(definition) -> {is_pub: definition.is_pub, is_package_pub: definition.is_package_pub}
+        .Func(_) | .TypeAlias(_) | .UnitFamily(_) | .Trait(_) | .Impl(_) | .Const(_) | .Test(_) | .Module(_) | .Comptime(_) -> {is_pub: false, is_package_pub: false}
     }
-    false
 }
 
-priv sema_lazy_decoded_type: fn(type_table: Interner, type_delta: [InternerDelta], ty: TypeID) -> TypeID {
-    if types_view(type_table, type_delta, ty) == .Tagged(marker, inner) {
-        if marker == .User(name) {
-            if name == "Secret" { return inner }
-        }
+priv sema_lazy_item_type_params: fn(item: Item) -> [TypeParam] {
+    if item == {
+        .Struct(definition) -> definition.type_params
+        .Enum(definition) -> definition.type_params
+        .Distinct(_) | .Func(_) | .TypeAlias(_) | .UnitFamily(_) | .Trait(_) | .Impl(_) | .Const(_) | .Test(_) | .Module(_) | .Comptime(_) -> [TypeParam]{}
     }
-    TypeID{id: ty.id}
 }
-
-priv sema_lazy_slot_type: fn(type_table: Interner, type_delta: ^[InternerDelta], ty: TypeID) -> TypeID {
-    owned: sema_lazy_decoded_type(type_table, type_delta, ty)
-    if types_view(type_table, type_delta, owned) == .Option(_) { return owned }
-    types_make(type_table, ^type_delta, TypeView.Option{inner: owned})
-}
-
-priv sema_lazy_codec_params: fn(type_table: Interner, type_delta: [InternerDelta], ast_names: NameTable, params: [TypeParam], wire_types: [TypeID], encode: Bool, decode: Bool) -> [TypeParam] {
-    ^out: [TypeParam]{}
-    loop param in params {
-        ^bounds: [loop b in param.bounds { "{b}" }]
-        ^reaches_wire: false
-        pname: ast_name_text(ast_names, param.name)
-        loop ty in wire_types {
-            if sema_type_mentions_parameter(type_table, type_delta, ty, pname) {
-                reaches_wire = true
-                break
-            }
-        }
-        if reaches_wire && encode && !bounds.contains("Encode") { bounds.push("Encode") }
-        if reaches_wire && decode && !bounds.contains("Decode") { bounds.push("Decode") }
-        out.push(TypeParam{name: Name{id: param.name.id}, name_span: Span{start: param.name_span.start, end: param.name_span.end}, bounds: bounds.move(), prep: None})
-    }
-    out
-}
-
-priv sema_lazy_clone_type_params: fn(params: [TypeParam]) -> [TypeParam] {
-    [loop param in params {
-        TypeParam{name: Name{id: param.name.id}, name_span: Span{start: param.name_span.start, end: param.name_span.end}, bounds: [loop b in param.bounds { "{b}" }], prep: None}
-    }]
-}
-
-priv sema_lazy_struct_wire: fn(type_table: Interner, type_delta: ^[InternerDelta], ast_names: NameTable, tables: ASTTables, definition: StructDef, include_computed: Bool) -> [TypeID] {
-    ^out: [TypeID]{}
-    loop field in definition.fields {
-        if (include_computed || field.computed == None) && !sema_field_wire_drops(ast_names, tables, field, true) {
-            out.push(types_intern_syntax(type_table, ^type_delta, field.ty))
-        }
-    }
-    out
-}
-
-priv sema_lazy_enum_wire: fn(type_table: Interner, type_delta: ^[InternerDelta], definition: EnumDef) -> [TypeID] {
-    ^out: [TypeID]{}
-    loop shared in definition.fields { out.push(types_intern_syntax(type_table, ^type_delta, shared.ty)) }
-    loop variant in definition.variants {
-        if variant.payload == {
-            .Unit -> {}
-            .Single(ty, _) -> { out.push(types_intern_syntax(type_table, ^type_delta, ty)) }
-            .Named(fields) -> {
-                loop field in fields { out.push(types_intern_syntax(type_table, ^type_delta, field.ty)) }
-            }
-        }
-    }
-    out
-}
-
-priv sema_lazy_decode_span: fn(span: Span) -> Span { Span{start: span.end, end: span.end} }
 
 priv sema_lazy_target_type: fn(type_table: Interner, type_delta: ^[InternerDelta], ast_names: NameTable, name: String, params: [TypeParam]) -> TypeID {
     if params.len() == 0 { return types_make(type_table, ^type_delta, TypeView.Named{name: "{name}"}) }
@@ -548,1594 +273,513 @@ priv sema_lazy_target_type: fn(type_table: Interner, type_delta: ^[InternerDelta
     types_make(type_table, ^type_delta, TypeView.Apply{name: "{name}", args: args})
 }
 
-priv sema_lazy_param: fn(type_table: Interner, type_delta: [InternerDelta], ast_names: ^NameTable, name: String, ty: TypeID, span: Span) -> Param {
-    s: Span{start: span.start, end: span.end}
-    Param{convention: AccessConvention.Read, root: false, name: name_intern(^ast_names, name), name_span: s, public_label: None, zone: ParamZone.Either, ty: types_syntax(type_table, type_delta, ty), ty_span: s, default: None, variadic: false, variadic_bound_list: None, declared_view_from_names: None, declared_footprint: None}
-}
-
-priv sema_lazy_method: fn(type_table: Interner, type_delta: [InternerDelta], ast_names: ^NameTable, name: String, type_params: ^^[TypeParam], params: ^^[Param], return_type: TypeID, span: Span) -> Func {
-    s: Span{start: span.start, end: span.end}
-    ^function: ast_func(name_intern(^ast_names, name), s, s)
-    function.type_params = type_params.move()
-    function.params = params.move()
-    function.return_type = Val(types_syntax(type_table, type_delta, return_type))
-    function.return_type_span = Val(s)
-    function.compiler_generated = true
-    function
-}
-
-priv sema_lazy_impl: fn(ast_names: ^NameTable, type_name_value: String, trait_name: String, methods: ^^[Func], is_pub: Bool, is_package_pub: Bool, span: Span) -> Item {
-    ^visible: methods.move()
-    loop index in 0..<visible.len() {
-        visible[index].is_pub = is_pub
-        visible[index].is_package_pub = is_package_pub
+priv sema_lazy_item_wire_types: fn(type_table: Interner, type_delta: ^[InternerDelta], ast_names: NameTable, item: Item) -> [TypeID] {
+    ^out: [TypeID]{}
+    if item == {
+        .Struct(definition) -> {
+            loop field in definition.fields {
+                if sema_field_is_synthetic(ast_name_text(ast_names, field.name)) { skip }
+                out.push(types_intern_syntax(type_table, ^type_delta, field.ty))
+            }
+        }
+        .Enum(definition) -> {
+            loop shared in definition.fields {
+                out.push(types_intern_syntax(type_table, ^type_delta, shared.ty))
+            }
+            loop variant in definition.variants {
+                if variant.payload == {
+                    .Unit -> {}
+                    .Single(ty, _) -> out.push(types_intern_syntax(type_table, ^type_delta, ty))
+                    .Named(fields) -> {
+                        loop field in fields { out.push(types_intern_syntax(type_table, ^type_delta, field.ty)) }
+                    }
+                }
+            }
+        }
+        .Distinct(definition) -> {
+            out.push(types_intern_syntax(type_table, ^type_delta, definition.base))
+        }
+        .Func(_) | .TypeAlias(_) | .UnitFamily(_) | .Trait(_) | .Impl(_) | .Const(_) | .Test(_) | .Module(_) | .Comptime(_) -> {}
     }
-    s: Span{start: span.start, end: span.end}
-    Item.Impl{value: ImplDef{span: s, type_name: name_intern(^ast_names, type_name_value), type_span: s, trait_name: name_intern(^ast_names, trait_name), trait_span: Val(s), operator_rhs: None, operator_marker: None, methods: visible.move(), delegation_field: name_empty(), assoc_type_impls: [NamedType]{}, constants: [ImplConstValue]{}, is_generated_serde: true, os_target: name_empty()}}
+    out
 }
 
-priv sema_lazy_read_method: fn(type_table: Interner, type_delta: ^[InternerDelta], ast_names: ^NameTable, params: [TypeParam], target: TypeID, span: Span, decode_shape: SemaDecodeShape) -> Func {
-    ^read_params: sema_lazy_clone_type_params(params)
-    s: Span{start: span.start, end: span.end}
-    read_params.push(TypeParam{name: name_intern(^ast_names, SEMA_LAZY_DERIVE_SOURCE_PARAM), name_span: s, bounds: [String]{core_role_owner(CORE_ROLE_TYPED_DECODE_SOURCE)}, prep: None})
-    ^reader: sema_lazy_param(type_table, type_delta, ^ast_names, SEMA_LAZY_DERIVE_READER_PARAM, types_make(type_table, ^type_delta, TypeView.Named{name: SEMA_LAZY_DERIVE_SOURCE_PARAM}), s)
-    reader.convention = AccessConvention.Write
-    err_ty: sema_data_decode_error(type_table, ^type_delta, decode_shape)
-    ret_ty: sema_data_result(type_table, ^type_delta, target, err_ty)
-    sema_lazy_method(type_table, type_delta, ^ast_names, "__read", ^^read_params, [Param]{reader}, ret_ty, Span{start: span.end + 1, end: span.end + 1})
-}
-
-priv sema_lazy_struct_streams: fn(ast_names: NameTable, tables: ASTTables, definition: StructDef, items: [Item]) -> Bool {
-    if sema_lazy_has_wire_fields(ast_names, definition) { return false }
-    loop field in definition.fields {
-        if field.computed == None && (sema_field_wire_flattens(tables, field) || sema_field_wire_secret(field)) {
-            return false
+priv sema_lazy_rewrite_decode_error: fn(type_table: Interner, type_delta: ^[InternerDelta], ty: TypeID, decode_shape: SemaDecodeShape) -> TypeID {
+    if decode_shape == SemaDecodeShape.FieldList { return ty }
+    if types_view(type_table, type_delta, ty) == .Result(ok, err) {
+        if types_view(type_table, type_delta, err) == .List(inner) && types_view(type_table, type_delta, inner) == .Named("FieldError") {
+            err_ty: sema_data_decode_error(type_table, ^type_delta, decode_shape)
+            return types_make(type_table, ^type_delta, TypeView.Result{ok: ok, err: err_ty})
         }
     }
-    sema_lazy_migration_plans(ast_names, definition, items).len() == 0
+    ty
 }
 
-priv sema_lazy_struct_encode_header: fn(type_table: Interner, type_delta: ^[InternerDelta], ast_names: ^NameTable, tables: ASTTables, definition: StructDef, span: Span) -> Item {
-    wire: sema_lazy_struct_wire(type_table, ^type_delta, ast_names, tables, definition, true)
-    params: sema_lazy_codec_params(type_table, type_delta, ast_names, definition.type_params, wire, true, false)
-    dyn_ty: sema_dyn_type(type_table, ^type_delta)
-    self_ty: types_make(type_table, ^type_delta, TypeView.Named{name: ""})
-    self_p: sema_lazy_param(type_table, type_delta, ^ast_names, "self", self_ty, span)
-    enc_params: sema_lazy_clone_type_params(params)
-    method: sema_lazy_method(type_table, type_delta, ^ast_names, "encode", ^^enc_params, [Param]{self_p}, dyn_ty, span)
-    ^methods: [Func]{method}
-    if sema_lazy_has_secret(definition) {
-        self_p2: sema_lazy_param(type_table, type_delta, ^ast_names, "self", self_ty, span)
-        stored_params: sema_lazy_clone_type_params(params)
-        methods.push(sema_lazy_method(type_table, type_delta, ^ast_names, "encode_stored", ^^stored_params, [Param]{self_p2}, dyn_ty, Span{start: span.end + 2, end: span.end + 2}))
+priv sema_lazy_collect_registered: fn(type_table: Interner, type_delta: ^[InternerDelta], ast_names: ^NameTable, items: ^[Item], item_index: Int, decl_name: String, trait_name: String, span: Span, decode_shape: SemaDecodeShape, expanded: ^^[Item], generated: ^[Item]) {
+    vis: sema_lazy_item_visibility(items[item_index])
+    type_params: sema_lazy_item_type_params(items[item_index])
+    wire_types: sema_lazy_item_wire_types(type_table, ^type_delta, ast_names, items[item_index])
+    owner_type: sema_lazy_target_type(type_table, ^type_delta, ast_names, decl_name, type_params)
+    ^methods: [Func]{}
+    ^helper_offset: 0
+    loop item in expanded.move() {
+        if item == {
+            .Struct(extra) -> {
+                if ast_name_text(ast_names, extra.name) == decl_name {
+                    if items[item_index].in_place() == .Struct(target_def) {
+                        loop extra_field in extra.fields {
+                            extra_name: ast_name_text(ast_names, extra_field.name)
+                            ^exists: false
+                            loop existing in target_def.fields {
+                                if ast_name_text(ast_names, existing.name) == extra_name {
+                                    exists = true
+                                    break
+                                }
+                            }
+                            if !exists {
+                                ^added: extra_field
+                                added.is_pub = vis.is_pub
+                                added.is_package_pub = vis.is_package_pub
+                                target_def.fields.push(added)
+                            }
+                        }
+                    }
+                } else {
+                    generated.push(Item.Struct{value: extra})
+                }
+            }
+            .Impl(definition) -> {
+                if ast_name_text(ast_names, definition.trait_name) == trait_name {
+                    loop function in definition.methods {
+                        ^method: function
+                        method.is_pub = vis.is_pub
+                        method.is_package_pub = vis.is_package_pub
+                        method.compiler_generated = true
+                        method_span: Span{start: span.end + methods.len(), end: span.end + methods.len()}
+                        method.span = method_span
+                        method.name_span = method_span
+                        loop param_index in 0..<method.params.len() {
+                            ty_id: types_intern_syntax(type_table, ^type_delta, method.params[param_index].ty)
+                            method.params[param_index].ty = types_syntax(type_table, type_delta, sema_derive_replace_provider_type(type_table, ^type_delta, ty_id, decl_name, owner_type))
+                            method.params[param_index].ty_span = method_span
+                        }
+                        if method.return_type == .Val(return_type) {
+                            ret_id: types_intern_syntax(type_table, ^type_delta, return_type)
+                            replaced: sema_derive_replace_provider_type(type_table, ^type_delta, ret_id, decl_name, owner_type)
+                            rewritten: sema_lazy_rewrite_decode_error(type_table, ^type_delta, replaced, decode_shape)
+                            method.return_type = Val(types_syntax(type_table, type_delta, rewritten))
+                            method.return_type_span = Val(method_span)
+                        }
+                        if type_params.len() > 0 {
+                            ^combined: [TypeParam]{}
+                            loop tp in type_params {
+                                ^bounds: [loop b in tp.bounds { "{b}" }]
+                                pname: ast_name_text(ast_names, tp.name)
+                                ^reaches: false
+                                loop wt in wire_types {
+                                    if sema_type_mentions_parameter(type_table, type_delta, wt, pname) {
+                                        reaches = true
+                                        break
+                                    }
+                                }
+                                if reaches && !bounds.contains(trait_name) { bounds.push("{trait_name}") }
+                                combined.push(TypeParam{name: Name{id: tp.name.id}, name_span: method_span, bounds: bounds.move(), prep: None})
+                            }
+                            loop existing_tp in method.type_params { combined.push(existing_tp) }
+                            method.type_params = combined.move()
+                        }
+                        methods.push(method)
+                    }
+                } else {
+                    generated.push(Item.Impl{value: definition})
+                }
+            }
+            .Func(helper) -> {
+                ^emitted: helper
+                emitted.compiler_generated = true
+                hspan: Span{start: span.start + helper_offset, end: span.start + helper_offset}
+                helper_offset += 1
+                emitted.span = hspan
+                emitted.name_span = hspan
+                generated.push(Item.Func{value: emitted})
+            }
+            .Enum(_) | .Distinct(_) | .TypeAlias(_) | .UnitFamily(_) | .Trait(_) | .Const(_) | .Test(_) | .Module(_) | .Comptime(_) -> {
+                generated.push(item)
+            }
+        }
     }
-    sema_lazy_impl(^ast_names, ast_name_text(ast_names, definition.name), "Encode", ^^methods, definition.is_pub, definition.is_package_pub, span)
-}
-
-priv sema_lazy_struct_decode_header: fn(type_table: Interner, type_delta: ^[InternerDelta], ast_names: ^NameTable, tables: ASTTables, definition: StructDef, items: [Item], span: Span, decode_shape: SemaDecodeShape) -> Item {
-    wire: sema_lazy_struct_wire(type_table, ^type_delta, ast_names, tables, definition, false)
-    params: sema_lazy_codec_params(type_table, type_delta, ast_names, definition.type_params, wire, false, true)
-    target: sema_lazy_target_type(type_table, ^type_delta, ast_names, ast_name_text(ast_names, definition.name), definition.type_params)
-    dyn_ty: sema_dyn_type(type_table, ^type_delta)
-    err_ty: sema_data_decode_error(type_table, ^type_delta, decode_shape)
-    ret_ty: sema_data_result(type_table, ^type_delta, target, err_ty)
-    tree_p: sema_lazy_param(type_table, type_delta, ^ast_names, "tree", dyn_ty, span)
-    dec_params: sema_lazy_clone_type_params(params)
-    method: sema_lazy_method(type_table, type_delta, ^ast_names, "decode", ^^dec_params, [Param]{tree_p}, ret_ty, sema_lazy_decode_span(span))
-    ^methods: [Func]{method}
-    if sema_lazy_struct_streams(ast_names, tables, definition, items) {
-        methods.push(sema_lazy_read_method(type_table, ^type_delta, ^ast_names, params, target, span, decode_shape))
+    if methods.len() > 0 {
+        s: Span{start: span.start, end: span.end}
+        generated.push(Item.Impl{value: ImplDef{span: s, type_name: name_intern(^ast_names, decl_name), type_span: s, trait_name: name_intern(^ast_names, trait_name), trait_span: Val(s), operator_rhs: None, operator_marker: None, methods: methods.move(), delegation_field: name_empty(), assoc_type_impls: [NamedType]{}, constants: [ImplConstValue]{}, is_lazy_derive: true, os_target: name_empty()}})
     }
-    if sema_lazy_has_secret(definition) {
-        tree_p2: sema_lazy_param(type_table, type_delta, ^ast_names, "tree", dyn_ty, span)
-        stored_params: sema_lazy_clone_type_params(params)
-        methods.push(sema_lazy_method(type_table, type_delta, ^ast_names, "decode_stored", ^^stored_params, [Param]{tree_p2}, ret_ty, Span{start: span.end + 3, end: span.end + 3}))
-    }
-    sema_lazy_impl(^ast_names, ast_name_text(ast_names, definition.name), "Decode", ^^methods, definition.is_pub, definition.is_package_pub, span)
-}
-
-// The key an enum's case name rides under: the key of `tag: .Field("kind")`
-// or the tag key of `tag: .Adjacent("t", "c")`.
-priv sema_lazy_enum_tag: fn(ast_names: NameTable, tables: ASTTables, definition: EnumDef) -> String? {
-    marker: marker_find(definition.type_markers, NAME_MARKER_CODABLE) ?? return None
-    if sema_lazy_enum_adjacent(ast_names, tables, definition) == .Val(keys) { return Val("{keys[0]}") }
-    marker_option_variant_string(ast_names, tables, tables, definition.type_markers[marker], NAME_CODABLE_TAG, NAME_FIELD)
-}
-
-// The tag and content keys of `tag: .Adjacent("t", "c")`; the marker checks
-// both are written, distinct strings.
-priv sema_lazy_enum_adjacent: fn(ast_names: NameTable, tables: ASTTables, definition: EnumDef) -> [String]? {
-    marker: marker_find(definition.type_markers, NAME_MARKER_CODABLE) ?? return None
-    keys: marker_option_variant_strings(ast_names, tables, tables, definition.type_markers[marker], NAME_CODABLE_TAG, "Adjacent") ?? return None
-    if keys.len() != 2 { return None }
-    Val(keys)
-}
-
-priv sema_lazy_enum_untagged: fn(tables: ASTTables, definition: EnumDef) -> Bool {
-    marker: marker_find(definition.type_markers, NAME_MARKER_CODABLE) ?? return false
-    marker_option_word(tables, tables, definition.type_markers[marker], NAME_CODABLE_TAG) == Val(NAME_KW_NONE)
-}
-
-priv sema_lazy_enum_streams: fn(ast_names: NameTable, tables: ASTTables, definition: EnumDef) -> Bool {
-    if sema_lazy_enum_tag(ast_names, tables, definition) != None || sema_lazy_enum_untagged(tables, definition) {
-        return false
-    }
-    style: sema_checked_rename_case(ast_names, tables, tables, definition.serde_markers)
-    ^keys: [String]{}
-    loop variant in definition.variants {
-        if variant.payload != .Unit { keys.push(sema_lazy_variant_key(ast_names, tables, variant, style)) }
-    }
-    keys.sort()
-    loop position in 1..<keys.len() {
-        if keys[position - 1] == keys[position] { return false }
-    }
-    true
-}
-
-priv sema_lazy_enum_encode_header: fn(type_table: Interner, type_delta: ^[InternerDelta], ast_names: ^NameTable, definition: EnumDef, encode: Bool, decode: Bool, span: Span) -> Item {
-    wire: sema_lazy_enum_wire(type_table, ^type_delta, definition)
-    params: sema_lazy_codec_params(type_table, type_delta, ast_names, definition.type_params, wire, encode, decode)
-    dyn_ty: sema_dyn_type(type_table, ^type_delta)
-    self_ty: types_make(type_table, ^type_delta, TypeView.Named{name: ""})
-    self_p: sema_lazy_param(type_table, type_delta, ^ast_names, "self", self_ty, span)
-    method: sema_lazy_method(type_table, type_delta, ^ast_names, "encode", ^^params, [Param]{self_p}, dyn_ty, span)
-    sema_lazy_impl(^ast_names, ast_name_text(ast_names, definition.name), "Encode", [Func]{method}, definition.is_pub, definition.is_package_pub, span)
-}
-
-priv sema_lazy_enum_decode_header: fn(type_table: Interner, type_delta: ^[InternerDelta], ast_names: ^NameTable, tables: ASTTables, definition: EnumDef, encode: Bool, decode: Bool, span: Span, decode_shape: SemaDecodeShape) -> Item {
-    wire: sema_lazy_enum_wire(type_table, ^type_delta, definition)
-    params: sema_lazy_codec_params(type_table, type_delta, ast_names, definition.type_params, wire, encode, decode)
-    target: sema_lazy_target_type(type_table, ^type_delta, ast_names, ast_name_text(ast_names, definition.name), definition.type_params)
-    dyn_ty: sema_dyn_type(type_table, ^type_delta)
-    err_ty: sema_data_decode_error(type_table, ^type_delta, decode_shape)
-    ret_ty: sema_data_result(type_table, ^type_delta, target, err_ty)
-    tree_p: sema_lazy_param(type_table, type_delta, ^ast_names, "tree", dyn_ty, span)
-    dec_params: sema_lazy_clone_type_params(params)
-    method: sema_lazy_method(type_table, type_delta, ^ast_names, "decode", ^^dec_params, [Param]{tree_p}, ret_ty, sema_lazy_decode_span(span))
-    ^methods: [Func]{method}
-    if sema_lazy_enum_streams(ast_names, tables, definition) {
-        methods.push(sema_lazy_read_method(type_table, ^type_delta, ^ast_names, params, target, span, decode_shape))
-    }
-    sema_lazy_impl(^ast_names, ast_name_text(ast_names, definition.name), "Decode", ^^methods, definition.is_pub, definition.is_package_pub, span)
-}
-
-priv sema_lazy_distinct_header: fn(type_table: Interner, type_delta: ^[InternerDelta], ast_names: ^NameTable, definition: DistinctDef, trait_name: String, span: Span, decode_shape: SemaDecodeShape) -> Item {
-    tname: ast_name_text(ast_names, definition.name)
-    if trait_name == "Encode" {
-        dyn_ty: sema_dyn_type(type_table, ^type_delta)
-        self_ty: types_make(type_table, ^type_delta, TypeView.Named{name: ""})
-        self_p: sema_lazy_param(type_table, type_delta, ^ast_names, "self", self_ty, span)
-        method: sema_lazy_method(type_table, type_delta, ^ast_names, "encode", [TypeParam]{}, [Param]{self_p}, dyn_ty, span)
-        return sema_lazy_impl(^ast_names, tname, "Encode", [Func]{method}, definition.is_pub, definition.is_package_pub, span)
-    }
-    target: types_make(type_table, ^type_delta, TypeView.Named{name: "{tname}"})
-    dyn_ty: sema_dyn_type(type_table, ^type_delta)
-    err_ty: sema_data_decode_error(type_table, ^type_delta, decode_shape)
-    ret_ty: sema_data_result(type_table, ^type_delta, target, err_ty)
-    tree_p: sema_lazy_param(type_table, type_delta, ^ast_names, "tree", dyn_ty, span)
-    method: sema_lazy_method(type_table, type_delta, ^ast_names, "decode", [TypeParam]{}, [Param]{tree_p}, ret_ty, sema_lazy_decode_span(span))
-    read_m: sema_lazy_read_method(type_table, ^type_delta, ^ast_names, [TypeParam]{}, target, span, decode_shape)
-    sema_lazy_impl(^ast_names, tname, "Decode", [Func]{method, read_m}, definition.is_pub, definition.is_package_pub, span)
 }
 
 // ---------------------------------------------------------------------------
-// Migration helpers (bodies expanded from Core/Encoding/Codable.jet).
+// Standard TypeInfo builder for lazy derive providers.
 
-// Whether `items` declares an `impl <to_ty>.From(<from_ty>)` (inline on the
-// target struct/enum, as a top-level `impl` block, or lowered to a failure
-// conversion function). Returns `Val(lowered_name)` for a lowered function,
-// `Val("")` for a type-level `From.from` method, or `None` when absent.
-priv sema_lazy_from_conversion_fn: fn(ast_names: NameTable, items: [Item], from_ty: String, to_ty: String) -> String? {
-    if from_ty == "" || to_ty == "" { return None }
-    lowered: sema_failure_declared_conversion_name(sema_error_conversion_leaf(from_ty), sema_error_conversion_leaf(to_ty))
+priv sema_lazy_marker_expr_value: fn(ast_names: NameTable, tables: ASTTables, expression: ExprNode) -> CtValue {
+    if ast_expr_kind(tables, expression) == {
+        .Str -> {
+            parts: ast_view_owned(ast_expr_str(tables, expression).parts)
+            ^out: ""
+            loop part in parts {
+                if part == .Lit(text) { out = "{out}{ast_name_text(ast_names, text)}" }
+            }
+            CtValue.Str{value: out}
+        }
+        .Int -> CtValue.Int{value: ast_expr_int(tables, expression).value}
+        .Bool -> CtValue.Bool{value: ast_expr_bool(tables, expression).value}
+        .Ident -> CtValue.Str{value: ast_name_text(ast_names, ast_expr_ident(tables, expression).name)}
+        .EnumLit -> {
+            ev: ast_expr_enum_lit(tables, expression)
+            ^args: [CtEnumArg]{}
+            loop raw_arg in ast_view_owned(ev.args) {
+                if raw_arg == {
+                    .Positional(inner) -> args.push(CtEnumArg{label: None, value: sema_lazy_marker_expr_value(ast_names, tables, inner)})
+                    .Named(label, inner) -> args.push(CtEnumArg{label: Val(ast_name_text(ast_names, label)), value: sema_lazy_marker_expr_value(ast_names, tables, inner)})
+                }
+            }
+            CtValue.Enum{type_name: ast_name_text(ast_names, ev.type_name), variant: ast_name_text(ast_names, ev.variant), args: args}
+        }
+        .StrMatchLit | .BinMatchLit | .Float | .Unit | .Char | .ListLit | .MemberSpread | .Spread | .MapLit | .Index | .Slice | .Range | .Call | .Unary | .Binary | .CompareChain | .UnitLit | .Deref | .RawOf | .Copy | .Place | .Field | .OptField | .MethodCall | .OptMethodCall | .StructLit | .TypedLit | .Tainted | .Present | .Absent | .Todo | .NoElse | .PatternTest | .Ok | .Err | .Try | .OrFallback | .If | .TupleLit | .Lambda | .CallValue | .PtrFromAddr | .ComptimeName | .Paren | .Pipe | .TypeValue -> CtValue.Unit
+    }
+}
+
+priv sema_lazy_marker_infos: fn(ast_names: NameTable, tables: ASTTables, markers: [Marker]) -> [CtValue] {
+    ^out: [CtValue]{}
+    loop marker in markers {
+        if marker.negated { skip }
+        ^args: [CtValue]{}
+        loop index in 0..<marker.args.len() {
+            label: if index < marker.arg_labels.len() && marker.arg_labels[index] == .Val(written) { ast_name_text(ast_names, written.name) } else { "" }
+            val: if marker.args[index] == .Expr(expr) { sema_lazy_marker_expr_value(ast_names, tables, expr) } else { CtValue.Unit }
+            args.push(CtValue.Struct{
+                type_name: "MarkerArgInfo",
+                fields: [NamedCtValue]{
+                    NamedCtValue{name: "name", value: CtValue.Str{value: label}},
+                    NamedCtValue{name: "value", value: val},
+                },
+            })
+        }
+        out.push(CtValue.Struct{
+            type_name: "MarkerInfo",
+            fields: [NamedCtValue]{
+                NamedCtValue{name: "name", value: CtValue.Str{value: ast_name_text(ast_names, marker.name)}},
+                NamedCtValue{name: "args", value: CtValue.List{values: args}},
+            },
+        })
+    }
+    out
+}
+
+priv sema_lazy_field_info: fn(type_table: Interner, type_delta: ^[InternerDelta], ast_names: NameTable, tables: ASTTables, field: Field, index: Int, heads: [SemaTypeIDHead], expr_handles: ^[ExprNode]) -> CtValue {
+    ty_id: types_intern_syntax(type_table, ^type_delta, field.ty)
+    default_val: if field.default == .Val(expr) {
+        handle_idx: expr_handles.len()
+        expr_handles.push(expr)
+        fallible: ast_expr_kind(tables, expr) == .Try
+        inner_idx: if fallible {
+            inner_h: expr_handles.len()
+            expr_handles.push(ast_expr_try(tables, expr).value)
+            inner_h
+        } else { handle_idx }
+        CtValue.Present{value: CtValue.Struct{
+            type_name: "DefaultInfo",
+            fields: [NamedCtValue]{
+                NamedCtValue{name: "expr", value: CtValue.Int{value: handle_idx}},
+                NamedCtValue{name: "fallible", value: CtValue.Bool{value: fallible}},
+                NamedCtValue{name: "inner_expr", value: CtValue.Int{value: inner_idx}},
+            },
+        }}
+    } else {
+        CtValue.Failed{report: CtReport.Clean{ty: Type.Named{name: "Void"}}}
+    }
+    fallible_computed: if field.computed == .Val(expr) { ast_expr_kind(tables, expr) == .Try } else { false }
+    CtValue.Struct{
+        type_name: "FieldInfo",
+        fields: [NamedCtValue]{
+            NamedCtValue{name: "name", value: CtValue.Str{value: ast_name_text(ast_names, field.name)}},
+            NamedCtValue{name: "type", value: sema_derive_type_id(heads, ty_id, type_table, ^type_delta)},
+            NamedCtValue{name: "is_pub", value: CtValue.Bool{value: field.is_pub}},
+            NamedCtValue{name: "index", value: CtValue.Int{value: index}},
+            NamedCtValue{name: "markers", value: CtValue.List{values: sema_lazy_marker_infos(ast_names, tables, field.serde_markers)}},
+            NamedCtValue{name: "default", value: default_val},
+            NamedCtValue{name: "computed", value: CtValue.Bool{value: field.computed != None}},
+            NamedCtValue{name: "fallible_computed", value: CtValue.Bool{value: fallible_computed}},
+        },
+    }
+}
+
+priv sema_lazy_local_heads: fn(type_table: Interner, type_delta: ^[InternerDelta], ast_names: NameTable, items: [Item]) -> [SemaTypeIDHead] {
+    ^heads: [SemaTypeIDHead]{}
     loop item in items {
         if item == {
-            .Func(function) -> {
-                if ast_name_text(ast_names, function.name) == lowered { return Val(lowered) }
+            .Struct(definition) -> {
+                name: ast_name_text(ast_names, definition.name)
+                field_names: [loop f in definition.fields { ast_name_text(ast_names, f.name) }]
+                heads.push(SemaTypeIDHead{written: "{name}", identity: "{name}", name: Val("{name}"), params: [loop tp in definition.type_params { ast_name_text(ast_names, tp.name) }], kind: "Struct", field_names: field_names, base: type_none()})
             }
+            .Enum(definition) -> {
+                name: ast_name_text(ast_names, definition.name)
+                heads.push(SemaTypeIDHead{written: "{name}", identity: "{name}", name: Val("{name}"), params: [loop tp in definition.type_params { ast_name_text(ast_names, tp.name) }], kind: "Enum", field_names: [String]{}, base: type_none()})
+            }
+            .Distinct(definition) -> {
+                name: ast_name_text(ast_names, definition.name)
+                base_id: types_intern_syntax(type_table, ^type_delta, definition.base)
+                heads.push(SemaTypeIDHead{written: "{name}", identity: "{name}", name: Val("{name}"), params: [String]{}, kind: "Distinct", field_names: [String]{}, base: base_id})
+            }
+            .Func(_) | .TypeAlias(_) | .UnitFamily(_) | .Trait(_) | .Impl(_) | .Const(_) | .Test(_) | .Module(_) | .Comptime(_) -> {}
+        }
+    }
+    heads
+}
+
+priv sema_lazy_item_traits: fn(ast_names: NameTable, items: [Item], decl_name: String) -> [CtValue] {
+    ^seen: [String]{}
+    loop item in items {
+        if item == {
             .Impl(definition) -> {
-                if definition.trait_name != name_empty() && owned_trait_conversion(ast_name_text(ast_names, definition.trait_name)) && definition.operator_rhs == .Val(source) && ast_name_text(ast_names, definition.type_name) == to_ty && type_name(source) == from_ty {
-                    return Val("")
+                if ast_name_text(ast_names, definition.type_name) == decl_name && definition.trait_name != name_empty() {
+                    tn: ast_name_text(ast_names, definition.trait_name)
+                    if !seen.contains(tn) { seen.push(tn) }
                 }
             }
             .Struct(definition) -> {
-                if ast_name_text(ast_names, definition.name) == to_ty {
-                    loop block in definition.trait_impls {
-                        if owned_trait_conversion(ast_name_text(ast_names, block.trait_name)) && block.operator_rhs == .Val(source) && type_name(source) == from_ty {
-                            return Val("")
-                        }
+                if ast_name_text(ast_names, definition.name) == decl_name {
+                    loop b in definition.trait_impls {
+                        tn: ast_name_text(ast_names, b.trait_name)
+                        if !seen.contains(tn) { seen.push(tn) }
+                    }
+                    loop d in definition.derives {
+                        tn: ast_name_text(ast_names, d.name)
+                        if !seen.contains(tn) { seen.push(tn) }
                     }
                 }
             }
             .Enum(definition) -> {
-                if ast_name_text(ast_names, definition.name) == to_ty {
-                    loop block in definition.trait_impls {
-                        if owned_trait_conversion(ast_name_text(ast_names, block.trait_name)) && block.operator_rhs == .Val(source) && type_name(source) == from_ty {
-                            return Val("")
-                        }
+                if ast_name_text(ast_names, definition.name) == decl_name {
+                    loop b in definition.trait_impls {
+                        tn: ast_name_text(ast_names, b.trait_name)
+                        if !seen.contains(tn) { seen.push(tn) }
+                    }
+                    loop d in definition.derives {
+                        tn: ast_name_text(ast_names, d.name)
+                        if !seen.contains(tn) { seen.push(tn) }
                     }
                 }
             }
-            .Distinct(_) | .TypeAlias(_) | .UnitFamily(_) | .Trait(_) | .Const(_) | .Test(_) | .Module(_) | .Comptime(_) -> {}
-        }
-    }
-    None
-}
-
-// The migration plans of a non-generic `#Codable(published)` struct, in item
-// order. Empty (no migration chain) when a `change` has neither an inline
-// `via` helper nor an `impl New.From(Old)` in scope: E0910 reports that plan.
-priv sema_lazy_migration_plans: fn(ast_names: NameTable, definition: StructDef, items: [Item]) -> [SemaMigrationPlan] {
-    if !sema_schema_published(definition) || definition.type_params.len() > 0 { return [SemaMigrationPlan]{} }
-    plans: sema_migration_plans_for(ast_names, items, ast_name_text(ast_names, definition.name))
-    loop plan in plans {
-        loop step in plan.steps {
-            if step.verb == "change" && step.helper == "" && sema_lazy_from_conversion_fn(ast_names, items, step.from_type, step.to_type) == None {
-                return [SemaMigrationPlan]{}
-            }
-        }
-    }
-    plans
-}
-
-priv sema_lazy_migration_current_name: fn(ast_names: NameTable, definition: StructDef, stored: Bool) -> String {
-    tname: ast_name_text(ast_names, definition.name)
-    if stored { return "_jet_serde_stored_decode_current_{tname}" }
-    "_jet_serde_decode_current_{tname}"
-}
-
-priv sema_lazy_migration_walk_name: fn(ast_names: NameTable, definition: StructDef, stored: Bool) -> String {
-    tname: ast_name_text(ast_names, definition.name)
-    if stored { return "_jet_serde_stored_migrate_{tname}" }
-    "_jet_serde_migrate_{tname}"
-}
-
-priv sema_lazy_migration_from_name: fn(tname: String, plan_index: Int, step_index: Int) -> String {
-    "_jet_serde_migrate_from_{tname}_{plan_index}_{step_index}"
-}
-
-// Synthesizes private converter wrappers for `change` steps that omit `via`
-// and convert through an `impl New.From(Old)` in scope.
-priv sema_lazy_migration_from_helpers: fn(type_table: Interner, type_delta: ^[InternerDelta], ast_names: ^NameTable, tables: ^ASTTables, definition: StructDef, items: [Item], plans: [SemaMigrationPlan], span_base: Int, helpers: ^[Item]) {
-    tname: ast_name_text(ast_names, definition.name)
-    ^emitted: 0
-    loop (plan_index, plan) in plans {
-        loop (step_index, step) in plan.steps {
-            if step.verb != "change" || step.helper != "" { skip }
-            lowered_fn: sema_lazy_from_conversion_fn(ast_names, items, step.from_type, step.to_type) ?? skip
-            helper_span: Span{start: span_base + emitted, end: span_base + emitted}
-            emitted += 1
-            from_ty_id: types_intern_syntax(type_table, ^type_delta, sema_migration_type_syntax(step.from_type))
-            to_ty_id: types_intern_syntax(type_table, ^type_delta, sema_migration_type_syntax(step.to_type))
-            old_param: sema_lazy_param(type_table, type_delta, ^ast_names, "old", from_ty_id, helper_span)
-            ^converter: sema_lazy_method(type_table, type_delta, ^ast_names, sema_lazy_migration_from_name(tname, plan_index, step_index), [TypeParam]{}, [Param]{old_param}, to_ty_id, helper_span)
-            old_expr: ast_add_expr_ident(^tables, name_intern(^ast_names, "old"), helper_span, AST_NODE_GENERATED)
-            arg: CallArg{label: None, convention: AccessConvention.Read, expr: old_expr, spread: false, span: helper_span, flags: AST_EMPTY_CALL_ARG_FLAGS}
-            call_expr: if lowered_fn != "" {
-                ast_add_expr_call(^tables, Call{name: name_intern(^ast_names, lowered_fn), name_span: helper_span, type_args: [Type]{}, args: [CallArg]{arg}}, AST_NODE_GENERATED)
-            } else {
-                receiver: ast_add_expr_ident(^tables, name_intern(^ast_names, step.to_type), helper_span, AST_NODE_GENERATED)
-                ast_add_expr_method_call(^tables, receiver, name_intern(^ast_names, "from"), helper_span, [Type]{}, [Type]{}, [CallArg]{arg}, AST_NODE_GENERATED)
-            }
-            converter.body = [StmtNode]{ast_add_stmt_return(^tables, Val(call_expr), helper_span)}
-            helpers.push(Item.Func{value: converter})
-        }
-    }
-}
-
-// The free functions a migrating decode calls besides the binding's own
-// helpers: the current-shape decode, the historical-shape walk (each once
-// more for the storage codec of a struct with a `#Secret` field), and any
-// `From`-based `change` wrappers. Each takes a distinct zero-length synthetic
-// span and `_`-prefixed generated name so no two share a function memory key
-// and none triggers `Jet.UnusedPrivateFn`.
-priv sema_lazy_migration_helpers: fn(type_table: Interner, type_delta: ^[InternerDelta], ast_names: ^NameTable, tables: ^ASTTables, imports: ^SemaDeriveImports, providers: SemaLazyDeriveProviders, definition: StructDef, items: [Item], plans: [SemaMigrationPlan], span: Span) -> [Item] {
-    ^helpers: [Item]{}
-    if plans.len() == 0 { return helpers }
-    base: plans[0].span.start
-    sema_lazy_migration_from_helpers(type_table, ^type_delta, ^ast_names, ^tables, definition, items, plans, base + 4, ^helpers)
-    sema_lazy_migration_codec(type_table, ^type_delta, ^ast_names, ^tables, ^imports, providers, definition, items, plans, false, Span{start: base, end: base}, Span{start: base + 1, end: base + 1}, ^helpers, span)
-    if sema_lazy_has_secret(definition) {
-        sema_lazy_migration_codec(type_table, ^type_delta, ^ast_names, ^tables, ^imports, providers, definition, items, plans, true, Span{start: base + 2, end: base + 2}, Span{start: base + 3, end: base + 3}, ^helpers, span)
-    }
-    helpers
-}
-
-priv sema_lazy_migration_codec: fn(type_table: Interner, type_delta: ^[InternerDelta], ast_names: ^NameTable, tables: ^ASTTables, imports: ^SemaDeriveImports, providers: SemaLazyDeriveProviders, definition: StructDef, items: [Item], plans: [SemaMigrationPlan], stored: Bool, current_span: Span, walk_span: Span, helpers: ^[Item], span: Span) {
-    tname: ast_name_text(ast_names, definition.name)
-    err_ty: sema_data_decode_error(type_table, ^type_delta, providers.decode_shape)
-    named_ty: types_make(type_table, ^type_delta, TypeView.Named{name: "{tname}"})
-    target_res: sema_data_result(type_table, ^type_delta, named_ty, err_ty)
-    dyn_ty: sema_dyn_type(type_table, ^type_delta)
-    tree_p1: sema_lazy_param(type_table, type_delta, ^ast_names, "tree", dyn_ty, span)
-    ^current: sema_lazy_method(type_table, type_delta, ^ast_names, sema_lazy_migration_current_name(ast_names, definition, stored), [TypeParam]{}, [Param]{tree_p1}, target_res, current_span)
-    // Expand current-shape decode body via Decode.Derive (mode: "struct_current").
-    plan: sema_lazy_struct_plan(type_table, ^type_delta, ast_names, tables, definition, items, false)
-    ^handles: [ExprNode]{}
-    cur_target: sema_lazy_struct_decode_info(type_table, ^type_delta, ^ast_names, ^tables, definition, plan, "struct_current", stored, false, span, ^handles)
-    if sema_lazy_expand_template(type_table, ^type_delta, ^ast_names, ^tables, ^imports, providers, "Decode", tname, ^^cur_target, ^^handles) == .Val(cur_body) {
-        current.body = cur_body.body.move()
-    }
-    helpers.push(Item.Func{value: current})
-    walk_res: sema_data_result(type_table, ^type_delta, dyn_ty, err_ty)
-    tree_p2: sema_lazy_param(type_table, type_delta, ^ast_names, "tree", dyn_ty, span)
-    ^walk: sema_lazy_method(type_table, type_delta, ^ast_names, sema_lazy_migration_walk_name(ast_names, definition, stored), [TypeParam]{}, [Param]{tree_p2}, walk_res, walk_span)
-    // Expand migration walk body via Decode.Derive (mode: "migration_walk").
-    walk_target: sema_lazy_migration_walk_info(type_table, ^type_delta, ast_names, tables, definition, plans, stored)
-    if sema_lazy_expand_template(type_table, ^type_delta, ^ast_names, ^tables, ^imports, providers, "Decode", tname, ^^walk_target, [ExprNode]{}) == .Val(walk_body) {
-        walk.body = walk_body.body.move()
-    }
-    helpers.push(Item.Func{value: walk})
-}
-
-priv sema_lazy_migration_walk_info: fn(type_table: Interner, type_delta: ^[InternerDelta], ast_names: NameTable, tables: ASTTables, definition: StructDef, plans: [SemaMigrationPlan], stored: Bool) -> CtValue {
-    tname: ast_name_text(ast_names, definition.name)
-    style: sema_checked_rename_case(ast_names, tables, tables, definition.serde_markers)
-    canonical: sema_migration_canonical_shape(ast_names, tables, definition, plans, stored)
-    // Build per-plan step ops as CtValue lists.
-    ^block_ops: [[CtValue]]{}
-    loop (plan_index, plan) in plans {
-        ^ops: [CtValue]{}
-        loop (step_index, step) in plan.steps {
-            key: sema_migration_json_key(ast_names, tables, definition, style, step.field)
-            if step.verb == {
-                "rename" -> {
-                    to_key: sema_migration_json_key(ast_names, tables, definition, style, step.to)
-                    ops.push(CtValue.Struct{
-                        type_name: "MigrationOpInfo",
-                        fields: [NamedCtValue]{
-                            NamedCtValue{name: "kind", value: CtValue.Str{value: "rename"}},
-                            NamedCtValue{name: "from_key", value: CtValue.Str{value: key}},
-                            NamedCtValue{name: "to_key", value: CtValue.Str{value: to_key}},
-                        },
-                    })
-                }
-                "remove" -> {
-                    ops.push(CtValue.Struct{
-                        type_name: "MigrationOpInfo",
-                        fields: [NamedCtValue]{
-                            NamedCtValue{name: "kind", value: CtValue.Str{value: "remove"}},
-                            NamedCtValue{name: "from_key", value: CtValue.Str{value: key}},
-                        },
-                    })
-                }
-                "add" -> {
-                    ops.push(CtValue.Struct{
-                        type_name: "MigrationOpInfo",
-                        fields: [NamedCtValue]{
-                            NamedCtValue{name: "kind", value: CtValue.Str{value: "add"}},
-                            NamedCtValue{name: "key", value: CtValue.Str{value: key}},
-                            NamedCtValue{name: "helper", value: CtValue.Str{value: "{step.helper}"}},
-                        },
-                    })
-                }
-                "change" -> {
-                    from_ty_id: types_intern_syntax(type_table, ^type_delta, sema_migration_type_syntax(step.from_type))
-                    from_text: sema_lazy_type_spelling(type_table, type_delta, from_ty_id)
-                    helper_name: if step.helper != "" { "{step.helper}" } else { sema_lazy_migration_from_name(tname, plan_index, step_index) }
-                    ops.push(CtValue.Struct{
-                        type_name: "MigrationOpInfo",
-                        fields: [NamedCtValue]{
-                            NamedCtValue{name: "kind", value: CtValue.Str{value: "change"}},
-                            NamedCtValue{name: "key", value: CtValue.Str{value: key}},
-                            NamedCtValue{name: "from_type", value: CtValue.Str{value: from_text}},
-                            NamedCtValue{name: "helper", value: CtValue.Str{value: helper_name}},
-                        },
-                    })
-                }
-                else -> {}
-            }
-        }
-        block_ops.push(^^ops)
-    }
-    // Shapes in reverse order (newest historical shape first), each carrying all ops from index..end.
-    ^shape_rows: [CtValue]{}
-    ^shape_idx: canonical.historical.len() - 1
-    loop shape_idx >= 0 {
-        keys: [loop k in canonical.historical[shape_idx] { CtValue.Str{value: "{k}"} }]
-        ^walked_ops: [CtValue]{}
-        loop step in shape_idx..<block_ops.len() {
-            loop op_val in block_ops[step] {
-                walked_ops.push(sema_lazy_clone_ct_op(op_val))
-            }
-        }
-        shape_rows.push(CtValue.Struct{
-            type_name: "MigrationShapeInfo",
-            fields: [NamedCtValue]{
-                NamedCtValue{name: "key_count", value: CtValue.Int{value: keys.len()}},
-                NamedCtValue{name: "keys", value: CtValue.List{values: keys}},
-                NamedCtValue{name: "ops", value: CtValue.List{values: walked_ops.move()}},
-            },
-        })
-        shape_idx -= 1
-    }
-    CtValue.Struct{
-        type_name: "TypeInfo",
-        fields: [NamedCtValue]{
-            NamedCtValue{name: "name", value: CtValue.Str{value: ast_name_text(ast_names, definition.name)}},
-            NamedCtValue{name: "mode", value: CtValue.Str{value: "migration_walk"}},
-            NamedCtValue{name: "stored", value: CtValue.Bool{value: stored}},
-            NamedCtValue{name: "migration_shapes", value: CtValue.List{values: shape_rows.move()}},
-        },
-    }
-}
-
-priv sema_lazy_clone_ct_op: fn(val: CtValue) -> CtValue {
-    if val == .Struct(tn, fields) {
-        ^out: [NamedCtValue]{}
-        loop f in fields {
-            if f.value == .Str(s) { out.push(NamedCtValue{name: "{f.name}", value: CtValue.Str{value: "{s}"}}) }
-        }
-        return CtValue.Struct{type_name: "{tn}", fields: out.move()}
-    }
-    CtValue.Unit
-}
-
-// ---------------------------------------------------------------------------
-// Plans, default/zero expression helpers, and Seam S1 reflection builders.
-
-priv SemaLazyDefaultSpec: enum {
-    Ct{marker_index: Int, span: Span},
-    NamedEnumLit{type_name: String, variant: Name, variant_span: Span?, args: [EnumLitArg], span: Span, id: Int},
-    Raw{value: ExprNode},
-    // A default written `call()!`: `value` is the whole expression and `call`
-    // the call it marks. A derived decode evaluates `call` itself and files a
-    // failure as a field error, since its own failure rail carries only
-    // field errors.
-    Fallible{value: ExprNode, call: ExprNode},
-}
-
-priv SemaLazyFieldPlan: struct {
-    drops: Bool,
-    drops_stored: Bool,
-    skips: Bool,
-    flattens: Bool,
-    key: String,
-    default_spec: SemaLazyDefaultSpec?,
-}
-
-priv SemaLazyStructPlan: struct {
-    wire: [TypeID],
-    streams: Bool,
-    denies_unknown: Bool,
-    allowed_keys: [String]?,
-    stored_allowed_keys: [String]?,
-    fields: [SemaLazyFieldPlan],
-    // The struct implements the trait that fills the Validate role, so its
-    // decode checks each value it decodes.
-    validates: Bool,
-}
-
-priv SemaLazyEnumPlan: struct {
-    wire: [TypeID],
-    streams: Bool,
-    tag_key: String?,
-    // The content key of `tag: .Adjacent`, under which every payload rides.
-    content_key: String?,
-    untagged: Bool,
-    variant_keys: [String],
-}
-
-priv SemaLazyCodecPlan: enum {
-    Struct{plan: SemaLazyStructPlan},
-    Enum{plan: SemaLazyEnumPlan},
-    Distinct,
-    Empty,
-}
-
-priv sema_lazy_ct_supported: fn(value: CtValue) -> Bool {
-    if value == {
-        .Int(_) | .Float(_) | .Bool(_) | .Char(_) | .Str(_) | .BigInt(_) | .Bytes(_) -> true
-        .List(values) -> {
-            loop element in values {
-                if !sema_lazy_ct_supported(element) { return false }
-            }
-            true
-        }
-        .Map(entries) -> {
-            loop entry in entries {
-                if !sema_lazy_ct_supported(ast_comptime_key_to_value(entry.key)) || !sema_lazy_ct_supported(entry.value) { return false }
-            }
-            true
-        }
-        .Struct(_, fields) -> {
-            loop field in fields {
-                if !sema_lazy_ct_supported(field.value) { return false }
-            }
-            true
-        }
-        .Enum(_, _, args) -> {
-            loop arg in args {
-                if !sema_lazy_ct_supported(arg.value) { return false }
-            }
-            true
-        }
-        .Present(inner) -> sema_lazy_ct_supported(inner)
-        .Failed(report) -> if report == {
-            .Clean(_) -> true
-            .Told(told) -> sema_lazy_ct_supported(told)
-        }
-        .Unit | .Closure(_) -> false
-    }
-}
-
-priv sema_lazy_named_default_spec: fn(type_table: Interner, type_delta: [InternerDelta], source_tables: ASTTables, ty: TypeID, value: ExprNode) -> SemaLazyDefaultSpec {
-    if ast_expr_kind(source_tables, value) == .EnumLit {
-        if types_view(type_table, type_delta, ty) == .Named(name) {
-            ev: ast_expr_enum_lit(source_tables, value)
-            if ev.leading_dot && ev.type_name == name_empty() {
-                vs: if ev.variant_span == .Val(s) { Val(Span{start: s.start, end: s.end}) } else { None }
-                ^args: [EnumLitArg]{}
-                loop arg in ev.args {
-                    if arg == {
-                        .Positional(e) -> args.push(EnumLitArg.Positional{value: ExprNode{id: e.id}})
-                        .Named(lbl, e) -> args.push(EnumLitArg.Named{label: Name{id: lbl.id}, expr: ExprNode{id: e.id}})
+            .Distinct(definition) -> {
+                if ast_name_text(ast_names, definition.name) == decl_name {
+                    loop d in definition.derives {
+                        tn: ast_name_text(ast_names, d.name)
+                        if !seen.contains(tn) { seen.push(tn) }
                     }
                 }
-                return SemaLazyDefaultSpec.NamedEnumLit{type_name: "{name}", variant: Name{id: ev.variant.id}, variant_span: vs, args: args.move(), span: Span{start: ev.span.start, end: ev.span.end}, id: ev.id}
             }
+            .Func(_) | .TypeAlias(_) | .UnitFamily(_) | .Trait(_) | .Const(_) | .Test(_) | .Module(_) | .Comptime(_) -> {}
         }
     }
-    if ast_expr_kind(source_tables, value) == .Try {
-        marked: ast_expr_try(source_tables, value)
-        if !marked.is_option && marked.context == None && marked.conversion == .NoConversion && marked.id != AST_NODE_GENERATED && sema_lazy_is_call(source_tables, marked.value) {
-            return SemaLazyDefaultSpec.Fallible{value: ExprNode{id: value.id}, call: ExprNode{id: marked.value.id}}
-        }
-    }
-    SemaLazyDefaultSpec.Raw{value: ExprNode{id: value.id}}
+    [loop tn in seen { CtValue.Str{value: tn} }]
 }
 
-priv sema_lazy_is_call: fn(source_tables: ASTTables, value: ExprNode) -> Bool {
-    kind: ast_expr_kind(source_tables, value)
-    kind == .Call || kind == .MethodCall || kind == .OptMethodCall || kind == .CallValue
-}
-
-priv sema_lazy_default_spec: fn(type_table: Interner, type_delta: ^[InternerDelta], source_tables: ASTTables, field: Field) -> SemaLazyDefaultSpec? {
-    if field.default == .Val(value) {
-        ty_id: types_intern_syntax(type_table, ^type_delta, field.ty)
-        return Val(sema_lazy_named_default_spec(type_table, type_delta, source_tables, ty_id, value))
-    }
-    loop (marker_index, candidate) in field.serde_markers {
-        if candidate.name == NAME_DEFAULT {
-            if candidate.args.len() > 0 {
-                if candidate.args[0] == .Expr(argument) {
-                    if candidate.ct == .Val(value) {
-                        if !sema_lazy_ct_supported(value) { return None }
-                        arg_sp: ast_expr_span(source_tables, argument)
-                        return Val(SemaLazyDefaultSpec.Ct{marker_index: marker_index, span: Span{start: arg_sp.start, end: arg_sp.end}})
-                    }
-                    ty_id: types_intern_syntax(type_table, ^type_delta, field.ty)
-                    return Val(sema_lazy_named_default_spec(type_table, type_delta, source_tables, ty_id, argument))
-                }
-            }
-            folded: candidate.ct ?? return None
-            if !sema_lazy_ct_supported(folded) { return None }
-            return Val(SemaLazyDefaultSpec.Ct{marker_index: marker_index, span: Span{start: candidate.span.start, end: candidate.span.end}})
-        }
-    }
-    None
-}
-
-priv sema_lazy_allowed_keys: fn(ast_names: NameTable, tables: ASTTables, definition: StructDef, items: [Item], stored: Bool) -> [String]? {
-    ^keys: [String]{}
-    loop field in definition.fields {
-        if field.computed != None || sema_field_wire_drops(ast_names, tables, field, stored) { skip }
-        if sema_field_wire_flattens(tables, field) {
-            if field.ty == .Named(flattened) {
-                ^found: false
-                loop index in 0..<items.len() {
-                    if items[index] == .Struct(candidate) && ast_name_text(ast_names, candidate.name) == flattened {
-                        nested: sema_lazy_allowed_keys(ast_names, tables, candidate, items, stored) ?? return None
-                        loop key in nested { keys.push("{key}") }
-                        found = true
-                        break
-                    }
-                }
-                if !found { return None }
-            } else { return None }
-        } else { keys.push(sema_field_wire_key(ast_names, tables, definition, field)) }
-    }
-    Val(keys)
-}
-
-priv sema_lazy_struct_plan: fn(type_table: Interner, type_delta: ^[InternerDelta], ast_names: NameTable, source_tables: ASTTables, definition: StructDef, items: [Item], encode: Bool) -> SemaLazyStructPlan {
-    wire: sema_lazy_struct_wire(type_table, ^type_delta, ast_names, source_tables, definition, encode)
-    streams: !encode && sema_lazy_struct_streams(ast_names, source_tables, definition, items)
-    denies_unknown: !encode && sema_struct_denies_unknown(source_tables, definition)
-    secret: sema_lazy_has_secret(definition)
-    has_wire: sema_lazy_has_wire_fields(ast_names, definition)
-    allowed_keys: if denies_unknown && !streams { sema_lazy_allowed_keys(ast_names, source_tables, definition, items, false) } else { None }
-    stored_allowed_keys: if !encode && !streams && (has_wire || (denies_unknown && secret)) { sema_lazy_allowed_keys(ast_names, source_tables, definition, items, true) } else { None }
-    fields: [loop field in definition.fields {
-        drops: sema_field_wire_drops(ast_names, source_tables, field, false)
-        drops_stored: sema_field_wire_drops(ast_names, source_tables, field, true)
-        skips: sema_field_wire_skips(ast_names, source_tables, source_tables, field)
-        flattens: sema_field_wire_flattens(source_tables, field)
-        key: sema_field_wire_key(ast_names, source_tables, definition, field)
-        default_spec: if !encode { sema_lazy_default_spec(type_table, ^type_delta, source_tables, field) } else { None }
-        SemaLazyFieldPlan{drops: drops, drops_stored: drops_stored, skips: skips, flattens: flattens, key: key, default_spec: default_spec}
-    }]
-    SemaLazyStructPlan{wire: wire, streams: streams, denies_unknown: denies_unknown, allowed_keys: allowed_keys, stored_allowed_keys: stored_allowed_keys, fields: fields, validates: !encode && sema_lazy_struct_validates(ast_names, definition, items)}
-}
-
-// Whether the struct `definition` implements the trait that fills the
-// Validate role, in its body or in an `impl` item of `items`.
-priv sema_lazy_struct_validates: fn(ast_names: NameTable, definition: StructDef, items: [Item]) -> Bool {
-    validate: owned_trait_for_role(OWNED_ROLE_VALIDATE) ?? return false
-    loop block in definition.trait_impls {
-        if ast_name_text(ast_names, block.trait_name) == validate.name { return true }
-    }
+priv sema_lazy_module_constants: fn(ast_names: NameTable, items: [Item]) -> [CtValue] {
+    ^out: [CtValue]{}
     loop item in items {
-        if item == .Impl(implementation) && implementation.type_name == definition.name && ast_name_text(ast_names, implementation.trait_name) == validate.name {
-            return true
-        }
-    }
-    false
-}
-
-priv sema_lazy_static_string: fn(ast_names: NameTable, tables: ASTTables, marker: Marker) -> String? {
-    if marker.ct == .Val(value) {
-        if value == .Str(text) { return Val("{text}") }
-    }
-    if marker.args.len() == 0 { return None }
-    if marker.args[0] == .Expr(argument) {
-        if ast_expr_kind(tables, argument) == .Str {
-            parts: ast_view_owned(ast_expr_str(tables, argument).parts)
-            if parts.len() > 0 && parts[0] == .Lit(text) { return Val(ast_name_text(ast_names, text)) }
-        }
-    }
-    None
-}
-
-priv sema_lazy_variant_key: fn(ast_names: NameTable, tables: ASTTables, variant: Variant, style: String?) -> String {
-    loop marker in variant.serde_markers {
-        if ast_name_text(ast_names, marker.name) != MARKER_RENAME { skip }
-        if sema_checked_marker_text_label(ast_names, tables, tables, marker, "json") == .Val(label) { return label }
-        if sema_lazy_static_string(ast_names, tables, marker) == .Val(text) { return text }
-        break
-    }
-    sema_checked_wire_case(style, ast_name_text(ast_names, variant.name))
-}
-
-priv sema_lazy_enum_plan: fn(type_table: Interner, type_delta: ^[InternerDelta], ast_names: NameTable, source_tables: ASTTables, definition: EnumDef, encode: Bool) -> SemaLazyEnumPlan {
-    wire: sema_lazy_enum_wire(type_table, ^type_delta, definition)
-    streams: !encode && sema_lazy_enum_streams(ast_names, source_tables, definition)
-    tag_key: sema_lazy_enum_tag(ast_names, source_tables, definition)
-    content_key: if sema_lazy_enum_adjacent(ast_names, source_tables, definition) == .Val(keys) { Val("{keys[1]}") } else { None }
-    untagged: sema_lazy_enum_untagged(source_tables, definition)
-    style: sema_checked_rename_case(ast_names, source_tables, source_tables, definition.serde_markers)
-    variant_keys: [loop variant in definition.variants { sema_lazy_variant_key(ast_names, source_tables, variant, style) }]
-    SemaLazyEnumPlan{wire: wire, streams: streams, tag_key: tag_key, content_key: content_key, untagged: untagged, variant_keys: variant_keys}
-}
-
-priv sema_lazy_codec_plan: fn(type_table: Interner, type_delta: ^[InternerDelta], ast_names: NameTable, source_tables: ASTTables, items: [Item], position: Int, trait_name: String) -> SemaLazyCodecPlan {
-    encode: trait_name == "Encode"
-    if items[position] == {
-        .Struct(definition) -> SemaLazyCodecPlan.Struct{plan: sema_lazy_struct_plan(type_table, ^type_delta, ast_names, source_tables, definition, items, encode)}
-        .Enum(definition) -> SemaLazyCodecPlan.Enum{plan: sema_lazy_enum_plan(type_table, ^type_delta, ast_names, source_tables, definition, encode)}
-        .Distinct(_) -> SemaLazyCodecPlan.Distinct
-        .Func(_) | .TypeAlias(_) | .UnitFamily(_) | .Trait(_) | .Impl(_) | .Const(_) | .Test(_) | .Module(_) | .Comptime(_) -> SemaLazyCodecPlan.Empty
-    }
-}
-
-priv sema_lazy_build_default_expr: fn(ast_names: ^NameTable, tables: ^ASTTables, field: Field, spec: SemaLazyDefaultSpec?) -> ExprNode? {
-    inner: spec.copy() ?? return None
-    if inner == {
-        .Ct(marker_index, span) -> {
-            value: field.serde_markers[marker_index].ct ?? return None
-            sema_lazy_ct_expr(^ast_names, ^tables, value, span)
-        }
-        .NamedEnumLit(type_name_text, variant, variant_span, args, span, id) -> {
-            tn: name_intern(^ast_names, type_name_text)
-            vs: if variant_span == .Val(s) { Val(Span{start: s.start, end: s.end}) } else { None }
-            ^cloned_args: [EnumLitArg]{}
-            loop arg in args {
-                if arg == {
-                    .Positional(e) -> cloned_args.push(EnumLitArg.Positional{value: ExprNode{id: e.id}})
-                    .Named(lbl, e) -> cloned_args.push(EnumLitArg.Named{label: Name{id: lbl.id}, expr: ExprNode{id: e.id}})
-                }
-            }
-            Val(ast_add_expr_enum_lit(^tables, tn, Name{id: variant.id}, vs, ^^cloned_args, false, Span{start: span.start, end: span.end}, id))
-        }
-        .Raw(value) | .Fallible(value, _) -> Val(ExprNode{id: value.id})
-    }
-}
-
-// The call a `call()!` default marks, which a derived decode evaluates on its
-// own; None for any other default.
-priv sema_lazy_default_call: fn(spec: SemaLazyDefaultSpec?) -> ExprNode? {
-    inner: spec.copy() ?? return None
-    if inner == .Fallible(_, call) { return Val(ExprNode{id: call.id}) }
-    None
-}
-
-priv sema_lazy_ct_expr: fn(ast_names: ^NameTable, tables: ^ASTTables, value: CtValue, span: Span) -> ExprNode? {
-    s: Span{start: span.start, end: span.end}
-    if value == {
-        .Int(number) -> Val(ast_add_expr_int(^tables, number, s, None, name_empty(), AST_NODE_GENERATED))
-        .Float(float) -> {
-            number: if float == {
-                .F32(inner) -> inner
-                .F64(inner) -> inner
-            }
-            Val(ast_add_expr_float(^tables, number, s, false, name_empty(), AST_NODE_GENERATED))
-        }
-        .Bool(flag) -> Val(ast_add_expr_bool(^tables, flag, s, AST_NODE_GENERATED))
-        .Char(code) -> Val(ast_add_expr_char(^tables, name_intern(^ast_names, "{code}"), s, AST_NODE_GENERATED))
-        .Str(text) -> Val(ast_add_expr_str(^tables, [StrPart.Lit{text: name_intern(^ast_names, text)}], s, AST_NODE_GENERATED))
-        .BigInt(decimal) -> Val(ast_add_expr_int(^tables, 0, s, None, name_intern(^ast_names, decimal), AST_NODE_GENERATED))
-        .Bytes(bytes) -> {
-            ^elements: [ExprNode]{}
-            loop byte in bytes { elements.push(ast_add_expr_int(^tables, Int{byte}, s, None, name_empty(), AST_NODE_GENERATED)) }
-            Val(ast_add_expr_list_lit(^tables, ^^elements, s, AST_NODE_GENERATED))
-        }
-        .List(values) -> {
-            ^elements: [ExprNode]{}
-            loop element in values { elements.push(sema_lazy_ct_expr(^ast_names, ^tables, element, s) ?? return None) }
-            Val(ast_add_expr_list_lit(^tables, ^^elements, s, AST_NODE_GENERATED))
-        }
-        .Map(entries) -> {
-            ^pairs: [ExprPair]{}
-            loop entry in entries {
-                key: sema_lazy_ct_expr(^ast_names, ^tables, ast_comptime_key_to_value(entry.key), s) ?? return None
-                mapped: sema_lazy_ct_expr(^ast_names, ^tables, entry.value, s) ?? return None
-                pairs.push(ExprPair{key: key, value: mapped})
-            }
-            Val(ast_add_expr_map_lit(^tables, ^^pairs, s, AST_NODE_GENERATED))
-        }
-        .Struct(struct_name, fields) -> {
-            ^rows: [ExprField]{}
-            loop field in fields {
-                rows.push(ExprField{name: name_intern(^ast_names, field.name), name_span: s, value: sema_lazy_ct_expr(^ast_names, ^tables, field.value, s) ?? return None})
-            }
-            Val(ast_add_expr_struct_lit(^tables, name_intern(^ast_names, struct_name), [Type]{}, name_empty(), name_empty(), ^^rows, false, s, AST_NODE_GENERATED))
-        }
-        .Enum(enum_name, variant, args) -> {
-            ^values: [EnumLitArg]{}
-            loop argument in args {
-                payload: sema_lazy_ct_expr(^ast_names, ^tables, argument.value, s) ?? return None
-                if argument.label == .Val(label) {
-                    values.push(EnumLitArg.Named{label: name_intern(^ast_names, label), expr: payload})
-                } else { values.push(EnumLitArg.Positional{value: payload}) }
-            }
-            en_n: name_intern(^ast_names, enum_name)
-            v_n: name_intern(^ast_names, variant)
-            Val(ast_add_expr_enum_lit(^tables, en_n, v_n, None, ^^values, false, s, AST_NODE_GENERATED))
-        }
-        .Present(inner) -> {
-            present_value: sema_lazy_ct_expr(^ast_names, ^tables, inner, s) ?? return None
-            Val(ast_add_expr_present(^tables, present_value, s, AST_NODE_GENERATED))
-        }
-        .Failed(report) -> if report == {
-            .Clean(_) -> Val(ast_add_expr_absent(^tables, s, AST_NODE_GENERATED))
-            .Told(told) -> {
-                told_value: sema_lazy_ct_expr(^ast_names, ^tables, told, s) ?? return None
-                Val(ast_add_expr_err(^tables, told_value, s, AST_NODE_GENERATED))
-            }
-        }
-        .Unit | .Closure(_) -> None
-    }
-}
-
-priv sema_lazy_plain_slot: fn(type_table: Interner, type_delta: [InternerDelta], ty: TypeID) -> Bool {
-    view: types_view(type_table, type_delta, ty)
-    view == .Int || view == .IntN(_, _) || view == .Float || view == .Float32 || view == .Bool || view == .String
-}
-
-priv sema_lazy_zero_expr: fn(type_table: Interner, type_delta: [InternerDelta], ast_names: ^NameTable, tables: ^ASTTables, ty: TypeID, span: Span, typed_plain: Bool) -> ExprNode {
-    s: Span{start: span.start, end: span.end}
-    if types_view(type_table, type_delta, ty) == {
-        .Int -> ast_add_expr_int(^tables, 0, s, None, name_empty(), AST_NODE_GENERATED)
-        .IntN(_, _) -> {
-            z: ast_add_expr_int(^tables, 0, s, None, name_empty(), AST_NODE_GENERATED)
-            if typed_plain { ast_add_expr_typed_lit(^tables, Val(types_syntax(type_table, type_delta, ty)), TypedLitBody.Value{value: z}, s, AST_NODE_GENERATED) } else { z }
-        }
-        .InlineRange(_, lo, _) -> ast_add_expr_int(^tables, lo, s, None, name_empty(), AST_NODE_GENERATED)
-        .Float -> ast_add_expr_float(^tables, 0.0, s, false, name_empty(), AST_NODE_GENERATED)
-        .Float32 -> {
-            z: ast_add_expr_float(^tables, 0.0, s, true, name_empty(), AST_NODE_GENERATED)
-            if typed_plain { ast_add_expr_typed_lit(^tables, Val(types_syntax(type_table, type_delta, ty)), TypedLitBody.Value{value: z}, s, AST_NODE_GENERATED) } else { z }
-        }
-        .Bool -> ast_add_expr_bool(^tables, false, s, AST_NODE_GENERATED)
-        .String -> ast_add_expr_str(^tables, [StrPart.Lit{text: name_intern(^ast_names, "")}], s, AST_NODE_GENERATED)
-        .Option(_) -> ast_add_expr_absent(^tables, s, AST_NODE_GENERATED)
-        .List(_) | .Map(_, _, _) -> ast_add_expr_list_lit(^tables, [ExprNode]{}, s, AST_NODE_GENERATED)
-        .Apply(name, args) -> {
-            syntax_args: [loop a in args { types_syntax(type_table, type_delta, a) }]
-            ast_add_expr_struct_lit(^tables, name_intern(^ast_names, name), syntax_args, name_empty(), name_empty(), [ExprField]{}, false, s, AST_NODE_GENERATED)
-        }
-        .Never -> ast_add_expr_struct_lit(^tables, name_intern(^ast_names, "Never"), [Type]{}, name_empty(), name_empty(), [ExprField]{}, false, s, AST_NODE_GENERATED)
-        .Named(name) -> ast_add_expr_struct_lit(^tables, name_intern(^ast_names, name), [Type]{}, name_empty(), name_empty(), [ExprField]{}, false, s, AST_NODE_GENERATED)
-        .Tagged(_, inner) -> sema_lazy_zero_expr(type_table, type_delta, ^ast_names, ^tables, inner, s, typed_plain)
-        .Char | .Shared(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> {
-            ast_add_expr_struct_lit(^tables, name_intern(^ast_names, type_name(types_syntax(type_table, type_delta, ty))), [Type]{}, name_empty(), name_empty(), [ExprField]{}, false, s, AST_NODE_GENERATED)
-        }
-    }
-}
-
-priv sema_lazy_type_spelling: fn(type_table: Interner, type_delta: [InternerDelta], ty: TypeID) -> String {
-    type_name(types_syntax(type_table, type_delta, ty))
-}
-
-priv sema_lazy_distinct_has_dsl: fn(ast_names: NameTable, definition: DistinctDef, items: [Item]) -> Bool {
-    if definition.base != Type.String { return false }
-    loop derived in definition.derives {
-        if ast_name_text(ast_names, derived.name) == "DSL" { return true }
-    }
-    loop item in items {
-        if item == .Impl(imp) {
-            if imp.type_name == definition.name && ast_name_text(ast_names, imp.trait_name) == "DSL" {
-                ^has_build: false
-                ^has_parse: false
-                loop method in imp.methods {
-                    mname: ast_name_text(ast_names, method.name)
-                    if mname == {
-                        "build" -> has_build = true
-                        "parse" -> has_parse = true
-                        else -> {}
-                    }
-                }
-                if has_parse && !has_build { return true }
-            }
-        }
-    }
-    false
-}
-
-// Builds the `TypeInfo` CtValue for `Encode.Derive` on a struct.
-priv sema_lazy_struct_encode_info: fn(ast_names: NameTable, definition: StructDef, plan: SemaLazyStructPlan) -> CtValue {
-    tname: ast_name_text(ast_names, definition.name)
-    ^field_rows: [CtValue]{}
-    loop (field_index, field) in definition.fields {
-        fp: plan.fields[field_index]
-        fname: ast_name_text(ast_names, field.name)
-        is_opt: field.ty == .Option(_)
-        fallible_comp: field.computed != None && field.ty == .Result(_, _)
-        field_rows.push(CtValue.Struct{
-            type_name: "FieldInfo",
-            fields: [NamedCtValue]{
-                NamedCtValue{name: "name", value: CtValue.Str{value: "{fname}"}},
-                NamedCtValue{name: "key", value: CtValue.Str{value: "{fp.key}"}},
-                NamedCtValue{name: "drops", value: CtValue.Bool{value: fp.drops}},
-                NamedCtValue{name: "drops_stored", value: CtValue.Bool{value: fp.drops_stored}},
-                NamedCtValue{name: "flattens", value: CtValue.Bool{value: fp.flattens}},
-                NamedCtValue{name: "is_option", value: CtValue.Bool{value: is_opt}},
-                NamedCtValue{name: "fallible_computed", value: CtValue.Bool{value: fallible_comp}},
-                NamedCtValue{name: "nested_var", value: CtValue.Str{value: "jet_serde_nested_{fname}"}},
-            },
-        })
-    }
-    CtValue.Struct{
-        type_name: "TypeInfo",
-        fields: [NamedCtValue]{
-            NamedCtValue{name: "name", value: CtValue.Str{value: tname}},
-            NamedCtValue{name: "kind", value: CtValue.Str{value: "struct"}},
-            NamedCtValue{name: "has_secret", value: CtValue.Bool{value: sema_lazy_has_secret(definition)}},
-            NamedCtValue{name: "has_wire_fields", value: CtValue.Bool{value: sema_lazy_has_wire_fields(ast_names, definition)}},
-            NamedCtValue{name: "fields", value: CtValue.List{values: field_rows.move()}},
-        },
-    }
-}
-
-// Builds the `TypeInfo` CtValue and `expr_handles` for `Decode.Derive` on a struct.
-priv sema_lazy_struct_decode_info: fn(type_table: Interner, type_delta: ^[InternerDelta], ast_names: ^NameTable, tables: ^ASTTables, definition: StructDef, plan: SemaLazyStructPlan, mode: String, stored: Bool, migrates: Bool, span: Span, handles: ^[ExprNode]) -> CtValue {
-    tname: ast_name_text(ast_names, definition.name)
-    has_secret: sema_lazy_has_secret(definition)
-    has_wire: sema_lazy_has_wire_fields(ast_names, definition)
-    ^type_args: [CtValue]{}
-    ^read_type_args: [CtValue]{}
-    loop tp in definition.type_params {
-        tp_name: ast_name_text(ast_names, tp.name)
-        type_args.push(CtValue.Str{value: "{tp_name}"})
-        read_type_args.push(CtValue.Str{value: "{tp_name}"})
-    }
-    read_type_args.push(CtValue.Str{value: core_role_owner(CORE_ROLE_TYPED_DECODE_TREE)})
-    ^allowed_ct: [CtValue]{}
-    ^has_allowed: false
-    if plan.allowed_keys == .Val(keys) {
-        has_allowed = true
-        loop k in keys { allowed_ct.push(CtValue.Str{value: "{k}"}) }
-    }
-    ^stored_allowed_ct: [CtValue]{}
-    ^has_stored_allowed: false
-    if plan.stored_allowed_keys == .Val(keys) {
-        has_stored_allowed = true
-        loop k in keys { stored_allowed_ct.push(CtValue.Str{value: "{k}"}) }
-    }
-    ^wire_known_ct: [CtValue]{}
-    if has_wire {
-        if plan.stored_allowed_keys == .Val(keys) {
-            loop k in keys { wire_known_ct.push(CtValue.Str{value: "{k}"}) }
-        }
-        loop (fi, field) in definition.fields {
-            if field.computed != None && !plan.fields[fi].drops_stored {
-                wire_known_ct.push(CtValue.Str{value: "{plan.fields[fi].key}"})
-            }
-        }
-    }
-    ^field_rows: [CtValue]{}
-    ^required_rows: [CtValue]{}
-    ^stored_required_rows: [CtValue]{}
-    ^ctor_fields: [CtValue]{}
-    ^stored_ctor_fields: [CtValue]{}
-    ^ctor_index: 0
-    loop (field_index, field) in definition.fields {
-        fp: plan.fields[field_index]
-        fname: ast_name_text(ast_names, field.name)
-        is_computed: field.computed != None
-        is_wire: sema_wire_field_is_synthetic(fname)
-        is_opt: field.ty == .Option(_)
-        ty_id: types_intern_syntax(type_table, ^type_delta, field.ty)
-        decoded_ty: sema_lazy_decoded_type(type_table, type_delta, ty_id)
-        decoded_str: sema_lazy_type_spelling(type_table, type_delta, decoded_ty)
-        slot_ty: sema_lazy_slot_type(type_table, ^type_delta, ty_id)
-        slot_ty_str: sema_lazy_type_spelling(type_table, type_delta, slot_ty)
-        plain: !is_opt && sema_lazy_plain_slot(type_table, type_delta, ty_id)
-        slot_var: "jet_serde_field_value_{ctor_index}"
-        val_var: "jet_serde_decoded_value_{ctor_index}"
-        seen_var: "jet_serde_seen_{ctor_index}"
-        fail_var: "jet_serde_read_errors_{ctor_index}"
-        set_var: "jet_serde_set_{ctor_index}"
-        missing_var: "jet_serde_missing_required_{fname}"
-        ^def_idx: -1
-        ^has_def: false
-        ^call_idx: -1
-        if !is_computed && !is_wire {
-            if sema_lazy_build_default_expr(^ast_names, ^tables, field, fp.default_spec) == .Val(def_node) {
-                def_idx = handles.len()
-                handles.push(def_node)
-                has_def = true
-            }
-            if sema_lazy_default_call(fp.default_spec) == .Val(call_node) {
-                call_idx = handles.len()
-                handles.push(call_node)
-            }
-        }
-        ^zero_idx: -1
-        if !is_computed && !is_wire && (plain || fp.drops || fp.drops_stored || fp.skips) {
-            zero_node: sema_lazy_zero_expr(type_table, type_delta, ^ast_names, ^tables, ty_id, span, plan.streams && plain)
-            zero_idx = handles.len()
-            handles.push(zero_node)
-        }
-        drops_active: if stored { fp.drops_stored } else { fp.drops }
-        has_missing: !is_computed && !is_wire && !drops_active && !fp.flattens && !is_opt && !has_def
-        has_missing_stored: !is_computed && !is_wire && !fp.drops_stored && !fp.flattens && !is_opt && !has_def
-        if has_missing {
-            required_rows.push(CtValue.Struct{
-                type_name: "RequiredFieldInfo",
+        if item == .Const(definition) && definition.ct == .Val(value) {
+            out.push(CtValue.Struct{
+                type_name: "ConstantInfo",
                 fields: [NamedCtValue]{
-                    NamedCtValue{name: "key", value: CtValue.Str{value: "{fp.key}"}},
-                    NamedCtValue{name: "missing_var", value: CtValue.Str{value: "{missing_var}"}},
+                    NamedCtValue{name: "name", value: CtValue.Str{value: ast_name_text(ast_names, definition.name)}},
+                    NamedCtValue{name: "value", value: value.copy()},
                 },
             })
         }
-        if has_missing_stored {
-            stored_required_rows.push(CtValue.Struct{
-                type_name: "RequiredFieldInfo",
+    }
+    out
+}
+
+priv sema_lazy_type_identity: fn(type_table: Interner, type_delta: ^[InternerDelta], name: String, kind: String, base: TypeID) -> CtValue {
+    own: SemaTypeIDHead{written: "{name}", identity: "{name}", name: Val("{name}"), params: [String]{}, kind: "{kind}", field_names: [String]{}, base: base}
+    named: types_make(type_table, ^type_delta, TypeView.Named{name: "{name}"})
+    sema_derive_type_id([SemaTypeIDHead]{own}, named, type_table, ^type_delta)
+}
+
+priv sema_lazy_module_structs: fn(type_table: Interner, type_delta: ^[InternerDelta], ast_names: NameTable, tables: ASTTables, items: [Item], heads: [SemaTypeIDHead], expr_handles: ^[ExprNode]) -> [CtValue] {
+    ^out: [CtValue]{}
+    loop item in items {
+        if item == .Struct(definition) {
+            ^markers: sema_lazy_marker_infos(ast_names, tables, definition.type_markers)
+            loop m in sema_lazy_marker_infos(ast_names, tables, definition.serde_markers) { markers.push(m) }
+            fields: [loop (idx, f) in definition.fields { sema_lazy_field_info(type_table, ^type_delta, ast_names, tables, f, idx, heads, ^expr_handles) }]
+            out.push(CtValue.Struct{
+                type_name: "TypeInfo",
                 fields: [NamedCtValue]{
-                    NamedCtValue{name: "key", value: CtValue.Str{value: "{fp.key}"}},
-                    NamedCtValue{name: "missing_var", value: CtValue.Str{value: "{missing_var}"}},
+                    NamedCtValue{name: "name", value: CtValue.Str{value: ast_name_text(ast_names, definition.name)}},
+                    NamedCtValue{name: "markers", value: CtValue.List{values: markers}},
+                    NamedCtValue{name: "fields", value: CtValue.List{values: fields}},
                 },
             })
         }
-        if !is_computed {
-            if fname == SEMA_WIRE_ORDER_FIELD {
-                ctor_fields.push(CtValue.Str{value: "{fname}:move:jet_serde_wire_order"})
-                stored_ctor_fields.push(CtValue.Str{value: "{fname}:move:jet_serde_wire_order"})
-            } else if fname == SEMA_WIRE_KNOWN_FIELD {
-                ctor_fields.push(CtValue.Str{value: "{fname}:move:jet_serde_wire_known"})
-                stored_ctor_fields.push(CtValue.Str{value: "{fname}:move:jet_serde_wire_known"})
-            } else {
-                // Normal (or active-mode) ctor entry
-                if plan.streams && fp.skips {
-                    fallback_idx: if has_def { def_idx } else { zero_idx }
-                    ctor_fields.push(CtValue.Str{value: "{fname}:expr:{fallback_idx}"})
-                } else if !plan.streams && drops_active {
-                    fallback_idx: if has_def { def_idx } else { zero_idx }
-                    ctor_fields.push(CtValue.Str{value: "{fname}:expr:{fallback_idx}"})
-                } else if !plan.streams && fp.flattens {
-                    ctor_fields.push(CtValue.Str{value: "{fname}:move:{val_var}"})
-                } else if is_opt {
-                    ctor_fields.push(CtValue.Str{value: "{fname}:{slot_var}"})
-                } else if plan.streams && plain {
-                    ctor_fields.push(CtValue.Str{value: "{fname}:move:{slot_var}"})
-                } else {
-                    ctor_fields.push(CtValue.Str{value: "{fname}:move:{val_var}"})
-                }
-                // Stored ctor entry (when struct has #Secret)
-                if has_secret {
-                    if fp.drops_stored {
-                        fallback_idx: if has_def { def_idx } else { zero_idx }
-                        stored_ctor_fields.push(CtValue.Str{value: "{fname}:expr:{fallback_idx}"})
-                    } else if fp.flattens {
-                        stored_ctor_fields.push(CtValue.Str{value: "{fname}:move:{val_var}"})
-                    } else if is_opt {
-                        stored_ctor_fields.push(CtValue.Str{value: "{fname}:{slot_var}"})
-                    } else {
-                        stored_ctor_fields.push(CtValue.Str{value: "{fname}:move:{val_var}"})
-                    }
-                }
-                ctor_index += 1
-            }
-        }
-        field_rows.push(CtValue.Struct{
-            type_name: "FieldInfo",
-            fields: [NamedCtValue]{
-                NamedCtValue{name: "name", value: CtValue.Str{value: "{fname}"}},
-                NamedCtValue{name: "key", value: CtValue.Str{value: "{fp.key}"}},
-                NamedCtValue{name: "computed", value: CtValue.Bool{value: is_computed}},
-                NamedCtValue{name: "is_wire_field", value: CtValue.Bool{value: is_wire}},
-                NamedCtValue{name: "skips", value: CtValue.Bool{value: fp.skips}},
-                NamedCtValue{name: "drops_active", value: CtValue.Bool{value: drops_active}},
-                NamedCtValue{name: "drops_stored", value: CtValue.Bool{value: fp.drops_stored}},
-                NamedCtValue{name: "flattens", value: CtValue.Bool{value: fp.flattens}},
-                NamedCtValue{name: "is_option", value: CtValue.Bool{value: is_opt}},
-                NamedCtValue{name: "plain", value: CtValue.Bool{value: plain}},
-                NamedCtValue{name: "decoded_type", value: CtValue.Str{value: decoded_str}},
-                NamedCtValue{name: "slot_type", value: CtValue.Str{value: slot_ty_str}},
-                NamedCtValue{name: "slot_var", value: CtValue.Str{value: "{slot_var}"}},
-                NamedCtValue{name: "val_var", value: CtValue.Str{value: "{val_var}"}},
-                NamedCtValue{name: "seen_var", value: CtValue.Str{value: "{seen_var}"}},
-                NamedCtValue{name: "fail_var", value: CtValue.Str{value: "{fail_var}"}},
-                NamedCtValue{name: "set_var", value: CtValue.Str{value: "{set_var}"}},
-                NamedCtValue{name: "missing_var", value: CtValue.Str{value: "{missing_var}"}},
-                NamedCtValue{name: "has_missing", value: CtValue.Bool{value: has_missing}},
-                NamedCtValue{name: "has_missing_stored", value: CtValue.Bool{value: has_missing_stored}},
-                NamedCtValue{name: "missing_reason", value: CtValue.Str{value: "Jet.MissingRequiredField: missing required field `{fp.key}`"}},
-                NamedCtValue{name: "has_default", value: CtValue.Bool{value: has_def}},
-                NamedCtValue{name: "default_expr", value: CtValue.Int{value: def_idx}},
-                NamedCtValue{name: "default_fails", value: CtValue.Bool{value: call_idx >= 0}},
-                NamedCtValue{name: "default_call", value: CtValue.Int{value: call_idx}},
-                NamedCtValue{name: "default_reason", value: CtValue.Str{value: "the default of field `{fp.key}` failed"}},
-                NamedCtValue{name: "zero_expr", value: CtValue.Int{value: zero_idx}},
-            },
-        })
     }
-    active_allowed_ct: if stored { stored_allowed_ct.move() } else { allowed_ct.move() }
-    active_has_allowed: if stored { has_stored_allowed } else { has_allowed }
-    ^stored_allowed_for_secret: [CtValue]{}
-    if plan.stored_allowed_keys == .Val(keys) {
-        loop k in keys { stored_allowed_for_secret.push(CtValue.Str{value: "{k}"}) }
-    }
-    CtValue.Struct{
-        type_name: "TypeInfo",
-        fields: [NamedCtValue]{
-            NamedCtValue{name: "name", value: CtValue.Str{value: "{tname}"}},
-            NamedCtValue{name: "kind", value: CtValue.Str{value: "struct"}},
-            NamedCtValue{name: "mode", value: CtValue.Str{value: "{mode}"}},
-            NamedCtValue{name: "stored", value: CtValue.Bool{value: stored}},
-            NamedCtValue{name: "streams", value: CtValue.Bool{value: plan.streams}},
-            NamedCtValue{name: "migrates", value: CtValue.Bool{value: migrates}},
-            NamedCtValue{name: "has_secret", value: CtValue.Bool{value: has_secret}},
-            NamedCtValue{name: "has_wire_fields", value: CtValue.Bool{value: has_wire}},
-            NamedCtValue{name: "denies_unknown", value: CtValue.Bool{value: plan.denies_unknown}},
-            NamedCtValue{name: "has_allowed_keys", value: CtValue.Bool{value: active_has_allowed}},
-            NamedCtValue{name: "allowed_keys", value: CtValue.List{values: active_allowed_ct}},
-            NamedCtValue{name: "has_stored_allowed_keys", value: CtValue.Bool{value: has_stored_allowed}},
-            NamedCtValue{name: "stored_allowed_keys", value: CtValue.List{values: stored_allowed_for_secret.move()}},
-            NamedCtValue{name: "wire_known_keys", value: CtValue.List{values: wire_known_ct.move()}},
-            NamedCtValue{name: "required_fields", value: CtValue.List{values: required_rows.move()}},
-            NamedCtValue{name: "stored_required_fields", value: CtValue.List{values: stored_required_rows.move()}},
-            NamedCtValue{name: "is_generic", value: CtValue.Bool{value: definition.type_params.len() > 0}},
-            NamedCtValue{name: "type_args", value: CtValue.List{values: type_args.move()}},
-            NamedCtValue{name: "read_type_args", value: CtValue.List{values: read_type_args.move()}},
-            NamedCtValue{name: "ctor_fields", value: CtValue.List{values: ctor_fields.move()}},
-            NamedCtValue{name: "stored_ctor_fields", value: CtValue.List{values: stored_ctor_fields.move()}},
-            NamedCtValue{name: "has_validate", value: CtValue.Bool{value: plan.validates}},
-            NamedCtValue{name: "current_fn", value: CtValue.Str{value: sema_lazy_migration_current_name(ast_names, definition, false)}},
-            NamedCtValue{name: "walk_fn", value: CtValue.Str{value: sema_lazy_migration_walk_name(ast_names, definition, false)}},
-            NamedCtValue{name: "stored_current_fn", value: CtValue.Str{value: sema_lazy_migration_current_name(ast_names, definition, true)}},
-            NamedCtValue{name: "stored_walk_fn", value: CtValue.Str{value: sema_lazy_migration_walk_name(ast_names, definition, true)}},
-            NamedCtValue{name: "fields", value: CtValue.List{values: field_rows.move()}},
-        },
-    }
+    out
 }
 
-// Builds the `TypeInfo` CtValue for `Encode.Derive` and `Decode.Derive` on an enum.
-priv sema_lazy_enum_info: fn(type_table: Interner, type_delta: ^[InternerDelta], ast_names: NameTable, definition: EnumDef, plan: SemaLazyEnumPlan) -> CtValue {
-    tname: ast_name_text(ast_names, definition.name)
-    target_ty: sema_lazy_target_type(type_table, ^type_delta, ast_names, tname, definition.type_params)
-    target_ty_str: sema_lazy_type_spelling(type_table, type_delta, target_ty)
-    tag_key_str: if plan.tag_key == .Val(k) { "{k}" } else { "" }
-    // A single payload rides under the content key, or under `value` beside
-    // a `.Field` tag.
-    payload_key_str: if plan.content_key == .Val(k) { "{k}" } else { "value" }
-    ^case_rows: [CtValue]{}
-    loop (vi, variant) in definition.variants {
-        vname: ast_name_text(ast_names, variant.name)
-        wire: plan.variant_keys[vi]
-        stem: vname.replace(".", "_")
-        ^pkind: "unit"
-        ^pty_str: "Dyn"
-        ^payload_ct: CtValue.Enum{type_name: "CasePayload", variant: "Unit", args: [CtEnumArg]{}}
-        ^wire_fields: [CtValue]{}
-        ^ctor_args: [CtValue]{}
-        if variant.payload == {
-            .Unit -> {}
-            .Single(ty, _) -> {
-                pkind = "single"
-                ty_id: types_intern_syntax(type_table, ^type_delta, ty)
-                pty_str = sema_lazy_type_spelling(type_table, type_delta, ty_id)
-                payload_ct = CtValue.Enum{
-                    type_name: "CasePayload",
-                    variant: "Single",
-                    args: [CtEnumArg]{CtEnumArg{label: None, value: CtValue.Struct{type_name: "TypeRef", fields: [NamedCtValue]{NamedCtValue{name: "name", value: CtValue.Str{value: "{pty_str}"}}}}}},
-                }
-                wire_fields.push(CtValue.Struct{
-                    type_name: "FieldInfo",
-                    fields: [NamedCtValue]{NamedCtValue{name: "name", value: CtValue.Str{value: "value"}}},
-                })
-            }
-            .Named(fields) -> {
-                pkind = "named"
-                ^payload_fields: [CtValue]{}
-                loop (fi, field) in fields {
-                    fname: ast_name_text(ast_names, field.name)
-                    is_opt: field.ty == .Option(_)
-                    ty_id: types_intern_syntax(type_table, ^type_delta, field.ty)
-                    dec_ty_str: sema_lazy_type_spelling(type_table, type_delta, sema_lazy_decoded_type(type_table, type_delta, ty_id))
-                    slot_ty_str: sema_lazy_type_spelling(type_table, type_delta, sema_lazy_slot_type(type_table, ^type_delta, ty_id))
-                    slot_var: "jet_serde_enum_{stem}_slot_{fi}"
-                    val_var: "jet_serde_enum_{stem}_value_{fi}"
-                    seen_var: "jet_serde_enum_{stem}_seen_{fi}"
-                    fail_var: "jet_serde_enum_{stem}_errors_{fi}"
-                    if is_opt {
-                        ctor_args.push(CtValue.Str{value: "{fname}:{slot_var}"})
-                    } else {
-                        ctor_args.push(CtValue.Str{value: "{fname}:move:{val_var}"})
-                    }
-                    payload_fields.push(CtValue.Struct{
-                        type_name: "FieldInfo",
-                        fields: [NamedCtValue]{NamedCtValue{name: "name", value: CtValue.Str{value: "{fname}"}}},
-                    })
-                    wire_fields.push(CtValue.Struct{
-                        type_name: "FieldInfo",
-                        fields: [NamedCtValue]{
-                            NamedCtValue{name: "name", value: CtValue.Str{value: "{fname}"}},
-                            NamedCtValue{name: "ext_path", value: CtValue.Str{value: "{wire}.{fname}"}},
-                            NamedCtValue{name: "is_option", value: CtValue.Bool{value: is_opt}},
-                            NamedCtValue{name: "decoded_type", value: CtValue.Str{value: dec_ty_str}},
-                            NamedCtValue{name: "slot_type", value: CtValue.Str{value: slot_ty_str}},
-                            NamedCtValue{name: "slot_var", value: CtValue.Str{value: "{slot_var}"}},
-                            NamedCtValue{name: "val_var", value: CtValue.Str{value: "{val_var}"}},
-                            NamedCtValue{name: "seen_var", value: CtValue.Str{value: "{seen_var}"}},
-                            NamedCtValue{name: "fail_var", value: CtValue.Str{value: "{fail_var}"}},
-                        },
-                    })
-                }
-                payload_ct = CtValue.Enum{
-                    type_name: "CasePayload",
-                    variant: "Named",
-                    args: [CtEnumArg]{CtEnumArg{label: None, value: CtValue.List{values: payload_fields.move()}}},
-                }
-            }
-        }
-        case_rows.push(CtValue.Struct{
-            type_name: "CaseInfo",
-            fields: [NamedCtValue]{
-                NamedCtValue{name: "name", value: CtValue.Str{value: "{vname}"}},
-                NamedCtValue{name: "wire", value: CtValue.Str{value: "{wire}"}},
-                NamedCtValue{name: "stem", value: CtValue.Str{value: "{stem}"}},
-                NamedCtValue{name: "payload_kind", value: CtValue.Str{value: "{pkind}"}},
-                NamedCtValue{name: "payload_type", value: CtValue.Str{value: "{pty_str}"}},
-                NamedCtValue{name: "payload", value: payload_ct},
-                NamedCtValue{name: "wire_fields", value: CtValue.List{values: wire_fields.move()}},
-                NamedCtValue{name: "ctor_args", value: CtValue.List{values: ctor_args.move()}},
-            },
-        })
-    }
-    CtValue.Struct{
-        type_name: "TypeInfo",
-        fields: [NamedCtValue]{
-            NamedCtValue{name: "name", value: CtValue.Str{value: "{tname}"}},
-            NamedCtValue{name: "kind", value: CtValue.Str{value: "enum"}},
-            NamedCtValue{name: "mode", value: CtValue.Str{value: "decode"}},
-            NamedCtValue{name: "target_type", value: CtValue.Str{value: target_ty_str}},
-            NamedCtValue{name: "untagged", value: CtValue.Bool{value: plan.untagged}},
-            NamedCtValue{name: "has_tag_key", value: CtValue.Bool{value: plan.tag_key != None}},
-            NamedCtValue{name: "tag_key", value: CtValue.Str{value: tag_key_str}},
-            NamedCtValue{name: "adjacent", value: CtValue.Bool{value: plan.content_key != None}},
-            NamedCtValue{name: "payload_key", value: CtValue.Str{value: payload_key_str}},
-            NamedCtValue{name: "streams", value: CtValue.Bool{value: plan.streams}},
-            NamedCtValue{name: "fields", value: CtValue.List{values: [CtValue]{}}},
-            NamedCtValue{name: "cases", value: CtValue.List{values: case_rows.move()}},
-        },
-    }
-}
-
-// Builds the `TypeInfo` CtValue for `Encode.Derive` and `Decode.Derive` on a distinct type.
-priv sema_lazy_distinct_info: fn(type_table: Interner, type_delta: ^[InternerDelta], ast_names: NameTable, definition: DistinctDef, is_dsl: Bool) -> CtValue {
-    tname: ast_name_text(ast_names, definition.name)
-    base_id: types_intern_syntax(type_table, ^type_delta, definition.base)
-    base_str: sema_lazy_type_spelling(type_table, type_delta, base_id)
-    from_method: sema_call_distinct_base_method(type_table, type_delta, base_id)
-    CtValue.Struct{
-        type_name: "TypeInfo",
-        fields: [NamedCtValue]{
-            NamedCtValue{name: "name", value: CtValue.Str{value: "{tname}"}},
-            NamedCtValue{name: "kind", value: CtValue.Str{value: "distinct"}},
-            NamedCtValue{name: "mode", value: CtValue.Str{value: "decode"}},
-            NamedCtValue{name: "base_type", value: CtValue.Str{value: "{base_str}"}},
-            NamedCtValue{name: "from_method", value: CtValue.Str{value: "{from_method}"}},
-            NamedCtValue{name: "is_dsl", value: CtValue.Bool{value: is_dsl}},
-            NamedCtValue{name: "has_range", value: CtValue.Bool{value: definition.range != None}},
-            NamedCtValue{name: "range_error", value: CtValue.Str{value: "expected {tname}, found out-of-range {base_str}"}},
-        },
-    }
-}
-
-// Expands `Encode.Derive` or `Decode.Derive` from `providers` over `target_info`
-// into `^tables`, returning the extracted method bodies.
-priv sema_lazy_expand_template: fn(type_table: Interner, type_delta: ^[InternerDelta], ast_names: ^NameTable, tables: ^ASTTables, imports: ^SemaDeriveImports, providers: SemaLazyDeriveProviders, trait_name: String, target_name: String, target_info: ^^CtValue, expr_handles: ^^[ExprNode]) -> SemaLazyDeriveBody? {
-    if !providers.loaded { return None }
-    encode: trait_name == "Encode"
-    if (if encode { providers.encode_body.len() } else { providers.decode_body.len() }) == 0 { return None }
-    row: if encode {
-        sema_derive_template_import(providers.source_tables, ^tables, ^imports, "lazy:{trait_name}", providers.encode_body, [SemaDeriveReport]{})
-    } else {
-        sema_derive_template_import(providers.source_tables, ^tables, ^imports, "lazy:{trait_name}", providers.decode_body, [SemaDeriveReport]{})
-    }
-    imports.expansions += 1
-    scope: [NamedCtValue]{
-        NamedCtValue{name: "name", value: CtValue.Str{value: "{target_name}"}},
-        NamedCtValue{name: "target", value: target_info.move()},
-    }
-    ^diagnostics: [Diagnostic]{}
-    expanded: sema_derive_expand_scoped(type_table, ^type_delta, ^ast_names, ^tables, imports.templates[row].body, scope, [SemaDeriveReport]{}, None, "", ^diagnostics, None, true, "", expr_handles.move(), providers.decode_shape) ?? return None
-    ^body: [StmtNode]{}
-    ^read: [StmtNode]{}
-    loop item in expanded.move() {
-        if item == .Impl(imp) {
-            loop method in imp.methods.move() {
-                mname: ast_name_text(ast_names, method.name)
-                if mname == "encode" || mname == "decode" || mname == "migrate_walk" {
-                    body = method.body.move()
-                } else if mname == "__read" || mname == "encode_stored" || mname == "decode_stored" {
-                    read = method.body.move()
-                }
-            }
-        }
-    }
-    Val(SemaLazyDeriveBody{body: body.move(), read: read.move(), wire: [TypeID]{}})
-}
-
-priv sema_lazy_codec_body_from_plan: fn(type_table: Interner, type_delta: ^[InternerDelta], ast_names: ^NameTable, tables: ^ASTTables, imports: ^SemaDeriveImports, providers: SemaLazyDeriveProviders, plan: ^^SemaLazyCodecPlan, items: [Item], position: Int, trait_name: String, span: Span) -> SemaLazyDeriveBody? {
-    encode: trait_name == "Encode"
+priv sema_lazy_target_info: fn(type_table: Interner, type_delta: ^[InternerDelta], ast_names: NameTable, tables: ASTTables, items: [Item], position: Int, facts: SemaDeriveItemIndex, expr_handles: ^[ExprNode]) -> CtValue? {
+    heads: sema_lazy_local_heads(type_table, ^type_delta, ast_names, items)
     if items[position] == {
         .Struct(definition) -> {
-            if plan.move() == .Struct(struct_plan) {
-                tname: ast_name_text(ast_names, definition.name)
-                ^handles: [ExprNode]{}
-                info: if encode {
-                    sema_lazy_struct_encode_info(ast_names, definition, struct_plan)
-                } else {
-                    migrates: sema_lazy_migration_plans(ast_names, definition, items).len() > 0
-                    sema_lazy_struct_decode_info(type_table, ^type_delta, ^ast_names, ^tables, definition, struct_plan, "decode", false, migrates, span, ^handles)
+            tname: ast_name_text(ast_names, definition.name)
+            ^markers: sema_lazy_marker_infos(ast_names, tables, definition.type_markers)
+            loop m in sema_lazy_marker_infos(ast_names, tables, definition.serde_markers) { markers.push(m) }
+            fields: [loop (idx, f) in definition.fields { sema_lazy_field_info(type_table, ^type_delta, ast_names, tables, f, idx, heads, ^expr_handles) }]
+            type_params: [loop tp in definition.type_params {
+                CtValue.Struct{
+                    type_name: "TypeParamInfo",
+                    fields: [NamedCtValue]{
+                        NamedCtValue{name: "name", value: CtValue.Str{value: ast_name_text(ast_names, tp.name)}},
+                        NamedCtValue{name: "bounds", value: CtValue.List{values: [loop b in tp.bounds { CtValue.Str{value: "{b}"} }]}},
+                    },
                 }
-                ^result: sema_lazy_expand_template(type_table, ^type_delta, ^ast_names, ^tables, ^imports, providers, trait_name, tname, ^^info, ^^handles) ?? return None
-                result.wire = struct_plan.wire.move()
-                return Val(result.move())
-            }
+            }]
+            Val(CtValue.Struct{
+                type_name: "TypeInfo",
+                fields: [NamedCtValue]{
+                    NamedCtValue{name: "name", value: CtValue.Str{value: "{tname}"}},
+                    NamedCtValue{name: "identity", value: sema_lazy_type_identity(type_table, ^type_delta, tname, "Struct", type_none())},
+                    NamedCtValue{name: "is_pub", value: CtValue.Bool{value: definition.is_pub}},
+                    NamedCtValue{name: "type_params", value: CtValue.List{values: type_params}},
+                    NamedCtValue{name: "markers", value: CtValue.List{values: markers}},
+                    NamedCtValue{name: "fields", value: CtValue.List{values: fields}},
+                    NamedCtValue{name: "cases", value: CtValue.List{values: [CtValue]{}}},
+                    NamedCtValue{name: "traits", value: CtValue.List{values: sema_lazy_item_traits(ast_names, items, tname)}},
+                    NamedCtValue{name: "constants", value: CtValue.List{values: sema_lazy_module_constants(ast_names, items)}},
+                    NamedCtValue{name: "module_structs", value: CtValue.List{values: sema_lazy_module_structs(type_table, ^type_delta, ast_names, tables, items, heads, ^expr_handles)}},
+                },
+            })
         }
         .Enum(definition) -> {
-            if plan.move() == .Enum(enum_plan) {
-                tname: ast_name_text(ast_names, definition.name)
-                info: sema_lazy_enum_info(type_table, ^type_delta, ast_names, definition, enum_plan)
-                ^result: sema_lazy_expand_template(type_table, ^type_delta, ^ast_names, ^tables, ^imports, providers, trait_name, tname, ^^info, [ExprNode]{}) ?? return None
-                result.wire = enum_plan.wire.move()
-                return Val(result.move())
-            }
+            tname: ast_name_text(ast_names, definition.name)
+            ^markers: sema_lazy_marker_infos(ast_names, tables, definition.type_markers)
+            loop m in sema_lazy_marker_infos(ast_names, tables, definition.serde_markers) { markers.push(m) }
+            fields: [loop (idx, f) in definition.fields { sema_lazy_field_info(type_table, ^type_delta, ast_names, tables, f, idx, heads, ^expr_handles) }]
+            cases: [loop (idx, v) in definition.variants {
+                vname: ast_name_text(ast_names, v.name)
+                payload: if v.payload == {
+                    .Unit -> CtValue.Enum{type_name: "CasePayload", variant: "Unit", args: [CtEnumArg]{}}
+                    .Single(pty, _) -> CtValue.Enum{type_name: "CasePayload", variant: "Single", args: [CtEnumArg]{CtEnumArg{label: None, value: sema_derive_type_id(heads, types_intern_syntax(type_table, ^type_delta, pty), type_table, ^type_delta)}}}
+                    .Named(vfields) -> {
+                        nf: [loop (fi, vf) in vfields {
+                            CtValue.Struct{
+                                type_name: "FieldInfo",
+                                fields: [NamedCtValue]{
+                                    NamedCtValue{name: "name", value: CtValue.Str{value: ast_name_text(ast_names, vf.name)}},
+                                    NamedCtValue{name: "type", value: sema_derive_type_id(heads, types_intern_syntax(type_table, ^type_delta, vf.ty), type_table, ^type_delta)},
+                                    NamedCtValue{name: "index", value: CtValue.Int{value: fi}},
+                                    NamedCtValue{name: "markers", value: CtValue.List{values: [CtValue]{}}},
+                                },
+                            }
+                        }]
+                        CtValue.Enum{type_name: "CasePayload", variant: "Named", args: [CtEnumArg]{CtEnumArg{label: None, value: CtValue.List{values: nf}}}}
+                    }
+                }
+                CtValue.Struct{
+                    type_name: "CaseInfo",
+                    fields: [NamedCtValue]{
+                        NamedCtValue{name: "name", value: CtValue.Str{value: "{vname}"}},
+                        NamedCtValue{name: "wire_name", value: CtValue.Str{value: "{vname}"}},
+                        NamedCtValue{name: "index", value: CtValue.Int{value: idx}},
+                        NamedCtValue{name: "payload", value: payload},
+                        NamedCtValue{name: "markers", value: CtValue.List{values: sema_lazy_marker_infos(ast_names, tables, v.serde_markers)}},
+                    },
+                }
+            }]
+            type_params: [loop tp in definition.type_params {
+                CtValue.Struct{
+                    type_name: "TypeParamInfo",
+                    fields: [NamedCtValue]{
+                        NamedCtValue{name: "name", value: CtValue.Str{value: ast_name_text(ast_names, tp.name)}},
+                        NamedCtValue{name: "bounds", value: CtValue.List{values: [loop b in tp.bounds { CtValue.Str{value: "{b}"} }]}},
+                    },
+                }
+            }]
+            Val(CtValue.Struct{
+                type_name: "TypeInfo",
+                fields: [NamedCtValue]{
+                    NamedCtValue{name: "name", value: CtValue.Str{value: "{tname}"}},
+                    NamedCtValue{name: "identity", value: sema_lazy_type_identity(type_table, ^type_delta, tname, "Enum", type_none())},
+                    NamedCtValue{name: "is_pub", value: CtValue.Bool{value: definition.is_pub}},
+                    NamedCtValue{name: "type_params", value: CtValue.List{values: type_params}},
+                    NamedCtValue{name: "markers", value: CtValue.List{values: markers}},
+                    NamedCtValue{name: "fields", value: CtValue.List{values: fields}},
+                    NamedCtValue{name: "cases", value: CtValue.List{values: cases}},
+                    NamedCtValue{name: "traits", value: CtValue.List{values: sema_lazy_item_traits(ast_names, items, tname)}},
+                    NamedCtValue{name: "constants", value: CtValue.List{values: sema_lazy_module_constants(ast_names, items)}},
+                },
+            })
         }
         .Distinct(definition) -> {
             tname: ast_name_text(ast_names, definition.name)
             base_id: types_intern_syntax(type_table, ^type_delta, definition.base)
-            is_dsl: !encode && sema_lazy_distinct_has_dsl(ast_names, definition, items)
-            info: sema_lazy_distinct_info(type_table, ^type_delta, ast_names, definition, is_dsl)
-            ^result: sema_lazy_expand_template(type_table, ^type_delta, ^ast_names, ^tables, ^imports, providers, trait_name, tname, ^^info, [ExprNode]{}) ?? return None
-            result.wire = [TypeID]{base_id}
-            return Val(result.move())
+            markers: sema_lazy_marker_infos(ast_names, tables, definition.type_markers)
+            range_val: if definition.range == .Val(r) {
+                CtValue.Present{value: CtValue.Struct{
+                    type_name: "RangeInfo",
+                    fields: [NamedCtValue]{
+                        NamedCtValue{name: "lo", value: CtValue.Int{value: r.lo}},
+                        NamedCtValue{name: "hi", value: CtValue.Int{value: r.hi}},
+                    },
+                }}
+            } else {
+                CtValue.Failed{report: CtReport.Clean{ty: Type.Named{name: "Void"}}}
+            }
+            Val(CtValue.Struct{
+                type_name: "TypeInfo",
+                fields: [NamedCtValue]{
+                    NamedCtValue{name: "name", value: CtValue.Str{value: "{tname}"}},
+                    NamedCtValue{name: "identity", value: sema_lazy_type_identity(type_table, ^type_delta, tname, "Distinct", base_id)},
+                    NamedCtValue{name: "is_pub", value: CtValue.Bool{value: definition.is_pub}},
+                    NamedCtValue{name: "type_params", value: CtValue.List{values: [CtValue]{}}},
+                    NamedCtValue{name: "markers", value: CtValue.List{values: markers}},
+                    NamedCtValue{name: "fields", value: CtValue.List{values: [CtValue]{}}},
+                    NamedCtValue{name: "cases", value: CtValue.List{values: [CtValue]{}}},
+                    NamedCtValue{name: "traits", value: CtValue.List{values: sema_lazy_item_traits(ast_names, items, tname)}},
+                    NamedCtValue{name: "constants", value: CtValue.List{values: sema_lazy_module_constants(ast_names, items)}},
+                    NamedCtValue{name: "range", value: range_val},
+                },
+            })
         }
-        .Func(_) | .TypeAlias(_) | .UnitFamily(_) | .Trait(_) | .Impl(_) | .Const(_) | .Test(_) | .Module(_) | .Comptime(_) -> {}
+        .Func(_) | .TypeAlias(_) | .UnitFamily(_) | .Trait(_) | .Impl(_) | .Const(_) | .Test(_) | .Module(_) | .Comptime(_) -> None
     }
-    None
 }
 
-priv sema_lazy_method_body: fn(generated: SemaLazyDeriveBody, method: String) -> [StmtNode] {
-    if method == "__read" || method == "encode_stored" || method == "decode_stored" {
-        return [loop s in generated.read { StmtNode{id: s.id} }]
+priv sema_lazy_run_provider: fn(type_table: Interner, type_delta: ^[InternerDelta], ast_names: ^NameTable, tables: ^ASTTables, imports: ^SemaDeriveImports, providers: SemaLazyDeriveProviders, provider_index: Int, target_name: String, target_info: ^^CtValue, expr_handles: ^^[ExprNode], headers_only: Bool) -> [Item]? {
+    provider: providers.providers[provider_index]
+    row: sema_derive_template_import(providers.source_tables, ^tables, ^imports, "lazy:{provider.trait_name}", provider.body, [SemaDeriveReport]{})
+    scope: [NamedCtValue]{
+        NamedCtValue{name: "target", value: target_info.move()},
+        NamedCtValue{name: "name", value: CtValue.Str{value: "{target_name}"}},
     }
-    [loop s in generated.body { StmtNode{id: s.id} }]
+    ^ignored: [Diagnostic]{}
+    sema_derive_expand_scoped(type_table, ^type_delta, ^ast_names, ^tables, imports.templates[row].body, scope, [SemaDeriveReport]{}, None, "", ^ignored, None, true, "", expr_handles.move(), providers.decode_shape, headers_only)
 }
 
-// ---------------------------------------------------------------------------
-// Seam S1 wire-issue reflection for `#Codable` marker validation.
-
-// Computes the wire validation issues (E2408, E2409, E2411, E2415) for a
-// registered type `owner` in module `module_index`, returned as structured
-// `CtValue` rows that `Core/Encoding/Codable.jet`'s `Codable.expand` reports.
-sema_lazy_derive_wire_issues: fn(graph: SemaRegistrationGraph, module_index: Int, owner: String) -> [CtValue] {
-    ^issues: [CtValue]{}
-    module_row: graph.modules[module_index]
-    items: module_row.program.items
-    tables: module_row.program.tables
-    ast_names: graph.interner.names
+priv sema_lazy_expand_demanded: fn(type_table: Interner, type_delta: ^[InternerDelta], ast_names: ^NameTable, tables: ^ASTTables, imports: ^SemaDeriveImports, providers: SemaLazyDeriveProviders, items: [Item], position: Int, trait_name: String) -> SemaLazyDeriveBody? {
+    provider_index: sema_lazy_find_provider(providers, trait_name) ?? return None
+    decl_name: sema_lazy_item_name(ast_names, items[position]) ?? return None
     facts: sema_derive_item_index(ast_names, items)
-    no_auto: name_table_sized(4)
-    ^type_delta: [InternerDelta]{}
-    loop item in items {
-        if item == .Struct(definition) {
-            if ast_name_text(ast_names, definition.name) != owner { skip }
-            encode: sema_derive_has_name(ast_names, definition.derives, "Encode")
-            decode: sema_derive_has_name(ast_names, definition.derives, "Decode")
-            if !encode && !decode { break }
-            sema_lazy_collect_rename_issues(ast_names, tables, definition.serde_markers, ^issues)
-            loop field in definition.fields {
-                flatten: sema_field_wire_flattens(tables, field)
-                ty_id: types_intern_syntax(graph.interner, ^type_delta, field.ty)
-                if flatten && !sema_lazy_struct_named(graph.interner, type_delta, ty_id) {
-                    issues.push(CtValue.Struct{
-                        type_name: "WireIssue",
-                        fields: [NamedCtValue]{
-                            NamedCtValue{name: "kind", value: CtValue.Str{value: "flatten_non_struct"}},
-                            NamedCtValue{name: "field", value: CtValue.Str{value: ast_name_text(ast_names, field.name)}},
-                            NamedCtValue{name: "span", value: sema_lazy_span_ct(field.name_span)},
-                        },
-                    })
-                    skip
-                }
-                if flatten || sema_field_wire_skips(ast_names, tables, tables, field) { skip }
-                if encode {
-                    sema_lazy_collect_wire_form_issue(graph.interner, ^type_delta, ast_names, tables, items, facts, no_auto, ty_id, SemaCodecDirection.Encode, field.name_span, ^issues)
-                }
-                if decode {
-                    sema_lazy_collect_wire_form_issue(graph.interner, ^type_delta, ast_names, tables, items, facts, no_auto, ty_id, SemaCodecDirection.Decode, field.name_span, ^issues)
-                    sema_lazy_collect_union_issues(graph.interner, ^type_delta, ast_names, tables, items, ty_id, field.name_span, ^issues)
-                }
-            }
-            break
-        }
-        if item == .Enum(definition) {
-            if ast_name_text(ast_names, definition.name) != owner { skip }
-            encode: sema_derive_has_name(ast_names, definition.derives, "Encode")
-            decode: sema_derive_has_name(ast_names, definition.derives, "Decode")
-            if !encode && !decode { break }
-            sema_lazy_collect_rename_issues(ast_names, tables, definition.serde_markers, ^issues)
-            loop variant in definition.variants {
-                if variant.payload == {
-                    .Unit -> {}
-                    .Single(ty, _) -> {
-                        ty_id: types_intern_syntax(graph.interner, ^type_delta, ty)
-                        if encode {
-                            sema_lazy_collect_wire_form_issue(graph.interner, ^type_delta, ast_names, tables, items, facts, no_auto, ty_id, SemaCodecDirection.Encode, variant.name_span, ^issues)
-                        }
-                        if decode {
-                            sema_lazy_collect_wire_form_issue(graph.interner, ^type_delta, ast_names, tables, items, facts, no_auto, ty_id, SemaCodecDirection.Decode, variant.name_span, ^issues)
-                            sema_lazy_collect_union_issues(graph.interner, ^type_delta, ast_names, tables, items, ty_id, variant.name_span, ^issues)
-                        }
-                    }
-                    .Named(fields) -> {
-                        loop field in fields {
-                            ty_id: types_intern_syntax(graph.interner, ^type_delta, field.ty)
-                            if encode {
-                                sema_lazy_collect_wire_form_issue(graph.interner, ^type_delta, ast_names, tables, items, facts, no_auto, ty_id, SemaCodecDirection.Encode, variant.name_span, ^issues)
-                            }
-                            if decode {
-                                sema_lazy_collect_wire_form_issue(graph.interner, ^type_delta, ast_names, tables, items, facts, no_auto, ty_id, SemaCodecDirection.Decode, variant.name_span, ^issues)
-                                sema_lazy_collect_union_issues(graph.interner, ^type_delta, ast_names, tables, items, ty_id, variant.name_span, ^issues)
-                            }
-                        }
-                    }
-                }
-            }
-            break
-        }
-    }
-    issues
-}
-
-priv sema_lazy_span_ct: fn(span: Span) -> CtValue {
-    CtValue.Struct{
-        type_name: "Span",
-        fields: [NamedCtValue]{
-            NamedCtValue{name: "start", value: CtValue.Int{value: span.start}},
-            NamedCtValue{name: "end", value: CtValue.Int{value: span.end}},
-        },
-    }
-}
-
-priv sema_lazy_struct_named: fn(type_table: Interner, type_delta: [InternerDelta], ty: TypeID) -> Bool {
-    if types_view(type_table, type_delta, ty) == .Named(name) { return !sema_data_is_dyn_name(name) }
-    false
-}
-
-priv sema_lazy_collect_rename_issues: fn(ast_names: NameTable, tables: ASTTables, markers: [Marker], issues: ^[CtValue]) {
-    loop marker in markers {
-        if ast_name_text(ast_names, marker.name) != MARKER_RENAME || marker.negated || marker.args.len() == 0 { skip }
-        if marker.args[0] == .Expr(argument) {
-            if ast_expr_kind(tables, argument) == {
-                .EnumLit -> {
-                    name: ast_expr_enum_lit(tables, argument).variant
-                    if sema_checked_wire_style_valid(sema_checked_rename_case_word(ast_names, tables, tables, marker)) { skip }
-                    issues.push(CtValue.Struct{
-                        type_name: "WireIssue",
-                        fields: [NamedCtValue]{
-                            NamedCtValue{name: "kind", value: CtValue.Str{value: "bad_rename"}},
-                            NamedCtValue{name: "style", value: CtValue.Str{value: ".{ast_name_text(ast_names, name)}"}},
-                            NamedCtValue{name: "span", value: sema_lazy_span_ct(ast_expr_span(tables, argument))},
-                        },
-                    })
-                }
-                .Ident -> {
-                    name: ast_expr_ident(tables, argument).name
-                    issues.push(CtValue.Struct{
-                        type_name: "WireIssue",
-                        fields: [NamedCtValue]{
-                            NamedCtValue{name: "kind", value: CtValue.Str{value: "bad_rename"}},
-                            NamedCtValue{name: "style", value: CtValue.Str{value: ast_name_text(ast_names, name)}},
-                            NamedCtValue{name: "span", value: sema_lazy_span_ct(ast_expr_span(tables, argument))},
-                        },
-                    })
-                }
-                .Str -> {
-                    text: sema_checked_marker_text(ast_names, tables, tables, marker) ?? skip
-                    issues.push(CtValue.Struct{
-                        type_name: "WireIssue",
-                        fields: [NamedCtValue]{
-                            NamedCtValue{name: "kind", value: CtValue.Str{value: "bad_rename"}},
-                            NamedCtValue{name: "style", value: CtValue.Str{value: "\"{text}\""}},
-                            NamedCtValue{name: "span", value: sema_lazy_span_ct(ast_expr_span(tables, argument))},
-                        },
-                    })
-                }
-                .StrMatchLit | .BinMatchLit | .Int | .Float | .Bool | .Unit | .Char | .ListLit | .MemberSpread | .Spread | .MapLit | .Index | .Slice | .Range | .Call | .Unary | .Binary | .CompareChain | .UnitLit | .Deref | .RawOf | .Copy | .Place | .Field | .OptField | .MethodCall | .OptMethodCall | .StructLit | .TypedLit | .Tainted | .Present | .Absent | .Todo | .NoElse | .PatternTest | .Ok | .Err | .Try | .OrFallback | .If | .TupleLit | .Lambda | .CallValue | .PtrFromAddr | .ComptimeName | .TypeValue | .Paren | .Pipe -> {}
+    ^expr_handles: [ExprNode]{}
+    target_info: sema_lazy_target_info(type_table, ^type_delta, ast_names, tables, items, position, facts, ^expr_handles) ?? return None
+    expanded: sema_lazy_run_provider(type_table, ^type_delta, ^ast_names, ^tables, ^imports, providers, provider_index, decl_name, ^^target_info, ^^expr_handles, headers_only: false) ?? return None
+    ^methods: [SemaLazyMethodBody]{}
+    loop item in expanded.move() {
+        if item == .Impl(definition) && ast_name_text(ast_names, definition.trait_name) == trait_name {
+            loop function in definition.methods.move() {
+                methods.push(SemaLazyMethodBody{name: ast_name_text(ast_names, function.name), body: function.body.move()})
             }
         }
     }
-}
-
-priv sema_lazy_wire_form_lack: fn(type_table: Interner, type_delta: ^[InternerDelta], ast_names: NameTable, tables: ASTTables, items: [Item], facts: SemaDeriveItemIndex, no_auto: NameTable, ty: TypeID, direction: SemaCodecDirection) -> SemaCodecLack? {
-    trait_name: sema_codec_trait_name(direction)
-    if sema_lazy_codable(type_table, ^type_delta, ast_names, tables, items, facts, ty, trait_name, no_auto) { return None }
-    if types_view(type_table, type_delta, ty) == {
-        .List(element) | .Option(element) | .Shared(element) | .FixedList(element, _) -> return sema_lazy_wire_form_lack(type_table, ^type_delta, ast_names, tables, items, facts, no_auto, element, direction)
-        .Map(key, _, value) -> {
-            if key == TYPE_ID_STRING {
-                return sema_lazy_wire_form_lack(type_table, ^type_delta, ast_names, tables, items, facts, no_auto, value, direction)
-            }
-        }
-        .Apply(name, args) -> {
-            if sema_lazy_nominal_codable(ast_names, items, facts, name, trait_name, no_auto) {
-                wire: sema_lazy_wire_params(type_table, ^type_delta, ast_names, tables, items, facts, name)
-                loop (index, arg) in args {
-                    if wire == .Val(flags) && index < flags.len() && !flags[index] { skip }
-                    lack: sema_lazy_wire_form_lack(type_table, ^type_delta, ast_names, tables, items, facts, no_auto, arg, direction) ?? skip
-                    return Val(lack)
-                }
-            }
-        }
-        .Union(members) -> {
-            loop member in members {
-                lack: sema_lazy_wire_form_lack(type_table, ^type_delta, ast_names, tables, items, facts, no_auto, member, direction) ?? skip
-                return Val(lack)
-            }
-        }
-        .Int | .Float | .Bool | .String | .Char | .Float32 | .IntN(_, _) | .Named(_) | .Never | .Result(_, _) | .Fn(_, _, _, _, _, _) | .TraitObject(_) | .Tuple(_) | .InlineRange(_, _, _) | .Tagged(_, _) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> {}
-    }
-    shown: sema_type_show_quoted(type_table, type_delta, ty)
-    if types_view(type_table, type_delta, ty) == .Named(name) && sema_derive_nominal_row(facts, name) == .Val(position) && items[position] == .Distinct(definition) {
-        base_id: types_intern_syntax(type_table, ^type_delta, definition.base)
-        fix: if sema_lazy_codable(type_table, ^type_delta, ast_names, tables, items, facts, base_id, trait_name, no_auto) { sema_codec_distinct_wire_fix(shown, direction) } else { sema_codec_distinct_base_wire_fix(shown, sema_type_show_quoted(type_table, type_delta, base_id)) }
-        return Val(SemaCodecLack{shown: shown.move(), fix: fix.move()})
-    }
-    fix: sema_codec_wire_fix(shown, direction)
-    Val(SemaCodecLack{shown: shown.move(), fix: fix.move()})
-}
-
-priv sema_lazy_collect_wire_form_issue: fn(type_table: Interner, type_delta: ^[InternerDelta], ast_names: NameTable, tables: ASTTables, items: [Item], facts: SemaDeriveItemIndex, no_auto: NameTable, ty: TypeID, direction: SemaCodecDirection, span: Span, issues: ^[CtValue]) {
-    found: sema_lazy_wire_form_lack(type_table, ^type_delta, ast_names, tables, items, facts, no_auto, ty, direction) ?? return
-    shown: sema_type_show_quoted(type_table, type_delta, ty)
-    verb: if direction == SemaCodecDirection.Encode { "serialized" } else { "decoded" }
-    issues.push(CtValue.Struct{
-        type_name: "WireIssue",
-        fields: [NamedCtValue]{
-            NamedCtValue{name: "kind", value: CtValue.Str{value: "not_serializable"}},
-            NamedCtValue{name: "what", value: CtValue.Str{value: "{shown} can't be {verb}"}},
-            NamedCtValue{name: "why", value: CtValue.Str{value: sema_codec_lack_why(found.shown, shown)}},
-            NamedCtValue{name: "fix", value: CtValue.Str{value: "{found.fix}"}},
-            NamedCtValue{name: "span", value: sema_lazy_span_ct(span)},
-        },
-    })
-}
-
-priv sema_lazy_collect_union_issues: fn(type_table: Interner, type_delta: ^[InternerDelta], ast_names: NameTable, tables: ASTTables, items: [Item], ty: TypeID, span: Span, issues: ^[CtValue]) {
-    if types_view(type_table, type_delta, ty) == .Union(written) {
-        canonical: sema_failure_union_canonical(type_table, ^type_delta, written)
-        if types_view(type_table, type_delta, canonical) == .Union(members) {
-            sema_lazy_collect_union_member_issues(type_table, type_delta, ast_names, tables, items, canonical, members, span, ^issues)
-            loop member in members {
-                sema_lazy_collect_union_issues(type_table, ^type_delta, ast_names, tables, items, member, span, ^issues)
-            }
-            return
-        }
-        sema_lazy_collect_union_issues(type_table, ^type_delta, ast_names, tables, items, canonical, span, ^issues)
-        return
-    }
-    if types_view(type_table, type_delta, ty) == {
-        .List(inner) | .Shared(inner) | .Option(inner) | .Tagged(_, inner) | .FixedList(inner, _) -> {
-            sema_lazy_collect_union_issues(type_table, ^type_delta, ast_names, tables, items, inner, span, ^issues)
-        }
-        .Map(key, _, value) | .Result(key, value) -> {
-            sema_lazy_collect_union_issues(type_table, ^type_delta, ast_names, tables, items, key, span, ^issues)
-            sema_lazy_collect_union_issues(type_table, ^type_delta, ast_names, tables, items, value, span, ^issues)
-        }
-        .Apply(_, args) -> {
-            loop arg in args { sema_lazy_collect_union_issues(type_table, ^type_delta, ast_names, tables, items, arg, span, ^issues) }
-        }
-        .Tuple(fields) -> {
-            loop field in fields { sema_lazy_collect_union_issues(type_table, ^type_delta, ast_names, tables, items, field.ty, span, ^issues) }
-        }
-        .Fn(params, ret, _, _, _, _) -> {
-            loop param in params { sema_lazy_collect_union_issues(type_table, ^type_delta, ast_names, tables, items, param, span, ^issues) }
-            if !type_is_none(ret) {
-                sema_lazy_collect_union_issues(type_table, ^type_delta, ast_names, tables, items, ret, span, ^issues)
-            }
-        }
-        .Int | .Float | .Bool | .String | .Char | .Named(_) | .Never | .TraitObject(_) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> {}
-    }
-}
-
-priv sema_lazy_collect_union_member_issues: fn(type_table: Interner, type_delta: [InternerDelta], ast_names: NameTable, tables: ASTTables, items: [Item], union_ty: TypeID, members: [TypeID], span: Span, issues: ^[CtValue]) {
-    union_shown: sema_type_show(type_table, type_delta, union_ty)
-    ^seen_shapes: [SerdeWireShape]{}
-    ^seen_members: [Int]{}
-    ^reported: [Int]{}
-    loop (member_row, member) in members {
-        ^visited: [String]{}
-        resolved: jfmt_decode_shapes(ast_names, tables, tables, items, types_syntax(type_table, type_delta, member), ^visited)
-        member_label: sema_type_show_unquoted(type_table, type_delta, member)
-        if resolved == None {
-            issues.push(CtValue.Struct{
-                type_name: "WireIssue",
-                fields: [NamedCtValue]{
-                    NamedCtValue{name: "kind", value: CtValue.Str{value: "not_serializable"}},
-                    NamedCtValue{name: "what", value: CtValue.Str{value: "union `{union_shown}` can't be decoded — `{member_label}` has no compiler-known wire shape"}},
-                    NamedCtValue{name: "why", value: CtValue.Str{value: "`{member_label}` uses a custom or imported decoder; anonymous unions need each member's outer wire shape before codegen"}},
-                    NamedCtValue{name: "fix", value: CtValue.Str{value: "use a compiler-derived codec, a configured tagged enum, or a `#Codable` distinct type"}},
-                    NamedCtValue{name: "span", value: sema_lazy_span_ct(span)},
-                },
-            })
-            skip
-        }
-        loop shape in sema_lazy_sorted_shapes(resolved) {
-            ^previous: -1
-            loop (index, known) in seen_shapes {
-                if known == shape {
-                    previous = index
-                    break
-                }
-            }
-            if previous < 0 {
-                seen_shapes.push(shape)
-                seen_members.push(member_row)
-                skip
-            }
-            first_label: sema_type_show_unquoted(type_table, type_delta, members[seen_members[previous]])
-            pair: (seen_members[previous] << 32) | member_row
-            if reported.contains(pair) { skip }
-            reported.push(pair)
-            issues.push(CtValue.Struct{
-                type_name: "WireIssue",
-                fields: [NamedCtValue]{
-                    NamedCtValue{name: "kind", value: CtValue.Str{value: "ambiguous_union"}},
-                    NamedCtValue{name: "union_name", value: CtValue.Str{value: "{union_shown}"}},
-                    NamedCtValue{name: "first", value: CtValue.Str{value: first_label}},
-                    NamedCtValue{name: "second", value: CtValue.Str{value: "{member_label}"}},
-                    NamedCtValue{name: "shape", value: CtValue.Str{value: sema_lazy_shape_name(shape)}},
-                    NamedCtValue{name: "span", value: sema_lazy_span_ct(span)},
-                },
-            })
-        }
-    }
+    wire: sema_lazy_item_wire_types(type_table, ^type_delta, ast_names, items[position])
+    Val(SemaLazyDeriveBody{methods: methods.move(), wire: wire.move()})
 }
 
 sema_type_show_unquoted: fn(type_table: Interner, type_delta: [InternerDelta], ty: TypeID) -> String {
@@ -2145,60 +789,11 @@ sema_type_show_unquoted: fn(type_table: Interner, type_delta: [InternerDelta], t
     label
 }
 
-priv sema_lazy_shape_rank: fn(shape: SerdeWireShape) -> Int {
-    if shape == {
-        .Null -> 0
-        .Int -> 1
-        .Float -> 2
-        .Bool -> 3
-        .Text -> 4
-        .Array -> 5
-        .Object -> 6
-        .Number -> 7
-    }
-}
-
-priv sema_lazy_sorted_shapes: fn(shapes: [SerdeWireShape]) -> [SerdeWireShape] {
-    ^sorted: [SerdeWireShape]{}
-    loop rank in 0..<8 {
-        loop sh in shapes {
-            if sema_lazy_shape_rank(sh) == rank { sorted.push(sema_lazy_shape_fresh(sh)) }
-        }
-    }
-    sorted
-}
-
-priv sema_lazy_shape_fresh: fn(shape: SerdeWireShape) -> SerdeWireShape {
-    if shape == {
-        .Null -> SerdeWireShape.Null
-        .Int -> SerdeWireShape.Int
-        .Float -> SerdeWireShape.Float
-        .Bool -> SerdeWireShape.Bool
-        .Text -> SerdeWireShape.Text
-        .Array -> SerdeWireShape.Array
-        .Object -> SerdeWireShape.Object
-        .Number -> SerdeWireShape.Number
-    }
-}
-
-priv sema_lazy_shape_name: fn(shape: SerdeWireShape) -> String {
-    if shape == {
-        .Null -> "Null"
-        .Int -> "Int"
-        .Float -> "Float"
-        .Bool -> "Bool"
-        .Text -> "Text"
-        .Array -> "Array"
-        .Object -> "Object"
-        .Number -> "Number"
-    }
-}
-
 // ---------------------------------------------------------------------------
 // Demand queues and waves.
 
-// One codec requirement: `trait_name` (Encode or Decode) met at the nominal
-// whose leaf name is `type_name`.
+// One lazy-derive requirement: `trait_name` met at the nominal whose leaf name
+// is `type_name`.
 SemaCodecWant: struct {
     trait_name: String,
     type_name: String,
@@ -2221,7 +816,7 @@ sema_codec_index_methods: fn(graph: ^SemaRegistrationGraph) {
     ^rows: [U32:SemaRegistrationRowRef]{}
     loop module_index in 0..<graph.modules.len() {
         loop row in 0..<graph.modules[module_index].impls.len() {
-            if !graph.modules[module_index].impls[row].declaration.is_generated_serde { skip }
+            if !graph.modules[module_index].impls[row].declaration.is_lazy_derive { skip }
             loop method_index in 0..<graph.modules[module_index].impls[row].methods.len() {
                 rows[graph.modules[module_index].impls[row].methods[method_index].symbol.id.id] = SemaRegistrationRowRef{module_index: module_index, row: row}
             }
@@ -2315,8 +910,6 @@ sema_lazy_derive_graph_codecs: fn(type_delta: ^[InternerDelta], graph: SemaRegis
             trait_name: graph.modules[reference.module_index].impls[reference.row].trait_name ?? skip
             if owned_trait_codec(trait_name) { sema_codec_names_add(^codecs, trait_name, name) }
         }
-        // The data tree has the codecs Core writes for it
-        // (sema_data_tree_implements).
         if sema_data_is_dyn_name(name) {
             loop trait_name in [String]{"Encode", "Decode"} {
                 if sema_data_tree_implements(graph, name, trait_name) == (Val(true)) { sema_codec_names_add(^codecs, trait_name, name) }
@@ -2370,7 +963,7 @@ sema_codec_demand_call: fn(type_delta: [InternerDelta], program: SemaProgramTabl
 }
 
 sema_codec_impl_pending: fn(implementation: SemaRegistrationImpl) -> Bool {
-    if !implementation.declaration.is_generated_serde { return false }
+    if !implementation.declaration.is_lazy_derive { return false }
     loop method in implementation.methods {
         if method.declaration.body.len() > 0 { return false }
     }
@@ -2378,7 +971,7 @@ sema_codec_impl_pending: fn(implementation: SemaRegistrationImpl) -> Bool {
 }
 
 sema_codec_generated_position: fn(graph: SemaRegistrationGraph, module_index: Int, row: Int) -> Int? {
-    if !graph.modules[module_index].impls[row].declaration.is_generated_serde { return None }
+    if !graph.modules[module_index].impls[row].declaration.is_lazy_derive { return None }
     if graph.modules[module_index].impls[row].trait_name == None { return None }
     ^names: name_table_sized(64)
     ^positions: [SemaCodecItemKey:Int]{}
@@ -2399,12 +992,11 @@ sema_codec_generated_body: fn(type_delta: ^[InternerDelta], tables: ^ASTTables, 
     ^own_names: sema_lazy_clone_name_table(graph.interner.names)
     base_len: own_names.texts.len()
     ^imports: SemaDeriveImports{}
-    plan: sema_lazy_codec_plan(graph.interner, ^type_delta, own_names, graph.modules[module_index].program.tables, graph.modules[module_index].program.items, position, trait_name)
     generated: (if graph.lazy_providers == .Val(cached) {
-        sema_lazy_codec_body_from_plan(graph.interner, ^type_delta, ^own_names, ^tables, ^imports, cached, ^^plan, graph.modules[module_index].program.items, position, trait_name, graph.modules[module_index].impls[row].declaration.span)
+        sema_lazy_expand_demanded(graph.interner, ^type_delta, ^own_names, ^tables, ^imports, cached, graph.modules[module_index].program.items, position, trait_name)
     } else {
         providers: sema_lazy_derive_load_providers(^own_names, graph.decode_shape)
-        sema_lazy_codec_body_from_plan(graph.interner, ^type_delta, ^own_names, ^tables, ^imports, providers, ^^plan, graph.modules[module_index].program.items, position, trait_name, graph.modules[module_index].impls[row].declaration.span)
+        sema_lazy_expand_demanded(graph.interner, ^type_delta, ^own_names, ^tables, ^imports, providers, graph.modules[module_index].program.items, position, trait_name)
     }) ?? return None
     if own_names.texts.len() > base_len {
         if delta.len() == 0 { delta.push(interner_fork_delta(graph.interner)) }
@@ -2423,7 +1015,7 @@ sema_codec_method: fn(graph: SemaRegistrationGraph, type_name_value: String, id:
     loop reference in sema_registration_impl_rows_named(graph, type_name_value) {
         loop (method_row, method) in graph.modules[reference.module_index].impls[reference.row].methods {
             if method.symbol.id == id {
-                if !graph.modules[reference.module_index].impls[reference.row].declaration.is_generated_serde { return None }
+                if !graph.modules[reference.module_index].impls[reference.row].declaration.is_lazy_derive { return None }
                 if graph.modules[reference.module_index].impls[reference.row].trait_name == None { return None }
                 return Val(SemaCodecMethod{module_index: reference.module_index, row: reference.row, method_row: method_row})
             }
@@ -2463,8 +1055,7 @@ sema_codec_fill_demanded: fn(type_delta: ^[InternerDelta], graph: ^SemaRegistrat
                 declaration: sema_codec_position(position_names, positions, module_index, type_name_value, "") ?? skip
                 local_types: interner()
                 ^local_delta: [InternerDelta]{}
-                plan: sema_lazy_codec_plan(local_types, ^local_delta, graph.interner.names, graph.modules[module_index].program.tables, graph.modules[module_index].program.items, declaration, trait_name)
-                generated: (if providers == .Val(embedded) { sema_lazy_codec_body_from_plan(local_types, ^local_delta, ^graph.interner.names, ^graph.modules[module_index].program.tables, ^graph.modules[module_index].derive_imports, embedded, ^^plan, graph.modules[module_index].program.items, declaration, trait_name, graph.modules[module_index].impls[row].declaration.span) } else { None }) ?? skip
+                generated: (if providers == .Val(embedded) { sema_lazy_expand_demanded(local_types, ^local_delta, ^graph.interner.names, ^graph.modules[module_index].program.tables, ^graph.modules[module_index].derive_imports, embedded, graph.modules[module_index].program.items, declaration, trait_name) } else { None }) ?? skip
                 sema_codec_set_body(^graph, module_index, row, generated, sema_codec_position(position_names, positions, module_index, type_name_value, trait_name))
                 trail.entries.push(SemaGraphUndo{kind: SemaGraphUndoKind.CodecBody, a: module_index, b: row})
                 if !modules.contains(module_index) { modules.push(module_index) }
@@ -2501,7 +1092,7 @@ sema_codec_index_module: fn(ast_names: NameTable, items: [Item], module_index: I
             .Enum(definition) -> { pair = name_pair_slot(^names, ast_name_text(ast_names, definition.name), "") }
             .Distinct(definition) -> { pair = name_pair_slot(^names, ast_name_text(ast_names, definition.name), "") }
             .Impl(implementation) -> {
-                if !implementation.is_generated_serde { skip }
+                if !implementation.is_lazy_derive { skip }
                 trait_name: (if implementation.trait_name != name_empty() { ast_name_text(ast_names, implementation.trait_name) } else { skip })
                 pair = name_pair_slot(^names, ast_name_text(ast_names, implementation.type_name), trait_name)
             }
@@ -2515,7 +1106,7 @@ sema_codec_index_module: fn(ast_names: NameTable, items: [Item], module_index: I
 sema_codec_impl_position: fn(ast_names: NameTable, items: [Item], type_name_value: String, trait_name: String?) -> Int? {
     loop index in 0..<items.len() {
         if items[index] == .Impl(implementation) {
-            if implementation.is_generated_serde && ast_name_text(ast_names, implementation.type_name) == type_name_value && Val(ast_name_text(ast_names, implementation.trait_name)) == trait_name {
+            if implementation.is_lazy_derive && ast_name_text(ast_names, implementation.type_name) == type_name_value && Val(ast_name_text(ast_names, implementation.trait_name)) == trait_name {
                 return Val(index)
             }
         }
@@ -2538,7 +1129,7 @@ sema_codec_set_body: fn(graph: ^SemaRegistrationGraph, module_index: Int, row: I
 
 sema_codec_undo_body: fn(graph: ^SemaRegistrationGraph, module_index: Int, row: Int) {
     position: sema_codec_impl_position(graph.interner.names, graph.modules[module_index].program.items, graph.modules[module_index].impls[row].target_type_name, graph.modules[module_index].impls[row].trait_name)
-    sema_codec_set_body(^graph, module_index, row, SemaLazyDeriveBody{body: [StmtNode]{}, read: [StmtNode]{}, wire: [TypeID]{}}, position)
+    sema_codec_set_body(^graph, module_index, row, SemaLazyDeriveBody{methods: [SemaLazyMethodBody]{}, wire: [TypeID]{}}, position)
     trait_name: graph.modules[module_index].impls[row].trait_name ?? return
     sema_codec_demand_flush(^graph.codec_demand[0])
     slot: name_pair_find_slot(graph.codec_demand[0].names, trait_name, graph.modules[module_index].impls[row].target_type_name) ?? return

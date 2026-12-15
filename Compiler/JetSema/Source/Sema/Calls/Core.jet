@@ -559,7 +559,13 @@ sema_call_import_member_unknown: fn(module_name: String, member: String, span: S
 
 sema_call_core_module_identity: fn(environment: SemaScopeEnvironment, program: SemaProgramTables, module_name: String) -> ModuleID? {
     graph: program.registration_graph
-    loop module_row_index in 0..<graph.modules.len() {
+    // Only the rows named `module_name` (every row when the name index does
+    // not cover the graph).
+    slot: sema_registration_module_name_slot(graph, module_name)
+    if slot == -1 { return None }
+    count: if slot >= 0 { graph.module_name_buckets[slot].len() } else { graph.modules.len() }
+    loop position in 0..<count {
+        module_row_index: if slot >= 0 { graph.module_name_buckets[slot][position] } else { position }
         if graph.modules[module_row_index].module_name != module_name || !module_is_core(graph.modules[module_row_index].module_identity) {
             skip
         }
@@ -577,7 +583,11 @@ sema_call_core_module_identity: fn(environment: SemaScopeEnvironment, program: S
 // compiler-owned row, or when the load holds no such declaration.
 sema_core_source_type_name: fn(program: SemaProgramTables, module_name: String, leaf: String) -> String {
     graph: program.registration_graph
-    loop module_row_index in 0..<graph.modules.len() {
+    slot: sema_registration_module_name_slot(graph, module_name)
+    if slot == -1 { return "{leaf}" }
+    count: if slot >= 0 { graph.module_name_buckets[slot].len() } else { graph.modules.len() }
+    loop position in 0..<count {
+        module_row_index: if slot >= 0 { graph.module_name_buckets[slot][position] } else { position }
         if graph.modules[module_row_index].module_name != module_name { skip }
         loop nominal_index in 0..<graph.modules[module_row_index].nominals.len() {
             if graph.modules[module_row_index].nominals[nominal_index].symbol.name == leaf {
@@ -1536,7 +1546,6 @@ sema_call_core_check_source_owned: fn(type_delta: ^[InternerDelta], tables: ASTT
     }
     call: Call{name: sema_intern_name(program, ^check.context, qualified_name), name_span: span, type_args: [loop each_type in type_args { types_syntax(program.registration_graph.interner, type_delta, each_type) }], args: call_args}
     checked: sema_call_check_direct_target_owned(^type_delta, tables, program, environment, ^check, target, call, [SemaCallDefaultValue]{}, expected) ?? return None
-    if !sema_data_encode_check_value(^type_delta, tables, target, args, checked.value, program, environment, ^check) { return None }
     // Every call's returned views compose with its arguments; a source-module
     // call (`stream.object_entries(v)`) publishes them like a direct call, so a
     // binding keeps the view's owner.
@@ -1803,7 +1812,7 @@ sema_data_db_names: fn(type_delta: ^[InternerDelta], target: TypeID, program: Se
     declaring: sema_type_resolve_nominal_row(^type_delta, graph, target, environment.module_identity) ?? return ast_add_expr_list_lit(^check.tables_own, rows, span, AST_NODE_GENERATED)
     tables: graph.modules[declaring.module_index].program.tables
     loop field in definition.fields {
-        if field.computed != None || sema_field_wire_skips(program.registration_graph.interner.names, tables, tables, field) || sema_checked_marker(program.registration_graph.interner.names, field.serde_markers, "skip") != None {
+        if field.computed != None || sema_checked_field_skips(program.registration_graph.interner.names, tables, tables, field) || sema_checked_marker(program.registration_graph.interner.names, field.serde_markers, "skip") != None {
             skip
         }
         names: sema_checked_field_shape_names(program.registration_graph.interner.names, tables, tables, definition, field)

@@ -1,0 +1,2331 @@
+// Private Core source part: call-site checking, lowering, and strict typed
+// argument framing for `app.live`, `app.subscribe`, `app.push`, `app.invalidate`,
+// and `app.enqueue`.
+//
+// Live identity contract:
+// - One typed `LiveArgs` record represents every ordinary arity (0, 1, 2, ...,
+//   N) with no fixed arity ceiling.
+// - Every keyed argument or capture must be encodable at compile time (E2816);
+//   runtime codec failure is a typed `LiveKeyError` and never falls back to a
+//   placeholder key.
+// - Automatic sharing compares the complete length-prefixed framed record
+//   (source wire name, authority context, argument types, and encoded values);
+//   authority context stays separate from user-value identity.
+// - `app.enqueue` validates that its closure is one `self.method(args...)` call
+//   to an `#App.Job` method with codable arguments and no forbidden captures
+//   (E2817), lowering to the `AppEnqueue` filler and sharing the same strict
+//   argument encoding path.
+use {
+    live_json: core.encoding.json
+    core.encoding.[Encode]
+}
+
+// =============================================================================
+// Strict typed argument framing and complete live identity
+// =============================================================================
+
+/// Typed failure returned when encoding or decoding a live query or queued job
+/// argument fails. Callers fail closed and never consult or mutate the binding
+/// cache with a placeholder key.
+#Error
+LiveKeyError: enum {
+    EncodeFailed(source: String, arg_index: Int, detail: String),
+    DecodeFailed(source: String, arg_index: Int, detail: String),
+    NonEncodableCapture(source: String, name: String, type_name: String),
+
+    impl Display {
+        display: fn(self) -> String {
+            if self == {
+                .EncodeFailed(source, arg_index, _) -> "Could not encode argument {arg_index} for `{source}`."
+                .DecodeFailed(source, arg_index, _) -> "Could not decode argument {arg_index} for `{source}`."
+                .NonEncodableCapture(source, name, type_name) -> "Capture `{name}` of type `{type_name}` for `{source}` is not encodable."
+            }
+        }
+    }
+
+    impl Debug {
+        debug: fn(self) -> String {
+            if self == {
+                .EncodeFailed(source, arg_index, detail) -> "LiveKeyError.EncodeFailed(source={source}, arg_index={arg_index}, detail={detail})"
+                .DecodeFailed(source, arg_index, detail) -> "LiveKeyError.DecodeFailed(source={source}, arg_index={arg_index}, detail={detail})"
+                .NonEncodableCapture(source, name, type_name) -> "LiveKeyError.NonEncodableCapture(source={source}, name={name}, type_name={type_name})"
+            }
+        }
+    }
+}
+
+/// Authority context under which a live binding runs. Kept separate from
+/// user-value arguments so two callers or privilege levels never share a
+/// cached result.
+LiveAuthorityContext: enum {
+    Anonymous,
+    Account(String),
+    System,
+
+    tag: fn(self) -> String {
+        if self == {
+            .Anonymous -> "anon"
+            .Account(_) -> "acct"
+            .System -> "sys"
+        }
+    }
+
+    payload: fn(self) -> String {
+        if self == {
+            .Anonymous -> ""
+            .Account(id) -> id.copy()
+            .System -> ""
+        }
+    }
+
+    same: fn(self, other: LiveAuthorityContext) -> Bool {
+        if self == {
+            .Anonymous -> other == .Anonymous
+            .System -> other == .System
+            .Account(left) -> if other == .Account(right) { left == right } else { false }
+        }
+    }
+}
+
+/// One typed encoded argument entry inside `LiveArgs`.
+LiveArgEncoding: struct {
+    type_name: String,
+    encoded: String,
+}
+
+/// Strictly encodes one live or job argument as JSON. Fails closed with
+/// `LiveKeyError.EncodeFailed` instead of substituting a placeholder key.
+live_encode_arg_strict: fn<A: Encode>(source: String, arg_index: Int, value: A) -> String LiveKeyError! {
+    live_json.to_string<A>(value) !! return Err(LiveKeyError.EncodeFailed{
+        source: source.copy(),
+        arg_index: arg_index,
+        detail: "{err:Debug}",
+    })
+}
+
+/// Single typed argument record covering every ordinary arity (0..N) with no
+/// fixed arity ceiling.
+LiveArgs: struct {
+    entries: [LiveArgEncoding],
+
+    empty: fn() -> LiveArgs {
+        LiveArgs{entries: [LiveArgEncoding]{}}
+    }
+
+    arity: fn(self) -> Int {
+        self.entries.len()
+    }
+
+    /// Encodes `value` strictly and appends it to this argument record. Fails
+    /// closed on any runtime codec error without mutating the record.
+    push: fn<A: Encode>(^self, source: String, type_name: String, value: A) LiveKeyError! {
+        index: self.entries.len()
+        encoded: live_encode_arg_strict<A>(source, index, value)!
+        self.entries.push(LiveArgEncoding{type_name: type_name.copy(), encoded: encoded})
+    }
+
+    /// Encodes one argument with a custom encoder closure, failing closed with
+    /// `LiveKeyError.EncodeFailed` when the encoder reports an error.
+    push_with: fn(^self, source: String, type_name: String, encode_fn: fn() -> String LiveKeyError!) LiveKeyError! {
+        index: self.entries.len()
+        encoded: encode_fn() !! return Err(LiveKeyError.EncodeFailed{
+            source: source.copy(),
+            arg_index: index,
+            detail: "{err:Debug}",
+        })
+        self.entries.push(LiveArgEncoding{type_name: type_name.copy(), encoded: encoded})
+    }
+
+    /// Complete structural equality across arity, argument types, and encoded
+    /// payloads.
+    same: fn(self, other: LiveArgs) -> Bool {
+        if self.entries.len() != other.entries.len() { return false }
+        loop index in 0..<self.entries.len() {
+            left: self.entries[index]
+            right: other.entries[index]
+            if left.type_name != right.type_name || left.encoded != right.encoded {
+                return false
+            }
+        }
+        true
+    }
+
+    /// Canonical wire JSON array `[arg0,arg1,...]` built from already-validated
+    /// encodings.
+    json_array: fn(self) -> String {
+        ^parts: [String]{}
+        loop entry in self.entries {
+            parts.push(entry.encoded.copy())
+        }
+        "[{parts.join(",")}]"
+    }
+}
+
+/// Complete framed live subscription identity: source wire name, separated
+/// authority context, and the complete typed encoded argument record.
+LiveIdentityKey: struct {
+    source: String,
+    authority: LiveAuthorityContext,
+    args: LiveArgs,
+
+    /// Unambiguous length-prefixed framing of source, authority, arity, and
+    /// every `(type_name, encoded)` pair. Delimiter characters in any field
+    /// cannot alias another field or authority boundary.
+    framed: fn(self) -> String {
+        auth_tag: self.authority.tag()
+        auth_payload: self.authority.payload()
+        ^out: "v1|src:{self.source.len()}:{self.source}|auth:{auth_tag}:{auth_payload.len()}:{auth_payload}|n:{self.args.entries.len()}|"
+        loop (index, entry) in self.args.entries {
+            out = "{out}a{index}:{entry.type_name.len()}:{entry.type_name}:{entry.encoded.len()}:{entry.encoded}|"
+        }
+        out
+    }
+
+    /// Complete identity equality: never relies on hash-only comparison.
+    same: fn(self, other: LiveIdentityKey) -> Bool {
+        if self.source != other.source { return false }
+        if !self.authority.same(other.authority) { return false }
+        self.args.same(other.args)
+    }
+}
+
+/// One registered binding in the fail-closed live identity table.
+LiveIdentityEntry: struct {
+    id: Int,
+    identity: LiveIdentityKey,
+    framed_key: String,
+    value: String,
+    dirty: Bool,
+}
+
+/// Complete-identity live binding table enforcing fail-closed argument
+/// encoding and authority-scoped deduplication.
+LiveIdentityRegistry: struct {
+    next_id: Int,
+    lookups: Int,
+    entries: [LiveIdentityEntry],
+
+    new: fn() -> LiveIdentityRegistry {
+        LiveIdentityRegistry{next_id: 0, lookups: 0, entries: [LiveIdentityEntry]{}}
+    }
+
+    /// Builds `LiveArgs` first; if encoding fails, returns `LiveKeyError`
+    /// immediately without consulting or mutating the registry.
+    bind_strict: fn(^self, source: String, authority: LiveAuthorityContext, build_args: fn() -> LiveArgs LiveKeyError!) -> Int LiveKeyError! {
+        args: build_args()!
+        key: LiveIdentityKey{source: source.copy(), authority: authority.copy(), args: args}
+        framed: key.framed()
+        self.lookups += 1
+        loop entry in self.entries {
+            if entry.framed_key == framed && entry.identity.same(key) {
+                return Ok(entry.id)
+            }
+        }
+        self.next_id += 1
+        id: self.next_id
+        self.entries.push(LiveIdentityEntry{
+            id: id,
+            identity: key,
+            framed_key: framed,
+            value: "",
+            dirty: false,
+        })
+        Ok(id)
+    }
+
+    /// Encodes and stores `value` for the exact `(source, authority, args)`
+    /// binding. Fails closed if encoding `value` fails.
+    push_strict: fn<T: Encode>(^self, source: String, authority: LiveAuthorityContext, args: LiveArgs, value: T) -> Int LiveKeyError! {
+        encoded: live_encode_arg_strict<T>(source, -1, value)!
+        key: LiveIdentityKey{source: source.copy(), authority: authority.copy(), args: args.copy()}
+        framed: key.framed()
+        self.lookups += 1
+        loop index in 0..<self.entries.len() {
+            if self.entries[index].framed_key == framed && self.entries[index].identity.same(key) {
+                self.entries[index].value = "ok:{encoded}"
+                self.entries[index].dirty = false
+                return Ok(self.entries[index].id)
+            }
+        }
+        self.next_id += 1
+        id: self.next_id
+        self.entries.push(LiveIdentityEntry{
+            id: id,
+            identity: key,
+            framed_key: framed,
+            value: "ok:{encoded}",
+            dirty: false,
+        })
+        Ok(id)
+    }
+
+    /// Marks bindings matching `source` and exact `args` (and optional
+    /// `authority`) dirty; returns the count invalidated.
+    invalidate_exact: fn(^self, source: String, authority: LiveAuthorityContext?, args: LiveArgs) -> Int {
+        ^count: 0
+        loop index in 0..<self.entries.len() {
+            entry: self.entries[index].identity
+            if entry.source != source { skip }
+            if authority == .Val(expected_auth) && !entry.authority.same(expected_auth) { skip }
+            if !entry.args.same(args) { skip }
+            self.entries[index].dirty = true
+            count += 1
+        }
+        count
+    }
+
+    /// Marks every binding of `source` dirty; returns the count invalidated.
+    invalidate_all: fn(^self, source: String) -> Int {
+        ^count: 0
+        loop index in 0..<self.entries.len() {
+            if self.entries[index].identity.source == source {
+                self.entries[index].dirty = true
+                count += 1
+            }
+        }
+        count
+    }
+}
+
+/// Encodes queued job arguments through the same strict `LiveArgs` contract.
+app_job_encode_args_strict: fn(_job_wire: String, args: LiveArgs) -> String {
+    args.json_array()
+}
+
+// =============================================================================
+// Registered diagnostics for Live queries and AppJobs enqueue
+// =============================================================================
+
+priv LiveNotOneRemoteCall: struct {
+    found: String,
+
+    impl Diagnostic {
+        code: "E2816",
+        safety_class: .Soundness,
+        safety_reason: "A live query is keyed by the one endpoint call it makes; a closure that did anything else would share and cache results under a key that does not name what it ran.",
+        expert_path: "none: a named source function, `app.live(source, args…)`, is the form for a query that is not one remote call",
+        stage: [.Compile],
+        meaning: "An `app.live` closure that is not one call of an `app.Remote` endpoint with codable arguments",
+        detail: true,
+
+        what: fn(self) -> String {
+            "This `app.live` closure is not one call of an `app.Remote` endpoint: {self.found}."
+        }
+
+        why: fn(self) -> String {
+            "A live query is keyed by the endpoint it calls and that call's encoded arguments, so its subscription, its cache and the readers that share it all name that one call; a closure that does anything else has no such key."
+        }
+
+        fix: fn(self) -> String {
+            "Make the closure's whole body one call, `remote.method(args)`, where `remote` names an `app.Remote<S>`, `method` is an `#App.SignedIn` or `#App.Public` method of `S`, and each argument's type derives `Encode` and `Decode`; or pass a named source, `app.live(source, args…)`."
+        }
+    }
+}
+
+priv EnqueueNotOneJobCall: struct {
+    found: String,
+
+    impl Diagnostic {
+        code: "E2817",
+        safety_class: .Soundness,
+        safety_reason: "A queued job is kept as its job's name and its encoded arguments, to run after its call commits; a closure that did anything else would run work the outbox does not record and that a retry could not repeat.",
+        expert_path: "none: a method marked `#App.Job` is the form for work that runs after a call commits",
+        stage: [.Compile],
+        meaning: "An `app.enqueue` closure that is not one call of an `#App.Job` method of its service with codable arguments",
+        detail: true,
+
+        what: fn(self) -> String {
+            "This `app.enqueue` call does not queue one call of an `#App.Job` method of its service: {self.found}."
+        }
+
+        why: fn(self) -> String {
+            "A queued job is stored in its call's transaction as the job's name and its arguments, encoded where `enqueue` is called, and runs after the call commits, again after a failure; only one call of a job method with codable arguments can be stored and run again so."
+        }
+
+        fix: fn(self) -> String {
+            "Make the closure's whole body one call, `self.method(args)`, in a method of the service, where `method` is marked `#App.Job` and each argument's type derives `Encode` and `Decode`."
+        }
+    }
+}
+
+priv LiveCallShapeError: struct {
+    what_text: String,
+    why_text: String,
+    fix_text: String,
+
+    impl Diagnostic {
+        code: "E0104",
+        what: fn(self) -> String { self.what_text.copy() }
+        why: fn(self) -> String { self.why_text.copy() }
+        fix: fn(self) -> String { self.fix_text.copy() }
+    }
+}
+
+priv LiveSourceContractError: struct {
+    what_text: String,
+    why_text: String,
+    fix_text: String,
+
+    impl Diagnostic {
+        code: "E0112",
+        what: fn(self) -> String { self.what_text.copy() }
+        why: fn(self) -> String { self.why_text.copy() }
+        fix: fn(self) -> String { self.fix_text.copy() }
+    }
+}
+
+priv LiveEffectError: struct {
+    what_text: String,
+    why_text: String,
+    fix_text: String,
+
+    impl Diagnostic {
+        code: "E0740",
+        what: fn(self) -> String { self.what_text.copy() }
+        why: fn(self) -> String { self.why_text.copy() }
+        fix: fn(self) -> String { self.fix_text.copy() }
+    }
+}
+
+// =============================================================================
+// Shared Seam S4 analysis types and helpers
+// =============================================================================
+
+/// Allowed effect row for `app.subscribe` sources (matches `__live_poll`).
+LIVE_SUBSCRIBE_ALLOWED_EFFECTS: [String]{"DB.Read", "Net", "Time", "Rand", "Env.Read", "FS.Read", "State"}
+
+/// Default retry count for `#App.Job` methods when `retries:` is omitted.
+APP_JOB_DEFAULT_RETRIES: 5
+
+LiveDiagnosticKind: enum {
+    Shape,
+    SourceContract,
+    Effect,
+    NotOneRemote,
+    NotOneJob,
+}
+
+LiveDiagnostic: struct {
+    kind: LiveDiagnosticKind,
+    code: String,
+    what: String,
+    why: String,
+    fix: String,
+    found: String,
+    arg_index: Int,
+    span: SourceSpan,
+}
+
+LiveParamMeta: struct {
+    name: String,
+    ty: Type,
+    is_read: Bool,
+}
+
+LiveNamedSourceMeta: struct {
+    name: String,
+    wire: String,
+    params: [LiveParamMeta],
+    result_type: Type,
+    declared_effects: [String]?,
+    ok_codable: Bool?{None},
+    err_codable: Bool?{None},
+}
+
+LiveEndpointMeta: struct {
+    service_name: String,
+    service_module: String,
+    method_name: String,
+    is_endpoint: Bool,
+    params: [LiveParamMeta],
+    result_type: Type,
+    ok_codable: Bool?{None},
+    err_codable: Bool?{None},
+}
+
+AppJobMethodMeta: struct {
+    service_name: String,
+    service_module: String,
+    method_name: String,
+    is_job: Bool,
+    retries: Int,
+    params: [LiveParamMeta],
+}
+
+LiveCallArgData: struct {
+    label: String?,
+    spread: Bool,
+    ty: Type,
+    span: SourceSpan,
+    expr: ExprInfo?,
+    function: LiveNamedSourceMeta?,
+}
+
+LiveCallPlanKind: enum {
+    NamedBind,
+    NamedPoll,
+    NamedPush,
+    NamedInvalidate,
+    NamedInvalidateAll,
+    RemoteBind,
+    QuotedCallBind,
+}
+
+LiveLoweringPlan: struct {
+    kind: LiveCallPlanKind,
+    role: String,
+    target_fn: String,
+    wire: String,
+    arg_exprs: [ExprInfo],
+    arg_types: [String],
+    every_expr: ExprInfo?,
+    value_expr: ExprInfo?,
+    receiver_expr: ExprInfo?,
+    call_expr: ExprInfo?,
+}
+
+LiveCheckOutcome: struct {
+    plan: LiveLoweringPlan?,
+    diagnostic: LiveDiagnostic?,
+}
+
+AppEnqueuePlan: struct {
+    wire: String,
+    service_name: String,
+    method_name: String,
+    retries: Int,
+    receiver_expr: ExprInfo,
+    arg_exprs: [ExprInfo],
+    arg_types: [String],
+}
+
+AppEnqueueOutcome: struct {
+    plan: AppEnqueuePlan?,
+    diagnostic: LiveDiagnostic?,
+}
+
+priv live_shape_help: fn(member: String) -> String {
+    if member == {
+        "live" -> "`live(query, args...)` binds a database query to one argument list"
+        "subscribe" -> "`subscribe(source, args..., every:)` binds a source to one argument list, optionally polled"
+        "push" -> "`push(source, args..., value:)` publishes a value for one argument list of the source"
+        else -> "`invalidate(source)` re-runs every binding of the source; `invalidate(source, args...)` re-runs exactly that argument list"
+    }
+}
+
+priv live_effect_root: fn(effect: String) -> String {
+    parts: effect.partition(".")
+    if parts.sep != "" { return parts.head.copy() }
+    effect.copy()
+}
+
+priv live_effect_covers: fn(allowed: String, actual: String) -> Bool {
+    if allowed == actual { return true }
+    actual.starts_with("{allowed}.")
+}
+
+priv live_is_builtin_codable_scalar: fn(name: String) -> Bool {
+    name == "Int" || name == "Float" || name == "Bool" || name == "String" || name == "Char" || name == "Unit" || name == "U8" || name == "U16" || name == "U32" || name == "U64" || name == "I8" || name == "I16" || name == "I32" || name == "I64" || name == "F32" || name == "F64"
+}
+
+priv live_expr_has_derive: fn(expr: ExprInfo, trait_name: String) -> Bool {
+    expected: "derive:{trait_name}"
+    loop child in expr.args {
+        if child.kind == .Other && child.text == "type_shape" {
+            loop entry in child.args {
+                if entry.kind == .Other && (entry.text == expected || entry.text == "derive:Codable") {
+                    return true
+                }
+            }
+        }
+    }
+    false
+}
+
+/// Reports whether `ty` satisfies codec trait `trait_name` (`"Encode"` or
+/// `"Decode"`), checking built-in scalar codecs and recursive generic
+/// containers (`List`, `Option`, `Map`, `Tuple`). Struct/enum derives are
+/// checked via `ExprInfo` `type_shape` metadata (and `Type.traits` once the
+/// reflected trait field is wired into the host compiler).
+live_type_satisfies_codec: fn(ty: Type, trait_name: String) -> Bool {
+    if ty.kind == {
+        .Number(_, _) -> true
+        .Builtin -> live_is_builtin_codable_scalar(ty.name)
+        .List | .Option | .FixedList -> {
+            if ty.generic_bindings.len() == 0 { return false }
+            loop binding in ty.generic_bindings {
+                if !live_type_satisfies_codec(binding.type, trait_name) { return false }
+            }
+            true
+        }
+        .Map | .Tuple -> {
+            if ty.generic_bindings.len() == 0 { return false }
+            loop binding in ty.generic_bindings {
+                if !live_type_satisfies_codec(binding.type, trait_name) { return false }
+            }
+            true
+        }
+        .Struct | .Enum | .Trait | .Distinct | .Result | .Shared | .Function | .Range | .Quantity | .Union | .TraitObject -> false
+    }
+}
+
+priv live_missing_codec: fn(ty: Type, expr: ExprInfo?, require_decode: Bool) -> String {
+    has_encode: live_type_satisfies_codec(ty, "Encode") || (if expr == .Val(node) { live_expr_has_derive(node, "Encode") } else { false })
+    if !has_encode { return "Encode" }
+    if require_decode {
+        has_decode: live_type_satisfies_codec(ty, "Decode") || (if expr == .Val(node) { live_expr_has_derive(node, "Decode") } else { false })
+        if !has_decode { return "Decode" }
+    }
+    ""
+}
+
+priv live_diag_shape: fn(what: String, why: String, fix: String, arg_index: Int, span: SourceSpan) -> LiveDiagnostic {
+    LiveDiagnostic{kind: .Shape, code: "E0104", what: what.copy(), why: why.copy(), fix: fix.copy(), found: "", arg_index: arg_index, span: span.copy()}
+}
+
+priv live_diag_source: fn(what: String, why: String, fix: String, arg_index: Int, span: SourceSpan) -> LiveDiagnostic {
+    LiveDiagnostic{kind: .SourceContract, code: "E0112", what: what.copy(), why: why.copy(), fix: fix.copy(), found: "", arg_index: arg_index, span: span.copy()}
+}
+
+priv live_diag_effect: fn(what: String, why: String, fix: String, arg_index: Int, span: SourceSpan) -> LiveDiagnostic {
+    LiveDiagnostic{kind: .Effect, code: "E0740", what: what.copy(), why: why.copy(), fix: fix.copy(), found: "", arg_index: arg_index, span: span.copy()}
+}
+
+priv live_diag_remote: fn(found: String, arg_index: Int, span: SourceSpan) -> LiveDiagnostic {
+    diag: LiveNotOneRemoteCall{found: found.copy()}
+    LiveDiagnostic{kind: .NotOneRemote, code: "E2816", what: diag.what(), why: diag.why(), fix: diag.fix(), found: found.copy(), arg_index: arg_index, span: span.copy()}
+}
+
+priv live_diag_job: fn(found: String, arg_index: Int, span: SourceSpan) -> LiveDiagnostic {
+    diag: EnqueueNotOneJobCall{found: found.copy()}
+    LiveDiagnostic{kind: .NotOneJob, code: "E2817", what: diag.what(), why: diag.why(), fix: diag.fix(), found: found.copy(), arg_index: arg_index, span: span.copy()}
+}
+
+priv live_check_reads_only_effects: fn(name: String, declared: [String]?, span: SourceSpan) -> LiveDiagnostic? {
+    rows: declared.copy() ?? return Val(live_diag_effect(
+        "`{name}` declares no effects, so a live query can't prove it only reads",
+        "`live` re-runs its query whenever the data it read changes, so the query may only read the database",
+        "declare it `{name}: fn(...) -[DB.Read, State]> ...`, or use `subscribe` for a source that also fetches over `Net` or waits on `Time`",
+        0,
+        span,
+    ))
+    loop row in rows {
+        if row != "DB.Read" && live_effect_root(row) != "State" {
+            return Val(live_diag_effect(
+                "`{name}` uses the effect `{row}`, which a live query doesn't allow",
+                "`live` re-runs its query whenever the data it read changes, so the query may only read the database",
+                "keep the query to `-[DB.Read, State]>`, or use `subscribe` for a source that also fetches over `Net` or waits on `Time`",
+                0,
+                span,
+            ))
+        }
+    }
+    None
+}
+
+priv live_check_subscribe_effects: fn(name: String, declared: [String]?, span: SourceSpan) -> LiveDiagnostic? {
+    rows: declared.copy() ?? return None
+    loop row in rows {
+        ^covered: false
+        loop allowed in LIVE_SUBSCRIBE_ALLOWED_EFFECTS {
+            if live_effect_covers(allowed, row) {
+                covered = true
+                break
+            }
+        }
+        if covered { skip }
+        shown: LIVE_SUBSCRIBE_ALLOWED_EFFECTS.join(", ")
+        return Val(live_diag_effect(
+            "`{name}` uses the effect `{row}`, which a subscribed source doesn't allow",
+            "a binding re-runs its source wherever its state is read, on a server or in a browser, so a source may only use the effects every such target provides",
+            "keep `{name}` to `-[{shown}]>`, and do the `{row}` work outside the source",
+            0,
+            span,
+        ))
+    }
+    None
+}
+
+priv live_is_remote_type: fn(ty: Type) -> Bool {
+    ty.name == "Remote" || ty.name == "app.Remote" || ty.identity == "app.Remote" || ty.identity.starts_with("app.Remote<") || ty.name.starts_with("Remote<")
+}
+
+priv live_is_metadata_expr: fn(expr: ExprInfo) -> Bool {
+    if expr.kind != .Other { return false }
+    expr.text == "callee_body" || expr.text == "fn_body" || expr.text == "type_shape" || expr.text.starts_with("call_extern:") || expr.text.starts_with("type_arg:") || expr.text.starts_with("label:") || expr.text == "spread"
+}
+
+priv live_has_type_args_marker: fn(expr: ExprInfo) -> Bool {
+    loop child in expr.args {
+        if child.kind == .Other && child.text.starts_with("type_arg:") {
+            return true
+        }
+    }
+    false
+}
+
+priv live_collect_captures: fn(expr: ExprInfo, skip_name: String, out: ^[ExprInfo]) {
+    if live_is_metadata_expr(expr) { return }
+    if expr.kind == .Name {
+        if expr.text != "" && expr.text != skip_name && expr.type.kind != .Function {
+            out.push(expr.copy())
+        }
+        return
+    }
+    loop child in expr.args {
+        live_collect_captures(child, skip_name, ^out)
+    }
+}
+
+priv live_unwrap_try: fn(expr: ExprInfo) -> ExprInfo {
+    ^cur: expr.copy()
+    loop cur.kind == .Try && cur.args.len() == 1 {
+        cur = cur.args[0].copy()
+    }
+    cur
+}
+
+priv live_lambda_body_expr: fn(lambda: ExprInfo) -> ExprInfo? {
+    if lambda.kind != .Lambda { return None }
+    if lambda.args.len() == 0 { return None }
+    ^param_count: 0
+    loop child in lambda.args {
+        if child.kind == .Param { param_count += 1 }
+    }
+    if param_count != 0 { return None }
+    body: lambda.args[lambda.args.len() - 1]
+    if body.kind == .Block {
+        if body.args.len() == 1 {
+            stmt: body.args[0]
+            if stmt.kind == .Let || (stmt.kind == .Other && (stmt.text == "loop" || stmt.text == "return" || stmt.text == "assign" || stmt.text == "assign_other")) {
+                return None
+            }
+            return Val(stmt.copy())
+        }
+        return None
+    }
+    Val(body.copy())
+}
+
+priv live_lambda_has_params: fn(lambda: ExprInfo) -> Bool {
+    loop child in lambda.args {
+        if child.kind == .Param { return true }
+    }
+    false
+}
+
+// =============================================================================
+// Pure-Jet Live Queries checker & lowerer (`app.live`, `subscribe`, `push`,
+// `invalidate`)
+// =============================================================================
+
+/// Checks a `live`, `subscribe`, `push`, or `invalidate` call against its
+/// source contract and builds a `LiveLoweringPlan` covering any ordinary arity.
+live_check_and_plan: fn(
+    member: String,
+    callee: String,
+    call_span: SourceSpan,
+    args: [LiveCallArgData],
+    remote_endpoint: LiveEndpointMeta?,
+) -> LiveCheckOutcome {
+    ^positional: [LiveCallArgData]{}
+    ^every_expr: ExprInfo?{None}
+    ^value_arg: LiveCallArgData?{None}
+    loop (idx, arg) in args {
+        if arg.spread {
+            return LiveCheckOutcome{
+                plan: None,
+                diagnostic: Val(live_diag_shape(
+                    "`{callee}` can't spread its arguments",
+                    "the arguments after the source are checked as one call to it",
+                    "pass each argument of the source call",
+                    idx,
+                    arg.span,
+                )),
+            }
+        }
+        if arg.label == .Val(label) {
+            if member == "subscribe" && label == "every" && every_expr == None {
+                every_expr = arg.expr.copy()
+                skip
+            }
+            if member == "push" && label == "value" && value_arg == None {
+                value_arg = Val(arg.copy())
+                skip
+            }
+            return LiveCheckOutcome{
+                plan: None,
+                diagnostic: Val(live_diag_shape(
+                    "`{callee}` has no parameter `{label}`",
+                    live_shape_help(member),
+                    "remove the `{label}:` argument",
+                    idx,
+                    arg.span,
+                )),
+            }
+        }
+        positional.push(arg.copy())
+    }
+    if positional.len() == 0 {
+        return LiveCheckOutcome{
+            plan: None,
+            diagnostic: Val(live_diag_shape(
+                "`{callee}` needs a source function",
+                live_shape_help(member),
+                "pass the source function first, then its arguments",
+                0,
+                call_span,
+            )),
+        }
+    }
+    if member == "push" && value_arg == None {
+        return LiveCheckOutcome{
+            plan: None,
+            diagnostic: Val(live_diag_shape(
+                "`{callee}` needs the pushed value",
+                live_shape_help(member),
+                "add `value: ...` after the source's arguments",
+                0,
+                call_span,
+            )),
+        }
+    }
+
+    first_arg: positional[0]
+    if member == "live" && first_arg.expr == .Val(first_expr) && first_expr.kind == .Lambda {
+        return live_check_closure_source(first_expr, positional.len() - 1, remote_endpoint)
+    }
+
+    // Named source path: `app.live(source, a0, ...)`, `subscribe`, `push`,
+    // `invalidate`.
+    source: first_arg.function.copy() ?? {
+        what: if first_arg.expr == .Val(node) && node.kind == .Name {
+            "`{node.text}` is a value, not a named function"
+        } else {
+            "a live source must be a function name"
+        }
+        return LiveCheckOutcome{
+            plan: None,
+            diagnostic: Val(live_diag_source(
+                what,
+                "a live binding re-runs its source by name, and the source's module path names it on the wire",
+                "declare the source as a top-level `fn` and pass its name",
+                0,
+                first_arg.span,
+            )),
+        }
+    }
+
+    loop param in source.params {
+        if !param.is_read {
+            return LiveCheckOutcome{
+                plan: None,
+                diagnostic: Val(live_diag_source(
+                    "`{source.name}` takes or writes an argument",
+                    "a live binding keeps its arguments and re-runs its source with them",
+                    "make every parameter of `{source.name}` a read parameter",
+                    0,
+                    first_arg.span,
+                )),
+            }
+        }
+    }
+    if source.result_type.kind != .Result {
+        return LiveCheckOutcome{
+            plan: None,
+            diagnostic: Val(live_diag_source(
+                "`{source.name}` can't fail, so its binding has no error to carry",
+                "a live binding's state is loaded or failed with the source's own error",
+                "declare `{source.name}` with the error it reports: `-> {source.result_type.name} E!`",
+                0,
+                first_arg.span,
+            )),
+        }
+    }
+    if member == "live" {
+        if live_check_reads_only_effects(source.name, source.declared_effects, first_arg.span) == .Val(diag) {
+            return LiveCheckOutcome{plan: None, diagnostic: Val(diag)}
+        }
+    }
+    if member == "subscribe" {
+        if live_check_subscribe_effects(source.name, source.declared_effects, first_arg.span) == .Val(diag) {
+            return LiveCheckOutcome{plan: None, diagnostic: Val(diag)}
+        }
+    }
+    if source.result_type.generic_bindings.len() >= 2 {
+        ok_ty: source.result_type.generic_bindings[0].type
+        err_ty: source.result_type.generic_bindings[1].type
+        missing_ok: if source.ok_codable == .Val(flag) {
+            if flag { "" } else { "Encode" }
+        } else {
+            live_missing_codec(ok_ty, None, true)
+        }
+        if missing_ok != "" {
+            return LiveCheckOutcome{
+                plan: None,
+                diagnostic: Val(live_diag_source(
+                    "`{source.name}`'s result type {ok_ty.name} isn't `{missing_ok}`",
+                    "a live binding stores and sends its source's result and error as encoded data",
+                    "derive `Encode` and `Decode` for {ok_ty.name}",
+                    0,
+                    first_arg.span,
+                )),
+            }
+        }
+        missing_err: if source.err_codable == .Val(flag) {
+            if flag { "" } else { "Encode" }
+        } else {
+            live_missing_codec(err_ty, None, true)
+        }
+        if missing_err != "" {
+            return LiveCheckOutcome{
+                plan: None,
+                diagnostic: Val(live_diag_source(
+                    "`{source.name}`'s error type {err_ty.name} isn't `{missing_err}`",
+                    "a live binding stores and sends its source's result and error as encoded data",
+                    "derive `Encode` and `Decode` for {err_ty.name}",
+                    0,
+                    first_arg.span,
+                )),
+            }
+        }
+    }
+
+    supplied: positional.len() - 1
+    whole_source: member == "invalidate" && supplied == 0
+    if !whole_source && supplied != source.params.len() {
+        return LiveCheckOutcome{
+            plan: None,
+            diagnostic: Val(live_diag_shape(
+                "`{source.name}` expects {source.params.len()} arguments, got {supplied}",
+                live_shape_help(member),
+                "pass all {source.params.len()} arguments of `{source.name}`",
+                0,
+                first_arg.span,
+            )),
+        }
+    }
+
+    // Strict encoded capture/argument identity: every argument for any arity
+    // 0..N must be encodable at compile time (E2816); never emit `"_"`.
+    ^arg_exprs: [ExprInfo]{}
+    ^arg_types: [String]{}
+    if !whole_source {
+        loop index in 0..<supplied {
+            arg: positional[index + 1]
+            param: source.params[index]
+            missing: live_missing_codec(param.ty, arg.expr, false)
+            if missing != "" {
+                return LiveCheckOutcome{
+                    plan: None,
+                    diagnostic: Val(live_diag_remote(
+                        "argument `{param.name}` of `{source.name}` has type `{param.ty.name}`, which isn't `{missing}`",
+                        index + 1,
+                        arg.span,
+                    )),
+                }
+            }
+            if arg.expr == .Val(expr_node) {
+                arg_exprs.push(expr_node.copy())
+            }
+            arg_types.push(param.ty.identity.copy())
+        }
+    }
+
+    role: if member == {
+        "live" -> "LiveBind"
+        "subscribe" -> "LivePoll"
+        "push" -> "LivePush"
+        else -> if whole_source { "LiveInvalidateAll" } else { "LiveInvalidate" }
+    }
+    target_fn: if member == {
+        "live" -> "__live_bind"
+        "subscribe" -> "__live_poll"
+        "push" -> "__live_push"
+        else -> if whole_source { "__live_invalidate_all" } else { "__live_invalidate" }
+    }
+    kind: if member == {
+        "live" -> LiveCallPlanKind.NamedBind
+        "subscribe" -> LiveCallPlanKind.NamedPoll
+        "push" -> LiveCallPlanKind.NamedPush
+        else -> if whole_source { LiveCallPlanKind.NamedInvalidateAll } else { LiveCallPlanKind.NamedInvalidate }
+    }
+    pushed_expr: if value_arg == .Val(v) { v.expr.copy() } else { None }
+    LiveCheckOutcome{
+        plan: Val(LiveLoweringPlan{
+            kind: kind,
+            role: role,
+            target_fn: target_fn,
+            wire: source.wire.copy(),
+            arg_exprs: arg_exprs,
+            arg_types: arg_types,
+            every_expr: every_expr,
+            value_expr: pushed_expr,
+            receiver_expr: None,
+            call_expr: first_arg.expr.copy(),
+        }),
+        diagnostic: None,
+    }
+}
+
+priv live_check_closure_source: fn(
+    lambda: ExprInfo,
+    extra_args: Int,
+    remote_endpoint: LiveEndpointMeta?,
+) -> LiveCheckOutcome {
+    if extra_args != 0 {
+        return LiveCheckOutcome{
+            plan: None,
+            diagnostic: Val(live_diag_remote("arguments follow it, but its one call gives them", 0, lambda.span)),
+        }
+    }
+    if live_lambda_has_params(lambda) {
+        return LiveCheckOutcome{
+            plan: None,
+            diagnostic: Val(live_diag_remote("it takes parameters", 0, lambda.span)),
+        }
+    }
+    body: live_lambda_body_expr(lambda) ?? {
+        return LiveCheckOutcome{
+            plan: None,
+            diagnostic: Val(live_diag_remote("its body is not one call", 0, lambda.span)),
+        }
+    }
+    call_expr: live_unwrap_try(body)
+    if call_expr.kind == .Method {
+        if live_has_type_args_marker(call_expr) {
+            return LiveCheckOutcome{
+                plan: None,
+                diagnostic: Val(live_diag_remote("its call has type arguments", 0, call_expr.span)),
+            }
+        }
+        if call_expr.args.len() == 0 {
+            return LiveCheckOutcome{
+                plan: None,
+                diagnostic: Val(live_diag_remote("its body is not a method call on an `app.Remote`", 0, call_expr.span)),
+            }
+        }
+        receiver: call_expr.args[0]
+        if receiver.kind != .Name || receiver.text == "" {
+            return LiveCheckOutcome{
+                plan: None,
+                diagnostic: Val(live_diag_remote(
+                    "the receiver of `{call_expr.text}` is not a name that holds an `app.Remote`",
+                    0,
+                    receiver.span,
+                )),
+            }
+        }
+        if !live_is_remote_type(receiver.type) {
+            return LiveCheckOutcome{
+                plan: None,
+                diagnostic: Val(live_diag_remote(
+                    "`{receiver.text}` is a `{receiver.type.name}`, not an `app.Remote`",
+                    0,
+                    receiver.span,
+                )),
+            }
+        }
+        ^method_args: [ExprInfo]{}
+        loop idx in 1..<call_expr.args.len() {
+            item: call_expr.args[idx]
+            if live_is_metadata_expr(item) { skip }
+            method_args.push(item.copy())
+        }
+        if remote_endpoint == .Val(endpoint) {
+            if !endpoint.is_endpoint {
+                return LiveCheckOutcome{
+                    plan: None,
+                    diagnostic: Val(live_diag_remote(
+                        "`{endpoint.service_name}.{endpoint.method_name}` is not an `#App.SignedIn` or `#App.Public` method",
+                        0,
+                        call_expr.span,
+                    )),
+                }
+            }
+            if endpoint.result_type.kind != .Result {
+                return LiveCheckOutcome{
+                    plan: None,
+                    diagnostic: Val(live_diag_remote(
+                        "`{endpoint.service_name}.{endpoint.method_name}` can't fail, so its binding has no error of its own to carry",
+                        0,
+                        call_expr.span,
+                    )),
+                }
+            }
+            if method_args.len() != endpoint.params.len() {
+                return LiveCheckOutcome{
+                    plan: None,
+                    diagnostic: Val(live_diag_shape(
+                        "`{endpoint.service_name}.{endpoint.method_name}` expects {endpoint.params.len()} arguments, got {method_args.len()}",
+                        live_shape_help("live"),
+                        "pass all {endpoint.params.len()} arguments",
+                        0,
+                        call_expr.span,
+                    )),
+                }
+            }
+            ^arg_types: [String]{}
+            loop idx in 0..<endpoint.params.len() {
+                param: endpoint.params[idx]
+                arg_node: method_args[idx]
+                missing: live_missing_codec(param.ty, Val(arg_node), true)
+                if missing != "" {
+                    return LiveCheckOutcome{
+                        plan: None,
+                        diagnostic: Val(live_diag_remote(
+                            "parameter `{param.name}` of `{endpoint.service_name}.{endpoint.method_name}` has the type `{param.ty.name}`, which isn't `{missing}`",
+                            0,
+                            arg_node.span,
+                        )),
+                    }
+                }
+                // Also reject any non-encodable captured local referenced
+                // inside the argument expression.
+                ^captures: [ExprInfo]{}
+                live_collect_captures(arg_node, receiver.text, ^captures)
+                loop cap in captures {
+                    cap_missing: live_missing_codec(cap.type, Val(cap), false)
+                    if cap_missing != "" {
+                        return LiveCheckOutcome{
+                            plan: None,
+                            diagnostic: Val(live_diag_remote(
+                                "captured value `{cap.text}` has the type `{cap.type.name}`, which isn't `{cap_missing}`",
+                                0,
+                                cap.span,
+                            )),
+                        }
+                    }
+                }
+                arg_types.push(param.ty.identity.copy())
+            }
+            if endpoint.result_type.generic_bindings.len() >= 2 {
+                ok_ty: endpoint.result_type.generic_bindings[0].type
+                err_ty: endpoint.result_type.generic_bindings[1].type
+                missing_ok: if endpoint.ok_codable == .Val(flag) {
+                    if flag { "" } else { "Encode" }
+                } else {
+                    live_missing_codec(ok_ty, None, true)
+                }
+                if missing_ok != "" {
+                    return LiveCheckOutcome{
+                        plan: None,
+                        diagnostic: Val(live_diag_source(
+                            "`{endpoint.service_name}.{endpoint.method_name}`'s result type {ok_ty.name} isn't `{missing_ok}`",
+                            "a live binding stores and sends its source's result and error as encoded data",
+                            "derive `Encode` and `Decode` for {ok_ty.name}",
+                            0,
+                            call_expr.span,
+                        )),
+                    }
+                }
+                missing_err: if endpoint.err_codable == .Val(flag) {
+                    if flag { "" } else { "Encode" }
+                } else {
+                    live_missing_codec(err_ty, None, true)
+                }
+                if missing_err != "" {
+                    return LiveCheckOutcome{
+                        plan: None,
+                        diagnostic: Val(live_diag_source(
+                            "`{endpoint.service_name}.{endpoint.method_name}`'s error type {err_ty.name} isn't `{missing_err}`",
+                            "a live binding stores and sends its source's result and error as encoded data",
+                            "derive `Encode` and `Decode` for {err_ty.name}",
+                            0,
+                            call_expr.span,
+                        )),
+                    }
+                }
+            }
+            wire: "{endpoint.service_module}.{endpoint.service_name}.{endpoint.method_name}"
+            return LiveCheckOutcome{
+                plan: Val(LiveLoweringPlan{
+                    kind: .RemoteBind,
+                    role: "LiveBind",
+                    target_fn: "__live_bind",
+                    wire: wire,
+                    arg_exprs: method_args,
+                    arg_types: arg_types,
+                    every_expr: None,
+                    value_expr: None,
+                    receiver_expr: Val(receiver.copy()),
+                    call_expr: Val(call_expr.copy()),
+                }),
+                diagnostic: None,
+            }
+        }
+
+        // Without external endpoint metadata, validate argument & capture
+        // codability directly from the ExprInfo types.
+        ^inferred_types: [String]{}
+        loop arg_node in method_args {
+            missing: live_missing_codec(arg_node.type, Val(arg_node), true)
+            if missing != "" {
+                return LiveCheckOutcome{
+                    plan: None,
+                    diagnostic: Val(live_diag_remote(
+                        "argument of `{call_expr.text}` has the type `{arg_node.type.name}`, which isn't `{missing}`",
+                        0,
+                        arg_node.span,
+                    )),
+                }
+            }
+            inferred_types.push(arg_node.type.identity.copy())
+        }
+        service_wire: if receiver.type.generic_bindings.len() > 0 {
+            "{receiver.type.generic_bindings[0].type.identity}.{call_expr.text}"
+        } else {
+            "{receiver.type.identity}.{call_expr.text}"
+        }
+        return LiveCheckOutcome{
+            plan: Val(LiveLoweringPlan{
+                kind: .RemoteBind,
+                role: "LiveBind",
+                target_fn: "__live_bind",
+                wire: service_wire,
+                arg_exprs: method_args,
+                arg_types: inferred_types,
+                every_expr: None,
+                value_expr: None,
+                receiver_expr: Val(receiver.copy()),
+                call_expr: Val(call_expr.copy()),
+            }),
+            diagnostic: None,
+        }
+    }
+
+    // Quoted call form `app.live(fn() { pending(filter, ...) })`: every
+    // argument and capture must be encodable (E2816), with zero arity limit.
+    if call_expr.kind == .Call {
+        ^call_args: [ExprInfo]{}
+        ^arg_types: [String]{}
+        loop item in call_expr.args {
+            if live_is_metadata_expr(item) { skip }
+            missing: live_missing_codec(item.type, Val(item), false)
+            if missing != "" {
+                return LiveCheckOutcome{
+                    plan: None,
+                    diagnostic: Val(live_diag_remote(
+                        "captured argument `{item.text}` of `{call_expr.text}` has the type `{item.type.name}`, which isn't `{missing}`",
+                        0,
+                        item.span,
+                    )),
+                }
+            }
+            ^captures: [ExprInfo]{}
+            live_collect_captures(item, "", ^captures)
+            loop cap in captures {
+                cap_missing: live_missing_codec(cap.type, Val(cap), false)
+                if cap_missing != "" {
+                    return LiveCheckOutcome{
+                        plan: None,
+                        diagnostic: Val(live_diag_remote(
+                            "captured value `{cap.text}` has the type `{cap.type.name}`, which isn't `{cap_missing}`",
+                            0,
+                            cap.span,
+                        )),
+                    }
+                }
+            }
+            call_args.push(item.copy())
+            arg_types.push(item.type.identity.copy())
+        }
+        return LiveCheckOutcome{
+            plan: Val(LiveLoweringPlan{
+                kind: .QuotedCallBind,
+                role: "LiveBind",
+                target_fn: "__live_bind",
+                wire: call_expr.text.copy(),
+                arg_exprs: call_args,
+                arg_types: arg_types,
+                every_expr: None,
+                value_expr: None,
+                receiver_expr: None,
+                call_expr: Val(call_expr.copy()),
+            }),
+            diagnostic: None,
+        }
+    }
+
+    LiveCheckOutcome{
+        plan: None,
+        diagnostic: Val(live_diag_remote("its body is not a method call on an `app.Remote`", 0, lambda.span)),
+    }
+}
+
+/// Converts any arity `LiveLoweringPlan` into a `CompilerLowering` targeting
+/// the canonical `__live_*` role entry.
+live_plan_to_lowering: fn(plan: LiveLoweringPlan) -> CompilerLowering {
+    ^lowered_args: [CompilerLoweredArg]{.Text{value: plan.wire.copy()}}
+    loop expr in plan.arg_exprs {
+        lowered_args.push(.Written{expr: expr.copy()})
+    }
+    if plan.every_expr == .Val(every) {
+        lowered_args.push(.Written{expr: every.copy()})
+    }
+    if plan.value_expr == .Val(value) {
+        lowered_args.push(.Written{expr: value.copy()})
+    }
+    if plan.kind == .NamedBind || plan.kind == .NamedPoll || plan.kind == .RemoteBind || plan.kind == .QuotedCallBind {
+        if plan.call_expr == .Val(source_expr) {
+            lowered_args.push(.Written{expr: source_expr.copy()})
+        }
+    }
+    CompilerLowering{function: plan.target_fn.copy(), args: lowered_args}
+}
+
+priv live_named_meta_from_function: fn(info: FunctionInfo) -> LiveNamedSourceMeta {
+    ^params: [LiveParamMeta]{}
+    loop p in info.signature.params {
+        params.push(LiveParamMeta{
+            name: p.name.copy(),
+            ty: p.type.copy(),
+            is_read: p.access == ParamAccess.Read,
+        })
+    }
+    ret: info.signature.return_type.copy() ?? info.signature.params[0].type.copy()
+    LiveNamedSourceMeta{
+        name: info.name.copy(),
+        wire: info.identity.copy(),
+        params: params,
+        result_type: ret,
+        declared_effects: info.signature.effects.declared.copy(),
+    }
+}
+
+priv live_args_from_compiler: fn(call: CompilerCall) -> [LiveCallArgData] {
+    ^out: [LiveCallArgData]{}
+    loop arg in call.args {
+        fn_meta: if arg.function == .Val(info) {
+            if info.signature.return_type != None {
+                Val(live_named_meta_from_function(info))
+            } else {
+                None
+            }
+        } else {
+            None
+        }
+        ^spread: false
+        if arg.expr == .Val(expr) && expr.kind == .Other && expr.text == "spread" {
+            spread = true
+        }
+        out.push(LiveCallArgData{
+            label: arg.label.copy(),
+            spread: spread,
+            ty: arg.type.copy(),
+            span: arg.span.copy(),
+            expr: arg.expr.copy(),
+            function: fn_meta,
+        })
+    }
+    out
+}
+
+/// Seam S4 call-site marker rule for `app.live`, `app.subscribe`, `app.push`,
+/// and `app.invalidate`.
+LiveCallRule: struct {
+    impl Marker {
+        sites: [.Function],
+
+        check: fn(self, call: CompilerCall) {
+            args: live_args_from_compiler(call)
+            outcome: live_check_and_plan(call.name.text, call.callee, call.span, args, None)
+            if outcome.diagnostic == .Val(diag) {
+                target_idx: if diag.arg_index >= 0 && diag.arg_index < call.args.len() { diag.arg_index } else { -1 }
+                if diag.kind == {
+                    .Shape -> {
+                        err: LiveCallShapeError{what_text: diag.what.copy(), why_text: diag.why.copy(), fix_text: diag.fix.copy()}
+                        if target_idx >= 0 { reject(err, at: call.args[target_idx]) } else { reject(err) }
+                    }
+                    .SourceContract -> {
+                        err: LiveSourceContractError{what_text: diag.what.copy(), why_text: diag.why.copy(), fix_text: diag.fix.copy()}
+                        if target_idx >= 0 { reject(err, at: call.args[target_idx]) } else { reject(err) }
+                    }
+                    .Effect -> {
+                        err: LiveEffectError{what_text: diag.what.copy(), why_text: diag.why.copy(), fix_text: diag.fix.copy()}
+                        if target_idx >= 0 { reject(err, at: call.args[target_idx]) } else { reject(err) }
+                    }
+                    .NotOneRemote -> {
+                        err: LiveNotOneRemoteCall{found: diag.found.copy()}
+                        if target_idx >= 0 { reject(err, at: call.args[target_idx]) } else { reject(err) }
+                    }
+                    .NotOneJob -> {
+                        err: EnqueueNotOneJobCall{found: diag.found.copy()}
+                        if target_idx >= 0 { reject(err, at: call.args[target_idx]) } else { reject(err) }
+                    }
+                }
+            }
+        }
+
+        lower: fn(self, call: CompilerCall) -> CompilerLowering? {
+            args: live_args_from_compiler(call)
+            outcome: live_check_and_plan(call.name.text, call.callee, call.span, args, None)
+            plan: outcome.plan ?? return None
+            Val(live_plan_to_lowering(plan))
+        }
+    }
+}
+
+// =============================================================================
+// Pure-Jet AppJobs (`app.enqueue`) checker & lowerer
+// =============================================================================
+
+/// Checks an `app.enqueue(fn() { self.method(args...) })` call against E2817
+/// (valid `#App.Job` target, argument types/encodability, no forbidden
+/// captures) and builds an `AppEnqueuePlan` targeting the `AppEnqueue` filler.
+app_enqueue_check_and_plan: fn(
+    call_span: SourceSpan,
+    args: [LiveCallArgData],
+    job_meta: AppJobMethodMeta?,
+) -> AppEnqueueOutcome {
+    if args.len() == 0 {
+        return AppEnqueueOutcome{
+            plan: None,
+            diagnostic: Val(live_diag_job("it is given no closure", 0, call_span)),
+        }
+    }
+    if args.len() > 1 {
+        return AppEnqueueOutcome{
+            plan: None,
+            diagnostic: Val(live_diag_job("arguments follow its closure, but its one call gives them", 1, args[1].span)),
+        }
+    }
+    first: args[0]
+    if first.spread || first.label != None {
+        return AppEnqueueOutcome{
+            plan: None,
+            diagnostic: Val(live_diag_job("its closure is not passed on its own", 0, first.span)),
+        }
+    }
+    lambda: first.expr.copy() ?? {
+        return AppEnqueueOutcome{
+            plan: None,
+            diagnostic: Val(live_diag_job("it is given no closure", 0, first.span)),
+        }
+    }
+    if lambda.kind != .Lambda {
+        return AppEnqueueOutcome{
+            plan: None,
+            diagnostic: Val(live_diag_job("it is given no closure", 0, lambda.span)),
+        }
+    }
+    if live_lambda_has_params(lambda) {
+        return AppEnqueueOutcome{
+            plan: None,
+            diagnostic: Val(live_diag_job("its closure takes parameters", 0, lambda.span)),
+        }
+    }
+    body: live_lambda_body_expr(lambda) ?? {
+        return AppEnqueueOutcome{
+            plan: None,
+            diagnostic: Val(live_diag_job("its closure's body is not one call", 0, lambda.span)),
+        }
+    }
+    if body.kind != .Method {
+        return AppEnqueueOutcome{
+            plan: None,
+            diagnostic: Val(live_diag_job("its closure's body is not a method call on `self`", 0, body.span)),
+        }
+    }
+    if live_has_type_args_marker(body) {
+        return AppEnqueueOutcome{
+            plan: None,
+            diagnostic: Val(live_diag_job("its call has type arguments", 0, body.span)),
+        }
+    }
+    if body.args.len() == 0 {
+        return AppEnqueueOutcome{
+            plan: None,
+            diagnostic: Val(live_diag_job("its closure's body is not a method call on `self`", 0, body.span)),
+        }
+    }
+    receiver: body.args[0]
+    if receiver.kind != .Name || receiver.text != "self" {
+        return AppEnqueueOutcome{
+            plan: None,
+            diagnostic: Val(live_diag_job("its call of `{body.text}` is not on `self`", 0, receiver.span)),
+        }
+    }
+    if receiver.type.name == "_" {
+        return AppEnqueueOutcome{
+            plan: None,
+            diagnostic: Val(live_diag_job("it is not in a method of a service, so no `self` names one", 0, receiver.span)),
+        }
+    }
+    if receiver.type.kind != .Struct {
+        return AppEnqueueOutcome{
+            plan: None,
+            diagnostic: Val(live_diag_job("`self` is a `{receiver.type.name}`, not a service", 0, receiver.span)),
+        }
+    }
+
+    ^call_args: [ExprInfo]{}
+    loop idx in 1..<body.args.len() {
+        item: body.args[idx]
+        if item.kind == .Other && item.text == "spread" {
+            return AppEnqueueOutcome{
+                plan: None,
+                diagnostic: Val(live_diag_job("argument {call_args.len() + 1} of `{body.text}` is not passed in its place", 0, item.span)),
+            }
+        }
+        if item.kind == .Other && item.text.starts_with("label:") {
+            written_label: item.text.slice(6, item.text.len())
+            if job_meta == .Val(meta) && call_args.len() < meta.params.len() {
+                if written_label != meta.params[call_args.len()].name {
+                    return AppEnqueueOutcome{
+                        plan: None,
+                        diagnostic: Val(live_diag_job("argument {call_args.len() + 1} of `{body.text}` is not passed in its place", 0, item.span)),
+                    }
+                }
+            }
+            skip
+        }
+        if live_is_metadata_expr(item) { skip }
+        call_args.push(item.copy())
+    }
+
+    if job_meta == .Val(meta) {
+        if !meta.is_job {
+            return AppEnqueueOutcome{
+                plan: None,
+                diagnostic: Val(live_diag_job("`{meta.service_name}.{meta.method_name}` is not an `#App.Job` method", 0, body.span)),
+            }
+        }
+        if meta.retries < 0 {
+            return AppEnqueueOutcome{
+                plan: None,
+                diagnostic: Val(live_diag_job("`{meta.service_name}.{meta.method_name}` has negative retries ({meta.retries})", 0, body.span)),
+            }
+        }
+        if call_args.len() != meta.params.len() {
+            return AppEnqueueOutcome{
+                plan: None,
+                diagnostic: Val(live_diag_shape(
+                    "`{meta.service_name}.{meta.method_name}` expects {meta.params.len()} arguments, got {call_args.len()}",
+                    "each parameter of an `#App.Job` method must be passed in place",
+                    "pass all {meta.params.len()} arguments of `{meta.service_name}.{meta.method_name}`",
+                    0,
+                    body.span,
+                )),
+            }
+        }
+        ^arg_types: [String]{}
+        loop idx in 0..<meta.params.len() {
+            param: meta.params[idx]
+            arg_node: call_args[idx]
+            missing: live_missing_codec(param.ty, Val(arg_node), true)
+            if missing != "" {
+                return AppEnqueueOutcome{
+                    plan: None,
+                    diagnostic: Val(live_diag_job(
+                        "parameter `{param.name}` of `{meta.service_name}.{meta.method_name}` has the type `{param.ty.name}`, which isn't `{missing}`",
+                        0,
+                        arg_node.span,
+                    )),
+                }
+            }
+            // Reject forbidden captures: any non-codable local referenced in
+            // an argument expression cannot cross the durable outbox boundary.
+            ^captures: [ExprInfo]{}
+            live_collect_captures(arg_node, "self", ^captures)
+            loop cap in captures {
+                cap_missing: live_missing_codec(cap.type, Val(cap), true)
+                if cap_missing != "" {
+                    return AppEnqueueOutcome{
+                        plan: None,
+                        diagnostic: Val(live_diag_job(
+                            "captured value `{cap.text}` has the type `{cap.type.name}`, which isn't `{cap_missing}`",
+                            0,
+                            cap.span,
+                        )),
+                    }
+                }
+            }
+            arg_types.push(param.ty.identity.copy())
+        }
+        return AppEnqueueOutcome{
+            plan: Val(AppEnqueuePlan{
+                wire: "{meta.service_module}.{meta.service_name}.{meta.method_name}",
+                service_name: meta.service_name.copy(),
+                method_name: meta.method_name.copy(),
+                retries: meta.retries,
+                receiver_expr: receiver.copy(),
+                arg_exprs: call_args.copy(),
+                arg_types: arg_types,
+            }),
+            diagnostic: None,
+        }
+    }
+
+    // Without external method metadata, validate argument & capture codability
+    // directly from ExprInfo types and use default retries.
+    ^inferred_types: [String]{}
+    loop arg_node in call_args {
+        missing: live_missing_codec(arg_node.type, Val(arg_node), true)
+        if missing != "" {
+            return AppEnqueueOutcome{
+                plan: None,
+                diagnostic: Val(live_diag_job(
+                    "argument of `{receiver.type.name}.{body.text}` has the type `{arg_node.type.name}`, which isn't `{missing}`",
+                    0,
+                    arg_node.span,
+                )),
+            }
+        }
+        ^captures: [ExprInfo]{}
+        live_collect_captures(arg_node, "self", ^captures)
+        loop cap in captures {
+            cap_missing: live_missing_codec(cap.type, Val(cap), true)
+            if cap_missing != "" {
+                return AppEnqueueOutcome{
+                    plan: None,
+                    diagnostic: Val(live_diag_job(
+                        "captured value `{cap.text}` has the type `{cap.type.name}`, which isn't `{cap_missing}`",
+                        0,
+                        cap.span,
+                    )),
+                }
+            }
+        }
+        inferred_types.push(arg_node.type.identity.copy())
+    }
+    AppEnqueueOutcome{
+        plan: Val(AppEnqueuePlan{
+            wire: "{receiver.type.identity}.{body.text}",
+            service_name: receiver.type.name.copy(),
+            method_name: body.text.copy(),
+            retries: APP_JOB_DEFAULT_RETRIES,
+            receiver_expr: receiver.copy(),
+            arg_exprs: call_args,
+            arg_types: inferred_types,
+        }),
+        diagnostic: None,
+    }
+}
+
+/// Converts an `AppEnqueuePlan` into a `CompilerLowering` targeting the
+/// `AppEnqueue` filler (`__enqueue`).
+app_enqueue_plan_to_lowering: fn(plan: AppEnqueuePlan) -> CompilerLowering {
+    ^lowered_args: [CompilerLoweredArg]{
+        .Text{value: plan.wire.copy()},
+        .Int{value: plan.retries},
+        .Written{expr: plan.receiver_expr.copy()},
+    }
+    loop expr in plan.arg_exprs {
+        lowered_args.push(.Written{expr: expr.copy()})
+    }
+    CompilerLowering{function: "__enqueue", args: lowered_args}
+}
+
+/// Seam S4 call-site marker rule for `app.enqueue`.
+AppEnqueueRule: struct {
+    impl Marker {
+        sites: [.Function],
+
+        check: fn(self, call: CompilerCall) {
+            args: live_args_from_compiler(call)
+            outcome: app_enqueue_check_and_plan(call.span, args, None)
+            if outcome.diagnostic == .Val(diag) {
+                target_idx: if diag.arg_index >= 0 && diag.arg_index < call.args.len() { diag.arg_index } else { -1 }
+                if diag.kind == {
+                    .Shape -> {
+                        err: LiveCallShapeError{what_text: diag.what.copy(), why_text: diag.why.copy(), fix_text: diag.fix.copy()}
+                        if target_idx >= 0 { reject(err, at: call.args[target_idx]) } else { reject(err) }
+                    }
+                    .SourceContract -> {
+                        err: LiveSourceContractError{what_text: diag.what.copy(), why_text: diag.why.copy(), fix_text: diag.fix.copy()}
+                        if target_idx >= 0 { reject(err, at: call.args[target_idx]) } else { reject(err) }
+                    }
+                    .Effect -> {
+                        err: LiveEffectError{what_text: diag.what.copy(), why_text: diag.why.copy(), fix_text: diag.fix.copy()}
+                        if target_idx >= 0 { reject(err, at: call.args[target_idx]) } else { reject(err) }
+                    }
+                    .NotOneRemote -> {
+                        err: LiveNotOneRemoteCall{found: diag.found.copy()}
+                        if target_idx >= 0 { reject(err, at: call.args[target_idx]) } else { reject(err) }
+                    }
+                    .NotOneJob -> {
+                        err: EnqueueNotOneJobCall{found: diag.found.copy()}
+                        if target_idx >= 0 { reject(err, at: call.args[target_idx]) } else { reject(err) }
+                    }
+                }
+            }
+        }
+
+        lower: fn(self, call: CompilerCall) -> CompilerLowering? {
+            args: live_args_from_compiler(call)
+            outcome: app_enqueue_check_and_plan(call.span, args, None)
+            plan: outcome.plan ?? return None
+            Val(app_enqueue_plan_to_lowering(plan))
+        }
+    }
+}
+
+// =============================================================================
+// Comprehensive unit tests
+// =============================================================================
+
+#Codable
+priv LiveTestFilter: struct {
+    owner: Int,
+    tag: String,
+}
+
+#Codable
+priv LiveTestUserID: struct {
+    raw: Int,
+}
+
+#Codable
+priv LiveTestOrgID: struct {
+    raw: Int,
+}
+
+// Deliberately non-codable capture/handle type (no Encode or Decode).
+priv LiveTestHandle: struct {
+    fd: Int,
+}
+
+// Mock service struct for remote & enqueue tests.
+priv LiveTestService: struct {
+    region: String,
+}
+
+// Mock remote wrapper shape (`Remote<S>`).
+priv Remote: struct<S> {
+    url: String,
+}
+
+priv live_test_sample_sig: fn(
+    _i: Int,
+    _s: String,
+    _f: LiveTestFilter,
+    _h: LiveTestHandle,
+    _svc: LiveTestService,
+    _rem: Remote<LiveTestService>,
+    _res: Int LiveKeyError!,
+) -> Int LiveKeyError! {
+    Ok(1)
+}
+
+priv live_test_expr: fn(kind: ExprInfoKind, text: String, ty: Type, span: SourceSpan, args: [ExprInfo]) -> ExprInfo {
+    ExprInfo{kind: kind, text: text.copy(), type: ty.copy(), span: span.copy(), args: args.copy()}
+}
+
+priv live_test_arg: fn(ty: Type, span: SourceSpan, expr: ExprInfo?, label: String?{None}, spread: Bool{false}, function: LiveNamedSourceMeta?{None}) -> LiveCallArgData {
+    LiveCallArgData{
+        label: label.copy(),
+        spread: spread,
+        ty: ty.copy(),
+        span: span.copy(),
+        expr: expr.copy(),
+        function: function.copy(),
+    }
+}
+
+priv live_test_n_args: fn(arity: Int, source: String) -> LiveArgs LiveKeyError! {
+    ^args: LiveArgs.empty()
+    loop i in 0..<arity {
+        args.push<Int>(source, "Int", i + 1)!
+    }
+    Ok(args)
+}
+
+priv live_test_comptime_arities: fn() -> String {
+    arities: [Int]{0, 1, 4, 5, 8, 9}
+    sig_info: live_test_sample_sig.reflect()
+    span: sig_info.span
+    int_ty: sig_info.signature.params[0].type
+    res_ty: sig_info.signature.params[6].type
+
+    loop n in arities {
+        ^params: [LiveParamMeta]{}
+        ^call_args: [LiveCallArgData]{}
+        ^arg_exprs: [ExprInfo]{}
+        loop i in 0..<n {
+            params.push(LiveParamMeta{name: "p{i}", ty: int_ty.copy(), is_read: true})
+            arg_exprs.push(live_test_expr(.Int, "{i + 1}", int_ty, span, [ExprInfo]{}))
+        }
+        src_meta: LiveNamedSourceMeta{
+            name: "pending",
+            wire: "shop.pending",
+            params: params,
+            result_type: res_ty.copy(),
+            declared_effects: Val([String]{"DB.Read", "State"}),
+            err_codable: Val(true),
+        }
+        fn_expr: live_test_expr(.Name, "pending", int_ty, span, [ExprInfo]{})
+        call_args.push(live_test_arg(int_ty, span, Val(fn_expr), function: Val(src_meta)))
+        loop expr in arg_exprs {
+            call_args.push(live_test_arg(int_ty, span, Val(expr)))
+        }
+
+        outcome: live_check_and_plan("live", "app.live", span, call_args, None)
+        if outcome.diagnostic == .Val(d) { return "unexpected diagnostic for arity {n}: {d.code} {d.what}" }
+        plan: outcome.plan ?? return "missing lowering plan for arity {n}"
+        if plan.wire != "shop.pending" { return "wrong wire for arity {n}: {plan.wire}" }
+        if plan.target_fn != "__live_bind" { return "wrong target_fn for arity {n}: {plan.target_fn}" }
+        if plan.arg_exprs.len() != n { return "wrong arg_exprs len for arity {n}" }
+        lowered: live_plan_to_lowering(plan)
+        if lowered.function != "__live_bind" { return "wrong lowered fn for arity {n}" }
+        if lowered.args.len() != n + 2 { return "wrong lowered args len for arity {n}" }
+    }
+    "ok"
+}
+
+#Test("typed LiveArgs and LiveLoweringPlan support 0, 1, 4, 5, 8, and 9 args with zero arity cliff") {
+    arities: [Int]{0, 1, 4, 5, 8, 9}
+    loop n in arities {
+        // 1. Runtime typed LiveArgs encoding + framed key + wire JSON array.
+        built: live_test_n_args(n, "shop.pending") !! panic("encoding {n} args should succeed")
+        assert_eq(built.arity(), n)
+        key: LiveIdentityKey{source: "shop.pending", authority: .Account("ann"), args: built.copy()}
+        framed: key.framed()
+        assert(framed.contains("|n:{n}|"))
+        assert(!framed.contains("\"_\""))
+        if n == 0 {
+            assert_eq(built.json_array(), "[]")
+        }
+        if n == 9 {
+            assert_eq(built.json_array(), "[1,2,3,4,5,6,7,8,9]")
+            assert(framed.contains("|a8:3:Int:1:9|"))
+        }
+    }
+    // 2. Compile-time Seam S4 named-source lowering for all arities (0, 1, 4, 5, 8, 9).
+    status: #run live_test_comptime_arities()
+    assert_eq(status, "ok")
+}
+
+#Test("complete live identity frames source, separated authority context, argument types, and encoded values without collisions") {
+    ^reg: LiveIdentityRegistry.new()
+
+    // Same source, same authority, same encoded struct -> shares binding id.
+    id_ann_1: reg.bind_strict("app.orders", .Account("ann"), fn() -> LiveArgs LiveKeyError! {
+        ^a: LiveArgs.empty()
+        a.push<LiveTestFilter>("app.orders", "LiveTestFilter", LiveTestFilter{owner: 42, tag: "open"})!
+        Ok(a)
+    }) !! panic("bind ann 1")
+    id_ann_2: reg.bind_strict("app.orders", .Account("ann"), fn() -> LiveArgs LiveKeyError! {
+        ^a: LiveArgs.empty()
+        a.push<LiveTestFilter>("app.orders", "LiveTestFilter", LiveTestFilter{owner: 42, tag: "open"})!
+        Ok(a)
+    }) !! panic("bind ann 2")
+    assert_eq(id_ann_1, id_ann_2)
+
+    // Different caller account -> distinct binding id (never shares across callers).
+    id_ben: reg.bind_strict("app.orders", .Account("ben"), fn() -> LiveArgs LiveKeyError! {
+        ^a: LiveArgs.empty()
+        a.push<LiveTestFilter>("app.orders", "LiveTestFilter", LiveTestFilter{owner: 42, tag: "open"})!
+        Ok(a)
+    }) !! panic("bind ben")
+    assert(id_ben != id_ann_1)
+
+    // Anonymous and System authorities are distinct from each other and from Accounts.
+    id_anon: reg.bind_strict("app.orders", .Anonymous, fn() -> LiveArgs LiveKeyError! {
+        ^a: LiveArgs.empty()
+        a.push<LiveTestFilter>("app.orders", "LiveTestFilter", LiveTestFilter{owner: 42, tag: "open"})!
+        Ok(a)
+    }) !! panic("bind anon")
+    id_sys: reg.bind_strict("app.orders", .System, fn() -> LiveArgs LiveKeyError! {
+        ^a: LiveArgs.empty()
+        a.push<LiveTestFilter>("app.orders", "LiveTestFilter", LiveTestFilter{owner: 42, tag: "open"})!
+        Ok(a)
+    }) !! panic("bind sys")
+    assert(id_anon != id_ann_1)
+    assert(id_sys != id_anon)
+    assert(id_sys != id_ann_1)
+
+    // Delimiter collision check: ["a,b"] vs ["a", "b"] must never collide.
+    id_one_comma: reg.bind_strict("app.tags", .Anonymous, fn() -> LiveArgs LiveKeyError! {
+        ^a: LiveArgs.empty()
+        a.push<String>("app.tags", "String", "a,b")!
+        Ok(a)
+    }) !! panic("bind one comma")
+    id_two_parts: reg.bind_strict("app.tags", .Anonymous, fn() -> LiveArgs LiveKeyError! {
+        ^a: LiveArgs.empty()
+        a.push<String>("app.tags", "String", "a")!
+        a.push<String>("app.tags", "String", "b")!
+        Ok(a)
+    }) !! panic("bind two parts")
+    assert(id_one_comma != id_two_parts)
+
+    // Source/authority delimiter injection cannot spoof another authority.
+    key_forged: LiveIdentityKey{
+        source: "app.orders|auth:sys:0:",
+        authority: .Anonymous,
+        args: LiveArgs.empty(),
+    }
+    key_real: LiveIdentityKey{
+        source: "app.orders",
+        authority: .System,
+        args: LiveArgs.empty(),
+    }
+    assert(key_forged.framed() != key_real.framed())
+    assert(!key_forged.same(key_real))
+
+    // Distinct argument types with identical JSON payloads do not collide.
+    id_user: reg.bind_strict("app.entity", .Account("ann"), fn() -> LiveArgs LiveKeyError! {
+        ^a: LiveArgs.empty()
+        a.push<LiveTestUserID>("app.entity", "LiveTestUserID", LiveTestUserID{raw: 7})!
+        Ok(a)
+    }) !! panic("bind user")
+    id_org: reg.bind_strict("app.entity", .Account("ann"), fn() -> LiveArgs LiveKeyError! {
+        ^a: LiveArgs.empty()
+        a.push<LiveTestOrgID>("app.entity", "LiveTestOrgID", LiveTestOrgID{raw: 7})!
+        Ok(a)
+    }) !! panic("bind org")
+    assert(id_user != id_org)
+}
+
+#Test("runtime codec failure fails closed with typed LiveKeyError and never falls back to placeholder key or consults cache") {
+    ^reg: LiveIdentityRegistry.new()
+    nan_val: 0.0 / 0.0
+
+    // 1. Real JSON codec failure on non-finite Float NaN.
+    ^nan_failed: false
+    if reg.bind_strict("app.metrics", .Account("ann"), fn() -> LiveArgs LiveKeyError! {
+        ^a: LiveArgs.empty()
+        a.push<Float>("app.metrics", "Float", nan_val)!
+        Ok(a)
+    }) == {
+        .Ok(_) -> panic("NaN must never bind")
+        .Err(err) -> {
+            if err == .EncodeFailed(source, arg_index, _) {
+                assert_eq(source, "app.metrics")
+                assert_eq(arg_index, 0)
+                nan_failed = true
+            } else {
+                panic("expected LiveKeyError.EncodeFailed")
+            }
+        }
+    }
+    assert(nan_failed)
+    // Registry was NEVER consulted or mutated on encode failure.
+    assert_eq(reg.lookups, 0)
+    assert_eq(reg.entries.len(), 0)
+
+    // 2. Failing custom encoder on argument index 2 also fails closed.
+    ^custom_failed: false
+    if reg.bind_strict("app.custom", .Account("ann"), fn() -> LiveArgs LiveKeyError! {
+        ^a: LiveArgs.empty()
+        a.push<Int>("app.custom", "Int", 1)!
+        a.push<String>("app.custom", "String", "ok")!
+        a.push_with("app.custom", "Custom", fn() -> String LiveKeyError! {
+            Err(LiveKeyError.EncodeFailed{source: "app.custom", arg_index: 2, detail: "non-serializable state"})
+        })!
+        Ok(a)
+    }) == {
+        .Ok(_) -> panic("failing custom encoder must never bind")
+        .Err(err) -> {
+            if err == .EncodeFailed(source, arg_index, detail) {
+                assert_eq(source, "app.custom")
+                assert_eq(arg_index, 2)
+                assert(detail.contains("non-serializable state"))
+                custom_failed = true
+            } else {
+                panic("expected LiveKeyError.EncodeFailed for arg 2")
+            }
+        }
+    }
+    assert(custom_failed)
+    assert_eq(reg.lookups, 0)
+    assert_eq(reg.entries.len(), 0)
+
+    // 3. `push_strict` also fails closed when encoding the pushed value fails.
+    ^valid_args: LiveArgs.empty()
+    valid_args.push<Int>("app.metrics", "Int", 1) !! panic("int encodes")
+    ^push_failed: false
+    if reg.push_strict<Float>("app.metrics", .Account("ann"), valid_args, nan_val) == {
+        .Ok(_) -> panic("NaN push must fail closed")
+        .Err(_) -> { push_failed = true }
+    }
+    assert(push_failed)
+    assert_eq(reg.lookups, 0)
+    assert_eq(reg.entries.len(), 0)
+}
+
+priv live_test_comptime_e2816: fn() -> String {
+    sig_info: live_test_sample_sig.reflect()
+    span: sig_info.span
+    int_ty: sig_info.signature.params[0].type
+    filter_ty: sig_info.signature.params[2].type
+    handle_ty: sig_info.signature.params[3].type
+    service_ty: sig_info.signature.params[4].type
+    remote_ty: sig_info.signature.params[5].type
+    res_ty: sig_info.signature.params[6].type
+
+    // 1. Named source with non-encodable argument is rejected with E2816 (no `"_"` fallback).
+    bad_named_src: LiveNamedSourceMeta{
+        name: "query_with_handle",
+        wire: "main.query_with_handle",
+        params: [LiveParamMeta]{LiveParamMeta{name: "db_handle", ty: handle_ty.copy(), is_read: true}},
+        result_type: res_ty.copy(),
+        declared_effects: Val([String]{"DB.Read", "State"}),
+        err_codable: Val(true),
+    }
+    named_res: live_check_and_plan("live", "app.live", span, [LiveCallArgData]{
+        live_test_arg(int_ty, span, Val(live_test_expr(.Name, "query_with_handle", int_ty, span, [ExprInfo]{})), function: Val(bad_named_src)),
+        live_test_arg(handle_ty, span, Val(live_test_expr(.Name, "h", handle_ty, span, [ExprInfo]{}))),
+    }, None)
+    diag_named: named_res.diagnostic ?? return "expected E2816 for non-encodable named-source arg"
+    if diag_named.code != "E2816" || !diag_named.what.contains("Encode") { return "bad diag_named: {diag_named.code} {diag_named.what}" }
+
+    // 2. Quoted closure call capturing non-encodable handle `app.live(fn() { pending(handle) })` -> E2816.
+    bad_quoted_call: live_test_expr(.Call, "pending", res_ty, span, [ExprInfo]{
+        live_test_expr(.Name, "handle", handle_ty, span, [ExprInfo]{}),
+    })
+    bad_quoted_lambda: live_test_expr(.Lambda, "", res_ty, span, [ExprInfo]{bad_quoted_call})
+    quoted_bad: live_check_and_plan("live", "app.live", span, [LiveCallArgData]{
+        live_test_arg(res_ty, span, Val(bad_quoted_lambda)),
+    }, None)
+    diag_quoted: quoted_bad.diagnostic ?? return "expected E2816 for non-encodable quoted capture"
+    if diag_quoted.code != "E2816" || !diag_quoted.what.contains("handle") || !diag_quoted.what.contains("Encode") {
+        return "bad diag_quoted: {diag_quoted.code} {diag_quoted.what}"
+    }
+
+    // 3. Quoted closure call with codable struct capture `app.live(fn() { pending(filter) })` -> accepted!
+    filter_shape: live_test_expr(.Other, "type_shape", filter_ty, span, [ExprInfo]{
+        live_test_expr(.Other, "derive:Encode", filter_ty, span, [ExprInfo]{}),
+        live_test_expr(.Other, "derive:Decode", filter_ty, span, [ExprInfo]{}),
+    })
+    ok_quoted_call: live_test_expr(.Call, "pending", res_ty, span, [ExprInfo]{
+        live_test_expr(.Name, "filter", filter_ty, span, [ExprInfo]{filter_shape}),
+    })
+    ok_quoted_lambda: live_test_expr(.Lambda, "", res_ty, span, [ExprInfo]{ok_quoted_call})
+    quoted_ok: live_check_and_plan("live", "app.live", span, [LiveCallArgData]{
+        live_test_arg(res_ty, span, Val(ok_quoted_lambda)),
+    }, None)
+    if quoted_ok.diagnostic == .Val(d) { return "unexpected quoted_ok diagnostic: {d.code} {d.what}" }
+    quoted_plan: quoted_ok.plan ?? return "missing quoted plan"
+    if quoted_plan.wire != "pending" || quoted_plan.arg_exprs.len() != 1 { return "bad quoted plan" }
+
+    // 4. Remote closure with non-Remote receiver (`held.lookup(1)` where `held: LiveTestService`) -> E2816.
+    bad_recv_call: live_test_expr(.Method, "lookup", res_ty, span, [ExprInfo]{
+        live_test_expr(.Name, "held", service_ty, span, [ExprInfo]{}),
+        live_test_expr(.Int, "1", int_ty, span, [ExprInfo]{}),
+    })
+    bad_recv_lambda: live_test_expr(.Lambda, "", res_ty, span, [ExprInfo]{bad_recv_call})
+    recv_bad: live_check_and_plan("live", "app.live", span, [LiveCallArgData]{
+        live_test_arg(res_ty, span, Val(bad_recv_lambda)),
+    }, None)
+    diag_recv: recv_bad.diagnostic ?? return "expected E2816 for non-Remote receiver"
+    if diag_recv.code != "E2816" || !diag_recv.what.contains("not an `app.Remote`") {
+        return "bad diag_recv: {diag_recv.code} {diag_recv.what}"
+    }
+
+    // 5. Remote closure with valid `app.Remote<LiveTestService>` and codable 5 args -> accepted!
+    ok_remote_call: live_test_expr(.Method, "search", res_ty, span, [ExprInfo]{
+        live_test_expr(.Name, "api", remote_ty, span, [ExprInfo]{}),
+        live_test_expr(.Int, "1", int_ty, span, [ExprInfo]{}),
+        live_test_expr(.Int, "2", int_ty, span, [ExprInfo]{}),
+        live_test_expr(.Int, "3", int_ty, span, [ExprInfo]{}),
+        live_test_expr(.Int, "4", int_ty, span, [ExprInfo]{}),
+        live_test_expr(.Int, "5", int_ty, span, [ExprInfo]{}),
+    })
+    ok_remote_lambda: live_test_expr(.Lambda, "", res_ty, span, [ExprInfo]{
+        live_test_expr(.Try, "", res_ty, span, [ExprInfo]{ok_remote_call}),
+    })
+    ep_meta: LiveEndpointMeta{
+        service_name: "LiveTestService",
+        service_module: "shop",
+        method_name: "search",
+        is_endpoint: true,
+        params: [LiveParamMeta]{
+            LiveParamMeta{name: "a", ty: int_ty.copy(), is_read: true},
+            LiveParamMeta{name: "b", ty: int_ty.copy(), is_read: true},
+            LiveParamMeta{name: "c", ty: int_ty.copy(), is_read: true},
+            LiveParamMeta{name: "d", ty: int_ty.copy(), is_read: true},
+            LiveParamMeta{name: "e", ty: int_ty.copy(), is_read: true},
+        },
+        result_type: res_ty.copy(),
+        err_codable: Val(true),
+    }
+    remote_ok: live_check_and_plan("live", "app.live", span, [LiveCallArgData]{
+        live_test_arg(res_ty, span, Val(ok_remote_lambda)),
+    }, Val(ep_meta))
+    if remote_ok.diagnostic == .Val(d) { return "unexpected remote_ok diagnostic: {d.code} {d.what}" }
+    remote_plan: remote_ok.plan ?? return "missing remote plan"
+    if remote_plan.wire != "shop.LiveTestService.search" || remote_plan.arg_exprs.len() != 5 { return "bad remote plan" }
+
+    // 6. Remote closure with non-endpoint method -> E2816.
+    not_ep: LiveEndpointMeta{
+        service_name: "LiveTestService",
+        service_module: "shop",
+        method_name: "search",
+        is_endpoint: false,
+        params: [LiveParamMeta]{},
+        result_type: res_ty.copy(),
+        err_codable: Val(true),
+    }
+    remote_not_ep: live_check_and_plan("live", "app.live", span, [LiveCallArgData]{
+        live_test_arg(res_ty, span, Val(ok_remote_lambda)),
+    }, Val(not_ep))
+    diag_not_ep: remote_not_ep.diagnostic ?? return "expected E2816 for non-endpoint"
+    if diag_not_ep.code != "E2816" || !diag_not_ep.what.contains("#App.SignedIn") {
+        return "bad diag_not_ep: {diag_not_ep.code} {diag_not_ep.what}"
+    }
+    "ok"
+}
+
+#Test("E2816 rejects non-encodable captures and invalid app.live closures at compile time") {
+    status: #run live_test_comptime_e2816()
+    assert_eq(status, "ok")
+}
+
+priv live_test_comptime_named_sources: fn() -> String {
+    sig_info: live_test_sample_sig.reflect()
+    span: sig_info.span
+    int_ty: sig_info.signature.params[0].type
+    str_ty: sig_info.signature.params[1].type
+    res_ty: sig_info.signature.params[6].type
+
+    // E0112: non-failing source rejected.
+    infallible_src: LiveNamedSourceMeta{
+        name: "plain_count",
+        wire: "main.plain_count",
+        params: [LiveParamMeta]{},
+        result_type: int_ty.copy(),
+        declared_effects: Val([String]{"DB.Read"}),
+    }
+    infallible_res: live_check_and_plan("live", "app.live", span, [LiveCallArgData]{
+        live_test_arg(int_ty, span, Val(live_test_expr(.Name, "plain_count", int_ty, span, [ExprInfo]{})), function: Val(infallible_src)),
+    }, None)
+    diag_infallible: infallible_res.diagnostic ?? return "expected E0112 for non-failing source"
+    if diag_infallible.code != "E0112" { return "expected E0112 got {diag_infallible.code}" }
+
+    // E0112: non-codable error type rejected.
+    uncodable_err_src: LiveNamedSourceMeta{
+        name: "bad_err",
+        wire: "main.bad_err",
+        params: [LiveParamMeta]{},
+        result_type: res_ty.copy(),
+        declared_effects: Val([String]{"DB.Read"}),
+        err_codable: Val(false),
+    }
+    uncodable_res: live_check_and_plan("live", "app.live", span, [LiveCallArgData]{
+        live_test_arg(int_ty, span, Val(live_test_expr(.Name, "bad_err", int_ty, span, [ExprInfo]{})), function: Val(uncodable_err_src)),
+    }, None)
+    diag_uncodable: uncodable_res.diagnostic ?? return "expected E0112 for non-codable error"
+    if diag_uncodable.code != "E0112" { return "expected E0112 got {diag_uncodable.code}" }
+
+    // E0740: `live` refuses DB.Replace.
+    write_src: LiveNamedSourceMeta{
+        name: "bump",
+        wire: "main.bump",
+        params: [LiveParamMeta]{LiveParamMeta{name: "id", ty: int_ty.copy(), is_read: true}},
+        result_type: res_ty.copy(),
+        declared_effects: Val([String]{"DB.Replace"}),
+        err_codable: Val(true),
+    }
+    write_res: live_check_and_plan("live", "app.live", span, [LiveCallArgData]{
+        live_test_arg(int_ty, span, Val(live_test_expr(.Name, "bump", int_ty, span, [ExprInfo]{})), function: Val(write_src)),
+        live_test_arg(int_ty, span, Val(live_test_expr(.Int, "1", int_ty, span, [ExprInfo]{}))),
+    }, None)
+    diag_write: write_res.diagnostic ?? return "expected E0740 for DB.Replace"
+    if diag_write.code != "E0740" { return "expected E0740 got {diag_write.code}" }
+
+    // E0740: `subscribe` refuses Exec.
+    exec_src: LiveNamedSourceMeta{
+        name: "uptime",
+        wire: "main.uptime",
+        params: [LiveParamMeta]{LiveParamMeta{name: "host", ty: str_ty.copy(), is_read: true}},
+        result_type: res_ty.copy(),
+        declared_effects: Val([String]{"Exec"}),
+        err_codable: Val(true),
+    }
+    exec_res: live_check_and_plan("subscribe", "app.subscribe", span, [LiveCallArgData]{
+        live_test_arg(str_ty, span, Val(live_test_expr(.Name, "uptime", str_ty, span, [ExprInfo]{})), function: Val(exec_src)),
+        live_test_arg(str_ty, span, Val(live_test_expr(.String, "db1", str_ty, span, [ExprInfo]{}))),
+    }, None)
+    diag_exec: exec_res.diagnostic ?? return "expected E0740 for Exec in subscribe"
+    if diag_exec.code != "E0740" { return "expected E0740 got {diag_exec.code}" }
+
+    // `subscribe` with Net + Time + `every:` lowers to `__live_poll`.
+    poll_src: LiveNamedSourceMeta{
+        name: "reading",
+        wire: "main.reading",
+        params: [LiveParamMeta]{LiveParamMeta{name: "host", ty: str_ty.copy(), is_read: true}},
+        result_type: res_ty.copy(),
+        declared_effects: Val([String]{"Net", "Time", "State.Read"}),
+        err_codable: Val(true),
+    }
+    poll_res: live_check_and_plan("subscribe", "app.subscribe", span, [LiveCallArgData]{
+        live_test_arg(str_ty, span, Val(live_test_expr(.Name, "reading", str_ty, span, [ExprInfo]{})), function: Val(poll_src.copy())),
+        live_test_arg(str_ty, span, Val(live_test_expr(.String, "cpu", str_ty, span, [ExprInfo]{}))),
+        live_test_arg(int_ty, span, Val(live_test_expr(.Int, "5", int_ty, span, [ExprInfo]{})), label: Val("every")),
+    }, None)
+    if poll_res.diagnostic == .Val(d) { return "unexpected poll diag: {d.code} {d.what}" }
+    poll_plan: poll_res.plan ?? return "missing poll plan"
+    if poll_plan.target_fn != "__live_poll" || poll_plan.every_expr == None { return "bad poll plan" }
+
+    // `push` requires `value:` (E0104) and lowers to `__live_push` when supplied.
+    push_missing: live_check_and_plan("push", "app.push", span, [LiveCallArgData]{
+        live_test_arg(str_ty, span, Val(live_test_expr(.Name, "reading", str_ty, span, [ExprInfo]{})), function: Val(poll_src.copy())),
+        live_test_arg(str_ty, span, Val(live_test_expr(.String, "cpu", str_ty, span, [ExprInfo]{}))),
+    }, None)
+    diag_push: push_missing.diagnostic ?? return "expected E0104 for missing value:"
+    if diag_push.code != "E0104" { return "expected E0104 got {diag_push.code}" }
+
+    push_ok: live_check_and_plan("push", "app.push", span, [LiveCallArgData]{
+        live_test_arg(str_ty, span, Val(live_test_expr(.Name, "reading", str_ty, span, [ExprInfo]{})), function: Val(poll_src.copy())),
+        live_test_arg(str_ty, span, Val(live_test_expr(.String, "cpu", str_ty, span, [ExprInfo]{}))),
+        live_test_arg(int_ty, span, Val(live_test_expr(.Int, "7", int_ty, span, [ExprInfo]{})), label: Val("value")),
+    }, None)
+    if push_ok.diagnostic == .Val(d) { return "unexpected push diag: {d.code} {d.what}" }
+    push_plan: push_ok.plan ?? return "missing push plan"
+    if push_plan.target_fn != "__live_push" || push_plan.value_expr == None { return "bad push plan" }
+
+    // `invalidate(source)` -> `__live_invalidate_all`; `invalidate(source, arg)` -> `__live_invalidate`.
+    inv_all: live_check_and_plan("invalidate", "app.invalidate", span, [LiveCallArgData]{
+        live_test_arg(str_ty, span, Val(live_test_expr(.Name, "reading", str_ty, span, [ExprInfo]{})), function: Val(poll_src.copy())),
+    }, None)
+    if inv_all.diagnostic == .Val(d) { return "unexpected inv_all diag: {d.code}" }
+    inv_all_plan: inv_all.plan ?? return "missing inv_all plan"
+    if inv_all_plan.target_fn != "__live_invalidate_all" { return "bad inv_all target" }
+
+    inv_one: live_check_and_plan("invalidate", "app.invalidate", span, [LiveCallArgData]{
+        live_test_arg(str_ty, span, Val(live_test_expr(.Name, "reading", str_ty, span, [ExprInfo]{})), function: Val(poll_src)),
+        live_test_arg(str_ty, span, Val(live_test_expr(.String, "cpu", str_ty, span, [ExprInfo]{}))),
+    }, None)
+    if inv_one.diagnostic == .Val(d) { return "unexpected inv_one diag: {d.code}" }
+    inv_one_plan: inv_one.plan ?? return "missing inv_one plan"
+    if inv_one_plan.target_fn != "__live_invalidate" { return "bad inv_one target" }
+    "ok"
+}
+
+#Test("live, subscribe, push, and invalidate enforce E0740 effect bounds, E0112 source contract, and E0104 call shapes") {
+    status: #run live_test_comptime_named_sources()
+    assert_eq(status, "ok")
+}
+
+priv live_test_comptime_enqueue: fn() -> String {
+    sig_info: live_test_sample_sig.reflect()
+    span: sig_info.span
+    int_ty: sig_info.signature.params[0].type
+    str_ty: sig_info.signature.params[1].type
+    handle_ty: sig_info.signature.params[3].type
+    service_ty: sig_info.signature.params[4].type
+
+    // 1. Valid 0-arg, 2-arg, and 9-arg `#App.Job` calls lower cleanly to `__enqueue`.
+    loop arity in [Int]{0, 2, 9} {
+        ^method_children: [ExprInfo]{live_test_expr(.Name, "self", service_ty, span, [ExprInfo]{})}
+        ^params: [LiveParamMeta]{}
+        loop i in 0..<arity {
+            method_children.push(live_test_expr(.Int, "{i + 10}", int_ty, span, [ExprInfo]{}))
+            params.push(LiveParamMeta{name: "a{i}", ty: int_ty.copy(), is_read: true})
+        }
+        call_node: live_test_expr(.Method, "dispatch", int_ty, span, method_children)
+        lambda_node: live_test_expr(.Lambda, "", int_ty, span, [ExprInfo]{call_node})
+        meta: AppJobMethodMeta{
+            service_name: "LiveTestService",
+            service_module: "shop",
+            method_name: "dispatch",
+            is_job: true,
+            retries: 3,
+            params: params,
+        }
+        ok_res: app_enqueue_check_and_plan(span, [LiveCallArgData]{
+            live_test_arg(int_ty, span, Val(lambda_node)),
+        }, Val(meta))
+        if ok_res.diagnostic == .Val(d) { return "unexpected enqueue diag for arity {arity}: {d.code} {d.what}" }
+        plan: ok_res.plan ?? return "missing enqueue plan for arity {arity}"
+        if plan.wire != "shop.LiveTestService.dispatch" || plan.retries != 3 || plan.arg_exprs.len() != arity {
+            return "bad enqueue plan for arity {arity}"
+        }
+        lowered: app_enqueue_plan_to_lowering(plan)
+        if lowered.function != "__enqueue" || lowered.args.len() != arity + 3 {
+            return "bad enqueue lowering for arity {arity}"
+        }
+    }
+
+    // 2. Non-`self` receiver (`other.send("ann")`) -> E2817.
+    other_call: live_test_expr(.Method, "send", int_ty, span, [ExprInfo]{
+        live_test_expr(.Name, "other", service_ty, span, [ExprInfo]{}),
+        live_test_expr(.String, "ann", str_ty, span, [ExprInfo]{}),
+    })
+    other_res: app_enqueue_check_and_plan(span, [LiveCallArgData]{
+        live_test_arg(int_ty, span, Val(live_test_expr(.Lambda, "", int_ty, span, [ExprInfo]{other_call}))),
+    }, None)
+    diag_other: other_res.diagnostic ?? return "expected E2817 for non-self receiver"
+    if diag_other.code != "E2817" || !diag_other.what.contains("not on `self`") {
+        return "bad diag_other: {diag_other.code} {diag_other.what}"
+    }
+
+    // 3. Non-`#App.Job` method -> E2817.
+    self_call: live_test_expr(.Method, "helper", int_ty, span, [ExprInfo]{
+        live_test_expr(.Name, "self", service_ty, span, [ExprInfo]{}),
+    })
+    not_job_meta: AppJobMethodMeta{
+        service_name: "LiveTestService",
+        service_module: "shop",
+        method_name: "helper",
+        is_job: false,
+        retries: APP_JOB_DEFAULT_RETRIES,
+        params: [LiveParamMeta]{},
+    }
+    not_job_res: app_enqueue_check_and_plan(span, [LiveCallArgData]{
+        live_test_arg(int_ty, span, Val(live_test_expr(.Lambda, "", int_ty, span, [ExprInfo]{self_call.copy()}))),
+    }, Val(not_job_meta))
+    diag_not_job: not_job_res.diagnostic ?? return "expected E2817 for non-job method"
+    if diag_not_job.code != "E2817" || !diag_not_job.what.contains("#App.Job") {
+        return "bad diag_not_job: {diag_not_job.code} {diag_not_job.what}"
+    }
+
+    // 4. Non-codable parameter / forbidden capture -> E2817.
+    bad_cap_call: live_test_expr(.Method, "send", int_ty, span, [ExprInfo]{
+        live_test_expr(.Name, "self", service_ty, span, [ExprInfo]{}),
+        live_test_expr(.Name, "raw_handle", handle_ty, span, [ExprInfo]{}),
+    })
+    bad_cap_meta: AppJobMethodMeta{
+        service_name: "LiveTestService",
+        service_module: "shop",
+        method_name: "send",
+        is_job: true,
+        retries: APP_JOB_DEFAULT_RETRIES,
+        params: [LiveParamMeta]{LiveParamMeta{name: "h", ty: handle_ty.copy(), is_read: true}},
+    }
+    bad_cap_res: app_enqueue_check_and_plan(span, [LiveCallArgData]{
+        live_test_arg(int_ty, span, Val(live_test_expr(.Lambda, "", int_ty, span, [ExprInfo]{bad_cap_call}))),
+    }, Val(bad_cap_meta))
+    diag_cap: bad_cap_res.diagnostic ?? return "expected E2817 for non-codable param/capture"
+    if diag_cap.code != "E2817" || !diag_cap.what.contains("Encode") {
+        return "bad diag_cap: {diag_cap.code} {diag_cap.what}"
+    }
+
+    // 5. No closure / parameterized closure / multi-statement body -> E2817.
+    no_arg_res: app_enqueue_check_and_plan(span, [LiveCallArgData]{}, None)
+    diag_no_arg: no_arg_res.diagnostic ?? return "expected E2817 for empty args"
+    if diag_no_arg.code != "E2817" { return "bad diag_no_arg: {diag_no_arg.code}" }
+
+    param_lambda: live_test_expr(.Lambda, "", int_ty, span, [ExprInfo]{
+        live_test_expr(.Param, "x", int_ty, span, [ExprInfo]{}),
+        self_call.copy(),
+    })
+    param_res: app_enqueue_check_and_plan(span, [LiveCallArgData]{
+        live_test_arg(int_ty, span, Val(param_lambda)),
+    }, None)
+    diag_param: param_res.diagnostic ?? return "expected E2817 for parameterized closure"
+    if diag_param.code != "E2817" || !diag_param.what.contains("takes parameters") {
+        return "bad diag_param: {diag_param.code} {diag_param.what}"
+    }
+
+    multi_stmt: live_test_expr(.Lambda, "", int_ty, span, [ExprInfo]{
+        live_test_expr(.Block, "", int_ty, span, [ExprInfo]{
+            live_test_expr(.Let, "x", int_ty, span, [ExprInfo]{live_test_expr(.Int, "1", int_ty, span, [ExprInfo]{})}),
+            self_call,
+        }),
+    })
+    multi_res: app_enqueue_check_and_plan(span, [LiveCallArgData]{
+        live_test_arg(int_ty, span, Val(multi_stmt)),
+    }, None)
+    diag_multi: multi_res.diagnostic ?? return "expected E2817 for multi-stmt body"
+    if diag_multi.code != "E2817" || !diag_multi.what.contains("not one call") {
+        return "bad diag_multi: {diag_multi.code} {diag_multi.what}"
+    }
+    "ok"
+}
+
+#Test("app.enqueue validates E2817 job target, codability, forbidden captures, and lowers any arity to AppEnqueue") {
+    status: #run live_test_comptime_enqueue()
+    assert_eq(status, "ok")
+}

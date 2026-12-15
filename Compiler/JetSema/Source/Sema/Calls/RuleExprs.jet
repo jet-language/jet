@@ -23,6 +23,7 @@ use {
         Span,
         StmtNode,
         StrPart,
+        SymbolID,
         TComptimeEnumArg,
         TComptimeField,
         TComptimeValue,
@@ -49,6 +50,7 @@ use {
         ast_over_expr_float,
         ast_over_expr_ident,
         ast_over_expr_if,
+        ast_over_expr_index,
         ast_over_expr_int,
         ast_over_expr_kind,
         ast_over_expr_lambda,
@@ -60,6 +62,7 @@ use {
         ast_over_expr_pattern_test,
         ast_over_expr_place,
         ast_over_expr_present,
+        ast_over_expr_slice,
         ast_over_expr_source_span,
         ast_over_expr_str,
         ast_over_expr_struct_lit,
@@ -81,6 +84,7 @@ use {
         ast_over_stmt_switch,
         ast_over_stmt_val,
         ast_view_owned,
+        core_module_export,
         module_text,
         name_empty,
         type_is_none,
@@ -233,6 +237,13 @@ sema_rule_expr_func_lambda: fn(type_delta: ^[InternerDelta], func_ref: SemaRuleE
         ^param_args: [TComptimeValue]{}
         if sema_rule_expr_type_shape(^type_delta, func_tables, param_ty, param.name_span, scope.file, program, environment, check) == .Val(shape) {
             param_args.push(shape)
+        }
+        if param.convention == AccessConvention.Write {
+            ^empty_conv: [TComptimeValue]{}
+            param_args.push(sema_rule_expr_value(^type_delta, program, environment, "Other", "param_write", type_none(), param.name_span, scope.file, ^empty_conv))
+        } else if param.convention == AccessConvention.Move {
+            ^empty_conv: [TComptimeValue]{}
+            param_args.push(sema_rule_expr_value(^type_delta, program, environment, "Other", "param_move", type_none(), param.name_span, scope.file, ^empty_conv))
         }
         args.push(sema_rule_expr_value(^type_delta, program, environment, "Param", name, param_ty, param.name_span, scope.file, ^param_args))
         scope.names.push(name)
@@ -403,10 +414,21 @@ sema_rule_expr_node: fn(type_delta: ^[InternerDelta], tables: ASTTables, express
         loop argument in call.args {
             args.push(sema_rule_expr_node(^type_delta, tables, argument.expr, type_none(), ^scope, program, environment, check).value)
         }
+        ^had_callee_body: false
         if scope.in_body && scope.depth < 4 {
             if sema_rule_expr_find_func(callee_name, "", program, environment, check) == .Val(func_ref) && !scope.active_fns.contains(func_ref.key) {
                 ^callee_args: [TComptimeValue]{sema_rule_expr_func_lambda(^type_delta, func_ref, type_none(), span, ^scope, program, environment, check)}
                 args.push(sema_rule_expr_value(^type_delta, program, environment, "Other", "callee_body", type_none(), span, scope.file, ^callee_args))
+                had_callee_body = true
+            }
+        }
+        if scope.in_body && !had_callee_body {
+            if sema_scope_resolve_index(check.scopes, callee_name) == .Val(binding_index) {
+                symbol: sema_scope_binding_symbol(environment, check.scopes, binding_index)
+                if sema_rule_expr_symbol_is_extern(program, symbol.id) {
+                    ^ext_args: [TComptimeValue]{}
+                    args.push(sema_rule_expr_value(^type_delta, program, environment, "Other", "call_extern:{callee_name}", type_none(), span, scope.file, ^ext_args))
+                }
             }
         }
         return sema_rule_expr_built(^type_delta, program, environment, "Call", callee_name, known, span, scope.file, ^args)
@@ -418,11 +440,19 @@ sema_rule_expr_node: fn(type_delta: ^[InternerDelta], tables: ASTTables, express
         loop argument in method.args {
             args.push(sema_rule_expr_node(^type_delta, tables, argument.expr, type_none(), ^scope, program, environment, check).value)
         }
+        ^had_callee_body: false
         if scope.in_body && scope.depth < 4 && ast_over_expr_kind(tables, own, method.receiver) == .Ident {
             mod_alias: ast_over_name_text(names, own, ast_over_expr_ident(tables, own, method.receiver).name)
             if sema_rule_expr_find_func(method_name, mod_alias, program, environment, check) == .Val(func_ref) && !scope.active_fns.contains(func_ref.key) {
                 ^callee_args: [TComptimeValue]{sema_rule_expr_func_lambda(^type_delta, func_ref, type_none(), span, ^scope, program, environment, check)}
                 args.push(sema_rule_expr_value(^type_delta, program, environment, "Other", "callee_body", type_none(), span, scope.file, ^callee_args))
+                had_callee_body = true
+            }
+        }
+        if scope.in_body && !had_callee_body {
+            if sema_rule_expr_method_extern(^type_delta, tables, method.receiver, method_name, program, environment, check) == .Val(ext_name) {
+                ^ext_args: [TComptimeValue]{}
+                args.push(sema_rule_expr_value(^type_delta, program, environment, "Other", "call_extern:{ext_name}", type_none(), span, scope.file, ^ext_args))
             }
         }
         return sema_rule_expr_built(^type_delta, program, environment, "Method", method_name, known, span, scope.file, ^args)
@@ -522,6 +552,15 @@ sema_rule_expr_node: fn(type_delta: ^[InternerDelta], tables: ASTTables, express
                 return sema_rule_expr_record_lit(^type_delta, tables, record_name, head_ty, fields.copy(), span, ^scope, program, environment, check)
             }
         }
+        if typed_view.body == .Elements(elements) {
+            loop element in elements {
+                args.push(sema_rule_expr_node(^type_delta, tables, element, type_none(), ^scope, program, environment, check).value)
+            }
+            return sema_rule_expr_built(^type_delta, program, environment, "List", "", known, span, scope.file, ^args)
+        }
+        if typed_view.body == .Empty {
+            return sema_rule_expr_built(^type_delta, program, environment, "List", "", known, span, scope.file, ^args)
+        }
     }
     if kind == .OrFallback {
         fb_view: ast_over_expr_or_fallback(tables, own, expression)
@@ -560,10 +599,55 @@ sema_rule_expr_node: fn(type_delta: ^[InternerDelta], tables: ASTTables, express
         }
         return sema_rule_expr_built(^type_delta, program, environment, "Other", "if", known, span, scope.file, ^args)
     }
+    if kind == .Index {
+        idx_view: ast_over_expr_index(tables, own, expression)
+        args.push(sema_rule_expr_node(^type_delta, tables, idx_view.base, type_none(), ^scope, program, environment, check).value)
+        args.push(sema_rule_expr_node(^type_delta, tables, idx_view.index, type_none(), ^scope, program, environment, check).value)
+        return sema_rule_expr_built(^type_delta, program, environment, "Other", "index", known, span, scope.file, ^args)
+    }
+    if kind == .Slice {
+        slice_view: ast_over_expr_slice(tables, own, expression)
+        args.push(sema_rule_expr_node(^type_delta, tables, slice_view.base, type_none(), ^scope, program, environment, check).value)
+        return sema_rule_expr_built(^type_delta, program, environment, "Other", "slice", known, span, scope.file, ^args)
+    }
     if kind == .NoElse {
         return sema_rule_expr_built(^type_delta, program, environment, "Other", "no_else", type_none(), span, scope.file, ^args)
     }
     sema_rule_expr_built(^type_delta, program, environment, "Other", "", known, span, scope.file, ^args)
+}
+
+sema_rule_expr_symbol_is_extern: fn(program: SemaProgramTables, target: SymbolID) -> Bool {
+    graph: program.registration_graph
+    abi: sema_registration_callable_abi(graph, target) ?? return false
+    if sema_registration_callable_declaration(graph, target) == None { return true }
+    abi.is_extern
+}
+
+sema_rule_expr_method_extern: fn(type_delta: ^[InternerDelta], tables: ASTTables, receiver: ExprNode, method: String, program: SemaProgramTables, environment: SemaScopeEnvironment, check: SemaBodyCheck) -> String? {
+    path: sema_expr_core_module_receiver_path(program.registration_graph.interner.names, tables, check.tables_own, receiver) ?? return None
+    if !sema_expr_core_module_alias_visible(path.alias, check.scopes) { return None }
+    if sema_call_core_import_module(environment, program, path.alias) == .Val(core_module) {
+        ^module_name: core_module
+        loop leaf in path.leaves {
+            module_name = "{module_name}.{leaf}"
+            if core_module_export(module_name) == None { return None }
+        }
+        graph: program.registration_graph
+        identity: sema_call_core_module_identity(environment, program, module_name) ?? return None
+        module_index: sema_registration_module_index(graph, identity) ?? return None
+        export: sema_registration_resolve_export(^type_delta, graph, module_index, method, environment.module_identity, environment.package_identity) ?? return None
+        if sema_rule_expr_symbol_is_extern(program, export.symbol.id) {
+            return Val("{module_name}.{method}")
+        }
+        return None
+    }
+    if path.leaves.len() > 0 { return None }
+    graph: program.registration_graph
+    resolved: sema_registration_lookup_qualified(^type_delta, graph, environment.module_identity, path.alias, method) ?? return None
+    if sema_rule_expr_symbol_is_extern(program, sema_resolved_id(graph, resolved)) {
+        return Val("{path.alias}.{method}")
+    }
+    None
 }
 
 sema_rule_expr_record_lit: fn(type_delta: ^[InternerDelta], tables: ASTTables, record_name: String, record_ty: TypeID, fields: [ExprField], span: Span, scope: ^SemaRuleExprScope, program: SemaProgramTables, environment: SemaScopeEnvironment, check: SemaBodyCheck) -> SemaRuleExprNode {

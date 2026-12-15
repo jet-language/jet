@@ -1143,6 +1143,14 @@ SemaRegistrationGraph: struct {
     // ModuleID index -> position in `modules`, -1 for an id with no row;
     // fixed at graph construction.
     module_rows: [Int],
+    // Module name (`core.term`) -> its rows in `modules`, in row order
+    // (sema_registration_index_module_names), so a Core module or type
+    // lookup by name reads one name's rows. `module_name_rows_count` is the
+    // row count the index covers, -1 before it is built; a graph with
+    // other rows reads every row (sema_registration_module_name_slot).
+    module_name_names: NameTable{NameTable{bytes: [U8]{}, ends: [Int]{0}, texts: [String]{""}, hashes: [Int]{0}, slots: [Int]{0, 0}, mask: 1}},
+    module_name_buckets: [[Int]]{[[Int]]{}},
+    module_name_rows_count: Int{-1},
     // The run's symbols (Docs/Spec/compiler-data.md): each module's range,
     // reserved before the module is prepared, and the open range the serial
     // passes after preparation intern into.
@@ -2023,7 +2031,7 @@ sema_registration_impl_header: fn(definition: ImplDef) -> ImplDef {
         delegation_field: definition.delegation_field,
         assoc_type_impls: definition.assoc_type_impls.copy(),
         constants: definition.constants.copy(),
-        is_generated_serde: definition.is_generated_serde,
+        is_lazy_derive: definition.is_lazy_derive,
         os_target: definition.os_target,
         markers: definition.markers.copy(),
         type_params: definition.type_params.copy(),
@@ -2356,6 +2364,31 @@ sema_registration_index_nominal_names: fn(graph: ^SemaRegistrationGraph, module_
     }
 }
 
+// Buckets every module row under its module name, in row order.
+sema_registration_index_module_names: fn(graph: ^SemaRegistrationGraph) {
+    ^names: name_table_sized(64)
+    ^buckets: [[Int]]{[Int]{}}
+    loop row in 0..<graph.modules.len() {
+        slot: name_index(name_intern(^names, graph.modules[row].module_name))
+        loop buckets.len() <= slot { buckets.push([Int]{}) }
+        buckets[slot].push(row)
+    }
+    graph.module_name_names = names.move()
+    graph.module_name_buckets = buckets.move()
+    graph.module_name_rows_count = graph.modules.len()
+}
+
+// The `module_name_buckets` slot of module name `name`: -1 when no row has
+// that name, -2 when the index does not cover the graph's rows (the caller
+// reads every row then).
+sema_registration_module_name_slot: fn(graph: SemaRegistrationGraph, name: String) -> Int {
+    if graph.module_name_rows_count != graph.modules.len() { return -2 }
+    found: name_find(graph.module_name_names, name) ?? return -1
+    slot: name_index(found)
+    if slot >= graph.module_name_buckets.len() { return -1 }
+    slot
+}
+
 // The nominal rows registered under base type name `name`, in module/row order.
 sema_registration_nominal_rows_named: fn(graph: SemaRegistrationGraph, name: String) -> [SemaRegistrationRowRef] {
     found: name_find(graph.nominal_row_names, name) ?? return [SemaRegistrationRowRef]{}
@@ -2590,7 +2623,7 @@ sema_registration_index_canonical_nominals: fn(graph: ^SemaRegistrationGraph) {
                 }
             }
             ^ordinary: false
-            if plain && !is_core_mod && !graph.modules[module_index_value].nominals[row].compiler_owned && !sema_registration_is_special_receiver_leaf(leaf) {
+            if plain && !is_core_mod && !graph.modules[module_index_value].nominals[row].compiler_owned && !sema_registration_is_special_receiver_leaf(graph, leaf, leaf_hash) {
                 if graph.modules[module_index_value].nominals[row].source == .SourceAST(ast_item) {
                     if ast_item == {
                         .Struct(def) -> {
@@ -2619,15 +2652,15 @@ sema_registration_index_canonical_nominals: fn(graph: ^SemaRegistrationGraph) {
     graph.canonical_nominals = Val(table.move())
 }
 
-sema_registration_is_special_receiver_leaf: fn(leaf: String) -> Bool {
+sema_registration_is_special_receiver_leaf: fn(graph: SemaRegistrationGraph, leaf: String, leaf_hash: Int) -> Bool {
     if core_type_modules(leaf).len() > 0 || core_bare_source_declared(leaf) != None { return true }
+    if sema_reserved_type_name(leaf) || sema_type_compiler_owned_name(leaf) { return true }
+    if ir_runtime_handle_row(leaf) != None || ir_native_provider_handle_row(leaf) != None || core_record_literal_fields(leaf) != None { return true }
+    if sema_registration_compiler_builtin_row_hashed(graph, leaf, leaf_hash) != None { return true }
     loop row in BUILTIN_STATIC_ROWS {
         if row.owner == leaf { return true }
     }
-    if leaf == {
-        "Dyn" | "App" | "Group" | "Task" | "Complex" | "Quaternion" | "F16" | "BF16" | "ServiceTree" | "ServiceWorkflow" | "ServiceEndpoint" | "Delivery" | "DeliveryState" | "ServiceRuntime" | "HTTP" | "Router" | "Request" | "Response" | "Stream" | "Process" | "Command" | "Clock" | "Duration" | "Socket" | "Listener" | "TcpStream" | "TcpListener" | "UdpSocket" | "Slots" | "Ptr" | "Guard" | "Signal" | "Cell" | "Shared" | "Channel" | "Receiver" | "Sender" | "TypeInfo" | "FieldInfo" | "CaseInfo" | "Value" | "Expr" | "Item" | "Vec2" | "Vec3" | "Vec4" | "Mat2" | "Mat3" | "Mat4" | "Quat" | "Rect" | "Point" | "Size" | "Color" | "Canvas" | "Sprite" | "World" | "Entity" | "Event" | "Queue" | "JobQueue" | "Deque" | "PriorityQueue" | "Seq" | "RingBuffer" | "File" | "Path" | "Dir" | "Reader" | "Writer" | "Lines" | "Bytes" | "Buffer" | "Err" -> true
-        else -> false
-    }
+    false
 }
 
 sema_registration_is_ordinary_user_type: fn(graph: SemaRegistrationGraph, name: String) -> Bool {
@@ -2702,6 +2735,7 @@ sema_registration_index_callables: fn(graph: ^SemaRegistrationGraph) {
     graph.decls = decls.move()
     graph.callables = callables.move()
     sema_registration_index_all_nominal_names(^graph)
+    sema_registration_index_module_names(^graph)
     ^impl_rows: [SemaRegistrationKeyedRow]{}
     loop module_index_value in 0..<graph.modules.len() {
         loop row in 0..<graph.modules[module_index_value].impls.len() {
@@ -3725,7 +3759,7 @@ sema_registration_push_declaration: fn(ast_names: NameTable, module_row: ^SemaRe
         if definition.trait_name != name_empty() {
             sema_type_metadata_declare_impl(^module_row.declared_trait_impls, ast_name_text(ast_names, definition.type_name), ast_name_text(ast_names, definition.trait_name))
         }
-        if definition.is_generated_serde {
+        if definition.is_lazy_derive {
             return
         }
     }
@@ -3985,7 +4019,7 @@ sema_registration_impl: fn(type_table: Interner, type_delta: ^[InternerDelta], a
         associated_type_impls: definition.assoc_type_impls.copy(),
         associated_types: associated_types,
         delegation_field: if definition.delegation_field != name_empty() { Val(ast_name_text(ast_names, definition.delegation_field)) } else { None },
-        compiler_generated: definition.is_generated_serde,
+        compiler_generated: definition.is_lazy_derive,
         operator_marker: definition.operator_marker.copy(),
         operator_rhs: if definition.operator_rhs == .Val(each_type) { types_intern_syntax(type_table, ^type_delta, each_type) } else { type_none() },
         target_os: if definition.os_target != name_empty() { Val(ast_name_text(ast_names, definition.os_target)) } else { None },
@@ -4535,8 +4569,9 @@ sema_registration_prepare_module_row: fn(type_table: Interner, type_delta: ^[Int
     sema_derive_expand_builtin_items_with(type_table, ^type_delta, ^ast_names, ^module_row.program.tables, ^module_row.program.items, ^diagnostics, ^derive_memo, ^module_row.derive_imports)
     module_row.derive_unread = derive_memo.unread
     sema_derive_memo_capture(^^derive_memo, ^module_row.derive_captures)
-    // Explicit and structurally selected lazy-derive codecs
-    // enter as header-only generated `impl T.Encode`/`impl T.Decode` items.
+    sema_schema_mark_published(ast_names, module_row.program.tables, ^module_row.program.items)
+    // Explicit and structurally selected lazy-derive providers
+    // enter as header-only generated impl items.
     sema_lazy_derive_register_module(type_table, ^type_delta, ^ast_names, ^module_row.program.tables, ^module_row.program.items, codecs, decode_shape)
     // A user type that holds itself and a Clock gains its generated fork
     // function, the copy that forks each Clock it holds (ForkMethods.jet).

@@ -1915,6 +1915,15 @@ sema_call_app_route_root: fn(type_delta: ^[InternerDelta], tables: ASTTables, re
     loop registration in sema_app_expand_route_root(sema_app_route_roots(environment, graph), text, span, ^check.diagnostics) {
         interned_name_1748_0: sema_intern_name(program, ^check.context, registration.path)
         path: sema_http_mount_arg(ast_add_expr_str(^check.tables_own, [StrPart]{StrPart.Lit{text: interned_name_1748_0}}, span, AST_NODE_GENERATED), span)
+        if sema_call_rules_heard_here(check.scopes) {
+            resolved: sema_call_resolved_type(^type_delta, receiver_value.ty, environment, program)
+            if sema_type_resolve_nominal_row(^type_delta, graph, resolved, environment.module_identity) == .Val(row) {
+                prov_name: sema_intern_name(program, ^check.context, registration.provenance)
+                path_arg: sema_http_mount_arg(ast_add_expr_str(^check.tables_own, [StrPart]{StrPart.Lit{text: interned_name_1748_0}}, span, AST_NODE_GENERATED), span)
+                prov_arg: sema_http_mount_arg(ast_add_expr_str(^check.tables_own, [StrPart]{StrPart.Lit{text: prov_name}}, span, AST_NODE_GENERATED), span)
+                sema_recorded_note(^type_delta, tables, program, environment, ^check, graph.modules[row.module_index].nominals[row.row].symbol.id, "__convention_route", span, [CallArg]{path_arg, prov_arg}, [TypeID]{}, None)
+            }
+        }
         ^_: sema_call_rules_hear_stand_in(^type_delta, tables, receiver, receiver_value, "page", span, [CallArg]{path}, Val(registration.provenance), "routes.{registration.provenance}", check.scopes.current, program, environment, ^check)
     }
 }
@@ -2160,6 +2169,15 @@ sema_app_mounts_struct: fn(ast_names: NameTable, tables: ASTTables, own: ASTTabl
     sema_scope_resolve_index(scopes, name) != None
 }
 
+priv sema_app_record_method: fn(type_delta: ^[InternerDelta], tables: ASTTables, receiver_value: TExpr, method: String, args: [CallArg], span: Span, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) {
+    if !sema_call_rules_heard_here(check.scopes) { return }
+    graph: program.registration_graph
+    resolved: sema_call_resolved_type(^type_delta, receiver_value.ty, environment, program)
+    row: sema_type_resolve_nominal_row(^type_delta, graph, resolved, environment.module_identity) ?? return
+    callee: graph.modules[row.module_index].nominals[row.row].symbol.id
+    sema_recorded_note(^type_delta, tables, program, environment, ^check, callee, method, span, args, [TypeID]{}, None)
+}
+
 sema_call_try_app_method: fn(type_delta: ^[InternerDelta], tables: ASTTables, receiver: ExprNode, receiver_value: TExpr, method: String, args: [CallArg], span: Span, expected: TypeID, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> SemaMethodSpecialCheck {
     if !sema_app_is_route_table(^type_delta, receiver_value.ty, environment, program) {
         return SemaMethodSpecialCheck{handled: false, value: None}
@@ -2167,6 +2185,7 @@ sema_call_try_app_method: fn(type_delta: ^[InternerDelta], tables: ASTTables, re
     // Single routes, marked methods and middleware: the App's one route
     // table takes them as the HTTP registrations they are.
     if method == sema_http_route_custom_verb() || sema_http_route_verbs().contains(method) {
+        sema_app_record_method(^type_delta, tables, receiver_value, method, args, span, program, environment, ^check)
         return sema_call_try_http_router(^type_delta, tables, receiver, receiver_value, method, args, span, expected, program, environment, ^check)
     }
     if method == "middleware" {
@@ -2237,6 +2256,7 @@ sema_call_try_app_method: fn(type_delta: ^[InternerDelta], tables: ASTTables, re
             registration = [CallArg]{args[0].copy(), adapter, effect_text, policy}
         }
     }
+    sema_app_record_method(^type_delta, tables, receiver_value, method, args, span, program, environment, ^check)
     value: sema_expr_check_declared_method(^type_delta, tables, receiver, receiver_value, target, target, span, [TypeID]{}, [TypeID]{}, registration, expected, program, environment, ^check)
     SemaMethodSpecialCheck{handled: true, value: value}
 }

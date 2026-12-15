@@ -268,9 +268,6 @@ SemaEffectFunctionSource: struct {
     transact_spans: [Span]{[Span]{}},
     // The first `#Memo` marker of a non-comptime function (E0938).
     memo_span: Span?{None},
-    // A top-level `#Kernel(.parallel)` whose declaration obligations hold
-    // (sema_kernel_pending): E1102 judges its effect and body obligations.
-    kernel: SemaKernelPending?{None},
     // The `#FX(…)` caps of the modules enclosing this function (E0749).
     module_caps: [ModuleCap]{[ModuleCap]{}},
     // The `#FX(…)` cap of the struct or enum this method belongs to (E0749).
@@ -756,7 +753,6 @@ SemaEffectNode: struct {
     // This pure body made a non-deterministic Core call (E3403 reported).
     nondeterministic_call: Bool{false},
     memo_span: Span?{None},
-    kernel: SemaKernelPending?{None},
     // `module.name` in call paths and the source file name in reports.
     display_key: String{""},
     // Whether this is core.web's JET_APP_PORT or JET_DEV read, the platform
@@ -990,17 +986,15 @@ SemaEffectScopedCall: struct {
 }
 
 // The effect facts a function's body gives its effect source: its `#FX(…)`
-// regions, loop spans, `assume_deterministic` spans and `#Transact` spans, and
-// for a top-level function its pending kernel (sema_kernel_pending).
+// regions, loop spans, `assume_deterministic` spans and `#Transact` spans.
 SemaEffectBodyFacts: struct {
     fx_regions: [SemaEffectFxRegion]{[SemaEffectFxRegion]{}},
     loop_spans: [SemaEffectLoopSpan]{[SemaEffectLoopSpan]{}},
     assume_det_spans: [Span]{[Span]{}},
     transact_spans: [Span]{[Span]{}},
-    kernel: SemaKernelPending?{None},
 }
 
-// The body facts of a function whose body is `body`, its kernel left out.
+// The body facts of a function whose body is `body`.
 // A registration row's declaration may hold no body
 // (sema_registration_function_body reads it from its item).
 sema_effect_body_facts: fn(ast_names: NameTable, tables: ASTTables, body: [StmtNode]) -> SemaEffectBodyFacts {
@@ -1058,7 +1052,6 @@ sema_effect_source_from_header: fn(type_table: Interner, type_delta: ^[InternerD
         assume_det_spans: owned.assume_det_spans.move(),
         transact_spans: owned.transact_spans.move(),
         memo_span: sema_effect_memo_span(ast_names, func),
-        kernel: owned.kernel.move(),
         module_caps: func.module_caps.copy(),
         is_guest_export: sema_function_is_guest_export(ast_names, tables, func),
         repeatable: sema_effect_repeatable_spec(type_table, ^type_delta, ast_names, tables, func),
@@ -3336,7 +3329,7 @@ sema_effect_record_type_member: fn(type_table: Interner, type_delta: [InternerDe
 
 // The `Type` members only compile-time code reads (CORE_RECORD_FIELD_ROWS
 // owner `Type`; `handle` and `table` are the compiler's own).
-SEMA_EFFECT_TYPE_COMPILE_MEMBERS: [String]{"identity", "name", "signature", "generic_bindings", "kind", "field_names"}
+SEMA_EFFECT_TYPE_COMPILE_MEMBERS: [String]{"identity", "name", "signature", "generic_bindings", "kind", "field_names", "traits"}
 
 // A task context read at `node`, charged to `node_index` once per field
 // (`context.<field>`) or key (`context.get(key)`), or a call through a
@@ -4787,7 +4780,6 @@ sema_effect_node_from_source: fn(type_table: Interner, type_delta: ^[InternerDel
         }
     }
     node.memo_span = actual.memo_span.copy()
-    node.kernel = actual.kernel.copy()
     if actual.type_cap == .Val(type_cap) { node.type_cap = Val(type_cap.copy()) }
     if actual.trait_symbol != None { node.trait_symbol = actual.trait_symbol.copy() }
     if actual.is_unsafe && !sema_effect_check_unsafe_function(actual, ^diagnostics) {
@@ -6469,6 +6461,12 @@ sema_effect_type_may_hold_fn: fn(type_table: Interner, type_delta: [InternerDelt
     }
 }
 
+// The first nominal whose typed symbol key is `type:{qualified_name}` or
+// whose `{module}.{leaf}` is `qualified_name`, else `graph_module`'s first
+// nominal named `leaf_name`, else the first such nominal of any module.
+// Keep in step with sema_effect_nominal_index_find, which answers the same
+// rule from hashed columns for the constant passes: a change to this rule
+// changes that index's build (sema_effect_nominal_index_ensure) and lookup.
 sema_effect_find_nominal: fn(modules: [SemaGraphModuleResult], registration_modules: [SemaRegistrationModule], graph_module: Int, symbols: SymbolTable, qualified_name: String, leaf_name: String) -> SemaEffectNominalRef? {
     if registration_modules.len() > 0 {
         if qualified_name != "" {
@@ -6523,6 +6521,113 @@ sema_effect_find_nominal: fn(modules: [SemaGraphModuleResult], registration_modu
             }
         }
     }
+    None
+}
+
+// One effect pass's nominal lookup (sema_effect_find_nominal) as hashed
+// columns, built on the pass's first lookup from the same rows the scan
+// reads (`registration_modules` when it has rows, else `modules`), so a pass
+// that looks nothing up builds nothing. Each column keeps the first row in
+// module/row order, packed `(module << 32) | row`, so a lookup answers
+// exactly what the scan finds without building a String per nominal.
+// `names` holds every typed symbol key (its `type:` prefix dropped), every
+// `{module}.{leaf}` and every leaf; a column reads -1 for a name it never
+// bound.
+SemaEffectNominalIndex: struct {
+    // False until sema_effect_nominal_index_ensure fills the columns.
+    built: Bool,
+    names: NameTable,
+    typed_rows: [Int],
+    qualified_rows: [Int],
+    leaf_rows: [Int],
+    // `(module << 32) | leaf id` -> the module's first row of that leaf.
+    module_leaf_rows: [Int:Int],
+    module_count: Int,
+}
+
+// An index with no columns yet; its first lookup builds it.
+sema_effect_nominal_index_unbuilt: fn() -> SemaEffectNominalIndex {
+    SemaEffectNominalIndex{built: false, names: name_table_sized(4), typed_rows: [Int]{}, qualified_rows: [Int]{}, leaf_rows: [Int]{}, module_leaf_rows: [Int:Int]{}, module_count: 0}
+}
+
+// Fills `index` once. Every input is a read param that stays the same for
+// the whole pass, so a built index is kept as it is.
+priv sema_effect_nominal_index_ensure: fn(index: ^SemaEffectNominalIndex, modules: [SemaGraphModuleResult], registration_modules: [SemaRegistrationModule], symbols: SymbolTable) {
+    if index.built { return }
+    index.built = true
+    index.names = name_table_sized(64)
+    if registration_modules.len() > 0 {
+        index.module_count = registration_modules.len()
+        loop m in 0..<registration_modules.len() {
+            sema_effect_nominal_index_module(^index, symbols, m, registration_modules[m].module_name, registration_modules[m].nominals)
+        }
+        return
+    }
+    index.module_count = modules.len()
+    loop m in 0..<modules.len() {
+        sema_effect_nominal_index_module(^index, symbols, m, modules[m].module_name, modules[m].nominals)
+    }
+}
+
+priv sema_effect_nominal_index_module: fn(index: ^SemaEffectNominalIndex, symbols: SymbolTable, m: Int, module_name: String, nominals: [SemaRegistrationNominal]) {
+    loop ni in 0..<nominals.len() {
+        packed: (m << 32) | ni
+        key: symbol_table_key(symbols, nominals[ni].symbol.id)
+        if key.starts_with("type:") {
+            typed: name_index(name_intern(^index.names, key.slice(5, key.len())))
+            sema_effect_nominal_index_note(^index.typed_rows, typed, packed)
+        }
+        qualified: name_index(name_intern(^index.names, "{module_name}.{nominals[ni].symbol.name}"))
+        sema_effect_nominal_index_note(^index.qualified_rows, qualified, packed)
+        leaf: name_index(name_intern(^index.names, nominals[ni].symbol.name))
+        sema_effect_nominal_index_note(^index.leaf_rows, leaf, packed)
+        module_leaf: (m << 32) | leaf
+        if index.module_leaf_rows.get(module_leaf) == None {
+            index.module_leaf_rows[module_leaf] = ni
+        }
+    }
+}
+
+// Binds `id` to `packed` unless an earlier row already holds it.
+priv sema_effect_nominal_index_note: fn(column: ^[Int], id: Int, packed: Int) {
+    loop column.len() <= id { column.push(-1) }
+    if column[id] < 0 { column[id] = packed }
+}
+
+priv sema_effect_nominal_index_row: fn(column: [Int], id: Int) -> Int {
+    if id < column.len() { column[id] } else { -1 }
+}
+
+priv sema_effect_nominal_ref_of: fn(packed: Int) -> SemaEffectNominalRef {
+    SemaEffectNominalRef{module_index: packed >> 32, nominal_index: packed & 0xffffffff}
+}
+
+// sema_effect_find_nominal through `index`, built on first use from
+// `modules`, `registration_modules` and `symbols`: the first row whose typed
+// key or `{module}.{leaf}` is `qualified_name` (the lower of the two
+// columns' first rows), else `graph_module`'s first row named `leaf_name`,
+// else the first such row of any module. Keep in step with
+// sema_effect_find_nominal, the scan this answers for.
+sema_effect_nominal_index_find: fn(index: ^SemaEffectNominalIndex, modules: [SemaGraphModuleResult], registration_modules: [SemaRegistrationModule], symbols: SymbolTable, graph_module: Int, qualified_name: String, leaf_name: String) -> SemaEffectNominalRef? {
+    sema_effect_nominal_index_ensure(^index, modules, registration_modules, symbols)
+    if qualified_name != "" {
+        if name_find(index.names, qualified_name) == .Val(found) {
+            id: name_index(found)
+            typed: sema_effect_nominal_index_row(index.typed_rows, id)
+            qualified: sema_effect_nominal_index_row(index.qualified_rows, id)
+            if typed >= 0 && (qualified < 0 || typed < qualified) { return Val(sema_effect_nominal_ref_of(typed)) }
+            if qualified >= 0 { return Val(sema_effect_nominal_ref_of(qualified)) }
+        }
+    }
+    leaf: name_find(index.names, leaf_name) ?? return None
+    leaf_id: name_index(leaf)
+    if graph_module >= 0 && graph_module < index.module_count {
+        if index.module_leaf_rows.get((graph_module << 32) | leaf_id) == .Val(ni) {
+            return Val(SemaEffectNominalRef{module_index: graph_module, nominal_index: ni})
+        }
+    }
+    first: sema_effect_nominal_index_row(index.leaf_rows, leaf_id)
+    if first >= 0 { return Val(sema_effect_nominal_ref_of(first)) }
     None
 }
 
@@ -6677,6 +6782,7 @@ sema_effect_constant_field_ty_subst: fn(type_table: Interner, type_delta: ^[Inte
 // constant (such as `[safe, boom]`, `["a": safe, "b": boom]`, branch-unified
 // function values, and rowed struct fields).
 sema_effect_check_module_constant_rows: fn(type_table: Interner, type_delta: ^[InternerDelta], modules: [SemaGraphModuleResult], registration_modules: [SemaRegistrationModule], inputs: [SemaEffectModuleInput], nodes: [SemaEffectNode], calls: SemaEffectCallIndex, solved: [[String]], library_reach: SemaLibraryEffectReach, diagnostics: ^[Diagnostic]) {
+    ^nominal_index: sema_effect_nominal_index_unbuilt()
     loop input_index in 0..<inputs.len() {
         graph_module: inputs[input_index].module_index
         if modules[graph_module].declarations.constants.len() == 0 { skip }
@@ -6690,7 +6796,7 @@ sema_effect_check_module_constant_rows: fn(type_table: Interner, type_delta: ^[I
             }
             if type_is_none(expected_ty) || !sema_effect_type_may_hold_fn(type_table, type_delta, expected_ty) { skip }
             span: sema_effect_constant_span(modules, graph_module, calls.symbols, constant)
-            sema_effect_check_comptime_value_rows(type_table, ^type_delta, modules, registration_modules, graph_module, constant.value, expected_ty, span, nodes, calls, solved, library_reach, inputs[input_index].library_effects, ^batch, 0)
+            sema_effect_check_comptime_value_rows(type_table, ^type_delta, modules, registration_modules, ^nominal_index, graph_module, constant.value, expected_ty, span, nodes, calls, solved, library_reach, inputs[input_index].library_effects, ^batch, 0)
         }
         if batch.len() > 0 {
             sema_effect_publish_diagnostics(^diagnostics, inputs[input_index].source_segments, batch)
@@ -6698,7 +6804,7 @@ sema_effect_check_module_constant_rows: fn(type_table: Interner, type_delta: ^[I
     }
 }
 
-priv sema_effect_check_comptime_value_rows: fn(type_table: Interner, type_delta: ^[InternerDelta], modules: [SemaGraphModuleResult], registration_modules: [SemaRegistrationModule], graph_module: Int, value: TComptimeValue, expected_ty: TypeID, span: Span, nodes: [SemaEffectNode], calls: SemaEffectCallIndex, solved: [[String]], library_reach: SemaLibraryEffectReach, library: [SemaLibraryEffectName], diagnostics: ^[Diagnostic], depth: Int) {
+priv sema_effect_check_comptime_value_rows: fn(type_table: Interner, type_delta: ^[InternerDelta], modules: [SemaGraphModuleResult], registration_modules: [SemaRegistrationModule], nominal_index: ^SemaEffectNominalIndex, graph_module: Int, value: TComptimeValue, expected_ty: TypeID, span: Span, nodes: [SemaEffectNode], calls: SemaEffectCallIndex, solved: [[String]], library_reach: SemaLibraryEffectReach, library: [SemaLibraryEffectName], diagnostics: ^[Diagnostic], depth: Int) {
     if depth >= 32 || type_is_none(expected_ty) { return }
     eff_ty: if types_view(type_table, type_delta, expected_ty) == {
         .Tagged(_, inner) -> inner
@@ -6719,14 +6825,14 @@ priv sema_effect_check_comptime_value_rows: fn(type_table: Interner, type_delta:
             }
             if !type_is_none(elem_ty) && sema_effect_type_may_hold_fn(type_table, type_delta, elem_ty) {
                 loop item in values {
-                    sema_effect_check_comptime_value_rows(type_table, ^type_delta, modules, registration_modules, graph_module, item, elem_ty, span, nodes, calls, solved, library_reach, library, ^diagnostics, depth + 1)
+                    sema_effect_check_comptime_value_rows(type_table, ^type_delta, modules, registration_modules, ^nominal_index, graph_module, item, elem_ty, span, nodes, calls, solved, library_reach, library, ^diagnostics, depth + 1)
                 }
             }
         }
         .Map(entries) -> {
             if types_view(type_table, type_delta, eff_ty) == .Map(_, _, val_ty) && sema_effect_type_may_hold_fn(type_table, type_delta, val_ty) {
                 loop entry in entries {
-                    sema_effect_check_comptime_value_rows(type_table, ^type_delta, modules, registration_modules, graph_module, entry.value, val_ty, span, nodes, calls, solved, library_reach, library, ^diagnostics, depth + 1)
+                    sema_effect_check_comptime_value_rows(type_table, ^type_delta, modules, registration_modules, ^nominal_index, graph_module, entry.value, val_ty, span, nodes, calls, solved, library_reach, library, ^diagnostics, depth + 1)
                 }
             }
         }
@@ -6737,19 +6843,19 @@ priv sema_effect_check_comptime_value_rows: fn(type_table: Interner, type_delta:
                 .Int | .Float | .Bool | .String | .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Fn(_, _, _, _, _, _) | .Named(_) | .Apply(_, _) | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) | .Never -> type_none()
             }
             if !type_is_none(inner_ty) {
-                sema_effect_check_comptime_value_rows(type_table, ^type_delta, modules, registration_modules, graph_module, inner, inner_ty, span, nodes, calls, solved, library_reach, library, ^diagnostics, depth + 1)
+                sema_effect_check_comptime_value_rows(type_table, ^type_delta, modules, registration_modules, ^nominal_index, graph_module, inner, inner_ty, span, nodes, calls, solved, library_reach, library, ^diagnostics, depth + 1)
             }
         }
         .Failed(report) -> {
             if report == .Told(inner) && types_view(type_table, type_delta, eff_ty) == .Result(_, err_ty) {
-                sema_effect_check_comptime_value_rows(type_table, ^type_delta, modules, registration_modules, graph_module, inner, err_ty, span, nodes, calls, solved, library_reach, library, ^diagnostics, depth + 1)
+                sema_effect_check_comptime_value_rows(type_table, ^type_delta, modules, registration_modules, ^nominal_index, graph_module, inner, err_ty, span, nodes, calls, solved, library_reach, library, ^diagnostics, depth + 1)
             }
         }
         .Struct(ct_type_name, fields) -> {
             if types_view(type_table, type_delta, eff_ty) == .Tuple(tuple_fields) {
                 loop i in 0..<fields.len() {
                     if i < tuple_fields.len() {
-                        sema_effect_check_comptime_value_rows(type_table, ^type_delta, modules, registration_modules, graph_module, fields[i].value, tuple_fields[i].ty, span, nodes, calls, solved, library_reach, library, ^diagnostics, depth + 1)
+                        sema_effect_check_comptime_value_rows(type_table, ^type_delta, modules, registration_modules, ^nominal_index, graph_module, fields[i].value, tuple_fields[i].ty, span, nodes, calls, solved, library_reach, library, ^diagnostics, depth + 1)
                     }
                 }
                 return
@@ -6760,13 +6866,13 @@ priv sema_effect_check_comptime_value_rows: fn(type_table: Interner, type_delta:
                 .Int | .Float | .Bool | .String | .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Option(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .Never | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> ""
             }
             leaf_name: if ct_type_name != "" { symbol_key_leaf(ct_type_name) } else { symbol_key_leaf(qualified_name) }
-            if sema_effect_find_nominal(modules, registration_modules, graph_module, calls.symbols, qualified_name, leaf_name) == .Val(nom_ref) {
+            if sema_effect_nominal_index_find(^nominal_index, modules, registration_modules, calls.symbols, graph_module, qualified_name, leaf_name) == .Val(nom_ref) {
                 nominal: if registration_modules.len() > 0 { registration_modules[nom_ref.module_index].nominals[nom_ref.nominal_index].copy() } else { modules[nom_ref.module_index].nominals[nom_ref.nominal_index].copy() }
                 loop field in fields {
                     loop nom_field in nominal.fields {
                         if nom_field.symbol.name != field.name { skip }
                         field_ty: sema_effect_constant_field_ty_subst(type_table, ^type_delta, nominal, nom_field.ty, eff_ty)
-                        sema_effect_check_comptime_value_rows(type_table, ^type_delta, modules, registration_modules, graph_module, field.value, field_ty, span, nodes, calls, solved, library_reach, library, ^diagnostics, depth + 1)
+                        sema_effect_check_comptime_value_rows(type_table, ^type_delta, modules, registration_modules, ^nominal_index, graph_module, field.value, field_ty, span, nodes, calls, solved, library_reach, library, ^diagnostics, depth + 1)
                         break
                     }
                 }
@@ -6779,7 +6885,7 @@ priv sema_effect_check_comptime_value_rows: fn(type_table: Interner, type_delta:
                 .Int | .Float | .Bool | .String | .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Option(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .Never | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> ""
             }
             leaf_name: if ct_type_name != "" { symbol_key_leaf(ct_type_name) } else { symbol_key_leaf(qualified_name) }
-            if sema_effect_find_nominal(modules, registration_modules, graph_module, calls.symbols, qualified_name, leaf_name) == .Val(nom_ref) {
+            if sema_effect_nominal_index_find(^nominal_index, modules, registration_modules, calls.symbols, graph_module, qualified_name, leaf_name) == .Val(nom_ref) {
                 nominal: if registration_modules.len() > 0 { registration_modules[nom_ref.module_index].nominals[nom_ref.nominal_index].copy() } else { modules[nom_ref.module_index].nominals[nom_ref.nominal_index].copy() }
                 loop v in nominal.variants {
                     if v.symbol.name != variant { skip }
@@ -6787,11 +6893,11 @@ priv sema_effect_check_comptime_value_rows: fn(type_table: Interner, type_delta:
                     if {
                         !type_is_none(payload_ty) && types_view(type_table, type_delta, payload_ty) == .Tuple(tfields) && tfields.len() == args.len() -> {
                             loop i in 0..<args.len() {
-                                sema_effect_check_comptime_value_rows(type_table, ^type_delta, modules, registration_modules, graph_module, args[i].value, tfields[i].ty, span, nodes, calls, solved, library_reach, library, ^diagnostics, depth + 1)
+                                sema_effect_check_comptime_value_rows(type_table, ^type_delta, modules, registration_modules, ^nominal_index, graph_module, args[i].value, tfields[i].ty, span, nodes, calls, solved, library_reach, library, ^diagnostics, depth + 1)
                             }
                         }
                         args.len() == 1 && !type_is_none(payload_ty) -> {
-                            sema_effect_check_comptime_value_rows(type_table, ^type_delta, modules, registration_modules, graph_module, args[0].value, payload_ty, span, nodes, calls, solved, library_reach, library, ^diagnostics, depth + 1)
+                            sema_effect_check_comptime_value_rows(type_table, ^type_delta, modules, registration_modules, ^nominal_index, graph_module, args[0].value, payload_ty, span, nodes, calls, solved, library_reach, library, ^diagnostics, depth + 1)
                         }
                     }
                     break
@@ -6887,40 +6993,40 @@ priv sema_effect_nominal_check_rule: fn(type_table: Interner, type_delta: ^[Inte
     None
 }
 
-priv sema_effect_type_holds_view_in: fn(type_table: Interner, type_delta: ^[InternerDelta], modules: [SemaGraphModuleResult], registration_modules: [SemaRegistrationModule], graph_module: Int, symbols: SymbolTable, ty: TypeID, seen: ^[U32:Bool]) -> Bool {
+priv sema_effect_type_holds_view_in: fn(type_table: Interner, type_delta: ^[InternerDelta], modules: [SemaGraphModuleResult], registration_modules: [SemaRegistrationModule], graph_module: Int, symbols: SymbolTable, ty: TypeID, seen: ^[U32:Bool], memo: ^[U32:Bool]) -> Bool {
     if type_is_none(ty) { return false }
     if sema_ownership_is_allocator_view(type_table, type_delta, ty) { return true }
     if types_view(type_table, type_delta, ty) == {
         .Apply(name, args) -> {
             if sema_expr_is_view_head(name) { return true }
             loop arg in args {
-                if sema_effect_type_holds_view_in(type_table, ^type_delta, modules, registration_modules, graph_module, symbols, arg, ^seen) { return true }
+                if sema_effect_type_holds_view_in(type_table, ^type_delta, modules, registration_modules, graph_module, symbols, arg, ^seen, ^memo) { return true }
             }
-            return sema_effect_nominal_holds_view_in(type_table, ^type_delta, modules, registration_modules, graph_module, symbols, name, ^seen)
+            return sema_effect_nominal_holds_view_in(type_table, ^type_delta, modules, registration_modules, graph_module, symbols, name, ^seen, ^memo)
         }
         .Named(name) -> {
-            return sema_effect_nominal_holds_view_in(type_table, ^type_delta, modules, registration_modules, graph_module, symbols, name, ^seen)
+            return sema_effect_nominal_holds_view_in(type_table, ^type_delta, modules, registration_modules, graph_module, symbols, name, ^seen, ^memo)
         }
         .Option(inner) | .List(inner) | .Shared(inner) | .Tagged(_, inner) | .Case(_, inner) | .FixedList(inner, _) | .Quantity(inner, _) -> {
-            return sema_effect_type_holds_view_in(type_table, ^type_delta, modules, registration_modules, graph_module, symbols, inner, ^seen)
+            return sema_effect_type_holds_view_in(type_table, ^type_delta, modules, registration_modules, graph_module, symbols, inner, ^seen, ^memo)
         }
         .Result(ok, err) -> {
-            if sema_effect_type_holds_view_in(type_table, ^type_delta, modules, registration_modules, graph_module, symbols, ok, ^seen) { return true }
-            return sema_effect_type_holds_view_in(type_table, ^type_delta, modules, registration_modules, graph_module, symbols, err, ^seen)
+            if sema_effect_type_holds_view_in(type_table, ^type_delta, modules, registration_modules, graph_module, symbols, ok, ^seen, ^memo) { return true }
+            return sema_effect_type_holds_view_in(type_table, ^type_delta, modules, registration_modules, graph_module, symbols, err, ^seen, ^memo)
         }
         .Map(key, _, value) -> {
-            if sema_effect_type_holds_view_in(type_table, ^type_delta, modules, registration_modules, graph_module, symbols, key, ^seen) { return true }
-            return sema_effect_type_holds_view_in(type_table, ^type_delta, modules, registration_modules, graph_module, symbols, value, ^seen)
+            if sema_effect_type_holds_view_in(type_table, ^type_delta, modules, registration_modules, graph_module, symbols, key, ^seen, ^memo) { return true }
+            return sema_effect_type_holds_view_in(type_table, ^type_delta, modules, registration_modules, graph_module, symbols, value, ^seen, ^memo)
         }
         .Tuple(fields) -> {
             loop field in fields {
-                if sema_effect_type_holds_view_in(type_table, ^type_delta, modules, registration_modules, graph_module, symbols, field.ty, ^seen) { return true }
+                if sema_effect_type_holds_view_in(type_table, ^type_delta, modules, registration_modules, graph_module, symbols, field.ty, ^seen, ^memo) { return true }
             }
             return false
         }
         .Union(members) -> {
             loop member in members {
-                if sema_effect_type_holds_view_in(type_table, ^type_delta, modules, registration_modules, graph_module, symbols, member, ^seen) { return true }
+                if sema_effect_type_holds_view_in(type_table, ^type_delta, modules, registration_modules, graph_module, symbols, member, ^seen, ^memo) { return true }
             }
             return false
         }
@@ -6929,30 +7035,35 @@ priv sema_effect_type_holds_view_in: fn(type_table: Interner, type_delta: ^[Inte
     false
 }
 
-priv sema_effect_nominal_holds_view_in: fn(type_table: Interner, type_delta: ^[InternerDelta], modules: [SemaGraphModuleResult], registration_modules: [SemaRegistrationModule], graph_module: Int, symbols: SymbolTable, qualified_name: String, seen: ^[U32:Bool]) -> Bool {
-    nom_ref: sema_effect_find_nominal(modules, registration_modules, graph_module, symbols, qualified_name, symbol_key_leaf(qualified_name)) ?? return false
-    nominal: if registration_modules.len() > 0 { registration_modules[nom_ref.module_index].nominals[nom_ref.nominal_index].copy() } else { modules[nom_ref.module_index].nominals[nom_ref.nominal_index].copy() }
-    if seen.get(nominal.symbol.id.id) != None { return false }
-    seen[nominal.symbol.id.id] = true
+priv sema_effect_nominal_holds_view_body: fn(type_table: Interner, type_delta: ^[InternerDelta], modules: [SemaGraphModuleResult], registration_modules: [SemaRegistrationModule], nom_module: Int, symbols: SymbolTable, nominal: SemaRegistrationNominal, seen: ^[U32:Bool], memo: ^[U32:Bool]) -> Bool {
+    sym_id: nominal.symbol.id.id
+    if memo.get(sym_id) == .Val(cached) { return cached }
+    if seen.get(sym_id) != None { return false }
+    seen[sym_id] = true
+    ^holds: false
     if nominal.kind == SemaRegistrationNominalKind.TypeAlias || nominal.kind == SemaRegistrationNominalKind.Distinct {
         if nominal.source == .SourceAST(item) {
             if item == {
                 .TypeAlias(definition) -> {
                     target_id: types_intern_syntax(type_table, ^type_delta, definition.target)
-                    return sema_effect_type_holds_view_in(type_table, ^type_delta, modules, registration_modules, nom_ref.module_index, symbols, target_id, ^seen)
+                    holds = sema_effect_type_holds_view_in(type_table, ^type_delta, modules, registration_modules, nom_module, symbols, target_id, ^seen, ^memo)
                 }
                 .Distinct(definition) -> {
                     base_id: types_intern_syntax(type_table, ^type_delta, definition.base)
-                    return sema_effect_type_holds_view_in(type_table, ^type_delta, modules, registration_modules, nom_ref.module_index, symbols, base_id, ^seen)
+                    holds = sema_effect_type_holds_view_in(type_table, ^type_delta, modules, registration_modules, nom_module, symbols, base_id, ^seen, ^memo)
                 }
                 .Func(_) | .Struct(_) | .Enum(_) | .UnitFamily(_) | .Trait(_) | .Impl(_) | .Const(_) | .Test(_) | .Module(_) | .Comptime(_) -> {}
             }
         }
-        return false
+        if holds || seen.len() == 1 { memo[sym_id] = holds }
+        return holds
     }
     if nominal.kind == SemaRegistrationNominalKind.Struct || nominal.kind == SemaRegistrationNominalKind.Enum {
         loop field in nominal.fields {
-            if sema_effect_type_holds_view_in(type_table, ^type_delta, modules, registration_modules, nom_ref.module_index, symbols, field.ty, ^seen) { return true }
+            if sema_effect_type_holds_view_in(type_table, ^type_delta, modules, registration_modules, nom_module, symbols, field.ty, ^seen, ^memo) {
+                memo[sym_id] = true
+                return true
+            }
         }
     }
     if nominal.kind == SemaRegistrationNominalKind.Enum {
@@ -6961,18 +7072,33 @@ priv sema_effect_nominal_holds_view_in: fn(type_table: Interner, type_delta: ^[I
                 .Unit -> {}
                 .Single(payload_ty, _) -> {
                     payload_ty_id: types_intern_syntax(type_table, ^type_delta, payload_ty)
-                    if sema_effect_type_holds_view_in(type_table, ^type_delta, modules, registration_modules, nom_ref.module_index, symbols, payload_ty_id, ^seen) { return true }
+                    if sema_effect_type_holds_view_in(type_table, ^type_delta, modules, registration_modules, nom_module, symbols, payload_ty_id, ^seen, ^memo) {
+                        memo[sym_id] = true
+                        return true
+                    }
                 }
                 .Named(fields) -> {
                     loop field in fields {
                         ty_id: types_intern_syntax(type_table, ^type_delta, field.ty)
-                        if sema_effect_type_holds_view_in(type_table, ^type_delta, modules, registration_modules, nom_ref.module_index, symbols, ty_id, ^seen) { return true }
+                        if sema_effect_type_holds_view_in(type_table, ^type_delta, modules, registration_modules, nom_module, symbols, ty_id, ^seen, ^memo) {
+                            memo[sym_id] = true
+                            return true
+                        }
                     }
                 }
             }
         }
     }
+    if seen.len() == 1 { memo[sym_id] = false }
     false
+}
+
+priv sema_effect_nominal_holds_view_in: fn(type_table: Interner, type_delta: ^[InternerDelta], modules: [SemaGraphModuleResult], registration_modules: [SemaRegistrationModule], graph_module: Int, symbols: SymbolTable, qualified_name: String, seen: ^[U32:Bool], memo: ^[U32:Bool]) -> Bool {
+    nom_ref: sema_effect_find_nominal(modules, registration_modules, graph_module, symbols, qualified_name, symbol_key_leaf(qualified_name)) ?? return false
+    if registration_modules.len() > 0 {
+        return sema_effect_nominal_holds_view_body(type_table, ^type_delta, modules, registration_modules, nom_ref.module_index, symbols, registration_modules[nom_ref.module_index].nominals[nom_ref.nominal_index], ^seen, ^memo)
+    }
+    sema_effect_nominal_holds_view_body(type_table, ^type_delta, modules, registration_modules, nom_ref.module_index, symbols, modules[nom_ref.module_index].nominals[nom_ref.nominal_index], ^seen, ^memo)
 }
 
 priv SemaEffectTraitBoxParam: struct {
@@ -7325,6 +7451,7 @@ sema_effect_check_key_path_writes_and_trait_boxes: fn(type_table: Interner, type
     ^trait_dispatches: [[SemaEffectViewTraitDispatch]]{[loop _ in nodes { [SemaEffectViewTraitDispatch]{} }]}
     ^fn_param_types: [[TypeID]]{[loop _ in nodes { [TypeID]{} }]}
     ^any_trait_dispatch: false
+    ^view_memo: [U32:Bool]{}
     loop input_index in 0..<inputs.len() {
         graph_module: inputs[input_index].module_index
         if module_is_core(modules[graph_module].module_identity) { skip }
@@ -7419,7 +7546,7 @@ sema_effect_check_key_path_writes_and_trait_boxes: fn(type_table: Interner, type
                     inner_ty: body_type(type_table, function.tree, boxed_val)
                     if !type_is_none(inner_ty) && !(types_view(type_table, type_delta, inner_ty) == .TraitObject(_)) {
                         ^view_seen: [U32:Bool]{}
-                        if sema_effect_type_holds_view_in(type_table, ^type_delta, modules, registration_modules, graph_module, calls.symbols, inner_ty, ^view_seen) {
+                        if sema_effect_type_holds_view_in(type_table, ^type_delta, modules, registration_modules, graph_module, calls.symbols, inner_ty, ^view_seen, ^view_memo) {
                             batch.push(sema_expr_trait_box_view_diagnostic(type_table, type_delta, inner_ty, target_ty, node.span))
                         } else if fn_node >= 0 {
                             ^tb_params: [String]{}
@@ -7651,7 +7778,7 @@ sema_effect_check_key_path_writes_and_trait_boxes: fn(type_table: Interner, type
                     if type_is_none(bound) { skip }
                     if types_view(type_table, type_delta, bound) == .TraitObject(_) { skip }
                     ^view_seen: [U32:Bool]{}
-                    if sema_effect_type_holds_view_in(type_table, ^type_delta, modules, registration_modules, caller_mod, calls.symbols, bound, ^view_seen) {
+                    if sema_effect_type_holds_view_in(type_table, ^type_delta, modules, registration_modules, caller_mod, calls.symbols, bound, ^view_seen, ^view_memo) {
                         tb_batch.push(sema_expr_trait_box_view_diagnostic(type_table, type_delta, bound, req.target_ty, inst.span))
                         reported_spans.push(inst.span)
                         break
@@ -7701,7 +7828,7 @@ sema_effect_check_key_path_writes_and_trait_boxes: fn(type_table: Interner, type
                     bound: sema_effect_param_binding(nodes[callee_idx], inst, param_name)
                     if type_is_none(bound) { skip }
                     ^view_seen: [U32:Bool]{}
-                    if sema_effect_type_holds_view_in(type_table, ^type_delta, modules, registration_modules, caller_mod, calls.symbols, bound, ^view_seen) {
+                    if sema_effect_type_holds_view_in(type_table, ^type_delta, modules, registration_modules, caller_mod, calls.symbols, bound, ^view_seen, ^view_memo) {
                         lc_batch.push(sema_effect_lambda_capture_view_diagnostic(type_table, type_delta, bound, inst.span))
                         reported_spans.push(inst.span)
                         break
@@ -11727,9 +11854,6 @@ sema_effect_check_node: fn(node: SemaEffectNode, solved: [String], secret_reache
             valid = false
         }
     }
-    if node.kernel == .Val(pending) && !sema_kernel_check_effects(pending, node.direct, solved, node.call_edges, node.maximal, ^diagnostics) {
-        valid = false
-    }
     secret_granted: loop bound in node.declared {
         if sema_effect_is_secret_root(bound) {
             break true
@@ -12259,9 +12383,8 @@ sema_effects_check_modules: fn(type_delta: ^[InternerDelta], modules: ^[SemaGrap
     sema_effect_trace_step(trace_sink, "sema.effects.stack", "sema.effects.denials")
     ^walks: false
     loop node_index in 0..<nodes.len() {
-        if nodes[node_index].rare == None && nodes[node_index].kernel == None { skip }
+        if nodes[node_index].rare == None { skip }
         if nodes[node_index].rare == .Val(rare) && rare.memory_denials.len() > 0 { walks = true }
-        if nodes[node_index].kernel != None { walks = true }
         ^memory_diagnostics: [Diagnostic]{}
         sema_effect_check_memory_denials(nodes, node_index, ^stack, frames, ^memory_diagnostics, ^memory_facts)
         if memory_diagnostics.len() > 0 {

@@ -1108,13 +1108,24 @@ sema_function_check_pass: fn(caller_delta: [InternerDelta], name_delta: ^[Intern
             check.diagnostics.push(sema_error("E1110", func.return_type_span ?? func.name_span, "`Group` cannot be returned", "a task group is call-stack-only spawn authority; a returned group would outlive the block that joins it", "pass `group: Group` down to the helper that spawns instead of returning it"))
         }
     }
-    // `check_kernel_marker`: the declaration and worker-boundary obligations of
-    // `#Kernel(.parallel)` (E1102); its effect and body obligations wait for
-    // the effect rows (Kernel.jet).
+    // Worker-boundary sendability check for `#Kernel(.parallel)` parameters
+    // and declared return value (E1102); declaration, effect, and body
+    // obligations are validated by core.compute's settled hook.
     if func.kernel == .Val(kernel) {
-        if !sema_kernel_check_declaration(type_delta, func, kernel, is_method, params, effective_return, updated, program, check.scopes, check.context, ^check.diagnostics) {
-            complete = false
+        ^kernel_sendable: true
+        loop param in params {
+            problem: sema_ownership_crossing_problem(type_delta, param.ty, SemaSendCrossing.Kernel, true, updated, program, check.scopes, check.context) ?? skip
+            check.diagnostics.push(sema_ownership_crossing_diagnostic(program.registration_graph.interner, type_delta, param.name, param.ty, problem, SemaSendCrossing.Kernel, kernel.span))
+            kernel_sendable = false
+            break
         }
+        if kernel_sendable && func.return_type != None {
+            if sema_ownership_crossing_problem(type_delta, effective_return, SemaSendCrossing.Kernel, true, updated, program, check.scopes, check.context) == .Val(problem) {
+                check.diagnostics.push(sema_ownership_crossing_diagnostic(program.registration_graph.interner, type_delta, "kernel result", effective_return, problem, SemaSendCrossing.Kernel, kernel.span))
+                kernel_sendable = false
+            }
+        }
+        if !kernel_sendable { complete = false }
     }
     if func.is_unsafe && unsafe_gate_valid { check.context.unsafe_depth = 1 }
     contract: sema_contract_check_function(^type_delta, tables, func, program, updated, ^check)

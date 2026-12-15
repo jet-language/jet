@@ -64,6 +64,7 @@ use jet_foundation.[
     checked_generated_local,
     checked_symbol_local,
     policy_widens,
+    registration_marker_rule,
     registration_marker_seals,
     symbol_key_text,
     type_none,
@@ -94,10 +95,13 @@ priv SemaMarkedWrapKind: enum {
     Transact{snapshots: [TTransactionSnapshot], stm: TLocal?},
 }
 
-// Whether `name` is one of the Prelude block markers that checks inline in its
-// enclosing callable in both statement and value-block position.
+// Whether `name` is a registered Prelude block marker that checks inline in its
+// enclosing callable in both statement and value-block position (every `.Block`
+// rule with non-sealed jumps, excluding `#Reactive` which registers a non-value
+// effect scope).
 sema_marker_is_inline_block_name: fn(name: String) -> Bool {
-    name == MARKER_UNSAFE || name == MARKER_FX || name == MARKER_CONTEXT || name == "Frame" || name == MARKER_DEADLINE || name == MARKER_POLICY || name == MARKER_RUNTIME || name == "Shield" || name == MARKER_TRANSACT || name == "Region" || name == "Live" || name == "Impure" || name == "Nondeterministic" || name == MARKER_UNCHECKED || name == MARKER_HTML || name == "SQL"
+    rule: registration_marker_rule(name) ?? return false
+    rule.sites.contains("Block") && rule.jumps != "Sealed" && name != MARKER_REACTIVE
 }
 
 // Checks either a lexical block body (with optional value tail) or a single
@@ -480,13 +484,16 @@ sema_expr_check_marked_paren: fn(type_delta: ^[InternerDelta], tables: ASTTables
         return SemaDirectSpecialCheck{handled: true, value: wrapped}
     }
 
-    if marker_name == MARKER_DEFER {
-        check.diagnostics.push(sema_error("E0355", marker.span, "`#Defer` does not produce a value", "`#Defer` schedules cleanup when its target scope exits and does not evaluate to a value", "write `#Defer {{ … }}` as a statement instead of inside an expression"))
-        return SemaDirectSpecialCheck{handled: true, value: None}
-    }
-    if marker_name == MARKER_REACTIVE {
-        check.diagnostics.push(sema_error("E0355", marker.span, "`#Reactive` does not produce a value", "`#Reactive` registers a reactive effect scope that reruns on updates and does not evaluate to a value", "write `#Reactive {{ … }}` as a statement instead of inside an expression"))
-        return SemaDirectSpecialCheck{handled: true, value: None}
+    if registration_marker_rule(marker_name) == .Val(rule) {
+        if rule.sites.contains("Block") && (rule.jumps == "Sealed" || marker_name == MARKER_REACTIVE) {
+            why: if {
+                marker_name == MARKER_DEFER -> "`#Defer` schedules cleanup when its target scope exits and does not evaluate to a value"
+                marker_name == MARKER_REACTIVE -> "`#Reactive` registers a reactive effect scope that reruns on updates and does not evaluate to a value"
+                else -> "`#{marker_name}` controls a statement block and does not evaluate to a value"
+            }
+            check.diagnostics.push(sema_error("E0355", marker.span, "`#{marker_name}` does not produce a value", why, "write `#{marker_name} {{ … }}` as a statement instead of inside an expression"))
+            return SemaDirectSpecialCheck{handled: true, value: None}
+        }
     }
 
     if !sema_marker_is_inline_block_name(marker_name) { return unhandled }
@@ -654,6 +661,9 @@ sema_expr_check_marked_paren: fn(type_delta: ^[InternerDelta], tables: ASTTables
 // `#SQL(Row) { … }`) in both statement (`Stmt.ScopeMember`) and value-block
 // positions. Returns whether the header is valid.
 sema_marked_check_dsl_header: fn(type_delta: ^[InternerDelta], tables: ASTTables, name: String, arg_count: Int, first_arg: ExprNode?, header_span: Span, span: Span, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> Bool {
+    if registration_marker_rule(name) == .Val(rule) && !rule.sites.contains("Block") {
+        return true
+    }
     type_header: sema_marker_rules_type_header(program, name)
     ^dsl_args_valid: arg_count == 0
     ^row_expr: ExprNode?{None}

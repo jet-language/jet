@@ -17,19 +17,8 @@ use jet_foundation.[
     ImplConstValue,
     ImplDef,
     Item,
-    MARKER_ALLOW,
-    MARKER_DEADLINE,
-    MARKER_DEV_PANEL,
-    MARKER_EVERY_FIELD,
-    MARKER_KERNEL,
-    MARKER_MAX_DEPTH,
     MARKER_MEMO,
-    MARKER_ON,
-    MARKER_REACTIVE,
-    MARKER_RECORDED,
-    MARKER_REPEATABLE,
     MARKER_RUNTIME,
-    MARKER_TARGET,
     Marker,
     NamedType,
     PolicyDeclaration,
@@ -360,21 +349,6 @@ priv sema_function_header_check_default_idents: fn(type_table: Interner, type_de
     }
 }
 
-// The function rules whose meaning the parser projects onto `Func` fields
-// that the checker, foreign stage and lowering read (`#MaxDepth(n)` is
-// `Func.max_depth`, which the stack bound and the IR builder read).
-// The descriptive rules are read by their own passes, never by the body
-// check: `#Job` and its `every:` schedule by the job artifact and name
-// checks (Jobs.jet), `#Doc` by the job and CLI schema docs, `#Deprecated`
-// by the lifecycle pass (Edition.jet), `#Scalar` by Core usage, `#Meta` by
-// the marker rules, and `#Policy` by the parser's policy declarations and
-// the body checker, which reads `#Runtime(mode)` as the function's run-time policy
-// (sema_function_runtime_policy). `#Recorded` is read at each call
-// of its function, which its caller's check records (Calls/Recorded.jet).
-sema_function_header_marker_projected: fn(name: String) -> Bool {
-    name == "Unsafe" || name == "Inline" || name == "MustUse" || name == "Scrub" || name == "Comptime" || name == "FFI" || name == "Pre" || name == "Post" || name == "Job" || name == "Doc" || name == "Deprecated" || name == "Scalar" || name == "Meta" || name == "Policy" || name == MARKER_MAX_DEPTH || name == MARKER_RUNTIME || name == MARKER_RECORDED
-}
-
 // The `#Runtime(.NoEager)` or `#Runtime(.Only)` of a function or method:
 // `PolicyValue.NoEager` or `PolicyValue.Only` for its whole body. A mode
 // the menu does not name is the marker-argument check's report and opens
@@ -403,7 +377,10 @@ sema_runtime_policy_only: fn(policy: PolicyValue?) -> Bool {
 
 // The header forms the body checker does not handle yet. Each one records
 // why on `context`, so an incomplete function never fails without a cause.
-sema_function_header_supported: fn(ast_names: NameTable, tables: ASTTables, function: Func, context: ^SemaCheckContext) -> Bool {
+// Function markers themselves are checked against their declared `sites` and
+// signatures by MarkerModules and MarkerRules, never rejected as unsupported
+// body-checker forms here.
+sema_function_header_supported: fn(ast_names: NameTable, _tables: ASTTables, function: Func, context: ^SemaCheckContext) -> Bool {
     ^supported: true
     if function.head_pattern != None {
         sema_check_unsupported(^context, "the multi-head pattern function `{sema_check_name_text(ast_names, context, function.name)}` reached body checking without being desugared")
@@ -415,40 +392,6 @@ sema_function_header_supported: fn(ast_names: NameTable, tables: ASTTables, func
     // it here; any other route has no Jet body to produce.
     if function.inline_foreign != None {
         sema_check_unsupported(^context, "the inline foreign (`#FFI`) function `{sema_check_name_text(ast_names, context, function.name)}` has no Jet body; calls bind to its checked foreign row, so it cannot be checked or run as a Jet function")
-        supported = false
-    }
-    if function.is_reactive {
-        sema_check_unsupported(^context, "`#Reactive fn` is not lowered by the self-hosted checker yet")
-        supported = false
-    }
-    loop marker in function.markers {
-        // `is_guest_export_marker`: an `#Export(c)` function is an ordinary Jet
-        // body; the export row is read after checking (jet_driver_c_exports), so
-        // the marker adds nothing to the body check. A `#Kernel(.parallel)`
-        // marker is the parsed `function.kernel`, whose proof obligations
-        // Kernel.jet checks. `#Memo` is checked by sema_check_memoized_function
-        // (E0939/E0940) and the effect pass (E0938); its result cache is the
-        // body's memo facts (sema_function_header_memo_config). A
-        // `#Target(JS|Wasm)` or `#Export(wasm)` marker is the parsed
-        // `function.web_marker`, which WebPartition.jet checks. A retired
-        // `#State` marker is reported by the parser with its migration. An
-        // `#Allow(Jet.LintName, "why")` is a lint allowance over the body
-        // (LintAllowances.jet), validated by MarkerRules. A `#DevPanel` panel is
-        // an ordinary Jet body; the devtools publication gate
-        // (Calls/Devtools.jet) reads the marker to find the panel's state. A
-        // `#Deadline(limit)` function's body is checked inside the deadline
-        // block FunctionCheck.jet wraps it in (deadline_guards). An
-        // `#On(stage, Marker)` tool-stage hook is an ordinary Jet body that a
-        // tool calls while compiling; MarkerRules checks its signature.
-        // `#EveryField(of: T)` is checked by EveryField.jet after body checking
-        // (E0972/E0974) and adds nothing to runtime lowering.
-        if sema_function_header_marker_projected(sema_check_name_text(ast_names, context, marker.name)) || (sema_check_name_text(ast_names, context, marker.name) == MARKER_REACTIVE && function.is_reactive) || (sema_check_name_text(ast_names, context, marker.name) == MARKER_KERNEL && function.kernel != None) || sema_check_name_text(ast_names, context, marker.name) == MARKER_MEMO || sema_check_name_text(ast_names, context, marker.name) == MARKER_EVERY_FIELD || sema_check_name_text(ast_names, context, marker.name) == MARKER_REPEATABLE || sema_check_name_text(ast_names, context, marker.name) == MARKER_ALLOW || sema_check_name_text(ast_names, context, marker.name) == MARKER_DEV_PANEL || sema_check_name_text(ast_names, context, marker.name) == MARKER_DEADLINE || sema_check_name_text(ast_names, context, marker.name) == MARKER_ON || (sema_check_name_text(ast_names, context, marker.name) == MARKER_TARGET && function.web_marker != None) || (sema_marker_is_wasm_export(ast_names, tables, marker) && function.web_marker != None) || sema_marker_is_guest_export(ast_names, tables, marker) {
-            skip
-        }
-        // A user-declared marker is metadata its declaration describes; it
-        // has no compiler meaning for the body check or lowering to read.
-        if marker.declaration_module != None { skip }
-        sema_check_unsupported(^context, "the function marker `#{sema_check_name_text(ast_names, context, marker.name)}` is not supported by the self-hosted checker yet")
         supported = false
     }
     loop parameter_index in 0..<function.params.len() {

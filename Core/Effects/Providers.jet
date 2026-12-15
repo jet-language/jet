@@ -581,7 +581,17 @@ ReplayClock: struct {
 #FX(Rand, State.Replace)
 #Effect(parent: Rand, access: .Reads, action: "draws random numbers", default: SystemRandom)
 Rand: trait {
-    next_int: fn(self, bound: Int) -> Int
+    next_int: fn(self, bound: Int) -> Int,
+    next_bytes: fn(self, count: Int) -> [U8]? {
+        if count <= 0 { return Val([U8]{}) }
+        ^out: [U8]{}
+        ^i: 0
+        loop i < count {
+            out.push(U8{self.next_int(256) & 255})
+            i += 1
+        }
+        Val(out)
+    }
 }
 
 #FX(Rand.Draw)
@@ -616,6 +626,19 @@ SystemRandom: struct {
                 if word < limit { return word %% bound }
             }
         }
+
+        /// `count` host-random bytes from the OS CSPRNG, or `None` when entropy is unavailable.
+        ///
+        /// ```jet
+        /// (SystemRandom{}.next_bytes(16) ?? [U8]{}).len() // => 16
+        /// ```
+        next_bytes: fn(self, count: Int) -[Rand]> [U8]? {
+            if count <= 0 { return Val([U8]{}) }
+            if rt_files.fault_should_fail("Rand") { return None }
+            out: rt_crypto.os_entropy(count) ?? return None
+            if out.len() != count { return None }
+            Val(out)
+        }
     }
 }
 
@@ -648,6 +671,22 @@ SeededRandom: struct {
             next_val: (guard.value * 1103515245 + 12345) & 2147483647
             guard.value = next_val
             next_val % bound
+        }
+
+        /// `count` deterministic bytes from the seeded sequence.
+        ///
+        /// ```jet
+        /// (SeededRandom.new(42).next_bytes(4) ?? [U8]{}).len() // => 4
+        /// ```
+        next_bytes: fn(self, count: Int) -> [U8]? {
+            if count <= 0 { return Val([U8]{}) }
+            ^out: [U8]{}
+            ^i: 0
+            loop i < count {
+                out.push(U8{self.next_int(256) & 255})
+                i += 1
+            }
+            Val(out)
         }
     }
 }

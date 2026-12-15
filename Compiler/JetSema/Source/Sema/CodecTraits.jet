@@ -1,30 +1,14 @@
-// General codec-trait (`OwnedContract.Codec`: `Encode` / `Decode`) satisfaction,
-// checked-type lookup, wire-field marker queries, and E2411 diagnostics.
+// General codec-trait (`OwnedContract.Codec`: `Encode` / `Decode`) satisfaction
+// and checked-type lookup.
 use jet_foundation.[
-    ASTTables,
-    CallArg,
-    Field,
     Interner,
     InternerDelta,
     ModuleID,
-    NAME_CODABLE_UNKNOWN,
-    NAME_DENY,
-    NAME_FLATTEN,
-    NAME_MARKER_CODABLE,
-    NAME_SKIP,
-    NameTable,
-    Span,
-    StructDef,
     TField,
     TTypeDef,
     TYPE_ID_STRING,
-    TYPE_ID_UNIT,
+    TagMarker,
     TypeID,
-    ast_name_text,
-    ast_over_expr_source_span,
-    marker_find,
-    marker_option_word,
-    marker_unlabeled_word,
     module_is_none,
     sema_reserved_type_name,
     symbol_key_leaf,
@@ -44,59 +28,9 @@ sema_codec_trait_name: fn(direction: SemaCodecDirection) -> String {
     if direction == SemaCodecDirection.Encode { "Encode" } else { "Decode" }
 }
 
-SEMA_WIRE_ORDER_FIELD: "__jet_wire_order"
-
-SEMA_WIRE_KNOWN_FIELD: "__jet_wire_known"
-
-sema_wire_field_is_synthetic: fn(name: String) -> Bool {
-    name == SEMA_WIRE_ORDER_FIELD || name == SEMA_WIRE_KNOWN_FIELD
-}
-
-// A field `#Codable(.Skip)` marks.
-priv sema_field_wire_codable_skips: fn(tables: ASTTables, own: ASTTables, field: Field) -> Bool {
-    cm: marker_find(field.serde_markers, NAME_MARKER_CODABLE) ?? return false
-    marker_unlabeled_word(tables, own, field.serde_markers[cm]) == Val(NAME_SKIP)
-}
-
-// A field the wire codec leaves out: a synthetic wire-order field, a
-// `#Codable(.Skip)` field, and a `#Secret` field, which only the storage
-// codec carries (sema_field_wire_drops).
-sema_field_wire_skips: fn(ast_names: NameTable, tables: ASTTables, own: ASTTables, field: Field) -> Bool {
-    if sema_wire_field_is_synthetic(ast_name_text(ast_names, field.name)) { return true }
-    sema_field_wire_codable_skips(tables, own, field) || sema_field_wire_secret(field)
-}
-
-// A field whose type is `#Secret T`.
-sema_field_wire_secret: fn(field: Field) -> Bool {
-    if field.ty == .Tagged(marker, _) {
-        if marker == .User(name) { return name == "Secret" }
-    }
-    false
-}
-
-// A field the codec leaves out: the storage codec (`stored`) keeps `#Secret`
-// fields and leaves out only synthetic and `#Codable(.Skip)` ones; the wire
-// codec leaves out every field sema_field_wire_skips names.
-sema_field_wire_drops: fn(ast_names: NameTable, tables: ASTTables, field: Field, stored: Bool) -> Bool {
-    if stored {
-        return sema_wire_field_is_synthetic(ast_name_text(ast_names, field.name)) || sema_field_wire_codable_skips(tables, tables, field)
-    }
-    sema_field_wire_skips(ast_names, tables, tables, field)
-}
-
-sema_field_wire_flattens: fn(tables: ASTTables, field: Field) -> Bool {
-    cm: marker_find(field.serde_markers, NAME_MARKER_CODABLE) ?? return false
-    marker_unlabeled_word(tables, tables, field.serde_markers[cm]) == Val(NAME_FLATTEN)
-}
-
-sema_struct_denies_unknown: fn(tables: ASTTables, definition: StructDef) -> Bool {
-    cm: marker_find(definition.type_markers, NAME_MARKER_CODABLE) ?? return false
-    marker_option_word(tables, tables, definition.type_markers[cm], NAME_CODABLE_UNKNOWN) == Val(NAME_DENY)
-}
-
-sema_field_wire_key: fn(ast_names: NameTable, tables: ASTTables, definition: StructDef, field: Field) -> String {
-    names: sema_checked_field_shape_names(ast_names, tables, tables, definition, field)
-    names.format_key("json") ?? names.text.copy()
+// A compiler- or template-generated internal field (prefixed with `__`).
+sema_field_is_synthetic: fn(name: String) -> Bool {
+    name.starts_with("__")
 }
 
 sema_checked_type_row: fn(type_delta: ^[InternerDelta], environment: SemaScopeEnvironment, program: SemaProgramTables, name: String) -> Int? {
@@ -151,68 +85,6 @@ sema_type_mentions_parameter: fn(type_table: Interner, type_delta: [InternerDelt
         .Quantity(base, _) -> sema_type_mentions_parameter(type_table, type_delta, base, name)
         .Int | .Float | .Bool | .String | .Char | .Fn(_, _, _, _, _, _) | .TraitObject(_) | .IntN(_, _) | .Float32 | .Measure(_) -> false
     }
-}
-
-// E2411's fix for a type with no `direction` codec.
-sema_codec_wire_fix: fn(shown: String, direction: SemaCodecDirection) -> String {
-    "add `#Codable` or `#Codable(only: .{sema_codec_trait_name(direction)})` to {shown}, or remove it from the encoded value"
-}
-
-sema_codec_distinct_wire_fix: fn(shown: String, direction: SemaCodecDirection) -> String {
-    "mark {shown} `#Codable` in place of any `#!Codable` so it is {if direction == SemaCodecDirection.Encode { "encoded" } else { "decoded" }} as its base type, or remove it from the encoded value"
-}
-
-sema_codec_distinct_base_wire_fix: fn(shown: String, base: String) -> String {
-    "{shown} codes as its base type {base}, which has no wire form: give {base} one, or remove {shown} from the encoded value"
-}
-
-SemaCodecLack: struct {
-    shown: String,
-    fix: String,
-}
-
-sema_codec_lack_why: fn(lacking: String, shown: String) -> String {
-    if lacking == shown { return "{shown} has no wire form" }
-    "{lacking} has no wire form, so {shown} has none"
-}
-
-sema_codec_trait_check: fn(type_delta: ^[InternerDelta], direction: SemaCodecDirection, ty: TypeID, span: Span, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) {
-    lack: sema_codec_trait_lack(^type_delta, program, environment, check, ty, direction) ?? return
-    shown: sema_type_show_quoted(program.registration_graph.interner, type_delta, ty)
-    check.diagnostics.push(sema_error("E2411", span, "{shown} can't be {if direction == SemaCodecDirection.Encode { "serialized" } else { "decoded" }}", sema_codec_lack_why(lack.shown, shown), lack.fix))
-}
-
-sema_codec_trait_lack: fn(type_delta: ^[InternerDelta], program: SemaProgramTables, environment: SemaScopeEnvironment, check: SemaBodyCheck, ty: TypeID, direction: SemaCodecDirection) -> SemaCodecLack? {
-    if sema_codec_trait_satisfied(^type_delta, environment, program, ty, direction) {
-        return None
-    }
-    inner: if types_view(program.registration_graph.interner, type_delta, ty) == {
-        .List(element) | .Option(element) | .Shared(element) | .FixedList(element, _) -> sema_codec_trait_lack(^type_delta, program, environment, check, element, direction)
-        .Map(key, _, value) -> if key == TYPE_ID_STRING { sema_codec_trait_lack(^type_delta, program, environment, check, value, direction) } else { None }
-        .Union(members) -> sema_codec_trait_lack_first(^type_delta, program, environment, check, members, direction)
-        .Apply(_, args) -> sema_codec_trait_lack_first(^type_delta, program, environment, check, args, direction)
-        .Int | .Float | .Bool | .String | .Char | .Named(_) | .Never | .Result(_, _) | .Fn(_, _, _, _, _, _) | .TraitObject(_) | .Tuple(_) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> None
-    }
-    found: inner ?? return Val(sema_codec_trait_lack_of(^type_delta, program, environment, check, ty, direction))
-    Val(found)
-}
-
-priv sema_codec_trait_lack_first: fn(type_delta: ^[InternerDelta], program: SemaProgramTables, environment: SemaScopeEnvironment, check: SemaBodyCheck, types: [TypeID], direction: SemaCodecDirection) -> SemaCodecLack? {
-    loop ty in types {
-        lack: sema_codec_trait_lack(^type_delta, program, environment, check, ty, direction) ?? skip
-        return Val(lack)
-    }
-    None
-}
-
-priv sema_codec_trait_lack_of: fn(type_delta: ^[InternerDelta], program: SemaProgramTables, environment: SemaScopeEnvironment, check: SemaBodyCheck, ty: TypeID, direction: SemaCodecDirection) -> SemaCodecLack {
-    shown: sema_type_show_quoted(program.registration_graph.interner, type_delta, ty)
-    if types_view(program.registration_graph.interner, type_delta, ty) == .Named(name) && sema_checked_type_row(^type_delta, environment, program, name) == .Val(row) && program.checked_types[row].kind == .Distinct(base, _) {
-        fix: if sema_codec_trait_satisfied(^type_delta, environment, program, base, direction) { sema_codec_distinct_wire_fix(shown, direction) } else { sema_codec_distinct_base_wire_fix(shown, sema_type_show_quoted(program.registration_graph.interner, type_delta, base)) }
-        return SemaCodecLack{shown: shown.move(), fix: fix.move()}
-    }
-    fix: sema_codec_wire_fix(shown, direction)
-    SemaCodecLack{shown: shown.move(), fix: fix.move()}
 }
 
 sema_codec_trait_implementation: fn(environment: SemaScopeEnvironment, program: SemaProgramTables, definition: TTypeDef, direction: SemaCodecDirection) -> Bool {
@@ -347,12 +219,15 @@ sema_codec_trait_satisfied: fn(type_delta: ^[InternerDelta], environment: SemaSc
     sema_codec_trait_satisfied_in(^type_delta, environment, program, environment.module_identity, ty, direction)
 }
 
+// Whether `marker` is the `#Secret` value-tag marker.
+sema_codec_is_secret_tag: fn(marker: TagMarker) -> Bool {
+    if marker == .User(name) { name == "Secret" } else { false }
+}
+
 sema_codec_trait_stored_satisfied: fn(type_delta: ^[InternerDelta], program: SemaProgramTables, environment: SemaScopeEnvironment, check: SemaBodyCheck, ty: TypeID, direction: SemaCodecDirection) -> Bool {
     if types_view(program.registration_graph.interner, type_delta, ty) == .Tagged(marker, inner) {
-        if marker == .User(name) {
-            if name == "Secret" {
-                return sema_codec_trait_satisfied(^type_delta, environment, program, inner, direction)
-            }
+        if sema_codec_is_secret_tag(marker) {
+            return sema_codec_trait_satisfied(^type_delta, environment, program, inner, direction)
         }
     }
     sema_codec_trait_satisfied(^type_delta, environment, program, ty, direction)
@@ -413,26 +288,4 @@ sema_codec_trait_shape_fix: fn(type_table: Interner, type_delta: [InternerDelta]
         .Int | .Float | .Bool | .String | .Char | .Result(_, _) | .Fn(_, _, _, _, _, _) | .Apply(_, _) | .TraitObject(_) | .Tuple(_) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> {}
     }
     None
-}
-
-sema_data_encode_check_value: fn(type_delta: ^[InternerDelta], tables: ASTTables, target: SemaCallDirectTarget, args: [CallArg], checked: TExpr, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> Bool {
-    if target.symbol.name != "to_string" || args.len() != 1 { return true }
-    ^encoder: false
-    loop module_name in ["core.encoding.json", "core.encoding.jsonc", "core.encoding.toml", "core.encoding.yaml", "core.encoding.ini"] {
-        if sema_call_core_module_is(program, environment, check, module_name, target.symbol.module_identity) {
-            encoder = true
-        }
-    }
-    if !encoder { return true }
-    ^value: TYPE_ID_UNIT
-    if checked.kind == .Call(_, inferred, _) {
-        if inferred.len() != 1 { return true }
-        value = inferred[0]
-    } else { return true }
-    applied: types_view(program.registration_graph.interner, type_delta, value) == .Apply(_, _)
-    if !applied || sema_codec_trait_satisfied(^type_delta, environment, program, value, SemaCodecDirection.Encode) {
-        return true
-    }
-    sema_codec_trait_check(^type_delta, SemaCodecDirection.Encode, value, ast_over_expr_source_span(tables, check.tables_own, args[0].expr), program, environment, ^check)
-    false
 }

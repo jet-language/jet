@@ -1,0 +1,3251 @@
+// app.routing — pure-Jet convention file-to-route normalization, cron and
+// #App.* mount validation, screen/address helpers, settled cross-route
+// diagnostics (E2805/E2810/E2814/E2819/E2820/E2821), and web-graph JSON
+// emission from compiler.Round.
+
+use {
+    compiler: core.compiler
+    crypto: core.crypto
+    core.encoding.[Dyn]
+    unicode: core.text
+}
+
+// ---- Path-to-route normalization (AppSource parity) -----------------------
+
+/// The normalized route address of one convention page file relative to its
+/// `.routes(from:)` root. `bad_part` is populated when a bracket segment is
+/// not one whole valid `[name]`.
+AppRouteAddress: struct {
+    path: String,
+    bad_part: String?,
+}
+
+/// One discovered convention file under a `.routes(from:)` root.
+AppRouteFileEntry: struct {
+    path: String,
+    has_page: Bool,
+}
+
+/// One convention-routing validation finding (E2804/E2805/E2806).
+AppConventionFinding: struct {
+    code: String,
+    path: String,
+    detail: String,
+}
+
+priv routing_ascii_code: fn(scalar: String) -> Int {
+    bytes: scalar.bytes()
+    if bytes.len() != 1 { return -1 }
+    Int{bytes[0]}
+}
+
+priv routing_is_upper: fn(scalar: String) -> Bool {
+    code: routing_ascii_code(scalar)
+    if code >= 0 { return code >= 65 && code <= 90 }
+    scalar.to_upper() == scalar && scalar.to_lower() != scalar
+}
+
+priv routing_is_lower: fn(scalar: String) -> Bool {
+    code: routing_ascii_code(scalar)
+    if code >= 0 { return code >= 97 && code <= 122 }
+    scalar.to_lower() == scalar && scalar.to_upper() != scalar
+}
+
+priv routing_is_alphanumeric: fn(scalar: String) -> Bool {
+    code: routing_ascii_code(scalar)
+    if code >= 0 {
+        return (code >= 48 && code <= 57) || (code >= 65 && code <= 90) || (code >= 97 && code <= 122)
+    }
+    unicode.is_alphabetic(scalar) || unicode.is_numeric(scalar)
+}
+
+priv routing_join_scalars: fn(scalars: [String], start: Int, end: Int) -> String {
+    ^out: ""
+    loop index in start..<end { out = "{out}{scalars[index]}" }
+    out
+}
+
+priv routing_split_words: fn(name: String) -> [String] {
+    ^words: [String]{}
+    loop segment in name.split("_") {
+        if segment == "" { skip }
+        scalars: unicode.scalars(segment)
+        ^start: 0
+        ^index: 0
+        loop index < scalars.len() {
+            if {
+                routing_is_upper(scalars[index]) -> {
+                    run_start: index
+                    loop index < scalars.len() && routing_is_upper(scalars[index]) { index += 1 }
+                    if {
+                        index < scalars.len() && routing_is_lower(scalars[index]) && index - run_start > 1 -> {
+                            last_capital: index - 1
+                            if last_capital > start {
+                                words.push(routing_join_scalars(scalars, start, last_capital))
+                            }
+                            start = last_capital
+                            loop index < scalars.len() && !routing_is_upper(scalars[index]) {
+                                index += 1
+                            }
+                            words.push(routing_join_scalars(scalars, start, index))
+                            start = index
+                        }
+                        index < scalars.len() && routing_is_lower(scalars[index]) -> {
+                            if run_start > start {
+                                words.push(routing_join_scalars(scalars, start, run_start))
+                            }
+                            start = run_start
+                            loop index < scalars.len() && !routing_is_upper(scalars[index]) {
+                                index += 1
+                            }
+                            words.push(routing_join_scalars(scalars, start, index))
+                            start = index
+                        }
+                    }
+                }
+                else -> {
+                    loop index < scalars.len() && !routing_is_upper(scalars[index]) {
+                        index += 1
+                    }
+                    if index > start {
+                        words.push(routing_join_scalars(scalars, start, index))
+                        start = index
+                    }
+                }
+            }
+        }
+        if start < scalars.len() { words.push(routing_join_scalars(scalars, start, scalars.len())) }
+    }
+    words
+}
+
+priv app_route_file_run_words: fn(run_value: String) -> String {
+    ^words: [String]{}
+    loop piece in run_value.split("-") {
+        loop word in routing_split_words(piece) { words.push(word.to_lower()) }
+    }
+    words.join("-")
+}
+
+priv app_route_file_words: fn(component: String) -> String {
+    ^out: ""
+    ^run_value: ""
+    loop scalar in unicode.scalars(component) {
+        if routing_is_alphanumeric(scalar) || scalar == "_" || scalar == "-" {
+            run_value = "{run_value}{scalar}"
+            skip
+        }
+        out = "{out}{app_route_file_run_words(run_value)}{scalar.to_lower()}"
+        run_value = ""
+    }
+    "{out}{app_route_file_run_words(run_value)}"
+}
+
+/// Normalizes a `.routes(from:)` root-relative file path to its route address.
+/// Each folder and file name is split into words, lowercased, and joined by
+/// hyphens; terminal `index` or `page` answers its folder's address; a whole
+/// `[Name]` segment captures `:name` in snake_case.
+app_route_file_address: fn(relative: String) -> AppRouteAddress {
+    stem: if relative.ends_with(".jet") { relative.slice(0, relative.len() - 4) } else { relative.copy() }
+    ^parts: [String]{}
+    loop part in stem.split("/") {
+        if part != "" { parts.push(part) }
+    }
+    if parts.len() > 0 {
+        last: app_route_file_words(parts[parts.len() - 1])
+        if last == "index" || last == "page" { ^_: parts.pop() }
+    }
+    if parts.len() == 0 { return AppRouteAddress{path: "/", bad_part: None} }
+    ^path: ""
+    loop part in parts {
+        if !part.contains("[") && !part.contains("]") {
+            path = "{path}/{app_route_file_words(part)}"
+            skip
+        }
+        if !part.starts_with("[") || !part.ends_with("]") || part.len() < 3 {
+            return AppRouteAddress{path: "", bad_part: Val(part.copy())}
+        }
+        name: part.slice(1, part.len() - 1)
+        loop scalar in unicode.scalars(name) {
+            if !routing_is_alphanumeric(scalar) && scalar != "_" {
+                return AppRouteAddress{path: "", bad_part: Val(part.copy())}
+            }
+        }
+        ^words: [String]{}
+        loop word in routing_split_words(name) { words.push(word.to_lower()) }
+        path = "{path}/:{words.join("_")}"
+    }
+    AppRouteAddress{path: path, bad_part: None}
+}
+
+priv app_route_is_opted_out: fn(relative: String) -> Bool {
+    loop part in relative.split("/") {
+        if part.starts_with("_") { return true }
+    }
+    false
+}
+
+/// Validates a sorted list of convention files under a `.routes(from:)` root,
+/// reporting missing `page: fn` (E2806), malformed bracket segments (E2805),
+/// and duplicate normalized routes (E2804).
+app_route_convention_findings: fn(files: [AppRouteFileEntry]) -> [AppConventionFinding] {
+    ^findings: [AppConventionFinding]{}
+    ^seen_paths: [String:String]{}
+    loop file in files {
+        if app_route_is_opted_out(file.path) { skip }
+        if !file.has_page {
+            findings.push(AppConventionFinding{
+                code: "E2806",
+                path: file.path.copy(),
+                detail: "Convention file `{file.path}` has no `page: fn`.",
+            })
+            skip
+        }
+        addr: app_route_file_address(file.path)
+        if addr.bad_part == .Val(bad) {
+            findings.push(AppConventionFinding{
+                code: "E2805",
+                path: file.path.copy(),
+                detail: "Invalid convention route segment `{bad}` in `{file.path}`.",
+            })
+            skip
+        }
+        if seen_paths.get(addr.path) == .Val(prior) {
+            findings.push(AppConventionFinding{
+                code: "E2804",
+                path: file.path.copy(),
+                detail: "Convention file `{file.path}` maps to `{addr.path}`, already answered by `{prior}`.",
+            })
+        } else {
+            seen_paths[addr.path.copy()] = file.path.copy()
+        }
+    }
+    findings
+}
+
+// ---- Cron validation & #App.* mount adapters ------------------------------
+
+priv app_cron_number: fn(text: String) -> Int? {
+    if text.len() == 0 || text.len() > 2 { return None }
+    loop byte in text.bytes() {
+        n: Int{byte}
+        if n < 48 || n > 57 { return None }
+    }
+    Val(Int.parse(text) !! return None)
+}
+
+/// Whether one cron field allows values only in `low..=high` (lists of `*`,
+/// numbers, and ranges `a-b`, each optionally stepped with `/n`).
+app_cron_field_valid: fn(text: String, low: Int, high: Int) -> Bool {
+    if text.len() == 0 { return false }
+    loop item in text.split(",") {
+        stepped: item.split("/").to_list()
+        if stepped.len() > 2 { return false }
+        if stepped.len() == 2 {
+            step: app_cron_number(stepped[1]) ?? return false
+            if step < 1 { return false }
+        }
+        if stepped[0] == "*" { skip }
+        bounds: stepped[0].split("-").to_list()
+        if bounds.len() > 2 { return false }
+        first: app_cron_number(bounds[0]) ?? return false
+        ^last: first
+        if bounds.len() == 2 { last = app_cron_number(bounds[1]) ?? return false }
+        if first < low || last > high || first > last { return false }
+    }
+    true
+}
+
+/// Why `text` is not a valid 5-field cron schedule; `None` when valid.
+app_cron_error: fn(text: String) -> String? {
+    fields: [loop part in text.split(" ") if part != "" { part }]
+    if fields.len() != 5 { return Val("it has {fields.len()} fields, not 5") }
+    loop (index, field) in fields {
+        allowed: if index == {
+            0 -> {name: "minute", low: 0, high: 59}
+            1 -> {name: "hour", low: 0, high: 23}
+            2 -> {name: "day of the month", low: 1, high: 31}
+            3 -> {name: "month", low: 1, high: 12}
+            else -> {name: "day of the week", low: 0, high: 7}
+        }
+        if !app_cron_field_valid(field, allowed.low, allowed.high) {
+            return Val("its {allowed.name} field `{field}` is not `*`, a number from {allowed.low} to {allowed.high}, a range of those or a list of these, each optionally stepped")
+        }
+    }
+    None
+}
+
+AppMountKind: enum {
+    Endpoint,
+    Upload,
+    Webhook,
+    Schedule,
+    Job,
+    WebSocket,
+    Screen,
+}
+
+AppEndpointAccess: enum {
+    Public,
+    SignedIn,
+}
+
+AppMountDescriptor: struct {
+    kind: AppMountKind,
+    service: String,
+    method: String,
+    wire: String,
+    address: String,
+    access: AppEndpointAccess?,
+    cron: String?,
+    signing_key: String?,
+}
+
+priv routing_type_leaf: fn(name: String) -> String {
+    if name.cut_last(".") == .Val(parts) { parts.after.copy() } else { name.copy() }
+}
+
+priv routing_strip_quotes: fn(raw: String) -> String {
+    if raw.len() >= 2 && raw.starts_with("\"") && raw.ends_with("\"") {
+        return raw.slice(1, raw.len() - 1)
+    }
+    raw.copy()
+}
+
+/// Extracts `#App.*` mount descriptors from a reflected service `TypeInfo`
+/// (evaluated at compile time via `#run`).
+app_mount_descriptors_from_type: fn(info: TypeInfo) -> [AppMountDescriptor] {
+    ^out: [AppMountDescriptor]{}
+    loop method in info.methods {
+        loop marker in method.markers {
+            leaf: routing_type_leaf(marker.name)
+            if leaf == "Public" || leaf == "SignedIn" {
+                access: if leaf == "Public" { AppEndpointAccess.Public } else { AppEndpointAccess.SignedIn }
+                out.push(AppMountDescriptor{
+                    kind: .Endpoint,
+                    service: info.name.copy(),
+                    method: method.name.copy(),
+                    wire: "{info.name}.{method.name}",
+                    address: "/_rpc/{info.name}/{method.name}",
+                    access: Val(access),
+                    cron: None,
+                    signing_key: None,
+                })
+            } else if leaf == "Webhook" {
+                ^path: "/webhooks/{method.name}"
+                ^key: String?{None}
+                loop (idx, arg) in marker.args {
+                    if arg.name == "key" {
+                        key = Val(routing_strip_quotes(arg.value_text))
+                    } else if arg.name == "path" || (arg.name == "" && idx == 0) {
+                        path = routing_strip_quotes(arg.value_text)
+                    }
+                }
+                out.push(AppMountDescriptor{
+                    kind: .Webhook,
+                    service: info.name.copy(),
+                    method: method.name.copy(),
+                    wire: "{info.name}.{method.name}",
+                    address: path,
+                    access: None,
+                    cron: None,
+                    signing_key: key,
+                })
+            } else if leaf == "Every" {
+                ^cron: ""
+                if marker.args.len() > 0 { cron = routing_strip_quotes(marker.args[0].value_text) }
+                out.push(AppMountDescriptor{
+                    kind: .Schedule,
+                    service: info.name.copy(),
+                    method: method.name.copy(),
+                    wire: "{info.name}.{method.name}",
+                    address: "",
+                    access: None,
+                    cron: Val(cron),
+                    signing_key: None,
+                })
+            } else if leaf == "Job" {
+                out.push(AppMountDescriptor{
+                    kind: .Job,
+                    service: info.name.copy(),
+                    method: method.name.copy(),
+                    wire: "{info.name}.{method.name}",
+                    address: "",
+                    access: None,
+                    cron: None,
+                    signing_key: None,
+                })
+            } else if leaf == "WebSocket" {
+                ^path: "/ws/{method.name}"
+                if marker.args.len() > 0 { path = routing_strip_quotes(marker.args[0].value_text) }
+                out.push(AppMountDescriptor{
+                    kind: .WebSocket,
+                    service: info.name.copy(),
+                    method: method.name.copy(),
+                    wire: "{info.name}.{method.name}",
+                    address: path,
+                    access: None,
+                    cron: None,
+                    signing_key: None,
+                })
+            }
+        }
+    }
+    out
+}
+
+// ---- app.head / app.sitemap / screen address helpers ----------------------
+
+/// Escapes HTML special characters in `<head>` metadata values.
+app_head_escape: fn(text: String) -> String {
+    ^out: ""
+    loop byte in text.bytes() {
+        code: Int{byte}
+        if {
+            code == 38 -> { out = "{out}&amp;" }
+            code == 60 -> { out = "{out}&lt;" }
+            code == 62 -> { out = "{out}&gt;" }
+            code == 34 -> { out = "{out}&quot;" }
+            else -> {
+                ch: String.from_bytes([U8]{byte}) !! ""
+                out = "{out}{ch}"
+            }
+        }
+    }
+    out
+}
+
+/// Renders safe `<title>`, description `<meta>`, and canonical `<link>` tags.
+app_head_tags: fn(title: String, description: String?, canonical: String?) -> String {
+    ^parts: [String]{"<title>{app_head_escape(title)}</title>"}
+    if description == .Val(desc) {
+        parts.push("<meta name=\"description\" content=\"{app_head_escape(desc)}\">")
+    }
+    if canonical == .Val(url) {
+        parts.push("<link rel=\"canonical\" href=\"{app_head_escape(url)}\">")
+    }
+    parts.join("\n")
+}
+
+/// Renders a standard XML sitemap for a sorted list of canonical URLs.
+app_sitemap_xml: fn(urls: [String]) -> String {
+    ^lines: [String]{
+        "<?xml version=\"1.0\" encoding=\"UTF-8\"?>",
+        "<urlset xmlns=\"http://www.sitemaps.org/schemas/sitemap/0.9\">",
+    }
+    loop url in urls {
+        lines.push("  <url><loc>{app_head_escape(url)}</loc></url>")
+    }
+    lines.push("</urlset>")
+    lines.join("\n")
+}
+
+/// Extracts `:param` names from a screen route pattern in declaration order.
+app_screen_path_fields: fn(path: String) -> [String] {
+    ^names: [String]{}
+    loop segment in path.split("/") {
+        if segment.starts_with(":") && segment.len() > 1 {
+            names.push(segment.slice(1, segment.len()))
+        }
+    }
+    names
+}
+
+/// Validates that every non-`#App.Query` state field appears exactly once as a
+/// `:field` segment in `path` and every `:field` segment names a state field.
+app_screen_validate_state: fn(path: String, state_fields: [String], query_fields: [String]) -> String? {
+    if !path.starts_with("/") { return Val("screen path `{path}` must start with `/`") }
+    path_fields: app_screen_path_fields(path)
+    ^seen_path: [String:Bool]{}
+    loop pf in path_fields {
+        if seen_path.get(pf) != None {
+            return Val("path parameter `:{pf}` appears more than once in `{path}`")
+        }
+        seen_path[pf.copy()] = true
+        if !state_fields.contains(pf) {
+            return Val("path parameter `:{pf}` names no field of the screen state")
+        }
+        if query_fields.contains(pf) {
+            return Val("`#App.Query` field `{pf}` cannot also be a `:field` path segment")
+        }
+    }
+    loop sf in state_fields {
+        if query_fields.contains(sf) { skip }
+        if seen_path.get(sf) == None {
+            return Val("state field `{sf}` is neither a `:{sf}` path segment nor marked `#App.Query`")
+        }
+    }
+    None
+}
+
+/// Expands a screen route pattern with path parameter values and optional query
+/// parameters; returns `None` when a required path parameter is missing.
+app_address_expand: fn(path: String, path_values: [String:String], query_values: [String:String]) -> String? {
+    if !path.starts_with("/") { return None }
+    ^out_parts: [String]{}
+    if path != "/" {
+        raw: path.split("/").to_list()
+        loop index in 1..<raw.len() {
+            seg: raw[index]
+            if seg.starts_with(":") && seg.len() > 1 {
+                key: seg.slice(1, seg.len())
+                val_text: path_values.get(key) ?? return None
+                out_parts.push(val_text.copy())
+            } else {
+                out_parts.push(seg.copy())
+            }
+        }
+    }
+    base: if out_parts.len() == 0 { "/" } else { "/{out_parts.join("/")}" }
+    if query_values.len() == 0 { return Val(base) }
+    ^pairs: [String]{}
+    loop (k, v) in query_values {
+        pairs.push("{k}={v}")
+    }
+    pairs.sort_by(fn(a: String, b: String) { a <=> b })
+    Val("{base}?{pairs.join("&")}")
+}
+
+// ---- Settled cross-route diagnostics (`#On(compiler.settled)`) ------------
+
+AppRoutingSettledMarkerArg: struct {
+    name: String,
+    value_text: String,
+}
+
+AppRoutingSettledMarker: struct {
+    name: String,
+    identity: String,
+    args: [AppRoutingSettledMarkerArg],
+}
+
+AppRoutingSettledCall: struct {
+    callee: String,
+    method: String,
+    type_args: [String],
+    arg_texts: [String],
+    arg_types: [String],
+    arg_labels: [String],
+    arg_is_function: [Bool],
+    arg_fn_names: [String],
+    file: String,
+    start: Int,
+}
+
+AppRoutingSettledFunction: struct {
+    index: Int,
+    name: String,
+    module_name: String,
+    identity: String,
+    effects: [String],
+    param_names: [String],
+    param_types: [String],
+    return_type: String,
+    markers: [AppRoutingSettledMarker],
+    recorded: [AppRoutingSettledCall],
+}
+
+AppRoutingSettledMethod: struct {
+    index: Int,
+    name: String,
+    markers: [AppRoutingSettledMarker],
+}
+
+AppRoutingSettledField: struct {
+    name: String,
+    type_name: String,
+    is_optional: Bool,
+    default_literal: String?,
+}
+
+AppRoutingSettledType: struct {
+    index: Int,
+    name: String,
+    identity: String,
+    markers: [AppRoutingSettledMarker],
+    fields: [AppRoutingSettledField],
+    methods: [AppRoutingSettledMethod],
+}
+
+AppRoutingFinding: struct {
+    code: String,
+    fn_index: Int,
+    call_index: Int,
+    type_index: Int,
+    method_index: Int,
+    primary: String,
+    secondary: String,
+    tertiary: String,
+}
+
+priv app_routing_is_screen_call: fn(call: AppRoutingSettledCall) -> Bool {
+    call.method == "screen" || call.method == "__screen" || call.callee.ends_with(".screen") || call.callee.ends_with(".__screen")
+}
+
+priv app_routing_is_address_call: fn(call: AppRoutingSettledCall) -> Bool {
+    m: call.method
+    m == "url" || m == "url_of" || m == "__url_of" || m == "go" || m == "__go" || m == "link" || m == "presence" || m == "notify" || m == "current" || m == "__current"
+}
+
+priv app_routing_is_handler_registration: fn(call: AppRoutingSettledCall) -> Bool {
+    m: call.method
+    m == "route" || m == "page" || m == "layout" || m == "action"
+}
+
+priv app_routing_state_key_of_call: fn(call: AppRoutingSettledCall) -> String? {
+    if call.type_args.len() == 1 && call.type_args[0] != "" {
+        return Val(call.type_args[0].copy())
+    }
+    if call.method == "notify" || call.method == "url" || call.method == "url_of" || call.method == "go" || call.method == "link" {
+        loop (idx, label) in call.arg_labels {
+            if label == "open" && idx < call.arg_types.len() && call.arg_types[idx] != "" {
+                return Val(call.arg_types[idx].copy())
+            }
+        }
+        if call.arg_types.len() > 0 && call.arg_types[0] != "" && call.arg_types[0] != "String" {
+            return Val(call.arg_types[0].copy())
+        }
+    }
+    None
+}
+
+priv app_routing_server_only_marker: fn(name: String) -> String? {
+    leaf: routing_type_leaf(name)
+    if leaf == "Job" || leaf == "Every" || leaf == "Webhook" || leaf == "SigningKey" {
+        return Val("App.{leaf}")
+    }
+    None
+}
+
+priv app_routing_endpoint_marker: fn(name: String) -> String? {
+    leaf: routing_type_leaf(name)
+    if leaf == "SignedIn" || leaf == "Public" {
+        return Val("App.{leaf}")
+    }
+    None
+}
+
+/// Pure settled validator for cross-route diagnostics (E2805, E2810, E2814,
+/// E2819, E2820, E2821) over extracted types and functions.
+app_routing_findings: fn(types: [AppRoutingSettledType], functions: [AppRoutingSettledFunction]) -> [AppRoutingFinding] {
+    ^findings: [AppRoutingFinding]{}
+
+    // 1. Validate #App.* markers on service methods (E2819, E2814, E2805).
+    loop ty in types {
+        ^signing_keys: [String:Bool]{}
+        loop method in ty.methods {
+            loop marker in method.markers {
+                if routing_type_leaf(marker.name) == "SigningKey" {
+                    signing_keys[method.name.copy()] = true
+                }
+            }
+        }
+        loop method in ty.methods {
+            ^server_only: String?{None}
+            ^endpoint: String?{None}
+            loop marker in method.markers {
+                if app_routing_server_only_marker(marker.name) == .Val(found_s) {
+                    server_only = Val(found_s)
+                }
+                if app_routing_endpoint_marker(marker.name) == .Val(found_e) {
+                    endpoint = Val(found_e)
+                }
+                leaf: routing_type_leaf(marker.name)
+                if leaf == "Webhook" {
+                    loop arg in marker.args {
+                        if arg.name == "key" {
+                            key_name: routing_strip_quotes(arg.value_text)
+                            if key_name != "" && signing_keys.get(key_name) == None {
+                                findings.push(AppRoutingFinding{
+                                    code: "E2814",
+                                    fn_index: -1,
+                                    call_index: -1,
+                                    type_index: ty.index,
+                                    method_index: method.index,
+                                    primary: key_name,
+                                    secondary: ty.name.copy(),
+                                    tertiary: "",
+                                })
+                            }
+                        }
+                    }
+                }
+                if leaf == "Every" && marker.args.len() > 0 {
+                    cron_text: routing_strip_quotes(marker.args[0].value_text)
+                    if app_cron_error(cron_text) == .Val(reason) {
+                        findings.push(AppRoutingFinding{
+                            code: "E2805",
+                            fn_index: -1,
+                            call_index: -1,
+                            type_index: ty.index,
+                            method_index: method.index,
+                            primary: cron_text,
+                            secondary: reason,
+                            tertiary: "",
+                        })
+                    }
+                }
+            }
+            if server_only == .Val(s_name) && endpoint == .Val(e_name) {
+                findings.push(AppRoutingFinding{
+                    code: "E2819",
+                    fn_index: -1,
+                    call_index: -1,
+                    type_index: ty.index,
+                    method_index: method.index,
+                    primary: method.name.copy(),
+                    secondary: s_name,
+                    tertiary: e_name,
+                })
+            }
+        }
+    }
+
+    // 2. Scan recorded screen, address, and handler calls across functions.
+    ^opened_screens: [String:Bool]{}
+    ^screen_count: 0
+    loop function in functions {
+        loop (call_index, call) in function.recorded {
+            if app_routing_is_screen_call(call) {
+                if app_routing_state_key_of_call(call) == .Val(state_key) {
+                    if opened_screens.get(state_key) != None {
+                        findings.push(AppRoutingFinding{
+                            code: "E2820",
+                            fn_index: function.index,
+                            call_index: call_index,
+                            type_index: -1,
+                            method_index: -1,
+                            primary: "…",
+                            secondary: "`{routing_type_leaf(state_key)}` is the state of another screen of the graph too, and a state has one address",
+                            tertiary: "",
+                        })
+                    } else {
+                        opened_screens[state_key] = true
+                        screen_count += 1
+                    }
+                }
+            }
+            if app_routing_is_handler_registration(call) {
+                handler_idx: if call.method == "layout" && call.arg_is_function.len() >= 1 { 0 } else { 1 }
+                if handler_idx < call.arg_is_function.len() && !call.arg_is_function[handler_idx] {
+                    target: if handler_idx < call.arg_texts.len() { call.arg_texts[handler_idx].copy() } else { "<expr>" }
+                    findings.push(AppRoutingFinding{
+                        code: "E2810",
+                        fn_index: function.index,
+                        call_index: call_index,
+                        type_index: -1,
+                        method_index: -1,
+                        primary: call.method.copy(),
+                        secondary: target,
+                        tertiary: "",
+                    })
+                }
+            }
+        }
+    }
+
+    // 3. Report E2821 for any address taken of a state with no registered screen.
+    if screen_count > 0 {
+        loop function in functions {
+            loop (call_index, call) in function.recorded {
+                if !app_routing_is_address_call(call) { skip }
+                state_key: app_routing_state_key_of_call(call) ?? skip
+                if opened_screens.get(state_key) == None {
+                    findings.push(AppRoutingFinding{
+                        code: "E2821",
+                        fn_index: function.index,
+                        call_index: call_index,
+                        type_index: -1,
+                        method_index: -1,
+                        primary: routing_type_leaf(state_key),
+                        secondary: "",
+                        tertiary: "",
+                    })
+                }
+            }
+        }
+    }
+
+    findings
+}
+
+priv app_routing_extract_types: fn(types: [TypeInfo]) -> [AppRoutingSettledType] {
+    ^out: [AppRoutingSettledType]{}
+    loop (type_index, ty) in types {
+        markers: [loop marker in ty.markers {
+            AppRoutingSettledMarker{
+                name: marker.name.copy(),
+                identity: marker.identity.copy(),
+                args: [loop arg in marker.args { AppRoutingSettledMarkerArg{name: arg.name.copy(), value_text: arg.value_text.copy()} }],
+            }
+        }]
+        ^fields: [AppRoutingSettledField]{}
+        loop field in ty.fields {
+            is_opt: field.type.kind == .Option
+            ^tname: field.type.name.copy()
+            if is_opt && field.type.generic_bindings.len() > 0 {
+                tname = field.type.generic_bindings[0].type.name.copy()
+            }
+            ^def_lit: String?{None}
+            if field.default == .Val(def_info) {
+                if def_info.literal == .Val(lit) { def_lit = Val(routing_strip_quotes(lit)) }
+            }
+            fields.push(AppRoutingSettledField{
+                name: field.name.copy(),
+                type_name: tname,
+                is_optional: is_opt,
+                default_literal: def_lit,
+            })
+        }
+        ^methods: [AppRoutingSettledMethod]{}
+        loop (method_index, method) in ty.methods {
+            m_markers: [loop marker in method.markers {
+                AppRoutingSettledMarker{
+                    name: marker.name.copy(),
+                    identity: marker.identity.copy(),
+                    args: [loop arg in marker.args { AppRoutingSettledMarkerArg{name: arg.name.copy(), value_text: arg.value_text.copy()} }],
+                }
+            }]
+            methods.push(AppRoutingSettledMethod{index: method_index, name: method.name.copy(), markers: m_markers})
+        }
+        out.push(AppRoutingSettledType{
+            index: type_index,
+            name: ty.name.copy(),
+            identity: ty.identity.identity.copy(),
+            markers: markers,
+            fields: fields,
+            methods: methods,
+        })
+    }
+    out
+}
+
+priv app_routing_extract_functions: fn(functions: [FunctionInfo]) -> [AppRoutingSettledFunction] {
+    ^out: [AppRoutingSettledFunction]{}
+    loop (fn_index, function) in functions {
+        markers: [loop marker in function.markers {
+            AppRoutingSettledMarker{
+                name: marker.name.copy(),
+                identity: marker.identity.copy(),
+                args: [loop arg in marker.args { AppRoutingSettledMarkerArg{name: arg.name.copy(), value_text: arg.value_text.copy()} }],
+            }
+        }]
+        ^recorded: [AppRoutingSettledCall]{}
+        loop call in function.recorded {
+            type_args: [loop targ in call.type_args { targ.identity.copy() }]
+            ^arg_texts: [String]{}
+            ^arg_types: [String]{}
+            ^arg_labels: [String]{}
+            ^arg_is_fn: [Bool]{}
+            ^arg_fn_names: [String]{}
+            loop arg in call.args {
+                arg_labels.push(arg.label.copy() ?? "")
+                arg_types.push(arg.type.identity.copy())
+                if arg.function == .Val(fn_target) {
+                    arg_is_fn.push(true)
+                    arg_fn_names.push(fn_target.name.copy())
+                    arg_texts.push(fn_target.name.copy())
+                } else {
+                    arg_is_fn.push(false)
+                    arg_fn_names.push("")
+                    arg_texts.push(arg.type.name.copy())
+                }
+            }
+            recorded.push(AppRoutingSettledCall{
+                callee: call.callee.copy(),
+                method: call.name.text.copy(),
+                type_args: type_args,
+                arg_texts: arg_texts,
+                arg_types: arg_types,
+                arg_labels: arg_labels,
+                arg_is_function: arg_is_fn,
+                arg_fn_names: arg_fn_names,
+                file: call.span.file.copy(),
+                start: call.span.start,
+            })
+        }
+        param_names: [loop param in function.signature.params { param.name.copy() }]
+        param_types: [loop param in function.signature.params { param.type.name.copy() }]
+        ret_type: if function.signature.return_type == .Val(rt) { rt.name.copy() } else { "Unit" }
+        effects: [loop eff in function.signature.effects.values { eff.copy() }]
+        out.push(AppRoutingSettledFunction{
+            index: fn_index,
+            name: function.name.copy(),
+            module_name: function.module.copy(),
+            identity: function.identity.copy(),
+            effects: effects,
+            param_names: param_names,
+            param_types: param_types,
+            return_type: ret_type,
+            markers: markers,
+            recorded: recorded,
+        })
+    }
+    out
+}
+
+priv AppStateWithoutScreenDiag: struct {
+    state: String,
+
+    impl Diagnostic {
+        code: "E2821",
+
+        what: fn(self) -> String { "No screen of the app graph opens `{self.state}`." }
+
+        why: fn(self) -> String {
+            "Every target runs the program's one app graph, and only a `.screen` whose view takes `{self.state}` gives it an address."
+        }
+
+        fix: fn(self) -> String {
+            "Register a screen whose view takes `{self.state}` in the graph, or open the state of a registered screen."
+        }
+    }
+}
+
+priv AppInvalidScreenDiag: struct {
+    path: String,
+    found: String,
+
+    impl Diagnostic {
+        code: "E2820",
+
+        what: fn(self) -> String { "`.screen(\"{self.path}\", …)` registers no screen: {self.found}." }
+
+        why: fn(self) -> String {
+            "A screen's state is its address, and each state has at most one screen in the app graph."
+        }
+
+        fix: fn(self) -> String {
+            "Register each state at one `.screen` whose path binds all non-`#App.Query` fields."
+        }
+    }
+}
+
+priv AppUnknownHandlerDiag: struct {
+    kind: String,
+    name: String,
+
+    impl Diagnostic {
+        code: "E2810",
+
+        what: fn(self) -> String { "`{self.kind}` `{self.name}` is not a statically known handler." }
+
+        why: fn(self) -> String {
+            "Jet records every route and action on the typed application graph; a runtime-built handler outside `.mount` is an unanalyzed edge."
+        }
+
+        fix: fn(self) -> String {
+            "Pass a named function, or declare `.mount(prefix, handler)` for dynamic subtrees."
+        }
+    }
+}
+
+priv AppWebhookKeyMissingDiag: struct {
+    key: String,
+    service: String,
+
+    impl Diagnostic {
+        code: "E2814",
+
+        what: fn(self) -> String { "`key: \"{self.key}\"` names no `#App.SigningKey` method of `{self.service}`." }
+
+        why: fn(self) -> String {
+            "A webhook runs a delivery only when its signature matches the key that the service's signing-key method gives."
+        }
+
+        fix: fn(self) -> String {
+            "Mark the method `{self.key}` names `#App.SigningKey`, or name one that it marks."
+        }
+    }
+}
+
+priv AppServerOnlyEndpointDiag: struct {
+    method: String,
+    marker: String,
+    endpoint: String,
+
+    impl Diagnostic {
+        code: "E2819",
+
+        what: fn(self) -> String {
+            "`{self.method}` is marked `#{self.marker}`, which keeps it on the server, and `#{self.endpoint}`, which makes it an endpoint."
+        }
+
+        why: fn(self) -> String {
+            "Jobs, schedules, webhooks, and signing keys run only on the server and cannot be called directly as endpoints."
+        }
+
+        fix: fn(self) -> String {
+            "Remove `#{self.endpoint}` from `{self.method}` and expose a separate endpoint method if clients need access."
+        }
+    }
+}
+
+priv AppInvalidRouteDiag: struct {
+    pattern: String,
+    reason: String,
+
+    impl Diagnostic {
+        code: "E2805",
+
+        what: fn(self) -> String { "Invalid HTTP route `{self.pattern}`: {self.reason}." }
+
+        why: fn(self) -> String {
+            "Route patterns and schedule definitions must satisfy the canonical grammar checked at compile time."
+        }
+
+        fix: fn(self) -> String {
+            "Fix the route pattern or 5-field cron schedule before registration."
+        }
+    }
+}
+
+/// Validates settled cross-route invariants (E2820 duplicate screen state,
+/// E2821 address taken of a state with no registered screen) across
+/// `round.types` and `round.functions`. Declaration- and call-site checks
+/// (E2814, E2819, E2805, E2810) already fire at their source markers/calls.
+#On(compiler.settled) priv app_routing_validate_settled: fn(round: compiler.Round) -> [CompilerRejection] {
+    ^found: [CompilerRejection]{}
+    if round.functions.len() == 0 && round.types.len() == 0 { return found }
+    settled_types: app_routing_extract_types(round.types)
+    settled_fns: app_routing_extract_functions(round.functions)
+    loop issue in app_routing_findings(settled_types, settled_fns) {
+        if issue.code == {
+            "E2821" -> {
+                if issue.fn_index >= 0 && issue.call_index >= 0 {
+                    found.push(reject(AppStateWithoutScreenDiag{state: issue.primary.copy()}, at: round.functions[issue.fn_index].recorded[issue.call_index]))
+                }
+            }
+            "E2820" -> {
+                if issue.fn_index >= 0 && issue.call_index >= 0 {
+                    found.push(reject(AppInvalidScreenDiag{path: issue.primary.copy(), found: issue.secondary.copy()}, at: round.functions[issue.fn_index].recorded[issue.call_index]))
+                }
+            }
+            else -> {}
+        }
+    }
+    found
+}
+
+// ---- Pure-Jet web-graph JSON builder (CLI/WebGraph parity) ----------------
+
+WebGraphField: struct {
+    name: String,
+    ty: String,
+    codec: String,
+    required: Bool,
+    default: String?,
+}
+
+WebGraphLoader: struct {
+    handler: String,
+    data_type: String,
+    dependency: String,
+    preload: Bool,
+    cache_identity: String,
+}
+
+WebGraphCapture: struct {
+    name: String,
+    ty: String,
+    serializable: Bool,
+}
+
+WebGraphIsland: struct {
+    identity: String,
+    serializable: Bool,
+    captures: [WebGraphCapture],
+}
+
+WebGraphRoute: struct {
+    path: String,
+    handler: String,
+    route_identity: String,
+    path_params: [WebGraphField],
+    search_params: [WebGraphField],
+    search_codec: String,
+    loader: WebGraphLoader?,
+    pending: String?,
+    not_found: String?,
+    error: String?,
+    precedence: String,
+    render: String,
+    mode: String,
+    reason: [String],
+    effects: [String],
+    interactive: Bool,
+    data_loader: String?,
+    form: String?,
+    cache: String,
+    override_mode: String?,
+    pending_boundary_id: String?,
+    island: WebGraphIsland?,
+    provenance: String,
+}
+
+WebGraphContract: struct {
+    input: String,
+    output: String,
+    error: String,
+    effects: [String],
+    middleware: [String],
+}
+
+WebGraphAction: struct {
+    name: String,
+    handler: String,
+    kind: String,
+    preload: Bool,
+    contract: WebGraphContract,
+    provenance: String,
+}
+
+WebGraphFormField: struct {
+    name: String,
+    ty: String,
+    required: Bool,
+    default: String?,
+    label: String,
+    control: String,
+}
+
+WebGraphForm: struct {
+    model: String,
+    action: String,
+    fields: [WebGraphFormField],
+    contract: WebGraphContract,
+    provenance: String,
+}
+
+WebGraphQuery: struct {
+    key: String,
+    footprint: String,
+    source: String,
+    kind: String,
+}
+
+WebGraphStore: struct {
+    name: String,
+    source: String,
+    kind: String,
+    history_limit: String,
+}
+
+WebGraphMount: struct {
+    prefix: String,
+    handler: String,
+    effects: [String],
+    security: [String],
+    provenance: String,
+}
+
+WebGraphImage: struct {
+    source: String,
+    provenance: String,
+}
+
+WebGraphImageSettings: struct {
+    formats: [String]?,
+    widths: [Int]?,
+    quality: Int?,
+    enabled: Bool?,
+}
+
+WebGraphRouteRow: struct {
+    verb: String,
+    address: String,
+    target: String,
+    form: String,
+    at: String,
+}
+
+WebGraph: struct {
+    entry: String,
+    hydration: String,
+    routes: [WebGraphRoute],
+    actions: [WebGraphAction],
+    forms: [WebGraphForm],
+    queries: [WebGraphQuery],
+    stores: [WebGraphStore],
+    mounts: [WebGraphMount],
+    routes_from: [String],
+    security: [String],
+    assets: [String],
+    split: [String],
+    cache: [String],
+    a11y: [String],
+    adapters: [String],
+    images: [WebGraphImage],
+    image_settings: WebGraphImageSettings,
+    table: [WebGraphRouteRow],
+}
+
+priv web_graph_hex_digit: fn(value: Int) -> Int {
+    if value < 10 { 48 + value } else { 87 + value }
+}
+
+/// Quotes `value` as a JSON string literal.
+web_graph_json_quote: fn(value: String) -> String {
+    ^output: [U8]{U8{34}}
+    loop byte in value.bytes() {
+        code: Int{byte}
+        if {
+            code == 34 -> {
+                output.push(U8{92})
+                output.push(U8{34})
+            }
+            code == 92 -> {
+                output.push(U8{92})
+                output.push(U8{92})
+            }
+            code == 10 -> {
+                output.push(U8{92})
+                output.push(U8{110})
+            }
+            code == 13 -> {
+                output.push(U8{92})
+                output.push(U8{114})
+            }
+            code == 9 -> {
+                output.push(U8{92})
+                output.push(U8{116})
+            }
+            code < 32 -> {
+                output.push(U8{92})
+                output.push(U8{117})
+                output.push(U8{48})
+                output.push(U8{48})
+                output.push(U8{web_graph_hex_digit(code.div_nonneg(16))})
+                output.push(U8{web_graph_hex_digit(code % 16)})
+            }
+            else -> { output.push(byte) }
+        }
+    }
+    output.push(U8{34})
+    String.from_bytes(output) !! "\"\""
+}
+
+priv web_graph_json_opt_str: fn(value: String?) -> String {
+    if value == .Val(text) { web_graph_json_quote(text) } else { "null" }
+}
+
+priv web_graph_json_str_array: fn(items: [String]) -> String {
+    quoted: [loop item in items { web_graph_json_quote(item) }]
+    "[{quoted.join(",")}]"
+}
+
+priv web_graph_json_bool: fn(flag: Bool) -> String {
+    if flag { "true" } else { "false" }
+}
+
+priv web_graph_field_json: fn(field: WebGraphField) -> String {
+    "{{\"name\":{web_graph_json_quote(field.name)},\"type\":{web_graph_json_quote(field.ty)},\"codec\":{web_graph_json_quote(field.codec)},\"required\":{web_graph_json_bool(field.required)},\"default\":{web_graph_json_opt_str(field.default)}}}"
+}
+
+priv web_graph_route_json: fn(route: WebGraphRoute) -> String {
+    path_params_json: [loop f in route.path_params { web_graph_field_json(f) }]
+    search_params_json: [loop f in route.search_params { web_graph_field_json(f) }]
+    loader_json: if route.loader == .Val(given) {
+        "{{\"handler\":{web_graph_json_quote(given.handler)},\"data_type\":{web_graph_json_quote(given.data_type)},\"dependency\":{web_graph_json_quote(given.dependency)},\"preload\":{web_graph_json_bool(given.preload)},\"cache_identity\":{web_graph_json_quote(given.cache_identity)}}}"
+    } else {
+        "null"
+    }
+    pending_id_json: if route.pending_boundary_id == .Val(id) { id.copy() } else { "null" }
+    island_json: if route.island == .Val(given) {
+        caps: [loop cap in given.captures {
+            "{{\"name\":{web_graph_json_quote(cap.name)},\"type\":{web_graph_json_quote(cap.ty)},\"serializable\":{web_graph_json_bool(cap.serializable)}}}"
+        }]
+        "{{\"identity\":{web_graph_json_quote(given.identity)},\"hydration_trigger\":\"immediate\",\"resume_payload\":{{\"serializable\":{web_graph_json_bool(given.serializable)},\"captures\":[{caps.join(",")}]}}}}"
+    } else {
+        "null"
+    }
+    boundaries_json: "{{\"pending\":{web_graph_json_opt_str(route.pending)},\"not_found\":{web_graph_json_opt_str(route.not_found)},\"error\":{web_graph_json_opt_str(route.error)}}}"
+    render_facts_json: "{{\"mode\":{web_graph_json_quote(route.mode)},\"reason\":{web_graph_json_str_array(route.reason)},\"effects\":{web_graph_json_str_array(route.effects)},\"interactive\":{web_graph_json_bool(route.interactive)},\"loader\":{web_graph_json_opt_str(route.data_loader)},\"form\":{web_graph_json_opt_str(route.form)},\"cache\":{web_graph_json_quote(route.cache)},\"override\":{web_graph_json_opt_str(route.override_mode)},\"pending_boundary_id\":{pending_id_json},\"island\":{island_json}}}"
+    "{{\"path\":{web_graph_json_quote(route.path)},\"handler\":{web_graph_json_quote(route.handler)},\"route_identity\":{web_graph_json_quote(route.route_identity)},\"path_params\":[{path_params_json.join(",")}],\"search_params\":[{search_params_json.join(",")}],\"search_codec\":{web_graph_json_quote(route.search_codec)},\"loader\":{loader_json},\"boundaries\":{boundaries_json},\"precedence\":{web_graph_json_quote(route.precedence)},\"render\":{web_graph_json_quote(route.render)},\"render_facts\":{render_facts_json},\"provenance\":{web_graph_json_quote(route.provenance)}}}"
+}
+
+priv web_graph_contract_members: fn(name: String, contract: WebGraphContract) -> String {
+    "\"input\":{web_graph_json_quote(contract.input)},\"output\":{web_graph_json_quote(contract.output)},\"error\":{web_graph_json_quote(contract.error)},\"endpoint\":{web_graph_json_quote("/actions/{name}")},\"method\":\"POST\",\"csrf\":\"same-origin\",\"effects\":{web_graph_json_str_array(contract.effects)}"
+}
+
+priv web_graph_action_json: fn(action: WebGraphAction) -> String {
+    "{{\"name\":{web_graph_json_quote(action.name)},\"handler\":{web_graph_json_quote(action.handler)},\"kind\":{web_graph_json_quote(action.kind)},\"preload\":{web_graph_json_bool(action.preload)},{web_graph_contract_members(action.name, action.contract)},\"middleware\":{web_graph_json_str_array(action.contract.middleware)},\"provenance\":{web_graph_json_quote(action.provenance)}}}"
+}
+
+priv web_graph_form_json: fn(form: WebGraphForm) -> String {
+    fields_json: [loop f in form.fields {
+        "{{\"name\":{web_graph_json_quote(f.name)},\"ty\":{web_graph_json_quote(f.ty)},\"required\":{web_graph_json_bool(f.required)},\"default\":{web_graph_json_opt_str(f.default)},\"label\":{web_graph_json_quote(f.label)},\"control\":{web_graph_json_quote(f.control)},\"wire_name\":{web_graph_json_quote(f.name)}}}"
+    }]
+    "{{\"name\":{web_graph_json_quote(form.model)},\"model\":{web_graph_json_quote(form.model)},\"action\":{web_graph_json_quote(form.action)},{web_graph_contract_members(form.action, form.contract)},\"fields\":[{fields_json.join(",")}],\"middleware\":{web_graph_json_str_array(form.contract.middleware)},\"provenance\":{web_graph_json_quote(form.provenance)}}}"
+}
+
+priv web_graph_image_settings_json: fn(settings: WebGraphImageSettings) -> String {
+    formats_json: if settings.formats == .Val(names) { web_graph_json_str_array(names) } else { "null" }
+    widths_json: if settings.widths == .Val(nums) {
+        parts: [loop n in nums { "{n}" }]
+        "[{parts.join(",")}]"
+    } else {
+        "null"
+    }
+    quality_json: if settings.quality == .Val(q) { "{q}" } else { "null" }
+    enabled_json: if settings.enabled == .Val(flag) { web_graph_json_bool(flag) } else { "null" }
+    "{{\"formats\":{formats_json},\"widths\":{widths_json},\"quality\":{quality_json},\"enabled\":{enabled_json}}}"
+}
+
+/// Serializes a `WebGraph` into the canonical `web_app` JSON payload matching
+/// `jet explain --web-graph --json`.
+web_graph_to_json: fn(graph: WebGraph) -> String {
+    routes_json: [loop r in graph.routes { web_graph_route_json(r) }]
+    actions_json: [loop a in graph.actions { web_graph_action_json(a) }]
+    forms_json: [loop f in graph.forms { web_graph_form_json(f) }]
+    queries_json: [loop q in graph.queries {
+        "{{\"key\":{web_graph_json_quote(q.key)},\"footprint\":{web_graph_json_quote(q.footprint)},\"source\":{web_graph_json_quote(q.source)},\"kind\":{web_graph_json_quote(q.kind)}}}"
+    }]
+    stores_json: [loop s in graph.stores {
+        "{{\"name\":{web_graph_json_quote(s.name)},\"source\":{web_graph_json_quote(s.source)},\"kind\":{web_graph_json_quote(s.kind)},\"history_limit\":{web_graph_json_quote(s.history_limit)}}}"
+    }]
+    mounts_json: [loop m in graph.mounts {
+        "{{\"prefix\":{web_graph_json_quote(m.prefix)},\"handler\":{web_graph_json_quote(m.handler)},\"effects\":{web_graph_json_str_array(m.effects)},\"security\":{web_graph_json_str_array(m.security)},\"provenance\":{web_graph_json_quote(m.provenance)}}}"
+    }]
+    policy_json: "{{\"security\":{web_graph_json_str_array(graph.security)},\"assets\":{web_graph_json_str_array(graph.assets)},\"split\":{web_graph_json_str_array(graph.split)},\"cache\":{web_graph_json_str_array(graph.cache)},\"a11y\":{web_graph_json_str_array(graph.a11y)},\"adapters\":{web_graph_json_str_array(graph.adapters)}}}"
+    images_json: [loop img in graph.images {
+        "{{\"source\":{web_graph_json_quote(img.source)},\"provenance\":{web_graph_json_quote(img.provenance)}}}"
+    }]
+    "{{\"entry\":{web_graph_json_quote(graph.entry)},\"hydration\":{web_graph_json_quote(graph.hydration)},\"routes\":[{routes_json.join(",")}],\"actions\":[{actions_json.join(",")}],\"forms\":[{forms_json.join(",")}],\"queries\":[{queries_json.join(",")}],\"stores\":[{stores_json.join(",")}],\"mounts\":[{mounts_json.join(",")}],\"routes_from\":{web_graph_json_str_array(graph.routes_from)},\"policy\":{policy_json},\"images\":[{images_json.join(",")}],\"image_settings\":{web_graph_image_settings_json(graph.image_settings)}}}"
+}
+
+/// Wraps `graph` in the `inspect.web` JSON report envelope.
+web_graph_report_json: fn(graph: WebGraph) -> String {
+    "{{\"kind\":\"inspect.web\",\"ok\":true,\"web_app\":{web_graph_to_json(graph)}}}"
+}
+
+/// Serializes `graph.table` in the `inspect.routes` JSON report envelope.
+web_graph_routes_json: fn(graph: WebGraph) -> String {
+    rows: [loop row in graph.table {
+        "{{\"verb\":{web_graph_json_quote(row.verb)},\"address\":{web_graph_json_quote(row.address)},\"target\":{web_graph_json_quote(row.target)},\"form\":{web_graph_json_quote(row.form)},\"at\":{web_graph_json_quote(row.at)}}}"
+    }]
+    "{{\"kind\":\"inspect.routes\",\"ok\":true,\"entry\":{web_graph_json_quote(graph.entry)},\"routes\":[{rows.join(",")}]}}"
+}
+
+/// Renders the human-readable `jet explain --web-graph` text lines.
+web_graph_lines: fn(graph: WebGraph) -> [String] {
+    ^lines: [String]{
+        "web application graph — {graph.entry}",
+        "hydration: {graph.hydration} (shared IR: true)",
+    }
+    loop route in graph.routes {
+        lines.push("  {route.path} [{route.mode}] -> {route.handler} ({route.provenance})")
+        path_parts: [loop f in route.path_params { "{f.name}:{f.ty}" }]
+        search_parts: [loop f in route.search_params { "{f.name}:{f.ty}" }]
+        lines.push("    route-contract: identity={route.route_identity} precedence={route.precedence} path=[{path_parts.join(",")}] search=[{search_parts.join(",")}] codec={route.search_codec} boundaries=pending:{route.pending ?? "-"} not_found:{route.not_found ?? "-"} error:{route.error ?? "-"}")
+        reason: if route.reason.len() == 0 { "unspecified" } else { route.reason.join("; ") }
+        lines.push("    render-facts: mode={route.mode} reason={reason} effects=[{route.effects.join(",")}] cache={route.cache}")
+    }
+    loop action in graph.actions {
+        contract: action.contract
+        lines.push("  action {action.name} ({action.kind}) -> {action.handler} input={contract.input} output={contract.output} error={contract.error} endpoint=/actions/{action.name} method=POST csrf=same-origin effects=[{contract.effects.join(",")}] middleware=[{contract.middleware.join(",")}] ({action.provenance})")
+    }
+    loop form in graph.forms {
+        contract: form.contract
+        fields: [loop field in form.fields { if field.required { "{field.name}:{field.ty}" } else { "{field.name}:{field.ty}?" } }]
+        lines.push("  form {form.model} model={form.model} action={form.action} input={contract.input} output={contract.output} error={contract.error} endpoint=/actions/{form.action} method=POST csrf=same-origin fields=[{fields.join(",")}] effects=[{contract.effects.join(",")}] middleware=[{contract.middleware.join(",")}] ({form.provenance})")
+    }
+    loop mount in graph.mounts {
+        lines.push("  mount {mount.prefix} -> {mount.handler} effects={mount.effects.join(",")} security={mount.security.join(",")} ({mount.provenance})")
+    }
+    lines
+}
+
+priv web_graph_precedence: fn(path: String) -> String {
+    if path.contains("/*") { return "wildcard" }
+    if path.contains("/:") { return "dynamic" }
+    "static"
+}
+
+priv web_graph_control_for_type: fn(type_name: String) -> String {
+    leaf: routing_type_leaf(type_name)
+    if leaf == {
+        "Bool" -> "checkbox"
+        "Int" | "Float" -> "number"
+        else -> "text"
+    }
+}
+
+priv web_graph_find_fn: fn(functions: [AppRoutingSettledFunction], name: String) -> AppRoutingSettledFunction? {
+    loop f in functions {
+        if f.name == name || f.identity == name { return Val(f.copy()) }
+    }
+    None
+}
+
+/// Builds a `WebGraph` from extracted settled types and functions (zero AST
+/// scraping).
+web_graph_from_settled: fn(entry: String, types: [AppRoutingSettledType], functions: [AppRoutingSettledFunction]) -> WebGraph {
+    ^routes: [WebGraphRoute]{}
+    ^actions: [WebGraphAction]{}
+    ^forms: [WebGraphForm]{}
+    ^queries: [WebGraphQuery]{}
+    ^stores: [WebGraphStore]{}
+    ^mounts: [WebGraphMount]{}
+    ^routes_from: [String]{}
+    ^table: [WebGraphRouteRow]{}
+
+    // Extract routes, actions, mounts, queries, stores from recorded calls.
+    loop function in functions {
+        loop call in function.recorded {
+            m: call.method
+            if m == "get" || m == "post" || m == "put" || m == "patch" || m == "delete" || m == "page" || m == "route" || m == "screen" || m == "__screen" {
+                path: if call.arg_texts.len() > 0 { routing_strip_quotes(call.arg_texts[0]) } else { "/" }
+                handler: if call.arg_fn_names.len() > 1 && call.arg_fn_names[1] != "" {
+                    call.arg_fn_names[1].copy()
+                } else if call.arg_texts.len() > 1 {
+                    call.arg_texts[1].copy()
+                } else {
+                    function.name.copy()
+                }
+                ^effects: [String]{}
+                if web_graph_find_fn(functions, handler) == .Val(target_fn) {
+                    effects = target_fn.effects.copy()
+                }
+                path_params: [loop param_name in app_screen_path_fields(path) {
+                    WebGraphField{name: param_name, ty: "String", codec: "string", required: true, default: None}
+                }]
+                verb: if m == "page" || m == "route" || m == "screen" || m == "__screen" { "GET" } else { m.to_upper() }
+                routes.push(WebGraphRoute{
+                    path: path.copy(),
+                    handler: handler.copy(),
+                    route_identity: "{verb}:{path}",
+                    path_params: path_params,
+                    search_params: [WebGraphField]{},
+                    search_codec: "query",
+                    loader: None,
+                    pending: None,
+                    not_found: None,
+                    error: None,
+                    precedence: web_graph_precedence(path),
+                    render: "ssr",
+                    mode: "ssr",
+                    reason: [String]{"default"},
+                    effects: effects,
+                    interactive: false,
+                    data_loader: None,
+                    form: None,
+                    cache: "none",
+                    override_mode: None,
+                    pending_boundary_id: None,
+                    island: None,
+                    provenance: m.copy(),
+                })
+                table.push(WebGraphRouteRow{
+                    verb: verb,
+                    address: path,
+                    target: handler,
+                    form: m.copy(),
+                    at: "{call.file}:{call.start}",
+                })
+            } else if m == "action" {
+                name: if call.arg_texts.len() > 0 { routing_strip_quotes(call.arg_texts[0]) } else { "" }
+                handler: if call.arg_fn_names.len() > 1 && call.arg_fn_names[1] != "" { call.arg_fn_names[1].copy() } else { name.copy() }
+                ^input_ty: "Unit"
+                ^output_ty: "Unit"
+                ^effects: [String]{}
+                if web_graph_find_fn(functions, handler) == .Val(target_fn) {
+                    if target_fn.param_types.len() > 0 { input_ty = target_fn.param_types[0].copy() }
+                    output_ty = target_fn.return_type.copy()
+                    effects = target_fn.effects.copy()
+                }
+                actions.push(WebGraphAction{
+                    name: name,
+                    handler: handler,
+                    kind: "action",
+                    preload: false,
+                    contract: WebGraphContract{input: input_ty, output: output_ty, error: "None", effects: effects, middleware: [String]{}},
+                    provenance: "app.action",
+                })
+            } else if m == "mount" {
+                prefix: if call.arg_texts.len() > 1 { routing_strip_quotes(call.arg_texts[0]) } else { "/" }
+                handler: if call.arg_types.len() > 0 { routing_type_leaf(call.arg_types[call.arg_types.len() - 1]) } else { "" }
+                mounts.push(WebGraphMount{
+                    prefix: prefix,
+                    handler: handler,
+                    effects: [String]{},
+                    security: [String]{},
+                    provenance: "app.mount",
+                })
+            } else if m == "routes" && call.arg_texts.len() > 0 {
+                routes_from.push(routing_strip_quotes(call.arg_texts[0]))
+            } else if m == "query" && call.arg_texts.len() > 0 {
+                queries.push(WebGraphQuery{
+                    key: routing_strip_quotes(call.arg_texts[0]),
+                    footprint: "read",
+                    source: function.name.copy(),
+                    kind: "query",
+                })
+            } else if m == "store" && call.arg_texts.len() > 0 {
+                stores.push(WebGraphStore{
+                    name: routing_strip_quotes(call.arg_texts[0]),
+                    source: function.name.copy(),
+                    kind: "store",
+                    history_limit: "default",
+                })
+            }
+        }
+    }
+
+    // Extract #Web.Form structs and #App.SignedIn/#App.Public service endpoints from types.
+    loop ty in types {
+        ^is_form: false
+        loop marker in ty.markers {
+            if routing_type_leaf(marker.name) == "Form" { is_form = true }
+        }
+        if is_form {
+            form_fields: [loop f in ty.fields {
+                WebGraphFormField{
+                    name: f.name.copy(),
+                    ty: f.type_name.copy(),
+                    required: !f.is_optional,
+                    default: f.default_literal.copy(),
+                    label: f.name.copy(),
+                    control: web_graph_control_for_type(f.type_name),
+                }
+            }]
+            forms.push(WebGraphForm{
+                model: ty.name.copy(),
+                action: ty.name.to_lower(),
+                fields: form_fields,
+                contract: WebGraphContract{input: ty.name.copy(), output: "Unit", error: "None", effects: [String]{}, middleware: [String]{}},
+                provenance: "#Web.Form",
+            })
+        }
+        loop method in ty.methods {
+            loop marker in method.markers {
+                leaf: routing_type_leaf(marker.name)
+                if leaf == "SignedIn" || leaf == "Public" {
+                    actions.push(WebGraphAction{
+                        name: "{ty.name}.{method.name}",
+                        handler: "{ty.name}.{method.name}",
+                        kind: leaf.to_lower(),
+                        preload: false,
+                        contract: WebGraphContract{input: "Unit", output: "Unit", error: "None", effects: [String]{}, middleware: [String]{}},
+                        provenance: "#App.{leaf}",
+                    })
+                    table.push(WebGraphRouteRow{
+                        verb: "POST",
+                        address: "/_rpc/{ty.name}/{method.name}",
+                        target: "{ty.name}.{method.name}",
+                        form: "#App.{leaf}",
+                        at: "{entry}:1",
+                    })
+                }
+            }
+        }
+    }
+
+    routes.sort_by(fn(a: WebGraphRoute, b: WebGraphRoute) { a.path <=> b.path })
+
+    WebGraph{
+        entry: entry.copy(),
+        hydration: "resumable",
+        routes: routes,
+        actions: actions,
+        forms: forms,
+        queries: queries,
+        stores: stores,
+        mounts: mounts,
+        routes_from: routes_from,
+        security: [String]{},
+        assets: [String]{},
+        split: [String]{},
+        cache: [String]{},
+        a11y: [String]{},
+        adapters: [String]{},
+        images: [WebGraphImage]{},
+        image_settings: WebGraphImageSettings{formats: None, widths: None, quality: None, enabled: None},
+        table: table,
+    }
+}
+
+/// Builds a `WebGraph` directly from `compiler.Round` (`Round.functions` +
+/// `Round.types`).
+web_graph_from_round: fn(round: compiler.Round, entry: String) -> WebGraph {
+    settled_types: app_routing_extract_types(round.types)
+    settled_fns: app_routing_extract_functions(round.functions)
+    web_graph_from_settled(entry, settled_types, settled_fns)
+}
+
+// ---- Full-parity settled projection (`explain --web-graph`, `--routes`, `expand --lens web`) ---
+
+priv WgRoutePart: struct {
+    kind: Int,
+    name: String,
+}
+
+priv WgTableRow: struct {
+    verb: String,
+    address: String,
+    target: String,
+    form: String,
+    file: String,
+    start: Int,
+    is_convention: Bool,
+}
+
+priv WgRouteSpan: struct {
+    start: Int,
+    end: Int,
+}
+
+priv WgRouteEntry: struct {
+    route: WebGraphRoute,
+    span: WgRouteSpan,
+}
+
+priv WgActionSpan: struct {
+    start: Int,
+    end: Int,
+}
+
+priv WgMountSpan: struct {
+    start: Int,
+    end: Int,
+}
+
+priv WgRootItem: struct {
+    root: String,
+    start: Int,
+    end: Int,
+}
+
+priv WgConventionItem: struct {
+    path: String,
+    provenance: String,
+    start: Int,
+    end: Int,
+}
+
+priv WgProjected: struct {
+    graph: WebGraph,
+    route_spans: [WgRouteSpan],
+    action_spans: [WgActionSpan],
+    mount_spans: [WgMountSpan],
+    roots: [WgRootItem],
+    table_rows: [WgTableRow],
+}
+
+priv wg_trim_slashes: fn(raw: String) -> String {
+    ^text: raw.trim()
+    loop text.len() > 1 && text.ends_with("/") {
+        text = text.slice(0, text.len() - 1)
+    }
+    text
+}
+
+priv wg_canonical_path: fn(raw: String) -> String {
+    ^text: raw.trim()
+    if text == "" { return "/" }
+    if !text.starts_with("/") { text = "/{text}" }
+    loop text.len() > 1 && text.ends_with("/") {
+        text = text.slice(0, text.len() - 1)
+    }
+    text
+}
+
+priv wg_route_parts: fn(path: String) -> [WgRoutePart] {
+    ^parts: [WgRoutePart]{}
+    loop seg in wg_canonical_path(path).split("/") {
+        if seg == "" { skip }
+        if {
+            seg.starts_with("*") -> parts.push(WgRoutePart{kind: 2, name: seg.slice(1, seg.len())})
+            seg.starts_with(":") -> parts.push(WgRoutePart{kind: 1, name: seg.slice(1, seg.len())})
+            else -> parts.push(WgRoutePart{kind: 0, name: seg.copy()})
+        }
+    }
+    parts
+}
+
+priv wg_static_parts: fn(path: String) -> Int {
+    ^count: 0
+    loop part in wg_route_parts(path) {
+        if part.kind == 0 { count += 1 }
+    }
+    count
+}
+
+priv wg_precedence_name: fn(path: String) -> String {
+    loop part in wg_route_parts(path) {
+        if part.kind != 0 { return "static-before-dynamic" }
+    }
+    "static"
+}
+
+priv wg_same_precedence: fn(left: String, right: String) -> Bool {
+    wg_static_parts(left) == wg_static_parts(right) && wg_route_parts(left).len() == wg_route_parts(right).len()
+}
+
+priv wg_routes_overlap: fn(left_path: String, right_path: String) -> Bool {
+    left: wg_route_parts(left_path)
+    right: wg_route_parts(right_path)
+    left_catch: left.len() > 0 && left[left.len() - 1].kind == 2
+    right_catch: right.len() > 0 && right[right.len() - 1].kind == 2
+    limit: if left.len() < right.len() { left.len() } else { right.len() }
+    loop index in 0..<limit {
+        if left[index].kind == 2 || right[index].kind == 2 { return true }
+        if left[index].kind == 0 && right[index].kind == 0 && left[index].name != right[index].name {
+            return false
+        }
+    }
+    left.len() == right.len() || left_catch || right_catch
+}
+
+priv wg_mode_parse: fn(raw: String) -> String? {
+    if raw == {
+        "static" | "Static" | "ssg" -> return Val("static")
+        "server" | "Server" | "ssr" -> return Val("server")
+        "server+stream" | "ServerStream" | "Stream" | "stream" | "streaming" -> return Val("server+stream")
+        "server+island" | "ServerIsland" | "Island" | "island" -> return Val("server+island")
+        "client" | "Client" | "csr" -> return Val("client")
+        else -> None
+    }
+}
+
+priv wg_legacy_mode: fn(mode: String) -> String {
+    if mode == {
+        "static" -> "ssg"
+        "server" -> "ssr"
+        "server+stream" -> "stream"
+        "server+island" -> "island"
+        else -> "csr"
+    }
+}
+
+priv wg_cache_parse: fn(policy: String) -> String? {
+    if policy == {
+        "immutable" | "static" -> Val("immutable")
+        "revalidate" | "stream" -> Val("revalidate")
+        "private" | "no-store" -> Val("private")
+        else -> None
+    }
+}
+
+priv wg_verb: fn(method: String) -> String? {
+    if method == "get" || method == "post" || method == "put" || method == "patch" || method == "delete" || method == "head" || method == "options" {
+        return Val(method.to_upper())
+    }
+    None
+}
+
+priv wg_identity_bytes: fn(kind: String, path: String, handler: String) -> [U8] {
+    ^bytes: [U8]{}
+    loop b in "jet:{kind}:v1:{path}".bytes() { bytes.push(b) }
+    bytes.push(U8{0})
+    loop b in handler.bytes() { bytes.push(b) }
+    bytes
+}
+
+priv wg_route_identity: fn(path: String, handler: String) -> String {
+    hex: crypto.sha256(wg_identity_bytes("route", path, handler)).hex()
+    "route-{hex.slice(0, 24)}"
+}
+
+priv wg_island_identity: fn(path: String, handler: String) -> String {
+    hex: crypto.sha256(wg_identity_bytes("island", path, handler)).hex()
+    "island-{hex.slice(0, 24)}"
+}
+
+priv wg_pending_boundary_id: fn(path: String, handler: String) -> String {
+    digest: crypto.sha256(wg_identity_bytes("pending-boundary", path, handler)).as_bytes()
+    ^number: [Int]{}
+    loop index in 0..<8 { number.push(Int{digest[index]}) }
+    ^digits: ""
+    ^more: true
+    loop more {
+        ^remainder: 0
+        more = false
+        loop index in 0..<number.len() {
+            current: remainder * 256 + number[index]
+            quot: current /% 10
+            number[index] = quot
+            remainder = current - quot * 10
+            if quot != 0 { more = true }
+        }
+        digits = "{remainder}{digits}"
+    }
+    digits
+}
+
+priv wg_parse_int: fn(raw: String) -> Int? {
+    trimmed: raw.trim()
+    bytes: trimmed.bytes()
+    if bytes.len() == 0 { return None }
+    ^neg: false
+    ^idx: 0
+    if (Int{bytes[0]}) == 45 {
+        neg = true
+        idx = 1
+    }
+    if idx >= bytes.len() { return None }
+    ^val: 0
+    ^seen: false
+    loop idx < bytes.len() {
+        c: Int{bytes[idx]}
+        if c == 95 {
+            idx += 1
+            skip
+        }
+        if c < 48 || c > 57 { return None }
+        val = val * 10 + (c - 48)
+        seen = true
+        idx += 1
+    }
+    if !seen { return None }
+    if neg { Val(0 - val) } else { Val(val) }
+}
+
+priv wg_expr_unwrap_present: fn(expr: ExprInfo) -> ExprInfo {
+    if expr.kind == .Other && expr.text == "present" && expr.args.len() == 1 {
+        return wg_expr_unwrap_present(expr.args[0])
+    }
+    expr.copy()
+}
+
+priv wg_arg_string_at: fn(args: [CompilerArg], index: Int) -> String? {
+    if index < 0 || index >= args.len() { return None }
+    arg: args[index]
+    if arg.value == .Val(val) {
+        if val == .Text(text) { return Val(text.copy()) }
+    }
+    if arg.expr == .Val(raw_expr) {
+        expr: wg_expr_unwrap_present(raw_expr)
+        if expr.kind == .String { return Val(expr.text.copy()) }
+    }
+    None
+}
+
+priv wg_arg_labeled_string: fn(args: [CompilerArg], label: String) -> String? {
+    loop (idx, arg) in args {
+        if arg.label == .Val(given) && given == label {
+            return wg_arg_string_at(args, idx)
+        }
+    }
+    None
+}
+
+priv wg_arg_int_at: fn(args: [CompilerArg], index: Int) -> Int? {
+    if index < 0 || index >= args.len() { return None }
+    arg: args[index]
+    if arg.value == .Val(val) {
+        if val == .Int(n) { return Val(n) }
+    }
+    if arg.expr == .Val(raw_expr) {
+        expr: wg_expr_unwrap_present(raw_expr)
+        if expr.kind == .Int { return wg_parse_int(expr.text) }
+    }
+    None
+}
+
+priv wg_arg_bool_at: fn(args: [CompilerArg], index: Int) -> Bool? {
+    if index < 0 || index >= args.len() { return None }
+    arg: args[index]
+    if arg.value == .Val(val) {
+        if val == .Bool(b) { return Val(b) }
+    }
+    if arg.expr == .Val(raw_expr) {
+        expr: wg_expr_unwrap_present(raw_expr)
+        if expr.kind == .Bool { return Val(expr.text == "true") }
+    }
+    None
+}
+
+priv wg_arg_labeled_bool: fn(args: [CompilerArg], label: String, fallback_index: Int) -> Bool {
+    loop (idx, arg) in args {
+        if arg.label == .Val(given) && given == label {
+            return wg_arg_bool_at(args, idx) ?? false
+        }
+    }
+    if fallback_index >= 0 && fallback_index < args.len() {
+        return wg_arg_bool_at(args, fallback_index) ?? false
+    }
+    false
+}
+
+priv wg_arg_handler_at: fn(args: [CompilerArg], index: Int) -> String? {
+    if index < 0 || index >= args.len() { return None }
+    arg: args[index]
+    if arg.function == .Val(fn_info) {
+        if fn_info.name != "" { return Val(fn_info.name.copy()) }
+    }
+    if arg.expr == .Val(raw_expr) {
+        expr: wg_expr_unwrap_present(raw_expr)
+        if expr.kind == .Name && expr.text != "" { return Val(expr.text.copy()) }
+        if expr.kind == .Field && expr.text != "" { return Val(expr.text.copy()) }
+    }
+    None
+}
+
+priv wg_expr_variant_names: fn(raw_expr: ExprInfo) -> [String]? {
+    expr: wg_expr_unwrap_present(raw_expr)
+    if expr.kind != .List { return None }
+    ^names: [String]{}
+    loop item in expr.args {
+        if item.kind == .Other && item.text.starts_with("enum:") {
+            names.push(item.text.slice(5, item.text.len()))
+        } else if item.kind == .Field && item.text != "" {
+            names.push(item.text.copy())
+        } else {
+            return None
+        }
+    }
+    Val(names)
+}
+
+priv wg_expr_int_list: fn(raw_expr: ExprInfo) -> [Int]? {
+    expr: wg_expr_unwrap_present(raw_expr)
+    if expr.kind != .List { return None }
+    ^nums: [Int]{}
+    loop item in expr.args {
+        if item.kind != .Int { return None }
+        n: wg_parse_int(item.text) ?? return None
+        nums.push(n)
+    }
+    Val(nums)
+}
+
+priv wg_apply_images_settings: fn(args: [CompilerArg], settings: ^WebGraphImageSettings) {
+    loop (idx, arg) in args {
+        label: arg.label.copy() ?? ""
+        if label == {
+            "formats" -> {
+                if arg.expr == .Val(e) {
+                    if wg_expr_variant_names(e) == .Val(names) { settings.formats = Val(names) }
+                }
+            }
+            "widths" -> {
+                if arg.expr == .Val(e) {
+                    if wg_expr_int_list(e) == .Val(nums) { settings.widths = Val(nums) }
+                }
+            }
+            "quality" -> {
+                if wg_arg_int_at(args, idx) == .Val(q) { settings.quality = Val(q) }
+            }
+            "enabled" -> {
+                if wg_arg_bool_at(args, idx) == .Val(b) { settings.enabled = Val(b) }
+            }
+            else -> {}
+        }
+    }
+}
+
+priv wg_find_function: fn(functions: [FunctionInfo], entry_module: String, name: String) -> Int? {
+    loop (idx, f) in functions {
+        if !f.is_test && f.module == entry_module && f.name == name && f.identity == "{f.module}.{f.name}" {
+            return Val(idx)
+        }
+    }
+    loop (idx, f) in functions {
+        if !f.is_test && (f.name == name || f.identity == name) && f.identity == "{f.module}.{f.name}" {
+            return Val(idx)
+        }
+    }
+    None
+}
+
+priv wg_find_route_function: fn(functions: [FunctionInfo], entry_module: String, route: WebGraphRoute) -> Int? {
+    if wg_find_function(functions, entry_module, route.handler) == .Val(idx) { return Val(idx) }
+    if route.provenance != "builder" {
+        loop (idx, f) in functions {
+            if !f.is_test && f.name == "page" && f.span.file.ends_with(route.provenance) {
+                return Val(idx)
+            }
+        }
+    }
+    None
+}
+
+priv wg_find_type: fn(types: [TypeInfo], name_or_identity: String) -> Int? {
+    leaf: routing_type_leaf(name_or_identity)
+    loop (idx, ty) in types {
+        if ty.identity.identity == name_or_identity || ty.path == name_or_identity || ty.name == leaf {
+            return Val(idx)
+        }
+    }
+    None
+}
+
+priv wg_type_is_option: fn(ty: Type) -> Bool {
+    ty.kind == .Option
+}
+
+priv wg_type_base_name: fn(ty: Type) -> String {
+    if ty.kind == .Option {
+        if ty.generic_bindings.len() > 0 { return ty.generic_bindings[0].type.name.copy() }
+        if ty.name.ends_with("?") { return ty.name.slice(0, ty.name.len() - 1) }
+    }
+    ty.name.copy()
+}
+
+priv wg_route_codec: fn(ty: Type) -> String {
+    base: if ty.kind == .Option && ty.generic_bindings.len() > 0 {
+        ty.generic_bindings[0].type.copy()
+    } else {
+        ty.copy()
+    }
+    if base.kind == .Number(_, is_float) {
+        return if is_float { "float" } else { "int" }
+    }
+    leaf: routing_type_leaf(wg_type_base_name(ty))
+    if leaf == {
+        "Int" | "I8" | "I16" | "I32" | "I64" | "U8" | "U16" | "U32" | "U64" | "ISize" | "USize" -> "int"
+        "Float" | "F32" | "F64" -> "float"
+        "Bool" -> "bool"
+        "JSON" | "Dyn" -> "json"
+        else -> "string"
+    }
+}
+
+priv wg_form_label: fn(name: String) -> String {
+    ^words: [String]{}
+    loop part in name.split("_") {
+        if part == "" { skip }
+        words.push("{part.slice(0, 1).to_upper()}{part.slice(1, part.len())}")
+    }
+    words.join(" ")
+}
+
+priv wg_form_field_from_info: fn(field: FieldInfo) -> WebGraphFormField {
+    base_name: wg_type_base_name(field.type)
+    leaf: routing_type_leaf(base_name)
+    ^ty_text: base_name.copy()
+    ^control: "Text"
+    if leaf == {
+        "Int" | "I8" | "I16" | "I32" | "I64" | "U8" | "U16" | "U32" | "U64" | "ISize" | "USize" -> {
+            ty_text = "Int"
+            control = "Number"
+        }
+        "Float" | "F32" | "F64" -> {
+            ty_text = "Float"
+            control = "Number"
+        }
+        "Bool" -> {
+            ty_text = "Bool"
+            control = "Checkbox"
+        }
+        "String" -> { ty_text = "String" }
+        else -> {}
+    }
+    default_val: if field.default == .Val(d) { d.literal.copy() } else { None }
+    WebGraphFormField{
+        name: field.name.copy(),
+        ty: ty_text,
+        required: !wg_type_is_option(field.type) && field.default == None,
+        default: default_val,
+        label: wg_form_label(field.name),
+        control: control,
+    }
+}
+
+priv wg_contract: fn(functions: [FunctionInfo], entry_module: String, handler: String) -> WebGraphContract {
+    fn_idx: wg_find_function(functions, entry_module, handler) ?? return WebGraphContract{
+        input: "",
+        output: "",
+        error: "",
+        effects: [String]{},
+        middleware: [String]{},
+    }
+    known: functions[fn_idx]
+    ^params: [String]{}
+    ^single_input: "Unit"
+    loop p in known.signature.params {
+        if p.name != "self" {
+            params.push("{p.name}:{p.type.name}")
+            single_input = p.type.name.copy()
+        }
+    }
+    input: if {
+        params.len() == 1 -> single_input
+        params.len() > 1 -> "({params.join(",")})"
+        else -> "Unit"
+    }
+    output: if known.signature.return_type == .Val(ret) { ret.name.copy() } else { "Unit" }
+    error: "Never"
+    ^effects: [String]{}
+    if known.signature.effects.declared == .Val(entries) {
+        loop e in entries { effects.push(e.copy()) }
+    }
+    middleware: [String]{"context", "auth", "csp", "logging", "observability"}
+    WebGraphContract{input: input, output: output, error: error, effects: effects, middleware: middleware}
+}
+
+priv wg_function_effects: fn(function: FunctionInfo) -> [String] {
+    if function.signature.effects.values.len() > 0 {
+        return [loop e in function.signature.effects.values { e.copy() }]
+    }
+    if function.signature.effects.declared == .Val(entries) {
+        return [loop e in entries { e.copy() }]
+    }
+    [String]{}
+}
+
+priv wg_sorted_unique: fn(items: [String]) -> [String] {
+    ^sorted: [loop item in items { item.copy() }]
+    sorted.sort()
+    ^out: [String]{}
+    loop item in sorted {
+        if out.len() == 0 || out[out.len() - 1] != item { out.push(item) }
+    }
+    out
+}
+
+priv wg_collect_serializable: fn(types: [TypeInfo]) -> [String] {
+    codec_markers: [String]{"Encode", "Decode", "Codec", "JSON", "Serde", "CBOR", "TOML", "YAML"}
+    ^names: [String]{}
+    loop ty in types {
+        ^ok: false
+        loop tr in ty.traits {
+            leaf: routing_type_leaf(tr.name)
+            if leaf == "Encode" || leaf == "Decode" { ok = true }
+        }
+        loop m in ty.markers {
+            if codec_markers.contains(routing_type_leaf(m.name)) { ok = true }
+        }
+        loop m in ty.expanded_markers {
+            if codec_markers.contains(routing_type_leaf(m.name)) { ok = true }
+        }
+        if ok && !names.contains(ty.name) { names.push(ty.name.copy()) }
+    }
+    names
+}
+
+priv wg_type_resumable: fn(ty: Type, serializable: [String]) -> Bool {
+    builtin_ok: [String]{"Bool", "String", "Char", "Unit", "Int", "Float", "Float32", "F32", "F64", "Dyn", "JSON", "Date", "DateTime", "ZonedDateTime", "Decimal", "Duration"}
+    if ty.kind == {
+        .Number(_, _) -> true
+        .Builtin -> builtin_ok.contains(routing_type_leaf(ty.name))
+        .Function | .TraitObject -> false
+        .Option | .List | .Shared | .FixedList | .Range | .Quantity -> {
+            loop binding in ty.generic_bindings {
+                if !wg_type_resumable(binding.type, serializable) { return false }
+            }
+            true
+        }
+        .Map -> {
+            if ty.generic_bindings.len() < 2 { return false }
+            routing_type_leaf(ty.generic_bindings[0].type.name) == "String" && wg_type_resumable(ty.generic_bindings[1].type, serializable)
+        }
+        .Result | .Tuple | .Union -> {
+            loop binding in ty.generic_bindings {
+                if !wg_type_resumable(binding.type, serializable) { return false }
+            }
+            true
+        }
+        .Struct | .Enum | .Distinct | .Trait -> {
+            leaf: routing_type_leaf(ty.name)
+            if builtin_ok.contains(leaf) || serializable.contains(leaf) { return true }
+            loop tr in ty.traits {
+                if routing_type_leaf(tr) == "Encode" || routing_type_leaf(tr) == "Decode" { return true }
+            }
+            false
+        }
+    }
+}
+
+priv wg_action_matches: fn(path: String, handler: String, action: WebGraphAction) -> Bool {
+    action.name == path || action.name == handler || action.name == "*" || (path == "/" && action.name == "")
+}
+
+priv wg_marker_route: fn(marker: MarkerInfo) -> [String]? {
+    parts: marker.name.split(".").to_list()
+    if parts.len() < 2 { return None }
+    verb: parts[parts.len() - 1].to_lower()
+    ^texts: [String]{}
+    loop arg in marker.args {
+        texts.push(routing_strip_quotes(arg.value_text.trim()))
+    }
+    if verb == "custom" {
+        if texts.len() != 2 { return None }
+        return Val(texts)
+    }
+    upper: wg_verb(verb) ?? return None
+    if texts.len() != 1 { return None }
+    Val([String]{upper, texts[0].copy()})
+}
+
+priv wg_record_route: fn(routes: ^[WebGraphRoute], spans: ^[WgRouteSpan], route: WebGraphRoute, span: WgRouteSpan) {
+    loop previous in routes {
+        if previous.path == route.path { return }
+        if wg_routes_overlap(previous.path, route.path) && wg_same_precedence(previous.path, route.path) {
+            return
+        }
+    }
+    routes.push(route.copy())
+    spans.push(span)
+}
+
+priv wg_new_route: fn(path: String, handler: String, render: String, override_mode: String?, provenance: String) -> WebGraphRoute {
+    ^mode: "static"
+    ^reason: [String]{}
+    ^ov: String?{None}
+    if override_mode == .Val(m) {
+        mode = m.copy()
+        reason.push("explicit render mode `{m}`")
+        ov = Val(m.copy())
+    }
+    WebGraphRoute{
+        path: path.copy(),
+        handler: handler.copy(),
+        route_identity: wg_route_identity(path, handler),
+        path_params: [WebGraphField]{},
+        search_params: [WebGraphField]{},
+        search_codec: "query",
+        loader: None,
+        pending: None,
+        not_found: None,
+        error: None,
+        precedence: wg_precedence_name(path),
+        render: render.copy(),
+        mode: mode,
+        reason: reason,
+        effects: [String]{},
+        interactive: false,
+        data_loader: None,
+        form: None,
+        cache: "unspecified",
+        override_mode: ov,
+        pending_boundary_id: None,
+        island: None,
+        provenance: provenance.copy(),
+    }
+}
+
+priv wg_extract_projected: fn(round: compiler.Round) -> WgProjected? {
+    ^run_idx: -1
+    loop (idx, f) in round.functions {
+        if f.is_test { skip }
+        if round.entry_module != "" && f.module != round.entry_module { skip }
+        if f.name == "run" && f.identity == "{f.module}.{f.name}" {
+            run_idx = idx
+            break
+        }
+    }
+    if run_idx < 0 { return None }
+    run_fn: round.functions[run_idx]
+    entry_module: run_fn.module.copy()
+    entry_path: run_fn.span.file.copy()
+
+    ^is_app_return: false
+    if run_fn.signature.return_type == .Val(ret) {
+        if routing_type_leaf(ret.name) == "App" { is_app_return = true }
+    }
+    ^found_app: false
+    loop call in run_fn.recorded {
+        m: call.name.text
+        c: call.callee
+        if (m == "app" && call.args.len() == 0 && (c == "app" || c.ends_with(".app"))) || (m == "new" && c.ends_with(".new") && c.contains("app")) || c.ends_with(".App") || c.contains(".App.") {
+            found_app = true
+            break
+        }
+    }
+    if !is_app_return && !found_app { return None }
+
+    ^routes: [WebGraphRoute]{}
+    ^route_spans: [WgRouteSpan]{}
+    ^actions: [WebGraphAction]{}
+    ^action_spans: [WgActionSpan]{}
+    ^mounts: [WebGraphMount]{}
+    ^mount_spans: [WgMountSpan]{}
+    ^roots: [WgRootItem]{}
+    ^conventions: [WgConventionItem]{}
+    ^table_rows: [WgTableRow]{}
+    ^security: [String]{}
+    ^assets: [String]{}
+    ^split: [String]{}
+    ^cache: [String]{}
+    ^a11y: [String]{}
+    ^adapters: [String]{}
+    ^hydration: "dev-overlay"
+    ^image_settings: WebGraphImageSettings{formats: None, widths: None, quality: None, enabled: None}
+    ^current_render: "csr"
+    ^next_override: String?{None}
+
+    loop call in run_fn.recorded {
+        m: call.name.text
+        c: call.callee
+        on_app: c.ends_with(".App") || c.contains(".App.") || c == "App"
+        span: WgRouteSpan{start: call.span.start, end: call.span.end}
+
+        if m == "__convention_route" {
+            path: wg_canonical_path(wg_arg_string_at(call.args, 0) ?? "/")
+            prov: wg_arg_string_at(call.args, 1) ?? ""
+            conventions.push(WgConventionItem{path: path, provenance: prov, start: call.span.start, end: call.span.end})
+            skip
+        }
+        if m == "route" || m == "page" || m == "layout" {
+            path: wg_canonical_path(wg_arg_string_at(call.args, 0) ?? "/")
+            handler: wg_arg_handler_at(call.args, 1) ?? "<dynamic>"
+            ov: next_override.copy()
+            next_override = None
+            table_rows.push(WgTableRow{verb: "GET", address: path.copy(), target: handler.copy(), form: "page", file: "", start: call.span.start, is_convention: false})
+            wg_record_route(^routes, ^route_spans, wg_new_route(path, handler, current_render, ov, "builder"), span)
+            skip
+        }
+        if on_app {
+            if wg_verb(m) == .Val(verb) {
+                addr: wg_arg_string_at(call.args, 0) ?? "<dynamic>"
+                handler: wg_arg_handler_at(call.args, 1) ?? "<closure>"
+                table_rows.push(WgTableRow{verb: verb, address: addr, target: handler, form: "handler", file: "", start: call.span.start, is_convention: false})
+                skip
+            }
+            if m == "custom" {
+                verb: wg_arg_string_at(call.args, 0) ?? "<dynamic>"
+                addr: wg_arg_string_at(call.args, 1) ?? "<dynamic>"
+                handler: wg_arg_handler_at(call.args, 2) ?? "<closure>"
+                table_rows.push(WgTableRow{verb: verb, address: addr, target: handler, form: "handler", file: "", start: call.span.start, is_convention: false})
+                skip
+            }
+            if m == "static_files" {
+                prefix: wg_trim_slashes(wg_arg_string_at(call.args, 0) ?? "<dynamic>")
+                root_dir: wg_arg_string_at(call.args, 1) ?? "<dynamic>"
+                table_rows.push(WgTableRow{verb: "GET", address: "{prefix}/*", target: root_dir, form: "static", file: "", start: call.span.start, is_convention: false})
+                skip
+            }
+            if m == "images" {
+                wg_apply_images_settings(call.args, ^image_settings)
+                skip
+            }
+        }
+        if m == {
+            "action" | "form" | "data" | "loader" -> {
+                ^name: wg_arg_string_at(call.args, 0) ?? m.copy()
+                if m == "loader" {
+                    name = wg_arg_handler_at(call.args, 0) ?? wg_arg_string_at(call.args, 0) ?? m.copy()
+                }
+                handler: wg_arg_handler_at(call.args, 1) ?? "<dynamic>"
+                if m != "loader" {
+                    table_rows.push(WgTableRow{verb: "POST", address: "/actions/{name}", target: handler.copy(), form: "action", file: "", start: call.span.start, is_convention: false})
+                }
+                preload: m == "loader" && wg_arg_labeled_bool(call.args, "preload", 2)
+                contract: wg_contract(round.functions, entry_module, handler)
+                actions.push(WebGraphAction{name: name, handler: handler, kind: m.copy(), preload: preload, contract: contract, provenance: "builder"})
+                action_spans.push(WgActionSpan{start: call.span.start, end: call.span.end})
+                skip
+            }
+            "pending" | "not_found" | "error" -> {
+                handler: wg_arg_handler_at(call.args, 0) ?? "<dynamic>"
+                last: routes.len() - 1
+                if last >= 0 {
+                    if m == {
+                        "pending" -> routes[last].pending = Val(handler)
+                        "not_found" -> routes[last].not_found = Val(handler)
+                        else -> routes[last].error = Val(handler)
+                    }
+                }
+                skip
+            }
+            "mount" -> {
+                if call.type_args.len() > 0 {
+                    mounted_ty: call.type_args[0]
+                    mounted_leaf: routing_type_leaf(mounted_ty.name)
+                    prefix: if call.args.len() >= 2 { wg_trim_slashes(wg_arg_string_at(call.args, 0) ?? "<dynamic>") } else { "" }
+                    if wg_find_type(round.types, mounted_ty.identity) == .Val(ty_idx) {
+                        ty_info: round.types[ty_idx]
+                        loop method in ty_info.methods {
+                            loop marker in method.markers {
+                                mr: wg_marker_route(marker) ?? skip
+                                table_rows.push(WgTableRow{
+                                    verb: mr[0].copy(),
+                                    address: "{prefix}{mr[1]}",
+                                    target: "{mounted_leaf}.{method.name}",
+                                    form: "marked",
+                                    file: marker.span.file.copy(),
+                                    start: marker.span.start,
+                                    is_convention: false,
+                                })
+                            }
+                        }
+                    } else {
+                        table_rows.push(WgTableRow{verb: "", address: prefix, target: if mounted_leaf == "" { "<value>" } else { mounted_leaf }, form: "marked", file: "", start: call.span.start, is_convention: false})
+                    }
+                    skip
+                }
+                ^m_effects: [String]{}
+                ^m_security: [String]{}
+                if wg_arg_string_at(call.args, 2) == .Val(eff) {
+                    if eff != "" { m_effects.push(eff) }
+                }
+                if wg_arg_string_at(call.args, 3) == .Val(sec) {
+                    if sec != "" { m_security.push(sec) }
+                }
+                prefix: wg_arg_string_at(call.args, 0) ?? "/"
+                handler: wg_arg_handler_at(call.args, 1) ?? "<mount>"
+                base: wg_trim_slashes(prefix)
+                table_rows.push(WgTableRow{verb: "GET", address: "{base}/*", target: handler.copy(), form: "mount", file: "", start: call.span.start, is_convention: false})
+                table_rows.push(WgTableRow{verb: "POST", address: "{base}/*", target: handler.copy(), form: "mount", file: "", start: call.span.start, is_convention: false})
+                mounts.push(WebGraphMount{prefix: prefix, handler: handler, effects: m_effects, security: m_security, provenance: "builder"})
+                mount_spans.push(WgMountSpan{start: call.span.start, end: call.span.end})
+                skip
+            }
+            "routes" -> {
+                root: wg_arg_labeled_string(call.args, "from") ?? wg_arg_string_at(call.args, 0) ?? ""
+                if root != "" { roots.push(WgRootItem{root: root, start: call.span.start, end: call.span.end}) }
+                skip
+            }
+            "csr" | "ssr" | "ssg" | "stream" | "streaming" | "island" -> {
+                legacy: if m == "streaming" { "stream" } else { m.copy() }
+                current_render = legacy.copy()
+                next_override = wg_mode_parse(legacy)
+                skip
+            }
+            "render" -> {
+                spelled: wg_arg_string_at(call.args, 0) ?? wg_arg_handler_at(call.args, 0) ?? ""
+                if wg_mode_parse(spelled) == .Val(mode) {
+                    legacy: wg_legacy_mode(mode)
+                    current_render = legacy.copy()
+                    next_override = Val(mode.copy())
+                    last: routes.len() - 1
+                    if last >= 0 {
+                        routes[last].render = legacy
+                        routes[last].mode = mode.copy()
+                        routes[last].reason = [String]{"explicit render mode `{mode}`"}
+                        routes[last].override_mode = Val(mode)
+                        routes[last].cache = "unspecified"
+                    }
+                }
+                skip
+            }
+            "cache" -> {
+                if wg_arg_string_at(call.args, 1) == .Val(policy) {
+                    last: routes.len() - 1
+                    if last >= 0 && wg_arg_string_at(call.args, 0) == .Val(target) && target == routes[last].path {
+                        if wg_cache_parse(policy) == .Val(c_val) { routes[last].cache = c_val }
+                    }
+                    cache.push(policy)
+                } else if wg_arg_string_at(call.args, 0) == .Val(policy) {
+                    cache.push(policy)
+                }
+                skip
+            }
+            "hydration_release" -> {
+                hydration = "release-keep-server"
+                skip
+            }
+            "hydration_dev" -> {
+                hydration = "dev-overlay"
+                skip
+            }
+            "security" | "assets" | "split" | "code_split" | "a11y" | "adapter" -> {
+                val: wg_arg_string_at(call.args, 0) ?? skip
+                if m == "assets" && assets.len() == 0 {
+                    table_rows.push(WgTableRow{verb: "GET", address: "/assets/*", target: val.copy(), form: "static", file: "", start: call.span.start, is_convention: false})
+                }
+                if m == {
+                    "security" -> security.push(val)
+                    "assets" -> assets.push(val)
+                    "split" | "code_split" -> split.push(val)
+                    "a11y" -> a11y.push(val)
+                    "adapter" -> adapters.push(val)
+                    else -> {}
+                }
+                skip
+            }
+            else -> {}
+        }
+    }
+
+    // Expand convention routes using the render mode in force at the end of `run`.
+    loop conv in conventions {
+        ^rel: conv.provenance.copy()
+        loop root_item in roots {
+            prefix: "{root_item.root}/"
+            if rel.starts_with(prefix) {
+                rel = rel.slice(prefix.len(), rel.len())
+                break
+            }
+        }
+        stem: if rel.ends_with(".jet") { rel.slice(0, rel.len() - 4) } else { rel }
+        handler: stem.replace("/", "_").replace("\\", "_").replace("[", "_").replace("]", "_")
+        wg_record_route(^routes, ^route_spans, wg_new_route(conv.path, handler, current_render, next_override, conv.provenance), WgRouteSpan{start: conv.start, end: conv.end})
+        table_rows.push(WgTableRow{verb: "GET", address: conv.path.copy(), target: "page", form: "page", file: conv.provenance.copy(), start: 0, is_convention: true})
+    }
+
+    // Attach route loaders & path/search inputs.
+    loop index in 0..<routes.len() {
+        path: routes[index].path.copy()
+        handler: routes[index].handler.copy()
+        ^loader_idx: -1
+        loop (a_idx, action) in actions {
+            if (action.kind == "loader" || action.kind == "data") && wg_action_matches(path, handler, action) {
+                loader_idx = a_idx
+            }
+        }
+        if loader_idx >= 0 {
+            action: actions[loader_idx]
+            data_type: if action.contract.output == "" { "Unit" } else { action.contract.output.copy() }
+            dep: if action.name == "" { action.handler.copy() } else { action.name.copy() }
+            routes[index].loader = Val(WebGraphLoader{
+                handler: action.handler.copy(),
+                data_type: data_type,
+                dependency: dep,
+                preload: action.preload,
+                cache_identity: routes[index].route_identity.copy(),
+            })
+        }
+        if wg_find_route_function(round.functions, entry_module, routes[index]) == .Val(fn_idx) {
+            handler_fn: round.functions[fn_idx]
+            ^used: [Int]{}
+            loop part in wg_route_parts(path) {
+                if part.kind == 0 { skip }
+                loop (p_idx, param) in handler_fn.signature.params {
+                    if param.name != part.name || used.contains(p_idx) { skip }
+                    used.push(p_idx)
+                    def_val: if param.default == .Val(d) { d.literal.copy() } else { None }
+                    routes[index].path_params.push(WebGraphField{
+                        name: param.name.copy(),
+                        ty: param.type.name.copy(),
+                        codec: wg_route_codec(param.type),
+                        required: true,
+                        default: def_val,
+                    })
+                    break
+                }
+            }
+            loop (p_idx, param) in handler_fn.signature.params {
+                if used.contains(p_idx) || param.name == "data" || param.name == "self" { skip }
+                base_name: wg_type_base_name(param.type)
+                ^found_struct: Int?{None}
+                if param.type.kind == .Struct || (param.type.kind == .Option && param.type.generic_bindings.len() > 0 && param.type.generic_bindings[0].type.kind == .Struct) {
+                    found_struct = wg_find_type(round.types, base_name)
+                }
+                if found_struct == None && param.name != "search" && param.name != "query" { skip }
+                if found_struct == .Val(ty_idx) {
+                    ^s_fields: [WebGraphField]{}
+                    loop f in round.types[ty_idx].fields {
+                        def_val: if f.default == .Val(d) { d.literal.copy() } else { None }
+                        s_fields.push(WebGraphField{
+                            name: f.name.copy(),
+                            ty: f.type.name.copy(),
+                            codec: wg_route_codec(f.type),
+                            required: !wg_type_is_option(f.type) && f.default == None,
+                            default: def_val,
+                        })
+                    }
+                    routes[index].search_params = s_fields
+                    routes[index].search_codec = "json"
+                } else {
+                    def_val: if param.default == .Val(d) { d.literal.copy() } else { None }
+                    routes[index].search_params = [WebGraphField]{WebGraphField{
+                        name: param.name.copy(),
+                        ty: param.type.name.copy(),
+                        codec: wg_route_codec(param.type),
+                        required: !wg_type_is_option(param.type) && param.default == None,
+                        default: def_val,
+                    }}
+                }
+                break
+            }
+        }
+    }
+
+    // Sort routes by precedence (keeping spans paired).
+    ^entries: [WgRouteEntry]{}
+    loop i in 0..<routes.len() {
+        entries.push(WgRouteEntry{route: routes[i].copy(), span: route_spans[i].copy()})
+    }
+    entries.sort_by(fn(l: WgRouteEntry, r: WgRouteEntry) {
+        (wg_static_parts(r.route.path) <=> wg_static_parts(l.route.path))
+            .then(wg_route_parts(r.route.path).len() <=> wg_route_parts(l.route.path).len())
+            .then(l.route.path <=> r.route.path)
+            .then(l.route.handler <=> r.route.handler)
+    })
+    ^sorted_routes: [WebGraphRoute]{}
+    ^sorted_spans: [WgRouteSpan]{}
+    loop item in entries {
+        sorted_routes.push(item.route.copy())
+        sorted_spans.push(item.span.copy())
+    }
+    routes = sorted_routes
+    route_spans = sorted_spans
+
+    // Compute render facts, island captures, and pending boundary IDs.
+    runtime_roots: [String]{"DB", "FS", "Net", "IO", "Time", "Rand", "Env", "Exec", "Secret"}
+    serializable: wg_collect_serializable(round.types)
+    ^policy_cache: String?{None}
+    loop policy in cache {
+        if wg_cache_parse(policy) == .Val(c_val) { policy_cache = Val(c_val) }
+    }
+    loop index in 0..<routes.len() {
+        path: routes[index].path.copy()
+        handler: routes[index].handler.copy()
+        handler_idx: wg_find_function(round.functions, entry_module, handler)
+        ^effects: [String]{}
+        ^captures_from: [Int]{}
+        if handler_idx == .Val(h_idx) {
+            loop row in wg_function_effects(round.functions[h_idx]) { effects.push(row) }
+            captures_from.push(h_idx)
+        }
+        ^loader: String?{None}
+        ^form: String?{None}
+        loop action in actions {
+            if !wg_action_matches(path, handler, action) { skip }
+            is_form: action.kind == "form" || action.kind == "action"
+            if action.kind == "data" || action.kind == "loader" { loader = Val(action.handler.copy()) }
+            if is_form { form = Val(action.handler.copy()) }
+            if wg_find_function(round.functions, entry_module, action.handler) == .Val(a_fn_idx) {
+                loop row in wg_function_effects(round.functions[a_fn_idx]) { effects.push(row) }
+                if is_form { captures_from.push(a_fn_idx) }
+            }
+        }
+        effects = wg_sorted_unique(effects)
+        ^browser: false
+        ^runtime: false
+        loop row in effects {
+            root: row.split(".").to_list()[0].copy()
+            if root == "Browser" { browser = true }
+            if runtime_roots.contains(root) { runtime = true }
+        }
+        ^reactive: false
+        if handler_idx == .Val(h_idx) {
+            hf: round.functions[h_idx]
+            if hf.web_bucket == "JS" { browser = true }
+            reactive = hf.is_reactive
+        }
+        interactive: browser || reactive || form != None
+        derived: if {
+            browser -> "client"
+            interactive -> "server+island"
+            loader != None -> "server+stream"
+            runtime -> "server"
+            else -> "static"
+        }
+        ov: routes[index].override_mode.copy()
+        mode: ov ?? derived
+        ^reason: [String]{}
+        if ov == .Val(explicit) {
+            reason.push("explicit render mode `{explicit}`")
+        } else {
+            if browser { reason.push("handler `{handler}` reaches Browser") }
+            if reactive { reason.push("handler `{handler}` is reactive") }
+            if loader == .Val(name) { reason.push("loader `{name}` supplies runtime data") }
+            if form == .Val(name) { reason.push("form/action `{name}` adds interactivity") }
+            if runtime && loader == None {
+                reason.push("handler `{handler}` reaches runtime effect(s): {effects.join(", ")}")
+            }
+            if reason.len() == 0 {
+                reason.push("handler `{handler}` has no runtime data or interactivity")
+            }
+        }
+        if routes[index].cache == "unspecified" && policy_cache == .Val(c_val) {
+            routes[index].cache = c_val
+        }
+        island_mode: mode == "server+island" || mode == "client"
+        if interactive || island_mode {
+            ^captures: [WebGraphCapture]{}
+            loop fn_i in captures_from {
+                loop param in round.functions[fn_i].signature.params {
+                    if param.name == "self" { skip }
+                    ^known: false
+                    loop cap in captures {
+                        if cap.name == param.name { known = true }
+                    }
+                    if !known {
+                        captures.push(WebGraphCapture{
+                            name: param.name.copy(),
+                            ty: param.type.name.copy(),
+                            serializable: wg_type_resumable(param.type, serializable),
+                        })
+                    }
+                }
+            }
+            captures.sort_by(fn(l: WebGraphCapture, r: WebGraphCapture) { l.name <=> r.name })
+            ^all_ok: true
+            loop cap in captures {
+                if !cap.serializable { all_ok = false }
+            }
+            routes[index].island = Val(WebGraphIsland{
+                identity: wg_island_identity(path, handler),
+                captures: captures,
+                serializable: all_ok,
+            })
+        }
+        if mode == "server+stream" || mode == "server+island" {
+            routes[index].pending_boundary_id = Val(wg_pending_boundary_id(path, handler))
+        }
+        routes[index].mode = mode
+        routes[index].reason = reason
+        routes[index].effects = effects
+        routes[index].interactive = interactive || island_mode
+        routes[index].data_loader = loader
+        routes[index].form = form
+    }
+
+    // Collect queries, stores, forms, and images across all user functions.
+    ^raw_queries: [WebGraphQuery]{}
+    ^raw_stores: [WebGraphStore]{}
+    ^raw_forms: [WebGraphForm]{}
+    ^raw_images: [WebGraphImage]{}
+    loop function in round.functions {
+        if function.is_test { skip }
+        source: function.name.copy()
+        loop call in function.recorded {
+            m: call.name.text
+            c: call.callee
+            if (m == "load" || m == "watch") && c.contains("query") {
+                ^key: ""
+                ^footprint: ""
+                if m == "load" {
+                    key = wg_arg_string_at(call.args, 0) ?? ""
+                    footprint = wg_arg_string_at(call.args, 1) ?? ""
+                } else {
+                    if wg_arg_string_at(call.args, 0) == .Val(named) {
+                        key = named.copy()
+                        footprint = "ext:{named}"
+                    }
+                }
+                if key.trim() != "" && footprint.trim() != "" {
+                    raw_queries.push(WebGraphQuery{key: key, footprint: footprint, source: source.copy(), kind: m.copy()})
+                }
+            }
+            if (m == "new" || m == "with_history") && c.contains("store") {
+                if wg_arg_string_at(call.args, 0) == .Val(store_name) {
+                    if store_name.trim() != "" {
+                        kind: if m == "with_history" { "with_history" } else { "default" }
+                        ^limit: "default"
+                        if m == "with_history" {
+                            limit = if wg_arg_int_at(call.args, 2) == .Val(n) { "{n}" } else { "<dynamic>" }
+                        }
+                        raw_stores.push(WebGraphStore{name: store_name, source: source.copy(), kind: kind, history_limit: limit})
+                    }
+                }
+            }
+            if m == "__web_form" && call.args.len() >= 2 {
+                model: wg_arg_string_at(call.args, 0) ?? ""
+                action: wg_arg_string_at(call.args, 1) ?? ""
+                if model != "" && action != "" {
+                    if wg_find_type(round.types, model) == .Val(ty_idx) {
+                        fields: [loop f in round.types[ty_idx].fields { wg_form_field_from_info(f) }]
+                        raw_forms.push(WebGraphForm{
+                            model: model,
+                            action: action.copy(),
+                            fields: fields,
+                            contract: wg_contract(round.functions, entry_module, action),
+                            provenance: source.copy(),
+                        })
+                    }
+                }
+            }
+            if m == "image" && (c == "image" || c.ends_with(".image")) {
+                if wg_arg_string_at(call.args, 0) == .Val(img_src) {
+                    raw_images.push(WebGraphImage{source: img_src, provenance: source.copy()})
+                }
+            }
+        }
+    }
+
+    raw_queries.sort_by(fn(l: WebGraphQuery, r: WebGraphQuery) { (l.key <=> r.key).then(l.footprint <=> r.footprint).then(l.source <=> r.source).then(l.kind <=> r.kind) })
+    ^queries: [WebGraphQuery]{}
+    loop q in raw_queries {
+        last: queries.len() - 1
+        if last >= 0 && queries[last].key == q.key && queries[last].footprint == q.footprint && queries[last].source == q.source && queries[last].kind == q.kind { skip }
+        queries.push(q)
+    }
+    raw_stores.sort_by(fn(l: WebGraphStore, r: WebGraphStore) { (l.name <=> r.name).then(l.source <=> r.source).then(l.kind <=> r.kind).then(l.history_limit <=> r.history_limit) })
+    ^stores: [WebGraphStore]{}
+    loop s in raw_stores {
+        last: stores.len() - 1
+        if last >= 0 && stores[last].name == s.name && stores[last].source == s.source && stores[last].kind == s.kind && stores[last].history_limit == s.history_limit { skip }
+        stores.push(s)
+    }
+    ^forms: [WebGraphForm]{}
+    loop f in raw_forms {
+        ^seen: false
+        loop earlier in forms {
+            if earlier.model == f.model && earlier.action == f.action && earlier.provenance == f.provenance { seen = true }
+        }
+        if !seen { forms.push(f.copy()) }
+    }
+    forms.sort_by(fn(l: WebGraphForm, r: WebGraphForm) { (l.model <=> r.model).then(l.action <=> r.action).then(l.provenance <=> r.provenance) })
+    raw_images.sort_by(fn(l: WebGraphImage, r: WebGraphImage) { (l.source <=> r.source).then(l.provenance <=> r.provenance) })
+    ^images: [WebGraphImage]{}
+    loop img in raw_images {
+        last: images.len() - 1
+        if last >= 0 && images[last].source == img.source && images[last].provenance == img.provenance { skip }
+        images.push(img)
+    }
+
+    routes_from: [loop r in roots { r.root.copy() }]
+    graph: WebGraph{
+        entry: entry_path,
+        hydration: hydration,
+        routes: routes,
+        actions: actions,
+        forms: forms,
+        queries: queries,
+        stores: stores,
+        mounts: mounts,
+        routes_from: routes_from,
+        security: security,
+        assets: assets,
+        split: split,
+        cache: cache,
+        a11y: a11y,
+        adapters: adapters,
+        images: images,
+        image_settings: image_settings,
+        table: [WebGraphRouteRow]{},
+    }
+    Val(WgProjected{
+        graph: graph,
+        route_spans: route_spans,
+        action_spans: action_spans,
+        mount_spans: mount_spans,
+        roots: roots,
+        table_rows: table_rows,
+    })
+}
+
+priv wg_image_settings_text: fn(settings: WebGraphImageSettings) -> String {
+    formats: if settings.formats == .Val(names) { names.join(",") } else { "default" }
+    widths: if settings.widths == .Val(nums) { ([loop n in nums { "{n}" }]).join(",") } else { "default" }
+    quality: if settings.quality == .Val(q) { "{q}" } else { "default" }
+    enabled: if settings.enabled == .Val(flag) { "{flag}" } else { "default" }
+    "formats={formats} widths={widths} quality={quality} enabled={enabled}"
+}
+
+priv wg_render_lines: fn(graph: WebGraph) -> [String] {
+    ^lines: [String]{
+        "web application graph — {graph.entry}",
+        "hydration: {graph.hydration} (shared IR: true)",
+    }
+    loop route in graph.routes {
+        lines.push("  {route.path} [{route.mode}] -> {route.handler} ({route.provenance})")
+        path_parts: [loop f in route.path_params { "{f.name}:{f.ty}" }]
+        search_parts: [loop f in route.search_params { "{f.name}:{f.ty}" }]
+        ^loader_str: ""
+        if route.loader == .Val(given) {
+            loader_str = " loader={given.handler} data={given.data_type} preload={given.preload} cache={given.cache_identity}"
+        }
+        lines.push("    route-contract: identity={route.route_identity} precedence={route.precedence} path=[{path_parts.join(",")}] search=[{search_parts.join(",")}] codec={route.search_codec}{loader_str} boundaries=pending:{route.pending ?? "-"} not_found:{route.not_found ?? "-"} error:{route.error ?? "-"}")
+        reason: if route.reason.len() == 0 { "unspecified" } else { route.reason.join("; ") }
+        ^facts: "    render-facts: mode={route.mode} reason={reason} effects=[{route.effects.join(",")}] cache={route.cache}"
+        if route.pending_boundary_id == .Val(id) { facts = "{facts} pending_boundary_id={id}" }
+        if route.island == .Val(given) { facts = "{facts} island={given.identity} hydration=immediate" }
+        lines.push(facts)
+    }
+    loop action in graph.actions {
+        contract: action.contract
+        lines.push("  action {action.name} ({action.kind}) -> {action.handler} input={contract.input} output={contract.output} error={contract.error} endpoint=/actions/{action.name} method=POST csrf=same-origin effects=[{contract.effects.join(",")}] middleware=[{contract.middleware.join(",")}] ({action.provenance})")
+    }
+    loop form in graph.forms {
+        contract: form.contract
+        fields: [loop field in form.fields { if field.required { "{field.name}:{field.ty}" } else { "{field.name}:{field.ty}?" } }]
+        lines.push("  form {form.model} model={form.model} action={form.action} input={contract.input} output={contract.output} error={contract.error} endpoint=/actions/{form.action} method=POST csrf=same-origin fields=[{fields.join(",")}] effects=[{contract.effects.join(",")}] middleware=[{contract.middleware.join(",")}] ({form.provenance})")
+    }
+    loop query in graph.queries {
+        lines.push("  query {query.key} ({query.kind}) footprint={query.footprint} source={query.source}")
+    }
+    loop store in graph.stores {
+        lines.push("  store {store.name} ({store.kind}) history_limit={store.history_limit} source={store.source}")
+    }
+    loop mount in graph.mounts {
+        lines.push("  mount {mount.prefix} -> {mount.handler} effects={mount.effects.join(",")} security={mount.security.join(",")} ({mount.provenance})")
+    }
+    loop root in graph.routes_from { lines.push("  routes(from: {root})") }
+    if graph.security.len() > 0 { lines.push("  security: {graph.security.join(", ")}") }
+    if graph.assets.len() > 0 { lines.push("  assets: {graph.assets.join(", ")}") }
+    if graph.split.len() > 0 { lines.push("  split: {graph.split.join(", ")}") }
+    if graph.cache.len() > 0 { lines.push("  cache: {graph.cache.join(", ")}") }
+    if graph.a11y.len() > 0 { lines.push("  a11y: {graph.a11y.join(", ")}") }
+    if graph.adapters.len() > 0 { lines.push("  adapters: {graph.adapters.join(", ")}") }
+    loop image in graph.images { lines.push("  image {image.source} ({image.provenance})") }
+    if graph.images.len() > 0 { lines.push("  images: {wg_image_settings_text(graph.image_settings)}") }
+    lines
+}
+
+priv wg_routes_data_json: fn(projected: WgProjected) -> String {
+    rows: [loop row in projected.table_rows {
+        "{{\"verb\":{web_graph_json_quote(row.verb)},\"address\":{web_graph_json_quote(row.address)},\"target\":{web_graph_json_quote(row.target)},\"form\":{web_graph_json_quote(row.form)},\"file\":{web_graph_json_quote(row.file)},\"start\":{row.start},\"is_convention\":{web_graph_json_bool(row.is_convention)}}}"
+    }]
+    "{{\"has_graph\":true,\"entry\":{web_graph_json_quote(projected.graph.entry)},\"rows\":[{rows.join(",")}]}}"
+}
+
+priv wg_expand_data_json: fn(projected: WgProjected) -> String {
+    graph: projected.graph
+    lines: wg_render_lines(graph)
+    routes: [loop (idx, r) in graph.routes {
+        sp: projected.route_spans[idx]
+        "{{\"path\":{web_graph_json_quote(r.path)},\"handler\":{web_graph_json_quote(r.handler)},\"render\":{web_graph_json_quote(r.render)},\"provenance\":{web_graph_json_quote(r.provenance)},\"start\":{sp.start},\"end\":{sp.end}}}"
+    }]
+    actions: [loop (idx, a) in graph.actions {
+        sp: projected.action_spans[idx]
+        "{{\"name\":{web_graph_json_quote(a.name)},\"handler\":{web_graph_json_quote(a.handler)},\"kind\":{web_graph_json_quote(a.kind)},\"provenance\":{web_graph_json_quote(a.provenance)},\"start\":{sp.start},\"end\":{sp.end}}}"
+    }]
+    mounts: [loop (idx, m) in graph.mounts {
+        sp: projected.mount_spans[idx]
+        "{{\"prefix\":{web_graph_json_quote(m.prefix)},\"handler\":{web_graph_json_quote(m.handler)},\"effects\":{web_graph_json_str_array(m.effects)},\"security\":{web_graph_json_str_array(m.security)},\"provenance\":{web_graph_json_quote(m.provenance)},\"start\":{sp.start},\"end\":{sp.end}}}"
+    }]
+    roots: [loop rt in projected.roots {
+        "{{\"root\":{web_graph_json_quote(rt.root)},\"start\":{rt.start},\"end\":{rt.end}}}"
+    }]
+    policy_json: "{{\"security\":{web_graph_json_str_array(graph.security)},\"assets\":{web_graph_json_str_array(graph.assets)},\"split\":{web_graph_json_str_array(graph.split)},\"cache\":{web_graph_json_str_array(graph.cache)},\"a11y\":{web_graph_json_str_array(graph.a11y)},\"adapters\":{web_graph_json_str_array(graph.adapters)}}}"
+    images_json: [loop img in graph.images {
+        "{{\"source\":{web_graph_json_quote(img.source)},\"provenance\":{web_graph_json_quote(img.provenance)}}}"
+    }]
+    "{{\"has_graph\":true,\"entry\":{web_graph_json_quote(graph.entry)},\"hydration\":{web_graph_json_quote(graph.hydration)},\"lines\":{web_graph_json_str_array(lines)},\"routes\":[{routes.join(",")}],\"actions\":[{actions.join(",")}],\"mounts\":[{mounts.join(",")}],\"routes_from\":[{roots.join(",")}],\"policy\":{policy_json},\"images\":[{images_json.join(",")}],\"image_settings\":{web_graph_image_settings_json(graph.image_settings)}}}"
+}
+
+/// On-demand settled CLI projection for `jet explain --web-graph`
+/// (`"web-graph-text"` / `"web-graph-json"`), `jet explain --routes`
+/// (`"routes-data"`), and `jet inspect expand --lens web` (`"expand-web-data"`).
+priv web_graph_project_round: fn(round: compiler.Round, mode: String) -> String {
+    projected: wg_extract_projected(round)
+    if projected == None {
+        if mode == {
+            "web-graph-json" -> return "{{\"schema\":\"jet.status/v1\",\"action\":\"inspect.web\",\"ok\":true,\"reports\":[],\"web_app\":null}}\n"
+            "web-graph-text" -> return "(none)\n"
+            "routes-data" -> return "{{\"has_graph\":false,\"entry\":\"\",\"rows\":[]}}"
+            "expand-web-data" -> return "{{\"has_graph\":false}}"
+            else -> return "(none)\n"
+        }
+    }
+    found: projected
+    if mode == {
+        "web-graph-json" -> "{{\"schema\":\"jet.status/v1\",\"action\":\"inspect.web\",\"ok\":true,\"reports\":[],\"web_app\":{web_graph_to_json(found.graph)}}}\n"
+        "web-graph-text" -> {
+            lines: wg_render_lines(found.graph)
+            "{lines.join("\n")}\n"
+        }
+        "routes-data" -> wg_routes_data_json(found)
+        "expand-web-data" -> wg_expand_data_json(found)
+        else -> {
+            lines: wg_render_lines(found.graph)
+            "{lines.join("\n")}\n"
+        }
+    }
+}
+
+// ---- Tests ----------------------------------------------------------------
+
+#Test("app_route_file_address normalizes convention paths with exact AppSource parity") {
+    assert_eq(app_route_file_address("index.jet").path, "/")
+    assert_eq(app_route_file_address("page.jet").path, "/")
+    assert_eq(app_route_file_address("Blog/index.jet").path, "/blog")
+    assert_eq(app_route_file_address("UserProfile/page.jet").path, "/user-profile")
+    assert_eq(app_route_file_address("HTTPHeader.jet").path, "/http-header")
+    assert_eq(app_route_file_address("sitemap.xml.jet").path, "/sitemap.xml")
+    assert_eq(app_route_file_address("Orders/[OrderId].jet").path, "/orders/:order_id")
+    assert_eq(app_route_file_address("Orders/[OrderId]/Items/[LineNo]/page.jet").path, "/orders/:order_id/items/:line_no")
+
+    // Malformed bracket parts report bad_part.
+    assert_eq(app_route_file_address("Orders/pre[id].jet").bad_part, Val("pre[id]"))
+    assert_eq(app_route_file_address("Orders/[].jet").bad_part, Val("[]"))
+    assert_eq(app_route_file_address("Orders/[bad-id].jet").bad_part, Val("[bad-id]"))
+
+    // Convention findings check opt-outs, missing pages, malformed parts, and duplicates.
+    findings: app_route_convention_findings([AppRouteFileEntry]{
+        AppRouteFileEntry{path: "_helpers.jet", has_page: false},
+        AppRouteFileEntry{path: "about.jet", has_page: false},
+        AppRouteFileEntry{path: "Orders/[bad-id].jet", has_page: true},
+        AppRouteFileEntry{path: "Blog/index.jet", has_page: true},
+        AppRouteFileEntry{path: "Blog/page.jet", has_page: true},
+    })
+    assert_eq(findings.len(), 3)
+    assert_eq(findings[0].code, "E2806")
+    assert_eq(findings[1].code, "E2805")
+    assert_eq(findings[2].code, "E2804")
+}
+
+#Test("app_cron_error validates 5-field cron lines and rejects malformed schedules") {
+    assert_eq(app_cron_error("* * * * *"), String?{None})
+    assert_eq(app_cron_error("*/15 0-23/2 1,15 1-12 0-7"), String?{None})
+    assert_eq(app_cron_error("0 9 * * 1-5"), String?{None})
+
+    assert(app_cron_error("* * * *") != None)
+    assert(app_cron_error("60 * * * *") != None)
+    assert(app_cron_error("* 24 * * *") != None)
+    assert(app_cron_error("* * 0 * *") != None)
+    assert(app_cron_error("* * * 13 *") != None)
+    assert(app_cron_error("* * * * 8") != None)
+    assert(app_cron_error("*/0 * * * *") != None)
+    assert(app_cron_error("10-5 * * * *") != None)
+}
+
+#Test("screen state validation, address expansion, head tags, and sitemap XML") {
+    assert_eq(app_screen_validate_state("/orders/:id", [String]{"id", "tab"}, [String]{"tab"}), String?{None})
+    assert(app_screen_validate_state("/orders/:id", [String]{"id", "missing"}, [String]{}) != None)
+    assert(app_screen_validate_state("/orders/:tab", [String]{"tab"}, [String]{"tab"}) != None)
+
+    url: app_address_expand("/orders/:id", [String:String]{"id": "42"}, [String:String]{"tab": "items", "page": "2"}) ?? panic("expected url")
+    assert_eq(url, "/orders/42?page=2&tab=items")
+    assert_eq(app_address_expand("/orders/:id", [String:String]{}, [String:String]{}), String?{None})
+
+    head: app_head_tags("Orders <All>", Val("Review & ship"), Val("https://example.com/orders"))
+    assert(head.contains("<title>Orders &lt;All&gt;</title>"))
+    assert(head.contains("Review &amp; ship"))
+    assert(head.contains("rel=\"canonical\""))
+
+    xml: app_sitemap_xml([String]{"https://example.com/", "https://example.com/about"})
+    assert(xml.contains("<urlset"))
+    assert(xml.contains("<loc>https://example.com/about</loc>"))
+}
+
+#Test("settled cross-route validator detects E2805, E2810, E2814, E2819, E2820, and E2821") {
+    empty_round: compiler.Round{
+        round: 1,
+        program: compiler.CheckedProgram{declarations: [compiler.Declaration]{}},
+        new_items: [compiler.Declaration]{},
+        functions: [FunctionInfo]{},
+        types: [TypeInfo]{},
+    }
+    assert_eq(app_routing_validate_settled(empty_round).len(), 0)
+
+    service_type: AppRoutingSettledType{
+        index: 0,
+        name: "Billing",
+        identity: "main.Billing",
+        markers: [AppRoutingSettledMarker]{},
+        fields: [AppRoutingSettledField]{},
+        methods: [AppRoutingSettledMethod]{
+            AppRoutingSettledMethod{
+                index: 0,
+                name: "on_stripe",
+                markers: [AppRoutingSettledMarker]{
+                    AppRoutingSettledMarker{
+                        name: "App.Webhook",
+                        identity: "app.Webhook",
+                        args: [AppRoutingSettledMarkerArg]{AppRoutingSettledMarkerArg{name: "key", value_text: "\"missing_key\""}},
+                    },
+                    AppRoutingSettledMarker{
+                        name: "App.Public",
+                        identity: "app.Public",
+                        args: [AppRoutingSettledMarkerArg]{},
+                    },
+                },
+            },
+            AppRoutingSettledMethod{
+                index: 1,
+                name: "nightly",
+                markers: [AppRoutingSettledMarker]{
+                    AppRoutingSettledMarker{
+                        name: "App.Every",
+                        identity: "app.Every",
+                        args: [AppRoutingSettledMarkerArg]{AppRoutingSettledMarkerArg{name: "", value_text: "\"99 * * * *\""}},
+                    },
+                },
+            },
+        },
+    }
+
+    entry_fn: AppRoutingSettledFunction{
+        index: 0,
+        name: "run",
+        module_name: "main",
+        identity: "main.run",
+        effects: [String]{},
+        param_names: [String]{},
+        param_types: [String]{},
+        return_type: "App",
+        markers: [AppRoutingSettledMarker]{},
+        recorded: [AppRoutingSettledCall]{
+            AppRoutingSettledCall{
+                callee: "app.App.screen",
+                method: "screen",
+                type_args: [String]{"main.OrderScreen"},
+                arg_texts: [String]{"\"/orders/:id\"", "order_view"},
+                arg_types: [String]{"String", "Fn"},
+                arg_labels: [String]{"", ""},
+                arg_is_function: [Bool]{false, true},
+                arg_fn_names: [String]{"", "order_view"},
+                file: "main.jet",
+                start: 10,
+            },
+            AppRoutingSettledCall{
+                callee: "app.App.screen",
+                method: "screen",
+                type_args: [String]{"main.OrderScreen"},
+                arg_texts: [String]{"\"/dup/:id\"", "order_view"},
+                arg_types: [String]{"String", "Fn"},
+                arg_labels: [String]{"", ""},
+                arg_is_function: [Bool]{false, true},
+                arg_fn_names: [String]{"", "order_view"},
+                file: "main.jet",
+                start: 20,
+            },
+            AppRoutingSettledCall{
+                callee: "app.App.route",
+                method: "route",
+                type_args: [String]{},
+                arg_texts: [String]{"\"/dyn\"", "dynamic_fn"},
+                arg_types: [String]{"String", "Fn"},
+                arg_labels: [String]{"", ""},
+                arg_is_function: [Bool]{false, false},
+                arg_fn_names: [String]{"", ""},
+                file: "main.jet",
+                start: 30,
+            },
+            AppRoutingSettledCall{
+                callee: "app.url_of",
+                method: "url_of",
+                type_args: [String]{"main.OrderScreen"},
+                arg_texts: [String]{"OrderScreen"},
+                arg_types: [String]{"main.OrderScreen"},
+                arg_labels: [String]{""},
+                arg_is_function: [Bool]{false},
+                arg_fn_names: [String]{""},
+                file: "main.jet",
+                start: 40,
+            },
+            AppRoutingSettledCall{
+                callee: "app.go",
+                method: "go",
+                type_args: [String]{"main.MissingScreen"},
+                arg_texts: [String]{"MissingScreen"},
+                arg_types: [String]{"main.MissingScreen"},
+                arg_labels: [String]{""},
+                arg_is_function: [Bool]{false},
+                arg_fn_names: [String]{""},
+                file: "main.jet",
+                start: 50,
+            },
+        },
+    }
+
+    findings: app_routing_findings([AppRoutingSettledType]{service_type}, [AppRoutingSettledFunction]{entry_fn})
+    codes: [loop f in findings { f.code.copy() }]
+    assert(codes.contains("E2814"))
+    assert(codes.contains("E2819"))
+    assert(codes.contains("E2805"))
+    assert(codes.contains("E2820"))
+    assert(codes.contains("E2810"))
+    assert(codes.contains("E2821"))
+    assert_eq(findings.len(), 6)
+}
+
+#Test("web-graph JSON builder emits canonical web_app JSON, route table JSON, and text lines") {
+    form_type: AppRoutingSettledType{
+        index: 0,
+        name: "Checkout",
+        identity: "main.Checkout",
+        markers: [AppRoutingSettledMarker]{
+            AppRoutingSettledMarker{name: "Web.Form", identity: "core.web.Form", args: [AppRoutingSettledMarkerArg]{}},
+        },
+        fields: [AppRoutingSettledField]{
+            AppRoutingSettledField{name: "email", type_name: "String", is_optional: false, default_literal: None},
+            AppRoutingSettledField{name: "qty", type_name: "Int", is_optional: true, default_literal: Val("1")},
+        },
+        methods: [AppRoutingSettledMethod]{},
+    }
+    service_type: AppRoutingSettledType{
+        index: 1,
+        name: "Orders",
+        identity: "main.Orders",
+        markers: [AppRoutingSettledMarker]{},
+        fields: [AppRoutingSettledField]{},
+        methods: [AppRoutingSettledMethod]{
+            AppRoutingSettledMethod{
+                index: 0,
+                name: "submit",
+                markers: [AppRoutingSettledMarker]{
+                    AppRoutingSettledMarker{name: "App.SignedIn", identity: "app.SignedIn", args: [AppRoutingSettledMarkerArg]{}},
+                },
+            },
+        },
+    }
+    handler_fn: AppRoutingSettledFunction{
+        index: 0,
+        name: "show_order",
+        module_name: "main",
+        identity: "main.show_order",
+        effects: [String]{"DB"},
+        param_names: [String]{"id"},
+        param_types: [String]{"String"},
+        return_type: "String",
+        markers: [AppRoutingSettledMarker]{},
+        recorded: [AppRoutingSettledCall]{},
+    }
+    run_fn: AppRoutingSettledFunction{
+        index: 1,
+        name: "run",
+        module_name: "main",
+        identity: "main.run",
+        effects: [String]{},
+        param_names: [String]{},
+        param_types: [String]{},
+        return_type: "App",
+        markers: [AppRoutingSettledMarker]{},
+        recorded: [AppRoutingSettledCall]{
+            AppRoutingSettledCall{
+                callee: "app.App.get",
+                method: "get",
+                type_args: [String]{},
+                arg_texts: [String]{"\"/orders/:id\"", "show_order"},
+                arg_types: [String]{"String", "Fn"},
+                arg_labels: [String]{"", ""},
+                arg_is_function: [Bool]{false, true},
+                arg_fn_names: [String]{"", "show_order"},
+                file: "main.jet",
+                start: 12,
+            },
+            AppRoutingSettledCall{
+                callee: "app.App.mount",
+                method: "mount",
+                type_args: [String]{},
+                arg_texts: [String]{"\"/api\"", "Orders"},
+                arg_types: [String]{"String", "main.Orders"},
+                arg_labels: [String]{"", ""},
+                arg_is_function: [Bool]{false, false},
+                arg_fn_names: [String]{"", ""},
+                file: "main.jet",
+                start: 24,
+            },
+        },
+    }
+
+    graph: web_graph_from_settled("main.jet", [AppRoutingSettledType]{form_type, service_type}, [AppRoutingSettledFunction]{handler_fn, run_fn})
+    assert_eq(graph.routes.len(), 1)
+    assert_eq(graph.routes[0].path, "/orders/:id")
+    assert_eq(graph.routes[0].precedence, "dynamic")
+    assert_eq(graph.routes[0].path_params.len(), 1)
+    assert_eq(graph.routes[0].effects[0], "DB")
+    assert_eq(graph.forms.len(), 1)
+    assert_eq(graph.forms[0].model, "Checkout")
+    assert_eq(graph.actions.len(), 1)
+    assert_eq(graph.mounts.len(), 1)
+    assert_eq(graph.table.len(), 2)
+
+    report_json: web_graph_report_json(graph)
+    assert(report_json.contains("\"kind\":\"inspect.web\""))
+    assert(report_json.contains("\"path\":\"/orders/:id\""))
+    assert(report_json.contains("\"model\":\"Checkout\""))
+    assert(report_json.contains("\"name\":\"Orders.submit\""))
+    assert(report_json.contains("\"prefix\":\"/api\""))
+
+    routes_json: web_graph_routes_json(graph)
+    assert(routes_json.contains("\"kind\":\"inspect.routes\""))
+    assert(routes_json.contains("\"address\":\"/orders/:id\""))
+    assert(routes_json.contains("\"address\":\"/_rpc/Orders/submit\""))
+
+    lines: web_graph_lines(graph)
+    assert(lines[0].contains("web application graph — main.jet"))
+    assert(lines.len() >= 6)
+}
+
+#Test("web_graph_project_round handles empty rounds and parity helpers") {
+    empty_round: compiler.Round{
+        round: 1,
+        program: compiler.CheckedProgram{declarations: [compiler.Declaration]{}},
+        new_items: [compiler.Declaration]{},
+        functions: [FunctionInfo]{},
+        types: [TypeInfo]{},
+        entry_module: "main",
+    }
+    empty_web_json: `{"schema":"jet.status/v1","action":"inspect.web","ok":true,"reports":[],"web_app":null}`
+    assert_eq(web_graph_project_round(empty_round, "web-graph-json"), "{empty_web_json}\n")
+    assert_eq(web_graph_project_round(empty_round, "web-graph-text"), "(none)\n")
+    assert_eq(web_graph_project_round(empty_round, "routes-data"), `{"has_graph":false,"entry":"","rows":[]}`)
+    assert_eq(web_graph_project_round(empty_round, "expand-web-data"), `{"has_graph":false}`)
+    assert_eq(wg_precedence_name("/orders"), "static")
+    assert_eq(wg_precedence_name("/orders/:id"), "static-before-dynamic")
+    assert_eq(wg_form_label("ship_order_id"), "Ship Order Id")
+    assert(wg_route_identity("/", "home").starts_with("route-"))
+    assert(wg_island_identity("/", "home").starts_with("island-"))
+    assert(wg_pending_boundary_id("/", "home").len() > 0)
+}
+

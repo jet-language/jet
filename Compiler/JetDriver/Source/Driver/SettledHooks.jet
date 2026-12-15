@@ -356,3 +356,155 @@ jet_driver_settled_finding_module: fn(registration: SemaRegistrationGraph, findi
     }
     None
 }
+
+// The second prepared local for an on-demand settled projection: its mode string.
+JET_DRIVER_SETTLED_MODE_LOCAL: "__jet_settled_mode"
+
+// The key prefix of an on-demand settled projection item.
+JET_DRIVER_SETTLED_PROJECTION_KEY: "settled.projection."
+
+// Result of running one on-demand settled projection hook.
+JetDriverSettledProjectionRun: struct {
+    registration: SemaRegistrationGraph,
+    output: String?,
+    internal_problem: String?,
+}
+
+jet_driver_settled_projection_call: fn(registration: ^SemaRegistrationGraph, function_name: String) -> JetDriverSettledCall? {
+    ^parsed: parse_generated_source("__jet_settled: fn() {{\n    {function_name}({JET_DRIVER_SETTLED_ROUND_LOCAL}, {JET_DRIVER_SETTLED_MODE_LOCAL})\n}}\n".bytes())
+    if parsed.diagnostics.len() > 0 || parsed.program.items.len() != 1 { return None }
+    jet_driver_remap_parsed_tables(^registration.interner.names, parsed.names.move(), ^parsed.program.tables)
+    if parsed.program.items.pop() == .Val(.Func(function)) {
+        if function.body.len() != 1 || ast_stmt_kind(parsed.program.tables, function.body[0]) != .Expr { return None }
+        expression: ast_stmt_expr(parsed.program.tables, function.body[0]).expr
+        return Val(JetDriverSettledCall{expression: expression, tables: parsed.program.tables.move()})
+    }
+    None
+}
+
+// Runs one on-demand Core projection `projection.module_name.projection.function_name(round, mode) -> String`
+// through the one comptime path (`jet_driver_run_comptime`) over the settled
+// `compiler.Round`, returning its rendered String in `output`.
+jet_driver_settled_projection: fn(
+    graph: ^^SemaRegistrationGraph,
+    checked: ^SemaGraphResult,
+    values: ^[SemaComptimeItemValue],
+    functions: ^[SemaComptimeFunctionResult],
+    request: JetDriverCompileRequest,
+    projection: JetDriverSettledProjection,
+    diagnostics: ^[Diagnostic],
+    core_cache: ^SemaCoreBodiesCache,
+) -> JetDriverSettledProjectionRun Err! {
+    ^registration: graph.move()
+    if !registration.complete {
+        return JetDriverSettledProjectionRun{registration: registration.move(), output: None, internal_problem: None}
+    }
+    no_delta: [InternerDelta]{}
+    ^found: false
+    ^target_module: ModuleID{id: 0}
+    ^target_file: ""
+    ^target_span: Span{start: 0, end: 0}
+    ^target_round: type_none()
+    ^target_mode: type_none()
+    ^target_answer: type_none()
+    loop registration_module in registration.modules {
+        if registration_module.module_name != projection.module_name { skip }
+        loop registered in registration_module.functions {
+            if registered.symbol.owner != None || registered.parameters.len() != 2 { skip }
+            if ast_name_text(registration.interner.names, registered.declaration.name) != projection.function_name { skip }
+            found = true
+            target_module = ModuleID{id: registration_module.module_identity.id}
+            target_file = "{registration_module.source_file}"
+            target_span = Span{start: registered.declaration.name_span.start, end: registered.declaration.name_span.end}
+            target_round = TypeID{id: registered.parameters[0].ty.id}
+            target_mode = TypeID{id: registered.parameters[1].ty.id}
+            if types_view(registration.interner, no_delta, registered.signature) == .Fn(_, ret, _, _, _, _) {
+                target_answer = TypeID{id: ret.id}
+            }
+            break
+        }
+        if found { break }
+    }
+    if !found {
+        return JetDriverSettledProjectionRun{
+            registration: registration.move(),
+            output: None,
+            internal_problem: Val("the settled projection `{projection.module_name}.{projection.function_name}` was not loaded"),
+        }
+    }
+    call: jet_driver_settled_projection_call(^registration, projection.function_name) ?? {
+        return JetDriverSettledProjectionRun{
+            registration: registration.move(),
+            output: None,
+            internal_problem: Val("the call of the settled projection `{projection.module_name}.{projection.function_name}` did not parse"),
+        }
+    }
+    round: jet_driver_settled_round(checked, registration)
+    item_key: "{JET_DRIVER_SETTLED_PROJECTION_KEY}{projection.module_name}.{projection.function_name}"
+    sources: [SemaComptimeItemSource]{
+        SemaComptimeItemSource{
+            module_identity: ModuleID{id: target_module.id},
+            key: "{item_key}",
+            destination_key: "{item_key}",
+            name: "{projection.function_name}",
+            source_file: "{target_file}",
+            kind: SemaComptimeItemKind.BodyExpression,
+            expression: call.expression,
+            tables: [ASTTables]{call.tables.move()},
+            expected_type: TypeID{id: target_answer.id},
+            span: Span{start: target_span.start, end: target_span.end},
+            dependencies: [String]{},
+            dsl: [SemaDSLEvaluation]{},
+            prepared: [SemaComptimePreparedLocal]{
+                SemaComptimePreparedLocal{name: JET_DRIVER_SETTLED_ROUND_LOCAL, ty: TypeID{id: target_round.id}, value: round, span: Span{start: target_span.start, end: target_span.end}},
+                SemaComptimePreparedLocal{name: JET_DRIVER_SETTLED_MODE_LOCAL, ty: TypeID{id: target_mode.id}, value: TComptimeValue.String{value: "{projection.mode}"}, span: Span{start: target_span.start, end: target_span.end}},
+            },
+        },
+    }
+    ^memory_plan: [SemaFunctionMemoryPlan]{}
+    ^run_diagnostics: [Diagnostic]{}
+    lent_declared: compiler_take_rows<SemaGraphModuleResult>(^checked.modules)
+    ^run: jet_driver_run_comptime(
+        registration,
+        lent_declared,
+        None,
+        sources,
+        compiler_take_rows<SemaComptimeItemValue>(^values),
+        compiler_take_rows<SemaComptimeFunctionResult>(^functions),
+        request,
+        ^run_diagnostics,
+        ^memory_plan,
+        ^core_cache,
+    )!
+    checked.modules = run.declared.move()
+    jet_driver_comptime_diagnostics_add(^diagnostics, run_diagnostics)
+    finished_registration: run.graph.move()
+    run.graph = None
+    partial_registration: run.partial_graph.move()
+    run.partial_graph = None
+    ^returned: jet_driver_comptime_take_registration(finished_registration, partial_registration)
+    sema_graph_trail_undo(^returned, ^run.trail)
+    functions.extend(run.functions.move())
+    ^output: String?{None}
+    ^malformed: String?{None}
+    loop value in run.values.move() {
+        if value.key != item_key {
+            values.push(value)
+            skip
+        }
+        answer: if value.value == .Present(inner) { inner } else { value.value.copy() }
+        if answer == .String(text) {
+            output = Val(text)
+        } else {
+            malformed = Val("the settled projection `{item_key}` answered {answer:Debug}, not a String")
+        }
+    }
+    if malformed != None {
+        return JetDriverSettledProjectionRun{registration: returned.move(), output: None, internal_problem: malformed.move()}
+    }
+    if (!run.complete || output == None) && !jet_driver_has_errors(diagnostics) {
+        problem: if run.internal_problem == .Val(text) { "{text}" } else { "the settled projection `{item_key}` did not return its text or a diagnostic" }
+        return JetDriverSettledProjectionRun{registration: returned.move(), output: None, internal_problem: Val(problem)}
+    }
+    JetDriverSettledProjectionRun{registration: returned, output: output, internal_problem: None}
+}

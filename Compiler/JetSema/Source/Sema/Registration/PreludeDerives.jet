@@ -19,57 +19,57 @@ SEMA_PRELUDE_ERROR_SOURCE_PATH: "jet:canonical-prelude/Prelude/Errors.jet"
 
 SEMA_PRELUDE_ERROR_SOURCE: #run embed_file("toolchain:Compiler/Prelude/Errors.jet")
 
-// The Core Codable derive providers (`Encode.Derive` and `Decode.Derive`),
-// expanded on demand when a compilation reaches a type's codec requirement
-// without loading `core.encoding.codable` explicitly, parsed ahead of time
+// Core lazy derive providers (`impl Trait.Derive { lazy: true, ... }`),
+// expanded on demand when a compilation reaches a type's trait requirement
+// without loading the declaring Core module explicitly, parsed ahead of time
 // into JetSema's PreludeRows.jet.
-SEMA_CODABLE_DERIVE_SOURCE_PATH: "jet:core/Encoding/Codable.jet"
+SEMA_LAZY_DERIVE_SOURCE_PATH: "jet:core/Encoding/Codable.jet"
 
-SEMA_CODABLE_DERIVE_SOURCE: #run embed_file("toolchain:Core/Encoding/Codable.jet")
+SEMA_LAZY_DERIVE_SOURCE: #run embed_file("toolchain:Core/Encoding/Codable.jet")
 
-// The parsed Core Codable derive text. SEMA_CODABLE_DERIVE_PROVIDERS,
-// SEMA_CODABLE_DERIVE_TABLES, and SEMA_CODABLE_DERIVE_WORDS (PreludeRows.jet)
+// The parsed Core lazy derive text. SEMA_LAZY_DERIVE_PROVIDERS,
+// SEMA_LAZY_DERIVE_TABLES, and SEMA_LAZY_DERIVE_WORDS (PreludeRows.jet)
 // are what the readers below return, written by Compiler/Toolchain/PreludeRows,
-// so neither a compile nor the compiler's build parses Core/Encoding/Codable.jet.
-sema_codable_derive_parse: fn() -> ParseResult SemaPreludeTextError! {
-    parsed: parse_generated_source(SEMA_CODABLE_DERIVE_SOURCE.bytes())
+// so neither a compile nor the compiler's build parses the lazy derive sources.
+sema_lazy_derive_parse: fn() -> ParseResult SemaPreludeTextError! {
+    parsed: parse_generated_source(SEMA_LAZY_DERIVE_SOURCE.bytes())
     ^errors: [Diagnostic]{}
     loop diag in parsed.diagnostics {
         if diag.severity == DIAGNOSTIC_ERROR { errors.push(diag.copy()) }
     }
     if errors.len() != 0 {
-        return Err(sema_prelude_text_error("Core/Encoding/Codable.jet", SEMA_CODABLE_DERIVE_SOURCE, errors))
+        return Err(sema_prelude_text_error("Core/Encoding/Codable.jet", SEMA_LAZY_DERIVE_SOURCE, errors))
     }
     Ok(parsed)
 }
 
-// The Core Codable derive markers (`Encode`, `Decode`) that carry an `expand`
-// template. Non-well-known `Name` ids index into `SEMA_CODABLE_DERIVE_WORDS`
-// past `NAME_WELL_KNOWN_COUNT`.
-sema_codable_derive_providers: fn() -> [MarkerDecl] SemaPreludeTextError! {
-    parsed: sema_codable_derive_parse() !! return Err(err)
+// The Core lazy derive markers (`impl Trait.Derive { lazy: true, ... }`) that
+// carry an `expand` template. Non-well-known `Name` ids index into
+// `SEMA_LAZY_DERIVE_WORDS` past `NAME_WELL_KNOWN_COUNT`.
+sema_lazy_derive_providers: fn() -> [MarkerDecl] SemaPreludeTextError! {
+    parsed: sema_lazy_derive_parse() !! return Err(err)
     ^providers: [MarkerDecl]{}
     loop item in parsed.program.items {
-        if item == .Impl(definition) && definition.derive == .Val(provider) && provider.is_derive && provider.body != None {
+        if item == .Impl(definition) && definition.derive == .Val(provider) && provider.is_derive && provider.lazy && provider.body != None {
             providers.push(provider)
         }
     }
     Ok(providers)
 }
 
-// The AST tables the Core Codable derive markers' template bodies index.
-// Non-well-known `Name` ids index into `SEMA_CODABLE_DERIVE_WORDS` past
+// The AST tables the Core lazy derive markers' template bodies index.
+// Non-well-known `Name` ids index into `SEMA_LAZY_DERIVE_WORDS` past
 // `NAME_WELL_KNOWN_COUNT`.
-sema_codable_derive_tables: fn() -> ASTTables SemaPreludeTextError! {
-    parsed: sema_codable_derive_parse() !! return Err(err)
+sema_lazy_derive_tables: fn() -> ASTTables SemaPreludeTextError! {
+    parsed: sema_lazy_derive_parse() !! return Err(err)
     Ok(parsed.program.tables.copy())
 }
 
 // The interned spellings past `NAME_WELL_KNOWN_COUNT` referenced by
-// `SEMA_CODABLE_DERIVE_PROVIDERS` and `SEMA_CODABLE_DERIVE_TABLES`, in id
+// `SEMA_LAZY_DERIVE_PROVIDERS` and `SEMA_LAZY_DERIVE_TABLES`, in id
 // order (`id - NAME_WELL_KNOWN_COUNT`).
-sema_codable_derive_words: fn() -> [String] SemaPreludeTextError! {
-    parsed: sema_codable_derive_parse() !! return Err(err)
+sema_lazy_derive_words: fn() -> [String] SemaPreludeTextError! {
+    parsed: sema_lazy_derive_parse() !! return Err(err)
     if parsed.names.texts.len() <= NAME_WELL_KNOWN_COUNT { return Ok([String]{}) }
     Ok(name_table_slice_texts(parsed.names, NAME_WELL_KNOWN_COUNT))
 }

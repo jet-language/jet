@@ -6,13 +6,11 @@ use jet_foundation.[
     AST_NODE_GENERATED,
     AccessConvention,
     BinderRef,
-    BodyTree,
     Call,
     CallArg,
     Diagnostic,
     EffectRowEntry,
     ExprNode,
-    FnBody,
     Func,
     FunctionDefaultRef,
     IntegerRange,
@@ -83,10 +81,6 @@ use jet_foundation.[
     ast_over_expr_str,
     ast_over_expr_typed_lit,
     ast_over_name_text,
-    body_each_expr_child,
-    body_each_stmt_child,
-    body_node,
-    body_type,
     checked_symbol_local,
     comptime_type_id_row,
     core_enum_cases,
@@ -739,6 +733,9 @@ sema_call_http_mount: fn(type_delta: ^[InternerDelta], tables: ASTTables, receiv
                 return SemaMethodSpecialCheck{handled: true, value: None}
             }
             method_module: graph.modules[nominal_row.module_index].module_identity
+            if sema_call_rules_heard_here(check.scopes) {
+                sema_recorded_note(^type_delta, tables, program, environment, ^check, graph.modules[nominal_row.module_index].nominals[nominal_row.row].symbol.id, "mount", span, args, [TypeID]{value_ty_id2}, None)
+            }
             // The graph's endpoints are keyed by the service's identity,
             // the key its Remotes find them by.
             if on_graph {
@@ -1668,90 +1665,6 @@ sema_http_mount_prefix: fn(text: String) -> String {
     ^end: text.len()
     loop end > 0 && text.slice(end - 1, end) == "/" { end -= 1 }
     text.slice(0, end)
-}
-
-sema_http_collect_mounted: fn(type_delta: ^[InternerDelta], tree: BodyTree, expression: Int, graph: SemaRegistrationGraph, module_identity: ModuleID, mounted: ^[U32]) {
-    node: body_node(tree, expression)
-    if node.kind == .InlineBlock(body) {
-        loop statement in body {
-            if tree.stmts[statement] == .Let(local, _, init, _) {
-                if !local.name.starts_with("__jet_http_mount_value_") { skip }
-                row: sema_type_resolve_nominal_row(^type_delta, graph, body_type(graph.interner, tree, init), module_identity) ?? skip
-                id: graph.modules[row.module_index].nominals[row.row].symbol.id.id
-                if !mounted.contains(id) { mounted.push(id) }
-            }
-        }
-    }
-    ^walk_children_1685: [Int]{}
-    body_each_expr_child(tree, node, fn(^walk_children_1685, child: Int) { walk_children_1685.push(child) })
-    loop child in walk_children_1685 { sema_http_collect_mounted(^type_delta, tree, child, graph, module_identity, ^mounted) }
-}
-
-// One function body's mounts. Its own function so the visitor closure lends
-// the `mounted` write parameter and `graph` is lent to the closure instead of
-// copying the whole registration graph per function.
-sema_http_collect_mounted_body: fn(type_delta: ^[InternerDelta], function: FnBody, graph: SemaRegistrationGraph, identity: ModuleID, mounted: ^[U32]) {
-    loop statement in function.body {
-        ^walk_children_1693: [Int]{}
-        body_each_stmt_child(function.tree, function.tree.stmts[statement], fn(^walk_children_1693, child: Int) { walk_children_1693.push(child) })
-        loop expression in walk_children_1693 { sema_http_collect_mounted(^type_delta, function.tree, expression, graph, identity, ^mounted) }
-    }
-}
-
-// Whether any nominal declares a method with a core.http.server route marker.
-sema_http_has_route_method: fn(graph: SemaRegistrationGraph) -> Bool {
-    loop module_row_index in 0..<graph.modules.len() {
-        loop nominal_index in 0..<graph.modules[module_row_index].nominals.len() {
-            loop method_index in 0..<graph.modules[module_row_index].nominals[nominal_index].methods.len() {
-                loop marker_index in 0..<graph.modules[module_row_index].nominals[nominal_index].methods[method_index].declaration.markers.len() {
-                    if sema_http_route_marker_verb(graph.modules[module_row_index].nominals[nominal_index].methods[method_index].declaration.markers[marker_index], graph, graph.modules[module_row_index].module_identity) != None {
-                        return true
-                    }
-                }
-            }
-        }
-    }
-    false
-}
-
-sema_http_unmounted_warnings: fn(type_delta: ^[InternerDelta], graph: SemaRegistrationGraph, modules: [SemaGraphModuleResult]) -> [Diagnostic] {
-    // Only a route method can be unmounted: a program without one skips the
-    // walk of every checked function body for mounts.
-    if !sema_http_has_route_method(graph) { return [Diagnostic]{} }
-    ^mounted: [U32]{}
-    loop module_row in modules {
-        identity: module_row.module_identity
-        loop function in module_row.functions {
-            sema_http_collect_mounted_body(^type_delta, function, graph, identity, ^mounted)
-        }
-    }
-    ^diagnostics: [Diagnostic]{}
-    loop module_row_index in 0..<graph.modules.len() {
-        diagnostic_start: diagnostics.len()
-        loop nominal_index in 0..<graph.modules[module_row_index].nominals.len() {
-            if mounted.contains(graph.modules[module_row_index].nominals[nominal_index].symbol.id.id) {
-                skip
-            }
-            loop method_index in 0..<graph.modules[module_row_index].nominals[nominal_index].methods.len() {
-                loop marker_index in 0..<graph.modules[module_row_index].nominals[nominal_index].methods[method_index].declaration.markers.len() {
-                    if sema_http_route_marker_verb(graph.modules[module_row_index].nominals[nominal_index].methods[method_index].declaration.markers[marker_index], graph, graph.modules[module_row_index].module_identity) == None {
-                        skip
-                    }
-                    diagnostics.push(
-                        sema_lint(
-                            "E2818",
-                            graph.modules[module_row_index].nominals[nominal_index].methods[method_index].declaration.markers[marker_index].span,
-                            "HTTP route method `{sema_graph_name_text(graph, graph.modules[module_row_index].nominals[nominal_index].methods[method_index].declaration.name)}` belongs to a struct that is never mounted.",
-                            "Route markers record facts; only an explicit app.mount(value) exposes that struct's routes.",
-                            "Pass a value of `{graph.modules[module_row_index].nominals[nominal_index].symbol.name}` to app.mount, or remove the route marker.",
-                        ),
-                    )
-                }
-            }
-        }
-        sema_attach_diagnostic_source_locations(^diagnostics, diagnostic_start, graph.modules[module_row_index].source_segments)
-    }
-    diagnostics
 }
 
 // ---- HTTP mux source-call helpers ---------------------------------------

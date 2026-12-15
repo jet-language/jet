@@ -45,11 +45,10 @@ use {
         Type,
         TypedLitBody,
         ast_func,
-        marker_find,
+        marker_find_text,
         marker_option_word,
         marker_option_variant_string,
         marker_option_variant_strings,
-        NAME_MARKER_CODABLE,
         NAME_CODABLE_TAG,
         NAME_FIELD,
         NAME_KW_NONE,
@@ -1460,7 +1459,7 @@ sema_rule_value_derives_encode: fn(graph: SemaRegistrationGraph, module_index: I
     loop index in 0..<graph.modules[module_index].impls.len() {
         if graph.modules[module_index].impls[index].target_type_name != name { skip }
         if graph.modules[module_index].impls[index].trait_name == .Val(trait_name) && trait_name == "Encode" {
-            return graph.modules[module_index].impls[index].declaration.is_generated_serde
+            return graph.modules[module_index].impls[index].declaration.is_lazy_derive
         }
     }
     false
@@ -1471,8 +1470,9 @@ sema_rule_value_derives_encode: fn(graph: SemaRegistrationGraph, module_index: I
 sema_rule_value_struct_dyn: fn(type_delta: ^[InternerDelta], graph: SemaRegistrationGraph, module_index: Int, definition: StructDef, value: TComptimeValue, depth: Int) -> TComptimeValue? {
     if definition.serde_markers.len() > 0 { return None }
     if value == .Struct(_, written) {
+        mod_tables: graph.modules[module_index].program.tables
         entries: [loop field in definition.fields {
-            if field.computed != None || sema_field_wire_drops(graph.interner.names, graph.modules[module_index].program.tables, field, false) { skip }
+            if field.computed != None || sema_checked_field_skips(graph.interner.names, mod_tables, mod_tables, field, false) { skip }
             if field.serde_markers.len() > 0 { return None }
             ^found: -1
             loop (index, candidate) in written {
@@ -1481,7 +1481,9 @@ sema_rule_value_struct_dyn: fn(type_delta: ^[InternerDelta], graph: SemaRegistra
             if found < 0 { return None }
             ty_id: types_intern_syntax(graph.interner, ^type_delta, field.ty)
             tree: sema_rule_value_dyn(^type_delta, graph, module_index, ty_id, written[found].value, depth + 1) ?? return None
-            sema_rule_dyn_entry(sema_field_wire_key(graph.interner.names, graph.modules[module_index].program.tables, definition, field), tree)
+            shape_names: sema_checked_field_shape_names(graph.interner.names, mod_tables, mod_tables, definition, field)
+            key: shape_names.format_key("json") ?? "{shape_names.text}"
+            sema_rule_dyn_entry(key, tree)
         }]
         return Val(sema_rule_dyn("Object", TComptimeValue.List{values: entries}))
     }
@@ -1492,7 +1494,7 @@ sema_rule_value_struct_dyn: fn(type_delta: ^[InternerDelta], graph: SemaRegistra
 // None for an enum or case with a codec option or a case with named fields.
 sema_rule_value_enum_dyn: fn(type_delta: ^[InternerDelta], graph: SemaRegistrationGraph, module_index: Int, definition: EnumDef, value: TComptimeValue, depth: Int) -> TComptimeValue? {
     mod_tables: graph.modules[module_index].program.tables
-    has_tag_opt: if marker_find(definition.type_markers, NAME_MARKER_CODABLE) == .Val(cm) {
+    has_tag_opt: if marker_find_text(graph.interner.names, definition.type_markers, "Codable") == .Val(cm) {
         marker_option_variant_string(graph.interner.names, mod_tables, mod_tables, definition.type_markers[cm], NAME_CODABLE_TAG, NAME_FIELD) != None || marker_option_variant_strings(graph.interner.names, mod_tables, mod_tables, definition.type_markers[cm], NAME_CODABLE_TAG, "Adjacent") != None || marker_option_word(mod_tables, mod_tables, definition.type_markers[cm], NAME_CODABLE_TAG) == Val(NAME_KW_NONE)
     } else { false }
     if definition.serde_markers.len() > 0 || has_tag_opt {

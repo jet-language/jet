@@ -2,6 +2,8 @@
 // literal hook, and a name bound to a comptime value.
 use jet_foundation.[
     name_empty,
+    name_find,
+    name_index,
     AST_NODE_GENERATED,
     AccessConvention,
     NodeKind,
@@ -171,6 +173,21 @@ sema_expr_has_literal_hook: fn(type_delta: ^[InternerDelta], program: SemaProgra
     graph: program.registration_graph
     row: sema_type_resolve_nominal_row_at(^type_delta, graph, ty, sema_scope_caller_row(environment, graph)) ?? return false
     key: graph.modules[row.module_index].nominals[row.row].identity_key
+    // An impl of this nominal is filed under its symbol name in
+    // `impl_row_buckets` (module/row order), as method dispatch reads it, so
+    // a hooked type answers from its own rows. An impl filed under another
+    // spelling still answers through the scan below.
+    if name_find(graph.impl_row_names, graph.modules[row.module_index].nominals[row.row].symbol.name) == .Val(found) {
+        slot: name_index(found)
+        if slot < graph.impl_row_buckets.len() {
+            loop impl_row in graph.impl_row_buckets[slot] {
+                if graph.modules[impl_row.module_index].impls[impl_row.row].target_identity_key != key { skip }
+                if (sema_name_text(program, check.context, graph.modules[impl_row.module_index].impls[impl_row.row].declaration.trait_name)) == capability {
+                    return true
+                }
+            }
+        }
+    }
     loop module_index in 0..<graph.modules.len() {
         loop impl_index in 0..<graph.modules[module_index].impls.len() {
             if graph.modules[module_index].impls[impl_index].target_identity_key != key { skip }

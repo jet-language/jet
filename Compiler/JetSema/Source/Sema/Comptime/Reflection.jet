@@ -165,9 +165,11 @@ use {
         measure_kind,
         measure_signed_value,
         module_is_core,
+        module_is_none,
         module_text,
         name_empty,
         registration_marker_rule,
+        symbol_key_leaf,
         type_find_syntax,
         type_id_well_known,
         type_identity,
@@ -702,6 +704,7 @@ sema_comptime_reflection_marker_path: fn(ast_names: NameTable, tables: ASTTables
         }
         .EnumLit -> {
             enum_lit_view: ast_expr_enum_lit(tables, expression)
+            if enum_lit_view.args.len() > 0 { return None }
             variant: enum_lit_view.variant
             Val(ast_name_text(ast_names, variant))
         }
@@ -801,7 +804,21 @@ sema_comptime_reflection_marker_argument_value: fn(ast_names: NameTable, tables:
                     }
                     return TComptimeValue.Unit
                 }
-                .StrMatchLit | .BinMatchLit | .Unit | .ListLit | .MemberSpread | .Spread | .MapLit | .Index | .Slice | .Range | .Call | .Unary | .Binary | .CompareChain | .UnitLit | .Deref | .RawOf | .Copy | .Place | .Field | .OptField | .MethodCall | .OptMethodCall | .StructLit | .TypedLit | .EnumLit | .Tainted | .Present | .Absent | .Todo | .NoElse | .PatternTest | .Ok | .Err | .Try | .OrFallback | .If | .TupleLit | .Lambda | .CallValue | .PtrFromAddr | .ComptimeName | .Paren | .Pipe | .TypeValue -> return TComptimeValue.Unit
+                .EnumLit -> {
+                    enum_view: ast_expr_enum_lit(tables, expression)
+                    type_text: ast_name_text(ast_names, enum_view.type_name)
+                    owner: if type_text != "" { type_text } else { "{source_type}" }
+                    variant: ast_name_text(ast_names, enum_view.variant)
+                    ^args: [TComptimeEnumArg]{}
+                    loop raw_arg in ast_view_owned(enum_view.args) {
+                        if raw_arg == {
+                            .Positional(inner) -> args.push(TComptimeEnumArg{name: None, value: sema_comptime_reflection_marker_argument_value(ast_names, tables, MarkerCallArg.Expr{value: inner}, "", registry)})
+                            .Named(label, inner) -> args.push(TComptimeEnumArg{name: Val(ast_name_text(ast_names, label)), value: sema_comptime_reflection_marker_argument_value(ast_names, tables, MarkerCallArg.Expr{value: inner}, "", registry)})
+                        }
+                    }
+                    return TComptimeValue.Enum{type_name: owner, variant: variant, args: args}
+                }
+                .StrMatchLit | .BinMatchLit | .Unit | .ListLit | .MemberSpread | .Spread | .MapLit | .Index | .Slice | .Range | .Call | .Unary | .Binary | .CompareChain | .UnitLit | .Deref | .RawOf | .Copy | .Place | .Field | .OptField | .MethodCall | .OptMethodCall | .StructLit | .TypedLit | .Tainted | .Present | .Absent | .Todo | .NoElse | .PatternTest | .Ok | .Err | .Try | .OrFallback | .If | .TupleLit | .Lambda | .CallValue | .PtrFromAddr | .ComptimeName | .Paren | .Pipe | .TypeValue -> return TComptimeValue.Unit
             }
         }
     }
@@ -1955,6 +1972,7 @@ SemaTypeIDHead: struct {
     field_names: [String],
     // A distinct type's base type, as the checker keys it.
     base: TypeID,
+    traits: [String]{[String]{}},
 }
 
 // The heads type `ty`, written in module row `caller`, names, its own and
@@ -2049,7 +2067,47 @@ sema_comptime_reflection_type_head: fn(type_delta: ^[InternerDelta], graph: Sema
     if nominal.source == .SourceAST(item) && item == .Struct(definition) {
         head.field_names = [loop field in definition.fields { ast_name_text(graph.interner.names, field.name) }]
     }
+    head.traits = sema_comptime_reflection_nominal_traits(graph, declaring.module_identity, nominal)
     head
+}
+
+priv sema_comptime_reflection_push_trait: fn(out: ^[String], name: String) {
+    if name == "" || out.contains(name) { return }
+    out.push("{name}")
+}
+
+priv sema_comptime_reflection_nominal_traits: fn(graph: SemaRegistrationGraph, module_identity: ModuleID, nominal: SemaRegistrationNominal) -> [String] {
+    ^traits: [String]{}
+    loop module_row_index in 0..<graph.modules.len() {
+        loop implementation_index in 0..<graph.modules[module_row_index].impls.len() {
+            trait_name: graph.modules[module_row_index].impls[implementation_index].trait_name ?? skip
+            ^target_module: graph.modules[module_row_index].impls[implementation_index].target_module_identity
+            if module_is_none(target_module) {
+                target_module = graph.modules[module_row_index].impls[implementation_index].source_module_identity
+            }
+            if target_module == module_identity && graph.modules[module_row_index].impls[implementation_index].target_type_name == nominal.symbol.name {
+                sema_comptime_reflection_push_trait(^traits, symbol_key_leaf(trait_name))
+            }
+        }
+    }
+    if nominal.source == .SourceAST(item) {
+        loop block in sema_registration_item_trait_blocks(item) {
+            sema_comptime_reflection_push_trait(^traits, symbol_key_leaf(sema_graph_name_text(graph, block.trait_name)))
+        }
+        if item == {
+            .Struct(definition) -> {
+                loop derive in definition.derives { sema_comptime_reflection_push_trait(^traits, ast_name_text(graph.interner.names, derive.name)) }
+            }
+            .Enum(definition) -> {
+                loop derive in definition.derives { sema_comptime_reflection_push_trait(^traits, ast_name_text(graph.interner.names, derive.name)) }
+            }
+            .Distinct(definition) -> {
+                loop derive in definition.derives { sema_comptime_reflection_push_trait(^traits, ast_name_text(graph.interner.names, derive.name)) }
+            }
+            .Func(_) | .Trait(_) | .Impl(_) | .TypeAlias(_) | .Const(_) | .Test(_) | .Comptime(_) | .Module(_) | .UnitFamily(_) -> {}
+        }
+    }
+    traits
 }
 
 // The Type of keyed type `ty` whose heads `heads` holds
@@ -2072,8 +2130,89 @@ sema_comptime_reflection_type_id_headed: fn(heads: [SemaTypeIDHead], ty: TypeID,
     unqual_name: type_name(types_syntax(interner, types, unqual_ty))
     headed_kind: sema_comptime_reflection_headed_kind(interner, types, heads, ty)
     field_names: sema_comptime_reflection_headed_field_names(interner, types, heads, ty)
+    traits: sema_comptime_reflection_headed_traits(interner, types, heads, ty)
     type_row: sema_comptime_reflection_type_row(interner, ^types, ty)
-    sema_comptime_reflection_type_id_signed(qual_name, unqual_name, signature, bindings, headed_kind, ^^field_names, type_row)
+    sema_comptime_reflection_type_id_signed(qual_name, unqual_name, signature, bindings, headed_kind, ^^field_names, ^^traits, type_row)
+}
+
+priv sema_comptime_reflection_headed_trait_names: fn(type_table: Interner, type_delta: [InternerDelta], heads: [SemaTypeIDHead], ty: TypeID) -> [String] {
+    if types_view(type_table, type_delta, ty) == {
+        .Int | .Float | .Bool | .String | .Char | .Float32 | .IntN(_, _) | .InlineRange(_, _, _) -> {
+            return [String]{"Encode", "Decode", "Equatable", "Comparable", "Hashable", "Display", "Debug"}
+        }
+        .List(inner) | .Option(inner) | .Shared(inner) | .FixedList(inner, _) -> {
+            inner_traits: sema_comptime_reflection_headed_trait_names(type_table, type_delta, heads, inner)
+            ^out: [String]{}
+            if inner_traits.contains("Encode") { out.push("Encode") }
+            if inner_traits.contains("Decode") { out.push("Decode") }
+            return out
+        }
+        .Map(key, _, value) -> {
+            if key != TYPE_ID_STRING { return [String]{} }
+            value_traits: sema_comptime_reflection_headed_trait_names(type_table, type_delta, heads, value)
+            ^out: [String]{}
+            if value_traits.contains("Encode") { out.push("Encode") }
+            if value_traits.contains("Decode") { out.push("Decode") }
+            return out
+        }
+        .Union(members) -> {
+            ^all_encode: members.len() > 0
+            ^all_decode: members.len() > 0
+            loop member in members {
+                member_traits: sema_comptime_reflection_headed_trait_names(type_table, type_delta, heads, member)
+                if !member_traits.contains("Encode") { all_encode = false }
+                if !member_traits.contains("Decode") { all_decode = false }
+            }
+            ^out: [String]{}
+            if all_encode { out.push("Encode") }
+            if all_decode { out.push("Decode") }
+            return out
+        }
+        .Named(name) -> {
+            ^out: [String]{}
+            loop head in heads {
+                if head.written == name {
+                    out = [loop t in head.traits { "{t}" }]
+                    break
+                }
+            }
+            if sema_data_is_dyn_name(name) || sema_codec_builtin_type_name(name) {
+                sema_comptime_reflection_push_trait(^out, "Encode")
+                sema_comptime_reflection_push_trait(^out, "Decode")
+            }
+            return out
+        }
+        .Apply(name, args) -> {
+            ^base_traits: [String]{}
+            loop head in heads {
+                if head.written == name {
+                    base_traits = [loop t in head.traits { "{t}" }]
+                    break
+                }
+            }
+            ^out: [String]{}
+            loop trait_name in base_traits {
+                if trait_name == "Encode" || trait_name == "Decode" {
+                    ^args_ok: true
+                    loop arg in args {
+                        if !sema_comptime_reflection_headed_trait_names(type_table, type_delta, heads, arg).contains(trait_name) {
+                            args_ok = false
+                            break
+                        }
+                    }
+                    if !args_ok { skip }
+                }
+                out.push("{trait_name}")
+            }
+            return out
+        }
+        .Never | .Result(_, _) | .Fn(_, _, _, _, _, _) | .TraitObject(_) | .Tuple(_) | .Tagged(_, _) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> return [String]{}
+    }
+}
+
+sema_comptime_reflection_headed_traits: fn(type_table: Interner, type_delta: [InternerDelta], heads: [SemaTypeIDHead], ty: TypeID) -> TComptimeValue {
+    names: sema_comptime_reflection_headed_trait_names(type_table, type_delta, heads, ty)
+    TComptimeValue.List{values: [loop t in names { TComptimeValue.String{value: "{t}"} }]}
 }
 
 sema_comptime_reflection_headed_field_names: fn(type_table: Interner, type_delta: [InternerDelta], heads: [SemaTypeIDHead], ty: TypeID) -> TComptimeValue {
@@ -2299,7 +2438,7 @@ sema_comptime_reflection_binding_info: fn(name: String, ty: TComptimeValue, size
 // `signature` value (a `CallableSignature?`), its `generic_bindings` (a
 // `[GenericBindingInfo]`), its `kind` (a TypeKind value) and its type's row
 // `row`, the handle (comptime_type_id).
-priv sema_comptime_reflection_type_id_signed: fn(identity: String, name: String, signature: TComptimeValue, bindings: TComptimeValue, kind: TComptimeValue, field_names: ^^TComptimeValue, row: TypeID) -> TComptimeValue {
+priv sema_comptime_reflection_type_id_signed: fn(identity: String, name: String, signature: TComptimeValue, bindings: TComptimeValue, kind: TComptimeValue, field_names: ^^TComptimeValue, traits: ^^TComptimeValue, row: TypeID) -> TComptimeValue {
     sema_comptime_reflection_struct(
         "Type",
         [SemaComptimeReflectionField]{
@@ -2309,6 +2448,7 @@ priv sema_comptime_reflection_type_id_signed: fn(identity: String, name: String,
             SemaComptimeReflectionField{name: "generic_bindings", value: bindings.copy()},
             SemaComptimeReflectionField{name: "kind", value: kind.copy()},
             SemaComptimeReflectionField{name: "field_names", value: field_names},
+            SemaComptimeReflectionField{name: "traits", value: traits},
             SemaComptimeReflectionField{name: "handle", value: TComptimeValue.Int{value: Int{row.id}}},
             SemaComptimeReflectionField{name: "table", value: TComptimeValue.Int{value: COMPTIME_TYPE_ID_COMPILATION}},
         },
@@ -2821,6 +2961,10 @@ sema_comptime_reflection_function_info: fn(registration: SemaRegistrationGraph, 
             SemaComptimeReflectionField{name: "direct_effects", value: TComptimeValue.List{values: [TComptimeValue]{}}},
             SemaComptimeReflectionField{name: "has_safe_compute_panic", value: TComptimeValue.Bool{value: false}},
             SemaComptimeReflectionField{name: "has_unsafe_panic", value: TComptimeValue.Bool{value: false}},
+            SemaComptimeReflectionField{name: "is_unsafe", value: TComptimeValue.Bool{value: function.is_unsafe}},
+            SemaComptimeReflectionField{name: "is_reactive", value: TComptimeValue.Bool{value: function.is_reactive}},
+            SemaComptimeReflectionField{name: "is_foreign", value: TComptimeValue.Bool{value: function.inline_foreign != None}},
+            SemaComptimeReflectionField{name: "body", value: sema_comptime_reflection_none(types_make(registration.interner, ^types, TypeView.Named{name: "ExprInfo"}))},
         },
     )
     sema_comptime_reflection_located(registration.interner, ^types, info, registered_module.source_segments, sema_comptime_reflection_module_of(registered_module), sema_comptime_reflection_doc_source(registered_module.source, registered_module.source_file))
@@ -3642,6 +3786,19 @@ sema_comptime_reflection_type_info: fn(
     catalog: TAppliedRuleCatalog,
     args: [TypeID],
 ) -> TComptimeValue? {
+    engine: sema_comptime_reflection_layout_engine(^types, graph)
+    sema_comptime_reflection_type_info_with_engine(graph, ^types, module_identity, type_name_value, catalog, args, engine)
+}
+
+sema_comptime_reflection_type_info_with_engine: fn(
+    graph: SemaRegistrationGraph,
+    types: ^[InternerDelta],
+    module_identity: ModuleID,
+    type_name_value: String,
+    catalog: TAppliedRuleCatalog,
+    args: [TypeID],
+    engine: TargetLayoutEngine,
+) -> TComptimeValue? {
     if !sema_registration_package_settled(graph, module_identity) { return None }
     ^module_index: Int?{None}
     loop index in 0..<graph.modules.len() {
@@ -3672,10 +3829,9 @@ sema_comptime_reflection_type_info: fn(
         target_module: graph.modules[row.module_index]
         target_name: target_module.nominals[row.row].symbol.name
         if row.module_index == index && target_name == type_name_value { return None }
-        return sema_comptime_reflection_type_info(graph, ^types, target_module.module_identity, target_name, catalog, args)
+        return sema_comptime_reflection_type_info_with_engine(graph, ^types, target_module.module_identity, target_name, catalog, args, engine)
     }
     registry: sema_scope_members_build_marker_registry(^types, graph, module_identity, registered_module.program, catalog) ?? return None
-    engine: sema_comptime_reflection_layout_engine(^types, graph)
     // The public identity qualifies by module name, as FunctionInfo does; the internal module key is not user surface.
     ^identity: sema_comptime_reflection_declared_identity(graph, registered_module, type_name_value)
     // A specialization is its own instance: its identity names its arguments,

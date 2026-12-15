@@ -46,9 +46,42 @@ use {
         name_column_table,
         type_intern_syntax,
         type_name,
+        ASTTables,
+        ExprNode,
+        PlaceAccess,
+        StmtNode,
+        TComptimeEnumArg,
+        TypeView,
+        types_make,
+        ast_expr_binary,
+        ast_expr_call,
+        ast_expr_call_value,
+        ast_expr_copy,
+        ast_expr_err,
+        ast_expr_field,
+        ast_expr_ident,
+        ast_expr_index,
+        ast_expr_kind,
+        ast_expr_lambda,
+        ast_expr_list_lit,
+        ast_expr_map_lit,
+        ast_expr_method_call,
+        ast_expr_ok,
+        ast_expr_paren,
+        ast_expr_place,
+        ast_expr_present,
+        ast_expr_slice,
+        ast_expr_span,
+        ast_expr_tainted,
+        ast_expr_typed_lit,
+        ast_expr_unary,
+        ast_stmt_expr,
+        ast_stmt_kind,
+        ast_stmt_return,
+        ast_stmt_val,
     ]
     jet_foundation.[SourceFile, TAppliedRule, TAppliedRuleArgumentMenu, TAppliedRuleCatalog, TestDef, WebBucket, module_is_core, module_text, record_key_digest, symbol_find, symbol_is_local, symbol_table_key]
-    jet_sema.[sema_call_site_detail, sema_compiler_call_heard, sema_compiler_identity, sema_comptime_reflection_type_info, sema_web_partition_active]
+    jet_sema.[sema_call_site_detail, sema_compiler_call_heard, sema_compiler_identity, sema_comptime_reflection_layout_engine, sema_comptime_reflection_type_id, sema_comptime_reflection_type_info_with_engine, sema_core_registration_imports, sema_user_text_stmt_span, sema_web_partition_active]
     jet_lexer.[
         Lexed,
         TOKEN_AMP,
@@ -684,6 +717,170 @@ jet_eval_compiler_services_parse: fn(input: JetCompilerServicesSourceInput) -> J
     Val(JetCompilerServicesParseFacts{source: input.source.copy(), compiler_source: lex_facts.compiler_source.copy(), lexed: lex_facts.lexed.copy(), parsed: parsed, value: value})
 }
 
+priv jet_eval_compiler_services_module_has_kernel: fn(registration_module: SemaRegistrationModule) -> Bool {
+    loop registered in registration_module.functions {
+        if registered.declaration.kernel != None { return true }
+    }
+    loop nominal in registration_module.nominals {
+        loop method in nominal.methods {
+            if method.declaration.kernel != None { return true }
+        }
+    }
+    loop implementation in registration_module.impls {
+        loop method in implementation.methods {
+            if method.declaration.kernel != None { return true }
+        }
+    }
+    false
+}
+
+priv jet_eval_compiler_services_expr_node: fn(registration: SemaRegistrationGraph, types: ^[InternerDelta], module_index: Int, unknown_ty: TypeID, kind: String, text: String, span: Span, file: String, args: ^^[TComptimeValue]) -> TComptimeValue {
+    TComptimeValue.Struct{
+        type_name: "ExprInfo",
+        fields: [TComptimeField]{
+            TComptimeField{name: "kind", value: TComptimeValue.Enum{type_name: "ExprInfoKind", variant: "{kind}", args: [TComptimeEnumArg]{}}},
+            TComptimeField{name: "text", value: TComptimeValue.String{value: "{text}"}},
+            TComptimeField{name: "type", value: sema_comptime_reflection_type_id(registration, ^types, module_index, unknown_ty)},
+            TComptimeField{name: "span", value: jet_eval_compiler_services_span(span, file)},
+            TComptimeField{name: "args", value: TComptimeValue.List{values: args.move()}},
+        },
+    }
+}
+
+priv jet_eval_compiler_services_expr_leaf: fn(registration: SemaRegistrationGraph, types: ^[InternerDelta], module_index: Int, unknown_ty: TypeID, kind: String, text: String, span: Span, file: String) -> TComptimeValue {
+    jet_eval_compiler_services_expr_node(registration, ^types, module_index, unknown_ty, kind, text, span, file, [TComptimeValue]{})
+}
+
+priv jet_eval_compiler_services_body_expr_node: fn(registration: SemaRegistrationGraph, types: ^[InternerDelta], module_index: Int, unknown_ty: TypeID, names: NameTable, tables: ASTTables, expression: ExprNode, compute_aliases: [String], file: String) -> TComptimeValue {
+    if ast_expr_kind(tables, expression) == {
+        .Int | .Char -> return jet_eval_compiler_services_expr_leaf(registration, ^types, module_index, unknown_ty, "Int", "", ast_expr_span(tables, expression), file)
+        .Float -> return jet_eval_compiler_services_expr_leaf(registration, ^types, module_index, unknown_ty, "Float", "", ast_expr_span(tables, expression), file)
+        .Bool -> return jet_eval_compiler_services_expr_leaf(registration, ^types, module_index, unknown_ty, "Bool", "", ast_expr_span(tables, expression), file)
+        .Ident -> {
+            ident_view: ast_expr_ident(tables, expression)
+            return jet_eval_compiler_services_expr_leaf(registration, ^types, module_index, unknown_ty, "Name", ast_name_text(names, ident_view.name), ident_view.span, file)
+        }
+        .Unary -> {
+            inner: jet_eval_compiler_services_body_expr_node(registration, ^types, module_index, unknown_ty, names, tables, ast_expr_unary(tables, expression).operand, compute_aliases, file)
+            return jet_eval_compiler_services_expr_node(registration, ^types, module_index, unknown_ty, "Unary", "", ast_expr_span(tables, expression), file, [TComptimeValue]{inner})
+        }
+        .Paren -> return jet_eval_compiler_services_body_expr_node(registration, ^types, module_index, unknown_ty, names, tables, ast_expr_paren(tables, expression).value, compute_aliases, file)
+        .Copy -> return jet_eval_compiler_services_body_expr_node(registration, ^types, module_index, unknown_ty, names, tables, ast_expr_copy(tables, expression).value, compute_aliases, file)
+        .Ok -> return jet_eval_compiler_services_body_expr_node(registration, ^types, module_index, unknown_ty, names, tables, ast_expr_ok(tables, expression).value, compute_aliases, file)
+        .Err -> return jet_eval_compiler_services_body_expr_node(registration, ^types, module_index, unknown_ty, names, tables, ast_expr_err(tables, expression).value, compute_aliases, file)
+        .Present -> return jet_eval_compiler_services_body_expr_node(registration, ^types, module_index, unknown_ty, names, tables, ast_expr_present(tables, expression).value, compute_aliases, file)
+        .Tainted -> return jet_eval_compiler_services_body_expr_node(registration, ^types, module_index, unknown_ty, names, tables, ast_expr_tainted(tables, expression).value, compute_aliases, file)
+        .Field -> {
+            inner: jet_eval_compiler_services_body_expr_node(registration, ^types, module_index, unknown_ty, names, tables, ast_expr_field(tables, expression).base, compute_aliases, file)
+            return jet_eval_compiler_services_expr_node(registration, ^types, module_index, unknown_ty, "Field", "", ast_expr_span(tables, expression), file, [TComptimeValue]{inner})
+        }
+        .Place -> {
+            place_view: ast_expr_place(tables, expression)
+            if place_view.access == PlaceAccess.Read {
+                return jet_eval_compiler_services_body_expr_node(registration, ^types, module_index, unknown_ty, names, tables, place_view.value, compute_aliases, file)
+            }
+            return jet_eval_compiler_services_expr_leaf(registration, ^types, module_index, unknown_ty, "Other", "race", place_view.span, file)
+        }
+        .Binary -> {
+            binary_view: ast_expr_binary(tables, expression)
+            left: jet_eval_compiler_services_body_expr_node(registration, ^types, module_index, unknown_ty, names, tables, binary_view.left, compute_aliases, file)
+            right: jet_eval_compiler_services_body_expr_node(registration, ^types, module_index, unknown_ty, names, tables, binary_view.right, compute_aliases, file)
+            return jet_eval_compiler_services_expr_node(registration, ^types, module_index, unknown_ty, "Binary", "", ast_expr_span(tables, expression), file, [TComptimeValue]{left, right})
+        }
+        .ListLit -> {
+            list_lit_view: ast_expr_list_lit(tables, expression)
+            ^items: [TComptimeValue]{}
+            loop item in list_lit_view.elements {
+                items.push(jet_eval_compiler_services_body_expr_node(registration, ^types, module_index, unknown_ty, names, tables, item, compute_aliases, file))
+            }
+            return jet_eval_compiler_services_expr_node(registration, ^types, module_index, unknown_ty, "List", "", ast_expr_span(tables, expression), file, ^^items)
+        }
+        .MethodCall -> {
+            method_call_view: ast_expr_method_call(tables, expression)
+            receiver: method_call_view.receiver
+            is_compute_alias: if ast_expr_kind(tables, receiver) == .Ident {
+                compute_aliases.contains(ast_name_text(names, ast_expr_ident(tables, receiver).name))
+            } else {
+                false
+            }
+            recv_node: if is_compute_alias {
+                jet_eval_compiler_services_expr_leaf(registration, ^types, module_index, unknown_ty, "Name", "core.compute", ast_expr_span(tables, receiver), file)
+            } else {
+                jet_eval_compiler_services_body_expr_node(registration, ^types, module_index, unknown_ty, names, tables, receiver, compute_aliases, file)
+            }
+            ^margs: [TComptimeValue]{recv_node}
+            loop arg in method_call_view.args {
+                margs.push(jet_eval_compiler_services_body_expr_node(registration, ^types, module_index, unknown_ty, names, tables, arg.expr, compute_aliases, file))
+            }
+            return jet_eval_compiler_services_expr_node(registration, ^types, module_index, unknown_ty, "Method", ast_name_text(names, method_call_view.method), method_call_view.method_span, file, ^^margs)
+        }
+        .Call -> {
+            call: ast_expr_call(tables, expression).call
+            ^cargs: [TComptimeValue]{}
+            loop arg in call.args {
+                cargs.push(jet_eval_compiler_services_body_expr_node(registration, ^types, module_index, unknown_ty, names, tables, arg.expr, compute_aliases, file))
+            }
+            return jet_eval_compiler_services_expr_node(registration, ^types, module_index, unknown_ty, "Call", ast_name_text(names, call.name), call.name_span, file, ^^cargs)
+        }
+        .Index -> return jet_eval_compiler_services_expr_leaf(registration, ^types, module_index, unknown_ty, "Other", "index", ast_expr_index(tables, expression).span, file)
+        .Slice -> return jet_eval_compiler_services_expr_leaf(registration, ^types, module_index, unknown_ty, "Other", "slice", ast_expr_slice(tables, expression).span, file)
+        .Lambda -> return jet_eval_compiler_services_expr_leaf(registration, ^types, module_index, unknown_ty, "Lambda", "", ast_expr_lambda(tables, expression).lambda.span, file)
+        .CallValue -> return jet_eval_compiler_services_expr_leaf(registration, ^types, module_index, unknown_ty, "Other", "call_value", ast_expr_call_value(tables, expression).span, file)
+        .TypedLit -> {
+            typed_lit_view: ast_expr_typed_lit(tables, expression)
+            fixed: typed_lit_view.head == .Val(.FixedList(_, _))
+            collection: if typed_lit_view.body == {
+                .Elements(_) | .Entries(_) | .ByteText(_) -> true
+                .Fields(_) | .Value(_) | .Empty -> false
+            }
+            tag: if collection && !fixed { "alloc_collection" } else { "other" }
+            return jet_eval_compiler_services_expr_leaf(registration, ^types, module_index, unknown_ty, "Other", tag, typed_lit_view.span, file)
+        }
+        .MapLit -> return jet_eval_compiler_services_expr_leaf(registration, ^types, module_index, unknown_ty, "Other", "map_lit", ast_expr_map_lit(tables, expression).span, file)
+        .Str | .StrMatchLit | .BinMatchLit | .Unit | .MemberSpread | .Spread | .Range | .CompareChain | .UnitLit | .Deref | .RawOf | .OptField | .OptMethodCall | .StructLit | .EnumLit | .Absent | .Todo | .NoElse | .PatternTest | .Try | .OrFallback | .If | .TupleLit | .PtrFromAddr | .ComptimeName | .Pipe | .TypeValue -> return jet_eval_compiler_services_expr_leaf(registration, ^types, module_index, unknown_ty, "Other", "other", ast_expr_span(tables, expression), file)
+    }
+}
+
+priv jet_eval_compiler_services_body_stmt_node: fn(registration: SemaRegistrationGraph, types: ^[InternerDelta], module_index: Int, unknown_ty: TypeID, names: NameTable, tables: ASTTables, statement: StmtNode, compute_aliases: [String], file: String) -> TComptimeValue {
+    if ast_stmt_kind(tables, statement) == {
+        .Expr -> return jet_eval_compiler_services_body_expr_node(registration, ^types, module_index, unknown_ty, names, tables, ast_stmt_expr(tables, statement).expr, compute_aliases, file)
+        .Return -> {
+            return_view: ast_stmt_return(tables, statement)
+            if return_view.value == .Val(returned) {
+                return jet_eval_compiler_services_body_expr_node(registration, ^types, module_index, unknown_ty, names, tables, returned, compute_aliases, file)
+            }
+            return jet_eval_compiler_services_expr_leaf(registration, ^types, module_index, unknown_ty, "Block", "return", Span{start: 0, end: 0}, file)
+        }
+        .Val -> {
+            binding: ast_stmt_val(tables, statement).binding
+            if binding.mutable || binding.pattern != None {
+                return jet_eval_compiler_services_expr_leaf(registration, ^types, module_index, unknown_ty, "Other", "mut_local", binding.name_span, file)
+            }
+            init: jet_eval_compiler_services_body_expr_node(registration, ^types, module_index, unknown_ty, names, tables, binding.init, compute_aliases, file)
+            return jet_eval_compiler_services_expr_node(registration, ^types, module_index, unknown_ty, "Let", ast_name_text(names, binding.name), binding.name_span, file, [TComptimeValue]{init})
+        }
+        .Assign | .Switch | .Jump | .Loop | .Marked | .Defer | .TaskGroup | .AuthorityScope | .ComptimeIf | .ComptimeSwitch | .ComptimeBlock | .Emit | .ScopeMember | .DeferClose -> return jet_eval_compiler_services_expr_leaf(registration, ^types, module_index, unknown_ty, "Other", "control_flow", sema_user_text_stmt_span(tables, statement), file)
+    }
+}
+
+priv jet_eval_compiler_services_function_body: fn(registration: SemaRegistrationGraph, types: ^[InternerDelta], module_index: Int, function: Func, is_test: Bool, identity: String?) -> TComptimeValue {
+    expr_info_ty: types_make(registration.interner, ^types, TypeView.Named{name: "ExprInfo"})
+    registration_module: registration.modules[module_index]
+    if is_test || identity != None || !jet_eval_compiler_services_module_has_kernel(registration_module) {
+        return TComptimeValue.Failed{report: TComptimeReport.Clean{ty: expr_info_ty}}
+    }
+    compute_aliases: [loop row in sema_core_registration_imports(registration.interner.names, registration_module, registration.module_table) if row.module_name == "core.compute" && row.item == None { "{row.alias}" }]
+    unknown_ty: types_make(registration.interner, ^types, TypeView.Named{name: "_"})
+    tables: registration_module.program.tables
+    names: registration.interner.names
+    file: registration_module.source_file
+    ^stmts: [TComptimeValue]{}
+    loop statement in function.body {
+        stmts.push(jet_eval_compiler_services_body_stmt_node(registration, ^types, module_index, unknown_ty, names, tables, statement, compute_aliases, file))
+    }
+    TComptimeValue.Present{value: jet_eval_compiler_services_expr_node(registration, ^types, module_index, unknown_ty, "Block", "", function.span, file, ^^stmts)}
+}
+
 // `package` is the identity of the package that declares the function, as
 // the loader gives it; `module_index` is the row of its module in
 // `registration`. `markers` are the function's written MarkerInfo rows
@@ -721,7 +918,7 @@ jet_eval_compiler_services_function_info: fn(registration: SemaRegistrationGraph
                 }
                 direct_effects = [loop effect_name in checked_function.effects.direct { jet_eval_compiler_services_string(effect_name) }]
             }
-            loop fact in checked.compute_facts {
+            loop fact in checked.generic_crossing_facts {
                 if fact.function_key != key { skip }
                 if fact.autodiff_safe_panic { has_safe_compute_panic = true }
                 if fact.autodiff_unsafe_panic { has_unsafe_panic = true }
@@ -733,6 +930,7 @@ jet_eval_compiler_services_function_info: fn(registration: SemaRegistrationGraph
     function_name: if is_test && function.name == name_empty() { "anonymous" } else { ast_name_text(registration.interner.names, function.name) }
     identity_text: if identity == .Val(named) { "{named}" } else { "{registration_module.module_name}.{function_name}" }
     facts: sema_comptime_reflection_declared_function_facts(registration.interner, ^types, function, identity_text)
+    body_info: jet_eval_compiler_services_function_body(registration, ^types, module_index, function, is_test, identity)
     TComptimeValue.Struct{
         type_name: "FunctionInfo",
         fields: [TComptimeField]{
@@ -758,6 +956,10 @@ jet_eval_compiler_services_function_info: fn(registration: SemaRegistrationGraph
             TComptimeField{name: "direct_effects", value: TComptimeValue.List{values: direct_effects}},
             TComptimeField{name: "has_safe_compute_panic", value: TComptimeValue.Bool{value: has_safe_compute_panic}},
             TComptimeField{name: "has_unsafe_panic", value: TComptimeValue.Bool{value: has_unsafe_panic}},
+            TComptimeField{name: "is_unsafe", value: TComptimeValue.Bool{value: function.is_unsafe}},
+            TComptimeField{name: "is_reactive", value: TComptimeValue.Bool{value: function.is_reactive}},
+            TComptimeField{name: "is_foreign", value: TComptimeValue.Bool{value: function.inline_foreign != None}},
+            TComptimeField{name: "body", value: body_info},
         },
     }
 }
@@ -906,7 +1108,7 @@ jet_eval_compiler_services_functions: fn(registration: SemaRegistrationGraph, gr
         ^registry: SemaScopeMembersMarkerRegistry?{None}
         loop item in registration_module.program.items {
             if item == .Func(function) {
-                if ast_name_text(registration.interner.names, function.name) == "build" { skip }
+                if ast_name_text(registration.interner.names, function.name) == "build" && !function.is_job { skip }
                 function_key: jet_eval_compiler_services_function_key(registration, function, registration_module)
                 // A failed check leaves the registration incomplete, with no
                 // marker registry; like the failed-check FunctionInfo
@@ -998,13 +1200,14 @@ jet_eval_compiler_services_method_info: fn(
 jet_eval_compiler_services_types: fn(registration: SemaRegistrationGraph, reflected: ^[InternerDelta], root_only: Bool{false}) -> [TComptimeValue] {
     ^types: [TComptimeValue]{}
     catalog: TAppliedRuleCatalog{rows: [TAppliedRule]{}, argument_menus: [TAppliedRuleArgumentMenu]{}}
+    layout_engine: sema_comptime_reflection_layout_engine(^reflected, registration)
     loop registration_module in registration.modules {
         if jet_eval_compiler_services_module_is_supplied(registration_module) { skip }
         if root_only && registration_module.package_identity != registration.package_identity { skip }
         loop nominal in registration_module.nominals {
             if nominal.compiler_owned || nominal.symbol.module_identity != registration_module.module_identity { skip }
             if nominal.kind != .Struct && nominal.kind != .Enum && nominal.kind != .Distinct { skip }
-            value: sema_comptime_reflection_type_info(registration, ^reflected, registration_module.module_identity, nominal.symbol.name, catalog, [TypeID]{}) ?? skip
+            value: sema_comptime_reflection_type_info_with_engine(registration, ^reflected, registration_module.module_identity, nominal.symbol.name, catalog, [TypeID]{}, layout_engine) ?? skip
             types.push(value)
         }
     }
@@ -1135,6 +1338,7 @@ jet_eval_compiler_services_program_info: fn(registration: SemaRegistrationGraph,
     ^build_keys: [String]{}
     // The header markers of the package record that its functions inherit.
     package_registry: sema_comptime_reflection_package_registry(^reflected, registration, catalog)
+    layout_engine: sema_comptime_reflection_layout_engine(^reflected, registration)
     web_partition_active: sema_web_partition_active(registration)
     loop (module_index, module_row) in registration.modules {
         if jet_eval_compiler_services_module_is_supplied(module_row) { skip }
@@ -1177,7 +1381,7 @@ jet_eval_compiler_services_program_info: fn(registration: SemaRegistrationGraph,
                 .TypeAlias(_) | .UnitFamily(_) | .Trait(_) | .Impl(_) | .Const(_) | .Test(_) | .Module(_) | .Comptime(_) -> {}
             }
             if name == .Val(type_name_value) {
-                value: sema_comptime_reflection_type_info(registration, ^reflected, module_row.module_identity, type_name_value, catalog, [TypeID]{}) ?? return .Missing{fact: "type `{module_row.module_name}.{type_name_value}` has no TypeInfo"}
+                value: sema_comptime_reflection_type_info_with_engine(registration, ^reflected, module_row.module_identity, type_name_value, catalog, [TypeID]{}, layout_engine) ?? return .Missing{fact: "type `{module_row.module_name}.{type_name_value}` has no TypeInfo"}
                 types.push(value.copy())
                 module_types.push(value)
             }

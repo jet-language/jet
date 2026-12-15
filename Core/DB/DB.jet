@@ -26,7 +26,7 @@ use {
     time: core.time
     rt: jet.runtime.time
     encoding: core.encoding
-    core.encoding.[Dyn]
+    core.encoding.[Decode, Dyn, Encode]
     stream: __core_encoding_stream
     json: core.encoding.json
     // A typed table's `query` is a data query over its rows.
@@ -726,7 +726,7 @@ priv sql_checked: fn(text: String, values: [DBValue], class: SQLClass, rows: Boo
 // other fact kept.
 priv sql_rewritten: fn(sql: SQL, text: String, values: [DBValue]) -> SQL {
     SQL{
-        class: sql.class,
+        class: sql.class.copy(),
         dialect_id: sql.dialect_id.copy(),
         text: text.copy(),
         values: values.copy(),
@@ -742,7 +742,7 @@ priv sql_rewritten: fn(sql: SQL, text: String, values: [DBValue]) -> SQL {
 // `sql` with explicit all-rows purge intent set, every other fact kept.
 priv sql_with_all_rows_intent: fn(sql: SQL) -> SQL {
     SQL{
-        class: sql.class,
+        class: sql.class.copy(),
         dialect_id: sql.dialect_id.copy(),
         text: sql.text.copy(),
         values: sql.values.copy(),
@@ -802,7 +802,7 @@ priv SQLRunFacts: struct {
 
 priv sql_run_facts: fn(sql: SQL) -> SQLRunFacts DBError! {
     if sql.class != .Dynamic {
-        return Ok(SQLRunFacts{class: sql.class, rows: sql.rows, missing_where: ""})
+        return Ok(SQLRunFacts{class: sql.class.copy(), rows: sql.rows, missing_where: ""})
     }
     facts: sql_syntax.sql_statement_facts(sql.text) !! return Err(db_error("`SQL.raw` text does not check: {err.reason}"))
     if facts.missing_where != "" && !sql.intent_all_rows {
@@ -1472,7 +1472,7 @@ priv sql_dsl_accepts: fn(slot: SQLSlot, hole: Type) -[]> String? {
     if slot == {
         .InString -> Val("a hole cannot sit inside a SQL string literal; drop the quotes and write `{{value}}` so it binds as a parameter")
         .Name -> {
-            if hole.identity == SQLName.reflect().identity.identity { return None }
+            if hole.name == "SQLName" || hole.name.ends_with(".SQLName") { return None }
             Val("a SQL identifier slot expects `SQLName`, not `{hole.name}`; construct one with `SQLName.new(...)`")
         }
         .Operand -> {

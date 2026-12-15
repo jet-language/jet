@@ -1015,49 +1015,6 @@ sema_finalize_program: fn(type_delta: ^[InternerDelta], owned: ^^SemaRegistratio
     // walked beside the side checks) report here.
     diagnostics.extend(^^typestate_found)
     outputs: sema_output_publish_solved_effects(^final_graph, ^modules)
-    ^compute_work: SemaComputeValidationWork{}
-    compute_diagnostics: sema_compute_validate_autodiff_purity(modules, ^compute_work)
-    loop diagnostic in compute_diagnostics {
-        if diagnostic.span == {
-            .Val(span) -> {
-                ^owner_index: Int?{None}
-                ^ambiguous: false
-                ^index: 0
-                loop index < modules.len() {
-                    if sema_compute_module_owns_site(modules[index], span) {
-                        if owner_index != None { ambiguous = true }
-                        owner_index = Val(index)
-                    }
-                    index += 1
-                }
-                if {
-                    owner_index == .Val(owner_module_index) && !ambiguous -> {
-                        registration_index: sema_registration_module_index(final_graph, modules[owner_module_index].module_identity)
-                        if registration_index == {
-                            .Val(found_index) -> {
-                                registration: final_graph.modules[found_index]
-                                ^located: [Diagnostic]{diagnostic}
-                                sema_attach_diagnostic_source_locations(^located, 0, registration.source_segments)
-                                diagnostics.push(located[0].copy())
-                            }
-                            .None -> { diagnostics.push(diagnostic) }
-                        }
-                    }
-                    else -> { diagnostics.push(diagnostic) }
-                }
-            }
-            .None -> { diagnostics.push(diagnostic) }
-        }
-        complete = false
-    }
-    // The autodiff purity check walks each obligation's reach.
-    if stood_in > 0 && rerun == "" {
-        loop module_result in modules {
-            loop facts in module_result.compute_facts {
-                if facts.autodiff_obligations.len() > 0 { rerun = "autodiff" }
-            }
-        }
-    }
     // A generic call whose type argument can't cross threads where its
     // callee, or a generic it passes the argument on to, moves it; or holds
     // a resource where one copies or takes a value of it out of a place
@@ -1156,7 +1113,7 @@ sema_finalize_program: fn(type_delta: ^[InternerDelta], owned: ^^SemaRegistratio
     ^call_facts: [SemaCallSiteFact]{}
     ^comptime_requests: [SemaComptimeRequest]{}
     ^comptime_body_sources: [SemaComptimeBodySource]{}
-    ^compute_facts: [SemaComputeFunctionFacts]{}
+    ^generic_crossing_facts: [SemaGenericCrossingFacts]{}
     loop module_index_value in 0..<modules.len() {
         module_result: modules[module_index_value]
         if keep_flat_calls {
@@ -1167,9 +1124,9 @@ sema_finalize_program: fn(type_delta: ^[InternerDelta], owned: ^^SemaRegistratio
             comptime_body_sources.push(source.copy())
         }
         if !keep_flat_calls {
-            compiler_transfer_rows<SemaComputeFunctionFacts>(^compute_facts, ^modules[module_index_value].compute_facts)
+            compiler_transfer_rows<SemaGenericCrossingFacts>(^generic_crossing_facts, ^modules[module_index_value].generic_crossing_facts)
         } else {
-            loop facts in module_result.compute_facts { compute_facts.push(facts.copy()) }
+            loop facts in module_result.generic_crossing_facts { generic_crossing_facts.push(facts.copy()) }
         }
     }
     if trace_sink == .Val(sink) { sink.end("sema.facts", call_facts.len()) }
@@ -1184,23 +1141,6 @@ sema_finalize_program: fn(type_delta: ^[InternerDelta], owned: ^^SemaRegistratio
                 break
             }
         }
-    }
-    loop diagnostic in sema_http_unmounted_warnings(^type_delta, final_graph, modules) {
-        diagnostics.push(diagnostic)
-    }
-    if trace_sink == .Val(sink) { sink.begin("sema.app_caller", "", -1, -1) }
-    app_caller: sema_app_caller_diagnostics(final_graph, modules, threads)
-    if trace_sink == .Val(sink) { sink.end("sema.app_caller", app_caller.len()) }
-    loop diagnostic in app_caller {
-        complete = false
-        diagnostics.push(diagnostic)
-    }
-    if trace_sink == .Val(sink) { sink.begin("sema.app_routes", "", -1, -1) }
-    app_routes: sema_app_route_diagnostics(^type_delta, final_graph, modules, threads)
-    if trace_sink == .Val(sink) { sink.end("sema.app_routes", app_routes.len()) }
-    loop diagnostic in app_routes {
-        complete = false
-        diagnostics.push(diagnostic)
     }
     // Bundle-owned structure verdicts share the same checked references on
     // success and failure; consumers never reconstruct them from source text.
@@ -1270,7 +1210,7 @@ sema_finalize_program: fn(type_delta: ^[InternerDelta], owned: ^^SemaRegistratio
         call_facts: call_facts,
         comptime_requests: comptime_requests,
         comptime_body_sources: comptime_body_sources,
-        compute_facts: compute_facts,
+        generic_crossing_facts: generic_crossing_facts,
         names: names,
         diagnostics: diagnostics,
         complete: complete,

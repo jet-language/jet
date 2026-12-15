@@ -36,9 +36,9 @@ use {
         SemaPreludeTextError,
         sema_call_rule_batch_read,
         sema_call_rule_batch_read_tables,
-        sema_codable_derive_providers,
-        sema_codable_derive_tables,
-        sema_codable_derive_words,
+        sema_lazy_derive_providers,
+        sema_lazy_derive_tables,
+        sema_lazy_derive_words,
         sema_derive_builtin_provider_tables,
         sema_derive_builtin_providers,
         sema_marker_module_prelude_program,
@@ -430,7 +430,7 @@ dyn_text: fn(value: Dyn, at: String) -> String PreludeRowsError! {
 
 // A Name a row spells. Most rows carry no name table of their own and read
 // against the compilation's well-known names (`NAME_WELL_KNOWN_COUNT`); rows
-// paired with a word table (such as `SEMA_CODABLE_DERIVE_WORDS`) may also
+// paired with a word table (such as `SEMA_LAZY_DERIVE_WORDS`) may also
 // spell ids up to `out.name_limit` (`NAME_WELL_KNOWN_COUNT + extra_names`).
 row_name: fn(out: ^RowsOut, id: Int, at: String) -> String PreludeRowsError! {
     if id >= out.name_limit {
@@ -617,7 +617,7 @@ emit_ast_tables_builder: fn(out: ^RowsOut, tables_dyn: Dyn, top: Bool, at: Strin
     }
     extra_arr: dyn_array(dyn_field(tables_dyn, "extra", at)!, at)!
     fn_name: "{prefix.to_lower()}_tables_{out.nodes.len()}"
-    ^lines: [String]{"{fn_name}: fn() -> ASTTables {{", "    ^t: ast_tables()"}
+    ^stmts: [String]{}
 
     // Expressions
     expr_starts: dyn_array(dyn_field(tables_dyn, "expr_span_start", at)!, at)!
@@ -663,7 +663,7 @@ emit_ast_tables_builder: fn(out: ^RowsOut, tables_dyn: Dyn, top: Bool, at: Strin
             args.push(soa_decode_field_lit(^out, ft, tables_dyn, w0, w1, "{at}.expr[{row}].{f.name}", prefix)!)
             cursor += wc
         }
-        lines.push("    _: {builder}({args.join(", ")})")
+        stmts.push("    _: {builder}({args.join(", ")})")
         add_extra_import(^out, ^^builder)
     }
 
@@ -691,7 +691,7 @@ emit_ast_tables_builder: fn(out: ^RowsOut, tables_dyn: Dyn, top: Bool, at: Strin
             args.push(soa_decode_field_lit(^out, ft, tables_dyn, w0, w1, "{at}.stmt[{row}].{f.name}", prefix)!)
             cursor += wc
         }
-        lines.push("    _: {builder}({args.join(", ")})")
+        stmts.push("    _: {builder}({args.join(", ")})")
         add_extra_import(^out, ^^builder)
     }
 
@@ -719,17 +719,43 @@ emit_ast_tables_builder: fn(out: ^RowsOut, tables_dyn: Dyn, top: Bool, at: Strin
             args.push(soa_decode_field_lit(^out, ft, tables_dyn, w0, w1, "{at}.pattern[{row}].{f.name}", prefix)!)
             cursor += wc
         }
-        lines.push("    _: {builder}({args.join(", ")})")
+        stmts.push("    _: {builder}({args.join(", ")})")
         add_extra_import(^out, ^^builder)
     }
 
     if call_closes.len() > 0 {
         cc_lit: literal(^out, list_type("CallClose"), dyn_field(tables_dyn, "call_closes", at)!, false, "{at}.call_closes", prefix)!
-        lines.push("    t.call_closes = {cc_lit}")
+        stmts.push("    t.call_closes = {cc_lit}")
     }
-    lines.push("    t")
-    lines.push("}}")
-    out.nodes.push(lines.join("\n"))
+    chunk_size: 200
+    if stmts.len() <= chunk_size {
+        ^lines: [String]{"{fn_name}: fn() -> ASTTables {{", "    ^t: ast_tables()"}
+        loop s in stmts { lines.push(s.copy()) }
+        lines.push("    t")
+        lines.push("}}")
+        out.nodes.push(lines.join("\n"))
+    } else {
+        ^main_lines: [String]{"{fn_name}: fn() -> ASTTables {{", "    ^t: ast_tables()"}
+        ^part: 0
+        ^idx: 0
+        loop idx < stmts.len() {
+            part_name: "{fn_name}_p{part}"
+            ^part_lines: [String]{"{part_name}: fn(t: ^ASTTables) {{"}
+            ^end: idx + chunk_size
+            if end > stmts.len() { end = stmts.len() }
+            loop j in idx..<end {
+                part_lines.push(stmts[j].copy())
+            }
+            part_lines.push("}}")
+            out.nodes.push(part_lines.join("\n"))
+            main_lines.push("    {part_name}(^t)")
+            idx = end
+            part += 1
+        }
+        main_lines.push("    t")
+        main_lines.push("}}")
+        out.nodes.push(main_lines.join("\n"))
+    }
     if top { return Ok("#run {fn_name}()") }
     const_name: "{prefix}_TABLES_{out.nodes.len()}"
     out.nodes.push("{const_name}: #run {fn_name}()")
@@ -771,9 +797,9 @@ rows_constants: fn() -> [RowsConstant] PreludeRowsError! {
     tags: sema_marker_module_prelude_tags() !! return Err(rows_text_fail(err))
     providers: sema_derive_builtin_providers() !! return Err(rows_text_fail(err))
     provider_tables: sema_derive_builtin_provider_tables() !! return Err(rows_text_fail(err))
-    codable_providers: sema_codable_derive_providers() !! return Err(rows_text_fail(err))
-    codable_tables: sema_codable_derive_tables() !! return Err(rows_text_fail(err))
-    codable_words: sema_codable_derive_words() !! return Err(rows_text_fail(err))
+    lazy_providers: sema_lazy_derive_providers() !! return Err(rows_text_fail(err))
+    lazy_tables: sema_lazy_derive_tables() !! return Err(rows_text_fail(err))
+    lazy_words: sema_lazy_derive_words() !! return Err(rows_text_fail(err))
     errors: sema_registration_original_error_program() !! return Err(rows_text_fail(err))
     rules: sema_registration_rule_program() !! return Err(rows_text_fail(err))
     catalog: sema_units_catalog_read() !! return Err(rows_text_fail(err))
@@ -792,9 +818,9 @@ rows_constants: fn() -> [RowsConstant] PreludeRowsError! {
             RowsConstant{name: "SEMA_PRELUDE_DERIVE_PROVIDERS", ty: list_type("MarkerDecl"), value: providers.encode()},
             RowsConstant{name: "SEMA_PRELUDE_DERIVE_TABLES", ty: named_type(TABLES_TYPE), value: provider_tables.encode()},
             RowsConstant{name: "SEMA_PRELUDE_DERIVE_WORDS", ty: Type.List{element: Type.String}, value: sema_registration_derive_words().encode()},
-            RowsConstant{name: "SEMA_CODABLE_DERIVE_PROVIDERS", ty: list_type("MarkerDecl"), value: codable_providers.encode(), extra_names: codable_words.len()},
-            RowsConstant{name: "SEMA_CODABLE_DERIVE_TABLES", ty: named_type(TABLES_TYPE), value: codable_tables.encode(), extra_names: codable_words.len()},
-            RowsConstant{name: "SEMA_CODABLE_DERIVE_WORDS", ty: Type.List{element: Type.String}, value: codable_words.encode()},
+            RowsConstant{name: "SEMA_LAZY_DERIVE_PROVIDERS", ty: list_type("MarkerDecl"), value: lazy_providers.encode(), extra_names: lazy_words.len()},
+            RowsConstant{name: "SEMA_LAZY_DERIVE_TABLES", ty: named_type(TABLES_TYPE), value: lazy_tables.encode(), extra_names: lazy_words.len()},
+            RowsConstant{name: "SEMA_LAZY_DERIVE_WORDS", ty: Type.List{element: Type.String}, value: lazy_words.encode()},
             RowsConstant{name: "SEMA_PRELUDE_ERROR_PROGRAM", ty: named_type("Program"), value: errors.encode()},
             RowsConstant{name: "SEMA_PRELUDE_RULE_PROGRAM", ty: named_type("Program"), value: rules.encode()},
             RowsConstant{name: "SEMA_UNITS_CATALOG", ty: list_type("UnitFamilyDef"), value: catalog.encode()},

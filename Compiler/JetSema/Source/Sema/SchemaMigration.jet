@@ -2,11 +2,28 @@
 // empty advisory registry; builds supply the canonical populated scope
 // environment after type registration.
 use {
-    jet_foundation.[ASTTables, Diagnostic, Item, Span, StructDef, TTypeDef, Type, owned_trait_conversion, type_name, TYPE_ID_STRING, TypeID, InternerDelta, interner, type_view, types_intern_syntax, types_view, name_empty]
+    jet_foundation.[ASTTables, Diagnostic, Item, NameTable, Span, StructDef, TTypeDef, Type, marker_option_flag_text, owned_trait_conversion, type_name, TYPE_ID_STRING, TypeID, InternerDelta, interner, type_view, types_intern_syntax, types_view, name_empty]
     predicate: core.predicate
 }
 
 sema_schema_published: fn(definition: StructDef) -> Bool { definition.is_published_schema }
+
+// Resolve `is_published_schema` generically from struct type markers carrying
+// a `published` flag (without parse-time hardcoding of any marker name).
+sema_schema_mark_published: fn(ast_names: NameTable, tables: ASTTables, items: ^[Item]) {
+    loop index in 0..<items.len() {
+        if items[index].in_place() == .Struct(definition) {
+            if definition.is_published_schema { skip }
+            loop marker in definition.type_markers {
+                if !marker.negated && marker_option_flag_text(ast_names, tables, marker, "published") {
+                    definition.is_published_schema = true
+                    definition.published_schema_span = Val(marker.span)
+                    break
+                }
+            }
+        }
+    }
+}
 
 sema_schema_codec: fn(type_delta: ^[InternerDelta], definition: StructDef, codec: String, environment: SemaScopeEnvironment?, program: SemaProgramTables) -> Bool {
     if environment == .Val(scope) {
@@ -85,7 +102,7 @@ check_schema_migrations: fn(type_delta: ^[InternerDelta], items: [Item], snapsho
             span: definition.published_schema_span.copy() ?? definition.name_span
             ^current: [SnapshotField]{}
             loop field in definition.fields {
-                if sema_wire_field_is_synthetic(sema_program_name_text(program, field.name)) { skip }
+                if sema_field_is_synthetic(sema_program_name_text(program, field.name)) { skip }
                 current.push(SnapshotField{name: sema_program_name_text(program, field.name), ty: type_name(field.ty)})
             }
             old: baseline.fields
@@ -197,7 +214,7 @@ check_schema_migrations: fn(type_delta: ^[InternerDelta], items: [Item], snapsho
             }
             loop field in definition.fields {
                 field_name: sema_program_name_text(program, field.name)
-                if sema_wire_field_is_synthetic(field_name) { skip }
+                if sema_field_is_synthetic(field_name) { skip }
                 if sema_schema_field_type(old, field_name) != None { skip }
                 ^supplied: false
                 loop entry in steps {

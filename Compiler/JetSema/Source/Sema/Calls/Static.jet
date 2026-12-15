@@ -470,7 +470,18 @@ sema_call_static_append_registered: fn(type_delta: ^[InternerDelta], tables: AST
     // infers. The shadowed owner parameter takes that binding when the call
     // is rewritten (sema_call_static_rewrite_value).
     owner_params: sema_call_static_unshadowed_params(sema_inference_registration_params(nominal.generic_params), target.generic_params, owner_type_args)
-    owner_result: if owner_type_args.len() == 0 && args.len() == 0 && type_is_none(expected) && (owner_name == "Queue" || owner_name == "PriorityQueue") && function.symbol.name == "new" && owner_params.len() == 1 {
+    // A zero-arg constructor on a single-parameter Core generic type (such as
+    // built-in Set/Rank or Core Queue/PriorityQueue) defaults its element type
+    // to `Int` when neither explicit owner type arguments nor an expected type
+    // is supplied. User-defined generic types still require an explicit or
+    // inferrable type argument (E0904).
+    ^default_core_element: false
+    if owner_type_args.len() == 0 && args.len() == 0 && function.parameters.len() == 0 && type_is_none(expected) && owner_params.len() == 1 && target.generic_params.len() == 0 && module_is_core(owner_module) {
+        return_ty: sema_call_signature_return(program.registration_graph.interner, type_delta, target.signature)
+        resolved_nominal: sema_type_resolve_declared_with_generics(^type_delta, graph, nominal.ty, owner_module, generics)
+        default_core_element = return_ty == resolved_nominal
+    }
+    owner_result: if default_core_element {
         sema_call_static_owner_resolution(^type_delta, tables, owner_params, target.generic_params, [TypeID]{TYPE_ID_INT}, target.signature, args, expected, program, environment, ^check, span)
     } else {
         sema_call_static_owner_resolution(^type_delta, tables, owner_params, target.generic_params, owner_type_args, target.signature, args, expected, program, environment, ^check, span)

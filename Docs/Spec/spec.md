@@ -3706,7 +3706,8 @@ default `jet run`, and interpreter execution.
 This section defines effect inference, authority, and the checked tooling that
 exposes those facts. It is for authors of functions and packages, and for tools
 that consume checked programs. Executable truth lives in the [effect
-table](../../Compiler/Prelude/Effects.jet), [syntax
+table](../../Compiler/Prelude/Effects.jet), [Core service effect
+providers](../../Core/Effects/Providers.jet), [syntax
 tables](../../Compiler/JetFoundation/Data/Syntax/), [sema effect
 checker](../../Compiler/JetSema/Source/Sema/Effects/), [inspect
 projections](../../Compiler/JetCLI/Source/CLI/Expand.jet), and [expand
@@ -3768,11 +3769,16 @@ The thirteen grantable roots are `Net`, `FS`, `IO`, `DB`, `Time`, `Rand`,
 `Context` are roots too, and need no grant (see below). A root with declared
 leaves is closed; a root without them may take user-chosen dotted leaves.
 Descendants are checked by tree ancestry, so a bound on `FS` covers
-`FS.Read`. The Prelude declares its leaves in
-[Compiler/Prelude/Effects.jet](../../Compiler/Prelude/Effects.jet):
+`FS.Read`. The swappable service roots and their leaves are declared as
+`#Effect` traits in
+[Core/Effects/Providers.jet](../../Core/Effects/Providers.jet):
 `Net.Read`, `Net.Add` and `Net.Replace`; `FS.Read`, `FS.Add` and
-`FS.Replace`; `Env.Read` and `Env.Replace`; `State.Read` and `State.Replace`;
-`Context.Read`; and `Time.Wait`. A `Read` leaf only reads kept data, an `Add`
+`FS.Replace`; `Time.Wait`; `Rand.Draw`; `Env.Read` and `Env.Replace`;
+`Exec.Exit` and `Exec.Args`; and `DB.Read`, `DB.Add`, `DB.Replace` and
+`DB.Schema`. Non-service machine effects and leaves live in
+[Compiler/Prelude/Effects.jet](../../Compiler/Prelude/Effects.jet):
+`FS.Read.Include`, `State.Read` and `State.Replace`, `Context.Read`, and
+`Mem.Alloc`, `Mem.Rc` and `Mem.Stack`. A `Read` leaf only reads kept data, an `Add`
 leaf adds new data without touching what is there (creating a file that
 must not exist, appending, making a folder), and a `Replace` leaf may
 overwrite or remove it (writing or truncating a file, removing, renaming).
@@ -3805,32 +3811,46 @@ a bare name everywhere. Denials keep checking what a body really reaches, so
 a `-[!Net]>` function may call a `-[DB]>` function over a local SQLite file,
 while one that calls a driver that reaches the network is E0749.
 
-The Prelude writes each effect as a type implementing `Effect`, recognized by
-its in-body `impl Effect { … }` block. A struct is a root with no members; an
-enum is a closed family whose cases are its leaves. `irreversible: fn(self) ->
-Bool` says which effects a `#Transact` rollback can't take back, per case:
+Each swappable service effect is declared once as an `#Effect` provider trait
+in [Core/Effects/Providers.jet](../../Core/Effects/Providers.jet), with leaf
+sub-traits (`leaf:`) carrying per-leaf `access:` and `irreversible:` flags
+that say which effects a `#Transact` rollback can't take back (non-service
+machine effects in
+[Compiler/Prelude/Effects.jet](../../Compiler/Prelude/Effects.jet) use
+struct/enum `impl Effect { … }` declarations with the same metadata):
 
 ```jet
-FS: enum {
-    Read,
-    Add,
-    Replace,
-
-    impl Effect {
-        irreversible: fn(self) -> Bool { self == .Add || self == .Replace }
-    }
+#FX(FS, State.Replace)
+#Effect(parent: FS, access: .Replaces, irreversible: true, action: "reads and writes files", default: HostFS)
+FS: trait {
+    read_text: fn(self, path: String) -[FS.Read]> String IOError!,
+    write_text: fn(self, path: String, content: String) -[FS.Replace, State.Replace]> IOError!,
+    exists: fn(self, path: String) -[FS.Read]> Bool,
 }
+
+#FX(FS.Read)
+#Effect(parent: FS, leaf: "Read", access: .Reads, action: "reads files")
+FSRead: trait {}
+
+#FX(FS.Add)
+#Effect(parent: FS, leaf: "Add", access: .Adds, irreversible: true, action: "adds files")
+FSAdd: trait {}
+
+#FX(FS.Replace)
+#Effect(parent: FS, leaf: "Replace", access: .Replaces, irreversible: true, action: "changes or removes files")
+FSReplace: trait {}
 ```
 
 An `FS.Read` call inside `#Transact` is allowed; an `FS.Add` or `FS.Replace`
 call is E0746.
-An effect also declares its access class with `access: fn(self) -> EffectAccess`,
-returning `.Reads`, `.Adds`, or `.Replaces` (or an ordered `if { ... }` arm
-table over its cases; omitted `access` defaults to `.Reads` or inherits from
+An effect also declares its access class (`access: .Reads`, `.Adds`, or
+`.Replaces` on `#Effect`, or `access: fn(self) -> EffectAccess` in
+`impl Effect`; omitted `access` defaults to `.Reads` or inherits from
 `parent:`). `Reads` only looks at kept data (including `Log` and `IO` output,
 which record the run rather than modifying kept state); `Adds` creates new data
 without overwriting existing data; `Replaces` overwrites or removes existing
-data. Irreversibility (`irreversible: fn(self) -> Bool`) stays separate: an
+data. Irreversibility (`irreversible: true` or `irreversible: fn(self) -> Bool`)
+stays separate: an
 operation may be `Adds` and irreversible (sending a message) or `Replaces` and
 reversible (a transactional database update).
 
@@ -5877,7 +5897,7 @@ Time: trait {
   `Time` to the enclosing function's effect row and dispatches to the
   innermost `#Context(Time: handler)` on the current task's context chain,
   falling back to the trait's `default:` provider when no override is active
-  (the 9 `core.effects` service roots load on demand without an explicit import).
+  (the 10 `core.effects` service roots load on demand without an explicit import).
   When a method on a root-providing `#Effect` trait declares narrower vocabulary
   leaves under that root (for example `FS.read_text: -[FS.Read]>`,
   `FS.write_text: -[FS.Replace, State.Replace]>`, `Env.get: -[Env.Read]>`,
@@ -5911,8 +5931,8 @@ Time: trait {
   `Env` (`HostEnvironment`, `MemoryEnvironment`), `IO`
   (`HostConsole`, `BufferConsole`), `Log` (`HostLogger`, `BufferLogger`),
   `Net` (`HostNetwork`, `StubNetwork`), `DB` (`HostDatabase`,
-  `MemoryDatabase`), and `Exec` (`HostProcessRunner`,
-  `StubProcessRunner`). See
+  `MemoryDatabase`), `Exec` (`HostProcessRunner`, `StubProcessRunner`), and
+  `Secret` (`HostSecret`, `MemorySecret`). See
   [`Examples/ErrorsAndEffects/Effects/EffectProviderTraits.jet`](../../Examples/ErrorsAndEffects/Effects/EffectProviderTraits.jet)
   and
   [`Examples/ErrorsAndEffects/Effects/ServiceEffectProviders.jet`](../../Examples/ErrorsAndEffects/Effects/ServiceEffectProviders.jet).

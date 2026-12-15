@@ -117,59 +117,70 @@ ir_build_waves_kept: fn(program: ^^IRProgram, roots: ^^[IRWaveJob], entry: Bool,
 // `ir.build.order` (the jobs ranked and the parts gathered), ir_merge's
 // steps and `ir.build.recursion`.
 ir_build_waves_parted: fn(program: ^^IRProgram, roots: ^^[IRWaveJob], entry: Bool, count: Int, trace_sink: CompilerTraceSink?, release_program: Bool{false}) -> IRBuildKept {
-    p: program.move()
+    shared_p: Shared.new([IRProgram]{program.move()})
     ^slots: [[IRModule]]{}
     ^built_parts: [[IRWaveBuilt]]{}
     ^seats: [IRBuildSeat]{}
-    loop _ in 0..<count {
-        slots.push([IRModule]{ir_module_for(p)})
-        built_parts.push([IRWaveBuilt]{})
-        seats.push(IRBuildSeat{job: -1})
-    }
-    ^row_jobs: [Int]{}
-    loop _ in 0..<p.functions.len() { row_jobs.push(-1) }
-    ^queue: IRBuildQueue{jobs: [IRWaveJob]{}, row_jobs: row_jobs.move(), keyed_jobs_keys: name_column_table(), keyed_jobs: name_column()}
-    ir_build_queue_add(^queue, roots)
-    rooted: queue.jobs.len()
-    if trace_sink == .Val(sink) { sink.begin("ir.build.parts", "", -1, count) }
-    ^made: ir_build_drain(p, ^slots, ^built_parts, seats, ^queue, 0)
-    if trace_sink == .Val(sink) { sink.end("ir.build.parts", made) }
+    ^queue: IRBuildQueue{jobs: [IRWaveJob]{}, row_jobs: [Int]{}, keyed_jobs_keys: name_column_table(), keyed_jobs: name_column()}
+    ^rooted: 0
     ^entry_root: IRMergeRoot{part: -1, local: -1}
     ^entry_failures: [IRBuildFailure]{}
-    if entry {
-        if trace_sink == .Val(sink) { sink.begin("ir.build.entry", "", -1, -1) }
-        ^part: 0
-        ^local: -1
-        loop part < count {
-            local = ir_build_local(built_parts[part], 0)
-            if local >= 0 { break }
-            part += 1
-        }
-        if local < 0 { panic("the IR build lost its entry job") }
-        ^built: ir_wave_entry(^slots[part][0], p, part, local)
-        entry_root = IRMergeRoot{part: part, local: built.local}
-        entry_failures = compiler_take_rows<IRBuildFailure>(^built.failures)
-        reached_from: queue.jobs.len()
-        ir_build_queue_add(^queue, compiler_take_rows<IRWaveJob>(^built.found))
-        made = ir_build_drain(p, ^slots, ^built_parts, seats, ^queue, reached_from)
-        if trace_sink == .Val(sink) { sink.end("ir.build.entry", made) }
-    }
-    // Every part has drained, so each part's Type display helper shows
-    // every Type the program made (ir_type_display_fill).
-    type_tokens: ir_type_tokens_union(^slots)
-    loop part in 0..<slots.len() {
-        loop at in 0..<slots[part].len() { ir_type_display_fill(^slots[part][at], p, type_tokens) }
-    }
-    if trace_sink == .Val(sink) { sink.begin("ir.build.glues", "", -1, -1) }
-    ^glued: ir_waves_glues(p, ^slots, 0)
-    if trace_sink == .Val(sink) { sink.end("ir.build.glues", glued.len()) }
-    jobs: compiler_take_rows<IRWaveJob>(^queue.jobs)
     ^parts: [IRModule]{}
     ^preps: [IRMergePrep]{}
-    loop at in 0..<glued.len() {
-        parts.extend(compiler_take_rows<IRModule>(^glued[at].modules))
-        preps.extend(compiler_take_rows<IRMergePrep>(^glued[at].preps))
+    if true {
+        p_read: shared_p.guard_read()
+        loop _ in 0..<count {
+            ^slot: ir_module_for(p_read.value[0])
+            slot.shared_program = Val(shared_p.copy())
+            slots.push([IRModule]{slot.move()})
+            built_parts.push([IRWaveBuilt]{})
+            seats.push(IRBuildSeat{job: -1})
+        }
+        loop _ in 0..<p_read.value[0].functions.len() { queue.row_jobs.push(-1) }
+        ir_build_queue_add(^queue, roots)
+        rooted = queue.jobs.len()
+        if trace_sink == .Val(sink) { sink.begin("ir.build.parts", "", -1, count) }
+        ^made: ir_build_drain(p_read.value[0], ^slots, ^built_parts, seats, ^queue, 0)
+        if trace_sink == .Val(sink) { sink.end("ir.build.parts", made) }
+        if entry {
+            if trace_sink == .Val(sink) { sink.begin("ir.build.entry", "", -1, -1) }
+            ^part: 0
+            ^local: -1
+            loop part < count {
+                local = ir_build_local(built_parts[part], 0)
+                if local >= 0 { break }
+                part += 1
+            }
+            if local < 0 { panic("the IR build lost its entry job") }
+            ^built: ir_wave_entry(^slots[part][0], p_read.value[0], part, local)
+            entry_root = IRMergeRoot{part: part, local: built.local}
+            entry_failures = compiler_take_rows<IRBuildFailure>(^built.failures)
+            reached_from: queue.jobs.len()
+            ir_build_queue_add(^queue, compiler_take_rows<IRWaveJob>(^built.found))
+            made = ir_build_drain(p_read.value[0], ^slots, ^built_parts, seats, ^queue, reached_from)
+            if trace_sink == .Val(sink) { sink.end("ir.build.entry", made) }
+        }
+        // Every part has drained, so each part's Type display helper shows
+        // every Type the program made (ir_type_display_fill).
+        type_tokens: ir_type_tokens_union(^slots)
+        loop part in 0..<slots.len() {
+            loop at in 0..<slots[part].len() { ir_type_display_fill(^slots[part][at], p_read.value[0], type_tokens) }
+        }
+        if trace_sink == .Val(sink) { sink.begin("ir.build.glues", "", -1, -1) }
+        ^glued: ir_waves_glues(p_read.value[0], ^slots, 0)
+        if trace_sink == .Val(sink) { sink.end("ir.build.glues", glued.len()) }
+        loop at in 0..<glued.len() {
+            parts.extend(compiler_take_rows<IRModule>(^glued[at].modules))
+            preps.extend(compiler_take_rows<IRMergePrep>(^glued[at].preps))
+        }
+        loop part in 0..<slots.len() {
+            loop at in 0..<slots[part].len() { slots[part][at].shared_program = None }
+        }
+        loop at in 0..<parts.len() { parts[at].shared_program = None }
     }
+    ^edit: shared_p.guard_edit()
+    p: edit.value.pop() ?? panic("ir_build_waves_parted: missing shared program")
+    jobs: compiler_take_rows<IRWaveJob>(^queue.jobs)
     if release_program {
         ^old_program: p.move()
         base_interner: old_program.interner.move()

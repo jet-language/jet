@@ -1018,6 +1018,82 @@ priv __dyn_kind: fn(tree: Dyn) -> String {
 /// ```
 wrap32: fn(n: Int) -> Int { n & 4294967295 }
 
+priv EncodeNotSerializable: struct {
+    shown: String,
+    lacking: String,
+    fix_text: String,
+
+    impl Diagnostic {
+        code: "E2411",
+
+        what: fn(self) -> String {
+            "{self.shown} can't be serialized"
+        }
+
+        why: fn(self) -> String {
+            if self.lacking == self.shown { return "{self.shown} has no wire form" }
+            "{self.lacking} has no wire form, so {self.shown} has none"
+        }
+
+        fix: fn(self) -> String {
+            "{self.fix_text}"
+        }
+    }
+}
+
+priv encode_lacking_inner: fn(ty: Type) -> Type {
+    if ty.kind == .List || ty.kind == .Option || ty.kind == .Shared || ty.kind == .FixedList {
+        if ty.generic_bindings.len() > 0 && !ty.generic_bindings[0].type.traits.contains("Encode") {
+            return encode_lacking_inner(ty.generic_bindings[0].type)
+        }
+    }
+    if ty.kind == .Map && ty.generic_bindings.len() >= 2 && ty.generic_bindings[0].type.name == "String" {
+        if !ty.generic_bindings[1].type.traits.contains("Encode") {
+            return encode_lacking_inner(ty.generic_bindings[1].type)
+        }
+    }
+    if ty.kind == .Union || ty.generic_bindings.len() > 0 {
+        loop binding in ty.generic_bindings {
+            if !binding.type.traits.contains("Encode") {
+                return encode_lacking_inner(binding.type)
+            }
+        }
+    }
+    ty.copy()
+}
+
+/// Call-site check for `to_string` and JSON response helpers: verifies the
+/// encoded argument implements `Encode` and emits `E2411` naming the lacking
+/// type when it does not.
+EncodeCheck: struct {
+    arg: Int{0},
+
+    impl Marker {
+        sites: [.Function],
+
+        check: fn(self, call: CompilerCall) {
+            if call.args.len() <= self.arg { return None }
+            ty: call.args[self.arg].type
+            if ty.traits.contains("Encode") || ty.name == "Dyn" || ty.name.ends_with(".Dyn") { return None }
+            shown: "`{ty.name}`"
+            leaf: encode_lacking_inner(ty)
+            if leaf.kind == .Builtin && leaf.identity == leaf.name && leaf.name != "Void" && leaf.name != "Never" && leaf.name != "Unit" { return None }
+            leaf_shown: "`{leaf.name}`"
+            fix_text: if leaf.kind == .Distinct && leaf.generic_bindings.len() > 0 {
+                base: leaf.generic_bindings[0].type
+                if base.traits.contains("Encode") {
+                    "mark {leaf_shown} `#Codable` in place of any `#!Codable` so it is encoded as its base type, or remove it from the encoded value"
+                } else {
+                    "{leaf_shown} codes as its base type `{base.name}`, which has no wire form: give `{base.name}` one, or remove {leaf_shown} from the encoded value"
+                }
+            } else {
+                "add `#Codable` or `#Codable(only: .Encode)` to {leaf_shown}, or remove it from the encoded value"
+            }
+            reject(EncodeNotSerializable{shown: shown, lacking: leaf_shown, fix_text: fix_text}, at: call.args[self.arg])
+        }
+    }
+}
+
 #Test("every Dyn variant has one decode kind in Core and in the runtime scalar decodes") {
     stamp: Dyn.DateTime(time.zoned(time.from_unix_seconds(0), time.utc()))
     number: stream.typed_number("1")

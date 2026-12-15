@@ -51,7 +51,6 @@ use {
         PerfLit,
         PolicyDeclaration,
         RuleSite,
-        SerdeWireShape,
         Span,
         StateDecl,
         StructDef,
@@ -62,7 +61,6 @@ use {
         Type,
         TypeAliasDef,
         TypeParam,
-        TypeTupleField,
         UnitFamilyDef,
         Variant,
         ViewProvenance,
@@ -75,24 +73,9 @@ use {
         ast_over_pattern_variant,
         ast_over_stmt_expr,
         ast_over_stmt_kind,
-        marker_find,
-        marker_option_variant_string,
-        marker_option_variant_strings,
-        marker_option_word,
-        marker_unlabeled_word,
-        NAME_MARKER_CODABLE,
-        NAME_CODABLE_TAG,
-        NAME_FIELD,
-        NAME_FLATTEN,
-        NAME_KW_NONE,
-        NAME_SKIP,
         foundation_byte_text,
-        owned_trait_requested,
-        type_written_head,
-        NAME_DECODE,
         NAME_RUN,
         NAME_SELF,
-        NAME_TIME,
         ast_name_is,
         NAME_EFFECT,
         NAME_EXPORT,
@@ -282,13 +265,6 @@ jfmt_last_segment: fn(text: String, separator: String) -> String {
     foundation_byte_text(bytes, position + separator.bytes().len(), bytes.len())
 }
 
-jfmt_has_name: fn(names: NameTable, entries: [NamedSpan], name: String) -> Bool {
-    loop entry in entries {
-        if ast_name_is(names, entry.name, name) { return true }
-    }
-    false
-}
-
 // Only a nameless type spells empty.
 jfmt_type_name_is_empty: fn(ty: Type) -> Bool {
     if ty == {
@@ -300,313 +276,10 @@ jfmt_type_name_is_empty: fn(ty: Type) -> Bool {
     }
 }
 
-// Generic type substitution, reduced to what decode wire shapes read:
-// generic parameter names resolve to their arguments everywhere a shape can
-// see through.
-jfmt_substitute_type: fn(names: NameTable, ty: Type, params: [TypeParam], args: [Type]) -> Type {
-    if ty == {
-        .Named(_) | .Never -> {
-            name: type_written_head(ty)
-            loop index in 0..<params.len() {
-                if index < args.len() && ast_name_is(names, params[index].name, name) { return args[index].copy() }
-            }
-            // copy: an unsubstituted named type is returned (owner: the result) while the caller
-            // keeps its type (owner: the read parameter, reused for every substitution).
-            ty.copy()
-        }
-        .Apply(name, nested) -> {
-            ^out: [Type]{}
-            loop arg in nested { out.push(jfmt_substitute_type(names, arg, params, args)) }
-            Type.Apply{name: name.copy(), args: out}
-        }
-        .List(inner) -> Type.List{element: jfmt_substitute_type(names, inner, params, args)}
-        .Case(name, payload) -> Type.Case{name: name.copy(), payload: jfmt_substitute_type(names, payload, params, args)}
-        // copy: `len` is a payload of read parameter `ty`, which keeps the original; field `len` of the new Type.FixedList owns this one
-        .FixedList(elem, len) -> Type.FixedList{elem: jfmt_substitute_type(names, elem, params, args), len: len.copy()}
-        // copy: `key_span` is a payload of read parameter `ty`, which keeps the original; field `key_span` of the new Type.Map owns this one
-        .Map(key, key_span, value) -> Type.Map{key: jfmt_substitute_type(names, key, params, args), key_span: key_span.copy(), value: jfmt_substitute_type(names, value, params, args)}
-        .Shared(inner) -> Type.Shared{inner: jfmt_substitute_type(names, inner, params, args)}
-        .Option(inner) -> Type.Option{inner: jfmt_substitute_type(names, inner, params, args)}
-        .Result(ok, err) -> Type.Result{ok: jfmt_substitute_type(names, ok, params, args), err: jfmt_substitute_type(names, err, params, args)}
-        .Tuple(fields) -> {
-            ^out: [TypeTupleField]{}
-            loop field in fields {
-                out.push(TypeTupleField{name: field.name.copy(), ty: jfmt_substitute_type(names, field.ty, params, args)})
-            }
-            Type.Tuple{fields: out}
-        }
-        // copy: `marker` is a payload of read parameter `ty`, which keeps the original; field `marker` of the new Type.Tagged owns this one
-        .Tagged(marker, inner) -> Type.Tagged{marker: marker.copy(), inner: jfmt_substitute_type(names, inner, params, args)}
-        .Union(members) -> {
-            ^out: [Type]{}
-            loop member in members { out.push(jfmt_substitute_type(names, member, params, args)) }
-            Type.Union{members: out}
-        }
-        .Int | .Float | .Bool | .String | .Char | .Fn(_, _, _, _, _, _) | .TraitObject(_) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Quantity(_, _) | .Measure(_) -> ty.copy()
-    }
-}
-
-jfmt_push_shape: fn(shapes: ^[SerdeWireShape], shape: SerdeWireShape) {
-    loop existing in shapes {
-        if existing == shape {
-            return
-        }
-    }
-    shapes.push(shape.copy())
-}
-
-// Dedup; an empty shape set is no fact.
-jfmt_finish_shapes: fn(shapes: [SerdeWireShape]) -> [SerdeWireShape]? {
-    ^out: [SerdeWireShape]{}
-    loop shape in shapes { jfmt_push_shape(^out, shape) }
-    if out.len() == 0 { return None }
-    Val(out)
-}
-
-// `m_per_s` -> `MPerS`.
-jfmt_unit_type_name: fn(member: String) -> String {
-    ^out: ""
-    loop segment in member.split("_") {
-        bytes: segment.bytes()
-        if bytes.len() == 0 { skip }
-        out = "{out}{foundation_byte_text(bytes, 0, 1).to_upper()}{foundation_byte_text(bytes, 1, bytes.len())}"
-    }
-    if out.len() == 0 { return member.copy() }
-    out
-}
-
-// A unit family's distinct definitions, reduced to the minted names and their
-// `Decode` fact (base `Float`).
-jfmt_unit_family_decodes: fn(names_table: NameTable, family: UnitFamilyDef, name: String) -> Bool? {
-    if family.family == NAME_TIME && (family.resolved_owner ?? "") == "core.units" { return None }
-    ^affine: false
-    if family.base != None {
-        loop member in family.members {
-            if member.offset.numerator != 0 {
-                affine = true
-                break
-            }
-        }
-    }
-    loop member in family.members {
-        base_name: jfmt_unit_type_name(ast_name_text(names_table, member.name))
-        names: if affine { [String]{"{base_name}Point", "{base_name}Delta"} } else { [String]{base_name} }
-        loop minted in names {
-            if minted == name { return Val(family.resolved_dimension != None) }
-        }
-    }
-    None
-}
-
 jfmt_member_name_prefix: fn(module_name: String) -> String {
     stripped: ast_comptime_generated_suffix(module_name)
     decoded: ast_comptime_generated_path_source(stripped) ?? stripped
     ast_comptime_generated_path("{decoded}.")
-}
-
-// The resolved decode wire shapes' `named`.
-jfmt_decode_named_shapes: fn(names: NameTable, tables: ASTTables, own: ASTTables, items: [Item], name: String, args: [Type], seen: ^[String]) -> [SerdeWireShape]? {
-    loop seen_name in seen {
-        if seen_name == name { return None }
-    }
-    seen.push(name.copy())
-    result: jfmt_decode_named_shapes_inner(names, tables, own, items, name, args, ^seen)
-    ^_: seen.pop()
-    result
-}
-
-// Whether a type's own `impl Decode` decodes it by hand: its wire shape is
-// that code's, which the compiler doesn't know.
-jfmt_decodes_by_hand: fn(impls: [TraitImplBlock]) -> Bool {
-    loop block in impls {
-        if block.trait_name == NAME_DECODE && !block.compiler_generated { return true }
-    }
-    false
-}
-
-// Whether a type decodes by its own words: a `Decode` derive, or the last
-// marker that names the codec. None leaves it to the package's auto-derive
-// default; a type that default picks but can't derive is reported by the
-// field's own codec check.
-jfmt_decode_asked: fn(names: NameTable, tables: ASTTables, own: ASTTables, derives: [NamedSpan], markers: [Marker]) -> Bool? {
-    if jfmt_has_name(names, derives, "Decode") { return Val(true) }
-    owned_trait_requested(names, tables, own, markers, "Decode")
-}
-
-jfmt_decode_named_shapes_inner: fn(names: NameTable, tables: ASTTables, own: ASTTables, items: [Item], name: String, args: [Type], seen: ^[String]) -> [SerdeWireShape]? {
-    loop item in items {
-        if item == {
-            .Struct(def) -> {
-                if ast_name_is(names, def.name, name) {
-                    if jfmt_decodes_by_hand(def.trait_impls) { return None }
-                    if jfmt_decode_asked(names, tables, own, def.derives, def.type_markers) ?? def.auto_derive_default {
-                        return Val([SerdeWireShape]{SerdeWireShape.Object})
-                    }
-                    return None
-                }
-            }
-            .Enum(def) -> {
-                if ast_name_is(names, def.name, name) {
-                    if jfmt_decodes_by_hand(def.trait_impls) { return None }
-                    if !(jfmt_decode_asked(names, tables, own, def.derives, def.type_markers) ?? def.auto_derive_default) {
-                        return None
-                    }
-                    cm: marker_find(def.type_markers, NAME_MARKER_CODABLE)
-                    if cm == .Val(m) && (marker_option_variant_string(names, tables, own, def.type_markers[m], NAME_CODABLE_TAG, NAME_FIELD) != None || marker_option_variant_strings(names, tables, own, def.type_markers[m], NAME_CODABLE_TAG, "Adjacent") != None) {
-                        return Val([SerdeWireShape]{SerdeWireShape.Object})
-                    }
-                    ^shapes: [SerdeWireShape]{}
-                    untagged: if cm == .Val(m) { marker_option_word(tables, own, def.type_markers[m], NAME_CODABLE_TAG) == Val(NAME_KW_NONE) } else { false }
-                    if !untagged {
-                        loop variant in def.variants {
-                            if variant.payload == {
-                                .Unit -> shapes.push(SerdeWireShape.Text)
-                                .Single(_, _) | .Named(_) -> shapes.push(SerdeWireShape.Object)
-                            }
-                        }
-                        return jfmt_finish_shapes(shapes)
-                    }
-                    loop variant in def.variants {
-                        if variant.payload == {
-                            .Unit -> { shapes.push(SerdeWireShape.Null) }
-                            .Single(payload, _) -> {
-                                resolved: jfmt_decode_shapes(names, tables, own, items, jfmt_substitute_type(names, payload, def.type_params, args), ^seen) ?? return None
-                                loop shape in resolved { shapes.push(shape) }
-                            }
-                            .Named(_) -> shapes.push(SerdeWireShape.Object)
-                        }
-                    }
-                    return jfmt_finish_shapes(shapes)
-                }
-            }
-            .Distinct(def) -> {
-                if ast_name_is(names, def.name, name) {
-                    // A distinct type codes as its base unless its markers
-                    // refuse it.
-                    if !(jfmt_decode_asked(names, tables, own, def.derives, def.type_markers) ?? def.auto_derive_default) {
-                        return None
-                    }
-                    return jfmt_decode_shapes(names, tables, own, items, def.base, ^seen)
-                }
-            }
-            .TypeAlias(def) -> {
-                if ast_name_is(names, def.name, name) {
-                    return jfmt_decode_shapes(names, tables, own, items, jfmt_substitute_type(names, def.target, def.type_params, args), ^seen)
-                }
-            }
-            .UnitFamily(family) -> {
-                if jfmt_unit_family_decodes(names, family, name) == .Val(decodes) {
-                    if !decodes { return None }
-                    return jfmt_decode_shapes(names, tables, own, items, Type.Float, ^seen)
-                }
-            }
-            .Module(code_module) -> {
-                if ast_module_is_code(code_module) && code_module.body == .Val(body) {
-                    prefix: jfmt_member_name_prefix(ast_name_text(names, code_module.name))
-                    if name.starts_with(prefix) {
-                        inner: foundation_byte_text(name.bytes(), prefix.bytes().len(), name.bytes().len())
-                        if jfmt_decode_named_shapes(names, tables, own, body, inner, args, ^seen) == .Val(shapes) {
-                            return Val(shapes)
-                        }
-                    }
-                    if jfmt_decode_named_shapes(names, tables, own, body, name, args, ^seen) == .Val(shapes) {
-                        return Val(shapes)
-                    }
-                }
-            }
-            .Func(_) | .Trait(_) | .Impl(_) | .Const(_) | .Test(_) | .Comptime(_) -> {}
-        }
-    }
-    None
-}
-
-// The resolved decode wire shapes' `resolve`.
-jfmt_decode_shapes: fn(names: NameTable, tables: ASTTables, own: ASTTables, items: [Item], ty: Type, seen: ^[String]) -> [SerdeWireShape]? {
-    ^shapes: [SerdeWireShape]{}
-    if ty == {
-        .Int | .IntN(_, _) | .InlineRange(_, _, _) -> {
-            shapes.push(SerdeWireShape.Int)
-            shapes.push(SerdeWireShape.Number)
-        }
-        .Float | .Float32 -> {
-            shapes.push(SerdeWireShape.Float)
-            shapes.push(SerdeWireShape.Number)
-        }
-        .Bool -> shapes.push(SerdeWireShape.Bool)
-        .String | .Char -> shapes.push(SerdeWireShape.Text)
-        .List(_) | .FixedList(_, _) -> shapes.push(SerdeWireShape.Array)
-        .Map(_, _, _) | .Tuple(_) -> shapes.push(SerdeWireShape.Object)
-        .Shared(inner) -> shapes = jfmt_decode_shapes(names, tables, own, items, inner, ^seen) ?? return None
-        .Quantity(base, _) -> shapes = jfmt_decode_shapes(names, tables, own, items, base, ^seen) ?? return None
-        .Option(inner) -> {
-            shapes.push(SerdeWireShape.Null)
-            resolved: jfmt_decode_shapes(names, tables, own, items, inner, ^seen) ?? return None
-            loop shape in resolved { shapes.push(shape) }
-        }
-        .Union(members) -> {
-            loop member in members {
-                resolved: jfmt_decode_shapes(names, tables, own, items, member, ^seen) ?? return None
-                loop shape in resolved { shapes.push(shape) }
-            }
-        }
-        .Never -> return jfmt_decode_named_shapes(names, tables, own, items, "Never", [Type]{}, ^seen)
-        .Named(name) -> return jfmt_decode_named_shapes(names, tables, own, items, name, [Type]{}, ^seen)
-        .Apply(name, args) -> return jfmt_decode_named_shapes(names, tables, own, items, name, args, ^seen)
-        .Tagged(_, inner) | .Case(_, inner) -> return jfmt_decode_shapes(names, tables, own, items, inner, ^seen)
-        .Result(_, _) | .Fn(_, _, _, _, _, _) | .TraitObject(_) | .Measure(_) -> return None
-    }
-    jfmt_finish_shapes(shapes)
-}
-
-jfmt_has_ambiguous_decode_union: fn(names: NameTable, tables: ASTTables, own: ASTTables, items: [Item], ty: Type) -> Bool {
-    if ty == .Union(members) {
-        ^seen: [SerdeWireShape]{}
-        loop member in members {
-            ^visited: [String]{}
-            shapes: jfmt_decode_shapes(names, tables, own, items, member, ^visited) ?? skip
-            loop shape in shapes {
-                loop prior in seen {
-                    if prior == shape { return true }
-                }
-                seen.push(shape)
-            }
-        }
-    }
-    if ty == {
-        .List(inner) | .Shared(inner) | .Option(inner) | .Tagged(_, inner) | .Case(_, inner) | .FixedList(inner, _) -> jfmt_has_ambiguous_decode_union(names, tables, own, items, inner)
-        .Map(key, _, value) | .Result(key, value) -> jfmt_has_ambiguous_decode_union(names, tables, own, items, key) || jfmt_has_ambiguous_decode_union(names, tables, own, items, value)
-        .Fn(params, ret, _, _, _, _) -> {
-            loop param in params {
-                if jfmt_has_ambiguous_decode_union(names, tables, own, items, param) { return true }
-            }
-            if ret == .Val(value) { return jfmt_has_ambiguous_decode_union(names, tables, own, items, value) }
-            false
-        }
-        .Apply(_, args) | .Union(args) -> {
-            loop arg in args {
-                if jfmt_has_ambiguous_decode_union(names, tables, own, items, arg) { return true }
-            }
-            false
-        }
-        .Tuple(fields) -> {
-            loop field in fields {
-                if jfmt_has_ambiguous_decode_union(names, tables, own, items, field.ty) { return true }
-            }
-            false
-        }
-        .Int | .Float | .Bool | .String | .Char | .Named(_) | .Never | .TraitObject(_) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Quantity(_, _) | .Measure(_) -> false
-    }
-}
-
-jfmt_fmt_decode_type: fn(tables: ASTTables, own: ASTTables, f: ^JetFmt, ty: Type, span: Span, derives_decode: Bool) {
-    if derives_decode && jfmt_has_ambiguous_decode_union(f.names, tables, own, f.items, ty) {
-        if jfmt_source_type_spelling(f, span.start) == .Val(source_ty) {
-            jfmt_write(^f, source_ty)
-            jfmt_skip_verbatim_comments(^f, span.start + source_ty.bytes().len())
-            return
-        }
-    }
-    jfmt_fmt_type_at(^f, ty, Val(span))
 }
 
 jfmt_fmt_meta_attr: fn(tables: ASTTables, own: ASTTables, f: ^JetFmt, meta: MetaAttr) {
@@ -2138,9 +1811,8 @@ jfmt_fmt_state_section: fn(f: ^JetFmt, state: StateDecl) {
     jfmt_skip_verbatim_comments(^f, state.span.end)
 }
 
-// Print one type-body member. `derives_decode` is the type-level `Decode`
-// fact a field's type spelling depends on.
-jfmt_fmt_type_body_member: fn(tables: ASTTables, own: ASTTables, f: ^JetFmt, member: JetFmtMember, body: JetFmtTypeBody, field_loops: [StructFieldLoop], derives_decode: Bool) {
+// Print one type-body member.
+jfmt_fmt_type_body_member: fn(tables: ASTTables, own: ASTTables, f: ^JetFmt, member: JetFmtMember, body: JetFmtTypeBody, field_loops: [StructFieldLoop]) {
     if {
         member.kind == JFMT_MEMBER_STATE -> {
             state: body.state ?? return
@@ -2149,13 +1821,12 @@ jfmt_fmt_type_body_member: fn(tables: ASTTables, own: ASTTables, f: ^JetFmt, mem
         member.kind == JFMT_MEMBER_FIELD -> {
             field: body.fields[member.index]
             jfmt_emit_leading_declaration(^f, field.name_span.start)
-            skipped: if marker_find(field.serde_markers, NAME_MARKER_CODABLE) == .Val(cm) { marker_unlabeled_word(tables, own, field.serde_markers[cm]) == Val(NAME_SKIP) || marker_unlabeled_word(tables, own, field.serde_markers[cm]) == Val(NAME_FLATTEN) } else { false }
-            jfmt_fmt_field(tables, own, ^f, field, derives_decode && !skipped)
+            jfmt_fmt_field(tables, own, ^f, field)
             jfmt_write(^f, ",")
             jfmt_emit_trailing(^f, jfmt_field_source_end(tables, own, field))
         }
         member.kind == JFMT_MEMBER_FIELD_LOOP -> {
-            jfmt_fmt_struct_field_loop(tables, own, ^f, field_loops[member.index], derives_decode)
+            jfmt_fmt_struct_field_loop(tables, own, ^f, field_loops[member.index])
         }
         member.kind == JFMT_MEMBER_CLI_BINDING -> {
             binding: body.cli_bindings[member.index]
@@ -2185,7 +1856,7 @@ jfmt_fmt_type_body_member: fn(tables: ASTTables, own: ASTTables, f: ^JetFmt, mem
 }
 
 // `#loop var in source { fields... }` inside a template struct body.
-jfmt_fmt_struct_field_loop: fn(tables: ASTTables, own: ASTTables, f: ^JetFmt, field_loop: StructFieldLoop, derives_decode: Bool) {
+jfmt_fmt_struct_field_loop: fn(tables: ASTTables, own: ASTTables, f: ^JetFmt, field_loop: StructFieldLoop) {
     jfmt_emit_leading(^f, field_loop.span.start)
     jfmt_write(^f, "#loop ")
     jfmt_write(^f, jfmt_name(f, field_loop.var))
@@ -2203,8 +1874,7 @@ jfmt_fmt_struct_field_loop: fn(tables: ASTTables, own: ASTTables, f: ^JetFmt, fi
         if index > 0 { jfmt_newline(^f) }
         field: field_loop.fields[index]
         jfmt_emit_leading_declaration(^f, field.name_span.start)
-        skipped: if marker_find(field.serde_markers, NAME_MARKER_CODABLE) == .Val(cm) { marker_unlabeled_word(tables, own, field.serde_markers[cm]) == Val(NAME_SKIP) || marker_unlabeled_word(tables, own, field.serde_markers[cm]) == Val(NAME_FLATTEN) } else { false }
-        jfmt_fmt_field(tables, own, ^f, field, derives_decode && !skipped)
+        jfmt_fmt_field(tables, own, ^f, field)
         jfmt_write(^f, ",")
         jfmt_emit_trailing(^f, jfmt_field_source_end(tables, own, field))
     }
@@ -2342,14 +2012,26 @@ jfmt_fmt_marker_check: fn(tables: ASTTables, own: ASTTables, f: ^JetFmt, method:
     jfmt_fmt_body(tables, own, ^f, method.body[0..<written])
 }
 
-// `impl Trait.Derive { expand: fn(target: Target) { … } }`: the block holds
-// only the template.
+// `impl Trait.Derive { ... }`: optional `lazy`/`auto_derive` settings and the
+// `expand` template.
 jfmt_fmt_derive_impl: fn(tables: ASTTables, own: ASTTables, f: ^JetFmt, declaration: MarkerDecl) {
     jfmt_emit_leading(^f, declaration.span.start)
     decl_t: jfmt_name(f, declaration.name)
-        jfmt_write(^f, "impl {decl_t}.Derive {{")
+    jfmt_write(^f, "impl {decl_t}.Derive {{")
     jfmt_newline(^f)
     f.indent += 1
+    ^rows: 0
+    if declaration.lazy {
+        jfmt_write(^f, "lazy: true,")
+        jfmt_newline(^f)
+        rows += 1
+    }
+    if declaration.auto_derive {
+        jfmt_write(^f, "auto_derive: true,")
+        jfmt_newline(^f)
+        rows += 1
+    }
+    if rows > 0 && declaration.body != None { jfmt_newline(^f) }
     jfmt_fmt_marker_template(tables, own, ^f, declaration, None)
     f.indent -= 1
     jfmt_end_block(^f)
@@ -2423,7 +2105,7 @@ jfmt_fmt_effect_impl: fn(tables: ASTTables, own: ASTTables, f: ^JetFmt, declared
 // Emit a source-ordered type-body member list. `preceded` says whether the
 // body already printed something this list must be separated from (an enum's
 // variant list).
-jfmt_fmt_type_body_members: fn(tables: ASTTables, own: ASTTables, f: ^JetFmt, members: [JetFmtMember], body: JetFmtTypeBody, field_loops: [StructFieldLoop], derives_decode: Bool, preceded: Bool) {
+jfmt_fmt_type_body_members: fn(tables: ASTTables, own: ASTTables, f: ^JetFmt, members: [JetFmtMember], body: JetFmtTypeBody, field_loops: [StructFieldLoop], preceded: Bool) {
     loop position in 0..<members.len() {
         member: members[position]
         if position > 0 || preceded {
@@ -2431,7 +2113,7 @@ jfmt_fmt_type_body_members: fn(tables: ASTTables, own: ASTTables, f: ^JetFmt, me
             compact_pair: position > 0 && jfmt_member_is_compact(members[position - 1]) && jfmt_member_is_compact(member)
             if !compact_pair { jfmt_newline(^f) }
         }
-        jfmt_fmt_type_body_member(tables, own, ^f, member, body, field_loops, derives_decode)
+        jfmt_fmt_type_body_member(tables, own, ^f, member, body, field_loops)
     }
 }
 
@@ -2479,14 +2161,12 @@ jfmt_fmt_struct: fn(tables: ASTTables, own: ASTTables, f: ^JetFmt, s: StructDef)
         jfmt_fmt_empty_type_body(^f, s.name_span.end, s.span.end)
         return
     }
-    derives_decode: jfmt_has_name(f.names, s.derives, "Decode")
     if jfmt_type_body_stays_on_one_line(f, members, s.name_span.end) {
         jfmt_write(^f, " {{ ")
         loop (position, member) in jfmt_sort_members(members) {
             if position > 0 { jfmt_write(^f, ", ") }
             field: s.fields[member.index]
-            skipped: if marker_find(field.serde_markers, NAME_MARKER_CODABLE) == .Val(cm) { marker_unlabeled_word(tables, own, field.serde_markers[cm]) == Val(NAME_SKIP) || marker_unlabeled_word(tables, own, field.serde_markers[cm]) == Val(NAME_FLATTEN) } else { false }
-            jfmt_fmt_field(tables, own, ^f, field, derives_decode && !skipped)
+            jfmt_fmt_field(tables, own, ^f, field)
         }
         jfmt_write(^f, " }}")
         return
@@ -2495,7 +2175,7 @@ jfmt_fmt_struct: fn(tables: ASTTables, own: ASTTables, f: ^JetFmt, s: StructDef)
     jfmt_newline(^f)
     f.indent += 1
     body: JetFmtTypeBody{state: s.state.copy(), fields: s.fields.copy(), cli_bindings: s.cli_bindings.copy(), trait_impls: s.trait_impls.copy(), methods: s.methods.copy(), marker: s.marker.copy(), marker_expand_span: s.marker_expand_span.copy(), effect_impl: s.effect_impl.copy(), markers: s.type_markers.copy()}
-    jfmt_fmt_type_body_members(tables, own, ^f, jfmt_sort_members(members), body, s.field_loops, derives_decode, false)
+    jfmt_fmt_type_body_members(tables, own, ^f, jfmt_sort_members(members), body, s.field_loops, false)
     f.indent -= 1
     jfmt_end_block(^f)
 }
@@ -2550,11 +2230,10 @@ jfmt_fmt_enum: fn(tables: ASTTables, own: ASTTables, f: ^JetFmt, e: EnumDef) {
         jfmt_fmt_empty_type_body(^f, e.name_span.end, e.span.end)
         return
     }
-    derives_decode: jfmt_has_name(f.names, e.derives, "Decode")
     cases_only: e.fields.len() == 0 && !inside_marker && e.trait_impls.len() == 0 && e.methods.len() == 0 && e.effect_impl == None && !has_written_state
     if cases_only && jfmt_source_body_is_one_line(f, e.name_span.end) {
         jfmt_write(^f, " {{ ")
-        jfmt_fmt_enum_entries(tables, own, ^f, e, "", derives_decode, true)
+        jfmt_fmt_enum_entries(tables, own, ^f, e, "", true)
         jfmt_write(^f, " }}")
         return
     }
@@ -2567,8 +2246,7 @@ jfmt_fmt_enum: fn(tables: ASTTables, own: ASTTables, f: ^JetFmt, e: EnumDef) {
             if index > 0 { jfmt_newline(^f) }
             field: e.fields[index]
             jfmt_emit_leading_declaration(^f, field.name_span.start)
-            skipped: if marker_find(field.serde_markers, NAME_MARKER_CODABLE) == .Val(cm) { marker_unlabeled_word(tables, own, field.serde_markers[cm]) == Val(NAME_SKIP) || marker_unlabeled_word(tables, own, field.serde_markers[cm]) == Val(NAME_FLATTEN) } else { false }
-            jfmt_fmt_field(tables, own, ^f, field, derives_decode && !skipped)
+            jfmt_fmt_field(tables, own, ^f, field)
             jfmt_write(^f, ",")
             jfmt_emit_trailing(^f, jfmt_field_source_end(tables, own, field))
         }
@@ -2603,7 +2281,7 @@ jfmt_fmt_enum: fn(tables: ASTTables, own: ASTTables, f: ^JetFmt, e: EnumDef) {
                 }
                 previous = start
                 jfmt_emit_leading_declaration(^f, start)
-                jfmt_fmt_variant(tables, own, ^f, e.variants[index], derives_decode)
+                jfmt_fmt_variant(tables, own, ^f, e.variants[index])
                 jfmt_write(^f, ",")
                 jfmt_emit_trailing(^f, jfmt_variant_source_end(tables, own, e.variants[index]))
             }
@@ -2614,7 +2292,7 @@ jfmt_fmt_enum: fn(tables: ASTTables, own: ASTTables, f: ^JetFmt, e: EnumDef) {
                 jfmt_fmt_marker_line(tables, own, ^f, marker)
                 jfmt_newline(^f)
             }
-            jfmt_fmt_enum_entries(tables, own, ^f, e, "", derives_decode, false)
+            jfmt_fmt_enum_entries(tables, own, ^f, e, "", false)
         }
     }
     ^members: [JetFmtMember]{}
@@ -2636,13 +2314,13 @@ jfmt_fmt_enum: fn(tables: ASTTables, own: ASTTables, f: ^JetFmt, e: EnumDef) {
         }
     }
     body: JetFmtTypeBody{state: e.state.copy(), fields: [Field]{}, cli_bindings: [CLICommandBinding]{}, trait_impls: e.trait_impls.copy(), methods: e.methods.copy(), effect_impl: e.effect_impl.copy(), markers: e.type_markers.copy()}
-    jfmt_fmt_type_body_members(tables, own, ^f, jfmt_sort_members(members), body, [StructFieldLoop]{}, derives_decode, e.variants.len() > 0 || e.fields.len() > 0)
+    jfmt_fmt_type_body_members(tables, own, ^f, jfmt_sort_members(members), body, [StructFieldLoop]{}, e.variants.len() > 0 || e.fields.len() > 0)
     f.indent -= 1
     jfmt_end_block(^f)
 }
 
-jfmt_fmt_variant: fn(tables: ASTTables, own: ASTTables, f: ^JetFmt, v: Variant, derives_decode: Bool) {
-    jfmt_fmt_variant_name_and_payload(tables, own, ^f, v, jfmt_name(f, v.name), derives_decode)
+jfmt_fmt_variant: fn(tables: ASTTables, own: ASTTables, f: ^JetFmt, v: Variant) {
+    jfmt_fmt_variant_name_and_payload(tables, own, ^f, v, jfmt_name(f, v.name))
 }
 
 // Where a case's own text ends in the source, before its comma.
@@ -2664,7 +2342,7 @@ JetFmtEnumEntry: struct {
 
 // The cases and case groups of `e` under `prefix`, each followed by `,` on
 // its own line, or separated by `, ` on one line.
-jfmt_fmt_enum_entries: fn(tables: ASTTables, own: ASTTables, f: ^JetFmt, e: EnumDef, prefix: String, derives_decode: Bool, one_line: Bool) -[]> {
+jfmt_fmt_enum_entries: fn(tables: ASTTables, own: ASTTables, f: ^JetFmt, e: EnumDef, prefix: String, one_line: Bool) -[]> {
     loop (position, entry) in jfmt_enum_entries_at_prefix(f.names, e, prefix) {
         if position > 0 {
             if one_line { jfmt_write(^f, ", ") } else { jfmt_newline(^f) }
@@ -2673,7 +2351,7 @@ jfmt_fmt_enum_entries: fn(tables: ASTTables, own: ASTTables, f: ^JetFmt, e: Enum
             entry.is_group -> {
                 g: e.groups[entry.index]
                 if !one_line { jfmt_emit_leading_declaration(^f, g.name_span.start) }
-                jfmt_fmt_enum_group(tables, own, ^f, e, g, derives_decode, one_line)
+                jfmt_fmt_enum_group(tables, own, ^f, e, g, one_line)
                 if !one_line {
                     jfmt_write(^f, ",")
                     jfmt_emit_trailing(^f, g.name_span.end)
@@ -2683,7 +2361,7 @@ jfmt_fmt_enum_entries: fn(tables: ASTTables, own: ASTTables, f: ^JetFmt, e: Enum
                 v: e.variants[entry.index]
                 if !one_line { jfmt_emit_leading_declaration(^f, v.name_span.start) }
                 leaf: if prefix != "" && jfmt_name(f, v.name).starts_with(prefix) { foundation_byte_text(jfmt_name(f, v.name).bytes(), prefix.bytes().len(), jfmt_name(f, v.name).bytes().len()) } else { jfmt_name(f, v.name) }
-                jfmt_fmt_variant_name_and_payload(tables, own, ^f, v, leaf, derives_decode)
+                jfmt_fmt_variant_name_and_payload(tables, own, ^f, v, leaf)
                 if !one_line {
                     jfmt_write(^f, ",")
                     jfmt_emit_trailing(^f, jfmt_variant_source_end(tables, own, v))
@@ -2695,24 +2373,24 @@ jfmt_fmt_enum_entries: fn(tables: ASTTables, own: ASTTables, f: ^JetFmt, e: Enum
 
 // A case group stays on one line inside a one-line body, or when its own
 // source body is one line without comments.
-jfmt_fmt_enum_group: fn(tables: ASTTables, own: ASTTables, f: ^JetFmt, e: EnumDef, g: EnumGroup, derives_decode: Bool, one_line: Bool) -[]> {
+jfmt_fmt_enum_group: fn(tables: ASTTables, own: ASTTables, f: ^JetFmt, e: EnumDef, g: EnumGroup, one_line: Bool) -[]> {
     jfmt_write(^f, jfmt_last_segment(jfmt_name(f, g.path), "."))
     prefix: "{jfmt_name(f, g.path)}."
     if one_line || jfmt_source_body_is_one_line(f, g.name_span.end) {
         jfmt_write(^f, " {{ ")
-        jfmt_fmt_enum_entries(tables, own, ^f, e, prefix, derives_decode, true)
+        jfmt_fmt_enum_entries(tables, own, ^f, e, prefix, true)
         jfmt_write(^f, " }}")
         return
     }
     jfmt_write(^f, " {{")
     jfmt_newline(^f)
     f.indent += 1
-    jfmt_fmt_enum_entries(tables, own, ^f, e, prefix, derives_decode, false)
+    jfmt_fmt_enum_entries(tables, own, ^f, e, prefix, false)
     f.indent -= 1
     jfmt_end_block(^f)
 }
 
-jfmt_fmt_variant_name_and_payload: fn(tables: ASTTables, own: ASTTables, f: ^JetFmt, v: Variant, name: String, derives_decode: Bool) {
+jfmt_fmt_variant_name_and_payload: fn(tables: ASTTables, own: ASTTables, f: ^JetFmt, v: Variant, name: String) {
     // Per-variant `#[Rename("x")]` markers sit inline before the name.
     if {
         v.serde_markers.len() == 1 -> {
@@ -2732,7 +2410,7 @@ jfmt_fmt_variant_name_and_payload: fn(tables: ASTTables, own: ASTTables, f: ^Jet
         .Unit -> {}
         .Single(ty, span) -> {
             jfmt_write(^f, "(")
-            jfmt_fmt_decode_type(tables, own, ^f, ty, span, derives_decode)
+            jfmt_fmt_type_at(^f, ty, Val(span))
             jfmt_write(^f, ")")
         }
         .Named(fields) -> {
@@ -2746,7 +2424,7 @@ jfmt_fmt_variant_name_and_payload: fn(tables: ASTTables, own: ASTTables, f: ^Jet
                 jfmt_comma_before(^f, index, multiline, field.name_span.start)
                 jfmt_write(^f, jfmt_name(f, field.name))
                 jfmt_write(^f, ": ")
-                jfmt_fmt_decode_type(tables, own, ^f, field.ty, field.ty_span, derives_decode)
+                jfmt_fmt_type_at(^f, field.ty, Val(field.ty_span))
                 jfmt_comma_after(^f, multiline, field.ty_span.end)
             }
             jfmt_comma_end(^f, multiline, source)
@@ -3107,7 +2785,7 @@ jfmt_import_alias_written: fn(imp: ImportDecl, path_span: Span) -> Bool {
     imp.alias_span.start < path_span.start && imp.alias_span.end <= path_span.start
 }
 
-jfmt_fmt_field: fn(tables: ASTTables, own: ASTTables, f: ^JetFmt, field: Field, derives_decode: Bool) {
+jfmt_fmt_field: fn(tables: ASTTables, own: ASTTables, f: ^JetFmt, field: Field) {
     // Field rules share one inline `#[…]` group. `Redact` stays in that group
     // where it was written; the parser also sets the field's `redact` bit.
     if field.serde_markers.len() > 0 {
@@ -3132,7 +2810,7 @@ jfmt_fmt_field: fn(tables: ASTTables, own: ASTTables, f: ^JetFmt, field: Field, 
     if !field.is_pub { jfmt_write(^f, "priv ") }
     jfmt_write(^f, jfmt_name(f, field.name))
     jfmt_write(^f, ": ")
-    jfmt_fmt_decode_type(tables, own, ^f, field.ty, field.ty_span, derives_decode)
+    jfmt_fmt_type_at(^f, field.ty, Val(field.ty_span))
     // `name: T -> expr` — a computed field.
     if field.computed == .Val(expr) {
         jfmt_write(^f, " ")

@@ -1629,15 +1629,32 @@ sema_expression_index_hook: fn(type_delta: ^[InternerDelta], program: SemaProgra
     graph: program.registration_graph
     row: sema_type_resolve_nominal_row_at(^type_delta, graph, ty, sema_scope_caller_row(environment, graph)) ?? return false
     identity: graph.modules[row.module_index].nominals[row.row].identity_key
-    loop module_row in graph.modules {
-        loop implementation in module_row.impls {
-            if implementation.trait_name != (Val(trait_name)) || implementation.target_identity_key != identity {
-                skip
+    // The trait-name bucket holds every impl whose declared trait name is
+    // `trait_name`, in module/row order; before the trait index is built,
+    // every impl of the graph is read.
+    if graph.impl_traits_indexed {
+        if sema_registration_impl_trait_name_slot(graph, trait_name) == .Val(found) {
+            loop impl_row in graph.impl_trait_name_buckets[found] {
+                if graph.modules[impl_row.module_index].impls[impl_row.row].trait_name != (Val(trait_name)) || graph.modules[impl_row.module_index].impls[impl_row.row].target_identity_key != identity {
+                    skip
+                }
+                if graph.modules[impl_row.module_index].impls[impl_row.row].trait_symbol != None || sema_type_graph_trait_symbol(^type_delta, graph, graph.modules[impl_row.module_index].impls[impl_row.row].source_module_identity, trait_name) != None {
+                    skip
+                }
+                return true
             }
-            if implementation.trait_symbol != None || sema_type_graph_trait_symbol(^type_delta, graph, implementation.source_module_identity, trait_name) != None {
-                skip
+        }
+    } else {
+        loop module_row in graph.modules {
+            loop implementation in module_row.impls {
+                if implementation.trait_name != (Val(trait_name)) || implementation.target_identity_key != identity {
+                    skip
+                }
+                if implementation.trait_symbol != None || sema_type_graph_trait_symbol(^type_delta, graph, implementation.source_module_identity, trait_name) != None {
+                    skip
+                }
+                return true
             }
-            return true
         }
     }
     // An `impl Index { … }` block in the type's own body is the hook the

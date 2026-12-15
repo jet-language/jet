@@ -70,6 +70,7 @@ use {
         JetDriverCompileRequest,
         JetDriverGeneratedModule,
         JetDriverCompileResult,
+        JetDriverSettledProjection,
         JetDriverComptimeInputRecord,
         jet_driver_comptime_input_unchanged,
         jet_driver_comptime_glob_membership,
@@ -1605,7 +1606,7 @@ jet_cli_native_unprovided: fn(facts: JetDriverForeignLinkFacts, undefined: [Stri
 }
 
 // `executable` carrying the program's JetCommandSchema record in its
-// `.jet_command` section (spec.md:4675), which `jet self completions --for`
+// `.jet_command` section (Docs/Spec/Reference/interactive-tools.md "Command schemas and completions"), which `jet self completions --for`
 // reads without running the program; a compile with no record adds none.
 jet_cli_native_with_command: fn(executable: ^^X64Executable, record: [U8]) -> X64Executable {
     ^exe: executable.move()
@@ -6937,3 +6938,29 @@ jet_cli_object_byte_len: fn(header: [U8], split_bufs: [[U8]]) -> Int {
     loop buf in split_bufs { total += buf.len() }
     total
 }
+
+// `jet jobs` (JetCLIPlan.Jobs): check `file` and project its entry's `#Job fn`s
+// via `core.jobs.jobs_project_round` (`mode` = `"json"` or `"text"`).
+jet_cli_compile_jobs: fn(file: String, color: Bool, json: Bool) -> JetDriverVerbOutput Err! {
+    projection: JetDriverSettledProjection{
+        module_name: "core.jobs",
+        function_name: "jobs_project_round",
+        mode: if json { "json" } else { "text" },
+    }
+    compiled: jet_cli_compile_entry(file, color, None, JetDriverCompileMode.Check, None, None, settled_projection: Val(projection))!
+    if compiled.move() == {
+        .Refused(output) -> output
+        .Compiled(result, snapshot) -> {
+            diagnostics: jet_driver_present_diagnostics(result.diagnostics, snapshot, result.generated_source_files)
+            if jet_cli_errors(diagnostics).len() > 0 {
+                source: cli_files.read(file) !! ""
+                if json { return jet_cli_check_json_outcome(file, source, diagnostics, 0, JET_BUILD_DEFAULT_PROFILE) }
+                return jet_driver_check_outcome(file, source, diagnostics, color, false)
+            }
+            if result.internal_problem == .Val(problem) { return jet_cli_ice(problem) }
+            stdout: result.projection_output ?? return jet_cli_ice("a clean `jet jobs` check returned no settled projection")
+            JetDriverVerbOutput{stdout: stdout.copy(), stderr: "", exit_code: JET_DRIVER_EXIT_OK}
+        }
+    }
+}
+
