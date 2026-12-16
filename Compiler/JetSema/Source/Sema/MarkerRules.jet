@@ -1559,8 +1559,8 @@ sema_marker_rules_check_context_fact: fn(type_delta: ^[InternerDelta], tables: A
     true
 }
 
-// A marker at a static-product site (the file, a type, a constant, a field, a
-// variant, a test) binds its signature in the module's own scope, where its
+// A marker at a static-product site (the file, a type or function type, a
+// constant, a field, a variant, a test) binds in the module's own scope, where its
 // arguments can name only module items. A test's written name, `faults:`,
 // `expected_fail:` and `reruns:` are its `#Test` marker's arguments.
 sema_marker_rules_check_static_sites: fn(type_delta: ^[InternerDelta], tables: ASTTables, environment: SemaScopeEnvironment, program: SemaProgramTables, module_index: Int, scopes: ^SemaScopeTable, diagnostics: ^[Diagnostic]) {
@@ -1573,9 +1573,8 @@ sema_marker_rules_check_static_sites: fn(type_delta: ^[InternerDelta], tables: A
     sema_body_check_swap_diagnostics(^check, ^diagnostics)
     sema_body_check_swap_scopes(^check, ^scopes)
     loop index in 0..<graph.modules[module_index].program.rule_facts.len() {
-        if graph.modules[module_index].program.rule_facts[index].site != (Val(RuleSite.File)) {
-            skip
-        }
+        site: graph.modules[module_index].program.rule_facts[index].site ?? skip
+        if site != RuleSite.File && site != RuleSite.FunctionType { skip }
         ^_: sema_marker_rules_check_rule_signature(^type_delta, tables, graph.modules[module_index].program.rule_facts[index].marker, program, environment, ^check)
     }
     loop item_index in 0..<graph.modules[module_index].program.items.len() {
@@ -2188,7 +2187,8 @@ sema_marker_rules_collect_program: fn(ast_names: NameTable, program: Program) ->
     ^keys: SemaKeyRows{}
     loop existing in markers { ^_: sema_marker_rules_first_occurrence(ast_names, ^keys, existing) }
     loop application in sema_marker_rules_applications(ast_names, program) {
-        if application.target == None { skip }
+        // File rules have a site but no target span. They still need name
+        // binding and the declaration's argument and site checks.
         if sema_marker_rules_first_occurrence(ast_names, ^keys, application.marker) {
             markers.push(application.marker.copy())
         }
