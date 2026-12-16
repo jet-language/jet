@@ -309,9 +309,12 @@ ir_map_place_address: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, base: Int, i
         ir_map_index(^m, p, ^b, map, key, span)
     }
     if ir_failed(b) { return -1 }
-    // The write-back owns the key and the value from here.
+    // The write-back owns a fresh key copy and the value from here; a borrowed
+    // key (such as a local variable) must be cloned so MapSet never drops the
+    // caller's live binding.
+    owned_key: ir_own(^m, p, ^b, key)
     b.fresh[current] = false
-    b.fresh[key] = false
+    b.fresh[owned_key] = false
     ^cell: current
     if ir_kind_of(m, b, current) != .Aggregate {
         size: m.types[b.f.slot_type[current]].size
@@ -320,7 +323,7 @@ ir_map_place_address: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, base: Int, i
         ir_emit(^b.f, IROp.StackAddress, cell, if size < 8 { 8 } else { size }, 8, -1, b.line)
         ir_emit(^b.f, IROp.Store, -1, cell, 0, current, b.line)
     }
-    backs.push(IRWriteBack{cell: cell, slot: current, map: map, key: key})
+    backs.push(IRWriteBack{cell: cell, slot: current, map: map, key: owned_key})
     cell
 }
 
